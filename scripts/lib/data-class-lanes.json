@@ -1,0 +1,24 @@
+{
+  "lanes": {
+    "308": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private project lane; Claude-only, never route to non-Claude engines."
+    },
+    "autopilot-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for autopilot lane."
+    },
+    "codeforge-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for codeforge lane."
+    },
+    "fleet-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for fleet lane."
+    }
+  }
+}

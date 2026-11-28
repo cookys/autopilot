@@ -228,7 +228,7 @@ function usage(message) {
     + '       --category values: money（錢） identity（身分：操作員本人的登入、憑證、金鑰、scope） presence（到場） goal（改目標） public-release（對外） unbackable-loss（無備份的損失） authority（改授權）\n'
     + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
     + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
-    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js done --id <id> [--note <evidence>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated)\n');
+    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js done --id <id> [--note <evidence>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated)\n');
   return 2;
 }
 
@@ -243,7 +243,7 @@ function parse(argv) {
       if (i + 1 >= argv.length) return { error: `--${name} needs a value` };
       const v = argv[i + 1]; i += 1;
       if (name === 'option' || name === 'waiting-task') out[name].push(v); else out[name] = v;
-    } else if (name === 'json' || name === 'free-text') out[name] = true;
+    } else if (name === 'json' || name === 'free-text' || name === 'classify') out[name] = true;
     else return { error: `unknown argument: ${a}` };
   }
   return out;
@@ -1127,6 +1127,7 @@ function main(argv) {
     const badR = stray(['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'operator-step', 'from', 'apply', 'dispatched', 'dispatched-msg', 'all', 'irreversible', 'from-request', 'note']);
     if (badR) return usage(`--${badR} is not a redeliver argument`);
     if (args.id !== undefined && !SAFE_ID.test(args.id)) return usage('redeliver --id <id> needs a card id');
+    if (args.classify) return classifyUndelivered(args);
     return redeliver(args);
   }
   if (cmd === 'close') {
@@ -1811,11 +1812,17 @@ function deliveryText(c) {
   return lines.join('\n');
 }
 
+// Two kinds of delivery failure (PM 01M85R084V ruling A): 'env' = nothing reached the peer (no fleet binary, hub/courier unreachable, timeout,
+// hook budget spent): retry later, fix the host. 'rejected' = the peer or hub answered and refused (fleet send non-zero exit, or no message_id in the output): resending the same text will not help.
+const FAILURE_ENV = /no fleet binary|ENOENT|ETIMEDOUT|timed? ?out|ECONNREFUSED|ECONNRESET|EAI_AGAIN|unreachable|hub (is )?(down|not reachable)|courier (is )?(down|not running|not reachable)|hook_budget/i;
+const failureKind = (error) => (FAILURE_ENV.test(String(error || '')) ? 'env' : 'rejected');
+const FAILURE_KIND_LABEL = { env: '環境類', rejected: '對方拒收類' };
+
 const receiptLine = (r) => (r.status === 'in_flight'
   ? `[答覆送出中] ${r.id} → ${r.executor}: 另一個程序正在送出，這次未重送`
   : r.status === 'sent' || r.status === 'already'
   ? `[答覆已送達] ${r.id} → ${r.executor} message_id=${r.message_id}${r.status === 'already' ? '（先前已送，未重送）' : ''}`
-  : `[答覆未送達] ${r.id} → ${r.executor}: ${r.error}（第 ${r.attempts} 次；卡片留在 pending_dispatch；重送：node scripts/open-decision.js redeliver --id ${r.id}）`);
+  : `[答覆未送達] ${r.id} → ${r.executor}: [${FAILURE_KIND_LABEL[failureKind(r.error)]}] ${r.error}（第 ${r.attempts} 次；卡片留在 pending_dispatch；重送：node scripts/open-decision.js redeliver --id ${r.id}）`);
 
 // ---- Card answers (append-only). card.answers = [{ answer_id, answer, answer_option, answer_free_text, answer_digest, sent_message_id|null, sent_at|null }].
 // An entry is never edited except to stamp its own sent_message_id/sent_at, and never removed. The top-level answer / answer_id / ... fields mirror the LATEST entry for readers
@@ -2027,6 +2034,21 @@ function refusePendingDispatch(id) {
 }
 
 // `redeliver [--id]`: every winning pending_dispatch card the program parked (answer_id present) and not yet sent. Prints one receipt line per card. Exit 0 all sent / nothing to do, 9 some failed.
+// Read-only: the pending_dispatch cards by delivery failure kind (the stored dispatch_error is the only input).
+function classifyUndelivered(args) {
+  const winners = pickCards(
+    projectScopeFiles(args.cwd, { all: true }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e }))),
+  );
+  const count = { env: 0, rejected: 0, no_error: 0 };
+  for (const { e } of winners) {
+    if (!isPendingDispatchEntry(e)) continue;
+    if (!e.dispatch_error) { count.no_error += 1; continue; }
+    count[failureKind(e.dispatch_error)] += 1;
+  }
+  process.stdout.write(`pending_dispatch cards: ${count.env + count.rejected + count.no_error}; ${FAILURE_KIND_LABEL.env} ${count.env}; ${FAILURE_KIND_LABEL.rejected} ${count.rejected}; no stored error ${count.no_error}\n`);
+  return 0;
+}
+
 function redeliver(args, sender = sendFleet) {
   let failed = 0;
   let n = 0;
@@ -2173,4 +2195,4 @@ function forwardCommand(args, sender = sendFleet) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { main, checkNotAuthorized, openDecision, closeDecisionById, closePanelAnswer, panelAnswerText, recordDecline, isDeclineAnswer, reaskDue, awaitingTextFor, deliverAnswer, parkAnswer, parkUndelivered, sendParked, receiptLine, redeliver, recordCorrection, patchDecision, findCard, findDuplicateCards, findAnsweredDuplicate, cardFingerprint, normalizeFingerprintPart, projectScopeFiles, unboundCardsOf, readEntries: readFile, dueSweep, parseDue, forwardToRequester, fleetWhoami, forwardCommand, SAFE_ROOT, SCHEMA };
+module.exports = { main, checkNotAuthorized, openDecision, closeDecisionById, closePanelAnswer, panelAnswerText, recordDecline, isDeclineAnswer, reaskDue, awaitingTextFor, deliverAnswer, parkAnswer, parkUndelivered, sendParked, receiptLine, failureKind, redeliver, recordCorrection, patchDecision, findCard, findDuplicateCards, findAnsweredDuplicate, cardFingerprint, normalizeFingerprintPart, projectScopeFiles, unboundCardsOf, readEntries: readFile, dueSweep, parseDue, forwardToRequester, fleetWhoami, forwardCommand, SAFE_ROOT, SCHEMA };

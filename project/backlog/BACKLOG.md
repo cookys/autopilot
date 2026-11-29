@@ -78,22 +78,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PEER-REPORTED autopilot 2026-11-20
 - **Pointer**: none
 
-### grok 不帶 --model 時預設成 carbon-low，被 cn／昂貴席位閘擋下
-- **Id**: BL-0477
-- **Status**: open
-- **Since**: 2026-11-20
-- **Origin**: peer
-- **Reporter**: autopilot
-- **Report**: n/a
-- **Reply**: none
-- **Problem**: grok 不帶 --model 時預設成 carbon-low，會被 cn／昂貴席位閘擋下。
-- **Impact**: 未帶 --model 的 grok 派發因預設 carbon-low 而直接被拒，無法順利執行。
-- **Trigger**: 下次修改 grok 預設 --model 或 carbon-low 席位閘規則時處理
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PEER-REPORTED autopilot 2026-11-20
-- **Pointer**: none
-
 ### c4140 上 agy carbon-high 的 runner exited 3，hydrogen 回 503
 - **Id**: BL-0478
 - **Status**: open

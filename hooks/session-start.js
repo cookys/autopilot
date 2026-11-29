@@ -581,7 +581,7 @@ function run() {
           const rel = lib.lockStateFile(sf);
           try {
             const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
-            if (st && st.landFire) { delete st.landFire; fs.writeFileSync(sf, JSON.stringify(st)); }
+            if (st && st.landFire) { delete st.landFire; st.lastT2Context = 0; st.lastT3Context = 0; fs.writeFileSync(sf, JSON.stringify(st)); } // step throttle restarts too: a still-high ctx fires again at once
           } finally { if (rel) { try { rel(); } catch { /* ignore */ } } }
         }
       } catch { /* best effort: the ctx threshold in the gate still applies */ }

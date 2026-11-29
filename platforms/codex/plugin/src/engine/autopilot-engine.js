@@ -716,7 +716,7 @@ function resolveEngineUnavailableDirective(roster, dispatchStatus, errorText) {
   const raw = roster && typeof roster.on_engine_unavailable === 'string' && roster.on_engine_unavailable.trim() !== ''
     ? roster.on_engine_unavailable.trim()
     : null;
-  // Default policy (PM 01M7AHAM): automatic retreat along pace-roles priority.implementer
+  // Default policy (PM 01M7AHAM): automatic retreat along routing-table.json pace.priority.implementer
   // (never codex). Explicit roster.on_engine_unavailable values keep their meaning.
   const policy = (raw === 'ask' || raw === 'solo-fallback' || raw === 'wait-reset' || raw === 'cloud-fallback')
     ? raw : 'cloud-fallback';
@@ -725,7 +725,7 @@ function resolveEngineUnavailableDirective(roster, dispatchStatus, errorText) {
     const errorClass = parseEngineUnavailableClass(errorText);
     // cloud-fallback: an endpoint that is busy (429/503) or unreachable is retried ONCE.
     // Unset policy (default), empty cloud_fallback_rung, or any codex runner rung walks
-    // pace-roles priority.implementer (never codex); non-codex roster.cloud_fallback_rung
+    // routing-table.json pace.priority.implementer (never codex); non-codex roster.cloud_fallback_rung
     // under explicit cloud-fallback keeps its meaning. Auth/quota/exhausted retry escalates cleanly.
     if (policy === 'cloud-fallback') {
       const candidateRung = raw === 'cloud-fallback' && roster && roster.cloud_fallback_rung && typeof roster.cloud_fallback_rung === 'object'

@@ -137,7 +137,7 @@ merge authority, and it is absent on non-CC hosts — never a dependency of the 
 never hand-type the policy): this
 auto-wakeup path only runs when the resolved key is `solo-fallback` or
 `wait-reset`. Under `cloud-fallback` (the shipped default, which retreats only
-on `endpoint_busy`/`endpoint_unreachable` along `pace-roles.json` `priority.implementer`
+on `endpoint_busy`/`endpoint_unreachable` along `routing-table.json (pace)` `priority.implementer`
 and never retreats to `codex`) or explicit `ask`, the run stops at the quota death
 and escalates to the user immediately — report which engine died and the parsed
 reset time if available; do **not** schedule a wakeup or silently fall back to

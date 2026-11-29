@@ -10,11 +10,11 @@
  *     {"launch":"claude","model":...,"mode":...,"agent":...,"source":...}      no engine/runner, or Claude
  *     {"launch":"hetero","runner":"agy","model":...,"pool":...,"argv":["scripts/dispatch-hetero.sh","--runner",...]}
  *   exit 2 invalid input (runner/model token outside [A-Za-z0-9._-]); exit 3 private lane + Chinese-model runner.
- * Lane: AUTOPILOT_LANE; private lanes and the barred pattern come from pool-mech-route.json.
+ * Lane: AUTOPILOT_LANE; private lanes and the barred pattern come from routing-table.json (pool_mech_route).
  */
 
 const fs = require('fs');
-const path = require('path');
+const { poolMechRoute } = require('./routing-table');
 
 const TOKEN = /^[A-Za-z0-9._-]+$/;
 
@@ -26,8 +26,9 @@ function decide(resolved, opts, env) {
       agent: resolved.agent || '', source: resolved.source } };
   }
   if (!TOKEN.test(runner) || !TOKEN.test(resolved.model || '')) return { code: 2, err: 'invalid runner/model token' };
-  const cfgPath = env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG || path.join(__dirname, 'pool-mech-route.json');
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  const cfg = env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG
+    ? JSON.parse(fs.readFileSync(env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG, 'utf8'))
+    : poolMechRoute();
   const lane = env.AUTOPILOT_LANE || '';
   if (lane && cfg.private_lanes.includes(lane)
     && new RegExp(cfg.private_barred_model_pattern, 'i').test(`${runner} ${engine} ${resolved.model}`)) {

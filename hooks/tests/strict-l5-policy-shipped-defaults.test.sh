@@ -3,7 +3,7 @@
 # models the plugin ships as defaults, read from the shipped sources themselves, never from a
 # literal list in this test:
 #   openai  -> scripts/resolve-review-loop.sh QC_ALL_CALIBRATED (the gpt entry: the QC seat's model). The codex pool in
-#              pace-roles.json is no longer the source: since the cheap-seat defaults change it names the unpinned
+#              routing-table.json (pace) is no longer the source: since the cheap-seat defaults change it names the unpinned
 #              implementer seat (gpt-6.1-terra low), not the strict /l5 QC seat (gpt-6.1-sol max).
 #   xai     -> scripts/resolve-review-loop.sh QC_ALL_CALIBRATED (the grok entry)
 #   minimax -> scripts/resolve-review-loop.sh QC_ALL_CALIBRATED (the MiniMax-M3 review seat)

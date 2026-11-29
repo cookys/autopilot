@@ -686,11 +686,11 @@ ROLES_N4="$TEST_TMP/pace-roles-n4.json"
 PACE_N4="$TEST_TMP/pace-n4.json"
 node -e '
 const fs = require("fs");
-const roles = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const roles = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).pace;
 roles.pools["test-expensive"] = { key: "test-key", runner: "codex", model: "opus-expensive-test", effort: "low" };
 roles.priority.implementer = ["test-expensive"];
 fs.writeFileSync(process.argv[2], JSON.stringify(roles));
-' "$REPO_ROOT/scripts/lib/pace-roles.json" "$ROLES_N4"
+' "$REPO_ROOT/scripts/lib/routing-table.json" "$ROLES_N4"
 node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({schema:"capacity.pace/1",generated_at:new Date().toISOString(),rows:[{pool:"test-expensive",class:"other",stale:false,used_pct:30,expected_pct:40,hours_to_reset:24}]}))' "$PACE_N4"
 PROMPT="$TEST_TMP/prompt-n4.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview `big/generated.ts` and update the implementation.\n' > "$PROMPT"

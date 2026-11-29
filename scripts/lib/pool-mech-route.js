@@ -14,20 +14,22 @@
  *
  * Seat pool: AUTOPILOT_ACCOUNT when it matches ^[a-z0-9-]{1,24}$, else the <name> of
  * CLAUDE_CONFIG_DIR=<...>/.claude-profiles/<name>. Lane: --lane, else AUTOPILOT_LANE.
- * Switch off: AUTOPILOT_POOL_MECH_ROUTE=0, or "enabled": false in scripts/lib/pool-mech-route.json
- * (AUTOPILOT_POOL_MECH_ROUTE_CONFIG overrides the file path). AUTOPILOT_MECH_ROUTE_EXCLUDE=a,b
+ * Switch off: AUTOPILOT_POOL_MECH_ROUTE=0, or "enabled": false in scripts/lib/routing-table.json
+ * (pool_mech_route; AUTOPILOT_POOL_MECH_ROUTE_CONFIG overrides the file path). AUTOPILOT_MECH_ROUTE_EXCLUDE=a,b
  * skips engines/pools by name (e.g. a pool that hit its cap).
  * Reads only that config file; never ~/.claude or credentials.
  */
 
 const fs = require('fs');
-const path = require('path');
+const { poolMechRoute } = require('./routing-table');
 
 const NAME = /^[a-z0-9-]{1,24}$/;
 
 function loadConfig(env) {
-  const p = env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG || path.join(__dirname, 'pool-mech-route.json');
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
+  if (env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG) {
+    return JSON.parse(fs.readFileSync(env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG, 'utf8'));
+  }
+  return poolMechRoute();
 }
 
 function seatPool(env) {

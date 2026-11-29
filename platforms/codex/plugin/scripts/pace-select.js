@@ -5,11 +5,11 @@
  * pace-select.js — pace-aware non-Claude engine selector (PM 01M79D2S).
  *
  * Reads a capacity.pace/1 file, maps pools to engine keys via
- * scripts/lib/noncq-pools.json merged with scripts/lib/pace-roles.json `pools`
+ * scripts/lib/noncq-pools.json merged with routing-table.json `pace.pools`
  * (which supplies scarce pools such as "codex A" / "codex B" excluded from
  * noncq drain), determines role eligibility from an autopilot.qualified/1 file
  * when present (pass or provisional row matching pool runner + model; falls
- * back to pace-roles.json when missing, reporting qualified_source) minus
+ * back to routing-table.json#pace when missing, reporting qualified_source) minus
  * --exclude, checks endpoint readiness for any candidate pool with an
  * `endpoint` field via scripts/resolve-endpoint.sh, and selects the engine
  * whose best fresh pool has the largest quota score:
@@ -28,11 +28,11 @@
  *     before every stale_recent row. Older/incomplete rows stay unknown.
  *   - A recent stale row may lack expected_pct: its slack stays unknown, never zero.
  *   - Alias pools sharing an engine key merge by quota score, then slack.
- *   - used_pct >= PACE_CEILING_PCT (pace-roles.json, default 85) is over_ceiling
+ *   - used_pct >= PACE_CEILING_PCT (routing-table.json#pace, default 85) is over_ceiling
  *     and cannot be selected automatically.
  *   - priority.<role> is only a tie-breaker, never a preference before quota.
  *   - WARN_*_low readings remain visible in low_keys; quota score sets rank.
- *   - The emitted `model` comes from pace-roles.json `role_models.<role>.<key>`
+ *   - The emitted `model` comes from routing-table.json#pace `role_models.<role>.<key>`
  *     when present (agy -> gemini-4-hydrogen-low; codex -> gpt-6.1-terra), else
  *     the pool entry's model. An unpinned `--dispatch` (no named runner/model/
  *     endpoint) may only emit `unpinned_seats` (grok-4.7/low, gpt-6.1-terra/low,
@@ -102,6 +102,7 @@ const {
 } = require('./lib/pace-reading.js');
 const { sameEngine, isChineseFamily } = require('./lib/engine-spelling.js');
 const { BEHIND_PACE_KEYS, evaluateBehindSignal } = require('./lib/broker-run-pace.js');
+const { pace: loadRoutingPace } = require('./lib/routing-table.js');
 
 const EXIT_OK = 0;
 const EXIT_USAGE = 2;
@@ -114,8 +115,9 @@ const VALID_QUALIFIED_RESULTS = new Set(['pass', 'fail', 'provisional']);
 // (google vs anthropic): excluding one never excludes the other.
 const REVIEWER_FAMILY_EXCLUDE = { agy: ['agy'], glm: ['glm'], agyclaude: ['agyclaude'] };
 
+const PACE_SOURCE_LABEL = 'routing-table.json#pace';
 const POOLS_PATH = path.join(__dirname, 'lib', 'noncq-pools.json');
-const ROLES_PATH = path.join(__dirname, 'lib', 'pace-roles.json');
+const ROLES_PATH = path.join(__dirname, 'lib', 'routing-table.json');
 const RESOLVE_ENDPOINT_SH = path.join(__dirname, 'resolve-endpoint.sh');
 const ENDPOINT_PROBE_JS = path.join(__dirname, 'lib', 'endpoint-probe.js');
 
@@ -123,7 +125,7 @@ const USAGE_TEXT = [
   'usage: pace-select.js --role <role> [--pace <pace.v1.json>] [--qualified <qualified.v1.json>] [--exclude k1,k2] [--scope mechanical] [--now <ISO>] [--json]',
   '  --role R        Role to select for (reviewer|implementer|author; required)',
   '  --pace F        capacity.pace/1 file (default: $AUTOPILOT_PACE_FILE, else $HOME/projects/capacity/out/pace.v1.json)',
-  '  --qualified F   autopilot.qualified/1 file (default: $AUTOPILOT_QUALIFIED_FILE, else $HOME/.autopilot/qualified.v1.json; falls back to pace-roles.json when missing)',
+  '  --qualified F   autopilot.qualified/1 file (default: $AUTOPILOT_QUALIFIED_FILE, else $HOME/.autopilot/qualified.v1.json; falls back to routing-table.json#pace when missing)',
   '  --exclude k1,k2 Comma-separated engine keys to exclude',
   '  --scope S       Work scope; a cn_gate (Chinese-family restricted) seat is a candidate only with --scope mechanical',
   '  --now ISO       Clock for availability windows and seam-day dates (default: now)',
@@ -227,7 +229,10 @@ function loadPools(poolsPath = POOLS_PATH) {
 }
 
 function loadRoles(rolesPath = ROLES_PATH) {
-  return readJsonObject(rolesPath, 'pace-roles.json');
+  if (!rolesPath || rolesPath === ROLES_PATH) {
+    return loadRoutingPace();
+  }
+  return readJsonObject(rolesPath, PACE_SOURCE_LABEL);
 }
 
 function mergePools(pools, roles) {
@@ -549,7 +554,7 @@ function selectEngine({
     ? (typeof qualifiedSource === 'string' && qualifiedSource.trim() !== ''
       ? qualifiedSource
       : 'qualified.v1.json')
-    : 'pace-roles.json';
+    : PACE_SOURCE_LABEL;
 
   if (
     !pace
@@ -564,7 +569,7 @@ function selectEngine({
   const mergedPools = Object.fromEntries(Object.entries(mergePools(resolvedPools, resolvedRoles)).map(([name, entry]) => [name,
     entry && typeof entry === 'object' ? { ...entry, model: resolvedRoles.role_models?.[role]?.[entry.key] || entry.model } : entry]));
   const excluded = normalizeExclude(exclude);
-  // pace-roles.json `_disabled`: keys kept in the tables but never offered by the picker (operator: test before enabling).
+  // routing-table.json#pace `_disabled`: keys kept in the tables but never offered by the picker (operator: test before enabling).
   // kimi has no usage command: a dispatch-observed exhaustion (kimi-quota-observe.js) is unpickable until its reset.
   if (require('./lib/kimi-quota-observe').exhaustedKimi({ env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined })) excluded.add('kimi');
   const kimiBrokerAvailable = require('./lib/cursor-broker-client').brokerAvailable('kimi', { env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined });
@@ -1193,7 +1198,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
     : defaultQualifiedPath(env);
 
   let qualified = null;
-  let qualifiedSource = 'pace-roles.json';
+  let qualifiedSource = PACE_SOURCE_LABEL;
   let rawQualified = null;
   try {
     rawQualified = fs.readFileSync(qualifiedPath, 'utf8');

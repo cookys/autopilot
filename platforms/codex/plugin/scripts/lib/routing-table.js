@@ -1,7 +1,7 @@
 'use strict';
 // routing-table.js — single-source reader for scripts/lib/routing-table.json.
 //
-// Exports: load(), role(name), treeRole(name), seatPreference(), lanes(), ROUTING_TABLE_PATH.
+// Exports: load(), role(name), treeRole(name), seatPreference(), lanes(), pace(), poolMechRoute(), ROUTING_TABLE_PATH.
 // CLI:     node scripts/lib/routing-table.js role <name>
 //          node scripts/lib/routing-table.js tree-role <name>
 //
@@ -71,6 +71,26 @@ function lanes() {
   return l;
 }
 
+function pace() {
+  const p = load().pace;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    const err = new Error('routing-table: missing pace config');
+    err.code = 3;
+    throw err;
+  }
+  return p;
+}
+
+function poolMechRoute() {
+  const m = load().pool_mech_route;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) {
+    const err = new Error('routing-table: missing pool_mech_route config');
+    err.code = 3;
+    throw err;
+  }
+  return m;
+}
+
 function main(argv) {
   if (argv.length === 0 || argv[0] === '-h' || argv[0] === '--help') {
     process.stdout.write('usage: routing-table.js role <name> | tree-role <name>\n');
@@ -116,6 +136,8 @@ module.exports = {
   treeRole,
   seatPreference,
   lanes,
+  pace,
+  poolMechRoute,
   ROUTING_TABLE_PATH: DEFAULT_PATH,
 };
 

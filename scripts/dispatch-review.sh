@@ -81,7 +81,7 @@
 #                               #   the endpoint when its effective policy is cloud-fallback
 #                               #   (reviewer_on_engine_unavailable, else global on_engine_unavailable,
 #                               #   which defaults to cloud-fallback) and retreats once along
-#                               #   pace-roles.json fallback.reviewer (hydrogen -> grok -> glm -> agyclaude,
+#                               #   routing-table.json pace.fallback.reviewer (hydrogen -> grok -> glm -> agyclaude,
 #                               #   skipping implementer_family when known, never codex).
 #                               #   AUTOPILOT_ENDPOINT_PREPROBE=off skips the probe. Other seats are unchanged.
 #                               #   An agy reviewer whose call matches that tuple (model + runner
@@ -411,7 +411,7 @@ let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
 # via lib/seat-fallback.js (chain.json / runsDir / dispatch-branches.jsonl), never
 # assuming openai. When nothing can be inferred it defaults to `unknown`, and with
 # `unknown` the family guard skips nothing (GLM remains eligible). A retreat walks
-# pace-roles.json fallback.reviewer (hydrogen -> grok -> glm -> agyclaude), never choosing codex.
+# routing-table.json pace.fallback.reviewer (hydrogen -> grok -> glm -> agyclaude), never choosing codex.
 family_guard_bind() {
   if [ -n "${IMPLEMENTER_FAMILY:-}" ]; then
     return 0

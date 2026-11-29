@@ -10,8 +10,8 @@
  *    `ALERT_behind` or `behind_early` (`isBehindPaceRow` from pace-reading.js).
  * 2. Daily-run proxy fallback: otherwise count today's completed runs (in the
  *    Asia/Taipei calendar day) from the published read-only broker audit TSV
- *    (`/srv/<runner>-broker/audit.tsv`, configured in pace-roles.json
- *    `broker_audit` and overridable via AUTOPILOT_CURSOR_BROKER_AUDIT /
+ *    (`/srv/<runner>-broker/audit.tsv`, configured in routing-table.json
+ *    `pace.broker_audit` and overridable via AUTOPILOT_CURSOR_BROKER_AUDIT /
  *    AUTOPILOT_KIMI_BROKER_AUDIT). `expected_runs = daily_target * elapsed_day`
  *    and `behind = runs_today < expected_runs` (`basis = "proxy_runs"`).
  *    This proxy measures runs per day, not quota percent, and is retired

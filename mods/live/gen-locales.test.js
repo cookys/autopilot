@@ -8,12 +8,13 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const here = __dirname;
-const FILES = ['model.ts', 'tabs.ts', 'ui.ts', 'pane.tsx', 'band.tsx', 'band-onerow.ts', 'speedview.ts', 'register.ts', 'addrcomplete.ts', 'i18n.ts', 'shell.ts', 'consoletabs.ts', 'commandtab.ts', 'consolepages.ts', 'askpm.ts', 'pettab.ts', 'pages/frame.ts', 'pages/help.ts', 'pages/index.ts', 'pages/rows.ts', 'pages/quota-pick.ts', 'pages/quota.ts', 'pages/now.ts', 'pages/fleet.ts', 'pages/decide.ts', 'pages/review.ts', 'locales.ts', 'pages/dispatch.ts', 'pages/spend.ts', 'pages/metering.ts', 'pages/hygiene.ts', 'pages/room.ts'];
+const FILES = ['model.ts', 'tabs.ts', 'ui.ts', 'pane.tsx', 'band.tsx', 'band-onerow.ts', 'speedview.ts', 'register.ts', 'addrcomplete.ts', 'i18n.ts', 'shell.ts', 'consoletabs.ts', 'commandtab.ts', 'consolepages.ts', 'askpm.ts', 'askband.ts', 'pettab.ts', 'pages/frame.ts', 'pages/help.ts', 'pages/index.ts', 'pages/rows.ts', 'pages/quota-pick.ts', 'pages/quota.ts', 'pages/now.ts', 'pages/fleet.ts', 'pages/decide.ts', 'pages/review.ts', 'locales.ts', 'pages/dispatch.ts', 'pages/spend.ts', 'pages/metering.ts', 'pages/hygiene.ts', 'pages/room.ts'];
 function fixture(extra, mutate) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'genloc-'));
   const dir = path.join(root, 'live');
   fs.mkdirSync(path.join(dir, 'locales'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'pages'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'wide'), { recursive: true });
   fs.mkdirSync(path.join(root, 'tux'), { recursive: true });
   for (const f of FILES) fs.copyFileSync(path.join(here, f), path.join(dir, f));
   for (const f of ['en.json', 'zh-TW.json']) fs.copyFileSync(path.join(here, 'locales', f), path.join(dir, 'locales', f));

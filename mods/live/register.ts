@@ -1987,6 +1987,18 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       return
     }
     const id = framePageId()
+    if (id === 'decide' && k.kind === 'ask_move') {
+      const asks = asksFeed.rows() ?? []
+      if (asks.length > 0) {
+        askPaneCursor = Math.max(0, Math.min(asks.length - 1, askPaneCursor + k.by))
+        askPaneExpanded = false
+      }
+      return
+    }
+    if (id === 'decide' && k.kind === 'ask_expand') {
+      askPaneExpanded = !askPaneExpanded
+      return
+    }
     if (id === 'decide' && k.kind === 'scroll') {
       scrollPendingPane($, k.by * (k.page ? pendingScroll.detail.room : 1))
       return
@@ -2077,6 +2089,8 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     bgOpen: page === 'decide' && decideLocal.bgOpen === true,
     compactExpanded: page === 'decide' && decideLocal.compactExpanded === true,
     wide: bandWide,
+    askFocus: page === 'decide' && askPaneFocus,
+    askExpanded: page === 'decide' && askPaneExpanded,
   })
   if (act.kind !== 'none' && act.kind !== 'pass' && act.kind !== 'button') await frameKey($, act)
   return act
@@ -2134,6 +2148,9 @@ export async function startLive($: EngineInterface): Promise<void> {
   bandExpand = initialBandExpand('now')
   decideLayout = null
   decideMaxRows = 24
+  askPaneCursor = 0
+  askPaneExpanded = false
+  askPaneFocus = false
   markPaneClosed()
   panePlacementEpoch = 0
   pageView = {}
@@ -2541,6 +2558,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
           textMode: decideLocal.textMode, textBuf: decideLocal.textBuf, armed: decideLocal.armed === true,
           notice: decideLocal.stale === true && decideLocal.armed === true ? { kind: 'changed' } : null,
           source: decideCards === null && decideFeed.error() !== null ? { reason: decideFeed.error() ?? '', retrySec: 30 } : null,
+          asks: asksFeed.rows() ?? [],
+          askCursor: askPaneCursor,
+          askExpanded: askPaneExpanded,
         }
         const reviewCode = snap?.review?.code ?? null // LiveSnapshot.review is null when no review ran: every page is projected each draw (P5b), so this must not throw
         const pageOut = (n: number) => {
@@ -2654,7 +2674,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
         wideOverflow = wide.overflow
         const wideTree = WideBandTree(el, wide, (k) => { void paneKey($, k) }, panePlacementEpoch)
         // Folded (v74Open false): only the band itself; the ask strip draws once the operator opens the pane (like the one-row band below).
-        const askTree = v74Open ? buildAskTree(el, asksFeed.rows() ?? [], columns, bandNow, 'wide-ask') : null
+        const askTree = v74Open && pageNo !== 2 ? buildAskTree(el, asksFeed.rows() ?? [], columns, bandNow, 'wide-ask') : null
         return askTree === null ? wideTree : stackRows(el, [wideTree, askTree])
       }
       const onOneRowSegment = (id: BandSegmentId) => {
@@ -3032,6 +3052,10 @@ export function pageNeedsSteps(page: PageId): boolean {
 }
 // The framed page's tree. `boxRows` null: the Pane surface (the legacy / dock path, as before). A number: v7.4, the page drawn as a full-width box of that many rows (borders included) plus the tab row under it,
 // inside the AbovePrompt band (pane.tsx framedView). Same state, same renderers, same press handlers.
+let askPaneCursor = 0
+let askPaneExpanded = false
+let askPaneFocus = false
+
 async function paneTree($: EngineInterface, e: { props: any; surface: string }, legacy: boolean, boxRows: number | null, boxMaxRows: number | null = null): Promise<unknown> {
   if (boxRows === null) hostScrollHome($, e.props.scroll, paneTab)
   decideCols = paneWidth(e.props.bodyColumns)
@@ -3047,7 +3071,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     : undefined
   const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null)
   const askRowsRaw = asksFeed.rows()
-  const askRows = !legacy && askRowsRaw !== null && askRowsRaw.length > 0
+  const askRows = !legacy && panePage !== 'decide' && askRowsRaw !== null && askRowsRaw.length > 0
     ? askBandRows(askRowsRaw, boxRows !== null ? Math.max(20, decideCols - 4) : decideCols, frameNow)
     : undefined
   const tree = Pane(
@@ -3057,7 +3081,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout }, v74, onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree

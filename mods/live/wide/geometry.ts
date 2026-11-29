@@ -13,6 +13,15 @@ export const BAND_BODY_ROWS = 12 // content rows of the two columns (rows 2-13)
 export const PANE_COLS = 94 // the docked pane's width in W (host limit)
 export const PANE_BODY_COLS = PANE_COLS - 1 // 93: the host draws its drag bar in the first column
 
+export function bandRowsFor(hostRows?: number, promptRows = 5): number {
+  if (hostRows === undefined) return BAND_ROWS
+  return Math.max(BAND_ROWS, Math.floor(hostRows / 2) - promptRows)
+}
+
+export function bandBodyRowsFor(hostRows?: number, promptRows = 5): number {
+  return Math.max(BAND_BODY_ROWS, bandRowsFor(hostRows, promptRows) - (BAND_ROWS - BAND_BODY_ROWS))
+}
+
 export function wideNext(wasWide: boolean, cols: number, maxRows: number): boolean {
   if (!(maxRows >= WIDE_MIN_ROWS)) return false
   return wasWide ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS

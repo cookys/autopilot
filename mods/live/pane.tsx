@@ -221,7 +221,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   // free rows go to content first: a folded page (fleet lines, a pool's seats, spend details) is drawn open when the open body fits whole in the rows the surface has left, unless folded by key
   const unfold = view.expanded || view.folded === true ? undefined : page.id === 'fleet' ? (c: PageCtx) => fleetPageView(c, { ...view, expanded: true }) : page.id === 'quota' ? (c: PageCtx) => renderQuota(c, { ...view, expanded: true }) : page.id === 'spend' ? (c: PageCtx) => renderSpend(c, { ...view, expanded: true }) : undefined
   let bodyWin: BodyWindow = { from: 0, max: 0, room: 0 }
-  const rows: Row[] = frameRows(drawn, ctx, { onWindow: w => { bodyWin = w; frame.onWindow?.(page.id, w) }, ...(box ? { topAnchor: true as const } : {}), pages: frame.pages, ...(unfold === undefined ? {} : { unfold }), ...(frame.scroll === undefined ? {} : { scroll: frame.scroll }), ...(frame.askRows === undefined ? {} : { askRows: frame.askRows }) })
+  const rows: Row[] = frameRows(drawn, ctx, { onWindow: w => { bodyWin = w; frame.onWindow?.(page.id, w) }, ...(box ? { topAnchor: true as const } : {}), pages: frame.pages, ...(unfold === undefined ? {} : { unfold }), ...(frame.scroll === undefined ? {} : { scroll: frame.scroll }), ...(frame.askRows === undefined || page.id === 'decide' ? {} : { askRows: frame.askRows }) })
   const stripCount = effFrameRows <= 3 ? stripN : stripN + 1 // bottom border row (omitted at <= 3 rows) + tab strip
   // the action rows are exactly the ones the page returned (the frame pads nothing): only those rows may bind a `[x]` hint, never the body rows above them
   const avail = Math.max(0, effFrameRows - 1 - stripCount)

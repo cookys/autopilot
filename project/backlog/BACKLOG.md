@@ -126,22 +126,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PEER-REPORTED twgameproject 2026-11-20
 - **Pointer**: none
 
-### affected-suites 選取超過一半時沒有警告
-- **Id**: BL-0467
-- **Status**: open
-- **Since**: 2026-11-17
-- **Origin**: peer
-- **Reporter**: PM
-- **Report**: 01M7MW5VV0CK85HZ4AY57WPZ1Y
-- **Reply**: 2026-11-17 01M7MW3W1FBJ5Q006DH26FTWT3
-- **Problem**: watcher 合併只改幾個檔，affected-suites 卻選了 889/892，等於跑全套，沒有任何提示。
-- **Impact**: 推送延誤一小時以上，席位空等；靠人盯才會發現。
-- **Trigger**: ready；選取量超過 50% 就報警，並列出是哪個檔案的改動把全套拉進來
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: PEER-REPORTED PM 2026-11-17
-- **Pointer**: none
-
 ### 配速選擇器沒把超前／落後算進分數，候選也沒有 cursor
 - **Id**: BL-0468
 - **Status**: open
@@ -1922,20 +1906,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-16
 - **Pointer**: none
 - **Context**: skills/ceo-agent/SKILL.md near line 91: open-decision.js open lacks required --category; edit via profiles-hash-repin. ask-decision and permission-block have no category (uncategorized). BL-0320 is the separate DOA gap.
-
-### 選到一半以上套件時尖端驗證逾時而沒有判定
-- **Id**: BL-0461
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: 挑選幾乎涵蓋全部套件時，尖端驗證的 1800 秒上限跑不完，得到的是逾時而不是判定。挑選數達到一半時，應改跑全套，或把上限加長。
-- **Impact**: 驗證沒有判定就結束，過與不過都不知道。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: When the selector marks at least half the suites, tip verify hits its 1800s cap and returns timeout instead of a verdict. Run the full suite or raise the cap at that threshold. Related: BL-0407.
 
 ### D9 PM 專用驗證器：S4 檢查結尾行與快照執行、S9 統計抓漏數
 - **Id**: BL-0462

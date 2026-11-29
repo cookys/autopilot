@@ -230,11 +230,14 @@ function resetBelowTiers(st, contextTokens, cfg) {
 // Land gate (hooks/context-land-gate.js): the first directive fire of a tier in a cycle records its time here;
 // the Stop hook compares it with the handoff file's mtime. A refire inside the same cycle never re-arms the gate
 // (the tier's fire stays until a handoff is seen or the context falls back under the threshold).
-function recordLandFire(st, d, contextTokens) {
+function recordLandFire(st, d, contextTokens, tiers) {
   if (!d || !d.land) return;
   if (!st.landFire || typeof st.landFire !== 'object') st.landFire = {};
   if (st.landFire[d.tier]) return;
-  st.landFire[d.tier] = { at: Date.now(), ctx: contextTokens, blocks: 0, done: false };
+  // thr = the effective land threshold of this session (per-model / window scaled), so the Stop gate can
+  // tell a live T2/T3 from a stale fire without recomputing the tiers.
+  const thr = tiers && Number.isFinite(tiers[d.tier]) ? tiers[d.tier] : undefined;
+  st.landFire[d.tier] = { at: Date.now(), ctx: contextTokens, thr, blocks: 0, done: false };
 }
 function clearLandFire(st, tier) {
   if (st.landFire && st.landFire[tier]) delete st.landFire[tier];
@@ -437,7 +440,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
         st[d.tier === 't3' ? 'lastT3Context' : 'lastT2Context'] = contextTokens;
         process.stderr.write(`${d.message}\n`);
         onceMark(st, cfg, d);
-        recordLandFire(st, d, contextTokens);
+        recordLandFire(st, d, contextTokens, liveCfg);
         exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
       }
     } else {
@@ -504,7 +507,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
             st[d.tier === 't3' ? 'lastT3Context' : 'lastT2Context'] = tokens;
             process.stderr.write(`${d.message}\n`);
             onceMark(st, cfg, d);
-            recordLandFire(st, d, tokens);
+            recordLandFire(st, d, tokens, effCfg);
             exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
           }
         }

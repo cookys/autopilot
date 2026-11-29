@@ -583,7 +583,7 @@ emit_result() {
         GITCONFIG_DRIFT_KEYS="$gc_keys"
         if [ "$gc_rc" -eq 0 ]; then
           gc_oneline="${gc_keys//$'\n'/ }"
-          echo "WARNING: git config drift detected — worker changed: ${gc_oneline}; restored the original values" >&2
+          echo "WARNING: git config drift detected — worker changed: ${gc_oneline}; restored the original values except keys kept by the allowlist (see AUDIT lines)" >&2
         fi
       fi
     fi

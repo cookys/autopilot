@@ -3552,6 +3552,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_GITCONFIG_ALLOWLIST",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": "~/.config/autopilot/gitconfig-allowlist.tsv",
+      "readers": [
+        "scripts/lib/gitconfig-containment.sh"
+      ],
+      "doc": "scripts/lib/gitconfig-containment.sh",
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_GROK_AB_BASE_SHA",
       "kind": "env",
       "audience": "internal",

@@ -111,3 +111,11 @@ test('rail wiring pin: the normal-route gate sits after default model resolution
   const resolved = src.indexOf('--model is required for runner');
   assert.ok(gate > resolved && resolved > 0, 'check-lane must run after the default MODEL block');
 });
+
+test('rail wiring pin: cc-shim with no --endpoint is judged as an unknown endpoint (private lane fail-closed)', () => {
+  const src = fs.readFileSync(RAIL, 'utf8');
+  assert.match(src, /\[ -z "\$_dcg_ep" \] && \[ "\$IS_CCSHIM" -eq 1 \]; then _dcg_ep="\$RUNNER"/);
+  // the policy side: a Claude-named model on the bare runner name as endpoint is refused for a private lane
+  assert.strictEqual(check(['--lane', 'priv', '--engine', 'claude-opus-4-7', '--endpoint', 'cc-shim']).status, 3);
+  assert.strictEqual(check(['--lane', 'priv', '--engine', 'claude-opus-4-7']).status, 0, 'native Claude runner, no endpoint, still passes');
+});

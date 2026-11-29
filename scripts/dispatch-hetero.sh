@@ -4190,9 +4190,12 @@ fi
 # M1 data-class lane gate: after every runner default model is resolved, so the engine checked is
 # the one that will run (not the bare runner name). The endpoint is checked too: a Claude-named
 # model on a non-Claude endpoint still ships the prompt there.
-_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --engine "${MODEL:-$RUNNER}" ${ENDPOINT:+--endpoint "$ENDPOINT"} 2>&1 >/dev/null)" \
+# cc-shim without --endpoint still sends the prompt to ANTHROPIC_BASE_URL: judge it as an unknown endpoint (fail-closed).
+_dcg_ep="${ENDPOINT:-}"
+if [ -z "$_dcg_ep" ] && [ "$IS_CCSHIM" -eq 1 ]; then _dcg_ep="$RUNNER"; fi
+_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --engine "${MODEL:-$RUNNER}" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
   || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
-unset _dcg_msg
+unset _dcg_msg _dcg_ep
 
 if [ "${#SKILLS[@]}" -gt 0 ]; then
   for skill in "${SKILLS[@]}"; do

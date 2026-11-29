@@ -14,6 +14,7 @@ import { BAND_BODY_ROWS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
 import type { AskRow } from '../v74/feeds'
 import { formatAskItemRow, summarizeAsk } from '../askband'
 import { truncateToWidth } from '../model'
+import { t } from '../i18n'
 
 export type WideOpt = { label: string; detail: string; recommended: boolean }
 // awaiting: an answered card that waits on the operator's own steps (等你動手); `label` names what is being walked ("staging"), steps may carry `\n` for a forced line break
@@ -202,7 +203,7 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
     const num = String(start + idx + 1).padStart(2, ' ')
     const isLastWithMore = remaining > 0 && idx === visible.length - 1
     if (isLastWithMore) {
-      const more = `↓另 ${remaining} 張`
+      const more = t('wide.decide.more_cards', { n: remaining })
       const moreW = displayWidth(more)
       const leftRoom = Math.max(0, BAND_LIST_COLS - moreW - 1)
       const left = truncateToWidth(`${num}. ${c.title}`, leftRoom)

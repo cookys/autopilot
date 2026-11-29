@@ -1108,6 +1108,11 @@ export const EN: Record<string, string> = {
   "v74.e.kr_missing": "Candidates source missing: {why}",
   "v74.e.kr_ok": "Approve",
   "v74.e.kr_no": "Reject",
+  "ask.section_head": "── Asks ({n} unanswered) ",
+  "ask.no_answer": "(no answer yet)",
+  "ask.no_answer_short": "no answer",
+  "ask.band_label": "Asks: ",
+  "wide.decide.more_cards": "↓{n} more",
   "term.pending_decision": "Pending decision",
   "term.dispatch": "Dispatch",
   "term.review": "Review",
@@ -2253,5 +2258,10 @@ export const ZH_TW: Record<string, string> = {
   "term.just_now": "剛剛",
   "term.minutes_ago": "{n} 分鐘前",
   "term.expired": "已失效",
-  "term.hidden_detail": "細節已收合"
+  "term.hidden_detail": "細節已收合",
+  "ask.section_head": "── 我問 ({n} 未答) ",
+  "ask.no_answer": "（尚無答案）",
+  "ask.no_answer_short": "無答案",
+  "ask.band_label": "我問：",
+  "wide.decide.more_cards": "↓另 {n} 張"
 }

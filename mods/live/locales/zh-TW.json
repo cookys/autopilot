@@ -1103,5 +1103,10 @@
   "v74.e.kr_title": "候選教訓 {n} 則",
   "v74.e.kr_missing": "候選教訓讀不到：{why}",
   "v74.e.kr_ok": "核可",
-  "v74.e.kr_no": "退回"
+  "v74.e.kr_no": "退回",
+  "ask.section_head": "── 我問 ({n} 未答) ",
+  "ask.no_answer": "（尚無答案）",
+  "ask.no_answer_short": "無答案",
+  "ask.band_label": "我問：",
+  "wide.decide.more_cards": "↓另 {n} 張"
 }

@@ -35,7 +35,7 @@ const tailSegs = (c: { title: string; question: string }): Seg[] => { const t = 
 
 // ---- view state and the key reducer ----
 // DecideState (model.ts) carries picks, notes, sent and hold (the 10 s undo window, by card id); the rest is this page's own: which card shows in full, whether the others are folded, the note mode and its buffer, the focused option beyond a)–e)
-export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean }
+export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean }
 export const NO_NAV: DecideNav = { ...NO_DECIDE, cursor: 0, folded: false, textMode: false, textBuf: '', opt: null }
 export type DecideCtx = PageCtx & { decide?: DecideNav }
 export type DecideEffect = { kind: 'send'; id: string; line: string } | { kind: 'undo'; id: string } | { kind: 'fill'; text: string } | { kind: 'copy_url'; url: string } | null
@@ -965,7 +965,7 @@ function padRowTo(row: Row, width: number): Row {
   return w >= width ? cut : [...cut, seg(' '.repeat(width - w))]
 }
 
-function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = []): { body: Row[]; actions: Row[] } {
+function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = []): { body: Row[]; actions: Row[] } {
   const { t } = ctx
   const cols = ctx.size.cols
   const c = cards[cursor]
@@ -1124,7 +1124,9 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   while (leftShown.length < midRoom) leftShown.push(padRowTo([seg('')], leftW))
 
   const detailRows = buildDetail(rightW)
-  const rightShown = scrollDetail(detailRows, rightW, midRoom)
+  const rightTail = tailBlk.slice(0, Math.max(0, midRoom - 1)).map(r => padRowTo(r, rightW))
+  const detailRoom = Math.max(1, midRoom - rightTail.length)
+  const rightShown = [...scrollDetail(detailRows, rightW, detailRoom), ...rightTail]
 
   const body: Row[] = [...topBanners, headRow, sepRow]
   for (let i = 0; i < midRoom; i++) {
@@ -1133,7 +1135,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   return { body, actions }
 }
 
-function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = []): { body: Row[]; actions: Row[] } {
+function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = []): { body: Row[]; actions: Row[] } {
   const bodyCols = ctx.bodyColumns ?? ctx.size.cols
   const effMaxRows = ctx.maxRows ?? ctx.size.rows
   const mode = decideLayoutMode(bodyCols, nav.layoutMode ?? null)
@@ -1146,7 +1148,7 @@ function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, curso
   if (singleCol) {
     return renderBoxC(ctx, cards, nav, cursor, actions, topBanners)
   }
-  return renderBoxD(ctx, cards, nav, cursor, actions, topBanners)
+  return renderBoxD(ctx, cards, nav, cursor, actions, topBanners, tailBlk)
 }
 
 // The card fields the owner reads, with Ambiguous-width characters swapped for ASCII (render time only; the cards themselves stay as sent).
@@ -1211,14 +1213,17 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     // 等你動手 + 我問: the bottom of the body, directly above the action rows; the card box above gives way so the frame never cuts it
     const room = frameBodyRoom(ctx, sendRows.length + resultRow.length)
     const aw = awaitingBlockRows(v.awaiting, ctx, awaitingBodyCap(ctx, v.awaiting, room))
-    const navWithAsks = nav as DecideNav & { asks?: AskRow[]; askCursor?: number; askExpanded?: boolean }
-    const asks = navWithAsks.asks ?? []
+    const asks = nav.asks ?? []
     const askBlk: Row[] = asks.length > 0
-      ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, navWithAsks.askCursor ?? 0, navWithAsks.askExpanded ?? false).map(r => [seg(r)])
+      ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false).map(r => [seg(r)])
       : []
     const tailBlk = [...aw, ...askBlk]
+    const bodyCols = ctx.bodyColumns ?? ctx.size.cols
+    const effMaxRows = ctx.maxRows ?? ctx.size.rows
+    const isDualBox = cards.length > 1 && effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
     // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.
     const drawn = (blk: Row[]): { body: Row[]; actions: Row[] } => {
+      if (isDualBox) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, blk)
       const boxed = renderBoxV74(shrunk(ctx, blk.length), cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
       return { body: blk.length === 0 ? boxed.body : [...frameWrap(boxed.body, ctx).slice(0, Math.max(0, room - blk.length)), ...blk], actions: boxed.actions }
     }
@@ -1245,10 +1250,9 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const total = (): number => 1 + staleBanners.length + blocks.slice(first).reduce((n, b) => n + b.length, 0)
   while (total() > room && first < cursor) first++
   const listed = [head, ...staleBanners, ...blocks.slice(first).flat()]
-  const navWithAsks = nav as DecideNav & { asks?: AskRow[]; askCursor?: number; askExpanded?: boolean }
-  const asks = navWithAsks.asks ?? []
+  const asks = nav.asks ?? []
   const askBlk: Row[] = asks.length > 0
-    ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, navWithAsks.askCursor ?? 0, navWithAsks.askExpanded ?? false).map(r => [seg(r)])
+    ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false).map(r => [seg(r)])
     : []
   const tailBlk = [...aw, ...askBlk]
   if (tailBlk.length === 0) return { body: listed, actions }

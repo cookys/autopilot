@@ -1103,5 +1103,10 @@
   "v74.e.kr_title": "Candidates ({n})",
   "v74.e.kr_missing": "Candidates source missing: {why}",
   "v74.e.kr_ok": "Approve",
-  "v74.e.kr_no": "Reject"
+  "v74.e.kr_no": "Reject",
+  "ask.section_head": "── Asks ({n} unanswered) ",
+  "ask.no_answer": "(no answer yet)",
+  "ask.no_answer_short": "no answer",
+  "ask.band_label": "Asks: ",
+  "wide.decide.more_cards": "↓{n} more"
 }

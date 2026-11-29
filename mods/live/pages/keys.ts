@@ -3,13 +3,14 @@
 // 'pass' hands the key back to Claude Code (Esc interrupts the turn there); 'button' means the host's focused Button takes this Enter and the pane does nothing else with it.
 import { PET_KEY, PICK_KEYS, V74_KEY, V74_PAGES } from '../v74/contract'
 
-export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; wide?: boolean }
+export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; wide?: boolean; askFocus?: boolean; askExpanded?: boolean }
 export type KeyAction =
   | { kind: 'page'; to: string } | { kind: 'close' } | { kind: 'pass' } | { kind: 'button' } | { kind: 'submit' } | { kind: 'confirm' } | { kind: 'disarm' }
   | { kind: 'pick'; index: number } | { kind: 'text'; ch: string } | { kind: 'text_save' } | { kind: 'text_cancel' }
   | { kind: 'note' } | { kind: 'undo' } | { kind: 'prev' } | { kind: 'next' } | { kind: 'fill' }
   | { kind: 'move'; by: 1 | -1 } | { kind: 'cursor'; at: number } | { kind: 'fold' } | { kind: 'open' } | { kind: 'none' }
   | { kind: 'scroll'; by: 1 | -1; page: boolean } | { kind: 'style' } | { kind: 'expand' } | { kind: 'toggle_expand' } | { kind: 'toggle_ctx' } | { kind: 'copy_url' }
+  | { kind: 'ask_move'; by: 1 | -1 } | { kind: 'ask_expand' }
   | { kind: 'kreview'; verdict: 'approved' | 'rejected' } // 審查 候選教訓: a approves, x rejects the focused candidate (fleet 01M8ARXSD4)
 
 const pageForDigit = (key: string): string | undefined => {
@@ -25,11 +26,15 @@ const CARD_PAGES = new Set(['decide', 'todo'])
 export function routeKey(key: string, st: KeyState): KeyAction {
   if (!st.paneFocus) return { kind: 'pass' }
   if (st.textMode) return key === 'Enter' ? { kind: 'text_save' } : key === 'Escape' ? { kind: 'text_cancel' } : { kind: 'text', ch: key }
-  if (key === 'Escape') return st.page === 'decide' && (st.bgOpen === true || st.compactExpanded === true) ? { kind: 'expand' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
+  if (key === 'Escape') return st.page === 'decide' && st.askFocus === true && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && (st.bgOpen === true || st.compactExpanded === true) ? { kind: 'expand' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
   if (key === 'Tab' && st.wide === true) { const at = (V74_PAGES as readonly string[]).indexOf(st.page); return { kind: 'page', to: V74_PAGES[(at + 1) % V74_PAGES.length] } } // console v5 wide band: Tab cycles 1 -> 9 -> 1
   if (key === 'e' && st.wide === true && st.page !== 'decide') return { kind: 'toggle_ctx' } // console v5 wide pane: e opens / folds the context (來龍去脈); 待決 keeps its own e
   if (key === 'w') return { kind: 'toggle_expand' }
-  if (key === 'Enter') return st.focusedButton ? { kind: 'button' } : { kind: 'fold' }
+  if (key === 'Enter') return st.focusedButton ? { kind: 'button' } : st.page === 'decide' && st.askFocus === true ? { kind: 'ask_expand' } : { kind: 'fold' }
+  if (st.page === 'decide' && st.askFocus === true) {
+    if (key === 'ArrowUp' || key === 'k') return { kind: 'ask_move', by: -1 }
+    if (key === 'ArrowDown' || key === 'j') return { kind: 'ask_move', by: 1 }
+  }
   if (st.page === 'decide') {
     if (key === 'p' || key === 'n') return { kind: 'move', by: key === 'p' ? -1 : 1 }
     if (key === 'v') return { kind: 'style' }

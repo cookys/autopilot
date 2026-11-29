@@ -137,6 +137,17 @@ assert_not_contains "$OUT" "PM ledger tail" "absent ledger dir: nothing emitted"
 assert_not_contains "$OUT" "no-such-ledger-dir" "absent ledger dir: no error text"
 assert_contains "$OUT" "TAILMARK-user-turn" "absent ledger dir: restore intact"
 
+# --- 5d. current-week ledger wins even when an older-named weekly file has a newer mtime -------------
+WKDIR="$TEST_TMP/ledger-weeks"; mkdir -p "$WKDIR"
+printf -- '- 2026-11-16T10:00Z W46-STALE-LINE\n' > "$WKDIR/2026-W46-go-ledger.md"
+printf -- '- 2026-11-28T10:00Z W48-CURRENT-LINE\n' > "$WKDIR/2026-W48-go-ledger.md"
+touch -d '1 day ago' "$WKDIR/2026-W48-go-ledger.md"
+touch "$WKDIR/2026-W46-go-ledger.md"
+AUTOPILOT_PM_LEDGER_DIR="$WKDIR" checkpoint
+assert_contains "$OUT" "### PM ledger tail (2026-W48-go-ledger.md)" "ledger tail picks the file with the newest dated line, not the newest mtime"
+assert_contains "$OUT" "W48-CURRENT-LINE" "ledger tail carries the current-week line"
+assert_not_contains "$OUT" "W46-STALE-LINE" "stale touched week file is not read"
+
 # --- 6. over the cap: tree trimmed with a marker; stuck is not line-capped; untrusted text escaped
 mkfleet 'case "$*" in *--stuck*) echo "STUCKKEEP <b>y</b>";; *) i=0; while [ $i -lt 120 ]; do echo "BIGROW-$i <b>x</b>"; i=$((i+1)); done;; esac'
 checkpoint
@@ -157,7 +168,7 @@ assert_contains "$OUT" "TAILMARK-user-turn" "kill switch off: restore intact"
 # --- 8. full load (last: it leaves a dirty repo, a big model note and a long ledger behind): the body stays within BODY_CAP, the fleet suffix survives SessionStart, coverage = injected text ---------
 # stuck is uncapped (the 80-line case below). One short stuck row keeps this body inside BODY_CAP; the tree flood still hits its cap.
 mkfleet 'case "$*" in *--stuck*) echo "STUCKFULL-0 short";; *--tree*) i=0; while [ $i -lt 40 ]; do echo "TREEFULL-$i $(printf "t%.0s" $(seq 1 140))"; i=$((i+1)); done;; esac'
-i=1; while [ $i -le 30 ]; do printf -- '- 2026-11-12T10:%02dZ FULLLEDGER-%d %s\n' "$i" "$i" "$(printf 'l%.0s' $(seq 1 120))"; i=$((i+1)); done > "$LEDGER/2026-11-13-go-ledger.md"
+i=1; while [ $i -le 30 ]; do printf -- '- 2026-11-13T10:%02dZ FULLLEDGER-%d %s\n' "$i" "$i" "$(printf 'l%.0s' $(seq 1 120))"; i=$((i+1)); done > "$LEDGER/2026-11-13-go-ledger.md"
 touch "$LEDGER/2026-11-13-go-ledger.md"
 i=1; while [ $i -le 16 ]; do : > "$REPO/dirty-$(printf 'd%.0s' $(seq 1 100))-$i"; i=$((i+1)); done
 printf 'N%.0s' $(seq 1 6000) > "$AUTOPILOT_MODEL_HANDOFF_DIR/$SID.md"; touch -d '10 minutes ago' "$AUTOPILOT_MODEL_HANDOFF_DIR/$SID.md"

@@ -455,15 +455,40 @@ function renderPart(p) { return `### ${p.title}\n${p.body}\n`; }
 
 // PM go ledger (newest *-go-ledger.md in AUTOPILOT_PM_LEDGER_DIR, default ~/projects/pm/log). A lane without a PM
 // ledger has no such directory: nothing is emitted, and that is not an error.
+// The newest ledger is the one whose last dated line is newest, not the one with the newest mtime: an old weekly file
+// (2026-W46-go-ledger.md) that was touched later than the current one must not win. Only the tail of the 20 most
+// recently modified candidates is read; a file without a dated line ranks by mtime.
+const LEDGER_TAIL_BYTES = 8192;
+function lastLedgerStamp(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const buf = Buffer.alloc(Math.min(size, LEDGER_TAIL_BYTES));
+    fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+    const stamps = buf.toString('utf8').match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?/g);
+    return stamps ? stamps.reduce((a, b) => (b > a ? b : a)) : '';
+  } catch { return ''; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ } }
+}
+function newestLedgerName(dir) {
+  const candidates = [];
+  for (const n of fs.readdirSync(dir)) {
+    if (!/-go-ledger\.md$/.test(n)) continue;
+    candidates.push({ n, m: fs.statSync(path.join(dir, n)).mtimeMs });
+  }
+  candidates.sort((x, y) => y.m - x.m);
+  let newest = null;
+  for (const c of candidates.slice(0, 20)) {
+    c.stamp = lastLedgerStamp(path.join(dir, c.n));
+    if (!newest || c.stamp > newest.stamp || (c.stamp === newest.stamp && c.m > newest.m)) newest = c;
+  }
+  return newest ? newest.n : null;
+}
 function pmLedgerPart(cap) {
   const dir = process.env.AUTOPILOT_PM_LEDGER_DIR || path.join(os.homedir(), 'projects', 'pm', 'log');
-  let newest = null;
   try {
-    for (const n of fs.readdirSync(dir)) {
-      if (!/-go-ledger\.md$/.test(n)) continue;
-      const m = fs.statSync(path.join(dir, n)).mtimeMs;
-      if (!newest || m > newest.m) newest = { n, m };
-    }
+    const name = newestLedgerName(dir);
+    const newest = name && { n: name };
     if (!newest) return '';
     const lines = fs.readFileSync(path.join(dir, newest.n), 'utf8').split('\n').filter((l) => l.trim() !== '');
     if (!lines.length) return '';
@@ -976,7 +1001,7 @@ function recordCompactionPoint(opts = {}) {
 }
 
 module.exports = {
-  buildHandoff, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath,
+  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,
   AUTOCOMPACT_BUFFER_TOKENS, DEFAULT_GAP_TOKENS, DEFAULT_T2_TOKENS, BODY_CAP, SECTION_CAPS, INBOUND_BUDGET, inboundSection, HANDOFF_DEADLINE_MS,
 };

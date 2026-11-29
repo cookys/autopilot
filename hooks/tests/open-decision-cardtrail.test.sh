@@ -240,7 +240,7 @@ od redeliver --id "$CP"; assert_eq "$RC" 0 "(b) redeliver ignores card closed vi
 opencard "Q-OPEN?"; CO="$OUT"
 od done --id "$CO"; assert_eq "$RC" 2 "(c) done on open card: refused (exit 2)"
 assert_contains "$ERR" "$CO is open, not awaiting_operator_action" "(c) done on open card prints the open message"
-assert_not_contains "$ERR" "pending_dispatch" "(c) done on open card does not mention pending_dispatch"
+assert_not_contains "$(printf '%s\n' "$ERR" | head -n 1)" "pending_dispatch" "(c) done on open card: the refusal line does not mention pending_dispatch (the usage text below it may)"
 assert_eq "$(field "$CO" status)" "open" "(c) open card stays open"
 od done --id "$CO" --note "try bypass"; assert_eq "$RC" 2 "(c) done --note on open card: still refused (exit 2)"
 assert_contains "$ERR" "$CO is open, not awaiting_operator_action" "(c) done --note on open card still prints the open message"

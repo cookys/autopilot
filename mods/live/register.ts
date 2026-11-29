@@ -130,7 +130,7 @@ const FACTS_PRUNE_MS = 60_000
 const FACTS_TMP_STALE_MS = 5 * 60 * 1000
 const PANE_ID = 'autopilot-live'
 const V74_FRAME_MIN = 4
-const V74_FRAME_MAX = 28 // design S2..S10 measure 28 rows from ╭ to ╰ (26 body rows + both borders; r8 #6 had 27). V74_FRAME_MIN: the smallest v7.4 page frame (two borders and two inner rows, so 80x24 can open); under it only the band row draws
+// V74_FRAME_MAX is gone (operator 2026-11-29 via PM 01M8KBE3: 展開就用到 host 上限). The host's own maxRows is the only cap.
 const MAX_PATH_FILES = 256
 const MAX_RECEIPT_FILES = 64
 const MAX_CAMPAIGN_ROOTS = 8 // session-mode.js CAMPAIGN_ROOTS_MAX
@@ -248,6 +248,7 @@ function liveToDecideCard(d: LiveDecision): DecideCard | null {
   return {
     id: d.id, title: d.title ?? (d.question !== '' ? cutTitle(d.question) : d.id.slice(0, 8)), question: d.question, background: d.background,
     options: d.options.map(o => ({ label: o.label, detail: o.description, recommended: d.recommendation === o.label })),
+    ...(d.operator_steps !== undefined && d.operator_steps.length > 0 ? { operator_steps: d.operator_steps } : {}),
   }
 }
 const NO_V74_NAV: CardNav = { cursor: 0, picks: {}, notes: {}, noteMode: false }
@@ -2518,7 +2519,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
         ? t('band.onerow.remind_prefix') + curCard.question
         : snap?.band?.reason ?? (liveStale && snap?.text ? snap.text : null)
       const remState = liveStale ? 'stale' : dataStateOf(decideAgeMs, false, false)
-      const height = Math.min(Math.max(0, rows - 1), V74_FRAME_MAX) // total band height = height + 1 <= maxRows
+      const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
       const showBox = v74Open && height >= V74_FRAME_MIN
       const oneRowInput: OneRowInput = {
         reminder: { text: remText, cardId: curCard?.id ?? null, state: remState, hasRec: curCard?.options.some(o => o.recommended) ?? false },
@@ -3072,7 +3073,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null)
   const askRowsRaw = asksFeed.rows()
   const askRows = !legacy && panePage !== 'decide' && askRowsRaw !== null && askRowsRaw.length > 0
-    ? askBandRows(askRowsRaw, boxRows !== null ? Math.max(20, decideCols - 4) : decideCols, frameNow)
+    ? askBandRows(askRowsRaw, boxRows !== null ? Math.max(20, decideCols - 4) : decideCols, frameNow, { loc: tr })
     : undefined
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
@@ -3143,7 +3144,7 @@ async function decideAnswered($: EngineInterface, id: string): Promise<void> {
 }
 
 function buildAskTree(el: Parameters<typeof stackRows>[0], rows: Parameters<typeof askBandRows>[0], cols: number, nowMs: number, keyPrefix: string) {
-  const askRows = askBandRows(rows, cols, nowMs)
+  const askRows = askBandRows(rows, cols, nowMs, { loc: tr })
   if (askRows.length === 0) return null
   return el.Box({
     key: keyPrefix + '-band',

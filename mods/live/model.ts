@@ -69,6 +69,7 @@ export type LiveDecision = {
   kind?: string | null // `decide` | `go` -> 要你決定; `step` | `look` -> 要你做或看
   attachments?: string[]
   look_target?: LookTarget | null
+  operator_steps?: string[] // PM 01M8KBE3: open cards carry the owner's steps too (scripts/open-decision.js), drawn on the card
 }
 
 export const isStepCard = (d: LiveDecision): boolean => d.kind === 'step' || d.kind === 'look'
@@ -1130,6 +1131,7 @@ export function readDurableDecisionFiles(texts: readonly string[], want: { proje
         kind: optText(d.kind),
         attachments: parseAttachments(d.attachments),
         look_target: parseLookTarget(d.look_target),
+        operator_steps: parseOperatorSteps(d.operator_steps),
       } : null
       const order = seq++
       const awaiting: DurableAwaiting | null = id === null ? null : status === 'awaiting_operator_action'

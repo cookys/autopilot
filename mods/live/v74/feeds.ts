@@ -41,14 +41,20 @@ export const cutTitle = (text: string): string => {
 export function mergeDecideCards(list: readonly DecideCard[] | null, store: readonly DecideCard[]): DecideCard[] | null {
   if (list === null && store.length === 0) return null
   const storeTitles = new Map<string, string>()
-  for (const c of store) if (c.id !== '' && c.title !== '') storeTitles.set(c.id, c.title)
+  const storeSteps = new Map<string, string[]>()
+  for (const c of store) {
+    if (c.id !== '' && c.title !== '') storeTitles.set(c.id, c.title)
+    if (c.id !== '' && c.operator_steps !== undefined && c.operator_steps.length > 0) storeSteps.set(c.id, c.operator_steps)
+  }
   const seen = new Set<string>()
   const out: DecideCard[] = []
-  const push = (c: DecideCard, adoptStoreTitle: boolean): void => {
+  const push = (c: DecideCard, adoptStore: boolean): void => {
     if (c.id === '' || seen.has(c.id)) return
     seen.add(c.id)
-    const title = adoptStoreTitle ? storeTitles.get(c.id) : undefined
-    out.push(title !== undefined && title !== c.title ? { ...c, title } : c)
+    const title = adoptStore ? storeTitles.get(c.id) : undefined
+    const steps = adoptStore && (c.operator_steps === undefined || c.operator_steps.length === 0) ? storeSteps.get(c.id) : undefined
+    if (title === undefined && steps === undefined) { out.push(c); return }
+    out.push({ ...c, ...(title !== undefined && title !== c.title ? { title } : {}), ...(steps !== undefined ? { operator_steps: steps } : {}) })
   }
   for (const c of list ?? []) push(c, true)
   for (const c of store) push(c, false)
@@ -104,7 +110,9 @@ export function parseDecideList(json: string): DecideCard[] | null {
       }
     }
     if (options.length === 0) continue
-    out.push({ id, title, question, background, options })
+    // PM 01M8KBE3: the list entry may carry the card's operator steps; when absent, mergeDecideCards adopts them from the durable store.
+    const steps = Array.isArray(card.operator_steps) ? (card.operator_steps as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim() !== '') : undefined
+    out.push({ id, title, question, background, options, ...(steps !== undefined && steps.length > 0 ? { operator_steps: steps } : {}) })
   }
   return out
 }

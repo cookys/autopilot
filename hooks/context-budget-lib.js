@@ -81,7 +81,8 @@ function scaleTiers(cfg, inferredWindow) {
  * (default t2 scales down with the window, so only an explicit one can land there).
  */
 function unreachableT2Warning(cfg, window) {
-  if (!cfg || !cfg.explicitT2 || !(cfg.t2 > 0)) return null;
+  // A config-file t2 no longer sets T2 for a known window (t2_ratio x compaction point does); only env t2 can be unreachable.
+  if (!cfg || !cfg.envT2 || !(cfg.t2 > 0)) return null;
   if (!Number.isFinite(window) || window <= 0 || window >= BASE_WINDOW) return null;
   const { AUTOCOMPACT_BUFFER_TOKENS } = require('../scripts/lib/compaction-handoff.js');
   const point = window - AUTOCOMPACT_BUFFER_TOKENS;
@@ -96,11 +97,17 @@ function unreachableT2Warning(cfg, window) {
  * Defaults never scale UP; a window smaller than the 200K the defaults were calibrated for
  * still scales them DOWN (so T2 can never sit above the real ceiling).
  */
-function tiersForKnownWindow(cfg, window, seat) {
+function tiersForKnownWindow(cfg, window, seat, acw) {
   const ratio = Number.isFinite(window) && window > 0 ? Math.min(1, window / BASE_WINDOW) : 1;
-  const seatPct = seat && cfg.t2PctBySeat && Number.isFinite(cfg.t2PctBySeat[seat]) ? cfg.t2PctBySeat[seat] : null;
-  const t2 = (!cfg.envT2 && seatPct !== null && Number.isFinite(window) && window > 0)
-    ? Math.round(window * (seatPct / 100))
+  // T2 = effective compaction point x context_budget.t2_ratio (PM ruling 2026-11-29). The compaction point is the
+  // seat's autoCompactWindow when one is set (never above the model window), else the model window. Env
+  // AUTOPILOT_CONTEXT_BUDGET_T2 still wins; with no known window the configured t2 applies as before.
+  const point = Number.isFinite(window) && window > 0
+    ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
+  // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite t2Ratio
+  // (foreman-guard's subagent check) keeps the absolute-t2 behaviour.
+  const t2 = (!cfg.envT2 && point !== null && Number.isFinite(cfg.t2Ratio))
+    ? Math.round(point * cfg.t2Ratio)
     : (cfg.explicitT2 ? cfg.t2 : Math.round(cfg.t2 * ratio));
   return {
     ...cfg,

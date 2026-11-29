@@ -72,15 +72,15 @@ test('t1 >= t2 is named once in warnings; thresholds are not changed', () => {
   assert.deepStrictEqual(read({ context_budget: { t1: 200_000, t2: 0 } }).warnings, []);
 });
 
-test('unreachableT2Warning: only a user-set t2 past the compaction point of a <200k window', () => {
-  const w = unreachableT2Warning({ explicitT2: true, t2: 150_000 }, 150_000); // point = 117k
+test('unreachableT2Warning: only an env-set t2 past the compaction point of a <200k window', () => {
+  const w = unreachableT2Warning({ envT2: true, t2: 150_000 }, 150_000); // point = 117k
   assert.match(w, /t2 150k is past the compaction point 117k/);
   // negative controls
-  assert.strictEqual(unreachableT2Warning({ explicitT2: true, t2: 100_000 }, 150_000), null); // before the point
-  assert.strictEqual(unreachableT2Warning({ explicitT2: false, t2: 150_000 }, 150_000), null); // default scales down
-  assert.strictEqual(unreachableT2Warning({ explicitT2: true, t2: 300_000 }, 1_000_000), null); // big window
-  assert.strictEqual(unreachableT2Warning({ explicitT2: true, t2: 0 }, 150_000), null); // T2 off
-  assert.strictEqual(unreachableT2Warning({ explicitT2: true, t2: 150_000 }, null), null); // window unknown
+  assert.strictEqual(unreachableT2Warning({ envT2: true, t2: 100_000 }, 150_000), null); // before the point
+  assert.strictEqual(unreachableT2Warning({ envT2: false, t2: 150_000 }, 150_000), null); // default scales down
+  assert.strictEqual(unreachableT2Warning({ envT2: true, t2: 300_000 }, 1_000_000), null); // big window
+  assert.strictEqual(unreachableT2Warning({ envT2: true, t2: 0 }, 150_000), null); // T2 off
+  assert.strictEqual(unreachableT2Warning({ envT2: true, t2: 150_000 }, null), null); // window unknown
 });
 
 // Black box: the hook says it on stderr once per session, never changes exit code.
@@ -123,7 +123,7 @@ test('hook: t1 >= t2 warns once; a user t2 past the compaction point of a rememb
   assert.match(a.stderr, /t1 200000 >= t2 150000/);
   assert.doesNotMatch(b.stderr, /t1 200000/);
   const seed = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0, knownWindow: 150_000 };
-  const [c, d] = runHookTwice({ context_budget: { t2: 140_000 } }, {}, seed);
+  const [c, d] = runHookTwice({}, { AUTOPILOT_CONTEXT_BUDGET_T2: '140000' }, seed);
   assert.match(c.stderr, /past the compaction point/);
   assert.doesNotMatch(d.stderr, /past the compaction point/);
   // negative control: default t2 on the same 150k window is silent

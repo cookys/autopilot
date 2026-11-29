@@ -144,7 +144,7 @@ test('(b) & (c) PM hard block keeps blocking past 2 Stops until the handoff is w
     fs.mkdirSync(stateDir, { recursive: true });
     const fireAt = Date.now() - 5000;
     fs.writeFileSync(path.join(stateDir, `${sid}.json`), JSON.stringify({
-      landFire: { t2: { at: fireAt, blocks: 0, done: false } },
+      lastContext: 400000, landFire: { t2: { at: fireAt, ctx: 400000, thr: 300000, blocks: 0, done: false } },
     }));
     const handoffDir = path.join(sb.live, 'handoff');
 
@@ -178,7 +178,7 @@ test('(d) t2_hard_block=false reverts to old max-2-blocks behavior', () => {
     const stateDir = path.join(sb.work, 'state');
     fs.mkdirSync(stateDir, { recursive: true });
     fs.writeFileSync(path.join(stateDir, `${sid}.json`), JSON.stringify({
-      landFire: { t2: { at: Date.now() - 5000, blocks: 0, done: false } },
+      lastContext: 400000, landFire: { t2: { at: Date.now() - 5000, ctx: 400000, thr: 300000, blocks: 0, done: false } },
     }));
 
     const runGate = () => spawnSync(process.execPath, [GATE_HOOK], {

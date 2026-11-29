@@ -22,6 +22,8 @@ chmod 0700 "$LIVE" "$XDG"
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/claude" CLAUDE_PROJECT_DIR="$PROJ" AUTOPILOT_LIVE_DIR="$LIVE"
 export XDG_RUNTIME_DIR="$XDG" AUTOPILOT_CONTEXT_BUDGET_DIR="$TMP/state" CLAUDE_CODE_SESSION_ID="$SID"
 unset AUTOPILOT_CONTEXT_BUDGET_T1 AUTOPILOT_CONTEXT_BUDGET_T2 AUTOPILOT_CONTEXT_BUDGET_T3 AUTOPILOT_CONTEXT_BUDGET_STEP AUTOPILOT_CONTEXT_BUDGET_MODE
+# T2 is window x t2_ratio on a 1M seat (850k); these land-flow cases pin it to 150k by env, the window formula has its own cases at the end.
+export AUTOPILOT_CONTEXT_BUDGET_T2=150000
 HANDOFF="$LIVE/handoff/$SID.md"
 STATE="$TMP/state/$SID.json"
 
@@ -242,6 +244,40 @@ reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; w
 printf '{"session_id":"%s","cwd":"%s","source":"resume","hook_event_name":"SessionStart"}' "$SID" "$PROJ" | node "$REPO_ROOT/hooks/session-start.js" >/dev/null 2>&1
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && ok "(m4) first handoff after a restart: no dispatch" || bad "(m4) dispatches=$(ndisp) out=$out"
+
+# (n) T2 = effective compaction point x 0.85 (autoCompactWindow if set, else the model window); env T2 is unset here
+fire_w() {  # run the hook without the env T2 pin; prints the exit code
+  printf '%s' "$PAYLOAD" | env -u AUTOPILOT_CONTEXT_BUDGET_T2 node "$BUDGET" >/dev/null 2>"$TMP/fire.err"; echo $?
+}
+t2fired() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write((s.landFire&&(s.landFire.T2||s.landFire.t2))?"yes":"no")' "$STATE" 2>/dev/null || echo no; }
+set_window() {  # $1 = window size of the live file
+  node -e 'const f=process.argv[1],j=JSON.parse(require("fs").readFileSync(f,"utf8"));j.context_window.context_window_size=+process.argv[2];require("fs").writeFileSync(f,JSON.stringify(j))' "$LIVE/context/$SID.json" "$1"
+}
+reset; use_context 178000
+rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n1) 1M seat at 178k: no T2" || bad "(n1) rc=$rc fired=$(t2fired): $(cat "$TMP/fire.err")"
+reset; use_context 850000
+rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n2) 1M seat at 850k: T2 fires" || bad "(n2) rc=$rc fired=$(t2fired)"
+reset; use_context 177000; set_window 200000
+rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n3) 200k seat at 177k: T2 fires like before" || bad "(n3) rc=$rc: $(cat "$TMP/fire.err")"
+reset; use_context 160000; set_window 200000
+rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n3b) 200k seat at 160k: below 170k, no T2" || bad "(n3b) rc=$rc"
+printf '{"autoCompactWindow":320000}\n' > "$TMP/claude/settings.json"
+reset; use_context 271000
+rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n4a) autoCompactWindow 320k seat at 271k: no T2" || bad "(n4a) rc=$rc"
+reset; use_context 272000
+rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n4) autoCompactWindow 320k seat at 272k: T2 fires" || bad "(n4) rc=$rc fired=$(t2fired)"
+reset; use_context 272000; printf '{"context_budget":{"t2_ratio":0.5}}\n' > "$TMP/home/.autopilot/config.json"
+rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n5) context_budget.t2_ratio is read (0.5 of 320k = 160k)" || bad "(n5) rc=$rc"
+reset; use_context 150000
+rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n5b) t2_ratio 0.5: 150k is below 160k" || bad "(n5b) rc=$rc"
+# (n6) a config-file t2 (the old absolute 177k) no longer sets T2 on a known window
+reset; use_context 178000; printf '{"context_budget":{"t2":177000}}\n' > "$TMP/home/.autopilot/config.json"
+rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n6) config t2=177k on a 1M seat at 178k: superseded, no T2" || bad "(n6) rc=$rc"
+# (n7) a per-model autoCompactWindow (what /autocompact writes) is honoured from the first call
+printf '{"modelSettings":{"claude-opus-5":{"autoCompactWindow":320000}}}\n' > "$TMP/claude/settings.json"
+reset; use_context 271000; rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n7a) per-model autoCompactWindow 320k at 271k: no T2" || bad "(n7a) rc=$rc"
+reset; use_context 272000; rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n7) per-model autoCompactWindow 320k at 272k: T2 fires" || bad "(n7) rc=$rc"
+rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [context-land-gate]"; exit 0; }

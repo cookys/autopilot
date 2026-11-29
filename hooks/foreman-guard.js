@@ -473,7 +473,7 @@ function checkContextCeiling(payload) {
   if (w === null || tokenCount === null) return {};
   const budget = loadContextBudgetTiers();
   if (!budget || budget.mode === 'off') return {};
-  const tiers = tiersForKnownWindow(budget, w);
+  const tiers = tiersForKnownWindow({ ...budget, t2Ratio: null }, w); // subagent ceiling stays absolute t2 (scaled to its window)
   if (!(tiers.t2 > 0)) return {}; // t2 = 0 is "T2 off"
   if (tokenCount >= tiers.t2) {
     if (autocompactSet(payload)) return {}; // auto-compact handles it; same as context-budget's "keep working" T2

@@ -5,13 +5,13 @@
  * seat-fallback.js — canonical seat retreat order & implementer-family inference
  * (PM 01M7AHAM). Single source of truth shared by dispatch-review.sh,
  * dispatch-hetero.sh, and src/engine/autopilot-engine.js, reading
- * scripts/lib/pace-roles.json and scripts/lib/noncq-pools.json.
+ * scripts/lib/routing-table.json (`pace`) and scripts/lib/noncq-pools.json.
  *
  * Rules:
- *   - Reviewer retreat walks `fallback.reviewer` in pace-roles.json:
+ *   - Reviewer retreat walks `fallback.reviewer` in routing-table.json `pace`:
  *     hydrogen (agy, gemini-4-hydrogen-high) -> grok (grok, grok-4.7)
  *     -> glm (cc-shim --endpoint glm, glm-5.3) -> agyclaude (agy, claude-opus-5-5-medium).
- *   - Implementer retreat walks `priority.implementer` in pace-roles.json joined
+ *   - Implementer retreat walks `priority.implementer` in routing-table.json `pace` joined
  *     with noncq-pools.json + `role_models.implementer` (agy -> grok -> glm -> agyclaude).
  *   - `codex` never appears as an automatic retreat target for either seat.
  *   - Family guard skips rungs matching known implementer families; when
@@ -38,9 +38,10 @@ const { runsDir: defaultRunsDir } = require('./runtime-paths');
 const { recordedImplementerEngines } = require('./review-family-gate');
 const { sameEngine } = require('./engine-spelling');
 const { PACE_SCHEMA, freshReading } = require('./pace-reading');
+const { pace: loadRoutingPace } = require('./routing-table');
 const { readPaceFile, isLowStatus, mergePools } = require('../pace-select');
 
-const DEFAULT_ROLES_PATH = path.join(__dirname, 'pace-roles.json');
+const DEFAULT_ROLES_PATH = path.join(__dirname, 'routing-table.json');
 const DEFAULT_POOLS_PATH = path.join(__dirname, 'noncq-pools.json');
 
 const KNOWN_FAMILIES = new Set([
@@ -54,6 +55,17 @@ function readJsonSafe(filePath) {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (_err) {
     return null;
+  }
+}
+
+function loadRolesData(rolesPath) {
+  if (rolesPath && rolesPath !== DEFAULT_ROLES_PATH) {
+    return readJsonSafe(rolesPath) || {};
+  }
+  try {
+    return loadRoutingPace() || {};
+  } catch (_err) {
+    return {};
   }
 }
 
@@ -244,7 +256,7 @@ function buildFallbackRecord({ from, to, reason, demoted } = {}) {
  * plus demotion metadata.
  */
 function reviewerFallbackPlan(opts = {}) {
-  const roles = readJsonSafe(opts.rolesPath || DEFAULT_ROLES_PATH);
+  const roles = loadRolesData(opts.rolesPath);
   const poolsDoc = readJsonSafe(opts.poolsPath || DEFAULT_POOLS_PATH) || {};
   const rawList = roles && roles.fallback && Array.isArray(roles.fallback.reviewer)
     ? roles.fallback.reviewer
@@ -267,7 +279,7 @@ function reviewerFallbackPlan(opts = {}) {
 }
 
 /**
- * Ordered reviewer fallback rungs from pace-roles.json `fallback.reviewer`.
+ * Ordered reviewer fallback rungs from routing-table.json `pace.fallback.reviewer`.
  * Never returns `codex`; skips rungs whose family matches `implementerFamily`
  * and every rung refused by the operator-based cloud dispatch gate.
  */
@@ -276,11 +288,11 @@ function reviewerFallbackChain(opts = {}) {
 }
 
 /**
- * Ordered implementer fallback rungs from pace-roles.json `priority.implementer`
+ * Ordered implementer fallback rungs from routing-table.json `pace.priority.implementer`
  * plus demotion metadata.
  */
 function implementerFallbackPlan(opts = {}) {
-  const roles = readJsonSafe(opts.rolesPath || DEFAULT_ROLES_PATH) || {};
+  const roles = loadRolesData(opts.rolesPath);
   const poolsDoc = readJsonSafe(opts.poolsPath || DEFAULT_POOLS_PATH) || {};
   const poolIndex = buildPoolIndex(roles, poolsDoc);
   const keys = (roles.priority && Array.isArray(roles.priority.implementer))
@@ -312,7 +324,7 @@ function implementerFallbackPlan(opts = {}) {
 }
 
 /**
- * Ordered implementer fallback rungs from pace-roles.json `priority.implementer`
+ * Ordered implementer fallback rungs from routing-table.json `pace.priority.implementer`
  * joined with noncq-pools.json + `role_models.implementer`. Never returns `codex`.
  */
 function implementerFallbackChain(opts = {}) {

@@ -2626,7 +2626,7 @@ die_probe_unavailable() {
   exit 1
 }
 
-# BL-0435 / PM 01M7AHAM: one re-exec onto cloud_fallback_rung (or pace-roles priority.implementer
+# BL-0435 / PM 01M7AHAM: one re-exec onto cloud_fallback_rung (or routing-table.json pace.priority.implementer
 # when cloud_fallback_rung is unset; never codex) when pre-probe is unreachable or busy.
 # Returns 1 when this death stays engine_unavailable (ask, no rung, campaign, already retreated).
 # Does not return on a retreat: the child process's stdout is the result. Never invents a seat.

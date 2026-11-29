@@ -82,10 +82,10 @@ function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const md = fs.readFileSync(path.join(HERE, 'sketch.md'), 'utf8');
   const bs = blocks(md);
-  if (bs.length < 2) { console.error('expected 2 sketches, found ' + bs.length); process.exit(2); }
-  const names = ['wide-209x49', 'narrow-83'];
+  if (bs.length < 3) { console.error('expected 3 sketches, found ' + bs.length); process.exit(2); }
+  const names = ['wide-209x49', 'narrow-83', 'wide-209-proportional'];
   let failed = false;
-  bs.slice(0, 2).forEach((b, i) => {
+  bs.slice(0, 3).forEach((b, i) => {
     for (const [tn, t] of Object.entries(THEMES)) {
       const ansi = b.lines.map(l => colorize(l, t)).join('\n') + '\n';
       const g = spawnSync(process.execPath, [GRID], { input: ansi, encoding: 'utf8', maxBuffer: 1 << 26 });

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Mechanical unpinned work on a listed seat routes to the shed target and reports its run id.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 # 517d70c68: every dispatch needs an open Fleet-Task (the precondition fails first as precondition_failed otherwise).
 # Give the suite one through a stub fleet, never the real fleet.
 SH_FLEET="$TEST_TMP/sh-fleet-open"

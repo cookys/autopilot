@@ -2,6 +2,7 @@
 # Structured provider-error evidence on dispatch-hetero (owner d-8e9de3b3, option A).
 # RED at 740f48841: cc-shim 529 envelope and opencode APIError were engine_unavailable from log text and had no provider_error key (2 failed, 1 passed).
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
   AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true

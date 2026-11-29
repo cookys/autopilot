@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Optional rc-alarm dispatch integration; all runner and fleet programs are local stubs.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 unset AUTOPILOT_RC_ALARM_LABEL AUTOPILOT_RC_ALARM_OWNER
 TEST_NAME=dispatch-hetero-rc-alarm
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"

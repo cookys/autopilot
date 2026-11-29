@@ -5,6 +5,7 @@
 # the way claude would at the end of a turn. Each check also runs against a deliberately broken copy of the
 # rail (a symlink farm of the plugin tree with one file changed): the broken copy must make it fail.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 REAL_SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 export DISPATCH_QUIET=1
 export TMPDIR="$TEST_TMP/tmp"; mkdir -p "$TMPDIR"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Capacity table admission at dispatch selection; all runners and tables are fixtures.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 TEST_NAME=dispatch-hetero-engines-table
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 export AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json"

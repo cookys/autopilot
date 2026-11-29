@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Integration coverage for the registry around an actual dispatch, with no model calls.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 export AUTOPILOT_TEST_CN_GATE_OFF=1 DISPATCH_QUIET=1 AUTOPILOT_ENDPOINT_PREPROBE=off
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/state/runs"
 export AUTOPILOT_HETERO_RUNS_DIR="$TEST_TMP/state/hetero-runs"

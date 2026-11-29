@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 enable_legacy_scorecard_test_projection
 
 echo "--- Setting up contract dispatch test environment ---"

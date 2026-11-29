@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # BL-0099: with a controlling tty, job control must not stop a worker that reads /dev/tty.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 command -v script >/dev/null 2>&1 || { echo "SKIP: script(1) missing"; exit 0; }
 

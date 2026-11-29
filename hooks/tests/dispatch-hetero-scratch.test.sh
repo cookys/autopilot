@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Restricted operator scratch isolation uses stub Claude only.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 
 TEST_NAME="dispatch-hetero-scratch"
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"

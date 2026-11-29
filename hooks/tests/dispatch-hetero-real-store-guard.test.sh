@@ -5,6 +5,7 @@
 # write strikes or passive-capture events into the default store.
 # Incident 2026-10-19: a hand-run fake runner polluted ~/.autopilot strikes.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH AUTOPILOT_STRIKE_WRITER \

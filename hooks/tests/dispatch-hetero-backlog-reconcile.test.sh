@@ -4,6 +4,7 @@
 # A repo without .hippo/repo.toml keeps the previous accept path. A store edit that
 # leaves reconcile green is accepted. Fake runner only.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 require_hippo_or_skip dispatch-hetero-backlog-reconcile
 . "$(dirname "$0")/lib/hippo-sandbox.sh"
 hs_setup

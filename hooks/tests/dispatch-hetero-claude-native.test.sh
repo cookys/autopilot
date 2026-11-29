@@ -7,6 +7,7 @@
 #   (d) a --yes-style flag on the command line does not bypass the gate
 # HETERO_SCRIPT overrides the script under test (used to show the suite RED against the unmodified script).
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 SCRIPT="${HETERO_SCRIPT:-$REPO_ROOT/scripts/dispatch-hetero.sh}"
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"

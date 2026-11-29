@@ -7,6 +7,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # plain worker log (which carries no token counts). Seam: a stub `claude` on PATH whose
 # stdout IS the envelope; own temp dirs; no real claude is started.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"

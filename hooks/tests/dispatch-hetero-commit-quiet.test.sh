@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Commit-quiescence supervision (--commit-quiet-secs) for dispatch-hetero.sh implement stage.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \

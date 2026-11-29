@@ -18,6 +18,7 @@ function runGuard(payload, env = {}) {
       AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: '',
       AUTOPILOT_MECHANICAL_REROUTE: 'off',
       AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G',
+      AUTOPILOT_PARENT_RUN_ID: 'test-parent-run', // a child run is not re-gated on the live state of a real fleet task
       ...env,
     },
   });
@@ -93,7 +94,7 @@ test('falls back to worker-level default when agent frontmatter has no model and
       },
     });
     assert.equal(res.status, 0);
-    assert.equal(res.json?.hookSpecificOutput?.permissionDecision, 'allow');
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny'); // the worker-default path rewrites the input and no longer states an explicit allow
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });

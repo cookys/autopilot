@@ -40,6 +40,7 @@ const EXCLUDED_FILE = /\.test\.js$/;
 const WHITELIST = {
   'hooks/_shared/fleet-seat.js': 1,
   'hooks/_transcript-timing-probe.js': 1,
+  'hooks/agent-dispatch-shed.js': 2, // default-param env for in-process readers, never serialised
   'hooks/ask-decision.js': 2,
   'hooks/audit-log.js': 1,
   'hooks/capture-payload.js': 1,
@@ -48,7 +49,7 @@ const WHITELIST = {
   'hooks/dirty-protected-paths.js': 1,
   'hooks/dispatch-model-guard.js': 4,
   'hooks/failure-escalation.js': 1,
-  'hooks/fleet-dispatch-class.js': 1,
+  'hooks/fleet-dispatch-class.js': 2, // readBurnMoreSignal + orderTargets read it in-process
   'hooks/fleet-quota-wait-guard.js': 3,
   'hooks/fleet-send-work-order-guard.js': 1,
   'hooks/inbox-drain-gate.js': 1,

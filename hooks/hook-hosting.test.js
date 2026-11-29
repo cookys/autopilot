@@ -320,7 +320,10 @@ function fakeWatcher(live) {
 // the writer block a current-install watcher records (the stand-in's argv names another root, so the record must carry ours)
 function ownPluginIdentity() {
   const root = fs.realpathSync(path.join(__dirname, '..'));
-  return { plugin_root: root, plugin_version: JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version };
+  return {
+    plugin_root: root, plugin_version: JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version,
+    plugin_code_version: require('../src/status/watcher-identity').readCodeVersion(root), // a record without it counts as a stale watcher
+  };
 }
 function seedAutostart(live, cwd, pid) {
   const name = crypto.createHash('sha1').update(cwd).digest('hex').slice(0, 16);

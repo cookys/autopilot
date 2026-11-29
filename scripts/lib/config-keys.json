@@ -7171,6 +7171,19 @@
       "summary": "Seconds between runs watcher polls (positive integer)."
     },
     {
+      "name": "AUTOPILOT_LANE_MISROUTE_GUARD",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "on",
+      "readers": [
+        "hooks/lane-misroute-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"off\" to stop the hook that tells a seat to reply misroute when a fleet dispatch belongs to another lane per references/lane-ownership.json."
+    },
+    {
       "name": "AUTOPILOT_SCHEDULED_WAKEUP_GUARD",
       "kind": "env",
       "audience": "user",

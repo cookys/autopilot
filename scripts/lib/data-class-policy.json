@@ -4,6 +4,5 @@
     "families": ["anthropic", "openai", "google", "xai"]
   },
   "deny_families": ["zhipu", "moonshot", "minimax", "alibaba", "deepseek", "meituan", "qoder"],
-  "deny_names": ["glm", "zhipu", "kimi", "moonshot", "minimax", "abab", "qwen", "deepseek", "longcat", "qoder"],
-  "seat_preference": ["glm-5.3", "haiku", "sonnet", "grok-4.7", "gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-high", "gpt-6-astra"]
+  "deny_names": ["glm", "zhipu", "kimi", "moonshot", "minimax", "abab", "qwen", "deepseek", "longcat", "qoder"]
 }

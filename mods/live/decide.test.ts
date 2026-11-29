@@ -955,3 +955,18 @@ test('sendNow + appendSendLog: rejected prompt.submit writes one post_refused JS
     reason: 'Prompt not submitted: test',
   })
 })
+test('DECIDE draft preserved across 3 list refreshes and card reordering', () => {
+  const zh = makeT('zh-TW')
+  const draft = '尚未送出的草稿內容'
+  const v = view({ notes: { 'd-4290499d': draft } })
+  const refreshes: LiveDecision[][] = [
+    THREE,
+    [THREE[1], THREE[0], THREE[2]], // reordered
+    [THREE[2], THREE[0]],           // another card closed
+  ]
+  for (let i = 0; i < refreshes.length; i++) {
+    const ls = decideTabLines(snapOf(refreshes[i]), ctxOf(zh, 76, v))
+    const field = ls.find(l => l.field?.key === 'note:d-4290499d')?.field
+    expect(field?.value, `refresh ${i + 1} keeps draft`).toBe(draft)
+  }
+})

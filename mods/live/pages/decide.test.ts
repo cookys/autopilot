@@ -677,6 +677,24 @@ test('three columns (≥160 cols): separators align at 41 and cols-67 on every g
   for (const x of grid) expect(x.indexOf('│', x.indexOf('│') + 1), '159x30: below 160 the layout stays two columns').toBe(-1)
 })
 
+// Review F2 (autopilot, PM 01M8KBE3): when the first 等你動手 card has many steps and the column is short, 我問 must
+// never be clipped to a bare heading: the right column either shows heading + at least one item, or draws no 我問 at all.
+test('three columns: a long 等你動手 cannot leave 我問 as a bare heading (160x30, 14 steps)', () => {
+  const cards = Array.from({ length: 3 }, (_, i) => ({ id: 'd-f2' + i, title: '合併計畫 ' + i, question: '要不要合併這一輪的修正？', background: null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }))
+  const aw = [{ id: 'd-f2aw', title: '換零件', question: '換零件？', operator_steps: Array.from({ length: 14 }, (_, i) => '步驟 ' + (i + 1) + '：把機櫃第二槽的零件依手冊順序處理完畢並回報') }]
+  const asks = [
+    { at: '2026-11-29T08:20:00Z', status: '未答', ask: '部署腳本是否需要手動切換環境變數？', answer: null },
+    { at: '2026-11-29T08:00:00Z', status: '未答', ask: '快取預熱腳本要跑多久？', answer: null },
+  ]
+  const stamp = Date.parse('2026-11-29T09:00:00Z')
+  const ctx = { live: null, console: null, size: { cols: 160, rows: 30 }, t, nowMs: stamp, box: true, maxRows: 30, decide: { ...NO_NAV, picks: {}, notes: {}, asks }, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+  const texts = decidePage.render(ctx).body.map(r => r.map(s => s.text).join(''))
+  const right = texts.map(x => { const i1 = x.indexOf('│'); const i2 = i1 < 0 ? -1 : x.indexOf('│', i1 + 1); return i2 < 0 ? '' : x.slice(i2 + 1) }).join('\n')
+  const hasHead = right.includes('我問')
+  const hasItem = right.includes('快取預熱腳本要跑多久？') || right.includes('部署腳本')
+  expect(hasHead && !hasItem, '160x30: 我問 is never drawn as a bare heading').toBe(false)
+})
+
 // PM dispatch 01M89K7N1W: card d-661d1428 had circled numbers in its title; the owner's terminal draws them two cells, the page counted one, the text after them overlapped.
 test('ambiguous-width glyphs: circled numbers in a card title are drawn narrow, so no row holds one and every row fits the pane', () => {
   const cards = [{ id: 'd-661d1428', title: '區塊:②Omni 8步…唇形對 ③PDD', question: '※ 要不要合併？ → 選項 ○ ★ “引號”…', background: null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '' }] }]

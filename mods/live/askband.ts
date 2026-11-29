@@ -14,7 +14,7 @@ const MAX_NARROW_ITEMS = 3
 // PM 01M8KBE3 (2026-11-29): 我問 lists only what the operator asked and the PM has not answered — at most 4, nothing older
 // than a day. A row with no linked reply reads 未答 even months later on a host without linked replies (scripts/pm-ask.js
 // statusOf, replyCutoff null), so the age cut lives here too, not only in the CLI.
-const MAX_OPEN_ITEMS = 4
+export const MAX_OPEN_ITEMS = 4
 const OPEN_ASK_MAX_AGE_MS = 24 * 60 * 60 * 1000
 export function openAskRows(rows: AskRow[], nowMs: number): AskRow[] {
   return rows.filter(r => r.status === '未答' && Date.parse(r.at) >= nowMs - OPEN_ASK_MAX_AGE_MS)
@@ -129,8 +129,10 @@ export function askBlockRows(
   const prefix = GLYPHS.structure.rule.repeat(2) + ' ' + loc('ask.section_head', { n: shown.length })
   const fill = Math.max(0, cols - displayWidth(prefix))
   const out: string[] = [prefix + GLYPHS.structure.rule.repeat(fill)]
-  if (askExpanded && rows[askCursor] !== undefined) {
-    const sel = rows[askCursor]
+  // the cursor indexes the DRAWN list (open, capped), never the raw feed: a row that filtered out (answered,
+  // stale) or sits past the cap must not expand under a cursor that points at it (review F1, PM 01M8KBE3).
+  if (askExpanded && shown.length > 0) {
+    const sel = shown[Math.max(0, Math.min(askCursor, shown.length - 1))]
     let cur = '  '
     for (const ch of summarizeAsk(sel.ask)) {
       if (displayWidth(cur) + displayWidth(ch) > cols) {
@@ -149,6 +151,8 @@ export function askBlockRows(
     if (opts.maxRows !== undefined && out.length + item.length > opts.maxRows) break
     out.push(...item)
   }
+  // no whole item fits the budget: draw nothing, not a bare heading the operator cannot read (review F2)
+  if (out.length === 1) return []
   return out
 }
 

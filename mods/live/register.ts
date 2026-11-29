@@ -104,7 +104,7 @@ import type { DecideLayoutMode } from './pages/layout'
 import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
 import { ASKS_LIST_TAIL, cutTitle, makeAsksFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
-import { askBandRows } from './askband'
+import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { offerTodo, pickIndex, pickKeys, PICK_KEYS, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
@@ -1989,9 +1989,10 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
     }
     const id = framePageId()
     if (id === 'decide' && k.kind === 'ask_move') {
-      const asks = asksFeed.rows() ?? []
-      if (asks.length > 0) {
-        askPaneCursor = Math.max(0, Math.min(asks.length - 1, askPaneCursor + k.by))
+      // the cursor walks the DRAWN list (open, capped), the same clip askBlockRows uses (review F1)
+      const open = openAskRows(asksFeed.rows() ?? [], Date.now())
+      if (open.length > 0) {
+        askPaneCursor = Math.max(0, Math.min(Math.min(open.length, MAX_OPEN_ITEMS) - 1, askPaneCursor + k.by))
         askPaneExpanded = false
       }
       return

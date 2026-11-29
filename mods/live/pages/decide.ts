@@ -1159,7 +1159,10 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     const colW = three.rightW
     const blank: Row = padRowTo([seg('')], colW)
     const awRows = three.aw.map(r => padRowTo(r, colW)).slice(0, Math.max(0, midRoom - 1))
-    const askShown = three.ask.map(r => padRowTo(r, colW)).slice(0, Math.max(0, midRoom - awRows.length))
+    // 我問 needs its heading plus at least one item row: if 等你動手 ate the column down to a single row, drop the block
+    // rather than draw a bare heading with no ask under it (review F2, PM 01M8KBE3)
+    const askRoom = Math.max(0, midRoom - awRows.length)
+    const askShown = askRoom >= 2 ? three.ask.map(r => padRowTo(r, colW)).slice(0, askRoom) : []
     const gap = Math.max(0, midRoom - awRows.length - askShown.length)
     const rightCol: Row[] = [...awRows, ...Array.from({ length: gap }, () => blank), ...askShown]
     while (rightCol.length < midRoom) rightCol.push(blank)

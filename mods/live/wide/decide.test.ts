@@ -314,3 +314,24 @@ test('ask-pane: narrow askBlockRows (40 cols) wraps whole questions, lists only 
   const stale: AskRow[] = [{ at: '2026-11-01T08:20:00Z', status: '未答', ask: '超過一天的未答不算。', answer: null }]
   expect(askBlockRows(stale, 40, false, 0, false, { nowMs })).toEqual([]) // older than 24h: not open
 })
+
+test('ask-pane: Enter expands the DRAWN row (review F1); a heading with no room for an item is not drawn either (F2)', () => {
+  const nowMs = Date.parse('2026-11-29T09:00:00Z')
+  // the newest feed row is 已答: the list shows the two 未答, so cursor 0 must expand the first 未答, never the hidden 已答 row
+  const rows: AskRow[] = [
+    { at: '2026-11-29T08:30:00Z', status: '已答', ask: '已答：資料庫遷移進度如何？', answer: '已上線' },
+    { at: '2026-11-29T08:20:00Z', status: '未答', ask: '第一則未答：快取預熱腳本要跑多久？', answer: null },
+    { at: '2026-11-29T08:00:00Z', status: '未答', ask: '第二則未答：金絲雀要不要再跑一次？', answer: null },
+  ]
+  const expanded = askBlockRows(rows, 40, false, 0, true, { nowMs })
+  const text = expanded.map(r => r.trimStart()).join('')
+  expect(text).toContain('快取預熱腳本要跑多久？')
+  expect(text).not.toContain('資料庫遷移進度如何') // a row the list hides never expands under the cursor
+  // a cursor past the drawn list clamps to its last item instead of falling off the list
+  const tail = askBlockRows(rows, 40, false, 9, true, { nowMs })
+  expect(tail.map(r => r.trimStart()).join('')).toContain('金絲雀要不要再跑一次？')
+  // F2: 2 rows of budget fit no whole item -> the block draws nothing (a bare heading carries no ask)
+  expect(askBlockRows(rows, 40, true, 0, false, { nowMs, maxRows: 2 })).toEqual([])
+  // with 4 rows of budget the heading plus the first whole item fits
+  expect(askBlockRows(rows, 40, true, 0, false, { nowMs, maxRows: 4 }).length).toBeGreaterThan(1)
+})

@@ -126,22 +126,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PEER-REPORTED twgameproject 2026-11-20
 - **Pointer**: none
 
-### 配速選擇器沒把超前／落後算進分數，候選也沒有 cursor
-- **Id**: BL-0468
-- **Status**: open
-- **Since**: 2026-11-17
-- **Origin**: peer
-- **Reporter**: PM
-- **Report**: 01M7MP7R
-- **Reply**: unknown
-- **Problem**: pace 選擇只看剩餘額度，沒讀 pace.v1.json 的 ahead/behind；cursor 等額度充足的引擎不在候選裡。
-- **Impact**: 已超前的引擎繼續被選，落後的額度到重置時浪費掉。
-- **Trigger**: ready；由非 codex 引擎實作
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: PEER-REPORTED PM 2026-11-17
-- **Pointer**: none
-
 ### 三支測試套件只在負載下紅，單獨跑綠
 - **Id**: BL-0414
 - **Status**: open

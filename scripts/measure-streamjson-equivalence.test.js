@@ -121,7 +121,8 @@ test('analyze: a renamed hetero marker stops the instrument (exit 3), it never b
   rm(d);
 });
 
-function runEnv(fx) { return Object.assign({}, process.env, fx.env); }
+// A seat running this suite may carry the token-seat marker; the claude shim under test has no token, so it must not inherit it.
+function runEnv(fx) { const base = Object.assign({}, process.env); delete base.AUTOPILOT_TOKEN_SEAT; return Object.assign(base, fx.env); }
 function runArgs(alias, out, extra) { return ['run', '--alias', alias, '--profile', 'P2', '--pairs', '2', '--control-pairs', '1', '--out', out].concat(extra || []); }
 
 test('N9 good: run via the claude shim: purpose registered, files written, no token anywhere, resume skips finished runs, analyze PASS', () => {

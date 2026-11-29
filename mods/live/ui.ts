@@ -1102,11 +1102,12 @@ export const barValue = (cells: number): Frag => frag([sg(GLYPHS.chart.meterOn.r
 // r11: the chosen decision answer (bold, the success colour; the recommended star keeps the attention colour) and the frame border while the pane holds the keyboard. The lint keeps bold and colour keys in this file.
 export const pickedTone = (): Partial<Seg> => ({ color: PALETTE.done, bold: true })
 export const heldBorder = (): { color: string | undefined; bold: boolean | undefined; dimColor: boolean | undefined } => drawSeg({ text: '', color: PALETTE.here, bold: true })
-// 256-colour terminals: CC quantizes theme keys to the xterm cube, and two keys land under the 3:1 non-text bar (claude #d77757 -> 174 #d78787 = 2.73 on light,
-// inactive #626262 = 2.73 on dark). Neither theme is known to the mod, so in 256 mode the pane sends one exact cube colour that clears 3:1 on both:
-// claude -> 131 #af5f5f (4.54 light, 4.4 dark), inactive and dim -> 243 #767676 (4.54 light, 4.4 dark). Truecolor keeps the theme keys (COLORTERM truecolor|24bit, read once at session.start).
+// 256-colour terminals: CC quantizes a theme key to the xterm cube, but it quantizes the key of the ACTIVE theme, so the two themes land on two different
+// cube colours and each clears the 4.5 text bar: inactive is #999999 dark -> 246 #949494 (5.50 on #1e1e1e) and #666666 light -> 241 #626262 (6.10 on #ffffff).
+// (B114 real shots, both themes, 2026-11-29; the pane's own old fixed grey #767676 is 3.67 on #1e1e1e and fails the text bar even though it clears 3:1.)
+// Only `claude` still needs the swap: the pane draws the frame/`here` mark with it and its light-256 form #d78787 is 2.73 on white, under the 3.0 non-text bar,
+// while 131 #af5f5f clears 3.0 on both (4.54 light, 3.67 dark) - it is never body text. Truecolor keeps the theme keys (COLORTERM truecolor|24bit, read once at session.start).
 export const CLAUDE_256 = '#af5f5f'
-export const INACTIVE_256 = '#767676'
 // the mod has no `process`: register.ts reads COLORTERM once at session.start through `$.env.get` and hands the answer to setTruecolor
 let truecolor = true // until session.start has read COLORTERM the theme keys stand (tests and any host that never asks)
 export const setTruecolor = (on: boolean): void => { truecolor = on }
@@ -1117,11 +1118,13 @@ export const isTruecolorValue = (colorterm: string | undefined, term?: string, t
   (term ?? '') === '' || (/^(truecolor|24bit)$/i.test(colorterm ?? '') && !/256color/i.test(term ?? '') && (tmux ?? '') === '')
 export const is256 = (): boolean => !truecolor
 export const ink = (key: ThemeKey | undefined): string | undefined =>
-  key === undefined || !is256() ? key : key === PALETTE.here ? CLAUDE_256 : key === PALETTE.idle ? INACTIVE_256 : key
+  key === undefined || !is256() ? key : key === PALETTE.here ? CLAUDE_256 : key
 export function drawSeg(s: Seg): { color: string | undefined; bold: boolean | undefined; dimColor: boolean | undefined } {
   // Y6: runtime inputs can escape TypeScript; only the semantic palette reaches Text.
   const key = s.color !== undefined && Object.values(PALETTE).includes(s.color) ? s.color : undefined
-  if (s.dim === true && key === undefined && is256()) return { color: INACTIVE_256, bold: s.bold, dimColor: undefined }
+  // a dim run is the idle role, and the idle role is body text in both themes: it goes out as the `inactive` theme key so CC swaps the colour per theme.
+  // `dimColor` (SGR 2) is not an option: it scales whatever the theme's text colour is, so the mod cannot hold the bar on either theme.
+  if (s.dim === true && key === undefined) return { color: ink(PALETTE.idle), bold: s.bold, dimColor: undefined }
   return { color: ink(key), bold: s.bold, dimColor: s.dim }
 }
 

@@ -3,7 +3,8 @@ import type { Seg } from './model'
 import { bandWords, displayWidth, truncateToWidth } from './model'
 import type { Row } from './pages/rows'
 import { PALETTE } from '../tux/palette.ts'
-import { t } from './i18n'
+import { GLYPHS } from '../tux/glyphs'
+import { T_EN as t } from './i18n'
 
 const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000
 const WIDE_COLS = 100
@@ -95,9 +96,9 @@ export function askBlockRows(
 ): string[] {
   if (rows.length === 0) return []
   const unanswered = rows.filter(r => r.status === '未答').length
-  const prefix = t('ask.section_head', { n: unanswered })
+  const prefix = GLYPHS.structure.rule.repeat(2) + ' ' + t('ask.section_head', { n: unanswered })
   const fill = Math.max(0, cols - displayWidth(prefix))
-  const out: string[] = [prefix + '─'.repeat(fill)]
+  const out: string[] = [prefix + GLYPHS.structure.rule.repeat(fill)]
   if (askExpanded && rows[askCursor] !== undefined) {
     const sel = rows[askCursor]
     let cur = '  '

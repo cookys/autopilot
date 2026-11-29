@@ -1107,6 +1107,5 @@
   "ask.section_head": "Asks ({n} unanswered) ",
   "ask.no_answer": "(no answer yet)",
   "ask.no_answer_short": "no answer",
-  "ask.band_label": "Asks: ",
-  "wide.decide.more_cards": "{n} more"
+  "ask.band_label": "Asks: "
 }

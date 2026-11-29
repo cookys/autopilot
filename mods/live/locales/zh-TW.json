@@ -1107,6 +1107,5 @@
   "ask.section_head": "我問 ({n} 未答) ",
   "ask.no_answer": "（尚無答案）",
   "ask.no_answer_short": "無答案",
-  "ask.band_label": "我問：",
-  "wide.decide.more_cards": "另 {n} 張"
+  "ask.band_label": "我問："
 }

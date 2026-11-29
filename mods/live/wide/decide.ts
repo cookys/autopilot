@@ -14,7 +14,6 @@ import { BAND_BODY_ROWS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
 import type { AskRow } from '../v74/feeds'
 import { formatAskItemRow, summarizeAsk } from '../askband'
 import { truncateToWidth } from '../model'
-import { T_EN as t } from '../i18n'
 
 export type WideOpt = { label: string; detail: string; recommended: boolean }
 // awaiting: an answered card that waits on the operator's own steps (等你動手); `label` names what is being walked ("staging"), steps may carry `\n` for a forced line break
@@ -62,6 +61,7 @@ export const WIDE_DECIDE_TEXT = {
   pickedCount: (m: number) => ` · 已選 ${m} 張`,
   empty: '沒有要你處理的卡',
   sentMark: '已送出',
+  moreCards: (k: number) => `另 ${k} 張`,
   listMore: (k: number) => `另 ${k} 列在右邊「清單（續）」`,
   stepsInPane: '步驟在右邊，不用捲',
   previewRest: (k: number) => `其餘 ${k} 列在右邊`,
@@ -203,7 +203,7 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
     const num = String(start + idx + 1).padStart(2, ' ')
     const isLastWithMore = remaining > 0 && idx === visible.length - 1
     if (isLastWithMore) {
-      const more = GLYPHS.structure.behind + `另 ${remaining} 張`
+      const more = GLYPHS.structure.behind + T.moreCards(remaining)
       const moreW = displayWidth(more)
       const leftRoom = Math.max(0, BAND_LIST_COLS - moreW - 1)
       const left = truncateToWidth(`${num}. ${c.title}`, leftRoom)

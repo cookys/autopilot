@@ -36,7 +36,8 @@ function parseDefaultTable(mdText) {
       if (cols.length >= 2) {
         const role = cols[0].replace(/\*\*/g, '').trim();
         const model = cols[1].replace(/`/g, '').trim();
-        if (role) rows.push({ role, model });
+        const mode = cols.length >= 3 ? cols[2].replace(/`/g, '').trim() : '';
+        if (role) rows.push({ role, model, mode });
       }
     } else if (inTable && line.trim() === '') {
       break;
@@ -55,13 +56,16 @@ function checkDrift(mdPath = DEFAULT_MD, tablePath = DEFAULT_TABLE) {
   if (mdRows.length === 0) {
     errors.push(`No rows found in Default Routing Table of ${mdPath}`);
   }
-  for (const { role, model } of mdRows) {
+  for (const { role, model, mode } of mdRows) {
     if (!Object.prototype.hasOwnProperty.call(roles, role)) {
       errors.push(`Role "${role}" in ${mdPath} is missing from ${tablePath}`);
       continue;
     }
     if (roles[role].model !== model) {
       errors.push(`Drift for role "${role}": md has "${model}", routing-table.json has "${roles[role].model}"`);
+    }
+    if (roles[role].mode !== mode) {
+      errors.push(`Drift for role "${role}" mode: md has "${mode}", routing-table.json has "${roles[role].mode}"`);
     }
   }
   return errors;

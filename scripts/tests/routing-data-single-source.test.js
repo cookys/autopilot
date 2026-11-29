@@ -103,6 +103,15 @@ test('drift check: passes on repo and fails when md disagrees with routing-table
     const badRes = spawnSync('node', [DRIFT_JS, '--table', tmpTable], { cwd: ROOT, encoding: 'utf8' });
     assert.notEqual(badRes.status, 0);
     assert.match(badRes.stderr, /DRIFT:.*reviewer/);
+
+    // mode column is checked too (reviewer finding: model-only compare missed mode drift)
+    const modeData = JSON.parse(fs.readFileSync(ROUTING_JSON, 'utf8'));
+    modeData.roles.planner.mode = 'default';
+    const modeTable = path.join(tmpDir, 'routing-table-mode.json');
+    fs.writeFileSync(modeTable, JSON.stringify(modeData, null, 2));
+    const modeRes = spawnSync('node', [DRIFT_JS, '--table', modeTable], { cwd: ROOT, encoding: 'utf8' });
+    assert.notEqual(modeRes.status, 0);
+    assert.match(modeRes.stderr, /DRIFT:.*planner.*mode/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

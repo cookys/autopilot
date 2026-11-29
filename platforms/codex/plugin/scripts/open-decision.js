@@ -1324,7 +1324,7 @@ function main(argv) {
   // `fleet whoami --session`); no seat = the operator's own session or a host without fleet: open as before.
   const askGuard = require('../hooks/lib/ask-guard.js');
   const opener = askGuard.seatAddressOf(process.env);
-  const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'cookys/aimax395/pm--claude';
+  const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'pm--claude';
   let pmConsole = false;
   try { pmConsole = require('../hooks/_shared/pm-console.js').isPmConsole(ex.cwd || process.cwd()); } catch (_e) { pmConsole = false; }
   if (opener && askGuard.memberOf(opener) !== 'pm--claude' && !pmConsole) {

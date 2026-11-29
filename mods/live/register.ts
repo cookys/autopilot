@@ -2541,6 +2541,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
           textMode: decideLocal.textMode, textBuf: decideLocal.textBuf, armed: decideLocal.armed === true,
           notice: decideLocal.stale === true && decideLocal.armed === true ? { kind: 'changed' } : null,
           source: decideCards === null && decideFeed.error() !== null ? { reason: decideFeed.error() ?? '', retrySec: 30 } : null,
+          asks: asksFeed.rows() ?? [],
+          askCursor: askPaneCursor,
+          askExpanded: askPaneExpanded,
         }
         const reviewCode = snap?.review?.code ?? null // LiveSnapshot.review is null when no review ran: every page is projected each draw (P5b), so this must not throw
         const pageOut = (n: number) => {
@@ -2654,7 +2657,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
         wideOverflow = wide.overflow
         const wideTree = WideBandTree(el, wide, (k) => { void paneKey($, k) }, panePlacementEpoch)
         // Folded (v74Open false): only the band itself; the ask strip draws once the operator opens the pane (like the one-row band below).
-        const askTree = v74Open ? buildAskTree(el, asksFeed.rows() ?? [], columns, bandNow, 'wide-ask') : null
+        const askTree = v74Open && pageNo !== 2 ? buildAskTree(el, asksFeed.rows() ?? [], columns, bandNow, 'wide-ask') : null
         return askTree === null ? wideTree : stackRows(el, [wideTree, askTree])
       }
       const onOneRowSegment = (id: BandSegmentId) => {
@@ -3032,6 +3035,9 @@ export function pageNeedsSteps(page: PageId): boolean {
 }
 // The framed page's tree. `boxRows` null: the Pane surface (the legacy / dock path, as before). A number: v7.4, the page drawn as a full-width box of that many rows (borders included) plus the tab row under it,
 // inside the AbovePrompt band (pane.tsx framedView). Same state, same renderers, same press handlers.
+let askPaneCursor = 0
+let askPaneExpanded = false
+
 async function paneTree($: EngineInterface, e: { props: any; surface: string }, legacy: boolean, boxRows: number | null, boxMaxRows: number | null = null): Promise<unknown> {
   if (boxRows === null) hostScrollHome($, e.props.scroll, paneTab)
   decideCols = paneWidth(e.props.bodyColumns)
@@ -3047,7 +3053,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     : undefined
   const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null)
   const askRowsRaw = asksFeed.rows()
-  const askRows = !legacy && askRowsRaw !== null && askRowsRaw.length > 0
+  const askRows = !legacy && panePage !== 'decide' && askRowsRaw !== null && askRowsRaw.length > 0
     ? askBandRows(askRowsRaw, boxRows !== null ? Math.max(20, decideCols - 4) : decideCols, frameNow)
     : undefined
   const tree = Pane(

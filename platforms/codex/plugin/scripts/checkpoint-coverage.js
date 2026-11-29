@@ -54,13 +54,8 @@ function decisions(cwd) {
 function ledgerLines() {
   const dir = process.env.AUTOPILOT_PM_LEDGER_DIR || path.join(os.homedir(), 'projects', 'pm', 'log');
   try {
-    let newest = null;
-    for (const n of fs.readdirSync(dir)) {
-      if (!/-go-ledger\.md$/.test(n)) continue;
-      const m = fs.statSync(path.join(dir, n)).mtimeMs;
-      if (!newest || m > newest.m) newest = { n, m };
-    }
-    return newest ? fs.readFileSync(path.join(dir, newest.n), 'utf8').split('\n') : [];
+    const name = handoff.newestLedgerName(dir);
+    return name ? fs.readFileSync(path.join(dir, name), 'utf8').split('\n') : [];
   } catch { return null; }
 }
 

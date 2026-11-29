@@ -124,6 +124,9 @@ function leakClasses(text) {
   if (personal.findAll(text, ['private_ip']).length > 0) classes.push('internal_address');
   if (KEY_PATH_RE.test(text) || personal.findAll(text, ['secret']).length > 0) classes.push('key_path');
   if (personal.hasHostSerial(text)) classes.push('host_serial');
+  // Host short names come from ~/.autopilot/leak-guard-hosts.json (AUTOPILOT_LEAK_GUARD_HOSTS); a missing list only warns,
+  // an unreadable or malformed one must not stop the other three classes from working.
+  try { if (personal.findAll(text, ['host']).length > 0) classes.push('host_name'); } catch { /* host list unusable */ }
   return classes;
 }
 

@@ -217,6 +217,19 @@ function checkLaneStrict({ lane, engine, model, endpoint }, policy, lanesMap) {
         reason: `data-class-lane: private lane "${lane || '(missing)'}" refused (no engine)`,
       };
     }
+    // The endpoint receives the prompt whatever the model is called: a non-empty endpoint must be Claude too.
+    if (endpoint) {
+      const epName = endpointModelName(endpoint);
+      const epFam = familyOfEngine(epName);
+      if (epFam !== 'anthropic') {
+        return {
+          ok: false,
+          data_class: 'private',
+          family: epFam,
+          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused endpoint ${endpoint} family=${epFam} (Claude-only)`,
+        };
+      }
+    }
     for (const n of names) {
       const fam = familyOfEngine(n);
       if (fam !== 'anthropic') {

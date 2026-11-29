@@ -618,7 +618,7 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
   const targets = Array.isArray(pace.burn_more?.targets_in_order)
     ? pace.burn_more.targets_in_order.filter((t) => typeof t === 'string' && t.trim() !== '').map((t) => t.trim())
     : [];
-  const suggested = targets.find((t) => !overCeilingPools.has(t.toLowerCase())) || targets[0] || 'agy';
+  let suggested = targets.find((t) => !overCeilingPools.has(t.toLowerCase())) || targets[0] || 'agy';
 
   let isPrivateLane = false;
   if (process.env.AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES !== undefined) {
@@ -629,8 +629,15 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
     isPrivateLane = lane !== null && envSet.has(lane.toLowerCase());
   } else {
     try {
-      const v = checkLane({ lane: lane || '', engine: suggested }, loadPolicy(), loadLanes());
-      isPrivateLane = !v.ok || v.data_class === 'private';
+      const policy = loadPolicy();
+      const lanes = loadLanes();
+      // Private (or unregistered) lane: Claude-only. Internal lane: it is Claude-only only when no
+      // listed target passes the lane check; the first target that passes is the one to suggest.
+      const lanePrivate = checkLane({ lane: lane || '', engine: 'codex' }, policy, lanes).data_class === 'private';
+      const okTarget = targets.find((t) => !overCeilingPools.has(t.toLowerCase())
+        && checkLane({ lane: lane || '', engine: t }, policy, lanes).ok);
+      isPrivateLane = lanePrivate || !okTarget;
+      if (okTarget) suggested = okTarget;
     } catch {
       isPrivateLane = true;
     }

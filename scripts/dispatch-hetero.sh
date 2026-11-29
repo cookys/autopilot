@@ -3943,9 +3943,7 @@ fi
 unset _pm_repo _pm_out_err _pm_resolved _pm_msg
 _tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$_gate_cwd" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
-_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --engine "${MODEL:-$RUNNER}" --endpoint "${ENDPOINT:-$RUNNER}" 2>&1 >/dev/null)" \
-  || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
-unset _tfg_msg _dcg_msg
+unset _tfg_msg
 # Warn-only: a brief that names a ../ path points outside the worktree. Never blocks, never
 # changes the exit code. A ../ counts only at a word start ( ../x, (../x, "../x), not a/../b.
 _DOTDOT_RE='(^|[][:space:]("'"'"'=,<])\.\./[^][:space:]()"'"'"'<>,;]+'
@@ -4188,6 +4186,13 @@ elif [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
   # whose text named a model the caller never chose.
   die_precondition "--model is required for runner '$RUNNER'"
 fi
+
+# M1 data-class lane gate: after every runner default model is resolved, so the engine checked is
+# the one that will run (not the bare runner name). The endpoint is checked too: a Claude-named
+# model on a non-Claude endpoint still ships the prompt there.
+_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --engine "${MODEL:-$RUNNER}" ${ENDPOINT:+--endpoint "$ENDPOINT"} 2>&1 >/dev/null)" \
+  || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
+unset _dcg_msg
 
 if [ "${#SKILLS[@]}" -gt 0 ]; then
   for skill in "${SKILLS[@]}"; do

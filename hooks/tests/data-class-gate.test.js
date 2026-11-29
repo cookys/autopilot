@@ -92,3 +92,22 @@ test('negative controls: shadow and off allow what enforce refuses', () => {
 test('missing registry file is fail-closed (exit 3)', () => {
   assert.strictEqual(check(['--lane', 'open', '--engine', 'sonnet'], { ...baseEnv, AUTOPILOT_DATA_CLASS_LANES_PATH: path.join(tmp, 'nope.json') }).status, 3);
 });
+
+test('private lane: a Claude-named model on a non-Claude endpoint is refused (endpoint receives the prompt)', () => {
+  for (const ep of ['glm-zai', 'minimax', 'codex', 'qwen_local']) {
+    assert.strictEqual(check(['--lane', 'priv', '--engine', 'claude-sonnet-4-5', '--endpoint', ep]).status, 3, `private lane must refuse endpoint ${ep}`);
+  }
+  assert.strictEqual(check(['--lane', 'priv', '--engine', 'claude-sonnet-4-5']).status, 0, 'no endpoint: Claude passes');
+});
+
+test('internal lane: runner default models resolve to allowed families (cursor composer-2, not the bare runner name)', () => {
+  assert.strictEqual(check(['--lane', 'open', '--engine', 'composer-2']).status, 0);
+  assert.strictEqual(check(['--lane', 'open', '--engine', 'cursor']).status, 3, 'bare runner name is unknown; the rail must pass the resolved model');
+});
+
+test('rail wiring pin: the normal-route gate sits after default model resolution', () => {
+  const src = fs.readFileSync(RAIL, 'utf8');
+  const gate = src.indexOf('check-lane --prompt-file "$_gate_prompt"');
+  const resolved = src.indexOf('--model is required for runner');
+  assert.ok(gate > resolved && resolved > 0, 'check-lane must run after the default MODEL block');
+});

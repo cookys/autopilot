@@ -327,13 +327,14 @@ const TABLE_KEYS = ['operator_thread', 'artifacts', 'pending_rulings', 'subagent
 const TABLE_TITLE = '接續表 (reserved, never cut)';
 const TABLE_CAP = 900;
 const TABLE_READ_BYTES = 256 * 1024;
-function isPmSeat() { return /(^|\/)pm--claude(@|$)/.test(String(process.env.AUTOPILOT_FLEET_ADDRESS || '').trim()); }
-function handoffTableSection(noteText) {
-  if (!isPmSeat()) return '';
+// Resolved like the fleet-state block does (env, else `fleet whoami`); callers compute it once per build.
+function isPmSeat(deadlineAt) { return /(^|\/)pm--claude(@|$)/.test(String(fleetSelfAddress(deadlineAt) || '')); }
+function handoffTableSection(noteText, pm) {
+  if (!pm) return '';
   const m = String(noteText || '').match(/^## 接續表[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m);
   const body = m ? m[1].split('\n').filter((l) => !/^\s*```/.test(l)).join('\n').trim() : '';
   if (body) return `## ${TABLE_TITLE}\n${capLines(body, TABLE_CAP)}\n\n`;
-  return `## ${TABLE_TITLE}\n${TABLE_KEYS.map((k) => `${k}: 未填（handoff 檔沒有「## 接續表」）`).join('\n')}\n\n`;
+  return `## ${TABLE_TITLE}\n${TABLE_KEYS.map((k) => `${k}: 未填（handoff 檔讀不到或沒有「## 接續表」）`).join('\n')}\n\n`;
 }
 // --- inbound fleet messages ---------------------------------------------------------------
 
@@ -769,7 +770,8 @@ function buildHandoff(opts = {}) {
   const modelTitle = 'Model Handoff Note (reserved, never cut)';
   const machine = opts.machineState ? `${opts.machineState.replace(/\s+$/, '')}\n\n` : '';
   const inboundText = inboundSection(opts.inbound, INBOUND_BUDGET, inboundListWriter(sessionId, dirs));
-  const tableReserve = isPmSeat() ? Buffer.byteLength(`## ${TABLE_TITLE}\n`) + TABLE_CAP + 2 : 0; // known before the note is read
+  const pmSeat = safe(() => isPmSeat(deadlineAt)) === true;
+  const tableReserve = pmSeat ? Buffer.byteLength(`## ${TABLE_TITLE}\n`) + TABLE_CAP + 2 : 0; // known before the note is read
   const fleetRaw = safe(() => collectFleetState({ cwd: opts.cwd, sessionId, dirs, deadlineAt }));
   let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, 1);
   if (Buffer.byteLength(inboundText) + Buffer.byteLength(fleetText) > RESERVED_CAP && fleetRaw && typeof fleetRaw === 'object') {
@@ -809,7 +811,7 @@ function buildHandoff(opts = {}) {
   const modelCap = Math.max(0, Math.min(bodyCap - fixed - 3 * SECTION_FLOOR, Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())));
   const noteSink = {};
   const model = safe(() => modelNoteSection({ sessionId, now, dirs, cap: modelCap, deadlineAt, sink: noteSink }));
-  const tableText = safe(() => handoffTableSection(noteSink.text));
+  const tableText = safe(() => handoffTableSection(noteSink.text, pmSeat));
   // Shrink git / dispatch / marker only as far as the model section needs, the shortfall shared in proportion to how
   // much each has above SECTION_FLOOR (so no single section is cut to its floor while another stays full).
   const deficit = fixed + othersLen() + Buffer.byteLength(model) - bodyCap;

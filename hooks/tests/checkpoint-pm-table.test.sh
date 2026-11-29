@@ -55,3 +55,4 @@ MUTF="$REPO_ROOT/scripts/lib/.mut-pm-table.js"; trap 'rm -f "$MUTF"' EXIT
 sed_mutant "$LIB" "$MUTF" "s/Model Handoff Note (reserved, never cut)/Model Handoff Note/"
 MUT=$(AUTOPILOT_FLEET_ADDRESS=ns/courier/pm--claude LIB_OVERRIDE="$MUTF" build pm0001)
 assert_not_contains "$MUT" "Model Handoff Note (reserved" "negative control: mutant loses the reserved mark (test above goes red)"
+finalize_test

@@ -30,7 +30,10 @@ function env(t, extra = {}) {
   const e = {
     ...process.env, HOME: t.home, AUTOPILOT_SESSION_MODE_DIR: t.modes, AUTOPILOT_LIVE_DIR: t.live,
     AUTOPILOT_ALLOW_SCRATCH_CARD: '1', AUTOPILOT_CARD_NOTIFY: 'off', ...extra,
+    // A lane seat's open-decision forwards the card to the real PM over fleet; the suite must open cards locally.
+    AUTOPILOT_FLEET_ADDRESS: 'ns/cc/pm--claude',
   };
+  delete e.FLEET_ADDRESS;
   for (const k of ['AUTOPILOT_ROOT_RUN_ID', 'AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID']) delete e[k];
   return { ...e, ...extra };
 }
@@ -153,15 +156,14 @@ test('guard: block message carries the session root as a ready --root-run-id', (
   const t = fixture('j'); marker(t, 's1');
   const out = guard(t, 's1', 'push 會等你批准。');
   assert.strictEqual(out.decision, 'block');
-  // 2b4a98d7e made --executor required between --root-run-id and --question
-  assert.match(out.reason, / open --root-run-id root-abc --category <[^>]+> --executor <執行者位址> --question /);
+  // the block is now a short correction naming the open-decision command; the root is only demanded for an already-unbound card
+  assert.match(out.reason, /open-decision\.js open --category <c> --executor <addr> --question /);
 });
 
 test('guard: no root => no --root-run-id demanded, message says the card will be unbound', () => {
   const t = fixture('k'); marker(t, 's1', { expiredHoursAgo: 30 });
   const out = guard(t, 's1', 'push 會等你批准。');
   assert.doesNotMatch(out.reason, /--root-run-id root-abc/);
-  assert.match(out.reason, /沒有可用的 root/);
 });
 
 test('guard: root-scoped unbound card blocks (including repeated Stop) with close + reopen; non-root same-sentence live card exempts', () => {

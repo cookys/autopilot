@@ -119,22 +119,22 @@ test('P3 wide 待決 C2 (open card, looking at 艦隊): the note in the reply co
   expect(wideCrossNote('艦隊', { n: 2, pick: null, note: false })).toBe(null)
 })
 
-test('P3 wide 待決: more than 12 reply rows move the steps after the question to overflow.steps, the band keeps question and options', () => {
+test('P3 wide 待決: under 3-block layout, awaiting steps render in the awaiting block (2 rows) instead of overflow.steps', () => {
   const long: WideCard = { ...c4steps, awaiting: { label: 'staging', steps: Array.from({ length: 12 }, (_, i) => `步驟 ${i + 1}`) } }
   const out = wideDecide({ ...base, cards: [c1, c2, c3, long], cursor: 3 })
   expect(out.reply.length).toBeLessThanOrEqual(12)
   expect(out.reply[0].endsWith(long.question)).toBe(true)
-  expect(out.reply[1]).toBe('步驟在右邊，不用捲')
   expect(out.reply.filter(r => /^ {4}[abc]: /.test(r)).length).toBe(3)
-  expect(out.overflow.steps.length).toBe(12)
-  expect(out.overflow.steps[0]).toBe('  1. 步驟 1')
+  expect(out.reply.some(r => r.includes('── 等你動手 (12)'))).toBe(true)
+  expect(out.reply.some(r => r.includes('1. 步驟 1'))).toBe(true)
+  expect(out.overflow.steps.length).toBe(0)
 })
 
-test('P3 wide 待決: more than 12 list rows keep 11 and say the rest is in the pane; the rest comes back as overflow.list', () => {
+test('P3 wide 待決: more than 12 list rows show 12 numbered titles with ↓另 N 張 on the last row; overflow.list is empty', () => {
   const out = wideDecide({ ...base, cards: many, cursor: 4 })
   expect(out.list.length).toBe(12)
-  expect(out.list[11]).toBe('另 4 列在右邊「清單（續）」')
-  expect(out.overflow.list.length).toBe(4)
+  expect(out.list[11]).toContain('↓另 2 張')
+  expect(out.overflow.list.length).toBe(0)
 })
 
 test('P3 wide 待決: g copies the current card URL - the key routes only in the wide band, the reducer hands the URL out', () => {
@@ -299,7 +299,7 @@ test('ask-pane: narrow askBlockRows (40 cols) respects width and expands on Ente
     expect(displayWidth(row)).toBeLessThanOrEqual(40)
   }
   const expanded = askBlockRows(sampleAsks, 40, false, 0, true)
-  expect(expanded.join('')).toContain('以及是否要同步更新遠端設定檔？')
+  expect(expanded.map(r => r.trimStart()).join('')).toContain('以及是否要同步更新遠端設定檔？')
   for (const row of expanded) {
     expect(displayWidth(row)).toBeLessThanOrEqual(40)
   }

@@ -203,7 +203,7 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
     const num = String(start + idx + 1).padStart(2, ' ')
     const isLastWithMore = remaining > 0 && idx === visible.length - 1
     if (isLastWithMore) {
-      const more = GLYPHS.structure.behind + t('wide.decide.more_cards', { n: remaining })
+      const more = GLYPHS.structure.behind + `另 ${remaining} 張`
       const moreW = displayWidth(more)
       const leftRoom = Math.max(0, BAND_LIST_COLS - moreW - 1)
       const left = truncateToWidth(`${num}. ${c.title}`, leftRoom)

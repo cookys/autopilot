@@ -112,14 +112,8 @@ if [[ "$TREE_MODE" -eq 1 ]]; then
     exit 3
   fi
 
-  # Tree default table — from references/model-routing.md §Tree roles
-  declare -A TREE_DEFAULTS
-  TREE_DEFAULTS[sub-orchestrator]='{"model":"opus","mode":"default","agent":""}'
-  TREE_DEFAULTS[planner]='{"model":"sonnet","mode":"plan","agent":""}'
-  TREE_DEFAULTS[researcher]='{"model":"sonnet","mode":"default","agent":""}'
-  TREE_DEFAULTS[implementer]='{"model":"sonnet","mode":"default","agent":""}'
-  TREE_DEFAULTS[judge]='{"model":"haiku","mode":"plan","agent":""}'
-  TREE_DEFAULTS[synthesizer]='{"model":"haiku","mode":"plan","agent":""}'
+  # Tree default table — from scripts/lib/routing-table.json via routing-table.js
+  ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
 
   # Try project override (tree: prefixed rows)
   CONFIG="${MODEL_ROUTING_CONFIG_OVERRIDE:-.claude/model-routing-config.md}"
@@ -137,31 +131,15 @@ if [[ "$TREE_MODE" -eq 1 ]]; then
   fi
 
   # Fall back to tree defaults
-  result="${TREE_DEFAULTS[$ROLE]:-}"
-  if [[ -z "$result" ]]; then
-    echo "unknown tree role: $ROLE (known: ${!TREE_DEFAULTS[*]})" >&2
-    exit 1
-  fi
+  result="$(node "$ROUTING_TABLE_JS" tree-role "$ROLE")" || exit $?
   _tree_model="$(printf '%s' "$result" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
   finish_ok "$_tree_model" "${result%\}},\"table\":\"tree\",\"source\":\"default\"}"
 fi
 
 # ── Legacy path ──────────────────────────────────────────────────────────────
 
-# Default table — keep in sync with references/model-routing.md
-declare -A DEFAULTS
-DEFAULTS[planner]='{"model":"sonnet","mode":"plan","agent":"autopilot:planner"}'
-DEFAULTS[reviewer]='{"model":"opus","mode":"plan","agent":"autopilot:reviewer"}'
-DEFAULTS[debugger]='{"model":"opus","mode":"plan","agent":"autopilot:debugger"}'
-DEFAULTS[implementer]='{"model":"sonnet","mode":"default","agent":""}'
-DEFAULTS[deep-reasoner]='{"model":"opus","mode":"plan","agent":""}'
-DEFAULTS[fast-worker]='{"model":"sonnet","mode":"default","agent":""}'
-DEFAULTS[hands]='{"model":"haiku","mode":"default","agent":""}'
-DEFAULTS[test-runner]='{"model":"haiku","mode":"default","agent":""}'
-DEFAULTS[researcher]='{"model":"sonnet","mode":"default","agent":""}'
-DEFAULTS[think-tank-role]='{"model":"sonnet","mode":"plan","agent":""}'
-# Transcript digest. First seat is haiku; order lives in data-class-policy.json seat_preference.
-DEFAULTS[ar-analyst]='{"model":"haiku","mode":"default","agent":""}'
+# Default table — from scripts/lib/routing-table.json via routing-table.js
+ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
 
 # Pool-aware mechanical routing (fleet 01M883AEHTJWZH95JSY1MSKEFX): on a seat of a listed account
 # pool (scripts/lib/pool-mech-route.json) the mechanical roles resolve to agy / codex A / codex B.
@@ -198,10 +176,6 @@ if [[ -f "$CONFIG" ]]; then
 fi
 
 # Fall back to defaults
-result="${DEFAULTS[$ROLE]:-}"
-if [[ -z "$result" ]]; then
-  echo "unknown role: $ROLE (known: ${!DEFAULTS[*]})" >&2
-  exit 1
-fi
+result="$(node "$ROUTING_TABLE_JS" role "$ROLE")" || exit $?
 _legacy_model="$(printf '%s' "$result" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
 finish_ok "$_legacy_model" "${result%\}},\"source\":\"default\"}"

@@ -273,6 +273,12 @@
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-send-work-order-guard.js",
             "timeout": 5,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -544,6 +550,12 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/owner-question-guard.js"
+          },
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },

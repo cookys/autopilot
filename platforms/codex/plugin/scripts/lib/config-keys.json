@@ -7171,6 +7171,19 @@
       "summary": "Seconds between runs watcher polls (positive integer)."
     },
     {
+      "name": "AUTOPILOT_OPERATOR_QUOTE_SOURCE_GUARD",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "on",
+      "readers": [
+        "hooks/operator-quote-source-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"off\" to stop the hook that denies a fleet message (and, on the PM seat, a reply) that quotes the operator without a source id."
+    },
+    {
       "name": "AUTOPILOT_LANE_MISROUTE_GUARD",
       "kind": "env",
       "audience": "user",

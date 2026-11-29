@@ -28,9 +28,10 @@ const fs = require('fs');
 const path = require('path');
 const { familyOfEngine } = require('./stage-write');
 const { BARRED_FAMILIES, localEndpoints } = require('./cn-model-dispatch-gate');
+const routingTable = require('./routing-table');
 
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
-const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || path.join(__dirname, 'data-class-lanes.json');
+const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || routingTable.ROUTING_TABLE_PATH;
 const ENDPOINTS_EXAMPLE = path.join(__dirname, '..', 'endpoints.env.example');
 
 function loadPolicy() {
@@ -147,10 +148,19 @@ function checkNames(names, endpoint, cls, policy) {
 }
 
 function loadLanes() {
-  const lanesPath = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || LANES_PATH;
+  const overridePath = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH;
+  if (!overridePath) {
+    try {
+      return routingTable.lanes();
+    } catch (e) {
+      const err = new Error(`data-class-policy: unreadable lanes registry (${e.message})`);
+      err.code = 3;
+      throw err;
+    }
+  }
   let data;
   try {
-    data = JSON.parse(fs.readFileSync(lanesPath, 'utf8'));
+    data = JSON.parse(fs.readFileSync(overridePath, 'utf8'));
   } catch (e) {
     const err = new Error(`data-class-policy: unreadable lanes registry (${e.message})`);
     err.code = 3;
@@ -346,7 +356,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, POLICY_PATH, LANES_PATH };
+module.exports = { assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

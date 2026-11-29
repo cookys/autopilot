@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test for scripts/lib/data-class-lanes.json, scripts/lib/data-class-policy.js (check-lane),
+# Test for the lanes map of scripts/lib/routing-table.json, scripts/lib/data-class-policy.js (check-lane),
 # and lane data-class gates in dispatch-model-guard.js & subagent-budget.js.
 set -euo pipefail
 

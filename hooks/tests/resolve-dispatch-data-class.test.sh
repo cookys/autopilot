@@ -116,7 +116,7 @@ process.stdout.write([
   p.transcript.mode,
   p.transcript.families.join(","),
   p.deny_families.join(","),
-  p.seat_preference.join(","),
+  require(process.argv[1]).seatPreference().join(","),
 ].join("|"));
 ' "$POLICY")"
 assert_eq "$SHAPE" "allow|anthropic,openai,google,xai|zhipu,moonshot,minimax,alibaba,deepseek,meituan,qoder|glm-5.3,haiku,sonnet,grok-4.7,gemini-4-carbon-high,gemini-4-neon-high,gemini-4-hydrogen-high,gpt-6-astra" "policy allowlist, deny_families, seat preference"

@@ -69,8 +69,22 @@ reset_repo
 run_restore "$TEST_TMP"
 assert_eq "$(git -C "$REPO" config --local --get credential.helper)" "orig-helper" "unreadable allowlist: restored"
 
+# 6. same path+sha16 but a different key: restored (the entry vouches for credential.helper only)
+printf '%s\tcore.sshcommand\t%s\n' "$(realpath "$REPO")" "$(printf '%s\0' worker-helper | sha256sum | cut -c1-16)" > "$AL"
+run_restore "$AL"
+assert_eq "$(git -C "$REPO" config --local --get credential.helper)" "orig-helper" "other key, same sha16: restored"
+reset_repo
+
+# 7. numeric-looking sha16s must not compare as numbers (12e3456789012345 vs 99e9999999999999 are both "inf"-like)
+STUB="$TEST_TMP/stubbin"; mkdir -p "$STUB"
+printf '#!/bin/sh\ncat >/dev/null; echo 99e9999999999999-\n' > "$STUB/sha256sum"; chmod +x "$STUB/sha256sum"
+printf '%s\tcredential.helper\t%s\n' "$(realpath "$REPO")" "12e3456789012345" > "$AL"
+PATH="$STUB:$PATH" run_restore "$AL"
+assert_eq "$(git -C "$REPO" config --local --get credential.helper)" "orig-helper" "numeric-shaped sha16 mismatch: restored"
+reset_repo
+
 # negative control: a lib that ignores the sha16 column keeps a value the allowlist did not vouch for
-sed_mutant "$HELPER" "$TEST_TMP/mut-nosha.sh" 's/ \&\& \$3 == ENVIRON\["GC_H"\]//'
+sed_mutant "$HELPER" "$TEST_TMP/mut-nosha.sh" 's/ \&\& (\$3 "") == ENVIRON\["GC_H"\]//'
 ( unset _AUTOPILOT_GITCONFIG_CONTAINMENT_SH; . "$TEST_TMP/mut-nosha.sh" 2>/dev/null
   printf '%s\tcredential.helper\t%s\n' "$(realpath "$REPO")" "0000000000000000" > "$AL"
   reset_repo; gitconfig_containment_snapshot "$REPO"; SNAP="$GITCONFIG_SNAPSHOT_FILE"

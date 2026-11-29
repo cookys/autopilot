@@ -183,7 +183,7 @@ _gc_allowed_keys() {
     [ -n "$key" ] || continue
     _gc_values_blob "$cur" "$key" > "$blob"
     h="$(sha256sum < "$blob" | cut -c1-16)"
-    if GC_R="$rroot" GC_K="$key" GC_H="$h" awk -F'\t' '/^#/ {next} $1 == ENVIRON["GC_R"] && $2 == ENVIRON["GC_K"] && $3 == ENVIRON["GC_H"] { f = 1 } END { exit !f }' "$f"; then
+    if GC_R="$rroot" GC_K="$key" GC_H="$h" awk -F'\t' '/^#/ {next} ($1 "") == ENVIRON["GC_R"] && ($2 "") == ENVIRON["GC_K"] && ($3 "") == ENVIRON["GC_H"] { f = 1 } END { exit !f }' "$f"; then
       printf '%s\n' "$key"
       echo "AUDIT: git config allowlist kept ${key} (repo=${rroot} sha16=${h})" >&2
     fi

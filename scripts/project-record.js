@@ -43,6 +43,12 @@ const rf = require('./lib/record-files.js');
 const { guardedStoreWrite } = require('./lib/m6-cutline.js');
 
 const { HippoError } = hippo;
+// A reported_by target keeps `<ns>/<courier>/<member>` for hippo's grammar, but the courier segment is a host
+// name; the committed store carries the constant `role` there so no host name reaches a public tree.
+function reporterRoleAddr(addr) {
+  const [ns, , member] = addr.split('/');
+  return `${ns}/role/${member}`;
+}
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const KEY_RE = /^[0-9a-f]{16}$/;
 const AREA_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -302,7 +308,7 @@ H['backlog new'] = {
     for (const id of linkIds) steps.push({ op: 'link', from: 'root', rel: 'relates_to', to: id, leak_ok: false });
     // reported_by needs a full fleet address as Reporter and a ULID message id as Report; otherwise the id stays in the body only
     if (fl.Reporter && /^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(fl.Reporter) && ULID_RE.test(fl.Report || '')) {
-      steps.push({ op: 'link', from: 'root', rel: 'reported_by', to: `fleet:${fl.Reporter}#${fl.Report}`, leak_ok: true });
+      steps.push({ op: 'link', from: 'root', rel: 'reported_by', to: `fleet:${reporterRoleAddr(fl.Reporter)}#${fl.Report}`, leak_ok: false });
     }
     return { key, steps };
   },
@@ -858,7 +864,7 @@ H['backlog import'] = {
     }
     for (const tid of linkIds) steps.push({ op: 'link', from: 'root', rel: 'relates_to', to: tid, leak_ok: false });
     if (fl.Reporter && /^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(fl.Reporter) && ULID_RE.test(fl.Report || '')) {
-      steps.push({ op: 'link', from: 'root', rel: 'reported_by', to: `fleet:${fl.Reporter}#${fl.Report}`, leak_ok: true });
+      steps.push({ op: 'link', from: 'root', rel: 'reported_by', to: `fleet:${reporterRoleAddr(fl.Reporter)}#${fl.Report}`, leak_ok: false });
     }
     if (/^shipped\b/.test(v.status)) steps.push({ op: 'close', id: 'root', status: 'done' });
     else if (/^dropped\b/.test(v.status)) steps.push({ op: 'close', id: 'root', status: 'cancelled' });

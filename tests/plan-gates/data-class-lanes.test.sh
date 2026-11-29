@@ -6,6 +6,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 POLICY_JS="$REPO_ROOT/scripts/lib/data-class-policy.js"
 . "$REPO_ROOT/hooks/tests/lib.sh"
+export AUTOPILOT_DATA_CLASS_LANE_MODE=enforce
 
 # 1. 308 + agy -> exit 3 (refused)
 set +e
@@ -67,11 +68,11 @@ cat > "$PACE_FILE" <<EOF
 }
 EOF
 
-PAYLOAD_308='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: researcher\nLane: 308\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD_308='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: inventory\nLane: 308\nSize: S\nUsed-by: n/a test\nStages: build,review,merged\nFleet-Task: 01M8KJ0AFPG09HC05ESDB3SV25\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_PACE_FILE="$PACE_FILE" run_hook dispatch-model-guard.js "$PAYLOAD_308"
 assert_contains "$__RUN_STDOUT" "Claude-only" "dmg-308-claude-only"
 
-PAYLOAD_GLM='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: researcher\nLane: autopilot-glm\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD_GLM='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: inventory\nLane: autopilot-glm\nSize: S\nUsed-by: n/a test\nStages: build,review,merged\nFleet-Task: 01M8KJ0AFPG09HC05ESDB3SV25\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_PACE_FILE="$PACE_FILE" run_hook dispatch-model-guard.js "$PAYLOAD_GLM"
 assert_contains "$__RUN_STDOUT" "Use agy instead" "dmg-internal-suggests-agy"
 

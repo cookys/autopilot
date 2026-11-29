@@ -17,6 +17,10 @@
 # Tests never write the real state dir: the hook decision log is off in sandboxes.
 export AUTOPILOT_HOOK_LOG=off
 
+# M1 data-class lane gate: unregistered lane = private = Claude-only. Unrelated tests carry no
+# registered Lane, so they run with the gate off; data-class-gate.test.js and the shed tests pin enforce.
+export AUTOPILOT_DATA_CLASS_LANE_MODE=off
+
 set -uo pipefail   # NOT -e — we want to handle assertion failures explicitly
 
 # Environment hygiene (see run.sh): git exports GIT_DIR etc. to hooks, and a

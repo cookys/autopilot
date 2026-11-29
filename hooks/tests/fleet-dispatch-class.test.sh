@@ -2,6 +2,11 @@
 # Test for fleet-dispatch-class.js PreToolUse hook (matcher: mcp__fleet__dispatch)
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 . "$(dirname "$0")/lib.sh"
+# M1 data-class gate: Lane: alpha must be a registered internal lane in this sandbox.
+DC_LANES_FIXTURE="$(mktemp)"
+printf '{"lanes":{"alpha":{"data_class":"internal","origin":"manual"}}}' > "$DC_LANES_FIXTURE"
+export AUTOPILOT_DATA_CLASS_LANES_PATH="$DC_LANES_FIXTURE"
+export AUTOPILOT_DATA_CLASS_LANE_MODE=enforce
 
 HOOK_PATH="$REPO_ROOT/hooks/fleet-dispatch-class.js"
 
@@ -165,7 +170,7 @@ assert_eq "" "$__RUN_STDOUT" "empty-stdin: silent stdout"
 mkdir -p "$TEST_TMP/hooks/lib"
 cp "$REPO_ROOT/hooks/lib/gate-hint.js" "$TEST_TMP/hooks/lib/gate-hint.js"
 mkdir -p "$TEST_TMP/scripts/lib"
-cp "$REPO_ROOT/scripts/lib/shed-route.js" "$TEST_TMP/scripts/lib/shed-route.js"
+cp -R "$REPO_ROOT/scripts/lib/." "$TEST_TMP/scripts/lib/"
 MUTANT_HOOK="$TEST_TMP/hooks/fleet-dispatch-class.empty-map.js"
 node -e '
   const fs = require("fs");
@@ -205,7 +210,7 @@ write_burn_more() {
     "pools": [],
     "rules": {
       "mechanical_classes": ["inventory", "summary", "chores"],
-      "targets_in_order": ["minimax", "codex"],
+      "targets_in_order": ["grok", "codex"],
       "undispatchable": ${undispatchable}
     }
   }
@@ -221,8 +226,8 @@ BM_FILE="$SHED_TMP/home/projects/capacity/out/burn_more.v1.json"
 write_burn_more "$BM_FILE" "$FRESH_AT" "[]"
 SHED_TASK_1=$'Engine: sonnet\nRole: inventory\nSize: S\nLane: alpha\nInventory files.'
 __RUN_STDOUT="$(HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" node "$HOOK_PATH" <<< "$(build_dispatch_payload "$SHED_TASK_1")")"
-assert_contains "$__RUN_STDOUT" 'Engine: minimax' "shed-1: Engine rewritten to minimax"
-assert_contains "$__RUN_STDOUT" "Shed: hit engine=minimax run_id=bm-test-001 signal_at=${FRESH_AT}" "shed-1: Shed hit line"
+assert_contains "$__RUN_STDOUT" 'Engine: grok' "shed-1: Engine rewritten to grok"
+assert_contains "$__RUN_STDOUT" "Shed: hit engine=grok run_id=bm-test-001 signal_at=${FRESH_AT}" "shed-1: Shed hit line"
 
 # (2) stale signal (7 hours old) -> Engine unchanged, Shed skipped stale
 write_burn_more "$BM_FILE" "$STALE_AT" "[]"
@@ -231,7 +236,7 @@ assert_contains "$__RUN_STDOUT" 'Engine: sonnet' "shed-2: Engine unchanged on st
 assert_contains "$__RUN_STDOUT" 'Shed: skipped reason=stale' "shed-2: Shed skipped stale"
 
 # (3) first target in undispatchable -> next target chosen
-write_burn_more "$BM_FILE" "$FRESH_AT" '["minimax"]'
+write_burn_more "$BM_FILE" "$FRESH_AT" '["grok"]'
 __RUN_STDOUT="$(HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" node "$HOOK_PATH" <<< "$(build_dispatch_payload "$SHED_TASK_1")")"
 assert_contains "$__RUN_STDOUT" 'Engine: codex' "shed-3: next target codex chosen"
 assert_contains "$__RUN_STDOUT" 'Shed: hit engine=codex run_id=bm-test-001' "shed-3: Shed hit codex"
@@ -263,7 +268,7 @@ assert_not_contains "$__RUN_STDOUT" 'Shed:' "shed-7: AUTOPILOT_SHED_ROUTE=0 adds
 # (8) negative control: mutant hook without applyShedRouting -> case 1 RED, real hook GREEN
 MUTANT_SHED="$TEST_TMP/hooks/fleet-dispatch-class.no-shed.js"
 mkdir -p "$TEST_TMP/scripts/lib"
-cp "$REPO_ROOT/scripts/lib/shed-route.js" "$TEST_TMP/scripts/lib/shed-route.js"
+cp -R "$REPO_ROOT/scripts/lib/." "$TEST_TMP/scripts/lib/"
 node -e '
   const fs = require("fs");
   const src = fs.readFileSync(process.argv[1], "utf8");

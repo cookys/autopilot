@@ -50,6 +50,17 @@ test('negative: a host serial number to kimi is blocked', () => {
   assert.match(r.stderr, /host_serial/);
 });
 
+test('negative: a host short name from the host list is blocked; without the list it only warns', () => {
+  const list = path.join(dir, 'hosts.json');
+  fs.writeFileSync(list, JSON.stringify({ strong: ['zz-testhost-01'], contextual: [] }));
+  const r = run('kimi -p "check disk on zz-testhost-01"', { AUTOPILOT_LEAK_GUARD_HOSTS: list });
+  blocked(r);
+  assert.match(r.stderr, /host_name/);
+  assert.ok(!r.stderr.includes('zz-testhost-01'), 'the refusal must not echo the host');
+  allowed(run('kimi -p "check disk on zz-testhost-01"', { AUTOPILOT_LEAK_GUARD_HOSTS: path.join(dir, 'missing.json') }));
+  allowed(run('grok -p "check disk on zz-testhost-01"', { AUTOPILOT_LEAK_GUARD_HOSTS: list }));
+});
+
 test('control: the same dirty drafts to codex or grok pass', () => {
   for (const cli of ['codex', 'grok', 'claude']) {
     allowed(run(`${cli} -p "ssh to ${IP}; key ${KEY}; ${SERIAL}"`));

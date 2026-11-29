@@ -116,13 +116,6 @@ function outboundText(command, cwd) {
 }
 
 const KEY_PATH_RE = /(?:\.ssh\/|\.gnupg\/|\/etc\/keys?\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|[\w./~-]+\.(?:pem|p12|pfx|ppk)\b|[\w./~-]+\.key\b|BEGIN [A-Z ]*PRIVATE KEY)/;
-const SERIAL_RE = /\b(?:serial(?:[ _-]?(?:no|number|num))?|s\/n|service[ _-]?tag)\b\s*[:=#]?\s*([A-Za-z0-9][A-Za-z0-9-]{5,})/gi;
-
-function hasSerial(text) {
-  SERIAL_RE.lastIndex = 0;
-  for (const m of text.matchAll(SERIAL_RE)) if (/\d/.test(m[1])) return true;
-  return false;
-}
 
 /** The leak classes present in `text`, by name only. */
 function leakClasses(text) {
@@ -130,7 +123,7 @@ function leakClasses(text) {
   const classes = [];
   if (personal.findAll(text, ['private_ip']).length > 0) classes.push('internal_address');
   if (KEY_PATH_RE.test(text) || personal.findAll(text, ['secret']).length > 0) classes.push('key_path');
-  if (hasSerial(text)) classes.push('host_serial');
+  if (personal.hasHostSerial(text)) classes.push('host_serial');
   return classes;
 }
 

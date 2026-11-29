@@ -231,4 +231,12 @@ function isEnvFileName(p) {
   return base === '.env' || base.endsWith('.env');
 }
 
-module.exports = { CATEGORIES, PLACEHOLDER, findAll, redact, isEnvFileName, isPrivateIp, rules, hostsFilePath };
+const SERIAL_RE = /\b(?:serial(?:[ _-]?(?:no|number|num))?|s\/n|service[ _-]?tag)\b\s*[:=#]?\s*([A-Za-z0-9][A-Za-z0-9-]{5,})/gi;
+
+/** True when text names a host serial number / service tag (the value must contain a digit). Not part of findAll. */
+function hasHostSerial(text) {
+  for (const m of String(text).matchAll(SERIAL_RE)) if (/\d/.test(m[1])) return true;
+  return false;
+}
+
+module.exports = { CATEGORIES, PLACEHOLDER, findAll, redact, isEnvFileName, isPrivateIp, rules, hostsFilePath, hasHostSerial };

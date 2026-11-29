@@ -134,3 +134,15 @@ test('(h2) repeated function, extra header text and contaminated git environment
     for (const key of keys) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   }
 }));
+
+// PM ruling 01M8JPXD5Y: the dispatch path refuses the same three host-fact classes as the direct-CLI hook.
+// Fake facts are assembled at run time so this file holds no address, key path or serial.
+test('(i) internal address, key path and host serial each block a restricted-operator brief; a clean one passes', () => fixture(({ check }) => {
+  const facts = [
+    ['ssh to ' + ['10', '20', '30', '40'].join('.')],
+    ['key at ' + ['', 'home', 'seat', '.ssh', 'id_ed25519'].join('/')],
+    ['Serial Number: ' + 'ABC' + '1234567'],
+  ];
+  assert.equal(check(withInputs('split the module in two')).allowed, true);
+  for (const [fact] of facts) assert.equal(check(withInputs(fact)).allowed, false, 'a brief carrying a host fact must be refused');
+}));

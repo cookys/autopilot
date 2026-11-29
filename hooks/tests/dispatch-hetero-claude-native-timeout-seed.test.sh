@@ -3,6 +3,7 @@
 # no seeded claude-config-* dir may remain under the parent (PM gap, seedclean g2). Only `claude` is stubbed.
 # The config, TMPDIR and credentials are fixtures; the real config dir is never read.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 SCRIPT="${HETERO_SCRIPT:-$REPO_ROOT/scripts/dispatch-hetero.sh}"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop

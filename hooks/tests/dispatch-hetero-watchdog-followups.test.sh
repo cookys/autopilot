@@ -23,6 +23,7 @@
 #
 # Follow-ups 1/9: no-setsid / no-job-control degrade + set +m scoping.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1   # HETERO_TEST_* seams in dispatch-hetero.sh are inert without it
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \

@@ -14,6 +14,7 @@
 # suite shadows grok/codex/agy/cursor-agent with recording stubs and asserts
 # NONE of them are ever invoked across every guard-refusal case.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 
 # Ambient mission harness env must not poison hermetic unit tests (see
 # dispatch-hetero.test.sh for the same isolation rationale).

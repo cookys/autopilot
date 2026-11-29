@@ -5,6 +5,7 @@
 # never silently ignored; the surviving teardown seam must keep working.
 . "$(dirname "$0")/lib.sh"
 
+install_cli_sentinels
 export TMPDIR="$TEST_TMP/tmp"
 mkdir -p "$TMPDIR"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"
@@ -58,7 +59,8 @@ assert_contains "$out" "worktree-teardown config" "dispatch reports it as a tear
 
 # 3b. Control: the same call with a clean config does NOT trip the teardown-config check.
 printf -- '- teardown_hook:\n- max_leaf_worktrees_per_root: 4\n' > "$SCRATCH/.claude/worktree-teardown-config.md"
-set +e; out="$(cd "$SCRATCH" && bash "$HETERO" --no-verify-tip --branch t/x --prompt-file "$TEST_TMP/p.txt" 2>&1)"; set -e
+# Pin the runner to an explicit fake binary: an unpinned call picks an engine and its liveness probe spent a real grok call.
+set +e; out="$(cd "$SCRATCH" && bash "$HETERO" --no-verify-tip --runner agy --agy-bin /bin/false --branch t/x --prompt-file "$TEST_TMP/p.txt" 2>&1)"; set -e
 assert_not_contains "$out" "worktree-teardown config" "clean config passes the teardown-config check"
 
 # 4. Surviving seam: clean config resolves, JSON carries no removed fields.

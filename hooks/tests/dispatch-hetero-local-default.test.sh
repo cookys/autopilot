@@ -4,6 +4,8 @@ unset AUTOPILOT_TOKEN_SEAT
 # Red on a dispatch-hetero.sh that still sends an omitted --runner to grok.
 # Stub claude / stub grok only. No live CLI and no HTTP endpoint.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
+export AUTOPILOT_GROK_PROBE=off  # no live grok probe (a paid PONG call) from an unpinned pace selection
 
 TEST_NAME="dispatch-hetero-local-default"
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"

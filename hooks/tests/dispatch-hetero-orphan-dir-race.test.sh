@@ -7,6 +7,7 @@
 # then failing with EEXIST.
 # Negative control: with the old `(umask 077; mkdir "$dir") || return 1` body, case 1 goes red.
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 SRC="$REPO_ROOT/scripts/dispatch-hetero.sh"
 FN="$TEST_TMP/fn.sh"
 sed -n '/^_init_orphan_state_dir() {/,/^}/p' "$SRC" > "$FN"

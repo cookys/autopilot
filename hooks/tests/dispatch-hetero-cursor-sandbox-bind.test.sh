@@ -8,6 +8,7 @@
 #   3. cursor + dir missing -> no bind, setup still succeeds
 #   4. agy: still gets .gemini, never .config/cursor
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/dispatch-hetero.sh"
 FNS="$TEST_TMP/fns.sh"

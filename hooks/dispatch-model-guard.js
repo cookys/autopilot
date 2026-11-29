@@ -591,15 +591,17 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
     if (!Number.isFinite(genMs) || (Date.now() - genMs) > SEEN_AT_FRESH_MS) return;
   }
 
-  const claudeOverloaded = pace.rows.some((r) => (
-    r && r.class === 'claude' && (
-      (typeof r.used_pct === 'number' && Number.isFinite(r.used_pct) && r.used_pct >= 85)
-      || (typeof r.status === 'string' && /^ALERT_/i.test(r.status))
-    )
-  ));
+  // Claude is overloaded only when every real Claude pool (a row with a numeric reading) is at the ceiling or in ALERT:
+  // one pool with headroom means the work can still land on Claude. Pseudo rows (no reading: "capacity headroom",
+  // "rebalance ...", "<pool> burn") never count, so a stale-capacity ALERT row or one full unrelated pool no longer
+  // blocks a seat whose own pool has room (BL-0533).
+  const claudeRows = pace.rows.filter((r) => r && r.class === 'claude'
+    && typeof r.used_pct === 'number' && Number.isFinite(r.used_pct));
+  const claudeOverloaded = claudeRows.length > 0
+    && claudeRows.every((r) => r.used_pct >= 85 || (typeof r.status === 'string' && /^ALERT_/i.test(r.status)));
   if (!claudeOverloaded) return;
 
-  const lane = laneFromBrief(prompt);
+  const lane = laneFromBrief(prompt) || ambientLane();
 
   const heteroReservePct = (typeof pace.hetero_reserve_pct === 'number' && Number.isFinite(pace.hetero_reserve_pct))
     ? pace.hetero_reserve_pct
@@ -707,6 +709,16 @@ function laneFromBrief(prompt) {
     if (m) return m[1];
   }
   return null;
+}
+
+// A brief with no Lane: header is not an unregistered (hence private) lane: fall back to the seat's own lane,
+// AUTOPILOT_LANE or the ~/projects/<repo>[-dev] directory the session runs in. The registry still decides its class,
+// so a repo that is not registered stays Claude-only (BL-0534).
+function ambientLane() {
+  const env = String(process.env.AUTOPILOT_LANE || '').trim();
+  if (/^[a-z0-9][a-z0-9._-]{0,63}$/.test(env)) return env;
+  const m = /\/projects\/([a-z0-9][a-z0-9._-]*?)(?:-dev)?(?:\/|$)/.exec(process.cwd());
+  return m ? m[1] : null;
 }
 
 // One JSONL line per opus/fable dispatch that reaches the Model-Reason gate. `allowed` is the

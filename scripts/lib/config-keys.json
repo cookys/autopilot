@@ -9542,6 +9542,32 @@
       "doc": null,
       "relates": [],
       "note": "1 exempts a frozen pilot role from the A9 check."
+    },
+    {
+      "name": "AUTOPILOT_ROUTING_TABLE_PATH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/check-routing-table-drift.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "drift check reads this routing-table.json instead of scripts/lib/routing-table.json (test seam)."
+    },
+    {
+      "name": "AUTOPILOT_MODEL_ROUTING_MD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/check-routing-table-drift.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "drift check reads this model-routing.md instead of references/model-routing.md (test seam)."
     }
   ]
 }

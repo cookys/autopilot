@@ -68,7 +68,7 @@ export function parseMeterPack(text: string): MeterPack | null {
 
 const padR = (text: string, w: number): string => text + ' '.repeat(Math.max(0, w - displayWidth(text)))
 
-// ---- the wide band (wide/band.ts): a list row is at most BAND_LIST_COLS - 2 = 34 columns and is never cut with `…`, so it has its own short form (`4124gs 88/137 缺 49 · 留 7 日`, no indent, no brackets;
+// ---- the wide band (wide/band.ts): a list row is at most BAND_LIST_COLS - 2 = 34 columns and is never cut with `…`, so it has its own short form (`host-a 88/137 缺 49 · 留 7 日`, no indent, no brackets;
 // the 計量覆蓋 heading above says what the numbers are). The over-10% row carries `warn`; the band draws it in METER_WARN_COLOR.
 export const METER_WIDE_COLS = 34
 export interface MeterWideRow { text: string; warn: boolean }

@@ -116,3 +116,20 @@ test('drift check: passes on repo and fails when md disagrees with routing-table
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// PM ruling 01M8M0AY0PJPGFY3RQW85N9WJ6: alfred is a private lane (S9 M1 list 308/mple2/thinksmart/alfred): Claude or local only.
+test('alfred is a private lane: Claude and local models pass, other families are refused; autopilot stays internal', () => {
+  const policy = dataClassPolicy.loadPolicy();
+  const lanes = dataClassPolicy.loadLanes();
+  const prev = process.env.AUTOPILOT_DATA_CLASS_LANE_MODE;
+  process.env.AUTOPILOT_DATA_CLASS_LANE_MODE = 'enforce';
+  try {
+    assert.equal(dataClassPolicy.laneEntry('alfred', lanes).data_class, 'private');
+    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'sonnet' }, policy, lanes).ok, true);
+    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'codex' }, policy, lanes).ok, false);
+    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'grok' }, policy, lanes).ok, false);
+    assert.equal(dataClassPolicy.checkLane({ lane: 'autopilot', engine: 'codex' }, policy, lanes).ok, true); // negative control: internal stays open
+  } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_DATA_CLASS_LANE_MODE; else process.env.AUTOPILOT_DATA_CLASS_LANE_MODE = prev;
+  }
+});

@@ -77,9 +77,9 @@
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
     },
     "alfred": {
-      "data_class": "internal",
+      "data_class": "private",
       "origin": "manual",
-      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+      "note": "Private lane (PM ruling 01M8M0AY0PJPGFY3RQW85N9WJ6, S9 M1 list 308/mple2/thinksmart/alfred): Claude or local models only."
     },
     "lab": {
       "data_class": "internal",

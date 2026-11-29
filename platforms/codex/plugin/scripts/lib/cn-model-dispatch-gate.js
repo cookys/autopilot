@@ -97,7 +97,7 @@ function scanBrief(files) {
     // Host inventory entries are configuration-dependent. Also reject private host-style names
     // that the inventory classifies when its machine-specific inventory is unavailable.
     if (/(?:^|[\s/@])(?:[a-z0-9-]+\.)+(?:internal|local|lan|corp|private)\b/i.test(text)) return false;
-    if (personal.findAll(text).length > 0 || outbound.scanText(text).length > 0) return false;
+    if (personal.findAll(text).length > 0 || personal.hasHostSerial(text) || outbound.scanText(text).length > 0) return false;
   }
   return true;
   } finally {

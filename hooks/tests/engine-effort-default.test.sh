@@ -69,7 +69,8 @@ const artifact = JSON.parse(fs.readFileSync(path.join(root, 'references/official
 const src = artifact.defaults.find((d) => d.row && d.row.evidence && d.row.status === 'qualified' && d.capability_evidence);
 if (!src) { console.log('FAIL: no qualified shipped fixture'); process.exit(1); }
 const producer = src.capability_evidence.producer;
-const now = new Date();
+// TEST_NOW pins the clock (negative control for BL-0345: 00:30 UTC makes issued fall on the previous day).
+const now = process.env.EED_TEST_NOW ? new Date(process.env.EED_TEST_NOW) : new Date();
 const issued = new Date(now.getTime() - 3600_000).toISOString();
 const DERIVED = ['evidence_id', 'evidence_hash', 'scope_hash', 'identity_hash', 'grant_identity_hash', 'trial_set_hash'];
 
@@ -89,7 +90,7 @@ function appendWrapper(eventId, evidence) {
 }
 function rowFor(evidence, wrapper, effort) {
   const row = JSON.parse(JSON.stringify(src.row));
-  const today = now.toISOString().slice(0, 10);
+  const today = issued.slice(0, 10); // same instant as the evidence issued_at, so the dates agree across UTC midnight
   row.engine = evidence.identity.model_alias;
   row.date = today; row.qualified_at = today;
   if (effort === undefined) delete row.effort; else row.effort = effort;

@@ -3714,6 +3714,10 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
       else
         _shed_gate_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_shed_runner" --model "$_shed_model" --endpoint "$_shed_endpoint" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" && _shed_gate_rc=0 || _shed_gate_rc=$?
         if [ "$_shed_gate_rc" -ne 0 ]; then _shed_reason="${_shed_gate_msg:-cn_model_dispatch_gate_rc_${_shed_gate_rc}}"; fi
+        if [ -z "$_shed_reason" ]; then
+          _shed_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --engine "${_shed_model:-$_shed_runner}" --endpoint "$_shed_endpoint" 2>&1 >/dev/null)" && _shed_dc_rc=0 || _shed_dc_rc=$?
+          if [ "$_shed_dc_rc" -ne 0 ]; then _shed_reason="${_shed_dc_msg:-data_class_rc_${_shed_dc_rc}}"; fi
+        fi
       fi
       if [ -z "$_shed_reason" ]; then
         SHED_ROUTE_MANIFEST_JSON="$SHED_ROUTE_JSON"
@@ -3939,7 +3943,9 @@ fi
 unset _pm_repo _pm_out_err _pm_resolved _pm_msg
 _tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$_gate_cwd" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
-unset _tfg_msg
+_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --engine "${MODEL:-$RUNNER}" --endpoint "${ENDPOINT:-$RUNNER}" 2>&1 >/dev/null)" \
+  || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
+unset _tfg_msg _dcg_msg
 # Warn-only: a brief that names a ../ path points outside the worktree. Never blocks, never
 # changes the exit code. A ../ counts only at a word start ( ../x, (../x, "../x), not a/../b.
 _DOTDOT_RE='(^|[][:space:]("'"'"'=,<])\.\./[^][:space:]()"'"'"'<>,;]+'

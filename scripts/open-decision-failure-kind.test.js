@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-git-env');
 // Delivery failures are told apart (PM 01M85R084V ruling A): env (nothing reached the peer) vs rejected (the peer or hub refused).
 const test = require('node:test');
 const assert = require('node:assert');

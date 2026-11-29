@@ -1408,6 +1408,7 @@ for (const surface of SURFACES) {
     let p = await bandParts($, surface)
     expect(p.line1.endsWith('· 62.5%（5/8）')).toBe(true)
     expect(p.last?.props?.dimColor).not.toBe(true)
+    expect(p.last?.props?.color).not.toBe('inactive') // frozen: not the dim role (B114: the dim role now rides the `inactive` key, SGR 2 is gone)
     expect(p.noTotal).toBe(false) // a frozen total is a percent with no 「沒有固定總數」 tail
     expect(p.progressRaw).toBe('62.5%（5/8）')
     put(w.files, null, { progress: { frozen: false, percent: null, done: 3, total: null } })
@@ -1415,7 +1416,7 @@ for (const surface of SURFACES) {
     p = await bandParts($, surface)
     expect(p.line1.endsWith('· 已完成 3 項')).toBe(true)
     expect(p.line1).not.toContain('%')
-    expect(p.last?.props?.dimColor).toBe(true)
+    expect(p.last?.props?.color).toBe('inactive') // §3.5 the missing total is said in words, in the dim role (B114: dim = the `inactive` theme key, never SGR 2)
     expect(p.progressRaw).toBe('已完成 3 項 · 沒有固定總數') // §3.5: never `N*`; the missing total is said in words, dim
     expect(p.noTotal).toBe(true)
     // a percent that arrives next to an unfrozen flag is not shown either
@@ -1424,7 +1425,7 @@ for (const surface of SURFACES) {
     p = await bandParts($, surface)
     expect(p.line1.endsWith('· 已完成 3 項')).toBe(true)
     expect(p.line1).not.toContain('%')
-    expect(p.last?.props?.dimColor).toBe(true)
+    expect(p.last?.props?.color).toBe('inactive')
     expect(p.noTotal).toBe(true)
     // a frozen flag without a usable percent / total is not trusted: the percent is not invented
     put(w.files, null, { progress: { frozen: true, percent: null, done: 3, total: null } })
@@ -1858,7 +1859,7 @@ for (const surface of SURFACES) {
     let p = await bandParts($, surface)
     expect(p.line1).toBe('◉ 進行中 repo · — · 30m · 已完成 1 項') // GATEFIX: a task in progress is 進行中 (was 待命); root scope with tasks and no receipt: tasks first_created_at (09:30), progress unfrozen
     const last = p.last as Node
-    expect(last.props?.dimColor).toBe(true)
+    expect(last.props?.color).toBe('inactive') // the unfrozen tail is the dim role: the `inactive` key (B114), never SGR 2
     const pane = await paneParts($, surface, 'now')
     expect(pane.texts.some(t => t.startsWith('▾ 任務  1/3'))).toBe(true) // the section chip counts completed / total
     expect(pane.texts).toContain('◉ 執行中  接線') // unfinished only, the one in progress first
@@ -2809,7 +2810,7 @@ for (const surface of SURFACES) {
     const line = await bandLine($, surface, 209)
     const colored = walkTexts(line.tree).map(n => [textOf(n), n.props?.color as string | undefined, n.props?.dimColor as boolean | undefined] as const)
     const colorOf = (t: string) => colored.find(([x]) => x === t)?.[1]
-    const dimOf = (t: string) => colored.find(([x]) => x === t)?.[2]
+    const dimOf = (t: string) => colored.find(([x]) => x === t)?.[1] === 'inactive' // B114: dim is drawn as the `inactive` theme key, not SGR 2
     const valueOf = (mark: string) => colored[colored.findIndex(([x]) => x === mark) + 2] // a chip is mark, one space, value: the value is two nodes after the mark
     expect(colorOf('⊘ 疑似卡住')).toBe('error') // verdict
     expect(dimOf(' 最久的派工 4m 沒有輸出')).toBe(true) // the reason phrase is a dim hint
@@ -2818,7 +2819,7 @@ for (const surface of SURFACES) {
     expect(colorOf('QC')).toBeUndefined() // the label stays default text, the mark carries the colour
     expect(colorOf('⚑')).toBe('warning') // the owner reminder: the mark is yellow, the number stays default text
     expect(colored.some(([x, c]) => x === '2' && c === undefined)).toBe(true)
-    expect(dimOf('↓')).toBe(true); expect(valueOf('↓')?.[2]).toBe(true)
+    expect(dimOf('↓')).toBe(true); expect(valueOf('↓')?.[1]).toBe('inactive')
     expect(colored.filter(([x]) => x === ' │ ').every(([, c]) => c === 'subtle')).toBe(true)
     expect(colored.every(([, c]) => c !== 'claude')).toBe(true) // "you are here" left with the position slot
     expect(line.text).not.toContain('$')
@@ -3187,7 +3188,7 @@ for (const surface of SURFACES) {
     await start($, surface)
     const wide = await bandLine($, surface, 209)
     expect(wide.text).toBe("unavailable · this project's status cannot be read right now │ i ")
-    expect(walkTexts(wide.tree)[0].props?.dimColor).toBe(true)
+    expect(walkTexts(wide.tree)[0].props?.color).toBe('inactive') // the whole line is the dim role: the `inactive` key (B114), not SGR 2
     const narrow = await bandLine($, surface, 40)
     expect(displayWidth(narrow.text)).toBeLessThanOrEqual(40)
     expect(narrow.text.endsWith('… │ i ')).toBe(true)
@@ -3230,7 +3231,8 @@ for (const surface of SURFACES) {
     const nameNode = (id: string) => tabName(tree as Node, id)
     expect(nameNode('hygiene').props?.color).toBe('warning')
     expect(nameNode('hygiene').props?.bold).toBe(true)
-    for (const id of ['dispatch', 'decide', 'spend']) { expect(nameNode(id).props?.color, id).toBeUndefined(); expect(nameNode(id).props?.bold, id).not.toBe(true) }
+    // a plain tab name is the dim role: the `inactive` key (B114) — readable grey on both CC themes, not SGR 2 on the theme text
+    for (const id of ['dispatch', 'decide', 'spend']) { expect(nameNode(id).props?.color, id).toBe('inactive'); expect(nameNode(id).props?.bold, id).not.toBe(true) }
     expect(strip).not.toMatch(/殘留 \d/) // variant A: colour only, no number
     // the active tab (Now) is bold default text with a `claude` `━` run in the rule under it; the inactive ones are dim; nothing carries a background (§8 Q1, 2026-10-16)
     const stripNodes = walkAll(((flat(tree as Node).children || [])[0]) as Drawn)
@@ -7303,7 +7305,7 @@ for (const surface of SURFACES) {
     expect(byText('ϟ ')?.color).toBe(ui.PALETTE.running)
     const trend = walkTexts(d.speed as Node).find(n => /^[▁▂▃▄▅▆▇█]+$/.test(textOf(n)))
     expect(trend?.props?.color).toBe(ui.PALETTE.running)
-    expect(byText(' tok/s')).toMatchObject({ dimColor: true })
+    expect(byText(' tok/s')).toMatchObject({ color: 'inactive' }) // the unit is the dim role: the `inactive` key (B114)
     expect(walkTexts(d.speed as Node).every(n => n.props?.bold !== true)).toBe(true)
   })
 }
@@ -8326,7 +8328,7 @@ for (const surface of SURFACES) {
 
   // bandsent: the band's card view takes the pane's states (decidebatch.ts batchSync, decideundo.ts hold / sent / fixing): a sent card says 已送出 and greys, a card in its undo window says
   // 即將送出，可撤回 and can be taken back, a card another session closed stays greyed in place saying 已在別處回答. A pressable option is a Button; none of these has one.
-  const dimOf = (tree: Node, needle: string): boolean[] => walkTexts(tree).filter(x => textOf(x).includes(needle)).map(x => x.props?.dimColor === true)
+  const dimOf = (tree: Node, needle: string): boolean[] => walkTexts(tree).filter(x => textOf(x).includes(needle)).map(x => x.props?.color === 'inactive') // B114: grey = the `inactive` theme key, not SGR 2
   const sendWorld = (on: any) => {
     const sent: string[] = []
     const w = shellWorld(on)
@@ -8334,7 +8336,7 @@ for (const surface of SURFACES) {
     claimHandle(on)
     return { w, sent }
   }
-  const listDim = (tree: Node, needle: string, full: string): boolean[] => walkTexts(tree).filter(x => textOf(x).includes(needle) && !textOf(x).includes(full)).map(x => x.props?.dimColor === true) // the left list row's name: the Text with the needle that is not the whole question (the main window has that)
+  const listDim = (tree: Node, needle: string, full: string): boolean[] => walkTexts(tree).filter(x => textOf(x).includes(needle) && !textOf(x).includes(full)).map(x => x.props?.color === 'inactive') // the left list row's name: the Text with the needle that is not the whole question (the main window has that); B114: grey = the `inactive` key
   const NO_OPT = (buttons: string[]) => buttons.filter(b => b.startsWith('opt:d-4290499d') || b === 'fill')
   test('bandsent: a sent card says 已送出，等處理, its options and 附註 Button are gone, the question and the list row are grey, and 改答案 is offered; at 80, 100 and 160 columns (' + surface + ')', async ($, on) => {
     const { w } = sendWorld(on)

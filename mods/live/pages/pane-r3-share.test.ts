@@ -67,7 +67,7 @@ test('W5: band names stale fleet age plus quota cause and repair; missing consol
   const missingStale = flat(band(null, staleLive).node)
   expect(missingStale).toContain('12 分')
   expect(missingStale).toContain('資料已過期')
-  expect(walk(missing.node).some(n => n.props.dimColor === true && flat(n).includes('x'))).toBe(true)
+  expect(walk(missing.node).some(n => n.props.color === 'inactive' && flat(n).includes('x'))).toBe(true) // B114: the dim role is the `inactive` theme key, not SGR 2
   const now = frameRows(nowPage, ctx(80, 6, snapshot(redPools))).map(text).join('\n')
   expect(now).toContain('資料過期')
   expect(now).toContain('12 分')

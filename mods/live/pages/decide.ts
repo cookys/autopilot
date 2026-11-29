@@ -335,7 +335,8 @@ function optionSegs(d: LiveDecision, i: number, nav: DecideNav, ctx: PageCtx): S
   // G11: the option is a Button (press `key:<letter>`, the pane turns it into the key's action) so it works by click where the pane cannot take the keyboard; the old 6th-and-later options (f6..) keep plain text
   const key = pickKeys(d.options)[i] || letterOf(i)
   const press = i < MAX_OPTS ? { press: 'key:' + key } : {}
-  const out: Seg[] = [seg('[' + key + '] ' + label, picked ? { ...pickedTone(), ...press } : press)]
+  // unpressed keys draw the action role explicitly: with no colour the host Button falls back to its own hotkey tone (light #8787ff, 3.03 on white — the cc-remember-light exemption codeforge had to carry)
+  const out: Seg[] = [seg('[' + key + '] ' + label, picked ? { ...pickedTone(), ...press } : { ...press, color: PALETTE.action })]
   if (rec) out.push(seg(' ' + GLYPHS.structure.recommend, { color: PALETTE.attention, ...press }))
   return out
 }
@@ -1262,7 +1263,7 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
       ...shown.map(x => truncateSegs([seg('  ' + x)], cols)),
       ...(rest > 0 ? [[dimSeg('  ' + t('v74.d.pv_more', { n: rest }))] as Row] : []),
     ]
-    const sendRows: Row[] = nav.armed === true && plan.length > 0 ? previewRows : [[seg(sendText, { press: 'key:s' })]]
+    const sendRows: Row[] = nav.armed === true && plan.length > 0 ? previewRows : [[seg(sendText, { press: 'key:s', color: PALETTE.action })]]
     // 等你動手 + 我問: the bottom of the body, directly above the action rows; the card box above gives way so the frame never cuts it
     const room = frameBodyRoom(ctx, sendRows.length + resultRow.length)
     const aw = awaitingBlockRows(v.awaiting, ctx, awaitingBodyCap(ctx, v.awaiting, room))

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Tests for scripts/lib/pace-reading.js, scripts/lib/pace-roles.json, and scripts/pace-select.js.
+ * Tests for scripts/lib/pace-reading.js, scripts/lib/routing-table.json#pace, and scripts/pace-select.js.
  * Run: node --test scripts/pace-select.test.js
  */
 
@@ -360,7 +360,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     low_keys: [],
     reviewer_exclude: ['glm'],
     role: 'implementer',
-    qualified_source: 'pace-roles.json',
+    qualified_source: 'routing-table.json#pace',
     pace_generated_at: '2026-11-13T02:00:00Z',
     candidates: [
       { engine: 'agy', pool: 'agy', slack_pts: -25, basis: 'pace', demoted: 'ahead' },
@@ -580,7 +580,7 @@ test('(d) all unknown -> exit 3 with engine: null and reason: pace_unknown', () 
   assert.equal(out.engine, null);
   assert.equal(out.reason, 'pace_unknown');
   assert.equal(out.role, 'reviewer');
-  assert.equal(out.qualified_source, 'pace-roles.json');
+  assert.equal(out.qualified_source, 'routing-table.json#pace');
   assert.equal(out.pace_generated_at, '2026-11-13T02:15:00Z');
   assert.deepEqual(out.candidates, [
     { engine: 'agy', reason: 'unknown' },
@@ -695,7 +695,7 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
     low_keys: [],
     reviewer_exclude: ['agy'],
     role: 'implementer',
-    qualified_source: 'pace-roles.json',
+    qualified_source: 'routing-table.json#pace',
     pace_generated_at: '2026-11-13T02:20:00Z',
     candidates: [
       { engine: 'agy', pool: 'agy(alias 2)', slack_pts: 28 },
@@ -739,7 +739,7 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
     low_keys: [],
     reviewer_exclude: ['codex'],
     role: 'implementer',
-    qualified_source: 'pace-roles.json',
+    qualified_source: 'routing-table.json#pace',
     pace_generated_at: '2026-11-13T02:25:00Z',
     candidates: [
       { engine: 'agy', reason: 'unknown' },
@@ -949,7 +949,7 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
     assert.equal(viaMissingFlag.status, 0, viaMissingFlag.stderr);
     const missingFlagOut = JSON.parse(viaMissingFlag.stdout);
     assert.equal(missingFlagOut.engine, 'glm');
-    assert.equal(missingFlagOut.qualified_source, 'pace-roles.json');
+    assert.equal(missingFlagOut.qualified_source, 'routing-table.json#pace');
 
     assert.equal(
       defaultQualifiedPath({ HOME: tmpDir }),
@@ -962,7 +962,7 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
     assert.equal(viaMissingDefault.status, 0, viaMissingDefault.stderr);
     const missingDefaultOut = JSON.parse(viaMissingDefault.stdout);
     assert.equal(missingDefaultOut.engine, 'glm');
-    assert.equal(missingDefaultOut.qualified_source, 'pace-roles.json');
+    assert.equal(missingDefaultOut.qualified_source, 'routing-table.json#pace');
 
     // 4. End-to-end round-trip: engine-scorecard.js export-qualified -> pace-select.js --role author
     // (canonical verification_author role in export matches --role author).
@@ -1793,7 +1793,7 @@ test('(deepseek 8) inside the window but not a listed seam day: not_seam_day, ne
     assert.deepEqual(dsCandidate(res), { engine: 'deepseek', reason: 'not_seam_day' });
     assert.equal(res.engine, 'agy');
 
-    const rolesPath = path.join(dir, 'pace-roles.json');
+    const rolesPath = path.join(dir, 'routing-table.json#pace');
     const pacePath = path.join(dir, 'pace.json');
     fs.writeFileSync(rolesPath, JSON.stringify(dsRolesDated(file)));
     fs.writeFileSync(pacePath, JSON.stringify(dsPace()));
@@ -1843,7 +1843,7 @@ test('(deepseek 10) a non YYYY-MM-DD line fails closed with bad_available_dates;
     assert.deepEqual(dsCandidate(res), { engine: 'deepseek', reason: 'bad_available_dates' });
     assert.equal(res.engine, 'agy');
 
-    const rolesPath = path.join(dir, 'pace-roles.json');
+    const rolesPath = path.join(dir, 'routing-table.json#pace');
     const pacePath = path.join(dir, 'pace.json');
     fs.writeFileSync(rolesPath, JSON.stringify(dsRolesDated(file)));
     fs.writeFileSync(pacePath, JSON.stringify(dsPace()));
@@ -1878,7 +1878,7 @@ test('(deepseek 11) missing seam-days file: seam_days_unreadable; another review
     assert.deepEqual(dsCandidate(res), { engine: 'deepseek', reason: 'seam_days_unreadable' });
     assert.equal(res.engine, 'agy');
 
-    const rolesPath = path.join(dir, 'pace-roles.json');
+    const rolesPath = path.join(dir, 'routing-table.json#pace');
     const pacePath = path.join(dir, 'pace.json');
     fs.writeFileSync(rolesPath, JSON.stringify(dsRolesDated(file)));
     fs.writeFileSync(pacePath, JSON.stringify(dsPace()));

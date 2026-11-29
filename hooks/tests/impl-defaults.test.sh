@@ -245,13 +245,13 @@ done
 ROLES_CARBON="$TEST_TMP/pace-roles-carbon.json"
 node -e '
   const fs = require("fs");
-  const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).pace;
   if (!r.unpinned_seats) r.unpinned_seats = { agy: { model: "gemini-4-hydrogen-low", effort: "low" } };
   r.unpinned_seats.agy.model = "gemini-4-carbon-high";
   if (r.role_models && r.role_models.implementer) r.role_models.implementer.agy = "gemini-4-carbon-high";
   if (r.pools) {}
   fs.writeFileSync(process.argv[2], JSON.stringify(r));
-' "$REPO_ROOT/scripts/lib/pace-roles.json" "$ROLES_CARBON"
+' "$REPO_ROOT/scripts/lib/routing-table.json" "$ROLES_CARBON"
 node -e '
   const fs = require("fs");
   const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));

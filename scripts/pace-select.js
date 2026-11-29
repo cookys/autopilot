@@ -554,7 +554,7 @@ function selectEngine({
     ? (typeof qualifiedSource === 'string' && qualifiedSource.trim() !== ''
       ? qualifiedSource
       : 'qualified.v1.json')
-    : 'pace-roles.json';
+    : PACE_SOURCE_LABEL;
 
   if (
     !pace
@@ -569,7 +569,7 @@ function selectEngine({
   const mergedPools = Object.fromEntries(Object.entries(mergePools(resolvedPools, resolvedRoles)).map(([name, entry]) => [name,
     entry && typeof entry === 'object' ? { ...entry, model: resolvedRoles.role_models?.[role]?.[entry.key] || entry.model } : entry]));
   const excluded = normalizeExclude(exclude);
-  // pace-roles.json `_disabled`: keys kept in the tables but never offered by the picker (operator: test before enabling).
+  // routing-table.json#pace `_disabled`: keys kept in the tables but never offered by the picker (operator: test before enabling).
   // kimi has no usage command: a dispatch-observed exhaustion (kimi-quota-observe.js) is unpickable until its reset.
   if (require('./lib/kimi-quota-observe').exhaustedKimi({ env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined })) excluded.add('kimi');
   const kimiBrokerAvailable = require('./lib/cursor-broker-client').brokerAvailable('kimi', { env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined });
@@ -1198,7 +1198,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
     : defaultQualifiedPath(env);
 
   let qualified = null;
-  let qualifiedSource = 'pace-roles.json';
+  let qualifiedSource = PACE_SOURCE_LABEL;
   let rawQualified = null;
   try {
     rawQualified = fs.readFileSync(qualifiedPath, 'utf8');

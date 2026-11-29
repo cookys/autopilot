@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0530 -->
+<!-- next-id: BL-0532 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2742,4 +2742,33 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: M
 - **Source**: PM 裁定 01M8GSWJJ6A2（2026-11-28）
+- **Pointer**: none
+
+### operator-quote-source-guard 只看有沒有來源 id，不驗證該 id 是否真的存在
+- **Id**: BL-0530
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: peer
+- **Reporter**: cookys/aimax395/pm--claude
+- **Report**: 01M8KBPKG5YXSVGPZA05DCY0J8
+- **Reply**: none
+- **Problem**: 訊息引述操作員時，只要附上形似 message id 或 d-id 的字串就放行，不查該 id 是否存在、是否出自操作員。
+- **Impact**: 模型可以連同引文一起捏造來源 id 通過守門，收訊方仍可能把假的操作員原話轉給操作員。
+- **Trigger**: 出現一次附假 id 的引述，或下次修改 operator-quote-source-guard 時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PEER-REPORTED cookys/aimax395/pm--claude 2026-11-29
+- **Pointer**: none
+
+### lane-misroute-guard 把其他 lane 的事實問題也當成誤派提示
+- **Id**: BL-0531
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: codeforge 向本席詢問事實的 dispatch 也觸發誤派提示；提示原意只針對 PM 派錯 lane 的單。
+- **Impact**: 席位可能拒收合法的事實問題，或習慣性忽略誤派提示。
+- **Trigger**: 下次修改 lane-misroute-guard，或再出現一次誤報時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: SELF-OBSERVED autopilot lane 2026-11-29
 - **Pointer**: none

@@ -55,6 +55,7 @@ const DEFAULT_STEP = 50_000;
 const KNOWN_WINDOWS = [200_000, 1_000_000];
 const BASE_WINDOW = 200_000; // the window the default tiers were calibrated for
 const T3_WINDOW_RATIO = 0.7;
+const T3_POINT_RATIO = 0.95;
 
 /** Smallest known context window strictly greater than the largest observation. */
 function inferWindowTokens(observedMax, windows = KNOWN_WINDOWS) {
@@ -113,8 +114,13 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     ...cfg,
     t1: cfg.explicitT1 ? cfg.t1 : Math.round(cfg.t1 * ratio),
     t2,
-    // T3 default: 70% of an exactly known window (budgetDecision ignores it unless it is above t2).
-    t3: cfg.explicitT3 ? cfg.t3 : (Number.isFinite(window) && window > 0 ? Math.round(window * T3_WINDOW_RATIO) : 0),
+    // T3 default: 70% of an exactly known window (budgetDecision ignores it unless it is above t2). On a window above
+    // the 200K base the formula T2 can reach 85% of the compaction point, so T3 rides above it: at least 95% of that
+    // point (1M seat without autoCompactWindow: T2 850k, T3 950k, instead of a dead 700k tier).
+    t3: cfg.explicitT3 ? cfg.t3 : (Number.isFinite(window) && window > 0
+      ? Math.max(Math.round(window * T3_WINDOW_RATIO),
+        (window > BASE_WINDOW && point !== null && !cfg.envT2 && Number.isFinite(cfg.t2Ratio)) ? Math.round(point * T3_POINT_RATIO) : 0)
+      : 0),
     inferredWindow: window,
   };
 }

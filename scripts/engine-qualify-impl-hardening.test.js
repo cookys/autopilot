@@ -354,6 +354,7 @@ function liveRail(mode) {
       FAKE_GROK_MODE: mode,
       AUTOPILOT_FLEET_TASK: '01M8F07CXPHRPDVC4JMFJDB8GM', // dispatch-hetero refuses a rail with no Fleet-Task id
       AUTOPILOT_GROK_EFFORT_PROBE: '0',
+      AUTOPILOT_DATA_CLASS_LANE_MODE: 'off', // unrelated to the lane gate: the fixture lane is unregistered, which reads as private
       AUTOPILOT_STRIKE_WRITER: 'off',
       AUTOPILOT_DISPATCH_MANIFEST: '0',
       AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', // exam rail: the Fleet-Task precondition exempts the qualifier caller (fleet-task-ref.js)

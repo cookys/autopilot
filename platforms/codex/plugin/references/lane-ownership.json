@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "purpose": "Who owns which topic/path. Read by the receiving seat (scripts/lane-ownership.js check) and by the PM's dispatch hook (pm-send-needs-dispatch.py). One authoritative table; edit here only.",
+  "source": "PM 2026-11-29 (msg 01M8KAPWYZ5ASVK7Q8RDVZ5EST), operator 11-23 split: UI the operator sees belongs to codeforge, autopilot only reviews the mechanism.",
+  "lanes": [
+    {
+      "lane": "codeforge",
+      "member": "codeforge--claude",
+      "paths": ["mods/", "platforms/tui/"],
+      "topics": ["pane", "statusline", "status line", "console", "待決", "我問", "console 畫面", "TUI", "band", "實拍", "截圖", "畫面", "版面", "mods UI"]
+    },
+    {
+      "lane": "autopilot",
+      "member": "autopilot--claude",
+      "paths": ["hooks/", "scripts/", "skills/", "references/", "docs/dev/"],
+      "topics": ["hook", "dispatch", "handoff", "check script", "檢查腳本", "gate", "閘", "backlog", "dev-flow", "release", "版號", "fleet task", "判定規則"]
+    }
+  ]
+}

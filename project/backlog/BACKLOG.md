@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0532 -->
+<!-- next-id: BL-0533 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2771,4 +2771,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: XS
 - **Source**: SELF-OBSERVED autopilot lane 2026-11-29
+- **Pointer**: none
+
+### run manifest 加 brief_header 欄位（解析 brief 首行 Engine/Role/Lane/Size/Used-by）
+- **Id**: BL-0532
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: rail manifest 沒記 brief 首行，事後無法依 Size/Used-by 統計派工。只加欄位，不改既有欄位。
+- **Impact**: manifest 讀回即可統計各 lane 的派工 Size 與 Used-by；欄位純增，舊讀者不受影響。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: fleet 單 01M8KSCBW3YW2C4RMPA9QQFC3Y（gpu-lead 轉 PM 同意）
 - **Pointer**: none

@@ -86,4 +86,13 @@ eq "mylane" "$(run_rail hetero "$NONL" "$TEST_TMP/r-hetero-nonl")" "hetero: no t
 LONG64="$(printf 'a%.0s' $(seq 1 64))"; LONG65="${LONG64}a"
 eq "\"$LONG64\"" "$(. "$LIB"; AUTOPILOT_LANE="$LONG64" dispatch_lane_json)" "resolver: 64-char slug ok"
 eq "null" "$(. "$LIB"; AUTOPILOT_LANE="$LONG65" dispatch_lane_json)" "resolver: 65-char slug -> null"
+
+# brief_header: the manifest carries the parsed Engine/Role/Lane/Size/Used-by of the brief (additive; null without a header)
+bh_get() { node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const b=o.brief_header; process.stdout.write(!("brief_header" in o)?"<absent>":b===null?"<null>":[b.engine,b.role,b.lane,b.size,b.used_by].map(x=>x===null?"~":x).join("/"))' "$1"; }
+BHB="$(brief bh.txt 'Engine: sonnet | Role: implementer | Lane: autopilot | Size: S\nUsed-by: n/a mechanical\n\ncreate ok.txt\n')"
+run_rail hetero "$BHB" "$TEST_TMP/r-bh" >/dev/null
+eq "sonnet/implementer/autopilot/S/n/a mechanical" "$(bh_get "$(one_manifest "$TEST_TMP/r-bh")")" "hetero: brief_header recorded"
+run_rail hetero "$NONE" "$TEST_TMP/r-bh-none" >/dev/null
+eq "<null>" "$(bh_get "$(one_manifest "$TEST_TMP/r-bh-none")")" "hetero: no header -> brief_header null"
+eq "null" "$(. "$LIB"; dispatch_brief_header_json "$TEST_TMP/missing-file")" "resolver: unreadable brief -> null"
 finalize_test

@@ -1135,7 +1135,7 @@ if [[ -n "$CLOUD_FALLBACK_RUNGS_RAW" ]]; then
   esac
   CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_cfe")\", \"effort\": \"${_cff}\", \"runner\": \"${_cfr}\"}"
 fi
-# Empty cloud_fallback_rung under cloud-fallback automatically walks pace-roles.json priority.implementer.
+# Empty cloud_fallback_rung under cloud-fallback automatically walks routing-table.json (pace) priority.implementer.
 
 # reviewer_on_engine_unavailable: empty follows the global on_engine_unavailable, except an
 # agy gemini-4-carbon-* reviewer (below). cloud-fallback is this seat only — dispatch-review.sh

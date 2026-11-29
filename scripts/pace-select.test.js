@@ -271,7 +271,7 @@ test('freshReading: returns slack for fresh finite rows and null for stale or mi
   }
 });
 
-test('pace-roles.json: matches scorecard qualification allowlists, codex pools, and excludes non-role keys', () => {
+test('routing-table.json (pace): matches scorecard qualification allowlists, codex pools, and excludes non-role keys', () => {
   const roles = loadRoles();
   assert.equal(typeof roles._why, 'string');
   assert.match(roles._why, /engine-scorecard current/);
@@ -712,7 +712,7 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
   const pools = loadPools();
   const roles = loadRoles();
 
-  // noncq-pools.json has no codex pool; mergePools supplies codex A / codex B from pace-roles.json.
+  // noncq-pools.json has no codex pool; mergePools supplies codex A / codex B from routing-table.json (pace).
   assert.equal(Object.prototype.hasOwnProperty.call(pools, 'codex A'), false);
   const merged = mergePools(pools, roles);
   assert.deepEqual(merged['codex A'], { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' });
@@ -920,8 +920,8 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
     assert.equal(viaEnv.status, 0, viaEnv.stderr);
     assert.deepEqual(JSON.parse(viaEnv.stdout), flagOut);
 
-    // 2. Role eligibility comes from qualified.v1.json (not intersected with pace-roles.json):
-    // glm is absent from pace-roles.json implementer, yet a provisional row in qualified.v1.json admits it.
+    // 2. Role eligibility comes from qualified.v1.json (not intersected with routing-table.json (pace)):
+    // glm is absent from routing-table.json (pace) implementer, yet a provisional row in qualified.v1.json admits it.
     const implQualified = {
       schema: QUALIFIED_SCHEMA,
       generated_at: '2026-11-13T03:05:00.000Z',
@@ -943,7 +943,7 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
     assert.equal(implRes.qualified_source, qPath);
     assert.deepEqual(implRes.candidates, [{ engine: 'glm', pool: 'glm', slack_pts: -3 }]);
 
-    // 3. Missing qualified file falls back to scripts/lib/pace-roles.json with qualified_source: "pace-roles.json".
+    // 3. Missing qualified file falls back to scripts/lib/routing-table.json (pace) with qualified_source: "routing-table.json (pace)".
     const missingPath = path.join(tmpDir, 'does-not-exist.json');
     const viaMissingFlag = cli(['--role', 'author', '--pace', paceFile, '--qualified', missingPath, '--json']);
     assert.equal(viaMissingFlag.status, 0, viaMissingFlag.stderr);
@@ -1641,7 +1641,7 @@ test('no kimi highspeed model id in the live roster, implementer/reviewer lists 
   }
 });
 
-test('pace-roles _disabled: a disabled key with a fresh pace row is never returned, enabling it makes it pickable', () => {
+test('routing-table pace _disabled: a disabled key with a fresh pace row is never returned, enabling it makes it pickable', () => {
   const pace = priorityPace([paceRow('minimax', 5, 60)]);
   const pools = loadPools();
   const stock = loadRoles();
@@ -1654,7 +1654,7 @@ test('pace-roles _disabled: a disabled key with a fresh pace row is never return
   assert.equal(on.engine, 'minimax', JSON.stringify(on));
 });
 
-// ---- DeepSeek restricted reviewer seat (PM 01M7EETN): cn_gate pool in pace-roles.json -------------------
+// ---- DeepSeek restricted reviewer seat (PM 01M7EETN): cn_gate pool in routing-table.json (pace) -------------------
 const dsPace = (rows) => ({
   schema: 'capacity.pace/1',
   generated_at: '2026-11-15T01:00:00Z',

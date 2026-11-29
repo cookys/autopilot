@@ -23,7 +23,7 @@ function canonicalEngine(engine) {
 }
 
 // Model families of Chinese vendors (family ids as familyOfEngine / seat-fallback KNOWN_FAMILIES spell them).
-// A seat in one of these families that is flagged `cn_gate` in pace-roles.json may only take mechanical
+// A seat in one of these families that is flagged `cn_gate` in routing-table.json (pace) may only take mechanical
 // XS/S work and is never the sole reviewer (PM ruling 2026-11-15, DeepSeek reviewer seat).
 const CHINESE_FAMILIES = new Set(['minimax', 'moonshot', 'zhipu', 'alibaba', 'deepseek', 'meituan']);
 

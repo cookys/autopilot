@@ -202,7 +202,7 @@ function readLowKeys(opts = {}, roles = {}, poolsDoc = {}) {
   for (const [k, isLow] of keyLow.entries()) {
     if (isLow) lowKeys.add(k);
   }
-  // `hydrogen` (gemini-4-hydrogen-high) shares the `agy` pool/quota per pace-roles.json
+  // `hydrogen` (gemini-4-hydrogen-high) shares the `agy` pool/quota per routing-table.json (pace)
   // unless an explicit fresh `hydrogen` reading says otherwise.
   if (lowKeys.has('agy') && !keyLow.has('hydrogen')) {
     lowKeys.add('hydrogen');
@@ -252,7 +252,7 @@ function buildFallbackRecord({ from, to, reason, demoted } = {}) {
 }
 
 /**
- * Ordered reviewer fallback rungs from pace-roles.json `fallback.reviewer`
+ * Ordered reviewer fallback rungs from routing-table.json (pace) `fallback.reviewer`
  * plus demotion metadata.
  */
 function reviewerFallbackPlan(opts = {}) {

@@ -142,8 +142,8 @@ fi
 ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
 
 # Pool-aware mechanical routing (fleet 01M883AEHTJWZH95JSY1MSKEFX): on a seat of a listed account
-# pool (scripts/lib/pool-mech-route.json) the mechanical roles resolve to agy / codex A / codex B.
-# Off: AUTOPILOT_POOL_MECH_ROUTE=0 or "enabled": false in that file. Not applied to --tree.
+# pool (routing-table.json pool_mech_route) the mechanical roles resolve to agy / codex A / codex B.
+# Off: AUTOPILOT_POOL_MECH_ROUTE=0 or "enabled": false in that section. Not applied to --tree.
 POOL_ROUTE_JS="$(dirname "$0")/lib/pool-mech-route.js"
 if routed="$(node "$POOL_ROUTE_JS" route --role "$ROLE" 2>/dev/null)"; then
   # Same data-class gate as every other success path (finish_ok exits).

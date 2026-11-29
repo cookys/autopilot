@@ -50,7 +50,7 @@ const { findSameFamilyVote } = require('./lib/review-family-gate');
 
 const { CLAUDE_CLI_ALIASES: SEAT_CLAUDE_ALIASES, isClaudeNativeModel } = require('./lib/seat-model-id');
 const NONCQ_POOLS = require('./lib/noncq-pools.json');
-const PACE_ROLES = require('./lib/pace-roles.json');
+const PACE_ROLES = require('./lib/routing-table').pace();
 
 const SELF_DIR = __dirname;
 const DEFAULT_TIMEOUT = '15m';
@@ -87,7 +87,7 @@ const CLAUDE_CLI_ALIASES = new Set(SEAT_CLAUDE_ALIASES);
 const ALLOWED_FAMILIES = new Set(['anthropic', 'openai', 'google', 'xai']);
 
 // No single repo-wide JSON registry lists every non-CN (runner, model) pair:
-// scripts/lib/noncq-pools.json + scripts/lib/pace-roles.json cover pace-managed pools,
+// scripts/lib/noncq-pools.json + scripts/lib/routing-table.json (pace) cover pace-managed pools,
 // scripts/lib/seat-model-id.js owns claude-native, and the entries below cover the remaining
 // runner models from project-config-template/review-loop-config.md, check-context-window.js,
 // data-class-policy.json, and lib/cursor-model.sh.

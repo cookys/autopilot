@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0535 -->
+<!-- next-id: BL-0536 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2738,4 +2738,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: fleet 單 01M8KSCBW3YW2C4RMPA9QQFC3Y（gpu-lead 轉 PM 同意）
+- **Pointer**: none
+
+### verifier-calibration receipt 會因 grader 套件版本漂移而過期
+- **Id**: BL-0535
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: peer
+- **Reporter**: pm--claude
+- **Report**: 01M8M9G4JX6WDGHW5B22JSH665
+- **Reply**: 2026-11-30 01M8M9G4JX6WDGHW5B22JSH665
+- **Problem**: run-swe-personal.py 要求本機 grader 指紋有 verifier-calibration receipt；grader 的 python 套件（openai 3.60→3.57）一變，指紋就變，既有 receipt 失效，harness 拒跑，只能用 --no-verifier-calibration 讓紀錄變成 official_score_eligible=false。
+- **Impact**: 每次套件漂移都擋正式或重跑的評測；繞過後紀錄不能算正式分。
+- **Trigger**: next harness run on cookys-aimax395 that hits the no-verifier-calibration-receipt refusal, or the next grader dependency bump
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM ruling on task 01M8M617PB (GLM-5.4 rerun), 2026-11-30
 - **Pointer**: none

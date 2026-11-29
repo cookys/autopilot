@@ -17,6 +17,7 @@
  *     Every later stop is allowed.
  * Handoff file candidates: the path the checklist names ($XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md, else
  * <live base>/handoff/<sid>.md) and the skill's manual route (scripts/resolve-repo-placement.js handoff --route manual).
+ * A fire counts only while st.lastContext >= the tier threshold recorded at the fire (else cfg t2/t3); a stale fire is dropped.
  * Skips: context_budget mode off, subagent payloads (agent_id), no state file, no fire recorded.
  * Fail-open: any error exits 0 with no decision.
  */
@@ -114,6 +115,18 @@ function main() {
     try { st = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return; }
     const fires = st && st.landFire;
     if (!fires || typeof fires !== 'object') return;
+    // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
+    // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
+    // seat at 21% writing a handoff) is dropped: no block, no restart dispatch.
+    const ctxNow = Number.isFinite(st.lastContext) ? st.lastContext : 0;
+    let dropped = false;
+    for (const t of TIERS) {
+      const f = fires[t];
+      if (!f || f.done === true) continue;
+      const thr = Number.isFinite(f.thr) ? f.thr : cfg[t];
+      if (Number.isFinite(thr) && ctxNow < thr) { delete fires[t]; dropped = true; }
+    }
+    if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
     const pending = TIERS.filter((t) => fires[t] && fires[t].done !== true);
     if (pending.length === 0) return;
 

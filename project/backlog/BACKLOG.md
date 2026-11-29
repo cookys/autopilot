@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0533 -->
+<!-- next-id: BL-0535 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2754,4 +2754,30 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: fleet 單 01M8KSCBW3YW2C4RMPA9QQFC3Y（gpu-lead 轉 PM 同意）
+- **Pointer**: none
+
+### dispatch-model-guard 的池讀數應讀 capacity 的 pool-view
+- **Id**: BL-0533
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: dispatch-model-guard 自己讀池用量而判成 Claude pool overloaded，擋下 Agent 派工；capacity 的 pool-view 顯示 Stranity 團隊池 BURN_MORE。應改讀 pool-view。位置 hooks/dispatch-model-guard.js。
+- **Impact**: 池還有額度時子代理派工仍被擋，只能用環境變數 warn 繞過，額度白白浪費。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: PM 裁示 2026-11-29，週池任務 01M8M0AY0P
+- **Pointer**: none
+
+### dispatch-model-guard 把 autopilot lane 當 private lane
+- **Id**: BL-0534
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 未登記的 lane 一律當 private（data-class-policy.js laneEntry），autopilot 不在 routing-table lanes 而被擋非 Claude 引擎；private 只有 308、mple2、thinksmart、alfred。同根因曾讓 impl-hardening 測試紅，已用 LANE_MODE=off 繞開。
+- **Impact**: autopilot 派 grok 等非 Claude 引擎被誤擋，測試要關閘才綠。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: PM 裁示 2026-11-29，週池任務 01M8M0AY0P
 - **Pointer**: none

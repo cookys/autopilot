@@ -569,6 +569,24 @@ function run() {
     const source = payload.source || '';
     const cwd = payload.cwd || process.cwd();
 
+    // A seat restart (startup/resume/clear) opens a new context cycle: a land fire left in the state from before
+    // it must not make the first handoff of the restarted seat dispatch another restart (context-land-gate).
+    if (source === 'startup' || source === 'resume' || source === 'clear') {
+      try {
+        const lib = require('./context-budget-lib.js');
+        const lds = require('../scripts/lib/live-state-dir.js');
+        const sid = lib.sessionIdOf(payload);
+        const sf = path.join(lib.stateDirOf(lds.resolveLiveDir().base), `${sid}.json`);
+        if (fs.existsSync(sf)) {
+          const rel = lib.lockStateFile(sf);
+          try {
+            const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
+            if (st && st.landFire) { delete st.landFire; st.lastT2Context = 0; st.lastT3Context = 0; fs.writeFileSync(sf, JSON.stringify(st)); } // step throttle restarts too: a still-high ctx fires again at once
+          } finally { if (rel) { try { rel(); } catch { /* ignore */ } } }
+        }
+      } catch { /* best effort: the ctx threshold in the gate still applies */ }
+    }
+
     // --- Compaction state recovery ---
     let ttlHours = 4;
     try {

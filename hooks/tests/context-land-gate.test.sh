@@ -225,6 +225,24 @@ reset; use_context 160000; fire >/dev/null
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/testhost/ops--claude" stop)"
 has "$out" '/handoff' && [ ! -f "$HANDOFF" ] && ok "(l3) non-PM keeps old block" || bad "(l3) $out"
 
+# (m) ctx threshold: a stale fire never dispatches a restart (21% seat writing a handoff), a live one still does
+setctx() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.lastContext=+process.argv[2];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "$1"; }
+ndisp() { [ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0; }
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
+[ "$(ndisp)" -eq 1 ] && ok "(m1) ctx at/over the threshold + handoff: restart dispatched" || bad "(m1) dispatches=$(ndisp) out=$out"
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 21000; write_handoff
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
+[ "$(ndisp)" -eq 0 ] && [ -z "$out" ] && ok "(m2) low ctx + handoff: no dispatch, no block" || bad "(m2) dispatches=$(ndisp) out=$out"
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 21000
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
+[ -z "$out" ] && ok "(m3) low ctx, no handoff: stale fire does not block the stop" || bad "(m3) out=$out"
+# (m4) first handoff after a restart (SessionStart resume on the same sid) -> no dispatch, even if ctx still reads high
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff
+printf '{"session_id":"%s","cwd":"%s","source":"resume","hook_event_name":"SessionStart"}' "$SID" "$PROJ" | node "$REPO_ROOT/hooks/session-start.js" >/dev/null 2>&1
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
+[ "$(ndisp)" -eq 0 ] && ok "(m4) first handoff after a restart: no dispatch" || bad "(m4) dispatches=$(ndisp) out=$out"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [context-land-gate]"; exit 0; }
 echo "FAIL [context-land-gate]"; exit 1

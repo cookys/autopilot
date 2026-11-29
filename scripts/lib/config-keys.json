@@ -839,7 +839,7 @@
         "AUTOPILOT_CONTEXT_BUDGET_T3",
         "context_budget.t2"
       ],
-      "summary": "Context size (tokens) of the third tier, same land checklist and Stop gate again. Default is 70% of the context window when the window is known, and only above t2.",
+      "summary": "Context size (tokens) of the third tier, same land checklist and Stop gate again. Default is 70% of the context window when the window is known, and only above t2; on a window above 200K with no env t2 it is at least 95% of the compaction point so it stays above the window-derived t2.",
       "type": "number"
     },
     {

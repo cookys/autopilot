@@ -141,11 +141,10 @@ function contradictions(opts, userCfg, findings) {
   if (!win || win.enabled === false) return;
   if (Number.isFinite(win.configured) && win.configured > 0) {
     const compactAt = win.configured - AUTOCOMPACT_BUFFER;
-    const pct = opts.seat && b.t2PctBySeat[opts.seat];
-    const contextWindow = Number.isFinite(opts.contextWindow) ? opts.contextWindow : 1_000_000;
-    const useSeat = !b.envT2 && Number.isFinite(pct);
-    const t2 = useSeat ? Math.round(contextWindow * pct / 100) : b.t2;
-    const source = useSeat ? `seat ${opts.seat} ${pct}% of ${contextWindow}` : 'config';
+    // The window-derived T2 (min(autoCompactWindow, window) x t2_ratio, hooks/context-budget-lib.js) is the intended
+    // threshold and always sits under the compaction point, so only an env t2 (which wins over it) can be out of range.
+    const t2 = b.envT2 ? b.t2 : 0;
+    const source = 'env AUTOPILOT_CONTEXT_BUDGET_T2';
     if (t2 > 0 && t2 + b.gap > compactAt) {
       findings.push({ rule: 't2_gap_over_window', key: 'context_budget.t2', detail: `t2 ${t2} (${source}) + gap ${b.gap} = ${t2 + b.gap} is above the compaction point ${compactAt} (autoCompactWindow ${win.configured} - ${AUTOCOMPACT_BUFFER})`, suggestion: `autoCompactWindow ${t2 + b.gap + AUTOCOMPACT_BUFFER} or lower t2/gap` });
     }

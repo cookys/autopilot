@@ -814,3 +814,23 @@ test('mode=once: a delivered non-advisory T2 spends the T2 reminder; an undelive
   assert.match(fresh(120_000).stderr, /Context budget T1/, 'T1 not pre-spent by silence');
   assert.strictEqual(fresh(180_000).status, 2, 'T2 not pre-spent by T1');
 });
+
+test('T3 rides above the window-derived T2: 1M without autoCompactWindow T2 850k < T3 950k; windows <= 200K and env T2 keep the old T3', () => {
+  const dflt = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, t2Ratio: 0.85, envT2: false, explicitT2: false, explicitT1: false };
+  const noAcw = tiersForKnownWindow(dflt, 1_000_000);
+  assert.strictEqual(noAcw.t2, 850_000);
+  assert.strictEqual(noAcw.t3, 950_000);
+  assert.ok(noAcw.t3 > noAcw.t2);
+  // acw 320k: T3 stays at 70% of the window (700k), above T2 272k
+  const acw = tiersForKnownWindow(dflt, 1_000_000, 'pm', 320_000);
+  assert.strictEqual(acw.t2, 272_000);
+  assert.strictEqual(acw.t3, 700_000);
+  // negative controls: a 200K window keeps T3 = 70% (below T2: the T2 tier stays last); env T2 keeps 70%; explicit T3 wins
+  assert.strictEqual(tiersForKnownWindow(dflt, 200_000).t3, 140_000);
+  assert.strictEqual(tiersForKnownWindow({ ...dflt, envT2: true }, 1_000_000).t3, 700_000);
+  assert.strictEqual(tiersForKnownWindow({ ...dflt, explicitT3: true, t3: 600_000 }, 1_000_000).t3, 600_000);
+  // behaviour: 900k on the 1M seat is T2 (not T3), 960k is T3
+  const base = { ...noAcw, step: 0, inferredWindow: 1_000_000 };
+  assert.strictEqual(budgetDecision({ contextTokens: 900_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, base).tier, 't2');
+  assert.strictEqual(budgetDecision({ contextTokens: 960_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, base).tier, 't3');
+});

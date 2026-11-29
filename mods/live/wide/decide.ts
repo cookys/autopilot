@@ -10,7 +10,10 @@ import { pickKeys } from '../v74/contract'
 import { questionAfterTitle } from '../cardtitle'
 import { clipTo } from './band'
 import { wrapReply } from './wrap'
-import { BAND_BODY_ROWS, BAND_REPLY_COLS } from './geometry'
+import { BAND_BODY_ROWS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
+import type { AskRow } from '../v74/feeds'
+import { formatAskItemRow, summarizeAsk } from '../askband'
+import { truncateToWidth } from '../model'
 
 export type WideOpt = { label: string; detail: string; recommended: boolean }
 // awaiting: an answered card that waits on the operator's own steps (等你動手); `label` names what is being walked ("staging"), steps may carry `\n` for a forced line break
@@ -33,6 +36,9 @@ export type WideDecideInput = {
   armed: boolean // the send preview is open
   notice: WideNotice | null
   source: { reason: string; retrySec: number } | null // the card list could not be read
+  asks?: AskRow[]
+  askCursor?: number
+  askExpanded?: boolean
 }
 export type WideDecideOverflow = { steps: string[]; list: string[] }
 export type WideDecideOut = { stepTitle: string; list: string[]; reply: string[]; hints: string; overflow: WideDecideOverflow }
@@ -189,23 +195,27 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
   const curNote = (m.notes[cur.id] ?? '').trim() !== '' ? m.notes[cur.id] : null
 
   // ---- list column ----
-  const unsent = cards.filter(c => !isSent(c)).length
-  const acting = cards.filter(c => c.awaiting !== undefined && !isSent(c)).length
-  const pickedN = cards.filter(c => pickOf(c) !== undefined).length
-  const summary = pickedN > 0 && cards.length <= BAND_BODY_ROWS ? T.summary(unsent, T.pickedCount(pickedN)) : acting > 0 ? T.summary(unsent - acting, T.actCount(acting)) : T.summary(unsent, '')
-  const cardRows = cards.map((c, i) => {
-    const p = pickOf(c)
-    const mark = isSent(c) ? G.structure.up : p !== undefined ? MARK_DONE : c.awaiting !== undefined ? MARK_ACT : '·'
-    return `${i === at ? MARK_CUR : ' '} ${mark}${i + 1} ${c.title}${p !== undefined ? '：' + letterOf(c, p) : ''}${isSent(c) ? ' ' + T.sentMark : ''}`
+  const start = cards.length <= BAND_BODY_ROWS ? 0 : Math.max(0, Math.min(cards.length - BAND_BODY_ROWS, at - (BAND_BODY_ROWS - 1)))
+  const visible = cards.slice(start, start + BAND_BODY_ROWS)
+  const remaining = cards.length - (start + visible.length)
+  let list = visible.map((c, idx) => {
+    const num = String(start + idx + 1).padStart(2, ' ')
+    const isLastWithMore = remaining > 0 && idx === visible.length - 1
+    if (isLastWithMore) {
+      const more = `↓另 ${remaining} 張`
+      const moreW = displayWidth(more)
+      const leftRoom = Math.max(0, BAND_LIST_COLS - moreW - 1)
+      const left = truncateToWidth(`${num}. ${c.title}`, leftRoom)
+      const pad = ' '.repeat(Math.max(1, BAND_LIST_COLS - displayWidth(left) - moreW))
+      return left + pad + more
+    }
+    return truncateToWidth(`${num}. ${c.title}`, BAND_LIST_COLS)
   })
-  let list = [summary, ...cardRows]
   const overflow: WideDecideOverflow = { steps: [], list: [] }
-  if (list.length > LIST_MORE_ROWS) {
-    overflow.list = list.slice(LIST_MORE_ROWS - 1)
-    list = [...list.slice(0, LIST_MORE_ROWS - 1), T.listMore(overflow.list.length)]
-  }
 
   // ---- reply column ----
+  const unsent = cards.filter(c => !isSent(c)).length
+  const pickedN = cards.filter(c => pickOf(c) !== undefined).length
   const out = (stepTitle: string, reply: string[], hints: string): WideDecideOut => ({ stepTitle, list, reply: fitReply(reply, overflow), hints, overflow })
   const sentAny = cards.some(isSent)
   const hasSteps = cur.awaiting !== undefined && cur.awaiting.steps.length > 0
@@ -280,6 +290,37 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
     title = hasSteps ? T.titleAwait + (stepRows.length >= 5 ? T.titleAwaitLong : '')
       : stepRows.length > 0 ? (cards.length > BAND_BODY_ROWS ? T.titleOf(cards.length, at + 1) : T.titleOne(at + 1)) + T.titleBg
       : cards.length > BAND_BODY_ROWS ? T.titleOf(cards.length, at + 1) : T.titleOne(at + 1)
+  }
+  const asks = m.asks ?? []
+  const hasAsks = asks.length > 0
+  if (hasSteps || hasAsks) {
+    const ruleLine = (label: string): string => {
+      const prefix = `── ${label} `
+      const fill = Math.max(0, BAND_REPLY_COLS - displayWidth(prefix))
+      return prefix + '─'.repeat(fill)
+    }
+    const cardBlock: string[] = [...head, ...body, ...opts, ...tail].slice(0, 6)
+    const awaitBlock: string[] = hasSteps
+      ? [ruleLine(`${T.titleAwait} (${cur.awaiting!.steps.length})`), ...awaitingRows(cur.awaiting!.steps).slice(0, 2)]
+      : []
+    const askBlock: string[] = []
+    if (hasAsks) {
+      const unanswered = asks.filter(r => r.status === '未答').length
+      askBlock.push(ruleLine(`我問 (${unanswered} 未答)`))
+      if (m.askExpanded === true && m.askCursor !== undefined && asks[m.askCursor] !== undefined) {
+        const sel = asks[m.askCursor]
+        askBlock.push(...wrapTo(`  ${summarizeAsk(sel.ask)}`, BAND_REPLY_COLS - 2).map(l => '  ' + l.trimStart()))
+        if (sel.answer !== null && sel.answer.trim() !== '') {
+          askBlock.push(...wrapTo(`  ＞ ${summarizeAsk(sel.answer)}`, BAND_REPLY_COLS - 2).map(l => '  ' + l.trimStart()))
+        }
+      } else {
+        const maxAsks = hasSteps ? 2 : 4
+        for (const r of asks.slice(0, maxAsks)) {
+          askBlock.push(formatAskItemRow(r, BAND_REPLY_COLS, true))
+        }
+      }
+    }
+    return { stepTitle: title, list, reply: [...cardBlock, ...awaitBlock, ...askBlock].slice(0, BAND_BODY_ROWS), hints: hintsOf(), overflow }
   }
   // 12 rows: the steps after the question move to the pane and the band keeps the question and the options
   const rows = [...head, ...body, ...stepRows, ...opts, ...tail]

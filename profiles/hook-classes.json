@@ -15,6 +15,7 @@
     { "stem": "branch-protection", "class": "invariant_effect" },
     { "stem": "check-console", "class": "invariant_effect" },
     { "stem": "claude-home-read-guard", "class": "invariant_effect" },
+    { "stem": "cn-cli-outbound-guard", "class": "invariant_effect" },
     { "stem": "commit-secret-scan", "class": "invariant_effect" },
     { "stem": "config-protection", "class": "invariant_effect" },
     { "stem": "context-budget", "class": "invariant_effect" },

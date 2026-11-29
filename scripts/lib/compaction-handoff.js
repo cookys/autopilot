@@ -261,7 +261,7 @@ function modelNotePath(sessionId, dirs) {
 
 // The whole section, header and cut marker included, stays within SECTION_CAPS.model bytes whatever the path
 // length: a long path is shown by its tail only.
-function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadlineAt }) {
+function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadlineAt, sink }) {
   if (!sessionId) return unavailable('no session id, so no handoff file path');
   let file;
   try { file = modelNotePath(sessionId, dirs); } catch (e) { return unavailable(`live-state directory: ${clip(e && e.message, 100)}`); }
@@ -303,20 +303,37 @@ function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadline
     const header = `written ${mins} minute${mins === 1 ? '' : 's'} ago (${shown})\n`;
     const marker = `\n[...handoff file cut; full file: ${shown}]`;
     const room = Math.max(0, cap - Buffer.byteLength(header));
-    const want = Math.min(st.size, room + 1);
+    const want = Math.min(st.size, sink ? Math.max(room + 1, TABLE_READ_BYTES) : room + 1);
     const buf = Buffer.alloc(want);
     const got = want > 0 ? fs.readSync(fd, buf, 0, want, 0) : 0;
+    if (sink) sink.text = buf.subarray(0, got).toString('utf8'); // the same single open feeds the 接續表 section
     const st3 = fs.fstatSync(fd);
     if (st3.size !== st.size || st3.mtimeMs !== st.mtimeMs) unstable = true;
     const tag = unstable ? UNSTABLE_MARK : '';
     const roomT = Math.max(0, room - Buffer.byteLength(tag));
-    const cut = st.size > roomT || got > roomT;
+    const cut = st.size > roomT || Math.min(got, room + 1) > roomT;
     const avail = cut ? Math.max(0, roomT - Buffer.byteLength(marker)) : roomT;
     const text = buf.subarray(0, Math.min(got, avail)).toString('utf8').replace(/\uFFFD+$/, '');
     return `${header}${text.replace(/\s+$/, '')}${cut ? marker : ''}${tag}`;
   } catch (e) {
     return unavailable(`cannot read ${shown}: ${e && e.code}`);
   } finally { try { fs.closeSync(fd); } catch { /* ignore */ } }
+}
+// PM seat continuation table: the five keys of the handoff's "## 接續表" block, carried as its own reserved section
+// so the capped note (and the injection limit) can never cut them. A PM seat whose note has no table gets the five
+// keys marked 未填, so the gap is visible instead of silent. Other seats get no section. The note is still opened once:
+// modelNoteSection hands the text it read to this function through `sink`.
+const TABLE_KEYS = ['operator_thread', 'artifacts', 'pending_rulings', 'subagent_outputs', 'card_notes'];
+const TABLE_TITLE = '接續表 (reserved, never cut)';
+const TABLE_CAP = 900;
+const TABLE_READ_BYTES = 256 * 1024;
+function isPmSeat() { return /(^|\/)pm--claude(@|$)/.test(String(process.env.AUTOPILOT_FLEET_ADDRESS || '').trim()); }
+function handoffTableSection(noteText) {
+  if (!isPmSeat()) return '';
+  const m = String(noteText || '').match(/^## 接續表[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m);
+  const body = m ? m[1].split('\n').filter((l) => !/^\s*```/.test(l)).join('\n').trim() : '';
+  if (body) return `## ${TABLE_TITLE}\n${capLines(body, TABLE_CAP)}\n\n`;
+  return `## ${TABLE_TITLE}\n${TABLE_KEYS.map((k) => `${k}: 未填（handoff 檔沒有「## 接續表」）`).join('\n')}\n\n`;
 }
 // --- inbound fleet messages ---------------------------------------------------------------
 
@@ -749,9 +766,10 @@ function buildHandoff(opts = {}) {
   const titles = { git: 'Project and Git State', dispatch: 'Dispatches', marker: 'Session Marker and Decision Ledger' };
   const caps = { git: SECTION_CAPS.git, dispatch: SECTION_CAPS.dispatch, marker: SECTION_CAPS.marker };
   const render = (k) => capLines(raw[k], caps[k]);
-  const modelTitle = 'Model Handoff Note';
+  const modelTitle = 'Model Handoff Note (reserved, never cut)';
   const machine = opts.machineState ? `${opts.machineState.replace(/\s+$/, '')}\n\n` : '';
   const inboundText = inboundSection(opts.inbound, INBOUND_BUDGET, inboundListWriter(sessionId, dirs));
+  const tableReserve = isPmSeat() ? Buffer.byteLength(`## ${TABLE_TITLE}\n`) + TABLE_CAP + 2 : 0; // known before the note is read
   const fleetRaw = safe(() => collectFleetState({ cwd: opts.cwd, sessionId, dirs, deadlineAt }));
   let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, 1);
   if (Buffer.byteLength(inboundText) + Buffer.byteLength(fleetText) > RESERVED_CAP && fleetRaw && typeof fleetRaw === 'object') {
@@ -778,18 +796,20 @@ function buildHandoff(opts = {}) {
   const fixed = (opts.tail ? 120 : 0) + Buffer.byteLength(machine) + frame(modelTitle) + frame(titles.git) + frame(titles.dispatch) + frame(titles.marker);
   // What the model section may take at most: git / dispatch / marker keep SECTION_FLOOR each, so the body can never pass
   // BODY_CAP. When that leaves the note under MODEL_ROOM_MIN, the fleet block is rebuilt with smaller caps first.
-  const modelRoom = () => BODY_CAP - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - 3 * SECTION_FLOOR;
+  const modelRoom = () => BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText) - fixed - 3 * SECTION_FLOOR;
   if (fleetText && modelRoom() < MODEL_ROOM_MIN && fleetRaw && typeof fleetRaw === 'object') {
     const scale = Math.max(0.25, 1 - (MODEL_ROOM_MIN - modelRoom()) / Math.max(1, Buffer.byteLength(fleetText)));
     fleetText = safe(() => renderFleetState(fleetRaw, scale));
   }
-  const bodyCap = BODY_CAP - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText); // reserved sections come off the top
+  const bodyCap = BODY_CAP - tableReserve - Buffer.byteLength(inboundText) - Buffer.byteLength(fleetText); // reserved sections come off the top
   const othersLen = () => Object.keys(titles).reduce((n, k) => n + Buffer.byteLength(render(k)), 0);
   // The model section's budget: at least MODEL_MIN when the budget allows, more when the other sections leave room; never
   // more than the budget leaves after the three others' floors. It depends only on the sizes of the other sections, so
   // the note is read (and settled) exactly once.
   const modelCap = Math.max(0, Math.min(bodyCap - fixed - 3 * SECTION_FLOOR, Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())));
-  const model = safe(() => modelNoteSection({ sessionId, now, dirs, cap: modelCap, deadlineAt }));
+  const noteSink = {};
+  const model = safe(() => modelNoteSection({ sessionId, now, dirs, cap: modelCap, deadlineAt, sink: noteSink }));
+  const tableText = safe(() => handoffTableSection(noteSink.text));
   // Shrink git / dispatch / marker only as far as the model section needs, the shortfall shared in proportion to how
   // much each has above SECTION_FLOOR (so no single section is cut to its floor while another stays full).
   const deficit = fixed + othersLen() + Buffer.byteLength(model) - bodyCap;
@@ -849,10 +869,11 @@ function buildHandoff(opts = {}) {
   }
   if (!omitModel) out += `## ${modelTitle}\n${finalModel}\n\n`;
   out += finalMachine;
+  out += tableText;
   out += inboundText;
   out += fleetText;
   const used = Buffer.byteLength(out);
-  const room = BODY_CAP - used; // used already holds the reserved section
+  const room = BODY_CAP - used; // used already holds the reserved sections
   if (opts.tail) {
     if (room >= TAIL_MIN_BYTES) {
       const tail = `${opts.tail.header}${opts.tail.body}`;

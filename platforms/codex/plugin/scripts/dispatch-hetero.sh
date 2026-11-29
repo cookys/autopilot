@@ -3714,6 +3714,10 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
       else
         _shed_gate_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_shed_runner" --model "$_shed_model" --endpoint "$_shed_endpoint" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" && _shed_gate_rc=0 || _shed_gate_rc=$?
         if [ "$_shed_gate_rc" -ne 0 ]; then _shed_reason="${_shed_gate_msg:-cn_model_dispatch_gate_rc_${_shed_gate_rc}}"; fi
+        if [ -z "$_shed_reason" ]; then
+          _shed_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --engine "${_shed_model:-$_shed_runner}" --endpoint "$_shed_endpoint" 2>&1 >/dev/null)" && _shed_dc_rc=0 || _shed_dc_rc=$?
+          if [ "$_shed_dc_rc" -ne 0 ]; then _shed_reason="${_shed_dc_msg:-data_class_rc_${_shed_dc_rc}}"; fi
+        fi
       fi
       if [ -z "$_shed_reason" ]; then
         SHED_ROUTE_MANIFEST_JSON="$SHED_ROUTE_JSON"
@@ -4182,6 +4186,16 @@ elif [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
   # whose text named a model the caller never chose.
   die_precondition "--model is required for runner '$RUNNER'"
 fi
+
+# M1 data-class lane gate: after every runner default model is resolved, so the engine checked is
+# the one that will run (not the bare runner name). The endpoint is checked too: a Claude-named
+# model on a non-Claude endpoint still ships the prompt there.
+# cc-shim without --endpoint still sends the prompt to ANTHROPIC_BASE_URL: judge it as an unknown endpoint (fail-closed).
+_dcg_ep="${ENDPOINT:-}"
+if [ -z "$_dcg_ep" ] && [ "$IS_CCSHIM" -eq 1 ]; then _dcg_ep="$RUNNER"; fi
+_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --engine "${MODEL:-$RUNNER}" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
+  || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
+unset _dcg_msg _dcg_ep
 
 if [ "${#SKILLS[@]}" -gt 0 ]; then
   for skill in "${SKILLS[@]}"; do

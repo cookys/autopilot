@@ -73,6 +73,7 @@ const DEFAULTS = { mode: 'warn', lane_dispatch_max: 4, lane_turns_max: 300, root
 const { LANE_RE, headerDenialSuffix } = require('./lib/brief-header-template.js');
 const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 const { gateHint } = require('./lib/gate-hint.js');
+const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const REVIEWER_RE = /^Role:[ \t]*reviewer[ \t]*$/;
 const ACK_RE = /^Budget-Ack:[ \t]*(.*)$/;
 const CLAUDE_BUDGET_RE = /^Claude-Budget:[ \t]*(.+)$/;
@@ -747,11 +748,23 @@ function run(payload) {
       const ticketBudget = briefBudget !== null ? briefBudget : cfg.per_ticket_usd;
       const spentUsd = Math.max(c.ticketUsd, ticketLedgerSpend(ticket));
       if (spentUsd >= ticketBudget) {
+        let allowNonClaudeReroute = false;
+        try {
+          allowNonClaudeReroute = checkLane({ lane: lane || '', engine: 'codex' }, loadPolicy(), loadLanes()).ok;
+        } catch {
+          allowNonClaudeReroute = false;
+        }
+        const rerouteAdvice = allowNonClaudeReroute
+          ? '請立即回報此票務的進度，並改派便宜的非 Claude 引擎（如 codex / grok / agy）。'
+          : `此 lane（${lane || 'unregistered'}）僅限 Claude，請立即回報此票務的進度並等待操作員指示。`;
+        const rerouteHint = allowNonClaudeReroute
+          ? '回報進度並改派便宜引擎（codex / grok / agy）；要繼續用 Claude 才請操作員調高 per-ticket 上限'
+          : '回報進度並等待操作員指示；此 lane 僅限 Claude';
         emit({
           permissionDecision: 'deny',
-          permissionDecisionReason: `票務 ${ticket} 的 Claude 預算已用盡（已花費 $${spentUsd.toFixed(2)} / 上限 $${ticketBudget.toFixed(2)}）。請立即回報此票務的進度，並改派便宜的非 Claude 引擎（如 codex / grok / agy）。`
+          permissionDecisionReason: `票務 ${ticket} 的 Claude 預算已用盡（已花費 $${spentUsd.toFixed(2)} / 上限 $${ticketBudget.toFixed(2)}）。${rerouteAdvice}`
             + '若已核准加碼，請在 Agent 提示詞內加一行「Claude-Budget: <美元數>」（整行、行首，無縮排），或在 ~/.autopilot/config.json 的 subagent_budget.per_ticket_usd 調整預設。'
-            + gateHint('回報進度並改派便宜引擎（codex / grok / agy）；要繼續用 Claude 才請操作員調高 per-ticket 上限', 'hooks/README.md'),
+            + gateHint(rerouteHint, 'hooks/README.md'),
         });
         return;
       }

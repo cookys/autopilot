@@ -1,0 +1,59 @@
+{
+  "lanes": {
+    "308": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private project lane; Claude-only, never route to non-Claude engines."
+    },
+    "autopilot-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for autopilot lane."
+    },
+    "codeforge-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for codeforge lane."
+    },
+    "fleet-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for fleet lane."
+    },
+    "autopilot": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "fleet": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "codeforge": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "hangar": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "hippo": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "alfred": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "lab": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    }
+  }
+}

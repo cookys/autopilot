@@ -2,6 +2,11 @@
 # Test for agent-dispatch-shed.js PreToolUse hook (matcher: Task|Agent)
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 . "$(dirname "$0")/lib.sh"
+# M1 data-class gate: Lane: alpha must be a registered internal lane in this sandbox.
+DC_LANES_FIXTURE="$(mktemp)"
+printf '{"lanes":{"alpha":{"data_class":"internal","origin":"manual"}}}' > "$DC_LANES_FIXTURE"
+export AUTOPILOT_DATA_CLASS_LANES_PATH="$DC_LANES_FIXTURE"
+export AUTOPILOT_DATA_CLASS_LANE_MODE=enforce
 
 HOOK_PATH="$REPO_ROOT/hooks/agent-dispatch-shed.js"
 
@@ -75,7 +80,7 @@ write_burn_more() {
     "pools": [],
     "rules": {
       "mechanical_classes": ["inventory", "summary", "chores"],
-      "targets_in_order": ["minimax", "codex"],
+      "targets_in_order": ["grok", "codex"],
       "undispatchable": ${undispatchable}
     }
   }
@@ -103,7 +108,7 @@ write_burn_more "$BM_FILE" "$FRESH_AT" "[]"
 SHED_PROMPT_1=$'Engine: sonnet\nRole: inventory\nSize: S\nLane: alpha\nInventory files.'
 invoke_hook "$(build_agent_payload "$SHED_PROMPT_1")"
 assert_eq "$RC" 0 "shed-1: exit 0"
-assert_deny_with_target "$OUT" "minimax" "shed-1"
+assert_deny_with_target "$OUT" "grok" "shed-1"
 
 # 2. stale signal (7 hours old) -> pass untouched and silent
 write_burn_more "$BM_FILE" "$STALE_AT" "[]"
@@ -112,7 +117,7 @@ assert_eq "$RC" 0 "shed-2: exit 0"
 assert_eq "$OUT" "" "shed-2: stale signal passes silently"
 
 # 3. first target in undispatchable -> deny names the next target
-write_burn_more "$BM_FILE" "$FRESH_AT" '["minimax"]'
+write_burn_more "$BM_FILE" "$FRESH_AT" '["grok"]'
 invoke_hook "$(build_agent_payload "$SHED_PROMPT_1")"
 assert_deny_with_target "$OUT" "codex" "shed-3"
 
@@ -143,12 +148,12 @@ assert_eq "$OUT" "" "shed-7: AUTOPILOT_SHED_ROUTE=0 silent"
 
 # 8. tool_name Agent (not just Task) is routed the same
 invoke_hook "$(build_agent_payload "$SHED_PROMPT_1" "Agent")"
-assert_deny_with_target "$OUT" "minimax" "shed-8: Agent tool name routed like Task"
+assert_deny_with_target "$OUT" "grok" "shed-8: Agent tool name routed like Task"
 
 # 9. explicit model:"haiku" stays untouched: deny never rewrites tool_input,
 #    so the audit cannot claim a shed engine the subagent does not run on
 invoke_hook "$(build_agent_payload "$SHED_PROMPT_1" "Task" "haiku")"
-assert_deny_with_target "$OUT" "minimax" "shed-9: model haiku denied with reroute, prompt/model untouched"
+assert_deny_with_target "$OUT" "grok" "shed-9: model haiku denied with reroute, prompt/model untouched"
 
 # 10. negative control: mutant hook without the applyShedRouting call -> case 1 RED, real hook GREEN
 MUTANT_SHED="$TEST_TMP/hooks/agent-dispatch-shed.no-shed.js"
@@ -167,7 +172,7 @@ assert_eq "$?" 0 "shed-10: built no-shed mutant"
 NEG_SHED_OUT="$(HOME="$SHED_TMP/home" AUTOPILOT_BURN_MORE="$BM_FILE" node "$MUTANT_SHED" <<< "$(build_agent_payload "$SHED_PROMPT_1")")"
 assert_not_contains "$NEG_SHED_OUT" 'dispatch-hetero' "shed-10: negative-control RED without applyShedRouting"
 invoke_hook "$(build_agent_payload "$SHED_PROMPT_1")"
-assert_contains "$OUT" 'dispatch-hetero.sh --runner minimax' "shed-10: GREEN on real hook"
+assert_contains "$OUT" 'dispatch-hetero.sh --runner grok' "shed-10: GREEN on real hook"
 
 # 11. RT(1): non-Claude chair + subagent without model -> inherit (never haiku); Claude chair keeps the haiku row
 resolve_model() { # $1 chair family

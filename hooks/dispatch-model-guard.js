@@ -69,6 +69,7 @@ const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
 const { stateDir } = require('../scripts/lib/state-dir.js');
 const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
 const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow } = require('../scripts/lib/dispatch-usage.js');
+const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
 // to downgrade overloaded-Claude mechanical blocks to warnings. The 2026-09-04 cuda quota digest:
@@ -598,42 +599,55 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
   ));
   if (!claudeOverloaded) return;
 
-function privateLanes(env = process.env) {
-  const raw = env.AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES === undefined
-    ? '308'
-    : String(env.AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES);
-  return new Set(
-    raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-  );
-}
-
   const lane = laneFromBrief(prompt);
-  const isPrivateLane = lane !== null && privateLanes().has(lane.toLowerCase());
+
+  const heteroReservePct = (typeof pace.hetero_reserve_pct === 'number' && Number.isFinite(pace.hetero_reserve_pct))
+    ? pace.hetero_reserve_pct
+    : 50;
+  const agyReserveCeiling = 100 - heteroReservePct;
+
+  const overCeilingPools = new Set(
+    pace.rows
+      .filter((r) => {
+        if (!r || typeof r.used_pct !== 'number' || !Number.isFinite(r.used_pct) || typeof r.pool !== 'string') return false;
+        const ceiling = r.pool.toLowerCase() === 'agy' ? agyReserveCeiling : 85;
+        return r.used_pct >= ceiling;
+      })
+      .map((r) => r.pool.toLowerCase())
+  );
+  const targets = Array.isArray(pace.burn_more?.targets_in_order)
+    ? pace.burn_more.targets_in_order.filter((t) => typeof t === 'string' && t.trim() !== '').map((t) => t.trim())
+    : [];
+  let suggested = targets.find((t) => !overCeilingPools.has(t.toLowerCase())) || targets[0] || 'agy';
+
+  let isPrivateLane = false;
+  if (process.env.AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES !== undefined) {
+    const envSet = new Set(
+      String(process.env.AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES)
+        .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+    );
+    isPrivateLane = lane !== null && envSet.has(lane.toLowerCase());
+  } else {
+    try {
+      const policy = loadPolicy();
+      const lanes = loadLanes();
+      // Private (or unregistered) lane: Claude-only. Internal lane: it is Claude-only only when no
+      // listed target passes the lane check; the first target that passes is the one to suggest.
+      const lanePrivate = checkLane({ lane: lane || '', engine: 'codex' }, policy, lanes).data_class === 'private';
+      const okTarget = targets.find((t) => !overCeilingPools.has(t.toLowerCase())
+        && checkLane({ lane: lane || '', engine: t }, policy, lanes).ok);
+      isPrivateLane = lanePrivate || !okTarget;
+      if (okTarget) suggested = okTarget;
+    } catch {
+      isPrivateLane = true;
+    }
+  }
 
   let msg;
   if (isPrivateLane) {
-    msg = `dispatch-model-guard: Claude pool is overloaded; mechanical subagent (Role: ${matchedRole}) on private lane (${lane}) is Claude-only. Wait for Claude pool capacity to recover or switch to another Claude model/pool (set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn to warn only).`
-      + gateHint(`等待 Claude 池容量回來，或改用另一個 Claude 模型/池；此 lane（${lane}）僅限 Claude。要降級為警示才設 AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn`, 'hooks/README.md');
+    msg = `dispatch-model-guard: Claude pool is overloaded; mechanical subagent (Role: ${matchedRole}) on private lane (${lane || 'unregistered'}) is Claude-only. Wait for Claude pool capacity to recover or switch to another Claude model/pool (set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn to warn only).`
+      + gateHint(`等待 Claude 池容量回來，或改用另一個 Claude 模型/池；此 lane（${lane || 'unregistered'}）僅限 Claude。要降級為警示才設 AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn`, 'hooks/README.md');
   } else {
-    const heteroReservePct = (typeof pace.hetero_reserve_pct === 'number' && Number.isFinite(pace.hetero_reserve_pct))
-      ? pace.hetero_reserve_pct
-      : 50;
-    const agyReserveCeiling = 100 - heteroReservePct;
-
-    const overCeilingPools = new Set(
-      pace.rows
-        .filter((r) => {
-          if (!r || typeof r.used_pct !== 'number' || !Number.isFinite(r.used_pct) || typeof r.pool !== 'string') return false;
-          const ceiling = r.pool.toLowerCase() === 'agy' ? agyReserveCeiling : 85;
-          return r.used_pct >= ceiling;
-        })
-        .map((r) => r.pool.toLowerCase())
-    );
-    const targets = Array.isArray(pace.burn_more?.targets_in_order)
-      ? pace.burn_more.targets_in_order.filter((t) => typeof t === 'string' && t.trim() !== '').map((t) => t.trim())
-      : [];
-    const suggested = targets.find((t) => !overCeilingPools.has(t.toLowerCase())) || targets[0] || 'agy';
-
     msg = `dispatch-model-guard: Claude pool is overloaded; mechanical subagent (Role: ${matchedRole}) must not land on Claude. Use ${suggested} instead (set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn to warn only).`
       + gateHint(`改派 ${suggested} 引擎；要降級為警示才設 AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn`, 'hooks/README.md');
   }

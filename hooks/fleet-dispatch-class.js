@@ -20,6 +20,7 @@
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
 const { readBurnMoreSignal } = require('../scripts/lib/shed-route.js');
+const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 
 const ROLE_CLASS_MAP = Object.freeze({
   'plan-reviewer': 'plan-review',
@@ -171,6 +172,23 @@ function insertShedLine(lines, shedLine) {
   return out.join('\n');
 }
 
+const LANE_HEAD_RE = /^\s*(?:[-*]\s+)?(?:\*\*)?lane(?:\*\*)?\s*:\s*(\S+)/i;
+
+// M1 data-class gate: a shed target is an engine switch, so the brief's Lane decides if the
+// target family may see the data. Unregistered or unreadable lane = private (fail-closed).
+function shedTargetAllowed(headLines, engine) {
+  let lane = '';
+  for (const line of headLines) {
+    const m = line.match(LANE_HEAD_RE);
+    if (m) { lane = m[1].replace(/^[`"'*]+|[`"'*]+$/g, ''); break; }
+  }
+  try {
+    return checkLane({ lane, engine }, loadPolicy(), loadLanes()).ok;
+  } catch {
+    return false;
+  }
+}
+
 function applyShedRouting(toolInput) {
   const task = toolInput && toolInput.task;
   if (typeof task !== 'string' || !task) return task;
@@ -209,11 +227,15 @@ function applyShedRouting(toolInput) {
 
   const rules = sig.data.shed.rules;
   const undispatchable = new Set(Array.isArray(rules.undispatchable) ? rules.undispatchable : []);
-  const chosen = orderTargets(rules.targets_in_order, process.env).find(
+  const dispatchable = orderTargets(rules.targets_in_order, process.env).filter(
     (t) => typeof t === 'string' && t && !undispatchable.has(t),
   );
-  if (!chosen) {
+  if (!dispatchable.length) {
     return insertShedLine(lines, 'Shed: skipped reason=no_target');
+  }
+  const chosen = dispatchable.find((t) => shedTargetAllowed(headLines, t));
+  if (!chosen) {
+    return insertShedLine(lines, 'Shed: skipped reason=data_class');
   }
 
   const rewritten = lines.slice();

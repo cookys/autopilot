@@ -30,6 +30,7 @@ const { familyOfEngine } = require('./stage-write');
 const { BARRED_FAMILIES, localEndpoints } = require('./cn-model-dispatch-gate');
 
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
+const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || path.join(__dirname, 'data-class-lanes.json');
 const ENDPOINTS_EXAMPLE = path.join(__dirname, '..', 'endpoints.env.example');
 
 function loadPolicy() {
@@ -145,8 +146,130 @@ function checkNames(names, endpoint, cls, policy) {
   return last;
 }
 
-function assertDataClass(engine, endpoint, cls) {
-  const v = verdict(engine, endpoint, cls, loadPolicy());
+function loadLanes() {
+  const lanesPath = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || LANES_PATH;
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(lanesPath, 'utf8'));
+  } catch (e) {
+    const err = new Error(`data-class-policy: unreadable lanes registry (${e.message})`);
+    err.code = 3;
+    throw err;
+  }
+  if (!data || typeof data.lanes !== 'object' || Array.isArray(data.lanes) || data.lanes === null) {
+    const err = new Error('data-class-policy: lanes registry missing lanes map');
+    err.code = 3;
+    throw err;
+  }
+  return data.lanes;
+}
+
+function laneEntry(lane, lanesMap) {
+  const key = String(lane || '').trim().toLowerCase();
+  if (!key || !lanesMap || !Object.prototype.hasOwnProperty.call(lanesMap, key)) {
+    return { data_class: 'private', origin: 'unregistered', registered: false };
+  }
+  const entry = lanesMap[key];
+  const dc = entry && (entry.data_class === 'internal' || entry.data_class === 'private')
+    ? entry.data_class
+    : 'private';
+  return {
+    data_class: dc,
+    origin: (entry && entry.origin) || '',
+    registered: true,
+  };
+}
+
+function isLocalGlm53(name) {
+  const s = String(name || '').trim().toLowerCase();
+  if (!s) return false;
+  if (/z\.ai|glm-5\.4/.test(s)) return false;
+  return /glm-5\.3(?:-flash)?|local-glm/.test(s);
+}
+
+// Rollout knob: enforce (default) refuses; shadow reports the would-be refusal on stderr and allows;
+// off allows silently (sandboxes and unit tests of unrelated hooks).
+function checkLane(args, policy, lanesMap) {
+  const v = checkLaneStrict(args, policy, lanesMap);
+  if (v.ok) return v;
+  const mode = String(process.env.AUTOPILOT_DATA_CLASS_LANE_MODE || 'enforce').toLowerCase();
+  if (mode === 'off') return { ...v, ok: true, mode };
+  if (mode === 'shadow') {
+    process.stderr.write(`[data-class-lane shadow] would refuse: ${v.reason}\n`);
+    return { ...v, ok: true, mode };
+  }
+  return v;
+}
+
+function checkLaneStrict({ lane, engine, model, endpoint }, policy, lanesMap) {
+  const info = laneEntry(lane, lanesMap);
+  const names = [];
+  // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
+  if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
+  if (model && !names.includes(String(model))) names.push(String(model));
+
+  if (info.data_class === 'private') {
+    if (!names.length) {
+      return {
+        ok: false,
+        data_class: 'private',
+        family: 'unknown',
+        reason: `data-class-lane: private lane "${lane || '(missing)'}" refused (no engine)`,
+      };
+    }
+    // The endpoint receives the prompt whatever the model is called: a non-empty endpoint must be Claude too.
+    if (endpoint) {
+      const epName = endpointModelName(endpoint);
+      const epFam = familyOfEngine(epName);
+      if (epFam !== 'anthropic') {
+        return {
+          ok: false,
+          data_class: 'private',
+          family: epFam,
+          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused endpoint ${endpoint} family=${epFam} (Claude-only)`,
+        };
+      }
+    }
+    for (const n of names) {
+      const fam = familyOfEngine(n);
+      if (fam !== 'anthropic') {
+        return {
+          ok: false,
+          data_class: 'private',
+          family: fam,
+          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused ${n} family=${fam} (Claude-only)`,
+        };
+      }
+    }
+    return { ok: true, data_class: 'private', family: 'anthropic', reason: '' };
+  }
+
+  // internal lane: local GLM-5.3-Flash origin allows local glm-5.3-flash without mixing with z.ai GLM-5.4
+  if (info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
+    return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
+  }
+
+  const v = checkNames(names, endpoint || '', 'transcript', policy);
+  return { ok: v.ok, data_class: 'internal', family: v.family, reason: v.reason };
+}
+
+// Lane header of a brief: first `Lane: <name>` within the head 20 lines; '' when absent or unreadable
+// (an empty lane is unregistered, hence private: fail-closed).
+function laneFromPromptFile(file) {
+  try {
+    const head = fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(0, 20);
+    for (const line of head) {
+      const m = line.match(/^\s*(?:[-*]\s+)?(?:\*\*)?lane(?:\*\*)?\s*:\s*(\S+)/i);
+      if (m) return m[1].replace(/^[`"'*]+|[`"'*]+$/g, '');
+    }
+  } catch { /* unreadable -> '' */ }
+  return '';
+}
+
+function assertDataClass(engine, endpoint, cls, lane) {
+  const v = (lane !== undefined && lane !== null && lane !== '')
+    ? checkLane({ lane, engine, endpoint }, loadPolicy(), loadLanes())
+    : verdict(engine, endpoint, cls, loadPolicy());
   if (!v.ok) {
     const err = new Error(v.reason);
     err.code = 3;
@@ -165,26 +288,32 @@ function take(argv, i) {
 function main(argv) {
   if (argv.length === 0 || argv[0] === '-h' || argv[0] === '--help') {
     process.stdout.write('usage: data-class-policy.js check --engine E [--model M] [--endpoint EP] --data-class NAME\n');
+    process.stdout.write('       data-class-policy.js check-lane (--lane L | --prompt-file F) --engine E [--model M] [--endpoint EP]\n');
     return argv.length === 0 ? 2 : 0;
   }
-  if (argv[0] !== 'check') {
-    process.stderr.write(`data-class-policy: unknown command ${argv[0]}\n`);
+  const cmd = argv[0];
+  if (cmd !== 'check' && cmd !== 'check-lane') {
+    process.stderr.write(`data-class-policy: unknown command ${cmd}\n`);
     return 2;
   }
+  let lane = '';
+  let promptFile = '';
   let engine = '';
   let model = '';
   let endpoint = '';
   let cls = '';
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
+    if (a === '--lane' || a === '--prompt-file' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
       const v = take(argv, i);
       if (v === null) {
         process.stderr.write(`data-class-policy: missing ${a} value\n`);
         return 2;
       }
       i += 1;
-      if (a === '--engine') engine = v;
+      if (a === '--lane') lane = v;
+      else if (a === '--prompt-file') promptFile = v;
+      else if (a === '--engine') engine = v;
       else if (a === '--model') model = v;
       else if (a === '--endpoint') endpoint = v;
       else cls = v;
@@ -192,6 +321,15 @@ function main(argv) {
       process.stderr.write(`data-class-policy: unknown arg ${a}\n`);
       return 2;
     }
+  }
+  if (cmd === 'check-lane') {
+    if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
+    const v = checkLane({ lane, engine, model, endpoint }, loadPolicy(), loadLanes());
+    if (!v.ok) {
+      process.stderr.write(`${v.reason}\n`);
+      return 3;
+    }
+    return 0;
   }
   if (!cls) {
     process.stderr.write('data-class-policy: missing --data-class\n');
@@ -208,7 +346,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { assertDataClass, verdict, loadPolicy, endpointModelName, checkNames, POLICY_PATH };
+module.exports = { assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

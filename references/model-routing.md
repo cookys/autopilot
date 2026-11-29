@@ -27,6 +27,7 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 
 ## Default Routing Table
 
+<!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->
 | Role | Model | Mode | Rationale |
 |------|-------|------|-----------|
 | **planner** | sonnet | plan | Analysis tasks: sonnet ≥ opus accuracy, -34% cost |
@@ -40,6 +41,7 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 | **researcher** | sonnet | default | Web search + synthesis, needs tools |
 | **think-tank-role** | sonnet | plan | Analysis only, no implementation |
 | **ar-analyst** | haiku | default | AR transcript digest. First seat is haiku, then sonnet, then grok, carbon, hydrogen, astra. `--data-class transcript` stays on the allowlist in `scripts/lib/data-class-policy.json`. |
+<!-- END GENERATED DEFAULT ROUTING TABLE -->
 
 ## Agent Dispatch Pattern
 

@@ -43,6 +43,51 @@ esac
 
 [ -f "$CANONICAL" ] || { echo "✗ canonical missing: $CANONICAL" >&2; exit 2; }
 
+# Generate/check Default Routing Table from scripts/lib/routing-table.json
+TABLE_RESULT=$(node -e '
+const fs = require("fs");
+const tablePath = "scripts/lib/routing-table.json";
+const mdPath = process.argv[1];
+const mode = process.argv[2];
+const roles = JSON.parse(fs.readFileSync(tablePath, "utf8")).roles || {};
+const md = fs.readFileSync(mdPath, "utf8");
+const BEGIN = "<!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->";
+const END = "<!-- END GENERATED DEFAULT ROUTING TABLE -->";
+const bi = md.indexOf(BEGIN);
+const ei = md.indexOf(END);
+if (bi < 0 || ei < 0 || ei <= bi) {
+  console.error("✗ missing generated table markers in " + mdPath);
+  process.exit(2);
+}
+const existingBlock = md.slice(bi + BEGIN.length, ei).trim();
+const rationales = {};
+for (const line of existingBlock.split("\n")) {
+  const m = /^\|\s*\*\*([^*]+)\*\*\s*\|\s*[^|]*\|\s*[^|]*\|\s*(.*?)\s*\|$/.exec(line);
+  if (m) rationales[m[1].trim()] = m[2].trim();
+}
+const lines = [
+  "| Role | Model | Mode | Rationale |",
+  "|------|-------|------|-----------|",
+];
+for (const [role, cfg] of Object.entries(roles)) {
+  const rat = rationales[role] || "";
+  lines.push(`| **${role}** | ${cfg.model} | ${cfg.mode} | ${rat} |`);
+}
+const generated = lines.join("\n");
+if (mode === "check") {
+  if (existingBlock !== generated) {
+    console.error("✗ Default Routing Table in " + mdPath + " drifted from " + tablePath);
+    process.exit(1);
+  }
+  console.log("  ✓ Default Routing Table in sync with " + tablePath);
+} else {
+  const updated = md.slice(0, bi + BEGIN.length) + "\n" + generated + "\n" + md.slice(ei);
+  fs.writeFileSync(mdPath, updated, "utf8");
+  console.log("  regenerated Default Routing Table in " + mdPath);
+}
+' "$CANONICAL" "$MODE") || exit $?
+[ -n "$TABLE_RESULT" ] && echo "$TABLE_RESULT"
+
 # Lint: no relative markdown links in the canonical (copies live at other depths).
 REL_HITS=$(grep -nE '\]\((\.\./|\./)' -- "$CANONICAL" || true)
 if [ -n "$REL_HITS" ]; then

@@ -19,11 +19,11 @@ import type { Page, PageCtx } from './frame'
 import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, narrowAmbiguous } from './layout'
 import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, WRAP_HANG } from './rows'
 import type { Row } from './rows'
-import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, STRIP_SPLIT_COLS, decideColumnWidths, decideLayoutMode } from './layout'
+import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_THREE_LEFT_W, DECIDE_THREE_MIN_COLS, DECIDE_THREE_RIGHT_W, STRIP_SPLIT_COLS, decideColumnWidths, decideLayoutMode } from './layout'
 import type { DecideLayoutMode } from './layout'
 import { PICK_KEYS, pickIndex, pickKeys } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
-import { askBlockRows } from '../askband'
+import { askBlockRows, openAskRows } from '../askband'
 import { fixedWindow, keyed, keyedGrow, thumbOf } from '../scrollmath'
 import type { DecideCard } from '../v74/contract'
 
@@ -965,7 +965,24 @@ function padRowTo(row: Row, width: number): Row {
   return w >= width ? cut : [...cut, seg(' '.repeat(width - w))]
 }
 
-function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = []): { body: Row[]; actions: Row[] } {
+// The right 65-col column of the three-column 待決 (PM 01M8KBE3): 等你動手 at the top, 我問 below it; both are built at the
+// column's own width, so nothing is squeezed into the old 40-col tail. The old keep-rule survives here too: 等你動手 gets at
+// least half the column, and never less than what the FIRST awaiting card (heading + every step) needs whole.
+type RightColumn = { leftW: number; rightW: number; aw: Row[]; ask: Row[] }
+function rightColumnOf(ctx: DecideCtx, v: NonNullable<PageCtx['v74']>, nav: DecideNav, colRows: number): RightColumn {
+  const w = DECIDE_THREE_RIGHT_W
+  const narrow: DecideCtx = { ...ctx, size: { cols: w, rows: ctx.size.rows }, bodyColumns: w }
+  const first = withSteps(v.awaiting)?.[0]
+  const firstWhole = first === undefined ? 0 : 1 + awaitingCardRows(first, narrow).length
+  const aw = awaitingBlockRows(v.awaiting, narrow, Math.min(colRows, Math.max(Math.floor(colRows / 2), firstWhole)))
+  const asks = nav.asks ?? []
+  const ask = asks.length > 0
+    ? askBlockRows(asks, w, aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs, maxRows: Math.max(2, colRows - aw.length) }).map((r): Row => [seg(r)])
+    : []
+  return { leftW: DECIDE_THREE_LEFT_W, rightW: w, aw, ask }
+}
+
+function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], threeCols?: RightColumn): { body: Row[]; actions: Row[] } {
   const { t } = ctx
   const cols = ctx.size.cols
   const c = cards[cursor]
@@ -999,6 +1016,14 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     })
     if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked) }))])
     else if (sent) out.push([seg('  '), dimSeg(t('v74.d.sent'))])
+    // PM 01M8KBE3 (2026-11-29): the card's operator-step lines are shown before the answer, not only after it moves to 等你動手.
+    if (c.operator_steps !== undefined && c.operator_steps.length > 0) {
+      out.push([seg('')], [dimSeg('  ' + t('v74.d.steps'))])
+      c.operator_steps.forEach((s, i) => {
+        const prefix = '      ' + String(i + 1) + '. '
+        out.push(...wrapRow([seg(prefix + s)], innerW, displayWidth(prefix)))
+      })
+    }
     const note = nav.notes[c.id] ?? ''
     const noteText = nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
     out.push(...wrapRow([seg('  m ' + t('v74.d.note')), seg(noteText)], innerW, 6))
@@ -1052,7 +1077,12 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     const hasRec = x.options.some(o => o.recommended)
     return Math.max(m, displayWidth('  00 ' + x.title) + 2 + (hasRec ? 2 : 0))
   }, 0)
-  const { leftW, rightW } = decideColumnWidths(cols, listWant)
+  // PM 01M8KBE3 (2026-11-29): >= 160 cols and a caller-supplied right column -> three columns (left 40 | middle card | right 65);
+  // the middle takes what is left after the two fixed columns and the two separators.
+  const three = threeCols !== undefined && cols >= DECIDE_THREE_MIN_COLS ? threeCols : undefined
+  const { leftW, rightW } = three !== undefined
+    ? { leftW: three.leftW, rightW: cols - three.leftW - three.rightW - 2 * DECIDE_COL_SEP_W }
+    : decideColumnWidths(cols, listWant)
   const midRoom = Math.max(1, room - 2)
 
   // Left + Right header
@@ -1124,6 +1154,29 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   while (leftShown.length < midRoom) leftShown.push(padRowTo([seg('')], leftW))
 
   const detailRows = buildDetail(rightW)
+  if (three !== undefined) {
+    // right column: 等你動手 from the top, 我問 anchored at the bottom, blank between (PM 01M8KBE3: 上半等你動手、下半我問)
+    const colW = three.rightW
+    const blank: Row = padRowTo([seg('')], colW)
+    const awRows = three.aw.map(r => padRowTo(r, colW)).slice(0, Math.max(0, midRoom - 1))
+    // 我問 needs its heading plus at least one item row: if 等你動手 ate the column down to a single row, drop the block
+    // rather than draw a bare heading with no ask under it (review F2, PM 01M8KBE3)
+    const askRoom = Math.max(0, midRoom - awRows.length)
+    const askShown = askRoom >= 2 ? three.ask.map(r => padRowTo(r, colW)).slice(0, askRoom) : []
+    const gap = Math.max(0, midRoom - awRows.length - askShown.length)
+    const rightCol: Row[] = [...awRows, ...Array.from({ length: gap }, () => blank), ...askShown]
+    while (rightCol.length < midRoom) rightCol.push(blank)
+    const midShown = scrollDetail(detailRows, rightW, midRoom)
+    const sep: Row = [dimSeg(' ' + GLYPHS.structure.bandSep + ' ')]
+    const head3: Row = [...leftHead, ...sep, ...rightHead, ...sep, ...padRowTo([dimSeg(ctx.t('v74.d.three_head'))], colW)]
+    // the body separator cells are ` │ ` (3 cells): the first bandSep sits at leftW+1 and the second at leftW+3+rightW+1, so the middle run is rightW+2 rule cells
+    const sep3: Row = [dimSeg(GLYPHS.structure.rule.repeat(leftW + 1) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(rightW + 2) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(colW + 1))]
+    const body3: Row[] = [...topBanners, head3, sep3]
+    for (let i = 0; i < midRoom; i++) {
+      body3.push([...leftShown[i], ...sep, ...midShown[i], ...sep, ...rightCol[i]])
+    }
+    return { body: body3, actions }
+  }
   const rightTail = tailBlk.slice(0, Math.max(0, midRoom - 1)).map(r => padRowTo(r, rightW))
   const detailRoom = Math.max(1, midRoom - rightTail.length)
   const rightShown = [...scrollDetail(detailRows, rightW, detailRoom), ...rightTail]
@@ -1135,7 +1188,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   return { body, actions }
 }
 
-function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = []): { body: Row[]; actions: Row[] } {
+function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], threeCols?: RightColumn): { body: Row[]; actions: Row[] } {
   const bodyCols = ctx.bodyColumns ?? ctx.size.cols
   const effMaxRows = ctx.maxRows ?? ctx.size.rows
   const mode = decideLayoutMode(bodyCols, nav.layoutMode ?? null)
@@ -1148,7 +1201,7 @@ function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, curso
   if (singleCol) {
     return renderBoxC(ctx, cards, nav, cursor, actions, topBanners)
   }
-  return renderBoxD(ctx, cards, nav, cursor, actions, topBanners, tailBlk)
+  return renderBoxD(ctx, cards, nav, cursor, actions, topBanners, tailBlk, threeCols)
 }
 
 // The card fields the owner reads, with Ambiguous-width characters swapped for ASCII (render time only; the cards themselves stay as sent).
@@ -1158,7 +1211,7 @@ const narrowCards = (ctx: DecideCtx): DecideCtx => {
   const n = (s: string): string => narrowAmbiguous(s)
   const nn = (s: string | null): string | null => (s === null ? null : n(s))
   return { ...ctx, v74: { ...v,
-    decide: v.decide === null ? null : v.decide.map(c => ({ ...c, title: n(c.title), question: n(c.question), background: nn(c.background), options: c.options.map(o => ({ ...o, label: n(o.label), detail: n(o.detail) })) })),
+    decide: v.decide === null ? null : v.decide.map(c => ({ ...c, title: n(c.title), question: n(c.question), background: nn(c.background), options: c.options.map(o => ({ ...o, label: n(o.label), detail: n(o.detail) })), ...(c.operator_steps !== undefined ? { operator_steps: c.operator_steps.map(n) } : {}) })),
     awaiting: v.awaiting === undefined || v.awaiting === null ? v.awaiting : v.awaiting.map(a => ({ ...a, title: nn(a.title), question: n(a.question), operator_steps: a.operator_steps.map(n) })),
   } }
 }
@@ -1215,14 +1268,20 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const aw = awaitingBlockRows(v.awaiting, ctx, awaitingBodyCap(ctx, v.awaiting, room))
     const asks = nav.asks ?? []
     const askBlk: Row[] = asks.length > 0
-      ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false).map(r => [seg(r)])
+      ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs }).map(r => [seg(r)])
       : []
     const tailBlk = [...aw, ...askBlk]
     const bodyCols = ctx.bodyColumns ?? ctx.size.cols
     const effMaxRows = ctx.maxRows ?? ctx.size.rows
     const isDualBox = cards.length > 1 && effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
+    // PM 01M8KBE3 (2026-11-29): >= 160 cols puts 等你動手 and 我問 in a right 65-col column (left 40 list · middle the card at
+    // full height); with no open block to show, or narrower, the two-column layout with the blocks under the card stays.
+    const threeCols = isDualBox && cols >= DECIDE_THREE_MIN_COLS && (aw.length > 0 || openAskRows(asks, ctx.nowMs ?? Date.now()).length > 0)
+      ? rightColumnOf(ctx, v, nav, Math.max(1, room - 2))
+      : undefined
     // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.
     const drawn = (blk: Row[]): { body: Row[]; actions: Row[] } => {
+      if (threeCols !== undefined) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, [], threeCols)
       if (isDualBox && askBlk.length > 0) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, blk)
       const boxed = renderBoxV74(shrunk(ctx, blk.length), cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
       return { body: blk.length === 0 ? boxed.body : [...frameWrap(boxed.body, ctx).slice(0, Math.max(0, room - blk.length)), ...blk], actions: boxed.actions }
@@ -1252,7 +1311,7 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const listed = [head, ...staleBanners, ...blocks.slice(first).flat()]
   const asks = nav.asks ?? []
   const askBlk: Row[] = asks.length > 0
-    ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false).map(r => [seg(r)])
+    ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs }).map(r => [seg(r)])
     : []
   const tailBlk = [...aw, ...askBlk]
   if (tailBlk.length === 0) return { body: listed, actions }

@@ -96,7 +96,8 @@ test('v74 host: /live-pane opens the full-width page at 209 columns: title in th
   expect(tree.children?.length, 'page tree + band row').toBe(2)
   const page = tree.children![0] as Node
   const rows = lines(page)
-  expect(rows.length, 'top + body + the bottom border that also carries the tabs (28, the design cap: S2..S10 are 28 rows from ╭ to ╰)').toBe(28)
+  // operator 2026-11-29 (PM 01M8KBE3): no 28-row design cap — the page takes the whole host allocation (maxRows) minus the one band row
+  expect(rows.length, 'top + body + the bottom border that also carries the tabs (host maxRows 46 - the band row = 45)').toBe(45)
   expect(rows[0].startsWith('╭─ 現況')).toBe(true)
   expect(rows[0].endsWith('╮')).toBe(true)
   expect(rows[rows.length - 1].startsWith('╰─  ↑↓ 捲動 · w 收合 · ctrl+x tab 拿鍵盤 · Esc 還給輸入框')).toBe(true)
@@ -113,6 +114,26 @@ test('v74 host: /live-pane opens the full-width page at 209 columns: title in th
   await band.unmount()
   await $.session.end({ reason: 'exit' })
 })
+
+// operator 2026-11-29 (PM 01M8KBE3, with 01M8KAR7): 展開就是要充分利用到最大限制 — the old 28-row design cap is gone,
+// the host allocation is the only cap. One test per terminal height: the page always holds maxRows minus the one band row.
+for (const maxRows of [49, 40, 30]) {
+  test(`v74 host: expanded at 209 columns the page takes the whole ${maxRows}-row allocation (maxRows - the band row, no 28-row cap)`, async ($, on) => {
+    const h = host(on)
+    await $.session.start({ surface: 'terminal', cwd: REPO })
+    await h.clock.advance(5000)
+    await $.command.run({ command: 'live-pane', args: '' })
+    const band = await mountBand($, 209, maxRows)
+    const tree = await band.drawn() as Node
+    expect(tree.children?.length, 'page tree + band row').toBe(2)
+    const rows = lines(tree.children![0] as Node)
+    expect(rows.length, `${maxRows}-row host box: page = ${maxRows - 1}, band row = 1`).toBe(maxRows - 1)
+    expect(rows[0].startsWith('╭─')).toBe(true)
+    expect(rows[rows.length - 1].startsWith('╰─')).toBe(true)
+    await band.unmount()
+    await $.session.end({ reason: 'exit' })
+  })
+}
 
 for (const cols of [120, 100, 80]) {
   test(`v74 host: the open page is ${cols} columns wide, every row, and the tab row keeps the design form`, async ($, on) => {

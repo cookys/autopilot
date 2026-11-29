@@ -894,6 +894,8 @@
   "v74.e.rv_decided": "Decided for you {n}",
   "v74.d.head": "{n} cards need you · card {k}",
   "v74.d.bg": "Context",
+  "v74.d.steps": "Operator steps",
+  "v74.d.three_head": "Awaiting you · My asks",
   "v74.d.note": "note: ",
   "v74.d.note_empty": "(empty)",
   "v74.d.held": "sending ({k}) - u to undo",

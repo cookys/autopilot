@@ -5,11 +5,20 @@ import type { Row } from './pages/rows'
 import { PALETTE } from '../tux/palette.ts'
 import { GLYPHS } from '../tux/glyphs'
 import { T_EN as t } from './i18n'
+import type { T } from './i18n'
 
 const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000
 const WIDE_COLS = 100
 const MAX_WIDE_ITEMS = 4
 const MAX_NARROW_ITEMS = 3
+// PM 01M8KBE3 (2026-11-29): 我問 lists only what the operator asked and the PM has not answered — at most 4, nothing older
+// than a day. A row with no linked reply reads 未答 even months later on a host without linked replies (scripts/pm-ask.js
+// statusOf, replyCutoff null), so the age cut lives here too, not only in the CLI.
+export const MAX_OPEN_ITEMS = 4
+const OPEN_ASK_MAX_AGE_MS = 24 * 60 * 60 * 1000
+export function openAskRows(rows: AskRow[], nowMs: number): AskRow[] {
+  return rows.filter(r => r.status === '未答' && Date.parse(r.at) >= nowMs - OPEN_ASK_MAX_AGE_MS)
+}
 
 const pad2 = (n: number): string => (n < 10 ? '0' + String(n) : String(n))
 
@@ -87,20 +96,43 @@ export function formatAskItemRow(r: AskRow, cols: number, includeAnswer = true):
   return truncateToWidth(`  ${hhmm} ${r.status} ${ask} ＞ ${ansText}`, cols)
 }
 
+// One open ask drawn whole: first line starts after the time+status head, continuations hang at 4 cells. PM 01M8KBE3:
+// the operator's own question is read in full in the list, not cut at one line (Enter still expands the selected one).
+function wrapAskItem(r: AskRow, cols: number): string[] {
+  const hhmm = formatTaipeiTime(r.at).slice(6)
+  const head = '  ' + hhmm + ' ' + r.status + ' '
+  const lines: string[] = []
+  let cur = head
+  for (const ch of summarizeAsk(r.ask)) {
+    if (displayWidth(cur) + displayWidth(ch) > cols) {
+      lines.push(cur)
+      cur = '    '
+    }
+    cur += ch
+  }
+  lines.push(cur)
+  return lines
+}
+
 export function askBlockRows(
   rows: AskRow[],
   cols: number,
   hasAwaiting: boolean,
   askCursor = 0,
   askExpanded = false,
+  opts: { loc?: T; nowMs?: number; maxRows?: number } = {},
 ): string[] {
-  if (rows.length === 0) return []
-  const unanswered = rows.filter(r => r.status === '未答').length
-  const prefix = GLYPHS.structure.rule.repeat(2) + ' ' + t('ask.section_head', { n: unanswered })
+  const loc = opts.loc ?? t
+  const open = openAskRows(rows, opts.nowMs ?? Date.now())
+  if (open.length === 0) return []
+  const shown = open.slice(0, MAX_OPEN_ITEMS)
+  const prefix = GLYPHS.structure.rule.repeat(2) + ' ' + loc('ask.section_head', { n: shown.length })
   const fill = Math.max(0, cols - displayWidth(prefix))
   const out: string[] = [prefix + GLYPHS.structure.rule.repeat(fill)]
-  if (askExpanded && rows[askCursor] !== undefined) {
-    const sel = rows[askCursor]
+  // the cursor indexes the DRAWN list (open, capped), never the raw feed: a row that filtered out (answered,
+  // stale) or sits past the cap must not expand under a cursor that points at it (review F1, PM 01M8KBE3).
+  if (askExpanded && shown.length > 0) {
+    const sel = shown[Math.max(0, Math.min(askCursor, shown.length - 1))]
     let cur = '  '
     for (const ch of summarizeAsk(sel.ask)) {
       if (displayWidth(cur) + displayWidth(ch) > cols) {
@@ -112,23 +144,30 @@ export function askBlockRows(
     if (cur.trim() !== '') out.push(cur)
     return out
   }
-  const maxItems = hasAwaiting ? 2 : 4
-  for (const r of rows.slice(0, maxItems)) {
-    out.push(formatAskItemRow(r, cols, cols >= 60))
+  const maxItems = hasAwaiting ? 2 : MAX_OPEN_ITEMS
+  for (const r of shown.slice(0, maxItems)) {
+    const item = wrapAskItem(r, cols)
+    // an item that cannot fit whole is dropped, never cut mid-question
+    if (opts.maxRows !== undefined && out.length + item.length > opts.maxRows) break
+    out.push(...item)
   }
+  // no whole item fits the budget: draw nothing, not a bare heading the operator cannot read (review F2)
+  if (out.length === 1) return []
   return out
 }
 
-export function askBandRows(rows: AskRow[], cols: number, _nowMs: number): Row[] {
+export function askBandRows(rows: AskRow[], cols: number, nowMs: number, opts: { loc?: T } = {}): Row[] {
+  const loc = opts.loc ?? t
   if (rows.length === 0) return []
 
-  const unanswered = rows.filter(r => r.status === '未答').length
-  const latest = rows[0]
+  const open = openAskRows(rows, nowMs)
+  const unanswered = open.length
+  const latest = open.length > 0 ? open[0] : rows[0]
   const latestTime = formatTaipeiTime(latest.at)
   const latestAsk = summarize(latest.ask)
 
   const row1: Row = [
-    { text: t('ask.band_label') },
+    { text: loc('ask.band_label') },
     ...(unanswered > 0 ? [{ text: '\u2023 ', color: PALETTE.attention }] : []),
     unanswered > 0 ? bandWords(`${unanswered} 未答`) : { text: `${unanswered} 未答` },
     { text: ` ｜ ${latestTime} ${latest.status} ${latestAsk}` },

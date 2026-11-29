@@ -535,7 +535,9 @@ test('awaiting block: a card with several long steps shows every step under a fu
   const cards = Array.from({ length: 8 }, (_, i) => ({ id: 'd-full' + i, title: '卡 ' + i, question: '問題 ' + i + '？', background: i === 0 ? bg : null, options: [{ label: 'A 可以', detail: '', recommended: true }, { label: 'B 不行', detail: '', recommended: false }] }))
   const steps = ['到機櫃把評測機第二槽的電源線插到備用插座（插座在機櫃背面左下角，標示 UPS-2 的那一排），插好後等前面板燈號由閃爍變成常亮', '在操作台跑一次讀回指令，確認畫面顯示的 sha 和卡片上寫的一致', '回到這張卡按完成']
   const aw = [{ id: 'd-aw01', title: '評測機第二槽插電', question: '插電？', operator_steps: steps }]
-  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).join('\n').replace(/[\s│]+/g, '')
+  // three-column boxes (PM 01M8KBE3) draw the block in the right column: a row carries mid-column text before it, so join each row's right
+  // side (after the second separator) when there is one; single-column and dual rows stay whole.
+  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).map(x => { const i1 = x.indexOf('│'); const i2 = i1 < 0 ? -1 : x.indexOf('│', i1 + 1); return i2 >= 0 ? x.slice(i2 + 1) : x }).join('\n').replace(/[\s│]+/g, '')
   for (const [cols, rows] of [[80, 24], [120, 40], [200, 50]] as const) for (const box of [false, true]) {
     const ctx = { live: null, console: null, size: { cols, rows }, t, nowMs, ...(box ? { box: true, maxRows: rows } : {}), v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
     const framed = frameRows(decidePage, ctx, { pages: PAGES })
@@ -558,7 +560,7 @@ test('awaiting block: in the host box allocations (5 / 13 / 17 rows) the first c
   const cards = Array.from({ length: 21 }, (_, i) => ({ id: 'd-host' + i, title: '卡 ' + i + ' ' + long, question: long + '？', background: i === 0 ? bg : null, options: [{ label: 'A 可以，' + long, detail: '', recommended: true }, { label: 'B 不行', detail: '', recommended: false }] }))
   const steps = ['到機櫃把評測機第二槽的電源線插到備用插座（插座在機櫃背面左下角，標示 UPS-2 的那一排），插好後等前面板燈號由閃爍變成常亮', '在操作台跑一次讀回指令，確認畫面顯示的 sha 和卡片上寫的一致', '回到這張卡按完成']
   const aw = [{ id: 'd-aw01', title: '評測機第二槽插電', question: '插電？', operator_steps: steps }, { id: 'd-aw02', title: '換線', question: '換？', operator_steps: ['換上新的網路線'] }]
-  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).join('\n').replace(/[\s│]+/g, '')
+  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).map(x => { const i1 = x.indexOf('│'); const i2 = i1 < 0 ? -1 : x.indexOf('│', i1 + 1); return i2 >= 0 ? x.slice(i2 + 1) : x }).join('\n').replace(/[\s│]+/g, '')
   // maxRows below DECIDE_COMPACT_MAX_ROWS draws the compact card list (the canary-2 120x40 shot): its rows wrap in the frame too
   for (const [cols, rows, whole, maxRows] of [[76, 5, false, 5], [116, 13, true, 13], [116, 13, true, 9], [196, 17, true, 17]] as const) {
     const ctx = { live: null, console: null, size: { cols, rows }, t, nowMs, box: true, maxRows, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
@@ -605,7 +607,7 @@ test('awaiting block: it folds to its heading when it would hide an option of th
   const cards = Array.from({ length: 3 }, (_, i) => ({ id: 'd-fold' + i, title: '合併計畫 ' + i, question: '要不要合併這一輪的修正？', background: null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }, { label: '另外再議', detail: '', recommended: false }] }))
   const steps = ['到機櫃把評測機第二槽的電源線插到備用插座，插好後等前面板燈號變成常亮', '在操作台跑一次讀回指令，確認畫面顯示的 sha 和卡片上寫的一致', '回到這張卡按完成']
   const withStep = [{ id: 'd-aw01', title: '插電', question: '插電？', operator_steps: steps }]
-  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).join('\n').replace(/[\s│]+/g, '')
+  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).map(x => { const i1 = x.indexOf('│'); const i2 = i1 < 0 ? -1 : x.indexOf('│', i1 + 1); return i2 >= 0 ? x.slice(i2 + 1) : x }).join('\n').replace(/[\s│]+/g, '')
   for (const [cols, rows, maxRows] of [[116, 13, 13], [196, 17, 17], [76, 12, 12], [120, 40, 40], [209, 49, 49]] as const) for (const aw of [withStep, []]) {
     const ctx = { live: null, console: null, size: { cols, rows }, t, nowMs, box: true, maxRows, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
     const framed = frameRows(decidePage, ctx, { pages: PAGES, topAnchor: true })
@@ -625,7 +627,7 @@ test('awaiting block: docked two-column list, 120x40 host box (13 rows), 17 rows
   const cards = Array.from({ length: 5 }, (_, i) => ({ id: 'd-dk' + i, title: '合併 plan ' + i, question: '要不要合併？', background: null, options: [{ label: '合併', detail: '', recommended: true }, { label: '再審一輪', detail: '', recommended: false }] }))
   const steps = ['到機櫃把評測機第二槽的電源線插到備用插座（插座在機櫃背面左下角，標示 UPS-2 的那一排），插好後等前面板燈號由閃爍變成常亮，大約需要三十秒', '在操作台跑一次讀回指令', '回到這張卡按完成']
   const aw = [{ id: 'd-aw01', title: '評測機第二槽插電', question: '插電？', operator_steps: steps }, { id: 'd-aw02', title: '換線', question: '換？', operator_steps: ['換線'] }]
-  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).join('\n').replace(/[\s│]+/g, '')
+  const flat = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).map(x => { const i1 = x.indexOf('│'); const i2 = i1 < 0 ? -1 : x.indexOf('│', i1 + 1); return i2 >= 0 ? x.slice(i2 + 1) : x }).join('\n').replace(/[\s│]+/g, '')
   for (const [cols, rows] of [[120, 13], [120, 17], [120, 40], [200, 50]] as const) {
     const ctx = { live: null, console: null, size: { cols, rows }, t, nowMs, box: true, maxRows: rows, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
     const framed = frameRows(decidePage, ctx, { pages: PAGES, topAnchor: true })
@@ -634,6 +636,63 @@ test('awaiting block: docked two-column list, 120x40 host box (13 rows), 17 rows
     for (const s of steps) expect(text, where + ': step whole: ' + s.slice(0, 12)).toContain(s.replace(/\s+/g, ''))
     expect(framed.length, where + ': the frame keeps its height').toBe(rows)
   }
+})
+
+// PM 01M8KBE3 (2026-11-29): at ≥160 columns the host box is three columns — left 40 (the card list), the middle holds the card
+// content and fills the height, right 65 (等你動手 on top, 我問 below); a separator column costs 3 cells. Below 160 the dual
+// layout stays exactly as before. The separators must land in the same display columns on every grid row (head, rule, body).
+test('three columns (≥160 cols): separators align at 41 and cols-67 on every grid row, the middle fills with the card, the right holds 等你動手 and 我問; 159 stays dual', () => {
+  const cards = Array.from({ length: 3 }, (_, i) => ({ id: 'd-3c' + i, title: '合併計畫 ' + i, question: '要不要合併這一輪的修正？', background: i === 0 ? '第 01 行：背景說明。\n第 02 行：更多背景，讓中欄有內容可捲。' : null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }))
+  const aw = [{ id: 'd-aw01', title: '插電', question: '插電？', operator_steps: ['到機櫃把第二槽電源線插好', '回到這張卡按完成'] }]
+  const asks = [
+    { at: '2026-11-29T08:20:00Z', status: '未答', ask: '部署腳本是否需要手動切換環境變數？', answer: null },
+    { at: '2026-11-29T08:00:00Z', status: '未答', ask: '快取預熱腳本要跑多久？', answer: null },
+  ]
+  const stamp = Date.parse('2026-11-29T09:00:00Z')
+  for (const [cols, rows] of [[209, 49], [164, 40], [160, 30]] as const) {
+    const ctx = { live: null, console: null, size: { cols, rows }, t, nowMs: stamp, box: true, maxRows: rows, decide: { ...NO_NAV, picks: {}, notes: {}, asks }, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+    const body = decidePage.render(ctx).body
+    const texts = body.map(r => r.map(s => s.text).join(''))
+    const where = cols + 'x' + rows
+    expect(body.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= cols), where + ': no row wider than the pane').toBe(true)
+    const grid = texts.filter(x => (x.match(/│/g) ?? []).length >= 2)
+    expect(grid.length > 10, where + ': the grid is drawn on the head, the rule and every body row').toBe(true)
+    for (const x of grid) {
+      const i1 = x.indexOf('│')
+      const i2 = x.indexOf('│', i1 + 1)
+      expect(displayWidth(x.slice(0, i1)), where + ': left column 40 + 1 space').toBe(41)
+      expect(displayWidth(x.slice(0, i2)), where + ': right column 65 (sep at cols-67)').toBe(cols - 67)
+      expect(x.indexOf('│', i2 + 1), where + ': exactly two separators').toBe(-1)
+    }
+    const flat = texts.join('\n')
+    expect(flat, where + ': the middle column shows the focused card').toContain('可以合併')
+    expect(flat, where + ': the right column top is 等你動手').toContain('到機櫃把第二槽電源線插好')
+    expect(flat, where + ': the right column keeps the first card whole').toContain('回到這張卡按完成')
+    expect(flat, where + ': the right column bottom is 我問').toContain('快取預熱腳本要跑多久？')
+  }
+  const ctx = { live: null, console: null, size: { cols: 159, rows: 30 }, t, nowMs: stamp, box: true, maxRows: 30, decide: { ...NO_NAV, picks: {}, notes: {}, asks }, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+  const texts = decidePage.render(ctx).body.map(r => r.map(s => s.text).join(''))
+  const grid = texts.filter(x => x.includes('│'))
+  expect(grid.length > 5, '159x30: the dual columns are still drawn').toBe(true)
+  for (const x of grid) expect(x.indexOf('│', x.indexOf('│') + 1), '159x30: below 160 the layout stays two columns').toBe(-1)
+})
+
+// Review F2 (autopilot, PM 01M8KBE3): when the first 等你動手 card has many steps and the column is short, 我問 must
+// never be clipped to a bare heading: the right column either shows heading + at least one item, or draws no 我問 at all.
+test('three columns: a long 等你動手 cannot leave 我問 as a bare heading (160x30, 14 steps)', () => {
+  const cards = Array.from({ length: 3 }, (_, i) => ({ id: 'd-f2' + i, title: '合併計畫 ' + i, question: '要不要合併這一輪的修正？', background: null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }))
+  const aw = [{ id: 'd-f2aw', title: '換零件', question: '換零件？', operator_steps: Array.from({ length: 14 }, (_, i) => '步驟 ' + (i + 1) + '：把機櫃第二槽的零件依手冊順序處理完畢並回報') }]
+  const asks = [
+    { at: '2026-11-29T08:20:00Z', status: '未答', ask: '部署腳本是否需要手動切換環境變數？', answer: null },
+    { at: '2026-11-29T08:00:00Z', status: '未答', ask: '快取預熱腳本要跑多久？', answer: null },
+  ]
+  const stamp = Date.parse('2026-11-29T09:00:00Z')
+  const ctx = { live: null, console: null, size: { cols: 160, rows: 30 }, t, nowMs: stamp, box: true, maxRows: 30, decide: { ...NO_NAV, picks: {}, notes: {}, asks }, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+  const texts = decidePage.render(ctx).body.map(r => r.map(s => s.text).join(''))
+  const right = texts.map(x => { const i1 = x.indexOf('│'); const i2 = i1 < 0 ? -1 : x.indexOf('│', i1 + 1); return i2 < 0 ? '' : x.slice(i2 + 1) }).join('\n')
+  const hasHead = right.includes('我問')
+  const hasItem = right.includes('快取預熱腳本要跑多久？') || right.includes('部署腳本')
+  expect(hasHead && !hasItem, '160x30: 我問 is never drawn as a bare heading').toBe(false)
 })
 
 // PM dispatch 01M89K7N1W: card d-661d1428 had circled numbers in its title; the owner's terminal draws them two cells, the page counted one, the text after them overlapped.

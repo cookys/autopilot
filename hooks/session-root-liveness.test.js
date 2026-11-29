@@ -179,7 +179,7 @@ test('guard: root-scoped unbound card blocks (including repeated Stop) with clos
   assert.match(out.reason, /--root-run-id root-abc/);
   assert.strictEqual(guard(t, 's1', `待決卡片 ${id}（合成待決），等你回覆。`, true).decision, 'block');
   // a card that is bound in the same sentence passes silently
-  const c2 = openCard(t, 's1', ['--root-run-id', 'root-abc']);
+  const c2 = openCard(t, 's1', ['--root-run-id', 'root-abc', '--not-duplicate-of', id, '--not-duplicate-reason', 'second card is the bound one under test']);
   assert.strictEqual(guard(t, 's1', `待決卡片 ${c2.stdout.trim()}（合成待決），等你回覆。`), null);
 });
 

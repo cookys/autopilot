@@ -222,15 +222,17 @@ function loadState(file) {
 // The seat's autoCompactWindow (env / settings, via scripts/lib/autocompact-window.js), read once per session and kept
 // in the state file: 0 = none set. T2 is a share of this compaction point, or of the model window when none is set.
 function acwOf(st, payload) {
-  if (!Number.isFinite(st.knownAcw)) {
+  const model = st.knownModel || null;
+  if (!Number.isFinite(st.knownAcw) || (st.knownAcwModel || null) !== model) {
     let v = 0;
     try {
       const aw = require('../scripts/lib/autocompact-window.js');
       const cwd = (payload && typeof payload.cwd === 'string' && payload.cwd) || process.cwd();
-      const r = aw.resolve({ projectDir: process.env.CLAUDE_PROJECT_DIR || cwd, model: aw.canonicalModel(st.knownModel) });
+      const r = aw.resolve({ projectDir: process.env.CLAUDE_PROJECT_DIR || cwd, model: aw.canonicalModel(model) });
       if (r && Number.isFinite(r.configured) && r.configured > 0) v = r.configured;
     } catch { /* unreadable settings: no autoCompactWindow */ }
     st.knownAcw = v;
+    st.knownAcwModel = model;
   }
   return st.knownAcw;
 }

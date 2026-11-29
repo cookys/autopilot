@@ -270,6 +270,13 @@ reset; use_context 272000; printf '{"context_budget":{"t2_ratio":0.5}}\n' > "$TM
 rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n5) context_budget.t2_ratio is read (0.5 of 320k = 160k)" || bad "(n5) rc=$rc"
 reset; use_context 150000
 rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n5b) t2_ratio 0.5: 150k is below 160k" || bad "(n5b) rc=$rc"
+# (n6) a config-file t2 (the old absolute 177k) no longer sets T2 on a known window
+reset; use_context 178000; printf '{"context_budget":{"t2":177000}}\n' > "$TMP/home/.autopilot/config.json"
+rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n6) config t2=177k on a 1M seat at 178k: superseded, no T2" || bad "(n6) rc=$rc"
+# (n7) a per-model autoCompactWindow (what /autocompact writes) is honoured from the first call
+printf '{"modelSettings":{"claude-opus-5":{"autoCompactWindow":320000}}}\n' > "$TMP/claude/settings.json"
+reset; use_context 271000; rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n7a) per-model autoCompactWindow 320k at 271k: no T2" || bad "(n7a) rc=$rc"
+reset; use_context 272000; rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n7) per-model autoCompactWindow 320k at 272k: T2 fires" || bad "(n7) rc=$rc"
 rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"

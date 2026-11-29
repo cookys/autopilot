@@ -165,6 +165,10 @@ function freshEnv(extra = {}) {
     // in config breaks the "disabled ⇒ silent" test (config beats env opt-out).
     // Found 2026-07-20 when exactly that happened. Pin it to an empty dir.
     HOME: dir,
+    // T2 now follows the seat's autoCompactWindow: never read the developer's real settings / env for it.
+    CLAUDE_CONFIG_DIR: dir,
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
+    AUTOPILOT_MANAGED_SETTINGS_FILE: path.join(dir, '.no-managed-settings.json'),
     AUTOPILOT_CONFIG_FILE: path.join(dir, '.autopilot', 'config.json'),
     AUTOPILOT_HOOK_CONTEXT_BUDGET: '1',
     AUTOPILOT_CONTEXT_BUDGET_DIR: dir,
@@ -389,18 +393,29 @@ function liveMainFixture(overrides = {}) {
   };
 }
 
-test('RED/GREEN: 1M live file at 153k => T2 fires at the absolute 150k (fails if tiers scale up with the window)', () => {
+test('RED/GREEN: 1M live file with no autoCompactWindow: T2 = 85% of the window (153k silent, 860k fires)', () => {
   const liveDir = shmTmp('ctxbud-live-1m-');
   const sid = 'live-sid-1m';
   writeLiveMain(liveDir, sid, liveMainFixture());
-  const p = tmpFile([usageLine(1_000, 151_000, 1_000, 10)]); // 153k via transcript too
-  const r = runHook(
-    { transcript_path: p, session_id: sid },
-    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }),
-  );
-  assert.strictEqual(r.status, 2, '1M window, no t1/t2 configured: T2 at 150k');
-  assert.match(r.stderr, /threshold 150k/);
-  assert.match(r.stderr, /\(statusline\)/);
+  const low = runHook({ transcript_path: tmpFile([usageLine(1_000, 151_000, 1_000, 10)]), session_id: sid }, freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }));
+  assert.notStrictEqual(low.status, 2, '1M window at 153k must not get T2');
+  assert.doesNotMatch(low.stderr, /Context budget T2/);
+  const sid2 = 'live-sid-1m-b';
+  writeLiveMain(liveDir, sid2, liveMainFixture());
+  // T3 (70% of the window = 700k) would otherwise outrank T2 at 860k; pin it out of the way to see T2's own threshold.
+  const high = runHook({ transcript_path: tmpFile([usageLine(1_000, 858_000, 1_000, 10, new Date().toISOString())]), session_id: sid2 }, freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T3: '990000' }));
+  assert.strictEqual(high.status, 2, '1M window at 860k gets T2');
+  assert.match(high.stderr, /threshold 850k/);
+});
+
+test('tiersForKnownWindow: T2 = min(autoCompactWindow, window) x t2_ratio; config t2 superseded; env t2 and no-ratio keep the absolute value', () => {
+  const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, t2Ratio: 0.85 };
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, null, 0).t2, 850_000, '1M, none set');
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 170_000, '200k');
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 320_000).t2, 272_000, 'autoCompactWindow 320k');
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 500_000).t2, 170_000, 'acw above the window is capped');
+  assert.strictEqual(tiersForKnownWindow({ ...cfg, envT2: true }, 1_000_000, null, 0).t2, 177_000, 'env t2 wins');
+  assert.strictEqual(tiersForKnownWindow({ ...cfg, t2Ratio: null }, 1_000_000, null, 0).t2, 177_000, 'no ratio (foreman-guard): absolute t2');
 });
 
 test('1M live file, explicit t2=250000 => configured value wins (silent at 153k, fires at 260k)', () => {
@@ -421,7 +436,7 @@ test('1M live file, explicit t2=250000 => configured value wins (silent at 153k,
 function stepSession(extraEnv) {
   const liveDir = shmTmp('ctxbud-step-');
   const sid = `step-${Math.random().toString(36).slice(2)}`;
-  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, ...extraEnv });
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000', ...extraEnv });
   // The live file tracks the same total as the transcript (the statusline keeps it fresh), so
   // the cheap no-parse path sees the real context too.
   return (tokens) => writeLiveMain(liveDir, sid, liveMainFixture({ context_window: {
@@ -479,7 +494,7 @@ test('step from config file applies; env AUTOPILOT_CONTEXT_BUDGET_STEP overrides
   assert.strictEqual(every(160_000).status, 2);
 });
 
-test('200K live file at 150k ⇒ T2 still fires (no regression for small windows)', () => {
+test('200K live file at 150k (env t2 pinned 150k) ⇒ T2 still fires (no regression for small windows)', () => {
   const liveDir = shmTmp('ctxbud-live-200k-');
   const sid = 'live-sid-200k';
   writeLiveMain(liveDir, sid, liveMainFixture({
@@ -493,7 +508,7 @@ test('200K live file at 150k ⇒ T2 still fires (no regression for small windows
   const p = tmpFile([usageLine(1_000, 148_000, 1_000, 10)]);
   const r = runHook(
     { transcript_path: p, session_id: sid },
-    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }),
+    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
   assert.strictEqual(r.status, 2, '200K live-window session at 150k must still get T2');
   assert.match(r.stderr, /Context budget T2/);
@@ -519,7 +534,7 @@ test('lag guard: OLDER transcript row with a HIGHER total ⇒ contextTokens = ma
   const p = tmpFile([usageLine(10_000, 149_000, 1_000, 10, rowTs)]); // 160k total, older row
   const r = runHook(
     { transcript_path: p, session_id: sid },
-    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }),
+    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
   assert.strictEqual(r.status, 2, 'max(160k transcript, 130k live) = 160k ≥ 150k t2');
   assert.match(r.stderr, /is 160k tokens/, 'contextTokens must be the max, not the live total alone');
@@ -546,7 +561,7 @@ test('lag guard: NEWER transcript row ⇒ transcript value used even when the li
   const p = tmpFile([usageLine(10_000, 119_000, 1_000, 10, rowTs)]); // 130k total, newer row
   const r = runHook(
     { transcript_path: p, session_id: sid },
-    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }),
+    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
   assert.strictEqual(r.status, 0, 'fresher transcript row (130k) is below t2 ⇒ no T2, even though live total (160k) is above it');
   assert.match(r.stderr, /Context budget T1/, 'still ≥ t1 (100k) so T1 fires');
@@ -574,7 +589,7 @@ test('lag guard: OLDER transcript row with a LOWER total ⇒ contextTokens = liv
   const p = tmpFile([usageLine(10_000, 119_000, 1_000, 10, rowTs)]); // 130k total, older row
   const r = runHook(
     { transcript_path: p, session_id: sid },
-    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }),
+    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
   assert.strictEqual(r.status, 2, 'max(130k older transcript, 160k live) = 160k ≥ 150k t2');
   assert.match(r.stderr, /is 160k tokens/, 'contextTokens must be the live total, not the older transcript row');
@@ -603,7 +618,7 @@ for (const bad of [0, -1]) {
     const p = tmpFile([usageLine(1_000, 118_000, 1_000, 10)]); // 120k via transcript ⇒ T1 only
     const r = runHook(
       { transcript_path: p, session_id: sid },
-      freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }),
+      freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
     );
     assert.strictEqual(r.status, 0, 'inference path at 120k ⇒ T1 only (the live path would have fired T2 off its 153k total)');
     assert.match(r.stderr, /Context budget T1: context is 120k tokens/, 'the transcript value must be used, not the live total');
@@ -621,7 +636,7 @@ test('stale live file (>120s), no memory yet ⇒ its window is adopted, not attr
   const p = tmpFile([usageLine(1_000, 151_000, 1_000, 10)]);
   const r = runHook(
     { transcript_path: p, session_id: sid },
-    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir }),
+    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
   );
   // The window never changes mid-session, so this session's own stale file still names it; the
   // token total comes from the transcript (153k, past the absolute 150k T2).

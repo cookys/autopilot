@@ -96,11 +96,15 @@ function unreachableT2Warning(cfg, window) {
  * Defaults never scale UP; a window smaller than the 200K the defaults were calibrated for
  * still scales them DOWN (so T2 can never sit above the real ceiling).
  */
-function tiersForKnownWindow(cfg, window, seat) {
+function tiersForKnownWindow(cfg, window, seat, acw) {
   const ratio = Number.isFinite(window) && window > 0 ? Math.min(1, window / BASE_WINDOW) : 1;
-  const seatPct = seat && cfg.t2PctBySeat && Number.isFinite(cfg.t2PctBySeat[seat]) ? cfg.t2PctBySeat[seat] : null;
-  const t2 = (!cfg.envT2 && seatPct !== null && Number.isFinite(window) && window > 0)
-    ? Math.round(window * (seatPct / 100))
+  // T2 = effective compaction point x context_budget.t2_ratio (PM ruling 2026-11-29). The compaction point is the
+  // seat's autoCompactWindow when one is set (never above the model window), else the model window. Env
+  // AUTOPILOT_CONTEXT_BUDGET_T2 still wins; with no known window the configured t2 applies as before.
+  const point = Number.isFinite(window) && window > 0
+    ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
+  const t2 = (!cfg.envT2 && point !== null)
+    ? Math.round(point * (Number.isFinite(cfg.t2Ratio) ? cfg.t2Ratio : 0.85))
     : (cfg.explicitT2 ? cfg.t2 : Math.round(cfg.t2 * ratio));
   return {
     ...cfg,

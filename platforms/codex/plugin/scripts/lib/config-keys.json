@@ -135,6 +135,22 @@
       "relates": []
     },
     {
+      "name": "context_budget.t2_ratio",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "number",
+      "default": 0.85,
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/context-budget-lib.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.t2"
+      ],
+      "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
+    },
+    {
       "name": "context_budget.t2_pct_by_seat",
       "kind": "config_key",
       "audience": "user",
@@ -149,7 +165,7 @@
       "relates": [
         "context_budget.t2"
       ],
-      "summary": "Per-seat T2 threshold percentage of the known context window (e.g. {\"pm\": 35})."
+      "summary": "Seats that get the PM-style hard land gate (e.g. {\"pm\": 35}); the percentage no longer sets T2, which follows t2_ratio x compaction point."
     },
     {
       "name": "context_budget.t2_hard_block",

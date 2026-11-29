@@ -77,7 +77,8 @@ export FLEET_LOG="$TEST_TMP/fake-fleet-calls.log"
 cat > "$FAKE_BIN/fleet" <<'EOF'
 #!/usr/bin/env bash
 # `fleet event emit` and `fleet whoami` are the rails' own identity and event channel, not the smoke notify under test.
-case "${1:-}" in event) cat >/dev/null; exit 0 ;; whoami) exit 1 ;; esac
+# `fleet task update` is the dispatch rail's own progress breadcrumb (probe- callers), not the smoke notify either.
+case "${1:-}" in event) cat >/dev/null; exit 0 ;; whoami) exit 1 ;; task) exit 0 ;; esac
 printf '%s\n' "$*" >> "$FLEET_LOG"
 exit 0
 EOF

@@ -25,6 +25,10 @@
 #     names that still differ, and returns 1. A failed re-read is a failed restore,
 #     never an empty projection. No snapshot file means skip and return 0.
 #
+# Allowlist (BL-0479): changed keys that match an entry in the allowlist file outside the repo (format and sha16
+#   command at _gc_allowlist_file below) stay as the worker left them and print one `AUDIT:` line on stderr. They are
+#   still printed as changed keys, so callers' drift WARNING names them either way.
+#
 # Double-source is a no-op.
 
 [ -n "${_AUTOPILOT_GITCONFIG_CONTAINMENT_SH:-}" ] && return 0
@@ -159,8 +163,48 @@ _gc_diff_keys() {
   fi
 }
 
+# BL-0479 allowlist (outside the repo, maintained by hangar; a worker cannot reach it). Path:
+# $AUTOPILOT_GITCONFIG_ALLOWLIST, else ~/.config/autopilot/gitconfig-allowlist.tsv. One entry per line, TAB-separated:
+#   <repo path, realpath>  <key as `git config --list` prints it>  <sha16>
+# sha16 = first 16 hex of sha256 over the key's current values, each NUL-terminated:
+#   git -C <repo> config --local --get-all --null <key> | sha256sum | cut -c1-16
+# '#' lines and blanks are ignored. A changed key stays as the worker left it only when the repo path, the key and the
+# sha16 of its current values all match an entry; any other change is restored as before.
+_gc_allowlist_file() { printf '%s' "${AUTOPILOT_GITCONFIG_ALLOWLIST:-$HOME/.config/autopilot/gitconfig-allowlist.tsv}"; }
+
+# prints the changed keys that the allowlist lets stay (one per line) and one AUDIT line per key on stderr
+_gc_allowed_keys() {
+  local root="$1" snap="$2" cur="$3" f rroot key h blob
+  f="$(_gc_allowlist_file)"
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  rroot="$(realpath -- "$root" 2>/dev/null)" || return 0
+  blob="$(mktemp -t gitconfig-containment.XXXXXX)"
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    _gc_values_blob "$cur" "$key" > "$blob"
+    h="$(sha256sum < "$blob" | cut -c1-16)"
+    if GC_R="$rroot" GC_K="$key" GC_H="$h" awk -F'\t' '/^#/ {next} $1 == ENVIRON["GC_R"] && $2 == ENVIRON["GC_K"] && $3 == ENVIRON["GC_H"] { f = 1 } END { exit !f }' "$f"; then
+      printf '%s\n' "$key"
+      echo "AUDIT: git config allowlist kept ${key} (repo=${rroot} sha16=${h})" >&2
+    fi
+  done < <(_gc_diff_keys "$snap" "$cur")
+  rm -f -- "$blob"
+}
+
+# copy of a projection file without the records of the keys listed in $2 (newline separated)
+_gc_project_without() {
+  local src="$1" skip="$2" dest="$3" rec key
+  : > "$dest"
+  while IFS= read -r -d '' rec || [ -n "${rec:-}" ]; do
+    [ -n "${rec:-}" ] || continue
+    key="${rec%%$'\n'*}"
+    case $'\n'"$skip"$'\n' in *$'\n'"$key"$'\n'*) continue ;; esac
+    printf '%s\0' "$rec" >> "$dest"
+  done < "$src"
+}
+
 gitconfig_containment_restore() {
-  local root="$1" snap="$2" cur after key rec val keys_now
+  local root="$1" snap="$2" cur after key rec val keys_now allowed="" snapf=""
   [ -n "${root:-}" ] && [ -n "${snap:-}" ] && [ -f "$snap" ] || return 0
   cur="$(mktemp -t gitconfig-containment.XXXXXX)"
   if ! _gc_write_projection "$root" "$cur"; then
@@ -172,34 +216,44 @@ gitconfig_containment_restore() {
     rm -f -- "$cur"
     return 0
   fi
+  allowed="$(_gc_allowed_keys "$root" "$snap" "$cur")"
   while IFS= read -r key; do
     [ -n "$key" ] || continue
     # Drop every current denylist key so the replay below restores file order.
     # A key absent from the snapshot stays deleted. Write errors are not the
     # verdict: the post-replay byte compare is.
+    case $'\n'"$allowed"$'\n' in *$'\n'"$key"$'\n'*) continue ;; esac
     git -C "$root" config --local --unset-all -- "$key" >/dev/null 2>&1 || true
   done < <( { _gc_values_keys "$snap"; _gc_values_keys "$cur"; } | LC_ALL=C sort -u )
   while IFS= read -r -d '' rec || [ -n "${rec:-}" ]; do
     [ -n "${rec:-}" ] || continue
     key="${rec%%$'\n'*}"
+    case $'\n'"$allowed"$'\n' in *$'\n'"$key"$'\n'*) continue ;; esac
     if [ "$rec" = "$key" ]; then val=""; else val="${rec#*$'\n'}"; fi
     git -C "$root" config --local --add -- "$key" "$val" >/dev/null 2>&1 || true
   done < "$snap"
   after="$(mktemp -t gitconfig-containment.XXXXXX)"
   if ! _gc_write_projection "$root" "$after"; then
-    rm -f -- "$cur" "$after"
+    rm -f -- "$cur" "$after" ${snapf:+"$snapf"}
     echo "WARNING: git config restore FAILED" >&2
     return 1
+  fi
+  if [ -n "$allowed" ]; then
+    # allowed keys stay as the worker left them: compare everything else, and let them show up as changed below
+    snapf="$(mktemp -t gitconfig-containment.XXXXXX)"
+    _gc_project_without "$snap" "$allowed" "$snapf"
+    _gc_project_without "$after" "$allowed" "$after.f" && mv -f -- "$after.f" "$after"
+    snap="$snapf"
   fi
   if ! cmp -s "$snap" "$after"; then
     keys_now="$(_gc_diff_keys "$snap" "$after")"
     echo "WARNING: git config restore FAILED ${keys_now//$'\n'/ }" >&2
     [ -n "$keys_now" ] && printf '%s\n' "$keys_now"
-    rm -f -- "$cur" "$after"
+    rm -f -- "$cur" "$after" ${snapf:+"$snapf"}
     return 1
   fi
   keys_now="$(_gc_diff_keys "$snap" "$cur")"
-  rm -f -- "$cur" "$after"
+  rm -f -- "$cur" "$after" ${snapf:+"$snapf"}
   [ -n "$keys_now" ] && printf '%s\n' "$keys_now"
   return 0
 }

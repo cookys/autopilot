@@ -50,12 +50,41 @@ dispatch_pool_json() {
   return 0
 }
 
-# dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha]  prints `, "fleet_task": .., "pool": .., "commit": ..`
+# dispatch_brief_header_json [prompt-file]  prints a JSON object {"engine","role","lane","size","used_by"} parsed from the first 8
+# lines of the brief (`Engine: x | Role: y | ...` or one field per line); a missing field is null. No file or no field -> null.
+# Values are cut at 120 chars and reduced to printable characters without quote or backslash (never an invented string).
+dispatch_brief_header_json() {
+  local pf="${1:-}" line n=0 key val seg found=0
+  local engine="" role="" lane="" size="" used_by=""
+  [ -n "$pf" ] && [ -r "$pf" ] || { printf 'null'; return 0; }
+  while { IFS= read -r line || [ -n "$line" ]; } && [ "$n" -lt 8 ]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    if [[ "$line" =~ ^[[:space:]]*Used-by:[[:space:]]*(.*)$ ]]; then
+      used_by="${BASH_REMATCH[1]}"; found=1; continue
+    fi
+    while [ -n "$line" ]; do
+      seg="${line%%|*}"
+      if [ "$seg" = "$line" ]; then line=""; else line="${line#*|}"; fi
+      if [[ "$seg" =~ ^[[:space:]]*(Engine|Role|Lane|Size):[[:space:]]*(.*[^[:space:]])?[[:space:]]*$ ]]; then
+        key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; found=1
+        case "$key" in Engine) engine="$val" ;; Role) role="$val" ;; Lane) lane="$val" ;; Size) size="$val" ;; esac
+      fi
+    done
+  done < "$pf"
+  [ "$found" -eq 1 ] || { printf 'null'; return 0; }
+  _bh_val() { local v="${1:0:120}"; v="${v//[^[:print:]]/}"; v="${v//\"/}"; v="${v//\\/}"; v="${v%"${v##*[![:space:]]}"}"; if [ -n "$v" ]; then printf '"%s"' "$v"; else printf 'null'; fi; }
+  printf '{"engine": %s, "role": %s, "lane": %s, "size": %s, "used_by": %s}' "$(_bh_val "$engine")" "$(_bh_val "$role")" "$(_bh_val "$lane")" "$(_bh_val "$size")" "$(_bh_val "$used_by")"
+  unset -f _bh_val
+  return 0
+}
+
+# dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha] [brief-header-json]  prints `, "fleet_task": .., "pool": .., "commit": .., "brief_header": ..`
 # for the run manifest. commit is only known once the run ended (a 7-64 hex sha), else null.
 dispatch_attr_fields() {
   local commit="null"
   [[ "${4:-}" =~ ^[0-9a-f]{7,64}$ ]] && commit="\"$4\""
-  printf ', "fleet_task": %s, "pool": %s, "commit": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit"
+  printf ', "fleet_task": %s, "pool": %s, "commit": %s, "brief_header": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit" "${5:-$(dispatch_brief_header_json "${1:-}")}"
   return 0
 }
 

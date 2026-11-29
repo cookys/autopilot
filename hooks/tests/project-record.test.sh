@@ -118,6 +118,12 @@ pr --target "$R_H" --json backlog new --title "Peer row" --origin peer --reporte
 eq 0 "$RC" "hippo: peer row created"
 BLP="$(printf '%s' "$OUT" | jf d.id)"
 assert_contains "$(H "$R_H" show "$BLP" | jf 'd.data.record.tags.join(",")')" "reporter:cuda" "hippo: reporter tag"
+# a full fleet address as Reporter is committed with a role in the courier slot, never the host name
+pr --target "$R_H" --json backlog new --title "Addr row" --origin peer --reporter cookys/hostx/pm--claude --report 01M8KBPKG5YXSVGPZA05DCY0J8 --trigger "asked" --trigger-type peer --effort "S" --source "PEER-REPORTED pm 2026-11-09" --problem "P." --impact "I."
+eq 0 "$RC" "hippo: row with a fleet address Reporter created"
+ADDR_OPS=$(find "$R_H/.hippo/ops" -name '*.jsonl' -exec cat {} +)
+assert_contains "$ADDR_OPS" "fleet:cookys/role/pm--claude#01M8KBPKG5YXSVGPZA05DCY0J8" "hippo: reported_by carries the role form"
+assert_not_contains "$ADDR_OPS" "hostx" "hippo: no host name reaches the ops"
 pr --target "$R_H" backlog close "$BLP" done; eq 3 "$RC" "hippo: closing a peer row with no reply is refused (exit 3)"
 pr --target "$R_H" backlog reply "$BLP" --reply "2026-11-09 fleet:m1"; eq 0 "$RC" "hippo: backlog reply"
 assert_contains "$(H "$R_H" show "$BLP" | jf d.data.record.body)" "- **Reply**: 2026-11-09 fleet:m1" "hippo: Reply bullet replaced"

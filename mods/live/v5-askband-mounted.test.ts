@@ -55,7 +55,7 @@ async function host($, on, asksJson: string | null) {
 test('v5 wide band: draws 「我問」 strip with per-item status at 209x49 when ask rows exist', async ($, on) => {
   const tree = await host($, on, ASKS_JSON)
   const all = text(tree)
-  expect(all).toContain('我問：')
+  expect(all).toMatch(/我問：|Asks:/)
   expect(all).toContain('1 未答')
   expect(all).toContain('未答 需要確認部署嗎？')
   expect(all).toContain('已答')

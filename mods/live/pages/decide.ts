@@ -1223,7 +1223,7 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const isDualBox = cards.length > 1 && effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
     // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.
     const drawn = (blk: Row[]): { body: Row[]; actions: Row[] } => {
-      if (isDualBox) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, blk)
+      if (isDualBox && askBlk.length > 0) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, blk)
       const boxed = renderBoxV74(shrunk(ctx, blk.length), cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
       return { body: blk.length === 0 ? boxed.body : [...frameWrap(boxed.body, ctx).slice(0, Math.max(0, room - blk.length)), ...blk], actions: boxed.actions }
     }

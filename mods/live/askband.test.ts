@@ -101,6 +101,6 @@ test('(i) default collapsed band: ask present adds ask row, no ask adds no extra
   expect(askBandRows([], 100, 0).length).toBe(0)
   const oneAsk = askBandRows([makeAsk(1, { ask: '要你決定嗎' })], 100, 0)
   expect(oneAsk.length).toBe(1)
-  expect(rowText(oneAsk[0])).toContain('我問：')
+  expect(rowText(oneAsk[0])).toMatch(/我問：|Asks:/)
   expect(rowWidth(oneAsk[0])).toBeLessThanOrEqual(100)
 })

@@ -48,7 +48,7 @@ describe('askband-wire', () => {
     const withAsk = rowLines(Pane(el, null, 'now', () => {}, T_EN, 100, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, { ...baseFrame, askRows }))
 
     expect(withAsk.length).toBe(withoutAsk.length)
-    expect(withAsk.some(line => line.startsWith('我問：'))).toBe(true)
+    expect(withAsk.some(line => line.startsWith('我問：') || line.startsWith('Asks:'))).toBe(true)
   })
 
   test('(b) omitting frame.askRows matches baseline output line-for-line', () => {

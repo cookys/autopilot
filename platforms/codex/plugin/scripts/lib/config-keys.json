@@ -9550,6 +9550,7 @@
       "class": "test_seam",
       "default": null,
       "readers": [
+        "scripts/lib/routing-table.js",
         "scripts/check-routing-table-drift.js"
       ],
       "doc": null,

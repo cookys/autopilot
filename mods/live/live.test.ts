@@ -163,6 +163,7 @@ function model(over: Record<string, unknown> = {}) {
 function base(): Tree {
   const t: Tree = {}
   t[AHOME + '/live-pointer.json'] = j({ schema: 'autopilot.live-pointer/1', live_base: LIVE, autopilot_home: AHOME, written_at: PUBLISHED })
+  t[AHOME + '/decide-drafts.json'] = j({}) // the pane's draft store: present and empty, like a fresh machine (a miss logs an ENOENT skip line per mount)
   t[AHOME + '/session-mode/' + SID_A + '.json'] = j({ session_id: SID_A, level: 'l5', project_key: KEY, root_run_id: ROOT, expires_at: '2026-10-05T10:00:00.000Z' })
   t[AHOME + '/session-mode/' + SID_B + '.json'] = j({ session_id: SID_B, level: 'l5', project_key: KEY, root_run_id: ROOT, expires_at: '2026-10-05T10:00:00.000Z' })
   t[LIVE + '/runs/' + KEY + '--' + ROOT + '.json'] = j(envelope())
@@ -6488,6 +6489,9 @@ for (const surface of SURFACES) {
     expect(submits).toEqual([])
   })
 
+  // The draft-survival pair (P0 01M8KK4XR) lives with the E1 band suite below: since the page was retired the band's submit
+  // line is the seam that proves an unsent draft reaches the answer.
+
   test('DECIDE mounted: a question whose model.json entry has origin ask_user_question is left to its own dialog: no pick Button, no field, not counted (' + surface + ')', async ($, on) => {
     decideWorld(on, [DQ1, { ...DQ2, origin: 'ask_user_question' }])
     await start($, surface)
@@ -7392,6 +7396,40 @@ for (const surface of SURFACES) {
     expect(submits.length).toBe(1)
     expect(submits[0].text).toContain('d-4290499d')
   })
+
+  // P0 (fleet 01M8KK4XR, operator 2026-11-29 「你 panel 為啥一直反覆清掉我已經寫還沒送出的答案?」): a card leaving the
+  // list (closed or re-sent while the owner was typing) used to drop its unsent note with the id. The draft is seeded in
+  // the pane's own draft store (what a restart restores), the list is refreshed three times across real ticks, and the
+  // band's own send line must still carry it. (The note field the old tests typed into died with the retired page; the
+  // submit payload is the seam that survives UI moves.)
+  const draftBand = (on: any, drafts: Record<string, string>, decisions: object[] = [DQ1, DQ2, DQ3]) => {
+    const files = base()
+    files[AHOME + '/decide-drafts.json'] = j(drafts)
+    files[W_MODEL] = j(model({ needs_decision: true, decisions }))
+    const w = world(on, files)
+    const submits: { text: string; origin: unknown }[] = []
+    on('prompt.submit', ($: any, e: any) => { submits.push({ text: e.text, origin: e.origin }); return { text: e.text } })
+    return { w, files, submits }
+  }
+  test('E1 待決 P0: an unsent draft survives its card leaving and re-entering the list across 3 refreshes: the send line still carries it (' + surface + ')', async ($, on) => {
+    const { w, files, submits } = draftBand(on, { 'd-4290499d': '還在寫的草稿' })
+    await start($, surface)
+    files[W_MODEL] = j(model({ needs_decision: true, decisions: [DQ2, DQ3] })) // refresh 1: the card left the list: this tick used to drop the draft
+    await w.clock.advance(5000)
+    files[W_MODEL] = j(model({ needs_decision: true, decisions: [DQ2, DQ1, DQ3] })) // refresh 2: re-sent, in a new position
+    await w.clock.advance(5000)
+    files[W_MODEL] = j(model({ needs_decision: true, decisions: [DQ1, DQ2, DQ3] })) // refresh 3: a plain tick reorders the list again
+    await w.clock.advance(5000)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await w.clock.advance(10_000) // past the undo window: the send goes out
+    expect(submits.length).toBe(1)
+    expect(submits[0].text, 'the pick went out').toContain('完整顯示')
+    expect(submits[0].text, 'the unsent draft survived all three refreshes and rode along').toContain('還在寫的草稿')
+  })
+  // An empty note has no band-side bite: readDrafts filters empty values at load (register.ts readDrafts), a cleared note
+  // deletes its key (decideNote on ''), and model.ts guards note === '' before the note mark — an empty-seed test would
+  // pass even with the filter gone, so it is not a test but decoration. The over-keep variant (an empty st.notes[id] holding
+  // rows) is reachable only through the retired pane's field or the v74 text field, neither of which the band can drive.
 
   test('undo window: send keeps the card on the pane with 撤回 (seconds left); undo inside the window sends nothing and keeps the pick; the window ending sends once (' + surface + ')', async ($, on) => {
     const { w, submits } = decideBand(on)

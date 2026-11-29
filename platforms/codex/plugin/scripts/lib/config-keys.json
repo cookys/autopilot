@@ -7068,7 +7068,7 @@
       "kind": "env",
       "audience": "user",
       "group": "ui",
-      "default": "cookys/aimax395/pm--claude",
+      "default": "pm--claude",
       "readers": [
         "scripts/open-decision.js",
         "scripts/list-lane-cards.js"

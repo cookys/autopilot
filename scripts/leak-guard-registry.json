@@ -205,6 +205,81 @@
       "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T040111.553Z.txt",
       "category": "host",
       "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
+    },
+    {
+      "path": "hooks/pm-intake-hooks.test.js",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "hooks/tests/decision-verify.test.sh",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "hooks/tests/open-decision-pm-only.test.sh",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "hooks/tests/past-reference-recall.test.js",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "hooks/tests/pm-resume-cache.test.js",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "hooks/tests/pm-resume-handoff.test.js",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "mods/live/addrcomplete.test.ts",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "mods/live/pages/metering.test.ts",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "mods/live/pages/spend-scroll.test.ts",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "mods/live/v5-meter-mounted.test.ts",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": "mods/live/v74-spend-scroll-mounted.test.ts",
+      "category": "host",
+      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+    },
+    {
+      "path": ".hippo/bodies/16f3cd9fa5943c34784bc2d944576b6272a778b7fa2b51a854cbc09a72d38680.md",
+      "category": "host",
+      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+    },
+    {
+      "path": ".hippo/ops/01M8B6T88VNXQAN6KRSASG4KEE.jsonl",
+      "category": "host",
+      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+    },
+    {
+      "path": ".hippo/ops/01M8KH51622B8X65FM35FKRMZM.jsonl",
+      "category": "host",
+      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+    },
+    {
+      "path": ".hippo/records/01M8KH51622B8X65FM35FKRMZM.md",
+      "category": "host",
+      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
     }
   ]
 }

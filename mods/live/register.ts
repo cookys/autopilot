@@ -1630,7 +1630,12 @@ async function decideNote($: EngineInterface, key: string, value: string): Promi
   const id = key.slice(5)
   try {
     decideFocus = noteKey(id)
+    if (draftNotes === null) draftNotes = await readDrafts($)
+    if (value === '') delete draftNotes[id]
+    else draftNotes[id] = value
+    decideState = { ...decideState, notes: { ...decideState.notes, [id]: value } }
     await update($, DECIDE, s => ({ ...s, notes: { ...s.notes, [id]: value } }))
+    await writeDrafts($, draftNotes)
   } catch (_e) {
     // keep the last text
   }
@@ -1644,11 +1649,51 @@ async function decideKeep($: EngineInterface, key: string, value: string): Promi
   void $.ui.invalidate('ui.render')
 }
 
+// Draft persistence in AUTOPILOT_STATE_DIR (or HOME/.autopilot) so drafts survive refreshes, card switches, and closed cards.
+let draftNotes: Record<string, string> | null = null
+async function draftsPath($: EngineInterface): Promise<string | null> {
+  const stateDir = await $.env.get('AUTOPILOT_STATE_DIR').catch(() => undefined)
+  if (typeof stateDir === 'string' && stateDir.trim() !== '') {
+    return stateDir.trim().replace(/\/+$/, '') + '/decide-drafts.json'
+  }
+  const home = await $.env.get('HOME').catch(() => undefined)
+  if (typeof home === 'string' && home.trim() !== '') {
+    return home.trim().replace(/\/+$/, '') + '/.autopilot/decide-drafts.json'
+  }
+  return null
+}
+async function readDrafts($: EngineInterface): Promise<Record<string, string>> {
+  const p = await draftsPath($)
+  if (p === null) return {}
+  const raw = await readText($, p)
+  if (raw === null) return {}
+  const parsed = parseJson(raw)
+  if (!parsed.ok || !isObject(parsed.value)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(parsed.value)) {
+    if (typeof v === 'string' && v !== '') out[k] = v
+  }
+  return out
+}
+async function writeDrafts($: EngineInterface, notes: Record<string, string>): Promise<void> {
+  const p = await draftsPath($)
+  if (p === null) return
+  const clean: Record<string, string> = {}
+  for (const [k, v] of Object.entries(notes)) {
+    if (typeof v === 'string' && v !== '') clean[k] = v
+  }
+  const dir = p.slice(0, p.lastIndexOf('/'))
+  if (dir !== '') await $.fs.mkdir(dir, { recursive: true }).catch(() => undefined)
+  await $.fs.write(p, JSON.stringify(clean)).catch(() => undefined)
+}
+
 // Forget the picks and notes of questions that left the list, and sent marks a day old. Writes only when something is dropped (a write redraws the pane).
+// Unsent non-empty drafts are preserved even when a card leaves the list, until the operator clears or sends them.
 async function pruneDecide($: EngineInterface, listed: ReadonlySet<string>, ok: boolean, nowMs: number): Promise<void> {
   const st: DecideState = await read($, DECIDE)
   const busy = (id: string): boolean => st.hold?.[id] !== undefined || (st.fixing?.[id] !== undefined && nowMs - st.fixing[id] <= DECIDE_KEEP_MS) // in an undo window, or reopened to correct: its pick and note are still wanted
-  const gone = (id: string): boolean => !listed.has(id) && !busy(id) && (
+  const hasUnsentDraft = (id: string): boolean => st.sent[id] === undefined && typeof st.notes[id] === 'string' && st.notes[id] !== ''
+  const gone = (id: string): boolean => !listed.has(id) && !busy(id) && !hasUnsentDraft(id) && (
     st.dismissed?.[id] !== undefined
       ? nowMs - st.dismissed[id] > DECIDE_KEEP_MS
       : st.sent[id] !== undefined ? nowMs - st.sent[id] > DECIDE_KEEP_MS : ok
@@ -1658,6 +1703,13 @@ async function pruneDecide($: EngineInterface, listed: ReadonlySet<string>, ok: 
   if (drop.length === 0) return
   const keep = <V,>(o: Record<string, V>): Record<string, V> => Object.fromEntries(Object.entries(o).filter(([id]) => !drop.includes(id)))
   await update($, DECIDE, s => ({ ...s, picks: keep(s.picks), notes: keep(s.notes), sent: keep(s.sent), hold: keep(s.hold ?? {}), fixing: keep(s.fixing ?? {}), dismissed: keep(s.dismissed ?? {}) }))
+  if (draftNotes !== null) {
+    let changed = false
+    for (const id of drop) {
+      if (id in draftNotes) { delete draftNotes[id]; changed = true }
+    }
+    if (changed) await writeDrafts($, draftNotes)
+  }
 }
 
 // r4 B(c): what the host gave the band, once per change, as one JSON line `{ts, maxRows, bodyColumns, shellRows}` in `<live base>/band-geometry.log` (the live base the pointer names, as every other live file),
@@ -2176,6 +2228,17 @@ export async function startLive($: EngineInterface): Promise<void> {
   holdTimer?.cancel() // the undo-window timer holds the previous session's engine handle: this session starts its own
   holdTimer = undefined
   if (Object.keys((await read($, DECIDE)).hold ?? {}).length > 0) startHoldTimer($) // a send still inside its window when /clear came: the new session takes it over (an expired one goes out on the first tick)
+  draftNotes = await readDrafts($)
+  if (Object.keys(draftNotes).length > 0) {
+    const saved = draftNotes
+    await update($, DECIDE, s => {
+      const merged = { ...s.notes }
+      for (const [id, text] of Object.entries(saved)) {
+        if (typeof merged[id] !== 'string' || merged[id] === '') merged[id] = text
+      }
+      return { ...s, notes: merged }
+    }).catch(() => undefined)
+  }
   if (timer === undefined) timer = $.clock.every(TICK_MS, () => liveTick($))
   factsPrunedAt = -Infinity
   await refresh($)

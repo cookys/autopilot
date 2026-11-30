@@ -433,6 +433,18 @@ test('token-meta: a symlink at the meta path is refused', () => {
   assert.strictEqual(fs.readFileSync(path.join(f.root, 'decoy'), 'utf8'), 'KEEP');
 });
 
+test('findKeyHolder: same org + different member is not a holder; same key is; bad key shape finds nothing', () => {
+  const f = mk();
+  mkAlias(f, 'main'); mkAlias(f, 'spare');
+  R.writeTokenMeta(f.dir, 'main', { org_id: 'FAKE-ORG-1', org_label: 'Acme', account_key: 'acct-0123abcd' });
+  R.writeTokenMeta(f.dir, 'spare', { org_id: 'FAKE-ORG-1', org_label: 'Other', account_key: 'acct-89abcdef' });
+  assert.strictEqual(R.findKeyHolder(f.dir, 'acct-0123abcd', 'spare'), 'main');
+  assert.strictEqual(R.findKeyHolder(f.dir, 'acct-0123abcd', 'main'), null);
+  assert.strictEqual(R.findKeyHolder(f.dir, 'acct-ffffffff', 'spare'), null);
+  assert.strictEqual(R.findKeyHolder(f.dir, null, 'spare'), null);
+  assert.strictEqual(R.findKeyHolder(f.dir, 'not-a-key', 'spare'), null);
+});
+
 test('findOrgOwner: names the other alias holding the org id; ignores itself and unknown ids', () => {
   const f = mk();
   mkAlias(f, 'main'); mkAlias(f, 'spare');

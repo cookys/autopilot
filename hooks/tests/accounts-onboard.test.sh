@@ -78,11 +78,12 @@ const http = require("http");
 const crypto = require("crypto");
 const [root, portFile] = process.argv.slice(1);
 const srv = http.createServer((req, res) => {
-  const m = /^\/(?:(fx\.[^/]+)\/)?v1\/messages$/.exec(req.url || "");
+  const m = /^\/(?:(fx\.[^/]+)\/)?(v1\/messages|api\/oauth\/profile)$/.exec(req.url || "");
+  const isIdentity = !!m && m[2] === "api/oauth/profile";
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
-    if (!m || req.method !== "POST") {
+    if (!m || req.method !== (isIdentity ? "GET" : "POST")) {
       res.writeHead(404, { "content-type": "application/json" });
       res.end("{\"error\":\"not_found\"}");
       return;
@@ -95,6 +96,15 @@ const srv = http.createServer((req, res) => {
     const fp = crypto.createHash("sha256").update(tok).digest("hex").slice(0, 8);
     const beta = String(req.headers["anthropic-beta"] || "");
     const ver = String(req.headers["anthropic-version"] || "");
+    if (isIdentity) {
+      // Identity (GET /api/oauth/profile): ctl.identities[fp] or ctl.identityDefault; none configured -> 404 (e-mail unreadable).
+      if (ctl.identityLog) fs.appendFileSync(ctl.identityLog, JSON.stringify({ method: req.method, fp, has_bearer: auth.startsWith("Bearer "), beta }) + "\n");
+      const ispec = (ctl.identities && Object.prototype.hasOwnProperty.call(ctl.identities, fp)) ? ctl.identities[fp] : ctl.identityDefault;
+      if (!ispec) { res.writeHead(404, { "content-type": "application/json" }); res.end("{}"); return; }
+      res.writeHead(typeof ispec.status === "number" ? ispec.status : 200, { "content-type": "application/json" });
+      res.end(typeof ispec.rawBody === "string" ? ispec.rawBody : JSON.stringify(ispec.body !== undefined ? ispec.body : {}));
+      return;
+    }
     if (ctl.profileLog) {
       fs.appendFileSync(ctl.profileLog, JSON.stringify({ method: req.method, url: req.url, fp, has_bearer: auth.startsWith("Bearer "), beta, ver }) + "\n");
     }
@@ -197,7 +207,7 @@ run_onboard() {
   ( ${tr[@]+"${tr[@]}"} env -i PATH="$PATH" LANG=C HOME="$fx/fakehome" TMPDIR="$fx/tmp" XDG_RUNTIME_DIR="$fx/run" \
       AUTOPILOT_ACCOUNTS_DIR="$fx/fakehome/.config/autopilot/accounts" AUTOPILOT_LIVE_DIR="$fx/live" \
       AUTOPILOT_STATE_DIR="$fx/state" AUTOPILOT_CONFIG="$fx/config.json" ENGINE_CAPABILITY_DIR="$fx/ecd" \
-      AUTOPILOT_STRIKE_WRITER=off ONBOARD_CLAUDE_BIN="$fx/bin/claude" ONBOARD_ORG_URL="$ourl" \
+      AUTOPILOT_STRIKE_WRITER=off ONBOARD_CLAUDE_BIN="$fx/bin/claude" ONBOARD_ORG_URL="$ourl" ONBOARD_PROFILE_URL="${ourl%/}/api/oauth/profile" \
       "$script" ${YESFLAG[@]+"${YESFLAG[@]}"} "$@" <<< "$input" > "$fx/out.txt" 2> "$fx/err.txt"
     echo $? > "$fx/rc" ) &
   local pid=$! n=0
@@ -572,6 +582,67 @@ assert_contains "$(meta_of "$fxd2" b)" '"org_id":null' "ORG3b b org_id remains n
 assert_not_contains "$(meta_of "$fxd2" b)" "aa0e8400-e29b-41d4-a716-4466554400aa" "ORG3b duplicate org_id not written for b"
 assert_contains "$(cat "$(ACC "$fxd2")/registry.json")" '{"alias":"b","enabled":true,"priority":20}' "ORG3b registry still has b enabled"
 
+# ID: identity (org + member) accounting key. Two profiles in the SAME org with DIFFERENT e-mails are two aliases
+# (two different account_keys); the e-mail never reaches stdout, stderr, token-meta.json or registry.json.
+ID_MAIL_1="member-one""@""example.invalid"
+ID_MAIL_2="member-two""@""example.invalid"
+idprof() { node -e 'process.stdout.write(JSON.stringify({status:200,body:{organization:{uuid:process.argv[1]},account:{email:process.argv[2]}}}))' "$1" "$2"; }
+idkey() { node -e 'console.log(require(process.argv[1]+"/scripts/lib/account-alias.js").identityKey(process.argv[2],process.argv[3]))' "$REPO_ROOT" "$1" "$2"; }
+id_no_email() { local fx="$1" m out=""; for m in "$ID_MAIL_1" "$ID_MAIL_2" "$FAKE_EMAIL"; do
+  [ -z "$(grep -rlF -e "$m" "$fx/fakehome" 2>/dev/null)" ] || out="$out files"
+  grep -qF -e "$m" "$fx/out.txt" "$fx/err.txt" && out="$out output"
+  [ ! -f "$fx/exec.trace" ] || ! grep -qF -e "$m" "$fx/exec.trace" || out="$out argv"; done; echo "$out"; }
+# (a) same org, different e-mails: two aliases, two keys, no e-mail anywhere.
+fxi="$(mkfx "$TA" "$TB")"
+setctl "$fxi" profileDefault "$(prof_ok "$UUID_SHARED" "0.2")"
+setctl "$fxi" identities "{\"$(tokfp "$TA")\":$(idprof "$UUID_SHARED" "$ID_MAIL_1"),\"$(tokfp "$TB")\":$(idprof "$UUID_SHARED" "$ID_MAIL_2")}"
+setctl "$fxi" identityLog "\"$fxi/identity.log\""
+run_onboard "$SCRIPT" "$fxi" "$INPUT_TOK" a b
+assert_eq "$(rc_of "$fxi")" "0" "ID/(a) same org, different members: exit 0"
+assert_contains "$(cat "$(ACC "$fxi")/registry.json")" '"a"' "ID/(a) a registered"
+assert_contains "$(cat "$(ACC "$fxi")/registry.json")" '"b"' "ID/(a) b registered"
+KEY_I1="$(idkey "$UUID_SHARED" "$ID_MAIL_1")"; KEY_I2="$(idkey "$UUID_SHARED" "$ID_MAIL_2")"
+assert_neq "$KEY_I1" "$KEY_I2" "ID/(a) the two members have different keys"
+assert_contains "$(meta_of "$fxi" a)" "\"account_key\":\"$KEY_I1\"" "ID/(a) a account_key"
+assert_contains "$(meta_of "$fxi" b)" "\"account_key\":\"$KEY_I2\"" "ID/(a) b account_key"
+assert_contains "$(meta_of "$fxi" b)" '"identity_check":"verified"' "ID/(a) b identity verified"
+assert_contains "$(cat "$fxi/out.txt")" "成員已核對" "ID/(a) summary says member checked"
+assert_contains "$(cat "$fxi/identity.log")" '"method":"GET"' "ID/(a) identity call is a GET"
+assert_contains "$(cat "$fxi/identity.log")" '"beta":"oauth-2025-04-20"' "ID/(a) identity call sends the oauth beta header"
+assert_eq "$(id_no_email "$fxi")" "" "ID/(a) neither e-mail appears in output, argv, token-meta or registry"
+assert_eq "$(leak_places "$fxi" "$TA")" "" "ID/(a) token a never leaks"
+# (b) same org + same e-mail twice: second refused as duplicate, registry row taken back.
+fxi2="$(mkfx "$TA" "$TB")"
+setctl "$fxi2" profileDefault "$(prof_ok "$UUID_SHARED" "0.2")"
+setctl "$fxi2" identityDefault "$(idprof "$UUID_SHARED" "$ID_MAIL_1")"
+run_onboard "$SCRIPT" "$fxi2" "$INPUT_TOK" a b
+assert_neq "$(rc_of "$fxi2")" "0" "ID/(b) same member twice: exit non-zero"
+assert_contains "$(cat "$fxi2/out.txt")" "同一位成員已登記在 a" "ID/(b) names the holder"
+assert_not_contains "$(cat "$(ACC "$fxi2")/registry.json")" '"b"' "ID/(b) b's registry row taken back"
+assert_contains "$(cat "$(ACC "$fxi2")/registry.json")" '"a"' "ID/(b) a still registered"
+assert_not_contains "$(meta_of "$fxi2" b)" "$KEY_I1" "ID/(b) b did not record the duplicate key"
+assert_eq "$(id_no_email "$fxi2")" "" "ID/(b) e-mail appears nowhere"
+# (c) e-mail unreadable (403): unverified, null key, second same-org profile refused by the old rule.
+fxi3="$(mkfx "$TA" "$TB")"
+setctl "$fxi3" profileDefault "$(prof_ok "$UUID_SHARED" "0.2")"
+setctl "$fxi3" identityDefault '{"status":403,"body":{}}'
+run_onboard "$SCRIPT" "$fxi3" "$INPUT_TOK" a b
+assert_neq "$(rc_of "$fxi3")" "0" "ID/(c) unreadable member: second same-org profile refused"
+assert_contains "$(meta_of "$fxi3" a)" '"account_key":null' "ID/(c) a account_key null"
+assert_contains "$(meta_of "$fxi3" a)" '"identity_check":"unverified"' "ID/(c) a identity unverified"
+assert_contains "$(cat "$fxi3/out.txt")" "無法分辨是不是不同成員" "ID/(c) message says members cannot be told apart"
+assert_not_contains "$(cat "$(ACC "$fxi3")/registry.json")" '"b"' "ID/(c) b's registry row taken back"
+# (d) org differs between the orghdr call and the identity call: failed (mismatch) row.
+fxi4="$(mkfx "$TA")"
+setctl "$fxi4" profileDefault "$(prof_ok "$UUID_SHARED" "0.2")"
+setctl "$fxi4" identityDefault "$(idprof "$UUID_OTHER" "$ID_MAIL_1")"
+run_onboard "$SCRIPT" "$fxi4" "$TA"$'\n' a
+assert_neq "$(rc_of "$fxi4")" "0" "ID/(d) org mismatch between the two calls: exit non-zero"
+assert_contains "$(cat "$fxi4/out.txt")" "❌  a org 核對" "ID/(d) failed org row"
+assert_contains "$(meta_of "$fxi4" a)" '"org_check":"mismatch"' "ID/(d) org_check mismatch"
+assert_contains "$(meta_of "$fxi4" a)" '"account_key":null' "ID/(d) no key kept"
+assert_eq "$(id_no_email "$fxi4")" "" "ID/(d) e-mail appears nowhere"
+
 # Stub case (c): orghdr stub returns HTTP 401 -> failed row "token 無效", stops before global checks, no leak.
 fxc401="$(mkfx "$TA")"
 setctl "$fxc401" profileDefault '{"status":401,"body":{"error":{"type":"authentication_error","message":"invalid token"}}}'
@@ -706,7 +777,7 @@ assert_eq "$bad_rows" "" "D every failed summary row carries a remedy (or is a n
 
 # NC7: Negative control for stub case (b) — break the duplicate-org check -> (b) goes red (exits 0 and keeps b in
 # registry), while the restored/unmutated script refuses the duplicate and takes b back.
-m7="$(mkmut orgdup 's#const owner = reg.findOrgOwner(acc, oid, alias);#const owner = null;#')"
+m7="$(mkmut orgdup 's#const orgHolder = key ? null : reg.findOrgOwner(acc, oid, alias);#const orgHolder = null;#')"
 fxm7="$(mkfx "$TA" "$TB")"; setctl "$fxm7" profileDefault "$(prof_ok "$UUID_SHARED" "0.2")"
 run_onboard "$m7" "$fxm7" "$INPUT_TOK" a b
 assert_eq "$(rc_of "$fxm7")" "0" "NC7 without the duplicate check case (b) goes red (registers duplicate with exit 0)"

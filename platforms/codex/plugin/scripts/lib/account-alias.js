@@ -31,14 +31,19 @@ function overrideTier(env) {
   return typeof v === 'string' && OVERRIDE_RE.test(v) ? v : null;
 }
 
+// The one accounting key for an account: org + member. Raw UTF-8, no trim, no case fold; null if either is empty.
+function identityKey(orgUuid, email) {
+  const org = nonEmpty(orgUuid);
+  const mail = nonEmpty(email);
+  return org && mail ? `acct-${sha8(`${org}\n${mail}`)}` : null;
+}
+
 function identityTier(env) {
   try {
     const dir = nonEmpty(env && env.CLAUDE_CONFIG_DIR);
     const file = dir ? path.join(dir, '.claude.json') : path.join(homeOf(env), '.claude.json');
     const oa = JSON.parse(fs.readFileSync(file, 'utf8')).oauthAccount;
-    const org = oa && nonEmpty(oa.organizationUuid);
-    const email = oa && nonEmpty(oa.emailAddress);
-    return org && email ? `acct-${sha8(`${org}\n${email}`)}` : null;
+    return identityKey(oa && oa.organizationUuid, oa && oa.emailAddress);
   } catch (_) { return null; }
 }
 
@@ -71,4 +76,4 @@ function codexAccount(env) {
   } catch (_) { return null; }
 }
 
-module.exports = { sha8, claudeAccount, codexAccount, codexAliasOfPath };
+module.exports = { sha8, identityKey, claudeAccount, codexAccount, codexAliasOfPath };

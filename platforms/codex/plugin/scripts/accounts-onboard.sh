@@ -49,6 +49,7 @@
 #                           nothing else. Unset = the real `claude`.
 #   ONBOARD_ORG_URL         TEST SEAM ONLY: overrides the https://api.anthropic.com/v1/messages URL (base or
 #                           full path, http/https only) so hermetic tests use a local stub server; unset = real URL.
+#   ONBOARD_PROFILE_URL     TEST SEAM ONLY: overrides the https://api.anthropic.com/api/oauth/profile URL (identity step).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -111,6 +112,7 @@ accounts-onboard.sh：替每個「Claude 帳號＋org」登記一個 profile
   ONBOARD_CLAUDE_BIN      僅供測試：指定替身 claude 的絕對路徑，只用在 OK 呼叫以及兩個 selftest
                           的 --binary，不開放其他行為；不設就用真的 claude。
   ONBOARD_ORG_URL         僅供測試：覆寫 org 標頭查詢網址（指向本機測試替身伺服器）；不設就用預設網址。
+  ONBOARD_PROFILE_URL     僅供測試：覆寫成員（identity）查詢網址；不設就用預設網址。
 USAGE
 }
 
@@ -256,33 +258,95 @@ if (mode === 'dir') {
       fail('request_failed');
     }
   })();
+} else if (mode === 'identity') {
+  // Read <accounts-dir>/<alias>/token into memory only; GET the OAuth profile (30 s timeout); parse the JSON body in
+  // memory ONLY for organization.uuid and account.email, derive the accounting key (org + member) and print just that.
+  // The e-mail is never printed, logged, stored or put in argv. Always exit 0: ok\n<uuid>\n<account_key>\n or fail:<code>\n.
+  const alias = args[0] || '';
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const fail = (code) => { process.stdout.write(`fail:${code}\n`); };
+  (async () => {
+    try {
+      if (reg.aliasProblem(alias)) return fail('request_failed');
+      const acc = reg.accountsDir({});
+      const info = reg.checkAlias({ dir: acc }, alias, { create: false });
+      let token = fs.readFileSync(info.tokenFile, 'utf8').replace(/\r?\n$/, '');
+      if (!token || /\s/.test(token)) { token = ''; return fail('request_failed'); }
+      let url = 'https://api.anthropic.com/api/oauth/profile';
+      const seam = process.env.ONBOARD_PROFILE_URL;
+      if (typeof seam === 'string' && seam !== '') {
+        const u = new URL(seam);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') { token = ''; return fail('request_failed'); }
+        url = u.toString();
+      }
+      let res;
+      let text = '';
+      try {
+        res = await globalThis.fetch(url, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20' },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(30000),
+        });
+        token = '';
+        if (res.status === 200) text = await res.text();
+        else if (res.body) { try { await res.body.cancel(); } catch (e) { /* discard */ } }
+      } catch (e) { token = ''; return fail('request_failed'); }
+      if (!res || res.status !== 200) return fail(`http_${res && res.status}`);
+      let doc;
+      try { doc = JSON.parse(text); } catch (e) { return fail('bad_json'); }
+      const rawOrg = doc && doc.organization && doc.organization.uuid;
+      const email = doc && doc.account && doc.account.email;
+      if (typeof rawOrg !== 'string' || !UUID_RE.test(rawOrg)) return fail('no_org_id');
+      if (typeof email !== 'string' || email === '') return fail('no_email');
+      const org = rawOrg.toLowerCase();
+      const key = require(path.join(root, 'scripts', 'lib', 'account-alias.js')).identityKey(org, email);
+      if (!key) return fail('no_email');
+      process.stdout.write(`ok\n${org}\n${key}\n`);
+    } catch (e) {
+      fail('request_failed');
+    }
+  })();
 } else if (mode === 'orgapply') {
-  // Apply orghdr output to token-meta.json (0600). Prints <verdict>\n<label>\n<7d percent or ''>\n.
-  const [alias, status, oid, outil] = args;
+  // Apply orghdr + identity output to token-meta.json (0600). Prints <verdict>\n<label>\n<7d percent or ''>\n.
+  const [alias, status, oid, outil, istatus, iorg, ikey] = args;
   const acc = reg.accountsDir({});
   const m = reg.readTokenMeta(acc, alias, {});
   const label = m && typeof m.org_label === 'string' && !reg.orgLabelProblem(m.org_label) ? m.org_label : alias;
   const nUtil = Number(outil);
   const utilShow = (outil && Number.isFinite(nUtil)) ? (String(Math.round(nUtil * 100)) + '%') : '';
   const emit = (v) => { process.stdout.write(`${v}\n${label}\n${utilShow}\n`); };
+  const wr = (patch, msg) => { try { reg.writeTokenMeta(acc, alias, patch); } catch (e) { die(msg); } };
   if (status === 'fail:http_401') {
     emit('http_401');
   } else if (status === 'ok' && oid && !reg.orgIdProblem(oid)) {
-    if (m && typeof m.org_id === 'string') {
-      if (oid.toLowerCase() === m.org_id.toLowerCase()) {
-        try { reg.writeTokenMeta(acc, alias, { org_check: 'verified' }); } catch (e) { die('org 記錄寫入失敗。修法：檢查該別名目錄的權限後重跑。'); }
-        emit('verified');
-      } else {
-        try { reg.writeTokenMeta(acc, alias, { org_check: 'mismatch' }); } catch (e) { /* summary row still reports mismatch */ }
+    // The member key counts only when the profile call saw the same org as the header call.
+    const orgDisagrees = istatus === 'ok' && !!iorg && iorg.toLowerCase() !== oid.toLowerCase();
+    const key = istatus === 'ok' && !orgDisagrees && reg.ACCOUNT_KEY_RE.test(ikey || '') ? ikey : null;
+    const idPatch = { account_key: key, identity_check: key ? 'verified' : 'unverified' };
+    if (orgDisagrees) {
+      try { reg.writeTokenMeta(acc, alias, Object.assign({ org_check: 'mismatch' }, idPatch)); } catch (e) { /* summary row still reports mismatch */ }
+      emit('mismatch');
+    } else if (m && typeof m.org_id === 'string') {
+      if (oid.toLowerCase() !== m.org_id.toLowerCase()) {
+        try { reg.writeTokenMeta(acc, alias, Object.assign({ org_check: 'mismatch' }, idPatch, { account_key: null, identity_check: 'unverified' })); } catch (e) { /* summary row still reports mismatch */ }
         emit('mismatch');
+      } else {
+        const holder = key ? reg.findKeyHolder(acc, key, alias) : null;
+        if (holder) emit('duplicate:' + holder);
+        else {
+          wr(Object.assign({ org_check: 'verified' }, idPatch), 'org 記錄寫入失敗。修法：檢查該別名目錄的權限後重跑。');
+          emit('verified');
+        }
       }
     } else {
-      const owner = reg.findOrgOwner(acc, oid, alias);
-      if (owner) {
-        emit('duplicate:' + owner);
-      } else {
+      const holder = key ? reg.findKeyHolder(acc, key, alias) : null;
+      const orgHolder = key ? null : reg.findOrgOwner(acc, oid, alias);
+      if (holder) emit('duplicate:' + holder);
+      else if (orgHolder) emit('duplicate_nomember:' + orgHolder);
+      else {
         const base = m ? {} : { org_label: label };
-        try { reg.writeTokenMeta(acc, alias, Object.assign(base, { org_id: oid, org_check: 'verified' })); } catch (e) { die('org 識別碼寫入失敗。修法：檢查該別名目錄的權限後重跑。'); }
+        wr(Object.assign(base, { org_id: oid, org_check: 'verified' }, idPatch), 'org 識別碼寫入失敗。修法：檢查該別名目錄的權限後重跑。');
         emit('recorded');
       }
     }
@@ -290,7 +354,7 @@ if (mode === 'dir') {
     if (m && m.org_check === 'verified') emit('kept'); // an earlier verified id stays
     else if (m && m.org_check === 'mismatch') emit('kept_mismatch'); // a failed orghdr read does not erase an earlier mismatch
     else {
-      if (m) { try { reg.writeTokenMeta(acc, alias, { org_check: 'unverified' }); } catch (e) { /* the summary row still reports unverified */ } }
+      if (m) { try { reg.writeTokenMeta(acc, alias, { org_check: 'unverified', account_key: null, identity_check: 'unverified' }); } catch (e) { /* the summary row still reports unverified */ } }
       emit('unverified');
     }
   }
@@ -540,7 +604,16 @@ EOF
   } <<< "$prof_out"
   # stderr is merged (the failure text needs it) but a library warning line (e.g. a non-RAM AUTOPILOT_LIVE_DIR) must not shift
   # the three stdout lines parsed below: the "x<rc>" tail keeps the trailing newlines and tail -n 3 takes the real lines.
-  app_out="$(nodeh orgapply "$alias" "$ost" "$oid" "$outil" 2>&1; printf 'x%s' "$?")"
+  ist=""; iorg=""; ikey=""
+  if [ "$ost" != "fail:http_401" ]; then
+    id_out="$(nodeh identity "$alias")"
+    {
+      IFS= read -r ist || ist=""
+      IFS= read -r iorg || iorg=""
+      IFS= read -r ikey || ikey=""
+    } <<< "$id_out"
+  fi
+  app_out="$(nodeh orgapply "$alias" "$ost" "$oid" "$outil" "$ist" "$iorg" "$ikey" 2>&1; printf 'x%s' "$?")"
   app_rc="${app_out##*x}"
   app_out="${app_out%x*}"
   if [ "$app_rc" != 0 ]; then
@@ -560,8 +633,15 @@ EOF
   case "$ost" in fail:*) ofail="${ost#fail:}" ;; *) ofail="no_org_id" ;; esac
   [ -n "$ofail" ] || ofail="request_failed"
   case "$orgv" in
-    duplicate:*)
-      owner="${orgv#duplicate:}"
+    duplicate:*|duplicate_nomember:*)
+      case "$orgv" in
+        duplicate_nomember:*) owner="${orgv#duplicate_nomember:}"
+          dup_what="同一個 org 已登記在 $owner，而這次讀不到成員，無法分辨是不是不同成員"
+          dup_fix="確認 token 可讀取成員資訊（網路可用）後重跑，選「覆蓋」，或改用另一個 org 的 token" ;;
+        *) owner="${orgv#duplicate:}"
+          dup_what="同一個 org 且同一位成員已登記在 $owner"
+          dup_fix="重新在另一個視窗用另一位成員（或另一個 org）的登入跑 claude setup-token，重跑本指令並選「覆蓋」" ;;
+      esac
       took_back=0
       case "$r" in
         added|created)
@@ -570,13 +650,13 @@ EOF
           fi ;;
       esac
       if [ "$took_back" -eq 1 ]; then # onboard:dup-takeback
-        echo "別名 $alias：同一個 org 已登記在 $owner；同一個 org 登記兩次會讓同一份額度被算兩次，所以拒絕，$alias 不留在 registry 裡。"
-        echo "修法：重新在另一個視窗用另一個 org 的登入跑 claude setup-token，重跑本指令並選「覆蓋」；如果其實不需要，就不要登記 $alias。"
-        row "❌" "$alias org 核對" "同一個 org 已登記在 $owner（標籤「$olabel」${plan_part}），拒絕重複登記（已從 registry 取回）；修法：換用另一個 org 的 token 後重跑，選「覆蓋」"
+        echo "別名 $alias：${dup_what}；同一個 org 的同一位成員登記兩次會讓同一份額度被算兩次，所以拒絕，$alias 不留在 registry 裡。"
+        echo "修法：${dup_fix}；如果其實不需要，就不要登記 $alias。"
+        row "❌" "$alias org 核對" "${dup_what}（標籤「$olabel」${plan_part}），拒絕重複登記（已從 registry 取回）；修法：${dup_fix}"
       else
-        echo "別名 $alias：同一個 org 已登記在 $owner；同一個 org 登記兩次會讓同一份額度被算兩次。$alias 仍在 registry 裡（未移除），請手動移除其中一個。"
-        echo "修法：請手動編輯 $ACC_DIR/registry.json 移除或停用其中一個（$alias 或 $owner），或改用另一個 org 的 token 重跑本指令並選「覆蓋」。"
-        row "❌" "$alias org 核對" "別名 $alias 仍在 registry 裡，且同一個 org 已登記在 $owner（標籤「$olabel」${plan_part}），未寫入 org 識別碼；修法：請手動從 registry.json 移除其中一個（$alias 或 $owner），或換用另一個 org 的 token 後重跑，選「覆蓋」"
+        echo "別名 $alias：${dup_what}；登記兩次會讓同一份額度被算兩次。$alias 仍在 registry 裡（未移除），請手動移除其中一個。"
+        echo "修法：請手動編輯 $ACC_DIR/registry.json 移除或停用其中一個（$alias 或 $owner），或${dup_fix}。"
+        row "❌" "$alias org 核對" "別名 $alias 仍在 registry 裡，且${dup_what}（標籤「$olabel」${plan_part}），未寫入 org 識別碼；修法：請手動從 registry.json 移除其中一個（$alias 或 $owner），或${dup_fix}"
       fi
       continue ;;
     http_401)
@@ -585,10 +665,9 @@ EOF
       row "❌" "$alias org 核對" "token 無效（標籤「$olabel」，org 標頭查詢回應 401）；修法：重新跑 claude setup-token，重跑本指令並選「覆蓋」"
       row "❌" "$alias haiku OK 呼叫" "未執行（token 無效）"
       STOPPED="$alias"; break ;;
-    recorded)
-      row "✅" "$alias org 核對" "標籤「$olabel」${plan_part}；org 已驗證" ;;
-    verified)
-      row "✅" "$alias org 核對" "標籤「$olabel」${plan_part}；org 已驗證" ;;
+    recorded|verified)
+      if [ "$ist" = "ok" ]; then idnote="；成員已核對"; else idnote="；成員未核對（$ist）"; fi
+      row "✅" "$alias org 核對" "標籤「$olabel」${plan_part}；org 已驗證${idnote}" ;;
     mismatch)
       echo "別名 $alias 的 org 識別碼與先前紀錄不同。修法：重新跑 claude setup-token 並確認 org，重跑選「覆蓋」。"
       row "❌" "$alias org 核對" "標籤「$olabel」${plan_part}；org 識別碼與記錄不同（這個 token 綁到別的 org）；修法：重新 setup-token 並確認 org，重跑選「覆蓋」" ;;

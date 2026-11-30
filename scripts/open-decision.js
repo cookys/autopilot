@@ -45,10 +45,12 @@
  * every reader asks the status (src/status/scope-key.js cardState; readFile() returns open questions only, { live: true } adds awaiting_operator_action and pending_dispatch, { all: true } also closed). The watcher reads the file into the job page / live pane (src/status/decision-input.js).
  * `show` and `close --id` cover EVERY scope file of the project (unbound + each root), since a session's root can change mid-way; `open` writes only the current scope.
  * Scope root: --root-run-id > $AUTOPILOT_ROOT_RUN_ID > this session's marker root > unbound.
- * BL-0337: `open` with no `--cwd`, when the process cwd's git repo differs from the live session marker's repo, still
- * writes the card (exit 0) and warns on stderr naming both repos. The marker repo's panel does not list it. An explicit
- * `--cwd` is the caller choosing that destination and does not warn. A dead marker (expired, no live turn file) is not
- * this session, so it does not warn.
+ * Marker repo wins over the process cwd: `open` with no `--cwd`, when a live session marker names a different git repo than the
+ * process cwd (repo_identity comparison; a linked worktree of the same repo is the same repo), writes the card into the marker's
+ * repo_root, not the cwd repo, and prints `card routed to marker repo X（cwd 是 Y）` on stderr. A marker that names a repo but has
+ * no absolute repo_root refuses (exit 17, nothing written). An explicit `--cwd` is the caller's choice and is never rewritten.
+ * A dead marker (expired, no live turn file) is not this session and routes nothing. `close` / `done` / `show` / `list` with no
+ * `--cwd` look in the marker repo first and, for a card id found nowhere there, in the cwd repo (cards already stranded there).
  *
  * --not-authorized is REQUIRED (mechanism behind the "inside the DOA, decide yourself" rule). <boundary> is one of
  * read_only | reversible | external | irreversible (the action classes of scripts/resolve-doa.sh) or goal-change | scope-expansion |
@@ -63,6 +65,10 @@
  * `look` = a persistent 給你看 viewer item under 要你做或看, optional --look-target JSON). Absent = unspecified; entries without it read as before.
  * Any other value -> exit 7, nothing is written.
  * --attach <path-or-URL> (repeatable on `open`): stored on the entry in array `attachments`; rendered on the decision pane as a clickable file or Link.
+ * Decision recall (Fleet-Task 01M8Q2XXP4P106403D9QWCFW8X): before writing, open compares the question to already-answered cards / the PM ledger / hippo records
+ * (scripts/lib/decision-recall.js); a similar answered question -> exit 16, stderr lists card id, answer_id and the answer. `--not-answered-before "<why different>"`
+ * (open only) lets it through and appends `not-answered-before: <why>` to the card background. Off: AUTOPILOT_DECISION_RECALL=off. Fail-open on any source error.
+ *
  * Dated cards (PM 01M78866 item c). Stored fields: `due_at` (ISO UTC; set by `open --due`, absent = no date) and `kind` ('remind' for a reminder;
  * absent = 'decision'). --due takes an ISO date/time (no offset = local time) or +N followed by m|h|d|w (from now); anything else -> exit 2, nothing written.
  * A card whose due_at is still in the future is "not yet due": `show` lists it LAST, marks it "due <local time>" and leaves it out of the pending count
@@ -224,7 +230,7 @@ function notAuthorizedBoundaryId(raw) {
 
 function usage(message) {
   if (message) process.stderr.write(`open-decision: ${message}\n`);
-  process.stderr.write('usage: open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] --not-authorized <boundary>[:<why the owner must decide>] [--irreversible] [--from-request <r-id>] [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>] [--kind <decide|go|remind|step|look>] [--due <ISO time | +N(m|h|d|w)>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]... [--root-run-id <id>]\n'
+  process.stderr.write('usage: open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] --not-authorized <boundary>[:<why the owner must decide>] [--irreversible] [--from-request <r-id>] [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>] [--kind <decide|go|remind|step|look>] [--due <ISO time | +N(m|h|d|w)>] [--not-answered-before <why this differs from an answered question>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]... [--root-run-id <id>]\n'
     + '       --category values: money（錢） identity（身分：操作員本人的登入、憑證、金鑰、scope） presence（到場） goal（改目標） public-release（對外） unbackable-loss（無備份的損失） authority（改授權）\n'
     + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
     + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
@@ -256,7 +262,7 @@ function sessionRoot() {
   // One shared judgement (session-mode.js readSessionRoot): an expired marker whose session is still alive keeps its root.
   try {
     const r = require('./session-mode.js').readSessionRoot(session);
-    // Only a live marker names "this session's repo" (BL-0337). An expired marker with no turn file is not it.
+    // Only a live marker names "this session's repo". An expired marker with no turn file is not it.
     const marker = r.live_via && r.marker && typeof r.marker === 'object' ? r.marker : null;
     return { root: r.root, session, marker, why: r.root ? null : (!r.found ? 'no session marker' : (r.expired ? 'session marker expired and no live turn file' : 'marker has no root_run_id')) };
   } catch (_error) {
@@ -264,7 +270,7 @@ function sessionRoot() {
   }
 }
 
-// The working tree the card file is written under. Used only to name the repo in the BL-0337 warning.
+// The working tree the card file is written under. Used to name the repo in the marker-routing note.
 function repoTop(dir) {
   try {
     const r = spawnSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--show-toplevel'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -273,8 +279,8 @@ function repoTop(dir) {
   return path.resolve(dir);
 }
 
-// BL-0337. null when there is nothing to warn about (no live marker, same git repo, or the marker names no repo).
-// Otherwise { cardRepo, markerRepo }: the two repo paths to print. Comparison is repo_identity (git-common-dir),
+// null when there is nothing to route (no live marker, same git repo, or the marker names no repo).
+// Otherwise { cardRepo, markerRepo, markerRoot }: the two repo paths to print, and the marker's absolute repo_root (null when it has none). Comparison is repo_identity (git-common-dir),
 // so a linked worktree of the marker repo is the same repo and does not warn.
 function cardRepoMismatch(cardCwd, marker) {
   if (!marker || typeof marker !== 'object') return null;
@@ -290,7 +296,7 @@ function cardRepoMismatch(cardCwd, marker) {
   try { cardIdentity = scopeFromCwd(cardAbs).repo_identity; } catch (_error) { cardIdentity = null; }
   if (!cardIdentity || cardIdentity === markerIdentity) return null;
   const markerLabel = markerRoot || (markerIdentity.startsWith('git-common-dir:') ? markerIdentity.slice('git-common-dir:'.length) : markerIdentity);
-  return { cardRepo: repoTop(cardAbs), markerRepo: markerLabel };
+  return { cardRepo: repoTop(cardAbs), markerRepo: markerLabel, markerRoot };
 }
 
 // ---- --not-authorized: the DOA check (BL-0309 item 3) ----
@@ -489,8 +495,11 @@ function reportRelatedCards(cwd, closedEntry) {
 
 // The card `id` across every scope file: { file, entry } or null, using the same pickCards winner as `show --id`.
 // `{ all: true }` finds the winner in any state (show --id, done, close --dispatched*, backfill); `{ live: true }` returns it unless closed; default returns it only when open.
+let strayFallbackCwd = null; // set by main(): the process-cwd repo searched after the marker repo (cards stranded there)
 function findCard(cwd, id, opts) {
-  const hits = projectScopeFiles(cwd, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
+  const hitsIn = (dir) => projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
+  let hits = hitsIn(cwd);
+  if (!hits.length && strayFallbackCwd) hits = hitsIn(strayFallbackCwd);
   const w = pickCards(hits)[0];
   if (!w) return null;
   if (opts && opts.all) return { file: w.file, entry: w.e };
@@ -796,7 +805,7 @@ function takeFreeText(argv) {
 // BL cardtrail flags are lifted out like --kind/--target (parse()'s valued Set stays byte-identical to the frozen ask stub).
 // -> { rest, extra: { answer, executor, asker, 'awaiting-operator', 'reask-after', from, dispatched, 'dispatched-msg', title, note, 'operator-step', all, apply } } | { error }
 // operator-step is repeatable and may hold several steps separated by newlines. parse()'s valued Set stays untouched (frozen ask stub).
-const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none'];
+const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none'];
 const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of'];
 const EXTRA_SWITCH = ['all', 'apply', 'irreversible', 'premise-inferred', 'panel-done', 'panel-dismiss'];
 // The only seven kinds of question that go to the operator (operator rule 2026-11-15); everything else the PM decides.
@@ -984,6 +993,7 @@ function main(argv) {
   const cmd = args._[0];
   if (kd.due !== undefined && cmd !== 'open') return usage('--due is an `open` argument');
   if (args.attachments.length > 0 && cmd !== 'open') return usage('--attach is only an open argument');
+  if (args.extra['not-answered-before'] !== undefined && cmd !== 'open') return usage('--not-answered-before is an `open` argument');
   if (args.extra['look-target'] !== undefined && cmd !== 'open') return usage('--look-target is only an open argument');
   if (cmd !== 'open' && (args.extra['premise-source'] !== undefined || args.extra['premise-inferred'])) return usage('--premise-source 與 --premise-inferred 只用於 open');
   if (cmd === 'verify' && args._.length === 1) return verifyAnswer(args);
@@ -991,6 +1001,17 @@ function main(argv) {
   const sess = sessionRoot();
   const root = args['root-run-id'] !== undefined ? args['root-run-id'] : (process.env.AUTOPILOT_ROOT_RUN_ID || sess.root);
   if (root && (!SAFE_ROOT.test(root) || root === '.' || root === '..')) return usage('--root-run-id must match [A-Za-z0-9._-]+');
+  if (args.cwd === undefined && sess.marker && ['open', 'close', 'done', 'show', 'list'].includes(cmd)) {
+    const mis = cardRepoMismatch(process.cwd(), sess.marker);
+    if (mis && cmd === 'open') {
+      if (!mis.markerRoot) { process.stderr.write(`open-decision: refused: this session's marker names repo ${mis.markerRepo} but has no repo_root, so the card cannot be routed there (cwd is ${mis.cardRepo}); pass --cwd <repo> explicitly. Nothing written.\n`); return 17; }
+      args.cwd = mis.markerRoot;
+      process.stderr.write(`open-decision: card routed to marker repo ${mis.markerRoot}（cwd 是 ${mis.cardRepo}）\n`);
+    } else if (mis && mis.markerRoot) {
+      args.cwd = mis.markerRoot;
+      strayFallbackCwd = process.cwd();
+    }
+  }
   const sf = scopeFile(args.cwd, root);
   if (!sf) return usage('not inside a git repository');
 
@@ -1322,6 +1343,19 @@ function main(argv) {
   // Lane seats send the request to PM; only PM opens an operator card.
   // The seat is the session's own fleet address (hooks/lib/ask-guard.js resolveSeat: FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS, else
   // `fleet whoami --session`); no seat = the operator's own session or a host without fleet: open as before.
+  const recallGate = () => {
+    const nab = ex['not-answered-before'];
+    if (nab !== undefined && !String(nab).trim()) return usage('--not-answered-before needs a non-empty reason (why this differs from the answered question)');
+    const dr = require('./lib/decision-recall.js');
+    if (!dr.enabled(process.env)) return null;
+    const rc = dr.recall([questionText, backgroundText].filter(Boolean).join('\n'), { env: process.env });
+    if (rc.hits.length && nab === undefined) {
+      process.stderr.write(`open-decision: refused: 已有相似的已答覆，不要再問操作員；照它執行。真的不同請加 --not-answered-before "<為何不同>"。沒有寫入任何東西。\n${rc.hits.map((h) => `  ${dr.describe(h)} (score ${h.score})`).join('\n')}\n`);
+      return 16;
+    }
+    if (rc.hits.length) process.stderr.write(`open-decision: audit: --not-answered-before "${nab}"; similar answered: ${rc.hits.map((h) => `${h.card_id || h.ref}${h.answer_id ? `/${h.answer_id}` : ''}`).join(', ')}\n`);
+    return null;
+  };
   const askGuard = require('../hooks/lib/ask-guard.js');
   const opener = askGuard.seatAddressOf(process.env);
   const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'pm--claude';
@@ -1332,6 +1366,8 @@ function main(argv) {
       `options: ${options ? options.map((o) => `${o.label}::${o.description}`).join(' | ') : ''}`,
       `recommendation: ${args.recommendation || ''}`, `why: ${args.why || ''}`, `category: ${ex.category}`,
       `executor: ${ex.executor || ''}`, `not-authorized: ${args['not-authorized'] || ''}`, `kind: ${args.kind || 'decide'}`].join('\n');
+    const forwardRecall = recallGate();
+    if (forwardRecall !== null) return forwardRecall;
     const sent = sendFleet(pmSeat, message);
     if (!sent.ok) { process.stderr.write(`open-decision: forwarding to PM failed: ${sent.error}\n`); return 8; }
     process.stdout.write(`${JSON.stringify({ forwarded_to_pm: true, message_id: sent.message_id, hint: 'set your fleet task to waiting_on_operator <message_id>' })}\n`);
@@ -1352,8 +1388,12 @@ function main(argv) {
   }
   const shapeErr = decideCardShapeError(args, ex, options);
   if (shapeErr) return usage(shapeErr); // DECIDE_CARD_SHAPE
+  // Ask-before-asking: an equal question may already have an operator answer (fleet cards, PM ledger, hippo records).
+  const nab = ex['not-answered-before'];
+  const recallCode = recallGate();
+  if (recallCode !== null) return recallCode;
   const r = openDecision({
-    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: backgroundText,
+    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: nab !== undefined && String(nab).trim() ? [backgroundText, `not-answered-before: ${String(nab).trim()}`].filter(Boolean).join('\n') : backgroundText,
     options, recommendation: args.recommendation, why: args.why, blocks: args.blocks, not_authorized: args['not-authorized'], source: args.source, kind: args.kind, category: ex.category, executor: ex.executor, asker: ex.asker, title: ex.title, due_at: dueAt,
     from_request: ex['from-request'], from_request_addr: fromRequestAddr, attachments: args.attachments, look_target: lookTarget,
     operator_steps: operatorSteps, operator_step_none: ex['operator-step-none'], repeat_of: repeat === null ? undefined : repeat.entry.id, repeat_n: repeat === null ? undefined : repeat.repeat_n,
@@ -1374,11 +1414,6 @@ function main(argv) {
   if (r.status === 'missing_executor') {
     if (r.specific) process.stderr.write('拒絕開卡：presence 類和 step 卡都必須帶 --executor <address>；PM 自己執行也要填 PM 的地址。沒有寫入任何東西。\n');
     return usage(r.specific ? 'open needs --executor <address> (namespace/courier/member)' : 'open needs --executor <address> (namespace/courier/member): the program delivers the operator\'s answer to it; a card the PM handles itself names the PM address');
-  }
-  if (r.status === 'ok' && args.cwd === undefined) {
-    // No --cwd: the card followed the process cwd. A different live session repo will not show it (BL-0337).
-    const mis = cardRepoMismatch(process.cwd(), sess.marker);
-    if (mis) process.stderr.write(`open-decision: WARNING: card ${r.id} was written into repo ${mis.cardRepo} but this session's marker repo is ${mis.markerRepo}; the panel of the marker repo will not show it. The card stays written. Run from the marker repo, or pass --cwd <marker repo>.\n`);
   }
   if (r.status === 'ok' && !root) {
     // The card is in the unbound scope. Every panel of the project lists it (src/status/decision-input.js reads all scope files), so this is

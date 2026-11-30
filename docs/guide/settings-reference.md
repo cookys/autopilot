@@ -88,6 +88,8 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `decision_gate_guard` (config.json) | When true, the hook pipes every `mcp__fleet__send` / Bash `fleet send` body to the PM's decision_gate.py (`send --meta`) and blocks on its exit 3. | false | `AUTOPILOT_DECISION_GATE_GUARD`, `decision_gate_script` |
 | `decision_gate_script` (config.json) | Path of the PM's decision_gate.py (lives in the pm repo). | unset | `decision_gate_guard` |
 | `decision_gate_notice_file` (config.json) | Spool file for fail-open notices (`ISO time<TAB>decision-gate-guard<TAB>fail-open<TAB>reason`); stderr if unwritable. | unset | `decision_gate_guard` |
+| `AUTOPILOT_DECISION_RECALL` | "off" disables the decision-recall check in `open-decision.js open` and the PreToolUse `decision-recall-guard` hook. | on | — |
+| `decision_recall_ledger` (config.json) | Path of the PM go-ledger (.md/.jsonl/.tsv, read as plain lines) that decision-recall also searches; unset = skipped. Env `AUTOPILOT_DECISION_RECALL_LEDGER` overrides. | unset | `AUTOPILOT_DECISION_RECALL` |
 | `AUTOPILOT_PM_READBACK` | "1" makes `pm-terminal-call-guard` require a read-back credential (`scripts/pm-task-readback.js`, same compaction epoch, task unchanged) before cancel/accept/reject; "0" forces it off. | unset | `pm_readback_required` |
 | `pm_readback_required` (config.json) | When true, cancel/accept/reject is refused for a task not read back since the last compaction, or changed since the read-back. | false | `AUTOPILOT_PM_READBACK` |
 | `AUTOPILOT_BASH_WORKDIR` | Directory the `bash-workdir-prefix` hook runs every Bash call in; overrides config `bash_workdir`. | unset |  |

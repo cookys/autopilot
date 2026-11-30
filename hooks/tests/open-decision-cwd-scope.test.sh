@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# BL-0337: `open` with no --cwd writes the card into the process cwd's git repo. A live session
-# marker for a different repo used to print only the id (a bound root skips the unbound note), so
-# the marker repo's panel never shows the card. stderr must name both repos and the exit stays 0.
-# An explicit --cwd, the same repo (subdir or linked worktree), no session, or a dead marker does not warn.
-# Negative control: deleting the WARNING line makes the mismatch case silent again (asserted below).
+# Marker repo wins over the process cwd: `open` with no --cwd, a live session marker for a different repo -> the card is written
+# into the marker's repo_root (stderr: "card routed to marker repo X（cwd 是 Y）"). A marker with no repo_root refuses (exit 17, nothing
+# written). An explicit --cwd, the same repo (subdir or linked worktree), no session, or a dead marker is not rerouted.
+# close/done/show look in the marker repo first, then in the cwd repo, so a card stranded there can still be closed.
+# Negative controls: restoring the old write-to-cwd behavior makes the routing and refusal assertions red (mutants at the end).
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_ROOT_RUN_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_PARENT_SESSION_ID
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/modes"
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 OD="$REPO_ROOT/scripts/open-decision.js"
+REAL_OD="$OD"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 ERRF="$TEST_TMP/err"
 SID="bl0337"
@@ -62,23 +63,19 @@ open_nosess() {
 }
 njson() { find "$1/.git/autopilot/decisions" -name '*.json' 2>/dev/null | wc -l | tr -d ' '; }
 
-# 1. The bug: bound root (marker root_run_id), other repo, no --cwd. Card lands in OTHER, exit 0, both repos named.
+# 1. The bug: bound root (marker root_run_id), other repo, no --cwd. The card is routed to the MARK repo, exit 0.
 open_at "$OTHER"
-assert_eq "$RC" 0 "mismatch: exit 0 (warn, do not refuse)"
+assert_eq "$RC" 0 "mismatch: exit 0"
 grep -Eq '^d-[0-9a-f]{8}$' <<<"$OUT"
 assert_eq "$?" 0 "mismatch: stdout is only the card id"
 MIS="$OUT"
-assert_contains "$ERR" "open-decision: WARNING: card" "mismatch: loud warning"
-assert_contains "$ERR" "$MIS" "mismatch: warning names the card id"
-assert_contains "$ERR" "$OTHER" "mismatch: warning names the card repo"
-assert_contains "$ERR" "$MARK" "mismatch: warning names the marker repo"
-assert_not_contains "$ERR" "UNBOUND scope" "mismatch: a bound root does not take the unbound note"
-assert_eq "$(njson "$OTHER")" 1 "mismatch: the card file is in the cwd repo"
-assert_eq "$(njson "$MARK")" 0 "mismatch: the marker repo has no card file"
-SHOW_O="$(node "$OD" show --cwd "$OTHER" 2>/dev/null)"
-SHOW_M="$(node "$OD" show --cwd "$MARK" 2>/dev/null || true)"
-assert_contains "$SHOW_O" "$MIS" "mismatch: the cwd repo's show lists the card"
-assert_not_contains "$SHOW_M" "$MIS" "mismatch: the marker repo's show does not list the card"
+assert_contains "$ERR" "card routed to marker repo" "mismatch: routing line"
+assert_contains "$ERR" "$MARK" "mismatch: names the marker repo"
+assert_contains "$ERR" "$OTHER" "mismatch: names the cwd repo"
+assert_eq "$(njson "$MARK")" 1 "mismatch: the card file is in the marker repo"
+assert_eq "$(njson "$OTHER")" 0 "mismatch: the cwd repo has no card file"
+SHOW_M="$(node "$OD" show --cwd "$MARK" 2>/dev/null)"
+assert_contains "$SHOW_M" "$MIS" "mismatch: the marker repo's show lists the card"
 
 # 2. Same repo, a subdirectory: no warning, card in the marker repo.
 open_at "$MARK/sub"
@@ -115,29 +112,57 @@ assert_not_contains "$ERR" "WARNING: card" "expired marker: no repo warning"
 assert_contains "$ERR" "UNBOUND scope" "expired marker: unbound note still fires"
 assert_not_contains "$ERR" "$MARK" "expired marker: the dead marker repo is not named"
 
-# 7. Marker with repo_root only (no stored repo_identity) still warns and names both repos.
+# 7. Marker with repo_root only (no stored repo_identity) routes the same way.
 rm -f "$AUTOPILOT_SESSION_MODE_DIR/$SID.json"
 write_marker "$MARK" 3600 ""
 open_at "$OTHER"
 assert_eq "$RC" 0 "repo_root only: exit 0"
-assert_contains "$ERR" "WARNING: card" "repo_root only: warning"
-assert_contains "$ERR" "$OTHER" "repo_root only: names the card repo"
-assert_contains "$ERR" "$MARK" "repo_root only: names the marker repo"
+assert_contains "$ERR" "card routed to marker repo $MARK" "repo_root only: routed to the marker repo"
+assert_contains "$(node "$OD" show --cwd "$MARK" 2>/dev/null)" "$OUT" "repo_root only: card is in the marker repo"
 
-# Negative control: the WARNING line removed. The mismatch is silent, so assertion 1 would fail.
-MUT="$TEST_TMP/mut"
-rm -rf "$MUT"
-mkdir -p "$MUT/scripts"
-ln -s "$REPO_ROOT/src" "$MUT/src"; ln -s "$REPO_ROOT/hooks" "$MUT/hooks"
-for f in "$REPO_ROOT"/scripts/*; do
-  [ "$(basename "$f")" = open-decision.js ] && continue
-  ln -s "$f" "$MUT/scripts/$(basename "$f")"
-done
-sed_mutant "$OD" "$MUT/scripts/open-decision.js" '/open-decision: WARNING: card/d' || fail "mutation did not remove the warning line"
-OD="$MUT/scripts/open-decision.js"
+# 8. Marker names a repo (identity) but has no repo_root: refuse, write nothing in either repo.
+write_marker "" 3600 "$IDENT"
+BEFORE_M="$(njson "$MARK")"; BEFORE_O="$(njson "$OTHER")"
 open_at "$OTHER"
-assert_eq "$RC" 0 "mutant: still exits 0 and still writes the card"
-assert_not_contains "$ERR" "WARNING: card" "mutant: mismatch is silent, so the real warning assertion would be red"
-assert_not_contains "$ERR" "$MARK" "mutant: the marker repo is not named"
-assert_contains "$(node "$REPO_ROOT/scripts/open-decision.js" show --cwd "$OTHER" 2>/dev/null)" "$OUT" "mutant: the card was still written into the cwd repo (the bug)"
+assert_eq "$RC" 17 "no repo_root: refused with exit 17"
+assert_contains "$ERR" "has no repo_root" "no repo_root: says why"
+assert_eq "$(njson "$MARK")" "$BEFORE_M" "no repo_root: marker repo untouched"
+assert_eq "$(njson "$OTHER")" "$BEFORE_O" "no repo_root: cwd repo untouched"
+
+# 9. close/show find a card stranded in the cwd repo while the marker names another repo.
+write_marker "$MARK" 3600 "$IDENT"
+STRAY="$(cd "$OTHER" && node "$OD" open --cwd "$OTHER" --category goal --executor ns/cc/exec--claude --title '要改嗎' --question "Stray card ${RANDOM}${RANDOM} here?" --option "A::a" --option "B::b" --recommendation A --not-authorized goal-change:t 2>/dev/null)"
+grep -Eq '^d-[0-9a-f]{8}$' <<<"$STRAY"
+assert_eq "$?" 0 "stray: a card exists in the cwd repo"
+SHOWS="$(cd "$OTHER" && AUTOPILOT_SESSION_ID="$SID" node "$OD" show --id "$STRAY" 2>/dev/null)"
+assert_contains "$SHOWS" "$STRAY" "stray: show --id finds it from the cwd repo"
+(cd "$OTHER" && AUTOPILOT_SESSION_ID="$SID" node "$OD" close --id "$STRAY" --withdraw "test" --by tester >/dev/null 2>&1)
+assert_eq "$?" 0 "stray: close finds and closes it with the marker on another repo"
+CLOSED="$(node "$OD" show --id "$STRAY" --cwd "$OTHER" 2>/dev/null)"
+assert_contains "$CLOSED" "closed" "stray: the stray card is now closed"
+(cd "$OTHER" && AUTOPILOT_SESSION_ID="$SID" node "$OD" show --id d-00000000 >/dev/null 2>&1)
+assert_eq "$?" 1 "stray: an id found in neither repo is still not found (exit 1)"
+
+# Negative controls: (a) the old behavior (no routing) writes into the cwd repo again; (b) no stray fallback cannot find the old card.
+MUT="$TEST_TMP/mut"
+mk_mut() {
+  rm -rf "$MUT"; mkdir -p "$MUT/scripts"
+  ln -s "$REPO_ROOT/src" "$MUT/src"; ln -s "$REPO_ROOT/hooks" "$MUT/hooks"
+  for f in "$REPO_ROOT"/scripts/*; do
+    [ "$(basename "$f")" = open-decision.js ] && continue
+    ln -s "$f" "$MUT/scripts/$(basename "$f")"
+  done
+}
+mk_mut
+sed_mutant "$REAL_OD" "$MUT/scripts/open-decision.js" "s/\['open', 'close', 'done', 'show', 'list'\].includes(cmd)/false/" || fail "mutation (a) did not apply"
+OD="$MUT/scripts/open-decision.js"
+write_marker "$MARK" 3600 "$IDENT"
+open_at "$OTHER"
+assert_eq "$(njson "$OTHER")" 2 "mutant a: without routing the card lands in the cwd repo again (real assertion 1 would be red)"
+mk_mut
+sed_mutant "$REAL_OD" "$MUT/scripts/open-decision.js" "s/if (!hits.length \&\& strayFallbackCwd) hits = hitsIn(strayFallbackCwd);//" || fail "mutation (b) did not apply"
+OD="$MUT/scripts/open-decision.js"
+STRAY2="$(cd "$OTHER" && node "$REAL_OD" open --cwd "$OTHER" --category goal --executor ns/cc/exec--claude --title '要改嗎' --question "Stray two ${RANDOM}${RANDOM} here?" --option "A::a" --option "B::b" --recommendation A --not-authorized goal-change:t 2>/dev/null)"
+(cd "$OTHER" && AUTOPILOT_SESSION_ID="$SID" node "$OD" close --id "$STRAY2" --withdraw "test" --by tester >/dev/null 2>&1)
+assert_not_contains "$(node "$REAL_OD" show --id "$STRAY2" --cwd "$OTHER" 2>/dev/null)" "closed" "mutant b: without the fallback the stray card stays open (real close assertion would be red)"
 finalize_test

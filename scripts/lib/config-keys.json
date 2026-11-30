@@ -482,6 +482,67 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_DECISION_RECALL",
+      "default": null,
+      "readers": [
+        "hooks/decision-recall-guard.js",
+        "scripts/lib/decision-recall.js"
+      ],
+      "relates": [
+        "decision_recall_ledger"
+      ],
+      "summary": "off disables the already-answered check in open-decision open and the decision-recall-guard hook."
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_recall_ledger",
+      "default": null,
+      "readers": [
+        "scripts/lib/decision-recall.js"
+      ],
+      "relates": [
+        "AUTOPILOT_DECISION_RECALL",
+        "AUTOPILOT_DECISION_RECALL_LEDGER"
+      ],
+      "summary": "Path of the PM go-ledger (.md/.jsonl/.tsv, read as plain lines) that decision-recall also searches; unset = skipped.",
+      "type": "string"
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_DECISION_RECALL_LEDGER",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/decision-recall.js"
+      ],
+      "relates": [
+        "decision_recall_ledger"
+      ],
+      "note": "Overrides config decision_recall_ledger (path of the PM go-ledger)."
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_DECISION_RECALL_FLEET_BIN",
+      "class": "path_seam",
+      "default": "fleet",
+      "readers": [
+        "scripts/lib/decision-recall.js"
+      ],
+      "relates": [],
+      "note": "Fleet binary decision-recall runs `decision list --all --json` with; tests point it at a stub."
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_DECISION_GATE_GUARD",
       "default": null,
       "readers": [

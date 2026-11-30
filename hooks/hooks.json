@@ -237,6 +237,17 @@
         ]
       },
       {
+        "matcher": "Bash|mcp__fleet__send|mcp__fleet__reply",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/decision-recall-guard.js",
+            "timeout": 8,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {

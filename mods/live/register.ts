@@ -178,6 +178,15 @@ export function v74HostScroll(e: { by?: number; component?: string }, page: stri
 export function v74FocusAt(e: { element?: unknown; key?: unknown }): number | null {
   return v74CursorFromFocus(e.element) ?? v74CursorFromFocus(e.key)
 }
+// P0 01M8KK4X (fleet 01M8KK4XR2EF9H5H5RCRQGMW1T): a repaint (the 5s liveTick, a feed resolve) re-lands the host
+// ring and fires a ui.focus that names no element. It used to cancel note mode and wipe the operator's unsent
+// draft. The decision: an unnamed focus while the note Input is armed either releases it (cancel, empty buffer —
+// unchanged) or keeps the draft alive (rearm). A NAMED focus is a real leave: null, the handlers below run.
+export function v74NoteFocusAction(textMode: boolean, noteArmed: boolean, named: string | undefined, textBufLen: number): 'cancel' | 'rearm' | null {
+  if (!textMode || !noteArmed) return null
+  if (named !== undefined && named !== '') return null
+  return textBufLen === 0 ? 'cancel' : 'rearm'
+}
 // Speed text for the v7.4 band, including when nothing was timed (the bare row and the snapshot row).
 export function v74SpeedText(steps: readonly Step[], pet: string | null = null): string {
   const parts = speedLabelParts(steps, pet) ?? [
@@ -3062,9 +3071,16 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const named = typeof raw.element === 'string' ? raw.element : typeof raw.key === 'string' ? raw.key : undefined
     void v74Keylog($, { handler: 'ui.focus', component: raw.component, element: named, origin: ((raw as { origin?: { kind?: unknown } }).origin?.kind as string | undefined), page: panePage, cursor: decideLocal.cursor, focusOwner: decideLocal.textMode ? 'v74-note' : 'band', noteOpen: decideLocal.textMode })
     void logFocusStop($, { requestId: (raw as { requestId?: unknown }).requestId, component: raw.component, element: named, origin: (raw as { origin?: { kind?: unknown } }).origin?.kind })
-    if (decideLocal.textMode && noteArmed && named !== 'v74-note' && (named === undefined || named === '')) {
-      noteArmed = false
-      void frameKey($, { kind: 'text_cancel' })
+    const noteFocusAction = v74NoteFocusAction(decideLocal.textMode, noteArmed, named, decideLocal.textBuf.length)
+    if (noteFocusAction !== null) {
+      // An empty note releases focus ownership as before; a NON-empty note must survive the repaint
+      // (operator P0 01M8KK4X: the 5s tick wiped the unsent draft), so re-arm instead of cancelling.
+      if (noteFocusAction === 'cancel') {
+        noteArmed = false
+        void frameKey($, { kind: 'text_cancel' })
+        return {}
+      }
+      void armNote($)
       return {}
     }
     if (v74EscClosesBg(decideLocal.bgOpen, decideLocal.textMode, v74Open, panePage, named)) {

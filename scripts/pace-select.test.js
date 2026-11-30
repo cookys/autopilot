@@ -689,9 +689,9 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
     slack_pts: 28,
     used_pct: 12,
     expected_pct: 40,
-    reset_at: null, score: 88 / 72, status: 'fresh', runner_up: 'grok', reason: 'quota_score',
+    reset_at: null, score: 88 / 72, status: 'fresh', runner_up: 'grok', reason: 'behind_pace',
     over_pace: false,
-    selected_by: 'quota_score',
+    selected_by: 'behind_pace',
     low_keys: [],
     reviewer_exclude: ['agy'],
     role: 'implementer',
@@ -799,7 +799,7 @@ test('(h) endpoint readiness: glm has best slack (+30) but endpoint_not_ready ->
   });
   assert.deepEqual(checkedReady, ['glm']);
   assert.equal(whenReady.engine, 'glm');
-  assert.equal(whenReady.selected_by, 'quota_score');
+  assert.equal(whenReady.selected_by, 'behind_pace');
   assert.equal(whenReady.slack_pts, 30);
 
   // When earlier priority keys are behind, a ready glm endpoint still wins.
@@ -813,7 +813,7 @@ test('(h) endpoint readiness: glm has best slack (+30) but endpoint_not_ready ->
     checkEndpoint: () => true,
   });
   assert.equal(glmWhenGrokBehind.engine, 'glm');
-  assert.equal(glmWhenGrokBehind.selected_by, 'quota_score');
+  assert.equal(glmWhenGrokBehind.selected_by, 'behind_pace');
   assert.equal(glmWhenGrokBehind.slack_pts, 30);
   const glmDown = selectEngine({
     pace: grokBehind,
@@ -1440,7 +1440,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     checkEndpoint: allEndpointsReady,
   });
   assert.equal(resWithCodex.engine, 'codex');
-  assert.equal(resWithCodex.selected_by, 'quota_score');
+  assert.equal(resWithCodex.selected_by, 'behind_pace');
   assert.equal(resWithCodex.over_pace, false);
   assert.deepEqual(resWithCodex.low_keys, []);
   assert.equal(resWithCodex.demoted_last_resort, undefined);
@@ -1483,7 +1483,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     assert.equal(r1.status, 0, r1.stderr);
     const out1 = JSON.parse(r1.stdout);
     assert.equal(out1.engine, 'codex');
-    assert.equal(out1.selected_by, 'quota_score');
+    assert.equal(out1.selected_by, 'behind_pace');
     assert.deepEqual(out1.low_keys, []);
     assert.equal(out1.demoted_last_resort, undefined);
 
@@ -1503,7 +1503,7 @@ test('quota score supersedes legacy WARN low demotion; low_keys remains diagnost
     paceRow('agy', 10, 40, { status: 'WARN_agy_low' }), paceRow('glm', 38, 40),
   ]), role: 'implementer', checkEndpoint: allEndpointsReady });
   assert.equal(res.engine, 'agy');
-  assert.equal(res.selected_by, 'quota_score');
+  assert.equal(res.selected_by, 'behind_pace');
   assert.deepEqual(res.low_keys, ['agy']);
 });
 
@@ -2244,7 +2244,7 @@ test('behind-pace (2): cursor proxy ahead (12 runs at 15:00 Taipei) -> choice un
     checkEndpoint: allEndpointsReady,
   });
   assert.equal(res.engine, 'agy');
-  assert.equal(res.selected_by, 'quota_score');
+  assert.equal(res.selected_by, 'behind_pace');
   assert.equal(Object.prototype.hasOwnProperty.call(res, 'basis'), false);
   assert.deepEqual(
     res.candidates.find((c) => c.engine === 'cursor'),
@@ -2627,7 +2627,7 @@ test('behind-pace (2a): fresh pace row counts as behind iff status is ALERT_behi
         checkEndpoint: allEndpointsReady,
       });
       assert.equal(cursorRes.engine, 'agy', `cursor must NOT be behind for status=${JSON.stringify(nonBehindStatus)}`);
-      assert.equal(cursorRes.selected_by, 'quota_score');
+      assert.equal(cursorRes.selected_by, 'behind_pace');
       assert.equal(cursorRes.candidates.find((c) => c.engine === 'cursor')?.basis, 'pace');
 
       const kimiPace = priorityPace([
@@ -2644,7 +2644,7 @@ test('behind-pace (2a): fresh pace row counts as behind iff status is ALERT_behi
         checkEndpoint: allEndpointsReady,
       });
       assert.equal(kimiRes.engine, 'agy', `kimi must NOT be behind for status=${JSON.stringify(nonBehindStatus)}`);
-      assert.equal(kimiRes.selected_by, 'quota_score');
+      assert.equal(kimiRes.selected_by, 'behind_pace');
       assert.equal(kimiRes.candidates.find((c) => c.engine === 'kimi')?.basis, 'pace');
     }
   } finally {
@@ -3068,4 +3068,59 @@ test('WARN_ahead demotion: missing pace file -> unchanged pace_unknown pick', ()
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.engine, null);
   assert.equal(parsed.reason, 'pace_unknown');
+});
+
+// ---- general behind-pace preference (Fleet-Task 01M8NB95C6YD00CKJR5AZ8T52T) ----
+const gbSelect = (rows, extra = {}) => selectEngine({
+  pace: priorityPace(rows), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady, ...extra,
+});
+
+test('(general-behind 1) a weekly pool 20+ points behind beats a pool that resets sooner, furthest behind first', () => {
+  const rows = [
+    paceRow('codex A', 30, 40, { class: 'scarce', hours_to_reset: 2 }), // old rule: best score (70/2)
+    paceRow('agy', 10, 50, { hours_to_reset: 100 }),                    // slack 40, weekly
+    paceRow('grok-cli', 25, 50, { hours_to_reset: 100 }),               // slack 25, weekly
+  ];
+  const res = gbSelect(rows);
+  assert.equal(res.engine, 'agy');
+  assert.equal(res.selected_by, 'behind_pace');
+  assert.equal(res.runner_up, 'grok');
+  // once agy fills to slack 15 it loses the preference and the next-most-behind takes over
+  const res2 = gbSelect([rows[0], paceRow('agy', 35, 50, { hours_to_reset: 100 }), rows[2]]);
+  assert.equal(res2.engine, 'grok');
+});
+
+test('(general-behind 2) below the 20-point bar the old quota score still decides', () => {
+  const res = gbSelect([
+    paceRow('codex A', 30, 40, { class: 'scarce', hours_to_reset: 2 }),
+    paceRow('agy', 25, 40, { hours_to_reset: 100 }), // slack 15
+  ]);
+  assert.equal(res.engine, 'codex');
+  assert.equal(res.selected_by, 'quota_score');
+});
+
+test('(general-behind 3) a stale pool never gets the preference', () => {
+  const res = gbSelect([
+    paceRow('codex A', 30, 40, { class: 'scarce', hours_to_reset: 2 }),
+    paceRow('agy', 5, 60, { hours_to_reset: 100, stale: true }),
+  ]);
+  assert.equal(res.engine, 'codex');
+});
+
+test('(general-behind 4) negative control: with the preference disabled the sooner-resetting codex wins', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'pace-select.js'), 'utf8');
+  const mutated = src.replace('hit.reading.slack >= GENERAL_BEHIND_MIN_SLACK', 'false');
+  assert.notEqual(mutated, src);
+  const file = path.join(__dirname, `.mut-pace-select-${process.pid}.js`);
+  fs.writeFileSync(file, mutated);
+  try {
+    const mod = require(file);
+    const res = mod.selectEngine({
+      pace: priorityPace([
+        paceRow('codex A', 30, 40, { class: 'scarce', hours_to_reset: 2 }),
+        paceRow('agy', 10, 50, { hours_to_reset: 100 }),
+      ]), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady,
+    });
+    assert.equal(res.engine, 'codex');
+  } finally { fs.rmSync(file, { force: true }); }
 });

@@ -3124,3 +3124,17 @@ test('(general-behind 4) negative control: with the preference disabled the soon
     assert.equal(res.engine, 'codex');
   } finally { fs.rmSync(file, { force: true }); }
 });
+
+test('(general-behind 5) a kimi pool row with an unreachable broker is listed as kimi_broker_unreachable, never silently dropped', () => {
+  const rows = [
+    paceRow('agy', 10, 50, { hours_to_reset: 100 }),
+    paceRow('kimi', 10, 50, { hours_to_reset: 100, seen_at: '2026-11-18T06:30:00Z' }),
+  ];
+  const env = { ...process.env, AUTOPILOT_KIMI_BROKER_SOCK: path.join(os.tmpdir(), 'no-such-broker.sock') };
+  const res = gbSelect(rows, { env });
+  assert.deepEqual(res.candidates.find((c) => c.engine === 'kimi'), { engine: 'kimi', reason: 'kimi_broker_unreachable' });
+  assert.notEqual(res.engine, 'kimi');
+  // counter-cases: excluded by the caller, or no kimi pool row in the pace file -> not listed
+  assert.equal(gbSelect(rows, { env, exclude: 'kimi' }).candidates.some((c) => c.reason === 'kimi_broker_unreachable'), false);
+  assert.equal(gbSelect([rows[0]], { env }).candidates.some((c) => c.reason === 'kimi_broker_unreachable'), false);
+});

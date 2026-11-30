@@ -885,7 +885,7 @@ function selectEngine({
     .map((engine) => ({ engine, reason: 'kimi_local_stopped' }));
   // The broker socket is not reachable from this account (socket group) or kimi is out of quota: say so, never drop it silently.
   const kimiPoolNames = new Set(Object.entries(mergedPools).filter(([, e]) => e && e.runner === 'kimi').map(([name]) => name));
-  if (role === 'implementer' && !kimiBrokerAvailable && pace.rows.some((r) => r && kimiPoolNames.has(r.pool)) &&resolvedRoles[role].includes('kimi') && !normalizeExclude(exclude).has('kimi')) {
+  if (role === 'implementer' && !kimiBrokerAvailable && pace.rows.some((r) => r && kimiPoolNames.has(r.pool)) && resolvedRoles[role].includes('kimi') && !resolvedRoles._disabled?.includes('kimi') &&!normalizeExclude(exclude).has('kimi')) {
     candidates.push({ engine: 'kimi', reason: 'kimi_broker_unreachable' });
   }
   const known = [];

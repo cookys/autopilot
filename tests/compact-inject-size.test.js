@@ -7,7 +7,7 @@ const { spawnSync } = require('child_process');
 const Module = require('module');
 const { buildResumeBlock, readMarker, digestResume } = require('../hooks/lib/pm-resume');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'compact-size-'));
-const env = { ...process.env, HOME: tmp, TMPDIR: tmp, XDG_RUNTIME_DIR: tmp, FLEET_ADDRESS: 'test/pm--claude', AUTOPILOT_PRICES_FETCH: '0', AUTOPILOT_UPDATE_CHECK: '0', CLAUDE_PLUGIN_ROOT: path.resolve(__dirname, '..') };
+const env = { ...process.env, AUTOPILOT_HANDOFF_READER: 'legacy', HOME: tmp, TMPDIR: tmp, XDG_RUNTIME_DIR: tmp, FLEET_ADDRESS: 'test/pm--claude', AUTOPILOT_PRICES_FETCH: '0', AUTOPILOT_UPDATE_CHECK: '0', CLAUDE_PLUGIN_ROOT: path.resolve(__dirname, '..') };
 const ids = Array.from({ length: 25 }, (_, i) => `01M88BSXPGS4HG0KRN79VX${String(i).padStart(4, '0')}`);
 const resume = ['RESUME pm--claude 角色 pm', 'IN_FLIGHT', ...ids.slice(0, 5).map((id, i) => `${id} task ${i} ${'x'.repeat(200)}`), 'UNANSWERED', ...ids.slice(5).map(id => `${id} message`), 'UNLANDED', 'z'.repeat(8800)].join('\n');
 const runner = () => ({ status: 0, stdout: resume });

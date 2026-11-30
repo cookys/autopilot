@@ -3520,6 +3520,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_HANDOFF_READER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/handoff-read.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS",
       "kind": "env",
       "audience": "internal",

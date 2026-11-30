@@ -14,7 +14,7 @@ const timedOut = { error: Object.assign(new Error('t'), { code: 'ETIMEDOUT' }), 
 
 function env() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-resume-cache-'));
-  return { dir, env: { ...process.env, XDG_RUNTIME_DIR: dir, FLEET_ADDRESS: 'cookys/aimax395-team/autopilot--claude' } };
+  return { dir, env: { ...process.env, AUTOPILOT_HANDOFF_READER: 'legacy', XDG_RUNTIME_DIR: dir, FLEET_ADDRESS: 'cookys/aimax395-team/autopilot--claude' } };
 }
 const run = (e, r) => buildResumeBlock({ source: 'compact', session_id: 'sid-1' }, { env: e, runner: () => r });
 

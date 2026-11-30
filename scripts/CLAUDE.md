@@ -86,7 +86,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **Shared JSON & store primitives (cont.)** — `lib/hippo.js` `lib/m6-cutline.js` `project-record.js` `lib/lane-manifest.js` `lib/switch-journal.js` `lib/lane-switch-preflight.js` `lib/lane-switch-handoff.js` `lib/lane-switch-transcript.js` `lib/lane-switch-confirm.js` `lib/fleet-peers.js` `lib/token-seat.js` `lib/token-seat.sh` `lib/safe-mkdirp.js`
 
-**PM, seat & operator-card tooling** — `handoff-note.js` `handoff-note.test.js` `lib/handoff-note-validate.js` `handoff-write.js` `handoff-write.test.js` `lib/handoff-store.js` `lib/handoff-store.test.js` `lib/handoff-scrub.js` `lib/handoff-scrub.test.js` `lib/handoff-profiles/common.js` `lib/handoff-profiles/pm.js` `lib/handoff-profiles/worker.js` `pm-handoff-write.js` `plan-sync-run.sh` `operator-stuck-no-card.js` `lib/seat-decl.js` `acp-usage-probe.js` `lib/grok-live-probe.js` `measure-cn-shingle-build.js`
+**PM, seat & operator-card tooling** — `handoff-note.js` `handoff-note.test.js` `lib/handoff-note-validate.js` `handoff-write.js` `handoff-write.test.js` `lib/handoff-read.js` `lib/handoff-read.test.js` `lib/handoff-store.js` `lib/handoff-store.test.js` `lib/handoff-scrub.js` `lib/handoff-scrub.test.js` `lib/handoff-profiles/common.js` `lib/handoff-profiles/pm.js` `lib/handoff-profiles/worker.js` `pm-handoff-write.js` `plan-sync-run.sh` `operator-stuck-no-card.js` `lib/seat-decl.js` `acp-usage-probe.js` `lib/grok-live-probe.js` `measure-cn-shingle-build.js`
 
 **Test helpers** — `lib/test-reaper.js` `lib/test-tmux-claude-teardown.sh` `check-test-tmux-claude-teardown.js` `check-test-cli-timeout.js` `runaway-scan.sh` `check-test-bg-reap.js`
 

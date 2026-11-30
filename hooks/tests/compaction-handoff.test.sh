@@ -5,6 +5,8 @@
 # HOME, the live dir, the dispatch-runs dir, the session-mode dir and the calibration file are scratch dirs.
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_SESSION_ID
+# This suite covers the legacy session-file reader; the store reader (default) is covered in hooks/tests/handoff-read-inject.test.js.
+export AUTOPILOT_HANDOFF_READER=legacy
 
 export AUTOPILOT_MANAGED_SETTINGS_FILE="$TEST_TMP/.no-managed-settings.json"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude"; mkdir -p "$CLAUDE_CONFIG_DIR"
@@ -415,6 +417,7 @@ assert_eq "$c_small" "nocut" "budget: a small note is not marked cut"
 cp "$REPO_ROOT/scripts/lib/autocompact-window.js" "$TEST_TMP/autocompact-window.js"
 cp "$REPO_ROOT/scripts/lib/runtime-paths.js" "$TEST_TMP/runtime-paths.js" # compaction-handoff.js requires it (BL-0336); the mutants live in $TEST_TMP
 cp "$REPO_ROOT/scripts/lib/handoff-cap.js" "$TEST_TMP/handoff-cap.js" # compaction-handoff.js requires it too
+for m in handoff-read handoff-store handoff-note-validate live-state-dir; do cp "$REPO_ROOT/scripts/lib/$m.js" "$TEST_TMP/$m.js"; done # modelNoteSection requires the shared read function (and its requires) at call time
 sed_mutant "$LIB" "$TEST_TMP/mut-fixed.js" 's/model: 4000 }/model: 2200 }/'
 sed_mutate "$TEST_TMP/mut-fixed.js" 's/Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())/SECTION_CAPS.model/'
 read -r m_mut _ _ <<< "$(measure "$TEST_TMP/mut-fixed.js" 12000 full)"

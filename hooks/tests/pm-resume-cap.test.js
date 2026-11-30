@@ -54,7 +54,7 @@ function runTests() {
   // 3. buildResumeBlock: startup uses capResumeSections, compact uses digestResume.
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-resume-cap-'));
   try {
-    const env = { HOME: tmpHome, FLEET_ADDRESS: 'hangar--claude@host' };
+    const env = { AUTOPILOT_HANDOFF_READER: 'legacy', HOME: tmpHome, FLEET_ADDRESS: 'hangar--claude@host' };
     const runner = () => ({ status: 0, stdout: fixture, stderr: '' });
 
     const startupOut = buildResumeBlock({ source: 'startup', session_id: 's1' }, { env, runner });

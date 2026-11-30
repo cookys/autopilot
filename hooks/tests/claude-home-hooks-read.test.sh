@@ -45,6 +45,20 @@ check deny Read "$c/projects/x/s.jsonl"
 check deny Write "$c/settings.json"
 check deny Write "$c/hooks/x.js"
 check deny Edit "$c/plugins/p/hooks/h.js"
+# in-place editors and exec-capable finders never ride the read exception (review finding)
+checkbash() {
+  local expected=$1 cmd=$2 output
+  output=$(node -e 'process.stdout.write(JSON.stringify({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:process.argv[1]},cwd:"/tmp/test-project"}))' "$cmd" | node "$repo/hooks/claude-home-read-guard.js")
+  if [ "$expected" = deny ]; then [[ "$output" == *'"deny"'* ]] || { echo "FAIL: expected deny: $cmd"; exit 1; }
+  else [ -z "$output" ] || { echo "FAIL: expected allow: $cmd"; exit 1; }; fi
+}
+checkbash allow "cat $c/settings.json"
+checkbash allow "grep -n hooks $c/settings.json"
+checkbash deny "sed -i s/a/b/ $c/settings.json"
+checkbash deny "perl -pi -e s/a/b/ $c/hooks/x.js"
+checkbash deny "python3 -c 1 $c/hooks/x.js"
+checkbash deny "cat x > $c/hooks/x.js"
+checkbash deny "cat $c/.credentials.json"
 # expired grant is dead
 node -e 'const fs=require("fs");const p=process.argv[1];const g=JSON.parse(fs.readFileSync(p));g.expires_at="2000-01-01T00:00:00.000Z";fs.writeFileSync(p,JSON.stringify(g))' "$grant"
 check deny Read "$c/settings.json"

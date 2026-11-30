@@ -10,6 +10,8 @@ const path = require('node:path');
 
 const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc'.split(' '));
 const WRITE_COMMANDS = new Set('cp mv rsync'.split(' '));
+// hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r.
+const HOOKS_READ_SAFE = new Set('cat head tail less more grep egrep rg ugrep ag jq ls stat tree du diff strings wc file od'.split(' '));
 
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
 function splitCommands(src) {
@@ -146,7 +148,7 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
-function targetDecision(raw, payload, { write = false } = {}) {
+function targetDecision(raw, payload, { write = false, hooksRead = true } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   const p = expand(raw, payload.cwd || process.cwd()); const homes = protectedHomes(); const root = configRoot(p, homes);
   if (!root) return null;
@@ -155,7 +157,7 @@ function targetDecision(raw, payload, { write = false } = {}) {
     if (exceptionAllows(p, own, write, mode)) return null;
     if (!write && mode !== 'usage' && exceptionAllows(p, own, false, 'usage') && cardGrantAllowed('usage')) return null;
   }
-  if (!write && hooksReadScope(p) && cardGrantAllowed('hooks-read')) return null;
+  if (!write && hooksRead && hooksReadScope(p) && cardGrantAllowed('hooks-read')) return null;
   return p;
 }
 function globCanReachClaude(pattern) { return /(?:^|\/)(?:\.claude|\*\*|\*)/.test(pattern || ''); }
@@ -307,11 +309,11 @@ function bashDecision(command, payload, depth = 0) {
     for (let i = 0; i < ws.length; i++) {
       const token = ws[i];
       if (['<', '>', '>>', '2>', '<<<'].includes(token) && ws[i + 1]) {
-        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write: token !== '<' && token !== '<<<' });
+        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write: token !== '<' && token !== '<<<', hooksRead: HOOKS_READ_SAFE.has(cmd) });
         if (target) return target;
       } else if (/^(?:\d*>>?|\d*<).+/.test(token)) {
         const m = token.match(/^(?:\d*>>?|\d*<)(.+)$/);
-        if (m) { const target = targetDecision(m[1], { ...payload, cwd }, { write: token.includes('>') }); if (target) return target; }
+        if (m) { const target = targetDecision(m[1], { ...payload, cwd }, { write: token.includes('>'), hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target; }
       }
     }
     const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd);
@@ -320,7 +322,7 @@ function bashDecision(command, payload, depth = 0) {
       for (const arg of operands.paths) {
         if (/^(?:\d*[<>])/.test(arg)) continue;
         if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
-        const target = targetDecision(arg, { ...payload, cwd }, { write }); if (target) return target;
+        const target = targetDecision(arg, { ...payload, cwd }, { write, hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target;
       }
     }
     const recursive = (['grep','egrep'].includes(cmd) && ws.some((x) => shortFlag(x, 'r') || shortFlag(x, 'R') || ['--recursive','--dereference-recursive'].includes(x)))

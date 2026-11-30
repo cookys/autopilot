@@ -19,7 +19,7 @@ function scratch(cards = CARDS) {
   const stub = path.join(home, 'fleet');
   fs.writeFileSync(path.join(home, 'cards.json'), JSON.stringify(cards));
   fs.writeFileSync(stub, `#!/usr/bin/env node\nprocess.stdout.write(require('fs').readFileSync(${JSON.stringify(path.join(home, 'cards.json'))},'utf8'));\n`, { mode: 0o755 });
-  const env = { ...process.env, HOME: home, AUTOPILOT_DECISION_RECALL_FLEET_BIN: stub, AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-odr', AUTOPILOT_CONFIG_FILE: '/nonexistent-odr.json', AUTOPILOT_ALLOW_SCRATCH_CARD: '1', AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off' };
+  const env = { ...process.env, HOME: home, AUTOPILOT_DECISION_RECALL_FLEET_BIN: stub, AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-odr', AUTOPILOT_DECISION_RECALL_EMBED: 'off', AUTOPILOT_CONFIG_FILE: '/nonexistent-odr.json', AUTOPILOT_ALLOW_SCRATCH_CARD: '1', AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off' };
   for (const k of ['AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', 'XDG_CONFIG_HOME', 'AUTOPILOT_DECISION_RECALL', 'AUTOPILOT_DECISION_RECALL_LEDGER']) delete env[k];
   return {
     env, repo,

@@ -94,7 +94,11 @@ function main() {
   let input;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
   for (const body of bodiesOf(input)) {
-    const v = judge(body, (text) => dr.recall(text.replace(HEADER, ''), { env: process.env }));
+    const v = judge(body, (text) => {
+      const r = dr.recall(text.replace(HEADER, ''), { env: process.env });
+      for (const w of dr.warnings(r.notes)) process.stderr.write(`decision-recall-guard: ${w}\n`);
+      return r;
+    });
     if (v.block) { process.stderr.write(v.message); process.exit(2); }
   }
 }

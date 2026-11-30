@@ -18,7 +18,7 @@ fs.writeFileSync(stub, `#!/usr/bin/env node\nprocess.stdout.write(require('fs').
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 function run(input, extraEnv = {}) {
-  const env = { ...process.env, AUTOPILOT_DECISION_RECALL_FLEET_BIN: stub, AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-drg', AUTOPILOT_CONFIG_FILE: '/nonexistent-drg.json', ...extraEnv };
+  const env = { ...process.env, AUTOPILOT_DECISION_RECALL_FLEET_BIN: stub, AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-drg', AUTOPILOT_DECISION_RECALL_EMBED: 'off', AUTOPILOT_CONFIG_FILE: '/nonexistent-drg.json', ...extraEnv };
   delete env.AUTOPILOT_DECISION_RECALL_LEDGER;
   return spawnSync(process.execPath, [HOOK], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env });
 }

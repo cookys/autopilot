@@ -6,8 +6,10 @@
 //   (b) PM go-ledger: config key decision_recall_ledger or env AUTOPILOT_DECISION_RECALL_LEDGER (.md/.jsonl/.tsv, plain text, line by line); unset = skipped
 //   (c) hippo records: AUTOPILOT_RECALL_RECORDS_DIR, default ~/projects/pm/.hippo/records (same rule as hooks/past-reference-recall.js); absent dir = skipped
 // Similarity is an injectable backend: similarity(queryText, candidateTexts[]) -> number[] (one score per candidate, 0..1).
-// The default is the keyword backend (overlap coefficient). A backend that throws or returns a bad shape falls back to keywords
-// and leaves one warning line in notes. No network is touched here.
+// The default is the embedding backend (decision-recall-embed.js: bge-m3 on the fleet-internal hangar endpoint, vector cache in tmpfs);
+// any embedding failure falls back to the keyword backend (overlap coefficient) with one note "embedding 不可用: ...".
+// AUTOPILOT_DECISION_RECALL_EMBED=off uses keywords only. A backend that throws or returns a bad shape falls back to keywords
+// and leaves one warning line in notes.
 // Off: AUTOPILOT_DECISION_RECALL=off (enabled(env) === false).
 const fs = require('fs');
 const os = require('os');
@@ -154,7 +156,8 @@ function recall(question, opts = {}) {
     const texts = candidates.map((c) => c.text);
     let scores;
     try {
-      scores = (opts.similarity || keywordSimilarity)(q, texts);
+      const backend = opts.similarity || require('./decision-recall-embed.js').makeBackend({ env, keyword: keywordSimilarity });
+      scores = backend(q, texts, { notes, env });
       if (!Array.isArray(scores) || scores.length !== texts.length || scores.some((x) => typeof x !== 'number' || Number.isNaN(x))) throw new Error('bad similarity result');
     } catch (e) {
       notes.push(`similarity backend failed (${e.message}); fell back to keywords`);
@@ -171,9 +174,12 @@ function recall(question, opts = {}) {
   return result;
 }
 
+// Embedding warnings (stderr lines for open-decision and the hook).
+function warnings(notes) { return (notes || []).filter((n) => /^embedding 不可用|未索引/.test(n)); }
+
 // One stderr-ready line per hit.
 function describe(hit) {
   return `已有答覆 ${hit.card_id || `${hit.source}:${hit.ref}`}${hit.answer_id ? ` ${hit.answer_id}` : ''}：${hit.answer}`;
 }
 
-module.exports = { recall, describe, keywords, keywordSimilarity, enabled, THRESHOLD, MIN_SHARED, MAX_HITS };
+module.exports = { recall, describe, warnings, keywords, keywordSimilarity, enabled, THRESHOLD, MIN_SHARED, MAX_HITS };

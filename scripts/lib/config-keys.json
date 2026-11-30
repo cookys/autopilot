@@ -511,6 +511,54 @@
       "type": "string"
     },
     {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_recall_embed_url",
+      "default": "http://192.168.101.25:8078/v1/embeddings",
+      "readers": [
+        "scripts/lib/decision-recall-embed.js"
+      ],
+      "relates": [
+        "AUTOPILOT_DECISION_RECALL",
+        "AUTOPILOT_DECISION_RECALL_EMBED",
+        "AUTOPILOT_DECISION_RECALL_EMBED_URL"
+      ],
+      "summary": "URL of the fleet-internal OpenAI-compatible embeddings endpoint (bge-m3, 1024 dims) decision-recall uses for similarity; unreachable = keyword fallback with a warning.",
+      "type": "string"
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_DECISION_RECALL_EMBED",
+      "default": null,
+      "readers": [
+        "scripts/lib/decision-recall-embed.js"
+      ],
+      "relates": [
+        "decision_recall_embed_url"
+      ],
+      "summary": "off makes decision-recall use the keyword backend only (no embedding request)."
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_DECISION_RECALL_EMBED_URL",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/decision-recall-embed.js"
+      ],
+      "relates": [
+        "decision_recall_embed_url"
+      ],
+      "note": "Overrides config decision_recall_embed_url (embeddings endpoint URL)."
+    },
+    {
       "kind": "env",
       "audience": "internal",
       "doc": "docs/guide/settings-reference.md",

@@ -14,6 +14,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `audit-log` | PostToolUse<br>未驗證 | — | — | — |
 | `awaiting-owner` | Notification, PermissionRequest, SessionEnd, Stop, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
 | `bash-test-timeout-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `bash-workdir-prefix` | PreToolUse<br>未驗證 | — | — | — |
 | `bg-quiet-sweep` | Stop, UserPromptSubmit<br>未驗證 | — | — | — |
 | `claude-home-read-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `cn-cli-outbound-guard` | PreToolUse<br>未驗證 | — | — | — |

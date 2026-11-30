@@ -95,3 +95,35 @@ test('no handoff file: one line says so, resume still delivered', () => {
     assert.ok(/handoff[^\n]*(沒有|找不到|讀不到)/.test(out));
   } finally { f.cleanup(); }
 });
+
+test('a 50 KB appended handoff: the NEWEST section survives the 8000 cap, the oldest is dropped, title kept', () => {
+  const ID_NEW = '01M8Q6MC8DA2D3KCKFTXQZWP6A';
+  let body = '# PM handoff\n';
+  for (let i = 0; i < 60; i++) body += `## 11-29 舊段 ${i}\n${'舊內容 '.repeat(300)}\n`;
+  body += `## 12-01 05:4x 追加\n在途 ${ID_NEW}\n`;
+  assert.ok(body.length > 50000);
+  const f = fixture([['pm.md', body]]);
+  try {
+    const out = block(f.env, 'clear', resume('UNLANDED 無', [ID_NEW]));
+    assert.ok(out.includes('12-01 05:4x 追加') && out.includes(ID_NEW), 'newest section is injected');
+    assert.ok(out.includes('# PM handoff'), 'title kept');
+    assert.ok(out.includes('[...舊段略'), 'drop marker present');
+    assert.ok(!out.includes('11-29 舊段 0\n'), 'oldest section dropped');
+  } finally { f.cleanup(); }
+});
+
+test('the missing-id check still reads the WHOLE handoff, not the capped text', () => {
+  const OLD_ID = '01M8BRKSWB8GGBFWMGJ4M9PZ6B';
+  let body = `## 11-29 舊段\n舊單 ${OLD_ID}\n${'x'.repeat(30000)}\n## 12-01 新段\n新\n`;
+  const f = fixture([['pm.md', body]]);
+  try {
+    const out = block(f.env, 'clear', resume('UNLANDED 無', []));
+    assert.match(out, /handoff 提到但 resume 沒有的單號：.*01M8BRKSWB8GGBFWMGJ4M9PZ6B/);
+  } finally { f.cleanup(); }
+});
+
+test('capHandoff: a single oversized newest section keeps its tail', () => {
+  const { capHandoff } = require('../lib/pm-resume.js');
+  const out = capHandoff(`# t\n## a\n${'y'.repeat(20000)}END_MARK\n`, 8000);
+  assert.ok(out.length <= 8200 && out.includes('END_MARK'));
+});

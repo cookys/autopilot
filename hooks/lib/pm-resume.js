@@ -131,6 +131,28 @@ function capResumeSections(out, { softCapChars = 1500, maxRowChars = 400 } = {})
 }
 
 // Returns the text to append to the session context ('' only when the source is not one of the four).
+const HANDOFF_MAX = 8000;
+
+// A PM handoff is appended to, so the newest sections are at the END. Keep the file's title lines, then the newest
+// `## ` sections that fit; older ones are dropped with a marker. A single newest section larger than the budget keeps its tail.
+function capHandoff(text, max) {
+  if (text.length <= max) return text;
+  const parts = text.split(/^(?=## )/m);
+  const head = parts[0].startsWith('## ') ? '' : parts.shift();
+  const marker = (n) => `\n[...舊段略 ${n} 段]\n`;
+  const budget = max - head.length - marker(parts.length).length;
+  const kept = [];
+  let used = 0;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (used + parts[i].length > budget) break;
+    kept.unshift(parts[i]);
+    used += parts[i].length;
+  }
+  if (!kept.length && parts.length) kept.push(parts[parts.length - 1].slice(-Math.max(budget, 0)));
+  const dropped = parts.length - kept.length;
+  return head + (dropped ? marker(dropped) : '') + kept.join('');
+}
+
 function buildResumeBlock(payload, { env = process.env, runner, fromCache = false } = {}) {
   const source = String(payload.source || '');
   if (!SOURCES.has(source)) return '';
@@ -184,10 +206,10 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const resumeIds = new Set(out.match(tokenRe) || []);
     const missing = [...new Set(handoff.match(tokenRe) || [])].filter(id => !resumeIds.has(id));
     if (missing.length) warnings.push(`⚠ handoff 提到但 resume 沒有的單號：${missing.join(' ')}`);
-    const note = file ? `<handoff path="${path.join(dir, file)}">\n${handoff.length > 8000 ? handoff.slice(0, 8000) + '\n[...cut]' : handoff}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
+    const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
     return `\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}\n</fleet-pm-resume>\n${note}`;
   }
   return `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${source === 'compact' ? digestResume(out, { maxChars: 1500 }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 })}\n</fleet-pm-resume>`;
 }
 
-module.exports = { buildResumeBlock, seatFromAddress, resolveSeat, readMarker, writeMarker, digestResume, capResumeSections, SOURCES, ID_RE };
+module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, readMarker, writeMarker, digestResume, capResumeSections, SOURCES, ID_RE };

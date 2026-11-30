@@ -12,10 +12,10 @@ function collect({ seat, timeoutMs, cwd, env }) {
     try {
       const j = JSON.parse(r.stdout);
       const list = Array.isArray(j) ? j : (j.tasks || []);
-      const mine = list.filter((t) => JSON.stringify(t).includes(seat) && !/^(done|accepted|cancel)/i.test(String(t.status || '')));
-      const rows = mine.map((t) => `${t.id || ''} ${t.status || ''} ${t.title || t.summary || ''}`);
+      const mine = list.filter((t) => JSON.stringify(t).includes(seat) && !/^(done|accepted|cancel|failed|rejected)/i.test(String(t.state || '')));
+      const rows = mine.map((t) => `${t.task_id || ''} ${t.state || ''} ${t.title || ''}`);
       sources.tasks = { status: 'ok', ...quota(rows, 20) };
-      for (const t of mine) if (ID_RE.test(String(t.id))) { ID_RE.lastIndex = 0; if (!openIds.includes(t.id)) openIds.push(t.id); } else ID_RE.lastIndex = 0;
+      for (const t of mine) if (ID_RE.test(String(t.task_id))) { ID_RE.lastIndex = 0; if (!openIds.includes(t.task_id)) openIds.push(t.task_id); } else ID_RE.lastIndex = 0;
     } catch { sources.tasks = { status: 'unavailable', reason: 'bad json' }; }
   }
   sources.git = gitSource(o);

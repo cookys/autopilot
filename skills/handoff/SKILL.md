@@ -14,141 +14,60 @@ Mid-work session continuation handoff. handoff 只帶對話殘留，工作狀態
 
 Triggered by "寫 handoff", "寫 handover", "ctx 太滿", "context 快滿", "clear session 後繼續", "write a handoff", or "hand off to the next session".
 
-1. **Collect State Mechanically**:
-   Run commands to collect context:
-   ```bash
-   git branch --show-current
-   git log --oneline -5
-   git status --porcelain | head -20
-   git stash list | head -3
-   <plugin>/scripts/resolve-project-paths.sh --target "$(git rev-parse --show-toplevel)"
-   # then, with the resolved projects_dir (`none` ⇒ skip this line):
-   ls <projects_dir> | grep -v _archive | head
-   # Also check open task list if the harness shows one
+The script writes the machine part (in-flight tickets, git state, last operator words) by itself. You only hand in the model part, as one JSON, through `handoff-note`; never hand-write the whole markdown file and never append to an old one.
+
+1. **Sweep the session before drafting** (routes durable content out; a handoff is a snapshot and gets replaced):
+   sweep the session with the source list in [`references/knowledge-routing.md`](../../references/knowledge-routing.md) §3.1 and route each hit per §3 now
+   (`<plugin>/scripts/resolve-knowledge-routing.sh --target "$(git rev-parse --show-toplevel)"` resolves this project's sinks; `none` means no such sink, so say so instead of creating one).
+   A fact or gotcha goes to `learn`, a reusable procedure to `distill`, a binding rule to the resolved `discipline_target`, a real problem you will not fix now to the resolved `backlog_path`. Call those skills; do not implement routing here. Then `traps` cites what you landed instead of restating it.
+
+2. **Write the JSON** to a scratch file (five fields, 1800 chars at most in total):
+
+   ```json
+   {
+     "intent": "one sentence, 20-240 chars: what the seat is doing and why (required for the PM seat)",
+     "next_steps": [
+       {"kind": "act",  "text": "the concrete next command or edit", "ref": "<in-flight ticket id>"},
+       {"kind": "wait", "text": "what you wait for", "who": "<who owes it>"}
+     ],
+     "decisions": [{"text": "settled, do not reopen", "ref": "<ticket id | commit sha | op:<n>>"}],
+     "traps": ["gotcha that would burn the next reader"],
+     "open_questions": ["unresolved question"]
+   }
    ```
 
-2. **Determine Handoff Path**:
-   - Active project: `<projects_dir>/<project>/HANDOFF.md` — `projects_dir` from step 1's
-     `resolve-project-paths.sh`, **not** a literal `docs/`
-   - `projects_dir: none`, or no active project under it: the **manual route already
-     defined below** — the path `node <plugin>/scripts/resolve-repo-placement.js handoff --route manual` prints. Do not invent a
-     doc root; a handoff nobody can find is worse than one outside the repo.
-   - A context-budget T2/T3 message names a session handoff path (`$XDG_RUNTIME_DIR/autopilot/handoff/<session_id>.md`):
-     write the handoff there (the `context-land-gate` Stop hook looks for it, and blocks stopping until it is newer than the fire).
-   - Repo not writable or no repo: the path `node <plugin>/scripts/resolve-repo-placement.js handoff --route manual` prints
+   Rules the script enforces: no placeholders (`無`, `略`, `見 fleet pm resume`, ...); every `decisions` item has a `ref`; a `wait` item needs only `who`; when every next step is an `act`, at least one carries a ticket id that is in the live sections; a ticket id not in the live sections is rejected (only a warning when the fleet list was cut at 500 or unavailable); when open work changed since the previous handoff you cannot re-file the previous model part verbatim; no host names or IPs (the scrub rejects them). Operator words after the handoff outrank `intent`.
 
-2.5. **Sweep the session, not just the document** (do this BEFORE drafting step 3):
-
-   Step 3.5 below walks the document you are about to write. That catches only durable content you
-   already thought to put in it — a gotcha hit at turn 40 and never written down reaches neither.
-   So sweep the **session** first, using the source list in
-   [`references/knowledge-routing.md`](../../references/knowledge-routing.md) §3.1, and route each
-   hit per §3 **now**. Then `## 陷阱` cites what you landed (a path, or the memory slug) instead of
-   restating it, and step 3.5 becomes a completeness check rather than the sweep itself.
-
-   Resolve the sinks first — **this project's**, which are usually not this plugin's:
+3. **Hand it in**:
 
    ```bash
-   <plugin>/scripts/resolve-knowledge-routing.sh --target "$(git rev-parse --show-toplevel)"
+   node <plugin>/scripts/handoff-note.js --seat <seat member, e.g. pm--claude> --role <pm|worker> --trigger manual --json-file <scratch.json>
    ```
 
-   A role that comes back `none` means the project does not have that sink. Say so and put the
-   content in the handoff; do **not** create the directory the reference doc happens to name.
-
-3. **Generate Document**:
-   Draft the following verbatim in a temporary body file, then detect the target repo's store with
-   `node <plugin>/scripts/project-record.js --target <repo> where`. For `files` (no store), write
-   it directly to the step 2 path: if `HANDOFF.md` already exists, REPLACE it (a handoff is a
-   snapshot, not a log) and note the replacement in the reply. For `hippo`, `hippo-problems`, or
-   `spool`, write through the store instead:
-
-   ```bash
-   node <plugin>/scripts/project-record.js --target <repo> handoff new --title <t> --area handoff --origin manual --body-file <f>
-   ```
-
-   Use `--origin project-file` for project handoff files under `project/handoff/`. Keep the
-   draft for step 3.5; report the store result, including any spool or problem warning. Do not
-   fall back to a direct write when a configured store is degraded.
-
-   ```markdown
-   ## 目標
-   [One-sentence goal of the interrupted work]
-
-   ## 現況
-   [Branch, last commit SHA+subject, dirty files, what is DONE vs IN-FLIGHT]
-
-   ## 已決事項(不重議)
-   - [Decision 1] — [One-line rationale]
-   - [Decision 2] — [One-line rationale]
-
-   ## 下一步
-   1. [CONCRETE command or file edit to start with]
-   2. [Subsequent concrete step]
-
-   ## 驗證方式
-   [Commands and expected output proving work is done]
-
-   ## Read-order
-   1. /absolute/path/to/file1 — [Why to read first]
-   2. /absolute/path/to/file2 — [Why to read second]
-   3. /absolute/path/to/file3 — [Why to read third]
-
-   ## 陷阱
-   - [Gotchas discovered this session that would burn a later reader of this backup]
-   ```
-
-   **Completeness & PM 席接續表**:
-   - **一般席**: handoff 必須包含「目標」「現況」「下一步」三段且皆非空；「現況」提到的 worktree 都要已 commit（`git status --porcelain` 為空，或每個髒檔都列在「現況」裡）。
-   - **PM 席**: 另需「## 接續表」區塊，以下五個鍵全部要在：`operator_thread`、`artifacts`、`pending_rulings`、`subagent_outputs`、`card_notes`（`card_notes` 要含 `executor` 子欄）。值可以寫明確的「無」，不能空白，也不能缺鍵。其中 `pending_rulings` 清空前必須是空的（值必須寫「無」，有待決裁定就不能清空）。
-   - **新鮮度**: handoff 的 mtime 要新於最近一筆人類使用者回合，也要新於 `last_restart_at_ms`；過時就先重寫再清空。
-   - **接續第一步**: `/clear` 後的新 context 不會注入未回訊息清單，接續第一步要先跑 `fleet recent`（`unseen_only`）。
-
-   PM 席「## 接續表」可照抄範例：
-   ```yaml
-   ## 接續表
-   operator_thread: <串接脈絡或 無>
-   artifacts: <產出檔案/路徑或 無>
-   pending_rulings: 無（清空前必須是空的）
-   subagent_outputs: <子代理回報或 無>
-   card_notes:
-     executor: <地址或 無>
-   ```
-
-3.5. **Route the durable content out** (a handoff is a snapshot and gets deleted — Resume Mode step 5.
-   Anything left only in it is scheduled for destruction):
-
-   Walk the document you just drafted **段-by-段** (step 2.5 already swept the session; this pass
-   catches what the draft itself surfaced) and ask of each one:
-
-   > **「這條超出本次交接嗎?」**
-
-   A 段 that is only true of this interruption (current branch, in-flight diff, the next command)
-   stays in HANDOFF.md and dies with it — correct. A 段 that would still be worth knowing on a
-   *different* task is durable content sitting in a temporary file, and must be routed **now**, per
-   the destination table in
-   [`references/knowledge-routing.md`](../../references/knowledge-routing.md) §3:
-
-   | Durable content | Route to |
-   |---|---|
-   | A fact or gotcha (typically from `## 陷阱`) | `learn` skill |
-   | A reusable multi-step procedure | `distill` skill |
-   | A rule that binds future sessions rather than being looked up | the resolved `discipline_target` |
-   | A real problem you are deliberately not fixing now | the resolved `backlog_path` — one row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence at the pointer |
-
-   Call those skills; **do not implement routing logic here.** Handoff's job is to notice that a 段 is
-   durable, not to decide where it lands — that decision is the routing doc's, and the write contract
-   (including `.claude/knowledge/`'s `git add -f` promotion) is `learn`'s.
-
-   Report what you routed in step 4 so the user can see what outlived the handoff.
+   Exit 0 prints the written file; exit 2 names each failing field and why: fix those and run again (nothing was written). `--trigger stop` is what the Stop gate's message asks for.
 
 4. **Response to User**:
-   Reply with the file path, and a reminder that the machine snapshot (`handoff_inject`, see hooks/README.md) is a backup. For the PM seat (or when no fleet seat is resolved), include the paste-ready line: `read <path> 接續`. For non-PM fleet seats, do **not** relay a restart line to the operator — `context-land-gate` dispatches the restart task to hangar automatically. Use this handoff to resume after `/clear`; auto-compact is only a safety net.
+   Reply with the written file path. For the PM seat (or when no fleet seat is resolved), include the paste-ready line: `read <path> 接續`. For non-PM fleet seats, do **not** relay a restart line to the operator; `context-land-gate` dispatches the restart task to hangar automatically. Use this handoff to resume after `/clear`; auto-compact is only a safety net.
+
+### 接續表 (compat read, one version only; removed in P5)
+
+Old PM handoffs carry a `## 接續表` block with these keys. New handoffs do not write it; a resumed seat may still read it from an old file. Keys: `operator_thread`, `artifacts`, `pending_rulings`, `subagent_outputs`, `card_notes` (with an `executor` sub-field).
+
+```yaml
+## 接續表
+operator_thread: <thread or 無>
+artifacts: <paths or 無>
+pending_rulings: 無
+subagent_outputs: <reports or 無>
+card_notes:
+  executor: <address or 無>
+```
 
 ## Resume Mode
 
 Triggered by "read ...HANDOFF.md 接續" or "接手上個 session" or "resume from handoff".
 
-1. Read the handoff file.
+1. Read the handoff file (the seat's newest: `<handoff root>/<seat>/LATEST_WITH_NOTE`, or the path the operator named).
 2. Verify state against reality:
    ```bash
    git log -1

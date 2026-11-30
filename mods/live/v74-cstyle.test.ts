@@ -138,12 +138,15 @@ async function host($, on, opts: { cols?: number; rows?: number; store?: Map<str
   }
 }
 
-test('c-style: 209x50 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
+// One host() per test: hooks (mock.clock, on(...)) may only register before the first $ call,
+// so the style-D and style-C passes at one size are separate tests (B120 dropped the v toggle).
+test('c-style: 209x50 defaults to style D with the card header', async ($, on) => {
   const h = await host($, on, { cols: 209, rows: 50 })
-  const styleD = text(await h.draw())
-  expect(styleD).toContain('卡 #01 / 3')
-
+  expect(text(await h.draw())).toContain('卡 #01 / 3')
   await h.close()
+})
+
+test('c-style: 209x50 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
   const c = await host($, on, { cols: 209, rows: 50, style: 'C' })
   const styleC = text(await c.draw())
   expect(styleC).toContain('第 1 張，共 3 張')
@@ -158,12 +161,13 @@ test('c-style: 209x50 shows question, all options, recommendation, count, 1-line
   await c.close()
 })
 
-test('c-style: 120x30 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
+test('c-style: 120x30 defaults to style D with the card header', async ($, on) => {
   const h = await host($, on, { cols: 120, rows: 30 })
-  const styleD = text(await h.draw())
-  expect(styleD).toContain('卡 #01 / 3')
+  expect(text(await h.draw())).toContain('卡 #01 / 3')
   await h.close()
+})
 
+test('c-style: 120x30 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
   const c = await host($, on, { cols: 120, rows: 30, style: 'C' })
   const styleC = text(await c.draw())
   expect(styleC).toContain('第 1 張，共 3 張')

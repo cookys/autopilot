@@ -348,11 +348,11 @@ test('decide keys: a-e pick an option of the focused card, a letter past its opt
   expect(r.nav.picks).toEqual({ 'd-89fe394f': 1 })
   const none = press('Enter', NO_NAV, C160)
   expect(none.effect).toBe(null)
-  const sent = press('s', r.nav, C160)
+  const sent = press('Enter', r.nav, C160)
   expect(sent.effect?.kind).toBe('send')
   expect((sent.effect as { line: string }).line.startsWith('d-89fe394f｜')).toBe(true)
   expect(sent.nav.hold).toEqual({ 'd-89fe394f': nowMs })
-  expect(press('s', sent.nav, C160).effect).toBe(null) // already held: no second send
+  expect(press('Enter', sent.nav, C160).effect).toBe(null) // already held: no second send
   expect(press('a', sent.nav, C160).nav.picks).toEqual({ 'd-89fe394f': 1 }) // a held card takes no pick
   const late = press('u', sent.nav, C160, nowMs + 10000)
   expect(late.effect).toBe(null)
@@ -378,13 +378,13 @@ test('decide keys: m opens the note mode; digits and letters are text until Ente
   expect(routeKey('2', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false }).kind).toBe('none') // outside text mode the page digit wins again; selecting the current page is idempotent
 })
 
-test('decide keys: h l move between cards (clamped), z folds, f fills the prompt without sending', () => {
-  let n = press('l', NO_NAV, C160).nav
+test('decide keys: j k move between cards (clamped), z folds, f fills the prompt without sending', () => {
+  let n = press('j', NO_NAV, C160).nav
   expect(n.cursor).toBe(1)
-  n = press('l', press('l', n, C160).nav, C160).nav
+  n = press('j', press('j', n, C160).nav, C160).nav
   expect(n.cursor).toBe(2)
-  expect(press('h', n, C160).nav.cursor).toBe(1)
-  expect(press('h', NO_NAV, C160).nav.cursor).toBe(0)
+  expect(press('k', n, C160).nav.cursor).toBe(1)
+  expect(press('k', NO_NAV, C160).nav.cursor).toBe(0)
   expect(press('z', NO_NAV, C160).nav.folded).toBe(true)
   const f = press('f', NO_NAV, C160)
   expect(f.effect?.kind).toBe('fill')
@@ -392,21 +392,18 @@ test('decide keys: h l move between cards (clamped), z folds, f fills the prompt
   expect(f.nav.hold).toBe(undefined)
 })
 
-test('decide keys: an old 6-option card — j moves the focus to option 6, Enter picks it, a second Enter sends, k leaves; a-e never reach it', () => {
+test('decide keys: an old 6-option card — options 6+ are read-only (B120): no key picks the 6th, j/k move the card, Enter sends the pick', () => {
   const c = ctxOf(80, 24, live(old6), con([], []))
   expect(press('f', NO_NAV, c).effect).not.toBe(null) // sanity: fill works on this card
-  let r = press('j', NO_NAV, c)
-  expect(r.nav.opt).toBe(5)
-  expect(press('j', r.nav, c).nav.opt).toBe(5)
-  r = press('s', r.nav, c)
-  expect(r.effect).toBe(null)
-  expect(r.nav.picks).toEqual({ 'd-2b7710cc': 5 })
-  const s = press('s', r.nav, c)
+  expect(press('j', NO_NAV, c).nav.opt).toBe(null) // the option cursor is gone: j never lands on the 6th option
+  expect(press('j', NO_NAV, c).nav.cursor).toBe(0) // one card only: the card cursor has nowhere to go
+  expect(press('k', NO_NAV, c).nav.opt).toBe(null)
+  const r = press('b', NO_NAV, c)
+  expect(r.nav.picks).toEqual({ 'd-2b7710cc': 1 })
+  const s = press('Enter', r.nav, c)
   expect(s.effect?.kind).toBe('send')
-  expect(press('k', r.nav, c).nav.opt).toBe(null)
   expect(press('f', NO_NAV, c).nav.picks).toEqual({})
   expect(press('a', NO_NAV, c).nav.picks).toEqual({ 'd-2b7710cc': 0 })
-  expect(press('j', NO_NAV, C160).nav.opt).toBe(null) // a card with 5 options or fewer has no option 6
 })
 
 // Changing this order needs the operator's confirmation first (PM 01M7PCAA).
@@ -429,7 +426,7 @@ test('decide card answer-area order is background < blocks < options < advice < 
   }
 })
 
-test('v74 boxed decide scrolls card detail on ArrowDown/PageDown and resets on p/n', () => {
+test('v74 boxed decide scrolls card detail on ArrowDown/PageDown and resets on j/k', () => {
   // 已改為雙欄
   const longBg = Array.from({ length: 16 }, (_, i) => `背景第 ${i + 1} 段說明文字`).join('；')
   const cards = [
@@ -480,8 +477,8 @@ test('v74 boxed decide scrolls card detail on ArrowDown/PageDown and resets on p
   draw(curNav)
   expect(pendingScroll.detail.offset).toBe(bottom - 1)
 
-  // p/n switches card and resets detail scroll to 0
-  const nAct = routeKey('n', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })
+  // j/k switches card and resets detail scroll to 0
+  const nAct = routeKey('j', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })
   expect(nAct).toEqual({ kind: 'move', by: 1 })
   curNav = decideReduce(curNav, nAct, {
     live: live(), console: con([], []), size: { cols: 120, rows: 14 }, t, nowMs,

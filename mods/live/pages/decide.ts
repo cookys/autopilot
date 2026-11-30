@@ -165,15 +165,10 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
       if (at < 0 || at >= Math.min(d.options.length, MAX_OPTS)) return same({})
       return same({ picks: { ...nav.picks, [d.id]: at }, opt: null })
     }
-    case 'move': {
-      if (d === null || d.options.length <= MAX_OPTS) return same({})
-      const last = d.options.length - 1
-      const next = key.by === 1 ? (nav.opt === null ? MAX_OPTS : Math.min(last, nav.opt + 1)) : nav.opt === null || nav.opt <= MAX_OPTS ? null : nav.opt - 1
-      return same({ opt: next })
-    }
+    // B120: j/k always move the card; options past the fifth (a live-card fossil) are read-only — no key selects them (design §1)
+    case 'move': return same({ cursor: key.by === 1 ? Math.min(Math.max(0, m.all.length - 1), cursor + 1) : Math.max(0, cursor - 1), opt: null, detailOffset: 0 })
     case 'submit': {
       if (d === null || d.id === null || heldNow || sentNow) return same({})
-      if (nav.opt !== null && decidePick(d, nav) !== nav.opt) return same({ picks: { ...nav.picks, [d.id]: nav.opt } }) // an old 6th option: the first Enter selects it, the second sends
       const line = decideLine(d, nav)
       if (line === null) return same({})
       return { nav: { ...nav, cursor, hold: { ...(nav.hold ?? {}), [d.id]: nowMs } }, effect: { kind: 'send', id: d.id, line } }

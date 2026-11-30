@@ -123,7 +123,7 @@ test('v7.4 frame: ui.scroll by=50 scrolls detail without changing card, by=-50 r
   await h.close()
 })
 
-test('v7.4 frame: ui.focus step scrolls detail 1 line without changing card, key(n) resets scroll', async ($, on) => {
+test('v7.4 frame: ui.focus step scrolls detail 1 line without changing card, key(j) resets scroll', async ($, on) => {
   const h = await host($, on)
   const before = text(await h.draw())
   expect(before).toContain('卡 #01 / 5')
@@ -139,7 +139,7 @@ test('v7.4 frame: ui.focus step scrolls detail 1 line without changing card, key
   expect(afterFocus).toContain('卡 #01 / 5')
   expect(afterFocus).toContain('↑ 上面還有 1 行')
 
-  const nextCard = text(await h.key('n'))
+  const nextCard = text(await h.key('j'))
   expect(nextCard).toContain('卡 #02 / 5')
   expect(nextCard).not.toContain('上面還有')
 

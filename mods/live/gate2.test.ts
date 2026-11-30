@@ -126,7 +126,7 @@ test('gate2 item 3: no drawn row has both hint forms ("x: label" and "[x] label"
     }
   }
   expect(bad).toEqual([])
-  expect(pageHotkeys('decide')).toContain('l')
+  expect(pageHotkeys('decide')).toContain('j')
 })
 
 // ---- item 4 ----
@@ -168,14 +168,14 @@ void displayWidth
 import { lineTotal } from './pages/rows'
 import { decidePage } from './pages/decide'
 
-test('gate2 item 7: only the rendered action rows bind a [x] hint; a body row quoting "[s] ..." near the strip stays text', () => {
-  const body = Array.from({ length: 27 }, (_, i) => [{ text: i === 26 ? '[l] quoted in the body' : 'body ' + i }])
-  const page: Page = { id: 'decide', key: '2', title: 'x', framed: true, render: () => ({ body, actions: [[{ text: '[h] real action' }]] }) }
+test('gate2 item 7: only the rendered action rows bind a [x] hint; a body row quoting "[k] ..." near the strip stays text', () => {
+  const body = Array.from({ length: 27 }, (_, i) => [{ text: i === 26 ? '[k] quoted in the body' : 'body ' + i }])
+  const page: Page = { id: 'decide', key: '2', title: 'x', framed: true, render: () => ({ body, actions: [[{ text: '[j] real action' }]] }) }
   const rows = hostRows('decide', 160, 32, { pages: [...PAGES.filter(p => p.id !== 'decide').map(p => ({ ...p, framed: true as const })), { ...page }], pageId: 'decide', rows: 32 })
   const quoted = rows.find(r => r.text.includes('quoted in the body')) as { buttons: Node[] }
-  expect(quoted.buttons.filter(b => b.props.hotkey === 'l')).toEqual([])
+  expect(quoted.buttons.filter(b => b.props.hotkey === 'k')).toEqual([])
   const act = rows.find(r => r.text.includes('real action')) as { buttons: Node[] }
-  expect(act.buttons.some(b => b.props.hotkey === 'h')).toBe(true)
+  expect(act.buttons.some(b => b.props.hotkey === 'j')).toBe(true)
 })
 
 test('gate2 item 8: the strip never has a label-less Button; 0 keeps its Button at every width; under 66 columns the strip splits onto two rows', () => {

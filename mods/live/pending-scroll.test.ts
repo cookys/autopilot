@@ -120,7 +120,7 @@ test('pending scroll: a long question, background and option details reach the l
     const currentFooter = rows.slice(-3).map(text).join('\n')
     if (n === 0) footer = currentFooter
     expect(currentFooter).toBe(footer)
-    expect(text(rows[19])).toContain('[s]')
+    expect(text(rows[19])).toContain('送出已選')
     seen.push(...rows.map(text))
     if (!applyScroll(pendingScroll.detail, { by: 22, contentRows: 10000 })) break
   }

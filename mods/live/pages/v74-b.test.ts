@@ -27,8 +27,8 @@ test('v74-b: bottom border row embeds per-page hint above strip', () => {
   const border = rows[rows.length - 2].map(s => s.text).join('')
   const strip = rows[rows.length - 1].map(s => s.text).join('')
   expect(border.length).toBeGreaterThan(10)
-  expect(border).toContain('m 附註')
-  expect(border).toContain('m 附註')
+  expect(border).toContain('Enter 送出')
+  expect(border).toContain('j/k')
   expect(strip).toContain('2 待決')
 })
 

@@ -105,9 +105,9 @@ test('r4 arrows: up and down move the decide and todo cursor by one, and other p
   expect(v74ArrowFromScroll('fleet', -4)).toBeNull()
 })
 
-test('r4 hotkeys: a b c m s are letter buttons; Esc is the host key that closes the frame and returns the keyboard', () => {
+test('r4 hotkeys: a b c m j are letter buttons; Esc is the host key that closes the frame and returns the keyboard', () => {
   const hot = framed().filter(n => n.kind === 'Button' && n.props.hotkey !== undefined).map(n => n.props.hotkey)
-  for (const k of ['a', 'b', 'c', 'm', 's']) expect(hot).toContain(k)
+  for (const k of ['a', 'b', 'c', 'm', 'j']) expect(hot).toContain(k)
   expect(hot.every(k => /^[a-z0-9]$/.test(k))).toBe(true)
   expect(routeKey('Escape', { page: 'decide', paneFocus: true, focusedButton: true, textMode: false })).toEqual({ kind: 'close' })
 })

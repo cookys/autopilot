@@ -17,8 +17,9 @@ if (action === 'revoke') {
   try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
 } else {
   const answer = opts['--answer']; const sha = opts['--content-sha256']; const mode = opts['--mode'];
-  if (mode !== 'usage' || !answer || !/^[0-9a-f]{64}$/.test(sha || '')) {
-    console.error('Invalid mode, answer or content SHA-256'); process.exit(2);
+  const expires = opts['--expires-at'];
+  if (!['usage', 'hooks-read'].includes(mode) || (mode === 'hooks-read' && !(Date.parse(expires) > Date.now())) || !answer || !/^[0-9a-f]{64}$/.test(sha || '')) {
+    console.error('Invalid mode, answer, content SHA-256 or (hooks-read) --expires-at'); process.exit(2);
   }
   const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet', ['decision', 'verify', card, answer, '--content-sha256', sha], { encoding: 'utf8', timeout: 3000 });
   if (result.status !== 0) {
@@ -26,6 +27,6 @@ if (action === 'revoke') {
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  fs.writeFileSync(file, JSON.stringify({ card, answer, content_sha256: sha, mode, verified_at: new Date().toISOString() }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ card, answer, content_sha256: sha, mode, verified_at: new Date().toISOString(), ...(mode === 'hooks-read' ? { expires_at: new Date(expires).toISOString() } : {}) }), { mode: 0o600 });
   fs.chmodSync(file, 0o600);
 }

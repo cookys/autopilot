@@ -10,6 +10,8 @@ const path = require('node:path');
 
 const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc'.split(' '));
 const WRITE_COMMANDS = new Set('cp mv rsync'.split(' '));
+// hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
+const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
 function splitCommands(src) {
@@ -90,7 +92,16 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
   }
   return false;
 }
-function cardUsageAllowed() {
+// d-194fa034: read-only view of the own home's hook wiring (hooks/**, settings*.json, plugins/**/hooks/**); never a write.
+function hooksReadScope(p) {
+  const base = realOrLexical(path.join(process.env.HOME || require('node:os').homedir(), '.claude'));
+  if (!p.startsWith(base + path.sep)) return false;
+  const rel = path.relative(base, p).split(path.sep);
+  if (rel[0] === 'hooks') return true;
+  if (rel.length === 1) return /^settings[^/]*\.json$/.test(rel[0]);
+  return rel[0] === 'plugins' && rel.slice(1, -1).includes('hooks');
+}
+function cardGrantAllowed(wanted = 'usage') {
   const os = require('node:os');
   const { spawnSync } = require('node:child_process');
   const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'autopilot', 'card-exceptions');
@@ -102,7 +113,8 @@ function cardUsageAllowed() {
       const file = path.join(dir, name);
       const grant = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (grant.card !== name.slice(0, -5) || typeof grant.answer !== 'string' || !grant.answer ||
-          !/^[0-9a-f]{64}$/.test(grant.content_sha256) || grant.mode !== 'usage' || typeof grant.verified_at !== 'string') continue;
+          !/^[0-9a-f]{64}$/.test(grant.content_sha256) || grant.mode !== wanted || typeof grant.verified_at !== 'string') continue;
+      if (wanted === 'hooks-read' && !(Date.parse(grant.expires_at) > Date.now())) continue;   // hooks-read grants must carry a future expiry
       // Always re-verify with the courier: a grant file or its timestamp proves nothing by itself.
       const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet',
         ['decision', 'verify', grant.card, grant.answer, '--content-sha256', grant.content_sha256], { timeout: 3000 });
@@ -136,15 +148,16 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
-function targetDecision(raw, payload, { write = false } = {}) {
+function targetDecision(raw, payload, { write = false, hooksRead = true } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   const p = expand(raw, payload.cwd || process.cwd()); const homes = protectedHomes(); const root = configRoot(p, homes);
   if (!root) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
     if (exceptionAllows(p, own, write, mode)) return null;
-    if (!write && mode !== 'usage' && exceptionAllows(p, own, false, 'usage') && cardUsageAllowed()) return null;
+    if (!write && mode !== 'usage' && exceptionAllows(p, own, false, 'usage') && cardGrantAllowed('usage')) return null;
   }
+  if (!write && hooksRead && hooksReadScope(p) && cardGrantAllowed('hooks-read')) return null;
   return p;
 }
 function globCanReachClaude(pattern) { return /(?:^|\/)(?:\.claude|\*\*|\*)/.test(pattern || ''); }
@@ -296,11 +309,11 @@ function bashDecision(command, payload, depth = 0) {
     for (let i = 0; i < ws.length; i++) {
       const token = ws[i];
       if (['<', '>', '>>', '2>', '<<<'].includes(token) && ws[i + 1]) {
-        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write: token !== '<' && token !== '<<<' });
+        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write: token !== '<' && token !== '<<<', hooksRead: HOOKS_READ_SAFE.has(cmd) });
         if (target) return target;
       } else if (/^(?:\d*>>?|\d*<).+/.test(token)) {
         const m = token.match(/^(?:\d*>>?|\d*<)(.+)$/);
-        if (m) { const target = targetDecision(m[1], { ...payload, cwd }, { write: token.includes('>') }); if (target) return target; }
+        if (m) { const target = targetDecision(m[1], { ...payload, cwd }, { write: token.includes('>'), hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target; }
       }
     }
     const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd);
@@ -309,7 +322,7 @@ function bashDecision(command, payload, depth = 0) {
       for (const arg of operands.paths) {
         if (/^(?:\d*[<>])/.test(arg)) continue;
         if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
-        const target = targetDecision(arg, { ...payload, cwd }, { write }); if (target) return target;
+        const target = targetDecision(arg, { ...payload, cwd }, { write, hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target;
       }
     }
     const recursive = (['grep','egrep'].includes(cmd) && ws.some((x) => shortFlag(x, 'r') || shortFlag(x, 'R') || ['--recursive','--dereference-recursive'].includes(x)))

@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+'use strict';
+// Kimi clean-brief dispatch: the one entry that lets a NON-private lane's mechanical role reach the
+// Kimi broker. The Chinese-model gate (scripts/lib/cn-model-dispatch-gate.js) is not changed and not
+// loosened here; this script builds the only shape that gate can pass:
+//   1. a fresh sandbox outside every git work tree holding only the brief (the gate's cwd);
+//   2. a tier, a --source-repo (shingle check) and the clean-sandbox brief template;
+//   3. a one-commit send repo whose every file equals a gated file byte for byte (sha256 read back),
+//      because the broker clones a git repo into AUTOPILOT_KIMI_BROKER_WORK_ROOT (/srv/kimi-work).
+// Private lanes and any private-data job are refused at entry. Output is never merged: the result JSON
+// always carries needs_non_cn_review:true and the patch lands in --patch-out, not in any repo.
+//
+// Usage: node scripts/kimi-clean-dispatch.js --brief FILE --lane L --role R --tier T0|T1
+//          --source-repo DIR --no-private-data --out RESULT.json [--patch-out FILE] [--model M]
+//          [--timeout-s N] [--run-id ID] [--check-only]
+// Exit: 0 done (or check-only clean), 1 dispatched but not done, 2 refused before anything was sent, 64 usage.
+// Test seams (no real Kimi): AUTOPILOT_KIMI_BROKER_SOCK / _WORK_ROOT / AUTOPILOT_KIMI_GROUP_WRAPPER.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawnSync, execFileSync } = require('node:child_process');
+const gate = require('./lib/cn-model-dispatch-gate');
+const client = require('./lib/cursor-broker-client');
+const routingTable = require('./lib/routing-table');
+const dataClass = require('./lib/data-class-policy');
+const { localSandboxWorktreeParent } = require('./lib/local-sandbox-parent');
+const { REPO_SELECTING } = require('../src/status/git-env');
+
+const REVIEW_NOTE = 'Kimi (Moonshot) output: needs review by a non-CN engine before it enters any repo; this path never auto-merges.';
+const SEND_REPO_PREFIX = /^(?:\/run\/user\/\d+|\/dev\/shm|\/tmp)\//;
+const OPTS = new Set(['brief', 'lane', 'role', 'tier', 'source-repo', 'out', 'patch-out', 'model', 'timeout-s', 'run-id']);
+const FLAGS = new Set(['no-private-data', 'check-only']);
+
+class Refusal extends Error { constructor(cls, detail) { super(`kimi_clean_refused ${cls}: ${detail}`); this.cls = cls; } }
+
+function parseArgs(argv) {
+  const a = {};
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i].replace(/^--/, '');
+    if (!argv[i].startsWith('--')) throw new Refusal('usage', `unexpected argument ${argv[i]}`);
+    if (FLAGS.has(k)) { a[k] = true; continue; }
+    if (!OPTS.has(k) || argv[i + 1] === undefined) throw new Refusal('usage', `bad or valueless option ${argv[i]}`);
+    a[k] = argv[++i];
+  }
+  for (const k of ['brief', 'lane', 'role', 'tier', 'source-repo', 'out']) if (!a[k]) throw new Refusal('usage', `missing --${k}`);
+  return a;
+}
+
+// Entry exclusions: private lanes (pool_mech_route.private_lanes, data_class private, unregistered), non-mechanical roles,
+// jobs that read the operator's private data (declared by the caller), and a gate that has been switched off.
+function entryChecks(a, env) {
+  if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1') throw new Refusal('gate_off', 'AUTOPILOT_TEST_CN_GATE_OFF is set; this path always runs the real gate');
+  if (!a['no-private-data']) throw new Refusal('private_data_unattested', 'pass --no-private-data only for a job that reads no operator private data');
+  const cfg = routingTable.poolMechRoute();
+  const lane = a.lane.trim().toLowerCase();
+  if ((cfg.private_lanes || []).map((x) => String(x).toLowerCase()).includes(lane)) throw new Refusal('private_lane', `lane ${lane}`);
+  const info = dataClass.laneEntry(lane, dataClass.loadLanes());
+  if (info.data_class !== 'internal' || !info.registered) throw new Refusal('private_lane', `lane ${lane} is ${info.registered ? info.data_class : 'unregistered (treated as private)'}`);
+  if (!(cfg.roles || []).includes(a.role)) throw new Refusal('role_not_mechanical', `role ${a.role} (mechanical roles: ${(cfg.roles || []).join(', ')})`);
+  if (!['T0', 'T1'].includes(a.tier.toUpperCase())) throw new Refusal('tier', 'tier must be T0 or T1');
+}
+
+function listFiles(root) {
+  const out = new Map();
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (dir === root && e.name === '.git') continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.isFile() && !e.isSymbolicLink()) {
+        const buf = fs.readFileSync(full);
+        out.set(path.relative(root, full), { bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex') });
+      } else throw new Refusal('unexpected_entry', `non-regular entry ${path.relative(root, full)}`);
+    }
+  })(root);
+  return out;
+}
+const sameMap = (x, y) => x.size === y.size && [...x].every(([k, v]) => y.has(k) && y.get(k).sha256 === v.sha256 && y.get(k).bytes === v.bytes);
+const readback = (m) => [...m].sort().map(([file, v]) => ({ file, ...v }));
+
+function gitEnv() {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  for (const k of REPO_SELECTING) delete env[k];
+  return env;
+}
+const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { env: gitEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+
+function dispatch(a, env) {
+  entryChecks(a, env);
+  const model = a.model || client.brokerConfig('kimi', env).defaultModel;
+  client.validateModel(model, 'kimi');
+  const timeout = Number(a['timeout-s'] || 900);
+  if (!Number.isInteger(timeout) || timeout < 60 || timeout > 3600) throw new Refusal('usage', 'timeout-s must be an integer 60-3600');
+  const runId = a['run-id'] || `kc-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+  if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(runId)) throw new Refusal('usage', 'invalid run id');
+  const patchOut = a['patch-out'] || `${a.out}.patch`;
+
+  const parent = localSandboxWorktreeParent(env.XDG_RUNTIME_DIR || env.TMPDIR || '/tmp');
+  const stage = fs.mkdtempSync(path.join(parent, 'kimi-clean-'));
+  try {
+    // (1) gate the fresh sandbox: only the brief, outside every git work tree.
+    const work = path.join(stage, 'work');
+    fs.mkdirSync(work, { mode: 0o700 });
+    fs.copyFileSync(a.brief, path.join(work, 'brief.md'));
+    const gated = listFiles(work);
+    const files = [...gated.keys()].map((f) => path.join(work, f));
+    const verdict = gate.check({ runner: 'kimi', model, endpoint: 'kimi', cwd: work, files, tier: a.tier.toUpperCase(), sourceRepo: a['source-repo'], env });
+    if (!verdict.allowed) throw new Refusal('cn_gate', verdict.line);
+
+    // (2) the send repo: what the broker clones into the shared work root. Same bytes as the gated files, nothing else.
+    const send = path.join(stage, 'send');
+    fs.mkdirSync(send, { mode: 0o700 });
+    if (!SEND_REPO_PREFIX.test(`${fs.realpathSync(send)}/`)) throw new Refusal('send_path', 'send repo path could carry a host or account name; use XDG_RUNTIME_DIR, /dev/shm or /tmp');
+    git(send, ['init', '-q', '-b', 'main']);
+    for (const f of gated.keys()) fs.copyFileSync(path.join(work, f), path.join(send, f));
+    const sent = listFiles(send);
+    if (!sameMap(gated, sent)) throw new Refusal('send_set_mismatch', 'send repo files differ from the gated files');
+    git(send, ['add', '-A']);
+    git(send, ['-c', 'user.name=clean', '-c', 'user.email=clean@invalid', 'commit', '-q', '-m', 'brief']);
+    const sentAfterCommit = listFiles(send);
+    if (!sameMap(gated, sentAfterCommit)) throw new Refusal('send_set_mismatch', 'send repo changed after commit');
+    const base = {
+      schema: 'kimi-clean-dispatch/1', lane: a.lane.toLowerCase(), role: a.role, tier: a.tier.toUpperCase(),
+      engine: { runner: 'kimi', model }, needs_non_cn_review: true, review_note: REVIEW_NOTE, auto_merge: false,
+      gate_readback: { allowed: true, family: verdict.family, files_gated: readback(gated), files_sent: readback(sentAfterCommit), sets_equal: true },
+    };
+    if (a['check-only']) return { code: 0, result: { ...base, mode: 'check-only', sent: false } };
+
+    // (3) broker preflight, then the existing broker run through the group wrapper seam.
+    if (client.socketDenied('kimi', env)) throw new Refusal('broker_socket_denied', "run under the socket's group (e.g. sg lanegit -c ...)");
+    if (!client.brokerAvailable('kimi', { env })) throw new Refusal('broker_unavailable', 'kimi broker socket missing or quota exhausted');
+    const brokerOut = path.join(stage, 'broker.json');
+    const cmd = [process.execPath, path.join(__dirname, 'lib', 'cursor-broker-run.js'), send, path.join(work, 'brief.md'), model, String(timeout), runId, brokerOut, 'kimi']
+      .map((x) => `'${String(x).replace(/'/g, "'\\''")}'`).join(' ');
+    const r = spawnSync(env.AUTOPILOT_KIMI_GROUP_WRAPPER || 'sg', ['lanegit', '-c', cmd], { env, encoding: 'utf8', timeout: (timeout + 60) * 1000, maxBuffer: 16 * 1024 * 1024 });
+    let resp = null;
+    try { resp = JSON.parse(fs.readFileSync(brokerOut, 'utf8')); } catch { /* no broker result file */ }
+    if (resp && resp.verdict !== 'done') {
+      try { client.observeQuota('kimi', resp.verdict, resp); } catch { /* quota observation is best effort */ }
+    }
+    // (4) the returned work stays out of every repo: patch file only, flagged for non-CN review.
+    git(send, ['add', '-A']);
+    const patch = git(send, ['diff', '--cached', '--binary', 'HEAD']);
+    fs.writeFileSync(patchOut, patch, { mode: 0o600 });
+    const changed = git(send, ['diff', '--cached', '--name-only', 'HEAD']).split('\n').filter(Boolean);
+    const done = r.status === 0 && resp && resp.verdict === 'done';
+    return {
+      code: done ? 0 : 1,
+      result: {
+        ...base, mode: 'dispatch', sent: true, run_id: runId, broker_run_id: resp ? resp.run_id : null,
+        verdict: resp ? resp.verdict : null, reason: resp ? resp.reason : `broker run exit ${r.status}`,
+        ok: Boolean(done), patch: patchOut, patch_sha256: crypto.createHash('sha256').update(patch).digest('hex'), changed_files: changed,
+      },
+    };
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true }); // stage is the mkdtemp path created above
+  }
+}
+
+function main(argv, env = process.env) {
+  let a;
+  try { a = parseArgs(argv); } catch (e) { process.stderr.write(`${e.message}\n`); return 64; }
+  try {
+    const { code, result } = dispatch(a, env);
+    fs.writeFileSync(a.out, `${JSON.stringify(result, null, 1)}\n`, { mode: 0o600 });
+    process.stdout.write(`${result.mode} ok=${code === 0} needs_non_cn_review=true files_gated=${result.gate_readback.files_gated.length}\n`);
+    process.stderr.write(`${REVIEW_NOTE}\n`);
+    return code;
+  } catch (e) {
+    process.stderr.write(`${e instanceof Refusal ? e.message : `kimi_clean_refused internal: ${e.message}`}\n`);
+    return e instanceof Refusal && e.cls === 'usage' ? 64 : 2;
+  }
+}
+module.exports = { main, entryChecks, parseArgs, sameMap, listFiles, REVIEW_NOTE };
+if (require.main === module) process.exitCode = main(process.argv.slice(2));

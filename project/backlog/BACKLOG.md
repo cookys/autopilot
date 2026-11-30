@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0539 -->
+<!-- next-id: BL-0540 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2767,4 +2767,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: ready
 - **Effort**: M
 - **Source**: PM 裁示 01M8N51FG2Q8Z6S21RS9CZ2TFZ（c01 單 01M8MW4ADW 的合 main 項拆出）
+- **Pointer**: none
+
+### 席位啟動時預載常用 deferred 工具（ToolSearch、fleet MCP），免每次手動載入
+- **Id**: BL-0539
+- **Status**: open
+- **Since**: 2026-11-30
+- **Origin**: peer
+- **Reporter**: cookys/aimax395/pm--claude
+- **Report**: 01M8P90E5G97G3D86EXZH2K8XE
+- **Reply**: none
+- **Problem**: c01 單只交了目錄半（bash-workdir-prefix）。工具半（每個新 session 手動 ToolSearch 載入 fleet MCP 等 deferred 工具）repo 內無任何 hook／腳本處理，grep ToolSearch 於 hooks／scripts 只命中測試檔。
+- **Impact**: 每個新席位 session 仍要手動載入 fleet 工具才能回報；漏載會用錯的 shell fleet CLI（回覆落進無人讀的 inbox）。
+- **Trigger**: PM 確認範圍一行後開工；工具載入點要先查 SessionStart hook 能否預載 deferred 工具
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8P90E5G（c01 單 01M8MW4ADW 標題的工具半，未做）
 - **Pointer**: none

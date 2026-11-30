@@ -265,5 +265,9 @@
     "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred"],
     "private_allowed_engines": ["codex", "agy", "claude"],
     "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"
+  },
+  "kimi_scratch_lanes": {
+    "_comment": "Lanes allowed on kimi-clean-dispatch.js --from-scratch (lane-name regexes, lowercase). Private lanes are refused first. The game lead may register more race lanes here.",
+    "patterns": ["^aaa-race-[a-z0-9-]+$"]
   }
 }

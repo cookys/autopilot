@@ -80,6 +80,8 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `pm_terminal_guard` (config.json) | When true, the hook refuses fleet task cancel/accept/reject calls in a loop, substitution, pipe or string, with a non-literal or short id, or repeated in one command. | false | `AUTOPILOT_PM_TERMINAL_GUARD` |
 | `AUTOPILOT_PATROL_RETIRE_GUARD` | "1" turns the PreToolUse patrol-retire guard (`patrol-retire-guard`) on, "0" forces it off. | unset | `patrol_retire_guard` |
 | `patrol_retire_guard` (config.json) | When true, the hook refuses `CronDelete` / `systemctl --user disable\|stop` of a registered patrol job with no healthy replacement covering the same duty. | false | `AUTOPILOT_PATROL_RETIRE_GUARD`, `patrol_registry` |
+| `AUTOPILOT_KIMI_SCRATCH` | "1" enables the `scripts/kimi-clean-dispatch.js --from-scratch` entry, "0" forces it off. | unset | `kimi_scratch_entry` |
+| `kimi_scratch_entry` (config.json) | When true, `kimi-clean-dispatch.js --from-scratch` runs for lanes matching routing-table `kimi_scratch_lanes` (race lanes); output always needs non-CN review. | false | `AUTOPILOT_KIMI_SCRATCH` |
 | `patrol_registry` (config.json) | Path of the patrol registry JSON (`{"jobs":[{"id","kind","covers","period_s","retired_by_operator"}]}`). | unset | `patrol_retire_guard` |
 | `patrol_heartbeat_state` (config.json) | Path of the heartbeat state JSON (`_runs.<id>` = `{at,exit,rows,err_rows}`). | unset | `patrol_retire_guard` |
 | `AUTOPILOT_DECISION_GATE_GUARD` | "1" turns the PreToolUse decision-gate guard (`decision-gate-guard`) on, "0" forces it off. | unset | `decision_gate_guard` |

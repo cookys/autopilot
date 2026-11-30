@@ -10,9 +10,15 @@
 // Private lanes and any private-data job are refused at entry. Output is never merged: the result JSON
 // always carries needs_non_cn_review:true and the patch lands in --patch-out, not in any repo.
 //
+// From-scratch entry (--from-scratch, off by default: config kimi_scratch_entry or AUTOPILOT_KIMI_SCRATCH=1): for a
+// race lane's from-scratch build (allowlist routing-table.json kimi_scratch_lanes). The gate cwd is an empty directory
+// under AUTOPILOT_KIMI_BROKER_WORK_ROOT (/srv/kimi-work) holding only the brief, never git-initialised and never under
+// a git work tree; --source-repo (the race repo) is only compared by the gate's shingle check, no file of it is sent.
+// Any role (implementer included) is allowed on this entry only; the mechanical-role entry above is unchanged.
+//
 // Usage: node scripts/kimi-clean-dispatch.js --brief FILE --lane L --role R --tier T0|T1
 //          --source-repo DIR --no-private-data --out RESULT.json [--patch-out FILE] [--model M]
-//          [--timeout-s N] [--run-id ID] [--check-only]
+//          [--timeout-s N] [--run-id ID] [--check-only] [--from-scratch]
 // Exit: 0 done (or check-only clean), 1 dispatched but not done, 2 refused before anything was sent, 64 usage.
 // Test seams (no real Kimi): AUTOPILOT_KIMI_BROKER_SOCK / _WORK_ROOT / AUTOPILOT_KIMI_GROUP_WRAPPER.
 const fs = require('node:fs');
@@ -24,12 +30,14 @@ const client = require('./lib/cursor-broker-client');
 const routingTable = require('./lib/routing-table');
 const dataClass = require('./lib/data-class-policy');
 const { localSandboxWorktreeParent } = require('./lib/local-sandbox-parent');
+const { configPath } = require('./lib/config-path');
 const { REPO_SELECTING } = require('../src/status/git-env');
 
 const REVIEW_NOTE = 'Kimi (Moonshot) output: needs review by a non-CN engine before it enters any repo; this path never auto-merges.';
 const SEND_REPO_PREFIX = /^(?:\/run\/user\/\d+|\/dev\/shm|\/tmp)\//;
 const OPTS = new Set(['brief', 'lane', 'role', 'tier', 'source-repo', 'out', 'patch-out', 'model', 'timeout-s', 'run-id']);
-const FLAGS = new Set(['no-private-data', 'check-only']);
+const FLAGS = new Set(['no-private-data', 'check-only', 'from-scratch']);
+const SCRATCH_NOTE = 'From-scratch Kimi output: a non-CN engine (the game lead) must review it before anything is committed into the race repo; Kimi touched no repo, the patch exists only at --patch-out.';
 
 class Refusal extends Error { constructor(cls, detail) { super(`kimi_clean_refused ${cls}: ${detail}`); this.cls = cls; } }
 
@@ -48,15 +56,47 @@ function parseArgs(argv) {
 
 // Entry exclusions: private lanes (pool_mech_route.private_lanes, data_class private, unregistered), non-mechanical roles,
 // jobs that read the operator's private data (declared by the caller), and a gate that has been switched off.
+function scratchEnabled(env) {
+  if (env.AUTOPILOT_KIMI_SCRATCH === '1') return true;
+  if (env.AUTOPILOT_KIMI_SCRATCH === '0') return false;
+  try { return JSON.parse(fs.readFileSync(configPath({ env }), 'utf8')).kimi_scratch_entry === true; } catch { return false; }
+}
+
+// A directory is under a git work tree when it or any ancestor holds a .git (dir or file).
+function underGitTree(dir) {
+  for (let d = fs.realpathSync(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (d === path.dirname(d)) return '';
+  }
+}
+
 function entryChecks(a, env) {
+  if (a['from-scratch']) return scratchEntryChecks(a, env);
   if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1') throw new Refusal('gate_off', 'AUTOPILOT_TEST_CN_GATE_OFF is set; this path always runs the real gate');
   if (!a['no-private-data']) throw new Refusal('private_data_unattested', 'pass --no-private-data only for a job that reads no operator private data');
-  const cfg = routingTable.poolMechRoute();
+  const mech = routingTable.poolMechRoute();
   const lane = a.lane.trim().toLowerCase();
-  if ((cfg.private_lanes || []).map((x) => String(x).toLowerCase()).includes(lane)) throw new Refusal('private_lane', `lane ${lane}`);
+  if ((mech.private_lanes || []).map((x) => String(x).toLowerCase()).includes(lane)) throw new Refusal('private_lane', `lane ${lane}`);
   const info = dataClass.laneEntry(lane, dataClass.loadLanes());
   if (info.data_class !== 'internal' || !info.registered) throw new Refusal('private_lane', `lane ${lane} is ${info.registered ? info.data_class : 'unregistered (treated as private)'}`);
-  if (!(cfg.roles || []).includes(a.role)) throw new Refusal('role_not_mechanical', `role ${a.role} (mechanical roles: ${(cfg.roles || []).join(', ')})`);
+  if (!(mech.roles || []).includes(a.role)) throw new Refusal('role_not_mechanical', `role ${a.role} (mechanical roles: ${(mech.roles || []).join(', ')})`);
+  if (!['T0', 'T1'].includes(a.tier.toUpperCase())) throw new Refusal('tier', 'tier must be T0 or T1');
+}
+
+// From-scratch entry: same exclusions in the same order of strength (private lanes first), then the allowlist.
+function scratchEntryChecks(a, env) {
+  if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1') throw new Refusal('gate_off', 'AUTOPILOT_TEST_CN_GATE_OFF is set; this path always runs the real gate');
+  if (!scratchEnabled(env)) throw new Refusal('scratch_disabled', 'from-scratch entry is off (config kimi_scratch_entry or AUTOPILOT_KIMI_SCRATCH=1)');
+  if (!a['no-private-data']) throw new Refusal('private_data_unattested', 'pass --no-private-data only for a job that reads no operator private data');
+  const mech = routingTable.poolMechRoute();
+  const lane = a.lane.trim().toLowerCase();
+  if ((mech.private_lanes || []).map((x) => String(x).toLowerCase()).includes(lane)) throw new Refusal('private_lane', `lane ${lane}`);
+  const info = dataClass.laneEntry(lane, dataClass.loadLanes());
+  if (info.registered && info.data_class !== 'internal') throw new Refusal('private_lane', `lane ${lane} is ${info.data_class}`);
+  const patterns = ((routingTable.load().kimi_scratch_lanes || {}).patterns || []).map((p) => new RegExp(p));
+  if (!patterns.some((re) => re.test(lane))) throw new Refusal('lane_not_scratch', `lane ${lane} is not in routing-table kimi_scratch_lanes (race lanes only)`);
+  const roles = new Set([...(mech.roles || []), 'implementer']);
+  if (!roles.has(a.role)) throw new Refusal('role_not_allowed', `role ${a.role} (from-scratch roles: ${[...roles].join(', ')})`);
   if (!['T0', 'T1'].includes(a.tier.toUpperCase())) throw new Refusal('tier', 'tier must be T0 or T1');
 }
 
@@ -97,10 +137,18 @@ function dispatch(a, env) {
 
   const parent = localSandboxWorktreeParent(env.XDG_RUNTIME_DIR || env.TMPDIR || '/tmp');
   const stage = fs.mkdtempSync(path.join(parent, 'kimi-clean-'));
+  let scratchDir = '';
   try {
     // (1) gate the fresh sandbox: only the brief, outside every git work tree.
-    const work = path.join(stage, 'work');
-    fs.mkdirSync(work, { mode: 0o700 });
+    let work = path.join(stage, 'work');
+    if (a['from-scratch']) {
+      const root = env.AUTOPILOT_KIMI_BROKER_WORK_ROOT || '/srv/kimi-work';
+      work = fs.mkdtempSync(path.join(root, 'scratch-'));
+      scratchDir = work;
+      if (underGitTree(work)) throw new Refusal('sandbox_git', 'from-scratch sandbox is under a git work tree (never git-init the work root)');
+    } else {
+      fs.mkdirSync(work, { mode: 0o700 });
+    }
     fs.copyFileSync(a.brief, path.join(work, 'brief.md'));
     const gated = listFiles(work);
     const files = [...gated.keys()].map((f) => path.join(work, f));
@@ -121,7 +169,8 @@ function dispatch(a, env) {
     if (!sameMap(gated, sentAfterCommit)) throw new Refusal('send_set_mismatch', 'send repo changed after commit');
     const base = {
       schema: 'kimi-clean-dispatch/1', lane: a.lane.toLowerCase(), role: a.role, tier: a.tier.toUpperCase(),
-      engine: { runner: 'kimi', model }, needs_non_cn_review: true, review_note: REVIEW_NOTE, auto_merge: false,
+      engine: { runner: 'kimi', model }, needs_non_cn_review: true, review_note: a['from-scratch'] ? SCRATCH_NOTE : REVIEW_NOTE, auto_merge: false,
+      ...(a['from-scratch'] ? { entry: 'from-scratch' } : {}),
       gate_readback: { allowed: true, family: verdict.family, files_gated: readback(gated), files_sent: readback(sentAfterCommit), sets_equal: true },
     };
     if (a['check-only']) return { code: 0, result: { ...base, mode: 'check-only', sent: false } };
@@ -154,6 +203,7 @@ function dispatch(a, env) {
     };
   } finally {
     fs.rmSync(stage, { recursive: true, force: true }); // stage is the mkdtemp path created above
+    if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true }); // mkdtemp path under the work root
   }
 }
 
@@ -171,5 +221,5 @@ function main(argv, env = process.env) {
     return e instanceof Refusal && e.cls === 'usage' ? 64 : 2;
   }
 }
-module.exports = { main, entryChecks, parseArgs, sameMap, listFiles, REVIEW_NOTE };
+module.exports = { main, entryChecks, underGitTree, parseArgs, sameMap, listFiles, REVIEW_NOTE };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

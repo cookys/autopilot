@@ -146,3 +146,74 @@ test('send-set guard: an extra or altered file in the send repo does not equal t
   assert.equal(mod.sameMap(a, new Map([...a, ['extra.txt', { bytes: 1, sha256: 'y' }]])), false);
   assert.equal(mod.sameMap(a, new Map([['brief.md', { bytes: 3, sha256: 'z' }]])), false);
 });
+
+// ---- from-scratch entry (--from-scratch): race lanes only, implementer allowed on this entry only ----
+const ON = { AUTOPILOT_KIMI_SCRATCH: '1' };
+const scratchArgs = (w, over = {}) => {
+  const m = { '--lane': 'aaa-race-demo', '--role': 'implementer', ...over };
+  const args = w.good();
+  for (const [k, v] of Object.entries(m)) args[args.indexOf(k) + 1] = v;
+  return [...args, '--from-scratch'];
+};
+
+test('from-scratch: race lane + implementer passes the unchanged gate in an empty dir under the work root; result flagged', () => world(async (w) => {
+  const patch = path.join(w.root, 'out.patch');
+  const r = await w.run([...scratchArgs(w), '--patch-out', patch, '--run-id', 'kc-scratch-1'], ON);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.result.entry, 'from-scratch'); assert.equal(r.result.role, 'implementer');
+  assert.equal(r.result.needs_non_cn_review, true); assert.equal(r.result.auto_merge, false);
+  assert.match(r.result.review_note, /game lead/); assert.match(r.result.review_note, /race repo/);
+  assert.deepEqual(r.result.gate_readback.files_gated.map((f) => f.file), ['brief.md']);
+  assert.equal(r.result.gate_readback.sets_equal, true);
+  assert.equal(w.requests.length, 1);
+  assert.equal(w.requests[0].worktree, path.join(fs.realpathSync(w.work), 'kc-scratch-1'));
+  assert.deepEqual(fs.readdirSync(w.work), [], 'sandbox and clone removed from the work root');
+  assert.match(fs.readFileSync(patch, 'utf8'), /\+hello/);
+  assert.equal(execFileSync('git', ['-C', w.src, 'status', '--porcelain'], { encoding: 'utf8' }).trim(), 'A  tracked.txt', 'race repo untouched');
+}));
+
+test('from-scratch: the source-repo shingle check still blocks (gate not skipped)', () => world(async (w) => {
+  const args = scratchArgs(w); args[args.indexOf('--brief') + 1] = w.brief(TEMPLATE.replace('Inputs: None.', 'Inputs: const peculiar = alpha beta gamma delta epsilon zeta eta theta iota kappa lambda;'));
+  await refused(w, args, ON, /restricted_operator_brief_shingle/);
+}));
+
+test('from-scratch negative: private lanes are refused first, even one matching the allowlist pattern', () => world(async (w) => {
+  for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred', 'ALFRED']) await refused(w, scratchArgs(w, { '--lane': lane }), ON, /kimi_clean_refused private_lane/);
+  const lanes = path.join(w.root, 'lanes.json');
+  fs.writeFileSync(lanes, JSON.stringify({ lanes: { 'aaa-race-secret': { data_class: 'private', origin: 'test' } } }));
+  await refused(w, scratchArgs(w, { '--lane': 'aaa-race-secret' }), { ...ON, AUTOPILOT_DATA_CLASS_LANES_PATH: lanes }, /kimi_clean_refused private_lane/);
+}));
+
+test('from-scratch negative: a non-race lane with implementer is refused; the old entry still refuses implementer', () => world(async (w) => {
+  await refused(w, scratchArgs(w, { '--lane': 'autopilot' }), ON, /kimi_clean_refused lane_not_scratch/);
+  await refused(w, scratchArgs(w, { '--lane': 'aaa-race' }), ON, /lane_not_scratch/);
+  await refused(w, w.good().map((x, i, a) => (a[i - 1] === '--role' ? 'implementer' : x)), ON, /role_not_mechanical/);
+}));
+
+test('from-scratch negative: a .git at or above the sandbox is refused (entry), and the gate refuses it too', () => world(async (w) => {
+  execFileSync('git', ['init', '-q'], { cwd: w.work });
+  const r = await w.run(scratchArgs(w), ON);
+  assert.equal(r.code, 2, r.stderr); assert.match(r.stderr, /kimi_clean_refused sandbox_git/);
+  assert.equal(w.requests.length, 0); assert.equal(r.result, null);
+  assert.deepEqual(fs.readdirSync(w.work), ['.git'], 'only the planted .git remains; sandbox removed');
+  const gate = require('./lib/cn-model-dispatch-gate');
+  const sb = fs.mkdtempSync(path.join(w.root, 'sb-'));
+  const brief = path.join(sb, 'brief.md'); fs.writeFileSync(brief, TEMPLATE);
+  const call = () => gate.check({ runner: 'kimi', model: 'kimi-code/kimi-for-coding', endpoint: 'kimi', cwd: sb, files: [brief], tier: 'T0', sourceRepo: w.src, env: w.env });
+  assert.equal(call().allowed, true, 'control: same sandbox without .git is allowed');
+  fs.writeFileSync(path.join(sb, '.git'), 'gitdir: /nowhere\n');
+  const v = call();
+  assert.equal(v.allowed, false); assert.match(v.line, /restricted_operator_private_workdir/);
+}));
+
+test('from-scratch negative: missing --source-repo, off by default, and gate-off are refused', () => world(async (w) => {
+  const args = scratchArgs(w); const i = args.indexOf('--source-repo'); args.splice(i, 2);
+  const r = await w.run(args, ON);
+  assert.equal(r.code, 64, r.stderr); assert.match(r.stderr, /missing --source-repo/); assert.equal(w.requests.length, 0);
+  await refused(w, scratchArgs(w), {}, /scratch_disabled/);
+  await refused(w, scratchArgs(w), { AUTOPILOT_KIMI_SCRATCH: '0' }, /scratch_disabled/);
+  await refused(w, scratchArgs(w), { ...ON, AUTOPILOT_TEST_CN_GATE_OFF: '1' }, /gate_off/);
+  const cfg = path.join(w.root, 'cfg.json'); fs.writeFileSync(cfg, JSON.stringify({ kimi_scratch_entry: true }));
+  const ok = await w.run([...scratchArgs(w), '--check-only'], { AUTOPILOT_CONFIG_FILE: cfg });
+  assert.equal(ok.code, 0, ok.stderr);
+}));

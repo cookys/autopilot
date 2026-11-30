@@ -90,7 +90,16 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
   }
   return false;
 }
-function cardUsageAllowed() {
+// d-194fa034: read-only view of the own home's hook wiring (hooks/**, settings*.json, plugins/**/hooks/**); never a write.
+function hooksReadScope(p) {
+  const base = realOrLexical(path.join(process.env.HOME || require('node:os').homedir(), '.claude'));
+  if (!p.startsWith(base + path.sep)) return false;
+  const rel = path.relative(base, p).split(path.sep);
+  if (rel[0] === 'hooks') return true;
+  if (rel.length === 1) return /^settings[^/]*\.json$/.test(rel[0]);
+  return rel[0] === 'plugins' && rel.slice(1, -1).includes('hooks');
+}
+function cardGrantAllowed(wanted = 'usage') {
   const os = require('node:os');
   const { spawnSync } = require('node:child_process');
   const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'autopilot', 'card-exceptions');
@@ -102,7 +111,8 @@ function cardUsageAllowed() {
       const file = path.join(dir, name);
       const grant = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (grant.card !== name.slice(0, -5) || typeof grant.answer !== 'string' || !grant.answer ||
-          !/^[0-9a-f]{64}$/.test(grant.content_sha256) || grant.mode !== 'usage' || typeof grant.verified_at !== 'string') continue;
+          !/^[0-9a-f]{64}$/.test(grant.content_sha256) || grant.mode !== wanted || typeof grant.verified_at !== 'string') continue;
+      if (wanted === 'hooks-read' && !(Date.parse(grant.expires_at) > Date.now())) continue;   // hooks-read grants must carry a future expiry
       // Always re-verify with the courier: a grant file or its timestamp proves nothing by itself.
       const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet',
         ['decision', 'verify', grant.card, grant.answer, '--content-sha256', grant.content_sha256], { timeout: 3000 });
@@ -143,8 +153,9 @@ function targetDecision(raw, payload, { write = false } = {}) {
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
     if (exceptionAllows(p, own, write, mode)) return null;
-    if (!write && mode !== 'usage' && exceptionAllows(p, own, false, 'usage') && cardUsageAllowed()) return null;
+    if (!write && mode !== 'usage' && exceptionAllows(p, own, false, 'usage') && cardGrantAllowed('usage')) return null;
   }
+  if (!write && hooksReadScope(p) && cardGrantAllowed('hooks-read')) return null;
   return p;
 }
 function globCanReachClaude(pattern) { return /(?:^|\/)(?:\.claude|\*\*|\*)/.test(pattern || ''); }

@@ -400,6 +400,61 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_PATROL_RETIRE_GUARD",
+      "default": null,
+      "readers": [
+        "hooks/patrol-retire-guard.js"
+      ],
+      "relates": ["patrol_retire_guard"],
+      "summary": "1 turns the patrol-retire-guard hook on (same as config patrol_retire_guard true), 0 forces it off."
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "patrol_retire_guard",
+      "default": false,
+      "readers": [
+        "hooks/patrol-retire-guard.js"
+      ],
+      "relates": ["AUTOPILOT_PATROL_RETIRE_GUARD", "patrol_registry"],
+      "summary": "true makes the patrol-retire-guard hook refuse CronDelete / systemctl --user disable|stop of a registered patrol job that has no healthy replacement.",
+      "type": "boolean"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "patrol_registry",
+      "default": null,
+      "readers": [
+        "hooks/patrol-retire-guard.js"
+      ],
+      "relates": ["patrol_retire_guard"],
+      "summary": "Path of the patrol registry JSON ({jobs:[{id,kind,covers,period_s,retired_by_operator}]}) read by patrol-retire-guard.",
+      "type": "string"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "patrol_heartbeat_state",
+      "default": null,
+      "readers": [
+        "hooks/patrol-retire-guard.js"
+      ],
+      "relates": ["patrol_retire_guard"],
+      "summary": "Path of the heartbeat state JSON (_runs.<id> = {at,exit,rows,err_rows}) read by patrol-retire-guard.",
+      "type": "string"
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_PM_READBACK",
       "default": null,
       "readers": [

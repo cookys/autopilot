@@ -215,6 +215,17 @@
         ]
       },
       {
+        "matcher": "Bash|CronDelete",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/patrol-retire-guard.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {

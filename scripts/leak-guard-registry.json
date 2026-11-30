@@ -280,6 +280,21 @@
       "path": ".hippo/records/01M8KH51622B8X65FM35FKRMZM.md",
       "category": "host",
       "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+    },
+    {
+      "path": ".hippo/records/01M8M9GQ0GMN1885GXHCWYNJW2.md",
+      "category": "host",
+      "reason": "historical hippo record: host labels are part of the recorded ops fact"
+    },
+    {
+      "path": ".hippo/bodies/22dc862050fb28c1c37a3f13e03719d0b5558329a078522af2fe50cf2ef8cfc6.md",
+      "category": "host",
+      "reason": "historical hippo record: host labels are part of the recorded ops fact"
+    },
+    {
+      "path": ".hippo/bodies/e9f54c27ecdfa15e19d81150add4c42da8fc5f284b92be38745e3c7ebbcea39c.md",
+      "category": "host",
+      "reason": "historical hippo record: host labels are part of the recorded ops fact"
     }
   ]
 }

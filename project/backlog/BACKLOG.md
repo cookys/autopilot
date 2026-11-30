@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0543 -->
+<!-- next-id: BL-0544 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2799,4 +2799,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: game-lead fyi 01M8PFCT7F（ledger372）
+- **Pointer**: none
+
+### noncq 佇列空時沒人自動從 backlog 挑可外包的列，靠人手動挑
+- **Id**: BL-0543
+- **Status**: open
+- **Since**: 2026-11-30
+- **Origin**: peer
+- **Reporter**: cookys/aimax395/pm--claude
+- **Report**: 01M8PT994S6YR6DEJZPM5BPQXA
+- **Reply**: 2026-12-01 01M8PT994S6YR6DEJZPM5BPQXA
+- **Problem**: 額度池閒置通知只說去找標了 noncq-ok 的列，但 backlog 沒有這個欄位，也沒人標。每次都要人手動挑列、排進佇列。drain 另看 capacity 的 pace 檔，agyclaude 那列是 stale 不合格，通知卻說閒置 100%，判斷不一致。
+- **Impact**: 閒置額度整週浪費，要 PM 親自點名才有人挑；挑列沒有統一標準，容易挑到私有線或需要 shell 的工作。
+- **Trigger**: 下一次 noncq-empty 通知前：補一支腳本掃各 lane 的 backlog，挑出非私有、免 shell、只讀可完成的列寫進佇列並回報，並對齊 pace 判斷
+- **Trigger-Type**: event
+- **Effort**: M
+- **Source**: PM 單 01M8PT994S（noncq-empty 通知 01M8PT70VW）
 - **Pointer**: none

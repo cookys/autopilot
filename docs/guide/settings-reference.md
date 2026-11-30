@@ -82,6 +82,10 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `patrol_retire_guard` (config.json) | When true, the hook refuses `CronDelete` / `systemctl --user disable\|stop` of a registered patrol job with no healthy replacement covering the same duty. | false | `AUTOPILOT_PATROL_RETIRE_GUARD`, `patrol_registry` |
 | `patrol_registry` (config.json) | Path of the patrol registry JSON (`{"jobs":[{"id","kind","covers","period_s","retired_by_operator"}]}`). | unset | `patrol_retire_guard` |
 | `patrol_heartbeat_state` (config.json) | Path of the heartbeat state JSON (`_runs.<id>` = `{at,exit,rows,err_rows}`). | unset | `patrol_retire_guard` |
+| `AUTOPILOT_DECISION_GATE_GUARD` | "1" turns the PreToolUse decision-gate guard (`decision-gate-guard`) on, "0" forces it off. | unset | `decision_gate_guard` |
+| `decision_gate_guard` (config.json) | When true, the hook pipes every `mcp__fleet__send` / Bash `fleet send` body to the PM's decision_gate.py (`send --meta`) and blocks on its exit 3. | false | `AUTOPILOT_DECISION_GATE_GUARD`, `decision_gate_script` |
+| `decision_gate_script` (config.json) | Path of the PM's decision_gate.py (lives in the pm repo). | unset | `decision_gate_guard` |
+| `decision_gate_notice_file` (config.json) | Spool file for fail-open notices (`ISO time<TAB>decision-gate-guard<TAB>fail-open<TAB>reason`); stderr if unwritable. | unset | `decision_gate_guard` |
 | `AUTOPILOT_PM_READBACK` | "1" makes `pm-terminal-call-guard` require a read-back credential (`scripts/pm-task-readback.js`, same compaction epoch, task unchanged) before cancel/accept/reject; "0" forces it off. | unset | `pm_readback_required` |
 | `pm_readback_required` (config.json) | When true, cancel/accept/reject is refused for a task not read back since the last compaction, or changed since the read-back. | false | `AUTOPILOT_PM_READBACK` |
 | `AUTOPILOT_BASH_WORKDIR` | Directory the `bash-workdir-prefix` hook runs every Bash call in; overrides config `bash_workdir`. | unset |  |

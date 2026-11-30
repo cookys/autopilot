@@ -455,6 +455,71 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_DECISION_GATE_GUARD",
+      "default": null,
+      "readers": [
+        "hooks/decision-gate-guard.js"
+      ],
+      "relates": [
+        "decision_gate_guard"
+      ],
+      "summary": "1 turns the decision-gate-guard hook on (same as config decision_gate_guard true), 0 forces it off."
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_gate_guard",
+      "default": false,
+      "readers": [
+        "hooks/decision-gate-guard.js"
+      ],
+      "relates": [
+        "AUTOPILOT_DECISION_GATE_GUARD",
+        "decision_gate_script",
+        "decision_gate_notice_file"
+      ],
+      "summary": "true makes the decision-gate-guard hook pipe every fleet send body to the PM's decision_gate.py and block on its exit 3.",
+      "type": "boolean"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_gate_script",
+      "default": null,
+      "readers": [
+        "hooks/decision-gate-guard.js"
+      ],
+      "relates": [
+        "decision_gate_guard"
+      ],
+      "summary": "Path of the PM's decision_gate.py run as `python3 <script> send --meta <json>` by decision-gate-guard.",
+      "type": "string"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_gate_notice_file",
+      "default": null,
+      "readers": [
+        "hooks/decision-gate-guard.js"
+      ],
+      "relates": [
+        "decision_gate_guard"
+      ],
+      "summary": "Spool file decision-gate-guard appends fail-open notices to (ISO time, decision-gate-guard, fail-open, reason; tab separated).",
+      "type": "string"
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_PM_READBACK",
       "default": null,
       "readers": [

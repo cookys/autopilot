@@ -45,10 +45,12 @@
  * every reader asks the status (src/status/scope-key.js cardState; readFile() returns open questions only, { live: true } adds awaiting_operator_action and pending_dispatch, { all: true } also closed). The watcher reads the file into the job page / live pane (src/status/decision-input.js).
  * `show` and `close --id` cover EVERY scope file of the project (unbound + each root), since a session's root can change mid-way; `open` writes only the current scope.
  * Scope root: --root-run-id > $AUTOPILOT_ROOT_RUN_ID > this session's marker root > unbound.
- * BL-0337: `open` with no `--cwd`, when the process cwd's git repo differs from the live session marker's repo, still
- * writes the card (exit 0) and warns on stderr naming both repos. The marker repo's panel does not list it. An explicit
- * `--cwd` is the caller choosing that destination and does not warn. A dead marker (expired, no live turn file) is not
- * this session, so it does not warn.
+ * Marker repo wins over the process cwd: `open` with no `--cwd`, when a live session marker names a different git repo than the
+ * process cwd (repo_identity comparison; a linked worktree of the same repo is the same repo), writes the card into the marker's
+ * repo_root, not the cwd repo, and prints `card routed to marker repo X（cwd 是 Y）` on stderr. A marker that names a repo but has
+ * no absolute repo_root refuses (exit 17, nothing written). An explicit `--cwd` is the caller's choice and is never rewritten.
+ * A dead marker (expired, no live turn file) is not this session and routes nothing. `close` / `done` / `show` / `list` with no
+ * `--cwd` look in the marker repo first and, for a card id found nowhere there, in the cwd repo (cards already stranded there).
  *
  * --not-authorized is REQUIRED (mechanism behind the "inside the DOA, decide yourself" rule). <boundary> is one of
  * read_only | reversible | external | irreversible (the action classes of scripts/resolve-doa.sh) or goal-change | scope-expansion |
@@ -260,7 +262,7 @@ function sessionRoot() {
   // One shared judgement (session-mode.js readSessionRoot): an expired marker whose session is still alive keeps its root.
   try {
     const r = require('./session-mode.js').readSessionRoot(session);
-    // Only a live marker names "this session's repo" (BL-0337). An expired marker with no turn file is not it.
+    // Only a live marker names "this session's repo". An expired marker with no turn file is not it.
     const marker = r.live_via && r.marker && typeof r.marker === 'object' ? r.marker : null;
     return { root: r.root, session, marker, why: r.root ? null : (!r.found ? 'no session marker' : (r.expired ? 'session marker expired and no live turn file' : 'marker has no root_run_id')) };
   } catch (_error) {
@@ -268,7 +270,7 @@ function sessionRoot() {
   }
 }
 
-// The working tree the card file is written under. Used only to name the repo in the BL-0337 warning.
+// The working tree the card file is written under. Used to name the repo in the marker-routing note.
 function repoTop(dir) {
   try {
     const r = spawnSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--show-toplevel'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -277,8 +279,8 @@ function repoTop(dir) {
   return path.resolve(dir);
 }
 
-// BL-0337. null when there is nothing to warn about (no live marker, same git repo, or the marker names no repo).
-// Otherwise { cardRepo, markerRepo }: the two repo paths to print. Comparison is repo_identity (git-common-dir),
+// null when there is nothing to route (no live marker, same git repo, or the marker names no repo).
+// Otherwise { cardRepo, markerRepo, markerRoot }: the two repo paths to print, and the marker's absolute repo_root (null when it has none). Comparison is repo_identity (git-common-dir),
 // so a linked worktree of the marker repo is the same repo and does not warn.
 function cardRepoMismatch(cardCwd, marker) {
   if (!marker || typeof marker !== 'object') return null;
@@ -294,7 +296,7 @@ function cardRepoMismatch(cardCwd, marker) {
   try { cardIdentity = scopeFromCwd(cardAbs).repo_identity; } catch (_error) { cardIdentity = null; }
   if (!cardIdentity || cardIdentity === markerIdentity) return null;
   const markerLabel = markerRoot || (markerIdentity.startsWith('git-common-dir:') ? markerIdentity.slice('git-common-dir:'.length) : markerIdentity);
-  return { cardRepo: repoTop(cardAbs), markerRepo: markerLabel };
+  return { cardRepo: repoTop(cardAbs), markerRepo: markerLabel, markerRoot };
 }
 
 // ---- --not-authorized: the DOA check (BL-0309 item 3) ----
@@ -493,8 +495,11 @@ function reportRelatedCards(cwd, closedEntry) {
 
 // The card `id` across every scope file: { file, entry } or null, using the same pickCards winner as `show --id`.
 // `{ all: true }` finds the winner in any state (show --id, done, close --dispatched*, backfill); `{ live: true }` returns it unless closed; default returns it only when open.
+let strayFallbackCwd = null; // set by main(): the process-cwd repo searched after the marker repo (cards stranded there)
 function findCard(cwd, id, opts) {
-  const hits = projectScopeFiles(cwd, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
+  const hitsIn = (dir) => projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
+  let hits = hitsIn(cwd);
+  if (!hits.length && strayFallbackCwd) hits = hitsIn(strayFallbackCwd);
   const w = pickCards(hits)[0];
   if (!w) return null;
   if (opts && opts.all) return { file: w.file, entry: w.e };
@@ -996,6 +1001,17 @@ function main(argv) {
   const sess = sessionRoot();
   const root = args['root-run-id'] !== undefined ? args['root-run-id'] : (process.env.AUTOPILOT_ROOT_RUN_ID || sess.root);
   if (root && (!SAFE_ROOT.test(root) || root === '.' || root === '..')) return usage('--root-run-id must match [A-Za-z0-9._-]+');
+  if (args.cwd === undefined && sess.marker && ['open', 'close', 'done', 'show', 'list'].includes(cmd)) {
+    const mis = cardRepoMismatch(process.cwd(), sess.marker);
+    if (mis && cmd === 'open') {
+      if (!mis.markerRoot) { process.stderr.write(`open-decision: refused: this session's marker names repo ${mis.markerRepo} but has no repo_root, so the card cannot be routed there (cwd is ${mis.cardRepo}); pass --cwd <repo> explicitly. Nothing written.\n`); return 17; }
+      args.cwd = mis.markerRoot;
+      process.stderr.write(`open-decision: card routed to marker repo ${mis.markerRoot}（cwd 是 ${mis.cardRepo}）\n`);
+    } else if (mis && mis.markerRoot) {
+      args.cwd = mis.markerRoot;
+      strayFallbackCwd = process.cwd();
+    }
+  }
   const sf = scopeFile(args.cwd, root);
   if (!sf) return usage('not inside a git repository');
 
@@ -1391,11 +1407,6 @@ function main(argv) {
   if (r.status === 'missing_executor') {
     if (r.specific) process.stderr.write('拒絕開卡：presence 類和 step 卡都必須帶 --executor <address>；PM 自己執行也要填 PM 的地址。沒有寫入任何東西。\n');
     return usage(r.specific ? 'open needs --executor <address> (namespace/courier/member)' : 'open needs --executor <address> (namespace/courier/member): the program delivers the operator\'s answer to it; a card the PM handles itself names the PM address');
-  }
-  if (r.status === 'ok' && args.cwd === undefined) {
-    // No --cwd: the card followed the process cwd. A different live session repo will not show it (BL-0337).
-    const mis = cardRepoMismatch(process.cwd(), sess.marker);
-    if (mis) process.stderr.write(`open-decision: WARNING: card ${r.id} was written into repo ${mis.cardRepo} but this session's marker repo is ${mis.markerRepo}; the panel of the marker repo will not show it. The card stays written. Run from the marker repo, or pass --cwd <marker repo>.\n`);
   }
   if (r.status === 'ok' && !root) {
     // The card is in the unbound scope. Every panel of the project lists it (src/status/decision-input.js reads all scope files), so this is

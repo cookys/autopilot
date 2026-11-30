@@ -18,6 +18,12 @@ const { configPath } = require('../scripts/lib/config-path.js');
 
 function shQuote(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }
 function startsWithCd(command) { return /^\s*cd(\s|$)/.test(command); }
+// `cd <workdir> &&|;` typed by hand is what AR c01 counts: advise (never block, never rewrite).
+function redundantCd(command, workReal) {
+  const m = /^\s*cd\s+(?:'([^']*)'|"([^"]*)"|(\S+?))\s*(?:&&|;)/.exec(command);
+  const target = m && (m[1] || m[2] || m[3]);
+  return !!target && real(target) === workReal;
+}
 function real(p) { try { return fs.realpathSync(p); } catch { return null; } }
 
 function configuredWorkdir(cwd, env) {
@@ -35,12 +41,15 @@ function configuredWorkdir(cwd, env) {
 function decide(input, env) {
   const command = input && input.tool_input && input.tool_input.command;
   if (typeof command !== 'string' || !command.trim()) return null;
-  if (startsWithCd(command)) return null;
   const cwd = input.cwd || process.cwd();
   const work = configuredWorkdir(cwd, env);
   const workReal = work && real(work);
   if (!workReal || !fs.statSync(workReal).isDirectory()) return null;
   if (workReal === real(cwd)) return null;
+  if (startsWithCd(command)) {
+    if (command.startsWith(`cd ${shQuote(workReal)} && `)) return null; // the hook's own prefix
+    return redundantCd(command, workReal) ? { advise: workReal } : null;
+  }
   return { workReal, command: `cd ${shQuote(workReal)} && ${command}` };
 }
 
@@ -63,6 +72,10 @@ function main() {
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
   const d = decide(input, env);
   if (!d) return;
+  if (d.advise) {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `不必再打 cd ${d.advise}：Bash 會自動在該目錄執行（AR c01）。` } }));
+    return;
+  }
   const out = {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -79,4 +92,4 @@ if (require.main === module) {
   try { main(); } catch (e) { process.stderr.write(`bash-workdir-prefix: ${e.message}\n`); }
 }
 
-module.exports = { decide, startsWithCd, shQuote };
+module.exports = { decide, startsWithCd, shQuote, redundantCd };

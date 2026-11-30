@@ -54,12 +54,12 @@ function homeOf(env) {
 
 function enginesTablePath(env) {
   return env.AUTOPILOT_ENGINES_TABLE
-    || path.join(homeOf(env), 'projects', 'capacity', 'out', 'engines.v1.json');
+    || require('./capacity-out.js').capacityOutFile('engines.v1.json', env);
 }
 
 function burnMorePath(env) {
   return env.AUTOPILOT_BURN_MORE
-    || path.join(homeOf(env), 'projects', 'capacity', 'out', 'burn_more.v1.json');
+    || require('./capacity-out.js').capacityOutFile('burn_more.v1.json', env);
 }
 
 function windowMinOf(env, override) {

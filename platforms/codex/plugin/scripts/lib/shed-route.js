@@ -8,7 +8,7 @@ const SCHEMA = 'capacity.burn_more/1';
 const MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 function burnMorePath(env) {
-  return env.AUTOPILOT_BURN_MORE || path.join(env.HOME || os.homedir(), 'projects', 'capacity', 'out', 'burn_more.v1.json');
+  return env.AUTOPILOT_BURN_MORE || require('./capacity-out.js').capacityOutFile('burn_more.v1.json', env);
 }
 
 function no(reason) { return { shed: false, reason }; }

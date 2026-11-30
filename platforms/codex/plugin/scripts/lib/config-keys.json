@@ -423,6 +423,33 @@
       "type": "boolean"
     },
     {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_KIMI_SCRATCH",
+      "default": null,
+      "readers": [
+        "scripts/kimi-clean-dispatch.js"
+      ],
+      "relates": ["kimi_scratch_entry"],
+      "summary": "1 turns on the kimi-clean-dispatch.js --from-scratch entry (same as config kimi_scratch_entry true), 0 forces it off."
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "kimi_scratch_entry",
+      "default": false,
+      "readers": [
+        "scripts/kimi-clean-dispatch.js"
+      ],
+      "relates": ["AUTOPILOT_KIMI_SCRATCH"],
+      "summary": "true enables the kimi-clean-dispatch.js --from-scratch entry (race lanes in routing-table kimi_scratch_lanes only; output always needs non-CN review).",
+      "type": "boolean"
+    },
+    {
       "kind": "config_key",
       "audience": "user",
       "group": "Hook switches",

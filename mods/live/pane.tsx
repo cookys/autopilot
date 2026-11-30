@@ -27,7 +27,7 @@ import { DEFAULT_REVIEW_VIEW, renderReview } from './pages/review'
 import type { MeterPack } from './pages/metering'
 import { renderSpend } from './pages/spend'
 import type { PoolEta } from './pages/spend'
-import type { DecideNav } from './pages/decide'
+import { cardToLive, decideLine, type DecideNav } from './pages/decide'
 import type { KeyAction } from './pages/keys'
 import type { ConsoleSnapshot } from './console'
 import type { BodyWindow, Page, PageCtx, PageId, Row } from './pages/frame'
@@ -165,7 +165,7 @@ export const paneRank = new Map<string, number>()
 export type FramePane = { wide?: { model: PaneModel; onPage: (n: number) => void; onKey: (key: string) => void }; pendingScroll?: PageCtx['pendingScroll']; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; pages: readonly Page[]; pageId?: PageId; onPage?: (id: PageId) => void; console: ConsoleSnapshot | null; nowMs: number; rows: number; maxRows?: number; bodyColumns?: number; scroll?: number; onScroll?: (to: number) => void; onWindow?: (page: PageId, w: BodyWindow) => void; view?: Record<string, PageView>; decide?: DecideNav; v74?: V74Ctx; v74Box?: true; askRows?: readonly Row[]; onPress?: (id: string) => void; onKey?: (k: KeyAction) => void; onText?: (v: string) => void; epoch?: number; steps?: readonly Step[]; pet?: unknown; others?: OthersView | null }
 const COMMON_KEYS: Record<string, KeyAction> = { z: { kind: 'fold' } } // the host takes a digit or a lowercase letter as a hotkey: Space is z here. j / k (next / previous card) are carried by the `[j] [k]` hint Buttons of the 待決 action row
 const CARD_KEYS: Record<string, KeyAction> = { a: { kind: 'pick', index: 0 }, b: { kind: 'pick', index: 1 }, c: { kind: 'pick', index: 2 } }
-const DECIDE_KEYS: Record<string, KeyAction> = { ...CARD_KEYS, d: { kind: 'pick', index: 3 }, e: { kind: 'expand' }, v: { kind: 'style' }, j: { kind: 'move', by: 1 }, k: { kind: 'move', by: -1 }, m: { kind: 'note' }, n: { kind: 'move', by: 1 }, p: { kind: 'move', by: -1 }, u: { kind: 'undo' }, h: { kind: 'prev' }, l: { kind: 'next' }, f: { kind: 'fill' }, s: { kind: 'submit' } }
+const DECIDE_KEYS: Record<string, KeyAction> = { ...CARD_KEYS, d: { kind: 'pick', index: 3 }, e: { kind: 'expand' }, j: { kind: 'move', by: 1 }, k: { kind: 'move', by: -1 }, m: { kind: 'note' }, u: { kind: 'undo' }, f: { kind: 'fill' } }
 // o acts on the focused (▸) row: quota shows / hides that pool's seats. decide has no o (a-e pick there); now has no focused row yet, so o is not bound there
 const OPEN_KEY: Record<string, KeyAction> = { o: { kind: 'open' } }
 const pageKeys = (id: string): Record<string, KeyAction> =>
@@ -234,6 +234,8 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const press = (id: string) => { frame.onPress?.(id) }
   const noteAt = page.id === 'decide' && frame.decide?.textMode === true && el.Input !== undefined ? rows.length - stripCount - 1 : -1
   const typing = frame.decide?.textMode === true // while a note is typed the Input owns every key: the strip binds no digit and no hint binds a letter
+  // B120: Enter sends the open answers only when the cursor card already has one. The host gives Enter to the autoFocus Button; no hotkey (a space hotkey is rejected at render).
+  const submitFocus = box && page.id === 'decide' && !typing && cursorHasAnswer(frame)
   // A page key is carried by a VISIBLE Button: the action row's own `[x] label` (the host draws `x: label`), never an empty-label Button (the host draws that as a row `x:`).
   const keys: Record<string, KeyAction> = pageKeys(page.id)
   const used = new Set<string>()
@@ -286,7 +288,8 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
           else press(sg.press as string)
         }
         paneRank.set(cardAt !== null ? 'card:' + cardAt : 'p:' + i + ':' + j + ep, i * 1000 + j)
-        nodes.push(<Button key={(cardAt !== null ? 'card:' + cardAt : 'p:' + i + ':' + j + ep)} plain {...(letter === null ? {} : { hotkey: letter })} {...(focusMark ? { autoFocus: true } : {})} onPress={onKeyPress}>{texts}</Button>)
+        const takeEnter = submitFocus && sg.press === 'submit'
+        nodes.push(<Button key={(cardAt !== null ? 'card:' + cardAt : 'p:' + i + ':' + j + ep)} plain {...(letter === null ? {} : { hotkey: letter })} {...(focusMark || takeEnter ? { autoFocus: true } : {})} onPress={onKeyPress}>{texts}</Button>)
         j = e
         continue
       }
@@ -310,14 +313,14 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     // F1: j / k (next / previous card) are always carried by a zero-size Button on 待決 and 待辦, whatever the action row says: a letter with no Button in the Pane is handed to the prompt and takes the keyboard with it
     if (i === rows.length - 1) {
       paneRank.set(focusAnchorKey(epoch), rows.length * 1000)
-      for (const [at, letter] of ['j', 'k', 'n', 'p', 'm'].entries()) paneRank.set('pn:' + letter + ep, rows.length * 1000 + at + 1)
+      for (const [at, letter] of ['j', 'k', 'm'].entries()) paneRank.set('pn:' + letter + ep, rows.length * 1000 + at + 1)
     }
     // a cut body (the `↓ 還有 N 列` row is drawn) on a page with no cards and no focus rows scrolls by j / k: a letter with no Button is handed to the prompt (F1)
     const scrollHot = i === rows.length - 1 && !typing && Button !== undefined && bodyWin.max > 0 && SCROLL_PAGES.has(page.id) && frame.onScroll !== undefined
       ? [['j', 1], ['k', -1]].filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'sk:' + l} width={0} height={0} overflow="hidden"><Button key={'ps:' + l + ep} plain hotkey={l as string} onPress={() => frame.onScroll?.(Math.min(bodyWin.max, Math.max(0, bodyWin.from + (by as number))))}>{l as string}</Button></Box>)
       : []
     const navHot = i === rows.length - 1 && !typing && Button !== undefined && (page.id === 'decide' || page.id === 'todo')
-      ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['n', 1], ['p', -1], ['m', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
+      ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['m', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
       : []
     return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [focusAnchor(el, epoch), ...navHot, ...scrollHot] : null}</Box>
   }
@@ -377,7 +380,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     const label = on ? <Text key={'tl' + j} inverse wrap="truncate">{tb.text}</Text> : draw
     // The selected card head is not a Button (it ate Up/Down and re-fired cursor at its own index).
     // ctrl+x Tab still lands: the current tab is the visible autoFocus button.
-    const land = on && !typing && (page.id === 'decide' || page.id === 'todo')
+    const land = on && !typing && (page.id === 'decide' || page.id === 'todo') && !submitFocus
     const btn = Button === undefined ? label : <Button key={'tab:' + tb.id + ep} plain {...(V74_TAB_HOTKEYS ? { hotkey: tb.key } : {})} {...(land ? { autoFocus: true } : {})} onPress={choose}>{label}</Button>
     return <Box key={'tb' + j}>{j === 0 ? null : <Text>{' '.repeat(TAB_GAP)}</Text>}{btn}</Box>
   })
@@ -392,7 +395,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   ]
   // The boxed fallback replaces the strip row (and its navHot buttons).
   // Keep card navigation registered on this bottom border too. s stays on the action row.
-  const letters = Button === undefined || typing || page.id !== 'decide' ? [] : (['a', 'b', 'c', 'e', 'm', 'n', 'p', 'j', 'k', 'v'] as const).map(letter => (
+  const letters = Button === undefined || typing || page.id !== 'decide' ? [] : (['a', 'b', 'c', 'e', 'm', 'j', 'k'] as const).map(letter => (
     <Box key={'lk' + letter} width={0} height={0} overflow="hidden"><Button key={'letter:' + letter + ep} plain hotkey={letter} onPress={() => frame.onKey?.(keys[letter] ?? (letter === 'j' ? { kind: 'move', by: 1 } : letter === 'k' ? { kind: 'move', by: -1 } : { kind: 'none' }))}>{letter}</Button></Box>
   ))
   const expandKey = Button === undefined || typing ? [] : [
@@ -404,6 +407,15 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   ))
   const bottom = <Box key="v74-bottom" height={1} width={fullCols} overflow="hidden"><Text {...bc}>{GLYPHS.structure.frameBL + rule + '  '}</Text><Text color={PALETTE.idle}>{fit.hint}</Text><Text {...bc}>{'  ' + rule.repeat(padN) + '  '}</Text>{tabs}<Text {...bc}>{'  ' + rule + GLYPHS.structure.frameBR}</Text>{hidden}{letters}{expandKey}{scrollKeys}</Box>
   return <Box {...(epoch > 0 ? { key: 'v74:' + epoch } : {})} flexDirection="column">{top}{inner}{bottom}</Box>
+}
+
+// The cursor card has a formed answer (decideLine). Enter's submit Button takes autoFocus only then, so an empty card does not steal the tab ring.
+function cursorHasAnswer(frame: FramePane): boolean {
+  const cards = frame.v74?.decide
+  if (cards === undefined || cards === null || cards.length === 0 || frame.decide === undefined) return false
+  const cursor = Math.max(0, Math.min(cards.length - 1, frame.decide.cursor))
+  const card = cards[cursor]
+  return card !== undefined && decideLine(cardToLive(card), frame.decide) !== null
 }
 
 // how one PaneLine is drawn (shared by the tabs and the console's 指揮 page): plain segments, a press row of Buttons, a text field, a toggle Button, a goto Button

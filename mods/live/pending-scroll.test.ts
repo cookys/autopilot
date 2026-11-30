@@ -14,12 +14,14 @@ const cards = Array.from({ length: 21 }, (_, i) => ({ ...fixture[0], id: 'scroll
 const ctx = (extra = {}) => ({ live: null, console: null, t: makeT('zh-TW'), nowMs: 0, size: { cols: 120, rows: 22 }, v74: { pm: null, pmFetchedMs: null, decide: cards, todo: [], nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } }, ...extra })
 const keyState = { page: 'decide', paneFocus: true, focusedButton: false, textMode: false }
 
-test('pending scroll: p/n change cards, j/k retain their meaning, arrows and page keys never change cards', () => {
+test('pending scroll: j/k change cards; p/n do not; arrows and page keys never change cards', () => {
   let nav = { ...NO_NAV }
-  for (const [key, cursor] of [['n', 1], ['n', 2], ['p', 1], ['j', 2], ['k', 1]] as const) {
+  for (const [key, cursor] of [['j', 1], ['j', 2], ['k', 1], ['j', 2], ['k', 1]] as const) {
     nav = decideReduce(nav, routeKey(key, keyState), ctx(), 0).nav
     expect(nav.cursor, key).toBe(cursor)
   }
+  expect(routeKey('p', keyState)).toEqual({ kind: 'none' })
+  expect(routeKey('n', keyState)).toEqual({ kind: 'none' })
   for (const key of ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp']) {
     const action = routeKey(key, keyState)
     expect(action.kind, key).toBe('scroll')
@@ -53,14 +55,15 @@ test('pending scroll: the real Pane draws the queue and binds p/n, m and unchang
     expect(rows.length).toBe(22)
     expect(rows.every(n => n.props.width === 120 && n.props.height === 1), '120x22 row geometry').toBe(true)
     const buttons = all.filter(n => n.type === 'Button')
-    for (const key of ['p', 'n', 'j', 'k', 'm']) {
+    for (const key of ['j', 'k', 'm']) {
       const button = buttons.find(b => b.props.hotkey === key)
       expect(button !== undefined, key).toBe(true)
       button.props.onPress()
       expect(pressed.pop(), key).toEqual(routeKey(key, keyState))
     }
-    expect(labels).toContain('p/n')
-    expect(labels).toContain('PgUp/PgDn')
+    for (const key of ['p', 'n', 'v', 's']) expect(buttons.some(b => b.props.hotkey === key), key).toBe(false)
+    expect(labels).toContain(locale === 'zh-TW' ? 'Enter 送出' : 'Enter send')
+    expect(labels).not.toContain('p/n')
   }
 })
 
@@ -85,12 +88,12 @@ test('pending scroll: 21 cards have an eight-card window, wheel/page bounds, num
     applyScroll(pendingScroll.list, { by: 22, contentRows: 1000 })
     expect(screen()).toContain(c.t('page.decide.range', { a: 14, b: 21, n: 21 }))
     expect(applyScroll(pendingScroll.list, { by: 1, contentRows: 21 })).toBe(false)
-    nav = decideReduce(nav, routeKey('p', keyState), c, 0).nav
+    nav = decideReduce(nav, routeKey('k', keyState), c, 0).nav
     expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 8, n: 21 }))
     applyScroll(pendingScroll.list, { by: -22, contentRows: 21 })
     expect(applyScroll(pendingScroll.list, { by: -1, contentRows: 21 })).toBe(false)
     for (let i = 0; i < 22; i++) {
-      nav = decideReduce(nav, routeKey('n', keyState), c, 0).nav
+      nav = decideReduce(nav, routeKey('j', keyState), c, 0).nav
       const rows = draw()
       expect(rows.length).toBe(22)
       expect(rows.slice(-3).map(text)).toEqual(footer)
@@ -98,7 +101,7 @@ test('pending scroll: 21 cards have an eight-card window, wheel/page bounds, num
     }
     expect(nav.cursor).toBe(20)
     expect(screen()).toContain(c.t('page.decide.range', { a: 14, b: 21, n: 21 }))
-    for (let i = 0; i < 22; i++) nav = decideReduce(nav, routeKey('p', keyState), c, 0).nav
+    for (let i = 0; i < 22; i++) nav = decideReduce(nav, routeKey('k', keyState), c, 0).nav
     expect(nav.cursor).toBe(0)
     expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 8, n: 21 }))
   }

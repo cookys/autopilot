@@ -2157,6 +2157,7 @@ async function fillPrompt($: EngineInterface, text: string): Promise<void> {
 async function framePress($: EngineInterface, id: string): Promise<void> {
   try {
     if (id.startsWith(DISMISS_PRESS)) { await decidePress($, id); return }
+    else if (id === 'submit') await holdDecide($)
     else if (/^decide:detail:\d+$/.test(id)) { decideLocal = { ...decideLocal, detailOffset: Number(id.slice('decide:detail:'.length)) } }
     else if (id === 'fleet:fold') { await frameKey($, { kind: 'fold' }); return } // use the same focus clamp as the fold key, including when a tall dock auto-unfolded the body
     else if (id === 'quota:open') { const expanded = !(pageView.quota?.expanded ?? false); pageView.quota = { ...(pageView.quota ?? { focus: 0, expanded: false }), expanded, folded: !expanded } }

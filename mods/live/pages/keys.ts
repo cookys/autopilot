@@ -30,14 +30,15 @@ export function routeKey(key: string, st: KeyState): KeyAction {
   if (key === 'Tab' && st.wide === true) { const at = (V74_PAGES as readonly string[]).indexOf(st.page); return { kind: 'page', to: V74_PAGES[(at + 1) % V74_PAGES.length] } } // console v5 wide band: Tab cycles 1 -> 9 -> 1
   if (key === 'e' && st.wide === true && st.page !== 'decide') return { kind: 'toggle_ctx' } // console v5 wide pane: e opens / folds the context (來龍去脈); 待決 keeps its own e
   if (key === 'w') return { kind: 'toggle_expand' }
-  if (key === 'Enter') return st.focusedButton ? { kind: 'button' } : st.page === 'decide' && st.askFocus === true ? { kind: 'ask_expand' } : { kind: 'fold' }
+  // B120: 待決 Enter sends (framed host delivers Enter to the focused submit Button; this is the wide band). A focused Button still owns Enter. askFocus keeps ask_expand. textMode already returned above.
+  if (key === 'Enter') return st.focusedButton ? { kind: 'button' } : st.page === 'decide' && st.askFocus === true ? { kind: 'ask_expand' } : st.page === 'decide' ? { kind: 'submit' } : { kind: 'fold' }
   if (st.page === 'decide' && st.askFocus === true) {
     if (key === 'ArrowUp' || key === 'k') return { kind: 'ask_move', by: -1 }
     if (key === 'ArrowDown' || key === 'j') return { kind: 'ask_move', by: 1 }
   }
+  // Removed on 待決 (PM 01M8M8EV / B120): p/n and h/l duplicated j/k, v was the single-card toggle, s/y/x were the two-step preview. p stays the pet page key on every other page.
+  if (st.page === 'decide' && (key === 'p' || key === 'n' || key === 'v' || key === 's' || key === 'y' || key === 'x' || key === 'h' || key === 'l')) return { kind: 'none' }
   if (st.page === 'decide') {
-    if (key === 'p' || key === 'n') return { kind: 'move', by: key === 'p' ? -1 : 1 }
-    if (key === 'v') return { kind: 'style' }
     if (key === 'e') return { kind: 'expand' }
     if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'PageUp' || key === 'PageDown') return { kind: 'scroll', by: key === 'ArrowUp' || key === 'PageUp' ? -1 : 1, page: key.startsWith('Page') }
   }
@@ -59,14 +60,9 @@ export function routeKey(key: string, st: KeyState): KeyAction {
     const pick = PICK_KEYS.indexOf(key as (typeof PICK_KEYS)[number])
     if (pick >= 0) return { kind: 'pick', index: pick }
     if (key === 'm' && st.page === 'decide') return { kind: 'note' }
-    if (key === 's' && st.page === 'decide') return { kind: 'submit' }
   }
   if (st.page === 'decide') {
-    if (key === 'y') return st.armed === true ? { kind: 'confirm' } : { kind: 'none' } // r11 #12: y confirms the send preview and means nothing else
     if (key === 'u') return { kind: 'undo' }
-    if (key === 'x') return st.armed === true ? { kind: 'disarm' } : { kind: 'none' } // x cancels the send preview, as Esc does (a band hotkey cannot be Esc, d.ts:1391)
-    if (key === 'h') return { kind: 'prev' }
-    if (key === 'l') return { kind: 'next' }
     if (key === 'f') return { kind: 'fill' }
     if (key === 'g' && st.wide === true) return { kind: 'copy_url' } // console v5 wide band: g hands out the open card's URL
   }

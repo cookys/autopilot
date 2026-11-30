@@ -374,7 +374,9 @@
       "readers": [
         "hooks/pm-terminal-call-guard.js"
       ],
-      "relates": ["pm_terminal_guard"],
+      "relates": [
+        "pm_terminal_guard"
+      ],
       "summary": "1 turns the pm-terminal-call-guard hook on (same as config pm_terminal_guard true), 0 forces it off."
     },
     {
@@ -398,12 +400,45 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_PM_READBACK",
+      "default": null,
+      "readers": [
+        "hooks/pm-terminal-call-guard.js"
+      ],
+      "relates": [
+        "pm_readback_required"
+      ],
+      "summary": "1 makes pm-terminal-call-guard require a same-epoch read-back credential (scripts/pm-task-readback.js) before cancel/accept/reject (same as config pm_readback_required true), 0 forces it off."
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "pm_readback_required",
+      "default": false,
+      "readers": [
+        "hooks/pm-terminal-call-guard.js"
+      ],
+      "relates": [
+        "AUTOPILOT_PM_READBACK"
+      ],
+      "summary": "true makes the terminal-call guard refuse cancel/accept/reject for a task not read back in this compaction epoch (or changed since the read-back).",
+      "type": "boolean"
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_BASH_WORKDIR",
       "default": null,
       "readers": [
         "hooks/bash-workdir-prefix.js"
       ],
-      "relates": ["bash_workdir"],
+      "relates": [
+        "bash_workdir"
+      ],
       "summary": "Directory the bash-workdir-prefix hook runs every Bash call in (overrides config bash_workdir)."
     },
     {
@@ -416,7 +451,9 @@
       "readers": [
         "hooks/bash-workdir-prefix.js"
       ],
-      "relates": ["bash_workdir"],
+      "relates": [
+        "bash_workdir"
+      ],
       "summary": "Set to 0 to disable the PreToolUse Bash workdir cd-prefix hook (bash-workdir-prefix)."
     },
     {

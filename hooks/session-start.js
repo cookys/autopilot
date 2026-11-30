@@ -569,6 +569,11 @@ function run() {
     const source = payload.source || '';
     const cwd = payload.cwd || process.cwd();
 
+    // PM tracking-loss M2/C1: a compaction opens a new epoch, which voids every earlier read-back credential.
+    if (source === 'compact') {
+      try { require('../scripts/lib/pm-readback.js').bumpEpoch(payload.session_id); } catch { /* fail-open */ }
+    }
+
     // A seat restart (startup/resume/clear) opens a new context cycle: a land fire left in the state from before
     // it must not make the first handoff of the restarted seat dispatch another restart (context-land-gate).
     if (source === 'startup' || source === 'resume' || source === 'clear') {

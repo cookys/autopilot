@@ -78,6 +78,8 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_BASH_TEST_TIMEOUT` | Set to "0" to disable the PreToolUse Bash test/check timeout-prefix guard (`bash-test-timeout-guard` hook). | on |  |
 | `AUTOPILOT_PM_TERMINAL_GUARD` | "1" turns the PreToolUse terminal-call guard (`pm-terminal-call-guard`) on, "0" forces it off. | unset | `pm_terminal_guard` |
 | `pm_terminal_guard` (config.json) | When true, the hook refuses fleet task cancel/accept/reject calls in a loop, substitution, pipe or string, with a non-literal or short id, or repeated in one command. | false | `AUTOPILOT_PM_TERMINAL_GUARD` |
+| `AUTOPILOT_PM_READBACK` | "1" makes `pm-terminal-call-guard` require a read-back credential (`scripts/pm-task-readback.js`, same compaction epoch, task unchanged) before cancel/accept/reject; "0" forces it off. | unset | `pm_readback_required` |
+| `pm_readback_required` (config.json) | When true, cancel/accept/reject is refused for a task not read back since the last compaction, or changed since the read-back. | false | `AUTOPILOT_PM_READBACK` |
 | `AUTOPILOT_BASH_WORKDIR` | Directory the `bash-workdir-prefix` hook runs every Bash call in; overrides config `bash_workdir`. | unset |  |
 | `AUTOPILOT_BASH_WORKDIR_PREFIX` | Set to "0" to disable the PreToolUse Bash workdir cd-prefix hook (`bash-workdir-prefix`). | on |  |
 | `bash_workdir` (config.json) | Map of a session cwd realpath to the directory Bash calls run in; the hook prepends `cd` so the seat need not type it. | unset | `AUTOPILOT_BASH_WORKDIR` |

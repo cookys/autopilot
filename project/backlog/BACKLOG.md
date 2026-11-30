@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0536 -->
+<!-- next-id: BL-0538 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -76,22 +76,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PEER-REPORTED autopilot 2026-11-20
-- **Pointer**: none
-
-### c4140 上 agy carbon-high 的 runner exited 3，hydrogen 回 503
-- **Id**: BL-0478
-- **Status**: dropped 2026-11-29
-- **Since**: 2026-11-20
-- **Origin**: peer
-- **Reporter**: gpu-lead
-- **Report**: 01M7T5B3
-- **Reply**: 2026-11-30 01M8MAR3ZC3ZA3VJTN5B5HYDSQ
-- **Problem**: c4140 上 agy carbon-high 的 runner exited 3，且 hydrogen 回傳 503。
-- **Impact**: c4140 上的 agy carbon-high 派發會因 exited 3 與 hydrogen 503 直接失敗。
-- **Trigger**: 下次調查 c4140 上 agy carbon-high 的 exited 3 或 hydrogen 503 時處理
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PEER-REPORTED gpu-lead 2026-11-20
 - **Pointer**: none
 
 ### gitconfig 圍堵把 ops 合法改的 core.sshCommand 還原掉
@@ -2738,4 +2722,33 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM ruling on task 01M8M617PB (GLM-5.4 rerun), 2026-11-30
+- **Pointer**: none
+
+### .hippo 紀錄把操作員主機名寫進內容的源頭未消毒
+- **Id**: BL-0536
+- **Status**: open
+- **Since**: 2026-11-30
+- **Origin**: peer
+- **Reporter**: pm
+- **Report**: 01M8N1H2NVBXZC4XNSKAX5N1FF
+- **Reply**: none
+- **Problem**: hippo 寫入操作紀錄時把操作員的主機名一併寫進紀錄內容，源頭沒有消毒，使公開 repo 的洩漏掃描每次都要替這些紀錄檔逐檔補豁免。
+- **Impact**: 每次 push 都要為新增紀錄補洩漏豁免，已公開內容只能改寫歷史才撤得回。
+- **Trigger**: 下次改動 hippo 紀錄寫入或來源欄位時一併處理
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 裁決 01M8N1H2NVBXZC4XNSKAX5N1FF 2026-11-30
+- **Pointer**: none
+
+### wide(v5) 待決面的按鍵模型與提示未跟上 B120
+- **Id**: BL-0537
+- **Status**: open
+- **Since**: 2026-11-30
+- **Origin**: self
+- **Problem**: console v5 wide band 為 opt-in（env AUTOPILOT_LIVE_V5=1，幾何以 209x49 實測；mods/live/wide/decide.ts、tree.tsx），自有按鍵表與提示行；B120 只改 v7.4 frame，該面仍教舊鍵 p/n/s/y/x，新鍵模型缺席。
+- **Impact**: 操作員席若開 v5，待決頁看到舊按鍵提示、新鍵模型不生效；未開則暫無可見影響，但設計稿範圍未写明 wide 面取捨。
+- **Trigger**: PM 確認操作員席 AUTOPILOT_LIVE_V5 開關後：開則補齊 wide 面 HINT 與 hotkey（比照 B120 鍵表），關則在 b120 設計稿標明 wide 面不在範圍
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: reviewer MUST-FIX 01M8MD4T416EAYN7VT6PVCC9KX 2026-11-30
 - **Pointer**: none

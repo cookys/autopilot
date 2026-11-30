@@ -1349,6 +1349,7 @@ function main(argv) {
     const dr = require('./lib/decision-recall.js');
     if (!dr.enabled(process.env)) return null;
     const rc = dr.recall([questionText, backgroundText].filter(Boolean).join('\n'), { env: process.env });
+    for (const w of dr.warnings(rc.notes)) process.stderr.write(`open-decision: decision-recall: ${w}\n`);
     if (rc.hits.length && nab === undefined) {
       process.stderr.write(`open-decision: refused: 已有相似的已答覆，不要再問操作員；照它執行。真的不同請加 --not-answered-before "<為何不同>"。沒有寫入任何東西。\n${rc.hits.map((h) => `  ${dr.describe(h)} (score ${h.score})`).join('\n')}\n`);
       return 16;

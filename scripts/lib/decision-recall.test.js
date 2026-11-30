@@ -12,7 +12,7 @@ const CARDS = [
   { state: 'answered', card: { card_id: 'd-1ced5a06', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0002', free_text: '換成 cookys/aimax395/pm--claude' } },
   { state: 'open', card: { card_id: 'd-open0001', question: '搬遷後權限表要把 PM 地址換成哪個？' } },
 ];
-const env0 = { AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-dr-records', AUTOPILOT_CONFIG_FILE: '/nonexistent-dr-config.json' };
+const env0 = { AUTOPILOT_DECISION_RECALL_EMBED: 'off', AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-dr-records', AUTOPILOT_CONFIG_FILE: '/nonexistent-dr-config.json' };
 const run = (q, extra = {}) => dr.recall(q, { env: env0, fleetCards: () => CARDS, ...extra });
 
 test('thresholds are pinned', () => {

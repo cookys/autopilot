@@ -108,6 +108,8 @@ const EXIT_OK = 0;
 const EXIT_USAGE = 2;
 const EXIT_PACE_UNKNOWN = 3;
 const OVER_PACE_SLACK_FLOOR = -10;
+// capacity pace.v1 rule: a non-Claude pool is "behind" from 20 points under the linear pace.
+const GENERAL_BEHIND_MIN_SLACK = 20;
 const QUALIFIED_SCHEMA = 'autopilot.qualified/1';
 const VALID_QUALIFIED_RESULTS = new Set(['pass', 'fail', 'provisional']);
 
@@ -832,6 +834,24 @@ function selectEngine({
     }
   }
 
+  // Any other engine whose fresh reading lags the linear pace by GENERAL_BEHIND_MIN_SLACK points or more gets the same
+  // yes/no preference (the pool is under-used and its unused quota is wasted at reset). The 20-point bar is capacity's
+  // own "non-Claude behind" line (pace.v1 rule). Among these the pool furthest behind goes first, so as one fills up
+  // the next takes over; weekly pools no longer lose to a pool that merely resets sooner.
+  for (const [poolKey, hit] of bestByKey.entries()) {
+    if (BEHIND_PACE_KEYS.has(poolKey)) continue;
+    if (
+      hit.reading.status === 'fresh'
+      && hit.ahead !== true
+      && Number.isFinite(hit.reading.slack)
+      && hit.reading.slack >= GENERAL_BEHIND_MIN_SLACK
+      && !blockedKeys.has(poolKey)
+      && !overCeiling.has(poolKey)
+    ) {
+      hit.preferBehind = true;
+      hit.generalBehind = true;
+    }
+  }
   for (const [key, hit] of bestByKey.entries()) {
     if (!BEHIND_PACE_KEYS.has(key)) continue;
     const sig = behindSignals.get(key);
@@ -863,6 +883,11 @@ function selectEngine({
 
   const candidates = [...stoppedKeys].filter((key) => resolvedRoles[role].includes(key) && !resolvedRoles._disabled?.includes(key) && !normalizeExclude(exclude).has(key))
     .map((engine) => ({ engine, reason: 'kimi_local_stopped' }));
+  // The broker socket is not reachable from this account (socket group) or kimi is out of quota: say so, never drop it silently.
+  const kimiPoolNames = new Set(Object.entries(mergedPools).filter(([, e]) => e && e.runner === 'kimi').map(([name]) => name));
+  if (role === 'implementer' && !kimiBrokerAvailable && pace.rows.some((r) => r && kimiPoolNames.has(r.pool)) && resolvedRoles[role].includes('kimi') && !resolvedRoles._disabled?.includes('kimi') &&!normalizeExclude(exclude).has('kimi')) {
+    candidates.push({ engine: 'kimi', reason: 'kimi_broker_unreachable' });
+  }
   const known = [];
   const lowKeys = [];
   for (const key of allowedKeys) {
@@ -934,10 +959,18 @@ function selectEngine({
     const aAhead = a.ahead === true ? 1 : 0;
     const bAhead = b.ahead === true ? 1 : 0;
     if (aAhead !== bAhead) return aAhead - bAhead;
-    const aPref = a.preferBehind === true ? 0 : 1;
-    const bPref = b.preferBehind === true ? 0 : 1;
-    if (aPref !== bPref) return aPref - bPref;
-    // Behind signal is a yes/no preference only: never rank behind pools by how many points/runs behind they are.
+    // explicit behind signal (cursor, broker seats) first, then generalBehind pools, then the rest
+    const tier = (x) => (x.preferBehind !== true ? 2 : (x.generalBehind === true ? 1 : 0));
+    const aTier = tier(a);
+    const bTier = tier(b);
+    if (aTier !== bTier) return aTier - bTier;
+    const aPref = aTier === 2 ? 1 : 0;
+    // cursor and the broker seats: a yes/no preference only, never ranked by how far behind. Other behind pools
+    // (generalBehind) go furthest-behind first, then the usual order.
+    if (aTier === 1 && bTier === 1) {
+      const bySlack = compareDesc(a.reading.slack, b.reading.slack);
+      if (bySlack !== 0) return bySlack;
+    }
     const rd = aPref === 0
       ? ((statusRank(a.reading) - statusRank(b.reading)) || compareDesc(a.reading.score, b.reading.score))
       : compareReadings(a.reading, b.reading);

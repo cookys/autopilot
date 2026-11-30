@@ -219,6 +219,7 @@ function checkCall(c, problems) {
 
 // M2/C1: a literal-id terminal call needs a same-epoch read-back credential whose version still matches the live task.
 function readbackProblems(ids, sid, env, problems, deps) {
+  if (!sid) return; // no session id: a credential cannot be bound to it, so do not guess (fail-open, M2 is advisory until P1)
   const fresh = [];
   for (const id of new Set(ids)) {
     if (!ID26.test(id)) continue;
@@ -226,6 +227,7 @@ function readbackProblems(ids, sid, env, problems, deps) {
     try { held = readback.hasCred(sid, id, env); } catch { continue; }
     if (held === null) { fresh.push(id); continue; }
     const r = (deps.showTask || readback.showTask)(id);
+    // fleet unreadable here: fall back to "credential exists" (fail-open); a changed version is only detectable when the read works
     if (r.ok && readback.version(r.task) !== held) fresh.push(id);
   }
   if (fresh.length) {

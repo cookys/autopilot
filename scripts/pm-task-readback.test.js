@@ -123,3 +123,25 @@ test('negative control: ignoring the epoch lets a voided credential through', ()
     assert.notEqual(mut.hasCred('sess-N', A, env), null);
   } finally { fs.rmSync(file, { force: true }); }
 });
+
+test('end to end: the id the script sees in its env is the id the hook gets in its input', () => {
+  const sid = 'e2e-session-1';
+  const { spawnSync } = require('node:child_process');
+  rb.bumpEpoch(sid, env);
+  const r = spawnSync(process.execPath, ['-e', `
+    process.env.CLAUDE_CODE_SESSION_ID = ${JSON.stringify(sid)};
+    const { main } = require(${JSON.stringify(path.join(__dirname, 'pm-task-readback.js'))});
+    const t = ${JSON.stringify(task(A))};
+    process.exit(main([${JSON.stringify(A)}], { showTask: () => ({ ok: true, task: t }) }));
+  `], { env: { ...process.env, AUTOPILOT_LIVE_DIR: LIVE }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(decide(accept(A, sid), env, { showTask }), null);
+  assert.ok(decide(accept(A, 'someone-else'), env, { showTask }));
+});
+
+test('no session id: the script refuses, and the hook does not guess', () => {
+  const saved = process.env.CLAUDE_CODE_SESSION_ID;
+  delete process.env.CLAUDE_CODE_SESSION_ID;
+  try { assert.equal(main([A], { showTask }), 2); } finally { process.env.CLAUDE_CODE_SESSION_ID = saved; }
+  assert.equal(decide({ tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } }, env, { showTask }), null);
+});

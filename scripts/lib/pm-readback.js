@@ -20,8 +20,10 @@ const { resolveLiveDir, sanitizeSessionId } = require('./live-state-dir.js');
 
 const MAX_BATCH = 8;
 
+// An empty id has no key: callers must treat it as "cannot bind a credential", never fold it into a shared bucket.
 function sessionKey(sid) {
-  return sanitizeSessionId(sid || process.env.CLAUDE_CODE_SESSION_ID || '') || 'seat';
+  const raw = sid || process.env.CLAUDE_CODE_SESSION_ID || '';
+  return raw ? sanitizeSessionId(raw) : '';
 }
 
 function stateFile(sid, env = process.env) {

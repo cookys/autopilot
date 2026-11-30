@@ -20,6 +20,10 @@ function main(argv, deps = {}) {
     return 2;
   }
   const sid = process.env.CLAUDE_CODE_SESSION_ID;
+  if (!process.env.CLAUDE_CODE_SESSION_ID) {
+    process.stderr.write('pm-task-readback: CLAUDE_CODE_SESSION_ID 未設定，無法把讀回憑據綁到本 session；不讀回、不記憑據。\n');
+    return 2;
+  }
   const failed = [];
   for (const id of ids) {
     const r = (deps.showTask || rb.showTask)(id);

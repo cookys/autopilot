@@ -1,11 +1,29 @@
 'use strict';
 // Worker profile: the tasks this seat holds, its worktree and branch, uncommitted change count.
+const crypto = require('crypto');
+const path = require('path');
 const { fleet, quota, gitSource, ID_RE, clipBytes } = require('./common.js');
+
+const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+function computeWorkCursor(tasks) {
+  const items = (tasks || []).map((t) => `${t.task_id || ''}:${t.state || ''}`).sort();
+  return `${sha16(items.join('\n'))}:${items.length}`;
+}
+
+/** Guard for non-PM seats: any transcript path must resolve inside the seat's own sessionId directory. */
+function ownSessionOnly(transcriptPath, sessionId) {
+  if (!transcriptPath || !sessionId || typeof transcriptPath !== 'string' || typeof sessionId !== 'string') return false;
+  const resolved = path.resolve(transcriptPath);
+  const parts = resolved.split(path.sep).filter(Boolean);
+  return parts.includes(sessionId) || path.basename(resolved, path.extname(resolved)) === sessionId;
+}
 
 function collect({ seat, timeoutMs, cwd, env }) {
   const o = { timeoutMs, cwd, env };
   const sources = {};
   const openIds = [];
+  let workCursor = computeWorkCursor([]);
   const r = fleet(['tasks', '--json'], o);
   if (!r.ok) sources.tasks = { status: 'unavailable', reason: r.reason };
   else {
@@ -13,6 +31,7 @@ function collect({ seat, timeoutMs, cwd, env }) {
       const j = JSON.parse(r.stdout);
       const list = Array.isArray(j) ? j : (j.tasks || []);
       const mine = list.filter((t) => JSON.stringify(t).includes(seat) && !/^(done|accepted|cancel|failed|rejected)/i.test(String(t.state || '')));
+      workCursor = computeWorkCursor(mine);
       const rows = mine.map((t) => `${t.task_id || ''} ${t.state || ''} ${t.title || ''}`);
       sources.tasks = { status: 'ok', ...quota(rows, 20) };
       for (const t of mine) if (ID_RE.test(String(t.task_id))) { ID_RE.lastIndex = 0; if (!openIds.includes(t.task_id)) openIds.push(t.task_id); } else ID_RE.lastIndex = 0;
@@ -20,7 +39,7 @@ function collect({ seat, timeoutMs, cwd, env }) {
   }
   sources.git = gitSource(o);
   const summary = clipBytes(`worker tasks=${sources.tasks.total === undefined ? 'n/a' : sources.tasks.total} branch=${sources.git.branch || 'n/a'} dirty=${sources.git.dirty_files}`, 160);
-  return { sources, hub_truncated: false, open_ids: openIds.slice(0, 20), summary, last_operator: '' };
+  return { sources, hub_truncated: false, open_ids: openIds.slice(0, 20), work_cursor: workCursor, summary, last_operator: '' };
 }
 
-module.exports = { collect };
+module.exports = { collect, computeWorkCursor, ownSessionOnly };

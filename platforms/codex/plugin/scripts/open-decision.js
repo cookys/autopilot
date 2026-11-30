@@ -63,6 +63,10 @@
  * `look` = a persistent 給你看 viewer item under 要你做或看, optional --look-target JSON). Absent = unspecified; entries without it read as before.
  * Any other value -> exit 7, nothing is written.
  * --attach <path-or-URL> (repeatable on `open`): stored on the entry in array `attachments`; rendered on the decision pane as a clickable file or Link.
+ * Decision recall (Fleet-Task 01M8Q2XXP4P106403D9QWCFW8X): before writing, open compares the question to already-answered cards / the PM ledger / hippo records
+ * (scripts/lib/decision-recall.js); a similar answered question -> exit 16, stderr lists card id, answer_id and the answer. `--not-answered-before "<why different>"`
+ * (open only) lets it through and appends `not-answered-before: <why>` to the card background. Off: AUTOPILOT_DECISION_RECALL=off. Fail-open on any source error.
+ *
  * Dated cards (PM 01M78866 item c). Stored fields: `due_at` (ISO UTC; set by `open --due`, absent = no date) and `kind` ('remind' for a reminder;
  * absent = 'decision'). --due takes an ISO date/time (no offset = local time) or +N followed by m|h|d|w (from now); anything else -> exit 2, nothing written.
  * A card whose due_at is still in the future is "not yet due": `show` lists it LAST, marks it "due <local time>" and leaves it out of the pending count
@@ -224,7 +228,7 @@ function notAuthorizedBoundaryId(raw) {
 
 function usage(message) {
   if (message) process.stderr.write(`open-decision: ${message}\n`);
-  process.stderr.write('usage: open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] --not-authorized <boundary>[:<why the owner must decide>] [--irreversible] [--from-request <r-id>] [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>] [--kind <decide|go|remind|step|look>] [--due <ISO time | +N(m|h|d|w)>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]... [--root-run-id <id>]\n'
+  process.stderr.write('usage: open-decision.js open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --question <q> [--background <why>] [--waiting-task <id>]... [--option <label>[::<description>]]... | --free-text [--recommendation <label>] [--why <reason>] [--blocks <what stalls>] --not-authorized <boundary>[:<why the owner must decide>] [--irreversible] [--from-request <r-id>] [--doa-role <role>] [--doa-tier <tier>] [--target <deploy target>] [--source <who/where>] [--kind <decide|go|remind|step|look>] [--due <ISO time | +N(m|h|d|w)>] [--not-answered-before <why this differs from an answered question>] [--premise-source <file>] [--premise-inferred] [--attach <path-or-URL>]... [--root-run-id <id>]\n'
     + '       --category values: money（錢） identity（身分：操作員本人的登入、憑證、金鑰、scope） presence（到場） goal（改目標） public-release（對外） unbackable-loss（無備份的損失） authority（改授權）\n'
     + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
     + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
@@ -796,7 +800,7 @@ function takeFreeText(argv) {
 // BL cardtrail flags are lifted out like --kind/--target (parse()'s valued Set stays byte-identical to the frozen ask stub).
 // -> { rest, extra: { answer, executor, asker, 'awaiting-operator', 'reask-after', from, dispatched, 'dispatched-msg', title, note, 'operator-step', all, apply } } | { error }
 // operator-step is repeatable and may hold several steps separated by newlines. parse()'s valued Set stays untouched (frozen ask stub).
-const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none'];
+const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none'];
 const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of'];
 const EXTRA_SWITCH = ['all', 'apply', 'irreversible', 'premise-inferred', 'panel-done', 'panel-dismiss'];
 // The only seven kinds of question that go to the operator (operator rule 2026-11-15); everything else the PM decides.
@@ -984,6 +988,7 @@ function main(argv) {
   const cmd = args._[0];
   if (kd.due !== undefined && cmd !== 'open') return usage('--due is an `open` argument');
   if (args.attachments.length > 0 && cmd !== 'open') return usage('--attach is only an open argument');
+  if (args.extra['not-answered-before'] !== undefined && cmd !== 'open') return usage('--not-answered-before is an `open` argument');
   if (args.extra['look-target'] !== undefined && cmd !== 'open') return usage('--look-target is only an open argument');
   if (cmd !== 'open' && (args.extra['premise-source'] !== undefined || args.extra['premise-inferred'])) return usage('--premise-source 與 --premise-inferred 只用於 open');
   if (cmd === 'verify' && args._.length === 1) return verifyAnswer(args);
@@ -1352,8 +1357,20 @@ function main(argv) {
   }
   const shapeErr = decideCardShapeError(args, ex, options);
   if (shapeErr) return usage(shapeErr); // DECIDE_CARD_SHAPE
+  // Ask-before-asking: an equal question may already have an operator answer (fleet cards, PM ledger, hippo records).
+  const nab = ex['not-answered-before'];
+  if (nab !== undefined && !String(nab).trim()) return usage('--not-answered-before needs a non-empty reason (why this differs from the answered question)');
+  const dr = require('./lib/decision-recall.js');
+  if (dr.enabled(process.env)) {
+    const rc = dr.recall([questionText, backgroundText].filter(Boolean).join('\n'), { env: process.env });
+    if (rc.hits.length && nab === undefined) {
+      process.stderr.write(`open-decision: refused: 已有相似的已答覆，不要再問操作員；照它執行。真的不同請加 --not-answered-before "<為何不同>"。沒有寫入任何東西。\n${rc.hits.map((h) => `  ${dr.describe(h)} (score ${h.score})`).join('\n')}\n`);
+      return 16;
+    }
+    if (rc.hits.length) process.stderr.write(`open-decision: audit: --not-answered-before "${nab}"; similar answered: ${rc.hits.map((h) => `${h.card_id || h.ref}${h.answer_id ? `/${h.answer_id}` : ''}`).join(', ')}\n`);
+  }
   const r = openDecision({
-    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: backgroundText,
+    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: nab !== undefined && String(nab).trim() ? [backgroundText, `not-answered-before: ${String(nab).trim()}`].filter(Boolean).join('\n') : backgroundText,
     options, recommendation: args.recommendation, why: args.why, blocks: args.blocks, not_authorized: args['not-authorized'], source: args.source, kind: args.kind, category: ex.category, executor: ex.executor, asker: ex.asker, title: ex.title, due_at: dueAt,
     from_request: ex['from-request'], from_request_addr: fromRequestAddr, attachments: args.attachments, look_target: lookTarget,
     operator_steps: operatorSteps, operator_step_none: ex['operator-step-none'], repeat_of: repeat === null ? undefined : repeat.entry.id, repeat_n: repeat === null ? undefined : repeat.repeat_n,

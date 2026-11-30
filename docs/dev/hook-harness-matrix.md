@@ -22,6 +22,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `context-land-gate` | Stop<br>未驗證 | — | — | — |
 | `cost-tracker` | Stop<br>未驗證 | — | — | — |
 | `decision-gate-guard` | PreToolUse<br>未驗證 | — | — | — |
+| `decision-recall-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `depth0-delegate-gate` | PreToolUse<br>未驗證 | — | — | — |
 | `dirty-protected-paths` | Stop<br>未驗證 | SessionEnd, Stop<br>未驗證 | — | — |
 | `dispatch-model-guard` | PreToolUse<br>未驗證 | — | — | — |

@@ -2785,18 +2785,3 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 裁定 01M8P934Q3（取代 BL-0538）
 - **Pointer**: none
 
-### ap-pin-safe-ask collect 要驗本輪 ask 的 msgid，reply_to 綁錯時回提示重回
-- **Id**: BL-0541
-- **Status**: dropped 2026-11-30
-- **Since**: 2026-11-30
-- **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
-- **Report**: 01M8PCCTZTPV63TFHQ82MF6PYR
-- **Reply**: 2026-11-30 01M8PCDR3JSRWYY24471QHQHFM
-- **Problem**: cuda 兩席的 safe-ack 回覆內容是「可以」，但 reply_to 綁到 11 月中旬的舊 ask，collect 沒比對本輪 ask 的 msgid 而默默丟掉，換版因此多等。
-- **Impact**: 安全點確認漏接會讓換版卡住或誤判席位未回；每次換版都可能再發生。
-- **Trigger**: hangar 排 ap-pin-safe-ask 修正（工具在 hangar repo，非本 repo）
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 01M8PCCTZT（updater 查證，oplog f73b9993）
-- **Pointer**: none

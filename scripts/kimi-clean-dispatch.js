@@ -16,9 +16,14 @@
 // a git work tree; --source-repo (the race repo) is only compared by the gate's shingle check, no file of it is sent.
 // Any role (implementer included) is allowed on this entry only; the mechanical-role entry above is unchanged.
 //
+// pi-minimax engine (--engine pi-minimax, needs --from-scratch, tier T0 only): the same from-scratch entry checks, but MiniMax runs
+// through pi (scripts/lib/pi-rpc-run.js) on this host, with no broker and no send repo. The sandbox is a fresh empty mkdtemp
+// directory under XDG_RUNTIME_DIR (else TMPDIR) holding only the brief; the unchanged gate runs with runner pi / endpoint minimax
+// before pi starts; the sandbox is deleted at the end and the patch (new or changed files vs. the brief-only start) is written to --patch-out.
+//
 // Usage: node scripts/kimi-clean-dispatch.js --brief FILE --lane L --role R --tier T0|T1
 //          --source-repo DIR --no-private-data --out RESULT.json [--patch-out FILE] [--model M]
-//          [--timeout-s N] [--run-id ID] [--check-only] [--from-scratch]
+//          [--timeout-s N] [--run-id ID] [--check-only] [--from-scratch] [--engine kimi|pi-minimax] [--pi-bin PI]
 // Exit: 0 done (or check-only clean), 1 dispatched but not done, 2 refused before anything was sent, 64 usage.
 // Test seams (no real Kimi): AUTOPILOT_KIMI_BROKER_SOCK / _WORK_ROOT / AUTOPILOT_KIMI_GROUP_WRAPPER.
 const fs = require('node:fs');
@@ -35,8 +40,9 @@ const { REPO_SELECTING } = require('../src/status/git-env');
 
 const REVIEW_NOTE = 'Kimi (Moonshot) output: needs review by a non-CN engine before it enters any repo; this path never auto-merges.';
 const SEND_REPO_PREFIX = /^(?:\/run\/user\/\d+|\/dev\/shm|\/tmp)\//;
-const OPTS = new Set(['brief', 'lane', 'role', 'tier', 'source-repo', 'out', 'patch-out', 'model', 'timeout-s', 'run-id']);
+const OPTS = new Set(['brief', 'lane', 'role', 'tier', 'source-repo', 'out', 'patch-out', 'model', 'timeout-s', 'run-id', 'engine', 'pi-bin']);
 const FLAGS = new Set(['no-private-data', 'check-only', 'from-scratch']);
+const PI_NOTE = 'From-scratch MiniMax (via pi) output: a non-CN engine (the game lead) must review it before anything is committed into the race repo; MiniMax touched no repo, the patch exists only at --patch-out.';
 const SCRATCH_NOTE = 'From-scratch Kimi output: a non-CN engine (the game lead) must review it before anything is committed into the race repo; Kimi touched no repo, the patch exists only at --patch-out.';
 
 class Refusal extends Error { constructor(cls, detail) { super(`kimi_clean_refused ${cls}: ${detail}`); this.cls = cls; } }
@@ -50,6 +56,7 @@ function parseArgs(argv) {
     if (!OPTS.has(k) || argv[i + 1] === undefined) throw new Refusal('usage', `bad or valueless option ${argv[i]}`);
     a[k] = argv[++i];
   }
+  if (a.engine !== undefined && !['kimi', 'pi-minimax'].includes(a.engine)) throw new Refusal('usage', `unknown --engine ${a.engine} (kimi or pi-minimax)`);
   for (const k of ['brief', 'lane', 'role', 'tier', 'source-repo', 'out']) if (!a[k]) throw new Refusal('usage', `missing --${k}`);
   return a;
 }
@@ -71,6 +78,12 @@ function underGitTree(dir) {
 }
 
 function entryChecks(a, env) {
+  if (a.engine === 'pi-minimax') {
+    if (!a['from-scratch']) throw new Refusal('engine_needs_scratch', 'pi-minimax takes public-source from-scratch jobs only; pass --from-scratch');
+    scratchEntryChecks(a, env);
+    if (a.tier.toUpperCase() !== 'T0') throw new Refusal('tier', 'pi-minimax accepts tier T0 only (the CN gate takes MiniMax at T0 only)');
+    return;
+  }
   if (a['from-scratch']) return scratchEntryChecks(a, env);
   if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1') throw new Refusal('gate_off', 'AUTOPILOT_TEST_CN_GATE_OFF is set; this path always runs the real gate');
   if (!a['no-private-data']) throw new Refusal('private_data_unattested', 'pass --no-private-data only for a job that reads no operator private data');
@@ -125,8 +138,74 @@ function gitEnv() {
 }
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { env: gitEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
+// Text unified diff of before/after file sets: git diff --no-index over two directories, headers rewritten to a/ and b/.
+function diffDirs(before, after) {
+  const r = spawnSync('git', ['diff', '--no-index', '--binary', '--', before, after], { env: gitEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0 && r.status !== 1) throw new Refusal('diff_failed', `git diff --no-index exit ${r.status}`);
+  const strip = (p) => p.replace(/^\//, '');
+  const pa = `a/${strip(before)}/`; const pb = `b/${strip(after)}/`; const pc = `a/${strip(after)}/`; const pd = `b/${strip(before)}/`;
+  let inHeader = false;
+  return r.stdout.split('\n').map((line) => {
+    if (line.startsWith('diff --git ')) { inHeader = true; return line.split(pa).join('a/').split(pb).join('b/').split(pc).join('a/').split(pd).join('b/'); }
+    if (/^@@ |^Binary files |^GIT binary patch/.test(line)) inHeader = false;
+    return inHeader ? line.split(pa).join('a/').split(pb).join('b/').split(pc).join('a/').split(pd).join('b/') : line;
+  }).join('\n');
+}
+
+// pi-minimax engine: gate, run pi in the empty sandbox, patch out, delete the sandbox. No broker, no git init.
+function dispatchPi(a, env) {
+  const model = a.model || 'MiniMax-M3';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw new Refusal('usage', 'invalid model name');
+  const piBin = a['pi-bin'] || 'pi';
+  const timeout = Number(a['timeout-s'] || 900);
+  if (!Number.isInteger(timeout) || timeout < 60 || timeout > 3600) throw new Refusal('usage', 'timeout-s must be an integer 60-3600');
+  const runId = a['run-id'] || `kc-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+  if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(runId)) throw new Refusal('usage', 'invalid run id');
+  const patchOut = a['patch-out'] || `${a.out}.patch`;
+  const parent = env.XDG_RUNTIME_DIR || env.TMPDIR || '/tmp';
+  const dirs = [];
+  const mk = (prefix) => { const d = fs.mkdtempSync(path.join(parent, prefix)); dirs.push(d); return d; };
+  try {
+    const work = mk('pi-scratch-');
+    if (underGitTree(work)) throw new Refusal('sandbox_git', 'pi-minimax sandbox is under a git work tree');
+    fs.copyFileSync(a.brief, path.join(work, 'brief.md'));
+    const gated = listFiles(work);
+    const files = [...gated.keys()].map((f) => path.join(work, f));
+    const verdict = gate.check({ runner: 'pi', model, endpoint: 'minimax', cwd: work, files, tier: 'T0', sourceRepo: a['source-repo'], env });
+    if (!verdict.allowed) throw new Refusal('cn_gate', verdict.line);
+    const base = {
+      schema: 'kimi-clean-dispatch/1', lane: a.lane.toLowerCase(), role: a.role, tier: 'T0',
+      engine: { runner: 'pi', model, endpoint: 'minimax' }, needs_non_cn_review: true, review_note: PI_NOTE, auto_merge: false, entry: 'from-scratch',
+      gate_readback: { allowed: true, family: verdict.family, files_gated: readback(gated), files_sent: readback(gated), sets_equal: true },
+    };
+    if (a['check-only']) return { code: 0, result: { ...base, mode: 'check-only', sent: false } };
+
+    const before = mk('pi-before-');
+    fs.copyFileSync(path.join(work, 'brief.md'), path.join(before, 'brief.md'));
+    const sessionDir = mk('pi-session-');
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'lib', 'pi-rpc-run.js'), '--pi-bin', piBin, '--provider', 'minimax', '--model', model,
+      '--cwd', work, '--prompt-file', path.join(work, 'brief.md'), '--session-dir', sessionDir], { cwd: work, env, encoding: 'utf8', timeout: timeout * 1000, maxBuffer: 64 * 1024 * 1024 });
+    const after = listFiles(work);
+    const changed = [...new Set([...after.keys(), ...gated.keys()])].filter((f) => !gated.has(f) || !after.has(f) || gated.get(f).sha256 !== after.get(f).sha256).sort();
+    const patch = changed.length ? diffDirs(before, work) : '';
+    fs.writeFileSync(patchOut, patch, { mode: 0o600 });
+    const done = r.status === 0;
+    return {
+      code: done ? 0 : 1,
+      result: {
+        ...base, mode: 'dispatch', sent: true, run_id: runId, verdict: done ? 'done' : 'agent_failed',
+        reason: done ? 'pi run completed' : `pi run exit ${r.status === null ? `signal ${r.signal}` : r.status}`,
+        ok: done, patch: patchOut, patch_sha256: crypto.createHash('sha256').update(patch).digest('hex'), changed_files: changed,
+      },
+    };
+  } finally {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); // each is a literal mkdtemp path created above
+  }
+}
+
 function dispatch(a, env) {
   entryChecks(a, env);
+  if (a.engine === 'pi-minimax') return dispatchPi(a, env);
   const model = a.model || client.brokerConfig('kimi', env).defaultModel;
   client.validateModel(model, 'kimi');
   const timeout = Number(a['timeout-s'] || 900);
@@ -214,7 +293,7 @@ function main(argv, env = process.env) {
     const { code, result } = dispatch(a, env);
     fs.writeFileSync(a.out, `${JSON.stringify(result, null, 1)}\n`, { mode: 0o600 });
     process.stdout.write(`${result.mode} ok=${code === 0} needs_non_cn_review=true files_gated=${result.gate_readback.files_gated.length}\n`);
-    process.stderr.write(`${REVIEW_NOTE}\n`);
+    process.stderr.write(`${a.engine === 'pi-minimax' ? result.review_note : REVIEW_NOTE}\n`);
     return code;
   } catch (e) {
     process.stderr.write(`${e instanceof Refusal ? e.message : `kimi_clean_refused internal: ${e.message}`}\n`);

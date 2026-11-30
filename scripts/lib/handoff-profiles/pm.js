@@ -1,0 +1,52 @@
+'use strict';
+// PM profile: in-flight work from `fleet pm resume`, the operator's last words, git state.
+const { fleet, quota, cutSections, gitSource, ID_RE, clipBytes } = require('./common.js');
+
+const SECTIONS = [['IN_FLIGHT', 20], ['UNLANDED', 10], ['NEEDS_REPLY', 10], ['AWAITING_MY_ACCEPT', 10]];
+
+function lastSentences(text, maxChars = 300, maxSentences = 5) {
+  const tail = String(text || '').slice(-maxChars);
+  const parts = tail.split(/(?<=[。！？!?.\n])/).map((s) => s.trim()).filter(Boolean);
+  return parts.slice(-maxSentences).join(' ');
+}
+
+function collect({ seat, timeoutMs, cwd, env }) {
+  const o = { timeoutMs, cwd, env };
+  const sources = {};
+  let hubTruncated = false;
+  const openIds = [];
+
+  const r = fleet(['pm', 'resume', '--seat', seat, '--role', 'pm'], o);
+  if (!r.ok && !r.stdout) {
+    sources.fleet_resume = { status: 'unavailable', reason: r.reason };
+  } else {
+    hubTruncated = /已截斷/.test(r.stdout);
+    const secs = cutSections(r.stdout);
+    const data = {};
+    for (const [name, limit] of SECTIONS) {
+      const s = secs[name];
+      if (!s) { data[name] = { total: 0, shown: 0, rows: [], absent: true }; continue; }
+      const q = quota(s.rows, limit);
+      if (s.count !== null && s.count > q.total) q.total = s.count;
+      data[name] = q;
+    }
+    for (const m of (secs.IN_FLIGHT ? secs.IN_FLIGHT.rows.join('\n') : '').match(ID_RE) || []) if (!openIds.includes(m)) openIds.push(m);
+    sources.fleet_resume = { status: r.ok ? 'ok' : 'partial', ...(r.ok ? {} : { reason: r.reason }), sections: data };
+  }
+
+  const c = fleet(['pm', 'resume', '--seat', seat, '--role', 'pm', '--check', '--json'], o);
+  if (!c.ok) sources.operator = { status: 'unavailable', reason: c.reason };
+  else {
+    try {
+      const j = JSON.parse(c.stdout);
+      sources.operator = { status: 'ok', last_operator: lastSentences(j.last_operator) };
+    } catch { sources.operator = { status: 'unavailable', reason: 'bad json' }; }
+  }
+
+  sources.git = gitSource(o);
+  const inf = sources.fleet_resume.sections ? sources.fleet_resume.sections.IN_FLIGHT.total : 'n/a';
+  const summary = clipBytes(`pm in_flight=${inf} branch=${sources.git.branch || 'n/a'}`, 160);
+  return { sources, hub_truncated: hubTruncated, open_ids: openIds.slice(0, 20), summary, last_operator: sources.operator.last_operator || '' };
+}
+
+module.exports = { collect, lastSentences };

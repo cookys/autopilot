@@ -217,3 +217,124 @@ test('from-scratch negative: missing --source-repo, off by default, and gate-off
   const ok = await w.run([...scratchArgs(w), '--check-only'], { AUTOPILOT_CONFIG_FILE: cfg });
   assert.equal(ok.code, 0, ok.stderr);
 }));
+
+// ---- pi-minimax engine (--engine pi-minimax): from-scratch only, tier T0, fake pi, no broker ----
+const PI_ARGS = ['--engine', 'pi-minimax'];
+// Fake pi RPC server: records argv/cwd/flag, creates a file in cwd on the prompt, then ends the agent turn (or exits 1 with FAKE_PI_FAIL).
+function fakePi(w) {
+  const bin = path.join(w.root, 'fake-pi');
+  fs.writeFileSync(bin, `#!/usr/bin/env bash
+echo "$*" >> "$FAKE_PI_LOG"; pwd >> "$FAKE_PI_LOG"; touch "$FAKE_PI_FLAG"
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in *'"type":"prompt"'*)
+    printf '%s\\n' '{"id":"prompt-1","type":"response","command":"prompt","success":true}'
+    echo 'fake pi output' > made-by-pi.txt
+    [ -n "$FAKE_PI_FAIL" ] && exit 1
+    printf '%s\\n' '{"type":"agent_end","messages":[],"stopReason":"stop"}';;
+  esac
+done
+`, { mode: 0o755 });
+  const log = path.join(w.root, 'fake-pi.log'); const flag = path.join(w.root, 'fake-pi.flag');
+  return { bin, log, flag, env: { ...ON, FAKE_PI_LOG: log, FAKE_PI_FLAG: flag } };
+}
+const piArgs = (w, f, over = {}) => [...scratchArgs(w, over), ...PI_ARGS, '--pi-bin', f.bin];
+const piRefused = async (w, f, args, extraEnv, pattern) => {
+  const r = await w.run(args, { ...f.env, ...extraEnv });
+  assert.equal(r.code, 2, r.stderr); assert.match(r.stderr, pattern);
+  assert.equal(fs.existsSync(f.flag), false, 'fake pi was never run');
+  assert.equal(w.requests.length, 0, 'no broker traffic');
+  assert.equal(r.result, null);
+  return r;
+};
+const leftovers = (w) => fs.readdirSync(w.env.XDG_RUNTIME_DIR).filter((n) => /^pi-(scratch|before|session)-/.test(n));
+
+test('pi-minimax: race lane + implementer + T0 + public brief runs fake pi in an empty sandbox; patch has the new file; sandbox deleted', () => world(async (w) => {
+  const f = fakePi(w); const patch = path.join(w.root, 'pi.patch');
+  const r = await w.run([...piArgs(w, f), '--patch-out', patch, '--run-id', 'kc-pi-1'], f.env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.result.engine, { runner: 'pi', model: 'MiniMax-M3', endpoint: 'minimax' });
+  assert.equal(r.result.entry, 'from-scratch'); assert.equal(r.result.needs_non_cn_review, true); assert.equal(r.result.auto_merge, false);
+  assert.equal(r.result.ok, true); assert.equal(r.result.verdict, 'done'); assert.equal(r.result.run_id, 'kc-pi-1');
+  assert.match(r.result.review_note, /MiniMax/); assert.match(r.result.review_note, /game lead/);
+  assert.equal(r.result.gate_readback.sets_equal, true); assert.equal(r.result.gate_readback.family, 'minimax');
+  assert.deepEqual(r.result.gate_readback.files_gated.map((x) => x.file), ['brief.md']);
+  assert.deepEqual(r.result.changed_files, ['made-by-pi.txt']);
+  const p = fs.readFileSync(patch, 'utf8');
+  assert.match(p, /^diff --git a\/made-by-pi\.txt b\/made-by-pi\.txt$/m); assert.match(p, /\+fake pi output/); assert.doesNotMatch(p, /brief\.md/);
+  assert.equal(fs.statSync(patch).mode & 0o777, 0o600);
+  assert.equal(r.result.patch_sha256, crypto.createHash('sha256').update(p).digest('hex'));
+  const [argv, cwd] = fs.readFileSync(f.log, 'utf8').trim().split('\n');
+  assert.match(argv, /--provider minimax/); assert.match(argv, /--model MiniMax-M3/);
+  assert.match(path.basename(cwd), /^pi-scratch-/); assert.equal(fs.existsSync(cwd), false, 'sandbox deleted');
+  assert.deepEqual(leftovers(w), []);
+  assert.equal(w.requests.length, 0, 'no broker');
+}));
+
+test('pi-minimax: --check-only gates and reads back without running pi', () => world(async (w) => {
+  const f = fakePi(w);
+  const r = await w.run([...piArgs(w, f), '--check-only'], f.env);
+  assert.equal(r.code, 0, r.stderr); assert.equal(r.result.mode, 'check-only'); assert.equal(r.result.sent, false);
+  assert.equal(fs.existsSync(f.flag), false); assert.deepEqual(leftovers(w), []);
+}));
+
+test('pi-minimax: a failing pi exits 1, stays flagged for non-CN review, sandbox deleted', () => world(async (w) => {
+  const f = fakePi(w);
+  const r = await w.run(piArgs(w, f), { ...f.env, FAKE_PI_FAIL: '1' });
+  assert.equal(r.code, 1, r.stderr); assert.equal(r.result.ok, false); assert.equal(r.result.needs_non_cn_review, true);
+  assert.deepEqual(leftovers(w), []);
+}));
+
+test('pi-minimax negative: the unchanged gate still blocks non-public briefs (host, LAN address, secret, path, non-template), pi never runs', () => world(async (w) => {
+  const f = fakePi(w);
+  const bad = {
+    host: TEMPLATE.replace('None.\nOutput', 'Call build01.internal for data.\nOutput'),
+    lan: TEMPLATE.replace('None.\nOutput', 'Fetch from 192.168.1.20.\nOutput'),
+    secret: TEMPLATE.replace('None.\nOutput', 'Use key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.\nOutput'),
+    path: TEMPLATE.replace('One file.', 'Write /home/team/x.js.'),
+    nontemplate: 'Please fix the bug in our repo.\n',
+  };
+  for (const text of Object.values(bad)) {
+    const args = piArgs(w, f); args[args.indexOf('--brief') + 1] = w.brief(text);
+    await piRefused(w, f, args, {}, /kimi_clean_refused cn_gate: cn_model_dispatch_barred minimax restricted_operator_/);
+  }
+  assert.deepEqual(leftovers(w), []);
+}));
+
+test('pi-minimax negative: shingle copy of the source repo, missing --source-repo', () => world(async (w) => {
+  const f = fakePi(w);
+  const args = piArgs(w, f); args[args.indexOf('--brief') + 1] = w.brief(TEMPLATE.replace('Inputs: None.', 'Inputs: const peculiar = alpha beta gamma delta epsilon zeta eta theta iota kappa lambda;'));
+  await piRefused(w, f, args, {}, /restricted_operator_brief_shingle/);
+  const noSrc = piArgs(w, f); noSrc.splice(noSrc.indexOf('--source-repo'), 2);
+  const r = await w.run(noSrc, f.env);
+  assert.equal(r.code, 64, r.stderr); assert.match(r.stderr, /missing --source-repo/); assert.equal(fs.existsSync(f.flag), false);
+}));
+
+test('pi-minimax negative: tier T1 and T2 are refused at entry', () => world(async (w) => {
+  const f = fakePi(w);
+  await piRefused(w, f, piArgs(w, f).map((x, i, a) => (a[i - 1] === '--tier' ? 'T1' : x)), {}, /kimi_clean_refused tier/);
+  await piRefused(w, f, piArgs(w, f).map((x, i, a) => (a[i - 1] === '--tier' ? 'T2' : x)), {}, /kimi_clean_refused tier/);
+}));
+
+test('pi-minimax negative: without --from-scratch, non-race lane, private lanes, default-off, gate-off are refused', () => world(async (w) => {
+  const f = fakePi(w);
+  await piRefused(w, f, piArgs(w, f).filter((x) => x !== '--from-scratch'), {}, /engine_needs_scratch/);
+  await piRefused(w, f, piArgs(w, f, { '--lane': 'autopilot' }), {}, /lane_not_scratch/);
+  for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred']) await piRefused(w, f, piArgs(w, f, { '--lane': lane }), {}, /private_lane/);
+  await piRefused(w, f, piArgs(w, f, { '--lane': 'no-such-lane' }), {}, /lane_not_scratch/);
+  await piRefused(w, f, piArgs(w, f), { AUTOPILOT_KIMI_SCRATCH: '' }, /scratch_disabled/);
+  await piRefused(w, f, piArgs(w, f), { AUTOPILOT_TEST_CN_GATE_OFF: '1' }, /gate_off/);
+}));
+
+test('pi-minimax negative: a sandbox under a git work tree is refused and cleaned', () => world(async (w) => {
+  const f = fakePi(w);
+  fs.writeFileSync(path.join(w.env.XDG_RUNTIME_DIR, '.git'), 'gitdir: /nowhere\n');
+  await piRefused(w, f, piArgs(w, f), {}, /kimi_clean_refused sandbox_git/);
+  assert.deepEqual(leftovers(w), []);
+}));
+
+test('pi-minimax: an unknown --engine is a usage error; the default engine is still kimi', () => world(async (w) => {
+  const r = await w.run([...w.good(), '--engine', 'bogus', '--check-only']);
+  assert.equal(r.code, 64); assert.match(r.stderr, /unknown --engine/);
+  const k = await w.run([...w.good(), '--engine', 'kimi', '--check-only']);
+  assert.equal(k.code, 0, k.stderr); assert.equal(k.result.engine.runner, 'kimi');
+}));

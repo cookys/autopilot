@@ -578,7 +578,7 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
   }
   if (!matchedRole) return;
 
-  const pacePath = process.env.AUTOPILOT_PACE_FILE || path.join(os.homedir(), 'projects', 'capacity', 'out', 'pace.v1.json');
+  const pacePath = process.env.AUTOPILOT_PACE_FILE || require('../scripts/lib/capacity-out.js').capacityOutFile('pace.v1.json');
   let pace;
   try {
     pace = JSON.parse(fs.readFileSync(pacePath, 'utf8'));

@@ -539,7 +539,7 @@ function taipeiTime(ms) { return `${new Date(ms + 8 * 3600 * 1000).toISOString()
 //   which this reader reports as unavailable. generated_at_ms older than 26 h = stale, no rows injected. File absent =
 //   the job never ran.
 function capacityArGatePart(deadlineAt, cap) {
-  const f = process.env.AUTOPILOT_CAPACITY_AR_GATE_FILE || path.join(os.homedir(), 'projects', 'capacity', 'out', 'ar-gate.v1.json');
+  const f = process.env.AUTOPILOT_CAPACITY_AR_GATE_FILE || require('./capacity-out.js').capacityOutFile('ar-gate.v1.json');
   const title = 'Capacity ar-gate differences';
   let raw;
   try { raw = fs.readFileSync(f, 'utf8'); } catch (e) {

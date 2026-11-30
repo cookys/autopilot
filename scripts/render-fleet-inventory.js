@@ -348,13 +348,19 @@ function checkReport(reportPath, pacePath, seatsPath) {
   process.exit(0);
 }
 
+// Standalone script (tests copy it alone): same rule as scripts/lib/capacity-out.js — live copy first, dev checkout second.
+function livePaceFile() {
+  const live = path.join(os.homedir(), 'live', 'capacity', 'out', 'pace.v1.json');
+  return fs.existsSync(live) ? live : path.join(os.homedir(), 'projects', 'capacity', 'out', 'pace.v1.json');
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) { help(); return; }
   const pacePath = pick(
     args.pace,
     'AUTOPILOT_INVENTORY_PACE',
-    path.join(os.homedir(), 'projects', 'capacity', 'out', 'pace.v1.json'),
+    livePaceFile(),
   );
   const seatsPath = pick(
     args.seats,

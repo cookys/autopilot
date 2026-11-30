@@ -10,7 +10,7 @@ const MAX_AGE_MS = 15 * 60 * 1000;
 const PRIORITY_RANK = { P1: 1, P2: 2, P3: 3 };
 
 function gatewayFillPath(env = process.env) {
-  return env.AUTOPILOT_GATEWAY_FILL || path.join(env.HOME || os.homedir(), 'projects', 'capacity', 'out', 'gateway_fill.v1.json');
+  return env.AUTOPILOT_GATEWAY_FILL || require('./capacity-out.js').capacityOutFile('gateway_fill.v1.json', env);
 }
 
 function isValidBackend(b) {

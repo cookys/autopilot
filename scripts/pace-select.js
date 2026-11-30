@@ -74,7 +74,7 @@
  *     [--pace <pace.v1.json>] [--qualified <qualified.v1.json>]
  *     [--exclude k1,k2] [--json]
  *
- * Default --pace: $AUTOPILOT_PACE_FILE, else $HOME/projects/capacity/out/pace.v1.json.
+ * Default --pace: $AUTOPILOT_PACE_FILE, else $HOME/live/capacity/out/pace.v1.json (written by capacity's timers), else $HOME/projects/capacity/out/pace.v1.json.
  * Default --qualified: $AUTOPILOT_QUALIFIED_FILE, else $HOME/.autopilot/qualified.v1.json.
  *
  * --dispatch is the shell adapter: five newline-separated values (runner, model,
@@ -167,7 +167,7 @@ function defaultPacePath(env = process.env) {
   if (typeof env.AUTOPILOT_PACE_FILE === 'string' && env.AUTOPILOT_PACE_FILE.trim() !== '') {
     return path.resolve(expandHome(env.AUTOPILOT_PACE_FILE.trim(), env));
   }
-  return path.join(resolveHome(env), 'projects', 'capacity', 'out', 'pace.v1.json');
+  return require('./lib/capacity-out.js').capacityOutFile('pace.v1.json', { ...env, HOME: resolveHome(env) });
 }
 
 function resolvePacePath(pacePath, env = process.env) {

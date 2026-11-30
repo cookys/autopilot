@@ -76,6 +76,8 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_STUCK_HAND_MINUTES` (env) | Minutes a still-running dispatched hand must show no log or worktree change, no new commit and no CPU growth before the dispatching session is told once (stuck-hand-lib leg of the audit-log hook). `0` or `off` disables the hook. | `30` | Env only. Detection: `scripts/stuck-hand-check.js`. |
 | `AUTOPILOT_SUGGEST_COMPACT` | Set to "false" to turn off the tool-call-count compaction nudge (suggest-compact hook). | on |  |
 | `AUTOPILOT_BASH_TEST_TIMEOUT` | Set to "0" to disable the PreToolUse Bash test/check timeout-prefix guard (`bash-test-timeout-guard` hook). | on |  |
+| `AUTOPILOT_PM_TERMINAL_GUARD` | "1" turns the PreToolUse terminal-call guard (`pm-terminal-call-guard`) on, "0" forces it off. | unset | `pm_terminal_guard` |
+| `pm_terminal_guard` (config.json) | When true, the hook refuses fleet task cancel/accept/reject calls in a loop, substitution, pipe or string, with a non-literal or short id, or repeated in one command. | false | `AUTOPILOT_PM_TERMINAL_GUARD` |
 | `AUTOPILOT_BASH_WORKDIR` | Directory the `bash-workdir-prefix` hook runs every Bash call in; overrides config `bash_workdir`. | unset |  |
 | `AUTOPILOT_BASH_WORKDIR_PREFIX` | Set to "0" to disable the PreToolUse Bash workdir cd-prefix hook (`bash-workdir-prefix`). | on |  |
 | `bash_workdir` (config.json) | Map of a session cwd realpath to the directory Bash calls run in; the hook prepends `cd` so the seat need not type it. | unset | `AUTOPILOT_BASH_WORKDIR` |

@@ -1,0 +1,244 @@
+#!/usr/bin/env node
+/**
+ * pm-terminal-call-guard — PreToolUse/Bash + mcp__fleet__task_(cancel|accept|reject)
+ * (default-on, inert until config `pm_terminal_guard` is true or AUTOPILOT_PM_TERMINAL_GUARD=1)
+ *
+ * PM tracking-loss plan v3, M1 "P0 入口" (Fleet-Task 01M8NBBPZ1E5H01C4AD0X41TD6). The failure it blocks: a seat
+ * cancels, accepts or rejects tasks in a loop, through `$t`, a command substitution, a pipe/xargs, a `bash -c`
+ * string or a short id, so a terminal state lands on the wrong task and its open items are lost (E01-E05).
+ *
+ * Bash: the command is lexed statically (never executed, never expanded, no file read). A terminal call is a simple
+ * command `fleet task cancel|accept|reject <id> ...`. The whole command is refused (zero writes) when a terminal call
+ * sits in a loop / `$(...)` / backticks / a `bash -c` or `eval` string / either side of a pipe or under xargs, when
+ * its id is not a literal 26-char id, or when the command holds more than one terminal call. One literal call, queries
+ * and text that merely quotes the words all pass. cancel must also carry a note line `殘餘: successor:<26-char id>`,
+ * `殘餘: done_elsewhere:<evidence>` or `殘餘: obsolete:<authorization>` (the P0 carrier of the per-item disposition).
+ * MCP: the same id and 殘餘 rules on task_id / note.
+ *
+ * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
+ * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=0. Fail-open: any internal error -> one stderr line, exit 0.
+ */
+'use strict';
+
+const fs = require('fs');
+const { configPath } = require('../scripts/lib/config-path.js');
+
+const VERBS = new Set(['cancel', 'accept', 'reject']);
+const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'sudo', 'env', 'command', 'exec', 'time']);
+const VALUE_FLAGS = new Set(['--note', '--reason', '--at', '--due', '--until', '-m', '--by', '--ask']);
+const LOOP_OPEN = new Set(['for', 'while', 'until']);
+const CONTROL = new Set(['do', 'then', 'else', 'elif', '!']);
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
+const CALL_TEXT = /fleet\s+(?:--?\S+\s+)*task\s+(cancel|accept|reject)\b/;
+const DISPOSITION = /(^|\n)[ \t]*殘餘:[ \t]*(successor:[0-9A-HJKMNP-TV-Z]{26}|done_elsewhere:\S+|obsolete:\S+)/;
+
+// Split into simple commands. Each: { words: [{ text, dyn }], before, after } where before/after is the separator.
+// Substitutions found outside single quotes are lexed on their own and flagged sub.
+function lex(command) {
+  const segs = [];
+  let words = [];
+  let cur = null;
+  let before = '';
+  const subs = [];
+  const push = () => { if (cur !== null) { words.push(cur); cur = null; } };
+  const endSeg = (sep) => {
+    push();
+    if (words.length) segs.push({ words, before, after: sep });
+    words = [];
+    before = sep;
+  };
+  let i = 0;
+  const n = command.length;
+  while (i < n) {
+    const c = command[i];
+    if (c === "'") {
+      const j = command.indexOf("'", i + 1);
+      const end = j < 0 ? n : j;
+      cur = cur || { text: '', dyn: false };
+      cur.text += command.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === '"') {
+      cur = cur || { text: '', dyn: false };
+      i += 1;
+      while (i < n && command[i] !== '"') {
+        if (command[i] === '\\' && i + 1 < n) { cur.text += command[i + 1]; i += 2; continue; }
+        if (command[i] === '$' || command[i] === '`') {
+          cur.dyn = true;
+          const s = grabSub(command, i);
+          if (s) { subs.push(s.inner); cur.text += command.slice(i, s.next); i = s.next; continue; }
+        }
+        cur.text += command[i];
+        i += 1;
+      }
+      i += 1;
+    } else if (c === '\\' && i + 1 < n) {
+      cur = cur || { text: '', dyn: false };
+      cur.text += command[i + 1];
+      i += 2;
+    } else if (c === '$' || c === '`') {
+      cur = cur || { text: '', dyn: false };
+      cur.dyn = true;
+      const s = grabSub(command, i);
+      if (s) { subs.push(s.inner); cur.text += command.slice(i, s.next); i = s.next; } else { cur.text += c; i += 1; }
+    } else if (c === ';' || c === '\n') { endSeg(';'); i += 1;
+    } else if (c === '&' && command[i + 1] === '&') { endSeg('&&'); i += 2;
+    } else if (c === '|' && command[i + 1] === '|') { endSeg('||'); i += 2;
+    } else if (c === '|') { endSeg('|'); i += 1;
+    } else if (c === '&') { endSeg('&'); i += 1;
+    } else if (c === '(' || c === ')' || c === '{' || c === '}') {
+      if (cur === null) { i += 1; } else { cur.text += c; i += 1; }
+    } else if (c === ' ' || c === '\t') { push(); i += 1;
+    } else { cur = cur || { text: '', dyn: false }; cur.text += c; i += 1; }
+  }
+  endSeg('');
+  return { segs, subs };
+}
+
+function grabSub(s, i) {
+  if (s[i] === '`') {
+    const j = s.indexOf('`', i + 1);
+    const end = j < 0 ? s.length : j;
+    return { inner: s.slice(i + 1, end), next: end + 1 };
+  }
+  if (s[i] === '$' && s[i + 1] === '(') {
+    let depth = 1;
+    let j = i + 2;
+    while (j < s.length && depth > 0) {
+      if (s[j] === '(') depth += 1;
+      else if (s[j] === ')') depth -= 1;
+      j += 1;
+    }
+    return { inner: s.slice(i + 2, depth === 0 ? j - 1 : j), next: j };
+  }
+  return null;
+}
+
+// Drop env assignments and wrapper commands (timeout 60, nice -n 5, ...) from the front.
+function normalize(words) {
+  let k = 0;
+  for (;;) {
+    while (k < words.length && CONTROL.has(words[k].text)) k += 1;
+    while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k].text)) k += 1;
+    if (k < words.length && WRAPPERS.has(words[k].text)) {
+      k += 1;
+      while (k < words.length && (words[k].text.startsWith('-') || /^[0-9.]+[smhd]?$/.test(words[k].text))) k += 1;
+      continue;
+    }
+    break;
+  }
+  return words.slice(k);
+}
+
+// A terminal call: { verb, id, idDyn, note } or null.
+function terminalCall(words) {
+  const w = normalize(words);
+  if (!w.length || w[0].text !== 'fleet') return null;
+  let k = 1;
+  while (k < w.length && w[k].text.startsWith('-')) k += 1;
+  if (!w[k] || w[k].text !== 'task' || !w[k + 1] || !VERBS.has(w[k + 1].text)) return null;
+  const verb = w[k + 1].text;
+  let id = null;
+  let note = null;
+  for (let m = k + 2; m < w.length; m += 1) {
+    const t = w[m].text;
+    if (t === '--note' && w[m + 1]) { note = w[m + 1].text; m += 1; continue; }
+    if (t.startsWith('--note=')) { note = t.slice(7); continue; }
+    if (VALUE_FLAGS.has(t)) { m += 1; continue; }
+    if (t.startsWith('-')) continue;
+    if (id === null) id = w[m];
+  }
+  return { verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note };
+}
+
+// A heredoc body is text, not commands: keep the `<<EOF` line, drop everything up to its delimiter.
+function stripHeredocs(command) {
+  return command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\n|$)/g, (m) => m.slice(0, m.indexOf('\n')));
+}
+
+function scan(command, ctx, found) {
+  const { segs, subs } = lex(stripHeredocs(command));
+  let loop = 0;
+  for (const s of segs) {
+    const first = s.words[0].text;
+    if (LOOP_OPEN.has(first)) loop += 1;
+    const w = normalize(s.words);
+    const head = w[0] ? w[0].text : '';
+    const text = s.words.map((x) => x.text).join(' ');
+    const call = terminalCall(s.words);
+    const piped = s.before === '|' || s.after === '|';
+    if (call) {
+      found.push({ ...call, why: loop > 0 ? 'loop' : (ctx.sub ? 'sub' : (piped ? 'pipe' : null)) });
+    } else if (head === 'xargs' && CALL_TEXT.test(text)) {
+      found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'xargs' });
+    } else if ((SHELLS.has(head) && w.some((x) => x.text === '-c' || /^-[a-z]*c$/.test(x.text))) || head === 'eval') {
+      const body = w.slice(1).map((x) => x.text).join(' ');
+      if (CALL_TEXT.test(body)) found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'string' });
+    }
+    if (first === 'done') loop = Math.max(0, loop - 1);
+  }
+  for (const inner of subs) scan(inner, { sub: true }, found);
+}
+
+const WHY = {
+  loop: '終態呼叫在 for/while/until 迴圈裡',
+  sub: '終態呼叫在命令替換（$(...) 或反引號）裡',
+  pipe: '終態呼叫在管線的一側',
+  xargs: '終態呼叫經 xargs 組出',
+  string: '終態呼叫藏在 bash -c / eval 字串裡',
+};
+
+function checkCall(c, problems) {
+  if (c.why) problems.push(WHY[c.why]);
+  if (c.verb !== '?' && (c.idDyn || !ID26.test(c.id))) problems.push(`單號必須逐字寫出完整 26 碼，現為「${c.id || '（空）'}」`);
+  if (c.verb === 'cancel' && !DISPOSITION.test(c.note || '')) {
+    problems.push('cancel 的 note 缺「殘餘: successor:<26 碼單號>」「殘餘: done_elsewhere:<完成證據>」或「殘餘: obsolete:<授權紀錄>」其中一行');
+  }
+}
+
+function decide(input, env) {
+  const tool = input && input.tool_name;
+  const ti = (input && input.tool_input) || {};
+  const problems = [];
+  if (typeof tool === 'string' && /^mcp__fleet__task_(cancel|accept|reject)$/.test(tool)) {
+    const verb = tool.slice('mcp__fleet__task_'.length);
+    checkCall({ verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '', why: null }, problems);
+  } else if (tool === 'Bash' && typeof ti.command === 'string') {
+    if (!/fleet/.test(ti.command) || !/(cancel|accept|reject)/.test(ti.command)) return null;
+    const found = [];
+    scan(ti.command, {}, found);
+    if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
+    for (const c of found) checkCall(c, problems);
+  } else return null;
+  if (!problems.length) return null;
+  return [...new Set(problems)];
+}
+
+function enabled(env) {
+  if (env.AUTOPILOT_PM_TERMINAL_GUARD === '0') return false;
+  if (env.AUTOPILOT_PM_TERMINAL_GUARD === '1') return true;
+  try {
+    const file = configPath({ env });
+    return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).pm_terminal_guard === true;
+  } catch { return false; }
+}
+
+function main() {
+  const env = process.env;
+  if (!enabled(env)) return;
+  let input;
+  try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
+  const problems = decide(input, env);
+  if (!problems) return;
+  process.stderr.write(
+    `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${problems.join('；')}。`
+    + '改成一次一筆、逐字寫出完整 26 碼單號的 CLI 或 MCP 呼叫；cancel 的 note 要有「殘餘:」逐項處置行。\n'
+  );
+  process.exit(2);
+}
+
+if (require.main === module) {
+  try { main(); } catch (e) { process.stderr.write(`pm-terminal-call-guard: ${e.message}\n`); }
+}
+
+module.exports = { decide, lex, terminalCall };

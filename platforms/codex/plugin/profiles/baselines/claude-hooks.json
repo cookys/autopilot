@@ -201,6 +201,17 @@
         ]
       },
       {
+        "matcher": "Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-terminal-call-guard.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {

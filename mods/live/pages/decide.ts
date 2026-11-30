@@ -33,6 +33,11 @@ export type { DecideLayoutMode }
 // the question segment after a drawn title; none when the question is the title (see questionAfterTitle)
 const tailSegs = (c: { title: string; question: string }): Seg[] => { const t = questionAfterTitle(c.title, c.question); return t === '' ? [] : [seg(t)] }
 
+// the colour of the 建議 row (the recommended option's label and its ✧ 建議 mark). PM 01M8N7WWHSZ (B120): the row is the
+// mod's own drawing, so no exemption — the attention key quantizes to ~3.25:1 on the light theme's 256-colour cube, and on
+// a light background the row takes `action` (remember, >= 4.5:1 on both themes, the metering.ts precedent). Dark keeps attention.
+const recColor = (ctx: PageCtx): typeof PALETTE.attention => (ctx.lightBg === true ? PALETTE.action : PALETTE.attention)
+
 // ---- view state and the key reducer ----
 // DecideState (model.ts) carries picks, notes, sent and hold (the 10 s undo window, by card id); the rest is this page's own: which card shows in full, whether the others are folded, the note mode and its buffer, the focused option beyond a)–e)
 export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean }
@@ -325,7 +330,7 @@ function optionSegs(d: LiveDecision, i: number, nav: DecideNav, ctx: PageCtx): S
   const press = i < MAX_OPTS ? { press: 'key:' + key } : {}
   // unpressed keys draw the action role explicitly: with no colour the host Button falls back to its own hotkey tone (light #8787ff, 3.03 on white — the cc-remember-light exemption codeforge had to carry)
   const out: Seg[] = [seg('[' + key + '] ' + label, picked ? { ...pickedTone(), ...press } : { ...press, color: PALETTE.action })]
-  if (rec) out.push(seg(' ' + GLYPHS.structure.recommend, { color: PALETTE.attention, ...press }))
+  if (rec) out.push(seg(' ' + GLYPHS.structure.recommend, { color: recColor(ctx), ...press }))
   return out
 }
 function optionRows(d: LiveDecision, nav: DecideNav, ctx: PageCtx, wide: boolean): Row[] {
@@ -654,7 +659,7 @@ function v74Card(c: DecideCard, i: number, selected: boolean, nav: DecideNav, ct
   c.options.forEach((o, k) => {
     const rec = o.recommended ? ' ' + GLYPHS.structure.recommend : ''
     const markPick = picked === k ? ' ' + GLYPHS.structure.answer : ''
-    const tone = picked === k ? pickedTone() : o.recommended ? { color: PALETTE.attention } : {}
+    const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
     if (box && k > 0) out.push([seg('')])
     if (!selected || k >= THREE || box) {
       const text = selected && k < THREE ? keys[k] + ': ' + o.label + rec + markPick : truncateToWidth(o.label, room) + rec + markPick
@@ -727,9 +732,9 @@ function boxOpen(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx, fit: Fi
   c.options.forEach((o, k) => {
     if (k > 0 && fit.between) out.push([seg('')])
     const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
-    const tone = picked === k ? pickedTone() : o.recommended ? { color: PALETTE.attention } : {}
+    const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
     const label = (k < THREE ? keys[k] + ': ' : DOT + ' ') + o.label
-    const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: PALETTE.attention })] : []
+    const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
     out.push([seg('    '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
     if (o.detail !== '' && fit.desc) out.push(...wrapRow([seg('       '), dimSeg(o.detail)], width, 7))
   })
@@ -867,9 +872,9 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     c.options.forEach((o, k) => {
       if (k > 0 && between) out.push([seg('')])
       const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
-      const tone = picked === k ? pickedTone() : o.recommended ? { color: PALETTE.attention } : {}
+      const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
       const label = (k < THREE ? keys[k] + ': ' : DOT + ' ') + o.label
-      const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: PALETTE.attention })] : []
+      const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
       out.push([seg('  '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
       if (o.detail !== '' && desc) out.push(...wrapRow([seg('     '), dimSeg(o.detail)], cols, 5))
     })
@@ -897,9 +902,9 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     const optKeys = pickKeys(c.options)
     const optSegsOf = (o: DecideCard['options'][number], k: number): Seg[] => {
       const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
-      const tone = picked === k ? pickedTone() : o.recommended ? { color: PALETTE.attention } : {}
+      const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
       const label = (k < THREE ? optKeys[k] + ': ' : DOT + ' ') + o.label
-      const rec = o.recommended ? [seg(' ' + GLYPHS.structure.recommend, { color: PALETTE.attention })] : []
+      const rec = o.recommended ? [seg(' ' + GLYPHS.structure.recommend, { color: recColor(ctx) })] : []
       return [seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + optKeys[k] } : {}) }), ...rec]
     }
     const stacked: Row[] = [qRow, ...c.options.map((o, k) => truncateSegs([seg('  '), ...optSegsOf(o, k)], cols))]
@@ -997,9 +1002,9 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     c.options.forEach((o, k) => {
       if (k > 0) out.push([seg('')])
       const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
-      const tone = picked === k ? pickedTone() : o.recommended ? { color: PALETTE.attention } : {}
+      const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
       const keyLabel = (k < PICK_KEYS.length ? keys[k] : letterOf(k))
-      const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: PALETTE.attention })] : []
+      const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
       out.push(...wrapRow([seg('  '), seg(`${keyLabel}: ${o.label}${mark}`, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < PICK_KEYS.length ? { press: 'key:' + keys[k] } : {}) }), ...rec], innerW, 6))
       if (o.detail !== '') out.push(...wrapRow([seg('      '), dimSeg(o.detail)], innerW, 6))
     })

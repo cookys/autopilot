@@ -24,7 +24,7 @@ const CARRY_TRIGGERS = new Set(['precompact', 'stop', 'seat-close']);
 
 function parseArgs(argv) {
   const o = {};
-  const map = { '--seat': 'seat', '--role': 'role', '--trigger': 'trigger', '--session-id': 'session_id', '--model-note-file': 'noteFile', '--expected-prev-seq': 'expected_prev_seq', '--event-id': 'event_id', '--source-timeout-ms': 'timeoutMs', '--cwd': 'cwd' };
+  const map = { '--seat': 'seat', '--role': 'role', '--trigger': 'trigger', '--session-id': 'session_id', '--seat-lease-id': 'seat_lease_id', '--model-note-file': 'noteFile', '--expected-prev-seq': 'expected_prev_seq', '--event-id': 'event_id', '--source-timeout-ms': 'timeoutMs', '--cwd': 'cwd' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--no-carry') { o.noCarry = true; continue; }
     const k = map[argv[i]];
@@ -74,7 +74,7 @@ function write(opts) {
   }
 
   const res = store.commit({
-    seat, trigger, session_id: opts.session_id, expected_prev_seq: opts.expected_prev_seq, event_id: opts.event_id, env, now: opts.now,
+    seat, trigger, session_id: opts.session_id, seat_lease_id: opts.seat_lease_id || null, expected_prev_seq: opts.expected_prev_seq, event_id: opts.event_id, env, now: opts.now,
     build(ctx) {
       let status = 'missing';
       let body = null;
@@ -86,6 +86,7 @@ function write(opts) {
       }
       const fm = [
         '---', `schema_version: ${SCHEMA_VERSION}`, `seat: ${seat}`, `role: ${role}`, `session_id: ${opts.session_id || ''}`,
+        `seat_lease_id: ${opts.seat_lease_id || 'null'}`, `work_cursor: ${profile.work_cursor || ''}`,
         `seq: ${ctx.seq}`, `ts: ${ctx.ts}`, `trigger: ${trigger}`, `prev_file: ${ctx.prev ? ctx.prev.file : ''}`,
         `prev_sha16: ${ctx.prev ? ctx.prev.sha16 : ''}`, `model_note: ${status}`, `carried_from: ${carriedFrom === null ? '' : carriedFrom}`,
         `hub_truncated: ${profile.hub_truncated}`, '---', '',
@@ -93,7 +94,7 @@ function write(opts) {
       const mech = ['## 機械段'];
       for (const [name, data] of Object.entries(profile.sources)) mech.push(`### ${name} (status: ${data.status})`, JSON.stringify(data));
       const text = fm.concat(mech, body === null ? [] : ['', NOTE_HEAD, body], ['']).join('\n');
-      return { text, has_model_note: body !== null, open_ids: profile.open_ids, summary: profile.summary };
+      return { text, has_model_note: body !== null, open_ids: profile.open_ids, work_cursor: profile.work_cursor || '', summary: profile.summary };
     },
   });
   if (res.ok && warnings.length) res.warnings = warnings;

@@ -1,6 +1,14 @@
 'use strict';
 // PM profile: in-flight work from `fleet pm resume`, the operator's last words, git state.
+const crypto = require('crypto');
 const { fleet, quota, cutSections, gitSource, ID_RE, clipBytes } = require('./common.js');
+
+const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+function computeWorkCursor(rows) {
+  const items = (rows || []).map((line) => String(line).trim()).filter(Boolean).sort();
+  return `${sha16(items.join('\n'))}:${items.length}`;
+}
 
 const SECTIONS = [['IN_FLIGHT', 20], ['UNLANDED', 10], ['NEEDS_REPLY', 10], ['AWAITING_MY_ACCEPT', 10]];
 
@@ -44,9 +52,11 @@ function collect({ seat, timeoutMs, cwd, env }) {
   }
 
   sources.git = gitSource(o);
+  const infRows = sources.fleet_resume.sections ? sources.fleet_resume.sections.IN_FLIGHT.rows : [];
+  const workCursor = computeWorkCursor(infRows);
   const inf = sources.fleet_resume.sections ? sources.fleet_resume.sections.IN_FLIGHT.total : 'n/a';
   const summary = clipBytes(`pm in_flight=${inf} branch=${sources.git.branch || 'n/a'}`, 160);
-  return { sources, hub_truncated: hubTruncated, open_ids: openIds.slice(0, 20), summary, last_operator: sources.operator.last_operator || '' };
+  return { sources, hub_truncated: hubTruncated, open_ids: openIds.slice(0, 20), work_cursor: workCursor, summary, last_operator: sources.operator.last_operator || '' };
 }
 
-module.exports = { collect, lastSentences };
+module.exports = { collect, lastSentences, computeWorkCursor };

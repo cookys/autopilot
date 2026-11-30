@@ -17,6 +17,7 @@ This repository has its own hippo store at `.hippo/` (id `autopilot`, visibility
 
 | Script | Purpose |
 |--------|---------|
+| [`scripts/seat-close-handoff.js`](../scripts/seat-close-handoff.js) | P4 conditional seat-close handoff hook (`--seat S --role R [--seat-lease-id L] [--note-file F] [--note-wait-sec 60]`): best-effort waits for model note, writes `seat-close` handoff, re-checks `work_cursor`, outputs `{close:"ok"|"cancel", reason, file, work_cursor}`. Tests: `tests/handoff-p4.test.js`. |
 | [`scripts/eval-skill-triggers.js`](../scripts/eval-skill-triggers.js) | S10 P2 skill trigger evaluator (`--should-trigger`, `--should-not-trigger`, `--out`, `--compare`, `--budget-usd`): runs prompts with isolated temp `HOME` and `CLAUDE_CONFIG_DIR`, counts only assistant `Skill` `tool_use` blocks (ignoring `system/init`). Contract: script header; tests: `scripts/tests/eval-skill-triggers.test.js`. |
 | [`scripts/measure-seat-injection.js`](../scripts/measure-seat-injection.js) | S10 P0 seat-injection measurement and baseline gate (`--check-baseline`, `--check-budget`, `--check-targets`, `--compare`, `--from-trace`). Contract: script header; tests: `scripts/tests/measure-seat-injection.test.js`. |
 | [`scripts/export-hook-trace.js`](../scripts/export-hook-trace.js) | Export one Claude transcript's hook events as content-free trace rows (ts, kind, event, hook, byte counts, exit; `--from/--to/--out`) for `measure-seat-injection.js`. |

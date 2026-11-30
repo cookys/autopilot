@@ -146,7 +146,9 @@ function commit(opts) {
     if (buf.length > MAX_BYTES) return { ok: false, error: 'too_large', bytes: buf.length, limit: MAX_BYTES };
     const file = `${String(seq).padStart(6, '0')}-${stamp(now)}-${trigger}.md`;
     const row = {
-      file, ts: now.toISOString(), seq, trigger, session_id: opts.session_id || null, sha16: sha16(buf), bytes: buf.length,
+      file, ts: now.toISOString(), seq, trigger, session_id: opts.session_id || null,
+      seat_lease_id: opts.seat_lease_id || null, work_cursor: built.work_cursor || '',
+      sha16: sha16(buf), bytes: buf.length,
       has_model_note: !!built.has_model_note, open_ids: built.open_ids || [], summary: built.summary || '',
     };
     if (opts.event_id) row.event_id = opts.event_id;
@@ -157,7 +159,7 @@ function commit(opts) {
     writeIndex(dir, next);
     next = rotate(dir, next, now.getTime());
     if (next.length !== rows.length + 1) writeIndex(dir, next);
-    return { ok: true, file, seq, sha16: row.sha16, bytes: row.bytes };
+    return { ok: true, file, seq, sha16: row.sha16, bytes: row.bytes, seat_lease_id: row.seat_lease_id, work_cursor: row.work_cursor };
   });
 }
 

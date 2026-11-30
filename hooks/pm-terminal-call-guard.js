@@ -22,6 +22,7 @@
 
 const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');
+const readback = require('../scripts/lib/pm-readback.js');
 
 const VERBS = new Set(['cancel', 'accept', 'reject']);
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -216,13 +217,41 @@ function checkCall(c, problems) {
   }
 }
 
-function decide(input, env) {
+// M2/C1: a literal-id terminal call needs a same-epoch read-back credential whose version still matches the live task.
+function readbackProblems(ids, sid, env, problems, deps) {
+  if (!sid) return; // no session id: a credential cannot be bound to it, so do not guess (fail-open, M2 is advisory until P1)
+  const fresh = [];
+  for (const id of new Set(ids)) {
+    if (!ID26.test(id)) continue;
+    let held = null;
+    try { held = readback.hasCred(sid, id, env); } catch { continue; }
+    if (held === null) { fresh.push(id); continue; }
+    const r = (deps.showTask || readback.showTask)(id);
+    // fleet unreadable here: fall back to "credential exists" (fail-open); a changed version is only detectable when the read works
+    if (r.ok && readback.version(r.task) !== held) fresh.push(id);
+  }
+  if (fresh.length) {
+    problems.push(`壓縮後尚未讀回當前版本（或讀回後單已變動）：${fresh.join('、')}。先跑 node scripts/pm-task-readback.js ${fresh.slice(0, readback.MAX_BATCH).join(' ')}（一次最多 8 張，只讀不寫）`);
+  }
+}
+
+function readbackEnabled(env) {
+  if (env.AUTOPILOT_PM_READBACK === '0') return false;
+  if (env.AUTOPILOT_PM_READBACK === '1') return true;
+  try {
+    const file = configPath({ env });
+    return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).pm_readback_required === true;
+  } catch { return false; }
+}
+
+function decide(input, env, deps = {}) {
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};
   const problems = [];
   if (typeof tool === 'string' && /^mcp__fleet__task_(cancel|accept|reject)$/.test(tool)) {
     const verb = tool.slice('mcp__fleet__task_'.length);
     checkCall({ verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '', why: null }, problems);
+    if (!problems.length && readbackEnabled(env)) readbackProblems([String(ti.task_id || '')], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
     if (!/fleet/.test(ti.command) || !/(cancel|accept|reject|\$)/.test(ti.command)) return null;
     const found = [];
@@ -231,6 +260,7 @@ function decide(input, env) {
     ctxRaw = ti.command;
     if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
     for (const c of found) checkCall(c, problems);
+    if (!problems.length && readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
   } else return null;
   if (!problems.length) return null;
   return [...new Set(problems)];

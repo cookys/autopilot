@@ -235,7 +235,9 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const noteAt = page.id === 'decide' && frame.decide?.textMode === true && el.Input !== undefined ? rows.length - stripCount - 1 : -1
   const typing = frame.decide?.textMode === true // while a note is typed the Input owns every key: the strip binds no digit and no hint binds a letter
   // B120: Enter sends the open answers only when the cursor card already has one. The host gives Enter to the autoFocus Button; no hotkey (a space hotkey is rejected at render).
-  const submitFocus = box && page.id === 'decide' && !typing && cursorHasAnswer(frame)
+  // Both faces: on the docked face the inert anchor below yields to this Button, or Enter would land on the anchor's no-op there (reviewer MUST-FIX, fleet 01M8MD4T).
+  const submitFocus = page.id === 'decide' && !typing && cursorHasAnswer(frame)
+  let submitFocused = false // set when the submit Button actually drew with the focus (a clipped action row leaves the anchor in place)
   // A page key is carried by a VISIBLE Button: the action row's own `[x] label` (the host draws `x: label`), never an empty-label Button (the host draws that as a row `x:`).
   const keys: Record<string, KeyAction> = pageKeys(page.id)
   const used = new Set<string>()
@@ -289,6 +291,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
         }
         paneRank.set(cardAt !== null ? 'card:' + cardAt : 'p:' + i + ':' + j + ep, i * 1000 + j)
         const takeEnter = submitFocus && sg.press === 'submit'
+        if (takeEnter) submitFocused = true
         nodes.push(<Button key={(cardAt !== null ? 'card:' + cardAt : 'p:' + i + ':' + j + ep)} plain {...(letter === null ? {} : { hotkey: letter })} {...(focusMark || takeEnter ? { autoFocus: true } : {})} onPress={onKeyPress}>{texts}</Button>)
         j = e
         continue
@@ -322,7 +325,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     const navHot = i === rows.length - 1 && !typing && Button !== undefined && (page.id === 'decide' || page.id === 'todo')
       ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['m', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
       : []
-    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [focusAnchor(el, epoch), ...navHot, ...scrollHot] : null}</Box>
+    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...scrollHot] : null}</Box>
   }
   if (!box) return <Box {...(epoch > 0 ? { key: 'frame:' + epoch } : {})} flexDirection="column" height={frame.rows}>{rows.map(drawRow)}</Box>
   const rule = GLYPHS.structure.rule

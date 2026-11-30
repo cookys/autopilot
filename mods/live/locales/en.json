@@ -991,7 +991,7 @@
   "page.decide.range": "Cards {a}–{b} of {n}",
   "page.decide.more_up": "{arrow} {n} more cards above",
   "page.decide.more_down": "{arrow} {n} more cards below",
-  "v74.d.c_count": "Card {k} of {n} · p prev · n next",
+  "v74.d.c_count": "Card {k} of {n}",
   "v74.d.c_expand": "e expand",
   "v74.d.c_desc_omitted": "details omitted",
   "v74.b.border.decide_c": "Enter send · j/k cards · other keys options · w fold · {keys} · Esc",

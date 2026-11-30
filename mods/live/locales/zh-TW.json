@@ -991,7 +991,7 @@
   "page.decide.range": "第 {a} 到 {b} 張，共 {n} 張",
   "page.decide.more_up": "{arrow} 還有 {n} 張",
   "page.decide.more_down": "{arrow} 還有 {n} 張",
-  "v74.d.c_count": "第 {k} 張，共 {n} 張 · p 上一張 · n 下一張",
+  "v74.d.c_count": "第 {k} 張，共 {n} 張",
   "v74.d.c_expand": "e 展開",
   "v74.d.c_desc_omitted": "說明已省略",
   "v74.b.border.decide_c": "Enter 送出 · j/k 卡片 · 其餘鍵 選項 · w 收合 · {keys} · Esc",

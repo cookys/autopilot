@@ -542,6 +542,7 @@ let quota: QuotaWindow[] = [] // the rate-limit windows; a usage() that throws k
 let account: AccountView | null | undefined = undefined // undefined until .claude.json parsed once; a half-written read keeps the last value
 // the .claude.json the account was parsed from: its path, stat and when (Claude Code rewrites it often)
 let accountFile: { path: string; size: number; mtimeMs: number; parsedMs: number } | null = null
+let accountTheme: string | null = null // the `theme` field of that same read: themeLightBg's fallback reuses it, so the multi-megabyte file is not opened a second time for an engine with no `theme` row (autopilot review 01M8N9W33W)
 const MAX_ACCOUNT_BYTES = 4 * 1024 * 1024 // $.fs.read's cap
 const ACCOUNT_REPARSE_MS = 30_000 // a changed .claude.json is parsed again at most this often after a good parse (it can be megabytes)
 let tr: T = T_EN // the active translator, set at the start of every tick (and read by the band / pane draws)
@@ -899,10 +900,9 @@ async function themeLightBg($: EngineInterface): Promise<boolean> {
     const row = (await $.config.list()).find(r => r.key === 'theme')
     if (row !== undefined && typeof row.value === 'string' && row.value.trim() !== '') return row.value.trim().startsWith('light')
   } catch (_e) { /* no such row / the engine cannot list */ }
-  const home = await $.env.get('HOME').catch(() => undefined)
-  if (!home) return false
-  const cfg = await readObject($, home + '/.claude.json')
-  return cfg !== null && typeof cfg.theme === 'string' ? cfg.theme.startsWith('light') : false
+  // No `theme` row: the theme the account read saw. readAccountQuota opens this same file every tick,
+  // so reusing its parse avoids a second multi-megabyte read; unread or unseen means dark (the current colours).
+  return accountTheme !== null && accountTheme.startsWith('light')
 }
 
 async function resolveT($: EngineInterface): Promise<T> {
@@ -1167,7 +1167,7 @@ async function readAccountQuota($: EngineInterface, nowMs: number): Promise<void
     const dir = (await $.env.get('CLAUDE_CONFIG_DIR')) || (await $.env.get('HOME'))
     if (!dir) return
     const path = dir.replace(/\/+$/, '') + '/.claude.json'
-    const clear = () => { account = undefined; accountFile = null } // no stale account, and a file back is read at once
+    const clear = () => { account = undefined; accountFile = null; accountTheme = null } // no stale account, and a file back is read at once
     if (accountFile !== null && accountFile.path !== path) clear() // another directory: the account shown came from the old one
     const st = await $.fs.stat(path).catch(() => null)
     if (st === null) {
@@ -1180,9 +1180,12 @@ async function readAccountQuota($: EngineInterface, nowMs: number): Promise<void
     const prev = accountFile // the same path here: another directory cleared it above, so it is read at once
     if (prev !== null && prev.size === st.size && prev.mtimeMs === st.mtimeMs) return
     if (prev !== null && nowMs - prev.parsedMs < ACCOUNT_REPARSE_MS) return // changed again soon after a good parse: wait
-    const next = readAccount(await readText($, path))
+    const text = await readText($, path)
+    const next = readAccount(text)
     if (next === undefined) return // unreadable or caught mid-rewrite: try again next tick
     account = next
+    const parsed = parseJson(text) // theme sits at the top level of this one file, beside oauthAccount
+    accountTheme = parsed.ok && isObject(parsed.value) && typeof parsed.value.theme === 'string' ? parsed.value.theme : null
     accountFile = { path, size: st.size, mtimeMs: st.mtimeMs, parsedMs: nowMs }
   } catch (_e) { /* a failed read: keep the last account */ }
 }

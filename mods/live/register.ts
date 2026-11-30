@@ -103,7 +103,7 @@ import { DECIDE_COMPACT_MAX_ROWS, decideLayoutMode } from './pages/layout'
 import type { DecideLayoutMode } from './pages/layout'
 import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
-import { ASKS_LIST_TAIL, cutTitle, makeAsksFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
+import { ASKS_LIST_TAIL, cutTitle, makeAsksFeed, makeAwaitingFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
 import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { offerTodo, pickIndex, pickKeys, PICK_KEYS, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
@@ -157,6 +157,7 @@ const pmFeed = makePmFeed()
 const decideFeed = makeDecideFeed()
 const kreviewFeed = makeKReviewFeed()
 const asksFeed = makeAsksFeed()
+const awaitingFeed = makeAwaitingFeed()
 let durableOpenCards: DecideCard[] = [] // open-decision.js store, refreshed with the snapshot; merged with the fleet list by card id
 let durableAwaiting: DurableAwaiting[] = [] // the store's answered cards still waiting on the operator's own step (awaiting_operator_action); the decide page's 等你動手 block
 const durableClosedIds = new Set<string>() // ids s wrote to the card store; the fleet list can still name them until the next fetch
@@ -264,6 +265,17 @@ function kickV74($: EngineInterface, nowMs: number): void {
   }).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // knowledge-review candidates (審查 候選教訓, fleet 01M8ARXSD4): the plugin tree's knowledge-review.js; AUTOPILOT_KREVIEW_BIN overrides it (tests, a pinned copy)
   void krListArgv($).then(argv => kreviewFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  // 等你動手 follows the store's status at every poll (PM 01M8N4VP): open-decision.js show --json; AUTOPILOT_DECIDE_STORE_BIN overrides it (tests, a pinned copy)
+  void awaitingListArgv($).then(argv => awaitingFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+}
+// the awaiting feed reads the decision store itself (not the fleet list): the script sits in the plugin tree; the bin is resolved once per session (tests pin it through AUTOPILOT_DECIDE_STORE_BIN)
+let awaitingBin: string | null = null
+async function awaitingListArgv($: EngineInterface): Promise<readonly string[]> {
+  if (awaitingBin === null) {
+    const bin = await $.env.get('AUTOPILOT_DECIDE_STORE_BIN')
+    awaitingBin = typeof bin === 'string' && bin.trim() !== '' ? bin.trim() : $.plugin.root + '/scripts/open-decision.js'
+  }
+  return ['node', awaitingBin, 'show', '--json']
 }
 // knowledge-review candidates: the script sits in the plugin tree; the bin is resolved once per session (tests pin it through AUTOPILOT_KREVIEW_BIN)
 let krBin: string | null = null
@@ -292,7 +304,8 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
     pmFetchedMs: pmFeed.fetchedMs(),
     pmError: pmErr,
     decide,
-    awaiting: durableAwaiting,
+    // the store's own view wins (PM 01M8N4VP); the band snapshot's cache covers only the first paint, before the feed's first refresh lands
+    awaiting: awaitingFeed.rows() ?? durableAwaiting,
     decideFetchedMs: decideFeed.fetchedMs(),
     decideError: decErr,
     fleetError: fltErr,

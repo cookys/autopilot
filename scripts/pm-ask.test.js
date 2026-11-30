@@ -278,8 +278,8 @@ test('list --answers formats status, Taipei time, grouped latest reply, and --op
     assert.equal(lines.length, 4, `expected 4 grouped lines, got:\n${allRes.stdout}`);
 
     // newest first: 11-17 00:30, 11-16 19:00, 11-16 18:00, 11-16 17:00
-    // (b) + (d) UTC 16:30 -> Taipei 11-17 00:30
-    assert.equal(lines[0], '未答 11-17 00:30 why did nightly build fail ｜ （尚無答案）');
+    // (b) + (d) UTC 16:30 -> Taipei 11-17 00:30; no-reply asks older than UNANSWERED_FRESH_MS are 舊紀錄 (PM 01M8N4VP)
+    assert.equal(lines[0], '舊紀錄 11-17 00:30 why did nightly build fail ｜ （尚無答案）');
     // (e) disposed without reply
     assert.equal(lines[1], '已處置 11-16 19:00 closed without reply ｜ （尚無答案）');
     // (a)
@@ -291,15 +291,15 @@ test('list --answers formats status, Taipei time, grouped latest reply, and --op
     const openRes = s.run(['list', '--answers', '--open']);
     assert.equal(openRes.status, 0, openRes.stderr);
     const openLines = openRes.stdout.trim().split('\n');
-    assert.equal(openLines.length, 3);
+    assert.equal(openLines.length, 2);
     assert.equal(openRes.stdout.includes('closed without reply'), false);
   } finally {
     s.cleanup();
   }
 });
 
-test('list --answers marks pre-cutoff and no-reply-log asks as 舊紀錄, post-cutoff as 未答', () => {
-  // (a) pre-cutoff without reply -> 舊紀錄; (b) post-cutoff without reply -> 未答
+test('list --answers marks pre-cutoff, past-the-hour and no-reply-log asks as 舊紀錄, fresh post-cutoff as 未答', () => {
+  // (a) pre-cutoff without reply -> 舊紀錄; (b) post-cutoff within the 1 h no-reply floor -> 未答; (b2) post-cutoff but past the floor -> 舊紀錄
   const s = makeStore([
     askRow('a-old00001', 'old ask before reply writer', '2026-11-20T10:00:00.000Z'),
     askRow('a-rep00002', 'first ask with reply', '2026-11-24T01:00:00.000Z'),
@@ -311,17 +311,19 @@ test('list --answers marks pre-cutoff and no-reply-log asks as 舊紀錄, post-c
       action: 'reply',
       text: 'writer is live',
     },
-    askRow('a-new00003', 'new ask after cutoff', '2026-11-24T02:00:00.000Z'),
+    askRow('a-new00003', 'new ask after cutoff', '2026-12-31T23:30:00.000Z'),
+    askRow('a-stale0004', 'stale ask past the hour floor', '2026-12-31T20:00:00.000Z'),
   ]);
   try {
     const res = s.run(['list', '--answers']);
     assert.equal(res.status, 0, res.stderr);
     const lines = res.stdout.trim().split('\n');
-    assert.equal(lines.length, 3);
+    assert.equal(lines.length, 4);
     // newest first
     assert.match(lines[0], /^未答 /);
-    assert.match(lines[1], /^已答 /);
-    assert.match(lines[2], /^舊紀錄 /);
+    assert.match(lines[1], /^舊紀錄 /);
+    assert.match(lines[2], /^已答 /);
+    assert.match(lines[3], /^舊紀錄 /);
 
     // --open still lists 舊紀錄
     const openRes = s.run(['list', '--open']);
@@ -408,14 +410,14 @@ test('list --answers --open drops 舊紀錄 groups, shows ×N for merged asks, a
     askRow('a-old00001', '很久以前的問題要夠長才行', '2026-11-19T07:07:00.000Z', 's0'),
     askRow('a-new00001', 'caddy 改好沒 請回報狀態', '2026-11-24T01:00:00.000Z', 's1'),
     reply,
-    askRow('a-new00002', 'fleet-glm 開好了沒?', '2026-11-24T03:00:00.000Z', 's1'),
-    askRow('a-new00003', 'fleet-glm 開好了沒? 再問一次', '2026-11-24T03:05:00.000Z', 's1'),
+    askRow('a-new00002', 'fleet-glm 開好了沒?', '2026-11-24T11:30:00.000Z', 's1'),
+    askRow('a-new00003', 'fleet-glm 開好了沒? 再問一次', '2026-11-24T11:35:00.000Z', 's1'),
   ]);
   try {
-    const all = s.run(['list', '--answers']);
+    const all = s.run(['list', '--answers'], { AUTOPILOT_PM_ASK_NOW: '2026-11-24T12:00:00.000Z' });
     assert.equal(all.status, 0, all.stderr);
     assert.ok(all.stdout.includes('舊紀錄'), all.stdout);
-    const open = s.run(['list', '--open', '--answers']);
+    const open = s.run(['list', '--open', '--answers'], { AUTOPILOT_PM_ASK_NOW: '2026-11-24T12:00:00.000Z' });
     assert.equal(open.status, 0, open.stderr);
     assert.ok(!open.stdout.includes('舊紀錄'), open.stdout);
     assert.ok(open.stdout.includes('未答 ×2'), open.stdout);
@@ -450,19 +452,21 @@ test('list --answers shows the newest asks first so the 30-line cap drops the ol
   }
 });
 
-test('list --answers never calls an ask from the last 24 hours an old record, even with no reply rows at all', () => {
+test('list --answers calls a no-reply ask past one hour an old record; within the hour it stays 未答 (PM 01M8N4VP)', () => {
   const s = makeStore([
     askRow('a-rc000001', 'older than a day question text', '2026-11-22T04:00:00.000Z', 's1'),
     askRow('a-rc000002', 'caddy 改好沒 請回報狀態', '2026-11-24T10:59:00.000Z', 's2'),
+    askRow('a-rc000003', 'fresh ask inside the hour window', '2026-11-24T11:30:00.000Z', 's3'),
   ]);
   try {
     const res = s.run(['list', '--answers', '--open'], { AUTOPILOT_PM_ASK_NOW: '2026-11-24T12:00:00.000Z' });
     assert.equal(res.status, 0, res.stderr);
     const lines = res.stdout.trim().split('\n');
     assert.equal(lines.length, 1, res.stdout);
-    assert.match(lines[0], /^未答 11-24 18:59 caddy/);
+    assert.match(lines[0], /^未答 11-24 19:30 fresh ask inside the hour window/);
     const all = s.run(['list', '--answers'], { AUTOPILOT_PM_ASK_NOW: '2026-11-24T12:00:00.000Z' });
     assert.ok(all.stdout.includes('舊紀錄 11-22'), all.stdout);
+    assert.ok(all.stdout.includes('舊紀錄 11-24 18:59 caddy'), all.stdout);
   } finally {
     s.cleanup();
   }
@@ -487,7 +491,7 @@ test('list --answers leaves out handoff resume instructions; a real question tha
 test('list --answers --json gives newest-first records with status, count, ask and answer', () => {
   const s = makeStore([
     askRow('a-js000001', '舊的問題', '2026-11-24T09:00:00.000Z', 's1'),
-    askRow('a-js000002', '新的問題 caddy 好了嗎', '2026-11-24T10:00:00.000Z', 's2'),
+    askRow('a-js000002', '新的問題 caddy 好了嗎', '2026-11-24T11:30:00.000Z', 's2'),
   ]);
   try {
     const res = s.run(['list', '--answers', '--json'], { AUTOPILOT_PM_ASK_NOW: '2026-11-24T12:00:00.000Z' });

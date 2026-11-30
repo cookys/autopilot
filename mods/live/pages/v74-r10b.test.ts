@@ -43,47 +43,44 @@ test('r10b #1: the help legend lists the pending diamond, the answer arrow and t
 
 // ---- #2 s previews first ----
 const picked = { ...NO_NAV, picks: { [decide[0].id]: 1, [decide[1].id]: 0 } }
-test('r10b #2: the first s only arms a preview (no send effect, no hold); y sends (r11 #12)', () => {
+test('r10b #2: submit sends the answered cards in one press (no preview arm)', () => {
   const c = ctxOf({})
   const first = decideReduce(picked, { kind: 'submit' }, c, 5)
-  expect(first.effect).toBeNull()
-  expect(first.nav.armed).toBe(true)
-  expect(first.nav.hold).toBeUndefined()
-  const second = decideReduce(first.nav, { kind: 'confirm' }, c, 6)
-  expect(second.effect?.kind).toBe('send')
-  expect(second.nav.armed).toBe(false)
-  expect(Object.keys(second.nav.hold ?? {}).sort()).toEqual([decide[0].id, decide[1].id].sort())
+  expect(first.effect?.kind).toBe('send')
+  expect(first.nav.armed).not.toBe(true)
+  expect(Object.keys(first.nav.hold ?? {}).sort()).toEqual([decide[0].id, decide[1].id].sort())
+  expect(decideReduce(first.nav, { kind: 'confirm' }, c, 6).effect).toBeNull()
 })
 
-test('r10b #2: s with nothing picked never arms (negative control)', () => {
+test('r10b #2: submit with nothing picked does not send', () => {
   const r = decideReduce(NO_NAV, { kind: 'submit' }, ctxOf({}), 5)
   expect(r.effect).toBeNull()
   expect(r.nav.armed).not.toBe(true)
+  expect(r.nav.hold).toBeUndefined()
 })
 
-test('r10b #2: Esc cancels the preview (and only then); any other key cancels it and does its own work', () => {
+test('r10b #2: Esc still closes when nothing is armed; a leftover armed flag clears without sending', () => {
   const c = ctxOf({})
-  const armed = decideReduce(picked, { kind: 'submit' }, c, 5).nav
   expect(routeKey('Escape', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, armed: true })).toEqual({ kind: 'disarm' })
   expect(routeKey('Escape', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })).toEqual({ kind: 'close' })
+  expect(routeKey('y', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, armed: true })).toEqual({ kind: 'none' })
+  expect(routeKey('s', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })).toEqual({ kind: 'none' })
+  const armed = { ...picked, armed: true as const }
   expect(decideReduce(armed, { kind: 'disarm' }, c, 6).nav.armed).toBe(false)
   const moved = decideReduce(armed, { kind: 'move', by: 1 }, c, 6)
   expect(moved.nav.armed).toBe(false)
   expect(moved.nav.cursor).toBe(1)
-  // after a cancel the next s starts over: previews again, sends nothing
-  expect(decideReduce(moved.nav, { kind: 'submit' }, c, 7).effect).toBeNull()
+  expect(moved.effect).toBeNull()
 })
 
-test('r10b #2: the armed send row lists card→letter and how to confirm or cancel; the unarmed row is unchanged', () => {
+test('r10b #2: the send row is one line, armed or not, with no y preview', () => {
   const rows = (nav: object) => decidePage.render({ ...(ctxOf({}) as object), decide: nav } as never).actions.map(text).join('\n')
-  expect(rows(picked)).toContain('[s] 預覽並送出已選 2 張')
+  expect(rows(picked)).toContain('送出已選 2 張')
+  expect(rows(picked)).not.toContain('將送出')
+  expect(rows(picked)).not.toContain('[s]')
   const armed = rows({ ...picked, armed: true })
-  expect(armed).toContain('將送出 2 張')
-  expect(armed).toContain('1. ')
-  expect(armed).toContain('→ b')
-  expect(armed).toContain('y 確認送出')
-  expect(armed).not.toContain('Esc')
-  expect(armed).not.toContain('[s] 預覽並送出')
+  expect(armed).toContain('送出已選 2 張')
+  expect(armed).not.toContain('y 確認送出')
 })
 
 test('r10b #2: the send feedback after sending stays', () => {

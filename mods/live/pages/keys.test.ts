@@ -22,8 +22,28 @@ test('keys: Enter without focus folds (v7.4)', () => {
   expect(routeKey('Enter', st({ page: 'fleet' }))).toEqual({ kind: 'fold' })
 })
 
-test('keys: decide, s = submit', () => {
-  expect(routeKey('s', st({ page: 'decide' }))).toEqual({ kind: 'submit' })
+test('keys: decide Enter sends; text mode still saves and types a space; removed keys are none', () => {
+  const d = st({ page: 'decide' })
+  expect(routeKey('Enter', d)).toEqual({ kind: 'submit' })
+  expect(routeKey('Enter', { ...d, askFocus: true })).toEqual({ kind: 'ask_expand' })
+  expect(routeKey('Enter', { ...d, textMode: true })).toEqual({ kind: 'text_save' })
+  expect(routeKey(' ', { ...d, textMode: true })).toEqual({ kind: 'text', ch: ' ' })
+  expect(routeKey('Enter', { ...d, focusedButton: true })).toEqual({ kind: 'button' })
+  for (const k of ['p', 'n', 'h', 'l', 's', 'y', 'v', 'x']) expect(routeKey(k, d)).toEqual({ kind: 'none' })
+  expect(routeKey('j', d)).toEqual({ kind: 'move', by: 1 })
+  expect(routeKey('k', d)).toEqual({ kind: 'move', by: -1 })
+  expect(routeKey('a', d)).toEqual({ kind: 'pick', index: 0 })
+  expect(routeKey('m', d)).toEqual({ kind: 'note' })
+  expect(routeKey('u', d)).toEqual({ kind: 'undo' })
+  expect(routeKey('f', d)).toEqual({ kind: 'fill' })
+  expect(routeKey('e', d)).toEqual({ kind: 'expand' })
+  expect(routeKey('w', d)).toEqual({ kind: 'toggle_expand' })
+  expect(routeKey('z', d)).toEqual({ kind: 'fold' })
+  expect(routeKey('Escape', d)).toEqual({ kind: 'close' })
+  expect(routeKey('2', d)).toEqual({ kind: 'none' })
+  expect(routeKey('3', d)).toEqual({ kind: 'page', to: 'dispatch' })
+  expect(routeKey('g', { ...d, wide: true })).toEqual({ kind: 'copy_url' })
+  expect(routeKey('p', st({ page: 'now' }))).toEqual({ kind: 'page', to: 'pet' })
 })
 
 test('keys: Esc with focus in the prompt box is passed to Claude Code', () => {

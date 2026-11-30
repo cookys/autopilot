@@ -39,11 +39,12 @@ const longCards = [
   },
 ]
 
-async function host($, on, opts: { cols?: number; rows?: number; store?: Map<string, unknown>; cards?: typeof longCards } = {}) {
+async function host($, on, opts: { cols?: number; rows?: number; store?: Map<string, unknown>; cards?: typeof longCards; style?: 'C' | 'D' } = {}) {
   const cols = opts.cols ?? 209
   const rows = opts.rows ?? 50
   const maxRows = Math.min(rows - 16, 34)
   const store = opts.store ?? new Map<string, unknown>()
+  if (opts.style !== undefined) store.set('decide.style', opts.style)
   const cards = opts.cards ?? longCards
   const root = '/fixture/v74-cstyle'
   const now = Date.parse('2026-11-01T00:00:00Z')
@@ -137,12 +138,17 @@ async function host($, on, opts: { cols?: number; rows?: number; store?: Map<str
   }
 }
 
-test('c-style: 209x50 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
+// One host() per test: hooks (mock.clock, on(...)) may only register before the first $ call,
+// so the style-D and style-C passes at one size are separate tests (B120 dropped the v toggle).
+test('c-style: 209x50 defaults to style D with the card header', async ($, on) => {
   const h = await host($, on, { cols: 209, rows: 50 })
-  const styleD = text(await h.draw())
-  expect(styleD).toContain('卡 #01 / 3')
+  expect(text(await h.draw())).toContain('卡 #01 / 3')
+  await h.close()
+})
 
-  const styleC = text(await h.key('v'))
+test('c-style: 209x50 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
+  const c = await host($, on, { cols: 209, rows: 50, style: 'C' })
+  const styleC = text(await c.draw())
   expect(styleC).toContain('第 1 張，共 3 張')
   expect(styleC).toContain('Which approach should we take for the migration?')
   expect(styleC).toContain('Option Alpha')
@@ -152,15 +158,18 @@ test('c-style: 209x50 shows question, all options, recommendation, count, 1-line
   expect(styleC).toContain('e 展開')
   expect(styleC).not.toContain('BG-END-1')
   expect(styleC).not.toContain('捲卡')
+  await c.close()
+})
+
+test('c-style: 120x30 defaults to style D with the card header', async ($, on) => {
+  const h = await host($, on, { cols: 120, rows: 30 })
+  expect(text(await h.draw())).toContain('卡 #01 / 3')
   await h.close()
 })
 
 test('c-style: 120x30 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
-  const h = await host($, on, { cols: 120, rows: 30 })
-  const styleD = text(await h.draw())
-  expect(styleD).toContain('卡 #01 / 3')
-
-  const styleC = text(await h.key('v'))
+  const c = await host($, on, { cols: 120, rows: 30, style: 'C' })
+  const styleC = text(await c.draw())
   expect(styleC).toContain('第 1 張，共 3 張')
   expect(styleC).toContain('Which approach should we take for the migration?')
   expect(styleC).toContain('Option Alpha')
@@ -170,26 +179,23 @@ test('c-style: 120x30 shows question, all options, recommendation, count, 1-line
   expect(styleC).toContain('e 展開')
   expect(styleC).not.toContain('BG-END-1')
   expect(styleC).not.toContain('捲卡')
-  await h.close()
+  await c.close()
 })
 
-test('c-style: v toggles D<->C and store remembers across session restart', async ($, on) => {
-  const store = new Map<string, unknown>()
+test('c-style: v is not a hotkey; a stored C still draws after restart', async ($, on) => {
+  const store = new Map<string, unknown>([['decide.style', 'C']])
   const h = await host($, on, { store })
-  expect(text(await h.draw())).toContain('卡 #01 / 3')
-  expect(text(await h.key('v'))).toContain('第 1 張，共 3 張')
-  expect(store.get('decide.style')).toBe('C')
-
+  const tree = await h.draw()
+  expect(text(tree)).toContain('第 1 張，共 3 張')
+  expect(walk(tree).some(n => n.type === 'Button' && n.props?.hotkey === 'v')).toBe(false)
   await h.restart()
   expect(text(await h.draw())).toContain('第 1 張，共 3 張')
-  expect(text(await h.key('v'))).toContain('卡 #01 / 3')
-  expect(store.get('decide.style')).toBe('D')
+  expect(store.get('decide.style')).toBe('C')
   await h.close()
 })
 
 test('c-style: e expands background with scroll, Esc returns to card', async ($, on) => {
-  const h = await host($, on)
-  await h.key('v')
+  const h = await host($, on, { style: 'C' })
   const expanded = text(await h.key('e'))
   expect(expanded).toContain('Background detail line 0')
   expect(expanded).toContain('Esc 回到卡片')
@@ -208,14 +214,13 @@ test('c-style: e expands background with scroll, Esc returns to card', async ($,
   await h.close()
 })
 
-test('c-style: p/n switches cards and a/b/c picks option', async ($, on) => {
-  const h = await host($, on)
-  await h.key('v')
-  const card2 = text(await h.key('n'))
+test('c-style: j/k switches cards and a/b/c picks option', async ($, on) => {
+  const h = await host($, on, { style: 'C' })
+  const card2 = text(await h.key('j'))
   expect(card2).toContain('第 2 張，共 3 張')
   const picked = text(await h.key('b'))
   expect(picked).toContain('Warn Only →')
-  const card1 = text(await h.key('p'))
+  const card1 = text(await h.key('k'))
   expect(card1).toContain('第 1 張，共 3 張')
   await h.close()
 })
@@ -229,9 +234,8 @@ test('dual-pane: j and k switch cards like n and p', async ($, on) => {
 })
 
 test('c-style: Esc focus event closes expanded background without changing card', async ($, on) => {
-  const h = await host($, on)
-  await h.key('v')
-  await h.key('n')
+  const h = await host($, on, { style: 'C' })
+  await h.key('j')
   const expanded = text(await h.key('e'))
   expect(expanded).toContain('Context line 0')
   expect(expanded).toContain('Esc 回到卡片')
@@ -245,12 +249,12 @@ test('c-style: Esc focus event closes expanded background without changing card'
 })
 
 test('c-style: options and note sit at bottom of body', async ($, on) => {
-  const h = await host($, on, { cols: 209, rows: 50 })
-  const t = text(await h.key('v'))
+  const h = await host($, on, { cols: 209, rows: 50, style: 'C' })
+  const t = text(await h.draw())
   const bg = t.indexOf('背景')
   const firstOpt = t.indexOf('✧') - 20
   const note = t.indexOf('m 附註：')
-  const send = t.indexOf('預覽並送出')
+  const send = t.indexOf('送出已選')
   expect(bg).toBeGreaterThan(0)
   expect(firstOpt).toBeGreaterThan(bg)
   expect(note).toBeGreaterThan(firstOpt)
@@ -274,8 +278,8 @@ test('c-style: 1-line background hides e expand hint and e is a no-op', async ($
       ],
     },
   ]
-  const h = await host($, on, { cards: shortCards })
-  const styleC = text(await h.key('v'))
+  const h = await host($, on, { cards: shortCards, style: 'C' })
+  const styleC = text(await h.draw())
   expect(styleC).toContain('Single line background')
   expect(styleC).not.toContain('Single line background  · e 展開')
   const afterE = text(await h.key('e'))

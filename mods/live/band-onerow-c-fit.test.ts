@@ -555,7 +555,7 @@ test('R3 codex Critical: single-card mode (v) shrinks pane height to content wit
   expect(innerLines.join('\n')).toContain('暫緩一天')
 })
 
-test('R3 Major3 & Carbon M1/M3: bottom border hints list w and v across widths, and 80x24 compact list shows visible key hints', () => {
+test('R3 Major3 & Carbon M1/M3: bottom border hints list Enter, j/k and w across widths, and 80x24 compact list shows visible key hints', () => {
   const tabItems = PAGES.filter(p => p.id !== 'pet').map(p => ({ key: p.key, id: p.id, text: p.key + ' ' + t('tab.' + p.id) }))
   const baseV74 = { pm: null, pmFetchedMs: null, decide: CARDS, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } }
 
@@ -565,23 +565,24 @@ test('R3 Major3 & Carbon M1/M3: bottom border hints list w and v across widths, 
     const fit = frameBottomFit(cols, frameHintText(decidePage, ctx as never), frameHintShort(decidePage, ctx as never), tabItems, 'decide', frameHintMin(decidePage, ctx as never))
     expect(fit.hint.length, `decide hint non-empty at ${cols}`).toBeGreaterThan(0)
     expect(fit.hint, `decide hint includes w at ${cols}`).toContain('w')
-    expect(fit.hint, `decide hint includes v at ${cols}`).toContain('v')
+    expect(fit.hint, `decide hint includes Enter at ${cols}`).toContain('Enter')
+    expect(fit.hint, `decide hint includes j/k at ${cols}`).toContain('j/k')
     expect(fit.hint, `decide hint includes Esc at ${cols}`).toContain('Esc')
   }
 
-  // Single-card Decide (v) across 200, 120, 80
+  // Single-card Decide (decide_c) across 200, 120, 80
   for (const cols of [195, 115, 75] as const) {
     const ctx = { live: null, console: null, size: { cols: cols - 4, rows: 14 }, bodyColumns: cols, maxRows: 14, t, nowMs: NOW, box: true as const, decide: { ...NO_NAV, style: 'C' as const }, v74: baseV74 }
     const fit = frameBottomFit(cols, frameHintText(decidePage, ctx as never), frameHintShort(decidePage, ctx as never), tabItems, 'decide', frameHintMin(decidePage, ctx as never))
     expect(fit.hint, `decide_c hint includes w at ${cols}`).toContain('w')
-    expect(fit.hint, `decide_c hint includes v at ${cols}`).toContain('v')
+    expect(fit.hint, `decide_c hint includes Enter at ${cols}`).toContain('Enter')
   }
 
   // 80x24 compact list (maxRows=6, bodyColumns=75): non-empty key hint (never blank ╰─    ───)
   const compactCtx = { live: null, console: null, size: { cols: 71, rows: 6 }, bodyColumns: 75, maxRows: 6, t, nowMs: NOW, box: true as const, decide: { ...NO_NAV, style: 'D' as const, compactExpanded: false }, v74: baseV74 }
   const compactFit = frameBottomFit(75, frameHintText(decidePage, compactCtx as never), frameHintShort(decidePage, compactCtx as never), tabItems, 'decide', frameHintMin(decidePage, compactCtx as never))
   expect(compactFit.hint.length).toBeGreaterThan(0)
-  expect(compactFit.hint).toContain('Enter')
+  expect(compactFit.hint).toContain('展開')
   expect(compactFit.hint).toContain('w')
   expect(compactFit.hint).toContain('Esc')
 

@@ -54,12 +54,12 @@ async function host($, on, maxRows = 10) {
   await key('2')
   return { draw, key, close: async () => { await band.unmount(); await $.session.end({ reason: 'exit' }) } }
 }
-test('pending r2: fullscreen fallback registers n/p in the mounted hotkey path', async ($, on) => {
-  // 已改為雙欄：表頭為 卡 #01 / 21，n/p 仍走 mounted hotkey 切換卡
+test('pending r2: fullscreen fallback registers j/k in the mounted hotkey path', async ($, on) => {
+  // 已改為雙欄：表頭為 卡 #01 / 21，j/k 仍走 mounted hotkey 切換卡（B120 後 n/p 不是鍵）
   const h = await host($, on)
   expect(text(await h.draw())).toContain('卡 #01 / 21')
-  expect(text(await h.key('n'))).toContain('卡 #02 / 21')
-  expect(text(await h.key('p'))).toContain('卡 #01 / 21')
+  expect(text(await h.key('j'))).toContain('卡 #02 / 21')
+  expect(text(await h.key('k'))).toContain('卡 #01 / 21')
   await h.close()
 })
 
@@ -73,7 +73,7 @@ test('pending r2: 120x30 fallback shows the 21-card range and bounded card-count
   expect(screen).toContain('  02 Card 2')
   expect(screen).toContain('↓ 下面還有 18 張')
   expect(screen).not.toContain('另有')
-  for (let i = 0; i < 20; i++) screen = text(await h.key('n'))
+  for (let i = 0; i < 20; i++) screen = text(await h.key('j'))
   expect(screen).toContain('卡 #21 / 21')
   expect(screen).toContain('  20 Card 20')
   expect(screen).toContain('‣ 21 Card 21')
@@ -148,7 +148,7 @@ test('pending r2: the ten-row host budget captured at 120x30 shows two cards and
   expect(screen).toContain('‣ 01 Card 1')
   expect(screen).toContain('  03 Card 3')
   expect(screen).toContain('↓ 下面還有 18 張')
-  for (let i = 0; i < 20; i++) screen = text(await h.key('n'))
+  for (let i = 0; i < 20; i++) screen = text(await h.key('j'))
   expect(screen).toContain('  19 Card 19')
   expect(screen).toContain('‣ 21 Card 21')
   expect(screen).toContain('↑ 上面還有 18 張')
@@ -156,10 +156,10 @@ test('pending r2: the ten-row host budget captured at 120x30 shows two cards and
   await h.close()
 })
 
-test('pending r2: arrow focus on a summary cannot undo the card selected by n', async ($, on) => {
-  // 已改為雙欄：n 切到卡 #02 / 21 後，card:0 焦點事件不得把游標拉回
+test('pending r2: arrow focus on a summary cannot undo the card selected by j', async ($, on) => {
+  // 已改為雙欄：j 切到卡 #02 / 21 後，card:0 焦點事件不得把游標拉回（B120 後 n 不是鍵）
   const h = await host($, on, 10)
-  expect(text(await h.key('n'))).toContain('卡 #02 / 21')
+  expect(text(await h.key('j'))).toContain('卡 #02 / 21')
   await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', element: 'card:0', origin: { kind: 'person' } })
   expect(text(await h.draw())).toContain('卡 #02 / 21')
   await h.close()

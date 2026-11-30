@@ -18,8 +18,8 @@ const text = (r: Row): string => r.map(s => s.text).join('')
 test('r8 #1: the short hint keeps move, pick, send and Esc (not just the arrows)', () => {
   const decidePg = PAGES.find(p => p.id === 'decide')!
   const short = frameHintShort(decidePg, ctxOf({}))
-  expect(short).toContain('a/b/c')
-  expect(short).toContain('s')
+  expect(short).toContain('Enter')
+  expect(short).toContain('j/k')
   expect(short).toContain('Esc')
   expect(short).not.toContain('拿鍵盤')
 })
@@ -105,10 +105,10 @@ const helpLines = (cols = 120): string[] => helpPage.render({ live: null, consol
 
 test('r8 #9: help keys follow S10 — the send key has its own row, and the digit condition is a labelled row after the blank line', () => {
   const l = helpLines()
-  const k = l.findIndex(x => x.includes('a b c 選那張的選項'))
-  expect(l[k]).toContain('p n 備用換張')
-  expect(l[k]).not.toContain('送出已選')
-  expect(l[k + 1]).toContain('s 送出已選的卡（待決頁和待辦頁）')
+  const k = l.findIndex(x => x.includes('其餘字母選那張的選項'))
+  expect(l[k]).toContain('j/k')
+  expect(l[k]).not.toContain('反悔窗')
+  expect(l[k + 1]).toContain('Enter 把已答的卡送進反悔窗')
   expect(l[k + 2].trim()).toBe('')
   expect(l[k + 3]).toMatch(/^ {2}為什麼 +hotkey/)
   expect(l[k + 4]).toMatch(/^ {2}數字與字母 +數字鍵/)

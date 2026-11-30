@@ -118,12 +118,8 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   const heldNow = d !== null && d.id !== null && nav.hold?.[d.id] !== undefined
   const sentNow = d !== null && d.id !== null && nav.sent[d.id] !== undefined && nav.fixing?.[d.id] === undefined
   if (key.kind === 'disarm') return same({ armed: false, snap: undefined, stale: false })
-  // A pick (or a saved note) under an open preview does not close it: the preview stays and is stale, y is refused with the reason until `s` previews again
-  if (nav.armed === true && nav.snap !== undefined && (key.kind === 'pick' || key.kind === 'text_save')) {
-    const r = decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs)
-    return { nav: { ...r.nav, armed: true, snap: nav.snap, stale: nav.stale === true }, effect: r.effect }
-  }
-  if (nav.armed === true && key.kind !== 'submit' && key.kind !== 'confirm') return decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs) // any other key cancels the send preview, then does its own work
+  // B120: s/y no longer open a preview. A leftover armed flag is cleared by the next key, then that key does its own work. submit itself sends.
+  if (nav.armed === true && key.kind !== 'submit' && key.kind !== 'confirm') return decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs)
   if (key.kind === 'style') return same({ style: (nav.style ?? 'D') === 'D' ? 'C' : 'D', bgOpen: false, detailOffset: 0 })
   const compactMode = (ctx.maxRows ?? ctx.size.rows) < DECIDE_COMPACT_MAX_ROWS
   if (key.kind === 'expand') {
@@ -141,14 +137,11 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   if (v74Cards(ctx) !== null && key.kind === 'move') return same({ cursor: Math.min(Math.max(0, m.all.length - 1), Math.max(0, cursor + key.by)), opt: null, detailOffset: 0, bgOpen: false })
   if (v74Cards(ctx) !== null && key.kind === 'cursor') return same({ cursor: Math.min(Math.max(0, m.all.length - 1), Math.max(0, key.at)), opt: null, detailOffset: 0, bgOpen: false, ...(compactMode ? { compactExpanded: true } : {}) })
   if (v74Cards(ctx) !== null && compactMode && key.kind === 'fold') return same({ compactExpanded: nav.compactExpanded !== true, detailOffset: 0, bgOpen: false })
-  if (v74Cards(ctx) !== null && key.kind === 'confirm' && nav.armed !== true) return same({}) // y means nothing outside the send preview
-  if (v74Cards(ctx) !== null && (key.kind === 'submit' || key.kind === 'confirm')) { // s only opens (or redraws) the preview; y sends every answered card of the FROZEN preview list
+  if (v74Cards(ctx) !== null && key.kind === 'confirm') return same({}) // y is not a key anymore (B120); confirm does nothing
+  if (v74Cards(ctx) !== null && key.kind === 'submit') { // Enter / the send row: every answered open card enters the undo window in one press
     const ready = m.all.flatMap(it => (it.kind === 'own' && it.d.id !== null && nav.hold?.[it.d.id] === undefined && !(nav.sent[it.d.id] !== undefined && nav.fixing?.[it.d.id] === undefined) ? [it.d] : []))
       .flatMap(c => { const line = decideLine(c, nav); return line === null ? [] : [{ id: c.id as string, line }] })
     if (ready.length === 0) return same({ armed: false, snap: undefined, stale: false })
-    const sig = decideReadySig(nav, ctx)
-    if (nav.armed !== true || key.kind === 'submit') return same({ armed: true, snap: sig, stale: false })
-    if (nav.snap !== sig) return same({ armed: true, stale: true }) // the picks, notes or a card changed under the preview: y is refused until `s` previews again
     return { nav: { ...nav, cursor, armed: false, snap: undefined, stale: false, hold: { ...(nav.hold ?? {}), ...Object.fromEntries(ready.map(r => [r.id, nowMs])) } }, effect: { kind: 'send', id: ready[0].id, line: ready[0].line } }
   }
   if (key.kind === 'copy_url') { // wide band `g`: the first URL in the card's background or question; no URL, no effect
@@ -172,15 +165,10 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
       if (at < 0 || at >= Math.min(d.options.length, MAX_OPTS)) return same({})
       return same({ picks: { ...nav.picks, [d.id]: at }, opt: null })
     }
-    case 'move': {
-      if (d === null || d.options.length <= MAX_OPTS) return same({})
-      const last = d.options.length - 1
-      const next = key.by === 1 ? (nav.opt === null ? MAX_OPTS : Math.min(last, nav.opt + 1)) : nav.opt === null || nav.opt <= MAX_OPTS ? null : nav.opt - 1
-      return same({ opt: next })
-    }
+    // B120: j/k always move the card; options past the fifth (a live-card fossil) are read-only — no key selects them (design §1)
+    case 'move': return same({ cursor: key.by === 1 ? Math.min(Math.max(0, m.all.length - 1), cursor + 1) : Math.max(0, cursor - 1), opt: null, detailOffset: 0 })
     case 'submit': {
       if (d === null || d.id === null || heldNow || sentNow) return same({})
-      if (nav.opt !== null && decidePick(d, nav) !== nav.opt) return same({ picks: { ...nav.picks, [d.id]: nav.opt } }) // an old 6th option: the first Enter selects it, the second sends
       const line = decideLine(d, nav)
       if (line === null) return same({})
       return { nav: { ...nav, cursor, hold: { ...(nav.hold ?? {}), [d.id]: nowMs } }, effect: { kind: 'send', id: d.id, line } }
@@ -1240,30 +1228,13 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const ready = cards.filter(c => decideLine(cardToLive(c), nav) !== null && nav.hold?.[c.id] === undefined).length
   const left = cards.length - ready
   // `s` sends the picked cards only: say how many go and how many stay (nothing after the `·` when none stay)
-  const sendText = '[s] ' + t('v74.d.send_all', { n: ready }) + (left > 0 ? ' ' + DOT + ' ' + t('v74.d.unpicked', { n: left }) : '')
-  const actions: Row[] = [[seg(sendText, { press: 'key:s' })]]
+  const sendText = t('v74.d.send_all', { n: ready }) + (left > 0 ? ' ' + DOT + ' ' + t('v74.d.unpicked', { n: left }) : '')
+  const actions: Row[] = [[seg(sendText, { press: 'submit', color: PALETTE.action })]]
   if (ctx.box === true) {
     const m = ctx.v74?.sendResult
-    // r11 #3: after the first s the preview lists every card that goes out: number, title, letter, option name, note (cut by chars). Rows beyond the action area end in 「…另 N 張」.
-    const plan = cards.flatMap((c, i) => {
-      const at = decidePick(cardToLive(c), nav)
-      if (decideLine(cardToLive(c), nav) === null || at === null || nav.hold?.[c.id] !== undefined) return []
-      const cut = (x: string, n: number): string => { const a = [...x]; return a.length > n ? a.slice(0, n - 1).join('') + '…' : x }
-      const note = (nav.notes[c.id] ?? '').trim()
-      const text = (i + 1) + '. ' + cut(c.title, 14) + ' ' + GLYPHS.structure.answer + ' ' + pickLetter(c, at) + ' ' + cut(c.options[at]?.label ?? '', 12) + (note === '' ? '' : ' ' + DOT + ' ' + t('v74.d.pv_note', { note: cut(note, 24) }))
-      return [text]
-    })
     const resultRow: Row[] = m === undefined || m === null ? [] : [[dimSeg(GLYPHS.state.done + ' ' + t('v74.d.result', { n: m.n, left: m.left }))] as Row]
-    const full = frameActionRows(ctx.size.rows)
-    const cap = Math.max(0, full - resultRow.length)
-    const shown = plan.length + 1 <= cap ? plan : plan.slice(0, Math.max(0, cap - 2))
-    const rest = plan.length - shown.length
-    const previewRows: Row[] = [
-      [seg(previewStale({ ...nav, snap: dn?.snap, stale: dn?.stale }, ctx) ? t('v75.stale') : t('v74.d.preview', { n: plan.length }), { press: 'key:y', color: PALETTE.attention })],
-      ...shown.map(x => truncateSegs([seg('  ' + x)], cols)),
-      ...(rest > 0 ? [[dimSeg('  ' + t('v74.d.pv_more', { n: rest }))] as Row] : []),
-    ]
-    const sendRows: Row[] = nav.armed === true && plan.length > 0 ? previewRows : [[seg(sendText, { press: 'key:s', color: PALETTE.action })]]
+    // B120: one press sends (hold + u). The s/y preview list is gone.
+    const sendRows: Row[] = [[seg(sendText, { press: 'submit', color: PALETTE.action })]]
     // 等你動手 + 我問: the bottom of the body, directly above the action rows; the card box above gives way so the frame never cuts it
     const room = frameBodyRoom(ctx, sendRows.length + resultRow.length)
     const aw = awaitingBlockRows(v.awaiting, ctx, awaitingBodyCap(ctx, v.awaiting, room))

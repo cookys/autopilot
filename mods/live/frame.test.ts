@@ -167,8 +167,8 @@ test('key hints: every [x] in a framed page string is one of that page\'s bound 
     }
   }
   expect(bad).toEqual([])
-  expect(pageHotkeys('decide')).toContain('h')
-  expect(pageHotkeys('decide')).toContain('p')
+  expect(pageHotkeys('decide')).toContain('j')
+  expect(pageHotkeys('decide')).toContain('u')
 })
 
 // Every fleet line and every quota pool is its own Button (Tab walks the rows, Enter presses the focused one): pressing row 2 sees line 2 / opens pool 2. There is no j / k, and no
@@ -318,7 +318,7 @@ test('pane UX fix: the quota page empty state says 沒有待決卡, not 沒有�
 // and the strip's `i ` bind a letter; the decide option rows carry their press id and keep a-e.
 test('pane R1: a question with [a] / [b] and code with [i] in the body leave a-e on the option rows and help on the strip (tab 9)', () => {
   const body: Row[] = [[{ text: 'Use [a] sync or [b] async?' }], [{ text: 'buf[i] == 0' }]]
-  const actions: Row[] = [[{ text: '[a] 同步', press: 'decide:pick:0' }], [{ text: '[b] 非同步', press: 'decide:pick:1' }], [{ text: '[n] 補充  [s] 送出' }]]
+  const actions: Row[] = [[{ text: '[a] 同步', press: 'decide:pick:0' }], [{ text: '[b] 非同步', press: 'decide:pick:1' }], [{ text: '[u] 反悔  [f] 填入' }]]
   const page: Page = { ...PAGES[1], framed: true as const, render: () => ({ body, actions }) }
   const tree = walk(Pane(EL as never, LIVE0, 'decide', () => {}, t, 160, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, { pages: [PAGES[0], page, ...PAGES.slice(2)], console: null, nowMs: NOW, rows: 30 } as never))
   const hot = tree.filter(n => n.kind === 'Button' && n.props.key !== FOCUS_ANCHOR_KEY && /^[a-z]$/.test(n.props.hotkey ?? ''))
@@ -328,7 +328,7 @@ test('pane R1: a question with [a] / [b] and code with [i] in the body leave a-e
   expect(by('b').map(n => flat(n).trim()), 'option B keeps b').toEqual(['非同步'])
   expect(help.map(n => flat(n).trim()), 'the strip keeps the help tab 9').toEqual(['說明'])
   expect(by('i'), 'a body `buf[i]` never becomes a hotkey').toEqual([])
-  expect(by('n').length + by('s').length, 'a real action-row hint ([n] / [s] after two spaces) is still a key').toBe(2)
+  expect(by('u').length + by('f').length, 'a real action-row hint ([u] / [f] after two spaces) is still a key').toBe(2)
 })
 
 // R2 decide-textmode: the host gives no raw Enter / Esc / Backspace, so the note Input must be the focused element (autoFocus) to receive typing, and cancelling needs a visible Button

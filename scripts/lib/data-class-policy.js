@@ -190,6 +190,25 @@ function laneEntry(lane, lanesMap) {
   };
 }
 
+const PRIVATE_ALLOWED_FAMILIES = ['anthropic', 'openai', 'google', 'xai'];
+
+function isLocalEndpointName(endpoint) {
+  const k = String(endpoint || '').trim().toLowerCase();
+  return !!k && localEndpoints().some((n) => String(n).toLowerCase() === k);
+}
+
+// Private lanes accept a GLM name as local only when it says so (local-glm, glm-5.3-flash); a bare "glm-5.3"
+// could be the cloud z.ai model, so it stays refused (fail-closed on ambiguity).
+function isLocalGlmExplicit(name) {
+  const s = String(name || '').trim().toLowerCase();
+  return !!s && !/z\.ai|glm-5\.4/.test(s) && /local-glm|glm-5\.3-flash/.test(s);
+}
+
+// True when a private lane may use this model/endpoint name: allowed vendor family or local self-hosted.
+function privateNameOk(name) {
+  return PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name);
+}
+
 function isLocalGlm53(name) {
   const s = String(name || '').trim().toLowerCase();
   if (!s) return false;
@@ -219,6 +238,8 @@ function checkLaneStrict({ lane, engine, model, endpoint }, policy, lanesMap) {
   if (model && !names.includes(String(model))) names.push(String(model));
 
   if (info.data_class === 'private') {
+    // PM ruling 01M8P6KWST: a private lane may use Claude, OpenAI, Google, xAI and local self-hosted models;
+    // only cloud Chinese-operator models are barred. Unknown families stay refused (fail-closed).
     if (!names.length) {
       return {
         ok: false,
@@ -227,31 +248,31 @@ function checkLaneStrict({ lane, engine, model, endpoint }, policy, lanesMap) {
         reason: `data-class-lane: private lane "${lane || '(missing)'}" refused (no engine)`,
       };
     }
-    // The endpoint receives the prompt whatever the model is called: a non-empty endpoint must be Claude too.
-    if (endpoint) {
+    const localEp = isLocalEndpointName(endpoint);
+    // The endpoint receives the prompt whatever the model is called, so it is judged too.
+    if (endpoint && !localEp) {
       const epName = endpointModelName(endpoint);
       const epFam = familyOfEngine(epName);
-      if (epFam !== 'anthropic') {
+      if (!PRIVATE_ALLOWED_FAMILIES.includes(epFam) && !isLocalGlmExplicit(epName)) {
         return {
           ok: false,
           data_class: 'private',
           family: epFam,
-          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused endpoint ${endpoint} family=${epFam} (Claude-only)`,
+          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused endpoint ${endpoint} family=${epFam} (cloud Chinese or unknown)`,
         };
       }
     }
     for (const n of names) {
       const fam = familyOfEngine(n);
-      if (fam !== 'anthropic') {
-        return {
-          ok: false,
-          data_class: 'private',
-          family: fam,
-          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused ${n} family=${fam} (Claude-only)`,
-        };
-      }
+      if (PRIVATE_ALLOWED_FAMILIES.includes(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
+      return {
+        ok: false,
+        data_class: 'private',
+        family: fam,
+        reason: `data-class-lane: private lane "${lane || '(missing)'}" refused ${n} family=${fam} (cloud Chinese or unknown)`,
+      };
     }
-    return { ok: true, data_class: 'private', family: 'anthropic', reason: '' };
+    return { ok: true, data_class: 'private', family: familyOfEngine(names[0]), reason: '' };
   }
 
   // internal lane: local GLM-5.3-Flash origin allows local glm-5.3-flash without mixing with z.ai GLM-5.4
@@ -356,7 +377,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

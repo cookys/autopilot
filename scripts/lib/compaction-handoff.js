@@ -27,6 +27,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const runtimePaths = require('./runtime-paths');
+const { capHandoffBytes } = require('./handoff-cap.js');
 
 // Claude Code reserves a fixed buffer under the auto-compact window: /context prints
 // "Autocompact buffer: 33k" (measured on CC 2.1.30x). Compaction fires at window - this.
@@ -303,17 +304,28 @@ function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadline
     const header = `written ${mins} minute${mins === 1 ? '' : 's'} ago (${shown})\n`;
     const marker = `\n[...handoff file cut; full file: ${shown}]`;
     const room = Math.max(0, cap - Buffer.byteLength(header));
-    const want = Math.min(st.size, sink ? Math.max(room + 1, TABLE_READ_BYTES) : room + 1);
+    // The note is appended to, so the newest `## ` sections are at the END: read the tail window (not offset 0),
+    // keep the title line and the newest sections that fit, and mark the old ones as skipped.
+    const windowed = st.size > TABLE_READ_BYTES;
+    const want = Math.min(st.size, TABLE_READ_BYTES);
     const buf = Buffer.alloc(want);
-    const got = want > 0 ? fs.readSync(fd, buf, 0, want, 0) : 0;
-    if (sink) sink.text = buf.subarray(0, got).toString('utf8'); // the same single open feeds the 接續表 section
+    const got = want > 0 ? fs.readSync(fd, buf, 0, want, st.size - want) : 0;
+    let raw = buf.subarray(0, got).toString('utf8').replace(/^\uFFFD+/, '').replace(/\uFFFD+$/, '');
+    if (windowed) { // the window starts mid-file: drop the partial leading section, put back the file's own title
+      const first = raw.search(/^## /m);
+      const h = Buffer.alloc(256);
+      const hg = fs.readSync(fd, h, 0, 256, 0);
+      const title = h.subarray(0, hg).toString('utf8').split('\n')[0];
+      raw = (/^## /.test(title) ? '' : `${title}\n`) + (first >= 0 ? raw.slice(first) : raw);
+    }
+    if (sink) sink.text = raw; // the same single open feeds the 接續表 section
     const st3 = fs.fstatSync(fd);
     if (st3.size !== st.size || st3.mtimeMs !== st.mtimeMs) unstable = true;
     const tag = unstable ? UNSTABLE_MARK : '';
     const roomT = Math.max(0, room - Buffer.byteLength(tag));
-    const cut = st.size > roomT || Math.min(got, room + 1) > roomT;
+    const cut = windowed || Buffer.byteLength(raw) > roomT;
     const avail = cut ? Math.max(0, roomT - Buffer.byteLength(marker)) : roomT;
-    const text = buf.subarray(0, Math.min(got, avail)).toString('utf8').replace(/\uFFFD+$/, '');
+    const text = capHandoffBytes(raw, avail);
     return `${header}${text.replace(/\s+$/, '')}${cut ? marker : ''}${tag}`;
   } catch (e) {
     return unavailable(`cannot read ${shown}: ${e && e.code}`);
@@ -331,7 +343,9 @@ const TABLE_READ_BYTES = 256 * 1024;
 function isPmSeat(deadlineAt) { return /(^|\/)pm--claude(@|$)/.test(String(fleetSelfAddress(deadlineAt) || '')); }
 function handoffTableSection(noteText, pm) {
   if (!pm) return '';
-  const m = String(noteText || '').match(/^## 接續表[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m);
+  // The note is appended to: several 接續表 blocks mean the LAST one is the newest.
+  const all = [...String(noteText || '').matchAll(/^## 接續表[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/gm)];
+  const m = all.length ? all[all.length - 1] : null;
   const body = m ? m[1].split('\n').filter((l) => !/^\s*```/.test(l)).join('\n').trim() : '';
   if (body) return `## ${TABLE_TITLE}\n${capLines(body, TABLE_CAP)}\n\n`;
   return `## ${TABLE_TITLE}\n${TABLE_KEYS.map((k) => `${k}: 未填（handoff 檔讀不到或沒有「## 接續表」）`).join('\n')}\n\n`;
@@ -1024,7 +1038,7 @@ function recordCompactionPoint(opts = {}) {
 }
 
 module.exports = {
-  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath,
+  buildHandoff, newestLedgerName, fleetStateSection, openTasksPart, openFleetTasksFile, OPEN_TASKS_BUDGET, fleetBinResolved, recordCoverage, coverageRecordFile, COVERAGE_ID_RE, gitSection, dispatchSection, markerLedgerSection, modelNoteSection, modelNotePath, handoffTableSection,
   budgetWarning, readBudget, recordCompactionPoint, lastCompactBoundary, compactionPointsFile,
   AUTOCOMPACT_BUFFER_TOKENS, DEFAULT_GAP_TOKENS, DEFAULT_T2_TOKENS, BODY_CAP, SECTION_CAPS, INBOUND_BUDGET, inboundSection, HANDOFF_DEADLINE_MS,
 };

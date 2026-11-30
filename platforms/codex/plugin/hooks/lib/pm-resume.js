@@ -133,25 +133,9 @@ function capResumeSections(out, { softCapChars = 1500, maxRowChars = 400 } = {})
 // Returns the text to append to the session context ('' only when the source is not one of the four).
 const HANDOFF_MAX = 8000;
 
-// A PM handoff is appended to, so the newest sections are at the END. Keep the file's title lines, then the newest
-// `## ` sections that fit; older ones are dropped with a marker. A single newest section larger than the budget keeps its tail.
-function capHandoff(text, max) {
-  if (text.length <= max) return text;
-  const parts = text.split(/^(?=## )/m);
-  const head = parts[0].startsWith('## ') ? '' : parts.shift();
-  const marker = (n) => `\n[...舊段略 ${n} 段]\n`;
-  const budget = max - head.length - marker(parts.length).length;
-  const kept = [];
-  let used = 0;
-  for (let i = parts.length - 1; i >= 0; i--) {
-    if (used + parts[i].length > budget) break;
-    kept.unshift(parts[i]);
-    used += parts[i].length;
-  }
-  if (!kept.length && parts.length) kept.push(parts[parts.length - 1].slice(-Math.max(budget, 0)));
-  const dropped = parts.length - kept.length;
-  return head + (dropped ? marker(dropped) : '') + kept.join('');
-}
+// A PM handoff is appended to, so the newest sections are at the END; capHandoff keeps the newest (shared with the
+// compaction handoff, scripts/lib/handoff-cap.js).
+const { capHandoff } = require('../../scripts/lib/handoff-cap.js');
 
 function buildResumeBlock(payload, { env = process.env, runner, fromCache = false } = {}) {
   const source = String(payload.source || '');

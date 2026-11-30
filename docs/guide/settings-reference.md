@@ -78,6 +78,10 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_BASH_TEST_TIMEOUT` | Set to "0" to disable the PreToolUse Bash test/check timeout-prefix guard (`bash-test-timeout-guard` hook). | on |  |
 | `AUTOPILOT_PM_TERMINAL_GUARD` | "1" turns the PreToolUse terminal-call guard (`pm-terminal-call-guard`) on, "0" forces it off. | unset | `pm_terminal_guard` |
 | `pm_terminal_guard` (config.json) | When true, the hook refuses fleet task cancel/accept/reject calls in a loop, substitution, pipe or string, with a non-literal or short id, or repeated in one command. | false | `AUTOPILOT_PM_TERMINAL_GUARD` |
+| `AUTOPILOT_PATROL_RETIRE_GUARD` | "1" turns the PreToolUse patrol-retire guard (`patrol-retire-guard`) on, "0" forces it off. | unset | `patrol_retire_guard` |
+| `patrol_retire_guard` (config.json) | When true, the hook refuses `CronDelete` / `systemctl --user disable\|stop` of a registered patrol job with no healthy replacement covering the same duty. | false | `AUTOPILOT_PATROL_RETIRE_GUARD`, `patrol_registry` |
+| `patrol_registry` (config.json) | Path of the patrol registry JSON (`{"jobs":[{"id","kind","covers","period_s","retired_by_operator"}]}`). | unset | `patrol_retire_guard` |
+| `patrol_heartbeat_state` (config.json) | Path of the heartbeat state JSON (`_runs.<id>` = `{at,exit,rows,err_rows}`). | unset | `patrol_retire_guard` |
 | `AUTOPILOT_PM_READBACK` | "1" makes `pm-terminal-call-guard` require a read-back credential (`scripts/pm-task-readback.js`, same compaction epoch, task unchanged) before cancel/accept/reject; "0" forces it off. | unset | `pm_readback_required` |
 | `pm_readback_required` (config.json) | When true, cancel/accept/reject is refused for a task not read back since the last compaction, or changed since the read-back. | false | `AUTOPILOT_PM_READBACK` |
 | `AUTOPILOT_BASH_WORKDIR` | Directory the `bash-workdir-prefix` hook runs every Bash call in; overrides config `bash_workdir`. | unset |  |

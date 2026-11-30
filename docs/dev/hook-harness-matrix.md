@@ -40,6 +40,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, PreToolUse, Stop<br>未驗證 | — | — | — |
 | `owner-question-guard` | Stop<br>未驗證 | — | — | — |
 | `past-reference-recall` | UserPromptSubmit<br>未驗證 | — | — | — |
+| `patrol-retire-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `per-turn-gate` | Stop, SubagentStop<br>未驗證 | — | — | — |
 | `pii-read-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `plan-receipt` | PostToolUse<br>未驗證 | — | — | — |

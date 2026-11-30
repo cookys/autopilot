@@ -20,6 +20,7 @@ const FIXTURE = path.join(__dirname, 'fixtures/pm-intake/constraints.md');
 const HOOK_A = path.join(__dirname, 'pm-intake-a.js');
 const HOOK_B = path.join(__dirname, 'pm-intake-b.js');
 const HOOK_C = path.join(__dirname, 'pm-intake-c.js');
+const VERDICT_SH = path.join(ROOT, 'scripts/pm-intake-verdict.sh');
 const PM = 'cookys/aimax395/pm--claude';
 const OTHER = 'cookys/aimax395/fleet--claude';
 const TASK = '01M7XFGT2GCRD8WFJVCANF4HCK';
@@ -120,7 +121,7 @@ test('non-PM seat is silent exit 0', () => {
 test('missing verdict blocks', () => {
   const home = tmp();
   const log = path.join(home, 'intake.jsonl');
-  const tp = transcript(home, '建議改用目錄打包，我會派給 fleet。');
+  const tp = transcript(home, '建議改用目錄打包，我會派給 fleet。選項 A) 打包 B) vzdump');
   const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
     HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log,
   });
@@ -190,6 +191,156 @@ test('host deny refuses the log line and blocks', () => {
   const out = JSON.parse(r.stdout);
   assert.strictEqual(out.decision, 'block');
   assert.match(out.reason, /secretbox/);
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+
+// ---- script-recorded verdicts (pm-intake-verdict.sh) ----
+const T_USER = '2026-12-01T10:00:00.000Z';
+const T_BEFORE = '2026-12-01T09:59:00.000Z';
+const T_AFTER = '2026-12-01T10:00:05.000Z';
+
+function turnTranscript(dir, { text, dispatch, userTs = T_USER, bash }) {
+  const lines = [
+    { type: 'user', timestamp: userTs, message: { role: 'user', content: '幫我看一下' } },
+  ];
+  const blocks = [];
+  if (dispatch) blocks.push({ type: 'tool_use', name: 'mcp__fleet__dispatch', input: { task: 'x' } });
+  if (bash) blocks.push({ type: 'tool_use', name: 'Bash', input: { command: bash } });
+  if (blocks.length) {
+    lines.push({ type: 'assistant', message: { role: 'assistant', content: blocks } });
+    lines.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } });
+  }
+  lines.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const p = path.join(dir, 'turn.jsonl');
+  fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return p;
+}
+
+function scriptLine(ts, sid = '') {
+  return `${JSON.stringify({ ts, verdict: '沒有', ref: TASK, source: 'script', session_id: sid })}\n`;
+}
+
+function stopB(home, tp, log, extra) {
+  return run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp, ...(extra || {}) }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log,
+  });
+}
+
+test('status report with advice word, no option marker, no dispatch does not block', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '目前進度：建議的修正已合併，等 PM 看。' });
+  const r = stopB(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
+});
+
+test('dispatch tool_use without a recorded verdict blocks and names the script', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '已派給 fleet。', dispatch: true });
+  const out = JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout);
+  assert.strictEqual(out.decision, 'block');
+  assert.match(out.reason, /pm-intake-verdict\.sh/);
+});
+
+test('Bash fleet dispatch counts as a dispatch', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '好了。', bash: 'fleet dispatch --to x "do it"' });
+  const out = JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout);
+  assert.match(out.reason, /pm-intake-verdict\.sh/);
+});
+
+test('advice with option marker blocks; fenced dispatch word alone does not', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const a = turnTranscript(home, { text: '我建議 方案 A 或 B。' });
+  assert.strictEqual(JSON.parse(stopB(home, a, log).stdout).decision, 'block');
+  const b = turnTranscript(home, { text: '範例：\n```\nfleet dispatch x\n```' });
+  assert.strictEqual(stopB(home, b, log).stdout, '');
+});
+
+test('script record from this turn passes without rewriting the log', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  fs.writeFileSync(log, scriptLine(T_AFTER));
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true });
+  const r = stopB(home, tp, log);
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
+  assert.strictEqual(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+});
+
+test('script record from the previous turn still blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  fs.writeFileSync(log, scriptLine(T_BEFORE));
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true });
+  assert.strictEqual(JSON.parse(stopB(home, tp, log).stdout).decision, 'block');
+});
+
+test('no transcript timestamp: fresh record passes, stale or foreign-session record blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true, userTs: null });
+  fs.writeFileSync(log, scriptLine(new Date().toISOString(), 'sess-1'));
+  assert.strictEqual(stopB(home, tp, log, { session_id: 'sess-1' }).stdout, '');
+  assert.strictEqual(JSON.parse(stopB(home, tp, log, { session_id: 'sess-2' }).stdout).decision, 'block');
+  fs.writeFileSync(log, scriptLine(new Date(Date.now() - 11 * 60 * 1000).toISOString()));
+  assert.strictEqual(JSON.parse(stopB(home, tp, log).stdout).decision, 'block');
+});
+
+test('legacy verdict line still works alongside the new rules', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const tp = turnTranscript(home, { text: `已派。\n判定：沒有 docs/a.md@abc1234 擁有 lane：fleet`, dispatch: true });
+  assert.strictEqual(stopB(home, tp, log).stdout, '');
+  assert.strictEqual(JSON.parse(fs.readFileSync(log, 'utf8')).verdict, '沒有');
+});
+
+function sh(args, env) {
+  const home = env.HOME;
+  return spawnSync('sh', [VERDICT_SH, ...args], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: home, PM_HOST_DENY_FILE: path.join(home, 'no-deny.txt'), ...env },
+  });
+}
+
+test('pm-intake-verdict.sh records a valid verdict, and the hook then passes', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const r = sh(['沒有', TASK, 'fleet'], { HOME: home, PM_INTAKE_LOG: log, CLAUDE_SESSION_ID: 'abc-1' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rec = JSON.parse(fs.readFileSync(log, 'utf8'));
+  assert.deepStrictEqual(Object.keys(rec), ['ts', 'verdict', 'ref', 'source', 'session_id']);
+  assert.strictEqual(rec.source, 'script');
+  assert.strictEqual(rec.session_id, 'abc-1');
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true, userTs: '2020-01-01T00:00:00.000Z' });
+  assert.strictEqual(stopB(home, tp, log).stdout, '');
+});
+
+test('pm-intake-verdict.sh accepts path@sha and 已經有 with a confirm id', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  assert.strictEqual(sh(['已經有', 'docs/a.md@abc1234', CONFIRM], { HOME: home, PM_INTAKE_LOG: log }).status, 0);
+  assert.strictEqual(sh(['衝突', TASK], { HOME: home, PM_INTAKE_LOG: log }).status, 0);
+});
+
+test('pm-intake-verdict.sh rejects bad verdict, bad ref, missing 3rd arg with exit 2', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const env = { HOME: home, PM_INTAKE_LOG: log };
+  assert.strictEqual(sh(['也許', TASK, 'fleet'], env).status, 2);
+  assert.strictEqual(sh(['沒有', 'not-a-ref', 'fleet'], env).status, 2);
+  assert.strictEqual(sh(['已經有', TASK], env).status, 2);
+  assert.strictEqual(sh(['沒有', TASK], env).status, 2);
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+test('pm-intake-verdict.sh refuses to write on a host-name hit (exit 3)', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const deny = path.join(home, 'deny.txt');
+  fs.writeFileSync(deny, '# c\nsecretbox\n');
+  const r = sh(['沒有', TASK, 'secretbox'], { HOME: home, PM_INTAKE_LOG: log, PM_HOST_DENY_FILE: deny });
+  assert.strictEqual(r.status, 3);
   assert.strictEqual(fs.existsSync(log), false);
 });
 

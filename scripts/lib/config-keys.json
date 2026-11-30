@@ -353,6 +353,48 @@
       "summary": "Set to 0 to disable the PreToolUse Bash test/check timeout-prefix guard (bash-test-timeout-guard)."
     },
     {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_BASH_WORKDIR",
+      "default": null,
+      "readers": [
+        "hooks/bash-workdir-prefix.js"
+      ],
+      "relates": ["bash_workdir"],
+      "summary": "Directory the bash-workdir-prefix hook runs every Bash call in (overrides config bash_workdir)."
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_BASH_WORKDIR_PREFIX",
+      "default": "1",
+      "readers": [
+        "hooks/bash-workdir-prefix.js"
+      ],
+      "relates": ["bash_workdir"],
+      "summary": "Set to 0 to disable the PreToolUse Bash workdir cd-prefix hook (bash-workdir-prefix)."
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "bash_workdir",
+      "default": null,
+      "readers": [
+        "hooks/bash-workdir-prefix.js"
+      ],
+      "relates": [
+        "AUTOPILOT_BASH_WORKDIR"
+      ],
+      "summary": "Map of a session cwd realpath to the directory Bash calls should run in; the bash-workdir-prefix hook prepends cd so the seat need not type it.",
+      "type": "object"
+    },
+    {
       "name": "AUTOPILOT_BASH_TEST_TIMEOUT_NOW",
       "kind": "env",
       "audience": "internal",

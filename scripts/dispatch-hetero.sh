@@ -3943,7 +3943,9 @@ else
   die_precondition "${_pm_msg:-Fleet-Task precondition failed}"
 fi
 unset _pm_repo _pm_out_err _pm_resolved _pm_msg
-_tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$_gate_cwd" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
+# CN gate endpoint when --endpoint is empty: pi routes through its provider (a registered endpoint row), every other runner by name.
+_gate_default_endpoint() { if [ "$RUNNER" = pi ]; then printf %s "${PI_RPC_PROVIDER:-minimax}"; else printf %s "$RUNNER"; fi; }
+_tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$(_gate_default_endpoint)}" --cwd "$_gate_cwd" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
 unset _tfg_msg
 # Warn-only: a brief that names a ../ path points outside the worktree. Never blocks, never
@@ -5080,7 +5082,7 @@ if [ "${SCRATCH:-0}" -eq 1 ]; then
   cp -- "$PROMPT_FILE" "$SCRATCH_FINAL_PROMPT" || die_precondition "--scratch could not copy the final assembled prompt"
   chmod 600 "$SCRATCH_FINAL_PROMPT" || die_precondition "--scratch could not secure the final assembled prompt"
   rm -f -- "$SCRATCH_WORK_DIR/brief.md"
-  _tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$SCRATCH_WORK_DIR" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$SCRATCH_FINAL_PROMPT" 2>&1 >/dev/null)" \
+  _tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$(_gate_default_endpoint)}" --cwd "$SCRATCH_WORK_DIR" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$SCRATCH_FINAL_PROMPT" 2>&1 >/dev/null)" \
     || die_precondition "${_tfg_msg:-cn_model_dispatch_barred final_prompt_scan_failed (01M7E2A1, d-1dfcf757)}"
   rm -f -- "$SCRATCH_FINAL_PROMPT"
   SCRATCH_FINAL_PROMPT=""

@@ -545,6 +545,7 @@ let accountFile: { path: string; size: number; mtimeMs: number; parsedMs: number
 const MAX_ACCOUNT_BYTES = 4 * 1024 * 1024 // $.fs.read's cap
 const ACCOUNT_REPARSE_MS = 30_000 // a changed .claude.json is parsed again at most this often after a good parse (it can be megabytes)
 let tr: T = T_EN // the active translator, set at the start of every tick (and read by the band / pane draws)
+let lightBg = false // the host theme draws on a light background (themeLightBg, set at the start of every tick; the 建議 row reads it — PM 01M8N7WWHSZ, B120)
 let pressSeq = 0 // one number per i press, taken before any await; only the latest press may assign paneTab or end the chain
 let decided: Promise<PaneTab> | null = null // the tab the latest unfinished press chose: a press landing meanwhile steps on from it (N rapid presses = N tabs)
 let previous: { scope: string; counts: Counts | null; acceptance: string | null } | null = null
@@ -888,6 +889,20 @@ async function claudeLanguage($: EngineInterface, home: string | undefined): Pro
   if (!home) return null
   const settings = await readObject($, home + '/.claude/settings.json')
   return settings !== null && typeof settings.language === 'string' && settings.language.trim() !== '' ? settings.language : null
+}
+
+// Whether the host theme draws on a light background: the `/config` row named `theme` (a `light*` value — light, light-daltonized, light-ansi)
+// when the engine lists one, else the `theme` field of ~/.claude.json where /config persists it. Unreadable means dark, which keeps the
+// current colours (PM 01M8N7WWHSZ, B120: dark 維持原色; the light 建議 row needs >= 4.5 and reads ctx.lightBg).
+async function themeLightBg($: EngineInterface): Promise<boolean> {
+  try {
+    const row = (await $.config.list()).find(r => r.key === 'theme')
+    if (row !== undefined && typeof row.value === 'string' && row.value.trim() !== '') return row.value.trim().startsWith('light')
+  } catch (_e) { /* no such row / the engine cannot list */ }
+  const home = await $.env.get('HOME').catch(() => undefined)
+  if (!home) return false
+  const cfg = await readObject($, home + '/.claude.json')
+  return cfg !== null && typeof cfg.theme === 'string' ? cfg.theme.startsWith('light') : false
 }
 
 async function resolveT($: EngineInterface): Promise<T> {
@@ -1252,6 +1267,7 @@ async function refresh($: EngineInterface): Promise<void> {
   try {
     const nowMs = await $.clock.now()
     tr = await resolveT($)
+    lightBg = await themeLightBg($)
     await pollAdvisories($, nowMs)
     await readAccountQuota($, nowMs)
     const built = await buildSnapshot($, nowMs, tr)
@@ -3160,7 +3176,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree

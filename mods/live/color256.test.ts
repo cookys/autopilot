@@ -8,6 +8,7 @@ import { PAGES } from './pages/index'
 import { frameRows } from './pages/frame'
 import { decidePage } from './pages/decide'
 import { makeT } from './i18n'
+import { PALETTE } from '../tux/palette.ts'
 import { CLAUDE_256, drawSeg, ink, is256, isTruecolorValue, setTruecolor } from './ui'
 import type { Seg } from './model'
 
@@ -89,4 +90,24 @@ test('rendered 待決 frame at 13/14/17/40/50 rows: nothing is drawn with SGR 2 
       expect(dimmed, rows + ' rows: the frame draws dim runs, so the rule above is not vacuous').toBeGreaterThan(0)
     }
   } finally { setTruecolor(true) }
+})
+
+test('the 建議 row is readable on a light background (PM 01M8N7WWHSZ, B120): light takes action (remember), dark keeps attention', () => {
+  // attention/warning lands at ~3.25 on the light theme's 256 cube; remember measures 8.59 on light (B116).
+  // The row is the mod's own drawing, so no exemption (PM: 能改的就不要豁免); dark 維持原色.
+  const t = makeT('zh-TW') as never
+  const cards = [{ id: 'd-c1', title: '合併 plan', question: '要不要合併？', background: null, options: [{ label: '合併', detail: '', recommended: true }, { label: '再審', detail: '', recommended: false }] }]
+  const recColorOf = (lightBg?: boolean): string | undefined => {
+    const ctx = { live: null, console: null, size: { cols: 120, rows: 40 }, t, nowMs: 0, box: true, maxRows: 40, ...(lightBg === undefined ? {} : { lightBg }), v74: { decide: cards, awaiting: null, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+    const segs = frameRows(decidePage, ctx, { pages: PAGES, topAnchor: true }).flat() as Seg[]
+    const rec = segs.find(s => s.text.includes('建議'))
+    expect(rec, 'the recommended row drew its ✧ 建議 mark').toBeDefined()
+    const label = segs.find(s => s.text.includes('a: 合併') && s.color !== undefined)
+    expect(label, 'the recommended option label carries the same colour').toBeDefined()
+    expect(label!.color, 'label and mark share the row colour').toBe(rec!.color)
+    return rec!.color
+  }
+  expect(recColorOf(), 'dark (no light signal) keeps attention').toBe(PALETTE.attention)
+  expect(recColorOf(false), 'dark keeps attention').toBe(PALETTE.attention)
+  expect(recColorOf(true), 'a light background takes action (remember)').toBe(PALETTE.action)
 })

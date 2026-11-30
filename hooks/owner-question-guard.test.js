@@ -459,6 +459,15 @@ test('reply language zh-Hant blocks Simplified Chinese reply and names Tradition
   assert.equal(many.simplified.length, 5);
 });
 
+test('reply language zh-Hant names 届 (U+5C4A) as Simplified for 屆 and lets the Traditional form pass', (t) => {
+  const f = fixture(t);
+  withReplyLang(t, 'zh-Hant');
+  const out = f.check('下一届会议的时间已经定好了。');
+  assert.equal(out?.decision, 'block');
+  assert.match(out.reason, /届→屆/);
+  assert.equal(f.check('下一屆會議的時間已經定好了，請依照新的安排準備相關資料與測試環境。'), null);
+});
+
 test('reply language zh-Hant does not block fenced-code-only or short replies', (t) => {
   const f = fixture(t);
   withReplyLang(t, 'zh-Hant');

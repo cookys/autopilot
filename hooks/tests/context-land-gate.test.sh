@@ -25,6 +25,18 @@ unset AUTOPILOT_CONTEXT_BUDGET_T1 AUTOPILOT_CONTEXT_BUDGET_T2 AUTOPILOT_CONTEXT_
 # T2 is window x t2_ratio on a 1M seat (850k); these land-flow cases pin it to 150k by env, the window formula has its own cases at the end.
 export AUTOPILOT_CONTEXT_BUDGET_T2=150000
 HANDOFF="$LIVE/handoff/$SID.md"
+# Seat store (P2): a sandboxed handoff root and a quiet fake fleet, so nothing real is read or written.
+export AUTOPILOT_HANDOFF_ROOT="$TMP/hroot" QUIET_RESUME="$TMP/resume.txt"
+QUIET_FLEET="$TMP/quiet-fleet.sh"
+cat > "$QUIET_FLEET" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *--check*) echo '{"last_operator":""}' ;;
+  *) [ -f "$QUIET_RESUME" ] && cat "$QUIET_RESUME"; true ;;
+esac
+SH
+chmod +x "$QUIET_FLEET"
+export FLEET_BIN="$QUIET_FLEET"
 STATE="$TMP/state/$SID.json"
 
 PASS=0; FAIL=0
@@ -53,11 +65,20 @@ stop() {  # $1 optional extra json merged into the payload; prints the hook's st
   if [ -n "${1:-}" ]; then printf '%s' "$STOP_PAYLOAD" | node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));Object.assign(p,JSON.parse(process.argv[1]));process.stdout.write(JSON.stringify(p))' "$1" | node "$GATE" 2>/dev/null
   else printf '%s' "$STOP_PAYLOAD" | node "$GATE" 2>/dev/null; fi
 }
-write_handoff() {  # mtime 60 s in the future so it is newer than any fire recorded in this test
+NOTE_JSON='{"intent":"把交接模型段入口做完並過驗證，讓每個席位壓縮後都拿到有內容的交接","next_steps":[{"kind":"wait","text":"等 PM 對下一階段的裁定","who":"pm"}],"decisions":[],"traps":[],"open_questions":[]}'
+write_note() {  # $1 = seat member name: file a valid model section through the real entry
+  local role=worker; [ "$1" = "pm--claude" ] && role=pm
+  local json="$NOTE_JSON"; [ -n "${2:-}" ] && json="${NOTE_JSON/\"traps\":[]/\"traps\":[\"$2\"]}"
+  printf '%s' "$json" | node "$REPO_ROOT/scripts/handoff-note.js" --seat "$1" --role "$role" --trigger stop --cwd "$PROJ" >/dev/null 2>&1
+}
+note_path() { printf '%s/%s/%s' "$TMP/hroot" "$1" "$(cat "$TMP/hroot/$1/LATEST_WITH_NOTE" 2>/dev/null)"; }
+write_handoff() {  # legacy file (mtime 60 s in the future so it is newer than any fire); with $1 = seat, also a valid note in that seat's store
   mkdir -p "$(dirname "$HANDOFF")"; printf '# handoff\n' > "$HANDOFF"
   node -e 'const t=Date.now()/1000+60;require("fs").utimesSync(process.argv[1],t,t)' "$HANDOFF"
+  [ -n "${1:-}" ] && write_note "$1"
+  return 0
 }
-reset() { rm -rf "$TMP/state" "$LIVE/handoff"; }
+reset() { rm -rf "$TMP/state" "$LIVE/handoff" "$TMP/hroot" "$QUIET_RESUME"; }
 has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 
 # (d2) explicit t3 via env fires below 70% and below the 1M default
@@ -152,12 +173,12 @@ SH
 chmod +x "$FAKE_FLEET"
 
 # (j1) ops seat -> exactly one dispatch to hangar, no operator relay
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 [ "$calls" -eq 1 ] && ok "(j1) ops seat: exactly one fleet dispatch" || bad "(j1) expected 1 dispatch, got $calls"
 line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
-has "$line" "cookys/openclaw/hangar--claude" && has "$line" "$HANDOFF" && has "$line" "$SID" && ok "(j1) dispatch targets hangar with handoff and sid" || bad "(j1) bad dispatch argv: $line"
+has "$line" "cookys/openclaw/hangar--claude" && has "$line" "$(note_path ops--claude)" && has "$line" "$SID" && ok "(j1) dispatch targets hangar with handoff and sid" || bad "(j1) bad dispatch argv: $line"
 has "$out" "轉給操作員" && bad "(j1) block reason still mentions operator relay: $out" || ok "(j1) block reason does not tell model to relay to operator"
 has "$out" "01M80TESTTASK0000000000001" && ok "(j1) block reason includes task id" || bad "(j1) block reason missing task id: $out"
 
@@ -167,18 +188,18 @@ calls2="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 [ -z "$out2" ] && [ "$calls2" -eq 1 ] && ok "(j4) second Stop is silent and does not re-dispatch" || bad "(j4) out2=$out2 calls2=$calls2"
 
 # (j2) PM seat -> old operator message, zero dispatches
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff pm--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
-[ "$calls" -eq 0 ] && has "$out" "read $HANDOFF 接續" && has "$out" "轉給操作員" && ok "(j2) PM seat keeps operator relay with zero dispatches" || bad "(j2) calls=$calls out=$out"
+[ "$calls" -eq 0 ] && has "$out" "read $(note_path pm--claude) 接續" && has "$out" "轉給操作員" && ok "(j2) PM seat keeps operator relay with zero dispatches" || bad "(j2) calls=$calls out=$out"
 
 # (j3) fake fleet exits 1 -> fallback operator message plus failure line
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_FLEET_EXIT=1 FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
-has "$out" "read $HANDOFF 接續" && has "$out" "轉給操作員" && has "$out" "simulated hub error" && ok "(j3) fleet failure falls back to operator relay with failure reason" || bad "(j3) out=$out"
+has "$out" "read $(note_path ops--claude) 接續" && has "$out" "轉給操作員" && has "$out" "simulated hub error" && ok "(j3) fleet failure falls back to operator relay with failure reason" || bad "(j3) out=$out"
 
 # (j5) hangar--claude seat -> exactly one dispatch to ops--claude (not hangar--claude as target), no operator relay
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff hangar--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/hangar--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
@@ -186,14 +207,14 @@ line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
 has "$out" "轉給操作員" && bad "(j5) block reason mentions operator relay: $out" || ok "(j5) block reason does not tell model to relay to operator"
 
 # (j6) ops--claude seat -> one dispatch to hangar--claude explicitly
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
 [ "$calls" -eq 1 ] && has "$line" "dispatch cookys/openclaw/hangar--claude " && ! has "$line" "dispatch cookys/openclaw/ops--claude " && ok "(j6) ops--claude dispatches to hangar--claude" || bad "(j6) calls=$calls line=$line"
 
 # (j7) no FLEET_BIN and no fleet on PATH: the dispatch still finds $HOME/.local/bin/fleet (hook PATH often lacks it)
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
 mkdir -p "$TMP/home/.local/bin" "$TMP/pathbin"; cp "$FAKE_FLEET" "$TMP/home/.local/bin/fleet"; ln -sf "$(command -v node)" "$TMP/pathbin/node"
 out="$(env -u FLEET_BIN PATH="$TMP/pathbin:/usr/bin:/bin" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" bash -c 'printf "%s" "$0" | node "$1" 2>/dev/null' "$STOP_PAYLOAD" "$GATE")"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
@@ -205,7 +226,8 @@ reset; rm -f "$TMP/home/.autopilot/config.json"; use_context 160000; fire >/dev/
 o1="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
 o2="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
 o3="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-has "$o1" '"decision":"block"' && has "$o2" '"decision":"block"' && [ -z "$o3" ] && ok "(k1) PM seat with default t2_hard_block=false caps at 2 blocks" || bad "(k1) expected 2 blocks then allow: [$o1] [$o2] [$o3]"
+o4="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
+has "$o1" '"decision":"block"' && has "$o2" '"decision":"block"' && has "$o3" '"decision":"block"' && [ -z "$o4" ] && ok "(k1) PM seat with default t2_hard_block=false caps at 3 blocks" || bad "(k1) expected 3 blocks then allow: [$o1] [$o2] [$o3] [$o4]"
 
 reset; mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"t2_hard_block":true}}\n' > "$TMP/home/.autopilot/config.json"
@@ -216,31 +238,49 @@ h3="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
 rm -f "$TMP/home/.autopilot/config.json"
 has "$h1" '"decision":"block"' && has "$h2" '"decision":"block"' && has "$h3" '"decision":"block"' && ok "(k2) PM seat with explicit t2_hard_block:true blocks 3+ times" || bad "(k2) expected 3 blocks: [$h1] [$h2] [$h3]"
 
-# PM missing handoff: writer succeeds, fails closed to old message, and leaves non-PM unchanged.
+# (l) seat store gate: content, not mtime. The legacy file at a fresh mtime does not count for a fleet seat.
+PMA="cookys/testhost/pm--claude"
+reset; use_context 160000; fire >/dev/null; write_handoff   # legacy file only, no note
+o1="$(FLEET_ADDRESS="$PMA" stop)"
+has "$o1" '"decision":"block"' && has "$o1" 'handoff-note.js' && ok "(l1) fleet seat with only a fresh legacy file: still blocked, told to use handoff-note" || bad "(l1) $o1"
+# (l2) three blocks then allow; the gate writes a model_note: missing handoff and one audit line
+o2="$(FLEET_ADDRESS="$PMA" stop)"; o3="$(FLEET_ADDRESS="$PMA" stop)"; o4="$(FLEET_ADDRESS="$PMA" stop)"; o5="$(FLEET_ADDRESS="$PMA" stop)"
+has "$o2" '"decision":"block"' && has "$o3" '"decision":"block"' && [ -z "$o4" ] && [ -z "$o5" ] && ok "(l2) blocked 3 times, 4th and later stops allowed" || bad "(l2) [$o2] [$o3] [$o4] [$o5]"
+latest="$TMP/hroot/pm--claude/$(cat "$TMP/hroot/pm--claude/LATEST" 2>/dev/null)"
+has "$(cat "$latest" 2>/dev/null)" 'model_note: missing' && ok "(l2) give-up wrote a handoff marked model_note: missing" || bad "(l2) latest=$latest"
+n="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((s.landAudit||[]).filter(l=>/model_note: missing|handoff-write exit/.test(l)).length))' "$STATE")"
+[ "$n" = 1 ] && ok "(l2) one audit line names the missing model note" || bad "(l2) audit lines: $n"
+# (l3) a model section carried over by precompact is not a fresh one
+reset; use_context 160000; fire >/dev/null; write_note pm--claude
+node "$REPO_ROOT/scripts/handoff-write.js" --seat pm--claude --role pm --trigger precompact --cwd "$PROJ" >/dev/null 2>&1
+o="$(FLEET_ADDRESS="$PMA" stop)"
+has "$o" '"decision":"block"' && has "$o" 'carried' && ok "(l3) carried-over section does not satisfy the gate" || bad "(l3) $o"
+# (l4) open work changed after the note: the note is stale
 reset; use_context 160000; fire >/dev/null
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-[ -f "$HANDOFF" ] && has "$out" 'auto-clear' && [ -z "$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/testhost/pm--claude" stop)" ] && ok "(l1) PM writer writes and blocks once" || bad "(l1) PM writer: $out"
-reset; use_context 160000; fire >/dev/null
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_FLEET_EXIT=1 FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-has "$out" '/handoff' && [ ! -f "$HANDOFF" ] && ok "(l2) writer failure keeps old block" || bad "(l2) $out"
-reset; use_context 160000; fire >/dev/null
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/testhost/ops--claude" stop)"
-has "$out" '/handoff' && [ ! -f "$HANDOFF" ] && ok "(l3) non-PM keeps old block" || bad "(l3) $out"
+printf 'IN_FLIGHT (1)\n  01M8Q7AVS0DF2PRNWNXBK7J5H8 working x\n' > "$QUIET_RESUME"; write_note pm--claude
+printf 'IN_FLIGHT (1)\n  01M8Q7AVS0DF2PRNWNXBK7J5H9 working y\n' > "$QUIET_RESUME"
+node "$REPO_ROOT/scripts/handoff-write.js" --seat pm--claude --role pm --trigger manual --cwd "$PROJ" >/dev/null 2>&1
+o="$(FLEET_ADDRESS="$PMA" stop)"
+has "$o" '"decision":"block"' && has "$o" 'open work changed' && ok "(l4) open_ids changed after the note: gate blocks" || bad "(l4) $o"
+write_note pm--claude "換了一張在途單，交接已跟著更新"
+o="$(FLEET_ADDRESS="$PMA" stop)"
+has "$o" "read $(note_path pm--claude) 接續" && ok "(l4) fresh note after the change: gate passes" || bad "(l4) $o"
+rm -f "$QUIET_RESUME"
 
 # (m) ctx threshold: a stale fire never dispatches a restart (21% seat writing a handoff), a live one still does
 setctx() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.lastContext=+process.argv[2];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "$1"; }
 ndisp() { [ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0; }
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
 [ "$(ndisp)" -eq 1 ] && ok "(m1) ctx at/over the threshold + handoff: restart dispatched" || bad "(m1) dispatches=$(ndisp) out=$out"
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 21000; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 21000; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && [ -z "$out" ] && ok "(m2) low ctx + handoff: no dispatch, no block" || bad "(m2) dispatches=$(ndisp) out=$out"
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 21000
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
 [ -z "$out" ] && ok "(m3) low ctx, no handoff: stale fire does not block the stop" || bad "(m3) out=$out"
 # (m4) first handoff after a restart (SessionStart resume on the same sid) -> no dispatch, even if ctx still reads high
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff ops--claude
 printf '{"session_id":"%s","cwd":"%s","source":"resume","hook_event_name":"SessionStart"}' "$SID" "$PROJ" | node "$REPO_ROOT/hooks/session-start.js" >/dev/null 2>&1
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/openclaw/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && ok "(m4) first handoff after a restart: no dispatch" || bad "(m4) dispatches=$(ndisp) out=$out"

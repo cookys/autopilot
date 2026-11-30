@@ -1054,6 +1054,28 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   }
 
   if (single) {
+    const singleThree = threeCols !== undefined && cols >= DECIDE_THREE_MIN_COLS ? threeCols : undefined
+    if (singleThree !== undefined) {
+      // one card at >= 160 cols (PM 01M8N4VP): the detail takes everything left of the right 65-col column - no list column
+      // for a lone card; 等你動手 and 我問 stay in the right column exactly as the multi-card three-column page draws them.
+      const colW = singleThree.rightW
+      const detailW = cols - colW - DECIDE_COL_SEP_W
+      const headRow: Row = [...padRowTo([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], detailW), dimSeg(' ' + GLYPHS.structure.bandSep + ' '), ...padRowTo([dimSeg(ctx.t('v74.d.three_head'))], colW)]
+      const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(detailW + 1) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(colW + 1))]
+      const midRoom = Math.max(1, room - 2)
+      const detailShown = scrollDetail(buildDetail(detailW), detailW, midRoom)
+      const blank: Row = padRowTo([seg('')], colW)
+      const awRows = singleThree.aw.map(r => padRowTo(r, colW)).slice(0, Math.max(0, midRoom - 1))
+      const askRoom = Math.max(0, midRoom - awRows.length)
+      const askShown = askRoom >= 2 ? singleThree.ask.map(r => padRowTo(r, colW)).slice(0, askRoom) : []
+      const gap = Math.max(0, midRoom - awRows.length - askShown.length)
+      const rightCol: Row[] = [...awRows, ...Array.from({ length: gap }, () => blank), ...askShown]
+      while (rightCol.length < midRoom) rightCol.push(blank)
+      const sep: Row = [dimSeg(' ' + GLYPHS.structure.bandSep + ' ')]
+      const body: Row[] = [...topBanners, headRow, sepRow]
+      for (let i = 0; i < midRoom; i++) body.push([...detailShown[i], ...sep, ...rightCol[i]])
+      return { body, actions }
+    }
     const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], cols)
     const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(cols))]
     const midRoom = Math.max(1, room - 2)
@@ -1245,10 +1267,13 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const tailBlk = [...aw, ...askBlk]
     const bodyCols = ctx.bodyColumns ?? ctx.size.cols
     const effMaxRows = ctx.maxRows ?? ctx.size.rows
-    const isDualBox = cards.length > 1 && effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
+    const wideBox = effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
+    const isDualBox = cards.length > 1 && wideBox
     // PM 01M8KBE3 (2026-11-29): >= 160 cols puts 等你動手 and 我問 in a right 65-col column (left 40 list · middle the card at
     // full height); with no open block to show, or narrower, the two-column layout with the blocks under the card stays.
-    const threeCols = isDualBox && cols >= DECIDE_THREE_MIN_COLS && (aw.length > 0 || openAskRows(asks, ctx.nowMs ?? Date.now()).length > 0)
+    // PM 01M8N4VP (2026-11-30): a LONE pending card keeps the right column too - when the operator sent the others out, the
+    // old rule dropped the page to the single-column list (blocks wrapped at min(80)) and the right half of a 209-col pane went blank.
+    const threeCols = wideBox && cols >= DECIDE_THREE_MIN_COLS && (aw.length > 0 || openAskRows(asks, ctx.nowMs ?? Date.now()).length > 0)
       ? rightColumnOf(ctx, v, nav, Math.max(1, room - 2))
       : undefined
     // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.

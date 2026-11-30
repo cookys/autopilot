@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0538 -->
+<!-- next-id: BL-0539 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2751,4 +2751,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: reviewer MUST-FIX 01M8MD4T416EAYN7VT6PVCC9KX 2026-11-30
+- **Pointer**: none
+
+### main 落後 develop，補合 main
+- **Id**: BL-0538
+- **Status**: open
+- **Since**: 2026-11-30
+- **Origin**: peer
+- **Reporter**: cookys/aimax395/pm--claude
+- **Report**: 01M8NN4HNJ3SE679GPTNSGGMAQ
+- **Reply**: 2026-11-30 01M8NN4HNJ3SE679GPTNSGGMAQ
+- **Problem**: origin/main 停在 2.34.9，落後 develop 8554 個 commit（develop 為 3.0.0-alpha.14）。要先跑完整套件、處理基線紅燈，再 --no-ff 合 main。live pin 現在釘 develop sha，不依賴 main。
+- **Impact**: main 與 live 脫節；外部若以 main 為準會拿到 2.34.9。不擋 665927c60 換版。
+- **Trigger**: 完整套件與基線紅處理完，PM 排定時間
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: PM 裁示 01M8N51FG2Q8Z6S21RS9CZ2TFZ（c01 單 01M8MW4ADW 的合 main 項拆出）
 - **Pointer**: none

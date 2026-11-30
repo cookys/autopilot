@@ -25,7 +25,8 @@ const { configPath } = require('../scripts/lib/config-path.js');
 
 const VERBS = new Set(['cancel', 'accept', 'reject']);
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'sudo', 'env', 'command', 'exec', 'time']);
+const WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'sudo', 'doas', 'env', 'command', 'exec', 'time', 'nohup', 'stdbuf', 'setsid']);
+const WRAPPER_VALUE = new Set(['-u', '-g', '-h', '-p', '-C', '-U', '-D', '-R']);
 const VALUE_FLAGS = new Set(['--note', '--reason', '--at', '--due', '--until', '-m', '--by', '--ask']);
 const LOOP_OPEN = new Set(['for', 'while', 'until']);
 const CONTROL = new Set(['do', 'then', 'else', 'elif', '!']);
@@ -72,6 +73,7 @@ function lex(command) {
         i += 1;
       }
       i += 1;
+    } else if (c === '\\' && command[i + 1] === '\n') { i += 2;
     } else if (c === '\\' && i + 1 < n) {
       cur = cur || { text: '', dyn: false };
       cur.text += command[i + 1];
@@ -85,6 +87,7 @@ function lex(command) {
     } else if (c === '&' && command[i + 1] === '&') { endSeg('&&'); i += 2;
     } else if (c === '|' && command[i + 1] === '|') { endSeg('||'); i += 2;
     } else if (c === '|') { endSeg('|'); i += 1;
+    } else if (c === '&' && (command[i - 1] === '>' || command[i + 1] === '>')) { cur = cur || { text: '', dyn: false }; cur.text += c; i += 1;
     } else if (c === '&') { endSeg('&'); i += 1;
     } else if (c === '(' || c === ')' || c === '{' || c === '}') {
       if (cur === null) { i += 1; } else { cur.text += c; i += 1; }
@@ -118,11 +121,17 @@ function grabSub(s, i) {
 function normalize(words) {
   let k = 0;
   for (;;) {
-    while (k < words.length && CONTROL.has(words[k].text)) k += 1;
+    while (k < words.length && (CONTROL.has(words[k].text) || /\)$/.test(words[k].text) || words[k].text === 'function')) k += 1;
+    if (k < words.length && words[k].text === 'case') {
+      const e = words.findIndex((x, ix) => ix > k && /\)$/.test(x.text));
+      if (e > k) k = e + 1;
+    }
     while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k].text)) k += 1;
     if (k < words.length && WRAPPERS.has(words[k].text)) {
       k += 1;
-      while (k < words.length && (words[k].text.startsWith('-') || /^[0-9.]+[smhd]?$/.test(words[k].text))) k += 1;
+      while (k < words.length && (words[k].text.startsWith('-') || /^[0-9.]+[smhd]?$/.test(words[k].text))) {
+        k += WRAPPER_VALUE.has(words[k].text) ? 2 : 1;
+      }
       continue;
     }
     break;
@@ -133,11 +142,16 @@ function normalize(words) {
 // A terminal call: { verb, id, idDyn, note } or null.
 function terminalCall(words) {
   const w = normalize(words);
-  if (!w.length || w[0].text !== 'fleet') return null;
+  if (!w.length) return null;
+  const base = w[0].text.split('/').pop();
+  if (base !== 'fleet' && !w[0].dyn) return null;
   let k = 1;
   while (k < w.length && w[k].text.startsWith('-')) k += 1;
-  if (!w[k] || w[k].text !== 'task' || !w[k + 1] || !VERBS.has(w[k + 1].text)) return null;
-  const verb = w[k + 1].text;
+  let verb;
+  let dynSub = false;
+  if (w[k] && w[k].text === 'task' && w[k + 1] && (VERBS.has(w[k + 1].text) || w[k + 1].dyn)) { verb = VERBS.has(w[k + 1].text) ? w[k + 1].text : '?'; }
+  else if (base === 'fleet' && w[k] && w[k].dyn && w[k + 1] && VERBS.has(w[k + 1].text)) { verb = w[k + 1].text; dynSub = true; }
+  else return null;
   let id = null;
   let note = null;
   for (let m = k + 2; m < w.length; m += 1) {
@@ -145,10 +159,11 @@ function terminalCall(words) {
     if (t === '--note' && w[m + 1]) { note = w[m + 1].text; m += 1; continue; }
     if (t.startsWith('--note=')) { note = t.slice(7); continue; }
     if (VALUE_FLAGS.has(t)) { m += 1; continue; }
+    if (/^[0-9&]*[<>]/.test(t)) { if (/^[0-9&]*(>>?|<)$/.test(t)) m += 1; continue; }
     if (t.startsWith('-')) continue;
     if (id === null) id = w[m];
   }
-  return { verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note };
+  return { verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note, dynVerb: verb === '?' || dynSub };
 }
 
 // A heredoc body is text, not commands: keep the `<<EOF` line, drop everything up to its delimiter.
@@ -168,8 +183,8 @@ function scan(command, ctx, found) {
     const call = terminalCall(s.words);
     const piped = s.before === '|' || s.after === '|';
     if (call) {
-      found.push({ ...call, why: loop > 0 ? 'loop' : (ctx.sub ? 'sub' : (piped ? 'pipe' : null)) });
-    } else if (head === 'xargs' && CALL_TEXT.test(text)) {
+      found.push({ ...call, why: loop > 0 ? 'loop' : (ctx.sub ? 'sub' : (piped ? 'pipe' : (call.dynVerb ? 'dynverb' : null))) });
+    } else if ((head === 'xargs' || head === 'parallel') && CALL_TEXT.test(text)) {
       found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'xargs' });
     } else if ((SHELLS.has(head) && w.some((x) => x.text === '-c' || /^-[a-z]*c$/.test(x.text))) || head === 'eval') {
       const body = w.slice(1).map((x) => x.text).join(' ');
@@ -180,18 +195,23 @@ function scan(command, ctx, found) {
   for (const inner of subs) scan(inner, { sub: true }, found);
 }
 
+// Text piped or here-stringed into a shell: the call is invisible to the lexer.
+const SHELL_READER = /\|\s*(?:sudo\s+)?(?:bash|sh|zsh|dash)\b|\b(?:bash|sh|zsh|dash)\b[^\n|;&]*<<</;
+
 const WHY = {
   loop: '終態呼叫在 for/while/until 迴圈裡',
   sub: '終態呼叫在命令替換（$(...) 或反引號）裡',
   pipe: '終態呼叫在管線的一側',
   xargs: '終態呼叫經 xargs 組出',
-  string: '終態呼叫藏在 bash -c / eval 字串裡',
+  string: '終態呼叫藏在 bash -c / eval 字串或餵給 shell 的文字裡',
+  dynverb: '終態動詞是變數，無法靜態確認',
 };
 
+let ctxRaw = '';
 function checkCall(c, problems) {
   if (c.why) problems.push(WHY[c.why]);
   if (c.verb !== '?' && (c.idDyn || !ID26.test(c.id))) problems.push(`單號必須逐字寫出完整 26 碼，現為「${c.id || '（空）'}」`);
-  if (c.verb === 'cancel' && !DISPOSITION.test(c.note || '')) {
+  if (c.verb === 'cancel' && !DISPOSITION.test(c.note || '') && !(/<</.test(c.note || '') && DISPOSITION.test(ctxRaw))) {
     problems.push('cancel 的 note 缺「殘餘: successor:<26 碼單號>」「殘餘: done_elsewhere:<完成證據>」或「殘餘: obsolete:<授權紀錄>」其中一行');
   }
 }
@@ -204,9 +224,11 @@ function decide(input, env) {
     const verb = tool.slice('mcp__fleet__task_'.length);
     checkCall({ verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '', why: null }, problems);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
-    if (!/fleet/.test(ti.command) || !/(cancel|accept|reject)/.test(ti.command)) return null;
+    if (!/fleet/.test(ti.command) || !/(cancel|accept|reject|\$)/.test(ti.command)) return null;
     const found = [];
     scan(ti.command, {}, found);
+    if (CALL_TEXT.test(ti.command) && SHELL_READER.test(ti.command)) found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'string' });
+    ctxRaw = ti.command;
     if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
     for (const c of found) checkCall(c, problems);
   } else return null;

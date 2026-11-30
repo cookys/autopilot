@@ -51,6 +51,20 @@ const DENY = [
   ['while loop', `while read t; do fleet task reject "$t"; done < ids.txt`],
   ['cancel without 殘餘', `fleet task cancel ${A} --note 'x'`],
   ['cancel with empty disposition', `fleet task cancel ${A} --note '殘餘: none'`],
+  ['backslash-newline split', `fleet task \\\n accept $t`],
+  ['heredoc into bash', `cat <<EOF | bash\nfleet task accept $t\nEOF`],
+  ['here-string into bash', `bash <<< 'fleet task accept $t'`],
+  ['echo into sh', `echo 'fleet task accept $t' | sh`],
+  ['path-qualified fleet', `/usr/local/bin/fleet task accept $t`],
+  ['variable command name', `f=fleet; $f task accept $t`],
+  ['variable verb', `fleet task $verb ${A}`],
+  ['variable subcommand', `fleet $sub accept ${A}`],
+  ['nohup wrapper', `nohup fleet task accept $t`],
+  ['sudo -u wrapper', `sudo -u x fleet task accept $t`],
+  ['parallel', `parallel fleet task accept ::: a b`],
+  ['function body', `x() { fleet task accept $1; }; x $t`],
+  ['case arm', `case $x in a) fleet task accept $t;; esac`],
+  ['redirect then pipe', `fleet task accept ${A} 2>&1 | tail -3`],
 ];
 const PASS = [
   ['single literal accept', `fleet task accept ${A}`],
@@ -65,6 +79,11 @@ const PASS = [
   ['commit message mention', `git commit -m "fleet task accept $t is blocked"`],
   ['heredoc body mention', `cat <<EOF\nfleet task cancel $t\nEOF`],
   ['loop that only shows', `for t in a b; do fleet task show $t; done`],
+  ['continued layout', `fleet task accept \\\n  ${A}`],
+  ['continued cancel', `fleet task cancel \\\n  ${A} \\\n  ${NOTE}`],
+  ['note first then continued id', `fleet task cancel --note '殘餘: obsolete:x' \\\n  ${A}`],
+  ['heredoc note cancel', `fleet task cancel ${A} --note "$(cat <<'EOF'\n背景\n殘餘: obsolete:x\nEOF\n)"`],
+  ['redirect no pipe', `fleet task accept ${A} 2>&1`],
 ];
 
 for (const [name, cmd] of DENY) test(`deny: ${name}`, () => { assert.ok(denied(bash(cmd)), cmd); });

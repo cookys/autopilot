@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0544 -->
+<!-- next-id: BL-0545 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2815,4 +2815,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: M
 - **Source**: PM 單 01M8PT994S（noncq-empty 通知 01M8PT70VW）
+- **Pointer**: none
+
+### model×role 重派報告（mechanical-reroute-report）七日帳結論
+- **Id**: BL-0544
+- **Status**: open
+- **Since**: 2026-11-30
+- **Origin**: self
+- **Problem**: 要用 mechanical-reroute-report.js 與 ticket-usage.jsonl 出 model×role 結論給 PM；預設維持 warn。開工條件：七日帳於 2026-12-02 滿期。
+- **Impact**: 不出結論則機械單重派規則沒有依據，只能維持 warn、無法升級。
+- **Trigger**: 2026-12-02 七日帳 ticket-usage.jsonl 滿七天後跑 mechanical-reroute-report.js
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: fleet task 01M88X4V7XCCS7XX1YA4GX59X8
 - **Pointer**: none

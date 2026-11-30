@@ -4,6 +4,8 @@
 . "$(dirname "$0")/lib.sh"
 
 HOOK="session-start.js"
+# This suite covers the legacy repoHash consume path; the store reader (default) disables it, see session-start-handoff-store.test.sh.
+export AUTOPILOT_HANDOFF_READER=legacy
 
 repo_hash() {
   local repo_root="$1"

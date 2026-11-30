@@ -10,6 +10,7 @@ const { spawnSync } = require('child_process');
 const { whoamiSession, bin } = require('../../scripts/lib/fleet-task.js');
 const { modelNotePath } = require('../../scripts/lib/compaction-handoff.js');
 const { userRuntimeBase, ensurePrivateDir } = require('../../scripts/lib/runtime-paths.js');
+const handoffRead = require('../../scripts/lib/handoff-read.js');
 
 const SOURCES = new Set(['startup', 'resume', 'clear', 'compact']);
 const ID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/g;
@@ -137,11 +138,29 @@ const HANDOFF_MAX = 8000;
 // compaction handoff, scripts/lib/handoff-cap.js).
 const { capHandoff } = require('../../scripts/lib/handoff-cap.js');
 
-function buildResumeBlock(payload, { env = process.env, runner, fromCache = false } = {}) {
+// The seat's handoff through the one shared read function (scripts/lib/handoff-read.js), all four sources, every seat.
+// `resumeOut` is the live text the handoff is compared with (the resume block itself already shows it). The PM seat also
+// asks the live source for the operator's latest words, so words said after the handoff go before intent.
+function storeHandoff(seat, source, resumeOut, { env, run }) {
+  let operator;
+  if (seat.role === 'pm' && run) {
+    try {
+      const r = run(['pm', 'resume', '--seat', seat.member, '--role', 'pm', '--check', '--json']);
+      const j = JSON.parse(String(r && r.stdout || ''));
+      const lo = j && j.last_operator;
+      if (typeof lo === 'string' && lo.trim()) operator = { text: lo, ts: j.last_operator_ts || j.last_operator_at };
+      else if (lo && typeof lo.text === 'string') operator = { text: lo.text, ts: lo.ts || lo.at };
+    } catch { /* no operator words: the comparison is skipped */ }
+  }
+  return `\n${handoffRead.readHandoff({ seat: handoffRead.seatOfAddress(seat.member), source, liveText: resumeOut, operator, env }).text}`;
+}
+
+function buildResumeBlock(payload, { env = process.env, runner, fromCache = false, skipHandoff = false } = {}) {
   const source = String(payload.source || '');
   if (!SOURCES.has(source)) return '';
   const sid = String(payload.session_id || env.CLAUDE_CODE_SESSION_ID || '');
   const seat = resolveSeat(payload, env);
+  const storeMode = handoffRead.readerMode(env) === 'store' && !skipHandoff && seat && handoffRead.seatOfAddress(seat.member);
   if (!seat) {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
     return failLine('席位解析不到（不是 fleet 席位，或 fleet 沒回應）');
@@ -151,7 +170,7 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     if (!c) return null;
     const mins = Math.max(0, Math.round((Date.now() - c.at) / 60000));
     return `\n\n[fleet pm resume] 即時讀取失敗（${reason}），以下是快取，${mins} 分鐘前的輸出，可能過期，動手前先重查環境。` +
-      buildResumeBlock(payload, { env, fromCache: true, runner: () => ({ status: 0, stdout: c.out }) });
+      buildResumeBlock(payload, { env, fromCache: true, skipHandoff, runner: () => ({ status: 0, stdout: c.out }) });
   };
   const run = runner || ((args) => spawnSync(bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env }));
   const r = run(['pm', 'resume', '--seat', seat.member, '--role', seat.role]);
@@ -160,7 +179,7 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const cached = fallback(reason);
     if (cached) return cached;
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
-    return failLine(reason);
+    return failLine(reason) + (storeMode ? storeHandoff(seat, source, '', { env }) : '');
   }
   const out = String(r.stdout || '').trim();
   if (r.status !== 0 || !out) {
@@ -168,12 +187,12 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const cached = fallback(why.slice(0, 80));
     if (cached) return cached;
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
-    return failLine(why.slice(0, 160));
+    return failLine(why.slice(0, 160)) + (storeMode ? storeHandoff(seat, source, '', { env }) : '');
   }
   if (!fromCache) writeCache(seat.member, out, env);
   const ids = [...new Set(out.match(ID_RE) || [])];
   writeMarker(sid, { at: Date.now(), source, ok: true, seat: seat.member, role: seat.role, ids }, env);
-  if (source === 'clear' && seat.role === 'pm') {
+  if (!storeMode && source === 'clear' && seat.role === 'pm') {
     const dir = path.dirname(modelNotePath('x', { env }));
     let file, handoff = '';
     try {
@@ -193,7 +212,8 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
     return `\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}\n</fleet-pm-resume>\n${note}`;
   }
-  return `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${source === 'compact' ? digestResume(out, { maxChars: 1500 }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 })}\n</fleet-pm-resume>`;
+  const resumeBlock = `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${source === 'compact' ? digestResume(out, { maxChars: 1500 }).replace('<member>', seat.member).replace('<role>', seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 })}\n</fleet-pm-resume>`;
+  return storeMode ? resumeBlock + storeHandoff(seat, source, out, { env, run }) : resumeBlock;
 }
 
 module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, readMarker, writeMarker, digestResume, capResumeSections, SOURCES, ID_RE };

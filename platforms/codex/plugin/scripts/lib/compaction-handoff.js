@@ -263,6 +263,21 @@ function modelNotePath(sessionId, dirs) {
 // The whole section, header and cut marker included, stays within SECTION_CAPS.model bytes whatever the path
 // length: a long path is shown by its tail only.
 function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadlineAt, sink }) {
+  // Store reader (default): a seat with a fleet address reads its handoff store through the one shared read function;
+  // no seat (or AUTOPILOT_HANDOFF_READER=legacy) keeps the session-file path below. A direct call with neither an address
+  // in the env nor a deadline never asks fleet who it is.
+  const hr = require('./handoff-read.js');
+  if (hr.readerMode() === 'store') {
+    const addr = process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS || (Number.isFinite(deadlineAt) ? fleetSelfAddress(deadlineAt) : null);
+    const seat = hr.seatOfAddress(addr);
+    if (seat) {
+      let legacyFile;
+      try { legacyFile = sessionId ? modelNotePath(sessionId, dirs) : undefined; } catch { legacyFile = undefined; }
+      const r = hr.readHandoff({ seat, source: 'compact', now, maxBytes: Number.isFinite(capOpt) ? capOpt : SECTION_CAPS.model, legacyFile });
+      if (sink) { sink.text = ''; sink.store = true; }
+      return r.text;
+    }
+  }
   if (!sessionId) return unavailable('no session id, so no handoff file path');
   let file;
   try { file = modelNotePath(sessionId, dirs); } catch (e) { return unavailable(`live-state directory: ${clip(e && e.message, 100)}`); }
@@ -825,7 +840,7 @@ function buildHandoff(opts = {}) {
   const modelCap = Math.max(0, Math.min(bodyCap - fixed - 3 * SECTION_FLOOR, Math.max(SECTION_CAPS.model, bodyCap - fixed - othersLen())));
   const noteSink = {};
   const model = safe(() => modelNoteSection({ sessionId, now, dirs, cap: modelCap, deadlineAt, sink: noteSink }));
-  const tableText = safe(() => handoffTableSection(noteSink.text, pmSeat));
+  const tableText = noteSink.store ? '' : safe(() => handoffTableSection(noteSink.text, pmSeat)); // the store model section has no 接續表 block
   // Shrink git / dispatch / marker only as far as the model section needs, the shortfall shared in proportion to how
   // much each has above SECTION_FLOOR (so no single section is cut to its floor while another stays full).
   const deficit = fixed + othersLen() + Buffer.byteLength(model) - bodyCap;

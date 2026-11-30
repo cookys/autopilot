@@ -644,7 +644,10 @@ function run() {
 
     // --- Hand-off restore ---
     let handoffInjected = '';
-    if (handoffEnabled(homeDir) && ALLOWED_SOURCES.has(source)) {
+    // The ~/.autopilot/handoff/<repoHash>.md consume path is the legacy reader: off in store mode (default), where the
+    // one shared read function injects every seat's handoff on every source (hooks/lib/pm-resume.js, compaction checkpoint).
+    const storeReader = require('../scripts/lib/handoff-read.js').readerMode() === 'store';
+    if (!storeReader && handoffEnabled(homeDir) && ALLOWED_SOURCES.has(source)) {
       const repoRoot = resolveRepoRoot(cwd);
       if (repoRoot) {
         const repoHash = clearHandoffKey(repoRoot);
@@ -781,7 +784,9 @@ function run() {
     }
 
     let resumeBlock = '';
-    try { resumeBlock = require('./lib/pm-resume.js').buildResumeBlock(payload); } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
+    // The compaction checkpoint already carries the handoff block (modelNoteSection): the resume block adds none then.
+    const skipHandoff = !!(compactionRecovery && String(compactionRecovery.body).includes(`<${require('../scripts/lib/handoff-read.js').BLOCK_TAG} `));
+    try { resumeBlock = require('./lib/pm-resume.js').buildResumeBlock(payload, { skipHandoff }); } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
     const contextLimit = source === 'compact' ? Math.max(4000, 8000 - resumeBlock.length) : EXTRA_CONTEXT_LIMIT;
     const context = composeSessionStartContext({
       compactionRecovery,

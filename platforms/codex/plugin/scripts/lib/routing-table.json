@@ -34,7 +34,22 @@
     "308": {
       "data_class": "private",
       "origin": "manual",
-      "note": "Private project lane; Claude-only, never route to non-Claude engines."
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "mple2": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "msn": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "thinksmart": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
     },
     "autopilot-glm": {
       "data_class": "internal",
@@ -79,7 +94,7 @@
     "alfred": {
       "data_class": "private",
       "origin": "manual",
-      "note": "Private lane (PM ruling 01M8M0AY0PJPGFY3RQW85N9WJ6, S9 M1 list 308/mple2/thinksmart/alfred): Claude or local models only."
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
     },
     "lab": {
       "data_class": "internal",
@@ -253,7 +268,7 @@
     "PACE_CEILING_PCT": 85
   },
   "pool_mech_route": {
-    "_why": "Fleet 01M883AEHTJWZH95JSY1MSKEFX (PM ruling): seats of the singularaion account pool hit the Claude cap before reset, so their mechanical roles resolve to a non-Claude engine. Engines in order: agy first (pace-roles.json priority, carbon pool), then the scarce codex pools codex A and codex B (model/runner as in pace-roles.json pools). Judgment, merge and review roles stay on Claude. Private lanes may only resolve to codex, agy or Claude. Switch off: set enabled false here, or AUTOPILOT_POOL_MECH_ROUTE=0 in the environment. Pool is read from AUTOPILOT_ACCOUNT, else from CLAUDE_CONFIG_DIR=.../.claude-profiles/<name>.",
+    "_why": "Fleet 01M883AEHTJWZH95JSY1MSKEFX (PM ruling): seats of the singularaion account pool hit the Claude cap before reset, so their mechanical roles resolve to a non-Claude engine. Engines in order: agy first (pace-roles.json priority, carbon pool), then the scarce codex pools codex A and codex B (model/runner as in pace-roles.json pools). Judgment, merge and review roles stay on Claude. Private lanes may resolve to codex, agy, grok or Claude (PM ruling 01M8P6KWST); cloud Chinese models stay barred, local self-hosted models are allowed. Switch off: set enabled false here, or AUTOPILOT_POOL_MECH_ROUTE=0 in the environment. Pool is read from AUTOPILOT_ACCOUNT, else from CLAUDE_CONFIG_DIR=.../.claude-profiles/<name>.",
     "enabled": true,
     "pools": ["singularaion"],
     "roles": ["hands", "fast-worker", "test-runner"],
@@ -263,7 +278,7 @@
       { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
     ],
     "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred"],
-    "private_allowed_engines": ["codex", "agy", "claude"],
+    "private_allowed_engines": ["codex", "agy", "grok", "claude"],
     "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"
   },
   "kimi_scratch_lanes": {

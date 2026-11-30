@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const { poolMechRoute } = require('./routing-table');
+const { privateNameOk } = require('./data-class-policy');
 
 const TOKEN = /^[A-Za-z0-9._-]+$/;
 
@@ -31,7 +32,8 @@ function decide(resolved, opts, env) {
     : poolMechRoute();
   const lane = env.AUTOPILOT_LANE || '';
   if (lane && cfg.private_lanes.includes(lane)
-    && new RegExp(cfg.private_barred_model_pattern, 'i').test(`${runner} ${engine} ${resolved.model}`)) {
+    && new RegExp(cfg.private_barred_model_pattern, 'i').test(`${runner} ${engine} ${resolved.model}`)
+    && !privateNameOk(resolved.model)) {
     return { code: 3, err: `private lane ${lane} refuses runner ${runner}` };
   }
   const argv = ['scripts/dispatch-hetero.sh', '--runner', runner, '--model', resolved.model,

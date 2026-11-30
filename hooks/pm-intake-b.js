@@ -2,45 +2,72 @@
 /**
  * pm-intake-b — Stop, PM seat only (default-on).
  *
- * Advice or a dispatch (mechanical): the last assistant reply contains a fenced
- * block whose body matches /\bdispatch\b/ (covers `fleet dispatch` and `dispatch`),
- * OR one of 建議 / 推薦 / 我會派 / 派給.
+ * A reply needs an intake verdict when this turn (after the last real user entry)
+ * either dispatched (a `mcp__fleet__dispatch` tool_use, or a Bash command containing
+ * `fleet dispatch`), or the reply has an advice word (建議 / 推薦 / 我會派 / 派給) together
+ * with an option marker (選項 / 方案 / `A)` / `(A)` / `推薦 X`). A status report with
+ * advice words but no option marker and no dispatch is not asked.
  *
- * Such a reply must contain a verdict line `判定：已經有|部分有|沒有|衝突`.
- * Evidence is on that line or the next line: path@sha (`[\w./-]+@[0-9a-f]{7,40}`)
- * or a 26-char Crockford task id. `已經有` / `部分有` also need the owning lane's
- * confirm id: `待確認 <26-char id>`, or a task id that is not the only evidence
- * id when the evidence itself is a task id (a path@sha plus one task id is enough).
- * `沒有` must name the owning lane (`擁有 lane：<name>` or `lane：<name>`) or contain
- * the words `requested.md` (plan 7.6).
+ * The verdict is recorded by `scripts/pm-intake-verdict.sh <verdict> <ref> [<3rd>]`,
+ * which appends a `source:"script"` JSON line to `$PM_INTAKE_LOG` (default
+ * `${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/pm-intake.jsonl`). A script record newer than
+ * the last user entry passes. If transcript entries carry no timestamp, the last script
+ * record within 10 minutes whose session_id matches (or is empty) passes.
  *
- * Missing pieces block once: `{"decision":"block","reason":...}`. A payload with
- * `stop_hook_active: true` does not block again.
+ * Legacy: a reply that carries its own `判定：已經有|部分有|沒有|衝突` line is checked as
+ * before: evidence is on that line or the next (path@sha `[\w./-]+@[0-9a-f]{7,40}` or a
+ * 26-char Crockford task id). `已經有` / `部分有` also need `待確認 <26-char id>` (or another
+ * task id); `沒有` must name the lane (`擁有 lane：<name>`) or `requested.md`. Such a line is
+ * logged after a host-name scan against `$PM_HOST_DENY_FILE` (default /etc/lab/deny.txt;
+ * missing file = no scan; a hit refuses the write and blocks).
  *
- * Every parsed verdict is one JSON line in `$PM_INTAKE_LOG`, after a host-name
- * scan of that line against `$PM_HOST_DENY_FILE` (default /etc/lab/deny.txt).
- * A missing deny file means no scan. A hit refuses the write and blocks (the
- * reason names the hit). Fail-open on internal errors: one stderr line, exit 0.
+ * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
+ * does not block again. Fail-open on internal errors: one stderr line, exit 0.
  */
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 
 const VERDICT_RE = /判定：(已經有|部分有|沒有|衝突)/;
 const REF_RE = /[\w./-]+@[0-9a-f]{7,40}/gi;
 const TASK_RE = /[0-9A-HJKMNP-TV-Z]{26}/g;
 const ADVICE_WORD_RE = /建議|推薦|我會派|派給/;
+const OPTION_RE = /選項|方案|\(A\)|\bA\)|推薦\s*[A-Z]/;
+const FALLBACK_WINDOW_MS = 10 * 60 * 1000;
 const LANE_RE = /擁有(?:的)?(?:\s*lane)?\s*[：:]\s*\S+|lane\s*[：:]\s*\S+|requested\.md/;
 
-function lastAssistantText(raw) {
-  const lines = String(raw).split('\n');
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (!lines[i].trim()) continue;
-    let entry;
-    try { entry = JSON.parse(lines[i]); } catch { continue; }
-    const role = entry && (entry.type || (entry.message && entry.message.role));
-    if (role !== 'assistant') continue;
+function parseEntries(raw) {
+  const out = [];
+  for (const line of String(raw).split('\n')) {
+    if (!line.trim()) continue;
+    try { out.push(JSON.parse(line)); } catch { /* skip */ }
+  }
+  return out;
+}
+
+function roleOf(entry) {
+  return entry && (entry.type || (entry.message && entry.message.role));
+}
+
+function isRealUser(entry) {
+  if (roleOf(entry) !== 'user') return false;
+  const content = entry.message && entry.message.content;
+  if (Array.isArray(content)) return content.some((b) => b && b.type !== 'tool_result');
+  return true;
+}
+
+function lastUserIndex(entries) {
+  for (let i = entries.length - 1; i >= 0; i -= 1) if (isRealUser(entries[i])) return i;
+  return -1;
+}
+
+function lastAssistantText(entries) {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (roleOf(entry) !== 'assistant') continue;
     const content = entry.message && entry.message.content;
     if (typeof content === 'string') return content;
     if (Array.isArray(content)) {
@@ -51,10 +78,44 @@ function lastAssistantText(raw) {
   return '';
 }
 
+function turnDispatched(entries, userIdx) {
+  for (const entry of entries.slice(userIdx + 1)) {
+    if (roleOf(entry) !== 'assistant') continue;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (!b || b.type !== 'tool_use') continue;
+      if (b.name === 'mcp__fleet__dispatch') return true;
+      if (b.name === 'Bash' && b.input && /fleet\s+dispatch/.test(String(b.input.command || ''))) return true;
+    }
+  }
+  return false;
+}
+
 function isAdvice(text) {
-  if (ADVICE_WORD_RE.test(text)) return true;
-  const fences = text.match(/```[\s\S]*?```/g) || [];
-  return fences.some((block) => /\bdispatch\b/.test(block));
+  return ADVICE_WORD_RE.test(text) && OPTION_RE.test(text);
+}
+
+function logPath() {
+  return process.env.PM_INTAKE_LOG
+    || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'autopilot', 'pm-intake.jsonl');
+}
+
+function scriptRecords() {
+  let raw;
+  try { raw = fs.readFileSync(logPath(), 'utf8'); } catch { return []; }
+  return parseEntries(raw).filter((r) => r && r.source === 'script');
+}
+
+function scriptRecordedThisTurn(entries, userIdx, sessionId) {
+  const records = scriptRecords();
+  const userTs = userIdx >= 0 ? Date.parse(entries[userIdx].timestamp) : NaN;
+  if (Number.isFinite(userTs)) return records.some((r) => Date.parse(r.ts) > userTs);
+  const last = records[records.length - 1];
+  if (!last) return false;
+  const age = Date.now() - Date.parse(last.ts);
+  const sidOk = !last.session_id || !sessionId || last.session_id === sessionId;
+  return Number.isFinite(age) && age <= FALLBACK_WINDOW_MS && sidOk;
 }
 
 function verdictAt(text) {
@@ -104,17 +165,28 @@ function decide(input) {
   if (input && input.stop_hook_active === true) return { action: 'pass' };
   const tp = input && input.transcript_path;
   if (typeof tp !== 'string' || !tp) return { action: 'pass' };
-  const text = lastAssistantText(fs.readFileSync(tp, 'utf8'));
-  if (!text.trim() || !isAdvice(text)) return { action: 'pass' };
+  const entries = parseEntries(fs.readFileSync(tp, 'utf8'));
+  const text = lastAssistantText(entries);
+  if (!text.trim()) return { action: 'pass' };
+  const userIdx = lastUserIndex(entries);
   const verdict = verdictAt(text);
+  if (!verdict) {
+    if (!turnDispatched(entries, userIdx) && !isAdvice(text)) return { action: 'pass' };
+    if (scriptRecordedThisTurn(entries, userIdx, input && input.session_id)) return { action: 'pass' };
+    return {
+      action: 'block',
+      reason: 'intake 判定缺：請呼叫 scripts/pm-intake-verdict.sh <已經有|部分有|沒有|衝突> <task id 或 path@sha>',
+      log: null,
+    };
+  }
   const missing = missingPieces(text, verdict);
   const denyFile = process.env.PM_HOST_DENY_FILE || '/etc/lab/deny.txt';
-  const record = verdict ? JSON.stringify({
+  const record = JSON.stringify({
     ts: new Date().toISOString(),
     verdict: verdict.kind,
     window: verdict.window,
-  }) : null;
-  const hit = record ? hostHit(record, denyNames(denyFile)) : null;
+  });
+  const hit = hostHit(record, denyNames(denyFile));
   if (hit) {
     return { action: 'block', reason: `主機名稱掃描命中 ${hit}，拒絕寫入 intake 紀錄`, log: null };
   }
@@ -133,10 +205,9 @@ function main() {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
     const result = decide(input && typeof input === 'object' ? input : {});
     if (result.log) {
-      const logPath = process.env.PM_INTAKE_LOG;
-      if (!logPath) throw new Error('PM_INTAKE_LOG unset');
-      fs.mkdirSync(require('path').dirname(logPath), { recursive: true });
-      fs.appendFileSync(logPath, `${result.log}\n`);
+      const file = logPath();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, `${result.log}\n`);
     }
     if (result.action === 'block') {
       process.stdout.write(`${JSON.stringify({ decision: 'block', reason: result.reason })}\n`);

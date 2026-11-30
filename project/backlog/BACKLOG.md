@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0542 -->
+<!-- next-id: BL-0543 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2785,3 +2785,18 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 裁定 01M8P934Q3（取代 BL-0538）
 - **Pointer**: none
 
+### cn-cli-outbound-guard 把 commit message 裡的 kimi 字樣當外送而擋整條指令
+- **Id**: BL-0542
+- **Status**: open
+- **Since**: 2026-11-30
+- **Origin**: peer
+- **Reporter**: cookys/cuda/game-lead--claude
+- **Report**: 01M8PFCT7FKG4BZTM84QAR623R
+- **Reply**: 2026-11-30 01M8PFCT7FKG4BZTM84QAR623R
+- **Problem**: 遊戲組在 git commit 的訊息裡只是寫到 kimi 這個詞，整條指令就被擋，理由是會把主機事實送給中國供應商。實際上沒有任何呼叫或外送。
+- **Impact**: 誤擋讓正常的提交和紀錄指令失敗，使用者要改寫訊息繞過，浪費時間，也讓人不信這道守門。
+- **Trigger**: 下次排守門修正時：只對實際執行的 argv 找 kimi／moonshot 程式，引號字串與 heredoc 的敘事提及不擋
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: game-lead fyi 01M8PFCT7F（ledger372）
+- **Pointer**: none

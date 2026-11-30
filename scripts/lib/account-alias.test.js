@@ -64,3 +64,15 @@ test('codex: needs an existing directory', () => {
   const other = mk();
   assert.strictEqual(A.codexAccount({ HOME: home, CODEX_HOME: other }), `codex-${A.sha8(fs.realpathSync(other))}`);
 });
+
+test('identityKey: same key as identityTier for the same org + e-mail; null when either is empty', () => {
+  const h = mk();
+  writeClaudeJson(h, ORG1, 'member@example.invalid');
+  const viaTier = A.claudeAccount({ HOME: h });
+  assert.strictEqual(A.identityKey(ORG1, 'member@example.invalid'), viaTier);
+  assert.match(viaTier, /^acct-[0-9a-f]{8}$/);
+  assert.notStrictEqual(A.identityKey(ORG1, 'other@example.invalid'), viaTier);
+  assert.strictEqual(A.identityKey(ORG1, ''), null);
+  assert.strictEqual(A.identityKey('', 'member@example.invalid'), null);
+  assert.strictEqual(A.identityKey(undefined, undefined), null);
+});

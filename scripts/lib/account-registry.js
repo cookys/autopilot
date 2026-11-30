@@ -191,6 +191,7 @@ function orgLabelProblem(label) {
   if (require('./personal-data-patterns').findAll(label).length > 0) return 'org_label_personal_data';
   return null;
 }
+const ACCOUNT_KEY_RE = /^acct-[0-9a-f]{8}$/;
 function orgIdProblem(id) { return typeof id === 'string' && ORG_ID_RE.test(id) ? null : 'org_id_invalid'; }
 
 function tokenMetaPath(dir, alias) { return path.join(dir, alias, 'token-meta.json'); }
@@ -249,8 +250,8 @@ function writeTokenMeta(dir, alias, patch, opts) {
   return doc;
 }
 
-// Which OTHER alias already holds this org_id? Scans every alias directory under the accounts dir.
-function findOrgOwner(dir, orgId, exceptAlias) {
+// First OTHER alias (sorted) whose token-meta satisfies match(meta). Scans every alias directory under the accounts dir.
+function findHolder(dir, exceptAlias, match) {
   let names;
   try { names = fs.readdirSync(dir); } catch (e) { return null; }
   for (const name of names.sort()) {
@@ -259,9 +260,21 @@ function findOrgOwner(dir, orgId, exceptAlias) {
     try { st = fs.lstatSync(path.join(dir, name)); } catch (e) { continue; }
     if (!st.isDirectory() || st.isSymbolicLink()) continue;
     const m = readTokenMeta(dir, name);
-    if (m && typeof m.org_id === 'string' && m.org_id.toLowerCase() === String(orgId).toLowerCase()) return name;
+    if (m && match(m)) return name;
   }
   return null;
+}
+
+// Which OTHER alias already holds this org_id?
+function findOrgOwner(dir, orgId, exceptAlias) {
+  const want = String(orgId).toLowerCase();
+  return findHolder(dir, exceptAlias, (m) => typeof m.org_id === 'string' && m.org_id.toLowerCase() === want);
+}
+
+// Which OTHER alias already holds this account_key (org + member)?
+function findKeyHolder(dir, accountKey, exceptAlias) {
+  if (typeof accountKey !== 'string' || !ACCOUNT_KEY_RE.test(accountKey)) return null;
+  return findHolder(dir, exceptAlias, (m) => m.account_key === accountKey);
 }
 
 function realpathOrNull(p) {
@@ -451,7 +464,7 @@ function main(argv) {
 
 module.exports = {
   ALIAS_RE, RESERVED_RE, SCHEMA, RegistryError,
-  TOKEN_META_SCHEMA, orgLabelProblem, orgIdProblem, readTokenMeta, writeTokenMeta, findOrgOwner,
+  TOKEN_META_SCHEMA, orgLabelProblem, orgIdProblem, readTokenMeta, writeTokenMeta, findOrgOwner, findKeyHolder, ACCOUNT_KEY_RE,
   accountsDir, aliasProblem, loadRegistry, checkAlias, checkRegistry, requireAlias, setDefault, restoreRegistry,
 };
 

@@ -92,7 +92,7 @@ test('idempotent: feeding the rewritten command back does not double-prefix', ()
 
 test('MUTANT: dropping the already-cd check double-prefixes (control for the NEG test)', () => {
   const src = fs.readFileSync(HOOK_PATH, 'utf8');
-  const mutated = src.replace(/if \(startsWithCd\(command\)\) return null;/, '');
+  const mutated = src.replace(/if \(startsWithCd\(command\)\) \{[\s\S]*?\n  \}\n/, '');
   assert.notEqual(mutated, src, 'mutation must hit');
   const f = path.join(__dirname, '.bwp-mutant-' + process.pid + '.js');
   fs.writeFileSync(f, mutated);
@@ -104,4 +104,21 @@ test('MUTANT: dropping the already-cd check double-prefixes (control for the NEG
     });
     assert.notEqual(r.stdout, '');
   } finally { fs.rmSync(f, { force: true }); }
+});
+
+test('advice: redundant `cd <workdir> &&` is advised, not rewritten, every call', () => {
+  for (const cmd of [`cd "${WORK}" && ls`, `cd '${WORK}'; ls`, `cd "${WORK}";ls`]) {
+    const r = run(cmd, { env: { AUTOPILOT_BASH_WORKDIR: WORK } });
+    assert.equal(r.status, 0);
+    assert.equal(r.json.hookSpecificOutput.updatedInput, undefined);
+    assert.match(r.json.hookSpecificOutput.additionalContext, /不必再打 cd/);
+  }
+});
+test('NEG: cd to another dir is silent (control for advice)', () => {
+  assert.equal(run('cd /x && ls', { env: { AUTOPILOT_BASH_WORKDIR: WORK } }).stdout, '');
+});
+test('MUTANT: redundantCd always-true would advise on cd /x (control)', () => {
+  const real = require('./bash-workdir-prefix.js').redundantCd;
+  assert.equal(real('cd /x && ls', WORK), false);
+  assert.equal(real(`cd "${WORK}" && ls`, WORK), true);
 });

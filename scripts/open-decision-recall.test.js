@@ -79,3 +79,12 @@ test('--not-answered-before on another subcommand is a usage error; empty reason
     assert.equal(s.run(SAME, ['--not-answered-before', '  ']).status, 2);
   } finally { s.cleanup(); }
 });
+test('lane seat forwarding to PM is judged before anything is sent', () => {
+  const s = scratch(); try {
+    const lane = { AUTOPILOT_FLEET_ADDRESS: 'ns/courier/lane--claude' };
+    const r = s.run(SAME, [], lane);
+    assert.equal(r.status, 16, r.stderr);
+    assert.match(r.stderr, /d-3f8dd50f/);
+    assert.doesNotMatch(r.stdout, /forwarded_to_pm/);
+  } finally { s.cleanup(); }
+});

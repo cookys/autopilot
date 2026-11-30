@@ -1343,6 +1343,19 @@ function main(argv) {
   // Lane seats send the request to PM; only PM opens an operator card.
   // The seat is the session's own fleet address (hooks/lib/ask-guard.js resolveSeat: FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS, else
   // `fleet whoami --session`); no seat = the operator's own session or a host without fleet: open as before.
+  const recallGate = () => {
+    const nab = ex['not-answered-before'];
+    if (nab !== undefined && !String(nab).trim()) return usage('--not-answered-before needs a non-empty reason (why this differs from the answered question)');
+    const dr = require('./lib/decision-recall.js');
+    if (!dr.enabled(process.env)) return null;
+    const rc = dr.recall([questionText, backgroundText].filter(Boolean).join('\n'), { env: process.env });
+    if (rc.hits.length && nab === undefined) {
+      process.stderr.write(`open-decision: refused: 已有相似的已答覆，不要再問操作員；照它執行。真的不同請加 --not-answered-before "<為何不同>"。沒有寫入任何東西。\n${rc.hits.map((h) => `  ${dr.describe(h)} (score ${h.score})`).join('\n')}\n`);
+      return 16;
+    }
+    if (rc.hits.length) process.stderr.write(`open-decision: audit: --not-answered-before "${nab}"; similar answered: ${rc.hits.map((h) => `${h.card_id || h.ref}${h.answer_id ? `/${h.answer_id}` : ''}`).join(', ')}\n`);
+    return null;
+  };
   const askGuard = require('../hooks/lib/ask-guard.js');
   const opener = askGuard.seatAddressOf(process.env);
   const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'pm--claude';
@@ -1353,6 +1366,8 @@ function main(argv) {
       `options: ${options ? options.map((o) => `${o.label}::${o.description}`).join(' | ') : ''}`,
       `recommendation: ${args.recommendation || ''}`, `why: ${args.why || ''}`, `category: ${ex.category}`,
       `executor: ${ex.executor || ''}`, `not-authorized: ${args['not-authorized'] || ''}`, `kind: ${args.kind || 'decide'}`].join('\n');
+    const forwardRecall = recallGate();
+    if (forwardRecall !== null) return forwardRecall;
     const sent = sendFleet(pmSeat, message);
     if (!sent.ok) { process.stderr.write(`open-decision: forwarding to PM failed: ${sent.error}\n`); return 8; }
     process.stdout.write(`${JSON.stringify({ forwarded_to_pm: true, message_id: sent.message_id, hint: 'set your fleet task to waiting_on_operator <message_id>' })}\n`);
@@ -1375,16 +1390,8 @@ function main(argv) {
   if (shapeErr) return usage(shapeErr); // DECIDE_CARD_SHAPE
   // Ask-before-asking: an equal question may already have an operator answer (fleet cards, PM ledger, hippo records).
   const nab = ex['not-answered-before'];
-  if (nab !== undefined && !String(nab).trim()) return usage('--not-answered-before needs a non-empty reason (why this differs from the answered question)');
-  const dr = require('./lib/decision-recall.js');
-  if (dr.enabled(process.env)) {
-    const rc = dr.recall([questionText, backgroundText].filter(Boolean).join('\n'), { env: process.env });
-    if (rc.hits.length && nab === undefined) {
-      process.stderr.write(`open-decision: refused: 已有相似的已答覆，不要再問操作員；照它執行。真的不同請加 --not-answered-before "<為何不同>"。沒有寫入任何東西。\n${rc.hits.map((h) => `  ${dr.describe(h)} (score ${h.score})`).join('\n')}\n`);
-      return 16;
-    }
-    if (rc.hits.length) process.stderr.write(`open-decision: audit: --not-answered-before "${nab}"; similar answered: ${rc.hits.map((h) => `${h.card_id || h.ref}${h.answer_id ? `/${h.answer_id}` : ''}`).join(', ')}\n`);
-  }
+  const recallCode = recallGate();
+  if (recallCode !== null) return recallCode;
   const r = openDecision({
     cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: nab !== undefined && String(nab).trim() ? [backgroundText, `not-answered-before: ${String(nab).trim()}`].filter(Boolean).join('\n') : backgroundText,
     options, recommendation: args.recommendation, why: args.why, blocks: args.blocks, not_authorized: args['not-authorized'], source: args.source, kind: args.kind, category: ex.category, executor: ex.executor, asker: ex.asker, title: ex.title, due_at: dueAt,

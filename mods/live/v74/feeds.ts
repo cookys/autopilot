@@ -1,5 +1,6 @@
 // v74/feeds.ts — PM status and decision list feeds for PageCtx.v74 (sub-task B). Impure CLI runners live in register.ts.
 import { parsePmStatus, type DecideCard, type CardOption, type PmStatus } from './contract'
+import type { DurableAwaiting } from '../model'
 import { cellWidth, displayWidth } from '../../tux/width.ts'
 
 export const PM_STATUS_ARGV = ['fleet', 'pm', 'status', '--json'] as const
@@ -192,6 +193,68 @@ export function makeAsksFeed(ttlMs = V74_FEED_TTL_MS): AsksFeed {
         error = null
       } catch (e) {
         // retain last successful rows & fetchedMs so title/status row stay truthful
+        error = firstLine(e instanceof Error ? e.message : String(e)) || 'failed'
+      } finally {
+        busy = false
+      }
+      return true
+    },
+  }
+}
+
+// PM 01M8N4VP (2026-11-30): 等你動手 follows the store's status at every poll. The old module cache was written
+// only by the band-box snapshot builder, so a card the store had closed (d-a3a6ec11, closed_at 02:34:03Z) lingered
+// on the pane. `open-decision.js show --json` is the store's own view; the feed keeps the last good parse on failure.
+export type AwaitingFeed = { rows: () => DurableAwaiting[] | null; fetchedMs: () => number | null; error: () => string | null; refresh: (run: CliRunner, argv: readonly string[], nowMs: number, force?: boolean) => Promise<boolean> }
+
+export function parseAwaitingJson(json: string): DurableAwaiting[] | null {
+  let o: unknown
+  try { o = JSON.parse(json) } catch { return null }
+  if (o === null || typeof o !== 'object' || Array.isArray(o)) return null
+  const list = (o as { decisions?: unknown }).decisions
+  if (!Array.isArray(list)) return null
+  const out: DurableAwaiting[] = []
+  for (const item of list) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return null
+    const r = item as Record<string, unknown>
+    if (typeof r.status !== 'string' || r.status !== 'awaiting_operator_action') continue
+    if (typeof r.id !== 'string' || r.id === '') return null
+    if (typeof r.question !== 'string' || r.question.trim() === '') return null
+    out.push({
+      id: r.id,
+      title: typeof r.title === 'string' ? r.title : null,
+      question: r.question,
+      operator_steps: Array.isArray(r.operator_steps) ? r.operator_steps.filter((s): s is string => typeof s === 'string') : [],
+    })
+  }
+  return out
+}
+
+export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
+  let rows: DurableAwaiting[] | null = null
+  let fetchedMs: number | null = null
+  let triedMs: number | null = null
+  let error: string | null = null
+  let busy = false
+  return {
+    rows: () => rows,
+    fetchedMs: () => fetchedMs,
+    error: () => error,
+    refresh: async (run, argv, nowMs, force = false) => {
+      if (busy) return false
+      if (!force && triedMs !== null && nowMs - triedMs < ttlMs) return false
+      busy = true
+      triedMs = nowMs
+      try {
+        const r = await run(argv)
+        if (r.exitCode !== 0) throw new Error(exitError(r.stderr, r.exitCode))
+        const parsed = parseAwaitingJson(r.stdout)
+        if (parsed === null) throw new Error('invalid awaiting json')
+        rows = parsed
+        fetchedMs = nowMs
+        error = null
+      } catch (e) {
+        // retain last successful rows & fetchedMs so the 等你動手 block stays truthful
         error = firstLine(e instanceof Error ? e.message : String(e)) || 'failed'
       } finally {
         busy = false

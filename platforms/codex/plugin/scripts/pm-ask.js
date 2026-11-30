@@ -277,9 +277,11 @@ function pickLatestReply(askIds, repliesByAskId) {
   return best;
 }
 
-const RECENT_MS = 24 * 3600 * 1000;
+// PM 01M8N4VP (2026-11-30): a no-reply ask older than UNANSWERED_FRESH_MS leaves the open list as 舊紀錄.
+// Asks answered in the asker's own session never get a linked reply in this log, so they must not sit as
+// 未答 until the old 24 h window closes; a later linked reply still flips the row back to 已答.
+const UNANSWERED_FRESH_MS = 3600 * 1000;
 
-// An ask from the last 24 h is never an old record: the reply writer may simply not have run yet on this host.
 function statusOf(entry, disposed, repliesByAskId, replyCutoffMs, nowMs) {
   const row = entry.row;
   const askIds = entry.ask_ids || [row.ask_id];
@@ -287,9 +289,9 @@ function statusOf(entry, disposed, repliesByAskId, replyCutoffMs, nowMs) {
   if (latestReply) return { status: '已答', latestReply };
   if (askIds.some((id) => disposed.has(id))) return { status: '已處置', latestReply: null };
   const askMs = Date.parse(entry.last_at || row.at);
-  const recent = Number.isFinite(askMs) && nowMs - askMs < RECENT_MS;
-  // With a known first-linked-reply time, anything asked before it can never be linked (older writers stored replies without ask_id), recent or not; the grace only covers a store with no linked reply at all.
-  const isOld = replyCutoffMs === null ? !recent : Number.isFinite(askMs) && askMs < replyCutoffMs;
+  const fresh = Number.isFinite(askMs) && nowMs - askMs < UNANSWERED_FRESH_MS;
+  // With a known first-linked-reply time, anything asked before it can never be linked (older writers stored replies without ask_id); on top of that, an ask with no linked reply for over an hour is treated as handled elsewhere.
+  const isOld = replyCutoffMs === null ? !fresh : (Number.isFinite(askMs) && askMs < replyCutoffMs) || !fresh;
   return { status: isOld ? '舊紀錄' : '未答', latestReply: null };
 }
 

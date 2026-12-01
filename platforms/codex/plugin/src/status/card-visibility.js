@@ -47,7 +47,7 @@ function ensureCardVisible({ cwd, sessionId = '', env = process.env } = {}) {
     const scope = scopeFromCwd(abs);
     if (!scope.project_key) return { ok: false, reason: 'not inside a git repository', action: 'open the card from inside the repository' };
     const { isolatedEnv } = require('./load-source');
-    const iso = isolatedEnv(env).reason;
+    const iso = isolatedEnv(env, { homeOnly: true }).reason;
     if (iso) {
       return { ok: false, reason: `isolated environment on the shared live directory (${iso}); no watcher is started there`, action: 'set AUTOPILOT_LIVE_DIR to a private directory, or AUTOPILOT_LOAD_SOURCE_TRUST_ENV=1 if this environment is real' };
     }

@@ -78,7 +78,7 @@ const fs = require('fs');
 const { readContextBudget, applyPerModel } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const {
-  lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW,
+  lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW,
 } = require('./context-budget-lib.js');
 const { resolveLiveDir, sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
@@ -362,6 +362,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
     const live = resolveLiveDir();
     const stDir = stateDirOf(live.base);
     const handoffPath = sessionHandoffPath(sid);
+    const seatStore = storeSeat();
     fs.mkdirSync(stDir, { recursive: true });
     const stateFile = path.join(stDir, `${sid}.json`);
     // Serialise the load-modify-save of the state file with the PostCompact arm (state-checkpoint.js).
@@ -446,7 +447,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
       resetBelowTiers(st, contextTokens, liveCfg);
       const d = onceFilter(st, cfg, budgetDecision(
         { contextTokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
-        { ...liveCfg, handoffPath, windowSource: 'statusline', autocompactWindow: autocompactForT2(contextTokens, liveCfg.t2, payload, st.knownModel) },
+        { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: 'statusline', autocompactWindow: autocompactForT2(contextTokens, liveCfg.t2, payload, st.knownModel) },
       ));
       if (d.tier === 't1') {
         st.lastT1Context = contextTokens;
@@ -507,10 +508,10 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
           const d = onceFilter(st, cfg, budgetDecision(
             { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
             rememberedWindow !== null
-              ? { ...liveCfg, handoffPath, windowSource: 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
+              ? { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
               // Unknown window: no live file, nothing remembered, and observedMax < 200K (200K and
               // 1M are indistinguishable). A user-explicit T2 keeps today's directive behaviour.
-              : { ...liveCfg, handoffPath, windowUnknown: !cfg.explicitT2 && st.observedMax < BASE_WINDOW },
+              : { ...liveCfg, handoffPath, storeSeat: seatStore, windowUnknown: !cfg.explicitT2 && st.observedMax < BASE_WINDOW },
           ));
           if (d.tier === 't1' || (d.tier === 't2' && d.advisory)) {
             if (d.tier === 't2') { st.lastT2Context = tokens; }

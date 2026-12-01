@@ -319,6 +319,22 @@ reset; use_context 271000; rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n7a) per-model
 reset; use_context 272000; rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n7) per-model autoCompactWindow 320k at 272k: T2 fires" || bad "(n7) rc=$rc"
 rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 
+# (o) store freshness: an old valid store note does not land a newer fire (one canonical handoff = the store)
+reset; use_context 160000; write_note pm--claude "舊交接"; sleep 1.1; fire >/dev/null; write_handoff   # old note, then fire, then only the session file
+o="$(FLEET_ADDRESS="$PMA" stop)"
+has "$o" '"decision":"block"' && has "$o" '比這次' && has "$o" 'handoff-note.js' && ! has "$o" "$(note_path pm--claude)" && ok "(o1) old store note + fire after it + only session file: blocked, no old path printed" || bad "(o1) $o"
+write_note pm--claude "新交接"
+o="$(FLEET_ADDRESS="$PMA" stop)"
+[ "$(printf '%s' "$o" | grep -o '接續' | wc -l)" = 1 ] && has "$o" "read $(note_path pm--claude) 接續" && ok "(o2) fresh store note after the fire: exactly one 接續 line with the new path" || bad "(o2) $o"
+# (o3) T2 checklist: seat session is told to use the store, no-seat session keeps the session-file wording
+reset; use_context 160000
+FLEET_ADDRESS="$PMA" fire >/dev/null; err="$(cat "$TMP/fire.err")"
+has "$err" 'handoff-note.js' && has "$err" 'pm--claude' && ! has "$err" "$HANDOFF" && ok "(o3) T2 checklist for a seat session points at the store, not the session file" || bad "(o3) $err"
+# (o4) no-seat session keeps the old mtime behaviour
+reset; use_context 160000; fire >/dev/null; write_handoff
+o="$(stop)"
+has "$o" "read $HANDOFF 接續" && ok "(o4) no-seat session: session file newer than fire still lands" || bad "(o4) $o"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [context-land-gate]"; exit 0; }
 echo "FAIL [context-land-gate]"; exit 1

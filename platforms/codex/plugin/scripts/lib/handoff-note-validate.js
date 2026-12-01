@@ -214,7 +214,7 @@ function gateStatus(seat, env = process.env) {
   const row = rows.find((r) => r.file === name);
   let text;
   try { text = fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return { valid: false, reason: `${name} unreadable` }; }
-  const base = { file: name, path: path.join(dir, name) };
+  const base = { file: name, path: path.join(dir, name), ts: row ? row.ts : undefined };
   if (fmErr(text, 'model_note') !== 'present') return { ...base, valid: false, reason: 'latest model section is carried over, not written this round' };
   const role = fmErr(text, 'role') === 'pm' ? 'pm' : 'worker';
   const body = noteBody(text);

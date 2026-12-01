@@ -62,6 +62,30 @@ function words(seg) {
   return out;
 }
 
+/**
+ * The command without heredoc bodies. A body is data fed to the command, not a command: its lines must not be read as
+ * programs (a line that starts with a `.kimi-code` path used to look like starting the kimi CLI). The text that would be
+ * SENT is still scanned whole by outboundText; this only decides which program runs.
+ */
+function stripHeredocBodies(command) {
+  const lines = command.split('\n');
+  const out = [];
+  let end = null;
+  for (const line of lines) {
+    if (end !== null) { if (line.trim() === end) end = null; continue; }
+    out.push(line);
+    const m = /<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][\w-]*))/.exec(line);
+    // a heredoc fed to a shell (`bash <<EOF`, `cat <<EOF | sh`) IS commands: keep its body so the program test still sees them
+    if (m && !/(?:^|[\s/|])(?:ba|z|da)?sh(?:\s|$)/.test(line)) end = m[1] || m[2] || m[3];
+  }
+  return out.join('\n');
+}
+
+// A word is only the CLI when it names an executable: not a hidden directory (`.kimi-code`), and not a data or script
+// file (`kimi-wire.jsonl`, `kimi_dump.py`); the barred CLIs (kimi, qwen, qodercli, deepseek, ...) have no extension.
+const NOT_A_CLI_EXT_RE = /\.(?:jsonl?|log|txt|md|ya?ml|toml|csv|db|sqlite3?|py|js|mjs|cjs|ts|sh)$/i;
+const isNonExecutableName = (base) => base.startsWith('.') || NOT_A_CLI_EXT_RE.test(base);
+
 /** The first word that is the program: skip env assignments and wrapper words (and a duration after `timeout`). */
 function programOf(ws) {
   let i = 0;
@@ -83,10 +107,10 @@ function programOf(ws) {
 function cnClis(command, depth = 0) {
   const { familyOf, BARRED_FAMILIES } = require('../scripts/lib/cn-model-dispatch-gate.js');
   const found = [];
-  for (const seg of splitSegments(command)) {
+  for (const seg of splitSegments(stripHeredocBodies(command))) {
     const ws = words(seg);
     const p = programOf(ws);
-    if (!p) continue;
+    if (!p || isNonExecutableName(p.program)) continue;
     const family = familyOf(p.program);
     if (BARRED_FAMILIES.includes(family)) found.push({ program: p.program, family });
     else if (SHELLS.has(p.program) && depth < 3) {
@@ -162,4 +186,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { splitSegments, words, programOf, cnClis, outboundText, leakClasses, check };
+module.exports = { stripHeredocBodies, splitSegments, words, programOf, cnClis, outboundText, leakClasses, check };

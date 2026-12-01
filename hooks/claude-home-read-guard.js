@@ -5,10 +5,11 @@
 // d-522f32f4 / d-7436a800: read this seat's own project's session files; writes only in its memory/.
 // d-d031e0de: AUTOPILOT_CLAUDE_HOME_EXCEPTION=usage permits own-home projects/**/*.jsonl reads only.
 // d-4b987a63: AUTOPILOT_CLAUDE_HOME_EXCEPTION=updater permits own-home plugins/** and settings.json.
+// copy grant (card-bound, mode=copy, items+dest+expires_at): read-only tar -c / find / sha256sum over the listed own-home items, never credential-named files.
 const fs = require('node:fs');
 const path = require('node:path');
 
-const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc'.split(' '));
+const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc sha256sum'.split(' '));
 const WRITE_COMMANDS = new Set('cp mv rsync install ln tee truncate touch mkdir rm rmdir chmod chown'.split(' '));
 const INTERPRETERS = new Set('python python3 node ruby perl'.split(' '));
 const SHELLS = new Set(['bash', 'sh', 'zsh']);
@@ -107,12 +108,20 @@ function hooksReadScope(p) {
   if (rel.length === 1) return /^settings[^/]*\.json$/.test(rel[0]);
   return rel[0] === 'plugins' && rel.slice(1, -1).includes('hooks');
 }
-function cardGrantAllowed(wanted = 'usage') {
+// Credential-looking names (by file name only; contents are never read). Shared rule for copy grants.
+const CRED_NAME = /credential|token|secret|passw(?:or)?d|api[-_]?key|oauth|auth\.json|\.netrc|\.pem$|\.key$|id_(?:rsa|dsa|ecdsa|ed25519)/i;
+function copyItemOk(item) {
+  if (typeof item !== 'string' || !item || item.startsWith('/') || item.startsWith('~') || /[*?\[\]{}$`\\\0]/.test(item)) return false;
+  const segs = item.split('/');
+  return segs.every((x) => x && x !== '.' && x !== '..' && !CRED_NAME.test(x));
+}
+// All courier-verified grants for a mode (first one only unless `all`). copy grants also need items, dest and a future expiry.
+function cardGrants(wanted = 'usage', all = false) {
   const os = require('node:os');
   const { spawnSync } = require('node:child_process');
   const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'autopilot', 'card-exceptions');
-  let names;
-  try { names = fs.readdirSync(dir); } catch { return false; }
+  let names; const found = [];
+  try { names = fs.readdirSync(dir); } catch { return found; }
   for (const name of names) {
     if (!/^d-[0-9a-f]{8}\.json$/.test(name)) continue;
     try {
@@ -120,17 +129,127 @@ function cardGrantAllowed(wanted = 'usage') {
       const grant = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (grant.card !== name.slice(0, -5) || typeof grant.answer !== 'string' || !grant.answer ||
           !/^[0-9a-f]{64}$/.test(grant.content_sha256) || grant.mode !== wanted || typeof grant.verified_at !== 'string') continue;
-      if (wanted === 'hooks-read' && !(Date.parse(grant.expires_at) > Date.now())) continue;   // hooks-read grants must carry a future expiry
+      if ((wanted === 'hooks-read' || wanted === 'copy') && !(Date.parse(grant.expires_at) > Date.now())) continue;   // these grants must carry a future expiry
+      if (wanted === 'copy' && !(Array.isArray(grant.items) && grant.items.length && grant.items.every(copyItemOk) &&
+          typeof grant.dest === 'string' && path.isAbsolute(grant.dest))) continue;
       // Always re-verify with the courier: a grant file or its timestamp proves nothing by itself.
       const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet',
         ['decision', 'verify', grant.card, grant.answer, '--content-sha256', grant.content_sha256], { timeout: 3000 });
       if (result.status !== 0) continue;
       grant.verified_at = new Date().toISOString();
       fs.writeFileSync(file, JSON.stringify(grant), { mode: 0o600 });
-      return true;
+      found.push(grant);
+      if (!all) return found;
     } catch { /* Invalid or inaccessible grants never authorize. */ }
   }
+  return found;
+}
+function cardGrantAllowed(wanted = 'usage') { return cardGrants(wanted).length > 0; }
+// Card-bound copy exception: read-only, whole-command shape check. Only a single plain tar -c / find (names only) / sha256sum whose
+// every source operand sits inside a granted item may pass; the archive must land inside the granted dest. Anything unparsed is refused.
+function tarGlobRe(pat) { return new RegExp('^' + pat.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\[/g, '\\[').replace(/\*/g, '.*').replace(/\?/g, '.') + '$'); }
+function memberExcluded(member, pats) {
+  const segs = member.split('/').filter(Boolean);
+  for (let end = 1; end <= segs.length; end++) for (let start = 0; start < end; start++) {
+    const sub = segs.slice(start, end).join('/');
+    if (pats.some((re) => re.test(sub))) return true;
+  }
   return false;
+}
+function credNamesUnder(dir, limit = 100000) {
+  const out = []; let seen = 0; const stack = [''];
+  while (stack.length) {
+    const rel = stack.pop(); let ents;
+    try { ents = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { return null; }
+    for (const e of ents) {
+      if (++seen > limit) return null;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (CRED_NAME.test(e.name)) out.push(r);
+      if (e.isDirectory()) stack.push(r);
+    }
+  }
+  return out;
+}
+function copyCommandAllowed(command, payload, grant) {
+  if (typeof command !== 'string' || /[;&|<>`\n\r()$\\]/.test(command)) return false;
+  const ws = words(command); if (!ws.length) return false;
+  const cwd = payload.cwd || process.cwd();
+  const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  const base = realOrLexical(path.join(home, '.claude'));
+  const items = grant.items.map((i) => realOrLexical(path.join(base, i)));
+  const dest = realOrLexical(grant.dest);
+  if (configRoot(dest, protectedHomes())) return false;
+  const bad = (x) => /[*?\[\]{}]/.test(x) || x.split('/').includes('..');
+  const sourceOk = (operand, dir) => {
+    if (!operand || operand === '-' || operand.startsWith('-') || bad(operand)) return null;
+    const p = expand(operand, dir);
+    const item = items.find((it) => p === it || p.startsWith(it + path.sep));
+    if (!item) return null;
+    if (path.relative(item, p).split(path.sep).some((x) => x && CRED_NAME.test(x))) return null;
+    return p;
+  };
+  const cmd = ws[0]; const args = ws.slice(1);
+  if (cmd === 'sha256sum') {
+    const ops = args.filter((a) => !['-b', '--binary', '-t', '--text', '--tag', '-z', '--zero'].includes(a));
+    return ops.length > 0 && ops.every((o) => sourceOk(o, cwd) !== null);
+  }
+  if (cmd === 'find') {
+    let i = 0; const roots = [];
+    while (i < args.length && !/^(?:-|!$)/.test(args[i])) roots.push(args[i++]);
+    if (!roots.length || !roots.every((r) => sourceOk(r, cwd) !== null)) return false;
+    for (; i < args.length; i++) {
+      const a = args[i];
+      if (['-print', '-print0', '-not', '!'].includes(a)) continue;
+      if (['-type', '-name', '-iname', '-path', '-maxdepth', '-mindepth'].includes(a) && i + 1 < args.length) { i++; continue; }
+      return false;
+    }
+    return true;
+  }
+  if (cmd !== 'tar') return false;
+  let create = false; let archive = null; let dir = cwd; const excludes = []; const operands = [];
+  const queue = args.slice(); let first = true; let endOpts = false;
+  const next = () => queue.shift();
+  while (queue.length) {
+    const a = next();
+    if (endOpts || a === '-' || !a.startsWith('-') && !(first && /^[A-Za-z]+$/.test(a))) { operands.push({ a, dir }); first = false; continue; }
+    if (a === '--') { endOpts = true; first = false; continue; }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('='); const name = a.slice(2, eq < 0 ? undefined : eq);
+      const val = () => (eq >= 0 ? a.slice(eq + 1) : next());
+      if (name === 'create') create = true;
+      else if (['gzip', 'bzip2', 'xz', 'verbose', 'preserve-permissions', 'numeric-owner'].includes(name) && eq < 0) { /* harmless */ }
+      else if (name === 'file') { const v = val(); if (typeof v !== 'string' || archive) return false; archive = v; }
+      else if (name === 'directory') { const v = val(); if (typeof v !== 'string' || operands.length) return false; dir = expand(v, dir); }
+      else if (name === 'exclude') { const v = val(); if (typeof v !== 'string') return false; excludes.push(tarGlobRe(v)); }
+      else return false;
+      first = false; continue;
+    }
+    const cluster = first && !a.startsWith('-') ? a : a.slice(1); first = false;
+    for (let n = 0; n < cluster.length; n++) {
+      const ch = cluster[n];
+      if (ch === 'c') create = true;
+      else if ('zjJvp'.includes(ch)) continue;
+      else if (ch === 'f' || ch === 'C') {
+        if (n !== cluster.length - 1) return false;
+        const v = next(); if (typeof v !== 'string') return false;
+        if (ch === 'f') { if (archive) return false; archive = v; }
+        else { if (operands.length) return false; dir = expand(v, dir); }
+      } else return false;
+    }
+  }
+  if (!create || !archive || archive === '-' || !path.isAbsolute(unquote(archive).replace(/^~(?=\/|$)/, home)) || !operands.length) return false;
+  const arch = expand(archive, cwd);
+  if (arch !== dest && !arch.startsWith(dest + path.sep)) return false;
+  for (const { a, dir: d } of operands) {
+    const p = sourceOk(a, d); if (!p) return false;
+    let st; try { st = fs.lstatSync(p); } catch { return false; }
+    if (st.isDirectory()) {
+      const creds = credNamesUnder(p); if (!creds) return false;
+      const stem = path.normalize(a).replace(/\/+$/, '');
+      if (creds.some((c) => !memberExcluded(`${stem}/${c}`, excludes))) return false;
+    }
+  }
+  return true;
 }
 function projectRoot(payload) {
   const project = process.env.CLAUDE_PROJECT_DIR || payload.cwd || process.cwd();
@@ -412,6 +531,8 @@ function handle(payload) {
     if (!hit && name === 'Glob' && globCanReachClaude(input.pattern) && ancestorOfHome(root, protectedHomes())) hit = root;
     if (!hit && name === 'Grep' && ancestorOfHome(root, protectedHomes())) hit = root;
   }
+  if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&
+      cardGrants('copy', true).some((g) => copyCommandAllowed(input.command, payload, g))) hit = null;
   return hit ? deny(hit) : null;
 }
 if (require.main === module) {

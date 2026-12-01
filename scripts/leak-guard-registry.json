@@ -305,6 +305,31 @@
    "path": "platforms/codex/plugin/scripts/lib/decision-recall-embed.js",
    "category": "private_ip",
    "reason": "codex 鏡像:回退路徑註解同主檔(gateway 不可用時直連 embedding 服務的 LAN 位址,operators 回退用)"
+  },
+  {
+   "path": "hooks/decision-recall-guard.test.js",
+   "category": "host",
+   "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
+  },
+  {
+   "path": "scripts/lib/decision-recall-embed.test.js",
+   "category": "host",
+   "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
+  },
+  {
+   "path": "scripts/lib/decision-recall.test.js",
+   "category": "host",
+   "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
+  },
+  {
+   "path": "scripts/lib/handoff-read.test.js",
+   "category": "host",
+   "reason": "合成測試 fixture:虛構交接卡內容裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
+  },
+  {
+   "path": "scripts/open-decision-recall.test.js",
+   "category": "host",
+   "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
   }
  ]
 }

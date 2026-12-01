@@ -126,7 +126,14 @@ async function drawPane($: any, errors: string[], at: string): Promise<void> {
   }
 }
 
-const unnice = (a: string[]): string[] => (a.slice(0, 3).join(' ') === 'nice -n 10' ? a.slice(3) : a) // the band polls run behind `nice -n 10` (pollgate.ts)
+const unnice = (a: string[]): string[] => {
+  // the band polls run behind the per-host cache's flock wrapper (fleetcache.ts) or, degraded, bare `nice -n 10` (pollgate.ts)
+  if (a[0] === 'flock') {
+    const i = a.indexOf('nice')
+    if (i !== -1) return a.slice(i + 3)
+  }
+  return a.slice(0, 3).join(' ') === 'nice -n 10' ? a.slice(3) : a
+}
 const isConsoleRun = (a: string[]): boolean => a.join(' ').endsWith('fleet console --json') // plain, or behind `env FLEET_CONSOLE_INGEST_FROM=...`
 const isSeatsRun = (a: string[]): boolean => a.join(' ') === 'fleet seats --quota --json'
 const isTasksRun = (a: string[]): boolean => unnice(a)[0] === 'fleet' && unnice(a)[1] === 'tasks'

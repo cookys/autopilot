@@ -54,6 +54,8 @@ node --test "$here/consolepages.test.js"
 # the console data source (consolefeed.ts: fleet console --json, the 60 s interval, the console.json fallback, staleness, garbage input)
 node --test "$here/consolefeed.test.js"
 node --test "$here/pollgate.test.js"
+# the per-host fleet result cache (fleetcache.ts: the flock single-flight four-way split, nice prefix, tmp+mv, corruption self-heal, TTL)
+node --test "$here/fleetcache.test.js"
 # the quota page's pick (pages/quota-pick.ts: worstPool / rankPools, g2 A1 / A7 order, the no-pace fallback): pure, imports the real source
 node --test "$here/pages/quota-pick.test.js" < /dev/null
 # console.test.ts (C1 U8: KR8 order and counts, the leak red light) is picked up by `claude plugin test` below with the other *.test.ts files

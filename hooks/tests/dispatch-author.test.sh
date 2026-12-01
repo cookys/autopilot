@@ -383,9 +383,11 @@ EOF
   ln -sf "$STUB_AGY_FAIL" "$STUB_BIN_DIR/agy"
   PATH="$STUB_BIN_DIR:$PATH"
   OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner agy --model gpt-test --prompt-file "$PROMPT" --bin agy 2>&1)"; EXIT=$?
+  OUT_LOUD="$("$SCRIPT" --runner agy --model gpt-test --prompt-file "$PROMPT" --bin agy 2>&1)"
   assert_eq "3" "$EXIT" "agy non-zero runner exits 3"
   assert_contains "$OUT" '"status": "runner_failed"' "agy non-zero maps to runner_failed"
   assert_contains "$OUT" '"error": "runner exited 7"' "agy runner_failed includes exit code"
+  assert_contains "$OUT_LOUD" "dispatch-author: runner_failed: runner exited 7" "runner_failed verdict also on stderr, exit stays 3"
 
   # --- 7.2: agy empty-output path should fail-closed. Since the BL-0021 response-side check the stdin
   # helper itself refuses a SUCCESS with an empty response (agy_empty_response), so the rail reports
@@ -795,9 +797,35 @@ print(eff)
 
   OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-3.6-flash \
     --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
-  assert_eq "high" "$(author_agy_effort "$OUT")" \
-    "author bare agy id under default effort reaches stub as --effort high"
+  # live agy (2026-12-02): a bare id with no tier suffix rejects --effort ("--effort is not supported for model"),
+  # so no effort flag may reach the runner (RED before: --effort high was sent -> runner_failed in the log only).
+  assert_eq "" "$(author_agy_effort "$OUT")" \
+    "author bare agy id (no tier suffix) is sent without --effort"
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-pro-orchestrator \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author agy non-tier id exit 0"
+  assert_eq "" "$(author_agy_effort "$OUT")" "author agy non-tier id: stub argv has no --effort"
+  # a -xhigh id keeps its own tier (was folded to high, which agy refuses as a conflict)
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-4-neon-xhigh \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "xhigh" "$(author_agy_effort "$OUT")" "author agy -xhigh id sends --effort xhigh (supports-effort path unchanged)"
+  assert_eq "0" "$(count_fold_notes "$OUT")" "author -xhigh id under default xhigh: no fold note"
+
+  # no --model: agy takes the roster default instead of precondition_failed
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author agy without --model exits 0 (roster default)"
+  assert_contains "$OUT" '"model": "gemini-4-hydrogen-low"' "author agy without --model picks the roster author model"
+  assert_contains "$OUT" '"status": "authored"' "author agy without --model is authored"
+  assert_eq "low" "$(author_agy_effort "$OUT")" "author agy roster default carries its own tier effort"
 fi
+
+# BL-0545: a refused run (precondition_failed) exits 2 and says why on stderr; cursor has no roster default model.
+PRE_ERR="$TEST_TMP/pre.err"
+OUT="$("$SCRIPT" --runner cursor --prompt-file "$PROMPT" --bin "$UNSUP_BIN" 2>"$PRE_ERR")"; EXIT=$?
+assert_eq "2" "$EXIT" "precondition_failed exits 2 (not 0)"
+assert_contains "$OUT" '"status": "precondition_failed"' "no roster default for cursor stays precondition_failed"
+assert_contains "$(cat "$PRE_ERR")" "dispatch-author: precondition_failed: --model is required" "precondition verdict is one stderr line"
 
 AUTHOR_GROK_ARGV="$TEST_TMP/author-grok.argv"
 cat > "$TEST_TMP/author-grok-argv" <<EOF

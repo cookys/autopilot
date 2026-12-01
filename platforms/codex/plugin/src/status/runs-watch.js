@@ -1048,7 +1048,7 @@ function runWatchCli(opts) {
   }
   // Same guard as startWatcherDetached, for a watcher started by hand: an isolated test environment (own HOME /
   // CLAUDE_CONFIG_DIR) on the shared live dir must not write its fake project there (BL-0195).
-  const iso = isolatedEnv(env);
+  const iso = isolatedEnv(env, { homeOnly: true });
   if (!stop && iso.reason) {
     stderr.write(`watcher not started: isolated environment on a shared live dir (${iso.reason}); set AUTOPILOT_LIVE_DIR to a private dir\n`);
     return 1;
@@ -1131,7 +1131,7 @@ function startWatcherDetached({
   try {
     // An isolated test environment (own HOME / CLAUDE_CONFIG_DIR) on the shared live dir must not start a watcher there:
     // it would write its fake projects and a bogus load-source.json into the real live dir (see src/status/load-source.js).
-    const iso = isolatedEnv(env);
+    const iso = isolatedEnv(env, { homeOnly: true });
     if (iso.reason) return { status: 'isolated', message: iso.reason };
     // The launch record's directory comes first: from here on EVERY failure of this process is written to the launch result,
     // where the next hook and the band read it. A directory that cannot even hold the record is the one failure left to the

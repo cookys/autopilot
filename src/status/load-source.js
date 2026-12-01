@@ -19,8 +19,8 @@
 // answers "is this environment not the machine's real user?" and, when it is AND AUTOPILOT_LIVE_DIR is unset (= the live dir
 // is shared), the publisher writes nothing and `startWatcherDetached` / runs-watch-autostart start no watcher.
 //   isolated  <=>  HOME differs from os.userInfo().homedir, OR CLAUDE_CONFIG_DIR is set and is not <real home>/.claude.
-// Trade-off: an owner who globally sets CLAUDE_CONFIG_DIR elsewhere is also "isolated" and gets no load-source publishing
-// (and no autostart watcher); set AUTOPILOT_LOAD_SOURCE_TRUST_ENV=1 to declare the environment real. An explicit
+// Trade-off: an owner who globally sets CLAUDE_CONFIG_DIR elsewhere is also "isolated" for load-source publishing only (the
+// watcher, autostart and card visibility judge by HOME alone, homeOnly); set AUTOPILOT_LOAD_SOURCE_TRUST_ENV=1 to declare the environment real. An explicit
 // AUTOPILOT_LIVE_DIR is an isolation request already, so publishing into it proceeds as before.
 
 const fs = require('fs');
@@ -41,13 +41,15 @@ function realHome() {
 }
 
 // { isolated, reason } — reason is null unless isolated AND the live dir is shared (the case that must not write).
-function isolatedEnv(env = process.env) {
+// homeOnly: judge by HOME alone (watcher / card visibility). A profile seat with the real HOME and a foreign CLAUDE_CONFIG_DIR
+// shares the real live dir legitimately and must get its cards shown; only the load-source publisher keeps the CLAUDE_CONFIG_DIR check.
+function isolatedEnv(env = process.env, { homeOnly = false } = {}) {
   if (env.AUTOPILOT_LOAD_SOURCE_TRUST_ENV === '1') return { isolated: false, reason: null };
   const home = realHome();
   let reason = null;
   if (env.HOME && path.resolve(env.HOME) !== path.resolve(home)) {
     reason = `HOME ${env.HOME} is not the real home ${home}`;
-  } else if (env.CLAUDE_CONFIG_DIR && path.resolve(env.CLAUDE_CONFIG_DIR) !== path.join(home, '.claude')) {
+  } else if (!homeOnly && env.CLAUDE_CONFIG_DIR && path.resolve(env.CLAUDE_CONFIG_DIR) !== path.join(home, '.claude')) {
     reason = `CLAUDE_CONFIG_DIR ${env.CLAUDE_CONFIG_DIR} is not ${path.join(home, '.claude')}`;
   }
   return { isolated: reason !== null, reason: env.AUTOPILOT_LIVE_DIR ? null : reason };

@@ -419,7 +419,7 @@ function run(payload) {
   // (under the isolated HOME) still work. Chosen over redirecting the watcher to a private live dir: that would need
   // every reader (band, statusline) to find it too, and a test terminal wants the real dir left alone, not a second one.
   let isolated = null;
-  try { isolated = require(path.join(root, 'src/status/load-source')).isolatedEnv(process.env).reason; } catch (_error) { /* not isolated */ }
+  try { isolated = require(path.join(root, 'src/status/load-source')).isolatedEnv(process.env, { homeOnly: true }).reason; } catch (_error) { /* not isolated */ }
   if (!isolated) {
     base = livePostBase || null;
     if (base === null && !postToolUse) { try { base = require('./live-session-lib.js').liveBase(); } catch (_error) { /* no fast path */ } }

@@ -11,7 +11,7 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 ## 2. OKR / KRs
 
 - KR1：fleet CLI 啟動次數（沙箱計數 shim，band host 10 分鐘）改動後 ≤ 改動前 1/2（before ≈ 每 tick 3 支）。
-- KR2：單飛競爭（同快取目錄兩個 band host instance 同 tick 拉取）真跑 fleet 的 instance 恰 1 個，輸家讀快取、零等待。
+- KR2：單飛競爭（同快取目錄兩個 band host instance 同 tick 拉取）真跑 fleet 的 instance 恰 1 個，輸家有界等待（`flock -w 8`）後讀任何年齡的快取。
 - KR3：band 畫面照常每 tick 更新（沙箱讀回：tick 間年齡欄位變化、無錯誤列）。
 - 觀察期：合併上 live 後由 ops 在 openclaw 重跑同款 10 分鐘取樣對照（e2e）。
 

@@ -181,7 +181,7 @@ test('without a uid either, the cache is off: still one direct nice run', async 
   assert.deepEqual(st.runs[0].argv, ['nice', '-n', '10', ...FLEET])
 })
 
-test('a corrupt cache entry is retired (empty file) and the refresh still runs: self-heal', async () => {
+test('a corrupt cache entry is a miss and the refresh overwrites it: self-heal (no retire write — it would follow a planted symlink)', async () => {
   const { deps, st } = world()
   st.files.set(DIR + '/cache-' + cacheKey(FLEET) + '.json', 'not json at all')
   const c = M.makeFleetCache(deps)

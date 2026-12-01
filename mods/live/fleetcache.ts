@@ -12,8 +12,9 @@
 //   anything else → the child itself failed: report as-is, no cache write, no stale read, no retry
 //
 // Pure and injected: run / readText / writeText / stat / clock / envGet / getUid / nonce. register.ts adapts the host $ API. The mod sandbox has no node:fs and no
-// rename or unlink — the tmp swap and the cleanup go through the same argv exec path as the fleet reads, and a corrupt cache entry is retired by writing an empty
-// file (the band-statusline-map retire pattern: every reader treats it as a miss, the next refresh overwrites it). Privacy comes from the location and creation
+// rename or unlink — the tmp swap and the cleanup go through the same argv exec path as the fleet reads. A corrupt cache entry reads as a miss and the next
+// refresh's mv overwrites it — no retire write (writeText would follow a symlink planted in the fallback dir; review generation 2). Privacy comes from the
+// location and creation
 // mode ($XDG_RUNTIME_DIR is 0700 per systemd; the dir is created -m 700), which the host stat cannot re-verify (no mode or owner fields) — the dir check here is
 // kind and link only. Nothing in this file throws: on any failure the caller gets a well-formed result and the feed keeps its last-good snapshot. Syntax is
 // erasable, so `node` imports this file directly.
@@ -102,10 +103,7 @@ export function makeFleetCache(deps: FleetCacheDeps): FleetCache {
     }
     const ok = rec !== null && rec.schema === FLEETCACHE_SCHEMA && rec.key === key && typeof rec.at_ms === 'number' &&
       Number.isFinite(rec.at_ms) && typeof rec.stdout === 'string' && rec.stdout.length <= FLEETCACHE_MAX_BYTES
-    if (!ok) {
-      await deps.writeText(path, '').catch(() => undefined) // retire: an empty file reads as a miss for everyone, the refresh overwrites it
-      return null
-    }
+    if (!ok) return null // corrupt: a miss for everyone; the next refresh's mv overwrites it (no retire write — writeText follows a symlink planted in the dir)
     // stale is a miss but NOT a retire: the loser's post-wait read accepts any age, so an expired entry must survive for it
     const age = (await deps.clock()) - rec.at_ms
     if (age < 0 || (maxAgeMs !== null && age >= maxAgeMs)) return null
@@ -126,7 +124,8 @@ export function makeFleetCache(deps: FleetCacheDeps): FleetCache {
       r = null // flock itself could not start: degrade below
     }
     if (r !== null && r.exitCode === FLOCK_CONFLICT) {
-      // loser: wait for the winner's release (it holds the lock across the child and its own cache write), then read at any age
+      // loser: wait for the winner's lock — the lock covers only the child, the winner's cache write lands just after release, so this read can still miss
+      // (a skipped tick; the next tick hits) — then read at any age
       try { await deps.run(['flock', '-w', String(LOCK_WAIT_S), lock, 'true'], WAIT_TIMEOUT_MS) } catch (_e) { /* a timeout still leaves the read below */ }
       const waited = await readCache(dest, key, null).catch(() => null)
       if (waited !== null) return { exitCode: 0, stdout: waited }

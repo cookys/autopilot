@@ -9,7 +9,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc'.split(' '));
-const WRITE_COMMANDS = new Set('cp mv rsync'.split(' '));
+const WRITE_COMMANDS = new Set('cp mv rsync install ln tee truncate touch mkdir rm rmdir chmod chown'.split(' '));
+const INTERPRETERS = new Set('python python3 node ruby perl'.split(' '));
+const SHELLS = new Set(['bash', 'sh', 'zsh']);
+const SCRIPT_SCAN_BYTES = 256 * 1024;
+// Words in an interpreter body / stdin script that mean the named path is being written, not just read.
+const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
@@ -22,6 +27,7 @@ function splitCommands(src) {
     if (c === '\\' && quote !== "'") { cur += c; escaped = true; continue; }
     if (quote) { cur += c; if (c === quote) quote = ''; continue; }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    if ((c === '|' && cur.endsWith('>')) || (c === '&' && (cur.endsWith('>') || src[i + 1] === '>'))) { cur += c; continue; }
     if (c === ';' || c === '\n' || c === '|' || c === '&') {
       if (cur.trim()) out.push(cur.trim()); cur = '';
       if ((c === '|' || c === '&') && src[i + 1] === c) i++;
@@ -292,6 +298,38 @@ function unwrapCommand(ws, depth = 0) {
   }
   return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i };
 }
+function escapeRe(x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+// Interpreter bodies and stdin scripts name the path inside text. Only a text that also looks like a write is judged (low false positives).
+function textWriteDecision(text, payload) {
+  if (typeof text !== 'string' || !WRITE_HINT.test(text)) return null;
+  const homes = protectedHomes();
+  const alts = [...homes.map(escapeRe), '~[A-Za-z0-9_-]*', '\\$\\{HOME\\}', '\\$HOME', '/home/[^/\\s\'"]+', '/root'];
+  const re = new RegExp(`(?:${alts.join('|')})/\\.claude(?:/[^\\s'"\`;|&)<>\\\\]*)?`, 'g');
+  for (const m of text.match(re) || []) { const t = targetDecision(m, payload, { write: true, hooksRead: false }); if (t) return t; }
+  return null;
+}
+function readBounded(file) {
+  try {
+    if (!fs.statSync(file).isFile()) return null;
+    const fd = fs.openSync(file, 'r');
+    try { const buf = Buffer.alloc(SCRIPT_SCAN_BYTES); const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0); return buf.toString('utf8', 0, n); } finally { fs.closeSync(fd); }
+  } catch { return null; }
+}
+function firstOperand(args) { for (const a of args) if (!a.startsWith('-')) return a; return null; }
+// The script file a command runs, or null (also for -c / -e bodies).
+function scriptOperand(cmd, raw, args) {
+  if (cmd === 'source' || cmd === '.') return args[0] || null;
+  if (SHELLS.has(cmd)) return args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') ? null : firstOperand(args);
+  if (INTERPRETERS.has(cmd)) return args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a)) ? null : firstOperand(args);
+  if (typeof raw === 'string' && raw.includes('/')) return raw;
+  return null;
+}
+function consumesStdin(cmd, args) {
+  if (cmd === 'ssh') return true;
+  if (SHELLS.has(cmd)) return !args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') && (args.includes('-s') || !firstOperand(args));
+  if (INTERPRETERS.has(cmd)) return !firstOperand(args) || args.includes('-');
+  return false;
+}
 function bashDecision(command, payload, depth = 0) {
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
   for (const segment of splitCommands(command)) {
@@ -301,22 +339,40 @@ function bashDecision(command, payload, depth = 0) {
     ws = ws.slice(parsed.commandIndex);
     if (cmd === 'cd' && ws[1]) { const p = expand(ws[1], cwd); if (configRoot(p, homes)) entered = p; else cwd = p; continue; }
     if (entered) return entered;
-    if (depth < 3 && ['bash','sh','zsh'].includes(cmd)) {
-      const cIndex = ws.findIndex((w) => w === '--command' || (/^-[A-Za-z]+$/.test(w) && w.slice(1).includes('c')));
-      if (cIndex >= 0 && ws[cIndex + 1]) { const nested = bashDecision(ws[cIndex + 1], { ...payload, cwd }, depth + 1); if (nested) return nested; }
-      continue;
-    }
     for (let i = 0; i < ws.length; i++) {
       const token = ws[i];
-      if (['<', '>', '>>', '2>', '<<<'].includes(token) && ws[i + 1]) {
+      if (['<', '>', '>>', '>|', '&>', '&>>', '1>', '1>>', '2>', '2>>', '<<<'].includes(token) && ws[i + 1]) {
         const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write: token !== '<' && token !== '<<<', hooksRead: HOOKS_READ_SAFE.has(cmd) });
         if (target) return target;
-      } else if (/^(?:\d*>>?|\d*<).+/.test(token)) {
-        const m = token.match(/^(?:\d*>>?|\d*<)(.+)$/);
+      } else if (/^(?:&>>?|\d*>[>|]?|\d*<).+/.test(token)) {
+        const m = token.match(/^(?:&>>?|\d*>[>|]?|\d*<)(.+)$/);
         if (m) { const target = targetDecision(m[1], { ...payload, cwd }, { write: token.includes('>'), hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target; }
       }
     }
-    const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd);
+    if (depth < 3 && SHELLS.has(cmd)) {
+      const cIndex = ws.findIndex((w) => w === '--command' || (/^-[A-Za-z]+$/.test(w) && w.slice(1).includes('c')));
+      if (cIndex >= 0 && ws[cIndex + 1]) { const nested = bashDecision(ws[cIndex + 1], { ...payload, cwd }, depth + 1); if (nested) return nested; }
+    }
+    const here = { ...payload, cwd };
+    // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
+    if (INTERPRETERS.has(cmd) || cmd === 'ssh') { const hit = textWriteDecision(ws.slice(1).join(' '), here); if (hit) return hit; }
+    // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.
+    if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(command) || splitCommands(command).length > 1)) { const hit = textWriteDecision(command, here); if (hit) return hit; }
+    // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
+    if (depth < 3) {
+      const script = scriptOperand(cmd, parsed.raw, ws.slice(1));
+      const content = script ? readBounded(expand(script, cwd)) : null;
+      if (content !== null) { const hit = bashDecision(content, here, depth + 1) || textWriteDecision(content, here); if (hit) return hit; }
+    }
+    if (SHELLS.has(cmd) || cmd === 'ssh') continue;
+    if (cmd === 'dd') {
+      for (const a of ws.slice(1)) { const m = a.match(/^(if|of)=(.+)$/); if (!m) continue; const t = targetDecision(m[2], here, { write: m[1] === 'of', hooksRead: false }); if (t) return t; }
+      continue;
+    }
+    const inPlace = (cmd === 'sed' && ws.some((x) => x === '--in-place' || x.startsWith('--in-place=') || /^-[A-Za-z]*i/.test(x) && !x.startsWith('--')))
+      || (cmd === 'perl' && ws.some((x) => /^-[A-Za-z]*i/.test(x) && !x.startsWith('--')))
+      || (cmd === 'awk' && ws.some((x, k) => x === '-i' && ws[k + 1] === 'inplace'));
+    const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd) || inPlace;
     if (read || write) {
       const operands = classifyOperands(cmd, ws.slice(1));
       for (const arg of operands.paths) {

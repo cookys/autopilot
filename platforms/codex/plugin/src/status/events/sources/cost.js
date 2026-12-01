@@ -131,6 +131,27 @@ function makeProjectMatcher(project, env, onGitMissing) {
   };
 }
 
+// --project all: no filter; names the project of a row from its cwd (repository name via git, else the directory's own name). Memoised per cwd.
+function makeProjectNamer(env) {
+  const gitEnv = { ...cleanGitEnv(env), LC_ALL: 'C', LANGUAGE: '' };
+  const memo = new Map();
+  const SAFE = /^[A-Za-z0-9._-]{1,64}$/;
+  return function nameOf(cwd) {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
+    if (memo.has(cwd)) return memo.get(cwd);
+    let name = path.basename(cwd);
+    try {
+      if (fs.statSync(cwd).isDirectory()) {
+        const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, env: gitEnv, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        if (common) name = path.basename(common) === '.git' ? path.basename(path.dirname(common)) : path.basename(common);
+      }
+    } catch (_error) { /* not a repository, or git failed: keep the directory name */ }
+    const verdict = SAFE.test(name) ? name : null;
+    memo.set(cwd, verdict);
+    return verdict;
+  };
+}
+
 function read(ctx = {}, window = {}) {
   const events = createCollector(window);
   const files = [];
@@ -149,7 +170,9 @@ function read(ctx = {}, window = {}) {
     const name = path.basename(file);
     const floor = windowFloorMs(window);
     let gitMissing = false;
-    const matches = makeProjectMatcher(project, env, () => { gitMissing = true; });
+    const allProjects = project.all === true;
+    const nameOf = allProjects ? makeProjectNamer(env) : null;
+    const matches = allProjects ? () => true : makeProjectMatcher(project, env, () => { gitMissing = true; });
     const ordinals = new Map(); // byte-identical line -> how many seen so far IN THIS CALL (the `#n` rule)
 
     const res = readLines(file, { parse: true, hints: window.hints, hintPrefix: SOURCE, onLine: (line, info) => {
@@ -183,6 +206,7 @@ function read(ctx = {}, window = {}) {
         const pick = (v, re) => (typeof v === 'string' && re.test(v) ? v : null);
         const FIELDS = { run_id: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, fleet_task: /^[0-9A-HJKMNP-TV-Z]{26}$/, pool: /^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.@-]+)?$/, commit: /^[0-9a-f]{7,64}$/, lane: /^[a-z0-9][a-z0-9._-]{0,63}$/, member: /^[^/\s@]+\/[^/\s@]+\/[^/\s@]+$/ };
         for (const [k, re] of Object.entries(FIELDS)) if (k in row) data[k] = pick(row[k], re); // a row without the key stays without it
+        if (allProjects) data.project = nameOf(row.cwd);
         const runId = data.run_id || null;
         const event = {
           id: `cost.turn:${digest}#${n}`, kind: 'cost.turn', ts, ts_basis: 'source', source: 'costs',

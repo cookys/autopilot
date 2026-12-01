@@ -1991,7 +1991,7 @@ else
   #
   # tmpfs rather than a host bind: the writes are pure diagnostics, must not
   # reach the host, and must not survive the run. `--ro-bind / /` containment is
-  # unchanged; only these two leaf paths become writable, and the credential
+  # unchanged; only these three leaf paths (log, crashes, bin) become writable, and the credential
   # material one level up at ~/.gemini stays read-only and readable.
   AGY_STATE_DIR="${HOME:-/root}/.gemini/antigravity-cli"
   _AGY_HOME_CHECK="$(agy_assert_disposable_home)" || die_precondition "$_AGY_HOME_CHECK"
@@ -2001,7 +2001,9 @@ else
   # bwrap cannot --tmpfs onto a symlink (agy 1.5.2 symlinks parts of this dir): resolve, fail closed outside ~/.gemini.
   AGY_STATE_LOG="$(agy_bind_target "$AGY_STATE_DIR/log")" || die_precondition "$AGY_STATE_LOG"
   AGY_STATE_CRASHES="$(agy_bind_target "$AGY_STATE_DIR/crashes")" || die_precondition "$AGY_STATE_CRASHES"
-  mkdir -p "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" || true
+  # bin/ too: agy rewrites bin/agentapi on every run, so a read-only bin/ makes any run_command fail with EROFS.
+  AGY_STATE_BIN="$(agy_bind_target "$AGY_STATE_DIR/bin")" || die_precondition "$AGY_STATE_BIN"
+  mkdir -p "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" || true
   AGY_EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
   AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
   if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ]; then
@@ -2014,9 +2016,9 @@ else
     printf 'cd %q || exit 9\n' "$AGY_CWD"
     # The prompt travels on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
     # unwraps the `result` event), so there is no argv-size ceiling; the helper prints result.response.
-    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --tmpfs %q --tmpfs %q --unshare-pid --die-with-parent --chdir %q %q --model %q --effort %q --dangerously-skip-permissions --print-timeout %q\n' \
+    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q --unshare-pid --die-with-parent --chdir %q %q --model %q --effort %q --dangerously-skip-permissions --print-timeout %q\n' \
       "$_AUTHOR_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_FILE" \
-      "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" \
+      "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" \
       "$AGY_CWD" "$AGY_BIN" "$MODEL" "$AGY_EFFORT" "$AGY_PRINT_TIMEOUT"
   } > "$RUN_SH"
   chmod +x "$RUN_SH"

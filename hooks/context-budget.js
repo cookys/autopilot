@@ -120,6 +120,14 @@ function normPostCompactWarn(raw) {
   return n;
 }
 
+// Positive integer token count, else null (junk, 0, negatives, fractions are ignored).
+function normWindowOverride(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'string' && !/^\s*\d+\s*$/.test(raw)) return null;
+  const n = typeof raw === 'number' ? raw : Number(raw.trim());
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 function loadConfig() {
   // One parse of context_budget (config + env), shared with the SessionStart budget warning:
   // scripts/lib/config-path.js readContextBudget. seat and post_compact_warn are read here (BL-0271).
@@ -134,10 +142,14 @@ function loadConfig() {
       if (fromConfig) cfg.seat = fromConfig;
       const warn = normPostCompactWarn(cb.post_compact_warn);
       if (warn !== null) cfg.postCompactWarn = warn;
+      const win = normWindowOverride(cb.window);
+      if (win !== null) cfg.windowOverride = win;
     }
   } catch { /* a malformed section keeps session and the default post-compact threshold */ }
   const fromEnv = normSeat(process.env.AUTOPILOT_CONTEXT_BUDGET_SEAT, 'env AUTOPILOT_CONTEXT_BUDGET_SEAT', cfg.warnings);
   if (fromEnv) cfg.seat = fromEnv;
+  const winEnv = normWindowOverride(process.env.AUTOPILOT_CONTEXT_WINDOW);
+  if (winEnv !== null) cfg.windowOverride = winEnv; // env beats config
   const warnEnv = normPostCompactWarn(process.env.AUTOPILOT_CONTEXT_BUDGET_POST_COMPACT_WARN);
   if (warnEnv !== null) cfg.postCompactWarn = warnEnv;
   return cfg;
@@ -484,8 +496,10 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
         if (staleModel !== null) st.knownModel = staleModel;
       }
       cfg = applyModelTiers(st, cfg);
-      const rememberedWindow = Number.isFinite(st.knownWindow) && st.knownWindow > 0
-        ? st.knownWindow : null;
+      // No statusline window: an explicit override (env AUTOPILOT_CONTEXT_WINDOW / context_budget.window) is a KNOWN window.
+      const statusWindow = Number.isFinite(st.knownWindow) && st.knownWindow > 0 ? st.knownWindow : null;
+      const overrideWindow = statusWindow === null && Number.isFinite(cfg.windowOverride) ? cfg.windowOverride : null;
+      const rememberedWindow = statusWindow !== null ? statusWindow : overrideWindow;
       if (rememberedWindow !== null) warnOnce(st, unreachableT2Warning(cfg, rememberedWindow));
       const effCfg = rememberedWindow !== null
         ? tiersForKnownWindow(cfg, rememberedWindow, fleetSeat, acwOf(st, payload))
@@ -508,7 +522,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
           const d = onceFilter(st, cfg, budgetDecision(
             { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
             rememberedWindow !== null
-              ? { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
+              ? { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: overrideWindow !== null ? 'override' : 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
               // Unknown window: no live file, nothing remembered, and observedMax < 200K (200K and
               // 1M are indistinguishable). A user-explicit T2 keeps today's directive behaviour.
               : { ...liveCfg, handoffPath, storeSeat: seatStore, windowUnknown: !cfg.explicitT2 && st.observedMax < BASE_WINDOW },

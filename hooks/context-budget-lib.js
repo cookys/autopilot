@@ -295,6 +295,8 @@ function budgetDecision(state, cfg) {
   // say so — "inferred from observed usage" would be a false claim about a real number.
   const windowClause = cfg.windowSource === 'statusline'
     ? '(statusline)'
+    : cfg.windowSource === 'override'
+      ? '(window set by AUTOPILOT_CONTEXT_WINDOW / context_budget.window)'
     : cfg.windowSource === 'session-window'
       ? '(this session\'s window, read from the statusline earlier)'
       : 'inferred from observed usage';

@@ -27,15 +27,16 @@ const ALL = [];
 after(() => { for (const x of ALL) { try { x.closeAllConnections(); x.close(); } catch (_e) { /* closed */ } } });
 function server(handler) {
   const log = [];
+  const headers = [];
   const srv = http.createServer((req, res) => {
     let raw = ''; req.on('data', (d) => { raw += d; });
     req.on('end', () => {
-      const body = JSON.parse(raw); log.push(body.input);
+      const body = JSON.parse(raw); log.push(body.input); headers.push(req.headers);
       handler(body, res, log);
     });
   });
   ALL.push(srv);
-  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, log, url: `http://127.0.0.1:${srv.address().port}/v1/embeddings` })));
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, log, headers, url: `http://127.0.0.1:${srv.address().port}/v1/embeddings` })));
 }
 const ok = (body, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ data: body.input.map((t) => ({ embedding: vec(t) })) })); };
 const mkEnv = (url, over = {}) => {
@@ -54,6 +55,18 @@ function recallAsync(q, env, cards = CARDS) {
 }
 
 test('threshold constant is pinned', () => { assert.equal(emb.EMBED_THRESHOLD, 0.65); assert.equal(emb.DIMS, 1024); });
+
+test('default URL is the gateway by name (not IP)', () => {
+  assert.equal(emb.DEFAULT_URL, 'http://llm-gw.cookys.org:8780/v1/embeddings');
+});
+
+test('requests carry x-lane: decision-recall for gateway accounting', async () => {
+  const s = await server(ok); const { env } = mkEnv(s.url);
+  await recallAsync(FOUR[0], env);
+  assert.equal(s.headers.length >= 1, true);
+  assert.equal(s.headers[0]['x-lane'], 'decision-recall');
+  s.srv.close();
+});
 
 test('four phrasings hit the answered card; six unrelated do not', async () => {
   const s = await server(ok); const { env } = mkEnv(s.url);

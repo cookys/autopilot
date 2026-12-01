@@ -163,6 +163,22 @@
       "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
     },
     {
+      "name": "context_budget.window",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "context",
+      "type": "integer",
+      "default": null,
+      "readers": [
+        "hooks/context-budget.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.t2_ratio"
+      ],
+      "summary": "Model window in tokens for a seat whose window is not 200K/1M and that has no statusline live file (e.g. 262144). Treated as a known window: T2 = point x t2_ratio. Env AUTOPILOT_CONTEXT_WINDOW wins."
+    },
+    {
       "name": "context_budget.t2_pct_by_seat",
       "kind": "config_key",
       "audience": "user",
@@ -6294,6 +6310,22 @@
       "summary": "Environment override of context_budget.t1 (positive number; beats the config)."
     },
     {
+      "name": "AUTOPILOT_CONTEXT_WINDOW",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": null,
+      "readers": [
+        "hooks/context-budget.js",
+        "hooks/context-budget-lib.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.window"
+      ],
+      "summary": "Environment override of context_budget.window (positive integer tokens; beats the config)."
+    },
+    {
       "name": "AUTOPILOT_CONTEXT_BUDGET_T2",
       "kind": "env",
       "audience": "user",
@@ -8713,6 +8745,34 @@
       "doc": "project/plans/2026-11-03-g37-account-switching.md",
       "relates": [],
       "note": "Set by the account layer in every child env: the alias the child runs as (codeforge G36 reads it for usage attribution)."
+    },
+    {
+      "name": "AUTOPILOT_CLAUDE_LOAD_THRESHOLD",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "70",
+      "readers": [
+        "scripts/lib/pool-mech-route.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_POOL_MECH_ROUTE"
+      ],
+      "summary": "Claude 5H usage percent (0-100) above which implementer, hands, fast-worker and test-runner resolve to grok, then agy, then codex. Beats pool_mech_route.load_route.threshold_pct in routing-table.json (70)."
+    },
+    {
+      "name": "AUTOPILOT_QUOTA_JSON_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/pool-mech-route.js"
+      ],
+      "doc": "docs/scripts-inventory.md",
+      "relates": [],
+      "note": "Test seam: path of a `fleet seats --quota --json` capture that load-aware routing reads instead of running fleet."
     },
     {
       "name": "AUTOPILOT_POOL_MECH_ROUTE",

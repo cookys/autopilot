@@ -11,7 +11,8 @@ NOCFG="/dev/null/nonexistent"
 # run_pool <env assignments...> bash ...   (sandbox env; never the real config)
 run_pool() {
   env -u AUTOPILOT_ACCOUNT -u CLAUDE_CONFIG_DIR -u AUTOPILOT_LANE -u AUTOPILOT_POOL_MECH_ROUTE \
-    -u AUTOPILOT_MECH_ROUTE_EXCLUDE -u AUTOPILOT_POOL_MECH_ROUTE_CONFIG \
+    -u AUTOPILOT_MECH_ROUTE_EXCLUDE -u AUTOPILOT_POOL_MECH_ROUTE_CONFIG -u AUTOPILOT_CLAUDE_LOAD_THRESHOLD \
+    AUTOPILOT_QUOTA_JSON_FILE="$TEST_TMP/no-quota.json" AUTOPILOT_CONFIG_FILE="$TEST_TMP/no-config.json" \
     MODEL_ROUTING_CONFIG_OVERRIDE="${OVERRIDE_FILE:-$NOCFG}" \
     "$@" 2>&1
 }
@@ -92,5 +93,88 @@ OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_POOL_MECH_ROUTE_CONFIG=
 assert_eq "3" "$EC"                              "(e) routed Chinese-model engine + transcript: gate refuses (exit 3)"
 OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/cn-route.json" bash "$SCRIPT" --role hands)"; EC=$?
 assert_eq "0" "$EC"                              "(e) same config without data class: not gated"
+
+# load route (any pool; Claude 5H usage over threshold -> grok first)
+mk() { # mk <file> <pool> <five_hour_pct|null> ...  -> one claude seat row per (pool,pct) pair + a null seat
+  local f="$1"; shift
+  local rows="" sep=""
+  while [[ $# -ge 2 ]]; do
+    rows+="$sep{\"kind\":\"seat\",\"harness\":\"claude\",\"pool\":\"$1\",\"five_hour_pct\":$2}"; sep=","; shift 2
+  done
+  echo "[$rows,{\"kind\":\"harness\",\"harness\":\"agy\",\"pool\":\"gemini\",\"windows\":[{\"kind\":\"five_hour\",\"used_pct\":99}]}]" > "$f"
+}
+
+HIGH="$TEST_TMP/high.json";  mk "$HIGH" poolA 85 poolB 10
+LOW="$TEST_TMP/low.json";    mk "$LOW" poolA 40 poolB 10
+NULLS="$TEST_TMP/null.json"; mk "$NULLS" poolA null poolB null
+EDGE="$TEST_TMP/edge.json";  mk "$EDGE" poolA 70
+echo 'not json' > "$TEST_TMP/bad.json"
+
+# (a) high -> grok for both roles; output carries engine/runner
+for role in implementer fast-worker; do
+  OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role "$role")"
+  assert_contains "$OUT" '"engine":"grok"'         "(a) high usage: $role -> grok"
+  assert_contains "$OUT" '"source":"load-route"'   "(a) high usage: $role source load-route"
+  assert_not_contains "$OUT" '"model":"sonnet"'    "(a) high usage: $role not sonnet"
+done
+
+# (b) low / exactly at threshold / null / unreadable -> sonnet (current behaviour)
+BASE="$(run_pool bash "$SCRIPT" --role implementer)"
+assert_contains "$BASE" '"model":"sonnet"'         "(b) baseline implementer is sonnet"
+for f in "$LOW" "$EDGE" "$NULLS" "$TEST_TMP/bad.json" "$TEST_TMP/missing.json"; do
+  for role in implementer fast-worker; do
+    OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$f" bash "$SCRIPT" --role "$role")"; EC=$?
+    assert_eq "0" "$EC"                            "(b) $(basename "$f") $role exit 0"
+    assert_contains "$OUT" '"model":"sonnet"'      "(b) $(basename "$f") $role stays sonnet"
+  done
+done
+# fleet absent from PATH and no fixture -> sonnet, no hang
+OUT="$(run_pool PATH=/usr/bin:/bin AUTOPILOT_QUOTA_JSON_FILE= bash "$SCRIPT" --role implementer)"; EC=$?
+assert_eq "0" "$EC"                                "(b) fleet unavailable: exit 0"
+
+# (c) threshold is configurable (env, config file); roles outside the list never routed
+OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$LOW" AUTOPILOT_CLAUDE_LOAD_THRESHOLD=30 bash "$SCRIPT" --role implementer)"
+assert_contains "$OUT" '"engine":"grok"'           "(c) env threshold 30 + usage 40 -> grok"
+OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" AUTOPILOT_CLAUDE_LOAD_THRESHOLD=90 bash "$SCRIPT" --role implementer)"
+assert_contains "$OUT" '"model":"sonnet"'          "(c) env threshold 90 + usage 85 -> sonnet"
+for role in reviewer planner researcher; do
+  B="$(run_pool bash "$SCRIPT" --role "$role")"
+  OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role "$role")"
+  assert_eq "$B" "$OUT"                            "(c) high usage: $role unchanged"
+done
+OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --tree)"
+assert_not_contains "$OUT" 'load-route'            "(c) --tree table never load-routed"
+
+# (d) own pool scopes the reading; exclude falls to the next engine; switch off restores sonnet
+OUT="$(run_pool AUTOPILOT_ACCOUNT=poolb AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+assert_contains "$OUT" '"engine":"grok"'           "(d) unknown own pool -> max over all seats"
+mk "$TEST_TMP/own.json" poolb 20 other 90
+OUT="$(run_pool AUTOPILOT_ACCOUNT=poolb AUTOPILOT_QUOTA_JSON_FILE="$TEST_TMP/own.json" bash "$SCRIPT" --role implementer)"
+assert_contains "$OUT" '"model":"sonnet"'          "(d) own pool low (20) beats other pool high (90)"
+OUT="$(run_pool AUTOPILOT_MECH_ROUTE_EXCLUDE=grok AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+assert_contains "$OUT" '"engine":"agy"'            "(d) exclude grok -> agy"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE=0 AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+assert_eq "$BASE" "$OUT"                           "(d) switch off: identical to unrouted output"
+
+# (e) explicit project override row beats the load route
+OVERRIDE_FILE="$TEST_TMP/override.md"
+cat > "$OVERRIDE_FILE" <<'CFG'
+| Role | Model | Mode |
+|------|-------|------|
+| implementer | haiku | default |
+CFG
+OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+assert_contains "$OUT" '"source":"project"'        "(e) project row still wins under high usage"
+assert_contains "$OUT" '"model":"haiku"'           "(e) project row model kept"
+unset OVERRIDE_FILE
+
+# (f) data-class gate still applies to the routed engine
+OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class transcript)"; EC=$?
+assert_eq "0" "$EC"                                "(f) grok + transcript (xai allowed): exit 0"
+assert_contains "$OUT" '"engine":"grok"'           "(f) still routed"
+OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class bogus)"; EC=$?
+assert_eq "3" "$EC"                                "(f) routed + unknown data class: exit 3"
+assert_not_contains "$OUT" '"engine"'              "(f) refused routed output prints no JSON"
+
 
 finalize_test

@@ -10,12 +10,14 @@
  *       when the switch is on, the seat's pool is listed, and the role is mechanical;
  *       exit 1 (no output) otherwise — the caller then uses its normal table.
  *   node pool-mech-route.js route --load --role <role>
- *       same output with source:"load-route": any pool, when the Claude 5H usage read from
- *       `fleet seats --quota --json` is above the threshold (pool_mech_route.load_route; default 70).
- *       Seat rows of harness claude carry five_hour_pct (the HARNESS table has no Claude rows). Own pool's
- *       seats when any has a reading, else the highest over all seats; null is unknown, never 0.
+ *       same output with source:"load-route": any pool, when the own pool's Claude usage read from
+ *       `fleet seats --quota --json` is above the threshold (pool_mech_route.load_route).
+ *       Seat rows of harness claude carry five_hour_pct / seven_day_pct. Own pool's seats only: 5H when any
+ *       has a number (threshold 70), else 7D (threshold 80); the newest reading (quota_written_at_ms) wins.
+ *       Other pools' numbers are never used; unknown own pool or no number -> exit 1; null is unknown, never 0.
  *       Unreadable usage (no fleet, 5 s timeout, bad JSON) -> exit 1. Test seam: AUTOPILOT_QUOTA_JSON_FILE.
- *       Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else routing-table.json load_route.threshold_pct (70).
+ *       Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else routing-table.json load_route.threshold_pct (70);
+ *       7D: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D, else load_route.threshold_7d_pct (80).
  *   node pool-mech-route.js private-model-ok --model <model> [--lane <lane>]
  *       exit 1 when <lane> is a private lane and <model> names a Chinese-model engine; else 0.
  *
@@ -76,6 +78,13 @@ function loadThreshold(lr, env) {
   return t !== null ? t : 70;
 }
 
+function loadThreshold7d(lr, env) {
+  const e = pct(env.AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D);
+  if (e !== null) return e;
+  const t = pct(lr.threshold_7d_pct);
+  return t !== null ? t : 80;
+}
+
 function readQuotaRows(env) {
   let text;
   if (env.AUTOPILOT_QUOTA_JSON_FILE) {
@@ -89,21 +98,35 @@ function readQuotaRows(env) {
   return Array.isArray(rows) ? rows : null;
 }
 
-// Claude 5H used percent, or null when no seat has a numeric reading.
-function claudeFiveHour(rows, pool) {
-  const seats = rows.filter((r) => r && r.kind === 'seat' && r.harness === 'claude'
-    && typeof r.five_hour_pct === 'number' && Number.isFinite(r.five_hour_pct));
+// Newest reading of `field` among the own pool's Claude seats (ordered by quota_written_at_ms, the
+// time that seat's quota numbers were written; missing = oldest; ties and all-missing take the larger
+// value). null when the pool name is unknown or no own-pool seat has a numeric reading.
+function poolReading(rows, pool, field) {
+  if (!pool) return null;
+  const seats = rows.filter((r) => r && r.kind === 'seat' && r.harness === 'claude' && r.pool === pool
+    && typeof r[field] === 'number' && Number.isFinite(r[field]));
   if (!seats.length) return null;
-  const own = pool ? seats.filter((r) => r.pool === pool) : [];
-  return Math.max(...(own.length ? own : seats).map((r) => r.five_hour_pct));
+  const at = (r) => (typeof r.quota_written_at_ms === 'number' ? r.quota_written_at_ms : -Infinity);
+  const best = seats.reduce((a, r) => (at(r) > at(a) || (at(r) === at(a) && r[field] > a[field]) ? r : a));
+  return best[field];
+}
+
+function claudeFiveHour(rows, pool) { return poolReading(rows, pool, 'five_hour_pct'); }
+function claudeSevenDay(rows, pool) { return poolReading(rows, pool, 'seven_day_pct'); }
+
+// Own pool's 5H when it has any number (threshold_pct, 70), else own pool's 7D (threshold_7d_pct, 80).
+function overLoad(lr, env, rows, pool) {
+  const h5 = claudeFiveHour(rows, pool);
+  if (h5 !== null) return h5 > loadThreshold(lr, env);
+  const d7 = claudeSevenDay(rows, pool);
+  return d7 !== null && d7 > loadThreshold7d(lr, env);
 }
 
 function loadRoute(cfg, env, role, lane, rows) {
   const lr = cfg.load_route;
   if (!lr || env.AUTOPILOT_POOL_MECH_ROUTE === '0' || cfg.enabled === false || lr.enabled === false) return null;
   if (!lr.roles.includes(role) || !rows) return null;
-  const used = claudeFiveHour(rows, seatPool(env));
-  if (used === null || !(used > loadThreshold(lr, env))) return null;
+  if (!overLoad(lr, env, rows, seatPool(env))) return null;
   const skip = new Set((env.AUTOPILOT_MECH_ROUTE_EXCLUDE || '').split(',').map((s) => s.trim()).filter(Boolean));
   const priv = isPrivateLane(cfg, lane);
   const pick = lr.engines.find((e) => !skip.has(e.engine) && !skip.has(e.pool)
@@ -144,4 +167,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { route, loadRoute, claudeFiveHour, seatPool, isPrivateLane };
+module.exports = { route, loadRoute, claudeFiveHour, claudeSevenDay, seatPool, isPrivateLane };

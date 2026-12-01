@@ -1,300 +1,310 @@
 {
-  "version": 1,
-  "entries": [
-    {
-      "path": "hooks/tests/leak-guard.test.sh",
-      "category": "private_ip",
-      "reason": "guard test: private-range fixtures are the subject under test"
-    },
-    {
-      "path": "scripts/endpoints.env.example",
-      "category": "private_ip",
-      "reason": "documented example endpoint address kept for operators to copy"
-    },
-    {
-      "path": "platforms/codex/plugin/scripts/endpoints.env.example",
-      "category": "private_ip",
-      "reason": "codex mirror of scripts/endpoints.env.example"
-    },
-    {
-      "path": "hooks/tests/endpoints-cli.test.sh",
-      "category": "private_ip",
-      "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"
-    },
-    {
-      "path": "hooks/tests/resolve-endpoint.test.sh",
-      "category": "private_ip",
-      "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"
-    },
-    {
-      "path": "mods/live/hygiene.test.ts",
-      "category": "home_path",
-      "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
-    },
-    {
-      "path": "mods/live/live.test.ts",
-      "category": "home_path",
-      "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
-    },
-    {
-      "path": "mods/live/review.test.ts",
-      "category": "home_path",
-      "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
-    },
-    {
-      "path": "hooks/tests/distill-scan-incremental.test.sh",
-      "category": "home_path",
-      "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
-    },
-    {
-      "path": "mods/live/live.test.ts",
-      "category": "tmp_claude_path",
-      "reason": "fixture of recorded background-task output; the scanner under test matches the /tmp/claude-<uid> path shape"
-    },
-    {
-      "path": "docs/plans/_archive/2026/10/evidence/2026-10-02-final-panel-kimi-agy-isolation/spike-log.md",
-      "category": "home_path",
-      "reason": "the review-seat name is the bwrap sandbox mount point of the seat home, not a person home directory"
-    },
-    {
-      "path": ".mailmap",
-      "category": "email",
-      "reason": "git author identity used for landing commits; already public in every commit's author field"
-    },
-    {
-      "path": ".claude/skills/foreman-landing-pipeline/templates/hand-brief-common.md",
-      "category": "email",
-      "reason": "git author identity used for landing commits; already public in every commit's author field"
-    },
-    {
-      "path": ".claude/skills/foreman-landing-pipeline/templates/land-brief.md",
-      "category": "email",
-      "reason": "git author identity used for landing commits; already public in every commit's author field"
-    },
-    {
-      "path": "hooks/tests/cloud-fallback.test.sh",
-      "category": "email",
-      "reason": "test fixture: a placeholder .invalid git identity used by the fixture repo, not personal data"
-    },
-    {
-      "path": "hooks/tests/review-jury.test.sh",
-      "category": "email",
-      "reason": "redaction test: userinfo- and email-shaped .invalid strings are the subject under test"
-    },
-    {
-      "path": "hooks/tests/review-jury.test.sh",
-      "category": "home_path",
-      "reason": "redaction test: a PWD=/home/... value that must be kept is the subject under test"
-    },
-    {
-      "path": "scripts/lib/account-alias.test.js",
-      "category": "home_path",
-      "reason": "hash-vector test: fictional /home/<name> fixture paths are the pinned inputs of the sha8 digests"
-    },
-    {
-      "path": "hooks/tests/profile-health.test.sh",
-      "category": "email",
-      "reason": "privacy test: a placeholder .invalid e-mail sentinel is asserted never to appear in output or state"
-    },
-    {
-      "path": "scripts/lib/lane-switch-transcript.js",
-      "category": "home_path",
-      "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
-    },
-    {
-      "path": "scripts/lib/lane-switch-transcript.test.js",
-      "category": "home_path",
-      "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
-    },
-    {
-      "path": "platforms/codex/plugin/scripts/lib/lane-switch-transcript.js",
-      "category": "home_path",
-      "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
-    },
-    {
-      "path": "hooks/dispatch-model-guard-mechanical-reroute.test.js",
-      "category": "host",
-      "reason": "test fixture: internal host labels as fleet seat addresses, subject under test"
-    },
-    {
-      "path": "hooks/fleet-send-work-order-guard.test.js",
-      "category": "host",
-      "reason": "test fixture: internal host labels as fleet seat addresses, subject under test"
-    },
-    {
-      "path": "hooks/owner-question-guard.test.js",
-      "category": "host",
-      "reason": "test fixture: internal host labels as seat allowlist entries, subject under test"
-    },
-    {
-      "path": "hooks/tests/ask-decision-gate.test.sh",
-      "category": "host",
-      "reason": "test fixture: internal host labels as seat addresses and allowlist entries, subject under test"
-    },
-    {
-      "path": "scripts/open-decision-attach-step.test.js",
-      "category": "host",
-      "reason": "test fixture: internal host labels as executor addresses, subject under test"
-    },
-    {
-      "path": "hooks/lib/ask-guard.js",
-      "category": "host",
-      "reason": "code: default allow_members seat list carries internal host labels by design"
-    },
-    {
-      "path": "hooks/lib/owner-question-rules.js",
-      "category": "host",
-      "reason": "code: default seat allowlist carries internal host labels by design"
-    },
-    {
-      "path": "platforms/codex/plugin/hooks/lib/ask-guard.js",
-      "category": "host",
-      "reason": "codex mirror of hooks/lib/ask-guard.js"
-    },
-    {
-      "path": "platforms/codex/plugin/hooks/lib/owner-question-rules.js",
-      "category": "host",
-      "reason": "codex mirror of hooks/lib/owner-question-rules.js"
-    },
-    {
-      "path": ".hippo/bodies/d122a61783e1be8e5a34d3eedcdd66cdfb7d8dcdfaab82f2667e3d2f56a00d2a.md",
-      "category": "host",
-      "reason": "historical hippo record: host labels are part of the recorded ops fact"
-    },
-    {
-      "path": ".hippo/ops/01M7RP3R55RJT010036DWEGDN7.jsonl",
-      "category": "host",
-      "reason": "historical hippo ops record: host labels are part of the recorded fact"
-    },
-    {
-      "path": ".hippo/ops/01M7RQQFP90N2M467MZ368ME2J.jsonl",
-      "category": "host",
-      "reason": "historical hippo ops record: host labels are part of the recorded fact"
-    },
-    {
-      "path": ".hippo/ops/01M7TEDGDASB2F009NE3NHN2AS.jsonl",
-      "category": "host",
-      "reason": "historical hippo ops record: host labels are part of the recorded fact"
-    },
-    {
-      "path": ".hippo/records/01M7TEDGDASB2F009NE3NHN2AS.md",
-      "category": "host",
-      "reason": "historical hippo record: host labels are part of the recorded ops fact"
-    },
-    {
-      "path": "project/backlog/BACKLOG.md",
-      "category": "host",
-      "reason": "backlog rows reference internal host labels as facts; not credentials"
-    },
-    {
-      "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T201802.776Z.txt",
-      "category": "host",
-      "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
-    },
-    {
-      "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T184537.564Z.txt",
-      "category": "host",
-      "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
-    },
-    {
-      "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T180701.546Z.txt",
-      "category": "host",
-      "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
-    },
-    {
-      "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T040111.553Z.txt",
-      "category": "host",
-      "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
-    },
-    {
-      "path": "hooks/pm-intake-hooks.test.js",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "hooks/tests/decision-verify.test.sh",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "hooks/tests/open-decision-pm-only.test.sh",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "hooks/tests/past-reference-recall.test.js",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "hooks/tests/pm-resume-cache.test.js",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "hooks/tests/pm-resume-handoff.test.js",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "mods/live/addrcomplete.test.ts",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "mods/live/pages/metering.test.ts",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "mods/live/pages/spend-scroll.test.ts",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "mods/live/v5-meter-mounted.test.ts",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": "mods/live/v74-spend-scroll-mounted.test.ts",
-      "category": "host",
-      "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
-    },
-    {
-      "path": ".hippo/bodies/16f3cd9fa5943c34784bc2d944576b6272a778b7fa2b51a854cbc09a72d38680.md",
-      "category": "host",
-      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
-    },
-    {
-      "path": ".hippo/ops/01M8B6T88VNXQAN6KRSASG4KEE.jsonl",
-      "category": "host",
-      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
-    },
-    {
-      "path": ".hippo/ops/01M8KH51622B8X65FM35FKRMZM.jsonl",
-      "category": "host",
-      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
-    },
-    {
-      "path": ".hippo/records/01M8KH51622B8X65FM35FKRMZM.md",
-      "category": "host",
-      "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
-    },
-    {
-      "path": ".hippo/records/01M8M9GQ0GMN1885GXHCWYNJW2.md",
-      "category": "host",
-      "reason": "historical hippo record: host labels are part of the recorded ops fact"
-    },
-    {
-      "path": ".hippo/bodies/22dc862050fb28c1c37a3f13e03719d0b5558329a078522af2fe50cf2ef8cfc6.md",
-      "category": "host",
-      "reason": "historical hippo record: host labels are part of the recorded ops fact"
-    },
-    {
-      "path": ".hippo/bodies/e9f54c27ecdfa15e19d81150add4c42da8fc5f284b92be38745e3c7ebbcea39c.md",
-      "category": "host",
-      "reason": "historical hippo record: host labels are part of the recorded ops fact"
-    }
-  ]
+ "version": 1,
+ "entries": [
+  {
+   "path": "hooks/tests/leak-guard.test.sh",
+   "category": "private_ip",
+   "reason": "guard test: private-range fixtures are the subject under test"
+  },
+  {
+   "path": "scripts/endpoints.env.example",
+   "category": "private_ip",
+   "reason": "documented example endpoint address kept for operators to copy"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/endpoints.env.example",
+   "category": "private_ip",
+   "reason": "codex mirror of scripts/endpoints.env.example"
+  },
+  {
+   "path": "hooks/tests/endpoints-cli.test.sh",
+   "category": "private_ip",
+   "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"
+  },
+  {
+   "path": "hooks/tests/resolve-endpoint.test.sh",
+   "category": "private_ip",
+   "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"
+  },
+  {
+   "path": "mods/live/hygiene.test.ts",
+   "category": "home_path",
+   "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
+  },
+  {
+   "path": "mods/live/live.test.ts",
+   "category": "home_path",
+   "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
+  },
+  {
+   "path": "mods/live/review.test.ts",
+   "category": "home_path",
+   "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
+  },
+  {
+   "path": "hooks/tests/distill-scan-incremental.test.sh",
+   "category": "home_path",
+   "reason": "fixture of recorded real output; assertions depend on the /home/<name> path shape (width, wrapping, prefix handling)"
+  },
+  {
+   "path": "mods/live/live.test.ts",
+   "category": "tmp_claude_path",
+   "reason": "fixture of recorded background-task output; the scanner under test matches the /tmp/claude-<uid> path shape"
+  },
+  {
+   "path": "docs/plans/_archive/2026/10/evidence/2026-10-02-final-panel-kimi-agy-isolation/spike-log.md",
+   "category": "home_path",
+   "reason": "the review-seat name is the bwrap sandbox mount point of the seat home, not a person home directory"
+  },
+  {
+   "path": ".mailmap",
+   "category": "email",
+   "reason": "git author identity used for landing commits; already public in every commit's author field"
+  },
+  {
+   "path": ".claude/skills/foreman-landing-pipeline/templates/hand-brief-common.md",
+   "category": "email",
+   "reason": "git author identity used for landing commits; already public in every commit's author field"
+  },
+  {
+   "path": ".claude/skills/foreman-landing-pipeline/templates/land-brief.md",
+   "category": "email",
+   "reason": "git author identity used for landing commits; already public in every commit's author field"
+  },
+  {
+   "path": "hooks/tests/cloud-fallback.test.sh",
+   "category": "email",
+   "reason": "test fixture: a placeholder .invalid git identity used by the fixture repo, not personal data"
+  },
+  {
+   "path": "hooks/tests/review-jury.test.sh",
+   "category": "email",
+   "reason": "redaction test: userinfo- and email-shaped .invalid strings are the subject under test"
+  },
+  {
+   "path": "hooks/tests/review-jury.test.sh",
+   "category": "home_path",
+   "reason": "redaction test: a PWD=/home/... value that must be kept is the subject under test"
+  },
+  {
+   "path": "scripts/lib/account-alias.test.js",
+   "category": "home_path",
+   "reason": "hash-vector test: fictional /home/<name> fixture paths are the pinned inputs of the sha8 digests"
+  },
+  {
+   "path": "hooks/tests/profile-health.test.sh",
+   "category": "email",
+   "reason": "privacy test: a placeholder .invalid e-mail sentinel is asserted never to appear in output or state"
+  },
+  {
+   "path": "scripts/lib/lane-switch-transcript.js",
+   "category": "home_path",
+   "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
+  },
+  {
+   "path": "scripts/lib/lane-switch-transcript.test.js",
+   "category": "home_path",
+   "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/lib/lane-switch-transcript.js",
+   "category": "home_path",
+   "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
+  },
+  {
+   "path": "hooks/dispatch-model-guard-mechanical-reroute.test.js",
+   "category": "host",
+   "reason": "test fixture: internal host labels as fleet seat addresses, subject under test"
+  },
+  {
+   "path": "hooks/fleet-send-work-order-guard.test.js",
+   "category": "host",
+   "reason": "test fixture: internal host labels as fleet seat addresses, subject under test"
+  },
+  {
+   "path": "hooks/owner-question-guard.test.js",
+   "category": "host",
+   "reason": "test fixture: internal host labels as seat allowlist entries, subject under test"
+  },
+  {
+   "path": "hooks/tests/ask-decision-gate.test.sh",
+   "category": "host",
+   "reason": "test fixture: internal host labels as seat addresses and allowlist entries, subject under test"
+  },
+  {
+   "path": "scripts/open-decision-attach-step.test.js",
+   "category": "host",
+   "reason": "test fixture: internal host labels as executor addresses, subject under test"
+  },
+  {
+   "path": "hooks/lib/ask-guard.js",
+   "category": "host",
+   "reason": "code: default allow_members seat list carries internal host labels by design"
+  },
+  {
+   "path": "hooks/lib/owner-question-rules.js",
+   "category": "host",
+   "reason": "code: default seat allowlist carries internal host labels by design"
+  },
+  {
+   "path": "platforms/codex/plugin/hooks/lib/ask-guard.js",
+   "category": "host",
+   "reason": "codex mirror of hooks/lib/ask-guard.js"
+  },
+  {
+   "path": "platforms/codex/plugin/hooks/lib/owner-question-rules.js",
+   "category": "host",
+   "reason": "codex mirror of hooks/lib/owner-question-rules.js"
+  },
+  {
+   "path": ".hippo/bodies/d122a61783e1be8e5a34d3eedcdd66cdfb7d8dcdfaab82f2667e3d2f56a00d2a.md",
+   "category": "host",
+   "reason": "historical hippo record: host labels are part of the recorded ops fact"
+  },
+  {
+   "path": ".hippo/ops/01M7RP3R55RJT010036DWEGDN7.jsonl",
+   "category": "host",
+   "reason": "historical hippo ops record: host labels are part of the recorded fact"
+  },
+  {
+   "path": ".hippo/ops/01M7RQQFP90N2M467MZ368ME2J.jsonl",
+   "category": "host",
+   "reason": "historical hippo ops record: host labels are part of the recorded fact"
+  },
+  {
+   "path": ".hippo/ops/01M7TEDGDASB2F009NE3NHN2AS.jsonl",
+   "category": "host",
+   "reason": "historical hippo ops record: host labels are part of the recorded fact"
+  },
+  {
+   "path": ".hippo/records/01M7TEDGDASB2F009NE3NHN2AS.md",
+   "category": "host",
+   "reason": "historical hippo record: host labels are part of the recorded ops fact"
+  },
+  {
+   "path": "project/backlog/BACKLOG.md",
+   "category": "host",
+   "reason": "backlog rows reference internal host labels as facts; not credentials"
+  },
+  {
+   "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T201802.776Z.txt",
+   "category": "host",
+   "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
+  },
+  {
+   "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T184537.564Z.txt",
+   "category": "host",
+   "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
+  },
+  {
+   "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T180701.546Z.txt",
+   "category": "host",
+   "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
+  },
+  {
+   "path": "hooks/tests/fixtures/pending-replies-verbatim/2026-11-21T040111.553Z.txt",
+   "category": "host",
+   "reason": "verbatim transcript fixture: internal host labels inside the operator panel excerpts are the subject under test"
+  },
+  {
+   "path": "hooks/pm-intake-hooks.test.js",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "hooks/tests/decision-verify.test.sh",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "hooks/tests/open-decision-pm-only.test.sh",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "hooks/tests/past-reference-recall.test.js",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "hooks/tests/pm-resume-cache.test.js",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "hooks/tests/pm-resume-handoff.test.js",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "mods/live/addrcomplete.test.ts",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "mods/live/pages/metering.test.ts",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "mods/live/pages/spend-scroll.test.ts",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "mods/live/v5-meter-mounted.test.ts",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": "mods/live/v74-spend-scroll-mounted.test.ts",
+   "category": "host",
+   "reason": "test fixture: host and seat names are synthetic input to the code under test, not a statement about the live fleet"
+  },
+  {
+   "path": ".hippo/bodies/16f3cd9fa5943c34784bc2d944576b6272a778b7fa2b51a854cbc09a72d38680.md",
+   "category": "host",
+   "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+  },
+  {
+   "path": ".hippo/ops/01M8B6T88VNXQAN6KRSASG4KEE.jsonl",
+   "category": "host",
+   "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+  },
+  {
+   "path": ".hippo/ops/01M8KH51622B8X65FM35FKRMZM.jsonl",
+   "category": "host",
+   "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+  },
+  {
+   "path": ".hippo/records/01M8KH51622B8X65FM35FKRMZM.md",
+   "category": "host",
+   "reason": "append-only hippo record: its reported_by / Source line holds the original seat address and may not be edited or removed (hippo guard op-deleted)"
+  },
+  {
+   "path": ".hippo/records/01M8M9GQ0GMN1885GXHCWYNJW2.md",
+   "category": "host",
+   "reason": "historical hippo record: host labels are part of the recorded ops fact"
+  },
+  {
+   "path": ".hippo/bodies/22dc862050fb28c1c37a3f13e03719d0b5558329a078522af2fe50cf2ef8cfc6.md",
+   "category": "host",
+   "reason": "historical hippo record: host labels are part of the recorded ops fact"
+  },
+  {
+   "path": ".hippo/bodies/e9f54c27ecdfa15e19d81150add4c42da8fc5f284b92be38745e3c7ebbcea39c.md",
+   "category": "host",
+   "reason": "historical hippo record: host labels are part of the recorded ops fact"
+  },
+  {
+   "path": "scripts/lib/decision-recall-embed.js",
+   "category": "private_ip",
+   "reason": "回退路徑註解:gateway 不可用時直連 embedding 服務的 LAN 位址(operators 回退用,同 endpoints.env.example 類例)"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/lib/decision-recall-embed.js",
+   "category": "private_ip",
+   "reason": "codex 鏡像:回退路徑註解同主檔(gateway 不可用時直連 embedding 服務的 LAN 位址,operators 回退用)"
+  }
+ ]
 }

@@ -3,7 +3,7 @@
 //   makeBackend({ env, keyword }) -> similarity(queryText, candidateTexts[], ctx{notes}) -> number[]
 // Scores are on decision-recall's THRESHOLD scale (0.4 = hit): cosine >= EMBED_THRESHOLD maps to the cosine itself,
 // below it maps linearly under 0.4, so embedding and keyword scores can be mixed in one ranking.
-// Endpoint (hangar, fleet-internal only, OpenAI-compatible): POST {model:"bge-m3", input:[...]} -> data[].embedding (1024 dims).
+// Endpoint (gateway llm-gw.cookys.org:8780, x-lane 記帳; fallback 回退: 直連 http://192.168.101.25:8078/v1/embeddings): POST {model:"bge-m3", input:[...]} -> data[].embedding (1024 dims).
 // Config: decision_recall_embed_url (env AUTOPILOT_DECISION_RECALL_EMBED_URL overrides); AUTOPILOT_DECISION_RECALL_EMBED=off -> keywords.
 // The HTTP call is made synchronously through a spawnSync'd node child (no shell). Total budget TOTAL_BUDGET_MS including indexing.
 // Vector cache: $XDG_RUNTIME_DIR (else os.tmpdir())/autopilot/decision-recall-embed.json, key = sha256(text)[0:16], 0600, tmp + rename.
@@ -14,7 +14,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const DEFAULT_URL = 'http://192.168.101.25:8078/v1/embeddings';
+const DEFAULT_URL = 'http://llm-gw.cookys.org:8780/v1/embeddings';
+const LANE_HEADER = { 'x-lane': 'decision-recall' }; // gateway 用量記帳鍵（lane:decision-recall）；值不可含冒號
 const MODEL = 'bge-m3';
 const DIMS = 1024;
 const BATCH = 12; // brief allows 64, but the live endpoint costs ~70 ms/text (64 texts ~ 2.9 s > the 1.5 s call timeout)
@@ -31,7 +32,7 @@ const http = require('http'); const { URL } = require('url');
 let raw = ''; process.stdin.on('data', (d) => { raw += d; });
 process.stdin.on('end', () => {
   const { url, body } = JSON.parse(raw); const u = new URL(url);
-  const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
+  const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...${JSON.stringify(LANE_HEADER)} } }, (res) => {
     let out = ''; res.setEncoding('utf8'); res.on('data', (d) => { out += d; });
     res.on('end', () => { process.stdout.write(JSON.stringify({ status: res.statusCode, body: out })); });
   });

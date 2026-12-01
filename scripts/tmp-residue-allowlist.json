@@ -1,547 +1,552 @@
 {
-  "_comment": "Gate allowlist for scripts/check-tmp-residue-registry.js. entries[]: {file, match?, reason}. `match` is a substring of the occurrence's source line (omitted = the whole file); line numbers are never used. Every entry needs a reason. Entries with pending_registry:true name a real temp prefix that is not yet in scripts/lib/tmp-residue-registry.json (it is the only registration source); they are temporary and move into the registry. A whole-repo scan reports entries that match no occurrence (allowlist_stale).",
-  "version": 1,
-  "entries": [
-    {
-      "file": "hooks/depth0-delegate-gate.js",
-      "match": "session scratchpad（$TMPDIR/claude-*/<sid>/）",
-      "reason": "Hint message names the session scratchpad path; it allocates nothing."
-    },
-    {
-      "file": "hooks/subagent-budget.js",
-      "match": "const tmpDir = os.tmpdir();",
-      "reason": "Read-only containment check for a brief's prompt-file path; it allocates nothing."
-    },
-    {
-      "file": "hooks/_shared/fleet-seat.js",
-      "match": "base.startsWith('/tmp/')",
-      "reason": "Comparison rejects a shared temp-root path; it allocates nothing."
-    },
-    {
-      "file": "scripts/bg-quiet.sh",
-      "match": "WATCH_ERR_FILE=\"$(mktemp)\"",
-      "reason": "Bare mktemp captures watch stderr and is explicitly removed immediately after reading it."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "_ep_dir=",
-      "reason": "Selects the evidence output parent; the assignment itself allocates nothing and run IDs can be supplied by callers."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "_local_wt_base=",
-      "reason": "Selects a parent passed to local-sandbox-parent.js; this assignment allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "_scratch_parent=",
-      "reason": "Resolves the registered autopilot-local-sbx-* worktree parent through local-sandbox-parent.js; the scratch child uses the registered dispatch-hetero-* prefix."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "SCRATCH_REJECTED_FILE=",
-      "reason": "Constructs a rejected-run evidence path in the dispatch runs directory (or configured fallback); this assignment allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "_ccshim_env_parent=\"${TMPDIR",
-      "reason": "Selects the parent for the registered dispatch-hetero-ccshim-env-* directory; this assignment allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "CCSHIM_ENV_DIR=\"$(umask",
-      "reason": "Allocates the registered dispatch-hetero-* prefix under the selected temp or sandbox parent; worker and dispatch cleanup remove it."
-    },
-    {
-      "file": "scripts/lib/account-fixtures/shim-install.js",
-      "match": "g37-fix-",
-      "reason": "Test-only fixture builder: makeFixture() returns a cleanup() that every caller runs (tests call fx.cleanup() at the end); the root holds only FAKE- tokens and a decoy."
-    },
-    {
-      "file": "scripts/affected-suites.js",
-      "match": "autopilot-no-accounts-",
-      "reason": "A path that is deliberately never created (the pinned AUTOPILOT_ACCOUNTS_DIR for the run: it must not exist, so wired claude callers take their no-registry path); nothing to clean up."
-    },
-    {
-      "file": "scripts/check-tmp-residue-registry.js",
-      "reason": "The gate's own detection regexes and self-test fixtures name temp constructs as text; its self-test directory is removed in a finally block."
-    },
-    {
-      "file": "scripts/lib/tmp-residue.js",
-      "reason": "Registry reader: resolves the temp root (opts.tmpdir / TMPDIR / os.tmpdir()) to list and classify entries; it allocates nothing."
-    },
-    {
-      "file": "hooks/exec-boundary.js",
-      "reason": "Path policy: lists the temp roots as sanctioned execution roots; creates nothing."
-    },
-    {
-      "file": "hooks/foreman-guard.js",
-      "reason": "Path policy: expands $TMPDIR and compares against /tmp for the close-out rm allowance; creates nothing."
-    },
-    {
-      "file": "scripts/lib/prune-tmp-residue.sh",
-      "match": "[ -d \"${TMPDIR:-/tmp}\" ]",
-      "reason": "Only checks that the temp root exists before delegating to tmp-residue.js prune (registry-driven); allocates nothing."
-    },
-    {
-      "file": "scripts/lib/grok-effort.sh",
-      "match": "cd \"${TMPDIR",
-      "reason": "Uses the temp root as the probe's working directory; allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "autopilot-managed-codex-home-*)",
-      "reason": "Case-pattern guard that restricts rm -rf to the registered (test-lockgated) autopilot-managed-codex-home-* family; allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "mktemp -d \"${SANDBOX_TMP}/autopilot-managed-codex-home-XXXXXX\"",
-      "reason": "Allocates the registered (test-lockgated) autopilot-managed-codex-home-* prefix inside the bwrap sandbox scratch dir; the ${SANDBOX_TMP}/ root shape is not prefix-extractable by the gate. Removed by cleanup_managed_codex_home after the worker and in abort_dispatch."
-    },
-    {
-      "file": "src/runners/kimi.js",
-      "match": "options.cwd || os.tmpdir()",
-      "reason": "os.tmpdir() as the spawned CLI's default working directory; allocates nothing."
-    },
-    {
-      "file": "src/runners/kimi.js",
-      "match": "options.probeCwd || os.tmpdir()",
-      "reason": "os.tmpdir() as the probe CLI's default working directory; allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-review.sh",
-      "match": "SALVAGE_BLOCK=\"\"",
-      "reason": "Only a trailing comment mentions mktemp; the real allocation is covered by an EXIT trap."
-    },
-    {
-      "file": "scripts/dispatch-consult.sh",
-      "match": "_MKT_SFX=",
-      "reason": "Builds the six-X mktemp suffix; the allocation on the next line uses the registered dispatch-consult- prefix."
-    },
-    {
-      "file": "src/engine/autopilot-engine.js",
-      "match": "os.tmpdir(), prefix))",
-      "reason": "Shared allocator: both callers pass a registered prefix (autopilot-review-loop-, autopilot-repair-prompt-) and the owner disposes the directory (phase 2)."
-    },
-    {
-      "file": "scripts/probe-mutation.js",
-      "match": "mkdtempSync(tempDirPrefix)",
-      "reason": "Prefix is the probe-mutation- constant on the previous lines (registered in scripts/lib/tmp-residue-registry.json as kind worktree); the directory is a git worktree removed by the script."
-    },
-    {
-      "file": "scripts/benchmark-hook-multiplexer.js",
-      "match": "home-base-",
-      "reason": "Child of scratchRoot, which is the registered hook-multiplexer-benchmark-* directory, not a direct temp-root entry."
-    },
-    {
-      "file": "scripts/benchmark-hook-multiplexer.js",
-      "match": "home-candidate-",
-      "reason": "Child of scratchRoot, which is the registered hook-multiplexer-benchmark-* directory, not a direct temp-root entry."
-    },
-    {
-      "file": "scripts/engine-qualify.js",
-      "match": "impl-live-${caseSpec",
-      "reason": "Child of workRoot (impl-qualify-live-, registered in scripts/lib/tmp-residue-registry.json), not a direct temp-root entry."
-    },
-    {
-      "file": "scripts/engine-qualify.js",
-      "match": "impl-wt-${caseSpec",
-      "reason": "Per-case --worktree-parent under workRoot (impl-qualify-live-, registered in scripts/lib/tmp-residue-registry.json), not a direct temp-root entry; examsandbox."
-    },
-    {
-      "file": "scripts/lib/test-integrity-l1.py",
-      "match": "prefix=\"autopilot-l1-\"",
-      "reason": "Python allocation; the worktree root is removed with shutil.rmtree in the finally block of the same function."
-    },
-    {
-      "file": "scripts/lib/test-integrity-l1.py",
-      "match": "prefix=\"l1-\"",
-      "reason": "Child of the autopilot-l1- worktree root, not a direct temp-root entry."
-    },
-    {
-      "file": "scripts/bench-engine-capability.sh",
-      "match": "TEMP_STORE_DIR=",
-      "reason": "Bare mktemp -d; removed by cleanup() under a top-level `trap cleanup EXIT` (unguarded reference, so rule b does not recognise it)."
-    },
-    {
-      "file": "scripts/completeness-scan.sh",
-      "match": "TMPF=",
-      "reason": "Bare mktemp; `trap 'rm -f \"$TMPF\"' EXIT` is installed on the very next line."
-    },
-    {
-      "file": "scripts/distill-sync-setup.sh",
-      "match": "tmp=\"$(mktemp)\"",
-      "reason": "Bare mktemp; consumed by `mv \"$tmp\" \"$gi\"` in the same branch."
-    },
-    {
-      "file": "scripts/ladder-run.sh",
-      "match": "mktemp)",
-      "reason": "Bare mktemp; every path removes or mv-consumes it explicitly (rm -f / mv on success and failure); no trap."
-    },
-    {
-      "file": "scripts/preflight-release.sh",
-      "match": "out=\"$(mktemp)\"",
-      "reason": "Bare mktemp; removed by `rm -f \"$out\"` after the check."
-    },
-    {
-      "file": "scripts/probe-engine-capability.sh",
-      "match": "PROBE_ERR_FILE=\"$(mktemp)\"",
-      "reason": "Bare mktemp; `trap ... EXIT INT TERM` naming it is installed a few lines later and the normal path rm -f's it."
-    },
-    {
-      "file": "scripts/probe-engine-capability.sh",
-      "match": "PROBE_CWD=\"$(mktemp -d)\"",
-      "reason": "Bare mktemp -d; `trap ... EXIT INT TERM` naming it is installed a few lines later and the normal path rm -rf's it."
-    },
-    {
-      "file": "scripts/probe-engine-capability.sh",
-      "match": "PROBE_ROOT=\"$(mktemp -d)\"",
-      "reason": "Bare mktemp -d; the same `trap ... EXIT INT TERM` (naming PROBE_ROOT) is installed a few lines later and the normal path rm -rf's it."
-    },
-    {
-      "file": "scripts/qualification-sweep.sh",
-      "match": "pd=$(mktemp -d)",
-      "reason": "Bare mktemp -d; removed by rm -rf on both the failure and the success path of the function."
-    },
-    {
-      "file": "scripts/sync-opencode-plugin.sh",
-      "match": "TMP=\"$(mktemp -d)\"",
-      "reason": "Bare mktemp -d; `trap 'rm -rf \"$TMP\"' EXIT` is installed on the next line."
-    },
-    {
-      "file": "scripts/test-doc-drift-gate.sh",
-      "match": "fixture=\"$(mktemp -d)\"",
-      "reason": "Bare mktemp -d; `trap 'rm -rf \"$fixture\"' EXIT` is installed on the next line."
-    },
-    {
-      "file": "scripts/test-grok-effort.sh",
-      "match": "stub_dir=\"$(mktemp -d)\"",
-      "reason": "Bare mktemp -d; the EXIT trap is on the same line, directly after the allocation."
-    },
-    {
-      "file": "scripts/classify-diff-risk.sh",
-      "match": "/classify-diff.",
-      "reason": "Template under ${TEST_TMP:-/tmp}; `trap 'rm -f \"$DIFF_FILE\"' EXIT` is installed on the next line."
-    },
-    {
-      "file": "scripts/dispatch-author.sh",
-      "match": "CNATIVE_CWD=\"$(mktemp -d)\"",
-      "reason": "Bare mktemp -d; removed by cleanup() (EXIT trap) and explicitly after use."
-    },
-    {
-      "file": "scripts/lib/worktree-intent.sh",
-      "match": "$dir/${run}.XXXXXX.tmp",
-      "reason": "Template inside the git common dir's creation-ledger directory, not under the temp root."
-    },
-    {
-      "file": "scripts/reap-dispatch-worktrees.sh",
-      "match": "$inventory_dir/.inventory.",
-      "reason": "Template inside the inventory state directory, not under the temp root; mv-consumed."
-    },
-    {
-      "file": "scripts/reap-dispatch-branches.sh",
-      "match": "$disposition_dir/.disposition.",
-      "reason": "Template inside the disposition state directory, not under the temp root; mv-consumed."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "WT=\"$(mktemp -u -d \"$_wt_template\")\"",
-      "reason": "The template comes from scripts/resolve-repo-placement.js worktree: <main checkout>/.claude/worktrees/<prefix>-<slug>-XXXXXX, or the registered temp prefix only on its temp-dir fallback (no main checkout, or .claude/worktrees cannot be created). The worktree is reaped by the marker/lock reapers, not by this allocation site."
-    },
-    {
-      "file": "scripts/dispatch-foreman.sh",
-      "match": "WT=\"$(mktemp -u -d \"$WT_TEMPLATE\")\"",
-      "reason": "The template comes from scripts/resolve-repo-placement.js worktree: <main checkout>/.claude/worktrees/<prefix>-<slug>-XXXXXX, or the registered temp prefix only on its temp-dir fallback (no main checkout, or .claude/worktrees cannot be created). The worktree is reaped by the marker/lock reapers, not by this allocation site."
-    },
-    {
-      "file": "scripts/dispatch-batch.sh",
-      "match": "INTEG_WT=\"$(mktemp -u -d \"$integ_template\")\"",
-      "reason": "The template comes from scripts/resolve-repo-placement.js worktree: <main checkout>/.claude/worktrees/<prefix>-<slug>-XXXXXX, or the registered temp prefix only on its temp-dir fallback (no main checkout, or .claude/worktrees cannot be created). The worktree is reaped by the marker/lock reapers, not by this allocation site."
-    },
-    {
-      "file": "scripts/resolve-repo-placement.js",
-      "match": "const temp = path.join(os.tmpdir(), name);",
-      "reason": "Prints a template only; the caller allocates. Its name is <prefix>-<slug>-XXXXXX, and the rail prefixes (hetero-, foreman-, batch-integ-) are registered for exactly this fallback."
-    },
-    {
-      "file": "scripts/session-mode.js",
-      "match": "const MASK_LINE =",
-      "reason": "BL-0017 hint text only: the string tells the operator to mask the marker directory with an empty directory they create themselves; this script allocates nothing."
-    },
-    {
-      "file": "hooks/dispatch-model-guard.js",
-      "match": "const MASK_LINE =",
-      "reason": "BL-0017 hint text only (same line as session-mode.js): advisory output, nothing is allocated."
-    },
-    {
-      "file": "scripts/dispatch-author.sh",
-      "match": "blocks non-strict dispatch",
-      "reason": "BL-0017 hint text only inside the precondition_failed message; the dollar-paren is escaped and never executed."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "requires a sealed campaign strict projection",
-      "reason": "BL-0017 hint text only inside the precondition_failed message; the dollar-paren is escaped and never executed."
-    },
-    {
-      "file": "scripts/lib/seed-claude-config.js",
-      "match": "os.tmpdir()",
-      "reason": "Default parent only; the allocation uses the registered claude-config-* prefix. --exec removes the directory on child exit; single-shot callers (dispatch-hetero.sh) remove it themselves."
-    },
-    {
-      "file": "scripts/dispatch-review.sh",
-      "match": "seed-claude-config.js\" --parent",
-      "reason": "Passes the temp root to the seed helper; --exec removes the registered claude-config-* dir when the child exits (the EXIT trap still drops an empty CNATIVE_CFG)."
-    },
-    {
-      "file": "scripts/dispatch-author.sh",
-      "match": "seed-claude-config.js\" --parent",
-      "reason": "Passes the temp root to the seed helper; --exec removes the registered claude-config-* dir when the child exits (the EXIT trap still drops an empty CNATIVE_CFG)."
-    },
-    {
-      "file": "scripts/dispatch-hetero.sh",
-      "match": "seed-claude-config.js\" --parent",
-      "reason": "Passes the temp root to the seed helper; the dir (registered claude-config-*) is removed right after the worker and in cleanup/abort_dispatch."
-    },
-    {
-      "file": "scripts/affected-suites.js",
-      "match": "const t = process.env.TMPDIR || '/tmp'",
-      "reason": "tmpParent() only reads the temp root to choose the parent of the asj.* directories (allocated and removed by runPool); it allocates nothing itself."
-    },
-    {
-      "file": "scripts/lib/repo-identity.sh",
-      "match": "[ -n \"${TMPDIR:-}\" ] || return 0",
-      "reason": "runs_tmpdir_ensure only tests whether the user's TMPDIR exists before delegating its creation to scripts/lib/runtime-paths.js; it allocates no temp path of its own."
-    },
-    {
-      "file": "scripts/lib/repo-identity.sh",
-      "match": "[ -k \"$TMPDIR\" ]",
-      "reason": "runs_tmpdir_ensure only tests whether the user's TMPDIR is a root-owned sticky shared root before delegating its check to scripts/lib/runtime-paths.js; it allocates nothing."
-    },
-    {
-      "file": "scripts/lib/bash-launch-rules.js",
-      "match": "os.tmpdir()",
-      "reason": "Path policy: resolves the Claude Code session scratchpad root (CLAUDE_CODE_TMPDIR || TMPDIR || os.tmpdir()) to guard recursive rm; allocates nothing."
-    },
-    {
-      "file": "scripts/lib/bash-launch-rules.js",
-      "match": "with paths under the scratchpad or $TMPDIR",
-      "reason": "Guidance text in the rm-wrapped deny message naming $TMPDIR as an allowed standalone rm root; allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-foreman.sh",
-      "match": "Never put rm inside",
-      "reason": "Rule text in the foreman protocol.md template naming $TMPDIR as an allowed standalone rm root; allocates nothing."
-    },
-    {
-      "file": "scripts/lib/plan-review-normalize.js",
-      "match": "os.tmpdir()",
-      "reason": "Redaction policy: reads OS temp root prefix to replace absolute temp paths with <tmp> in persisted plan-review artifacts; allocates nothing."
-    },
-    {
-      "file": "scripts/lib/plan-review-normalize.js",
-      "match": "process.env.TMPDIR",
-      "reason": "Redaction policy: reads TMPDIR prefix to replace absolute temp paths with <tmp> in persisted plan-review artifacts; allocates nothing."
-    },
-    {
-      "file": "scripts/open-decision.js",
-      "match": "const SCRATCH_ROOTS = [",
-      "reason": "Read-only path prefix test (is the repo under a scratch root, so the card store skips it); nothing is allocated or written under these prefixes."
-    },
-    {
-      "file": "scripts/probes/p1.sh",
-      "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
-      "reason": "Probe fixture directory removed by the following EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p1.sh",
-      "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p1.sh",
-      "match": "export HOME=\"$TMPDIR_PROBE/home\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p1.sh",
-      "match": "cat > \"$TMPDIR_PROBE/valid.md\" <<'EOF'",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p1.sh",
-      "match": "node \"$LINT\" \"$TMPDIR_PROBE/valid.md\" >/dev/null",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p1.sh",
-      "match": "cat > \"$TMPDIR_PROBE/bad.md\" <<'EOF'",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p1.sh",
-      "match": "err=\"$(node \"$LINT\" \"$TMPDIR_PROBE/bad.md\" 2>&1 >/dev/null)\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
-      "reason": "Probe fixture directory removed by the following EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "export HOME=\"$TMPDIR_PROBE/home\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "TEST_REPO=\"$TMPDIR_PROBE/repo\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "RECEIPT=\"$TMPDIR_PROBE/p2.freeze-receipt.json\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "FLEET_LOG=\"$TMPDIR_PROBE/fleet.log\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "FLEET_STATE=\"$TMPDIR_PROBE/fleet-tasks.json\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "STUB_FLEET=\"$TMPDIR_PROBE/fleet-stub.sh\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p2.sh",
-      "match": "BAD_RECEIPT=\"$TMPDIR_PROBE/p2-bad.freeze-receipt.json\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
-      "reason": "Probe fixture directory removed by the following EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "export HOME=\"$TMPDIR_PROBE/home\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "TEST_REPO=\"$TMPDIR_PROBE/repo\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "RECEIPT=\"$TMPDIR_PROBE/p3.freeze-receipt.json\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "FLEET_LOG=\"$TMPDIR_PROBE/fleet.log\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "FLEET_STATE=\"$TMPDIR_PROBE/fleet-tasks.json\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "STUB_FLEET=\"$TMPDIR_PROBE/fleet-stub.sh\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p3.sh",
-      "match": "BAD_RECEIPT=\"$TMPDIR_PROBE/p3-bad.freeze-receipt.json\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p4.sh",
-      "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
-      "reason": "Probe fixture directory removed by the following EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p4.sh",
-      "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p4.sh",
-      "match": "export HOME=\"$TMPDIR_PROBE/home\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "scripts/probes/p4.sh",
-      "match": "STUB_FLEET=\"$TMPDIR_PROBE/fleet-stub.sh\"",
-      "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
-    },
-    {
-      "file": "hooks/claude-home-read-guard.js",
-      "match": "const dir = path.join",
-      "reason": "Read-only lookup of card exception state; allocates nothing."
-    },
-    {
-      "file": "scripts/card-exception-grant.js",
-      "match": "const dir = path.join",
-      "reason": "Selects the parent of card exception state; this line allocates nothing."
-    },
-    {
-      "file": "scripts/dispatch-from-scratch.sh",
-      "match": "TMP_ROOT=",
-      "reason": "Selects the scratch parent; this assignment allocates nothing."
-    },
-    {
-      "file": "scripts/hetero-panel.sh",
-      "match": "BASE_TMP=",
-      "reason": "Selects the scratch parent; this assignment allocates nothing."
-    },
-    {
-      "file": "scripts/lane-ops.sh",
-      "match": "LOG_DIR=",
-      "reason": "Selects the dispatch log parent; this assignment allocates nothing."
-    },
-    {
-      "file": "scripts/plan-sync-run.sh",
-      "match": "tmp=\"$(mktemp -d)\"",
-      "reason": "Bare temporary directory removed by the EXIT trap on this line."
-    },
-    {
-      "file": "scripts/measure-cn-shingle-build.js",
-      "match": "fs.mkdtempSync('/dev/shm/cn-shingle-measure-')",
-      "reason": "Measurement runtime directory outside the temp root, removed in finally."
-    },
-    {
-      "file": "scripts/dispatch-usage-push.sh",
-      "match": "usage_tmp=$(mktemp",
-      "reason": "Allocates the registered dispatch-usage-push. prefix; EXIT trap unlinks it."
-    },
-    {
-      "file": "scripts/hetero-panel.sh",
-      "match": "TMP_WORK=\"$(mktemp",
-      "reason": "Allocates the registered hetero-panel. prefix; EXIT trap removes it."
-    },
-    {
-      "file": "scripts/hetero-panel.sh",
-      "match": "OUT_DIR=\"$(mktemp",
-      "reason": "Allocates the registered hetero-panel-out. evidence prefix; the receipts directory is kept on purpose."
-    }
-  ]
+ "_comment": "Gate allowlist for scripts/check-tmp-residue-registry.js. entries[]: {file, match?, reason}. `match` is a substring of the occurrence's source line (omitted = the whole file); line numbers are never used. Every entry needs a reason. Entries with pending_registry:true name a real temp prefix that is not yet in scripts/lib/tmp-residue-registry.json (it is the only registration source); they are temporary and move into the registry. A whole-repo scan reports entries that match no occurrence (allowlist_stale).",
+ "version": 1,
+ "entries": [
+  {
+   "file": "hooks/depth0-delegate-gate.js",
+   "match": "session scratchpad（$TMPDIR/claude-*/<sid>/）",
+   "reason": "Hint message names the session scratchpad path; it allocates nothing."
+  },
+  {
+   "file": "hooks/subagent-budget.js",
+   "match": "const tmpDir = os.tmpdir();",
+   "reason": "Read-only containment check for a brief's prompt-file path; it allocates nothing."
+  },
+  {
+   "file": "hooks/_shared/fleet-seat.js",
+   "match": "base.startsWith('/tmp/')",
+   "reason": "Comparison rejects a shared temp-root path; it allocates nothing."
+  },
+  {
+   "file": "scripts/bg-quiet.sh",
+   "match": "WATCH_ERR_FILE=\"$(mktemp)\"",
+   "reason": "Bare mktemp captures watch stderr and is explicitly removed immediately after reading it."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_ep_dir=",
+   "reason": "Selects the evidence output parent; the assignment itself allocates nothing and run IDs can be supplied by callers."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_local_wt_base=",
+   "reason": "Selects a parent passed to local-sandbox-parent.js; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_scratch_parent=",
+   "reason": "Resolves the registered autopilot-local-sbx-* worktree parent through local-sandbox-parent.js; the scratch child uses the registered dispatch-hetero-* prefix."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "SCRATCH_REJECTED_FILE=",
+   "reason": "Constructs a rejected-run evidence path in the dispatch runs directory (or configured fallback); this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_ccshim_env_parent=\"${TMPDIR",
+   "reason": "Selects the parent for the registered dispatch-hetero-ccshim-env-* directory; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "CCSHIM_ENV_DIR=\"$(umask",
+   "reason": "Allocates the registered dispatch-hetero-* prefix under the selected temp or sandbox parent; worker and dispatch cleanup remove it."
+  },
+  {
+   "file": "scripts/lib/account-fixtures/shim-install.js",
+   "match": "g37-fix-",
+   "reason": "Test-only fixture builder: makeFixture() returns a cleanup() that every caller runs (tests call fx.cleanup() at the end); the root holds only FAKE- tokens and a decoy."
+  },
+  {
+   "file": "scripts/affected-suites.js",
+   "match": "autopilot-no-accounts-",
+   "reason": "A path that is deliberately never created (the pinned AUTOPILOT_ACCOUNTS_DIR for the run: it must not exist, so wired claude callers take their no-registry path); nothing to clean up."
+  },
+  {
+   "file": "scripts/check-tmp-residue-registry.js",
+   "reason": "The gate's own detection regexes and self-test fixtures name temp constructs as text; its self-test directory is removed in a finally block."
+  },
+  {
+   "file": "scripts/lib/tmp-residue.js",
+   "reason": "Registry reader: resolves the temp root (opts.tmpdir / TMPDIR / os.tmpdir()) to list and classify entries; it allocates nothing."
+  },
+  {
+   "file": "hooks/exec-boundary.js",
+   "reason": "Path policy: lists the temp roots as sanctioned execution roots; creates nothing."
+  },
+  {
+   "file": "hooks/foreman-guard.js",
+   "reason": "Path policy: expands $TMPDIR and compares against /tmp for the close-out rm allowance; creates nothing."
+  },
+  {
+   "file": "scripts/lib/prune-tmp-residue.sh",
+   "match": "[ -d \"${TMPDIR:-/tmp}\" ]",
+   "reason": "Only checks that the temp root exists before delegating to tmp-residue.js prune (registry-driven); allocates nothing."
+  },
+  {
+   "file": "scripts/lib/grok-effort.sh",
+   "match": "cd \"${TMPDIR",
+   "reason": "Uses the temp root as the probe's working directory; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "autopilot-managed-codex-home-*)",
+   "reason": "Case-pattern guard that restricts rm -rf to the registered (test-lockgated) autopilot-managed-codex-home-* family; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "mktemp -d \"${SANDBOX_TMP}/autopilot-managed-codex-home-XXXXXX\"",
+   "reason": "Allocates the registered (test-lockgated) autopilot-managed-codex-home-* prefix inside the bwrap sandbox scratch dir; the ${SANDBOX_TMP}/ root shape is not prefix-extractable by the gate. Removed by cleanup_managed_codex_home after the worker and in abort_dispatch."
+  },
+  {
+   "file": "src/runners/kimi.js",
+   "match": "options.cwd || os.tmpdir()",
+   "reason": "os.tmpdir() as the spawned CLI's default working directory; allocates nothing."
+  },
+  {
+   "file": "src/runners/kimi.js",
+   "match": "options.probeCwd || os.tmpdir()",
+   "reason": "os.tmpdir() as the probe CLI's default working directory; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-review.sh",
+   "match": "SALVAGE_BLOCK=\"\"",
+   "reason": "Only a trailing comment mentions mktemp; the real allocation is covered by an EXIT trap."
+  },
+  {
+   "file": "scripts/dispatch-consult.sh",
+   "match": "_MKT_SFX=",
+   "reason": "Builds the six-X mktemp suffix; the allocation on the next line uses the registered dispatch-consult- prefix."
+  },
+  {
+   "file": "src/engine/autopilot-engine.js",
+   "match": "os.tmpdir(), prefix))",
+   "reason": "Shared allocator: both callers pass a registered prefix (autopilot-review-loop-, autopilot-repair-prompt-) and the owner disposes the directory (phase 2)."
+  },
+  {
+   "file": "scripts/probe-mutation.js",
+   "match": "mkdtempSync(tempDirPrefix)",
+   "reason": "Prefix is the probe-mutation- constant on the previous lines (registered in scripts/lib/tmp-residue-registry.json as kind worktree); the directory is a git worktree removed by the script."
+  },
+  {
+   "file": "scripts/benchmark-hook-multiplexer.js",
+   "match": "home-base-",
+   "reason": "Child of scratchRoot, which is the registered hook-multiplexer-benchmark-* directory, not a direct temp-root entry."
+  },
+  {
+   "file": "scripts/benchmark-hook-multiplexer.js",
+   "match": "home-candidate-",
+   "reason": "Child of scratchRoot, which is the registered hook-multiplexer-benchmark-* directory, not a direct temp-root entry."
+  },
+  {
+   "file": "scripts/engine-qualify.js",
+   "match": "impl-live-${caseSpec",
+   "reason": "Child of workRoot (impl-qualify-live-, registered in scripts/lib/tmp-residue-registry.json), not a direct temp-root entry."
+  },
+  {
+   "file": "scripts/engine-qualify.js",
+   "match": "impl-wt-${caseSpec",
+   "reason": "Per-case --worktree-parent under workRoot (impl-qualify-live-, registered in scripts/lib/tmp-residue-registry.json), not a direct temp-root entry; examsandbox."
+  },
+  {
+   "file": "scripts/lib/test-integrity-l1.py",
+   "match": "prefix=\"autopilot-l1-\"",
+   "reason": "Python allocation; the worktree root is removed with shutil.rmtree in the finally block of the same function."
+  },
+  {
+   "file": "scripts/lib/test-integrity-l1.py",
+   "match": "prefix=\"l1-\"",
+   "reason": "Child of the autopilot-l1- worktree root, not a direct temp-root entry."
+  },
+  {
+   "file": "scripts/bench-engine-capability.sh",
+   "match": "TEMP_STORE_DIR=",
+   "reason": "Bare mktemp -d; removed by cleanup() under a top-level `trap cleanup EXIT` (unguarded reference, so rule b does not recognise it)."
+  },
+  {
+   "file": "scripts/completeness-scan.sh",
+   "match": "TMPF=",
+   "reason": "Bare mktemp; `trap 'rm -f \"$TMPF\"' EXIT` is installed on the very next line."
+  },
+  {
+   "file": "scripts/distill-sync-setup.sh",
+   "match": "tmp=\"$(mktemp)\"",
+   "reason": "Bare mktemp; consumed by `mv \"$tmp\" \"$gi\"` in the same branch."
+  },
+  {
+   "file": "scripts/ladder-run.sh",
+   "match": "mktemp)",
+   "reason": "Bare mktemp; every path removes or mv-consumes it explicitly (rm -f / mv on success and failure); no trap."
+  },
+  {
+   "file": "scripts/preflight-release.sh",
+   "match": "out=\"$(mktemp)\"",
+   "reason": "Bare mktemp; removed by `rm -f \"$out\"` after the check."
+  },
+  {
+   "file": "scripts/probe-engine-capability.sh",
+   "match": "PROBE_ERR_FILE=\"$(mktemp)\"",
+   "reason": "Bare mktemp; `trap ... EXIT INT TERM` naming it is installed a few lines later and the normal path rm -f's it."
+  },
+  {
+   "file": "scripts/probe-engine-capability.sh",
+   "match": "PROBE_CWD=\"$(mktemp -d)\"",
+   "reason": "Bare mktemp -d; `trap ... EXIT INT TERM` naming it is installed a few lines later and the normal path rm -rf's it."
+  },
+  {
+   "file": "scripts/probe-engine-capability.sh",
+   "match": "PROBE_ROOT=\"$(mktemp -d)\"",
+   "reason": "Bare mktemp -d; the same `trap ... EXIT INT TERM` (naming PROBE_ROOT) is installed a few lines later and the normal path rm -rf's it."
+  },
+  {
+   "file": "scripts/qualification-sweep.sh",
+   "match": "pd=$(mktemp -d)",
+   "reason": "Bare mktemp -d; removed by rm -rf on both the failure and the success path of the function."
+  },
+  {
+   "file": "scripts/sync-opencode-plugin.sh",
+   "match": "TMP=\"$(mktemp -d)\"",
+   "reason": "Bare mktemp -d; `trap 'rm -rf \"$TMP\"' EXIT` is installed on the next line."
+  },
+  {
+   "file": "scripts/test-doc-drift-gate.sh",
+   "match": "fixture=\"$(mktemp -d)\"",
+   "reason": "Bare mktemp -d; `trap 'rm -rf \"$fixture\"' EXIT` is installed on the next line."
+  },
+  {
+   "file": "scripts/test-grok-effort.sh",
+   "match": "stub_dir=\"$(mktemp -d)\"",
+   "reason": "Bare mktemp -d; the EXIT trap is on the same line, directly after the allocation."
+  },
+  {
+   "file": "scripts/classify-diff-risk.sh",
+   "match": "/classify-diff.",
+   "reason": "Template under ${TEST_TMP:-/tmp}; `trap 'rm -f \"$DIFF_FILE\"' EXIT` is installed on the next line."
+  },
+  {
+   "file": "scripts/dispatch-author.sh",
+   "match": "CNATIVE_CWD=\"$(mktemp -d)\"",
+   "reason": "Bare mktemp -d; removed by cleanup() (EXIT trap) and explicitly after use."
+  },
+  {
+   "file": "scripts/lib/worktree-intent.sh",
+   "match": "$dir/${run}.XXXXXX.tmp",
+   "reason": "Template inside the git common dir's creation-ledger directory, not under the temp root."
+  },
+  {
+   "file": "scripts/reap-dispatch-worktrees.sh",
+   "match": "$inventory_dir/.inventory.",
+   "reason": "Template inside the inventory state directory, not under the temp root; mv-consumed."
+  },
+  {
+   "file": "scripts/reap-dispatch-branches.sh",
+   "match": "$disposition_dir/.disposition.",
+   "reason": "Template inside the disposition state directory, not under the temp root; mv-consumed."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "WT=\"$(mktemp -u -d \"$_wt_template\")\"",
+   "reason": "The template comes from scripts/resolve-repo-placement.js worktree: <main checkout>/.claude/worktrees/<prefix>-<slug>-XXXXXX, or the registered temp prefix only on its temp-dir fallback (no main checkout, or .claude/worktrees cannot be created). The worktree is reaped by the marker/lock reapers, not by this allocation site."
+  },
+  {
+   "file": "scripts/dispatch-foreman.sh",
+   "match": "WT=\"$(mktemp -u -d \"$WT_TEMPLATE\")\"",
+   "reason": "The template comes from scripts/resolve-repo-placement.js worktree: <main checkout>/.claude/worktrees/<prefix>-<slug>-XXXXXX, or the registered temp prefix only on its temp-dir fallback (no main checkout, or .claude/worktrees cannot be created). The worktree is reaped by the marker/lock reapers, not by this allocation site."
+  },
+  {
+   "file": "scripts/dispatch-batch.sh",
+   "match": "INTEG_WT=\"$(mktemp -u -d \"$integ_template\")\"",
+   "reason": "The template comes from scripts/resolve-repo-placement.js worktree: <main checkout>/.claude/worktrees/<prefix>-<slug>-XXXXXX, or the registered temp prefix only on its temp-dir fallback (no main checkout, or .claude/worktrees cannot be created). The worktree is reaped by the marker/lock reapers, not by this allocation site."
+  },
+  {
+   "file": "scripts/resolve-repo-placement.js",
+   "match": "const temp = path.join(os.tmpdir(), name);",
+   "reason": "Prints a template only; the caller allocates. Its name is <prefix>-<slug>-XXXXXX, and the rail prefixes (hetero-, foreman-, batch-integ-) are registered for exactly this fallback."
+  },
+  {
+   "file": "scripts/session-mode.js",
+   "match": "const MASK_LINE =",
+   "reason": "BL-0017 hint text only: the string tells the operator to mask the marker directory with an empty directory they create themselves; this script allocates nothing."
+  },
+  {
+   "file": "hooks/dispatch-model-guard.js",
+   "match": "const MASK_LINE =",
+   "reason": "BL-0017 hint text only (same line as session-mode.js): advisory output, nothing is allocated."
+  },
+  {
+   "file": "scripts/dispatch-author.sh",
+   "match": "blocks non-strict dispatch",
+   "reason": "BL-0017 hint text only inside the precondition_failed message; the dollar-paren is escaped and never executed."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "requires a sealed campaign strict projection",
+   "reason": "BL-0017 hint text only inside the precondition_failed message; the dollar-paren is escaped and never executed."
+  },
+  {
+   "file": "scripts/lib/seed-claude-config.js",
+   "match": "os.tmpdir()",
+   "reason": "Default parent only; the allocation uses the registered claude-config-* prefix. --exec removes the directory on child exit; single-shot callers (dispatch-hetero.sh) remove it themselves."
+  },
+  {
+   "file": "scripts/dispatch-review.sh",
+   "match": "seed-claude-config.js\" --parent",
+   "reason": "Passes the temp root to the seed helper; --exec removes the registered claude-config-* dir when the child exits (the EXIT trap still drops an empty CNATIVE_CFG)."
+  },
+  {
+   "file": "scripts/dispatch-author.sh",
+   "match": "seed-claude-config.js\" --parent",
+   "reason": "Passes the temp root to the seed helper; --exec removes the registered claude-config-* dir when the child exits (the EXIT trap still drops an empty CNATIVE_CFG)."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "seed-claude-config.js\" --parent",
+   "reason": "Passes the temp root to the seed helper; the dir (registered claude-config-*) is removed right after the worker and in cleanup/abort_dispatch."
+  },
+  {
+   "file": "scripts/affected-suites.js",
+   "match": "const t = process.env.TMPDIR || '/tmp'",
+   "reason": "tmpParent() only reads the temp root to choose the parent of the asj.* directories (allocated and removed by runPool); it allocates nothing itself."
+  },
+  {
+   "file": "scripts/lib/repo-identity.sh",
+   "match": "[ -n \"${TMPDIR:-}\" ] || return 0",
+   "reason": "runs_tmpdir_ensure only tests whether the user's TMPDIR exists before delegating its creation to scripts/lib/runtime-paths.js; it allocates no temp path of its own."
+  },
+  {
+   "file": "scripts/lib/repo-identity.sh",
+   "match": "[ -k \"$TMPDIR\" ]",
+   "reason": "runs_tmpdir_ensure only tests whether the user's TMPDIR is a root-owned sticky shared root before delegating its check to scripts/lib/runtime-paths.js; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/bash-launch-rules.js",
+   "match": "os.tmpdir()",
+   "reason": "Path policy: resolves the Claude Code session scratchpad root (CLAUDE_CODE_TMPDIR || TMPDIR || os.tmpdir()) to guard recursive rm; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/bash-launch-rules.js",
+   "match": "with paths under the scratchpad or $TMPDIR",
+   "reason": "Guidance text in the rm-wrapped deny message naming $TMPDIR as an allowed standalone rm root; allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-foreman.sh",
+   "match": "Never put rm inside",
+   "reason": "Rule text in the foreman protocol.md template naming $TMPDIR as an allowed standalone rm root; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/plan-review-normalize.js",
+   "match": "os.tmpdir()",
+   "reason": "Redaction policy: reads OS temp root prefix to replace absolute temp paths with <tmp> in persisted plan-review artifacts; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/plan-review-normalize.js",
+   "match": "process.env.TMPDIR",
+   "reason": "Redaction policy: reads TMPDIR prefix to replace absolute temp paths with <tmp> in persisted plan-review artifacts; allocates nothing."
+  },
+  {
+   "file": "scripts/open-decision.js",
+   "match": "const SCRATCH_ROOTS = [",
+   "reason": "Read-only path prefix test (is the repo under a scratch root, so the card store skips it); nothing is allocated or written under these prefixes."
+  },
+  {
+   "file": "scripts/probes/p1.sh",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "reason": "Probe fixture directory removed by the following EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p1.sh",
+   "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p1.sh",
+   "match": "export HOME=\"$TMPDIR_PROBE/home\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p1.sh",
+   "match": "cat > \"$TMPDIR_PROBE/valid.md\" <<'EOF'",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p1.sh",
+   "match": "node \"$LINT\" \"$TMPDIR_PROBE/valid.md\" >/dev/null",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p1.sh",
+   "match": "cat > \"$TMPDIR_PROBE/bad.md\" <<'EOF'",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p1.sh",
+   "match": "err=\"$(node \"$LINT\" \"$TMPDIR_PROBE/bad.md\" 2>&1 >/dev/null)\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "reason": "Probe fixture directory removed by the following EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "export HOME=\"$TMPDIR_PROBE/home\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "TEST_REPO=\"$TMPDIR_PROBE/repo\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "RECEIPT=\"$TMPDIR_PROBE/p2.freeze-receipt.json\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "FLEET_LOG=\"$TMPDIR_PROBE/fleet.log\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "FLEET_STATE=\"$TMPDIR_PROBE/fleet-tasks.json\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "STUB_FLEET=\"$TMPDIR_PROBE/fleet-stub.sh\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p2.sh",
+   "match": "BAD_RECEIPT=\"$TMPDIR_PROBE/p2-bad.freeze-receipt.json\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "reason": "Probe fixture directory removed by the following EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "export HOME=\"$TMPDIR_PROBE/home\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "TEST_REPO=\"$TMPDIR_PROBE/repo\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "RECEIPT=\"$TMPDIR_PROBE/p3.freeze-receipt.json\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "FLEET_LOG=\"$TMPDIR_PROBE/fleet.log\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "FLEET_STATE=\"$TMPDIR_PROBE/fleet-tasks.json\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "STUB_FLEET=\"$TMPDIR_PROBE/fleet-stub.sh\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p3.sh",
+   "match": "BAD_RECEIPT=\"$TMPDIR_PROBE/p3-bad.freeze-receipt.json\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p4.sh",
+   "match": "TMPDIR_PROBE=\"$(mktemp -d)\"",
+   "reason": "Probe fixture directory removed by the following EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p4.sh",
+   "match": "trap 'rm -rf \"$TMPDIR_PROBE\"' EXIT",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p4.sh",
+   "match": "export HOME=\"$TMPDIR_PROBE/home\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "scripts/probes/p4.sh",
+   "match": "STUB_FLEET=\"$TMPDIR_PROBE/fleet-stub.sh\"",
+   "reason": "Probe fixture inside a temporary directory removed by its EXIT trap."
+  },
+  {
+   "file": "hooks/claude-home-read-guard.js",
+   "match": "const dir = path.join",
+   "reason": "Read-only lookup of card exception state; allocates nothing."
+  },
+  {
+   "file": "scripts/card-exception-grant.js",
+   "match": "const dir = path.join",
+   "reason": "Selects the parent of card exception state; this line allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-from-scratch.sh",
+   "match": "TMP_ROOT=",
+   "reason": "Selects the scratch parent; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/hetero-panel.sh",
+   "match": "BASE_TMP=",
+   "reason": "Selects the scratch parent; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/lane-ops.sh",
+   "match": "LOG_DIR=",
+   "reason": "Selects the dispatch log parent; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/plan-sync-run.sh",
+   "match": "tmp=\"$(mktemp -d)\"",
+   "reason": "Bare temporary directory removed by the EXIT trap on this line."
+  },
+  {
+   "file": "scripts/measure-cn-shingle-build.js",
+   "match": "fs.mkdtempSync('/dev/shm/cn-shingle-measure-')",
+   "reason": "Measurement runtime directory outside the temp root, removed in finally."
+  },
+  {
+   "file": "scripts/dispatch-usage-push.sh",
+   "match": "usage_tmp=$(mktemp",
+   "reason": "Allocates the registered dispatch-usage-push. prefix; EXIT trap unlinks it."
+  },
+  {
+   "file": "scripts/hetero-panel.sh",
+   "match": "TMP_WORK=\"$(mktemp",
+   "reason": "Allocates the registered hetero-panel. prefix; EXIT trap removes it."
+  },
+  {
+   "file": "scripts/hetero-panel.sh",
+   "match": "OUT_DIR=\"$(mktemp",
+   "reason": "Allocates the registered hetero-panel-out. evidence prefix; the receipts directory is kept on purpose."
+  },
+  {
+   "file": "scripts/lib/decision-recall-embed.js",
+   "match": "const base = env.XDG_RUNTIME_DIR || os.tmpdir();",
+   "reason": "cachePath 實際前綴=($XDG_RUNTIME_DIR||tmpdir)/autopilot/decision-recall-embed.json,已登記 registry(scratch);0600+tmp+rename,內容可完全再生,殘留無害。"
+  }
+ ]
 }

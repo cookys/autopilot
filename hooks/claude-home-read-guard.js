@@ -27,6 +27,8 @@ function splitCommands(src) {
     if (escaped) { cur += c; escaped = false; continue; }
     if (c === '\\' && quote !== "'") { cur += c; escaped = true; continue; }
     if (quote) { cur += c; if (c === quote) quote = ''; continue; }
+    // A shell comment (# at the start of a word, outside quotes) runs to the end of the line: its apostrophes and paths are not commands.
+    if (c === '#' && (cur === '' || /\s$/.test(cur))) { while (i + 1 < src.length && src[i + 1] !== '\n') i++; continue; }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
     if ((c === '|' && cur.endsWith('>')) || (c === '&' && (cur.endsWith('>') || src[i + 1] === '>'))) { cur += c; continue; }
     if (c === ';' || c === '\n' || c === '|' || c === '&') {
@@ -455,13 +457,27 @@ function scriptOperand(cmd, raw, args) {
 }
 function consumesStdin(cmd, args) {
   if (cmd === 'ssh') return true;
-  if (SHELLS.has(cmd)) return !args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') && (args.includes('-s') || !firstOperand(args));
-  if (INTERPRETERS.has(cmd)) return !firstOperand(args) || args.includes('-');
+  // Only a `-` / `-s` BEFORE the first operand reads the script from stdin; after a script path it is that script's own argument.
+  const beforeOperand = []; for (const a of args) { if (a === '-' || a.startsWith('-')) beforeOperand.push(a); else break; }
+  if (SHELLS.has(cmd)) return !args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') && (beforeOperand.includes('-s') || !firstOperand(args));
+  if (INTERPRETERS.has(cmd)) return !firstOperand(args) || beforeOperand.includes('-');
   return false;
+}
+// The stdin script of one segment inside a file: its here-doc body, else the previous segment (the producer of a pipe).
+function stdinBodyText(command, segment, previous) {
+  const m = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(segment);
+  if (!m) return `${previous || ''} | ${segment}`;
+  const at = command.indexOf(segment);
+  if (at < 0) return segment;
+  const body = [];
+  for (const l of command.slice(at + segment.length).split('\n').slice(1)) { if (l.trim() === m[2]) break; body.push(l); }
+  return `${segment}\n${body.join('\n')}`;
 }
 function bashDecision(command, payload, depth = 0) {
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
-  for (const segment of splitCommands(command)) {
+  const segments = splitCommands(command);
+  for (let si = 0; si < segments.length; si++) {
+    const segment = segments[si];
     let ws = words(segment); if (!ws.length) continue;
     const parsed = unwrapCommand(ws, depth); let cmd = parsed.cmd;
     if (!cmd) continue;
@@ -486,7 +502,11 @@ function bashDecision(command, payload, depth = 0) {
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
     if (INTERPRETERS.has(cmd) || cmd === 'ssh') { const hit = textWriteDecision(ws.slice(1).join(' '), here); if (hit) return hit; }
     // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.
-    if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(command) || splitCommands(command).length > 1)) { const hit = textWriteDecision(command, here); if (hit) return hit; }
+    // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
+    if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
+      const text = depth ? stdinBodyText(command, segment, segments[si - 1]) : command;
+      const hit = textWriteDecision(text, here); if (hit) return hit;
+    }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     if (depth < 3) {
       const script = scriptOperand(cmd, parsed.raw, ws.slice(1));

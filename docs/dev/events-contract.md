@@ -110,6 +110,8 @@ This table is the contract; `data` lists every field. `?` = may be null or absen
 - `commit`: the head sha the run produced; set on `dispatch.ended` (manifest finalize), always null on `dispatch.started` and `cost.turn`.
 - `lane`: `^[a-z0-9][a-z0-9._-]{0,63}$`, else null (`AUTOPILOT_LANE`, else the brief's `Lane:`; cost rows: `AUTOPILOT_LANE`).
 
+- `member` (`cost.turn` only): the fleet seat address `ns/courier/member` (`^[^/\s@]+/[^/\s@]+/[^/\s@]+$`, an `@<session>` suffix dropped) of the session that spent it, so a consumer on another host can attribute spend to a seat. Source: `FLEET_ADDRESS` / `AUTOPILOT_FLEET_ADDRESS` / `FLEET_MEMBER`, else `fleet whoami --session <id>` cached per session (`scripts/lib/event-attribution.js:memberFor`); unresolved is null, never guessed. Rows written before it have no `member` key.
+
 The schema string stays `autopilot.events/1`: adding optional fields is additive, and this document has no `/1.1`.
 
 Not exposed on purpose: `repo_identity`, `prompt_file`, `log_path`, `worktree`, `lock_path`, `cwd`, rationale beyond the cap.

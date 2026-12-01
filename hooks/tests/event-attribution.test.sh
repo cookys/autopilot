@@ -123,6 +123,35 @@ eq "[\"run-abc-1\",\"run-abc-1\",\"$ULID\",\"pool-test\",null,\"x\"]" "$(echo "$
 eq "[\"run-abc-1\",\"run-abc-1\",null,\"pool-test\",null,null]" "$(echo "$COST" | sed -n 2p)" "cost.turn bad ULID and bad lane -> null"
 eq "[null,null,null,\"pool-test\",null,null]" "$(echo "$COST" | sed -n 3p)" "cost.turn of a top-level session: run_id null"
 
+# 4b. cost.turn member (capacity AR 9: spend of seats on other hosts): env address, cached whoami, or null; never guessed
+unset FLEET_ADDRESS FLEET_MEMBER AUTOPILOT_FLEET_ADDRESS 2>/dev/null || true
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-run"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+WHO_OK="$TEST_TMP/fleet-who-ok"; printf '#!/bin/sh\n[ "$1" = whoami ] && echo "nsx/couriery/seatz--claude@sess123" && exit 0\nexit 1\n' > "$WHO_OK"; chmod +x "$WHO_OK"
+WHO_BAD="$TEST_TMP/fleet-who-bad"; printf '#!/bin/sh\nexit 2\n' > "$WHO_BAD"; chmod +x "$WHO_BAD"
+LEDGER_BAK="$LEDGER"; : > "$LEDGER"
+turn m1 > "$TR"
+CLAUDE_CONFIG_DIR="$CFG" AUTOPILOT_ACCOUNT=pool-test FLEET_ADDRESS="nsa/couriera/seata--claude@s1" run_hook cost-tracker.js "$(payload ct-mem-env)"
+turn m2 >> "$TR"
+CLAUDE_CONFIG_DIR="$CFG" AUTOPILOT_ACCOUNT=pool-test FLEET_BIN="$WHO_OK" run_hook cost-tracker.js "$(payload ct-mem-who)"
+turn m3 >> "$TR"
+CLAUDE_CONFIG_DIR="$CFG" AUTOPILOT_ACCOUNT=pool-test FLEET_BIN="$WHO_BAD" run_hook cost-tracker.js "$(payload ct-mem-who)"   # cache answers, the failing bin is not asked
+turn m4 >> "$TR"
+CLAUDE_CONFIG_DIR="$CFG" AUTOPILOT_ACCOUNT=pool-test FLEET_BIN="$WHO_BAD" run_hook cost-tracker.js "$(payload ct-mem-none)"
+turn m5 >> "$TR"
+CLAUDE_CONFIG_DIR="$CFG" AUTOPILOT_ACCOUNT=pool-test FLEET_ADDRESS="not-an-address" FLEET_BIN="$WHO_BAD" run_hook cost-tracker.js "$(payload ct-mem-bad)"
+MEM="$(COSTS="$LEDGER" node -e '
+  const { read } = require(process.argv[1] + "/src/status/events/sources/cost.js");
+  const repo = "git-common-dir:" + require("fs").realpathSync(process.argv[2] + "/.git");
+  const r = read({ project: { project_key: "[REDACTED]", repo_identity: repo }, env: { AUTOPILOT_COSTS_FILE: process.env.COSTS } }, {});
+  for (const e of r.events) console.log(JSON.stringify([e.data.session, e.data.member]));
+' "$REPO_ROOT" "$SBX")"
+eq "[\"ct-mem-env\",\"nsa/couriera/seata--claude\"]" "$(echo "$MEM" | sed -n 1p)" "member from FLEET_ADDRESS, @session dropped"
+eq "[\"ct-mem-who\",\"nsx/couriery/seatz--claude\"]" "$(echo "$MEM" | sed -n 2p)" "member from fleet whoami"
+eq "[\"ct-mem-who\",\"nsx/couriery/seatz--claude\"]" "$(echo "$MEM" | sed -n 3p)" "member from the cached whoami when fleet no longer answers"
+eq "[\"ct-mem-none\",null]" "$(echo "$MEM" | sed -n 4p)" "unresolvable session: member null, not guessed"
+eq "[\"ct-mem-bad\",null]" "$(echo "$MEM" | sed -n 5p)" "non-address FLEET_ADDRESS and failing whoami: member null"
+LEDGER="$LEDGER_BAK"
+
 # 5. no token / email / credential-like string anywhere in what was written
 ALL="$(cat "$LEDGER" "$TEST_TMP"/runs*/*.manifest.json)"
 SECRET_RE='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}|ghp_[A-Za-z0-9]{20,}|\.credentials\.json'

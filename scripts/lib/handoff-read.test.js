@@ -141,6 +141,42 @@ test('conflicts(): live source unavailable is not compared as 查無', () => {
   assert.ok(c.lines.every((l) => !l.includes('查無')));
 });
 
+test('conflicts: verifyOpen resolves hub-known ids — open 不列行、closed 明說、unknown 保留原軟性行', () => {
+  const sb = sandbox();
+  const ID4 = '01M8Q7AVS0DF2PRNWNXBK7J5HB';
+  const ID5 = '真的不是單號格式'; // 非�號：只在 wholeFile/mentioned 邏輯之外，驗證 unknown 分支用標準單號
+  const body = nv.render(note({ next_steps: [
+    { kind: 'act', text: 'a', ref: ID3 },
+    { kind: 'act', text: 'b', ref: ID4 },
+  ] }));
+  sb.put('pm--claude', [{ seq: 1, body, rows: [ID1] }]);
+  const verdicts = { [ID3]: 'open', [ID4]: 'closed' };
+  const r = readHandoff({ seat: 'pm--claude', source: 'clear', now: NOW, env: sb.env, verifyOpen: () => verdicts });
+  assert.ok(!r.text.includes(`${ID3} 不在即時段`), 'open 單不應出現衝突行');
+  assert.match(r.text, new RegExp(`${ID4} 查無（hub 回報非開放狀態）`));
+  const noVerify = readHandoff({ seat: 'pm--claude', source: 'clear', now: NOW, env: sb.env });
+  assert.match(noVerify.text, new RegExp(`${ID3} 查無`), '沒給 verifyOpen 時行為不變');
+});
+
+test('validateLive: verifyOpen — hub open 單不再誤報，closed 升為 error，unknown 保留 warning', () => {
+  const ID4 = '01M8Q7AVS0DF2PRNWNXBK7J5HB';
+  const ID5 = '01M8Q7AVS0DF2PRNWNXBK7J5HC';
+  const profile = { sources: { fleet_resume: { status: 'ok', sections: {} } }, hub_truncated: true, open_ids: [] };
+  const n = note({ next_steps: [
+    { kind: 'act', text: 'a', ref: ID3 },
+    { kind: 'act', text: 'b', ref: ID4 },
+    { kind: 'act', text: 'c', ref: ID5 },
+  ] });
+  const r = nv.validateLive(n, { profile, verifyOpen: () => ({ [ID3]: 'open', [ID4]: 'closed', [ID5]: 'unknown' }) });
+  assert.deepEqual(r.errors, [assertErrId(ID4)]);
+  assert.strictEqual(r.warnings.length, 1);
+  assert.match(r.warnings[0].reason, new RegExp(`${ID5}.*hub list cut`));
+});
+
+function assertErrId(id) {
+  return { field: 'next_steps[1].ref', reason: `${id} is closed in the hub` };
+}
+
 test('operator after the handoff goes before intent and is marked priority; older or same words do not', () => {
   const sb = sandbox();
   sb.put('pm--claude', [{ seq: 1, ts: new Date(NOW - 3600000).toISOString(), body: nv.render(note()), operator: '先做讀端' }]);

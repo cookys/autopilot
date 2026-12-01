@@ -28,6 +28,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const runtimePaths = require('./runtime-paths');
 const { capHandoffBytes } = require('./handoff-cap.js');
+const hubIds = require('./handoff-hub-ids.js');
 
 // Claude Code reserves a fixed buffer under the auto-compact window: /context prints
 // "Autocompact buffer: 33k" (measured on CC 2.1.30x). Compaction fires at window - this.
@@ -273,10 +274,12 @@ function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadline
     if (seat) {
       let legacyFile;
       try { legacyFile = sessionId ? modelNotePath(sessionId, dirs) : undefined; } catch { legacyFile = undefined; }
-      const r = hr.readHandoff({ seat, source: 'compact', now, maxBytes: Number.isFinite(capOpt) ? capOpt : SECTION_CAPS.model, legacyFile });
+      const r = hr.readHandoff({ seat, source: 'compact', now, maxBytes: Number.isFinite(capOpt) ? capOpt : SECTION_CAPS.model, legacyFile, verifyOpen: (ids) => hubIds.verifyOpen(ids) });
       if (sink) { sink.text = ''; sink.store = true; }
       return r.text;
     }
+    // seat 解析失敗不再靜默落回舊制手寫檔（雙注入的來源）：store 是唯一讀端，解不到就明說
+    return unavailable('store reader is active but the fleet seat is unresolved (set AUTOPILOT_FLEET_ADDRESS); the legacy handoff file is not read');
   }
   if (!sessionId) return unavailable('no session id, so no handoff file path');
   let file;

@@ -28,12 +28,35 @@
 const fs = require('fs');
 const { configPath, metricsDirOf, costsFileOf } = require('../scripts/lib/config-path.js');
 const { claudeAccount } = require('../scripts/lib/account-alias.js');
-const { fromEnv: attributionFromEnv } = require('../scripts/lib/event-attribution.js');
+const { fromEnv: attributionFromEnv, memberFor } = require('../scripts/lib/event-attribution.js');
 const path = require('path');
 // default-on since v2.35.15 (was opt-in); opt out with AUTOPILOT_COST_TRACKER=false.
 
 const { parseAssistantTurns, aggregateSince, readAgentTree, getRate, hasPriceRow } = require('./cost-tracker-lib');
 const { resolveTranscriptPath } = require('./transcript-reader-lib');
+
+// Seat address of this session. The whoami answer is cached per session under the private runtime dir so a Stop hook
+// does not spawn `fleet` every turn; any failure gives null (fail-open).
+function resolveMember(session) {
+  try {
+    let cacheFile = null;
+    try {
+      const { userRuntimeBase, ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
+      const base = userRuntimeBase(process.env);
+      const ensured = base.startsWith('/tmp/') ? { ok: false } : ensurePrivateDir(base);
+      if (ensured.ok) cacheFile = path.join(ensured.path, 'cost-tracker-member-cache.json');
+    } catch (_) { cacheFile = null; }
+    return memberFor({
+      env: process.env,
+      sessionId: session,
+      cacheFile,
+      whoami: (sid) => {
+        const r = require('../scripts/lib/fleet-task.js').whoamiSession(sid, { timeoutMs: 1500 });
+        return r.ok ? r.address : null;
+      },
+    });
+  } catch (_) { return null; }
+}
 
 function sanitizeSession(s) {
   return String(s || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_') || 'unknown';
@@ -159,6 +182,8 @@ try {
   const account = claudeAccount();
   // run_id / fleet_task / pool / commit / lane: what the dispatch rails exported to this child (null at top level).
   const attr = attributionFromEnv(process.env);
+  // member: the fleet seat address that spent this (env, else cached `fleet whoami --session`); null when unresolved, never guessed.
+  attr.member = resolveMember(session);
   const rows = [...deltas, ...subDeltas].map((d) => JSON.stringify({
     ts,
     session,

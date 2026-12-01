@@ -181,7 +181,7 @@ function read(ctx = {}, window = {}) {
         if (typeof row.agent_id === 'string') data.agent_id = row.agent_id;
         // attribution (additive under /1): rows written before the cost-tracker stamped them give null for every one
         const pick = (v, re) => (typeof v === 'string' && re.test(v) ? v : null);
-        const FIELDS = { run_id: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, fleet_task: /^[0-9A-HJKMNP-TV-Z]{26}$/, pool: /^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.@-]+)?$/, commit: /^[0-9a-f]{7,64}$/, lane: /^[a-z0-9][a-z0-9._-]{0,63}$/ };
+        const FIELDS = { run_id: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, fleet_task: /^[0-9A-HJKMNP-TV-Z]{26}$/, pool: /^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.@-]+)?$/, commit: /^[0-9a-f]{7,64}$/, lane: /^[a-z0-9][a-z0-9._-]{0,63}$/, member: /^[^/\s@]+\/[^/\s@]+\/[^/\s@]+$/ };
         for (const [k, re] of Object.entries(FIELDS)) if (k in row) data[k] = pick(row[k], re); // a row without the key stays without it
         const runId = data.run_id || null;
         const event = {

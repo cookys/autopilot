@@ -36,9 +36,8 @@ const { readContextBudget } = require('../scripts/lib/config-path.js');
 const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
 const { ownerAddress } = require('../scripts/lib/fleet-task.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
-const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath } = require('./context-budget-lib.js');
+const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat } = require('./context-budget-lib.js');
 const { gateHint } = require('./lib/gate-hint.js');
-const handoffStore = require('../scripts/lib/handoff-store.js');
 const { gateStatus } = require('../scripts/lib/handoff-note-validate.js');
 
 const MAX_BLOCKS = 2;
@@ -60,14 +59,6 @@ function candidatePaths(sid, cwd) {
     if (manual) out.push(manual);
   } catch { /* no repo: only the session path */ }
   return out;
-}
-
-// Store seat name = the member part of the fleet address (e.g. `pm--claude`); null when the session has no fleet seat.
-function storeSeat() {
-  const addr = ownerAddress();
-  if (!addr) return null;
-  const member = addr.slice(addr.lastIndexOf('/') + 1);
-  return handoffStore.validSeat(member) ? member : null;
 }
 
 function giveUpWrite(seat, role, sid, cwd) {
@@ -160,7 +151,9 @@ function main() {
     const seatName = storeSeat();
     const gate = seatName ? gateStatus(seatName) : null;
     let landed = null;
-    if (gate) landed = gate.valid ? gate.path : null;
+    // The store note must also be at least as new as the fire (its index row ts): an old valid note does not land a new fire.
+    const noteFresh = gate && gate.valid && Date.parse(gate.ts) >= newestFireAt;
+    if (gate) landed = noteFresh ? gate.path : null;
     else {
       for (const p of paths) {
         const m = mtimeMs(p);
@@ -206,7 +199,8 @@ function main() {
     if (gate) {
       const role = seatName === 'pm--claude' || resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
       const cmd = `node ${path.join(__dirname, '../scripts/handoff-note.js')} --seat ${seatName} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
-      const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${gate.reason}）。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;
+      const why = gate.valid ? `store 裡最新的交接（${gate.file}）比這次 ${top.toUpperCase()} 觸發時間舊` : gate.reason;
+      const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${why}）。只寫 session 檔不算，store 才是唯一正本。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;
       if (hardBlock) {
         f.blocks = (f.blocks || 0) + 1;
         fs.writeFileSync(stateFile, JSON.stringify(st));

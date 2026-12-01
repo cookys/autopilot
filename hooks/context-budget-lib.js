@@ -238,13 +238,24 @@ function stepEligible(contextTokens, lastCtx, step) {
 
 // The fixed land checklist (T2 and T3). The model answers each item; the context-land-gate Stop hook
 // then blocks stopping (at most twice per fire) until a handoff file newer than the fire exists.
-function landMessage(label, k, pct, threshold, handoffPath) {
-  const where = handoffPath ? `；handoff 檔寫到 ${handoffPath}` : '';
+function landMessage(label, k, pct, threshold, handoffPath, seat) {
+  // A session with a fleet seat has one canonical handoff, the seat store (scripts/handoff-note.js); the session file stays the fallback for no-seat sessions.
+  const where = seat ? `；用 autopilot:handoff 以 scripts/handoff-note.js 交給席位 ${seat} 的 store（唯一正本），不要另寫 session 檔`
+    : (handoffPath ? `；handoff 檔寫到 ${handoffPath}` : '');
   return `Context budget ${label}: context is ${k}k tokens${pct} (threshold ${Math.round(threshold / 1000)}k). 先落地再繼續，逐項回答：\n` +
     '1. 本 session 有沒有還沒寫回 repo 的東西：文件、skill、SOP、討論結論、發現、知識、plan、決策紀錄、memory？\n' +
     '2. 有的話寫去哪：照 references/knowledge-routing.md 的去向表（先跑 scripts/resolve-knowledge-routing.sh 取本專案的實際路徑），用 learn / distill 落地。\n' +
     `3. 然後執行 /handoff（autopilot:handoff skill）${where}。\n` +
     '沒寫 handoff 就停下會被擋（每次觸發最多擋兩次）。';
+}
+
+// Store seat name = member part of the fleet address (e.g. `pm--claude`); null when the session has no fleet seat.
+function storeSeat() {
+  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
+  const addr = ownerAddress();
+  if (!addr) return null;
+  const member = addr.slice(addr.lastIndexOf('/') + 1);
+  return require('../scripts/lib/handoff-store.js').validSeat(member) ? member : null;
 }
 
 // --- land gate shared helpers (context-budget.js writes the fire, context-land-gate.js reads it) ---
@@ -293,7 +304,7 @@ function budgetDecision(state, cfg) {
   // Resident seats and an unknown window never get it by default (cfg.t3 is 0 there).
   if (cfg.t3 > 0 && cfg.t3 > (cfg.t2 || 0) && cfg.seat !== 'resident' && contextTokens >= cfg.t3) {
     if (!stepEligible(contextTokens, state.lastT3Context || 0, step)) return { tier: null, message: null };
-    return { tier: 't3', land: true, message: landMessage('T3', k, pct, cfg.t3, cfg.handoffPath) };
+    return { tier: 't3', land: true, message: landMessage('T3', k, pct, cfg.t3, cfg.handoffPath, cfg.storeSeat) };
   }
   if (cfg.t2 > 0 && contextTokens >= cfg.t2) {
     // lastT2Context 0 = never fired ⇒ always eligible (first crossing must not be throttled)
@@ -328,7 +339,7 @@ function budgetDecision(state, cfg) {
       land: !resident,
       message: resident
         ? `Context budget T2: context is ${k}k tokens${pct} (threshold ${Math.round(cfg.t2 / 1000)}k). ${keepWorking}`
-        : landMessage('T2', k, pct, cfg.t2, cfg.handoffPath),
+        : landMessage('T2', k, pct, cfg.t2, cfg.handoffPath, cfg.storeSeat),
     };
   }
   if (cfg.t1 > 0 && contextTokens >= cfg.t1) {
@@ -362,6 +373,7 @@ module.exports = {
   readContextUsage,
   budgetDecision,
   landMessage,
+  storeSeat,
   sessionIdOf,
   stateDirOf,
   sessionHandoffPath,

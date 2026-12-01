@@ -56,8 +56,9 @@ test('unregistered or missing lane is private (fail-closed)', () => {
   assert.strictEqual(check(['--lane', 'priv', '--engine', 'codex', '--model', 'kimi']).status, 3, 'every name must pass');
 });
 
-test('internal lane refuses the deny families, allows allowlisted ones (agy resolves to Gemini)', () => {
-  for (const e of CN_DENIED) assert.strictEqual(check(['--lane', 'open', '--engine', e]).status, 3, e);
+test('internal lane allows cloud Chinese models except for transcript tasks (agy resolves to Gemini)', () => {
+  for (const e of CN_DENIED) assert.strictEqual(check(['--lane', 'open', '--engine', e]).status, 0, e);
+  for (const e of CN_DENIED) assert.strictEqual(check(['--lane', 'open', '--engine', e, '--data-class', 'transcript']).status, 3, `${e} transcript`);
   for (const e of ['sonnet', 'codex', 'grok-4.7', 'agy', 'gemini-4-hydrogen-low']) assert.strictEqual(check(['--lane', 'open', '--engine', e]).status, 0, e);
 });
 

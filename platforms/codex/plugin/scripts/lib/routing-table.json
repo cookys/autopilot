@@ -82,9 +82,34 @@
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
     },
     "hangar": {
+      "data_class": "infra",
+      "origin": "manual",
+      "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
+    },
+    "ops": {
+      "data_class": "infra",
+      "origin": "manual",
+      "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
+    },
+    "updater": {
+      "data_class": "infra",
+      "origin": "manual",
+      "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
+    },
+    "mnemos": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "fleet-glm2": {
       "data_class": "internal",
       "origin": "manual",
-      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+      "note": "Public lane (operator 2026-11-25): glm and kimi allowed; transcript tasks still use the transcript allowlist."
+    },
+    "glm-canary2": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Public lane (operator 2026-11-25): glm and kimi allowed; transcript tasks still use the transcript allowlist."
     },
     "hippo": {
       "data_class": "internal",
@@ -277,7 +302,7 @@
       { "engine": "codex", "pool": "codex A", "runner": "codex", "model": "gpt-6.1-sol" },
       { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
     ],
-    "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred"],
+    "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred", "mnemos"],
     "private_allowed_engines": ["codex", "agy", "grok", "claude"],
     "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"
   },

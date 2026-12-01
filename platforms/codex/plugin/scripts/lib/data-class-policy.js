@@ -180,7 +180,7 @@ function laneEntry(lane, lanesMap) {
     return { data_class: 'private', origin: 'unregistered', registered: false };
   }
   const entry = lanesMap[key];
-  const dc = entry && (entry.data_class === 'internal' || entry.data_class === 'private')
+  const dc = entry && (entry.data_class === 'internal' || entry.data_class === 'private' || entry.data_class === 'infra')
     ? entry.data_class
     : 'private';
   return {
@@ -230,22 +230,23 @@ function checkLane(args, policy, lanesMap) {
   return v;
 }
 
-function checkLaneStrict({ lane, engine, model, endpoint }, policy, lanesMap) {
+function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, lanesMap) {
   const info = laneEntry(lane, lanesMap);
   const names = [];
   // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
   if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
   if (model && !names.includes(String(model))) names.push(String(model));
 
-  if (info.data_class === 'private') {
+  // Restricted = private lanes plus infrastructure lanes (PM ledger a2c3593e: host facts stay off cloud Chinese models).
+  if (info.data_class === 'private' || info.data_class === 'infra') {
     // PM ruling 01M8P6KWST: a private lane may use Claude, OpenAI, Google, xAI and local self-hosted models;
     // only cloud Chinese-operator models are barred. Unknown families stay refused (fail-closed).
     if (!names.length) {
       return {
         ok: false,
-        data_class: 'private',
+        data_class: info.data_class,
         family: 'unknown',
-        reason: `data-class-lane: private lane "${lane || '(missing)'}" refused (no engine)`,
+        reason: `data-class-lane: restricted lane "${lane || '(missing)'}" refused (no engine)`,
       };
     }
     const localEp = isLocalEndpointName(endpoint);
@@ -275,11 +276,24 @@ function checkLaneStrict({ lane, engine, model, endpoint }, policy, lanesMap) {
     return { ok: true, data_class: 'private', family: familyOfEngine(names[0]), reason: '' };
   }
 
-  // internal lane: local GLM-5.3-Flash origin allows local glm-5.3-flash without mixing with z.ai GLM-5.4
+  // internal (public) lane: operator 2026-11-25 "private data stays off Chinese models, nothing else is restricted".
+  // The transcript allowlist applies only when the task reads transcripts (dataClass === 'transcript').
+  if (dataClass !== 'transcript') {
+    // Known families (incl. glm, kimi, minimax) pass; an unknown name (a bare runner, a typo) stays refused.
+    const bad = names.find((n) => familyOfEngine(n) === 'unknown' && !isLocalGlm53(n));
+    if (!names.length || bad !== undefined) {
+      return {
+        ok: false,
+        data_class: 'internal',
+        family: 'unknown',
+        reason: `data-class-lane: lane "${lane || '(missing)'}" refused ${bad === undefined ? '(no engine)' : bad + ' family=unknown'} (unknown engine)`,
+      };
+    }
+    return { ok: true, data_class: 'internal', family: familyOfEngine(names[0]), reason: '' };
+  }
   if (info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
     return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
   }
-
   const v = checkNames(names, endpoint || '', 'transcript', policy);
   return { ok: v.ok, data_class: 'internal', family: v.family, reason: v.reason };
 }
@@ -299,7 +313,7 @@ function laneFromPromptFile(file) {
 
 function assertDataClass(engine, endpoint, cls, lane) {
   const v = (lane !== undefined && lane !== null && lane !== '')
-    ? checkLane({ lane, engine, endpoint }, loadPolicy(), loadLanes())
+    ? checkLane({ lane, engine, endpoint, dataClass: cls }, loadPolicy(), loadLanes())
     : verdict(engine, endpoint, cls, loadPolicy());
   if (!v.ok) {
     const err = new Error(v.reason);
@@ -355,7 +369,7 @@ function main(argv) {
   }
   if (cmd === 'check-lane') {
     if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
-    const v = checkLane({ lane, engine, model, endpoint }, loadPolicy(), loadLanes());
+    const v = checkLane({ lane, engine, model, endpoint, dataClass: cls }, loadPolicy(), loadLanes());
     if (!v.ok) {
       process.stderr.write(`${v.reason}\n`);
       return 3;

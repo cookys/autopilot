@@ -10,11 +10,11 @@ export AUTOPILOT_DATA_CLASS_LANE_MODE=enforce
 
 # 1. 308 + agy -> exit 3 (refused)
 set +e
-ERR_OUT="$(node "$POLICY_JS" check-lane --lane 308 --engine agy 2>&1)"
+ERR_OUT="$(node "$POLICY_JS" check-lane --lane 308 --engine kimi 2>&1)"
 RC=$?
 set -e
-assert_eq 3 "$RC" "308-agy-refused"
-assert_contains "$ERR_OUT" "private lane" "308-agy-reason"
+assert_eq 3 "$RC" "308-kimi-refused"
+assert_contains "$ERR_OUT" "private lane" "308-kimi-reason"
 
 # 2. 308 + sonnet -> exit 0 (allowed)
 set +e
@@ -25,7 +25,7 @@ assert_eq 0 "$RC" "308-sonnet-allowed"
 
 # 3. unregistered lane + agy -> exit 3 (fail-closed as private)
 set +e
-ERR_OUT="$(node "$POLICY_JS" check-lane --lane unknown-lane-xyz --engine agy 2>&1)"
+ERR_OUT="$(node "$POLICY_JS" check-lane --lane unknown-lane-xyz --engine glm-zai 2>&1)"
 RC=$?
 set -e
 assert_eq 3 "$RC" "unregistered-lane-refused"
@@ -39,12 +39,35 @@ for L in autopilot-glm codeforge-glm fleet-glm; do
   assert_eq 0 "$RC" "${L}-local-glm-allowed"
 done
 
-# 4b. -glm lane + z.ai glm-5.4 -> exit 3 (not mixed with local GLM-5.3-Flash)
-set +e
-ERR_OUT="$(node "$POLICY_JS" check-lane --lane autopilot-glm --engine glm-5.4 2>&1)"
-RC=$?
-set -e
-assert_eq 3 "$RC" "autopilot-glm-5.4-refused"
+# 4b. public lanes may use cloud glm/kimi (operator 2026-11-25); transcript tasks keep the allowlist
+for L in autopilot-glm fleet-glm fleet-glm2 glm-canary2 codeforge-glm; do
+  set +e; node "$POLICY_JS" check-lane --lane "$L" --engine glm-5.4 >/dev/null 2>&1; RC=$?; set -e
+  assert_eq 0 "$RC" "${L}-cloud-glm-allowed"
+done
+set +e; node "$POLICY_JS" check-lane --lane autopilot --engine kimi >/dev/null 2>&1; RC=$?; set -e
+assert_eq 0 "$RC" "public-kimi-allowed"
+set +e; node "$POLICY_JS" check-lane --lane autopilot-glm --engine glm-5.4 --data-class transcript >/dev/null 2>&1; RC=$?; set -e
+assert_eq 3 "$RC" "public-glm-transcript-refused"
+
+# 4c. PM probes 01M8QKJEM9: restricted = private + infrastructure lanes
+for L in mple2 hangar ops updater mnemos; do
+  set +e; node "$POLICY_JS" check-lane --lane "$L" --engine glm-zai >/dev/null 2>&1; RC=$?; set -e
+  assert_eq 3 "$RC" "${L}-cloud-glm-refused"
+done
+set +e; node "$POLICY_JS" check-lane --lane mple2 --engine glm-5.3-flash --endpoint glm_local >/dev/null 2>&1; RC=$?; set -e
+assert_eq 0 "$RC" "mple2-local-allowed"
+set +e; node "$POLICY_JS" check-lane --lane 308 --engine codex >/dev/null 2>&1; RC=$?; set -e
+assert_eq 0 "$RC" "308-codex-allowed"
+
+# 4d. the single-file CHECK_LANE_CMD bundle gives the same verdicts from an empty directory
+BUNDLE="$TEST_TMP/check-lane.js"
+node "$REPO_ROOT/scripts/build-check-lane-bundle.js" --out "$BUNDLE" >/dev/null
+mkdir -p "$TEST_TMP/empty"
+for P in "mple2 glm-zai 3" "hangar glm-zai 3" "fleet-glm glm-zai 0" "308 codex 0" "nolane glm-zai 3" "glm-canary2 kimi 0"; do
+  set -- $P
+  set +e; (cd "$TEST_TMP/empty" && node "$BUNDLE" --lane "$1" --engine "$2" >/dev/null 2>&1); RC=$?; set -e
+  assert_eq "$3" "$RC" "bundle-$1-$2"
+done
 
 # 5. missing lanes registry -> exit 3 (fail-closed)
 set +e

@@ -93,6 +93,22 @@ printf 'echo hi > %s\nsed -i s/a/b/ "$HOME/.claude/settings.json"\n' "$O" > "$tm
 checkbash deny "bash $tmp/work/real.sh"
 printf 'import os\nopen(os.path.expanduser("~/.claude/settings.json"), "w").write("x")\n' > "$tmp/work/n.py"
 checkbash deny "python3 $tmp/work/n.py"
+# comments (with an apostrophe that used to open a quote across lines) are not commands
+printf "# it's masked: \$HOME/.claude and \$HOME/.claude.json stay read-only\ncat /dev/null\n# don't touch \$HOME/.claude\necho hi > %s # trailing it's \$HOME/.claude\n" "$O" > "$tmp/work/cm.sh"
+checkbash allow "bash $tmp/work/cm.sh"
+printf "# it's a comment\necho x > %s\n" "$S" > "$tmp/work/cm2.sh"
+checkbash deny "bash $tmp/work/cm2.sh"                # a real write after a comment is still caught
+checkbash deny "echo x > $S # comment does not hide it"
+# a trailing `-` after a script path is that script's own argument, not a stdin script body (dispatch-hetero.sh: node lib/x.js append --from-result -)
+printf 'echo x > %s\nprintf "%%s" "$j" | node "$D/lib/u.js" append --from-result - --role r\n' "$O" > "$tmp/work/dash.sh"
+printf 'echo "keep $HOME/.claude read-only"\n' >> "$tmp/work/dash.sh"
+checkbash allow "bash $tmp/work/dash.sh"
+checkbash deny "echo 'echo x > $S' | node -"          # a real stdin script body is still judged
+# inside a script file only the here-doc body is the stdin script; text elsewhere in the file does not count
+printf 'echo "keep $HOME/.claude read-only"\necho x > %s\nnode - a <<'"'"'NODE'"'"'\nconsole.log(process.argv)\nNODE\n' "$O" > "$tmp/work/hd.sh"
+checkbash allow "bash $tmp/work/hd.sh"
+printf 'echo hi\nnode - <<'"'"'NODE'"'"'\nrequire("fs").writeFileSync("%s","x")\nNODE\n' "$S" > "$tmp/work/hd2.sh"
+checkbash deny "bash $tmp/work/hd2.sh"                # the here-doc body itself writes: still denied
 checkbash allow "bash $tmp/work/missing.sh"           # unreadable script is not blocked by this rule
 checkbash allow "python3 $tmp/work/missing.py"
 echo 'PASS: claude-home write guard'

@@ -2798,9 +2798,11 @@ else
     printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
       "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
   fi
+  # The reviewer agent is tool-less: the file-pointer fallback (prompt over the stdin ceiling) would hand it a
+  # path it cannot read, so it would review nothing. Fail closed (agy_stdin_ceiling) instead.
   # The prompt goes on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
   # re-emits agy's `result` object as the legacy json envelope), so there is no argv-size ceiling.
-  node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
+  AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
     bwrap "${AGY_BWRAP_ARGS[@]}" --bind "$AGY_CWD" "$AGY_CWD" \
     --unshare-pid --die-with-parent --chdir "$AGY_CWD" \
     "$AGY_BIN" --model "$MODEL" --effort "$AGY_EFFORT" \

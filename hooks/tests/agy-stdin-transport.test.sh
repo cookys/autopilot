@@ -129,6 +129,7 @@ OWRAP="$TEST_TMP/review-wrap-over.sh"
 printf '#!/usr/bin/env bash\nout="$(%q "$@" --bin %q)"; rc=$?\nprintf "%%s\\n" "$out" >> %q\nprintf "%%s\\n" "$out"\nexit $rc\n' "$REVIEW" "$(mk_stub oloop AGY_STUB_CAPTURE=1)" "$R/oloopseat.out" > "$OWRAP"; chmod +x "$OWRAP"
 run_case aover env AUTOPILOT_AGY_FILE_FALLBACK=0 "$AUTHOR" --runner agy --model gemini-3.7-flash-high --prompt-file "$OVER" --bin "$(mk_stub aover AGY_STUB_CAPTURE=1)"
 run_case rover env AUTOPILOT_AGY_FILE_FALLBACK=0 "$REVIEW" --runner agy --model gemini-3.7-flash-high --diff-file "$OVERDIFF" --bin "$(mk_stub rover AGY_STUB_CAPTURE=1)"
+run_case rdef env "$REVIEW" --runner agy --model gemini-3.7-flash-high --diff-file "$OVERDIFF" --bin "$(mk_stub rdef AGY_STUB_CAPTURE=1)"
 run_case hover env -C "$TEST_TMP/sbx-hover" AUTOPILOT_AGY_FILE_FALLBACK=0 "$HETERO" --no-verify-tip --branch t/hover --prompt-file "$OVER" --agy-bin "$(mk_stub hover AGY_STUB_CAPTURE=1)" --model gemini-3.7-flash-high --runner agy
 run_case oloop env -C "$OS" AUTOPILOT_AGY_FILE_FALLBACK=0 AUTOPILOT_DISPATCH_REVIEW_SCRIPT="$OWRAP" node "$LOOP" collect --implementer-engine claude-sonnet-5 \
   --repo-root "$OS" --ledger "$TEST_TMP/oloop-ledger" --phase p_agy --generation 1 --branch work --phase-base "$OLOOP_BASE" \
@@ -215,6 +216,8 @@ assert_contains "$(rail_text aover)" "$OVERMSG" "author over-ceiling: reason sur
 assert_eq "1" "$(rc rover)" "review over-ceiling: exit 1"
 assert_contains "$(cat "$R/rover.out")" '"status": "no_verdict"' "review over-ceiling: typed no_verdict"
 assert_contains "$(rail_text rover)" "$OVERMSG" "review over-ceiling: reason surfaced"
+assert_eq "1" "$(rc rdef)" "review over-ceiling, no env: still fails closed (tool-less reviewer gets no file pointer)"
+assert_contains "$(rail_text rdef)" "$OVERMSG" "review over-ceiling, no env: refused by the stdin ceiling (not by a later audit)"
 assert_not_contains "$(cat "$R/hover.out")" '"status": "committed"' "hetero over-ceiling: never committed"
 assert_neq "0" "$(rc hover)" "hetero over-ceiling: non-zero exit"
 assert_contains "$(rail_text hover)" "$OVERMSG" "hetero over-ceiling: reason surfaced"

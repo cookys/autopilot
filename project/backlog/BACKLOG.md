@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0545 -->
+<!-- next-id: BL-0546 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2829,3 +2829,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: fleet task 01M88X4V7XCCS7XX1YA4GX59X8
 - **Pointer**: none
+
+### dispatch-author --runner 在執行沒有發生時仍 exit 0
+- **Id**: BL-0545
+- **Status**: open
+- **Since**: 2026-12-01
+- **Origin**: peer
+- **Reporter**: cookys/4124gs-seats-twgame/fleet--claude
+- **Report**: 01M8S5JSMXY8B35AGS1YR0G29K
+- **Reply**: none
+- **Problem**: 派工審查腳本在沒有真正執行（前置條件被拒）時，仍以成功碼結束；只有讀輸出檔才知道沒有產出審查。PM 因此把它轉述成「已跑完」。
+- **Impact**: 凡是檢查退出碼的腳本、列車與 PM 轉述，都會把被拒絕或根本沒起跑的執行當成成功。
+- **Trigger**: ready: 可直接開工
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: PM 2026-12-01 跑 dispatch-author --runner codex 未帶 Fleet-Task
+- **Pointer**: none
+- **Context**: 修法：status 不是 ok 一律非零（precondition_failed 用 2）並在 stderr 印判定，加測試斷言 rc 非零

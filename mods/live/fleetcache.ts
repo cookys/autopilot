@@ -11,13 +11,12 @@
 //   exit 64..78   → flock's own failure (sysexits): degrade to one direct run, still `nice -n 10`
 //   anything else → the child itself failed: report as-is, no cache write, no stale read, no retry
 //
-// Pure and injected: run / readText / writeText / stat / clock / envGet / getUid / nonce. register.ts adapts the host $ API. The mod sandbox has no node:fs and no
+// Pure and injected: run / readText / writeText / stat / clock / envGet / nonce. register.ts adapts the host $ API. The mod sandbox has no node:fs and no
 // rename or unlink — the tmp swap and the cleanup go through the same argv exec path as the fleet reads. A corrupt cache entry reads as a miss and the next
-// refresh's mv overwrites it — no retire write (writeText would follow a symlink planted in the fallback dir; review generation 2). Privacy comes from the
-// location and creation
-// mode ($XDG_RUNTIME_DIR is 0700 per systemd; the dir is created -m 700), which the host stat cannot re-verify (no mode or owner fields) — the dir check here is
-// kind and link only. Nothing in this file throws: on any failure the caller gets a well-formed result and the feed keeps its last-good snapshot. Syntax is
-// erasable, so `node` imports this file directly.
+// refresh's mv overwrites it — no retire write (writeText would follow a symlink planted in the cache dir; review generation 2). The cache lives only under
+// XDG_RUNTIME_DIR (0700 per systemd; the dir is created -m 700): without a usable XDG path the cache is off and runs go direct — no /tmp fallback, whose
+// pre-planted directory the sandbox stat (kind and link only, no owner or mode fields) could not re-verify (B122). Nothing in this file throws: on any
+// failure the caller gets a well-formed result and the feed keeps its last-good snapshot. Syntax is erasable, so `node` imports this file directly.
 
 export const FLEETCACHE_SCHEMA = 'autopilot.fleetcache/1'
 export const FLEETCACHE_TTL_MS = 30_000 // = the shortest feed TTL (fleet.ts FLEET_TTL_MS, v74/feeds.ts V74_FEED_TTL_MS); measured: 30 s → ~0.2 spawns per seat-minute, 10 s → 0.6
@@ -40,18 +39,20 @@ export type FleetCacheDeps = {
   stat: (path: string) => Promise<StatResult | null> // null on any error
   clock: () => Promise<number> // epoch ms — the session's clock, so tests that move it move the cache's TTL with it
   envGet: (name: string) => Promise<string | undefined>
-  getUid: () => Promise<number | null> // null when the host cannot tell; only needed without XDG_RUNTIME_DIR
   nonce: () => string // unique per call, for the tmp names
 }
 
 export type FleetCache = {
   // The cached shape of a feed's runner: same result contract, one shared fleet start per argv per TTL per host.
   run: (argv: readonly string[], timeoutMs: number) => Promise<RunResult>
+  // B121: put a fresh result into the cache without running anything — for a run that already happened outside the cache
+  // (the kreview decision write's forced list refresh). Never throws; silently skips a result that must not be cached.
+  writeThrough: (argv: readonly string[], result: RunResult) => Promise<void>
 }
 
 type CacheEntry = { schema: string; key: string; at_ms: number; ttl_ms: number; stdout: string }
 
-// The cache dir is resolved once and remembered: XDG_RUNTIME_DIR when it looks like an absolute path, else /tmp with the uid (env.UID is unset on Linux).
+// The cache dir is resolved once and remembered: XDG_RUNTIME_DIR only (B122 — no /tmp fallback); without a usable XDG path the cache is off.
 export function makeFleetCache(deps: FleetCacheDeps): FleetCache {
   let dirState: 'unknown' | 'ok' | 'no' = 'unknown'
   let dirPath: string | null = null
@@ -60,13 +61,10 @@ export function makeFleetCache(deps: FleetCacheDeps): FleetCache {
     if (dirState === 'no') return null
     const xdg = await deps.envGet('XDG_RUNTIME_DIR').catch(() => undefined)
     const clean = typeof xdg === 'string' ? xdg.trim() : ''
-    let base: string
-    if (clean.startsWith('/') && !clean.split('/').includes('..')) base = clean + '/' + DIR_NAME
-    else {
-      const uid = await deps.getUid().catch(() => null)
-      if (uid === null || !Number.isFinite(uid)) { dirState = 'no'; return null }
-      base = '/tmp/' + DIR_NAME + '-' + String(uid)
-    }
+    // no /tmp fallback (B122): the sandbox stat exposes no owner/mode fields, so a pre-planted /tmp directory could not be
+    // re-verified — without a usable XDG path the cache is simply off and every run goes direct
+    if (!clean.startsWith('/') || clean.split('/').includes('..')) { dirState = 'no'; return null }
+    const base = clean + '/' + DIR_NAME
     try {
       await deps.run(['mkdir', '-p', '-m', '700', base], TOOL_TIMEOUT_MS)
       const st = await deps.stat(base)
@@ -134,19 +132,32 @@ export function makeFleetCache(deps: FleetCacheDeps): FleetCache {
     if (r !== null && r.exitCode !== 0 && r.exitCode >= SYSEXITS_MIN && r.exitCode <= SYSEXITS_MAX) r = null
     if (r === null) return direct(deps, argv, timeoutMs) // flock unusable (missing binary, sandbox) or its own sysexits failure: one direct run
     if (r.exitCode !== 0) return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
-    if (r.stdout.length <= FLEETCACHE_MAX_BYTES) {
-      const tmp = dir + '/cache-' + key + '.' + deps.nonce() + '.tmp'
-      const entry: CacheEntry = { schema: FLEETCACHE_SCHEMA, key, at_ms: await deps.clock(), ttl_ms: FLEETCACHE_TTL_MS, stdout: r.stdout }
-      try {
-        await deps.writeText(tmp, JSON.stringify(entry))
-        await deps.run(['mv', '-f', tmp, dest], TOOL_TIMEOUT_MS)
-      } catch (_e) {
-        try { await deps.run(['rm', '-f', tmp], TOOL_TIMEOUT_MS) } catch (_e2) { /* the tmp name is unique; a leftover is harmless in the runtime dir */ }
-      }
-    }
+    await store(dir, key, r.stdout)
     return r
   }
-  return { run }
+  // The winner's atomic write (tmp + mv), shared with writeThrough; an oversize stdout is not stored. A failed write leaves
+  // no entry — the next tick re-runs the command and rewrites.
+  const store = async (dir: string, key: string, stdout: string): Promise<void> => {
+    if (stdout.length > FLEETCACHE_MAX_BYTES) return
+    const tmp = dir + '/cache-' + key + '.' + deps.nonce() + '.tmp'
+    const entry: CacheEntry = { schema: FLEETCACHE_SCHEMA, key, at_ms: await deps.clock(), ttl_ms: FLEETCACHE_TTL_MS, stdout }
+    try {
+      await deps.writeText(tmp, JSON.stringify(entry))
+      await deps.run(['mv', '-f', tmp, dir + '/cache-' + key + '.json'], TOOL_TIMEOUT_MS)
+    } catch (_e) {
+      try { await deps.run(['rm', '-f', tmp], TOOL_TIMEOUT_MS) } catch (_e2) { /* the tmp name is unique; a leftover is harmless in the runtime dir */ }
+    }
+  }
+  // B121: the kreview decision write and its forced list refresh run outside the cache (a write is never served from a cache
+  // hit); writeThrough puts the fresh list back so the OTHER seats' next tick within the TTL reads the post-decision list
+  // instead of one up to 30 s stale. Same never-throw contract as run.
+  const writeThrough = async (argv: readonly string[], result: RunResult): Promise<void> => {
+    if (result.exitCode !== 0) return
+    const dir = await ensureDir()
+    if (dir === null) return
+    await store(dir, keyOf(argv), result.stdout)
+  }
+  return { run, writeThrough }
 }
 
 // One direct run, still nice; only a nice that cannot even start falls back to the bare argv. Used when the cache dir is unusable and as the flock degradation.

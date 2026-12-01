@@ -365,15 +365,6 @@ const bandCacheDeps = ($: EngineInterface): FleetCacheDeps => {
     // the session's clock, not the wall one: the cache's TTL moves when the session's time moves (tests move it); the catch keeps the never-throw contract
     clock: () => $.clock.now().catch(() => Date.now()),
     envGet: name => (name === 'XDG_RUNTIME_DIR' ? $.env.get('XDG_RUNTIME_DIR') : Promise.resolve(undefined)), // L11: literal env names
-    getUid: async () => {
-      try {
-        const r = await run(['id', '-u'], 2000)
-        const n = parseInt(r.stdout.trim(), 10)
-        return Number.isFinite(n) ? n : null
-      } catch (_e) {
-        return null
-      }
-    },
     nonce: () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
   }
 }
@@ -2216,7 +2207,10 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
         const argv = await krDecideArgv($, k.verdict === 'approved' ? 'approve' : 'reject', cand.key)
         const done = await run(argv)
         if (done.exitCode !== 0) kreviewFeed.fail(done.stderr !== '' ? done.stderr : 'decision failed（rc=' + done.exitCode + '）') // the 缺源 row carries the reason
-        await krListArgv($).then(listArgv => kreviewFeed.refresh(run, listArgv, nowMs, true))
+        // B121: the forced refresh bypasses the cache, so its fresh list is written back — the other seats' next tick within
+        // the TTL reads the post-decision state instead of a list up to 30 s stale (writeThrough never throws)
+        const withWriteThrough = (a: readonly string[]) => run(a).then(r => { if (r.exitCode === 0) void bandCache($).writeThrough(a, r); return r })
+        await krListArgv($).then(listArgv => kreviewFeed.refresh(withWriteThrough, listArgv, nowMs, true))
       }
     } else if ((k.kind === 'move' || k.kind === 'scroll') && scrollBody($, k.by * (k.kind === 'scroll' && k.page ? Math.max(1, bodyWin.room - 1) : 1))) {
       return // a cut body scrolls (j / k / arrows / PgUp / PgDn); scrollBody asked for the redraw

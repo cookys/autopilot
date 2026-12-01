@@ -1,0 +1,134 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync, execFileSync } = require('node:child_process');
+
+const CLI = path.resolve(__dirname, '../tools/release/export-public.js');
+
+function run(args) {
+  const r = spawnSync('node', [CLI, ...args], { encoding: 'utf8' });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+function walk(dir, base = dir, acc = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, base, acc); else acc.push(path.relative(base, p));
+  }
+  return acc.sort();
+}
+
+function fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xp-fix-'));
+  const repo = path.join(root, 'repo');
+  const files = {
+    'README.md': 'r', 'LICENSE': 'l', 'plugin.json': '{}', 'CHANGELOG.md': 'c',
+    'skills/a/SKILL.md': 's', 'hooks/h.sh': '#!/bin/sh\n', 'docs/guide/g.md': 'g', 'docs/dev/d.md': 'd',
+    // tracked but must never be exported
+    'tests/t.test.js': 't', 'evals/e.json': 'e', 'evidence/x.md': 'x', 'project/p.md': 'p', '.claude/settings.json': '{}',
+    'hooks/tests/ht.sh': 'ht', 'skills/a/fixtures/f.txt': 'f', 'skills/a/run.jsonl': 'j', 'scripts/.env': 'SECRET=1',
+    'docs/plans/private.md': 'priv', 'unlisted.txt': 'u', 'CLAUDE.md': 'cm',
+  };
+  fs.mkdirSync(repo, { recursive: true });
+  const g = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe' });
+  g('init', '-q');
+  for (const [p, c] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(repo, p)), { recursive: true });
+    fs.writeFileSync(path.join(repo, p), c);
+  }
+  fs.chmodSync(path.join(repo, 'hooks/h.sh'), 0o755);
+  fs.symlinkSync('../../skills', path.join(repo, 'docs/guide/skills-link'));
+  g('add', '-A');
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'fixture');
+  // untracked files, in an allowlisted dir and at the root
+  fs.writeFileSync(path.join(repo, 'skills/a/untracked.md'), 'u');
+  fs.writeFileSync(path.join(repo, 'README-untracked.md'), 'u');
+  return { root, repo };
+}
+
+const ALLOWED = ['CHANGELOG.md', 'LICENSE', 'README.md', 'docs/dev/d.md', 'docs/guide/g.md', 'docs/guide/skills-link',
+  'hooks/h.sh', 'plugin.json', 'skills/a/SKILL.md'];
+
+test('write: allowlisted tracked files appear, nothing else does (negative control)', () => {
+  const { root, repo } = fixture();
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(walk(target), ALLOWED);
+  // negative control: tracked-but-not-allowlisted and untracked files are absent
+  for (const bad of ['tests/t.test.js', 'evals/e.json', 'evidence/x.md', 'project/p.md', '.claude/settings.json',
+    'hooks/tests/ht.sh', 'skills/a/fixtures/f.txt', 'skills/a/run.jsonl', 'scripts/.env', 'docs/plans/private.md',
+    'unlisted.txt', 'CLAUDE.md', 'skills/a/untracked.md', 'README-untracked.md']) {
+    assert.ok(!fs.existsSync(path.join(target, bad)), `${bad} must not be exported`);
+  }
+  assert.equal(fs.readlinkSync(path.join(target, 'docs/guide/skills-link')), '../../skills');
+  assert.ok(fs.statSync(path.join(target, 'hooks/h.sh')).mode & 0o100, 'exec bit kept');
+});
+
+test('dry-run is the default and writes nothing', () => {
+  const { root, repo } = fixture();
+  const target = path.join(root, 'out');
+  const r = run([target, '--repo', repo]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /dry-run/);
+  assert.ok(r.out.includes('skills/a/SKILL.md'));
+  assert.ok(!r.out.includes('tests/t.test.js') && !r.out.includes('untracked.md'));
+  assert.ok(!fs.existsSync(target));
+});
+
+test('refuses a target inside the repo, and the repo itself', () => {
+  const { repo } = fixture();
+  for (const t of [path.join(repo, 'out'), repo, path.join(repo, 'skills')]) {
+    const r = run([t, '--write', '--repo', repo]);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /inside the repo/);
+  }
+  assert.ok(!fs.existsSync(path.join(repo, 'out')));
+});
+
+test('refuses a target reached through a symlink into the repo', () => {
+  const { root, repo } = fixture();
+  const link = path.join(root, 'lnk');
+  fs.symlinkSync(repo, link);
+  const r = run([path.join(link, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /inside the repo/);
+});
+
+test('refuses a non-empty target, accepts an empty existing one', () => {
+  const { root, repo } = fixture();
+  const full = path.join(root, 'full');
+  fs.mkdirSync(full);
+  fs.writeFileSync(path.join(full, 'x'), 'x');
+  const r = run([full, '--write', '--repo', repo]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /not empty/);
+  assert.deepEqual(fs.readdirSync(full), ['x']);
+  const empty = path.join(root, 'empty');
+  fs.mkdirSync(empty);
+  assert.equal(run([empty, '--write', '--repo', repo]).code, 0);
+  assert.deepEqual(walk(empty), ALLOWED);
+});
+
+test('--strict fails on unregistered top-level paths', () => {
+  const { root, repo } = fixture();
+  const r = run([path.join(root, 'out'), '--strict', '--repo', repo]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /unregistered top-level.*unlisted\.txt|unregistered top-level.*docs\(1\)/);
+});
+
+test('a symlink leaving the allowlist fails the export', () => {
+  const { root, repo } = fixture();
+  fs.symlinkSync('../../tests', path.join(repo, 'docs/guide/bad-link'));
+  execFileSync('git', ['-C', repo, 'add', '-A']);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'bad']);
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /leaves the allowlist/);
+  assert.ok(!fs.existsSync(target));
+});

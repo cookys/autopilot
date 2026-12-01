@@ -137,11 +137,11 @@ test('compaction checkpoint (modelNoteSection / buildHandoff): store seat gets o
     const sec = ch.modelNoteSection({ sessionId: 's1', now: Date.now(), dirs: { handoff: sb.legacy }, cap: 6000, sink });
     assert.strictEqual(count(sec, TAG), 1);
     assert.ok(sec.includes('TRAP-MARK') && Buffer.byteLength(sec) <= 6000 && sink.store === true);
-    // no fleet seat: the session file path, as before
+    // no fleet seat in store mode: unavailable, the session file is NOT read (single reader; PM 01M8QFYGTR (1))
     delete process.env.FLEET_ADDRESS; delete process.env.AUTOPILOT_FLEET_ADDRESS;
     fs.writeFileSync(path.join(sb.legacy, 's1.md'), '## 目標\nSESSION-FILE-MARK\n');
     const old = ch.modelNoteSection({ sessionId: 's1', now: Date.now() + 60000, dirs: { handoff: sb.legacy }, sleepMs: 1 });
-    assert.ok(old.includes('SESSION-FILE-MARK') && !old.includes(TAG));
+    assert.ok(!old.includes('SESSION-FILE-MARK') && !old.includes(TAG) && /unresolved/.test(old));
     // legacy switch with a seat: the session file again
     process.env.FLEET_ADDRESS = SEATS[0][0]; process.env.AUTOPILOT_HANDOFF_READER = 'legacy';
     const lg = ch.modelNoteSection({ sessionId: 's1', now: Date.now() + 60000, dirs: { handoff: sb.legacy }, sleepMs: 1 });

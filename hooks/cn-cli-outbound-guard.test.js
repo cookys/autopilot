@@ -87,6 +87,32 @@ test('other barred families are covered, and a word that merely mentions kimi is
   allowed(run(`grep kimi notes-${IP}.txt`));
 });
 
+// Read-only look at a CN CLI's own work directory is not a call to the CLI (hangar 01M8QYRT64, PM ruling 01M8QYQ4CG).
+test('read-only reads of a CN work directory pass, even when the file holds host facts', () => {
+  const wire = path.join(dir, '.kimi-code', 'sessions', 'a');
+  fs.mkdirSync(wire, { recursive: true });
+  fs.writeFileSync(path.join(wire, 'wire.jsonl'), `{"host":"${IP}","key":"${KEY}"}\n`);
+  allowed(run(`grep -c host ${path.join(wire, 'wire.jsonl')}`));
+  allowed(run(`cat ${path.join(wire, 'wire.jsonl')} | grep host`));
+  allowed(run(`cd ${dir}/.kimi-code && ls sessions`));
+  allowed(run(`python3 - <<'EOF'\nimport json\n.kimi-code/sessions/a/wire.jsonl\nkimi-wire.jsonl\nEOF`));
+  allowed(run(`python3 - <<EOF\nkimi\nqwen -p "host ${IP}"\nEOF`));
+  allowed(run(`./kimi_wire_dump.py ${path.join(wire, 'wire.jsonl')}`));
+  allowed(run(`.kimi-code/ ${path.join(wire, 'wire.jsonl')}`));
+});
+
+test('calling the CLI is still blocked: by name, by path into its work directory, in a pipe or in a heredoc', () => {
+  const wire = path.join(dir, '.kimi-code', 'sessions', 'a', 'wire.jsonl');
+  blocked(run(`kimi -p "host ${IP}"`));
+  blocked(run(`${path.join(dir, '.kimi-code', 'bin', 'kimi')} -p "host ${IP}"`));
+  blocked(run(`cat ${wire} | kimi -p`));
+  blocked(run(`kimi -p <<'EOF'\nhost ${IP}\nEOF`));
+  blocked(run(`python3 - <<EOF\nEOF\nkimi -p "host ${IP}"`));
+  // a heredoc fed to a shell is commands, not data
+  blocked(run(`bash <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  blocked(run(`cat <<EOF | sh\nkimi -p "host ${IP}"\nEOF`));
+});
+
 test('the test-only switch turns the guard off', () => {
   allowed(run(`kimi -p "host ${IP}"`, { AUTOPILOT_TEST_CN_GATE_OFF: '1' }));
 });

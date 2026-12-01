@@ -38,7 +38,11 @@ function collect({ seat, timeoutMs, cwd, env }) {
       if (s.count !== null && s.count > q.total) q.total = s.count;
       data[name] = q;
     }
-    for (const m of (secs.IN_FLIGHT ? secs.IN_FLIGHT.rows.join('\n') : '').match(ID_RE) || []) if (!openIds.includes(m)) openIds.push(m);
+    // open_ids 收全部四段的單號（不只 IN_FLIGHT）：衝突比對與 ref 驗證靠它，漏段就是誤報來源
+    for (const [name] of SECTIONS) {
+      const rows = secs[name] ? secs[name].rows.join('\n') : '';
+      for (const m of rows.match(ID_RE) || []) if (!openIds.includes(m)) openIds.push(m);
+    }
     sources.fleet_resume = { status: r.ok ? 'ok' : 'partial', ...(r.ok ? {} : { reason: r.reason }), sections: data };
   }
 
@@ -56,7 +60,7 @@ function collect({ seat, timeoutMs, cwd, env }) {
   const workCursor = computeWorkCursor(infRows);
   const inf = sources.fleet_resume.sections ? sources.fleet_resume.sections.IN_FLIGHT.total : 'n/a';
   const summary = clipBytes(`pm in_flight=${inf} branch=${sources.git.branch || 'n/a'}`, 160);
-  return { sources, hub_truncated: hubTruncated, open_ids: openIds.slice(0, 20), work_cursor: workCursor, summary, last_operator: sources.operator.last_operator || '' };
+  return { sources, hub_truncated: hubTruncated, open_ids: openIds.slice(0, 50), work_cursor: workCursor, summary, last_operator: sources.operator.last_operator || '' };
 }
 
 module.exports = { collect, lastSentences, computeWorkCursor };

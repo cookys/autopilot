@@ -11,6 +11,7 @@ const { whoamiSession, bin } = require('../../scripts/lib/fleet-task.js');
 const { modelNotePath } = require('../../scripts/lib/compaction-handoff.js');
 const { userRuntimeBase, ensurePrivateDir } = require('../../scripts/lib/runtime-paths.js');
 const handoffRead = require('../../scripts/lib/handoff-read.js');
+const hubIds = require('../../scripts/lib/handoff-hub-ids.js');
 
 const SOURCES = new Set(['startup', 'resume', 'clear', 'compact']);
 const ID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/g;
@@ -152,7 +153,7 @@ function storeHandoff(seat, source, resumeOut, { env, run }) {
       else if (lo && typeof lo.text === 'string') operator = { text: lo.text, ts: lo.ts || lo.at };
     } catch { /* no operator words: the comparison is skipped */ }
   }
-  return `\n${handoffRead.readHandoff({ seat: handoffRead.seatOfAddress(seat.member), source, liveText: resumeOut, operator, env }).text}`;
+  return `\n${handoffRead.readHandoff({ seat: handoffRead.seatOfAddress(seat.member), source, liveText: resumeOut, operator, env, verifyOpen: (ids) => hubIds.verifyOpen(ids, env) }).text}`;
 }
 
 function buildResumeBlock(payload, { env = process.env, runner, fromCache = false, skipHandoff = false } = {}) {

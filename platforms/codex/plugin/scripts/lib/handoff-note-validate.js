@@ -150,7 +150,7 @@ function liveUnion(profile) {
   let unavailable = false;
   for (const src of Object.values(profile.sources || {})) {
     if (!src || src.sections === undefined && src.rows === undefined) continue;
-    if (src.status !== 'ok') unavailable = true;
+    if (src.status === 'unavailable') unavailable = true; // 'partial'（有 stdout）仍貢獻可比對的單號，不再整段視為不可用
     const groups = src.sections ? LIVE_SECTIONS.map((n) => src.sections[n]).filter(Boolean) : [src];
     for (const g of groups) {
       if (g.total > g.shown) truncated = true;
@@ -177,8 +177,13 @@ function validateLive(note, ctx) {
   const refs = [];
   (note.next_steps || []).forEach((s, i) => { if (isStr(s.ref) && ID_RE.test(s.ref)) refs.push([`next_steps[${i}].ref`, s.ref]); });
   (note.decisions || []).forEach((d, i) => { if (isStr(d.ref) && ID_RE.test(d.ref)) refs.push([`decisions[${i}].ref`, d.ref]); });
+  const missing = refs.filter(([, id]) => !live.ids.has(id));
+  const verdicts = missing.length && typeof ctx.verifyOpen === 'function' ? ctx.verifyOpen(missing.map(([, id]) => id)) : null;
   for (const [field, id] of refs) {
     if (live.ids.has(id)) continue;
+    const v = verdicts && verdicts[id];
+    if (v === 'open') continue; // hub 認得且仍在途：不是誤報也不是缺漏
+    if (v === 'closed') { errors.push(err(field, `${id} is closed in the hub`)); continue; }
     if (soft) warnings.push({ field, reason: `${id} not in the live sections; possibly beyond the truncation (${live.unavailable ? 'source unavailable' : 'hub list cut'})` });
     else errors.push(err(field, `${id} is not in any live section (in_flight / UNLANDED / AWAITING_MY_ACCEPT / NEEDS_REPLY)`));
   }

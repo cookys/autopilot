@@ -1,11 +1,17 @@
 'use strict';
 // The model note is append-only: the injected section must carry the NEWEST sections and the LAST 接續表.
+// These tests exercise the legacy session-file read path (AUTOPILOT_HANDOFF_READER=legacy, the escape hatch);
+// the store reader's tail behaviour is covered by the budget tests in handoff-read.test.js.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const h = require('./compaction-handoff.js');
+
+// The store reader is the default and resolves its seat from the env; without a seat it refuses to read
+// the legacy file. Pin the legacy reader for the whole file: every fixture below is a legacy session file.
+process.env.AUTOPILOT_HANDOFF_READER = 'legacy';
 
 function note(sections) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-tail-'));

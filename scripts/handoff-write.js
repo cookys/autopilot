@@ -68,6 +68,8 @@ function write(opts) {
     const pn = store.readPointer(dir, 'LATEST_WITH_NOTE');
     let prevBody = null;
     if (pn) { try { prevBody = nv.noteBody(fs.readFileSync(`${dir}/${pn}`, 'utf8')); } catch { prevBody = null; } }
+    // No hub verifyOpen here: the writer stays offline-checked (profile vs note only). Hub verdicts
+    // belong to the read side (handoff-read conflicts / pm-resume), where a false "查無" misleads.
     const live = nv.validateLive(opts.noteObj, { profile, prevOpenIds: prev ? prev.open_ids || [] : null, prevBody, body: noteText });
     if (live.errors.length) return { exit: 2, error: `note rejected:\n${fmt(live.errors)}` };
     warnings = live.warnings;

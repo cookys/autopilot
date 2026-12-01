@@ -15,7 +15,7 @@
  *       Seat rows of harness claude carry five_hour_pct (the HARNESS table has no Claude rows). Own pool's
  *       seats when any has a reading, else the highest over all seats; null is unknown, never 0.
  *       Unreadable usage (no fleet, 5 s timeout, bad JSON) -> exit 1. Test seam: AUTOPILOT_QUOTA_JSON_FILE.
- *       Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else config.json pool_mech_route.threshold_pct.
+ *       Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else routing-table.json load_route.threshold_pct (70).
  *   node pool-mech-route.js private-model-ok --model <model> [--lane <lane>]
  *       exit 1 when <lane> is a private lane and <model> names a Chinese-model engine; else 0.
  *
@@ -29,7 +29,6 @@
 
 const fs = require('fs');
 const { spawnSync } = require('child_process');
-const { configPath } = require('./config-path');
 const { poolMechRoute } = require('./routing-table');
 const { privateNameOk } = require('./data-class-policy');
 
@@ -73,10 +72,6 @@ function pct(v) {
 function loadThreshold(lr, env) {
   const e = pct(env.AUTOPILOT_CLAUDE_LOAD_THRESHOLD);
   if (e !== null) return e;
-  try {
-    const c = pct(JSON.parse(fs.readFileSync(configPath({ env }), 'utf8')).pool_mech_route?.threshold_pct);
-    if (c !== null) return c;
-  } catch (_) { /* absent or unreadable config: table default */ }
   const t = pct(lr.threshold_pct);
   return t !== null ? t : 70;
 }

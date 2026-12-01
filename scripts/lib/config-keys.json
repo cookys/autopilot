@@ -8747,23 +8747,6 @@
       "note": "Set by the account layer in every child env: the alias the child runs as (codeforge G36 reads it for usage attribution)."
     },
     {
-      "name": "pool_mech_route.threshold_pct",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "dispatch",
-      "type": "number",
-      "default": 70,
-      "readers": [
-        "scripts/lib/pool-mech-route.js"
-      ],
-      "needle": "threshold_pct",
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_CLAUDE_LOAD_THRESHOLD"
-      ],
-      "summary": "Claude 5H usage percent above which implementer, hands, fast-worker and test-runner resolve to grok (then agy, codex) instead of the Claude default. Env AUTOPILOT_CLAUDE_LOAD_THRESHOLD wins; 0-100, anything else is ignored."
-    },
-    {
       "name": "AUTOPILOT_CLAUDE_LOAD_THRESHOLD",
       "kind": "env",
       "audience": "user",
@@ -8774,9 +8757,9 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
-        "pool_mech_route.threshold_pct"
+        "AUTOPILOT_POOL_MECH_ROUTE"
       ],
-      "summary": "Environment override of pool_mech_route.threshold_pct (0-100)."
+      "summary": "Claude 5H usage percent (0-100) above which implementer, hands, fast-worker and test-runner resolve to grok, then agy, then codex. Beats pool_mech_route.load_route.threshold_pct in routing-table.json (70)."
     },
     {
       "name": "AUTOPILOT_QUOTA_JSON_FILE",

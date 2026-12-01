@@ -137,9 +137,6 @@ OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$LOW" AUTOPILOT_CLAUDE_LOAD_THRESHOLD
 assert_contains "$OUT" '"engine":"grok"'           "(c) env threshold 30 + usage 40 -> grok"
 OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" AUTOPILOT_CLAUDE_LOAD_THRESHOLD=90 bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"sonnet"'          "(c) env threshold 90 + usage 85 -> sonnet"
-echo '{"pool_mech_route":{"threshold_pct":30}}' > "$TEST_TMP/cfg.json"
-OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$LOW" AUTOPILOT_CONFIG_FILE="$TEST_TMP/cfg.json" bash "$SCRIPT" --role implementer)"
-assert_contains "$OUT" '"engine":"grok"'           "(c) config threshold 30 + usage 40 -> grok"
 for role in reviewer planner researcher; do
   B="$(run_pool bash "$SCRIPT" --role "$role")"
   OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role "$role")"

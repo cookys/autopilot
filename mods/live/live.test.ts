@@ -85,7 +85,16 @@ import { BAND_CLOSE_ROOM, BAND_ROWS, FOLD_KEY, foldLabel, foldSpan } from './ban
 import { forgeAliveAt, forgeRowAsk } from './register'
 import { COL_GAP, RECENT_COL_W, SPEED_COL_W } from './speedview'
 import { BAND_MIN_COLS, FORGE_LABEL_MIN, barStrip, usageTabFits } from './tabs'
-const unnice = (a: string[]): string[] => (a.slice(0, 3).join(' ') === 'nice -n 10' ? a.slice(3) : a) // the band's fleet polls run behind `nice -n 10` (pollgate.ts)
+const unnice = (a: string[]): string[] => {
+  // the band's fleet polls run behind the per-host cache's flock wrapper (fleetcache.ts) or, degraded, bare `nice -n 10` (pollgate.ts)
+  if (a[0] === 'flock') {
+    const i = a.indexOf('nice')
+    if (i !== -1) return a.slice(i + 3)
+  }
+  return a.slice(0, 3).join(' ') === 'nice -n 10' ? a.slice(3) : a
+}
+// the cache's own plumbing on the same exec path (fleetcache.ts): the dir mkdir, the tmp+mv swap, the retire rm — recorded next to the fleet reads, not fleet reads themselves
+const isCacheTool = (a: string): boolean => a.startsWith('mkdir -p -m 700 ') || a.startsWith('mv -f ') || a.startsWith('rm -f ')
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -212,7 +221,7 @@ let TURN_AT = 0
 // Registers the bottom hooks (what the engine would answer) for one test.
 function world(on: On, files: Tree, nowMs = NOW_FRESH, sid = SID_A, locale: 'en' | 'zh-TW' | null = 'zh-TW', env: Record<string, string> = {}): World {
   barLocale = locale ?? 'zh-TW'
-  const w: World = { files, sid: { value: sid }, cwdReal: { value: CWD }, stats: {}, toasts: [], invalidates: 0, panes: [], opens: [], panesThrow: false, panesGate: null, openGate: null, writes: [], bodies: {}, reads: [], lists: [], listErrors: {}, statErrors: {}, statPaths: [], existsThrows: new Set(), lower: null, order: [], env: { HOME, ...(locale === null ? {} : { AUTOPILOT_LOCALE: locale }), ...env }, clock: undefined as never }
+  const w: World = { files, sid: { value: sid }, cwdReal: { value: CWD }, stats: {}, toasts: [], invalidates: 0, panes: [], opens: [], panesThrow: false, panesGate: null, openGate: null, writes: [], bodies: {}, reads: [], lists: [], listErrors: {}, statErrors: {}, statPaths: [], existsThrows: new Set(), lower: null, order: [], env: { HOME, XDG_RUNTIME_DIR: HOME + '/xdg-run', ...(locale === null ? {} : { AUTOPILOT_LOCALE: locale }), ...env }, clock: undefined as never }
   w.clock = mock.clock(on, { now: nowMs })
   // the suite pins zh-TW: the band words these cases assert are the zh-TW table's. Answered here rather than by mock.env, which keeps
   // its own copy, so a test can change a variable between ticks
@@ -3405,8 +3414,9 @@ test('G23 Fleet tab: data age, owner cards, lanes in flight before upcoming, stu
   await start($, 'terminal')
   await paneParts($, 'terminal', 'fleet') // the first draw starts the fetch and shows "fetching"; the fetch's redraw is what the next mount reads
   const texts = (await paneParts($, 'terminal', 'fleet')).texts
-  expect(ran.every(a => a === 'fleet tasks --tree --json')).toBe(true)
-  expect(ran.length).toBe(1) // the second draw is inside the TTL: no second run
+  const polls = ran.filter(a => !isCacheTool(a)) // the cache's mkdir / mv plumbing is not a fleet read
+  expect(polls.every(a => a === 'fleet tasks --tree --json')).toBe(true)
+  expect(polls.length).toBe(1) // the second draw is inside the TTL: no second run
   const at = (needle: string) => texts.findIndex(t => t.includes(needle))
   expect(texts[0]).toMatch(/^data {8}.* ago · fleet tasks --tree --json$/)
   expect(at('no owner card is open')).toBeGreaterThan(0)
@@ -3464,7 +3474,7 @@ test('fleetcards: the Fleet tab lists the other hosts\' cards with the session t
   expect(texts[at('d-00000a99 nobody has this card')]).toContain('⊘')
   expect(at('not reconciled')).toBeGreaterThan(at('d-00000a99'))
   expect(at('stale')).toBe(-1)
-  expect(ran.every(a => a.startsWith('fleet tasks'))).toBe(true) // read-only: no other command, no claim
+  expect(ran.filter(a => !isCacheTool(a)).every(a => a.startsWith('fleet tasks'))).toBe(true) // read-only: no other command, no claim (the cache's mkdir/mv plumbing filtered)
 })
 test('fleetcards: a stale mirror, a broken mirror and a missing mirror each say so, never "no card open" (terminal)', async ($, on) => {
   on('process.run', () => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } }))
@@ -3843,11 +3853,11 @@ for (const columns of [155, 75]) {
 }
 // pageview-focus-unbounded: the fold clamps the focus to the rows that are still shown, so the next unfold does not put the ▸ back on a row that was folded away
 // C1 U8 (KR2, KR5): in the console mode the refresh path (ticks, a pane redraw on every tab) starts no runner. KR2: no process.run argv names an LLM runner
-// (claude, codex, gemini, opencode, agy, grok, kimi, the engine or a dispatch script); `fleet` reads are the feed, not a runner. KR5: the only file is band-facts/<sid>.json
-// (and its temp file). `panel_open_at_ms` is $.state, not a file. The two predicates are shown red on a planted call first (the negative control).
+// (claude, codex, gemini, opencode, agy, grok, kimi, the engine or a dispatch script); `fleet` reads are the feed, not a runner. KR5: the only files are band-facts/<sid>.json
+// (and its temp file) and the per-host fleet cache's entries under $XDG_RUNTIME_DIR/autopilot-band-fleet/ (fleetcache.ts). `panel_open_at_ms` is $.state, not a file. The two predicates are shown red on a planted call first (the negative control).
 const RUNNER_ARGV = /(^|[\s/])(claude|codex|gemini|opencode|agy|grok|kimi)(\s|$)|dispatch-[a-z-]+\.sh|autopilot(\.js)?\s+engine|engine\s+(implement|review)/
 const FS_WRITE_ALLOWED: string[] = []
-const unexpectedWrites = (writes: string[]) => writes.filter(p => !FS_WRITE_ALLOWED.includes(p) && !isBandFactsWrite(p))
+const unexpectedWrites = (writes: string[]) => writes.filter(p => !FS_WRITE_ALLOWED.includes(p) && !isBandFactsWrite(p) && !p.includes('/autopilot-band-fleet/'))
 test('C1 U8 KR2 + KR5: the console mode refresh (ticks and a redraw of every page) spawns no runner and writes no file (terminal)', async ($, on) => {
   const ran: string[] = []
   on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
@@ -3879,21 +3889,22 @@ test('G33a review g1: the heartbeat file is not the gate: a link, a non-file, an
   await start($, 'terminal')
   const path = LIVE + '/codeforge/mod-alive/' + SID_A + '.json'
   const at = (ms: number) => g33Alive({ written_at_ms: NOW_FRESH + ms })
-  // poll2: the first tick polls console and seat quota too; all three feeds stay throttled below.
-  const firstTick = ['fleet console --json', 'fleet seats --quota --json', 'fleet tasks --tree --json', 'fleet pm status --json', 'fleet decision list --json']
+  // poll2: the first tick polls console and seat quota too; all three feeds stay throttled below. The kreview-candidate and awaiting-store polls ride the tick as
+  // well (register.ts kickV74Seen); the cache's awaits interleave the concurrent refreshes, so the fleet lines are compared sorted (order-free).
+  const firstTick = ['fleet console --json', 'fleet decision list --json', 'fleet pm status --json', 'fleet seats --quota --json', 'fleet tasks --tree --json']
   g33Put(w, at(4_000), { isLink: true })
   await w.clock.advance(5_000)
-  expect(ran).toEqual(firstTick)
+  expect(ran.filter(a => !isCacheTool(a) && a.startsWith('fleet ')).sort()).toEqual(firstTick)
   expect(g33Asks(w).filter(a => a.startsWith('1/'))).toEqual([])
   g33Put(w, at(9_000), { kind: 'other' })
   await w.clock.advance(5_000) // inside the TTL: the bad file does not cause another run, and does not cancel the one that happened
-  expect(ran).toEqual(firstTick)
+  expect(ran.filter(a => !isCacheTool(a) && a.startsWith('fleet ')).sort()).toEqual(firstTick)
   const texts = await g33Band($, BAND_PROPS.maxRows, 240)
   expect(texts.join('')).toContain('⊘ 2  ◉ 1  ⋯ 1')
   expect(g33Asks(w).filter(a => a.startsWith('1/'))).toEqual([])
   w.statErrors[path] = 'EACCES: permission denied, stat'
   await w.clock.advance(5_000)
-  expect(ran).toEqual(firstTick)
+  expect(ran.filter(a => !isCacheTool(a) && a.startsWith('fleet ')).sort()).toEqual(firstTick)
   expect(g33Asks(w).filter(a => a.startsWith('1/'))).toEqual([])
 })
 test('G23 Fleet tab: a failing `fleet` says so; a tick while another tab shows still runs the CLI and the tab stays never-fetched (terminal)', async ($, on) => {
@@ -3905,7 +3916,7 @@ test('G23 Fleet tab: a failing `fleet` says so; a tick while another tab shows s
   await w.clock.advance(60_000)
   expect(ran.length).toBeGreaterThan(0)
   // poll2: every tick also refreshes console and seat quota while another tab shows. v7.4: and the PM status and decision-list feeds.
-  expect(ran.every(a => ['fleet tasks --tree --json', 'fleet console --json', 'fleet seats --quota --json', 'fleet pm status --json', 'fleet decision list --json'].includes(a))).toBe(true)
+  expect(ran.filter(a => !isCacheTool(a)).every(a => ['fleet tasks --tree --json', 'fleet console --json', 'fleet seats --quota --json', 'fleet pm status --json', 'fleet decision list --json'].includes(a) || a.endsWith('knowledge-review.js list --json --status pending') || a.endsWith('open-decision.js show --json'))).toBe(true)
   for (const cmd of ['fleet tasks --tree --json', 'fleet console --json', 'fleet seats --quota --json']) expect(ran).toContain(cmd)
   await paneParts($, 'terminal', 'fleet')
   const texts = (await paneParts($, 'terminal', 'fleet')).texts
@@ -6822,6 +6833,7 @@ for (const surface of SURFACES) {
   })
 
   test('speed tab: a timed request draws the label on the left after the i (ours, ϟ N tok/s and a trend from two requests) and the strip gets one short last tab, a Button keyed forge (' + surface + ')', async ($, on) => {
+    on('process.run', ($$: any, e: any) => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } })) // the band's fleet kicks and the tmux seen probe: canned, so the draw never depends on the host's real state
     const w = worldEn(on, richWorld())
     const asks: Ask[] = []
     forgeMod(w, asks)
@@ -7029,6 +7041,7 @@ for (const surface of SURFACES) {
   })
 
   test('speed tab: opened, the ━ stands under the forge tab and the speed view is drawn under the rule: the speed column, the recent-requests table and the mod below beside them (' + surface + ')', async ($, on) => {
+    on('process.run', ($$: any, e: any) => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } })) // the band's fleet kicks and the tmux seen probe: canned, so the draw never depends on the host's real state
     const w = world(on, richWorld())
     const asks: Ask[] = []
     forgeMod(w, asks)
@@ -7070,6 +7083,7 @@ for (const surface of SURFACES) {
   })
 
   test('speed tab: scroll.bodyRows follows maxRows and never goes below 0; a scroll that was not there stays absent (' + surface + ')', async ($, on) => {
+    on('process.run', ($$: any, e: any) => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } })) // the band's fleet kicks and the tmux seen probe: canned, so the draw never depends on the host's real state
     const w = worldEn(on, richWorld())
     const asks: Ask[] = []
     forgeMod(w, asks)
@@ -7091,6 +7105,7 @@ for (const surface of SURFACES) {
   })
 
   test('speed tab: pressing it again closes it, and the speed view is gone (' + surface + ')', async ($, on) => {
+    on('process.run', ($$: any, e: any) => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } })) // the band's fleet kicks and the tmux seen probe: canned, so the draw never depends on the host's real state
     const w = worldEn(on, richWorld())
     const asks: Ask[] = []
     forgeMod(w, asks)
@@ -7120,6 +7135,7 @@ for (const surface of SURFACES) {
   })
 
   test('speed tab: a maxRows that is NaN or missing draws no label and asks nothing; the survey is passed down untouched (' + surface + ')', async ($, on) => {
+    on('process.run', ($$: any, e: any) => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } })) // the band's fleet kicks and the tmux seen probe: canned, so the draw never depends on the host's real state
     const w = worldEn(on, richWorld())
     const asks: Ask[] = []
     forgeMod(w, asks)

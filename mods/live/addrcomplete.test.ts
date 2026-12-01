@@ -129,7 +129,8 @@ async function host($, on, peers: string) {
   on('ui.panes', () => ({ value: [] }))
   on('process.run', (_, e) => {
     const argv = (e as { argv?: string[] }).argv ?? []
-    const out = argv[1] === 'peers' ? peers : argv[1] === 'owners' ? OWNERS : ''
+    const f = argv.indexOf('fleet') // bare, behind `nice -n 10`, or behind the band cache's flock wrapper (fleetcache.ts)
+    const out = argv[f + 1] === 'peers' ? peers : argv[f + 1] === 'owners' ? OWNERS : ''
     return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'engine', ref: 0 }))

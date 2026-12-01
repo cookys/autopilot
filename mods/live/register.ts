@@ -36,6 +36,8 @@
 
 import { probePane } from './pane-probe'
 import { appendSendLog } from './sendlog'
+import { makeFleetCache } from './fleetcache'
+import type { FleetCache, FleetCacheDeps } from './fleetcache'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { newTracker, parseAdvisories, takeNew } from './advisories'
@@ -279,7 +281,8 @@ function kickV74($: EngineInterface, nowMs: number): void {
   void pollSeen($, nowMs).then(seen => { if (seen) kickV74Seen($, nowMs) }, () => {}).catch(() => {})
 }
 function kickV74Seen($: EngineInterface, nowMs: number): void {
-  const run = (argv: readonly string[]) => $.process.run(niceArgv(argv), { timeoutMs: 8000 })
+  // nice -n 10 comes from the cache layer (fleetcache.ts prefixes every real fleet start)
+  const run = (argv: readonly string[]) => bandCache($).run(argv, 8_000)
   void pmFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   void decideFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // pm-ask.js shares one grouping algorithm with the CLI; AUTOPILOT_PM_ASK_BIN overrides the script path (tests, a pinned copy)
@@ -349,14 +352,46 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
 // by the state the Fleet tab draws for it, so the band reader and the tab never disagree.
 const FLEET = atom({ plugin: 'autopilot', key: 'fleet' } as const, { v: FLEET_SUMMARY_V, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0, waiting: 0 }, lanes: [], topStuck: null } as FleetSummary)
 const fleetState = (task: FleetTask): string => stateOf('fleetTask', { state: task.state, stuck: task.stuck !== null, stale: task.stale }).id
-// the one place the mod reaches `$.process` (the allowlist test counts it): fleet CLI reads, 5 s each
-const cliRunner = ($: EngineInterface) => (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 5000 })
-const niceRunner = ($: EngineInterface) => (argv: readonly string[]) => cliRunner($)(niceArgv(argv))
+// The band's three fleet feeds (pm/decide, fleet tree, console) share ONE per-host cache (fleetcache.ts): a single fleet start per distinct argv per 30 s across
+// every seat of this host, single-flight under flock, every real start under `nice -n 10` (hangar M-task 01M8RDFZQ). seatQuota below stays outside: it reads the
+// codeforge CLI, not fleet. The host adaptation lives here; the cache module is pure and never touches $.
+const bandCacheDeps = ($: EngineInterface): FleetCacheDeps => {
+  const run = (argv: readonly string[], timeoutMs: number) => $.process.run(argv, { timeoutMs })
+  return {
+    run,
+    readText: p => $.fs.read(p).then(v => (typeof v === 'string' ? v : null)).catch(() => null),
+    writeText: (p, text) => $.fs.write(p, text).then(() => undefined),
+    stat: p => $.fs.stat(p).then(st => ({ kind: st.kind, isLink: st.isLink === true })).catch(() => null),
+    // the session's clock, not the wall one: the cache's TTL moves when the session's time moves (tests move it); the catch keeps the never-throw contract
+    clock: () => $.clock.now().catch(() => Date.now()),
+    envGet: name => (name === 'XDG_RUNTIME_DIR' ? $.env.get('XDG_RUNTIME_DIR') : Promise.resolve(undefined)), // L11: literal env names
+    getUid: async () => {
+      try {
+        const r = await run(['id', '-u'], 2000)
+        const n = parseInt(r.stdout.trim(), 10)
+        return Number.isFinite(n) ? n : null
+      } catch (_e) {
+        return null
+      }
+    },
+    nonce: () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+  }
+}
+// one cache per session (reset in startLive: a new session's $ rebuilds it; the on-disk cache dir is shared across seats and sessions by design)
+let bandCacheInstance: FleetCache | null = null
+const bandCache = ($: EngineInterface): FleetCache => {
+  if (bandCacheInstance === null) bandCacheInstance = makeFleetCache(bandCacheDeps($))
+  return bandCacheInstance
+}
+// the fleet CLI reads, 5 s each, through the shared per-host cache
+const cliRunner = ($: EngineInterface) => (argv: readonly string[]) => bandCache($).run(argv, 5000)
+// the raw exec the cache wraps (the adapter's own run): direct callers — the kreview a/x decision write and its forced list refresh — bypass the cache
+const bandRawRunner = ($: EngineInterface) => (argv: readonly string[]) => bandCacheDeps($).run(argv, 5000)
 function kickFleet($: EngineInterface, nowMs: number): void {
   void pollSeen($, nowMs).then(seen => { if (seen) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
 }
 function kickFleetSeen($: EngineInterface, nowMs: number): void {
-  void fleetFeed.refresh(niceRunner($), nowMs).then(async ran => {
+  void fleetFeed.refresh(cliRunner($), nowMs).then(async ran => {
     if (!ran) return
     await update($, FLEET, () => fleetSummary(fleetView(fleetFeed, nowMs), fleetState))
     void $.ui.invalidate('ui.render')
@@ -488,15 +523,17 @@ let consoleReadMs = -Infinity
 let consoleIngestFrom: string | null = null
 const CONSOLE_MODE_EVERY_MS = 10_000 // the config file is read again at most this often
 let consoleFeed = makeConsoleFeed() // per session: startLive makes a new one, so the 60 s throttle and the snapshot of an earlier session do not leak
-async function consoleSource($: EngineInterface): Promise<ConsoleSnapshot | null> {
+async function consoleSource($: EngineInterface, runFleet?: FleetCache['run']): Promise<ConsoleSnapshot | null> {
   const nowMs = await $.clock.now()
   const before = consoleFeed.current(nowMs)
   const home = await $.env.get('HOME').catch(() => undefined)
   const path = typeof home === 'string' && home.trim() !== '' ? home.trim().replace(/\/$/, '') + '/' + CONSOLE_FILE : null
+  // the fleet runner is injected (consoleTick passes the per-host cache, which prefixes nice itself); the default wraps niceArgv, so the function stays self-contained for the source-extraction tests
+  const runArgv: FleetCache['run'] = runFleet ?? ((argv, timeoutMs) => $.process.run(niceArgv(argv), { timeoutMs }))
   // not awaited: the command may take its whole timeout; the next tick draws what it left (an unchanged snapshot keeps its identity, so only a change redraws)
   void pollSeen($, nowMs).then(seen => {
     if (!seen) return
-    return consoleFeed.refresh(argv => $.process.run(niceArgv(argv), { timeoutMs: CONSOLE_TIMEOUT_MS }), () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') })
+    return consoleFeed.refresh(argv => runArgv(argv, CONSOLE_TIMEOUT_MS), () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') })
   }).catch(() => {})
   return consoleFeed.current(nowMs)
 }
@@ -516,7 +553,7 @@ async function consoleTick($: EngineInterface): Promise<void> {
   }
   // the snapshot is fetched in every session, console mode or not: the framed pages draw 待決 / 艦隊 / 額度 from it (a null here is "無來源：沒有 console 快照" on every page).
   // The console mode only decides the band strip and the legacy console pane (both still check consoleOn before reading consoleSnap).
-  const snap = await consoleSource($)
+  const snap = await consoleSource($, (argv, timeoutMs) => bandCache($).run(argv, timeoutMs))
   if (snap !== consoleSnap) { consoleSnap = snap; changed = true }
   if (changed) void $.ui.invalidate('ui.render')
 }
@@ -2175,7 +2212,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const cand = rows[Math.max(0, Math.min(pageView.review?.focus ?? 0, rows.length - 1))]
       if (cand !== undefined) {
         const nowMs = await $.clock.now()
-        const run = cliRunner($)
+        const run = bandRawRunner($) // the decision write and its forced list refresh stay outside the cache: a write is never served from a cache hit
         const argv = await krDecideArgv($, k.verdict === 'approved' ? 'approve' : 'reject', cand.key)
         const done = await run(argv)
         if (done.exitCode !== 0) kreviewFeed.fail(done.stderr !== '' ? done.stderr : 'decision failed（rc=' + done.exitCode + '）') // the 缺源 row carries the reason
@@ -2279,6 +2316,7 @@ export async function startLive($: EngineInterface): Promise<void> {
   consoleReadMs = -Infinity
   consoleFeed = makeConsoleFeed(undefined, undefined, consoleIngestFrom)
   seenGate = makeSeenGate()
+  bandCacheInstance = null // per session: a fresh cache object takes the new session's $ (the on-disk cache dir is shared across seats and sessions by design)
   barTab = null
   shellMenu = 'd'
   shellOn = false

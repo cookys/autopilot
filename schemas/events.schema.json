@@ -21,7 +21,7 @@
     },
     "project_key": {
       "type": "string",
-      "pattern": "^[0-9a-f]{16}$"
+      "pattern": "^([0-9a-f]{16}|all)$"
     },
     "data_dispatch_started": {
       "type": "object",
@@ -359,6 +359,20 @@
             "string",
             "null"
           ]
+        },
+        "member": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^/\\s@]+/[^/\\s@]+/[^/\\s@]+$"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
         },
         "basis": {
           "const": "self_reported"

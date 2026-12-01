@@ -33,9 +33,9 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 | **planner** | sonnet | plan | Analysis tasks: sonnet ≥ opus accuracy, -34% cost |
 | **reviewer** | opus | plan | Safety-critical gate: headroom over cost (2026-04 parity benchmark is stale — see Evidence); matches agents/reviewer.md frontmatter |
 | **debugger** | opus | plan | Same headroom rationale as reviewer; matches agents/debugger.md frontmatter |
-| **implementer** | sonnet | default | hands tier — brain (fable/opus) briefs and adjudicates, never implements (owner ruling 2026-09-04, plan 2026-09-04-default-dispatch-topology) |
+| **implementer** | sonnet | default | hands tier — brain (fable/opus) briefs and adjudicates, never implements (owner ruling 2026-09-04, plan 2026-09-04-default-dispatch-topology). Load route: while the Claude 5H usage from `fleet seats --quota --json` is over 70% (`pool_mech_route.threshold_pct`) it resolves to grok, then agy, then codex; unreadable usage keeps sonnet; a project override row wins; the data-class gate still applies |
 | **deep-reasoner** | opus | plan | Reasoning-dense consults: architecture, complex debugging analysis, algorithm design — returns actionable conclusions to the orchestrator (capability-tier routing; 2026-07 orchestrator-economy absorption) |
-| **fast-worker** | sonnet | default | Mechanical sub-steps: boilerplate, bulk edits, formatting, test scaffolding — burns worker-tier tokens instead of the (possibly premium/capped) session model |
+| **fast-worker** | sonnet | default | Mechanical sub-steps: boilerplate, bulk edits, formatting, test scaffolding — burns worker-tier tokens instead of the (possibly premium/capped) session model. Same load route as implementer (grok, then agy, then codex above 70% Claude 5H) |
 | **hands** | haiku | default | Mechanical implementation cuts: boilerplate, bulk edits, scaffolding — owner ruling 2026-09-04, plan 2026-09-04-default-dispatch-topology |
 | **test-runner** | haiku | default | Execution-focused, speed priority |
 | **researcher** | sonnet | default | Web search + synthesis, needs tools |

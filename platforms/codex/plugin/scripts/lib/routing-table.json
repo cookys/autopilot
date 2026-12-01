@@ -302,6 +302,18 @@
       { "engine": "codex", "pool": "codex A", "runner": "codex", "model": "gpt-6.1-sol" },
       { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
     ],
+    "load_route": {
+      "_why": "Fleet 01M8S50M04MGC2515NJ8TM2BBX (PM): any pool, not only the listed ones. When the Claude 5H usage read from `fleet seats --quota --json` (seat rows, harness claude, own pool else the highest reading) is above threshold_pct, these roles resolve to a non-Claude engine: grok first, then agy, codex A, codex B. Low, null or unreadable usage keeps the table default. Runs after the project override row. Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else config.json pool_mech_route.threshold_pct, else this value. Off: enabled false or AUTOPILOT_POOL_MECH_ROUTE=0.",
+      "enabled": true,
+      "threshold_pct": 70,
+      "roles": ["implementer", "hands", "fast-worker", "test-runner"],
+      "engines": [
+        { "engine": "grok", "pool": "grok", "runner": "grok", "model": "grok-4.7" },
+        { "engine": "agy", "pool": "agy", "runner": "agy", "model": "gemini-4-carbon-high" },
+        { "engine": "codex", "pool": "codex A", "runner": "codex", "model": "gpt-6.1-sol" },
+        { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
+      ]
+    },
     "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred", "mnemos"],
     "private_allowed_engines": ["codex", "agy", "grok", "claude"],
     "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"

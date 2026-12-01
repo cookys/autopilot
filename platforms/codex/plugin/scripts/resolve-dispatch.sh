@@ -24,6 +24,8 @@
 # an optional --model probe, and --endpoint are checked against
 # scripts/lib/data-class-policy.json. A family outside the allowlist (or on the
 # deny list) exits 3 with one reason line on stderr. No flag overrides that file.
+# implementer and the mechanical roles move to grok (then agy, codex) while the Claude 5H usage is over 70%
+# (scripts/lib/pool-mech-route.js route --load); otherwise they stay on the table default.
 # ar-analyst's default seat is haiku, first of haiku, sonnet, grok, carbon, hydrogen, astra.
 #
 # Exit codes:
@@ -173,6 +175,15 @@ if [[ -f "$CONFIG" ]]; then
       echo "warning: ignoring override row for ${ROLE} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
     fi
   fi
+fi
+
+# Load-aware routing (fleet 01M8S50M04MGC2515NJ8TM2BBX): on any pool, implementer and the mechanical
+# roles go to grok (then agy, codex) when the Claude 5H usage read from `fleet seats --quota --json` is over the threshold
+# (default 70). Unreadable usage or a low reading falls through to the table default (sonnet).
+# After the project override, so an explicit row still wins. Off: AUTOPILOT_POOL_MECH_ROUTE=0.
+if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; then
+  _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
+  finish_ok "$_routed_engine" "$routed"
 fi
 
 # Fall back to defaults

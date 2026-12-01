@@ -5,10 +5,11 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
-let F, C
+let F, C, G
 test.before(async () => {
   F = await import(path.join(__dirname, 'consolefeed.ts'))
   C = await import(path.join(__dirname, 'console.ts'))
+  G = await import(path.join(__dirname, 'pollgate.ts'))
 })
 
 const NOW = 1_800_000_000_000
@@ -255,15 +256,15 @@ test('m: fresh -> stale changes current() once even when the fallback JSON is un
 })
 
 // Execute the shipped function with an injected engine, without loading the UI module or a real command/file.
-const consoleSourceFor = feed => {
+const consoleSourceFor = (feed, seen = async () => true) => {
   const { stripTypeScriptTypes } = require('node:module')
   const source = fs.readFileSync(path.join(__dirname, 'register.ts'), 'utf8')
   const start = source.indexOf('async function consoleSource(')
   const end = source.indexOf('\nasync function consoleTick(', start)
   assert.ok(start >= 0 && end > start, 'the production consoleSource function is present')
   const body = stripTypeScriptTypes(source.slice(start, end))
-  return new Function('consoleFeed', 'CONSOLE_FILE', 'CONSOLE_TIMEOUT_MS', 'parseConsole', 'readText',
-    body + '\nreturn consoleSource')(feed, F.CONSOLE_FILE, F.CONSOLE_TIMEOUT_MS, C.parseConsole, ($, p) => $.fs.read(p))
+  return new Function('consoleFeed', 'CONSOLE_FILE', 'CONSOLE_TIMEOUT_MS', 'parseConsole', 'readText', 'pollSeen', 'niceArgv',
+    body + '\nreturn consoleSource')(feed, F.CONSOLE_FILE, F.CONSOLE_TIMEOUT_MS, C.parseConsole, ($, p) => $.fs.read(p), seen, G.niceArgv)
 }
 const flushRefresh = () => new Promise(resolve => setImmediate(resolve))
 
@@ -308,4 +309,27 @@ test('o: consoleSource invalidates once when the fallback crosses the stale boun
   await source($)
   await flushRefresh()
   assert.deepEqual(invalidations, ['ui.render'])
+})
+
+// band poll gate (fleet 01M8RG3KP61KP8RJ9QPC95NZ7K): nobody watching -> the command is not spawned; watching -> it runs under `nice -n 10`
+test('p: consoleSource with nobody watching does not run the command or read the file, and keeps the held snapshot', async () => {
+  const feed = F.makeConsoleFeed()
+  await feed.refresh(ok(snapText(NOW)), file(null), C.parseConsole, NOW)
+  const held = feed.current(NOW)
+  const run = calls(async () => ({ exitCode: 0, stdout: snapText(NOW + 1), stderr: '' }))
+  const source = consoleSourceFor(feed, async () => false)
+  const $ = { clock: { now: async () => NOW + F.CONSOLE_EVERY_MS }, env: { get: async () => '/synthetic-home' }, process: { run }, fs: { read: file(null) }, ui: { invalidate: () => {} } }
+  assert.equal(await source($), held)
+  await flushRefresh()
+  assert.equal(run.n, 0)
+})
+
+test('q: consoleSource with someone watching runs the command behind nice -n 10', async () => {
+  const run = calls(async () => ({ exitCode: 0, stdout: snapText(NOW), stderr: '' }))
+  const source = consoleSourceFor(F.makeConsoleFeed(), async () => true)
+  const $ = { clock: { now: async () => NOW }, env: { get: async () => '/synthetic-home' }, process: { run }, fs: { read: file(null) }, ui: { invalidate: () => {} } }
+  await source($)
+  await flushRefresh()
+  assert.equal(run.n, 1)
+  assert.deepEqual(run.argv, ['nice', '-n', '10', 'fleet', 'console', '--json'])
 })

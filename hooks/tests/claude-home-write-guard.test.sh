@@ -84,6 +84,15 @@ checkbash allow "echo 'see $HOME/.claude/settings.json for details'"   # quoted 
 checkbash allow "printf '%s\\n' \"edit $HOME/.claude/settings.json by hand\""
 printf 'echo hi > %s\n' "$O" > "$tmp/work/ok.sh"
 checkbash allow "bash $tmp/work/ok.sh"
+# shell script FILE that only NAMES the config dir (read-only mask / comment) while writing elsewhere: it runs (dispatch-hetero.sh shape)
+printf '# the config dir is masked read-only\nARGV+=(--ro-bind /dev/null "$HOME/.claude")\necho hi > %s\n' "$O" > "$tmp/work/mask.sh"
+checkbash allow "bash $tmp/work/mask.sh"
+checkbash allow "AUTOPILOT_FLEET_TASK=x timeout 3300 bash $tmp/work/mask.sh --runner agy"
+# a shell script that really writes into it stays denied; so does an interpreter script naming it with a write
+printf 'echo hi > %s\nsed -i s/a/b/ "$HOME/.claude/settings.json"\n' "$O" > "$tmp/work/real.sh"
+checkbash deny "bash $tmp/work/real.sh"
+printf 'import os\nopen(os.path.expanduser("~/.claude/settings.json"), "w").write("x")\n' > "$tmp/work/n.py"
+checkbash deny "python3 $tmp/work/n.py"
 checkbash allow "bash $tmp/work/missing.sh"           # unreadable script is not blocked by this rule
 checkbash allow "python3 $tmp/work/missing.py"
 echo 'PASS: claude-home write guard'

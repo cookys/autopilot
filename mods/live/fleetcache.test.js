@@ -41,7 +41,6 @@ const world = script => {
     stat: async p => (p === DIR ? { kind: 'dir', isLink: false } : null),
     clock: async () => st.now,
     envGet: async n => (n === 'XDG_RUNTIME_DIR' ? '/xdg' : undefined),
-    getUid: async () => 1001,
     nonce: () => 'n' + (++st.n),
   }
   return { deps, st }
@@ -169,23 +168,17 @@ test('an unusable cache dir (link, not a dir, mkdir fails) never touches the cac
   }
 })
 
-test('without XDG_RUNTIME_DIR the dir is /tmp/autopilot-band-fleet-<uid from getUid>', async () => {
-  const { deps, st } = world()
-  deps.envGet = async n => (n === 'XDG_RUNTIME_DIR' ? undefined : undefined)
-  const c = M.makeFleetCache(deps)
-  await c.run(FLEET, 5000)
-  assert.equal(st.runs[0].argv[0], 'mkdir')
-  assert.equal(st.runs[0].argv[st.runs[0].argv.length - 1], '/tmp/autopilot-band-fleet-1001')
-})
-
-test('without a uid either, the cache is off: still one direct nice run', async () => {
+test('without XDG_RUNTIME_DIR the cache is off: direct nice runs, no mkdir, remembered (B122)', async () => {
   const { deps, st } = world()
   deps.envGet = async () => undefined
-  deps.getUid = async () => null
   const c = M.makeFleetCache(deps)
+  const first = await c.run(FLEET, 5000)
   const r = await c.run(FLEET, 5000)
+  assert.equal(first.stdout, '{"tree":1}')
   assert.equal(r.stdout, '{"tree":1}')
-  assert.deepEqual(st.runs[0].argv, ['nice', '-n', '10', ...FLEET])
+  assert.equal(st.runs.filter(x => x.argv[0] === 'mkdir').length, 0)
+  assert.equal(niceRuns(st).length, 2) // two runs, both direct — the off state is remembered
+  assert.deepEqual(niceRuns(st)[0].argv, ['nice', '-n', '10', ...FLEET])
 })
 
 test('a corrupt cache entry is a miss and the refresh overwrites it: self-heal (no retire write — it would follow a planted symlink)', async () => {
@@ -235,4 +228,27 @@ test('two different argvs get different locks and cache files; tmp names are uni
   assert.equal(new Set(mvTargets).size, 2)
   assert.ok(mvTargets.every(t => t.endsWith('.tmp')))
   assert.equal(locks.size, 2)
+})
+
+test('writeThrough stores a fresh result without running anything; the next run hits it (B121)', async () => {
+  const { deps, st } = world()
+  const c = M.makeFleetCache(deps)
+  await c.writeThrough(FLEET, { exitCode: 0, stdout: '{"tree":fresh}' })
+  assert.equal(st.runs.filter(r => r.argv[0] === 'flock' || r.argv[0] === 'nice').length, 0) // nothing ran
+  const dest = DIR + '/cache-' + cacheKey(FLEET) + '.json'
+  assert.equal(JSON.parse(st.files.get(dest)).stdout, '{"tree":fresh}')
+  const r = await c.run(FLEET, 5000) // within the TTL: the written-back entry is served, no fleet start
+  assert.deepEqual(r, { exitCode: 0, stdout: '{"tree":fresh}' })
+  assert.equal(flockArgv(st).length, 0)
+})
+
+test('writeThrough skips a nonzero result and never throws on a failed write (B121)', async () => {
+  const { deps, st } = world()
+  const c = M.makeFleetCache(deps)
+  await c.writeThrough(FLEET, { exitCode: 3, stdout: '' })
+  assert.equal([...st.files.keys()].filter(k => k.endsWith('.json')).length, 0) // nonzero: not stored
+  deps.writeText = async () => { throw new Error('disk full') }
+  await c.writeThrough(FLEET, { exitCode: 0, stdout: '{"tree":1}' }) // must not throw; the tmp is cleaned
+  assert.equal([...st.files.keys()].filter(k => k.endsWith('.json')).length, 0)
+  assert.equal(st.runs.filter(r => r.argv[0] === 'rm' && r.argv[1] === '-f').length, 1)
 })

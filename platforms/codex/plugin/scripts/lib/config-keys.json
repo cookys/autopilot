@@ -8759,7 +8759,21 @@
       "relates": [
         "AUTOPILOT_POOL_MECH_ROUTE"
       ],
-      "summary": "Claude 5H usage percent (0-100) above which implementer, hands, fast-worker and test-runner resolve to grok, then agy, then codex. Beats pool_mech_route.load_route.threshold_pct in routing-table.json (70)."
+      "summary": "Own pool's Claude 5H usage percent (0-100; newest seat reading, 7D fallback when the pool has no 5H) above which implementer, hands, fast-worker and test-runner resolve to grok, then agy, then codex. Beats load_route.threshold_pct in routing-table.json (70)."
+    },    {
+      "name": "AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "80",
+      "readers": [
+        "scripts/lib/pool-mech-route.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_POOL_MECH_ROUTE"
+      ],
+      "summary": "Claude 7D usage percent (0-100) used when the own pool has no 5H number; above it implementer, hands, fast-worker and test-runner resolve to grok, then agy, then codex. Beats load_route.threshold_7d_pct in routing-table.json (80)."
     },
     {
       "name": "AUTOPILOT_QUOTA_JSON_FILE",

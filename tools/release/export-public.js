@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+'use strict';
+// export-public.js -- allowlist export of the dev repo into a target directory (3.0.0 relayout, plan section C2).
+// Node built-ins only. Default is a dry run; --write copies. It never creates a repo, never pushes.
+//
+//   node tools/release/export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict]
+//
+// Source of truth is the git tree of --ref (default HEAD): only TRACKED files can ever be exported, an untracked
+// file in the work tree is invisible. A path is exported when it matches the allowlist AND no exclusion matches
+// (exclusion first at every level). --strict also fails when a tracked top-level entry is neither allowlisted nor
+// on the known-excluded list (the plan's "unregistered path fails" rule); without it such paths are only counted.
+// Target must be outside the repo and must not exist or must be an empty directory.
+
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+// Top-level directories exported whole (minus exclusions).
+const ALLOW_DIRS = [
+  '.claude-plugin', '.agents', '.opencode', 'skills', 'agents', 'hooks', 'lib', 'scripts', 'mods', 'bin', 'src',
+  'schemas', 'references', 'profiles', 'project-config-template', 'platforms', 'docs/guide', 'docs/dev',
+];
+// Root-level files: exact names or prefix patterns (README*, CHANGELOG*, ...).
+const ALLOW_ROOT_EXACT = ['LICENSE', 'plugin.json'];
+const ALLOW_ROOT_PREFIX = ['README', 'CHANGELOG', 'CONTRIBUTING', 'SECURITY', 'CODE_OF_CONDUCT'];
+// Never exported, at any depth: tests depend on unpublished evidence; fixtures/evidence-style files are private.
+const EXCLUDE_SEGMENTS = new Set(['tests', 'evals', 'evidence', 'project', '.claude', 'fixtures']);
+const EXCLUDE_BASENAME = [/^\.env(\..*)?$/, /\.jsonl$/];
+// Known-excluded top-level entries; anything else unregistered trips --strict.
+const KNOWN_EXCLUDED_TOP = new Set(['tests', 'evals', 'evidence', 'project', '.claude']);
+
+function classify(p) {
+  const segs = p.split('/');
+  const base = segs[segs.length - 1];
+  if (segs.slice(0, -1).some((s) => EXCLUDE_SEGMENTS.has(s))) return 'excluded';
+  if (EXCLUDE_BASENAME.some((re) => re.test(base))) return 'excluded';
+  if (segs.length === 1) {
+    if (ALLOW_ROOT_EXACT.includes(base) || ALLOW_ROOT_PREFIX.some((x) => base.startsWith(x))) return 'allowed';
+    return 'unregistered';
+  }
+  if (ALLOW_DIRS.some((d) => p.startsWith(d + '/'))) return 'allowed';
+  return 'unregistered';
+}
+
+function git(repo, args, opts = {}) {
+  return execFileSync('git', ['-C', repo, ...args], { maxBuffer: 1 << 30, ...opts });
+}
+
+function realExisting(p) {
+  // realpath of the deepest existing ancestor, re-joined with the non-existing tail.
+  let cur = path.resolve(p);
+  const tail = [];
+  while (!fs.existsSync(cur)) { tail.unshift(path.basename(cur)); cur = path.dirname(cur); }
+  return path.join(fs.realpathSync(cur), ...tail);
+}
+
+function checkTarget(repoRoot, target) {
+  const t = realExisting(target);
+  const r = fs.realpathSync(repoRoot);
+  if (t === r || t.startsWith(r + path.sep)) throw new Error(`refusing: target ${t} is inside the repo ${r}`);
+  if (fs.existsSync(t)) {
+    if (!fs.statSync(t).isDirectory()) throw new Error(`refusing: target ${t} exists and is not a directory`);
+    if (fs.readdirSync(t).length) throw new Error(`refusing: target ${t} is not empty`);
+  }
+  return t;
+}
+
+function plan(repo, ref) {
+  const out = git(repo, ['ls-tree', '-r', '-z', '--full-tree', ref]).toString('utf8');
+  const files = [];
+  const counts = { allowed: 0, excluded: 0, unregistered: 0 };
+  const unregTop = new Map();
+  for (const rec of out.split('\0')) {
+    if (!rec) continue;
+    const tab = rec.indexOf('\t');
+    const [mode, type, sha] = rec.slice(0, tab).split(' ');
+    const p = rec.slice(tab + 1);
+    if (type !== 'blob') continue; // submodule commits are never exported
+    const c = classify(p);
+    counts[c]++;
+    if (c === 'unregistered') {
+      const top = p.split('/')[0];
+      if (!KNOWN_EXCLUDED_TOP.has(top)) unregTop.set(top, (unregTop.get(top) || 0) + 1);
+    }
+    if (c === 'allowed') {
+      if (mode === '120000') {
+        // A symlink is exported as a symlink only when relative and its target stays inside the allowlist.
+        const link = git(repo, ['cat-file', 'blob', sha]).toString();
+        const r = path.posix.normalize(path.posix.join(path.posix.dirname(p), link));
+        const ok = !link.startsWith('/') && !r.startsWith('..') && (classify(r) === 'allowed' || classify(r + '/_') === 'allowed');
+        if (!ok) throw new Error(`refusing: symlink ${p} -> ${link} leaves the allowlist`);
+        files.push({ path: p, mode, sha, link });
+        continue;
+      }
+      files.push({ path: p, mode, sha });
+    }
+  }
+  return { files, counts, unregTop };
+}
+
+function main(argv) {
+  const args = { write: false, strict: false, ref: 'HEAD', repo: path.resolve(__dirname, '..', '..'), target: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--write') args.write = true;
+    else if (a === '--strict') args.strict = true;
+    else if (a === '--ref') args.ref = argv[++i];
+    else if (a === '--repo') args.repo = path.resolve(argv[++i]);
+    else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
+    else if (args.target === null) args.target = a;
+    else throw new Error('only one target directory is allowed');
+  }
+  if (!args.target) throw new Error('usage: export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict]');
+  const repoRoot = git(args.repo, ['rev-parse', '--show-toplevel']).toString().trim();
+  const target = checkTarget(repoRoot, args.target);
+  const { files, counts, unregTop } = plan(repoRoot, args.ref);
+  const lines = [`mode: ${args.write ? 'WRITE' : 'dry-run'}  ref: ${args.ref}  target: ${target}`,
+    `allowed: ${counts.allowed}  excluded: ${counts.excluded}  unregistered: ${counts.unregistered}`];
+  if (unregTop.size) lines.push('unregistered top-level (not exported): ' + [...unregTop].map(([k, v]) => `${k}(${v})`).join(' '));
+  if (args.strict && unregTop.size) { console.log(lines.join('\n')); throw new Error('--strict: unregistered top-level paths present'); }
+  if (!args.write) {
+    for (const f of files) lines.push(f.path);
+    console.log(lines.join('\n'));
+    return;
+  }
+  for (const f of files) {
+    const dest = path.join(target, f.path);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (f.link) { fs.symlinkSync(f.link, dest); continue; }
+    fs.writeFileSync(dest, git(repoRoot, ['cat-file', 'blob', f.sha]), { mode: f.mode === '100755' ? 0o755 : 0o644 });
+  }
+  lines.push(`wrote ${files.length} files`);
+  console.log(lines.join('\n'));
+}
+
+if (require.main === module) {
+  try { main(process.argv.slice(2)); } catch (e) { console.error(`export-public: ${e.message}`); process.exit(1); }
+}
+module.exports = { classify, main };

@@ -272,6 +272,11 @@ const DEFAULT_REGISTRY = {
       rule: 6,
       reason: 'landed on develop 2026-11-23 and cross-references docs/plans/2026-11-21-wasted-turns.md; moves together with it',
     },
+    {
+      path: 'docs/plans/2026-12-01-seat-handoff-files.md',
+      rule: 6,
+      reason: 'PM-ruled plan doc landed on develop (ccfaf6a5b) before this branch carried it; move to project/plans/ waits for cross-references to be repointed together',
+    },
   ],
 };
 

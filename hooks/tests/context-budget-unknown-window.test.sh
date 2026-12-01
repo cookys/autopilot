@@ -75,5 +75,28 @@ case "$ERR" in *"window is unknown"*) bad "250k observation proves the window; m
 reset_state; set_tokens 120000; run_hook
 [ "$RC" = "0" ] && ok "observed 120k: exit 0" || bad "observed 120k: exit $RC ($ERR)"
 
+# 5. explicit window override (glm 262144): no live file, 230k tokens
+reset_state; set_tokens 230000; AUTOPILOT_CONTEXT_WINDOW=262144 run_hook
+[ "$RC" = "2" ] && ok "override 262144 @230k: directive T2 exit 2" || bad "override 262144 @230k: exit $RC ($ERR)"
+case "$ERR" in *"/handoff"*) ok "override: land checklist" ;; *) bad "override: no land checklist: $ERR" ;; esac
+case "$ERR" in *"window is unknown"*|*"(advisory)"*) bad "override still advisory/unknown: $ERR" ;; *) ok "override: not unknown-window advisory" ;; esac
+case "$ERR" in *"AUTOPILOT_CONTEXT_WINDOW"*|*"override"*) ok "override: wording names the override" ;; *) bad "override wording missing: $ERR" ;; esac
+case "$ERR" in *"~262k window"*"threshold 223k"*) ok "override: known 262k window, T2 = 0.85 x window" ;; *) bad "override tiers wrong: $ERR" ;; esac
+# negative control: same tokens, no override -> window inferred 1M from observation, absolute 150k threshold
+reset_state; set_tokens 230000; run_hook
+case "$ERR" in *"~1000k window inferred"*"threshold 150k"*) ok "control: no override @230k infers 1M, threshold 150k" ;; *) bad "control @230k unexpected: $ERR" ;; esac
+reset_state; set_tokens 190000; run_hook
+[ "$RC" = "0" ] && case "$ERR" in *"window is unknown"*) ok "control: no override @190k stays advisory" ;; *) bad "control not advisory: $ERR" ;; esac || bad "control @190k: exit $RC ($ERR)"
+# config key works; env wins over config
+reset_state; mkdir -p "$TMP/home/.autopilot"
+printf '{"context_budget":{"window":262144}}\n' > "$TMP/home/.autopilot/config.json"
+set_tokens 230000; run_hook
+[ "$RC" = "2" ] && ok "config context_budget.window: directive T2" || bad "config window: exit $RC ($ERR)"
+# malformed override ignored (junk, 0, negative): 190k stays advisory
+for bad_val in junk 0 -5 1.5; do
+  reset_state; set_tokens 190000; AUTOPILOT_CONTEXT_WINDOW="$bad_val" run_hook
+  case "$ERR" in *"window is unknown"*) ok "malformed override '$bad_val' ignored" ;; *) bad "malformed override '$bad_val' not ignored (rc $RC): $ERR" ;; esac
+done
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = "0" ]

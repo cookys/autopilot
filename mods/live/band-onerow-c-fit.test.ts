@@ -444,7 +444,8 @@ test('80x24 mounted AbovePrompt opens Decide page via digit hotkey 2 at maxRows=
   on('ui.close', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [] }))
   on('process.run', (_, e) => {
-    const argv = (e as { argv?: readonly string[] }).argv ?? []
+    const raw = (e as { argv?: readonly string[] }).argv ?? []
+    const argv = raw[0] === 'nice' ? raw.slice(3) : raw // the band polls run behind `nice -n 10` (pollgate.ts)
     if (argv[0] === 'fleet' && argv[1] === 'decision') {
       return { value: { exitCode: 0, stdout: decideJson, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }

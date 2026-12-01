@@ -52,7 +52,7 @@ function baseFiles(extra: Tree = {}): Tree {
   }
 }
 
-type World = { files: Tree; runs: string[][]; panes: string[]; clock: ReturnType<typeof mock.clock> }
+type World = { files: Tree; runs: string[][]; panes: string[]; clock: ReturnType<typeof mock.clock>; tmuxRuns: string[][]; tmux: { env: boolean; answer: { exitCode: number; stdout: string } } }
 
 function listDir(files: Tree, dirPath: string) {
   const prefix = dirPath.replace(/\/$/, '') + '/'
@@ -77,9 +77,9 @@ function statPath(files: Tree, p: string, resolve?: boolean) {
 
 // the engine below the mod; the fake `fleet` records every argv it is asked to run and fails each one (exit 1, no output), as a host without a fleet bus would
 function world(on: On, files: Tree): World {
-  const w: World = { files, runs: [], panes: [], clock: undefined as never }
+  const w: World = { files, runs: [], panes: [], clock: undefined as never, tmuxRuns: [], tmux: { env: false, answer: { exitCode: 0, stdout: '1 1\n' } } }
   w.clock = mock.clock(on, { now: NOW_FRESH })
-  on('env.get', (_$, e) => ({ value: ({ HOME, AUTOPILOT_LOCALE: 'zh-TW' } as Record<string, string>)[e.name] }))
+  on('env.get', (_$, e) => ({ value: ({ HOME, AUTOPILOT_LOCALE: 'zh-TW', ...(w.tmux.env ? { TMUX: '/tmp/tmux-1/default,1,0', TMUX_PANE: '%1' } : {}) } as Record<string, string>)[e.name] }))
   on('fs.read', (_$, e) => {
     const t = w.files[e.path]
     if (t === undefined) throw new Error('ENOENT ' + e.path)
@@ -103,6 +103,7 @@ function world(on: On, files: Tree): World {
   on('ui.close', (_$, e) => { w.panes = w.panes.filter(id => id !== e.id); return { value: undefined } })
   on('ui.panes', () => ({ value: w.panes.map(id => ({ id, title: 'Autopilot', isShown: true, isFocused: false, isPlaced: true })) }))
   on('process.run', (_$, e) => {
+    if (e.argv[0] === 'tmux') { w.tmuxRuns.push([...e.argv]); return { value: { ...w.tmux.answer, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } }
     w.runs.push([...e.argv])
     return { value: { exitCode: 1, stdout: '', stderr: 'fake fleet: no bus', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -125,17 +126,19 @@ async function drawPane($: any, errors: string[], at: string): Promise<void> {
   }
 }
 
+const unnice = (a: string[]): string[] => (a.slice(0, 3).join(' ') === 'nice -n 10' ? a.slice(3) : a) // the band polls run behind `nice -n 10` (pollgate.ts)
 const isConsoleRun = (a: string[]): boolean => a.join(' ').endsWith('fleet console --json') // plain, or behind `env FLEET_CONSOLE_INGEST_FROM=...`
 const isSeatsRun = (a: string[]): boolean => a.join(' ') === 'fleet seats --quota --json'
-const isTasksRun = (a: string[]): boolean => a[0] === 'fleet' && a[1] === 'tasks'
+const isTasksRun = (a: string[]): boolean => unnice(a)[0] === 'fleet' && unnice(a)[1] === 'tasks'
+const isPmRun = (a: string[]): boolean => a.join(' ').endsWith('fleet pm status --json')
 
-async function runTicks($: any, w: World, page: string | null): Promise<{ console: number; seats: number; tasks: number; drawErrors: string[] }> {
+async function runTicks($: any, w: World, page: string | null): Promise<{ console: number; seats: number; tasks: number; pm: number; drawErrors: string[] }> {
   const drawErrors: string[] = []
   for (let i = 0; i < TICKS; i++) {
     await w.clock.advance(TICK_MS)
     if (page !== null) await drawPane($, drawErrors, page + ' tick ' + (i + 1))
   }
-  const got = { console: w.runs.filter(isConsoleRun).length, seats: w.runs.filter(isSeatsRun).length, tasks: w.runs.filter(isTasksRun).length, drawErrors }
+  const got = { console: w.runs.filter(isConsoleRun).length, seats: w.runs.filter(isSeatsRun).length, tasks: w.runs.filter(isTasksRun).length, pm: w.runs.filter(isPmRun).length, drawErrors }
   // a real exit cancels the mod's 5 s timer (register.ts session.end), so the next case's session.start arms a timer on ITS clock
   try { await $.session.end({ reason: 'exit' }) } catch (_e) { /* a kit that cannot end the session: the next start still runs */ }
   return got
@@ -181,4 +184,58 @@ test('pane-poll positive control: with .claude/console.json mode program the rec
   const got = await runTicks($, w, null)
   expect(got.console, 'console mode: fleet console --json runs ' + j(w.runs)).toBeGreaterThan(0)
   expect(got.seats, 'console mode: fleet seats --quota --json runs ' + j(w.runs)).toBeGreaterThan(0)
+})
+
+// ---- the attach gate (fleet 01M8RG3KP61KP8RJ9QPC95NZ7K): fleet tasks / fleet pm status / fleet console run only while a tmux client watches this pane, behind `nice -n 10` ----
+const polls = (w: World) => ({ tasks: w.runs.filter(isTasksRun), pm: w.runs.filter(isPmRun), console: w.runs.filter(isConsoleRun) })
+
+test('attach gate: tmux in use, no client attached -> none of the three fleet polls is run (the tmux probe is)', async ($, on) => {
+  const w = world(on, baseFiles())
+  w.tmux = { env: true, answer: { exitCode: 0, stdout: '0 1\n' } }
+  await begin($)
+  await runTicks($, w, null)
+  const p = polls(w)
+  expect(w.tmuxRuns.length, 'control: the probe ran ' + j(w.tmuxRuns)).toBeGreaterThan(0)
+  expect([p.tasks.length, p.pm.length, p.console.length], 'fleet tasks / pm status / console runs ' + j(w.runs)).toEqual([0, 0, 0])
+})
+
+test('attach gate: window not shown (attached session, window_active 0) -> the three polls are not run', async ($, on) => {
+  const w = world(on, baseFiles())
+  w.tmux = { env: true, answer: { exitCode: 0, stdout: '1 0\n' } }
+  await begin($)
+  await runTicks($, w, null)
+  const p = polls(w)
+  expect([p.tasks.length, p.pm.length, p.console.length]).toEqual([0, 0, 0])
+})
+
+test('attach gate: a client is attached -> the three polls run, each behind nice -n 10; the probe is asked at most once per cache window', async ($, on) => {
+  const w = world(on, baseFiles())
+  w.tmux = { env: true, answer: { exitCode: 0, stdout: '1 1\n' } }
+  await begin($)
+  await runTicks($, w, null)
+  const p = polls(w)
+  expect(p.tasks.length, 'fleet tasks ' + j(w.runs)).toBeGreaterThan(0)
+  expect(p.pm.length, 'fleet pm status ' + j(w.runs)).toBeGreaterThan(0)
+  expect(p.console.length, 'fleet console ' + j(w.runs)).toBeGreaterThan(0)
+  for (const a of [...p.tasks, ...p.pm, ...p.console]) expect(a.slice(0, 3), 'nice prefix on ' + j(a)).toEqual(['nice', '-n', '10'])
+  expect(w.tmuxRuns[0], 'the probe asks this pane').toEqual(['tmux', 'display-message', '-p', '-t', '%1', '#{session_attached} #{window_active}'])
+  expect(w.tmuxRuns.length, 'TICKS ticks of 5 s: one probe per 5 s window, shared by the polls ' + j(w.tmuxRuns)).toBeLessThanOrEqual(TICKS)
+})
+
+test('attach gate: the tmux probe fails -> the polls run as before', async ($, on) => {
+  const w = world(on, baseFiles())
+  w.tmux = { env: true, answer: { exitCode: 1, stdout: '' } }
+  await begin($)
+  await runTicks($, w, null)
+  const p = polls(w)
+  expect(p.tasks.length > 0 && p.pm.length > 0 && p.console.length > 0, 'all three poll ' + j(w.runs)).toBe(true)
+})
+
+test('attach gate: tmux not in use (no TMUX) -> no probe, the polls run as before', async ($, on) => {
+  const w = world(on, baseFiles())
+  await begin($)
+  await runTicks($, w, null)
+  const p = polls(w)
+  expect(w.tmuxRuns, 'no probe').toEqual([])
+  expect(p.tasks.length > 0 && p.pm.length > 0 && p.console.length > 0, 'all three poll ' + j(w.runs)).toBe(true)
 })

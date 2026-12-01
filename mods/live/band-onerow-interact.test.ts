@@ -124,7 +124,8 @@ function host(on: On, opts: HostOpts = {}) {
   on('ui.panes', () => ({ value: open ? [{ id: PANE, title: 'Autopilot', isShown: true, isFocused: true, isPlaced: true }] : [] }))
   on('ui.scroll', () => ({ value: undefined }))
   on('ui.focus', () => ({ value: undefined }))
-  on('process.run', (_, e) => {
+  on('process.run', (_, e0) => {
+    const e = { ...e0, argv: e0.argv[0] === 'nice' ? e0.argv.slice(3) : e0.argv } // the band polls run behind `nice -n 10` (pollgate.ts)
     if (withPm && e.argv[0] === 'fleet' && e.argv[1] === 'pm') {
       return { value: { exitCode: 0, stdout: pmJson, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }

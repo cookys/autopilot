@@ -85,6 +85,7 @@ import { BAND_CLOSE_ROOM, BAND_ROWS, FOLD_KEY, foldLabel, foldSpan } from './ban
 import { forgeAliveAt, forgeRowAsk } from './register'
 import { COL_GAP, RECENT_COL_W, SPEED_COL_W } from './speedview'
 import { BAND_MIN_COLS, FORGE_LABEL_MIN, barStrip, usageTabFits } from './tabs'
+const unnice = (a: string[]): string[] => (a.slice(0, 3).join(' ') === 'nice -n 10' ? a.slice(3) : a) // the band's fleet polls run behind `nice -n 10` (pollgate.ts)
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -3399,7 +3400,7 @@ function g23Tasks(now: number): string {
 }
 test('G23 Fleet tab: data age, owner cards, lanes in flight before upcoming, stuck rows flagged, observed runs and finished rows left out (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { ran.push((e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
   worldEn(on, base())
   await start($, 'terminal')
   await paneParts($, 'terminal', 'fleet') // the first draw starts the fetch and shows "fetching"; the fetch's redraw is what the next mount reads
@@ -3447,7 +3448,7 @@ const fcTodo = JSON.stringify({ items: [
 ] })
 test('fleetcards: the Fleet tab lists the other hosts\' cards with the session to answer in, and the to-do list reconciled by card id; it runs only `fleet tasks` (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { ran.push((e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
   const files = base()
   files[FC_DIR + '/fleet-card-mirror.json'] = fcMirror()
   files[FC_DIR + '/fleet-card-todo.json'] = fcTodo
@@ -3519,7 +3520,7 @@ const g33Str = async ($: any, maxRows = BAND_PROPS.maxRows, bodyColumns = BAND_P
 }
 const g33Ran = (on: On) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { { const line = (e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js')) ran.push(line) } return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js')) ran.push(line) } return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
   return ran
 }
 // PM G33 (TUI guideline 1.1 rule 3): an alive forge-stats whose heartbeat says `summary_row: true` is handed ONE row under the band's own two; anything else is never asked.
@@ -3698,7 +3699,7 @@ test('C1 fix: a 待決 band tab left open when console.json appears is closed; t
 test('review fix: consolefeed-session-reset: a second session.start on the same clock asks `fleet console --json` again', async ($, on) => {
   const ran: string[] = []
   const argvs: string[][] = []
-  on('process.run', ($$: any, e: any) => { const a = [...(e.argv as string[])]; argvs.push(a); ran.push(a.join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { const a = unnice([...(e.argv as string[])]); argvs.push(a); ran.push(a.join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
   const files = consoleFiles()
   const w = world(on, files)
   await start($, 'terminal')
@@ -3716,7 +3717,7 @@ test('review fix: consolefeed-session-reset: a second session.start on the same 
 // C1 U6: the console pane's pages. The snapshot source answers null until C2, so team / quota / hosts say 無來源 (no table); 本席 folds this session's 現況, 派工 and 審查 under their names.
 test('C1 U6: console pane: 團隊 · 額度 · 主機 say 無來源 while there is no snapshot, and 本席 carries 現況 · 派工 · 審查 (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { ran.push((e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
   const w = world(on, consoleFiles())
   await start($, 'terminal')
   await w.clock.advance(5_000) // the tick turns the mode on
@@ -3849,7 +3850,7 @@ const FS_WRITE_ALLOWED: string[] = []
 const unexpectedWrites = (writes: string[]) => writes.filter(p => !FS_WRITE_ALLOWED.includes(p) && !isBandFactsWrite(p))
 test('C1 U8 KR2 + KR5: the console mode refresh (ticks and a redraw of every page) spawns no runner and writes no file (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { ran.push((e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
   const w = world(on, consoleFiles())
   // negative controls: the predicates are red on a planted runner call and a planted write
   expect(['claude -p hi', 'node scripts/dispatch-review.sh x', 'node bin/autopilot.js engine implement-review'].every(a => RUNNER_ARGV.test(a))).toBe(true)
@@ -3897,7 +3898,7 @@ test('G33a review g1: the heartbeat file is not the gate: a link, a non-file, an
 })
 test('G23 Fleet tab: a failing `fleet` says so; a tick while another tab shows still runs the CLI and the tab stays never-fetched (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { { const line = (e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js')) ran.push(line) } return { value: { exitCode: 1, stdout: '', stderr: 'fleet: hub unreachable' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js')) ran.push(line) } return { value: { exitCode: 1, stdout: '', stderr: 'fleet: hub unreachable' } } })
   const w = worldEn(on, base())
   await start($, 'terminal')
   await paneParts($, 'terminal', 'now')
@@ -6179,7 +6180,7 @@ for (const surface of SURFACES) {
     const files = { ...richWorld(), ...more } // the plugin root is the engine's: any path ending in the sweep script exists as a stub (the real script is never run)
     const w = world(on, new Proxy(files, { get: (t, k) => (typeof k === 'string' && k.endsWith('/scripts/repo-residue-sweep.js') ? '// stub' : (t as any)[k]) }))
     const ran: string[] = []
-    on('process.run', ($$: any, e: any) => { ran.push((e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: report, stderr: '' } } })
+    on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: report, stderr: '' } } })
     return { w, ran, files }
   }
   const pressKeys = async ($: any) => {
@@ -6216,7 +6217,7 @@ for (const surface of SURFACES) {
       stale_cache_dirs: [{ dir: CACHE, in_use_pids: [], alive: [] }, { dir: '/home/u/.claude/plugins/cache/autopilot/autopilot/2.36.35', in_use_pids: ['9'], alive: ['9'] }] })
     world(on, new Proxy(files, { get: (t, k) => (typeof k === 'string' && k.endsWith('/scripts/prune-plugin-cache.js') ? '// stub' : (t as any)[k]) }))
     const ran: string[] = []
-    on('process.run', ($$: any, e: any) => { ran.push((e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: JSON.stringify({ ok: true, dir: CACHE, removed: true }), stderr: '' } } })
+    on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: JSON.stringify({ ok: true, dir: CACHE, removed: true }), stderr: '' } } })
     await start($, surface)
     expect((await pressKeys($)).filter(k => k.includes('/cache/'))).toEqual(['clean:' + CACHE])
     const pane = await paneOn($, surface, 'hygiene')
@@ -6264,7 +6265,7 @@ for (const surface of SURFACES) {
       stale_cache_dirs: [{ dir: C1, in_use_pids: [], alive: [] }, { dir: C2, in_use_pids: [], alive: [] }] })
     world(on, new Proxy(files, { get: (t, k) => (typeof k === 'string' && /\/scripts\/(repo-residue-sweep|prune-plugin-cache)\.js$/.test(k) ? '// stub' : (t as any)[k]) }))
     const ran: string[] = []
-    on('process.run', ($$: any, e: any) => { const a = (e.argv as string[]).join(' '); ran.push(a); return { value: { exitCode: 0, stdout: a.includes('prune-plugin-cache') ? JSON.stringify({ ok: true }) : JSON.stringify({ actions: { worktrees_removed: [{ path: HAND_OLD }], worktrees_kept: [] } }), stderr: '' } } })
+    on('process.run', ($$: any, e: any) => { const a = unnice(e.argv as string[]).join(' '); ran.push(a); return { value: { exitCode: 0, stdout: a.includes('prune-plugin-cache') ? JSON.stringify({ ok: true }) : JSON.stringify({ actions: { worktrees_removed: [{ path: HAND_OLD }], worktrees_kept: [] } }), stderr: '' } } })
     await start($, surface)
     let pane = await paneOn($, surface, 'hygiene')
     await pane.press({ key: 'clean:' + HAND_OLD })
@@ -8264,7 +8265,7 @@ for (const surface of SURFACES) {
   const fleetRuns = (on: any): number[] => {
     fleetElapsed.v = 0
     const at: number[] = []
-    on('process.run', async ($$: any, e: any) => { if ((e.argv as string[]).join(' ') === 'fleet tasks --tree --json') at.push(fleetElapsed.v); return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
+    on('process.run', async ($$: any, e: any) => { if (unnice(e.argv as string[]).join(' ') === 'fleet tasks --tree --json') at.push(fleetElapsed.v); return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
     return at
   }
   test('O4 shell fleet fetch: at 240 columns, with the shell drawn, the Fleet CLI runs at least 30 s apart (' + surface + ')', async ($, on) => {

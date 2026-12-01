@@ -54,6 +54,7 @@ import type { ClaimCard, UndoDeps } from './decideundo'
 import { BAND_MIN_COLS, BAND_PAGE_TABS, FORGE_LABEL_MIN, barStrip, decideTabLines, usageTabFits } from './tabs'
 import { findConsoleConfig, parseConsole } from './console'
 import { CONSOLE_FILE, CONSOLE_TIMEOUT_MS, makeConsoleFeed } from './consolefeed'
+import { SEEN_TIMEOUT_MS, makeSeenGate, niceArgv, seenArgv } from './pollgate'
 import type { ConsoleSnapshot } from './console'
 import { consoleSlotTab, nextConsoleTab } from './consoletabs'
 import type { ConsoleNav, ConsoleTab } from './consoletabs'
@@ -263,8 +264,22 @@ function liveToDecideCard(d: LiveDecision): DecideCard | null {
 }
 const NO_V74_NAV: CardNav = { cursor: 0, picks: {}, notes: {}, noteMode: false }
 const V74_NAV = atom({ plugin: 'autopilot', key: 'v74_nav' } as const, NO_V74_NAV)
+// Nobody watching (no tmux client attached to this pane's session, or its window is not the shown one) = no fleet CLI poll; the feeds keep their last data. tmux not in use
+// (no TMUX in the env), or a probe that fails, polls as before. One probe per SEEN_TTL_MS (pollgate.ts), shared by the three polls.
+let seenGate = makeSeenGate() // per session: startLive makes a new one, like consoleFeed
+async function pollSeen($: EngineInterface, nowMs: number): Promise<boolean> {
+  return seenGate.check(async () => {
+    const tmux = await $.env.get('TMUX').catch(() => undefined)
+    if (typeof tmux !== 'string' || tmux.trim() === '') return null
+    const pane = await $.env.get('TMUX_PANE').catch(() => undefined)
+    return $.process.run(seenArgv(typeof pane === 'string' ? pane.trim() : undefined), { timeoutMs: SEEN_TIMEOUT_MS })
+  }, nowMs)
+}
 function kickV74($: EngineInterface, nowMs: number): void {
-  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 8000 })
+  void pollSeen($, nowMs).then(seen => { if (seen) kickV74Seen($, nowMs) }, () => {}).catch(() => {})
+}
+function kickV74Seen($: EngineInterface, nowMs: number): void {
+  const run = (argv: readonly string[]) => $.process.run(niceArgv(argv), { timeoutMs: 8000 })
   void pmFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   void decideFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // pm-ask.js shares one grouping algorithm with the CLI; AUTOPILOT_PM_ASK_BIN overrides the script path (tests, a pinned copy)
@@ -336,8 +351,12 @@ const FLEET = atom({ plugin: 'autopilot', key: 'fleet' } as const, { v: FLEET_SU
 const fleetState = (task: FleetTask): string => stateOf('fleetTask', { state: task.state, stuck: task.stuck !== null, stale: task.stale }).id
 // the one place the mod reaches `$.process` (the allowlist test counts it): fleet CLI reads, 5 s each
 const cliRunner = ($: EngineInterface) => (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 5000 })
+const niceRunner = ($: EngineInterface) => (argv: readonly string[]) => cliRunner($)(niceArgv(argv))
 function kickFleet($: EngineInterface, nowMs: number): void {
-  void fleetFeed.refresh(cliRunner($), nowMs).then(async ran => {
+  void pollSeen($, nowMs).then(seen => { if (seen) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
+}
+function kickFleetSeen($: EngineInterface, nowMs: number): void {
+  void fleetFeed.refresh(niceRunner($), nowMs).then(async ran => {
     if (!ran) return
     await update($, FLEET, () => fleetSummary(fleetView(fleetFeed, nowMs), fleetState))
     void $.ui.invalidate('ui.render')
@@ -475,7 +494,10 @@ async function consoleSource($: EngineInterface): Promise<ConsoleSnapshot | null
   const home = await $.env.get('HOME').catch(() => undefined)
   const path = typeof home === 'string' && home.trim() !== '' ? home.trim().replace(/\/$/, '') + '/' + CONSOLE_FILE : null
   // not awaited: the command may take its whole timeout; the next tick draws what it left (an unchanged snapshot keeps its identity, so only a change redraws)
-  void consoleFeed.refresh(argv => $.process.run(argv, { timeoutMs: CONSOLE_TIMEOUT_MS }), () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') }, () => {}).catch(() => {})
+  void pollSeen($, nowMs).then(seen => {
+    if (!seen) return
+    return consoleFeed.refresh(argv => $.process.run(niceArgv(argv), { timeoutMs: CONSOLE_TIMEOUT_MS }), () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') })
+  }).catch(() => {})
   return consoleFeed.current(nowMs)
 }
 async function consoleTick($: EngineInterface): Promise<void> {
@@ -2256,6 +2278,7 @@ export async function startLive($: EngineInterface): Promise<void> {
   resetNoteInputs()
   consoleReadMs = -Infinity
   consoleFeed = makeConsoleFeed(undefined, undefined, consoleIngestFrom)
+  seenGate = makeSeenGate()
   barTab = null
   shellMenu = 'd'
   shellOn = false

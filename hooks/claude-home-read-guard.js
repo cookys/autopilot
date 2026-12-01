@@ -115,6 +115,11 @@ function copyItemOk(item) {
   const segs = item.split('/');
   return segs.every((x) => x && x !== '.' && x !== '..' && !CRED_NAME.test(x));
 }
+// edit grants: exact absolute files (no globs, no credential names), a future expiry no more than 24 h after issue.
+function editFileOk(f) {
+  if (typeof f !== 'string' || !path.isAbsolute(f) || /[*?\[\]{}$`\\\0]/.test(f)) return false;
+  return f.split('/').slice(1).every((x) => x && x !== '.' && x !== '..') && !CRED_NAME.test(path.basename(f));
+}
 // All courier-verified grants for a mode (first one only unless `all`). copy grants also need items, dest and a future expiry.
 function cardGrants(wanted = 'usage', all = false) {
   const os = require('node:os');
@@ -129,9 +134,11 @@ function cardGrants(wanted = 'usage', all = false) {
       const grant = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (grant.card !== name.slice(0, -5) || typeof grant.answer !== 'string' || !grant.answer ||
           !/^[0-9a-f]{64}$/.test(grant.content_sha256) || grant.mode !== wanted || typeof grant.verified_at !== 'string') continue;
-      if ((wanted === 'hooks-read' || wanted === 'copy') && !(Date.parse(grant.expires_at) > Date.now())) continue;   // these grants must carry a future expiry
+      if ((wanted === 'hooks-read' || wanted === 'copy' || wanted === 'edit') && !(Date.parse(grant.expires_at) > Date.now())) continue;   // these grants must carry a future expiry
       if (wanted === 'copy' && !(Array.isArray(grant.items) && grant.items.length && grant.items.every(copyItemOk) &&
           typeof grant.dest === 'string' && path.isAbsolute(grant.dest))) continue;
+      if (wanted === 'edit' && !(Array.isArray(grant.files) && grant.files.length && grant.files.every(editFileOk) &&
+          Date.parse(grant.issued_at) > 0 && Date.parse(grant.expires_at) - Date.parse(grant.issued_at) <= 864e5 + 1000)) continue;
       // Always re-verify with the courier: a grant file or its timestamp proves nothing by itself.
       const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet',
         ['decision', 'verify', grant.card, grant.answer, '--content-sha256', grant.content_sha256], { timeout: 3000 });
@@ -145,6 +152,8 @@ function cardGrants(wanted = 'usage', all = false) {
   return found;
 }
 function cardGrantAllowed(wanted = 'usage') { return cardGrants(wanted).length > 0; }
+// Card-bound edit exception: read AND write of exactly the listed files, nothing else under the config dir.
+function editGrantCovers(p) { return cardGrants('edit', true).some((g) => g.files.some((f) => realOrLexical(f) === p)); }
 // Card-bound copy exception: read-only, whole-command shape check. Only a single plain tar -c / find (names only) / sha256sum whose
 // every source operand sits inside a granted item may pass; the archive must land inside the granted dest. Anything unparsed is refused.
 function tarGlobRe(pat) { return new RegExp('^' + pat.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\[/g, '\\[').replace(/\*/g, '.*').replace(/\?/g, '.') + '$'); }
@@ -283,6 +292,7 @@ function targetDecision(raw, payload, { write = false, hooksRead = true } = {}) 
     if (!write && mode !== 'usage' && exceptionAllows(p, own, false, 'usage') && cardGrantAllowed('usage')) return null;
   }
   if (!write && hooksRead && hooksReadScope(p) && cardGrantAllowed('hooks-read')) return null;
+  if (editGrantCovers(p)) return null;
   return p;
 }
 function globCanReachClaude(pattern) { return /(?:^|\/)(?:\.claude|\*\*|\*)/.test(pattern || ''); }

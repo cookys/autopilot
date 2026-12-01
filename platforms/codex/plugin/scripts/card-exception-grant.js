@@ -18,8 +18,16 @@ if (action === 'revoke') {
 } else {
   const answer = opts['--answer']; const sha = opts['--content-sha256']; const mode = opts['--mode'];
   const expires = opts['--expires-at'];
-  if (!['usage', 'hooks-read'].includes(mode) || (mode === 'hooks-read' && !(Date.parse(expires) > Date.now())) || !answer || !/^[0-9a-f]{64}$/.test(sha || '')) {
-    console.error('Invalid mode, answer, content SHA-256 or (hooks-read) --expires-at'); process.exit(2);
+  // copy (read-only copy of own-home items, e.g. settings.json,plugins,skills,CLAUDE.md): --items a,b --dest /abs/dir --expires-at (max 7 days).
+  const credName = /credential|token|secret|passw(?:or)?d|api[-_]?key|oauth|auth\.json|\.netrc|\.pem$|\.key$|id_(?:rsa|dsa|ecdsa|ed25519)/i;
+  const items = mode === 'copy' ? String(opts['--items'] || '').split(',') : [];
+  const dest = opts['--dest'];
+  const itemsOk = items.length > 0 && items.every((i) => i && !i.startsWith('/') && !i.startsWith('~') && !/[*?\[\]{}$`\\\0]/.test(i) &&
+    i.split('/').every((x) => x && x !== '.' && x !== '..' && !credName.test(x)));
+  const copyOk = mode !== 'copy' || (itemsOk && typeof dest === 'string' && path.isAbsolute(dest) && !/(?:^|\/)\.claude(?:\/|$)/.test(path.normalize(dest)) &&
+    Date.parse(expires) <= Date.now() + 7 * 864e5);
+  if (!['usage', 'hooks-read', 'copy'].includes(mode) || (mode !== 'usage' && !(Date.parse(expires) > Date.now())) || !copyOk || !answer || !/^[0-9a-f]{64}$/.test(sha || '')) {
+    console.error('Invalid mode, answer, content SHA-256, (hooks-read/copy) --expires-at, or (copy) --items/--dest'); process.exit(2);
   }
   const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet', ['decision', 'verify', card, answer, '--content-sha256', sha], { encoding: 'utf8', timeout: 3000 });
   if (result.status !== 0) {
@@ -27,6 +35,6 @@ if (action === 'revoke') {
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  fs.writeFileSync(file, JSON.stringify({ card, answer, content_sha256: sha, mode, verified_at: new Date().toISOString(), ...(mode === 'hooks-read' ? { expires_at: new Date(expires).toISOString() } : {}) }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ card, answer, content_sha256: sha, mode, verified_at: new Date().toISOString(), ...(mode !== 'usage' ? { expires_at: new Date(expires).toISOString() } : {}), ...(mode === 'copy' ? { items, dest: path.normalize(dest) } : {}) }), { mode: 0o600 });
   fs.chmodSync(file, 0o600);
 }

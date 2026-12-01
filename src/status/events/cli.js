@@ -6,7 +6,7 @@
 //   syncStdout()                                            -> a stdout writer that finishes before process.exit (no 64 KiB pipe truncation)
 //   main(argv)                                              -> the fast path used by bin/autopilot.js (src/status/cli.js calls runEventsCli directly)
 //
-// Flags: [--since <cursor|ISO-8601|0|->] [--limit N] [--kinds k1,k2] [--project <project_key>] [--review-ledger <dir>]... [--json]
+// Flags: [--since <cursor|ISO-8601|0|->] [--limit N] [--kinds k1,k2] [--project <project_key>|all] [--review-ledger <dir>]... [--json]
 // Exit codes: 0 for an envelope (with or without warnings); 2 for a usage error, `bad_cursor`, `project_unresolved`, `project_mismatch`.
 // Under --json every exit-2 path prints the error object {"schema":"autopilot.events/1","error":{"code":...}} on stdout.
 // A failure outside collectEvents' own catch (and any uncaught exception or unhandled rejection) is caught here and ends in

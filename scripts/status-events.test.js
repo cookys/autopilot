@@ -1346,3 +1346,43 @@ test('readonly-no-write-api: no reader, merge or cli module calls a filesystem w
   assert.equal(scanLine('fs.writeSync(1, fs.writeFileSync(f, y));', CLI).hit, true, 'a write inside the stdout call arguments is caught');
   assert.equal(scanLine('fs.writeSync(1, x);', path.join('src', 'status', 'events', 'sources', 'cost.js')).hit, true, 'fs.writeSync(1, ...) outside the CLI is a violation');
 });
+
+// ---- --project all: the host-wide cost.turn view ----------------------------------------------------------------------
+
+test('readonly-project-all: reads cost.turn of every project of the host, names each row, hides cwd, resumes with --since', () => {
+  const fx = fresh();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-all-'));
+  cleanup.push(root);
+  const gitEnv = { ...fx.env };
+  const repos = ['alpha', 'beta'].map((name) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    assert.equal(spawnSync('git', ['init', '-q', dir], { env: gitEnv }).status, 0);
+    return dir;
+  });
+  const row = (cwd, n, ts) => JSON.stringify({ ts, session: `s${n}`, model: 'claude-sonnet-5-5', input_tokens: n, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0.01 * n, cwd });
+  const costsFile = path.join(root, 'costs.jsonl');
+  fs.writeFileSync(costsFile, `${[
+    row(repos[0], 1, '2026-12-01T01:00:00.000Z'), row(repos[1], 2, '2026-12-01T02:00:00.000Z'),
+    row(path.join(root, 'gone'), 3, '2026-12-01T03:00:00.000Z'), row(repos[0], 4, '2026-12-01T04:00:00.000Z'),
+  ].join('\n')}\n`);
+  const run = (extra) => {
+    const r = spawnSync(process.execPath, [BIN, 'status', 'events', '--json', '--project', 'all', ...extra], { cwd: root, env: { ...fx.env, AUTOPILOT_COSTS_FILE: costsFile }, encoding: 'utf8', input: '' });
+    return { status: r.status, stderr: r.stderr, stdout: r.stdout, body: JSON.parse(r.stdout) };
+  };
+  const first = run(['--limit', '2']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(isValid(first.body), JSON.stringify(errorsOf(first.body)));
+  assert.equal(first.body.project.project_key, 'all');
+  assert.deepEqual(first.body.sources.map((s) => s.name), ['cost']);
+  const rest = run(['--since', first.body.cursor]);
+  assert.equal(rest.status, 0, rest.stderr);
+  const all = [...first.body.events, ...rest.body.events];
+  assert.deepEqual(all.map((e) => e.data.project), ['alpha', 'beta', 'gone', 'alpha'], 'two or more projects, each row named');
+  assert.equal(new Set(all.map((e) => e.id)).size, 4, 'no row twice across the resume');
+  assert.ok(!(first.stdout + rest.stdout).includes(root), 'no cwd or path in the output');
+  assert.equal(run(['--since', first.body.cursor.slice(0, -2)]).status, 2, 'a cursor that is not this feed\'s exits 2');
+  // a cursor of the single-project view is not valid for all (and the reverse)
+  const own = runBin(fx, ['--limit', '1']);
+  assert.equal(run(['--since', own.body.cursor]).status, 2);
+});

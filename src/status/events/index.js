@@ -7,7 +7,8 @@
 //   since          undefined | 0 | '0' (from the start) | an ISO instant | a cursor string
 //   limit          page size, default 1000, 1..10000
 //   kinds          array of kind names (or a comma list) or empty = all
-//   projectKey     optional --project value; must equal the key of cwd's own repository
+//   projectKey     optional --project value; must equal the key of cwd's own repository, or `all` (every project of the host, cost.turn only,
+//                  each event's data.project = the repository name)
 //   reviewLedgers  the repeated --review-ledger values (configured review roots)
 //   deps           test seam: { resolveProject, readers, loadReader, mergePage, encodeCursor, buildEnvelope, now }
 //
@@ -36,6 +37,8 @@ const DEFAULT_LIMIT = 1000;
 const MAX_LIMIT = 10000;
 const CAP_BUFFER = 64;
 const SOURCE_NAMES = ['dispatch', 'cost', 'review', 'qc', 'decision', 'runledger'];
+const ALL_PROJECTS = 'all';
+const ALL_SOURCE_NAMES = ['cost'];
 const STATES = new Set(['ok', 'absent', 'degraded']);
 
 // Readers are loaded lazily, one at a time inside runReader's try: a reader module that fails to load is that source's `source_failed`.
@@ -152,14 +155,21 @@ function collectEvents(opts = {}) {
     return Number.isFinite(raw) ? raw : Date.now();
   };
 
+  // --project all: the host-wide view. Only the `cost` source is host-wide (one costs file for every project); the other sources are
+  // per-repository and are not read. No repository is needed, so cwd outside git is fine.
+  const allProjects = opts.projectKey === ALL_PROJECTS;
   let project = null;
-  try {
-    project = (deps.resolveProject || resolveProject)({ cwd: opts.cwd || process.cwd(), env });
-  } catch (_error) {
-    project = null;
+  if (allProjects) {
+    project = { project_key: ALL_PROJECTS, repo_identity: ALL_PROJECTS, repo_name: ALL_PROJECTS, root: null, common_dir: null, all: true };
+  } else {
+    try {
+      project = (deps.resolveProject || resolveProject)({ cwd: opts.cwd || process.cwd(), env });
+    } catch (_error) {
+      project = null;
+    }
   }
   if (!project || typeof project.project_key !== 'string') return errorObject('project_unresolved');
-  if (typeof opts.projectKey === 'string' && opts.projectKey !== '' && opts.projectKey !== project.project_key) return errorObject('project_mismatch');
+  if (!allProjects && typeof opts.projectKey === 'string' && opts.projectKey !== '' && opts.projectKey !== project.project_key) return errorObject('project_mismatch');
 
   let input;
   try {
@@ -198,7 +208,7 @@ function collectEvents(opts = {}) {
     };
     const window = { sinceTs: floor, slackMs: 0, hints: input.state.h, keep, cap: limit + CAP_BUFFER };
 
-    const ran = SOURCE_NAMES.map((name) => runReader(name, loadReader, ctx, window));
+    const ran = (allProjects ? ALL_SOURCE_NAMES : SOURCE_NAMES).map((name) => runReader(name, loadReader, ctx, window));
 
     if (faultOn('merge')) throw new Error('InjectedMergeFault');
     const merged = (deps.mergePage || mergeLib.mergePage)({

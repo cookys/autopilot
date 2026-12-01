@@ -112,6 +112,8 @@ This table is the contract; `data` lists every field. `?` = may be null or absen
 
 - `member` (`cost.turn` only): the fleet seat address `ns/courier/member` (`^[^/\s@]+/[^/\s@]+/[^/\s@]+$`, an `@<session>` suffix dropped) of the session that spent it, so a consumer on another host can attribute spend to a seat. Source: `FLEET_ADDRESS` / `AUTOPILOT_FLEET_ADDRESS` / `FLEET_MEMBER`, else `fleet whoami --session <id>` cached per session (`scripts/lib/event-attribution.js:memberFor`); unresolved is null, never guessed. Rows written before it have no `member` key.
 
+- `--project all` (host-wide view): reads only the `cost` source of the whole costs file with no project filter, so one call covers every project of the host and works from any cwd. The envelope `project.project_key` is the literal `all`; each `cost.turn` carries `data.project` = the repository name of its `cwd` (git common dir, else the directory's own name, else null; never a path). Other kinds are per-repository and are not read in this view. A cursor is bound to its view: a cursor of one project or of `all` exits 2 `bad_cursor` for the other. `--since` and `--limit` work as for one project.
+
 The schema string stays `autopilot.events/1`: adding optional fields is additive, and this document has no `/1.1`.
 
 Not exposed on purpose: `repo_identity`, `prompt_file`, `log_path`, `worktree`, `lock_path`, `cwd`, rationale beyond the cap.

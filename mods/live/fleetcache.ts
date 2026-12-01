@@ -154,6 +154,8 @@ async function direct(deps: FleetCacheDeps, argv: readonly string[], timeoutMs: 
   try {
     return await deps.run(['nice', '-n', '10', ...argv], timeoutMs)
   } catch (_e) {
-    return await deps.run(argv, timeoutMs)
+    // even the bare run can reject (spawn-level failure, e.g. fd exhaustion): a well-formed nonzero
+    // result keeps the never-throw feed contract (R4) — review g4 [direct-fallback-can-reject]
+    return await deps.run(argv, timeoutMs).catch(() => ({ exitCode: 1, stdout: '', stderr: 'fleetcache: spawn failed' }))
   }
 }

@@ -29,7 +29,7 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 
 ## 3. File-structure map
 
-- `mods/live/fleetcache.ts`（新）：主機層共用快取。TTL 內讀快取零 spawn；過期單飛 `flock -n <dir>/<key>.lock nice -n 10 <argv...>`（贏家原子寫快取、輸家讀現有快取不等待）；快取損壞／目錄不可用降級直跑原 argv。依賴全注入（run/readText/writeText/unlink/stat/clock/envGet），erasable syntax，繪圖期間不 spawn。
+- `mods/live/fleetcache.ts`（新）：主機層共用快取。TTL 內讀快取零 spawn；過期單飛 `flock -n <dir>/<key>.lock nice -n 10 <argv...>`（贏家原子寫快取、輸家 `flock -w 8` 有界等待後讀任何年齡的快取）；快取損壞視同 miss 自癒（下次 refresh 原子覆寫）、目錄不可用降級直跑原 argv。依賴全注入（run/readText/writeText/unlink/stat/clock/envGet），erasable syntax，繪圖期間不 spawn。
 - `mods/live/register.ts`（改）：`pm status`／`tasks --tree`／`console --json` 三個 feed runner 換共用快取 runner（key：`pm-status`／`tasks-tree`／`console`）。seatQuota 走 codeforge CLI，不動。
 - `mods/live/fleetcache.test.ts`（新）：行為釘選。
 
@@ -50,8 +50,8 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 ## 6. Risks + inversion
 
 - `flock` binary 缺／spawn 失敗 → 降級直跑原 argv＝現狀行為，不會更差。
-- 快取檔併發寫 → tmp+rename 原子寫；讀到半份檔（非原子寫入的舊版）→ JSON parse 失敗視同損壞，降級直跑。
-- TTL 太長畫面舊 → TTL=10 s 常數，可調；畫面最舊約 TTL＋一次拉取時間。
+- 快取檔併發寫 → tmp+rename 原子寫；讀到半份檔（非原子寫入的舊版）→ JSON parse 失敗視同損壞＝miss，下次 refresh 原子覆寫自癒（無 retire write）。
+- TTL 太長畫面舊 → TTL=30 s 常數（量測後定：30 s ≈ 每席分鐘 0.2 次 spawn），可調；畫面最舊約 TTL＋一次拉取時間。
 - 保證失敗的做法（不做）：在繪圖路徑同步 spawn、把快取放 repo 內、對 fleet CLI 加重試。
 
 ## 7. Out of scope
@@ -60,7 +60,7 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 
 ## 8. Open questions
 
-- 無（TTL 值 10 s 為唯一自由參數，常數可調、上線後依 ops 觀察調整）。
+- 無（TTL=30 s 為唯一自由參數，常數可調、上線後依 ops 觀察調整）。
 
 ## Review log
 

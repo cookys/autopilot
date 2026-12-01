@@ -124,6 +124,13 @@ test('flock missing (spawn throws) degrades to ONE direct run, still nice', asyn
   assert.equal(niceRuns(st)[0].timeoutMs, 5000)
 })
 
+test('direct fallback: when the nice run AND the bare run both reject, a well-formed nonzero result comes back (never a throw)', async () => {
+  const { deps } = world({ flock: () => { throw new Error('ENOENT flock') }, niceThrows: true, fleet: () => { throw new Error('ENOENT fleet') } })
+  const c = M.makeFleetCache(deps)
+  const r = await c.run(FLEET, 5000) // must not reject: the feed contract is never-throw (R4)
+  assert.deepEqual(r, { exitCode: 1, stdout: '', stderr: 'fleetcache: spawn failed' })
+})
+
 test('flock sysexits 64..78 degrades the same way', async () => {
   const { deps, st } = world({ flock: () => ({ exitCode: 67, stdout: '', stderr: 'flock busy' }) })
   const c = M.makeFleetCache(deps)

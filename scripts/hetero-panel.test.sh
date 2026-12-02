@@ -12,7 +12,7 @@ cat > "$BIN_DIR/fleet" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
   directory)
-    echo '{"members":[{"namespace":"ns","courier":"courier-zulu-7","member":"member-omega-99","host":"gpu-node-44"}]}'
+    echo '{"members":[{"namespace":"ns","courier":"courier-zulu-7","member":"lane-omega--seat99","host":"gpu-node-44"}]}'
     exit 0
     ;;
   upload)

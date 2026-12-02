@@ -306,8 +306,14 @@ function readPromptOnce(promptFile) {
 }
 
 const DIRECTORY_ID_KEYS = new Set([
-  'member', 'courier', 'namespace', 'host', 'hostname', 'name', 'address',
+  'member', 'courier', 'namespace', 'host', 'hostname', 'name', 'address', 'account',
 ]);
+// PM ruling on 01M8VNHEEEMTK10SN3KTMTR22W: block by default; only these exact generic
+// words are let through. Add a word here only when it names nothing private.
+const DIRECTORY_GENERIC_WORDS = new Set([
+  'fleet', 'live', 'api', 'claude', 'grok', 'codex', 'agy', 'chatgpt', 'scoreboard',
+]);
+const DIRECTORY_NET_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?<![0-9])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9])/g;
 const DIRECTORY_SKIP_KEYS = new Set([
   'labels', 'channels', 'message_kinds', 'state', 'liveness', 'schema',
   'courier_online', 'tasks',
@@ -367,7 +373,9 @@ function extractDirectoryIdentifiers(doc) {
     }
   };
   visit(doc, true);
-  return [...names];
+  // Emails and IPv4 addresses are identifiers wherever they sit, skipped subtrees included.
+  for (const hit of JSON.stringify(doc).match(DIRECTORY_NET_RE) || []) names.add(hit);
+  return [...names].filter((n) => !DIRECTORY_GENERIC_WORDS.has(n));
 }
 
 function loadFleetIdentifiers() {

@@ -47,7 +47,7 @@ function makeSandbox() {
   const fleetBin = path.join(binDir, 'fleet');
   const fleetPayload = JSON.stringify({
     members: [
-      { namespace: 'ns', courier: 'courier-zulu-7', member: 'member-omega-99', host: 'gpu-node-44' },
+      { namespace: 'ns', courier: 'courier-zulu-7', member: 'lane-omega--seat99', host: 'gpu-node-44' },
     ],
   });
   fs.writeFileSync(
@@ -355,7 +355,7 @@ test('de-identification blocks fake email, private IP, fleet names, and secrets 
   const cases = [
     { label: 'email', text: `Contact ${fakeEmail} for approval.\n`, needle: fakeEmail },
     { label: 'private_ip', text: `Server is at ${fakeLanIp} port 8080.\n`, needle: fakeLanIp },
-    { label: 'member', text: 'Ask member-omega-99 to review this.\n', needle: 'member-omega-99' },
+    { label: 'member', text: 'Ask lane-omega--seat99 to review this.\n', needle: 'lane-omega--seat99' },
     { label: 'courier', text: 'Routed through courier-zulu-7 yesterday.\n', needle: 'courier-zulu-7' },
     { label: 'host', text: 'Check disk space on gpu-node-44 now.\n', needle: 'gpu-node-44' },
     { label: 'secret', text: `Use token ${fakeSecret} here.\n`, needle: fakeSecret },
@@ -1084,4 +1084,97 @@ test('real rail: a seat that fails the output frame still keeps its raw output',
     assert.ok(grok.raw_path, JSON.stringify(grok));
     assert.match(fs.readFileSync(grok.raw_path, 'utf8'), /answer-from-grok/);
   } finally { sb.cleanup(); }
+});
+
+// Identifier categories (outbound list): one blocked case each, plus a large generic-word prompt that passes.
+const CATEGORY_DIRECTORY = {
+  members: [
+    { member: 'lane-sigma--seat', courier: 'rig-tango-3', namespace: 'opsname-zed', channels: ['fleet'], message_kinds: ['chat'] },
+    ...['fleet', 'live', 'api', 'claude', 'codex', 'grok', 'scoreboard'].map((member) => ({ member, courier: 'rig-tango-3', namespace: 'opsname-zed' })),
+  ],
+  hosts: [
+    {
+      namespace: 'opsname-zed',
+      courier: 'meadow',
+      info: {
+        lane_goals: [{ member: 'api', name: 'live' }],
+        harness_quotas: [{ name: 'claude' }, { name: 'codex' }],
+        seat_quotas: [{ member: 'grok', account: 'acct-qq77', gateway: 'http://203.0.113.77:8080', owner_contact: 'pat.roe@corp-synthetic.invalid' }],
+        labels: { note: 'bridge 198.51.100.23' },
+      },
+    },
+  ],
+};
+
+function runCategory(sb, label, text) {
+  fs.writeFileSync(
+    sb.fleetBin,
+    `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify(CATEGORY_DIRECTORY))} + '\\n');\n`,
+    { mode: 0o755 },
+  );
+  const outDir = path.join(sb.dir, `out-${label}`);
+  const res = runPanel(sb, [
+    '--prompt-file', writePrompt(sb, `${label}.txt`, text),
+    '--seat', 'grok:grok-4.7',
+    '--out-dir', outDir,
+    '--author-cmd', sb.authorStub,
+  ]);
+  return { res, outDir };
+}
+
+test('identifier list still blocks every listed category', () => {
+  const { extractDirectoryIdentifiers } = require('./dispatch-panel');
+  const cases = {
+    member: 'lane-sigma--seat',
+    host: 'rig-tango-3',
+    'host-generic-word': 'meadow',
+    namespace: 'opsname-zed',
+    account: 'acct-qq77',
+    ipv4: '203.0.113.77',
+    'ipv4-skipped-subtree': '198.51.100.23',
+    email: 'pat.roe@corp-synthetic.invalid',
+  };
+  const ids = extractDirectoryIdentifiers(CATEGORY_DIRECTORY);
+  for (const [label, needle] of Object.entries(cases)) {
+    assert.ok(ids.includes(needle), `${label} missing from identifier list`);
+    const sb = makeSandbox();
+    try {
+      const { res, outDir } = runCategory(sb, label, `Please check ${needle} today.\n`);
+      assert.equal(res.status, 4, `${label}: ${res.stderr}`);
+      assert.match(res.stderr, /fleet_directory_identifier/, label);
+      assert.equal(fs.existsSync(outDir), false, label);
+      assert.equal(readCalls(sb.logDir).length, 0, label);
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
+test('large prompt of only generic words passes', () => {
+  const line = 'The fleet live api for claude codex grok scoreboard chat on a phone keeps the plan moving.\n';
+  const text = line.repeat(Math.ceil((43 * 1024) / line.length));
+  const sb = makeSandbox();
+  try {
+    const { res } = runCategory(sb, 'generic', text);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(readCalls(sb.logDir).length, 1);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('identifier list keeps name-field identifiers and compound address prefixes', () => {
+  const { extractDirectoryIdentifiers } = require('./dispatch-panel');
+  const has = (doc, id) => assert.ok(extractDirectoryIdentifiers(doc).includes(id), id);
+  has({ members: [{ name: 'lane-sigma--seat', courier: 'rig-tango-3' }] }, 'lane-sigma--seat');
+  has({ members: [{ name: ['lane-pi--seat'], courier: 'rig-tango-3' }] }, 'lane-pi--seat');
+  has({ hosts: [{ name: 'meadow', courier: 'rig-tango-3' }] }, 'meadow');
+  has({ hosts: [{ name: ['orchard'], courier: 'rig-tango-3' }] }, 'orchard');
+  has({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] }, 'rig-tango-3');
+  has({ hosts: { 'rig-tango-3': { name: 'meadow' } } }, 'meadow');
+  has({ members: [{ name: 'meadow/lane-sigma--seat', namespace: 'opsname-zed' }] }, 'meadow');
+  has({ members: [{ info: { operator: { name: 'Patricia Quill' } } }] }, 'Patricia Quill');
+  has({ members: [{ member: 'fleet--claude' }] }, 'fleet--claude');
+  has({ members: [{ member: 'unlisted-service' }] }, 'unlisted-service');
+  has({ members: [{ member: 'FLEET' }] }, 'FLEET');
 });

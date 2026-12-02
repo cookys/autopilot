@@ -92,6 +92,7 @@ test('unknown mode exits 2', () => {
     '--receipts', os.tmpdir(),
   ], { encoding: 'utf8' });
   assert.equal(r.status, 2);
+  assert.match(r.stderr, /bad --mode/);
 });
 
 test('size tags', () => {

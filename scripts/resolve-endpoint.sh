@@ -42,7 +42,8 @@
 #
 # Single-<name> JSON (full object): {name, base_url, base_url_source, token_env,
 #        token_present, url_safe, transport_security, ready, missing[], source}.
-#        ready = base_url non-empty AND token_present AND url_safe.
+#        ready = base_url non-empty AND url_safe AND (token_present OR transport_security is
+#        loopback / plaintext_private). A public (tls) endpoint always needs the token.
 #        transport_security: "tls" | "loopback" | "plaintext_private" | "" (unsafe/none).
 #        missing[] markers beyond var names: url_unsafe, transport_optin_required (private
 #        http without the opt-in), transport_private_range_required (opt-in set but the host
@@ -304,8 +305,13 @@ resolve_single() {
     [ -n "$URL_UNSAFE_REASON" ] && missing+=("$URL_UNSAFE_REASON")
   fi
 
-  if [ "$token_present" = "true" ] && [ -n "$base_url" ] && [ "$url_safe" = "true" ]; then
-    ready="true"
+  # A token is required only for a public (tls) endpoint. A loopback or plaintext-private
+  # endpoint is local to the operator's own machine or LAN, so it is ready without a token
+  # (a placeholder token is no longer needed; copying a real token to another account is a red line).
+  if [ -n "$base_url" ] && [ "$url_safe" = "true" ]; then
+    if [ "$token_present" = "true" ] || [ "$transport_security" = "loopback" ] || [ "$transport_security" = "plaintext_private" ]; then
+      ready="true"
+    fi
   fi
 
   RESULT_NAME="$name_lc"; RESULT_BASE_URL="$base_url"; RESULT_BASE_URL_SOURCE="$base_url_source"

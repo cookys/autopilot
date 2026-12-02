@@ -68,4 +68,34 @@ err="$(
 assert_neq "0" "$rc" "dispatch-hetero --runner local refuses unlisted endpoint"
 assert_contains "$(cat "$DISPATCH_SH")" "refuses unlisted --endpoint" "unlisted endpoint precondition exists"
 
+# 5. No token: loopback and opted-in private-range endpoints are ready; public ones are not.
+res() { # <name> <url> [transport] -> out, rc (no token variable is set at all)
+  rc=0
+  out="$(
+    AUTOPILOT_ENDPOINTS_ENV="$EMPTY_ENV" \
+    env "AUTOPILOT_ENDPOINT_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_URL=$2" \
+        "AUTOPILOT_ENDPOINT_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_TRANSPORT=${3:-}" \
+    bash "$RESOLVE_SH" "$1" 2>/dev/null
+  )" || rc=$?
+}
+res nt_loop "http://127.0.0.1:8780"
+assert_eq "0" "$rc" "no token: loopback http exits 0"
+assert_contains "$out" '"ready":true' "no token: loopback http is ready:true"
+assert_contains "$out" '"token_present":false' "no token: loopback http still reports token_present:false"
+res nt_loop6 "http://[::1]:8780"
+assert_contains "$out" '"ready":true' "no token: loopback IPv6 is ready:true"
+res nt_priv "http://10.1.2.3:8780" plaintext-private
+assert_eq "0" "$rc" "no token: private-range http with opt-in exits 0"
+assert_contains "$out" '"ready":true' "no token: private-range http with opt-in is ready:true"
+# reverse probes: the token is still required wherever the transport is not local
+res nt_pub "https://api.example.com/anthropic"
+assert_eq "1" "$rc" "no token: public https exits 1"
+assert_contains "$out" '"ready":false' "no token: public https is ready:false"
+res nt_privnooptin "http://10.1.2.3:8780"
+assert_contains "$out" '"ready":false' "no token: private-range http without opt-in is ready:false"
+res nt_pubhttp "http://8.8.8.8:8780" plaintext-private
+assert_contains "$out" '"ready":false' "no token: public IP over plaintext is ready:false"
+res nt_host "http://gateway.internal.example:8780" plaintext-private
+assert_contains "$out" '"ready":false' "no token: http hostname is ready:false"
+
 finalize_test

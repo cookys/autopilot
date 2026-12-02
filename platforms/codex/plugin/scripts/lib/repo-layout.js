@@ -43,7 +43,7 @@ const STAGES = ['bootstrap', 'P1', 'P2', 'P3', 'P4', 'P5'];
 
 const DEFAULT_REGISTRY = {
   version: 1,
-  stage: 'P1',
+  stage: 'P2',
 
   // Named paths. Value = the path at the CURRENT stage; generators rewrite these when they move files.
   paths: {
@@ -105,7 +105,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P3',
       match: {
         include: ['\\.test\\.(js|cjs|mjs|ts|tsx|sh|py)$', '^hooks/tests/', '^scripts/tests/'],
-        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^skill-creator-workspace/', '^evidence/'],
+        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^skill-creator-workspace/', '^docs/plans/evidence/', '^evidence/'],
       },
     },
     {
@@ -139,7 +139,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P1',
       match: {
         include: ['^docs/(plans|projects|missions|handoff|backlog)/', '^docs/BACKLOG\\.md$', '^docs/mission-[^/]+\\.json$', '^docs/[^/]*(HANDOFF|handoff)[^/]*$'],
-        exclude: ['^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
+        exclude: ['^docs/plans/evidence/', '^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
       },
     },
     {
@@ -149,7 +149,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P1',
       match: {
         include: ['^docs/.+\\.md$'],
-        exclude: ['^docs/(guide|dev)/', '^docs/README\\.md$', '^docs/assets/', '^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
+        exclude: ['^docs/(guide|dev)/', '^docs/README\\.md$', '^docs/assets/', '^docs/plans/evidence/', '^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
       },
     },
     {
@@ -157,7 +157,7 @@ const DEFAULT_REGISTRY = {
       condition: 'machine-written records (jsonl, raw logs, screenshots, evaluation evidence)',
       destination: 'evidence/',
       active_from: 'P2',
-      match: { include: ['^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'], exclude: [] },
+      match: { include: ['^docs/plans/evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'], exclude: [] },
     },
   ],
 
@@ -182,6 +182,7 @@ const DEFAULT_REGISTRY = {
       { name: 'bin', purpose: 'autopilot CLI entry' },
       { name: 'config', purpose: 'pinned runner versions and static operational tables' },
       { name: 'docs', purpose: 'documentation, plans, projects, backlog, evidence (split up from P1 on)' },
+      { name: 'evidence', purpose: 'machine-written records (rule 8 destination; moved out of docs/ by P2)', since: 'P2' },
       { name: 'evals', purpose: 'evaluation harness and preregistered corpora' },
       { name: 'hooks', purpose: 'hook main files, hooks.json, opt-in manifest and the hook test suite' },
       { name: 'mods', purpose: 'Claude Code mod surface (live pane, band)' },
@@ -202,6 +203,7 @@ const DEFAULT_REGISTRY = {
     // F2: tools/ starts with migrate/ only; later stages add gates/, sync/, evals/.
     tools_subdirs: [
       { name: 'migrate', purpose: 'one-off relayout generators and the suite baseline' },
+      { name: 'release', purpose: 'public export tool (C2 allowlist export, dry-run by default)', since: 'P2' },
     ],
     root_files: [
       { name: '.gitattributes', purpose: 'merge and eol attributes; the hippo lines are internal and are not on the public export list' },
@@ -257,6 +259,11 @@ const DEFAULT_REGISTRY = {
       path: 'docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json',
       rule: 6,
       reason: 'D10.4 / D9.7: dispatch-hetero.sh:2125, dispatch-review.sh:299 and sync-codex-plugin-skills.sh:102 hard-code this path; the C2 lane (D9.7, a or b) decides its future, so it stays and those three scripts are not changed',
+    },
+    {
+      path: 'docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json',
+      rule: 8,
+      reason: 'same file as the rule 6 exception above: its signed binary_realpath makes 8 tests red if it moves or is edited, so P2 leaves it in place until the C2 lane decides (D9.7)',
     },
     {
       path: 'docs/plans/2026-11-21-wasted-turns.md',

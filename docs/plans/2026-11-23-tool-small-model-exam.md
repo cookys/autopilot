@@ -81,7 +81,7 @@
 |---|---|---|---|---|---|---|
 | P-dep | 向 fleet lane 確認 fake hub 是否存在；若無則建立最小 stub | S | 待排 | 待開 | 無 | 沙箱可攔截所有工具呼叫並回傳模擬結果，不碰真實 hub |
 | P0 | 建立 `scripts/tool-exam.js` 與首波工具題庫（每工具 3–5 題）及計分邏輯 | M | 待排 | 待開 | P-dep | 腳本可在沙箱跑完一輪題庫，產出含 usage token 與三類錯誤分類的 JSON |
-| P1 | 修前基準考試：`haiku` 與 `auto` 各跑一輪首波題庫，成績存入 `evidence/tool-exam/` | S | 待排 | 待開 | P0 | 每個首波工具均有修前基準 JSON；確認未讀原始碼 |
+| P1 | 修前基準考試：`haiku` 與 `auto` 各跑一輪首波題庫，成績存入 `evidence/tool-exam/` | S | 待排 | 01M8TTW3NT793XZ0JXPGY21BED | P0 | 每個首波工具均有修前基準 JSON；確認未讀原始碼 |
 | P2 | 依 P1 錯誤分類修訂工具說明、`--help`、tool card 與錯誤訊息（對應白跑輪數計畫或各工具負責 lane） | M | 待排 | 待開 | P1 | 所有 P1 標記的 `unclear_description`、`error_without_next_step`、`inconsistent_param_names` 均有對應修訂 |
 | P3 | 修後重考：以同一題庫重跑 `scripts/tool-exam.js`，與 P1 基準對照 | S | 待排 | 待開 | P2 | 每個工具首次答對率 >= 90% 且每題 token 數 <= P1 的 50%（或依 P1 校準後之門檻） |
 | P4 | 將 `scripts/tool-exam.js` 接入 `scripts/affected-suites.js`（本 repo 無 hosted CI，掛於本地 affected-suites 檢查） | S | 待排 | 待開 | P3 | 工具說明或參數變更時自動觸發重考；分數下降時回傳非零退出碼阻擋合併 |

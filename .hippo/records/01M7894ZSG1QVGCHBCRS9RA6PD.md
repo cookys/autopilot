@@ -8,5 +8,5 @@ created: 2026-10-21T00:00:00.000Z
 - **Impact**: 功能在，但其他代理仍不知道這些入口何時該用。
 - **Trigger**: the remaining entry gaps named in the 2026-10-21 audit can be taught now
 - **Source**: 2026-10-21 discoverability audit
-- **Pointer**: docs/plans/evidence/2026-10-21-discoverability-audit/README.md
+- **Pointer**: evidence/2026-10-21-discoverability-audit/README.md
 - **Context**: Detail in remaining-discoverability-entry-gaps.md. Dispatch-tree sentence withdrawn 2026-10-23: neither pilot arm opened depth0-control-loop.md; needs a SKILL.md-level change with its own eval.

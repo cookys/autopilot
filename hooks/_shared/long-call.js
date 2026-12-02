@@ -49,7 +49,8 @@ function omittedTestTimeoutTooLong(command) {
       return shellTimeoutBounds(seconds) && innerSum > 0 ? seconds : innerSum;
     }
     if (!tokens.length || !isTestOrCheckSegment(joinTokens(tokens))) return 0;
-    return seconds > 0 ? seconds : Infinity;
+    // `xargs ... timeout N` bounds each invocation, not the segment.
+    return seconds > 0 && !/(^|[\s/])xargs\s.*timeout\s/.test(seg) ? seconds : Infinity;
   }
 }
 

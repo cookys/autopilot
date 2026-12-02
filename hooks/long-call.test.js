@@ -106,6 +106,8 @@ test('omitted tool timeout is denied only when the shell timeout prefix is missi
   const longPrefix = run(BASH, { tool_name: 'Bash', tool_input: { command: 'timeout 600s node --test' } }, FOUND);
   const summed = run(BASH, { tool_name: 'Bash', tool_input: { command: 'timeout 40 node --test a.test.js && timeout 40 node --test b.test.js' } }, FOUND);
   assert.strictEqual(decision(summed), 'deny', summed.stdout + summed.stderr);
+  const repeated = run(BASH, { tool_name: 'Bash', tool_input: { command: 'xargs -n1 timeout 40 node --test < test-files.txt' } }, FOUND);
+  assert.strictEqual(decision(repeated), 'deny', repeated.stdout + repeated.stderr);
   assert.strictEqual(longPrefix.status, 0, longPrefix.stderr);
   assert.strictEqual(decision(longPrefix), 'deny');
   assert.match(longPrefix.stdout, /120000/);

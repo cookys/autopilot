@@ -18,6 +18,10 @@
  *   Flags: --chain <A,B[,C...]> --ledger <dir> --branch <b> --phase-base <sha> [--repo-root <r>]
  *   Packets members are not supported yet: validate those with --packets, separately.
  *
+ * Mode E: new-mechanism merge gate (M6; rules in scripts/lib/new-mechanism-gate.js, managed paths in scripts/lib/managed-paths.json)
+ *   Flags: --mech-gate --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
+ *   Prints one JSON line {gate,result,reason,...}; exit 1 only on result=block; the gate's own failure passes (fail_open) with a patrol notice.
+ *
  * Mode B: plan-artifact / dispositions validation
  *   Flags: --plan-artifact <gN.json> --dispositions <gN-disposition.json>
  *   Validates that all candidate blockers have valid accepted/rejected dispositions.
@@ -70,6 +74,9 @@ function printUsage() {
   console.log(`Usage:
   Mode A (Receipt validation):
     node scripts/check-phase-review-receipt.js --ledger <dir> --phase <id> --branch <b> --phase-base <sha> [--repo-root <r>] [--post-head-ledger <file> --post-head-target <ref>]
+
+  Mode E (New-mechanism merge gate, M6):
+    node scripts/check-phase-review-receipt.js --mech-gate --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
 
   Mode C (Review packet set — a range too big for one packet, split by path):
     node scripts/check-phase-review-receipt.js --packets <packets.json> --ledger <dir> --branch <b> --phase-base <sha> [--repo-root <r>]
@@ -1838,7 +1845,9 @@ function main() {
     console.error('--post-head-target only means something with --post-head-ledger; refusing instead of ignoring it');
     process.exit(1);
   }
-  if (flags.chain !== undefined) {
+  if (flags['mech-gate'] !== undefined) {
+    process.exit(require('./lib/new-mechanism-gate').run(flags)); // Mode E: new mechanism in a managed path needs Plan + receipt (M6)
+  } else if (flags.chain !== undefined) {
     validateReviewChain(flags); // first: it refuses a mix with Mode B/C/A flags instead of silently dropping --chain
   } else if (flags['plan-artifact'] && flags.dispositions) {
     validateModeB(flags);

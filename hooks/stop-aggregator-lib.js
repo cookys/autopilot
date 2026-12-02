@@ -1,0 +1,207 @@
+'use strict';
+/**
+ * stop-aggregator-lib — M0 "Stop 匯總器" (plan pm:knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M0).
+ *
+ * Failure it prevents: every Stop hook that blocks counted on its own, so two gates hitting in the same Stop
+ * charged the turn twice, each gate kept its own cap, and nobody could say how many times a turn was held. Now
+ * ONE process runs every blocking Stop hook (MEMBERS) against the same stdin payload, collects their reasons,
+ * and decides once.
+ *
+ * Rules (C1/C3/C4/C6 of the plan):
+ *  - One actual block is charged once, however many members hit. A turn is held at most MAX_BLOCKS (2) times;
+ *    the next hit is released (verdict `release`, reason `cap`).
+ *  - A "turn" is the run of Stops that one input starts: the first Stop of an input has stop_hook_active !== true
+ *    (the same boundary rule as hooks/per-turn-gate.js startsNewTurn, confirmed by its P2-0 evidence), a re-entry after
+ *    our block has it true. Operator message and fleet wake-up are both inputs, so every wake-up counts afresh.
+ *  - Members run in parallel and always run to completion, even at the cap: several have side effects on every Stop
+ *    (pm-intake-b, native-msg-record, askpm-remind). Only their verdicts are merged here. Reasons are ordered by
+ *    class (safety, then consistency, then backlog) and then by MEMBERS order.
+ *  - C1: a member that crashes, times out or exits non-0/2 is released and a patrol notice is written; so is a
+ *    failure of the aggregator itself (bin wrapper). The aggregator never blocks because of its own fault.
+ *  - C4: each decision appends structured rows (gate id, task id, reason) to the audit file.
+ *
+ * Members keep their own logic and internal caps untouched; this module only runs them and merges their output.
+ * Node >= 20.10, built-ins only.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const MAX_BLOCKS = 2;
+const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
+
+// Registration order = hooks/hooks.json order of the argv stems = this order (check-hook-inventory reads this literal
+// and verifies it). Class order is the merge order: safety (a leak/forgery/credential class) first, then consistency
+// (state of the work and the reply), then backlog (the M1 slot, empty until M1 lands; it must stay last).
+const MEMBERS = [
+  'native-msg-record', 'operator-quote-source-guard', // safety
+  'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', // consistency
+];
+// timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none: 20 s here).
+const META = {
+  'native-msg-record': { cls: 'safety', timeoutMs: 5000 },
+  'operator-quote-source-guard': { cls: 'safety', timeoutMs: 5000 },
+  'owner-question-guard': { cls: 'consistency', timeoutMs: 20000 },
+  'fleet-stop': { cls: 'consistency', timeoutMs: 30000 },
+  'pm-intake-b': { cls: 'consistency', timeoutMs: 8000 },
+  'askpm-remind': { cls: 'consistency', timeoutMs: 5000 },
+  'context-land-gate': { cls: 'consistency', timeoutMs: 5000 },
+  'inbox-drain-gate': { cls: 'consistency', timeoutMs: 5000 },
+  'per-turn-gate': { cls: 'consistency', timeoutMs: 60000 },
+};
+const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));
+
+function stateRoot(env) {
+  const xdg = env.XDG_STATE_HOME && env.XDG_STATE_HOME.trim();
+  return path.join(xdg || path.join(env.HOME || os.homedir(), '.local', 'state'), 'autopilot');
+}
+const auditPath = (env) => (env.AUTOPILOT_STOP_AUDIT && env.AUTOPILOT_STOP_AUDIT.trim()) || path.join(stateRoot(env), 'stop-aggregator-audit.jsonl');
+const patrolPath = (env) => (env.AUTOPILOT_PATROL_NOTICES && env.AUTOPILOT_PATROL_NOTICES.trim()) || path.join(stateRoot(env), 'patrol-notices.jsonl');
+
+function appendRow(file, row) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+}
+
+// C1: tell patrol that a gate failed open. Best effort and itself fail-open: it never throws.
+function notifyPatrol(env, kind, detail) {
+  try { process.stderr.write(`stop-aggregator: fail-open (${kind}): ${detail}\n`); } catch { /* ignore */ }
+  try { appendRow(patrolPath(env), { at: new Date().toISOString(), source: 'stop-aggregator', kind, detail: String(detail).slice(0, 500) }); } catch { /* ignore */ }
+}
+
+function audit(env, rows) {
+  try {
+    for (const r of rows) appendRow(auditPath(env), r);
+  } catch (e) { notifyPatrol(env, 'audit_write_failed', e && e.message); }
+}
+
+// Run one member as its own process (same stdin bytes). Resolves to
+// { stem, kind: 'pass'|'block'|'error', reason?, out?, err }. Never rejects.
+function runMember(member, stdin, dir, env) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; resolve({ stem: member.stem, err: '', ...r }); } };
+    let child;
+    try {
+      child = spawn(process.execPath, [path.join(dir, `${member.stem}.js`)], { stdio: ['pipe', 'pipe', 'pipe'], env });
+    } catch (e) { finish({ kind: 'error', detail: `spawn: ${e.message}` }); return; }
+    const out = [];
+    const err = [];
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch { /* gone */ } }, member.timeoutMs);
+    child.stdout.on('data', (c) => out.push(c));
+    child.stderr.on('data', (c) => err.push(c));
+    child.stdin.on('error', () => { /* member exited before reading: its exit code decides */ });
+    child.on('error', (e) => { clearTimeout(timer); finish({ kind: 'error', detail: `spawn: ${e.message}` }); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      const stdout = Buffer.concat(out).toString('utf8').trim();
+      const stderr = Buffer.concat(err).toString('utf8').trim();
+      if (timedOut) { finish({ kind: 'error', detail: `timeout after ${member.timeoutMs}ms`, err: stderr }); return; }
+      if (signal) { finish({ kind: 'error', detail: `signal ${signal}`, err: stderr }); return; }
+      if (code === 2) { finish({ kind: 'block', reason: stderr || stdout || '(exit 2 without text)', err: '' }); return; }
+      if (code !== 0) { finish({ kind: 'error', detail: `exit ${code}: ${stderr.split('\n')[0] || ''}`, err: stderr }); return; }
+      let json = null;
+      if (stdout.startsWith('{')) { try { json = JSON.parse(stdout); } catch { json = null; } }
+      if (json && json.decision === 'block') { finish({ kind: 'block', reason: String(json.reason || '(no reason)'), err: stderr }); return; }
+      finish({ kind: 'pass', out: stdout, json, err: stderr });
+    });
+    child.stdin.end(stdin);
+  });
+}
+
+const clsRank = (stem) => CLASS_ORDER.indexOf((MEMBER_TABLE.find((m) => m.stem === stem) || {}).cls);
+
+function mergeReason(hits, blockNo) {
+  if (hits.length === 1) return `${hits[0].reason}\n（Stop 匯總：第 ${blockNo}/${MAX_BLOCKS} 次擋停，閘門 ${hits[0].stem}）`;
+  const lines = [`Stop 匯總：${hits.length} 個閘門同時命中，合併為一次擋停（第 ${blockNo}/${MAX_BLOCKS} 次）。逐條處理後再結束 turn：`];
+  hits.forEach((h, i) => lines.push(`${i + 1}. [${h.stem}] ${h.reason}`));
+  return lines.join('\n');
+}
+
+/**
+ * Pure verdict. prev = { blocks } from the state file or null.
+ * Returns { blocks, newTurn, verdict: 'allow'|'block'|'release', output: object|null, hits }.
+ */
+function decide(payload, results, prev) {
+  const newTurn = !payload || payload.stop_hook_active !== true;
+  const before = newTurn ? 0 : (prev && Number.isInteger(prev.blocks) && prev.blocks >= 0 ? prev.blocks : 0);
+  const hits = results.filter((r) => r.kind === 'block')
+    .sort((a, b) => (clsRank(a.stem) - clsRank(b.stem)) || (MEMBERS.indexOf(a.stem) - MEMBERS.indexOf(b.stem)));
+  if (hits.length === 0) return { blocks: before, newTurn, verdict: 'allow', output: null, hits };
+  if (before >= MAX_BLOCKS) return { blocks: before, newTurn, verdict: 'release', output: null, hits };
+  const blocks = before + 1;
+  return { blocks, newTurn, verdict: 'block', output: { decision: 'block', reason: mergeReason(hits, blocks) }, hits };
+}
+
+// Non-block member stdout (systemMessage etc.): forward the first JSON object's own keys; everything else to stderr.
+function passthrough(results) {
+  let merged = null;
+  const msgs = [];
+  for (const r of results) {
+    if (r.kind !== 'pass' || !r.out) continue;
+    if (r.json && typeof r.json === 'object' && !Array.isArray(r.json)) {
+      if (typeof r.json.systemMessage === 'string') msgs.push(r.json.systemMessage);
+      const { systemMessage, ...rest } = r.json;
+      if (Object.keys(rest).length && !merged) merged = rest;
+    } else {
+      try { process.stderr.write(`${r.stem}: ${r.out}\n`); } catch { /* ignore */ }
+    }
+  }
+  if (!merged && !msgs.length) return null;
+  return { ...(merged || {}), ...(msgs.length ? { systemMessage: msgs.join('\n') } : {}) };
+}
+
+function stateFile(env, payload) {
+  const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+  const sid = sanitizeSessionId(payload && typeof payload.session_id === 'string' ? payload.session_id : '') || 'no-session';
+  return path.join(require('./live-session-lib.js').liveBase(), 'stop-aggregator', `${sid}.json`);
+}
+
+/**
+ * Entry used by hooks/stop-aggregator.js. Returns { stdout: string, exit: 0 }. Never throws.
+ * opts.members: stems to run (default MEMBERS; unknown stems are refused as a mis-wiring, fail-open).
+ */
+async function run(stdinText, opts = {}) {
+  const env = opts.env || process.env;
+  const dir = opts.dir || __dirname;
+  try {
+    let payload = {};
+    try { const p = JSON.parse(stdinText || '{}'); if (p && typeof p === 'object' && !Array.isArray(p)) payload = p; } catch { /* members see the raw bytes anyway */ }
+    const wanted = opts.members && opts.members.length ? opts.members : MEMBERS;
+    const bad = wanted.filter((s) => !MEMBERS.includes(s));
+    if (bad.length) { notifyPatrol(env, 'unknown_member', bad.join(',')); return { stdout: '', exit: 0 }; }
+    const table = MEMBER_TABLE.filter((m) => wanted.includes(m.stem));
+    const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, env)));
+
+    const file = stateFile(env, payload);
+    const { readJsonFile, atomicWriteJson } = require('./live-session-lib.js');
+    const d = decide(payload, results, readJsonFile(file));
+    atomicWriteJson(file, { blocks: d.blocks, at: new Date().toISOString() });
+
+    const at = new Date().toISOString();
+    const task = (env.FLEET_TASK_ID && env.FLEET_TASK_ID.trim()) || null;
+    const session = typeof payload.session_id === 'string' ? payload.session_id : null;
+    const base = { at, session, task, new_turn: d.newTurn, counter: d.blocks };
+    const rows = [];
+    for (const h of d.hits) {
+      rows.push({ ...base, gate: h.stem, verdict: d.verdict === 'block' ? 'block' : 'release', reason: d.verdict === 'block' ? h.reason : `cap(${MAX_BLOCKS}): ${h.reason}`, hits_in_stop: d.hits.length });
+    }
+    for (const r of results.filter((x) => x.kind === 'error')) {
+      notifyPatrol(env, 'member_failed', `${r.stem}: ${r.detail}`);
+      rows.push({ ...base, gate: r.stem, verdict: 'release', reason: `member_error: ${r.detail}` });
+    }
+    if (d.hits.length === 0) rows.push({ ...base, gate: 'stop-aggregator', verdict: 'allow', reason: 'clean' });
+    audit(env, rows);
+
+    const out = d.output || passthrough(results);
+    return { stdout: out ? `${JSON.stringify(out)}\n` : '', exit: 0 };
+  } catch (e) {
+    notifyPatrol(env, 'aggregator_failed', e && e.message ? e.message : String(e));
+    return { stdout: '', exit: 0 };
+  }
+}
+
+module.exports = { MEMBERS, MEMBER_TABLE, MAX_BLOCKS, CLASS_ORDER, decide, run, runMember, mergeReason, auditPath, patrolPath };

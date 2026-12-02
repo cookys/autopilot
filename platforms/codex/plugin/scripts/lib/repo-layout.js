@@ -73,6 +73,7 @@ const DEFAULT_REGISTRY = {
     hooks_readme: 'hooks/README.md',
     hook_harness_evidence: 'hooks/harness-support-evidence.json',
     post_tool_chain_lib: 'hooks/post-tool-chain-lib.js',
+    stop_aggregator_lib: 'hooks/stop-aggregator-lib.js',
     hook_tests_dir: 'hooks/tests',
     suite_runner: 'hooks/tests/run.sh',
     serial_suites: 'hooks/tests/lib/serial-suites.txt',

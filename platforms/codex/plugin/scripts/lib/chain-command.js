@@ -7,7 +7,7 @@
  * are both mirrored into the Codex package, so this file runs there too (hooks/ is not mirrored, so the member
  * list is NOT read here: callers that need it read hooks/post-tool-chain-lib.js, the single source of MEMBERS).
  *
- * parseChainCommand(cmd) -> null   when the executed script is not post-tool-chain.js
+ * parseChainCommand(cmd) -> null   when the executed script is neither post-tool-chain.js nor stop-aggregator.js (M0; its result carries chain: 'stop-aggregator')
  *                        -> { members: [stem, ...] }  ordered, as written on the command line
  *                        -> throws Error              when it IS the chain but cannot be read with certainty
  *                           (unterminated quote, unquoted shell operator, no member named, bad member token).
@@ -61,7 +61,7 @@ function parseChainCommand(cmd) {
   let parsed;
   try { parsed = tokenize(cmd); } catch (e) {
     // an unreadable command is only an error when it plausibly is the chain
-    if (/post-tool-chain/.test(String(cmd))) throw new Error(`post-tool-chain command cannot be parsed (${e.message}): ${cmd}`);
+    if (/post-tool-chain|stop-aggregator/.test(String(cmd))) throw new Error(`chain command cannot be parsed (${e.message}): ${cmd}`);
     return null;
   }
   const { tokens, unsafe } = parsed;
@@ -71,12 +71,15 @@ function parseChainCommand(cmd) {
     at = 1;
     while (at < tokens.length && tokens[at].startsWith('-')) at += 1;
   }
-  if (at >= tokens.length || path.basename(tokens[at]) !== 'post-tool-chain.js') return null;
-  if (unsafe) throw new Error(`post-tool-chain command uses shell syntax this parser does not interpret: ${cmd}`);
+  const script = at < tokens.length ? path.basename(tokens[at]) : '';
+  if (script !== 'post-tool-chain.js' && script !== 'stop-aggregator.js') return null;
+  const name = script.replace(/\.js$/, '');
+  if (unsafe) throw new Error(`${name} command uses shell syntax this parser does not interpret: ${cmd}`);
   const members = tokens.slice(at + 1);
-  if (members.length === 0) throw new Error(`post-tool-chain command names no members (a registration must list them): ${cmd}`);
-  for (const m of members) if (!STEM.test(m)) throw new Error(`post-tool-chain member token "${m}" is not a hook stem: ${cmd}`);
-  return { members };
+  if (members.length === 0) throw new Error(`${name} command names no members (a registration must list them): ${cmd}`);
+  for (const m of members) if (!STEM.test(m)) throw new Error(`${name} member token "${m}" is not a hook stem: ${cmd}`);
+  // post-tool-chain keeps its original shape; the Stop aggregator (M0) is told apart by `chain`.
+  return name === 'post-tool-chain' ? { members } : { members, chain: name };
 }
 
 module.exports = { parseChainCommand, tokenize };

@@ -27,7 +27,7 @@
  *                                       (with an executor: prints the dispatch JSON and parks the card in pending_dispatch; nothing is sent.
  *                                        a card opened with operator_steps, answered with anything but a decline, goes to awaiting_operator_action
  *                                        instead, the same as --awaiting-operator; an explicit --awaiting-operator wins. A decline answer stays open.)
- *   node scripts/open-decision.js close --id <id> --dispatched <task_id>   (pending_dispatch -> closed, once the caller really dispatched)
+ *   node scripts/open-decision.js close --id <id> --dispatched <task_id>   (pending_dispatch -> closed, once the caller really dispatched; the task is read with `fleet task show`: unreadable, not the full id, or cancelled -> exit 2, card unchanged)
  *   node scripts/open-decision.js close --id <id> --dispatched-msg <message_id>   (pending_dispatch -> closed, closed_via 'fleet_message', when delivered via plain fleet send)
  *   node scripts/open-decision.js done  --id <id> [--note <evidence>]      (ends awaiting_operator_action; on an open --kind remind card: the reminder is done; with required --note, ends pending_dispatch executed without a dispatch)
  *   node scripts/open-decision.js show  [--root-run-id <id>] [--all] [--json] [--cwd <dir>]    (lists every live card: open questions, awaiting_operator_action, pending_dispatch; --all: closed ones too)
@@ -177,6 +177,7 @@ const { scopeFromCwd } = require('../src/status/project-key');
 const { scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, cardState, pickCards, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, dueState, dueRank } = require('../src/status/scope-key');
 const { withWriteLock } = require('./lib/jsonl-store');
 const { checkOperatorSteps } = require('./lib/operator-step-check');
+const { showTask } = require('./lib/pm-readback');
 const OPERATOR_STEP_HINT = 'open-decision: 缺少 --operator-step：請說明位置（網址/IP/主機:port/檔案路徑）、動作（指令或點哪裡）、驗證（做完如何確認）。例如：--operator-step \'打開 https://10.0.0.5/ 執行 `設定密碼` 並確認結果\'；若無須操作可用 --operator-step-none "理由"。';
 
 const SCHEMA = 'autopilot.decision/2';
@@ -2272,6 +2273,14 @@ function markDispatched(args, ex) {
   const hit = findCard(args.cwd, args.id, { all: true });
   if (!hit) return usage(`no such decision: ${args.id}; ${flag} only closes a pending_dispatch card`);
   if (!isPendingDispatchEntry(hit.entry)) return usage(`${args.id} is ${cardState(hit.entry)}, not pending_dispatch; ${flag} only closes a card whose answer is waiting to be dispatched`);
+  if (!isMsg) {
+    const fleetBin = process.env.AUTOPILOT_FLEET_BIN || 'fleet';
+    const shown = showTask(val, {
+      run: (cmd, cmdArgs, opts) => spawnSync(cmd === 'fleet' ? fleetBin : cmd, cmdArgs, opts),
+    });
+    if (!shown.ok) return usage(`--dispatched: cannot read task ${val} (${shown.why}); the full 26-char task id is needed; the card stays pending_dispatch`);
+    if (shown.task.state === 'cancelled') return usage(`--dispatched: task ${val} is cancelled; the full 26-char task id is needed; the card stays pending_dispatch`);
+  }
   const closedAt = new Date().toISOString();
   const patch = isMsg
     ? { status: 'closed', closed_at: closedAt, closed_via: 'fleet_message', dispatched_msg_id: val, reask_at: undefined }

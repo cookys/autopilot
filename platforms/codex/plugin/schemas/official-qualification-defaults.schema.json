@@ -163,7 +163,8 @@
         "owner",
         "explorer",
         "consult",
-        "discuss"
+        "discuss",
+        "plan_reviewer"
       ]
     },
     "administration": {

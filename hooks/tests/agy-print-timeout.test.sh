@@ -5,9 +5,11 @@
 # else is refused BEFORE agy is spawned. Stub agy only (hooks/tests/lib/agy-stdin-adapter.js, which
 # also rejects a unitless --print-timeout the way the real CLI does); no real agy, no paid call.
 #   1. lib function: table of accepted / rejected values
-#   2. dispatch-author / dispatch-review / dispatch-hetero / dispatch-explore with `--timeout 900`:
-#      the stub's argv carries `--print-timeout 900s`
-#   3. a unit value (9m) is forwarded unchanged; an invalid value is refused with the agy never spawned
+#   2. dispatch-author / dispatch-review / dispatch-explore with `--timeout 900`:
+#      the stub's argv carries `--print-timeout 900s`. dispatch-hetero gives agy the hard cap
+#      (default 4h => 14400s; --hard-timeout 30m => 1800s), not the soft --timeout.
+#   3. a unit value (9m) is forwarded unchanged on author/review; hetero still sends the hard cap.
+#      An invalid value is refused with the agy never spawned.
 # Negative control: with agy_print_timeout made a pass-through, sections 1 and 2 go red.
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID \
@@ -90,7 +92,7 @@ DIFFSMALL="$TEST_TMP/d.diff"; printf '+x\n' > "$DIFFSMALL"
 AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh"; REVIEW="$REPO_ROOT/scripts/dispatch-review.sh"
 HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh"; EXPLORE="$REPO_ROOT/scripts/dispatch-explore.sh"
 M=gemini-3.7-flash-high
-for n in h900 h9m hbad; do mk_sbx "$TEST_TMP/sbx-$n"; done
+for n in h900 h9m hbad hcap; do mk_sbx "$TEST_TMP/sbx-$n"; done
 mk_sbx "$TEST_TMP/sbx-x"
 
 run_case a900 env "$AUTHOR" --runner agy --model $M --prompt-file "$SMALL" --hard-timeout 900 --bin "$(mk_stub a900 AGY_STUB_CAPTURE=1)"
@@ -102,6 +104,7 @@ run_case rbad env "$REVIEW" --runner agy --model $M --diff-file "$DIFFSMALL" --t
 run_case h900 env -C "$TEST_TMP/sbx-h900" "$HETERO" --no-verify-tip --branch t/h900 --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub h900 AGY_STUB_CAPTURE=1)" --model $M --runner agy
 run_case h9m  env -C "$TEST_TMP/sbx-h9m"  "$HETERO" --no-verify-tip --branch t/h9m  --prompt-file "$SMALL" --timeout 9m  --agy-bin "$(mk_stub h9m AGY_STUB_CAPTURE=1)" --model $M --runner agy
 run_case hbad env -C "$TEST_TMP/sbx-hbad" "$HETERO" --no-verify-tip --branch t/hbad --prompt-file "$SMALL" --timeout 9x  --agy-bin "$(mk_stub hbad AGY_STUB_CAPTURE=1)" --model $M --runner agy
+run_case hcap env -C "$TEST_TMP/sbx-hcap" "$HETERO" --no-verify-tip --branch t/hcap --prompt-file "$SMALL" --timeout 5m --idle-timeout 2m --hard-timeout 30m --agy-bin "$(mk_stub hcap AGY_STUB_CAPTURE=1)" --model $M --runner agy
 # detached child (ledger coords => dispatch-hetero re-execs into a setsid child with an allow-listed function set):
 # an invalid --timeout must fail closed with the clear precondition JSON, not "command not found".
 LEDGER_SH="$REPO_ROOT/scripts/run-ledger.sh"
@@ -124,18 +127,23 @@ wait
 argv_of() { grep -a -o 'AGY-STUB bytes=[^]]*\]' <<<"$(rail_text "$1")" | head -1; }
 for rail in a r h; do
   case $rail in a) label=author;; r) label=review;; h) label=hetero;; esac
-  assert_contains "$(argv_of ${rail}900)" "|--print-timeout|900s|" "$label: timeout 900 reaches agy as 900s"
-  assert_contains "$(argv_of ${rail}9m)" "|--print-timeout|9m|" "$label: timeout 9m reaches agy unchanged"
+  case $rail in
+    h) assert_contains "$(argv_of ${rail}900)" "|--print-timeout|14400s|" "$label: soft timeout 900; agy print timeout is the default 4h hard cap"
+       assert_contains "$(argv_of ${rail}9m)" "|--print-timeout|14400s|" "$label: soft timeout 9m; agy print timeout is the default 4h hard cap" ;;
+    *) assert_contains "$(argv_of ${rail}900)" "|--print-timeout|900s|" "$label: timeout 900 reaches agy as 900s"
+       assert_contains "$(argv_of ${rail}9m)" "|--print-timeout|9m|" "$label: timeout 9m reaches agy unchanged" ;;
+  esac
   # author/hetero parse idle/hard limits (idle-watch) before agy's own check, so they refuse with their own reason
   case $rail in a) want="invalid idle/hard timeout";; h) want="invalid --timeout/--idle-timeout/--hard-timeout";; *) want="invalid --timeout value for agy";; esac
   assert_contains "$(cat "$R/${rail}bad.out")" "$want" "$label: invalid timeout 9x refused with a clear reason"
   [ ! -e "$TEST_TMP/called-${rail}bad" ] && pass_ok=1 || pass_ok=0
   assert_eq "1" "$pass_ok" "$label: agy never spawned for an invalid --timeout"
 done
+assert_contains "$(argv_of hcap)" "|--print-timeout|1800s|" "hetero: --hard-timeout 30m reaches agy as 1800s"
 assert_contains "$(cat "$R/dbad.out")" "invalid --timeout/--idle-timeout/--hard-timeout" "detached hetero: invalid --timeout fails closed with the clear reason"
 assert_not_contains "$(cat "$R/dbad.out")" "command not found" "detached hetero: no 'command not found' in the child"
 assert_contains "$(cat "$R/dbad.out")" '"status": "precondition_failed"' "detached hetero: typed precondition_failed"
-assert_contains "$(argv_of d900)$(cat "$R/d900.out")" "--print-timeout|900s|" "detached hetero: --timeout 900 reaches agy as 900s"
+assert_contains "$(argv_of d900)$(cat "$R/d900.out")" "--print-timeout|14400s|" "detached hetero: --timeout 900 reaches agy as the 4h hard cap"
 [ ! -e "$TEST_TMP/called-dbad" ] && pass_ok=1 || pass_ok=0
 assert_eq "1" "$pass_ok" "detached hetero: agy never spawned for an invalid --timeout"
 if command -v script >/dev/null 2>&1; then

@@ -7018,7 +7018,8 @@ else
   # (308's main tree; here, autopilot's own main checkout), while the file tool still reports
   # the process cwd. With --new-project the session starts clean and every edit and commit
   # lands in "$1". Evidence: docs/plans/evidence/2026-09-13-agy-worktree-escape/.
-  AGY_PRINT_TIMEOUT="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$AGY_PRINT_TIMEOUT"
+  # Rail watchdog enforces --timeout; agy's print timer is the hard cap (seconds).
+  AGY_PRINT_TIMEOUT="$(agy_print_timeout "$WATCHDOG_HARD_S")" || die_precondition "$AGY_PRINT_TIMEOUT"
   _AGY_HOME_CHECK="$(agy_assert_disposable_home)" || die_precondition "$_AGY_HOME_CHECK"
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     # The inner shell opens AGY_ENVELOPE and AGY_STDERR inside bwrap, so they must live in SANDBOX_TMP.

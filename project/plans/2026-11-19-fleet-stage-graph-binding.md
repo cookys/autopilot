@@ -298,3 +298,13 @@ What guarantees failure: (1) the verifier trusts lane text instead of git: mitig
 - Generation 1 (astra chair + carbon red-team): CONDITIONAL, 18 findings (13 blocking, 5 non-blocking); disposition in `project/plans/2026-11-19-fleet-stage-graph-binding.disposition.json` (generation 1); every claim re-verified against code.- Generation 2 (astra chair + carbon red-team): 14 blocking candidates, `generation: 2` entries in the same disposition file; each re-verified against the code it cites. Accepted ones are folded into this revision 3; the sections changed are named per entry in the disposition file.
 - Revision 2 (before generation 2) adopted fleet--claude's interface review 01M7RS0G, the PM rulings (M through plan-review after an eval; T1-T5 live directly with logged triggers and a 7-day threshold reset; WIP limit 4; T4 conflict to "PM decides") and the PM 01M7RSQF owner-task check. Correction: an earlier draft of this log said the rubric wording of R3, R6 and R9 was updated and the seal re-taken. That was false: the rubric file and manifest were not changed after generation 1 and the seal is the generation-1 seal; the plan, not the rubric, was brought into line.
 - Revision 3 (PM 01M7RC6H ticket): phases block carries full fleet addresses, fleet task ids, `cap_deadline` (alarm only) and `target`, typed dependency edges per PM 01M7RTP0; thresholds cite fleet's constants only (PM 01M7RTGA).
+
+## M6 用的 scope 區塊(2026-12-03 補)
+```yaml
+scope:
+  plan: autopilot:project/plans/2026-11-19-fleet-stage-graph-binding.md
+  items:
+    - {id: P2, repo: autopilot, paths: [scripts/fleet-flow-verify.js, scripts/fleet-flow-verify.test.js, hooks/tests/fixtures/fleet-flow/, platforms/codex/plugin/scripts/fleet-flow-verify.js, scripts/CLAUDE.md, docs/scripts-inventory.md]}
+    - {id: P4, repo: autopilot, paths: [scripts/plan-phase-expand.js, scripts/plan-phase-expand.test.js, schemas/plan-phases.schema.json, platforms/codex/plugin/schemas/plan-phases.schema.json, platforms/codex/plugin/scripts/plan-phase-expand.js, scripts/CLAUDE.md, docs/scripts-inventory.md]}
+```
+實作若動到這張表以外的路徑，先在這裡補一行，交 trio 其中一家做單家複核。

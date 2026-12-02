@@ -20,7 +20,7 @@ cat > "$ROSTER" <<'EOF'
     "containment_fingerprint": "cccc3333",
     "harness_version": "dispatch-hetero:deadbeef"
   },
-  "evidence_root": "docs/plans/evidence/test-qualification-sweep-bundle",
+  "evidence_root": "evidence/test-qualification-sweep-bundle",
   "role": "implementer",
   "seats": [
     { "slug": "seat-alpha", "runner": "cc-shim", "model": "claude-sonnet-5",
@@ -124,7 +124,7 @@ fi
 # 5. --execute WITHOUT --yes exits nonzero, spends nothing, creates no
 #    evidence bundle directory.
 # =====================================================================
-EVIDENCE_BUNDLE_ROOT="$REPO_ROOT/docs/plans/evidence/test-qualification-sweep-bundle"
+EVIDENCE_BUNDLE_ROOT="$REPO_ROOT/evidence/test-qualification-sweep-bundle"
 # Guard: this directory must not already exist in the repo (fixture hygiene).
 assert_file_absent "$EVIDENCE_BUNDLE_ROOT" "evidence bundle root must not pre-exist"
 

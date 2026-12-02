@@ -7,7 +7,7 @@
  *
  * Kills sol failure shapes F1/F3/F4 (mid-run reinvention of granularity, gate set,
  * rubric, or control plane) and F2 (mega-batch: churn-budget breach) BEFORE spend.
- * Evidence base: docs/plans/evidence/2026-08-17-autonomous-brain-integration/sol-pathology.md.
+ * Evidence base: evidence/2026-08-17-autonomous-brain-integration/sol-pathology.md.
  *
  * Modes:
  *   preflight --contract <file> --intent <file> --repo <dir> [--plugin-root <dir>]

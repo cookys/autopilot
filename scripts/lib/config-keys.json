@@ -8297,7 +8297,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "When set to 1, the t14 gate tests refresh docs/plans/evidence/2026-10-19-t14-gate-experiment/s*-red.txt. Default is unset, and the tests leave those files alone. Paths written into the transcripts use the placeholder /tmp/ORCH-GATE-TEST-TMP."
+      "note": "When set to 1, the t14 gate tests refresh evidence/2026-10-19-t14-gate-experiment/s*-red.txt. Default is unset, and the tests leave those files alone. Paths written into the transcripts use the placeholder /tmp/ORCH-GATE-TEST-TMP."
     },
     {
       "name": "AUTOPILOT_ROOMS_DIR",

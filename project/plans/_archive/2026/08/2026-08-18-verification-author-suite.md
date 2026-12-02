@@ -213,4 +213,4 @@ administration is a recorded outcome, not a gate.
   §7 (deviant matrix), and the per-trial seeds ARE the repairs. G1's
   refutation of the old source-reading argument was right — it is withdrawn.
   Full envelope + per-finding disposition:
-  `docs/plans/evidence/2026-08-18-verification-author-suite/g1-{envelope,disposition}.json`.
+  `evidence/2026-08-18-verification-author-suite/g1-{envelope,disposition}.json`.

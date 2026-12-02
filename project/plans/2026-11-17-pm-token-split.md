@@ -51,7 +51,7 @@ The PM must spend context on decisions, not bookkeeping: no operator request los
 - No Chinese-made model (GLM / Qwen / DeepSeek / MiniMax / Kimi / qoder) receives PM traffic, prompts or transcript content. Every model call in this plan passes `scripts/lib/cn-model-dispatch-gate.js check` (an unknown runner or model is refused, not allowed) and runs with `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_*`, `OPENAI_BASE_URL`, `OPENAI_API_BASE` removed from the child env.
 - Every new or changed check ships a negative control: for a changed file, the new test fails on the base revision; for a new script or hook, the test is first run against the named unguarded stub (a file at the real path with the stated unguarded behaviour) and fails on the behavioural assertion, never on a missing file or module.
 - Real runs on the PM host happen only after the delivery's integration step and live pin (§5); phase acceptance before that is local.
-- Probe results and real-run evidence go to `docs/plans/evidence/2026-11-17-pm-token-split/`, never into this plan file (its `plan_sha256` is a receipt).
+- Probe results and real-run evidence go to `evidence/2026-11-17-pm-token-split/`, never into this plan file (its `plan_sha256` is a receipt).
 - Times shown to people are UTC+8; machine fields are RFC 3339 UTC.
 
 ## 2.6 Change-policy decisions
@@ -133,7 +133,7 @@ Acceptance (unguarded stub: a `dispatch-panel.js` that writes the prompt and spa
 
 ### P3 — tool-output truncation (Size S)
 
-0. Probe (first step): in a throwaway PM-gated session, a PostToolUse hook returning `updatedToolOutput` for Bash; the transcript must show the replaced text as the tool result. Result recorded in `docs/plans/evidence/2026-11-17-pm-token-split/p3-probe.md`. If Bash is not replaced: Bash uses PreToolUse `updatedInput` rewriting the command to `( <cmd>` + newline + `) > <file> 2>&1; rc=$?; head -n 40 <file>; <pointer>; exit $rc` (the newline keeps heredocs and trailing comments intact); MCP stays on PostToolUse `updatedMCPToolOutput`. A-int wires whichever events the probe chose.
+0. Probe (first step): in a throwaway PM-gated session, a PostToolUse hook returning `updatedToolOutput` for Bash; the transcript must show the replaced text as the tool result. Result recorded in `evidence/2026-11-17-pm-token-split/p3-probe.md`. If Bash is not replaced: Bash uses PreToolUse `updatedInput` rewriting the command to `( <cmd>` + newline + `) > <file> 2>&1; rc=$?; head -n 40 <file>; <pointer>; exit $rc` (the newline keeps heredocs and trailing comments intact); MCP stays on PostToolUse `updatedMCPToolOutput`. A-int wires whichever events the probe chose.
 1. `hooks/pm-output-cap.js` (opt-in `pm-output-cap`, PM gate): Bash and `mcp__*` results over 40 lines (30 when the command or tool matches config `pm_output_cap.ledger_search_pattern`, default empty = rule off) → full text to `$XDG_RUNTIME_DIR/autopilot/pm-output/<id>.txt`, fallback `<state dir>/pm-output/` (dirs 0700, file 0600; `<id>` = `tool_use_id` reduced to `[A-Za-z0-9_-]`, or a random hex when that is empty); model sees the first 40 (30) lines plus `… N 行已截斷，全文：<path>`. Read/Grep/Glob and non-text results pass through.
 Acceptance (unguarded stub: a pass-through `pm-output-cap.js`; tests call the hook script directly, so they do not need the A-int wiring): 41 lines → 40 + pointer, file holds 41; 40 untouched; ledger pattern → 30; non-PM / opt-in off untouched; MCP shape preserved; unsafe or empty `tool_use_id` stays inside the dir; with the PreToolUse fallback, a command with a heredoc, `exit 3` and a trailing `#` comment keeps its rc and output.
 
@@ -201,7 +201,7 @@ Done when: both checks green, suites green against the develop baseline, review 
 - Implementers are non-Claude (hydrogen; codex when its pace allows); reviewers from a different family.
 - Delivery A: A-int merged → PM go → live pin on the PM host by 2026-11-18 15:00 → the PM turns on the opt-ins in its own session → real runs before 18:00: one refused and one accepted dispatch (P0), `pm-ask list` after ≥ 5 asks (P1), one three-seat panel on a short non-sensitive question (P2), one 100-line command whose transcript tool_result shows 40 lines + pointer (P3).
 - Delivery B: B-int merged → PM go → live pin by 2026-11-20 15:00 → real runs: one real task checked by `pm-accept-check` (P5), replay of one exported past day with packets + compare report (P6, no 24 h soak needed), one PM turn through `pm-act` whose reply the recipient sees from the PM session address (P4).
-- Evidence for each real run: `docs/plans/evidence/2026-11-17-pm-token-split/`.
+- Evidence for each real run: `evidence/2026-11-17-pm-token-split/`.
 
 ## 6. Risks + inversion
 

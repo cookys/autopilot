@@ -1,4 +1,4 @@
-<!-- Review context copy (blind review); original at docs/plans/evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md -->
+<!-- Review context copy (blind review); original at evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md -->
 # G40 capability matrix: quota visibility of 10 providers
 
 - Date: 2026-11-04 (survey run 2026-11-03 UTC; Taipei time ~ 00:00-00:15 on 11-04)

@@ -442,7 +442,7 @@
       "severity": "non-blocking",
       "affected_surface": "A3.6 headless KR1 cells and committed transcripts",
       "claim": "The Claude credential sits as a 0600 file in the sandbox HOME of a headless session that has Bash and Read. The transcripts are then committed to the evidence dir. A cell that reads files under HOME would put credential material both in the model's view and in git, and the plan has no scan for this.",
-      "evidence": "A3.6: 'the Claude credential placed there by an operator-run script as a 0600 file'; transcripts saved in docs/plans/evidence/...; the checker refuses only on missing headers or the real HOME.",
+      "evidence": "A3.6: 'the Claude credential placed there by an operator-run script as a 0600 file'; transcripts saved in evidence/...; the checker refuses only on missing headers or the real HOME.",
       "evidence_reference": "project/plans/2026-11-02-oc-a3-writers-use-hippo.md A3.6 isolation paragraph",
       "repair": "Run the cells with a tool deny rule for the credential path. Make check-kr1-skill-route.js refuse a transcript containing the credential file path or token-shaped strings, with a planted-transcript negative control.",
       "blocks_next_slice_or_immediate_integrity": false,

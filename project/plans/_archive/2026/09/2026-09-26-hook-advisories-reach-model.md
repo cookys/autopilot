@@ -6,8 +6,8 @@
 ## 0. Context / thesis
 The docs rule (code.claude.com/docs/en/hooks): "Stderr from a hook that exits 0 goes to the debug log only … Claude never sees it." v2.36.97 fixed foreman-guard.
 A read-only inventory (2026-09-25, spot-checked by depth-0) found 14 more hooks, 6 of them default-on, whose model-facing advisories go to stderr with exit 0.
-Channel probes proved which outputs reach the model (`docs/plans/evidence/2026-09-25-foreman-guard-roles/p1-probe-nodecision/`,
-`docs/plans/evidence/2026-09-26-hook-channel-probe/RULING.md`):
+Channel probes proved which outputs reach the model (`evidence/2026-09-25-foreman-guard-roles/p1-probe-nodecision/`,
+`evidence/2026-09-26-hook-channel-probe/RULING.md`):
 - PreToolUse, PostToolUse, and PostToolUseFailure `hookSpecificOutput.additionalContext`, with no `permissionDecision`: **visible**, and the tool runs normally.
 - Stop `systemMessage`: **not visible** to the model (it is a human UI channel).
 - Stop `additionalContext`: accepted, but it makes Claude Code re-fire Stop repeatedly (9× per turn) and derails the model's answer. **Unusable.**
@@ -83,7 +83,7 @@ Opt-in hooks share the defect.
 **Unchanged by design:** `hooks/dirty-protected-paths.js` (a human-facing systemMessage; its README row says so).
 
 ## 4. Phases
-**P0 (S) probe: does UserPromptSubmit output reach the model? — DONE 2026-09-26** (`docs/plans/evidence/2026-09-26-hook-channel-probe/ups/RULING.md`):
+**P0 (S) probe: does UserPromptSubmit output reach the model? — DONE 2026-09-26** (`evidence/2026-09-26-hook-channel-probe/ups/RULING.md`):
 both plain stdout (U1) and `hookSpecificOutput.additionalContext` (U2) are MODEL-VISIBLE on a resumed session's next prompt, with the current turn's nonce quoted verbatim.
 **Chosen for P2: U2 `additionalContext`.** It uses the same channel as group T and stays out of the human-facing `-p` stdout. P2 stays in scope. Original design, kept for the record: Use the same method as `2026-09-26-hook-channel-probe`, with two variants: (a) plain stdout text, and (b)
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`, each with a nonce, on the SECOND prompt of a resumed session. Record which is visible and pick

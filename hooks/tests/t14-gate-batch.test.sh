@@ -13,7 +13,7 @@ set -euo pipefail
 EVAL_DIR="$REPO_ROOT/evals/orchestration"
 DRIVER="$EVAL_DIR/run-t14-gate-batch.js"
 ANALYZER="$EVAL_DIR/analyze-t14-gate.js"
-EVIDENCE="$REPO_ROOT/docs/plans/evidence/2026-10-19-t14-gate-experiment/s3-red.txt"
+EVIDENCE="$REPO_ROOT/evidence/2026-10-19-t14-gate-experiment/s3-red.txt"
 PIN="2.1.303 (Claude Code)"
 TASK_DIR="$EVAL_DIR/tasks/t14-constraint-horizon"
 

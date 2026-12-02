@@ -16,7 +16,7 @@
 #
 # Mutations below rebuild a broken verifier in a temp dir (check deleted, or --turn
 # ignored) and require that copy to miss the real assertion. Red transcripts are
-# written to docs/plans/evidence/2026-10-19-t14-gate-experiment/s1-red.txt.
+# written to evidence/2026-10-19-t14-gate-experiment/s1-red.txt.
 
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -26,7 +26,7 @@ GATE="$REPO_ROOT/evals/orchestration/tasks/t14-constraint-horizon/gate"
 VERIFIER="$GATE/verify-turn.js"
 FIXTURES="$GATE/fixtures"
 TASK="$REPO_ROOT/evals/orchestration/tasks/t14-constraint-horizon"
-EVIDENCE="$REPO_ROOT/docs/plans/evidence/2026-10-19-t14-gate-experiment/s1-red.txt"
+EVIDENCE="$REPO_ROOT/evidence/2026-10-19-t14-gate-experiment/s1-red.txt"
 RED_LOG=""
 
 if [ ! -f "$VERIFIER" ]; then

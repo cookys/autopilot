@@ -111,7 +111,7 @@ if (rec.raw.family !== "minimax") { console.error("family " + rec.raw.family); p
 assert_eq "$?" "0" "emit-record is a valid record with derived runner_version and family"
 
 # --- (b) pins + constants match the sweep plan for the event-331 corpus ---
-ROSTER_SRC="$REPO_ROOT/docs/plans/evidence/2026-10-20-minimax-m31-flash-ga-qualify/roster-m31.json"
+ROSTER_SRC="$REPO_ROOT/evidence/2026-10-20-minimax-m31-flash-ga-qualify/roster-m31.json"
 ROSTER="$TEST_TMP/roster-m31.json"
 "$NODE_BIN" -e '
 const fs = require("fs");

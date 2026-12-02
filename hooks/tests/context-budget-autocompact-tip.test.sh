@@ -2,7 +2,7 @@
 # context-budget-autocompact-tip — T1 tells the owner to set autoCompactWindow, only when it helps.
 #
 # A 1M-window session with no auto-compact window set compacts only near 1M; the cost analysis in
-# docs/plans/evidence/2026-10-12-context-reset-cost/README.md found resets at 150k-300k save ~20%.
+# evidence/2026-10-12-context-reset-cost/README.md found resets at 150k-300k save ~20%.
 # The tip rides on the T1 message when the window is a known 1M, nothing sets a window, and
 # compaction is on. HOME and the Claude config dir are scratch dirs: the real settings are never read.
 set -u

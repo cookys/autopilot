@@ -6,7 +6,7 @@
 # field and the session-start spool line.
 # Needs a hippo >= 0.2.2 (HIPPO_BIN, hippo on PATH, else $HOME/.local/bin/hippo); prints SKIP [suite] and exits 0 without it. Every repo is a temp repo under a sandbox
 # HOME (hooks/tests/lib/hippo-sandbox.sh, C6). AP_PLUGIN_ROOT (default: this checkout) names the tree whose scripts/ and hooks/ are
-# under test, so red-checks mutate a temp copy and never this checkout. Red-checks: docs/plans/evidence/2026-11-02-oc-a3-writers-use-hippo/a3.1-cli/.
+# under test, so red-checks mutate a temp copy and never this checkout. Red-checks: evidence/2026-11-02-oc-a3-writers-use-hippo/a3.1-cli/.
 . "$(dirname "$0")/lib.sh"
 require_hippo_or_skip project-record
 . "$(dirname "$0")/lib/hippo-sandbox.sh"

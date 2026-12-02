@@ -57,7 +57,7 @@ Subagents that do legitimate multi-step work are killed at an arbitrary call cou
 - `hooks/dispatch-model-guard.js`: read only. Confirm that a `Role:` line on line 2 (after `Engine:`) passes. Edit it only if P0 shows it does not.
 
 ## 4. Phases
-**P0 (S) spike: confirm route (a′), the child's own transcript. — DONE 2026-09-25: `ROUTE-A-PRIME: HOLDS`** (evidence `docs/plans/evidence/2026-09-25-foreman-guard-roles/p0/RULING.md`):
+**P0 (S) spike: confirm route (a′), the child's own transcript. — DONE 2026-09-25: `ROUTE-A-PRIME: HOLDS`** (evidence `evidence/2026-09-25-foreman-guard-roles/p0/RULING.md`):
 - the payload's `agent_id` equals the transcript's `agentId` for foreground, background, and nested children;
 - `transcript_path` is always the ROOT session file, even for a nested child;
 - `<dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl` is flat and exists at the child's first Bash call;
@@ -76,7 +76,7 @@ The spike confirms this with a real hook in a scratch project (`claude -p` spawn
 - (3) the file exists at the child's FIRST Bash call, for foreground spawns and for depth-2 spawns;
 - (4) `agent_type` values.
 
-Evidence goes under `docs/plans/evidence/2026-09-25-foreman-guard-roles/p0/`. **Acceptance**: raw payloads plus a one-paragraph ruling.
+Evidence goes under `evidence/2026-09-25-foreman-guard-roles/p0/`. **Acceptance**: raw payloads plus a one-paragraph ruling.
 **Stop condition**: if (a′) fails, then P2 (roles) and P4 (the no-marker advisory, which needs the same read) are DROPPED from this plan, and P1, P3, and P5 ship alone.
 Any other route (a PostToolUse registry adds a hook file, hooks.json wiring, a hook-inventory row, and a hook-count bump) requires a plan revision, not an in-flight change.
 

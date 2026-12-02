@@ -197,7 +197,7 @@ Concrete checks the implementer runs, each with `HOME` set to a fresh temp direc
 
 Scope coverage: items 1 through 8 of the owner brief map to subsections 4.1 through 4.9. Nothing in the brief is left without a phase or an explicit "not doing" line. Placeholder scan: no load-bearing step says to figure the shape out later. The UNVERIFIED list is the only open measurement, and each row names the command that closes it.
 
-Authoring checks for this document, not for the implementation: `node scripts/check-plan-graduation.js` must exit 0 with the INDEX row at Version `active`, and `node scripts/doc-drift-gate.js` on `docs/plans/` and `docs/projects/` must not add a new broken link. The gate walks directories, so a file argument is not a scan (read-code, `scripts/doc-drift-gate.js` lines 194-198). A link failure already present under `docs/plans/evidence/` is not this plan's defect.
+Authoring checks for this document, not for the implementation: `node scripts/check-plan-graduation.js` must exit 0 with the INDEX row at Version `active`, and `node scripts/doc-drift-gate.js` on `docs/plans/` and `docs/projects/` must not add a new broken link. The gate walks directories, so a file argument is not a scan (read-code, `scripts/doc-drift-gate.js` lines 194-198). A link failure already present under `evidence/` is not this plan's defect.
 
 ## 6. Risks and inversion
 

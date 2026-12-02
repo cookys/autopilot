@@ -1,7 +1,7 @@
 # Plan — per-turn gate (BL-0055): hook probe (P0) and baseline measurement (P1)
 
 > Status: not-pursued（不做）。依 2026-11-21 稽核（PM 01M7XQRV）與下一行稽核證據更正；原狀態：plan review v3 CONDITIONAL at generation cap; depth-0 adjudicated 2026-10-23: 7 blocking findings fixed without re-review; P0 probe requires a separate owner approval with a cost estimate
-> 稽核（2026-11-21，PM 01M7XQRV）：不做。每回合閘整條線已裁示不做；板頭另有 d-32849d39「A: default off」、d-7d8444a3 預設待裁，追蹤列已移除。證據：966e3f62e（PM 2026-11-05 移除 14 條 not doing 列）；docs/plans/evidence/2026-10-25-per-turn-gate-p2-4/VERDICT.md。
+> 稽核（2026-11-21，PM 01M7XQRV）：不做。每回合閘整條線已裁示不做；板頭另有 d-32849d39「A: default off」、d-7d8444a3 預設待裁，追蹤列已移除。證據：966e3f62e（PM 2026-11-05 移除 14 條 not doing 列）；evidence/2026-10-25-per-turn-gate-p2-4/VERDICT.md。
 
 ## 0. Thesis and evidence
 
@@ -21,7 +21,7 @@ In scope: P0 (probe what the hook layer can actually do) and P1 (measure the C-a
 
 Constraints, to be pasted into each dispatch:
 
-- Allowed repo paths for P0 and P1 are new files under `docs/plans/evidence/2026-10-20-per-turn-gate/`. Everything else the work needs (throwaway hook scripts, the batch wrapper, run outputs, raw logs) lives in a scratch directory outside the repo. No script, test, hook, skill text, brief template, `CLAUDE.md`, `project/backlog/BACKLOG.md`, or harness file in the repo is edited. A step that cannot be done without such an edit is reported BLOCKED, not worked around.
+- Allowed repo paths for P0 and P1 are new files under `evidence/2026-10-20-per-turn-gate/`. Everything else the work needs (throwaway hook scripts, the batch wrapper, run outputs, raw logs) lives in a scratch directory outside the repo. No script, test, hook, skill text, brief template, `CLAUDE.md`, `project/backlog/BACKLOG.md`, or harness file in the repo is edited. A step that cannot be done without such an edit is reported BLOCKED, not worked around.
 - Artifact policy, one rule for both phases: raw logs and raw hook output stay in scratch. The repo receives derived notes, short excerpts, tables, and a sums file of sha256 values of every raw file with its original path. Hook stdin and run logs can carry session identifiers, so any excerpt committed is redacted of session ids, account names, and tokens.
 - Version stays 3.0.0. No version bump and no CHANGELOG entry.
 - ADR-0001 stands: claims come from re-derivation (a real run, an official documentation URL, a hashed log), never from attestation or from reading source alone.

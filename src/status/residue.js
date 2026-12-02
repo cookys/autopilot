@@ -9,7 +9,7 @@
 // would remove without --preserve-dir. Dirty / clean-unintegrated / live worktrees are never counted: they are not the
 // band's "you can clean this" number. The count restates a scan (git facts, flock); it attests nothing.
 //
-// Residue auto-reap R4 (docs/plans/evidence/2026-10-09-residue-auto-reap/contract.md): when `<git-common-dir>/autopilot-residue-auto.json`
+// Residue auto-reap R4 (evidence/2026-10-09-residue-auto-reap/contract.md): when `<git-common-dir>/autopilot-residue-auto.json`
 // (written by `repo-residue-sweep.js reap --auto`, schema autopilot.residue-auto/1) exists, the fact also carries the additive fields
 // auto_ran_at / auto_removed_count / auto_archived_count and lends its cached sizes. needs_human_count / needs_human (capped at 20) come
 // from the watcher's own scan (`needs_human` in `scan --json`), so they track the repo and do not need the auto run; needs_human_bytes

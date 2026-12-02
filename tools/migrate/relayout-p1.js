@@ -400,8 +400,8 @@ function noRewriteOverlap(root, P) {
   return {
     listed_total: ents.size, listed_under_docs: docsEnts.length,
     will_be_renamed_only: moved.length, of_which_into_an_archive_dir: archivedMoved.length,
-    stay_in_docs_evidence_p2: stay.filter((p) => p.startsWith('docs/plans/evidence/')).length,
-    stay_in_docs_other: stay.filter((p) => !p.startsWith('docs/plans/evidence/')),
+    stay_in_docs_evidence_p2: stay.filter((p) => p.startsWith('evidence/')).length,
+    stay_in_docs_other: stay.filter((p) => !p.startsWith('evidence/')),
     listed_files_that_a_content_operation_would_write: contentOpTargets,
     listed_files_merged_away: merged,
     d94: { listed: ents.has(d94), maps_to: P.map[d94] || null, sha256_in_no_rewrite: ents.has(d94) ? ents.get(d94).sha256 : null },
@@ -450,7 +450,7 @@ function refEstimate(root, P) {
   const catOf = (f) => {
     if (sealed.has(f)) return 'sealed (no-rewrite)';
     if (f.startsWith('platforms/') || f.startsWith('.opencode/')) return 'platforms mirror';
-    if (f.startsWith('docs/plans/evidence/')) return 'evidence (stays, P2)';
+    if (f.startsWith('evidence/')) return 'evidence (stays, P2)';
     if (f.startsWith('docs/')) return 'docs itself';
     if (isTest(f)) return 'tests';
     if (f.startsWith('evals/')) return 'evals';
@@ -483,7 +483,7 @@ function refEstimate(root, P) {
   for (const p of pins) if (map[p.abs] && map[p.abs] !== path.posix.join('project', p.rel)) pinSummary.pinned_targets_whose_new_path_differs_from_project_plus_plan_path++;
   let relLinks = 0; const relFiles = new Set();
   for (const f of P.files) {
-    if (!f.startsWith('docs/') || f.startsWith('docs/plans/evidence/') || !f.endsWith('.md')) continue;
+    if (!f.startsWith('docs/') || f.startsWith('evidence/') || !f.endsWith('.md')) continue;
     let s; try { s = fs.readFileSync(path.join(root, f), 'utf8'); } catch { continue; }
     for (const m of s.matchAll(/\]\((?!https?:|#|\/)([^)#\s]+)/g)) {
       const abs = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1]));
@@ -493,7 +493,7 @@ function refEstimate(root, P) {
   const sealedByGroup = {};
   for (const f of Object.keys(sealedHits)) {
     const g = f.startsWith('docs/mission-') ? 'docs/mission-*.json' : f.startsWith('docs/plans/_archive/') ? 'docs/plans/_archive' : f.startsWith('docs/projects/_archive/') ? 'docs/projects/_archive'
-      : f.startsWith('docs/plans/evidence/') ? 'docs/plans/evidence' : f.startsWith('docs/plans/') ? 'docs/plans (top level)' : f.split('/').slice(0, 2).join('/');
+      : f.startsWith('evidence/') ? 'docs/plans/evidence' : f.startsWith('docs/plans/') ? 'docs/plans (top level)' : f.split('/').slice(0, 2).join('/');
     sealedByGroup[g] = (sealedByGroup[g] || 0) + 1;
   }
   return {
@@ -610,8 +610,8 @@ function renderSummary(P, X) {
   for (const d of ['docs/guide', 'docs/dev', 'project/handoff']) { L.push(''); L.push(`### ${d}/ (${(tgt[d] || []).length})`); for (const f of tgt[d] || []) L.push(`- ${f}`); }
   L.push('');
   L.push('### docs/ files that stay (besides assets and P2 evidence)');
-  for (const f of P.files.filter((f) => f.startsWith('docs/') && !(f in P.map) && !P.merge.sources.includes(f) && !f.startsWith('docs/plans/evidence/') && P.cls[f].cat !== 'asset-stay')) L.push(`- ${f} (${P.cls[f].cat})`);
-  L.push(`- docs/assets/ (${(P.byCat['asset-stay'] || []).length} files), docs/plans/evidence/ (${(P.byCat['evidence-p2-stay'] || []).length} files, P2)`);
+  for (const f of P.files.filter((f) => f.startsWith('docs/') && !(f in P.map) && !P.merge.sources.includes(f) && !f.startsWith('evidence/') && P.cls[f].cat !== 'asset-stay')) L.push(`- ${f} (${P.cls[f].cat})`);
+  L.push(`- docs/assets/ (${(P.byCat['asset-stay'] || []).length} files), evidence/ (${(P.byCat['evidence-p2-stay'] || []).length} files, P2)`);
   L.push('');
   L.push('## Pending rulings (not guessed, not in the layout-map)');
   const pend = pendingList(P);
@@ -713,16 +713,16 @@ function patchRegistry(src, P) {
   once("  stage: 'bootstrap',", "  stage: 'P1',", 'stage');
   for (const c of registryChanges(P).paths) once(`    ${c.key}: ${q(c.from)},`, `    ${c.key}: ${q(c.to)},`, `paths.${c.key}`);
   once("      { name: 'references',", `      { name: 'project', purpose: 'work records: plans, projects, backlog, missions, handoff (moved out of docs/ by P1)', since: 'P1' },\n      { name: 'references',`, 'top_dirs project');
-  once("        exclude: ['^docs/plans/evidence/'],\n      },\n    },\n    {\n      id: 7,", `        exclude: ['^docs/plans/evidence/', ${q(RULE_PATCH.archivedEvidenceRe)}],\n      },\n    },\n    {\n      id: 7,`, 'rule 6 exclude');
-  once("exclude: ['^docs/(guide|dev)/', '^docs/README\\\\.md$', '^docs/assets/', '^docs/plans/evidence/'],", `exclude: ['^docs/(guide|dev)/', '^docs/README\\\\.md$', '^docs/assets/', '^docs/plans/evidence/', ${q(RULE_PATCH.archivedEvidenceRe)}],`, 'rule 7 exclude');
-  once("match: { include: ['^docs/plans/evidence/'], exclude: [] },", `match: { include: ['^docs/plans/evidence/', ${q(RULE_PATCH.archivedEvidenceRe)}], exclude: [] },`, 'rule 8 include');
+  once("        exclude: ['^evidence/'],\n      },\n    },\n    {\n      id: 7,", `        exclude: ['^evidence/', ${q(RULE_PATCH.archivedEvidenceRe)}],\n      },\n    },\n    {\n      id: 7,`, 'rule 6 exclude');
+  once("exclude: ['^docs/(guide|dev)/', '^docs/README\\\\.md$', '^docs/assets/', '^evidence/'],", `exclude: ['^docs/(guide|dev)/', '^docs/README\\\\.md$', '^docs/assets/', '^evidence/', ${q(RULE_PATCH.archivedEvidenceRe)}],`, 'rule 7 exclude');
+  once("match: { include: ['^evidence/'], exclude: [] },", `match: { include: ['^evidence/', ${q(RULE_PATCH.archivedEvidenceRe)}], exclude: [] },`, 'rule 8 include');
   const ex = P.ctx.proposedExceptions.map((e) => `    {\n      path: ${q(e.path)},\n      rule: ${e.rule},\n      reason: ${q(e.reason)},${e.plan_base ? `\n      plan_base: ${q(e.plan_base)},` : ''}\n    },\n`).join('');
   once("    },\n  ],\n};\n\nfunction clone", `    },\n${ex}  ],\n};\n\nfunction clone`, 'exceptions');
   return t;
 }
 
 const MERGE = { target: 'project/handoff/HANDOFF.md', sources: [], absorbed_old: 'docs/projects/ongoing-maintenance/HANDOFF.md', absorbed_new: 'project/handoff/HANDOFF-ongoing-maintenance.md' };
-const DEFAULT_LAYOUT_MAP = 'docs/plans/evidence/2026-10-31-repo-relayout-3-0-0/p1-plan/layout-map.json';
+const DEFAULT_LAYOUT_MAP = 'evidence/2026-10-31-repo-relayout-3-0-0/p1-plan/layout-map.json';
 /** rename plans from the live tree; every later phase reads the committed layout-map (the tree is already moved). */
 function applyCtx(root, o, phase) {
   const nr = readJson(root, 'tools/migrate/no-rewrite.json');
@@ -1045,7 +1045,7 @@ function followHeteroFixture(io) {
   const f = 'hooks/tests/dispatch-hetero.test.sh'; const src = io.read(f);
   if (src === null || src.includes('const movedPaths =')) return;
   const from = "for (const relative of authorityPaths) {\n  const source = path.join(root, relative);\n  if (!fs.existsSync(source)) continue;\n  const destination = path.join(repo, relative);\n  fs.mkdirSync(path.dirname(destination), { recursive: true });\n  fs.copyFileSync(source, destination);\n}";
-  const to = "// P1: a sealed graph names its plans and paths as they were before the move; the fixture seeds them where the repo keeps them now\nconst movedPaths = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'docs/plans/evidence/2026-10-31-repo-relayout-3-0-0/p1-plan/layout-map.json'), 'utf8')); } catch (_err) { return {}; } })();\nfor (const named of authorityPaths) {\n  const relative = fs.existsSync(path.join(root, named)) ? named : (movedPaths[named] || named);\n  const source = path.join(root, relative);\n  if (!fs.existsSync(source)) continue;\n  // under the name the sealed graph uses (spec.path is read at the repo root) and under the name the repo keeps now (plan_path resolves against project/)\n  for (const target of new Set([named, relative])) {\n    const destination = path.join(repo, target);\n    fs.mkdirSync(path.dirname(destination), { recursive: true });\n    fs.copyFileSync(source, destination);\n  }\n}";
+  const to = "// P1: a sealed graph names its plans and paths as they were before the move; the fixture seeds them where the repo keeps them now\nconst movedPaths = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'evidence/2026-10-31-repo-relayout-3-0-0/p1-plan/layout-map.json'), 'utf8')); } catch (_err) { return {}; } })();\nfor (const named of authorityPaths) {\n  const relative = fs.existsSync(path.join(root, named)) ? named : (movedPaths[named] || named);\n  const source = path.join(root, relative);\n  if (!fs.existsSync(source)) continue;\n  // under the name the sealed graph uses (spec.path is read at the repo root) and under the name the repo keeps now (plan_path resolves against project/)\n  for (const target of new Set([named, relative])) {\n    const destination = path.join(repo, target);\n    fs.mkdirSync(path.dirname(destination), { recursive: true });\n    fs.copyFileSync(source, destination);\n  }\n}";
   const n = src.split(from).length - 1;
   if (n !== 1) throw new InputError(`${f} authority copy loop matched ${n} times (want 1)`);
   io.put(f, src.replace(from, () => to));
@@ -1179,7 +1179,7 @@ const DOCS_README = `# autopilot documentation
 - [assets/](assets/): images used by the READMEs and the site.
 - [scripts-inventory.md](scripts-inventory.md): the canonical index of every script (pinned here until the P4 move).
 
-The evidence directories (docs/plans/evidence/ and the _archive/**/evidence/ trees) stay in docs/ in P1 and move in P2.
+The evidence directories (evidence/ and the _archive/**/evidence/ trees) stay in docs/ in P1 and move in P2.
 
 Work records are not documentation and live outside this directory: plans, projects, backlog, missions and handoff are under [../project/](../project/).
 `;
@@ -1239,7 +1239,7 @@ const thisRepoGeneric = (f, whole, idx) => THIS_REPO_GENERIC_PATHS.some((q) => (
   || lineListed(THIS_REPO_GENERIC_LINES, f, lineOf(whole, idx)) || repoRootedRef(whole, idx);
 function rewriteRefs(root, P, sealedOld, refMap, phase) {
   const inv = {}; for (const [a, b] of Object.entries(P.map)) inv[b] = a;
-  const skipPrefix = ['docs/plans/evidence/', 'profiles/', 'platforms/', '.opencode/plugin-package/', 'tools/migrate/relayout-p1.js', 'hooks/tests/relayout-p1.test.sh'];
+  const skipPrefix = ['evidence/', 'profiles/', 'platforms/', '.opencode/plugin-package/', 'tools/migrate/relayout-p1.js', 'hooks/tests/relayout-p1.test.sh'];
   // O8 / O8-ext / O9 / O12 files are hash-pinned by baseline-red rows (D9.1, D9.3, D9.6): P1 leaves their bytes alone, P3 / P4 change them with a declared fingerprint change
   const nrx = readJson(root, 'tools/migrate/no-rewrite.json');
   const pinnedExcluded = ((nrx && nrx.excluded) || []).filter((e) => /^(O8|O8-ext|O9|O12)$/.test(e.class)).map((e) => e.path);

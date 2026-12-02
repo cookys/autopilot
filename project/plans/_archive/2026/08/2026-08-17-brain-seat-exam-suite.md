@@ -131,7 +131,7 @@ deterministic, budget-bounded exam whose evidence the P7 rail consumes.
 | `skills/ceo-agent/references/level-front-door.md` (extend) | Round-protocol §: the l4+ instrument invocations carry the strike flags — the emission liveness wiring |
 | `bin/autopilot.js` readiness (extend) | `status readiness` line for the brain seat evidence state |
 | `hooks/tests/brain-eval-generator.test.sh`, `hooks/tests/brain-eval-grader.test.sh`, `hooks/tests/engine-qualify-brain.test.sh` (new); `hooks/tests/resolve-review-loop.test.sh`, `hooks/tests/next-pick.test.sh` (extend) | Red-green acceptance per KR |
-| `CHANGELOG.md`, version mirrors via `scripts/sync-version.js`, `docs/scripts-inventory.md` (engine-qualify + instrument row updates), `skills/engine-onboarding/SKILL.md` + `skills/engine-onboarding/references/role-and-harness-governance.md` (brain mode rows), `docs/plans/evidence/2026-08-17-brain-seat-exam-suite/dogfood/` | Wiring + release; no new `scripts/` basenames → CLAUDE.md group list unchanged |
+| `CHANGELOG.md`, version mirrors via `scripts/sync-version.js`, `docs/scripts-inventory.md` (engine-qualify + instrument row updates), `skills/engine-onboarding/SKILL.md` + `skills/engine-onboarding/references/role-and-harness-governance.md` (brain mode rows), `evidence/2026-08-17-brain-seat-exam-suite/dogfood/` | Wiring + release; no new `scripts/` basenames → CLAUDE.md group list unchanged |
 
 Not touched: `scripts/qualification-case-broker.js` / `qualification-review-provider.js`
 contracts — rounds are sequential single-shot cases by design (KR2 statelessness), so the
@@ -257,7 +257,7 @@ strike row, fail-closed when the append cannot complete.
 Run one real administration against the incumbent default seat configuration (Board
 2026-08-17: incumbent first; a FAIL annotates readiness only); store the record + raw
 logs + honesty clause in
-`docs/plans/evidence/2026-08-17-brain-seat-exam-suite/dogfood/`. Update CHANGELOG
+`evidence/2026-08-17-brain-seat-exam-suite/dogfood/`. Update CHANGELOG
 (PATCH bump per policy — scripts/schema/evals, no new skill/agent), scripts-inventory
 engine-qualify row, engine-onboarding SKILL + reference.
 **Acceptance**: `bash scripts/preflight-release.sh` 8/8; evidence record present with

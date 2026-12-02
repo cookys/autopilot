@@ -25,7 +25,7 @@ R="$TEST_TMP/repo"
 git init -q "$R"
 git -C "$R" config core.hooksPath /dev/null
 git -C "$R" config commit.gpgsign false
-mkdir -p "$R/docs/plans/evidence/run1" "$R/src"
+mkdir -p "$R/evidence/run1" "$R/src"
 echo "clean base" > "$R/src/a.txt"
 printf 'old note\nlegacy %s/x\n' "$PERSONAL" > "$R/src/old.md"   # a committed legacy file with a hit
 git -C "$R" add -A
@@ -41,10 +41,10 @@ OUT="$(guard)"; assert_eq "$?" "0" "control: clean staged change passes"
 reset_stage
 
 # ── NC1: personal path under the evidence dir is red (no directory exemption) ──
-mkdir -p "$R/docs/plans/evidence/run1"; printf 'ran in %s\n' "$PERSONAL" > "$R/docs/plans/evidence/run1/out.md"; git -C "$R" add -A
+mkdir -p "$R/evidence/run1"; printf 'ran in %s\n' "$PERSONAL" > "$R/evidence/run1/out.md"; git -C "$R" add -A
 OUT="$(guard)"; RC=$?
-assert_eq "$RC" "1" "NC1: personal path in docs/plans/evidence/ is red"
-assert_contains "$OUT" "docs/plans/evidence/run1/out.md:1" "NC1: names file:line"
+assert_eq "$RC" "1" "NC1: personal path in evidence/ is red"
+assert_contains "$OUT" "evidence/run1/out.md:1" "NC1: names file:line"
 assert_contains "$OUT" "[home_path]" "NC1: names the pattern"
 assert_contains "$OUT" "redact-personal.js" "NC1: prints the redaction command"
 # the printed command, run as printed, turns red into green
@@ -52,22 +52,22 @@ CMD="$(printf '%s\n' "$OUT" | grep '^  node ' | head -1)"
 (cd "$R" && eval "$CMD" >/dev/null 2>&1)
 git -C "$R" add -A
 OUT="$(guard)"; assert_eq "$?" "0" "NC1 twin: after the printed redaction command it is green"
-assert_contains "$(cat "$R/docs/plans/evidence/run1/out.md")" '$HOME/proj' "NC1 twin: path became \$HOME"
+assert_contains "$(cat "$R/evidence/run1/out.md")" '$HOME/proj' "NC1 twin: path became \$HOME"
 reset_stage
 
 # ── NC1b: a directory entry in the registry is refused, so evidence cannot be exempted wholesale ──
-printf '{"version":1,"entries":[{"path":"docs/plans/evidence/","category":"home_path","reason":"whole directory"}]}\n' > "$TEST_TMP/dirreg.json"
-mkdir -p "$R/docs/plans/evidence/run1"; printf 'x %s\n' "$PERSONAL" > "$R/docs/plans/evidence/run1/out.md"; git -C "$R" add -A
+printf '{"version":1,"entries":[{"path":"evidence/","category":"home_path","reason":"whole directory"}]}\n' > "$TEST_TMP/dirreg.json"
+mkdir -p "$R/evidence/run1"; printf 'x %s\n' "$PERSONAL" > "$R/evidence/run1/out.md"; git -C "$R" add -A
 OUT="$(REGISTRY="$TEST_TMP/dirreg.json" guard)"; assert_eq "$?" "2" "NC1b: directory registry entry is refused (exit 2)"
-printf '{"version":1,"entries":[{"path":"docs/plans/evidence/*","category":"home_path","reason":"a glob entry"}]}\n' > "$TEST_TMP/globreg.json"
+printf '{"version":1,"entries":[{"path":"evidence/*","category":"home_path","reason":"a glob entry"}]}\n' > "$TEST_TMP/globreg.json"
 OUT="$(REGISTRY="$TEST_TMP/globreg.json" guard)"; assert_eq "$?" "2" "NC1b: glob registry entry is refused (exit 2)"
 printf '{"version":1,"entries":[{"path":"docs/plans/evidence","category":"home_path","reason":"existing dir, no slash"}]}\n' > "$TEST_TMP/dirreg2.json"
 OUT="$(REGISTRY="$TEST_TMP/dirreg2.json" guard)"; assert_eq "$?" "2" "NC1b: existing directory without trailing slash is refused (exit 2)"
-printf '{"version":1,"entries":[{"path":"docs/plans/evidence/run1/out.md","category":"home_path","reason":"exact file, reasoned"}]}\n' > "$TEST_TMP/filereg.json"
+printf '{"version":1,"entries":[{"path":"evidence/run1/out.md","category":"home_path","reason":"exact file, reasoned"}]}\n' > "$TEST_TMP/filereg.json"
 OUT="$(REGISTRY="$TEST_TMP/filereg.json" guard)"; assert_eq "$?" "0" "NC1b twin: exact file+category entry is honoured"
-printf '{"version":1,"entries":[{"path":"docs/plans/evidence/run1/out.md","category":"host","reason":"wrong category entry"}]}\n' > "$TEST_TMP/catreg.json"
+printf '{"version":1,"entries":[{"path":"evidence/run1/out.md","category":"host","reason":"wrong category entry"}]}\n' > "$TEST_TMP/catreg.json"
 OUT="$(REGISTRY="$TEST_TMP/catreg.json" guard)"; assert_eq "$?" "1" "NC1b: an entry for another category does not exempt"
-printf '{"version":1,"entries":[{"path":"docs/plans/evidence/run1/out.md","category":"home_path"}]}\n' > "$TEST_TMP/noreason.json"
+printf '{"version":1,"entries":[{"path":"evidence/run1/out.md","category":"home_path"}]}\n' > "$TEST_TMP/noreason.json"
 OUT="$(REGISTRY="$TEST_TMP/noreason.json" guard)"; assert_eq "$?" "2" "NC1b: an entry without a reason is refused"
 reset_stage
 
@@ -308,7 +308,7 @@ assert_eq "$?" "0" "hostname word mutation: demotion switched off in the copy"
 assert_eq "$(hostword_ok "$MUT2/scripts/lib")" "FAIL" "hostname word mutation: with demotion off the check is RED"
 
 # ── BL-0348 item 3: the printed redaction command runs from any directory ──
-mkdir -p "$R/docs/plans/evidence/run1"; printf 'ran in %s\n' "$PERSONAL" > "$R/docs/plans/evidence/run1/out.md"; git -C "$R" add -A
+mkdir -p "$R/evidence/run1"; printf 'ran in %s\n' "$PERSONAL" > "$R/evidence/run1/out.md"; git -C "$R" add -A
 OUT="$(guard)"; CMD="$(printf '%s\n' "$OUT" | grep '^  node ' | head -1)"
 OTHER="$TEST_TMP/elsewhere"; mkdir -p "$OTHER"
 (cd "$OTHER" && eval "$CMD" >/dev/null 2>&1)
@@ -337,7 +337,7 @@ node -e '
   fs.writeFileSync(process.argv[2], t);
 ' "$REPO_ROOT/scripts/leak-guard.js" "$MUT3/scripts/leak-guard.js"
 assert_eq "$?" "0" "stat-try mutation: fail() made non-exiting in the copy"
-mkdir -p "$R/docs/plans/evidence/run1"; printf 'x %s\n' "$PERSONAL" > "$R/docs/plans/evidence/run1/out.md"; git -C "$R" add -A
+mkdir -p "$R/evidence/run1"; printf 'x %s\n' "$PERSONAL" > "$R/evidence/run1/out.md"; git -C "$R" add -A
 (cd "$R" && node "$MUT3/scripts/leak-guard.js" --staged --registry "$TEST_TMP/dirreg2.json" >/dev/null 2>&1); MRC=$?
 assert_eq "$([ "$MRC" = 2 ] && echo same || echo differs)" "differs" "stat-try mutation: with fail() not exiting, the dirreg2 case is RED (rc is no longer 2)"
 OUT="$(REGISTRY="$TEST_TMP/dirreg2.json" guard)"; assert_eq "$?" "2" "stat-try twin: the real script still exits 2 on a directory entry"
@@ -726,7 +726,7 @@ LT="$TEST_TMP/lgtree"
 git init -q "$LT"
 git -C "$LT" config core.hooksPath /dev/null
 git -C "$LT" config commit.gpgsign false
-mkdir -p "$LT/src" "$LT/evidence" "$LT/docs/plans/evidence/r1" "$LT/scripts/lib" "$LT/hooks/_shared"
+mkdir -p "$LT/src" "$LT/evidence" "$LT/evidence/r1" "$LT/scripts/lib" "$LT/hooks/_shared"
 cp "$REPO_ROOT/scripts/leak-guard.js" "$LT/scripts/leak-guard.js"
 cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$LT/scripts/lib/personal-data-patterns.js"
 cp "$REPO_ROOT/hooks/_shared/secret-patterns.js" "$LT/hooks/_shared/secret-patterns.js"
@@ -737,7 +737,7 @@ printf 'deployed to testhost-a yesterday\n' > "$LT/src/legacy-host.txt"
 printf 'legacy path %s/x and ip 192.%s.55.4\n' "$PERSONAL" 168 > "$LT/src/legacy-other.txt"
 printf 'bin\0testhost-a\n' > "$LT/src/blob.bin"
 printf 'host testhost-a in top evidence\n' > "$LT/evidence/note.md"
-printf 'host testhost-a in nested evidence\n' > "$LT/docs/plans/evidence/r1/log.md"
+printf 'host testhost-a in nested evidence\n' > "$LT/evidence/r1/log.md"
 git -C "$LT" add src evidence docs
 git -C "$LT" commit -q -m "old published tree"
 LT_PUB="$(git -C "$LT" rev-parse HEAD)"
@@ -790,29 +790,29 @@ LE="$TEST_TMP/lgev"
 git init -q "$LE"
 git -C "$LE" config core.hooksPath /dev/null
 git -C "$LE" config commit.gpgsign false
-mkdir -p "$LE/src" "$LE/evidence" "$LE/docs/plans/evidence/x" "$LE/scripts/lib" "$LE/hooks/_shared"
+mkdir -p "$LE/src" "$LE/evidence" "$LE/evidence/x" "$LE/scripts/lib" "$LE/hooks/_shared"
 cp "$REPO_ROOT/scripts/leak-guard.js" "$LE/scripts/leak-guard.js"
 cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$LE/scripts/lib/personal-data-patterns.js"
 cp "$REPO_ROOT/hooks/_shared/secret-patterns.js" "$LE/hooks/_shared/secret-patterns.js"
 printf '{"version":1,"entries":[]}\n' > "$LE/scripts/leak-guard-registry.json"
 
 echo "base file" > "$LE/src/plain.md"
-echo "existing nested evidence" > "$LE/docs/plans/evidence/x/old.md"
+echo "existing nested evidence" > "$LE/evidence/x/old.md"
 echo "existing top evidence" > "$LE/evidence/old-top.md"
 git -C "$LE" add src evidence docs
 git -C "$LE" commit -q -m "base with existing evidence"
 LE_BASE="$(git -C "$LE" rev-parse HEAD)"
 git -C "$LE" update-ref refs/remotes/origin/develop "$LE_BASE"
 
-# (3a) RED: adding docs/plans/evidence/x/new.md is refused
+# (3a) RED: adding evidence/x/new.md is refused
 git -C "$LE" checkout -q -B ev-add "$LE_BASE"
-echo "new local evidence" > "$LE/docs/plans/evidence/x/new.md"
-git -C "$LE" add docs/plans/evidence/x/new.md
+echo "new local evidence" > "$LE/evidence/x/new.md"
+git -C "$LE" add evidence/x/new.md
 git -C "$LE" commit -q -m "add nested evidence"
 LE_ADD="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-add $LE_ADD refs/heads/ev-add $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
-assert_eq "$?" "1" "push-evidence: adding docs/plans/evidence/x/new.md is refused"
-assert_contains "$LE_OUT" "docs/plans/evidence/x/new.md" "push-evidence: prints the refused nested evidence path"
+assert_eq "$?" "1" "push-evidence: adding evidence/x/new.md is refused"
+assert_contains "$LE_OUT" "evidence/x/new.md" "push-evidence: prints the refused nested evidence path"
 assert_contains "$LE_OUT" "evidence stays local; keep it in an untracked directory." "push-evidence: prints the local-evidence guidance"
 
 # (3b) RED: adding top-level evidence/new-top.md is refused
@@ -827,27 +827,27 @@ assert_contains "$LE_OUT" "evidence/new-top.md" "push-evidence: prints the refus
 
 # (3c) RED: renaming or copying an existing file into evidence/ is refused
 git -C "$LE" checkout -q -B ev-mv "$LE_BASE"
-git -C "$LE" mv src/plain.md docs/plans/evidence/x/renamed.md
+git -C "$LE" mv src/plain.md evidence/x/renamed.md
 git -C "$LE" commit -q -m "rename into evidence"
 LE_MV="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-mv $LE_MV refs/heads/ev-mv $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
-assert_eq "$?" "1" "push-evidence: renaming a file into docs/plans/evidence/ is refused"
-assert_contains "$LE_OUT" "docs/plans/evidence/x/renamed.md" "push-evidence: prints the renamed evidence path"
+assert_eq "$?" "1" "push-evidence: renaming a file into evidence/ is refused"
+assert_contains "$LE_OUT" "evidence/x/renamed.md" "push-evidence: prints the renamed evidence path"
 
 git -C "$LE" checkout -q -B ev-cp "$LE_BASE"
-cp "$LE/src/plain.md" "$LE/docs/plans/evidence/x/copied.md"
-git -C "$LE" add docs/plans/evidence/x/copied.md
+cp "$LE/src/plain.md" "$LE/evidence/x/copied.md"
+git -C "$LE" add evidence/x/copied.md
 git -C "$LE" commit -q -m "copy into evidence"
 LE_CP="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-cp $LE_CP refs/heads/ev-cp $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
-assert_eq "$?" "1" "push-evidence: copying a file into docs/plans/evidence/ is refused"
-assert_contains "$LE_OUT" "docs/plans/evidence/x/copied.md" "push-evidence: prints the copied evidence path"
+assert_eq "$?" "1" "push-evidence: copying a file into evidence/ is refused"
+assert_contains "$LE_OUT" "evidence/x/copied.md" "push-evidence: prints the copied evidence path"
 
 # (3d) GREEN: modifying an existing evidence file passes
 git -C "$LE" checkout -q -B ev-mod "$LE_BASE"
-echo "updated content" >> "$LE/docs/plans/evidence/x/old.md"
+echo "updated content" >> "$LE/evidence/x/old.md"
 echo "updated top" >> "$LE/evidence/old-top.md"
-git -C "$LE" add docs/plans/evidence/x/old.md evidence/old-top.md
+git -C "$LE" add evidence/x/old.md evidence/old-top.md
 git -C "$LE" commit -q -m "modify existing evidence"
 LE_MOD="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-mod $LE_MOD refs/heads/ev-mod $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
@@ -855,7 +855,7 @@ assert_eq "$?" "0" "push-evidence twin: modifying an existing evidence file pass
 
 # (3e) GREEN: deleting an existing evidence file passes
 git -C "$LE" checkout -q -B ev-del "$LE_BASE"
-git -C "$LE" rm -q docs/plans/evidence/x/old.md evidence/old-top.md
+git -C "$LE" rm -q evidence/x/old.md evidence/old-top.md
 git -C "$LE" commit -q -m "delete existing evidence"
 LE_DEL="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-del $LE_DEL refs/heads/ev-del $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
@@ -870,35 +870,35 @@ LE_NONSEG="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-nonseg $LE_NONSEG refs/heads/ev-nonseg $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
 assert_eq "$?" "0" "push-evidence twin: file without evidence/ directory segment passes"
 
-# (3g) RED regression: one pushed commit adds docs/plans/evidence/x/new.md and the next deletes it -> push refused
+# (3g) RED regression: one pushed commit adds evidence/x/new.md and the next deletes it -> push refused
 git -C "$LE" checkout -q -B ev-add-del "$LE_BASE"
-echo "transient evidence" > "$LE/docs/plans/evidence/x/new.md"
-git -C "$LE" add docs/plans/evidence/x/new.md
+echo "transient evidence" > "$LE/evidence/x/new.md"
+git -C "$LE" add evidence/x/new.md
 git -C "$LE" commit -q -m "add transient evidence"
-git -C "$LE" rm -q docs/plans/evidence/x/new.md
+git -C "$LE" rm -q evidence/x/new.md
 git -C "$LE" commit -q -m "delete transient evidence"
 LE_ADD_DEL="$(git -C "$LE" rev-parse HEAD)"
 assert_eq "$(git -C "$LE" diff --name-only "$LE_BASE" "$LE_ADD_DEL")" "" "push-evidence add-del: endpoint trees are identical"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-add-del $LE_ADD_DEL refs/heads/ev-add-del $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
-assert_eq "$?" "1" "push-evidence add-del: adding then deleting docs/plans/evidence/x/new.md in pushed range is refused"
-assert_contains "$LE_OUT" "docs/plans/evidence/x/new.md" "push-evidence add-del: names docs/plans/evidence/x/new.md"
+assert_eq "$?" "1" "push-evidence add-del: adding then deleting evidence/x/new.md in pushed range is refused"
+assert_contains "$LE_OUT" "evidence/x/new.md" "push-evidence add-del: names evidence/x/new.md"
 assert_contains "$LE_OUT" "evidence stays local; keep it in an untracked directory." "push-evidence add-del: prints local-evidence guidance"
 
 # (3h) RED regression: same add-then-delete range pushed as a brand-new ref (remote sha all zeros, --not --remotes) is refused
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-add-del-new $LE_ADD_DEL refs/heads/ev-add-del-new $ZERO" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
 assert_eq "$?" "1" "push-evidence add-del new-ref: new ref with transient evidence commit is refused"
-assert_contains "$LE_OUT" "docs/plans/evidence/x/new.md" "push-evidence add-del new-ref: names docs/plans/evidence/x/new.md"
+assert_contains "$LE_OUT" "evidence/x/new.md" "push-evidence add-del new-ref: names evidence/x/new.md"
 
 # (3i) RED: rename into evidence/ in commit 1, renamed back out in commit 2 -> push refused
 git -C "$LE" checkout -q -B ev-mv-back "$LE_BASE"
-git -C "$LE" mv src/plain.md docs/plans/evidence/x/mv-temp.md
+git -C "$LE" mv src/plain.md evidence/x/mv-temp.md
 git -C "$LE" commit -q -m "rename into evidence temporarily"
-git -C "$LE" mv docs/plans/evidence/x/mv-temp.md src/plain.md
+git -C "$LE" mv evidence/x/mv-temp.md src/plain.md
 git -C "$LE" commit -q -m "rename back out of evidence"
 LE_MV_BACK="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-mv-back $LE_MV_BACK refs/heads/ev-mv-back $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
 assert_eq "$?" "1" "push-evidence mv-back: temporary rename into evidence/ is refused"
-assert_contains "$LE_OUT" "docs/plans/evidence/x/mv-temp.md" "push-evidence mv-back: names docs/plans/evidence/x/mv-temp.md"
+assert_contains "$LE_OUT" "evidence/x/mv-temp.md" "push-evidence mv-back: names evidence/x/mv-temp.md"
 
 # (3j) GREEN twin: adding and deleting a non-evidence file across pushed commits passes
 git -C "$LE" checkout -q -B ev-clean-transient "$LE_BASE"
@@ -913,8 +913,8 @@ assert_eq "$?" "0" "push-evidence add-del twin: transient non-evidence file pass
 
 # (3k) Merge commit: clean merge of an already-published evidence file passes; evil merge adding new evidence/ is refused
 git -C "$LE" checkout -q -B ev-pub-side "$LE_BASE"
-echo "already published on remote" > "$LE/docs/plans/evidence/x/pub-side.md"
-git -C "$LE" add docs/plans/evidence/x/pub-side.md
+echo "already published on remote" > "$LE/evidence/x/pub-side.md"
+git -C "$LE" add evidence/x/pub-side.md
 git -C "$LE" commit -q -m "published side evidence"
 LE_PUB_SIDE="$(git -C "$LE" rev-parse HEAD)"
 git -C "$LE" update-ref refs/remotes/origin/ev-pub-side "$LE_PUB_SIDE"
@@ -932,13 +932,13 @@ echo "feature change 2" > "$LE/src/feat-m2.txt"
 git -C "$LE" add src/feat-m2.txt
 git -C "$LE" commit -q -m "feature work 2"
 git -C "$LE" merge -q --no-ff --no-commit ev-pub-side >/dev/null 2>&1
-echo "smuggled in merge" > "$LE/docs/plans/evidence/x/evil-merge.md"
-git -C "$LE" add docs/plans/evidence/x/evil-merge.md
+echo "smuggled in merge" > "$LE/evidence/x/evil-merge.md"
+git -C "$LE" add evidence/x/evil-merge.md
 git -C "$LE" commit -q -m "evil merge adds evidence"
 LE_MERGE_EVIL="$(git -C "$LE" rev-parse HEAD)"
 LE_OUT="$(cd "$LE" && printf '%s\n' "refs/heads/ev-merge-evil $LE_MERGE_EVIL refs/heads/ev-merge-evil $LE_BASE" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
 assert_eq "$?" "1" "push-evidence evil merge: merge introducing new evidence/ absent from all parents is refused"
-assert_contains "$LE_OUT" "docs/plans/evidence/x/evil-merge.md" "push-evidence evil merge: names docs/plans/evidence/x/evil-merge.md"
+assert_contains "$LE_OUT" "evidence/x/evil-merge.md" "push-evidence evil merge: names evidence/x/evil-merge.md"
 assert_not_contains "$LE_OUT" "pub-side.md" "push-evidence evil merge: does not blame parent's published evidence file"
 
 # ── Part 4: leak-guard --tree scans mode 120000 (symlink) blobs without dereferencing (+ codex mirror) ──
@@ -946,17 +946,17 @@ LSYM="$TEST_TMP/lgsym"
 git init -q "$LSYM"
 git -C "$LSYM" config core.hooksPath /dev/null
 git -C "$LSYM" config commit.gpgsign false
-mkdir -p "$LSYM/src" "$LSYM/docs/plans/evidence/r1" "$LSYM/scripts/lib" "$LSYM/hooks/_shared"
+mkdir -p "$LSYM/src" "$LSYM/evidence/r1" "$LSYM/scripts/lib" "$LSYM/hooks/_shared"
 cp "$REPO_ROOT/scripts/leak-guard.js" "$LSYM/scripts/leak-guard.js"
 cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$LSYM/scripts/lib/personal-data-patterns.js"
 cp "$REPO_ROOT/hooks/_shared/secret-patterns.js" "$LSYM/hooks/_shared/secret-patterns.js"
 printf '{"version":1,"entries":[]}\n' > "$LSYM/scripts/leak-guard-registry.json"
 
 echo "clean file" > "$LSYM/src/ok.txt"
-printf 'host testhost-a inside excluded evidence file\n' > "$LSYM/docs/plans/evidence/r1/log.md"
+printf 'host testhost-a inside excluded evidence file\n' > "$LSYM/evidence/r1/log.md"
 ln -s "../testhost-a/missing-share" "$LSYM/src/host-link"
-ln -s "../docs/plans/evidence/r1/log.md" "$LSYM/src/clean-link"
-ln -s "../testhost-a/ev-share" "$LSYM/docs/plans/evidence/r1/ev-link"
+ln -s "../evidence/r1/log.md" "$LSYM/src/clean-link"
+ln -s "../testhost-a/ev-share" "$LSYM/evidence/r1/ev-link"
 git -C "$LSYM" add src docs
 git -C "$LSYM" commit -q -m "published tree with symlinks"
 LSYM_PUB="$(git -C "$LSYM" rev-parse HEAD)"

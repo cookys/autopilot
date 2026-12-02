@@ -88,10 +88,10 @@ cat > "$FIXTURE_RECIPE" <<'JSON'
   "artifact_type": "official_qualification_defaults_recipe",
   "recipe_version": "test-fixture-1",
   "entries": [
-    { "event_id": 901, "role": "implementer", "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok-qualify" },
-    { "event_id": 902, "role": "implementer", "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify" },
-    { "event_id": 903, "role": "reviewer", "evidence_bundle": "docs/plans/evidence/2026-08-17-roster-qualification/sol-codex-qualify" },
-    { "event_id": 904, "role": "verification_author", "evidence_bundle": "docs/plans/evidence/2026-08-18-verification-author-suite/dogfood" }
+    { "event_id": 901, "role": "implementer", "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok-qualify" },
+    { "event_id": 902, "role": "implementer", "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify" },
+    { "event_id": 903, "role": "reviewer", "evidence_bundle": "evidence/2026-08-17-roster-qualification/sol-codex-qualify" },
+    { "event_id": 904, "role": "verification_author", "evidence_bundle": "evidence/2026-08-18-verification-author-suite/dogfood" }
   ]
 }
 JSON
@@ -215,7 +215,7 @@ cat > "$BAD_RECIPE" <<'JSON'
   "artifact_type": "official_qualification_defaults_recipe",
   "recipe_version": "test-fixture-unknown-event",
   "entries": [
-    { "event_id": 999, "role": "implementer", "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok-qualify" }
+    { "event_id": 999, "role": "implementer", "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok-qualify" }
   ]
 }
 JSON
@@ -237,7 +237,7 @@ cat > "$MISMATCH_RECIPE" <<'JSON'
   "artifact_type": "official_qualification_defaults_recipe",
   "recipe_version": "test-fixture-bundle-mismatch",
   "entries": [
-    { "event_id": 901, "role": "implementer", "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify" }
+    { "event_id": 901, "role": "implementer", "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify" }
   ]
 }
 JSON
@@ -264,7 +264,7 @@ cat > "$MISSING_ANCHOR_RECIPE" <<'JSON'
   "artifact_type": "official_qualification_defaults_recipe",
   "recipe_version": "test-fixture-missing-anchor",
   "entries": [
-    { "event_id": 901, "role": "implementer", "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok-qualify" }
+    { "event_id": 901, "role": "implementer", "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok-qualify" }
   ]
 }
 JSON

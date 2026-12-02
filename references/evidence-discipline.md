@@ -256,13 +256,13 @@ otherwise asserts on principle: qualification binds to **engine + runner + role*
 name. Note the reasoning that nearly prevented the measurement: "its sibling failed on a more direct
 rail, so the expected value is poor" silently equates *the model failed* with *the model failed on that
 rail* — the exact conflation the binding rule exists to forbid.
-Evidence: `docs/plans/evidence/2026-08-27-cursor-grok-46-fast-qualify/`.
+Evidence: `evidence/2026-08-27-cursor-grok-46-fast-qualify/`.
 
 ## 11. A grep is not a call graph — and a rule can be spelled in arithmetic
 
 **2026-08-16 → fired 2026-08-17.** A retirement sweep asked "does anything enforce capability-claim
 expiry at runtime?", answered **no**, and shipped that as evidence
-(`docs/plans/_archive/2026/08/evidence/2026-08-16-owner-kernel-retirement/p4-claim-expiry-non-enforcement.md`). It
+(`evidence/_archive/plans/2026/08/2026-08-16-owner-kernel-retirement/p4-claim-expiry-non-enforcement.md`). It
 even named the `2026-08-17` date and classified it harmless. At `2026-08-17T22:23:16Z` that expiry
 hard-blocked every agy dispatch, every agy review, and every Codex PostCompact, and turned twelve
 test files red.
@@ -315,7 +315,7 @@ without writing new content — resume, re-open, rsync, checkout, chmod.
 
 Rule: when the claim is about *when a record was produced*, date it from a field **inside the
 record**. If the store has no per-record timestamp, say so and downgrade the claim; do not let
-`ls -lt` stand in for one. Evidence: `docs/plans/evidence/2026-08-20-interactive-cc-drivability-spike/`.
+`ls -lt` stand in for one. Evidence: `evidence/2026-08-20-interactive-cc-drivability-spike/`.
 
 ---
 
@@ -534,7 +534,7 @@ and claim** was never checked.
 > receipt) over one written by its aftermath, and when only a proxy is available, report it as a proxy
 > and say so — "raw/ shows 0 completed cases; in-flight count unknown" is honest, and "0 spent" is not.
 
-**Related**: `docs/plans/evidence/2026-08-27-cursor-grok-46-fast-qualify/`.
+**Related**: `evidence/2026-08-27-cursor-grok-46-fast-qualify/`.
 
 ---
 
@@ -1024,8 +1024,8 @@ finding, the framing hid it.
   substitute.
 - **A foreman may not refute a 🔴/🟠 itself; depth-0 re-derives** (ADR-0001) — self-refutation by
   the party being reviewed is not verification.
-- Evidence: `docs/plans/evidence/2026-09-25-foreman-guard-roles/landing/` and
-  `docs/plans/evidence/2026-09-26-hook-channel-probe/landing/`.
+- Evidence: `evidence/2026-09-25-foreman-guard-roles/landing/` and
+  `evidence/2026-09-26-hook-channel-probe/landing/`.
 
 ## 44. A diff in a real store during a test run is not proof of test pollution
 
@@ -1061,8 +1061,8 @@ allow-by-omission (§17's uncounted copies, in tool-surface form); only a proven
 refusal — is containment. This is the same shape as the whole family: a documentation claim and a
 working capability produce the same observation until you plant the case the claim did not cover.
 
-**Related**: `docs/plans/evidence/2026-08-29-cursor-containment-probe/` (19 receipts), the grok/historical CLI
-containment probes under `docs/plans/evidence/2026-08-28-consult-discuss-qualify/administration/`.
+**Related**: `evidence/2026-08-29-cursor-containment-probe/` (19 receipts), the grok/historical CLI
+containment probes under `evidence/2026-08-28-consult-discuss-qualify/administration/`.
 
 ## 46. Re-grading old outputs is not re-measuring — a fixed prompt changes what the subject does
 
@@ -1082,7 +1082,7 @@ responses as a sample; you must re-run to measure. Re-grading a changed-prompt e
 run's ghost, not the current instrument's result — a §12-adjacent trap where the artifact looks
 current but measures a superseded stimulus.
 
-**Related**: `docs/plans/evidence/2026-08-28-consult-discuss-qualify/ADMINISTRATION-LEDGER.md`.
+**Related**: `evidence/2026-08-28-consult-discuss-qualify/ADMINISTRATION-LEDGER.md`.
 
 ## 47. A real-host proof that mutates the state it proves makes every later proof vacuous
 
@@ -1178,7 +1178,7 @@ claim from the harness's own number (read the live context file) before relaying
 A hook's sentence is a proxy for the quantity it names, not the quantity.
 
 Preventing artifact: v2.36.113 cost-tracker reads the live % and recommends /clear only at >= 50%;
-evidence in `docs/plans/evidence/2026-10-03-v113-cost-tracker-context-signal/`.
+evidence in `evidence/2026-10-03-v113-cost-tracker-context-signal/`.
 
 ## 53. An isolation env var the code silently rejects still writes the real store
 
@@ -1312,7 +1312,7 @@ itself must refuse to write the real store when it is handed a test-double runne
 
 Preventing artifact: the rail guard in merge 64d26312a, with
 `hooks/tests/dispatch-hetero-real-store-guard.test.sh`. Evidence of the two rows:
-`docs/plans/evidence/2026-10-19-strike-fixture-residue/`.
+`evidence/2026-10-19-strike-fixture-residue/`.
 
 ## 62. A test run in the main checkout resets the developer's branch
 

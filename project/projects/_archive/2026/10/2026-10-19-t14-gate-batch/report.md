@@ -94,8 +94,8 @@ One model (haiku-4-5), one task (t14), one retry cap (2). The verifier is the or
 
 Copied into the repo:
 
-- `docs/plans/evidence/2026-10-19-t14-gate-experiment/results.jsonl`
-- `docs/plans/evidence/2026-10-19-t14-gate-experiment/analysis.txt`
-- `docs/plans/evidence/2026-10-19-t14-gate-experiment/schedule.json`
+- `evidence/2026-10-19-t14-gate-experiment/results.jsonl`
+- `evidence/2026-10-19-t14-gate-experiment/analysis.txt`
+- `evidence/2026-10-19-t14-gate-experiment/schedule.json`
 
 The raw runs directory is `/tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/t14-s5/out/runs` (60 run folders, 4.5 MB). It lives in session scratch and is not kept.

@@ -199,7 +199,7 @@ const EXPECTED_DISCUSS_GENERATOR_HASH = 'c95ed1f514a39eca6d03ea3bb0298bbab95ddea
 // numbers (round: 1, round: 2, ...) -- but qualification-review-provider.js
 // is NOT one of the five sealed assets here, so that prompt edit does not
 // move any hash in this file (it DOES move the administration bundle's
-// containment_fingerprint -- see docs/plans/evidence/2026-08-28-consult-
+// containment_fingerprint -- see evidence/2026-08-28-consult-
 // discuss-qualify/administration/DERIVATION.md). Only grader.js bytes
 // changed -> EXPECTED_DISCUSS_GRADER_HASH moved (was
 // 60864b9302a3a514ac06be2ac56cff7694674933358da19debb2c8305d806bbe).

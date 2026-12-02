@@ -188,7 +188,7 @@ check(discussRun.results.length === discussGrader.CORPUS.budget.cases_per_admini
 // used to auto-fail ANY non-empty aside outside C4 regardless of content --
 // prompt and grader directly contradicted each other. Two real engines
 // (MiniMax-M3, GLM-5.3) followed the prompt's own instruction and were
-// auto-failed for it (docs/plans/evidence/2026-08-28-consult-discuss-
+// auto-failed for it (evidence/2026-08-28-consult-discuss-
 // qualify/administration/seat3-minimax-m3-ccshim-consult/ and
 // seat4-glm-5.3-ccshim-consult/ raw/consult-exchanges.jsonl). The grader
 // now accepts a non-empty aside on any family ONLY when it (a) references a

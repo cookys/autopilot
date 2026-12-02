@@ -74,7 +74,7 @@ async function cwdPath($: EngineInterface, p: string): Promise<string> {
   return p.startsWith('/') ? p : (await $.session.cwd()).replace(/\/+$/, '') + '/' + p
 }
 
-// Open (or retitle) the window; the answer says whether it was drawn. Measured on Claude Code 2.1.302 (docs/plans/evidence/2026-10-17-viewer/README.md): an open that answers the
+// Open (or retitle) the window; the answer says whether it was drawn. Measured on Claude Code 2.1.302 (evidence/2026-10-17-viewer/README.md): an open that answers the
 // person's typed command is placed at any width; an open from a pressed Button is placed at any width ONLY when it is made in the press's own turn (before the first await);
 // an open from the model's tool call is placed from 144 columns (110 once the person opened this id before) and waits undrawn below that.
 async function openWindow($: EngineInterface, title: string): Promise<boolean> {

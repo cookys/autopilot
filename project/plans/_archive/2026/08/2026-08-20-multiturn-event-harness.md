@@ -1,7 +1,7 @@
 # Ceremony-hypothesis, staged: archaeology first — option B, campaign 1 (R2)
 
 Status: R2 (post-G1 restructure). Owner ruling 2026-08-18 (option B). Evidence base:
-`docs/plans/evidence/2026-08-20-interactive-cc-drivability-spike/`,
+`evidence/2026-08-20-interactive-cc-drivability-spike/`,
 `…/2026-08-18-skill-onoff-instrument-repair/`, `…/2026-08-18-headless-task-tool-probe/`.
 
 ## 0. Context / thesis
@@ -45,10 +45,10 @@ comparative or session-end-wrap claim is asked or answerable.)
 
 | File | Responsibility |
 |---|---|
-| `docs/plans/evidence/2026-08-20-multiturn-event-harness/pre-registration.md` | Phase A corpus query + rules (hashed before execution); Phase B texts + hashes |
+| `evidence/2026-08-20-multiturn-event-harness/pre-registration.md` | Phase A corpus query + rules (hashed before execution); Phase B texts + hashes |
 | `evals/skill-onoff/archaeology-scan.js` (new, Phase A) | deterministic corpus scan: eligibility filter + marker predicates → JSONL report |
 | `evals/skill-onoff/run-skill-onoff-eval.sh` | Phase B only: + `--turns-file` driver (`--session-id` then `--resume`) |
-| `docs/plans/evidence/2026-08-20-multiturn-event-harness/` | phase reports + adjudication |
+| `evidence/2026-08-20-multiturn-event-harness/` | phase reports + adjudication |
 
 ## 4. Phases
 

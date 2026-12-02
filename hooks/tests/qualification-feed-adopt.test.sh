@@ -12,7 +12,7 @@ REPO_ROOT="$(cd "$SELF_DIR/../.." && pwd)"
 ADOPT="$REPO_ROOT/scripts/adopt-qualification-defaults.js"
 CAPSTATE="$REPO_ROOT/scripts/engine-capability-state.js"
 SCORECARD="$REPO_ROOT/scripts/engine-scorecard.js"
-SAMPLE_ORIG="$REPO_ROOT/docs/plans/evidence/2026-09-02-qualification-feed/sample-feed.json"
+SAMPLE_ORIG="$REPO_ROOT/evidence/2026-09-02-qualification-feed/sample-feed.json"
 SAMPLE="$TEST_TMP/sample-feed.json"
 # The committed sample is a 2026-09-02 feed: its rows and evidence still carry the retired expiry
 # (qualification has no expiry since 2026-10-26, and a producer still emitting one is refused).

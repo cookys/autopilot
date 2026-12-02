@@ -25,7 +25,7 @@ const { WINDOW_KINDS, UNITS, VISIBILITY, TOKEN_SHAPES } = require('./lib/account
 
 const SCRIPTS_DIR = LAYOUT.path('scripts_dir');
 const MANIFEST_SCHEMA = 'fleet.quota-adapter/1';
-const EVIDENCE_DIR = 'docs/plans/evidence/2026-11-03-g40-agent-lane-quota';
+const EVIDENCE_DIR = 'evidence/2026-11-03-g40-agent-lane-quota';
 const PLACEHOLDER = '<PROMPT>';
 
 const TOP_KEYS = ['schema', 'provider', 'visibility', 'starts_window', 'starts_window_evidence', 'starts_window_confidence', 'windows', 'capture', 'credential_ref', 'token_lifetime', 'matrix_row'];

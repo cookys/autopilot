@@ -625,7 +625,7 @@ cd "$repo"
 # shape (bash *.test.sh). Before .claude/test-integrity-config.md existed, the
 # template globs matched none of these paths and the gate reported ok with
 # test_paths_matched: 0. The reproducer with recorded BEFORE/AFTER output is
-# docs/projects/_archive/2026/08/2026-08-23-test-integrity-coverage/evidence/negative-controls.sh.
+# evidence/_archive/projects/2026/08/2026-08-23-test-integrity-coverage/negative-controls.sh.
 shell_cfg() { # shell_cfg <mode>
   reset_repo
   mkdir -p .claude hooks/tests

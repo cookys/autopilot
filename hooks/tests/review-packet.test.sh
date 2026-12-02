@@ -21,22 +21,22 @@ git -C "$FIX" config filter.sentinel.clean cat
 
 mkdir -p "$FIX/src" "$FIX/docs/plans/evidence"
 printf 'base-app\n' > "$FIX/src/app.js"
-printf 'T-RENAME\n' > "$FIX/docs/plans/evidence/old.md"
+printf 'T-RENAME\n' > "$FIX/evidence/old.md"
 printf 'keep-bytes-c-will-replace\n' > "$FIX/keep.txt"
-git -C "$FIX" add src/app.js docs/plans/evidence/old.md keep.txt
+git -C "$FIX" add src/app.js evidence/old.md keep.txt
 git -C "$FIX" commit -q -m 'B-base'
 
 printf 'product-line\ndiff --git a/x b/x\nmore\n' > "$FIX/src/app.js"
-mkdir -p "$FIX/.autopilot" "$FIX/.qc" "$FIX/docs/plans/evidence/x" "$FIX/lib" "$FIX/logs" "$FIX/docs/notes"
+mkdir -p "$FIX/.autopilot" "$FIX/.qc" "$FIX/evidence/x" "$FIX/lib" "$FIX/logs" "$FIX/docs/notes"
 printf 'T-AUTOPILOT\n' > "$FIX/.autopilot/prior-verdict.json"
 printf 'T-QC\n' > "$FIX/.qc/deadbeef.verdict.json"
-printf 'T-EVIDENCE\n' > "$FIX/docs/plans/evidence/x/review.json"
+printf 'T-EVIDENCE\n' > "$FIX/evidence/x/review.json"
 printf 'T-REVIEWMD\n' > "$FIX/docs/plans/p.review.md"
 printf 'T-DISP\n' > "$FIX/docs/plans/g1-disposition.json"
 printf 'T-RECEIPT\n' > "$FIX/lib/run.receipt.json"
 printf 'T-RAWLOG\n' > "$FIX/logs/x.raw.log"
 printf 'T-RAWLOG\n' > "$FIX/y.raw.log"
-git -C "$FIX" mv docs/plans/evidence/old.md docs/notes/moved.md
+git -C "$FIX" mv evidence/old.md docs/notes/moved.md
 printf 'keep-c-bytes\n' > "$FIX/keep.txt"
 printf '$Format:%%B$\n' > "$FIX/msg.txt"
 # literal $Format:%B$ without extra percent: write via node
@@ -111,7 +111,7 @@ assert_file_absent "$OUT1/tree/docs/notes/moved.md" "(b) renamed-out path pruned
 node - "$BUILD_JSON" <<'NODE'
 const r = JSON.parse(process.argv[2]);
 const d = r.denied_paths;
-const need = ['.autopilot/prior-verdict.json', '.qc/deadbeef.verdict.json', 'docs/plans/evidence/x/review.json', 'docs/plans/p.review.md', 'docs/plans/g1-disposition.json', 'lib/run.receipt.json', 'logs/x.raw.log', 'y.raw.log', 'esc', 'qc', 'docs/notes/moved.md'];
+const need = ['.autopilot/prior-verdict.json', '.qc/deadbeef.verdict.json', 'evidence/x/review.json', 'docs/plans/p.review.md', 'docs/plans/g1-disposition.json', 'lib/run.receipt.json', 'logs/x.raw.log', 'y.raw.log', 'esc', 'qc', 'docs/notes/moved.md'];
 const miss = need.filter((p) => !d.includes(p));
 const sorted = [...d].sort();
 if (miss.length) { console.error('missing denied', miss, d); process.exit(2); }
@@ -286,7 +286,7 @@ assert_eq "0" "$?" "(f) denyList [] diff.patch cmp identical"
 node - "$MODULE" <<'NODE'
 const { packetPathDenied, normalizeDenyList, defaultDenyList } = require(process.argv[2]);
 const DEFAULT_PACKET_DENY_LIST = defaultDenyList(require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'packet-g-'))); // the paths below are a repo that is not this project (docs/plans convention)
-const denied = ['.autopilot/x', '.autopilot/a/b', '.qc/a.verdict.json', 'docs/plans/evidence/r.md', 'docs/plans/a/b.review.md', 'docs/plans/g2-disposition.json', 'a/b/c.receipt.json', 'x.raw.log', 'a/x.raw.log',
+const denied = ['.autopilot/x', '.autopilot/a/b', '.qc/a.verdict.json', 'evidence/r.md', 'docs/plans/a/b.review.md', 'docs/plans/g2-disposition.json', 'a/b/c.receipt.json', 'x.raw.log', 'a/x.raw.log',
   // (g2) descendants of a directory named like a denied file are denied too
   'logs/x.raw.log/verdict.txt', 'docs/plans/p.review.md/body', 'lib/run.receipt.json/inner/x'];
 // (g2) a backslash is an ordinary POSIX filename byte, never a separator

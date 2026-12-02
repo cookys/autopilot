@@ -67,7 +67,7 @@ Legend: VERIFIED = measured or read at the cited place; UNVERIFIED = not establi
 
 | # | Fact | Mark | Evidence |
 |---|------|------|----------|
-| V1 | `claude -p ... --output-format stream-json --verbose` emits a `rate_limit_event` between the assistant message and the result | VERIFIED (by codeforge, two runs) | codeforge `98c7a8b` `doc/plans/2026-11-03-g40-usage-accounts.md` section 1.1 row 1; `docs/plans/evidence/2026-11-03-g40-agent-lane-quota/02-sources-and-callers.md` E1 |
+| V1 | `claude -p ... --output-format stream-json --verbose` emits a `rate_limit_event` between the assistant message and the result | VERIFIED (by codeforge, two runs) | codeforge `98c7a8b` `doc/plans/2026-11-03-g40-usage-accounts.md` section 1.1 row 1; `evidence/2026-11-03-g40-agent-lane-quota/02-sources-and-callers.md` E1 |
 | V2 | Shape: `rate_limit_info.{status, resetsAt, rateLimitType, unifiedWindows.{five_hour?, seven_day?}.{utilization 0..1, resetsAt unix s, status}}`; values come from `anthropic-ratelimit-unified-*` headers; a window not in the account state is absent | VERIFIED (same source rows 2 and 3) | same |
 | V3 | A probe observed `seven_day` only, no `five_hour`; cause unknown | VERIFIED phenomenon, UNVERIFIED cause | same row 4 |
 | V4 | The wrapper adds no flag; it runs the caller's argv. `parseEnvelope` keeps only the last `type:"result"` line and discards the event line | VERIFIED (code + fixture) | `scripts/claude-account.js` cmdRun/execAttempt/`parseEnvelope`; `01-parseenvelope-fixture.txt` |
@@ -474,7 +474,7 @@ Steps:
 - E6 (t1 + 5 h 30 min) probe 5, after the expected reset. Same record. (Skip E4 to E6 if E2 shows `five_hour` absent: see the read-out below, and then run E4' below.)
 - E4' (only if E2 shows `five_hour` absent) repeat a probe at t1 + 30 min, t1 + 2 h and t1 + 5 h 30 min to see whether it ever appears without any other use of the account.
 - E7 (one extra, answers Q3 and Q4) immediately after E6, one probe with `--output-format json` and the same prompt; record the key names of the single envelope and whether any quota-like key exists; compare the json envelope's field names with the stream `result` line's.
-Record per step: UTC time, probe sequence number, exit code, `five_hour{utilization, resetsAt, status}` or `absent`, `seven_day{...}`, `total_cost_usd`, `usage.input_tokens / output_tokens / cache_creation_input_tokens`. No session id, request id, email or organisation id; the transcript is written to `docs/plans/evidence/<run-date>-g40-window-experiment/` after `node scripts/leak-guard.js` and `scripts/redact-personal.js` pass.
+Record per step: UTC time, probe sequence number, exit code, `five_hour{utilization, resetsAt, status}` or `absent`, `seven_day{...}`, `total_cost_usd`, `usage.input_tokens / output_tokens / cache_creation_input_tokens`. No session id, request id, email or organisation id; the transcript is written to `evidence/<run-date>-g40-window-experiment/` after `node scripts/leak-guard.js` and `scripts/redact-personal.js` pass.
 
 ### 19.5 Read-out
 
@@ -513,7 +513,7 @@ How much of the alias's subscription quota one probe consumes (Q5): the experime
 
 ### 19.8 Results so far
 
-- glm (run by lane g40swexp, 2026-11-03): one probe (`max_tokens` 8, prompt `ok`) at an idle 5 h entry made `nextResetTime` appear at probe time plus 5 h and utilization 1 %, unchanged at +60 s. A probe moves an idle account's reset clock, so branch B applies: probe only just before pick, never on a standing schedule. `starts_window: true`. Evidence: [starts-window/RESULT.md](../../docs/plans/evidence/2026-11-03-g40-agent-lane-quota/starts-window/RESULT.md), copy `project/plans/context/g40-starts-window-result.md`. It is also the evidence for treating `unknown` as `true` (20.3 rule 2).
+- glm (run by lane g40swexp, 2026-11-03): one probe (`max_tokens` 8, prompt `ok`) at an idle 5 h entry made `nextResetTime` appear at probe time plus 5 h and utilization 1 %, unchanged at +60 s. A probe moves an idle account's reset clock, so branch B applies: probe only just before pick, never on a standing schedule. `starts_window: true`. Evidence: [starts-window/RESULT.md](../../evidence/2026-11-03-g40-agent-lane-quota/starts-window/RESULT.md), copy `project/plans/context/g40-starts-window-result.md`. It is also the evidence for treating `unknown` as `true` (20.3 rule 2).
 - minimax: PENDING. The window was in use at T0 (fixed 5 h grid, 87 % remaining), so no probe was sent; a retry is scheduled for 20:03Z. `starts_window` stays `unknown` (treated as true) until it lands.
 
 > Amended 2026-11-04 (d-2d6a93aa): minimax leans `false` at medium confidence only, so it stays on-demand until read-only window-start evidence reaches `high`; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
@@ -636,7 +636,7 @@ A credential-state-only record (21.6 c) carries L0 or L1 (L1 if it also holds a 
 ### 20.5 Capability matrix (produced by another lane)
 
 The 10-provider capability survey is NOT part of this plan (lane `g40survey` produces it). This plan reserves the place and the rule for using it:
-- Location: the evidence directory `docs/plans/evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md` (see capability-matrix.md there; this lane does not create or edit it).
+- Location: the evidence directory `evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md` (see capability-matrix.md there; this lane does not create or edit it).
 - Using the matrix to fill a manifest (one provider = one row):
   1. `provider` and its harness: take the provider that meters the account; a harness-only row (for example a CLI that fronts another vendor) gets no manifest of its own, its row points at the real provider's manifest.
   2. For each of the four capture modes, copy `verified` from the matrix's evidence mark; copy `cost` and the tinyprobe argv and per-call cost from the matrix; a mode the matrix marks "not found" becomes `verified: false` with `note` = what the matrix says was checked.

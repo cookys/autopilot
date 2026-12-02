@@ -204,7 +204,7 @@
 //      marker when that gate's meaning changes; list them all with `git grep 'affected-suites: lazy'`.
 //      The marker and the whole `require('./x')` call must be on ONE line: a require split over lines, or a marker
 //      on the line above, is not recognised and the edge stays strong (the safe direction; nothing is dropped).
-// Contract/evidence: skills/quality-pipeline/references/test-policy.md, docs/plans/evidence/2026-10-13-affected-suites/miss-check.md.
+// Contract/evidence: skills/quality-pipeline/references/test-policy.md, evidence/2026-10-13-affected-suites/miss-check.md.
 
 const { execFileSync, spawnSync, spawn } = require('child_process');
 const os = require('os');

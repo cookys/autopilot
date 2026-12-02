@@ -1,4 +1,4 @@
-// mods/live/i18n.ts — the live mod's string tables and locale choice (docs/plans/evidence/2026-10-10-tui-v2/i18n.md).
+// mods/live/i18n.ts — the live mod's string tables and locale choice (evidence/2026-10-10-tui-v2/i18n.md).
 //
 // A hooks module can import only code files, never .json, so `locales/en.json` and `locales/zh-TW.json` (the editable sources) are
 // compiled into `locales.ts` by `gen-locales.js` (`node mods/live/gen-locales.js` writes it, `--check` fails on drift, a missing id,

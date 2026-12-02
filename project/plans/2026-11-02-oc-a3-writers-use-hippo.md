@@ -71,7 +71,7 @@ and degrades loudly where it does not; every skill reads through `hippo search/r
 
 | KR | Threshold | Verified by |
 |---|---|---|
-| KR-A3.1 no hand-edit text | `check-hippo-writer-text.js --enforce` exits 0 on the shipped tree: allowlist holds only reasoned read/history mentions; `pending` holds only a held unit's lines (A3.7) and only shrinks; required writers present (rule C). Negative controls (one fixture per target pattern, one file missing a required writer) exit 1; reverting any one migrated W-row hunk turns it red | `hooks/tests/check-hippo-writer-text.test.sh` + red-check transcript in `docs/plans/evidence/2026-11-02-oc-a3-writers-use-hippo/` |
+| KR-A3.1 no hand-edit text | `check-hippo-writer-text.js --enforce` exits 0 on the shipped tree: allowlist holds only reasoned read/history mentions; `pending` holds only a held unit's lines (A3.7) and only shrinks; required writers present (rule C). Negative controls (one fixture per target pattern, one file missing a required writer) exit 1; reverting any one migrated W-row hunk turns it red | `hooks/tests/check-hippo-writer-text.test.sh` + red-check transcript in `evidence/2026-11-02-oc-a3-writers-use-hippo/` |
 | KR-A3.2 KR1 through the skills | On the imported scratch copy, each of the 10 frozen KR1 queries (hippo `bench/kr1-queries.md`) asked of a headless session with the A3 plugin: 10/10 answers pass "Answer contains"; 10/10 transcripts answer via `hippo` and never read the backlog file, `docs/backlog/` or `docs/adr/` | `scripts/check-kr1-skill-route.js` + transcripts, same dir |
 | KR-A3.3 idempotent import | second run appends nothing (`git status --porcelain -- .hippo` empty); every imported record carries `provenance {kind, value, locator}` with the old number as `value`; `hippo check` exits 0 or lists only problems also in the P1.4 evidence | import transcript |
 | KR-A3.4 degrade, never silent | the five §3.3 states behave as specified (files info line; `hippo-problems` prints the offending file; spool warning with count; `session-start` warns on a non-empty spool in any state); flush replays every step exactly once incl. after a crash at each fault point (red-checked); with a store present, no commit, merge or rebase skips `hippo check` (hippo absent: refused or marked) | `hooks/tests/project-record.test.sh`, `hooks/tests/hippo-git-hook.test.sh` |
@@ -145,7 +145,7 @@ Plan-local constraints (A3; copied verbatim into every A3 dispatch):
 | backlog file, `docs/adr/*.md`, handoff files | one frozen-notice line; content untouched | A3.7 |
 | `docs/scripts-inventory.md`, CLAUDE.md grouped list, `project/projects/INDEX.md`, `CHANGELOG.md` | inventory rows: mechanism commit (C8, its own gates check counts them); grouped list, INDEX, CHANGELOG: wiring commit | A3.1, 2, 4, 6 |
 | `hooks/tests/{project-record,check-hippo-writer-text,hippo-edit-guard,backlog-hippo-mode,hippo-git-hook,check-kr1-skill-route}.test.sh` (new) + `hooks/tests/lib/hippo-sandbox.sh` | tests; hippo-mode cases need `HIPPO_BIN` and print `SKIPPED: HIPPO_BIN unset` otherwise (acceptance requires a run with it). The harness implements C6 (`HIPPO_ACTOR=test/a3`) with a checkout-unchanged exit trap | per phase |
-| `docs/plans/evidence/2026-11-02-oc-a3-writers-use-hippo/` | transcripts | all |
+| `evidence/2026-11-02-oc-a3-writers-use-hippo/` | transcripts | all |
 
 ### 3.1 Writer and reader inventory (the starting red set of the text gate)
 
@@ -376,7 +376,7 @@ writer/hand-edit fixtures exit 1; an allowlist addition and a
 `--repin` to a line that now has a write verb are refused; on the current tree report mode lists exactly the §3.1
 set as `pending` and exits 0, `--enforce` exits 1. Each rule red-checked by deleting it.
 Verify: `bash hooks/tests/check-hippo-writer-text.test.sh`; `node scripts/check-hippo-writer-text.js --enforce
---json > docs/plans/evidence/2026-11-02-oc-a3-writers-use-hippo/gate-baseline.json` (exit 1 expected).
+--json > evidence/2026-11-02-oc-a3-writers-use-hippo/gate-baseline.json` (exit 1 expected).
 
 ### A3.3 — import rehearsal on a scratch copy (S, needs hippo P1.4 incl. `hippo init`)
 

@@ -42,7 +42,7 @@ test('G40-N27 the shipped Claude manifest passes the checker, as a library call 
 test('G40-N27 a verified:true capture with no evidence, or a manifest with no matrix_row, fails', () => {
   assert.ok(has(manifest((m) => { delete m.capture[0].evidence; }), 'verified_evidence', /passive:evidence_missing/));
   assert.ok(has(manifest((m) => { delete probe(m).evidence; }), 'verified_evidence', /tinyprobe:evidence_missing/));
-  assert.ok(has(manifest((m) => { m.capture[0].evidence = 'docs/plans/evidence/nope/not-there.md'; }), 'verified_evidence', /evidence_path_missing/));
+  assert.ok(has(manifest((m) => { m.capture[0].evidence = 'evidence/nope/not-there.md'; }), 'verified_evidence', /evidence_path_missing/));
   assert.ok(has(manifest((m) => { delete m.matrix_row; }), 'matrix_row', /missing_or_malformed/));
   assert.ok(has(manifest((m) => { m.matrix_row = 'capability-matrix.md#no-such-provider'; }), 'matrix_row', /anchor_not_found/));
   assert.ok(has(manifest((m) => { m.matrix_row = 'absent-file.md#claude'; }), 'matrix_row', /matrix_file_missing/));

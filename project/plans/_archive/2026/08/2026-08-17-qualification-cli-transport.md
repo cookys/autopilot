@@ -103,7 +103,7 @@ production governance contract, never detection patterns**.
   `QRP_TRANSPORT=cli QRP_CLI_KIND=claude QRP_PROMPT_MODE=brain`, exam config dir
   prepared per §2, `--remote-timeout-ms` sized for 24 stateless rounds, `--raw-dir`
   into the dogfood evidence dir. Records land in the user store; evidence +
-  honesty clause under `docs/plans/evidence/2026-08-17-brain-seat-exam-suite/dogfood/`.
+  honesty clause under `evidence/2026-08-17-brain-seat-exam-suite/dogfood/`.
 
 ## 4. Phases (single admitted deliverable; phases are coverage, not new nodes)
 

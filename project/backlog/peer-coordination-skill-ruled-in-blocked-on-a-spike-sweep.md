@@ -86,7 +86,7 @@ Reference impl to absorb: revival.3d's `lab/reap-run.mjs` (under its own `script
 
 ## 2026-08-29 qualification run.sh templates baked an invalid effort enum
 
-Evidence: `docs/plans/evidence/2026-08-28-consult-discuss-qualify/administration/`
+Evidence: `evidence/2026-08-28-consult-discuss-qualify/administration/`
 seat6 (agy) and seat3 (cc-shim) `run.sh` scripts set `EFFORT` to a free-text placeholder
 (`"baked-in-model-name"`, `"default"`) instead of a value in `engine-scorecard.js record`'s closed
 enum (`none|low|medium|high|xhigh|max`), which blocked scorecard recording until corrected to

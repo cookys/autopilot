@@ -3,7 +3,7 @@
 # 2026-11-02-oc-a3-writers-use-hippo, A3.4 step 1, the --reconcile rule): every backlog row Id and ADR file number needs a record with
 # that provenance value, else backlog_unimported. Needs a hippo >= 0.2.2 (HIPPO_BIN, hippo on PATH, else $HOME/.local/bin/hippo); prints SKIP [suite] and exits 0 without it.
 # Repos are temp repos under a sandbox HOME (hooks/tests/lib/hippo-sandbox.sh, C6).
-# Red-checks: docs/plans/evidence/2026-11-02-oc-a3-writers-use-hippo/a3.4-reconcile/.
+# Red-checks: evidence/2026-11-02-oc-a3-writers-use-hippo/a3.4-reconcile/.
 . "$(dirname "$0")/lib.sh"
 require_hippo_or_skip backlog-reconcile
 . "$(dirname "$0")/lib/hippo-sandbox.sh"

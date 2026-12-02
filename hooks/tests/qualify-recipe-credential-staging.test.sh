@@ -4,7 +4,7 @@
 # Why this exists: on 2026-08-30 (D7 pooled re-administration) the kimi and
 # grok qualification seats returned 240/240 provider_process_failed each
 # (~1600s wasted) because every recipe run.sh under
-# docs/plans/evidence/*/administration/*/run.sh seeded staged credentials
+# evidence/*/administration/*/run.sh seeded staged credentials
 # with `if [ ! -f <staged> ]` — an absence-only guard. A staging copy from
 # 2026-08-29 survived while the live OAuth material had rotated, so the
 # staged credential was never refreshed.
@@ -155,7 +155,7 @@ else
 fi
 
 # ============================================================ recipe audit
-# Every recipe under docs/plans/evidence/*/administration/*/run.sh that ever
+# Every recipe under evidence/*/administration/*/run.sh that ever
 # staged a credential must now source the shared lib and carry no
 # absence-only guard on a credential file.
 RECIPE_DIR="$ROOT/docs/plans/evidence"

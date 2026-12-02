@@ -27,8 +27,8 @@ const path = require('path');
 const SCAN_DIRS = ['scripts', 'hooks', 'mods', 'skills', 'evals', 'tools', 'bin'];
 const SKIP_SEGMENTS = new Set(['packs', 'fixtures', 'fixture', 'stubs', 'mutants', 'node_modules', '.git', 'results', 'results-archive']);
 const RUNBOOKS = [
-  'docs/plans/evidence/2026-10-04-mods-p1c/gate/DRIVER.md',
-  'docs/plans/evidence/2026-10-04-mods-p1c/gate/RUNBOOK.md',
+  'evidence/2026-10-04-mods-p1c/gate/DRIVER.md',
+  'evidence/2026-10-04-mods-p1c/gate/RUNBOOK.md',
   'references/mods.md',
 ];
 const RUNBOOK_PHRASES = ['ap_arm_tmux_claude_teardown', 'ap_record_claude_pid', 'pkill'];

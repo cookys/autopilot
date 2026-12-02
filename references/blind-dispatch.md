@@ -333,7 +333,7 @@ sees only artifacts; the packet is what those artifacts are.
   deny_list, entries, packet_hash }` with full `rev-parse --verify` OIDs.
 
 **Deny-list** (`DEFAULT_PACKET_DENY_LIST`): `.autopilot/**`, `.qc/**`,
-`docs/plans/evidence/**`, `docs/plans/**/*.review.md`,
+`evidence/**`, `docs/plans/**/*.review.md`,
 `docs/plans/**/*.review.json`, `docs/plans/**/*disposition*.json`,
 `**/*.receipt.json`, `**/*.raw.log`. Grammar: `/`-joined segments; `**` matches
 zero or more whole segments; `*` matches inside one segment; a pattern ending
@@ -455,7 +455,7 @@ in **1b-B**.
 ### kimi and agy cleanroom profiles (final-panel isolation plan)
 
 Plan: `project/plans/_archive/2026/10/2026-10-02-final-panel-kimi-agy-isolation.md`; spike log and
-live-fire receipts: `docs/plans/_archive/2026/10/evidence/2026-10-02-final-panel-kimi-agy-isolation/` (`spike-log.md`, `live-fire/`).
+live-fire receipts: `evidence/_archive/plans/2026/10/2026-10-02-final-panel-kimi-agy-isolation/` (`spike-log.md`, `live-fire/`).
 
 - **Why cleanroom, not packet.** Neither CLI has a tools-off flag (kimi 2.1.1 has
   no `--sandbox`/`--tools`; agy's `--sandbox` semantics are unprobed). Both honour

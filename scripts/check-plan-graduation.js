@@ -10,7 +10,7 @@
  *   backlog_row_has_plan          row Pointer resolves to a path whose stem belongs to a
  *                                 SHIPPED plan — the plan file itself, a sidecar
  *                                 (`docs/plans/<stem>.<tag>.md`), or anything under its
- *                                 `docs/plans/evidence/<stem>/` dir. Shipped means the plan
+ *                                 `evidence/<stem>/` dir. Shipped means the plan
  *                                 exists under docs/plans/_archive (dated or legacy, via
  *                                 findExistingArchivedPlan), OR the plan is at top-level
  *                                 docs/plans and a released (non-Unreleased) CHANGELOG section
@@ -37,7 +37,7 @@
  *                                 match inside `foreman-rail-gaps`)
  *   plan_orphan                   report-only, non-blocking: no reference to the plan in
  *                                 CHANGELOG.md, docs/projects/INDEX.md, any
- *                                 docs/plans/evidence/ dir name, or docs/BACKLOG.md
+ *                                 evidence/ dir name, or docs/BACKLOG.md
  *   archive_destination_exists    --fix's move target for a stem already exists on disk;
  *                                 the whole stem's move is skipped (all-or-nothing), the
  *                                 existing destination is left untouched
@@ -68,7 +68,7 @@
  * --fix deletes the offending BACKLOG rows (backlog_row_has_plan for a shipped plan,
  * backlog_row_done) — never backlog_title_closed_status_open — plus any `docs/backlog/<x>.md` note a deleted row
  * mentioned that no remaining BACKLOG text still names — and git mv's released plans — plus their
- * `<same stem>.*.md` sidecars and `docs/plans/evidence/<stem>/` dir, if present —
+ * `<same stem>.*.md` sidecars and `evidence/<stem>/` dir, if present —
  * into docs/plans/_archive/, preserving names. A stem's move is all-or-nothing: every
  * destination is checked for a pre-existing file BEFORE any move for that stem starts: on
  * a clash nothing for that stem moves and archive_destination_exists is reported instead.
@@ -130,7 +130,7 @@
  *     `.claude/mission-routing-config.json` resolution is always repoRoot-relative and does
  *     not follow a custom --plans-dir
  *   - DANGLING_REFERENCE_PATTERNS (plan_reference_dangling) match within a single line; a
- *     `docs/plans/<stem>` or `docs/plans/evidence/<stem>` mention word-wrapped across a
+ *     `docs/plans/<stem>` or `evidence/<stem>` mention word-wrapped across a
  *     line break in a long comment (the stem hyphenated at the line boundary) is truncated
  *     at the break and reported dangling even when the real, unbroken stem exists
  *     (observed: evals/consult-eval-generator.js, evals/discuss-eval-grader.js)
@@ -278,7 +278,7 @@ function slugBoundaryRegExp(s) {
 // A stem-scoped rewrite/replace pattern for `docs/plans/<stem>`: matches the plan file
 // itself and any of its sidecars, but never a DIFFERENT stem that happens to start with
 // this one (e.g. stem "2026-01-01-widget" must not match inside "2026-01-01-widget-v2").
-// Does NOT match `docs/plans/evidence/<stem>` — "evidence" sits between `docs/plans/` and
+// Does NOT match `evidence/<stem>` — "evidence" sits between `docs/plans/` and
 // the stem there, so this pattern never reaches it; evidencePathPrefixRegExp is the
 // separate pattern for that shape (🟡 fix: the two were conflated before, so `--fix` moved
 // evidence/<stem>/ but never rewrote a reference INTO it).
@@ -286,7 +286,7 @@ function planPathPrefixRegExp(stem) {
   return new RegExp(`${escapeRegExp(PLANS_DIR)}/${escapeRegExp(stem)}(?![A-Za-z0-9-])`, 'g');
 }
 
-// The evidence-dir counterpart of planPathPrefixRegExp: matches `docs/plans/evidence/<stem>`
+// The evidence-dir counterpart of planPathPrefixRegExp: matches `evidence/<stem>`
 // (the evidence dir itself, or any path beneath it), never a different stem with this one
 // as a prefix.
 function evidencePathPrefixRegExp(stem) {
@@ -680,11 +680,11 @@ function loadActiveLineageStems(repoRoot, { includeSealed = false } = {}) {
 }
 
 // Report-only: a tracked file names a bare docs/plans/<stem> path OR a
-// docs/plans/evidence/<stem> path whose stem resolves to neither an active nor an
+// evidence/<stem> path whose stem resolves to neither an active nor an
 // archived location of that same shape. Two DISTINCT shapes, each checked against its
 // own existence rule — a plan reference is dangling only if the .md is missing from both
 // docs/plans/ and docs/plans/_archive/; an evidence reference is dangling only if the DIR
-// is missing from both docs/plans/evidence/ and docs/plans/_archive/evidence/ (🟡 fix: a
+// is missing from both evidence/ and docs/plans/_archive/evidence/ (🟡 fix: a
 // single "digit right after docs/plans/" pattern used to miss the evidence shape entirely
 // — "evidence" is not a digit — so a stale evidence link never got reported or rewritten).
 // Distinct from plan_orphan (an EXISTING plan nobody references) — this is a reference to
@@ -887,7 +887,7 @@ function planStemForPointer(pointer) {
     const lastDot = x.lastIndexOf('.');
     return lastDot === -1 ? x : x.slice(0, lastDot);
   }
-  // docs/plans/evidence/<stem>/... (any depth beneath the evidence dir).
+  // evidence/<stem>/... (any depth beneath the evidence dir).
   m = pointer.match(new RegExp(`^${escapeRegExp(PLANS_EVIDENCE_DIR)}/([^/]+)/`));
   if (m) return m[1];
   return null;
@@ -1423,7 +1423,7 @@ function planFileMoveSet(repoRoot, plansDir, archiveDir, stem) {
 // dangling references) — rewritten to docs/plans/_archive/<stem> so a skill doc, a
 // reference, or a config that links the plan keeps resolving after the move.
 function rewritePlanReferences(repoRoot, stem) {
-  // Evidence pass FIRST: `docs/plans/evidence/<stem>` also contains `docs/plans/` but
+  // Evidence pass FIRST: `evidence/<stem>` also contains `docs/plans/` but
   // never `docs/plans/<stem>` immediately (planPathPrefixRegExp requires the stem right
   // after `docs/plans/`, and "evidence" sits there instead) — so the two passes never
   // double-touch the same substring, and order between them does not matter for

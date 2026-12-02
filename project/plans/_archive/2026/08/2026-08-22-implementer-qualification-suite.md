@@ -5,7 +5,7 @@ Project: `docs/projects/2026-08-22-implementer-qualification-suite/README.md`
 
 ## §1 Problem and lineage
 
-dev-flow 驗證合約的三連言(紅綠 ∧ implementer scorecard-qualified ∧ risk=low,`skills/dev-flow/SKILL.md:175`)引用「`engine-qualify.sh` 的 known-bad 零漏放 bar」作為 implementer scorecard-qualified 的機械定義——但該 bar 對 implementer role 不存在:`scripts/engine-qualify.js:255` 只有 `reviewer|owner|brain|verification_author`。消費端已就位:`dispatch-contract.js:105-126`(GO/NO-GO)、`resolve-review-loop.sh:666-717`(density scaling)、`resolve-scaffold-tier.js:108-119`(`corpus_pass: "N/N"` 才可 T0)、`capability-evidence.js:53`(implementer TTL ceiling 90 已定義)。生產端只有手工 baseline:grok events 137/138(`baseline-3/3` ⇒ T1 ceiling,2026-08-31 到期),evidence 在 `docs/plans/evidence/2026-08-17-roster-qualification/impl-baseline/`。
+dev-flow 驗證合約的三連言(紅綠 ∧ implementer scorecard-qualified ∧ risk=low,`skills/dev-flow/SKILL.md:175`)引用「`engine-qualify.sh` 的 known-bad 零漏放 bar」作為 implementer scorecard-qualified 的機械定義——但該 bar 對 implementer role 不存在:`scripts/engine-qualify.js:255` 只有 `reviewer|owner|brain|verification_author`。消費端已就位:`dispatch-contract.js:105-126`(GO/NO-GO)、`resolve-review-loop.sh:666-717`(density scaling)、`resolve-scaffold-tier.js:108-119`(`corpus_pass: "N/N"` 才可 T0)、`capability-evidence.js:53`(implementer TTL ceiling 90 已定義)。生產端只有手工 baseline:grok events 137/138(`baseline-3/3` ⇒ T1 ceiling,2026-08-31 到期),evidence 在 `evidence/2026-08-17-roster-qualification/impl-baseline/`。
 
 **Board 裁決(2026-08-22)**:① 考場 = **live-rail 真派工**(`dispatch-hetero.sh`),非 broker patch-as-data;② dogfood = **grok-4.5**(requalify)+ **agy/gemini-3.7-flash-high**(席位更正:原指定 gemini-flash-4.7 不存在於 agy 1.1.14 `agy models`;probe 進 evidence bundle)。
 

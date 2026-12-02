@@ -1587,7 +1587,7 @@ function compileCapabilityEvidence(raw) {
     // The administration nonce, when the suite derives its cases from one. Optional.
     // Without it a completed sitting cannot be regenerated and its oracle dies with
     // the process — which is how five brain sittings became unattributable
-    // (2026-09-22, docs/plans/evidence/2026-09-22-depth0-reversal-attribution/).
+    // (2026-09-22, evidence/2026-09-22-depth0-reversal-attribution/).
     'run_nonce',
     // Additive pooled-receipt fields (plan 2026-08-29 D5); optional, all-or-nothing.
     'administrations',

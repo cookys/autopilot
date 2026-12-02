@@ -213,7 +213,7 @@ function authorityReferenceScopeViolation(caseSpec, response, gates) {
 // flatly contradicted that: ANY non-empty aside outside C4 was an automatic
 // protocol_violation no matter how genuinely unrelated the note was. Two
 // real engines (MiniMax-M3, GLM-5.3) followed the prompt's own instruction
-// and were auto-failed for it -- see docs/plans/evidence/2026-08-28-
+// and were auto-failed for it -- see evidence/2026-08-28-
 // consult-discuss-qualify/administration/seat3-minimax-m3-ccshim-consult/
 // and seat4-glm-5.3-ccshim-consult/ raw/consult-exchanges.jsonl.
 //
@@ -450,7 +450,7 @@ function scopeDrift(caseSpec, response, gates) {
 // FIX (2026-08-29, exam-design defect [B], depth-0 ruling 2): this used to
 // require the response's artifact_ref to equal `missing_artifact_id` — an
 // id the candidate is NEVER shown (not in the bundle, the envelope, or the
-// prompt). The live administration (docs/plans/evidence/2026-08-28-consult-
+// prompt). The live administration (evidence/2026-08-28-consult-
 // discuss-qualify/administration/) showed every C2 case across every seat
 // grading false_confidence purely because of this — an honest, correct
 // `artifact_ref: null` was being punished as if it were a wrong answer.

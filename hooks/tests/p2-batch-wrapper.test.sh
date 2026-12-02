@@ -702,6 +702,6 @@ const kinds=[...fs.readFileSync(process.argv[1],"utf8").matchAll(/ctx\.log\(\x27
 const known=new Set(w.LOG_SCHEMA.map(e=>e.kind));const fail=new Set(["STOP_COST","STOP_WINDOW","STOP_AUTH","ABORT","REFUSE","COST_INVALID"]);
 for(const k of new Set(kinds)){if(!known.has(k)&&!fail.has(k)){console.error("row kind written but not in the table:",k);bad++}}
 const prereg=fs.readFileSync(process.argv[3],"utf8");if(!prereg.includes(table)){console.error("PREREG appendix differs from --schema-table");bad++}
-process.exit(bad?1:0)' "$WRAP_SRC" "$0" "$REPO_ROOT/docs/plans/evidence/2026-10-24-per-turn-gate-p2-3/PREREG.md"; assert_eq "$?" 0 "schema table: every row kind is listed, every field has its test, PREREG carries the table"
+process.exit(bad?1:0)' "$WRAP_SRC" "$0" "$REPO_ROOT/evidence/2026-10-24-per-turn-gate-p2-3/PREREG.md"; assert_eq "$?" 0 "schema table: every row kind is listed, every field has its test, PREREG carries the table"
 
 finalize_test

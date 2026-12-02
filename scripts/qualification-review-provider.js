@@ -1498,7 +1498,7 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     // `--permission-mode bypassPermissions`, exactly like the old per-name rules did,
     // but WITHOUT naming a single tool — a genuinely unknown future tool is denied by
     // the SAME rule, not by an entry someone forgot to add. Receipts:
-    //   docs/plans/evidence/2026-08-28-consult-discuss-qualify/administration/grok-containment-probe/
+    //   evidence/2026-08-28-consult-discuss-qualify/administration/grok-containment-probe/
     //
     // This is deny-by-argv (not a settings-file merge like agy) and is forced on EVERY
     // grok invocation, never conditional on QRP_CLI_HOME being set — containment does
@@ -1550,7 +1550,7 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     // (R-3's own stated bar), not just re-reading this comment.
     throw new Error(
       'cursor-agent has no verified tool-deny/sandbox mechanism — CONFIRMED by live '
-      + 'adversarial probing 2026-08-29 (docs/plans/evidence/2026-08-29-cursor-containment-probe/): '
+      + 'adversarial probing 2026-08-29 (evidence/2026-08-29-cursor-containment-probe/): '
       + 'enumerated permissions.deny is allow-by-omission (TodoWrite/WebSearch ran uncontained '
       + 'under full deny + --force), no wildcard deny exists (["*"] silently no-ops), --sandbox is '
       + 'AppArmor-gated/unavailable, and --mode ask is overridden by the --force that headless -p '

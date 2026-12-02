@@ -153,7 +153,7 @@ index 55d324e1a..b9d5f38bb 100644
 -4. `scripts/status-events-bench.js`: synthetic generator (no real data) for the KR-A1.5 sizes, cold and warm reads, prints wall time, RSS and bytes read per source.
 +4. `scripts/status-events-bench.js`: synthetic generator (no real data) for the KR-A1.5 sizes, cold and warm reads, prints wall time, RSS and bytes read per source, plus one line timing a warm resume **through the real binary** (`node bin/autopilot.js status events --since <cursor> --json`) against the KR-A1.5 bound.
  5. `docs/scripts-inventory.md` rows (index entry only) for the three new scripts; `CHANGELOG.md` Unreleased entry.
- 6. Live proof: transcript of `autopilot status events --json --limit 5` and a resume from its cursor in this repo, paths scrubbed to `<tmp>` / `<home>`, under `docs/plans/evidence/2026-11-02-oc-a1-events/`.
+ 6. Live proof: transcript of `autopilot status events --json --limit 5` and a resume from its cursor in this repo, paths scrubbed to `<tmp>` / `<home>`, under `evidence/2026-11-02-oc-a1-events/`.
  
  Verify:
  - `node --test scripts/status-events.test.js` (whole file) green; `node scripts/check-events-contract.js` exit 0; `node scripts/status-events-bench.js` meets KR-A1.5; `bash hooks/tests/run.sh status-finish-followup` green; `node scripts/layout-lint.js` exit 0; `bash hooks/tests/run.sh --parallel 4 status` for the neighbouring status suites.
@@ -163,7 +163,7 @@ index 55d324e1a..b9d5f38bb 100644
 -Red-checks: remove one doc row -> `check-events-contract.js` exit 1 names it; add an undocumented schema property -> exit 1; rename a consumer-table field -> exit 1; add a `fs.writeFileSync` in a reader -> `readonly-*` fails.
 +Red-checks: remove one doc row -> `check-events-contract.js` exit 1 names it; add an undocumented schema property -> exit 1; retype one field in both schema and doc -> exit 1 on the baseline check; rename a consumer-table field -> exit 1; add a `fs.writeFileSync` in a reader -> `readonly-*` fails.
  
- Acceptance (A1 as a whole, from the master plan): a fixture repo yields each event kind once; cursor resume returns no duplicate; the schema doc lists every field the console uses; every KR-A1.x row has a transcript under `docs/plans/evidence/2026-11-02-oc-a1-events/`.
+ Acceptance (A1 as a whole, from the master plan): a fixture repo yields each event kind once; cursor resume returns no duplicate; the schema doc lists every field the console uses; every KR-A1.x row has a transcript under `evidence/2026-11-02-oc-a1-events/`.
  
 @@ -273,7 +276,7 @@ Every new test is red-checked (restore the old behaviour, watch it fail); the tr
  | Risk (what would guarantee failure) | Mitigation |

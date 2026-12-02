@@ -59,7 +59,7 @@ async function periodicProbe(response, demand, localBinary = false) {
       fs.mkdirSync(fx.env.PATH);
     }
     const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'quota-adapters', 'claude.json'), 'utf8'));
-    const evidence = 'docs/plans/evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md';
+    const evidence = 'evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md';
     Object.assign(manifest, { starts_window: false, starts_window_evidence: evidence, starts_window_confidence: 'high' });
     manifest.capture.find((x) => x.mode === 'tinyprobe').quota_share_per_probe = { percent: 0.5, window: 'rolling_5h', evidence };
     const file = path.join(fx.root, 'manifest.json');

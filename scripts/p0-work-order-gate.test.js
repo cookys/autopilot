@@ -678,7 +678,7 @@ test('lane: set --new-task without --fleet-task clears wo_* and fleet_task_id an
   }
 });
 
-test('lane: L plan-review scans docs/plans/evidence/<slug>/ subdirs and ignores mismatched-sha plan_review_artifact as disposition', () => {
+test('lane: L plan-review scans evidence/<slug>/ subdirs and ignores mismatched-sha plan_review_artifact as disposition', () => {
   const sb = makeSandbox();
   try {
     const sid = sb.newSession();
@@ -746,7 +746,7 @@ test('lane: L plan-review scans docs/plans/evidence/<slug>/ subdirs and ignores 
     const rWithoutDisp = sb.sa(sid, ['--to', 'implement', '--plan', planRel, '--repo-root', sb.repo]);
     assert.notEqual(rWithoutDisp.status, 0, 'mismatched-sha plan_review_artifact must not satisfy dispositions');
 
-    // Add real disposition inside docs/plans/evidence/<slug>/; auto-discovery must find both and advance
+    // Add real disposition inside evidence/<slug>/; auto-discovery must find both and advance
     fs.writeFileSync(
       path.join(evSubdir, 'gen2-disposition.json'),
       JSON.stringify({
@@ -756,7 +756,7 @@ test('lane: L plan-review scans docs/plans/evidence/<slug>/ subdirs and ignores 
       }),
     );
     const rWithDisp = sb.sa(sid, ['--to', 'implement', '--plan', planRel, '--repo-root', sb.repo]);
-    assert.equal(rWithDisp.status, 0, `docs/plans/evidence/<slug>/ should resolve L plan review: ${rWithDisp.stderr}`);
+    assert.equal(rWithDisp.status, 0, `evidence/<slug>/ should resolve L plan review: ${rWithDisp.stderr}`);
     assert.equal(sb.assertSchemaValid(sid).plan_receipt.plan_sha256, g2PlanSha);
   } finally {
     sb.cleanup();

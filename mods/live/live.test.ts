@@ -4340,7 +4340,7 @@ const gridLine = (locale: 'en' | 'zh-TW', state: 'idle' | 'running' | 'blocked',
   return layoutBand(bandSlots(gridFacts(state, t) as never, t), cols)
 }
 
-// the owner-approved mockup lines (docs/plans/evidence/2026-10-10-tui-v2): idle / running / blocked at 209 / 160 / 140 / 120 / 80, both locales
+// the owner-approved mockup lines (evidence/2026-10-10-tui-v2): idle / running / blocked at 209 / 160 / 140 / 120 / 80, both locales
 const GRID: Record<string, string> = {
   'en idle 209': '◌ Idle │ dev ↓ 3 │ i ',
   'en idle 120': '◌ Idle │ dev ↓ 3 │ i ',

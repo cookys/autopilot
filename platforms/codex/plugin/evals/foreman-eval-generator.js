@@ -2,7 +2,7 @@
 'use strict';
 
 // foreman-eval-generator — seed-derived campaign generator for the foreman capability
-// exam (spec: docs/plans/evidence/2026-09-21-foreman-exam-design-consult/
+// exam (spec: evidence/2026-09-21-foreman-exam-design-consult/
 // claude-fable-5-1-SPEC.md, phase 1 of the brief at .../foreman-impl-brief.md).
 //
 // This module produces CAMPAIGN DATA (brief, script nodes, transition-table rows,

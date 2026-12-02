@@ -47,7 +47,7 @@ test('G40-N14: a tight, cooling, refused, excluded or fresh alias is not a candi
 // ---- BL-0375 probe policy per provider ---------------------------------------------------------------------------------
 const { loadPatched } = require('./account-fixtures/shim-install');
 const SRC = path.join(__dirname, 'account-probe.js');
-const EV = 'docs/plans/evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md';
+const EV = 'evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md';
 const Q5 = { percent: 0.5, window: 'rolling_5h', evidence: EV };
 // A provider-neutral fixture manifest: starts_window trio at the top level, Q5 in the tinyprobe capture.
 const man = (sw, conf, ev, q5) => {

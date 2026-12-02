@@ -21,7 +21,7 @@
 已出貨的 **v2.36.26 可以被繞過**。未 pin、且（a）完全沒有 scorecard row 或（b）ordinary strike
 超過門檻的席位，只要餵一份 `--resolved-live` 文件，契約就回 `GO` + `assurance: operator-pin`，
 並**憑空生出一筆 `operator_pin`**。兩份執行證據都在
-`docs/plans/_archive/2026/09/evidence/2026-09-11-operator-pin-supersedes-qualification/d4-qc-panel.md`。
+`evidence/_archive/plans/2026/09/2026-09-11-operator-pin-supersedes-qualification/d4-qc-panel.md`。
 
 **根因（一句話）**：`pinAdmitsPreferred = resolvedLive && preferredTupleMatchesResolved(...)`
 把「preferred tuple 等於解析出的引擎」當成「有 pin 的證據」。但**未 pin 時 resolver 一樣會給
@@ -148,7 +148,7 @@ bash scripts/sync-codex-plugin-skills.sh --check; echo $?       # 0
 ## Read-order
 
 1. 本檔「接手第一件事」整段。
-2. `docs/plans/_archive/2026/09/evidence/2026-09-11-operator-pin-supersedes-qualification/d4-qc-panel.md`（PROBE B/C 的實跑輸出）。
+2. `evidence/_archive/plans/2026/09/2026-09-11-operator-pin-supersedes-qualification/d4-qc-panel.md`（PROBE B/C 的實跑輸出）。
 3. `project/plans/_archive/2026/09/2026-09-11-operator-pin-supersedes-qualification.md` §2（KR1/KR3/KR4/KR11）與 §2.5（硬約束）。
 4. `project/backlog/BACKLOG.md` 的 managed-campaign 那列與 L5-24h 那列。
 5. `references/evidence-discipline.md` §32。
@@ -161,16 +161,16 @@ bash scripts/sync-codex-plugin-skills.sh --check; echo $?       # 0
 接續 autopilot 維護。2026-10-02～04 出了 v2.36.105 到 v2.36.115 十一版。mods 計畫凍結在 R4.3：P0 spike 已跑完並回寫，D1／D2／D4 都已決，P1a 已在 v2.36.115 出貨。下一步是 P1b（renderer 與 host review server）；BACKLOG 已觸發的列穿插處理。
 
 ## 現況
-- 分支 `develop`，HEAD 以 `git log --oneline -1` 為準（本檔所在的 closeout commit 疊在 v2.36.115 `97be7170` 之上）。工作區只剩兩個別的 session 留下的未追蹤目錄（`docs/plans/evidence/2026-10-01-*`），不是這個 session 的，不要動。
-- 今天的 release（細節看 `CHANGELOG.md` 與各版 `docs/plans/evidence/` README）：
+- 分支 `develop`，HEAD 以 `git log --oneline -1` 為準（本檔所在的 closeout commit 疊在 v2.36.115 `97be7170` 之上）。工作區只剩兩個別的 session 留下的未追蹤目錄（`evidence/2026-10-01-*`），不是這個 session 的，不要動。
+- 今天的 release（細節看 `CHANGELOG.md` 與各版 `evidence/` README）：
   - v2.36.111：campaign resume 收 REVIEWING、review 輸出預算、final-panel 逐席復用、symlink TMPDIR 修正、suite finalize gate。
   - v2.36.112：boundary-rejected 能到終態成功、suite 恆綠修正、seat artifact 在終態被 reap。
   - v2.36.113：cost-tracker 報真實 context %、cost-fuse 分開 session 與 host 花費。
   - v2.36.114：campaign 第一輪已碰滿 changed-file 上限時仍可修復（peer 回報）。
-  - v2.36.115：mods P1a。`status runs` 回報耗時、rc、scope、新鮮度；每個 project 一支 watcher 發布 scoped 即時快照；run manifest 帶 `repo_identity`；session-mode marker 帶 scope 欄位並寫 live pointer；`references/mods.md`。三輪 combined review，第三輪 SHIP-AS-IS。證據在 `docs/plans/evidence/2026-10-04-mods-p1a/`。
+  - v2.36.115：mods P1a。`status runs` 回報耗時、rc、scope、新鮮度；每個 project 一支 watcher 發布 scoped 即時快照；run manifest 帶 `repo_identity`；session-mode marker 帶 scope 欄位並寫 live pointer；`references/mods.md`。三輪 combined review，第三輪 SHIP-AS-IS。證據在 `evidence/2026-10-04-mods-p1a/`。
 - **副作用要知道**：已安裝的 plugin symlink 到這個 checkout，所以每次 `/l3`～`/l6` 的 `session-mode set` 現在都會啟動一支 per-project watcher，活到 idle-exit 為止（marker 過期後最多 24 小時）。停掉用 `node bin/autopilot.js status runs --stop --project <key>`；整個關掉用 `AUTOPILOT_RUNS_WATCH_AUTOSTART=0`。
 - mods 計畫 `project/plans/2026-10-03-mods-visible-dispatch.md` 已凍結（G1、G2 皆 CONDITIONAL，depth-0 全數處置；依規則最多到 G2，不再開 G3）。凍結後有兩次有界修補：R4.1 回寫 owner 對 D1／D2 的裁決，R4.2 回寫 P0 spike 結果。凍結後又有 R4.3：P1a 出貨後更正「鎖的前提」二擇一 (ii) 的錯誤句（node 不會成為 `/proc/locks` 的 pid）。INDEX 列維持 `active`。
-- P0 spike（`docs/plans/evidence/2026-10-03-mods-spikes/README.md`）：S1 yes（modules 與 classic 能共載，D4 結案）、S2 partial、S5(a) partial（desktop 這台跑不到）、S5(b) yes、S6 no（P2 要新寫量測儀器）、S3 yes、S4 no（owner 經 ssh 進 tmux，終端內圖片不可行）。depth-0 從原始檔複驗了 S1、S5(a)、S5(b)，並推翻計畫一處事實：`flock(1)` 是 fork 不是 exec，P1a 的鎖驗收不能拿 `/proc/locks` 的 pid 比 `writer.pid`；P1a 的 R4／R5 實測證實這一點（驗持有者要看 `writer.pid` 的 fd 9）。
+- P0 spike（`evidence/2026-10-03-mods-spikes/README.md`）：S1 yes（modules 與 classic 能共載，D4 結案）、S2 partial、S5(a) partial（desktop 這台跑不到）、S5(b) yes、S6 no（P2 要新寫量測儀器）、S3 yes、S4 no（owner 經 ssh 進 tmux，終端內圖片不可行）。depth-0 從原始檔複驗了 S1、S5(a)、S5(b)，並推翻計畫一處事實：`flock(1)` 是 fork 不是 exec，P1a 的鎖驗收不能拿 `/proc/locks` 的 pid 比 `writer.pid`；P1a 的 R4／R5 實測證實這一點（驗持有者要看 `writer.pid` 的 fd 9）。
 - peer 備註：<host> 的 Q01 campaign 封存成 `review_station: panel`，因為 `in_rail_review: auto` 遇完整 panel 就解成 panel；支援的路線是 intake 前設 `single`（已寫進 l5 的 `hetero-impl-loop.md`）；已封存 campaign 的就地遷移登在 BACKLOG。
 - 研究文件在 `docs/plans/research/`（研究不是 plan）。
 
@@ -216,7 +216,7 @@ bash scripts/sync-codex-plugin-skills.sh --check; echo $?       # 0
 ## Read-order
 1. 本檔。
 2. 凍結的計畫 `project/plans/2026-10-03-mods-visible-dispatch.md`。
-3. `docs/plans/evidence/2026-10-03-mods-visible-dispatch-design/`（README、plan-review-g1、plan-review-g2、ADJUDICATION）。
+3. `evidence/2026-10-03-mods-visible-dispatch-design/`（README、plan-review-g1、plan-review-g2、ADJUDICATION）。
 4. `.claude/skills/foreman-landing-pipeline/SKILL.md`。
 5. `references/evidence-discipline.md` §50–§52。
 

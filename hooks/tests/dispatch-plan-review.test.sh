@@ -1529,7 +1529,7 @@ assert_contains "$STATUS_OUT" '"seats_unratified":1' \
 # hangs; the author's own timeout kills it (runner exited 124 → author rc 3,
 # status runner_failed WITH raw_log). Frozen truth: this classifies exit_failure —
 # the salvageable production class is author-survives/runner-killed. Provenance:
-# docs/plans/evidence/2026-08-21-verdict-bytes-preservation/fixtures/.
+# evidence/2026-08-21-verdict-bytes-preservation/fixtures/.
 VBP_STUB_DIR="$TEST_TMP/vbp-stub-bin"
 mkdir -p "$VBP_STUB_DIR"
 cat > "$VBP_STUB_DIR/grok" <<'STUB'

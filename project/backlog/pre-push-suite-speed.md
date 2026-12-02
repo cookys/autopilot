@@ -51,7 +51,7 @@ Note for later readers: `hooks/audit-log.js` is NOT an inflation source (only 23
 | A5 | Dynamic reachability graph (instrumented run) | under 150 (conjecture) | second stage only; not opened as a backlog row |
 | A6 | Sample the hub files | 100-130 | medium |
 
-Verification harness for any selector change: `docs/plans/evidence/2026-10-13-affected-suites/miss-check-wide.js` and `miss-check.md` (historical breakers plus mutation oracle). Rerun on every selector change.
+Verification harness for any selector change: `evidence/2026-10-13-affected-suites/miss-check-wide.js` and `miss-check.md` (historical breakers plus mutation oracle). Rerun on every selector change.
 
 ## Direction B: run in parallel
 

@@ -122,7 +122,7 @@ Before any spend, intake re-derives the range with read-only probes (D9): the br
 - Scope: `bin/autopilot.js` (subcommand, help, parser); `schemas/implementation-campaign-contract.schema.json`; `scripts/implementation-campaign-check.js`; `src/engine/campaign-intake.js` (adoption admission, contract check); `src/engine/implementation-campaign.js` (adopted kind in normalizer and reducer); `src/engine/autopilot-engine.js` (adopted checkpoint, refusing adapter, scope session, family default, outcome mapping); new `hooks/tests/review-candidate.test.sh`.
 - Input: D1-D14. The existing l4 strict bootstrap runs unchanged (the implementer seat is probed, never dispatched).
 - Output: subcommand; contract section; named admission refusals; receipts readable by `campaign inspect`; suite; CHANGELOG entry on the 3.0.0 line.
-- Acceptance: RO1-RO10, each control shown failing once; RO10 only in a throwaway repo, evidence under `docs/plans/evidence/`.
+- Acceptance: RO1-RO10, each control shown failing once; RO10 only in a throwaway repo, evidence under `evidence/`.
 - Boundaries: no change to `git_candidate` validation, the same-campaign path of `verifyResumeCandidate`, `hetero-review-loop.js`, any `skills/` file, `provider-bootstrap.js`, or the legacy rail.
 
 ### P2 — Resume from Git (depends on P1)

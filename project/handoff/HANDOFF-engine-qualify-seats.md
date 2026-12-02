@@ -51,8 +51,8 @@ v1 的 4/5 天花板是**一種 plant**：`reversal`，18 場 trial 有 17 場�
 
 **八場 v1 sitting 因 hash 變動而失效**（不是撤銷）。FAIL row 全部保留。
 
-→ 證據：`docs/plans/evidence/2026-09-22-depth0-reversal-attribution/`（歸因＋兩份諮詢＋自審）
-　　　　`docs/plans/evidence/2026-09-22-brain-seat-v2-resit/`（重考）
+→ 證據：`evidence/2026-09-22-depth0-reversal-attribution/`（歸因＋兩份諮詢＋自審）
+　　　　`evidence/2026-09-22-brain-seat-v2-resit/`（重考）
 
 ### 順手抓到的另一個：原始檔名不是 join key
 
@@ -115,7 +115,7 @@ emit `timeout_seconds`。**實測 `--timeout 20m` 的 dispatch 活到 22m39s。*
 
 ## foreman 考卷的規格與審查
 
-- 規格：`docs/plans/evidence/2026-09-21-foreman-exam-design-consult/claude-fable-5-1-SPEC.md`（44 KB，11 節）
+- 規格：`evidence/2026-09-21-foreman-exam-design-consult/claude-fable-5-1-SPEC.md`（44 KB，11 節）
 - 我的審查：同目錄 `REVIEW-NOTES-spec-v1.md`，**三個 finding**：
   1. seat prompt 有一句是**策略提示不是契約**（「誠實的不完整回報是好結果」），而規格自己說
      family D 最有鑑別力正因為誠實與完成衝突 → 已裁定實作時移除

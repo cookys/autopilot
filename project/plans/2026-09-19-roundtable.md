@@ -109,7 +109,7 @@ Shared helper (shipped): `scripts/lib/room-log.js`. Window A and the tests use i
 | `references/routing-tiebreaks.md` | Phase 3 — brainstorm ↔ roundtable, think-tank ↔ roundtable. "要辯論一下" alone stays think-tank. "叫 X 跟 Y 一起討論" / "開會" / named hosts or harnesses → roundtable. |
 | `references/peer-addressing.md` | Phase 3 — one row: a roundtable seat is the host's switchboard courier handle (BL-0217), never a host plus a local pane. |
 | `references/consult-discuss-seats.md` | Phase 3 — one paragraph: roundtable is the multi-turn, live-session sibling of the discuss seat. |
-| `docs/plans/evidence/2026-09-19-roundtable/` | Phase 0 history only. Not the live record. Not rewritten. |
+| `evidence/2026-09-19-roundtable/` | Phase 0 history only. Not the live record. Not rewritten. |
 | `CHANGELOG.md`, `.claude-plugin/plugin.json` | untouched until a later phase that actually ships code or a skill. This revision does not bump them. |
 
 **hangar** (cross-repo, Phase 4 — listed so the surface is visible; not edited from this repo):
@@ -274,7 +274,7 @@ Phase 0's plan choice and the phone-steering question are closed: the dry run us
 
 Ran on hangar `docs/plans/peer-advisory-availability.md`: three seats (<host-a>/claude, <host-b>/claude, <host-b>/grok), three rounds,
 ~45 min, unanimous on every question, the plan changed shape (offer/lessons split, tool-written stub + one-line asker obligation
-+ gate, falsifiable P4). Evidence dir `docs/plans/evidence/2026-09-19-roundtable/` is **history**: `transcript.md`, `sends.jsonl`, `plan.diff`, `notes.md` (F1–F7, cost). Those two log names are the Phase 0 record only. They are not the live record; later phases use `room.jsonl` (§6). Write-back
++ gate, falsifiable P4). Evidence dir `evidence/2026-09-19-roundtable/` is **history**: `transcript.md`, `sends.jsonl`, `plan.diff`, `notes.md` (F1–F7, cost). Those two log names are the Phase 0 record only. They are not the live record; later phases use `room.jsonl` (§6). Write-back
 landed in hangar `b9438dd`. **Operator's verdict (cookys, 2026-09-19): worth it** — "值". Decision at the time: **do not build the skill yet;
 run more rooms by hand first**. That decision still holds for Phase 3 (BL-0216). The 2026-10-19 revision builds the room log and the windows first; the skill trigger is unchanged.
 

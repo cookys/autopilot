@@ -127,7 +127,7 @@ CODEX_HELP_SHA="$(sha256sum "$CODEX_HELP" | cut -d' ' -f1)"
 GROK_HELP_SHA="$(sha256sum "$GROK_HELP" | cut -d' ' -f1)"
 OPENCODE_HELP_SHA="$(sha256sum "$OPENCODE_HELP" | cut -d' ' -f1)"
 CLAUDE_HELP_SHA="$(sha256sum "$CLAUDE_HELP" | cut -d' ' -f1)"
-D4_ROSTER_SHA="$(sha256sum "$REPO/docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/canonical-roster.json" | cut -d' ' -f1)"
+D4_ROSTER_SHA="$(sha256sum "$REPO/evidence/2026-10-16-strict-l5-policy-refresh/canonical-roster.json" | cut -d' ' -f1)"
 CLAUDE_HOOKS_SHA="$(sha256sum "$REPO/hooks/hooks.json" | cut -d' ' -f1)"
 
 export REPO AGY_BIN CODEX_BIN GROK_BIN OPENCODE_BIN CLAUDE_BIN
@@ -193,7 +193,7 @@ function claim(capabilityId, consumerId, targetIdentity, locator, documentSha, a
 const agyD2 = target('agy', env.AGY_MODEL_DISPLAY, 'telemetry', 'high', null, 'google', env.AGY_BIN, env.AGY_VERSION);
 const codexHook = target('codex', null, 'compaction_hook', null, null, 'openai', env.CODEX_BIN, env.CODEX_VERSION);
 // D4 provider rows bind to the canonical strict /l5 roster; the D2 agy telemetry claims bind to the agy CLI help (AGY_HELP_SHA), never to this document.
-const d4RosterLocator = 'repo:docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/canonical-roster.json#tuples';
+const d4RosterLocator = 'repo:evidence/2026-10-16-strict-l5-policy-refresh/canonical-roster.json#tuples';
 const claims = [];
 
 for (const [suffix, assertion] of [

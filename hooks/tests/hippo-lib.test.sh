@@ -3,7 +3,7 @@
 # A3.1 step 1): the four store states, the plugin-dir refusal, the write spool and its flush (lock, worktree/branch filter),
 # the idempotent step runner under fault injection, the leak_ok / refusal contract, flush in state `files`.
 # Needs a hippo >= 0.2.2 (HIPPO_BIN, hippo on PATH, else $HOME/.local/bin/hippo); prints SKIP [suite] and exits 0 without it. Every repo is a temp repo under a sandbox
-# HOME (hooks/tests/lib/hippo-sandbox.sh, C6). Red-checks: docs/plans/evidence/2026-11-02-oc-a3-writers-use-hippo/a3.1-lib/.
+# HOME (hooks/tests/lib/hippo-sandbox.sh, C6). Red-checks: evidence/2026-11-02-oc-a3-writers-use-hippo/a3.1-lib/.
 . "$(dirname "$0")/lib.sh"
 require_hippo_or_skip hippo-lib
 . "$(dirname "$0")/lib/hippo-sandbox.sh"

@@ -36,7 +36,7 @@ e(cat("task-authority")===23&&cat("task-authority","red")===13,"13 of 23 authori
 e(cat("stamp-row")===13&&cat("stamp-row","red")===1&&o["evals/skill-onoff/prereg/stage-graph-g8.json"].status==="red","g8 is the one red stamp row");
 e(o["evals/skill-onoff/prereg/stage-graph-g67.json#amend-1-plugin-scripts"].status==="red","g67 amendment generator red");
 e(o["evals/skill-onoff/prereg/d0gate.json#runner_pin"].status==="red","rail pin red");
-e(o["docs/plans/evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json"].status==="red"&&o["docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json"].status==="green","platform capability receipts");
+e(o["evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json"].status==="red"&&o["evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json"].status==="green","platform capability receipts");
 e(cat("phase-review")===2&&cat("phase-review","red")===2,"two phase-review artifacts red");
 const red=(k)=>o["evals/skill-onoff/prereg/FROZEN.json#"+k];
 e(red("stage-graph-g67.files").diagnostics.mismatch.length===5,"g67 body 5 files");
@@ -59,22 +59,22 @@ has "reports new red" "green object turned red"
 reset; rec "$T/cur.json"; rcis 0 "green object restored -> green" cmpr
 
 # ---- negative control: a new red object (a copy of the red receipt added under a new name)
-mkdir -p "$C/docs/plans/evidence/zz-new"
-cp "$C/docs/plans/evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json" "$C/docs/plans/evidence/zz-new/platform-capabilities.json"
+mkdir -p "$C/evidence/zz-new"
+cp "$C/evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json" "$C/evidence/zz-new/platform-capabilities.json"
 G add -A
 rec "$T/cur.json"; rcis 1 "a new red object appears -> compare red" cmpr
-has "reports new red object" "new red object: docs/plans/evidence/zz-new"
+has "reports new red object" "new red object: evidence/zz-new"
 reset; rec "$T/cur.json"; rcis 0 "new red object removed -> green" cmpr
 
 # ---- negative control: an object disappears
-G rm -q docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
+G rm -q evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
 rec "$T/cur.json"; rcis 1 "a baseline object gone -> compare red" cmpr
 has "reports object gone" "object gone"
 reset
 
 # ---- red -> green: undeclared is red, declared is green
-RED=docs/plans/evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json
-cp "$C/docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json" "$C/$RED"
+RED=evidence/2026-08-14-strict-l5-policy-refresh/platform-capabilities.json
+cp "$C/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json" "$C/$RED"
 rec "$T/cur.json"; rcis 1 "red object turned green, undeclared -> red" cmpr
 has "reports undeclared green" "turned green without a declared reason"
 NEW="$(sha "$C/$RED")"
@@ -87,7 +87,7 @@ rcis 1 "declaration with the wrong sha -> red" cmpr --declared-changes "$T/decl-
 printf '[{"object":"%s","reason":"","status":"green"}]\n' "$RED" > "$T/decl-noreason.json"
 rcis 2 "declaration without a reason is bad input" cmpr --declared-changes "$T/decl-noreason.json"
 reset
-printf '[{"object":"docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json","reason":"stale","files":{"x":"%s"}}]\n' "$NEW" > "$T/decl-stale.json"
+printf '[{"object":"evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json","reason":"stale","files":{"x":"%s"}}]\n' "$NEW" > "$T/decl-stale.json"
 rec "$T/cur.json"; rcis 1 "stale declaration (nothing changed) -> red" cmpr --declared-changes "$T/decl-stale.json"
 
 # ---- D9.1 second exit: a rail file edited by plan; the rail object is baseline red with new fingerprints
@@ -103,7 +103,7 @@ rec "$T/cur.json"; rcis 1 "the declaration does not cover a later further edit -
 reset
 
 # ---- layout-map: a pure move of a green object
-GREEN=docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
+GREEN=evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
 mkdir -p "$C/evidence/moved"; G mv "$GREEN" evidence/moved/platform-capabilities.json
 rec "$T/cur.json"; rcis 1 "moved object without a layout-map -> red" cmpr
 printf '{"%s":"evidence/moved/platform-capabilities.json"}\n' "$GREEN" > "$T/map.json"
@@ -331,10 +331,10 @@ printf '{"evals/":"evals/moved/"}\n' > "$T/prefix.json"
 rcis 1 "directory-prefix map that does not match what moved -> red" node "$SB" check-rewrite --root "$C" --range "$BASE..HEAD" --layout-map "$T/prefix.json"
 G reset -q --hard "$BASE"; G clean -qfd
 # compare: the fake shift on objects
-RB=docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
+RB=evidence/2026-10-16-strict-l5-policy-refresh/platform-capabilities.json
 mkdir -p "$C/evidence/q"; cp "$C/$RB" "$C/evidence/q/platform-capabilities.json"; printf ' ' >> "$C/$RB"; G add -A
 rec "$T/cur.json"
-printf '{"%s":"evidence/q/platform-capabilities.json","docs/plans/evidence/nonexistent/platform-capabilities.json":"%s"}\n' "$RB" "$RB" > "$T/cfake.json"
+printf '{"%s":"evidence/q/platform-capabilities.json","evidence/nonexistent/platform-capabilities.json":"%s"}\n' "$RB" "$RB" > "$T/cfake.json"
 rcis 1 "compare: fake shift of an object (nonexistent source, original edited) -> red" cmpr --layout-map "$T/cfake.json"
 reset
 

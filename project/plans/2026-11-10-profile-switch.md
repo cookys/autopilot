@@ -79,7 +79,7 @@ Move a running lane between subscriptions without losing its session, with no op
   - Pass = P1 cost fix merged and the three checks above pass against 82865643. **Negative control, shown red first**: two profiles without `oauthAccount` get distinct directory-derived aliases (`configDirTier()`); the check must reject them as evidence of two subscriptions. Fail or not yet run = P2 and P3 stay blocked; plan returns to review.
 - **S4 trust and channel state** (S): after `apply`, does a new profile show the folder-trust dialog or the fleet MCP absence? `accept-dev-channel-prompt.sh` exits non-zero on folder trust (`:13-16`). Decide how both are handled **without any operator typing beyond login and status**: fleet MCP via `--mcp-config <shared file>` in the manifest launch flags (`docs/guide/accounts.md:187`); trust by a tool-run first start per (profile, cwd) in P2 or a claude flag, found by the spike. If trust cannot be handled without the operator, the plan returns to review.
 - **S5 readings exist** (S): do 7-day readings exist per profile for the profiles a lane could move to (statusline snapshots only appear after an interactive session used that profile, `account-quota.js:9`)? Decides whether P3 is live by 11-15.
-- Results go under `docs/plans/evidence/2026-11-10-profile-switch/`; a failed spike stops the dependent phase.
+- Results go under `evidence/2026-11-10-profile-switch/`; a failed spike stops the dependent phase.
 
 ### P1 — profile mechanism and cost-path fix (M, ~1.5 days, after S1/S2)
 

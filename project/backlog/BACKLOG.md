@@ -404,8 +404,8 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: owner
 - **Effort**: M
 - **Source**: context reset cost analysis, 2026-10-12
-- **Pointer**: docs/plans/evidence/2026-10-12-context-reset-cost/README.md
-- **Context**: detection and T2 wording shipped (BL-0124 merge, ON/OFF eval docs/plans/evidence/2026-10-14-t2-wording-onoff/). Left: name autoCompactWindow in the next release heading so users learn to set it.
+- **Pointer**: evidence/2026-10-12-context-reset-cost/README.md
+- **Context**: detection and T2 wording shipped (BL-0124 merge, ON/OFF eval evidence/2026-10-14-t2-wording-onoff/). Left: name autoCompactWindow in the next release heading so users learn to set it.
 
 ### Move exam registration to llm-playground; autopilot reads one JSON
 - **Id**: BL-0194
@@ -462,7 +462,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: a refusal reports released while durable state keeps a live lease, or verify_cmd inherits a PATH missing the operator tool
 - **Trigger-Type**: peer
 - **Effort**: S
-- **Source**: openclaw fleet relay 2026-09-12; restored 2026-10-19; dropped by 5f3aa3b1d; audit docs/plans/evidence/2026-10-19-backlog-deletion-audit/
+- **Source**: openclaw fleet relay 2026-09-12; restored 2026-10-19; dropped by 5f3aa3b1d; audit evidence/2026-10-19-backlog-deletion-audit/
 - **Pointer**: project/backlog/peer-reported-openclaw-an-active-l5-marker-deadlocks-the-bounded-campaign-l5-its.md
 - **Context**: Main claim shipped in v2.36.28. Original effort label was Fix. (a) may be partly covered by v2.36.71, unconfirmed.
 
@@ -476,7 +476,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: 3.0.0 之後；the next hook registered on a second harness, a harness-maintenance run that finds a hook-event claim older than 60 days, or the owner deciding whether the matrix should accept native-event (grok/agy) evidence rows
 - **Trigger-Type**: owner
 - **Effort**: S
-- **Source**: owner 2026-09-07 dirty-tree hook; restored 2026-10-19; dropped by 061cc11c7; audit docs/plans/evidence/2026-10-19-backlog-deletion-audit/
+- **Source**: owner 2026-09-07 dirty-tree hook; restored 2026-10-19; dropped by 061cc11c7; audit evidence/2026-10-19-backlog-deletion-audit/
 - **Pointer**: project/backlog/per-hook-per-harness-support-matrix-with-verification-dates-hook-inventory-that.md
 - **Context**: Old id BL-0026. 2cdefb419 wired only the 60-day advisory into preflight. Left: most cells unverified (no fired evidence), plus owner call on grok/agy native rows. See sidecar.
 
@@ -490,7 +490,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: Before the next agy plugin install of autopilot in the fleet, or the next hardening slot; owner must send the report
 - **Trigger-Type**: owner
 - **Effort**: S
-- **Source**: 2026-06-11 incident plus sandbox repro; restored 2026-10-19; dropped by 5d0b29c1d; audit docs/plans/evidence/2026-10-19-backlog-deletion-audit/
+- **Source**: 2026-06-11 incident plus sandbox repro; restored 2026-10-19; dropped by 5d0b29c1d; audit evidence/2026-10-19-backlog-deletion-audit/
 - **Pointer**: project/backlog/agy-install-symlinked-dest-upstream-report.md
 - **Context**: Guard shipped in v2.15.1. The upstream report still needs the owner account and identity consent.
 
@@ -504,7 +504,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: 3.0.0 之後；P3 start
 - **Trigger-Type**: event
 - **Effort**: M
-- **Source**: mods P1a reviews, 2026-10-04; restored 2026-10-19; dropped by a1cc180cb; audit docs/plans/evidence/2026-10-19-backlog-deletion-audit/
+- **Source**: mods P1a reviews, 2026-10-04; restored 2026-10-19; dropped by a1cc180cb; audit evidence/2026-10-19-backlog-deletion-audit/
 - **Pointer**: project/backlog/mods-p1a-known-follow-ups.md
 - **Context**: Old id BL-0109. Everything else in that row was already fixed. P3 owns the bound.
 
@@ -518,7 +518,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: 3.0.0 之後；P3: handoff reads the snapshot and dev-flow calls task-card, after guidance and eval
 - **Trigger-Type**: owner
 - **Effort**: S
-- **Source**: original backlog row; restored 2026-10-19; dropped by 0a9c9efac; audit docs/plans/evidence/2026-10-19-backlog-deletion-audit/
+- **Source**: original backlog row; restored 2026-10-19; dropped by 0a9c9efac; audit evidence/2026-10-19-backlog-deletion-audit/
 - **Pointer**: project/plans/2026-10-13-workflow-snapshot-at-compaction.md
 - **Context**: Prior row deleted in 0a9c9efac. The T2 text change (formerly BL-0147) was dropped 2026-11-05.
 
@@ -612,7 +612,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: ready
 - **Effort**: M
 - **Source**: 2026-10-21 discoverability audit
-- **Pointer**: docs/plans/evidence/2026-10-21-discoverability-audit/README.md
+- **Pointer**: evidence/2026-10-21-discoverability-audit/README.md
 - **Context**: Detail in remaining-discoverability-entry-gaps.md. Dispatch-tree sentence withdrawn 2026-10-23: neither pilot arm opened depth0-control-loop.md; needs a SKILL.md-level change with its own eval.
 
 ### Seat schema admits / and . in engine and model; audit path-building consumers
@@ -2478,7 +2478,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### 不做：常駐接線生，也不再評 Sonnet 前台
 - **Id**: BL-0516
@@ -2491,7 +2491,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### 不做：把 Q 釘到 PM 席，也不擴大部署 Z
 - **Id**: BL-0517
@@ -2504,7 +2504,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### 不做：壓縮門檻直接設 200k，也不定時換 session
 - **Id**: BL-0518
@@ -2517,7 +2517,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### 不做：為保暖快取製造叫醒，也不把累計數當叫醒條件
 - **Id**: BL-0519
@@ -2530,7 +2530,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### 不做：重啟分類器處理收件殘餘
 - **Id**: BL-0520
@@ -2543,7 +2543,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### 不做：三家 panel 當每個設計問題的預設
 - **Id**: BL-0521
@@ -2556,7 +2556,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### 不做：因操作員即時反應在同一小時改設計語意
 - **Id**: BL-0522
@@ -2569,7 +2569,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md
+- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### GLM reviewer 資格考未過，下次 GLM 版本更新時再考
 - **Id**: BL-0523
@@ -2582,7 +2582,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 裁定 01M89NZGZZ（單 01M83BNDZB）；第 5 輪結果見單留言
-- **Pointer**: docs/plans/evidence/2026-11-25-glm-qualify-r5/README.md
+- **Pointer**: evidence/2026-11-25-glm-qualify-r5/README.md
 
 ### dispatch-review 判決 JSON 沒記審的是哪個版本
 - **Id**: BL-0524

@@ -12,12 +12,12 @@ R="$TEST_TMP/repo"
 git init -q "$R"
 git -C "$R" config core.hooksPath /dev/null
 git -C "$R" config commit.gpgsign false
-mkdir -p "$R/src" "$R/docs/plans/evidence/run1" "$R/docs/guide" "$R/tools/migrate" "$R/hooks"
+mkdir -p "$R/src" "$R/evidence/run1" "$R/docs/guide" "$R/tools/migrate" "$R/hooks"
 echo "# r" > "$R/README.md"
 echo "x" > "$R/src/a.js"
 echo "# plan" > "$R/docs/plans/p.md"
 echo "# guide" > "$R/docs/guide/g.md"
-echo "e" > "$R/docs/plans/evidence/run1/out.md"
+echo "e" > "$R/evidence/run1/out.md"
 echo "m" > "$R/tools/migrate/m.js"
 echo "h" > "$R/hooks/h.js"
 git -C "$R" add -A

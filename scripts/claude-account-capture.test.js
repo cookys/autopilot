@@ -625,7 +625,7 @@ test('G40-N13: usage-probe --purpose reaches the audit line; without it the purp
 const REPO = path.resolve(__dirname, '..');
 const CLI_SRC = path.join(__dirname, 'claude-account.js');
 const MANIFEST_LITERAL = "path.join(__dirname, 'quota-adapters', 'claude.json')";
-const EVD = 'docs/plans/evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md';
+const EVD = 'evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md';
 const Q5 = { percent: 0.5, window: 'rolling_5h', evidence: EVD };
 const tmpDirs = [];
 test.after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });

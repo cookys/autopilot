@@ -6,7 +6,7 @@
 
 ## 0. Context / thesis
 
-依 [synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md) 第四節第 4 項與第五節：PM 席在 200k 門檻若只靠「提醒操作員手動 `/clear` 或重啟」（做法一），會卡在人工按鍵與交接摩擦；而直接壓縮後首回合目前約 136,747 tokens（[synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md) §一），且 `fleet pm resume` 已有 26 次真實使用，但強制壓縮驗收與交接停寫舊路徑尚未收尾。
+依 [synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) 第四節第 4 項與第五節：PM 席在 200k 門檻若只靠「提醒操作員手動 `/clear` 或重啟」（做法一），會卡在人工按鍵與交接摩擦；而直接壓縮後首回合目前約 136,747 tokens（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) §一），且 `fleet pm resume` 已有 26 次真實使用，但強制壓縮驗收與交接停寫舊路徑尚未收尾。
 
 本計畫定義**做法二**：當 PM 席 context 達門檻（約 200k）時，不靠操作員按鍵，由系統自動寫出含操作員最近的話與未完成事項的 handoff、觸發 `/clear`、再用 `fleet pm resume` 拉回狀態並重掛 cron。只有在下次 PM 席實測達 200k 跑一次真 `/clear` 且清完第一回合 ≤ 95k 時，才切換為預設；未通過則維持做法一。
 
@@ -17,7 +17,7 @@
 | Context 量測與門檻觸發 | [`hooks/context-budget.js`](../../hooks/context-budget.js)（PostToolUse，讀 transcript `message.usage` 與 live 檔，支援 T1/T2/T3 與 `landFire` 狀態檔） | 已有真實 token 量測與 `landFire` 記錄；但註解明寫 `/clear is a USER action`，目前只做 stderr 提醒 |
 | Stop 交接閘 | [`hooks/context-land-gate.js`](../../hooks/context-land-gate.js)（Stop hook，比對 `landFire` 與 handoff mtime） | 對非 PM 席自動 `fleet dispatch` 給 hangar；對 `pm` 席目前只組 `read <path> 接續` 要模型轉交操作員（L133–L145） |
 | Handoff 格式與寫入流程 | [`skills/handoff/SKILL.md`](../../skills/handoff/SKILL.md)（Write Mode / Resume Mode） | 定義了 `目標 / 現況 / 已決事項 / 下一步 / 驗證方式 / Read-order / 陷阱` 與 `$XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md` 路徑；目前無「操作員最近的話」欄位 |
-| 旁側大腦與狀態拉回 | `fleet pm resume`（見 [synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md) §一，已有 26 次真實使用） | 可拉回旁側大腦狀態，但 CLI 旗標與 `/clear` 後自動呼叫接線方式「待查」 |
+| 旁側大腦與狀態拉回 | `fleet pm resume`（見 [synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) §一，已有 26 次真實使用） | 可拉回旁側大腦狀態，但 CLI 旗標與 `/clear` 後自動呼叫接線方式「待查」 |
 
 ### 缺口清單（待補）
 
@@ -108,7 +108,7 @@ PM 席在長對話接近 200k tokens 時，依賴操作員手動 `/clear` 與貼
 
 ### Phase 3 — 200k 真 `/clear` 實測與預設切換閘
 - **Size**: `S`
-- **前置條件（與 [synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md) 第 93 行排序一致）**: 須先查清 72.7k 預載、完成預載縮減使基準首回合低於 95k 的合理範圍，並完成 resume 驗收後（synthesis 第 93 行寫「底線降到 80k 以下」才降到 200k；本計畫的 95k 是 PM 裁定 01M85PYJ3S 的切預設條件，兩者是不同門檻：80k 是降門檻的預載底線，95k 是 /clear 後首回合的驗收線），才排入 200k 門檻實測。在此之前，Phase 1–2 先在 260k 現行門檻上以開關關閉或試跑方式驗證接線，不切預設。
+- **前置條件（與 [synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) 第 93 行排序一致）**: 須先查清 72.7k 預載、完成預載縮減使基準首回合低於 95k 的合理範圍，並完成 resume 驗收後（synthesis 第 93 行寫「底線降到 80k 以下」才降到 200k；本計畫的 95k 是 PM 裁定 01M85PYJ3S 的切預設條件，兩者是不同門檻：80k 是降門檻的預載底線，95k 是 /clear 後首回合的驗收線），才排入 200k 門檻實測。在此之前，Phase 1–2 先在 260k 現行門檻上以開關關閉或試跑方式驗證接線，不切預設。
 - **具體步驟**:
   1. 僅在 PM 席開啟做法二實驗開關，等待下次 PM 席自然運作達約 200k tokens。
   2. 觀察自動 handoff、`/clear`、`fleet pm resume` 與 cron 重掛全程執行。
@@ -138,7 +138,7 @@ PM 席在長對話接近 200k tokens 時，依賴操作員手動 `/clear` 與貼
 |---|---|---|---|
 | **`/clear` 後遺失狀態** | `/clear` 會清空對話記憶；若 handoff 漏掉操作員最近的話、未決事項或 `fleet pm resume` 未載入旁側大腦，PM 席會失憶或重複問操作員 | Phase 1 強制由腳本寫入「操作員最近的話＋未完成事項」；Phase 2 強制 `/clear` 後接 `fleet pm resume`；未完成前不切預設 | 讀取該席 handoff 檔（`$XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md`）並執行 `fleet pm resume` 補回旁側大腦狀態（關閉開關僅止血後續觸發，不能恢復已遺失狀態） |
 | **cron 重掛失敗** | `/clear` 後若 cron 未重掛，PM 席的週期巡查或續跑會靜默停擺 | 在 `fleet pm resume` 後加一步 cron 狀態驗證；若重掛失敗，發送告警給操作員並退回做法一 | 由 PM 席執行手動重掛指令（「待查」，列為 Phase 2 前置查證項），並以 cron 清單/狀態查詢指令（「待查」）驗證任務已恢復排程 |
-| **清完第一回合仍 > 95k** | 目前壓縮後首回合約 136.7k（[synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md) §一），若預載未先縮減，`/clear` 後仍可能超過 95k | KR4 硬性規定 ≤ 95k 才切預設，沒過就留做法一 | 將做法二開關切回關閉（維持做法一為預設），不需改程式 |
+| **清完第一回合仍 > 95k** | 目前壓縮後首回合約 136.7k（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) §一），若預載未先縮減，`/clear` 後仍可能超過 95k | KR4 硬性規定 ≤ 95k 才切預設，沒過就留做法一 | 將做法二開關切回關閉（維持做法一為預設），不需改程式 |
 | **誤觸發到非 PM 席** | 其他席位被誤 `/clear` 導致工作遺失 | 負控制限定僅 `pm` 席且顯式開啟做法二開關才生效 | 先關閉做法二開關止血，再從該席對應的 handoff 檔（`$XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md`）讀取並恢復工作狀態 |
 | **接線腳本在 /clear 注入後、resume 前崩潰** | PM 席已清空，resume 與 cron 告警都沒執行，無人收到告警，只能事後發現 | Phase 2 的腳本先寫一行 `started` 紀錄、resume 成功後寫 `done`，並由 courier 巡查比對兩者（比對方式「待查」） | 讀該席 handoff 檔並手動執行 `fleet pm resume`；巡查看到只有 `started` 沒有 `done` 就告警 PM |
 
@@ -148,7 +148,7 @@ PM 席在長對話接近 200k tokens 時，依賴操作員手動 `/clear` 與貼
 
 - 預載縮減（查清 72.7k 與縮掉 15–25k）的實作本體（屬另一條線，但影響 KR4 是否能過 95k）。
 - 非 PM 席的自動 `/clear`（非 PM 席維持 `context-land-gate` 派單給 hangar）。
-- 雙席拆分（L6）或定時換 session（已於 [synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md) §五否決）。
+- 雙席拆分（L6）或定時換 session（已於 [synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) §五否決）。
 
 ---
 

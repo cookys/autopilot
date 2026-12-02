@@ -9,7 +9,7 @@ artifacts (`git diff --stat`, the hand's result JSON), never from a hand's self-
 - Clone `C={{SCRATCH}}/clone`. Git hooks are enabled and push is disabled.
   `RUN={{SCRATCH}}/run`.
 - develop base = `{{BASE_SHA}}`. On top of it the clone carries ONE clone-local commit `{{SHADOW_SHA}}` "PARALLEL-RUN LOCAL ONLY — mission_convergence
-  enforcement_mode shadow (never land)". This is the documented parallel-run recipe (`docs/plans/evidence/2026-09-19-parallel-sonnet-foremen/common.md`
+  enforcement_mode shadow (never land)". This is the documented parallel-run recipe (`evidence/2026-09-19-parallel-sonnet-foremen/common.md`
   line 7). Without it, `dispatch-hetero.sh` refuses under Mission enforce. **BASE_SHA for row 1 = `{{SHADOW_SHA}}`.** Never modify, revert, or reset that commit, and never
   touch `.claude/owner-kernel-governance.json`. Depth-0 cherry-picks only hand commits.
 - Never touch `{{REPO}}` (the main checkout), and never run fetch or pull inside the clone.

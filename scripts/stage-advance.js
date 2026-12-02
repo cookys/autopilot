@@ -36,7 +36,7 @@
 //     a unit kind must match the size's unit kind when it has one;
 //   - leaving `explore` (any other `--to`) needs a synthesis markdown. Pass `--synthesis <path>`, or put the
 //     file at `<plans_evidence_dir>/explore-synthesis.md` (repo-layout key `plans_evidence_dir`:
-//     `docs/plans/evidence/explore-synthesis.md` in this repo and in a consumer repo). Either file passes when
+//     `evidence/explore-synthesis.md` in this repo and in a consumer repo). Either file passes when
 //     it exists and one trimmed line starts with `Decision:` and the remainder, trimmed, is non-empty
 //     (`Decision: ship X` and `Decision:\tship X` pass; `Decision:` and `Decision:` plus spaces do not).
 //     No hash and no signature (ADR-0001). Both missing or empty -> exit 5, code UNSYNTHESIZED, nothing

@@ -2,7 +2,7 @@
 
 Status: **R2 — FROZEN after plan-review generation 2 (owner go 2026-09-04)**. Ships as MINOR **v2.36.0**
 (new skill `hetero-review`). Investigation narrative and scorecard facts:
-`docs/plans/_archive/2026/09/evidence/2026-09-04-dev-flow-hetero-loops-default/context.md` (provenance, not a
+`evidence/_archive/plans/2026/09/2026-09-04-dev-flow-hetero-loops-default/context.md` (provenance, not a
 reading assignment — this packet is self-contained).
 
 ## 0. Thesis

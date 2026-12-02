@@ -10,7 +10,7 @@
 - project/plans/
 - project/projects/
 - project/backlog/
-- docs/plans/evidence/
+- evidence/
 
 ## Id Pattern
 - id_pattern: none

@@ -72,11 +72,11 @@ refused('foreman', 'bash', [path.join(root, 'scripts/dispatch-foreman.sh'), '--b
 refused('probe', 'bash', [path.join(root, 'scripts/probe-engine-capability.sh'), 'quota', '--runner', 'kimi', '--model', 'fixture', '--store', path.join(tmp, 'store')], true);
 refused('cleanroom', 'bash', [path.join(root, 'scripts/lib/cleanroom-launch.sh'), '--profile', 'kimi', '--preflight'], true);
 for (const [file, args] of [
-  ['docs/plans/evidence/2026-09-13-non-claude-foreman/kimi-probes/p8-setsid-kill.sh', []],
-  ['docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/kimi-auth-probe.sh', []],
-  ['docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/kimi28-stage-probe.sh', []],
-  ['docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/drivers/sit.sh', ['k31', 'reviewer']],
-  ['docs/plans/evidence/2026-10-27-terra-qualify/drivers/sit.sh', ['k31', 'reviewer']],
+  ['evidence/2026-09-13-non-claude-foreman/kimi-probes/p8-setsid-kill.sh', []],
+  ['evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/kimi-auth-probe.sh', []],
+  ['evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/kimi28-stage-probe.sh', []],
+  ['evidence/2026-10-26-k31-beam-longcat-qualify/drivers/sit.sh', ['k31', 'reviewer']],
+  ['evidence/2026-10-27-terra-qualify/drivers/sit.sh', ['k31', 'reviewer']],
 ]) refused(file, 'bash', [path.join(root, file), ...args]);
 const q = invoke(process.execPath, [path.join(root, 'scripts/qualification-review-provider.js')], { QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'kimi' });
 assert.notEqual(q.status, 0); assert.match(q.stderr, /kimi_local_stopped/u); assert.equal(fs.existsSync(recorder), false);

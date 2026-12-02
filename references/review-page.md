@@ -20,7 +20,7 @@ directory page, not a cockpit. `project_key` is `sha256(repo_identity)[0:16]`, c
   `<autopilot_home>/review/<project_key>/`. Never served from a checkout.
 - Originals and bundled assets (`<job>/assets/<sha256[0:12]>.<ext>`) live there durably; default retention is
   90 days (`render-review-page.js --reap --days`). **[renderer contract]**
-- Git keeps only `compare-record.json` plus previews of at most 200 KB under `docs/plans/evidence/<date>-<job>/`.
+- Git keeps only `compare-record.json` plus previews of at most 200 KB under `evidence/<date>-<job>/`.
 - Pages are generated only from JSON by `scripts/render-review-page.js`; HTML is self-contained with relative URLs;
   unknown values render as unknown, never 0. **[renderer contract]**
 

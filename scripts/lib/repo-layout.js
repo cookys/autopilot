@@ -104,7 +104,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P3',
       match: {
         include: ['\\.test\\.(js|cjs|mjs|ts|tsx|sh|py)$', '^hooks/tests/', '^scripts/tests/'],
-        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^skill-creator-workspace/', '^docs/plans/evidence/'],
+        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^skill-creator-workspace/', '^evidence/'],
       },
     },
     {
@@ -138,7 +138,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P1',
       match: {
         include: ['^docs/(plans|projects|missions|handoff|backlog)/', '^docs/BACKLOG\\.md$', '^docs/mission-[^/]+\\.json$', '^docs/[^/]*(HANDOFF|handoff)[^/]*$'],
-        exclude: ['^docs/plans/evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
+        exclude: ['^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
       },
     },
     {
@@ -148,7 +148,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P1',
       match: {
         include: ['^docs/.+\\.md$'],
-        exclude: ['^docs/(guide|dev)/', '^docs/README\\.md$', '^docs/assets/', '^docs/plans/evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
+        exclude: ['^docs/(guide|dev)/', '^docs/README\\.md$', '^docs/assets/', '^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
       },
     },
     {
@@ -156,7 +156,7 @@ const DEFAULT_REGISTRY = {
       condition: 'machine-written records (jsonl, raw logs, screenshots, evaluation evidence)',
       destination: 'evidence/',
       active_from: 'P2',
-      match: { include: ['^docs/plans/evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'], exclude: [] },
+      match: { include: ['^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'], exclude: [] },
     },
   ],
 

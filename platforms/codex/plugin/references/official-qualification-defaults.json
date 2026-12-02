@@ -160,7 +160,7 @@
       "capability_score": 0.75,
       "default_id": "official:consult:claude-haiku-5-5:claude-native:208",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/consult",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/consult",
         "evidence_id": "596c42e7adc5dde40f60c62898d9e50ada5df7b9570ff797e4ffce3c6bbccbca",
         "evidence_store": {
           "event_id": 365,
@@ -837,7 +837,7 @@
       "capability_score": 0.9333333333333333,
       "default_id": "official:consult:claude-sonnet-5-5:claude-native:211",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/consult",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/consult",
         "evidence_id": "7c0e87715456393a5cdd7038d431088ebfcc786b74d6979aaeec1ed0c56e2f19",
         "evidence_store": {
           "event_id": 363,
@@ -1547,7 +1547,7 @@
       "capability_score": 0.9333333333333333,
       "default_id": "official:consult:claude-opus-5-5:claude-native:214",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/consult",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/consult",
         "evidence_id": "ecdd7ff076a9faa59c5d5e4811de3c9c266f91b2b3d2b0243975d459b6f04110",
         "evidence_store": {
           "event_id": 364,
@@ -2257,7 +2257,7 @@
       "capability_score": 0.9333333333333333,
       "default_id": "official:consult:claude-opus-5-5:claude-native:217",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/consult",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/consult",
         "evidence_id": "2a2bb386e224c9685ad73f448ebebc2ee9d7764ff1dbb02a1a61ae1b39d4d1f8",
         "evidence_store": {
           "event_id": 374,
@@ -2967,7 +2967,7 @@
       "capability_score": 0.9333333333333333,
       "default_id": "official:consult:gemini-4-argon-low:agy:236",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/consult-low",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/consult-low",
         "evidence_id": "1bf59dca62d6bcf511c3053a7a9672d4324c796c0b70f01982c08cc763379526",
         "evidence_store": {
           "event_id": 396,
@@ -3677,7 +3677,7 @@
       "capability_score": 0.9333333333333333,
       "default_id": "official:consult:gemini-4-argon-high:agy:237",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/consult-high",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/consult-high",
         "evidence_id": "c0da72085e40d249cc7b84e564732a467a86e0b81f89d8f633eec4c58493da1d",
         "evidence_store": {
           "event_id": 397,
@@ -4401,7 +4401,7 @@
       "capability_score": 1,
       "default_id": "official:consult:gpt-6.1-sol:codex:301",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/consult-gpt-6.1-sol-low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/consult-gpt-6.1-sol-low",
         "evidence_id": "4bf03963b67f8d90d7e193896ba1c5b90d420995c1c08cefeba1ace1fadc935c",
         "evidence_store": {
           "event_id": 464,
@@ -5173,7 +5173,7 @@
       "capability_score": 1,
       "default_id": "official:consult:kimi-k2.8-preview:kimi:310",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-consult",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-consult",
         "evidence_id": "fbfe6f2385588babeb420afe2c6feb61d02b49cd03d1fab960ef96dd26000345",
         "evidence_store": {
           "event_id": 473,
@@ -5954,7 +5954,7 @@
       "capability_score": 1,
       "default_id": "official:consult:kimi-code/k3.1-pro:kimi:332",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-consult",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-consult",
         "evidence_id": "712b2bbe3390753bbff520c616593321def99b31c8e67832252f259504041513",
         "evidence_store": {
           "event_id": 495,
@@ -6728,7 +6728,7 @@
       "capability_score": 1,
       "default_id": "official:consult:opencode-go/beam-free:opencode:333",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-consult",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-consult",
         "evidence_id": "7268a5e4552fc0ea1a003a417cc77748c5ce53b8e6f2f80af026625021f1790c",
         "evidence_store": {
           "event_id": 496,
@@ -7502,7 +7502,7 @@
       "capability_score": 1,
       "default_id": "official:consult:gpt-6.1-terra:codex:350",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-consult",
+        "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-consult",
         "evidence_id": "db0818e65583fd4ae89eea5dd5fd6e65dbefb239ec371f6d6bb5537c0d7c8ba7",
         "evidence_store": {
           "event_id": 513,
@@ -8256,7 +8256,7 @@
       "capability_score": 0.6041666666666666,
       "default_id": "official:discuss:claude-haiku-5-5:claude-native:218",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/discuss-v4",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/discuss-v4",
         "evidence_id": "07e1b031315258d0c7b3afa8042568b60d68dc81df6f2e1c730c0381619db6f9",
         "evidence_store": {
           "event_id": 376,
@@ -8834,7 +8834,7 @@
       "capability_score": 0.9375,
       "default_id": "official:discuss:claude-sonnet-5-5:claude-native:219",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/discuss-v4",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/discuss-v4",
         "evidence_id": "53252bd3062ae7626e47a981968db9336fcdd35b2b5527bae9b7302ee3ddf110",
         "evidence_store": {
           "event_id": 378,
@@ -9475,7 +9475,7 @@
       "capability_score": 0.9375,
       "default_id": "official:discuss:claude-opus-5-5:claude-native:220",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/discuss-v4",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/discuss-v4",
         "evidence_id": "fc1ca6b32907619233415772c379edd9cab2b5111f1c914448e514545e67939e",
         "evidence_store": {
           "event_id": 379,
@@ -10116,7 +10116,7 @@
       "capability_score": 0.9375,
       "default_id": "official:discuss:claude-opus-5-5:claude-native:221",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/discuss-v4",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/discuss-v4",
         "evidence_id": "3da098c4452c7d4b80211919da7d36652d4c7d2511452798f0d41eee5de6ff2f",
         "evidence_store": {
           "event_id": 377,
@@ -10757,7 +10757,7 @@
       "capability_score": 0.9375,
       "default_id": "official:discuss:gemini-4-argon-low:agy:238",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-low",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-low",
         "evidence_id": "c48b259c2e83af47c10033c2397017c6748f8c4766cb433dfe2ebf028b8b2233",
         "evidence_store": {
           "event_id": 398,
@@ -11398,7 +11398,7 @@
       "capability_score": 0.9375,
       "default_id": "official:discuss:gemini-4-argon-high:agy:239",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-high",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-high",
         "evidence_id": "a87d8c27bb1448b8574d4ef02cd22eedf8f1210f245f8acb61e42095c006bb15",
         "evidence_store": {
           "event_id": 399,
@@ -12052,7 +12052,7 @@
       "capability_score": 1,
       "default_id": "official:discuss:kimi-code-k3:kimi:305",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi-discuss",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi-discuss",
         "evidence_id": "00de16accc8c1a503ca2efd3e6feaba3d39e9c36cb255191354f6fbbddb6582c",
         "evidence_store": {
           "event_id": 468,
@@ -12757,7 +12757,7 @@
       "capability_score": 1,
       "default_id": "official:discuss:kimi-k2.8-preview:kimi:308",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-discuss",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-discuss",
         "evidence_id": "c030d5e1472c3bfd0d0d29e977551d4f67ffb3071e993897f110ee08876b0bed",
         "evidence_store": {
           "event_id": 471,
@@ -13462,7 +13462,7 @@
       "capability_score": 1,
       "default_id": "official:discuss:kimi-code/k3.1-pro:kimi:335",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-discuss",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-discuss",
         "evidence_id": "68d8ce08f41bfaf81d75c0d5436ced1b302e88189d8f249a0203b5ff239dfa51",
         "evidence_store": {
           "event_id": 498,
@@ -14160,7 +14160,7 @@
       "capability_score": 1,
       "default_id": "official:discuss:opencode-go/beam-free:opencode:336",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-discuss",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-discuss",
         "evidence_id": "5b1e42b53894b91384537f709c48afd892d288a72ae70be69cb5c785eeccbec5",
         "evidence_store": {
           "event_id": 499,
@@ -14845,7 +14845,7 @@
       "capability_score": 0.9791666666666666,
       "default_id": "official:discuss:opencode-go/longcat-2.0:opencode:337",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/longcat-discuss",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/longcat-discuss",
         "evidence_id": "8c97824b049767814dd582d24729a5a51f77b469640fe190c1eb677466586545",
         "evidence_store": {
           "event_id": 500,
@@ -15532,7 +15532,7 @@
       "capability_score": 1,
       "default_id": "official:discuss:gpt-6.1-terra:codex:351",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-discuss",
+        "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-discuss",
         "evidence_id": "4c3082e0e4548ae99427020ef2383ce3ed9ff2a9127a6bd1183b583a9cb44c80",
         "evidence_store": {
           "event_id": 514,
@@ -16177,7 +16177,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:grok-4.5:grok:143",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok-qualify",
         "evidence_id": "54bd63c96fd94cff8d303a4a587480a63e56594f6832771e71889d0057ac4d66",
         "evidence_store": {
           "event_id": 92,
@@ -16446,7 +16446,7 @@
       "capability_score": 0.75,
       "default_id": "official:implementer:gemini-3.7-flash-high:agy:144",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify",
         "evidence_id": "2a0a73350d31497ecd34d05523e047be0fe3e91cf3d258248b29f100bce50127",
         "evidence_store": {
           "event_id": 93,
@@ -16715,7 +16715,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gpt-5.3-codex-spark:codex:145",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/codex-spark-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/codex-spark-qualify",
         "evidence_id": "de2fb3202313e7d9941b76bd5fff780fed898c6bb84b74a1679fb003ad759967",
         "evidence_store": {
           "event_id": 126,
@@ -16984,7 +16984,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gpt-5.6-sol:codex:146",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/sol-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/sol-qualify",
         "evidence_id": "641a4e9ad162c24fc079e5bd86c7fbb9802c1119d7d85075adf478b17f85a9a3",
         "evidence_store": {
           "event_id": 127,
@@ -17253,7 +17253,7 @@
       "capability_score": 0.9166666666666666,
       "default_id": "official:implementer:gemini-3.1-pro-high:agy:147",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/agy-pro-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/agy-pro-qualify",
         "evidence_id": "81c2a03f3cdc1574df093d4f5c567e62208d2052d848bb87972ad1964d18c7bf",
         "evidence_store": {
           "event_id": 128,
@@ -17522,7 +17522,7 @@
       "capability_score": 0.9583333333333334,
       "default_id": "official:implementer:grok-4.6:grok:149",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok46-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok46-qualify",
         "evidence_id": "da9e80d711fc4df683953eb1d206e6eb7f18d17b91ae526cff5a72668fb13237",
         "evidence_store": {
           "event_id": 130,
@@ -17791,7 +17791,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:GLM-5.3:cc-shim:150",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/glm-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/glm-qualify",
         "evidence_id": "e9f4c2bd60e5d72ec0e03e49214334fc12685d2daf0431f112968ca45b6d7a09",
         "evidence_store": {
           "event_id": 131,
@@ -18060,7 +18060,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:MiniMax-M3:cc-shim:151",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/minimax-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/minimax-qualify",
         "evidence_id": "cd7013235db0c445a72c066a57f278b4ce545937ec3fb6ca27165212f5b54c9a",
         "evidence_store": {
           "event_id": 132,
@@ -18329,7 +18329,7 @@
       "capability_score": 0.6666666666666666,
       "default_id": "official:implementer:gemini-3.7-flash-medium:agy:152",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/flash-medium-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/flash-medium-qualify",
         "evidence_id": "db5addde6f9973261a1367649134236aa86a7889c91bd8b198a743300f64fdd8",
         "evidence_store": {
           "event_id": 133,
@@ -18598,7 +18598,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gpt-5.6-luna:codex:153",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/luna-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/luna-qualify",
         "evidence_id": "21adf937f06ebc98281a7cba8c16dd411d1a645cc15421e20147450f76c982ac",
         "evidence_store": {
           "event_id": 134,
@@ -18867,7 +18867,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:claude-sonnet-5:cc-shim:154",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/sonnet5-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/sonnet5-qualify",
         "evidence_id": "eab741b6774f0c82a9ec112cb90564ed8c0dec7a5b32fa236813dd64cf07e34f",
         "evidence_store": {
           "event_id": 135,
@@ -19136,7 +19136,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:claude-opus-5:cc-shim:155",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/opus5-qualify",
+        "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/opus5-qualify",
         "evidence_id": "7f62db71b772c4167bce2341d97ed411a9071d1d0d2da7325b80954f68997639",
         "evidence_store": {
           "event_id": 136,
@@ -19405,7 +19405,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gpt-6.1-sol:codex:193",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-01-gpt6-low-sweep/implementer/gpt-6.1-sol-qualify",
+        "evidence_bundle": "evidence/2026-10-01-gpt6-low-sweep/implementer/gpt-6.1-sol-qualify",
         "evidence_id": "b547a816aa4051e203f45f76682f4e7319515c86e122277440280a53b3aba0e0",
         "evidence_store": {
           "event_id": 340,
@@ -19674,7 +19674,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:grok-4.7:grok:194",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-01-grok-4.7-low-seats/implementer/grok-4.7-qualify",
+        "evidence_bundle": "evidence/2026-10-01-grok-4.7-low-seats/implementer/grok-4.7-qualify",
         "evidence_id": "73f0524da1160ab79da69aa8a4cd855221b5c06526e8b994da308c6bf6208f88",
         "evidence_store": {
           "event_id": 341,
@@ -19943,7 +19943,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:claude-haiku-5-5:cc-shim:203",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/implementer/claude-haiku-5-5-qualify",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/implementer/claude-haiku-5-5-qualify",
         "evidence_id": "fad0ac50d2f94506613ec520439a49ceceb35d4f80229f43e6a128a4037d875d",
         "evidence_store": {
           "event_id": 371,
@@ -20218,7 +20218,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:claude-sonnet-5-5:cc-shim:204",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/implementer/claude-sonnet-5-5-qualify",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/implementer/claude-sonnet-5-5-qualify",
         "evidence_id": "36218c73d8f23a5aa1f0666b1446b05970cd9b0e0dfee22d2e88a2216f8451a9",
         "evidence_store": {
           "event_id": 373,
@@ -20493,7 +20493,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:claude-opus-5-5:cc-shim:205",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/implementer/claude-opus-5-5-qualify",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/implementer/claude-opus-5-5-qualify",
         "evidence_id": "eed45abb471476b9c1dd2f0d12e701d904f0051716f0488fea30fb0930b5f620",
         "evidence_store": {
           "event_id": 375,
@@ -20768,7 +20768,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gemini-4-argon-low:agy:230",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/argon-low-qualify",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/argon-low-qualify",
         "evidence_id": "a082375db708b6d4031ee7850026e9d2b1cbbb1b60440389d1e355557122ce10",
         "evidence_store": {
           "event_id": 390,
@@ -21037,7 +21037,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gemini-4-argon-high:agy:231",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/argon-high-qualify",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/argon-high-qualify",
         "evidence_id": "91792d2eaac8a1dc3ab0c716e8f1f5c132ec88ca263489744e0b628ffe70a8a6",
         "evidence_store": {
           "event_id": 391,
@@ -21306,7 +21306,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gpt-6-luna:codex:299",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-medium/gpt-6-luna-medium-qualify",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-medium/gpt-6-luna-medium-qualify",
         "evidence_id": "2941cfacbbc38aed3643e83237ff65c9ff582172a8795710ba783009bd6fa5b2",
         "evidence_store": {
           "event_id": 462,
@@ -21589,7 +21589,7 @@
       "capability_score": 0.9583333333333334,
       "default_id": "official:implementer:gpt-6-luna:codex:300",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-low/gpt-6-luna-low-qualify",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-low/gpt-6-luna-low-qualify",
         "evidence_id": "c6fb70ec04b9fcf59a9b2a74476d69d21304f4a84b67914269f15ff0ad5a48d3",
         "evidence_store": {
           "event_id": 463,
@@ -21872,7 +21872,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gpt-6.1-sol:codex:302",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-sol61-high/gpt-6.1-sol-high-qualify",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-sol61-high/gpt-6.1-sol-high-qualify",
         "evidence_id": "e911eebdbb67793d6d6a4865993f17d2478e8a5f01295d920d19e9d04c851d91",
         "evidence_store": {
           "event_id": 465,
@@ -22155,7 +22155,7 @@
       "capability_score": 0.7083333333333334,
       "default_id": "official:implementer:claude-haiku-5-5:cc-shim:327",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-haiku-5-5-qualify",
+        "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-haiku-5-5-qualify",
         "evidence_id": "6d22fdb5ab18187a654793f0e0443ff50479c75489ab658c25e0c0e31c314baf",
         "evidence_store": {
           "event_id": 490,
@@ -22440,7 +22440,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:claude-sonnet-5-5:cc-shim:328",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-sonnet-5-5-qualify",
+        "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-sonnet-5-5-qualify",
         "evidence_id": "27d275d324fb7b4974210a5491b96c297065d4d551210c6ddf275e3d922e2139",
         "evidence_store": {
           "event_id": 491,
@@ -22725,7 +22725,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:claude-opus-5-5:cc-shim:329",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-opus-5-5-qualify",
+        "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-opus-5-5-qualify",
         "evidence_id": "d364bd031b4a605797b07424e2bf60fc33a4962b805ea20da6fc20f397bf6bc1",
         "evidence_store": {
           "event_id": 492,
@@ -23010,7 +23010,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:MiniMax-M3.1-Flash-Preview:cc-shim:330",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/MiniMax-M3.1-Flash-Preview-qualify",
+        "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/MiniMax-M3.1-Flash-Preview-qualify",
         "evidence_id": "5fe16fa4816785e5a50b5684417f7e5d093b3c9c10902469858124dd63eef2ec",
         "evidence_store": {
           "event_id": 493,
@@ -23300,7 +23300,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:MiniMax-M3.1-Flash:cc-shim:331",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-20-minimax-m31-flash-ga-qualify/implementer/MiniMax-M3.1-Flash-qualify",
+        "evidence_bundle": "evidence/2026-10-20-minimax-m31-flash-ga-qualify/implementer/MiniMax-M3.1-Flash-qualify",
         "evidence_id": "9405e39c1bad13e681d13d1ea4d4f204a93159c4cf6d26be534140f404c82dfa",
         "evidence_store": {
           "event_id": 494,
@@ -23590,7 +23590,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:kimi-code/k3.1-pro:kimi:338",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-implementer",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-implementer",
         "evidence_id": "b4d29ebb41115d1929f06534846d701881c41fbb9c3fc7d2707f2bb12de32326",
         "evidence_store": {
           "event_id": 501,
@@ -23875,7 +23875,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:opencode-go/beam-free:opencode:339",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-implementer",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-implementer",
         "evidence_id": "915c5fa3203affb53d94847f4947c107a3661d0a06c10523e1187006de1684fa",
         "evidence_store": {
           "event_id": 502,
@@ -24160,7 +24160,7 @@
       "capability_score": 1,
       "default_id": "official:implementer:gpt-6.1-terra:codex:352",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-implementer",
+        "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-implementer",
         "evidence_id": "e31f667bb618158a328d3a426a0bed266406d03d40c9778e00177d9a7cf81e59",
         "evidence_store": {
           "event_id": 515,
@@ -24472,7 +24472,7 @@
       "capability_score": 1,
       "default_id": "official:owner:kimi-code/k3.1-pro:kimi:341",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-owner",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-owner",
         "evidence_id": "f3f466b4a59e07444ccb0e2e3a9eaadfedc1a9da72f2084b5004991771bb0fe8",
         "evidence_store": {
           "event_id": 504,
@@ -24805,7 +24805,7 @@
       "capability_score": 1,
       "default_id": "official:owner:opencode-go/beam-free:opencode:342",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-owner",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-owner",
         "evidence_id": "074161093d141c6aaa13d24c2ba8f511aff39489e2c6d7bb876d3079f6369e06",
         "evidence_store": {
           "event_id": 505,
@@ -25138,7 +25138,7 @@
       "capability_score": 1,
       "default_id": "official:owner:opencode-go/longcat-2.0:opencode:343",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/longcat-owner",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/longcat-owner",
         "evidence_id": "166ba0f841dfd0af370ce9515eeb299906212125f51c92733f90ac4e2553aad6",
         "evidence_store": {
           "event_id": 506,
@@ -25471,7 +25471,7 @@
       "capability_score": 1,
       "default_id": "official:owner:gpt-6.1-terra:codex:353",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-owner",
+        "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-owner",
         "evidence_id": "01a8bf774254b067af124019be002fe4c41b2e62c95e841aa12efcd950357a9a",
         "evidence_store": {
           "event_id": 516,
@@ -25804,7 +25804,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:GLM-5.2:anthropic-compatible:139",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-17-roster-qualification/glm-qualify",
+        "evidence_bundle": "evidence/2026-08-17-roster-qualification/glm-qualify",
         "evidence_id": "1f9ee77ef189c489db04502ee7effe1354a5688855b9fb94cece3348ce21aac4",
         "evidence_store": {
           "event_id": 1,
@@ -26127,7 +26127,7 @@
       "capability_score": 0.9761904761904762,
       "default_id": "official:reviewer:GLM-5.3:anthropic-compatible:140",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-17-roster-qualification/glm53-qualify",
+        "evidence_bundle": "evidence/2026-08-17-roster-qualification/glm53-qualify",
         "evidence_id": "6eb1996328c86fce9ef8e5133c95e3c5a42ea7b040a68446e8e9868b1233f3a4",
         "evidence_store": {
           "event_id": 2,
@@ -26450,7 +26450,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gpt-5.6-sol:codex-cli:141",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-17-roster-qualification/sol-codex-qualify",
+        "evidence_bundle": "evidence/2026-08-17-roster-qualification/sol-codex-qualify",
         "evidence_id": "06be0b12dd4752e9f8bda4fbfc7fa97ed25ca76ec147cc96a1707763855b5d7b",
         "evidence_store": {
           "event_id": 5,
@@ -26767,7 +26767,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-haiku-5-5:claude-native:206",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/reviewer",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/reviewer",
         "evidence_id": "c024bb882fa52db07e87b5cef8d9d610f19aa63e9916982eb2188e21b362171b",
         "evidence_store": {
           "event_id": 354,
@@ -27084,7 +27084,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-sonnet-5-5:claude-native:209",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/reviewer",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/reviewer",
         "evidence_id": "7894509987ebf9ecfa166c3c32e12b5cbc95c823de8fbda3773b360c40b64727",
         "evidence_store": {
           "event_id": 355,
@@ -27401,7 +27401,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-opus-5-5:claude-native:212",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/reviewer",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/reviewer",
         "evidence_id": "5b1e6d48fe7a557c42878b60fb9161fdd238d15eeffd61a27c3d5ba6fb09bba6",
         "evidence_store": {
           "event_id": 356,
@@ -27718,7 +27718,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-opus-5-5:claude-native:215",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/reviewer",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/reviewer",
         "evidence_id": "40d58effeab042b50372ee1a7d973186ea594f663b04c281ecbdff1e1d869c99",
         "evidence_store": {
           "event_id": 369,
@@ -28035,7 +28035,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gemini-4-argon-low:agy:232",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-low",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-low",
         "evidence_id": "e9c49e4b70af4f1a4f43a7d87a03b4b2abed2bf416be7a88270838634459046c",
         "evidence_store": {
           "event_id": 392,
@@ -28352,7 +28352,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gemini-4-argon-high:agy:233",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-high",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-high",
         "evidence_id": "dde00eb76fc23b87baa58bb581205643853cc37dc161cb2a96902e41e53a1226",
         "evidence_store": {
           "event_id": 393,
@@ -28669,7 +28669,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:muse-spark-1.3-contributor:anthropic-compatible:278",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-low-reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-low-reviewer",
         "evidence_id": "b906e9df8ec96a431cbec03713935fa3d614e8354f380e13e34c9e7bcc78d1cf",
         "evidence_store": {
           "event_id": 441,
@@ -28986,7 +28986,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-sonnet-5-5:claude-native:279",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-high/reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-high/reviewer",
         "evidence_id": "526a2dc76a4cba14d795c016b9c8a8dc22bde41c69efb56c929c7be8e54c247d",
         "evidence_store": {
           "event_id": 442,
@@ -29303,7 +29303,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-opus-5-5:claude-native:280",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-high/reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-high/reviewer",
         "evidence_id": "9a197868d4953139a9ae3603e0e474b9708d31bc5dff2d2e7f5200b5837e13b7",
         "evidence_store": {
           "event_id": 443,
@@ -29620,7 +29620,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:muse-spark-1.3-contributor:anthropic-compatible:281",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-reviewer",
         "evidence_id": "d430b5003a2191b8d150c088fc76dd667521d6baa2b94e1a3e0bf74100af0f2a",
         "evidence_store": {
           "event_id": 444,
@@ -29937,7 +29937,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-haiku-5-5:claude-native:282",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-high/reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-high/reviewer",
         "evidence_id": "cc2384f4d9d4a533a38dd12fb6703dba15b38b364ced5b155609707e3a90a9fd",
         "evidence_store": {
           "event_id": 445,
@@ -30254,7 +30254,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-sonnet-5-5:claude-native:283",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-low/reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-low/reviewer",
         "evidence_id": "fd857e96eeecb224e5175ec4e8c64a14e1d3f18e2231debc597c94df329736fd",
         "evidence_store": {
           "event_id": 446,
@@ -30571,7 +30571,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-haiku-5-5:claude-native:284",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-low/reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-low/reviewer",
         "evidence_id": "208e50bc106f2a7e49eebeb3bb5b2c9ade7196e1936f0abbbbc3b6473874a920",
         "evidence_store": {
           "event_id": 447,
@@ -30888,7 +30888,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:claude-opus-5-5:claude-native:285",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-low/reviewer",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-low/reviewer",
         "evidence_id": "9adf8f69fb40767d6e365911bbe8d9fcef7cf735f92ac97e3c18ca576ee021b5",
         "evidence_store": {
           "event_id": 448,
@@ -31205,7 +31205,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gpt-5.6-sol:codex:286",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-5.6-sol-max",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-5.6-sol-max",
         "evidence_id": "b473060c1f16228cfd333170aff71f1973a2fc9d7d6dc9c070f1d28c6aff48a6",
         "evidence_store": {
           "event_id": 449,
@@ -31522,7 +31522,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gpt-6.1-sol:codex:288",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6.1-sol-low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6.1-sol-low",
         "evidence_id": "9e1675894ab48a057e91a9b74b4fa16407c90a27df95f84af06e97274de5fd7b",
         "evidence_store": {
           "event_id": 451,
@@ -31839,7 +31839,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gpt-6-astra:codex:289",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-astra-low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-astra-low",
         "evidence_id": "30ba90cda8531f43acff7e8d8cdb79ebd73ba7cdd27ec85bb29241164ef960df",
         "evidence_store": {
           "event_id": 452,
@@ -32156,7 +32156,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gpt-6-sol:codex:290",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-sol-low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-sol-low",
         "evidence_id": "c54aba60f098b08fc438749fa2f219f20ecf7a8cc88d976a7b17055596344f8e",
         "evidence_store": {
           "event_id": 453,
@@ -32473,7 +32473,7 @@
       "capability_score": 0.7619047619047619,
       "default_id": "official:reviewer:gpt-6-luna:codex:291",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-luna-low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-luna-low",
         "evidence_id": "c708c3ef795022b8c3bcbd0caf77508823b5751d197929c98130725cffb27f1f",
         "evidence_store": {
           "event_id": 454,
@@ -32790,7 +32790,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gemini-4-argon-low:agy:292",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-low",
         "evidence_id": "4f93c9ec314241f9daff0ff16e8cfddb1afc57126cd84b19d665aea05c6804b7",
         "evidence_store": {
           "event_id": 455,
@@ -33121,7 +33121,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:GLM-5.3:anthropic-compatible:293",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_low",
         "evidence_id": "601fad7c9c023d3bc600b459b48f73c6353ef5a8b6e8c98d2612c34bc9f1057b",
         "evidence_store": {
           "event_id": 456,
@@ -33452,7 +33452,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:GLM-5.3:anthropic-compatible:294",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_high",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_high",
         "evidence_id": "f6e1209db235ba144b3bbea2440d926878e6bbc5adc24a59713de5e7ca7ec198",
         "evidence_store": {
           "event_id": 457,
@@ -33783,7 +33783,7 @@
       "capability_score": 0.7857142857142857,
       "default_id": "official:reviewer:MiniMax-M3.1-Flash-Preview:anthropic-compatible:295",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_low",
         "evidence_id": "30fe551e377e478592fabab268ded43a6e6e3f991c06f3116f7ef95a0b4bcf8b",
         "evidence_store": {
           "event_id": 458,
@@ -34114,7 +34114,7 @@
       "capability_score": 0.7857142857142857,
       "default_id": "official:reviewer:MiniMax-M3.1-Flash-Preview:anthropic-compatible:296",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_high",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_high",
         "evidence_id": "181a77de06d7fd297d2a4984f67e4e0139e8981170928ede5b40ee172d8b7a25",
         "evidence_store": {
           "event_id": 459,
@@ -34445,7 +34445,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gemini-4-argon-high:agy:298",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-high",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-high",
         "evidence_id": "63d8ce1defd75f01f7eca8e94129b1944375246b512e54979d3a7c20c146bdfe",
         "evidence_store": {
           "event_id": 461,
@@ -34776,7 +34776,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:grok-4.7:grok:303",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-grok-4.7-low",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-grok-4.7-low",
         "evidence_id": "38d1f131c87bac7fda8eb6509317a223c48fc30bef60f9ebcb2a49923f5a8b27",
         "evidence_store": {
           "event_id": 466,
@@ -35107,7 +35107,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:kimi-code-k3:kimi:304",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k3-high",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k3-high",
         "evidence_id": "c858b9976cd534b206fdb53285703f603d626211b95302e2124764e51faec2af",
         "evidence_store": {
           "event_id": 467,
@@ -35447,7 +35447,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:kimi-k2.8-preview:kimi:307",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k28-high",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k28-high",
         "evidence_id": "73cb003c54c3d376cc851396dea9d9c308f28d33c865ffe0b99b601baa9a0289",
         "evidence_store": {
           "event_id": 470,
@@ -35787,7 +35787,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:opencode-go/beam-free:opencode:345",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-reviewer",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-reviewer",
         "evidence_id": "d674c1dd1bd21214c585625102f7b8bb19a886bfe998d3fd07626e2d07319858",
         "evidence_store": {
           "event_id": 508,
@@ -36120,7 +36120,7 @@
       "capability_score": 1,
       "default_id": "official:reviewer:gpt-6.1-terra:codex:354",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-reviewer",
+        "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-reviewer",
         "evidence_id": "06a92b3db28c09bc2598b51cc5b5c484b34b5671bd4aef634021bf98db70dc07",
         "evidence_store": {
           "event_id": 517,
@@ -36433,7 +36433,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:GLM-5.3:anthropic-compatible:142",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-08-18-verification-author-suite/dogfood",
+        "evidence_bundle": "evidence/2026-08-18-verification-author-suite/dogfood",
         "evidence_id": "d3d3f06ce6550ddbb823aae47d840bb298bdc0dc51583723aa278cbc62048a94",
         "evidence_store": {
           "event_id": 7,
@@ -36716,7 +36716,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:claude-haiku-5-5:claude-native:207",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/verification_author",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/verification_author",
         "evidence_id": "c6f6ac8b01e2d11c6871d6ff3b36c245b75164cab6cbb265e7d83abb03e83f50",
         "evidence_store": {
           "event_id": 362,
@@ -36993,7 +36993,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:claude-sonnet-5-5:claude-native:210",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/verification_author",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/verification_author",
         "evidence_id": "811a79d07733a20ac5f7c12c86d2be9aafaadeb134c8878f4fde0aaa1da8b63e",
         "evidence_store": {
           "event_id": 359,
@@ -37270,7 +37270,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:claude-opus-5-5:claude-native:213",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/verification_author",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/verification_author",
         "evidence_id": "fc536e6c01ea7a4ba681eec5ad5c1dd34725e1efe32113370aa2fe0bc7d7d59f",
         "evidence_store": {
           "event_id": 361,
@@ -37547,7 +37547,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:claude-opus-5-5:claude-native:216",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/verification_author",
+        "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/verification_author",
         "evidence_id": "9ece3ef81355f84097b617cc5cb09ce3f0852c85f82f09563452af301dcdad9e",
         "evidence_store": {
           "event_id": 372,
@@ -37824,7 +37824,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:gemini-4-argon-low:agy:234",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-low",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-low",
         "evidence_id": "215e54a30bc67b11db1327e74d51594afd8f646e3cf8344b18711100a76f2a85",
         "evidence_store": {
           "event_id": 394,
@@ -38101,7 +38101,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:gemini-4-argon-high:agy:235",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-high",
+        "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-high",
         "evidence_id": "ccc031babb01ad52bf820ed83ceb954427ce6d1478d333842964d1e7c2b8a664",
         "evidence_store": {
           "event_id": 395,
@@ -38378,7 +38378,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:muse-spark-1.3-contributor:anthropic-compatible:270",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-verification_author",
+        "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-verification_author",
         "evidence_id": "0b2c969c691a11c3afd235cc29e3293a0fcb1f9bea550f9ae6f105f5cdcf4c83",
         "evidence_store": {
           "event_id": 440,
@@ -38655,7 +38655,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:kimi-code/k3.1-pro:kimi:347",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-verification_author",
+        "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-verification_author",
         "evidence_id": "0b374a594ccfa59b8e287bdfed96a7890ecffbf9ad91657d49cb0dff4b29f1f8",
         "evidence_store": {
           "event_id": 510,
@@ -38948,7 +38948,7 @@
       "capability_score": 1,
       "default_id": "official:verification_author:gpt-6.1-terra:codex:355",
       "evidence_pointers": {
-        "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-verification_author",
+        "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-verification_author",
         "evidence_id": "c30f60b46f2cbed3b4dcc2c1ac1d1c150e7e02394479f88776ee6855b79166d3",
         "evidence_store": {
           "event_id": 518,

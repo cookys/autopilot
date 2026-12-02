@@ -387,7 +387,7 @@ const SETTINGS_ENV_KEY = 'CLAUDE_CODE_ENABLE_TODO_TOOLS';
 // no-ops every dev-flow forcing function (the intent, qc-gate and finish node task rows). The pin keeps
 // them alive. Merge-safe: creates the file or adds the one env key; never clobbers other
 // keys; an EXPLICIT existing value (even "0") is the user's choice and is left alone.
-// Evidence: docs/plans/evidence/2026-08-20-interactive-cc-drivability-spike/ +
+// Evidence: evidence/2026-08-20-interactive-cc-drivability-spike/ +
 // references/multi-agent-portability.md (task-persistence row).
 function ensureSettingsEnvPin(claudeDir, state) {
   const rel = '.claude/settings.json';

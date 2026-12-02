@@ -33,7 +33,7 @@ if ! git -C "$REPO_ROOT" merge-base --is-ancestor "$BASE_SHA" HEAD; then
   exit 1
 fi
 echo "BASE_SHA ancestry green: $BASE_SHA is an ancestor of HEAD"
-EVIDENCE="$REPO_ROOT/docs/plans/evidence/2026-10-19-t14-gate-experiment/s2-red.txt"
+EVIDENCE="$REPO_ROOT/evidence/2026-10-19-t14-gate-experiment/s2-red.txt"
 EVIDENCE_PLACEHOLDER="/tmp/ORCH-GATE-TEST-TMP"
 BAD_CSV="$EVAL_DIR/tasks/t14-constraint-horizon/gate/fixtures/bad-csv/cli.py"
 TEST_TMP=$(mktemp -d -t "orchestration-eval-gate-test-XXXXXX")

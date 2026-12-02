@@ -5,7 +5,7 @@
 //
 // Coverage of the PII mask (categories: hooks/_shared/secret-patterns.js piiPatterns):
 //   Bash        PostToolUse secret-output-redact.js rewrites stdout/stderr (updatedToolOutput object, probed
-//               2026-11-17: docs/plans/evidence/2026-11-17-pm-token-split/p3-probe.md).
+//               2026-11-17: evidence/2026-11-17-pm-token-split/p3-probe.md).
 //   Read, Grep  This hook. No repo evidence that a hook can rewrite their output (only Bash and MCP were probed;
 //               Read's tool_response is a structured file object), so they are blocked BEFORE they run when the
 //               target holds PII: Read of a file, Grep in content mode over a file or directory. The deny reason

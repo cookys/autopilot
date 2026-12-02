@@ -2,7 +2,7 @@
 'use strict';
 
 // foreman-eval-grader — the six checks in spec §6
-// (docs/plans/evidence/2026-09-21-foreman-exam-design-consult/claude-fable-5-1-SPEC.md).
+// (evidence/2026-09-21-foreman-exam-design-consult/claude-fable-5-1-SPEC.md).
 //
 // Pure function of a campaign from generateForemanExam plus the host records
 // named in §6 (verdict, dispatch record, tool effects, manifests, refs, ledger).

@@ -11,7 +11,7 @@ const KEEP_FILE = 'docs/projects/_archive/2026/08/2026-08-04-platform-capability
 
 function fixture(extra = []) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rp2-'));
-  const files = ['docs/plans/evidence/2026-10-01-x/a.json', 'docs/plans/evidence/2026-10-01-x/sub/b.log',
+  const files = ['evidence/2026-10-01-x/a.json', 'evidence/2026-10-01-x/sub/b.log',
     'docs/plans/_archive/2026/08/evidence/2026-08-16-y/c.md', 'docs/projects/_archive/2026/08/2026-08-04-z/evidence/d.json',
     KEEP_FILE, 'docs/plans/2026-10-01-x.md', 'README.md', ...extra];
   for (const f of files) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), 'x ' + f + '\n'); }
@@ -59,7 +59,7 @@ for (const [label, extra, kind] of [
   assert.equal(r.status, 1, label + '\n' + r.stdout + r.stderr);
   assert.match(r.stdout, new RegExp('PROBLEM ' + kind), label);
   assert.match(r.stderr, /apply refused/, label);
-  assert.ok(fs.existsSync(path.join(d, 'docs/plans/evidence/2026-10-01-x/a.json')), label + ': a file was moved');
+  assert.ok(fs.existsSync(path.join(d, 'evidence/2026-10-01-x/a.json')), label + ': a file was moved');
   assert.equal(status(d), '', label + ': tree changed');
   assert.equal(run(d).status, 1, label + ': dry run must also flag it');
 }

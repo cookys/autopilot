@@ -79,6 +79,8 @@ const CLOSER_SCAN_MAX = 64;
 function segments(text) {
   const out = [];
   let cur = '';
+  let curBlank = true; // amortised stand-in for cur.trim() === ''
+  const add = (extra) => { if (curBlank && extra.trim()) curBlank = false; cur += extra; };
   let q = null;
   const s = String(text);
   // `listStart`: index of the first segment of the current `;`/newline-delimited list. A single `&`
@@ -99,6 +101,7 @@ function segments(text) {
   const push = (bg, endsList = false, end = s.length) => {
     if (cur.trim()) { out.push({ text: cur.trim(), start: end - cur.length + (cur.length - cur.trimStart().length), bg, sub: subDepth > 0, pipe: pipeNext, cond: condNext, or: orNext, list: listN, lvl: lvlStack[lvlStack.length - 1], plvl: lvlStack.length > 1 ? lvlStack[lvlStack.length - 2] : null }); pipeNext = false; condNext = false; }
     cur = '';
+    curBlank = true;
     if (bg) {
       for (let k = listStart; k < out.length; k += 1) out[k].bg = true;
       // `{ a; } &`, `for …; do …; done &`, `if …; then …; fi &` — a closer segment pulls back to its
@@ -120,25 +123,25 @@ function segments(text) {
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
     if (q) {
-      if (c === '\\' && q === '"' && i + 1 < s.length) { cur += c + s[i + 1]; i += 1; continue; }
+      if (c === '\\' && q === '"' && i + 1 < s.length) { add(c + s[i + 1]); i += 1; continue; }
       if (c === q) q = null;
-      cur += c; continue;
+      add(c); continue;
     }
-    if (c === '\\' && i + 1 < s.length) { cur += c + s[i + 1]; i += 1; continue; }
-    if (c === "'" || c === '"') { q = c; cur += c; continue; }
-    if (c === '`') { bt = !bt; cur += c; continue; }
-    if (c === '(' && cur.trim() === '') { subDepth += 1; lvlN += 1; lvlStack.push(lvlN); continue; } // leading subshell paren
-    if (c === '(') { inner += 1; cur += c; continue; }
+    if (c === '\\' && i + 1 < s.length) { add(c + s[i + 1]); i += 1; continue; }
+    if (c === "'" || c === '"') { q = c; add(c); continue; }
+    if (c === '`') { bt = !bt; add(c); continue; }
+    if (c === '(' && curBlank) { subDepth += 1; lvlN += 1; lvlStack.push(lvlN); continue; } // leading subshell paren
+    if (c === '(') { inner += 1; add(c); continue; }
     if (c === ')') {
       if (inner > 0) inner -= 1;
       else if (subDepth > 0) { push(false, false, i); subDepth -= 1; lvlStack.pop(); continue; } // closes a subshell
-      cur += c; continue;
+      add(c); continue;
     }
     // Inside an unquoted `$( … )` or backtick pair the separators belong to that substitution: keep it one segment (it is
     // re-parsed on its own by expandSegments), otherwise `echo $(rail &)` would be torn apart.
-    if ((inner > 0 || bt) && (c === '\n' || c === ';' || c === '|' || c === '&')) { cur += c; continue; }
+    if ((inner > 0 || bt) && (c === '\n' || c === ';' || c === '|' || c === '&')) { add(c); continue; }
     if (c === '\n' || c === ';') { push(false, true, i); continue; }
-    if (c === '|' && s[i - 1] === '>') { cur += c; continue; } // `>|` clobber redirect, not a pipe
+    if (c === '|' && s[i - 1] === '>') { add(c); continue; } // `>|` clobber redirect, not a pipe
     if (c === '|') {
       push(false, false, i);
       if (s[i + 1] === '|') { i += 1; condNext = true; orNext = true; continue; } // `||`
@@ -148,10 +151,10 @@ function segments(text) {
     }
     if (c === '&') {
       if (s[i + 1] === '&') { push(false, false, i); i += 1; condNext = true; continue; }
-      if (s[i - 1] === '>' || s[i + 1] === '>') { cur += c; continue; } // `2>&1`, `&>file`
+      if (s[i - 1] === '>' || s[i + 1] === '>') { add(c); continue; } // `2>&1`, `&>file`
       push(true, true, i); continue;
     }
-    cur += c;
+    add(c);
   }
   push(false, true);
   return out;

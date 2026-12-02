@@ -77,7 +77,7 @@ e(Object.keys(map).every((k)=>tracked.has(k)),"every layout-map key is a tracked
 e(vals.every((v)=>!tracked.has(v)),"no destination is already tracked");
 e(plan.problems.length===0,"no internal problems");
 e(plan.renames===vals.length,"renames count equals map size");
-e(!Object.keys(map).some((k)=>k.startsWith("evidence/")),"P1 does not move docs/plans/evidence (P2)");
+e(!Object.keys(map).some((k)=>k.startsWith("docs/plans/evidence/")),"P1 does not move docs/plans/evidence (P2)");
 e(!("docs/scripts-inventory.md" in map),"F5: scripts-inventory.md stays");
 e(!Object.keys(map).some((k)=>/routing-successor/.test(k)),"D9.5: the four routing-successor files stay while the mission is routed to them")&&e(Object.keys(map).filter((k)=>/blind-review-2d-(snapshot|overlap)/.test(k)).length===6,"D9.5: the old 2-D snapshot graph is no longer routed, so its six files move by the ordinary rule");
 e(plan.registry_changes.exceptions_add.length===6&&plan.registry_changes.exceptions_add.every((x)=>x.rule>=6&&x.reason),"D9.5 four routing-successor + D10 two exceptions, each with a reason");

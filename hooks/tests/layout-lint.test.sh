@@ -12,12 +12,12 @@ R="$TEST_TMP/repo"
 git init -q "$R"
 git -C "$R" config core.hooksPath /dev/null
 git -C "$R" config commit.gpgsign false
-mkdir -p "$R/src" "$R/evidence/run1" "$R/docs/guide" "$R/tools/migrate" "$R/hooks"
+mkdir -p "$R/src" "$R/docs/plans/evidence/run1" "$R/docs/guide" "$R/tools/migrate" "$R/hooks"
 echo "# r" > "$R/README.md"
 echo "x" > "$R/src/a.js"
 echo "# plan" > "$R/docs/plans/p.md"
 echo "# guide" > "$R/docs/guide/g.md"
-echo "e" > "$R/evidence/run1/out.md"
+echo "e" > "$R/docs/plans/evidence/run1/out.md"
 echo "m" > "$R/tools/migrate/m.js"
 echo "h" > "$R/hooks/h.js"
 git -C "$R" add -A
@@ -168,10 +168,10 @@ node -e '
   const L = require(process.argv[1]);
   const a = L.rules({ activeOnly: true }).length, b = L.rules().length;
   if (a > b || b !== 8) { console.error("rule counts off", a, b); process.exit(1); }
-  if (L.allowlists().tools_subdirs.map((e) => e.name).join() !== "migrate") process.exit(1);
+  if (L.allowlists().tools_subdirs.map((e) => e.name).join() !== "migrate,release") process.exit(1);
   try { L.path("nope"); process.exit(1); } catch (e) { /* expected throw */ }
 ' "$LAYOUT"
-assert_eq "$?" "0" "api: 8 rules, tools/ opens only migrate, unknown key throws"
+assert_eq "$?" "0" "api: 8 rules, tools/ opens migrate and release, unknown key throws"
 
 # ── data files that cannot read the registry: sync-manifest triggers and serial-suites entries ──
 mkdir -p "$R/scripts" "$R/hooks/tests/lib"

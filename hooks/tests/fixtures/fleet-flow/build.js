@@ -460,6 +460,115 @@ function build(name, outdir) {
       rec.verdict = 'FIX-THEN-SHIP';
       rec.open_findings = [{ id: 'f1', severity: 'Major', disposition: 'verified' }];
       fs.writeFileSync(recPath, JSON.stringify(rec));
+    } else if (m === 'ruling-two-messages' || m === 'ruling-two-authorizes') {
+      const v2 = PLAN + 'repaired\n';
+      writePlanReview(path.join(receipts, 'plan-review'), {
+        planBody: PLAN,
+        findings: [{ id: 'b1', disposition: 'accepted_blocker' }],
+      });
+      git(repo, ['checkout', 'work']);
+      const abs = path.join(repo, ...planRel.split('/'));
+      fs.writeFileSync(abs, v2);
+      git(repo, ['add', planRel]);
+      git(repo, ['commit', '--amend', '-m', 'code']);
+      ctx.tip = git(repo, ['rev-parse', 'HEAD']).trim();
+      const old = ctx.merge;
+      git(repo, ['checkout', 'develop']);
+      git(repo, ['reset', '--hard', baseSha]);
+      git(repo, ['merge', '--no-ff', 'work', '-m', mergeMessage(TASK, true, true)]);
+      ctx.merge = git(repo, ['rev-parse', 'HEAD']).trim();
+      git(repo, ['update-ref', 'refs/remotes/origin/develop', ctx.merge]);
+      if (old && fs.existsSync(qcFile(repo, old))) fs.rmSync(qcFile(repo, old));
+      writeQc(repo, ctx.merge);
+      const planHex = sha(v2);
+      const pin = baseSha;
+      const p1 = git(repo, ['log', '-1', '--format=%P', ctx.merge]).trim().split(/\s+/)[0];
+      const pb = git(repo, ['merge-base', p1, ctx.tip]).trim();
+      fs.rmSync(path.join(receipts, 'code-review'), { recursive: true, force: true });
+      writeLedger(path.join(receipts, 'code-review'), repo, 'impl', pb, ctx.tip);
+      fs.writeFileSync(path.join(receipts, 'code-review', 'post-head-ledger.json'), JSON.stringify({
+        schema: 'post-head-ledger/1', phase: 'impl', reviewed_head: ctx.tip,
+        ruling: m === 'ruling-two-messages' ? 'R-PH' : 'R-1', commits: [],
+      }));
+      if (m === 'ruling-two-messages') {
+        fs.writeFileSync(path.join(receipts, 'task_result.txt'), `Ruling: R-PH\nRuling: R-PLAN\nUsed: e2e ${ctx.merge}\n`);
+        fs.writeFileSync(path.join(receipts, 'rulings.json'), JSON.stringify([
+          { id: 'R-PH', sender_is_pm: true, body: `Authorize: ${TASK} ${pin}\n` },
+          { id: 'R-PLAN', sender_is_pm: true, body: `Authorize: ${TASK} ${planHex}\n` },
+        ]));
+      } else {
+        fs.writeFileSync(path.join(receipts, 'task_result.txt'), `Ruling: R-1\nUsed: e2e ${ctx.merge}\n`);
+        fs.writeFileSync(path.join(receipts, 'rulings.json'), JSON.stringify([{
+          id: 'R-1', sender_is_pm: true,
+          body: `Authorize: ${TASK} ${pin}\nAuthorize: ${TASK} ${planHex}\n`,
+        }]));
+      }
+      fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'x\n');
+      git(repo, ['add', 'unrelated.txt']);
+      git(repo, ['commit', '-m', 'unrelated']);
+      git(repo, ['update-ref', 'refs/remotes/origin/develop', git(repo, ['rev-parse', 'HEAD']).trim()]);
+    } else if (m === 'qc-bundle-only' || m === 'qc-bundle-missing-file' || m === 'qc-bundle-wrong-head') {
+      const dir = path.join(receipts, 'qc-record');
+      fs.mkdirSync(dir, { recursive: true });
+      if (m === 'qc-bundle-only') {
+        fs.rmSync(qcFile(repo, ctx.merge), { force: true });
+        const runs = path.join(dir, 'qc-runs');
+        fs.mkdirSync(runs, { recursive: true });
+        fs.writeFileSync(path.join(runs, `${ctx.merge}.json`), JSON.stringify({
+          schema: 1, head: ctx.merge, suites: [{ path: 'hooks/tests/a.test.sh', rc: 0 }],
+        }));
+      } else if (m === 'qc-bundle-wrong-head') {
+        const runs = path.join(dir, 'qc-runs');
+        fs.mkdirSync(runs, { recursive: true });
+        fs.writeFileSync(path.join(runs, `${ctx.merge}.json`), JSON.stringify({
+          schema: 1, head: baseSha, suites: [{ path: 'hooks/tests/a.test.sh', rc: 0 }],
+        }));
+      }
+    } else if (m === 'qc-artifact-empty' || m === 'qc-artifact-malformed' || m === 'qc-artifact-empty-object' || m === 'qc-artifact-fail-verdict' || m === 'qc-artifact-wrong-tree' || m === 'qc-artifact-good') {
+      const cfg = path.join(repo, '.claude', 'qc-gate-config.md');
+      fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(/- evidence: \S+/, '- evidence: artifact'));
+      git(repo, ['add', '.claude/qc-gate-config.md']);
+      git(repo, ['commit', '-m', 'evidence artifact']);
+      const tree = git(repo, ['rev-parse', `${ctx.merge}^{tree}`]).trim();
+      const other = git(repo, ['rev-parse', `${baseSha}^{tree}`]).trim();
+      let body = '';
+      if (m === 'qc-artifact-malformed') body = '{';
+      else if (m === 'qc-artifact-empty-object') body = '{}\n';
+      else if (m === 'qc-artifact-fail-verdict') body = JSON.stringify({ verdict: 'FAIL' }) + '\n';
+      else if (m === 'qc-artifact-wrong-tree') body = JSON.stringify({ tree: other }) + '\n';
+      else if (m === 'qc-artifact-good') body = JSON.stringify({ verdict: 'PASS', tree }) + '\n';
+      const rel = path.join('.qc', `${ctx.merge}.verdict.json`);
+      fs.mkdirSync(path.join(repo, '.qc'), { recursive: true });
+      fs.writeFileSync(path.join(repo, rel), body);
+      git(repo, ['add', rel]);
+      git(repo, ['commit', '-m', 'qc artifact']);
+      git(repo, ['update-ref', 'refs/remotes/origin/develop', git(repo, ['rev-parse', 'HEAD']).trim()]);
+    } else if (m === 'octopus') {
+      git(repo, ['checkout', '-b', 'side3', baseSha]);
+      fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'scripts', 'b.js'), 'module.exports = 3;\n');
+      git(repo, ['add', 'scripts/b.js']);
+      git(repo, ['commit', '-m', 'unreviewed side']);
+      const third = git(repo, ['rev-parse', 'HEAD']).trim();
+      git(repo, ['checkout', 'develop']);
+      const ps = git(repo, ['log', '-1', '--format=%P', ctx.merge]).trim().split(/\s+/);
+      const tree = git(repo, ['rev-parse', `${ctx.merge}^{tree}`]).trim();
+      const neu = git(repo, ['commit-tree', tree, '-p', ps[0], '-p', ps[1], '-p', third, '-m', mergeMessage(TASK, true, true)]).trim();
+      const old = ctx.merge;
+      git(repo, ['reset', '--hard', neu]);
+      ctx.merge = neu;
+      git(repo, ['update-ref', 'refs/remotes/origin/develop', neu]);
+      if (old && fs.existsSync(qcFile(repo, old))) fs.rmSync(qcFile(repo, old));
+      writeQc(repo, neu);
+      writeUsed(receipts, neu, false);
+      git(repo, ['branch', '-D', 'side3']);
+    } else if (m === 'stages-out-of-order' || m === 'stages-loop-back') {
+      const stages = m === 'stages-out-of-order'
+        ? ['plan', 'plan-review', 'code-review', 'implement', 'verify', 'qc-gate', 'finish']
+        : ['plan', 'plan-review', 'implement', 'verify', 'code-review', 'implement', 'code-review', 'qc-gate', 'finish'];
+      fs.writeFileSync(path.join(receipts, 'task.json'), JSON.stringify({
+        stages: stages.map((fine) => ({ stage: fine, fine })),
+      }));
     } else throw new Error('unknown mutation ' + m);
   }
 

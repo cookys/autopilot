@@ -115,6 +115,14 @@ function variantHolds(v, fines) {
     if (walk[i] === 'research') continue;
     if (!fines.includes(walk[i])) return false;
   }
+  let prev = -1;
+  for (const n of walk) {
+    if (n === 'research') continue;
+    const i = fines.indexOf(n);
+    if (i === -1) continue;
+    if (i < prev) return false;
+    prev = i;
+  }
   return true;
 }
 
@@ -308,6 +316,8 @@ function main() {
           row5Preset = { status: 'fail', code: 'merge_not_on_target', detail: originName, event: ev };
         } else if (flags.tip && rev(repo, flags.tip) !== tip) {
           row5Preset = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'passed tip', event: ev };
+        } else if (big(size) ? parents.length !== 2 : (parents.length !== 1 && parents.length !== 2)) {
+          row5Preset = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'parent count', event: ev };
         } else if (big(size) && !urgent) {
           const p2 = parents[1];
           if (!p2 || p2 !== tip) row5Preset = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'second parent', event: ev };
@@ -414,22 +424,29 @@ function main() {
     } catch { return null; }
   }
 
-  function authorize(id) {
+  function authorizations(id) {
     const list = loadRulings();
     if (!list) return { code: 'missing' };
     const row = list.find((r) => r && r.id === id);
     if (!row) return { code: 'invented' };
     if (row.sender_is_pm !== true) return { code: 'sender' };
     const body = typeof row.body === 'string' ? row.body : '';
-    const m = /^Authorize:[ \t]+(\S+)[ \t]+([0-9a-fA-F]{40,64})[ \t]*$/m.exec(body);
-    if (!m) return { code: 'body' };
-    if (m[1] !== flags.task) return { code: 'task' };
-    return { hex: m[2].toLowerCase() };
+    const re = /^Authorize:[ \t]+(\S+)[ \t]+([0-9a-fA-F]{40,64})[ \t]*$/gm;
+    const hexes = [];
+    let sawTask = false;
+    let sawOther = false;
+    let m;
+    while ((m = re.exec(body))) {
+      if (m[1] !== flags.task) { sawOther = true; continue; }
+      sawTask = true;
+      hexes.push(m[2].toLowerCase());
+    }
+    if (!sawTask) return { code: sawOther ? 'task' : 'body' };
+    return { hexes };
   }
 
-  function rulingPointer() {
-    const m = /^Ruling:[ \t]*(\S+)/m.exec(readTaskResult());
-    return m ? m[1] : null;
+  function rulingPointers() {
+    return [...readTaskResult().matchAll(/^Ruling:[ \t]*(\S+)/gm)].map((m) => m[1]);
   }
 
   function fines() {
@@ -529,13 +546,9 @@ function main() {
     const blocked = Array.isArray(disp.findings) && disp.findings.some((f) => f && f.disposition === 'accepted_blocker');
     const planRel = planPath();
     if (blocked) {
-      const id = rulingPointer();
-      if (!id) return ['fail', 'plan_review_ruling_unresolvable', 'no Ruling pointer'];
-      const auth = authorize(id);
-      if (!auth.hex) return ['fail', 'plan_review_ruling_unresolvable', auth.code];
+      const ids = rulingPointers();
+      if (ids.length === 0) return ['fail', 'plan_review_ruling_unresolvable', 'no Ruling pointer'];
       const reviewed = String(artifact.plan_sha256 || '').toLowerCase();
-      if (auth.hex === reviewed) return ['fail', 'plan_review_unrepaired', 'unchanged plan'];
-      if (!planRel) return ['fail', 'plan_review_ruling_unresolvable', 'no plan path'];
       const b = phaseBase();
       const candidates = [];
       if (flags.plan && flags.plan !== 'plan-first') {
@@ -546,10 +559,22 @@ function main() {
         const span = linesOf(git(repo, ['rev-list', `${b}..${tip}`])) || [];
         candidates.push(...span);
       }
-      const bound = candidates.find((c) => blobHash(c, planRel) === auth.hex);
-      if (!bound) return ['fail', 'plan_review_ruling_unresolvable', 'sha'];
-      publishPlan(planRel, bound, auth.hex);
-      return ['pass', 'ok', 'ok'];
+      let unrepaired = false;
+      let code = 'body';
+      for (const id of ids) {
+        const auth = authorizations(id);
+        if (!auth.hexes) { code = auth.code; continue; }
+        for (const hex of auth.hexes) {
+          if (hex === reviewed) { unrepaired = true; continue; }
+          if (!planRel) { code = 'no plan path'; continue; }
+          const bound = candidates.find((c) => blobHash(c, planRel) === hex);
+          if (!bound) { code = 'sha'; continue; }
+          publishPlan(planRel, bound, hex);
+          return ['pass', 'ok', 'ok'];
+        }
+      }
+      if (unrepaired) return ['fail', 'plan_review_unrepaired', 'unchanged plan'];
+      return ['fail', 'plan_review_ruling_unresolvable', code];
     }
     if (artifact.verdict !== 'READY' && artifact.verdict !== 'CONDITIONAL') {
       return ['fail', 'plan_review_required', `verdict ${artifact.verdict}`];
@@ -622,16 +647,20 @@ function main() {
         let rulingId;
         try { rulingId = JSON.parse(fs.readFileSync(ph, 'utf8')).ruling; }
         catch (e) { return ['fail', 'code_review_receipt_missing', e.message]; }
-        const pointed = rulingPointer();
-        const id = typeof rulingId === 'string' && rulingId ? rulingId : pointed;
-        if (!id || (pointed && pointed !== id)) return ['fail', 'code_review_ruling_unresolvable', 'pointer'];
-        const auth = authorize(id);
-        if (!auth.hex) return ['fail', 'code_review_ruling_unresolvable', auth.code || 'ruling'];
-        const pinned = rev(repo, auth.hex);
-        const history = pinned ? linesOf(git(repo, ['rev-list', '--first-parent', target])) : null;
-        if (!pinned || !history || !history.includes(pinned)) {
-          return ['fail', 'code_review_ruling_unresolvable', 'sha'];
+        const pointed = rulingPointers();
+        const id = typeof rulingId === 'string' ? rulingId : '';
+        if (!id || !pointed.includes(id)) return ['fail', 'code_review_ruling_unresolvable', 'pointer'];
+        const auth = authorizations(id);
+        if (!auth.hexes) return ['fail', 'code_review_ruling_unresolvable', auth.code || 'ruling'];
+        const history = linesOf(git(repo, ['rev-list', '--first-parent', target]));
+        let pinned = null;
+        if (history) {
+          for (const hex of auth.hexes) {
+            const full = rev(repo, hex);
+            if (full && history.includes(full)) { pinned = full; break; }
+          }
         }
+        if (!pinned) return ['fail', 'code_review_ruling_unresolvable', 'sha'];
         args.push('--post-head-ledger', ph, '--post-head-target', pinned);
       }
     }
@@ -683,6 +712,24 @@ function main() {
     else add(6, ...row6(), ev);
   }
 
+  function verdictArtifactOk(sha) {
+    let text;
+    try { text = fs.readFileSync(path.join(repo, '.qc', `${sha}.verdict.json`), 'utf8'); }
+    catch { return false; }
+    let obj;
+    try { obj = JSON.parse(text); } catch { return false; }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    const hasV = Object.prototype.hasOwnProperty.call(obj, 'verdict');
+    const hasT = Object.prototype.hasOwnProperty.call(obj, 'tree');
+    if (!hasV && !hasT) return false;
+    if (hasV && obj.verdict !== 'PASS') return false;
+    if (hasT) {
+      const tree = git(repo, ['rev-parse', `${sha}^{tree}`]);
+      if (tree.status !== 0 || tree.stdout.trim() !== obj.tree) return false;
+    }
+    return true;
+  }
+
   function row6() {
     const base = phaseBase();
     if (!base || !merge) return ['fail', 'qc_outcome_refused', 'no phase base'];
@@ -694,6 +741,10 @@ function main() {
       '--rerun', 'sample',
     ];
     if (process.env.FLEET_FLOW_BUDGET_S) args.push('--budget-s', process.env.FLEET_FLOW_BUDGET_S);
+    const qcBundle = path.join(receipts, 'qc-record');
+    if (fs.existsSync(qcBundle) && fs.statSync(qcBundle).isDirectory()) {
+      args.push('--record-file', path.join(qcBundle, 'qc-runs', `${merge}.json`));
+    }
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-flow-'));
     const env = gitEnv();
     for (const k of ['CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'AUTOPILOT_PARENT_SESSION_ID']) delete env[k];
@@ -749,7 +800,7 @@ function main() {
     if (evidence === 'artifact' || evidence === 'either') {
       const shas = linesOf(git(repo, ['rev-list', `${base}..${merge}`]));
       if (!shas) die('rev-list failed');
-      artifactOk = shas.some((s) => fs.existsSync(path.join(repo, '.qc', `${s}.verdict.json`)));
+      artifactOk = shas.some((s) => verdictArtifactOk(s));
     }
     let ok = trailerOk;
     if (evidence === 'artifact') ok = artifactOk;

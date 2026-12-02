@@ -372,6 +372,90 @@
       "scenario": "urgent-finish",
       "mutations": ["fix-then-ship"],
       "expect": { "exit": 0, "allowed": true, "rows": { "7": ["pass", "ok"] } }
+    },
+    {
+      "name": "ruling-two-messages",
+      "scenario": "m-finish",
+      "mutations": ["ruling-two-messages"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "2": ["pass", "ok"], "3": ["pass", "ok"] } }
+    },
+    {
+      "name": "ruling-two-authorizes",
+      "scenario": "m-finish",
+      "mutations": ["ruling-two-authorizes"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "2": ["pass", "ok"], "3": ["pass", "ok"] } }
+    },
+    {
+      "name": "qc-bundle-only",
+      "scenario": "m-finish",
+      "mutations": ["qc-bundle-only"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "6": ["pass", "ok"] } }
+    },
+    {
+      "name": "qc-bundle-missing-file",
+      "scenario": "m-finish",
+      "mutations": ["qc-bundle-missing-file"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "6": ["fail", "qc_outcome_refused"] } }
+    },
+    {
+      "name": "qc-bundle-wrong-head",
+      "scenario": "m-finish",
+      "mutations": ["qc-bundle-wrong-head"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "6": ["fail", "qc_outcome_refused"] } }
+    },
+    {
+      "name": "qc-artifact-empty",
+      "scenario": "m-finish",
+      "mutations": ["qc-artifact-empty"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "6": ["fail", "qc_trailer_missing"] } }
+    },
+    {
+      "name": "qc-artifact-malformed",
+      "scenario": "m-finish",
+      "mutations": ["qc-artifact-malformed"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "6": ["fail", "qc_trailer_missing"] } }
+    },
+    {
+      "name": "qc-artifact-empty-object",
+      "scenario": "m-finish",
+      "mutations": ["qc-artifact-empty-object"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "6": ["fail", "qc_trailer_missing"] } }
+    },
+    {
+      "name": "qc-artifact-fail-verdict",
+      "scenario": "m-finish",
+      "mutations": ["qc-artifact-fail-verdict"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "6": ["fail", "qc_trailer_missing"] } }
+    },
+    {
+      "name": "qc-artifact-wrong-tree",
+      "scenario": "m-finish",
+      "mutations": ["qc-artifact-wrong-tree"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "6": ["fail", "qc_trailer_missing"] } }
+    },
+    {
+      "name": "qc-artifact-good",
+      "scenario": "m-finish",
+      "mutations": ["qc-artifact-good"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "6": ["pass", "ok"] } }
+    },
+    {
+      "name": "octopus-merge",
+      "scenario": "m-finish",
+      "mutations": ["octopus"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "5": ["fail", "merge_not_reviewed_tip"] } }
+    },
+    {
+      "name": "stages-out-of-order",
+      "scenario": "m-finish",
+      "mutations": ["stages-out-of-order"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "4": ["warn", "entry_stage_skipped"] } }
+    },
+    {
+      "name": "stages-loop-back",
+      "scenario": "m-finish",
+      "mutations": ["stages-loop-back"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "4": ["pass", "ok"] } }
     }
   ]
 }

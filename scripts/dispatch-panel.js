@@ -375,7 +375,7 @@ function extractDirectoryIdentifiers(doc) {
   visit(doc, true);
   // Emails and IPv4 addresses are identifiers wherever they sit, skipped subtrees included.
   for (const hit of JSON.stringify(doc).match(DIRECTORY_NET_RE) || []) names.add(hit);
-  return [...names].filter((n) => !DIRECTORY_GENERIC_WORDS.has(n.toLowerCase()));
+  return [...names].filter((n) => !DIRECTORY_GENERIC_WORDS.has(n));
 }
 
 function loadFleetIdentifiers() {

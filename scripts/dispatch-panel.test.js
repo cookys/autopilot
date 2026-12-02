@@ -1176,4 +1176,5 @@ test('identifier list keeps name-field identifiers and compound address prefixes
   has({ members: [{ info: { operator: { name: 'Patricia Quill' } } }] }, 'Patricia Quill');
   has({ members: [{ member: 'fleet--claude' }] }, 'fleet--claude');
   has({ members: [{ member: 'unlisted-service' }] }, 'unlisted-service');
+  has({ members: [{ member: 'FLEET' }] }, 'FLEET');
 });

@@ -43,8 +43,8 @@ const { gateStatus } = require('../scripts/lib/handoff-note-validate.js');
 const MAX_BLOCKS = 2;
 const NOTE_MAX_BLOCKS = 3; // seat store path: three blocks, then the gate writes a `model_note: missing` handoff and lets go
 const TIERS = ['t3', 't2']; // highest first
-const DEFAULT_HANGAR_ADDRESS = 'cookys/openclaw/hangar--claude';
-const DEFAULT_OPS_ADDRESS = 'cookys/openclaw/ops--claude';
+const DEFAULT_HANGAR_ADDRESS = 'cookys/cookys-ctl/hangar--claude';
+const DEFAULT_OPS_ADDRESS = 'cookys/cookys-ctl/ops--claude';
 const DISPATCH_TIMEOUT_MS = 20000;
 
 function mtimeMs(p) {

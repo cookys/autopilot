@@ -518,12 +518,42 @@ test('non-PM PreToolUse is silent', () => {
   assert.strictEqual(r.stdout, '');
 });
 
-test('receipt id alone does not pass a matching scope', () => {
+test('scope match without a forbid hit: the hook fills the compliance line and audits it', () => {
   const home = tmp();
   const r = run(HOOK_C, go(`核准搬遷用目錄打包。收據 ${TASK}`), {
     HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
   });
   const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, undefined);
+  const filled = out.hookSpecificOutput.updatedInput.task;
+  assert.match(filled, /^核准搬遷用目錄打包。收據 /);
+  assert.match(filled, /\nC-16c69c54-f2: 符合\(hook 代填\)$/);
+  const audit = fs.readFileSync(path.join(home, '.autopilot/pm-intake-c/autofill.jsonl'), 'utf8').trim().split('\n');
+  assert.strictEqual(audit.length, 1);
+  assert.deepStrictEqual(JSON.parse(audit[0]).filled, ['C-16c69c54-f2']);
+  // the filled text now passes on its own (idempotent: a resend is silent)
+  const again = run(HOOK_C, go(filled), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  assert.strictEqual(again.stdout, '');
+});
+
+test('negative control: a forbid hit still blocks and is never filled in', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准搬遷用 vzdump 整機備份'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  const out = JSON.parse(r.stdout);
   assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /C-16c69c54-f2: 符合/);
+  assert.strictEqual(out.hookSpecificOutput.updatedInput, undefined);
+  assert.strictEqual(fs.existsSync(path.join(home, '.autopilot/pm-intake-c/autofill.jsonl')), false);
+});
+
+test('a Bash close cannot be rewritten: it is denied with the missing lines listed', () => {
+  const home = tmp();
+  const bash = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'node scripts/open-decision.js close d-12345678 --note 搬遷用目錄打包' } };
+  const r = run(HOOK_C, bash, { HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home) });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /C-16c69c54-f2: 符合\(hook 代填\)/);
 });

@@ -214,6 +214,8 @@ function evaluate(input) {
   const scopes = new Set(scopesIn(plan, parsed.vocab));
   const bin = process.env.PM_ANSWER_LOOKUP_BIN || '';
   const cache = new Map();
+  const forbidHits = [];
+  const missing = [];
   for (const entry of parsed.entries) {
     if (!scopes.has(entry.scope)) continue;
     let matched = null;
@@ -223,13 +225,34 @@ function evaluate(input) {
     }
     if (matched) {
       if (bin && overrideOk(message, entry.ledger, bin, cache)) continue;
-      return deny(`約束 ${entry.id} 的禁止模式 \`${entry.forbid}\` 命中「${matched[0]}」。要放行請在 go 加上這一行：override:${entry.ledger}:<operator answer id>`);
+      forbidHits.push(`約束 ${entry.id} 的禁止模式 \`${entry.forbid}\` 命中「${matched[0]}」。要放行請在 go 加上這一行：override:${entry.ledger}:<operator answer id>`);
+      continue;
     }
-    if (!compliant(message, entry.id)) {
-      return deny(`約束 ${entry.id} 範圍相符但未命中禁止模式，go 少了這一行：${entry.id}: 符合`);
-    }
+    if (!compliant(message, entry.id)) missing.push(entry.id);
   }
-  return null;
+  // Only a forbid hit blocks, and every hit is listed at once. A scope-matched entry with no forbid hit needs only the
+  // compliance line, which the hook fills in itself (MCP message tools; a Bash close cannot be rewritten, so it lists the lines).
+  if (forbidHits.length) return deny(forbidHits.join('\n'));
+  if (missing.length === 0) return null;
+  const lines = missing.map((id) => `${id}: 符合(hook 代填)`);
+  const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  const field = input.tool_name === 'Bash' ? null : ['content', 'text', 'message', 'body', 'task'].find((k) => typeof toolInput[k] === 'string' && toolInput[k]);
+  if (!field) return deny(`go 少了約束符合行，請一次補齊：\n${lines.join('\n')}`);
+  auditFill(input, missing);
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      updatedInput: { ...toolInput, [field]: `${toolInput[field]}\n${lines.join('\n')}` },
+    },
+  };
+}
+
+function auditFill(input, ids) {
+  try {
+    const dir = process.env.PM_INTAKE_AUDIT_DIR || require('path').join(process.env.HOME || '.', '.autopilot', 'pm-intake-c');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(require('path').join(dir, 'autofill.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), tool: input.tool_name, session: input.session_id || null, filled: ids })}\n`);
+  } catch { /* audit is best-effort; the fill itself still happens */ }
 }
 
 function main() {

@@ -1044,6 +1044,14 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
   }
 });
 
+test('selectEngine emits reviewer_exclude only when role is implementer', () => {
+  const pace = priorityPace([paceRow('agy', 40, 50), paceRow('codex A', 40, 60)]);
+  const pick = (role) => selectEngine({ pace, role, checkEndpoint: allEndpointsReady });
+  assert.equal(Object.hasOwn(pick('implementer'), 'reviewer_exclude'), true);
+  assert.equal(Object.hasOwn(pick('reviewer'), 'reviewer_exclude'), false);
+  assert.equal(Object.hasOwn(pick('author'), 'reviewer_exclude'), false);
+});
+
 test('quota tie-breaks: score, slack, then configured priority; role model and family exclusions stay intact', () => {
   const pace = priorityPace([paceRow('agy', 40, 50), paceRow('codex A', 40, 60)]);
   const run = (role = 'implementer') => selectEngine({ pace, role, checkEndpoint: allEndpointsReady });

@@ -206,7 +206,7 @@ scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
   Equal scores prefer larger slack (`expected_pct - used_pct`), then the existing `priority.<role>`
   order. Alias pools use the same comparison. Priority, linear pace and `WARN_*_low` no longer
   override the score; `selected_by` is `quota_score`, `low_keys` is diagnostic, and `over_pace`
-  reports whether the winner's slack is below -10. `reviewer_exclude` still reports the winner's
+  reports whether the winner's slack is below -10. `reviewer_exclude` (implementer role only) still reports the winner's
   family keys.
 - **Ceiling**: `PACE_CEILING_PCT` in `scripts/lib/routing-table.json (pace)` defaults to **85**; an alternate
   roles config via `$AUTOPILOT_PACE_ROLES` can override it. Readings at or above it are excluded

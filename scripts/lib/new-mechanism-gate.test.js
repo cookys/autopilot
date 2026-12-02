@@ -210,6 +210,16 @@ test('fail-open (C1): a broken repo makes the gate pass, write a patrol notice a
   assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /"gate":"m6-merge-gate".*gate_error/);
 });
 
+test('PM ruling M6-1: an unreadable plan repo fails open with a patrol notice; a missing Plan still blocks', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
+  const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
+  const r = gate(c, { tip, receipt, planRepo: path.join(c.d, 'no-such-plan-repo'), extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.result, 'fail_open'); assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+  assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /plan_repo_unreadable/);
+  const r2 = gate(c, { tip, receipt, planRepo: path.join(c.d, 'no-such-plan-repo'), extra: withMsg(c, 'feat: no plan line\n') });
+  assert.strictEqual(r2.code, 1, JSON.stringify(r2));
+});
+
 // ---- negative controls: break a detector and the matching positive test must turn red ----
 function withBrokenConfig(mutate, scenario) {
   const saved = JSON.stringify(lib.DEFAULT_CONFIG);

@@ -253,7 +253,11 @@ function run(flags, env = process.env) {
     else if (isCommit(root, opts.tip)) opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
     res = evaluate(opts, env);
   } catch (e) {
-    if (e instanceof Block) res = { ...(e.result || {}), gate: GATE, result: 'block', reason: e.reason, detail: e.detail };
+    // PM ruling (M6-1): until the read-only plan mirror exists, an unreadable plan repo must not block our own merges.
+    if (e instanceof Block && e.reason === 'plan_repo_unreadable') {
+      stopLib.notifyPatrol(env, GATE, `plan_repo_unreadable: ${e.detail}`);
+      res = { ...(e.result || {}), gate: GATE, result: 'fail_open', reason: 'plan_repo_unreadable', detail: e.detail };
+    } else if (e instanceof Block) res = { ...(e.result || {}), gate: GATE, result: 'block', reason: e.reason, detail: e.detail };
     else { // C1: the gate itself broke -> pass and tell patrol
       stopLib.notifyPatrol(env, GATE, `gate_error: ${e && e.message}`);
       res = { gate: GATE, result: 'fail_open', reason: 'gate_error', detail: String(e && e.message).slice(0, 300) };

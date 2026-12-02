@@ -101,7 +101,7 @@
 | 段 | 內容 | 大小 | 上線日 | fleet 單號 | 依賴 | 驗收 |
 |---|---|---|---|---|---|---|
 | P0 | 量測腳本 `scripts/wasted-turns-report.js` 與測試；先跑本席，再發給各席各跑一次；排前 N 名 | M | 2026-11-22 | 待開 | 無 | 見 §5 |
-| P1 | 修前基準：各席對新窗口跑 P0 腳本，JSON 進 `evidence/2026-11-21-wasted-turns/`。只記新窗口，不回寫、不覆蓋 §0 的 511、約 98、19%、15、41、42，也不要求對上 98/511 | S | 2026-11-23 | 待開 | P0 | 每個參加席有一份已接受的基準檔；KR1 修前欄用新窗口 |
+| P1 | 修前基準：各席對新窗口跑 P0 腳本，JSON 進 `evidence/2026-11-21-wasted-turns/`。只記新窗口，不回寫、不覆蓋 §0 的 511、約 98、19%、15、41、42，也不要求對上 98/511 | S | 2026-11-23 | shipped f22f131da | P0 | 每個參加席有一份已接受的基準檔；KR1 修前欄用新窗口 |
 | P2 | 拒絕訊息附可貼指令（做法 (e)）：bash-launch-rules、dispatch-model-guard、fleet-send-work-order-guard、pii-read-guard、scheduled-wakeup-guard、foreman-guard、路徑與設定保護。spike 只試 bare-ls 能否改寫輸入；不能就維持 (e)。此 spike 是唯一可改判定的例外 | M | 2026-11-25 | 待開 | P1 | 該席 P1 基準檔已接受。每個被改的 hook 一個負控制；訊息中的指令被測試照字面執行並通過同一個 guard |
 | P3 | Stop hook 拒絕訊息（做法 (e)）：訊息附可直接照打的指令，allow/deny 不變 | M | 2026-11-26 | 01M7XQVBYG2Q8A4M6RFR8Z4MBR | P1 | 該席 P1 基準檔已接受。每個被改的 hook 一個負控制；訊息中的指令被測試照字面執行並通過同一個 guard。既有 allow/deny 測試仍為原判定 |
 | P4 | 查 help 的來源：`scripts/open-decision.js`、`decision-ledger.js`、`request-decision.js`、`run-ledger.sh` 的用法錯誤印完整範例；新增 `scripts/brief-head.sh`（做法 (c)；訊息列為 (e)） | S | 2026-11-27 | 待開 | P1 | 該席 P1 基準檔已接受。缺必填欄位時輸出含完整範例且退出碼固定；測試把該範例照字面執行，須通過剛才拒絕它的同一支腳本並以成功退出碼結束 |

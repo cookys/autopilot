@@ -1,13 +1,16 @@
 'use strict';
 
 // Logic for the implementer default route (applied by hooks/dispatch-model-guard.js).
-// Reads only: the session-mode markers and the git toplevel of the dispatch cwd.
+// The engine comes from ./implementer-pick.js (pool readings); this file also reads the
+// session-mode markers and the git toplevel of the dispatch cwd.
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { headLines } = require('./brief-head.js');
+const { pickImplementer } = require('./implementer-pick.js');
 
-const ROUTE_MARKER = 'Implementer-route: grok-4.7 (effort low) via scripts/dispatch-author.sh --runner grok';
+const ROUTE_MARKER = 'Implementer-route:';
+const ROUTED_RE = /^Implementer-route: /m;
 
 const READ_ONLY_TYPES = new Set([
   'probe',
@@ -57,7 +60,7 @@ function isReadOnlyType(subagentType) {
 
 // Already routed, or the brief names its own runner route.
 function alreadyRouted(prompt) {
-  if (prompt.indexOf(ROUTE_MARKER) !== -1) return true;
+  if (ROUTED_RE.test(prompt)) return true;
   if (prompt.indexOf('dispatch-hetero.sh') !== -1) return true;
   return prompt.indexOf('dispatch-author.sh') !== -1 && RUNNER_RE.test(prompt);
 }
@@ -96,18 +99,47 @@ function withSonnetHeader(prompt) {
   return lines.join('\n');
 }
 
-function routeBlock() {
+// Lane for the data-class gate: the brief's Lane field, else AUTOPILOT_LANE, else the
+// ~/projects/<repo>[-dev] directory of the dispatch cwd. None = unregistered = private.
+function readLane(prompt, cwd, env) {
+  for (const line of headLines(prompt, 10)) {
+    for (const field of String(line).split('|')) {
+      const match = field.trim().match(/^Lane:\s*([A-Za-z0-9][\w.-]*)/);
+      if (match) return match[1];
+    }
+  }
+  if (env.AUTOPILOT_LANE) return env.AUTOPILOT_LANE.trim();
+  const dir = /\/projects\/([a-z0-9][a-z0-9._-]*?)(?:-dev)?(?:\/|$)/.exec(cwd || '');
+  return dir ? dir[1] : '';
+}
+
+const OPT_OUT = '(To opt out, the dispatcher adds a line starting with "Implementer-exception:" followed by a reason, e.g. 3D/visual work that uses other engines.)';
+
+function routeBlock({ engine, reason }) {
+  if (!engine) {
+    return [
+      `${ROUTE_MARKER} sonnet (FALLBACK: no pool engine has readable headroom)`,
+      `Implementer-route-reason: ${reason}`,
+      'Write the code yourself. Do not re-delegate this task through another Agent dispatch. Say in your report that this was the sonnet fallback and repeat the reason.',
+      OPT_OUT,
+    ].join('\n');
+  }
+  const { runner, model, effort } = engine;
+  const effortArg = effort ? ` --effort ${effort}` : '';
   return [
-    ROUTE_MARKER,
-    'You are the foreman: grok-4.7 (effort low) writes the code. Do not re-delegate this task through another Agent dispatch.',
-    'grok runs read-only in an empty directory and only returns text: it cannot see or edit the repo. Write a separate prompt file, without this routing block, containing the task and the file contents it needs.',
-    'Run `scripts/dispatch-author.sh --runner grok --model grok-4.7 --effort low --fleet-task <this brief\'s Fleet-Task id> --prompt-file <that prompt file>` (resolve the script from the autopilot plugin root; see references/hetero-dispatch.md), then apply the returned text, test and review it yourself.',
+    `${ROUTE_MARKER} ${model}${effort ? ` (effort ${effort})` : ''} via scripts/dispatch-author.sh --runner ${runner}`,
+    `Implementer-route-reason: ${reason}`,
+    `You are the foreman: ${model} writes the code. Do not re-delegate this task through another Agent dispatch.`,
+    `${runner} runs read-only on this rail and only returns text: it cannot edit the repo, so treat it as running in an empty directory that cannot see the repo. Write a separate prompt file, without this routing block, containing the task and the file contents it needs.`,
+    `Run \`scripts/dispatch-author.sh --runner ${runner} --model ${model}${effortArg} --fleet-task <this brief's Fleet-Task id> --prompt-file <that prompt file>\` (resolve the script from the autopilot plugin root; see references/hetero-dispatch.md), then apply the returned text, test and review it yourself.`,
     'If the rail refuses (e.g. a precondition) twice, write the code yourself and say so in your report.',
-    'The final report states whether grok wrote the code.',
-    '(To opt out, the dispatcher adds a line starting with "Implementer-exception:" followed by a reason, e.g. 3D/visual work that uses other engines.)',
+    `The final report states whether ${model} wrote the code.`,
+    OPT_OUT,
   ].join('\n');
 }
 
+// Returns the rewritten tool_input, or null. The non-enumerable `route` property carries the
+// choice for the hook's advisory and ledger row and never reaches updatedInput.
 function implementerRoute(toolInput, { cwd = null, env = process.env } = {}) {
   try {
     if (!isPlainObject(toolInput)) return null;
@@ -120,10 +152,12 @@ function implementerRoute(toolInput, { cwd = null, env = process.env } = {}) {
     if (alreadyRouted(prompt)) return null;
     if (SETS_MANAGED_MARKER_RE.test(prompt)) return null;
     if (cwd && managedMarkerActive(cwd, env)) return null;
-    return Object.assign({}, toolInput, {
+    const picked = pickImplementer({ lane: readLane(prompt, cwd, env), env });
+    const routed = Object.assign({}, toolInput, {
       model: 'sonnet',
-      prompt: withSonnetHeader(prompt) + '\n\n' + routeBlock(),
+      prompt: withSonnetHeader(prompt) + '\n\n' + routeBlock(picked),
     });
+    return Object.defineProperty(routed, 'route', { value: picked });
   } catch (err) {
     return null;
   }

@@ -497,10 +497,67 @@ function reportRelatedCards(cwd, closedEntry) {
 // The card `id` across every scope file: { file, entry } or null, using the same pickCards winner as `show --id`.
 // `{ all: true }` finds the winner in any state (show --id, done, close --dispatched*, backfill); `{ live: true }` returns it unless closed; default returns it only when open.
 let strayFallbackCwd = null; // set by main(): the process-cwd repo searched after the marker repo (cards stranded there)
+let siblingCloseSearch = false; // set by main(): close/done only, and reset on every other call
+
+// Another ledger in the same decisions directory. Counted only when it parses, schema matches, both identity
+// fields are strings, and scopeKeyOf(project_key, root) is the file name. A name that disagrees is ignored.
+function readSiblingLedger(file) {
+  try {
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!v || typeof v !== 'object' || v.schema !== SCHEMA || !Array.isArray(v.decisions)) return null;
+    if (typeof v.project_key !== 'string' || typeof v.repo_identity !== 'string') return null;
+    if (scopeKeyOf(v.project_key, v.root_run_id || null) !== path.basename(file, '.json')) return null;
+    return v;
+  } catch (_error) {
+    return null;
+  }
+}
+
+// Hits for `id` in every other *.json of this decisions dir. Live copies under two project_keys (or one key whose
+// live files do not share a repo_identity, so they are not simple copies) refuse: exit 2, nothing written.
+function siblingHitsForClose(cwd, id) {
+  const sf = scopeFile(cwd, null);
+  if (!sf) return [];
+  const own = new Set(listScopeFiles(sf.dir, sf.scope.project_key));
+  let names = [];
+  try { names = fs.readdirSync(sf.dir); } catch (_error) { return []; }
+  const hits = [];
+  for (const n of names.sort()) {
+    if (!n.endsWith('.json')) continue;
+    const file = path.join(sf.dir, n);
+    if (own.has(file)) continue;
+    const v = readSiblingLedger(file);
+    if (!v) continue;
+    for (const e of v.decisions) {
+      if (e && e.id === id) hits.push({ file, e, project_key: v.project_key, repo_identity: v.repo_identity });
+    }
+  }
+  const liveByKey = new Map();
+  for (const h of hits) {
+    if (isClosedEntry(h.e)) continue;
+    if (!liveByKey.has(h.project_key)) liveByKey.set(h.project_key, []);
+    if (!liveByKey.get(h.project_key).includes(h.file)) liveByKey.get(h.project_key).push(h.file);
+  }
+  const refuse = (files) => {
+    process.stderr.write(`open-decision: ${files.slice().sort().join(' ')} hold live ${id}; nothing written\n`);
+    process.exit(2);
+  };
+  if (liveByKey.size > 1) refuse([...liveByKey.values()].flat());
+  if (liveByKey.size === 1) {
+    const files = [...liveByKey.values()][0];
+    if (files.length > 1) {
+      const idents = new Set(hits.filter((h) => files.includes(h.file) && !isClosedEntry(h.e)).map((h) => h.repo_identity));
+      if (idents.size !== 1) refuse(files);
+    }
+  }
+  return hits.map(({ file, e }) => ({ file, e }));
+}
+
 function findCard(cwd, id, opts) {
   const hitsIn = (dir) => projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
   let hits = hitsIn(cwd);
   if (!hits.length && strayFallbackCwd) hits = hitsIn(strayFallbackCwd);
+  if (!hits.length && siblingCloseSearch) hits = siblingHitsForClose(cwd, id);
   const w = pickCards(hits)[0];
   if (!w) return null;
   if (opts && opts.all) return { file: w.file, entry: w.e };
@@ -555,7 +612,22 @@ function findRecentRepeat(cwd, question, executor, nowMs) {
 // with the same closing fields (`closed_at`, `closed_via`, etc.) so per-file readers and `show --all` never disagree.
 function closeStaleCopies(cwd, id, winnerFile, patch) {
   const closedPatch = { ...patch, status: 'closed', reask_at: undefined };
-  for (const file of projectScopeFiles(cwd, { live: true })) {
+  const files = new Set(projectScopeFiles(cwd, { live: true }));
+  if (siblingCloseSearch) {
+    const winner = readSiblingLedger(winnerFile);
+    const sf = scopeFile(cwd, null);
+    if (winner && sf) {
+      let names = [];
+      try { names = fs.readdirSync(sf.dir); } catch (_error) { names = []; }
+      for (const n of names) {
+        if (!n.endsWith('.json')) continue;
+        const file = path.join(sf.dir, n);
+        const v = readSiblingLedger(file);
+        if (v && v.project_key === winner.project_key) files.add(file);
+      }
+    }
+  }
+  for (const file of files) {
     if (file === winnerFile) continue;
     const r = patchDecision(file, id, closedPatch, { any: true, isOurs: (e) => !isClosedEntry(e) });
     if (r.status === 'error') return r;
@@ -1105,6 +1177,7 @@ function decideCardShapeError(args, ex, options) {
 }
 
 function main(argv) {
+  siblingCloseSearch = false;
   // Help only in the command slot or right after it; elsewhere `--help` may be a flag's value.
   const helpAt = argv[0] && !argv[0].startsWith('-') ? 1 : 0;
   if (argv[helpAt] === '--help' || argv[helpAt] === '-h') { usage(undefined, process.stdout); return 0; }
@@ -1128,6 +1201,7 @@ function main(argv) {
   if (args.error) return usage(args.error);
   if (tk.target !== undefined) args.target = tk.target;
   const cmd = args._[0];
+  siblingCloseSearch = cmd === 'close' || cmd === 'done';
   if (kd.due !== undefined && cmd !== 'open') return usage('--due is an `open` argument');
   if (args.attachments.length > 0 && cmd !== 'open') return usage('--attach is only an open argument');
   if (args.extra['not-answered-before'] !== undefined && cmd !== 'open') return usage('--not-answered-before is an `open` argument');

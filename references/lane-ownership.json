@@ -13,7 +13,7 @@
       "lane": "autopilot",
       "member": "autopilot--claude",
       "paths": ["hooks/", "scripts/", "skills/", "references/", "docs/dev/"],
-      "topics": ["hook", "dispatch", "handoff", "check script", "檢查腳本", "gate", "閘", "backlog", "dev-flow", "release", "版號", "fleet task", "判定規則"]
+      "topics": ["hook", "dispatch", "handoff", "check script", "檢查腳本", "gate", "閘", "backlog", "dev-flow", "release", "版號", "fleet task", "判定規則", "open-decision", "open-decision.js", "ledger", "帳本", "panegap"]
     }
   ]
 }

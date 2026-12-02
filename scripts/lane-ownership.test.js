@@ -27,3 +27,17 @@ test('CLI exit codes: misroute 2, ok 0, usage 1', () => {
   assert.strictEqual(spawnSync('node', [bin, 'check', '--lane', 'codeforge', '--text', K6]).status, 0);
   assert.strictEqual(spawnSync('node', [bin]).status, 1);
 });
+test('open-decision ledger close is autopilot even when the text also says pane and 待決', () => {
+  const t = 'open-decision.js close：卡在別的 ledger 時回 not open；確認 pane 的 待決 不再計數';
+  assert.strictEqual(check(T, 'autopilot', t).verdict, 'ok');
+  const c = check(T, 'codeforge', t);
+  assert.strictEqual(c.verdict, 'misroute');
+  assert.strictEqual(c.owner, 'autopilot');
+});
+test('a real UI ask stays with codeforge', () => {
+  const t = '待決 pane 版面調整，console 畫面要實拍';
+  assert.strictEqual(check(T, 'codeforge', t).verdict, 'ok');
+  const a = check(T, 'autopilot', t);
+  assert.strictEqual(a.verdict, 'misroute');
+  assert.strictEqual(a.owner, 'codeforge');
+});

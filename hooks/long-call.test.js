@@ -80,3 +80,14 @@ test('agent negative controls do not deny', () => {
     assert.notStrictEqual(decision(r), 'deny', r.stdout + r.stderr);
   }
 });
+
+test('opted-out non-base seat exits without waiting for stdin EOF', async () => {
+  const { spawn } = require('node:child_process');
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_BASH_TEST_TIMEOUT: '0' };
+  const child = spawn(process.execPath, [require('node:path').join(__dirname, 'bash-test-timeout-guard.js')], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+  const code = await new Promise((resolve) => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('hung'); }, 5000);
+    child.on('exit', (c) => { clearTimeout(timer); resolve(c); });
+  });
+  require('node:assert').strictEqual(code, 0);
+});

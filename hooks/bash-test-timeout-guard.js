@@ -14,6 +14,7 @@ const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
 const { enforceFromReached } = require('./lib/enforce-from.js');
 const { longCallDeny } = require('./_shared/long-call.js');
+const { isNeverAskSeat } = require('./lib/ask-guard.js');
 const ENFORCE_FROM = '2026-11-25T00:00:00+08:00';
 
 function readStdin() {
@@ -133,6 +134,9 @@ function checkCommand(command) {
 }
 
 function main() {
+  // Opted out and not a base seat: leave before reading stdin (B8 only applies to base seats).
+  if (process.env.AUTOPILOT_BASH_TEST_TIMEOUT === '0' && !isNeverAskSeat(process.env)) process.exit(0);
+
   let input;
   try {
     const raw = readStdin();

@@ -9,7 +9,7 @@
  *
  * Flow (fail-closed before any disk write or model call):
  *   1. Read F once into memory; empty, binary, or unreadable -> exit 4.
- *   2. Run `fleet directory` (10 s timeout) to collect courier, member, and host names;
+ *   2. Run `fleet directory` (10 s timeout) to collect full member (--), host, account names, IPv4, e-mail;
  *      non-zero exit, timeout, parse failure, or zero names -> exit 4.
  *   3. Scan in-memory prompt with `ar-redact.js`, `personal-data-redact.js` /
  *      `personal-data-patterns.js` (leak-guard host/LAN/email/home/secret rules), and
@@ -305,9 +305,8 @@ function readPromptOnce(promptFile) {
   return text;
 }
 
-const DIRECTORY_ID_KEYS = new Set([
-  'member', 'courier', 'namespace', 'host', 'hostname', 'name', 'address',
-]);
+// Outbound identifier list (PM ruling): full member names (containing --), host names (even ordinary
+// words), account names (namespace/account, which holds the operator's handle), IPv4 and e-mail.
 const DIRECTORY_SKIP_KEYS = new Set([
   'labels', 'channels', 'message_kinds', 'state', 'liveness', 'schema',
   'courier_online', 'tasks',
@@ -320,53 +319,151 @@ const DIRECTORY_STRUCTURAL_KEYS = new Set([
   ...DIRECTORY_SKIP_KEYS,
   'info', 'declared', 'observed',
 ]);
-
+const DIRECTORY_HOST_FIELDS = new Set(['courier', 'host', 'hostname']);
+const DIRECTORY_ACCOUNT_FIELDS = new Set(['namespace', 'account']);
+const DIRECTORY_MEMBER_FIELDS = new Set(['member', 'address']);
+const DIRECTORY_NAME_PARENTS = new Set(['declared', 'observed']);
 function extractDirectoryIdentifiers(doc) {
   if (doc === null || typeof doc !== 'object') return null;
   const names = new Set();
-  const add = (val) => {
+
+  const push = (val) => {
     if (typeof val !== 'string') return;
     const s = val.trim();
+    if (s.length >= 2) names.add(s);
+  };
+
+  const scanNet = (val) => {
+    if (typeof val !== 'string') return;
+    const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+    const ipRe = /(?<![0-9])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?![0-9])/g;
+    let m;
+    while ((m = emailRe.exec(val)) !== null) push(m[0]);
+    while ((m = ipRe.exec(val)) !== null) push(m[0]);
+  };
+
+  const handleAt = (raw) => {
+    const s = raw.trim();
+    const at = s.indexOf('@');
+    if (at < 0) return;
+    const left = s.slice(0, at).trim();
+    const right = s.slice(at + 1).trim();
+    push(left);
+    push(right);
+    push(s);
+  };
+
+  const classify = (raw, plainRole) => {
+    if (typeof raw !== 'string') return;
+    const s = raw.trim();
     if (s.length < 2) return;
-    names.add(s);
-    const segments = s.split(/[/@]+/);
-    if (segments.length > 1) {
-      for (const seg of segments) {
-        const part = seg.trim();
-        if (part.length >= 2) names.add(part);
-      }
+    if (s.includes('/')) {
+      const parts = s.split('/').map((p) => p.trim()).filter((p) => p.length > 0);
+      const positional = parts.length === 3;
+      parts.forEach((p, i) => {
+        if (p.includes('@')) {
+          handleAt(p);
+          return;
+        }
+        if (p.includes('--')) push(p);
+        if (positional) {
+          if (i === 0 || i === 1) push(p);
+          return;
+        }
+        if (plainRole === 'host' || plainRole === 'name') push(p);
+        else if (plainRole === 'account' && i === 0) push(p);
+      });
+      return;
+    }
+    if (s.includes('@')) {
+      handleAt(s);
+      return;
+    }
+    if (plainRole === 'member') {
+      if (s.includes('--')) push(s);
+      return;
+    }
+    push(s);
+  };
+
+  const walkNetOnly = (node) => {
+    if (typeof node === 'string') {
+      scanNet(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walkNetOnly(item);
+      return;
+    }
+    if (!node || typeof node !== 'object') return;
+    for (const [k, v] of Object.entries(node)) {
+      scanNet(k);
+      walkNetOnly(v);
     }
   };
-  const visit = (node, allowStringItems = false) => {
+
+  const walk = (node, parentKey, topLevel) => {
+    if (typeof node === 'string') {
+      scanNet(node);
+      return;
+    }
     if (Array.isArray(node)) {
       for (const item of node) {
-        if (allowStringItems && typeof item === 'string') add(item);
-        else visit(item);
+        if (typeof item === 'string') {
+          scanNet(item);
+          if (topLevel) classify(item, 'host');
+        } else {
+          walk(item, parentKey, false);
+        }
       }
       return;
     }
     if (!node || typeof node !== 'object') return;
     for (const [k, v] of Object.entries(node)) {
       const lower = k.toLowerCase();
-      if (DIRECTORY_SKIP_KEYS.has(lower)) continue;
-      if (DIRECTORY_ID_KEYS.has(lower)) {
-        if (typeof v === 'string') add(v);
-        else if (v && typeof v === 'object') visit(v, true);
+      scanNet(k);
+      if (DIRECTORY_SKIP_KEYS.has(lower)) {
+        walkNetOnly(v);
         continue;
       }
-      if (DIRECTORY_CONTAINER_KEYS.has(lower) && v && typeof v === 'object' && !Array.isArray(v)) {
-        for (const [mapKey, mapVal] of Object.entries(v)) {
-          if (!DIRECTORY_STRUCTURAL_KEYS.has(mapKey.toLowerCase()) && !Array.isArray(mapVal)) {
-            add(mapKey);
+      const hostContainer = lower !== 'members' && DIRECTORY_CONTAINER_KEYS.has(lower);
+      const memberContainer = lower === 'members';
+      if (typeof v === 'string') {
+        scanNet(v);
+        if (DIRECTORY_HOST_FIELDS.has(lower) || hostContainer) classify(v, 'host');
+        else if (DIRECTORY_ACCOUNT_FIELDS.has(lower)) classify(v, 'account');
+        else if (DIRECTORY_MEMBER_FIELDS.has(lower) || memberContainer) classify(v, 'member');
+        else if (lower === 'name' && DIRECTORY_NAME_PARENTS.has(parentKey)) classify(v, 'name');
+      } else if (Array.isArray(v)) {
+        let role = null;
+        if (memberContainer || DIRECTORY_MEMBER_FIELDS.has(lower)) role = 'member';
+        else if (hostContainer || DIRECTORY_HOST_FIELDS.has(lower)) role = 'host';
+        else if (DIRECTORY_ACCOUNT_FIELDS.has(lower)) role = 'account';
+        for (const item of v) {
+          if (typeof item === 'string') {
+            scanNet(item);
+            if (role) classify(item, role);
+          } else {
+            walk(item, lower, false);
           }
-          if (mapVal && typeof mapVal === 'object') visit(mapVal);
         }
-        continue;
+      } else if (v && typeof v === 'object') {
+        if (hostContainer || memberContainer) {
+          const role = memberContainer ? 'member' : 'host';
+          for (const [mk, mv] of Object.entries(v)) {
+            const ml = mk.toLowerCase();
+            scanNet(mk);
+            if (!DIRECTORY_STRUCTURAL_KEYS.has(ml)) classify(mk, role);
+            walk(mv, ml, false);
+          }
+        } else {
+          walk(v, lower, false);
+        }
       }
-      if (v && typeof v === 'object') visit(v, DIRECTORY_CONTAINER_KEYS.has(lower));
     }
   };
-  visit(doc, true);
+
+  walk(doc, null, true);
   return [...names];
 }
 

@@ -575,7 +575,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record operator-quote-source-guard owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record operator-quote-source-guard owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-backlog-stop-gate",
             "timeout": 70,
             "onFailure": "continue"
           }

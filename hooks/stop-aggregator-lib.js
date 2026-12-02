@@ -34,10 +34,11 @@ const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
 
 // Registration order = hooks/hooks.json order of the argv stems = this order (check-hook-inventory reads this literal
 // and verifies it). Class order is the merge order: safety (a leak/forgery/credential class) first, then consistency
-// (state of the work and the reply), then backlog (the M1 slot, empty until M1 lands; it must stay last).
+// (state of the work and the reply), then backlog (M1: pm-backlog-stop-gate; it must stay last).
 const MEMBERS = [
   'native-msg-record', 'operator-quote-source-guard', // safety
   'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', // consistency
+  'pm-backlog-stop-gate', // backlog (M1): must stay last
 ];
 // timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none: 20 s here).
 const META = {
@@ -50,6 +51,7 @@ const META = {
   'context-land-gate': { cls: 'consistency', timeoutMs: 5000 },
   'inbox-drain-gate': { cls: 'consistency', timeoutMs: 5000 },
   'per-turn-gate': { cls: 'consistency', timeoutMs: 60000 },
+  'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 40000 },
 };
 const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));
 
@@ -65,16 +67,56 @@ function appendRow(file, row) {
   fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
 }
 
-// C1: tell patrol that a gate failed open. Best effort and itself fail-open: it never throws.
-function notifyPatrol(env, kind, detail) {
-  try { process.stderr.write(`stop-aggregator: fail-open (${kind}): ${detail}\n`); } catch { /* ignore */ }
-  try { appendRow(patrolPath(env), { at: new Date().toISOString(), source: 'stop-aggregator', kind, detail: String(detail).slice(0, 500) }); } catch { /* ignore */ }
+// Seat name (member part of the fleet address) for patrol/audit rows; null when the session has no fleet address.
+function seatOf(env) {
+  const a = String(env.AUTOPILOT_FLEET_ADDRESS || env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
+  return a ? a.split('/').pop() : null;
+}
+
+// Task id for audit rows: FLEET_TASK_ID, else the last `Fleet-Task: <26 chars>` line in the transcript tail
+// (a dispatch or the session's own Fleet-Task trailer), else null.
+function deriveTaskId(env, payload) {
+  const e = env.FLEET_TASK_ID && env.FLEET_TASK_ID.trim();
+  if (e) return e;
+  try {
+    const tp = payload && typeof payload.transcript_path === 'string' ? payload.transcript_path : '';
+    if (!tp) return null;
+    const fd = fs.openSync(tp, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, 262144);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      const all = [...buf.toString('utf8').matchAll(/Fleet-Task:\s*([0-9A-HJKMNP-TV-Z]{26})/g)];
+      return all.length ? all[all.length - 1][1] : null;
+    } finally { fs.closeSync(fd); }
+  } catch { return null; }
+}
+
+const PATROL_MAX_BYTES = 1048576;
+// C1: tell patrol that a gate failed open. One JSON object per line {ts, gate, seat, task_id, reason, kind:"fail_open"}.
+// Rotation: past PATROL_MAX_BYTES the file is renamed to <file>.1 (replacing the older one) before the append.
+// Best effort and itself fail-open: it never throws.
+function notifyPatrol(env, gate, reason, taskId) {
+  try { process.stderr.write(`stop-aggregator: fail-open (${gate}): ${reason}\n`); } catch { /* ignore */ }
+  try {
+    const file = patrolPath(env);
+    try { if (fs.statSync(file).size > PATROL_MAX_BYTES) fs.renameSync(file, `${file}.1`); } catch { /* absent */ }
+    appendRow(file, { ts: new Date().toISOString(), gate, seat: seatOf(env), task_id: taskId || null, reason: String(reason).slice(0, 500), kind: 'fail_open' });
+  } catch { /* ignore */ }
+}
+
+// C4 override row: every time a gate is skipped by an env, flag or setting.
+function auditOverride(env, gate, source, session, taskId) {
+  try {
+    appendRow(auditPath(env), { at: new Date().toISOString(), session: session || null, task: taskId || null, gate, verdict: 'override', reason: `override: ${source}`, override_source: source });
+  } catch (e) { notifyPatrol(env, gate, `audit_write_failed: ${e && e.message}`, taskId); }
 }
 
 function audit(env, rows) {
   try {
     for (const r of rows) appendRow(auditPath(env), r);
-  } catch (e) { notifyPatrol(env, 'audit_write_failed', e && e.message); }
+  } catch (e) { notifyPatrol(env, 'stop-aggregator', `audit_write_failed: ${e && e.message}`); }
 }
 
 // Run one member as its own process (same stdin bytes). Resolves to
@@ -172,8 +214,13 @@ async function run(stdinText, opts = {}) {
     try { const p = JSON.parse(stdinText || '{}'); if (p && typeof p === 'object' && !Array.isArray(p)) payload = p; } catch { /* members see the raw bytes anyway */ }
     const wanted = opts.members && opts.members.length ? opts.members : MEMBERS;
     const bad = wanted.filter((s) => !MEMBERS.includes(s));
-    if (bad.length) { notifyPatrol(env, 'unknown_member', bad.join(',')); return { stdout: '', exit: 0 }; }
+    if (bad.length) { notifyPatrol(env, 'stop-aggregator', `unknown_member: ${bad.join(',')}`); return { stdout: '', exit: 0 }; }
     const table = MEMBER_TABLE.filter((m) => wanted.includes(m.stem));
+    // C4: a member switched off by its documented env (AUTOPILOT_<STEM>=off|0|false|no) is an override: one audit row per Stop.
+    for (const m of table) {
+      const key = `AUTOPILOT_${m.stem.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+      if (/^(off|0|false|no)$/i.test(String(env[key] || '').trim())) auditOverride(env, m.stem, `env ${key}=${String(env[key]).trim()}`, payload.session_id, deriveTaskId(env, payload));
+    }
     const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, env)));
 
     const file = stateFile(env, payload);
@@ -182,7 +229,7 @@ async function run(stdinText, opts = {}) {
     atomicWriteJson(file, { blocks: d.blocks, at: new Date().toISOString() });
 
     const at = new Date().toISOString();
-    const task = (env.FLEET_TASK_ID && env.FLEET_TASK_ID.trim()) || null;
+    const task = deriveTaskId(env, payload);
     const session = typeof payload.session_id === 'string' ? payload.session_id : null;
     const base = { at, session, task, new_turn: d.newTurn, counter: d.blocks };
     const rows = [];
@@ -190,7 +237,7 @@ async function run(stdinText, opts = {}) {
       rows.push({ ...base, gate: h.stem, verdict: d.verdict === 'block' ? 'block' : 'release', reason: d.verdict === 'block' ? h.reason : `cap(${MAX_BLOCKS}): ${h.reason}`, hits_in_stop: d.hits.length });
     }
     for (const r of results.filter((x) => x.kind === 'error')) {
-      notifyPatrol(env, 'member_failed', `${r.stem}: ${r.detail}`);
+      notifyPatrol(env, r.stem, `member_failed: ${r.detail}`, task);
       rows.push({ ...base, gate: r.stem, verdict: 'release', reason: `member_error: ${r.detail}` });
     }
     if (d.hits.length === 0) rows.push({ ...base, gate: 'stop-aggregator', verdict: 'allow', reason: 'clean' });
@@ -199,9 +246,9 @@ async function run(stdinText, opts = {}) {
     const out = d.output || passthrough(results);
     return { stdout: out ? `${JSON.stringify(out)}\n` : '', exit: 0 };
   } catch (e) {
-    notifyPatrol(env, 'aggregator_failed', e && e.message ? e.message : String(e));
+    notifyPatrol(env, 'stop-aggregator', `aggregator_failed: ${e && e.message ? e.message : String(e)}`);
     return { stdout: '', exit: 0 };
   }
 }
 
-module.exports = { MEMBERS, MEMBER_TABLE, MAX_BLOCKS, CLASS_ORDER, decide, run, runMember, mergeReason, auditPath, patrolPath };
+module.exports = { notifyPatrol, auditOverride, deriveTaskId, appendRow, seatOf, MEMBERS, MEMBER_TABLE, MAX_BLOCKS, CLASS_ORDER, decide, run, runMember, mergeReason, auditPath, patrolPath };

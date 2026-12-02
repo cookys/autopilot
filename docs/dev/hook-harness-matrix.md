@@ -46,6 +46,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `per-turn-gate` | Stop, SubagentStop<br>未驗證 | — | — | — |
 | `pii-read-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `plan-receipt` | PostToolUse<br>未驗證 | — | — | — |
+| `pm-backlog-stop-gate` | Stop<br>未驗證 | — | — | — |
 | `pm-intake-a` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `pm-intake-b` | Stop<br>未驗證 | — | — | — |
 | `pm-intake-c` | PreToolUse<br>未驗證 | — | — | — |

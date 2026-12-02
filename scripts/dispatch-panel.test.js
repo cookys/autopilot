@@ -1162,3 +1162,13 @@ test('large prompt of only generic words passes', () => {
     sb.cleanup();
   }
 });
+
+test('identifier list keeps name-field identifiers and compound address prefixes', () => {
+  const { extractDirectoryIdentifiers } = require('./dispatch-panel');
+  const has = (doc, id) => assert.ok(extractDirectoryIdentifiers(doc).includes(id), id);
+  has({ members: [{ name: 'lane-sigma--seat', courier: 'rig-tango-3' }] }, 'lane-sigma--seat');
+  has({ members: [{ name: ['lane-pi--seat'], courier: 'rig-tango-3' }] }, 'lane-pi--seat');
+  has({ hosts: [{ name: 'meadow', courier: 'rig-tango-3' }] }, 'meadow');
+  has({ hosts: [{ name: ['orchard'], courier: 'rig-tango-3' }] }, 'orchard');
+  has({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] }, 'rig-tango-3');
+});

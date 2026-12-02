@@ -370,7 +370,8 @@ function extractDirectoryIdentifiers(doc) {
           if (i === 0 || i === 1) push(p);
           return;
         }
-        if (plainRole === 'host' || plainRole === 'name') push(p);
+        if (plainRole === 'member' && i < parts.length - 1) push(p);
+        else if (plainRole === 'host' || plainRole === 'name') push(p);
         else if (plainRole === 'account' && i === 0) push(p);
       });
       return;
@@ -379,7 +380,7 @@ function extractDirectoryIdentifiers(doc) {
       handleAt(s);
       return;
     }
-    if (plainRole === 'member') {
+    if (plainRole === 'member' || plainRole === 'any') {
       if (s.includes('--')) push(s);
       return;
     }
@@ -401,6 +402,10 @@ function extractDirectoryIdentifiers(doc) {
       walkNetOnly(v);
     }
   };
+
+  // A `name` is a host name inside host records; elsewhere only a full member name (--) counts.
+  const nameRole = (parentKey) => (DIRECTORY_NAME_PARENTS.has(parentKey)
+    || (parentKey !== 'members' && DIRECTORY_CONTAINER_KEYS.has(parentKey)) ? 'name' : 'any');
 
   const walk = (node, parentKey, topLevel) => {
     if (typeof node === 'string') {
@@ -433,12 +438,13 @@ function extractDirectoryIdentifiers(doc) {
         if (DIRECTORY_HOST_FIELDS.has(lower) || hostContainer) classify(v, 'host');
         else if (DIRECTORY_ACCOUNT_FIELDS.has(lower)) classify(v, 'account');
         else if (DIRECTORY_MEMBER_FIELDS.has(lower) || memberContainer) classify(v, 'member');
-        else if (lower === 'name' && DIRECTORY_NAME_PARENTS.has(parentKey)) classify(v, 'name');
+        else if (lower === 'name') classify(v, nameRole(parentKey));
       } else if (Array.isArray(v)) {
         let role = null;
         if (memberContainer || DIRECTORY_MEMBER_FIELDS.has(lower)) role = 'member';
         else if (hostContainer || DIRECTORY_HOST_FIELDS.has(lower)) role = 'host';
         else if (DIRECTORY_ACCOUNT_FIELDS.has(lower)) role = 'account';
+        else if (lower === 'name') role = nameRole(parentKey);
         for (const item of v) {
           if (typeof item === 'string') {
             scanNet(item);

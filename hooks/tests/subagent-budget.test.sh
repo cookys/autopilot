@@ -650,4 +650,26 @@ AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGE
 # Kill switch: AUTOPILOT_TICKET_BUDGET=0 disables ticket ceiling
 AUTOPILOT_TICKET_BUDGET=0 expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $OVER_BUDGET\ngo" "" "AUTOPILOT_TICKET_BUDGET=0 disables ticket ceiling"
 
+# ---- single-line pipe header: Lane: and Role: on one Engine:/Role:/Lane: line ---------------------------
+export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
+mk sl1 "$(node -e 'console.log(JSON.stringify([0,1,2,3].map(i=>({id:"slp"+i,brief:["Engine: sonnet | Role: implementer | Lane: alpha | Size: S"],turns:1}))))')"
+expect_deny sl1 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL 5th single-line dispatch denied"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4" "SL reason names lane_dispatch_max 4"
+mk sl1b "$(same_lane 4 alpha)"
+expect_deny sl1b 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL single-line new dispatch is the 5th"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4" "SL new single-line names the ceiling"
+mk sl2 "$(node -e 'console.log(JSON.stringify([0,1,2].map(i=>({id:"slu"+i,brief:["Engine: sonnet | Role: implementer | Lane: alpha | Size: S"],turns:1}))))')"
+expect_allow sl2 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL single-line under ceiling allowed"
+assert_not_contains "$__RUN_STDOUT" "lane_missing" "SL under ceiling has no lane_missing"
+mk sl3 "$(node -e 'console.log(JSON.stringify([0,1,2,3].map(i=>({id:"sli"+i,brief:["Engine: sonnet | Role: implementer | Lane: slrev | Size: S"]})).concat([{id:"slr",brief:["Engine: sonnet | Role: reviewer | Lane: slrev | Size: S"]}])))')"
+expect_allow sl3 'Engine: sonnet | Role: reviewer | Lane: slrev | Size: S' "" "SL single-line reviewer excluded from relay count"
+expect_deny sl3 'Engine: sonnet | Role: implementer | Lane: slrev | Size: S' "" "SL four single-line implementers deny a 5th"
+mk sl4 "$(same_lane 4 alpha)"
+expect_allow sl4 'Task: x | Lane: alpha\ngo' "" "prose pipe line does not set the lane"
+mk sl5 "$(node -e 'console.log(JSON.stringify([0,1,2].map(i=>({id:"sle"+i,brief:["Lane: slx"]})).concat([{id:"sler",brief:["Engine: sonnet | Role: reviewer | Lane: slx | Size: S"]}])))')"
+expect_allow sl5 'Engine: sonnet\nLane: slx\ngo' "" "SL past single-line reviewer takes no relay slot"
+
+AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow sl1b 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL warn mode stays warn at the ceiling"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "SL warn mode note"
+
 finalize_test

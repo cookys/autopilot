@@ -1,0 +1,178 @@
+{
+  "schema": "autopilot.fleet-flow-fixtures/1",
+  "cases": [
+    {
+      "name": "m-green",
+      "scenario": "m-finish",
+      "mutations": [],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": {
+          "1": ["pass", "ok"],
+          "2": ["pass", "ok"],
+          "3": ["pass", "ok"],
+          "4": ["pass", "ok"],
+          "5": ["pass", "ok"],
+          "6": ["pass", "ok"],
+          "7": ["skip", "skip"],
+          "8": ["pass", "ok"]
+        }
+      }
+    },
+    {
+      "name": "m-plan-missing",
+      "scenario": "m-finish",
+      "mutations": ["omit-plan"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "1": ["fail", "plan_receipt_required"] }
+      }
+    },
+    {
+      "name": "m-plan-review-missing",
+      "scenario": "m-finish",
+      "mutations": ["drop-plan-review"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "2": ["fail", "plan_review_required"] }
+      }
+    },
+    {
+      "name": "m-code-review-missing",
+      "scenario": "m-finish",
+      "mutations": ["drop-code-review"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "3": ["fail", "code_review_receipt_missing"] }
+      }
+    },
+    {
+      "name": "m-stages-missing",
+      "scenario": "m-finish",
+      "mutations": ["drop-stages"],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": { "4": ["warn", "entry_stage_skipped"] }
+      }
+    },
+    {
+      "name": "m-merge-not-found",
+      "scenario": "m-finish",
+      "mutations": ["strip-fleet-task"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "5": ["fail", "merge_not_found"] }
+      }
+    },
+    {
+      "name": "m-later-commit",
+      "scenario": "m-finish",
+      "mutations": ["extra-develop-commit"],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": { "5": ["pass", "ok"] }
+      }
+    },
+    {
+      "name": "m-qc-record",
+      "scenario": "m-finish",
+      "mutations": ["drop-qc-record"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "6": ["fail", "qc_outcome_refused"] }
+      }
+    },
+    {
+      "name": "m-qc-trailer",
+      "scenario": "m-finish",
+      "mutations": ["strip-qc-verdict"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "6": ["fail", "qc_trailer_missing"] }
+      }
+    },
+    {
+      "name": "m-premerge",
+      "scenario": "m-premerge",
+      "mutations": [],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": {
+          "1": ["pass", "ok"],
+          "5": ["skip", "skip"],
+          "6": ["skip", "skip"],
+          "7": ["skip", "skip"],
+          "8": ["skip", "skip"]
+        }
+      }
+    },
+    {
+      "name": "urgent-green",
+      "scenario": "urgent-finish",
+      "mutations": [],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": {
+          "3": ["skip", "skip"],
+          "5": ["pass", "ok"],
+          "7": ["pass", "ok"],
+          "8": ["pass", "ok"]
+        }
+      }
+    },
+    {
+      "name": "urgent-stage-missing",
+      "scenario": "urgent-finish",
+      "mutations": ["drop-code-review-stage"],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": { "7": ["warn", "urgent_review_missing"] }
+      }
+    },
+    {
+      "name": "m-used-missing",
+      "scenario": "m-finish",
+      "mutations": ["drop-used"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "8": ["fail", "used_evidence_unresolvable"] }
+      }
+    },
+    {
+      "name": "s-green",
+      "scenario": "s-finish",
+      "mutations": [],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": {
+          "5": ["pass", "ok"],
+          "8": ["pass", "ok"]
+        }
+      }
+    },
+    {
+      "name": "plan-first-green",
+      "scenario": "plan-first",
+      "mutations": [],
+      "expect": {
+        "exit": 0,
+        "allowed": true,
+        "rows": { "1": ["pass", "ok"] }
+      }
+    }
+  ]
+}

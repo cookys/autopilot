@@ -1,0 +1,11 @@
+[
+  {"title": "[S] x", "size": "S", "bug": false, "urgent": false},
+  {"title": "[bug S] x", "size": "S", "bug": true, "urgent": false},
+  {"title": "[!L] x", "size": "L", "bug": false, "urgent": true},
+  {"title": "[L!] x", "size": "L", "bug": false, "urgent": true},
+  {"title": "[bug !M] x", "size": "M", "bug": true, "urgent": true},
+  {"title": "[!bug M] x", "size": "M", "bug": true, "urgent": true},
+  {"title": "no tag", "size": null, "bug": false, "urgent": false},
+  {"title": "[S] [M] x", "size": "conflict", "bug": false, "urgent": false},
+  {"title": "[XL] x\n[S] second line", "size": "XL", "bug": false, "urgent": false}
+]

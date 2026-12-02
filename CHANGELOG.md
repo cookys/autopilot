@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 刪除 `scripts/switchboard-quality.js` 與其測試（PM 裁定；Fleet 01M8TEEHNNTM73AAJ3YZYZ738C）；pm-auto-clear-resume 計畫表頭註明 Phase 3 已停。
 - 待辦清理：對過 develop 歷史後，已完成列歸檔。
 
 ## 3.0.0-alpha.14

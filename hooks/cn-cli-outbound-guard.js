@@ -28,21 +28,60 @@ function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
 }
 
-/** Split shell operators outside quotes; quoted text stays inside its segment. */
+// A `#` that starts a word (not `$#`, `${#v}`, `a#b` or after an escaped space) opens a comment.
+const startsComment = (cmd, i) => cmd[i] === '#' && (i === 0 || (/[\s;|&()]/.test(cmd[i - 1]) && cmd[i - 2] !== '\\'));
+const startsSubst = (cmd, i) => cmd[i] === '`' || (cmd[i] === '$' && cmd[i + 1] === '(');
+
+/** The `$(...)` or backtick substitution at `i`: its body and the index of its closer (end of text when unterminated). */
+function readSubst(cmd, i) {
+  const tick = cmd[i] === '`';
+  const from = i + (tick ? 1 : 2);
+  let depth = 1;
+  let quote = null;
+  for (let j = from; j < cmd.length; j++) {
+    const ch = cmd[j];
+    if (ch === '\\' && quote !== "'") { j++; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (tick && ch === '`') return { body: cmd.slice(from, j), end: j };
+    if (!tick && startsSubst(cmd, j)) { j = readSubst(cmd, j).end; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (tick) continue;
+    if (startsComment(cmd, j)) { while (j + 1 < cmd.length && cmd[j + 1] !== '\n') j++; continue; }
+    if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return { body: cmd.slice(from, j), end: j };
+  }
+  return { body: cmd.slice(from), end: cmd.length - 1 };
+}
+
+/**
+ * Split shell operators outside quotes; quoted text stays inside its segment and comments are dropped. A substitution
+ * inside double quotes still runs, so its body is split on its own, with its own quotes (unquoted ones are already cut
+ * apart by the operator characters).
+ */
 function splitSegments(cmd) {
   const out = [];
+  const nested = [];
   let cur = '';
   let quote = null;
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i];
     if (ch === '\\' && quote !== "'" && i + 1 < cmd.length) { cur += ch + cmd[++i]; continue; }
+    if (quote === '"' && startsSubst(cmd, i)) {
+      const sub = readSubst(cmd, i);
+      nested.push(...splitSegments(sub.body));
+      cur += cmd.slice(i, sub.end + 1);
+      i = sub.end;
+      continue;
+    }
     if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
     if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if (startsComment(cmd, i)) { while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++; continue; }
     if ('\n\r;|&`(){}'.includes(ch)) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
     cur += ch;
   }
   if (cur.trim()) out.push(cur.trim());
-  return out;
+  return out.concat(nested);
 }
 
 /** Whitespace split that keeps quoted spans whole; the quotes are removed. */

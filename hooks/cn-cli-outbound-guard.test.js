@@ -123,3 +123,25 @@ test('non-Bash tools, empty input and garbage input pass silently', () => {
   assert.equal(spawnSync('node', [HOOK], { input: '', encoding: 'utf8' }).status, 0);
   assert.equal(spawnSync('node', [HOOK], { input: '{nope', encoding: 'utf8' }).status, 0);
 });
+
+// BL-0542: a quoted or commented mention is not a call; a call inside a double-quoted substitution is one.
+test('a mention inside nested quotes or after a comment apostrophe is not a program', () => {
+  allowed(run(`git commit -m "$(printf '%s' "a; kimi ${IP}")"`));
+  allowed(run(`git status # don't\ngit commit -m 'x; kimi ${IP}'`));
+  allowed(run(`echo "$(date # don't\n)"; git commit -m 'x; kimi ${IP}'`));
+  allowed(run(`git status # then; kimi ${IP}`));
+});
+
+test('a real call stays blocked around substitutions and comments', () => {
+  blocked(run(`echo "$(kimi -p ${IP})"`));
+  blocked(run(`echo "\`kimi -p ${IP}\`"`));
+  blocked(run(`echo "$(echo "$(kimi -p ${IP})")"`));
+  blocked(run(`echo "$((kimi -p ${IP}); true)"`));
+  blocked(run(`# don't\nkimi -p "${IP}"`));
+  blocked(run(`echo "$(date # )\n)"; kimi -p ${IP}`));
+  blocked(run(`echo "$(printf '%s' x)"; kimi -p "${IP}"`));
+  blocked(run(`X=$(date +%s) kimi -p "${IP}"`));
+  blocked(run(`timeout $(echo 60) kimi -p "${IP}"`));
+  blocked(run(`echo $# \${#v} a#b; kimi -p "${IP}"`));
+  blocked(run(`echo \\ #; kimi -p "${IP}"`));
+});

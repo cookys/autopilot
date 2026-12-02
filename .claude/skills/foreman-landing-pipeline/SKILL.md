@@ -57,7 +57,7 @@ From `templates/closeout-brief.md`, on the real repo (not a clone — "nothing e
 
 - Scoped doc-sync on exactly the diff range that shipped — fix only real drift.
 - A BACKLOG row for anything discovered mid-pipeline that wasn't in scope to fix now (e.g. a suspected-but-unconfirmed pollution incident).
-- An evidence directory under `docs/plans/evidence/<date>-<slug>/` holding every brief, every REPORT, every review JSON, plus a short README naming the probes and the combined-review catches.
+- An evidence directory under `evidence/<date>-<slug>/` holding every brief, every REPORT, every review JSON, plus a short README naming the probes and the combined-review catches.
 - HANDOFF update in its existing style (zh-TW conventions apply — see project CLAUDE.md).
 - One commit, gated the same way as a landing commit if it touches a qc-protected path.
 

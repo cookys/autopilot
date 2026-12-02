@@ -20,7 +20,7 @@ Board decisions (2026-09-02, verbatim intent):
    unreliable → re-exam"), a model_version change, or a new corpus/prompt contract. This matches
    `engine-scorecard.js` today (calendar advisory, `expiry_warning`) — do not add a calendar gate.
 3. Board priors ride along in the same feed.
-4. Evidence bundles link to this public repo (`docs/plans/evidence/...`).
+4. Evidence bundles link to this public repo (`evidence/...`).
 
 Board correction that changes this repo's contract: **"the exam tests the model, it should not be
 pinned to the autopilot version."** Verified facts behind it:
@@ -69,7 +69,7 @@ pinned to the autopilot version."** Verified facts behind it:
    `schemas/official-qualification-defaults.schema.json`) plus additive fields:
    `seat.effort`, `feed{owner, origin_host, record_id, source_kind, legacy, evidence_url, board_cell,
    board_join}`, `board{…integers only…}`, top-level `strikes[]`, `priors[]`, `semantics`,
-   `harness_versions[]`, `digest`. Sample: `docs/plans/evidence/2026-09-02-qualification-feed/sample-feed.json`
+   `harness_versions[]`, `digest`. Sample: `evidence/2026-09-02-qualification-feed/sample-feed.json`
    (29 defaults, 1 strike, 53 priors, built from the real ledger). `legacy: true` entries have no
    `capability_evidence` — treat like today's legacy rows.
 
@@ -101,7 +101,7 @@ new evidence producer, auto-adoption.
 
 ## Tests / acceptance
 
-- `adopt-qualification-defaults.js list --from docs/plans/evidence/2026-09-02-qualification-feed/sample-feed.json`
+- `adopt-qualification-defaults.js list --from evidence/2026-09-02-qualification-feed/sample-feed.json`
   prints disclosure + 29 entries with exam/environment applicability; `adopt --from … --role
   implementer --store <tmp>` writes rows with `adopted_from`; second run is a no-op.
 - `engine-scorecard.js seat-status --engine grok-4.6 --runner grok --role implementer --effort low`

@@ -79,7 +79,7 @@ No real-money exam administration happens as part of shipping this plan. `--plan
 (`scripts/engine-qualify.js consult --plan` / `… discuss --plan`) is the no-spend proof surface —
 it verifies pinned assets and prints the identities and case counts without spending anything.
 Administration against a paid engine is a separate Board-authorized step; see
-`docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md` for the candidate-seat
+`evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md` for the candidate-seat
 recommendation and cost estimate.
 
 ## Named residuals

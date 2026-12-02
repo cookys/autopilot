@@ -4,7 +4,7 @@
 // engine-qualify-consult.test.js — LIVE (non-`--plan`) administration
 // acceptance for `engine-qualify.sh consult` (plan docs/plans/2026-08-28-
 // consult-discuss-qualification.md D3/D7, wired under the Board's
-// administration-wave authorization — docs/plans/evidence/2026-08-28-consult-
+// administration-wave authorization — evidence/2026-08-28-consult-
 // discuss-qualify/PROPOSAL.md "Board decision — 2026-08-28 (authorization)").
 //
 // Stub transport ONLY — no paid provider is ever invoked here. A mock

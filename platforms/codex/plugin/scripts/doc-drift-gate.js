@@ -83,7 +83,7 @@ const DEFAULT_EXCLUDES = [
   `${CLAUDE_DIR}/worktrees`,
   // Verbatim consult transcripts quoting ANOTHER machine's absolute paths (frozen evidence:
   // rewriting them would falsify the record). Listed file by file on purpose — the rest of
-  // docs/plans/evidence/ is live (new evidence lands there) and stays scanned.
+  // evidence/ is live (new evidence lands there) and stays scanned.
   `${PLANS_EVIDENCE_DIR}/2026-09-16-blind-review-redesign/consult-gpt-6-astra.md`,
   `${PLANS_EVIDENCE_DIR}/2026-09-16-red-verification-repair/consult-codex-answer.md`,
   `${PLANS_EVIDENCE_DIR}/2026-09-21-foreman-exam-design-consult/gpt-6-astra-via-codex.md`

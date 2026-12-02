@@ -1425,7 +1425,7 @@ if (fs.existsSync(hostRoutingPath)) {
   }
 }
 // P1: a sealed graph names its plans and paths as they were before the move; the fixture seeds them where the repo keeps them now
-const movedPaths = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'docs/plans/evidence/2026-10-31-repo-relayout-3-0-0/p1-plan/layout-map.json'), 'utf8')); } catch (_err) { return {}; } })();
+const movedPaths = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'evidence/2026-10-31-repo-relayout-3-0-0/p1-plan/layout-map.json'), 'utf8')); } catch (_err) { return {}; } })();
 for (const named of authorityPaths) {
   const relative = fs.existsSync(path.join(root, named)) ? named : (movedPaths[named] || named);
   const source = path.join(root, relative);

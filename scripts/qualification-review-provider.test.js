@@ -1313,7 +1313,7 @@ function roleOnlyRequest(role, content = 'x') {
 // `spawn_subagent`, never named anywhere in this file) — all three denied, real
 // hostname absent, even under `--always-approve`/`--permission-mode
 // bypassPermissions`. See the callCli() grok branch and
-// docs/plans/evidence/2026-08-28-consult-discuss-qualify/administration/
+// evidence/2026-08-28-consult-discuss-qualify/administration/
 // grok-containment-probe/ for the full live-probe evidence.
 {
   // (a) BINDING argv assertion: containment is the wildcard `--deny "*"` — and

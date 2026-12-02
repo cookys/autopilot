@@ -11,10 +11,10 @@
 > (`dispatch-discuss.js` + think-tank call site), D10 (wiring + administration proposal). A depth-0
 > adversarial panel closed 10 findings post-ship; 8/8 targeted mutations verified red. Project is
 > **complete except paid administration**, which is Board-gated — see
-> `docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md` (D10). No further
+> `evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md` (D10). No further
 > implementation waves are planned.
 > **Administration wave AUTHORIZED by Board 2026-08-28** per the decision section appended to
-> `docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md`. KR8's zero-spend rule
+> `evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md`. KR8's zero-spend rule
 > remains true of D1-D10 (historical statement); the administration wave runs under the recorded
 > authorization with its own spend gate.
 > **Owner**: depth-0 (Board owns merge and owns the separate administration authorization).

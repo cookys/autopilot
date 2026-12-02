@@ -85,7 +85,7 @@ Modified files (wiring, one unit each, disjoint):
 What is NOT established (written as Spikes, not facts, per `CLAUDE.md` "Don't claim ... env vars"):
 - S1 What `setup-token` prints and how long the token lives (the CLI help says "long-lived"; the lifetime and whether it is inference-only are unverified). Operator step O3 records the observed behaviour.
 - S2 Precedence when both `CLAUDE_CODE_OAUTH_TOKEN` and a `.credentials.json` exist in the effective config dir or `$HOME/.claude`. Design does not depend on the answer (5.5 D4 removes the second source), but N1/O6 measure it.
-- S3 The real shape of a subscription limit error under `claude -p` (HTTP 429 vs a text-only "usage limit" with exit 1). Repo evidence: a real one "cannot be forced under `claude -p`" and was simulated with a pass-through proxy (`docs/plans/evidence/2026-10-21-subagent-concurrency-advisory/01-subagentstop-on-quota-error.md:9-21`, `rate_limit_error`). Existing classifiers: `scripts/dispatch-hetero.sh:4261` `ALLOW = {429,503,529,402}` reading `api_error_status`; `scripts/engine-capability-state.js` `classify-error` (line ~1985 `quota_exhausted`); eval regexes `evals/skill-onoff/d0gate/cc.js:103` `QUOTA_RE`. Phase P0 pins the shape with the proxy and widens the classifier to match.
+- S3 The real shape of a subscription limit error under `claude -p` (HTTP 429 vs a text-only "usage limit" with exit 1). Repo evidence: a real one "cannot be forced under `claude -p`" and was simulated with a pass-through proxy (`evidence/2026-10-21-subagent-concurrency-advisory/01-subagentstop-on-quota-error.md:9-21`, `rate_limit_error`). Existing classifiers: `scripts/dispatch-hetero.sh:4261` `ALLOW = {429,503,529,402}` reading `api_error_status`; `scripts/engine-capability-state.js` `classify-error` (line ~1985 `quota_exhausted`); eval regexes `evals/skill-onoff/d0gate/cc.js:103` `QUOTA_RE`. Phase P0 pins the shape with the proxy and widens the classifier to match.
 - S4 Whether `claude -p --output-format stream-json` carries rate-limit headroom (a `rate_limit` event or similar) that could refresh headroom without a statusline. Unknown; only matters for the open question OQ2.
 
 ### 4.1 Every site that spawns `claude` (acceptance: none missing)
@@ -116,7 +116,7 @@ Group B — Not Anthropic subscription (OUT OF SCOPE, listed so the inventory is
 - B2 `src/engine/profile-runtime.js:596` (`--bare`, requires `ANTHROPIC_API_KEY`, `:492`): API billing, not subscription.
 - B3 `scripts/dev-setup.sh:383` (`claude plugin marketplace add`): no model call.
 - B4 `scripts/lib/runner-binary.js` `--version` calls (no model call).
-- B5 Evidence recipes under `docs/plans/evidence/*/administration/*/run.sh` via `scripts/lib/qualify-stage-credentials.sh` (stage credentials for a one-off qualification run). Wired later by hand only if an operator wants an alias for an exam; not in this plan's phases.
+- B5 Evidence recipes under `evidence/*/administration/*/run.sh` via `scripts/lib/qualify-stage-credentials.sh` (stage credentials for a one-off qualification run). Wired later by hand only if an operator wants an alias for an exam; not in this plan's phases.
 
 Shared auth helpers (affected, not spawn sites):
 - `scripts/lib/seed-claude-config.js:34-52` — builds the seeded dir from the real config dir's `.credentials.json`. After this plan the three dispatch rails stop calling it when the account layer is active (it remains the unconfigured-default path).
@@ -282,7 +282,7 @@ Interface freeze: P0 writes `scripts/lib/account-interfaces.md` content into sec
 
 | Phase | Size | Owner / parallel group | Scope | Acceptance |
 |-------|------|------------------------|-------|-----------|
-| P0 Spikes | S | 1 hand, first | S2 decoy probe (fabricated decoy only), S3 limit shape via the existing pass-through proxy recipe (`docs/plans/evidence/2026-10-21-subagent-concurrency-advisory/01-...md`), S4 stream-json headroom check with a fake token (expect none), widen `engine-capability-state.js classify-error` only if S3 shows a gap (own test + negative control). Evidence under `docs/plans/evidence/2026-11-xx-g37-account-spikes/`. | Each spike has a written observed result; S3 shape pinned as test fixtures; unresolved ones are listed in section 10 with their blast radius. |
+| P0 Spikes | S | 1 hand, first | S2 decoy probe (fabricated decoy only), S3 limit shape via the existing pass-through proxy recipe (`evidence/2026-10-21-subagent-concurrency-advisory/01-...md`), S4 stream-json headroom check with a fake token (expect none), widen `engine-capability-state.js classify-error` only if S3 shows a gap (own test + negative control). Evidence under `evidence/2026-11-xx-g37-account-spikes/`. | Each spike has a written observed result; S3 shape pinned as test fixtures; unresolved ones are listed in section 10 with their blast radius. |
 | P1 Registry + token store | M | Group 1 (parallel with P2, P5) | `account-registry.js` (+ CLI `list`, `check`; it never creates a token file, only the operator does, O3), realpath rule, tests, N2/N3/N4/N13/N17. | `node scripts/lib/account-registry.js check` prints `ok` on a fixture, each of N2-N4 red-then-green. |
 | P2 Quota reader + pick + cooldown | M | Group 1 | `account-quota.js`, `account-cooldown.js`, `account-pick.js`, tests, N10, N7 cooldown half, N14 pick half, N15. Reuses `live-state-dir.js`. | Fixture table in 4.3 shape passes; boundary 0.90 pinned; expired window and 6 h staleness pinned; `used` unknown rows pinned. |
 | P5 Audit + status | S | Group 1 | `account-audit.js` (key allowlist, outcome set), token-leak guard, `status` rendering (UTC+8), N5b. | Writer rejects token/`sk-ant-` shapes; `status` output contains no secret. |
@@ -407,7 +407,7 @@ Wave order: 0 -> 1 -> 2 -> 3 -> 4 -> 5. Lanes in one wave run in parallel. Each 
 
 | Lane | Phase | Wave | Touches (exclusive) | Depends on | Acceptance |
 |------|-------|------|---------------------|-----------|------------|
-| L0 | P0 | 0 | `docs/plans/evidence/2026-11-*-g37-account-spikes/**`, `scripts/engine-capability-state.js` + its test (only if S3 shows a gap), path-contract fixture note | none | S2/S3/S4 observed; path contract (2.5) restated as fixtures |
+| L0 | P0 | 0 | `evidence/2026-11-*-g37-account-spikes/**`, `scripts/engine-capability-state.js` + its test (only if S3 shows a gap), path-contract fixture note | none | S2/S3/S4 observed; path contract (2.5) restated as fixtures |
 | L1 | P1 | 1 | `scripts/lib/account-registry.js` + test | L0 | N2, N3, N3b, N4, N13, N13b, N17 red/green |
 | L2 | P2 | 1 | `scripts/lib/account-quota.js`, `account-cooldown.js`, `account-pick.js` + tests | L0 | N7 cooldown half, N10, N14 pick half, N15 |
 | L3 | P5 | 1 | `scripts/lib/account-audit.js` + test | L0 | N5b, N5c audit half |

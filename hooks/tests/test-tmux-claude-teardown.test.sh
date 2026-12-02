@@ -151,7 +151,7 @@ assert_not_contains "$helper_code" "$ban" "helper code does not call the pattern
 
 # --- 4. scanner: broken fixture is red, armed fixture is green, repo is clean ---
 FX="$TEST_TMP/fx"
-mkdir -p "$FX/scripts" "$FX/packs" "$FX/docs/plans/evidence/2026-10-04-mods-p1c/gate" "$FX/references"
+mkdir -p "$FX/scripts" "$FX/packs" "$FX/evidence/2026-10-04-mods-p1c/gate" "$FX/references"
 printf '%s\n' 'tmux -L modscrollfix -f /dev/null new-session -d -s s -- claude --plugin-dir /tmp/plug' > "$FX/scripts/bad.sh"
 printf '%s\n' "$ban -f claude" 'ap_arm_tmux_claude_teardown modscrollfix' 'ap_record_claude_pid "$pid"' \
   'tmux -L modscrollfix new-session -d -s s sleep 1' > "$FX/scripts/pattern.sh"
@@ -160,7 +160,7 @@ printf '%s\n' 'export HOME="$TMP/iso-home"' 'ap_arm_tmux_claude_teardown modscro
 mkdir -p "$FX/scripts/packs"
 printf '%s\n' 'tmux -L hidden new-session -d -s s sleep 1' > "$FX/scripts/packs/skipped.sh"
 printf '%s\n' '# tmux -L commented new-session -d' 'echo ok' > "$FX/scripts/comment.sh"
-printf '%s\n' 'no phrases here' > "$FX/docs/plans/evidence/2026-10-04-mods-p1c/gate/DRIVER.md"
+printf '%s\n' 'no phrases here' > "$FX/evidence/2026-10-04-mods-p1c/gate/DRIVER.md"
 
 bad_out="$(node "$CHECK" --root "$FX" 2>"$TEST_TMP/bad.err")"
 bad_rc=$?
@@ -170,13 +170,13 @@ assert_contains "$(cat "$TEST_TMP/bad.err")" "missing_claude_pid scripts/bad.sh"
 assert_contains "$(cat "$TEST_TMP/bad.err")" "claude_real_home scripts/bad.sh" "claude on the real HOME is refused (negative control)"
 assert_not_contains "$(cat "$TEST_TMP/bad.err")" "claude_real_home scripts/good.sh" "isolated-HOME fixture is not claude_real_home"
 assert_contains "$(cat "$TEST_TMP/bad.err")" "pkill_by_pattern scripts/pattern.sh" "pattern-kill fixture is refused"
-assert_contains "$(cat "$TEST_TMP/bad.err")" "runbook_missing_phrase docs/plans/evidence/2026-10-04-mods-p1c/gate/DRIVER.md ap_arm_tmux_claude_teardown" "runbook without the arm call is refused"
+assert_contains "$(cat "$TEST_TMP/bad.err")" "runbook_missing_phrase evidence/2026-10-04-mods-p1c/gate/DRIVER.md ap_arm_tmux_claude_teardown" "runbook without the arm call is refused"
 assert_contains "$bad_out" '"scanned":4' "packs/ and the comment-only file are not starters; four sh files scanned"
 # good.sh is a starter that is armed, so it is not a finding. bad and pkill are.
 assert_not_contains "$(cat "$TEST_TMP/bad.err")" "missing_arm scripts/good.sh" "armed fixture is not missing_arm"
 
 # drop the broken runbook and the bad scripts: a root whose only starter is armed is clean
-rm -f "$FX/scripts/bad.sh" "$FX/scripts/pattern.sh" "$FX/docs/plans/evidence/2026-10-04-mods-p1c/gate/DRIVER.md"
+rm -f "$FX/scripts/bad.sh" "$FX/scripts/pattern.sh" "$FX/evidence/2026-10-04-mods-p1c/gate/DRIVER.md"
 good_out="$(node "$CHECK" --root "$FX" 2>"$TEST_TMP/good.err")"
 good_rc=$?
 assert_exit_code "$good_rc" 0 "armed-only fixture: checker exits 0"

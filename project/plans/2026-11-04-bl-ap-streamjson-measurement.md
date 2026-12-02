@@ -103,7 +103,7 @@ Add `scripts/lib/claude-stream-envelope.js`, exporting `streamToEnvelope(streamT
 
 ### 2.1 Zero-cost evidence that exists already (to be redone before measuring, not just cited)
 
-`docs/plans/evidence/2026-09-26-hook-channel-probe/v5/turn1.json` (real json output): one line, compact (no indentation), one `\n` at the end, key order `duration_api_ms, stop_reason, session_id, total_cost_usd, usage, modelUsage, permission_denials, terminal_reason, fast_mode_state, ..., is_error, num_turns, subtype, api_error_status, result, ttft_ms, type, duration_ms, uuid, ...` (**not** alphabetical, `type` is not first). Meaning: if the json result and the stream result line use the same serialiser, key order and compactness will match; if the stream puts `type` first, the bytes differ. That is exactly what Z1 and Z2 check.
+`evidence/2026-09-26-hook-channel-probe/v5/turn1.json` (real json output): one line, compact (no indentation), one `\n` at the end, key order `duration_api_ms, stop_reason, session_id, total_cost_usd, usage, modelUsage, permission_denials, terminal_reason, fast_mode_state, ..., is_error, num_turns, subtype, api_error_status, result, ttft_ms, type, duration_ms, uuid, ...` (**not** alphabetical, `type` is not first). Meaning: if the json result and the stream result line use the same serialiser, key order and compactness will match; if the stream puts `type` first, the bytes differ. That is exactly what Z1 and Z2 check.
 
 ### 2.2 Field levels
 
@@ -138,7 +138,7 @@ The B list is **declared in advance**; the J/J control pairs (section 3) provide
   - Plus **2 J/J control pairs** (the same format twice): measure which fields differ anyway under "same format, same prompt" = the noise floor. The result validates the B list and detects A-level fields that are themselves unstable (the `result` text is the first thing to watch).
   - Comparing the `result` text: the prompt is fixed as `Reply with exactly one word: OK`, and both arms are expected to return `OK`; if the J/J control pair also differs in text, that profile's `result` comparison is recorded as "text drift" and replaced by the **structure** (trailing newline, type) and the stream's internal consistency (the last assistant text equals `result`), and this is marked in the report.
 - **Zero-cost prerequisites (before any call; the result decides whether N can shrink):**
-  - Z1: redo the static check of section 2.1, collecting every stored json and stream instance in the repo (the files under `docs/plans/evidence/**` that contain `total_cost_usd`), and tabulate "compactness, trailing newline, key order" for the two formats. Existing stream instances can be cut down to the result line and compared with json instances on key sequence (values not compared).
+  - Z1: redo the static check of section 2.1, collecting every stored json and stream instance in the repo (the files under `evidence/**` that contain `total_cost_usd`), and tabulate "compactness, trailing newline, key order" for the two formats. Existing stream instances can be cut down to the result line and compared with json instances on key sequence (values not compared).
   - Z2: run `strings(1)` on the installed claude binary (the repo has precedent: a comment in `dispatch-hetero.sh` cites a strings check of 2.1.309), looking for whether the serialisation paths of the two formats are a `JSON.stringify` of the same object. If the same object is confirmed, the live arms are only a confirmation and N can drop from 5 to 3; not finding it is not a conclusion, run with N=5.
   - Z3 (optional, a zero-quota arm): a local fake API endpoint (`ANTHROPIC_BASE_URL` pointing to a local server that returns a fixed SSE) so that the model output of the J and S arms is **exactly the same**, removing non-determinism altogether and covering the 401/429/529 error envelopes. Feasibility is **not verified** (whether the auth mode and the CLI start-up checks accept a fake endpoint is unknown); it is a spike. If feasible it supplements the error-path calls of section 4.4. Z3 does not replace the live arm (it does not cover real API fields; for example rate_limit_event depends on real headers).
 
@@ -223,7 +223,7 @@ Subcommands:
   negative_controls: { R1:"red", ... },
   notes:[...] }
 ```
-`rate_limit_event_runs` records only presence or absence and the count of occurrences (this is the signal G40 really wants; the value is not a secret but this report does not store utilization numbers, to avoid confusion with section 19 of the G40 plan). The report and the raw files **must not contain a token, email or organisation id**; `session_id` and `uuid` are replaced by a fixed placeholder before the files leave the scratch directory (in the evidence copy only; the originals are kept for re-analysis), and before check-in run `node scripts/leak-guard.js` and `scripts/redact-personal.js` (the evidence check-in path convention is `docs/plans/evidence/<date>-streamjson-equivalence/`).
+`rate_limit_event_runs` records only presence or absence and the count of occurrences (this is the signal G40 really wants; the value is not a secret but this report does not store utilization numbers, to avoid confusion with section 19 of the G40 plan). The report and the raw files **must not contain a token, email or organisation id**; `session_id` and `uuid` are replaced by a fixed placeholder before the files leave the scratch directory (in the evidence copy only; the originals are kept for re-analysis), and before check-in run `node scripts/leak-guard.js` and `scripts/redact-personal.js` (the evidence check-in path convention is `evidence/<date>-streamjson-equivalence/`).
 
 ### 5.3 Verdict rules
 
@@ -279,7 +279,7 @@ All live in `selftest` (and `scripts/lib/claude-stream-envelope.test.js`); each 
 ### Task 0: zero-cost prerequisites (Z1, Z2, Z3 spike) and the D5 scope table
 - **Goal**: obtain, without spending quota, the static evidence on "are the two formats serialised the same", judge whether the fake-API arm is feasible, and close the D5 scope list.
 - **Scope**: read-only analysis; the output goes to scratch / an evidence draft; no repo program is changed. Z2 reads the installed claude binary (`strings` only); Z3 uses a local server outside the shim. D5: read the consumed fields of the live-list eval json callers (J8 `evals/orchestration/run-orchestration-eval.sh`, J9 `evals/pipeline-bench/run-pipeline-bench.sh`) and write the same field table; list every other eval site as excluded with a one-line reason; decide whether a profile P4 is needed.
-- **Input**: the files under `docs/plans/evidence/**` that contain `total_cost_usd` (`2026-09-26-hook-channel-probe/v5/turn1.json` and others); G40 plan section 19.4 E7; the 2.1.309 strings-check comment in `dispatch-hetero.sh`; `claude --version`; `scripts/lib/claude-spawn-sites.json`.
+- **Input**: the files under `evidence/**` that contain `total_cost_usd` (`2026-09-26-hook-channel-probe/v5/turn1.json` and others); G40 plan section 19.4 E7; the 2.1.309 strings-check comment in `dispatch-hetero.sh`; `claude --version`; `scripts/lib/claude-spawn-sites.json`.
 - **Output**: `z-report.md`: a comparison table of compactness / trailing newline / key order for json and stream; the conclusion on the binary's serialisation path (same object / uncertain); Z3 feasibility (feasible / not feasible + reason); the recommended N (5 or 3); the D5 in/out list with a one-line reason per site.
 - **Acceptance**: every conclusion carries a file path or command output; "uncertain" must be written as such, a guess must not stand as a conclusion; there is no claude call (self-check against the shell history; if Z3 starts a claude process against the fake endpoint, mark that it is a local call at zero quota).
 - **Boundaries**: do not read or print credentials; do not change the repo; do not touch the codepower account; do not install any package.
@@ -318,7 +318,7 @@ All live in `selftest` (and `scripts/lib/claude-stream-envelope.test.js`); each 
 
 ### Task 5: analysis, evidence, closing the decision
 - **Goal**: produce `report.json` / `report.md`, give PASS / FAIL / INCONCLUSIVE, and update the C2 status in BL-0372 and the G40 plan.
-- **Scope**: `docs/plans/evidence/<date>-streamjson-equivalence/` (the de-identified copy), `project/backlog/bl-ap-streamjson-result-bytes.md` and the matching row of `project/backlog/BACKLOG.md`, the C2 status sentence in sections 5.1 / 18.6 of the G40 plan.
+- **Scope**: `evidence/<date>-streamjson-equivalence/` (the de-identified copy), `project/backlog/bl-ap-streamjson-result-bytes.md` and the matching row of `project/backlog/BACKLOG.md`, the C2 status sentence in sections 5.1 / 18.6 of the G40 plan.
 - **Input**: the raw files of Task 4; `node scripts/leak-guard.js`, `scripts/redact-personal.js`.
 - **Output**: the report, the evidence, the backlog update (per the "archive the backlog right after merging" convention).
 - **Acceptance**: running `analyze` again gives the same report (deterministic); the evidence has no token / email / org id / session_id; on FAIL the record that C3 is kept is complete; on PASS list the functions G40 P2 must wire and N9a to N9f.
@@ -378,4 +378,4 @@ Remaining risks: R-A, R-C and R-D are accepted-with-trigger; where stderr goes i
 - `scripts/lib/auth-stop.js:96-139`, `scripts/lib/agy-stream-json.js` (confirmed not reusable)
 - `scripts/lib/claude-spawn-sites.json` (`profile-runtime` out_of_scope; the rest wired or frozen_legacy)
 - `scripts/dispatch-review.sh:1965`, `scripts/dispatch-author.sh:1443` (no `--output-format`)
-- `docs/plans/evidence/2026-09-26-hook-channel-probe/v5/turn1.json` (json instance: compact, one line, trailing `\n`)
+- `evidence/2026-09-26-hook-channel-probe/v5/turn1.json` (json instance: compact, one line, trailing `\n`)

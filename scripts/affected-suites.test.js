@@ -244,7 +244,7 @@ test('real tree: files scanned by content-grepping suites select those suites (r
     ['src/hooks/handlers/intent-capture.js', 'hooks/tests/qualify-scorecard-vocabulary.test.sh'],
     ['platforms/codex/plugin/mods/x.js', 'hooks/tests/check-hook-inventory.test.sh'],
     ['skills/zz-new/SKILL.md', 'hooks/tests/skill-count-metadata.test.sh'],
-    ['docs/plans/evidence/x/administration/y/run.sh', 'hooks/tests/qualify-recipe-credential-staging.test.sh'],
+    ['evidence/x/administration/y/run.sh', 'hooks/tests/qualify-recipe-credential-staging.test.sh'],
   ];
   for (const [file, suite] of cases) {
     const out = JSON.parse(execFileSync('node', [SEL, '--root', REAL_ROOT, '--files', file, '--allow-missing', '--json'], { stdio: 'pipe' }).toString());
@@ -588,7 +588,7 @@ test('BL-0213 prose category directory names do not select a suite that only nam
   const r = makeRepo({
     ...LAYOUT,
     'docs/plans/p.md': '# plan\n',
-    'hooks/tests/plans-loop.test.sh': '#!/usr/bin/env bash\nfor f in docs/plans/evidence/; do echo "$f"; done\n',
+    'hooks/tests/plans-loop.test.sh': '#!/usr/bin/env bash\nfor f in evidence/; do echo "$f"; done\n',
   });
   try {
     const out = r.select(r.change({
@@ -613,11 +613,11 @@ test('BL-0213 a suite that names a prose file by basename is still selected', ()
 });
 
 test('BL-0213 a dated evidence directory still selects the suite that names it', () => {
-  const note = 'docs/plans/evidence/2026-01-01-x/note.md';
+  const note = 'evidence/2026-01-01-x/note.md';
   const r = makeRepo({
     ...LAYOUT,
     [note]: '# note\n',
-    'hooks/tests/dated-evidence.test.sh': '#!/usr/bin/env bash\nfor f in docs/plans/evidence/2026-01-01-x/; do cat "$f"; done\n',
+    'hooks/tests/dated-evidence.test.sh': '#!/usr/bin/env bash\nfor f in evidence/2026-01-01-x/; do cat "$f"; done\n',
   });
   try {
     const out = r.select(r.change({ [note]: '# edited\n', 'scripts/other.js': 'console.log("c");\n' }));

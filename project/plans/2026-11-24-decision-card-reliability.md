@@ -2,13 +2,13 @@
 
 - **Fleet 單號**：`01M85R7AXE`（`Fleet-Task: 01M85R7AXE9FSA18144YSCS57G`）
 - **目標上線日**：2026-11-26（先過本計畫三件與回歸測試，再恢復其他卡片功能擴充）
-- **依據**：[synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md#L25)（第 25、111、125–126 行）
+- **依據**：[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L25)（第 25、111、125–126 行）
 
 ---
 
 ## 一、目標與里程碑
 
-先修決策卡可靠度再加功能（[synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md#L25)）：消滅重問卡、`verify_failed` 與新增未送達，讓面板「看不見」與訊息「送不到」可各自獨立定位。
+先修決策卡可靠度再加功能（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L25)）：消滅重問卡、`verify_failed` 與新增未送達，讓面板「看不見」與訊息「送不到」可各自獨立定位。
 
 | 里程碑 | 目標 | 驗收基準 | 預計完成 |
 |---|---|---|---|
@@ -28,7 +28,7 @@
 3. **「看不見」和「送不到」分開診斷，並查清未送達 119 的分型**
    - **看不見（面板／作用域層）**：`src/status/card-visibility.js`、`src/status/decision-input.js`、`src/status/scope-key.js` 與 `BL-0337` 跨 repo marker 漂移（[open-decision.js](../../scripts/open-decision.js#L48-L51)）。
    - **送不到（派送／courier 層）**：`deliverAnswer`、`scripts/lib/fleet-decision.js`、`hooks/advisory-relay.js`、`redeliver`（[open-decision.js](../../scripts/open-decision.js#L22)）。
-   - **未送達 119 分型（hangar／fleet 線介面需求，本 repo 不實作對方端）**：要求 hangar／fleet 端對 119 筆「回覆未送達」（[synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md#L24)）提供結構化分型回執（欄位：`card_id`、`answer_id`、`failure_class` 列舉如 `courier_unreachable` / `verify_failed` / `target_offline` / `scope_mismatch`、`http_or_exit_code`、`timestamp`），供本端診斷工具消費。
+   - **未送達 119 分型（hangar／fleet 線介面需求，本 repo 不實作對方端）**：要求 hangar／fleet 端對 119 筆「回覆未送達」（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L24)）提供結構化分型回執（欄位：`card_id`、`answer_id`、`failure_class` 列舉如 `courier_unreachable` / `verify_failed` / `target_offline` / `scope_mismatch`、`http_or_exit_code`、`timestamp`），供本端診斷工具消費。
 
 ---
 
@@ -36,7 +36,7 @@
 
 - 不在本單實作 hangar／fleet 端修復（只交付 119 分型介面需求）。
 - 不新增常駐守護進程或定時輪詢（沿用 `open-decision.js` 無 daemon 原則，[open-decision.js](../../scripts/open-decision.js#L77)）。
-- 不修改 L6 雙席或卡片語意／分類規則（[synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md#L132)）。
+- 不修改 L6 雙席或卡片語意／分類規則（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L132)）。
 - 不放寬 `--not-authorized`、DOA 邊界或 `--target` 生產環境拒絕閘（[open-decision.js](../../scripts/open-decision.js#L53-L60)）。
 
 ---
@@ -69,7 +69,7 @@
 
 ## 六、現成回歸案例轉測試設計
 
-- **來源**：[synthesis.md](../../docs/plans/evidence/2026-11-24-pm-mech-judgment/synthesis.md#L25) 記載「4 張重問卡；5 張卡一次 `verify_failed`；面板兩度顯示沒有待決卡」。
+- **來源**：[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L25) 記載「4 張重問卡；5 張卡一次 `verify_failed`；面板兩度顯示沒有待決卡」。
 - **原始卡號與日誌**：取得路徑為 PM 席的 `askpm.jsonl` 與 repo 內 `open-decision` 的卡片狀態檔（本 worktree 內**未查到**實際路徑）。負責人：本席（`autopilot--claude`）。停損：T5 開工前 1 個工作日內取不到真實 id，就把這兩組案例降為合成 fixture，並在計畫與 commit 訊息明講「未以真實案例驗證」。
 - **轉測試方式**：
   1. **4 張重問卡 → 重開防呆回歸測試（T5a）**：以 4 組「已 `closed` 含 `answer` 的卡片 fixture」作為前置狀態，呼叫 `open-decision.js open` 重送同題，斷言 exit code 非 0、不寫入新卡、輸出含原 `answer`。

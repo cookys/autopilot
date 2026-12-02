@@ -6,7 +6,7 @@
 
 ## 0. Context / thesis
 
-The band's position and progress slots have no data source; the live band printed `● 進行中 autopilot · — · 5m · —` / `回合進行中（0 分）`. The owner ruled that a placeholder UI with no data is pointless. The stage inventory (`docs/plans/evidence/2026-10-06-dev-flow-stage-inventory/README.md`) found:
+The band's position and progress slots have no data source; the live band printed `● 進行中 autopilot · — · 5m · —` / `回合進行中（0 分）`. The owner ruled that a placeholder UI with no data is pointless. The stage inventory (`evidence/2026-10-06-dev-flow-stage-inventory/README.md`) found:
 - dev-flow stages exist only in prose;
 - "L" means three things and "phase" six;
 - no skill or hook writes the current stage where a program can read it.
@@ -219,7 +219,7 @@ The terminal node is finish, or the post-finish code-review on the urgent-low pa
 | `profiles/*`, `platforms/codex/plugin/*`, `evals/skill-onoff/packs/*` | Hash re-pin, mirror sync, pack freeze | P5 |
 | `scripts/{check-backlog-entries,next-pick,migrate-backlog-entries}.js`, `project/backlog/BACKLOG.md` | Effort = sizes + suffix; migration | P6 |
 | `scripts/lib/semver.js` (new), `scripts/sync-version.js`, `scripts/preflight-release.sh`, `scripts/check-optin-changelog.js`, `hooks/session-start.js` | Pre-release support through one parser | P-R |
-| `mods/live/{band.tsx,pane.tsx,model.ts}`, `docs/plans/evidence/2026-10-04-mods-p1c/gate/check.js` | V4a band + ⓘ panel; per-field gate | P7 |
+| `mods/live/{band.tsx,pane.tsx,model.ts}`, `evidence/2026-10-04-mods-p1c/gate/check.js` | V4a band + ⓘ panel; per-field gate | P7 |
 
 ## 4. Phases and landing trains
 
@@ -528,14 +528,14 @@ None. Resolved 2026-10-06:
   - per-phase discovery wiring;
   - Train B as one atomic landing.
 - **FROZEN** (2026-10-06). The criterion: after depth-0 adjudication of G2, no construct- or mechanism-level finding is left unanswered (each one is folded or refuted). This is not a zero-findings criterion. Receipt gate: `check-phase-review-receipt.js --plan-artifact ….g2-artifact.json --dispositions ….g2-dispositions.json` rc=0, run against the reviewed R1 text (`git show 7c8a941f:<plan>`, sha256 `18dfc0a2…`), because the artifact binds the plan bytes the panel saw.
-- **Execution deviations** are bookkeeping, not a re-review. They are logged in [`evidence/2026-10-06-stage-graph/README.md`](../../docs/plans/evidence/2026-10-06-stage-graph/README.md):
+- **Execution deviations** are bookkeeping, not a re-review. They are logged in [`evidence/2026-10-06-stage-graph/README.md`](../../evidence/2026-10-06-stage-graph/README.md):
   - **§2.7 E1 bump and `high_risk`** measure `base_ref` against the working tree plus untracked files, instead of `..HEAD`. qc-gate runs before commit, so `..HEAD` would never fire.
   - **P0 first rung** is `eligible_max`, not `recommend`. `recommend` depends on the host roster.
   - **`stage-graph.js next` from `research`** needs `--research`. `stage-advance.js` passes it, and P3 rails calling `next` directly must pass it too.
 
 ## Owner addendum A1 (2026-10-06): band widgets and advisory bridge in 3.0.0
 
-The owner chose "b" on the mods-candidates survey (`scratchpad` report summarised in the execution log). It folds four survey items into 3.0.0, beside P7. This is scope added after freeze, by owner decision. It is not re-reviewed as a plan: the code-review node of each phase reviews it. The §2.5 Global Constraints and the V4a owner decisions in `docs/plans/evidence/2026-10-06-tui-band/README.md` apply unchanged. The phases are mechanism unless stated, and none of them edits advisory wording. Moving a text from model context to a human surface is mechanism; rewording it would be guidance, so it would need eval.
+The owner chose "b" on the mods-candidates survey (`scratchpad` report summarised in the execution log). It folds four survey items into 3.0.0, beside P7. This is scope added after freeze, by owner decision. It is not re-reviewed as a plan: the code-review node of each phase reviews it. The §2.5 Global Constraints and the V4a owner decisions in `evidence/2026-10-06-tui-band/README.md` apply unchanged. The phases are mechanism unless stated, and none of them edits advisory wording. Moving a text from model context to a human surface is mechanism; rewording it would be guidance, so it would need eval.
 
 ### P7 (expanded): one-line band of side-by-side widgets
 

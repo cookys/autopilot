@@ -325,7 +325,7 @@ check_claude() {
 
 # The auto-compact window Claude Code will use (scripts/lib/autocompact-window.js). With none set, a
 # 1M-context session compacts only near 1M; resets between 150k and 300k cut cost about 20% in
-# docs/plans/evidence/2026-10-12-context-reset-cost/README.md. Project settings are read from $PWD.
+# evidence/2026-10-12-context-reset-cost/README.md. Project settings are read from $PWD.
 check_autocompact_window() {
   if ! have_cmd node; then
     status WARN "claude" "node not found; auto-compact window not checked"

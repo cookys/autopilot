@@ -5,7 +5,7 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 //   D2 ladder   <scope>.decisions.json `ladder` (latest kind:"ladder" row; counts unchanged)
 //   D3 residue  <project_key>.residue.json (async repo-residue-sweep scan, 60 s throttle, failure keeps the old file)
 //   D4 stage    <live>/stage/<sid>.json (== scripts/stage-graph.js nodes output; rewritten only on input change)
-// Contract: docs/plans/evidence/2026-10-06-stage-graph/p7/contract.md §①. Drives the real createWatcher().tick() with a fake
+// Contract: evidence/2026-10-06-stage-graph/p7/contract.md §①. Drives the real createWatcher().tick() with a fake
 // clock. Isolation: HOME, AUTOPILOT_LIVE_DIR (/dev/shm), AUTOPILOT_SESSION_MODE_DIR, AUTOPILOT_DISPATCH_RUNS_DIR,
 // AUTOPILOT_COSTS_FILE and every fixture repo live under mkdtemp dirs; nothing touches the real stores.
 

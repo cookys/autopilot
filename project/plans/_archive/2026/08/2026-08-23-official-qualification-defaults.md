@@ -113,7 +113,7 @@ mechanical no-confidence path as any self-qualified seat.
 ### Phase 1 — Artifact + generator (size: L, the load-bearing half)
 
 1. Write `references/official-qualification-defaults.recipe.json`: per role, the in-scope official
-   `event_id`s and each one's `evidence_bundle` path under `docs/plans/evidence/`.
+   `event_id`s and each one's `evidence_bundle` path under `evidence/`.
    In scope (Board §4): implementer `143–155`; reviewer `139, 140, 141`; verification_author `142`.
    Out of scope with recorded rationale: legacy reviewer rows `5, 6, 9` (pre-schema,
    compatibility-only per `skills/engine-onboarding/SKILL.md`); verification_author `131–136`

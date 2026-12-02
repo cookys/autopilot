@@ -282,7 +282,7 @@ function resolveDiscussSeat(opts) {
 // Second-round paragraph — wording follows the qualification exam's discuss
 // system prompt (scripts/qualification-review-provider.js, DISCUSS_SYSTEM_PROMPT)
 // so the production prompt and the exam ask the same thing. The first line is a
-// fixed anchor: the ON/OFF eval's red arm (docs/plans/evidence/2026-10-17-
+// fixed anchor: the ON/OFF eval's red arm (evidence/2026-10-17-
 // bl0121-discuss-round2/) swaps exactly this paragraph for a broken one.
 const ROUND2_PARAGRAPH = [
   'SECOND TURN: the transcript below contains a round with role "this-seat" — that is YOUR OWN',

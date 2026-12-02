@@ -74,7 +74,7 @@ dispatcher calls. Lower levels retain their explicit non-strict behavior and are
 
 ## D3 production evidence
 
-The exact [Codex production live receipt](../../../../../../docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/codex-postcompact-production-live-receipt.json)
+The exact [Codex production live receipt](../../../../../../evidence/_archive/projects/2026/08/2026-08-04-platform-capability-trigger-activation/codex-postcompact-production-live-receipt.json)
 is a byte-for-byte copy of
 `/tmp/autopilot-d3-live-E8PkHl/depth0-production-live-final12/live-receipt.json`.
 Its file SHA-256 is `789a0cfb1975adafbfd162ce28ee1dee943999bfba805077c9857597c212a461`,

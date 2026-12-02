@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BL-0201: real incremental seat answers (lines + JSON object, dropped prior: prefix).
 # Fixtures are seat finding text copied from
-# docs/plans/evidence/2026-10-17-review-only-increment/cells.
+# evidence/2026-10-17-review-only-increment/cells.
 . "$(dirname "$0")/lib.sh"
 
 # RED at 849ba03b2: lines-plus-object and lines-plus-object-s3 invalid (product review prose is ambiguous); missing-prior-prefix invalid (resolution names unknown finding s1.bulk-threshold); object-then-lines invalid (prose ambiguous); addendum missing single-JSON sentence and path:line requirement; unique suffix only-local rejected; duplicate restored id rejected as unknown finding s1.only-local. Suffix-none and suffix-two already invalid. exit was lost until the shell checked node status.

@@ -50,7 +50,7 @@ const DEFAULT_REGISTRY = {
     docs_dir: 'docs',
     plans_dir: 'project/plans',
     plans_archive_dir: 'project/plans/_archive',
-    plans_evidence_dir: 'docs/plans/evidence',
+    plans_evidence_dir: 'evidence',
     projects_dir: 'project/projects',
     projects_index: 'project/projects/INDEX.md',
     projects_archive_dir: 'project/projects/_archive',
@@ -105,7 +105,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P3',
       match: {
         include: ['\\.test\\.(js|cjs|mjs|ts|tsx|sh|py)$', '^hooks/tests/', '^scripts/tests/'],
-        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^skill-creator-workspace/', '^docs/plans/evidence/'],
+        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^skill-creator-workspace/', '^evidence/'],
       },
     },
     {
@@ -139,7 +139,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P1',
       match: {
         include: ['^docs/(plans|projects|missions|handoff|backlog)/', '^docs/BACKLOG\\.md$', '^docs/mission-[^/]+\\.json$', '^docs/[^/]*(HANDOFF|handoff)[^/]*$'],
-        exclude: ['^docs/plans/evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
+        exclude: ['^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
       },
     },
     {
@@ -149,7 +149,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P1',
       match: {
         include: ['^docs/.+\\.md$'],
-        exclude: ['^docs/(guide|dev)/', '^docs/README\\.md$', '^docs/assets/', '^docs/plans/evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
+        exclude: ['^docs/(guide|dev)/', '^docs/README\\.md$', '^docs/assets/', '^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'],
       },
     },
     {
@@ -157,7 +157,7 @@ const DEFAULT_REGISTRY = {
       condition: 'machine-written records (jsonl, raw logs, screenshots, evaluation evidence)',
       destination: 'evidence/',
       active_from: 'P2',
-      match: { include: ['^docs/plans/evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'], exclude: [] },
+      match: { include: ['^evidence/', '^docs/(plans|projects)/_archive/.+/evidence/'], exclude: [] },
     },
   ],
 

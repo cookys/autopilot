@@ -48,14 +48,14 @@
         334
       ],
       "role": "consult",
-      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
+      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
     },
     {
       "event_ids": [
         340
       ],
       "role": "implementer",
-      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
+      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
     },
     {
       "event_ids": [
@@ -63,7 +63,7 @@
         346
       ],
       "role": "reviewer",
-      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
+      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
     },
     {
       "event_ids": [
@@ -71,509 +71,509 @@
         349
       ],
       "role": "verification_author",
-      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
+      "reason": "2026-10-24/25 k3.1-pro / beam-free / longcat-2.0 sittings (llm-playground@<host>, bundle evidence/2026-10-26-k31-beam-longcat-qualify) whose status is failed. Recorded faithfully in the scorecard; every failing case was transport_ok, so they are model answers. Not shipped as defaults: the bundle README proposes only the qualified rows for the official file."
     }
   ],
   "entries": [
     {
       "event_id": 139,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-17-roster-qualification/glm-qualify"
+      "evidence_bundle": "evidence/2026-08-17-roster-qualification/glm-qualify"
     },
     {
       "event_id": 140,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-17-roster-qualification/glm53-qualify"
+      "evidence_bundle": "evidence/2026-08-17-roster-qualification/glm53-qualify"
     },
     {
       "event_id": 141,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-17-roster-qualification/sol-codex-qualify"
+      "evidence_bundle": "evidence/2026-08-17-roster-qualification/sol-codex-qualify"
     },
     {
       "event_id": 142,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-08-18-verification-author-suite/dogfood"
+      "evidence_bundle": "evidence/2026-08-18-verification-author-suite/dogfood"
     },
     {
       "event_id": 143,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok-qualify"
     },
     {
       "event_id": 144,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/agy-flash-qualify"
     },
     {
       "event_id": 145,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/codex-spark-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/codex-spark-qualify"
     },
     {
       "event_id": 146,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/sol-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/sol-qualify"
     },
     {
       "event_id": 147,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/agy-pro-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/agy-pro-qualify"
     },
     {
       "event_id": 149,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok46-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok46-qualify"
     },
     {
       "event_id": 150,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/glm-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/glm-qualify"
     },
     {
       "event_id": 151,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/minimax-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/minimax-qualify"
     },
     {
       "event_id": 152,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/flash-medium-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/flash-medium-qualify"
     },
     {
       "event_id": 153,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/luna-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/luna-qualify"
     },
     {
       "event_id": 154,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/sonnet5-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/sonnet5-qualify"
     },
     {
       "event_id": 155,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/opus5-qualify"
+      "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/opus5-qualify"
     },
     {
       "event_id": 193,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-01-gpt6-low-sweep/implementer/gpt-6.1-sol-qualify"
+      "evidence_bundle": "evidence/2026-10-01-gpt6-low-sweep/implementer/gpt-6.1-sol-qualify"
     },
     {
       "event_id": 194,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-01-grok-4.7-low-seats/implementer/grok-4.7-qualify"
+      "evidence_bundle": "evidence/2026-10-01-grok-4.7-low-seats/implementer/grok-4.7-qualify"
     },
     {
       "event_id": 203,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/implementer/claude-haiku-5-5-qualify"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/implementer/claude-haiku-5-5-qualify"
     },
     {
       "event_id": 204,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/implementer/claude-sonnet-5-5-qualify"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/implementer/claude-sonnet-5-5-qualify"
     },
     {
       "event_id": 205,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/implementer/claude-opus-5-5-qualify"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/implementer/claude-opus-5-5-qualify"
     },
     {
       "event_id": 206,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/reviewer"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/reviewer"
     },
     {
       "event_id": 207,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/verification_author"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/verification_author"
     },
     {
       "event_id": 208,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/consult"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/consult"
     },
     {
       "event_id": 209,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/reviewer"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/reviewer"
     },
     {
       "event_id": 210,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/verification_author"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/verification_author"
     },
     {
       "event_id": 211,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/consult"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/consult"
     },
     {
       "event_id": 212,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/reviewer"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/reviewer"
     },
     {
       "event_id": 213,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/verification_author"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/verification_author"
     },
     {
       "event_id": 214,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/consult"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/consult"
     },
     {
       "event_id": 215,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/reviewer"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/reviewer"
     },
     {
       "event_id": 216,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/verification_author"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/verification_author"
     },
     {
       "event_id": 217,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/consult"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/consult"
     },
     {
       "event_id": 218,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/discuss-v4"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/haiku-high/discuss-v4"
     },
     {
       "event_id": 219,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/discuss-v4"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/sonnet-high/discuss-v4"
     },
     {
       "event_id": 220,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/discuss-v4"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-high/discuss-v4"
     },
     {
       "event_id": 221,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/discuss-v4"
+      "evidence_bundle": "evidence/2026-10-12-claude-5.5-requalify/broker/opus-low/discuss-v4"
     },
     {
       "event_id": 230,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/argon-low-qualify"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/argon-low-qualify"
     },
     {
       "event_id": 231,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/argon-high-qualify"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/argon-high-qualify"
     },
     {
       "event_id": 232,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-low"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-low"
     },
     {
       "event_id": 233,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-high"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/reviewer-high"
     },
     {
       "event_id": 234,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-low"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-low"
     },
     {
       "event_id": 235,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-high"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/verification_author-high"
     },
     {
       "event_id": 236,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/consult-low"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/consult-low"
     },
     {
       "event_id": 237,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/consult-high"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/consult-high"
     },
     {
       "event_id": 238,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-low"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-low"
     },
     {
       "event_id": 239,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-high"
+      "evidence_bundle": "evidence/2026-10-14-gemini-4-argon-qualify/out/discuss-high"
     },
     {
       "event_id": 270,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-verification_author"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-verification_author"
     },
     {
       "event_id": 278,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-low-reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-low-reviewer"
     },
     {
       "event_id": 279,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-high/reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-high/reviewer"
     },
     {
       "event_id": 280,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-high/reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-high/reviewer"
     },
     {
       "event_id": 281,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-muse-high-reviewer"
     },
     {
       "event_id": 282,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-high/reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-high/reviewer"
     },
     {
       "event_id": 283,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-low/reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-sonnet-low/reviewer"
     },
     {
       "event_id": 284,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-low/reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-haiku-low/reviewer"
     },
     {
       "event_id": 285,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-low/reviewer"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-claude-opus-low/reviewer"
     },
     {
       "event_id": 286,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-5.6-sol-max"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-5.6-sol-max"
     },
     {
       "event_id": 288,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6.1-sol-low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6.1-sol-low"
     },
     {
       "event_id": 289,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-astra-low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-astra-low"
     },
     {
       "event_id": 290,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-sol-low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-sol-low"
     },
     {
       "event_id": 291,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-luna-low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-gpt-6-luna-low"
     },
     {
       "event_id": 292,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-low"
     },
     {
       "event_id": 293,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_low"
     },
     {
       "event_id": 294,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_high"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-glm_high"
     },
     {
       "event_id": 295,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_low"
     },
     {
       "event_id": 296,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_high"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-minimax31_high"
     },
     {
       "event_id": 298,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-high"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-argon-reviewer-high"
     },
     {
       "event_id": 299,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-medium/gpt-6-luna-medium-qualify"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-medium/gpt-6-luna-medium-qualify"
     },
     {
       "event_id": 300,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-low/gpt-6-luna-low-qualify"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-luna-low/gpt-6-luna-low-qualify"
     },
     {
       "event_id": 301,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/consult-gpt-6.1-sol-low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/consult-gpt-6.1-sol-low"
     },
     {
       "event_id": 302,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-sol61-high/gpt-6.1-sol-high-qualify"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/impl-sol61-high/gpt-6.1-sol-high-qualify"
     },
     {
       "event_id": 303,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-grok-4.7-low"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-grok-4.7-low"
     },
     {
       "event_id": 304,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k3-high"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k3-high"
     },
     {
       "event_id": 305,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi-discuss"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi-discuss"
     },
     {
       "event_id": 307,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k28-high"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/rv6-kimi-k28-high"
     },
     {
       "event_id": 308,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-discuss"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-discuss"
     },
     {
       "event_id": 310,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-consult"
+      "evidence_bundle": "evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/out/m-kimi28-consult"
     },
     {
       "event_id": 327,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-haiku-5-5-qualify"
+      "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-haiku-5-5-qualify"
     },
     {
       "event_id": 328,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-sonnet-5-5-qualify"
+      "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-sonnet-5-5-qualify"
     },
     {
       "event_id": 329,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-opus-5-5-qualify"
+      "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/claude-opus-5-5-qualify"
     },
     {
       "event_id": 330,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-20-cc-shim-effort-resit/implementer/MiniMax-M3.1-Flash-Preview-qualify"
+      "evidence_bundle": "evidence/2026-10-20-cc-shim-effort-resit/implementer/MiniMax-M3.1-Flash-Preview-qualify"
     },
     {
       "event_id": 331,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-20-minimax-m31-flash-ga-qualify/implementer/MiniMax-M3.1-Flash-qualify"
+      "evidence_bundle": "evidence/2026-10-20-minimax-m31-flash-ga-qualify/implementer/MiniMax-M3.1-Flash-qualify"
     },
     {
       "event_id": 332,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-consult"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-consult"
     },
     {
       "event_id": 333,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-consult"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-consult"
     },
     {
       "event_id": 335,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-discuss"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-discuss"
     },
     {
       "event_id": 336,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-discuss"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-discuss"
     },
     {
       "event_id": 337,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/longcat-discuss"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/longcat-discuss"
     },
     {
       "event_id": 338,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-implementer"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-implementer"
     },
     {
       "event_id": 339,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-implementer"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-implementer"
     },
     {
       "event_id": 341,
       "role": "owner",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-owner"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-owner"
     },
     {
       "event_id": 342,
       "role": "owner",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-owner"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-owner"
     },
     {
       "event_id": 343,
       "role": "owner",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/longcat-owner"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/longcat-owner"
     },
     {
       "event_id": 345,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/beam-reviewer"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/beam-reviewer"
     },
     {
       "event_id": 347,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-26-k31-beam-longcat-qualify/k31-verification_author"
+      "evidence_bundle": "evidence/2026-10-26-k31-beam-longcat-qualify/k31-verification_author"
     },
     {
       "event_id": 350,
       "role": "consult",
-      "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-consult"
+      "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-consult"
     },
     {
       "event_id": 351,
       "role": "discuss",
-      "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-discuss"
+      "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-discuss"
     },
     {
       "event_id": 352,
       "role": "implementer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-implementer"
+      "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-implementer"
     },
     {
       "event_id": 353,
       "role": "owner",
-      "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-owner"
+      "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-owner"
     },
     {
       "event_id": 354,
       "role": "reviewer",
-      "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-reviewer"
+      "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-reviewer"
     },
     {
       "event_id": 355,
       "role": "verification_author",
-      "evidence_bundle": "docs/plans/evidence/2026-10-27-terra-qualify/terra-verification_author"
+      "evidence_bundle": "evidence/2026-10-27-terra-qualify/terra-verification_author"
     }
   ]
 }

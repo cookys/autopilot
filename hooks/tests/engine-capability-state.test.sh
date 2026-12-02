@@ -248,7 +248,7 @@ legacy_only=$(node "$CLI" current --runner codex --model gpt-5.5 --role implemen
   || bad "14: probe_effort=$probe_effort probe_endpoint=$probe_endpoint exact=$exact_status neighbor=$neighbor_status exact_after_legacy=$exact_after_legacy legacy_only=$legacy_only"
 
 # 15. G37 S3: claude -p wraps a plain HTTP 429 as "(not your usage limit)"; that is rate_limited, not quota
-FIX15="$ROOT/docs/plans/evidence/2026-11-03-g37-account-spikes/fixtures"
+FIX15="$ROOT/evidence/2026-11-03-g37-account-spikes/fixtures"
 res429=$(node -e "process.stdout.write(require(process.argv[1]).result)" "$FIX15/s3-claude-p-429.envelope.json")
 res429u=$(node -e "process.stdout.write(require(process.argv[1]).result)" "$FIX15/s3-claude-p-429-usage.envelope.json")
 c15a=$(node "$CLI" classify-error --string "$res429")

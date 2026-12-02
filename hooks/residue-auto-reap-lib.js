@@ -1,7 +1,7 @@
 'use strict';
 /**
  * residue-auto-reap-lib — the logic behind hooks/residue-auto-reap.js (SessionStart, default-on), plus the detached
- * runner the hook starts. Contract: docs/plans/evidence/2026-10-09-residue-auto-reap/contract.md R3.
+ * runner the hook starts. Contract: evidence/2026-10-09-residue-auto-reap/contract.md R3.
  *
  * Two roles in one file (a `-lib.js` name keeps check-hook-inventory from counting it as a hook):
  *   - helpers the hook calls (`disabled`, `gitFacts`, `stampFresh`, `buildSpawn`): cheap, no sweep work;

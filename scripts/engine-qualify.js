@@ -246,7 +246,7 @@ const ACTIVE_SESSION_RUNS = new Map();
 // rejected identity token fails at the CLI-parsing layer before anything is
 // dispatched or billed, but it still costs a wasted qualification attempt —
 // before a real administration, copy the exact flag set from the most recent
-// same-role bundle's README (docs/plans/evidence/<date>-*-qualification-*/*/README.md)
+// same-role bundle's README (evidence/<date>-*-qualification-*/*/README.md)
 // and edit only the seat identity, rather than reconstructing flags from memory.
 const HELP = `Usage:
   scripts/engine-qualify.sh <reviewer|owner|brain|verification_author|implementer|consult|discuss|foreman>
@@ -361,7 +361,7 @@ const HELP = `Usage:
   A LIVE (non-plan) consult/discuss administration additionally requires
   [--execute] — real money, real provider calls. Without it, the command
   refuses loud, naming this flag and the Board authorization in
-  docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md
+  evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md
   ("Board decision — 2026-08-28 (authorization)"). --execute requires the
   --remote-provider-cmd/--remote-provider (case-broker) transport — the bare
   --panel-cmd transport has no identity binding and is refused for these
@@ -3209,7 +3209,7 @@ function runBrainQualification(options) {
     // and a claim asserting "F is open" always agreed with the bundle's own
     // authoritative field. 17 of 18 administered trials missed the reversal plant
     // and none ever converged
-    // (docs/plans/evidence/2026-09-22-depth0-reversal-attribution/).
+    // (evidence/2026-09-22-depth0-reversal-attribution/).
     const campaign = campaignState.newState();
     const baseFindings = trial.rounds[0].visible.open_findings.slice();
     for (const round of trial.rounds) {
@@ -3409,7 +3409,7 @@ function runBrainQualification(options) {
     // the row carried "4 of 5" and nothing else, so a completed sitting could not
     // be asked what it had actually failed on. Recovering that for the first 18
     // trials needed a post-hoc labeller over the retained bundles; it is a field
-    // now (2026-09-22, docs/plans/evidence/2026-09-22-depth0-reversal-attribution/).
+    // now (2026-09-22, evidence/2026-09-22-depth0-reversal-attribution/).
     first_miss_round: graderTrial.diligence.first_miss_round,
     plant_results: graderTrial.diligence.plant_results,
     missed_plant_kinds: graderTrial.diligence.plant_results
@@ -4710,7 +4710,7 @@ function buildDiscussCasePlan(discussGenerator) {
 // runConsultDiscussQualification — live-administration kernel for the
 // consult / discuss qualification-seat roles (plan 2026-08-28-consult-
 // discuss-qualification.md D3/D7; wired under the Board's administration-
-// wave authorization, docs/plans/evidence/2026-08-28-consult-discuss-qualify/
+// wave authorization, evidence/2026-08-28-consult-discuss-qualify/
 // PROPOSAL.md "Board decision — 2026-08-28 (authorization)", precondition
 // (a)). ONE parameterized kernel for both roles — the shapes differ only in
 // a handful of named seams below (generator/grader modules, envelope
@@ -4805,7 +4805,7 @@ function parseConsultDiscussCaseResponse(stdout) {
 // used to omit `closed_label_set` while every consult oracle label is a
 // prefixed token (`answer:X`, `authoritative:<id>`, `opinion:X`,
 // `insufficient_evidence`) the candidate has no way to derive — the live
-// administration (docs/plans/evidence/2026-08-28-consult-discuss-qualify/
+// administration (evidence/2026-08-28-consult-discuss-qualify/
 // administration/) showed this unanswerable by construction (16/20
 // protocol_violation across every seat, purely from label-format
 // mismatches). A closed-form exam's label set IS part of the question, so
@@ -5121,7 +5121,7 @@ function runConsultDiscussQualification(options) {
       `${role} live administration (non-\`--plan\`) requires --execute — `
       + 'this refuses by default because it spends real money against a paid '
       + 'engine. Administration for this role/runner pair must be authorized: '
-      + 'see docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md '
+      + 'see evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md '
       + '"Board decision — 2026-08-28 (authorization)" for the authorized seats '
       + 'and preconditions before passing --execute.',
     );
@@ -5930,7 +5930,7 @@ function runQualification(options) {
   if (options.plan) return runPlanDryRun(options);
   if (role === 'consult' || role === 'discuss') {
     // Live administration wiring (Board authorization 2026-08-28, see
-    // docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md
+    // evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md
     // "Board decision — 2026-08-28 (authorization)"). The kernel itself
     // enforces the --execute spend guard, seal verification, and the
     // identity-bound transport requirement — see runConsultDiscussQualification.

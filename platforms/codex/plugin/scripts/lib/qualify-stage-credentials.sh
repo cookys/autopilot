@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Staging helpers for docs/plans/evidence/*/administration/*/run.sh recipes.
+# Staging helpers for evidence/*/administration/*/run.sh recipes.
 # Credential helpers now reseed and detect drift via a source hash stamp so
 # rotated OAuth/session/API secrets do not silently remain stale during runs.
 

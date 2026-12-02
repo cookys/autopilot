@@ -99,7 +99,7 @@
 # Exit: 0 completed|escalated; 1 every other status; 2 precondition_failed.
 #
 # Measured before this rail was written (kimi 0.41.0, 2026-09-13, evidence dir
-# docs/plans/evidence/2026-09-13-non-claude-foreman/kimi-probes/): -p runs tools; native Read
+# evidence/2026-09-13-non-claude-foreman/kimi-probes/): -p runs tools; native Read
 # and Write reach paths outside cwd (p7); -r from another cwd is refused (p6); setsid + kill
 # of the process group leaves no kimi behind and `-c` in the same cwd resumes the killed
 # session with its memory (p8); an allowlisted `env -i` is enough for kimi to run (p7).

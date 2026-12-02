@@ -7,7 +7,7 @@ Status: shipped（已出貨）。依 2026-11-21 稽核（PM 01M7XQRV）與下一
 **Branch:** `feat/worktree-placement-rule`
 **Project:** [`docs/projects/_archive/2026/10/2026-10-12-worktree-placement/`](../projects/_archive/2026/10/2026-10-12-worktree-placement/README.md) — goal and the seven success criteria live there; this plan references them as C1–C7.
 **Source:** [`project/backlog/worktree-and-handoff-placement-has-no-rule.md`](../backlog/worktree-and-handoff-placement-has-no-rule.md) (gaps 1–8).
-**Spike:** [`evidence/2026-10-12-worktree-placement/spike-native-worktree.md`](../../docs/plans/evidence/2026-10-12-worktree-placement/spike-native-worktree.md).
+**Spike:** [`evidence/2026-10-12-worktree-placement/spike-native-worktree.md`](../../evidence/2026-10-12-worktree-placement/spike-native-worktree.md).
 **Direction:** C (owner, decision `intent-17-2`): everything in A, plus the hetero / foreman / batch rails create their worktrees under `<main checkout>/.claude/worktrees/`. No `WorktreeCreate` takeover.
 
 Citations (`file:line`) are provenance, not reading assignments: every fact this plan needs is stated in the text.
@@ -132,7 +132,7 @@ time (memory: parallel suites interfere). Per-phase hetero code review (quality-
    answer), bare-repo fallback, two repos with the same basename (different manual paths), two worktrees of one repo
    (same manual path, different `/clear` paths).
 0. Before any change: grep the rail and reaper suites for `git status` / `--porcelain` cleanliness assertions on the
-   sandbox and record each hit in `docs/plans/evidence/2026-10-12-worktree-placement/moved-assertions.md` with why it
+   sandbox and record each hit in `evidence/2026-10-12-worktree-placement/moved-assertions.md` with why it
    moves or why D11's exclude keeps it. That file is the list of moved assertions; the red run in step 2 must not
    add one that is not on it.
 2. Red first: run `dispatch-hetero-contract.test.sh`, `dispatch-foreman.test.sh`, `dispatch-batch*.test.sh` with the

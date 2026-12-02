@@ -101,7 +101,7 @@ OUT=$(node "$ADOPT" adopt --seat kimi-code/k3:grok --role implementer --artifact
 assert_not_contains "$OUT" "refused_local_evidence_present" "NEG: a local kimi-code/other row does not collide with kimi-code/k3"
 
 # --- advertised seat_hash (feed path): either spelling's hash agrees; a different model's does not
-SAMPLE="$REPO_ROOT/docs/plans/evidence/2026-09-02-qualification-feed/sample-feed.json"
+SAMPLE="$REPO_ROOT/evidence/2026-09-02-qualification-feed/sample-feed.json"
 node "$HELPER" feed "$SAMPLE" "$TEST_TMP/feed-ok.json" kimi-code-k3
 node "$HELPER" feed "$SAMPLE" "$TEST_TMP/feed-bad.json" kimi-code/other
 OUT=$(node "$ADOPT" list --from "$TEST_TMP/feed-ok.json" --feed-cache-dir "$TEST_TMP/fc" --json 2>&1 | node "$HELPER" basis)

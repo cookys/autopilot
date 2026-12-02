@@ -1383,7 +1383,7 @@ export function readMarker(m: Json | null): MarkerView | null {
 
 // ---- D3 residue / D4 stage walk / D1 spend ----
 export const RESIDUE_SCHEMA = 'autopilot.residue/1'
-// Residue auto-reap R4 (docs/plans/evidence/2026-10-09-residue-auto-reap/contract.md): the band's `wt N` and the Hygiene tab show
+// Residue auto-reap R4 (evidence/2026-10-09-residue-auto-reap/contract.md): the band's `wt N` and the Hygiene tab show
 // needs_human_*, the residue a person must act on. Fields absent from an older fact read as 0 / null / [].
 export type NeedsHumanEntry = { branch?: string | null; kind: string; target: string; class: string; age_days: number | null; bytes: number | null; reason: string | null; command: string | null }
 export type ResidueView = {

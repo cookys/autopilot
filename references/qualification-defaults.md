@@ -42,7 +42,7 @@ So「簽署」is implemented as **disclosure**:
   version_source, runner, runner_version, family, harness_version, corpus_version,
   prompt_config_hash, effort, date, qualified_at),
 - every default carries **evidence pointers** — the official event id, the capability-evidence
-  anchor, and the on-disk evidence bundle path under `docs/plans/evidence/`,
+  anchor, and the on-disk evidence bundle path under `evidence/`,
 - `list` prints the disclosure block *with* the verdict, always. There is deliberately no view that
   shows you `QUALIFIED` without showing you the environment it was measured in.
 
@@ -121,7 +121,7 @@ The adopted row then gains one extra object, `provenance`:
   "administration_version_source": "runtime",
   "official_event_id": 143,
   "default_id": "official:implementer:grok-4.5:grok:143",
-  "evidence_bundle": "docs/plans/evidence/2026-08-22-implementer-qualification-suite/grok-qualify",
+  "evidence_bundle": "evidence/2026-08-22-implementer-qualification-suite/grok-qualify",
   "adopted_at": "…",
   "self_qualify_command": "…"
 }

@@ -50,7 +50,7 @@ KR1–KR7 are stated in the plan §2 and are the acceptance conditions for this 
   `scripts/qualification-review-provider.js` refuses `kind === 'cursor'` unconditionally, before
   building argv, because an exam transport must be able to force a tool-deny and cursor-agent has
   none. That refusal rests on an 18-probe live adversarial run
-  (`docs/plans/evidence/2026-08-29-cursor-containment-probe/`) against **2026.08.25-3e8eec8, the
+  (`evidence/2026-08-29-cursor-containment-probe/`) against **2026.08.25-3e8eec8, the
   exact build installed here**: `permissions.deny: ["*"]` silently no-ops, enumerated deny is
   allow-by-omission (TodoWrite and WebSearch ran uncontained, WebSearch making a real outbound
   call), `--sandbox` is AppArmor-gated, and `--mode ask` is cooperative and overridden by the

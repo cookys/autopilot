@@ -313,7 +313,7 @@ that is never merged — land the hands' commits by cherry-pick. Briefs must lis
 change reaches including schemas and validators (a strict `additionalProperties: false` schema
 turned one unit into an escalation); unit names must be globally unique (the dispatch-run manifest
 directory is shared). Fetch the hands' branches into the main checkout only after EVERY foreman has returned `rc=` (a fetch is a ref change, i.e. `main_checkout_mutated` for a still-running rail). After the merge, run the consumer sweep of `references/evidence-discipline.md` §37.
-Full recipe, brief template and receipts: `docs/plans/evidence/2026-09-18-parallel-kimi-foremen/`.
+Full recipe, brief template and receipts: `evidence/2026-09-18-parallel-kimi-foremen/`.
 
 **Sonnet foremen as Agent subagents (measured 2026-09-19, v2.36.71: six units, 15 hand commits, ~3 h wall incl. two sweep-driven fixture rounds).**
 Same clone-per-unit shape, but the foreman is a `sonnet` Agent subagent of the depth-0 session rather than `dispatch-foreman.sh`
@@ -332,8 +332,8 @@ correctly refuses a governance downgrade that arrives as a later message instead
 .githooks`, otherwise the pre-push qc-gate is skipped (v2.36.99 shipped a literal `<id>` trailer this way) — fill the QC trailer's
 review id from the review manifest, never a placeholder. The landing foreman runs one full combined `origin/develop..HEAD` review.
 A red/orange finding blocks the merge of the candidate. The landing foreman does not stop: it lands the candidate plus its findings as text for depth 0 to adjudicate in a batch. Its candidate sha and all findings come back as text in the final message; depth 0 writes them to the registry, so the lane never Writes a report-style file. Refuting a finding is depth-0's job, done by re-derivation (ADR-0001), not the foreman's.
-Receipts: `docs/plans/evidence/2026-09-19-parallel-sonnet-foremen/`, `docs/plans/evidence/2026-09-24-backlog-wave-1b/README.md`,
-`docs/plans/evidence/2026-09-25-foreman-guard-roles/landing/`, `docs/plans/evidence/2026-09-26-hook-channel-probe/landing/`.
+Receipts: `evidence/2026-09-19-parallel-sonnet-foremen/`, `evidence/2026-09-24-backlog-wave-1b/README.md`,
+`evidence/2026-09-25-foreman-guard-roles/landing/`, `evidence/2026-09-26-hook-channel-probe/landing/`.
 
 **Brief lines for the subagent budget gate (`hooks/subagent-budget.js`, default-on).** Every Agent dispatch in this recipe is counted per lane
 from the subagent transcripts, so the brief carries the lane key and the role in its first lines: line 1 `Engine: <model>`, line 2 `Role: <role>`,

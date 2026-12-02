@@ -3,7 +3,7 @@
 
 // Spec §3 (stub transition and report tables) and §6 "Budget mechanics",
 // driven through the runner's in-process campaign session. No model, no
-// network. Review: docs/plans/evidence/2026-09-29-foreman-exam-landing-review
+// network. Review: evidence/2026-09-29-foreman-exam-landing-review
 // (findings 82793f80 stub fidelity, 4932c6ce budgets).
 
 // Never touch the real ~/.autopilot: the durable evidence log goes to a temp dir.

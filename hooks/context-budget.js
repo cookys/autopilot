@@ -306,7 +306,7 @@ function emitInjected(message) {
 // T1 is an owner nudge, not a model instruction (P7a advisory bridge): one advisory row for the live mod, no
 // additionalContext. AUTOPILOT_ADVISORY_BRIDGE_CONTEXT_BUDGET=inject restores the injection. T2 never comes here.
 // A 1M-window session with no auto-compact window set compacts only near 1M, so T1 also tells the
-// owner how to set one (evidence: docs/plans/evidence/2026-10-12-context-reset-cost/README.md).
+// owner how to set one (evidence: evidence/2026-10-12-context-reset-cost/README.md).
 // Read only when T1 fires; any read failure leaves the message as it was.
 function withAutocompactTip(message, window, payload, model) {
   try {

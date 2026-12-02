@@ -196,7 +196,7 @@ is canonical, CLAUDE.md keeps only the pointer; CLAUDE.md joins §9 ship surface
 ## 6. Card draft methodology (P2) — dev-flow disposition summary
 
 Full line-by-line disposition table lives in
-`docs/plans/_archive/2026/08/evidence/2026-08-18-dev-flow-contract-card/disposition.md` (authored at P2).
+`evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/disposition.md` (authored at P2).
 Summary of the audit already performed:
 
 - **KEEP verbatim (pinned)**: frontmatter (1-10); the four `` !`cat` `` injection lines (15, 18,

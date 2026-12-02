@@ -26,7 +26,7 @@ Dispatch (background, with a same-turn dead-man `sleep 2700; echo WAKE-repair-<X
 `cd $W/land && scripts/dispatch-hetero.sh --branch hands/{{TAG}}-repair/<X> --base <current {{RELEASE_BRANCH}} tip> --ledger RUN/hands.ledger --run-id {{TAG}}-repair-<X> --stage implement --runner cursor --model cursor-grok-4.6-low --effort low --timeout 40m --prompt-file RUN/hand-<X>.md`
 Mission enforcement: `$W/land` is at real origin/develop governance (`enforce`), so a raw dispatch will be refused. Add one clone-local commit on a SEPARATE
 branch `{{TAG}}-shadow` = `{{RELEASE_BRANCH}}` + "PARALLEL-RUN LOCAL ONLY — mission_convergence enforcement_mode shadow (never land)" (the same one-line
-`.claude/owner-kernel-governance.json` flip as the documented recipe in `docs/plans/evidence/2026-09-19-parallel-sonnet-foremen/common.md`), and use `{{TAG}}-shadow`'s tip as the hand's `--base`. Then cherry-pick ONLY the hand's commit
+`.claude/owner-kernel-governance.json` flip as the documented recipe in `evidence/2026-09-19-parallel-sonnet-foremen/common.md`), and use `{{TAG}}-shadow`'s tip as the hand's `--base`. Then cherry-pick ONLY the hand's commit
 onto `{{RELEASE_BRANCH}}` (never the shadow commit) and rebuild `{{TAG}}-shadow` on top before the next cluster. After each pick,
 `git show {{RELEASE_BRANCH}}:.claude/owner-kernel-governance.json | grep enforcement_mode` must still say `enforce`.
 Review each hand diff: `scripts/dispatch-review.sh --runner claude-native --model claude-fable-5-1 --effort high --timeout 15m --diff-file <diff> --spec-file RUN/hand-<X>.md`

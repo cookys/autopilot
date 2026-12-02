@@ -127,14 +127,14 @@ each has an existing rail to attach the fix to.
 | `references/evidence-contract.md` | edit (additive) | holdout-leg clause + single-round clause |
 | `scripts/check-holdout-coverage.sh` + test | create | KR5 gate: high-risk diff without mutation/strength receipts fails closed; quality-pipeline deterministic gate list is the caller |
 | `skills/quality-pipeline/SKILL.md` + `references/*.md` | edit | gate row + call condition for the holdout instruments |
-| `docs/plans/_archive/2026/08/evidence/2026-08-16-four-layer-redesign/` | create | red-case transcripts, resume-audit note, phase SHAs |
+| `evidence/_archive/plans/2026/08/2026-08-16-four-layer-redesign/` | create | red-case transcripts, resume-audit note, phase SHAs |
 | `docs/scripts-inventory.md`, `CLAUDE.md`, `CHANGELOG.md`, version files | edit | 4-step wiring + PATCH release |
 
 ## 4. Phases
 
 ### D1 — Baseline + design record (S)
 0. **Baseline capture** (KR6): run the full suite, record the fail set to
-   `docs/plans/_archive/2026/08/evidence/2026-08-16-four-layer-redesign/baseline-suite.json` — the immutable
+   `evidence/_archive/plans/2026/08/2026-08-16-four-layer-redesign/baseline-suite.json` — the immutable
    comparison artifact for every later phase.
 1. Write `references/four-layer-design.md` (contract-card style: decision tables, not prose
    essays) capturing the survey-bound rules this plan enforces, each row pointing to its

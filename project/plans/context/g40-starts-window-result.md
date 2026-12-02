@@ -1,4 +1,4 @@
-<!-- Review context copy (blind review); original at docs/plans/evidence/2026-11-03-g40-agent-lane-quota/starts-window/RESULT.md -->
+<!-- Review context copy (blind review); original at evidence/2026-11-03-g40-agent-lane-quota/starts-window/RESULT.md -->
 # starts_window experiment: minimax and glm (2026-11-03)
 
 One tiny probe per provider (`max_tokens 8`, prompt `ok`), window read before and at +5 s and +60 s. Raw (redacted) responses: `glm.txt`, `glm-retry-aborted.txt`, `glm-retry.txt`, `minimax.txt`. Times are UTC.

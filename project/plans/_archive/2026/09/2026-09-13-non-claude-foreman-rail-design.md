@@ -4,7 +4,7 @@
 the motive is Claude quota, and Shape A does not move spend. No rail is built by this document.
 **Requested by**: `308-db` (2026-09-13) and, independently, `chatgpt-tunnel-host` (2026-09-12).
 **Owner ruling**: build the rail rather than bypass it; this round delivers the design.
-**Evidence**: `docs/plans/evidence/2026-09-13-non-claude-foreman/kimi-probes/` — every kimi
+**Evidence**: `evidence/2026-09-13-non-claude-foreman/kimi-probes/` — every kimi
 claim below is a captured file there (P1–P5c). Anything not measured is marked **未驗證**.
 **Decorrelated read**: GLM-5.2 via `dispatch-author.sh` (the configured consult seat, grok, is
 behind the 402 paywall); its five answers are folded in below and marked ⟨consult⟩.

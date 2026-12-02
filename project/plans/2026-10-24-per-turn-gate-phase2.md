@@ -1,7 +1,7 @@
 # Plan - per-turn gate, phase 2 (BL-0055): a Stop-hook adapter and its ON/OFF evaluation
 
-> Status: not-pursued（不做）。依 2026-11-21 稽核（PM 01M7XQRV）與下一行稽核證據更正；原狀態：P2-4 verdict written (`docs/plans/evidence/2026-10-25-per-turn-gate-p2-4/VERDICT.md`), default decision pending the owner (card d-7d8444a3); not archived yet. Earlier status: draft, awaiting plan review. Written after owner decision d-35748784 (2026-10-24, Taipei time): GO on a plan for the stages after P1. Follow-up to section 4 of `project/plans/2026-10-20-per-turn-gate.md`; no code here; needs its own plan review.
-> 稽核（2026-11-21，PM 01M7XQRV）：不做。每回合閘整條線已裁示不做；板頭另有 d-32849d39「A: default off」、d-7d8444a3 預設待裁，追蹤列已移除。證據：966e3f62e（PM 2026-11-05 移除 14 條 not doing 列）；docs/plans/evidence/2026-10-25-per-turn-gate-p2-4/VERDICT.md。
+> Status: not-pursued（不做）。依 2026-11-21 稽核（PM 01M7XQRV）與下一行稽核證據更正；原狀態：P2-4 verdict written (`evidence/2026-10-25-per-turn-gate-p2-4/VERDICT.md`), default decision pending the owner (card d-7d8444a3); not archived yet. Earlier status: draft, awaiting plan review. Written after owner decision d-35748784 (2026-10-24, Taipei time): GO on a plan for the stages after P1. Follow-up to section 4 of `project/plans/2026-10-20-per-turn-gate.md`; no code here; needs its own plan review.
+> 稽核（2026-11-21，PM 01M7XQRV）：不做。每回合閘整條線已裁示不做；板頭另有 d-32849d39「A: default off」、d-7d8444a3 預設待裁，追蹤列已移除。證據：966e3f62e（PM 2026-11-05 移除 14 條 not doing 列）；evidence/2026-10-25-per-turn-gate-p2-4/VERDICT.md。
 
 ## 0. Thesis
 
@@ -11,7 +11,7 @@ Out of scope: default-on, larger-model rerun, shadow pilot, SubagentStop adapter
 
 ## 1. Inputs from P0 and P1 (the section 4 questions)
 
-Evidence: `docs/plans/evidence/2026-10-23-per-turn-gate-p0/` and `.../2026-10-24-per-turn-gate-p1-rerun/` (READMEs); the first P1 batch (label U) is history only.
+Evidence: `evidence/2026-10-23-per-turn-gate-p0/` and `.../2026-10-24-per-turn-gate-p1-rerun/` (READMEs); the first P1 batch (label U) is history only.
 
 | Question (plan section 4) | Status | Answer |
 |---|---|---|
@@ -91,7 +91,7 @@ Cost, derived from the P1 rerun (0.524 USD per run mean, sample sd 0.1534; probe
 | Upper, plausible (6 x 0.15) | 1.42 | 43.23 | 59.46 |
 | Hard maximum (10 x 0.15) | 2.02 | 61.23 | 77.46 |
 
-Reproduced by `docs/plans/evidence/2026-10-24-per-turn-gate-phase2-plan/cost-power.py` (stdlib; reads the rerun `costs.tsv`; output `cost-power.out`): per run = mean + blocks x per-block cost; D1 = 30 x per run + 30 probes x 0.0166; D2 = D1 + 15.73 + 0.50.
+Reproduced by `evidence/2026-10-24-per-turn-gate-phase2-plan/cost-power.py` (stdlib; reads the rerun `costs.tsv`; output `cost-power.out`): per run = mean + blocks x per-block cost; D1 = 30 x per run + 30 probes x 0.0166; D2 = D1 + 15.73 + 0.50.
 
 Caps, separate from earlier spend, never raised: D1 30 USD; D2 48 USD, split C arm 17 USD (16.23 in the rerun) and ON arm 31 USD, each with its own running projection. Stop rule: after the first 5 ids of an arm, project mean plus 2 sample sd for its remaining ids; do not launch an id whose projection would pass that arm's cap (`STOP_COST`). Hitting a cap stops early and makes the batch U; the owner decides on a rerun. The caps bound loss; they do not promise completion. P2-0 adds at most 1 USD (P0 spent 0.162). Owner approval precedes launch. 
 

@@ -28,7 +28,7 @@ Key inversion the panel produced, and this plan honours:
 
 `engine-scorecard.js` rows carry `expires`. A projection flips `qualified → expired` on a date,
 and three consumers then downgrade or refuse the seat. A rail can therefore die on a date, from
-a condition nobody can clear (evidence: `docs/plans/evidence/2026-08-18-capability-receipt-expiry/`).
+a condition nobody can clear (evidence: `evidence/2026-08-18-capability-receipt-expiry/`).
 Meanwhile a seat that is genuinely regressing (grok-4.6 canary, 2026-08) keeps routing at full
 authority until its unrelated calendar date arrives.
 

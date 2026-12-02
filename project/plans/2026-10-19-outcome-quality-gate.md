@@ -10,7 +10,7 @@
 The P7 adjudication ruled out an enforcer that asks "was `Skill(quality-pipeline)` invoked": that governs process, and the
 outcome it proxies (tests were run) already sits at 5/6 in the OFF arm
 (`docs/backlog/outcome-shaped-quality-gate-enforcer-opt-in-replaces-the-rejected-invocation-che.md` Context;
-`docs/plans/_archive/2026/08/evidence/2026-08-18-dev-flow-contract-card/p7-f6-f4-adjudication.md`, "Ruling" item 6-7).
+`evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/p7-f6-f4-adjudication.md`, "Ruling" item 6-7).
 The ruling kept the enforcer alive as an opt-in row with an outcome predicate, and two conditions: an escape hatch and a
 planted red case (same file, Context).
 
@@ -136,7 +136,7 @@ tolerates; the weakness (unsampled remainder) is visible in the output and closa
   large hole and it is named, not hidden: open question Q1 asks whether a recorded whole-suite run should be able to satisfy
   full mode.
 - A selector miss. Both options re-use the selector. Existing evidence on its accuracy:
-  `docs/plans/evidence/2026-10-13-affected-suites/miss-check.md`. The gate does not improve it.
+  `evidence/2026-10-13-affected-suites/miss-check.md`. The gate does not improve it.
 
 ### 3.3 Switch, default, escape hatch
 

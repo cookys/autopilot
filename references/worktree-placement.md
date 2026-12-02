@@ -19,7 +19,7 @@ path says which repo it belongs to.
 | `dispatch-batch.sh` (integration worktree) | `batch-integ-<run_id>-XXXXXX` | same, `--prefix batch-integ` |
 
 Claude Code's own behaviour here (names, branch, sweep, prompts, isolation) is from the docs and runs recorded in
-[`spike-native-worktree.md`](../docs/plans/evidence/2026-10-12-worktree-placement/spike-native-worktree.md); the
+[`spike-native-worktree.md`](../evidence/2026-10-12-worktree-placement/spike-native-worktree.md); the
 refused `!` pull is gap 8 of [the backlog note](../project/backlog/worktree-and-handoff-placement-has-no-rule.md).
 
 - **Name a hand-made worktree after its task**, and open a fresh one for the next task instead of branching a new

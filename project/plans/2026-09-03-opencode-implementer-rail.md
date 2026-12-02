@@ -38,7 +38,7 @@ route to that model on this box is the OpenCode Go plan (`opencode-go/muse-spark
   implementer-ladder, resolve-review-loop enum assertions.
 - **Administration**: `qualification-sweep.sh` roster seat `opencode-go/muse-spark-1.3-contributor`,
   runner `opencode`, family `meta`, effort `high` (label), endpoint `-`. Bundle under
-  `docs/plans/evidence/2026-09-03-muse-spark-opencode-qualify/`.
+  `evidence/2026-09-03-muse-spark-opencode-qualify/`.
 
 ## Acceptance
 

@@ -142,18 +142,18 @@ assert_exit_code "$__GATE_EXIT" 1 "CRLF doc with unbalanced fences fails"
 # Cleanup CRLF doc
 rm "$SANDBOX/docs/crlf.md"
 
-# 7b. Only the listed verbatim consult transcripts under docs/plans/evidence/ are excluded
+# 7b. Only the listed verbatim consult transcripts under evidence/ are excluded
 # (by whole relative path prefix); every other file there, and look-alike paths, stay scanned.
 echo "Testing frozen consult-transcript exclusion..."
 EV="$TEST_TMP/ev-sandbox"
-FROZEN="docs/plans/evidence/2026-09-16-blind-review-redesign"
+FROZEN="evidence/2026-09-16-blind-review-redesign"
 mkdir -p "$EV/$FROZEN" "$EV/docs/plans/sub/evidence/y"
 printf '# Frozen\nSee [gone](ghost.md).\n' > "$EV/$FROZEN/consult-gpt-6-astra.md"
 run_gate "$EV"
 assert_exit_code "$__GATE_EXIT" 0 "listed consult transcript with a broken link is not scanned"
 printf '# Live\nSee [gone](ghost.md).\n' > "$EV/$FROZEN/other.md"
 run_gate "$EV"
-assert_exit_code "$__GATE_EXIT" 1 "non-excluded file under docs/plans/evidence/ with a broken link fails"
+assert_exit_code "$__GATE_EXIT" 1 "non-excluded file under evidence/ with a broken link fails"
 rm "$EV/$FROZEN/other.md"
 printf '# Live\nSee [gone](ghost.md).\n' > "$EV/$FROZEN/consult-gpt-6-astra.md.bak.md"
 run_gate "$EV"
@@ -167,7 +167,7 @@ printf '# Live\nSee [gone](ghost.md).\n' > "$EV/docs/plans/live.md"
 run_gate "$EV"
 assert_exit_code "$__GATE_EXIT" 1 "broken link elsewhere in docs/plans/ still fails"
 # a path-like exclude matches from the scan root or the repo root, not as a substring deeper down
-mkdir -p "$EV/nested/docs/plans/evidence/2026-09-16-blind-review-redesign"
+mkdir -p "$EV/nested/evidence/2026-09-16-blind-review-redesign"
 rm "$EV/docs/plans/live.md"
 printf '# Live\nSee [gone](ghost.md).\n' > "$EV/nested/$FROZEN/consult-gpt-6-astra.md"
 run_gate "$EV"
@@ -282,8 +282,8 @@ node -e '
   require("fs").writeFileSync(process.argv[2], JSON.stringify(r));
 ' "$REPO_ROOT/scripts/lib/repo-layout.js" "$PREG"
 P2="$TEST_TMP/plans-moved-refs"
-mkdir -p "$P2/docs/plans/evidence/x" "$P2/docs/guide" "$P2/scripts"
-printf '# Old brief\nIt ran `scripts/ghost-removed.sh` back then.\n' > "$P2/docs/plans/evidence/x/brief.md"
+mkdir -p "$P2/evidence/x" "$P2/docs/guide" "$P2/scripts"
+printf '# Old brief\nIt ran `scripts/ghost-removed.sh` back then.\n' > "$P2/evidence/x/brief.md"
 __GATE_OUT="$(REPO_LAYOUT_REGISTRY="$PREG" node "$GATE_JS" "$P2/docs" --repo-root "$P2" 2>&1)"; __GATE_EXIT=$?
 assert_exit_code "$__GATE_EXIT" 0 "plans evidence naming a since-removed script is history, not drift (plans dir moved out)"
 # Negative control: the same reference in an active operational doc is still drift, so the exemption is not a blanket pass.

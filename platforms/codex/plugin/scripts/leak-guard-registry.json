@@ -52,7 +52,7 @@
    "reason": "fixture of recorded background-task output; the scanner under test matches the /tmp/claude-<uid> path shape"
   },
   {
-   "path": "docs/plans/_archive/2026/10/evidence/2026-10-02-final-panel-kimi-agy-isolation/spike-log.md",
+   "path": "evidence/_archive/plans/2026/10/2026-10-02-final-panel-kimi-agy-isolation/spike-log.md",
    "category": "home_path",
    "reason": "the review-seat name is the bwrap sandbox mount point of the seat home, not a person home directory"
   },

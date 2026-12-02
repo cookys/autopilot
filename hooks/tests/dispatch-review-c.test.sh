@@ -762,7 +762,7 @@ assert_contains "$BE_ERR" "BLIND-EVIDENCE OVERRIDE" \
 # start-anchor (→ unique BEGIN + first END) and the exit-0 requirement are dropped.
 # status/verdict/exit stay fail-closed on every path; the field is display/adjudication
 # data, never authority.
-VBP_NOTICE="$REPO_ROOT/docs/plans/evidence/2026-08-21-verdict-bytes-preservation/fixtures/unknown-model-notice.cc-2.1.238.txt"
+VBP_NOTICE="$REPO_ROOT/evidence/2026-08-21-verdict-bytes-preservation/fixtures/unknown-model-notice.cc-2.1.238.txt"
 SCHEMA_CHECK_JS="$REPO_ROOT/scripts/validate-json-schema.js"
 RESULT_SCHEMA="$REPO_ROOT/schemas/review-result.schema.json"
 vbp_json() {  # capture STDOUT ONLY (pure JSON) — stderr chrome would break schema checks

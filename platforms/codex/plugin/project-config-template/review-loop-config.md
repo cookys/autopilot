@@ -53,7 +53,7 @@ Every roster change adds a block here: date, reason, who ruled.
 
 * A cc-shim implementer, and `--runner auto` or an empty `implementer_runner` when the endpoint is listed, whose endpoint is listed in `scripts/lib/local-sandbox-endpoints.json` (today `qwen_local`) is dispatched with `--sandbox bwrap` and one shared per-uid `--worktree-parent` (mode 0700; the base is not a directory inside a git repo). `dispatch-hetero.sh` refuses that seat without `--sandbox bwrap` before any model call (`boundary_code` `local_implementer_sandbox_required`). The last `--endpoint` or `--endpoint=` wins. An empty `--endpoint` does not fall back to the roster name. A cloud-fallback rung does not keep the local endpoint or `--sandbox bwrap`. Reviewer and consult seats are unchanged. No local DeepSeek endpoint name is registered yet.
 
-**2026-11-11.** The agy default moves from gemini-4-argon to gemini-4-carbon. Local smoke only (`docs/plans/evidence/2026-11-11-agy-carbon-smoke/`). Carbon is not written into the official qualification defaults.
+**2026-11-11.** The agy default moves from gemini-4-argon to gemini-4-carbon. Local smoke only (`evidence/2026-11-11-agy-carbon-smoke/`). Carbon is not written into the official qualification defaults.
 
 * The `gemini-flash` alias and the terminal `qc_panel` google seat are `gemini-4-carbon-high`. Reviewer, plan-review and consult seats that use this agy default stay on the high tier.
 * An empty `reviewer_cloud_fallback_rung` on an agy `gemini-4-carbon-*` reviewer is filled with `gemini-4-argon-<same tier>/<tier>@agy`, and an empty `reviewer_on_engine_unavailable` becomes `cloud-fallback`. That same-tier pair is the one same-family exception. The qwen reviewer's rung stays `gpt-6.1-sol/high@codex`.

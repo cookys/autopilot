@@ -10,7 +10,7 @@
 //     --apply    git mv every planned file (never commits). Refused (exit 1, nothing moved) while the plan has any problem.
 //
 // Destinations (one-to-one renames, directory structure under the evidence dir is kept):
-//   docs/plans/evidence/<rest>                                 -> evidence/<rest>
+//   evidence/<rest>                                 -> evidence/<rest>
 //   docs/plans/_archive/<ym>/evidence/<rest>                   -> evidence/_archive/plans/<ym>/<rest>
 //   docs/projects/_archive/<ym>/<slug>/evidence/<rest>         -> evidence/_archive/projects/<ym>/<slug>/<rest>
 // Stays put (KEEP): the D9.7 capability receipt, which dispatch-hetero.sh, dispatch-review.sh and sync-codex-plugin-skills.sh hard-code.

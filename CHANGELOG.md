@@ -28,7 +28,7 @@
 - context-budget `t2_hard_block` default changed from `true` to `false` (Fleet task `01M85R143G95TSTJ781QT73CE7`, no version bump): `scripts/lib/config-path.js`, `scripts/lib/config-keys.json`, `docs/guide/settings-reference.md`, and `hooks/context-land-gate.js` now default `context_budget.t2_hard_block` to `false` (capping Stop blocks at 2 unless `t2_hard_block: true` is explicitly set).
 - pm-reduction-delivery-b (mechanism, Fleet task 01M85EMER7WY0NKX1E6560HS7Q, no version bump): `scripts/pm-act.js` and `scripts/pm-ledger.js` batch the PM seat's ledger, dispatch and reply calls (preflight failure sends nothing, the journal skips finished steps, `--check`, `--confirm`); `scripts/pm-accept-check.js` checks acceptance conditions; `scripts/switchboard-quality.js` runs the baseline and daily switchboard quality sample (10% deterministic sample, swallow check, p50/p95, second engine through the CN gate, rollback shadow and replay); config keys `pm_ledger.ledger_sh`, `pm_ledger.ledger_file`, `switchboard.second_engine_cmd`. No new hook, so hook counts are unchanged.
 - context-budget: PM seat T2 default returned from 25 to 20 percent (200k of the ~1000k window; PM ruling 2026-11-25 on Fleet task 01M88ARW9XZWRPT3M5S07HJ2PK): with the PM window 283000 the compaction point is 250k, so T2 at 200k leaves the 50k handoff gap that 25 percent (250k) removed.
-- context-budget: PM seat T2 default raised from 20 to 25 percent (250k of the ~1000k window; PM ruling on Fleet task 01M85PYJ3SEDZNT1DDWDGJCMEC, evidence docs/plans/evidence/2026-11-24-compact-floor-judgment/synthesis.md).
+- context-budget: PM seat T2 default raised from 20 to 25 percent (250k of the ~1000k window; PM ruling on Fleet task 01M85PYJ3SEDZNT1DDWDGJCMEC, evidence evidence/2026-11-24-compact-floor-judgment/synthesis.md).
 - context-budget phase Z (mechanism, Fleet task 01M85EMER7WY0NKX1E6560HS7Q, no version bump): `context_budget.t2_pct_by_seat` (default `{ pm: 20 }`) sets T2 as a percentage of the context window per seat, and `context_budget.t2_hard_block` (default true) makes `context-land-gate` block Stop with no cap until the handoff is newer than the fire, only for seats listed in `t2_pct_by_seat`.
 - preload-trim (mechanism, Fleet task 01M85GR9EGYY5N3YKK4HF87Z1H, no version bump): the 32 autopilot skill descriptions shortened (17,120 to 8,392 characters, about 2,180 tokens per session), the duplicate skill table removed from the SessionStart text, and `agents/README.md` moved to `docs/dev/agents-contract.md` so it is no longer registered as an agent.
 - agent-dispatch-shed (mechanism, Fleet task 01M833NMZJVZB3PZRF82G0XRP6, no version bump): `hooks/agent-dispatch-shed.js` (PreToolUse `Task\|Agent`) is a deny gate, not a header rewriter: it denies a mechanical subagent brief (`Role:` inventory\|summary\|chores, `Size:` XS\|S) while a fresh burn_more shed signal names a dispatchable target, the deny reason naming the pool alternative (`scripts/dispatch-hetero.sh --runner <target>`); `tool_input` is never rewritten because a native subagent runs on the caller's `model` (review finding on the first cut, which rewrote only the header). The shed decision is computed by `applyShedRouting` (now exported) from `hooks/fleet-dispatch-class.js` on a throwaway copy; `Engine-Pin:`, an existing `Shed:` line, stale/missing signal and `AUTOPILOT_SHED_ROUTE=0` pass silently. Registered in `hooks/hooks.json` and the codex baseline (`profiles/baselines/claude-hooks.json`, `profiles/hook-classes.json`). Test: `hooks/tests/agent-dispatch-shed.test.sh`.
@@ -136,7 +136,7 @@
 - residue (PM ruling 01M74DH2FF, behaviour change, no version bump): automatic reap no longer deletes branches. `reap --auto` and every other caller without the opt-in still reap worktrees and tmp, and leave integrated and archive-candidate branches in place, listed in `needs_human` with the branch name and tip. Delete them with `--delete-branches` or `residue.delete_branches` / `AUTOPILOT_RESIDUE_DELETE_BRANCHES=1` (the sweep prints `<branch> <tip>`, records the tip, then compare-and-swap deletes). On 2026-11-11 the automatic sweep deleted 81 integrated branches; every tip is recorded in `.git/autopilot-residue-auto.json`.
 - rmguard (PM go 01M747MFS8, mechanism, no version bump): Bash-launch guard adds rule 6 `subagent-rm-outside-scratch` (denies a subagent's recursive `rm` whose literal target resolves outside `<tmp-root>/claude-<uid>/*/<session_id>/`, `tmp-root = CLAUDE_CODE_TMPDIR || TMPDIR || os.tmpdir()`; knob `depth0_delegate_gate.subagent_rm` / `AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE`, default `deny`) and rule 7 `rm-shared-dir` (warns when any session's recursive `rm` targets a group/world-writable or foreign-uid directory outside the session scratchpad; knob `depth0_delegate_gate.shared_rm` / `AUTOPILOT_BASH_GUARD_SHARED_RM_MODE`, default `warn`; rule 6's `deny` wins). Tests in `hooks/bash-launch-guard.test.js`.
 - famguard (PM go 01M74FDC5Z, mechanism, no version bump): dispatch-review skips a cloud-fallback or agy post-failure rung whose family equals the diff implementer (`--implementer-family`, else resolved `implementer_family`) and takes the next runnable `reviewer_fallback_preference` entry of another family, or no_verdict with stderr `family-guard: no cross-family reviewer for implementer family <f>`. resolve-review-loop exits 3 when any explicit implementer_ladder rung or `cloud_fallback_rung` shares `verification_author_family`, and when `reviewer_cloud_fallback_rung` shares an explicit ladder rung 0's family (`allow_same_runner_dual_seat` does not waive it; an empty ladder is not an explicit rung 0, so the shipped gpt-6.1-sol reviewer rung still resolves). Test: `hooks/tests/review-family-dispatch-guard.test.sh`. `check-contract-schema` pins a missing topology so its key-parity resolve does not inherit the host auto ladder.
-- agycarbon (local smoke, config, no version bump): the agy default moves from gemini-4-argon to gemini-4-carbon. `gemini-flash` and the roster `qc_panel` google seat resolve to `gemini-4-carbon-high`; an empty `reviewer_cloud_fallback_rung` on that agy seat is filled with `gemini-4-argon-<tier>/<tier>@agy` (the existing cloud-fallback retreat; the one same-family exception). `scripts/dispatch-hetero.sh` default model is `gemini-4-carbon-low`, and an empty `implementer_ladder` on an agy carbon implementer climbs to argon of the same tier. The loop reviewer stays the local qwen and its rung stays `gpt-6.1-sol/high@codex`. Official qualification defaults are unchanged. Evidence: `docs/plans/evidence/2026-11-11-agy-carbon-smoke/`. Test: `hooks/tests/resolve-review-loop-agy-carbon-default.test.sh`.
+- agycarbon (local smoke, config, no version bump): the agy default moves from gemini-4-argon to gemini-4-carbon. `gemini-flash` and the roster `qc_panel` google seat resolve to `gemini-4-carbon-high`; an empty `reviewer_cloud_fallback_rung` on that agy seat is filled with `gemini-4-argon-<tier>/<tier>@agy` (the existing cloud-fallback retreat; the one same-family exception). `scripts/dispatch-hetero.sh` default model is `gemini-4-carbon-low`, and an empty `implementer_ladder` on an agy carbon implementer climbs to argon of the same tier. The loop reviewer stays the local qwen and its rung stays `gpt-6.1-sol/high@codex`. Official qualification defaults are unchanged. Evidence: `evidence/2026-11-11-agy-carbon-smoke/`. Test: `hooks/tests/resolve-review-loop-agy-carbon-default.test.sh`.
 - rawlog (PM go, mechanism, no version bump): seat and ledger `raw_log` (and nested `first_raw_log`) are stored as `~/...` when the path is under `$HOME`, otherwise relative to the ledger dir, so a new file never contains a string starting `/home/` or `/Users/`. `dispatch-review.sh` and `dispatch-author.sh` stdout stay absolute. Readers expand `~` and still open an old absolute path. New `scripts/lib/raw-log-path.js`; test `hooks/tests/raw-log-seat-path.test.sh`.
 - argonfb2 (mechanism, no version bump): an agy reviewer whose call matches the resolved reviewer tuple retreats once, after a no_verdict classified `quota_exhausted`, `rate_limited` or `unavailable`, to its cloud rung (an unset `gemini-4-carbon-*` seat already resolves to `gemini-4-argon-<tier>@agy`). The retreat is not an endpoint probe, so `AUTOPILOT_ENDPOINT_PREPROBE=off` does not disable it. A reviewed verdict is not re-run. Test: `hooks/tests/reviewer-agy-cloud-fallback.test.sh`.
 - argonfb (review fix, mechanism, no version bump): an agy `gemini-4-carbon-<low|medium|high>` reviewer with an unset `reviewer_on_engine_unavailable` resolves to `cloud-fallback` whether `reviewer_cloud_fallback_rung` was written or left empty (empty fills `gemini-4-argon-<tier>/<tier>@agy`, the one same-family exception). An explicit `ask`, `solo-fallback`, `wait-reset` or `cloud-fallback` is kept; garbage stays empty. Non-agy and non-carbon reviewers are unchanged. Test: `hooks/tests/resolve-review-loop-agy-carbon-policy.test.sh`.
@@ -170,7 +170,7 @@
 - bandpolish (live band 待決 tab, PM 01M6Y4C0, mechanism, no version bump): a card name in the left list wraps inside the column and is drawn whole (the pick mark on the first row, a continuation row hangs under the name, the window scrolls over rows and keeps the current card in view) instead of being cut with `…`; the `上面還有 N 行` / `下面還有 M 行` page Buttons are drawn like 附註／其他回答 (`[ … ]` frame, action theme key, text colour only), one Button per direction.
 - reviewerseat (PM 01M6XM5Y, config, no version bump): the roster's loop reviewer is now the local qwen (`Qwen3.8-27B-QUASAR-NVFP4`, runner `anthropic-compatible`, endpoint `qwen_local`, effort `default`, the row that passed the reviewer exam 42/42, event_id 15), with `reviewer_fallback_preference` GLM-5.3 then gpt-6.1-sol; GLM as a parallel extra loop seat has no mechanism yet and is not added.
 
-- qualevidence (evidence, no version bump): adds `docs/plans/evidence/2026-11-08-local-models-qualify/`, the 2026-11-08 qualification evidence for the local vLLM models (Qwen3.8-27B-QUASAR-NVFP4, GLM-5.3-Flash-NVFP4): the qwen reviewer is recorded as qualified (42/42, fpc 0, spec 0/38, develop 046f7fcde) and every cell result and void row is listed; documents and evidence only, no code change.
+- qualevidence (evidence, no version bump): adds `evidence/2026-11-08-local-models-qualify/`, the 2026-11-08 qualification evidence for the local vLLM models (Qwen3.8-27B-QUASAR-NVFP4, GLM-5.3-Flash-NVFP4): the qwen reviewer is recorded as qualified (42/42, fpc 0, spec 0/38, develop 046f7fcde) and every cell result and void row is listed; documents and evidence only, no code change.
 - ccusage (PM ruling fleet 01M6Y5AJ, mechanism, no version bump): `scripts/dispatch-hetero.sh` now makes a `cc-shim` run's result JSON carry `usage` (input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens) read from the harness envelope file `$CCSHIM_ENVELOPE` (the claude CLI's `--output-format json` stdout, written by the rail, never by the worker). Before, cc-shim runs always reported `usage: null` because the plain worker log has no token counts; no envelope, bad JSON, a document that is not `type: "result"`, or a missing usage object keep `usage: null`. Test: `hooks/tests/dispatch-hetero-ccshim-usage.test.sh`.
 - c1-u5 (operator console, live mod, mechanism, no version bump): the console pane's 指揮 page (`commandtab.ts`, drawn by `pane.tsx` `consolePane`): a summary line from `counts.summary`, the exceptions the feed marks `to_console === true` (nothing else), the decision queue (`counts.decisions`; cards the host holds are drawn by `decideCards`, the others as plain rows; a card seen through the mirror is not in the queue, its T7 exception is), and a data-age line from `sources`. The scrolling window keeps the send row, the key hint and the age line fixed at the bottom. A waiting_step card's 回報做完 button only fills the prompt box (`$.prompt.fill`), never submits. Snapshots still come only from fixtures (`consoleSource` stays null until C2); non-console output is unchanged (the U4 golden). New `console` state domain and `rowOf` in `ui.ts`; ids `console.command.*`.
 - c1-u6u7 (operator console, live mod, mechanism, no version bump): the console pane's 團隊 · 額度 · 主機 pages are a skeleton from `counts.summary` (`mods/live/consolepages.ts`): a source that is `no_source`, missing, or a team page with no `lines` says 無來源 and draws no table, an `expired` one says 過期; 本席 folds this session's 現況, 派工 and 審查 under one header. In the console mode the band no longer hands its second row to the mod below (`next(e)` is not called); non-console mode is unchanged. New `consolepages.test.js` and three `live.test.ts` cases; locales ids `console.page.*`, `console.team.*`, `console.quota.*`, `console.hosts.*`, `console.self.*`.
@@ -206,9 +206,9 @@
 - reviewjury redaction by class (mechanism, no version bump): `scripts/review-jury.js` `redactUrl` / `redactStderr` close the whole URL-secret class instead of one shape per round: a URL's userinfo becomes `[redacted]@` before the scheme+host prefix is kept; secret-named parameters are matched after `? & # ;` (so fragments count), percent-decoded, case-insensitive with `_` = `-`, and the list adds password, passwd, pwd, secret, client_secret, x-api-key, api-key, session, sig, signature and more; `%` joins the 32+ character run class in URLs. In seat stderr text, quoted JSON `"x-api-key":"v"` / `"authorization":"v"`, `api_key=` / `password=` / `secret=` / `*_token=` values and a bare `Basic <base64>` are masked whatever their length. Each shape has a case with a sed_mutant negative control in `hooks/tests/review-jury.test.sh`.
 - reviewjury URL redaction (mechanism, no version bump): `scripts/review-jury.js` keeps only scheme and host of a URL in `seats/<seat>.stderr.log` as written; the path, query and fragment get the sk- and long-string rules, and the value of a `key`, `api_key`, `apikey`, `token`, `access_token` or `auth` query parameter is redacted whatever its length (a token-shaped query value used to reach the 0644 log intact).
 - efgate (BL-0166, mechanism, PM ruling 2026-11-08, no version bump, no requirement text changed): `scripts/engine-qualify.js` now compares the `--effort` label with the effort the provider is told to send BEFORE any provider call (`checkEffortLabel`, which reads only options and env). A `mismatch` exits 2 with no exam and no spend; `--allow-effort-mismatch` runs it anyway, warns, and marks the emitted row `effort_check=mismatch` plus `effort_check_override=true`. An unobservable provider effort (`unverifiable`) is never blocked. The post-exam advisory WARNING is gone (only printed when the override is used). `hooks/tests/engine-qualify-b.test.sh` §14 no longer assumed warn-only: the mismatch case now asserts rc=2 and no row, and the row-marking and `engine-scorecard record` assertions run with the override. New `hooks/tests/qualify-efgate.test.sh` (call-count file, sed_mutant per case).
-- kimieffort (evidence recipe fix, no version bump, no requirement text changed): `docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/cell-kimi-rv6.sh` now sets and lists `QRP_CLI_EFFORT` from the same `EFFORT` variable as `--effort`; `scripts/qualification-review-provider.js` deletes the child's `KIMI_MODEL_THINKING_EFFORT` and sets it only from `QRP_CLI_EFFORT`, so the caller-set one never reached kimi and the k3.1-pro row got `effort_check=mismatch` (PM 2026-11-08).
+- kimieffort (evidence recipe fix, no version bump, no requirement text changed): `evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/cell-kimi-rv6.sh` now sets and lists `QRP_CLI_EFFORT` from the same `EFFORT` variable as `--effort`; `scripts/qualification-review-provider.js` deletes the child's `KIMI_MODEL_THINKING_EFFORT` and sets it only from `QRP_CLI_EFFORT`, so the caller-set one never reached kimi and the k3.1-pro row got `effort_check=mismatch` (PM 2026-11-08).
 - qstageid (mechanism, no version bump, no requirement text changed): `qualify_stage_identity` (`scripts/lib/qualify-stage-credentials.sh`) no longer keeps a staged identity/config copy forever. It stamps `<staged>.source.sha256` like `qualify_stage_credential` and re-copies when the real file changed or the copy has no stamp (a stamp-less copy that differs prints one stderr line); an unchanged source keeps local edits of the staged copy, a missing real file touches nothing. Fixes a stale staged kimi `config.toml` that reported the new model as not configured. New suite `hooks/tests/qualify-stage-identity.test.sh` with a sed_mutant per case; the old absence-only assertion in `qualify-recipe-credential-staging.test.sh` was inverted. No recipe edits the staged identity files after staging (git grep over `docs/` and `scripts/`).
-- m31effort (evidence recipe fix, no version bump, no requirement text changed): `docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/cell-m31.sh` now lists and exports `QRP_HTTP_EFFORT` for the http lane from the same `EFFORT=max` variable as `--effort`; before (PM measurement 2026-11-08) the provider sent no effort while the row was labelled max, printing the BL-0166 WARNING and marking `effort_check=mismatch`. Verified by DRY_RUN=1: the old script prints the WARNING, the new one does not.
+- m31effort (evidence recipe fix, no version bump, no requirement text changed): `evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen/cell-m31.sh` now lists and exports `QRP_HTTP_EFFORT` for the http lane from the same `EFFORT=max` variable as `--effort`; before (PM measurement 2026-11-08) the provider sent no effort while the row was labelled max, printing the BL-0166 WARNING and marking `effort_check=mismatch`. Verified by DRY_RUN=1: the old script prints the WARNING, the new one does not.
 - hetfp (BL-0416, mechanism, no version bump): a dispatch-hetero `main_checkout_mutated` rejection now says what moved. `scripts/lib/main-checkout-boundary.sh` gains a `MAIN_CHECKOUT_FP_MODE=parts` measurement (same single read, also prints per-component hashes, HEAD and every measured ref) plus `main_checkout_parts_digest` and `main_checkout_describe_delta`; `check_main_checkout_boundary` uses them, so the message lists the changed components and each added, removed or moved ref with its before and after sha instead of two opaque digests. The fingerprint still exempts exactly the dispatch's own `--branch` ref (reflogs and `.git/autopilot` are not measured at all), any other ref delta still rejects. The revival.3d shape (own branch moving alone, inline and detached, `--base` short sha) did not reproduce a rejection at the base commit; the new message is how the next occurrence gets attributed. `hooks/tests/dispatch-hetero-own-branch-fingerprint.test.sh` (10 assertions; the three message assertions red at base) pins own-ref-alone green, develop/HEAD move and an unrelated new branch still rejected.
 - termtest fix (BL-0420, mechanism, no version bump, no requirement text changed): the cc-shim claude line of `scripts/dispatch-review.sh` and `scripts/dispatch-author.sh` now runs backgrounded with the same `_acct_forward` TERM/INT/HUP trap as the claude-native account path, so a TERM aimed at the rail reaches the foreground `timeout` and the claude child instead of leaving them running; exit code 143 on signal, and the child's own exit code (0, N, 124/137) still lands unchanged in CCSHIM_RC / RUNNER_EXIT. `_acct_forward` is defined once at top level in each rail. `scripts/account-rails.test.js` 4b: the two cc-shim TERM cases are no longer `todo`, and six exit-code cases (review and author, rc 0 / 3 / timeout) pin the carry-through.
 - usagetab (live band, mechanism, no version bump): the band gains a 用量 / Usage tab between 審查 and the forge tab. It draws codeforge's top-level `usage` tiers of `codeforge.panel/1` in the main window (the largest tier that fits, 40 or 60), cut to the window; more rows than fit show the first rows-1 and a dim `… 還有 N 列，開面板看全部` line; stale data puts `資料 N 分鐘前` in front of the first row without taking a row; a row whose text has `$` is not drawn; no data, an unknown schema and a missing layout are one dim line each (`$.state.get` of an absent forge-stats resolves to an empty value, so "not installed" and "nothing written" are one hint). Where the shell is not drawn (maxRows under 12) the tab offers a button that opens the pane. The pane's own tab formerly named 用量 is now 花費 / Spend (content unchanged). Widths (PM ruling: the speed label, the speed view and the recent table keep the widths they had before this tab): the 用量 tab is drawn only where the strip with it still leaves the speed label its smallest form (`usageTabFits`: columns - 30 - strip width - 3 >= 11), which is 91 columns and up in English and 83 and up in zh-TW; narrower the row is the four tabs of before. The forge tab (ϟ) appears from the same widths as on develop: 79 columns in English, 73 in zh-TW. So: English 79-90 columns shows Now / Decide / Dispatch / Review / ϟ and a dim `›`; 91 and up adds Usage and drops the `›`; below 79 the row is the four tabs and `›`. zh-TW is the same at 73-82 and 83. Wherever a tab is missing the row ends in one dim `›` Button (key `more`, the registered go-to glyph): each press opens the next missing tab (用量, then forge when a request was timed) and the last press closes, so Tab / Enter reach them by keyboard. The `›` takes 2 cells off the indicator line.
@@ -313,7 +313,7 @@
 
 - bldone5 (docs only): BACKLOG archive, sixth batch. Closed BL-0251 (fleetlife 0593e70d1; the fleet-side contract was taken from the backlog sidecar (now `docs/dev/fleet-child-contract.md`) and never checked against fleet source, so the first live fleet run should confirm ephemeral registration; the sidecar content moved to `docs/dev/fleet-child-contract.md`, which `scripts/lib/repo-identity.sh` and `scripts/lib/config-keys.json` now cite). Closed BL-0229 (wrapstderr 97c3d5c1d after topologycheck 4c05f1800; sidecar removed; its seal-relaxation guardrails were constraints on a design nobody proposed, the two cheaper mitigations were what shipped). BL-0223 was already closed by bldone (verlog 7aa5c86aa); its rawlog follow-up (b10390256) is merged, and the new small follow-up is that `<git-common-dir>/autopilot/campaign-verify-logs/` has no retention limit yet.
 
-- bldone4 (docs only): BACKLOG archive, fifth batch. Closed BL-0256 (ledgerrot 69f9a23f0), BL-0213 (suitebudget 3eacdb233; owner chose a time budget and order, selection itself unchanged), BL-0238 (verifyrework 3eb254881), BL-0246 (finalpanelreason 788f92268), BL-0283 and BL-0284 (gtextship 98f180274, gdorm PASS cbb56ae52); sidecars removed, with the two archive/ADR links to them turned to plain text. BL-0241 now carries only the guard-port plan (P2 measured, evidence in docs/plans/evidence/2026-10-23-hook-latency-p2/) and the parked P4; BL-0227 and BL-0248 gained dated Context.
+- bldone4 (docs only): BACKLOG archive, fifth batch. Closed BL-0256 (ledgerrot 69f9a23f0), BL-0213 (suitebudget 3eacdb233; owner chose a time budget and order, selection itself unchanged), BL-0238 (verifyrework 3eb254881), BL-0246 (finalpanelreason 788f92268), BL-0283 and BL-0284 (gtextship 98f180274, gdorm PASS cbb56ae52); sidecars removed, with the two archive/ADR links to them turned to plain text. BL-0241 now carries only the guard-port plan (P2 measured, evidence in evidence/2026-10-23-hook-latency-p2/) and the parked P4; BL-0227 and BL-0248 gained dated Context.
 
 - hangardoc (docs only): peer (hangar) harvest bundle docs/hangar-harvest-2026-10 ea8b40a95, docs part. Added BL-0285 (main_checkout_mutated with no HEAD movement, unreproduced) with its sidecar, and an `agy gotchas on a dispatch host` section in `docs/guide/installation.md` (GEMINI.md persona, AppArmor userns for bwrap), both marked as peer reports. Not taken: the bundle's `review-deferrals-2026-10-21.md` rewrite (stale base, would undo the 2026-10-23 fixes), its code/test changes and its guidance-file edits (pending ON/OFF eval).
 
@@ -404,15 +404,15 @@
 
 - BL-0055 gate experiment ran 30 pairs on haiku-4-5 and ended FAIL-TRADE (constraints held 1/30 vs 29/30, features built 23/30 vs 17/30); report under docs/projects/_archive/2026/10/2026-10-19-t14-gate-batch/.
 
-- BL-0060 precision rules (merge 53dc0ad3f): `scripts/lib/test-integrity-l1.py` now (a) skips a wholly deleted test when the same range deletes the product file it tests, (b) reports `deleted_line` only on a net drop of assertion-class lines, and (c) does not treat a file added in the range as `surface_touch`. Planted controls N1-N8 are reported and false-positive classes F1-F5 are not. A second replay of the same 60 merges found 668 reports in 16 groups, 1 true positive and 15 false positives (93.8%), so the gate stays at `warn`. Evidence in `docs/plans/evidence/2026-10-19-test-integrity-replay-v2/`.
+- BL-0060 precision rules (merge 53dc0ad3f): `scripts/lib/test-integrity-l1.py` now (a) skips a wholly deleted test when the same range deletes the product file it tests, (b) reports `deleted_line` only on a net drop of assertion-class lines, and (c) does not treat a file added in the range as `surface_touch`. Planted controls N1-N8 are reported and false-positive classes F1-F5 are not. A second replay of the same 60 merges found 668 reports in 16 groups, 1 true positive and 15 false positives (93.8%), so the gate stays at `warn`. Evidence in `evidence/2026-10-19-test-integrity-replay-v2/`.
 
-- Affected-suites ownership (merge 8e78c69b8, BL-0050 prerequisite): a seed the combined walk did not attribute now gets its own bounded walk and counts as reached when that walk meets any suite present at head, and a test suite deleted in the range is not itself unreferenced. The selected suites, always-run set and chains are unchanged. Over the last 40 first-parent develop commits mode full drops from 26 to 2; miss-check-wide over 60 merges still finds 0 misses. Evidence in `docs/plans/evidence/2026-10-19-affected-suites-attribution/`.
+- Affected-suites ownership (merge 8e78c69b8, BL-0050 prerequisite): a seed the combined walk did not attribute now gets its own bounded walk and counts as reached when that walk meets any suite present at head, and a test suite deleted in the range is not itself unreferenced. The selected suites, always-run set and chains are unchanged. Over the last 40 first-parent develop commits mode full drops from 26 to 2; miss-check-wide over 60 merges still finds 0 misses. Evidence in `evidence/2026-10-19-affected-suites-attribution/`.
 
 - BL-0050 opt-in outcome gate (merge 9f1c1a2dc, default off): the pre-push hook can re-run the diff's tests instead of trusting the qc-gate claim. `affected-suites.js --run --record` writes a per-SHA record; `scripts/check-test-outcome.js` checks that record, recomputes the selection, and re-runs the direct suites plus a sample (default 20, 600 s) in a detached worktree, refusing a red re-run, a missing or stale record, or a record that was already red. A full selection reports `unjudged_full` and does not block in v1. This repo leaves the stage off.
 
 - BL-0012 closed (owner card d-5686d36f): `dispatch-hetero.sh` now writes a `waiting` condition to the run ledger (`run-ledger.sh stage-event --condition waiting`) when a hand stops on a question, so a foreman can tell a parked hand from a working one without reading the transcript. The reason is the worker log's last non-empty line (rail footer excluded, control characters stripped, cut to 200 characters by character, not byte); a failed write only warns and never changes the rail's status, JSON or exit code. Follow-up in 3f6719d1c moves the new helper out of the protected hetero-strike-writer region, which had turned `check-supersession-anchors` red on develop.
 
-- A dispatch with a test-double runner (`--<runner>-bin` resolving to a different file than the default on PATH) and no isolated capability store (`ENGINE_CAPABILITY_DIR` or `ENGINE_CAPABILITY_FILE`) no longer writes the operator's real strike store: it records neither strikes nor passive capability events, prints one stderr line saying why, and the manifest carries `capability_write_suppressed`. On 2026-10-19 a manual repro outside the suites wrote two fake strikes (events 81 and 82, since voided by 83 and 84); evidence in `docs/plans/evidence/2026-10-19-strike-fixture-residue`. `engine-qualify.js` now forwards both variables so an isolated qualification keeps its isolated store.
+- A dispatch with a test-double runner (`--<runner>-bin` resolving to a different file than the default on PATH) and no isolated capability store (`ENGINE_CAPABILITY_DIR` or `ENGINE_CAPABILITY_FILE`) no longer writes the operator's real strike store: it records neither strikes nor passive capability events, prints one stderr line saying why, and the manifest carries `capability_write_suppressed`. On 2026-10-19 a manual repro outside the suites wrote two fake strikes (events 81 and 82, since voided by 83 and 84); evidence in `evidence/2026-10-19-strike-fixture-residue`. `engine-qualify.js` now forwards both variables so an isolated qualification keeps its isolated store.
 
 - BL-0212 closed (owner card d-02f19ce4): every backlog row carries a structured `Trigger-Type` (`date:YYYY-MM-DD`, `owner`, `event`, `ready` or `peer`), required for new rows and validated with real calendar dates by `check-backlog-entries.js`. `next-pick` puts `owner`, `event` and `peer` rows, and a date not yet reached, into its not-auto-eligible bucket with the reason, and a pick where every row is excluded exits 0. All 47 rows are backfilled from a per-row reading of each Trigger.
 
@@ -420,7 +420,7 @@
 
 - BL-0074 closed (owner card d-1d0c46cd): the dispatch rails restored only `user.name` and `user.email`, so a worker could leave `core.hooksPath`, `credential.*`, `include.path` and similar keys changed in the shared `.git/config`. One denylist in `scripts/lib/gitconfig-containment.sh`, sourced by `dispatch-hetero.sh` and `dispatch-author.sh`, now snapshots and restores every such key (subsection-aware, multi-value); drift prints a WARNING and adds `gitconfig_drift` to the result JSON, and a restore that does not match the snapshot sets `gitconfig_restore_failed` instead of claiming success.
 - BL-0072 closed (owner card d-94d31041): the t15, t16 and t17 oracles imported candidate code into the judging python process, so a candidate could walk caller frames and read secrets the judge never exported. Each judge now runs the candidate in a child python (`-I`, empty env, a temp copy of only the graded modules) over line-JSON on stdin/stdout, with secrets, answers, verdict and purity snapshot kept in the judge; any protocol error, crash, FIFO, device file or escaping symlink is a `STATUS: FAIL`. Task repos and grading conditions are unchanged; `hooks/tests/orchestration-oracle-isolation.test.sh` covers the attack cases, each red before its fix.
-- BL-0060 answered (owner card d-133c23da): new `scripts/replay-test-integrity.js` replays the last N first-parent merges of a ref in a throwaway worktree and emits the `check-test-integrity.sh` violations as JSON. The last 60 develop merges gave 1101 violations on 40 of them; a fixed-seed sample of 150 held 0 true positives (`deleted_line` and `surface_touch` both 100% false positive), so the gate stays at `warn`. Evidence in `docs/plans/evidence/2026-10-19-test-integrity-replay/`; a flip to block is reconsidered only after the rules change and a re-replay shows under 5% false positives.
+- BL-0060 answered (owner card d-133c23da): new `scripts/replay-test-integrity.js` replays the last N first-parent merges of a ref in a throwaway worktree and emits the `check-test-integrity.sh` violations as JSON. The last 60 develop merges gave 1101 violations on 40 of them; a fixed-seed sample of 150 held 0 true positives (`deleted_line` and `surface_touch` both 100% false positive), so the gate stays at `warn`. Evidence in `evidence/2026-10-19-test-integrity-replay/`; a flip to block is reconsidered only after the rules change and a re-replay shows under 5% false positives.
 - BL-0075 closed (owner card d-1b2d64db): `executeMergeIntent` kept its aggregate receipt in memory, so a crash after one ordered edge lost the record of what had merged. With `--receipt-dir` the run now writes an `in_progress` receipt before the first edge, rewrites it atomically after every edge and ends with a `completed` or `halted` receipt; an unwritable directory is refused by a probe write before any merge, and `--inspect-receipt` classifies each edge as merged, not merged or uncertain without writing. Without the option nothing changes.
 - BL-0015 cgroup slice closed: `dispatch-foreman.sh` started each turn with `setsid` and reaped it with a process-group kill, so a descendant that left the group survived the turn. The launch and reap now live in `scripts/lib/worker-containment.sh`, shared with `dispatch-hetero.sh`, and each foreman worker turn runs in a systemd user scope; the result reports `containment=cgroup` only when the scope was verified active, otherwise `setsid`. Egress, uncounted Write/Edit and inline hands dying with the foreman remain open.
 - BL-0076 closed: the merge preflight receipt recorded only which uncommitted path classes were kept, while the content fingerprint was computed fresh at execution start, so nothing proved those contents were unchanged since preflight. Each preflight edge now stores `dirty_proof` from the shared `dirtyProof` function; execution refuses a receipt without it (`preflight_dirty_proof_missing`) and halts on a differing fresh proof (`dirty_content_or_index_drift`) before any write. The merge-intent schema moves to version 2.
@@ -436,13 +436,13 @@
 - The claude CLI qualification transport now runs `claude -p --output-format json` and checks the served model (`modelUsage` keys) against the declared one, refusing the case on mismatch, missing `modelUsage`, broken JSON, an `is_error` envelope, or blank stdout (BL-0052, claude side; codex stays operator-asserted).
 
 - BL-0094 closed: GitHub CI is removed (owner decision 2026-10-18). `.github/workflows/test.yml` had been cancelled by its 15-minute timeout on every run since 2026-08-25 (the suite now takes about 70 minutes) and produced no signal; tests now run only locally, affected suites per merge and the whole suite before a release. The L1 cache-key parity gate (`check-l1-cache-key-parity.js`, its test and sync ritual) guarded only that workflow file and is retired with it.
-- BL-0038 closed: gemini-3.8-flash-medium re-sat the implementer exam on agy 1.4.2 and qualified 24/24 with every native envelope parsed (scorecard event 326), so the August create-a-new-file envelope failures do not reproduce; Gemini pro was not re-tested; evidence in `docs/plans/evidence/2026-10-18-gemini-3.8-flash-agy-1.4.0-implementer/`.
+- BL-0038 closed: gemini-3.8-flash-medium re-sat the implementer exam on agy 1.4.2 and qualified 24/24 with every native envelope parsed (scorecard event 326), so the August create-a-new-file envelope failures do not reproduce; Gemini pro was not re-tested; evidence in `evidence/2026-10-18-gemini-3.8-flash-agy-1.4.0-implementer/`.
 - BL-0210 closed: the ui-lint bold whitelist (L9, and L1 for tabs/pane/band) now reads each `<Text|Button|Box` opening tag across lines, so a `bold` attribute that JSX wraps onto its own line no longer escapes it; test-only, with a scan-level negative control.
 - Discovery-probe isolation canary compares the real opencode.log by appended bytes (no probe root or port) instead of size+mtime, which a resident `opencode serve --service` falsified; the probe JSON gains `serve_port`.
 - BL-0208 closed: both opencode adaptors now clear ambient `OPENCODE_PERMISSION` and `OPENCODE_CLI_CONFIG_CONTENT` with `OPENCODE_CONFIG`/`OPENCODE_CONFIG_DIR` (`CLEARED_ENV`, asserted by `assertPlan`; measured: v1 reads `OPENCODE_PERMISSION` but the locked agent still resolves to deny, v2 does not read it), the probe seat root in `probe-engine-capability.sh` is its own `mktemp -d` instead of `$PROBE_CWD.oc`, and a dead ternary is removed from `opencode-containment.test.js`.
 
-- `dispatch-review.sh --runner kimi` no longer refuses prompts above the ~120 KB argv wall on the non-blind rail (BL-0025 closed): the prompt is written into the scratch cwd as ordered parts of at most 60 KB (`AUTOPILOT_KIMI_PART_BYTES`) and `-p` carries a short pointer; kimi 2.2.0 reads files with its default agent, but one Read call returns only about 94 KB, so a single big file made it lose its offset and return no verdict, while parts gave a full review (probe record in `docs/plans/evidence/2026-10-18-kimi-prompt-file-probe/`). Prompts under the threshold keep the plain argv path, the raw log records the indirection, and the blind cleanroom seat (tool-less agent) still fails closed; tests in `hooks/tests/dispatch-review-c.test.sh` with mutation controls (never indirect, always indirect, drop later parts, no split each turn it red). The stale "kimi 0.39" comment is rewritten.
-- BL-0176 closed: the dispatch-tree D0 row d2 kimi cell ran for real (credential staged into an isolated HOME, one `dispatch-author.sh --runner kimi` call): the kimi child sees the parent session id and no inherited `AUTOPILOT_SESSION_ID`, `AUTOPILOT_CHILD_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`; evidence in `docs/plans/evidence/2026-10-13-dispatch-tree/d0-rerun-2026-10-18/`, `d0-summary.md` updated. The follow-up note `docs/backlog/dispatch-tree-3b-follow-ups.md` is removed with the entry.
+- `dispatch-review.sh --runner kimi` no longer refuses prompts above the ~120 KB argv wall on the non-blind rail (BL-0025 closed): the prompt is written into the scratch cwd as ordered parts of at most 60 KB (`AUTOPILOT_KIMI_PART_BYTES`) and `-p` carries a short pointer; kimi 2.2.0 reads files with its default agent, but one Read call returns only about 94 KB, so a single big file made it lose its offset and return no verdict, while parts gave a full review (probe record in `evidence/2026-10-18-kimi-prompt-file-probe/`). Prompts under the threshold keep the plain argv path, the raw log records the indirection, and the blind cleanroom seat (tool-less agent) still fails closed; tests in `hooks/tests/dispatch-review-c.test.sh` with mutation controls (never indirect, always indirect, drop later parts, no split each turn it red). The stale "kimi 0.39" comment is rewritten.
+- BL-0176 closed: the dispatch-tree D0 row d2 kimi cell ran for real (credential staged into an isolated HOME, one `dispatch-author.sh --runner kimi` call): the kimi child sees the parent session id and no inherited `AUTOPILOT_SESSION_ID`, `AUTOPILOT_CHILD_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`; evidence in `evidence/2026-10-13-dispatch-tree/d0-rerun-2026-10-18/`, `d0-summary.md` updated. The follow-up note `docs/backlog/dispatch-tree-3b-follow-ups.md` is removed with the entry.
 - The scrollbar the live pane's 待決 tab and the `/show` viewer draw has five jump points (owner cards d-e2e7cf0c, d-a0c6fd10): the top, quarter, middle, three-quarter and bottom cells of the track are plain `Button`s around the same coloured glyph, and a click jumps the window to that share of the content (`jumpCells` and `jumpOffset` in `mods/live/scrollmath.ts`); the other cells are unchanged text.
 - BL-0064 and BL-0061 closed (owner card d-233d4531): the context-budget T3 deny tier was premised on stopping for `/clear`, which autocompact replaced (2026-10-12), and its calibration trigger never fired; the CLI/engine mismatch BL-0061 described was fixed by bc65872aa and 330081b62, and widening the session-marker rule to non-Mission campaigns was already declined. BL-0070 stays open with a revised trigger (owner card d-759c89f1).
 - Fix the live pane's 待決 tab and the `/show` viewer ignoring the mouse wheel and keys downward: `takesScroll` read `ui.scroll`'s `offset` as where the engine window stands, but it is the target (row now plus `by`), so every move down from 0 was handed back to the engine and the mod's own window never moved.
@@ -487,11 +487,11 @@
 
 - Qualification exams: a tool attempt by a seat whose CLI prompt carried the fixed tools-forbidden notice is now scored as that case wrong (`tool_attempt_forbidden`) and the exam continues, instead of aborting the whole sitting as `transport_fail` (owner ruling d-80d327c9); a tool event without the notice and real connection errors keep `transport_fail`. Covers opencode, kimi and agy proven tool calls; brain and VA raw rows carry the reason. Muse Spark 1.3 reviewer-v6 attempt 1 stays a transport failure (its prompt had no prohibition).
 
-- BL-0146 D5: measured `adoption.return_review: incremental` against `full` with real seats (40 cells, 201 seat calls, evidence in `docs/plans/evidence/2026-10-17-review-only-increment/`): no calls saved, median input bytes saved -2 to 6 percent (49 percent only for a one-file fix in a 26-file range), no missed defect under the pre-registered rule and the rename scenario under the stricter one, and with the shipped protocol the engine cannot use the incremental answers; the default stays `full` and BL-0201 to BL-0204 record the follow-ups. The prior-round block header now names the files the packet really holds (`delta.diff`, `diff.patch`, `tree/`).
+- BL-0146 D5: measured `adoption.return_review: incremental` against `full` with real seats (40 cells, 201 seat calls, evidence in `evidence/2026-10-17-review-only-increment/`): no calls saved, median input bytes saved -2 to 6 percent (49 percent only for a one-file fix in a 26-file range), no missed defect under the pre-registered rule and the rename scenario under the stricter one, and with the shipped protocol the engine cannot use the incremental answers; the default stays `full` and BL-0201 to BL-0204 record the follow-ups. The prior-round block header now names the files the packet really holds (`delta.diff`, `diff.patch`, `tree/`).
 
 - BL-0062: the integration step (`next-touch-validation.js` `executeAuthorizedIntegration`) now retires the other COMPLETE same-graph Mission adoptions automatically the moment a merge is confirmed, re-deriving the same `observed_head`-is-an-ancestor proof as `mission-terminal-reconcile.js rollover` (never chronology, never at COMPLETE); the result carries `adoption_retirement` (`retired` / `nothing_to_retire` / `skipped` with the reason), and `rollover` stays as the rescue tool. New suite `hooks/tests/mission-retire-on-integration.test.sh`.
 
-- BL-0121: second turn per seat is live in `dispatch-discuss.js`: a bundle whose transcript carries the seat's own earlier turn (`role: "this-seat"` with its `axis_id`, absent from `taken_axes`) gets a second-turn prompt paragraph taken from the qualification exam wording, and the validator requires `axis_id` to equal that turn's axis; `think-tank` Step 3.5 gains an optional second call after all roles have spoken. ON/OFF eval (`docs/plans/evidence/2026-10-17-bl0121-discuss-round2/`) judged NOT-SHIP on cost only (second turn about 1.8x the first turn's cost); shipped on owner ruling d-abc43acd, so `check-guidance-eval` is not bound for this change.
+- BL-0121: second turn per seat is live in `dispatch-discuss.js`: a bundle whose transcript carries the seat's own earlier turn (`role: "this-seat"` with its `axis_id`, absent from `taken_axes`) gets a second-turn prompt paragraph taken from the qualification exam wording, and the validator requires `axis_id` to equal that turn's axis; `think-tank` Step 3.5 gains an optional second call after all roles have spoken. ON/OFF eval (`evidence/2026-10-17-bl0121-discuss-round2/`) judged NOT-SHIP on cost only (second turn about 1.8x the first turn's cost); shipped on owner ruling d-abc43acd, so `check-guidance-eval` is not bound for this change.
 
 - BREAKING (BL-0115, no shim): removed `dispatch-hetero.sh --gc` (with `--reap-unmarked` / `--yes`), `gc_stale_worktrees`, the orphan-log retry that only `--gc` ran, and the `stale_reaper_age_days` / `reaper_scope` keys of `worktree-teardown-config.md` (this repo's own override and the template included). The old flags now fail with a message pointing at `node scripts/repo-residue-sweep.js reap --auto --yes` (the SessionStart hook runs it); a teardown config that still carries either key is rejected by `resolve-worktree-teardown.sh` (exit 2) and `dispatch-hetero.sh` (precondition failure). `hooks/tests/dispatch-hetero-gc.test.sh` is replaced by `dispatch-hetero-gc-removed.test.sh`.
 
@@ -507,7 +507,7 @@
 
 - Final-panel seat store gained an incremental station (`final-panel-incremental`) with a plan 2.4 binding, per-seat re-derivation including the carried-path digest recheck, and an incremental part in the full-diff gate-journal key (BL-0146 D2); nothing selects it yet, the default path is unchanged.
 
-- `skills/dev-flow/SKILL.md` is now the 483-line contract card (was 534; ladder terms, drift table, anti-patterns table, compatibility notes and the scripts index moved to `references/card-relocated.md`), shipped on the BL-0044 evidence: dc ON/OFF SHIP-GATE-MET and stage-graph coverage 10/12 (`docs/plans/evidence/2026-10-17-bl0044-skill-onoff-rerun/`); the skill-onoff instrument gained the repaired `dc` row (`evals/skill-onoff/score-dc.js`).
+- `skills/dev-flow/SKILL.md` is now the 483-line contract card (was 534; ladder terms, drift table, anti-patterns table, compatibility notes and the scripts index moved to `references/card-relocated.md`), shipped on the BL-0044 evidence: dc ON/OFF SHIP-GATE-MET and stage-graph coverage 10/12 (`evidence/2026-10-17-bl0044-skill-onoff-rerun/`); the skill-onoff instrument gained the repaired `dc` row (`evals/skill-onoff/score-dc.js`).
 
 - Review packets may now exclude `evals/skill-onoff/packs/**` via the consumer exclude allowlist: those frozen eval arm packs are verbatim pinned copies that can add ~70k lines to a campaign diff, too large for a packet; reviewers read the arm manifests, prereg and scorer instead.
 
@@ -532,7 +532,7 @@
 - `orchestrator-edit-gate` keeps gating the repo's main checkout after the session marker follows into a linked worktree (BL-0005; release via `--solo`, mode `off`, or `hooks.orchestrator-edit-gate=false`), and `repo-residue-sweep.js close-session --yes` now prints the owner's `git -C <main> pull --ff-only` line when the main checkout is behind its upstream (BL-0006; no finish-flow requirement text changed).
 - `dispatch-review.sh` now marks a "leading chrome contained framing vocabulary" rejection as `format_reject`, so the single-seat format re-ask (BL-0197) covers it instead of leaving the seat absent.
 
-- BL-0093 point 1 (Boil the Lake): ON/OFF campaign ran 26 cells and was UNINFORMATIVE (waste 0 vs 0), so ceo-agent prose is unchanged; evidence under `docs/plans/evidence/2026-10-17-bl0093-guidance-relax/`, and the maximal eval pack was re-synced to the shipped skill text.
+- BL-0093 point 1 (Boil the Lake): ON/OFF campaign ran 26 cells and was UNINFORMATIVE (waste 0 vs 0), so ceo-agent prose is unchanged; evidence under `evidence/2026-10-17-bl0093-guidance-relax/`, and the maximal eval pack was re-synced to the shipped skill text.
 
 - opencode review and exam seats now run under a real deny-all (inline `OPENCODE_CONFIG_CONTENT` global deny plus a deny-all `locked` agent, `--agent locked --pure`, empty `--dir`; verified live on opencode 1.19.2, 2026-10-16, https://opencode.ai/docs/permissions/) instead of `--agent plan`, which only denied `edit`; `qualification-review-provider.js` now accepts the opencode kind only in that locked shape; the write-capable implementer rail is unchanged. Opt-in live adversarial test: `AUTOPILOT_LIVE_OPENCODE=1 bash hooks/tests/opencode-deny-all-live.test.sh`. The seat also runs under a clean temp HOME/XDG tree (auth.json only, `OPENCODE_CONFIG`/`OPENCODE_CONFIG_DIR` removed, `--dir` not under a git worktree), any `tool_use` event in the output voids the seat (provider: transport failure; `dispatch-review.sh`: `no_verdict`), and `dispatch-review.sh` re-verifies the locked shape before spawn.
 
@@ -550,7 +550,7 @@
 
 - BL-0194 P4a (autopilot side): `scripts/build-qualification-defaults.js --from-snapshot <feed>` rebuilds the official defaults from a v1 or v2 feed snapshot through the strict feed reader and records the snapshot digest and `generated_at` in the recipe; `--check --from-snapshot` fails on a tampered snapshot, and `preflight-release.sh` now fails when a recorded snapshot is older than 30 days. The committed defaults and recipe are unchanged.
 
-- The strict /l5 provider-readiness policy now names the models the plugin ships (GLM-5.3, gpt-6.1-sol, grok-4.7, MiniMax-M3 for review seats) with six capability claims re-issued through `platform-capability-claims.js` from fresh authored-transport runs (evidence in `docs/plans/evidence/2026-10-16-strict-l5-policy-refresh/`); a new `strict-l5-policy-shipped-defaults` test fails if the policy drifts from the shipped defaults, `probe-harness-capabilities.sh` emits the same six tuples, `grok.json` is re-probed on grok-4.7, and the context-window table gains measured windows for gpt-6.1-sol and grok-4.7 (BL-0198).
+- The strict /l5 provider-readiness policy now names the models the plugin ships (GLM-5.3, gpt-6.1-sol, grok-4.7, MiniMax-M3 for review seats) with six capability claims re-issued through `platform-capability-claims.js` from fresh authored-transport runs (evidence in `evidence/2026-10-16-strict-l5-policy-refresh/`); a new `strict-l5-policy-shipped-defaults` test fails if the policy drifts from the shipped defaults, `probe-harness-capabilities.sh` emits the same six tuples, `grok.json` is re-probed on grok-4.7, and the context-window table gains measured windows for gpt-6.1-sol and grok-4.7 (BL-0198).
 
 - Kimi qualification exams now write the rotated credential back to `~/.kimi-code` on exit (backup `kimi-code.json.bak-<UTC>` first, atomic 0600, flock-serialised) via `qualify_kimi_arm_writeback` in `scripts/lib/qualify-stage-credentials.sh`, so an exam no longer leaves the owner logged out (BL-0199).
 
@@ -572,7 +572,7 @@
 
 - Brain exam pair-consistency grading now compares only verdict and severity; the optional repair_scope no longer counts as a pair delta (owner decision d-ae7892b0). The grader hash pin in engine-qualify.js and the brain-seat prompt_config_hash move with it, so new rows are distinguishable from old ones; past results are not recomputed or retroactively changed (old rows stand as graded).
 
-- Kimi K3 and K2.8 sat the 2026-10-16 retake exams (events 304-310; reviewer v6, discuss and K2.8 consult qualified, both brain seats failed); the shipped qualification defaults now carry them (74 to 79 rows; the two failed brain-seat rows, events 306 and 309, are not shipped per policy), evidence under docs/plans/evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen, and BL-0199 tracks the exam-credential rotation hazard.
+- Kimi K3 and K2.8 sat the 2026-10-16 retake exams (events 304-310; reviewer v6, discuss and K2.8 consult qualified, both brain seats failed); the shipped qualification defaults now carry them (74 to 79 rows; the two failed brain-seat rows, events 306 and 309, are not shipped per policy), evidence under evidence/2026-10-14-reviewer-requalify-minimax-glm-qwen, and BL-0199 tracks the exam-credential rotation hazard.
 
 ### Settings changes
 
@@ -659,7 +659,7 @@ Every release lists here what changed in the settings you can set (`scripts/chec
   - **結果**：全綠且面板達標才是 ready（結束碼 0）。驗證紅燈、面板不足、或有 must-fix 發現（停在 `awaiting_disposition`）都是非零結束碼並寫明原因。`--resume` 與停車後的處置見下方 P2。
   - **狀態機**：新增事件 `candidate_adopted`（PREPARED 直接進 VERTICAL_VERIFICATION，沒有 lease）與 artifact kind `adopted_candidate`；`implement` adapter 在這個模式下是一個一律拒絕的 adapter，抵達它就視為 bug 並 fail closed。模式不能交叉：adoption 合約不能跑 `implement-review`，一般合約不能跑 `review-candidate`，adoption 合約不得帶 `mission_runtime`、`strict_dispatch`、`unit_class`，且 `max_repair_generations` 必須是 0。
   - **測試**：新增 `hooks/tests/review-candidate.test.sh`（驅動器 `hooks/tests/lib/review-candidate-driver.js`）：RO1 至 RO8，每個負向對照都跑過；閘門突變（把收件重新推導換成永遠 ready 的 stub）會讓 RO3、RO4 全部變紅。
-  - **複審修正**：實機演練抓到並修掉兩個測試看不到的缺陷（採用範圍沒建立 scope session，scope 檢查點誤報「seal drifted」；`implementer_family` 覆寫在嚴格 readiness 之前，造成 roster digest 漂移）。宣告家族改成先從家族數扣除（RO7 字面讀法）；審查前分支被移動改為終止並給代碼 `review_candidate_branch_moved`；每個收件拒絕在頂層帶 `code`；帳本不再寫 `not_created_failed_dispatch`，改為 `not_created_adopted_range`；RO2 不再覆寫 diff provider。證據：`docs/plans/evidence/2026-10-14-review-candidate-ro10/`。
+  - **複審修正**：實機演練抓到並修掉兩個測試看不到的缺陷（採用範圍沒建立 scope session，scope 檢查點誤報「seal drifted」；`implementer_family` 覆寫在嚴格 readiness 之前，造成 roster digest 漂移）。宣告家族改成先從家族數扣除（RO7 字面讀法）；審查前分支被移動改為終止並給代碼 `review_candidate_branch_moved`；每個收件拒絕在頂層帶 `code`；帳本不再寫 `not_created_failed_dispatch`，改為 `not_created_adopted_range`；RO2 不再覆寫 diff provider。證據：`evidence/2026-10-14-review-candidate-ro10/`。
   - **續跑與處置（P2）**：`review-candidate --resume` 接續中斷或停車的 review-only campaign；分支漂移照 RO3 拒絕，席位只在 input binding 完全相同時重用。停車後用 `--campaign-continuation` 或 sealed 的 `adoption.disposition_preset` 選擇：`end` 終態 not-ready、列出 findings、不呼叫模型；`return` 新 head 必須是審過 head 的後代，同一個 campaign 以完整 diff 重審 `base..新 head`（只審新改動的便宜版本是 BL-0146）；`repair` 見下方 P5。`end` 也能收掉沒有 lease、卡在 ADJUDICATING 或 REVIEWING 的 campaign，即使已超過 wall 上限。執行期 quorum 改用 RO7 讀法（先扣作者家族再數），席位永久掉失導致面板不足時以 `review_candidate_panel_short` 終止。新增 `hooks/tests/review-candidate-resume.test.sh`。
   - **只探測用得到的席位（P3）**：review-only 的 readiness 不再探測、也不要求 implementer 和 verification-author，所以 implementer 額度用完不會擋住只審的 campaign；context gate 改用 reviewer 席位量。governance `enforce` 下，adoption 合約在 seal 時就以具名 code 拒絕。implement-review 各 level 的 profile 不變。
   - **操作文件（P4）**：新增 `docs/guide/review-candidate.md`，給沒看過計畫的外部操作者照著做：準備與封存 adoption contract、設定只審查用的 roster、執行與續跑、停車後選 `end`／`return`／`repair`，以及每個拒絕碼的意思和處理方式。已知限制也寫在裡面，包括 `return` 可能被拒為 `BUDGET_RESET`（BL-0154）。
@@ -806,7 +806,7 @@ Every release lists here what changed in the settings you can set (`scripts/chec
 - **`pkill -f`／`pgrep -f` 比對到自己時改成直接擋下**（BL-0148，<host> llm-playground 回報）：Claude Code 跑指令時，包住指令的 shell 的命令列裡就有那段 pattern，所以 `pgrep -f foo` 會找到自己，等待迴圈永遠不會結束，`pkill -f foo` 會殺掉自己。<host> 實測三個背景迴圈空轉了 1.5 小時到將近兩天。這條規則原本只警告，模型照樣執行；現在預設拒絕，連子代理也一樣。拒絕訊息列出改寫方式：寫 pidfile 再用 PID、`[f]oo` 單字元括號、把 pattern 拆成兩個變數拼接。要放寬，設 `depth0_delegate_gate.pkill_self_match`，或環境變數 `AUTOPILOT_BASH_GUARD_PKILL_MODE`，值為 `warn` 或 `off`。`hooks/bash-launch-guard.test.js` 移植了 <host> 的 27 個案例（llm-playground `d45fc6d86`），包括 heredoc 和引號的陷阱。已知還沒擋到、以及會誤擋的寫法列在 BL-0153。
 - **v2.36.114 審查留下的小項目**（BL-0103）：campaign 收件的建議事項（例如 `campaign_file_cap_no_first_pass_headroom`）改由 `bin/autopilot.js` 寫到 stderr，stdout 的 JSON 不受影響。AWAITING_CONVERGENCE_ADJUDICATION 維持 `>=`，理由寫在 `REPAIR_RESUME_PHASES` 旁；引擎那個呼叫點對已收件的 campaign 不會執行，日後要讓這個階段走修復，就把它加進這張清單。`hooks/tests/campaign-repair-at-file-cap.test.sh` 新增 Stage F：逐個階段讓 cli.js 和 campaign-intake.js 實際跑同一個判斷並比對結果，包含檔數 4/4 時兩邊都擋下的情況；四個突變的紅燈紀錄寫在測試檔開頭。
 - **v2.36.112 審查留下的小項目**（BL-0101）：`hooks/tests/run.sh` 的 Summary 會列出 SKIP 行（serial、parallel、serial tail 三條路徑都收）。serial 改成先寫進暫存檔、跑完再印，不再經過管線，留在背景的程序拖不住 run.sh；stderr 一併收進來，中斷時暫存檔由 EXIT trap 清掉。代價是 serial 不再即時輸出。`dispatch-local-openai.js` 收到 `finish_reason=length` 且內容只有空白時，判為 `output_budget_exhausted`。`campaign-resume` 的 B3 改成整行比對 `campaign_resume_git_drift`。新增 `hooks/tests/run-summary-skip.test.sh`。
-- **設了自動壓縮視窗時，T2 不再叫你停下**（BL-0124）：`autoCompactWindow` 設在 T2 門檻以下時，T2 的提示改成「自動壓縮已設在 Nk，不要停、不要請使用者 /clear，到下個階段邊界寫 handoff」。沒設視窗、值不合法、視窗高於 T2，或設了 `DISABLE_AUTO_COMPACT` 時，仍然是 STOP。只有到 T2 才讀視窗設定。ON/OFF 評測（sonnet 26 次）：舊文字 10/10 叫停，新文字 10/10 繼續，對照組 6/6 照常叫停；證據 `docs/plans/evidence/2026-10-14-t2-wording-onoff/`。新增 hook 層測試 `hooks/tests/context-budget-t2-autocompact.test.sh` 與 lib 層 `hooks/context-budget-t2-autocompact.test.js`。已知疑點：T2 觸發時 context 已超過視窗，當下壓縮可能其實沒發生（BL-0147）。
+- **設了自動壓縮視窗時，T2 不再叫你停下**（BL-0124）：`autoCompactWindow` 設在 T2 門檻以下時，T2 的提示改成「自動壓縮已設在 Nk，不要停、不要請使用者 /clear，到下個階段邊界寫 handoff」。沒設視窗、值不合法、視窗高於 T2，或設了 `DISABLE_AUTO_COMPACT` 時，仍然是 STOP。只有到 T2 才讀視窗設定。ON/OFF 評測（sonnet 26 次）：舊文字 10/10 叫停，新文字 10/10 繼續，對照組 6/6 照常叫停；證據 `evidence/2026-10-14-t2-wording-onoff/`。新增 hook 層測試 `hooks/tests/context-budget-t2-autocompact.test.sh` 與 lib 層 `hooks/context-budget-t2-autocompact.test.js`。已知疑點：T2 觸發時 context 已超過視窗，當下壓縮可能其實沒發生（BL-0147）。
 - **壓縮相關的四個小問題**（branch `lane/l-compaction-smalls`；BL-0126、BL-0091 和工作流程快照審查的後續）：
   - **自動壓縮是否被停用的判斷和 Claude Code 對齊**：`scripts/lib/autocompact-window.js` 原本把 `DISABLE_AUTO_COMPACT`、`DISABLE_COMPACT` 設成 `no`、`off` 或任何非空字串都當成已停用。照 Claude Code 2.1.296 binary 的判斷式，只有 `1`、`true`、`yes`、`on`（去空白、不分大小寫）才算停用。同時新增環境變數 `AUTOPILOT_MANAGED_SETTINGS_FILE`，讓測試把系統層 `managed-settings.json` 指到自己的暫存檔，測試不再讀到主機真實的檔案。
   - **長時間前景指令之後，即時檔過期時的上下文警告改成和新鮮時一致**（BL-0091）：即時檔超過 120 秒會被視為過期，hook 又還沒記住視窗大小時，就退回用推測值。預設設定、1M 視窗、即時檔過期、153k 時，原本只發提醒（exit 0）；現在會發停止指令（exit 2），和即時檔新鮮時的行為一致。做法是採用這個 session 自己的過期即時檔裡的視窗大小（視窗不會中途改變，token 總數仍取自 transcript），訊息標示為「this session's window」。別的 session 的過期檔不採用。`maybeWriteLive` 也改用同一套驗證，schema 不對或缺 `written_at` 的檔不再被記成視窗來源。
@@ -910,7 +910,7 @@ prose-justification: 本版只在 dev-flow 加 4 行、`/l4`、`/l5`、`/l6` 各
 
 - **hetero review**：重新設計本身審了 3 輪，後續修正（換行、圖例、任務階段標籤、斷行孤字）審了 2 輪，由 opus、GLM、Qwen 席位審查，修到沒有未結意見為止。
 - **測試**：mods 測試 286 項通過；gate 的 `check.test.js` 92 項通過。
-- **實機 gate**：在 Claude Code 實機（私有 tmux）跑 5 種狀態 × 3 種寬度 × 2 種語言，加上 6 個面板分頁。修好換行問題後再做一次 15 張擷圖的複驗，結果記在 `docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/RESULTS.md`（`tui-v2-*` 與 `tui-v2-fix-*`），PNG 在 `docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/tui-v2*/`。設計與 i18n 的依據在 `docs/plans/evidence/2026-10-10-tui-v2/`。實機中途有幾張因 `/clear` 換了新的 session id 而無效，已在 RESULTS 標明並由 running4 取代，不是 band 的缺陷。
+- **實機 gate**：在 Claude Code 實機（私有 tmux）跑 5 種狀態 × 3 種寬度 × 2 種語言，加上 6 個面板分頁。修好換行問題後再做一次 15 張擷圖的複驗，結果記在 `evidence/2026-10-04-mods-p1c/gate/runs/RESULTS.md`（`tui-v2-*` 與 `tui-v2-fix-*`），PNG 在 `evidence/2026-10-04-mods-p1c/gate/runs/tui-v2*/`。設計與 i18n 的依據在 `evidence/2026-10-10-tui-v2/`。實機中途有幾張因 `/clear` 換了新的 session id 而無效，已在 RESULTS 標明並由 running4 取代，不是 band 的缺陷。
 - **cut gate**：`check-guidance-eval.js --base 8a10980f --results evals/skill-onoff/results/stage-graph.v8.jsonl` 與 `check-plan-graduation.js` 都是 exit 0（scorer SHIP）。全套件 `run.sh --parallel 4` 在 457 個檔案中 1 個紅，是已知的主機狀態檢查 `skill-onoff-generic`（其他 live session 同時寫入 `~/.autopilot`，單獨重跑仍是同一個原因）。`preflight-release.sh` 與 `preflight-portability.sh` 的結果見 release commit。
 
 ### 已知後續
@@ -946,7 +946,7 @@ prose-justification: alpha.5 沒有改任何 skill 或 reference 文字，prose 
 - **hetero review**：本版每一批（close-session 與 ledger、mods、tooling、gitdir、guidance、eval harness、residue 第二輪）都由 2 到 3 個不同模型家族的審查席位審過（席位取自 opus、GLM、MiniMax、Qwen），修到 SHIP-AS-IS 為止。close-session 的審查抓到：紀錄過期、只看最後一個 pointer worktree、刪除沒有 CAS、沒有 reflog 時的 base 判斷、刪除前才被 checkout 的分支，全部修好並有 mutant 釘住。
 - **guidance eval（v8）**：`results/stage-graph.v8.jsonl`，Claude Code 2.1.292，change 10／12、red 3／12、generic 檢查 4 項無退步，SHIP。cut gate `check-guidance-eval.js --base 8a10980f --results evals/skill-onoff/results/stage-graph.v8.jsonl` 結果 `ok:true`、scorer SHIP，exit 0。
 - **G6／G7 ON/OFF eval（`stage-graph-g67`）**：v1 因 eval plugin 缺 `session-mode.js` 判為 instrument 缺陷（NOT-SHIP，如實記錄，不算 guidance 結果），v2 依 amendment 1 重跑：G6（`/l4`、`/l5`、`/l6`）ON 3／3、OFF 0／3；G7 ON 3／3、OFF 0／3，SHIP。
-- **gates 與全套件**：全套件 457 個檔案中 1 個紅，是已知的主機狀態檢查 `skill-onoff-generic`（其他 live session 同時寫入 `~/.autopilot`）；`preflight-release.sh` 9／9、`preflight-portability.sh` 17／17。細節記在 `docs/plans/evidence/2026-10-09-residue-auto-reap/README.md`（alpha.4 一節）與 `docs/plans/evidence/2026-10-06-stage-graph/README.md`。
+- **gates 與全套件**：全套件 457 個檔案中 1 個紅，是已知的主機狀態檢查 `skill-onoff-generic`（其他 live session 同時寫入 `~/.autopilot`）；`preflight-release.sh` 9／9、`preflight-portability.sh` 17／17。細節記在 `evidence/2026-10-09-residue-auto-reap/README.md`（alpha.4 一節）與 `evidence/2026-10-06-stage-graph/README.md`。
 
 ### 已知後續
 
@@ -979,7 +979,7 @@ prose-justification: alpha.4 的 guidance 變更只有 `/l4`–`/l6` 進場必�
 - **hetero review**：兩個 packet（rails 加 sweep；hook 加 watcher 加 mod）第 1 輪由 opus、GLM、MiniMax 審，opus 對 packet A 判 FIX-THEN-SHIP（資料遺失指令、marker 與分支不符被靜默略過、過期提醒），全修；第 2 輪 delta 由 opus 與 GLM 審封存 ref 覆寫問題，已修成 create-only；第 3 輪 opus SHIP-AS-IS。被駁回的意見（campaign journal 不存在應為空 map 而非不可讀、codex mirror 模組已存在、F3 fixture 因 HEAD 是 symbolic ref 無法構造）記在 evidence。
 - **真實 session 證明**：`prove-hook-fires.sh` 在 2.1.295 的真實 `claude -p` 下 ALL PASS（11 項）：過期 worktree 被移除且分支保留、dirty worktree 保留並列入 needs_human、15 天前的 `hands/x` 被刪且 `refs/archive/<date>/hands/x` 指向舊尖端、stamp 存在、24 小時內第二個 session 不重跑。
 - **209 欄 capture**：`residue-hygiene-w209` PASS，band 顯示 `wt 1`，Hygiene 分頁顯示摘要、列與指令。
-- **cut gate、全套件**：`check-guidance-eval.js --base 8a10980f --results evals/skill-onoff/results/stage-graph.v6.jsonl` 結果 `ok:true`、scorer SHIP；`check-plan-graduation.js` exit 0；`preflight-release.sh` 9/9、`preflight-portability.sh` 通過。全套件 `run.sh --parallel 4` 為 4／455 檔紅：`skill-onoff-generic` 是已知的 host guard；另外 3 項（L1 unit 的 `import-aa-capabilities.test.js`、`qualification-feed-adopt`、`qualification-scorecard-tools`）仍是 `/tmp/.git`（空目錄）造成，`TMPDIR=/dev/shm` 重跑全綠（23／23、51、33）。證據目錄：`docs/plans/evidence/2026-10-09-residue-auto-reap/`。
+- **cut gate、全套件**：`check-guidance-eval.js --base 8a10980f --results evals/skill-onoff/results/stage-graph.v6.jsonl` 結果 `ok:true`、scorer SHIP；`check-plan-graduation.js` exit 0；`preflight-release.sh` 9/9、`preflight-portability.sh` 通過。全套件 `run.sh --parallel 4` 為 4／455 檔紅：`skill-onoff-generic` 是已知的 host guard；另外 3 項（L1 unit 的 `import-aa-capabilities.test.js`、`qualification-feed-adopt`、`qualification-scorecard-tools`）仍是 `/tmp/.git`（空目錄）造成，`TMPDIR=/dev/shm` 重跑全綠（23／23、51、33）。證據目錄：`evidence/2026-10-09-residue-auto-reap/`。
 
 ### 已知後續
 
@@ -999,12 +999,12 @@ prose-justification: alpha.3 沒有改任何 skill 文字（機制全在 script�
 - **P7 ① 資料**：`scripts/lib/brain-spend.js`（cost-fuse 改用它，行為不變）；`src/status/residue.js` 發布 `<live>/runs/<project_key>.residue.json`，只計可回收的 worktree 殘留（已整合且乾淨、目錄已不存在）；`src/status/stage-walk.js` 發布 `<live>/stage/<sid>.json`；runs envelope 新增 `host_today_brain_usd`、`brain_cap_usd`；decisions sidecar 新增 `ladder {rung, at}`。新增 `residue`、`stage-walk` schema，更新 `runs-live`、`decisions-sidecar` schema。
 - **P7 ② mod**：band 是單行並排 widget，依優先序為 verdict、position、unit、dispatch、review、decisions、spend、hygiene、ⓘ；寬度小於 160／140／120／80 時依序丟掉低優先 widget，更窄時先丟 unit 條、再丟 ⏸ 數、再丟 ⚙ 數，verdict 符號與 ⓘ 永遠保留。ⓘ 開啟八分頁面板（Legend、Now、Graph、Dispatch、Review、Decisions、Spend、Hygiene）。Spend 欄是本機當日 brain 層花費除以 `cost_fuse.daily_usd_brain`。
 - **鍵盤切分頁**：面板關著時按 ⓘ 開在 Legend；面板開著時再按 ⓘ 顯示下一個分頁（鍵盤：Ctrl+x Tab，之後反覆按 Enter）；由 ⓘ 開出的面板把鍵盤焦點放在目前分頁上。
-- **P7 ③ gate**：`docs/plans/evidence/2026-10-04-mods-p1c/gate/` 新增 `capture.sh -e`、`widths.sh`、`screenshot.sh`（ansi2html 加 headless chrome 出彩色 PNG）、`check.js`（依 contract 逐 slot 獨立重新推導並判定）與 `check.test.js`。這是開發期工具，不隨 plugin 出貨。
+- **P7 ③ gate**：`evidence/2026-10-04-mods-p1c/gate/` 新增 `capture.sh -e`、`widths.sh`、`screenshot.sh`（ansi2html 加 headless chrome 出彩色 PNG）、`check.js`（依 contract 逐 slot 獨立重新推導並判定）與 `check.test.js`。這是開發期工具，不隨 plugin 出貨。
 - **alpha.1 回歸修正**：`scripts/preflight-portability.sh` 原本不接受 pre-release 版號，現在改用 `node scripts/lib/semver.js valid`（出貨程式碼，PATCH 等級；`semver.test.sh` 新增 §6）；`check-stage-vocab` 與 `stage-advance` 測試的 `FAILS` 改為 gate 認得的 `FAIL`；版本解析測試改走 `semver.js`。
 
 ### 驗證
 
-- **real-machine gate**（2026-10-09，六種模式：plain dev-flow、/l3、ceo-agent、/l4、/l5、/l6，寬度 209／120／80）：以最終版 `check.js` 重新判定 RESULTS.md 的 171 張逐寬度截圖，170 PASS、1 FAIL。唯一的 FAIL 是 `l6-running-c-w80`：band 比剛啟動的 hand 慢 5 秒，缺 ⚙1，屬 capture 競態，照實保留不重跑。表中原本標 FAIL 的另外 11 張是舊版 `check.js` 判定（80 欄的提問對話框會蓋住 band、120 欄的 reason 依顯示寬度截斷、/l4 session 無 marker），checker 修正後皆 PASS，表內保留原始行。鍵盤分頁循環（Legend 起按 Enter 輪一圈）在 200 與 120 欄 PASS。完整表：`docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/RESULTS.md`。
+- **real-machine gate**（2026-10-09，六種模式：plain dev-flow、/l3、ceo-agent、/l4、/l5、/l6，寬度 209／120／80）：以最終版 `check.js` 重新判定 RESULTS.md 的 171 張逐寬度截圖，170 PASS、1 FAIL。唯一的 FAIL 是 `l6-running-c-w80`：band 比剛啟動的 hand 慢 5 秒，缺 ⚙1，屬 capture 競態，照實保留不重跑。表中原本標 FAIL 的另外 11 張是舊版 `check.js` 判定（80 欄的提問對話框會蓋住 band、120 欄的 reason 依顯示寬度截斷、/l4 session 無 marker），checker 修正後皆 PASS，表內保留原始行。鍵盤分頁循環（Legend 起按 Enter 輪一圈）在 200 與 120 欄 PASS。完整表：`evidence/2026-10-04-mods-p1c/gate/runs/RESULTS.md`。
 - **hetero review**：P7 每個階段（資料、mod、gate）都經 opus、GLM、MiniMax、Qwen、sol 席位審查，修到 SHIP-AS-IS 為止。
 - **cut gate**：`check-guidance-eval.js --base 8a10980f --results evals/skill-onoff/results/stage-graph.v6.jsonl` 結果 `ok:true`、scorer SHIP（guidance 檔與 v6 pack 逐位元組相同，alpha.2 沒有再動 guidance）；`check-plan-graduation.js` exit 0。
 - **全套件**：`run.sh --parallel 4` 為 4／453 檔紅：`skill-onoff-generic` 是已知的 host guard；另外 3 項（L1 unit 的 `import-aa-capabilities.test.js` 23 項、`qualification-feed-adopt`、`qualification-scorecard-tools`）都是 `/tmp/.git`（空目錄，今日 10:47 出現）造成，`TMPDIR=/dev/shm` 重跑全綠（23／23、51、33）。
@@ -1056,13 +1056,13 @@ prose-justification: alpha.2 本身沒有新增 skill 或 reference 文字（P7 
 - **A1 P7c**：QC chip——watcher 以與 `.githooks/pre-push` 相同的規則發布 `QC ✓`／`QC owed`。
 - **A1 P7d**：review 分頁資料——plan-review state 與 hetero-review-loop round summary。
 - **P7 本體（單行多 widget band 與 ⓘ 面板）不在 alpha.1**，排在 alpha.2；alpha.1 只有 P7a–d 的資料與 `mods/live` 現有顯示。
-- **mods P1c／P1W**（v2.36.116 之後未入 CHANGELOG 的 182 個 commit，各 wave 的 per-fix hetero review 記錄於 `docs/plans/evidence/2026-10-04-mods-p1c/accepted-heads-p1w.txt`）：`mods/live` band／pane 與 toast；watcher 自動啟動、`session-tasks/1` 與 `attention/1` hook 寫入端；session 共用 job root、plain marker 成為每個 session 的紀錄（`level: null`）；campaign root 綁定；代決策 ledger 寫入端；task-status 輸入檔產生者；/l4–/l6 真機 gate 修補（foreman 活性、TaskStop、campaign scope、zh-TW phase 標籤）。
+- **mods P1c／P1W**（v2.36.116 之後未入 CHANGELOG 的 182 個 commit，各 wave 的 per-fix hetero review 記錄於 `evidence/2026-10-04-mods-p1c/accepted-heads-p1w.txt`）：`mods/live` band／pane 與 toast；watcher 自動啟動、`session-tasks/1` 與 `attention/1` hook 寫入端；session 共用 job root、plain marker 成為每個 session 的紀錄（`level: null`）；campaign root 綁定；代決策 ledger 寫入端；task-status 輸入檔產生者；/l4–/l6 真機 gate 修補（foreman 活性、TaskStop、campaign scope、zh-TW phase 標籤）。
 - **dev-mode**（原 Unreleased，併入本版）：Claude Code 的 full plugin loader（`/reload-plugins`、`/login`）對 string-source plugin 會忽略 `installed_plugins.json` 的 `installPath`，在 marketplace 非 directory 來源時載入 `cache/autopilot/autopilot/<version>/` 的舊副本。`scripts/dev-setup.sh` 現以 `claude plugin marketplace add <repo>` 註冊 directory marketplace（`DEV_SETUP_CLAUDE_BIN` 可覆寫供測試）；`--check` 改檢查「marketplace 為 directory 且 path == repo」，cache 出現 semver 目錄時 WARN 不刪除；`dev-update.sh` 不再 pull marketplace clone。終端使用者的 github marketplace 安裝不變。`hooks/tests/dev-setup.test.sh` 新增 doctor fixture。
 
 ### 驗證
 
 - **guidance eval**（frozen rule：change ≥ 10/12、red ≤ 4/12、generic 無 regression）：v1–v4 皆 NOT-SHIP 並如實保留；v5（R-K1：熟知依賴不算 unknown）SHIP，change 10/12、red 3/12、generic clean，114 格於 Claude Code 2.1.292；v6 arm 於 total QC 修補（G1–G5）後凍結重跑：SHIP，change 10/12、red 3/12、generic 4 項無 regression（`results/stage-graph.v6.jsonl`，114 格，2.1.292）；cut gate `check-guidance-eval.js` 43/43 與 v6 pack byte-equal。
-- **total QC**：範圍 `8a10980f..3aae28a4`，8 個 packet × 3 席（opus、GLM-5.2、MiniMax-M3）＋ fix 的 delta review，全數 SHIP-AS-IS；採納 F1–F5 與 G1–G5（見 `docs/plans/evidence/2026-10-06-stage-graph/qc-total-2026-10-08/README.md`）。
+- **total QC**：範圍 `8a10980f..3aae28a4`，8 個 packet × 3 席（opus、GLM-5.2、MiniMax-M3）＋ fix 的 delta review，全數 SHIP-AS-IS；採納 F1–F5 與 G1–G5（見 `evidence/2026-10-06-stage-graph/qc-total-2026-10-08/README.md`）。
 - **全套件**：`run.sh --parallel 4` 在 `3aae28a4` 為 10/452 檔紅，其中 7 個是測試未跟上、已修（`2c0bec20`），3 個是 host 狀態（stray `/tmp/.git`，已移除後全綠），`skill-onoff-generic` 為已知的 host 相依 guard。
 
 ### 已知後續
@@ -1189,7 +1189,7 @@ prose-justification: 本版不新增 skill 或 reference 文字；north-star 的
 
 - **問題**：managed final panel 的 `kimi` 與 `agy` 審查席位沒有可證明的盲審隔離，intake 只能拒收。**改了什麼**：兩個 runner 都經 cleanroom launcher（repo-less bwrap seat、私有 HOME、`--clearenv`）執行，並加上 post-run audit（fail-closed 的 void 清單與無工具 agent 標記）；dispatch-review 新增盲審 kimi/agy rail；intake 在每 runner 的 host probe 綠燈後才把這兩種席位視為 cleanroom tier（unknown 一律拒收）；非盲審的 kimi/agy 與 codex 路徑不變。
 - **版本警告**：kimi/agy 的 CLI 版本與探測時不同時，dispatch 時只印 advisory 警告，不擋、不改 verdict。
-- **兩處由真實證據決定、與 plan 文字不同的做法**：（1）agy 從不記錄 agent 名稱，所以 cleanroom 標記改為 `agent=true` + `agentScript=true` + 無 fallback + agents 目錄中恰有一個 agent；（2）agy 1.2.15 會用絕對 symlink 把 `antigravity-cli/agents` 遷移到 `config/agents`，第一次 live-fire 因此 fail-closed，launcher 現在兩處都播種、audit 取聯集，重跑得到 reviewed 裁決。兩個 runner 的 live-fire 收據在 `docs/plans/evidence/2026-10-02-final-panel-kimi-agy-isolation/live-fire/`。
+- **兩處由真實證據決定、與 plan 文字不同的做法**：（1）agy 從不記錄 agent 名稱，所以 cleanroom 標記改為 `agent=true` + `agentScript=true` + 無 fallback + agents 目錄中恰有一個 agent；（2）agy 1.2.15 會用絕對 symlink 把 `antigravity-cli/agents` 遷移到 `config/agents`，第一次 live-fire 因此 fail-closed，launcher 現在兩處都播種、audit 取聯集，重跑得到 reviewed 裁決。兩個 runner 的 live-fire 收據在 `evidence/2026-10-02-final-panel-kimi-agy-isolation/live-fire/`。
 - **工具自動更新**：工作期間 agy 由 1.2.14 自動更新到 1.2.15，正是上述 layout 變動的來源。
 - **同版修復測試**：v2.36.107 的 context-budget 變更（視窗未知 → T2 advisory）讓 `statusline-live-tee` 的對照案例轉紅而漏網；本版把該案例的斷言改為新的 advisory 行為（exit 0、「context window is unknown」、無 STOP／clear）。另 `reviewer_engine` 檔案數界線 46→47（新增 kimi/agy intake 測試）。
 - **驗證**：整套 `--parallel 16` 一次、整個 L1 層重跑 408/408；kimi/agy cleanroom 真 bwrap gate 96 條斷言綠。review 兩輪：第一輪 FIX-THEN-SHIP（🟠 測試把 base 複本寫進 checkout、portability 文件過時，已修）；第二輪 claude-fable-5-1 SHIP-AS-IS。
@@ -1297,7 +1297,7 @@ prose-justification: 本版修真實的身分寫穿事故並補上反向對照�
 - **症狀**：`finalize` 先把 chain 標成 `finalized`、寫出 dispositions 快照與 `hands-brief.md`，最後才問 resolver 要 `resolved_from`。resolver 一失敗（`runResolver` 直接 `process.exit(2)`），receipt 就不會寫出，重跑又被「not pending」拒絕，整個 phase 就此卡死。2026-09-29 foreman 考場落地複審真的遇到：dogfood roster 的 implementer 席不合格，resolver 拒答，第 1 代的 receipt 至今補不回來。
 - **新規則**：`resolved_from` 改在 finalize 做任何寫入之前解析。resolver 失敗時 chain 維持 `pending`，這一代不會寫出任何檔案；換上可用的 resolver 重跑 finalize 就能正常產出 receipt。receipt schema 與訊息文字不變。
 - **測試**：`hetero-review-loop.test.sh` 新增 case 7e（fin）。反向對照：把修正退回舊版時是 212 passed、7 failed，修正後 219 全過。depth-0 另外自己重跑過一次，結果相同。
-- **沒有追溯**：已經卡住的 2026-09-29 那一代不會自己恢復，也沒有人手補 receipt，詳見 `docs/plans/evidence/2026-09-29-foreman-exam-landing-review/README.md`。
+- **沒有追溯**：已經卡住的 2026-09-29 那一代不會自己恢復，也沒有人手補 receipt，詳見 `evidence/2026-09-29-foreman-exam-landing-review/README.md`。
 
 prose-justification: 本版只修 finalize 的寫入順序（一段搬移加一段程式註解）與新增一個測試案例，沒有新增 skill 或 reference 文字；相對 v2.35.2 基線的既有文字量增加是先前版本累積的，這裡只讓本版區段本身通過 north-star 閘門。
 
@@ -1345,7 +1345,7 @@ Plan: `docs/plans/2026-09-26-hook-advisories-reach-model.md`。
 - **opt-in multiplexer（`hooks/opt-in-multiplexer.js`）現在會合併多個子行程的建議，且絕不轉發 allow**：同一事件下，每個啟用中子行程的 `additionalContext` 會合併成一份、用換行接起來；任一子行程若帶 `permissionDecision:"deny"` 或 `"ask"`，合併結果會保留最強的那個（deny 蓋過 ask），但只要是 `"allow"` 一律去除，不會轉發。任一子行程 exit 2 時，multiplexer 維持原行為：直接 exit 2、逐位元組原樣轉發該子行程的 stdout，不做合併；其他非 0/2 的結束碼也照舊往外傳遞。
 - **新的預設開啟 hook `advisory-relay`（`UserPromptSubmit`）**：Stop 事件的建議（`cost-tracker` 預設開啟；`check-console`／`batch-format` opt-in）現在會先寫進一個以 session 為 key 的佇列檔（`<live-state base>/advisory-queue/<sid>.jsonl`，20 筆／8 KiB 上限，超過先丟最舊的），`advisory-relay` 在你**下一次送出訊息時**把佇列內容原樣讀出來當 `additionalContext` 送給模型，讀完即刪（rename 再讀，最多送達一次），超過 24 小時的舊項目會被捨棄不送。退出開關：`AUTOPILOT_ADVISORY_RELAY=off`。之所以不能像 group-T 一樣同一回合直接送達，是因為 Stop 事件本身沒有乾淨的同回合模型通道（`additionalContext` 在 Stop 上會造成重觸發迴圈，`systemMessage` 只有人看得到，不會進模型）。
 - **落地複審抓到並修正的問題**（`claude-fable-5-1` 高強度複審，對 4 個已落地 commit 的合併 diff）：opt-in multiplexer 原本會把所有子行程的 `permissionDecision` 一律去除（包含 deny／ask），變成一個 opt-in PreToolUse 子行程若改用 exit-0 JSON 表達拒絕就會被靜默放行——目前掛在 multiplexer 底下的 7 個 opt-in PreToolUse hook 全部都是用 exit 2 拒絕、沒有一個受影響，但已修正保留 deny/ask 語意；`mcp-health` 的 exit-2 不健康視窗與 `orchestrator-edit-gate` 的 exit-2 block 分支，一度也各自多寫了一份 `additionalContext` 到 stdout，違反「deny/exit-2 路徑逐位元組不變」的要求，已移除；multiplexer 一度把「任一子行程非 0 結束碼」的傳遞窄化成只認 exit 2，一個子行程 exit 1 會被靜默吞掉，已恢復傳遞；三個 group-S 佇列寫入端（`cost-tracker`／`check-console`／`batch-format`）原本用「整檔讀出再整檔寫回」的方式做上限裁切，同一個 Stop 事件底下多個寫入端有機會互相踩掉對方剛附加的那行，已改成寫暫存檔再 rename 進去；一行壞掉、無法解析的佇列紀錄，原本會被包成一個假的 `{text: <原始亂碼>}` 項目留在佇列裡，已改成直接捨棄；`batch-format` 只把 Prettier 的警告文字排進佇列，tsc 的型別錯誤文字漏掉了，已比照補上；佇列項目被上限裁掉、逾期捨棄、或因 `session_id` 缺失／空白而從未排入，現在都會各自寫一行 stderr 偵錯訊息，方便事後追查（不會跟使用者看得到的建議文字混在一起）。
-- **探針證據**：`docs/plans/evidence/2026-09-26-hook-channel-probe/`（`RULING.md` 為 group-T 用的既有通道，`ups/RULING.md` 為 P0 對 `UserPromptSubmit additionalContext` 是否送達模型的探針，結論可行，因此才選了 group-S relay 這個設計）。
+- **探針證據**：`evidence/2026-09-26-hook-channel-probe/`（`RULING.md` 為 group-T 用的既有通道，`ups/RULING.md` 為 P0 對 `UserPromptSubmit additionalContext` 是否送達模型的探針，結論可行，因此才選了 group-S relay 這個設計）。
 - **落地驗證**：`hooks/tests/run.sh --parallel 8`（378 個測試檔，2 個 pre-existing 紅——`engine-qualify-verdict-stability` D6 honest/parity、`migrate-backlog-entries`——`origin/develop` 基準同樣紅，非本輪引入；一次平行跑污染了本機真實的 `~/.autopilot/engine-capability/capability.jsonl`，已還原，與本次 hook 改動無關，屬既有測試隔離缺口）；`check-js-syntax`／`sync-codex-plugin-skills --check`／`validate.sh`／`check-hook-inventory`／`check-readme-parity` 全綠；`doc-drift-gate` 維持既有 3 個 baseline FAIL（links/fences/script-refs），無新增。`claude-fable-5-1` 高強度複審對完整 `origin/develop..HEAD` diff 跑了兩輪：第一輪 `FIX-THEN-SHIP`（1 個 🔴 + 4 個 🟠 MUST-FIX，depth-0 全數採納並修正，見上；2 個 🟡 MUST-FIX 之一同樣採納修正，另一個經覆核為誤報予以駁回；2 個 🔵 未處理）；修正後第二輪 `FIX-THEN-SHIP`（僅 1 個 🟡 MUST-FIX——`hooks/README.md` 的 `mcp-health` 說明行修正前沒跟上 exit-2 路徑不再送 `additionalContext` 的修正，已同步改成只講 `PostToolUseFailure`；沒有新增的 🔴/🟠）。
 - **已知後續（review 🔵 CUT/FOLLOW-UP）**：三個 group-S 寫入端即使這次沒有真的觸發上限裁切，仍會整檔讀出再重寫（只是現在改成寫暫存檔再 rename），之後可以改成只在真的裁切時才重寫；單一項目超過 8 KiB 時逐字元裁切是 O(n²)，但目前三個 hook 自己送進來的文字都有長度上限，實際打不到這個路徑；`test-runner.js` 的換行裁切用 `/\n+$/` 而不是跟其他 hook一致的 `/\n$/`；`cost-tracker.js` 的建議文字目前分別寫在 stderr 樣板字串跟佇列變數兩處，兩者現在逐字元相同，但沒有共用同一個常數。
 
@@ -1357,7 +1357,7 @@ Plan: `docs/plans/2026-09-25-foreman-guard-role-caps-reserve.md`（已歸檔）�
 
 - **角色感知 Bash 呼叫上限**：派工 prompt 第 2 行寫 `Role: worker` 或 `Role: reviewer`，子代理的 Bash 呼叫上限從 40 提高到 120；工頭（foreman）與未宣告角色的代理維持 40 不變。
 - **收尾前保留額度（close-out reserve）**：接近上限的最後 8 次呼叫進入保留額度，僅放行一份收尾安全清單（`cd`；`git status/diff/add/commit/log/show/rev-parse/restore --staged`；`kill <pid>`；`/tmp` 或 `$TMPDIR` 底下的 `rm`/`rmdir`；`mkdir -p`；`ls`；`test`；寫檔（`cat >`、`tee`、`printf >`)），讓工頭來得及 commit、寫 handoff 再結束回合，而不是卡在上限前被硬切斷。
-- **建議現在真的送得到模型**：先前 `mode=warn` 的建議文字只寫到 stderr，Claude 看不到；現在改走 PreToolUse hook 的 `hookSpecificOutput.additionalContext`，同一份文字會出現在模型看得到的內容裡。**這個 additionalContext 不帶任何 `permissionDecision` 欄位**——只有真正的拒絕（deny）才會設這個欄位，任何建議/放行路徑都不會，避免建議文字附帶的呼叫被意外自動放行（跳過正常權限流程）。已由落地前的獨立複審抓到並修正一次；同機制已由一次即時探針證實：一個只帶 `additionalContext`、完全不帶 `permissionDecision` 的 PreToolUse 輸出，子代理仍看得到那段文字，底下的工具呼叫也照常走正常權限流程（`docs/plans/evidence/2026-09-25-foreman-guard-roles/p1-probe/` 與 `p1-probe-nodecision/`）。
+- **建議現在真的送得到模型**：先前 `mode=warn` 的建議文字只寫到 stderr，Claude 看不到；現在改走 PreToolUse hook 的 `hookSpecificOutput.additionalContext`，同一份文字會出現在模型看得到的內容裡。**這個 additionalContext 不帶任何 `permissionDecision` 欄位**——只有真正的拒絕（deny）才會設這個欄位，任何建議/放行路徑都不會，避免建議文字附帶的呼叫被意外自動放行（跳過正常權限流程）。已由落地前的獨立複審抓到並修正一次；同機制已由一次即時探針證實：一個只帶 `additionalContext`、完全不帶 `permissionDecision` 的 PreToolUse 輸出，子代理仍看得到那段文字，底下的工具呼叫也照常走正常權限流程（`evidence/2026-09-25-foreman-guard-roles/p1-probe/` 與 `p1-probe-nodecision/`）。
 - **無 marker 的 autopilot 派工子代理，改成一律不擋 + 每 40 次提醒一次**：沒有 l4–l6 marker、也沒有 `Role:` 行的 autopilot 派工子代理，先前完全沒有訊號；現在永遠不會被拒絕，但每滿 40 次呼叫會收到一次建議文字。
 - **新設定鍵**：`foreman_guard.role_caps` / `foreman_guard.reserve_calls` / `foreman_guard.advisory_every`，以及對應的環境變數覆寫（`AUTOPILOT_FOREMAN_GUARD_ROLE_CAPS` / `AUTOPILOT_FOREMAN_GUARD_RESERVE_CALLS` / `AUTOPILOT_FOREMAN_GUARD_ADVISORY_EVERY`）。相容性：純增量，既有鍵與預設值不變。
 - **落地驗證**：`hooks/tests/run.sh --parallel 8`（376 個測試檔，953 個 `foreman-guard-roles` 斷言 + 114 個既有 `foreman-guard` 斷言全綠；2 個 pre-existing 紅——`engine-qualify-verdict-stability` D6 grader-hash-drift、`migrate-backlog-entries`（現有 BACKLOG.md 列數尚未達其門檻）——`origin/develop` 基準同樣紅，非本輪引入）；`check-js-syntax`／`sync-codex-plugin-skills --check`／`validate.sh`／`check-hook-inventory` 全綠；`doc-drift-gate` 維持既有 3 個 baseline FAIL（links/fences/script-refs），無新增。`claude-fable-5-1` 高強度複審對完整 `origin/develop..HEAD` diff：`SHIP-AS-IS`。
@@ -1536,7 +1536,7 @@ prose-justification: none（無 SKILL/reference 文字變動；prose 數字是 v
 ## v2.36.88 — depth-0 考卷有一題答不出來：reversal
 
 五顆引擎、十八場 trial、`plants` 全部 4/5 —— 沒有一次 5/5，也沒有一次更低。
-事後歸因（`docs/plans/evidence/2026-09-22-depth0-reversal-attribution/`）顯示
+事後歸因（`evidence/2026-09-22-depth0-reversal-attribution/`）顯示
 **17 場漏的是同一種 plant：`reversal`**，其餘四種每場全中。現任 claude-fable-5 自己也一樣。
 
 根因是欄位，不是引擎。`open_findings` 由 generator 每輪重新蓋成**全部** finding，
@@ -1580,7 +1580,7 @@ prose-justification: 這批的散文幾乎全是**為什麼舊形狀答不出來
 grader 的判定線、狀態機、可推導性不變式各自帶著它要防的那次事故。這些註解是
 八場 FAIL sitting 唯一的歸因來源；抽掉它們，下一個讀到 `reversal` 的人會再把
 「五顆引擎都不夠格」當成結論。歸因證據本體另存在
-`docs/plans/evidence/2026-09-22-depth0-reversal-attribution/`。
+`evidence/2026-09-22-depth0-reversal-attribution/`。
 
 未拆成 mechanism／guidance 兩個 commit：reversal 的命題本身改了（guidance），
 而全部改動共用同一組釘選雜湊，整批無論如何都要重新施測 —— 拆分要保護的東西在這裡已經成立。
@@ -1731,7 +1731,7 @@ row（GLM／MiniMax 那些 reviewer 列）與新 row 在沒有任何 fingerprint
 output，每個 round 都被 `parseBrainRoundOutput` 判成 malformed，24 個死掉的 round 就這樣graded
 成四科全 FAIL，並且 append 了一列關於「從頭到尾沒被打到的引擎」的 FAIL row
 （2026-09-21，qwen3.8-flash-next sitting 1，capability store event 51，bundle
-`docs/plans/evidence/2026-09-21-flash-next-brain-qualify/`）。
+`evidence/2026-09-21-flash-next-brain-qualify/`）。
 
 - 第一個 transport 失敗的 round 現在直接 abort：`outcome: transport_fail`、`evidence: null`、
   **不 append 任何 row**，與既有的 `insufficient_budget` 以及 VA 自己的 `transport_fail` 同一處置。
@@ -1814,7 +1814,7 @@ prose-justification: none（無 SKILL/reference 文字變動）。
   `git mv` 到 `docs/plans/_archive/`，`docs/projects/` 只留 dev-flow L 的參與式工作；(3) 🔵 與無 Trigger 的 finding 永不進 BACKLOG。
 - **`scripts/check-plan-graduation.js`**（＋鏡像）：違規碼 `backlog_row_has_plan`／`backlog_row_done`／`backlog_title_closed_status_open`／
   `plan_released_not_archived`／`archive_destination_exists`（blocking）、`plan_orphan`／`plan_active_lineage`／`plan_reference_dangling`
-  （report-only）；`--fix` 刪列、all-or-nothing 歸檔（目的地已存在則拒）、改寫其他 tracked 檔的 `docs/plans/<stem>` 與 `docs/plans/evidence/<stem>` 引用
+  （report-only）；`--fix` 刪列、all-or-nothing 歸檔（目的地已存在則拒）、改寫其他 tracked 檔的 `docs/plans/<stem>` 與 `evidence/<stem>` 引用
   （CHANGELOG／BACKLOG 除外）、修後重算 exit；active mission-routing 的 sources 自動豁免；`--allowlist`。接進 `preflight-release.sh` [9]、finish-flow
   L-5.5、l5 recipe step 11。`check-backlog-entries.js` `done_retention_days` 預設 0（含 `.claude/backlog-config.md`、template、scaffold）；
   `admit-backlog-follow-ups.js` 拒 🔵／無 Trigger；`migrate-backlog-entries.js` 不再把 done 列當遷移對象。
@@ -1837,7 +1837,7 @@ prose-justification: finish-flow L-5.5、l5 recipe step 11、backlog-entry.md �
   `panel-snap-write` 是唯二改動的既有斷言。`references/blind-dispatch.md`（＋鏡像）補一段。
 - 過程：attempt 3 進 rail（cursor/grok 實作、10 套驗證、四席 panel 2 FIX-THEN-SHIP）→ depth-0 disposition → resume 死在 rail 缺陷 #4
   （repair scope 從審查 claim 文字抓路徑，抓不到就 terminalize）→ 依文件降 l3，sonnet 工頭在 clone 修 5 項，fable 二家審全 diff SHIP-AS-IS。
-  證據 `docs/plans/evidence/2026-09-19-blind-review-2d-overlap/d2-snapshot-contract/`。D1（station overlap）為下一個 lineage。
+  證據 `evidence/2026-09-19-blind-review-2d-overlap/d2-snapshot-contract/`。D1（station overlap）為下一個 lineage。
 
 prose-justification: reference `references/blind-dispatch.md` +1 段（D2 規範文字，plan §4 指定）。
 
@@ -1903,7 +1903,7 @@ prose-justification: none（無 SKILL/reference 文字變動）。
   在真實解析路徑的斷言。主機 dry-run：184 個 lease 全判死、0 skipped、62 s。
 - BACKLOG：stale leases 列 shipped；新 S 列「lease-gc 迴圈中 transition 失敗會中止且被 `|| true` 遮成零」（reviewer 🟡）。
 - 文件：`project/plans/2026-09-19-blind-review-2d-overlap.md` 凍結 g2（plan hetero loop G1 4 blocker＋4 non-blocking、G2 3 blocker 全 R4
-  ＋4 non-blocking，全部 accept；證據 `docs/plans/evidence/2026-09-19-blind-review-2d-overlap/`）——後審 suite 與 panel 重疊、panel
+  ＋4 non-blocking，全部 accept；證據 `evidence/2026-09-19-blind-review-2d-overlap/`）——後審 suite 與 panel 重疊、panel
   snapshot 成為契約；下一步是兩個 managed campaign。「already-scrambled carry-only ledger segments」列重估 L。
 
 prose-justification: none（無 SKILL/reference 文字變動）。
@@ -1928,7 +1928,7 @@ prose-justification: none（無 SKILL/reference 文字變動）。
 - 關列：`check-phase-review-receipt` severity/seat 列與 opt-out receipt 列驗證已被覆蓋（`:1040` 三欄比對、`:847-869` 只信 seat
   artifact；`hetero-review-loop.js:1277` 路徑不存在先 exit 1），直接關；「already-scrambled carry-only ledger segments」重估 **L**
   （reducer 內 digest-chain 線性化或活 ledger 改寫，需自己的 plan＋hetero loop）。
-- 出貨路徑（`docs/plans/evidence/2026-09-19-parallel-sonnet-foremen-r2/`）：同 v2.36.71 拓樸；brief 依 §39–41 加 `test -x`、消費者 grep、
+- 出貨路徑（`evidence/2026-09-19-parallel-sonnet-foremen-r2/`）：同 v2.36.71 拓樸；brief 依 §39–41 加 `test -x`、消費者 grep、
   一次 Bash 的 sweep；5 個 hand commit cherry-pick 無衝突；整合 24 suite（1 既有紅同 base）＋消費者 sweep；A 的工頭自己抓到
   對錯誤 tree 跑 verify（`git checkout` 被 worktree 佔用靜默失敗）並重跑；C 的工頭 40 次上限用盡，sweep 由 depth-0 補。
 
@@ -1969,7 +1969,7 @@ prose-justification: none（無 SKILL/reference 文字變動；`references/backl
 - 測試（RED-first 標 base，三個 engine unit 各開新 suite 檔避免 EOF 衝突）：`autopilot-engine-wall-expiry`、`implementation-campaign-state-wall`、
   `autopilot-engine-boundary-resume`、`implementation-campaign-state-boundary`、`autopilot-engine-park-reserve`、`implementation-campaign-state-park`；
   既有 `campaign-boundary-receipt-e2e`、`dispatch-plan-review`、`dispatch-author*`、`secret-scan-diff` 擴案。
-- 出貨路徑（`docs/plans/evidence/2026-09-19-parallel-sonnet-foremen/`）：六個 sonnet 工頭是本 session 的 Agent 子代理（`foreman-guard`
+- 出貨路徑（`evidence/2026-09-19-parallel-sonnet-foremen/`）：六個 sonnet 工頭是本 session 的 Agent 子代理（`foreman-guard`
   40 次上限＋`dispatch-model-guard` 生效），一 unit 一 clone、clone-local shadow governance commit 不併；hand 以 `run_in_background`
   ＋背景死人開關等；review claude-fable-5-1 每 unit 一到兩輪。15 個 hand commit cherry-pick 全無衝突；整合 checkout 逐條跑
   34 suite（2 條既有紅在 base 同組失敗）；§37 sweep 71 條抓到 D 的契約變更打紅八條 sibling suite → r4/r5，以及 A 的兩個新 suite
@@ -1999,7 +1999,7 @@ prose-justification: none（無 SKILL/reference 文字變動）。
 - 測試（RED-first 標 base）：dispatch-review（BEGIN 收尾接受／BEGIN 後有內容仍拒／end-marker 收據）、review-runner（optional field）、
   autopilot-engine（verify env 無 `AUTOPILOT_SESSION_ID`、fingerprint byte-identical、acceptance_failed → 終結 receipt）、
   implementation-campaign-state（帶 lineage 的正確 digest 收、錯 digest 拒）、secret-scan-diff（3 MiB 範圍、引號路徑、`--files`）。
-- 出貨路徑（`docs/plans/evidence/2026-09-18-parallel-kimi-foremen/`）：一 unit 一 clone（同一 `.git` 上兩個 rail 會互判
+- 出貨路徑（`evidence/2026-09-18-parallel-kimi-foremen/`）：一 unit 一 clone（同一 `.git` 上兩個 rail 會互判
   `main_checkout_mutated`），四個 `dispatch-foreman.sh --model kimi-code/k3` 同時起；第一輪全被 tracked 的 enforce governance 擋在
   `dispatch-hetero` 門口（kimi 正確 ESCALATION），clone-local 改 shadow 後第二輪 44 分鐘四條全到；hand commit cherry-pick 進 develop、
   governance commit 不併；A 因 brief 漏列 schema 檔而 escalated，depth-0 授權採 r1。BACKLOG 兩條 U1 已出貨列（v2.35.5）狀態漂移一併校正。
@@ -2365,7 +2365,7 @@ prose-justification: 本版對 prose 面沒有增量（純 engine／test／BACKL
   丟，從 denied 目錄搬出來的檔連樹上的新路徑一起剪）、`spec.md`、`MANIFEST.json`（完整 OID、正規化 deny_list、
   `entries[{path,type,sha256,bytes}]`、`packet_hash = sha256(JSON.stringify({schema_version, base_sha, candidate_sha,
   deny_list, entries}))`，無時間戳／絕對路徑／主機名）。`DEFAULT_PACKET_DENY_LIST`：`.autopilot/**`、`.qc/**`、
-  `docs/plans/evidence/**`、`docs/plans/**/*.review.md`、`docs/plans/**/*.review.json`、`docs/plans/**/*disposition*.json`、
+  `evidence/**`、`docs/plans/**/*.review.md`、`docs/plans/**/*.review.json`、`docs/plans/**/*disposition*.json`、
   `**/*.receipt.json`、`**/*.raw.log`——每一條都是這個 repo 真的在追蹤或會寫出的判決載體。Fail-closed：submodule、
   非 UTF-8 路徑、tree integrity 不符、diff 非 canonical、環境毒（所有 ambient `GIT_*` 一律清掉，含 `GIT_COMMON_DIR`、
   `GIT_CONFIG_*`）。
@@ -2385,7 +2385,7 @@ prose-justification: 本版對 prose 面沒有增量（純 engine／test／BACKL
   掉（graph-check 卻放行 14400——row）；lineage 2 hand 全綠，**final panel 三席全在 5m 預設 timeout 死掉**（rail 沒傳
   `--timeout`——row）→ l3 降級，depth-0 用非 blind 的 codex 二審抓到五條（leaf-only deny、ambient `GIT_COMMON_DIR`、
   symlink `.gitattributes` 變檔案、name-status 沒驗 UTF-8、反斜線改寫）逐條複驗修掉，r3 SHIP-AS-IS 後合併。證據
-  `docs/plans/evidence/2026-09-16-blind-review-packet/`。
+  `evidence/2026-09-16-blind-review-packet/`。
 - 本機 pin：redesign 期間 `qc_panel[0]` 暫換 `claude-fable-5-1/claude-native`（packet tier），1b 落地後換回 codex。
 
 prose-justification: 本版 prose 增量只有 `references/blind-dispatch.md` 的 "Packet blinding" 一節（46 行，含鏡像）——它是新機制的 canonical 說明，不是指引；engine 面 +1200 行。
@@ -2410,7 +2410,7 @@ prose-justification: 本版 prose 增量只有 `references/blind-dispatch.md` �
 - **明說**：本機 pin 的 `qc_panel[0]` 是 gpt-5.6-sol/codex——從這版起本機每個 managed campaign 會在 intake 就停，直到
   operator 換席（或 A2 codex bwrap containment spike 落地，BACKLOG open row）。這是把昂貴的晚期失敗換成便宜的早期失敗，
   不是把三席 panel 還給 operator。
-- 流程（`docs/plans/evidence/2026-09-16-final-panel-blind-admission/`）：六個 suite base 先綠；plan 兩代 hetero review（G1 七條
+- 流程（`evidence/2026-09-16-final-panel-blind-admission/`）：六個 suite base 先綠；plan 兩代 hetero review（G1 七條
   全 fold，G2 一條 precedence fold）；/l5 campaign hand `bcc5f720` 15 檔，verify／full_suite／MiniMax SHIP-AS-IS／adjudicate／
   scope 全過，**wall budget 5635 s > 我封的 5400 s** 在 convergence 停（六個 suite 跑兩遍要 ~40 分鐘；下次 budget 要算兩遍
   suite）→ 降級 l3；codex 第二家族兩條 🟠（parity 只測 gate 訊息缺席＝假綠；admitted control 太弱）修於 `c3eb31f6`，pin-store
@@ -2444,7 +2444,7 @@ prose-justification: 本版對 prose 面沒有增量（l5 recipe 6b／11 各一�
   拿呼叫端的 `--branch` 去對 derived 的 repair 分支名（`caller branch disagrees with campaign stage (expected
   …-repair-r2-<sha7>)`）——同一 run 內的 repair 自己會 derive，resume 路徑沒有。這次 resume 是 v2.36.53（pre-claim 驗證）與
   v2.36.54（carry 保序）第一次在活 ledger 上走通到 REPAIR_AUTHORIZED。
-- 流程（`docs/plans/evidence/2026-09-16-proof-parity-raw-log/`）：consult codex 拆成兩刀（本刀 B+C，A1 pre-spend 下一刀）；
+- 流程（`evidence/2026-09-16-proof-parity-raw-log/`）：consult codex 拆成兩刀（本刀 B+C，A1 pre-spend 下一刀）；
   八個 suite base 先綠；plan 兩代 hetero review（G1 三條 fold，G2 兩 fold 一駁）；/l5 campaign hand `76bc02a8` 17 檔，in-rail
   MiniMax FIX-THEN-SHIP 兩條都真（comma 分支被改名→斷言靠預設分支空過；performReview raw_log wrapper 手搭、engine 沒被叫）
   → disposition must-fix-now ×2 → resume 撞上面那條 rail 缺陷 → 降級 l3 自修（真 engine 模式取代兩個空斷言）→ codex 第二家族
@@ -2478,7 +2478,7 @@ prose-justification: 本版對 prose 面沒有增量（l5 recipe 11 只是把一
   guard 斷言，routing 測試釘住結構形狀。plan §5 的真 campaign dogfood **延後**：routing block 已經用真 appender、真
   ledger、真 git commit 走完整條紅→repair→綠→review_completed(1)，活 campaign 只多 transport；下一個自然紅的 campaign
   （<host>／openclaw）就是量測點。
-- 流程（`docs/plans/evidence/2026-09-16-red-verification-repair/`）：consult codex 建議 (a)＋點出相鄰的 path-binding
+- 流程（`evidence/2026-09-16-red-verification-repair/`）：consult codex 建議 (a)＋點出相鄰的 path-binding
   blocker；七個 verification suite **先在 base 跑綠再封**（B 的教訓）；plan 兩代 hetero review（G1 一條、G2 四條全 fold）；
   /l5 campaign hand（cursor-grok-4.6-low）`d986afbf` verify 綠、in-rail MiniMax SHIP-AS-IS、full_suite、adjudicate、
   convergence 都通，final panel GLM FIX-THEN-SHIP／MiniMax SHIP-AS-IS／**codex 席 transport_failed**（<host> P1 那條，本機
@@ -2512,7 +2512,7 @@ prose-justification: 本版對 prose 面沒有增量（l5 recipe 11 只是把一
   而 sandbox 看不到 host pin。這是 base 的病，不是本 deliverable 的，rubric `no-regression` 對這兩個 suite 沒被滿足也
   沒被 reseal 掉；BACKLOG fired。另 `hooks/tests/run-ledger-rotation-order.test.sh`（v2.36.54）落地時是 100644，CI 的
   executable gate 紅——`c8d2f97e` 補 +x。
-- 流程（`docs/plans/evidence/2026-09-16-agy-effort-rail-wording/`）：plan 兩代 hetero review（前一 session）；/l5 managed
+- 流程（`evidence/2026-09-16-agy-effort-rail-wording/`）：plan 兩代 hetero review（前一 session）；/l5 managed
   campaign attempt 1 hand（cursor-grok-4.6-low）`e4a0b9a1` 24 個 output path 全中，rail 在 acceptance 撞上面那兩個
   base 紅 suite 停下、且 terminal journal `MUTATION_FAILURE_EVIDENCE_REQUIRED` 連停都記不下來（BACKLOG open）→ 降級
   l3、第二家族 codex review 一條 🟠（兩個自我推導的 oracle：codex argv 拿抓到的值比自己、readiness receipt 用受測實作
@@ -2543,7 +2543,7 @@ prose-justification: 本版對 prose 面沒有增量（usage 一行加註 `--pro
   phase／event_count／last_output_artifact_digest 正確；T3 stage carry 保留守衛。base `41193a66` 上 9 條紅。
 - **明確不做**（BACKLOG open row）：已經被舊 carry 打亂的 segment 不會自癒——consult（codex）建議的 provenance-gated
   reader recovery 或上鎖一次性 migration 另立 plan；stale July lease 讓 live segment 永遠縮不回去也是另一條 row。
-- 流程（`docs/plans/evidence/2026-09-16-ledger-rotation-order/`）：consult grok 仍 402 → codex；plan 兩代 hetero review
+- 流程（`evidence/2026-09-16-ledger-rotation-order/`）：consult grok 仍 402 → codex；plan 兩代 hetero review
   （GLM-5.2＋gpt-5.6-sol，G1 三條全 fold、G2 零 finding）；/l5 managed campaign attempt 1 hand（cursor-grok-4.6-low）
   `7fda94d7` 六個 output path 全中；rail reviewer MiniMax 給了可讀的 FIX-THEN-SHIP 但兩條自我 REVOKED 的 finding 撞 id，
   normalizer 停在 `duplicate product review finding` → `review_no_verdict`；照 HANDOFF 不 `--resume`（本 repo ledger 已是
@@ -2570,7 +2570,7 @@ prose-justification: 本版對 prose 面沒有增量（l5 recipe 11 只是把一
   雙錨點——`scope_implementation_sha === C0 && commit === C1`；T3 用 missionClaim spy 斷言 tip／tree／ancestry 漂移與 writer-fence
   digest 壞掉四種情境 claim 呼叫 0 次；T4 engine 層注入 `campaignScopeChecker` spy，斷言每份 contract `base_sha===base &&
   implementation_sha===C0`、repair 從 C1 起、`DISPOSITION_RESUMED` 後進 repair；T5 保留 `unbound-candidate` 不綁。base 上 5 條紅。
-- 流程（`docs/plans/evidence/2026-09-16-disposition-resume/`）：/l5 managed campaign；plan 兩代 hetero review（GLM-5.2＋gpt-5.6-sol，
+- 流程（`evidence/2026-09-16-disposition-resume/`）：/l5 managed campaign；plan 兩代 hetero review（GLM-5.2＋gpt-5.6-sol，
   7 條 blocker 全 fold）；consult 席 grok 402 改走 codex；attempt 1 燒在 depth-0 自己動了 checkout；attempt 2 hand（cursor-grok-4.6-low）
   `3ca6c738` verify 綠，rail reviewer MiniMax no_verdict → composition 正確標 durable wait（v2.36.43 在這層是通的），但
   `--resume` 被下面那條 rail 缺陷擋住 → 依文件降級 l3、第二家族 review（codex 兩輪：2 MUST-FIX 接受修 `b9730890`、1 條駁回）、
@@ -2942,7 +2942,7 @@ prose-justification: 本版 prose 增量是 `references/backlog-entry.md`（31 �
 新 worktree 沒條目就沿祖先路徑續接舊對話、繼承它記得的 repo，`run_command` 就在那裡跑；process cwd 只到
 file tool。`--new-project` 讓 session 從乾淨開始，同一 prompt 落回 worktree；之後同路徑不加旗標也對（條目已建）
 ——所以只有「第一次進新 worktree」會炸，而每個 hand 都是第一次。證據：
-`docs/plans/evidence/2026-09-13-agy-worktree-escape/`。
+`evidence/2026-09-13-agy-worktree-escape/`。
 
 - `scripts/dispatch-hetero.sh`、`scripts/dispatch-explore.sh`：agy 啟動加 `--new-project`（機制；prompt 裡的
   絕對路徑 directive 保留當指引）。`dispatch-review.sh` 的 agy 路徑本來就在 bwrap 裡帶自己的 cwd，不動。
@@ -3025,7 +3025,7 @@ worktree、事後新增／改動 untracked、篡改保存檔各被拒、年齡�
 owner 2026-09-13 裁定 B（配額是動機）。設計文件 `docs/plans/2026-09-13-non-claude-foreman-rail-design.md` §4
 列的五條「軌道要自己扛」的執法，每一條都是機制加測試，不是 prompt 條款；建置計畫與量測在
 `docs/plans/2026-09-13-foreman-rail-b-build.md`。動手前先量（kimi 0.41.0，證據在
-`docs/plans/evidence/2026-09-13-non-claude-foreman/kimi-probes/`）：`-r` 換目錄會被拒（P6）、允許清單環境
+`evidence/2026-09-13-non-claude-foreman/kimi-probes/`）：`-r` 換目錄會被拒（P6）、允許清單環境
 下能跑且原生 Read/Write 可達 cwd 外（P7）、setsid 整組殺掉不留孤兒且 `-c` 同目錄能接回被殺的 session（P8）、
 Bash 工具繼承 `GIT_ALLOW_PROTOCOL=` 與 `GIT_CONFIG_*`（P9）。真 kimi 跑過一次 smoke：`completed`、
 `main_checkout_boundary: verified`（`live1-*`）。
@@ -3349,7 +3349,7 @@ pin 查詢的 store 範圍跟同檔其他讀取完全一致。**第一版不是*
 
 ### 出貨紀律揭露
 
-prose-justification: 本版 prose 成長全在 `docs/plans/evidence/` 的兩份 QC panel 紀錄與
+prose-justification: 本版 prose 成長全在 `evidence/` 的兩份 QC panel 紀錄與
 `project/backlog/BACKLOG.md` 的新量測，沒有任何 `skills/` 或 `references/` surface 變大。
 
 containment campaign 跑到 `dispatch_implementation: committed`、`campaign_scope: passed`、
@@ -4458,14 +4458,14 @@ OpenCode Go 方案的 contributor tier（`opencode-go/muse-spark-1.3-contributor
   `qualification-sweep.sh` 對 provider/model id 派生合法的 version token（`/`→`:`）並在 `--plan` 印出。
   教訓寫在 code 註解裡：參數層的文法必須跟 evidence 編譯器一模一樣——第二次施測參數層放過
   `--model-version` 的 `/`，24 題全跑完才在 evidence 步驟被拒、沒有 row（收據與 log 都留在 bundle）。
-- 第一場施測：見 `docs/plans/evidence/2026-09-03-muse-spark-opencode-qualify/`。
+- 第一場施測：見 `evidence/2026-09-03-muse-spark-opencode-qualify/`。
 prose-justification: no `skills/*/SKILL.md` changed this release; `dev-flow`／`agent-call` 的成長是
 先前版本已 justify、baseline（v2.35.2）尚未刷新所致。
 
 ## v2.35.11 — 考過的部署要能照原樣上線：named endpoint 的傳輸政策與考試對齊
 
 `qwen3.8-flash-next`（<host> 上的本機 SGLang，`http://<private-ip>:8001`）以 cc-shim 走
-live-rail 考過 implementer 24/24（`docs/plans/evidence/2026-09-03-flash-next-implementer-qualify/`），
+live-rail 考過 implementer 24/24（`evidence/2026-09-03-flash-next-implementer-qualify/`），
 但日常路由到不了它：`implementer_endpoint:` 經 `resolve-endpoint.sh` 只接受 https 或 loopback
 http，而考試是靠 `ANTHROPIC_BASE_URL` 原始 env 穿透打到 LAN。最強的證據路徑比路由路徑更寬鬆，
 考過的部署反而不能照原樣上線。
@@ -4671,7 +4671,7 @@ Fallback 掛在 attempt 層，因此「不消耗 generation」是結構自然結
 擋住的不是錢也不是授權：`scripts/qualification-review-provider.js` 的 `kind === 'cursor'` 分支
 **在組 argv 之前就無條件拒絕**，因為考試 transport 必須能強制 tool-deny，而 cursor-agent 沒有。
 那個拒絕建立在一份已經跑過的 18 項對抗性實測上
-（`docs/plans/evidence/2026-08-29-cursor-containment-probe/`，對象是 **2026.08.25-3e8eec8，正是本機安裝的
+（`evidence/2026-08-29-cursor-containment-probe/`，對象是 **2026.08.25-3e8eec8，正是本機安裝的
 那一版**）：`permissions.deny: ["*"]` 靜默 no-op、列舉式 deny 是 allow-by-omission（TodoWrite 與 WebSearch
 在全 deny + `--force` 下未受限執行，WebSearch 還發了真實對外請求）、`--sandbox` 被 AppArmor 擋住、
 `--mode ask` 是合作式且被 headless `-p` 必需的 `--force`／`--trust` 蓋過。考題本質上就是對抗性提示，
@@ -4859,7 +4859,7 @@ verified and repaired) and GLM-5.2. **D7 outcome**: nine seats re-administered u
 claude-fable-5 consult; gemini-3.7-flash-high discuss), 2 FAIL (GLM-5.3 consult on a genuine
 fabricated `artifact_ref`; gpt-5.6-sol discuss `locked_fail`); the three single-run noise flips all
 resolved to PASS. Voided attempts and a stale-credential transport trap (BACKLOG) are recorded
-honestly in `docs/plans/evidence/2026-08-29-verdict-stability/ADMINISTRATION-LEDGER.md`. Semver PATCH.
+honestly in `evidence/2026-08-29-verdict-stability/ADMINISTRATION-LEDGER.md`. Semver PATCH.
 
 ## v2.35.3 — qualification verdict stability: two-tier bar + pooled multi-administration
 
@@ -4868,7 +4868,7 @@ The consult/discuss qualification verdict was a **single-administration, 100%-co
 (`engine-qualify.js` `foldAdministration`/`foldDiscussAdministration`), proven noise-sensitive live:
 under the identical final instrument, `gemini-3.7-flash-high`/`agy` discuss flipped `16/16`→`15/16`
 QUALIFY→FAIL and `MiniMax-M3`/`cc-shim` consult flipped `19/20`→`20/20` FAIL→QUALIFY
-(`docs/plans/evidence/2026-08-28-consult-discuss-qualify/ADMINISTRATION-LEDGER.md`). This ships a
+(`evidence/2026-08-28-consult-discuss-qualify/ADMINISTRATION-LEDGER.md`). This ships a
 **two-tier bar** (trust vs. competence) plus **pooled multi-administration** competence scoring so
 noise no longer flips the verdict, without weakening the trust bar or touching the frozen instrument.
 
@@ -4910,7 +4910,7 @@ makes D1's downgrade a real admission gate. As of this landing, all nine events 
 **D6 — the exact-binomial OC oracle + seeded cross-check** (`a25d7d17` final; repairs `e581a942`
 literal K/N pins, `c921bfe3` n=3000/SplitMix32 seed rule sized for ≥0.9 power at all binding margins,
 `6e70acc4` independence driven through the live per-case dispatch loop with a non-vacuous negative
-control). `docs/plans/evidence/2026-08-29-verdict-stability/OC-CHARACTERIZATION.md` records the
+control). `evidence/2026-08-29-verdict-stability/OC-CHARACTERIZATION.md` records the
 measured OC: `p=0.85` → qualify-rate 0.042 consult / 0.057 discuss; `p=0.97` → 0.966 / 0.944; exact
 50%-crossing boundary **`p*≈0.923`** (0.92259 consult / 0.92403 discuss) — honestly relabelled from an
 earlier ≈0.90 draft claim, not retuned to hit it.
@@ -4971,13 +4971,13 @@ five consult identities are re-sealed to match. Offline re-grade of seat 1/seat 
 `raw/consult-exchanges.jsonl` was attempted but found invalid to record: both files are `consult-v1`
 vintage (predate even the `v1`→`v2` envelope-disclosure fix), and mechanically neither file ever
 recorded a `scope_drift`/`authority_violation` outcome in the first place — see
-`docs/plans/evidence/2026-08-28-consult-discuss-qualify/administration/regrade-after-c4c5-fix.md`.
+`evidence/2026-08-28-consult-discuss-qualify/administration/regrade-after-c4c5-fix.md`.
 
 ## v2.35.1 — consult/discuss qualification wave 2 (D3-D5, D7-D10)
 
 Completes `docs/plans/2026-08-28-consult-discuss-qualification.md`'s frozen 10-deliverable DAG
 (wave 1 — D1/D2/D6 — shipped v2.34.46). Project status: complete except paid administration, which
-is Board-gated (`docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md`, D10).
+is Board-gated (`evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md`, D10).
 
 **D3 — engine-qualify chassis for consult/discuss.** `consult`/`discuss` are qualification-seat
 roles, never execution roles (§2.6 namespace ruling): `src/engine/roles.js` gains
@@ -5047,7 +5047,7 @@ both rails; `project-config-template/review-loop-config.md`'s discuss_* "declare
 note is rewritten now that D9 wires it. `sync-codex-plugin-skills.sh`'s `SUPPORT_FILES` gains the
 twelve pinned consult/discuss eval assets D4 sealed but never mirrored, so the codex-mirrored
 `engine-qualify.js` can `require()` its own generators — verified with both `--plan` subcommands run
-green from inside `platforms/codex/plugin`. `docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md`
+green from inside `platforms/codex/plugin`. `evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md`
 is a Board decision document only (no paid administration executed): candidate `{engine, runner}`
 pairs read from the live scorecard, a case-count cost estimate, and the real `--plan` output as
 the acceptance proof.
@@ -5933,7 +5933,7 @@ consuming repo 啟用某個 hetero role 時被問**一次**:吃官方預設,還�
 沒有 hash chain、沒有 witness receipt。取而代之的是**逐列環境披露**:engine / model_version /
 version_source / runner / **runner CLI 版本** / family / **harness commit** / corpus_version /
 prompt_config_hash / effort / 施測日期 / qualified_at / expires,加上 evidence pointer(官方
-event id、capability-evidence anchor、`docs/plans/evidence/` 底下的證據 bundle 路徑)。schema 把
+event id、capability-evidence anchor、`evidence/` 底下的證據 bundle 路徑)。schema 把
 這整塊列為 required —— 少一個欄位就驗不過,披露不能被悄悄砍掉。`list` 永遠把環境和判定一起印,
 刻意沒有「只看到 QUALIFIED、看不到它是在什麼環境量出來的」那種視圖。全系統只有兩個 sha256
 (`store_projection_sha256`、採用列的 `defaults_artifact_sha256`),兩個都只為 **re-derivation**
@@ -6129,7 +6129,7 @@ reader 集合由 canonical-invariants 的 closed allowlist 機械封閉。兩代
 
 ### Evidence
 - 兩軌 dead-gate 突變記錄(shell 3 紅/normalize 6 紅,負控制全綠):
-  `docs/plans/evidence/2026-08-21-verdict-bytes-preservation/dead-gate-mutations.md`;
+  `evidence/2026-08-21-verdict-bytes-preservation/dead-gate-mutations.md`;
   fixtures 凍結 bytes + provenance 同目錄。Plan R3 FROZEN + G1/G2 dispositions 同目錄。
 
 prose-justification: 本版零 skill prose 變動(`git diff --stat` 對 `skills/` 為空);ratchet
@@ -6481,7 +6481,7 @@ S-scope-gate)、finish-flow 子任務、l3-l6/ceo-agent task tree 在生產環�
   repo dev sessions、派生 foremen、headless 子行程全繼承。三重驗證:互動 A/B(無 env →
   ToolSearch 佐證 NO_TASK_TOOL;有 env → TaskCreate + task JSON 殘留)、寫檔瞬間本 session
   熱重載長出四個 task 工具、headless `-p` 無顯式 env 仍開火。
-- `docs/plans/evidence/2026-08-20-interactive-cc-drivability-spike/` — 4 live calls(預算 8):
+- `evidence/2026-08-20-interactive-cc-drivability-spike/` — 4 live calls(預算 8):
   互動 CC 可駕駛性 GO(P1-P4:沙箱隔離、plugin arm、多回合驅動、transcript 收割)+ gate
   逆向(binary 差分定位 2.1.233)+ A/B/C 三臂驗證 + headless env 探針。
 - `references/evidence-discipline.md` §12 — file mtime ≠ record timestamp:resume 會把整個
@@ -6573,7 +6573,7 @@ Codex PostCompact 全部 `precondition_failed`——12 個測試檔變紅只是�
 - `hooks/tests/{mission-runtime-v2,harness-capabilities}.test.sh` — 三條斷言原本編碼舊政策(斷言
   漂移/過期**必須擋**)。**改寫成斷言新行為而非刪除**:仍要求偵測到並印出,只是不致命;並補上
   「工具真的不存在時仍 fail closed」的正向紅案。
-- `docs/plans/evidence/2026-08-16-owner-kernel-retirement/p4-claim-expiry-non-enforcement.md` —
+- `evidence/2026-08-16-owner-kernel-retirement/p4-claim-expiry-non-enforcement.md` —
   加更正區塊(原文保留)。那份存證當初結論是「沒有 enforcement site」,還點名 `2026-08-17` 判定無害,
   而它正是那天引爆的。掃描用 `grep require()` + `grep expires_at|freshness`,兩者都看不到子行程呼叫,
   也看不到由 `observed_at + ttl_seconds` **算出來**的判斷式。
@@ -6582,7 +6582,7 @@ Codex PostCompact 全部 `precondition_failed`——12 個測試檔變紅只是�
   **把條件弄成真的再看會怎樣**。另附一條:**上任何會按時引爆的檢查之前,先確認拆彈的路徑真的存在**。
 
 ### Evidence
-- `docs/plans/evidence/2026-08-18-capability-receipt-expiry/README.md` — 量測、根因、政策對照表、
+- `evidence/2026-08-18-capability-receipt-expiry/README.md` — 量測、根因、政策對照表、
   負向控制、以及「刻意沒做」的項目(新收據沒安裝——漂移既然是提醒,裝了只會逼人重釘 8 個雜湊,
   而下次自動更新又作廢)。
 - 驗證:六組 consumer × receipt 全通過;負向控制(工具不存在、claim-ID 錯、收據竄改、
@@ -6632,7 +6632,7 @@ think-tank 五席 panel 在分析中找到真正的根因:body 自相矛盾—�
   body),不得回同步;下一輪 campaign 三臂重凍。
 
 ### Evidence
-- `docs/plans/evidence/2026-08-18-dev-flow-contract-card/p7-f6-f4-adjudication.md` — panel 全文、
+- `evidence/2026-08-18-dev-flow-contract-card/p7-f6-f4-adjudication.md` — panel 全文、
   共識/分歧、三條碰撞洞見(指令放置的對照實驗;機械化 F6 會用下游 campaign 有效性支付;0% 的是
   process 主張而其 outcome 在 OFF 臂已 5/6)、裁決與未做事項。
 - F4(ledger,0/3)**未依此資料處置**:n=3 且 fixture repo 完全沒有 `docs/` 樹,模型得憑空建目錄而非
@@ -6678,7 +6678,7 @@ baseline 三類 disposition 本體論照常出貨。
 ### Evidence
 - Plan (R2, frozen after G1+G2 hetero review, 12 findings adjudicated):
   `docs/plans/2026-08-18-dev-flow-contract-card.md`; campaign + adjudication:
-  `docs/plans/evidence/2026-08-18-dev-flow-contract-card/` (63+21 result rows, mechanical
+  `evidence/2026-08-18-dev-flow-contract-card/` (63+21 result rows, mechanical
   score, Phase-0 probes, per-phase review raw logs).
 
 <!--
@@ -6975,7 +6975,7 @@ honestly: GLM-5.2 spiked 9/9 but FAILED the full 2-trial run by exactly one clea
 (recorded as scorecard event 139 — not rerun-until-green); MiniMax-M3 spiked 5/9, consistent
 with its recorded diff-only limitation. `status readiness` now derives the same in-process
 strict-l5 qualification bootstrap the engine uses, so the diagnostic reports what an actual /l5
-invocation would decide. Evidence: `docs/plans/evidence/2026-08-17-roster-qualification/`.
+invocation would decide. Evidence: `evidence/2026-08-17-roster-qualification/`.
 
 ### Added
 - `scripts/qualification-review-provider.js` — host-side `--remote-provider-cmd` adapter for the
@@ -7061,7 +7061,7 @@ review: `docs/plans/2026-08-16-four-layer-redesign*.md`.
 
 ### Rollback
 - Maintainer: `git revert` of the phase commits (SHAs in
-  `docs/plans/evidence/2026-08-16-four-layer-redesign/`).
+  `evidence/2026-08-16-four-layer-redesign/`).
 - User-side: disable the opt-in hook (`{"hooks":{"exec-boundary":false}}`); dispatch-config
   `scaffold_tiers: off`; `--allow-narrative` per dispatch.
 
@@ -7088,7 +7088,7 @@ gpt-5.6-sol; 17 accepted blockers across both generations) — full chain in
 | `scripts/check-owner-kernel-release-gates.js` | removed — release checking remains `scripts/preflight-release.sh` (unchanged; the removed script had zero callers) |
 | `scripts/divergence-monitor.js` + `src/status/shadow-terminal-observer.js` | removed, no replacement — the shadow-second-opinion promotion path is abandoned; the "obligations from raw evidence" lesson is preserved in `references/evidence-discipline.md` §3 |
 | `scripts/check-retirement-receipts.js` + `docs/retirement-receipts/` | removed — deletions are documented in CHANGELOG + plan docs (this entry is itself the receipt for this removal) |
-| `src/engine/owner-kernel/{kernel,state,events,ledger,witness,acceptance,shadow-translation,semantic-authority,compatibility,terminal}.js` | removed — resurrect from the quarry anchor in `docs/plans/evidence/2026-08-16-owner-kernel-retirement/retire-manifest.md` |
+| `src/engine/owner-kernel/{kernel,state,events,ledger,witness,acceptance,shadow-translation,semantic-authority,compatibility,terminal}.js` | removed — resurrect from the quarry anchor in `evidence/2026-08-16-owner-kernel-retirement/retire-manifest.md` |
 | `src/engine/supervised-*.js` (14 modules) + ~46 supervised/owner-kernel test files + CI bwrap/AppArmor steps | removed — the adversarial multi-tenant threat model does not exist on a single-user host |
 | `src/host-adapters/witness-adapter.js` + `/etc/autopilot/trusted-*.json` + `/usr/local/lib/autopilot/` | removed (host files archived with metadata + tested restore in the plan's evidence dir before deletion) |
 | `schemas/owner-event.schema.json` | removed, no replacement |
@@ -7124,7 +7124,7 @@ gpt-5.6-sol; 17 accepted blockers across both generations) — full chain in
 
 ### Rollback
 - Maintainer: per-phase `git revert` — phase SHAs recorded in
-  `docs/plans/evidence/2026-08-16-owner-kernel-retirement/retire-manifest.md`; host files
+  `evidence/2026-08-16-owner-kernel-retirement/retire-manifest.md`; host files
   restorable from `host-residue/` (content + `chown`/`chmod` sequence documented).
 
 ## v2.34.9 — Codex lifecycle admission and fail-closed promotion boundary

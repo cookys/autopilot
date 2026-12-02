@@ -19,7 +19,7 @@ Stay under ~40 tool calls. Pass an explicit Bash timeout on long commands and ke
    - Pointer: a new sidecar `project/backlog/{{SIDECAR_SLUG}}.md` with the details from `$H/run-land/REPORT.md`.
 
    Then run `node scripts/check-backlog-entries.js --backlog project/backlog/BACKLOG.md` (exit 0).
-3. **Evidence**: create `docs/plans/evidence/{{DATE}}-{{SLUG}}/landing/` and copy into it:
+3. **Evidence**: create `evidence/{{DATE}}-{{SLUG}}/landing/` and copy into it:
    - `$H/brief.md`, `$H/brief-land.md`, this brief;
    - `$H/run/REPORT.md` as `REPORT-foreman.md`, `$H/run-land/REPORT.md` as `REPORT-land.md`;
    - the review JSONs from `$H/run-land/` in review-id order (`review-1.json`, `review-2.json`, …).

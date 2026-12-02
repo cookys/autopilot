@@ -3,7 +3,7 @@
 #
 # Formalizes the durable shape of the session-local `sweep.sh`..`sweep5.sh`
 # tools used for the Board-ordered 2026-08-22 full-roster implementer sweep
-# (see docs/plans/evidence/2026-08-22-implementer-qualification-suite/). Those
+# (see evidence/2026-08-22-implementer-qualification-suite/). Those
 # five scripts were byte-identical except for: the seat roster (which models
 # ran), the frozen corpus hashes for that date's administration, and a
 # session-scratchpad progress-file path. This script keeps the durable
@@ -72,7 +72,7 @@
 #       "containment_fingerprint": "<sha256 hex>",
 #       "harness_version": "dispatch-hetero:<short-sha>"
 #     },
-#     "evidence_root": "docs/plans/evidence/<bundle-root>",
+#     "evidence_root": "evidence/<bundle-root>",
 #     "role": "implementer",
 #     "seats": [
 #       { "slug": "sonnet5", "runner": "cc-shim", "model": "claude-sonnet-5",

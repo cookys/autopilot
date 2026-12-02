@@ -3,7 +3,7 @@
 - Status: **archived** (D1–D8 complete; terminal gate owns the sealed develop integration).
 - Frozen plan: [2026-08-03-next-touch-debt-retirement.md](../../../plans/2026-08-03-next-touch-debt-retirement.md)
 - Frozen rubric: [rubric](../../../plans/2026-08-03-next-touch-debt-retirement.rubric.md)
-- Authorization: [evidence/authorization.json](../../../../../../docs/projects/_archive/2026/08/2026-08-03-next-touch-debt-retirement/evidence/authorization.json)
+- Authorization: [evidence/authorization.json](../../../../../../evidence/_archive/projects/2026/08/2026-08-03-next-touch-debt-retirement/authorization.json)
 
 ## Scope completed
 

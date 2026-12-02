@@ -28,7 +28,7 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
 - 新投影欄位 unknown 一律 `null`、絕不填 0；既有來源的 `'unknown'` enum 原樣保留。每個 datum 帶 `source`、`fact_at`（來源事件時間）、`observed_at`（生產者最後重查時間）；快照另帶 `published_at`。
 - 實際進度（%、完成／未完成數）只來自 depth-0 核證過的 receipt（`controller_progress_receipt` 凍結分母、`task_status_receipt`），不來自 process monitor；派工表是 telemetry，頁面上必須標「執行狀態，不是進度」。
 - 頁面首屏固定：一句結論＋是否需要決定 → 總進度 %（分母未凍結則顯示「分母未凍結 · n done」）、完成／未完成數、每個 deliverable 的 % → 狀態計數（兩軸分列）。「規劃」與「實際」分開兩段畫。
-- live 投影寫 `scripts/lib/live-state-dir.js` 解析的 tmpfs base（本機 `/run/user/<uid>/autopilot` [V-run]）；**每個 project 一支 watcher 當唯一 writer**（由 `flock(1)` 包住的程序持 `runs/<project_key>.lock`，前提與退路見 P1a「鎖的前提」），它產出所有 scope 檔、`progress.json` 與 heartbeat；project index 發佈另有一把鎖 `review/<project_key>.index.lock`，手動 renderer 也要拿；durable 匯出只在里程碑（phase 結束、回合結束、`declare-idle`），落 `docs/plans/evidence/<date>-<job>/`。
+- live 投影寫 `scripts/lib/live-state-dir.js` 解析的 tmpfs base（本機 `/run/user/<uid>/autopilot` [V-run]）；**每個 project 一支 watcher 當唯一 writer**（由 `flock(1)` 包住的程序持 `runs/<project_key>.lock`，前提與退路見 P1a「鎖的前提」），它產出所有 scope 檔、`progress.json` 與 heartbeat；project index 發佈另有一把鎖 `review/<project_key>.index.lock`，手動 renderer 也要拿；durable 匯出只在里程碑（phase 結束、回合結束、`declare-idle`），落 `evidence/<date>-<job>/`。
 - 頁面只由 `scripts/render-review-page.js` 從 JSON 產生，不手寫、數字不重打；served root 是 host 層級的 `~/.autopilot/review/`，每個 project 一個子目錄 `<project_key>/`，不從 checkout 提供；發佈順序 候選目錄 → smoke → 原子 rename → 舊版 `.prev`。**整台機器一個 server、一個 port**（D2，R4.1）：`python3 -m http.server --bind 127.0.0.1 <port> --directory ~/.autopilot/review`，port 取 `~/.autopilot/config.json` 的 `review.port`（預設 8787；這個檔沒有中央 schema，各讀者自己讀，同 `replan.roots` 的作法，鍵寫進 `references/review-page.md`）；watcher 啟動時 ensure 它：server **不是 watcher 的子程序**，以 S5(b) 驗過的同一形狀 detached 起（`setsid nohup flock -n <live-base>/review/server.lock python3 -m http.server …`），watcher `--idle-exit`／`--stop` 都不影響它，自己有 `render-review-page.js --serve-stop`（核對 `/proc/<pid>/cmdline` 後才送 SIGTERM，同 runs-watch `--stop` 的作法）；`flock -n` 保證單一（已被持有就不起、印持有者 pid；port 被別的程序占用 → stderr 一行＋band 顯示 `review server: port busy`，不換 port）。根目錄 `index.html` 列出所有專案（`project_key`、顯示名＝主 worktree basename（display-only）、最後 `published_at`、需要決定數），每次發佈時在 host 級 `<live-base>/review/root-index.lock` 下重產；它是靜態目錄頁，不是 cockpit。**永遠只綁 127.0.0.1**；從手機或別台看，走使用者自己的反向代理（`tailscale serve`、caddy、`ssh -L`），指令寫進 `references/review-page.md`；auth／TLS 由代理負責，autopilot 不做。
 - 給 owner 看的圖，交付前實作者先自己截圖看過；比對頁的每張圖先派一個獨立審圖席（model: sonnet）逐張看過並留紀錄（revival.3d 教訓：leaf 把全黑畫面判 ACCEPT）；審圖席是程序，不是 gate。
 - severity 只用 🔴 Critical／🟠 Major／🟡 Minor／🔵 Suggestion；ADR-0001：不加 hash chain／attestation，頁面只列可重推的證據（路徑、commit、sha256）。
@@ -83,7 +83,7 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
 | `scripts/benchmark-hook-latency.js`（新；S6 = no，不擴充 `benchmark-hook-multiplexer.js`） | hook 延遲基線＋正負對照 | P2 |
 | `scripts/portfolio-replan.js`（新） | 閒置觸發的重排器，只出提案 | P4 |
 | `hooks/tests/{repo-identity-parity, manifest-repo-identity, project-key, status-runs-fields, runs-watch, runs-watch-lock, render-review-page, idle-observe, declare-idle, wake-events, work-round, portfolio-replan}.test.sh` | 腳本側測試 | 各 phase |
-| `docs/scripts-inventory.md`、`CLAUDE.md` 分組清單、`CHANGELOG.md`、`project/projects/INDEX.md`、`docs/plans/evidence/2026-10-03-mods-spikes/` | 四處接線＋證據 | 各 phase |
+| `docs/scripts-inventory.md`、`CLAUDE.md` 分組清單、`CHANGELOG.md`、`project/projects/INDEX.md`、`evidence/2026-10-03-mods-spikes/` | 四處接線＋證據 | 各 phase |
 
 ## 4. Phases
 依賴：P0 → P1a → P1b → P1c → P1d → （P2 ∥ P3）→ P4。dev-flow size：P0 S、P1a L、P1b L、P1c L、P1d S、P2 S、P3 L、P4 L（每個子 phase 一個 PR、各自可獨立出貨）。
@@ -97,10 +97,10 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
 | S6 | `benchmark-hook-multiplexer.js` 的 registration selector（`scripts/benchmark-hook-multiplexer.js` 讀 `hooks/hooks.json`＋`opt-in-manifest.json` 後 `direct.push` 的挑選段）[V-file] 能否覆蓋全部 classic hooks | 讀程式＋試跑一個非 opt-in hook | 前置（P2） |
 | S3 | desktop `Svg` 131072 字元放得下 40 列？ | 量長度 | 探索（本 plan 不畫 timeline） |
 | S4 | owner 終端 `Image {file}` | 畫一張 PNG | 探索（P1c 不用 Image，不佔 owner gate） |
-- 驗收：每格一行 verdict（yes／no／partial）＋原始輸出，落 `docs/plans/evidence/2026-10-03-mods-spikes/S<n>.md`。
+- 驗收：每格一行 verdict（yes／no／partial）＋原始輸出，落 `evidence/2026-10-03-mods-spikes/S<n>.md`。
 - **S1 = no 的處置**（A10）：classic 功能完整不變、mod 標 `unavailable`；「同 repo 第二個 plugin」是另一個包裝決策（D4，要實測一次安裝），不是自動等價退路。
 - 負對照：語法錯的 `register.ts` → 錯誤有紀錄（transcript 或 debug log）且 classic 訊號照常；不綁死 `refused` 字串。
-- **P0 結果（2026-10-03，R4.2；證據 `docs/plans/evidence/2026-10-03-mods-spikes/`，depth-0 已從原始檔複驗 S1、S5(b)）**：S1 **yes**（真 autopilot clone 加 `"modules": ["../mods/spike/register.ts"]`，同一 session id 同時有 mod 行與 classic `cost-tracker` 列；語法錯負對照：stderr `hooks module did not load: … does not parse`、classic 列照寫）→ D4 結案。S2 **partial**（**只在 `claude -p` 驗過**：terminal 的 fs／env 路徑全部可讀；互動 terminal 的 fs／env 未驗，P1c 第一個 commit 在互動 session 重跑一次 S2 探測；`$.fs` 相對路徑以 `$.session.cwd()` 為基準、**沒有 project root 限制**；`~` 不展開，pointer 路徑必須由 `$.env.get("HOME")` 組；錯誤是 `HooksError`、`code` undefined，errno 只在 message；desktop 未驗）。S5(a) **partial**（terminal：外部改檔 reload 後舊 timer 約 126 ms 內停、新 timer 單一不加倍、reload 會再發 `session.start`、`/exit` 後無殘留；desktop 未驗；`/clear` 未驗）。S5(b) **yes**（見 P1a「鎖的前提」更正）。S6 **no**（selector 只涵蓋 `hooks.json` 24 個 command 裡的 4 個 opt-in multiplexer；見 P2）。S3 **yes**（40 列 11,182 字元，上限 8.5%）。S4 **no（owner 環境）**：owner 經 ssh 進 tmux，`Image {file}` 由 client 端終端讀檔、跨 ssh 讀不到，tmux 也會吞掉圖形協定——終端內圖片不是這位 owner 的路線，截圖比對一律走瀏覽器 review 頁。附帶發現：`cost-tracker` 需要持久化 transcript（`--no-session-persistence` 下不寫列，當見證的 harness 不能關持久化）；`claude plugin validate <repo>` 只驗 marketplace，要驗 hooks／module 得指 `.claude-plugin/plugin.json`；`hooks.json` 既有的 `"//"` 註解鍵每次啟動都產生 ERROR 級 log（另登 BACKLOG）。
+- **P0 結果（2026-10-03，R4.2；證據 `evidence/2026-10-03-mods-spikes/`，depth-0 已從原始檔複驗 S1、S5(b)）**：S1 **yes**（真 autopilot clone 加 `"modules": ["../mods/spike/register.ts"]`，同一 session id 同時有 mod 行與 classic `cost-tracker` 列；語法錯負對照：stderr `hooks module did not load: … does not parse`、classic 列照寫）→ D4 結案。S2 **partial**（**只在 `claude -p` 驗過**：terminal 的 fs／env 路徑全部可讀；互動 terminal 的 fs／env 未驗，P1c 第一個 commit 在互動 session 重跑一次 S2 探測；`$.fs` 相對路徑以 `$.session.cwd()` 為基準、**沒有 project root 限制**；`~` 不展開，pointer 路徑必須由 `$.env.get("HOME")` 組；錯誤是 `HooksError`、`code` undefined，errno 只在 message；desktop 未驗）。S5(a) **partial**（terminal：外部改檔 reload 後舊 timer 約 126 ms 內停、新 timer 單一不加倍、reload 會再發 `session.start`、`/exit` 後無殘留；desktop 未驗；`/clear` 未驗）。S5(b) **yes**（見 P1a「鎖的前提」更正）。S6 **no**（selector 只涵蓋 `hooks.json` 24 個 command 裡的 4 個 opt-in multiplexer；見 P2）。S3 **yes**（40 列 11,182 字元，上限 8.5%）。S4 **no（owner 環境）**：owner 經 ssh 進 tmux，`Image {file}` 由 client 端終端讀檔、跨 ssh 讀不到，tmux 也會吞掉圖形協定——終端內圖片不是這位 owner 的路線，截圖比對一律走瀏覽器 review 頁。附帶發現：`cost-tracker` 需要持久化 transcript（`--no-session-persistence` 下不寫列，當見證的 harness 不能關持久化）；`claude plugin validate <repo>` 只驗 marketplace，要驗 hooks／module 得指 `.claude-plugin/plugin.json`；`hooks.json` 既有的 `"//"` 註解鍵每次啟動都產生 ERROR 級 log（另登 BACKLOG）。
 
 ### P1 看得見（L）
 **P1a 生產者：manifest 加 scope、`status runs` 補欄、單一 writer watcher（L）**
@@ -138,7 +138,7 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
 - 驗收：`scripts/sync-all.sh` 全綠；`grep -r mods platforms/codex/plugin platforms/opencode/plugin` 空；`preflight-release.sh` 過。負對照：`modules` 指到不存在的檔 → `claude plugin validate` 失敗。
 
 ### P1W 接線補完（R5，owner 2026-10-04）— 每個顯示欄位都要有會動的寫入端
-- 起因：`docs/plans/evidence/2026-10-04-mods-p1c/wiring-inventory.md`。P1a–P1c 讀取端齊了，寫入端多半不存在：watcher 發佈時 `progress/decision/planned/compare` 寫死 null（`src/status/runs-watch.js:394`）；`--decision`、`--planned`、`--compare`、task-status 輸入檔都沒有寫入者；watcher 只由 `/l3`–`/l6` 的 `session-mode.js set` 啟動。照現狀出貨，五個結論詞四個不亮、phase／進度全空、dev-flow 只見 `no project`。
+- 起因：`evidence/2026-10-04-mods-p1c/wiring-inventory.md`。P1a–P1c 讀取端齊了，寫入端多半不存在：watcher 發佈時 `progress/decision/planned/compare` 寫死 null（`src/status/runs-watch.js:394`）；`--decision`、`--planned`、`--compare`、task-status 輸入檔都沒有寫入者；watcher 只由 `/l3`–`/l6` 的 `session-mode.js set` 啟動。照現狀出貨，五個結論詞四個不亮、phase／進度全空、dev-flow 只見 `no project`。
 - owner 裁決（2026-10-04）：**不拿掉欄位**；每個缺口排進本計畫，可平行就平行；v2.37.0 等 P1W 完成後才出。
 - 規則：寫入端優先；寫入端能用 hook／script 就用（機制）；需要 skill 步驟去呼叫的寫入端是指引變更，先跑 eval ON/OFF（CLAUDE.md 成績單前置），eval 與實作同一列內先後做；**發版門檻 = owner 的 ssh＋tmux 真機，各工作模式各跑一次，band 每格是真值**（測試 kit 的樹不算）。
 - 已確認事實：campaign 子任務 manifest 的 `root_run_id` 與 `<git-common-dir>/autopilot/work-orders/` 目錄名逐字相同（5/5）；work-order 的 `controller.progress_receipts[].phase` 大小寫混用（`IMPLEMENTING`、`awaiting_disposition`、`boundary_rejected`），比對一律不分大小寫；`awaiting_disposition` 是等 depth-0，不是等 owner。
@@ -211,14 +211,14 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
 ### P4 `work-round` 投影、`progress/1`、重排器（L）
 > 狀態（R6，owner 2026-10-23 d-585003b0）：重排器（portfolio-replan）**撤回**（依賴已撤回的 declare-idle 與 idle.state）；`progress.json`（`autopilot.progress/1`）與 work-round 投影**掛起**，等 radar 真的提出需求再做（目前沒有消費者）。以下原文保留作歷史。
 - `autopilot status work-round --root <id> [--json]`（`--branch` 只是 selector：多個 root 時列候選並 exit 2，不猜）：合成 §2.7 的實體；`phases` 只來自 `controller_progress_receipt`（`src/engine/controller-execution.js:buildProgressReceipt`，凍結分母 [V-file]）與 run-ledger stage rows；README 表另放 `planned[]` display-only；percent 分母未凍結 → null。
-- `--projection progress --out <repo>/.autopilot/progress.json`：cockpit study §6 欄位＋補 `idle {declared, reason, declared_by[], since, inputs}`、`run.heartbeat_at`；三個時間 `fact_at / observed_at / published_at`；**emit-on-change ＋ heartbeat**（R-A06：只要 project watcher 活著就每 120 s 重發，**不分有無 live run、idle 或 blocked**，只動 `published_at`；`valid_for_s: 300` 留 2.5 倍餘裕；stale 只在 producer 死後）；里程碑匯出 `docs/plans/evidence/<date>-<job>/work-round.json` 是靜態快照：`snapshot: true, valid_for_s: null`，reader 不對它判 stale。
+- `--projection progress --out <repo>/.autopilot/progress.json`：cockpit study §6 欄位＋補 `idle {declared, reason, declared_by[], since, inputs}`、`run.heartbeat_at`；三個時間 `fact_at / observed_at / published_at`；**emit-on-change ＋ heartbeat**（R-A06：只要 project watcher 活著就每 120 s 重發，**不分有無 live run、idle 或 blocked**，只動 `published_at`；`valid_for_s: 300` 留 2.5 倍餘裕；stale 只在 producer 死後）；里程碑匯出 `evidence/<date>-<job>/work-round.json` 是靜態快照：`snapshot: true, valid_for_s: null`，reader 不對它判 stale。
 - `scripts/portfolio-replan.js`（G1 R7 邊界）：只讀 `<root>/*/.autopilot/progress.json`，roots 來自 `~/.autopilot/config.json` 的 `replan.roots`（預設 `["~/projects"]`，`--roots` 可覆寫），拒絕 realpath 跳出 roots 的 symlink；不開其他檔、不跑 git、不讀 BACKLOG、不碰 fleet；測試用 fs spy 斷言開啟的路徑集合只含 `progress.json`。只對 `idle.state == 'idle'`（N02 聚合後）的專案跑，`blocked`／`unknown`／`active`／`none` 一律跳過並在輸出列出跳過原因；輸出提案 JSON；**不派工、不寫 BACKLOG、不送 fleet**。
 - 驗收：`work-round.test.sh` fixture 投影過 schema；缺來源 fixture → 對應欄 `null`、有效零 fixture → `0`（A11）；KR5 的三個斷言；重排器測試用假 `child_process` 與 PATH 上的假 `fleet`／`dispatch-*` 記錄 argv，斷言零呼叫（grep 只當輔助）。
 - 負對照：同 deliverable 兩 attempts 分母不變；Mission 與 ICC id 不同時兩欄並列；README 改標題後 execution id／分母／歸屬不變；`blocked`／`unknown` 專案不進重排且輸出寫明原因；fake clock：idle 專案而 watcher 活著推進 600 s → `progress.json` fresh；watcher 停 → 300 s 後 stale；缺 receipt → `results: []` 且 `round.status.source='manifest_only'`。
 
 ### P5 代決策提醒：先寫入、再發佈、最後顯示（M，owner 2026-10-04 加入）
 - 動機：owner 離開電腦回來，要第一眼看到「等你決定」與「我替你決定了」。前者來自 review 頁的 `--decision` 檔（開放問題：`question`／`options`／`not_authorized`），由 P1c C3 顯示；後者是 decision ledger 的 `decision` 列（已做的選擇，可 veto）。兩者是不同資料，不得混成一個計數。
-- 查證（`docs/plans/evidence/2026-10-04-mods-p1c/c4-proxy-decision-research.md`）：這台機器 0 份現行 ledger；`skills/ceo-agent/references/depth0-control-loop.md:406` 的寫入點從未產生過檔案；列沒有 `root_run_id`／`repo_identity`，`round` 只在同一檔內有意義；ledger 沒有固定位置（`<campaign>/decision-ledger.jsonl`、`<project>/ledger/decisions.jsonl`、`~/.autopilot/ladder/<hash>.jsonl` 並存）；全 repo 沒有「已看過」機制。
+- 查證（`evidence/2026-10-04-mods-p1c/c4-proxy-decision-research.md`）：這台機器 0 份現行 ledger；`skills/ceo-agent/references/depth0-control-loop.md:406` 的寫入點從未產生過檔案；列沒有 `root_run_id`／`repo_identity`，`round` 只在同一檔內有意義；ledger 沒有固定位置（`<campaign>/decision-ledger.jsonl`、`<project>/ledger/decisions.jsonl`、`~/.autopilot/ladder/<hash>.jsonl` 並存）；全 repo 沒有「已看過」機制。
 - 順序（寫入在前、讀取在後；各自出貨）：
   1. 寫入端：depth-0 真的 append `decision` 列；固定位置 `<project>/ledger/decisions.jsonl`；`decision-ledger.js append` 蓋 `root_run_id`、`repo_identity`。驗收：一次 `/l5` 後檔案存在、列帶兩欄。
   2. 發佈端：watcher 在 scoped envelope 旁發 `decisions` sidecar（`runs-live/1` 為 `additionalProperties:false`，用 sidecar 不動契約）；沒有 ledger → 沒有檔，不是空檔。
@@ -233,7 +233,7 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
 | U2 | 現況各區塊分隔不清楚、不能收合：區塊標題可點收合、區塊間 `subtle` 分隔線 | S | 本分支 |
 | U3 | band 每個 slot 可點，直接開 pane 到對應分頁 | S | 本分支 |
 | U4 | ⓘ 只有左半格點得到（ambiguous 寬度，owner 終端畫成 2 格） | XS | 本分支 |
-| U5 | pane 看不出現在在跑什麼（背景工作、子步驟、進度）；與 BACKLOG「Workflow snapshot」P2 子代理名冊重疊，先查資料來源再定大小 | S+S（U5a 子代理目前步驟、U5b task activeForm）；U5c run stage M 條件式；譜系歸 dispatch-tree | spike 完成（[u5-spike.md](../../docs/plans/evidence/2026-10-03-mods-visible-dispatch/u5-spike.md)）；owner 2026-10-16 §7 Q1–Q5 全照建議（「全照建議」，decision d-75aeb796）；下一步先跑 P1/P2 probe，再開工 U5a、U5b |
+| U5 | pane 看不出現在在跑什麼（背景工作、子步驟、進度）；與 BACKLOG「Workflow snapshot」P2 子代理名冊重疊，先查資料來源再定大小 | S+S（U5a 子代理目前步驟、U5b task activeForm）；U5c run stage M 條件式；譜系歸 dispatch-tree | spike 完成（[u5-spike.md](../../evidence/2026-10-03-mods-visible-dispatch/u5-spike.md)）；owner 2026-10-16 §7 Q1–Q5 全照建議（「全照建議」，decision d-75aeb796）；下一步先跑 P1/P2 probe，再開工 U5a、U5b |
 | U6 | 顯示登入帳號、組織、剩餘額度：先抓一次真 status line payload 確認 `rate_limits`／`spend_limit`；email 是否遮罩待 owner | S | 完成：c8d582b9（band 與 用量分頁顯示帳號、組織、方案與額度窗）；owner 2026-10-14「完整顯示」、2026-10-16 再確認「完整顯示」（decision d-c24ecfd9），email 不遮罩 |
 
 ## 5. Test / validation
@@ -291,7 +291,7 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
 - R5.2 2026-10-04 P1W G2（終代，CONDITIONAL，13 條：3 擋 10 不擋）全數 accept-and-fold：依賴表改寫成唯一正本（吸收 G1 處置），W1f 不再碰 watcher／elapsed（移入 W3a），W1b 只放身分與指標、判定由 `status task` 重算，W2b／W2e 拆 m／g，W2f 改為先探測的 context 寫入端，W4 門檻逐格定義「真值」。凍結。
 - R5.1 2026-10-04 P1W G1（單席 opus_chair，CONDITIONAL，13 條：5 擋 8 不擋）全數 accept-and-fold，見 §4 P1W「G1 處置」；R11 部分駁回（`session-mode set` 產生 root 是 §2.7 的做法，只禁止 rail 自創）。裁決檔與 artifact 在 evidence `2026-10-04-mods-p1c/plan-review-p1w/`。
 - R5 2026-10-04 wiring inventory 後 owner 裁決：不拿掉欄位，所有缺口排進 §4 P1W（依賴圖、平行波次、機制／指引分類、真機驗收門檻）；v2.37.0 等 P1W 機制列完成。P1W 為新設計，送一輪計畫審查（新 rubric），不重開 P1a–P1d 已裁決項。
-- R4.4 2026-10-04 owner 裁決（選項 B）：P1c band 改為結論詞（要你決定／疑似卡住／完成待驗收／進行中）＋專案・phase・已跑・進度；未凍結分母顯示「n done*」淡色、不顯示 %；花費與 context 移到 pane；「等你決定」進 C3，「代你決定」拆成 P5（見 §4 P5，寫入先於讀取）。只動 P1c 顯示與讀取、不動已出貨契約。不動 rubric、不另開 generation。狀態與證據：`docs/plans/evidence/2026-10-04-mods-p1c/README.md`。
+- R4.4 2026-10-04 owner 裁決（選項 B）：P1c band 改為結論詞（要你決定／疑似卡住／完成待驗收／進行中）＋專案・phase・已跑・進度；未凍結分母顯示「n done*」淡色、不顯示 %；花費與 context 移到 pane；「等你決定」進 C3，「代你決定」拆成 P5（見 §4 P5，寫入先於讀取）。只動 P1c 顯示與讀取、不動已出貨契約。不動 rubric、不另開 generation。狀態與證據：`evidence/2026-10-04-mods-p1c/README.md`。
 - R0 2026-10-03 fable 起草（SHA256 `6f43308d…`）；未註冊。
 - astra R0 advisory review（SHA256 `4a46589b…`，repo HEAD `9ebea928`）處置：
   - A01 🟠 **接受**：新增 §2.7 關聯表；§2.5 身分條改寫；D3 改執行根；`branch@start-sha` 移除；README 表 display-only；P4 `--branch` 只當 selector。
@@ -340,6 +340,6 @@ O：owner 不用問「怎麼這麼慢」就知道誰在跑、跑多久、最後 
   - R5 non-blocking（declaration 三個 writer）**接受**：改成單一 append-only `declarations.jsonl`，經既有 `lib/jsonl-store.js`；supersede 是一列而非改欄；三 writer 並行測試。
   - R6 non-blocking（P1a size、P3 版本層級）**接受**：P1a 標題改 L；P3 新 classic hook 依 CLAUDE.md 為 PATCH `2.37.x`。
 - 待：R4 落地 → freeze → 進入實作（P0 spike 先行）。
-- R4.3 2026-10-04 P1a 出貨 v2.36.115（`97be7170`）：R4／R5 證明 (ii) 的「node 成為 `/proc/locks` pid」不成立，更正該句；持鎖驗證一律用 `writer.pid` 的 fd 9。不動 rubric、不另開 generation。證據 `docs/plans/evidence/2026-10-04-mods-p1a/`。
+- R4.3 2026-10-04 P1a 出貨 v2.36.115（`97be7170`）：R4／R5 證明 (ii) 的「node 成為 `/proc/locks` pid」不成立，更正該句；持鎖驗證一律用 `writer.pid` 的 fd 9。不動 rubric、不另開 generation。證據 `evidence/2026-10-04-mods-p1a/`。
 - R4.2 2026-10-03 P0 spike 回寫：P0 結果段、P1a 鎖的 fork 更正、P1c `/clear` 待驗、P2 改新寫儀器、D4 結案。不動 rubric、不另開 generation。
 - R4.1 2026-10-03 owner 裁決 D1（採預設）與 D2（單一 port 的 host server＋根索引、只綁 127.0.0.1、反向代理文件化）。有界修補只動 §2.5 served root 條、§3 runs-watch／renderer／references 三列、P1b 發佈與驗收、P1c pane 連結、§5 human-gated、§6 風險列、§8 D1／D2；不重開 G1／G2 已處置項目，不另開 plan review generation。

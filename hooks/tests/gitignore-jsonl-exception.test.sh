@@ -11,13 +11,13 @@ bad() { fail "$1"; }
 echo '*.jsonl' > "$T/global-ignore"
 mkrepo() { # name gitignore-file
   git init -q "$T/$1"; cp "$2" "$T/$1/.gitignore"
-  mkdir -p "$T/$1/hooks/tests/fixtures/x/sub" "$T/$1/docs/plans/evidence/p" "$T/$1/other"
-  : > "$T/$1/hooks/tests/fixtures/x/sub/a.jsonl"; : > "$T/$1/docs/plans/evidence/p/b.jsonl"; : > "$T/$1/other/c.jsonl"
+  mkdir -p "$T/$1/hooks/tests/fixtures/x/sub" "$T/$1/evidence/p" "$T/$1/other"
+  : > "$T/$1/hooks/tests/fixtures/x/sub/a.jsonl"; : > "$T/$1/evidence/p/b.jsonl"; : > "$T/$1/other/c.jsonl"
 }
 ignored() { git -C "$T/$1" -c core.excludesFile="$T/global-ignore" check-ignore -q "$2"; }
 mkrepo with "$ROOT/.gitignore"
 ignored with hooks/tests/fixtures/x/sub/a.jsonl && bad "fixture jsonl is ignored despite the repo exception" || ok "fixture jsonl is not ignored with the repo .gitignore"
-ignored with docs/plans/evidence/p/b.jsonl && bad "plan-evidence jsonl is ignored despite the repo exception" || ok "plan-evidence jsonl is not ignored with the repo .gitignore"
+ignored with evidence/p/b.jsonl && bad "plan-evidence jsonl is ignored despite the repo exception" || ok "plan-evidence jsonl is not ignored with the repo .gitignore"
 ignored with other/c.jsonl && ok "a jsonl outside the two exception trees is still ignored by the global rule (scope is narrow)" || bad "exception is too broad"
 grep -v -E '^!(hooks/tests/fixtures|docs/plans/evidence)/' "$ROOT/.gitignore" > "$T/gi-noexc"
 mkrepo without "$T/gi-noexc"

@@ -87,6 +87,10 @@ const MASK_LINE = 'To run a non-strict dispatch in this session, prefix that one
 function mainSeatIsNonClaude(env = process.env) {
   if (['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL']
     .some(key => env[key] && !/claude|sonnet|opus|haiku|fable/i.test(env[key]))) return true;
+  // A Claude main model, or AUTOPILOT_CHAIR_FAMILY=claude, is a Claude seat even behind a
+  // local proxy. Subagent or default-sonnet model alone is not a declaration.
+  if (env.ANTHROPIC_MODEL) return false;
+  if (String(env.AUTOPILOT_CHAIR_FAMILY || '').trim().toLowerCase() === 'claude') return false;
   if (!env.ANTHROPIC_BASE_URL) return false;
   try {
     const host = new URL(env.ANTHROPIC_BASE_URL).hostname.toLowerCase().replace(/^\[|\]$/g, '');

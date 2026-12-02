@@ -4,7 +4,7 @@
 # Test for dispatch-model-guard.js hook
 . "$(dirname "$0")/lib.sh"
 
-unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL CLAUDE_CODE_SUBAGENT_MODEL
+unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL CLAUDE_CODE_SUBAGENT_MODEL AUTOPILOT_CHAIR_FAMILY
 
 # Exact fable/opus Cost line. Existing fable/opus fixtures include it so they
 # still reach the Model-Reason / guarded-engine checks; the costline cases below omit it.
@@ -84,6 +84,15 @@ for url in http://localhost:8780 http://127.2.3.4 http://[::1]:8780 http://10.0.
   ANTHROPIC_BASE_URL="$url" run_hook dispatch-model-guard.js "$PAYLOAD"
   assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "private-url-$url"
 done
+# Local proxy plus an explicit Claude seat still defaults model-less subagents to sonnet.
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=claude-opus-4 run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "proxy-claude-model-sonnet"
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 AUTOPILOT_CHAIR_FAMILY=claude run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "proxy-chair-family-sonnet"
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=claude-opus-4 CLAUDE_CODE_SUBAGENT_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "proxy-nonclaude-subagent-wins"
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 CLAUDE_CODE_SUBAGENT_MODEL=sonnet run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "proxy-subagent-sonnet-not-declaration"
 for url in https://api.anthropic.com http://172.15.0.1 http://172.32.0.1 http://100.63.255.255 http://100.128.0.1; do
   ANTHROPIC_BASE_URL="$url" run_hook dispatch-model-guard.js "$PAYLOAD"
   assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "public-url-$url"

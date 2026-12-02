@@ -4,7 +4,7 @@
 # 效率規範：禁止使用 until-grep / sleep 輪詢迴圈（polling loops）；等待任務請一律使用 `lane-ops.sh wait` 或 `fleet watch`。
 #
 # 子指令（Subcommands）：
-#   land <sha> <msg-file> <label>                                    — 封裝 $SCRATCH/par/land.sh 著陸流程並驗證參數
+#   land [land-branch.js args...]                                    — 轉交 node scripts/land-branch.js（不在此驗證旗標）
 #   dispatch <runner> <endpoint> <model> <branch> <base> <brief> <timeout-min> — 封裝 sg lanegit / env -u AUTOPILOT_TOKEN_SEAT 與 dispatch-hetero.sh 派發及 log 路徑慣例
 #   wait <log-file> [pattern]                                        — 以 fleet watch（有 session 時）或單次有界等待取代 until-grep 輪詢
 #   audit                                                            — 以 timeout 280 nice -n 10 < /dev/null 執行三項常用稽核並各印一行 PASS/FAIL
@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/lane-ops.sh land <sha> <msg-file> <label>
+  scripts/lane-ops.sh land --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n> [...]
   scripts/lane-ops.sh dispatch <runner> <endpoint> <model> <branch> <base> <brief> <timeout-min>
   scripts/lane-ops.sh wait <log-file> [pattern]
   scripts/lane-ops.sh audit
@@ -38,27 +38,16 @@ case "$CMD" in
     exit 0
     ;;
   land)
-    if [[ $# -ne 3 ]]; then
-      echo "lane-ops.sh land: expected <sha> <msg-file> <label>" >&2
+    if [[ $# -eq 0 ]]; then
+      echo "scripts/lane-ops.sh land --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n> [...]" >&2
       exit 2
     fi
-    SHA="$1"
-    MSG_FILE="$2"
-    LABEL="$3"
-    if [[ -z "$SHA" || -z "$MSG_FILE" || -z "$LABEL" ]]; then
-      echo "lane-ops.sh land: arguments must be non-empty" >&2
-      exit 2
-    fi
-    if [[ ! -f "$MSG_FILE" ]]; then
-      echo "lane-ops.sh land: msg-file not found: $MSG_FILE" >&2
-      exit 2
-    fi
-    LAND_SCRIPT="${LANE_OPS_LAND_SCRIPT:-${SCRATCH:-/tmp}/par/land.sh}"
+    LAND_SCRIPT="${LANE_OPS_LAND_SCRIPT:-$SCRIPT_DIR/land-branch.js}"
     if [[ ! -e "$LAND_SCRIPT" ]]; then
       echo "lane-ops.sh land: landing script not found: $LAND_SCRIPT" >&2
       exit 1
     fi
-    exec bash "$LAND_SCRIPT" "$SHA" "$MSG_FILE" "$LABEL"
+    exec node "$LAND_SCRIPT" "$@"
     ;;
   dispatch)
     if [[ $# -ne 7 ]]; then

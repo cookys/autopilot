@@ -29,7 +29,7 @@ fi
 # --- M6 new-mechanism gate: new file / blocking branch / auto action / gate-config change in hooks/ or scripts/ needs Plan + receipt (or Fix-of) ---
 # git removes MERGE_HEAD before this hook runs, so compare HEAD with the tree about to be committed.
 if [ -f "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" ]; then
-  if ! MECH_OUT="$(timeout 120 node scripts/check-phase-review-receipt.js --mech-gate --base HEAD --tip "$(git write-tree)" --message-file "$(git rev-parse --git-path MERGE_MSG)" 2>&1)"; then
+  if ! MECH_OUT="$(timeout 120 node scripts/check-phase-review-receipt.js --mech-gate --base HEAD --tip "$(git write-tree)" --message-file "${AUTOPILOT_MERGE_MESSAGE_FILE:-$(git rev-parse --git-path MERGE_MSG)}" 2>&1)"; then
     echo "─────────────────────────────────────────────────────────────" >&2
     echo "pre-merge-commit: new-mechanism gate (M6) blocked the merge" >&2
     echo "─────────────────────────────────────────────────────────────" >&2

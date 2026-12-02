@@ -249,7 +249,9 @@ function run(flags, env = process.env) {
   let res;
   try {
     if (!opts.base) throw new Error('--base is required');
-    if (flags['message-file']) opts.message = fs.readFileSync(flags['message-file'], 'utf8');
+    if (flags['message-file']) {
+      try { opts.message = fs.readFileSync(flags['message-file'], 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; opts.message = ''; }
+    }
     else if (isCommit(root, opts.tip)) opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
     res = evaluate(opts, env);
   } catch (e) {

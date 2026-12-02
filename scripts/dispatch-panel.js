@@ -5,7 +5,7 @@
  * dispatch-panel.js — parallel consultant barrier with fail-closed de-identification.
  *
  * Usage:
- *   node scripts/dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family]
+ *   node scripts/dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>]
  *
  * Flow (fail-closed before any disk write or model call):
  *   1. Read F once into memory; empty, binary, or unreadable -> exit 4.
@@ -23,6 +23,7 @@
  *      temp cwd with §2.5 scrubbed env (ANTHROPIC_BASE_URL, ANTHROPIC_MODEL,
  *      ANTHROPIC_DEFAULT_*, OPENAI_BASE_URL, OPENAI_API_BASE removed); output lands at
  *      D/<i>-<name>.out with <name> reduced to [a-z0-9.-].
+ *      A failed seat's engine output, when there is any, is kept at D/<i>-<name>.raw (raw_path).
  *   7. Wait via `wait-dispatch-results.js`; write D/panel.json (schema autopilot.panel/1);
  *      print one summary line.
  *
@@ -81,7 +82,6 @@ const MODEL_ALIASES = Object.freeze({
   hydrogen: 'gemini-4-hydrogen-high',
   carbon: 'gemini-4-carbon-high',
   astra: 'gpt-6.2-astra', // rollback: set back to 'gpt-6-astra'
-  fable: 'opus',
 });
 const CLAUDE_CLI_ALIASES = new Set(SEAT_CLAUDE_ALIASES);
 const ALLOWED_FAMILIES = new Set(['anthropic', 'openai', 'google', 'xai']);
@@ -195,7 +195,7 @@ function isKnownModelForRunner(runner, model) {
 }
 
 function usageText() {
-  return 'usage: dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family]\n';
+  return 'usage: dispatch-panel.js --prompt-file F --seat <runner>:<model>[:<effort>] ... --out-dir D [--timeout 15m] [--author-cmd <path>] [--allow-same-family] [--fleet-task <id>]\n';
 }
 
 function fail(code, msg) {
@@ -266,6 +266,7 @@ function parseArgs(argv) {
     else if (a === '--out-dir') opts.outDir = next();
     else if (a === '--timeout') opts.timeout = next();
     else if (a === '--author-cmd') opts.authorCmd = next();
+    else if (a === '--fleet-task') opts.fleetTask = next();
     else if (a === '--allow-same-family') opts.allowSameFamily = true;
     else if (a === '--seat') {
       const parsed = parseSeat(next());
@@ -621,7 +622,14 @@ function extractSeatOutput(stdoutBuf) {
     }
     if (isJson && obj && typeof obj === 'object' && typeof obj.status === 'string'
         && (Object.prototype.hasOwnProperty.call(obj, 'raw_log') || obj.status === 'authored')) {
-      if (obj.status !== 'authored') return { envelopeOk: false, bytesBuf: Buffer.alloc(0) };
+      if (obj.status !== 'authored') {
+        // Failed seats keep whatever the engine said (e.g. an unframed answer, status truncated).
+        let rawBuf = Buffer.alloc(0);
+        try {
+          if (fs.statSync(obj.raw_log).isFile()) rawBuf = fs.readFileSync(obj.raw_log);
+        } catch { /* no raw log (precondition failures have none) */ }
+        return { envelopeOk: false, bytesBuf: Buffer.alloc(0), rawBuf };
+      }
       if (typeof obj.raw_log !== 'string' || obj.raw_log.trim() === '') {
         return { envelopeOk: false, bytesBuf: Buffer.alloc(0) };
       }
@@ -748,6 +756,8 @@ async function runPanel(opts, outDir, promptPath) {
         '--prompt-file', seatPrompt,
         '--timeout', opts.timeoutSpec.authorStr,
       ];
+      // Seats run in a non-git temp cwd, so the author's Fleet-Task gate cannot see the caller's task.
+      if (opts.fleetTask) args.push('--fleet-task', opts.fleetTask);
       if (resolved.effort) args.push('--effort', resolved.effort);
       if (resolved.endpoint) args.push('--endpoint', resolved.endpoint);
 
@@ -773,7 +783,7 @@ async function runPanel(opts, outDir, promptPath) {
         activeChildren.delete(expectKey);
         if (cleaned || timedOutKeys.has(expectKey)) return;
         const rc = typeof code === 'number' ? code : 1;
-        const { envelopeOk, bytesBuf } = extractSeatOutput(Buffer.concat(outChunks));
+        const { envelopeOk, bytesBuf, rawBuf } = extractSeatOutput(Buffer.concat(outChunks));
         const ok = rc === 0 && envelopeOk;
         let finalOutPath = null;
         let finalBytes = 0;
@@ -790,6 +800,10 @@ async function runPanel(opts, outDir, promptPath) {
           bytes: finalBytes,
         };
         if (!ok) {
+          if (rawBuf && rawBuf.length > 0) {
+            record.raw_path = outPath.replace(/\.out$/, '.raw');
+            writeAtomic(record.raw_path, rawBuf, 0o600);
+          }
           const rawErr = Buffer.concat(errChunks).toString('utf8');
           const nonEmptyLines = rawErr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
           const errMarkerRe = /^(?:error|fatal|err!|dispatch-author)\b[:\s]?/i;

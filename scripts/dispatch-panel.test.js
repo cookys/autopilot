@@ -1018,3 +1018,70 @@ process.exit(2);
     sb.cleanup();
   }
 });
+
+// Real dispatch-author.sh, stub claude/agy/grok CLIs, sandbox HOME: one command, three saved outputs.
+function runRealRail(sb, { noFrame = [], args = [] } = {}) {
+  const home = path.join(sb.dir, 'home');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', '.credentials.json'), '{"fake":true}\n', { mode: 0o600 });
+  const stub = `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const kind = path.basename(process.argv[1]);
+const a = process.argv.slice(2);
+if (a[0] === 'models') { process.stdout.write('gemini-4-carbon-high\\n'); process.exit(0); }
+if (a.includes('--help') || a.includes('--version')) process.exit(0);
+const i = a.indexOf('--prompt-file');
+let p = fs.readFileSync(i >= 0 ? a[i + 1] : 0, 'utf8');
+if (kind === 'agy') p = JSON.parse(p).message.content;
+const answer = 'answer-from-' + kind + ' ' + a[a.indexOf('--model') + 1];
+let out = answer + '\\n';
+if (!${JSON.stringify(noFrame)}.includes(kind)) {
+  out = p.match(/<<<AUTOPILOT-AUTHOR-[^>]*>>>/)[0] + '\\n' + out + p.match(/<<<AUTOPILOT-END-[^>]*>>>/)[0] + '\\n';
+}
+process.stdout.write(kind === 'agy'
+  ? JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: out } }) + '\\n' : out);
+`;
+  for (const name of ['claude', 'agy', 'grok']) fs.writeFileSync(path.join(sb.binDir, name), stub, { mode: 0o755 });
+  const outDir = path.join(sb.dir, 'out');
+  const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+  const env = {
+    PATH: `${sb.binDir}:${process.env.PATH}`,
+    HOME: home,
+    AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
+    AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
+    AUTOPILOT_SETTLE_MS: '200',
+  };
+  const res = spawnSync(process.execPath, [PANEL_JS, '--prompt-file', promptFile,
+    '--seat', 'claude-native:fable', '--seat', 'agy:carbon', '--seat', 'grok:grok-4.7',
+    '--out-dir', outDir, '--timeout', '90s', ...args], { encoding: 'utf8', env, timeout: 120000 });
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+}
+
+const FLEET_TASK_ARGS = ['--fleet-task', '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+
+test('real rail: fable/agy/grok run in one command and save three outputs', () => {
+  const sb = makeSandbox();
+  try {
+    const panel = runRealRail(sb, { args: FLEET_TASK_ARGS });
+    assert.deepEqual(panel.seats.map((s) => s.status), ['ok', 'ok', 'ok'], JSON.stringify(panel));
+    assert.deepEqual(panel.seats.map((s) => fs.readFileSync(s.out_path, 'utf8').trim()), [
+      'answer-from-claude fable', 'answer-from-agy gemini-4-carbon-high', 'answer-from-grok grok-4.7',
+    ]);
+  } finally { sb.cleanup(); }
+});
+
+test('real rail: a seat that fails the output frame still keeps its raw output', () => {
+  const sb = makeSandbox();
+  try {
+    const panel = runRealRail(sb, { noFrame: ['grok'], args: FLEET_TASK_ARGS });
+    const grok = panel.seats[2];
+    assert.equal(grok.status, 'failed');
+    assert.equal(grok.out_path, null);
+    assert.ok(grok.raw_path, JSON.stringify(grok));
+    assert.match(fs.readFileSync(grok.raw_path, 'utf8'), /answer-from-grok/);
+  } finally { sb.cleanup(); }
+});

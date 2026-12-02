@@ -7552,7 +7552,7 @@
       "kind": "env",
       "audience": "user",
       "group": "ui",
-      "default": "pm--claude",
+      "default": "cookys/cookys-ctl/pm--claude",
       "readers": [
         "scripts/open-decision.js",
         "scripts/list-lane-cards.js"
@@ -7599,6 +7599,19 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Fleet address (namespace/courier/member, e.g. example/host-a/pm--claude) that receives the card open/close notice. No default: unset or empty sends nothing; \"off\" or \"none\" also sends nothing."
+    },
+    {
+      "name": "PM_CONSTRAINTS_FILE",
+      "kind": "env",
+      "audience": "user",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/open-decision.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Path of the PM constraints file. open-decision.js open --category identity reads the C-442faf8d block (allow_scope, allow_reversible, allow_signals) and refuses with exit 7 a card whose --scope, --reversible and --signals all match it. Unset, unreadable or keys missing: no refusal (fail open, warning on stderr)."
     },
     {
       "name": "AUTOPILOT_CARD_MIRROR_DIR",

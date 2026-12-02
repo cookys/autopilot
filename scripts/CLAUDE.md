@@ -31,6 +31,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Mission, campaign & session state** — `check-blueprint-conformance.js` `decision-ledger.js` `open-decision.js` `lib/decision-recall.js` `lib/decision-recall-embed.js` `list-lane-cards.js` `lib/operator-step-check.js` `decision-claim.js` `card-exception-grant.js` `fleet-card-mirror.js` `lib/card-notice.js` `probe-unknown.js` `build-rehydration-bundle.js` `build-check-lane-bundle.js` `check-stall-fuse.js` `next-pick.js` `seat-close-handoff.js`
 
 **Session efficiency** — `wasted-turns-report.js` `lib/wasted-turns-classify.js` `wasted-turns-report.test.js`
+**Rule landing** — `rule-landing-inventory.js` `rule-landing-inventory.test.js`
 **Mission, campaign & session state (cont.)** — `pm-ledger.js`
 **Mission, campaign & session state (cont.)** — `pm-intake-verdict.sh` `pm-act.js` `backfill-decision-card-ref.js`
 **Mission, campaign & session state (cont.)** — `switchboard-quality.js`
@@ -51,7 +52,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Diff scanning & anti-gaming (cont.)** — `ar-redact.js` `lib/ar-redact-rules.js` `lib/ar-redact-rules.test.js` `lib/ar-redact-fixtures.js`
 
 **Verification & review synthesis** — `pm-accept-check.js` `dispatch-experience-critic.sh` `verify-preexisting.sh` `verify-red-green.sh` `verify-strength.js` `gate-verify.js` `per-turn-gate-arm.js` `adjudicate-findings.js` `probe-mutation.js` `review-mvp-portfolio.js` `review-seat-report.js` `qc-panel.js` `qc-evidence-status.js` `lib/qc-evidence.sh` `render-review-page.js` `qc-metric-emit.js` `calibration.sh` `ladder-run.sh` `check-node-report.js` `check-loop-convergence.js` `check-foreman-polling.js` `check-escalation-coverage.js` `rubric-freeze.js` `admit-backlog-follow-ups.js` `check-holdout-coverage.sh` `affected-suites.js`
-`build-dep-cache.js` `lib/dep-trace-hook.js` `lib/dep-trace-bash.sh` `plan-rubric-scaffold.js` `hetero-review-loop.js` `check-phase-review-receipt.js` `measure-streamjson-equivalence.js` `lib/review-chain-derive.js` `lib/review-packets.js`
+`build-dep-cache.js` `lib/dep-trace-hook.js` `lib/dep-trace-bash.sh` `plan-rubric-scaffold.js` `hetero-review-loop.js` `check-phase-review-receipt.js` `measure-streamjson-equivalence.js` `lib/review-chain-derive.js` `lib/review-packets.js` `lib/new-mechanism-gate.js` `lib/new-mechanism-gate.test.js` `lib/managed-paths.json`
 `lib/finding-class.js` `lib/exclude-allowlist.js` `lib/seat-id-guard.js` `lib/raw-log-path.js` `review-ledger-archive.js` `lib/review-ledger-copy.js` `lib/review-ledger-tar.js` `evidence-pack.js` `evidence-pack.test.js` `lib/high-risk-paths.json`
 
 **Verification & review synthesis (cont.)** — `fleet-tools-regress.js` `fleet-tools-regress.test.js` `review-jury.js` `render-fleet-inventory.js` `rule-effect-check.js` `post-merge-suite.sh` `nightly-suites.sh`

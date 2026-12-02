@@ -48,6 +48,7 @@ const HOOKS_JSON = LAYOUT.path('hooks_json');
 const OPT_IN_MANIFEST = LAYOUT.path('opt_in_manifest');
 const HOOKS_README = LAYOUT.path('hooks_readme');
 const POST_TOOL_CHAIN_LIB = LAYOUT.path('post_tool_chain_lib');
+const STOP_AGGREGATOR_LIB = LAYOUT.path('stop_aggregator_lib');
 const HOOKS_DIR = path.join(REPO, HOOKS_DIR_REL);
 
 // hooks/ scripts that are NOT hooks themselves (libs, tests, diagnostics, backups).
@@ -55,6 +56,7 @@ const NON_HOOK = [
   /-lib\.js$/, /\.test\.js$/, /^capture-payload\.js$/, /^_transcript-timing-probe\.js$/,
   /^transcript-reader\.test\.js$/, /\.bak$/,
   /^opt-in-multiplexer\.js$/, // D6 infrastructure, not a user-facing hook stem
+  /^stop-aggregator\.js$/, // M0 Stop aggregator: infrastructure that hosts wired Stop stems (same expansion as the chain)
   /^post-tool-chain\.js$/, // guard-port chain (BL-0241): infrastructure that hosts wired stems; expanded via CHAIN_COMMANDS below
 ];
 
@@ -94,10 +96,11 @@ const MULTIPLEXER_EVENT_TABLE = {
 // Guard port (BL-0241): post-tool-chain.js runs several observers in one process. scripts/lib/chain-command.js is the
 // one parser (quotes, escapes, ordered members; an unparseable chain command is an error, never a default list).
 // MEMBERS has one source, hooks/post-tool-chain-lib.js, read as text (not require'd: it pulls in hooks/_shared).
-function chainMembersList() {
-  const src = fs.readFileSync(path.join(REPO, POST_TOOL_CHAIN_LIB), 'utf8');
+function chainMembersList(kind) {
+  const libRel = kind === 'stop-aggregator' ? STOP_AGGREGATOR_LIB : POST_TOOL_CHAIN_LIB;
+  const src = fs.readFileSync(path.join(REPO, libRel), 'utf8');
   const lit = src.match(/const MEMBERS = \[([^\]]*)\]/);
-  if (!lit) throw new Error(`cannot find MEMBERS in ${POST_TOOL_CHAIN_LIB}`);
+  if (!lit) throw new Error(`cannot find MEMBERS in ${libRel}`);
   return [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]);
 }
 
@@ -115,14 +118,14 @@ function stemsFromHookBlock(eventMap, problems) {
         try { chain = parseChainCommand(h.command || ''); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); continue; }
         if (chain) {
           let defaults = [];
-          try { defaults = chainMembersList(); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); }
+          try { defaults = chainMembersList(chain.chain); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); }
           // Order: the members must appear in MEMBERS order (plan 2.5: the registration order within one event is preserved).
           const idx = chain.members.map((m) => defaults.indexOf(m));
           if (problems && idx.some((i, k) => i >= 0 && k > 0 && idx[k - 1] >= 0 && i < idx[k - 1])) {
-            problems.push(`${HOOKS_JSON}: ${event}: post-tool-chain members [${chain.members.join(' ')}] are out of MEMBERS order [${defaults.join(' ')}]`);
+            problems.push(`${HOOKS_JSON}: ${event}: ${chain.chain || 'post-tool-chain'} members [${chain.members.join(' ')}] are out of MEMBERS order [${defaults.join(' ')}]`);
           }
           for (const stem of chain.members) {
-            if (problems && !defaults.includes(stem)) problems.push(`${HOOKS_JSON}: ${event}: post-tool-chain member "${stem}" is not in the chain's MEMBERS`);
+            if (problems && !defaults.includes(stem)) problems.push(`${HOOKS_JSON}: ${event}: ${chain.chain || 'post-tool-chain'} member "${stem}" is not in the chain's MEMBERS`);
             note(stem, 'chain');
             out.add(stem);
           }

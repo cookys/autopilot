@@ -657,6 +657,13 @@ emit_result() {
         "[dispatch:${_au_role}] ${AUTHOR_RUN_ID:-unknown} ${status} sha=- log=${_ft_log}" >/dev/null 2>&1 || true
     fi
   fi
+  # BL-0545: any status other than authored exits non-zero and says why on stderr, so a caller that reads only
+  # the exit code or stderr never mistakes a refused or failed run for a finished one.
+  # DISPATCH_QUIET (callers that parse stdout+stderr together as JSON) mutes the line, never the exit code.
+  if [ "$status" != "authored" ]; then
+    [ -n "${DISPATCH_QUIET:-}" ] || printf 'dispatch-author: %s: %s\n' "$status" "${error_message//$'\n'/ }" >&2
+    [ "$exit_code" -ne 0 ] || exit_code=1
+  fi
   exit "$exit_code"
 }
 
@@ -1138,6 +1145,13 @@ case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/nul
 # Runner support is enforced after the manifest exists, so the refusal can record
 # final_status runner_unsupported. An early die here would be precondition_failed
 # and would leave no manifest.
+# No --model: take the roster default for this runner (routing-table pace.role_models.author.<runner>,
+# else pace.unpinned_seats.<runner>.model) — the same table pace-select emits for an unpinned dispatch.
+# A runner with no roster entry (cursor, cc-shim, ...) still fails closed below.
+if [[ -z "$MODEL" && -n "$RUNNER" ]]; then
+  MODEL="$(node -e 'const p=require(process.argv[1]).pace()||{};const r=process.argv[2];const m=((p.role_models||{}).author||{})[r]||((p.unpinned_seats||{})[r]||{}).model||"";process.stdout.write(m)' "$_AUTHOR_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
+  [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
+fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
 if [[ "$RUNNER" = "cursor" ]]; then
   # No family-alias resolution on this rail (that lives only in dispatch-hetero.sh's
@@ -2004,22 +2018,36 @@ else
   # bin/ too: agy rewrites bin/agentapi on every run, so a read-only bin/ makes any run_command fail with EROFS.
   AGY_STATE_BIN="$(agy_bind_target "$AGY_STATE_DIR/bin")" || die_precondition "$AGY_STATE_BIN"
   mkdir -p "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" || true
-  AGY_EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
-  AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
-  if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ]; then
-    printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
-      "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
-  fi
+  # live agy (probed 2026-12-02): an id that ends in -low|-medium|-high|-xhigh takes its tier from the id and
+  # accepts only the SAME --effort (or none); any other id (gemini-pro-orchestrator, an unknown short name) is
+  # `--effort is not supported for model`. So effort is sent only for a tier-suffixed id, and then it is the suffix.
+  case "$MODEL" in
+    *-low|*-medium|*-high|*-xhigh)
+      AGY_EFFORT="${MODEL##*-}"
+      AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
+      if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ] && [ "$AGY_EFFORT" != "$EFFORT" ]; then
+        printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
+          "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
+      fi ;;
+    *)
+      # No tier suffix: effort is sent only when the caller or the strict roster asked for one (their pin wins);
+      # the script's own xhigh default is never forced onto an id that may reject it.
+      if [ "$EFFORT_EXPLICIT" -eq 1 ] || [ "$STRICT_ROSTER" -eq 1 ] || [ "$STRICT_CONTRACT" -eq 1 ]; then
+        AGY_EFFORT="$(agy_effort_clamp "$EFFORT")"
+      else
+        AGY_EFFORT=""
+      fi ;;
+  esac
   AGY_PRINT_TIMEOUT="$(agy_print_timeout "$AUTHOR_HARD_SPEC")" || die_precondition "$AGY_PRINT_TIMEOUT"
   {
     printf '#!/usr/bin/env bash\n'
     printf 'cd %q || exit 9\n' "$AGY_CWD"
     # The prompt travels on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
     # unwraps the `result` event), so there is no argv-size ceiling; the helper prints result.response.
-    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q --unshare-pid --die-with-parent --chdir %q %q --model %q --effort %q --dangerously-skip-permissions --print-timeout %q\n' \
+    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
       "$_AUTHOR_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_FILE" \
       "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" \
-      "$AGY_CWD" "$AGY_BIN" "$MODEL" "$AGY_EFFORT" "$AGY_PRINT_TIMEOUT"
+      "$AGY_CWD" "$AGY_BIN" "$MODEL" "${AGY_EFFORT:+--effort $AGY_EFFORT}" "$AGY_PRINT_TIMEOUT"
   } > "$RUN_SH"
   chmod +x "$RUN_SH"
   # agy ignores SIGTERM. The shared kill-after (author_kill_grace /

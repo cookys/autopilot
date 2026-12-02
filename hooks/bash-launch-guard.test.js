@@ -904,16 +904,20 @@ test('segments()/expandSegments() grow linearly: 16x the input costs < 64x the t
   for (const [name, unit, n] of [['} & ', '} & ', 250], ['fi & ', 'fi & ', 200], ['done & ', 'done & ', 145]]) {
     // 16n of every unit stays <= SEG_MAX_TEXT (16384 chars): both sizes take the structural path. Past that the
     // `big` flag skips it, and a quadratic regression in it would hide behind the cheaper path.
-    // QUARANTINED, tracked as BL-0370 (project/backlog/segments-dollar-paren-superlinear.md); unquarantine = fix it,
-    // then add ['$(', '$(', n] back to the list above.
-    // `$(` x n is not here on purpose: segments() is superlinear on it past ~16 KB (cur.trim() on a growing
-    // cons-string, 55 ms at 64 KB, 514 ms at 128 KB). It is still bounded by the opt-in @slow absolute variant
-    // below; the growth itself is a finding for the owner of scripts/lib/bash-launch-rules.js, not hidden here.
     for (const [fname, fn] of [['segments', segments], ['expandSegments', expandSegments]]) {
       const ratio = growthRatio((c) => { try { fn(c); } catch (_e) { /* fail-open is fine; cost is what is measured */ } }, (k) => unit.repeat(k), n, 20);
       assert.ok(unit.repeat(GROWTH_FACTOR * n).length <= 16384, `${name}: 16n is past SEG_MAX_TEXT`);
       assert.ok(ratio < GROWTH_CEILING, `${fname}(${name} x n) grew ${ratio.toFixed(1)}x for 16x input`);
     }
+  }
+});
+// BL-0370: `$(` x n was superlinear past SEG_MAX_TEXT (a per-character cur.trim() flattened the growing string), so
+// both sizes here are measured across that boundary: 8 000 chars against 128 000 chars.
+test('segments()/expandSegments() grow linearly on long `$(` runs past SEG_MAX_TEXT', () => {
+  const { segments, expandSegments } = require('../scripts/lib/bash-launch-rules.js');
+  for (const [fname, fn] of [['segments', segments], ['expandSegments', expandSegments]]) {
+    const ratio = growthRatio(fn, (k) => '$('.repeat(k), 4000);
+    assert.ok(ratio < GROWTH_CEILING, `${fname}($( x n) grew ${ratio.toFixed(1)}x for 16x input`);
   }
 });
 // Negative control for the growth measure itself: a deliberately quadratic function must be flagged.

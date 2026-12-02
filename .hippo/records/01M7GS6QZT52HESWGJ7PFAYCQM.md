@@ -11,4 +11,4 @@ created: 2026-11-15T23:38:14.394Z
 - **Trigger**: ready
 - **Source**: autopilot lane 2026-11-16 (fleet 01M7GQEK)
 - **Pointer**: none
-- **Context**: mods/live/register.ts replaces only . / \ in band-facts. codeforge live::sanitize_session_id replaces chars outside [A-Za-z0-9_-]. Vectors: codeforge tests/fixtures/session-id-vectors.json. Report the codeforge sha after aligning.
+- **Context**: 程式已相符：mods/live 的 sanitizeSid，codeforge 的 6/6 session-id 向量通過（codeforge f0ace2a）。剩餘：回覆回報者後關閉。

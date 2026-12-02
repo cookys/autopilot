@@ -11,3 +11,4 @@ created: 2026-11-26T05:56:20.379Z
 - **Trigger**: 下次改 dispatch-review 輸出欄位，或消費端要靠判決檔舉證時
 - **Source**: PM 裁定 01M8B5SZ 記 BL；對方 BL-0096（develop 9e28791ce）
 - **Pointer**: none
+- **Context**: 已合併（6c159b6ac）：verdict JSON 記錄 diff_sha256 與可選的 --head-sha。剩餘：尚無呼叫端傳 --head-sha；尚未回覆回報者。

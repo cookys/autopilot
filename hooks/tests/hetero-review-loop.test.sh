@@ -2551,7 +2551,19 @@ assert_exit_code "$RR2_RC" "0" "R2 (BL-0384): complete resolutions pass the defa
 assert_not_contains "$RR2_OUT" "stay open with no resolution" "R2: no refusal when resolved"
 assert_not_contains "$(cat "$LEDGER/receipt-rr2.json")" "unresolved_allowed" "R2: no unresolved_allowed field when nothing is left open"
 # a Minor left open by gen 1 alone (finalizing gen 1) is not an 'earlier generation' gap
-assert_not_contains "$(node "$SCRIPT" finalize --repo-root "$SCRATCH_REPO" --ledger "$LEDGER" --phase rr2 --generation 1 --dispositions "$TEST_TMP/rr_rr2_g1.json" 2>&1)" "stay open with no resolution" "R2: a generation's own findings are not flagged"
+RR2R_OUT=$(node "$SCRIPT" finalize --repo-root "$SCRATCH_REPO" --ledger "$LEDGER" --phase rr2 --generation 1 --dispositions "$TEST_TMP/rr_rr2_g1.json" 2>&1); RR2R_RC=$?
+assert_exit_code "$RR2R_RC" "1" "R2: re-finalizing an already finalized generation 1 is refused"
+assert_not_contains "$RR2R_OUT" "stay open with no resolution" "R2: a generation's own findings are not flagged"
+
+mkdir -p "$LEDGER/review-rr2g1/g1"
+echo '{ "base": "sha_base1", "head": "sha_head1" }' > "$LEDGER/review-rr2g1/g1/range.json"
+echo '{ "findings": [ { "id": "rrmajor_g1", "severity": "Minor", "seat": "s0", "text": "Missing bounds check" } ] }' > "$LEDGER/review-rr2g1/g1/findings.json"
+echo '[ { "generation": 1, "base": "sha_base1", "head": "sha_head1", "implementer_engine": "claude-sonnet-5", "seats": [{ "id": "s0", "status": "reviewed", "engine": "gpt-5" }], "status": "pending" } ]' > "$LEDGER/review-rr2g1/chain.json"
+echo '{ "schema_version": 1, "phase": "rr2g1", "generation": 1, "findings": [ { "id": "rrmajor_g1", "disposition": "verified", "rationale": "reproduced" } ] }' > "$TEST_TMP/rr_rr2g1_g1.json"
+RR2G1_OUT=$(node "$SCRIPT" finalize --repo-root "$SCRATCH_REPO" --ledger "$LEDGER" --phase rr2g1 --generation 1 --dispositions "$TEST_TMP/rr_rr2g1_g1.json" 2>&1); RR2G1_RC=$?
+assert_exit_code "$RR2G1_RC" "0" "R2g1: finalizing gen 1 with its own verified Minor exits 0"
+assert_not_contains "$RR2G1_OUT" "stay open with no resolution" "R2g1: own open verified Minor prints no stay-open refusal"
+assert_contains "$(cat "$LEDGER/receipt-rr2g1.json")" "SHIP-AS-IS" "R2g1: receipt records SHIP-AS-IS"
 
 # R6 (BL-0389): spec declares Range: full, gen 2 collects a delta
 RR_REPO_BR=$(git -C "$SCRATCH_REPO" rev-parse --abbrev-ref HEAD)
@@ -2596,6 +2608,43 @@ rr_g1 "$SCRIPT" "$RL3" rr6n "$TEST_TMP/rr_spec_none.txt"
 RR6N_OUT=$(rr_collect "$SCRIPT" "$RL3" rr6n 2 work_rr "$TEST_TMP/rr_spec_none.txt" --strict-range); RR6N_RC=$?
 assert_exit_code "$RR6N_RC" "0" "R6 positive: nothing declared -> unchanged behaviour"
 assert_not_contains "$RR6N_OUT" "WARNING" "R6 positive: nothing declared -> no warning"
+printf 'Range: FULL\n\nReview the whole phase.\n' > "$TEST_TMP/rr_spec_FULL.txt"
+printf 'Range: Delta\n\nReview the delta.\n' > "$TEST_TMP/rr_spec_Delta.txt"
+RLCI1="$TEST_TMP/rr_ledger_ci1"; mkdir -p "$RLCI1"
+rr_g1 "$SCRIPT" "$RLCI1" rr6full "$TEST_TMP/rr_spec_FULL.txt"
+RR6FULL_OUT=$(rr_collect "$SCRIPT" "$RLCI1" rr6full 2 work_rr "$TEST_TMP/rr_spec_FULL.txt" --strict-range); RR6FULL_RC=$?
+assert_exit_code "$RR6FULL_RC" "1" "R6 case: Range: FULL is full, so a delta collect fails under --strict-range"
+assert_contains "$RR6FULL_OUT" "generation 2 collects" "R6 case: mismatch says generation 2 collects"
+assert_not_contains "$RR6FULL_OUT" "unrecognised" "R6 case: FULL is not an unrecognised range"
+assert_file_absent "$RLCI1/review-rr6full/g2" "R6 case: strict mismatch creates no g2 directory"
+RLCI2="$TEST_TMP/rr_ledger_ci2"; mkdir -p "$RLCI2"
+rr_g1 "$SCRIPT" "$RLCI2" rr6delta "$TEST_TMP/rr_spec_Delta.txt"
+RR6DELTA_OUT=$(rr_collect "$SCRIPT" "$RLCI2" rr6delta 2 work_rr "$TEST_TMP/rr_spec_Delta.txt" --strict-range); RR6DELTA_RC=$?
+assert_exit_code "$RR6DELTA_RC" "0" "R6 case: Range: Delta matches a delta collect under --strict-range"
+assert_not_contains "$RR6DELTA_OUT" "WARNING" "R6 case: matching Delta declaration prints no WARNING"
+RLCI3="$TEST_TMP/rr_ledger_ci3"; mkdir -p "$RLCI3"
+rr_g1 "$SCRIPT" "$RLCI3" rr6bare "$TEST_TMP/rr_spec_none.txt"
+RR6BARE_OUT=$(rr_collect "$SCRIPT" "$RLCI3" rr6bare 2 work_rr "$TEST_TMP/rr_spec_none.txt" --expect-range --strict-range); RR6BARE_RC=$?
+assert_exit_code "$RR6BARE_RC" "1" "R6: bare --expect-range is a usage error"
+assert_contains "$RR6BARE_OUT" "requires a value" "R6: bare --expect-range says it requires a value"
+assert_file_absent "$RLCI3/review-rr6bare/g2" "R6: bare --expect-range creates no g2 directory"
+RLCI4="$TEST_TMP/rr_ledger_ci4"; mkdir -p "$RLCI4"
+rr_g1 "$SCRIPT" "$RLCI4" rr6empty "$TEST_TMP/rr_spec_none.txt"
+RR6EMPTY_OUT=$(rr_collect "$SCRIPT" "$RLCI4" rr6empty 2 work_rr "$TEST_TMP/rr_spec_none.txt" --expect-range "" --strict-range); RR6EMPTY_RC=$?
+assert_exit_code "$RR6EMPTY_RC" "1" "R6: blank --expect-range is a usage error"
+assert_contains "$RR6EMPTY_OUT" "requires a value" "R6: blank --expect-range says it requires a value"
+assert_file_absent "$RLCI4/review-rr6empty/g2" "R6: blank --expect-range creates no g2 directory"
+rr_phase rr8w no
+rr_fin2 "$SCRIPT" rr8w --allow-unresolved --reason x >/dev/null
+node -e 'const fs=require("fs"); const p=process.argv[1]; const r=JSON.parse(fs.readFileSync(p,"utf8")); delete r.unresolved_allowed; fs.writeFileSync(p, JSON.stringify(r,null,2)+"\n");' "$LEDGER/receipt-rr8w.json"
+RR8W_OUT=$(node "$SCRIPT" refinalize --repo-root "$SCRATCH_REPO" --ledger "$LEDGER" --phase rr8w --generation 2 2>&1); RR8W_RC=$?
+assert_exit_code "$RR8W_RC" "0" "refinalize: unrecorded earlier open finding warns and exits 0"
+assert_contains "$RR8W_OUT" "WARNING: verdict is SHIP-AS-IS but 1 verified finding(s) from earlier generations stay open with no resolution: rrmajor_" "refinalize: warning names the unrecorded id"
+rr_phase rr8n no
+rr_fin2 "$SCRIPT" rr8n --allow-unresolved --reason x >/dev/null
+RR8N_OUT=$(node "$SCRIPT" refinalize --repo-root "$SCRATCH_REPO" --ledger "$LEDGER" --phase rr8n --generation 2 2>&1); RR8N_RC=$?
+assert_exit_code "$RR8N_RC" "0" "refinalize: recorded unresolved_allowed exits 0"
+assert_not_contains "$RR8N_OUT" "verdict is SHIP-AS-IS but" "refinalize: recorded unresolved_allowed does not warn"
 # explicit <base>..<head>: gen 2 delta really is G1HEAD..work_rr
 RR_G1HEAD=$(git -C "$SCRATCH_REPO" rev-parse work); RR_G2HEAD=$(git -C "$SCRATCH_REPO" rev-parse work_rr)
 RL4="$TEST_TMP/rr_ledger4"; mkdir -p "$RL4"
@@ -2621,6 +2670,7 @@ RR6M_OUT=$(rr_collect "$RR6_M/scripts/hetero-review-loop.js" "$RL7" rr6m 2 work_
 assert_exit_code "$RR6M_RC" "0" "R6 (mutation): without the comparison --strict-range lets the mismatch through"
 assert_not_contains "$RR6M_OUT" "WARNING" "R6 (mutation): without the comparison there is no warning"
 git -C "$SCRATCH_REPO" checkout -q "$RR_REPO_BR" 2>/dev/null
+assert_eq "$(git -C "$SCRATCH_REPO" rev-parse --abbrev-ref HEAD)" "$RR_REPO_BR" "scratch repo branch is RR_REPO_BR"
 
 # ─── BL-0384 (b) addendum + BL-0389 --full-range (stage 2): opt-in, checker-verified ───
 CHECKER="$REPO_ROOT/scripts/check-phase-review-receipt.js"

@@ -875,13 +875,18 @@ function publishRoundSummary({ repoRoot, phase, generation, base, head, seatResu
 // BL-0389: a spec may declare which range its reviewers are expected to cover. Only the first
 // paragraph of the file is searched and only the first `Range:` line counts. Returns null when
 // nothing is declared (no check, no warning).
+function canonicalizeRangeKeyword(value) {
+  const t = String(value || '').trim();
+  return /^(full|delta)$/i.test(t) ? t.toLowerCase() : t;
+}
+
 function parseSpecRange(specText) {
   const lines = String(specText || '').split(/\r?\n/);
   let i = 0;
   while (i < lines.length && lines[i].trim() === '') i++;
   for (; i < lines.length && lines[i].trim() !== ''; i++) {
     const m = /^\s*Range:\s*(\S.*?)\s*$/i.exec(lines[i]);
-    if (m) return m[1].replace(/\s+#.*$/, '').trim();
+    if (m) return canonicalizeRangeKeyword(m[1].replace(/\s+#.*$/, '').trim());
   }
   return null;
 }
@@ -897,6 +902,7 @@ function resolveFullSha(rev, repoRoot) {
 // Compare a declared range with the base..head that collect is about to use. Returns an array of
 // warning strings (empty when it matches). Pure comparison plus read-only git rev-parse.
 function rangeMismatches(declared, ctx) {
+  declared = canonicalizeRangeKeyword(declared);
   const { generation, base, head, chain, flagPhaseBase, repoRoot } = ctx;
   const out = [];
   if (declared === 'delta') {
@@ -1239,7 +1245,11 @@ async function handleCollect(flags) {
   // range about to be collected. Before g<N>/ exists, so --strict-range consumes no generation.
   // Nothing declared: no check, no output.
   {
-    const flagRange = typeof flags['expect-range'] === 'string' ? flags['expect-range'].trim() : '';
+    if (flags['expect-range'] === true || (typeof flags['expect-range'] === 'string' && flags['expect-range'].trim() === '')) {
+      console.error('ERROR: --expect-range requires a value (full, delta or <base>..<head>)');
+      process.exit(1);
+    }
+    const flagRange = canonicalizeRangeKeyword(typeof flags['expect-range'] === 'string' ? flags['expect-range'].trim() : '');
     const headerRange = parseSpecRange(specText);
     let declaredRange = headerRange;
     if (flagRange) {
@@ -2720,6 +2730,15 @@ async function handleRefinalize(flags) {
     const ids = derived.open_findings.filter((f) => f && !lastIds.has(f.id)).map((f) => f.id);
     if (ids.length > 0) receipt.unresolved_allowed = { ...receipt.unresolved_allowed, ids };
     else delete receipt.unresolved_allowed;
+  }
+  if (refVerdict === 'SHIP-AS-IS') {
+    const lastIdsWarn = new Set((findingsByGeneration.get(generation) || []).filter((f) => f && f.id).map((f) => f.id));
+    const earlierOpen = derived.open_findings.filter((f) => f && !lastIdsWarn.has(f.id)).map((f) => f.id);
+    const recordedIds = new Set(Array.isArray(receipt.unresolved_allowed && receipt.unresolved_allowed.ids) ? receipt.unresolved_allowed.ids : []);
+    const unrecorded = earlierOpen.filter((id) => !recordedIds.has(id));
+    if (unrecorded.length > 0) {
+      console.error(`WARNING: verdict is SHIP-AS-IS but ${unrecorded.length} verified finding(s) from earlier generations stay open with no resolution: ${unrecorded.map((id) => String(id).slice(0, 8)).join(', ')}`);
+    }
   }
   // A top-level closed_findings (older writers) is derived output too; leaving it would keep a stale value the checker compares.
   if (receipt.closed_findings !== undefined) receipt.closed_findings = derived.closed_findings;

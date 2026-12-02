@@ -1,6 +1,7 @@
 # Changelog
 
 ## 3.0.0-alpha.14
+- check-plan-graduation (BL-0349 items 2 and 3): `run()` now sets the explicit `--plans-dir` mode from its own options, so a later run in the same process reads the registry directories again. Deliberate behaviour, noted here: with `--plans-dir`, the peer-row Id lookup reads that tree (plan and `_archive`) instead of the registry archive; the default invocation is unchanged.
 - routing-table (S9 M6 part 2): merged `scripts/lib/pace-roles.json` and `scripts/lib/pool-mech-route.json` into `scripts/lib/routing-table.json` (`pace` and `pool_mech_route`), added `pace()` / `poolMechRoute()` accessors in `scripts/lib/routing-table.js`, and generated `references/model-routing.md` Default Routing Table via `scripts/sync-model-routing.sh`.
 - dispatch-model-guard: private-lane Claude-only suggestion. AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES (default `308`) lanes never get a non-Claude engine suggestion when the Claude pool is overloaded; the hook now advises waiting for Claude capacity or switching Claude model/pool. Non-private lanes unchanged (ops 308 ruling).
 - Compact SessionStart summarizes fleet resume and caps injection (fixture: 19820 → 7999 characters).

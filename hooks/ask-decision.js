@@ -75,9 +75,14 @@ function questionFrom(input) {
   };
 }
 
-function applies(p) {
+// Shape check only (no knob): the never-ask seats are denied even when the knob is off.
+function isDepth0Ask(p) {
   return p && typeof p === 'object' && p.tool_name === 'AskUserQuestion' && !p.agent_id
-    && typeof p.session_id === 'string' && p.session_id && !L.knobOff(KNOB);
+    && typeof p.session_id === 'string' && p.session_id;
+}
+
+function applies(p) {
+  return isDepth0Ask(p) && !L.knobOff(KNOB);
 }
 
 function denySeat(d) {
@@ -91,13 +96,14 @@ function denySeat(d) {
 }
 
 function onPreToolUse(p) {
-  if (!applies(p) || typeof p.cwd !== 'string' || !p.cwd) return;
-  if (askGuard.isPmSeat(process.env)) {
+  if (!isDepth0Ask(p) || typeof p.cwd !== 'string' || !p.cwd) return;
+  if (askGuard.isNeverAskSeat(process.env)) {
     process.stdout.write(`${JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askGuard.denyReasonPm() },
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askGuard.denyReasonNeverAsk() },
     })}\n`);
     return;
   }
+  if (!applies(p)) return; // knob off: every other seat is left alone
   const q = questionFrom(p.tool_input);
   if (!q) return;
   // ask-guard seat decision (hooks/lib/ask-guard.js): identity is the session's fleet address,

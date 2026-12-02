@@ -71,6 +71,14 @@ test('block: new hooks file without Plan', () => {
   assert.match(audit, /"gate":"m6-merge-gate"/); assert.match(audit, /hooks\/new-gate\.js/);
 });
 
+test('M6-2: a missing --message-file (git has no MERGE_MSG at pre-merge-commit time) is an empty message, so the gate still blocks, never fail-open', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add gate');
+  const r = gate(c, { tip, extra: ['--message-file', path.join(c.d, 'no-such-MERGE_MSG')] });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.result, 'block'); assert.strictEqual(r.out.reason, 'no_plan');
+  const ok = gate(c, { tip, extra: withMsg(c, 'merge\n\nPlan: ' + planRef(c) + '\n') });
+  assert.notStrictEqual(ok.out.reason, 'gate_error');
+});
+
 test('block: new blocking branch / new auto action in an existing file', () => {
   const c = mk(); put(c.root, 'hooks/old.js', 'process.exit(0);\nif (bad) process.exit(2);\n'); const tip = commit(c.root, 'b');
   assert.strictEqual(gate(c, { tip }).out.reason, 'no_plan');

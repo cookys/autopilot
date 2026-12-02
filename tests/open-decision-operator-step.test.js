@@ -23,6 +23,7 @@ function run(category, extra = [], kind = 'decide') {
   const args = ['open', '--category', category, '--kind', kind, '--title', '要處理嗎？', '--question', '要處理這件事情嗎？', '--executor', 'ns/courier/pm', '--cwd', repo, '--json'];
   if (!['remind', 'step', 'look'].includes(kind)) args.push('--option', 'yes::同意', '--option', 'no::拒絕', '--recommendation', 'yes');
   if (!['step', 'look'].includes(kind)) args.push('--not-authorized', 'goal-change:owner only');
+  if (category === 'identity') args.push('--scope', 'external', '--reversible', 'no', '--signals', 'own-login'); // M8: required identity fields
   const result = spawnSync(process.execPath, [script, ...args, ...extra], { cwd: repo, env, encoding: 'utf8' });
   const shown = spawnSync(process.execPath, [script, 'show', '--all', '--json', '--cwd', repo], { cwd: repo, env, encoding: 'utf8' });
   const cards = shown.stdout.trim() ? JSON.parse(shown.stdout).decisions : [];

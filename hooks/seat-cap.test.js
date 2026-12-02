@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 
 const CAP = path.join(__dirname, '_shared/seat-cap.js');
 const LINE = "if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);";
@@ -192,4 +192,103 @@ test('timeout BLOCKED stderr on another gate fails open', () => {
   const row = JSON.parse(fs.readFileSync(notices, 'utf8').trim().split('\n').pop());
   assert.strictEqual(row.gate, 'cap-subject');
   assert.strictEqual(row.kind, 'fail_open');
+});
+
+function stdinSubject() {
+  return `'use strict';
+const fs = require('fs');
+const { capSelf } = require(${JSON.stringify(CAP)});
+capSelf(__filename);
+process.stdout.write(fs.readFileSync(0, 'utf8'));
+process.exit(2);
+`;
+}
+
+function spawnStdinSubject(home, env) {
+  const file = path.join(home, 'cap-subject.js');
+  fs.writeFileSync(file, stdinSubject());
+  const child = spawn(process.execPath, [file], { env });
+  let stdout = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  return { child, stdout: () => stdout };
+}
+
+function exitWithin(child, ms) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      resolve(null);
+    }, ms);
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(code);
+    };
+    child.on('close', finish);
+    child.on('error', () => finish(null));
+  });
+}
+
+test('foundation seat with an unclosed stdin fails open before the cap', async () => {
+  const { home, env } = seatEnv('ns/host/ops--claude');
+  const notices = path.join(home, 'patrol.jsonl');
+  env.AUTOPILOT_SEAT_CAP_MS = '300';
+  env.AUTOPILOT_PATROL_NOTICES = notices;
+  const { child, stdout } = spawnStdinSubject(home, env);
+  child.stdin.write('{"held":true}\n');
+  try {
+    const code = await exitWithin(child, 3000);
+    assert.notStrictEqual(code, null, 'did not exit within 3000ms');
+    assert.strictEqual(code, 0, 'exit ' + code);
+    assert.strictEqual(stdout(), '');
+    const row = JSON.parse(fs.readFileSync(notices, 'utf8').trim().split('\n').pop());
+    assert.strictEqual(row.gate, 'cap-subject');
+    assert.strictEqual(row.kind, 'fail_open');
+    assert.strictEqual(row.task_id, null);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+});
+
+test('non-foundation seat echoes stdin ended after the cap window', async () => {
+  const { home, env } = seatEnv('ns/host/autopilot--claude');
+  env.AUTOPILOT_SEAT_CAP_MS = '300';
+  const payload = '{"late":true}\n';
+  const { child, stdout } = spawnStdinSubject(home, env);
+  const pending = exitWithin(child, 3000);
+  child.stdin.write(payload);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    child.stdin.end();
+    const code = await pending;
+    assert.notStrictEqual(code, null, 'did not exit within 3000ms');
+    assert.strictEqual(code, 2);
+    assert.strictEqual(stdout(), payload);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+});
+
+test('foundation seat echoes stdin ended inside the cap', async () => {
+  const { home, env } = seatEnv('ns/host/ops--claude');
+  env.AUTOPILOT_SEAT_CAP_MS = '2000';
+  const payload = '{"soon":true}\n';
+  const { child, stdout } = spawnStdinSubject(home, env);
+  const pending = exitWithin(child, 3000);
+  child.stdin.write(payload);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    child.stdin.end();
+    const code = await pending;
+    assert.notStrictEqual(code, null, 'did not exit within 3000ms');
+    assert.strictEqual(code, 2);
+    assert.strictEqual(stdout(), payload);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
 });

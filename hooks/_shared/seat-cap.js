@@ -69,14 +69,15 @@ function decisionRecallBlocked(stderr) {
 }
 
 // Re-exec this hook under a wall clock so a foundation seat cannot hold the turn open.
-// Not a foundation seat, or already the capped child: return without reading stdin.
-// When this process handled the run it exits and does not return.
+// Not a foundation seat, or already the capped child: return immediately.
+// The child inherits stdin. The parent never reads it, so the timeout covers a read
+// on a pipe the caller writes and never closes. When this process handled the run it
+// exits and does not return.
 function capSelf(scriptPath) {
   if (!isNeverAskSeat(process.env)) return;
   if (process.env.AUTOPILOT_SEAT_CAP_CHILD === '1') return;
-  const input = fs.readFileSync(0);
   const child = spawnSync(process.execPath, [scriptPath, ...process.argv.slice(2)], {
-    input,
+    stdio: ['inherit', 'pipe', 'pipe'],
     timeout: resolveCapMs(),
     killSignal: 'SIGKILL',
     maxBuffer: 8 * 1024 * 1024,

@@ -23,6 +23,10 @@ function run(toolInput, env = {}) {
 }
 
 const brief = (role, extra = '') => `Engine: sonnet | Role: ${role} | Lane: t | Size: S\nUsed-by: n/a test\nFleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n${extra}Write the code.`;
+const noCost = path.join(sandbox, 'nocost.md');
+fs.writeFileSync(noCost, '- require_cost_line: off\n');
+const warnCfg = path.join(sandbox, 'warn.md');
+fs.writeFileSync(warnCfg, '- require_cost_line: off\n- mode: warn\n');
 const cases = [];
 const t = (name, fn) => cases.push([name, fn]);
 
@@ -67,6 +71,68 @@ t('non-Claude chair or seat gets no route', () => {
 t('malformed input fails open', () => {
   for (const bad of [null, 5, [], {}, { prompt: 7 }]) assert.strictEqual(implementerRoute(bad), null);
   assert.ok(!run({ model: 'sonnet' }).updatedInput);
+});
+
+// A git repo with a session-mode marker for it, as scripts/dispatch-author.sh check_session_mode_gate reads it.
+function markerDir(level, repoRoot, ttlMs = 3600e3) {
+  const dir = fs.mkdtempSync(path.join(sandbox, 'markers-'));
+  fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify({ level, repo_root: repoRoot, expires_at: new Date(Date.now() + ttlMs).toISOString() }));
+  return dir;
+}
+spawnSync('git', ['init', '-q', sandbox]);
+const root = fs.realpathSync(sandbox);
+
+t('active l5/l6 marker for this repo: no injection', () => {
+  for (const level of ['l5', 'l6']) {
+    assert.ok(!run({ model: 'sonnet', prompt: brief('implementer') }, { AUTOPILOT_SESSION_MODE_DIR: markerDir(level, root) }).updatedInput);
+  }
+});
+t('expired, l4 or other-repo marker still injects', () => {
+  for (const dir of [markerDir('l5', root, -1000), markerDir('l4', root), markerDir('l6', '/nonexistent/repo')]) {
+    assert.ok(run({ model: 'sonnet', prompt: brief('implementer') }, { AUTOPILOT_SESSION_MODE_DIR: dir }).updatedInput);
+    assert.strictEqual(fs.readdirSync(dir).length, 1, 'hook must not remove markers');
+  }
+});
+t('brief that sets an l5/l6 marker itself: no injection', () => {
+  assert.ok(!run({ model: 'sonnet', prompt: brief('implementer', 'First run session-mode.js set --level l5\n') }).updatedInput);
+});
+t('block says grok is read-only, separate prompt file, no re-delegation, no masking', () => {
+  const block = run({ model: 'sonnet', prompt: brief('implementer') }).updatedInput.prompt.slice(brief('implementer').length);
+  for (const needle of ['read-only', 'empty directory', 'only returns text', 'separate prompt file', 'file contents', 'without this routing block', 'apply', 'Do not re-delegate', 'Agent']) {
+    assert.ok(block.includes(needle), `block lacks: ${needle}`);
+  }
+  assert.ok(!/AUTOPILOT_SESSION_MODE_DIR|mask/i.test(block));
+});
+t('Engine header is rewritten to sonnet, rest of the line kept', () => {
+  const prompt = brief('implementer').replace('Engine: sonnet', 'Engine: haiku');
+  const out = run({ model: 'haiku', prompt }).updatedInput;
+  assert.strictEqual(out.prompt.split('\n')[0], 'Engine: sonnet | Role: implementer | Lane: t | Size: S');
+});
+const opusBrief = (extra) => brief('implementer', extra).replace('Engine: sonnet', 'Engine: opus');
+const ledger = (name) => {
+  const file = path.join(sandbox, name, 'brain-tier-dispatch.jsonl');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];
+};
+t('allowed opus brief runs sonnet and is not logged as opus', () => {
+  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
+  assert.strictEqual(out.updatedInput.model, 'sonnet');
+  assert.ok(out.updatedInput.prompt.startsWith('Engine: sonnet |'));
+  assert.deepStrictEqual(ledger('led1').map((r) => r.model), ['sonnet']);
+});
+t('opus brief without Model-Reason is still denied and logged as opus', () => {
+  const out = run({ model: 'opus', prompt: opusBrief('') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led2'), DISPATCH_GUARD_CONFIG_OVERRIDE: noCost });
+  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.deepStrictEqual(ledger('led2').map((r) => r.model), ['opus']);
+});
+t('warn mode keeps opus (no rewrite) and logs opus', () => {
+  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led3'), DISPATCH_GUARD_CONFIG_OVERRIDE: warnCfg });
+  assert.ok(!out.updatedInput);
+  assert.deepStrictEqual(ledger('led3').map((r) => r.model), ['opus']);
+});
+t('brief naming another runner route is left alone', () => {
+  for (const line of ['Use scripts/dispatch-hetero.sh --runner local\n', 'Use scripts/dispatch-hetero.sh\n', 'Use scripts/dispatch-author.sh --runner codex\n', 'Use scripts/dispatch-author.sh --runner=agy\n']) {
+    assert.ok(!run({ model: 'sonnet', prompt: brief('implementer', line) }).updatedInput, line);
+  }
 });
 
 let failed = 0;

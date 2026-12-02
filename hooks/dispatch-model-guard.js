@@ -853,7 +853,7 @@ try {
   // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
   // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
-  const routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput);
+  const routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
   if (routed) advisories.push('implementer 預設路線：sonnet 工頭＋grok-4.7 low 實作（要例外就加 Implementer-exception: <理由>）');
   const exitAllow = () => {
     recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', routed ? routed.model : modelRaw);
@@ -965,10 +965,23 @@ try {
   // (intentional: …) Engine header alone no longer suffices for opus/fable). Every
   // opus/fable dispatch reaching this gate appends one JSONL ledger line first, so the
   // report counts denied attempts (reason null) as well as allowed ones.
-  let brainReason = null;
+  const brainReason = isOpusFableModel(modelRaw) ? modelReasonFromBrief(promptRaw) : null;
+
+  // guarded models check (decided here so the ledger knows which model will run)
+  const isPlan = toolInput.mode === 'plan';
+  const effectiveGuarded = isPlan
+    ? config.guarded_models
+    : Array.from(new Set([...config.guarded_models, ...config.guarded_models_implementing]));
+  const hit = effectiveGuarded.some((token) => model.includes(token));
+  const acknowledged = firstLine !== null
+    && /^Engine:/.test(firstLine)
+    && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
+
   if (isOpusFableModel(modelRaw)) {
-    brainReason = modelReasonFromBrief(promptRaw);
-    recordBrainTierDispatch(input, promptRaw, modelRaw, brainReason,
+    // The implementer route's rewrite applies only on the allow path (exitAllow); a deny or a
+    // guarded warn/ask exit leaves the requested model.
+    const runsRouted = routed && brainReason !== null && (!hit || (config.mode === 'remind' && acknowledged));
+    recordBrainTierDispatch(input, promptRaw, runsRouted ? routed.model : modelRaw, brainReason,
       brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn');
     if (brainReason === null) {
       handleDeny(
@@ -980,17 +993,7 @@ try {
     }
   }
 
-  // guarded models check
-  const isPlan = toolInput.mode === 'plan';
-  const effectiveGuarded = isPlan
-    ? config.guarded_models
-    : Array.from(new Set([...config.guarded_models, ...config.guarded_models_implementing]));
-
-  const hit = effectiveGuarded.some((token) => model.includes(token));
   if (hit) {
-    const acknowledged = firstLine !== null
-      && /^Engine:/.test(firstLine)
-      && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
     handleGuard(
       `dispatch-model-guard: model '${modelRaw}' is a guarded expensive engine`
       + gateHint('改派便宜引擎（scripts/resolve-dispatch.sh --role <role>），或保留此引擎並在 Engine: 行加 (intentional: <why>)', 'hooks/README.md'),

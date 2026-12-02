@@ -217,7 +217,7 @@ function judge({ root, base, tip, cfg, det, files, result, ...opts }, env) {
     const urgent = det.kinds.b.length + det.kinds.c.length + det.kinds.d.length > 0;
     const ruling = trailer(msg, 'PM-Cap-Ruling');
     const base = { ...result, result: 'pass', reason: 'fix_of', fix_of: fixOf, urgent };
-    if (ruling && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(ruling)) {
+    if (ruling && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ruling)) {
       return { ...base, review_ticket: 'skipped_pm_cap_ruling', pm_cap_ruling: ruling };
     }
     const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${tip}` });

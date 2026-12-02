@@ -276,7 +276,7 @@ test('Fix-of with PM-Cap-Ruling (26-char fleet message id) passes without openin
 });
 
 test('Fix-of without a well-formed PM-Cap-Ruling still opens the review ticket', () => {
-  for (const line of ['', 'PM-Cap-Ruling:\n', 'PM-Cap-Ruling: yes\n', 'PM-Cap-Ruling: 01M8WDFTBA\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMAX\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMA ok\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMU\n', 'PM-Cap-Ruling:\n01M8WDFTBA1WBNH40XZSE5XEMA\n']) {
+  for (const line of ['', 'PM-Cap-Ruling:\n', 'PM-Cap-Ruling: yes\n', 'PM-Cap-Ruling: ZZZZZZZZZZZZZZZZZZZZZZZZZZ\n', 'PM-Cap-Ruling: 01M8WDFTBA\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMAX\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMA ok\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMU\n', 'PM-Cap-Ruling:\n01M8WDFTBA1WBNH40XZSE5XEMA\n']) {
     const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
     const r = gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n${line}`) });
     assert.strictEqual(r.out.review_ticket, '01M8ZZZZZZZZZZZZZZZZZZZZZZ', `${JSON.stringify(line)} ${JSON.stringify(r)}`);

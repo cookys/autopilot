@@ -73,7 +73,7 @@ OUT="$(PATH="$FAKE_NODE_DIR:$PATH" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic
 assert_eq "0" "$EXIT" "anthropic-compatible omission preserves reviewed behavior"
 assert_not_contains "$(cat "$ANTHROPIC_ARGV_FILE")" '--max-tokens' "anthropic-compatible omission adds no adapter argv"
 RESULT_KEYS="$(node -e 'const v=JSON.parse(process.argv[1]); console.log(Object.keys(v).sort().join(","))' "$OUT")"
-assert_eq "error,findings,frame_closed_by,model,no_finding_proof,raw_log,runner,status,usage,verdict" "$RESULT_KEYS" \
+assert_eq "diff_sha256,error,findings,frame_closed_by,model,no_finding_proof,raw_log,runner,status,usage,verdict" "$RESULT_KEYS" \
   "omitted --max-tokens preserves result JSON shape"
 
 # 3. codex path: verdict parsed → reviewed, exit 0

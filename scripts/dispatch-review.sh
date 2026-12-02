@@ -34,6 +34,7 @@
 #
 # USAGE:
 #   scripts/dispatch-review.sh --runner codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode --model <name> --diff-file <file>
+#       [--head-sha <hex>]      # optional caller-declared 40 or 64 lowercase hex; echoed, not verified
 #       [--spec-file <file>]    # trusted dispatcher-authored task spec (baseline)
 #       [--pack-file <file>]    # trusted methodology pack prepended inside the nonce protocol (additive; absent = byte-identical)
 #       [--effort xhigh]        # codex reasoning effort (low|medium|high|xhigh|max)
@@ -167,7 +168,7 @@
 #   { "runner": "codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
 #     "verdict": "SHIP-AS-IS|FIX-THEN-SHIP|null", "findings": "...",
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
-#     "usage": { ... }|null }
+#     "usage": { ... }|null, "diff_sha256"?: "<64 hex of --diff-file after that precondition>", "head_sha"?: "<--head-sha echo>" }
 #   no_verdict emissions additionally carry "unratified_verdict":
 #   "SHIP-AS-IS"|"FIX-THEN-SHIP"|null — a transport-destroyed but content-verified
 #   verdict (full battery incl. leak scan + proof checks; locator = unique derived
@@ -280,6 +281,8 @@ fi
 . "$_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" >&2; exit 2; }
 
 ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
+HEAD_SHA=""        # --head-sha (caller-declared; echoed only, never inferred)
+DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
 RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
 RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""
 QODER_BIN_EXPLICIT=""   # --qoder-bin; wins over --bin for the qoderclicn seat
@@ -315,6 +318,7 @@ while [[ $# -gt 0 ]]; do
         shift 2
       fi
       ;;
+    --head-sha)  { [ $# -ge 2 ] && [[ "${2:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; } || { echo "--head-sha requires 40 or 64 lowercase hex" >&2; exit 2; }; HEAD_SHA="$2"; shift 2 ;;
     --role-kit)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--role-kit requires a non-empty directory path" >&2; exit 2; }; ROLE_KIT_DIR="$2"; shift 2 ;;
     --bin)       BIN="${2:-}"; shift 2 ;;
     --qoder-bin) QODER_BIN_EXPLICIT="${2:-}"; shift 2 ;;
@@ -379,6 +383,12 @@ fi
 # shape unchanged (no family inference runs on that path either).
 review_probe_suffix() {
   local _s=""
+  if [[ "${DIFF_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+    _s="${_s}, \"diff_sha256\": \"$(_rv_esc "$DIFF_SHA256")\""
+  fi
+  if [[ "${HEAD_SHA:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    _s="${_s}, \"head_sha\": \"$(_rv_esc "$HEAD_SHA")\""
+  fi
   if [ -n "${IMPLEMENTER_FAMILY:-}" ] \
     && { [ -n "${FALLBACK_JSON:-}" ] || [ -n "${PROBE_JSON:-}" ] || [ -n "${SERVED_BY:-}" ] \
       || [ "${FAMILY_GUARD_REFUSE:-0}" = "1" ]; }; then
@@ -820,6 +830,18 @@ if [[ "$RUNNER" = "cursor" ]]; then
   fi
 fi
 [[ -n "$DIFF_FILE" && -f "$DIFF_FILE" && -r "$DIFF_FILE" ]] || die_precondition "--diff-file is required and must be a readable regular file"
+# diff_sha256: one hash of the diff bytes, before any reviewer spawn. Omit if neither tool yields 64 hex.
+_diff_sum_line=""
+if command -v sha256sum >/dev/null 2>&1; then
+  _diff_sum_line="$(sha256sum -- "$DIFF_FILE" 2>/dev/null || true)"
+elif command -v shasum >/dev/null 2>&1; then
+  _diff_sum_line="$(shasum -a 256 -- "$DIFF_FILE" 2>/dev/null || true)"
+fi
+_diff_sum_hex="$(printf '%s\n' "$_diff_sum_line" | awk 'NR==1 { print $1 }')"
+if [[ "$_diff_sum_hex" =~ ^[0-9a-f]{64}$ ]]; then
+  DIFF_SHA256="$_diff_sum_hex"
+fi
+unset _diff_sum_line _diff_sum_hex
 if [[ -n "$SPEC_FILE" ]]; then
   [[ -f "$SPEC_FILE" && -r "$SPEC_FILE" ]] || die_precondition "--spec-file must be a readable regular file"
 fi

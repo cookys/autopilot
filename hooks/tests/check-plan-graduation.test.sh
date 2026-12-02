@@ -86,7 +86,7 @@ assert_eq "$(json_count "$out" backlog_row_has_plan)" "1" "backlog_row_has_plan 
 
 # ...a pointer into the plan's evidence dir counts.
 d="$(fixture_repo evidence-pointer)"
-mkdir -p "$d/evidence/2026-01-01-widget"
+mkdir -p "$d/docs/plans/evidence/2026-01-01-widget"
 printf '# Plan\n' > "$d/docs/plans/2026-01-01-widget.md"
 cat > "$d/CHANGELOG.md" <<'MD'
 # Changelog
@@ -95,8 +95,8 @@ cat > "$d/CHANGELOG.md" <<'MD'
 
 - landed the thing. See docs/plans/2026-01-01-widget.md.
 MD
-printf 'notes\n' > "$d/evidence/2026-01-01-widget/notes.md"
-backlog_row "$d/docs/BACKLOG.md" "Widget evidence row" "open" "evidence/2026-01-01-widget/notes.md"
+printf 'notes\n' > "$d/docs/plans/evidence/2026-01-01-widget/notes.md"
+backlog_row "$d/docs/BACKLOG.md" "Widget evidence row" "open" "docs/plans/evidence/2026-01-01-widget/notes.md"
 out="$(node "$GATE" --repo-root "$d" --json)"
 assert_eq "$(json_count "$out" backlog_row_has_plan)" "1" \
   "a pointer into the plan's evidence dir counts as backlog_row_has_plan"
@@ -124,9 +124,9 @@ assert_contains "$out" '"stem":"2026-01-01-widget"' \
 # ...but a pointer into an evidence dir whose OWN stem has no plan file does NOT count —
 # stem extraction is not enough; the plan itself must exist.
 d="$(fixture_repo evidence-pointer-no-plan)"
-mkdir -p "$d/evidence/2026-01-01-orphan-evidence"
-printf 'notes\n' > "$d/evidence/2026-01-01-orphan-evidence/notes.md"
-backlog_row "$d/docs/BACKLOG.md" "Orphan evidence row" "open" "evidence/2026-01-01-orphan-evidence/notes.md"
+mkdir -p "$d/docs/plans/evidence/2026-01-01-orphan-evidence"
+printf 'notes\n' > "$d/docs/plans/evidence/2026-01-01-orphan-evidence/notes.md"
+backlog_row "$d/docs/BACKLOG.md" "Orphan evidence row" "open" "docs/plans/evidence/2026-01-01-orphan-evidence/notes.md"
 out="$(node "$GATE" --repo-root "$d" --json)"
 assert_eq "$(json_count "$out" backlog_row_has_plan)" "0" \
   "an evidence-dir pointer with no matching plan file is not backlog_row_has_plan"
@@ -282,10 +282,10 @@ printf '\nsee docs/plans/2026-01-01-forgotten.md\n' >> "$d/docs/BACKLOG.md"
 out="$(node "$GATE" --repo-root "$d" --json)"
 assert_eq "$(json_count "$out" plan_orphan)" "0" "a plan mentioned in BACKLOG.md is not orphaned"
 
-# A plan named as a evidence/ dir is not orphaned.
+# A plan named as a docs/plans/evidence/ dir is not orphaned.
 d="$(fixture_repo orphan-in-evidence)"
 printf '# Plan\n' > "$d/docs/plans/2026-01-01-forgotten.md"
-mkdir -p "$d/evidence/2026-01-01-forgotten"
+mkdir -p "$d/docs/plans/evidence/2026-01-01-forgotten"
 out="$(node "$GATE" --repo-root "$d" --json)"
 assert_eq "$(json_count "$out" plan_orphan)" "0" "a plan named as an evidence/ dir is not orphaned"
 
@@ -303,8 +303,8 @@ assert_eq "$(json_count "$out" plan_orphan)" "0" "sidecar is not independently r
 d="$(fixture_repo fix-all)"
 printf '# Plan\n' > "$d/docs/plans/2026-01-01-widget.md"
 printf '# Rubric\n' > "$d/docs/plans/2026-01-01-widget.rubric.md"
-mkdir -p "$d/evidence/2026-01-01-widget"
-printf 'notes\n' > "$d/evidence/2026-01-01-widget/README.md"
+mkdir -p "$d/docs/plans/evidence/2026-01-01-widget"
+printf 'notes\n' > "$d/docs/plans/evidence/2026-01-01-widget/README.md"
 backlog_row "$d/docs/BACKLOG.md" "Keep me" "open" "none"
 backlog_row "$d/docs/BACKLOG.md" "Widget has-plan row" "open" "docs/plans/2026-01-01-widget.md"
 backlog_row "$d/docs/BACKLOG.md" "Old shipped row" "shipped v1.0.0 2020-01-01" "none"
@@ -353,9 +353,9 @@ assert_file_exists "$d/docs/plans/2026-01-01-forgotten.md" "--fix never moves an
 # _archive/ — so nothing survives to dangle as pointer_unresolved.
 d="$(fixture_repo fix-deletes-evidence-pointer-row)"
 printf '# Plan\n' > "$d/docs/plans/2026-01-01-widget.md"
-mkdir -p "$d/evidence/2026-01-01-widget"
-printf 'notes\n' > "$d/evidence/2026-01-01-widget/README.md"
-backlog_row "$d/docs/BACKLOG.md" "Widget evidence row" "open" "evidence/2026-01-01-widget/README.md"
+mkdir -p "$d/docs/plans/evidence/2026-01-01-widget"
+printf 'notes\n' > "$d/docs/plans/evidence/2026-01-01-widget/README.md"
+backlog_row "$d/docs/BACKLOG.md" "Widget evidence row" "open" "docs/plans/evidence/2026-01-01-widget/README.md"
 # CONFLICT: slug-only text is not shipped; the full path keeps backlog_row_has_plan.
 cat > "$d/CHANGELOG.md" <<'MD'
 # Changelog
@@ -621,17 +621,17 @@ if cmp -s "$d/docs/mission-x-execution-graph.json" "$TEST_TMP/graph-sealed.befor
 assert_eq "$r" "same" "a graph_digest-sealed execution graph is byte-identical after --fix"
 assert_contains "$out" '"plan_reference_frozen","path":"docs/mission-x-execution-graph.json"' "the report names the frozen graph"
 
-# --- 🟡 fix (delta review): --fix must ALSO rewrite evidence/<stem> references,
+# --- 🟡 fix (delta review): --fix must ALSO rewrite docs/plans/evidence/<stem> references,
 #     not just docs/plans/<stem> ones — planPathPrefixRegExp alone never matches the
 #     evidence shape, so a link INTO a moved evidence dir used to go stale. ---
 d="$(fixture_repo rewrite-evidence-references)"
 printf '# Plan\n' > "$d/docs/plans/2026-01-01-widget.md"
-mkdir -p "$d/evidence/2026-01-01-widget" "$d/skills/some-skill"
-printf 'notes\n' > "$d/evidence/2026-01-01-widget/README.md"
+mkdir -p "$d/docs/plans/evidence/2026-01-01-widget" "$d/skills/some-skill"
+printf 'notes\n' > "$d/docs/plans/evidence/2026-01-01-widget/README.md"
 cat > "$d/skills/some-skill/SKILL.md" <<'MD'
 # Some Skill
 
-Evidence: [the widget evidence](../../evidence/2026-01-01-widget/README.md).
+Evidence: [the widget evidence](../../docs/plans/evidence/2026-01-01-widget/README.md).
 MD
 cat > "$d/CHANGELOG.md" <<'MD'
 # Changelog
@@ -645,9 +645,9 @@ git -C "$d" -c user.email=t@t -c user.name=t commit -q -m init >/dev/null
 node "$GATE" --repo-root "$d" --fix --json --receipt "$d/fix-receipt.json" >/dev/null
 assert_contains "$(cat "$d/skills/some-skill/SKILL.md")" \
   "docs/plans/_archive/2026/01/evidence/2026-01-01-widget/README.md" \
-  "RED: a doc linking evidence/<stem>/... is rewritten to the dated _archive/evidence/ path"
+  "RED: a doc linking docs/plans/evidence/<stem>/... is rewritten to the dated _archive/evidence/ path"
 assert_not_contains "$(cat "$d/skills/some-skill/SKILL.md")" \
-  "](../../evidence/2026-01-01-widget/README.md)" \
+  "](../../docs/plans/evidence/2026-01-01-widget/README.md)" \
   "the stale (pre-move) evidence link no longer appears"
 assert_file_exists "$d/docs/plans/_archive/2026/01/evidence/2026-01-01-widget/README.md" \
   "the evidence dir itself moved to the dated _archive/evidence/"
@@ -680,29 +680,29 @@ assert_eq "$(json_count "$out" plan_reference_dangling)" "0" \
   "a reference to an EXISTING plan is not dangling"
 
 # --- 🟡 fix (delta review): plan_reference_dangling must ALSO scan
-#     evidence/<stem> references — the original digit-after-docs/plans/ pattern
+#     docs/plans/evidence/<stem> references — the original digit-after-docs/plans/ pattern
 #     never matched "evidence/<stem>" (the char right after docs/plans/ is not a digit). ---
 d="$(fixture_repo dangling-evidence-reference)"
 mkdir -p "$d/skills/some-skill"
 cat > "$d/skills/some-skill/SKILL.md" <<'MD'
 # Some Skill
 
-See evidence/2026-01-01-vanished/README.md — no such evidence dir exists here.
+See docs/plans/evidence/2026-01-01-vanished/README.md — no such evidence dir exists here.
 MD
 git -C "$d" add -A >/dev/null
 git -C "$d" -c user.email=t@t -c user.name=t commit -q -m init >/dev/null
 out="$(node "$GATE" --repo-root "$d" --json)"
 assert_eq "$(json_count "$out" plan_reference_dangling)" "1" \
-  "RED: a reference to a nonexistent evidence/<stem> dir is plan_reference_dangling"
-assert_contains "$out" '"path_prefix":"evidence/"' \
+  "RED: a reference to a nonexistent docs/plans/evidence/<stem> dir is plan_reference_dangling"
+assert_contains "$out" '"path_prefix":"docs/plans/evidence/"' \
   "the violation names the evidence path prefix"
 assert_eq "$(json_exit "$out")" "0" "plan_reference_dangling alone does not block, evidence shape included"
 
 # ...but a reference to an evidence dir that DOES exist (active or archived) is not dangling.
 d="$(fixture_repo not-dangling-evidence-reference)"
-mkdir -p "$d/evidence/2026-01-01-widget" "$d/skills/some-skill"
-printf 'notes\n' > "$d/evidence/2026-01-01-widget/README.md"
-printf 'See evidence/2026-01-01-widget/README.md.\n' > "$d/skills/some-skill/SKILL.md"
+mkdir -p "$d/docs/plans/evidence/2026-01-01-widget" "$d/skills/some-skill"
+printf 'notes\n' > "$d/docs/plans/evidence/2026-01-01-widget/README.md"
+printf 'See docs/plans/evidence/2026-01-01-widget/README.md.\n' > "$d/skills/some-skill/SKILL.md"
 git -C "$d" add -A >/dev/null
 git -C "$d" -c user.email=t@t -c user.name=t commit -q -m init >/dev/null
 out="$(node "$GATE" --repo-root "$d" --json)"
@@ -1144,8 +1144,8 @@ bl0171_fixture() {
   d="$(fixture_repo_with_index "$1")"
   printf '# Plan A\n' > "$d/docs/plans/2026-07-01-alpha.md"
   printf '# Plan B\n' > "$d/docs/plans/2026-07-02-beta.md"
-  mkdir -p "$d/evidence/2026-07-02-beta"
-  printf 'ev\n' > "$d/evidence/2026-07-02-beta/x.md"
+  mkdir -p "$d/docs/plans/evidence/2026-07-02-beta"
+  printf 'ev\n' > "$d/docs/plans/evidence/2026-07-02-beta/x.md"
   node -e '
     const fs = require("fs"); const p = process.argv[1];
     let s = fs.readFileSync(p, "utf8");

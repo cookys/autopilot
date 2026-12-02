@@ -582,6 +582,8 @@ function buildChildEnv() {
   delete env.ANTHROPIC_MODEL;
   delete env.OPENAI_BASE_URL;
   delete env.OPENAI_API_BASE;
+  // Quiet would suppress the manifest stderr line the timeout raw-log path reads.
+  delete env.DISPATCH_QUIET;
   for (const key of Object.keys(env)) {
     if (key.startsWith('ANTHROPIC_DEFAULT_')) delete env[key];
   }
@@ -861,7 +863,12 @@ async function runPanel(opts, outDir, promptPath) {
         const mm = line && line.match(/^dispatch-author: run_id=\S+ manifest=(.*) \(watch: scripts\/dispatch-status\.js --run \S+\)$/);
         if (mm && mm[1] !== 'none') {
           try {
-            const logPath = JSON.parse(fs.readFileSync(mm[1], 'utf8')).log_path;
+            const manifest = JSON.parse(fs.readFileSync(mm[1], 'utf8'));
+            let logPath = manifest.log_path;
+            // codex writes stdout only when it finishes; its in-progress transcript is on stderr (aux_log).
+            if (manifest.log_format === 'codex-chrome' && manifest.aux_log && fs.statSync(logPath).size === 0) {
+              logPath = manifest.aux_log;
+            }
             const st = fs.statSync(logPath);
             if (st.isFile() && st.size > 0) {
               record.raw_path = mapped.outPath.replace(/\.out$/, '.raw');

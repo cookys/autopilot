@@ -23,7 +23,7 @@
  *      temp cwd with §2.5 scrubbed env (ANTHROPIC_BASE_URL, ANTHROPIC_MODEL,
  *      ANTHROPIC_DEFAULT_*, OPENAI_BASE_URL, OPENAI_API_BASE removed); output lands at
  *      D/<i>-<name>.out with <name> reduced to [a-z0-9.-].
- *      A failed seat's engine output, when there is any, is kept at D/<i>-<name>.raw (raw_path).
+ *      A failed or timed-out seat's engine output, when there is any, is kept at D/<i>-<name>.raw (raw_path).
  *   7. Wait via `wait-dispatch-results.js`; write D/panel.json (schema autopilot.panel/1);
  *      print one summary line.
  *
@@ -776,11 +776,10 @@ async function runPanel(opts, outDir, promptPath) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       activeChildren.set(expectKey, child);
-      seatKeyMap.set(expectKey, { index: i, seat: parsed.raw, outPath });
-      seatMeta.push({ index: i, barred: false, expectKey, seat: parsed.raw });
-
       const outChunks = [];
       const errChunks = [];
+      seatKeyMap.set(expectKey, { index: i, seat: parsed.raw, outPath, errChunks });
+      seatMeta.push({ index: i, barred: false, expectKey, seat: parsed.raw });
       child.stdout.on('data', (d) => outChunks.push(d));
       child.stderr.on('data', (d) => errChunks.push(d));
 
@@ -849,13 +848,28 @@ async function runPanel(opts, outDir, promptPath) {
     const finalSeats = seatMeta.map((m) => {
       if (m.barred) return m.record;
       if (missingSet.has(m.expectKey)) {
-        return {
+        const record = {
           seat: m.seat,
           status: 'timeout',
           rc: null,
           out_path: null,
           bytes: 0,
         };
+        const mapped = seatKeyMap.get(m.expectKey);
+        const rawErr = mapped ? Buffer.concat(mapped.errChunks).toString('utf8') : '';
+        const line = rawErr.split(/\r?\n/).find((l) => l.startsWith('dispatch-author: '));
+        const mm = line && line.match(/^dispatch-author: run_id=\S+ manifest=(.*) \(watch: scripts\/dispatch-status\.js --run \S+\)$/);
+        if (mm && mm[1] !== 'none') {
+          try {
+            const logPath = JSON.parse(fs.readFileSync(mm[1], 'utf8')).log_path;
+            const st = fs.statSync(logPath);
+            if (st.isFile() && st.size > 0) {
+              record.raw_path = mapped.outPath.replace(/\.out$/, '.raw');
+              writeAtomic(record.raw_path, fs.readFileSync(logPath), 0o600);
+            }
+          } catch { /* missing manifest or log: leave the timeout record unchanged */ }
+        }
+        return record;
       }
       const rf = path.join(resultsDir, `${m.expectKey}.result.json`);
       return JSON.parse(fs.readFileSync(rf, 'utf8'));

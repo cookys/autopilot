@@ -1579,8 +1579,21 @@ cp "$REPO_ROOT/.claude/review-loop-config.md" "$DUAL_CFG"
 python3 - "$DUAL_CFG" <<'PY2'
 import sys,re
 p=sys.argv[1]; s=open(p).read()
-s=re.sub(r'^- implementer_runner:.*$','- implementer_runner: codex',s,flags=re.M)
-s=re.sub(r'^- implementer_engine:.*$','- implementer_engine: gpt-5.6-sol',s,flags=re.M)
+# the repo config may or may not carry an implementer override (dated blocks come and go): drop any, then add the pins as
+# a dated override block (the resolver refuses seat fields outside one)
+s=re.sub(r'^- override: implementer\b.*\n?','',s,flags=re.M)
+s=re.sub(r'^- implementer_(engine|effort|runner|ladder):.*\n?','',s,flags=re.M)
+pin='''## Settings
+
+- override: implementer | until 2099-12-31 | test fixture pin
+- implementer_engine: gpt-5.6-sol
+- implementer_effort: high
+- implementer_runner: codex
+- implementer_ladder:
+
+'''
+s,n=re.subn(r'^## Settings\n',lambda m:pin,s,count=1,flags=re.M)
+assert n==1,'no Settings section to pin the implementer in'
 s=re.sub(r'^- allow_same_runner_dual_seat:.*\n?','',s,flags=re.M)
 open(p,'w').write(s)
 PY2

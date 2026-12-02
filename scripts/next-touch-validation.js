@@ -122,11 +122,12 @@ const ARCHIVE_DIR = `${PROJECTS_ARCHIVE_DIR}/2026/08/${PROJECT_NAME}`;
 const HISTORICAL_ARCHIVE_DIR = `${LAYOUT.path('docs_dir')}/projects/_archive/${PROJECT_NAME}`;
 const AUTHORIZATION_PATH = `${PROJECTS_DIR}/${PROJECT_NAME}/evidence/authorization.json`;
 // Live checkout location (read from the working tree): the project archive moved to the dated layout in v2.36.80.
-// Archived evidence trees wait for P2 in the docs/ tree while the rest of the archive follows the registry's archive dir,
-// so the archived authorization is looked for in both (registry location first).
+// Archived evidence trees waited in the docs/ tree until P2, which moved them to <evidence dir>/_archive/projects/, while
+// the rest of the archive follows the registry's archive dir: look in all three (registry archive location first).
 const ARCHIVE_AUTHORIZATION_CANDIDATES = [...new Set([
   `${ARCHIVE_DIR}/evidence/authorization.json`,
   `${LAYOUT.path('docs_dir')}/projects/_archive/2026/08/${PROJECT_NAME}/evidence/authorization.json`,
+  `${LAYOUT.path('plans_evidence_dir')}/_archive/projects/2026/08/${PROJECT_NAME}/authorization.json`,
 ])];
 function archiveAuthorizationRel(exists) {
   return ARCHIVE_AUTHORIZATION_CANDIDATES.find(exists) || ARCHIVE_AUTHORIZATION_CANDIDATES[0];

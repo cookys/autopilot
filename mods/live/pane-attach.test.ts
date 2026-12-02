@@ -833,3 +833,17 @@ for (const surface of SURFACES) {
     expect(drawn.buttons.filter(k => k.startsWith('opt:') || k.startsWith('dismiss:') || k.startsWith('look:'))).toEqual([])
   })
 }
+
+// 01M8V347W: the durable decisions read falls back to the marker's repo_root when the session cwd sits
+// outside the marker repo. markerRepoRootOf validates the field the same way session-mode.js mints it.
+import { markerRepoRootOf } from './model'
+
+test('markerRepoRootOf: absolute repo_root passes; relative, empty, non-string and absent marker do not', () => {
+  expect(markerRepoRootOf({ repo_root: '/srv/repo' })).toBe('/srv/repo')
+  expect(markerRepoRootOf({ repo_root: 'repo/relative' })).toBe(null)
+  expect(markerRepoRootOf({ repo_root: '' })).toBe(null)
+  expect(markerRepoRootOf({ repo_root: 42 })).toBe(null)
+  expect(markerRepoRootOf({})).toBe(null)
+  expect(markerRepoRootOf(null)).toBe(null)
+  expect(markerRepoRootOf('marker')).toBe(null)
+})

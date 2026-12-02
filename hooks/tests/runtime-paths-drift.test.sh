@@ -8,6 +8,7 @@
 #     it cannot import a JS constant, and runtime-paths.test.js pins RUNS_DIR_NAME to it.
 #   - project/ (work records: plans, projects, backlog, mission graphs, and their archived logs and review artifacts; it replaced docs/ as
 #     their home in the 3.0.0 relayout, and archived records are history that is not edited to satisfy a lint).
+#   - evidence/ (machine-written records, moved out of docs/ by P2; captured run output is never edited to satisfy a lint).
 #   - evals/ (frozen eval packs, copies of old plugin snapshots) and platforms/ (generated mirror of the files above, checked for
 #     drift by sync-codex-plugin-skills.sh --check).
 # Negative control: a literal planted in a copy of a dispatch script (in a scratch git repo) is reported.
@@ -19,7 +20,7 @@ NAME="autopilot-dispatch-runs"
 drift_hits() {
   (cd "$1" && git ls-files -co --exclude-standard -z \
     | xargs -0 grep -nI -- "$NAME" 2> /dev/null \
-    | grep -vE '^(evals/|platforms/|docs/|project/|hooks/tests/)|^(scripts/lib/runtime-paths\.js|scripts/lib/tmp-residue-registry\.json|CHANGELOG\.md):|^[^:]*\.test\.(js|sh|ts):|^[^:]*\.md:' \
+    | grep -vE '^(evals/|platforms/|docs/|evidence/|project/|hooks/tests/)|^(scripts/lib/runtime-paths\.js|scripts/lib/tmp-residue-registry\.json|CHANGELOG\.md):|^[^:]*\.test\.(js|sh|ts):|^[^:]*\.md:' \
     || true)
 }
 
@@ -47,9 +48,12 @@ assert_contains "$planted" "scripts/dispatch-author.sh" "negative control: a pla
 mkdir -p "$SCRATCH/project/projects/_archive/2026/09/x/ledger"
 printf 'manifest=/tmp/%s/run.json\n' "$NAME" > "$SCRATCH/project/projects/_archive/2026/09/x/ledger/run.log"
 printf 'dir=/tmp/%s\n' "$NAME" > "$SCRATCH/scripts/other.sh"
+mkdir -p "$SCRATCH/evidence/run1"
+printf 'manifest=/tmp/%s/run.json\n' "$NAME" > "$SCRATCH/evidence/run1/run.log"
 git -C "$SCRATCH" add -A > /dev/null
 mixed="$(drift_hits "$SCRATCH")"
 assert_not_contains "$mixed" "project/projects/_archive" "an archived work-record log naming the runs directory is history, not drift"
+assert_not_contains "$mixed" "evidence/run1" "a captured evidence log naming the runs directory is history, not drift"
 assert_contains "$mixed" "scripts/other.sh" "control: a source file naming it next to the archive is still reported"
 
 finalize_test

@@ -5930,7 +5930,7 @@ function runQualification(options) {
   if (options.plan) return runPlanDryRun(options);
   if (role === 'consult' || role === 'discuss') {
     // Live administration wiring (Board authorization 2026-08-28, see
-    // evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md
+    // docs/plans/evidence/2026-08-28-consult-discuss-qualify/PROPOSAL.md
     // "Board decision — 2026-08-28 (authorization)"). The kernel itself
     // enforces the --execute spend guard, seal verification, and the
     // identity-bound transport requirement — see runConsultDiscussQualification.

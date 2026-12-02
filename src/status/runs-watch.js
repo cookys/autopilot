@@ -481,6 +481,7 @@ function createWatcher({
   const logFile = path.join(autopilotHome, 'review', key, 'live', 'watcher.log');
 
   let scope = scopeFromCwd(cwd);
+  const cwdIdentity = scope.repo_identity; // the repo the cwd is actually in, even when --project names another key
   if (scope.project_key !== key) scope = { repo_identity: null, project_key: key };
   let identity = scope.repo_identity;
   // The directory the watcher's git calls run in: the MAIN checkout derived from the repo identity, not the cwd it was started in. A watcher
@@ -490,11 +491,11 @@ function createWatcher({
 
   const costs = createCostReader(env);
   const brainSpend = createBrainSpendReader(env);
-  const sidecarArgs = { runsDir, key, getIdentity: () => identity, writeAtomic, safeSegment, log: (m) => log(m) };
+  const sidecarArgs = { runsDir, key, getIdentity: () => identity, getFallbackIdentity: () => cwdIdentity, writeAtomic, safeSegment, log: (m) => log(m) };
   const decisionsSidecar = createDecisionsPublisher(sidecarArgs); // WATCH-B: <scope>.decisions.json
   const foremanSidecar = createForemanPublisher({ ...sidecarArgs, live, dispatchRunsDir: manifestDirOf(env) }); // WATCH-B: <scope>.foreman.json
   const qcFact = createQcPublisher({ ...sidecarArgs, repo: cwd }); // stage-graph P7c: <project_key>.qc.json
-  const loadSourceSidecar = createLoadSourcePublisher({ live, env, repoDir: path.resolve(__dirname, '..', '..'), writeAtomic, log: (m) => log(m) }); // P7b: <live>/load-source.json
+  const loadSourceSidecar = createLoadSourcePublisher({ live, env, sessionId, repoDir: path.resolve(__dirname, '..', '..'), writeAtomic, log: (m) => log(m) }); // P7b: <live>/load-source.json; sessionId = declared-seat-profile trust (01M8V347W)
   const reviewSidecar = createReviewPublisher({ runsDir, key, live, env, getIdentity: () => identity, writeAtomic, log: (m) => log(m) }); // P7d: <project_key>.review.json
   const residueSidecar = createResiduePublisher({ runsDir, key, repo: () => repoDir(), writeAtomic, log: (m) => log(m), now }); // P7 D3: <project_key>.residue.json (async scan, 60 s throttle)
   const spendHistory = createSpendHistoryPublisher({ live, writeAtomic, log: (m) => log(m) }); // follow-up C: <live>/runs/spend-history.json (host-wide, one sample per 15 min, 48 h)

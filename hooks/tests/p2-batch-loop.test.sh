@@ -60,7 +60,7 @@ assert_eq "$(grep -c ' MODEL .* claude-haiku-5-5$' "$R55/invocation.log")" 6 "MO
 node "$WRAP" --audit --manifest "$MAN_M55" --run-dir "$R55" --clone "$CLONE" --wrapper-file "$WRAP" >"$TEST_TMP/r55-audit.out" 2>&1; assert_eq "$?" 0 "haiku-5-5 batch: audit OK ($(head -c 150 "$TEST_TMP/r55-audit.out"))"
 # the preregistrations of the batches stay in step with the wrapper and with their own manifest: wrapper hash, generated appendix,
 # seeded order, and every hash prefix, cost cap, probe cost, model name and seed in the text against the manifest of the same batch
-EVD="$REPO_ROOT/docs/plans/evidence"
+EVD="$REPO_ROOT/evidence"
 prereg_in_step() { # <dir> <foreign dir>... -> prints ok or the first problems
   node -e '
 const fs=require("fs"),c=require("crypto"),path=require("path");const [d,src,...foreign]=process.argv.slice(1);

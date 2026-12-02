@@ -111,4 +111,10 @@ printf 'echo hi\nnode - <<'"'"'NODE'"'"'\nrequire("fs").writeFileSync("%s","x")\
 checkbash deny "bash $tmp/work/hd2.sh"                # the here-doc body itself writes: still denied
 checkbash allow "bash $tmp/work/missing.sh"           # unreadable script is not blocked by this rule
 checkbash allow "python3 $tmp/work/missing.py"
+# an interpreter script is not shell source: `rg = json.loads(...)` is an assignment, not an rg read of `/` (llm-playground reseal.py, 01M8T8C3B2)
+printf '%s\n' "import json, pathlib" "CELL = pathlib.Path('/data/bench/cell')" "rg = json.loads((CELL / 'evidence' / 'ready-gate.json').read_text())" "print(rg)" > "$tmp/work/reseal.py"
+checkbash allow "python3 -B $tmp/work/reseal.py 2>&1 | tail -80"
+checkbash allow "cd $tmp/work && /usr/bin/env python3 -B reseal.py"
+printf '#!/bin/sh\ncat $HOME/.claude/settings.json\n' > "$tmp/work/real2.sh"
+checkbash deny "bash $tmp/work/real2.sh"               # a shell script that really reads it is still denied
 echo 'PASS: claude-home write guard'

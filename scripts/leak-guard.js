@@ -458,9 +458,9 @@ function revertCandidates(root, o, head) {
     const parents = log[i + 1].trim() ? log[i + 1].trim().split(/\s+/) : [];
     const body = log[i + 2];
     if (!sha || parents.length > 1 || !body.includes(`${REVERT_TRAILER}:`)) continue;
-    const rv = body.match(/^This reverts commit ([0-9a-f]{7,40})\.\s*$/m);
+    const rv = body.match(/^This reverts commit ([0-9a-f]{7,64})\.\s*$/m);
     const parsed = spawnSync('git', ['interpret-trailers', '--parse'], { cwd: root, input: body, encoding: 'utf8' });
-    const tr = parsed.status === 0 ? (parsed.stdout || '').match(new RegExp(`^${REVERT_TRAILER}:\\s*([0-9a-f]{7,40})\\s*$`, 'm')) : null;
+    const tr = parsed.status === 0 ? (parsed.stdout || '').match(new RegExp(`^${REVERT_TRAILER}:\\s*([0-9a-f]{7,64})\\s*$`, 'm')) : null;
     if (!rv || !tr) continue;
     const a = resolveCommit(root, rv[1]);
     if (!a || a !== resolveCommit(root, tr[1])) continue;
@@ -486,7 +486,7 @@ function blameFile(root, head, file, lines) {
   const map = new Map();
   if (r.status !== 0) return map;
   for (const l of (r.stdout || '').split('\n')) {
-    const m = l.match(/^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$/);
+    const m = l.match(/^([0-9a-f]{64}|[0-9a-f]{40}) \d+ (\d+)(?: \d+)?$/);
     if (m) map.set(parseInt(m[2], 10), m[1]);
   }
   return map;

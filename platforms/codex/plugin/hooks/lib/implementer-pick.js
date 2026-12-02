@@ -7,14 +7,14 @@
 // No network: no endpoint probe and no grok live probe. Only a measured reading counts as headroom.
 const fs = require('fs');
 const paceSelect = require('../../scripts/pace-select.js');
-const { SEEN_AT_FRESH_MS } = require('../../scripts/lib/pace-reading.js');
 const { checkLane, loadPolicy, loadLanes } = require('../../scripts/lib/data-class-policy.js');
 const { BARRED_FAMILIES, familyOf } = require('../../scripts/lib/cn-model-dispatch-gate.js');
 
 const PREFERENCE = ['grok', 'codex', 'agy'];
 // Runners scripts/dispatch-author.sh can run from a plain command (endpoint seats are not offered here).
 const RAIL_RUNNERS = new Set(['grok', 'codex', 'agy', 'cursor', 'kimi']);
-const MEASURED = new Set(['fresh', 'stale_recent']);
+// capacity itself treats a reading older than 60 minutes as unknown.
+const PACE_MAX_AGE_MS = 60 * 60 * 1000;
 
 // effort to pass for a runner; null = pass no --effort.
 function effortFor(runner, model) {
@@ -44,7 +44,7 @@ function readPace(env, now) {
   if (!read.ok) throw new Error(`pace reading ${read.status}`);
   const pace = read.pace;
   const at = pace && pace.generated_at;
-  if (pace.stale === true || (at && !(now - Date.parse(at) <= SEEN_AT_FRESH_MS))) {
+  if (pace.stale === true || !(now - Date.parse(at) <= PACE_MAX_AGE_MS)) {
     throw new Error(`pace reading stale (generated_at ${at || 'none'})`);
   }
   return pace;
@@ -105,7 +105,13 @@ function pickImplementer({ lane, env = process.env, now = new Date() }) {
         env: { ...env, AUTOPILOT_GROK_PROBE: 'off' },
         now,
       });
-      if (result.engine === key && MEASURED.has(result.status) && Number.isFinite(result.used_pct)) {
+      const row = (pace.rows || []).find((r) => r && r.pool === result.pool);
+      const shortUsed = row?.five_hour?.used_pct;
+      if (result.engine === key && shortUsed >= (roles.PACE_CEILING_PCT ?? 85)) {
+        skipped.push(`${key}: 5-hour window used ${shortUsed}%`);
+        continue;
+      }
+      if (result.engine === key && result.status === 'fresh' && Number.isFinite(result.used_pct)) {
         const reading = `${key}: pool ${result.pool} used ${result.used_pct}% (expected ${result.expected_pct ?? 'unknown'}%, `
           + `resets ${result.reset_at ?? 'unknown'}, ${result.status} reading, pace ${pace.generated_at ?? 'undated'}); `
           + `qualified by ${result.qualified_source}`;

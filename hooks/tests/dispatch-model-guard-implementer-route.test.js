@@ -172,6 +172,26 @@ t('pool: private lane excludes a restricted engine that has headroom', () => {
   assert.ok(/kimi: data-class refuses/.test(block), block);
   assert.ok(block.includes('sonnet (FALLBACK'), block);
 });
+t('pool: an exhausted 5-hour window skips the engine', () => {
+  const file = paceFile('five-hour', { 'grok-cli': 20, 'codex A': 6 });
+  const pace = JSON.parse(fs.readFileSync(file, 'utf8'));
+  pace.rows[0].five_hour = { used_pct: 100, state: 'exhausted' };
+  fs.writeFileSync(file, JSON.stringify(pace));
+  const out = routeFor({}, { env: { AUTOPILOT_PACE_FILE: file } });
+  assert.ok(out.includes('grok: 5-hour window used 100%') && out.includes('--runner codex'), out);
+});
+
+t('pool: a reading older than 60 minutes or undated claims no headroom', () => {
+  const old = paceFile('hour-old', { 'grok-cli': 18 }, new Date(Date.now() - 2 * 3600 * 1000));
+  const aged = routeFor({}, { env: { AUTOPILOT_PACE_FILE: old } });
+  assert.ok(aged.includes('pace reading stale') && aged.includes('FALLBACK'), aged);
+  const undated = JSON.parse(fs.readFileSync(old, 'utf8'));
+  delete undated.generated_at;
+  fs.writeFileSync(old, JSON.stringify(undated));
+  const none = routeFor({}, { env: { AUTOPILOT_PACE_FILE: old } });
+  assert.ok(none.includes('FALLBACK'), none);
+});
+
 t('pool: missing, stale or unread reading claims no headroom', () => {
   const missing = routeFor({}, { env: { AUTOPILOT_PACE_FILE: path.join(sandbox, 'absent.json') } });
   assert.ok(missing.includes('pool not read: pace reading missing'), missing);

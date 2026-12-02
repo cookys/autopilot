@@ -510,3 +510,57 @@ test('negative control: a quoted mention in grep or echo single quotes is not a 
   assert.equal(rows.length, 0);
   assert.equal(fs.existsSync(path.join(home, 'unresolved.jsonl')), false);
 });
+
+test('assignments and command prefixes in any order still reach the gate', () => {
+  const statics = [
+    "FOO=1 command fleet send a/b/c 'body'",
+    "command -- fleet send a/b/c 'body'",
+    "command FOO=1 fleet send a/b/c 'body'",
+    "FOO=1 command -- fleet send a/b/c 'body'",
+    "command -- FOO=1 fleet send a/b/c 'body'",
+    "BAR=2 command -- FOO=1 fleet send a/b/c 'body'",
+  ];
+  for (const command of statics) {
+    const { home, rows } = bashGate(command);
+    assert.equal(rows.length, 1, command);
+    assert.equal(metaOf(rows[0]).to, 'a/b/c', command);
+    assert.equal(metaOf(rows[0]).content, 'body', command);
+    assert.equal(fs.existsSync(path.join(home, 'unresolved.jsonl')), false, command);
+  }
+});
+
+function assertUnresolvedMention(command) {
+  const { home, r, rows } = bashGate(command, { GATE_EXIT: '3', GATE_STDERR: 'rejected by gate\n' });
+  assert.equal(r.stdout, '', command);
+  assert.equal(rows.length, 0, command);
+  const raw = fs.readFileSync(path.join(home, 'unresolved.jsonl'), 'utf8').trim();
+  const lines = raw.split('\n');
+  assert.ok(lines.length >= 1, command);
+  for (const line of lines) {
+    const row = JSON.parse(line);
+    assert.equal(row.event, 'unresolved_body', command);
+    assert.ok(row.to === null || typeof row.to === 'string', command);
+  }
+}
+
+test('unparsed process substitution logs unresolved_body and does not block', () => {
+  assertUnresolvedMention("cat <(fleet send a/b/c 'body')");
+});
+
+test('unparsed parameter expansion logs unresolved_body and does not block', () => {
+  assertUnresolvedMention("unset x; printf '%s' \"${x:-$(fleet send a/b/c 'body')}\"");
+});
+
+test('unquoted heredoc body with a command substitution logs unresolved_body', () => {
+  assertUnresolvedMention("cat <<EOF\n$(fleet send a/b/c 'body')\nEOF");
+  assertUnresolvedMention("cat <<EOF\n`fleet send a/b/c 'body'`\nEOF");
+  assertUnresolvedMention("cat <<EOF\n$(fleet reply m1 'body')\nEOF");
+});
+
+test('negative control: a quoted heredoc with the same body logs nothing', () => {
+  const command = "cat <<'EOF'\n$(fleet send a/b/c 'body')\n`fleet send a/b/c 'body'`\nEOF";
+  const { home, r, rows } = bashGate(command, { GATE_EXIT: '3', GATE_STDERR: 'rejected by gate\n' });
+  assert.equal(r.stdout, '');
+  assert.equal(rows.length, 0);
+  assert.equal(fs.existsSync(path.join(home, 'unresolved.jsonl')), false);
+});

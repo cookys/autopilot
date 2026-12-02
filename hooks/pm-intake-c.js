@@ -271,7 +271,69 @@ function skipParen(s, i) {
 // Unquoted then/do/else/{ and the command-position prefixes if/while/until/elif/
 // time/command/! are syntax, not the command name.
 // Output redirections and their targets are not message words.
-const FLEET_LEADING = new Set(['then', 'do', 'else', '{', 'if', 'while', 'until', 'elif', 'time', 'command', '!']);
+// `command` and its `--` are stripped with assignments in classifyFleet, in any
+// order. They are not syntax words here, so `command --` stays paired.
+const FLEET_LEADING = new Set(['then', 'do', 'else', '{', 'if', 'while', 'until', 'elif', 'time', '!']);
+
+function mentionsFleetCall(text) {
+  return /(^|[^A-Za-z0-9_/])fleet[ \t]+(send|reply)([^A-Za-z0-9_]|$)/.test(text);
+}
+
+function pushUnresolvedRaw(calls, text) {
+  if (!mentionsFleetCall(text)) return;
+  const reply = /(^|[^A-Za-z0-9_/])fleet[ \t]+reply([^A-Za-z0-9_]|$)/.test(text);
+  const send = /(^|[^A-Za-z0-9_/])fleet[ \t]+send([^A-Za-z0-9_]|$)/.test(text);
+  calls.push({
+    tool: send || !reply ? 'send' : 'reply',
+    fyi: false,
+    to: null,
+    messageId: null,
+    content: '',
+    unresolved: true,
+  });
+}
+
+// Heredoc bodies are data. Only unquoted expansions run: $(...), ${...}, and backticks.
+// A literal `fleet send` line in the body is not an execution.
+function scanUnparsedExpansions(calls, text) {
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '\\') { i += 2; continue; }
+    if (text[i] === '`') {
+      const start = i + 1;
+      i += 1;
+      while (i < text.length && text[i] !== '`') {
+        if (text[i] === '\\') i += 2;
+        else i += 1;
+      }
+      pushUnresolvedRaw(calls, text.slice(start, i));
+      if (i < text.length) i += 1;
+      continue;
+    }
+    if (text[i] === '$' && text[i + 1] === '(') {
+      const span = skipParen(text, i + 1);
+      pushUnresolvedRaw(calls, text.slice(i + 2, span.closed ? span.end - 1 : span.end));
+      i = span.end;
+      continue;
+    }
+    if (text[i] === '$' && text[i + 1] === '{') {
+      const start = i + 1;
+      let depth = 0;
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === '{') depth += 1;
+        else if (text[i] === '}') {
+          depth -= 1;
+          if (depth === 0) { i += 1; break; }
+        }
+        i += 1;
+      }
+      pushUnresolvedRaw(calls, text.slice(start, i));
+      continue;
+    }
+    i += 1;
+  }
+}
 
 function parseFleetCalls(command) {
   const calls = [];
@@ -333,6 +395,27 @@ function parseFleetCalls(command) {
     if (inner) calls.push(...parseFleetCalls(inner));
     i = span.end;
   };
+  // ${...} is not parsed. A fleet call in the raw text is unresolved, not skipped.
+  const takeBraceExpansion = () => {
+    const start = i;
+    let depth = 0;
+    while (i < command.length) {
+      if (command[i] === '{') depth += 1;
+      else if (command[i] === '}') {
+        depth -= 1;
+        if (depth === 0) { i += 1; break; }
+      }
+      i += 1;
+    }
+    pushUnresolvedRaw(calls, command.slice(start, i));
+  };
+  const takeProcessSubst = () => {
+    const open = i;
+    const span = skipParen(command, i);
+    const inner = command.slice(open + 1, span.closed ? span.end - 1 : span.end);
+    pushUnresolvedRaw(calls, inner);
+    i = span.end;
+  };
   const takeBacktick = () => {
     i += 1;
     const start = i;
@@ -346,14 +429,17 @@ function parseFleetCalls(command) {
   const consumeHeredocBodies = (from) => {
     let j = from;
     for (const delim of heredocDelims) {
+      const body = [];
       while (j < command.length) {
         const nl = command.indexOf('\n', j);
         const raw = command.slice(j, nl < 0 ? command.length : nl);
         const line = delim.stripTabs ? raw.replace(/^\t+/, '') : raw;
         if (line === delim.text) { j = nl < 0 ? command.length : nl + 1; break; }
+        body.push(raw);
         if (nl < 0) { j = command.length; break; }
         j = nl + 1;
       }
+      if (!delim.literal) scanUnparsedExpansions(calls, body.join('\n'));
     }
     heredocDelims.length = 0;
     return j;
@@ -386,10 +472,8 @@ function parseFleetCalls(command) {
         markDynamic();
         i += 1;
         if (command[i] === '(') takeParenSubst();
-        else if (command[i] === '{') {
-          while (i < command.length && command[i] !== '}') i += 1;
-          if (i < command.length) i += 1;
-        } else {
+        else if (command[i] === '{') takeBraceExpansion();
+        else {
           while (i < command.length && /[A-Za-z0-9_]/.test(command[i])) i += 1;
         }
         continue;
@@ -415,10 +499,8 @@ function parseFleetCalls(command) {
       markDynamic();
       i += 1;
       if (command[i] === '(') takeParenSubst();
-      else if (command[i] === '{') {
-        while (i < command.length && command[i] !== '}') i += 1;
-        if (i < command.length) i += 1;
-      } else {
+      else if (command[i] === '{') takeBraceExpansion();
+      else {
         while (i < command.length && /[A-Za-z0-9_]/.test(command[i])) i += 1;
       }
       continue;
@@ -442,6 +524,11 @@ function parseFleetCalls(command) {
     }
     if (c === '<') {
       flushWord();
+      if (command[i + 1] === '(') {
+        i += 1;
+        takeProcessSubst();
+        continue;
+      }
       if (command[i + 1] === '<' && command[i + 2] !== '<') {
         heredoc = true;
         let j = i + 2;
@@ -449,15 +536,17 @@ function parseFleetCalls(command) {
         if (stripTabs) j += 1;
         while (j < command.length && /[ \t]/.test(command[j])) j += 1;
         let delim = '';
+        let literal = false;
         if (command[j] === "'" || command[j] === '"') {
           const q = command[j];
+          literal = q === "'";
           j += 1;
           while (j < command.length && command[j] !== q) { delim += command[j]; j += 1; }
           if (j < command.length) j += 1;
         } else {
           while (j < command.length && !/[\s|&;()<>]/.test(command[j])) { delim += command[j]; j += 1; }
         }
-        heredocDelims.push({ text: delim, stripTabs });
+        heredocDelims.push({ text: delim, stripTabs, literal });
         i = j;
         continue;
       }
@@ -467,6 +556,12 @@ function parseFleetCalls(command) {
       continue;
     }
     if (c === '>') {
+      if (command[i + 1] === '(' && word === '') {
+        flushWord();
+        i += 1;
+        takeProcessSubst();
+        continue;
+      }
       if (!wordQuoted && !wordDynamic && /^\d+$/.test(word)) word = '';
       else flushWord();
       i += 1;
@@ -523,8 +618,18 @@ function classifyFleet(words, flags) {
       i += 1;
     }
   };
-  takeAssign();
-  if (words[i] && !words[i].dynamic && words[i].text === 'env') { i += 1; takeAssign(); }
+  // Assignments, `env`, and `command` / `command --` may mix. Stop at the real command.
+  for (;;) {
+    takeAssign();
+    const w = words[i];
+    if (w && !w.dynamic && w.text === 'env') { i += 1; continue; }
+    if (w && !w.dynamic && w.text === 'command') {
+      i += 1;
+      if (words[i] && !words[i].dynamic && words[i].text === '--') i += 1;
+      continue;
+    }
+    break;
+  }
   const cmd = words[i];
   if (!cmd || cmd.dynamic) return null;
   if (!(cmd.text === 'fleet' || cmd.text.endsWith('/fleet'))) return null;

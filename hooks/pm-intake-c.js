@@ -6,6 +6,13 @@
  * mcp__fleet__task_comment and the text contains `ruling` or one of go / 凍結 /
  * 核准, and when Bash runs `open-decision.js close`.
  *
+ * When `$PM_DECISION_GATE` is set (PM seat only), a `mcp__fleet__send`,
+ * `mcp__fleet__reply`, or a Bash `fleet send` / `fleet reply` is normalized and
+ * handed to that script (`send --meta <json>`, body on stdin) before the checks
+ * below. Exit 3 denies with the script's stderr. Exit 0 continues. Anything else
+ * fails open with one stderr line. Unset leaves this hook exactly as before.
+ * The script is the only judge of the values; this file does not validate them.
+ *
  * Plan text = message text plus `git -C $PM_PLAN_REPO show <sha>:<path>` for every
  * path@sha (`[\w./-]+@[0-9a-f]{7,40}`) in the message. A quoted ref that cannot
  * be read blocks.
@@ -34,9 +41,14 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { spawnSync } = require('child_process');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
+
+const GATE_TIMEOUT_MS = 5000;
+const RECENT_TIMEOUT_MS = 3000;
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 
@@ -217,8 +229,457 @@ function noteConstraintsFailOpen(reason) {
   process.stderr.write(`pm-intake-c: fail-open: ${reason}\n`);
 }
 
+function firstString(obj, keys) {
+  for (const key of keys) {
+    if (typeof obj[key] === 'string') return obj[key];
+  }
+  return '';
+}
+
+function markerValues(content) {
+  const out = { ref: null, evidence: null, disposition: null };
+  const re = /\[(ref|evidence|disposition):([^\s\]]+)\]/g;
+  let m;
+  while ((m = re.exec(content))) {
+    if (out[m[1]] === null) out[m[1]] = m[2];
+  }
+  return out;
+}
+
+function skipParen(s, i) {
+  let depth = 0;
+  let q = null;
+  for (; i < s.length; i += 1) {
+    const c = s[i];
+    if (q === "'") { if (c === "'") q = null; continue; }
+    if (q === '"') {
+      if (c === '\\') { i += 1; continue; }
+      if (c === '"') q = null;
+      continue;
+    }
+    if (c === "'") { q = "'"; continue; }
+    if (c === '"') { q = '"'; continue; }
+    if (c === '(') depth += 1;
+    else if (c === ')') { depth -= 1; if (depth === 0) return { end: i + 1, closed: true }; }
+  }
+  return { end: s.length, closed: false };
+}
+
+// Static words of one shell command string. A `$`, backtick, heredoc, stdin pipe
+// or input redirect marks the fleet body unresolved; it does not decide whether a
+// marker value is valid. Subshells and command substitutions are scanned too.
+// Unquoted then/do/else/{ and the command-position prefixes if/while/until/elif/
+// time/command/! are syntax, not the command name.
+// Output redirections and their targets are not message words.
+const FLEET_LEADING = new Set(['then', 'do', 'else', '{', 'if', 'while', 'until', 'elif', 'time', 'command', '!']);
+
+function parseFleetCalls(command) {
+  const calls = [];
+  const words = [];
+  let word = '';
+  let wordDynamic = false;
+  let wordQuoted = false;
+  let quote = null;
+  let piped = false;
+  let heredoc = false;
+  let redirect = false;
+  let commandPosition = true;
+  let subshell = 0;
+  let expectRedirectTarget = false;
+  const heredocDelims = [];
+  let i = 0;
+
+  const flushWord = () => {
+    if (word === '' && !wordDynamic) {
+      if (wordQuoted) {
+        wordQuoted = false;
+        if (expectRedirectTarget) expectRedirectTarget = false;
+        else commandPosition = false;
+      }
+      return;
+    }
+    const text = word;
+    const dynamic = wordDynamic;
+    const quoted = wordQuoted;
+    word = '';
+    wordDynamic = false;
+    wordQuoted = false;
+    if (expectRedirectTarget) {
+      expectRedirectTarget = false;
+      return;
+    }
+    if (commandPosition && !dynamic && !quoted && FLEET_LEADING.has(text)) return;
+    words.push({ text, dynamic });
+    commandPosition = false;
+  };
+  const finish = (nextPiped) => {
+    const unclosed = quote !== null;
+    flushWord();
+    const call = classifyFleet(words, { piped, heredoc, redirect, unclosed });
+    if (call) calls.push(call);
+    words.length = 0;
+    quote = null;
+    heredoc = false;
+    redirect = false;
+    piped = nextPiped;
+    commandPosition = true;
+    expectRedirectTarget = false;
+  };
+  const markDynamic = () => { wordDynamic = true; };
+  const takeParenSubst = () => {
+    const open = i;
+    const span = skipParen(command, i);
+    const inner = command.slice(open + 1, span.closed ? span.end - 1 : span.end);
+    if (inner) calls.push(...parseFleetCalls(inner));
+    i = span.end;
+  };
+  const takeBacktick = () => {
+    i += 1;
+    const start = i;
+    while (i < command.length && command[i] !== '`') i += 1;
+    const inner = command.slice(start, i);
+    if (inner) calls.push(...parseFleetCalls(inner));
+    if (i < command.length) i += 1;
+  };
+  // A heredoc body begins at the newline, so later commands on the introducer
+  // line stay commands. Bodies are read in the order the operators appeared.
+  const consumeHeredocBodies = (from) => {
+    let j = from;
+    for (const delim of heredocDelims) {
+      while (j < command.length) {
+        const nl = command.indexOf('\n', j);
+        const raw = command.slice(j, nl < 0 ? command.length : nl);
+        const line = delim.stripTabs ? raw.replace(/^\t+/, '') : raw;
+        if (line === delim.text) { j = nl < 0 ? command.length : nl + 1; break; }
+        if (nl < 0) { j = command.length; break; }
+        j = nl + 1;
+      }
+    }
+    heredocDelims.length = 0;
+    return j;
+  };
+
+  while (i < command.length) {
+    const c = command[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+      else word += c;
+      i += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '\\' && i + 1 < command.length) {
+        const nxt = command[i + 1];
+        if ("$`\"\\\n".includes(nxt)) {
+          if (nxt !== '\n') word += nxt;
+          i += 2;
+          continue;
+        }
+      }
+      if (c === '"') { quote = null; i += 1; continue; }
+      if (c === '`') {
+        markDynamic();
+        takeBacktick();
+        continue;
+      }
+      if (c === '$') {
+        markDynamic();
+        i += 1;
+        if (command[i] === '(') takeParenSubst();
+        else if (command[i] === '{') {
+          while (i < command.length && command[i] !== '}') i += 1;
+          if (i < command.length) i += 1;
+        } else {
+          while (i < command.length && /[A-Za-z0-9_]/.test(command[i])) i += 1;
+        }
+        continue;
+      }
+      word += c;
+      i += 1;
+      continue;
+    }
+    if (c === '\\' && i + 1 < command.length) {
+      if (command[i + 1] === '\n') { i += 2; continue; }
+      word += command[i + 1];
+      i += 2;
+      continue;
+    }
+    if (c === "'") { quote = "'"; wordQuoted = true; i += 1; continue; }
+    if (c === '"') { quote = '"'; wordQuoted = true; i += 1; continue; }
+    if (c === '`') {
+      markDynamic();
+      takeBacktick();
+      continue;
+    }
+    if (c === '$') {
+      markDynamic();
+      i += 1;
+      if (command[i] === '(') takeParenSubst();
+      else if (command[i] === '{') {
+        while (i < command.length && command[i] !== '}') i += 1;
+        if (i < command.length) i += 1;
+      } else {
+        while (i < command.length && /[A-Za-z0-9_]/.test(command[i])) i += 1;
+      }
+      continue;
+    }
+    if (c === '(' && word === '' && expectRedirectTarget) {
+      expectRedirectTarget = false;
+      takeParenSubst();
+      continue;
+    }
+    if (c === '(' && commandPosition && word === '') {
+      subshell += 1;
+      i += 1;
+      continue;
+    }
+    if (c === ')' && subshell > 0) {
+      flushWord();
+      finish(false);
+      subshell -= 1;
+      i += 1;
+      continue;
+    }
+    if (c === '<') {
+      flushWord();
+      if (command[i + 1] === '<' && command[i + 2] !== '<') {
+        heredoc = true;
+        let j = i + 2;
+        const stripTabs = command[j] === '-';
+        if (stripTabs) j += 1;
+        while (j < command.length && /[ \t]/.test(command[j])) j += 1;
+        let delim = '';
+        if (command[j] === "'" || command[j] === '"') {
+          const q = command[j];
+          j += 1;
+          while (j < command.length && command[j] !== q) { delim += command[j]; j += 1; }
+          if (j < command.length) j += 1;
+        } else {
+          while (j < command.length && !/[\s|&;()<>]/.test(command[j])) { delim += command[j]; j += 1; }
+        }
+        heredocDelims.push({ text: delim, stripTabs });
+        i = j;
+        continue;
+      }
+      redirect = true;
+      if (command[i + 1] === '<') i += 2;
+      else i += 1;
+      continue;
+    }
+    if (c === '>') {
+      if (!wordQuoted && !wordDynamic && /^\d+$/.test(word)) word = '';
+      else flushWord();
+      i += 1;
+      if (command[i] === '>' || command[i] === '&' || command[i] === '|') i += 1;
+      expectRedirectTarget = true;
+      continue;
+    }
+    if (c === '\n' && heredocDelims.length) {
+      i = consumeHeredocBodies(i + 1);
+      finish(false);
+      continue;
+    }
+    if (c === '\n' || c === ';') { finish(false); i += 1; continue; }
+    if (c === '&') {
+      if (command[i + 1] === '&') { finish(false); i += 2; continue; }
+      if (command[i + 1] === '>') {
+        flushWord();
+        i += 2;
+        if (command[i] === '>') i += 1;
+        expectRedirectTarget = true;
+        continue;
+      }
+      finish(false);
+      i += 1;
+      continue;
+    }
+    if (c === '|') {
+      if (command[i + 1] === '|') { finish(false); i += 2; continue; }
+      finish(true);
+      i += 1;
+      continue;
+    }
+    if (c === ' ' || c === '\t' || c === '\r') { flushWord(); i += 1; continue; }
+    if (c === '#' && word === '') {
+      while (i < command.length && command[i] !== '\n') i += 1;
+      continue;
+    }
+    word += c;
+    i += 1;
+  }
+  finish(false);
+  return calls;
+}
+
+function classifyFleet(words, flags) {
+  let i = 0;
+  let fyi = false;
+  const takeAssign = () => {
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].text)) {
+      if (!words[i].dynamic) {
+        const eq = words[i].text.indexOf('=');
+        if (words[i].text.slice(0, eq) === 'FLEET_FYI' && words[i].text.slice(eq + 1) === '1') fyi = true;
+      }
+      i += 1;
+    }
+  };
+  takeAssign();
+  if (words[i] && !words[i].dynamic && words[i].text === 'env') { i += 1; takeAssign(); }
+  const cmd = words[i];
+  if (!cmd || cmd.dynamic) return null;
+  if (!(cmd.text === 'fleet' || cmd.text.endsWith('/fleet'))) return null;
+  const sub = words[i + 1];
+  if (!sub || sub.dynamic || (sub.text !== 'send' && sub.text !== 'reply')) return null;
+  const tool = sub.text;
+  i += 2;
+  const bools = tool === 'send' ? new Set(['--force-new', '--expects-reply', '--as-cli']) : new Set(['--as-cli']);
+  const valued = tool === 'send' ? new Set(['--priority', '--executors']) : new Set(['--priority']);
+  const positionals = [];
+  let grammarBad = false;
+  for (; i < words.length; i += 1) {
+    const w = words[i];
+    if (!w.dynamic && w.text === '--') { positionals.push(...words.slice(i + 1)); break; }
+    if (!w.dynamic && w.text.startsWith('-') && w.text.length > 1) {
+      if (bools.has(w.text)) continue;
+      if (valued.has(w.text)) {
+        i += 1;
+        if (i >= words.length) grammarBad = true;
+        continue;
+      }
+      grammarBad = true;
+      continue;
+    }
+    positionals.push(w);
+  }
+  const head = positionals[0];
+  const bodyWords = positionals.slice(1);
+  const headText = head && !head.dynamic ? head.text : null;
+  const unresolved = flags.piped || flags.heredoc || flags.redirect || flags.unclosed || grammarBad || bodyWords.some((w) => w.dynamic);
+  return {
+    tool,
+    fyi,
+    to: tool === 'send' ? headText : null,
+    messageId: tool === 'reply' ? headText : null,
+    content: bodyWords.map((w) => w.text).join(' '),
+    unresolved,
+  };
+}
+
+let recentCache = null;
+function senderOf(messageId) {
+  if (!messageId) return null;
+  if (!recentCache) {
+    const bin = process.env.PM_FLEET_BIN || 'fleet';
+    const r = spawnSync(bin, ['recent', '--json'], { encoding: 'utf8', timeout: RECENT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 });
+    recentCache = [];
+    if (!r.error && r.status === 0) {
+      try {
+        const parsed = JSON.parse(r.stdout);
+        if (parsed && Array.isArray(parsed.messages)) recentCache = parsed.messages;
+      } catch { /* not found → to null */ }
+    }
+  }
+  const hit = recentCache.find((m) => m && m.message_id === messageId);
+  return hit && typeof hit.from === 'string' ? hit.from : null;
+}
+
+function unresolvedLogPath() {
+  if (process.env.PM_UNRESOLVED_BODY_LOG) return process.env.PM_UNRESOLVED_BODY_LOG;
+  const base = process.env.XDG_STATE_HOME || path.join(process.env.HOME || '.', '.local', 'state');
+  return path.join(base, 'autopilot', 'unresolved-body.jsonl');
+}
+
+function logUnresolved(input, call, command) {
+  const row = {
+    ts: new Date().toISOString(),
+    event: 'unresolved_body',
+    session_id: input && input.session_id ? input.session_id : null,
+    tool: call.tool,
+    to: call.to,
+    command_sha256: crypto.createHash('sha256').update(String(command)).digest('hex'),
+  };
+  const file = unresolvedLogPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+}
+
+function gateMeta(call) {
+  const marks = markerValues(call.content);
+  return {
+    tool: call.tool,
+    to: call.to,
+    content: call.content,
+    fyi: call.fyi === true,
+    ref: marks.ref,
+    evidence: marks.evidence,
+    disposition: marks.disposition,
+  };
+}
+
+function runSendGate(meta) {
+  const script = process.env.PM_DECISION_GATE;
+  if (!script || !fs.existsSync(script)) {
+    process.stderr.write(`pm-intake-c: fail-open: decision gate missing: ${script || '(unset)'}\n`);
+    return null;
+  }
+  const args = [script, 'send', '--meta', JSON.stringify(meta)];
+  if (process.env.PM_DECISION_OPS_LOG) args.push('--ops-log', process.env.PM_DECISION_OPS_LOG);
+  if (meta.ref) args.push('--ref', meta.ref);
+  const r = spawnSync('python3', args, {
+    input: meta.content,
+    encoding: 'utf8',
+    timeout: GATE_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  });
+  if (r.error) {
+    const why = r.error.code === 'ETIMEDOUT' ? `timeout > ${GATE_TIMEOUT_MS}ms` : r.error.message;
+    process.stderr.write(`pm-intake-c: fail-open: decision gate ${why}\n`);
+    return null;
+  }
+  if (r.status === 0) return null;
+  if (r.status === 3) return deny(String(r.stderr || '').replace(/\n$/, ''));
+  process.stderr.write(`pm-intake-c: fail-open: decision gate exit ${r.status === null ? `signal ${r.signal}` : r.status}\n`);
+  return null;
+}
+
+// PM seat + PM_DECISION_GATE only. Returns a deny, or null to continue.
+function decisionGate(input) {
+  if (!process.env.PM_DECISION_GATE) return null;
+  recentCache = null;
+  const name = input && input.tool_name;
+  const ti = input && input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  let calls = [];
+  let command = null;
+  if (name === 'mcp__fleet__send' || name === 'mcp__fleet__reply') {
+    const tool = name === 'mcp__fleet__send' ? 'send' : 'reply';
+    calls = [{
+      tool,
+      fyi: ti.fyi === true,
+      to: tool === 'send' && typeof ti.to === 'string' ? ti.to : null,
+      messageId: tool === 'reply' && typeof ti.message_id === 'string' ? ti.message_id : null,
+      content: firstString(ti, ['content', 'text', 'message', 'body']),
+      unresolved: false,
+    }];
+  } else if (name === 'Bash' && typeof ti.command === 'string') {
+    command = ti.command;
+    calls = parseFleetCalls(command);
+  } else return null;
+  for (const call of calls) {
+    if (call.tool === 'reply') call.to = senderOf(call.messageId);
+    if (call.unresolved) {
+      logUnresolved(input, call, command);
+      continue;
+    }
+    const decision = runSendGate(gateMeta(call));
+    if (decision) return decision;
+  }
+  return null;
+}
+
 function evaluate(input) {
   if (resolveFleetSeat(input) !== 'pm') return null;
+  const gated = decisionGate(input);
+  if (gated) return gated;
   const message = messageText(input);
   if (!triggered(input, message)) return null;
   const file = process.env.PM_CONSTRAINTS_FILE;
@@ -295,4 +756,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { evaluate, parseConstraints };
+module.exports = { evaluate, parseConstraints, parseFleetCalls, gateMeta };

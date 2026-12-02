@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "artifact_type": "plan_review_artifact",
+  "ticket": "01M8TEEHX79WWNAPFFXK16BWA1",
+  "logical_plan_id": "fleet-stage-graph-binding-trio-2026-12-03",
+  "session_id": "trio-run-flow",
+  "session_key": "608296a31c1c5848357e82a00ce529f1dc5c0a8bda86cd890ea3412851283ad0",
+  "generation": 2,
+  "verdict": "READY",
+  "semantic_verdict": "READY",
+  "terminal": true,
+  "policy_reason": "generation_cap_repair_recheck_passed",
+  "rubric_sha256": "b547c7c557f601d27553820cadbaf8955881e144ee435f0c47cf2a7df8510e1f",
+  "manifest_sha256": "08fa608940a012560da449895942f3cd1d97114525148dd664183115c29c03ba",
+  "context_sha256": null,
+  "plan_sha256": "366f930eef65ae9cf2567ab48c590aad25fcb80935686195001947ded9d961c8",
+  "plan_path": "project/plans/2026-11-19-fleet-stage-graph-binding.md",
+  "plan_git_blob_sha": "a74313d0bf4cae01a4cfea726fbdd3bb1bf62071",
+  "repo_head_sha": "144b6e8389cc7984000a8a68efba1c1f21b668ed",
+  "plan_dirty_vs_head": false,
+  "growth_ratio": {
+    "numerator": 18257,
+    "denominator": 17995
+  },
+  "growth_warning": false,
+  "transport_status": "complete",
+  "attempts": [
+    {
+      "seat_id": "astra",
+      "target_id": "astra",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "codex",
+          "model": "gpt-6-astra",
+          "operation": "plan-review",
+          "request_digest": "96c1fa9eb1e2beafd787f8171a18f6e9457861398992c8526ff5f2b3c5036c4c"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "a4d9a8e6d0524e9d87832a9ecf645d6d1ca2c55eb1cedf8fec4a53d8693a7dbd",
+          "stderr_sha256": "eabc7572e848b78f7af6932ce5790ed9a7d88eccb2a8145af10c781c97f719ef"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-codex-Fs5e0U/stdout",
+          "digest": "a4d9a8e6d0524e9d87832a9ecf645d6d1ca2c55eb1cedf8fec4a53d8693a7dbd"
+        },
+        "receipt_digest": "9e6b0364ee540a6604a997ba4c4b944e399ca1dc2993aac32170a6fb6d42aaff"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 33161,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    },
+    {
+      "seat_id": "opus",
+      "target_id": "opus",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "claude-native",
+          "model": "claude-opus-5-5",
+          "operation": "plan-review",
+          "request_digest": "2af986c7fe8109aa84917b73958ae5bc875234a37f9ad798d5f0137f2e9b065c"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "da23ce8183a960d7fa036f9e3f9ea0b07184db749cd28b62218339f7a9b0cc7b",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-log-OBktbG",
+          "digest": "da23ce8183a960d7fa036f9e3f9ea0b07184db749cd28b62218339f7a9b0cc7b"
+        },
+        "receipt_digest": "9cdc1177acf022543058e94ed3066958fb8202603282eb4518a0a272078973e5"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 221044,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    },
+    {
+      "seat_id": "hydrogen",
+      "target_id": "hydrogen",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "agy",
+          "model": "gemini-4-hydrogen-high",
+          "operation": "plan-review",
+          "request_digest": "eb90513fe8260e7d8e36785fece2af39e9de8eed39172f27a672b724f0ce85ed"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "90f8a1bad1afcae2e4da84daa9e4c627c51feeec4b243ae8580ab66222202c5b",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-log-hjtox2",
+          "digest": "90f8a1bad1afcae2e4da84daa9e4c627c51feeec4b243ae8580ab66222202c5b"
+        },
+        "receipt_digest": "b0e4b1839281f97dc435e8b0d828478d269be505767bfd66dc27894ba317d123"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 143563,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    }
+  ],
+  "substitutions": [],
+  "reviewer_verdicts": [
+    {
+      "seat_id": "astra",
+      "target_id": "astra",
+      "family": "openai",
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "verdict": "CONDITIONAL"
+    },
+    {
+      "seat_id": "opus",
+      "target_id": "opus",
+      "family": "anthropic",
+      "runner": "claude-native",
+      "model": "claude-opus-5-5",
+      "verdict": "CONDITIONAL"
+    },
+    {
+      "seat_id": "hydrogen",
+      "target_id": "hydrogen",
+      "family": "google",
+      "runner": "agy",
+      "model": "gemini-4-hydrogen-high",
+      "verdict": "CONDITIONAL"
+    }
+  ],
+  "panel_change": {
+    "reason": "PM ruling 01M8W93K8FSCWN9EJS5JA3DS4X: generation-1 seats without a qualification record do not count; reseated on scorecard reviewer-qualified engines",
+    "previous_panel": [
+      "fable",
+      "astra",
+      "neon"
+    ],
+    "new_panel": [
+      "astra",
+      "opus",
+      "hydrogen"
+    ],
+    "generation": 2,
+    "at": "2026-12-02T21:09:30.344Z"
+  },
+  "findings": [],
+  "backlog_candidates": [],
+  "accepted_blocker_count": 0,
+  "repair_authorized": false,
+  "next_generation": null,
+  "reviewed_at": "2026-12-02T21:19:48.078Z",
+  "usage": null,
+  "duration_ms": 25024,
+  "recheck": {
+    "status": "passed",
+    "blocker_count": 10,
+    "seat": {
+      "id": "recheck_astra",
+      "family": "openai",
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "effort": "low"
+    },
+    "excluded_seats": [
+      {
+        "seat_id": "recheck_opus",
+        "family": "anthropic"
+      }
+    ],
+    "results": [
+      {
+        "id": "1b6fd8b0dea6168355522992c77e8006411bbcf9d7c6f6a79844152e987778c8",
+        "status": "fixed",
+        "reason": "Courier independently retrieves PM rulings, requires explicit authorization of the task and repaired blob for Branch B, and defines refusal codes and negative controls."
+      },
+      {
+        "id": "fea33d11a2bf3b4cf94aa6dacad788e1aee6f462354a3d14d1cea6ca6edb9a53",
+        "status": "fixed",
+        "reason": "Row 7 specifies post-finish validation with completed reviewer results bound to the selected merge head and derived base, warning codes, and negative controls."
+      },
+      {
+        "id": "9872823e5dfd71930a23726e6e5606e3d0b69e168033b5cda260aa11a522a8b4",
+        "status": "fixed",
+        "reason": "The plan consistently states parseSizeTag already exists on develop and assigns only the Risk carrier follow-up to P3 with matching scope paths."
+      },
+      {
+        "id": "4e4185ab44488c53ef3a3d625867ab81a4f5923a283d5af6ca2881dab5475c02",
+        "status": "fixed",
+        "reason": "Marker urgency requires both ! and Risk: low, with P3 and shared P2 controls preserving pre-merge review when Risk: low is absent."
+      },
+      {
+        "id": "21c95ab23fc006a93768b865e8dc57b146e85035da6cdb0d85150210e36f9899",
+        "status": "fixed",
+        "reason": "Both ruling paths require fleet retrieval, directory-resolved PM authorship, task and SHA authorization, named refusal codes, and invented-id and wrong-task controls."
+      },
+      {
+        "id": "969f7e19d5491f39d45b8e3d07c8b506ebf2c76a665c7eead21b3f51b83c635d",
+        "status": "fixed",
+        "reason": "Finish derives tip from the selected merge, validates any supplied tip and ledger head, and includes deleted-branch and older-head fixtures."
+      },
+      {
+        "id": "2774861239310941eefd1833ce3100f5879699ba7c7d456a267ccbd25d82766e",
+        "status": "fixed",
+        "reason": "P1 acceptance explicitly requires the four negative controls of section (d), each red then green."
+      },
+      {
+        "id": "8d0a3e48d6313e9887d95df9fea4ee3897683472df2768c0de99c5831cb86eda",
+        "status": "fixed",
+        "reason": "Dispatch size and M+ Plan checks explicitly never degrade and P6a includes a stale-export missing-Plan refusal control."
+      },
+      {
+        "id": "89430198b9c4352c15964e54d8eae74c8f011b8dd2e2c4e690287f9462226b76",
+        "status": "fixed",
+        "reason": "Commit-based plan references, historical blob selection through tip, stable reviewed bindings, courier plan_blob updates, and independently fetched rulings resolve the binding conflicts."
+      },
+      {
+        "id": "561464a1080a3c2269193630ac279e04a767fc9c318fd64fc3d23e68d0dccafb",
+        "status": "fixed",
+        "reason": "Section (a) explicitly requires both ! and Risk: low for marker urgency, keeping urgent high-risk tasks on the normal walk."
+      }
+    ],
+    "not_fixed_ids": [],
+    "error": null,
+    "attempts": [
+      {
+        "seat_id": "recheck_astra",
+        "attempt": 1,
+        "usage": null,
+        "duration_ms": 25024,
+        "outcome": "answered"
+      }
+    ],
+    "usage": null,
+    "duration_ms": 25024,
+    "source_artifact_sha256": "ae5bb1f76f9dd36aba7ce1c501e2b962bcc2729872e4c8a82e21aaee84ea6d3b"
+  },
+  "qualification_basis": "名冊目前無 plan-review 角色，依 PM 01M8W9X4RV 以 reviewer 紀錄認定"
+}

@@ -16,6 +16,8 @@ export AUTOPILOT_RUNS_WATCH_AUTOSTART=0
 STUBLOG="$TEST_TMP/fleet.log"; : > "$STUBLOG"
 cat > "$TEST_TMP/fleet" <<'STUB'
 #!/bin/sh
+# close --dispatched reads the task back (fleet task show): the stub answers every id as a running task
+if [ "$1 $2" = "task show" ]; then printf '{"task_id":"%s","state":"running"}\n' "$3"; exit 0; fi
 printf '%s\n' "$*" >> "$STUBLOG"
 if [ -n "$STUB_FAIL" ]; then echo "stub: courier down" >&2; exit 3; fi
 exit 0

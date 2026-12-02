@@ -9,7 +9,13 @@ export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 unset AUTOPILOT_ROOT_RUN_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_PARENT_SESSION_ID
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/modes"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export AUTOPILOT_RUNS_WATCH_AUTOSTART=0
-printf '#!/bin/sh\nexit 0\n' > "$TEST_TMP/fleet"; chmod +x "$TEST_TMP/fleet"; export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet"
+cat > "$TEST_TMP/fleet" <<'STUB'
+#!/bin/sh
+# close --dispatched reads the task back (fleet task show): the stub answers every id as a running task
+if [ "$1 $2" = "task show" ]; then printf '{"task_id":"%s","state":"running"}\n' "$3"; exit 0; fi
+exit 0
+STUB
+chmod +x "$TEST_TMP/fleet"; export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet"
 OD="$REPO_ROOT/scripts/open-decision.js"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 mkrepo() { rm -rf "$1" 2>/dev/null; mkdir -p "$1"; $GIT -C "$1" init -q; $GIT -C "$1" commit -q --allow-empty -m base; }

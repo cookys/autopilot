@@ -573,6 +573,11 @@ function findCard(cwd, id, opts) {
   const hitsIn = (dir) => (siblingCloseSearch ? siblingHitsForClose(dir, id, ownIn(dir)) : ownIn(dir));
   let hits = hitsIn(cwd);
   if (!hits.length && strayFallbackCwd) hits = hitsIn(strayFallbackCwd);
+  const live = (list) => list.some((h) => !isClosedEntry(h.e));
+  if (siblingCloseSearch && strayFallbackCwd && hits.length && !live(hits)) { // only closed copies here: a live card in the fallback wins
+    const stray = hitsIn(strayFallbackCwd);
+    if (live(stray)) hits = stray;
+  }
   const w = pickCards(hits)[0];
   if (!w) return null;
   if (opts && opts.all) return { file: w.file, entry: w.e };

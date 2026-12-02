@@ -163,4 +163,41 @@ fs.writeFileSync(dir + "/sib.json", JSON.stringify({ session_id: "sib", level: n
 OUT="$(cd "$R" && AUTOPILOT_SESSION_ID=sib node "$OD" close --id "$ID" --withdraw 'stop' --by ns/cc/exec--claude 2>"$TEST_TMP/stray.err")"
 assert_contains "$OUT" "withdrawn $ID" "fallback repo search includes its sibling ledgers"
 assert_eq "closed" "$(status_of "$SIB" "$ID")" "stray sibling file status closed"
+# The primary (marker) repo holds only a closed copy: the live card in the fallback repo wins.
+new_repo
+ID="$(open_one 'Q-PRIMARY-CLOSED?')"
+OWN="$(D)/$(ls "$(D)")"
+node -e '
+const fs = require("fs");
+const { scopeFromCwd } = require(process.argv[1] + "/src/status/project-key");
+const [, src, mark] = process.argv.slice(1);
+const v = JSON.parse(fs.readFileSync(src, "utf8"));
+const sc = scopeFromCwd(mark);
+v.project_key = sc.project_key; v.repo_identity = sc.repo_identity; v.root_run_id = null;
+for (const e of v.decisions) e.status = "closed";
+fs.mkdirSync(mark + "/.git/autopilot/decisions", { recursive: true });
+fs.writeFileSync(mark + "/.git/autopilot/decisions/" + sc.project_key + ".json", JSON.stringify(v));
+' "$REPO_ROOT" "$OWN" "$MARK"
+OUT="$(cd "$R" && AUTOPILOT_SESSION_ID=sib node "$OD" close --id "$ID" --withdraw 'stop' --by ns/cc/exec--claude 2>"$TEST_TMP/pc.err")"
+assert_contains "$OUT" "withdrawn $ID" "closed primary copy does not hide the live fallback card"
+assert_eq "closed" "$(status_of "$OWN" "$ID")" "fallback ledger closed"
+
+# Ambiguity inside the fallback directory refuses and writes nothing.
+new_repo
+ID="$(open_one 'Q-FALLBACK-AMBIG?')"
+OWN="$(D)/$(ls "$(D)")"
+node -e '
+const fs = require("fs"), path = require("path");
+const src = process.argv[1];
+const v = JSON.parse(fs.readFileSync(src, "utf8"));
+v.project_key = "f0d7511aa63b7218"; v.repo_identity = "git-common-dir:/old/path/.git"; v.root_run_id = "job-1-ab12";
+fs.writeFileSync(path.join(path.dirname(src), "f0d7511aa63b7218--job-1-ab12.json"), JSON.stringify(v));
+' "$OWN"
+SIB="$(D)/f0d7511aa63b7218--job-1-ab12.json"
+S1="$(sha "$OWN")"; S2="$(sha "$SIB")"
+EC=0
+(cd "$R" && AUTOPILOT_SESSION_ID=sib node "$OD" close --id "$ID" --withdraw 'stop' --by ns/cc/exec--claude >/dev/null 2>"$TEST_TMP/fa.err") || EC=$?
+assert_eq "2" "$EC" "ambiguity inside the fallback directory exits 2"
+assert_eq "$S1" "$(sha "$OWN")" "fallback own ledger byte-unchanged"
+assert_eq "$S2" "$(sha "$SIB")" "fallback sibling ledger byte-unchanged"
 finalize_test

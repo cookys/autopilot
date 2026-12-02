@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { createWatcher } = require('../src/status/runs-watch');
 const { scopeFromCwd } = require('../src/status/project-key');
-const { buildDecisionsSidecar } = require('../src/status/decisions-sidecar');
+const { buildDecisionsSidecar, createDecisionsPublisher } = require('../src/status/decisions-sidecar');
 const { buildForemanActivity } = require('../src/status/foreman-activity');
 
 const REPO_ROOT = path.join(__dirname, '..');
@@ -109,6 +109,36 @@ test('D1 default ledger rows of the root reach <scope>.decisions.json; schema va
     assert.ok(s.rows.every((r) => r.source === 'ledger_default' && typeof r.at === 'string'));
     assert.equal(validate('decisions-sidecar', s, c.base), '');
   } finally { c.cleanup(); }
+});
+
+test('D9 a watcher whose cwd repo does not match --project still publishes (fallback common dir, 01M8V347W)', () => {
+  const c = mk();
+  try {
+    writeLedger(defaultLedger(c), [lrow(c, { decision_id: 'fallback-row', root_run_id: null })]);
+    const foreignKey = '0123456789abcdef'; // a key no fixture repo carries
+    const w = createWatcher({ key: foreignKey, env: c.env, cwd: c.repo, collect: () => c.runs, now: () => c.now, render: null });
+    const r = w.tick();
+    assert.equal(r.error, undefined);
+    const file = path.join(c.live, 'runs', `${foreignKey}.decisions.json`);
+    assert.ok(fs.existsSync(file), 'the sidecar is published from the cwd repo despite the key mismatch');
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(s.scope.project_key, foreignKey);
+    assert.equal(s.scope.repo_identity, c.scope.repo_identity, 'the fallback claims the cwd repo identity, so its ledger rows match');
+    assert.deepEqual(s.rows.map((x) => x.decision_id), ['fallback-row']);
+  } finally { c.cleanup(); }
+});
+
+test('D10 a publisher with no resolvable repo logs instead of failing silently (01M8V347W)', () => {
+  const lines = [];
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rws-d10-')), 'runs');
+  fs.mkdirSync(out, { recursive: true });
+  const p = createDecisionsPublisher({
+    runsDir: out, key: '0123456789abcdef', getIdentity: () => null, getFallbackIdentity: () => null,
+    writeAtomic: (f, t) => fs.writeFileSync(f, t), safeSegment: (s) => s, log: (m) => lines.push(m),
+  });
+  p.publish({ runs: [], roots: [] });
+  assert.equal(fs.readdirSync(out).length, 0, 'nothing is written');
+  assert.ok(lines.some((m) => m.includes('no resolvable repo')), `the failure is logged: ${lines.join(' | ')}`);
 });
 
 test('D2 negative controls: other root, other repo, root-less rows and another root work-order ledger are not this scope', () => {

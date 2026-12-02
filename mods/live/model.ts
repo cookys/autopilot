@@ -1086,6 +1086,15 @@ function parseLookTarget(v: unknown): LookTarget | null {
 // `awaiting` returns the answered cards that still wait on the operator's own step (status awaiting_operator_action) with their operator_steps
 // (scripts/open-decision.js `open --operator-step`), apart from `open`: they are never a question.
 export type DurableAwaiting = { id: string; title: string | null; question: string; operator_steps: string[] }
+// The session marker's repo_root, when it is a usable absolute path (the same shape scripts/session-mode.js mints
+// and open-decision's cardRepoMismatch already trusts). The pane's durable decisions read falls back to it when the
+// session cwd sits outside the marker repo: a session resumed from another directory must still read the cards of
+// the repo its marker names (01M8V347W).
+export function markerRepoRootOf(marker: unknown): string | null {
+  if (!isObject(marker)) return null
+  const r = (marker as Json).repo_root
+  return typeof r === 'string' && r.startsWith('/') ? r : null
+}
 function parseOperatorSteps(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.trim() !== '').map(s => s.trim()) : []
 }

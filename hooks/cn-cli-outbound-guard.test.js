@@ -123,3 +123,28 @@ test('non-Bash tools, empty input and garbage input pass silently', () => {
   assert.equal(spawnSync('node', [HOOK], { input: '', encoding: 'utf8' }).status, 0);
   assert.equal(spawnSync('node', [HOOK], { input: '{nope', encoding: 'utf8' }).status, 0);
 });
+
+// BL-0542 (tightening only): a call inside a double-quoted substitution runs, so it is blocked.
+test('a real call inside a double-quoted substitution is blocked, also when its end is uncertain', () => {
+  blocked(run(`echo "$(kimi -p ${IP})"`));
+  blocked(run(`echo "\`kimi -p ${IP}\`"`));
+  blocked(run(`echo "$(echo "$(kimi -p ${IP})")"`));
+  blocked(run(`echo "$((kimi -p ${IP}); true)"`));
+  blocked(run(`echo "$(date # )\nkimi -p ${IP})"`));
+  blocked(run(`echo "$(date # don't\nkimi -p ${IP})"`));
+  blocked(run(`echo "\`date # don't\nkimi -p ${IP}\`"`));
+  blocked(run(`echo "$(case x in x) kimi -p ${IP};; esac)"`));
+  blocked(run(`echo "\`echo \\\`kimi -p ${IP}\\\`\`"`));
+});
+
+// A `#` is never treated as a comment: guessing wrong would drop a command that runs.
+test('a call is not lost behind a # or a substitution', () => {
+  blocked(run(`echo $(printf x)#; kimi -p ${IP}`));
+  blocked(run(`echo x #; kimi -p ${IP}`));
+  blocked(run(`echo "\`date # don't\n\`"; kimi -p ${IP}`));
+  blocked(run(`X=$(date +%s) kimi -p ${IP}`));
+});
+
+test('a single-quoted substitution is literal text', () => {
+  allowed(run(`echo '$(kimi -p ${IP})'`));
+});

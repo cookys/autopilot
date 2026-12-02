@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0552 -->
+<!-- next-id: BL-0553 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2681,3 +2681,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: BL-0507 收尾 2026-12-03
 - **Pointer**: none
+
+### long-call 守門漏掉省略 timeout 的長測試指令
+- **Id**: BL-0552
+- **Status**: open
+- **Since**: 2026-12-02
+- **Origin**: self
+- **Problem**: Minor：hooks/_shared/long-call.js 只擋明寫 timeout 大於 60000 的 Bash；省略 timeout 的長測試指令仍可讓基礎席前景卡到預設逾時。
+- **Impact**: 基礎席可能整段回合被一條長測試指令卡住，守門不會提示。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: Minor，t3 backreview 2026-12-03
+- **Pointer**: none
+- **Context**: 建議只擋「省略 timeout 且看起來是測試或檢查」的指令（判斷可沿用 bash-test-timeout-guard 的偵測）。來源 .autopilot/backreview/2026-12-03/t3.disposition.md。

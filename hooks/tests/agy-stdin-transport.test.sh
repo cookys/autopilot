@@ -337,4 +337,89 @@ assert_contains "$(rail_text htrk)" "$TRUNCMSG" "hetero 97652 tokens: reason sur
 assert_contains "$(rail_text ltrkseat)$(cat "$R/ltrk.out")" "$TRUNCMSG" "loop 97652 tokens: reason surfaced"
 assert_not_contains "$(cat "$R/ltrk.out")" '"reviewed": 1' "loop 97652 tokens: seat not counted as reviewed"
 
+# BL-0253: SUCCESS result then the child never exits. Grace is short; every call is under timeout.
+BL="$TEST_TMP/bl0253"
+mkdir -p "$BL"
+cat > "$BL/success-hang.sh" << 'EOF'
+#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"ok-answer"}}'
+exec sleep 25
+EOF
+chmod +x "$BL/success-hang.sh"
+timeout 20 node "$HELPER" run --exit-grace-ms 200 --prompt-file "$PF" -- "$BL/success-hang.sh" >"$BL/s.out" 2>"$BL/s.err"
+rc=$?
+assert_eq "0" "$rc" "BL-0253 SUCCESS hang exits 0"
+assert_eq "ok-answer" "$(cat "$BL/s.out")" "BL-0253 SUCCESS hang response on stdout"
+assert_contains "$(cat "$BL/s.err")" "forced_exit" "BL-0253 SUCCESS hang forced_exit on stderr"
+
+cat > "$BL/ignore-term.js" << 'EOF'
+#!/usr/bin/env node
+'use strict';
+process.stdin.resume();
+process.stdout.write('{"event":"result","result":{"status":"SUCCESS","response":"term-ok"}}\n');
+process.on('SIGTERM', function () {});
+process.on('SIGINT', function () {});
+setTimeout(function () { process.exit(0); }, 25000);
+EOF
+chmod +x "$BL/ignore-term.js"
+timeout 20 node "$HELPER" run --exit-grace-ms 200 --prompt-file "$PF" -- node "$BL/ignore-term.js" >"$BL/t.out" 2>"$BL/t.err"
+rc=$?
+assert_eq "0" "$rc" "BL-0253 stub ignoring SIGTERM still exits 0"
+assert_eq "term-ok" "$(cat "$BL/t.out")" "BL-0253 ignore SIGTERM response"
+assert_contains "$(cat "$BL/t.err")" "forced_exit" "BL-0253 ignore SIGTERM forced_exit"
+
+cat > "$BL/error-hang.sh" << 'EOF'
+#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"nope"}}'
+exec sleep 25
+EOF
+chmod +x "$BL/error-hang.sh"
+timeout 3 node "$HELPER" run --exit-grace-ms 200 --prompt-file "$PF" -- "$BL/error-hang.sh" >"$BL/e.out" 2>"$BL/e.err"
+rc=$?
+assert_eq "124" "$rc" "BL-0253 ERROR result hang is not killed"
+assert_not_contains "$(cat "$BL/e.err")" "forced_exit" "BL-0253 ERROR hang no forced_exit"
+
+cat > "$BL/noresult-hang.sh" << 'EOF'
+#!/bin/sh
+cat >/dev/null
+exec sleep 25
+EOF
+chmod +x "$BL/noresult-hang.sh"
+timeout 3 node "$HELPER" run --exit-grace-ms 200 --prompt-file "$PF" -- "$BL/noresult-hang.sh" >"$BL/n.out" 2>"$BL/n.err"
+rc=$?
+assert_eq "124" "$rc" "BL-0253 no result hang is not killed"
+assert_not_contains "$(cat "$BL/n.err")" "forced_exit" "BL-0253 no result no forced_exit"
+
+cat > "$BL/empty-hang.sh" << 'EOF'
+#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":""}}'
+exec sleep 25
+EOF
+chmod +x "$BL/empty-hang.sh"
+timeout 20 node "$HELPER" run --exit-grace-ms 200 --prompt-file "$PF" -- "$BL/empty-hang.sh" >"$BL/m.out" 2>"$BL/m.err"
+rc=$?
+assert_eq "1" "$rc" "BL-0253 SUCCESS empty response hang exits 1"
+assert_contains "$(cat "$BL/m.err")" "agy_empty_response" "BL-0253 empty response reason"
+
+timeout 20 node "$HELPER" run --text-compat --exit-grace-ms 200 --prompt-file "$PF" -- "$BL/success-hang.sh" >"$BL/c.out" 2>"$BL/c.err"
+rc=$?
+assert_eq "0" "$rc" "BL-0253 text-compat SUCCESS hang exits 0"
+assert_eq "$(printf '%s\n' ok-answer)" "$(cat "$BL/c.out")" "BL-0253 text-compat response"
+assert_contains "$(cat "$BL/c.err")" "forced_exit" "BL-0253 text-compat forced_exit"
+
+cat > "$BL/exit7-pipe-held.sh" << 'EOF'
+#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"ok-answer"}}'
+sleep 5 &
+exit 7
+EOF
+chmod +x "$BL/exit7-pipe-held.sh"
+timeout 20 node "$HELPER" run --exit-grace-ms 200 --prompt-file "$PF" -- "$BL/exit7-pipe-held.sh" >"$BL/x.out" 2>"$BL/x.err"
+rc=$?
+assert_eq "7" "$rc" "BL-0253 own non-zero exit is never rewritten to 0"
+
 finalize_test

@@ -50,6 +50,12 @@
 //   Exit codes:  0  SUCCESS — stdout carries `result.response` (--emit response, default) or the
 //                   `result` object as one JSON line (--emit envelope: the legacy
 //                   `--output-format json` envelope shape dispatch-status.js --agy-envelope reads)
+//                   A newline-terminated SUCCESS result followed by a hang is not a lost answer:
+//                   after --exit-grace-ms (positive integer, default 30000) one stderr line
+//                   `forced_exit` is written, the child is SIGTERM'd and SIGKILL'd 2000 ms later
+//                   (stdout destroyed in case a grandchild holds the pipe), and the stream is
+//                   handled as agy exit 0 (the checks below still apply). A SIGTERM, SIGINT or
+//                   SIGHUP received by this process and forwarded is never rewritten into that 0.
 //                1  `result.status` ERROR, or no `result` event at all — reason on stderr
 //                   (the rails already treat any non-zero runner exit as their engine failure)
 //                N  agy itself exited non-zero (N, passed through; stdout stays empty)
@@ -209,8 +215,38 @@ function parseStream(text, env = process.env) {
   return { ok: true, result, note: 'agy emitted no usage (neither a per-step usage event nor result.usage.input_tokens); the token-ceiling check was skipped (only the empty-response and byte-cap checks apply)' };
 }
 
+// One complete NDJSON line whose result.status is SUCCESS. Each line is parsed once.
+function resultLineIsSuccess(lineBuf) {
+  const t = lineBuf.toString('utf8').trim();
+  if (!t || t.charCodeAt(0) !== 123) return false;
+  let ev;
+  try { ev = JSON.parse(t); } catch (_e) { return false; }
+  return !!(ev && ev.event === 'result' && ev.result && typeof ev.result === 'object' && ev.result.status === 'SUCCESS');
+}
+
+// Byte-linear scan. 0x0A never occurs inside a UTF-8 character, so a line or a multibyte
+// character split across chunks stays in `pending` until the newline byte arrives.
+function createResultWatch() {
+  let pending = Buffer.alloc(0);
+  let seen = false;
+  return {
+    push(chunk) {
+      if (seen) return true;
+      const buf = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      let start = 0;
+      for (let p = 0; p < buf.length; p++) {
+        if (buf[p] !== 0x0a) continue;
+        if (resultLineIsSuccess(buf.subarray(start, p))) { seen = true; break; }
+        start = p + 1;
+      }
+      if (!seen) pending = Buffer.from(buf.subarray(start));
+      return seen;
+    },
+  };
+}
+
 function usage(msg) {
-  process.stderr.write(`agy-stream-json.js: ${msg}\nusage: agy-stream-json.js run [--prompt-file F] [--prefix TEXT] [--emit response|envelope] -- <agy cmd...>\n`);
+  process.stderr.write(`agy-stream-json.js: ${msg}\nusage: agy-stream-json.js run [--prompt-file F] [--prefix TEXT] [--emit response|envelope] [--exit-grace-ms MS] [--text-compat] -- <agy cmd...>\n`);
   process.exit(2);
 }
 
@@ -220,9 +256,18 @@ function main(argv) {
   let prefix = '';
   let emit = 'response';
   let textCompat = false;
+  let exitGraceMs = 30000;
   let i = 1;
   for (; i < argv.length && argv[i] !== '--'; i += 2) {
     if (argv[i] === '--text-compat') { textCompat = true; i -= 1; continue; }
+    if (argv[i] === '--exit-grace-ms') {
+      const raw = argv[i + 1];
+      if (!/^[1-9][0-9]*$/.test(String(raw == null ? '' : raw)) || !Number.isSafeInteger(Number(raw))) {
+        usage('--exit-grace-ms wants a positive integer');
+      }
+      exitGraceMs = Number(raw);
+      continue;
+    }
     if (argv[i] === '--prompt-file') promptFile = argv[i + 1] || '';
     else if (argv[i] === '--prefix') prefix = argv[i + 1] || '';
     else if (argv[i] === '--emit') emit = argv[i + 1] || '';
@@ -255,19 +300,61 @@ function main(argv) {
   const line = prep.line;
   const child = spawn(cmd[0], [...cmd.slice(1), ...STREAM_FLAGS], { stdio: ['pipe', 'pipe', 'inherit'] });
   const chunks = [];
-  child.stdout.on('data', (d) => chunks.push(d));
+  const watch = createResultWatch();
+  let graceTimer = null;
+  let killTimer = null;
+  let closed = false;
+  let forcedExit = false;
+  let exitedByItself = false;
+  let forwardedSignal = false;
+  const clearTimers = () => {
+    if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+    if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+  };
+  const armGrace = () => {
+    if (forcedExit || closed) return;
+    if (graceTimer) clearTimeout(graceTimer);
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      if (closed || forcedExit) return;
+      // agy already exited (a grandchild only holds the pipe): its own exit code stands.
+      exitedByItself = child.exitCode !== null || child.signalCode !== null;
+      forcedExit = true;
+      process.stderr.write('agy-stream-json.js: forced_exit\n');
+      try { child.kill('SIGTERM'); } catch (_e) { /* gone */ }
+      killTimer = setTimeout(() => {
+        killTimer = null;
+        if (closed) return;
+        try { child.kill('SIGKILL'); } catch (_e) { /* gone */ }
+        try { child.stdout.destroy(); } catch (_e) { /* already closed */ }
+      }, 2000);
+    }, exitGraceMs);
+  };
+  child.stdout.on('data', (d) => {
+    chunks.push(d);
+    if (watch.push(d)) armGrace();
+  });
   child.stdin.on('error', () => {}); // agy may exit before reading everything: its exit code speaks
   child.stdin.end(line);
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-    process.on(sig, () => { try { child.kill(sig); } catch (_e) { /* gone */ } });
+    process.on(sig, () => {
+      forwardedSignal = true;
+      try { child.kill(sig); } catch (_e) { /* gone */ }
+    });
   }
   child.on('error', (e) => {
+    closed = true;
+    clearTimers();
     cleanupPromptFile();
     process.stderr.write(`agy-stream-json.js: cannot start ${cmd[0]}: ${e.message}\n`);
     process.exit(127);
   });
   child.on('close', (code, signal) => {
+    closed = true;
+    clearTimers();
     cleanupPromptFile();
+    // Own SIGTERM/SIGINT/SIGHUP was forwarded: do not rewrite that death into exit 0.
+    if (forcedExit && !exitedByItself && !forwardedSignal) code = 0;
     const exitCode = () => (code == null ? 128 + ({ SIGTERM: 15, SIGKILL: 9, SIGINT: 2, SIGHUP: 1 }[signal] || 1) : code);
     if (textCompat) { // --text-compat has ONE output rule, see textCompatClose
       const raw = Buffer.concat(chunks);

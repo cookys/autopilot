@@ -590,7 +590,11 @@ function run() {
           const rel = lib.lockStateFile(sf);
           try {
             const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
-            if (st && st.landFire) { delete st.landFire; st.lastT2Context = 0; st.lastT3Context = 0; fs.writeFileSync(sf, JSON.stringify(st)); } // step throttle restarts too: a still-high ctx fires again at once
+            let dirty = false;
+            if (st && st.landFire) { delete st.landFire; st.lastT2Context = 0; st.lastT3Context = 0; dirty = true; } // step throttle restarts too: a still-high ctx fires again at once
+            // A resumed conversation is not fresh, even if it closed before its first measurement.
+            if (st && st.freshStart && source === 'resume') { delete st.freshStart; dirty = true; }
+            if (dirty) fs.writeFileSync(sf, JSON.stringify(st));
           } finally { if (rel) { try { rel(); } catch { /* ignore */ } } }
         }
       } catch { /* best effort: the ctx threshold in the gate still applies */ }

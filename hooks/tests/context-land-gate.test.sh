@@ -370,6 +370,10 @@ reset; session_start resume; use_context 160000; rc="$(fire)"; out="$(stop)"
 reset; session_start startup; use_context 160000; fire >/dev/null; use_context 720000; rc="$(fire)"; out="$(stop)"
 [ "$rc" = 2 ] && has "$out" 'T3' && ok "(L5) fresh above T2 is still gated at T3" || bad "(L5) rc=$rc out=$out"
 
+# (L6) startup closed before any measurement, then resumed: the resumed session is not "fresh"
+reset; session_start startup; session_start resume; use_context 160000; rc="$(fire)"; out="$(stop)"
+[ "$rc" = 2 ] && has "$out" '"decision":"block"' && ok "(L6) startup then resume before the first measurement is gated" || bad "(L6) rc=$rc out=$out"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [context-land-gate]"; exit 0; }
 echo "FAIL [context-land-gate]"; exit 1

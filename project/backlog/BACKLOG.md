@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0549 -->
+<!-- next-id: BL-0550 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2893,4 +2893,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: date:2026-12-05
 - **Effort**: S
 - **Source**: PM 回覆
+- **Pointer**: none
+
+### dispatch-panel 的 codex 席逾時仍留不到原文
+- **Id**: BL-0549
+- **Status**: open
+- **Since**: 2026-12-02
+- **Origin**: self
+- **Problem**: dispatch-author.sh 寫完起始 manifest 後才把 codex 的原始輸出換檔,panel 逾時時讀到舊路徑;DISPATCH_QUIET 下起始行不印也留不到
+- **Impact**: codex 席逾時看不到半成品原文
+- **Trigger**: 2026-12-09
+- **Trigger-Type**: date:2026-12-09
+- **Effort**: XS
+- **Source**: 01M8VNHEEEMTK10SN3KTMTR22W 實作手讀碼回報,未實跑
 - **Pointer**: none

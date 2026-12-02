@@ -174,22 +174,24 @@ function denyReason(d) {
     + require('./gate-hint.js').gateHint('用 scripts/request-decision.js 把問題、選項與建議送 PM 裁決', 'docs/dev/decision-cli.md');
 }
 
-// PM seat: member part is pm--<engine>. The PM must not block on AskUserQuestion (it freezes the operator's input box).
-function isPmSeat(env) {
+// Decision and ops seats (pm, ops, hangar, updater, capacity; member part `<role>--<engine>`) never block on AskUserQuestion: it freezes
+// the operator's input box. They ignore AUTOPILOT_ASK_DECISION=off (that knob is for test seats only; PM ruling 2026-12-02, task 01M8T9SC6K).
+const NEVER_ASK_ROLES = /^(?:pm|ops|hangar|updater|capacity)--/;
+function isNeverAskSeat(env) {
   try {
-    return /^pm--/.test(memberOf(seatAddressOf(env)));
+    return NEVER_ASK_ROLES.test(memberOf(seatAddressOf(env)));
   } catch { return false; }
 }
 
-function denyReasonPm() {
-  return 'ask-guard: PM 席不得用 AskUserQuestion（會卡住操作員的輸入框）。請用 scripts/open-decision.js 開卡；'
+function denyReasonNeverAsk() {
+  return 'ask-guard: 決策席與維運席不得用 AskUserQuestion（會卡住操作員的輸入框）。請用 scripts/open-decision.js 開卡；'
     + '若卡進不了待決頁，就在回覆文字裡直接提問並結束這一輪。'
     + require('./gate-hint.js').gateHint('用 scripts/open-decision.js 開卡，不用阻塞式提問', 'docs/dev/decision-cli.md');
 }
 
 module.exports = {
-  isPmSeat,
-  denyReasonPm,
+  isNeverAskSeat,
+  denyReasonNeverAsk,
   seatAddressOf,
   memberOf,
   globMatch,

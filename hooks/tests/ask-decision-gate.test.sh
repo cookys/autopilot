@@ -113,6 +113,26 @@ export FLEET_ADDRESS=cookys/c4140/pm--claude
 expect_pm_deny "pm--claude (PM seat never blocks on AskUserQuestion)"
 export FLEET_ADDRESS=cookys/cookys-ctl/pm--codex
 expect_pm_deny "pm--codex (any pm-- member)"
+for seat in ops--claude hangar--claude updater--claude capacity--claude; do
+  export FLEET_ADDRESS=cookys/cookys-ctl/$seat
+  expect_pm_deny "$seat (decision/ops seats never block on AskUserQuestion)"
+done
+# B9: the never-ask seats ignore AUTOPILOT_ASK_DECISION=off; every other seat keeps the knob
+export AUTOPILOT_ASK_DECISION=off
+export FLEET_ADDRESS=cookys/cookys-ctl/pm--claude
+expect_pm_deny "pm--claude with AUTOPILOT_ASK_DECISION=off still denied"
+export FLEET_ADDRESS=cookys/cookys-ctl/ops--claude
+expect_pm_deny "ops--claude with AUTOPILOT_ASK_DECISION=off still denied"
+unset FLEET_ADDRESS
+before="$(entry_count "$REPO")"
+run_hook ask-decision.js "$(payload "$REPO")"
+assert_eq "" "$__RUN_STDOUT" "operator session with the knob off: left alone (no deny)"
+assert_eq "$before" "$(entry_count "$REPO")" "operator session with the knob off: writes no entry"
+export FLEET_ADDRESS=cookys/c4140/gpu-lead--claude
+run_hook ask-decision.js "$(payload "$REPO")"
+assert_eq "" "$__RUN_STDOUT" "gpu-lead with the knob off: left alone (knob still honoured for test seats)"
+unset AUTOPILOT_ASK_DECISION
+export FLEET_ADDRESS=cookys/c4140/pm--claude
 export FLEET_ADDRESS=cookys/c4140/glm-trial-x
 expect_allow "glm-trial-x (default allow list glob)"
 

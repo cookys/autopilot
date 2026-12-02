@@ -79,12 +79,15 @@ dispatch_brief_header_json() {
   return 0
 }
 
-# dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha] [brief-header-json]  prints `, "fleet_task": .., "pool": .., "commit": .., "brief_header": ..`
+# dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha] [brief-header-json]  prints `, "fleet_task": .., "pool": .., "commit": .., "brief_header": .., "endpoint": ..`
 # for the run manifest. commit is only known once the run ended (a 7-64 hex sha), else null.
+# endpoint is "<name>" when $3 matches ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, else null.
 dispatch_attr_fields() {
   local commit="null"
+  local endpoint="null"
   [[ "${4:-}" =~ ^[0-9a-f]{7,64}$ ]] && commit="\"$4\""
-  printf ', "fleet_task": %s, "pool": %s, "commit": %s, "brief_header": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit" "${5:-$(dispatch_brief_header_json "${1:-}")}"
+  [[ "${3:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] && endpoint="\"$3\""
+  printf ', "fleet_task": %s, "pool": %s, "commit": %s, "brief_header": %s, "endpoint": %s' "$(dispatch_fleet_task_json "${1:-}")" "$(dispatch_pool_json "${2:-}" "${3:-}")" "$commit" "${5:-$(dispatch_brief_header_json "${1:-}")}" "$endpoint"
   return 0
 }
 

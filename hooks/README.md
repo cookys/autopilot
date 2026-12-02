@@ -139,6 +139,7 @@ hooks/
   design-quality.js        # Tier B (opt-in)
   mcp-health.js            # Tier B (opt-in)
   per-turn-gate.js         # Tier B (opt-in) — Stop + SubagentStop: runs a configured verifier, or gate-verify.js for a worker-bound gate file, blocks up to N times per turn (BL-0055 phase 2, BL-0306 P2)
+  stop-aggregator.js       # Tier A (default-on) — Stop (M0): ONE registration that runs every blocking Stop hook (members in `stop-aggregator-lib.js`), merges their reasons (safety, then consistency), charges one block per actual stop, releases the 3rd Stop of an input (a new input or fleet wake-up recounts), fails open with a patrol notice, writes one audit row per decision (`AUTOPILOT_STOP_AUDIT`, default `~/.local/state/autopilot/stop-aggregator-audit.jsonl`)
   fleet-stop.js            # Tier B (opt-in) — Stop: pipes the payload to `fleet hook stop`, passthrough; exit 0 without fleet
   dispatch-model-guard.js  # Tier A (default-on since v2.35.15) — remind (deny→agent decides) on guarded expensive engine / omitted model
   version-drift-check.js   # Tier A (default-on, silent outside dev clone) — behind-upstream advisory (SessionStart)

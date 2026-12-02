@@ -572,66 +572,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/context-land-gate.js",
-            "timeout": 5,
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record operator-quote-source-guard owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate",
+            "timeout": 70,
             "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/inbox-drain-gate.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-stop.js",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/owner-question-guard.js"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-intake-b.js",
-            "timeout": 8,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js",
-            "timeout": 60
           }
         ]
       },
@@ -649,29 +592,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/askpm-remind.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/native-msg-record.js",
             "timeout": 5,
             "onFailure": "continue"
           }

@@ -60,3 +60,14 @@ test('hook-harness-matrix: an unparseable chain command exits non-zero instead o
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /cannot be parsed/);
 });
+
+test('M0: a stop-aggregator registration parses to its ordered members and is tagged chain: stop-aggregator', () => {
+  assert.deepEqual(
+    parseChainCommand('node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record pm-intake-b'),
+    { members: ['native-msg-record', 'pm-intake-b'], chain: 'stop-aggregator' },
+  );
+  // negative control: it is recognised by the executed script, not by a substring; an unreadable or empty registration throws
+  assert.equal(parseChainCommand('node /x/audit-log.js stop-aggregator.js'), null);
+  assert.throws(() => parseChainCommand('node /x/stop-aggregator.js'), /names no members/);
+  assert.throws(() => parseChainCommand('node /x/stop-aggregator.js a; b'), /shell syntax/);
+});

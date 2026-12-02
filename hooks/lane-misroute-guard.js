@@ -7,7 +7,8 @@
  * lane (scripts/lane-ownership.js, the same table the PM dispatch hook reads),
  * inject one line telling the seat to reply `misroute` with the owner and not
  * start. The seat's own lane is AUTOPILOT_LANE, else the basename of the
- * git toplevel of cwd without a `-dev` suffix.
+ * git toplevel of cwd without a `-dev` suffix. A pure factual question (ends
+ * with ?/？ and has no work-request wording) is not a dispatch of work: skipped.
  *
  * Off: AUTOPILOT_LANE_MISROUTE_GUARD=off. Fail-open: any error exits 0, no stdout.
  */
@@ -27,9 +28,21 @@ function ownLane(cwd) {
   return path.basename(r.stdout.trim()).replace(/-dev$/, '');
 }
 
+// Both required: ends with ?/？, and no work-request wording. Unsure means flag.
+function isPureFactualQuestion(body) {
+  const text = String(body).trim();
+  if (!/[?？]$/.test(text)) return false;
+  if (/請|幫|麻煩/.test(text.replace(/請問|請回答|請告訴|請確認/g, ''))) return false;
+  if (/能不能|能否|可不可以|可否|好嗎|好不好|行嗎/.test(text)) return false;
+  if (/可以[^?？]{0,40}(?:修|改|實作|新增|處理|做|寫|加)[^?？]{0,12}[嗎吗]/.test(text)) return false;
+  if (/修一下|改成|實作|新增|處理一下/.test(text)) return false;
+  return !/\b(?:please|can you|could you|fix|implement|add)\b/i.test(text);
+}
+
 function misroutes(prompt, lane, table) {
   const out = [];
   for (const m of prompt.matchAll(BLOCK_RE)) {
+    if (isPureFactualQuestion(m[1])) continue;
     const r = check(table, lane, m[1]);
     if (r.verdict === 'misroute') out.push(r);
   }

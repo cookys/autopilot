@@ -513,14 +513,15 @@ function readSiblingLedger(file) {
   }
 }
 
-// Hits for `id` in every other *.json of this decisions dir. Live copies under two project_keys (or one key whose
-// live files do not share a repo_identity, so they are not simple copies) refuse: exit 2, nothing written.
-function siblingHitsForClose(cwd, id) {
+// Hits for `id` in every other *.json of this decisions dir, merged with ownHits. Live copies under two
+// project_keys (own key counts; or one sibling key whose live files do not share a repo_identity) refuse.
+function siblingHitsForClose(cwd, id, ownHits) {
+  const kept = ownHits || [];
   const sf = scopeFile(cwd, null);
-  if (!sf) return [];
+  if (!sf) return kept;
   const own = new Set(listScopeFiles(sf.dir, sf.scope.project_key));
   let names = [];
-  try { names = fs.readdirSync(sf.dir); } catch (_error) { return []; }
+  try { names = fs.readdirSync(sf.dir); } catch (_error) { return kept; }
   const hits = [];
   for (const n of names.sort()) {
     if (!n.endsWith('.json')) continue;
@@ -535,8 +536,15 @@ function siblingHitsForClose(cwd, id) {
   const liveByKey = new Map();
   for (const h of hits) {
     if (isClosedEntry(h.e)) continue;
-    if (!liveByKey.has(h.project_key)) liveByKey.set(h.project_key, []);
-    if (!liveByKey.get(h.project_key).includes(h.file)) liveByKey.get(h.project_key).push(h.file);
+    const key = h.project_key;
+    if (!liveByKey.has(key)) liveByKey.set(key, []);
+    if (!liveByKey.get(key).includes(h.file)) liveByKey.get(key).push(h.file);
+  }
+  const ownKey = sf.scope.project_key;
+  for (const h of kept) {
+    if (isClosedEntry(h.e)) continue;
+    if (!liveByKey.has(ownKey)) liveByKey.set(ownKey, []);
+    if (!liveByKey.get(ownKey).includes(h.file)) liveByKey.get(ownKey).push(h.file);
   }
   const refuse = (files) => {
     process.stderr.write(`open-decision: ${files.slice().sort().join(' ')} hold live ${id}; nothing written\n`);
@@ -544,20 +552,28 @@ function siblingHitsForClose(cwd, id) {
   };
   if (liveByKey.size > 1) refuse([...liveByKey.values()].flat());
   if (liveByKey.size === 1) {
-    const files = [...liveByKey.values()][0];
-    if (files.length > 1) {
-      const idents = new Set(hits.filter((h) => files.includes(h.file) && !isClosedEntry(h.e)).map((h) => h.repo_identity));
-      if (idents.size !== 1) refuse(files);
+    const sibLiveHits = hits.filter((h) => liveByKey.get([...liveByKey.keys()][0]).includes(h.file) && !isClosedEntry(h.e));
+    const sibFiles = [];
+    for (const h of sibLiveHits) if (!sibFiles.includes(h.file)) sibFiles.push(h.file);
+    if (sibFiles.length > 1) {
+      const idents = new Set(sibLiveHits.map((h) => h.repo_identity));
+      if (idents.size !== 1) refuse(sibFiles);
     }
   }
+  const ownLive = liveByKey.has(ownKey);
+  const sibLive = [...liveByKey.keys()].some((k) => k !== ownKey);
+  if (ownLive || (!sibLive && kept.length)) return kept;
+  if (sibLive) return hits.filter((h) => !isClosedEntry(h.e)).map(({ file, e }) => ({ file, e }));
   return hits.map(({ file, e }) => ({ file, e }));
 }
 
 function findCard(cwd, id, opts) {
   const hitsIn = (dir) => projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
   let hits = hitsIn(cwd);
+  const ownHere = hits.length > 0;
   if (!hits.length && strayFallbackCwd) hits = hitsIn(strayFallbackCwd);
-  if (!hits.length && siblingCloseSearch) hits = siblingHitsForClose(cwd, id);
+  const dirUsed = !ownHere && hits.length ? strayFallbackCwd : cwd;
+  if (siblingCloseSearch) hits = siblingHitsForClose(dirUsed, id, hits);
   const w = pickCards(hits)[0];
   if (!w) return null;
   if (opts && opts.all) return { file: w.file, entry: w.e };

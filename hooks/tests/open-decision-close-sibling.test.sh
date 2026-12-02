@@ -97,4 +97,54 @@ assert_eq "0" "$EC" "disagreed sibling name is ignored"
 assert_contains "$OUT" "not open: $ID" "disagreed name is not a card hit"
 assert_eq "$SB" "$(sha "$BAD")" "disagreed file is not written"
 assert_eq "f0d7511aa63b7218--job-1-ab12.json" "$(ls "$(D)")" "disagreed name creates no ledger"
+
+new_repo
+ID="$(open_one 'Q-BOTH-LIVE?')"
+OWN="$(D)/$(ls "$(D)")"
+node -e '
+const fs = require("fs"), path = require("path");
+const dir = process.argv[1];
+const files = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
+if (files.length !== 1) { console.error("expected one ledger"); process.exit(1); }
+const src = path.join(dir, files[0]);
+const v = JSON.parse(fs.readFileSync(src, "utf8"));
+v.project_key = "f0d7511aa63b7218";
+v.repo_identity = "git-common-dir:/old/path/.git";
+v.root_run_id = "job-1-ab12";
+fs.writeFileSync(path.join(dir, "f0d7511aa63b7218--job-1-ab12.json"), JSON.stringify(v));
+' "$(D)"
+SIB="$(D)/f0d7511aa63b7218--job-1-ab12.json"
+S1="$(sha "$OWN")"; S2="$(sha "$SIB")"
+EC=0
+node "$OD" close --id "$ID" --withdraw 'stop' --by ns/cc/exec--claude --cwd "$R" >"$TEST_TMP/both.out" 2>"$TEST_TMP/both.err" || EC=$?
+assert_eq "2" "$EC" "own and sibling live exit 2"
+assert_eq "$S1" "$(sha "$OWN")" "own ledger byte-unchanged"
+assert_eq "$S2" "$(sha "$SIB")" "sibling ledger byte-unchanged"
+ERR="$(cat "$TEST_TMP/both.err")"
+assert_contains "$ERR" "$(basename "$OWN")" "refusal names the own file"
+assert_contains "$ERR" "f0d7511aa63b7218--job-1-ab12.json" "refusal names the sibling file"
+
+new_repo
+ID="$(open_one 'Q-OWN-CLOSED?')"
+OWN="$(D)/$(ls "$(D)")"
+node -e '
+const fs = require("fs"), path = require("path");
+const dir = process.argv[1];
+const src = path.join(dir, fs.readdirSync(dir).filter((n) => n.endsWith(".json"))[0]);
+const v = JSON.parse(fs.readFileSync(src, "utf8"));
+const copy = JSON.parse(JSON.stringify(v));
+copy.project_key = "f0d7511aa63b7218";
+copy.repo_identity = "git-common-dir:/old/path/.git";
+copy.root_run_id = "job-1-ab12";
+for (const e of copy.decisions) delete e.executor;
+fs.writeFileSync(path.join(dir, "f0d7511aa63b7218--job-1-ab12.json"), JSON.stringify(copy));
+for (const e of v.decisions) e.status = "closed";
+fs.writeFileSync(src, JSON.stringify(v));
+' "$(D)"
+SIB="$(D)/f0d7511aa63b7218--job-1-ab12.json"
+SO="$(sha "$OWN")"
+OUT="$(node "$OD" close --id "$ID" --withdraw 'stop' --by ns/cc/exec--claude --cwd "$R")"
+assert_contains "$OUT" "withdrawn $ID" "closed own still closes the live sibling"
+assert_eq "closed" "$(status_of "$SIB" "$ID")" "sibling file status closed"
+assert_eq "$SO" "$(sha "$OWN")" "closed own file byte-unchanged"
 finalize_test

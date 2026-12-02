@@ -1359,7 +1359,7 @@ function main(argv) {
   };
   const askGuard = require('../hooks/lib/ask-guard.js');
   const opener = askGuard.seatAddressOf(process.env);
-  const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'pm--claude';
+  const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'cookys/cookys-ctl/pm--claude';
   let pmConsole = false;
   try { pmConsole = require('../hooks/_shared/pm-console.js').isPmConsole(ex.cwd || process.cwd()); } catch (_e) { pmConsole = false; }
   if (opener && askGuard.memberOf(opener) !== 'pm--claude' && !pmConsole) {

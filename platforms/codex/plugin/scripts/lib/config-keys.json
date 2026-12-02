@@ -7552,7 +7552,7 @@
       "kind": "env",
       "audience": "user",
       "group": "ui",
-      "default": "pm--claude",
+      "default": "cookys/cookys-ctl/pm--claude",
       "readers": [
         "scripts/open-decision.js",
         "scripts/list-lane-cards.js"

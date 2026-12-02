@@ -64,6 +64,17 @@ expect_deny() {
   assert_eq "$before" "$after" "$1: writes no decision entry"
 }
 
+expect_pm_deny() {
+  local before after
+  before="$(entry_count "$REPO")"
+  run_hook ask-decision.js "$(payload "$REPO")"
+  after="$(entry_count "$REPO")"
+  assert_eq 0 "$__RUN_EXIT" "$1: exit 0"
+  assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "$1: denies"
+  assert_contains "$__RUN_STDOUT" "open-decision.js" "$1: points at open-decision.js"
+  assert_eq "$before" "$after" "$1: writes no decision entry"
+}
+
 expect_allow() {
   local before after
   before="$(entry_count "$REPO")"
@@ -99,7 +110,9 @@ expect_allow "operator session (no fleet address)"
 
 # --- rule 2: the allow list (defaults) matches on the member part of the address
 export FLEET_ADDRESS=cookys/c4140/pm--claude
-expect_allow "pm--claude (default allow list)"
+expect_pm_deny "pm--claude (PM seat never blocks on AskUserQuestion)"
+export FLEET_ADDRESS=cookys/cookys-ctl/pm--codex
+expect_pm_deny "pm--codex (any pm-- member)"
 export FLEET_ADDRESS=cookys/c4140/glm-trial-x
 expect_allow "glm-trial-x (default allow list glob)"
 
@@ -199,7 +212,7 @@ expect_deny "whoami fallback: gpu-lead--claude is denied"
 # (b) same with stub printing cookys/aimax395/pm--claude -> allow
 export STUB_OUT="cookys/aimax395/pm--claude"
 export STUB_EXIT="0"
-expect_allow "whoami fallback: pm--claude is allowed"
+expect_pm_deny "whoami fallback: pm--claude is denied"
 
 # (c) stub exit 2 -> allow
 export STUB_OUT=""

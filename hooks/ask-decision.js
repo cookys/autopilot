@@ -92,6 +92,12 @@ function denySeat(d) {
 
 function onPreToolUse(p) {
   if (!applies(p) || typeof p.cwd !== 'string' || !p.cwd) return;
+  if (askGuard.isPmSeat(process.env)) {
+    process.stdout.write(`${JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askGuard.denyReasonPm() },
+    })}\n`);
+    return;
+  }
   const q = questionFrom(p.tool_input);
   if (!q) return;
   // ask-guard seat decision (hooks/lib/ask-guard.js): identity is the session's fleet address,

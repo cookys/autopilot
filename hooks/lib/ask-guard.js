@@ -174,7 +174,22 @@ function denyReason(d) {
     + require('./gate-hint.js').gateHint('用 scripts/request-decision.js 把問題、選項與建議送 PM 裁決', 'docs/dev/decision-cli.md');
 }
 
+// PM seat: member part is pm--<engine>. The PM must not block on AskUserQuestion (it freezes the operator's input box).
+function isPmSeat(env) {
+  try {
+    return /^pm--/.test(memberOf(seatAddressOf(env)));
+  } catch { return false; }
+}
+
+function denyReasonPm() {
+  return 'ask-guard: PM 席不得用 AskUserQuestion（會卡住操作員的輸入框）。請用 scripts/open-decision.js 開卡；'
+    + '若卡進不了待決頁，就在回覆文字裡直接提問並結束這一輪。'
+    + require('./gate-hint.js').gateHint('用 scripts/open-decision.js 開卡，不用阻塞式提問', 'docs/dev/decision-cli.md');
+}
+
 module.exports = {
+  isPmSeat,
+  denyReasonPm,
   seatAddressOf,
   memberOf,
   globMatch,

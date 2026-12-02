@@ -251,7 +251,7 @@ function decide(input, env, deps = {}) {
   if (typeof tool === 'string' && /^mcp__fleet__task_(cancel|accept|reject)$/.test(tool)) {
     const verb = tool.slice('mcp__fleet__task_'.length);
     checkCall({ verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '', why: null }, problems);
-    if (!problems.length && readbackEnabled(env)) readbackProblems([String(ti.task_id || '')], input.session_id, env, problems, deps);
+    if (readbackEnabled(env)) readbackProblems([String(ti.task_id || '')], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
     if (!/fleet/.test(ti.command) || !/(cancel|accept|reject|\$)/.test(ti.command)) return null;
     const found = [];
@@ -260,7 +260,7 @@ function decide(input, env, deps = {}) {
     ctxRaw = ti.command;
     if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
     for (const c of found) checkCall(c, problems);
-    if (!problems.length && readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
+    if (readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
   } else return null;
   if (!problems.length) return null;
   return [...new Set(problems)];

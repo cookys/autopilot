@@ -124,35 +124,43 @@ function preToolAllowUpdatedInput(updatedInput) {
   };
 }
 
+const DISPATCH_PLAN_HINT = '若 Size 為 M 以上，同時補 Plan: <路徑>@<sha> 或 Plan: plan-first';
+
+function combineReasons(reasons) {
+  if (!reasons || reasons.length === 0) return null;
+  if (reasons.length === 1) return reasons[0];
+  return `${reasons.length} 個問題一次列齊，全部修好再送：\n${reasons.map((r, i) => `${i + 1}. ${r}`).join('\n')}`;
+}
+
 function decideDispatch(input) {
   if (!isEnabled(DISPATCH_OPT_IN)) return null;
   if (!isPmConsole(input)) return null;
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  const reasons = [];
+  const pushSize = () => {
+    if (!reasons.includes(DISPATCH_SIZE_DENY_REASON)) reasons.push(DISPATCH_SIZE_DENY_REASON);
+  };
   const hasStructuredSize = toolInput.size !== undefined && toolInput.size !== null && toolInput.size !== '';
-  if (hasStructuredSize && !VALID_DISPATCH_SIZES.has(toolInput.size)) {
-    return preToolDeny(DISPATCH_SIZE_DENY_REASON);
-  }
-  const structuredSize = hasStructuredSize ? toolInput.size : null;
+  const structuredInvalid = hasStructuredSize && !VALID_DISPATCH_SIZES.has(toolInput.size);
+  if (structuredInvalid) pushSize();
+  const structuredSize = hasStructuredSize && !structuredInvalid ? toolInput.size : null;
   const parsed = parseWorkOrder(toolInput.task);
-  if (parsed.size === 'conflict') {
-    return preToolDeny(DISPATCH_SIZE_DENY_REASON);
+  if (parsed.size === 'conflict') pushSize();
+  if (parsed.size && parsed.size !== 'conflict' && structuredSize && parsed.size !== structuredSize) {
+    reasons.push(`結構化 size=${structuredSize} 與內文 Size: ${parsed.size} 不一致。${DISPATCH_SIZE_MISMATCH_DENY_REASON}`);
   }
-  if (parsed.size && structuredSize && parsed.size !== structuredSize) {
-    return preToolDeny(`結構化 size=${structuredSize} 與內文 Size: ${parsed.size} 不一致。${DISPATCH_SIZE_MISMATCH_DENY_REASON}`);
+  const bodySize = parsed.size && parsed.size !== 'conflict' ? parsed.size : null;
+  const effectiveSize = bodySize || structuredSize;
+  if (!effectiveSize) pushSize();
+  if (effectiveSize && isMPlus(effectiveSize)) {
+    if (!parsed.plan) reasons.push(DISPATCH_PLAN_DENY_REASON);
+    else if (parsed.plan.legacy) reasons.push(DISPATCH_LEGACY_PLAN_DENY_REASON);
   }
-  const effectiveSize = parsed.size || structuredSize;
-  if (!effectiveSize) {
-    return preToolDeny(DISPATCH_SIZE_DENY_REASON);
-  }
-  if (isMPlus(effectiveSize)) {
-    if (!parsed.plan) {
-      return preToolDeny(DISPATCH_PLAN_DENY_REASON);
-    }
-    if (parsed.plan.legacy) {
-      return preToolDeny(DISPATCH_LEGACY_PLAN_DENY_REASON);
-    }
-  }
-  return null;
+  // Plan is unknown only when size is unknown. The hint is not part of the size
+  // reason; decide() adds it as its own line only once other problems exist,
+  // so a lone size denial stays byte-identical. A legacy plan is not that hint.
+  const hint = !effectiveSize && !parsed.plan;
+  return { reasons, hint };
 }
 
 function channelAttrs(attrText) {
@@ -245,39 +253,76 @@ function claudePathDeny(input) {
   return null;
 }
 
+function denyReasonOf(decision) {
+  const out = decision && decision.hookSpecificOutput;
+  return out && out.permissionDecision === 'deny' ? out.permissionDecisionReason : null;
+}
+
+function finishDeny(reasons) {
+  const combined = combineReasons(reasons);
+  return combined ? preToolDeny(combined) : null;
+}
+
 function decide(input, env = envBag()) {
   if (!input || typeof input !== 'object') return null;
+  const reasons = [];
   const courier = courierReplyDeny(input);
-  if (courier) return courier;
-  const claudePath = claudePathDeny(input);
-  if (claudePath) return claudePath;
-  if (input.tool_name === 'mcp__fleet__dispatch') {
-    return decideDispatch(input);
+  if (courier) {
+    reasons.push(denyReasonOf(courier));
+    const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+    const asComment = {
+      ...input,
+      tool_name: 'mcp__fleet__task_comment',
+      tool_input: { ...toolInput, text: toolInput.content },
+    };
+    const claudeOnComment = claudePathDeny(asComment);
+    if (claudeOnComment) reasons.push(denyReasonOf(claudeOnComment));
+    return finishDeny(reasons);
   }
-  if (knobOff(env)) return null;
-  if (input.tool_name !== 'mcp__fleet__send' && input.tool_name !== 'mcp__fleet__reply') return null;
+  const claudePath = claudePathDeny(input);
+  if (claudePath) reasons.push(denyReasonOf(claudePath));
+  if (input.tool_name === 'mcp__fleet__dispatch') {
+    const dispatched = decideDispatch(input);
+    if (dispatched) reasons.push(...dispatched.reasons);
+    if (reasons.length > 0) {
+      try {
+        const klassDeny = denyReasonOf(require('./fleet-dispatch-class').decide(input));
+        if (klassDeny) reasons.push(klassDeny);
+      } catch (_err) { /* fleet-dispatch-class keeps blocking on its own */ }
+    }
+    if (dispatched && dispatched.hint && reasons.length >= 2) reasons.push(DISPATCH_PLAN_HINT);
+    return finishDeny(reasons);
+  }
+  if (knobOff(env) || (input.tool_name !== 'mcp__fleet__send' && input.tool_name !== 'mcp__fleet__reply')) {
+    return finishDeny(reasons);
+  }
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   if (input.tool_name === 'mcp__fleet__reply') {
     // A reply that answers a task carries task context and is fine; an uncontexted work order is not.
     const asks = isReplyWorkOrder(toolInput.content);
-    if (!asks || hasTaskContext(toolInput)) return null;
+    if (!asks || hasTaskContext(toolInput)) return finishDeny(reasons);
     const hit = fleetChannel(input.transcript_path, toolInput.message_id);
     const idMatch = hit && typeof hit.body === 'string' ? BODY_TASK_ID_RE.exec(hit.body) : null;
     if (idMatch) {
-      const content = typeof toolInput.content === 'string' ? toolInput.content : '';
-      return preToolAllowUpdatedInput({
-        ...toolInput,
-        content: `task_id: ${idMatch[1]}\n${content}`,
-      });
+      if (reasons.length === 0) {
+        const content = typeof toolInput.content === 'string' ? toolInput.content : '';
+        return preToolAllowUpdatedInput({
+          ...toolInput,
+          content: `task_id: ${idMatch[1]}\n${content}`,
+        });
+      }
+      return finishDeny(reasons);
     }
-    return preToolDeny(REPLY_DENY_REASON);
+    reasons.push(REPLY_DENY_REASON);
+    return finishDeny(reasons);
   }
   const hasNoTask = typeof toolInput.content === 'string' && /\[no-task/i.test(toolInput.content);
-  if (hasTaskContext(toolInput)) return null;
-  if (toolInput.fyi === true && !(hasNoTask && isWorkOrder(toolInput.content)) && !isFyiWorkOrder(toolInput.content)) return null;
-  if (typeof toolInput.to === 'string' && toolInput.to.startsWith('@')) return null;
-  if (!isWorkOrder(toolInput.content)) return null;
-  return preToolDeny(DENY_REASON);
+  if (hasTaskContext(toolInput)) return finishDeny(reasons);
+  if (toolInput.fyi === true && !(hasNoTask && isWorkOrder(toolInput.content)) && !isFyiWorkOrder(toolInput.content)) return finishDeny(reasons);
+  if (typeof toolInput.to === 'string' && toolInput.to.startsWith('@')) return finishDeny(reasons);
+  if (!isWorkOrder(toolInput.content)) return finishDeny(reasons);
+  reasons.push(DENY_REASON);
+  return finishDeny(reasons);
 }
 
 // Rule id of a decision, read back from what decide() emitted.

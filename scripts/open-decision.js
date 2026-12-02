@@ -831,6 +831,94 @@ function readIdentityAllowList(file) {
   return allow.scope && allow.reversible && allow.signals ? allow : null;
 }
 // -> null (go on and open) | { code, message } (refuse)
+function isForwardingSeat(ex) {
+  const askGuard = require('../hooks/lib/ask-guard.js');
+  const opener = askGuard.seatAddressOf(process.env);
+  let pmConsole = false;
+  try { pmConsole = require('../hooks/_shared/pm-console.js').isPmConsole(ex.cwd || process.cwd()); } catch (_e) { pmConsole = false; }
+  return Boolean(opener && askGuard.memberOf(opener) !== 'pm--claude' && !pmConsole);
+}
+
+function optionRuleMessage(args) {
+  const remind = args.kind === 'remind';
+  const isStepKind = args.kind === 'step' || args.kind === 'look';
+  if (remind) {
+    if (args.option.length || args['free-text']) return 'a --kind remind card is a reminder, not a question: no --option and no --free-text (it is answered with `done --id <id>`)';
+    return null;
+  }
+  if (isStepKind) {
+    if (args.option.length) return `--kind ${args.kind} takes no --option (--question is the step text)`;
+    return null;
+  }
+  if (args['free-text'] && args.option.length) return '--free-text and --option are mutually exclusive: a free-text card has no options';
+  if (args.option.length === 1) return '--option needs at least two options';
+  if (!args.option.length && !args['free-text']) return 'a decision card needs at least two --option <label>::<description>; for a question answered in typed text pass --free-text';
+  return null;
+}
+
+function openPreflight(args, ex) {
+  const found = [];
+  if (!CATEGORIES.includes(ex.category)) {
+    found.push({
+      code: 7,
+      message: `open-decision: ${CATEGORY_REFUSAL}（收到 ${ex.category === undefined ? '沒有 --category' : `"${ex.category}"`}；沒有寫入任何東西）`,
+    });
+  }
+  if (ex.category === 'identity') {
+    const g = identityFieldsGate(ex);
+    if (g) found.push({ code: g.code, message: g.message });
+  }
+  if (ex['operator-step-none'] !== undefined && !ex['operator-step-none'].trim()) {
+    found.push({ code: 2, message: '--operator-step-none 需要非空白理由' });
+  }
+  const optionMsg = optionRuleMessage(args);
+  if (optionMsg) found.push({ code: 2, message: optionMsg });
+  const badTitle = ex.title !== undefined && (!ex.title.trim() || Array.from(ex.title).length > TITLE_MAX || require('./lib/card-notice.js').CONTROL.test(ex.title));
+  if (badTitle) {
+    found.push({
+      code: 2,
+      message: `open-decision: refused: --title must be non-empty, free of control characters, and at most ${TITLE_MAX} characters (got ${Array.from(ex.title).length}); it is never cut for you; nothing written`,
+    });
+  }
+  for (const k of ['executor', 'asker']) {
+    if (ex[k] !== undefined && !require('./lib/fleet-decision.js').isAddress(ex[k])) {
+      found.push({ code: 2, message: `--${k} "${ex[k]}" is not an address (namespace/courier/member)` });
+    }
+  }
+  const common = found.length;
+  {
+    const isStepKind = args.kind === 'step' || args.kind === 'look';
+    const naGiven = args['not-authorized'] !== undefined;
+    const naEmpty = args['not-authorized'] === undefined || String(args['not-authorized']).trim() === '';
+    const naValue = naEmpty && ex.irreversible ? 'irreversible' : args['not-authorized'];
+    if (!isStepKind || naGiven) {
+      const gate = checkNotAuthorized(naValue, { autonomous: false });
+      if (gate && gate.code) found.push({ code: gate.code, message: gate.message });
+    }
+    if (!optionMsg) {
+      const parsed = !isStepKind && args.option.length ? parseOptions(args.option) : null;
+      const shapeErr = decideCardShapeError(Object.assign({}, args, { 'not-authorized': naValue }), badTitle ? Object.assign({}, ex, { title: '？' }) : ex, parsed);
+      if (shapeErr) found.push({ code: 2, message: shapeErr });
+    }
+    if (['identity', 'presence'].includes(ex.category) && !text(ex['operator-step-none'])) {
+      const given = (Array.isArray(ex['operator-step']) ? ex['operator-step'] : []).map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
+      if (!given.length) found.push({ code: 2, message: OPERATOR_STEP_HINT });
+      else {
+        const checked = checkOperatorSteps(given);
+        if (!checked.ok) {
+          for (const reason of checked.reasons) found.push({ code: 2, message: `open-decision: ${reason}` });
+        }
+      }
+    }
+    if ((ex.category === 'presence' || args.kind !== 'look') && !ex.executor) {
+      found.push({ code: 2, message: 'open needs --executor <address> (namespace/courier/member)' });
+    }
+  }
+  // A seat that forwards to the PM never reaches the checks after `common`.
+  if (found.length > common && isForwardingSeat(ex)) found.length = common;
+  return found;
+}
+
 function identityFieldsGate(ex) {
   const scope = ex.scope; const reversible = ex.reversible; const signalsRaw = ex.signals;
   const missing = [];
@@ -1325,6 +1413,12 @@ function main(argv) {
   // open
   if (args['waiting-task'].some((id) => !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) return usage('--waiting-task needs a 26-character uppercase Crockford base32 task id');
   if (typeof args.question !== 'string' || !args.question.trim()) return usage('open needs a non-empty --question');
+  const found = openPreflight(args, ex);
+  if (found.length >= 2) {
+    process.stderr.write(`open-decision: ${found.length} 個問題一次列齊，全部修好再開卡；沒有寫入任何東西\n`);
+    for (let i = 0; i < found.length; i++) process.stderr.write(`${i + 1}. ${String(found[i].message).replace(/\n+$/, '')}\n`);
+    return found[0].code;
+  }
   if (ex['repeat-of'] !== undefined && !SAFE_ID.test(ex['repeat-of'])) return usage('--repeat-of needs a card id');
   let repeat = null;
   if (ex['repeat-of'] !== undefined) {
@@ -1407,12 +1501,8 @@ function main(argv) {
     if (rc.hits.length) process.stderr.write(`open-decision: audit: --not-answered-before "${nab}"; similar answered: ${rc.hits.map((h) => `${h.card_id || h.ref}${h.answer_id ? `/${h.answer_id}` : ''}`).join(', ')}\n`);
     return null;
   };
-  const askGuard = require('../hooks/lib/ask-guard.js');
-  const opener = askGuard.seatAddressOf(process.env);
   const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'cookys/cookys-ctl/pm--claude';
-  let pmConsole = false;
-  try { pmConsole = require('../hooks/_shared/pm-console.js').isPmConsole(ex.cwd || process.cwd()); } catch (_e) { pmConsole = false; }
-  if (opener && askGuard.memberOf(opener) !== 'pm--claude' && !pmConsole) {
+  if (isForwardingSeat(ex)) {
     const message = ['[操作員決定]', `question: ${questionText}`, `background: ${backgroundText || ''}`,
       `options: ${options ? options.map((o) => `${o.label}::${o.description}`).join(' | ') : ''}`,
       `recommendation: ${args.recommendation || ''}`, `why: ${args.why || ''}`, `category: ${ex.category}`,

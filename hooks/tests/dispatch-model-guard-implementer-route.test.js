@@ -12,11 +12,20 @@ const { implementerRoute, ROUTE_MARKER } = require('../lib/implementer-route.js'
 const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch-model-guard.js');
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-route-'));
 
+// capacity.pace/1 fixture: pool name -> used_pct (fresh rows, dated now).
+function paceFile(name, pools, generatedAt = new Date()) {
+  const file = path.join(sandbox, `pace-${name}.json`);
+  const reset = new Date(Date.now() + 48 * 3600e3).toISOString();
+  const rows = Object.entries(pools).map(([pool, used]) => ({ pool, class: pool.startsWith('codex') ? 'scarce' : 'other', used_pct: used, expected_pct: 50, stale: false, reset_at: reset, hours_to_reset: 48, seen_at: new Date().toISOString(), status: 'ok' }));
+  fs.writeFileSync(file, JSON.stringify({ schema: 'capacity.pace/1', generated_at: generatedAt.toISOString(), rows }));
+  return file;
+}
+
 function run(toolInput, env = {}) {
   const r = spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify({ tool_name: 'Agent', cwd: sandbox, tool_input: toolInput }),
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_PARENT_RUN_ID: 'impl-route-test', AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'), ...env },
+    env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_PARENT_RUN_ID: 'impl-route-test', AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'), AUTOPILOT_PACE_FILE: paceFile('default', { 'grok-cli': 18, 'codex A': 6, agy: 20 }), ...env },
   });
   assert.strictEqual(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
@@ -133,6 +142,79 @@ t('brief naming another runner route is left alone', () => {
   for (const line of ['Use scripts/dispatch-hetero.sh --runner local\n', 'Use scripts/dispatch-hetero.sh\n', 'Use scripts/dispatch-author.sh --runner codex\n', 'Use scripts/dispatch-author.sh --runner=agy\n']) {
     assert.ok(!run({ model: 'sonnet', prompt: brief('implementer', line) }).updatedInput, line);
   }
+});
+
+const routeFor = (pools, { lane = 'autopilot', env = {}, name = 'p' } = {}) => run(
+  { model: 'sonnet', prompt: brief('implementer').replace('Lane: t', `Lane: ${lane}`) },
+  { AUTOPILOT_PACE_FILE: paceFile(name, pools), ...env },
+).updatedInput.prompt;
+
+t('pool: grok with headroom is chosen, reason carries the reading', () => {
+  const block = routeFor({ 'grok-cli': 18, 'codex A': 6, agy: 20 });
+  assert.ok(block.includes('--runner grok --model grok-4.7 --effort low --fleet-task'), block);
+  assert.ok(/Implementer-route-reason: grok: pool grok-cli used 18%/.test(block), block);
+});
+t('pool: grok exhausted -> codex, then agy', () => {
+  const codex = routeFor({ 'grok-cli': 97, 'codex A': 6, agy: 20 });
+  assert.ok(codex.includes('--runner codex --model gpt-6.1-terra --effort low'), codex);
+  assert.ok(codex.includes('grok: over ceiling, used 97%'), codex);
+  const agy = routeFor({ 'grok-cli': 97, 'codex A': 90, agy: 20 });
+  assert.ok(agy.includes('--runner agy --model gemini-4-hydrogen-low --effort low'), agy);
+});
+t('pool: all exhausted -> labelled sonnet fallback, no rail command', () => {
+  const block = routeFor({ 'grok-cli': 97, 'codex A': 90, agy: 88, glm: 99 });
+  assert.ok(block.includes('Implementer-route: sonnet (FALLBACK'), block);
+  assert.ok(!block.includes('--runner'), block);
+});
+t('pool: private lane excludes a restricted engine that has headroom', () => {
+  const block = routeFor({ kimi: 1, glm: 1, 'grok-cli': 97, 'codex A': 90, agy: 88 }, { lane: '308' });
+  assert.ok(/glm: data-class refuses glm-[\d.]+ on lane 308/.test(block), block);
+  assert.ok(/kimi: data-class refuses/.test(block), block);
+  assert.ok(block.includes('sonnet (FALLBACK'), block);
+});
+t('pool: an exhausted 5-hour window skips the engine', () => {
+  const file = paceFile('five-hour', { 'grok-cli': 20, 'codex A': 6 });
+  const pace = JSON.parse(fs.readFileSync(file, 'utf8'));
+  pace.rows[0].five_hour = { used_pct: 100, state: 'exhausted' };
+  fs.writeFileSync(file, JSON.stringify(pace));
+  const out = routeFor({}, { env: { AUTOPILOT_PACE_FILE: file } });
+  assert.ok(out.includes('grok: 5-hour window used 100%') && out.includes('--runner codex'), out);
+});
+
+t('pool: a reading older than 60 minutes or undated claims no headroom', () => {
+  const old = paceFile('hour-old', { 'grok-cli': 18 }, new Date(Date.now() - 2 * 3600 * 1000));
+  const aged = routeFor({}, { env: { AUTOPILOT_PACE_FILE: old } });
+  assert.ok(aged.includes('pace reading stale') && aged.includes('FALLBACK'), aged);
+  const undated = JSON.parse(fs.readFileSync(old, 'utf8'));
+  delete undated.generated_at;
+  fs.writeFileSync(old, JSON.stringify(undated));
+  const none = routeFor({}, { env: { AUTOPILOT_PACE_FILE: old } });
+  assert.ok(none.includes('FALLBACK'), none);
+});
+
+t('pool: missing, stale or unread reading claims no headroom', () => {
+  const missing = routeFor({}, { env: { AUTOPILOT_PACE_FILE: path.join(sandbox, 'absent.json') } });
+  assert.ok(missing.includes('pool not read: pace reading missing'), missing);
+  const old = paceFile('old', { 'grok-cli': 1 }, new Date(Date.now() - 48 * 3600e3));
+  const stale = routeFor({}, { env: { AUTOPILOT_PACE_FILE: old } });
+  assert.ok(stale.includes('pace reading stale') && stale.includes('FALLBACK'), stale);
+  const unread = routeFor({ 'codex A': 6 });
+  assert.ok(unread.includes('--runner codex') && unread.includes('grok: unknown'), unread);
+});
+t('pool: qualified file narrows the candidates', () => {
+  const file = path.join(sandbox, 'qualified.json');
+  fs.writeFileSync(file, JSON.stringify({ schema: 'autopilot.qualified/1', rows: [{ engine: 'gpt-6.1-terra', runner: 'codex', role: 'implementer', result: 'pass' }] }));
+  const block = routeFor({ 'grok-cli': 1, 'codex A': 6 }, { env: { AUTOPILOT_QUALIFIED_FILE: file } });
+  assert.ok(block.includes('--runner codex'), block);
+});
+t('pool: choice and reason land in the dispatch usage ledger', () => {
+  const state = path.join(sandbox, 'led-pool');
+  routeFor({ 'grok-cli': 18 }, { env: { AUTOPILOT_STATE_DIR: state } });
+  const file = fs.readdirSync(state).find((n) => /^dispatch-usage-\d{6}\.jsonl$/.test(n));
+  const rows = fs.readFileSync(path.join(state, file), 'utf8').trim().split('\n').map(JSON.parse);
+  const entry = rows.flatMap((r) => r.fallbacks)[0];
+  assert.strictEqual(entry.model, 'grok-4.7');
+  assert.ok(entry.reason.includes('used 18%'), entry.reason);
 });
 
 let failed = 0;

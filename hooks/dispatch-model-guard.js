@@ -21,8 +21,8 @@
  * that gate appends one JSONL line {ts, session, lane, model, reason|null, allowed} to
  * ${AUTOPILOT_STATE_DIR:-$HOME/.local/state/autopilot}/brain-tier-dispatch.jsonl
  * (fail-open on write; read by scripts/brain-tier-report.js for the PM's daily report).
- * Implementer/author briefs are also rewritten to the sonnet-foreman + grok-4.7 route
- * (lib/implementer-route.js; opt out per brief with `Implementer-exception: <reason>`).
+ * Implementer/author briefs are also rewritten to the sonnet-foreman + pool-picked engine route
+ * (lib/implementer-route.js, lib/implementer-pick.js; opt out per brief with `Implementer-exception: <reason>`).
  * Guards expensive engines during implementation dispatches (default: fable,opus via guarded_models_implementing).
  * Enforces self-declared engine headers on prompt line 1 matching the dispatch model (default: on via require_engine_header).
  * Requires a Cost line in the first 6 lines when the effective model is fable or opus
@@ -750,7 +750,7 @@ function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed) {
 }
 
 // Fail-open: record allowed Agent/Task dispatches into the dispatch_usage/1 ledger.
-function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel) {
+function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, route = null) {
   try {
     let role = null;
     for (const line of headLines(prompt || '', 10)) {
@@ -769,6 +769,12 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel) {
       model,
       usd: null,
       status: 'running',
+      // Implementer route: the engine picked for the code (sonnet = fallback) and the pool readings behind it.
+      fallbacks: route ? [{
+        runner: route.engine ? route.engine.runner : 'claude-native',
+        model: route.engine ? route.engine.model : 'sonnet',
+        reason: `implementer-route: ${route.reason}`,
+      }] : [],
       started_at: nowSecs,
       ended_at: null,
     }));
@@ -854,9 +860,14 @@ try {
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
   // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
   const routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
-  if (routed) advisories.push('implementer 預設路線：sonnet 工頭＋grok-4.7 low 實作（要例外就加 Implementer-exception: <理由>）');
+  if (routed) {
+    const { engine } = routed.route;
+    advisories.push(engine
+      ? `implementer 預設路線：sonnet 工頭＋${engine.model} 實作（要例外就加 Implementer-exception: <理由>）`
+      : 'implementer 預設路線：池內沒有讀得到餘量的引擎，退回 sonnet 實作（fallback）');
+  }
   const exitAllow = () => {
-    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', routed ? routed.model : modelRaw);
+    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', routed ? routed.model : modelRaw, routed && routed.route);
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
@@ -892,7 +903,7 @@ try {
       advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
       exitAllow();
     }
-    recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet');
+    recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
     advisories.push('預設 worker 等級 sonnet');
     const msg = advisories.join('\n');
     process.stderr.write(msg + '\n');

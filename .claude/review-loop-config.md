@@ -7,32 +7,6 @@
 
 ## Settings
 
-- override: reviewer | until 2026-11-15 | PM 01M747R1N0 codex quota: qwen_local stays the loop reviewer. Cloud fallback rung: claude-opus-5-5-medium@agy (agyclaude) (PM 01M79W9B replaces the grok-4.7 rung of PM 01M74FDC5Z; no grok reviews). PM asked for agy carbon, but the roster implementer is agy carbon (google) and the resolver refuses a same-family rung; a rung must be a cloud runner, so GLM (an endpoint runner) cannot be one. The family-conflict preference puts GLM-5.3 first. All other fields copy the roster.
-- reviewer_engine: Qwen3.8-27B-QUASAR-NVFP4
-- reviewer_effort: default
-- reviewer_runner: anthropic-compatible
-- reviewer_endpoint: qwen_local
-- reviewer_on_engine_unavailable: cloud-fallback
-- reviewer_cloud_fallback_rung: claude-opus-5-5-medium/medium@agy
-- reviewer_limitation:
-- reviewer_limitation_required: false
-- reviewer_engine_low_risk:
-- reviewer_effort_low_risk:
-- reviewer_fallback_preference: GLM-5.3, gpt-6.1-sol
-- reviewer_fallback_preference_low_risk: GLM-5.3, gpt-6.1-sol
-
-- override: plan_reviewer | until 2026-11-15 | PM 01M747R1N0 codex quota: plan-review chair is gemini-4-carbon-high@agy (high) until the codex reset on 2026-11-16.
-- plan_reviewer_engine: gemini-4-carbon-high
-- plan_reviewer_effort: high
-- plan_reviewer_runner: agy
-- plan_reviewer_endpoint:
-
-- override: plan_deep_reviewer | until 2026-11-15 | PM 01M747R1N0 codex quota: plan-review second reviewer is grok-4.7@grok (high) until the codex reset on 2026-11-16.
-- plan_deep_reviewer_engine: grok-4.7
-- plan_deep_reviewer_effort: high
-- plan_deep_reviewer_runner: grok
-- plan_deep_reviewer_endpoint:
-
 <!-- allow_same_runner_dual_seat: on is part of the codex window (PM 01M747R1N0, until 2026-11-15): the agy implementer shares a runner with the reviewer cloud rung and plan chair, and the grok ladder rung with the VA and plan second reviewer. Delete this line with the override blocks on 2026-11-16. Kept only together with the dispatch-time family guard, PM 01M74FDC5Z. -->
 - allow_same_runner_dual_seat: on
 

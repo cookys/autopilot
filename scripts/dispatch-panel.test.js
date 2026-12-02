@@ -1171,4 +1171,6 @@ test('identifier list keeps name-field identifiers and compound address prefixes
   has({ hosts: [{ name: 'meadow', courier: 'rig-tango-3' }] }, 'meadow');
   has({ hosts: [{ name: ['orchard'], courier: 'rig-tango-3' }] }, 'orchard');
   has({ members: [{ address: 'rig-tango-3/lane-sigma--seat' }] }, 'rig-tango-3');
+  has({ hosts: { 'rig-tango-3': { name: 'meadow' } } }, 'meadow');
+  has({ members: [{ name: 'meadow/lane-sigma--seat', namespace: 'opsname-zed' }] }, 'meadow');
 });

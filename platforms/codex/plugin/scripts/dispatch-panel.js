@@ -370,7 +370,8 @@ function extractDirectoryIdentifiers(doc) {
           if (i === 0 || i === 1) push(p);
           return;
         }
-        if (plainRole === 'member' && i < parts.length - 1) push(p);
+        const memberAddress = plainRole === 'member' || (plainRole === 'any' && s.includes('--'));
+        if (memberAddress && i < parts.length - 1) push(p);
         else if (plainRole === 'host' || plainRole === 'name') push(p);
         else if (plainRole === 'account' && i === 0) push(p);
       });
@@ -460,7 +461,8 @@ function extractDirectoryIdentifiers(doc) {
             const ml = mk.toLowerCase();
             scanNet(mk);
             if (!DIRECTORY_STRUCTURAL_KEYS.has(ml)) classify(mk, role);
-            walk(mv, ml, false);
+            // keep the container context so a record's `name` is still read as a host name
+            walk(mv, hostContainer ? lower : ml, false);
           }
         } else {
           walk(v, lower, false);

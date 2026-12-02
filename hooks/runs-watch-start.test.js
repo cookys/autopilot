@@ -92,6 +92,17 @@ function checkParentFailures(root) {
   assert.strictEqual(out.report.state, 'failed');
   assert.match(out.report.reason, /symlink/);
   drop(w);
+  // 4. <live>/runs is a regular file (BL-0344): mkdirSync EEXIST is recorded as live_dir_unusable
+  w = sandbox();
+  link(w, ['node', 'sh', 'nohup', 'flock', 'true']);
+  fs.writeFileSync(path.join(w.live, 'runs'), '');
+  out = drive(root, w, baseEnv(w));
+  assert.strictEqual(out.r.status, 'live_dir_unusable');
+  assert.ok(out.r.launch_id);
+  assert.strictEqual(out.report.state, 'failed');
+  assert.match(out.report.reason, /runs/);
+  assert.strictEqual(out.report.kind, 'live_dir');
+  drop(w);
 }
 
 const FAKE_BIN = `
@@ -160,6 +171,7 @@ test('negative controls: each broken copy fails its row', { timeout: 400000 }, a
     ['flock failure returns before any record', 'src/status/runs-watch.js', "if (probe.error) return failed('flock_unavailable', `flock(1) cannot be run: ${probe.error.message}`);", "if (probe.error) return { status: 'flock_unavailable', message: probe.error.message };", 'parent'],
     ['log open failure leaves no result', 'src/status/runs-watch.js', 'const reason = `cannot open ${logFile}: ${error.message}`;\n      launchProto.writeResult(launch.result_path, launch.launch_id, false, reason);', 'const reason = `cannot open ${logFile}: ${error.message}`;', 'parent'],
     ['live dir refusal leaves no record', 'src/status/runs-watch.js', "return failed('live_dir_unusable', error.message);", "return { status: 'live_dir_unusable', message: error.message };", 'parent'],
+    ['runs file leaves no record', 'src/status/runs-watch.js', "return failed('live_dir_unusable', `${runsDir}: ${error.message}`);", "return { status: 'live_dir_unusable', message: `${runsDir}: ${error.message}` };", 'parent'],
     ['no start lock and no pending check', 'src/status/runs-watch.js', "if (!release) return { status: 'busy', holder: holderFromEnvelope(env, key), launching: true };", '', 'concurrent', "if (launchProto.readLaunchReport(launchDirPath).state === 'pending') return { status: 'busy', holder: holderFromEnvelope(env, key), launching: true };"],
   ];
   for (const [name, rel, from, to, kind, extra] of cases) {

@@ -1159,7 +1159,13 @@ function startWatcherDetached({
       // An explicit AUTOPILOT_LIVE_DIR that fails a safety check is refused (never replaced): say why, start nothing.
       return failed('live_dir_unusable', error.message);
     }
-    fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+    // BL-0344: a regular file at <live>/runs makes mkdirSync throw EEXIST before a launch result is written.
+    const runsDir = path.dirname(lock);
+    try {
+      fs.mkdirSync(runsDir, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      return failed('live_dir_unusable', `${runsDir}: ${error.message}`);
+    }
     const probe = spawnSync('flock', ['-n', lock, 'true'], { encoding: 'utf8', timeout: 5000, env });
     if (probe.error) return failed('flock_unavailable', `flock(1) cannot be run: ${probe.error.message}`);
     if (probe.status === 1) return { status: 'busy', holder: holderFromEnvelope(env, key) };

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- live mod：修正 hooks module 載入失敗（`bandCache` 等收 `$` 的 helper 改為 function declaration）；中文窄列問句清單不再顯示英文 `no answer`。
 - 刪除 `scripts/switchboard-quality.js` 與其測試（PM 裁定；Fleet 01M8TEEHNNTM73AAJ3YZYZ738C）；pm-auto-clear-resume 計畫表頭註明 Phase 3 已停。
 - 待辦清理：對過 develop 歷史後，已完成列歸檔。
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { askBandRows } from './askband'
+import { makeT } from './i18n'
 import type { AskRow } from './v74/feeds'
 import { displayWidth } from './model'
 
@@ -18,6 +19,14 @@ function makeAsk(i: number, overrides: Partial<AskRow> = {}): AskRow {
 }
 
 describe('askBandRows', () => {
+
+test('askBandRows uses the zh-TW loc for an empty answer, wide and narrow', () => {
+  for (const cols of [160, 80]) {
+    const out = askBandRows([makeAsk(1), makeAsk(2)], cols, Date.parse('2026-11-24T11:00:00Z'), { loc: makeT('zh-TW') }).map(rowText).join('\n')
+    expect(out).toMatch(/無答案|尚無答案/)
+    expect(out).not.toContain('no answer')
+  }
+})
   test('(a) empty array returns []', () => {
     expect(askBandRows([], 120, 0)).toEqual([])
   })

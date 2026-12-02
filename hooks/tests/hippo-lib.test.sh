@@ -391,5 +391,46 @@ for h in dirhome nxhome; do
   assert_not_contains "$(cat "$RQ/f.out")" "NOT-REACHED" "require_hippo_or_skip: $h/.local/bin/hippo not used as the binary"
 done
 
+# lib.execute redacts strong hosts to <host> only when repo id is autopilot
+GUARD="$HS_ROOT/leak-guard-hosts.json"
+printf '%s\n' '{"strong":["fakebox-zz9"],"contextual":[]}' > "$GUARD"
+export AUTOPILOT_LEAK_GUARD_HOSTS="$GUARD"
+R="$(hs_mkrepo own)"
+"$HIPPO_BIN" --json -C "$R" init --visibility internal --id autopilot >/dev/null
+C="$(hs_mkrepo otherstore)"
+"$HIPPO_BIN" --json -C "$C" init --visibility internal --id otherstore >/dev/null
+PLAN="$HS_ROOT/leak-create-plan.json"
+cat > "$PLAN" <<'EOF'
+{"key":"0123456789abcdef","steps":[{"op":"create","ref":"a","kind":"issue","argv":["--title","t on fakebox-zz9","--status","open"],"body":"Source: seen on fakebox-zz9","key":"0123456789abcdef"}]}
+EOF
+OUT="$(node "$DRV" execute "$R" "$PLAN")"
+ID="$(printf '%s' "$OUT" | jf 'd.ids.a')"
+eq 1 "$(printf '%s' "$OUT" | jf 'd.created.length')" "autopilot create counts created"
+LEAK="$(grep -R -F -l 'fakebox-zz9' "$R/.hippo" 2>/dev/null || true)"
+eq "" "$LEAK" "autopilot .hippo must not contain fakebox-zz9"
+BODY="$(H "$R" show "$ID" | jf 'd.data.record.body')"
+assert_contains "$BODY" "<host>" "create body uses <host>"
+assert_not_contains "$BODY" "fakebox-zz9" "create body drops raw host"
+OUT2="$(node "$DRV" execute "$R" "$PLAN")"
+eq 1 "$(printf '%s' "$OUT2" | jf 'd.skipped.length')" "create rerun skips"
+eq 0 "$(printf '%s' "$OUT2" | jf 'd.created.length')" "create rerun creates nothing"
+EPLAN="$HS_ROOT/leak-edit-plan.json"
+node -e 'const fs=require("fs"); fs.writeFileSync(process.argv[1], JSON.stringify({key:"fedcba9876543210",steps:[{op:"edit",id:process.argv[2],body:"Edited on fakebox-zz9",key:"fedcba9876543210"}]}))' "$EPLAN" "$ID"
+EOUT="$(node "$DRV" execute "$R" "$EPLAN")"
+eq 1 "$(printf '%s' "$EOUT" | jf 'd.created.length')" "edit applies once"
+EBODY="$(H "$R" show "$ID" | jf 'd.data.record.body')"
+assert_contains "$EBODY" "<host>" "edit body uses <host>"
+assert_not_contains "$EBODY" "fakebox-zz9" "edit body drops raw host"
+LEAK2="$(grep -R -F -l 'fakebox-zz9' "$R/.hippo" 2>/dev/null || true)"
+eq "" "$LEAK2" "autopilot .hippo stays clean after edit"
+EOUT2="$(node "$DRV" execute "$R" "$EPLAN")"
+eq 1 "$(printf '%s' "$EOUT2" | jf 'd.skipped.length')" "edit rerun skips"
+COUT="$(node "$DRV" execute "$C" "$PLAN")"
+CID="$(printf '%s' "$COUT" | jf 'd.ids.a')"
+CBODY="$(H "$C" show "$CID" | jf 'd.data.record.body')"
+assert_contains "$CBODY" "fakebox-zz9" "control store keeps fakebox-zz9"
+assert_not_contains "$CBODY" "<host>" "control store is not redacted"
+unset AUTOPILOT_LEAK_GUARD_HOSTS
+
 hs_exit_check
 finalize_test

@@ -337,6 +337,33 @@ function flush(repo, opts = {}) {
 
 const nl = (s) => String(s).replace(/\n*$/, '\n');
 
+// Public own store: host names in written strings are replaced before compare and write.
+// A throw while loading the host list propagates (fail closed).
+function redactOwnStoreStep(step) {
+  const { findAll, PLACEHOLDER } = require('./personal-data-patterns');
+  const redact = (text) => {
+    const hits = findAll(text, ['host']);
+    let out = text;
+    for (let i = hits.length - 1; i >= 0; i--) {
+      const h = hits[i];
+      out = out.slice(0, h.index) + PLACEHOLDER.host + out.slice(h.index + h.length);
+    }
+    return out;
+  };
+  const copy = { ...step };
+  if (typeof copy.body === 'string') copy.body = redact(copy.body);
+  if (typeof copy.value === 'string') copy.value = redact(copy.value);
+  if (Array.isArray(copy.argv)) copy.argv = copy.argv.map((a) => (typeof a === 'string' ? redact(a) : a));
+  return copy;
+}
+
+function isOwnStore(repo) {
+  const toml = path.join(repoRoot(repo), '.hippo', 'repo.toml');
+  if (!fs.existsSync(toml)) return false;
+  const m = /^id\s*=\s*"([^"]*)"/m.exec(fs.readFileSync(toml, 'utf8'));
+  return Boolean(m && m[1] === OWN_STORE_ID);
+}
+
 function execute(repo, plan, opts = {}) {
   const log = opts.log || ((s) => process.stderr.write(s + '\n'));
   const out = { ok: false, exit: 0, ids: {}, created: [], skipped: [], warnings: [] };
@@ -354,8 +381,9 @@ function execute(repo, plan, opts = {}) {
     return out;
   };
 
-  for (let i = 0; i < plan.steps.length; i++) {
-    const step = plan.steps[i];
+  const steps = isOwnStore(repo) ? plan.steps.map(redactOwnStoreStep) : plan.steps;
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
     if (step.op === 'create') {
       const found = run(repo, ['list', '--tag', `key:${step.key}`, '--history']);
       if (found.exit !== 0) return fail(i, step, found);

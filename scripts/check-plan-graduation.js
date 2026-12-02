@@ -1088,7 +1088,7 @@ function deletionBasis(v) {
 // --- main check ---
 
 function run(opts) {
-  if (opts.plansDir) PLANS_DIR_EXPLICIT = true;
+  PLANS_DIR_EXPLICIT = !!opts.plansDir;
   const repoRoot = opts.repoRoot
     ? path.resolve(opts.repoRoot)
     : (gitToplevel(process.cwd()) || process.cwd());

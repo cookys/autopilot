@@ -95,4 +95,14 @@ eq "sonnet/implementer/autopilot/S/n/a mechanical" "$(bh_get "$(one_manifest "$T
 run_rail hetero "$NONE" "$TEST_TMP/r-bh-none" >/dev/null
 eq "<null>" "$(bh_get "$(one_manifest "$TEST_TMP/r-bh-none")")" "hetero: no header -> brief_header null"
 eq "null" "$(. "$LIB"; dispatch_brief_header_json "$TEST_TMP/missing-file")" "resolver: unreadable brief -> null"
+# BL-0455: every manifest carries a top-level `endpoint` (the --endpoint name, else null), exactly once
+eq "minimax" "$(. "$LIB"; DISPATCH_POOL_JSON_CACHE=null; printf '{"x":0%s}' "$(dispatch_attr_fields "" cc-shim minimax)" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).endpoint))')" "resolver: --endpoint name recorded"
+eq "null" "$(. "$LIB"; DISPATCH_POOL_JSON_CACHE=null; printf '{"x":0%s}' "$(dispatch_attr_fields "" cc-shim 'bad"name')" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).endpoint))')" "resolver: invalid endpoint name -> null"
+for rail in hetero author review; do
+  run_rail $rail "$NONE" "$TEST_TMP/r-$rail-ep" >/dev/null
+  eq "<null>" "$(mf_get "$(one_manifest "$TEST_TMP/r-$rail-ep")" endpoint)" "$rail: no --endpoint -> endpoint null"
+done
+for f in "$HETERO" "$AUTHOR"; do
+  eq "0" "$(grep -cE '^ *(\[.*LOCAL_RUNNER.*(role_kit_manifest_fields|_rk_ident)=).*endpoint' "$f")" "$(basename "$f"): local manifest adds no second endpoint key"
+done
 finalize_test

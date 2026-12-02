@@ -118,3 +118,17 @@ test('depth0 gate logs decisions, and fails loudly on unwritable path', () => {
   const bad = run('depth0-delegate-gate.js', payload, path.join(tmp, 'missing', 'x.jsonl'));
   assert.notStrictEqual(bad.status, 0);
 });
+
+test('tool and recipient are logged for a fleet send; absent or non-string values are omitted', () => {
+  const f = path.join(tmp, 'fields.jsonl');
+  run('fleet-send-work-order-guard.js', workOrder, f);
+  run('fleet-send-work-order-guard.js', fact, f);
+  for (const row of lines(f)) {
+    assert.strictEqual(row.tool, 'mcp__fleet__send');
+    assert.strictEqual(row.recipient, 'a/b/c');
+    assert.ok(!JSON.stringify(row).includes('純資訊'), 'message content is never logged');
+  }
+  const g = path.join(tmp, 'fields-omit.jsonl');
+  logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'warn', intercepted: false, tool: 7, recipient: '' }, { path: g });
+  assert.deepStrictEqual(Object.keys(lines(g)[0]).sort(), ['at', 'decision', 'hook', 'intercepted', 'rule']);
+});

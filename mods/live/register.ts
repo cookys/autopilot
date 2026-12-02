@@ -355,7 +355,7 @@ const fleetState = (task: FleetTask): string => stateOf('fleetTask', { state: ta
 // The band's three fleet feeds (pm/decide, fleet tree, console) share ONE per-host cache (fleetcache.ts): a single fleet start per distinct argv per 30 s across
 // every seat of this host, single-flight under flock, every real start under `nice -n 10` (hangar M-task 01M8RDFZQ). seatQuota below stays outside: it reads the
 // codeforge CLI, not fleet. The host adaptation lives here; the cache module is pure and never touches $.
-const bandCacheDeps = ($: EngineInterface): FleetCacheDeps => {
+function bandCacheDeps($: EngineInterface): FleetCacheDeps {
   const run = (argv: readonly string[], timeoutMs: number) => $.process.run(argv, { timeoutMs })
   return {
     run,
@@ -370,14 +370,18 @@ const bandCacheDeps = ($: EngineInterface): FleetCacheDeps => {
 }
 // one cache per session (reset in startLive: a new session's $ rebuilds it; the on-disk cache dir is shared across seats and sessions by design)
 let bandCacheInstance: FleetCache | null = null
-const bandCache = ($: EngineInterface): FleetCache => {
+function bandCache($: EngineInterface): FleetCache {
   if (bandCacheInstance === null) bandCacheInstance = makeFleetCache(bandCacheDeps($))
   return bandCacheInstance
 }
 // the fleet CLI reads, 5 s each, through the shared per-host cache
-const cliRunner = ($: EngineInterface) => (argv: readonly string[]) => bandCache($).run(argv, 5000)
+function cliRunner($: EngineInterface) {
+  return (argv: readonly string[]) => bandCache($).run(argv, 5000)
+}
 // the raw exec the cache wraps (the adapter's own run): direct callers — the kreview a/x decision write and its forced list refresh — bypass the cache
-const bandRawRunner = ($: EngineInterface) => (argv: readonly string[]) => bandCacheDeps($).run(argv, 5000)
+function bandRawRunner($: EngineInterface) {
+  return (argv: readonly string[]) => bandCacheDeps($).run(argv, 5000)
+}
 function kickFleet($: EngineInterface, nowMs: number): void {
   void pollSeen($, nowMs).then(seen => { if (seen) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
 }

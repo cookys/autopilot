@@ -25,6 +25,9 @@
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
 const { applyShedRouting } = require('./fleet-dispatch-class.js');
+const { longCallDeny } = require('./_shared/long-call.js');
+
+if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 
 const SHED_HIT_LINE_RE = /^Shed: hit engine=(\S+) run_id=(\S+) signal_at=(\S+)\s*$/m;
 
@@ -126,6 +129,11 @@ function main() {
     return;
   }
   try {
+    const blocked = longCallDeny(input, process.env);
+    if (blocked) {
+      process.stdout.write(`${JSON.stringify(blocked)}\n`);
+      return;
+    }
     const out = decide(input);
     if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
   } catch (err) {

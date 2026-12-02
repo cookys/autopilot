@@ -180,6 +180,13 @@ red d-pick-not-needed-for-send tabs.ts "s/const answered = open.filter(d => !dec
 
 # --- (d) the receiving hook: the REAL advisory-relay.js on a seeded decision store
 OD="$REPO_ROOT/scripts/open-decision.js"
+cat > "$TEST_TMP/fleet-show" <<'SHOW'
+#!/bin/sh
+# close --dispatched reads the task back (fleet task show): the stub answers every id as a running task
+if [ "$1 $2" = "task show" ]; then printf '{"task_id":"%s","state":"running"}\n' "$3"; exit 0; fi
+exit 1
+SHOW
+chmod +x "$TEST_TMP/fleet-show"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 R="$TEST_TMP/repo"; mkdir -p "$R"; $GIT -C "$R" init -q; $GIT -C "$R" commit -q --allow-empty -m base
 open_card() { node "$OD" open --category goal --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question "要不要改？" --option "甲::a" --option "乙::b" --recommendation 甲 --not-authorized irreversible 2>/dev/null | head -1; }
@@ -194,7 +201,7 @@ check_hook() { # <repo root of the hook + scripts> -> number of failed expectati
   exp() { [ "$2" = "$3" ] || { bad=$((bad+1)); [ -z "${DBG:-}" ] || echo "hook exp fail: [$2] != [$3]" >&2; }; }
   C="$(open_card)"
   hook_with "$H/hooks" "$(printf '[待決回覆]\n%s｜要不要改？ → 甲\n' "$C")"      # first answer: no courier on this host => no id => the card parks in pending_dispatch
-  node "$OD" close --cwd "$R" --id "$C" --dispatched t-1 >/dev/null 2>&1          # the session records the dispatched task, which closes the pending_dispatch card (normal flow after a verified first answer)
+  AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet-show" node "$OD" close --cwd "$R" --id "$C" --dispatched t-1 >/dev/null 2>&1          # the session records the dispatched task, which closes the pending_dispatch card (normal flow after a verified first answer)
   J="$(node "$OD" show --cwd "$R" --id "$C" --json 2>/dev/null)"; exp x "$(field "$J" status)" '"closed"'
   hook_with "$H/hooks" "$(printf '[待決回覆·更正] %s → 乙｜補充：改成乙' "$C")"
   exp x "$(node -e 'const j=JSON.parse(process.argv[1]);console.log(j.systemMessage)' "$HOUT" 2>/dev/null)" "更正：$C 新答案 乙（補充：改成乙）；已在執行的 lane 需停下或改做。未經 courier 核實。"

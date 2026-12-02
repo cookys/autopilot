@@ -1,0 +1,93 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const BASH = path.join(__dirname, 'bash-test-timeout-guard.js');
+const SHED = path.join(__dirname, 'agent-dispatch-shed.js');
+
+function envFor(address) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'long-call-'));
+  const env = { ...process.env, HOME: home };
+  delete env.AUTOPILOT_FLEET_ADDRESS;
+  delete env.FLEET_ADDRESS;
+  delete env.AUTOPILOT_SEAT_CAP_CHILD;
+  env.FLEET_ADDRESS = address;
+  return env;
+}
+
+function run(hook, payload, address) {
+  return spawnSync(process.execPath, [hook], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    timeout: 10000,
+    env: envFor(address),
+  });
+}
+
+function decision(r) {
+  if (!r.stdout || !r.stdout.trim()) return null;
+  return JSON.parse(r.stdout).hookSpecificOutput.permissionDecision;
+}
+
+const FOUND = 'ns/host/ops--claude';
+const OTHER = 'ns/host/autopilot--claude';
+
+test('bash long timeout on a foundation seat denies', () => {
+  const r = run(BASH, { tool_name: 'Bash', tool_input: { command: 'echo hi', timeout: 60001 } }, FOUND);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(decision(r), 'deny');
+  assert.match(r.stdout, /run_in_background:true/);
+  assert.match(r.stdout, /fleet watch/);
+  assert.match(r.stdout, /60000/);
+});
+
+test('bash negative controls do not deny', () => {
+  const cases = [
+    [OTHER, { tool_name: 'Bash', tool_input: { command: 'echo hi', timeout: 120000 } }],
+    [FOUND, { tool_name: 'Bash', tool_input: { command: 'echo hi', timeout: 120000, run_in_background: true } }],
+    [FOUND, { tool_name: 'Bash', tool_input: { command: 'echo hi', timeout: 60000 } }],
+    [FOUND, { tool_name: 'Bash', tool_input: { command: 'echo hi', timeout: 120000 }, agent_id: 'sub' }],
+  ];
+  for (const [addr, payload] of cases) {
+    const r = run(BASH, payload, addr);
+    assert.notStrictEqual(decision(r), 'deny', JSON.stringify(payload) + r.stdout + r.stderr);
+  }
+});
+
+test('agent foreground false on a foundation seat denies', () => {
+  for (const tool_name of ['Agent', 'Task']) {
+    const r = run(SHED, { tool_name, tool_input: { prompt: 'hello', run_in_background: false } }, FOUND);
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(decision(r), 'deny');
+    assert.match(r.stdout, /run_in_background:true/);
+    assert.match(r.stdout, /fleet watch/);
+  }
+});
+
+test('agent negative controls do not deny', () => {
+  const cases = [
+    [OTHER, { tool_name: 'Task', tool_input: { prompt: 'hello', run_in_background: false } }],
+    [FOUND, { tool_name: 'Task', tool_input: { prompt: 'hello', run_in_background: true } }],
+    [FOUND, { tool_name: 'Agent', tool_input: { prompt: 'hello', run_in_background: false }, agent_id: 'abc' }],
+  ];
+  for (const [addr, payload] of cases) {
+    const r = run(SHED, payload, addr);
+    assert.notStrictEqual(decision(r), 'deny', r.stdout + r.stderr);
+  }
+});
+
+test('opted-out non-base seat exits without waiting for stdin EOF', async () => {
+  const { spawn } = require('node:child_process');
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_BASH_TEST_TIMEOUT: '0' };
+  const child = spawn(process.execPath, [require('node:path').join(__dirname, 'bash-test-timeout-guard.js')], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+  const code = await new Promise((resolve) => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('hung'); }, 5000);
+    child.on('exit', (c) => { clearTimeout(timer); resolve(c); });
+  });
+  require('node:assert').strictEqual(code, 0);
+});

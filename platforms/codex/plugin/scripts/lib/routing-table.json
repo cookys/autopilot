@@ -111,6 +111,26 @@
       "origin": "manual",
       "note": "Public lane (operator 2026-11-25): glm and kimi allowed; transcript tasks still use the transcript allowlist."
     },
+    "capacity": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM ruling 01M8W55GN4); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "llm-playground": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM ruling 01M8W55GN4); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "lab-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for lab lane (PM ruling 01M8W55GN4)."
+    },
+    "hippo-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for hippo lane (PM ruling 01M8W55GN4)."
+    },
     "hippo": {
       "data_class": "internal",
       "origin": "manual",

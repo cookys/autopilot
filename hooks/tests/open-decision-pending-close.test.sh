@@ -13,6 +13,14 @@ mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export AUTOPILOT_RUNS_WATCH_AUTOSTART=0
 export AUTOPILOT_CARD_NOTIFY=off
 
+cat > "$TEST_TMP/fleet-show" <<'SHOW'
+#!/bin/sh
+# close --dispatched reads the task back (fleet task show): the stub answers every id as a running task
+if [ "$1 $2" = "task show" ]; then printf '{"task_id":"%s","state":"running"}\n' "$3"; exit 0; fi
+exit 1
+SHOW
+chmod +x "$TEST_TMP/fleet-show"
+export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet-show"
 OD="$REPO_ROOT/scripts/open-decision.js"
 SCHEMA_FILE="$REPO_ROOT/schemas/decision.schema.json"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"

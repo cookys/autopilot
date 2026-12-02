@@ -46,6 +46,7 @@ function run(hook, payload, env) {
       PM_HOST_DENY_FILE: env.PM_HOST_DENY_FILE || path.join(env.HOME, 'no-deny.txt'),
       PM_PLAN_REPO: env.PM_PLAN_REPO || '',
       PM_ANSWER_LOOKUP_BIN: env.PM_ANSWER_LOOKUP_BIN || '',
+      AUTOPILOT_PATROL_NOTICES: env.AUTOPILOT_PATROL_NOTICES || '',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_CONFIG_NOSYSTEM: '1',
     },
@@ -405,15 +406,28 @@ test('forbid hit still denies when PM_ANSWER_LOOKUP_BIN is unset (no fail-open)'
   assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
 });
 
-test('PM seat with PM_CONSTRAINTS_FILE unset or unreadable denies (no silent fail-open)', () => {
+test('PM seat with PM_CONSTRAINTS_FILE unset or unreadable fails open with a patrol notice', () => {
   const home = tmp();
-  const r = run(HOOK_C, go('ruling go: 任何內容'), { HOME: home, FLEET_ADDRESS: PM });
-  assert.strictEqual(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason, /PM_CONSTRAINTS_FILE 沒設/);
-  const r2 = run(HOOK_C, go('ruling go: 任何內容'), { HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: home + '/nope.md' });
-  assert.strictEqual(JSON.parse(r2.stdout).hookSpecificOutput.permissionDecision, 'deny');
-  const r3 = run(HOOK_C, go('ruling go: 任何內容'), { HOME: home, FLEET_ADDRESS: 'cookys/aimax395-team/autopilot--claude' });
-  assert.strictEqual(r3.stdout, '');
+  const notices = path.join(home, 'patrol.jsonl');
+  const base = { HOME: home, FLEET_ADDRESS: PM, AUTOPILOT_PATROL_NOTICES: notices };
+  const r = run(HOOK_C, go('ruling go: 任何內容'), base);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '');
+  const r2 = run(HOOK_C, go('ruling go: 任何內容'), { ...base, PM_CONSTRAINTS_FILE: path.join(home, 'nope.md') });
+  assert.strictEqual(r2.status, 0, r2.stderr);
+  assert.strictEqual(r2.stdout, '');
+  const rows = fs.readFileSync(notices, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.strictEqual(rows.length, 2);
+  for (const row of rows) {
+    assert.strictEqual(row.gate, 'pm-intake-c');
+    assert.strictEqual(row.kind, 'fail_open');
+    assert.strictEqual(row.task_id, null);
+  }
+  const r3 = run(HOOK_C, go('核准整機搬遷，用 vzdump 做 whole-VM'), {
+    ...base, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  assert.strictEqual(r3.status, 0, r3.stderr);
+  assert.strictEqual(JSON.parse(r3.stdout).hookSpecificOutput.permissionDecision, 'deny');
 });
 
 function reply(text) {

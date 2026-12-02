@@ -15,6 +15,8 @@
 
 const fs = require('fs');
 
+if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+
 const HEADER = /^\s*\[操作員決定\]/;
 const MARK = /\[not-answered-before:\s*([^\]]*\S[^\]]*)\]/;
 

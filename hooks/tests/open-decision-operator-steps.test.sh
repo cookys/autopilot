@@ -15,6 +15,8 @@ cat > "$TEST_TMP/fleet" <<'STUB'
 #!/usr/bin/env node
 const fs = require('fs');
 const a = process.argv.slice(2);
+// close --dispatched reads the task back: every id is a running task here (not logged, it sends nothing)
+if (a[0] === 'task' && a[1] === 'show') { process.stdout.write(JSON.stringify({ task_id: a[2], state: 'running' })); process.exit(0); }
 fs.appendFileSync(process.env.STUBLOG, a.join(' ') + '\n');
 if (a[0] === '--help') {
   const decision = process.env.NO_DECISION ? '' : '  fleet decision claim|verify\n';

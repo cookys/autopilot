@@ -148,7 +148,7 @@
         ]
       },
       {
-        "matcher": "AskUserQuestion",
+        "matcher": "AskUserQuestion|EnterPlanMode|ExitPlanMode",
         "hooks": [
           {
             "type": "command",

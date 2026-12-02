@@ -20,6 +20,8 @@ const path = require('node:path');
 const { scanPii, piiSummary } = require('./_shared/secret-patterns.js');
 const { secretMode } = require('./secret-output-redact.js');
 
+if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_FILES = 2000;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);

@@ -107,13 +107,17 @@ const { resolveLiveDir, sanitizeSessionId, readLive, modelFamily } = require('..
 // Executable-text lexer + foreground-wait rules are shared with foreman-guard.js.
 const { executableText, detectForegroundWait } = require('../scripts/lib/bash-wait-rules.js');
 const { gateHint } = require('./lib/gate-hint.js');
-const { record } = require('./_shared/hook-log');
+const { record, callFields } = require('./_shared/hook-log');
+// Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
+let hookLogPayload = null;
 // Bash-launch hazards (BL-0019): detach-without-wake, pkill -f self-match, bare ls, recursive rm guards, zsh syntax.
 const {
   detectDetachNoWake, detectPkillSelfMatch, detectZshExpansion, detectZshSyntax,
   detectBareLs, detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir,
   detectSecretPrint, detectWrappedRm,
 } = require('../scripts/lib/bash-launch-rules.js');
+
+if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 
 const DEFAULT_THRESHOLD = 8;
 const DEFAULT_GUARDED = ['fable', 'opus'];
@@ -299,7 +303,7 @@ function ruleOfText(text) {
 }
 
 function emitDeny(reason) {
-  record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true });
+  record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true, ...callFields(hookLogPayload) });
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -330,6 +334,7 @@ function classify(tool, input) {
     try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }
     let payload = {};
     try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { process.exit(0); }
+    hookLogPayload = payload;
     if (!payload || typeof payload !== 'object') process.exit(0);
     // BASH-LAUNCH GUARD (all depths — runs BEFORE the depth-0-only skip below). See header.
     // Rule 1 denies here; rules 2/3 only collect warnings, which ride along with whatever the
@@ -446,8 +451,8 @@ function classify(tool, input) {
       }
     }
     const emitAdvisory = (lines) => {
-      for (const l of lines) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: Boolean(rewrittenInput) });
-      if (!lines.length && rewrittenInput) record({ hook: 'depth0-delegate-gate', rule: 'bash-rewrite', decision: 'allow', intercepted: true });
+      for (const l of lines) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: Boolean(rewrittenInput), ...callFields(payload) });
+      if (!lines.length && rewrittenInput) record({ hook: 'depth0-delegate-gate', rule: 'bash-rewrite', decision: 'allow', intercepted: true, ...callFields(payload) });
       const advisory = lines.join('\n');
       if (advisory) process.stderr.write(`${advisory}\n`);
       process.stdout.write(`${JSON.stringify({

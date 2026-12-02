@@ -23,6 +23,11 @@
  * Matching scope with no forbid hit: the go must contain `<constraint id>: 符合`
  * or `<constraint id>: 不適用：<reason>`. A pasted receipt id does not pass.
  *
+ * `$PM_CONSTRAINTS_FILE` unset or unreadable fails open: one patrol notice
+ * (gate `pm-intake-c`), one stderr line, return null — no permissionDecision
+ * and never "allow". Every other deny is unchanged (unreadable path@sha ref,
+ * a forbid hit, missing compliance lines on a Bash close).
+ *
  * Deny shape: permissionDecision "deny"; the reason names the constraint id, the
  * matched regex text, and the exact line to add. Fail-open on internal errors
  * (one stderr line, exit 0). A rule block is not fail-open.
@@ -32,6 +37,8 @@
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
+
+if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 
 const REF_RE = /[\w./-]+@([0-9a-f]{7,40})/gi;
 const TOOLS = new Set(['mcp__fleet__dispatch', 'mcp__fleet__reply', 'mcp__fleet__task_comment']);
@@ -191,19 +198,40 @@ function deny(reason) {
   };
 }
 
+// Missing or unreadable constraints are fail-open: a patrol notice, one stderr line, no decision.
+function noteConstraintsFailOpen(reason) {
+  try {
+    const agg = require('./stop-aggregator-lib.js');
+    const file = agg.patrolPath(process.env);
+    if (file) {
+      agg.appendRow(file, {
+        ts: new Date().toISOString(),
+        gate: 'pm-intake-c',
+        seat: agg.seatOf(process.env),
+        task_id: null,
+        reason,
+        kind: 'fail_open',
+      });
+    }
+  } catch { /* a notice must never throw */ }
+  process.stderr.write(`pm-intake-c: fail-open: ${reason}\n`);
+}
+
 function evaluate(input) {
   if (resolveFleetSeat(input) !== 'pm') return null;
   const message = messageText(input);
   if (!triggered(input, message)) return null;
   const file = process.env.PM_CONSTRAINTS_FILE;
   if (!file) {
-    return deny('PM_CONSTRAINTS_FILE 沒設，無法檢查操作員約束，這次 ruling/go 先擋下。請在 PM 席的 env 設好 PM_CONSTRAINTS_FILE 指向 constraints.md。');
+    noteConstraintsFailOpen('PM_CONSTRAINTS_FILE 沒設，無法檢查操作員約束，這次 ruling/go 不擋。');
+    return null;
   }
   let constraintsText;
   try {
     constraintsText = fs.readFileSync(file, 'utf8');
   } catch (err) {
-    return deny(`PM_CONSTRAINTS_FILE 讀不到（${file}：${err && err.code}），無法檢查操作員約束，這次 ruling/go 先擋下。`);
+    noteConstraintsFailOpen(`PM_CONSTRAINTS_FILE 讀不到（${file}：${err && err.code}），無法檢查操作員約束，這次 ruling/go 不擋。`);
+    return null;
   }
   const parsed = parseConstraints(constraintsText);
   const fetched = readRefs(message, process.env.PM_PLAN_REPO || '');

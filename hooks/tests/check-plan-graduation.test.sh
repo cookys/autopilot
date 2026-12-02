@@ -1701,4 +1701,36 @@ assert_eq "$(json_count "$out" peer_row_unanswered)" "0" "layout: an explicit --
 out="$(REPO_LAYOUT_REGISTRY="$LAY_REG" node "$GATE" --repo-root "$d" --json)"
 assert_eq "$(json_count "$out" peer_row_unanswered)" "1" "layout negative control: no --plans-dir reads the registry archive and ignores other/plans/_archive"
 
+# --- BL-0349: --plans-dir mode must not stick to a later run() in the same process.
+LAY_REG_STICKY="$TEST_TMP/sticky-explicit-plans-registry.json"
+node -e '
+  const L = require(process.argv[1]); const r = JSON.parse(JSON.stringify(L.load()));
+  r.paths.plans_dir = "project/plans"; r.paths.plans_archive_dir = "project/archive"; r.paths.plans_evidence_dir = "project/plans/evidence";
+  require("fs").writeFileSync(process.argv[2], JSON.stringify(r));
+' "$REPO_ROOT/scripts/lib/repo-layout.js" "$LAY_REG_STICKY"
+d="$(fixture_repo sticky-explicit-plans)"
+mkdir -p "$d/project/plans/evidence" "$d/project/archive/2026/01" "$d/other/plans"
+printf '\n<!-- next-id: BL-0005 -->\n' >> "$d/docs/BACKLOG.md"
+printf '# Plan\n\nCarries BL-0003.\n' > "$d/project/archive/2026/01/2026-01-01-widget.md"
+printf '# Changelog\n\n## v1.2.3 - ships widget\n\n- landed. See project/plans/2026-01-01-widget.md.\n' > "$d/CHANGELOG.md"
+peer_row "$d/docs/BACKLOG.md" "Unanswered peer row named in plan" BL-0003 open project/plans/2026-01-01-widget.md unknown
+git -C "$d" add -A >/dev/null
+git -C "$d" -c user.email=t@t -c user.name=t commit -q -m init >/dev/null
+out="$(REPO_LAYOUT_REGISTRY="$LAY_REG_STICKY" node -e '
+  const { run } = require(process.argv[1]);
+  const repoRoot = process.argv[2];
+  run({ repoRoot, plansDir: process.argv[3] });
+  const second = run({ repoRoot });
+  const n = second.violations.filter(v => v.code === "peer_row_unanswered").length;
+  process.stdout.write(String(n));
+' "$GATE" "$d" "$d/other/plans")"
+assert_eq "$out" "0" "BL-0349: a later run() without plansDir reads plans_archive_dir from the registry, not the sibling of a prior explicit plansDir"
+out="$(REPO_LAYOUT_REGISTRY="$LAY_REG_STICKY" node -e '
+  const { run } = require(process.argv[1]);
+  const only = run({ repoRoot: process.argv[2] });
+  const n = only.violations.filter(v => v.code === "peer_row_unanswered").length;
+  process.stdout.write(String(n));
+' "$GATE" "$d")"
+assert_eq "$out" "0" "BL-0349: control: one run() without plansDir answers the peer row from plans_archive_dir"
+
 finalize_test

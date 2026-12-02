@@ -9710,6 +9710,30 @@
       "summary": "Environment override for ask_guard.enforce_from (ISO date-time when ask-guard switches from warn to deny after a 1-hour warn window)."
     },
     {
+      "name": "AUTOPILOT_SEAT_CAP_CHILD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/_shared/seat-cap.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SEAT_CAP_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "5000",
+      "readers": [
+        "hooks/_shared/seat-cap.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_SEAT_ROLE",
       "kind": "env",
       "audience": "internal",

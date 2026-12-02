@@ -130,8 +130,7 @@ const hostsStem = (cmd, stem) => {
 
 test('wiring: ONE new PreToolUse entry with the exact matcher AskUserQuestion; no new PostToolUse process; classified', () => {
   const groups = HOOKS.PreToolUse.filter((g) => g.hooks.some((h) => h.command.includes('/hooks/ask-decision.js')));
-  assert.strictEqual(groups.length, 1);
-  assert.strictEqual(groups[0].matcher, 'AskUserQuestion');
+  assert.deepStrictEqual(groups.map((g) => g.matcher), ['AskUserQuestion', 'EnterPlanMode|ExitPlanMode']);
   const postCmds = HOOKS.PostToolUse.filter((g) => !g.matcher || g.matcher === '.*').flatMap((g) => g.hooks.map((h) => h.command));
   assert.ok(!postCmds.some((c) => c.includes('ask-decision') || c.includes('merge-task-status')), 'hosted in audit-log.js, no own process');
   // 5 = the former 7 minus the 2 folded into post-tool-chain (intent-capture + audit-log + log-error in one process; guard port, depth-0 ruling (a))
@@ -140,6 +139,25 @@ test('wiring: ONE new PreToolUse entry with the exact matcher AskUserQuestion; n
   assert.ok(JSON.stringify(classes).includes('"ask-decision"'));
   const readme = fs.readFileSync(path.join(ROOT, 'hooks', 'README.md'), 'utf8');
   assert.ok(readme.includes('AUTOPILOT_ASK_DECISION') && readme.includes('AUTOPILOT_MERGE_TASK_STATUS'));
+});
+
+// ---------- plan mode: decision / ops / lead seats are always denied (A4) ----------
+
+test('plan mode: decision, ops and lead seats are denied (knob off too); every other seat, and a subagent, gets no output', () => {
+  const e = mkEnv(); const repo = mkRepo();
+  const out = (tool, member, over = {}) => run(ASK, { session_id: 'sess-pm1', hook_event_name: 'PreToolUse', tool_name: tool, cwd: repo, tool_input: {}, ...over },
+    { ...e.env, FLEET_ADDRESS: `ns/host/${member}`, AUTOPILOT_ASK_DECISION: 'off' }).stdout;
+  for (const tool of ['EnterPlanMode', 'ExitPlanMode']) {
+    for (const member of ['pm--claude', 'ops--claude', 'hangar--claude', 'updater--claude', 'capacity--claude', 'game-lead--claude', 'gpu-lead--claude', 'recovery-lead--claude']) {
+      const o = JSON.parse(out(tool, member)).hookSpecificOutput;
+      assert.strictEqual(o.permissionDecision, 'deny', `${tool} ${member}`);
+      assert.match(o.permissionDecisionReason, /EnterPlanMode/);
+    }
+    // negative control: ordinary seats and look-alike names are left alone, and nothing is ever printed as an allow
+    for (const member of ['autopilot--claude', 'lead-watch--claude', 'mislead--claude', 'pm-helper--claude']) assert.strictEqual(out(tool, member), '', `${tool} ${member}`);
+    assert.strictEqual(out(tool, 'pm--claude', { agent_id: 'a1' }), '', 'subagent');
+  }
+  assert.strictEqual(decFiles(repo).length, 0, 'no card');
 });
 
 // ---------- A: AskUserQuestion opens / closes a decision file ----------

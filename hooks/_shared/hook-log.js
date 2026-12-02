@@ -2,9 +2,11 @@
 /**
  * hook-log.js — one shared decision log for guard hooks (M7d).
  *
- * One JSONL line per decision: {hook, rule, decision: allow|warn|block, intercepted, at}.
+ * One JSONL line per decision: {hook, rule, decision: allow|warn|block, intercepted, tool?, recipient?, at}.
  *   intercepted = true when the hook really changed what happens (deny, or an input rewrite);
  *   a warn that only adds text is intercepted=false.
+ *   tool and recipient are optional: a non-empty string is written (cut to 200 chars); anything else is omitted.
+ * callFields(payload) reads tool_name and tool_input.to when those values are strings.
  * `hook` must be registered in hooks/gates.tsv (same id column as capacity's gates.tsv).
  *
  * Default-on. Destination: AUTOPILOT_HOOK_LOG=<file>, else
@@ -54,8 +56,13 @@ function logDecision(entry, opts = {}) {
   if (typeof e.rule !== 'string' || !e.rule) throw new Error('hook-log: rule must be a non-empty string');
   if (!DECISIONS.has(e.decision)) throw new Error(`hook-log: decision must be allow|warn|block, got "${e.decision}"`);
   if (typeof e.intercepted !== 'boolean') throw new Error('hook-log: intercepted must be boolean');
+  const clip = (v) => (typeof v === 'string' && v.length > 0 ? v.slice(0, 200) : undefined);
+  const tool = clip(e.tool);
+  const recipient = clip(e.recipient);
   const line = JSON.stringify({
     hook: e.hook, rule: e.rule, decision: e.decision, intercepted: e.intercepted,
+    ...(tool !== undefined ? { tool } : {}),
+    ...(recipient !== undefined ? { recipient } : {}),
     at: e.at || new Date().toISOString(),
   });
   if (t.dflt) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -73,4 +80,14 @@ function record(entry, opts = {}) {
   }
 }
 
-module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS };
+// Only string tool_name / tool_input.to are returned. Null or missing payload yields {}.
+function callFields(payload) {
+  const out = {};
+  if (!payload || typeof payload !== 'object') return out;
+  if (typeof payload.tool_name === 'string') out.tool = payload.tool_name;
+  const ti = payload.tool_input;
+  if (ti && typeof ti === 'object' && typeof ti.to === 'string') out.recipient = ti.to;
+  return out;
+}
+
+module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, callFields };

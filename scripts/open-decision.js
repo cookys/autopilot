@@ -14,6 +14,7 @@
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (prints the new id; --json: {ok,id,file,scope_key})
  *   node scripts/open-decision.js open  --category <c> --kind step --question <step text> --executor <address> [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>]
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (operator action step: no --option or --not-authorized needed)
+ *   open --category identity additionally REQUIRES --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login; all-allow-listed (C-442faf8d via PM_CONSTRAINTS_FILE keys allow_scope/allow_reversible/allow_signals) => exit 7, --not-covered-by C-442faf8d:<reason> forces the card
  *   node scripts/open-decision.js open ... --category <money|identity|presence|goal|public-release|unbackable-loss|authority>   (REQUIRED on every CLI open: the only seven kinds of question that go to the operator; anything else -> exit 7 with a 拒絕開卡 message, nothing written)
  *   node scripts/open-decision.js stats [--since <ISO | Nh|Nd|Nw, default 7d>] [--cwd <dir>] [--json]   (cards opened in the window per category: {schema:"decision-stats/1", since, counts:{money,...,uncategorized}}; patrol's weekly line)
  *   node scripts/open-decision.js open ... --executor <address> [--asker <address>]  (--executor is REQUIRED: who carries out the answer; the PM's own cards name the PM; --asker: who asked)
@@ -161,7 +162,7 @@
  *       8 close refused: the card's answer could not be claimed on the fleet courier (unreachable after bounded retries, or an unusable reply); the card stays OPEN |
  *       14 open refused: obvious duplicate live card (nothing written; --not-duplicate-of plus --not-duplicate-reason can document a distinct issue) |
  *       15 open refused: answered card (closed/pending_dispatch/awaiting_operator_action) with matching fingerprint already exists (nothing written; --supersede <id> --supersede-reason <reason> can override) |
- *       7 open refused: --kind is not decide|go|remind|step|look, or --category is missing / not one of the seven (nothing is written) |
+ *       7 open refused: --kind is not decide|go|remind|step|look, or --category is missing / not one of the seven, or category=identity lacks / fully matches the allow-list of --scope --reversible --signals (nothing is written) |
  *       6 open refused: --target is a production target, unlisted, or could not be judged (refuse, never escalate; nothing is written) |
  *       5 open: the card IS written and its id printed, but no live panel will show it (isolated env, no flock, unusable live dir, a watcher without --render); stderr names the reason and what to do.
  *       Library callers (openDecision) are unaffected: only the CLI `open` ensures and reports. AUTOPILOT_RUNS_WATCH_AUTOSTART=0 skips the ensure (the hook's own switch).
@@ -805,9 +806,54 @@ function takeFreeText(argv) {
 // BL cardtrail flags are lifted out like --kind/--target (parse()'s valued Set stays byte-identical to the frozen ask stub).
 // -> { rest, extra: { answer, executor, asker, 'awaiting-operator', 'reask-after', from, dispatched, 'dispatched-msg', title, note, 'operator-step', all, apply } } | { error }
 // operator-step is repeatable and may hold several steps separated by newlines. parse()'s valued Set stays untouched (frozen ask stub).
-const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none'];
+const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none', 'scope', 'reversible', 'signals', 'not-covered-by'];
 const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of'];
 const EXTRA_SWITCH = ['all', 'apply', 'irreversible', 'premise-inferred', 'panel-done', 'panel-dismiss'];
+// M8 (plan 2026-12-02-mechanize-backlog-gates#M8): identity cards must say whether the question is already covered by C-442faf8d
+// (fleet-internal, reversible, no sensitive signal = the PM decides, no card). The allow-list lives in the C-442faf8d block of the file
+// PM_CONSTRAINTS_FILE points at (keys allow_scope / allow_reversible / allow_signals); unreadable file or missing keys = fail open (C1).
+const IDENTITY_SCOPES = ['fleet-internal', 'external'];
+const IDENTITY_SIGNALS = ['none', 'revoke', 'public', 'money', 'own-login', 'new-login'];
+function readIdentityAllowList(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (_) { return null; }
+  const lines = raw.split('\n');
+  const start = lines.findIndex((l) => l.includes('C-442faf8d'));
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^\s*(?:#{1,6}\s|[-*]\s*\**)?\**C-[0-9a-f]{8}\b/.test(lines[i]) && !lines[i].includes('C-442faf8d')) { end = i; break; }
+    if (/^#{1,6}\s/.test(lines[i])) { end = i; break; }
+  }
+  const block = lines.slice(start, end).join('\n');
+  const pick = (k) => { const m = block.match(new RegExp(`${k}\\s*[:=]\\s*[\`'"]?([A-Za-z0-9,_-]+)`)); return m ? m[1] : null; };
+  const allow = { scope: pick('allow_scope'), reversible: pick('allow_reversible'), signals: pick('allow_signals') };
+  return allow.scope && allow.reversible && allow.signals ? allow : null;
+}
+// -> null (go on and open) | { code, message } (refuse)
+function identityFieldsGate(ex) {
+  const scope = ex.scope; const reversible = ex.reversible; const signalsRaw = ex.signals;
+  const missing = [];
+  if (!IDENTITY_SCOPES.includes(scope)) missing.push(`--scope ${IDENTITY_SCOPES.join('|')}（收到 ${scope === undefined ? '沒有' : `"${scope}"`}）`);
+  if (!['yes', 'no'].includes(reversible)) missing.push(`--reversible yes|no（收到 ${reversible === undefined ? '沒有' : `"${reversible}"`}）`);
+  const signals = typeof signalsRaw === 'string' ? signalsRaw.split(',').map((x) => x.trim()).filter(Boolean) : [];
+  if (signals.length === 0 || signals.some((x) => !IDENTITY_SIGNALS.includes(x)) || (signals.includes('none') && signals.length > 1)) missing.push(`--signals ${IDENTITY_SIGNALS.join('|')}（逗號多值；none 不可與其他並列；收到 ${signalsRaw === undefined ? '沒有' : `"${signalsRaw}"`}）`);
+  if (missing.length > 0) return { code: 7, message: `open-decision: 拒絕開卡：category=identity 必須填 ${missing.join('；')}；沒有寫入任何東西\n` };
+  const nc = ex['not-covered-by'];
+  if (nc !== undefined) {
+    const m = /^(C-[0-9a-f]{8}):(.*)$/s.exec(String(nc));
+    if (!m || !m[2].trim()) return { code: 7, message: 'open-decision: 拒絕開卡：--not-covered-by 格式是 C-442faf8d:<理由>，理由必填；沒有寫入任何東西\n' };
+    return null;
+  }
+  const file = process.env.PM_CONSTRAINTS_FILE;
+  if (!file) return null;
+  const allow = readIdentityAllowList(file);
+  if (allow === null) { process.stderr.write(`open-decision: 警示：PM_CONSTRAINTS_FILE（${file}）讀不到或沒有 C-442faf8d 的 allow_scope/allow_reversible/allow_signals 三個鍵，白名單檢查略過，照常開卡（C1 fail-open）\n`); return null; }
+  if (scope === allow.scope && reversible === allow.reversible && signals.join(',') === allow.signals) {
+    return { code: 7, message: `open-decision: 拒絕開卡：scope=${scope}、reversible=${reversible}、signals=${allow.signals} 全在 C-442faf8d 白名單內，這類案子 PM 自己裁，不必開卡給操作員。若確定不在涵蓋範圍，加 --not-covered-by C-442faf8d:<理由> 強制開卡；沒有寫入任何東西\n` };
+  }
+  return null;
+}
 // The only seven kinds of question that go to the operator (operator rule 2026-11-15); everything else the PM decides.
 const CATEGORIES = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'];
 const CATEGORY_REFUSAL = '拒絕開卡：--category 必須是 money（錢）、identity（身分：操作員本人的登入、憑證、金鑰、scope）、presence（到場）、goal（改目標）、public-release（對外）、unbackable-loss（無備份的損失）、authority（改授權：改 grant、authority table、DOA 或某條 lane 的權限）其中之一。這件 PM 自己決定；不確定就先找 hetero 評估。';
@@ -1294,6 +1340,7 @@ function main(argv) {
   const backgroundText = args['waiting-task'].length ? [originalBackground, ...args['waiting-task'].map((id) => `waiting task: ${id}`)].filter(Boolean).join('\n') : originalBackground;
   if (args.kind !== undefined && !KINDS.includes(args.kind)) { process.stderr.write(`open-decision: refused: --kind must be one of ${KINDS.join(' | ')} (got "${args.kind}"); nothing written\n`); return 7; }
   if (!CATEGORIES.includes(args.extra.category)) { process.stderr.write(`open-decision: ${CATEGORY_REFUSAL}（收到 ${args.extra.category === undefined ? '沒有 --category' : `"${args.extra.category}"`}；沒有寫入任何東西）\n`); return 7; }
+  if (ex.category === 'identity') { const g = identityFieldsGate(ex); if (g) { process.stderr.write(g.message); return g.code; } }
   if (ex['operator-step-none'] !== undefined && !ex['operator-step-none'].trim()) return usage('--operator-step-none 需要非空白理由');
   const remind = args.kind === 'remind';
   const isStepKind = args.kind === 'step' || args.kind === 'look';
@@ -1394,7 +1441,7 @@ function main(argv) {
   const recallCode = recallGate();
   if (recallCode !== null) return recallCode;
   const r = openDecision({
-    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: nab !== undefined && String(nab).trim() ? [backgroundText, `not-answered-before: ${String(nab).trim()}`].filter(Boolean).join('\n') : backgroundText,
+    cwd: args.cwd || process.cwd(), root: root || null, session: sess.session, question: questionText, background: [backgroundText, nab !== undefined && String(nab).trim() ? `not-answered-before: ${String(nab).trim()}` : '', ex.category === 'identity' ? `identity: scope=${ex.scope} reversible=${ex.reversible} signals=${ex.signals}` : '', ex['not-covered-by'] !== undefined ? `not-covered-by: ${String(ex['not-covered-by']).trim()}` : ''].filter(Boolean).join('\n') || backgroundText,
     options, recommendation: args.recommendation, why: args.why, blocks: args.blocks, not_authorized: args['not-authorized'], source: args.source, kind: args.kind, category: ex.category, executor: ex.executor, asker: ex.asker, title: ex.title, due_at: dueAt,
     from_request: ex['from-request'], from_request_addr: fromRequestAddr, attachments: args.attachments, look_target: lookTarget,
     operator_steps: operatorSteps, operator_step_none: ex['operator-step-none'], repeat_of: repeat === null ? undefined : repeat.entry.id, repeat_n: repeat === null ? undefined : repeat.repeat_n,

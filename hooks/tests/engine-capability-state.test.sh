@@ -148,6 +148,21 @@ c_error_402=$(node "$CLI" classify-error --string "error 402: balance exhausted 
 [ "$c_error_402" = "quota_exhausted" ] && ok "8: classify-error categories map correctly" || \
 bad "8: quota=$c_quota rate=$c_rate overload=$c_overload auth=$c_auth net=$c_net unknown=$c_unknown grok402=$c_grok402 benign_payment=$c_benign_payment benign_balance=$c_benign_balance fp_status=$c_fp_status fp_error=$c_fp_error fp_http=$c_fp_http status_colon=$c_status_colon error_402=$c_error_402"
 
+# 8b. BL-0441: bare auth substrings and a 401 buried in another number are not auth_failed
+auth_fp=0
+for s in "author" "authored" "authority" "dispatch-author.sh" "authorized_keys" "oauth beta header" "auth.json" "line 14012 of build log" "missing author field" "invalid authority"; do
+  got=$(node "$CLI" classify-error --string "$s")
+  if [ "$got" = "auth_failed" ]; then auth_fp=$((auth_fp+1)); bad "8b neg '$s' => $got"; fi
+done
+[ "$auth_fp" = "0" ] && ok "8b: benign auth-shaped strings are not auth_failed" || bad "8b: auth_fp=$auth_fp"
+
+auth_fn=0
+for s in "auth_failed" "auth failed" "auth failure" "auth error" "authrequired" "auth required" "auth expired" "invalid auth" "missing auth" "auth token expired" "auth token is invalid" "authorization failed" "authorizationrequired" "authorization required" "failed to authenticate" "not authenticated" "unauthenticated" "oauth token has expired" "oauth session expired" "HTTP 401"; do
+  got=$(node "$CLI" classify-error --string "$s")
+  if [ "$got" != "auth_failed" ]; then auth_fn=$((auth_fn+1)); bad "8b pos '$s' => $got"; fi
+done
+[ "$auth_fn" = "0" ] && ok "8b: real auth failures classify auth_failed" || bad "8b: auth_fn=$auth_fn"
+
 # 9. (P6 F4) merged `current` exposes per-field native_observed_at — the native event's OWN
 #    time, NOT the aggregate observed_at (which follows the latest event of any field). A fresh
 #    quota-only event must not make a stale native signal look fresh.

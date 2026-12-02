@@ -2086,12 +2086,13 @@ function classifyErrorContent(content) {
   }
 
   // auth_failed: bad API key / auth error
+  // BL-0441: real auth-failure phrases only; not "author"/"authority" or a 401 inside another number.
   if (
     text.includes('api key') ||
-    text.includes('auth') ||
+    /auth_failed|auth failed|auth failure|auth error|authrequired|auth required|auth expired|invalid auth\b|missing auth\b|auth token expired|auth token is invalid|authorization failed|authorizationrequired|authorization required|failed to authenticate|not authenticated|unauthenticated|oauth token has expired|oauth session expired/.test(text) ||
     text.includes('authentication') ||
     text.includes('unauthorized') ||
-    text.includes('401') ||
+    /\b401\b/.test(text) ||
     text.includes('invalid key') ||
     text.includes('credentials') ||
     text.includes('permission denied') ||

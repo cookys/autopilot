@@ -13,6 +13,7 @@
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
 const { enforceFromReached } = require('./lib/enforce-from.js');
+const { longCallDeny } = require('./_shared/long-call.js');
 const ENFORCE_FROM = '2026-11-25T00:00:00+08:00';
 
 function readStdin() {
@@ -132,16 +133,22 @@ function checkCommand(command) {
 }
 
 function main() {
-  if (process.env.AUTOPILOT_BASH_TEST_TIMEOUT === '0') {
-    process.exit(0);
-  }
-
   let input;
   try {
     const raw = readStdin();
     if (!raw.trim()) process.exit(0);
     input = JSON.parse(raw);
   } catch {
+    process.exit(0);
+  }
+
+  const blocked = longCallDeny(input, process.env);
+  if (blocked) {
+    process.stdout.write(`${JSON.stringify(blocked)}\n`);
+    process.exit(0);
+  }
+
+  if (process.env.AUTOPILOT_BASH_TEST_TIMEOUT === '0') {
     process.exit(0);
   }
 

@@ -61,6 +61,8 @@ const {
   costLineFor,
   isOpusFableModel,
 } = require('./lib/brief-header-template.js');
+
+if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 const { BRIEF_HEAD_WINDOW, headLines, findHeadMatch } = require('./lib/brief-head.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { record: recordHookLog } = require('./_shared/hook-log');

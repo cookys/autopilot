@@ -1,6 +1,7 @@
 # Plan — PM 席 200k 自動 handoff、/clear 與 `fleet pm resume` 拉回狀態（做法二）
 
 > Status: Frozen R1；Phase 2 已取消（2026-11-25，/clear 只由 courier 執行，見 pm 計畫追蹤第四版 §5 群組 2） | Owner: autopilot--claude | Fleet-Task: 01M85T56P7V70X8HJ7WN0HMYE0（PM 裁定 01M85PYJ3S 第 2 點）| Frame: 做法二（無人值守 /clear + resume）| 上線日：Phase 1–2 目標 2026-11-27 台北，Phase 3 要等 PM 席下次自然到 200k，日期以實測為準
+> **Phase 3 已停（2026-12-03，PM 裁定，單 01M8TEEHNNTM73AAJ3YZYZ738C）**：200k 真 `/clear` 實測與預設切換不再排程；表頭與下文中 Phase 3 的日期、閘與步驟僅留作紀錄。
 
 ---
 

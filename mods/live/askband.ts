@@ -67,19 +67,19 @@ function clipRow(row: Row, cols: number): Row {
   return out.length === 0 ? [{ text: '' }] : out
 }
 
-function formatSecondRowItem(r: AskRow): string {
+function formatSecondRowItem(r: AskRow, loc: T): string {
   const time = formatTaipeiTime(r.at)
   const ask = summarize(r.ask)
   const ans = firstLine(r.answer)
-  const ansText = ans !== '' ? ans : t('ask.no_answer')
+  const ansText = ans !== '' ? ans : loc('ask.no_answer')
   return `${time} ${r.status} ${ask} ＞ ${ansText}`
 }
 
-function formatWideItem(r: AskRow, budget: number): string {
+function formatWideItem(r: AskRow, budget: number, loc: T): string {
   const time = formatTaipeiTime(r.at).slice(6)
   const status = r.status
   const ans = firstLine(r.answer)
-  const ansText = ans !== '' ? ans : t('ask.no_answer_short')
+  const ansText = ans !== '' ? ans : loc('ask.no_answer_short')
   const room = Math.max(0, budget - displayWidth(time) - 1 - displayWidth(status) - 1 - 2)
   const askRoom = Math.ceil(room / 2)
   return `${time} ${status} ${truncateToWidth(summarize(r.ask), askRoom)}＞${truncateToWidth(ansText, room - askRoom)}`
@@ -178,14 +178,14 @@ export function askBandRows(rows: AskRow[], cols: number, nowMs: number, opts: {
   if (rows.length >= 2) {
     const isWide = cols >= WIDE_COLS
     const maxItems = isWide ? MAX_WIDE_ITEMS : MAX_NARROW_ITEMS
-    const candidates = isWide ? [] : rows.slice(1, 1 + maxItems).map(formatSecondRowItem)
+    const candidates = isWide ? [] : rows.slice(1, 1 + maxItems).map(r => formatSecondRowItem(r, loc))
 
     if (isWide) {
       // four items must all fit the row: each gets an equal share of the width, split between the ask and the answer
       const picked = rows.slice(1, 1 + maxItems)
       const gap = 2
       const budget = Math.floor((cols - gap * (picked.length - 1)) / picked.length)
-      const items = picked.map(r => formatWideItem(r, budget))
+      const items = picked.map(r => formatWideItem(r, budget, loc))
       result.push(clipRow([{ text: items.join('　') }], cols))
     } else {
       let line = ''

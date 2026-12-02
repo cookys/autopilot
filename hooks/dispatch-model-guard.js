@@ -21,6 +21,8 @@
  * that gate appends one JSONL line {ts, session, lane, model, reason|null, allowed} to
  * ${AUTOPILOT_STATE_DIR:-$HOME/.local/state/autopilot}/brain-tier-dispatch.jsonl
  * (fail-open on write; read by scripts/brain-tier-report.js for the PM's daily report).
+ * Implementer/author briefs are also rewritten to the sonnet-foreman + grok-4.7 route
+ * (lib/implementer-route.js; opt out per brief with `Implementer-exception: <reason>`).
  * Guards expensive engines during implementation dispatches (default: fable,opus via guarded_models_implementing).
  * Enforces self-declared engine headers on prompt line 1 matching the dispatch model (default: on via require_engine_header).
  * Requires a Cost line in the first 6 lines when the effective model is fable or opus
@@ -70,6 +72,8 @@ const { stateDir } = require('../scripts/lib/state-dir.js');
 const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
 const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow } = require('../scripts/lib/dispatch-usage.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
+const { implementerRoute } = require('./lib/implementer-route.js');
+const { chairIsClaude } = require('./agent-dispatch-shed.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
 // to downgrade overloaded-Claude mechanical blocks to warnings. The 2026-09-04 cuda quota digest:
@@ -846,12 +850,17 @@ try {
   const briefWarning = briefLintWarning(typeof toolInput.prompt === 'string' ? toolInput.prompt : '');
   if (briefWarning) advisories.push(briefWarning);
   // Advisory exit: the dispatch proceeds; warnings/hints ride additionalContext (and stderr).
+  // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
+  // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
+  // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
+  const routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput);
+  if (routed) advisories.push('implementer 預設路線：sonnet 工頭＋grok-4.7 low 實作（要例外就加 Implementer-exception: <理由>）');
   const exitAllow = () => {
-    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', modelRaw);
+    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', routed ? routed.model : modelRaw);
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: msg } })}\n`);
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...(routed ? { updatedInput: routed } : {}), additionalContext: msg } })}\n`);
     }
     process.exit(0);
   };
@@ -890,7 +899,7 @@ try {
     process.stdout.write(`${JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        updatedInput: { ...toolInput, model: 'sonnet' },
+        updatedInput: routed || { ...toolInput, model: 'sonnet' },
         additionalContext: msg,
       },
     })}\n`);

@@ -1,0 +1,78 @@
+#!/usr/bin/env node
+// Implementer default route (hooks/lib/implementer-route.js) through the real hook.
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { implementerRoute, ROUTE_MARKER } = require('../lib/implementer-route.js');
+
+const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch-model-guard.js');
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-route-'));
+
+function run(toolInput, env = {}) {
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ tool_name: 'Agent', cwd: sandbox, tool_input: toolInput }),
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_PARENT_RUN_ID: 'impl-route-test', AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'), ...env },
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+}
+
+const brief = (role, extra = '') => `Engine: sonnet | Role: ${role} | Lane: t | Size: S\nUsed-by: n/a test\nFleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n${extra}Write the code.`;
+const cases = [];
+const t = (name, fn) => cases.push([name, fn]);
+
+t('injects route and sonnet when no route', () => {
+  const out = run({ model: 'sonnet', prompt: brief('implementer') });
+  assert.ok(out.updatedInput, 'no updatedInput');
+  assert.strictEqual(out.updatedInput.model, 'sonnet');
+  assert.ok(out.updatedInput.prompt.startsWith(brief('implementer')));
+  assert.ok(out.updatedInput.prompt.includes(ROUTE_MARKER));
+  assert.ok(out.updatedInput.prompt.includes('--fleet-task'));
+});
+t('injects on omitted model, author role, keeps other fields', () => {
+  const out = run({ description: 'd', prompt: 'Role: author\nWrite tests.' });
+  assert.strictEqual(out.updatedInput.model, 'sonnet');
+  assert.strictEqual(out.updatedInput.description, 'd');
+  assert.ok((out.updatedInput.prompt || '').includes(ROUTE_MARKER));
+});
+t('overrides another model', () => {
+  const out = run({ model: 'haiku', prompt: brief('implementer').replace('sonnet', 'haiku') });
+  assert.strictEqual((out.updatedInput || {}).model, 'sonnet');
+});
+t('idempotent', () => {
+  const once = implementerRoute({ prompt: brief('implementer') });
+  assert.strictEqual(implementerRoute(once), null);
+  assert.ok(!run(once).updatedInput || run(once).updatedInput.prompt === once.prompt);
+});
+t('exception passes untouched', () => {
+  assert.ok(!run({ model: 'sonnet', prompt: brief('implementer', 'Implementer-exception: 3D visual work\n') }).updatedInput);
+});
+t('empty exception reason does not count', () => {
+  assert.ok(run({ model: 'sonnet', prompt: brief('implementer', 'Implementer-exception:   \r\n') }).updatedInput);
+});
+t('read-only role and read-only subagent_type unaffected', () => {
+  assert.ok(!run({ model: 'sonnet', prompt: brief('reviewer') }).updatedInput);
+  assert.ok(!run({ model: 'sonnet', subagent_type: 'autopilot:probe', prompt: brief('implementer') }).updatedInput);
+});
+t('non-Claude chair or seat gets no route', () => {
+  for (const env of [{ AUTOPILOT_CHAIR_FAMILY: 'local' }, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' }]) {
+    assert.ok(!run({ model: 'sonnet', prompt: brief('implementer') }, env).updatedInput);
+  }
+});
+t('malformed input fails open', () => {
+  for (const bad of [null, 5, [], {}, { prompt: 7 }]) assert.strictEqual(implementerRoute(bad), null);
+  assert.ok(!run({ model: 'sonnet' }).updatedInput);
+});
+
+let failed = 0;
+for (const [name, fn] of cases) {
+  try { fn(); console.log(`ok - ${name}`); } catch (e) { failed++; console.log(`not ok - ${name}: ${e.message.split('\n')[0]}`); }
+}
+fs.rmSync(sandbox, { recursive: true, force: true });
+console.log(`${cases.length - failed}/${cases.length} passed`);
+process.exit(failed ? 1 : 0);

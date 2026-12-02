@@ -26,3 +26,17 @@ test('off switch and unknown lane stay silent', () => {
   assert.strictEqual(run(dispatch(K6), { AUTOPILOT_LANE_MISROUTE_GUARD: 'off' }).stdout, '');
   assert.strictEqual(run(dispatch(K6), { AUTOPILOT_LANE: 'nope' }).stdout, '');
 });
+
+test('factual questions about another lane produce empty stdout', () => {
+  assert.strictEqual(run(dispatch(`${K6}？`)).stdout, '');
+  assert.strictEqual(run(dispatch(`請問${K6}？`)).stdout, '');
+  assert.strictEqual(run(dispatch(`Who owns this: ${K6}?`)).stdout, '');
+});
+
+test('work orders and question-shaped work requests stay flagged', () => {
+  const flagged = (body) => assert.match(JSON.parse(run(dispatch(body)).stdout).hookSpecificOutput.additionalContext, /codeforge.*misroute/s);
+  flagged(`請處理一下 ${K6}`);
+  flagged(`能不能修一下 ${K6}？`);
+  flagged(`${K6}？請改成兩塊`);
+  flagged(`${K6} 壞了，你修好它好嗎？`);
+});

@@ -72,17 +72,15 @@ while IFS= read -r raw || [ -n "$raw" ]; do
   raw=${raw%$'\r'}
   [[ "$raw" =~ ^[[:space:]]*$ ]] && continue
   [[ "$raw" =~ ^[[:space:]]*# ]] && continue
-  IFS=$'\t' read -r _col_line item _task _due status _block _ext <<< "$raw"
-  phase=""
-  case " $item " in
-    *" ${PLAN}:P1 "*) phase=1 ;;
-  esac
-  case " $item " in
-    *" ${PLAN}:P2 "*) phase=2 ;;
-  esac
-  [ -n "$phase" ] || continue
-  ROW_COUNT[$phase]=$((ROW_COUNT[$phase] + 1))
-  ROW_STATUS[$phase]=$status
+  # tab is IFS whitespace and would merge empty columns; split on a non-blank byte
+  IFS=$'\037' read -r _col_line item _task _due status _rest <<< "${raw//$'\t'/$'\037'}"
+  for phase in 1 2; do
+    case " $item " in
+      *" ${PLAN}:P${phase} "*)
+        ROW_COUNT[$phase]=$((ROW_COUNT[$phase] + 1))
+        ROW_STATUS[$phase]=$status ;;
+    esac
+  done
 done < "$SLINES"
 
 COPY_P1=""

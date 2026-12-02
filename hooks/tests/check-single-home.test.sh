@@ -169,4 +169,15 @@ run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --
 assert_eq "$RC" 0 "real hooks with open rows and a clean ledger pass"
 assert_eq "$OUT" "" "real hooks produce no findings"
 
+# --- empty columns keep their position; one row naming both phases counts for both
+printf '1\t%s\t\t\topen\n2\t%s\t\t\topen\n' "$PLAN:P1" "$PLAN:P2" > "$TEST_TMP/empty.tsv"
+run_check --s-lines "$TEST_TMP/empty.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT"
+assert_eq "$RC" 0 "empty task and due columns do not shift status"
+{
+  tsv_row 1 "$PLAN:P1" open
+  tsv_row 2 "$PLAN:P1 $PLAN:P2" open
+} > "$TEST_TMP/both.tsv"
+run_check --s-lines "$TEST_TMP/both.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT"
+assert_contains "$OUT" "DUP_ROW P1" "a row naming both phases still counts for P1"
+
 finalize_test

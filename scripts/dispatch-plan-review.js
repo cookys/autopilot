@@ -2200,6 +2200,7 @@ async function runRepairRecheck(argv) {
     repair_authorized: false,
     next_generation: null,
     plan_sha256: sha256(planBytes),
+    ...planProvenance(opts, planBytes),
     // Only the blockers still needing the PM: not_fixed ones (or all of them when the recheck could
     // not answer). Fixed blockers and non-blocking findings stay in the immutable generation-2 artifact.
     findings: listed.map((finding) => ({

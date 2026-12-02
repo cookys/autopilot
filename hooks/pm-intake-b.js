@@ -21,6 +21,8 @@
  * logged after a host-name scan against `$PM_HOST_DENY_FILE` (default /etc/lab/deny.txt;
  * missing file = no scan; a hit refuses the write and blocks).
  *
+ * Also (D3): a card parked in pending_dispatch after the last user entry, still unbound, blocks and is listed.
+ *
  * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
  * does not block again. Fail-open on internal errors: one stderr line, exit 0.
  */
@@ -160,7 +162,7 @@ function hostHit(line, names) {
   return names.find((name) => line.includes(name)) || null;
 }
 
-function decide(input) {
+function decideIntake(input) {
   if (resolveFleetSeat(input) !== 'pm') return { action: 'silent' };
   if (input && input.stop_hook_active === true) return { action: 'pass' };
   const tp = input && input.transcript_path;
@@ -198,6 +200,66 @@ function decide(input) {
     };
   }
   return { action: 'pass', log: record };
+}
+
+// D3 (pm tracking-loss plan v3 M3): list the cards parked in this turn that are still unbound.
+// Registered state only (card store); the reply text is never matched.
+function unboundThisTurn(input, entries) {
+  const cwd = input && input.cwd;
+  if (typeof cwd !== 'string' || !cwd) return null;
+  const userIdx = lastUserIndex(entries || []);
+  if (userIdx < 0) return null;
+  const userTs = Date.parse(entries[userIdx].timestamp);
+  if (!Number.isFinite(userTs)) return null;
+  const { projectScopeFiles, readEntries, findCard } = require('../scripts/open-decision.js');
+  const files = projectScopeFiles(cwd, { all: true });
+  if (!Array.isArray(files)) return null;
+  const seen = new Set();
+  const lines = [];
+  for (const file of files) {
+    const cards = readEntries(file, { all: true });
+    if (!Array.isArray(cards)) return null;
+    for (const card of cards) {
+      if (!card || typeof card.id !== 'string' || seen.has(card.id)) continue;
+      if (card.status !== 'pending_dispatch') continue;
+      const parked = Date.parse(card.pending_dispatch_at);
+      if (!Number.isFinite(parked) || parked < userTs) continue;
+      seen.add(card.id);
+      const won = findCard(cwd, card.id, { all: true });
+      const entry = won && won.entry;
+      if (!entry || entry.status !== 'pending_dispatch') continue;
+      const wonAt = Date.parse(entry.pending_dispatch_at);
+      if (!Number.isFinite(wonAt) || wonAt < userTs) continue;
+      if (entry.dispatched_task_id || entry.dispatched_msg_id || entry.done_note) continue;
+      const aid = entry.answer_id ? ` answer_id=${entry.answer_id}` : '';
+      lines.push(
+        `${entry.id}${aid}：node scripts/open-decision.js close --id ${entry.id} --dispatched <task_id> | --dispatched-msg <message_id> | done --id ${entry.id} --note <evidence>`,
+      );
+    }
+  }
+  if (!lines.length) return null;
+  return lines.join('\n');
+}
+
+function decide(input) {
+  if (resolveFleetSeat(input) !== 'pm') return { action: 'silent' };
+  if (input && input.stop_hook_active === true) return { action: 'pass' };
+  const intake = decideIntake(input);
+  let extra = null;
+  try {
+    const tp = input && input.transcript_path;
+    if (typeof tp !== 'string' || !tp) return intake;
+    if (typeof (input && input.cwd) !== 'string' || !input.cwd) return intake;
+    const entries = parseEntries(fs.readFileSync(tp, 'utf8'));
+    extra = unboundThisTurn(input, entries);
+  } catch (_err) {
+    return intake;
+  }
+  if (!extra) return intake;
+  if (intake && intake.action === 'block') {
+    return { action: 'block', reason: `${intake.reason}\n${extra}`, log: intake.log };
+  }
+  return { action: 'block', reason: extra, log: intake ? intake.log : null };
 }
 
 function main() {

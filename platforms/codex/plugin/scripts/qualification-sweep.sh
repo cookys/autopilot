@@ -251,6 +251,17 @@ seat_field() {
   printf '%s\n' "$1" | cut -f "$(( $2 + 1 ))"
 }
 
+row_summary() {
+  # row_summary <qualify-out.json> <record-out.json>
+  node -e "
+    const path = require('path');
+    const r = require(path.resolve(process.argv[1]));
+    let ev = '';
+    try { ev = require(path.resolve(process.argv[2])).event_id; } catch (e) {}
+    console.log(r.status + ' ' + r.quality.corpus_pass + ' score=' + Number(r.capability_score).toFixed(3) + ' wall=' + r.latency.sample_wall_time_s + 's event=' + ev);
+  " "$1" "$2" 2>/dev/null || echo "row-parse-error"
+}
+
 # --- plan mode -------------------------------------------------------------
 
 plan_sweep() {
@@ -556,11 +567,7 @@ run_seat() { # slug runner model family vsrc endpoint effort
       [ "$endpoint" != "-" ] && export ANTHROPIC_BASE_URL="$saved_base" ANTHROPIC_AUTH_TOKEN="$saved_tok"
       return
     fi
-    summary=$(node -e "
-      const r=require(process.argv[1]);
-      let ev=''; try{ev=require(process.argv[2]).event_id}catch(e){}
-      console.log(r.status+' '+r.quality.corpus_pass+' score='+Number(r.capability_score).toFixed(3)+' wall='+r.latency.sample_wall_time_s+'s event='+ev);
-    " "$PWD/$bundle/qualify-out.json" "$PWD/$bundle/record-out.json" 2>/dev/null || echo "row-parse-error")
+    summary=$(row_summary "$bundle/qualify-out.json" "$bundle/record-out.json")
   else
     SEAT_FAILURES=$(( SEAT_FAILURES + 1 ))
     log "SEAT $slug QUALIFY-FAIL (exit $qexit) - no verdict row emitted; see $bundle/qualify-err.log"

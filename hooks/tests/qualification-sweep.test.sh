@@ -252,4 +252,24 @@ assert_contains "$STAGE0_BODY" 'stage0_probe() {' "stage-0 function body is foun
 assert_not_contains "$STAGE0_BODY" '"$pd/.dispatch' \
   "stage-0 dispatch output stays outside the probe checkout"
 
+ROW_SUMMARY_FN="$(sed -n '/^row_summary() {/,/^}/p' "$SCRIPT")"
+eval "$ROW_SUMMARY_FN"
+QUAL_FIXTURE="$TEST_TMP/qualify-out.json"
+REC_FIXTURE="$TEST_TMP/record-out.json"
+cat > "$QUAL_FIXTURE" <<'EOF'
+{"status":"qualified","quality":{"corpus_pass":"24/24"},"capability_score":1,"latency":{"sample_wall_time_s":5}}
+EOF
+printf '%s\n' '{"event_id":7}' > "$REC_FIXTURE"
+EXPECTED_SUMMARY="qualified 24/24 score=1.000 wall=5s event=7"
+ABS_SUMMARY="$(row_summary "$QUAL_FIXTURE" "$REC_FIXTURE")"
+assert_eq "$ABS_SUMMARY" "$EXPECTED_SUMMARY" \
+  "absolute qualify-out and record-out paths summarize the row"
+REL_SUMMARY="$(cd "$TEST_TMP" && row_summary "qualify-out.json" "record-out.json")"
+assert_eq "$REL_SUMMARY" "$EXPECTED_SUMMARY" \
+  "relative paths after cd into the fixture dir summarize the row"
+printf '%s\n' 'not-json' > "$QUAL_FIXTURE"
+BAD_SUMMARY="$(row_summary "$QUAL_FIXTURE" "$REC_FIXTURE")"
+assert_eq "$BAD_SUMMARY" "row-parse-error" \
+  "a corrupt qualify-out gives row-parse-error"
+
 finalize_test

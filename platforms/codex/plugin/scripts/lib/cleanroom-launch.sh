@@ -647,7 +647,8 @@ run_runner_bwrap() {
       # and re-emits the `result` object as the legacy json envelope), so there is no argv-size
       # ceiling. The helper runs on the host, outside the seat; bwrap's args fd 9 is opened by the
       # inner sh because the helper only passes stdio 0-2 to its child.
-      node "$_SELF/agy-stream-json.js" run --prompt-file "$SEAT_ROOT/prompt" --emit envelope -- \
+      # Tool-less seat cannot read a host file pointer: disable fallback so an over-ceiling prompt fails closed (agy_stdin_ceiling, exit 3).
+      AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_SELF/agy-stream-json.js" run --prompt-file "$SEAT_ROOT/prompt" --emit envelope -- \
         /bin/sh -c 't=$1; b=$2; a=$3; shift 3; exec timeout "$t" "$b" --args 9 -- /opt/agybin "$@" 9< "$a"' \
         _ "$TIMEOUT" "$BWRAP_BIN" "$SEAT_ROOT/bwrap.args" \
         --model "$MODEL" --effort "$EFFORT" \

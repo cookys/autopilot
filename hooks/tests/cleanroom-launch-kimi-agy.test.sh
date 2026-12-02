@@ -267,6 +267,22 @@ run_fake "$TEST_TMP/l-nocred" 0 "$LAUNCHER" --profile agy --prompt-file "$STUBS/
 assert_eq "2" "$?" "agy launch without a credential exits 2"
 set -e
 
+# over-stdin-ceiling prompt fails closed; bwrap/agy must not start
+set +e
+printf '%400000s' a > "$TEST_TMP/agy-ceiling-prompt.txt"
+FAKE_BWRAP_AGY_RESULT=1 run_fake "$TEST_TMP/l-agy-ceil" 0 "$LAUNCHER" --profile agy \
+  --prompt-file "$TEST_TMP/agy-ceiling-prompt.txt" \
+  --out "$TEST_TMP/l-agy-ceil.out" --err "$TEST_TMP/l-agy-ceil.err" --timeout 20s \
+  --model gemini-x --effort low \
+  --bin "$STUBS/agy" --cred-dir "$STUBS/credagy" \
+  --seat-root "$TEST_TMP/seat-l-agy-ceil" --keep-seat \
+  > "$TEST_TMP/l-agy-ceil.json"
+RC=$?
+set -e
+assert_eq "3" "$RC" "agy over-ceiling prompt exits 3"
+assert_contains "$(cat "$TEST_TMP/l-agy-ceil.err")" "agy_stdin_ceiling" "agy over-ceiling prompt names agy_stdin_ceiling"
+assert_file_absent "$TEST_TMP/l-agy-ceil/args.bin" "agy over-ceiling prompt never reaches bwrap"
+
 # ---------- Part A: codex profile byte-identical to base ----------
 BASEDIR="$TEST_TMP/base-launcher/lib"
 mkdir -p "$BASEDIR"

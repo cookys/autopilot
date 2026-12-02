@@ -131,7 +131,7 @@ function main(argv) {
   if (!fs.existsSync(path.join(root, '.hippo', 'repo.toml'))) return 0;
   const backlogFiles = watchedBacklogFiles(root);
   const gitArgs = mode === 'staged' ? ['diff', '--cached', '--name-only', '-z'] : ['diff', '--name-only', '-z', range];
-  const d = spawnSync('git', ['-C', root].concat(gitArgs), { encoding: 'utf8' });
+  const d = spawnSync('git', ['-C', root].concat(gitArgs), { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (d.status !== 0) die(2, `git diff failed: ${(d.stderr || '').trim()}`);
   const files = d.stdout.split('\0').filter(Boolean);
   const touched = files.filter((f) => backlogFiles.includes(f) || f.startsWith('.hippo/'));

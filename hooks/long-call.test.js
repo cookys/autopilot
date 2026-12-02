@@ -104,6 +104,8 @@ test('omitted bash timeout on a js test command denies on a foundation seat', ()
 
 test('omitted tool timeout is denied only when the shell timeout prefix is missing or over 60s', () => {
   const longPrefix = run(BASH, { tool_name: 'Bash', tool_input: { command: 'timeout 600s node --test' } }, FOUND);
+  const summed = run(BASH, { tool_name: 'Bash', tool_input: { command: 'timeout 40 node --test a.test.js && timeout 40 node --test b.test.js' } }, FOUND);
+  assert.strictEqual(decision(summed), 'deny', summed.stdout + summed.stderr);
   assert.strictEqual(longPrefix.status, 0, longPrefix.stderr);
   assert.strictEqual(decision(longPrefix), 'deny');
   assert.match(longPrefix.stdout, /120000/);

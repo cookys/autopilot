@@ -36,17 +36,20 @@ function longCallDeny(payload, env) {
 
 function omittedTestTimeoutTooLong(command) {
   const { splitShellSegments, isTestOrCheckSegment, timeoutPrefixInfo } = require('../bash-test-timeout-guard.js');
-  return splitShellSegments(String(command ?? '')).some(segmentTooLong);
+  const total = (cmd) => splitShellSegments(String(cmd ?? '')).reduce((sum, seg) => sum + bound(seg), 0);
+  return total(command) > 60;
 
-  function segmentTooLong(seg) {
+  // Seconds this segment may hold the foreground: Infinity for an unbounded test, 0 for a non-test.
+  // Bounds add up across segments (`timeout 40 a && timeout 40 b` is 80s).
+  function bound(seg) {
     const { seconds, tokens } = timeoutPrefixInfo(seg);
     const inner = dashCInner(tokens);
     if (inner !== null) {
-      if (shellTimeoutBounds(seconds)) return false;
-      return omittedTestTimeoutTooLong(inner);
+      const innerSum = total(inner);
+      return shellTimeoutBounds(seconds) && innerSum > 0 ? seconds : innerSum;
     }
-    if (!tokens.length || !isTestOrCheckSegment(joinTokens(tokens))) return false;
-    return !shellTimeoutBounds(seconds);
+    if (!tokens.length || !isTestOrCheckSegment(joinTokens(tokens))) return 0;
+    return seconds > 0 ? seconds : Infinity;
   }
 }
 
@@ -58,7 +61,7 @@ function dashCInner(tokens) {
 }
 
 function shellTimeoutBounds(seconds) {
-  return typeof seconds === 'number' && seconds > 0 && seconds <= 60;
+  return typeof seconds === 'number' && seconds > 0;
 }
 
 function joinTokens(tokens) {

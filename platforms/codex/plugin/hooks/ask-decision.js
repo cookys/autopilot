@@ -20,6 +20,10 @@
  * `origin` is ours, so session A never closes session B's entry or a hand-opened one. An unanswered question stays (age never hides a
  * question; only an answer or the session end closes it).
  *
+ * Plan mode (PreToolUse matcher EnterPlanMode|ExitPlanMode): decision/ops seats and lead seats
+ * (`<something>-lead--<engine>`) are always denied. Knob ignored, no cwd, no card, no allow output.
+ * A payload with agent_id is left alone; every other seat prints nothing.
+ *
  * Opt-out: AUTOPILOT_ASK_DECISION=off. Fail-open: any error -> one stderr line, exit 0.
  * The ask is judged by the ask-guard seat decision (hooks/lib/ask-guard.js), never by team.json:
  * the seat is the session's fleet address (env FLEET_ADDRESS, else AUTOPILOT_FLEET_ADDRESS);
@@ -96,6 +100,14 @@ function denySeat(d) {
 }
 
 function onPreToolUse(p) {
+  if (p && typeof p === 'object' && (p.tool_name === 'EnterPlanMode' || p.tool_name === 'ExitPlanMode')) {
+    if (!p.agent_id && askGuard.isNoPlanModeSeat(process.env)) {
+      process.stdout.write(`${JSON.stringify({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askGuard.denyReasonPlanMode() },
+      })}\n`);
+    }
+    return;
+  }
   if (!isDepth0Ask(p) || typeof p.cwd !== 'string' || !p.cwd) return;
   if (askGuard.isNeverAskSeat(process.env)) {
     process.stdout.write(`${JSON.stringify({

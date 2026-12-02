@@ -78,4 +78,25 @@ for M in old drop ok; do
   case $M in old|drop) assert_contains "$SENT" "free_text_source: local" "(c) mode $M: marked as a local note"; assert_contains "$SENT" "digest" "(c) mode $M: says the digest does not cover it";;
     ok) assert_not_contains "$SENT" "free_text_source: local" "(c) mode ok: the courier's own free text is used as is";; esac
 done
+# (d) exit 0 with both flags but stdout free_text null (mode drop) is the same drop; mode ok and free-text-only are not
+reset drop; J="$(claimjs)"
+assert_eq "$(node -e 'const j=JSON.parse(process.argv[1]);console.log(j.outcome,j.note_dropped_by_courier,j.note)' "$J")" "claimed true $NOTE" "(d) lib drop: claimed + note_dropped_by_courier + the note"
+assert_eq "$(grep -c 'decision claim' "$STUB/calls")" 1 "(d) lib drop: one exit-0 claim, no retry"
+reset drop; J="$(node -e 'const fd=require(process.argv[1]+"/scripts/lib/fleet-decision.js");process.stdout.write(JSON.stringify(fd.claim("d-00000002",{freeText:process.argv[2]}))+"\n")' "$REPO_ROOT" "$NOTE")"
+assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).note_dropped_by_courier===true)' "$J")" false "(d) lib: free-text only is not flagged"
+reset ok; J="$(claimjs)"
+assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).note_dropped_by_courier===true)' "$J")" false "(d) lib: mode ok echoes the note and is not flagged"
+# (e) close --option + --free-text records free_text_source local only when the courier nulled the note
+for M in drop ok; do
+  reset $M
+  Q="Close note source in mode $M?"
+  C="$(node "$OD" open --category goal --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question "$Q" --option "Alpha::a" --option "Beta::b" --recommendation Alpha --not-authorized irreversible 2>/dev/null | head -1)"
+  node "$OD" close --id "$C" --option Alpha --free-text "$NOTE" --cwd "$R" >/dev/null
+  # read THIS card's stored entry (the scope file also holds the earlier cards)
+  SRC="$(node -e 'const fs=require("fs"),path=require("path");const id=process.argv[1];let hit=null;const find=(o)=>{if(hit||!o||typeof o!=="object")return;if(o.id===id&&o.status){hit=o;return}Object.values(o).forEach(find)};const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=path.join(d,e.name);if(e.isDirectory())walk(f);else{const t=fs.readFileSync(f,"utf8");if(!t.includes(id))continue;for(const c of [t,...t.split("\n")]){try{find(JSON.parse(c))}catch{}}}}};process.argv.slice(2).forEach(walk);console.log(hit?hit.status+" "+hit.answer_free_text+" "+(hit.free_text_source||"none"):"card-not-found")' "$C" "$HOME" "$R" "$XDG_RUNTIME_DIR")"
+  case $M in
+    drop) assert_eq "$SRC" "pending_dispatch $NOTE local" "(e) mode drop: close records free_text_source local";;
+    ok) assert_eq "$SRC" "pending_dispatch $NOTE none" "(e) mode ok: echoed free text is not marked local";;
+  esac
+done
 finalize_test

@@ -5,7 +5,7 @@
  *
  *   probe()      'unsupported' | 'supported' | 'probe_error' (see the function). Only 'unsupported' (no fleet binary, or a fleet whose usage has
  *                no `fleet decision`) keeps today's behaviour; 'probe_error' is a failure: callers must not close or act.
- *   claim(...)   `fleet decision claim <card_id> [--option L] [--free-text T]` (both together = an option plus a note; an old courier exits 2 on that, so claim retries once with the option only and returns note_dropped_by_courier:true + note). Exit map (plan "CLI"):
+ *   claim(...)   `fleet decision claim <card_id> [--option L] [--free-text T]` (both together = an option plus a note; an old courier exits 2 on that, so claim retries once with the option only and returns note_dropped_by_courier:true + note; exit 0 after both flags with stdout free_text null is the same drop). Exit map (plan "CLI"):
  *                0 claimed (stdout JSON {answer_id, card_id, via, ...}; the same card + same answer again is idempotent: exit 0, same answer_id)
  *                3 already answered (stdout = the winning answer JSON) | 4 unknown card | 10 card closed | 9 courier unreachable.
  *                Exit 9 is retried here, bounded (AUTOPILOT_CLAIM_RETRIES, default 3 attempts; AUTOPILOT_CLAIM_RETRY_MS, default 10000).
@@ -80,7 +80,7 @@ function claim(cardId, { option, freeText } = {}) {
   }
   const json = parseJson(r.stdout);
   const base = { json, attempts: r.attempts, detail: (r.stderr || r.error || '').trim() };
-  if (noteDropped && r.status === 0) { base.note_dropped_by_courier = true; base.note = freeText; }
+  if (r.status === 0 && has(freeText) && (noteDropped || (has(option) && json && json.free_text === null))) { base.note_dropped_by_courier = true; base.note = freeText; }
   if (r.status === 0) return json && typeof json.answer_id === 'string' && json.answer_id
     ? { ...base, outcome: 'claimed', answer_id: json.answer_id }
     : { ...base, outcome: 'error', detail: 'claim exit 0 but stdout carries no answer_id' };

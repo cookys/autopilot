@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0552 -->
+<!-- next-id: BL-0553 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -1522,20 +1522,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: Precondition: Mission enforce mode requires a sealed campaign strict projection. Stashing the governance-file change re-enables enforce.
 
-### qualification-sweep Stage-0 probe writes outputs into the measured project and gets boundary-rejected
-- **Id**: BL-0443
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 資格掃描的第零階段探測會把錯誤與輸出檔寫進正在被量的專案目錄裡，掃描於是把那次測量判成越界而作廢。修法是把輸出改寫到被量目錄之外。
-- **Impact**: 掃描一跑就被判越界作廢，引擎資格測量全部白跑。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: Stage-0 probe writes .dispatch.err/.out inside the measured probe project dir; the first 2026-11-13 sweep was judged boundary_rejected for it. Fix: write outputs outside the measured dir.
-
 ### agy reviewer bundle README effort label medium rejected by checkEffortLabel
 - **Id**: BL-0444
 - **Status**: open
@@ -1688,23 +1674,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: autopilot lane 2026-11-15
 - **Pointer**: none
-
-### band 工作階段編號的清理規則與 codeforge 不一致
-- **Id**: BL-0456
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: peer
-- **Reporter**: codeforge
-- **Report**: 01M7GQEK
-- **Reply**: none
-- **Problem**: band 發布工作階段編號時，只替換點與兩種斜線；codeforge 則把英數、底線與連字號以外的每個字元都替換。同一編號會得到兩個不同結果。
-- **Impact**: 兩邊記不成同一個工作階段，跨專案對帳與共用測試會對不上。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16 (fleet 01M7GQEK)
-- **Pointer**: none
-- **Context**: 程式已相符：mods/live 的 sanitizeSid，codeforge 的 6/6 session-id 向量通過（codeforge f0ace2a）。剩餘：回覆回報者後關閉。
 
 ### develop 第二批套件在基準點就已經是紅的
 - **Id**: BL-0457
@@ -2712,3 +2681,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: BL-0507 收尾 2026-12-03
 - **Pointer**: none
+
+### long-call 守門漏掉省略 timeout 的長測試指令
+- **Id**: BL-0552
+- **Status**: open
+- **Since**: 2026-12-02
+- **Origin**: self
+- **Problem**: Minor：hooks/_shared/long-call.js 只擋明寫 timeout 大於 60000 的 Bash；省略 timeout 的長測試指令仍可讓基礎席前景卡到預設逾時。
+- **Impact**: 基礎席可能整段回合被一條長測試指令卡住，守門不會提示。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: Minor，t3 backreview 2026-12-03
+- **Pointer**: none
+- **Context**: 建議只擋「省略 timeout 且看起來是測試或檢查」的指令（判斷可沿用 bash-test-timeout-guard 的偵測）。來源 .autopilot/backreview/2026-12-03/t3.disposition.md。

@@ -163,6 +163,11 @@ FAKE_FLEET="$TMP/fake-fleet.sh"
 FLEET_LOG="$TMP/fleet-calls.log"
 cat > "$FAKE_FLEET" <<'SH'
 #!/usr/bin/env bash
+if [ "$1" = peers ]; then
+  [ -n "${FAKE_PEERS_EMPTY:-}" ] && { echo '{"members":[]}'; exit 0; }
+  echo '{"members":[{"member":"hangar--claude","namespace":"cookys","courier":"old-court","state":"offline"},{"member":"hangar--claude","namespace":"cookys","courier":"cookys-ctl","state":"live"},{"member":"ops--claude","namespace":"cookys","courier":"cookys-ctl","state":"live"}]}'
+  exit 0
+fi
 printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
 if [ "${FAKE_FLEET_EXIT:-0}" -ne 0 ]; then
   echo "simulated hub error" >&2
@@ -212,6 +217,12 @@ out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
 [ "$calls" -eq 1 ] && has "$line" "dispatch cookys/cookys-ctl/hangar--claude " && ! has "$line" "dispatch cookys/cookys-ctl/ops--claude " && ok "(j6) ops--claude dispatches to hangar--claude" || bad "(j6) calls=$calls line=$line"
+
+# (j6b) directory has no hangar--claude -> no dispatch, operator relay with the reason (never a hardcoded address)
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_PEERS_EMPTY=1 FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
+[ "$calls" -eq 0 ] && has "$out" "轉給操作員" && has "$out" "not found in the fleet directory" && ok "(j6b) member missing from directory: no dispatch, operator relay" || bad "(j6b) calls=$calls out=$out"
 
 # (j7) no FLEET_BIN and no fleet on PATH: the dispatch still finds $HOME/.local/bin/fleet (hook PATH often lacks it)
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude

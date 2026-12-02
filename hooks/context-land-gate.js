@@ -43,8 +43,8 @@ const { gateStatus } = require('../scripts/lib/handoff-note-validate.js');
 const MAX_BLOCKS = 2;
 const NOTE_MAX_BLOCKS = 3; // seat store path: three blocks, then the gate writes a `model_note: missing` handoff and lets go
 const TIERS = ['t3', 't2']; // highest first
-const DEFAULT_HANGAR_ADDRESS = 'cookys/cookys-ctl/hangar--claude';
-const DEFAULT_OPS_ADDRESS = 'cookys/cookys-ctl/ops--claude';
+const HANGAR_MEMBER = 'hangar--claude';
+const OPS_MEMBER = 'ops--claude';
 const DISPATCH_TIMEOUT_MS = 20000;
 
 function mtimeMs(p) {
@@ -83,20 +83,37 @@ function parseTaskId(stdout) {
   return m ? m[1] : '';
 }
 
+// The dispatch target is read from the fleet directory (`fleet peers --json`), never hardcoded: the courier of a member
+// moves (hangar and ops left openclaw for cookys-ctl). Override: env var holding a full address. A live member wins over
+// an offline one; no match returns null and the caller falls back to the operator relay.
+function resolvePeerAddress(member, envName, fleetBin, env) {
+  if (process.env[envName]) return process.env[envName];
+  const r = spawnSync(fleetBin, ['peers', '--json'], { encoding: 'utf8', timeout: DISPATCH_TIMEOUT_MS, env });
+  if (r.error || r.status !== 0) return null;
+  let members;
+  try { members = JSON.parse(r.stdout).members; } catch { return null; }
+  if (!Array.isArray(members)) return null;
+  const hits = members.filter((m) => m && m.member === member && m.namespace && m.courier);
+  const best = hits.find((m) => m.state === 'live') || hits[0];
+  return best ? `${best.namespace}/${best.courier}/${best.member}` : null;
+}
+
 function dispatchHangarRestart(sid, landed) {
   const selfAddr = ownerAddress() || String(process.env.AUTOPILOT_FLEET_ADDRESS || '').replace(/@.*$/, '').trim() || '未知';
   const member = selfAddr.includes('/') ? selfAddr.slice(selfAddr.lastIndexOf('/') + 1) : selfAddr;
-  const isHangarSelf = member === 'hangar--claude';
-  const target = isHangarSelf
-    ? (process.env.AUTOPILOT_OPS_ADDRESS || DEFAULT_OPS_ADDRESS)
-    : (process.env.AUTOPILOT_HANGAR_ADDRESS || DEFAULT_HANGAR_ADDRESS);
+  const isHangarSelf = member === HANGAR_MEMBER;
   const targetLabel = isHangarSelf ? 'ops' : 'hangar';
+  const fleetBin = require('../scripts/lib/fleet-task.js').bin(process.env);
+  const target = isHangarSelf
+    ? resolvePeerAddress(OPS_MEMBER, 'AUTOPILOT_OPS_ADDRESS', fleetBin, process.env)
+    : resolvePeerAddress(HANGAR_MEMBER, 'AUTOPILOT_HANGAR_ADDRESS', fleetBin, process.env);
+  if (!target) return { ok: false, targetLabel, error: `${isHangarSelf ? OPS_MEMBER : HANGAR_MEMBER} not found in the fleet directory` };
   const text = `席位 ${selfAddr}（session ${sid}）已完成 handoff（${landed}）。plugin 可以更新、session 可以重啟；重啟後請對該席貼：read ${landed} 接續`;
   const env = { ...process.env };
   delete env.FLEET_AS_CLI;
   delete env.FLEET_FYI;
   const r = spawnSync(
-    require('../scripts/lib/fleet-task.js').bin(process.env),
+    fleetBin,
     ['dispatch', target, '--size', 'XS', '--kind', 'ops', '--class', 'chat', '--priority', 'P3', '--priority-reason', 'seat restart request', text],
     { encoding: 'utf8', timeout: DISPATCH_TIMEOUT_MS, env }
   );

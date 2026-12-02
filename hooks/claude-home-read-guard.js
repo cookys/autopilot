@@ -511,9 +511,14 @@ function bashDecision(command, payload, depth = 0) {
     if (depth < 3) {
       const script = scriptOperand(cmd, parsed.raw, ws.slice(1));
       const content = script ? readBounded(expand(script, cwd)) : null;
-      // Shell scripts are judged by the commands they run (bashDecision); the loose text rule is for interpreter scripts only,
-      // because a shell script may merely name the config dir (read-only mask, comment) next to unrelated redirections.
-      if (content !== null) { const hit = bashDecision(content, here, depth + 1) || (SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) ? null : textWriteDecision(content, here)); if (hit) return hit; }
+      // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
+      // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
+      // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
+      if (content !== null) {
+        const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content);
+        const hit = isShellScript ? bashDecision(content, here, depth + 1) : textWriteDecision(content, here);
+        if (hit) return hit;
+      }
     }
     if (SHELLS.has(cmd) || cmd === 'ssh') continue;
     if (cmd === 'dd') {

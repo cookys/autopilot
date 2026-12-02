@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dispatch-author-agy-bin-writable.test.sh — agy rewrites ~/.gemini/antigravity-cli/bin/agentapi on every run.
 # Under the author rail's `bwrap --ro-bind / /` that dir was read-only, so any run_command failed with EROFS
-# (c4140, hangar 01M8QYP6MS). The rail must mount a tmpfs on bin/ like log/ and crashes/.
+# (<host>, hangar 01M8QYP6MS). The rail must mount a tmpfs on bin/ like log/ and crashes/.
 # Negative control: DISPATCH_AUTHOR_SCRIPT=<pre-fix dispatch-author.sh> turns the write assertion red.
 . "$(dirname "$0")/lib.sh"
 

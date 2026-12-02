@@ -1,7 +1,7 @@
 'use strict';
 // A card opened under a non-default CLAUDE_CONFIG_DIR (profile seat, real HOME) must reach the watcher start, not be refused as
 // "isolated". Only a HOME that is not the real home stays isolated. The watcher launcher and live pointer are stubbed: no real watcher,
-// no write to the real live dir or ~/.claude.
+// no write to the real live dir or the real claude home (the guard's concern; every path here is a stubbed env string).
 require('./lib/test-git-env.js');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -53,4 +53,72 @@ test('isolatedEnv homeOnly ignores CLAUDE_CONFIG_DIR; the publisher form still h
   const env = { HOME: realHome, CLAUDE_CONFIG_DIR: '/somewhere/else' };
   assert.equal(isolatedEnv(env, { homeOnly: true }).reason, null);
   assert.match(isolatedEnv(env).reason, /CLAUDE_CONFIG_DIR/);
+});
+
+// 01M8V347W (PM directive): a seat profile declared by a live session-mode marker is a trusted environment for
+// load-source publishing; an undeclared one is still refused. The marker dir is injected (tmp), never the real one.
+function publisherFixture({ marker, sessionId = 'sess-1' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cvc-markers-'));
+  const live = fs.mkdtempSync(path.join(os.tmpdir(), 'cvc-live-'));
+  const lines = [];
+  if (marker !== undefined) fs.writeFileSync(path.join(dir, `${sessionId}.json`), JSON.stringify(marker));
+  const publisher = require(path.join(SRC, 'load-source')).createLoadSourcePublisher({
+    live,
+    env: { HOME: realHome, CLAUDE_CONFIG_DIR: path.join(realHome, '.claude-profiles', 'x') },
+    sessionId,
+    markerDirOf: () => dir,
+    writeAtomic: (f, t) => fs.writeFileSync(f, t),
+    log: (m) => lines.push(m),
+    detect: () => ({ plugin_version: '9.9.9-test', source: 'dev' }),
+  });
+  return { publisher, live, lines, cleanup: () => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(live, { recursive: true, force: true }); } };
+}
+const HOUR = 3600 * 1000;
+
+test('declared seat profile: a live session-mode marker for the watcher session publishes load-source', () => {
+  const f = publisherFixture({ marker: { session_id: 'sess-1', repo_root: '/srv/repo', expires_at: new Date(Date.now() + HOUR).toISOString() } });
+  try {
+    assert.equal(f.publisher.publish({ nowMs: Date.now() }), true);
+    const fact = JSON.parse(fs.readFileSync(path.join(f.live, 'load-source.json'), 'utf8'));
+    assert.equal(fact.plugin_version, '9.9.9-test');
+  } finally { f.cleanup(); }
+});
+
+test('negative control: an undeclared profile (no marker) is still refused', () => {
+  const f = publisherFixture({});
+  try {
+    assert.equal(f.publisher.publish({ nowMs: Date.now() }), false);
+    assert.equal(fs.existsSync(path.join(f.live, 'load-source.json')), false);
+    assert.ok(f.lines.some((m) => m.includes('isolated environment')), JSON.stringify(f.lines));
+  } finally { f.cleanup(); }
+});
+
+test('an expired marker does not declare the profile', () => {
+  const f = publisherFixture({ marker: { session_id: 'sess-1', repo_root: '/srv/repo', expires_at: new Date(Date.now() - HOUR).toISOString() } });
+  try {
+    assert.equal(f.publisher.publish({ nowMs: Date.now() }), false);
+    assert.equal(fs.existsSync(path.join(f.live, 'load-source.json')), false);
+  } finally { f.cleanup(); }
+});
+
+test('a marker without repo_root does not declare the profile', () => {
+  const f = publisherFixture({ marker: { session_id: 'sess-1', level: 'l3', expires_at: new Date(Date.now() + HOUR).toISOString() } });
+  try {
+    assert.equal(f.publisher.publish({ nowMs: Date.now() }), false);
+    assert.equal(fs.existsSync(path.join(f.live, 'load-source.json')), false);
+  } finally { f.cleanup(); }
+});
+
+test('liveSeatMarker: no session id, unparseable marker, non-object marker => not declared', () => {
+  const { liveSeatMarker } = require(path.join(SRC, 'load-source'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cvc-markers-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'bad.json'), '{not json');
+    fs.writeFileSync(path.join(dir, 'arr.json'), '[1,2]');
+    assert.equal(liveSeatMarker(() => dir, null, Date.now()), false, 'no session id');
+    assert.equal(liveSeatMarker(() => dir, 'missing', Date.now()), false, 'no marker file');
+    assert.equal(liveSeatMarker(() => dir, 'bad', Date.now()), false, 'unparseable');
+    assert.equal(liveSeatMarker(() => dir, 'arr', Date.now()), false, 'array marker');
+    assert.equal(liveSeatMarker(null, 'x', Date.now()), false, 'injected null dir falls back to the real home dir, where sess x has no marker');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

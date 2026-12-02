@@ -155,7 +155,7 @@ function buildDecisionsSidecar({ scope, ledgers, runs, wired = writersWired() })
  * Watcher-side publisher. publish({ runs, roots, nowMs }) writes one sidecar per scope (null + every root) next to the
  * envelopes, only when the text changed (or the file vanished). Ledger files are read once per call, cached by stat.
  */
-function createDecisionsPublisher({ runsDir, key, getIdentity, writeAtomic, safeSegment, log = () => {} }) {
+function createDecisionsPublisher({ runsDir, key, getIdentity, getFallbackIdentity = null, writeAtomic, safeSegment, log = () => {} }) {
   const fileCache = new Map(); // file -> { sig, rows }
   const lastText = new Map(); // scopeKey -> text
 
@@ -171,9 +171,17 @@ function createDecisionsPublisher({ runsDir, key, getIdentity, writeAtomic, safe
   }
 
   function publish({ runs, roots }) {
-    const identity = getIdentity();
-    const common = commonDirOf(identity);
-    if (!common) return; // not in a git repo: nothing to read, nothing to claim
+    let identity = getIdentity();
+    let common = commonDirOf(identity);
+    // 01M8V347W: a watcher whose cwd repo does not match --project used to no-op here SILENTLY (no sidecar, no
+    // log line). Fall back to the cwd's own repo identity — the sidecar then claims that identity, so the ledger
+    // row filter keeps matching — and say it out loud when nothing resolves.
+    if (!common && typeof getFallbackIdentity === 'function') {
+      const fallback = getFallbackIdentity();
+      common = commonDirOf(fallback);
+      if (common) identity = fallback;
+    }
+    if (!common) { log(`decisions sidecar: no resolvable repo for ${key}; not publishing`); return; }
     const wired = writersWired();
     const defaultRows = cachedRows(path.join(common, 'autopilot', 'ledger', 'decisions.jsonl'));
     for (const root of [null, ...roots]) {

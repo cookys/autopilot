@@ -421,7 +421,9 @@
       "readers": [
         "hooks/patrol-retire-guard.js"
       ],
-      "relates": ["patrol_retire_guard"],
+      "relates": [
+        "patrol_retire_guard"
+      ],
       "summary": "1 turns the patrol-retire-guard hook on (same as config patrol_retire_guard true), 0 forces it off."
     },
     {
@@ -434,7 +436,10 @@
       "readers": [
         "hooks/patrol-retire-guard.js"
       ],
-      "relates": ["AUTOPILOT_PATROL_RETIRE_GUARD", "patrol_registry"],
+      "relates": [
+        "AUTOPILOT_PATROL_RETIRE_GUARD",
+        "patrol_registry"
+      ],
       "summary": "true makes the patrol-retire-guard hook refuse CronDelete / systemctl --user disable|stop of a registered patrol job that has no healthy replacement.",
       "type": "boolean"
     },
@@ -448,7 +453,9 @@
       "readers": [
         "scripts/kimi-clean-dispatch.js"
       ],
-      "relates": ["kimi_scratch_entry"],
+      "relates": [
+        "kimi_scratch_entry"
+      ],
       "summary": "1 turns on the kimi-clean-dispatch.js --from-scratch entry (same as config kimi_scratch_entry true), 0 forces it off."
     },
     {
@@ -461,7 +468,9 @@
       "readers": [
         "scripts/kimi-clean-dispatch.js"
       ],
-      "relates": ["AUTOPILOT_KIMI_SCRATCH"],
+      "relates": [
+        "AUTOPILOT_KIMI_SCRATCH"
+      ],
       "summary": "true enables the kimi-clean-dispatch.js --from-scratch entry (race lanes in routing-table kimi_scratch_lanes only; output always needs non-CN review).",
       "type": "boolean"
     },
@@ -475,7 +484,9 @@
       "readers": [
         "hooks/patrol-retire-guard.js"
       ],
-      "relates": ["patrol_retire_guard"],
+      "relates": [
+        "patrol_retire_guard"
+      ],
       "summary": "Path of the patrol registry JSON ({jobs:[{id,kind,covers,period_s,retired_by_operator}]}) read by patrol-retire-guard.",
       "type": "string"
     },
@@ -489,7 +500,9 @@
       "readers": [
         "hooks/patrol-retire-guard.js"
       ],
-      "relates": ["patrol_retire_guard"],
+      "relates": [
+        "patrol_retire_guard"
+      ],
       "summary": "Path of the heartbeat state JSON (_runs.<id> = {at,exit,rows,err_rows}) read by patrol-retire-guard.",
       "type": "string"
     },
@@ -8773,7 +8786,8 @@
         "AUTOPILOT_POOL_MECH_ROUTE"
       ],
       "summary": "Own pool's Claude 5H usage percent (0-100; newest seat reading, 7D fallback when the pool has no 5H) above which implementer, hands, fast-worker and test-runner resolve to grok, then agy, then codex. Beats load_route.threshold_pct in routing-table.json (70)."
-    },    {
+    },
+    {
       "name": "AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D",
       "kind": "env",
       "audience": "user",
@@ -10134,6 +10148,66 @@
       "doc": null,
       "relates": [],
       "note": "off|shadow|enforce: how checkLane treats a private lane routed to a restricted engine."
+    },
+    {
+      "name": "AUTOPILOT_PATROL_NOTICES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/stop-aggregator-lib.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_STOP_AUDIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/stop-aggregator-lib.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_PLAN_REPO",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/new-mechanism-gate.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/pm-backlog-stop-gate.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_PM_BACKLOG_GATE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/pm-backlog-stop-gate.js"
+      ],
+      "doc": null,
+      "relates": []
     }
   ]
 }

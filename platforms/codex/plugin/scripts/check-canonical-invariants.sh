@@ -315,6 +315,7 @@ check_reader_allowlist "unratified-columns" \
   "schemas/*" \
   "platforms/codex/plugin/*" \
   "hooks/tests/*" \
+  "evidence/*" \
   "${DOC_GLOBS[@]}" \
   "CHANGELOG.md" \
   "README.md" \

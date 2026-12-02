@@ -231,7 +231,26 @@ function loadConfig(cwd) {
   };
 }
 
+const denials = [];
+
+function flushDenials() {
+  if (denials.length === 0) return;
+  const reason = denials.length === 1
+    ? denials[0]
+    : `${denials.length} 個問題一次列齊，全部修好再送：\n${denials.map((r, i) => `${i + 1}. ${r}`).join('\n')}`;
+  const payload = {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: reason,
+    },
+  };
+  process.stdout.write(JSON.stringify(payload) + '\n');
+  process.exit(0);
+}
+
 function emitAsk(reason) {
+  flushDenials();
   const payload = {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -244,15 +263,7 @@ function emitAsk(reason) {
 }
 
 function emitDeny(reason) {
-  const payload = {
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: reason,
-    },
-  };
-  process.stdout.write(JSON.stringify(payload) + '\n');
-  process.exit(0);
+  denials.push(reason);
 }
 
 // The agent acknowledges an expensive dispatch by marking the Engine header, e.g.
@@ -261,6 +272,7 @@ const INTENTIONAL_RE = /\(intentional\b[^)]*\)/i;
 
 function handleGuard(reason, mode, { acknowledged = false, onAllow = null } = {}) {
   if (mode === 'warn') {
+    flushDenials();
     process.stderr.write(reason + '\n');
     process.stdout.write(`${JSON.stringify({
       hookSpecificOutput: {
@@ -278,6 +290,7 @@ function handleGuard(reason, mode, { acknowledged = false, onAllow = null } = {}
   // note only); an unacknowledged one is denied with the reminder and the two legal
   // re-dispatches spelled out.
   if (acknowledged) {
+    flushDenials();
     process.stderr.write(reason + ' — acknowledged as intentional, allowing\n');
     if (typeof onAllow === 'function') onAllow();
     process.exit(0);
@@ -462,10 +475,13 @@ function checkReadonlyRoleShadow(toolInput, prompt) {
   }
   if (!matchedRole) return;
   const enforcing = mode === 'enforce' && !MECHANICAL_ROLES.has(matchedRole);
-  recordHookLog({
-    hook: 'dispatch-model-guard', rule: 'readonly-role-general-purpose',
-    decision: enforcing ? 'block' : 'warn', intercepted: enforcing,
-  });
+  // Skipped once a denial is pending: record() exits 1 on an unwritable log, which would drop that denial.
+  if (denials.length === 0) {
+    recordHookLog({
+      hook: 'dispatch-model-guard', rule: 'readonly-role-general-purpose',
+      decision: enforcing ? 'block' : 'warn', intercepted: enforcing,
+    });
+  }
   if (!enforcing) return;
   const useType = READONLY_ROLE_TYPE[matchedRole] || 'autopilot:probe';
   emitDeny(
@@ -685,6 +701,7 @@ function denyIfMissingCostLine(config, prompt, modelForCost) {
 
 function handleDeny(reason, mode) {
   if (mode === 'warn') {
+    flushDenials();
     process.stderr.write(reason + '\n');
     process.stdout.write(`${JSON.stringify({
       hookSpecificOutput: {
@@ -871,6 +888,7 @@ try {
       : 'implementer 預設路線：池內沒有讀得到餘量的引擎，退回 sonnet 實作（fallback）');
   }
   const exitAllow = () => {
+    flushDenials();
     recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', routed ? routed.model : modelRaw, routed && routed.route);
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
@@ -900,6 +918,7 @@ try {
     checkReadonlyRoleShadow(toolInput, promptAbsent);
     checkOverloadedClaudeMechanical(toolInput, promptAbsent, advisories);
     checkBriefSizeUsedByStages(config, promptAbsent, advisories);
+    flushDenials();
     // One advisory line for the default; it rides the same stderr + additionalContext
     // channel as every other advisory of this hook.
     if (mainSeatIsNonClaude()) {
@@ -996,8 +1015,14 @@ try {
     // The implementer route's rewrite applies only on the allow path (exitAllow); a deny or a
     // guarded warn/ask exit leaves the requested model.
     const runsRouted = routed && brainReason !== null && (!hit || (config.mode === 'remind' && acknowledged));
-    recordBrainTierDispatch(input, promptRaw, runsRouted ? routed.model : modelRaw, brainReason,
-      brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn');
+    const brainDenied = denials.length > 0;
+    recordBrainTierDispatch(
+      input,
+      promptRaw,
+      brainDenied ? modelRaw : (runsRouted ? routed.model : modelRaw),
+      brainReason,
+      brainDenied ? false : (brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn'),
+    );
     if (brainReason === null) {
       handleDeny(
         `dispatch-model-guard: model '${modelRaw}' (opus/fable) requires its justification — add a non-empty `
@@ -1018,6 +1043,7 @@ try {
   }
   exitAllow();
 } catch (e) {
+  flushDenials();
   process.stderr.write(
     `dispatch-model-guard: unexpected error — allowing (fail-open): ${e.message}\n`
   );

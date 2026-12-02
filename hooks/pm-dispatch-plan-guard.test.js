@@ -99,7 +99,7 @@ function dispatchPayload(cwd, task) {
   return {
     tool_name: 'mcp__fleet__dispatch',
     cwd,
-    tool_input: { to: 'ns/courier/lane', task },
+    tool_input: { to: 'ns/courier/lane', task, class: 'implement' },
   };
 }
 

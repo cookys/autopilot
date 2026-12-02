@@ -41,7 +41,7 @@ const { isEnabled } = require('./_shared/opt-in');
 const { isPmConsole } = require('./_shared/pm-console');
 const { parse: parseWorkOrder, isMPlus } = require('../scripts/lib/work-order-plan');
 const { gateHint } = require('./lib/gate-hint.js');
-const { record } = require('./_shared/hook-log');
+const { record, callFields } = require('./_shared/hook-log');
 
 // Deliberately small: only imperative work requests, so a plain fact question still passes.
 // [no-task: ...] is not an exemption.
@@ -349,8 +349,9 @@ function logEntry(input, out) {
 
 function main() {
   let decisionEntry = null;
+  let input = null;
   try {
-    const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+    input = JSON.parse(fs.readFileSync(0, 'utf8'));
     const out = decide(input && typeof input === 'object' ? input : {});
     if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
     decisionEntry = logEntry(input, out);
@@ -358,7 +359,7 @@ function main() {
     process.stderr.write(`fleet-send-work-order-guard: fail-open: ${err && err.message}\n`);
   }
   // Outside the fail-open catch: an unwritable AUTOPILOT_HOOK_LOG exits 1.
-  if (decisionEntry) record(decisionEntry);
+  if (decisionEntry) record({ ...decisionEntry, ...callFields(input) });
 }
 
 if (require.main === module) main();

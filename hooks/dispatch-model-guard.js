@@ -65,9 +65,11 @@ const {
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 const { BRIEF_HEAD_WINDOW, headLines, findHeadMatch } = require('./lib/brief-head.js');
 const { gateHint } = require('./lib/gate-hint.js');
-const { record: recordHookLog } = require('./_shared/hook-log');
+const { record: recordHookLog, callFields } = require('./_shared/hook-log');
 const { isPmConsole, pmConsoleStatus } = require('./_shared/pm-console.js');
 const { resolvePmGate, findTaskId } = require('../scripts/lib/fleet-task-ref.js');
+// The parsed payload, kept for the hook-log line (tool name).
+let hookLogPayload = null;
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
 const { stateDir } = require('../scripts/lib/state-dir.js');
@@ -482,6 +484,7 @@ function checkReadonlyRoleShadow(toolInput, prompt) {
     recordHookLog({
       hook: 'dispatch-model-guard', rule: 'readonly-role-general-purpose',
       decision: enforcing ? 'block' : 'warn', intercepted: enforcing,
+      ...callFields(hookLogPayload),
     });
   }
   if (!enforcing) return;
@@ -852,6 +855,7 @@ try {
       raw = fs.readFileSync('/dev/stdin', 'utf8');
     }
     input = JSON.parse(raw);
+    hookLogPayload = input;
     if (!input || typeof input !== 'object') {
       throw new Error('payload is not an object');
     }

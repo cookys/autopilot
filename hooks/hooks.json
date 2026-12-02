@@ -160,6 +160,15 @@
         ]
       },
       {
+        "matcher": "EnterPlanMode|ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/ask-decision.js"
+          }
+        ]
+      },
+      {
         "matcher": "Bash|Monitor",
         "hooks": [
           {

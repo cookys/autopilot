@@ -189,9 +189,25 @@ function denyReasonNeverAsk() {
     + require('./gate-hint.js').gateHint('用 scripts/open-decision.js 開卡，不用阻塞式提問', 'docs/dev/decision-cli.md');
 }
 
+// Lead seats (`<something>-lead--<engine>`) are denied plan-mode tools only; AskUserQuestion stays on NEVER_ASK_ROLES.
+const LEAD_SEAT = /^.+-lead--.+$/;
+function isNoPlanModeSeat(env) {
+  try {
+    const member = memberOf(seatAddressOf(env));
+    return NEVER_ASK_ROLES.test(member) || LEAD_SEAT.test(member);
+  } catch { return false; }
+}
+
+function denyReasonPlanMode() {
+  return 'ask-guard: 決策席、維運席與組長席不得用 EnterPlanMode／ExitPlanMode（會卡住操作員的輸入框）。請在回覆文字裡直接寫計畫，或用 scripts/open-decision.js 開卡。'
+    + require('./gate-hint.js').gateHint('用 scripts/open-decision.js 開卡，不用阻塞式提問', 'docs/dev/decision-cli.md');
+}
+
 module.exports = {
   isNeverAskSeat,
   denyReasonNeverAsk,
+  isNoPlanModeSeat,
+  denyReasonPlanMode,
   seatAddressOf,
   memberOf,
   globMatch,

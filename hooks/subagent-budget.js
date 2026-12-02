@@ -681,10 +681,10 @@ function ensureCard(payload, key, hit, c) {
   }
 }
 
-function logWarnOnly(hits) {
+function logWarnOnly(hits, payload) {
   try {
-    const { record } = require('./_shared/hook-log');
-    for (const h of hits) record({ hook: 'subagent-budget', rule: h.id, decision: 'warn', intercepted: false });
+    const { record, callFields } = require('./_shared/hook-log');
+    for (const h of hits) record({ hook: 'subagent-budget', rule: h.id, decision: 'warn', intercepted: false, ...callFields(payload) });
   } catch { /* fail-open: the log must never change a dispatch decision */ }
 }
 
@@ -821,7 +821,7 @@ function run(payload) {
     if (runaway.length === 0) {
       process.stderr.write(`subagent-budget: ${summary}\n`);
       // Warn mode blocks nothing here: it is log-only, and the shared hook log says so (per 01M88SBJ98).
-      logWarnOnly(hits);
+      logWarnOnly(hits, payload);
       emit({ additionalContext: withAdvisory(payload, `subagent-budget (warn mode, not blocking): ${summary}. ${line}`) });
       return;
     }

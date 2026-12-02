@@ -31,6 +31,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 **Mission, campaign & session state** — `check-blueprint-conformance.js` `decision-ledger.js` `open-decision.js` `lib/decision-recall.js` `lib/decision-recall-embed.js` `list-lane-cards.js` `lib/operator-step-check.js` `decision-claim.js` `card-exception-grant.js` `fleet-card-mirror.js` `lib/card-notice.js` `probe-unknown.js` `build-rehydration-bundle.js` `build-check-lane-bundle.js` `check-stall-fuse.js` `next-pick.js` `seat-close-handoff.js`
 
 **Session efficiency** — `wasted-turns-report.js` `lib/wasted-turns-classify.js` `wasted-turns-report.test.js`
+**Rule landing** — `rule-landing-inventory.js` `rule-landing-inventory.test.js`
 **Mission, campaign & session state (cont.)** — `pm-ledger.js`
 **Mission, campaign & session state (cont.)** — `pm-intake-verdict.sh` `pm-act.js` `backfill-decision-card-ref.js`
 **Mission, campaign & session state (cont.)** — `switchboard-quality.js`

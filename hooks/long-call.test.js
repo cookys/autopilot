@@ -91,3 +91,32 @@ test('opted-out non-base seat exits without waiting for stdin EOF', async () => 
   });
   require('node:assert').strictEqual(code, 0);
 });
+
+test('omitted bash timeout on a js test command denies on a foundation seat', () => {
+  const r = run(BASH, { tool_name: 'Bash', tool_input: { command: 'node --test' } }, FOUND);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(decision(r), 'deny');
+  assert.match(r.stdout, /120000/);
+  assert.match(r.stdout, /run_in_background:true/);
+  assert.match(r.stdout, /fleet watch/);
+  assert.match(r.stdout, /60000/);
+});
+
+test('omitted tool timeout is denied only when the shell timeout prefix is missing or over 60s', () => {
+  const longPrefix = run(BASH, { tool_name: 'Bash', tool_input: { command: 'timeout 600s node --test' } }, FOUND);
+  assert.strictEqual(longPrefix.status, 0, longPrefix.stderr);
+  assert.strictEqual(decision(longPrefix), 'deny');
+  assert.match(longPrefix.stdout, /120000/);
+
+  const cases = [
+    [FOUND, { tool_name: 'Bash', tool_input: { command: 'timeout 50s node --test' } }],
+    [FOUND, { tool_name: 'Bash', tool_input: { command: 'ls -la' } }],
+    [FOUND, { tool_name: 'Bash', tool_input: { command: 'node --test', timeout: 60000 } }],
+    [FOUND, { tool_name: 'Bash', tool_input: { command: 'node --test', run_in_background: true } }],
+    [OTHER, { tool_name: 'Bash', tool_input: { command: 'node --test' } }],
+  ];
+  for (const [addr, payload] of cases) {
+    const r = run(BASH, payload, addr);
+    assert.notStrictEqual(decision(r), 'deny', JSON.stringify(payload) + r.stdout + r.stderr);
+  }
+});

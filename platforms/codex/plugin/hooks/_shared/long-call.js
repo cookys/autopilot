@@ -15,6 +15,11 @@ function longCallDeny(payload, env) {
       if (toolInput.run_in_background !== true && Number(toolInput.timeout) > 60000) {
         return deny('這次 Bash 在基礎席會前景等待超過 60000ms。請改以 run_in_background:true 重送，或改用 `fleet watch`，或把 timeout 降到小於或等於 60000。');
       }
+      if (toolInput.run_in_background !== true
+        && (toolInput.timeout === undefined || toolInput.timeout === null)
+        && omittedTestTimeoutTooLong(toolInput.command)) {
+        return deny('這次 Bash 在基礎席未帶 timeout，預設為 120000ms。請改以 run_in_background:true 重送，或改用 `fleet watch`，或把 timeout 設成小於或等於 60000。');
+      }
       return null;
     }
     if (payload.tool_name === 'Agent' || payload.tool_name === 'Task') {
@@ -27,6 +32,41 @@ function longCallDeny(payload, env) {
   } catch {
     return null;
   }
+}
+
+function omittedTestTimeoutTooLong(command) {
+  const { splitShellSegments, isTestOrCheckSegment, timeoutPrefixInfo } = require('../bash-test-timeout-guard.js');
+  return splitShellSegments(String(command ?? '')).some(segmentTooLong);
+
+  function segmentTooLong(seg) {
+    const { seconds, tokens } = timeoutPrefixInfo(seg);
+    const inner = dashCInner(tokens);
+    if (inner !== null) {
+      if (shellTimeoutBounds(seconds)) return false;
+      return omittedTestTimeoutTooLong(inner);
+    }
+    if (!tokens.length || !isTestOrCheckSegment(joinTokens(tokens))) return false;
+    return !shellTimeoutBounds(seconds);
+  }
+}
+
+function dashCInner(tokens) {
+  if (!tokens || tokens.length < 2) return null;
+  const cmd = String(tokens[0]).split('/').pop();
+  if (['bash', 'sh', 'zsh'].includes(cmd) && tokens[1] === '-c') return tokens[2] ?? '';
+  return null;
+}
+
+function shellTimeoutBounds(seconds) {
+  return typeof seconds === 'number' && seconds > 0 && seconds <= 60;
+}
+
+function joinTokens(tokens) {
+  return tokens.map((t) => {
+    const s = String(t);
+    if (/^[A-Za-z0-9_./:@%+=,~^-]+$/.test(s)) return s;
+    return `'${s.replace(/'/g, `'\\''`)}'`;
+  }).join(' ');
 }
 
 function deny(reason) {

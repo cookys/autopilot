@@ -1020,7 +1020,7 @@ process.exit(2);
 });
 
 // Real dispatch-author.sh, stub claude/agy/grok CLIs, sandbox HOME: one command, three saved outputs.
-function runRealRail(sb, { noFrame = [], args = [], hang = null, timeout = '90s' } = {}) {
+function runRealRail(sb, { noFrame = [], args = [], hang = null, timeout = '90s', extraSeats = [], env: envExtra = {} } = {}) {
   const home = path.join(sb.dir, 'home');
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true });
@@ -1033,12 +1033,13 @@ const kind = path.basename(process.argv[1]);
 const a = process.argv.slice(2);
 if (a[0] === 'models') { process.stdout.write('gemini-4-carbon-high\\n'); process.exit(0); }
 if (a.includes('--help') || a.includes('--version')) process.exit(0);
+if (kind === 'codex' && !a.includes('exec')) process.exit(0);
 const i = a.indexOf('--prompt-file');
 let p = fs.readFileSync(i >= 0 ? a[i + 1] : 0, 'utf8');
 if (kind === 'agy') p = JSON.parse(p).message.content;
 const answer = 'answer-from-' + kind + ' ' + a[a.indexOf('--model') + 1];
-if (kind === ${JSON.stringify(hang)} && i >= 0) {
-  fs.writeSync(1, 'partial-from-' + kind + '\\n');
+if (kind === ${JSON.stringify(hang)} && (kind === 'codex' || i >= 0)) {
+  fs.writeSync(kind === 'codex' ? 2 : 1, 'partial-from-' + kind + '\\n');
   setTimeout(() => {}, 20000);
   return;
 }
@@ -1049,7 +1050,7 @@ if (!${JSON.stringify(noFrame)}.includes(kind)) {
 process.stdout.write(kind === 'agy'
   ? JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: out } }) + '\\n' : out);
 `;
-  for (const name of ['claude', 'agy', 'grok']) fs.writeFileSync(path.join(sb.binDir, name), stub, { mode: 0o755 });
+  for (const name of ['claude', 'agy', 'grok', 'codex']) fs.writeFileSync(path.join(sb.binDir, name), stub, { mode: 0o755 });
   const outDir = path.join(sb.dir, 'out');
   const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
   const env = {
@@ -1058,9 +1059,12 @@ process.stdout.write(kind === 'agy'
     AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
     AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
     AUTOPILOT_SETTLE_MS: '200',
+    ...envExtra,
   };
+  const seatArgs = ['--seat', 'claude-native:fable', '--seat', 'agy:carbon', '--seat', 'grok:grok-4.7'];
+  for (const seat of extraSeats) seatArgs.push('--seat', seat);
   const res = spawnSync(process.execPath, [PANEL_JS, '--prompt-file', promptFile,
-    '--seat', 'claude-native:fable', '--seat', 'agy:carbon', '--seat', 'grok:grok-4.7',
+    ...seatArgs,
     '--out-dir', outDir, '--timeout', timeout, ...args], { encoding: 'utf8', env, timeout: 120000 });
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
@@ -1100,6 +1104,33 @@ test('real rail: a timed-out seat keeps partial raw engine output', () => {
     assert.ok(grok.raw_path, JSON.stringify(grok));
     assert.match(fs.readFileSync(grok.raw_path, 'utf8'), /partial-from-grok/);
     assert.equal(fs.statSync(grok.raw_path).mode & 0o777, 0o600);
+  } finally { sb.cleanup(); }
+});
+
+test('real rail: DISPATCH_QUIET=1 still saves partial raw output on timeout', () => {
+  const sb = makeSandbox();
+  try {
+    const panel = runRealRail(sb, {
+      hang: 'grok', timeout: '8s', args: FLEET_TASK_ARGS, env: { DISPATCH_QUIET: '1' },
+    });
+    const grok = panel.seats[2];
+    assert.equal(grok.status, 'timeout');
+    assert.ok(grok.raw_path, JSON.stringify(grok));
+    assert.match(fs.readFileSync(grok.raw_path, 'utf8'), /partial-from-grok/);
+  } finally { sb.cleanup(); }
+});
+
+test('real rail: a timed-out codex seat keeps partial stderr raw output', () => {
+  const sb = makeSandbox();
+  try {
+    const panel = runRealRail(sb, {
+      hang: 'codex', timeout: '8s', args: FLEET_TASK_ARGS, extraSeats: ['codex:gpt-5.5'],
+    });
+    const codex = panel.seats[3];
+    assert.equal(codex.status, 'timeout');
+    assert.ok(codex.raw_path, JSON.stringify(codex));
+    assert.match(fs.readFileSync(codex.raw_path, 'utf8'), /partial-from-codex/);
+    assert.equal(fs.statSync(codex.raw_path).mode & 0o777, 0o600);
   } finally { sb.cleanup(); }
 });
 

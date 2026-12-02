@@ -312,7 +312,9 @@ function budgetDecision(state, cfg) {
       ? '(this session\'s window, read from the statusline earlier)'
       : 'inferred from observed usage';
   // The percentage uses the same window the T2 threshold came from: the auto-compact window when it is below the model's.
-  const point = win && Number.isFinite(cfg.compactionPoint) && cfg.compactionPoint < win && contextTokens <= cfg.compactionPoint
+  // T3 has its own, model-window threshold and keeps the model window.
+  const isT3 = cfg.t3 > 0 && cfg.t3 > (cfg.t2 || 0) && cfg.seat !== 'resident' && contextTokens >= cfg.t3;
+  const point = win && !isT3 && Number.isFinite(cfg.compactionPoint) && cfg.compactionPoint < win && contextTokens >= (cfg.t2 || Infinity)
     ? cfg.compactionPoint : null;
   const pct = !win ? '' : point
     ? ` = ${Math.round((contextTokens / point) * 100)}% of the ~${Math.round(point / 1000)}k auto-compact window (model window ~${Math.round(win / 1000)}k ${windowClause})`

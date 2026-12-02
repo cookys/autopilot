@@ -160,7 +160,7 @@
       "relates": [
         "context_budget.t2"
       ],
-      "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window; never above that point - 33000 - 50000 (when positive). Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
+      "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window. Only when the share exceeds point - 33000 and point - 33000 - 50000 is positive does T2 become that cap (200k -> 117k; autoCompactWindow 320k stays 272k; 1M stays 850k). Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
     },
     {
       "name": "context_budget.window",
@@ -176,7 +176,7 @@
       "relates": [
         "context_budget.t2_ratio"
       ],
-      "summary": "Model window in tokens for a seat whose window is not 200K/1M and that has no statusline live file (e.g. 262144). Treated as a known window: T2 = point x t2_ratio, capped at point - 83000. Env AUTOPILOT_CONTEXT_WINDOW wins."
+      "summary": "Model window in tokens for a seat whose window is not 200K/1M and that has no statusline live file (e.g. 262144). Treated as a known window: T2 = point x t2_ratio, and only when that exceeds point - 33000 does T2 become point - 33000 - 50000. Env AUTOPILOT_CONTEXT_WINDOW wins."
     },
     {
       "name": "context_budget.t2_pct_by_seat",

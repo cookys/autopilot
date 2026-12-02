@@ -11,16 +11,19 @@
  * Targets: Bash `systemctl --user disable|stop [--now] UNIT...` (each UNIT) and CronDelete's job id (id | job_id | cron_id).
  *
  * Registry (JSON file, path = config `patrol_registry`):
- *   {"jobs":[{"id":"<cron job id or unit name>","kind":"cron|systemd","covers":"<duty name>",
+ *   {"jobs":[{"id":"<cron job id or unit name>","kind":"cron|systemd","covers":"<duty>" or ["<duty>", ...],
  *             "period_s":<seconds between runs>,"retired_by_operator":false}]}
- *   A systemd id matches with or without a `.service`/`.timer` suffix. `period_s` is read from the replacement.
+ *   One job id may have several rows, one per duty. A systemd id matches with or without a `.service`/`.timer` suffix.
+ *   `period_s` is read from the replacement row. A replacement covers a duty when any of its rows includes it.
  * Heartbeat (path = config `patrol_heartbeat_state`, the PM's log/s-events.state.json after B1):
  *   {"_runs":{"<id>":{"at":"<ISO>","exit":0,"rows":N,"err_rows":0}}}
  *
- * Allow when the target is `retired_by_operator:true`, or when ALL hold: another registered job (different id) has the
- * same `covers`, is not retired, has a positive `period_s`, and its `_runs` entry is within 2 x period_s with exit 0 and
- * err_rows 0. Otherwise block and name what is missing. Unreadable registry/input/config -> fail-open (one stderr line, exit 0);
- * a protected target with an unreadable heartbeat is NOT fail-open: no readback means no replacement proof.
+ * The whole request's target set is judged together. A job that is itself a target of this request cannot replace
+ * another (so `systemctl --user disable old new`, where each covers the other, is refused as a whole). Every duty of
+ * every targeted, registered, non-retired row needs a replacement outside that set: different id, not retired, positive
+ * `period_s`, and a `_runs` entry within 2 x period_s with exit 0 and err_rows 0. A retired row does not need one.
+ * Unreadable registry/input/config -> fail-open (one stderr line, exit 0); a protected target with an unreadable
+ * heartbeat is NOT fail-open: no readback means no replacement proof.
  *
  * SUNSET: P2 — courier `heartbeat_stale` and the fleet scheduler registry take over; remove this copy then.
  * Opt-out: AUTOPILOT_PATROL_RETIRE_GUARD=0.
@@ -72,13 +75,17 @@ function systemdTargets(command) {
 
 function readJson(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
 
-function problemsFor(target, jobs, runs, now) {
-  const me = jobs.find((j) => j.kind === target.kind && norm(j.id) === norm(target.id));
-  if (!me || me.retired_by_operator === true) return null; // unregistered or operator-retired: not protected
-  const others = jobs.filter((j) => j !== me && norm(j.id) !== norm(me.id) && j.covers === me.covers);
-  if (!others.length) return [`沒有另一個登記的排程覆蓋「${me.covers}」`];
+function dutiesOf(covers) {
+  if (Array.isArray(covers)) return covers.map(String);
+  if (covers == null || covers === '') return [];
+  return [String(covers)];
+}
+
+function dutyProblem(duty, target, jobs, runs, now, targetIds) {
+  const candidates = jobs.filter((j) => norm(j.id) !== norm(target.id) && !targetIds.has(norm(j.id)) && dutiesOf(j.covers).includes(duty));
+  if (!candidates.length) return `沒有另一個登記的排程覆蓋「${duty}」`;
   const why = [];
-  for (const o of others) {
+  for (const o of candidates) {
     if (o.retired_by_operator === true) { why.push(`${o.id} 已標為退役`); continue; }
     if (!(o.period_s > 0)) { why.push(`${o.id} 缺 period_s`); continue; }
     const r = runs && runs[o.id];
@@ -88,7 +95,20 @@ function problemsFor(target, jobs, runs, now) {
     if (r.exit !== 0 || r.err_rows !== 0) { why.push(`${o.id} 最近一次不成功（exit=${r.exit}, err_rows=${r.err_rows}）`); continue; }
     return null; // a valid replacement exists
   }
-  return [`「${me.covers}」沒有有效替代：${why.join('；')}`];
+  return `「${duty}」沒有有效替代：${why.join('；')}`;
+}
+
+function problemsFor(target, jobs, runs, now, targetIds) {
+  const rows = jobs.filter((row) => row.kind === target.kind && norm(row.id) === norm(target.id) && row.retired_by_operator !== true);
+  if (!rows.length) return null; // unregistered, or every row already operator-retired
+  const duties = [];
+  for (const row of rows) for (const d of dutiesOf(row.covers)) if (!duties.includes(d)) duties.push(d);
+  const problems = [];
+  for (const d of duties) {
+    const p = dutyProblem(d, target, jobs, runs, now, targetIds);
+    if (p) problems.push(p);
+  }
+  return problems.length ? problems : null;
 }
 
 function decide(input, env, now = Date.now()) {
@@ -104,8 +124,9 @@ function decide(input, env, now = Date.now()) {
   const jobs = (readJson(cfg.patrol_registry).jobs) || [];
   let runs = null;
   try { runs = readJson(cfg.patrol_heartbeat_state)._runs || null; } catch { runs = null; }
+  const targetIds = new Set(targets.map((t) => norm(t.id)));
   const problems = [];
-  for (const t of targets) { const p = problemsFor(t, jobs, runs, now); if (p) problems.push(`${t.id}：${p.join('；')}`); }
+  for (const t of targets) { const p = problemsFor(t, jobs, runs, now, targetIds); if (p) problems.push(`${t.id}：${p.join('；')}`); }
   return problems.length ? problems : null;
 }
 

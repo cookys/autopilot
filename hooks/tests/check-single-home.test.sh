@@ -180,4 +180,9 @@ assert_eq "$RC" 0 "empty task and due columns do not shift status"
 run_check --s-lines "$TEST_TMP/both.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT"
 assert_contains "$OUT" "DUP_ROW P1" "a row naming both phases still counts for P1"
 
+# source alternatives in any order are still a copy
+printf 'case "$s" in card|ledger|msg) : ;; esac\n' > "$TEST_TMP/order-ledger.sh"
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/order-ledger.sh" --repo "$REPO_ROOT"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/order-ledger.sh:1" "reordered source grammar is a copy"
+
 finalize_test

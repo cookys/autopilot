@@ -173,7 +173,7 @@ rule_hit() {
   [[ "$line" =~ [\'\"](info|ack|history|withdrawn|reminder)[\'\"][[:space:]]*,[[:space:]]*[\'\"](info|ack|history|withdrawn|reminder)[\'\"] ]] && return 0
   [[ "$line" =~ no-task:[[:space:]]*(info|ack|history|withdrawn|reminder|done|card:) ]] && return 0
   [[ "$line" =~ NT_NOT_|NT_NO_|NT_CARD_EXEC|KEY_MISSING|KEY_TASK_MISMATCH|KEY_NOT_DECLARED|PD_NO_WAKE|PD_REPEAT ]] && return 0
-  [[ "$line" == *'card|msg|ledger'* ]] && return 0
+  [[ "$line" =~ (^|[^a-z])(card|msg|ledger)\|(card|msg|ledger)\|(card|msg|ledger)([^a-z]|$) ]] && return 0
   return 1
 }
 

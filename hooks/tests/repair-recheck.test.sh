@@ -14,6 +14,8 @@ WORK="$TEST_TMP/work"
 mkdir -p "$WORK/repo"
 git -C "$WORK/repo" init -q
 cp "$FIX/repaired-plan.md" "$WORK/repo/plan.md"
+git -C "$WORK/repo" -c user.name=recheck -c user.email=recheck@example.com add plan.md
+git -C "$WORK/repo" -c user.name=recheck -c user.email=recheck@example.com commit -q -m 'plan'
 G2_SHA_BEFORE="$(sha256sum "$G2" | cut -d' ' -f1)"
 
 json_field() {
@@ -99,6 +101,12 @@ assert_file_exists "$WORK/a.json" "(a) <out> artifact written"
 assert_eq "$(sha256sum "$G2" | cut -d' ' -f1)" "$G2_SHA_BEFORE" "(a) generation-2 artifact stays immutable"
 node "$SCHEMA_CHECK" --schema "$ARTIFACT_SCHEMA" --document "$WORK/a.json" >"$WORK/a.schema" 2>&1
 assert_exit_code "$?" "0" "(a) recheck artifact matches the artifact schema: $(cat "$WORK/a.schema")"
+HEAD_SHA="$(git -C "$WORK/repo" rev-parse HEAD)"
+BLOB_SHA="$(git -C "$WORK/repo" hash-object "$WORK/repo/plan.md")"
+assert_eq "$(json_field "$OUT" repo_head_sha)" "$HEAD_SHA" "(a) repo_head_sha is HEAD at recheck time"
+assert_eq "$(json_field "$OUT" plan_git_blob_sha)" "$BLOB_SHA" "(a) plan_git_blob_sha is the reviewed plan blob"
+assert_eq "$(json_field "$OUT" plan_path)" "plan.md" "(a) plan_path is plan.md"
+assert_eq "$(json_field "$OUT" plan_dirty_vs_head)" "false" "(a) committed plan is clean vs HEAD"
 
 # default output path: <plan stem>.g2-recheck.json
 AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \

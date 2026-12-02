@@ -158,7 +158,7 @@ fi
 # Every recipe under evidence/*/administration/*/run.sh that ever
 # staged a credential must now source the shared lib and carry no
 # absence-only guard on a credential file.
-RECIPE_DIR="$ROOT/docs/plans/evidence"
+RECIPE_DIR="$ROOT/evidence"
 mapfile -t RECIPES < <(grep -rl 'STAGING_HOME\|STAGING_DIR\|STAGING_AGY_DIR\|STAGING_AUTH_DIR\|STAGING_KIMI_DIR' \
   "$RECIPE_DIR"/*/administration/*/run.sh 2>/dev/null | sort)
 

@@ -32,6 +32,13 @@ function fixture() {
     'tests/t.test.js': 't', 'evals/e.json': 'e', 'evidence/x.md': 'x', 'project/p.md': 'p', '.claude/settings.json': '{}',
     'hooks/tests/ht.sh': 'ht', 'skills/a/fixtures/f.txt': 'f', 'skills/a/run.jsonl': 'j', 'scripts/.env': 'SECRET=1',
     'docs/plans/private.md': 'priv', 'unlisted.txt': 'u', 'CLAUDE.md': 'cm',
+    // ruled not exported
+    '.hippo/r.md': 'h', '.qc/v.json': '{}', 'tools/t.js': 't', 'skill-creator-workspace/s.json': '{}', 'website/index.md': 'w',
+    'AGENTS.md': 'am', '.mailmap': 'mm', '.github/workflows/w.yml': 'w', 'docs/mission-x.json': '{}',
+    // ruled exported
+    '.githooks/pre-commit': 'p', 'config/c.json': '{}', 'docs/README.md': 'dr', 'docs/assets/a.svg': 'a',
+    'docs/metrics/m.json': '{}', 'docs/scripts-inventory.md': 'si', 'tsconfig.json': '{}', '.gitignore': 'nothing-here',
+    '.gitattributes': '', 'settings.example.json': '{}',
   };
   fs.mkdirSync(repo, { recursive: true });
   const g = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe' });
@@ -50,8 +57,9 @@ function fixture() {
   return { root, repo };
 }
 
-const ALLOWED = ['CHANGELOG.md', 'LICENSE', 'README.md', 'docs/dev/d.md', 'docs/guide/g.md', 'docs/guide/skills-link',
-  'hooks/h.sh', 'plugin.json', 'skills/a/SKILL.md'];
+const ALLOWED = ['.gitattributes', '.githooks/pre-commit', '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'config/c.json',
+  'docs/README.md', 'docs/assets/a.svg', 'docs/dev/d.md', 'docs/guide/g.md', 'docs/guide/skills-link', 'docs/metrics/m.json',
+  'docs/scripts-inventory.md', 'hooks/h.sh', 'plugin.json', 'settings.example.json', 'skills/a/SKILL.md', 'tsconfig.json'].sort();
 
 test('write: allowlisted tracked files appear, nothing else does (negative control)', () => {
   const { root, repo } = fixture();
@@ -62,7 +70,8 @@ test('write: allowlisted tracked files appear, nothing else does (negative contr
   // negative control: tracked-but-not-allowlisted and untracked files are absent
   for (const bad of ['tests/t.test.js', 'evals/e.json', 'evidence/x.md', 'project/p.md', '.claude/settings.json',
     'hooks/tests/ht.sh', 'skills/a/fixtures/f.txt', 'skills/a/run.jsonl', 'scripts/.env', 'docs/plans/private.md',
-    'unlisted.txt', 'CLAUDE.md', 'skills/a/untracked.md', 'README-untracked.md']) {
+    'unlisted.txt', 'CLAUDE.md', '.hippo/r.md', '.qc/v.json', 'tools/t.js', 'skill-creator-workspace/s.json',
+    'website/index.md', 'AGENTS.md', '.mailmap', '.github/workflows/w.yml', 'docs/mission-x.json', 'skills/a/untracked.md', 'README-untracked.md']) {
     assert.ok(!fs.existsSync(path.join(target, bad)), `${bad} must not be exported`);
   }
   assert.equal(fs.readlinkSync(path.join(target, 'docs/guide/skills-link')), '../../skills');
@@ -118,7 +127,9 @@ test('--strict fails on unregistered top-level paths', () => {
   const { root, repo } = fixture();
   const r = run([path.join(root, 'out'), '--strict', '--repo', repo]);
   assert.equal(r.code, 1);
-  assert.match(r.out, /unregistered top-level.*unlisted\.txt|unregistered top-level.*docs\(1\)/);
+  // only the unruled path counts: ignored entries are 'excluded', not 'unregistered'
+  assert.match(r.out, /unregistered: 1\n/);
+  assert.match(r.out, /unregistered top-level \(not exported\): unlisted\.txt\(1\)$/m);
 });
 
 test('a symlink leaving the allowlist fails the export', () => {

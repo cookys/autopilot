@@ -21,6 +21,8 @@
  * that gate appends one JSONL line {ts, session, lane, model, reason|null, allowed} to
  * ${AUTOPILOT_STATE_DIR:-$HOME/.local/state/autopilot}/brain-tier-dispatch.jsonl
  * (fail-open on write; read by scripts/brain-tier-report.js for the PM's daily report).
+ * Implementer/author briefs are also rewritten to the sonnet-foreman + grok-4.7 route
+ * (lib/implementer-route.js; opt out per brief with `Implementer-exception: <reason>`).
  * Guards expensive engines during implementation dispatches (default: fable,opus via guarded_models_implementing).
  * Enforces self-declared engine headers on prompt line 1 matching the dispatch model (default: on via require_engine_header).
  * Requires a Cost line in the first 6 lines when the effective model is fable or opus
@@ -70,6 +72,8 @@ const { stateDir } = require('../scripts/lib/state-dir.js');
 const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
 const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow } = require('../scripts/lib/dispatch-usage.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
+const { implementerRoute } = require('./lib/implementer-route.js');
+const { chairIsClaude } = require('./agent-dispatch-shed.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
 // to downgrade overloaded-Claude mechanical blocks to warnings. The 2026-09-04 cuda quota digest:
@@ -776,7 +780,7 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel) {
 // Autopilot dispatch briefs (Lane: present in the first 5 lines) must carry
 // `Size: XS|S|M|L|XL` and `Used-by: user|e2e|n/a <reason>` in the head lines,
 // gated behind `brief_size_used_by: warn|deny` (default `warn`).
-// PreToolUse hooks cannot rewrite tool_input.prompt; when `Stages:` is absent
+// This check does not rewrite the prompt; when `Stages:` is absent
 // and `Size:` is present, do not deny — emit the computed `Stages: <list>` line
 // in the allow-path additionalContext so the dispatcher can paste it.
 function checkBriefSizeUsedByStages(config, prompt, advisories) {
@@ -846,12 +850,17 @@ try {
   const briefWarning = briefLintWarning(typeof toolInput.prompt === 'string' ? toolInput.prompt : '');
   if (briefWarning) advisories.push(briefWarning);
   // Advisory exit: the dispatch proceeds; warnings/hints ride additionalContext (and stderr).
+  // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
+  // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
+  // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
+  const routed = mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
+  if (routed) advisories.push('implementer 預設路線：sonnet 工頭＋grok-4.7 low 實作（要例外就加 Implementer-exception: <理由>）');
   const exitAllow = () => {
-    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', modelRaw);
+    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', routed ? routed.model : modelRaw);
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: msg } })}\n`);
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...(routed ? { updatedInput: routed } : {}), additionalContext: msg } })}\n`);
     }
     process.exit(0);
   };
@@ -890,7 +899,7 @@ try {
     process.stdout.write(`${JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        updatedInput: { ...toolInput, model: 'sonnet' },
+        updatedInput: routed || { ...toolInput, model: 'sonnet' },
         additionalContext: msg,
       },
     })}\n`);
@@ -956,10 +965,23 @@ try {
   // (intentional: …) Engine header alone no longer suffices for opus/fable). Every
   // opus/fable dispatch reaching this gate appends one JSONL ledger line first, so the
   // report counts denied attempts (reason null) as well as allowed ones.
-  let brainReason = null;
+  const brainReason = isOpusFableModel(modelRaw) ? modelReasonFromBrief(promptRaw) : null;
+
+  // guarded models check (decided here so the ledger knows which model will run)
+  const isPlan = toolInput.mode === 'plan';
+  const effectiveGuarded = isPlan
+    ? config.guarded_models
+    : Array.from(new Set([...config.guarded_models, ...config.guarded_models_implementing]));
+  const hit = effectiveGuarded.some((token) => model.includes(token));
+  const acknowledged = firstLine !== null
+    && /^Engine:/.test(firstLine)
+    && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
+
   if (isOpusFableModel(modelRaw)) {
-    brainReason = modelReasonFromBrief(promptRaw);
-    recordBrainTierDispatch(input, promptRaw, modelRaw, brainReason,
+    // The implementer route's rewrite applies only on the allow path (exitAllow); a deny or a
+    // guarded warn/ask exit leaves the requested model.
+    const runsRouted = routed && brainReason !== null && (!hit || (config.mode === 'remind' && acknowledged));
+    recordBrainTierDispatch(input, promptRaw, runsRouted ? routed.model : modelRaw, brainReason,
       brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn');
     if (brainReason === null) {
       handleDeny(
@@ -971,17 +993,7 @@ try {
     }
   }
 
-  // guarded models check
-  const isPlan = toolInput.mode === 'plan';
-  const effectiveGuarded = isPlan
-    ? config.guarded_models
-    : Array.from(new Set([...config.guarded_models, ...config.guarded_models_implementing]));
-
-  const hit = effectiveGuarded.some((token) => model.includes(token));
   if (hit) {
-    const acknowledged = firstLine !== null
-      && /^Engine:/.test(firstLine)
-      && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
     handleGuard(
       `dispatch-model-guard: model '${modelRaw}' is a guarded expensive engine`
       + gateHint('改派便宜引擎（scripts/resolve-dispatch.sh --role <role>），或保留此引擎並在 Engine: 行加 (intentional: <why>)', 'hooks/README.md'),

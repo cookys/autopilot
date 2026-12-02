@@ -1426,7 +1426,7 @@ write_author_manifest() {
   [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || _rk_ident="$_rk_ident, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
   [ -n "${PACE_CHOICE_JSON:-}" ] && _rk_ident="$_rk_ident, \"pace_choice\": $PACE_CHOICE_JSON"
   declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}")"
-  [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && _rk_ident="$_rk_ident, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"qwen_local\""
+  [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && _rk_ident="$_rk_ident, \"resolved_runner\": \"cc-shim\""
   local transport_json="null"
   case "${AUTHOR_TRANSPORT_STATUS:-}" in
     quota|idle_timeout|hard_timeout|exit_failure|timeout|outbound_secret)

@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0547 -->
+<!-- next-id: BL-0548 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2861,4 +2861,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: XS
 - **Source**: PM 01M8V5RJ1H
+- **Pointer**: none
+
+### M6 閘接受 PM 裁定 msg id 當 Plan 來源(需 courier attested from=PM)
+- **Id**: BL-0547
+- **Status**: open
+- **Since**: 2026-12-02
+- **Origin**: peer
+- **Reporter**: cookys/aimax395/pm--claude
+- **Report**: 01M8VQVW1DJ3C4KZFRXBTV18ZZ
+- **Reply**: none
+- **Problem**: PM 裁定 msg id 目前不能當 M6 閘的 Plan 來源
+- **Impact**: PM 裁定無法直接過 M6 閘，需另開計畫
+- **Trigger**: 2026-12-04 目標日
+- **Trigger-Type**: date:2026-12-04
+- **Effort**: XS
+- **Source**: 01M8VQVW1DJ3C4KZFRXBTV18ZZ
 - **Pointer**: none

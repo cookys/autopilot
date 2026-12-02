@@ -12,4 +12,4 @@ No sidecar existed in history. Original row text from 5d0b29c1d^:project/backlog
 
 Audit finding (section 3.3, dropped by 5d0b29c1d): the upstream report still needs the owner account and identity consent to send. Origin owner. Trigger-Type owner.
 
-Restored 2026-10-19 from 5d0b29c1d^; see evidence/2026-10-19-backlog-deletion-audit/REPORT.md
+Restored 2026-10-19 from 5d0b29c1d^; see docs/plans/evidence/2026-10-19-backlog-deletion-audit/REPORT.md

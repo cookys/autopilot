@@ -15,4 +15,4 @@ Relevant section of the original sidecar (English as written). The closed main c
 - **Source**: peer report from openclaw via fleet relay, 2026-09-12. Not reproduced on this host.
 
 
-Restored 2026-10-19 from b9caa7db6^; see evidence/2026-10-19-backlog-deletion-audit/REPORT.md
+Restored 2026-10-19 from b9caa7db6^; see docs/plans/evidence/2026-10-19-backlog-deletion-audit/REPORT.md

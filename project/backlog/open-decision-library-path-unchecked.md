@@ -6,4 +6,4 @@ BL-0320. Follow-on of BL-0309 item 3 (mechanism shipped 4a34aa3a0).
 
 The depth-0 ruling on doagate deliberately did not add the check here. Open work: inventory which boundary each caller's cards belong to, then decide whether the library path should carry the same check.
 
-Side note: `evidence/2026-10-04-mods-p1c/briefs-p1w/w-row-evalprep.md` line 8 still shows the old free-text `--not-authorized "<why ...>"` form. It is frozen historical evidence; the depth-0 ruling is to leave it unchanged.
+Side note: `docs/plans/evidence/2026-10-04-mods-p1c/briefs-p1w/w-row-evalprep.md` line 8 still shows the old free-text `--not-authorized "<why ...>"` form. It is frozen historical evidence; the depth-0 ruling is to leave it unchanged.

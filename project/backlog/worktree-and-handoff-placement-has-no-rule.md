@@ -24,7 +24,7 @@ Answer after a repo-wide inventory (an Explore subagent, three citations spot-ch
 | Foreman run dir | `${TMPDIR:-/tmp}/autopilot-foreman-runs/<run_id>` | `scripts/dispatch-foreman.sh:14,211` | enforced |
 | Worktree ownership marker | `$WT/.autopilot-worktree` (+ `.lock`), root = run id | `scripts/lib/worktree-reap.sh:15,168-201` | enforced |
 | Branch ledger / lifecycle roots | `<git-common-dir>/autopilot-worktree-*`, `refs/autopilot/lifecycle-roots/…` | `scripts/reap-dispatch-worktrees.sh:83,105-137` | enforced, per repo |
-| Evidence | `evidence/<date>-<slug>/` | BACKLOG usage only | prose convention |
+| Evidence | `docs/plans/evidence/<date>-<slug>/` | BACKLOG usage only | prose convention |
 
 Repo identity exists (`scripts/lib/repo-identity.sh:20-30` → `git-common-dir:<realpath>`) but is only written into manifests and reaper keys; it never decides a path.
 

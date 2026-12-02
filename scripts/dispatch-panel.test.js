@@ -1020,7 +1020,7 @@ process.exit(2);
 });
 
 // Real dispatch-author.sh, stub claude/agy/grok CLIs, sandbox HOME: one command, three saved outputs.
-function runRealRail(sb, { noFrame = [], args = [] } = {}) {
+function runRealRail(sb, { noFrame = [], args = [], hang = null, timeout = '90s' } = {}) {
   const home = path.join(sb.dir, 'home');
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true });
@@ -1037,6 +1037,11 @@ const i = a.indexOf('--prompt-file');
 let p = fs.readFileSync(i >= 0 ? a[i + 1] : 0, 'utf8');
 if (kind === 'agy') p = JSON.parse(p).message.content;
 const answer = 'answer-from-' + kind + ' ' + a[a.indexOf('--model') + 1];
+if (kind === ${JSON.stringify(hang)} && i >= 0) {
+  fs.writeSync(1, 'partial-from-' + kind + '\\n');
+  setTimeout(() => {}, 20000);
+  return;
+}
 let out = answer + '\\n';
 if (!${JSON.stringify(noFrame)}.includes(kind)) {
   out = p.match(/<<<AUTOPILOT-AUTHOR-[^>]*>>>/)[0] + '\\n' + out + p.match(/<<<AUTOPILOT-END-[^>]*>>>/)[0] + '\\n';
@@ -1056,7 +1061,7 @@ process.stdout.write(kind === 'agy'
   };
   const res = spawnSync(process.execPath, [PANEL_JS, '--prompt-file', promptFile,
     '--seat', 'claude-native:fable', '--seat', 'agy:carbon', '--seat', 'grok:grok-4.7',
-    '--out-dir', outDir, '--timeout', '90s', ...args], { encoding: 'utf8', env, timeout: 120000 });
+    '--out-dir', outDir, '--timeout', timeout, ...args], { encoding: 'utf8', env, timeout: 120000 });
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
 }
@@ -1083,6 +1088,18 @@ test('real rail: a seat that fails the output frame still keeps its raw output',
     assert.equal(grok.out_path, null);
     assert.ok(grok.raw_path, JSON.stringify(grok));
     assert.match(fs.readFileSync(grok.raw_path, 'utf8'), /answer-from-grok/);
+  } finally { sb.cleanup(); }
+});
+
+test('real rail: a timed-out seat keeps partial raw engine output', () => {
+  const sb = makeSandbox();
+  try {
+    const panel = runRealRail(sb, { hang: 'grok', timeout: '8s', args: FLEET_TASK_ARGS });
+    const grok = panel.seats[2];
+    assert.equal(grok.status, 'timeout');
+    assert.ok(grok.raw_path, JSON.stringify(grok));
+    assert.match(fs.readFileSync(grok.raw_path, 'utf8'), /partial-from-grok/);
+    assert.equal(fs.statSync(grok.raw_path).mode & 0o777, 0o600);
   } finally { sb.cleanup(); }
 });
 

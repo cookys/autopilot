@@ -37,7 +37,7 @@
  *     the pool entry's model. An unpinned `--dispatch` (no named runner/model/
  *     endpoint) may only emit `unpinned_seats` (grok-4.7/low, gpt-6.1-terra/low,
  *     gemini-4-hydrogen-low/low, opencode-go/beam-free/default) and sets `effort`.
- *   - `reviewer_exclude` lists the chosen key's family keys that a reviewer
+ *   - `reviewer_exclude` (implementer role only) lists the chosen key's family keys that a reviewer
  *     must not share. agy and agyclaude are different families (google vs
  *     anthropic), so choosing agy emits ["agy"] and never excludes agyclaude;
  *     callers pass it to a follow-up `--role reviewer --exclude <joined>`.
@@ -1026,7 +1026,9 @@ function selectEngine({
     over_pace: overPace,
     selected_by: selectedBy,
     low_keys: lowKeys,
-    reviewer_exclude: REVIEWER_FAMILY_EXCLUDE[chosen.key] || [chosen.key],
+    ...(role === 'implementer'
+      ? { reviewer_exclude: REVIEWER_FAMILY_EXCLUDE[chosen.key] || [chosen.key] }
+      : {}),
     role,
     qualified_source: resolvedQualifiedSource,
     pace_generated_at: paceGeneratedAt,

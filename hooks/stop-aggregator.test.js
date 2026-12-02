@@ -144,7 +144,7 @@ function scenarioFailOpen(cmd) { // C1: the aggregator itself breaks (live dir i
   const bad = path.join(SB, 'not-a-dir'); fs.writeFileSync(bad, 'x');
   fs.rmSync(PATROL, { force: true });
   const r = stop(cmd, payloadOf(s, tp, false), envFor({ AUTOPILOT_LIVE_DIR: bad }));
-  return r.out === '' && readRows(PATROL).some((x) => x.kind === 'aggregator_failed');
+  return r.out === '' && readRows(PATROL).some((x) => x.kind === 'fail_open' && x.gate === 'stop-aggregator' && /^aggregator_failed/.test(x.reason) && typeof x.ts === 'string' && Number.isFinite(Date.parse(x.ts)));
 }
 
 const real = () => registeredCommand();
@@ -171,7 +171,7 @@ test('negative control: class order ignored (reverse member order) is caught by 
   assert.ok(!scenarioTwoHitsOneCharge(mutant('order', '(clsRank(a.stem) - clsRank(b.stem)) || (MEMBERS.indexOf(a.stem) - MEMBERS.indexOf(b.stem))', '(MEMBERS.indexOf(b.stem) - MEMBERS.indexOf(a.stem))')));
 });
 test('negative control: failing closed on an aggregator fault is caught by the C1 case', () => {
-  assert.ok(!scenarioFailOpen(mutant('closed', "notifyPatrol(env, 'aggregator_failed', e && e.message ? e.message : String(e));\n    return { stdout: '', exit: 0 };", "notifyPatrol(env, 'aggregator_failed', e && e.message ? e.message : String(e));\n    return { stdout: '{\"decision\":\"block\",\"reason\":\"x\"}\\n', exit: 0 };")));
+  assert.ok(!scenarioFailOpen(mutant('closed', "notifyPatrol(env, 'stop-aggregator', `aggregator_failed: ${e && e.message ? e.message : String(e)}`);\n    return { stdout: '', exit: 0 };", "notifyPatrol(env, 'stop-aggregator', `aggregator_failed: ${e && e.message ? e.message : String(e)}`);\n    return { stdout: '{\"decision\":\"block\",\"reason\":\"x\"}\\n', exit: 0 };")));
 });
 test('negative control: auditing a capped release as a block is caught by the 3rd-Stop case', () => {
   assert.ok(!scenarioThirdReleases(mutant('norelease', "verdict: d.verdict === 'block' ? 'block' : 'release'", "verdict: 'block'")));
@@ -191,6 +191,6 @@ test('a member that crashes or times out is released with a patrol notice; exit 
   assert.equal(j.decision, 'block');
   assert.match(j.reason, /1\. \[operator-quote-source-guard\] fix the thing/);
   assert.match(j.reason, /2\. \[pm-intake-b\] intake missing/);
-  assert.ok(readRows(PATROL).some((x) => x.kind === 'member_failed' && /native-msg-record/.test(x.detail)));
+  assert.ok(readRows(PATROL).some((x) => x.kind === 'fail_open' && x.gate === 'native-msg-record' && /^member_failed/.test(x.reason)));
   assert.ok(rowsOf(s).some((x) => x.gate === 'native-msg-record' && x.verdict === 'release' && /member_error/.test(x.reason)));
 });

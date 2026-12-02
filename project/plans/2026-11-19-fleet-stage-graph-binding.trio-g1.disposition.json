@@ -1,0 +1,97 @@
+{
+ "schema_version": 1,
+ "logical_plan_id": "fleet-stage-graph-binding-trio-2026-12-03",
+ "generation": 1,
+ "findings": [
+  {
+   "fingerprint": "4a83eac54bf482bb94e99f6e611b972c775dd74447137a06d9a1f20309f24d06",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "288cca0a77ad2f9a7f8e0b166076b960efda27dcff100a53b0be17e3c9bea74f",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "f6145dee09e4490d30461fca61d125d99b3b521007135605ba53eca8f0376c0b",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "a3d21f68d094fa7f29541cc841fad878a6caa57949fd1bf8f8f475bd56b5fbbd",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "ca7d04fedcad4c78ffde1a2d04fe04d6f9c927619cbdb22627e1bb157e10782a",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "04769a6f8b57aa401d9a6b5c62d3b92136a55971227f8e1484443a7d0bb91cbe",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "af9e5c6fd69790677af7f37073864738b0380694b847ac13b81f384f50ab29c0",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "438bb405dd9e9287fef0846770592e6b69b92a5d7f451b7111f914e672f1e7a4",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "f75276946f7efd1f5dd0b86f9405a28a0da223131617b3ed3db80c4d199f8544",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "3b2635942bd78830e5b2098fb7512ae24b3997866053e25b4a222ce3b383f6c4",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "87da1179b1c6bf3fb1ddf36b8beb613cc9c4558d3a3416dee2933f122fe13d80",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "8db4b4214c436a681b977245dd3aedd4f9d5336a32ba924bdcd66ab82916c838",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "7b31e411bba1658fa8f2d96e8b3ccfb85a4b17e19e208714999f94f75166f6fd",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "cc20965a010db5ded59fa829d83e4599361ed810d0eab7f30ac5691a7e80f687",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "70782fee50983defe712fde1d0335bc20e3646b92716e3bf45f0e46f3e373ac2",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "e4a0aeef406f2cce515a40137e3713a6e9d2558c8d72b712f2d34730fbc4cb6c",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "b251cf1d3bfc6a94191a48a312b0e4635a4a6eeb9c7771af90378e974c72d258",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  },
+  {
+   "fingerprint": "129cbbbae5dbfc124206f46afc23832fef37b6bea04c3f9b4c31da1278c74e71",
+   "disposition": "accepted_blocker",
+   "rationale": "Accepted and folded into plan revision 4 (commit 144b6e838); verify the repair."
+  }
+ ]
+}

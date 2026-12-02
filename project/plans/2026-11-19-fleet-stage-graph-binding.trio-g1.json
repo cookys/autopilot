@@ -1,0 +1,1056 @@
+{
+  "schema_version": 1,
+  "artifact_type": "plan_review_artifact",
+  "ticket": "01M8TEEHX79WWNAPFFXK16BWA1",
+  "logical_plan_id": "fleet-stage-graph-binding-trio-2026-12-03",
+  "session_id": "trio-run-flow",
+  "session_key": "608296a31c1c5848357e82a00ce529f1dc5c0a8bda86cd890ea3412851283ad0",
+  "generation": 1,
+  "verdict": "CONDITIONAL",
+  "semantic_verdict": "CONDITIONAL",
+  "terminal": false,
+  "policy_reason": "depth_0_adjudication_required",
+  "rubric_sha256": "b547c7c557f601d27553820cadbaf8955881e144ee435f0c47cf2a7df8510e1f",
+  "manifest_sha256": "e5d2133aaeb1342d08e1b46968683fb79e090dff00c04ba1de0b3b5291810eac",
+  "context_sha256": null,
+  "plan_sha256": "0f8241dc80346043ce0ab37ce391a532ebc1886b94f452a50f67bf76f1862aeb",
+  "plan_path": "project/plans/2026-11-19-fleet-stage-graph-binding.md",
+  "plan_git_blob_sha": "ad8c137fbfbd039a48ef80208158ed5840ffc27f",
+  "repo_head_sha": "6aa07844d0053ba8fc5437418781de5dc9c06602",
+  "plan_dirty_vs_head": false,
+  "growth_ratio": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "growth_warning": false,
+  "transport_status": "complete",
+  "attempts": [
+    {
+      "seat_id": "fable",
+      "target_id": "fable",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "claude-native",
+          "model": "claude-fable-5-2",
+          "operation": "plan-review",
+          "request_digest": "b5626b09a07b572ab966481a81f62e28a0de22598cdb16c1125228967c567961"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "81745b199dee00cfda09856641e553044a0a3a6f45e66d3b7defd2308790d887",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-log-zJLSNa",
+          "digest": "81745b199dee00cfda09856641e553044a0a3a6f45e66d3b7defd2308790d887"
+        },
+        "receipt_digest": "b685a5663e57c36924fb7a3641d8047acaf628c6493d02f28aefbe5db517fc2e"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 302241,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    },
+    {
+      "seat_id": "astra",
+      "target_id": "astra",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "codex",
+          "model": "gpt-6.2-astra",
+          "operation": "plan-review",
+          "request_digest": "28057785fad9c5fe9e24d6aa5e7f0a7b46b91cb0ce5aeb1e40fd1a7936e04143"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "20bd56dbd6a177b041bb1b7ff8e381f0d3627fc4c6b3d5a5cb0aa4e43ea21816",
+          "stderr_sha256": "7c505bb70812dce560ed5012ef1f3399037598528c5c8b049c375e62fc7a6820"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-codex-wJK9rh/stdout",
+          "digest": "20bd56dbd6a177b041bb1b7ff8e381f0d3627fc4c6b3d5a5cb0aa4e43ea21816"
+        },
+        "receipt_digest": "2a2c370f0fd46c3fdc7bd20edf739ab7c728d53f86d4c05dbe146dceed8cd006"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 109336,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    },
+    {
+      "seat_id": "neon",
+      "target_id": "neon",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "agy",
+          "model": "gemini-4-neon-high",
+          "operation": "plan-review",
+          "request_digest": "6317bd9660d272d2754de2f9d9c4a937dae96449929847a20cb7bf3bb7f0975a"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "e4afd10473521747a1e1a73a4ef1176ec47f95339eb64e09d6a26514003964a4",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-log-5BgLO0",
+          "digest": "e4afd10473521747a1e1a73a4ef1176ec47f95339eb64e09d6a26514003964a4"
+        },
+        "receipt_digest": "90a3a091b80289dbc9f81ee0f102fe1592bd45b6858131ec7169576695ac080e"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 293115,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    }
+  ],
+  "substitutions": [],
+  "reviewer_verdicts": [
+    {
+      "seat_id": "fable",
+      "target_id": "fable",
+      "family": "anthropic",
+      "runner": "claude-native",
+      "model": "claude-fable-5-2",
+      "verdict": "CONDITIONAL"
+    },
+    {
+      "seat_id": "astra",
+      "target_id": "astra",
+      "family": "openai",
+      "runner": "codex",
+      "model": "gpt-6.2-astra",
+      "verdict": "STOP"
+    },
+    {
+      "seat_id": "neon",
+      "target_id": "neon",
+      "family": "google",
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "verdict": "CONDITIONAL"
+    }
+  ],
+  "findings": [
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(b) table rows 1 and 2; section 4(e) Task.plan_blob; P2 fixtures",
+      "claim": "Row 2's pass rule contradicts itself when the final disposition holds an accepted blocker, and row 1 never says which revision of a plan-first plan is the blob, so the plan-loop verdict row has no determinate result.",
+      "evidence": "Row 2 requires the final artifact's plan_sha256 to equal the sha256 of row 1's blob and, in the same sentence, requires the plan blob to differ from the reviewed plan_sha256 when an accepted_blocker exists. It also requires the verdict to be 'not blocking', which is not a defined verdict value and which a final generation with an accepted blocker does not satisfy. Row 1 defines the plan-first path and its adding commit but not the commit whose blob is hashed; (e) only says plan_blob is rewritten once 'when row 1 first resolves the plan'. This plan itself was edited after its last review (scope block dated 2026-12-03), so a strict equality rule would fail on it.",
+      "evidence_reference": "Plan section 4(b) table rows 1-2; section 4(e) row 'plan path@sha'; final section 'M6 用的 scope 區塊(2026-12-03 補)'",
+      "repair": "Write row 2 as two disjoint branches. Branch A (no accepted blocker): verdict in a named value set, and a blob whose sha256 equals the final artifact's plan_sha256 exists at the plan path in a commit that is an ancestor of the first commit outside the plans dirs. Branch B (accepted blocker): the reviewed blob exists in that path's history, the bound blob is a later revision of the same path, and the PM ruling id resolves to a fleet message from the PM on this task. State for plan-first which commit's blob becomes Task.plan_blob and whether later plan edits (status notes, scope blocks) are allowed. Add both branches to the P2 fixtures.",
+      "failure_scenario": "L task: the plan is reviewed at generation 2 with sha256 X and one accepted blocker; the lane repairs the plan to Y and the work order carries Plan: path@commit-of-Y. Row 1 hashes Y. Row 2's clause 'plan_sha256 = sha256 of row 1's blob' compares X with Y and refuses with plan_review_required although the lane followed the flow. If the implementer applies only the 'differs' clause instead, any unreviewed rewrite of the plan passes. Second case: a plan-first L task whose plan was revised between generations 1 and 2; if row 1 hashes the adding commit's blob, the final artifact's plan_sha256 never matches.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "4a83eac54bf482bb94e99f6e611b972c775dd74447137a06d9a1f20309f24d06"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(b) row 7 and row 3; section 4(c) urgent rows; section 4(d) sizes key; section 4(e) verifier CLI",
+      "claim": "Fleet cannot tell urgent-low from urgent high-risk, so the row that decides whether the pre-merge code-review receipt is enforced depends on a flag only the lane holds.",
+      "evidence": "The (c) table says 'urgent --high-risk keeps normal order', and row 7 defers row 3 for urgent-low. But (e) carries only size, bug and urgent from the title SizeTag ('[bug S]', '[!L]'), the verifier CLI has only --urgent, and (d) expands walks per (size, bug, urgent, explore). Section (c) explains how fleet copes with the explore flag it cannot see; nothing does the same for high-risk.",
+      "evidence_reference": "Plan section 4(c) table row 'urgent-low, M/L/XL'; section 4(b) row 7; section 4(e) 'Verifier CLI' paragraph; section 4(d) Content list",
+      "repair": "Decide the carrier with fleet--claude and write it into (c), (e) and row 7. Either urgent in the SizeTag means normal order (row 3 enforced) unless the dispatcher marks low risk in a field fleet reads, or add a high-risk dimension to the export walks and a --high-risk flag to the CLI. The value must come from the work order, not the lane's marker. Add a high-risk case to P2's urgent fixture sequence.",
+      "failure_scenario": "The PM dispatches a task titled '[!M] ...' and the lane sets urgent --high-risk, so the graph requires code-review before qc-gate. Fleet sees only urgent, applies row 7, skips row 3 and the reviewed-tip check, and accepts a merge that has no code-review receipt. The only trace is a warn-level urgent_review_missing after the stage cap. A lane that emits the normal-order stage lines also trips row 4 warnings against the urgent walk.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "288cca0a77ad2f9a7f8e0b166076b960efda27dcff100a53b0be17e3c9bea74f"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(b) row 5 (finish: merge sha); section 6 risk 9; P2 fixtures shared with Rust",
+      "claim": "Row 5 has no rule for a task that legitimately merges twice, and its two discovery paths give different results on the same repo state.",
+      "evidence": "Row 5 reads 'Task.last_merge if present, else git log ... 0 rows: refuse; more than one distinct sha: refuse'. Rows 5, 6 and 8 run only after the merge exists, so a refusal that needs a code change (row 6 rerun_red, or the requester rejecting at accept) can only be answered by a second merge carrying the same Fleet-Task trailer. The last_merge path picks one sha with no uniqueness check; the scan path refuses.",
+      "evidence_reference": "Plan section 4(b) table row 5; section 4(b) 'When' paragraph; section 6 item (9)",
+      "repair": "Define one selection rule for both paths, for example: the newest first-parent commit on the target whose trailer equals the task id, with every other match required to be its ancestor; rows 3 and 6 bind to that commit, and review coverage is the range since the previous match. Keep merge_ambiguous only for matches that are not ancestors of one another. State whether the lane preflight may pass --merge or must use the same discovery. Add a two-merge fixture to P2.",
+      "failure_scenario": "M task T merges as commit A. Row 6 returns rerun_red. The lane fixes, re-reviews and merges commit B with Fleet-Task: T. On a courier where Task.last_merge is empty (risk 9) the scan finds A and B and returns merge_ambiguous on every later attempt; A cannot be removed from the pushed target, so T can never be accepted. On a courier where last_merge is set, the same repo state passes using B.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "f6145dee09e4490d30461fca61d125d99b3b521007135605ba53eca8f0376c0b"
+    },
+    {
+      "rubric_id": "R9",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(h) phase block format, expansion and owner-task check; KR2; the phases block rows P2, P4, P5, P6a, P6b, P8; section 8 item 1",
+      "claim": "The plan says both that a freeze creates one task per phase and that a phase's task may be null until later; the owner-task check and the task-id edges are undefined for a phase whose task is null.",
+      "evidence": "KR2: 'freezing a plan makes one fleet task per phase with task-id edges'. (h): 'Expansion into fleet: one task per phase (dependencies first)' and 'every phase with an owning lane must have a fleet task'. Also (h): 'task is the fleet task id, or null with task_opens saying when it is opened'. Six of the ten block rows have task null with free-text task_opens ('at P1 merge', 'fleet opens', 'after P6a observed'). (h) says a conditional phase is 'expanded with its task opened', while P5's row has task null. Section 8 item 1 says those tasks are opened as their deps merge.",
+      "evidence_reference": "Plan section 2 KR2; section 4(h) bullets 'Plan format', 'Conditional phases', 'Expansion into fleet', 'Owner-task check'; the phases block; section 8 item 1",
+      "repair": "Pick one and write it into (h). (A) A freeze creates every phase task at once, held by its edges, and the block's task field is filled by the expansion; drop task_opens. (B) Keep deferred opening, but make task_opens machine-readable (after: phase id) and have --check-tasks report phase_task_missing once that phase's task is accepted. Make the P5 row agree with the conditional rule and add a deferred-phase fixture to P4.",
+      "failure_scenario": "Freeze this plan. P2 has task null and task_opens 'at P1 merge'. P1 merges and nobody opens P2, which is the 01M7MD5Z shape. If --check-tasks follows the owner-task sentence, it reports phase_task_missing for P2, P4, P5, P6a, P6b and P8 at freeze and wakes the PM six times for the intended state. If it exempts task_opens rows, P2 is never reported, because 'at P1 merge' is free text with no trigger. In both readings P6a's edge to P2 has no task id to put in ScheduleEdge.task, so T0 has nothing to validate.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "a3d21f68d094fa7f29541cc841fad878a6caa57949fd1bf8f8f475bd56b5fbbd"
+    },
+    {
+      "rubric_id": "R2",
+      "class": "implementation-spike",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(a) trigger and step 2; hooks/work-order-adopt.js matcher; P3 probe",
+      "claim": "The hook fires on any progress call whose id differs from the marker's fleet_task_id, which resets the marker each time a lane alternates between two assigned tasks in one session.",
+      "evidence": "(a) trigger: PostToolUse on a progress call 'whose id differs from the marker's fleet_task_id'. Step 2 passes --new-task whenever wo_task differs, and --new-task 'drops the prior position and task-scoped fields'. (j) sets a WIP limit of 4 per lane, so several accepted tasks per lane are expected. The hook compares fleet_task_id while adopt compares wo_task.",
+      "evidence_reference": "Plan section 4(a) step 2 and 'Trigger' paragraph; section 4(j) row 'Kanban WIP limit per lane'",
+      "repair": "Extend the P3 probe with two interleaved tasks in one session. Either key the marker per task (the wo-<id> session id that (f) already uses) or adopt only when the marker holds no live stage for another task. Use one field for the comparison in both places.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "36ab35d139b37cf8742fe1cfe90176083185c19e8db4c7bfd954f2c2aea6707b"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(b) rows 2, 3, 4, 7 and 8",
+      "claim": "Several rows still take lane-written text as input with no resolution step.",
+      "evidence": "Rows 2 and 3 require that task_result 'names the PM ruling id' but do not say the id is looked up. Row 8 accepts 'an http(s) URL' as a resolving token with no operation, while the commit and blob tokens have one. Rows 4 and 7 check [stage:...] lines the lane emitted; the plan marks these warn-level and telemetry.",
+      "evidence_reference": "Plan section 4(b) table rows 2, 3, 4, 7, 8 and the 'Non-derivable stages' paragraph",
+      "repair": "State that a PM ruling id must resolve to a fleet message sent by the PM on this task. Either give the URL token a check or list it in the honest limits as shape-only. Rows 4 and 7 can stay as written since they are warn-level.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "e95403872b5008fc95e06aa5ac7a416112c1c7f70590cc0c2ab99cdfe19119e3"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "implementation-spike",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(b) row 6; section 4(e) qc-record bundle; section 4(f) step 4",
+      "claim": "Row 6 does not say which head the QC record is keyed by or how the uploaded qc-record bundle reaches the checker.",
+      "evidence": "Row 6 runs check-test-outcome.js with --head <merge> and reads qc-runs/<head>.json from the repo. qc-gate runs before the merge exists, and (f) step 4 tars 'qc-runs/<head>.json from the git common dir' without saying whether head is the branch tip or the merge. The row 6 command has no argument pointing at the extracted <dir>/qc-record/.",
+      "evidence_reference": "Plan section 4(b) table row 6; section 4(e) 'Receipt carrier'; section 4(f) step 4",
+      "repair": "In P2, fix the record key (merge sha or reviewed tip) and state how the bundle is supplied to the checker when the common-dir record is absent; add that case to the row 6 fixtures.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "dc4aa9e0ca0dc32e09bb10041ec9a93ecdc6de1cb65c5346b9fcc16980723212"
+    },
+    {
+      "rubric_id": "R4",
+      "class": "future",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(c) mermaid diagram",
+      "claim": "The diagram draws three loop-backs where section 0 says the graph has four; this seat could not check the table against references/stage-graph.json.",
+      "evidence": "Section 0 lists '4 loop-backs'. The mermaid block has three dotted loop-back edges (plan-review to plan, qc-gate to loop, code-review to loop). The repository was not available to this seat, so agreement with the json is taken from the plan text only.",
+      "evidence_reference": "Plan section 0 first bullet; section 4(c) mermaid block",
+      "repair": "No current change; follow-up only. Draw or name the fourth loop-back, and have the red-team seat or P1's export test confirm the table against the json.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "af465321022686f86b7ab87e9e509add34c4cfa3cb9c9f45e1084e7d65124b8e"
+    },
+    {
+      "rubric_id": "R5",
+      "class": "implementation-spike",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(d) tamper and stale detection; section 2.5 degrade rule; section 4(e) verdict comment",
+      "claim": "A detected stale or tampered export turns the autopilot rows off, and the task itself carries no mark that it was accepted unverified.",
+      "evidence": "(d): any difference means 'degrade (skip the autopilot-only rows), warn once'. Exit 2 from the verifier means the courier degrades. The verdict comment exists only when the verifier ran. The pin sits on the assignee host, where the lane can write. (d) also requires git diff --quiet in the pin without stating the pin is a git checkout.",
+      "evidence_reference": "Plan section 4(d) last bullet; section 4(e) 'Verifier CLI' exit codes; section 6 item (8)",
+      "repair": "No current change to the degrade rule. In P6a, write a task comment with the degrade code so the requester sees it at accept, and in P1 confirm what the pin is on a hangar-managed host.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "00239e377e3d4403b737c7d43a84cd2f1205f33d7c2cb3d27573504226f34d12"
+    },
+    {
+      "rubric_id": "R7",
+      "class": "decision-now",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(f) steps 3-5",
+      "claim": "The CLI sequence runs the preflight only after the merge, when the pre-merge rows can no longer be fixed cheaply.",
+      "evidence": "(f) step 4 merges and step 5 runs fleet-flow-verify 'preflight; fix what it refuses'. (e) says the CLI without --merge runs the pre-merge rows only. A row 3 refusal found after the merge needs a second merge, which meets the row 5 ambiguity above.",
+      "evidence_reference": "Plan section 4(f) steps 3-5; section 4(e) 'Verifier CLI'",
+      "repair": "Insert a pre-merge preflight (no --merge) between steps 3 and 4 and keep step 5 as the finish-mode run.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "f5e38b609b0777a05745bf148943084b4d671b0b4d71651b357d8c3f0d3f93c2"
+    },
+    {
+      "rubric_id": "R9",
+      "class": "future",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(i) table rows T1, T4, T5",
+      "claim": "Three thresholds are paired with an assumption, not a real case.",
+      "evidence": "T1, T4 and T5 read 'assumption: ...' in the 'Real case it blocks' column. T0, T2 and T3 cite 01M7MD5Z. The labels are honest, and all three are existing fleet mechanisms.",
+      "evidence_reference": "Plan section 4(i) table",
+      "repair": "No current change; follow-up only. Replace each assumption with the first matching finding from the 7-day trigger log at P6b acceptance.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "71b1763a1e037bcf825432f6ec80c79fab007d1597602c0859ed406ed1b8bb85"
+    },
+    {
+      "rubric_id": "R9",
+      "class": "decision-now",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(h) cap_deadline; the phases block; section 6 item (5)",
+      "claim": "cap_deadline is a derived value stored as a literal, its derivation rule is not the one the values follow, and the stored values are already in the past for unstarted phases.",
+      "evidence": "(h) says cap_deadline is 'computed from fleet's whole_cap_ms for the size at the freeze time'. The block gives two S phases 2026-11-22 06:00 and two others 2026-11-27 06:00 and 2026-12-05 00:00, which fits accumulation along the dependency chain, not size alone. The plan was edited on 2026-12-03, and risk 5 says a changed plan is a new freeze. P2 and P4 (cap 2026-11-27) and P6a and P6b (cap 2026-12-02) are not done, so expansion would set hard_deadline_ms in the past.",
+      "evidence_reference": "Plan section 4(h) 'Plan format' bullet; the phases block; section 6 item (5); final scope block dated 2026-12-03",
+      "repair": "State the chain rule, and either have the expander compute the cap from the actual freeze time or re-stamp the block when the plan is re-frozen; list a cap_deadline earlier than the freeze as a freeze problem.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "b2d3814245f3b3400add69b007bd3029be3e49f8d45f8127c8cf3d297f2b40ca"
+    },
+    {
+      "rubric_id": "R11",
+      "class": "decision-now",
+      "severity": "non-blocking",
+      "affected_surface": "Final scope block (2026-12-03); section 3 file map rows for P2 and P4; P2 Used-by line; Review log",
+      "claim": "The scope block added on 2026-12-03 disagrees with the P2 and P4 shipped-artifact lists, and P2's Used-by line does not match row 6.",
+      "evidence": "Section 3 and the prose table give P2 the SizeTag parse in scripts/lib/work-order-plan.js, which (g) step 1 and risk 10 depend on, and give P4 references/plan-template.md; the 'each' row adds the skills/dev-flow/SKILL.md table. The scope block lists none of these, nor their Codex mirrors, and says other paths need a row added first. P2's used_by says 'allowed:false with the trailer stripped', while row 6 makes the QC-Verdict trailer a summary required only on protected paths. The Review log has no entry for the 2026-12-03 edit, and 'M6' and 'trio' are not defined in the plan.",
+      "evidence_reference": "Plan section 3 rows 'scripts/lib/work-order-plan.js', 'scripts/plan-phase-expand.js ...' and the last row; section 4(g) step 1; section 4(b) row 6; the phases block P2; final scope block",
+      "repair": "Add the missing paths to the scope block or state which phase now ships the SizeTag parse. Change P2's Used-by to the row 6 negative control (valid trailer, record deleted) or name the Fleet-Task trailer. Add a Review log line for the 2026-12-03 edit.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "fable",
+          "runner": "claude-native",
+          "model": "claude-fable-5-2"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "259c9c8fc32e899de66f3f7c544abaa5492c087a0c3ae9fc00acbb3850a8857f"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (b), row 2, plan-review verdict",
+      "claim": "A repaired plan cannot satisfy both digest checks in the accepted-blocker case.",
+      "evidence": "Row 2 requires the final artifact's plan_sha256 to equal the digest of the row 1 blob. When the final disposition contains an accepted_blocker, it also requires that blob to differ from the reviewed plan_sha256. The bundle identifies only one reviewed digest.",
+      "evidence_reference": "Section (b), rows 1–2; section (e), plan-review bundle contents",
+      "repair": "Identify the reviewed and repaired revisions separately. Specify which digest Mode B validates, which revision the PM ruling covers, and which digest must match row 1. Add one passing repaired-plan fixture and one refusal for an unchanged plan.",
+      "failure_scenario": "A reviewer finds a blocker in plan A, the PM accepts the finding, and the lane submits repaired plan B. Binding row 1 to B fails the equality check against A. Binding it to A fails the repair check.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "ca7d04fedcad4c78ffde1a2d04fe04d6f9c927619cbdb22627e1bb157e10782a"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (b), rows 3, 5 and 7, code-review base at result and accept",
+      "claim": "The target ref changes during a normal merge, so replaying the prescribed merge-base operation loses the range that was reviewed.",
+      "evidence": "Row 3 derives the base from the target ref and candidate tip. Once the target contains the merge, the tip is its ancestor and that operation returns the tip itself. Row 5 then compares the merged changes with an empty review range. Row 7 explicitly uses the same post-merge calculation for urgent-low.",
+      "evidence_reference": "Section (b), When and rows 3, 5, 7; section (e), verifier CLI",
+      "repair": "Define replay against immutable commits. For an ordinary two-parent merge, derive the finish-time base from the merge parents and validate receipt coverage against that range. Specify the corresponding post-finish check for urgent-low. Test result and accept after the target ref has advanced.",
+      "failure_scenario": "An M task adds one commit, passes code review, and merges into its target. At accept, row 3 recomputes the base as the reviewed tip. Row 5 sees the one merged commit on the left of its subset test and zero commits on the right, and refuses the valid task.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "04769a6f8b57aa401d9a6b5c62d3b92136a55971227f8e1484443a7d0bb91cbe"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (b), row 5, finish merge selection",
+      "claim": "A populated Task.last_merge bypasses the check for multiple matching merges.",
+      "evidence": "Row 5 searches first-parent history only when Task.last_merge is absent. A single cached SHA establishes neither the number of matching commits nor that the selected commit is the unique match required by the row.",
+      "evidence_reference": "Section (b), row 5; section 6, risk 9",
+      "repair": "Run the exact task-trailer and uniqueness check on the target's first-parent history in both cases. Use Task.last_merge as a candidate and require it to agree with the unique result. Include a fixture with a populated cache and two matching merges.",
+      "failure_scenario": "Two merges on the target carry the same Fleet-Task ID, and the scanner records the later SHA in Task.last_merge. The cached path can accept that merge even though the specified result for two matches is merge_ambiguous.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "af9e5c6fd69790677af7f37073864738b0380694b847ac13b81f384f50ab29c0"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (b), rows 5 and 8, Used evidence",
+      "claim": "Two normative rows designate different authoritative locations for Used evidence.",
+      "evidence": "Row 5 directs the verifier to read QC and Used evidence from the selected commit only. Row 8 places Used in task_result. The non-Claude reporting sequence also places Used in task_result.",
+      "evidence_reference": "Section (b), rows 5 and 8; section (f), steps 4–5; section 0, finish-flow description",
+      "repair": "Choose the authoritative carrier and make the context, both rows, and the reporting sequence agree. Include a fixture with a valid Used line only in that carrier and specify the result when the carriers disagree.",
+      "failure_scenario": "A lane follows section (f), merges with the required QC trailer, and submits a resolvable Used token in task_result only. A verifier implementing row 8 passes it, while one implementing row 5 refuses it.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "438bb405dd9e9287fef0846770592e6b69b92a5d7f451b7111f914e672f1e7a4"
+    },
+    {
+      "rubric_id": "R5",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (d), export verification against the autopilot pin",
+      "claim": "The specified Git cleanliness check cannot establish that the generator inputs match the pinned commit.",
+      "evidence": "Plain git diff --quiet compares the working tree with the index. If a changed input has been staged, that comparison succeeds. Regenerating from the same staged input can then reproduce an export that differs from the one authorized by the pin.",
+      "evidence_reference": "Section (d), Tamper and stale detection; P1 negative controls",
+      "repair": "Compare all four tracked inputs with the configured pin's commit, including staged changes, or regenerate from that commit's blobs. Add a negative control with a staged input change and a matching regenerated export.",
+      "failure_scenario": "During an update, a maintainer stages an evidence-rule edit and regenerates the export before promoting the pin. The working tree matches the index for the input, and regeneration matches the file, so the courier accepts rules from outside the active pin.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "f75276946f7efd1f5dd0b86f9405a28a0da223131617b3ed3db80c4d199f8544"
+    },
+    {
+      "rubric_id": "R8",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (g), proof required before retiring the PM hook",
+      "claim": "The retirement sequence requires evidence from fleet for two dispatches that the active PM hook can intercept before fleet receives them.",
+      "evidence": "The dispatch branch denies a missing Size and an M+ missing Plan. Step 2 requires both live fleet refusals on the PM console while that branch is still enabled. The plan gives no probe path or observation that distinguishes a hook denial from a courier refusal.",
+      "evidence_reference": "Section (g), opening paragraph and steps 1–3; P6a and P8 Used-by evidence",
+      "repair": "Specify a probe client or invocation that reaches the deployed PM courier while the hook continues protecting ordinary dispatches. Require fleet-originated refusal codes correlated to both probe requests before retiring the hook.",
+      "failure_scenario": "Both negative probes use the guarded PM dispatch tool and are denied locally. Treating those denials as P6a evidence allows P8 to remove the hook even if fleet's dispatch validator was never enabled.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "3b2635942bd78830e5b2098fb7512ae24b3997866053e25b4a222ce3b383f6c4"
+    },
+    {
+      "rubric_id": "R9",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (h), freeze-time task creation and owner-task alarm",
+      "claim": "The freeze contract gives opposite answers for a phase whose dependencies have not merged.",
+      "evidence": "KR2 and section (h) require one fleet task per phase at freeze and report an owned phase without a task. The authoritative phase block deliberately leaves P2, P4, P5 and P8 without tasks until later events. Section 8 confirms that delayed opening is intentional.",
+      "evidence_reference": "Section 2, KR2; section (h), Expansion into fleet and Owner-task check; phase block, P2 and P8; section 8, item 1",
+      "repair": "Define when the task ID must exist separately from when execution can start. Creating each task at freeze and using its dependency edges to delay execution satisfies KR2. If task creation is deferred, specify the due event and how the checker detects a task still missing after it.",
+      "failure_scenario": "This plan freezes before P1 merges. P2 has an owner and no fleet task, exactly as its task_opens field directs. The owner-task check wakes the PM for a valid state, or an implementation suppresses the alarm without a rule for when P2 becomes genuinely missing.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "87da1179b1c6bf3fb1ddf36b8beb613cc9c4558d3a3416dee2933f122fe13d80"
+    },
+    {
+      "rubric_id": "R9",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (h), cap_deadline calculation and authoritative phase block",
+      "claim": "The phase block assigns different alarm deadlines to equal-size phases despite specifying a single freeze time and a cap determined by size.",
+      "evidence": "P0 and P2 are both M but have deadlines of November 24 and November 27. P1 and P5 are both S but have deadlines of November 22 and November 27. The block labels all deadlines as derived from the same November 19 noon freeze.",
+      "evidence_reference": "Section (h), Plan format; section (i), T4; phase block heading and entries P0, P1, P2, P5",
+      "repair": "Choose the event that starts the cap, derive deadlines from that event and the fleet constant, and regenerate the block. Specify which value the consumer uses if a supplied deadline disagrees with the derivation.",
+      "failure_scenario": "At freeze, fleet imports P0 and P2. Using the literal deadlines grants P2 a longer M cap. Recomputing both from the specified freeze changes at least one deadline, so two consumers alarm at different times for the same task.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "8db4b4214c436a681b977245dd3aedd4f9d5336a32ba924bdcd66ab82916c838"
+    },
+    {
+      "rubric_id": "R9",
+      "class": "implementation-spike",
+      "severity": "non-blocking",
+      "affected_surface": "Section (i), threshold-to-case mapping",
+      "claim": "Three thresholds lack the real-case pairing requested by R9.",
+      "evidence": "The T1, T4 and T5 case cells explicitly say assumption. The observed text-only wait in 01M7MD5Z supports T3. A T0 replay additionally requires an actual edge naming a nonexistent task ID.",
+      "evidence_reference": "Section 1, problem 2; section (i), T0–T5; P6b acceptance",
+      "repair": "Attach a fleet incident or trace to T1, T4 and T5 when available. Keep the observed 01M7MD5Z text-only replay separate from the constructed dangling-edge fixture used to test T0.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "4d1c84c11391fdac0b525250ba83292d1ef40b80c5336bebd1004b9bf88c23b9"
+    },
+    {
+      "rubric_id": "R2",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section (a), P3 adoption of title-sized dispatches",
+      "claim": "P3 can ship before the parser it needs to adopt the documented fleet dispatch format.",
+      "evidence": "Section (a) assigns title SizeTag parsing to P2 and says that until P2 lands only a Size line resolves. The machine block gives P3 no dependencies. Its acceptance requires a real dispatch to populate the marker without a manual set.",
+      "evidence_reference": "Section (a), steps 1 and 3; phase block and acceptance rows for P2 and P3",
+      "repair": "Make the SizeTag parser an explicit predecessor of P3 or ship it with P3 and have P2 reuse it. Exercise adoption with a valid title SizeTag and no redundant Size line.",
+      "failure_scenario": "P3 runs while P2 is waiting on P1. A real dispatch carries its size only in the title. Adoption records unresolved state and skips the entry transition, so P3 cannot deliver its specified marker behavior.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "7b31e411bba1658fa8f2d96e8b3ccfb85a4b17e19e208714999f94f75166f6fd"
+    },
+    {
+      "rubric_id": "R11",
+      "class": "decision-now",
+      "severity": "non-blocking",
+      "affected_surface": "P2 and P4 shipped artifacts versus the M6 scope block",
+      "claim": "The final path list omits files that the phase table already commits to changing.",
+      "evidence": "P2 ships SizeTag parsing in scripts/lib/work-order-plan.js, and P4 ships a change to references/plan-template.md. Neither path appears in its phase's M6 scope. The appended scope rule requires a plan amendment and single-seat review when implementation touches an unlisted path.",
+      "evidence_reference": "Section 3, file-structure map; phase table, P2 and P4 Ships; M6 scope block",
+      "repair": "Reconcile the two path lists with the agreed shipped artifacts, including applicable generated mirrors, before dispatching those phases.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "astra",
+          "runner": "codex",
+          "model": "gpt-6.2-astra"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "1c361b996f654b066ca657b3c167069331b5569faafc1917d8426bd67d2fc045"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(b) table rows 1, 3, 5, 6, and 7 (fleet-flow-verify.js base and range derivation)",
+      "claim": "Deriving --phase-base as 'git merge-base <target> <tip>' (Row 3) or 'git merge-base <target> <merge>^2' (Row 7) degenerates to an empty range once the task is merged onto <target>, breaking finish-time and accept-time re-derivation across Rows 1, 3, 5, 6, and 7; additionally, Row 6 leaves <phase-base>..<merge> undefined for single-parent XS/S commits.",
+      "evidence": "Section 4(b) When runs re-derivation at task_result and again at requester accept. Row 5 requires 'git merge-base --is-ancestor <merge> origin/<target>' and '<merge>^2' equal to the reviewed tip, meaning <tip> is already an ancestor of <target> at finish and accept. In git, 'git merge-base <target> <tip>' (Row 3) and 'git merge-base <target> <merge>^2' (Row 7, which only runs after finish) therefore return <tip> / <merge>^2 itself. That makes b..<tip> empty in Row 1 (plan-first) and Row 5 (subset check), makes --phase-base equal <merge>^2 in Row 3 and Row 7, and leaves Row 6 (--range <phase-base>..<merge>) either diffing against <merge>^2 (selecting unrelated <target> commits), empty (<merge>..<merge>, falsely passing via nothing_selected), or undefined when an XS/S commit has only one parent.",
+      "evidence_reference": "Section 4(b) When; Section 4(b) table rows 1, 3, 5, 6, 7",
+      "repair": "Split base derivation by mode: in pre-merge mode (before merge onto <target>), derive base = 'git merge-base <target> <tip>'; in finish mode and Row 7 post-finish, derive base from the selected merge commit itself: for a 2-parent merge commit use base = 'git merge-base <merge>^1 <merge>^2' with Row 1/3/7 range base..<merge>^2 and Row 6 range <merge>^1..<merge>; for a 1-parent XS/S commit define Row 6's range explicitly as <merge>^1..<merge> (or specify how multi-commit fast-forward XS/S ranges are bounded).",
+      "failure_scenario": "An M task finishes via finish-flow, producing merge commit M on origin/main with M^2 = tip and one code commit C in M^1..M^2. At finish task_result or requester accept, fleet-flow-verify.js computes 'git merge-base main tip' which returns tip because tip is already an ancestor of main. Row 1 finds zero commits in tip..tip and refuses plan_receipt_required, Row 3 invokes check-phase-review-receipt.js with --phase-base tip and fails, Row 5 evaluates C in (tip..tip) as false and refuses merge_not_reviewed_tip, Row 6 scans the wrong commit range, and an urgent-low task running Row 7 after finish computes 'git merge-base main M^2 = M^2' and can never pass post-finish code-review verification.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "neon",
+          "runner": "agy",
+          "model": "gemini-4-neon-high"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "cc20965a010db5ded59fa829d83e4599361ed810d0eab7f30ac5691a7e80f687"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(b) table row 2 (plan-review verification in fleet-flow-verify.js)",
+      "claim": "Row 2 specifies a logical contradiction for accepted_blocker repairs by unconditionally requiring both plan_sha256 == sha256(row 1 git blob) and row 1 git blob != plan_sha256.",
+      "evidence": "Section 4(b) Row 2 states: 'the verifier also requires the final artifact's verdict not blocking, plan_sha256 = sha256 of row 1's blob, and, when the final disposition holds an accepted_blocker, that the plan blob differs from the reviewed plan_sha256 (the repair) and task_result names the PM ruling id'. Conjoining equality and inequality makes any disposition containing an accepted_blocker mathematically impossible to pass.",
+      "evidence_reference": "Section 4(b) table row 2",
+      "repair": "Replace the conjunction with an explicit branch: if gN-disp.json has no accepted_blocker, require sha256(row 1 git blob) == gN.plan_sha256; if gN-disp.json has an accepted_blocker, require the bundled reviewed plan passed to Mode B to match gN.plan_sha256, require sha256(row 1 git blob) != gN.plan_sha256, and require the PM ruling id in task_result. Also state in Section 4(h) that freeze keys on the repaired row 1 git blob sha256.",
+      "failure_scenario": "An L task finishes generation N plan-review with a non-blocking verdict, an accepted_blocker in gN-disp.json, and a PM ruling permitting repair without another generation. The lane repairs the plan in git (producing blob sha256 S_repaired != gN.plan_sha256) and records the PM ruling id in task_result. Row 2 checks both gN.plan_sha256 == S_repaired (false) and S_repaired != gN.plan_sha256 (true), so fleet-flow-verify.js unconditionally refuses with plan_review_required or plan_review_unrepaired.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "neon",
+          "runner": "agy",
+          "model": "gemini-4-neon-high"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "70782fee50983defe712fde1d0335bc20e3646b92716e3bf45f0e46f3e373ac2"
+    },
+    {
+      "rubric_id": "R6",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(e) Verifier CLI contract and Section 4(b) rows 2, 3, 5, and 8",
+      "claim": "The fleet-flow-verify.js CLI interface in Section 4(e) conflates --merge with finish mode (making Row 5 merge discovery unreachable when Task.last_merge is absent), omits any parameter for task_result text needed by Rows 2, 3, and 8, and Row 5 contradicts Row 8 on whether Used evidence is read from the merge commit or from task_result.",
+      "evidence": "Section 4(e) specifies '--tip <sha> [--merge <sha>]' and states 'Without --merge it runs the pre-merge rows only.' However, Row 5 and Risk #9 require the verifier to discover the merge commit via 'git log --first-parent' when Task.last_merge is missing and refuse zero or multiple candidates. In addition, Rows 2 and 3 check task_result for a PM ruling id and Row 8 states 'Used: is one report line in task_result (finish-flow item 7), not a merge trailer' (contradicting Row 5's 'QC and Used evidence are read from that selected commit only'), yet the CLI signature in Section 4(e) provides no flag to pass task_result content.",
+      "evidence_reference": "Section 4(e) Verifier CLI; Section 4(b) rows 2, 3, 5, 8; Section 6 Risk #9",
+      "repair": "Add an explicit '--mode pre-merge|finish' flag to fleet-flow-verify.js so finish mode always executes Row 5 discovery when --merge is omitted (and make --tip optional in finish mode since M+ derives it from <merge>^2). Add '--task-result-file <path>' (or stdin) to supply task_result text for Rows 2, 3, and 8. Update Row 5 to state that only the QC trailer and commit range are read from the selected merge commit, while Used is read from task_result per Row 8.",
+      "failure_scenario": "A lane submits task_result(done) for an M task without merging (or after merging with a trailer missed by fleet's task_scan.rs), so Task.last_merge is unset. Because the courier has no merge sha to pass as --merge, it invokes fleet-flow-verify.js without --merge. Per Section 4(e), the verifier switches to mode 'pre-merge', skips Rows 5, 6, and 8 completely, and returns exit 0 (allowed: true) on an unmerged task. Even when --merge is passed, the verifier receives no task_result body and cannot verify Row 8's Used line or Row 2/3's PM ruling id.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "neon",
+          "runner": "agy",
+          "model": "gemini-4-neon-high"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "e4a0aeef406f2cce515a40137e3713a6e9d2558c8d72b712f2d34730fbc4cb6c"
+    },
+    {
+      "rubric_id": "R11",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "M6 scope block (2026-12-03), Section 3 File-structure map, Section 4 P2/P4 Ships, and Section 4(g) Step 1",
+      "claim": "The M6 scope block for P2 and P4 omits mandatory deliverables required by Section 3, Section 4 Ships, and Section 4(g) Step 1, including scripts/lib/work-order-plan.js in P2 and references/plan-template.md in P4.",
+      "evidence": "Section 3 assigns scripts/lib/work-order-plan.js to P2, references/plan-template.md to P4, skills/dev-flow/SKILL.md to each phase, and platforms/codex/plugin/ regeneration to every phase touching scripts/, references/, or schemas/. Section 4 P2 Ships includes 'SizeTag parse in work-order-plan.js' and Section 4(g) Step 1 plus Risk #10 make that edit a prerequisite before P6a deploys. Section 4 P4 Ships includes 'template line'. Yet the M6 scope block added 2026-12-03 restricts P2 to fleet-flow-verify.js/test, fixtures, its single Codex mirror, scripts/CLAUDE.md, and docs/scripts-inventory.md, omitting scripts/lib/work-order-plan.js (plus its test and Codex mirror) and skills/dev-flow/SKILL.md; P4 similarly omits references/plan-template.md (and its Codex mirror) and skills/dev-flow/SKILL.md.",
+      "evidence_reference": "M6 scope block (2026-12-03); Section 3 File-structure map; Section 4(g) Step 1; Section 4 P2 and P4 table rows; Section 6 Risk #10",
+      "repair": "Reconcile the M6 scope block with Section 3 and Section 4 Ships: add scripts/lib/work-order-plan.js, its test file, platforms/codex/plugin/scripts/lib/work-order-plan.js, and skills/dev-flow/SKILL.md (plus Codex mirror if synced) to P2; add references/plan-template.md, platforms/codex/plugin/references/plan-template.md, and skills/dev-flow/SKILL.md to P4.",
+      "failure_scenario": "When P2 starts under the M6 scope gate, the implementer cannot edit scripts/lib/work-order-plan.js without violating the declared scope block and triggering an extra review stop; if P2 ships within the M6 scope block without updating work-order-plan.js, promoting P2 before P6a fails Section 4(g) Step 1 and causes pm-dispatch-plan-guard to refuse every title-SizeTag dispatch on the PM host once P6a goes live. Likewise, P4 cannot update references/plan-template.md or pass sync-all.sh --check for its Codex mirror within its M6 scope paths.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "neon",
+          "runner": "agy",
+          "model": "gemini-4-neon-high"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "b251cf1d3bfc6a94191a48a312b0e4635a4a6eeb9c7771af90378e974c72d258"
+    },
+    {
+      "rubric_id": "R9",
+      "class": "decision-now",
+      "severity": "blocking",
+      "affected_surface": "Section 4(h) phase expansion and --check-tasks rules; Section 4 phase block (P4 and P6b)",
+      "claim": "Section 4(h) conflicts with itself and this plan's phase block on expansion idempotency key (plan_sha256 vs logical plan_ref), leaves handling of pre-existing phase.task IDs and deferred task_opens phases undefined in expansion and --check-tasks, and uses timezone-naive cap_deadline strings for epoch hard_deadline_ms conversion.",
+      "evidence": "Section 4(h) keys gate expansion idempotency on (plan_sha256, phase id) and Risk #5 says a changed plan is a new freeze, whereas --check-tasks matches tasks by (schedule.plan_ref = logical plan id, step = phase id, assignee = owner). Meanwhile, this plan's own phases block has pre-created task IDs for P0, P1, P3, and P7 alongside task: null with task_opens for P2, P4, P5, P6a, P6b, and P8, yet Section 4(h) neither specifies linking pre-existing phase.task IDs instead of creating duplicates nor defines whether --check-tasks exempts task_opens (it exempts only cancelled conditional phases). Finally, cap_deadline values use '2026-11-24 12:00' with no timezone offset even though P4/P6b convert cap_deadline to hard_deadline_ms.",
+      "evidence_reference": "Section 4(h); Section 4 The phase block; Section 4 P6b Used-by; Section 6 Risk #5",
+      "repair": "Key expansion idempotency on (logical plan_ref, phase id) so plan amendments reconcile rather than duplicate tasks; specify that non-null phase.task IDs are validated and linked rather than recreated; clarify that post-P6b expansion creates all phase tasks at freeze (with task_opens advisory only for pre-P6b manual runs) and specify exact --check-tasks rules for pre-linked vs unexpanded phases; and require RFC 3339 timestamps with explicit offset (e.g., 2026-11-24T12:00:00+08:00) in schemas/plan-phases.schema.json and this plan's phase block.",
+      "failure_scenario": "When P6b ingests this plan after a post-freeze edit (such as adding the 2026-12-03 M6 scope block), plan_sha256 changes and (plan_sha256, phase id) does not match pre-existing tasks P0/P1/P3/P7, causing the gate to spawn duplicate fleet tasks for already-open or completed phases. Running plan-phase-expand.js --check-tasks after freeze reports false phase_task_missing alarms on every deferred task_opens phase (P2, P4, P5, P6a, P6b, P8). On a UTC host, parsing timezone-naive '2026-11-24 12:00' shifts hard_deadline_ms by 8 hours.",
+      "blocks_next_slice_or_immediate_integrity": true,
+      "cannot_defer_to_spike": true,
+      "rubric_mapped": true,
+      "candidate_blocker": true,
+      "provenance": [
+        {
+          "seat_id": "neon",
+          "runner": "agy",
+          "model": "gemini-4-neon-high"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "129cbbbae5dbfc124206f46afc23832fef37b6bea04c3f9b4c31da1278c74e71"
+    },
+    {
+      "rubric_id": "R3",
+      "class": "implementation-spike",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(b) table row 6 and Section 4(e) qc-record receipt bundle",
+      "claim": "Row 6 invokes check-test-outcome.js without passing any path to the extracted qc-record bundle in --receipts <dir>, leaving the uploaded qc-record artifact disconnected from the read-only verifier.",
+      "evidence": "Section 4(e) requires uploading 'Receipt: qc-record=<sha256>' containing qc-runs/<head>.json, extracts it into <dir>/qc-record/, and states fleet-flow-verify.js is read-only and never mutates <repo>. However, Row 6 invokes 'node <pin>/scripts/check-test-outcome.js --root <repo> --range <phase-base>..<merge> --head <merge> --rerun sample' with no flag pointing into <dir>/qc-record/, and Section 3 does not list scripts/check-test-outcome.js as an edited file.",
+      "evidence_reference": "Section 4(b) table row 6; Section 4(e) Receipt carrier and Verifier CLI; Section 3 File-structure map",
+      "repair": "During P2, verify whether check-test-outcome.js accepts an explicit record-directory override flag; if so, name it in Row 6, and if not, either add a read-only record-path option to check-test-outcome.js (and add it to Section 3 and the P2 M6 scope) or drop qc-record upload if the assignee courier always reads <git-common-dir>/qc-runs/<head>.json directly.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "neon",
+          "runner": "agy",
+          "model": "gemini-4-neon-high"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "527695087ffa8caa8e90c50c1e35a3941f70744f0a9ea1a4bb1ef7ec011126f0"
+    },
+    {
+      "rubric_id": "R7",
+      "class": "decision-now",
+      "severity": "non-blocking",
+      "affected_surface": "Section 4(f) steps 2-4 vs Section 4(e) Receipt carrier bundle format",
+      "claim": "Section 4(f) instructs non-Claude lanes (codex, agy, grok) to tar receipt artifacts directly without including the bundle.json manifest required by Section 4(e).",
+      "evidence": "Section 4(e) defines every receipt bundle tar as holding 'bundle.json {kind, files:[names]}' plus the artifact files, whereas Section 4(f) steps 2, 3, and 4 instruct lanes only to tar gN.json/gN-disp.json/plan/rubric, review-<phase>/, and qc-runs/<head>.json before calling fleet upload, with no mention of bundle.json or a pack command.",
+      "evidence_reference": "Section 4(e) Receipt carrier; Section 4(f) steps 2, 3, 4",
+      "repair": "Add a small pack helper (for example a subcommand on fleet-flow-verify.js or documented tar step in Section 4(f) and references/multi-agent-portability.md) that emits bundle.json {kind, files} alongside the receipt files so non-Claude lanes produce schema-valid bundles.",
+      "failure_scenario": "",
+      "blocks_next_slice_or_immediate_integrity": false,
+      "cannot_defer_to_spike": false,
+      "rubric_mapped": true,
+      "candidate_blocker": false,
+      "provenance": [
+        {
+          "seat_id": "neon",
+          "runner": "agy",
+          "model": "gemini-4-neon-high"
+        }
+      ],
+      "duplicate_reports": [],
+      "disposition": null,
+      "fingerprint": "0210db8d878e10cbc3b4af300dc081a77e08de4d1b1b4807b1fa0b78a963566e"
+    }
+  ],
+  "backlog_candidates": [
+    {
+      "fingerprint": "36ab35d139b37cf8742fe1cfe90176083185c19e8db4c7bfd954f2c2aea6707b",
+      "rubric_id": "R2",
+      "affected_surface": "Section 4(a) trigger and step 2; hooks/work-order-adopt.js matcher; P3 probe",
+      "claim": "The hook fires on any progress call whose id differs from the marker's fleet_task_id, which resets the marker each time a lane alternates between two assigned tasks in one session.",
+      "evidence_reference": "Plan section 4(a) step 2 and 'Trigger' paragraph; section 4(j) row 'Kanban WIP limit per lane'",
+      "disposition": null
+    },
+    {
+      "fingerprint": "e95403872b5008fc95e06aa5ac7a416112c1c7f70590cc0c2ab99cdfe19119e3",
+      "rubric_id": "R3",
+      "affected_surface": "Section 4(b) rows 2, 3, 4, 7 and 8",
+      "claim": "Several rows still take lane-written text as input with no resolution step.",
+      "evidence_reference": "Plan section 4(b) table rows 2, 3, 4, 7, 8 and the 'Non-derivable stages' paragraph",
+      "disposition": null
+    },
+    {
+      "fingerprint": "dc4aa9e0ca0dc32e09bb10041ec9a93ecdc6de1cb65c5346b9fcc16980723212",
+      "rubric_id": "R3",
+      "affected_surface": "Section 4(b) row 6; section 4(e) qc-record bundle; section 4(f) step 4",
+      "claim": "Row 6 does not say which head the QC record is keyed by or how the uploaded qc-record bundle reaches the checker.",
+      "evidence_reference": "Plan section 4(b) table row 6; section 4(e) 'Receipt carrier'; section 4(f) step 4",
+      "disposition": null
+    },
+    {
+      "fingerprint": "af465321022686f86b7ab87e9e509add34c4cfa3cb9c9f45e1084e7d65124b8e",
+      "rubric_id": "R4",
+      "affected_surface": "Section 4(c) mermaid diagram",
+      "claim": "The diagram draws three loop-backs where section 0 says the graph has four; this seat could not check the table against references/stage-graph.json.",
+      "evidence_reference": "Plan section 0 first bullet; section 4(c) mermaid block",
+      "disposition": null
+    },
+    {
+      "fingerprint": "00239e377e3d4403b737c7d43a84cd2f1205f33d7c2cb3d27573504226f34d12",
+      "rubric_id": "R5",
+      "affected_surface": "Section 4(d) tamper and stale detection; section 2.5 degrade rule; section 4(e) verdict comment",
+      "claim": "A detected stale or tampered export turns the autopilot rows off, and the task itself carries no mark that it was accepted unverified.",
+      "evidence_reference": "Plan section 4(d) last bullet; section 4(e) 'Verifier CLI' exit codes; section 6 item (8)",
+      "disposition": null
+    },
+    {
+      "fingerprint": "f5e38b609b0777a05745bf148943084b4d671b0b4d71651b357d8c3f0d3f93c2",
+      "rubric_id": "R7",
+      "affected_surface": "Section 4(f) steps 3-5",
+      "claim": "The CLI sequence runs the preflight only after the merge, when the pre-merge rows can no longer be fixed cheaply.",
+      "evidence_reference": "Plan section 4(f) steps 3-5; section 4(e) 'Verifier CLI'",
+      "disposition": null
+    },
+    {
+      "fingerprint": "71b1763a1e037bcf825432f6ec80c79fab007d1597602c0859ed406ed1b8bb85",
+      "rubric_id": "R9",
+      "affected_surface": "Section 4(i) table rows T1, T4, T5",
+      "claim": "Three thresholds are paired with an assumption, not a real case.",
+      "evidence_reference": "Plan section 4(i) table",
+      "disposition": null
+    },
+    {
+      "fingerprint": "b2d3814245f3b3400add69b007bd3029be3e49f8d45f8127c8cf3d297f2b40ca",
+      "rubric_id": "R9",
+      "affected_surface": "Section 4(h) cap_deadline; the phases block; section 6 item (5)",
+      "claim": "cap_deadline is a derived value stored as a literal, its derivation rule is not the one the values follow, and the stored values are already in the past for unstarted phases.",
+      "evidence_reference": "Plan section 4(h) 'Plan format' bullet; the phases block; section 6 item (5); final scope block dated 2026-12-03",
+      "disposition": null
+    },
+    {
+      "fingerprint": "259c9c8fc32e899de66f3f7c544abaa5492c087a0c3ae9fc00acbb3850a8857f",
+      "rubric_id": "R11",
+      "affected_surface": "Final scope block (2026-12-03); section 3 file map rows for P2 and P4; P2 Used-by line; Review log",
+      "claim": "The scope block added on 2026-12-03 disagrees with the P2 and P4 shipped-artifact lists, and P2's Used-by line does not match row 6.",
+      "evidence_reference": "Plan section 3 rows 'scripts/lib/work-order-plan.js', 'scripts/plan-phase-expand.js ...' and the last row; section 4(g) step 1; section 4(b) row 6; the phases block P2; final scope block",
+      "disposition": null
+    },
+    {
+      "fingerprint": "4d1c84c11391fdac0b525250ba83292d1ef40b80c5336bebd1004b9bf88c23b9",
+      "rubric_id": "R9",
+      "affected_surface": "Section (i), threshold-to-case mapping",
+      "claim": "Three thresholds lack the real-case pairing requested by R9.",
+      "evidence_reference": "Section 1, problem 2; section (i), T0–T5; P6b acceptance",
+      "disposition": null
+    },
+    {
+      "fingerprint": "1c361b996f654b066ca657b3c167069331b5569faafc1917d8426bd67d2fc045",
+      "rubric_id": "R11",
+      "affected_surface": "P2 and P4 shipped artifacts versus the M6 scope block",
+      "claim": "The final path list omits files that the phase table already commits to changing.",
+      "evidence_reference": "Section 3, file-structure map; phase table, P2 and P4 Ships; M6 scope block",
+      "disposition": null
+    },
+    {
+      "fingerprint": "527695087ffa8caa8e90c50c1e35a3941f70744f0a9ea1a4bb1ef7ec011126f0",
+      "rubric_id": "R3",
+      "affected_surface": "Section 4(b) table row 6 and Section 4(e) qc-record receipt bundle",
+      "claim": "Row 6 invokes check-test-outcome.js without passing any path to the extracted qc-record bundle in --receipts <dir>, leaving the uploaded qc-record artifact disconnected from the read-only verifier.",
+      "evidence_reference": "Section 4(b) table row 6; Section 4(e) Receipt carrier and Verifier CLI; Section 3 File-structure map",
+      "disposition": null
+    },
+    {
+      "fingerprint": "0210db8d878e10cbc3b4af300dc081a77e08de4d1b1b4807b1fa0b78a963566e",
+      "rubric_id": "R7",
+      "affected_surface": "Section 4(f) steps 2-4 vs Section 4(e) Receipt carrier bundle format",
+      "claim": "Section 4(f) instructs non-Claude lanes (codex, agy, grok) to tar receipt artifacts directly without including the bundle.json manifest required by Section 4(e).",
+      "evidence_reference": "Section 4(e) Receipt carrier; Section 4(f) steps 2, 3, 4",
+      "disposition": null
+    }
+  ],
+  "accepted_blocker_count": 0,
+  "repair_authorized": false,
+  "next_generation": 2,
+  "reviewed_at": "2026-12-02T20:52:50.203Z",
+  "usage": null,
+  "duration_ms": 704837
+}

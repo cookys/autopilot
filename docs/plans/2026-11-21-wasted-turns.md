@@ -101,13 +101,13 @@
 | 段 | 內容 | 大小 | 上線日 | fleet 單號 | 依賴 | 驗收 |
 |---|---|---|---|---|---|---|
 | P0 | 量測腳本 `scripts/wasted-turns-report.js` 與測試；先跑本席，再發給各席各跑一次；排前 N 名 | M | 2026-11-22 | 待開 | 無 | 見 §5 |
-| P1 | 修前基準：各席對新窗口跑 P0 腳本，JSON 進 `evidence/2026-11-21-wasted-turns/`。只記新窗口，不回寫、不覆蓋 §0 的 511、約 98、19%、15、41、42，也不要求對上 98/511 | S | 2026-11-23 | 待開 | P0 | 每個參加席有一份已接受的基準檔；KR1 修前欄用新窗口 |
+| P1 | 修前基準：各席對新窗口跑 P0 腳本，JSON 進 `evidence/2026-11-21-wasted-turns/`。只記新窗口，不回寫、不覆蓋 §0 的 511、約 98、19%、15、41、42，也不要求對上 98/511 | S | 2026-11-23 | shipped f22f131da | P0 | 每個參加席有一份已接受的基準檔；KR1 修前欄用新窗口 |
 | P2 | 拒絕訊息附可貼指令（做法 (e)）：bash-launch-rules、dispatch-model-guard、fleet-send-work-order-guard、pii-read-guard、scheduled-wakeup-guard、foreman-guard、路徑與設定保護。spike 只試 bare-ls 能否改寫輸入；不能就維持 (e)。此 spike 是唯一可改判定的例外 | M | 2026-11-25 | 待開 | P1 | 該席 P1 基準檔已接受。每個被改的 hook 一個負控制；訊息中的指令被測試照字面執行並通過同一個 guard |
 | P3 | Stop hook 拒絕訊息（做法 (e)）：訊息附可直接照打的指令，allow/deny 不變 | M | 2026-11-26 | 01M7XQVBYG2Q8A4M6RFR8Z4MBR | P1 | 該席 P1 基準檔已接受。每個被改的 hook 一個負控制；訊息中的指令被測試照字面執行並通過同一個 guard。既有 allow/deny 測試仍為原判定 |
 | P4 | 查 help 的來源：`scripts/open-decision.js`、`decision-ledger.js`、`request-decision.js`、`run-ledger.sh` 的用法錯誤印完整範例；新增 `scripts/brief-head.sh`（做法 (c)；訊息列為 (e)） | S | 2026-11-27 | 待開 | P1 | 該席 P1 基準檔已接受。缺必填欄位時輸出含完整範例且退出碼固定；測試把該範例照字面執行，須通過剛才拒絕它的同一支腳本並以成功退出碼結束 |
 | P5 | 重複多步 shell 的清單（P0 輸出第五類）→ 逐項腳本化或進既有腳本；超過兩次手跑的才做 | S | 2026-11-30 | 待開 | P1 | 每項附腳本與測試。每個新增或修改的腳本有負控制，其拒絕範例照字面跑過同一支腳本。清單中未做的標明理由 |
-| P6 | 外部 lane 對接：把 §3.2 的表和 P1 數字送 fleet lane、hangar lane、PM；MCP 變更在下次 session 開頭生效 | S | 2026-11-24 | 待開 | P0 | 對方回覆單號；autopilot 不改它們的程式 |
-| P7 | 修後量測：全機隊每席跑一次，與 P1 對照；每週自動跑一次 | S | 2026-12-03 | 待開 | P2–P5 合併且新 session 已開 | KR1 的「修後」欄 < 5%；週跑排程上線 |
+| P6 | 外部 lane 對接：把 §3.2 的表和 P1 數字送 fleet lane、hangar lane、PM；MCP 變更在下次 session 開頭生效 | S | 2026-11-24 | 01M8TTW3NNJ4GRV3MMDH8XF127 | P0 | 對方回覆單號；autopilot 不改它們的程式 |
+| P7 | 修後量測：全機隊每席跑一次，與 P1 對照；每週自動跑一次 | S | 2026-12-03 | 01M8TTW3NRQ7AE3KVWAY6JT1YA | P2–P5 合併且新 session 已開 | KR1 的「修後」欄 < 5%；週跑排程上線 |
 
 ### 4.1 量測腳本規格（P0）
 

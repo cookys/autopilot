@@ -44,7 +44,7 @@ Fleet-Task: 01M8Q7AVS0DF2PRNWNXBK7J5H8（PM 派工；母單 P0 止血 01M8Q6MC8D
 | 階段 | 內容 | 尺寸 | 目標日 | 單 |
 |---|---|---|---|---|
 | P0 | 讀端取尾（pm-resume 已併）；compaction 讀端取尾；停止覆寫 | S | 2026-12-01 | 01M8Q6MC8D…、本單 |
-| P1 | 新寫端、目錄、指標、鎖、去敏、輪替、PM profile、單元測試 | M | 2026-12-02 | 本單（子單另開） |
+| P1 | 新寫端、目錄、指標、鎖、去敏、輪替、PM profile、單元測試 | M | 2026-12-02 | shipped 766afe046（本單） |
 | P2 | 模型段入口、驗證規則、land-gate 改驗內容、skill 改寫 | M | 2026-12-03 | 本單 |
 | P3 | 讀端合一（四來源、衝突標示、停用 repoHash 路徑與舊讀法）、`--json` 暫接 | M | 2026-12-04 | 本單；fleet 子單（若需要） |
 | P4 | 工作席 profile、接 01M8Q6CNPF 的 seat-close、transcript 範圍 | S | 2026-12-05（視 01M8Q6CNPF 定案） | 本單 |

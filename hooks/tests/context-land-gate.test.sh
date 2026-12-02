@@ -22,7 +22,7 @@ chmod 0700 "$LIVE" "$XDG"
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/claude" CLAUDE_PROJECT_DIR="$PROJ" AUTOPILOT_LIVE_DIR="$LIVE"
 export XDG_RUNTIME_DIR="$XDG" AUTOPILOT_CONTEXT_BUDGET_DIR="$TMP/state" CLAUDE_CODE_SESSION_ID="$SID"
 unset AUTOPILOT_CONTEXT_BUDGET_T1 AUTOPILOT_CONTEXT_BUDGET_T2 AUTOPILOT_CONTEXT_BUDGET_T3 AUTOPILOT_CONTEXT_BUDGET_STEP AUTOPILOT_CONTEXT_BUDGET_MODE
-# T2 is window x t2_ratio on a 1M seat (850k); these land-flow cases pin it to 150k by env, the window formula has its own cases at the end.
+# T2 is window x t2_ratio, capped at point-33000-50000 only when the formula exceeds point-33000 (200k window -> 117k, autoCompactWindow 320k stays 272k, 1M -> 850k). These land-flow cases pin it to 150k by env; the window formula has its own cases at the end.
 export AUTOPILOT_CONTEXT_BUDGET_T2=150000
 HANDOFF="$LIVE/handoff/$SID.md"
 # Seat store (P2): a sandboxed handoff root and a quiet fake fleet, so nothing real is read or written.
@@ -308,10 +308,10 @@ reset; use_context 178000
 rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n1) 1M seat at 178k: no T2" || bad "(n1) rc=$rc fired=$(t2fired): $(cat "$TMP/fire.err")"
 reset; use_context 850000
 rc="$(fire_w)"; [ "$rc" = 2 ] && [ "$(t2fired)" = yes ] && ok "(n2) 1M seat at 850k: T2 fires" || bad "(n2) rc=$rc fired=$(t2fired)"
-reset; use_context 177000; set_window 200000
-rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n3) 200k seat at 177k: T2 fires like before" || bad "(n3) rc=$rc: $(cat "$TMP/fire.err")"
-reset; use_context 160000; set_window 200000
-rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n3b) 200k seat at 160k: below 170k, no T2" || bad "(n3b) rc=$rc"
+reset; use_context 117000; set_window 200000
+rc="$(fire_w)"; [ "$rc" = 2 ] && ok "(n3) 200k seat at 117k: T2 fires" || bad "(n3) rc=$rc: $(cat "$TMP/fire.err")"
+reset; use_context 116000; set_window 200000
+rc="$(fire_w)"; [ "$rc" != 2 ] && ok "(n3b) 200k seat at 116k: below 117k, no T2" || bad "(n3b) rc=$rc"
 printf '{"autoCompactWindow":320000}\n' > "$TMP/claude/settings.json"
 reset; use_context 271000
 rc="$(fire_w)"; [ "$rc" != 2 ] && [ "$(t2fired)" = no ] && ok "(n4a) autoCompactWindow 320k seat at 271k: no T2" || bad "(n4a) rc=$rc"

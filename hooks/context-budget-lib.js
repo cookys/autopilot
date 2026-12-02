@@ -77,14 +77,14 @@ function scaleTiers(cfg, inferredWindow) {
 }
 
 /**
- * One line when a USER-set T2 can never be reached before Claude Code compacts: the window is below the 200K the
+ * One line when a USER-set T2 can never be reached before Claude Code compacts: the window is at or below the 200K the
  * defaults were calibrated for and t2 sits past the compaction point (window - 33k buffer). Null otherwise
  * (default t2 scales down with the window, so only an explicit one can land there).
  */
 function unreachableT2Warning(cfg, window) {
   // A config-file t2 no longer sets T2 for a known window (t2_ratio x compaction point does); only env t2 can be unreachable.
   if (!cfg || !cfg.envT2 || !(cfg.t2 > 0)) return null;
-  if (!Number.isFinite(window) || window <= 0 || window >= BASE_WINDOW) return null;
+  if (!Number.isFinite(window) || window <= 0 || window > BASE_WINDOW) return null;
   const { AUTOCOMPACT_BUFFER_TOKENS } = require('../scripts/lib/compaction-handoff.js');
   const point = window - AUTOCOMPACT_BUFFER_TOKENS;
   if (cfg.t2 <= point) return null;
@@ -100,16 +100,25 @@ function unreachableT2Warning(cfg, window) {
  */
 function tiersForKnownWindow(cfg, window, seat, acw) {
   const ratio = Number.isFinite(window) && window > 0 ? Math.min(1, window / BASE_WINDOW) : 1;
-  // T2 = effective compaction point x context_budget.t2_ratio (PM ruling 2026-11-29). The compaction point is the
+  // T2 = effective compaction point x context_budget.t2_ratio (PM ruling 2026-11-29). Only that formula branch
+  // is then capped, and only when the formula exceeds the compaction point (t2 > point - 33k) and the cap is
+  // positive: t2 becomes point - AUTOCOMPACT_BUFFER_TOKENS (33k) - 50k (200k -> 117k because 170k > 167k;
+  // autoCompactWindow 320k stays 272k, below 287k; 1M stays 850k). The compaction point is the
   // seat's autoCompactWindow when one is set (never above the model window), else the model window. Env
   // AUTOPILOT_CONTEXT_BUDGET_T2 still wins; with no known window the configured t2 applies as before.
   const point = Number.isFinite(window) && window > 0
     ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
   // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite t2Ratio
   // (foreman-guard's subagent check) keeps the absolute-t2 behaviour.
-  const t2 = (!cfg.envT2 && point !== null && Number.isFinite(cfg.t2Ratio))
+  const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(cfg.t2Ratio);
+  let t2 = formulaT2
     ? Math.round(point * cfg.t2Ratio)
     : (cfg.explicitT2 ? cfg.t2 : Math.round(cfg.t2 * ratio));
+  if (formulaT2) {
+    const { AUTOCOMPACT_BUFFER_TOKENS } = require('../scripts/lib/compaction-handoff.js');
+    const cap = point - AUTOCOMPACT_BUFFER_TOKENS - 50_000;
+    if (cap > 0 && t2 > point - AUTOCOMPACT_BUFFER_TOKENS) t2 = cap;
+  }
   return {
     ...cfg,
     t1: cfg.explicitT1 ? cfg.t1 : Math.round(cfg.t1 * ratio),
@@ -117,6 +126,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     // T3 default: 70% of an exactly known window (budgetDecision ignores it unless it is above t2). On a window above
     // the 200K base the formula T2 can reach 85% of the compaction point, so T3 rides above it: at least 95% of that
     // point (1M seat without autoCompactWindow: T2 850k, T3 950k, instead of a dead 700k tier).
+    // The formula T2 cap (point - 33k - 50k, only when the formula exceeds point - 33k) does not change this T3 branch; on a 200k window T3 140k now sits above T2 117k.
     t3: cfg.explicitT3 ? cfg.t3 : (Number.isFinite(window) && window > 0
       ? Math.max(Math.round(window * T3_WINDOW_RATIO),
         (window > BASE_WINDOW && point !== null && !cfg.envT2 && Number.isFinite(cfg.t2Ratio)) ? Math.round(point * T3_POINT_RATIO) : 0)

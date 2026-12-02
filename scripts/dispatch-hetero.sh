@@ -276,6 +276,8 @@
 #   dirty              — new commit but tree left uncommitted-dirty → failure.
 #   no_op              — exit 0, no new commit → agent legitimately judged
 #                        nothing was needed; NOT a failure of the dispatch.
+#                        error_category agent_declined + agent_last_message
+#                        (<= 500 chars); log text is not classified.
 #   question_suspected — timeout or non-zero exit, no new commit → worker likely
 #                        paused on a clarifying question (auto-approve does NOT
 #                        silence the model's own question — see
@@ -1377,6 +1379,10 @@ NODE
   if [ -n "${CLASSIFIED_ERROR:-}" ] && [ "$CLASSIFIED_ERROR" != "unknown" ]; then
     error_category_json="\"$(_flat_json_escape "$CLASSIFIED_ERROR")\""
   fi
+  local agent_last_suffix=""
+  if [ "$1" = "no_op" ] && [ "${CLASSIFIED_ERROR:-}" = "agent_declined" ]; then
+    agent_last_suffix="$(AGENT_LAST_MESSAGE="${AGENT_LAST_MESSAGE:-}" node -e 'process.stdout.write(", \"agent_last_message\": " + JSON.stringify(process.env.AGENT_LAST_MESSAGE ?? ""))')"
+  fi
   local timeout_fields=""
   local emit_timeout_secs=""
   local timed_out_json="false" timeout_enforced_json="false"
@@ -1455,7 +1461,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields")"
   printf '%s\n' "$_emit_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; see lib/dispatch-usage.js).
   printf '%s' "$_emit_json" | node "$SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-implementer}" \
@@ -7890,7 +7896,7 @@ passive_capture() {
     429|503|529|402) _structured_class="${CLASSIFIED_ERROR:-}" ;;
   esac
   CLASSIFIED_ERROR=""
-  if { [ "$status" = "no_op" ] || [ "$status" = "question_suspected" ] || [ "$status" = "failure" ] || [ "$status" = "dirty" ] || [ "$status" = "no_verdict" ]; } && [ -n "${LOG:-}" ] && [ -r "${LOG}" ]; then
+  if { { [ "$status" = "no_op" ] && [ -n "${BROKER_RUNNER:-}" ]; } || [ "$status" = "question_suspected" ] || [ "$status" = "failure" ] || [ "$status" = "dirty" ] || [ "$status" = "no_verdict" ]; } && [ -n "${LOG:-}" ] && [ -r "${LOG}" ]; then
     # Classify once, outside the recording subshell, so classify_outcome can reuse the result.
     CLASSIFIED_ERROR="$("$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" --exit-code "${AGENT_EXIT:-0}" 2>/dev/null)" || CLASSIFIED_ERROR=""
     # Endpoint runs: the endpoint_* class replaces rate_limited/overloaded/network_failed BEFORE the
@@ -8129,6 +8135,7 @@ seat_strike_capture() {
 classify_outcome() {
   run_target_precommit "$BASE_SHA" "$HEAD_SHA"
   OUTCOME_STATUS=""; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=1
+  AGENT_LAST_MESSAGE=""
   OUTCOME_DISPATCHER_CALLED=1
   OUTCOME_MODEL_CALLS=1
   OUTCOME_MUTATION_ATTEMPTS=1
@@ -8374,6 +8381,40 @@ classify_outcome() {
   fi
   # After engine_unavailable and wall-timeout overrides, so only a run that
   # stays question_suspected emits. Still before any terminal stage-transition.
+  # Clean no_op after the dispatcher ran: prose in the worker log is the agent's
+  # last words, not a provider failure. Sealed zero-diff (dispatcher not called)
+  # leaves CLASSIFIED_ERROR and AGENT_LAST_MESSAGE alone.
+  if [ "${OUTCOME_STATUS:-}" = "no_op" ] && [ "${OUTCOME_DISPATCHER_CALLED:-0}" = "1" ]; then
+    CLASSIFIED_ERROR="agent_declined"
+    AGENT_LAST_MESSAGE=""
+    if [ -n "${LOG:-}" ] && [ -r "${LOG:-}" ]; then
+      AGENT_LAST_MESSAGE="$(node -e '
+        const fs = require("fs");
+        const raw = fs.readFileSync(process.argv[1], "utf8");
+        const clean = (s) => {
+          s = String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+          return s.length > 500 ? s.slice(-500) : s;
+        };
+        let grok = null;
+        let i = raw.length;
+        while (i > 0 && (i = raw.lastIndexOf("{", i - 1)) !== -1) {
+          try {
+            const o = JSON.parse(raw.slice(i).trim());
+            if (o && typeof o === "object" && !Array.isArray(o) && typeof o.text === "string") {
+              grok = o.text;
+              break;
+            }
+          } catch (e) {}
+        }
+        if (grok !== null) {
+          process.stdout.write(clean(grok));
+        } else {
+          const lines = raw.split(/\n/).filter((l) => l.trim() !== "" && !l.startsWith("[dispatch-hetero:"));
+          process.stdout.write(clean(lines.join("\n")));
+        }
+      ' "${LOG:-}")" || AGENT_LAST_MESSAGE=""
+    fi
+  fi
   _emit_question_waiting_event || true
   # R1 retention record: every path that leaves the worktree on disk stamps its marker with
   # why and until when (residue.lease_hours, default 72 h) — repo-residue-sweep.js reap --auto

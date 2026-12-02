@@ -11,3 +11,4 @@ created: 2026-11-30T15:00:56.814Z
 - **Trigger**: 下次排守門修正時：只對實際執行的 argv 找 kimi／moonshot 程式，引號字串與 heredoc 的敘事提及不擋
 - **Source**: game-lead fyi 01M8PFCT7F（ledger372）
 - **Pointer**: none
+- **Context**: 已合併：雙引號內被替換的指令現已加上防護（僅收緊）。回報的誤報尚未修好；另有兩則 heredoc 案例仍在。

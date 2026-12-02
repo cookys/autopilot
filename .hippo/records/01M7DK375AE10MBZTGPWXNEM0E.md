@@ -9,4 +9,4 @@ created: 2026-11-13T00:00:00.000Z
 - **Trigger**: ready
 - **Source**: autopilot lane（PM 01M78BH1）
 - **Pointer**: none
-- **Context**: dispatch-hetero --runner agy. Message: print timeout after 9m0s, labelled network_failed or question_suspected. Proposal: larger default for implementer rounds; classify print_timeout as timeout.
+- **Context**: 修正已合併（fe285ab0e、23987a217）：agy 列印逾時改用硬上限。尚未以真實 agy 跑過。剩餘：列印逾時仍未歸類為 timeout（failure-kind 只做一半）。

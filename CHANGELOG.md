@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- 待辦清理：對過 develop 歷史後，已完成列歸檔。
+
 ## 3.0.0-alpha.14
 - routing-table (S9 M6 part 2): merged `scripts/lib/pace-roles.json` and `scripts/lib/pool-mech-route.json` into `scripts/lib/routing-table.json` (`pace` and `pool_mech_route`), added `pace()` / `poolMechRoute()` accessors in `scripts/lib/routing-table.js`, and generated `references/model-routing.md` Default Routing Table via `scripts/sync-model-routing.sh`.
 - dispatch-model-guard: private-lane Claude-only suggestion. AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES (default `308`) lanes never get a non-Claude engine suggestion when the Claude pool is overloaded; the hook now advises waiting for Claude capacity or switching Claude model/pool. Non-private lanes unchanged (ops 308 ruling).

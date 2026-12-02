@@ -9,3 +9,4 @@ created: 2026-11-21T15:47:45.961Z
 - **Trigger**: 下次修改 session 模式或單件套件挑選邏輯時
 - **Source**: autopilot lane 2026-11-16
 - **Pointer**: none
+- **Context**: 無法重現。列保留，待決定是否刪除。

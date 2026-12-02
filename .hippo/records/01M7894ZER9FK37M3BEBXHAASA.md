@@ -11,4 +11,4 @@ created: 2026-10-20T00:00:00.000Z
 - **Trigger**: when codepower confirms a fix or workaround on their side, or the first agy review seat run that hangs after a closed envelope
 - **Source**: PEER-REPORTED codepower 2026-10-20
 - **Pointer**: project/backlog/agy-142-headless-envelope-no-exit.md
-- **Context**: Probably affects the agy review seat. 2026-10-23: agy-served claude-sonnet-5-5-low hands parked on their own background tasks until the dispatch wall timeout; see sidecar.
+- **Context**: 修正已合併（82a681284）：agy 印出 SUCCESS 卻不結束時仍保留答案。僅以 stub agy 驗證。剩餘：用真實 agy 再查。

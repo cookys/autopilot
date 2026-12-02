@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0550 -->
+<!-- next-id: BL-0552 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -554,7 +554,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PEER-REPORTED codepower 2026-10-20
 - **Pointer**: project/backlog/agy-142-headless-envelope-no-exit.md
-- **Context**: Probably affects the agy review seat. 2026-10-23: agy-served claude-sonnet-5-5-low hands parked on their own background tasks until the dispatch wall timeout; see sidecar.
+- **Context**: 修正已合併（82a681284）：agy 印出 SUCCESS 卻不結束時仍保留答案。僅以 stub agy 驗證。剩餘：用真實 agy 再查。
 
 ### P6 feed-trust follow-ups: confirm-mode answer step, plan wording, reject-then-confirm, repeated stderr
 - **Id**: BL-0261
@@ -886,49 +886,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: project/backlog/scorecard-pre-1026-store-migration.md
 - **Context**: Evaluate migrating automatically on load, or an explicit prompt from doctor or SessionStart naming the strip-expiry command.
 
-### runs-watch: a regular file at <live>/runs makes the parent mkdir fail with EEXIST and leaves no launch result
-- **Id**: BL-0344
-- **Status**: open
-- **Since**: 2026-10-31
-- **Origin**: self
-- **Problem**: 即時狀態資料夾裡的 runs 若是一般檔案而不是目錄，監看程式建立目錄會失敗，而且不留下任何啟動結果檔，面板看不到原因。
-- **Impact**: 面板上看不到失敗原因；舊版也一樣，屬既有缺口，不是新引入的退步。
-- **Trigger**: next edit to runs-watch.js launch path, or BL-0336 U2
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: BL-0336 U1 third-round acceptance finding 2026-10-31
-- **Pointer**: project/backlog/runs-watch-runs-path-is-file.md
-- **Context**: Fix direction: detect a non-directory at <live>/runs and write a launch result file with the reason. Related to BL-0336 (missing-path assumptions).
-
-### engine-effort-default.test.sh goes falsely red 4 cases every day from 00:00 to 01:00 UTC
-- **Id**: BL-0345
-- **Status**: open
-- **Since**: 2026-10-31
-- **Origin**: self
-- **Problem**: 其中一支引擎預設努力程度的測試，測試資料用「現在減一小時」當簽發時間，卻用「現在」的日期當資格日期；跨過 UTC 午夜時兩個日期對不上，回報成績單資格日期與能力證據不符，假紅 4 條。
-- **Impact**: 每天 UTC 00:00–01:00（台北 08:00–09:00）跑這支測試會假紅，容易被誤判成真的回歸；09:00 之後自己轉綠。
-- **Trigger**: work can start now
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: reproduced 2026-10-31 Taipei 08:40 on develop 7a5bd925d, green after 09:00
-- **Pointer**: project/backlog/engine-effort-default-test-midnight-date-skew.md
-- **Context**: Fix: derive issued time and qualified_at date from the same single instant. Negative control: pin the clock to 00:30 UTC and the 4 cases must stay green.
-
-### status runs --json drops the reason when the runs directory is rejected
-- **Id**: BL-0347
-- **Status**: open
-- **Since**: 2026-10-31
-- **Origin**: self
-- **Problem**: status runs --json 在 runs 目錄被拒時，原因放在陣列的 runs_dir_error 屬性上，JSON.stringify 會丟掉它，所以 JSON 輸出看不到原因；stderr 與文字輸出有顯示。
-- **Impact**: 用 JSON 輸出的使用者與腳本拿到空結果，看不出是目錄被拒。
-- **Trigger**: next edit to src/status/cli.js runs output, or BL-0336 U2
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: BL-0336 U1 second-generation review suggestion 2026-10-31
-- **Pointer**: project/backlog/status-runs-json-drops-runs-dir-error.md
-- **Context**: src/status/cli.js about L167-193. Fix: JSON mode emits an object, or the reason goes in a serializable place. Negative control: a rejected runs dir must show its reason in --json output.
-
-
 ### Registry reader follow-ups from the relay2 review (four cut suggestions)
 - **Id**: BL-0349
 - **Status**: open
@@ -1022,32 +979,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PEER-REPORTED hangar 2026-11-01 (fleet message; hangar BACKLOG row waits on our sha)
 - **Pointer**: project/backlog/agent-call-fyi-pointer.md
 - **Context**: SKILL.md needs one line pointing at the section in references/peer-addressing.md (db0fb565a). Guidance change: apply the mechanism-vs-guidance test first. Reply to hangar with the sha.
-
-### leak-guard 還原放行的兩條硬化
-- **Id**: BL-0362
-- **Status**: open
-- **Since**: 2026-11-01
-- **Origin**: self
-- **Problem**: 還原放行有兩處沒有測到：同一檔超過 500 行 finding 時改走整檔 blame 的路徑沒有單元測試；blame 標頭的比對寫死 40 位 SHA-1，SHA-256 的 repo 會解析不到，所有放行都失效。
-- **Impact**: 只影響放行，掃描本身不受影響；兩者出錯時都是不放行、不會漏放；目前 repo 是 SHA-1。
-- **Trigger**: next edit to scripts/leak-guard.js
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: leakfu review g5 (CUT/FOLLOW-UP suggestions), 2026-11-01
-- **Pointer**: project/backlog/leak-guard-restore-hardening.md
-
-### bash-launch-guard 對長串命令替換輸入的處理時間超線性
-- **Id**: BL-0370
-- **Status**: open
-- **Since**: 2026-11-03
-- **Origin**: owner
-- **Problem**: 每次執行 Bash 前都會跑的啟動守衛，遇到很長的連續「錢字號加左括號」字串時，輸入越長就越慢，而且變慢的幅度比輸入增加得更快。
-- **Impact**: 一般指令不受影響；只有超過約 16 KB 的怪異輸入會變慢，128 KB 時要半秒。
-- **Trigger**: next edit to scripts/lib/bash-launch-rules.js
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM base-reds triage (br3 lane), 2026-11-03
-- **Pointer**: project/backlog/segments-dollar-paren-superlinear.md
 
 ### 派工 brief 自動帶上「先讀子目錄 AGENTS.md」
 - **Id**: BL-0387
@@ -1547,7 +1478,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: autopilot lane（PM 01M78BH1）
 - **Pointer**: none
-- **Context**: dispatch-hetero --runner agy. Message: print timeout after 9m0s, labelled network_failed or question_suspected. Proposal: larger default for implementer rounds; classify print_timeout as timeout.
+- **Context**: 修正已合併（fe285ab0e、23987a217）：agy 列印逾時改用硬上限。尚未以真實 agy 跑過。剩餘：列印逾時仍未歸類為 timeout（failure-kind 只做一半）。
 
 ### 合併差異裡的假憑證要到推送才被擋下
 - **Id**: BL-0439
@@ -1576,20 +1507,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane（PM 01M78BH1）
 - **Pointer**: none
 - **Context**: dispatch-review JSON: findings is a string, not an array.
-
-### grok 提交失敗被標成認證失敗
-- **Id**: BL-0441
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: grok 提交失敗時，回報的失敗種類寫成認證失敗；agy 的空跑（工具遭禁用、未改任何檔案）也被標成同一種。這列要先抓到一次可重現，完成條件是留下那次重現。
-- **Impact**: 人會去查登入，真正讓提交失敗的原因被放掉。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M78BH1；hangar 01M78MZQ）
-- **Pointer**: none
-- **Context**: Seen label: auth_failed. agy -p no_op (run_command prohibited, Changed files: None) run hetero-1794510260-1465192-0a69 also labelled auth_failed (hangar 01M78MZQ); agy review rc=3 was upstream GOAWAY server_shutting_down, transient.
 
 ### 新複本預設強制模式讓異質派工無法開工
 - **Id**: BL-0442
@@ -1632,20 +1549,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-13
 - **Pointer**: none
 - **Context**: Bundle README effort label medium refused by checkEffortLabel (scripts/lib/qualification-effort-label.js); only none passes. Bundle out of date.
-
-### qualification sweep prints DONE: row-parse-error although qualify-out.json is valid
-- **Id**: BL-0445
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 資格掃描對實作角色印出列解析錯誤的完成訊息，但產出的資格輸出檔本身是好的，是掃描自己解析錯了。
-- **Impact**: 完好的測量被當成失敗，結論要人工開檔確認。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: Sweep prints DONE: row-parse-error for the implementer row; qualify-out.json is valid on inspection.
 
 ### GLM registry has two engine names differing only by case (glm-5.3 / GLM-5.3)
 - **Id**: BL-0446
@@ -1801,7 +1704,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: autopilot lane 2026-11-16 (fleet 01M7GQEK)
 - **Pointer**: none
-- **Context**: mods/live/register.ts replaces only . / \ in band-facts. codeforge live::sanitize_session_id replaces chars outside [A-Za-z0-9_-]. Vectors: codeforge tests/fixtures/session-id-vectors.json. Report the codeforge sha after aligning.
+- **Context**: 程式已相符：mods/live 的 sanitizeSid，codeforge 的 6/6 session-id 向量通過（codeforge f0ace2a）。剩餘：回覆回報者後關閉。
 
 ### develop 第二批套件在基準點就已經是紅的
 - **Id**: BL-0457
@@ -2155,6 +2058,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: autopilot lane 2026-11-16
 - **Pointer**: none
+- **Context**: 無法重現。列保留，待決定是否刪除。
 
 ### fleet 巡查對等待中 P1 仍每十分鐘喚醒
 - **Id**: BL-0492
@@ -2185,19 +2089,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-16
 - **Pointer**: none
 
-### T2 交棒提醒在視窗恰為 200000 時不觸發
-- **Id**: BL-0494
-- **Status**: open
-- **Since**: 2026-11-22
-- **Origin**: self
-- **Problem**: 情境預算的 T2 警告判斷是「視窗小於基本視窗才警告」，視窗恰等於 200000 時回空；座次把 t2 設成 450k 但 Claude Code 視窗解析成 200k（例如本地模型名 glm 查不到）時，167k 就會壓縮，卻永遠不給 T2 交棒提醒。
-- **Impact**: 本地模型座次在壓縮前收不到 T2 交棒提醒，交接悄悄斷掉。
-- **Trigger**: 下次修改情境預算 T2 警告或視窗解析邏輯時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: autopilot lane, 2026-11-22 (01M801WE / 01M7V30B / 01M802A25 follow-ups)
-- **Pointer**: none
-
 ### 派工模型守卫把本地代理誤判為本地座次
 - **Id**: BL-0495
 - **Status**: open
@@ -2210,6 +2101,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: autopilot lane, 2026-11-22 (01M801WE / 01M7V30B / 01M802A25 follow-ups)
 - **Pointer**: none
+- **Context**: 修正已合併（bb3c0bc37）：明確宣告且走本地 proxy 的 Claude 座次 不再視為 local。剩餘：只設 proxy URL、沒有宣告的 座次 仍被當成 local。
 
 ### hetero 沙箱套件兩例 transcript 用例在基線已紅
 - **Id**: BL-0496
@@ -2276,20 +2168,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane (01M7ZMCG / 01M7Y9PS), 2026-11-22
 - **Pointer**: none
 
-### 子代理預算不認單行的 Engine 欄位頭，lane 上限不生效
-- **Id**: BL-0501
-- **Status**: open
-- **Since**: 2026-11-22
-- **Origin**: self
-- **Problem**: 開工提示會登上一行式欄位頭（Engine、Role、Lane 併成一行），但子代理預算守衛只認分行寫法，遇到單行頭就讀不到 lane，該 lane 的預算上限悄悄不生效。
-- **Impact**: 用單行頭開工子代理時沒有 lane 上限保護，超額不會被擋。
-- **Trigger**: 下次修改子代理預算守衛或開工提示的欄位頭寫法時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: autopilot seat, 2026-11-22
-- **Pointer**: none
-- **Context**: 與 BL-0338（單行提示模板被守衛擋）同一家族，本列是 lane 上限靜默失靈的一面。
-
 ### fleet 的 task_result 對不上的任務號回 unknown_message
 - **Id**: BL-0502
 - **Status**: open
@@ -2347,32 +2225,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: autopilot lane 2026-11-22
-- **Pointer**: none
-
-### dispatch 乾淨結束無提交時 error_category 誤標
-- **Id**: BL-0506
-- **Status**: open
-- **Since**: 2026-11-22
-- **Origin**: self
-- **Problem**: dispatch 派工乾淨結束但無提交時，error_category 誤標為 auth_failed／rate_limited；應標 agent_declined 並在結果帶 agent 最後一段話。反映：本席 11-22 多次實測。
-- **Impact**: 誤導除錯與重試策略，e2e 實測難以辨識 agent 主動拒絕與基礎設施失敗。
-- **Trigger**: 修 dispatch 結果分類
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: self 2026-11-22
-- **Pointer**: none
-
-### land.sh 失敗時未清 land worktree
-- **Id**: BL-0507
-- **Status**: open
-- **Since**: 2026-11-22
-- **Origin**: self
-- **Problem**: land.sh 落地失敗時不清 land-<label> worktree，殘留要手動 remove --force。反映：本席 11-22。
-- **Impact**: 失敗後殘留 worktree 佔用磁碟並干擾後續 land 與 worktree 衛生檢查。
-- **Trigger**: 修 land.sh 失敗清理
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: self 2026-11-22
 - **Pointer**: none
 
 ### 派工驗收的套件跑法要遵守兩套並行上限
@@ -2599,6 +2451,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PM 裁定 01M8B5SZ 記 BL；對方 BL-0096（develop 9e28791ce）
 - **Pointer**: none
+- **Context**: 已合併（6c159b6ac）：verdict JSON 記錄 diff_sha256 與可選的 --head-sha。剩餘：尚無呼叫端傳 --head-sha；尚未回覆回報者。
 
 ### known-flaky：62 組首跑紅、重跑綠
 - **Id**: BL-0525
@@ -2682,19 +2535,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PEER-REPORTED cookys/aimax395/pm--claude 2026-11-29
 - **Pointer**: none
 
-### lane-misroute-guard 把其他 lane 的事實問題也當成誤派提示
-- **Id**: BL-0531
-- **Status**: open
-- **Since**: 2026-11-29
-- **Origin**: self
-- **Problem**: codeforge 向本席詢問事實的 dispatch 也觸發誤派提示；提示原意只針對 PM 派錯 lane 的單。
-- **Impact**: 席位可能拒收合法的事實問題，或習慣性忽略誤派提示。
-- **Trigger**: 下次修改 lane-misroute-guard，或再出現一次誤報時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: SELF-OBSERVED autopilot lane 2026-11-29
-- **Pointer**: none
-
 ### run manifest 加 brief_header 欄位（解析 brief 首行 Engine/Role/Lane/Size/Used-by）
 - **Id**: BL-0532
 - **Status**: open
@@ -2722,22 +2562,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM ruling on task 01M8M617PB (GLM-5.4 rerun), 2026-11-30
-- **Pointer**: none
-
-### .hippo 紀錄把操作員主機名寫進內容的源頭未消毒
-- **Id**: BL-0536
-- **Status**: open
-- **Since**: 2026-11-30
-- **Origin**: peer
-- **Reporter**: pm
-- **Report**: 01M8N1H2NVBXZC4XNSKAX5N1FF
-- **Reply**: none
-- **Problem**: hippo 寫入操作紀錄時把操作員的主機名一併寫進紀錄內容，源頭沒有消毒，使公開 repo 的洩漏掃描每次都要替這些紀錄檔逐檔補豁免。
-- **Impact**: 每次 push 都要為新增紀錄補洩漏豁免，已公開內容只能改寫歷史才撤得回。
-- **Trigger**: 下次改動 hippo 紀錄寫入或來源欄位時一併處理
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁決 01M8N1H2NVBXZC4XNSKAX5N1FF 2026-11-30
 - **Pointer**: none
 
 ### wide(v5) 待決面的按鍵模型與提示未跟上 B120
@@ -2800,6 +2624,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: game-lead fyi 01M8PFCT7F（ledger372）
 - **Pointer**: none
+- **Context**: 已合併：雙引號內被替換的指令現已加上防護（僅收緊）。回報的誤報尚未修好；另有兩則 heredoc 案例仍在。
 
 ### noncq 佇列空時沒人自動從 backlog 挑可外包的列，靠人手動挑
 - **Id**: BL-0543
@@ -2828,39 +2653,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: fleet task 01M88X4V7XCCS7XX1YA4GX59X8
-- **Pointer**: none
-
-### dispatch-author --runner 在執行沒有發生時仍 exit 0
-- **Id**: BL-0545
-- **Status**: open
-- **Since**: 2026-12-01
-- **Origin**: peer
-- **Reporter**: cookys/4124gs-seats-twgame/fleet--claude
-- **Report**: 01M8S5JSMXY8B35AGS1YR0G29K
-- **Reply**: none
-- **Problem**: 派工審查腳本在沒有真正執行（前置條件被拒）時，仍以成功碼結束；只有讀輸出檔才知道沒有產出審查。PM 因此把它轉述成「已跑完」。
-- **Impact**: 凡是檢查退出碼的腳本、列車與 PM 轉述，都會把被拒絕或根本沒起跑的執行當成成功。
-- **Trigger**: ready: 可直接開工
-- **Trigger-Type**: ready
-- **Effort**: XS
-- **Source**: PM 2026-12-01 跑 dispatch-author --runner codex 未帶 Fleet-Task
-- **Pointer**: none
-- **Context**: 修法：status 不是 ok 一律非零（precondition_failed 用 2）並在 stderr 印判定，加測試斷言 rc 非零
-
-### open-decision.js 的 --help 回 rc=2
-- **Id**: BL-0546
-- **Status**: open
-- **Since**: 2026-12-02
-- **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
-- **Report**: 01M8V5RJ1HYW0NP8RXBM9Q7VEZ
-- **Reply**: none
-- **Problem**: open-decision.js 不認 --help：印出 usage 但 rc=2，換版讀回條件若寫 rc=0 會誤判失敗。
-- **Impact**: 以 rc 判定腳本可用性的檢查會誤判。
-- **Trigger**: 下次改 open-decision.js 參數解析時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: PM 01M8V5RJ1H
 - **Pointer**: none
 
 ### M6 閘接受 PM 裁定 msg id 當 Plan 來源(需 courier attested from=PM)
@@ -2895,15 +2687,28 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 回覆
 - **Pointer**: none
 
-### dispatch-panel 的 codex 席逾時仍留不到原文
-- **Id**: BL-0549
+### 主機名稱遮罩未涵蓋直接 hippo CLI 寫入
+- **Id**: BL-0550
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: self
-- **Problem**: dispatch-author.sh 寫完起始 manifest 後才把 codex 的原始輸出換檔,panel 逾時時讀到舊路徑;DISPATCH_QUIET 下起始行不印也留不到
-- **Impact**: codex 席逾時看不到半成品原文
-- **Trigger**: 2026-12-09
-- **Trigger-Type**: date:2026-12-09
+- **Problem**: 主機名稱遮罩只涵蓋經 scripts/lib/hippo.js 的寫入；直接用 hippo CLI 寫入公開存放處仍未消毒。
+- **Impact**: 直接 CLI 寫入公開存放處時，主機名稱不會被遮罩。
+- **Trigger**: 下次變更 hippo 紀錄寫入時。
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: BL-0536 收尾 2026-12-03（585771ef5）
+- **Pointer**: none
+
+### lane-ops land 仍呼叫已不存在的預設腳本
+- **Id**: BL-0551
+- **Status**: open
+- **Since**: 2026-12-02
+- **Origin**: self
+- **Problem**: scripts/lane-ops.sh 的 land 會跑預設腳本（$SCRATCH/par/land.sh），該檔不存在；scripts/land-branch.js 已取代它。
+- **Impact**: 走預設 land 會因腳本不存在而失敗。
+- **Trigger**: 下次編輯 lane-ops.sh 時。
+- **Trigger-Type**: event
 - **Effort**: XS
-- **Source**: 01M8VNHEEEMTK10SN3KTMTR22W 實作手讀碼回報,未實跑
+- **Source**: BL-0507 收尾 2026-12-03
 - **Pointer**: none

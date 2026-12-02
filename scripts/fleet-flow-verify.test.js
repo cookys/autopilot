@@ -42,7 +42,7 @@ for (const c of cases.cases) {
       const j = JSON.parse(r.stdout);
       assert.equal(j.schema, 'autopilot.fleet-flow-verdict/1');
       assert.equal(j.task, 'T-1');
-      assert.equal(j.mode, built.argv.includes('--merge') ? 'finish' : 'pre-merge');
+      assert.equal(j.mode, argOf(built.argv, '--mode'));
       assert.equal(j.allowed, built.expect.allowed);
       assert.equal(j.rows.length, 8);
       assert.ok(j.plan_blob === null || /^[0-9a-f]{64}$/.test(j.plan_blob));

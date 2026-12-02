@@ -1362,5 +1362,52 @@ assert_not_contains "$(cat "$RUA_L/receipt-rua.json")" "unresolved_allowed" "UA:
 RUAR_CHK=$(rr2_check "$SCRIPT" "$RUA_L" rua); RUAR_RC2=$?
 assert_exit_code "$RUAR_RC2" "0" "UA: ... and the checker accepts the refinalized receipt"
 
+# --post-finish: binding checks stay; any parsed verdict; at least one completed reviewer.
+PF_REPO="$TEST_TMP/pf-repo"
+PF_L="$TEST_TMP/pf-ledger"
+rm -rf "$PF_REPO" "$PF_L"
+mkdir -p "$PF_REPO"
+git -C "$PF_REPO" init -q -b develop
+git -C "$PF_REPO" config user.email t@example.com
+git -C "$PF_REPO" config user.name T
+echo a > "$PF_REPO/f.txt"
+git -C "$PF_REPO" add f.txt
+git -C "$PF_REPO" commit -q -m base
+PF_BASE=$(git -C "$PF_REPO" rev-parse HEAD)
+echo b >> "$PF_REPO/f.txt"
+git -C "$PF_REPO" add f.txt
+git -C "$PF_REPO" commit -q -m tip
+PF_HEAD=$(git -C "$PF_REPO" rev-parse HEAD)
+PF_SHA=$(git -C "$PF_REPO" diff "$PF_BASE" "$PF_HEAD" | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')
+mkdir -p "$PF_L/review-pf/g1"
+printf '%s\n' "{\"base\":\"$PF_BASE\",\"head\":\"$PF_HEAD\",\"diff_sha256\":\"$PF_SHA\"}" > "$PF_L/review-pf/g1/range.json"
+printf '%s\n' '{"findings":[]}' > "$PF_L/review-pf/g1/findings.json"
+printf '%s\n' '{"findings":[]}' > "$PF_L/review-pf/g1/dispositions.json"
+printf '%s\n' '{"status":"reviewed","verdict":"SHIP-AS-IS","findings":"","no_finding_proof":"checked=all; evidence=clean diff; conclusion=safe"}' > "$PF_L/review-pf/g1/seat-s0.json"
+FH=$( { sha256sum "$PF_L/review-pf/g1/findings.json" 2>/dev/null || shasum -a 256 "$PF_L/review-pf/g1/findings.json"; } | awk '{print $1}')
+DH=$( { sha256sum "$PF_L/review-pf/g1/dispositions.json" 2>/dev/null || shasum -a 256 "$PF_L/review-pf/g1/dispositions.json"; } | awk '{print $1}')
+SH=$( { sha256sum "$PF_L/review-pf/g1/seat-s0.json" 2>/dev/null || shasum -a 256 "$PF_L/review-pf/g1/seat-s0.json"; } | awk '{print $1}')
+node -e '
+const fs=require("fs");
+const [base,head,fh,dh,sh,ledger]=process.argv.slice(1);
+const entry={generation:1,base,head,status:"finalized",implementer_engine:"claude-sonnet-5",seats:[{id:"s0",status:"reviewed",engine:"gpt-5"}],dispositions_sha256:dh,findings_sha256:fh,seat_artifact_sha256:{s0:sh}};
+fs.writeFileSync(ledger+"/review-pf/chain.json", JSON.stringify([entry]));
+fs.writeFileSync(ledger+"/receipt-pf.json", JSON.stringify({kind:"review",phase:"pf",branch:head,phase_base_sha:base,chain:[entry],verdict:"SHIP-AS-IS",open_findings:[],resolved_from:"test",written_at:"2026-11-04T00:00:00Z"}));
+' "$PF_BASE" "$PF_HEAD" "$FH" "$DH" "$SH" "$PF_L"
+PF0=$(node "$SCRIPT" --ledger "$PF_L" --phase pf --branch "$PF_HEAD" --phase-base "$PF_BASE" --repo-root "$PF_REPO" --post-finish 2>&1); PF0_RC=$?
+assert_exit_code "$PF0_RC" "0" "post-finish: SHIP-AS-IS with one completed reviewer passes"
+PF3=$(node "$SCRIPT" --ledger "$PF_L" --phase pf --branch "$PF_BASE" --phase-base "$PF_BASE" --repo-root "$PF_REPO" --post-finish 2>&1); PF3_RC=$?
+assert_exit_code "$PF3_RC" "1" "post-finish: a different head is red"
+node -e 'const fs=require("fs"); const p=process.argv[1]; const s=JSON.parse(fs.readFileSync(p,"utf8")); s.status="pending"; fs.writeFileSync(p, JSON.stringify(s));' "$PF_L/review-pf/g1/seat-s0.json"
+SH2=$( { sha256sum "$PF_L/review-pf/g1/seat-s0.json" 2>/dev/null || shasum -a 256 "$PF_L/review-pf/g1/seat-s0.json"; } | awk '{print $1}')
+node -e 'const fs=require("fs"); const [l,sh]=process.argv.slice(1); for (const p of [l+"/review-pf/chain.json", l+"/receipt-pf.json"]) { const j=JSON.parse(fs.readFileSync(p,"utf8")); const c=p.endsWith("chain.json")?j:j.chain; c[0].seat_artifact_sha256.s0=sh; if(!p.endsWith("chain.json")) j.chain=c; fs.writeFileSync(p, JSON.stringify(p.endsWith("chain.json")?c:j)); }' "$PF_L" "$SH2"
+PF1=$(node "$SCRIPT" --ledger "$PF_L" --phase pf --branch "$PF_HEAD" --phase-base "$PF_BASE" --repo-root "$PF_REPO" --post-finish 2>&1); PF1_RC=$?
+assert_exit_code "$PF1_RC" "1" "post-finish: no completed reviewer is red"
+assert_contains "$PF1" "below minimum" "post-finish: no completed reviewer is named"
+rm -rf "$PF_L"
+mkdir -p "$PF_L"
+PF2=$(node "$SCRIPT" --ledger "$PF_L" --phase pf --branch "$PF_HEAD" --phase-base "$PF_BASE" --repo-root "$PF_REPO" --post-finish 2>&1); PF2_RC=$?
+assert_exit_code "$PF2_RC" "1" "post-finish: empty bundle is red"
+
 finalize_test
 

@@ -173,6 +173,170 @@
         "allowed": true,
         "rows": { "1": ["pass", "ok"] }
       }
+    },
+    {
+      "name": "finish-unmerged",
+      "scenario": "m-premerge",
+      "mutations": ["as-finish"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "5": ["fail", "merge_not_found"] }
+      }
+    },
+    {
+      "name": "plan-blob-missing",
+      "scenario": "m-finish",
+      "mutations": ["plan-at-base"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "1": ["fail", "plan_blob_missing"] } }
+    },
+    {
+      "name": "plan-not-first",
+      "scenario": "plan-late",
+      "mutations": [],
+      "expect": { "exit": 1, "allowed": false, "rows": { "1": ["fail", "plan_not_first"] } }
+    },
+    {
+      "name": "code-review-ambiguous",
+      "scenario": "m-finish",
+      "mutations": ["two-receipts"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "3": ["fail", "code_review_ambiguous"] } }
+    },
+    {
+      "name": "merge-ambiguous",
+      "scenario": "m-finish",
+      "mutations": ["merge-ambiguous"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "5": ["fail", "merge_ambiguous"] } }
+    },
+    {
+      "name": "merge-twice",
+      "scenario": "m-finish",
+      "mutations": ["merge-twice"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "5": ["pass", "ok"], "3": ["pass", "ok"] } }
+    },
+    {
+      "name": "merge-not-on-target",
+      "scenario": "m-finish",
+      "mutations": ["origin-behind"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "5": ["fail", "merge_not_on_target"] } }
+    },
+    {
+      "name": "merge-not-reviewed-tip",
+      "scenario": "m-finish",
+      "mutations": ["stale-tip"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "5": ["fail", "merge_not_reviewed_tip"], "1": ["pass", "ok"] } }
+    },
+    {
+      "name": "stale-tip-does-not-widen",
+      "scenario": "plan-first",
+      "mutations": ["widen-tip"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "1": ["pass", "ok"], "5": ["fail", "merge_not_reviewed_tip"], "6": ["skip", "skip"] }
+      }
+    },
+    {
+      "name": "used-na-not-allowed",
+      "scenario": "m-finish",
+      "mutations": ["used-na"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "8": ["fail", "used_na_not_allowed"] } }
+    },
+    {
+      "name": "diagnose-skipped",
+      "scenario": "m-finish",
+      "mutations": ["bug-no-diagnose"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "4": ["warn", "diagnose_skipped"] } }
+    },
+    {
+      "name": "urgent-no-risk-line",
+      "scenario": "m-finish",
+      "mutations": ["note-urgent-title"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "3": ["pass", "ok"], "7": ["skip", "skip"] } }
+    },
+    {
+      "name": "used-only-in-task-result",
+      "scenario": "m-finish",
+      "mutations": [],
+      "expect": { "exit": 0, "allowed": true, "rows": { "8": ["pass", "ok"] } }
+    },
+    {
+      "name": "used-only-in-merge",
+      "scenario": "m-finish",
+      "mutations": ["used-in-merge-only"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "8": ["fail", "used_evidence_unresolvable"] } }
+    },
+    {
+      "name": "branch-deleted",
+      "scenario": "m-finish",
+      "mutations": ["delete-branch"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "3": ["pass", "ok"], "5": ["pass", "ok"] } }
+    },
+    {
+      "name": "older-head",
+      "scenario": "m-finish",
+      "mutations": ["older-head"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "3": ["fail", "code_review_receipt_missing"] } }
+    },
+    {
+      "name": "accept-after-advance",
+      "scenario": "m-finish",
+      "mutations": ["extra-develop-commit"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "5": ["pass", "ok"], "6": ["pass", "ok"] } }
+    },
+    {
+      "name": "row2-repaired",
+      "scenario": "m-finish",
+      "mutations": ["blocker"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "2": ["pass", "ok"] } }
+    },
+    {
+      "name": "row2-unchanged",
+      "scenario": "m-finish",
+      "mutations": ["blocker-unchanged"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "2": ["fail", "plan_review_unrepaired"] } }
+    },
+    {
+      "name": "ruling-invented",
+      "scenario": "m-finish",
+      "mutations": ["ruling-invented"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "2": ["fail", "plan_review_ruling_unresolvable"] } }
+    },
+    {
+      "name": "ruling-non-pm",
+      "scenario": "m-finish",
+      "mutations": ["ruling-non-pm"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "2": ["fail", "plan_review_ruling_unresolvable"] } }
+    },
+    {
+      "name": "ruling-other-task",
+      "scenario": "m-finish",
+      "mutations": ["ruling-other-task"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "2": ["fail", "plan_review_ruling_unresolvable"] } }
+    },
+    {
+      "name": "ruling-other-sha",
+      "scenario": "m-finish",
+      "mutations": ["ruling-other-sha"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "2": ["fail", "plan_review_ruling_unresolvable"] } }
+    },
+    {
+      "name": "urgent-empty-bundle",
+      "scenario": "urgent-finish",
+      "mutations": ["empty-bundle"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "7": ["warn", "urgent_review_missing"] } }
+    },
+    {
+      "name": "urgent-no-reviewer",
+      "scenario": "urgent-finish",
+      "mutations": ["seat-pending"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "7": ["warn", "urgent_review_invalid"] } }
+    },
+    {
+      "name": "urgent-other-head",
+      "scenario": "urgent-finish",
+      "mutations": ["other-head"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "7": ["warn", "urgent_review_invalid"] } }
     }
   ]
 }

@@ -73,7 +73,7 @@ function deepEqual(a, b) {
 function printUsage() {
   console.log(`Usage:
   Mode A (Receipt validation):
-    node scripts/check-phase-review-receipt.js --ledger <dir> --phase <id> --branch <b> --phase-base <sha> [--repo-root <r>] [--post-head-ledger <file> --post-head-target <ref>]
+    node scripts/check-phase-review-receipt.js --ledger <dir> --phase <id> --branch <b> --phase-base <sha> [--repo-root <r>] [--post-finish] [--post-head-ledger <file> --post-head-target <ref>]
 
   Mode E (New-mechanism merge gate, M6):
     node scripts/check-phase-review-receipt.js --mech-gate --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
@@ -117,6 +117,10 @@ Flags:
                                     a line that already took the work) and must lie on the first-parent history of
                                     refs/remotes/origin/develop (fixed, not a flag; fetch first; a side branch is refused). Own commits are head..tip
                                     minus what that sha reaches.
+  --post-finish                     Mode A only. Keeps every binding check and accepts any parsed reviewer
+                                    verdict (receipt verdict must equal the re-derived verdict). Still requires
+                                    at least one completed reviewer (seat status reviewed). SHIP-AS-IS is not
+                                    required. Refused with --chain, --packets or Mode B.
   --phase-base <sha>                Expected phase base commit sha (mandatory for review mode)
   --repo-root <r>                   Path to repository root (defaults to cwd)
   --plan-artifact <gN.json>         Plan artifact JSON file
@@ -1147,6 +1151,10 @@ function validateModeA(flags, opts = {}) {
         console.error(`Generation ${entry.generation} reviewed seats (${reviewedCount}) below minimum required (${requiredMinSeats})`);
         process.exit(1);
       }
+      if (flags['post-finish'] && reviewedCount < 1) {
+        console.error(`post-finish: generation ${entry.generation} has no completed reviewer`);
+        process.exit(1);
+      }
 
       let dispBytes;
       try {
@@ -1400,8 +1408,15 @@ function validateModeA(flags, opts = {}) {
       process.exit(1);
     }
 
-    // Item 1: Require both recorded and re-derived SHIP-AS-IS
-    if (receipt.verdict !== 'SHIP-AS-IS' || derivedState.verdict !== 'SHIP-AS-IS') {
+    // Item 1: Require both recorded and re-derived SHIP-AS-IS.
+    // --post-finish keeps the binding (receipt must equal the re-derived verdict) and accepts either parsed verdict.
+    if (flags['post-finish']) {
+      const parsed = derivedState.verdict === 'SHIP-AS-IS' || derivedState.verdict === 'FIX-THEN-SHIP';
+      if (!parsed || receipt.verdict !== derivedState.verdict) {
+        console.error(`post-finish: reviewer verdict is not a parsed verdict (receipt: '${receipt.verdict}', re-derived: '${derivedState.verdict}')`);
+        process.exit(1);
+      }
+    } else if (receipt.verdict !== 'SHIP-AS-IS' || derivedState.verdict !== 'SHIP-AS-IS') {
       console.error(`Receipt verdict is not SHIP-AS-IS or re-derived verdict mismatch (receipt: '${receipt.verdict}', re-derived: '${derivedState.verdict}')`);
       process.exit(1);
     }
@@ -1837,6 +1852,10 @@ function main() {
     process.exit(1);
   }
 
+  if (flags['post-finish'] !== undefined && (flags.chain !== undefined || flags.packets !== undefined || flags['plan-artifact'] !== undefined || flags.dispositions !== undefined)) {
+    console.error('--post-finish is supported in Mode A only (with --ledger/--phase/--branch); it cannot be combined with --chain, --packets, --plan-artifact or --dispositions');
+    process.exit(1);
+  }
   if ((flags['post-head-ledger'] !== undefined || flags['post-head-target'] !== undefined) && (flags.chain !== undefined || flags.packets !== undefined || flags['plan-artifact'] !== undefined || flags.dispositions !== undefined)) {
     console.error('--post-head-ledger and --post-head-target are supported in Mode A only (with --ledger/--phase/--branch); they cannot be combined with --chain, --packets, --plan-artifact or --dispositions yet');
     process.exit(1);

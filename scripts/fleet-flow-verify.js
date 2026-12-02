@@ -24,8 +24,10 @@ const SUGGEST = {
   plan_not_first: 'add the plan commit before changes outside the plans dirs',
   plan_review_required: 'attach a plan-review bundle whose artifact matches the plan blob',
   plan_review_unrepaired: 'change the plan blob and add a Ruling line',
+  plan_review_ruling_unresolvable: 'point Ruling at a PM Authorize line for this task and the repaired blob',
   code_review_receipt_missing: 'attach one code-review receipt ledger',
   code_review_ambiguous: 'leave exactly one receipt-*.json',
+  code_review_ruling_unresolvable: 'point Ruling at a PM Authorize line for this task and the post-head target',
   entry_stage_skipped: 'record the variant walk in task.json stages',
   diagnose_skipped: 'record a diagnose stage',
   merge_not_found: 'put one Fleet-Task merge on the target first-parent history',
@@ -35,6 +37,7 @@ const SUGGEST = {
   qc_outcome_refused: 'record a passing qc run for the selected suites',
   qc_trailer_missing: 'add a QC-Verdict: PASS trailer or a .qc verdict artifact',
   urgent_review_missing: 'record code-review and a chain whose base is merge-base of the merge parents',
+  urgent_review_invalid: 'finish the post-finish review on the merged head with one completed reviewer',
   used_evidence_unresolvable: 'add one Used: line with a resolvable token',
   used_na_not_allowed: 'include "no user can run it yet" and an E2E: line',
   checker_failed: 'rerun the child checker',
@@ -121,7 +124,7 @@ function main() {
     schema: SCHEMA,
     task: flags.task || null,
     size: flags.size || null,
-    mode: flags.merge ? 'finish' : 'pre-merge',
+    mode: flags.mode || null,
     allowed: false,
     plan_blob: null,
     rows: [],
@@ -164,9 +167,11 @@ function main() {
     rows.push({ row, status, code, detail, event });
   }
 
-  if (flags._bad || !flags.repo || !flags.task || !flags.size || !flags.target || !flags.tip || !flags.receipts) {
-    die('usage: fleet-flow-verify --repo --task --size --target --tip --receipts [--plan] [--merge] [--row]');
+  if (flags._bad || !flags.repo || !flags.task || !flags.size || !flags.target || !flags.receipts || !flags.mode) {
+    die('usage: fleet-flow-verify --repo --task --size --mode pre-merge|finish --target --receipts [--tip] [--plan] [--merge] [--row]');
   }
+  if (flags.mode !== 'pre-merge' && flags.mode !== 'finish') die('bad --mode');
+  if (flags.mode === 'pre-merge' && !flags.tip) die('--tip is required in pre-merge');
   if (!/^(XS|S|M|L|XL)$/.test(flags.size)) die('bad --size');
   if (flags.row !== undefined && !/^[1-8]$/.test(flags.row)) die('bad --row');
 
@@ -192,10 +197,12 @@ function main() {
   if (inside.status !== 0 || inside.stdout.trim() !== 'true') die('repo unreadable');
   if (!fs.existsSync(receipts) || !fs.statSync(receipts).isDirectory()) die('receipts unreadable');
 
-  const tip = rev(repo, flags.tip);
   const target = rev(repo, flags.target);
-  const merge = flags.merge ? rev(repo, flags.merge) : null;
-  if (!tip || !target || (flags.merge && !merge)) die('unresolvable ref');
+  if (!target) die('unresolvable ref');
+  if (flags.tip && !rev(repo, flags.tip)) die('unresolvable ref');
+  if (flags.merge && !rev(repo, flags.merge)) die('unresolvable ref');
+  let tip = flags.mode === 'pre-merge' ? rev(repo, flags.tip) : null;
+  let merge = null;
 
   function evidenceByRow(n) {
     const name = EVENTS[n];
@@ -221,22 +228,98 @@ function main() {
 
   function emit(n) { return !only || only === n; }
 
+  function parentsOf(sha) {
+    const ps = git(repo, ['log', '-1', '--format=%P', sha]);
+    if (ps.status !== 0) return [];
+    return ps.stdout.trim().split(/\s+/).filter(Boolean);
+  }
+
+  function isAncestor(older, newer) {
+    return git(repo, ['merge-base', '--is-ancestor', older, newer]).status === 0;
+  }
+
   let phaseBaseMemo;
   function phaseBase() {
     if (phaseBaseMemo !== undefined) return phaseBaseMemo;
-    if (!merge) {
+    if (mode === 'finish') {
+      if (!merge) phaseBaseMemo = null;
+      else {
+        const parents = parentsOf(merge);
+        if (parents.length >= 2) {
+          const b = git(repo, ['merge-base', parents[0], parents[1]]);
+          phaseBaseMemo = b.status === 0 ? b.stdout.trim() : null;
+        } else phaseBaseMemo = parents[0] || null;
+      }
+    } else {
       const b = git(repo, ['merge-base', target, tip]);
       phaseBaseMemo = b.status === 0 ? b.stdout.trim() : null;
-    } else {
-      const ps = git(repo, ['log', '-1', '--format=%P', merge]);
-      const parents = ps.status === 0 ? ps.stdout.trim().split(/\s+/).filter(Boolean) : [];
-      if (parents.length >= 2) {
-        const b = git(repo, ['merge-base', parents[0], tip]);
-        phaseBaseMemo = b.status === 0 ? b.stdout.trim() : null;
-      } else phaseBaseMemo = parents[0] || null;
     }
-    if (!phaseBaseMemo) die('no phase base');
     return phaseBaseMemo;
+  }
+
+  function scanTrailers(firstParent) {
+    const logArgs = ['log', target];
+    if (firstParent) logArgs.push('--first-parent');
+    if (big(size)) logArgs.push('--merges');
+    logArgs.push('--format=%H%x09%(trailers:key=Fleet-Task,valueonly,separator=%x2C)');
+    const logged = git(repo, logArgs);
+    if (logged.status !== 0) die('git log failed');
+    const found = [];
+    for (const line of logged.stdout.split('\n')) {
+      if (!line.trim()) continue;
+      const tab = line.indexOf('\t');
+      const sha = (tab < 0 ? line : line.slice(0, tab)).trim();
+      const trailer = tab < 0 ? '' : line.slice(tab + 1);
+      const vals = trailer.split(',').map((s) => s.trim()).filter(Boolean);
+      if (vals.includes(flags.task)) found.push(sha);
+    }
+    return found;
+  }
+
+  let row5Preset = null;
+  if (mode === 'finish') {
+    const found = scanTrailers(true);
+    const reachable = scanTrailers(false);
+    const ev = eventOf(5);
+    const originName = (flags.target.startsWith('refs/remotes/') || flags.target.startsWith('origin/'))
+      ? flags.target
+      : `refs/remotes/origin/${flags.target}`;
+    const originSha = rev(repo, originName);
+    if (found.length === 0) {
+      const passed = flags.merge ? rev(repo, flags.merge) : null;
+      const onPassed = passed && originSha && isAncestor(passed, originSha);
+      if (passed && !onPassed) row5Preset = { status: 'fail', code: 'merge_not_on_target', detail: originName, event: ev };
+      else row5Preset = { status: 'fail', code: 'merge_not_found', detail: 'no discovery', event: ev };
+    } else {
+      const newest = found[0];
+      const others = reachable.filter((s) => s !== newest);
+      if (others.some((s) => !isAncestor(s, newest))) {
+        row5Preset = { status: 'fail', code: 'merge_ambiguous', detail: reachable.join(','), event: ev };
+      } else {
+        merge = newest;
+        const parents = parentsOf(merge);
+        tip = parents.length >= 2 ? parents[1] : merge;
+        const passedMerge = flags.merge ? rev(repo, flags.merge) : null;
+        const onTarget = originSha && isAncestor(merge, originSha);
+        if (passedMerge && passedMerge !== merge) {
+          row5Preset = { status: 'fail', code: 'merge_not_found', detail: passedMerge, event: ev };
+        } else if (!onTarget) {
+          row5Preset = { status: 'fail', code: 'merge_not_on_target', detail: originName, event: ev };
+        } else if (flags.tip && rev(repo, flags.tip) !== tip) {
+          row5Preset = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'passed tip', event: ev };
+        } else if (big(size) && !urgent) {
+          const p2 = parents[1];
+          if (!p2 || p2 !== tip) row5Preset = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'second parent', event: ev };
+          else {
+            const reviewed = linesOf(git(repo, ['rev-list', '--no-merges', `${parents[0]}..${p2}`]));
+            const span = linesOf(git(repo, ['rev-list', `${phaseBase()}..${tip}`]));
+            if (!reviewed || !span) die('rev-list failed');
+            const have = new Set(span);
+            if (reviewed.some((s) => !have.has(s))) row5Preset = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'unreviewed commit', event: ev };
+          }
+        }
+      }
+    }
   }
 
   function relDir(key) {
@@ -258,6 +341,8 @@ function main() {
     if (!flags.plan) return { blob: null, fail: ['plan_receipt_required', 'missing --plan'] };
     const b = phaseBase();
     if (flags.plan === 'plan-first') {
+      const b0 = phaseBase();
+      if (!b0 || !tip) return { blob: null, fail: ['plan_receipt_required', 'no phase base'] };
       const plansDir = relDir('plans_dir');
       const evDir = relDir('plans_evidence_dir');
       const diff = linesOf(git(repo, ['diff', '--diff-filter=A', '--name-only', b, tip]));
@@ -310,6 +395,33 @@ function main() {
   function readTaskResult() {
     try { return fs.readFileSync(path.join(receipts, 'task_result.txt'), 'utf8'); }
     catch { return ''; }
+  }
+
+  function loadRulings() {
+    const p = path.join(receipts, 'rulings.json');
+    if (!fs.existsSync(p)) return null;
+    try {
+      const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return Array.isArray(j) ? j : null;
+    } catch { return null; }
+  }
+
+  function authorize(id) {
+    const list = loadRulings();
+    if (!list) return { code: 'missing' };
+    const row = list.find((r) => r && r.id === id);
+    if (!row) return { code: 'invented' };
+    if (row.sender_is_pm !== true) return { code: 'sender' };
+    const body = typeof row.body === 'string' ? row.body : '';
+    const m = /^Authorize:[ \t]+(\S+)[ \t]+([0-9a-fA-F]{40,64})[ \t]*$/m.exec(body);
+    if (!m) return { code: 'body' };
+    if (m[1] !== flags.task) return { code: 'task' };
+    return { hex: m[2].toLowerCase() };
+  }
+
+  function rulingPointer() {
+    const m = /^Ruling:[ \t]*(\S+)/m.exec(readTaskResult());
+    return m ? m[1] : null;
   }
 
   function fines() {
@@ -407,17 +519,63 @@ function main() {
     if (r.error || r.status === null) die(`plan review checker could not run: ${r.error ? r.error.message : 'no status'}`);
     if (r.status !== 0) return ['fail', 'plan_review_required', 'checker'];
     const blocked = Array.isArray(disp.findings) && disp.findings.some((f) => f && f.disposition === 'accepted_blocker');
+    const planRel = planPath();
     if (blocked) {
-      const ruling = /^Ruling:[ \t]*\S+/m.test(readTaskResult());
-      if (out.plan_blob && artifact.plan_sha256 && out.plan_blob !== artifact.plan_sha256 && ruling) {
-        return ['pass', 'ok', 'ok'];
+      const id = rulingPointer();
+      if (!id) return ['fail', 'plan_review_ruling_unresolvable', 'no Ruling pointer'];
+      const auth = authorize(id);
+      if (!auth.hex) return ['fail', 'plan_review_ruling_unresolvable', auth.code];
+      const reviewed = String(artifact.plan_sha256 || '').toLowerCase();
+      if (auth.hex === reviewed) return ['fail', 'plan_review_unrepaired', 'unchanged plan'];
+      if (!planRel) return ['fail', 'plan_review_ruling_unresolvable', 'no plan path'];
+      const b = phaseBase();
+      const candidates = [];
+      if (flags.plan && flags.plan !== 'plan-first') {
+        const at = flags.plan.lastIndexOf('@');
+        if (at > 0) candidates.push(flags.plan.slice(at + 1));
       }
-      return ['fail', 'plan_review_unrepaired', 'accepted_blocker'];
-    }
-    if ((artifact.verdict === 'READY' || artifact.verdict === 'CONDITIONAL') && artifact.plan_sha256 === out.plan_blob) {
+      if (b && tip) {
+        const span = linesOf(git(repo, ['rev-list', `${b}..${tip}`])) || [];
+        candidates.push(...span);
+      }
+      const bound = candidates.some((c) => blobHash(c, planRel) === auth.hex);
+      if (!bound) return ['fail', 'plan_review_ruling_unresolvable', 'sha'];
+      out.plan_blob = auth.hex;
       return ['pass', 'ok', 'ok'];
     }
+    if (artifact.verdict !== 'READY' && artifact.verdict !== 'CONDITIONAL') {
+      return ['fail', 'plan_review_required', `verdict ${artifact.verdict}`];
+    }
+    const reviewed = String(artifact.plan_sha256 || '').toLowerCase();
+    if (!planRel) return ['fail', 'plan_review_required', 'no plan path'];
+    if (flags.plan === 'plan-first') {
+      const b = phaseBase();
+      const span = b && tip ? (linesOf(git(repo, ['rev-list', `${b}..${tip}`])) || []) : [];
+      const hit = span.some((c) => blobHash(c, planRel) === reviewed);
+      if (!hit) return ['fail', 'plan_review_required', 'plan-first blob'];
+      out.plan_blob = reviewed;
+      return ['pass', 'ok', 'ok'];
+    }
+    if (out.plan_blob === reviewed) return ['pass', 'ok', 'ok'];
     return ['fail', 'plan_review_required', `verdict ${artifact.verdict}`];
+  }
+
+  function planPath() {
+    if (!flags.plan || flags.plan === 'plan-first') {
+      if (!tip || !phaseBase()) return null;
+      const plansDir = relDir('plans_dir');
+      const diff = linesOf(git(repo, ['diff', '--diff-filter=A', '--name-only', phaseBase(), tip])) || [];
+      const added = diff.filter((file) => {
+        const pre = plansDir + '/';
+        if (!file.startsWith(pre)) return false;
+        const rest = file.slice(pre.length);
+        return rest && !rest.includes('/') && /^\d{4}-\d{2}-\d{2}-.+\.md$/.test(rest);
+      });
+      return added.length === 1 ? added[0] : null;
+    }
+    const at = flags.plan.lastIndexOf('@');
+    if (at <= 0) return null;
+    return flags.plan.slice(0, at);
   }
 
   if (emit(3)) {
@@ -433,11 +591,13 @@ function main() {
     let names;
     try { names = fs.readdirSync(dir); }
     catch (e) { return ['fail', 'code_review_receipt_missing', e.message]; }
+    const base = phaseBase();
+    if (!base || !tip) return ['fail', 'code_review_receipt_missing', 'no phase base'];
     const args = [
       path.join(SCRIPT_DIR, 'check-phase-review-receipt.js'),
       '--ledger', dir,
       '--branch', tip,
-      '--phase-base', phaseBase(),
+      '--phase-base', base,
       '--repo-root', repo,
     ];
     if (names.includes('packets.json')) args.push('--packets', path.join(dir, 'packets.json'));
@@ -452,11 +612,16 @@ function main() {
       if (names.includes('post-head-ledger.json')) {
         const ph = path.join(dir, 'post-head-ledger.json');
         args.push('--post-head-ledger', ph, '--post-head-target', flags.target);
-        let ruling;
-        try { ruling = JSON.parse(fs.readFileSync(ph, 'utf8')).ruling; }
+        let rulingId;
+        try { rulingId = JSON.parse(fs.readFileSync(ph, 'utf8')).ruling; }
         catch (e) { return ['fail', 'code_review_receipt_missing', e.message]; }
-        if (typeof ruling !== 'string' || !ruling || !readTaskResult().includes(ruling)) {
-          return ['fail', 'code_review_receipt_missing', 'ruling'];
+        const pointed = rulingPointer();
+        const id = typeof rulingId === 'string' && rulingId ? rulingId : pointed;
+        if (!id || (pointed && pointed !== id)) return ['fail', 'code_review_ruling_unresolvable', 'pointer'];
+        const auth = authorize(id);
+        const targetSha = rev(repo, flags.target);
+        if (!auth.hex || !targetSha || auth.hex !== targetSha.toLowerCase()) {
+          return ['fail', 'code_review_ruling_unresolvable', auth.hex ? 'sha' : (auth.code || 'ruling')];
         }
       }
     }
@@ -489,54 +654,8 @@ function main() {
       row5 = { status: 'skip', code: 'skip', detail: sk, event: ev };
       return row5;
     }
-    const logArgs = ['log', '--first-parent', target];
-    if (big(size)) logArgs.push('--merges');
-    logArgs.push('--format=%H%x09%(trailers:key=Fleet-Task,valueonly,separator=%x2C)');
-    const logged = git(repo, logArgs);
-    if (logged.status !== 0) die('git log failed');
-    const found = [];
-    for (const line of logged.stdout.split('\n')) {
-      if (!line.trim()) continue;
-      const tab = line.indexOf('\t');
-      const sha = (tab < 0 ? line : line.slice(0, tab)).trim();
-      const trailer = tab < 0 ? '' : line.slice(tab + 1);
-      const vals = trailer.split(',').map((s) => s.trim()).filter(Boolean);
-      if (vals.includes(flags.task)) found.push(sha);
-    }
-    const originName = (flags.target.startsWith('refs/remotes/') || flags.target.startsWith('origin/'))
-      ? flags.target
-      : `refs/remotes/origin/${flags.target}`;
-    const originSha = rev(repo, originName);
-    const trailersOf = (sha) => {
-      const r = git(repo, ['log', '-1', '--format=%(trailers:key=Fleet-Task,valueonly,separator=%x2C)', sha]);
-      if (r.status !== 0) return [];
-      return r.stdout.trim().split(',').map((s) => s.trim()).filter(Boolean);
-    };
-    const onTarget = originSha && git(repo, ['merge-base', '--is-ancestor', merge, originSha]).status === 0;
-    if (found.length === 0) {
-      const has = trailersOf(merge).includes(flags.task);
-      if (has && !onTarget) row5 = { status: 'fail', code: 'merge_not_on_target', detail: originName, event: ev };
-      else row5 = { status: 'fail', code: 'merge_not_found', detail: 'no discovery', event: ev };
-    } else if (found.length > 1) {
-      row5 = { status: 'fail', code: 'merge_ambiguous', detail: found.join(','), event: ev };
-    } else if (found[0] !== merge) {
-      row5 = { status: 'fail', code: 'merge_not_found', detail: found[0], event: ev };
-    } else if (!onTarget) {
-      row5 = { status: 'fail', code: 'merge_not_on_target', detail: originName, event: ev };
-    } else if (big(size) && !urgent) {
-      const ps = git(repo, ['log', '-1', '--format=%P', merge]);
-      const parents = ps.status === 0 ? ps.stdout.trim().split(/\s+/).filter(Boolean) : [];
-      const p2 = parents[1];
-      if (p2 !== tip) row5 = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'second parent', event: ev };
-      else {
-        const reviewed = linesOf(git(repo, ['rev-list', '--no-merges', `${parents[0]}..${p2}`]));
-        const span = linesOf(git(repo, ['rev-list', `${phaseBase()}..${tip}`]));
-        if (!reviewed || !span) die('rev-list failed');
-        const have = new Set(span);
-        if (reviewed.some((s) => !have.has(s))) row5 = { status: 'fail', code: 'merge_not_reviewed_tip', detail: 'unreviewed commit', event: ev };
-        else row5 = { status: 'pass', code: 'ok', detail: 'ok', event: ev };
-      }
-    } else row5 = { status: 'pass', code: 'ok', detail: 'ok', event: ev };
+    if (row5Preset) row5 = row5Preset;
+    else row5 = { status: 'pass', code: 'ok', detail: 'ok', event: ev };
     return row5;
   }
 
@@ -555,10 +674,12 @@ function main() {
   }
 
   function row6() {
+    const base = phaseBase();
+    if (!base || !merge) return ['fail', 'qc_outcome_refused', 'no phase base'];
     const args = [
       path.join(SCRIPT_DIR, 'check-test-outcome.js'),
       '--root', repo,
-      '--range', `${phaseBase()}..${merge}`,
+      '--range', `${base}..${merge}`,
       '--head', merge,
       '--rerun', 'sample',
     ];
@@ -606,7 +727,7 @@ function main() {
       console.error(fatal);
       return ['fail', 'checker_failed', fatal];
     }
-    const names = linesOf(git(repo, ['diff', '--name-only', `${phaseBase()}..${merge}`]));
+    const names = linesOf(git(repo, ['diff', '--name-only', `${base}..${merge}`]));
     if (!names) die('git diff failed');
     const prefixes = protectedPaths.split(',').map((s) => s.trim()).filter(Boolean);
     const touches = prefixes.length > 0 && names.some((f) => prefixes.some((p) => f.startsWith(p)));
@@ -616,7 +737,7 @@ function main() {
     const trailerOk = /^\s*QC-Verdict:\s*PASS/mi.test(msg.stdout);
     let artifactOk = false;
     if (evidence === 'artifact' || evidence === 'either') {
-      const shas = linesOf(git(repo, ['rev-list', `${phaseBase()}..${merge}`]));
+      const shas = linesOf(git(repo, ['rev-list', `${base}..${merge}`]));
       if (!shas) die('rev-list failed');
       artifactOk = shas.some((s) => fs.existsSync(path.join(repo, '.qc', `${s}.verdict.json`)));
     }
@@ -639,30 +760,40 @@ function main() {
     const ev = eventOf(7);
     const sk = policySkip(7);
     if (sk) add(7, 'skip', 'skip', sk, ev);
-    else {
-      const list = fines() || [];
-      const ps = git(repo, ['log', '-1', '--format=%P', merge]);
-      const parents = ps.status === 0 ? ps.stdout.trim().split(/\s+/).filter(Boolean) : [];
-      let baseOk = false;
-      if (parents.length >= 2 && list.includes('code-review')) {
-        const mb = git(repo, ['merge-base', parents[0], parents[1]]);
-        const want = mb.status === 0 ? mb.stdout.trim() : '';
-        const dir = path.join(receipts, 'code-review');
-        if (want && fs.existsSync(dir)) {
-          for (const n of fs.readdirSync(dir)) {
-            if (!n.startsWith('review-')) continue;
-            const cj = path.join(dir, n, 'chain.json');
-            if (!fs.existsSync(cj)) continue;
-            try {
-              const arr = JSON.parse(fs.readFileSync(cj, 'utf8'));
-              if (Array.isArray(arr) && arr[0] && arr[0].base === want) baseOk = true;
-            } catch { /* untrusted ledger */ }
-          }
-        }
-      }
-      if (baseOk) add(7, 'pass', 'ok', 'ok', ev);
-      else add(7, 'warn', 'urgent_review_missing', 'code-review chain', ev);
-    }
+    else add(7, ...row7(), ev);
+  }
+
+  function row7() {
+    const list = fines() || [];
+    if (!list.includes('code-review')) return ['warn', 'urgent_review_missing', 'stage'];
+    const dir = path.join(receipts, 'code-review');
+    if (!fs.existsSync(dir)) return ['warn', 'urgent_review_missing', 'bundle'];
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { return ['warn', 'urgent_review_missing', 'bundle']; }
+    if (names.length === 0) return ['warn', 'urgent_review_missing', 'empty'];
+    if (!merge) return ['warn', 'urgent_review_missing', 'no merge'];
+    const parents = parentsOf(merge);
+    if (parents.length < 2) return ['warn', 'urgent_review_invalid', 'parents'];
+    const mb = git(repo, ['merge-base', parents[0], parents[1]]);
+    const base = mb.status === 0 ? mb.stdout.trim() : '';
+    const head = parents[1];
+    if (!base || !head) return ['warn', 'urgent_review_invalid', 'base'];
+    const recs = names.filter((n) => /^receipt-.+\.json$/.test(n));
+    if (recs.length !== 1) return ['warn', 'urgent_review_invalid', 'phase'];
+    const phase = recs[0].replace(/^receipt-/, '').replace(/\.json$/, '');
+    const args = [
+      path.join(SCRIPT_DIR, 'check-phase-review-receipt.js'),
+      '--post-finish',
+      '--ledger', dir,
+      '--phase', phase,
+      '--branch', head,
+      '--phase-base', base,
+      '--repo-root', repo,
+    ];
+    const r = runNode(args);
+    if (r.error || r.status === null) die(`code review checker could not run: ${r.error ? r.error.message : 'no status'}`);
+    if (r.status === 0) return ['pass', 'ok', 'ok'];
+    return ['warn', 'urgent_review_invalid', (r.stderr || '').trim().split('\n')[0] || 'checker'];
   }
 
   if (emit(8)) {

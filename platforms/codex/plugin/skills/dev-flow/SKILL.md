@@ -100,7 +100,7 @@ User Override Protocol's cannot-be-overridden list.
 | Modifier | Predicate | Flag |
 |----------|-----------|------|
 | bug | The task is to make existing wrong behavior right. Size it by the fix's footprint: a cause that spans several modules, or is not yet located among several, is at least M; module count alone never makes a bug L | `--bug` (entry node `diagnose`) |
-| urgent | Production is broken, or the user says it must ship now / today / within hours | `--urgent` (written `S!` / `S急` in prose and backlog) |
+| urgent | Production is broken, or the user says it must ship now / today / within hours. `!` in the title alone keeps the normal order. Urgent-low (code-review after finish) also needs a dispatcher `Risk: low` line; without it the pre-merge code-review row stays enforced | `--urgent` (written `S!` / `S急` in prose and backlog) |
 
 - Pick the smaller size only when two sizes genuinely fit their predicates: the E1 bump (`stage-advance.js` exit 4)
   moves the size up when the diff outgrows it. L and XL are decided by structure, not by diff size.
@@ -390,7 +390,7 @@ required_review_families` resolves from risk and roster — low risk defaults to
 reviewer; a shortfall goes through `on_engine_unavailable`, never silently lowered. Gate: `node
 scripts/check-phase-review-receipt.js --ledger <ledger> --phase full --branch <b> --phase-base "$(cat
 <ledger>/phase-full.base)"` exits 0 (SHIP-AS-IS chain or explicit opt-out). `FIX-THEN-SHIP` ⇒ back to `implement`
-(not on the urgent-low path, where each finding opens a new `S` task instead).
+(not on the urgent-low path, where each finding opens a new `S` task instead). After finish, urgent-low checks the same ledger with `--post-finish`: every Mode A binding stays, any parsed reviewer verdict is accepted, and at least one reviewer must have completed.
 
 ### qc-gate
 

@@ -8,5 +8,5 @@ created: 2026-10-12T00:00:00.000Z
 - **Impact**: 使用者會被不必要地要求停下重開；擁有者已驗證 Claude Code 的摘要夠用，改文字屬指引，需評測證據。 (draft)
 - **Trigger**: next alpha or 3.0.0 release cut
 - **Source**: context reset cost analysis, 2026-10-12
-- **Pointer**: docs/plans/evidence/2026-10-12-context-reset-cost/README.md
-- **Context**: detection and T2 wording shipped (BL-0124 merge, ON/OFF eval docs/plans/evidence/2026-10-14-t2-wording-onoff/). Left: name autoCompactWindow in the next release heading so users learn to set it.
+- **Pointer**: evidence/2026-10-12-context-reset-cost/README.md
+- **Context**: detection and T2 wording shipped (BL-0124 merge, ON/OFF eval evidence/2026-10-14-t2-wording-onoff/). Left: name autoCompactWindow in the next release heading so users learn to set it.

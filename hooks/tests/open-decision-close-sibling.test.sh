@@ -147,4 +147,20 @@ OUT="$(node "$OD" close --id "$ID" --withdraw 'stop' --by ns/cc/exec--claude --c
 assert_contains "$OUT" "withdrawn $ID" "closed own still closes the live sibling"
 assert_eq "closed" "$(status_of "$SIB" "$ID")" "sibling file status closed"
 assert_eq "$SO" "$(sha "$OWN")" "closed own file byte-unchanged"
+# Marker routing: cwd differs from the marker repo and the card sits only in a sibling ledger of the cwd (fallback) repo.
+export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/modes"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
+new_repo
+ID="$(open_one 'Q-STRAY-SIBLING?')"
+relocate
+SIB="$(D)/f0d7511aa63b7218--job-1-ab12.json"
+MARK="$TEST_TMP/mark"; mkdir -p "$MARK"; $GIT -C "$MARK" init -q; $GIT -C "$MARK" commit -q --allow-empty -m base
+node -e '
+const fs = require("fs");
+const [dir, repo] = process.argv.slice(1);
+const now = Date.now();
+fs.writeFileSync(dir + "/sib.json", JSON.stringify({ session_id: "sib", level: null, started_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 3600000).toISOString(), root_run_id: "job-marker", repo_root: repo }));
+' "$AUTOPILOT_SESSION_MODE_DIR" "$MARK"
+OUT="$(cd "$R" && AUTOPILOT_SESSION_ID=sib node "$OD" close --id "$ID" --withdraw 'stop' --by ns/cc/exec--claude 2>"$TEST_TMP/stray.err")"
+assert_contains "$OUT" "withdrawn $ID" "fallback repo search includes its sibling ledgers"
+assert_eq "closed" "$(status_of "$SIB" "$ID")" "stray sibling file status closed"
 finalize_test

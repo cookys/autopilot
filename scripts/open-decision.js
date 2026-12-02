@@ -568,12 +568,11 @@ function siblingHitsForClose(cwd, id, ownHits) {
 }
 
 function findCard(cwd, id, opts) {
-  const hitsIn = (dir) => projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
+  const ownIn = (dir) => projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
+  // close/done: each directory's search includes its sibling ledgers, so the fallback is decided on the merged result.
+  const hitsIn = (dir) => (siblingCloseSearch ? siblingHitsForClose(dir, id, ownIn(dir)) : ownIn(dir));
   let hits = hitsIn(cwd);
-  const ownHere = hits.length > 0;
   if (!hits.length && strayFallbackCwd) hits = hitsIn(strayFallbackCwd);
-  const dirUsed = !ownHere && hits.length ? strayFallbackCwd : cwd;
-  if (siblingCloseSearch) hits = siblingHitsForClose(dirUsed, id, hits);
   const w = pickCards(hits)[0];
   if (!w) return null;
   if (opts && opts.all) return { file: w.file, entry: w.e };

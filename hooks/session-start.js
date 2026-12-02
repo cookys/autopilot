@@ -582,18 +582,17 @@ function run() {
         const lds = require('../scripts/lib/live-state-dir.js');
         const sid = lib.sessionIdOf(payload);
         const sf = path.join(lib.stateDirOf(lds.resolveLiveDir().base), `${sid}.json`);
-        // A fresh conversation: context-budget records its first measured size as the floor (no restart goes below it).
+        // A fresh conversation (startup / clear) gets no T2 land for a while (context-budget `freshAt`); resume is not fresh.
         if ((source === 'startup' || source === 'clear') && !fs.existsSync(sf)) {
           fs.mkdirSync(path.dirname(sf), { recursive: true });
-          fs.writeFileSync(sf, JSON.stringify({ calls: 0, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshStart: true }), { flag: 'wx' });
+          fs.writeFileSync(sf, JSON.stringify({ calls: 0, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshAt: Date.now() }), { flag: 'wx' });
         } else if (fs.existsSync(sf)) {
           const rel = lib.lockStateFile(sf);
           try {
             const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
             let dirty = false;
             if (st && st.landFire) { delete st.landFire; st.lastT2Context = 0; st.lastT3Context = 0; dirty = true; } // step throttle restarts too: a still-high ctx fires again at once
-            // A resumed conversation is not fresh, even if it closed before its first measurement.
-            if (st && st.freshStart && source === 'resume') { delete st.freshStart; dirty = true; }
+            if (st && st.freshAt && source === 'resume') { delete st.freshAt; dirty = true; }
             if (dirty) fs.writeFileSync(sf, JSON.stringify(st));
           } finally { if (rel) { try { rel(); } catch { /* ignore */ } } }
         }

@@ -132,6 +132,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
         (window > BASE_WINDOW && point !== null && !cfg.envT2 && Number.isFinite(cfg.t2Ratio)) ? Math.round(point * T3_POINT_RATIO) : 0)
       : 0),
     inferredWindow: window,
+    compactionPoint: formulaT2 ? point : null,
   };
 }
 
@@ -310,8 +311,12 @@ function budgetDecision(state, cfg) {
     : cfg.windowSource === 'session-window'
       ? '(this session\'s window, read from the statusline earlier)'
       : 'inferred from observed usage';
-  const pct = win ? ` = ${Math.round((contextTokens / win) * 100)}% of the ` +
-    `~${Math.round(win / 1000)}k window ${windowClause}` : '';
+  // The percentage uses the same window the T2 threshold came from: the auto-compact window when it is below the model's.
+  const point = win && Number.isFinite(cfg.compactionPoint) && cfg.compactionPoint < win && contextTokens <= cfg.compactionPoint
+    ? cfg.compactionPoint : null;
+  const pct = !win ? '' : point
+    ? ` = ${Math.round((contextTokens / point) * 100)}% of the ~${Math.round(point / 1000)}k auto-compact window (model window ~${Math.round(win / 1000)}k ${windowClause})`
+    : ` = ${Math.round((contextTokens / win) * 100)}% of the ~${Math.round(win / 1000)}k window ${windowClause}`;
   // T3 outranks T2. Only above t2 (a default 70% of a 200K window sits below t2: then T2 is the last tier).
   // Resident seats and an unknown window never get it by default (cfg.t3 is 0 there).
   if (cfg.t3 > 0 && cfg.t3 > (cfg.t2 || 0) && cfg.seat !== 'resident' && contextTokens >= cfg.t3) {

@@ -1186,4 +1186,74 @@ PK_MANIFEST_RC=$?
 assert_eq "$PK_MANIFEST_RC" "0" "tree-pack manifest: TREE_EXEMPT_FILES (14 entries) matches manifest.json and HEAD sha256"
 assert_eq "$PK_MANIFEST_CHECK" "OK" "tree-pack manifest: drift check and negative control pass"
 
+# ── BL-0362: SHA-256 repository allowance, and the whole-file blame path (>500 findings in one file) ──
+S256="$TEST_TMP/sha256repo"
+git init -q --object-format=sha256 "$S256"
+git -C "$S256" config core.hooksPath /dev/null
+git -C "$S256" config commit.gpgsign false
+mkdir -p "$S256/src"
+echo "clean base" > "$S256/src/a.txt"
+git -C "$S256" add -A
+git -C "$S256" commit -q -m base
+printf 'note %s/x\n' "$PERSONAL" > "$S256/src/p.txt"
+git -C "$S256" add -A
+git -C "$S256" commit -q -m "add personal"
+printf 'note clean\n' > "$S256/src/p.txt"
+git -C "$S256" commit -q -am "redact personal"
+A256="$(git -C "$S256" rev-parse HEAD)"
+git -C "$S256" revert --no-edit "$A256" >/dev/null 2>&1
+git -C "$S256" log -1 --format=%B | git -C "$S256" interpret-trailers --trailer "Leak-Guard-Allow-Revert: $A256" | git -C "$S256" commit -q --amend -F -
+ec=0
+(cd "$S256" && node "$GUARD" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
+assert_eq "$ec" "0" "sha256 revert with trailer exits 0"
+git -C "$S256" commit -q --amend -m "revert without trailer"
+ec=0
+(cd "$S256" && node "$GUARD" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
+assert_eq "$ec" "1" "sha256 revert without trailer exits 1"
+
+BR="$TEST_TMP/bigblame"
+git init -q "$BR"
+git -C "$BR" config core.hooksPath /dev/null
+git -C "$BR" config commit.gpgsign false
+mkdir -p "$BR/src"
+echo "clean base" > "$BR/src/a.txt"
+git -C "$BR" add -A
+git -C "$BR" commit -q -m base
+awk -v p="$PERSONAL" 'BEGIN{for(i=1;i<=501;i++) printf "%s/n%d\n", p, i}' > "$BR/src/many.txt"
+git -C "$BR" add -A
+git -C "$BR" commit -q -m "add 501"
+awk 'BEGIN{for(i=1;i<=501;i++) print "clean"}' > "$BR/src/many.txt"
+git -C "$BR" commit -q -am "redact 501"
+A501="$(git -C "$BR" rev-parse HEAD)"
+git -C "$BR" revert --no-edit "$A501" >/dev/null 2>&1
+git -C "$BR" log -1 --format=%B | git -C "$BR" interpret-trailers --trailer "Leak-Guard-Allow-Revert: $A501" | git -C "$BR" commit -q --amend -F -
+ec=0
+(cd "$BR" && node "$GUARD" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
+assert_eq "$ec" "0" "501-line revert with trailer exits 0"
+mkdir -p "$TEST_TMP/mutbl/hooks"
+cp -a "$REPO_ROOT/scripts" "$TEST_TMP/mutbl/scripts"
+cp -a "$REPO_ROOT/hooks/_shared" "$TEST_TMP/mutbl/hooks/_shared"
+python3 - "$TEST_TMP/mutbl/scripts/leak-guard.js" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+needle = "  if (lines.length <= 500) for (const n of lines) args.push('-L', `${n},${n}`);\n  args.push(head, '--', file);"
+ins = "  if (lines.length <= 500) for (const n of lines) args.push('-L', `${n},${n}`);\n  if (lines.length > 500) args.push('--no-such-option');\n  args.push(head, '--', file);"
+n = t.count(needle)
+if n != 1:
+    raise SystemExit("needle count %s" % n)
+p.write_text(t.replace(needle, ins, 1))
+PY
+hit=$(grep -F -c "if (lines.length > 500) args.push('--no-such-option');" "$TEST_TMP/mutbl/scripts/leak-guard.js")
+assert_eq "$hit" "1" "whole-file blame mutation applied"
+ec=0
+(cd "$BR" && node "$TEST_TMP/mutbl/scripts/leak-guard.js" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
+assert_eq "$ec" "1" "mutated whole-file blame exits 1"
+printf '%s/extra\n' "$PERSONAL" >> "$BR/src/many.txt"
+git -C "$BR" add -A
+git -C "$BR" commit -q --amend --no-edit
+ec=0
+(cd "$BR" && node "$GUARD" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
+assert_eq "$ec" "1" "smuggled extra personal line stays red"
+
 finalize_test

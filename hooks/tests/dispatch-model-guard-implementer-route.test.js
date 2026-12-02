@@ -25,7 +25,7 @@ function run(toolInput, env = {}) {
   const r = spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify({ tool_name: 'Agent', cwd: sandbox, tool_input: toolInput }),
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_PARENT_RUN_ID: 'impl-route-test', AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'), AUTOPILOT_PACE_FILE: paceFile('default', { 'grok-cli': 18, 'codex A': 6, agy: 20 }), ...env },
+    env: { PATH: process.env.PATH, HOME: sandbox, AUTOPILOT_PARENT_RUN_ID: 'impl-route-test', AUTOPILOT_ACCOUNTS_DIR: path.join(sandbox, 'accounts'), AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'), AUTOPILOT_PACE_FILE: paceFile('default', { 'grok-cli': 18, 'codex A': 6, agy: 20 }), ...env },
   });
   assert.strictEqual(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};

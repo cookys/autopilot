@@ -80,3 +80,49 @@ test('negative control: readers that ignore ok:false show the planted manifest',
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+function statusRuns(root, w, args) {
+  return spawnSync(process.execPath, [path.join(root, 'bin/autopilot.js'), 'status', 'runs', ...args], { encoding: 'utf8', env: w.env, cwd: w.sb });
+}
+
+function assertRunsDirErrorKept(root) {
+  for (const args of [
+    ['--json'],
+    ['--json', '--tree'],
+    ['--json', '--since', '2020-01-01T00:00:00Z'],
+  ]) {
+    const w = world(0o777);
+    try {
+      const r = statusRuns(root, w, args);
+      assert.equal(r.status, 0, `${args.join(' ')} exit\n${r.stderr}`);
+      const body = JSON.parse(r.stdout);
+      assert.match(String(body.runs_dir_error), /unusable|writable by other users/, args.join(' '));
+      assert.deepEqual(body.runs, [], args.join(' '));
+    } finally { drop(w); }
+  }
+  const closed = world(0o700);
+  try {
+    const r = statusRuns(root, closed, ['--json']);
+    assert.equal(r.status, 0);
+    assert.ok(Array.isArray(JSON.parse(r.stdout)), 'private dir --json stays a flat array');
+  } finally { drop(closed); }
+  const filtered = world(0o777);
+  try {
+    const r = statusRuns(root, filtered, ['--since', '2020-01-01T00:00:00Z']);
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /unusable|writable by other users/);
+  } finally { drop(filtered); }
+}
+
+test('status runs --json keeps runs_dir_error when the runs directory is refused, including selectors and tree', () => {
+  assertRunsDirErrorKept(REPO);
+});
+
+test('negative control: removing the runs_dir_error capture loses the refused-dir reason', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rdr-copy-'));
+  try {
+    copyPlugin(REPO, root);
+    mutate(root, 'src/status/cli.js', 'const runsDirError = collected.runs_dir_error;', 'const runsDirError = undefined;');
+    assert.throws(() => assertRunsDirErrorKept(root), assert.AssertionError);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

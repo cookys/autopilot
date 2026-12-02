@@ -3,25 +3,26 @@
 
 /**
  * plan-phase-expand.js — expand a frozen plan (pinned blob) into autopilot.plan-phases/1
- * (schemas/plan-phases.schema.json): phases, typed edges, problems. Phase source: a ```phases
- * block, else a legacy markdown table with an 歸屬|Owner column. A phases:v1 table is refused
- * (scripts/plan-to-tasks.js owns it). Read-only: never calls fleet, writes nothing; the
- * directory and tasks inputs are snapshot files.
+ * (schemas/plan-phases.schema.json): phases, typed edges, problems. Phase source: a
+ * <!-- phases:v1 --> table outside any code fence (validity: scripts/check-plan-phases.js
+ * lintPlanPhases), else a legacy markdown table with an 歸屬|Owner column. A ```phases
+ * fence is ordinary markdown, not a phase source. Read-only: never calls fleet, writes
+ * nothing; the directory and tasks inputs are snapshot files.
  *
  * Usage:
  *   node scripts/plan-phase-expand.js --repo <path> --plan <path>@<sha> --json
  *     [--directory <fleet directory json>] [--check-tasks <fleet tasks json>] [--plan-id <id>]
  *
- * Exit: 0 no problems, 1 problems reported, 2 usage / unreadable input / no phase source.
- * Node >= 20.10, built-ins only.
+ * Exit: 0 no problems, 1 problems reported, 2 usage / unreadable input / no phase source /
+ * invalid phases:v1 table (lint errors on stderr, no stdout).
+ * Node >= 20.10, built-ins only, plus ./check-plan-phases.js.
  */
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-
-const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+const { lintPlanPhases } = require('./check-plan-phases.js');
 
 function gitEnv() {
   const env = Object.assign({}, process.env);
@@ -61,7 +62,8 @@ function parseArgs(argv) {
 
 function usage() {
   process.stderr.write(
-    'usage: node scripts/plan-phase-expand.js --repo <path> --plan <path>@<sha> --json [--directory <fleet-directory.json>] [--check-tasks <fleet-tasks.json>] [--plan-id <id>]\n'
+    'usage: node scripts/plan-phase-expand.js --repo <path> --plan <path>@<sha> --json [--directory <fleet-directory.json>] [--check-tasks <fleet-tasks.json>] [--plan-id <id>]\n' +
+    'phase source: <!-- phases:v1 --> table, else a legacy Owner column table\n'
   );
 }
 
@@ -111,46 +113,109 @@ function isSeparatorRow(cells) {
   return cells.every((cell) => /^:?-+:?$/.test(cell.replace(/\s/g, '')));
 }
 
-function extract(text) {
+function unfencedLines(text) {
   const lines = String(text).split(/\r?\n/);
   let fence = 0;
-  let inPhases = false;
-  let cur = null;
-  const phaseBlocks = [];
-  let v1 = false;
-  const unfenced = [];
+  const out = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (inPhases) {
-      if (/^`{3,}[ \t]*$/.test(line)) {
-        inPhases = false;
-        phaseBlocks.push(cur);
-        cur = null;
-      } else {
-        cur.lines.push({ n: i + 1, text: line });
-      }
-      continue;
-    }
     if (fence) {
       if (new RegExp('^`{' + fence + ',}[ \\t]*$').test(line)) fence = 0;
       continue;
     }
-    if (/^<!--\s*phases:v1\s*-->[ \t]*$/.test(line)) v1 = true;
     const opener = line.match(/^(`{3,})([^`]*)[ \t]*$/);
     if (opener) {
-      const ticks = opener[1].length;
-      const info = opener[2];
-      if (ticks === 3 && info === 'phases') {
-        inPhases = true;
-        cur = { lines: [] };
-        continue;
-      }
-      fence = ticks;
+      fence = opener[1].length;
       continue;
     }
-    unfenced.push(line);
+    out.push(line);
   }
-  return { phaseBlocks, v1, unfenced, unclosed: inPhases };
+  return out;
+}
+
+function isV1Start(line) {
+  return /^<!--\s*phases:v1\s*-->[ \t]*$/.test(line);
+}
+
+function outsideV1(lines) {
+  const out = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (!skipping && isV1Start(line)) {
+      skipping = true;
+      continue;
+    }
+    if (skipping) {
+      if (/<!--\s*\/phases\s*-->/.test(line)) skipping = false;
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+function parseV1Row(line) {
+  const trimmed = line.trim();
+  const inner = trimmed.slice(1, -1);
+  return inner.split('|').map((c) => c.trim());
+}
+
+function parseV1Phases(lines) {
+  let start = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (isV1Start(lines[i])) {
+      start = i;
+      break;
+    }
+  }
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/<!--\s*\/phases\s*-->/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  const body = [];
+  for (let i = start + 1; i < end; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.length > 0) body.push(trimmed);
+  }
+  const phases = [];
+  const edges = [];
+  for (let i = 2; i < body.length; i++) {
+    const cells = parseV1Row(body[i]);
+    const id = cells[0];
+    const size = cells[1];
+    const dependsOn = cells[2];
+    const title = cells[5];
+    if (dependsOn !== '-') {
+      const deps = dependsOn.split(',').map((d) => d.trim()).filter(Boolean);
+      for (const dep of deps) {
+        edges.push({
+          from: id,
+          type: 'data',
+          step: 'result',
+          output: 'result',
+          to_phase: dep,
+          to_task: null
+        });
+      }
+    }
+    phases.push({
+      id,
+      title,
+      size,
+      owner: null,
+      owner_text: null,
+      task: null,
+      task_opens: null,
+      cap_deadline: null,
+      target: null,
+      used_by: null,
+      conditional: null
+    });
+  }
+  return { phases, edges };
 }
 
 function memberAddress(member) {
@@ -161,26 +226,6 @@ function memberAddress(member) {
   if (typeof ns !== 'string' || typeof courier !== 'string' || typeof name !== 'string') return null;
   if (!ns || !courier || !name) return null;
   return ns + '/' + courier + '/' + name;
-}
-
-function resolveBlockOwner(raw, directory) {
-  if (raw == null || (typeof raw === 'string' && raw.trim() === '')) {
-    return { owner: null, owner_text: null, problem: 'owner_missing' };
-  }
-  if (typeof raw !== 'string') {
-    return { owner: null, owner_text: null, problem: 'owner_unresolved' };
-  }
-  const text = raw.trim();
-  const parts = text.split('/');
-  if (parts.length !== 3 || parts.some((part) => part === '')) {
-    return { owner: null, owner_text: text, problem: 'owner_unresolved' };
-  }
-  if (directory) {
-    const members = Array.isArray(directory.members) ? directory.members : [];
-    const known = members.some((member) => memberAddress(member) === text);
-    if (!known) return { owner: null, owner_text: text, problem: 'owner_unresolved' };
-  }
-  return { owner: text, owner_text: text, problem: null };
 }
 
 function resolveLegacyOwner(text, directory) {
@@ -212,273 +257,6 @@ function resolveLegacyOwner(text, directory) {
   }
   if (addrs.length === 1) return { owner: addrs[0], owner_text, problem: null };
   return { owner: null, owner_text, problem: 'owner_unresolved' };
-}
-
-function normalizeDep(dep) {
-  if (!dep || typeof dep !== 'object' || Array.isArray(dep)) return null;
-  if (typeof dep.output !== 'string' || dep.output.trim() === '') return null;
-  const phase = typeof dep.phase === 'string' && dep.phase.trim() !== '' ? dep.phase.trim() : null;
-  const task = typeof dep.task === 'string' && dep.task.trim() !== '' ? dep.task.trim() : null;
-  if ((phase && task) || (!phase && !task)) return null;
-  if (phase) return { phase, output: dep.output };
-  return { task, output: dep.output };
-}
-
-function rotateCycle(body) {
-  let min = 0;
-  for (let i = 1; i < body.length; i++) {
-    if (body[i] < body[min]) min = i;
-  }
-  return body.slice(min).concat(body.slice(0, min));
-}
-
-function findCycles(phaseIds, edges) {
-  const adj = new Map();
-  for (const id of phaseIds) adj.set(id, []);
-  for (const edge of edges) {
-    if (edge.to_phase && adj.has(edge.from) && adj.has(edge.to_phase)) {
-      adj.get(edge.from).push(edge.to_phase);
-    }
-  }
-  const color = new Map();
-  const stack = [];
-  const seen = new Set();
-  const found = [];
-  function dfs(node) {
-    color.set(node, 1);
-    stack.push(node);
-    for (const next of adj.get(node)) {
-      if (color.get(next) === 1) {
-        const start = stack.indexOf(next);
-        const body = stack.slice(start);
-        const rot = rotateCycle(body);
-        const key = rot.join('\0');
-        if (!seen.has(key)) {
-          seen.add(key);
-          found.push(rot);
-        }
-      } else if (color.get(next) !== 2) {
-        dfs(next);
-      }
-    }
-    stack.pop();
-    color.set(node, 2);
-  }
-  for (const id of phaseIds) {
-    if (!color.has(id)) dfs(id);
-  }
-  return found;
-}
-
-function nonEmpty(value) {
-  return typeof value === 'string' && value.trim() !== '' ? value : null;
-}
-
-function parsePhaseBlock(block, directory, taskIds) {
-  const phases = [];
-  const problems = [];
-  const edges = [];
-  const raws = [];
-  let any = false;
-  for (const line of block.lines) {
-    if (line.text.trim() === '') continue;
-    any = true;
-    let obj;
-    try {
-      obj = JSON.parse(line.text);
-    } catch (err) {
-      problems.push({
-        code: 'phase_block_invalid',
-        step: 'line:' + line.n,
-        explanation: 'invalid JSON: ' + err.message
-      });
-      continue;
-    }
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-      problems.push({
-        code: 'phase_block_invalid',
-        step: 'line:' + line.n,
-        explanation: 'phase line is not an object'
-      });
-      continue;
-    }
-    raws.push({ n: line.n, obj });
-  }
-  if (!any) {
-    problems.push({
-      code: 'phase_block_invalid',
-      step: null,
-      explanation: 'empty phases block'
-    });
-    return { phases, problems, edges };
-  }
-  const seen = new Set();
-  const items = [];
-  for (const raw of raws) {
-    const id = raw.obj.id;
-    if (typeof id !== 'string' || id.trim() === '') {
-      problems.push({
-        code: 'phase_block_invalid',
-        step: 'line:' + raw.n,
-        explanation: 'missing id'
-      });
-      continue;
-    }
-    if (seen.has(id)) {
-      problems.push({
-        code: 'phase_block_invalid',
-        step: id,
-        explanation: 'duplicate id ' + id
-      });
-      continue;
-    }
-    seen.add(id);
-    items.push(raw);
-  }
-  const ids = new Set(items.map((item) => item.obj.id));
-  for (const item of items) {
-    const obj = item.obj;
-    const id = obj.id;
-    const title = typeof obj.title === 'string' ? obj.title.trim() : '';
-    if (title === '') {
-      problems.push({
-        code: 'phase_block_invalid',
-        step: id,
-        explanation: 'empty title'
-      });
-    }
-    let size = null;
-    if (typeof obj.size !== 'string' || !SIZES.includes(obj.size)) {
-      problems.push({
-        code: 'size_invalid',
-        step: id,
-        explanation: 'size must be XS, S, M, L, or XL'
-      });
-    } else {
-      size = obj.size;
-    }
-    const own = resolveBlockOwner(Object.prototype.hasOwnProperty.call(obj, 'owner') ? obj.owner : null, directory);
-    if (own.problem === 'owner_missing') {
-      problems.push({ code: 'owner_missing', step: id, explanation: 'owner missing' });
-    } else if (own.problem === 'owner_unresolved') {
-      problems.push({
-        code: 'owner_unresolved',
-        step: id,
-        explanation: 'owner unresolved: ' + (own.owner_text == null ? '' : own.owner_text)
-      });
-    }
-    if (!Array.isArray(obj.deps)) {
-      problems.push({
-        code: 'phase_block_invalid',
-        step: id,
-        explanation: 'deps is not an array'
-      });
-    } else {
-      for (const dep of obj.deps) {
-        const norm = normalizeDep(dep);
-        if (!norm) {
-          problems.push({
-            code: 'dep_untyped',
-            step: id,
-            explanation: 'dependency must be an object with exactly one of phase or task and a non-empty output'
-          });
-          continue;
-        }
-        if (norm.phase) {
-          if (!ids.has(norm.phase)) {
-            problems.push({
-              code: 'dep_unknown_phase',
-              step: id,
-              explanation: 'unknown phase ' + norm.phase
-            });
-          }
-          edges.push({
-            from: id,
-            type: 'data',
-            step: 'result',
-            output: norm.output,
-            to_phase: norm.phase,
-            to_task: null
-          });
-        } else {
-          if (taskIds && !taskIds.has(norm.task)) {
-            problems.push({
-              code: 'dep_task_unknown',
-              step: id,
-              explanation: 'unknown task ' + norm.task
-            });
-          }
-          edges.push({
-            from: id,
-            type: 'data',
-            step: 'result',
-            output: norm.output,
-            to_phase: null,
-            to_task: norm.task
-          });
-        }
-      }
-    }
-    let conditional = null;
-    if (obj.conditional != null && obj.conditional !== '') {
-      if (typeof obj.conditional !== 'string' || !ids.has(obj.conditional)) {
-        problems.push({
-          code: 'dep_unknown_phase',
-          step: id,
-          explanation: 'conditional phase unknown: ' + String(obj.conditional)
-        });
-        conditional = typeof obj.conditional === 'string' ? obj.conditional : null;
-      } else {
-        conditional = obj.conditional;
-      }
-    }
-    const task = nonEmpty(obj.task);
-    const taskOpens = nonEmpty(obj.task_opens);
-    if (task == null && taskOpens == null) {
-      problems.push({
-        code: 'task_opens_missing',
-        step: id,
-        explanation: 'task is null and task_opens is missing'
-      });
-    }
-    const cap = nonEmpty(obj.cap_deadline);
-    if (cap == null) {
-      problems.push({
-        code: 'cap_deadline_missing',
-        step: id,
-        explanation: 'cap_deadline missing'
-      });
-    }
-    const used = nonEmpty(obj.used_by);
-    if (used == null) {
-      problems.push({
-        code: 'used_by_missing',
-        step: id,
-        explanation: 'used_by missing'
-      });
-    }
-    phases.push({
-      id,
-      title,
-      size,
-      owner: own.owner,
-      owner_text: own.owner_text,
-      task,
-      task_opens: taskOpens,
-      cap_deadline: cap,
-      target: nonEmpty(obj.target),
-      used_by: used,
-      conditional
-    });
-  }
-  for (const cycle of findCycles(phases.map((phase) => phase.id), edges)) {
-    problems.push({
-      code: 'dependency_cycle',
-      step: cycle[0],
-      explanation: cycle.join(' -> ') + ' -> ' + cycle[0]
-    });
-  }
-  return { phases, problems, edges };
 }
 
 function parseLegacy(lines, directory) {
@@ -545,6 +323,23 @@ function parseLegacy(lines, directory) {
   return null;
 }
 
+function legacyOwnerMap(lines, directory) {
+  const legacy = parseLegacy(lines, directory);
+  const map = new Map();
+  if (!legacy) return map;
+  for (const phase of legacy.phases) {
+    const problem = legacy.problems.find((item) =>
+      item.step === phase.id && (item.code === 'owner_missing' || item.code === 'owner_unresolved')
+    ) || null;
+    map.set(phase.id, {
+      owner: phase.owner,
+      owner_text: phase.owner_text,
+      problem
+    });
+  }
+  return map;
+}
+
 function isCancelled(state) {
   return state === 'cancelled' || state === 'canceled';
 }
@@ -561,20 +356,26 @@ function hasToken(note, id) {
   return re.test(note);
 }
 
-function checkTasks(phases, tasks, planId, notes, problems) {
+function checkTasks(phases, tasks, planId, notes, problems, source) {
   for (const phase of phases) {
-    if (!phase.owner) continue;
+    const v1 = source === 'phases_table';
+    if (v1) {
+      if (!phase.owner && phase.owner_text != null) continue;
+    } else if (!phase.owner) {
+      continue;
+    }
+    const matchAny = v1 && !phase.owner;
     const matching = [];
     for (const task of tasks) {
       if (!task || typeof task !== 'object') continue;
       const schedule = task.schedule;
       if (!schedule || typeof schedule !== 'object') continue;
       if (schedule.plan_ref !== planId || schedule.step !== phase.id) continue;
-      if (!assigneeMatches(task, phase.owner)) continue;
+      if (!matchAny && !assigneeMatches(task, phase.owner)) continue;
       matching.push(task);
     }
     if (matching.some((task) => !isCancelled(task.state))) continue;
-    if (phase.conditional) {
+    if (!matchAny && phase.conditional) {
       const cancelled = matching.filter((task) => isCancelled(task.state));
       if (cancelled.length) {
         const named = cancelled.some((task) => hasToken(task.cancel_note == null ? '' : String(task.cancel_note), phase.conditional));
@@ -597,7 +398,9 @@ function checkTasks(phases, tasks, planId, notes, problems) {
     problems.push({
       code: 'phase_task_missing',
       step: phase.id,
-      explanation: 'no task for ' + phase.owner + ' on plan ' + planId + ' step ' + phase.id
+      explanation: matchAny
+        ? 'no task on plan ' + planId + ' step ' + phase.id
+        : 'no task for ' + phase.owner + ' on plan ' + planId + ' step ' + phase.id
     });
   }
 }
@@ -608,14 +411,6 @@ function planIdFromText(text, planPath) {
   let base = path.basename(planPath);
   if (base.endsWith('.md')) base = base.slice(0, -3);
   return base.replace(/^\d{4}-\d{2}-\d{2}-/, '');
-}
-
-function taskIdSet(tasks) {
-  const ids = new Set();
-  for (const task of tasks) {
-    if (task && typeof task.task_id === 'string') ids.add(task.task_id);
-  }
-  return ids;
 }
 
 function main() {
@@ -667,36 +462,41 @@ function main() {
   }
   const bytes = git.stdout;
   const text = bytes.toString('utf8');
-  const extracted = extract(text);
-  if (extracted.unclosed) {
-    process.stderr.write('unclosed phases block\n');
-    process.exitCode = 2;
-    return;
-  }
-  if (extracted.phaseBlocks.length > 1) {
-    process.stderr.write('multiple phases blocks\n');
-    process.exitCode = 2;
-    return;
-  }
-  if (extracted.phaseBlocks.length === 0 && extracted.v1) {
-    process.stderr.write('phases:v1 table: use scripts/plan-to-tasks.js --coverage\n');
-    process.exitCode = 2;
-    return;
-  }
+  const lines = unfencedLines(text);
   const planId = args.planId || planIdFromText(text, args.planPath);
   const notes = [];
   let source;
   let phases;
   let problems;
   let edges;
-  if (extracted.phaseBlocks.length === 1) {
-    source = 'phases_block';
-    const parsed = parsePhaseBlock(extracted.phaseBlocks[0], directory, tasks ? taskIdSet(tasks) : null);
+  if (lines.some((line) => isV1Start(line))) {
+    const errors = lintPlanPhases(lines.join('\n'));
+    if (errors.length > 0) {
+      for (const e of errors) process.stderr.write(e + '\n');
+      process.exitCode = 2;
+      return;
+    }
+    const parsed = parseV1Phases(lines);
+    const owners = legacyOwnerMap(outsideV1(lines), directory);
+    problems = [];
+    for (const phase of parsed.phases) {
+      const hit = owners.get(phase.id);
+      if (!hit) continue;
+      phase.owner = hit.owner;
+      phase.owner_text = hit.owner_text;
+      if (hit.problem) {
+        problems.push({
+          code: hit.problem.code,
+          step: phase.id,
+          explanation: hit.problem.explanation
+        });
+      }
+    }
+    source = 'phases_table';
     phases = parsed.phases;
-    problems = parsed.problems;
     edges = parsed.edges;
   } else {
-    const legacy = parseLegacy(extracted.unfenced, directory);
+    const legacy = parseLegacy(lines, directory);
     if (!legacy) {
       process.stderr.write('no phase source\n');
       process.exitCode = 2;
@@ -712,7 +512,7 @@ function main() {
       detail: 'parsed legacy ownership table'
     });
   }
-  if (tasks) checkTasks(phases, tasks, planId, notes, problems);
+  if (tasks) checkTasks(phases, tasks, planId, notes, problems, source);
   const doc = {
     schema: 'autopilot.plan-phases/1',
     plan: {

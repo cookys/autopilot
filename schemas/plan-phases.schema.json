@@ -7,7 +7,7 @@
   "properties": {
     "schema": { "const": "autopilot.plan-phases/1" },
     "plan": { "$ref": "#/$defs/plan" },
-    "source": { "enum": ["phases_block", "legacy_table"] },
+    "source": { "enum": ["phases_table", "legacy_table"] },
     "notes": {
       "type": "array",
       "items": { "$ref": "#/$defs/note" }
@@ -86,17 +86,8 @@
         "code": {
           "enum": [
             "phase_block_invalid",
-            "size_invalid",
             "owner_missing",
             "owner_unresolved",
-            "dep_untyped",
-            "dep_unknown_phase",
-            "dep_task_unknown",
-            "dependency_cycle",
-            "task_opens_missing",
-            "cap_deadline_missing",
-            "used_by_missing",
-            "conditional_verdict_missing",
             "phase_task_missing"
           ]
         },

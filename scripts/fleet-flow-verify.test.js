@@ -2,6 +2,7 @@
 require('./lib/test-git-env.js');
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { test } = require('node:test');
 const fs = require('fs');
 const os = require('os');
@@ -44,14 +45,33 @@ for (const c of cases.cases) {
       assert.equal(j.task, 'T-1');
       assert.equal(j.mode, argOf(built.argv, '--mode'));
       assert.equal(j.allowed, built.expect.allowed);
-      assert.equal(j.rows.length, 8);
-      assert.ok(j.plan_blob === null || /^[0-9a-f]{64}$/.test(j.plan_blob));
+      assert.equal(j.rows.length, built.argv.includes('--row') ? 1 : 8);
+      assert.ok(j.plan_blob === null || /^[^@\s]+@[0-9a-f]{40}$/.test(j.plan_blob));
+      assert.ok(j.plan_sha256 === null || /^[0-9a-f]{64}$/.test(j.plan_sha256));
+      if (j.plan_blob !== null) assert.match(j.plan_sha256, /^[0-9a-f]{64}$/);
+      if (c.name === 'plan-first-green' || c.name === 'row2-repaired') {
+        const tip = gitOut(repo, ['rev-parse', 'HEAD^2']);
+        const plan = gitOut(repo, ['ls-tree', '-r', '--name-only', tip]).split('\n').find((p) => p.endsWith('2026-01-01-x.md'));
+        const env = { ...process.env };
+        for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[k];
+        const raw = spawnSync('git', ['cat-file', 'blob', `${tip}:${plan}`], {
+          cwd: repo,
+          env,
+          encoding: 'buffer',
+        });
+        assert.equal(raw.status, 0);
+        assert.equal(j.plan_blob, `${plan}@${tip}`);
+        assert.equal(j.plan_sha256, crypto.createHash('sha256').update(raw.stdout).digest('hex'));
+      }
       const noted = j.rows.filter((row) => row.status === 'fail' || row.status === 'warn');
       assert.equal(j.findings.length, noted.length);
       for (const [k, v] of Object.entries(built.expect.rows)) {
         const row = j.rows.find((x) => x.row === Number(k));
         assert.equal(row.status, v[0]);
         assert.equal(row.code, v[1]);
+        if (built.expect.detail && built.expect.detail[k] !== undefined) {
+          assert.equal(row.detail, built.expect.detail[k]);
+        }
       }
       assert.equal(gitOut(repo, ['rev-parse', 'HEAD']), head);
       assert.equal(gitOut(repo, ['status', '--porcelain']), porcelain);
@@ -60,6 +80,19 @@ for (const c of cases.cases) {
     }
   });
 }
+
+test('unknown mode exits 2', () => {
+  const r = spawnSync(process.execPath, [
+    path.join(__dirname, 'fleet-flow-verify.js'),
+    '--repo', os.tmpdir(),
+    '--task', 'T-1',
+    '--size', 'M',
+    '--mode', 'sideways',
+    '--target', 'develop',
+    '--receipts', os.tmpdir(),
+  ], { encoding: 'utf8' });
+  assert.equal(r.status, 2);
+});
 
 test('size tags', () => {
   for (const row of tags) {

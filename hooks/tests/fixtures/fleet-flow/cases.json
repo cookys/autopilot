@@ -233,7 +233,7 @@
       "expect": {
         "exit": 1,
         "allowed": false,
-        "rows": { "1": ["pass", "ok"], "5": ["fail", "merge_not_reviewed_tip"], "6": ["skip", "skip"] }
+        "rows": { "1": ["pass", "ok"], "5": ["fail", "merge_not_reviewed_tip"], "6": ["fail", "qc_outcome_refused"] }
       }
     },
     {
@@ -337,6 +337,41 @@
       "scenario": "urgent-finish",
       "mutations": ["other-head"],
       "expect": { "exit": 0, "allowed": true, "rows": { "7": ["warn", "urgent_review_invalid"] } }
+    },
+    {
+      "name": "finish-unmerged-row6",
+      "scenario": "m-premerge",
+      "mutations": ["as-finish", "row-6"],
+      "expect": {
+        "exit": 1,
+        "allowed": false,
+        "rows": { "6": ["fail", "qc_outcome_refused"] },
+        "detail": { "6": "no merge selected" }
+      }
+    },
+    {
+      "name": "post-head-advanced",
+      "scenario": "m-finish",
+      "mutations": ["post-head-advanced"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "3": ["pass", "ok"] } }
+    },
+    {
+      "name": "post-head-off-history",
+      "scenario": "m-finish",
+      "mutations": ["post-head-off-history"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "3": ["fail", "code_review_ruling_unresolvable"] } }
+    },
+    {
+      "name": "post-head-non-pm",
+      "scenario": "m-finish",
+      "mutations": ["post-head-non-pm"],
+      "expect": { "exit": 1, "allowed": false, "rows": { "3": ["fail", "code_review_ruling_unresolvable"] } }
+    },
+    {
+      "name": "urgent-fix-then-ship",
+      "scenario": "urgent-finish",
+      "mutations": ["fix-then-ship"],
+      "expect": { "exit": 0, "allowed": true, "rows": { "7": ["pass", "ok"] } }
     }
   ]
 }

@@ -231,7 +231,7 @@ function build(name, outdir) {
     mode: null,
     planMode: sc.plan === 'late' ? 'first' : sc.plan,
     includePlan: sc.plan === 'sha', noUsed: false, qc: !!merge,
-    forceTip: false, tipArg: null, forceMerge: false, mergeArg: null, planAt: null,
+    forceTip: false, tipArg: null, forceMerge: false, mergeArg: null, planAt: null, row: null,
   };
 
   function rewriteMerge(fleet, qc) {
@@ -344,6 +344,7 @@ function build(name, outdir) {
       rec.chain = chain;
       fs.writeFileSync(recPath, JSON.stringify(rec));
     } else if (m === 'as-finish') ctx.mode = 'finish';
+    else if (m === 'row-6') ctx.row = '6';
     else if (m === 'wrong-merge') {
       ctx.forceMerge = true;
       ctx.mergeArg = baseSha;
@@ -383,7 +384,7 @@ function build(name, outdir) {
       git(repo, ['merge', '--no-ff', '--allow-unrelated-histories', sideMerge, '-m', 'integrate side\n']);
       git(repo, ['update-ref', 'refs/remotes/origin/develop', git(repo, ['rev-parse', 'HEAD']).trim()]);
       git(repo, ['branch', '-D', 'side']);
-    } else if (m === 'blocker') {
+    } else if (m === 'blocker' || m === 'ruling-invented' || m === 'ruling-non-pm' || m === 'ruling-other-task' || m === 'ruling-other-sha') {
       const v2 = PLAN + 'repaired\n';
       writePlanReview(path.join(receipts, 'plan-review'), {
         planBody: PLAN,
@@ -403,27 +404,62 @@ function build(name, outdir) {
       git(repo, ['update-ref', 'refs/remotes/origin/develop', ctx.merge]);
       if (old && fs.existsSync(qcFile(repo, old))) fs.rmSync(qcFile(repo, old));
       writeQc(repo, ctx.merge);
-      const hex = sha(v2);
-      fs.writeFileSync(path.join(receipts, 'task_result.txt'), `Ruling: R-1\nUsed: e2e ${ctx.merge}\n`);
+      const hex = m === 'ruling-other-sha' ? 'ab'.repeat(32) : sha(v2);
+      const pointed = m === 'ruling-invented' ? 'R-MISSING' : 'R-1';
+      const taskId = m === 'ruling-other-task' ? 'T-OTHER' : TASK;
+      fs.writeFileSync(path.join(receipts, 'task_result.txt'), `Ruling: ${pointed}\nUsed: e2e ${ctx.merge}\n`);
       fs.writeFileSync(path.join(receipts, 'rulings.json'), JSON.stringify([{
-        id: 'R-1', sender_is_pm: true, body: `Authorize: ${TASK} ${hex}\n`,
+        id: 'R-1', sender_is_pm: m !== 'ruling-non-pm', body: `Authorize: ${taskId} ${hex}\n`,
       }]));
       const p1 = git(repo, ['log', '-1', '--format=%P', ctx.merge]).trim().split(/\s+/)[0];
       const pb = git(repo, ['merge-base', p1, ctx.tip]).trim();
       fs.rmSync(path.join(receipts, 'code-review'), { recursive: true, force: true });
       writeLedger(path.join(receipts, 'code-review'), repo, 'impl', pb, ctx.tip);
-    } else if (m === 'blocker-unchanged' || m === 'ruling-invented' || m === 'ruling-non-pm' || m === 'ruling-other-task' || m === 'ruling-other-sha') {
+    } else if (m === 'blocker-unchanged') {
       writePlanReview(path.join(receipts, 'plan-review'), {
         findings: [{ id: 'b1', disposition: 'accepted_blocker' }],
       });
-      const hex = (m === 'blocker-unchanged') ? sha(PLAN) : (m === 'ruling-other-sha' ? 'ab'.repeat(32) : sha(PLAN + 'repaired\n'));
-      const pointed = m === 'ruling-invented' ? 'R-MISSING' : 'R-1';
-      fs.writeFileSync(path.join(receipts, 'task_result.txt'), `Ruling: ${pointed}\nUsed: e2e ${ctx.merge}\n`);
+      fs.writeFileSync(path.join(receipts, 'task_result.txt'), `Ruling: R-1\nUsed: e2e ${ctx.merge}\n`);
       fs.writeFileSync(path.join(receipts, 'rulings.json'), JSON.stringify([{
-        id: 'R-1',
-        sender_is_pm: m !== 'ruling-non-pm',
-        body: `Authorize: ${m === 'ruling-other-task' ? 'T-OTHER' : TASK} ${hex}\n`,
+        id: 'R-1', sender_is_pm: true, body: `Authorize: ${TASK} ${sha(PLAN)}\n`,
       }]));
+    } else if (m === 'post-head-advanced' || m === 'post-head-off-history' || m === 'post-head-non-pm') {
+      const pin = m === 'post-head-off-history' ? ctx.tip : baseSha;
+      fs.writeFileSync(path.join(receipts, 'code-review', 'post-head-ledger.json'), JSON.stringify({
+        schema: 'post-head-ledger/1', phase: 'impl', reviewed_head: ctx.tip, ruling: 'R-PH', commits: [],
+      }));
+      fs.writeFileSync(path.join(receipts, 'task_result.txt'), `Ruling: R-PH\nUsed: e2e ${ctx.merge}\n`);
+      fs.writeFileSync(path.join(receipts, 'rulings.json'), JSON.stringify([{
+        id: 'R-PH', sender_is_pm: m !== 'post-head-non-pm', body: `Authorize: ${TASK} ${pin}\n`,
+      }]));
+      fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'x\n');
+      git(repo, ['add', 'unrelated.txt']);
+      git(repo, ['commit', '-m', 'unrelated']);
+      git(repo, ['update-ref', 'refs/remotes/origin/develop', git(repo, ['rev-parse', 'HEAD']).trim()]);
+    } else if (m === 'fix-then-ship') {
+      const dir = path.join(receipts, 'code-review');
+      const gd = path.join(dir, 'review-impl', 'g1');
+      const finding = { id: 'f1', severity: 'Major', text: 'a real defect', seat: 's0' };
+      fs.writeFileSync(path.join(gd, 'findings.json'), JSON.stringify({ findings: [finding] }));
+      fs.writeFileSync(path.join(gd, 'dispositions.json'), JSON.stringify({
+        findings: [{ id: 'f1', disposition: 'verified', rationale: 'confirmed on the diff' }],
+      }));
+      fs.writeFileSync(path.join(gd, 'seat-s0.json'), JSON.stringify({
+        status: 'reviewed', verdict: 'FIX-THEN-SHIP', findings: 'Major: a real defect',
+      }));
+      const h = (f) => sha(fs.readFileSync(path.join(gd, f)));
+      const chainPath = path.join(dir, 'review-impl', 'chain.json');
+      const chain = JSON.parse(fs.readFileSync(chainPath, 'utf8'));
+      chain[0].dispositions_sha256 = h('dispositions.json');
+      chain[0].findings_sha256 = h('findings.json');
+      chain[0].seat_artifact_sha256.s0 = h('seat-s0.json');
+      fs.writeFileSync(chainPath, JSON.stringify(chain));
+      const recPath = path.join(dir, 'receipt-impl.json');
+      const rec = JSON.parse(fs.readFileSync(recPath, 'utf8'));
+      rec.chain = chain;
+      rec.verdict = 'FIX-THEN-SHIP';
+      rec.open_findings = [{ id: 'f1', severity: 'Major', disposition: 'verified' }];
+      fs.writeFileSync(recPath, JSON.stringify(rec));
     } else throw new Error('unknown mutation ' + m);
   }
 
@@ -438,6 +474,7 @@ function build(name, outdir) {
   if (ctx.forceMerge) argv.push('--merge', ctx.mergeArg || ctx.merge);
   if (ctx.planMode === 'first') argv.push('--plan', 'plan-first');
   else if (ctx.planMode === 'sha' && ctx.includePlan) argv.push('--plan', `${ctx.planRel}@${ctx.planAt || ctx.tip}`);
+  if (ctx.row) argv.push('--row', ctx.row);
   argv.push('--receipts', receipts, '--json');
   return { argv, env: {}, expect: spec.expect };
 }

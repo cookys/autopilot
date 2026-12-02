@@ -1409,5 +1409,30 @@ mkdir -p "$PF_L"
 PF2=$(node "$SCRIPT" --ledger "$PF_L" --phase pf --branch "$PF_HEAD" --phase-base "$PF_BASE" --repo-root "$PF_REPO" --post-finish 2>&1); PF2_RC=$?
 assert_exit_code "$PF2_RC" "1" "post-finish: empty bundle is red"
 
+# FIX-THEN-SHIP ledger: refused without --post-finish, accepted with it.
+PFF_L="$TEST_TMP/pff-ledger"
+rm -rf "$PFF_L"
+mkdir -p "$PFF_L/review-pf/g1"
+PFF_SHA=$(git -C "$PF_REPO" diff "$PF_BASE" "$PF_HEAD" | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')
+printf '%s\n' "{\"base\":\"$PF_BASE\",\"head\":\"$PF_HEAD\",\"diff_sha256\":\"$PFF_SHA\"}" > "$PFF_L/review-pf/g1/range.json"
+printf '%s\n' '{"findings":[{"id":"f1","severity":"Major","text":"a real defect","seat":"s0"}]}' > "$PFF_L/review-pf/g1/findings.json"
+printf '%s\n' '{"findings":[{"id":"f1","disposition":"verified","rationale":"confirmed on the diff"}]}' > "$PFF_L/review-pf/g1/dispositions.json"
+printf '%s\n' '{"status":"reviewed","verdict":"FIX-THEN-SHIP","findings":"Major: a real defect"}' > "$PFF_L/review-pf/g1/seat-s0.json"
+FFH=$( { sha256sum "$PFF_L/review-pf/g1/findings.json" 2>/dev/null || shasum -a 256 "$PFF_L/review-pf/g1/findings.json"; } | awk '{print $1}')
+FDH=$( { sha256sum "$PFF_L/review-pf/g1/dispositions.json" 2>/dev/null || shasum -a 256 "$PFF_L/review-pf/g1/dispositions.json"; } | awk '{print $1}')
+FSH=$( { sha256sum "$PFF_L/review-pf/g1/seat-s0.json" 2>/dev/null || shasum -a 256 "$PFF_L/review-pf/g1/seat-s0.json"; } | awk '{print $1}')
+node -e '
+const fs=require("fs");
+const [base,head,fh,dh,sh,ledger]=process.argv.slice(1);
+const entry={generation:1,base,head,status:"finalized",implementer_engine:"claude-sonnet-5",seats:[{id:"s0",status:"reviewed",engine:"gpt-5"}],dispositions_sha256:dh,findings_sha256:fh,seat_artifact_sha256:{s0:sh}};
+const open=[{id:"f1",severity:"Major",disposition:"verified"}];
+fs.writeFileSync(ledger+"/review-pf/chain.json", JSON.stringify([entry]));
+fs.writeFileSync(ledger+"/receipt-pf.json", JSON.stringify({kind:"review",phase:"pf",branch:head,phase_base_sha:base,chain:[entry],verdict:"FIX-THEN-SHIP",open_findings:open,resolved_from:"test",written_at:"2026-11-04T00:00:00Z"}));
+' "$PF_BASE" "$PF_HEAD" "$FFH" "$FDH" "$FSH" "$PFF_L"
+PFF_NO=$(node "$SCRIPT" --ledger "$PFF_L" --phase pf --branch "$PF_HEAD" --phase-base "$PF_BASE" --repo-root "$PF_REPO" 2>&1); PFF_NO_RC=$?
+assert_exit_code "$PFF_NO_RC" "1" "post-finish: FIX-THEN-SHIP without the flag is refused"
+PFF_YES=$(node "$SCRIPT" --ledger "$PFF_L" --phase pf --branch "$PF_HEAD" --phase-base "$PF_BASE" --repo-root "$PF_REPO" --post-finish 2>&1); PFF_YES_RC=$?
+assert_exit_code "$PFF_YES_RC" "0" "post-finish: FIX-THEN-SHIP with the flag is accepted"
+
 finalize_test
 

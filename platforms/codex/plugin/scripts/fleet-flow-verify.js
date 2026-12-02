@@ -127,6 +127,7 @@ function main() {
     mode: flags.mode || null,
     allowed: false,
     plan_blob: null,
+    plan_sha256: null,
     rows: [],
     findings: [],
   };
@@ -380,7 +381,7 @@ function main() {
       }
       const blob = blobHash(tip, planRel);
       if (!blob) return { blob: null, fail: ['plan_blob_missing', planRel] };
-      return { blob, fail: null };
+      return { blob, rel: planRel, commit: tip, fail: null };
     }
     const at = flags.plan.lastIndexOf('@');
     if (at <= 0) die('bad --plan');
@@ -389,7 +390,14 @@ function main() {
     if (!validRel(rel) || !/^[0-9a-fA-F]{7,40}$/.test(sha)) die('bad --plan');
     const blob = blobHash(sha, rel);
     if (!blob) return { blob: null, fail: ['plan_blob_missing', rel] };
-    return { blob, fail: null };
+    return { blob, rel, commit: rev(repo, sha), fail: null };
+  }
+
+  function publishPlan(rel, commit, contentSha) {
+    const full = commit ? rev(repo, commit) : null;
+    if (!full || !rel || !contentSha) return;
+    out.plan_blob = `${rel}@${full}`;
+    out.plan_sha256 = contentSha;
   }
 
   function readTaskResult() {
@@ -455,7 +463,7 @@ function main() {
   const s2 = policySkip(2);
   let plan = { blob: null, fail: null };
   if ((emit(1) && !s1) || (emit(2) && !s2)) plan = computePlan();
-  if (plan.blob) out.plan_blob = plan.blob;
+  if (plan.blob) publishPlan(plan.rel, plan.commit, plan.blob);
 
   if (emit(1)) {
     const ev = eventOf(1);
@@ -538,9 +546,9 @@ function main() {
         const span = linesOf(git(repo, ['rev-list', `${b}..${tip}`])) || [];
         candidates.push(...span);
       }
-      const bound = candidates.some((c) => blobHash(c, planRel) === auth.hex);
+      const bound = candidates.find((c) => blobHash(c, planRel) === auth.hex);
       if (!bound) return ['fail', 'plan_review_ruling_unresolvable', 'sha'];
-      out.plan_blob = auth.hex;
+      publishPlan(planRel, bound, auth.hex);
       return ['pass', 'ok', 'ok'];
     }
     if (artifact.verdict !== 'READY' && artifact.verdict !== 'CONDITIONAL') {
@@ -551,12 +559,12 @@ function main() {
     if (flags.plan === 'plan-first') {
       const b = phaseBase();
       const span = b && tip ? (linesOf(git(repo, ['rev-list', `${b}..${tip}`])) || []) : [];
-      const hit = span.some((c) => blobHash(c, planRel) === reviewed);
+      const hit = span.find((c) => blobHash(c, planRel) === reviewed);
       if (!hit) return ['fail', 'plan_review_required', 'plan-first blob'];
-      out.plan_blob = reviewed;
+      publishPlan(planRel, hit, reviewed);
       return ['pass', 'ok', 'ok'];
     }
-    if (out.plan_blob === reviewed) return ['pass', 'ok', 'ok'];
+    if (out.plan_sha256 === reviewed) return ['pass', 'ok', 'ok'];
     return ['fail', 'plan_review_required', `verdict ${artifact.verdict}`];
   }
 
@@ -611,7 +619,6 @@ function main() {
       args.push('--phase', phase);
       if (names.includes('post-head-ledger.json')) {
         const ph = path.join(dir, 'post-head-ledger.json');
-        args.push('--post-head-ledger', ph, '--post-head-target', flags.target);
         let rulingId;
         try { rulingId = JSON.parse(fs.readFileSync(ph, 'utf8')).ruling; }
         catch (e) { return ['fail', 'code_review_receipt_missing', e.message]; }
@@ -619,10 +626,13 @@ function main() {
         const id = typeof rulingId === 'string' && rulingId ? rulingId : pointed;
         if (!id || (pointed && pointed !== id)) return ['fail', 'code_review_ruling_unresolvable', 'pointer'];
         const auth = authorize(id);
-        const targetSha = rev(repo, flags.target);
-        if (!auth.hex || !targetSha || auth.hex !== targetSha.toLowerCase()) {
-          return ['fail', 'code_review_ruling_unresolvable', auth.hex ? 'sha' : (auth.code || 'ruling')];
+        if (!auth.hex) return ['fail', 'code_review_ruling_unresolvable', auth.code || 'ruling'];
+        const pinned = rev(repo, auth.hex);
+        const history = pinned ? linesOf(git(repo, ['rev-list', '--first-parent', target])) : null;
+        if (!pinned || !history || !history.includes(pinned)) {
+          return ['fail', 'code_review_ruling_unresolvable', 'sha'];
         }
+        args.push('--post-head-ledger', ph, '--post-head-target', pinned);
       }
     }
     const r = runNode(args);
@@ -669,7 +679,7 @@ function main() {
     const ev = eventOf(6);
     const sk = policySkip(6);
     if (sk) add(6, 'skip', 'skip', sk, ev);
-    else if (ensureRow5().status !== 'pass') add(6, 'skip', 'skip', 'no merge selected', ev);
+    else if (ensureRow5().status !== 'pass') add(6, 'fail', 'qc_outcome_refused', 'no merge selected', ev);
     else add(6, ...row6(), ev);
   }
 

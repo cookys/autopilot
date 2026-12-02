@@ -442,6 +442,11 @@ export function liveTick($: EngineInterface): Promise<void> {
   return refresh($)
 }
 async function fleetTick($: EngineInterface): Promise<void> {
+  const paneOpenNow = bandExpand.expanded ? 1 : 0
+  if (paneOpenWritten !== paneOpenNow) {
+    paneOpenWritten = paneOpenNow
+    void update($, PANE_OPEN, () => paneOpenNow).catch(() => undefined)
+  }
   const nowMs = await $.clock.now()
   await consoleTick($).catch(() => undefined) // the console mode and its snapshot (below); the tick is the only place either is read
   await readMeterPack($).catch(() => { meterPack = null })
@@ -461,6 +466,11 @@ let shellRoom: { rows: RoomRow[]; raw: string } = { rows: [], raw: '' }
 let shellBaseline: number | undefined // the newest roundtable seq when the shell opened (✦ counts what came after); undefined = taken at the next read
 let panelOpenWrittenMs = -Infinity
 const PANEL_OPEN = atom({ plugin: 'autopilot', key: 'panel_open_at_ms' } as const, 0)
+// Fleet 01M8W0SR37: the person's last pane choice (1 open, 0 closed), written on change from liveTick and
+// read by startLive. The pane is still never opened on its own — this only restores what a person last
+// left open across a session restart or a plugin reload; the band's i and /live-pane stay the ways to open it.
+export const PANE_OPEN = atom({ plugin: 'autopilot', key: 'live_pane_open' } as const, 0)
+let paneOpenWritten = -1
 const ROOM_RE = /^[a-z0-9-]+$/
 const MAX_ROOM_BYTES = 2_000_000 // a longer log keeps the last read (the roundtable pane reads it whole; the band does not)
 // the newest room's log text, '' when there is none. The rooms directory is the roundtable mod's: AUTOPILOT_ROOMS_DIR, else HOME/.autopilot/rooms.
@@ -2287,6 +2297,30 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
   void $.ui.invalidate('ui.render')
 }
 
+// Fleet 01M8W0SR37: /reload-plugins re-runs `register` but not `session.start`, so the live mod's
+// session-scoped setup (the /live-pane command registration, the tick timer) stays lost and the mod
+// looks dead (`Unknown command`, no band). register() re-arms the start (resetLiveStart) and the first
+// hook that reaches the live mod re-runs startLive once — but only then: before the first start,
+// session.start owns the start, and an eager start from a render would kick an extra fetch and reset
+// in-flight band state (G33a, P8 pin this). A plugin reload that re-registers nothing (no hook ever
+// fires) is out of the mod's reach — the revive path covers that.
+let liveStarted = false
+let liveRearmed = false
+export function resetLiveStart(): void {
+  if (liveStarted) liveRearmed = true
+}
+export async function ensureLiveStart($: EngineInterface): Promise<void> {
+  if (!liveRearmed) return
+  liveRearmed = false
+  liveStarted = true
+  await startLive($)
+}
+export async function sessionStart($: EngineInterface): Promise<void> {
+  liveStarted = true
+  liveRearmed = false
+  await startLive($)
+}
+
 // the live mod's session start. A function of its own because Claude Code refuses a second matcher-less `session.start` hook in one plugin: the composed module
 // (mods/register.ts) registers the one hook and calls this and the viewer's start; the live mod's own tests use `register` below, which hooks it alone.
 export async function startLive($: EngineInterface): Promise<void> {
@@ -2308,6 +2342,9 @@ export async function startLive($: EngineInterface): Promise<void> {
   askPaneExpanded = false
   askPaneFocus = false
   markPaneClosed()
+  // Fleet 01M8W0SR37: the person had the pane open when this session (or the plugin) last went away —
+  // restore that choice. markPaneClosed above reset the in-memory state; a stored 1 re-opens it.
+  if ((await read($, PANE_OPEN)) === 1) markPaneOpen()
   panePlacementEpoch = 0
   pageView = {}
   const savedStyle = await $.store.get('decide.style').catch(() => undefined)
@@ -2352,6 +2389,7 @@ export async function startLive($: EngineInterface): Promise<void> {
 export function registerLive(on: Parameters<Register>[0]): void {
   // /live-pane: the pane is never opened on its own (plan B); this and the band's i and slots are the ways to open it
   on('command.run', { command: 'live-pane' }, async ($) => {
+    await ensureLiveStart($) // a plugin reload lands here without a session.start: re-init first
     bandExpand = { ...bandExpand, expanded: true, manualExpanded: true }
     markPaneOpen()
     await openPane($)
@@ -2425,6 +2463,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    await ensureLiveStart($) // a plugin reload lands here without a session.start: re-init first
     shellOn = false
     if (e.props.hasSurvey) return next(e)
     const legacyTabs = (e.props as { legacyTabs?: boolean }).legacyTabs === true
@@ -3350,7 +3389,7 @@ export async function readTerminalColour($: any): Promise<void> {
 export const register: Register = on => {
   registerLive(on)
   on('session.start', async ($, e, next) => {
-    await startLive($)
+    await sessionStart($)
     return next(e)
   })
 }

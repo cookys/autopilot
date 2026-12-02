@@ -72,9 +72,11 @@ test('t1 >= t2 is named once in warnings; thresholds are not changed', () => {
   assert.deepStrictEqual(read({ context_budget: { t1: 200_000, t2: 0 } }).warnings, []);
 });
 
-test('unreachableT2Warning: only an env-set t2 past the compaction point of a <200k window', () => {
+test('unreachableT2Warning: only an env-set t2 past the compaction point of a <=200k window', () => {
   const w = unreachableT2Warning({ envT2: true, t2: 150_000 }, 150_000); // point = 117k
   assert.match(w, /t2 150k is past the compaction point 117k/);
+  assert.match(unreachableT2Warning({ envT2: true, t2: 180_000 }, 200_000), /past the compaction point 167k/);
+  assert.strictEqual(unreachableT2Warning({ envT2: true, t2: 160_000 }, 200_000), null);
   // negative controls
   assert.strictEqual(unreachableT2Warning({ envT2: true, t2: 100_000 }, 150_000), null); // before the point
   assert.strictEqual(unreachableT2Warning({ envT2: false, t2: 150_000 }, 150_000), null); // default scales down

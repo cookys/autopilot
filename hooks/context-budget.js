@@ -25,7 +25,8 @@
  *    (what the session holds that is not yet in the repo, where it goes, then /handoff). The first fire
  *    per tier and cycle is recorded in the state file (`landFire`); hooks/context-land-gate.js (Stop)
  *    blocks stopping, at most twice per fire, until a handoff newer than the fire exists. The resident
- *    seat keeps the state-file wording and is never gated. For T2 to remind BEFORE compaction,
+ *    seat keeps the state-file wording and is never gated. For a known window
+ *    T2 = compaction window x t2_ratio, capped at that window - 33000 - 50000 (env T2 wins). For T2 to remind BEFORE compaction,
  *    t2 + gap <= window - 33000 (session-start warns otherwise).
  *  - Re-reminder throttle is per TOKEN STEP, not per call: a tier refires only after context
  *    grew >= step (default 50000; config context_budget.step / env AUTOPILOT_CONTEXT_BUDGET_STEP)

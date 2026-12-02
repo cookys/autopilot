@@ -574,15 +574,22 @@ function runStatusCli(argv, {
   }
   if (sub === 'runs') {
     const { applySelectors } = require('./runs-fields');
-    const selected = applySelectors(collectRuns({ enrichCap, env, project: selectors.project.value }), {
+    const collected = collectRuns({ enrichCap, env, project: selectors.project.value });
+    // An array expando: neither JSON.stringify nor a filtering selector keeps it, so it is read before both.
+    const runsDirError = collected.runs_dir_error;
+    const selected = applySelectors(collected, {
       project: selectors.project.value,
       root: selectors.root.value,
       since: selectors.since.value,
     });
     const runs = Array.isArray(selected) ? selected : selected.runs;
+    if (runsDirError) runs.runs_dir_error = runsDirError;
     if (json) {
       const body = tree ? runsTree(runs) : selected;
-      stdout.write(`${JSON.stringify(tree && !Array.isArray(selected) ? { ...selected, runs: body } : body, null, 2)}\n`);
+      let out = tree && !Array.isArray(selected) ? { ...selected, runs: body } : body;
+      // Only on a failure does the flat array become an object, so the reason can be carried.
+      if (runsDirError) out = { ...(Array.isArray(selected) ? {} : selected), runs: tree ? body : runs, runs_dir_error: runsDirError };
+      stdout.write(`${JSON.stringify(out, null, 2)}\n`);
     } else if (tree) runsTreeHuman(runsTree(runs), stdout);
     else runsHuman(runs, stdout);
     return 0;

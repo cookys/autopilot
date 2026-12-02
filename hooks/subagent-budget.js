@@ -13,7 +13,8 @@
  * (path, size, mtimeMs) and the card pointers, both under the live-state dir.
  *
  * LANE KEY: first of the brief's first 5 lines matching `Lane: <slug>`; else the Agent `description`, first line, trimmed,
- * lower-cased; else no lane (counts only toward the root total). A transcript's lane uses the same rule on its first user
+ * lower-cased; else no lane (counts only toward the root total). A single-line `Engine: x | Role: y | Lane: z` header
+ * is read per `|` segment. A transcript's lane uses the same rule on its first user
  * message, then the nearest ancestor's (meta.json parentAgentId chain, at most 8 hops) brief Lane:, then `description` in
  * agent-<id>.meta.json. A brief with no Lane: from a subagent dispatcher joins that dispatcher's lane. Nested transcripts
  * (spawnDepth >= 2) add turns to their lane but take no dispatch slot (COUNT_NESTED_DISPATCHES=false, decided by owner card d-53cf611a). `Role: reviewer` in the first 5 lines excludes a brief
@@ -78,8 +79,8 @@ const REVIEWER_RE = /^Role:[ \t]*reviewer[ \t]*$/;
 const ACK_RE = /^Budget-Ack:[ \t]*(.*)$/;
 const CLAUDE_BUDGET_RE = /^Claude-Budget:[ \t]*(.+)$/;
 const ACK_MIN_REASON = 8;
-// v4: entries gained `startMs` (earliest transcript timestamp) for the lane window; older caches cold-parse.
-const CACHE_SCHEMA = 'autopilot.subagent-budget-cache/4';
+// v5: Lane:/Role: are also read from a pipe-joined header line (v4 added `startMs`); older caches cold-parse.
+const CACHE_SCHEMA = 'autopilot.subagent-budget-cache/5';
 const MAX_ANCESTOR_DEPTH = 8;
 // BL-0209 / panel card d-53cf611a (decided): a nested (spawnDepth >= 2) transcript occupies no lane DISPATCH slot
 // (its turns always count). tally()'s fourth parameter overrides this for tests.
@@ -200,8 +201,22 @@ function nowMs() {
 
 const { headLines } = require('./lib/brief-head.js');
 
-function laneFromBrief(text) {
+// A line in the first 5 that starts with Engine:, Role: or Lane: and contains "|" splits on "|"
+// into trimmed segments; every other line is kept unchanged.
+function expandHeaderLines(text) {
+  const out = [];
   for (const line of headLines(text, 5)) {
+    if ((line.startsWith('Engine:') || line.startsWith('Role:') || line.startsWith('Lane:')) && line.includes('|')) {
+      for (const seg of line.split('|')) out.push(seg.trim());
+    } else {
+      out.push(line);
+    }
+  }
+  return out;
+}
+
+function laneFromBrief(text) {
+  for (const line of expandHeaderLines(text)) {
     const m = LANE_RE.exec(line);
     if (m) return m[1];
   }
@@ -222,7 +237,7 @@ function isEngineBrief(text) {
 }
 
 function isReviewer(text) {
-  return headLines(text, 5).some((l) => REVIEWER_RE.test(l));
+  return expandHeaderLines(text).some((l) => REVIEWER_RE.test(l));
 }
 
 // Returns { reason } for the first valid ack line within the first 10 lines, { reason: null } for an ack line whose

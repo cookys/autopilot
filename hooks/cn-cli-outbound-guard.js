@@ -28,11 +28,9 @@ function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
 }
 
-// A `#` that starts a word (not `$#`, `${#v}`, `a#b` or after an escaped space) opens a comment.
-const startsComment = (cmd, i) => cmd[i] === '#' && (i === 0 || (/[\s;|&()]/.test(cmd[i - 1]) && cmd[i - 2] !== '\\'));
 const startsSubst = (cmd, i) => cmd[i] === '`' || (cmd[i] === '$' && cmd[i + 1] === '(');
 
-/** The `$(...)` or backtick substitution at `i`: its body and the index of its closer (end of text when unterminated). */
+/** The `$(...)` or backtick substitution at `i`: where its body starts, the body, and the index of its closer. */
 function readSubst(cmd, i) {
   const tick = cmd[i] === '`';
   const from = i + (tick ? 1 : 2);
@@ -42,41 +40,47 @@ function readSubst(cmd, i) {
     const ch = cmd[j];
     if (ch === '\\' && quote !== "'") { j++; continue; }
     if (quote === "'") { if (ch === "'") quote = null; continue; }
-    if (tick && ch === '`') return { body: cmd.slice(from, j), end: j };
+    if (tick && ch === '`') return { from, body: cmd.slice(from, j), end: j };
     if (!tick && startsSubst(cmd, j)) { j = readSubst(cmd, j).end; continue; }
     if (quote) { if (ch === quote) quote = null; continue; }
     if (ch === "'" || ch === '"') { quote = ch; continue; }
     if (tick) continue;
-    if (startsComment(cmd, j)) { while (j + 1 < cmd.length && cmd[j + 1] !== '\n') j++; continue; }
     if (ch === '(') depth++;
-    else if (ch === ')' && --depth === 0) return { body: cmd.slice(from, j), end: j };
+    else if (ch === ')' && --depth === 0) return { from, body: cmd.slice(from, j), end: j };
   }
-  return { body: cmd.slice(from), end: cmd.length - 1 };
+  return { from, body: cmd.slice(from), end: cmd.length - 1 };
 }
 
 /**
- * Split shell operators outside quotes; quoted text stays inside its segment and comments are dropped. A substitution
- * inside double quotes still runs, so its body is split on its own, with its own quotes (unquoted ones are already cut
- * apart by the operator characters).
+ * The commands a double-quoted substitution runs. A comment, a `case` pattern or an escaped backtick can make the end
+ * or the quoting of the body wrong; then everything after the opener is cut at every operator, quotes ignored, so that
+ * doubt blocks.
+ */
+function substSegments(cmd, sub) {
+  if (!/#|\\`|\bcase\b/.test(sub.body)) return splitSegments(sub.body);
+  return cmd.slice(sub.from).split(/[\n\r;|&`(){}]/).map((s) => s.replace(/^[\s\\]+/, '').trim()).filter(Boolean);
+}
+
+/**
+ * Split shell operators outside quotes; quoted text stays inside its segment. A substitution inside double quotes still
+ * runs, so its commands are ADDED as segments; the split of the outer text is not changed by it.
  */
 function splitSegments(cmd) {
   const out = [];
   const nested = [];
   let cur = '';
   let quote = null;
+  let seen = -1;
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i];
     if (ch === '\\' && quote !== "'" && i + 1 < cmd.length) { cur += ch + cmd[++i]; continue; }
-    if (quote === '"' && startsSubst(cmd, i)) {
+    if (quote === '"' && i > seen && startsSubst(cmd, i)) {
       const sub = readSubst(cmd, i);
-      nested.push(...splitSegments(sub.body));
-      cur += cmd.slice(i, sub.end + 1);
-      i = sub.end;
-      continue;
+      nested.push(...substSegments(cmd, sub));
+      seen = sub.end;
     }
     if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
     if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
-    if (startsComment(cmd, i)) { while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++; continue; }
     if ('\n\r;|&`(){}'.includes(ch)) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
     cur += ch;
   }

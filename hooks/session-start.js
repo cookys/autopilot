@@ -582,7 +582,11 @@ function run() {
         const lds = require('../scripts/lib/live-state-dir.js');
         const sid = lib.sessionIdOf(payload);
         const sf = path.join(lib.stateDirOf(lds.resolveLiveDir().base), `${sid}.json`);
-        if (fs.existsSync(sf)) {
+        // A fresh conversation: context-budget records its first measured size as the floor (no restart goes below it).
+        if ((source === 'startup' || source === 'clear') && !fs.existsSync(sf)) {
+          fs.mkdirSync(path.dirname(sf), { recursive: true });
+          fs.writeFileSync(sf, JSON.stringify({ calls: 0, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0, freshStart: true }), { flag: 'wx' });
+        } else if (fs.existsSync(sf)) {
           const rel = lib.lockStateFile(sf);
           try {
             const st = JSON.parse(fs.readFileSync(sf, 'utf8'));

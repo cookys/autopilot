@@ -41,6 +41,10 @@
  *    enforcement (MiniMax panel finding). T3 deny tier deliberately DEFERRED
  *    until warn-mode calibration exists (see plan §Out of scope).
  *
+ * Restart-loop guards (2026-12-02): a live total of 0 (published right after a compaction) is not a measurement, so it
+ * never resets a tier or clears a land fire. A session SessionStart marked fresh (startup / clear) keeps its first
+ * measurement as `baseline`; a land tier at or below it gets one advisory instead of the checklist and no land fire.
+ *
  * Cost control: below T1 the transcript is parsed only every 5th call; at/after
  * T1, every call (burst-overshoot finding). State (call counters, last-fire
  * marks) lives in ~/.autopilot/context-budget/<sid>.json — host-stable, NOT
@@ -270,6 +274,22 @@ function recordLandFire(st, d, contextTokens, tiers) {
   const thr = tiers && Number.isFinite(tiers[d.tier]) ? tiers[d.tier] : undefined;
   st.landFire[d.tier] = { at: Date.now(), ctx: contextTokens, thr, blocks: 0, done: false };
 }
+// A session SessionStart marked fresh (startup / clear) keeps its first measured size. When that floor is already at or
+// above a land tier, a restart lands on the same size again: asking for a handoff + restart there only loops.
+function recordBaseline(st, contextTokens) {
+  if (st.freshStart !== true || !(contextTokens > 0)) return;
+  st.baseline = contextTokens;
+  delete st.freshStart;
+}
+// True (and a one-line advisory is delivered instead of the checklist) when the tier sits below the session's floor.
+function startedAboveTier(st, d, tiers) {
+  if (!d.land || !(st.baseline >= tiers[d.tier])) return false;
+  const k = (n) => `${Math.round(n / 1000)}k`;
+  const message = `Context budget ${d.tier.toUpperCase()} (advisory): this session started at ${k(st.baseline)}, already at or above the ${k(tiers[d.tier])} threshold, so a restart cannot bring it under. No handoff or restart is required; raise the auto-compact window or shrink the startup context.`;
+  process.stderr.write(`${message}\n`);
+  emitInjected(message);
+  return true;
+}
 function clearLandFire(st, tier) {
   if (st.landFire && st.landFire[tier]) delete st.landFire[tier];
 }
@@ -415,7 +435,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
     const liveWrittenMs = liveMain ? Date.parse(liveMain.written_at) : NaN;
     const preCompactLive = Number.isFinite(st.postCompactArmedAt) && Number.isFinite(liveWrittenMs) && liveWrittenMs <= st.postCompactArmedAt;
     const liveTotal = liveMain && liveMain.context_window && !preCompactLive
-      && Number.isFinite(liveMain.context_window.total_input_tokens)
+      && liveMain.context_window.total_input_tokens > 0 // 0 = published right after a compaction, not a measurement
       ? liveMain.context_window.total_input_tokens : null;
     const liveUsable = liveWindow !== null && liveTotal !== null;
     st.lastLive.used = liveUsable; // false also when present but the window/total was rejected (review 🟡)
@@ -456,6 +476,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
         }
       }
       st.lastContext = contextTokens;
+      recordBaseline(st, contextTokens);
       st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, contextTokens);
       resetBelowTiers(st, contextTokens, liveCfg);
       const d = onceFilter(st, cfg, budgetDecision(
@@ -470,10 +491,12 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
         emitT1(sid, message);
       } else if (d.tier === 't2' || d.tier === 't3') {
         st[d.tier === 't3' ? 'lastT3Context' : 'lastT2Context'] = contextTokens;
-        process.stderr.write(`${d.message}\n`);
         onceMark(st, cfg, d);
-        recordLandFire(st, d, contextTokens, liveCfg);
-        exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
+        if (!startedAboveTier(st, d, liveCfg)) {
+          process.stderr.write(`${d.message}\n`);
+          recordLandFire(st, d, contextTokens, liveCfg);
+          exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
+        }
       }
     } else {
       // Unchanged inference path: no usable live file (absent, stale, wrong
@@ -513,6 +536,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
         const tokens = readContextTokens(tpath);
         if (tokens !== null) {
           st.lastContext = tokens;
+          recordBaseline(st, tokens);
           // Ratchet: observing N tokens proves the window is > N. Monotonic, so
           // auto-compaction (which lowers current context) cannot walk it back.
           st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, tokens);
@@ -539,10 +563,13 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
             else emitInjected(message); // the unknown-window T2 advisory stays model-facing
           } else if (d.tier === 't2' || d.tier === 't3') {
             st[d.tier === 't3' ? 'lastT3Context' : 'lastT2Context'] = tokens;
-            process.stderr.write(`${d.message}\n`);
             onceMark(st, cfg, d);
-            recordLandFire(st, d, tokens, effCfg);
-            exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
+            // effCfg: the same tiers recordLandFire stores.
+            if (!startedAboveTier(st, d, effCfg)) {
+              process.stderr.write(`${d.message}\n`);
+              recordLandFire(st, d, tokens, effCfg);
+              exitCode = 2; // PostToolUse exit 2 ⇒ stderr reaches the model
+            }
           }
         }
       }

@@ -346,6 +346,30 @@ reset; use_context 160000; fire >/dev/null; write_handoff
 o="$(stop)"
 has "$o" "read $HANDOFF 接續" && ok "(o4) no-seat session: session file newer than fire still lands" || bad "(o4) $o"
 
+# --- restart loop (aimax395 llm-playground 2026-12-02, handoff seq 25/26)
+SESSION_START="$REPO_ROOT/hooks/session-start.js"
+session_start() {  # $1 = source
+  printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"%s"}' "$SID" "$PROJ" "$1" | node "$SESSION_START" >/dev/null 2>&1
+}
+# (L1) a zero live total right after a compaction is not a measurement: the landed fire stays, no second handoff / dispatch
+reset; use_context 160000; fire >/dev/null; write_handoff; stop >/dev/null
+# right after a compaction the status line publishes total 0 and the transcript tail ends at compact_boundary (no usage row)
+use_context 0; printf '{"type":"system","subtype":"compact_boundary"}\n' > "$TRANSCRIPT"; fire >/dev/null
+use_context 160000; rc="$(fire)"; out="$(stop)"
+[ "$rc" = 0 ] && [ -z "$out" ] && ok "(L1) zero live total does not re-arm a landed fire" || bad "(L1) rc=$rc out=$out err=$(cat "$TMP/fire.err")"
+# (L2) a freshly started session already at/above T2 on its first measurement: no land fire, no Stop block
+reset; session_start startup; use_context 160000; rc="$(fire)"; out="$(stop)"
+[ "$rc" = 0 ] && [ -z "$out" ] && ok "(L2) fresh session above T2: not gated" || bad "(L2) rc=$rc out=$out err=$(cat "$TMP/fire.err")"
+# (L3) control: a fresh session that starts below T2 and grows past it is still gated
+reset; session_start startup; use_context 60000; fire >/dev/null; use_context 160000; rc="$(fire)"; out="$(stop)"
+[ "$rc" = 2 ] && has "$out" '"decision":"block"' && ok "(L3) fresh session that grew past T2 is gated" || bad "(L3) rc=$rc out=$out"
+# (L4) control: a resumed session above T2 is still gated
+reset; session_start resume; use_context 160000; rc="$(fire)"; out="$(stop)"
+[ "$rc" = 2 ] && has "$out" '"decision":"block"' && ok "(L4) resumed session above T2 is gated" || bad "(L4) rc=$rc out=$out"
+# (L5) control: fresh above T2 still gets the T3 gate when it grows to T3
+reset; session_start startup; use_context 160000; fire >/dev/null; use_context 720000; rc="$(fire)"; out="$(stop)"
+[ "$rc" = 2 ] && has "$out" 'T3' && ok "(L5) fresh above T2 is still gated at T3" || bad "(L5) rc=$rc out=$out"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [context-land-gate]"; exit 0; }
 echo "FAIL [context-land-gate]"; exit 1

@@ -4,6 +4,12 @@
 "note": "files whose bytes must never change in a relayout phase (D9.6); excluded = files the plan allows to change, each with its reason",
 "excluded": [
  {
+  "path": "hooks/tests/qualification-defaults.test.sh",
+  "class": "P2-fixture",
+  "reason": "live test whose fixtures must follow the P2 evidence move; the only pin is the 2026-09-17 dogfood packet MANIFEST, a historical snapshot (tree/ paths) that is left unchanged",
+  "was_candidate": true
+ },
+ {
   "path": "hooks/fixtures/supersession-anchors.json",
   "class": "O14",
   "reason": "P4 rewrites only its \"file\" field; the protected-region sha256 / bytes stay (checked by check-supersession-anchors.js)",
@@ -4779,7 +4785,6 @@
 {"path":"evidence/_archive/projects/2026/08/2026-08-23-test-integrity-coverage/negative-controls.sh","sha256":"3e3c7b3b9bff16664eb991dd080bab683a50fd80af2af3977dd8f5533d057b1e","via":["hash-pin:pinned-by-other-file-sha256"]},
 {"path":"evidence/_archive/projects/2026/08/2026-08-23-test-integrity-coverage/real-range-before-after.sh","sha256":"94cb5cc57440cd275b5ebf86e1cb33d50e3a62e68fcdae45844db99597cfc1e0","via":["hash-pin:pinned-by-other-file-sha256"]},
 {"path":"evidence/_archive/projects/2026/08/2026-08-23-test-integrity-coverage/skip-calibration.sh","sha256":"f0a3f4c115d633e5a3085d1f9d7adf6dd43c6e365f02bbd5a753c468de52c92a","via":["hash-pin:pinned-by-other-file-sha256"]},
-{"path":"hooks/tests/qualification-defaults.test.sh","sha256":"643ceb29dbc2177db0a73546c8593b9fc64587d50208eec8b2098611b15f38b4","via":["hash-pin:pinned-by-other-file-sha256"]},
 {"path":"platforms/codex/plugin/evals/brain-campaign-state.js","sha256":"ee21a77a5b4942369e47468d71e2fcf4cf962cc033f710461f4c866d81fd9534","via":["hash-pin:pinned-by-other-file-sha256"]},
 {"path":"platforms/codex/plugin/evals/brain-eval-generator.js","sha256":"87ffaf036d6090a84d3a9d596bac23867eba137b3dc6411af48b9e9f3b3aa916","via":["hash-pin:pinned-by-other-file-sha256"]},
 {"path":"platforms/codex/plugin/evals/consult-eval-generator.js","sha256":"26e253b02adb197697bcaf04c9879954e681f69ec76a244284074e46c7652e8c","via":["hash-pin:pinned-by-other-file-sha256"]},

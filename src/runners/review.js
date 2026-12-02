@@ -31,6 +31,7 @@ const REVIEW_RESULT_FIELDS = [
 const REVIEW_RESULT_OPTIONAL_FIELDS = [
   'unratified_verdict', 'frame_closed_by', 'exit_code', 'stage', 'stderr_tail',
   'implementer_family', 'fallback',
+  'diff_sha256', 'head_sha',
 ];
 const REVIEW_STATUSES = ['reviewed', 'no_verdict', 'precondition_failed'];
 const REVIEW_VERDICTS = ['SHIP-AS-IS', 'FIX-THEN-SHIP', null];
@@ -144,6 +145,16 @@ function validateReviewResult(value) {
   if (Object.prototype.hasOwnProperty.call(value, 'frame_closed_by')) {
     if (!['end-marker', 'begin-marker'].includes(value.frame_closed_by)) {
       throw new Error('review output JSON frame_closed_by must be end-marker or begin-marker');
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'diff_sha256')) {
+    if (typeof value.diff_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.diff_sha256)) {
+      throw new Error('review output JSON diff_sha256 must be 64 lowercase hex');
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'head_sha')) {
+    if (typeof value.head_sha !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value.head_sha)) {
+      throw new Error('review output JSON head_sha must be 40 or 64 lowercase hex');
     }
   }
   if (Object.prototype.hasOwnProperty.call(value, 'unratified_verdict')) {

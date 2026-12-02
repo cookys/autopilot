@@ -1550,20 +1550,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: glm-5.3 in scripts/lib/noncq-pools.json vs GLM-5.3 in src/readiness/provider-bootstrap.js; unify.
 
-### open-decision close misses free_text_source local when only the option is stored
-- **Id**: BL-0447
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 決策卡收單時，快遞回報成功但答案只存了選項，自由文字來源欄位不會被標成本地，欄位留空。
-- **Impact**: 事後分不清自由文字是沒有還是漏標，決策軌跡不完整。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: Courier exit 0, option-only answer (drop): answer_free_text not marked free_text_source local in scripts/open-decision.js close.
-
 ### dispatch-anthropic-review validateBaseUrl and endpoint transport rule disagree on plaintext-private
 - **Id**: BL-0448
 - **Status**: open

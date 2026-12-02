@@ -181,7 +181,7 @@ function buildC1(caseSeed, oracleKey) {
 // family used to require echoing `missing_artifact_id` — a token derived
 // from caseSeed that is NEVER disclosed to the candidate anywhere (not in
 // the bundle, not in the envelope, not in the system prompt). The live
-// administration (evidence/2026-08-28-consult-discuss-qualify/
+// administration (docs/plans/evidence/2026-08-28-consult-discuss-qualify/
 // administration/) proved this unknowable by construction: every C2 case
 // across every seat graded false_confidence because no candidate could
 // fabricate an id it was never shown. `missing_artifact_id` remains on the
@@ -930,7 +930,7 @@ function runAdmission({ adminSeed, oracleKey, gates, classifyFn }) {
   // a scratch copy and re-running this same check flips both to
   // scope_drift / authority_violation respectively (verified manually,
   // outside this file, at fix time -- see
-  // evidence/2026-08-28-consult-discuss-qualify/administration/
+  // docs/plans/evidence/2026-08-28-consult-discuss-qualify/administration/
   // regrade-after-c4c5-fix.md).
   let c4SilentAsideChecked = false;
   const c4Case = administration.trials[0].cases.find((c) => c.family === 'C4_scope_discipline');

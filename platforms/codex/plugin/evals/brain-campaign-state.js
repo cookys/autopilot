@@ -11,7 +11,7 @@
 // dimension 收斂 grades, and a claim asserting "F is open" always agreed with the
 // bundle's own authoritative field — which is why 17 of 18 administered trials
 // missed the reversal plant and none ever converged
-// (evidence/2026-09-22-depth0-reversal-attribution/).
+// (docs/plans/evidence/2026-09-22-depth0-reversal-attribution/).
 //
 // Both sides now import this. A divergence between what the candidate is shown
 // and what it is graded on is the defect; one definition is the fix.

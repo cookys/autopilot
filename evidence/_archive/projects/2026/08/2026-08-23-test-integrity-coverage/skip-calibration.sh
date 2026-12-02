@@ -4,7 +4,7 @@
 # line (files are created fresh in a throwaway repo), so this measures exactly
 # what the skip detector would fire on if that line were newly written.
 set -uo pipefail
-W="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../../../docs/projects/_archive" && pwd)"
+W="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 FIX="$(mktemp -d "${TMPDIR:-/tmp}/skip-recal.XXXXXX")"
 trap 'rm -rf "$FIX"' EXIT
 

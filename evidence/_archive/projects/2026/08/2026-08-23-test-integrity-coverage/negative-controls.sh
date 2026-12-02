@@ -17,7 +17,7 @@
 
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../../../docs/projects/_archive" && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 BASE_REF="${NEGCTL_BASE_REF:-origin/develop}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/test-integrity-negctl.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT

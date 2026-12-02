@@ -2,7 +2,7 @@
 # Present one candidate line at a time to the REAL gate as an added line in a
 # matched test file, and report whether skip_marker fires.
 set -uo pipefail
-W="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../../../docs/projects/_archive" && pwd)"
+W="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 FIX="$(mktemp -d "${TMPDIR:-/tmp}/evasion.XXXXXX")"
 trap 'rm -rf "$FIX"' EXIT
 mkdir -p "$FIX/.claude" "$FIX/hooks/tests"

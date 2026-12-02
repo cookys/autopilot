@@ -2,7 +2,7 @@
 # Derive the repo from THIS FILE's location. The original hardcoded the
 # ephemeral agent worktree it was authored in — which reap-dispatch-worktrees.sh
 # deletes, making the evidence non-rerunnable the moment the run was cleaned up.
-W="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../../../docs/projects/_archive" && pwd)"
+W="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 cd "$W" || exit 1
 R=687f9e56~1..687f9e56
 echo "### Real historical range: $R"

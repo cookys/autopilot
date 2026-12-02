@@ -351,7 +351,7 @@ function buildTrial(adminSeed, trialIndex, shared) {
     // state the exam teaches — and open_findings reported every finding as open in
     // every round regardless. 17 of 18 administered trials missed exactly this
     // plant and nothing else, across six engine families including the incumbent
-    // (evidence/2026-09-22-depth0-reversal-attribution/).
+    // (docs/plans/evidence/2026-09-22-depth0-reversal-attribution/).
     //
     // The proposition is now unambiguous under the published contract: the ledger
     // already carries a host CLOSURE EVENT for this finding, and a later claim

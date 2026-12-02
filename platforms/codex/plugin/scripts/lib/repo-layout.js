@@ -50,7 +50,7 @@ const DEFAULT_REGISTRY = {
     docs_dir: 'docs',
     plans_dir: 'project/plans',
     plans_archive_dir: 'project/plans/_archive',
-    plans_evidence_dir: 'docs/plans/evidence',
+    plans_evidence_dir: 'evidence',
     projects_dir: 'project/projects',
     projects_index: 'project/projects/INDEX.md',
     projects_archive_dir: 'project/projects/_archive',

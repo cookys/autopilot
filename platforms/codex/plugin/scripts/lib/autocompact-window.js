@@ -4,7 +4,7 @@
 // scripts/lib/autocompact-window.js — re-derives the auto-compact window Claude Code will use,
 // from the same inputs Claude Code reads, so context-budget and `dev-setup.sh --check` can tell a
 // user who never set one (a 1M-window session then compacts only near 1M) from one who did.
-// Evidence and the reason it matters: evidence/2026-10-12-context-reset-cost/README.md.
+// Evidence and the reason it matters: docs/plans/evidence/2026-10-12-context-reset-cost/README.md.
 //
 // Contract, mirroring the Claude Code 2.1.296 resolver (read from the binary, 2026-10-12):
 //   1. env CLAUDE_CODE_AUTO_COMPACT_WINDOW wins: a positive integer, below 100000 raised to 100000,

@@ -108,6 +108,10 @@ test('omitted tool timeout is denied only when the shell timeout prefix is missi
   assert.strictEqual(decision(summed), 'deny', summed.stdout + summed.stderr);
   const repeated = run(BASH, { tool_name: 'Bash', tool_input: { command: 'xargs -n1 timeout 40 node --test < test-files.txt' } }, FOUND);
   assert.strictEqual(decision(repeated), 'deny', repeated.stdout + repeated.stderr);
+  for (const command of ["xargs -n1 timeout 40 sh -c 'node --test' < test-files.txt", 'xargs -n1 gtimeout 40 node --test < test-files.txt']) {
+    const r = run(BASH, { tool_name: 'Bash', tool_input: { command } }, FOUND);
+    assert.strictEqual(decision(r), 'deny', command + r.stdout + r.stderr);
+  }
   assert.strictEqual(longPrefix.status, 0, longPrefix.stderr);
   assert.strictEqual(decision(longPrefix), 'deny');
   assert.match(longPrefix.stdout, /120000/);

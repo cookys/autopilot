@@ -43,14 +43,17 @@ function omittedTestTimeoutTooLong(command) {
   // Bounds add up across segments (`timeout 40 a && timeout 40 b` is 80s).
   function bound(seg) {
     const { seconds, tokens } = timeoutPrefixInfo(seg);
+    // `xargs ... timeout N` (or gtimeout) bounds each invocation, not the segment.
+    const perCall = /(^|[\s/])xargs\s.*timeout\s/.test(seg);
     const inner = dashCInner(tokens);
     if (inner !== null) {
       const innerSum = total(inner);
-      return shellTimeoutBounds(seconds) && innerSum > 0 ? seconds : innerSum;
+      if (innerSum === 0) return 0;
+      if (perCall) return Infinity;
+      return shellTimeoutBounds(seconds) ? seconds : innerSum;
     }
     if (!tokens.length || !isTestOrCheckSegment(joinTokens(tokens))) return 0;
-    // `xargs ... timeout N` bounds each invocation, not the segment.
-    return seconds > 0 && !/(^|[\s/])xargs\s.*timeout\s/.test(seg) ? seconds : Infinity;
+    return shellTimeoutBounds(seconds) && !perCall ? seconds : Infinity;
   }
 }
 

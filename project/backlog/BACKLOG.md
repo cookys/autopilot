@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0548 -->
+<!-- next-id: BL-0549 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2877,4 +2877,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: date:2026-12-04
 - **Effort**: XS
 - **Source**: 01M8VQVW1DJ3C4KZFRXBTV18ZZ
+- **Pointer**: none
+
+### seed-claude-config --sweep 被 claude-home-read-guard 擋下
+- **Id**: BL-0548
+- **Status**: open
+- **Since**: 2026-12-02
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8VVWYQMQH6284EZASXAT6BE
+- **Reply**: none
+- **Problem**: 只列名稱的 --sweep 也被守門擋住，PM 與各席都無法核實 SEED_LEFTOVER
+- **Impact**: patrol 報殘留憑證副本時只能手動 find
+- **Trigger**: 2026-12-05 目標日
+- **Trigger-Type**: date:2026-12-05
+- **Effort**: S
+- **Source**: PM 回覆
 - **Pointer**: none

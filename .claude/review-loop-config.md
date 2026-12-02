@@ -7,13 +7,6 @@
 
 ## Settings
 
-- override: implementer | until 2026-11-15 | PM 01M747R1N0 codex quota: implementer is gemini-4-carbon-low/low@agy, ladder step 2 grok-4.7/low@grok, until the codex reset on 2026-11-16. Replaces the earlier grok-only block (grok-4.7/low@grok restored 2026-11-09: qwen implementer write dispatches stopped after out-of-worktree writes; resume conditions in PM fleet 01M6YFRHBV, restore the qwen block from commit 3c471a733 when they are met).
-- implementer_engine: gemini-4-carbon-low
-- implementer_effort: low
-- implementer_runner: agy
-- implementer_ladder: gemini-4-carbon-low/low@agy, grok-4.7/low@grok
-<!-- DISABLED until tested (operator, 2026-11-15; pace-roles.json _disabled lists kimi and minimax for the picker): to enable, append to the implementer_ladder line above: `, kimi-code/kimi-for-coding/high@kimi` (K2.8 Preview, standard rate), then `, MiniMax-M3.1-Flash/high@cc-shim` (needs endpoint minimax; XS/S only, no implementer-side low-risk key exists). Remove this note when enabled. -->
-
 - override: reviewer | until 2026-11-15 | PM 01M747R1N0 codex quota: qwen_local stays the loop reviewer. Cloud fallback rung: claude-opus-5-5-medium@agy (agyclaude) (PM 01M79W9B replaces the grok-4.7 rung of PM 01M74FDC5Z; no grok reviews). PM asked for agy carbon, but the roster implementer is agy carbon (google) and the resolver refuses a same-family rung; a rung must be a cloud runner, so GLM (an endpoint runner) cannot be one. The family-conflict preference puts GLM-5.3 first. All other fields copy the roster.
 - reviewer_engine: Qwen3.8-27B-QUASAR-NVFP4
 - reviewer_effort: default
@@ -27,13 +20,6 @@
 - reviewer_effort_low_risk:
 - reviewer_fallback_preference: GLM-5.3, gpt-6.1-sol
 - reviewer_fallback_preference_low_risk: GLM-5.3, gpt-6.1-sol
-
-- override: qc_panel | until 2026-11-30 | operator card d-b155785a 2026-11-09:same panel as cookys account (10-16 owner instruction)
-- qc_panel: gpt-5.6-sol, claude-fable-5-1, GLM-5.3, opencode-go/muse-spark-1.3-contributor
-- qc_panel_runners: codex, claude-native, cc-shim, opencode
-- qc_panel_efforts: max, high, high, high
-- qc_panel_endpoints: @none, @none, glm, @none
-- qc_panel_aggregation: union-on-verified-critical
 
 - override: plan_reviewer | until 2026-11-15 | PM 01M747R1N0 codex quota: plan-review chair is gemini-4-carbon-high@agy (high) until the codex reset on 2026-11-16.
 - plan_reviewer_engine: gemini-4-carbon-high

@@ -57,14 +57,14 @@ test('isolatedEnv homeOnly ignores CLAUDE_CONFIG_DIR; the publisher form still h
 
 // 01M8V347W (PM directive): a seat profile declared by a live session-mode marker is a trusted environment for
 // load-source publishing; an undeclared one is still refused. The marker dir is injected (tmp), never the real one.
-function publisherFixture({ marker, sessionId = 'sess-1' } = {}) {
+function publisherFixture({ marker, sessionId = 'sess-1', env = { HOME: realHome, CLAUDE_CONFIG_DIR: path.join(realHome, '.claude-profiles', 'x') } } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cvc-markers-'));
   const live = fs.mkdtempSync(path.join(os.tmpdir(), 'cvc-live-'));
   const lines = [];
   if (marker !== undefined) fs.writeFileSync(path.join(dir, `${sessionId}.json`), JSON.stringify(marker));
   const publisher = require(path.join(SRC, 'load-source')).createLoadSourcePublisher({
     live,
-    env: { HOME: realHome, CLAUDE_CONFIG_DIR: path.join(realHome, '.claude-profiles', 'x') },
+    env,
     sessionId,
     markerDirOf: () => dir,
     writeAtomic: (f, t) => fs.writeFileSync(f, t),
@@ -91,6 +91,34 @@ test('negative control: an undeclared profile (no marker) is still refused', () 
     assert.equal(fs.existsSync(path.join(f.live, 'load-source.json')), false);
     assert.ok(f.lines.some((m) => m.includes('isolated environment')), JSON.stringify(f.lines));
   } finally { f.cleanup(); }
+});
+
+// B1 (autopilot review of e02b0955a): a fake-HOME sandbox inherits the real session's id in env; even with a live
+// marker available it must not publish — the HOME branch of the isolation guard has to pass before the marker counts.
+test('negative control: a fake-HOME sandbox cannot borrow a live seat marker', () => {
+  const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'cvc-home-'));
+  const f = publisherFixture({
+    marker: { session_id: 'sess-1', repo_root: '/srv/repo', expires_at: new Date(Date.now() + HOUR).toISOString() },
+    env: { HOME: fake, CLAUDE_CONFIG_DIR: path.join(fake, '.claude') },
+  });
+  try {
+    assert.equal(f.publisher.publish({ nowMs: Date.now() }), false);
+    assert.equal(fs.existsSync(path.join(f.live, 'load-source.json')), false);
+    assert.ok(f.lines.some((m) => m.includes('isolated environment')), JSON.stringify(f.lines));
+  } finally { f.cleanup(); fs.rmSync(fake, { recursive: true, force: true }); }
+});
+
+// B2 (autopilot review of e02b0955a): expiry is required and bounded — a marker without a parseable future expires_at
+// never declares the profile.
+test('negative control: a marker without a parseable future expires_at does not declare the profile', () => {
+  const missing = publisherFixture({ marker: { session_id: 'sess-1', repo_root: '/srv/repo' } });
+  const unparseable = publisherFixture({ marker: { session_id: 'sess-1', repo_root: '/srv/repo', expires_at: 'not-a-date' } });
+  try {
+    assert.equal(missing.publisher.publish({ nowMs: Date.now() }), false);
+    assert.equal(fs.existsSync(path.join(missing.live, 'load-source.json')), false);
+    assert.equal(unparseable.publisher.publish({ nowMs: Date.now() }), false);
+    assert.equal(fs.existsSync(path.join(unparseable.live, 'load-source.json')), false);
+  } finally { missing.cleanup(); unparseable.cleanup(); }
 });
 
 test('an expired marker does not declare the profile', () => {

@@ -22,9 +22,11 @@
 // Trade-off: an owner who globally sets CLAUDE_CONFIG_DIR elsewhere is also "isolated" for load-source publishing only (the
 // watcher, autostart and card visibility judge by HOME alone, homeOnly). Declared trust (01M8V347W): a watcher whose session
 // has a live session-mode marker under <real home>/.autopilot/session-mode counts as a real seat profile and publishes — the
-// marker is minted by the plugin's own SessionStart, carries repo_root and expiry, and the dir resolves against the passwd
-// home, never env.HOME, so a fake-HOME sandbox cannot self-declare. The explicit AUTOPILOT_LOAD_SOURCE_TRUST_ENV=1 override
-// stays. An explicit AUTOPILOT_LIVE_DIR is an isolation request already, so publishing into it proceeds as before.
+// marker is minted by the plugin's own SessionStart, carries repo_root and expiry (a missing or unparseable expires_at
+// is invalid: the trust is bounded), and the dir resolves against the passwd home, never env.HOME. The trust only lifts
+// the CLAUDE_CONFIG_DIR branch — the HOME branch must already pass (homeOnly reason null), so a fake-HOME sandbox cannot
+// borrow a real seat's marker, not even by inheriting its session id. The explicit AUTOPILOT_LOAD_SOURCE_TRUST_ENV=1
+// override stays. An explicit AUTOPILOT_LIVE_DIR is an isolation request already, so publishing into it proceeds as before.
 
 const fs = require('fs');
 const os = require('os');
@@ -50,9 +52,10 @@ function defaultMarkerDirOf() {
 }
 
 // True when the watcher's own session has a live session-mode marker declaring a repo: the declared-seat-profile trust
-// of the isolation guard. No session id, no marker dir, an unreadable marker, a marker without repo_root, or an
-// expired one => not declared.
+// of the isolation guard. No session id, no marker dir, an unreadable marker, a marker without repo_root, a missing or
+// unparseable expires_at, or an expired one => not declared.
 function liveSeatMarker(markerDirOf, sessionId, nowMs) {
+  if (!sessionId) return false;
   const dirOf = typeof markerDirOf === 'function' ? markerDirOf : defaultMarkerDirOf;
   let raw;
   try { raw = fs.readFileSync(path.join(dirOf(), `${sessionId}.json`), 'utf8'); } catch (_error) { return false; }
@@ -61,7 +64,7 @@ function liveSeatMarker(markerDirOf, sessionId, nowMs) {
   if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return false;
   if (typeof marker.repo_root !== 'string' || !marker.repo_root) return false;
   const expiresMs = Date.parse(marker.expires_at);
-  if (Number.isFinite(expiresMs) && expiresMs < nowMs) return false;
+  if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) return false;
   return true;
 }
 
@@ -89,7 +92,10 @@ function createLoadSourcePublisher({ live, env = process.env, repoDir, sessionId
 
   function publish({ nowMs }) {
     const iso = isolatedEnv(env);
-    if (iso.reason && !liveSeatMarker(markerDirOf, sessionId, nowMs)) {
+    // Declared trust lifts only the CLAUDE_CONFIG_DIR branch: the HOME branch must already pass, so a fake-HOME sandbox
+    // cannot borrow a real seat's marker (autopilot review of e02b0955a, fleet task 01M8V7HHTY).
+    const homeOk = isolatedEnv(env, { homeOnly: true }).reason === null;
+    if (iso.reason && !(homeOk && liveSeatMarker(markerDirOf, sessionId, nowMs))) {
       if (!skipLogged) { skipLogged = true; log(`load-source not published: isolated environment on a shared live dir (${iso.reason}); declare the seat with a live session-mode marker or set AUTOPILOT_LOAD_SOURCE_TRUST_ENV=1 to override`); }
       return false;
     }

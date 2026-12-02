@@ -108,6 +108,25 @@ assert_eq "$(json_field "$OUT" plan_git_blob_sha)" "$BLOB_SHA" "(a) plan_git_blo
 assert_eq "$(json_field "$OUT" plan_path)" "plan.md" "(a) plan_path is plan.md"
 assert_eq "$(json_field "$OUT" plan_dirty_vs_head)" "false" "(a) committed plan is clean vs HEAD"
 
+# ---- (a2) inherited stale provenance is overwritten, not kept when the fields are already set ----
+G2_STALE="$WORK/g2-stale-provenance.json"
+node -e '
+const fs = require("fs");
+const a = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const zeros = "0".repeat(40);
+a.repo_head_sha = zeros;
+a.plan_git_blob_sha = zeros;
+a.plan_path = "old.md";
+a.plan_dirty_vs_head = true;
+fs.writeFileSync(process.argv[2], `${JSON.stringify(a)}\n`);
+' "$G2" "$G2_STALE"
+OUT="$(G2="$G2_STALE" run_recheck "$MAN_MIXED" anthropic "$WORK/ans-fixed.json" a2 recheck_seat1)"; RC=$?
+assert_exit_code "$RC" "0" "(a2) stale provenance recheck exits 0"
+assert_eq "$(json_field "$OUT" repo_head_sha)" "$HEAD_SHA" "(a2) stale repo_head_sha is replaced with HEAD"
+assert_eq "$(json_field "$OUT" plan_git_blob_sha)" "$BLOB_SHA" "(a2) stale plan_git_blob_sha is replaced with the reviewed blob"
+assert_eq "$(json_field "$OUT" plan_path)" "plan.md" "(a2) stale plan_path is replaced with plan.md"
+assert_eq "$(json_field "$OUT" plan_dirty_vs_head)" "false" "(a2) stale plan_dirty_vs_head true becomes false"
+
 # default output path: <plan stem>.g2-recheck.json
 AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
 AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="{\"recheck_seat0\":[\"$WORK/ans-fixed.json\"],\"recheck_seat1\":[\"$WORK/ans-fixed.json\"],\"recheck_seat2\":[\"$WORK/ans-fixed.json\"]}" \

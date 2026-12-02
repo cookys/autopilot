@@ -780,7 +780,7 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel) {
 // Autopilot dispatch briefs (Lane: present in the first 5 lines) must carry
 // `Size: XS|S|M|L|XL` and `Used-by: user|e2e|n/a <reason>` in the head lines,
 // gated behind `brief_size_used_by: warn|deny` (default `warn`).
-// PreToolUse hooks cannot rewrite tool_input.prompt; when `Stages:` is absent
+// This check does not rewrite the prompt; when `Stages:` is absent
 // and `Size:` is present, do not deny — emit the computed `Stages: <list>` line
 // in the allow-path additionalContext so the dispatcher can paste it.
 function checkBriefSizeUsedByStages(config, prompt, advisories) {

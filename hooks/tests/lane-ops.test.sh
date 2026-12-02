@@ -14,25 +14,42 @@ assert_eq "2" "$?" "no args exits 2"
 bash "$SCRIPT" bogus >/dev/null 2>&1
 assert_eq "2" "$?" "unknown subcommand exits 2"
 
-# 2. land argument validation and delegation
-bash "$SCRIPT" land only-one >/dev/null 2>&1
-assert_eq "2" "$?" "land with missing args exits 2"
+# 2. land pass-through to land-branch.js
+ERR="$(bash "$SCRIPT" land 2>&1 >/dev/null)" || true
+bash "$SCRIPT" land >/dev/null 2>&1
+assert_eq "2" "$?" "land with no args exits 2"
+assert_contains "$ERR" "scripts/lane-ops.sh land --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n> [...]" "land usage line"
 
-bash "$SCRIPT" land abc1234 "$TEST_TMP/nonexistent.msg" lbl >/dev/null 2>&1
-assert_eq "2" "$?" "land with missing msg-file exits 2"
+HELP="$(bash "$SCRIPT" --help 2>&1)"
+assert_contains "$HELP" "scripts/lane-ops.sh land --branch <ref> --review-json <file> --fleet-task <id> --body-file <file> --review-generation <n> [...]" "help shows land usage"
 
-MSG_FILE="$TEST_TMP/commit.msg"
-printf 'feat: test\n' > "$MSG_FILE"
-STUB_LAND="$TEST_TMP/stub-land.sh"
+STUB_LAND="$TEST_TMP/stub-land.js"
 cat > "$STUB_LAND" <<'EOF'
-#!/usr/bin/env bash
-printf 'LAND:%s:%s:%s\n' "$1" "$2" "$3"
+const args = process.argv.slice(2);
+const exitIdx = args.indexOf('--exit');
+let code = 0;
+if (exitIdx >= 0) {
+  code = Number(args[exitIdx + 1]);
+  args.splice(exitIdx, 2);
+}
+process.stdout.write(args.map((a) => JSON.stringify(a)).join('\n') + '\n');
+process.exit(code);
 EOF
-chmod +x "$STUB_LAND"
 
-OUT="$(LANE_OPS_LAND_SCRIPT="$STUB_LAND" bash "$SCRIPT" land abc1234 "$MSG_FILE" my-label 2>&1)"
+OUT="$(LANE_OPS_LAND_SCRIPT="$STUB_LAND" bash "$SCRIPT" land --branch "my ref" --review-json /tmp/r.json 2>&1)"
 assert_eq "0" "$?" "land delegates to LANE_OPS_LAND_SCRIPT"
-assert_contains "$OUT" "LAND:abc1234:$MSG_FILE:my-label" "land passes sha, msg-file, label"
+assert_contains "$OUT" '"--branch"' "land passes --branch unchanged"
+assert_contains "$OUT" '"my ref"' "land passes arg containing a space unchanged"
+assert_contains "$OUT" '"--review-json"' "land passes --review-json unchanged"
+assert_contains "$OUT" '"/tmp/r.json"' "land passes review-json path unchanged"
+
+LANE_OPS_LAND_SCRIPT="$STUB_LAND" bash "$SCRIPT" land --exit 7 --branch "my ref" >/dev/null 2>&1
+assert_eq "7" "$?" "land propagates exit code"
+
+OUT="$(bash "$SCRIPT" land --branch x 2>/dev/null)" || true
+bash "$SCRIPT" land --branch x >/dev/null 2>&1
+assert_eq "2" "$?" "land --branch x reaches land-branch.js and exits 2"
+assert_contains "$OUT" "usage" "land-branch.js stdout JSON contains usage"
 
 # 3. dispatch argument validation and delegation
 bash "$SCRIPT" dispatch r e m >/dev/null 2>&1

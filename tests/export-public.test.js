@@ -204,7 +204,7 @@ test('a commented-out require is not reported', () => {
   const { root, repo } = fixture();
   commitExtra(repo, {
     'skills/a/a.test.js': 'module.exports = 1;\n',
-    'skills/a/commented.js': "// require('./a.test.js')\n * require('../../tools/t.js')\nmodule.exports = 1;\n",
+    'skills/a/commented.js': "// require('./a.test.js')\n/*\n * require('../../tools/t.js')\n */\nmodule.exports = 1;\n",
   });
   const target = path.join(root, 'out');
   const r = run([target, '--write', '--repo', repo]);
@@ -213,4 +213,25 @@ test('a commented-out require is not reported', () => {
   assert.doesNotMatch(r.out, /dangling reference: /);
   assert.match(r.out, /dangling references: 0\n/);
   assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.js')));
+});
+
+test('a require split across lines is still caught', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'skills/a/a.test.js': 'x', 'skills/a/multi.js': "const r = /['\"]/;\nrequire(\n  './a.test.js'\n);\n" });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.err, /skills\/a\/multi\.js -> skills\/a\/a\.test\.js/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('references inside trailing comments, block comments and strings are ignored', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/inert.js': "const x = 1; // require('./a.test.js')\n/*\n require('./a.test.js') */\nconst s = \"require('./a.test.js')\";\nconst t = `import './a.test.js'`;\n",
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /dangling references: 0\n/);
 });

@@ -120,18 +120,28 @@ function plan(repo, ref) {
 
 const CODE_EXT = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx']);
 
+// One pass over comments, strings and regex literals; each quoted string becomes "<index>".
+const JS_TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|'((?:\\.|[^'\\\n])*)'|"((?:\\.|[^"\\\n])*)"|`(?:\\.|[^`\\])*`|((?:^|[(,=:[!&|?{};]|\breturn)\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//g;
+
+function maskJs(text) {
+  const strings = [];
+  const code = text.replace(JS_TOKEN, (tok, single, double, beforeRegex) => {
+    const str = single !== undefined ? single : double;
+    if (str !== undefined) return `"${strings.push(str) - 1}"`;
+    return beforeRegex !== undefined ? `${beforeRegex}0` : ' ';
+  });
+  return { code, strings };
+}
+
 function specsIn(filePath, text) {
   const specs = [];
   const ext = path.posix.extname(filePath);
   if (CODE_EXT.has(ext)) {
-    const re = /(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)(['"])(\.[^'"]+)\1/g;
-    for (const line of text.split('\n')) {
-      const t = line.trimStart();
-      if (t.startsWith('//') || t.startsWith('*')) continue;
-      re.lastIndex = 0;
-      let m;
-      while ((m = re.exec(line))) specs.push(m[2]);
-    }
+    // Whole-text match (a call may span lines) on code with comments dropped and string bodies set aside.
+    const { code, strings } = maskJs(text);
+    const re = /(?:\brequire\s*\(\s*|\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)"(\d+)"/g;
+    let m;
+    while ((m = re.exec(code))) if (strings[m[1]].startsWith('.')) specs.push(strings[m[1]]);
   } else if (ext === '.sh') {
     for (const line of text.split('\n')) {
       const t = line.trim();

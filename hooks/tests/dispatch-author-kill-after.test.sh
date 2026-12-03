@@ -49,6 +49,15 @@ cleanup_kill_after_sleepers() {
 }
 trap 'cleanup_kill_after_sleepers; cleanup_test_tmp' EXIT
 
+# Negative control: a same-length sleeper outside TEST_TMP must stay invisible to
+# the scan, while one carrying the marker is found.
+( exec -a foreign-sleeper sleep "$GROK_SLEEP_SECS" ) & FOREIGN_PID=$!
+( exec -a "$GROK_MARKER" sleep "$GROK_SLEEP_SECS" ) & OWN_PID=$!
+sleep 0.5
+assert_eq "$OWN_PID" "$(pids_with_marker "$GROK_MARKER")" "scan finds only the TEST_TMP-marked sleeper, not a foreign one"
+kill -9 "$FOREIGN_PID" "$OWN_PID" 2>/dev/null || true
+wait "$FOREIGN_PID" "$OWN_PID" 2>/dev/null || true
+
 # Bound is timeout (2) + grace (2) + slack, widened only by the timing factor.
 # An outer timeout -k only exists so a red run (no kill-after) can finish and
 # record the failure. It scales with the same factor so it stays above the bound.
@@ -60,7 +69,7 @@ run_hang() {
   local start out elapsed exit_code
   start=$(date +%s)
   set +e
-  out="$(timeout -k 2 "${HANG_WRAP_SECS}s" env DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
+  out="$(timeout -k "$(test_timing_scale 2)" "${HANG_WRAP_SECS}s" env DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
     "$SCRIPT" --runner "$runner" --model "${RUN_HANG_MODEL:-gpt-test}" --prompt-file "$PROMPT" --bin "$bin" --timeout 2s 2>&1)"
   exit_code=$?
   set -e

@@ -104,7 +104,8 @@ function deletePending(dir) {
 // highest N is free when it holds "done" or its mtime is older than
 // STOP_LOCK_STALE_MS. Numbers at least 10 below the one just acquired are pruned.
 const STOP_LOCK_STALE_MS = 10000;
-const STOP_LOCK_WAIT_MS = 2000;
+// Two waits plus floor-event (1.5s) and console (4s) must fit the 8s hook timeout.
+const STOP_LOCK_WAIT_MS = 500;
 const STOP_LOCK_PRUNE_GAP = 10;
 
 function generationFile(dir) {

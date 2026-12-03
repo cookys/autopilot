@@ -248,6 +248,14 @@ Opt-in copy of hetero-review report files. Finalize is wired in. It writes to th
 | `review_ledger_archive.rotate_after_months` (config.json) | `rotate` compresses a complete month directory when it is strictly older than this many calendar months. The current month stays a directory. | `2` | `AUTOPILOT_REVIEW_LEDGER_ARCHIVE_ROTATE_AFTER_MONTHS`: a positive integer; beats the config. Anything else is ignored, so the age stays 2. |
 | `review_ledger_archive.rotate_remove_source` (config.json) | After a tar listing matches, delete the month directory. Off, both the directory and the tar stay. | `false` | `AUTOPILOT_REVIEW_LEDGER_ARCHIVE_ROTATE_REMOVE_SOURCE`: true, 1, or yes deletes; false, 0, or no keeps the directory. Beats the config. |
 
+## M6 plan repo
+
+The merge gate reads a local clone of the plan repo when a `Plan:` trailer names another repo. Precedence is `--plan-repo-root`, then `AUTOPILOT_PLAN_REPO`, then `m6.plan_repo`. The directory name must match the trailer prefix (`pm` also matches `pm-fleet`). A missing file, invalid JSON, or an empty or non-string value means unset.
+
+| Setting | What it does | Default | Environment variable |
+|---|---|---|---|
+| `m6.plan_repo` (config.json) | Local clone of the plan repo used by the M6 merge gate when the Plan trailer prefix is not this repo. The directory name must match the prefix (pm also matches pm-fleet). Empty or non-string means unset. | unset | `AUTOPILOT_PLAN_REPO`: same path; beats `m6.plan_repo`. `--plan-repo-root` beats both. |
+
 ## Residue cleanup
 
 | Setting | What it does | Default | Environment variable |

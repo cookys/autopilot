@@ -2221,6 +2221,22 @@
       "type": "string"
     },
     {
+      "name": "m6.plan_repo",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "m6",
+      "default": null,
+      "readers": [
+        "scripts/lib/new-mechanism-gate.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_PLAN_REPO"
+      ],
+      "summary": "Local clone of the plan repo used by the M6 merge gate when the Plan trailer prefix is not this repo. The directory name must match the prefix (pm also matches pm-fleet). Empty or non-string means unset.",
+      "type": "string"
+    },
+    {
       "name": "residue.archive_branch_days",
       "kind": "config_key",
       "audience": "user",
@@ -10167,7 +10183,9 @@
         "scripts/lib/new-mechanism-gate.js"
       ],
       "doc": null,
-      "relates": []
+      "relates": [
+        "m6.plan_repo"
+      ]
     },
     {
       "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",

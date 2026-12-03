@@ -10,12 +10,15 @@
  * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
  * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
  * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
- * The plan repo comes from the Plan trailer's <repo> prefix. When the prefix equals cfg.repo, that repo
- * is the gated repo root (--repo-root), whatever --plan-repo-root or AUTOPILOT_PLAN_REPO says. Any other
- * prefix uses the configured path only when its directory name matches: basename with a trailing ".git"
- * removed, and for a path ending in /.git the parent name, same rule. Prefix "pm" also matches "pm-fleet"
- * (PLAN_REPO_NAME_ALIASES). No match, or no configured path, is plan_repo_unreadable; the detail names
- * the prefix and the configured path.
+ * The plan repo comes from the Plan trailer's <repo> prefix. When the prefix equals gateCfg.repo, that repo
+ * is the gated repo root (--repo-root), whatever the configured path says. Any other prefix uses the
+ * configured path only when its directory name matches: basename with a trailing ".git" removed, and for
+ * a path ending in /.git the parent name, same rule. Prefix "pm" also matches "pm-fleet"
+ * (PLAN_REPO_NAME_ALIASES). The configured path is, in order, --plan-repo-root, then AUTOPILOT_PLAN_REPO,
+ * then the string m6.plan_repo in the operator config (configPath({ env, home })). No match, or no
+ * configured path, is plan_repo_unreadable; the detail names the prefix and the configured path, then
+ * says how to set AUTOPILOT_PLAN_REPO or m6.plan_repo. A missing config file, invalid JSON, or a
+ * non-string or empty m6.plan_repo is "not configured", never a gate_error.
  * PM ruling M6-1 stays for a repo that is not in this file's plan_registered_repos: plan_repo_unreadable
  * fails open and the audit row records repo and sha. A registered repo (config `repo` listed in
  * DEFAULT_CONFIG.plan_registered_repos, not in the pushed copy) blocks on plan_repo_unreadable in every
@@ -27,6 +30,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const stopLib = require('../../hooks/stop-aggregator-lib');
+const { configPath } = require('./config-path');
+
+// Appended to every plan_repo_unreadable detail. Placeholders only; never a real local path.
+const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO=<path-to-plan-repo-clone>, or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
 
 const GATE = 'm6-merge-gate';
 const ZERO = /^0+$/;
@@ -53,7 +60,7 @@ function loadConfig(root, base) {
   return JSON.parse(r.stdout);
 }
 
-const isManaged = (cfg, f) => cfg.managed.some((p) => f.startsWith(p)) && !cfg.non_managed_patterns.some((re) => new RegExp(re).test(f));
+const isManaged = (gateCfg, f) => gateCfg.managed.some((p) => f.startsWith(p)) && !gateCfg.non_managed_patterns.some((re) => new RegExp(re).test(f));
 
 // Changed files base..tip: [{path, status, mode, before, after}] (before/after null when absent).
 function changedFiles(root, base, tip) {
@@ -88,17 +95,17 @@ function netNew(root, base, tip, f, patterns) {
 }
 
 // Pure-ish detector: which new-mechanism forms appear in this change. Returns {kinds:{a,b,c,d}, files, managed}.
-function detect(root, base, tip, cfg) {
+function detect(root, base, tip, gateCfg) {
   const all = changedFiles(root, base, tip);
-  const files = all.filter((f) => isManaged(cfg, f.path) || f.path === cfg.config_file);
+  const files = all.filter((f) => isManaged(gateCfg, f.path) || f.path === gateCfg.config_file);
   const kinds = { a: [], b: [], c: [], d: [] };
   for (const f of files) {
-    if (f.path === cfg.config_file || f.oldPath === cfg.config_file) { kinds.d.push(f.path); continue; }
+    if (f.path === gateCfg.config_file || f.oldPath === gateCfg.config_file) { kinds.d.push(f.path); continue; }
     if (f.status === 'A' || f.status === 'C') kinds.a.push(f.path); // a new file is also scanned for (b)/(c): they decide urgency
     if (f.status === 'R' && f.similar100) continue;
     if (f.status === 'D') continue;
-    if (netNew(root, base, tip, f, cfg.block_branch_patterns) > 0) kinds.b.push(f.path);
-    if (netNew(root, base, tip, f, cfg.auto_action_patterns) > 0) kinds.c.push(f.path);
+    if (netNew(root, base, tip, f, gateCfg.block_branch_patterns) > 0) kinds.b.push(f.path);
+    if (netNew(root, base, tip, f, gateCfg.auto_action_patterns) > 0) kinds.c.push(f.path);
   }
   const isNew = Object.values(kinds).some((v) => v.length);
   return { kinds, files, isNew };
@@ -144,9 +151,32 @@ function planRepoBasename(p) {
   return named.replace(/\.git$/, '');
 }
 
-// Trailer prefix picks the plan repo. cfg.repo (autopilot) is always the gated root.
-function resolvePlanRepo(prefix, cfg, root, configured) {
-  if (prefix === cfg.repo) return root;
+// Trailer prefix picks the plan repo. gateCfg.repo (autopilot) is always the gated root.
+// Seat default after the flag and AUTOPILOT_PLAN_REPO. Missing file, bad JSON, or a non-string/empty
+// m6.plan_repo means not configured. Never throws: a throw here would become gate_error (fail-open).
+function planRepoFromConfig(env) {
+  try {
+    const opts = { env };
+    if (env.HOME) opts.home = env.HOME;
+    const parsed = JSON.parse(fs.readFileSync(configPath(opts), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const c = parsed.m6;
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+    if (typeof c.plan_repo !== 'string' || c.plan_repo === '') return null;
+    return c.plan_repo;
+  } catch {
+    return null;
+  }
+}
+
+function configuredPlanRepo(flags, env) {
+  if (flags['plan-repo-root']) return flags['plan-repo-root'];
+  if (env.AUTOPILOT_PLAN_REPO) return env.AUTOPILOT_PLAN_REPO;
+  return planRepoFromConfig(env);
+}
+
+function resolvePlanRepo(prefix, gateCfg, root, configured) {
+  if (prefix === gateCfg.repo) return root;
   const name = configured ? planRepoBasename(configured) : '';
   const alias = PLAN_REPO_NAME_ALIASES[prefix];
   if (configured && (name === prefix || (alias !== undefined && name === alias))) return configured;
@@ -185,7 +215,7 @@ function checkLineage({ plan, planRepo, receipt, ledger }) {
   return parseScope(textB);
 }
 
-function checkReceipt({ receipt, planRaw, plan, cfg, files }) {
+function checkReceipt({ receipt, planRaw, plan, gateCfg, files }) {
   if (receipt.plan !== planRaw) throw new Block('receipt_plan_mismatch', `receipt plan ${receipt.plan} != trailer ${planRaw}`);
   const ir = receipt.impl_review;
   if (!ir || !ir.reviewer || ir.verdict !== 'implements' || ir.mechanism_id !== plan.id) throw new Block('receipt_no_impl_review', 'impl_review must name a reviewer, verdict "implements" and this mechanism id');
@@ -232,14 +262,14 @@ function openReviewTicket({ env, urgent, files, key }) {
 
 function evaluate(opts, env) {
   const { root, base, tip } = opts;
-  const cfg = loadConfig(root, base);
-  const det = detect(root, base, tip, cfg);
+  const gateCfg = loadConfig(root, base);
+  const det = detect(root, base, tip, gateCfg);
   const files = det.files.filter((f) => f.path !== undefined);
   const result = { gate: GATE, kinds: Object.fromEntries(Object.entries(det.kinds).filter(([, v]) => v.length)), files: files.map((f) => f.path) };
   if (!det.isNew) return { ...result, result: 'pass', reason: 'no_new_mechanism' };
-  try { return judge({ ...opts, cfg, det, files, result }, env); } catch (e) {
+  try { return judge({ ...opts, gateCfg, det, files, result }, env); } catch (e) {
     if (e instanceof Block) e.result = result;
-    e.repoName = cfg.repo;
+    e.repoName = gateCfg.repo;
     throw e;
   }
 }
@@ -253,7 +283,7 @@ function tipSha(root, tip) {
   return r.status === 0 ? r.stdout.trim() : String(tip);
 }
 
-function judge({ root, base, tip, cfg, det, files, result, ...opts }, env) {
+function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   const msg = opts.message || '';
   const subjects = isCommit(root, tip) && isAncestor(root, base, tip) ? gitOk(root, ['log', '--format=%s', `${base}..${tip}`]).split('\n').filter(Boolean) : [msg.split('\n')[0]];
   if (subjects.length && subjects.every((s) => /^Revert\b/.test(s))) return { ...result, result: 'pass', reason: 'revert' };
@@ -277,14 +307,14 @@ function judge({ root, base, tip, cfg, det, files, result, ...opts }, env) {
   const plan = { repo: m[1], path: m[2], sha: m[3], id: m[4] };
   const receiptFile = opts.receipt || path.join(opts.ledger, `mech-receipt-${plan.id}.json`);
   const receipt = readReceipt(receiptFile);
-  const planRepo = resolvePlanRepo(plan.repo, cfg, root, opts.planRepo);
+  const planRepo = resolvePlanRepo(plan.repo, gateCfg, root, opts.planRepo);
   const scopeB = checkLineage({ plan, planRepo, receipt, ledger: path.dirname(receiptFile) });
   if (!scopeB.some((i) => i.id === plan.id)) throw new Block('plan_id_unknown', `mechanism id ${plan.id} is not in the plan scope block`);
   for (const f of files) {
-    const ok = scopeB.some((i) => i.id === plan.id && i.repo === cfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
-    if (!ok) throw new Block('scope_not_covered', `${f.path} is not covered by scope ${plan.id}/${cfg.repo}`);
+    const ok = scopeB.some((i) => i.id === plan.id && i.repo === gateCfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
+    if (!ok) throw new Block('scope_not_covered', `${f.path} is not covered by scope ${plan.id}/${gateCfg.repo}`);
   }
-  checkReceipt({ receipt, planRaw, plan, cfg, files });
+  checkReceipt({ receipt, planRaw, plan, gateCfg, files });
   return { ...result, result: 'pass', reason: 'plan_receipt_ok', plan: planRaw };
 }
 
@@ -297,7 +327,7 @@ function run(flags, env = process.env) {
   const opts = {
     root, base: flags.base, tip: flags.tip || 'HEAD',
     receipt: flags.receipt, ledger: flags.ledger || path.join(root, '.autopilot', 'mech-receipts'),
-    planRepo: flags['plan-repo-root'] || env.AUTOPILOT_PLAN_REPO || null,
+    planRepo: configuredPlanRepo(flags, env),
     message: '', noTicket: flags['no-ticket'] === true,
   };
   let res;
@@ -315,7 +345,9 @@ function run(flags, env = process.env) {
       const sha = tipSha(root, opts.tip);
       const closed = registeredRepo(repo);
       if (!closed) stopLib.notifyPatrol(env, GATE, `plan_repo_unreadable: ${e.detail}`);
-      res = { ...(e.result || {}), gate: GATE, result: closed ? 'block' : 'fail_open', reason: 'plan_repo_unreadable', detail: e.detail, repo, sha };
+      const cause = (e.detail || '').trim();
+      const detail = cause ? `${cause} ${PLAN_REPO_HINT}` : PLAN_REPO_HINT;
+      res = { ...(e.result || {}), gate: GATE, result: closed ? 'block' : 'fail_open', reason: 'plan_repo_unreadable', detail, repo, sha };
     } else if (e instanceof Block) res = { ...(e.result || {}), gate: GATE, result: 'block', reason: e.reason, detail: e.detail };
     else { // C1: the gate itself broke -> pass and tell patrol
       stopLib.notifyPatrol(env, GATE, `gate_error: ${e && e.message}`);

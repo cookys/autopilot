@@ -19,7 +19,7 @@
  *   Packets members are not supported yet: validate those with --packets, separately.
  *
  * Mode E: new-mechanism merge gate (M6; rules in scripts/lib/new-mechanism-gate.js, managed paths in scripts/lib/managed-paths.json)
- *   Flags: --mech-gate --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
+ *   Flags: --mech-gate [--push] --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
  *   Prints one JSON line {gate,result,reason,...}; exit 1 only on result=block; the gate's own failure passes (fail_open) with a patrol notice.
  *
  * Mode B: plan-artifact / dispositions validation
@@ -76,7 +76,7 @@ function printUsage() {
     node scripts/check-phase-review-receipt.js --ledger <dir> --phase <id> --branch <b> --phase-base <sha> [--repo-root <r>] [--post-head-ledger <file> --post-head-target <ref>]
 
   Mode E (New-mechanism merge gate, M6):
-    node scripts/check-phase-review-receipt.js --mech-gate --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
+    node scripts/check-phase-review-receipt.js --mech-gate [--push] --base <rev> [--tip <rev|tree>] [--message-file <f>] [--plan-repo-root <dir>] [--ledger <dir> | --receipt <file>] [--repo-root <r>]
 
   Mode C (Review packet set — a range too big for one packet, split by path):
     node scripts/check-phase-review-receipt.js --packets <packets.json> --ledger <dir> --branch <b> --phase-base <sha> [--repo-root <r>]

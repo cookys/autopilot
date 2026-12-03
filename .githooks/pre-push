@@ -427,6 +427,13 @@ if [ "${AUTOPILOT_PREPUSH_INPUTS:-}" != "off" ] && [ -r "$__IL_GATE" ] && comman
   fi
 fi
 
+# --- M6 new-mechanism gate (before the qc-gate, whose `mode: off` exits 0) ---
+# One copy, shared with hooks/git/pre-push.
+__M6_RUN="$REPO_ROOT/.githooks/lib/m6-pre-push.sh"
+if [ -r "$__M6_RUN" ]; then
+  printf '%s\n' "$__PUSH_STDIN" | bash "$__M6_RUN" "$__PUSH_REMOTE" || exit 1
+fi
+
 RESOLVE="$REPO_ROOT/scripts/resolve-qc-gate.sh"
 if [ ! -x "$RESOLVE" ]; then
   # Degrade open (a broken install must not wedge every push), but never silently.

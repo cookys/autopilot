@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0572 -->
+<!-- next-id: BL-0573 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2618,3 +2618,19 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M8XDDZB0；autopilot lane 2026-12-03
 - **Pointer**: none
 - **Context**: 修法方向：派工不要共用同一個 clone，每次派工各用自己的 worktree 或 clone。
+
+### hooks/git/pre-push 串接整支 .githooks/pre-push
+- **Id**: BL-0572
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: pm--claude
+- **Report**: 01M8X8PCRHB6VDKMJ1V875DJBH
+- **Reply**: none
+- **Problem**: core.hooksPath=hooks/git 的 clone 只掛了 M6 一項；.githooks/pre-push 的 leak-guard、evidence-guard、layout-lint、backlog、inputs-landed、qc-gate 在該 clone 推送時不執行。
+- **Impact**: 這些閘在推送時沒有擋任何東西
+- **Trigger**: PM 裁定要啟用其餘 push 閘時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: M6 閘缺口修復 01M8WJNC9HFJMKEZF4E6GED5CQ
+- **Pointer**: none

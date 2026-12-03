@@ -23,12 +23,13 @@ const commit = (root, msg) => { sh(root, ['add', '-A']); sh(root, ['commit', '-q
 const PLAN_PREFIX = '# plan\nbody text\n\n';
 const scopeText = (items) => `\`\`\`yaml\nscope:\n  items:\n${items.map((i) => `    - {id: ${i.id}, repo: ${i.repo}, paths: [${i.paths.join(', ')}]}`).join('\n')}\n\`\`\`\n`;
 
-function mk() {
+function mk(opts = {}) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-'));
-  const root = path.join(d, 'repo'); const planRepo = path.join(d, 'plan'); const home = path.join(d, 'home');
+  const root = path.join(d, 'repo'); const planRepo = path.join(d, 'pm'); const home = path.join(d, 'home');
   fs.mkdirSync(root); fs.mkdirSync(planRepo); fs.mkdirSync(home);
   sh(root, ['init', '-q', '-b', 'develop']); sh(planRepo, ['init', '-q', '-b', 'main']);
-  put(root, 'scripts/lib/managed-paths.json', CFG);
+  const cfgText = opts.repo ? CFG.replace('"repo": "autopilot"', `"repo": ${JSON.stringify(opts.repo)}`) : CFG;
+  put(root, 'scripts/lib/managed-paths.json', cfgText);
   put(root, 'hooks/old.js', 'process.exit(0);\n');
   put(root, 'scripts/old.js', 'console.log(1);\n');
   put(root, 'tests/t.js', 'x\n');
@@ -40,7 +41,7 @@ function mk() {
   fs.writeFileSync(art, JSON.stringify({ plan_sha256: crypto.createHash('sha256').update(planA).digest('hex') }));
   const fleet = path.join(d, 'fleet');
   fs.writeFileSync(fleet, '#!/bin/sh\necho "$@" >> "$FLEET_LOG"\ncase "$1 $2" in\n  "task show") [ "$3" = "01M8THE1CXV4798T0C2AKNJ1GY" ] && exit 0 || exit 1;;\n  "task open") echo 01M8ZZZZZZZZZZZZZZZZZZZZZZ; exit 0;;\nesac\nexit 0\n', { mode: 0o755 });
-  const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_STOP_AUDIT: path.join(d, 'audit.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'patrol.jsonl'), FLEET_BIN: fleet, FLEET_LOG: path.join(d, 'fleet.log') };
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_STOP_AUDIT: path.join(d, 'audit.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'patrol.jsonl'), FLEET_BIN: fleet, FLEET_LOG: path.join(d, 'fleet.log'), AUTOPILOT_CONFIG_FILE: path.join(d, 'no-such-autopilot-config.json') };
   return { d, root, planRepo, env, base, A, art, planA };
 }
 
@@ -53,8 +54,10 @@ function receiptFor(ctx, tip, planRaw, extra = {}) {
   return file;
 }
 
-function gate(ctx, { tip, receipt, planRepo = ctx.planRepo, env = ctx.env, extra = [] }) {
-  const args = [CLI, '--mech-gate', '--repo-root', ctx.root, '--base', ctx.base, '--tip', tip, '--plan-repo-root', planRepo, ...extra];
+function gate(ctx, { tip, receipt, planRepo = ctx.planRepo, env = ctx.env, extra = [], push = false }) {
+  const args = [CLI, '--mech-gate', '--repo-root', ctx.root, '--base', ctx.base, '--tip', tip, ...extra];
+  if (push) args.push('--push');
+  if (planRepo) args.push('--plan-repo-root', planRepo);
   if (receipt) args.push('--receipt', receipt);
   const r = spawnSync('node', args, { encoding: 'utf8', env });
   let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { /* keep null */ }
@@ -218,14 +221,316 @@ test('fail-open (C1): a broken repo makes the gate pass, write a patrol notice a
   assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /"gate":"m6-merge-gate".*gate_error/);
 });
 
-test('PM ruling M6-1: an unreadable plan repo fails open with a patrol notice; a missing Plan still blocks', () => {
+test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo named pm-fleet', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
+  const pmFleet = path.join(c.d, 'pm-fleet');
+  fs.mkdirSync(pmFleet); sh(pmFleet, ['init', '-q', '-b', 'main']);
+  put(pmFleet, 'plan.md', c.planA); const A = commit(pmFleet, 'plan A');
+  const ref = `autopilot:plan.md@${A}#M6`;
+  const receipt = receiptFor(c, tip, ref);
+  const rec = JSON.parse(fs.readFileSync(receipt, 'utf8')); rec.plan_base_sha = A; fs.writeFileSync(receipt, JSON.stringify(rec));
+  const r = gate(c, { tip, receipt, planRepo: pmFleet, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+});
+
+test('PM ruling M6-1: a registered repo blocks when the plan repo is unreadable; a missing Plan still blocks', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
   const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
-  const r = gate(c, { tip, receipt, planRepo: path.join(c.d, 'no-such-plan-repo'), extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
-  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.result, 'fail_open'); assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
-  assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /plan_repo_unreadable/);
-  const r2 = gate(c, { tip, receipt, planRepo: path.join(c.d, 'no-such-plan-repo'), extra: withMsg(c, 'feat: no plan line\n') });
+  const missing = path.join(c.d, 'no-such-plan-repo');
+  const r = gate(c, { tip, receipt, planRepo: missing, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.result, 'block'); assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+  assert.match(r.out.detail, /pm/); assert.match(r.out.detail, /no-such-plan-repo/);
+  const r2 = gate(c, { tip, receipt, planRepo: missing, extra: withMsg(c, 'feat: no plan line\n') });
   assert.strictEqual(r2.code, 1, JSON.stringify(r2));
+});
+
+test('autopilot: prefix with the plan inside the gated repo resolves from the root', () => {
+  const c = mk();
+  put(c.root, 'plan.md', c.planA); const A = commit(c.root, 'plan in root');
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
+  const ref = `autopilot:plan.md@${A}#M6`;
+  const receipt = receiptFor(c, tip, ref);
+  const rec = JSON.parse(fs.readFileSync(receipt, 'utf8')); rec.plan_base_sha = A; fs.writeFileSync(receipt, JSON.stringify(rec));
+  const pmFleet = path.join(c.d, 'pm-fleet'); fs.mkdirSync(pmFleet);
+  const r = gate(c, { tip, receipt, planRepo: pmFleet, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO="<path-to-plan-repo-clone>", or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
+
+test('plan_repo_unreadable detail keeps the cause and names AUTOPILOT_PLAN_REPO and m6.plan_repo', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const ref = 'pm:plan.md@deadbeef1#M6'; const receipt = receiptFor(c, tip, ref);
+  const r = gate(c, { tip, receipt, planRepo: null, env: envUnsetPlan(c), extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+  assert.match(r.out.detail, /plan repo prefix pm does not match configured path/);
+  assert.ok(r.out.detail.endsWith(PLAN_REPO_HINT), r.out.detail);
+});
+
+test('m6.plan_repo is used when AUTOPILOT_PLAN_REPO is unset', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
+  const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
+  const env = envUnsetPlan(c);
+  const file = path.join(c.d, 'seat-config.json');
+  fs.writeFileSync(file, JSON.stringify({ m6: { plan_repo: c.planRepo } }));
+  env.AUTOPILOT_CONFIG_FILE = file;
+  const r = gate(c, { tip, receipt, planRepo: null, env, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r));
+  assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('AUTOPILOT_PLAN_REPO beats m6.plan_repo', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
+  const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
+  const wrong = path.join(c.d, 'not-the-plan');
+  fs.mkdirSync(wrong);
+  const env = envUnsetPlan(c);
+  const file = path.join(c.d, 'seat-config.json');
+  fs.writeFileSync(file, JSON.stringify({ m6: { plan_repo: wrong } }));
+  env.AUTOPILOT_CONFIG_FILE = file;
+  env.AUTOPILOT_PLAN_REPO = c.planRepo;
+  const r = gate(c, { tip, receipt, planRepo: null, env, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r));
+  assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('invalid config JSON is not configured and still blocks, never gate_error', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
+  const env = envUnsetPlan(c);
+  const file = path.join(c.d, 'seat-config.json');
+  fs.writeFileSync(file, '{');
+  env.AUTOPILOT_CONFIG_FILE = file;
+  const r = gate(c, { tip, receipt, planRepo: null, env, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+  assert.notStrictEqual(r.out.reason, 'gate_error');
+});
+
+test('unconfigured pm: prefix blocks in merge mode for a registered repo', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const ref = 'pm:plan.md@deadbeef1#M6'; const receipt = receiptFor(c, tip, ref);
+  const r = gate(c, { tip, receipt, planRepo: null, env: envUnsetPlan(c), extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+  assert.match(r.out.detail, /prefix pm/);
+});
+
+// Env for the push-mode holes: the host may have AUTOPILOT_PLAN_REPO set. Drop it.
+function envUnsetPlan(ctx) {
+  const env = { ...ctx.env };
+  delete env.AUTOPILOT_PLAN_REPO;
+  return env;
+}
+function writeRawReceipt(ctx, text) {
+  const file = path.join(ctx.d, 'receipt.json');
+  fs.writeFileSync(file, text);
+  return file;
+}
+function lastAudit(ctx) {
+  const lines = fs.readFileSync(ctx.env.AUTOPILOT_STOP_AUDIT, 'utf8').trim().split('\n');
+  return JSON.parse(lines[lines.length - 1]);
+}
+
+test('push mode, registered repo, AUTOPILOT_PLAN_REPO unset: a made-up Plan plus {} is blocked', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const receipt = writeRawReceipt(c, '{}');
+  const r = gate(c, { tip, receipt, planRepo: null, env: envUnsetPlan(c), push: true, extra: withMsg(c, 'feat\n\nPlan: pm:plan.md@deadbeef1#M6\n') });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'receipt_invalid');
+});
+
+test('reverse of M6-1: registered repo, variable unset, --push blocks plan_repo_unreadable', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
+  const r = gate(c, { tip, receipt, planRepo: null, env: envUnsetPlan(c), push: true, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+});
+
+test('receipt null is a block (receipt_invalid), never gate_error', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const ref = planRef(c); const receipt = writeRawReceipt(c, 'null');
+  const r = gate(c, { tip, receipt, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'receipt_invalid');
+});
+
+test('unregistered repo, unreadable plan repo: fail-open in both modes and the audit row has repo and sha', () => {
+  for (const push of [false, true]) {
+    const c = mk({ repo: 'side-project' }); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+    const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
+    const r = gate(c, { tip, receipt, planRepo: null, env: envUnsetPlan(c), push, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+    assert.strictEqual(r.code, 0, JSON.stringify(r));
+    assert.strictEqual(r.out.result, 'fail_open');
+    assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+    const row = lastAudit(c);
+    assert.strictEqual(row.repo, 'side-project');
+    assert.strictEqual(row.sha, tip);
+  }
+});
+
+const SRC_ROOT = path.resolve(__dirname, '..', '..');
+const GATE_COPY = [
+  '.githooks/pre-push',
+  '.githooks/lib/m6-pre-push.sh',
+  'hooks/git/pre-push',
+  'scripts/check-phase-review-receipt.js',
+  'scripts/lib/review-chain-derive.js',
+  'scripts/lib/exclude-allowlist.js',
+  'scripts/lib/repo-layout.js',
+  'scripts/lib/review-packets.js',
+  'scripts/lib/review-family-gate.js',
+  'scripts/lib/stage-write.js',
+  'scripts/lib/new-mechanism-gate.js',
+  'scripts/lib/config-path.js',
+  'scripts/lib/managed-paths.json',
+  'hooks/stop-aggregator-lib.js',
+];
+function copyGateTree(root) {
+  for (const f of GATE_COPY) {
+    const dest = path.join(root, f);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(SRC_ROOT, f), dest);
+  }
+  for (const f of ['.githooks/pre-push', 'hooks/git/pre-push']) fs.chmodSync(path.join(root, f), 0o755);
+}
+function gitRaw(cwd, args, env) {
+  return spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null' } });
+}
+
+// Real fast-forward: pre-merge-commit does not run, so only pre-push can refuse the new mechanism.
+function ffPush(change, after, hooksPath = '.githooks') {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-push-'));
+  const root = path.join(d, 'repo'); const bare = path.join(d, 'bare.git'); const home = path.join(d, 'home');
+  fs.mkdirSync(root); fs.mkdirSync(bare); fs.mkdirSync(home);
+  const env = { HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_CONFIG_FILE: path.join(d, 'no-such-autopilot-config.json') };
+  delete env.AUTOPILOT_PLAN_REPO;
+  sh(root, ['init', '-q', '-b', 'develop']);
+  put(root, 'scripts/lib/managed-paths.json', CFG);
+  put(root, 'hooks/old.js', 'process.exit(0);\n');
+  commit(root, 'base');
+  sh(bare, ['init', '-q', '--bare']);
+  sh(root, ['remote', 'add', 'origin', bare]);
+  const seed = gitRaw(root, ['push', '-q', 'origin', 'develop'], env);
+  assert.strictEqual(seed.status, 0, seed.stderr);
+  sh(root, ['checkout', '-q', '-b', 'feature']);
+  change(root);
+  sh(root, ['checkout', '-q', 'develop']);
+  const merged = gitRaw(root, ['merge', '--ff-only', 'feature'], env);
+  assert.strictEqual(merged.status, 0, merged.stderr);
+  if (after) after(root, env);
+  copyGateTree(root);
+  // hooksPath is local to this temp repo (never this worktree).
+  sh(root, ['config', 'core.hooksPath', hooksPath]);
+  return gitRaw(root, ['push', 'origin', 'develop'], env);
+}
+
+test('fast-forward onto develop is not stopped by pre-merge-commit; pre-push blocks the fake Plan', () => {
+  const pushed = ffPush((root) => {
+    put(root, 'hooks/x.js', 'x\n');
+    commit(root, 'add x\n\nPlan: pm:plan.md@deadbeef1#M6\n');
+  });
+  assert.notStrictEqual(pushed.status, 0, pushed.stderr);
+  assert.match(`${pushed.stderr}\n${pushed.stdout}`, /m6-merge-gate: blocked/);
+});
+
+test('negative control: a push with no new mechanism still succeeds', () => {
+  const pushed = ffPush((root) => {
+    put(root, 'docs/note.md', 'note\n');
+    commit(root, 'docs only');
+  });
+  assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
+});
+
+test('a sync merge of the remote branch is not re-judged at push', () => {
+  const pushed = ffPush((root) => {
+    put(root, 'docs/local.md', 'l\n'); commit(root, 'local docs');
+  }, (root, env) => {
+    // the remote moves on with a managed file, then local develop merges it in
+    const local = sh(root, ['rev-parse', 'HEAD']);
+    sh(root, ['checkout', '-q', '-b', 'other', 'origin/develop']);
+    put(root, 'hooks/theirs.js', 'x\n'); commit(root, 'theirs');
+    assert.strictEqual(gitRaw(root, ['push', '-q', '--no-verify', 'origin', 'other:develop'], env).status, 0);
+    sh(root, ['checkout', '-q', 'develop']);
+    assert.strictEqual(sh(root, ['rev-parse', 'HEAD']), local);
+    sh(root, ['merge', '-q', '--no-ff', '-m', 'Merge origin/develop', 'origin/develop']);
+  });
+  assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
+});
+
+test('Fix-of: the merge-time tree check and the push check open one review ticket', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const msg = withMsg(c, 'fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n');
+  gate(c, { tip: sh(c.root, ['rev-parse', `${tip}^{tree}`]), extra: msg });
+  gate(c, { tip, push: true, extra: msg });
+  assert.strictEqual(fs.readFileSync(c.env.FLEET_LOG, 'utf8').match(/^task open/gm).length, 1);
+});
+
+test('a sync merge that adds a mechanism in the merge itself is still blocked', () => {
+  const pushed = ffPush((root) => {
+    put(root, 'docs/local.md', 'l\n'); commit(root, 'local docs');
+  }, (root, env) => {
+    sh(root, ['checkout', '-q', '-b', 'other', 'origin/develop']);
+    put(root, 'docs/theirs.md', 't\n'); commit(root, 'theirs');
+    assert.strictEqual(gitRaw(root, ['push', '-q', '--no-verify', 'origin', 'other:develop'], env).status, 0);
+    sh(root, ['checkout', '-q', 'develop']);
+    sh(root, ['merge', '-q', '--no-ff', '--no-commit', 'origin/develop']);
+    put(root, 'hooks/smuggled.js', 'x\n'); commit(root, 'Merge origin/develop');
+  });
+  assert.notStrictEqual(pushed.status, 0, pushed.stderr);
+  assert.match(pushed.stderr, /m6-merge-gate: blocked/);
+});
+
+test('creating main from a commit already on another remote branch is still checked', () => {
+  let state;
+  ffPush((root) => { put(root, 'docs/n.md', 'n\n'); commit(root, 'docs'); }, (root, env) => { state = { root, env }; });
+  const { root, env } = state;
+  put(root, 'hooks/side.js', 'x\n');
+  sh(root, ['add', 'hooks/side.js']); sh(root, ['commit', '-q', '-m', 'side']);
+  assert.strictEqual(gitRaw(root, ['push', '-q', '--no-verify', 'origin', 'HEAD:side'], env).status, 0);
+  const pushed = gitRaw(root, ['push', 'origin', 'HEAD:main'], env);
+  assert.notStrictEqual(pushed.status, 0, pushed.stderr);
+  assert.match(pushed.stderr, /m6-merge-gate: blocked/);
+});
+
+test('a root commit is judged against the empty tree: docs-only passes, a new hook is blocked', () => {
+  let state;
+  ffPush((root) => { put(root, 'docs/n.md', 'n\n'); commit(root, 'docs'); }, (root, env) => { state = { root, env }; });
+  const { root, env } = state;
+  const rootPush = (file) => {
+    const blob = sh(root, ['hash-object', '-w', '--stdin'], 'x\n');
+    const [dir, name] = file.split('/');
+    const sub = sh(root, ['mktree'], `100644 blob ${blob}\t${name}\n`);
+    const tree = sh(root, ['mktree'], `040000 tree ${sub}\t${dir}\n`);
+    const c = sh(root, ['commit-tree', tree, '-m', 'root']);
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-root-'));
+    sh(bare, ['init', '-q', '--bare']);
+    return gitRaw(root, ['push', bare, `${c}:refs/heads/main`], env);
+  };
+  const ok = rootPush('docs/a.md');
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  const bad = rootPush('hooks/a.js');
+  assert.notStrictEqual(bad.status, 0, bad.stderr);
+  assert.match(bad.stderr, /m6-merge-gate: blocked/);
+});
+
+test('hooks/git/pre-push alone blocks the fake Plan and runs no other gate', () => {
+  const bad = ffPush((root) => { put(root, 'hooks/x.js', 'x\n'); commit(root, 'x\n\nPlan: pm:plan.md@deadbeef1#M6\n'); }, null, 'hooks/git');
+  assert.notStrictEqual(bad.status, 0, bad.stderr);
+  assert.match(bad.stderr, /m6-merge-gate: blocked/);
+  // evidence/ paths are refused by .githooks/pre-push; the M6-only hook lets them through
+  const ok = ffPush((root) => { put(root, 'evidence/e.txt', 'e\n'); commit(root, 'e'); }, null, 'hooks/git');
+  assert.strictEqual(ok.status, 0, ok.stderr);
 });
 
 // ---- negative controls: break a detector and the matching positive test must turn red ----

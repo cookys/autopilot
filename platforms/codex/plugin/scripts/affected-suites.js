@@ -1863,6 +1863,8 @@ function pruneWithDepCache(root, doc, selection, headRef, depCacheArg, tree) {
 async function main(argv) {
   let a;
   try { a = parseArgs(argv); } catch (e) { process.stderr.write(e.message + '\n'); return 2; }
+  // Strix host: --run (and --dry-run) re-execs under nice 19 + half the cores (scripts/lib/suite-cpu-cap.js, PM 01M8Y1A7YM).
+  if (a.run || a.dryRun) require('./lib/suite-cpu-cap.js').reexecIfNeeded();
   if (a.help) {
     const lines = fs.readFileSync(__filename, 'utf8').split('\n');
     const end = lines.findIndex((l, i) => i > 2 && l.startsWith('// Exit:'));

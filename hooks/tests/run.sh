@@ -32,6 +32,30 @@
 
 set -uo pipefail
 
+# Strix host: re-exec under nice 19 + half the cores (scripts/lib/suite-cpu-cap.js, PM 01M8Y1A7YM); a no-op elsewhere.
+__CAP_JS="$(cd "$(dirname "$0")" && pwd)/../../scripts/lib/suite-cpu-cap.js"
+if [ -z "${AUTOPILOT_SUITE_CAPPED:-}" ]; then
+  __cap_prefix=$(node "$__CAP_JS" prefix 2>/dev/null) || __cap_prefix=
+  if [ -n "$__cap_prefix" ]; then
+    export AUTOPILOT_SUITE_CAPPED=1
+    # shellcheck disable=SC2086
+    exec $__cap_prefix bash "$0" "$@"
+  fi
+fi
+# Full run (no filter, not --dry-run) is refused on a Strix host unless AUTOPILOT_SUITE_FULL_OVERRIDE=<reason> (logged).
+# Checked here, before the snapshot below copies the repo (that copy alone took ~30 s of CPU and IO).
+__full_run=1
+__prev_arg=
+for __a in "$@"; do
+  case "$__a" in
+    --dry-run) __full_run=0 ;;
+    -*) ;;
+    *) if ! { [[ "$__a" =~ ^[1-9][0-9]*$ ]] && { [ "$__prev_arg" = --parallel ] || [ "$__prev_arg" = --jobs ]; }; }; then __full_run=0; fi ;;
+  esac
+  __prev_arg="$__a"
+done
+if [ "$__full_run" -eq 1 ]; then node "$__CAP_JS" full-guard || exit 2; fi
+
 # Environment hygiene: git exports GIT_DIR (etc.) to hooks; in a linked worktree
 # that is <main>/.git/worktrees/<wt>, and every child inherits it. A test's
 # `git init` in a scratch dir then creates nothing and its bare `git config
@@ -432,6 +456,21 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+# Full run (no filter): limited to AUTOPILOT_SUITE_FULL_MAX_S (default 600 s). PM 01M8Y1A7YM: this limit wins over
+# any longer timeout rule.
+if [ -z "$FILTER" ] && [ "$DRY" -eq 0 ]; then
+  __full_max=$(node "$__CAP_JS" max-s)
+  __full_parent=$$
+  (
+    for ((__i = 0; __i < __full_max; __i++)); do
+      sleep 1
+      kill -0 "$__full_parent" 2>/dev/null || exit 0
+    done
+    echo "run.sh: 全量套件超過 ${__full_max} 秒上限（PM 01M8Y1A7YM），自行收掉；請改跑 affected 範圍或到別台跑。" >&2
+    kill -TERM "$__full_parent" 2>/dev/null
+  ) &
+fi
 
 if [ "$SERIAL_REQ" -eq 1 ]; then
   PARALLEL=0

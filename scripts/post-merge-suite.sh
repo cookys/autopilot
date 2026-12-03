@@ -18,6 +18,16 @@
 
 set -u
 
+# Strix host: re-exec under nice 19 + half the cores (scripts/lib/suite-cpu-cap.js, PM 01M8Y1A7YM); a no-op elsewhere.
+if [ -z "${AUTOPILOT_SUITE_CAPPED:-}" ]; then
+  __cap_prefix=$(node "$(dirname -- "$0")/lib/suite-cpu-cap.js" prefix 2>/dev/null) || __cap_prefix=
+  if [ -n "$__cap_prefix" ]; then
+    export AUTOPILOT_SUITE_CAPPED=1
+    # shellcheck disable=SC2086
+    exec $__cap_prefix bash "$0" "$@"
+  fi
+fi
+
 MERGED= BASE= NOTIFY= OUT=
 while [ $# -gt 0 ]; do
   case "$1" in

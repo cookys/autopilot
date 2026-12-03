@@ -1,0 +1,4 @@
+{
+  "_comment": "Hostnames of the shared Strix inference hosts; the test suites there run niced and on half the cores, and a full run is refused. AUTOPILOT_SUITE_CAP_HOSTS (comma list) overrides this list.",
+  "strix_hosts": ["cookys-aimax395"]
+}

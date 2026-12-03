@@ -270,7 +270,9 @@ test('Stop 1 on already-disposed ask writes reply without blocking', () => {
     const prompt = '幫我開卡';
     s.runRelay({ hook_event_name: 'UserPromptSubmit', prompt });
     const askId = s.readRows().find((r) => r.kind === 'ask').ask_id;
-    const closed = s.runPmAsk(['close', askId, '--evidence', 'd-1234abcd']);
+    const proof = path.join(os.tmpdir(), `askpm-proof-${process.pid}.txt`); fs.writeFileSync(proof, 'ok');
+    const closed = s.runPmAsk(['close', askId, '--evidence', proof]);
+    fs.rmSync(proof, { force: true });
     assert.equal(closed.status, 0, closed.stderr);
 
     const tp = s.writeTranscript('t.jsonl', [

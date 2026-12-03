@@ -10,14 +10,14 @@
 // state dir (absolute AUTOPILOT_STATE_DIR, else $XDG_STATE_HOME/autopilot, else
 // ~/.local/state/autopilot). Silent: never writes stdout. Fail-open: one stderr line, exit 0.
 //
-// Tier B opt-in (default-off), same gate as the other opt-in hooks
-// (hooks/_shared/opt-in.js): ~/.autopilot/config.json {"hooks":{"askpm-log":true}}
-// or AUTOPILOT_HOOK_ASKPM_LOG=1. Without that, this process exits before any read.
-// UserPromptSubmit does not spawn this file: advisory-relay.js hosts handle() in
-// its own process, and only when the opt-in is on. Stop is spawned by
-// opt-in-multiplexer.js only when the opt-in is on.
+// DEFAULT-ON since G6 P3 (plan project/plans/2026-12-04-g6-leak-gates.md sample 1; PM 01M8YC5KGA7TC2SKYHJ1R0R96V):
+// isOn() below is true unless switched off explicitly: AUTOPILOT_HOOK_ASKPM_LOG=0|off|false|no or
+// ~/.autopilot/config.json {"hooks":{"askpm-log":false}}. The PM console / PM session gates still apply, so other
+// users record nothing. NOTE: advisory-relay.js (UserPromptSubmit host) and opt-in-multiplexer.js (Stop host) still
+// call the opt-in-only _shared/opt-in.js isEnabled before they reach this file; flipping those two to isOn is the P5
+// registration step (out of the P3 scope). handle() itself and the direct hooks.json Stop entry are default-on now.
 //
-// PM gate (only after the opt-in gate): the hook input cwd (when that string is
+// PM gate (after the on/off switch): the hook input cwd (when that string is
 // empty, process.cwd()) has .claude/console.json in that directory or an ancestor
 // up to the filesystem root, and the file parses as JSON with schema
 // autopilot.console/1. FLEET_ADDRESS and FLEET_MEMBER are not read. No fleet
@@ -36,7 +36,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { isEnabled } = require('./_shared/opt-in');
+const { configPath } = require('../scripts/lib/config-path.js');
 const { isPmConsole } = require('./_shared/pm-console');
 const { maskSecrets } = require('../scripts/lib/mask-secrets');
 const { withWriteLock, appendRow } = require('../scripts/lib/jsonl-store');
@@ -44,6 +44,26 @@ const { groupKey } = require('../scripts/lib/ask-group-key');
 const { stateDir } = require('../scripts/lib/state-dir');
 
 const SCHEMA = 'autopilot.askpm/1';
+
+/**
+ * Default-on switch for the askpm hooks: an explicit off in env (AUTOPILOT_HOOK_<STEM>) or config (hooks.<stem>) wins,
+ * an explicit on is on, nothing set is on.
+ */
+function isOn(stem) {
+  const explicit = (v) => (v === true || v === 1 || (typeof v === 'string' && ['true', '1', 'yes', 'on'].includes(v.trim().toLowerCase())));
+  const unset = (v) => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+  try {
+    const ev = process.env[`AUTOPILOT_HOOK_${stem.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`];
+    if (!unset(ev)) return explicit(ev);
+    const file = configPath();
+    if (fs.existsSync(file)) {
+      const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const cv = cfg && cfg.hooks ? cfg.hooks[stem] : undefined;
+      if (!unset(cv)) return explicit(cv);
+    }
+  } catch { /* unreadable config: keep the default */ }
+  return true;
+}
 // mods/live/console.ts inlines this schema inside consoleModeOf and does not export it.
 // That reader also requires mode "program" and stops at the first .git; this gate does neither.
 const CONSOLE_SCHEMA = 'autopilot.console/1';
@@ -462,7 +482,7 @@ function onStop(input, env) {
     }
   }
   // With askpm-remind on (and PM console gate passing), askpm-remind owns the reply row.
-  if (isEnabled('askpm-remind') && isPmConsole(cwdOf(input))) return;
+  if (isOn('askpm-remind') && isPmConsole(cwdOf(input))) return;
   // stop_hook_active true is the re-entry after another Stop hook blocked. That
   // call is the one that ends the turn, so it still records when the first Stop
   // wrote nothing. It does not record a second row for the same ask. A turn row
@@ -485,7 +505,7 @@ function onStop(input, env) {
 }
 
 function handle(input, env) {
-  if (!isEnabled('askpm-log')) return null;
+  if (!isOn('askpm-log')) return null;
   if (!input || typeof input !== 'object') return null;
   if (!isPmSession(input)) return null;
   if (input.hook_event_name === 'UserPromptSubmit') return onPrompt(input, env);
@@ -495,7 +515,7 @@ function handle(input, env) {
 
 function main() {
   try {
-    if (!isEnabled('askpm-log')) return;
+    if (!isOn('askpm-log')) return;
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
     const res = handle(input, { AUTOPILOT_STATE_DIR: process.env.AUTOPILOT_STATE_DIR, XDG_STATE_HOME: process.env.XDG_STATE_HOME, HOME: process.env.HOME });
     if (res && typeof res.reecho === 'string') {
@@ -508,6 +528,7 @@ function main() {
 
 if (require.main === module) main();
 module.exports = {
+  isOn,
   isHandoffResume,
   isPmSession,
   isInjected,

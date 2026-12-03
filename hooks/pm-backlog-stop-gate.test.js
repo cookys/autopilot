@@ -75,7 +75,7 @@ function runHook(file, tp, env, session = sid('s')) {
 function mutant(name, from, to) {
   assert.ok(SRC.includes(from), `mutation anchor present for ${name}`);
   const dir = path.join(SB, `mut-${name}`); fs.mkdirSync(dir, { recursive: true });
-  const src = SRC.replace(from, to).replace(/require\('\.\/(stop-aggregator-lib|live-session-lib)\.js'\)/g, (_m, n) => `require(${JSON.stringify(path.join(HOOKS, `${n}.js`))})`);
+  const src = SRC.replace(from, to).replace(/require\('\.\/(stop-aggregator-lib|live-session-lib)\.js'\)/g, (_m, n) => `require(${JSON.stringify(path.join(HOOKS, `${n}.js`))})`).replace("require('../scripts/pm-ask.js')", `require(${JSON.stringify(path.join(REPO, 'scripts', 'pm-ask.js'))})`);
   const f = path.join(dir, 'pm-backlog-stop-gate.js'); fs.writeFileSync(f, src); return f;
 }
 const REAL = path.join(HOOKS, 'pm-backlog-stop-gate.js');
@@ -88,7 +88,7 @@ function scBlock(f) { // wake turn, PM's own overdue task with nothing done -> b
   return Boolean(r.json && r.json.decision === 'block' && /01M8TASK/.test(r.json.reason));
 }
 function scFlagOnWaiting(f) { // overdue/stuck are booleans that co-exist with state waiting: still RED
-  fresh(); setFleet([task({ state: 'waiting', overdue: true, waiting_on: null }), task({ id: '01M8TASKAAAAAAAAAAAAAAAAA2', short_id: '01M8TASK2', state: 'waiting', stuck: true })]);
+  fresh(); setFleet([task({ state: 'waiting', overdue: true, waiting_on: 'task:01M8OTHERAAAAAAAAAAAAAAAAA' }), task({ id: '01M8TASKAAAAAAAAAAAAAAAAA2', short_id: '01M8TASK2', state: 'waiting', stuck: true, waiting_on: 'task:01M8OTHERAAAAAAAAAAAAAAAAA' })]);
   const r = runHook(f, transcript(WAKE), envFor());
   return Boolean(r.json && /01M8TASK\b/.test(r.json.reason) && /01M8TASK2/.test(r.json.reason));
 }
@@ -262,7 +262,7 @@ test('negative control: blocking operator-typed turns is caught by the operator-
   assert.ok(!scOperatorTurn(mutant('alwayswake', 'if (wake !== true) {', 'if (false) {')));
 });
 test('negative control: failing closed when fleet is unreadable is caught by the C1 case', () => {
-  assert.ok(!scFleetFails(mutant('closed', "notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); auditRow(env, payload, 'release', `fail_open: ${why}`); return null;", "return { decision: 'block', reason: 'fleet unreadable' };"), 'fail'));
+  assert.ok(!scFleetFails(mutant('closed', "{ const why = st.ok ? 'status JSON has no projects[]' : st.why; notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); auditRow(env, payload, 'release', `fail_open: ${why}`); return null; }", "return { decision: 'block', reason: 'fleet unreadable' };"), 'fail'));
 });
 test('negative control: ignoring the requester scope is caught by the other-requester case', () => {
   assert.ok(!scOtherRequester(mutant('noscope', 'memberOf(show.requester) !== me', 'false')));
@@ -272,4 +272,75 @@ test('negative control: a silent override (no audit row) is caught by the overri
 });
 test('negative control: any waiting_on text counted as typed is caught by the typed-wait case', () => {
   assert.ok(!scTypedWait(mutant('anywait', 'wait && TYPED_WAIT.test(wait) &&', 'wait &&')));
+});
+
+// ---- G6 P3: sample 5(a) wait_untyped ----
+const FUTURE = NOW + 6 * HOUR;
+function waitTask(over = {}) { return task({ state: 'waiting', overdue: false, next_evidence_due_ms: null, waiting_on: null, ...over }); }
+const blocksOn = (r, why) => Boolean(r.json && r.json.decision === 'block' && new RegExp(`\\[${why}\\]`).test(r.json.reason));
+function scWaitUntyped(f, over) { fresh(); setFleet([waitTask(over)]); return runHook(f, transcript(WAKE), envFor()); }
+test('wait_untyped: waiting with no waiting_on is RED and blocks the wake turn', () => assert.ok(blocksOn(scWaitUntyped(REAL, {}), 'wait_untyped')));
+test('wait_untyped: waiting_on not of a typed form is RED', () => assert.ok(blocksOn(scWaitUntyped(REAL, { waiting_on: 'soonish', next_evidence_due_ms: FUTURE }), 'wait_untyped')));
+test('wait_untyped: external: without a future due is RED; with a future due it passes (operator/resource waits too)', () => {
+  assert.ok(blocksOn(scWaitUntyped(REAL, { waiting_on: 'external:vendor' }), 'wait_untyped'));
+  assert.ok(blocksOn(scWaitUntyped(REAL, { waiting_on: 'external:vendor', next_evidence_due_ms: NOW - HOUR }), 'wait_untyped'), 'a past due is not a future due');
+  for (const w of ['external:vendor', 'operator:card d-1', 'resource:gpu-slot']) assert.equal(scWaitUntyped(REAL, { waiting_on: w, next_evidence_due_ms: FUTURE }).out, '', w);
+});
+test('wait_untyped: task:/card:/msg: self-triggering waits pass without a due', () => {
+  for (const w of ['task:01M8OTHERAAAAAAAAAAAAAAAAA', 'card:d-ac4c4709', 'msg:01M8MSGAAAAAAAAAAAAAAAAAAA']) assert.equal(scWaitUntyped(REAL, { waiting_on: w }).out, '', w);
+});
+test('wait_untyped regression (two calls): missing due -> typed external but still no due -> still blocked; then a due releases', () => {
+  fresh(); const tp = transcript(WAKE);
+  setFleet([waitTask({ waiting_on: null })]); const a = runHook(REAL, tp, envFor());
+  setFleet([waitTask({ waiting_on: 'external:vendor' })]); const b = runHook(REAL, tp, envFor());
+  setFleet([waitTask({ waiting_on: 'external:vendor', next_evidence_due_ms: FUTURE })]); const c = runHook(REAL, tp, envFor());
+  assert.ok(blocksOn(a, 'wait_untyped') && blocksOn(b, 'wait_untyped') && c.out === '');
+});
+test('wait_untyped: extend / reassign alone do not release it', () => {
+  fresh(); const t = waitTask({ waiting_on: null }); setFleet([t], { [t.id]: { evidence_extensions: [{ at_ms: NOW, by: 'pm--claude' }] } });
+  assert.ok(blocksOn(runHook(REAL, transcript(WAKE), envFor()), 'wait_untyped'));
+  fresh(); setFleet([waitTask({ waiting_on: null })]); runHook(REAL, transcript(WAKE), envFor());
+  setFleet([waitTask({ waiting_on: null, owner: 'ns/courier/new--claude' })]);
+  assert.ok(blocksOn(runHook(REAL, transcript(WAKE), envFor()), 'wait_untyped'));
+});
+test('wait_untyped: leaving waiting (running) releases; dispatch receipt states are not waiting', () => {
+  assert.equal(scWaitUntyped(REAL, { state: 'running' }).out, '');
+  assert.equal(scWaitUntyped(REAL, { state: 'task_accepted' }).out, '');
+});
+test('negative control: wait_untyped detection removed is caught', () => assert.ok(!blocksOn(scWaitUntyped(mutant('nowait', "if (t.state !== 'waiting') return false;", 'return false;'), {}), 'wait_untyped')));
+test('negative control: external wait passing without a due is caught', () => assert.ok(!blocksOn(scWaitUntyped(mutant('nodue', 'return !(Number.isFinite(t.next_evidence_due_ms) && t.next_evidence_due_ms > nowMs);', 'return false;'), { waiting_on: 'external:vendor' }), 'wait_untyped')));
+test('negative control: extension releasing wait_untyped is caught', () => {
+  fresh(); const t = waitTask({ waiting_on: null }); setFleet([t], { [t.id]: { evidence_extensions: [{ at_ms: NOW, by: 'pm--claude' }] } });
+  const f = mutant('extrel', "if (isWaitUntyped(t, nowMs)) { open.push({ task: t, why: 'wait_untyped' }); continue; }", '');
+  assert.ok(!blocksOn(runHook(f, transcript(WAKE), envFor()), 'wait_untyped'));
+});
+
+// ---- G6 P3: sample 1 ask source ----
+const ASKLOG = path.join(SB, 'askstate', 'askpm.jsonl');
+function setAsks(rowsIn) { fs.rmSync(path.join(SB, 'askstate'), { recursive: true, force: true }); fs.mkdirSync(path.join(SB, 'askstate')); fs.writeFileSync(ASKLOG, rowsIn.map((r) => JSON.stringify({ schema: 'autopilot.askpm/1', ...r })).join('\n') + '\n'); }
+const askAt = (mins) => new Date(NOW - mins * 60000).toISOString();
+function scAsk(f, rowsIn, { wake = true } = {}) { fresh(); setFleet([task({ state: 'running' })]); setAsks(rowsIn); return runHook(f, transcript(wake ? WAKE : OPER), envFor({ AUTOPILOT_STATE_DIR: path.join(SB, 'askstate') })); }
+const ASK = (id, mins, extra = {}) => ({ kind: 'ask', at: askAt(mins), ask_id: id, session_id: 's', text: '請把漏單防線做完', ...extra });
+test('ask source: a 31-minute-old ask without disposition blocks the wake turn, naming the ask', () => {
+  const r = scAsk(REAL, [ASK('a-aaaaaaa1', 31)]);
+  assert.ok(blocksOn(r, 'ask_open') && /a-aaaaaaa1/.test(r.json.reason));
+});
+test('ask source: a 29-minute-old ask, a disposed ask and a past-archive ask do not block', () => {
+  assert.equal(scAsk(REAL, [ASK('a-aaaaaaa2', 29)]).out, '');
+  assert.equal(scAsk(REAL, [ASK('a-aaaaaaa3', 90), { kind: 'disposition', at: askAt(60), ask_id: 'a-aaaaaaa3', action: 'progress', task: '01M8TASKAAAAAAAAAAAAAAAAA1' }]).out, '');
+  assert.equal(scAsk(REAL, [ASK('a-aaaaaaa4', 15 * 24 * 60)]).out, '');
+});
+test('ask source: an answered ask (reply row) with no disposition is still RED; operator-typed turn only reminds', () => {
+  assert.ok(blocksOn(scAsk(REAL, [ASK('a-aaaaaaa5', 45), { kind: 'reply', at: askAt(40), ask_id: 'a-aaaaaaa5', text: '好' }]), 'ask_open'));
+  const r = scAsk(REAL, [ASK('a-aaaaaaa6', 45)], { wake: false });
+  assert.ok(r.json && !r.json.decision && /ask_open/.test(r.json.systemMessage));
+});
+test('ask source: fleet status unreadable does not hide a stale ask', () => {
+  fresh(); setFleet([]); setAsks([ASK('a-aaaaaaa7', 50)]);
+  const r = runHook(REAL, transcript(WAKE), envFor({ AUTOPILOT_STATE_DIR: path.join(SB, 'askstate'), STUB_MODE: 'fail' }));
+  assert.ok(blocksOn(r, 'ask_open'));
+});
+test('negative control: ask source removed / 30-minute threshold dropped is caught', () => {
+  assert.ok(!blocksOn(scAsk(mutant('noask', 'return asks.filter((e) => {', 'return [].filter((e) => {'), [ASK('a-aaaaaaa8', 31)]), 'ask_open'));
+  assert.notEqual(scAsk(mutant('nograce', 'nowMs - ts > ASK_GRACE_MS &&', ''), [ASK('a-aaaaaaa9', 29)]).out, '');
 });

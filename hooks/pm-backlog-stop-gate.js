@@ -17,6 +17,13 @@
  * Accept / reject / cancel take the task out of RED by themselves. Nudges and comments do not count. red_since is kept
  * per task in a state file and restarts when a waiting_on is cleared.
  *
+ * G6 additions (plan project/plans/2026-12-04-g6-leak-gates.md, P3):
+ *  - sample 5(a) `wait_untyped`: a waiting task is RED unless waiting_on is typed AND (the type is a self-triggering event
+ *    task|card|msg|message, OR next_evidence_due is in the future). external/resource/person/operator/host/time waits need a
+ *    future due. It stays RED until the invariant holds or the task leaves waiting: extend / reassign alone do not release it.
+ *  - sample 1 ask source: an askpm.jsonl ask older than 30 min (and younger than the 14-day archive window) with no
+ *    disposition row (pm-ask close|progress|supersede) is RED, whatever the fleet status says. Read straight from the ask log.
+ *
  * Blocks only the PM seat, and only a fleet wake-up turn; an operator-typed turn gets a reminder (systemMessage).
  * Fleet unreadable / timeout / unparseable JSON -> allow + patrol notice + audit row (C1).
  * Override: AUTOPILOT_PM_BACKLOG_GATE=off|0|false|no (audited on every skip).
@@ -30,9 +37,29 @@ const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = requ
 const GATE = 'pm-backlog-stop-gate';
 const FLEET_TIMEOUT_MS = 12000; // AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests)
 const MAX_SHOWS = 25;
-const TYPED_WAIT = /^(task|card|msg|message|external|person|operator|host|time):\S/;
+const TYPED_WAIT = /^(task|card|msg|message|external|resource|person|operator|host|time):\S/;
+const SELF_TRIGGER_WAIT = /^(task|card|msg|message):\S/; // an event that fires by itself; every other type needs a future next_evidence_due
+const ASK_GRACE_MS = 30 * 60 * 1000;
+const ASK_ARCHIVE_MS = 14 * 24 * 3600 * 1000;
 
-const isRed = (t) => t.state === 'stuck' || t.state === 'result_reported' || t.overdue === true || t.stuck === true;
+/** sample 5(a): waiting without a typed, self-triggering waiting_on or a future next_evidence_due. */
+function isWaitUntyped(t, nowMs = Date.now()) {
+  if (t.state !== 'waiting') return false;
+  const wait = typeof t.waiting_on === 'string' ? t.waiting_on : '';
+  if (!TYPED_WAIT.test(wait)) return true;
+  if (SELF_TRIGGER_WAIT.test(wait)) return false;
+  return !(Number.isFinite(t.next_evidence_due_ms) && t.next_evidence_due_ms > nowMs);
+}
+const isRed = (t, nowMs = Date.now()) => t.state === 'stuck' || t.state === 'result_reported' || t.overdue === true || t.stuck === true || isWaitUntyped(t, nowMs);
+
+/** sample 1: open asks (no disposition row) older than 30 min. asks: pm-ask loadState().asks entries; disposed: Set of ask_id. */
+function openAsks({ asks, disposed, nowMs }) {
+  return asks.filter((e) => {
+    if (disposed.has(e.row.ask_id)) return false;
+    const ts = Date.parse(e.row.at);
+    return Number.isFinite(ts) && nowMs - ts > ASK_GRACE_MS && nowMs - ts < ASK_ARCHIVE_MS;
+  });
+}
 const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
 function fleetJson(env, args) {
@@ -61,7 +88,7 @@ function evaluate({ tasks, shows, prev, me, nowMs }) {
   const open = [];
   const disposed = [];
   for (const t of tasks) {
-    if (!isRed(t)) continue;
+    if (!isRed(t, nowMs)) continue;
     const show = shows[t.id];
     if (!show || memberOf(show.requester) !== me) continue; // not this PM's task (or unreadable: patrol noted by caller)
     const old = prev && prev[t.id];
@@ -74,6 +101,7 @@ function evaluate({ tasks, shows, prev, me, nowMs }) {
     const ext = [...(show.evidence_extensions || []), ...(show.deadline_extensions || [])]
       .find((x) => x && Number.isFinite(x.at_ms) && x.at_ms >= since && memberOf(x.by) === me);
     let how = null;
+    if (isWaitUntyped(t, nowMs)) { open.push({ task: t, why: 'wait_untyped' }); continue; } // only fixing the wait itself releases it
     if (ext) how = 'extend/reschedule';
     else if (rec.owner && t.owner && t.owner !== rec.owner) how = 'reassign';
     else if (wait && TYPED_WAIT.test(wait) && wait !== rec.waiting_on) how = 'typed waiting_on';
@@ -123,10 +151,13 @@ async function main(stdinText, env) {
 
   const me = memberOf(addr);
   const st = await fleetJson(env, ['pm', 'status', '--json']);
-  const tasks = st.ok && st.json && Array.isArray(st.json.projects) ? st.json.projects.flatMap((p) => (Array.isArray(p.tasks) ? p.tasks : [])) : null;
-  if (!tasks) { const why = st.ok ? 'status JSON has no projects[]' : st.why; notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); auditRow(env, payload, 'release', `fail_open: ${why}`); return null; }
+  const statusTasks = st.ok && st.json && Array.isArray(st.json.projects) ? st.json.projects.flatMap((p) => (Array.isArray(p.tasks) ? p.tasks : [])) : null;
+  const staleAsks = readOpenAsks(env, payload);
+  if (!statusTasks && staleAsks.length === 0) { const why = st.ok ? 'status JSON has no projects[]' : st.why; notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); auditRow(env, payload, 'release', `fail_open: ${why}`); return null; }
+  if (!statusTasks) notifyPatrol(env, GATE, st.ok ? 'status JSON has no projects[]' : st.why, deriveTaskId(env, payload));
+  const tasks = statusTasks || [];
 
-  const red = tasks.filter(isRed).slice(0, MAX_SHOWS);
+  const red = tasks.filter((t) => isRed(t)).slice(0, MAX_SHOWS);
   const shows = {};
   await Promise.all(red.map(async (t) => {
     const r = await fleetJson(env, ['task', 'show', t.id, '--json']);
@@ -139,16 +170,28 @@ async function main(stdinText, env) {
   const prev = (lib.readJsonFile(file) || {}).tasks || {};
   const ev = evaluate({ tasks: red, shows, prev, me, nowMs: Date.now() });
   try { lib.atomicWriteJson(file, { tasks: ev.next, at: new Date().toISOString() }); } catch (e) { notifyPatrol(env, GATE, `state_write_failed: ${e && e.message}`); }
-  if (ev.open.length === 0) return null;
+  if (ev.open.length === 0 && staleAsks.length === 0) return null;
 
-  const list = ev.open.map(({ task: t, why }) => `- ${t.short_id || t.id} [${why}] ${String(t.title || '').slice(0, 80)} (owner ${memberOf(t.owner)})`).join('\n');
-  const how = '處置方式（催促和留言不算）：fleet task accept|reject <id>、extend / evidence --due / deadline 改期、cancel、reassign 並給新 due，或寫帶型別的 waiting_on（fleet task waiting-on <id> <typed>）。';
+  const taskList = ev.open.map(({ task: t, why }) => `- ${t.short_id || t.id} [${why}] ${String(t.title || '').slice(0, 80)} (owner ${memberOf(t.owner)})`);
+  const askList = staleAsks.map((e) => `- ask ${e.row.ask_id} [ask_open] ${String(e.row.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)}`);
+  const list = [...taskList, ...askList].join('\n');
+  const nOpen = ev.open.length + staleAsks.length;
+  const how = `處置方式（催促和留言不算）：fleet task accept|reject <id>、extend / evidence --due / deadline 改期、cancel、reassign 並給新 due，或寫帶型別的 waiting_on（fleet task waiting-on <id> <typed>）。${ev.open.some((o) => o.why === 'wait_untyped') ? 'wait_untyped：waiting 要帶 task:/card:/msg: 型別的 waiting_on，或 external:/resource: 等型別加未來的 next_evidence_due；改期或換手不放行。' : ''}${staleAsks.length ? 'ask_open：操作員來話超過 30 分鐘沒處置，開單後 node scripts/pm-ask.js progress <ask_id> --task <單號>（單須為本席開、晚於 ask），或 close --evidence <repo>@<sha>。' : ''}`;
   const wake = isFleetWake(payload.transcript_path);
   if (wake !== true) {
-    auditRow(env, payload, 'remind', `operator turn: ${ev.open.length} RED tasks`, { tasks: ev.open.map((o) => o.task.id) });
-    return { systemMessage: `PM 積單提醒：${ev.open.length} 張自己名下的單處於 RED、尚無處置。\n${list}\n${how}` };
+    auditRow(env, payload, 'remind', `operator turn: ${nOpen} RED items`, { tasks: ev.open.map((o) => o.task.id), asks: staleAsks.map((e) => e.row.ask_id) });
+    return { systemMessage: `PM 積單提醒：${nOpen} 件自己名下的單或來話處於 RED、尚無處置。\n${list}\n${how}` };
   }
-  return { decision: 'block', reason: `PM 名下有 ${ev.open.length} 張 RED 單沒有處置，先處置再結束 turn：\n${list}\n${how}${acceptDrain(env, ev.open)}` };
+  return { decision: 'block', reason: `PM 名下有 ${nOpen} 件 RED 沒有處置，先處置再結束 turn：\n${list}\n${how}${acceptDrain(env, ev.open)}` };
+}
+
+/** Open asks from the askpm log (sample 1); [] when the log is absent or unreadable (fail-open + audit row on error). */
+function readOpenAsks(env, payload) {
+  try {
+    const { loadState } = require('../scripts/pm-ask.js');
+    const { asks, disposed } = loadState({ AUTOPILOT_STATE_DIR: env.AUTOPILOT_STATE_DIR, XDG_STATE_HOME: env.XDG_STATE_HOME, HOME: env.HOME });
+    return openAsks({ asks, disposed, nowMs: Date.now() });
+  } catch (e) { auditRow(env, payload, 'release', `fail_open: ask log: ${e && e.message}`); return []; }
 }
 
 /** > 5 result_reported tasks: scripts/pm-accept-drain.sh splits them into <= 8 queues and prints the Agent calls to open. '' otherwise or on any failure. */
@@ -173,4 +216,4 @@ if (require.main === module) {
     notifyPatrol(process.env, GATE, `gate_failed: ${e && e.message}`); process.exitCode = 0;
   });
 }
-module.exports = { evaluate, isRed, isFleetWake, redSinceGuess, main };
+module.exports = { evaluate, isRed, isWaitUntyped, openAsks, isFleetWake, redSinceGuess, main };

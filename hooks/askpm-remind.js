@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// hooks/askpm-remind.js — PM session Stop hook (direct hooks.json entry, opt-in `askpm-remind`).
+// hooks/askpm-remind.js — PM session Stop hook (direct hooks.json entry; default-on since G6 P3, AUTOPILOT_HOOK_ASKPM_REMIND=0|off or hooks.askpm-remind=false switches it off).
 // With PM gate (hooks/_shared/pm-console.js) and opt-in `askpm-remind` on:
 // - Stop 1 on an undisposed open ask: appends {kind:'reminded', ask_id, pending_reply}
 //   and emits {"decision":"block","reason":"ask_id a-xxxxxxxx 尚未處置：pm-ask close/progress/supersede"}.
@@ -9,10 +9,10 @@
 'use strict';
 
 const fs = require('fs');
-const { isEnabled } = require('./_shared/opt-in');
 const { gateHint } = require('./lib/gate-hint.js');
 const { isPmConsole } = require('./_shared/pm-console');
 const {
+  isOn,
   SCHEMA,
   append,
   readRows,
@@ -46,11 +46,11 @@ function findOpenAskState(rows, askId) {
 }
 
 function handle(input, env) {
-  if (!isEnabled('askpm-remind')) return null;
+  if (!isOn('askpm-remind')) return null;
   if (!input || typeof input !== 'object') return null;
   if (input.agent_id) return null;
   if (!isPmConsole(cwdOf(input))) return null;
-  if (!isEnabled('askpm-log')) {
+  if (!isOn('askpm-log')) {
     process.stderr.write('askpm-remind: askpm-log is off (no rows to read)\n');
     return null;
   }
@@ -102,7 +102,7 @@ function handle(input, env) {
 
 function main() {
   try {
-    if (!isEnabled('askpm-remind')) return;
+    if (!isOn('askpm-remind')) return;
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
     const out = handle(input, {
       AUTOPILOT_STATE_DIR: process.env.AUTOPILOT_STATE_DIR,

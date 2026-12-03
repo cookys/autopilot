@@ -3,8 +3,12 @@
  * pm-ask.js — Request register CLI for PM operator asks (askpm.jsonl).
  *
  * Subcommands:
- *   close <ask_id> --evidence <ref>   Dispose ask as closed (sha 7-40 hex, 26-char ULID, d-8hex, https URL, or existing absolute path)
- *   progress <ask_id> --task <ulid>   Dispose ask as tracked under a 26-char fleet task ULID
+ *   close <ask_id> --evidence <ref>   Dispose ask as closed; the ref must be an artifact dated NOT BEFORE the ask (G6 sample 1):
+ *                                     `<abs repo>@<sha>` or a bare sha in the cwd repo (commit time), a fleet task/message ULID
+ *                                     (creation time decoded from the ULID), or an existing absolute path (mtime). URLs and d-cards
+ *                                     cannot be compared with the ask time and are refused.
+ *   progress <ask_id> --task <ulid>   Dispose ask as tracked under a fleet task: `fleet task show` must succeed, its requester must be
+ *                                     this PM seat and its creation time (ULID) must not precede the ask. Fleet timeout/unreadable -> allowed with a warning.
  *   supersede <old_id> <new_id>       Dispose <old_id> as superseded by newer <new_id>
  *   list [--open] [--answers [--json]]         List asks (<= 30 lines, `id age first-60-chars`, `… N more`)
  *   overdue [--hours 24]              List open asks older than N hours (default 24, <= 30 lines)
@@ -16,6 +20,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { SCHEMA, append, readRows, isHandoffResume, isInjected, typedText, logFile, stateDir } = require('../hooks/askpm-log');
 const { withWriteLock } = require('./lib/jsonl-store');
 const { groupKey, normalizeQuestion } = require('./lib/ask-group-key');
@@ -52,7 +57,58 @@ function isValidHttpsUrl(ref) {
   }
 }
 
+const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+/** Creation time (ms) encoded in the first 10 chars of a ULID (fleet task and message ids are ULIDs). NaN when not a ULID. */
+function ulidTimeMs(id) {
+  if (!isValidUlid(id)) return NaN;
+  let t = 0;
+  for (const c of id.slice(0, 10).toUpperCase()) t = t * 32 + ULID_ALPHABET.indexOf(c);
+  return t;
+}
+
+const FLEET_SHOW_TIMEOUT_MS = 15000;
+const memberOfAddr = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
+
+/** `fleet task show <id> --json` via FLEET_BIN. { ok, task } | { ok:false, notFound } | { ok:false, unreadable, why } */
+function fleetShow(id) {
+  const r = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout: FLEET_SHOW_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+  if (r.error) return { ok: false, unreadable: true, why: r.error.code === 'ETIMEDOUT' ? 'timeout' : r.error.message };
+  if (r.status !== 0) {
+    const err = `${r.stderr || ''}${r.stdout || ''}`;
+    if (/no task\b|not found|unknown task/i.test(err)) return { ok: false, notFound: true, why: err.trim().split('\n')[0] };
+    return { ok: false, unreadable: true, why: err.trim().split('\n')[0] || `exit ${r.status}` };
+  }
+  try { return { ok: true, task: JSON.parse(r.stdout) }; } catch { return { ok: false, unreadable: true, why: 'unparseable JSON' }; }
+}
+
+function gitCommitMs(repo, sha) {
+  const r = spawnSync('git', ['-C', repo, 'show', '-s', '--format=%ct', sha], { encoding: 'utf8', timeout: 15000 });
+  if (r.error || r.status !== 0) return NaN;
+  const n = Number(String(r.stdout).trim());
+  return Number.isFinite(n) ? n * 1000 : NaN;
+}
+
+/**
+ * G6 sample 1: close evidence must be a re-derivable artifact dated not before the ask (never a self-report).
+ * Returns null when accepted, else the refusal reason.
+ */
+function evidenceTimeRefusal(ref, askAtIso) {
+  const askMs = Date.parse(askAtIso);
+  if (!Number.isFinite(askMs)) return 'ask has no usable time';
+  const m = /^(\/.+)@([0-9a-f]{7,40})$/i.exec(ref);
+  let ms;
+  if (m) ms = gitCommitMs(m[1], m[2]);
+  else if (SHA_RE.test(ref)) ms = gitCommitMs(process.cwd(), ref);
+  else if (isValidUlid(ref)) ms = ulidTimeMs(ref);
+  else if (path.isAbsolute(ref) && fs.existsSync(ref)) ms = fs.statSync(ref).mtimeMs;
+  else return `${CARD_RE.test(ref) ? 'a d-card' : 'a URL'} cannot be compared with the ask time; give <repo>@<sha>, a fleet task/message id or a path created after the ask`;
+  if (!Number.isFinite(ms)) return 'the artifact cannot be read back (unknown sha / repo)';
+  if (ms < askMs) return `the artifact predates the ask (${new Date(ms).toISOString()} < ${askAtIso})`;
+  return null;
+}
+
 function isValidEvidence(ref) {
+  if (typeof ref === 'string' && /^\/.+@[0-9a-f]{7,40}$/i.test(ref)) return true;
   if (typeof ref !== 'string' || ref === '') return false;
   if (ref.trim() !== ref) return false;
   if (SHA_RE.test(ref)) return true;
@@ -403,6 +459,8 @@ function runCommand(argv, env = envFromProcess(), nowMs = Date.now()) {
     if (!isValidEvidence(evidence)) throw usageError(`pm-ask close: invalid --evidence "${evidence}"`);
     const { askById } = loadState(env);
     if (!askById.has(askId)) throw usageError(`pm-ask close: unknown ask_id ${askId}`);
+    const evRefusal = evidenceTimeRefusal(evidence, askById.get(askId).row.at);
+    if (evRefusal) throw usageError(`pm-ask close: --evidence refused: ${evRefusal}`);
     append(env, {
       schema: SCHEMA,
       kind: 'disposition',
@@ -437,6 +495,17 @@ function runCommand(argv, env = envFromProcess(), nowMs = Date.now()) {
     if (!isValidUlid(task)) throw usageError(`pm-ask progress: invalid --task ULID "${task}"`);
     const { askById } = loadState(env);
     if (!askById.has(askId)) throw usageError(`pm-ask progress: unknown ask_id ${askId}`);
+    const shown = fleetShow(task);
+    if (shown.notFound) throw usageError(`pm-ask progress: task ${task} does not exist (${shown.why})`);
+    if (shown.unreadable) process.stderr.write(`pm-ask progress: fleet unreadable (${shown.why}); task ${task} not verified\n`);
+    else {
+      const me = memberOfAddr(process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS) || 'pm--claude';
+      const req = memberOfAddr(shown.task && (shown.task.requester_addr || shown.task.requester));
+      if (req !== me) throw usageError(`pm-ask progress: task ${task} requester is ${req || '?'}, not this PM seat (${me})`);
+      const askMs = Date.parse(askById.get(askId).row.at);
+      const madeMs = ulidTimeMs(task);
+      if (!(madeMs >= askMs)) throw usageError(`pm-ask progress: task ${task} was created before the ask (${new Date(madeMs).toISOString()} < ${askById.get(askId).row.at}); open a task for this ask`);
+    }
     append(env, {
       schema: SCHEMA,
       kind: 'disposition',
@@ -678,6 +747,7 @@ if (require.main === module) main();
 module.exports = {
   isValidEvidence,
   isValidUlid,
+  ulidTimeMs,
   loadState,
   groupAsks,
   withGroupKey,

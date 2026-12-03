@@ -29,7 +29,9 @@ function env(t, extra = {}) {
   // suite opts in (same override as scripts/open-decision-scratch-guard.test.js).
   const e = {
     ...process.env, HOME: t.home, AUTOPILOT_SESSION_MODE_DIR: t.modes, AUTOPILOT_LIVE_DIR: t.live,
-    AUTOPILOT_ALLOW_SCRATCH_CARD: '1', AUTOPILOT_CARD_NOTIFY: 'off', ...extra,
+    AUTOPILOT_ALLOW_SCRATCH_CARD: '1', AUTOPILOT_CARD_NOTIFY: 'off',
+    // Decision recall would read the real fleet card list and call the embedding gateway; its warnings are not this suite's subject.
+    AUTOPILOT_DECISION_RECALL: 'off', ...extra,
     // A lane seat's open-decision forwards the card to the real PM over fleet; the suite must open cards locally.
     AUTOPILOT_FLEET_ADDRESS: 'ns/cc/pm--claude',
   };

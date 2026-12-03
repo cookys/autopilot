@@ -16,7 +16,9 @@ PM 追丟單、漏單，靠人記不住。目標是漏單由機器擋：六種�
 | 3 | 取消寫「併入 X」但 X 已終態或不存在 | 擴充 `pm-terminal-call-guard` cancel 路徑：note 中的 `併入 <id>`、`merge into <id>`、`殘餘: successor:<id>`、`--successor` 一律 `showTask` 驗證 | X 不存在（show 失敗且訊息為 not found）或 state 屬終態集合（done/accepted/cancelled/rejected/failed/declined）即擋；show 逾時則放行並寫稽核一列（fail-open，與現有一致） | writer 同上 |
 | 4 | 只交一部分就 accept，done_when 還有項目沒有 ref | 擴充 `pm-terminal-call-guard` accept 路徑：`show` 的 `done_when_items` 每一項需 `checked` 或有 ref（`fleet task done-when attach <n> <ref>` 寫入），否則擋並列出缺 ref 的項目 | 直接讀 show 的項目欄位；ref 欄位名稱於 P0 探針用沙箱 fleet 確認，不猜 | accept 在 hub 端拒絕未 attach 的項目 |
 | 5 | waiting 卻沒有 waiting_on 或 next_evidence_due | (a) `pm-backlog-stop-gate` 的 RED 增一類 `wait_untyped`：state waiting 且（waiting_on 空或不合 `TYPED_WAIT`，或 next_evidence_due 缺）；(b) assignee 側 PreToolUse hook `hooks/waiting-typed-guard.js`：Bash `fleet task progress <id> waiting` 缺 `--waiting-on`、或 MCP `task_status` 設 waiting 缺 waiting_on 即擋 | 讀 `fleet pm status --json` 的 waiting_on、next_evidence_due_ms；一個會自己觸發的事件 = typed waiting_on（`task:`/`card:`/`msg:`/`external:` 等）且有未來的 next_evidence_due | `fleet task progress waiting` 缺 typed 目標時 writer 直接拒絕 |
-| 6 | 操作員給某 lane 的長期規則只寫在 PM memory，沒進該 lane 的 CLAUDE.md | 新 hook `hooks/lane-rule-landing-guard.js`：PM 席 PreToolUse(Write\|Edit) 寫到 `.../memory/*.md`，內容是 lane 長期規則（frontmatter type 為 feedback 或 project，且點名某 lane／席位，並含「一律／不得／必須／長期／以後」）時，要有獨立一行 `落地: <repo>@<sha7-40>` 或 `落地: task:<26碼>`；另提供 `scripts/lane-rule-landing-scan.js <memory目錄>` 掃既有檔 | `<repo>@<sha>` 用 `git -C <repo> show --name-only <sha>` 驗該提交動到 `CLAUDE.md`；`task:` 用 show 驗存在且未終態；`落地: pm-only:<理由>` 只給非 lane 規則 | 無 |
+| 6 | 操作員給某 lane 的長期規則只寫在 PM memory，沒進該 lane 的 CLAUDE.md | 新 hook `hooks/lane-rule-landing-guard.js`：PM 席 PreToolUse(Write\|Edit) 寫到 `.../memory/*.md`，內容是 lane 長期規則（frontmatter type 為 feedback 或 project，且點名某 lane／席位，並含「一律／不得／必須／長期／以後」）時，要有 `規則: <一句關鍵短語>`、`lane: <lane 名>` 與獨立一行 `落地: <repo>@<sha7-40>` 或 `落地: task:<26碼>`（綁定見重導欄）；另提供 `scripts/lane-rule-landing-scan.js <memory目錄>` 掃既有檔 | 規則與 lane 綁定證據：`<repo>@<sha>` 要 `git -C <repo> show <sha>` 的新增行含 `規則:` 短語，且動到的是該 lane 的 CLAUDE.md（路徑含 lane 名或該 repo 即該 lane 的 repo）；`task:` 用 show 驗未終態、assignee 為該 lane，且標題／done_when 文字含 `規則:` 短語；`落地: pm-only:<理由>` 只給非 lane 規則。反向另含：無關 lane 的 CLAUDE.md 提交、無關的活單，皆擋 | 無 |
+
+三支新 PreToolUse hook 重用 `pm-terminal-call-guard` 的 lexer（抽到 `hooks/lib` 供共用，不複製）與 `stop-aggregator-lib` 的稽核函式；之所以不併入 pm-terminal-call-guard：它掛的是 PM 的終態呼叫，而結案、waiting、memory 寫入的工具與席位不同（assignee 側、Write/Edit），併入會讓一個 hook 混多種輸入。
 
 Hook 只讀工具輸入的路徑與內容，不讀不寫真 `~/.claude`；scan 腳本只掃呼叫者給的目錄，測試用沙箱目錄。
 
@@ -36,7 +38,8 @@ Hook 只讀工具輸入的路徑與內容，不讀不寫真 `~/.claude`；scan �
 | 檔案 | 責任 |
 |---|---|
 | hooks/pm-terminal-call-guard.js（改） | 樣本 3、4 的 cancel／accept 檢查；樣本 2 accept 路徑接線 |
-| scripts/lib/dangling-close.js（新）+ .test.js | 樣本 2 判斷函式（文字偵測 + 後續驗證） |
+| scripts/lib/dangling-close.js（新，P0）+ .test.js | 樣本 2 判斷函式（文字偵測 + 後續驗證） |
+| scripts/lib/g6-fleet-fields.js（新，P0） | 欄位探針結果與夾具產生器，所有測試共用 |
 | hooks/close-dangling-guard.js（新）+ .test.js | 樣本 2 assignee 側結案 |
 | hooks/pm-backlog-stop-gate.js（改）+ .test.js | 樣本 1（ask 逾 30 分）、樣本 5(a)（wait_untyped） |
 | scripts/pm-ask.js（改）+ .test.js | 樣本 1 `progress --task` 驗證 |
@@ -50,7 +53,7 @@ Hook 只讀工具輸入的路徑與內容，不讀不寫真 `~/.claude`；scan �
 
 ```yaml
 scope:
-  - { id: terminal, repo: autopilot, paths: [hooks/pm-terminal-call-guard.js, hooks/pm-terminal-call-guard.test.js, scripts/lib/dangling-close.js, scripts/lib/dangling-close.test.js, hooks/close-dangling-guard.js, hooks/close-dangling-guard.test.js] }
+  - { id: terminal, repo: autopilot, paths: [hooks/pm-terminal-call-guard.js, hooks/pm-terminal-call-guard.test.js, scripts/lib/dangling-close.js, scripts/lib/dangling-close.test.js, scripts/lib/g6-fleet-fields.js, hooks/close-dangling-guard.js, hooks/close-dangling-guard.test.js] }
   - { id: ask-wait, repo: autopilot, paths: [hooks/pm-backlog-stop-gate.js, hooks/pm-backlog-stop-gate.test.js, scripts/pm-ask.js, scripts/pm-ask.test.js, hooks/askpm-log.js, hooks/askpm-remind.js, hooks/waiting-typed-guard.js, hooks/waiting-typed-guard.test.js] }
   - { id: lane-rule, repo: autopilot, paths: [hooks/lane-rule-landing-guard.js, hooks/lane-rule-landing-guard.test.js, scripts/lane-rule-landing-scan.js, scripts/lane-rule-landing-scan.test.js] }
   - { id: probe-reg, repo: autopilot, paths: [scripts/g6-reverse-probe.sh, hooks/hooks.json, hooks/gates.tsv, hooks/README.md, scripts/lib/config-keys.json, scripts/CLAUDE.md, docs/scripts-inventory.md, CHANGELOG.md] }
@@ -60,24 +63,24 @@ scope:
 <!-- phases:v1 -->
 | # | label | size | acceptance_cmd | 上線 |
 |---|---|---|---|---|
-| P0 | 探針：沙箱 fleet 確認 done_when_items 的 ref 欄位、show 的 children／終態名稱、`task_status` MCP 欄位 | XS | `timeout 120 node scripts/g6-reverse-probe.sh --probe-fields`（印欄位讀回） | 2026-12-05 |
-| P1 | terminal：樣本 2（accept 側）、3、4 | M | `timeout 300 nice -n 19 node --test hooks/pm-terminal-call-guard.test.js scripts/lib/dangling-close.test.js` | 2026-12-05 |
+| P0 | 共用底座：(a) 欄位探針，權威來源取 fleet 對唯讀 `fleet task show --json` 的實際輸出與 fleet 線文件，把確認的欄位（done_when_items 的 ref、children、終態名稱、`task_status` 欄位）寫成 `scripts/lib/g6-fleet-fields.js`，夾具由它產生，不手編；(b) `scripts/lib/dangling-close.js`（文字偵測與後續驗證）；(c) `scripts/g6-reverse-probe.sh` 骨架與假 fleet 夾具產生器 | S | `timeout 120 bash scripts/g6-reverse-probe.sh --probe-fields` 與 `timeout 120 node --test scripts/lib/dangling-close.test.js` | 2026-12-05 |
+| P1 | terminal：樣本 2（accept 側）、3、4 | M | `timeout 300 nice -n 19 node --test hooks/pm-terminal-call-guard.test.js` | 2026-12-05 |
 | P2 | close-dangling-guard（樣本 2 assignee 側）+ waiting-typed-guard（樣本 5b） | S | `timeout 300 nice -n 19 node --test hooks/close-dangling-guard.test.js hooks/waiting-typed-guard.test.js` | 2026-12-05 |
 | P3 | stop-gate 兩類 RED + pm-ask 驗證 + askpm 預設開（樣本 1、5a） | M | `timeout 300 nice -n 19 node --test hooks/pm-backlog-stop-gate.test.js scripts/pm-ask.test.js` | 2026-12-06 |
 | P4 | lane-rule-landing-guard + scan（樣本 6） | S | `timeout 300 nice -n 19 node --test hooks/lane-rule-landing-guard.test.js scripts/lane-rule-landing-scan.test.js` | 2026-12-06 |
 | P5 | 一鍵探針、登錄、affected 套件、PM 給 go 後 canary 一席再全面換 | S | `timeout 600 nice -n 19 bash scripts/g6-reverse-probe.sh`（六擋三過） | PM go 後 |
 <!-- /phases -->
-P1、P2、P3、P4 互不依賴，可同時派給便宜席（各一個 worktree）；P5 依賴 P1-P4，P0 先於 P1。
+P0 先做並合進 integ 分支；P1、P2、P3、P4 都依賴 P0 的共用底座，P0 合入後彼此互不依賴，可同時派給便宜席（各一個 worktree，從含 P0 的分支開）；P5 依賴 P1-P4。P2 只 import P0 的 `dangling-close.js`，不自寫。
 
 ## 5. Test / validation（反向探針：沙箱讀回做法）
-共同：`scripts/g6-reverse-probe.sh` 建暫存目錄當 `HOME`、`XDG_STATE_HOME`、`AUTOPILOT_STATE_DIR`，放一支假 `fleet`（`FLEET_BIN`；`show`／`pm status`／`task list` 回固定 JSON 夾具），把每個樣本以 hook 的 stdin JSON 餵入，讀回 exit code 與 stderr/stdout 的「BLOCKED」。每個樣本先在關卡關閉（`AUTOPILOT_..=off`）時跑一次，讀回「放行」（紅），再開啟讀回「擋下」（綠）；探針自己斷言，最後印六行「擋下」與三行「通過」。
+共同：`scripts/g6-reverse-probe.sh`（bash 外殼，內部呼叫 node 探針；驗收一律以 `bash` 執行）建暫存目錄當 `HOME`、`XDG_STATE_HOME`、`AUTOPILOT_STATE_DIR`，放一支假 `fleet`（`FLEET_BIN`；`show`／`pm status`／`task list` 回固定 JSON 夾具），把每個樣本以 hook 的 stdin JSON 餵入，讀回結果依各 hook 協定判讀：PreToolUse 看 exit 2 與 stderr 的 BLOCKED；Stop 成員看 stdout 的 `{"decision":"block"}`，且夾具要帶 fleet 叫醒回合的輸入（`pm-backlog-stop-gate` 只擋叫醒回合，見其 `isFleetWake`）。cancel／accept 夾具必須先滿足既有規則（單筆字面 26 碼、cancel 有 `殘餘:` 行、讀回憑據或關閉 `pm_readback_required`），使紅燈只可能來自新檢查；每個反向樣本另附「只改一處即通過」的對照，證明擋下的原因是新檢查。每個樣本先在關卡關閉（`AUTOPILOT_..=off`）時跑一次，讀回「放行」（紅），再開啟讀回「擋下」（綠）；探針自己斷言，最後印六行「擋下」與三行「通過」。
 1. 反向：askpm 夾具有一條 31 分鐘前的操作員 ask、無處置、假 fleet 無對應單 → stop-gate 擋。
 2. 反向：`task_result done` 文字含「建議下一步另開單」、無 `後續:` 行、show 無子單 → 擋。
 3. 反向：cancel note 含 `併入 <X>`，假 fleet 的 X 為 done，另一個 X 不存在 → 兩次皆擋。
 4. 反向：accept，show 夾具 done_when_items 有一項無 ref → 擋並列該項。
 5. 反向：`fleet task progress <id> waiting` 無 `--waiting-on`；以及 pm status 夾具一張 waiting 且缺 next_evidence_due → 擋／RED。
-6. 反向：PM 寫 memory 檔，內容點名某 lane 並含「一律」，無 `落地:` 行 → 擋；`scan` 對同夾具目錄列出此檔。
-正向（必須通過）：A 結案帶 `後續: task:<活單>`（show 回 running）；B cancel 併入活單；C accept 且每項皆有 ref 或已勾。另補：memory 寫入帶 `落地: <repo>@<sha>` 且該 sha 動到 CLAUDE.md 通過。
+6. 反向：PM 寫 memory 檔，內容點名某 lane 並含「一律」，無 `落地:` 行 → 擋；帶 `落地:` 但指向別的 lane 的舊 CLAUDE.md 提交、或指向無關活單 → 各擋一次；`scan` 對同夾具目錄列出此檔。
+正向（必須通過）：A 結案帶 `後續: task:<活單>`（show 回 running）；B cancel 併入活單；C accept 且每項皆有 ref 或已勾。另補：memory 寫入帶（短語、lane 皆吻合） `落地: <repo>@<sha>` 且該 sha 動到 CLAUDE.md 通過。
 live 驗收（M6 後、PM go 後）：canary 一席換版，對該席在沙箱外用一次真結案與真 cancel（併入死單）各讀回一次「擋下」，再全面換。
 
 ## 6. Risks + inversion
@@ -91,7 +94,7 @@ live 驗收（M6 後、PM go 後）：canary 一席換版，對該席在沙箱�
 fleet 側 writer 與 hub 巡邏（只開單，見 §8）；改 PM 的 memory 機制；任何 hash chain／帳本；hosted CI；實作本身（本階段只交計畫）。
 
 ## 8. fleet 線單（不在本 repo）
-開一張給 fleet 線的單，含四項：結案寫 dangling 規則驗證（#2）、cancel successor 狀態驗證（#3）、accept 驗 done_when ref（#4）、`progress waiting` 缺 typed 目標拒絕（#5）；外加 origin 為 operator_msg 的單 30 分鐘無子單警示（#1）。單號待開，開了回填本節；本 repo 的關卡是在 writer 上線前的過渡，上線後移除重複（pm-terminal-call-guard 檔頭既有 SUNSET）。
+開一張給 fleet 線的單，含四項：結案寫 dangling 規則驗證（#2）、cancel successor 狀態驗證（#3）、accept 驗 done_when ref（#4）、`progress waiting` 缺 typed 目標拒絕（#5）；外加 origin 為 operator_msg 的單 30 分鐘無子單警示（#1）。單號在 2026-12-05 12:00Z 前由本席開出並回填本節（逾時為本單缺漏）；本 repo 的關卡是在 writer 上線前的過渡，上線後移除重複（pm-terminal-call-guard 檔頭既有 SUNSET）。
 
 ## 9. Open questions
 無需 Board 回答；P0 探針回來若欄位名稱與計畫不符，依探針修 P1，不另問。

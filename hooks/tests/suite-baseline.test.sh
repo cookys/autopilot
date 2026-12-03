@@ -191,6 +191,9 @@ grep -q '^flaky-under-parallel: hooks/tests/flaky.test.sh (rc=1 in pool)$' "$T/f
 grep -q '^rc=0 hooks/tests/flaky.test.sh$' "$T/fl.out" && ok || bad "flaky suite should end rc=0 after the rerun"
 grep -q '^red-in-both-runs: hooks/tests/redboth.test.sh (rc=1 in pool, rc=1 alone)$' "$T/fl.out" && ok || bad "red-in-both marker line missing"
 grep -q '^rc=1 hooks/tests/redboth.test.sh$' "$T/fl.out" && ok || bad "red-in-both suite should end rc=1"
+# BL-0397: the pool run's output stays in the results, prefixed; the marker lines record parses stay exact.
+grep -q '^pool-output| .*Summary: 3 passed, 1 failed' "$T/fl.out" && ok || bad "flaky pool output was dropped"
+grep -q '^pool-output| .*Summary: 1 passed, 1 failed' "$T/fl.out" && ok || bad "red-in-both pool output was dropped"
 grep -q '^rc=0 hooks/tests/tmpdir.test.sh$' "$T/fl.out" && ok || bad "pool suite did not get its own /tmp/sbj.* TMPDIR"
 
 # BL-0392: a serial-listed suite that is red is rerun once, alone, with the same marker lines as a pool suite.

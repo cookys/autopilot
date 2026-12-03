@@ -125,10 +125,20 @@ function writeRowsAtomic(filePath, rows) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function record({ from, to, summary, ts, dedupeKey, refusal }, stateDir = resolveStateDir()) {
+function spillPath(stateDir) {
+  return path.join(stateDir, 'native-msg-outbox.spill.jsonl');
+}
+
+// Record a batch under ONE lock and ONE outbox read. A Stop hook sees every peer message of the whole transcript on
+// each run (a PM seat: thousands); one lock + one read per message was O(N^2) and took 3 s at 3000 rows, 39 s at
+// 10000 (2026-12-04 repro), past the 5 s member timeout. When the lock cannot be had in time the rows are not lost:
+// they go to a lock-free spill file (one O_APPEND write) that flush() merges and that dedupe and status() read.
+// Returns one entry per item, null for a duplicate.
+function recordMany(items, stateDir = resolveStateDir()) {
   mkdirp(stateDir);
   const filePath = outboxPath(stateDir);
-  const entry = {
+  const spill = spillPath(stateDir);
+  const entries = items.map(({ from, to, summary, ts, dedupeKey, refusal }) => ({
     id: crypto.randomUUID(),
     ts: ts || new Date().toISOString(),
     from: from || 'unknown',
@@ -137,14 +147,53 @@ function record({ from, to, summary, ts, dedupeKey, refusal }, stateDir = resolv
     authorization: 'none',
     ...(refusal ? { refusal: 'hub_required' } : {}),
     replayed: false,
+    ...(dedupeKey ? { dedupe_key: dedupeKey } : {}),
+  }));
+  const commit = () => {
+    const seen = new Set();
+    if (entries.some((e) => e.dedupe_key)) {
+      for (const f of [filePath, spill]) for (const row of readRows(f)) if (row.dedupe_key) seen.add(row.dedupe_key);
+    }
+    const fresh = entries.map((e) => {
+      if (e.dedupe_key) {
+        if (seen.has(e.dedupe_key)) return null;
+        seen.add(e.dedupe_key);
+      }
+      return e;
+    });
+    return fresh;
   };
-  const release = acquireLock(path.join(stateDir, 'native-msg-outbox.lock'), 1500);
+  let release;
   try {
-    if (dedupeKey && readRows(filePath).some((row) => row.dedupe_key === dedupeKey)) return null;
-    if (dedupeKey) entry.dedupe_key = dedupeKey;
-    fs.appendFileSync(filePath, JSON.stringify(entry) + '\n', 'utf8');
-    return entry;
+    release = acquireLock(path.join(stateDir, 'native-msg-outbox.lock'), 1500);
+  } catch {
+    const fresh = commit();
+    const lines = fresh.filter(Boolean).map((e) => JSON.stringify(e)).join('\n');
+    if (lines) fs.appendFileSync(spill, lines + '\n', 'utf8');
+    return fresh;
+  }
+  try {
+    const fresh = commit();
+    const lines = fresh.filter(Boolean).map((e) => JSON.stringify(e)).join('\n');
+    if (lines) fs.appendFileSync(filePath, lines + '\n', 'utf8');
+    return fresh;
   } finally { release(); }
+}
+
+function record(item, stateDir = resolveStateDir()) {
+  return recordMany([item], stateDir)[0];
+}
+
+// Move spilled rows into the outbox. Caller holds the outbox lock.
+function drainSpill(stateDir) {
+  const spill = spillPath(stateDir);
+  if (!fs.existsSync(spill)) return;
+  const taken = `${spill}.${process.pid}.taking`;
+  fs.renameSync(spill, taken);
+  const have = new Set(readRows(outboxPath(stateDir)).map((r) => r.id));
+  const rows = readRows(taken).filter((r) => !have.has(r.id));
+  if (rows.length) fs.appendFileSync(outboxPath(stateDir), rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+  fs.unlinkSync(taken);
 }
 
 function flush({ fleetBin } = {}, stateDir = resolveStateDir()) {
@@ -158,7 +207,7 @@ function flush({ fleetBin } = {}, stateDir = resolveStateDir()) {
   try {
     const releaseRead = acquireLock(lockPath, 5000);
     let rows;
-    try { rows = readRows(filePath); } finally { releaseRead(); }
+    try { drainSpill(stateDir); rows = readRows(filePath); } finally { releaseRead(); }
 
     const updates = new Map(); // id -> fields to merge
     let sent = 0;
@@ -203,7 +252,7 @@ function flush({ fleetBin } = {}, stateDir = resolveStateDir()) {
 }
 
 function status(stateDir = resolveStateDir()) {
-  const rows = readRows(outboxPath(stateDir));
+  const rows = readRows(outboxPath(stateDir)).concat(readRows(spillPath(stateDir)));
   let pending = 0;
   let replayed = 0;
   let unreplayable = 0;
@@ -265,6 +314,8 @@ module.exports = {
   isFleetAddress,
   readRows,
   record,
+  recordMany,
+  spillPath,
   acquireLock,
   flush,
   status,

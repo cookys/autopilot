@@ -547,6 +547,46 @@
    "file": "scripts/lib/decision-recall-embed.js",
    "match": "const base = env.XDG_RUNTIME_DIR || os.tmpdir();",
    "reason": "cachePath 實際前綴=($XDG_RUNTIME_DIR||tmpdir)/autopilot/decision-recall-embed.json,已登記 registry(scratch);0600+tmp+rename,內容可完全再生,殘留無害。"
+  },
+  {
+   "file": "hooks/bash-workdir-prefix.js",
+   "match": "const base = env.XDG_RUNTIME_DIR || require('os').tmpdir();",
+   "reason": "Parent for a fixed autopilot/bash-workdir-prefix/<session> empty first-call marker; the marker must outlive the hook process, so no finally cleanup applies."
+  },
+  {
+   "file": "hooks/cost-tracker.js",
+   "match": "base.startsWith('/tmp/')",
+   "reason": "Comparison rejects a shared temp-root path; it allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "cp.spawnSync(\"mktemp\", [\"-d\"]",
+   "reason": "Bare mktemp -d holding the one reused baseline worktree; removeBaseWt() removes the worktree and this directory."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "fs.mkdtempSync(path.join(parent, prefix))",
+   "reason": "mk() helper; callers pass literal pi-* prefixes and the enclosing finally removes every directory it recorded."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "for (const d of dirs) fs.rmSync(d,",
+   "reason": "Removal of the directories mk() created; it allocates nothing."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "fs.mkdtempSync(path.join(root, 'scratch-'))",
+   "reason": "Allocated under the broker work root, not a temp root; removed in the enclosing finally. A scratch-* registry pattern would be too broad for the reaper."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "fs.rmSync(stage, { recursive: true, force: true }); // stage",
+   "reason": "Removal of the kimi-clean-* stage directory; it allocates nothing."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "if (scratchDir) fs.rmSync(scratchDir",
+   "reason": "Removal of the from-scratch work directory; it allocates nothing."
   }
  ]
 }

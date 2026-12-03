@@ -77,6 +77,21 @@
       "summary": "Set to \"off\" to stop a subagent's git commit and test-command results being sent to the fleet as lease progress events."
     },
     {
+      "name": "AUTOPILOT_LEASE_DUE_MIN",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "20",
+      "readers": [
+        "hooks/lease-progress-emit.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_LEASE_PROGRESS"
+      ],
+      "summary": "Minutes after a subagent starts that its lease stays open (the lease_due_ms in its accepted event). Default 20."
+    },
+    {
       "name": "AUTOPILOT_LEASE_RECLAIM_GUARD",
       "kind": "env",
       "audience": "user",

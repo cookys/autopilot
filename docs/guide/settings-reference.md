@@ -210,6 +210,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_ASK_DECISION` | Set to "off" to stop recording AskUserQuestion prompts as decisions. | on |  |
 | `AUTOPILOT_AGENT_ACTIVITY` | Set to "off" to stop the subagent activity stamps. | on |  |
 | `AUTOPILOT_LEASE_PROGRESS` | Set to "off" to stop a subagent's git commit and test-command results being sent to the fleet as lease progress events. | on |  |
+| `AUTOPILOT_LEASE_DUE_MIN` | Minutes after a subagent starts that its lease stays open (the lease_due_ms in its accepted event). Default 20. | 20 |  |
 | `AUTOPILOT_LEASE_RECLAIM_GUARD` | Set to "off" to stop denying a subagent's tool calls after the fleet reclaimed it for no progress. | on |  |
 | `AUTOPILOT_MERGE_TASK_STATUS` | Set to "off" to stop merging task-status input into the band. | on |  |
 | `AUTOPILOT_PRUNE_MERGED_BRANCH` | Set to "off" to stop deleting merged remote head branches after pushing to the integration branch. | on |  |

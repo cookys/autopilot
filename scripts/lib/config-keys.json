@@ -814,7 +814,7 @@
       "doc": "references/hetero-dispatch.md",
       "name": "AUTOPILOT_KIMI_BROKER_SOCK",
       "class": "path_seam",
-      "default": "/srv/kimi-broker/sock",
+      "default": "/srv/kimi-broker-team/sock",
       "readers": [
         "scripts/lib/cursor-broker-client.js"
       ],

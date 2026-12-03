@@ -25,7 +25,7 @@ function brokerConfig(runner = 'cursor', env = process.env) {
     modelError: 'cursor broker requires a composer model', quotaObserver: './cursor-quota-observe',
   };
   if (runner === 'kimi') return {
-    runner, socket: env.AUTOPILOT_KIMI_BROKER_SOCK || '/srv/kimi-broker/sock',
+    runner, socket: env.AUTOPILOT_KIMI_BROKER_SOCK || '/srv/kimi-broker-team/sock',
     workRoot: env.AUTOPILOT_KIMI_BROKER_WORK_ROOT || '/srv/kimi-work',
     modelPattern: new RegExp(env.AUTOPILOT_KIMI_BROKER_MODEL_PATTERN || '^kimi-code/[A-Za-z0-9._-]+$'),
     defaultModel: 'kimi-code/kimi-for-coding', modelError: 'kimi broker requires a matching model',

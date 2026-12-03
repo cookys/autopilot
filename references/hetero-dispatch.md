@@ -106,7 +106,7 @@ commit/hash/cleanup, billing exhaustion, local model/size refusals, auto choice 
 
 Kimi implementers reuse the [Cursor broker](#cursor-broker-implementer) client, shared-clone
 lifecycle, exact request keys and response projection. Default model: `kimi-code/kimi-for-coding`.
-Deployment policy is configurable: `AUTOPILOT_KIMI_BROKER_SOCK` (`/srv/kimi-broker/sock`),
+Deployment policy is configurable: `AUTOPILOT_KIMI_BROKER_SOCK` (`/srv/kimi-broker-team/sock`),
 `AUTOPILOT_KIMI_BROKER_WORK_ROOT` (`/srv/kimi-work`), and
 `AUTOPILOT_KIMI_BROKER_MODEL_PATTERN` (`^kimi-code/[A-Za-z0-9._-]+$`). Invalid patterns and
 nonmatching models fail locally. `AUTOPILOT_KIMI_GROUP_WRAPPER` defaults to `sg` with the

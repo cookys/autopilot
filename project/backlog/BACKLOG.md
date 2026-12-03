@@ -1402,20 +1402,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: validateBaseUrl takes https/loopback only and ignores AUTOPILOT_ENDPOINT_<X>_TRANSPORT=plaintext-private; anthropic-compatible + qwen_local fails rc=2 before any model call; cc-shim works.
 
-### Roster review cloud-fallback rung rejects endpoint runners, blocking GLM fallback
-- **Id**: BL-0450
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 名冊審查的雲端備援只接受雲端繞路器，用端點跑的引擎被排除在外，本地端點故障時換不上另一家引擎。
-- **Impact**: 本地審查端點故障時沒有備援可換，審查迴圈停擺。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M79WDM）
-- **Pointer**: none
-- **Context**: resolve-review-loop.sh rejects cc-shim and anthropic-compatible for the cloud-fallback rung (current rung: agyclaude); allow GLM (endpoint runner) as fallback when qwen_local is down.
-
 ### LookTarget type and cleaning logic exist in three places; consolidate
 - **Id**: BL-0452
 - **Status**: open

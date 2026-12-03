@@ -33,3 +33,6 @@
 ## 5. 限制
 - console 的子代理回報有延遲，缺額可能多算一條；以 10 分鐘去重壓住。
 - 單狀態多為 waiting 時沒有候選，不補件（backlog `ready` 目前多為 ready_scan_failed，不採用）。
+
+## 6. 驗收證據（沙箱端到端，真 claude CLI + 假端點 + 假 fleet）
+pos-fg／pos-bg：第二條子代理開出（child 請求 2），child-start 帶同一單號。neg-fg／neg-bg：只有 1 條。live canary 需併入並換版後才能做。

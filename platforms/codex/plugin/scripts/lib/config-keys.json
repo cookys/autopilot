@@ -10158,6 +10158,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_CLOSE_DANGLING_GUARD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "on",
+      "readers": [
+        "hooks/close-dangling-guard.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_WAITING_TYPED_GUARD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "on",
+      "readers": [
+        "hooks/waiting-typed-guard.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_ALLOW_SCRATCH_CARD",
       "kind": "env",
       "audience": "internal",

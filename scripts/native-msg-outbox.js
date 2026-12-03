@@ -44,25 +44,74 @@ function readRows(filePath) {
   return rows;
 }
 
+// A lock whose holder died (killed at the hook timeout, OOM) is never released; without a steal every later
+// caller spins out its whole deadline (the repeated 5 s hook timeouts seen on ctl, 2026-12-03). A lock is stale
+// when its holder pid is gone. A live pid is never robbed, however old the lock. Age (STALE_LOCK_MS) only decides
+// when no pid can be read (empty or half-written file, unparsable content).
+const STALE_LOCK_MS = 3000;
+
+function lockIsStale(lockPath, forUnlink = false) {
+  try {
+    const age = Date.now() - fs.statSync(lockPath).mtimeMs;
+    const pid = parseInt(fs.readFileSync(lockPath, 'utf8'), 10);
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (err) {
+        return err.code === 'ESRCH';
+      }
+    }
+    return age > STALE_LOCK_MS;
+  } catch {
+    // vanished since the failed open: the retry takes it. Never a reason to unlink: a new holder may be there now.
+    return !forUnlink;
+  }
+}
+
+// Removing a stale lock happens under a short takeover mutex and re-checks staleness inside it, so a second
+// contender that judged the same lock stale earlier cannot delete the fresh lock the first one just created.
+function takeoverStale(lockPath) {
+  const tk = `${lockPath}.takeover`;
+  try {
+    const fd = fs.openSync(tk, 'wx');
+    fs.writeFileSync(fd, `${process.pid}\n`);
+    fs.closeSync(fd);
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    if (lockIsStale(tk, true)) { try { fs.unlinkSync(tk); } catch {} }
+    return;
+  }
+  try {
+    if (lockIsStale(lockPath, true)) { try { fs.unlinkSync(lockPath); } catch {} }
+  } finally {
+    try { fs.unlinkSync(tk); } catch {}
+  }
+}
+
 function acquireLock(lockPath, deadlineMs = 5000) {
   const start = Date.now();
+  const content = `${process.pid}:${crypto.randomBytes(8).toString('hex')}\n`;
   while (true) {
     try {
       const fd = fs.openSync(lockPath, 'wx');
-      fs.writeFileSync(fd, `${process.pid}\n`);
+      fs.writeFileSync(fd, content);
       fs.closeSync(fd);
       return () => {
-        try { fs.unlinkSync(lockPath); } catch {}
+        try {
+          if (fs.readFileSync(lockPath, 'utf8') === content) fs.unlinkSync(lockPath);
+        } catch {}
       };
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
+      if (lockIsStale(lockPath)) {
+        takeoverStale(lockPath);
+        continue;
+      }
       if (Date.now() - start >= deadlineMs) {
         throw new Error(`Timed out waiting for outbox lock: ${lockPath}`);
       }
-      const waitUntil = Date.now() + 25;
-      while (Date.now() < waitUntil) {
-        // busy-wait briefly
-      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
 }
@@ -89,7 +138,7 @@ function record({ from, to, summary, ts, dedupeKey, refusal }, stateDir = resolv
     ...(refusal ? { refusal: 'hub_required' } : {}),
     replayed: false,
   };
-  const release = acquireLock(path.join(stateDir, 'native-msg-outbox.lock'));
+  const release = acquireLock(path.join(stateDir, 'native-msg-outbox.lock'), 1500);
   try {
     if (dedupeKey && readRows(filePath).some((row) => row.dedupe_key === dedupeKey)) return null;
     if (dedupeKey) entry.dedupe_key = dedupeKey;
@@ -103,10 +152,15 @@ function flush({ fleetBin } = {}, stateDir = resolveStateDir()) {
   mkdirp(stateDir);
   const filePath = outboxPath(stateDir);
   const lockPath = path.join(stateDir, 'native-msg-outbox.lock');
-  const release = acquireLock(lockPath, 5000);
+  // The flush lock serialises flushes; the outbox lock is held only to read and to merge back, never across the
+  // slow `fleet send` calls, so record() is not blocked and its rows are kept.
+  const releaseFlush = acquireLock(path.join(stateDir, 'native-msg-outbox.flush.lock'), 5000);
   try {
-    const rows = readRows(filePath);
-    let changed = false;
+    const releaseRead = acquireLock(lockPath, 5000);
+    let rows;
+    try { rows = readRows(filePath); } finally { releaseRead(); }
+
+    const updates = new Map(); // id -> fields to merge
     let sent = 0;
     let failed = 0;
     let unreplayable = 0;
@@ -114,8 +168,7 @@ function flush({ fleetBin } = {}, stateDir = resolveStateDir()) {
     for (const row of rows) {
       if (row.replayed === true || row.unreplayable === true) continue;
       if (!isFleetAddress(row.to)) {
-        row.unreplayable = true;
-        changed = true;
+        updates.set(row.id, { unreplayable: true });
         unreplayable++;
         continue;
       }
@@ -125,21 +178,27 @@ function flush({ fleetBin } = {}, stateDir = resolveStateDir()) {
           timeout: 10000,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
-        row.replayed = true;
-        row.replayed_at = new Date().toISOString();
-        changed = true;
+        updates.set(row.id, { replayed: true, replayed_at: new Date().toISOString() });
         sent++;
       } catch {
         failed++;
       }
     }
 
-    if (changed) {
-      writeRowsAtomic(filePath, rows);
+    if (updates.size) {
+      const release = acquireLock(lockPath, 5000);
+      try {
+        const fresh = readRows(filePath);
+        for (const row of fresh) {
+          const u = updates.get(row.id);
+          if (u) Object.assign(row, u);
+        }
+        writeRowsAtomic(filePath, fresh);
+      } finally { release(); }
     }
     return { sent, failed, unreplayable };
   } finally {
-    release();
+    releaseFlush();
   }
 }
 
@@ -206,6 +265,7 @@ module.exports = {
   isFleetAddress,
   readRows,
   record,
+  acquireLock,
   flush,
   status,
 };

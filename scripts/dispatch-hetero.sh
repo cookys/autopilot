@@ -18,6 +18,9 @@
 # bypass pre-commit hooks, so single-writer drift is boundary_rejected with
 # boundary_code backlog_single_writer). See references/hetero-dispatch.md.
 #
+# BENCH WINDOW: while fleet lock strix-bench-window is ACTIVE every dispatch waits (max 50 min,
+# exit 75). `--wait-bench-window` (first argument only) runs just that wait; no dispatch.
+#
 # USAGE:
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
@@ -431,6 +434,77 @@
 # not computed. Command tails stay in the result JSON.
 
 set -uo pipefail
+
+# Read-only yield for the GPU bench window. Never acquires or releases the lock.
+# Fail open (one stderr hint) when fleet is missing or the query fails.
+bench_window_wait() {
+  local fleet poll maxs start now out rc announced held
+  fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  poll="${AUTOPILOT_BENCH_WINDOW_POLL_S:-15}"
+  maxs="${AUTOPILOT_BENCH_WINDOW_MAX_S:-3000}"
+  case "$poll" in
+    ''|*[!0-9]*) poll=15 ;;
+  esac
+  [ "$poll" -ge 1 ] || poll=1
+  case "$maxs" in
+    ''|*[!0-9]*) maxs=3000 ;;
+  esac
+  [ "$maxs" -le 3000 ] || maxs=3000
+  if [ ! -x "$fleet" ] && ! command -v "$fleet" >/dev/null 2>&1; then
+    echo "bench-window: fleet binary unavailable; continuing" >&2
+    return 0
+  fi
+  start="$(date +%s)"
+  announced=0
+  while true; do
+    out="$(timeout 20 "$fleet" lock list --json 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "bench-window: fleet lock query failed; continuing" >&2
+      return 0
+    fi
+    held=0
+    if printf '%s\n' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let held = false;
+  for (const line of s.split(/\n/)) {
+    if (!line.trim()) continue;
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    if (o && o.name === "strix-bench-window" && o.state === "ACTIVE") held = true;
+  }
+  process.exit(held ? 0 : 1);
+});
+'; then
+      held=1
+    fi
+    if [ "$held" -eq 0 ]; then
+      if [ "$announced" -eq 1 ]; then
+        echo "bench-window: strix-bench-window released; continuing" >&2
+      fi
+      return 0
+    fi
+    now="$(date +%s)"
+    if [ $((now - start)) -ge "$maxs" ]; then
+      echo "bench-window: strix-bench-window still held after ${maxs}s" >&2
+      return 75
+    fi
+    if [ "$announced" -eq 0 ]; then
+      echo "bench-window: waiting on strix-bench-window" >&2
+      announced=1
+    fi
+    # never sleep past the deadline
+    [ "$poll" -le $((maxs - (now - start))) ] || poll=$((maxs - (now - start)))
+    sleep "$poll"
+  done
+}
+
+if [ "${1:-}" = "--wait-bench-window" ]; then
+  bench_window_wait
+  exit $?
+fi
 
 # Test seams: the HETERO_TEST_* knobs below (watchdog / containment fault injection) are
 # honoured only when the single test-mode switch is on. Without it any inherited knob is
@@ -3277,6 +3351,8 @@ while [ $# -gt 0 ]; do
     *) die_precondition "unknown argument: $1" ;;
   esac
 done
+
+bench_window_wait || exit $?
 
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then
   if [ -z "$PIN_REASON" ] || [ "${#PIN_REASON}" -gt 200 ] || [[ "$PIN_REASON" == *$'\n'* || "$PIN_REASON" == *$'\r'* ]]; then

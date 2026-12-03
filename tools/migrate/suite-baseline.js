@@ -25,8 +25,9 @@
 //     one at a time, so nothing ever overlaps it. Every suite gets its own TMPDIR (/tmp/sbj.XXXXXX, removed after)
 //     and, in the pool, a private XDG_RUNTIME_DIR (under the caller's when it has one, else inside that TMPDIR); AUTOPILOT_TEST_TIMING_FACTOR defaults to N for
 //     pool suites and 1 for serial ones (a value already in the environment wins). A suite's output is buffered and
-//     written whole, followed by its `rc=N <path>`, so outputs never interleave. A pool suite that exits non-zero
-//     is re-run once, alone, after the pool drains (the rerun's output and rc are the ones printed):
+//     written whole, followed by its `rc=N <path>`, so outputs never interleave. A suite that exits non-zero
+//     is re-run once, alone (a pool failure after the pool drains; a serial-listed failure immediately, still
+//     with nothing else running). The rerun's output and rc are the ones printed, in the same line shapes:
 //       green alone  -> `flaky-under-parallel: <path> (rc=P in pool)` (or `(timeout in pool)`) then `rc=0 <path>`
 //       red again    -> `red-in-both-runs: <path> (rc=P in pool, rc=S alone)` then `rc=S <path>`
 //     (same flaky line shape as `affected-suites.js --run --jobs`). A pool suite that passes but printed lines
@@ -451,18 +452,21 @@ async function runAllParallel(root, ids, capOf, jobs, baseEnv) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(jobs, poolIds.length) }, worker));
-    // Every pool failure is re-run alone; nothing else is running now.
-    for (const { id, r } of held) {
+    // A red suite is re-run once, alone. Pool failures wait until the pool has drained.
+    // A serial-listed failure is re-run in this same one-at-a-time loop, so it still overlaps nothing.
+    // The marker text says "in pool" for both: `record` parses that shape and does not grow a second one.
+    const reportRerun = async (id, r) => {
       const again = await exec(id, false);
       const poolWhy = r.timedOut ? 'timeout' : `rc=${r.rc}`;
       if (again.rc === 0) { flaky++; emit(again, `flaky-under-parallel: ${id} (${poolWhy} in pool)\n`, id); }
       else { both++; red++; emit(again, `red-in-both-runs: ${id} (${poolWhy} in pool, rc=${again.rc} alone)\n`, id); }
-    }
-    // Serial-listed suites: strictly one at a time, after the pool is empty.
+    };
+    for (const { id, r } of held) await reportRerun(id, r);
+    // Serial-listed suites: strictly one at a time, after the pool is empty. Green stays a plain rc line.
     for (const id of serialIds) {
       const r = await exec(id, false);
-      if (r.rc !== 0) red++;
-      emit(r, '', id);
+      if (r.rc === 0) emit(r, '', id);
+      else await reportRerun(id, r);
     }
   } finally { cleanup(); }
   process.stderr.write(`suite-baseline: run-all --jobs ${jobs}: ${ids.length} run (${poolIds.length} pooled, ${serialIds.length} serial), ${flaky} flaky-under-parallel, ${both} red in both runs\n`);

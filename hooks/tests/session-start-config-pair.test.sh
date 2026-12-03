@@ -39,8 +39,8 @@ SEC="$(pair_section "$OUT")"
 SEC_LINES="$(printf '%s\n' "$SEC" | grep -c . || true)"
 if [ "$SEC_LINES" -ge 1 ] && [ "$SEC_LINES" -le 2 ]; then echo "ok pair section lines: $SEC_LINES"; else fail "pair section has $SEC_LINES lines (want 1..2): $SEC"; fi
 
-# negative control: pair fits (env t2 unset: this case's config t2 is the one that fits)
-unset AUTOPILOT_CONTEXT_BUDGET_T2
+# negative control: pair fits (env t2 is what the rule reads, 887f7ae92)
+export AUTOPILOT_CONTEXT_BUDGET_T2=100000
 printf '%s' '{"config_schema_version":2,"context_budget":{"t2":100000,"gap":20000}}' > "$CFG"
 OUT="$(run_hook)"
 assert_not_contains "$OUT" "t2_gap_over_window" "fitting pair: no finding"

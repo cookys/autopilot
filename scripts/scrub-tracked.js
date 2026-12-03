@@ -175,7 +175,7 @@ function classifyText(counts, file, text, rewriteCats, canRewrite) {
   for (const h of hits) {
     if (leakExempt(counts, file, h.category)) continue;
     const line = lineNo(text, h.index);
-    if (canRewrite && rewriteCats.has(h.category)) {
+    if (canRewrite && rewriteCats.has(h.category) && !patterns.overlapsExcluded(text, h, rewriteCats)) {
       const k = `${h.category}\0${line}`;
       if (seenLine.has(k)) continue;
       seenLine.add(k);

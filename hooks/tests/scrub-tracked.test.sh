@@ -19,6 +19,16 @@ HOSTS_FILE="$TEST_TMP/hosts.json"
 printf '{"strong":["testhost-a"],"contextual":["%s"]}\n' "$HOSTA" > "$HOSTS_FILE"
 export AUTOPILOT_LEAK_GUARD_HOSTS="$HOSTS_FILE"
 
+# an included hit that contains an excluded one is left whole
+PERS="$PERSONAL" MAILTO="$MAIL" node -e '
+  const patterns = require(process.argv[1]);
+  const home = process.env.PERS.split("/").slice(0, 2).join("/");
+  const glued = home + "/" + process.env.MAILTO;
+  if (patterns.findAll(glued, ["email"]).length !== 1) process.exit(2);
+  if (patterns.redact(glued, ["home_path"]).text !== glued) process.exit(3);
+' "$PATTERNS"
+assert_eq "$?" "0" "redact: overlap with an excluded category is not rewritten"
+
 # category filter: an excluded category stays byte-identical
 PERS="$PERSONAL" MAILTO="$MAIL" node -e '
   const patterns = require(process.argv[1]);

@@ -117,6 +117,13 @@
 1. fleet lane 是否已有現成的 fake hub 可供沙箱考試使用？（決定 P-dep 採用現成環境或自建 stub。）
 2. `haiku` 與 `auto` 在各工具的 P1 基準差距若過大，是否分開設定通過門檻，或統一以較嚴者為準？
 
+## M6 scope
+
+```yaml
+scope:
+  - { id: P0, repo: autopilot, paths: [scripts/tool-exam.js, scripts/lib/claude-spawn-sites.json, scripts/CLAUDE.md] }
+```
+
 ## Review log
 
 - 草稿，待 plan loop。

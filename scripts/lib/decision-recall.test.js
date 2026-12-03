@@ -79,3 +79,23 @@ test('max 3 hits', () => {
   const many = Array.from({ length: 6 }, (_, i) => ({ ...CARDS[0], card: { ...CARDS[0].card, card_id: `d-0000000${i}` }, answer: { answer_id: `a-${i}`, option: 'A' } }));
   assert.equal(run('PM 新地址換授權表', { fleetCards: () => many }).hits.length, 3);
 });
+
+// Keyword fallback (embedding down): a long records paragraph that restates the question and then adds rationale used to dilute
+// the overlap coefficient below THRESHOLD, so a reworded re-ask passed the guard (live miss on card d-3f8dd50f). Synthetic text.
+const LONG_REC = '- 操作員已答（d-3f8dd50f）：「搬遷後權限表要把 PM 地址換成哪個？」選 A，換成 cookys/aimax395/pm--claude；理由是舊地址已退役，新地址由新的 PM 席持有，授權表、fleet 路由、備份排程清單都照這個改，不另開卡，之後各 lane 以此為準。';
+const withRecords = (q) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-long-'));
+  fs.writeFileSync(path.join(dir, 'r.md'), `${LONG_REC}\n`);
+  try { return dr.recall(q, { env: { ...env0, AUTOPILOT_RECALL_RECORDS_DIR: dir }, fleetCards: () => [] }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+};
+
+test('keyword fallback: reworded multi-line re-ask hits a long records paragraph', () => {
+  const r = withRecords('背景：機器搬遷完成。\n問題：授權表裡 PM 的位址，要改成新的還是維持舊的？\n選項 A 換新 B 維持舊\n建議 A。');
+  assert.equal(r.hits.length, 1);
+  assert.equal(r.hits[0].source, 'records');
+});
+
+test('keyword fallback: a different question against the same long paragraph still passes', () => {
+  const r = withRecords('背景：kimi 週額度即將重置。\n問題：要不要續約 kimi 週額度？\n選項 A 續約 B 不續。建議 A。');
+  assert.equal(r.hits.length, 0);
+});

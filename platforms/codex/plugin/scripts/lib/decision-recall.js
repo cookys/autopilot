@@ -64,8 +64,28 @@ function keywordSimilarity(queryText, candidates) {
     if (!q.size || !k.size) return 0;
     let shared = 0;
     for (const w of q) if (k.has(w)) shared += 1;
-    return shared < MIN_SHARED ? 0 : shared / Math.min(q.size, k.size);
+    const whole = shared < MIN_SHARED ? 0 : shared / Math.min(q.size, k.size);
+    return Math.max(whole, segmentScore(q, c));
   });
+}
+
+// A long records/ledger paragraph that restates the question and then adds rationale dilutes the whole-text coefficient below
+// THRESHOLD. Compare each sentence of the candidate with the whole query, with a stricter floor (more shared words, higher ratio).
+const SEG_MIN_SHARED = 4;
+const SEG_THRESHOLD = 0.5;
+function segmentScore(q, candidateText) {
+  const segs = String(candidateText).split(/[。！？!?；;\n]+/).map((s) => s.trim()).filter((s) => s.length >= 6);
+  if (segs.length < 2) return 0;
+  let best = 0;
+  for (const s of segs) {
+    const k = keywords(s);
+    if (!k.size) continue;
+    let shared = 0;
+    for (const w of k) if (q.has(w)) shared += 1;
+    const r = shared / k.size;
+    if (shared >= SEG_MIN_SHARED && r >= SEG_THRESHOLD && r > best) best = r;
+  }
+  return best;
 }
 
 function questionText(card) {

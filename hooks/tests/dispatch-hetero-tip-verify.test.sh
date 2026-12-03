@@ -658,4 +658,51 @@ run_case tv-base-buserror --verify-cmd 'printf "FAIL: shared_red\n"; if test -f 
 assert_eq "$EXIT" "3" "tip bus error exits 3"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "tip bus error is not accepted"
 
+# Diff-relative verify command (the affected-suites shape): `--base develop` names a moving
+# branch. The baseline run on the base tree must keep the tip's selection, not see an empty diff.
+SEL="$TEST_TMP/fake-selector.sh"
+cat > "$SEL" <<'EOF2'
+#!/usr/bin/env bash
+base=""; head="HEAD"
+while [ $# -gt 0 ]; do
+  case "$1" in --base) base="$2"; shift 2 ;; --head) head="$2"; shift 2 ;; *) shift ;; esac
+done
+[ -n "$(git diff --name-only "$base" "$head")" ] || exit 0
+printf 'FAIL: pre_existing_red\n'
+exit 1
+EOF2
+chmod +x "$SEL"
+run_case tv-base-pinned --verify-cmd "bash $SEL --base develop --fast --run"
+assert_eq "$EXIT" "0" "pre-existing red under --base develop exits 0"
+assert_eq "$(jget "$J" status)" "committed" "pre-existing red under --base develop is committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["pre_existing_red"]' "baseline keeps the tip selection"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "pre-existing red is not a new red"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "pre-existing red under --base develop accepted"
+
+# A genuinely new red under the same command shape is still refused.
+run_case tv-base-pinned-new --verify-cmd "if test -f ok.txt; then printf 'FAIL: brand_new\\n'; fi; bash $SEL --base develop; exit 1"
+assert_eq "$EXIT" "3" "new red under --base develop exits 3"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["brand_new"]' "new red under --base develop names brand_new"
+
+# Stale local develop: origin/develop is ahead. The default base is the fetched origin/develop.
+ORIGIN2="$TEST_TMP/origin2.git"
+SBX2="$TEST_TMP/repo2"
+git init -q --bare -b develop "$ORIGIN2"
+git init -q -b develop "$SBX2"
+git -C "$SBX2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m c0
+git -C "$SBX2" remote add origin "$ORIGIN2"
+git -C "$SBX2" push -q origin develop
+git clone -q "$ORIGIN2" "$TEST_TMP/up2"
+git -C "$TEST_TMP/up2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m c1-upstream
+git -C "$TEST_TMP/up2" push -q origin develop
+C1_SHA="$(git -C "$TEST_TMP/up2" rev-parse HEAD)"
+assert_neq "$(git -C "$SBX2" rev-parse develop)" "$C1_SHA" "fixture: local develop is behind origin"
+SBX_KEEP="$SBX"; SBX="$SBX2"
+run_case tv-stale-develop --verify-cmd "bash $SEL --base develop --fast --run"
+SBX="$SBX_KEEP"
+assert_eq "$EXIT" "0" "stale local develop exits 0"
+assert_eq "$(jget "$J" status)" "committed" "stale local develop is committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$C1_SHA" "stale local develop: base is the fetched origin/develop"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "stale local develop: no new reds"
+
 finalize_test

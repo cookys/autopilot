@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# scrub-tracked.test.sh — scripts/scrub-tracked.js, with a negative control.
+# Personal-looking literals are assembled at run time, so this file itself carries none.
+. "$(dirname "$0")/lib.sh"
+
+SCRUB="$REPO_ROOT/scripts/scrub-tracked.js"
+GUARD="$REPO_ROOT/scripts/leak-guard.js"
+PATTERNS="$REPO_ROOT/scripts/lib/personal-data-patterns.js"
+HOMEDIR="/ho""me"
+PERSONAL="$HOMEDIR/someone/proj"
+TMPCL="/tmp/claude-""1000/x"
+HOSTA="test""word"
+MAIL="who@""sample.test"
+IP="10.2.""3.4"
+SK="sk-""$(printf 'A%.0s' $(seq 1 24))"
+export GIT_AUTHOR_NAME=sc GIT_AUTHOR_EMAIL=sc@example.com GIT_COMMITTER_NAME=sc GIT_COMMITTER_EMAIL=sc@example.com
+
+HOSTS_FILE="$TEST_TMP/hosts.json"
+printf '{"strong":["testhost-a"],"contextual":["%s"]}\n' "$HOSTA" > "$HOSTS_FILE"
+export AUTOPILOT_LEAK_GUARD_HOSTS="$HOSTS_FILE"
+
+# category filter: an excluded category stays byte-identical
+PERS="$PERSONAL" MAILTO="$MAIL" node -e '
+  const patterns = require(process.argv[1]);
+  const text = process.env.PERS + "\n" + process.env.MAILTO + "\n";
+  const only = patterns.redact(text, ["home_path"]).text;
+  if (only.indexOf(process.env.MAILTO) < 0) process.exit(2);
+  if (only.indexOf(process.env.PERS) >= 0) process.exit(3);
+  const all = patterns.redact(text).text;
+  if (all.indexOf(process.env.MAILTO) >= 0 || all.indexOf(process.env.PERS) >= 0) process.exit(4);
+' "$PATTERNS"
+assert_eq "$?" "0" "redact: excluded category stays byte-identical"
+
+R="$TEST_TMP/repo"
+git init -q "$R"
+git -C "$R" config core.hooksPath /dev/null
+git -C "$R" config commit.gpgsign false
+mkdir -p "$R/evidence" "$R/legacy/_archive" "$R/src" "$R/cfg" "$R/scripts"
+printf 'ran %s\n' "$PERSONAL" > "$R/evidence/note.txt"
+printf 'mail %s\n' "$MAIL" > "$R/legacy/_archive/old.txt"
+printf 'ip %s\nmeet @%s end\n' "$IP" "$HOSTA" > "$R/src/a.txt"
+printf 'tmp %s\n' "$TMPCL" > "$R/src/c.txt"
+printf 'keep %s\n' "$PERSONAL" > "$R/src/keep.txt"
+printf 'pin %s\n' "$PERSONAL" > "$R/src/pinned.txt"
+printf 'k %s\n' "$SK" > "$R/src/secret.txt"
+printf 'A=1\n' > "$R/cfg/app.env"
+printf 'a\0b\n' > "$R/src/bin.dat"
+# invalid UTF-8 plus an ascii home path: must be reported manual and left untouched
+{ printf '\377\376'; printf ' bad %s\n' "$PERSONAL"; } > "$R/src/badenc.txt"
+ln -s "$PERSONAL" "$R/src/link.ln"
+PIN_SHA="$(sha256sum "$R/src/pinned.txt" | awk '{print $1}')"
+printf '{"path":"src/pinned.txt","sha256":"%s"}\n' "$PIN_SHA" | node -e '
+  const fs = require("fs");
+  const line = fs.readFileSync(0, "utf8").trim();
+  fs.writeFileSync(process.argv[1], JSON.stringify([JSON.parse(line)]) + "\n");
+' "$TEST_TMP/tree-exempt.json"
+export LEAK_GUARD_TEST_TREE_EXEMPT="$TEST_TMP/tree-exempt.json"
+printf '{"version":1,"entries":[{"path":"src/keep.txt","category":"home_path","reason":"fixture exemption for the scrub test"}]}\n' > "$R/scripts/leak-guard-registry.json"
+chmod 640 "$R/src/a.txt"
+git -C "$R" add -A
+git -C "$R" commit -q -m base
+
+BEFORE="$(mktemp "$TEST_TMP/before.XXXXXX")"
+git -C "$R" status --porcelain > "$BEFORE"
+cp -a "$R/src/pinned.txt" "$TEST_TMP/pinned.before"
+cp -a "$R/src/keep.txt" "$TEST_TMP/keep.before"
+cp -a "$R/src/secret.txt" "$TEST_TMP/secret.before"
+cp -a "$R/src/bin.dat" "$TEST_TMP/bin.before"
+cp -a "$R/src/badenc.txt" "$TEST_TMP/badenc.before"
+readlink "$R/src/link.ln" > "$TEST_TMP/link.before"
+
+run_scrub() { (cd "$R" && node "$SCRUB" "$@" >"$TEST_TMP/scrub.out" 2>"$TEST_TMP/scrub.err"); }
+
+run_scrub --json
+assert_eq "$?" "0" "dry-run exits 0"
+assert_eq "$(git -C "$R" status --porcelain)" "$(cat "$BEFORE")" "dry-run writes nothing"
+COMBINED="$(cat "$TEST_TMP/scrub.out" "$TEST_TMP/scrub.err")"
+for planted in "$PERSONAL" "$TMPCL" "$MAIL" "$IP" "$SK" "@$HOSTA" "$HOSTA"; do
+  assert_not_contains "$COMBINED" "$planted" "dry-run output has no planted value"
+done
+node -e '
+  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const eq = (g, w, m) => { if (g !== w) { process.stderr.write(m + " got " + g + "\n"); process.exit(1); } };
+  eq(r.mode, "dry-run", "mode");
+  eq(r.rewritable.files, 4, "files");
+  eq(r.rewritable.lines, 5, "lines");
+  eq(r.rewritable.by_category.home_path.files, 1, "home files");
+  eq(r.rewritable.by_category.home_path.lines, 1, "home lines");
+  eq(r.rewritable.by_category.email.files, 1, "email files");
+  eq(r.rewritable.by_category.email.lines, 1, "email lines");
+  eq(r.rewritable.by_category.private_ip.files, 1, "ip files");
+  eq(r.rewritable.by_category.private_ip.lines, 1, "ip lines");
+  eq(r.rewritable.by_category.host.files, 1, "host files");
+  eq(r.rewritable.by_category.host.lines, 1, "host lines");
+  eq(r.rewritable.by_category.tmp_claude_path.files, 1, "tmp files");
+  eq(r.rewritable.by_category.tmp_claude_path.lines, 1, "tmp lines");
+  eq(r.rewritable.by_category.run_user_path.files, 0, "run files");
+  eq(r.rewritable.by_bucket.evidence.files, 1, "evidence files");
+  eq(r.rewritable.by_bucket.evidence.lines, 1, "evidence lines");
+  eq(r.rewritable.by_bucket.archive.files, 1, "archive files");
+  eq(r.rewritable.by_bucket.archive.lines, 1, "archive lines");
+  eq(r.rewritable.by_bucket.other.files, 2, "other files");
+  eq(r.rewritable.by_bucket.other.lines, 3, "other lines");
+  eq(r.binary_skipped, 1, "binary");
+  eq(r.manual.by_category.secret, 1, "manual secret");
+  eq(r.manual.by_category.env_file, 1, "manual env");
+  eq(r.manual.by_category.home_path, 2, "manual home");
+  const locs = r.manual.locations.map((x) => x.category + " " + x.file + ":" + x.line).sort();
+  const want = ["env_file cfg/app.env:0", "secret src/secret.txt:1"];
+  if (locs.join("|") !== want.join("|")) { process.stderr.write("locations " + locs.join("|") + "\n"); process.exit(1); }
+' "$TEST_TMP/scrub.out"
+assert_eq "$?" "0" "dry-run counts match the planted tree"
+
+run_scrub --apply --json
+assert_eq "$?" "0" "apply exits 0"
+assert_eq "$(stat -c %a "$R/src/a.txt")" "640" "apply preserves mode bits"
+assert_contains "$(cat "$R/evidence/note.txt")" '$HOME' "evidence/ file was rewritten"
+assert_not_contains "$(cat "$R/evidence/note.txt")" "$PERSONAL" "evidence/ planted path is gone"
+assert_contains "$(cat "$R/legacy/_archive/old.txt")" '<email>' "archive file was rewritten"
+assert_not_contains "$(cat "$R/src/a.txt")" "$IP" "private ip rewritten"
+assert_not_contains "$(cat "$R/src/a.txt")" "$HOSTA" "host rewritten"
+assert_contains "$(cat "$R/src/c.txt")" '/tmp/claude-<uid>' "tmp path rewritten"
+cmp -s "$R/src/keep.txt" "$TEST_TMP/keep.before"
+assert_eq "$?" "0" "registry-exempt file untouched"
+cmp -s "$R/src/pinned.txt" "$TEST_TMP/pinned.before"
+assert_eq "$?" "0" "sha256-pinned tree exempt untouched"
+cmp -s "$R/src/secret.txt" "$TEST_TMP/secret.before"
+assert_eq "$?" "0" "secret file untouched"
+cmp -s "$R/src/bin.dat" "$TEST_TMP/bin.before"
+assert_eq "$?" "0" "binary file untouched"
+cmp -s "$R/src/badenc.txt" "$TEST_TMP/badenc.before"
+assert_eq "$?" "0" "invalid utf-8 file untouched"
+assert_eq "$(readlink "$R/src/link.ln")" "$(cat "$TEST_TMP/link.before")" "symlink target untouched"
+COMBINED="$(cat "$TEST_TMP/scrub.out" "$TEST_TMP/scrub.err")"
+for planted in "$PERSONAL" "$TMPCL" "$MAIL" "$IP" "$SK" "@$HOSTA"; do
+  assert_not_contains "$COMBINED" "$planted" "apply output has no planted value"
+done
+node -e '
+  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const locs = r.manual.locations.map((x) => x.category + " " + x.file + ":" + x.line).sort();
+  const want = ["env_file cfg/app.env:0", "secret src/secret.txt:1"];
+  if (locs.join("|") !== want.join("|")) process.exit(1);
+' "$TEST_TMP/scrub.out"
+assert_eq "$?" "0" "apply json reports secret and env_file as file:line"
+run_scrub
+assert_contains "$(cat "$TEST_TMP/scrub.out")" "location secret src/secret.txt:1" "secret reported as file:line"
+assert_contains "$(cat "$TEST_TMP/scrub.out")" "location env_file cfg/app.env:0" "env_file reported as file:line"
+
+run_scrub --apply --json
+assert_eq "$?" "0" "second apply exits 0"
+node -e '
+  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  if (r.rewritable.files !== 0 || r.rewritable.lines !== 0) process.exit(1);
+' "$TEST_TMP/scrub.out"
+assert_eq "$?" "0" "second apply changes 0 files"
+run_scrub --json
+node -e '
+  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  if (r.mode !== "dry-run" || r.rewritable.lines !== 0) process.exit(1);
+' "$TEST_TMP/scrub.out"
+assert_eq "$?" "0" "dry-run after apply reports 0 rewritable lines"
+
+# manual leftovers that leak-guard still scans are removed from this commit only
+git -C "$R" rm -q src/link.ln src/badenc.txt
+git -C "$R" add -A
+git -C "$R" commit -q -m scrubbed
+CATS="home_path,tmp_claude_path,run_user_path,host,private_ip,email"
+OUT="$(cd "$R" && node "$GUARD" --tree HEAD --categories "$CATS" --registry "$R/scripts/leak-guard-registry.json" 2>&1)"
+assert_eq "$?" "0" "leak-guard --tree HEAD reports no rewritable-category findings"
+assert_not_contains "$OUT" "[home_path]" "tree scan names no home_path"
+assert_not_contains "$OUT" "[email]" "tree scan names no email"
+
+# missing host list refuses --apply and writes nothing
+SAVE_HOSTS="$AUTOPILOT_LEAK_GUARD_HOSTS"
+unset AUTOPILOT_LEAK_GUARD_HOSTS
+printf 'again %s\n' "$PERSONAL" > "$R/src/again.txt"
+cp -a "$R/src/again.txt" "$TEST_TMP/again.before"
+git -C "$R" add src/again.txt
+run_scrub --apply --json
+assert_eq "$?" "2" "missing host list refuses --apply"
+cmp -s "$R/src/again.txt" "$TEST_TMP/again.before"
+assert_eq "$?" "0" "missing host list wrote nothing"
+export AUTOPILOT_LEAK_GUARD_HOSTS="$SAVE_HOSTS"
+git -C "$R" rm -q --cached src/again.txt >/dev/null
+rm -f "$R/src/again.txt"
+
+# negative control: with the replace gate forced off, a planted path survives --apply
+scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED
+  local script="$1" mini="$TEST_TMP/mini-$$-$RANDOM"
+  mkdir -p "$mini/repo/scripts"
+  printf '{"version":1,"entries":[]}\n' > "$mini/repo/scripts/leak-guard-registry.json"
+  git init -q "$mini/repo"
+  git -C "$mini/repo" config core.hooksPath /dev/null
+  git -C "$mini/repo" config commit.gpgsign false
+  printf 'p %s\n' "$PERSONAL" > "$mini/repo/p.txt"
+  git -C "$mini/repo" add -A
+  git -C "$mini/repo" commit -q -m base
+  (cd "$mini/repo" && node "$script" --apply --json >/dev/null 2>&1) || true
+  if grep -q -F "$PERSONAL" "$mini/repo/p.txt"; then printf 'RED'; else printf 'GREEN'; fi
+}
+assert_eq "$(scrub_verdict "$SCRUB")" "GREEN" "negative control twin: real script rewrites"
+MUT="$TEST_TMP/mut"
+mkdir -p "$MUT/scripts/lib" "$MUT/hooks/_shared"
+sed_mutant "$SCRUB" "$MUT/scripts/scrub-tracked.js" 's/text !== job.text && true/text !== job.text \&\& false/'
+cp "$REPO_ROOT/scripts/leak-guard.js" "$MUT/scripts/leak-guard.js"
+cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$MUT/scripts/lib/personal-data-patterns.js"
+cp "$REPO_ROOT/hooks/_shared/secret-patterns.js" "$MUT/hooks/_shared/secret-patterns.js"
+assert_eq "$(scrub_verdict "$MUT/scripts/scrub-tracked.js")" "RED" "negative control: replace gate off stays RED"
+
+finalize_test

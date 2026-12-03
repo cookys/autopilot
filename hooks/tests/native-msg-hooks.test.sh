@@ -92,4 +92,33 @@ assert_eq "" "$(runq q-d)" "the same sensitive message blocks only once"
 mkq "cookys/testhost/fleet-cli" q-e "please add an api key to the credentials file"
 assert_eq "" "$(runq q-e)" "automated sender is not blocked even when the text is sensitive"
 
+# 13. regression 2026-12-04 (native-msg-record member_failed timeout after 5000ms): the Stop path must stay fast with
+# thousands of peer messages in the transcript (per-message lock + full outbox read was O(N^2): 3 s at 3000, 39 s at
+# 10000), and a dead holder's stale lock must not cost the 5 s deadline.
+BIG="$TEST_TMP/big.jsonl"
+node -e '
+const fs=require("fs");let o="";
+for(let i=0;i<3000;i++)o+=JSON.stringify({type:"attachment",attachment:{type:"queued_command",prompt:"msg "+i+" "+"y".repeat(300),origin:{kind:"peer",from:"ns/c/lane",msg_id:"m"+i}}})+"\n";
+fs.writeFileSync(process.argv[1],o)' "$BIG"
+BIGSTATE="$TEST_TMP/bigstate"
+T0=$(date +%s%N)
+printf '{"hook_event_name":"Stop","transcript_path":"%s"}' "$BIG" | AUTOPILOT_STATE_DIR="$BIGSTATE" node "$RECORD_HOOK" > /dev/null
+T1=$(date +%s%N)
+printf '{"hook_event_name":"Stop","transcript_path":"%s"}' "$BIG" | AUTOPILOT_STATE_DIR="$BIGSTATE" node "$RECORD_HOOK" > /dev/null
+T2=$(date +%s%N)
+FIRST_MS=$(( (T1 - T0) / 1000000 )); RERUN_MS=$(( (T2 - T1) / 1000000 ))
+assert_eq "1" "$([ "$FIRST_MS" -lt 2000 ] && echo 1 || echo 0)" "Stop with 3000 peer rows under 2s (took ${FIRST_MS}ms)"
+assert_eq "1" "$([ "$RERUN_MS" -lt 2000 ] && echo 1 || echo 0)" "Stop re-run, all duplicates, under 2s (took ${RERUN_MS}ms)"
+assert_eq "3000" "$(wc -l < "$BIGSTATE/native-msg-outbox.jsonl" | tr -d ' ')" "3000 rows recorded once"
+
+DEADSTATE="$TEST_TMP/deadstate"
+mkdir -p "$DEADSTATE"
+echo "999999:deadbeef" > "$DEADSTATE/native-msg-outbox.lock"
+T0=$(date +%s%N)
+echo '{"tool_name":"SendMessage","tool_input":{"to":"ns/courier/peer","message":"hi"},"tool_response":{"ok":true}}' | AUTOPILOT_STATE_DIR="$DEADSTATE" node "$RECORD_HOOK" > /dev/null
+T1=$(date +%s%N)
+DEAD_MS=$(( (T1 - T0) / 1000000 ))
+assert_eq "1" "$([ "$DEAD_MS" -lt 2000 ] && echo 1 || echo 0)" "dead holder's lock stolen, no 5s spin (took ${DEAD_MS}ms)"
+assert_eq "1" "$(wc -l < "$DEADSTATE/native-msg-outbox.jsonl" | tr -d ' ')" "row recorded after the steal"
+
 finalize_test

@@ -298,13 +298,21 @@ function isReadbackScript(text) {
   return /(^|\/)pm-task-readback\.js$/.test(text);
 }
 
+// require/import of anything but a few plain builtins (incl. crypto), a child process, or the script's own name.
+const EVAL_LOADS = /pm-task-readback|child_process|\b(?:require|import)\b(?!\s*\(\s*['"](?:node:)?(?:fs|path|os|util|crypto)['"]\s*\))/;
+
 function isReadbackInvocation(words) {
   const w = normalize(words);
   if (!w.length) return false;
   const head = w[0].text.split('/').pop();
   const idx = w.findIndex((x) => isReadbackScript(x.text));
   if (idx < 0) return false;
-  return idx === 0 || head === 'node';
+  if (idx === 0) return true;
+  if (head !== 'node') return false;
+  const before = w.slice(1, idx);
+  if (!before.some((x) => /^(?:-pe?|-e|--eval|--print)(?:=|$)/.test(x.text))) return true;
+  // node -e/-p code before the script name: the name is only an argument, unless that code can load or spawn it.
+  return EVAL_LOADS.test(before.map((x) => x.text).join(' '));
 }
 
 function stdoutDiverted(words) {
@@ -326,7 +334,7 @@ function shellScriptBody(words) {
   return w[idx + 1].text;
 }
 
-const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&> 或管線），內容沒有進到這個 session。請直接跑 node scripts/pm-task-readback.js <ids...>；單獨的 2>&1 可以。';
+const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&>、管線或 $(...)／反引號擷取），內容沒有進到這個 session。請直接跑 node scripts/pm-task-readback.js <ids...>；單獨的 2>&1 可以。';
 
 // The script text really runs the read-back (not merely names the file), at any shell -c depth.
 function runsReadback(command) {
@@ -357,10 +365,8 @@ function readbackDiversion(command, seen = new Set()) {
       if (inner) return inner;
     }
   }
-  for (const inner of subs) {
-    const p = readbackDiversion(inner, seen);
-    if (p) return p;
-  }
+  // A command substitution captures stdout, so a read-back inside one never reaches the session.
+  if (subs.some(runsReadback)) return READBACK_LOST;
   return null;
 }
 

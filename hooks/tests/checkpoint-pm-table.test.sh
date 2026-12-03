@@ -26,7 +26,7 @@ const h=require(process.argv[1]);
 process.stdout.write(h.buildHandoff({sessionId:process.argv[2],cwd:process.argv[3],dirs:{handoff:process.argv[4],dispatchRuns:process.argv[5]},machineState:"## M\n",tail:null}));' \
     "${LIB_OVERRIDE:-$LIB}" "$1" "$REPO" "$HD" "$TEST_TMP/empty-runs"
 }
-five() { local o="$1" k n=0; for k in operator_thread artifacts pending_rulings subagent_outputs card_notes executor; do printf '%s' "$o" | grep -q "$k" && n=$((n+1)); done; echo "$n"; }
+five() { local o="$1" k n=0; for k in operator_thread artifacts pending_rulings subagent_outputs card_notes executor; do grep -q "$k" <<<"$o" && n=$((n+1)); done; echo "$n"; }
 
 OUT=$(AUTOPILOT_FLEET_ADDRESS=ns/courier/pm--claude build pm0001)
 assert_contains "$OUT" "## 接續表 (reserved, never cut" "table section present, reserved, even when the note is cut"

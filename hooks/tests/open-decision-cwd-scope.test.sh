@@ -7,6 +7,8 @@
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_ROOT_RUN_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_PARENT_SESSION_ID
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/modes"
+# Decision recall would read the real fleet card list and print its warnings; not this suite's subject.
+export AUTOPILOT_DECISION_RECALL=off
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 OD="$REPO_ROOT/scripts/open-decision.js"
 REAL_OD="$OD"

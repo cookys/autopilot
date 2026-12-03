@@ -155,7 +155,7 @@ LEDGER="$LEDGER_BAK"
 # 5. no token / email / credential-like string anywhere in what was written
 ALL="$(cat "$LEDGER" "$TEST_TMP"/runs*/*.manifest.json)"
 SECRET_RE='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}|ghp_[A-Za-z0-9]{20,}|\.credentials\.json'
-if printf '%s' "$ALL" | grep -qE "$SECRET_RE"; then fail "token/email/credential-like string in written events: $(printf '%s' "$ALL" | grep -oE "$SECRET_RE" | head -2)"; else echo "ok  no token/email-like string in manifests or costs.jsonl"; fi
+if grep -qE "$SECRET_RE" <<<"$ALL"; then fail "token/email/credential-like string in written events: $(printf '%s' "$ALL" | grep -oE "$SECRET_RE" | head -2)"; else echo "ok  no token/email-like string in manifests or costs.jsonl"; fi
 # negative control: the scan fires on a planted secret
 if printf '%s' "$ALL s""k-abcdefghijklmnopqrstuv" | grep -qE "$SECRET_RE"; then echo "ok  control: the scan sees a planted token"; else fail "scan is blind"; fi
 

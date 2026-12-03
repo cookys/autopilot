@@ -287,7 +287,8 @@ exit 1
 EOF
 chmod +x "$STUB_PI"
 printf '{}\n' > "$TEST_TMP/pi-models.json"
-PI_MODELS_JSON="$TEST_TMP/pi-models.json" run_case pi-effort --runner pi --model pi-fixture --pi-bin "$STUB_PI" --timeout 15s
+# a12f926b4: CN gate judges pi by ${PI_RPC_PROVIDER:-minimax}; this case needs a non-default endpoint to reach effort recording.
+PI_MODELS_JSON="$TEST_TMP/pi-models.json" PI_RPC_PROVIDER=pi-fixture-provider run_case pi-effort --runner pi --model pi-fixture --pi-bin "$STUB_PI" --timeout 15s
 assert_eq "default" "$(json_last_get "$OUT" effort)" "pi effort sent: recorded effort is default ($(json_last_get "$OUT" status) exit $EXIT)"
 
 : > "$GROK_ARGV"

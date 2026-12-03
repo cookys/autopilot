@@ -1,5 +1,6 @@
 'use strict';
 
+require('../scripts/lib/test-git-env');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');

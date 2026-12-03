@@ -40,14 +40,13 @@ const EXCLUDED_FILE = /\.test\.js$/;
 const WHITELIST = {
   'hooks/_shared/fleet-seat.js': 1,
   'hooks/_transcript-timing-probe.js': 1,
-  'hooks/agent-dispatch-shed.js': 2, // default-param env for in-process readers, never serialised
-  'hooks/ask-decision.js': 2,
+  'hooks/agent-dispatch-shed.js': 3, // default-param / argument env for in-process readers
+  'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
   'hooks/audit-log.js': 1,
   'hooks/capture-payload.js': 1,
-  'hooks/context-land-gate.js': 2,
-  'hooks/cost-tracker.js': 1,
+  'hooks/cost-tracker.js': 3, // runtime dir, member and attribution readers pick named keys
   'hooks/dirty-protected-paths.js': 1,
-  'hooks/dispatch-model-guard.js': 4,
+  'hooks/dispatch-model-guard.js': 3,
   'hooks/failure-escalation.js': 1,
   'hooks/fleet-dispatch-class.js': 2, // readBurnMoreSignal + orderTargets read it in-process
   'hooks/fleet-quota-wait-guard.js': 3,
@@ -61,7 +60,7 @@ const WHITELIST = {
   'hooks/merge-task-status-lib.js': 1,
   'hooks/native-msg-flush.js': 1,
   'hooks/opt-in-multiplexer.js': 1,
-  'hooks/past-reference-recall.js': 1,
+  'hooks/past-reference-recall.js': 2, // opts.env test seam fallback, single keys read
   'hooks/per-turn-gate.js': 2,
   'hooks/pm-resume-stop.js': 1,
   'hooks/post-tool-chain-lib.js': 2,
@@ -71,6 +70,17 @@ const WHITELIST = {
   'hooks/subagent-budget.js': 1,
   'hooks/transcript-reader-lib.js': 3,
   'hooks/unmerged-ship-advisory.js': 1,
+  'hooks/_shared/long-call.js': 1, // default-param env, single keys read
+  'hooks/_shared/seat-cap.js': 4, // seat lookups read single keys; one is the env of the re-exec of the same hook
+  'hooks/bash-test-timeout-guard.js': 2, // seat check and long-call read single keys
+  'hooks/decision-gate-guard.js': 1, // local alias, single keys read
+  'hooks/decision-recall-guard.js': 2, // argument to enabled() and recall(), in-process
+  'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
+  'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
+  'hooks/patrol-retire-guard.js': 1, // local alias, single keys read
+  'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
+  'hooks/pm-terminal-call-guard.js': 1, // local alias, single keys read
+  'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
 };
 
 // Members of `process` that never hand out the whole env. Every one has to stay that way.

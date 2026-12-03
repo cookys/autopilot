@@ -2,6 +2,7 @@
 // Implementer default route (hooks/lib/implementer-route.js) through the real hook.
 'use strict';
 
+require('../../scripts/lib/test-git-env');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

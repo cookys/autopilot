@@ -866,7 +866,14 @@ test('dispatch-hetero.sh refuses a PNG prompt before the stub runner', { timeout
     encoding: 'utf8',
     cwd: dir,
     timeout: 40000,
-    env: railEnv(dir),
+    env: railEnv(dir, {
+      // dispatch-hetero requires a Fleet-Task. Same fixture id as hooks/tests/lib.sh, and the
+      // same hermetic FLEET_BIN: a real fleet says not_found for that id and dies before vision-guard.
+      AUTOPILOT_FLEET_TASK: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      FLEET_BIN: '/nonexistent/fleet-not-for-tests',
+      // hooks/tests/lib.sh turns the lane gate off; otherwise GLM-5.3 dies as data-class-lane before vision-guard.
+      AUTOPILOT_DATA_CLASS_LANE_MODE: 'off',
+    }),
   });
   assertRefused(res, marker, /grok\/GLM-5\.3/, prompt);
 });

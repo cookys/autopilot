@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# autopilot pre-merge-commit — test-identity + backlog single-writer gates.
+# autopilot pre-merge-commit — test-identity + leak-guard + backlog single-writer gates.
 #
 # Activated by:  scripts/install-hooks.sh  (sets core.hooksPath=.githooks)
 
@@ -15,6 +15,16 @@ if [ -r "$__TIG_LIB" ]; then
   if ! test_identity_gate_bypassed; then
     test_identity_refuse_commit_idents || exit 1
   fi
+fi
+
+# --- leak-guard: a clean merge skips pre-commit, so judge the merge result here ---
+# --staged diffs the index (the merge result) against HEAD. Fail closed, same as pre-commit.
+if ! LEAK_OUT="$(node scripts/leak-guard.js --staged 2>&1)"; then
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "pre-merge-commit: leak-guard failed (personal data in added lines)" >&2
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "$LEAK_OUT" >&2
+  exit 1
 fi
 
 # --- backlog single writer: BACKLOG.md is not hand-edited once a hippo store exists ---

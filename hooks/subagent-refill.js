@@ -230,7 +230,7 @@ function onSubagentStart(payload) {
     '--session', sessionId,
     '--child', agentId,
     '--task', rec.task_id,
-    '--at-ms', String(rec.at_ms),
+    '--at-ms', String(now),
   ], 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
 }

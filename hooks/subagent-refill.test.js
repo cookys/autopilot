@@ -227,7 +227,7 @@ test('SubagentStart consumes a fresh delivered record and records child-start', 
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   const args = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(args, new RegExp(`patrol floor-event child-start --seat ${ADDRESS} --session sess-9 --child child-9 --task ${TASK} --at-ms ${at}`));
+  assert.match(args, new RegExp(`patrol floor-event child-start --seat ${ADDRESS} --session sess-9 --child child-9 --task ${TASK} --at-ms [0-9]+`));
   assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

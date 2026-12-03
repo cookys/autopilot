@@ -1256,4 +1256,26 @@ ec=0
 (cd "$BR" && node "$GUARD" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
 assert_eq "$ec" "1" "smuggled extra personal line stays red"
 
+# ── the hooks/git/pre-commit bridge (clones whose core.hooksPath is hooks/git) ──
+HK="$TEST_TMP/hk"
+git init -q "$HK"
+git -C "$HK" config commit.gpgsign false
+mkdir -p "$HK/hooks" "$TEST_TMP/hkhome"
+cp -a "$REPO_ROOT/scripts" "$HK/scripts"
+cp -a "$REPO_ROOT/hooks/_shared" "$REPO_ROOT/hooks/git" "$HK/hooks/"
+git -C "$HK" add -A
+git -C "$HK" -c core.hooksPath=/dev/null commit -q -m base
+git -C "$HK" config core.hooksPath hooks/git
+hk_commit() {
+  printf '%s\n' "$1" >> "$HK/note.txt"; git -C "$HK" add note.txt
+  OUT="$(cd "$HK" && HOME="$TEST_TMP/hkhome" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" git commit -q -m probe 2>&1)"
+}
+LAN="192.""168.7.9"; CGN="100.""77.1.2"
+for bad in "$LAN" "$CGN" "$PERSONAL"; do
+  hk_commit "see $bad"; assert_eq "$?" "1" "hooks/git pre-commit blocks an added private value"
+  git -C "$HK" reset -q --hard HEAD
+done
+hk_commit 'see $HOME/x /home/<user>/x <private-ip> 192.0.2.10'
+assert_eq "$?" "0" "hooks/git pre-commit lets the listed placeholders through"
+
 finalize_test

@@ -91,7 +91,7 @@ import type { PaneModel } from './wide/pane'
 import { wideNow } from './wide/now'
 import { wideDispatch } from './wide/dispatch'
 import { wideReview } from './wide/review'
-import { METER_MAX_BYTES, METER_PACK_DIR, meteringPaneBlock, meteringWideRows, parseMeterPack } from './pages/metering'
+import { METER_MAX_BYTES, METER_PACK_SUBDIR, meteringPaneBlock, meteringWideRows, parseMeterPack } from './pages/metering'
 import type { MeterPack } from './pages/metering'
 import { wideSpend } from './wide/spend'
 import { wideHygiene } from './wide/hygiene'
@@ -632,7 +632,8 @@ async function readMeterPack($: EngineInterface): Promise<void> {
   try {
     const raw = await $.env.get('AUTOPILOT_R5_FEEDBACK_DIR').catch(() => undefined)
     const over = typeof raw === 'string' ? raw.trim() : ''
-    const dir = (over !== '' ? over : METER_PACK_DIR).replace(/\/$/, '')
+    const home = over !== '' ? '' : await $.env.get('HOME').catch(() => undefined)
+    const dir = (over !== '' ? over : `${home ?? ''}/${METER_PACK_SUBDIR}`).replace(/\/$/, '')
     const entries = await $.fs.list(dir)
     const files = entries.filter(e => e.kind === 'file' && e.name.endsWith('.json'))
     files.sort((a, b) => {

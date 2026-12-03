@@ -22,6 +22,11 @@
    "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"
   },
   {
+   "path": "hooks/tests/dispatch-anthropic-plaintext-private.test.sh",
+   "category": "private_ip",
+   "reason": "synthetic private-range fixtures; accepting or refusing the address shape is the subject under test"
+  },
+  {
    "path": "hooks/tests/resolve-endpoint.test.sh",
    "category": "private_ip",
    "reason": "test asserts that a private-range LAN address is accepted while public ones are refused; the address shape is the subject under test"

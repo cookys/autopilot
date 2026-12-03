@@ -112,5 +112,23 @@ assert_eq "$RC" 2 "--hippo without --reconcile: exit 2"
 assert_contains "$(cat "$TEST_TMP/err")" "not implemented in this change: only --reconcile" "--hippo alone: message"
 node "$GATE" --reconcile --backlog "$R/BACKLOG.md" >/dev/null 2>&1; assert_eq "$?" 2 "--reconcile without --hippo: usage exit 2"
 
+# --- a bare `hippo close` leaves the row open: the gate blocks and prints the exact repair; the writer repairs (docs/ layout)
+R2="$(hs_mkrepo rec2 store)"
+mkdir -p "$R2/docs" "$R2/.claude"
+cp "$REPO_ROOT/.claude/backlog-config.md" "$R2/.claude/backlog-config.md"
+{ printf '# BACKLOG\n\n<!-- next-id: BL-0003 -->\n\n'; row 0001; row 0002; } > "$R2/docs/BACKLOG.md"
+( cd "$R2" && "$HIPPO_BIN" import --from autopilot-backlog docs/BACKLOG.md >/dev/null ) || fail "import R2"
+commit_all "$R2" import
+ID1="$(H "$R2" list --kind issue --history | jf 'd.data.records.find(r=>r.provenance.value==="BL-0001").id')"
+H "$R2" close "$ID1" done >/dev/null || fail "bare close BL-0001"
+rec2() { OUT="$(node "$GATE" --hippo --reconcile --mode block --target "$R2" --backlog "$R2/docs/BACKLOG.md" 2>/dev/null)"; RC=$?; }
+rec2
+assert_eq "$RC" 1 "bare hippo close leaves the row: blocks"
+assert_eq "$(echo "$OUT" | jf 'd.violations[0].code')" backlog_stale_row "stale row code"
+assert_contains "$OUT" "node scripts/project-record.js backlog close $ID1 done" "prints the exact repair command"
+node "$REPO_ROOT/scripts/project-record.js" --target "$R2" backlog close "$ID1" done >/dev/null 2>&1 || fail "repair via writer"
+rec2
+assert_eq "$RC" 0 "writer on an already-closed record removes the row; reconcile passes"
+
 hs_exit_check
 finalize_test

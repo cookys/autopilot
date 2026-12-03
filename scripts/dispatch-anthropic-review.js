@@ -224,7 +224,39 @@ function isLoopbackHostname(hostname) {
     || hostname === '[::1]';
 }
 
-function validateBaseUrl(baseUrl) {
+function stripTrailingSlashes(url) {
+  return String(url || '').replace(/\/+$/, '');
+}
+
+// Opt-in is per named endpoint and bound to that endpoint's URL. <NAME> matches
+// resolve-endpoint.sh: AUTOPILOT_ENDPOINT_<UPPER>_URL / _TRANSPORT.
+function endpointEnvSuffix(endpointName) {
+  const name = String(endpointName || '');
+  if (!/^[A-Za-z0-9_]+$/.test(name)) return '';
+  return name.toUpperCase();
+}
+
+function boundPlaintextTransport(baseUrl, endpointName) {
+  const suffix = endpointEnvSuffix(endpointName);
+  if (!suffix) return '';
+  const used = stripTrailingSlashes(baseUrl);
+  const urlKey = `AUTOPILOT_ENDPOINT_${suffix}_URL`;
+  if (Object.prototype.hasOwnProperty.call(process.env, urlKey)) {
+    if (stripTrailingSlashes(process.env[urlKey]) !== used) return '';
+    return process.env[`AUTOPILOT_ENDPOINT_${suffix}_TRANSPORT`] === 'plaintext-private'
+      ? 'plaintext-private'
+      : '';
+  }
+  // URL was not in this process (the resolver read it from the endpoints file).
+  // Honour only the dispatcher's resolved class, and only for that resolved URL.
+  const resolvedUrl = process.env.AUTOPILOT_REVIEW_RESOLVED_BASE_URL;
+  if (resolvedUrl === undefined || stripTrailingSlashes(resolvedUrl) !== used) return '';
+  return process.env.AUTOPILOT_REVIEW_RESOLVED_TRANSPORT === 'plaintext_private'
+    ? 'plaintext-private'
+    : '';
+}
+
+function validateBaseUrl(baseUrl, endpointName) {
   let parsed;
   try {
     parsed = new URL(baseUrl);
@@ -236,6 +268,19 @@ function validateBaseUrl(baseUrl) {
   }
   if (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)) {
     return '';
+  }
+  const transport = boundPlaintextTransport(baseUrl, endpointName);
+  if (transport === 'plaintext-private') {
+    let verdict = { safe: false };
+    try {
+      const localDeployment = require(path.join(__dirname, '..', 'src', 'engine', 'local-deployment.js'));
+      verdict = localDeployment.classifyTransport(baseUrl, transport);
+    } catch (_err) {
+      verdict = { safe: false };
+    }
+    if (verdict && verdict.safe && verdict.class === 'plaintext_private') {
+      return '';
+    }
   }
   return 'base URL must use https:// unless it is an http:// loopback test endpoint; a non-loopback http:// endpoint is the cc-shim rail (--runner cc-shim), not this anthropic-compatible transport';
 }
@@ -681,7 +726,8 @@ async function main() {
   }
 
   const baseUrl = resolveBaseUrl(args.baseUrl);
-  const baseUrlError = validateBaseUrl(baseUrl);
+  const endpointName = args.endpoint || process.env[FLEET_TASK_ENDPOINT_ENV] || '';
+  const baseUrlError = validateBaseUrl(baseUrl, endpointName);
   if (baseUrlError) {
     failPrecondition(baseUrlError);
   }
@@ -690,7 +736,6 @@ async function main() {
     failPrecondition(tokenError);
   }
   const endpointUrl = resolveEndpointUrl(baseUrl);
-  const endpointName = args.endpoint || process.env[FLEET_TASK_ENDPOINT_ENV] || '';
   const rawLog = createRawLogPath();
 
   let responseBody;

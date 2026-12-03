@@ -72,6 +72,7 @@ const { gateHint } = require('./lib/gate-hint.js');
 const path = require('path');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+require('./_shared/hook-log.js').armStats('run-approval-gate', module);
 // `require`d lazily inside main(), AFTER the mode check: these two pull in a filesystem
 // probe and the session-mode module (~38ms combined), and the default-off majority pays
 // that twice per Task/Agent call (Pre + Post) for a hook that is about to exit 0.

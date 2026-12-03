@@ -30,6 +30,7 @@
  * Opt-out: AUTOPILOT_DECISION_GATE_GUARD=0.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('decision-gate-guard', module);
 
 const fs = require('fs');
 const { spawnSync } = require('child_process');

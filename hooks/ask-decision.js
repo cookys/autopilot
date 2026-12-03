@@ -36,6 +36,7 @@
  * decision entry is written.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('ask-decision', module);
 
 const L = require('./live-session-lib.js');
 const askGuard = require('./lib/ask-guard.js');

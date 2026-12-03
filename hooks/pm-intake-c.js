@@ -51,6 +51,7 @@ const GATE_TIMEOUT_MS = 5000;
 const RECENT_TIMEOUT_MS = 3000;
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+require('./_shared/hook-log.js').armStats('pm-intake-c', module);
 
 const REF_RE = /[\w./-]+@([0-9a-f]{7,40})/gi;
 const TOOLS = new Set(['mcp__fleet__dispatch', 'mcp__fleet__reply', 'mcp__fleet__task_comment']);

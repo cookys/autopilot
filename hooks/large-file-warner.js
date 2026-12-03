@@ -5,6 +5,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('large-file-warner', module);
 
 const fs = require('fs');
 const { isEnabled } = require('./_shared/opt-in');

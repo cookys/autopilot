@@ -117,6 +117,7 @@ const {
 } = require('../scripts/lib/bash-launch-rules.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+require('./_shared/hook-log.js').armStats('depth0-delegate-gate', module);
 
 const DEFAULT_THRESHOLD = 8;
 const DEFAULT_GUARDED = ['fable', 'opus'];

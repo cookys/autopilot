@@ -13,6 +13,7 @@
  * Off: AUTOPILOT_OPERATOR_QUOTE_SOURCE_GUARD=off. Fail-open: any error exits 0, no stdout.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('operator-quote-source-guard', module);
 
 const fs = require('fs');
 

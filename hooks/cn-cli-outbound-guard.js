@@ -14,6 +14,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('cn-cli-outbound-guard', module);
 
 const fs = require('fs');
 const path = require('path');

@@ -10,6 +10,7 @@
  * Fail-open: malformed stdin JSON -> exit 0 silently.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('fleet-quota-wait-guard', module);
 
 const fs = require('fs');
 const { normalizeEngine } = require('../scripts/quota-wait-check.js');

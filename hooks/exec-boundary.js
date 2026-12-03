@@ -30,6 +30,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('exec-boundary', module);
 
 const fs = require('fs');
 const os = require('os');

@@ -277,6 +277,8 @@ eq "1" "$(grep 'AUTOPILOT_SESSION_ID' "$REPO_ROOT/scripts/work-order-adopt.js" |
 eq "1" "$(grep -c 'AUTOPILOT_SESSION_ID' "$REPO_ROOT/hooks/lib/ask-guard.js")" "(i) ask-guard.js names AUTOPILOT_SESSION_ID exactly once"
 eq "1" "$(grep 'AUTOPILOT_SESSION_ID' "$REPO_ROOT/hooks/lib/ask-guard.js" | grep -cE 'sessionId \|\| e\.AUTOPILOT_SESSION_ID \|\| e\.CLAUDE_CODE_SESSION_ID')" "(i) that single ask-guard.js read keeps the chain sessionId, AUTOPILOT_SESSION_ID, CLAUDE_CODE_SESSION_ID"
 # every other reader must treat it as an optional fallback after payload / CLAUDE_CODE_SESSION_ID (or be a scrub)
+eq "1" "$(grep -c 'AUTOPILOT_SESSION_ID' "$REPO_ROOT/scripts/pm-intake-verdict.sh")" "(i) pm-intake-verdict.sh names AUTOPILOT_SESSION_ID exactly once"
+eq "1" "$(grep -c '^sid=${CLAUDE_SESSION_ID:-${AUTOPILOT_SESSION_ID:-}}$' "$REPO_ROOT/scripts/pm-intake-verdict.sh")" "(i) that single line is the sid label fallback (a different use turns this red)"
 unknown="$(cd "$REPO_ROOT" && for f in $readers; do
   case "$f" in
     src/engine/profile-runtime.js|src/engine/autopilot-engine.js) ;;
@@ -289,6 +291,7 @@ unknown="$(cd "$REPO_ROOT" && for f in $readers; do
     hooks/lib/ask-guard.js) ;;  # optional fallback, after the explicit sessionId and before CLAUDE_CODE_SESSION_ID (pinned above)
     scripts/pm-switchboard.js|scripts/runner-smoke.js) ;;  # scrub: deletes it from the child env (pinned scrub-only above)
     scripts/work-order-adopt.js) ;;  # write only: sets it on the adopted child's env (pinned write-only above)
+    scripts/pm-intake-verdict.sh) ;;  # log label only: after CLAUDE_SESSION_ID, sanitised, written to the verdict line (pinned below)
     scripts/scaffold-mission.js) ;;                                             # prose: "never AUTOPILOT_SESSION_ID"
     scripts/open-decision.js|scripts/task-card.js) ;;                           # campaign intake: chain continues to CLAUDE_CODE_SESSION_ID
     hooks/run-approval-gate.js|hooks/foreman-guard.js) ;;    # payload.session_id first, fallback only

@@ -138,7 +138,7 @@ test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), past-referenc
   const ups = entries('UserPromptSubmit', null);
   assert.deepStrictEqual(ups.map((c) => path.basename(c.split(' ')[1])), [
     'advisory-relay.js', 'past-reference-recall.js', 'scheduled-wakeup-guard.js',
-    'bg-quiet-sweep.js', 'pm-intake-a.js', 'session-mode-refresh.js',
+    'lane-misroute-guard.js', 'bg-quiet-sweep.js', 'pm-intake-a.js', 'session-mode-refresh.js',
   ]);
   const g = HOOKS.UserPromptSubmit.find((x) => x.hooks.some((h) => h.command.includes('/hooks/advisory-relay.js')));
   const relay = g.hooks.find((h) => h.command.includes('/hooks/advisory-relay.js'));

@@ -33,7 +33,7 @@ const stopLib = require('../../hooks/stop-aggregator-lib');
 const { configPath } = require('./config-path');
 
 // Appended to every plan_repo_unreadable detail. Placeholders only; never a real local path.
-const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO=<path-to-plan-repo-clone>, or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
+const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO="<path-to-plan-repo-clone>", or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
 
 const GATE = 'm6-merge-gate';
 const ZERO = /^0+$/;

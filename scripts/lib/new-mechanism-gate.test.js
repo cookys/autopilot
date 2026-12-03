@@ -258,7 +258,7 @@ test('autopilot: prefix with the plan inside the gated repo resolves from the ro
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
 });
 
-const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO=<path-to-plan-repo-clone>, or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
+const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO="<path-to-plan-repo-clone>", or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
 
 test('plan_repo_unreadable detail keeps the cause and names AUTOPILOT_PLAN_REPO and m6.plan_repo', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');

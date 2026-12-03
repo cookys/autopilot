@@ -11,3 +11,4 @@ created: 2026-12-03T01:31:11.851Z
 - **Trigger**: fix/dispatch-hetero-iface 併入後下一批
 - **Source**: PM 01M8WRDHAY
 - **Pointer**: none
+- **Context**: 62822c1a 併入後殘留：清單外崩潰（例 FATAL: database crashed）仍放行。PM 01M8X8SDYA 接受併入，本列保留開著。

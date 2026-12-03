@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0566 -->
+<!-- next-id: BL-0567 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2453,6 +2453,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PM 01M8WRDHAY
 - **Pointer**: none
+- **Context**: 62822c1a 併入後殘留：清單外崩潰（例 FATAL: database crashed）仍放行。PM 01M8X8SDYA 接受併入，本列保留開著。
 
 ### tip_verify：# 後綴紅例比對修正未經異質審查
 - **Id**: BL-0556
@@ -2571,3 +2572,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
 - **Pointer**: none
+
+### tip_verify：影子模式「紅例名單以外非零一律擋」
+- **Id**: BL-0566
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8X8SDYAWJX2GBKXG46THVQR
+- **Reply**: none
+- **Problem**: 簽章比對放不掉清單外崩潰。要改成紅例名單以外的非零一律擋，先以影子模式量誤擋。
+- **Impact**: 清單外的新崩潰仍可能被當成基準既有紅而放行
+- **Trigger**: fix/tip-verify-baseline 併入後
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8X8SDYA
+- **Pointer**: none
+- **Context**: Related: BL-0555

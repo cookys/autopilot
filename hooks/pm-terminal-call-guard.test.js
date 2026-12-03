@@ -410,3 +410,12 @@ test('a heredoc body that mentions a diverted group passes', () => {
   const r = bash(cmd, { env: rbOn() });
   assert.ok(passed(r), r.stderr);
 });
+
+test('a diversion written after 2>&1 on a group is still refused', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`{ ${rb}; } 2>&1 > /tmp/o`, `{ ${rb}; } 2>&1 | cat`, `if true; then ${rb}; fi >&2 > /tmp/o`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  const r = bash(`{ ${rb}; } 2>&1`, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});

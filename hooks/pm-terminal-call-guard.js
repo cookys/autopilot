@@ -386,7 +386,7 @@ function followingDiverts(command, i) {
     if (c === '&' && command[j + 1] === '&') break;
     if (c === '|' && command[j + 1] === '|') break;
     if (c === '|') return true;
-    if (c === '&' && command[j + 1] !== '>') break;
+    if (c === '&' && command[j + 1] !== '>' && command[j - 1] !== '>' && command[j - 1] !== '<') break;
     j += 1;
   }
   const { segs } = lex(command.slice(i, j));

@@ -140,6 +140,8 @@ function normAbs(p) {
 function declarationFromCard(card) {
   if (!card || typeof card !== 'object') return null;
   if (typeof card.question !== 'string') return null;
+  // courier omits background on a card without one; any other non-string shape fails closed
+  if (card.background != null && typeof card.background !== 'string') return null;
   const q = card.question;
   const b = typeof card.background === 'string' ? card.background : '';
   const lines = `${q}\n${b}`.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith(GRANT_MARK));

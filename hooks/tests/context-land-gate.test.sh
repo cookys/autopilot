@@ -177,8 +177,10 @@ echo '{"ok":true,"id":"01M80TESTTASK0000000000001"}'
 SH
 chmod +x "$FAKE_FLEET"
 
+fire3() { AUTOPILOT_CONTEXT_BUDGET_T3=155000 fire; }  # 160k is past T3 here; only T3 dispatches a restart
+
 # (j1) ops seat -> exactly one dispatch to hangar, no operator relay
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 [ "$calls" -eq 1 ] && ok "(j1) ops seat: exactly one fleet dispatch" || bad "(j1) expected 1 dispatch, got $calls"
@@ -193,18 +195,18 @@ calls2="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 [ -z "$out2" ] && [ "$calls2" -eq 1 ] && ok "(j4) second Stop is silent and does not re-dispatch" || bad "(j4) out2=$out2 calls2=$calls2"
 
 # (j2) PM seat -> old operator message, zero dispatches
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff pm--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff pm--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 [ "$calls" -eq 0 ] && has "$out" "read $(note_path pm--claude) 接續" && has "$out" "轉給操作員" && ok "(j2) PM seat keeps operator relay with zero dispatches" || bad "(j2) calls=$calls out=$out"
 
 # (j3) fake fleet exits 1 -> fallback operator message plus failure line
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_FLEET_EXIT=1 FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 has "$out" "read $(note_path ops--claude) 接續" && has "$out" "轉給操作員" && has "$out" "simulated hub error" && ok "(j3) fleet failure falls back to operator relay with failure reason" || bad "(j3) out=$out"
 
 # (j5) hangar--claude seat -> exactly one dispatch to ops--claude (not hangar--claude as target), no operator relay
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff hangar--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff hangar--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/hangar--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
@@ -212,20 +214,20 @@ line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
 has "$out" "轉給操作員" && bad "(j5) block reason mentions operator relay: $out" || ok "(j5) block reason does not tell model to relay to operator"
 
 # (j6) ops--claude seat -> one dispatch to hangar--claude explicitly
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 line="$(cat "$FLEET_LOG" 2>/dev/null || true)"
 [ "$calls" -eq 1 ] && has "$line" "dispatch cookys/cookys-ctl/hangar--claude " && ! has "$line" "dispatch cookys/cookys-ctl/ops--claude " && ok "(j6) ops--claude dispatches to hangar--claude" || bad "(j6) calls=$calls line=$line"
 
 # (j6b) directory has no hangar--claude -> no dispatch, operator relay with the reason (never a hardcoded address)
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_PEERS_EMPTY=1 FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
 [ "$calls" -eq 0 ] && has "$out" "轉給操作員" && has "$out" "not found in the fleet directory" && ok "(j6b) member missing from directory: no dispatch, operator relay" || bad "(j6b) calls=$calls out=$out"
 
 # (j7) no FLEET_BIN and no fleet on PATH: the dispatch still finds $HOME/.local/bin/fleet (hook PATH often lacks it)
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
 mkdir -p "$TMP/home/.local/bin" "$TMP/pathbin"; cp "$FAKE_FLEET" "$TMP/home/.local/bin/fleet"; ln -sf "$(command -v node)" "$TMP/pathbin/node"
 out="$(env -u FLEET_BIN PATH="$TMP/pathbin:/usr/bin:/bin" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" bash -c 'printf "%s" "$0" | node "$1" 2>/dev/null' "$STOP_PAYLOAD" "$GATE")"
 calls="$([ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0)"
@@ -281,17 +283,17 @@ rm -f "$QUIET_RESUME"
 # (m) ctx threshold: a stale fire never dispatches a restart (21% seat writing a handoff), a live one still does
 setctx() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.lastContext=+process.argv[2];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "$1"; }
 ndisp() { [ -f "$FLEET_LOG" ] && wc -l < "$FLEET_LOG" || echo 0; }
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 210000; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 [ "$(ndisp)" -eq 1 ] && ok "(m1) ctx at/over the threshold + handoff: restart dispatched" || bad "(m1) dispatches=$(ndisp) out=$out"
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 21000; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 21000; write_handoff ops--claude
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && [ -z "$out" ] && ok "(m2) low ctx + handoff: no dispatch, no block" || bad "(m2) dispatches=$(ndisp) out=$out"
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 21000
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 21000
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 [ -z "$out" ] && ok "(m3) low ctx, no handoff: stale fire does not block the stop" || bad "(m3) out=$out"
 # (m4) first handoff after a restart (SessionStart resume on the same sid) -> no dispatch, even if ctx still reads high
-reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; setctx 210000; write_handoff ops--claude
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 210000; write_handoff ops--claude
 printf '{"session_id":"%s","cwd":"%s","source":"resume","hook_event_name":"SessionStart"}' "$SID" "$PROJ" | node "$REPO_ROOT/hooks/session-start.js" >/dev/null 2>&1
 out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && ok "(m4) first handoff after a restart: no dispatch" || bad "(m4) dispatches=$(ndisp) out=$out"
@@ -345,6 +347,39 @@ has "$err" 'handoff-note.js' && has "$err" 'pm--claude' && ! has "$err" "$HANDOF
 reset; use_context 160000; fire >/dev/null; write_handoff
 o="$(stop)"
 has "$o" "read $HANDOFF 接續" && ok "(o4) no-seat session: session file newer than fire still lands" || bad "(o4) $o"
+
+# --- restart loop (aimax395 llm-playground 2026-12-02, handoff seq 25/26)
+SESSION_START="$REPO_ROOT/hooks/session-start.js"
+session_start() {  # $1 = source
+  printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"%s"}' "$SID" "$PROJ" "$1" | node "$SESSION_START" >/dev/null 2>&1
+}
+# (L1) a zero live total right after a compaction is not a measurement: the landed fire stays, no second handoff / dispatch
+reset; use_context 160000; fire >/dev/null; write_handoff; stop >/dev/null
+# right after a compaction the status line publishes total 0 and the transcript tail ends at compact_boundary (no usage row)
+use_context 0; printf '{"type":"system","subtype":"compact_boundary"}\n' > "$TRANSCRIPT"; fire >/dev/null
+use_context 160000; rc="$(fire)"; out="$(stop)"
+[ "$rc" = 0 ] && [ -z "$out" ] && ok "(L1) zero live total does not re-arm a landed fire" || bad "(L1) rc=$rc out=$out err=$(cat "$TMP/fire.err")"
+# (L2..) fresh restart on a 1M model with a 200k auto-compact window (T2 117k): the "117k = 12% of ~1000k" report
+age_fresh() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.freshAt)s.freshAt-=31*60*1000;require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE"; }
+printf '{"autoCompactWindow":200000}\n' > "$TMP/claude/settings.json"
+reset; session_start startup; use_context 117500; rc="$(fire_w)"; out="$(stop)"
+[ "$rc" = 0 ] && [ -z "$out" ] && ok "(L2) fresh session within 30 min: no T2, no Stop block" || bad "(L2) rc=$rc out=$out err=$(cat "$TMP/fire.err")"
+age_fresh; rc="$(fire_w)"; err="$(cat "$TMP/fire.err")"
+[ "$rc" = 2 ] && ok "(L3) after 30 min T2 fires" || bad "(L3) rc=$rc err=$err"
+has "$err" '59% of the ~200k auto-compact window' && has "$err" 'threshold 117k' && ! has "$err" '12% of' && ok "(L3b) percentage uses the same window as the threshold" || bad "(L3b) $err"
+reset; use_context 230000; rc="$(fire_w)"; err="$(cat "$TMP/fire.err")"
+has "$err" '115% of the ~200k auto-compact window' && ok "(L3c) usage past the compaction point: T2 still reports against it" || bad "(L3c) rc=$rc $err"
+reset; session_start resume; use_context 117500; rc="$(fire_w)"
+[ "$rc" = 2 ] && ok "(L4) resumed session is not exempt" || bad "(L4) rc=$rc"
+reset; session_start startup; session_start resume; use_context 117500; rc="$(fire_w)"
+[ "$rc" = 2 ] && ok "(L5) startup then resume is not exempt" || bad "(L5) rc=$rc"
+rm -f "$TMP/claude/settings.json"
+reset; session_start startup; use_context 720000; rc="$(fire)"
+[ "$rc" = 2 ] && has "$(cat "$TMP/fire.err")" 'T3' && ok "(L6) T3 is not held back by the fresh grace" || bad "(L6) rc=$rc"
+# (L7) T2 only asks for the handoff: a landed T2 dispatches no restart and does not block
+reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+[ "$(ndisp)" -eq 0 ] && [ -z "$out" ] && ok "(L7) landed T2: no restart dispatch" || bad "(L7) dispatches=$(ndisp) out=$out"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && { echo "PASS [context-land-gate]"; exit 0; }

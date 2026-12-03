@@ -122,6 +122,40 @@ function isTestOrCheckSegment(seg) {
   return (cmd === 'cargo' || cmd === 'go') && arg1 === 'test';
 }
 
+function timeoutDurationSeconds(tok) {
+  const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(tok);
+  const n = Number(m[1]);
+  const mult = m[2] === 'm' ? 60 : m[2] === 'h' ? 3600 : m[2] === 'd' ? 86400 : 1;
+  return n * mult;
+}
+
+/** Timeout duration in seconds (0 = no limit) and the tokens after a timeout/gtimeout prefix. seconds is null when the prefix is absent. */
+function timeoutPrefixInfo(seg) {
+  const tokens = getCommandTokens(seg);
+  let i = 0;
+  while (i < tokens.length) {
+    const cmd = tokens[i].split('/').pop();
+    if (ENV_ASSIGN_RE.test(tokens[i])) { i++; continue; }
+    if (cmd === 'timeout' || cmd === 'gtimeout') {
+      let j = i + 1;
+      while (tokens[j] && tokens[j].startsWith('-')) {
+        if (/^(?:-k|-s|--kill-after|--signal)$/.test(tokens[j])) j++;
+        j++;
+      }
+      if (TIMEOUT_DURATION_RE.test(tokens[j] || '')) {
+        return { seconds: timeoutDurationSeconds(tokens[j]), tokens: tokens.slice(j + 1) };
+      }
+    }
+    if (['nohup', 'env', 'time', 'exec', 'command', 'xargs', 'stdbuf'].includes(cmd)) {
+      i++;
+      while (tokens[i] && (tokens[i].startsWith('-') || (cmd === 'env' && ENV_ASSIGN_RE.test(tokens[i])))) i++;
+      continue;
+    }
+    break;
+  }
+  return { seconds: null, tokens: tokens.slice(i) };
+}
+
 function hasTimeoutPrefix(seg) {
   return commandInfo(seg).timeout;
 }
@@ -180,13 +214,15 @@ function main() {
   process.exit(0);
 }
 
-if (require.main === module) {
-  main();
-}
-
 module.exports = {
   splitShellSegments,
   isTestOrCheckSegment,
+  timeoutPrefixInfo,
   hasTimeoutPrefix,
   checkCommand,
 };
+
+// After module.exports: long-call.js requires this file back while main() runs.
+if (require.main === module) {
+  main();
+}

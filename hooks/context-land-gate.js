@@ -11,7 +11,8 @@
  *   - handoff written after the fire: the first Stop after it blocks once more:
  *     - PM seat (`pm--claude`) or unresolvable fleet seat: tells the model to relay one copyable line to the
  *       operator (`read <path> 接續`, plugin can be updated and the session restarted).
- *     - Any other resolved fleet seat: dispatches one ops task to hangar (`fleet dispatch`) — or to
+ *     - Any other resolved fleet seat, T2 only: allowed silently, no restart ticket.
+ *     - Any other resolved fleet seat, T3: dispatches one ops task to hangar (`fleet dispatch`) — or to
  *       `ops--claude` when the seat itself is `hangar--claude` — and tells the model not to relay to the
  *       operator; falls back to the operator relay if dispatch fails.
  *     Every later stop is allowed.
@@ -183,6 +184,8 @@ function main() {
       for (const t of pending) fires[t].done = true;
       fs.writeFileSync(stateFile, JSON.stringify(st));
       const seat = resolveFleetSeat(payload);
+      // T2 only asks for the handoff; a restart ticket is dispatched at T3 (near the window) alone.
+      if (seat && seat !== 'pm' && !pending.includes('t3')) return;
       const operatorMsg = `handoff 已寫好。請把下面這行原樣轉給操作員，並告訴他：plugin 可以更新、session 可以重啟了。\nread ${landed} 接續`;
       const operatorHint = gateHint('把上面一行原樣轉給操作員，然後再結束 turn', 'autopilot:handoff');
       if (seat && seat !== 'pm') {

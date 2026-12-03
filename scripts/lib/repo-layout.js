@@ -207,6 +207,7 @@ const DEFAULT_REGISTRY = {
     ],
     root_files: [
       { name: '.gitattributes', purpose: 'merge and eol attributes; the hippo lines are internal and are not on the public export list' },
+      { name: '.gitleaksignore', purpose: 'gitleaks exact-fingerprint exemptions' },
       { name: '.gitignore', purpose: 'git ignore rules' },
       { name: '.mailmap', purpose: 'author identity mapping' },
       { name: 'AGENTS.md', purpose: 'agents.md readme for non-Claude-Code agents' },

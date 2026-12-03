@@ -2778,19 +2778,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: fleet 01M8WN9QQ4YK9R2PT3BQP1YXPE；PM 01M8X2GZ8KC8WVSZH02RCA9EMF（dispatch-hetero 一支）
 - **Pointer**: none
 
-### 匯出樹有 32 處 dangling reference require 未匯出的 evals/
-- **Id**: BL-0560
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: scripts/engine-qualify.js、scripts/qualification-review-provider.js 及 platforms/codex/plugin 下的鏡像共 32 處 require 未匯出的 evals/ 模組。
-- **Impact**: 公開版執行這些腳本會找不到模組；對外公開前必須清零。
-- **Trigger**: 對外公開 repo 之前必須清零
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: export-public dry-run ref 26dd33242；PM 裁定 01M8X9XJ46
-- **Pointer**: none
-
 ### pane 還原：指標檔或 commonDir 讀不到時被當成已讀且空
 - **Id**: BL-0561
 - **Status**: open

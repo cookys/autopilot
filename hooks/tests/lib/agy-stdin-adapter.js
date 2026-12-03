@@ -18,6 +18,8 @@
 //   AGY_STUB_NEEDLE_FILE=f in capture mode, append `needle=found|missing`: whether the prompt contains
 //                          file f byte-for-byte (for rails that wrap the payload in their own framing)
 //   AGY_STUB_RESPONSE_EMPTY=1  answer SUCCESS with response "" (the BL-0021 silent-truncation signature)
+//   AGY_STUB_PARTIAL_RESPONSE=s  answer SUCCESS with this response text (a cut-off turn's partial)
+//   AGY_STUB_FINISHED_REASON=s   set result.finished_reason (print_timeout is the agy 1.5.23 cut-off)
 //   AGY_STUB_INPUT_TOKENS=N    attach usage:{input_tokens:N,...} to the result, like real agy 1.4.6
 // A prompt over 120000 bytes is NOT forwarded to the legacy stub (it would hit E2BIG): the
 // adapter answers itself with response "BIG-OK".
@@ -95,6 +97,8 @@ try {
 if (!result) result = { status: 'SUCCESS', response: stdout };
 if (!result.status) result.status = 'SUCCESS';
 if (process.env.AGY_STUB_RESPONSE_EMPTY) result.response = '';
+if (process.env.AGY_STUB_PARTIAL_RESPONSE != null) result.response = process.env.AGY_STUB_PARTIAL_RESPONSE;
+if (process.env.AGY_STUB_FINISHED_REASON) result.finished_reason = process.env.AGY_STUB_FINISHED_REASON;
 if (process.env.AGY_STUB_INPUT_TOKENS) {
   const n = Number(process.env.AGY_STUB_INPUT_TOKENS);
   result.usage = { input_tokens: n, output_tokens: 217, thinking_tokens: 208, cache_read_tokens: 0, total_tokens: n + 217 };

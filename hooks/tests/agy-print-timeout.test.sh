@@ -112,6 +112,9 @@ mk_sbx "$TEST_TMP/sbx-dbad"; mkdir -p "$TEST_TMP/dbad"
 bash "$LEDGER_SH" init --ledger "$TEST_TMP/dbad/ledger.jsonl" >/dev/null
 run_case dbad env -C "$TEST_TMP/sbx-dbad" DISPATCH_HEARTBEAT_SECS=1 "$HETERO" --no-verify-tip --branch t/dbad --prompt-file "$SMALL" --timeout 9x --agy-bin "$(mk_stub dbad AGY_STUB_CAPTURE=1)" --model $M --runner agy --ledger "$TEST_TMP/dbad/ledger.jsonl" --run-id rdb --stage implement
 run_case d900 env -C "$TEST_TMP/sbx-dbad" DISPATCH_HEARTBEAT_SECS=1 "$HETERO" --no-verify-tip --branch t/d900 --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub d900 AGY_STUB_CAPTURE=1)" --model $M --runner agy --ledger "$TEST_TMP/dbad/ledger.jsonl" --run-id rd9 --stage implement
+# agy 1.5.23 exits 0 on --print-timeout and sets result.finished_reason=print_timeout (response may be partial).
+mk_sbx "$TEST_TMP/sbx-hpto"
+run_case hpto env -C "$TEST_TMP/sbx-hpto" "$HETERO" --no-verify-tip --branch t/hpto --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub hpto AGY_STUB_FINISHED_REASON=print_timeout AGY_STUB_PARTIAL_RESPONSE='cut off here')" --model $M --runner agy
 # explore runs agy straight (no bwrap), so a recording stub on a side channel is enough.
 EXREC="$TEST_TMP/explore-argv"
 EXSTUB="$TEST_TMP/explore-stub"
@@ -146,6 +149,43 @@ assert_contains "$(cat "$R/dbad.out")" '"status": "precondition_failed"' "detach
 assert_contains "$(argv_of d900)$(cat "$R/d900.out")" "--print-timeout|14400s|" "detached hetero: --timeout 900 reaches agy as the 4h hard cap"
 [ ! -e "$TEST_TMP/called-dbad" ] && pass_ok=1 || pass_ok=0
 assert_eq "1" "$pass_ok" "detached hetero: agy never spawned for an invalid --timeout"
+# --- 4. a cut-off turn (finished_reason print_timeout) is a timeout, not a success ---
+HELPER="$REPO_ROOT/scripts/lib/agy-stream-json.js"
+PFILE="$TEST_TMP/pt-prompt.txt"; printf 'do the thing\n' > "$PFILE"
+PTSTUB="$TEST_TMP/agy-pt"
+printf '#!/usr/bin/env bash\nprintf "stub-ok\\n"\n' > "$PTSTUB"; chmod +x "$PTSTUB"
+make_agy_stub_versioned "$PTSTUB"
+run_helper() { # name [env...] -- helper-args...
+  local n="$1"; shift
+  local -a envset=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do envset+=("$1"); shift; done
+  shift
+  env "${envset[@]}" node "$HELPER" "$@" >"$R/$n.stdout" 2>"$R/$n.stderr"
+  echo $? > "$R/$n.rc"
+}
+run_helper pt-empty AGY_STUB_FINISHED_REASON=print_timeout AGY_STUB_RESPONSE_EMPTY=1 -- run --prompt-file "$PFILE" --prefix "" -- "$PTSTUB"
+run_helper pt-part AGY_STUB_FINISHED_REASON=print_timeout AGY_STUB_PARTIAL_RESPONSE="partial text" -- run --prompt-file "$PFILE" --prefix "" -- "$PTSTUB"
+run_helper pt-tc-empty AGY_STUB_FINISHED_REASON=print_timeout AGY_STUB_RESPONSE_EMPTY=1 -- run --text-compat --prompt-file "$PFILE" --prefix "" -- "$PTSTUB"
+run_helper pt-tc-part AGY_STUB_FINISHED_REASON=print_timeout AGY_STUB_PARTIAL_RESPONSE="partial text" -- run --text-compat --prompt-file "$PFILE" --prefix "" -- "$PTSTUB"
+run_helper pt-ok AGY_STUB_PARTIAL_RESPONSE="all done" -- run --prompt-file "$PFILE" --prefix "" -- "$PTSTUB"
+for n in pt-empty pt-part pt-tc-empty pt-tc-part; do
+  assert_eq "$(cat "$R/$n.rc")" "1" "helper $n: print_timeout exits 1"
+  assert_contains "$(head -1 "$R/$n.stderr")" "agy-stream-json.js: agy_print_timeout:" "helper $n: stderr names agy_print_timeout"
+  assert_not_contains "$(cat "$R/$n.stderr")" "agy_empty_response" "helper $n: timeout wins over the empty-response check"
+done
+assert_eq "$(cat "$R/pt-empty.stdout")" "" "helper empty print_timeout: default path writes no response"
+assert_eq "$(cat "$R/pt-tc-part.stdout")" "partial text" "text-compat keeps the partial text on stdout"
+assert_eq "$(cat "$R/pt-ok.rc")" "0" "negative: a normal result (no finished_reason) exits 0"
+assert_not_contains "$(cat "$R/pt-ok.stderr")" "agy_print_timeout" "negative: a normal result is not marked timeout"
+assert_eq "$(cat "$R/pt-ok.stdout")" "all done" "negative: a normal result keeps its response"
+assert_contains "$(cat "$R/hpto.out")" '"status": "failure"' "hetero: print_timeout is status failure"
+assert_contains "$(cat "$R/hpto.out")" '"error_category": "timeout"' "hetero: print_timeout error_category is timeout"
+assert_contains "$(cat "$R/hpto.out")" "agy print timeout" "hetero: error names agy print timeout"
+assert_not_contains "$(cat "$R/hpto.out")" "question_suspected" "hetero: print_timeout is not question_suspected"
+assert_not_contains "$(cat "$R/hpto.out")" "engine_unavailable" "hetero: print_timeout is not engine_unavailable"
+assert_not_contains "$(cat "$R/hpto.out")" "network_failed" "hetero: print_timeout is not network_failed"
+assert_not_contains "$(cat "$R/hpto.out")" '"status": "committed"' "hetero: print_timeout is not committed"
+assert_not_contains "$(cat "$R/h900.out")" "agy print timeout" "negative: a run without the stderr line is not an agy print timeout"
 if command -v script >/dev/null 2>&1; then
   assert_contains "$(cat "$EXREC" 2>/dev/null)" "--print-timeout|900s|" "explore: --timeout 900 reaches agy as 900s"
   assert_contains "$(cat "$R/ebad.out")" "invalid --timeout value for agy" "explore: --timeout 9x refused with a clear reason"

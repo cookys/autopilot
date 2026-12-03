@@ -659,6 +659,7 @@ PROVIDER_ERROR_RUNNER=""
 PROVIDER_ERROR_STATUS=""
 PROVIDER_ERROR_FIELD=""
 AGY_STDERR=""         # private native stderr, copied to agent_log only on failure
+AGY_PRINT_TIMED_OUT=0 # 1 iff AGY_STDERR has the helper's agy_print_timeout line; never taken from the environment
 AGY_PARSED=""         # validated derived {response,usage}; native envelope parsed once
 AGY_USAGE_JSON="null"
 CONTAINMENT="plain"   # plain|setsid|cgroup — set when the worker actually runs
@@ -7367,6 +7368,12 @@ NODE
       process.stdout.write(JSON.stringify(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).usage));
     ' "$AGY_PARSED")"
   fi
+  # Read the helper's own stderr line before bwrap teardown removes SANDBOX_TMP.
+  # A value inherited from the environment was cleared at init (AGY_PRINT_TIMED_OUT=0).
+  AGY_PRINT_TIMED_OUT=0
+  if [ -n "${AGY_STDERR:-}" ] && [ -r "$AGY_STDERR" ] && grep -q '^agy-stream-json.js: agy_print_timeout:' "$AGY_STDERR"; then
+    AGY_PRINT_TIMED_OUT=1
+  fi
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied
     sandbox_teardown
@@ -8685,6 +8692,23 @@ classify_outcome() {
       ' "${LOG:-}")" || AGENT_LAST_MESSAGE=""
     fi
   fi
+  # agy --print-timeout: the helper named the cut-off on its own stderr. This wins over
+  # question_suspected, engine_unavailable, network_failed and committed. A commit already
+  # captured stays in OUTCOME_COMMIT and the worktree stays; uncommitted edits stay dirty.
+  if [ "${AGY_PRINT_TIMED_OUT:-0}" = 1 ]; then
+    CLASSIFIED_ERROR="timeout"
+    if [ "$OUTCOME_STATUS" != "dirty" ]; then
+      OUTCOME_STATUS="failure"
+    fi
+    OUTCOME_EXIT=1
+    if [ "$OUTCOME_STATUS" = "dirty" ]; then
+      OUTCOME_ERR="agy print timeout; edits left uncommitted (agent exit $AGENT_EXIT); worktree kept"
+    elif [ -n "${OUTCOME_COMMIT:-}" ]; then
+      OUTCOME_ERR="agy print timeout; commit kept (agent exit $AGENT_EXIT); worktree kept"
+    else
+      OUTCOME_ERR="agy print timeout (agent exit $AGENT_EXIT); worktree kept"
+    fi
+  fi
   _emit_question_waiting_event || true
   # R1 retention record: every path that leaves the worktree on disk stamps its marker with
   # why and until when (residue.lease_hours, default 72 h) — repo-residue-sweep.js reap --auto
@@ -8850,7 +8874,7 @@ dispatch_detached_run() {
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR RUNNER_RESOLVED CURSOR_FAST PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
-      AGY_ENVELOPE AGY_STDERR AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
+      AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \
       PACKED_PROMPT_TEMP LEDGER RUN_ID STAGE RESULTS_DIR RESULT_FILE EXIT_FILE HEARTBEAT_SECS \
       STRICT_CONTRACT STRICT_CONTRACT_RESULT_FIELDS STRICT_UNIT_ID STRICT_CONTRACT_SHA STRICT_SPEC_SHA STRICT_GO STRICT_ENGINE_ASSURANCE CONSUMING_REPO_ROOT CONTRACT_FILE_SUPPLIED CONTRACT_FILE \

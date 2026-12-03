@@ -197,6 +197,12 @@ function promptTokenGate(firstStep, result, env = process.env) {
 function parseStream(text, env = process.env) {
   const { result, firstStep } = scanStream(text);
   if (!result) return { ok: false, reason: 'agy emitted no result event' };
+  // agy 1.5.23 exits 0 on --print-timeout and reports SUCCESS with finished_reason
+  // print_timeout (response empty or a partial). That is a cut-off turn, judged only
+  // from this field, before the empty-response check can call it a silent truncation.
+  if (result.finished_reason === 'print_timeout') {
+    return { ok: false, reason: 'agy_print_timeout: agy result finished_reason is print_timeout (the turn was cut off; partial output is not a completed result)' };
+  }
   if (result.status !== 'SUCCESS') {
     const err = result.error == null ? '(no error text)' : (typeof result.error === 'string' ? result.error : JSON.stringify(result.error));
     return { ok: false, reason: `agy result status ${String(result.status)}: ${err}` };
@@ -389,6 +395,12 @@ function textCompatClose(raw, agyCode) {
   const text = typeof r.response === 'string' ? r.response
     : (r.error == null ? '' : (typeof r.error === 'string' ? r.error : JSON.stringify(r.error)));
   fs.writeSync(1, `${text}\n`);
+  // Same structured field as parseStream, before any empty-response judgement. The partial
+  // text is already on stdout (the old text mode printed whatever agy produced).
+  if (r.finished_reason === 'print_timeout') {
+    process.stderr.write('agy-stream-json.js: agy_print_timeout: agy result finished_reason is print_timeout (the turn was cut off; partial output is not a completed result)\n');
+    return agyCode !== 0 ? agyCode : 1;
+  }
   if (agyCode !== 0) return agyCode;
   if (r.status !== 'SUCCESS' || typeof r.response !== 'string') return 1;
   const gate = promptTokenGate(firstStep, r);

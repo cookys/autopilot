@@ -1585,7 +1585,7 @@ function runReconcile(args) {
   const WRITER = 'node scripts/project-record.js backlog';
   const driftMsg = {
     backlog_unprojected: (d) => ({ field: 'Id', detail: `open store record(s) with no BACKLOG.md row: ${d.detail}; run: ${WRITER} sync ${d.record} (or close the record: ${WRITER} close ${d.record} done)` }),
-    backlog_stale_row: (d) => ({ field: 'Status', detail: `row(s) still open while the store record is closed: ${d.detail} (${d.record}); a close goes through ${WRITER} close` }),
+    backlog_stale_row: (d) => ({ field: 'Status', detail: `row(s) still open while the store record is closed: ${d.detail} (${d.record}); a bare "hippo close" leaves the row; run: ${WRITER} close ${d.record} done (safe on an already-closed record: it removes the row and sidecar)` }),
     backlog_store_mismatch: (d) => ({ field: 'row', detail: `row field(s) differ from the store: ${d.detail} (${d.record}); BACKLOG.md is written only by ${WRITER} new|reply|close|sync|import, so a hand edit must be redone through it` }),
   };
   for (const d of drift) {

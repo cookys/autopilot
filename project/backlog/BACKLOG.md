@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0563 -->
+<!-- next-id: BL-0566 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2778,19 +2778,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: fleet 01M8WN9QQ4YK9R2PT3BQP1YXPE；PM 01M8X2GZ8KC8WVSZH02RCA9EMF（dispatch-hetero 一支）
 - **Pointer**: none
 
-### 匯出引用檢查漏掃三種寫法（模板插值、跳脫字元路徑、shell source 同行尾段）
-- **Id**: BL-0559
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: tools/release/export-public.js 掃不到三種寫法：模板字串插值內的 require；含 JavaScript 跳脫字元的模組路徑；shell source 之後同一行還有註解或下一個指令。
-- **Impact**: 匯出可能寫出指向被排除測試檔的引用而不擋下；對外公開前必須清零。
-- **Trigger**: 對外公開 repo 之前必須清零
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: codex gpt-6.1-sol 審查 fix/export-no-tests；PM 裁定 01M8X9XJ46
-- **Pointer**: none
-
 ### 匯出樹有 32 處 dangling reference require 未匯出的 evals/
 - **Id**: BL-0560
 - **Status**: open
@@ -2834,3 +2821,42 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
 - **Pointer**: none
 - **Context**: 修法：plan repo 依 trailer 的 <repo>: 前綴解析。反向樣本：--mech-gate --plan-repo-root /srv/git/pm-fleet.git，Plan 指 autopilot sha 128ecbd18
+
+### 匯出掃描器把 throw 之後的 regex 當程式碼掃
+- **Id**: BL-0563
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: tools/release/export-public.js 的 canBeRegex 不認 throw 等運算式起點，regex 內的 require 字樣會被當成引用。
+- **Impact**: 匯出可能誤擋（不會漏放）。
+- **Trigger**: 匯出掃描器下次修改時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
+- **Pointer**: none
+
+### 匯出掃描器漏掉前導零的大括號 Unicode 跳脫
+- **Id**: BL-0564
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: decodeJsString 只收 1 到 6 位十六進位；超過 6 位（前導零）的合法大括號跳脫不解碼。
+- **Impact**: 用這種寫法引用被排除的測試檔時，匯出不會擋下。
+- **Trigger**: 匯出掃描器下次修改時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
+- **Pointer**: none
+
+### 匯出掃描器的插值內行註解只認 LF 結尾
+- **Id**: BL-0565
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: template 插值裡的行註解若以 CR 或 U+2028/2029 結尾，掃描器會吞掉後面的內容。
+- **Impact**: 之後的引用可能漏掃，匯出不會擋下。
+- **Trigger**: 匯出掃描器下次修改時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
+- **Pointer**: none

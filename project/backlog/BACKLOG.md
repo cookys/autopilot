@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0553 -->
+<!-- next-id: BL-0554 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2681,3 +2681,19 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: Minor，t3 backreview 2026-12-03
 - **Pointer**: none
 - **Context**: 建議只擋「省略 timeout 且看起來是測試或檢查」的指令（判斷可沿用 bash-test-timeout-guard 的偵測）。來源 .autopilot/backreview/2026-12-03/t3.disposition.md。
+
+### parked: fleet-flow-verify（stage-graph 驗收腳本）未併
+- **Id**: BL-0553
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8WN6TNY89VYFPWPG1PTV2RS
+- **Reply**: none
+- **Problem**: parked：stage-graph 在 plan-tracking-resume S0 標為不做；要重啟須先有 pm 計畫 scope。分支 feat/flow-p2-r4 @ b3c77716c 保留不刪。
+- **Impact**: 分支上的流程收據驗證不在 develop
+- **Trigger**: pm 計畫 scope 補上 stage-graph
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8WN6TNY
+- **Pointer**: none

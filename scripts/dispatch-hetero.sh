@@ -6524,6 +6524,9 @@ _arm_worker_watchdog() {
   local hard="${WATCHDOG_HARD_S:-14400}"
   local sample="${WATCHDOG_SAMPLE_S:-15}"
   local log="${LOG:-}"
+  # fleet writes <state dir>/reclaim/<session_id>.json when it takes the task back for lack of progress
+  local reclaim_file=""
+  declare -F agent_event_reclaim_file >/dev/null 2>&1 && reclaim_file="$(agent_event_reclaim_file 2>/dev/null || true)"
   (
     trap 'kill "${sp:-}" 2>/dev/null; exit 0' TERM
     sp=""
@@ -6568,6 +6571,11 @@ _arm_worker_watchdog() {
       fi
       _watchdog_worker_alive || exit 0
       now="$(date +%s)"
+      if [ -n "$reclaim_file" ] && [ -f "$reclaim_file" ]; then
+        printf 'reclaimed: no_progress\n' >> "$log" 2>/dev/null || true
+        _watchdog_fire "$tok" reclaim "$((now - start))" "$((now - last_progress))"
+        exit 0
+      fi
       sample_line="$(_watchdog_progress_sample "${WORKER_RP:-}" "$log" || true)"
       bytes=""; cpu=""
       if [ -n "$sample_line" ]; then
@@ -6719,6 +6727,8 @@ _wait_worker_with_watchdog() {
   # fleet console runner count: one start here, one end after the worker (lib/hetero-child-event.sh)
   # shellcheck source=lib/hetero-child-event.sh
   { . "${SELF_DIR:-}/lib/hetero-child-event.sh" && hce_start "$(current_runner_name)" "$BRANCH"; } 2>/dev/null || true
+  # lease progress: a new commit or a `progress:test` line becomes a fleet stage event (lib/agent-event-emit.sh)
+  declare -F agent_event_progress_watch_start >/dev/null 2>&1 && { agent_event_progress_watch_start "${WT:-}" "${LOG:-}" || true; }
   if [ "${WATCHDOG_DISARMED:-0}" -ne 1 ]; then
     if [ -z "${WATCHDOG_IDLE_S:-}" ]; then
       _hetero_resolve_watch_limits || true
@@ -6745,6 +6755,7 @@ _wait_worker_with_watchdog() {
     KILLED_ELAPSED_S=""
     KILLED_LAST_PROGRESS_S=""
     read -r WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S < "${WATCHDOG_TOKEN_FILE}.fired" || true
+    [ "${WORKER_TIMEOUT_KIND:-}" = "reclaim" ] && AGENT_EXIT=124
     if [ -n "${WATCHDOG_PID:-}" ]; then
       wait "${WATCHDOG_PID}" 2>/dev/null || true
     fi
@@ -6874,6 +6885,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   fi
   reap_container   # reap on the NORMAL exit path too (catch escaped survivors), set CONTAINED
   _hetero_registry_end "${AGENT_EXIT:-1}"
+  declare -F agent_event_progress_watch_stop >/dev/null 2>&1 && agent_event_progress_watch_stop
   declare -F hce_end >/dev/null 2>&1 && hce_end "${AGENT_EXIT:-1}"
 }
 
@@ -8775,6 +8787,8 @@ classify_outcome() {
     OUTCOME_EXIT=1
     if [ "${WORKER_TIMEOUT_KIND:-}" = "hard" ]; then
       OUTCOME_ERR="hard timeout (${WATCHDOG_HARD_S:-0}s) exceeded — worker terminated"
+    elif [ "${WORKER_TIMEOUT_KIND:-}" = "reclaim" ]; then
+      OUTCOME_ERR="reclaimed: no_progress (fleet took the task back) — worker terminated"
     elif [ "${WORKER_TIMEOUT_KIND:-}" = "idle" ]; then
       OUTCOME_ERR="idle timeout (${WATCHDOG_IDLE_S:-0}s with no output or CPU) — worker terminated"
     else

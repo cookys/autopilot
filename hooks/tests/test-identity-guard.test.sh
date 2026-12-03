@@ -11,8 +11,8 @@
 IDENTITY_LIB="$REPO_ROOT/scripts/lib/test-identity.sh"
 
 CONTROL_EMAILS=(
-  '2537196+cookys@users.noreply.github.com'
-  'cookys@stranity.com'
+  'u76fe0940@users.noreply.github.com'
+  'u0369e792@users.noreply.github.com'
   'foo@example.community'
 )
 
@@ -305,7 +305,7 @@ fi
 # Failures: author/committer/merge RED expected 1 got 0; env/overlay/outside-TMPDIR
 # NC expected 1 got 0.
 
-P3_OWNER_EMAIL='cookys@stranity.com'
+P3_OWNER_EMAIL='u0369e792@users.noreply.github.com'
 P3_TEST_EMAIL='p3-author@example.invalid'
 P3_TEST_COMMITTER='p3-committer@example.invalid'
 

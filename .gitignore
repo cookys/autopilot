@@ -61,13 +61,11 @@ evals/skill-onoff/results/stage-graph-cells/
 evals/skill-onoff/results/g67-cells/
 
 # gate captures: keep text facts, band PNGs and panel PNGs; html/ansi renders are regenerable (gate/screenshot.sh)
-evidence/2026-10-04-mods-p1c/gate/runs/**/*.html
-evidence/2026-10-04-mods-p1c/gate/runs/**/*.ansi
-evidence/2026-10-04-mods-p1c/gate/runs/**/pane.png
 evals/skill-onoff/results/qs*.cells/
 
-# A contributor-global ignore of *.jsonl (core.excludesFile) must not hide committed evidence or fixtures.
+# A contributor-global ignore of *.jsonl (core.excludesFile) must not hide committed fixtures.
 # Repo .gitignore outranks core.excludesFile (gitignore(5), order of precedence).
 !hooks/tests/fixtures/**/*.jsonl
-!evidence/**/*.jsonl
 .hippo/.cache/
+# evidence/ left the public tree (leak forward-fix); a local copy stays untracked.
+/evidence/

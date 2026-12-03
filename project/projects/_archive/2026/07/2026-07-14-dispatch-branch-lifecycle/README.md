@@ -1,7 +1,7 @@
 # dispatch-branch-lifecycle — session-end 整合候選 gate + repo-branch reaper + 中間輪偵測／保全／人工處置
 
 > Status: ✅ SHIPPED in v2.32.37 — merged as `d8ab47811be0f16bfab9f57278aae7cd6f1a895c` on 2026-07-16.
-> Source: 2026-07-14 codex-worktree audit（`/home/twgs-dev/reports/2026-07-14-codex-worktree-audit.md`）§5 autopilot 側修法；BACKLOG「Dispatch-branch lifecycle」條目。
+> Source: 2026-07-14 codex-worktree audit（`/home/<user>/reports/2026-07-14-codex-worktree-audit.md`）§5 autopilot 側修法；BACKLOG「Dispatch-branch lifecycle」條目。
 > Board 指令：CEO 寫 plan → hetero engine loop review 收斂 → 實作。
 
 ## OKR

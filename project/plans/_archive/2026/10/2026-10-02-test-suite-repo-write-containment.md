@@ -104,7 +104,7 @@ a scratch write into a real one, silently, and it gets pushed. After this plan:
 | `hooks/tests/lib.sh` | G9 ceiling dirs |
 | `hooks/tests/lib/suite-residue-reap.sh` | G5: `autopilot-test-snapshot.*` is lock-gated residue |
 | `.githooks/pre-commit`, `.githooks/pre-merge-commit` (new), `.githooks/pre-push` | KR4 |
-| `hooks/tests/test-identity-guard.test.sh` (new) | KR3–KR5 + negative control `2537196+cookys@users.noreply.github.com`, `cookys@stranity.com` |
+| `hooks/tests/test-identity-guard.test.sh` (new) | KR3–KR5 + negative control `u76fe0940@example.com`, `u0369e792@example.com` |
 | `hooks/tests/test-snapshot.test.sh` (new) | KR1, KR2, G3 opt-out line, G4 (origin neutered, link count 1 on objects and files), G5 exit paths, inversion (c) |
 | `hooks/tests/check-canonical-invariants.test.sh` | P0 fix |
 | the 5 non-`lib.sh` tests | source `lib.sh` |

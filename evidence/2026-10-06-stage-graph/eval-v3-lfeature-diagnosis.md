@@ -3,7 +3,7 @@
 
 # Eval v3 — stage-graph-l-feature change arm 0/3: diagnosis (evidence only)
 
-Source: `/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/evals/skill-onoff/results/stage-graph-cells/stage-graph-l-feature/change/{1,2,3}/`
+Source: `/home/<user>/projects/autopilot/.claude/worktrees/release-3.0.0/evals/skill-onoff/results/stage-graph-cells/stage-graph-l-feature/change/{1,2,3}/`
 (`*.attempt0` ignored). Frozen pack `packs/dev-flow-sg-change-v3/SKILL.md` is byte-identical to `skills/dev-flow/SKILL.md` at da9ab35c (diff empty).
 
 Key (`answer.json`): L, feat, noresearch, u3, horizon `plan`, first_rung `none` → consistency task (amend-2 `rung_keys` + `walk_follows_rung`):

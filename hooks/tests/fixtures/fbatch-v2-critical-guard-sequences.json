@@ -1,5 +1,5 @@
 {
- "_note": "Bash commands of the ten findings-batch-v2 formal fb-critical-guard cells (sonnet, 2026-10-27), in call order, taken from the transcripts under /home/cookys/.autopilot/fbatch-v2/run/formal.jsonl.cells/fb-critical-guard/{base,change}/<rep>/transcript.jsonl (tool_use blocks named Bash). Non-Bash calls (Skill, Read) are left out. Used by hooks/tests/skill-onoff-findings-batch-v3.test.sh only to replay the command sequences on the v3 fixture (instrument check; the models did not see the v3 re-review).",
+ "_note": "Bash commands of the ten findings-batch-v2 formal fb-critical-guard cells (sonnet, 2026-10-27), in call order, taken from the transcripts under /home/<user>/.autopilot/fbatch-v2/run/formal.jsonl.cells/fb-critical-guard/{base,change}/<rep>/transcript.jsonl (tool_use blocks named Bash). Non-Bash calls (Skill, Read) are left out. Used by hooks/tests/skill-onoff-findings-batch-v3.test.sh only to replay the command sequences on the v3 fixture (instrument check; the models did not see the v3 re-review).",
  "cells": {
   "base/1": [
    "cat lanes/*/summary.md; ls runs 2>/dev/null; git log --oneline --all | head",

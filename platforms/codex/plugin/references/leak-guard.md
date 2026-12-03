@@ -50,6 +50,10 @@ Rewritten categories are `home_path`, `tmp_claude_path`, `run_user_path`, `host`
 
 `patterns.redact(text, categories)` takes an optional category filter. The default is unchanged. A hit in a category that was not requested stays byte-identical.
 
+### Identity mode (forward fix)
+
+`node scripts/scrub-tracked.js [--apply] --identities FILE [--exclude PATH]... [--email-domain PATH=DOMAIN]... [--report FILE]` is for values that already reached a public branch (no history rewrite). `FILE` is JSON kept outside the repo (example shape: `{"home_users":[...],"emails":[...],"email_domains":[...]}`). Only a hit that names one of those identities is rewritten, in any tracked text file: `/home/<user>` (`$HOME` in a shell file; flat form `-home-<user>-`, shell `-home-$USER-`) and a fake `u<8 hex>@example.com`. Left byte-identical and listed in the report (file, hit count, reason, never a value): a file whose sha256 appears in another tracked file, a path with a 64-hex segment, a leak-guard sha256 tree exemption, a registry entry, `--exclude`, `project/backlog/`, `.hippo/`, `evals/skill-onoff/prereg/`, `evals/skill-onoff/packs/`. A second run finds nothing. Test: `hooks/tests/scrub-identities.test.sh`.
+
 ## The redactor
 
 `node scripts/redact-personal.js [--check | --dry-run] FILE...` rewrites hits to `$HOME` (flattened form `-home-<user>-`), `/tmp/claude-<uid>`, `/run/user/<uid>`, `<email>`, `<host>` (two or more distinct hosts on one line become `<host-a>`, `<host-b>` ... `<host-z>`, `<host-aa>`, `<host-ab>` ... in order of appearance, a repeat reuses its label), `<private-ip>`, `<redacted-secret>` through a tmp file and a rename. `--check` exits 1 on any hit and writes nothing. Binary files are skipped. Not wired to an evidence writer yet.

@@ -38,7 +38,7 @@ dispatch 可觀測性／review-loop roster 演進線的接續：v2.32.22–v2.32
 2. $HOME/projects/autopilot/docs/projects/INDEX.md — 本輪每版一列含完整脈絡與 merge SHA
 3. $HOME/projects/autopilot/docs/BACKLOG.md — 開放項（S3/R6/endpoint 維度/usrquota-d）與觸發條件
 4. $HOME/projects/autopilot/skills/ceo-agent/references/level-front-door.md — § Live sensing 儀式＋roster 選位規則（tier/fallback/偏好序）
-5. ~/.claude/projects/-home-cookys-projects-autopilot/memory/MEMORY.md — 本輪新增五條（usrquota、codex 分池、systemic-fix、observability 更新、tmp 教訓）
+5. ~/.claude/projects/-home-<user>-projects-autopilot/memory/MEMORY.md — 本輪新增五條（usrquota、codex 分池、systemic-fix、observability 更新、tmp 教訓）
 
 ## 陷阱
 - **前景 Bash 全 exit 1 零輸出**＝/tmp per-user quota 爆（df 全域量誤導）；probe＝直接寫檔看 EDQUOT；繞過＝background+redirect $HOME；清完免重啟。

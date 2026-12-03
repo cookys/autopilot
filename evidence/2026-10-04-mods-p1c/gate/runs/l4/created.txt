@@ -1,6 +1,0 @@
-batch B / l4 (2026-10-09)
-tmux session: gate-l4 (private server -L gate), killed
-claude session id: 3028da81-bc08-4aa5-8ea9-8f6786b5c6ab (marker ~/.autopilot/session-mode/<sid>.json; cleared by the session itself several times, re-set via session-mode.js set --level l4)
-scope key / project_key: 51de403da82a23f0 ; root_run_ids: job-1791515388-b2c1a7b9 and later
-branches (local gate-sandbox only): worktree-agent-a35522ad6615bee1e, worktree-agent-a44b8690286ef5054 (merged, removed); gate-l4-stall (hand worktree /tmp/hetero-gate-l4-stall-Ag7uO8, hand killed)
-sandbox settings.local.json got worktree.baseRef=head (git-ignored); sandbox develop reset after mode

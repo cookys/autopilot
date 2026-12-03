@@ -325,6 +325,166 @@
    "path": "scripts/open-decision-recall.test.js",
    "category": "host",
    "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
+  },
+  {
+   "path": "hooks/tests/test-identity-guard.test.sh",
+   "category": "email",
+   "reason": "guard test: the control addresses must NOT look like test identities (a noreply-style domain), so the address shape is the subject under test; values are fake"
+  },
+  {
+   "path": "hooks/tests/test-snapshot.test.sh",
+   "category": "email",
+   "reason": "guard test: the control addresses must NOT look like test identities (a noreply-style domain), so the address shape is the subject under test; values are fake"
+  },
+  {
+   "path": "evidence/2026-09-13-non-claude-foreman/kimi-probes/p8-setsid-kill.sh",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-19-blind-review-2d-overlap/d2-snapshot-contract/impl-run4-awaiting-disposition.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-19-blind-review-2d-overlap/d2-snapshot-contract/impl-run5-repair-scope-terminal.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-19-blind-review-2d-overlap/rail-fix-strict-timeout/impl-run2.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/landing/brief-close.md",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/landing/brief-land.md",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/landing/brief.md",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/payloads.jsonl",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/ups/payloads-u1.jsonl",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/ups/payloads-u2.jsonl",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/ups/u1/settings.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/ups/u2/settings.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/v1v2/settings.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/v3/settings.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/v4/settings.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-09-26-hook-channel-probe/v5/settings.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-10-06-stage-graph/qc-total-2026-10-08/triage/L1aa.base.log",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-10-12-worktree-placement/spike-isolation.sh",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/2026-10-13-dispatch-tree/d0-rerun-2026-10-15b/d0-result.json",
+   "category": "private_ip",
+   "reason": "private-range address recorded in historical content; no identity"
+  },
+  {
+   "path": "evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/phase0-probe-transcript.jsonl",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/phase0-probe-transcript.jsonl",
+   "category": "run_user_path",
+   "reason": "run-user path recorded in historical content; no identity"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/lib/fixtures/opencode-v2/t13-unavailable-tool-errors.ndjson",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/lib/fixtures/opencode-v2/t7-allow-tools-completed.ndjson",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "project/projects/_archive/2026/07/2026-07-10-terse-reviewer-contracts/raw-pathc-syscontract/v2-base-clean/07-qc-oracle-exec-bits-cd-fix.out",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "project/projects/_archive/2026/09/2026-09-05-statusline-live-context-feed/ledger/p0/hook.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "project/projects/_archive/2026/09/2026-09-05-statusline-live-context-feed/ledger/p0/statusline.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "project/projects/_archive/2026/09/2026-09-05-statusline-live-context-feed/ledger/p0/subagent.json",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "project/projects/_archive/2026/09/2026-09-05-statusline-live-context-feed/ledger/p1/diff.patch",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "scripts/lib/fixtures/opencode-v2/t13-unavailable-tool-errors.ndjson",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "scripts/lib/fixtures/opencode-v2/t7-allow-tools-completed.ndjson",
+   "category": "tmp_claude_path",
+   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
   }
  ]
 }

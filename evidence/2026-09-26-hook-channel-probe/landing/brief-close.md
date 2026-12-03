@@ -2,7 +2,7 @@ Engine: sonnet
 
 # Closeout foreman — v2.36.98 (hook advisories): evidence, doc-sync, a BACKLOG row, HANDOFF (no version bump)
 
-Repo `/home/cookys/projects/autopilot`, develop HEAD `5a838b2d` (clean). Nothing else runs here, so commit here. `H=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/ha`.
+Repo `/home/<user>/projects/autopilot`, develop HEAD `5a838b2d` (clean). Nothing else runs here, so commit here. `H=/tmp/claude-1000/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/ha`.
 Stay under ~40 tool calls. Pass an explicit Bash timeout on long commands and keep them in the foreground.
 
 1. **Scoped doc-drift** on `git diff 9788b1bd 5a838b2d -- hooks scripts src`. The new surfaces are:

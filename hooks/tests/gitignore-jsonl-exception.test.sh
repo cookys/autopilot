@@ -17,8 +17,8 @@ mkrepo() { # name gitignore-file
 ignored() { git -C "$T/$1" -c core.excludesFile="$T/global-ignore" check-ignore -q "$2"; }
 mkrepo with "$ROOT/.gitignore"
 ignored with hooks/tests/fixtures/x/sub/a.jsonl && bad "fixture jsonl is ignored despite the repo exception" || ok "fixture jsonl is not ignored with the repo .gitignore"
-ignored with evidence/p/b.jsonl && bad "plan-evidence jsonl is ignored despite the repo exception" || ok "plan-evidence jsonl is not ignored with the repo .gitignore"
-ignored with other/c.jsonl && ok "a jsonl outside the two exception trees is still ignored by the global rule (scope is narrow)" || bad "exception is too broad"
+ignored with evidence/p/b.jsonl && ok "top-level evidence/ is ignored by the repo .gitignore (it left the public tree)" || bad "top-level evidence/ is not ignored"
+ignored with other/c.jsonl && ok "a jsonl outside the exception tree is still ignored by the global rule (scope is narrow)" || bad "exception is too broad"
 grep -v -E '^!(hooks/tests/fixtures|docs/plans/evidence)/' "$ROOT/.gitignore" > "$T/gi-noexc"
 mkrepo without "$T/gi-noexc"
 ignored without hooks/tests/fixtures/x/sub/a.jsonl && ok "negative control: without the exception the fixture jsonl IS ignored" || bad "negative control did not go red (global ignore not applied?)"

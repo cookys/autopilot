@@ -2,8 +2,9 @@
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # Reviewer-seat cloud retreat (PM 01M726SXVB). The roster reviewer tuple retreats when its
 # effective policy is cloud-fallback (reviewer_on_engine_unavailable, else the global).
-# A cc-shim --endpoint call that is not that tuple uses the global on_engine_unavailable
-# only (default cloud-fallback) and cloud_fallback_rung / the same walk. Other runners
+# A cc-shim --endpoint call that is not that tuple uses the same effective reviewer
+# policy and rung (reviewer_on_engine_unavailable, else the global; reviewer rung when
+# the reviewer field is set, else cloud_fallback_rung) and the same walk. Other runners
 # stay tuple-only.
 # A 503 on GET /v1/models retreats ONCE to reviewer_cloud_fallback_rung; a later 200 with the
 # model listed returns to the local endpoint and writes no second cloud-fallbacks.jsonl row.
@@ -282,8 +283,8 @@ assert_eq "$(jget "$OTHER_JSON" model)" "GLM-5.3" "a non-reviewer anthropic-comp
 assert_eq "$(jget "$OTHER_JSON" probe)" "null" "a non-reviewer anthropic-compatible dispatch carries no probe"
 assert_eq "$(row_count "$TEST_TMP/cap-other")" "0" "a non-reviewer anthropic-compatible dispatch writes no row"
 
-# BL-0449: cc-shim --endpoint that is not the roster tuple still pre-probes and retreats
-# once under the global policy (default cloud-fallback). The reviewer field does not apply.
+# BL-0449: a manual cc-shim --endpoint call that is not the roster tuple uses the same
+# effective reviewer policy and rung as the roster reviewer (reviewer field, else global).
 CC_BIND="$TEST_TMP/bin-cc"
 mkdir -p "$CC_BIND"
 cat > "$CC_BIND/claude" <<EOF
@@ -297,17 +298,29 @@ cat > "$CC_BIND/agy" <<'EOF'
 printf 'agy-stub-ran\n' >&2
 exit 2
 EOF
+cat > "$CC_BIND/grok" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/grok-argv"
+printf 'not a review\n'
+exit 0
+EOF
+cat > "$CC_BIND/cursor" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/cursor-argv"
+printf 'not a review\n'
+exit 0
+EOF
 cat > "$CC_BIND/bwrap" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$TEST_TMP/cc-bwrap"
 exec ${REAL_BWRAP} "\$@"
 EOF
-chmod +x "$CC_BIND/claude" "$CC_BIND/agy" "$CC_BIND/bwrap"
+chmod +x "$CC_BIND/claude" "$CC_BIND/agy" "$CC_BIND/grok" "$CC_BIND/cursor" "$CC_BIND/bwrap"
 make_agy_stub_versioned "$CC_BIND/agy"
 cc_review() { # $1 config  $2 tag  $3 preprobe  $4 model
   local cfg="$1" tag="$2" preprobe="$3" model="$4"
   mkdir -p "$TEST_TMP/cap-$tag"
-  rm -f "$TEST_TMP/claude-argv" "$TEST_TMP/cc-bwrap"
+  rm -f "$TEST_TMP/claude-argv" "$TEST_TMP/cc-bwrap" "$TEST_TMP/grok-argv" "$TEST_TMP/cursor-argv"
   : > "$HITS_FILE"
   local out="$TEST_TMP/out-$tag"
   set +e
@@ -348,10 +361,26 @@ write_reviewer_cfg "$CFG_GLOBAL_ASK" "- reviewer_on_engine_unavailable: cloud-fa
 - reviewer_cloud_fallback_rung: gpt-6.1-sol/high@codex
 - on_engine_unavailable: ask"
 cc_review "$CFG_GLOBAL_ASK" "cc-ask" "on" "GLM-5.3"
-assert_eq "$(jget "$CC_OUT" runner)" "cc-shim" "global ask does not retreat a non-roster cc-shim call"
-assert_eq "$(jget "$CC_OUT" model)" "GLM-5.3" "global ask keeps the requested cc-shim model"
-assert_eq "$(jget "$CC_OUT" probe)" "null" "global ask emits no probe on a non-roster cc-shim call"
-assert_eq "$(row_count "$TEST_TMP/cap-cc-ask")" "0" "global ask writes no row"
+assert_eq "$(jget "$CC_OUT" runner)" "agy" "reviewer cloud-fallback retreats a non-roster cc-shim call when global is ask"
+assert_eq "$(jget "$CC_OUT" model)" "gemini-4-hydrogen-high" "reviewer cloud-fallback with a codex rung walks the picker"
+assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "reviewer cloud-fallback probes a non-roster cc-shim call when global is ask"
+assert_eq "$(row_count "$TEST_TMP/cap-cc-ask")" "1" "reviewer cloud-fallback writes one row when global is ask"
+assert_not_contains "$CC_HITS" "POST" "reviewer cloud-fallback sends nothing to the local endpoint when global is ask"
+[ ! -s "$TEST_TMP/claude-argv" ] || fail "reviewer cloud-fallback must not start claude when global is ask"
+# The two rungs differ: the manual call must land on the reviewer rung, not the global one.
+CFG_RUNGS="$TEST_TMP/reviewer-rungs-differ.md"
+write_reviewer_cfg "$CFG_RUNGS" "- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: grok-4.7/high@grok
+- on_engine_unavailable: cloud-fallback
+- cloud_fallback_rung: cursor-composer/high@cursor"
+cc_review "$CFG_RUNGS" "cc-rungs" "on" "GLM-5.3"
+assert_eq "$(jget "$CC_OUT" runner)" "grok" "non-roster cc-shim retreat uses the reviewer rung runner"
+assert_eq "$(jget "$CC_OUT" model)" "grok-4.7" "non-roster cc-shim retreat uses the reviewer rung model"
+assert_eq "$(jget "$CC_OUT" served_by)" "grok-4.7/high@grok" "non-roster cc-shim served_by is the reviewer rung"
+assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "differing rungs still probe"
+[ -s "$TEST_TMP/grok-argv" ] || fail "reviewer rung must start grok"
+[ ! -s "$TEST_TMP/cursor-argv" ] || fail "global cloud_fallback_rung must not start cursor"
+assert_eq "$(row_count "$TEST_TMP/cap-cc-rungs")" "1" "differing rungs write one cloud-fallbacks row"
 
 # BL-0450: an endpoint-backed cloud reviewer rung (GLM) is allowed when it is not the
 # local endpoint that is down. The written rung carries the endpoint dispatch-review

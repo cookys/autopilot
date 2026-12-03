@@ -47,7 +47,7 @@ The script writes the machine part (in-flight tickets, git state, last operator 
    Exit 0 prints the written file; exit 2 names each failing field and why: fix those and run again (nothing was written). `--trigger stop` is what the Stop gate's message asks for.
 
 4. **Response to User**:
-   Reply with the written file path. For the PM seat (or when no fleet seat is resolved), include the paste-ready line: `read <path> 接續`. For non-PM fleet seats, do **not** relay a restart line to the operator; `context-land-gate` dispatches the restart task to hangar automatically. Use this handoff to resume after `/clear`; auto-compact is only a safety net.
+   Reply with the written file path. A handoff filed because of context budget (`--trigger stop`, T2 or T3) stops there, for every seat: no restart prompt, no paste-ready line, no restart ticket. The paste-ready line `read <path> 接續` is only for a handoff the user asked for, or one written for a plugin or harness update.
 
 ### 接續表 (compat read, one version only; removed in P5)
 

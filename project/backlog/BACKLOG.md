@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0608 -->
+<!-- next-id: BL-0609 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2804,3 +2804,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: 清逾期派工的判定程式（fleet 側）下次修改時，或 PM 指派
 - **Trigger-Type**: ready
 - **Effort**: S
+
+### send guard 對 claude-home 路徑仍擋事實句
+- **Id**: BL-0608
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: fleet 發訊 guard 對 claude-home 路徑仍會擋只陳述事實的句子（gate-prune s2 併後）。例：send 內容「I opened ~/<claude 家目錄>/settings.json.」被 deny。預期：沒有要對方去讀或做事的事實句放行，「Please read …」才擋。
+- **Impact**: 只有過度攔截（方向偏嚴），無漏放
+- **Trigger**: next edit to hooks/fleet-send-work-order-guard.js
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: gate-prune s2 merge 025b2b18c review, 2026-12-03
+- **Pointer**: none
+- **Context**: 重現：沙箱 HOME 下以 stdin 餵 guard，payload 帶 hook_event_name=PreToolUse、tool_name=mcp__fleet__send、fyi=true；事實句 deny，預期 allow。

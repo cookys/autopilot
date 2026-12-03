@@ -27,9 +27,8 @@
 //     pool suites and 1 for serial ones (a value already in the environment wins). A suite's output is buffered and
 //     written whole, followed by its `rc=N <path>`, so outputs never interleave. A pool suite that exits non-zero
 //     is re-run once, alone, after the pool drains (the rerun's output and rc are the ones printed).
-//     The pool run's output is written to a file under os.tmpdir() (kept; not the suite TMPDIR) and its
-//     absolute path is printed as `pool-output: <file>` on the line before the marker. That line is not a
-//     result line. Marker shapes `record` parses are unchanged:
+//     The pool run's output is kept in the results themselves, each line prefixed `pool-output| `, just before
+//     the marker; `record` ignores those lines (no result line, no count). Marker shapes are unchanged:
 //       green alone  -> `flaky-under-parallel: <path> (rc=P in pool)` (or `(timeout in pool)`) then `rc=0 <path>`
 //       red again    -> `red-in-both-runs: <path> (rc=P in pool, rc=S alone)` then `rc=S <path>`
 //     (same flaky line shape as `affected-suites.js --run --jobs`). A pool suite that passes but printed lines
@@ -157,6 +156,7 @@ function parseResults(file, what) {
   }
   let buf = [];
   for (const line of raw.split('\n')) {
+    if (line.startsWith('pool-output| ')) continue;
     const fm = /^flaky-under-parallel: (\S+) \((?:timeout|rc=(\d+)) in pool\)\s*$/.exec(line);
     if (fm) marks.set(fm[1], { flaky: true, pool_rc: fm[2] === undefined ? 124 : Number(fm[2]) });
     const bm = /^red-in-both-runs: (\S+) \((?:timeout|rc=(\d+)) in pool, rc=\d+ alone\)\s*$/.exec(line);
@@ -378,14 +378,11 @@ function runOne(root, id, secs, env) {
 }
 const ACTIVE_PIDS = new Set();
 const MADE_DIRS = new Set();
-let poolLogDir = null;
-// Pool-run logs outlive the per-suite TMPDIR (that dir is removed before the rerun). One directory per process.
-function writePoolLog(id, r) {
-  if (!poolLogDir) { poolLogDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-pool-')); fs.chmodSync(poolLogDir, 0o700); }
-  const file = path.join(poolLogDir, `${id.replace(/\//g, '__')}.log`);
-  const note = r.timedOut ? `timeout: ${id} ${r.cap}s\n` : '';
-  fs.writeFileSync(file, `${r.out || ''}${note}`);
-  return file;
+// The pool run's output, inline and prefixed so no line of it can read as a marker, result or count line.
+function poolBlock(id, r) {
+  const note = r.timedOut ? `timeout: ${id} ${r.cap}s` : '';
+  const text = `${r.out || ''}${note}`.replace(/\n$/, '');
+  return text.split('\n').map((l) => `pool-output| ${l}\n`).join('');
 }
 
 function runSeparated(root, id, secs, env) {
@@ -467,9 +464,9 @@ async function runAllParallel(root, ids, capOf, jobs, baseEnv) {
     for (const { id, r } of held) {
       const again = await exec(id, false);
       const poolWhy = r.timedOut ? 'timeout' : `rc=${r.rc}`;
-      const poolLine = `pool-output: ${writePoolLog(id, r)}\n`;
-      if (again.rc === 0) { flaky++; emit(again, `${poolLine}flaky-under-parallel: ${id} (${poolWhy} in pool)\n`, id); }
-      else { both++; red++; emit(again, `${poolLine}red-in-both-runs: ${id} (${poolWhy} in pool, rc=${again.rc} alone)\n`, id); }
+      const kept = poolBlock(id, r);
+      if (again.rc === 0) { flaky++; emit(again, `${kept}flaky-under-parallel: ${id} (${poolWhy} in pool)\n`, id); }
+      else { both++; red++; emit(again, `${kept}red-in-both-runs: ${id} (${poolWhy} in pool, rc=${again.rc} alone)\n`, id); }
     }
     // Serial-listed suites: strictly one at a time, after the pool is empty.
     for (const id of serialIds) {

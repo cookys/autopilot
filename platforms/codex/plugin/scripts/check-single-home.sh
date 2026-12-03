@@ -169,11 +169,14 @@ classify_phase 2 "$COPY_P2"
 
 rule_hit() {
   local line="$1"
-  [[ "$line" =~ (info|ack|history|withdrawn|reminder)(\|(info|ack|history|withdrawn|reminder))+ ]] && return 0
+  # a pipe separator may carry blanks on either side (shell case patterns)
+  local bar='[[:space:]]*\|[[:space:]]*'
+  local kinds='(info|ack|history|withdrawn|reminder)' src='(card|msg|ledger)'
+  [[ "$line" =~ $kinds($bar$kinds)+ ]] && return 0
   [[ "$line" =~ [\'\"](info|ack|history|withdrawn|reminder)[\'\"][[:space:]]*,[[:space:]]*[\'\"](info|ack|history|withdrawn|reminder)[\'\"] ]] && return 0
   [[ "$line" =~ no-task:[[:space:]]*(info|ack|history|withdrawn|reminder|done|card:) ]] && return 0
   [[ "$line" =~ NT_NOT_|NT_NO_|NT_CARD_EXEC|KEY_MISSING|KEY_TASK_MISMATCH|KEY_NOT_DECLARED|PD_NO_WAKE|PD_REPEAT ]] && return 0
-  [[ "$line" =~ (^|[^a-z])(card|msg|ledger)\|(card|msg|ledger)\|(card|msg|ledger)([^a-z]|$) ]] && return 0
+  [[ "$line" =~ (^|[^a-z])$src$bar$src$bar$src([^a-z]|$) ]] && return 0
   return 1
 }
 

@@ -185,4 +185,18 @@ printf 'case "$s" in card|ledger|msg) : ;; esac\n' > "$TEST_TMP/order-ledger.sh"
 run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/order-ledger.sh" --repo "$REPO_ROOT"
 assert_contains "$OUT" "RULE_COPY $TEST_TMP/order-ledger.sh:1" "reordered source grammar is a copy"
 
+# spaces around the pipe separator are the same copy (shell case patterns)
+cat > "$TEST_TMP/spaced-ledger.sh" <<'EOF2'
+case "${meta#no-task:}" in info | ack | history | withdrawn | reminder) exit 0;; esac
+case "$source" in card | msg | ledger) :;; esac
+case "$source" in ledger	|card|  msg) :;; esac
+true || ack
+EOF2
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/spaced-ledger.sh" --repo "$REPO_ROOT"
+assert_eq "$RC" 1 "spaced alternatives fail"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:1" "spaced kind list is a copy"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:2" "spaced source grammar is a copy"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:3" "uneven spacing and tabs are a copy"
+assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:4" "a shell || is not a list"
+
 finalize_test

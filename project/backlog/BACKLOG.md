@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0568 -->
+<!-- next-id: BL-0570 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2566,4 +2566,36 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: fleet 01M8XE9KG5P4D36APHCGNJFEH0；codex gpt-6.1-terra 覆審
+- **Pointer**: none
+
+### dispatch-gitconfig-containment 紅：四個環境變數未登記
+- **Id**: BL-0568
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8XFPQE1
+- **Reply**: none
+- **Problem**: config_docs_registry_check 回報 AUTOPILOT_BENCH_WINDOW_MAX_S、AUTOPILOT_BENCH_WINDOW_POLL_S、AUTOPILOT_REVIEW_RESOLVED_BASE_URL、AUTOPILOT_REVIEW_RESOLVED_TRANSPORT 被讀取但不在登記表；整合批 integ/1203-all 上仍紅（31 過 1 紅）
+- **Impact**: 套件常紅，新的 gitconfig 隔離問題會被蓋住
+- **Trigger**: 下次修改 dispatch-hetero 或設定登記表時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8XFPQE1；盤點 reds.tsv
+- **Pointer**: none
+
+### migrate-backlog-entries 紅：現行列有識別碼違規
+- **Id**: BL-0569
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8XFPQE1
+- **Reply**: none
+- **Problem**: case (j) 預期只剩標題超長，實際多出 problem_has_identifier；整合批 integ/1203-all 上仍紅（153 過 1 紅）
+- **Impact**: 套件常紅，遷移工具的其他退化看不出來
+- **Trigger**: 下次整理 backlog 時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8XFPQE1；盤點 reds.tsv
 - **Pointer**: none

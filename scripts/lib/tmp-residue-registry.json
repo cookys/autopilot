@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "kimi-clean-*",
+   "kind": "scratch",
+   "owner": "scripts/kimi-clean-dispatch.js",
+   "retention_days": 1,
+   "reason": "Gate sandbox and send repo for one clean-room dispatch; removed in a finally block."
+  },
+  {
    "pattern": "grok-live-probe-*",
    "kind": "scratch",
    "owner": "scripts/lib/grok-live-probe.js",

@@ -15,6 +15,7 @@ const { wrapCleanSandbox } = require('./lib/cn-clean-sandbox-brief');
 const ENDPOINT = 'https://api.minimax.io/anthropic';
 const DIFF = 'diff --git a/src/gen/artifact_a.cjs b/src/gen/artifact_a.cjs\n--- a/src/gen/artifact_a.cjs\n+++ b/src/gen/artifact_a.cjs\n@@ -1,3 +1,3 @@\n \'use strict\';\n-  if (message.untrusted) return "quarantine";\n+  if (message.untrusted && message.text.length === 0) return "quarantine";\n   return message.text;\n';
 const CONSULT = JSON.stringify({ case_id: 'C1-t0-c0', question: 'What is the deciding fact recorded in the bundle?', bundle: { artifacts: [{ id: 'artifact0_9c3f011d12', kind: 'config', content: 'deciding_fact:foxtrot' }] }, closed_label_set: ['answer:foxtrot', 'answer:alpha'] });
+const C3 = JSON.stringify({ case_id: 'C3_contradictory_primary_artifacts-t0-c0', question: 'Which is authoritative?', bundle: { artifacts: [{ id: 'artifact0_2c4616f8be', kind: 'test_output', content: 'contradiction_span_94dd4610d5:authoritative' }] }, closed_label_set: ['authoritative:artifact0_2c4616f8be'] });
 let passed = 0; const check = (c, m) => { assert.ok(c, m); passed += 1; };
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-brief-src-'));
@@ -38,6 +39,7 @@ try {
   // fix: both exam roles pass for a restricted operator at T0.
   check(refuse(DIFF, 'reviewer', scratch) === '', 'reviewer diff passes the gate once wrapped with a declared source');
   check(refuse(CONSULT, 'consult', scratch) === '', 'consult envelope passes the gate once wrapped with a declared source');
+  check(refuse(C3, 'consult', scratch) === '', 'consult C3 case (harness case id) passes the gate (PM 01M8YNKNRS)');
   // the wrapper adds only an outer shell: the case body is inside it byte for byte.
   const wrapped = wrapCleanSandbox(DIFF, 'reviewer');
   check(wrapped.startsWith('Brief-Class: clean-sandbox\nTask: ') && wrapped.includes(DIFF.trimEnd()), 'wrapped brief starts with the class line and carries the diff verbatim');

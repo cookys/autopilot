@@ -1982,7 +1982,8 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
 // brief template (outer wrapper only, body verbatim), and that exact wrapped text is what the gate scans and
 // what the engine receives. sourceRepo is the git directory the gate indexes for its shingle and path-extension
 // checks; it is never sent to the engine. The host declares it with QRP_CN_SOURCE_REPO (like the work tier,
-// outside the sandbox); undeclared, it is the repo this provider runs from.
+// outside the sandbox); undeclared, it is the repo this provider runs from. QRP_CN_EXAM=1 (also host-declared)
+// lets a placeholder source repo through, for synthetic exams only (gate header).
 function cnGateBrief(runner, model, endpoint, content, promptMode) {
   const gate = require('./lib/cn-model-dispatch-gate');
   if (!gate.BARRED_FAMILIES.includes(gate.familyOf(runner, model, endpoint))) return content;
@@ -2001,7 +2002,7 @@ function cnGateRefusal(runner, model, endpoint, content) {
     // still refuses any AUTOPILOT_ name in the provider environment, so the sandboxed process cannot self-declare.
     // The gate's own workdir is this fresh temp dir outside every git tree (restricted_operator_private_workdir).
     const sourceRepo = process.env.QRP_CN_SOURCE_REPO || path.join(__dirname, '..');
-    const c = require('./lib/cn-model-dispatch-gate').check({ runner, model, endpoint, cwd: dir, files: [file], tier: process.env.QRP_CN_WORK_TIER || '', sourceRepo });
+    const c = require('./lib/cn-model-dispatch-gate').check({ runner, model, endpoint, cwd: dir, files: [file], tier: process.env.QRP_CN_WORK_TIER || '', sourceRepo, exam: process.env.QRP_CN_EXAM === '1' });
     return c.allowed ? '' : c.line;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

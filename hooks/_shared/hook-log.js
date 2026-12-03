@@ -109,6 +109,8 @@ function recordStat(hook, result, seconds, env = process.env) {
     const file = statsPath(env);
     if (!file) return;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // a FIFO (or other non-regular file) would block the guard's exit
+    try { if (!fs.statSync(file).isFile()) return; } catch (e) { if (e.code !== 'ENOENT') return; }
     const row = { hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString() };
     fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
   } catch { /* measurement only */ }
@@ -137,7 +139,7 @@ function armStats(hook, mod) {
 
 function readStats(file) {
   let text = '';
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  try { if (!fs.statSync(file).isFile()) return []; text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const rows = [];
   for (const line of text.split('\n')) {
     try { const r = JSON.parse(line); if (r.hook && r.at) rows.push(r); } catch { /* blank or torn line */ }

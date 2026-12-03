@@ -1557,7 +1557,7 @@ function dropQuarantined(root, doc, alwaysRun) {
   if (!hit.size) return { doc, alwaysRun };
   for (const s of hit) process.stdout.write(`quarantined: ${s}\n`);
   const keep = (list) => list.filter((s) => !hit.has(s));
-  return { doc: { ...doc, suites: keep(doc.suites || []), quarantined: hit.size }, alwaysRun: keep(alwaysRun) };
+  return { doc: { ...doc, suites: keep(doc.suites || []), quarantined: (doc.suites || []).filter((s) => hit.has(s)).length }, alwaysRun: keep(alwaysRun) };
 }
 
 async function runSelected(root, docIn, alwaysIn, budget, entryTimeout, jobs, fast) {

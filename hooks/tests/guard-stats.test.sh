@@ -31,6 +31,9 @@ AUTOPILOT_GUARD_STATS=off node "$T/probe.js" deny >/dev/null
 [ "$(wc -l <"$AUTOPILOT_GUARD_STATS")" -eq 3 ] && ok off || no off
 # an unwritable stats file never changes the guard result
 AUTOPILOT_GUARD_STATS="$T/probe.js/x" node "$T/probe.js" allow && ok unwritable || no unwritable
+# a FIFO with no reader must not hang the guard
+mkfifo "$T/fifo"
+AUTOPILOT_GUARD_STATS="$T/fifo" timeout 20 node "$T/probe.js" allow && ok fifo || no fifo
 
 # a real wired guard writes its row
 echo '{"tool_name":"Bash","tool_input":{"command":"true"}}' | node "$ROOT/hooks/bash-test-timeout-guard.js" >/dev/null 2>&1
@@ -58,6 +61,10 @@ probe="const fs=require('fs'),path=require('path');const SERIAL_SUITES='hooks/te
 const r=dropQuarantined('$ROOT',{suites:['$q','hooks/tests/guard-stats.test.sh']},[]);console.log(r.doc.suites.join(','))"
 [ "$(node -e "$probe" | tail -1)" = hooks/tests/guard-stats.test.sh ] && ok affected-skips || no affected-skips
 [ "$(AUTOPILOT_RUN_QUARANTINED=1 node -e "$probe" | tail -1)" = "$q,hooks/tests/guard-stats.test.sh" ] && ok affected-override || no affected-override
+# only an always-run hit must not excuse an empty selection
+flag="const fs=require('fs'),path=require('path');const SERIAL_SUITES='hooks/tests/lib/serial-suites.txt';$fn
+console.log(dropQuarantined('$ROOT',{suites:[]},['$q']).doc.quarantined)"
+[ "$(node -e "$flag" | tail -1)" = 0 ] && ok empty-not-excused || no empty-not-excused
 qfn="$(sed -n '/^# Quarantined suites are listed/,/^}/p' "$ROOT/hooks/tests/run.sh")"
 sh_probe() { REPO_ROOT="$ROOT" TESTS_DIR="$ROOT/hooks/tests" bash -c "set -u; $qfn
 if is_quarantined \"$ROOT/$1\" >/dev/null; then echo skip; else echo run; fi"; }

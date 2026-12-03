@@ -235,3 +235,145 @@ test('references inside trailing comments, block comments and strings are ignore
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /dangling references: 0\n/);
 });
+
+test('a require path with JavaScript string escapes is decoded before resolving', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/hex.js': "require('./a\\x2etest.js');\n",
+    'skills/a/uni.js': "require('./a\\u002etest.js');\n",
+    'skills/a/ident.js': "require('./\\a.test.js');\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/hex\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/uni\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/ident\.js -> skills\/a\/a\.test\.js/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a shell source or dot with a trailing comment or command still aborts', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/trail-hash.sh': 'source ./a.test.sh # comment\n',
+    'skills/a/trail-semi.sh': '. ./a.test.sh; echo hi\n',
+    'skills/a/trail-and.sh': 'source ./a.test.sh && echo hi\n',
+    'skills/a/trail-quoted.sh': 'source "./a.test.sh" && echo hi\n',
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/trail-hash\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/trail-semi\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/trail-and\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/trail-quoted\.sh -> skills\/a\/a\.test\.sh/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a fully commented shell source line is ignored', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/commented.sh': '# source ./a.test.sh\n# . ./a.test.sh && echo hi\n',
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.err + r.out, /broken reference/);
+  assert.match(r.out, /dangling references: 0\n/);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.sh')));
+});
+
+test('a require inside a template interpolation aborts, including nested braces and templates', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/tpl.js': 'const s = `x ${require(\'./a.test.js\')} y`;\n',
+    'skills/a/nested.js': 'const s = `head ${ foo({ a: require(`./a.test.js`) }) } tail`;\n',
+    'skills/a/outside.js': 'const s = `require(\'./a.test.js\') ${1}`;\n',
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/tpl\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/nested\.js -> skills\/a\/a\.test\.js/);
+  assert.doesNotMatch(r.err + r.out, /outside\.js -> /);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a # inside a shell word and a two-digit octal escape are still caught', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a#b.test.sh': 'echo t\n',
+    'skills/a/hashword.sh': 'source ./a#b.test.sh\n',
+    'skills/a/ 0.test.js': 'x',
+    'skills/a/oct.js': "require('./\\400.test.js');\n",
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/hashword\.sh -> skills\/a\/a#b\.test\.sh/);
+  assert.match(r.err, /skills\/a\/oct\.js -> skills\/a\/ 0\.test\.js/);
+});
+
+test('interpolation boundaries, regex context and shell word ends do not invent references', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/bound.js': "const s = `${from}${'./a.test.js'}`;\n",
+    'skills/a/arrow.js': "const f = () => /require('.\\/a.test.js')/;\n",
+    'skills/a/after-comment.js': "const r = ( /* c */ /require('.\\/a.test.js')/);\n",
+    'skills/a/suffix.sh': 'source "./a.test.sh".bak\n',
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /dangling references: 0\n/);
+});
+
+test('CRLF and U+2028 line continuations inside a module path are still caught', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/crlf.js': "require('./a.te\\\r\nst.js');\n",
+    'skills/a/ls.js': "require('./a.te\\ st.js');\n",
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/crlf\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/ls\.js -> skills\/a\/a\.test\.js/);
+});
+
+test('a redirection glued to a bare source path does not hide the reference', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/out.sh': 'source ./a.test.sh>/dev/null; echo hi\n',
+    'skills/a/in.sh': '. ./a.test.sh</dev/null\n',
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/out\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/in\.sh -> skills\/a\/a\.test\.sh/);
+});
+
+test('private qualification tools are not exported and Markdown mentions say so', () => {
+  const { root, repo } = fixture();
+  const priv = ['engine-qualify.js', 'engine-qualify.sh', 'qualification-review-provider.js',
+    'measure-streamjson-equivalence.js', 'qualification-sweep.sh', 'test-grok-effort.sh'];
+  const extra = { 'evals/gen.js': 'x', 'scripts/keep.js': '1;\n', 'skills/dev-flow/SKILL.md': 'run engine-qualify.js\n',
+    'references/r.md': 'run `node scripts/engine-qualify.js x` then qualification-sweep.sh\nkeep.js only\n' };
+  for (const d of ['scripts/', 'platforms/codex/plugin/scripts/']) for (const n of priv) extra[d + n] = "require('../evals/gen');\n";
+  commitExtra(repo, extra);
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /dangling references: 0\n/);
+  for (const d of ['scripts/', 'platforms/codex/plugin/scripts/']) for (const n of priv) assert.ok(!fs.existsSync(path.join(target, d + n)), d + n);
+  assert.ok(fs.existsSync(path.join(target, 'scripts/keep.js')));
+  assert.equal(fs.readFileSync(path.join(target, 'references/r.md'), 'utf8'),
+    'run `node scripts/engine-qualify.js x` then qualification-sweep.sh（不公開：engine-qualify.js、qualification-sweep.sh）\nkeep.js only\n');
+  // hash-pinned skill text is copied byte for byte
+  assert.equal(fs.readFileSync(path.join(target, 'skills/dev-flow/SKILL.md'), 'utf8'), 'run engine-qualify.js\n');
+});

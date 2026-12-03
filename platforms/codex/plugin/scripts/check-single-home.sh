@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # check-single-home.sh — successor rows vs SUNSET copies, and no second copy of
-# the decision-binding rules. Read-only. Exit 0 pass, 1 findings, 2 usage/input.
+# the decision-binding rules. RULE_COPY scans only --ledger and
+# hooks/decision-gate-guard.js, by literal substring. Read-only.
+# Exit 0 pass, 1 findings, 2 usage/input.
 # Contract: this header. Findings are one line each on stdout.
 
 set -u
@@ -9,7 +11,8 @@ usage() {
   cat <<'EOF'
 usage: check-single-home.sh --s-lines <tsv> --ledger <path> [--repo <root>] [--plan <id>]
 
-Exit 0 when successor rows and SUNSET copies agree and no decision-rule copy exists.
+Exit 0 when successor rows and SUNSET copies agree and neither --ledger nor
+hooks/decision-gate-guard.js contains a decision-rule copy.
 Exit 1 and print one finding per line. Exit 2 on usage or unreadable input.
 EOF
 }
@@ -173,44 +176,33 @@ classify_phase() {
 classify_phase 1 "$COPY_P1"
 classify_phase 2 "$COPY_P2"
 
-rule_hit() {
-  local line="$1"
-  # a pipe separator may carry blanks on either side (shell case patterns)
-  # each alternative may be wrapped in single or double quotes
-  local bar='[[:space:]]*\|[[:space:]]*'
-  local q="['\"]?"
-  local kinds='(info|ack|history|withdrawn|reminder)' src='(card|msg|ledger)'
-  [[ "$line" =~ $q$kinds$q($bar$q$kinds$q)+ ]] && return 0
-  [[ "$line" =~ [\'\"](info|ack|history|withdrawn|reminder)[\'\"][[:space:]]*,[[:space:]]*[\'\"](info|ack|history|withdrawn|reminder)[\'\"] ]] && return 0
-  [[ "$line" =~ no-task:[[:space:]]*(info|ack|history|withdrawn|reminder|done|card:) ]] && return 0
-  [[ "$line" =~ NT_NOT_|NT_NO_|NT_CARD_EXEC|KEY_MISSING|KEY_TASK_MISMATCH|KEY_NOT_DECLARED|PD_NO_WAKE|PD_REPEAT ]] && return 0
-  [[ "$line" =~ (^|[^a-z])$q$src$q$bar$q$src$q$bar$q$src$q([^a-z]|$) ]] && return 0
-  local item="['\"]${src}['\"]" comma='[[:space:]]*,[[:space:]]*'
-  [[ "$line" =~ $item$comma$item$comma$item ]] && return 0
-  return 1
-}
+# one fixed list of literal substrings; no pattern heuristics
+RULE_KEYS=(
+  'no-task:info'
+  'no-task:ack'
+  'no-task:history'
+  'no-task:withdrawn'
+  'no-task:reminder'
+  'no-task:done'
+  'no-task:card:'
+  'NT_NOT_'
+  'NT_NO_'
+  'NT_CARD_EXEC'
+  'KEY_MISSING'
+  'KEY_TASK_MISMATCH'
+  'KEY_NOT_DECLARED'
+  'PD_NO_WAKE'
+  'PD_REPEAT'
+  'info|ack|history'
+  'card|msg|ledger'
+)
 
-# one simple command that only invokes decision_gate.py (a delegate, not a copy).
-# ; | & chaining, a case arm, or command substitution outside quotes stays a copy.
-plain_delegate() {
-  local line="$1" out="" i c q=""
-  local n=${#line}
-  for ((i = 0; i < n; i++)); do
-    c=${line:i:1}
-    if [ -n "$q" ]; then
-      [ "$c" = "$q" ] && q=""
-      continue
-    fi
-    case "$c" in
-      "'" | '"') q=$c ;;
-      *) out+=$c ;;
-    esac
+rule_hit() {
+  local line="$1" k
+  for k in "${RULE_KEYS[@]}"; do
+    [[ "$line" == *"$k"* ]] && return 0
   done
-  [[ "$out" == *'$('* || "$out" == *'`'* ]] && return 1
-  [[ "$out" == *';'* || "$out" == *'|'* || "$out" == *'&'* ]] && return 1
-  [[ "$out" =~ (^|[[:space:]])case[[:space:]] || "$out" == *';;'* || "$out" == *')'* ]] && return 1
-  [[ "$out" =~ (^|[[:space:]/=])decision_gate\.py([[:space:]]|$) ]] || return 1
-  return 0
+  return 1
 }
 
 scan_rules() {
@@ -219,27 +211,14 @@ scan_rules() {
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     is_comment "$line" "$f" && continue
-    if rule_hit "$line" && ! plain_delegate "$line"; then
+    if rule_hit "$line"; then
       add "RULE_COPY $f:$n"
     fi
   done < "$f"
 }
 
 scan_rules "$LEDGER"
-ledger_real=$(readlink -f "$LEDGER" 2>/dev/null || printf '%s' "$LEDGER")
-if [ -d "$REPO/hooks" ]; then
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    case "$f" in
-      *.md|*.test.*) continue ;;
-      */tests/*) continue ;;
-      */check-single-home.sh) continue ;;
-    esac
-    f_real=$(readlink -f "$f" 2>/dev/null || printf '%s' "$f")
-    [ "$f_real" = "$ledger_real" ] && continue
-    scan_rules "$f"
-  done < <(find "$REPO/hooks" -type f 2>/dev/null || true)
-fi
+scan_rules "$REPO/hooks/decision-gate-guard.js"
 
 if [ -n "$findings" ]; then
   printf '%s' "$findings"

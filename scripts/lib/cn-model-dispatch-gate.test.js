@@ -146,3 +146,23 @@ test('(i) internal address, key path and host serial each block a restricted-ope
   assert.equal(check(withInputs('split the module in two')).allowed, true);
   for (const [fact] of facts) assert.equal(check(withInputs(fact)).allowed, false, 'a brief carrying a host fact must be refused');
 }));
+const CASE_ID = 'C3_contradictory_primary_artifacts-t0-c0';
+const B64 = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0MTIzNDU2Nzg5';
+test('(j) a whole-string harness case id skips the base64 rule; real base64 and case id plus payload do not (PM 01M8YNKNRS)', () => fixture(({ check }) => {
+  assert.equal(check(withInputs(`{"case_id":"${CASE_ID}"}`)).allowed, true, 'a whole quoted case id is a label');
+  assert.equal(check(withInputs(`{"blob":"${B64}"}`)).cls, 'restricted_operator_brief_scan', 'real base64 is still refused');
+  assert.equal(check(withInputs(`{"case_id":"${CASE_ID}","blob":"${B64}"}`)).cls, 'restricted_operator_brief_scan', 'base64 next to a case id is still refused');
+  assert.equal(check(withInputs(`{"case_id":"${CASE_ID}${B64}"}`)).cls, 'restricted_operator_brief_scan', 'a case-id lookalike with a payload appended is refused');
+  assert.equal(check(withInputs(`{"case_id":"x${CASE_ID}"}`)).cls, 'restricted_operator_brief_scan', 'a prefix before the case id is refused');
+}));
+test('(k) a placeholder source repo is taken only with the exam flag (PM 01M8YNKNRS)', () => fixture(({ root, check }) => {
+  const ph = path.join(root, 'placeholder'); fs.mkdirSync(ph); execFileSync('git', ['init', '-q', ph]);
+  fs.writeFileSync(path.join(ph, 'a.txt'), 'synthetic exam placeholder with a few distinct words only here\n');
+  fs.writeFileSync(path.join(ph, '.cn-gate-placeholder-source'), 'placeholder\n');
+  execFileSync('git', ['-C', ph, 'add', 'a.txt', '.cn-gate-placeholder-source']);
+  assert.equal(check(clean, { sourceRepo: ph }).cls, 'restricted_operator_placeholder_source', 'no exam flag: a placeholder source is refused');
+  assert.equal(check(clean, { sourceRepo: ph, exam: false }).cls, 'restricted_operator_placeholder_source');
+  assert.equal(check(clean, { sourceRepo: ph, exam: 'true' }).cls, 'restricted_operator_placeholder_source', 'only the boolean true counts');
+  assert.equal(check(clean, { sourceRepo: ph, exam: true }).allowed, true, 'exam flag: the placeholder is taken');
+  assert.equal(check(clean, { exam: true }).allowed, true, 'a real source is unaffected by the flag');
+}));

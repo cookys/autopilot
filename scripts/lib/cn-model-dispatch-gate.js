@@ -3,6 +3,11 @@
 // Chinese-cloud dispatch gate. Decisions follow the operator receiving the payload.
 // Restricted operators may receive only a redacted, scan-clean brief from a fresh
 // empty sandbox outside every git work tree. Local endpoint names must resolve locally.
+// Exam flag (PM 01M8YNKNRS): synthetic qualification and SWE exams have no private source, so they may name a
+// placeholder source repo (a git directory tracking `.cn-gate-placeholder-source`). The gate takes such a source
+// only when check() gets `exam: true` (CLI `--exam`); without it the class is restricted_operator_placeholder_source.
+// Real-source dispatch must never pass the flag. Harness case ids (whole quoted string C<n>_<name>-t<n>-c<n>) skip
+// the base64 rule only; anything appended to one is scanned.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
@@ -86,6 +91,11 @@ function freshSandbox(cwd, files) {
   }
   return walk(root) && seen.size === permitted.size && [...seen].every((f) => f.startsWith(`${root}${path.sep}`));
 }
+// PM 01M8YNKNRS (2026-12-04): a harness case id is a label, not a secret, but its length trips the base64 rule.
+// Only a quoted string that IS a case id from its first to its last character is exempt; anything appended to it,
+// or any other base64-like text in the brief, is scanned as before.
+const CASE_ID_RE = /"C[0-9]+_[a-z_]+-t[0-9]+-c[0-9]+"/g;
+function stripCaseIds(text) { return text.replace(CASE_ID_RE, '"case_id"'); }
 function scanBrief(files) {
   if (!files.length) return false;
   const hostInventory = process.env.AUTOPILOT_LEAK_GUARD_HOSTS;
@@ -93,7 +103,7 @@ function scanBrief(files) {
   try {
   for (const file of files) {
     let text; try { text = fs.readFileSync(file, 'utf8'); } catch { return false; }
-    if (redactText(text, defaultRules()).total > 0) return false;
+    if (redactText(stripCaseIds(text), defaultRules()).total > 0) return false;
     // Host inventory entries are configuration-dependent. Also reject private host-style names
     // that the inventory classifies when its machine-specific inventory is unavailable.
     if (/(?:^|[\s/@])(?:[a-z0-9-]+\.)+(?:internal|local|lan|corp|private)\b/i.test(text)) return false;
@@ -140,6 +150,9 @@ function parseBrief(text, extensions = new Set()) {
   }
   return true;
 }
+// A placeholder source repo (tracked marker file) stands in for "no real source" on synthetic qualification and SWE exams.
+// It makes the shingle and path-extension checks vacuous, so only a caller that declares opts.exam may use one.
+const PLACEHOLDER_MARKER = '.cn-gate-placeholder-source';
 const SHINGLE_VERSION = 'cn-shingle-v2';
 const GIT_ENV_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY'];
 function git(root, args) {
@@ -154,7 +167,7 @@ function sourceInfo(source) {
   const tracked = String(git(root, ['ls-files', '-z'])).split('\0').filter(Boolean);
   if (!tracked.length) throw Error('empty');
   const untracked = String(git(root, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
-  return { root, names: [...new Set([...tracked, ...untracked])].sort(), extensions: new Set(tracked.map(x => path.extname(x).toLowerCase()).filter(Boolean)) };
+  return { root, placeholder: tracked.includes(PLACEHOLDER_MARKER), names: [...new Set([...tracked, ...untracked])].sort(), extensions: new Set(tracked.map(x => path.extname(x).toLowerCase()).filter(Boolean)) };
 }
 function words(text) {
   return text.normalize('NFKC').toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}_]+/gu) || [];
@@ -318,6 +331,7 @@ function check(opts = {}) {
   const sources = opts.sourceRepos || (opts.sourceRepo !== undefined ? [opts.sourceRepo] : []);
   if (sources.length !== 1 || !sources[0]) return block('restricted_operator_shingle_source_missing');
   let info; try { info = sourceInfo(sources[0]); } catch { return block('restricted_operator_shingle_source_missing'); }
+  if (info.placeholder && opts.exam !== true) return block('restricted_operator_placeholder_source');
   let text; try { text = files.map(file => fs.readFileSync(file, 'utf8')).join('\n'); } catch { return block('restricted_operator_brief_template'); }
   if (!parseBrief(text, info.extensions)) return block('restricted_operator_brief_template');
   let hits; try { hits = shingleHits(text, shingleIndex(info, env), env); } catch { return block('restricted_operator_shingle_unavailable'); }
@@ -333,6 +347,7 @@ function filterLadder(rungs, ctx = {}) { const kept = []; const barred = []; for
 function main(argv) {
   const cmd = argv[0], o = { files: [], sourceRepos: [] }, rest = [];
   for (let i = 1; i < argv.length; i++) { const a = argv[i]; if (a === '--') { rest.push(...argv.slice(i + 1)); break; }
+    if (a === '--exam') { o.exam = true; continue; }
     if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') o.sourceRepos.push(v); else o[k] = v; }
     else { process.stderr.write(`cn-model-dispatch-gate: unknown arg ${a}\n`); return 64; }
   }

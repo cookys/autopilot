@@ -184,7 +184,84 @@ export AUTOPILOT_LEAK_GUARD_HOSTS="$SAVE_HOSTS"
 git -C "$R" rm -q --cached src/again.txt >/dev/null
 rm -f "$R/src/again.txt"
 
-# negative control: with the replace gate forced off, a planted path survives --apply
+# path-name hits on a binary file and a symlink are manual and not rewritten
+PATH_REPO="$TEST_TMP/path-repo"
+mkdir -p "$PATH_REPO/p:/home/someone" "$PATH_REPO/scripts"
+printf 'a\0b\n' > "$PATH_REPO/p:/home/someone/b.dat"
+ln -s ok "$PATH_REPO/p:/home/someone/l.ln"
+printf '{"version":1,"entries":[]}\n' > "$PATH_REPO/scripts/leak-guard-registry.json"
+git init -q "$PATH_REPO"
+git -C "$PATH_REPO" config core.hooksPath /dev/null
+git -C "$PATH_REPO" config commit.gpgsign false
+git -C "$PATH_REPO" add -A
+git -C "$PATH_REPO" commit -q -m base
+cp -a "$PATH_REPO/p:/home/someone/b.dat" "$TEST_TMP/path-bin.before"
+(cd "$PATH_REPO" && node "$SCRUB" --json >"$TEST_TMP/path.out" 2>"$TEST_TMP/path.err")
+assert_eq "$?" "0" "path-hit dry-run exits 0"
+node -e '
+  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  if (r.binary_skipped !== 1) process.exit(2);
+  if (r.manual.by_category.home_path !== 2) process.exit(3);
+  if (r.rewritable.files !== 0) process.exit(4);
+' "$TEST_TMP/path.out"
+assert_eq "$?" "0" "binary and symlink path hits are manual"
+COMBINED="$(cat "$TEST_TMP/path.out" "$TEST_TMP/path.err")"
+assert_not_contains "$COMBINED" "/home/someone" "path-hit output has no planted path"
+(cd "$PATH_REPO" && node "$SCRUB" --apply --json >"$TEST_TMP/path-apply.out" 2>"$TEST_TMP/path-apply.err")
+assert_eq "$?" "0" "path-hit apply exits 0"
+cmp -s "$PATH_REPO/p:/home/someone/b.dat" "$TEST_TMP/path-bin.before"
+assert_eq "$?" "0" "binary path-hit file untouched"
+assert_eq "$(readlink "$PATH_REPO/p:/home/someone/l.ln")" "ok" "symlink path-hit target untouched"
+
+# UTF-8 BOM survives --apply byte for byte
+BOM_REPO="$TEST_TMP/bom-repo"
+mkdir -p "$BOM_REPO/scripts"
+printf '{"version":1,"entries":[]}\n' > "$BOM_REPO/scripts/leak-guard-registry.json"
+git init -q "$BOM_REPO"
+git -C "$BOM_REPO" config core.hooksPath /dev/null
+git -C "$BOM_REPO" config commit.gpgsign false
+{ printf '\357\273\277'; printf 'p %s\n' "$PERSONAL"; } > "$BOM_REPO/bom.txt"
+git -C "$BOM_REPO" add -A
+git -C "$BOM_REPO" commit -q -m base
+(cd "$BOM_REPO" && node "$SCRUB" --apply --json >/dev/null)
+assert_eq "$?" "0" "bom apply exits 0"
+node -e '
+  const fs = require("fs");
+  const b = fs.readFileSync(process.argv[1]);
+  if (b[0] !== 0xef || b[1] !== 0xbb || b[2] !== 0xbf) process.exit(2);
+  if (b.includes(Buffer.from(process.argv[2]))) process.exit(3);
+' "$BOM_REPO/bom.txt" "$PERSONAL"
+assert_eq "$?" "0" "utf-8 bom kept and planted path rewritten"
+
+# exclusive temp create: a symlink at the chosen temp path is not followed
+node -e '
+  const crypto = require("crypto");
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const { writeAtomic } = require(process.argv[1]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scrub-wx-"));
+  const dest = path.join(dir, "out.txt");
+  const canary = path.join(dir, "canary.txt");
+  fs.writeFileSync(dest, "old\n");
+  fs.writeFileSync(canary, "SAFE");
+  const orig = crypto.randomBytes;
+  const fixed = Buffer.alloc(8, 7);
+  crypto.randomBytes = () => fixed;
+  const tmp = path.join(dir, ".out.txt.scrub-" + process.pid + "-" + fixed.toString("hex") + ".tmp");
+  fs.symlinkSync(canary, tmp);
+  let code = "";
+  try { writeAtomic(dest, "NEW\n", 0o100644); }
+  catch (e) { code = e.code || ""; }
+  crypto.randomBytes = orig;
+  if (code !== "EEXIST") process.exit(2);
+  if (fs.readFileSync(canary, "utf8") !== "SAFE") process.exit(3);
+  if (fs.readFileSync(dest, "utf8") !== "old\n") process.exit(4);
+  if (!fs.lstatSync(tmp).isSymbolicLink()) process.exit(5);
+' "$SCRUB"
+assert_eq "$?" "0" "wx temp create does not follow an existing symlink"
+
+# negative control: with REPLACE_ON forced off, a planted path survives --apply
 scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED
   local script="$1" mini="$TEST_TMP/mini-$$-$RANDOM"
   mkdir -p "$mini/repo/scripts"
@@ -201,7 +278,7 @@ scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED
 assert_eq "$(scrub_verdict "$SCRUB")" "GREEN" "negative control twin: real script rewrites"
 MUT="$TEST_TMP/mut"
 mkdir -p "$MUT/scripts/lib" "$MUT/hooks/_shared"
-sed_mutant "$SCRUB" "$MUT/scripts/scrub-tracked.js" 's/text !== job.text && true/text !== job.text \&\& false/'
+sed_mutant "$SCRUB" "$MUT/scripts/scrub-tracked.js" 's/const REPLACE_ON = true/const REPLACE_ON = false/'
 cp "$REPO_ROOT/scripts/leak-guard.js" "$MUT/scripts/leak-guard.js"
 cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$MUT/scripts/lib/personal-data-patterns.js"
 cp "$REPO_ROOT/hooks/_shared/secret-patterns.js" "$MUT/hooks/_shared/secret-patterns.js"

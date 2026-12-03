@@ -15,11 +15,15 @@
  * sha256 pin (shared with leak-guard.js) are left as is.
  *
  * Reported as manual and never rewritten: secret, env_file, a hit inside a
- * symlink target, a hit in a tracked path name, and a hit in a file that is
- * not valid UTF-8. Binary files (a NUL byte) are skipped and counted.
+ * symlink target, a hit in a tracked path name (including a binary file or a
+ * symlink), and a hit in a file that is not valid UTF-8. Binary files (a NUL
+ * byte) are not rewritten; they are counted, and a path-name hit is still manual.
  *
  * --apply refuses (exit 2, no writes) when the host list file is missing.
- * Writes go through a temp file and rename, preserving mode bits.
+ * Writes go through an exclusively created temp file (flag wx, random suffix)
+ * and rename, preserving mode bits. A leading UTF-8 BOM is kept. Errors print
+ * a fixed label and an error code, plus the repo-relative path only when that
+ * path itself has no hit.
  *
  * Exit: 0 dry-run or apply finished | 2 usage, git failure, bad registry, or
  *       --apply with no host list.
@@ -34,6 +38,8 @@ const leakGuard = require('./leak-guard');
 const REWRITABLE = ['home_path', 'tmp_claude_path', 'run_user_path', 'host', 'private_ip', 'email'];
 const BUCKETS = ['evidence', 'archive', 'other'];
 const MANUAL_CATS = patterns.CATEGORIES.slice();
+// Negative-control mutant flips this to false; --apply then rewrites nothing.
+const REPLACE_ON = true;
 
 function fail(code, msg) {
   process.stderr.write(`scrub-tracked: ${msg}\n`);
@@ -62,9 +68,14 @@ function parseArgs(argv) {
 
 function git(cwd, args) {
   const r = spawnSync('git', ['-c', 'core.quotepath=false', ...args], { cwd, maxBuffer: 1024 * 1024 * 1024 });
-  if (r.error) fail(2, `git failed: ${r.error.message}`);
-  if (r.status !== 0) fail(2, `git exited ${r.status}`);
+  if (r.error) fail(2, `git failed (${r.error.code || 'error'})`);
+  if (r.status !== 0) fail(2, `git exited (${r.status === null ? (r.signal || 'error') : r.status})`);
   return r.stdout;
+}
+
+function failIo(file, code, label) {
+  const c = code || 'error';
+  fail(2, safePath(file) ? `${label} ${file} (${c})` : `${label} (${c})`);
 }
 
 function lineNo(text, index) {
@@ -125,22 +136,37 @@ function addManual(counts, category, file, line) {
 }
 
 function writeAtomic(file, text, mode) {
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.scrub-${process.pid}.tmp`);
-  let fd = null;
-  try {
-    fd = fs.openSync(tmp, 'w', mode & 0o777);
-    fs.writeFileSync(fd, Buffer.from(text, 'utf8'));
-    fs.fchmodSync(fd, mode & 0o7777);
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch (_) { /* closed or never open */ }
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  let lastCode = 'error';
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const suffix = crypto.randomBytes(8).toString('hex');
+    const tmp = path.join(dir, `.${base}.scrub-${process.pid}-${suffix}.tmp`);
+    let fd = null;
+    let opened = false;
+    try {
+      fd = fs.openSync(tmp, 'wx', mode & 0o777);
+      opened = true;
+      fs.writeFileSync(fd, Buffer.from(text, 'utf8'));
+      fs.fchmodSync(fd, mode & 0o7777);
+      fs.closeSync(fd);
+      fd = null;
+      fs.renameSync(tmp, file);
+      return;
+    } catch (e) {
+      lastCode = e.code || 'error';
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch (_) { /* closed or never open */ }
+      }
+      if (opened) {
+        try { fs.unlinkSync(tmp); } catch (_) { /* already gone */ }
+      }
+      if (lastCode !== 'EEXIST') break;
     }
-    try { fs.unlinkSync(tmp); } catch (_) { /* nothing to clean */ }
-    throw e;
   }
+  const err = new Error('write failed');
+  err.code = lastCode;
+  throw err;
 }
 
 function classifyText(counts, file, text, rewriteCats, canRewrite) {
@@ -162,26 +188,49 @@ function leakExempt(counts, file, category) {
   return counts.exempt.has(`${file}\0${category}`);
 }
 
+function readTracked(abs, file) {
+  try {
+    return fs.readFileSync(abs);
+  } catch (e) {
+    failIo(file, e.code, 'unreadable tracked file');
+  }
+}
+
+function readTrackedLink(abs, file) {
+  try {
+    return fs.readlinkSync(abs);
+  } catch (e) {
+    failIo(file, e.code, 'unreadable symlink');
+  }
+}
+
+function recordPathNameHits(counts, file) {
+  if (!pathHasHit(file)) return;
+  for (const h of patterns.findAll(file)) {
+    if (!leakExempt(counts, file, h.category)) addManual(counts, h.category, file, 0);
+  }
+}
+
 function scanFile(counts, root, file, pinnedSha) {
   const abs = path.join(root, file);
   let st;
   try {
     st = fs.lstatSync(abs);
   } catch (e) {
-    fail(2, safePath(file) ? `unreadable tracked file ${file} (${e.code || 'error'})` : 'unreadable tracked file');
+    failIo(file, e.code, 'unreadable tracked file');
   }
+  recordPathNameHits(counts, file);
   if (st.isSymbolicLink()) {
+    const target = readTrackedLink(abs, file);
     if (pinnedSha) {
-      const targetBuf = Buffer.from(fs.readlinkSync(abs));
-      const sha = crypto.createHash('sha256').update(targetBuf).digest('hex');
+      const sha = crypto.createHash('sha256').update(Buffer.from(target)).digest('hex');
       if (sha === pinnedSha) return;
     }
-    const target = fs.readlinkSync(abs);
     classifyText(counts, file, target, new Set(), false);
     return;
   }
   if (!st.isFile()) return;
-  const buf = fs.readFileSync(abs);
+  const buf = readTracked(abs, file);
   if (pinnedSha && crypto.createHash('sha256').update(buf).digest('hex') === pinnedSha) return;
   if (buf.includes(0)) {
     counts.binary++;
@@ -189,24 +238,21 @@ function scanFile(counts, root, file, pinnedSha) {
   }
   const pathUnsafe = pathHasHit(file);
   const envFile = patterns.isEnvFileName(file);
+  const decFatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const decKeep = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
   let validUtf8 = true;
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    decFatal.decode(buf);
   } catch (_) {
     validUtf8 = false;
   }
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+  const text = decKeep.decode(buf);
   const canRewrite = validUtf8 && !pathUnsafe && !envFile;
   const rewriteCats = new Set(REWRITABLE.filter((c) => !leakExempt(counts, file, c)));
   if (envFile && !leakExempt(counts, file, 'env_file')) addManual(counts, 'env_file', file, 0);
-  if (pathUnsafe) {
-    for (const h of patterns.findAll(file)) {
-      if (!leakExempt(counts, file, h.category)) addManual(counts, h.category, file, 0);
-    }
-  }
   classifyText(counts, file, text, rewriteCats, canRewrite);
   if (canRewrite && counts.files.has(file)) {
-    counts.pending.push({ abs, text, mode: st.mode, rewriteCats });
+    counts.pending.push({ abs, file, text, mode: st.mode, rewriteCats });
   }
 }
 
@@ -286,7 +332,13 @@ function main() {
   if (o.apply) {
     for (const job of counts.pending) {
       const { text } = patterns.redact(job.text, job.rewriteCats);
-      if (text !== job.text && true /* scrub-tracked-replace-gate */) writeAtomic(job.abs, text, job.mode);
+      if (text !== job.text && REPLACE_ON) {
+        try {
+          writeAtomic(job.abs, text, job.mode);
+        } catch (e) {
+          failIo(job.file, e.code, 'write failed');
+        }
+      }
     }
   }
   const report = project(counts, o.apply);
@@ -297,4 +349,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { REWRITABLE, bucketOf };
+module.exports = { REWRITABLE, bucketOf, writeAtomic };

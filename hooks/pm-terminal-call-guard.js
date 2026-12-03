@@ -304,7 +304,8 @@ function isReadbackInvocation(words) {
   const head = w[0].text.split('/').pop();
   const idx = w.findIndex((x) => isReadbackScript(x.text));
   if (idx < 0) return false;
-  return idx === 0 || head === 'node';
+  // node -e/-p code before the script name: the name is only an argument to that code.
+  return idx === 0 || (head === 'node' && !w.slice(1, idx).some((x) => /^(?:-pe?|-e|--eval|--print)(?:=|$)/.test(x.text)));
 }
 
 function stdoutDiverted(words) {

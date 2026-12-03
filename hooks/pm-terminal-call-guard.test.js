@@ -336,3 +336,19 @@ test('read-back on: a redirected shell wrapper that only names the script passes
     assert.ok(denied(bash("bash -c 'cat scripts/pm-task-readback.js' > /tmp/out", { env, hook: file })));
   } finally { fs.unlinkSync(file); }
 });
+
+test('read-back on: node -e/-p that only takes the script name as an argument passes with a redirect', () => {
+  const env = rbOn();
+  for (const cmd of [
+    "node -e 'console.log(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
+    "node -p 'process.argv[1]' scripts/pm-task-readback.js | cat",
+    "node --eval='0' scripts/pm-task-readback.js >> /tmp/out",
+    "node -pe 'process.argv[1]' -- scripts/pm-task-readback.js &> /tmp/out",
+    "bash -c \"node -e '0' scripts/pm-task-readback.js\" > /tmp/out",
+  ]) assert.ok(passed(bash(cmd, { env })), cmd);
+  for (const cmd of [
+    `node --no-warnings scripts/pm-task-readback.js ${A} > /tmp/out`,
+    `node -r ./x.js scripts/pm-task-readback.js ${A} > /tmp/out`,
+    `node scripts/pm-task-readback.js -e ${A} > /tmp/out`,
+  ]) assert.ok(denied(bash(cmd, { env })), cmd);
+});

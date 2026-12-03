@@ -86,8 +86,10 @@
 #                               #   when known, never codex). A cc-shim --endpoint call that is not
 #                               #   that tuple uses the same probe and one retreat, under the same
 #                               #   effective reviewer policy and rung (reviewer_on_engine_unavailable
-#                               #   when set, else the global on_engine_unavailable; reviewer_cloud_fallback_rung
-#                               #   when the reviewer field is set, else cloud_fallback_rung) and the same
+#                               #   when set, else the global on_engine_unavailable). A configured
+#                               #   reviewer_cloud_fallback_rung is used whenever that policy is
+#                               #   cloud-fallback, including an inherited global policy. With no
+#                               #   reviewer rung the walk keeps cloud_fallback_rung. Same
 #                               #   family_guard_select walk. Other runners stay tuple-only.
 #                               #   AUTOPILOT_ENDPOINT_PREPROBE=off skips the probe. ask and the other
 #                               #   policies do not retreat. A healthy endpoint keeps the requested model.
@@ -485,10 +487,10 @@ cn_gate_reviewer_ok() {
   return 0
 }
 
-# $1 engine  $2 effort  $3 runner  $4 resolved JSON
+# $1 engine  $2 effort  $3 runner  $4 resolved JSON  $5 endpoint (optional)
 # Sets _FG_ENGINE _FG_EFFORT _FG_RUNNER _FG_ENDPOINT _FG_DEMOTED_JSON. return 0 when a cross-family rung is chosen.
 family_guard_select() {
-  local eng="$1" eff="$2" run="$3" resolved="$4" prefs item e f r ep fam dem
+  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" prefs item e f r ep fam dem
   local has_override="0" custom_prefs="0" custom_rung="0"
   _FG_ENGINE=""
   _FG_EFFORT=""
@@ -515,11 +517,11 @@ process.stdout.write([hasOv, rungCustom, prefsCustom].join("|"));
 
   if [[ "$has_override" == "1" && "$custom_rung" == "1" && "$run" != "codex" && -n "$eng" && -n "$eff" && -n "$run" ]]; then
     if ! family_guard_same "$eng"; then
-      if cn_gate_reviewer_ok "$run" "$eng" ""; then
+      if cn_gate_reviewer_ok "$run" "$eng" "$rung_ep"; then
         _FG_ENGINE="$eng"
         _FG_EFFORT="$eff"
         _FG_RUNNER="$run"
-        _FG_ENDPOINT=""
+        _FG_ENDPOINT="$rung_ep"
         return 0
       fi
     else
@@ -1027,9 +1029,10 @@ if [[ -n "$ENDPOINT" ]]; then
   # The resolved reviewer tuple (engine + runner + endpoint), and any cc-shim
   # --endpoint call, use the same effective policy: an explicit
   # reviewer_on_engine_unavailable, or the global on_engine_unavailable when that
-  # field is empty. The explicit field retreats via reviewer_cloud_fallback_rung;
-  # following the global uses cloud_fallback_rung, then the same family_guard_select
-  # walk. Other runners stay tuple-only. One retreat. A failed
+  # field is empty. A configured reviewer_cloud_fallback_rung is the retreat target
+  # whenever the effective policy is cloud-fallback, including that inherited case.
+  # With no reviewer rung the walk keeps cloud_fallback_rung, then the same
+  # family_guard_select walk. Other runners stay tuple-only. One retreat. A failed
   # resolve does not block the review. AUTOPILOT_ENDPOINT_PREPROBE=off skips the block.
   if [[ "${AUTOPILOT_ENDPOINT_PREPROBE:-on}" != "off" ]]; then
     # shellcheck source=lib/endpoint-probe.sh
@@ -1044,30 +1047,39 @@ if [[ -n "$ENDPOINT" ]]; then
 let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
 const s = (v) => (v === null || v === undefined) ? "" : String(v);
 const parts = (rung) => {
-  if (!rung || typeof rung !== "object") return ["", "", ""];
-  return [s(rung.engine), s(rung.effort), s(rung.runner)];
+  if (!rung || typeof rung !== "object") return ["", "", "", ""];
+  return [s(rung.engine), s(rung.effort), s(rung.runner), s(rung.endpoint)];
 };
 const clean = (v) => String(v).replace(/[|\n]/g, " ");
 const row = [s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), s(j.reviewer_on_engine_unavailable), s(j.on_engine_unavailable), ...parts(j.reviewer_cloud_fallback_rung), ...parts(j.cloud_fallback_rung)];
 process.stdout.write(row.map(clean).join("|"));
 ' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
-      IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_rpol _rv_gpol _rv_rre _rv_rrf _rv_rrr _rv_cre _rv_crf _rv_crr <<< "${_rv_parsed}"
+      IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_rpol _rv_gpol _rv_rre _rv_rrf _rv_rrr _rv_rrep _rv_cre _rv_crf _rv_crr _rv_crep <<< "${_rv_parsed}"
       _rv_pol=""
       _rv_re=""
       _rv_rf=""
       _rv_rr=""
+      _rv_rep=""
       _rv_apply=0
       if [[ "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || [[ "$RUNNER" == "cc-shim" ]]; then
         if [[ -n "$_rv_rpol" ]]; then
           _rv_pol="$_rv_rpol"
+        else
+          _rv_pol="$_rv_gpol"
+        fi
+        # Empty reviewer_on_engine_unavailable still emits reviewer_cloud_fallback_rung.
+        # Use that rung whenever it is configured. Repos with no reviewer rung keep
+        # cloud_fallback_rung and the picker walk.
+        if [[ -n "$_rv_rre" ]]; then
           _rv_re="$_rv_rre"
           _rv_rf="$_rv_rrf"
           _rv_rr="$_rv_rrr"
+          _rv_rep="$_rv_rrep"
         else
-          _rv_pol="$_rv_gpol"
           _rv_re="$_rv_cre"
           _rv_rf="$_rv_crf"
           _rv_rr="$_rv_crr"
+          _rv_rep="$_rv_crep"
         fi
         _rv_apply=1
       fi
@@ -1078,7 +1090,8 @@ process.stdout.write(row.map(clean).join("|"));
           case "$PROBE_DECISION" in
             unreachable|busy)
               echo "dispatch-review: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (status ${PROBE_STATUS:-none}, ${PROBE_MS:-0} ms, ${PROBE_REASON}); nothing sent" >&2
-              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved"; then
+              # Never retreat onto the endpoint that just failed (manual cc-shim calls may name it).
+              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep" && [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]; then
                 _rv_from_seat="${MODEL}@${RUNNER}${ENDPOINT:+#${ENDPOINT}}"
                 _rv_to_rung="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
                 _rv_fb_reason="${PROBE_CLASS:-endpoint_${PROBE_DECISION}}"
@@ -1516,16 +1529,18 @@ let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
 const s = (v) => (v === null || v === undefined) ? "" : String(v);
 const policyField = s(j.reviewer_on_engine_unavailable);
 const policy = policyField || s(j.on_engine_unavailable);
-const rung = policyField ? j.reviewer_cloud_fallback_rung : j.cloud_fallback_rung;
-let re = "", rf = "", rr = "";
-if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort); rr = s(rung.runner); }
+const reviewerRung = j.reviewer_cloud_fallback_rung;
+const reviewerSet = reviewerRung && typeof reviewerRung === "object" && s(reviewerRung.engine);
+const rung = reviewerSet ? reviewerRung : j.cloud_fallback_rung;
+let re = "", rf = "", rr = "", rep = "";
+if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort); rr = s(rung.runner); rep = s(rung.endpoint); }
 const clean = (v) => String(v).replace(/[|\n]/g, " ");
-process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), policy, re, rf, rr].map(clean).join("|"));
+process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), policy, re, rf, rr, rep].map(clean).join("|"));
 ' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
-  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr
-  IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr <<< "${_rv_parsed}"
+  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep
+  IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep <<< "${_rv_parsed}"
   [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || return 0
-  if ! family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved"; then
+  if ! family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep"; then
     return 0
   fi
   passive_capture "no_verdict"

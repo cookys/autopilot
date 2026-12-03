@@ -232,7 +232,7 @@ local runtime 或 agentic local runner。
 | **fleet 與 autopilot** —— 誰管什麼:工單、巡查（`fleet pm status`）、watch vs session 內 gates、skills、決策卡、派工軌 | [docs/guide/fleet-and-autopilot.md](docs/guide/fleet-and-autopilot.md) |
 | **各 harness 的 fleet 用法** —— 更新後 watch / upload / task_result 知識落在哪裡 | [docs/guide/fleet-usage-by-harness.md](docs/guide/fleet-usage-by-harness.md) |
 | **Claude 帳號** —— 帳號別名與訂閱間的自動切換（英文文件） | [docs/guide/accounts.md](docs/guide/accounts.md) |
-| **Hooks** —— 78 個 runtime 強制 hook（分層見該文件） | [hooks/README.md](hooks/README.md) |
+| **Hooks** —— 79 個 runtime 強制 hook（分層見該文件） | [hooks/README.md](hooks/README.md) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 
 ## License

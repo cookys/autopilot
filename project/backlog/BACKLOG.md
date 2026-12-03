@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0554 -->
+<!-- next-id: BL-0557 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2696,4 +2696,52 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 01M8WN6TNY
+- **Pointer**: none
+
+### parked: check-single-home 規則副本檢查（單一出處）
+- **Id**: BL-0554
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8WR02G0AGKKMXCVER087ZKE
+- **Reply**: none
+- **Problem**: parked：分支 feat/tracking-loss-single-home @ e5e8a6ee7 保留。重啟先修兩項：JS 的 # 欄位與 * 續行被當註解放行；guard 不可讀仍 exit 0。收據 base 到時再定。
+- **Impact**: 單一出處檢查不在 develop；現行 ledger.sh 仍有副本
+- **Trigger**: M3 decision_gate.py 接手且 ledger.sh 副本移除
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8WR02G0
+- **Pointer**: none
+
+### tip_verify：印不出紅例名的額外崩潰要 fail-closed
+- **Id**: BL-0555
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8WRDHAYF3GN09KK8VB22KSK
+- **Reply**: none
+- **Problem**: tip 多出一個印不出紅例名的崩潰，且 rc 與已列紅例同基準時仍放行。PM 裁定要改成 fail-closed，排下一批。
+- **Impact**: 新的崩潰可能被當成基準既有紅而放行
+- **Trigger**: fix/dispatch-hetero-iface 併入後下一批
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8WRDHAY
+- **Pointer**: none
+
+### tip_verify：# 後綴紅例比對修正未經異質審查
+- **Id**: BL-0556
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8WRDHAYF3GN09KK8VB22KSK
+- **Reply**: none
+- **Problem**: 22106079a 最後的 # 後綴修正在審查兩輪上限後才做，以 PM 上限裁定併入，沒有異質審查。下次改到此段時補審。
+- **Impact**: 不同紅例可能再次相撞而未被發現
+- **Trigger**: fix/dispatch-hetero-iface 併入後下一批
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8WRDHAY
 - **Pointer**: none

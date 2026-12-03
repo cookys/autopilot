@@ -167,10 +167,12 @@ fallback overrides keep their existing precedence.
 node scripts/pace-select.js --role reviewer --json
 
 # No runner/model: choose by quota
-scripts/dispatch-hetero.sh --branch feat/x --prompt-file brief.md
+scripts/dispatch-hetero.sh --no-campaign --branch feat/x --prompt-file brief.md
 scripts/dispatch-author.sh --prompt-file brief.md
 scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
 ```
+
+A one-line dispatch (ordinary backlog work, no sealed campaign) must carry `--no-campaign`; under Mission enforce the rail refuses it with `precondition_failed` (exit 2) otherwise. An active l5/l6 session-mode marker also refuses `--no-campaign` (`precondition_failed`): the flag does not leave an active campaign.
 
 - **Eligibility before ranking**: merge `scripts/lib/noncq-pools.json` with `pools` in
   `scripts/lib/routing-table.json (pace)`, including scarce `codex A` / `codex B`. Remove `_disabled` and

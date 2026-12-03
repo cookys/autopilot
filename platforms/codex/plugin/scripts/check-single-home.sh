@@ -58,8 +58,13 @@ evidence_ok() {
   return 1
 }
 
+# a leading * or /* is a comment only in languages with block comments (a shell case pattern is code)
 is_comment() {
-  [[ "$1" =~ ^[[:space:]]*(\#|//|\*|/\*) ]]
+  [[ "$1" =~ ^[[:space:]]*(\#|//) ]] && return 0
+  case "$2" in
+    *.js|*.cjs|*.mjs|*.ts|*.tsx|*.c|*.h|*.go|*.rs|*.java) [[ "$1" =~ ^[[:space:]]*(\*|/\*) ]] ;;
+    *) return 1 ;;
+  esac
 }
 
 # phase index 0 unused; 1 and 2
@@ -188,7 +193,7 @@ scan_rules() {
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
-    is_comment "$line" && continue
+    is_comment "$line" "$f" && continue
     if rule_hit "$line"; then
       add "RULE_COPY $f:$n"
     fi

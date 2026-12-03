@@ -199,6 +199,18 @@ assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:2" "spaced source g
 assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:3" "uneven spacing and tabs are a copy"
 assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:4" "a shell || is not a list"
 
+# a leading * is a case pattern in shell, and a block-comment line only in C-like files
+cat > "$TEST_TMP/star-ledger.sh" <<'EOF3'
+case "$x" in
+  *no-task:done*) exit 1 ;;
+esac
+EOF3
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/star-ledger.sh" --repo "$REPO_ROOT"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/star-ledger.sh:2" "a shell case pattern starting with * is scanned"
+printf '/*\n * no-task:done is described here\n */\n' > "$TEST_TMP/block-ledger.js"
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/block-ledger.js" --repo "$REPO_ROOT"
+assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/block-ledger.js" "a JS block-comment line is still a comment"
+
 # quoted comma-separated source alternatives are a copy too
 printf "const sources = ['card', 'msg', 'ledger'];\nS = (\"ledger\",\"card\",\"msg\")\n" > "$TEST_TMP/quoted-ledger.sh"
 run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/quoted-ledger.sh" --repo "$REPO_ROOT"

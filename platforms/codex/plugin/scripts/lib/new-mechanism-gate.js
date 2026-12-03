@@ -10,6 +10,10 @@
  * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
  * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
  * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
+ * PM ruling M6-1 stays for a repo that is not in this file's plan_registered_repos. A registered repo
+ * (config `repo` listed in DEFAULT_CONFIG.plan_registered_repos, not in the pushed copy) is fail-closed
+ * for plan_repo_unreadable only when invoked with --push. A receipt that is not a plain object with an
+ * array `files` is receipt_invalid in every mode.
  */
 const fs = require('fs');
 const path = require('path');
@@ -116,7 +120,12 @@ function parseScope(text) {
 const withoutScope = (text) => { const b = scopeBlock(text); return b ? text.slice(0, b.start) + text.slice(b.end) : text; };
 
 function readReceipt(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Block('receipt_missing', `${file}: ${e.code || e.message}`); }
+  let receipt;
+  try { receipt = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Block('receipt_missing', `${file}: ${e.code || e.message}`); }
+  if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt) || !Array.isArray(receipt.files)) {
+    throw new Block('receipt_invalid', 'receipt must be a plain object with an array files');
+  }
+  return receipt;
 }
 
 function checkLineage({ plan, planRepo, receipt, ledger }) {
@@ -203,7 +212,20 @@ function evaluate(opts, env) {
   const files = det.files.filter((f) => f.path !== undefined);
   const result = { gate: GATE, kinds: Object.fromEntries(Object.entries(det.kinds).filter(([, v]) => v.length)), files: files.map((f) => f.path) };
   if (!det.isNew) return { ...result, result: 'pass', reason: 'no_new_mechanism' };
-  try { return judge({ ...opts, cfg, det, files, result }, env); } catch (e) { if (e instanceof Block) e.result = result; throw e; }
+  try { return judge({ ...opts, cfg, det, files, result }, env); } catch (e) {
+    if (e instanceof Block) e.result = result;
+    e.repoName = cfg.repo;
+    throw e;
+  }
+}
+
+function registeredRepo(name) {
+  return Array.isArray(DEFAULT_CONFIG.plan_registered_repos) && DEFAULT_CONFIG.plan_registered_repos.includes(name);
+}
+
+function tipSha(root, tip) {
+  const r = git(root, ['rev-parse', '--verify', `${tip}^{commit}`]);
+  return r.status === 0 ? r.stdout.trim() : String(tip);
 }
 
 function judge({ root, base, tip, cfg, det, files, result, ...opts }, env) {
@@ -220,7 +242,7 @@ function judge({ root, base, tip, cfg, det, files, result, ...opts }, env) {
     if (ruling && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ruling)) {
       return { ...base, review_ticket: 'skipped_pm_cap_ruling', pm_cap_ruling: ruling };
     }
-    const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${tip}` });
+    const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${git(root, ['rev-parse', `${tip}^{tree}`]).stdout.trim()}` });
     return { ...base, review_ticket: ticket };
   }
   if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
@@ -261,10 +283,13 @@ function run(flags, env = process.env) {
     else if (isCommit(root, opts.tip)) opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
     res = evaluate(opts, env);
   } catch (e) {
-    // PM ruling (M6-1): until the read-only plan mirror exists, an unreadable plan repo must not block our own merges.
+    // PM ruling (M6-1): an unreadable plan repo stays fail-open, except --push on a registered repo.
     if (e instanceof Block && e.reason === 'plan_repo_unreadable') {
-      stopLib.notifyPatrol(env, GATE, `plan_repo_unreadable: ${e.detail}`);
-      res = { ...(e.result || {}), gate: GATE, result: 'fail_open', reason: 'plan_repo_unreadable', detail: e.detail };
+      const repo = e.repoName || DEFAULT_CONFIG.repo;
+      const sha = tipSha(root, opts.tip);
+      const closed = flags.push === true && registeredRepo(repo);
+      if (!closed) stopLib.notifyPatrol(env, GATE, `plan_repo_unreadable: ${e.detail}`);
+      res = { ...(e.result || {}), gate: GATE, result: closed ? 'block' : 'fail_open', reason: 'plan_repo_unreadable', detail: e.detail, repo, sha };
     } else if (e instanceof Block) res = { ...(e.result || {}), gate: GATE, result: 'block', reason: e.reason, detail: e.detail };
     else { // C1: the gate itself broke -> pass and tell patrol
       stopLib.notifyPatrol(env, GATE, `gate_error: ${e && e.message}`);
@@ -273,6 +298,7 @@ function run(flags, env = process.env) {
   }
   try {
     const row = { at: new Date().toISOString(), gate: GATE, verdict: res.result === 'block' ? 'block' : 'pass', reason: res.reason, result: res.result, files: res.files || [], kinds: res.kinds || {}, tip: opts.tip };
+    if (res.reason === 'plan_repo_unreadable' && !registeredRepo(res.repo)) { row.repo = res.repo; row.sha = res.sha; }
     if (res.pm_cap_ruling) row.pm_cap_ruling = res.pm_cap_ruling;
     stopLib.appendRow(stopLib.auditPath(env), row);
   } catch (e) { stopLib.notifyPatrol(env, GATE, `audit_write_failed: ${e.message}`); }

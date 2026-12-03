@@ -336,6 +336,24 @@ assert_exit_code "$__GATE_EXIT" 1 "negative control: the same dangling link in a
 assert_contains "$__GATE_OUT" "review-loop-roster.other.md" "the sibling fixture is the reported failure"
 assert_not_contains "$__GATE_OUT" "pre-ssot" "the frozen fixture is not reported"
 
+# 7d. A failing run whose cwd is a subdirectory names that resolved root (default AUDIT_ROOT) and --repo-root.
+echo "Testing failure names the cwd repository root..."
+CW="$TEST_TMP/cwd-subdir"
+mkdir -p "$CW/docs"
+printf '# Bad\nSee [gone](missing.md).\n' > "$CW/docs/bad.md"
+CW_DOCS="$(cd "$CW/docs" && pwd)"
+__GATE_OUT="$(cd "$CW/docs" && node "$GATE_JS" . 2>&1)"; __GATE_EXIT=$?
+assert_exit_code "$__GATE_EXIT" 1 "subdirectory cwd: a broken link still fails"
+assert_contains "$__GATE_OUT" "$CW_DOCS" "failure names the resolved repository root (cwd)"
+assert_contains "$__GATE_OUT" "--repo-root" "failure says --repo-root overrides that root"
+# green output is unchanged: the root line is failure-only
+OKD="$TEST_TMP/cwd-green"
+mkdir -p "$OKD"
+printf '# Ok\n' > "$OKD/ok.md"
+__GATE_OUT="$(cd "$OKD" && node "$GATE_JS" . 2>&1)"; __GATE_EXIT=$?
+assert_exit_code "$__GATE_EXIT" 0 "a green run from a subdirectory stays green"
+assert_not_contains "$__GATE_OUT" "--repo-root" "a green run does not add the failure root line"
+
 # 8. Testing invalid command arguments/usage errors (exit 2)
 echo "Testing invalid usage..."
 run_gate "--exclude" # missing arg

@@ -1,7 +1,7 @@
 # Plan — Dispatch-branch lifecycle: session-end integration-candidate gate + preserve-first branch reaper + intermediate-round detection/preservation/manual disposition
 
 > Status: ✅ SHIPPED in v2.32.37 — merged as `d8ab47811be0f16bfab9f57278aae7cd6f1a895c` on 2026-07-16 · Owner: CEO (depth-0, Fable) · Frame: Hold scope
-> Source: 2026-07-14 codex-worktree audit (`/home/twgs-dev/reports/2026-07-14-codex-worktree-audit.md`) §5; BACKLOG「Dispatch-branch lifecycle」.
+> Source: 2026-07-14 codex-worktree audit (`/home/<user>/reports/2026-07-14-codex-worktree-audit.md`) §5; BACKLOG「Dispatch-branch lifecycle」.
 
 ## 0. Context / thesis
 

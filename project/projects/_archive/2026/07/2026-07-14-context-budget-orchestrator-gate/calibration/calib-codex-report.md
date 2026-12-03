@@ -6,8 +6,8 @@
 
 | 語料 | 路徑 | sessions |
 |------|------|----------|
-| A (twgs-dev) | `/home/twgs-dev/.codex/sessions/` | 254 |
-| B (peace/cookys 複本) | `/home/twgs-dev/peace-transcripts/codex-sessions/` | 778 |
+| A (twgs-dev) | `/home/<user>/.codex/sessions/` | 254 |
+| B (peace/cookys 複本) | `/home/<user>/peace-transcripts/codex-sessions/` | 778 |
 
 **每次 API call 的 context 大小** = `event_msg.token_count` → `info.last_token_usage.input_tokens`
 （含 cached；cached 是 input 的子集，不另加）。**峰值 context** = 一個 session 內所有 call 的 max input_tokens。

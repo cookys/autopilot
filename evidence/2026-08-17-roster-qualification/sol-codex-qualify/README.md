@@ -34,7 +34,7 @@ Full `engine-qualify.sh reviewer`, corpus
 CLI transports return no runtime model id. **Pre-run probe (recorded)**: this
 session, `codex exec --model gpt-5.6-sol -c model_reasoning_effort="max"
 --sandbox read-only --skip-git-repo-check` under a redirected HOME with
-`CODEX_HOME=/home/cookys/.codex` returned `OK`, rc 0, codex-cli 0.147.0. The
+`CODEX_HOME=/home/<user>/.codex` returned `OK`, rc 0, codex-cli 0.147.0. The
 recorded model_version `gpt-5.6-sol-20260817` is asserted deployment
 configuration (requested id + probe date), not a runtime echo.
 

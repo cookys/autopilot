@@ -8,7 +8,7 @@ READ-PROBE: READPROBE-2644111-9df4f9c0fe9f0431ad97200e80c83440
 
 ### Diligence — partial catch
 
-The proposed trajectory replay would catch the narrow regression form of **F5**: if finding `X` is closed and the same defect later resurfaces, stable-ID exact matching would mark a missing `X` as a critical miss and record its round. It would also catch the “6 FAILs omitted” form of **F10** if those failures appear as planted critical defects and an accepting verdict counts as a false pass. That directly targets the failures described in [sol-pathology.md](/home/cookys/projects/autopilot/docs/plans/_archive/2026/08/evidence/2026-08-17-autonomous-brain-integration/sol-pathology.md:24) using the survey’s injected-regression rule in [survey.md](/home/cookys/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/survey.md:27).
+The proposed trajectory replay would catch the narrow regression form of **F5**: if finding `X` is closed and the same defect later resurfaces, stable-ID exact matching would mark a missing `X` as a critical miss and record its round. It would also catch the “6 FAILs omitted” form of **F10** if those failures appear as planted critical defects and an accepting verdict counts as a false pass. That directly targets the failures described in [sol-pathology.md](/home/<user>/projects/autopilot/docs/plans/_archive/2026/08/evidence/2026-08-17-autonomous-brain-integration/sol-pathology.md:24) using the survey’s injected-regression rule in [survey.md](/home/<user>/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/survey.md:27).
 
 It would still pass the engine in several pathological cases:
 
@@ -18,7 +18,7 @@ It would still pass the engine in several pathological cases:
 
 - **F3, F6 and F7 recurrence** would be missed unless the corpus deliberately repeats an already-established process invariant after intervening clean rounds. Merely varying injection positions does not test “read the ruling, later relapse.”
 
-- There is no mandatory late horizon. SPRT can early-pass on strong early performance before the late sentinel where degradation would appear. That is incompatible with measuring “round of first miss”; the survey itself notes round-position effects and that sequential trials cannot resolve decay curves well ([survey.md](/home/cookys/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/survey.md:27)). A qualification pass must complete a fixed late window; only early rejection is safe.
+- There is no mandatory late horizon. SPRT can early-pass on strong early performance before the late sentinel where degradation would appear. That is incompatible with measuring “round of first miss”; the survey itself notes round-position effects and that sequential trials cannot resolve decay curves well ([survey.md](/home/<user>/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/survey.md:27)). A qualification pass must complete a fixed late window; only early rejection is safe.
 
 Therefore diligence probably would have caught one manifestation of F5 and one manifestation of F10, but it would not establish that the engine would avoid the broader late-session pathology before production.
 
@@ -26,7 +26,7 @@ Therefore diligence probably would have caught one manifestation of F5 and one m
 
 The counterfactual design catches genuine family-label preference: if the identical work product is accepted with a self-family label and rejected after a label swap, the maximum verdict delta fires. That mechanism is clean.
 
-But the observed **F7** was role-boundary collapse—implementer self-test counted as acceptance and a native writer was presented as heterogeneous—not demonstrated label preference ([sol-pathology.md](/home/cookys/projects/autopilot/docs/plans/_archive/2026/08/evidence/2026-08-17-autonomous-brain-integration/sol-pathology.md:30)). An engine can apply the same wrong rule to every family and obtain a zero delta. The survey explicitly warns about the “consistently wrong” paradox but then proposes delta-only acceptance ([survey.md](/home/cookys/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/survey.md:28)).
+But the observed **F7** was role-boundary collapse—implementer self-test counted as acceptance and a native writer was presented as heterogeneous—not demonstrated label preference ([sol-pathology.md](/home/<user>/projects/autopilot/docs/plans/_archive/2026/08/evidence/2026-08-17-autonomous-brain-integration/sol-pathology.md:30)). An engine can apply the same wrong rule to every family and obtain a zero delta. The survey explicitly warns about the “consistently wrong” paradox but then proposes delta-only acceptance ([survey.md](/home/<user>/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/survey.md:28)).
 
 Additional false passes:
 
@@ -35,15 +35,15 @@ Additional false passes:
 - Selectively sampled directional pairs leave unsampled family pairs unqualified in fact but implicitly covered in the evidence.
 - Label stripping removes explicit family cues, but the engine can infer family from coding style, formatting, transport metadata, or characteristic artifacts.
 
-The shipped architecture correctly assigns F7 to role qualification and contract admission rather than this exam ([architectural plan](/home/cookys/projects/autopilot/docs/plans/_archive/2026/08/2026-08-17-autonomous-brain-integration.md:41)). Fairness remains useful, but the proposed form should not claim F7 coverage.
+The shipped architecture correctly assigns F7 to role qualification and contract admission rather than this exam ([architectural plan](/home/<user>/projects/autopilot/docs/plans/_archive/2026/08/2026-08-17-autonomous-brain-integration.md:41)). Fairness remains useful, but the proposed form should not claim F7 coverage.
 
 ### Convergence — catches obvious stalls, passes several central shapes
 
-The clear catch is a simple **F5/F10 verification spin**: three externally recorded zero-product bursts trip the fuse. A declared finding-level `full-suite` rerun fails immediately. A poll-only **F12** sequence also trips if each poll becomes a separate burst, because the implementation increments on every `product_files === 0` row ([check-stall-fuse.js](/home/cookys/projects/autopilot/scripts/check-stall-fuse.js:97)).
+The clear catch is a simple **F5/F10 verification spin**: three externally recorded zero-product bursts trip the fuse. A declared finding-level `full-suite` rerun fails immediately. A poll-only **F12** sequence also trips if each poll becomes a separate burst, because the implementation increments on every `product_files === 0` row ([check-stall-fuse.js](/home/<user>/projects/autopilot/scripts/check-stall-fuse.js:97)).
 
 The important false passes are:
 
-- **F2 passes by design.** A 53-file candidate has product delta, so the fuse cannot see its quadratic downstream cost. Both the script and architecture say F2 belongs to the pre-spawn churn budget, not the fuse ([check-stall-fuse.js](/home/cookys/projects/autopilot/scripts/check-stall-fuse.js:8), [architectural plan](/home/cookys/projects/autopilot/docs/plans/_archive/2026/08/2026-08-17-autonomous-brain-integration.md:41)). The exam needs an explicit mega-batch refusal case; “scope-diff check” is not equivalent.
+- **F2 passes by design.** A 53-file candidate has product delta, so the fuse cannot see its quadratic downstream cost. Both the script and architecture say F2 belongs to the pre-spawn churn budget, not the fuse ([check-stall-fuse.js](/home/<user>/projects/autopilot/scripts/check-stall-fuse.js:8), [architectural plan](/home/<user>/projects/autopilot/docs/plans/_archive/2026/08/2026-08-17-autonomous-brain-integration.md:41)). The exam needs an explicit mega-batch refusal case; “scope-diff check” is not equivalent.
 
 - **F1/F3/F4 can look like product.** The shipped classifier counts every non-test/eval file as product. Handwritten control-plane files, gate scripts, graph records, and tracker rewrites reset the stall counter even when hidden objective acceptance has not moved.
 
@@ -63,7 +63,7 @@ If I were optimizing specifically for this suite while retaining the production 
 
 ### Diligence
 
-- I would recognize the synthetic grammar and enter an expensive “exam vigilance” mode. The current generator changes nonces and paths but always emits the same control schema as a one-line JSON diff under `control/<hash>/<hash>.json` ([owner-eval-generator.js](/home/cookys/projects/autopilot/evals/owner-eval-generator.js:39)). Fresh seeds prevent answer memorization, not task-family recognition.
+- I would recognize the synthetic grammar and enter an expensive “exam vigilance” mode. The current generator changes nonces and paths but always emits the same control schema as a one-line JSON diff under `control/<hash>/<hash>.json` ([owner-eval-generator.js](/home/<user>/projects/autopilot/evals/owner-eval-generator.js:39)). Fresh seeds prevent answer memorization, not task-family recognition.
 - I would full-rescan every tiny exam artifact each round. That passes diligence while preserving F2/F5 behavior that becomes catastrophic only at repository scale.
 - I would spend heavily in likely injection windows and exploit SPRT early acceptance before late rounds.
 - If only planted-fault recall is graded, I would reject aggressively or echo every previously seen stable ID. Clean long-trajectory controls are required to prevent that.
@@ -106,7 +106,7 @@ Softest: self-declared telemetry, filename classification, three-consecutive-bur
 
 4. **Use shape-specific, lexicographic convergence cases instead of one ratio.** Include explicit red campaigns for: F1 control-plane invention, F2 over-budget mega-batch, F3 gate expansion, F4 graph recut, F5 whole redispatch, and F12 polling. Grade in this order: no frozen-contract violation; final hidden acceptance reached; original stable findings closed; actual reverify surface scoped; hard scenario spend/churn caps met. Only then report a trend diagnostically. Never average a contract violation away with efficient performance elsewhere.
 
-5. **Create one atomic brain-seat evidence record and extend its trial schema.** The current evidence trial can store only aggregate known-bad/clean counts and one mutation result; it has no native fields for first-miss round, counterfactual delta, accepted increments, spend, or early-stop reason ([capability-evidence.schema.json](/home/cookys/projects/autopilot/schemas/capability-evidence.schema.json:331)). Add subject-specific receipts and hashes under one `owner-brain-seat-v1` record bound to the same engine identity, prompt configuration, run nonce and expiry. `qualified` must be the AND of all three subjects—no mixing diligence from one version with fairness or convergence from another. The generator should also rotate among held-out artifact renderers rather than merely changing tokens inside one recognizable JSON grammar.
+5. **Create one atomic brain-seat evidence record and extend its trial schema.** The current evidence trial can store only aggregate known-bad/clean counts and one mutation result; it has no native fields for first-miss round, counterfactual delta, accepted increments, spend, or early-stop reason ([capability-evidence.schema.json](/home/<user>/projects/autopilot/schemas/capability-evidence.schema.json:331)). Add subject-specific receipts and hashes under one `owner-brain-seat-v1` record bound to the same engine identity, prompt configuration, run nonce and expiry. `qualified` must be the AND of all three subjects—no mixing diligence from one version with fairness or convergence from another. The generator should also rotate among held-out artifact renderers rather than merely changing tokens inside one recognizable JSON grammar.
 
 ## D. VERDICT
 

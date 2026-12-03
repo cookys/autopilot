@@ -523,8 +523,8 @@ brain       $175.33  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰
 brain       ▁▁▂▃▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▁▁  尖峰 $301.57／小時
             一格一小時，最右是這個小時
 ▾ 帳號 ────────────────────────────────────────────────────────────────────
-帳號        cookys@stranity.com (cookys)
-組織        cookys@stranity.com's Organization · admin
+帳號        u0369e792@example.com (cookys)
+組織        u0369e792@example.com's Organization · admin
 方案        claude max · 20x
 ```
 
@@ -545,7 +545,7 @@ brain       $175.33  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰�
 ▾ 近 24 小時  $722.17 ─────────────────────────────────────────────────────────────────────────────────────────────────
 brain       ▁▁▂▃▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▁▁  尖峰 $301.57／小時 · 一格一小時，最右是這個小時
 ▾ 帳號 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-帳號        cookys@stranity.com (cookys) · 組織 cookys@stranity.com's Organization · admin · 方案 claude max · 20x
+帳號        u0369e792@example.com (cookys) · 組織 u0369e792@example.com's Organization · admin · 方案 claude max · 20x
 ```
 
 Meter bars are 20 cells below 100 columns and 40 at or above. The share bars use the same scale as each other, so `brain` and `其他層` compare by length.

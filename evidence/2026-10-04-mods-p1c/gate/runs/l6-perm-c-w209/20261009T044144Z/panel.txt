@@ -1,2 +1,0 @@
-要你決定
-等你批准：Bash: pkill -f "sleep 1500" ; echo done（等了 0 分）

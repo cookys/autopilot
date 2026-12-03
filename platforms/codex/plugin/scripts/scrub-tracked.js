@@ -30,8 +30,23 @@
  * a fixed label and an error code, plus the repo-relative path only when that
  * path itself has no hit.
  *
+ * Identity mode (--identities FILE): a forward fix for values that already
+ * reached a public branch. FILE is JSON kept OUTSIDE the repo:
+ * {"home_users":[...],"emails":[...],"email_domains":[...]}. Only a hit that names
+ * one of those identities is rewritten, in ANY tracked text file (code and tests
+ * too), to a role placeholder: /home/<user> (a shell file gets $HOME), -home-<user>-
+ * (shell: -home-$USER-), an e-mail becomes u<8 hex of sha256>@example.com.
+ * Left alone and listed in the report (file, hit count, reason; never a value):
+ * a file whose sha256 appears in another tracked file (pinned), a file whose path
+ * has a 64-hex segment, a leak-guard sha256 tree exemption, a registry (path,
+ * category) entry, --exclude PATH (repeatable, exact path or "dir/" prefix),
+ * project/backlog and .hippo (their own writers own them), evals/skill-onoff/prereg/
+ * and evals/skill-onoff/packs/ (frozen, pinned). --email-domain PATH=DOMAIN
+ * gives one file a different fake domain (a test whose subject is a non-test-looking address). Idempotent: a second run
+ * finds nothing. --report FILE writes the JSON report (counts and file names).
+ *
  * Exit: 0 dry-run or apply finished | 2 usage, git failure, bad registry, or
- *       --apply with no host list.
+ *       --apply with no host list or a bad identities file.
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -52,7 +67,7 @@ function fail(code, msg) {
 }
 
 function parseArgs(argv) {
-  const o = { apply: false, root: process.cwd(), registry: null, json: false };
+  const o = { apply: false, root: process.cwd(), registry: null, json: false, identities: null, exclude: [], report: null, emailDomain: new Map() };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') o.apply = true;
@@ -62,9 +77,24 @@ function parseArgs(argv) {
     } else if (a === '--registry') {
       o.registry = argv[++i];
       if (!o.registry) fail(2, '--registry needs a file');
+    } else if (a === '--identities') {
+      o.identities = argv[++i];
+      if (!o.identities) fail(2, '--identities needs a file');
+    } else if (a === '--exclude') {
+      const v = argv[++i];
+      if (!v) fail(2, '--exclude needs a path');
+      o.exclude.push(v);
+    } else if (a === '--email-domain') {
+      const v = argv[++i] || '';
+      const eq = v.indexOf('=');
+      if (eq < 1 || eq === v.length - 1) fail(2, '--email-domain needs PATH=DOMAIN');
+      o.emailDomain.set(v.slice(0, eq), v.slice(eq + 1));
+    } else if (a === '--report') {
+      o.report = argv[++i];
+      if (!o.report) fail(2, '--report needs a file');
     } else if (a === '--json') o.json = true;
     else if (a === '-h' || a === '--help') {
-      process.stdout.write('usage: scrub-tracked.js [--apply] [--root DIR] [--registry FILE] [--json]\n');
+      process.stdout.write('usage: scrub-tracked.js [--apply] [--root DIR] [--registry FILE] [--json] [--identities FILE [--exclude PATH]... [--email-domain PATH=DOMAIN]... [--report FILE]]\n');
       process.exit(0);
     } else fail(2, 'unknown argument');
   }
@@ -368,6 +398,223 @@ function printText(report) {
   process.stdout.write(lines.join('\n') + '\n');
 }
 
+// ---- identity mode --------------------------------------------------------
+
+const HEX64 = /(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])/g;
+const PROTECTED_PREFIXES = [
+  ['project/backlog/', 'protected: own writer'],
+  ['.hippo/', 'protected: own writer'],
+  ['evals/skill-onoff/prereg/', 'frozen: sha256-pinned prereg'],
+  ['evals/skill-onoff/packs/', 'frozen: sha256-pinned eval packs'],
+];
+
+function loadIdentities(file) {
+  let j;
+  try {
+    j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    fail(2, `identities file unusable (${e.code || 'parse'})`);
+  }
+  const arr = (k) => (Array.isArray(j && j[k]) && j[k].every((s) => typeof s === 'string' && s.trim() !== '') ? j[k] : null);
+  const homeUsers = arr('home_users');
+  const emails = arr('emails');
+  const domains = arr('email_domains');
+  if (!homeUsers || !emails || !domains) fail(2, 'identities file malformed: needs home_users, emails, email_domains as arrays of non-empty strings');
+  if (homeUsers.length + emails.length + domains.length === 0) fail(2, 'identities file is empty');
+  return {
+    homeUsers: new Set(homeUsers),
+    emails: new Set(emails.map((s) => s.toLowerCase())),
+    domains: new Set(domains.map((s) => s.toLowerCase())),
+    homeRe: homeUsers.length
+      ? homeUsers.map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+      : null,
+  };
+}
+
+function isShellLike(file, text) {
+  return shellExtension(file) || hasShebang(text);
+}
+
+function fakeEmail(addr, domain) {
+  const h = crypto.createHash('sha256').update(addr.toLowerCase()).digest('hex').slice(0, 8);
+  return `u${h}@${domain || 'example.com'}`;
+}
+
+function emailIsIdentity(ids, addr) {
+  const low = addr.toLowerCase();
+  return ids.emails.has(low) || ids.domains.has(low.slice(low.lastIndexOf('@') + 1));
+}
+
+// Returns the rewritten text and per-category line sets; the matched value is never kept.
+function identityRewrite(text, ids, shell, mailDomain) {
+  const edits = []; // {index,length,repl,category}
+  if (ids.homeRe) {
+    const reHome = new RegExp(`(?<![A-Za-z0-9_.-])\\/(?:home|Users)\\/(?:${ids.homeRe})(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`, 'g');
+    const reFlat = new RegExp(`(?<![A-Za-z0-9_])-(?:home|Users)-(?:${ids.homeRe})-`, 'g');
+    let m;
+    while ((m = reHome.exec(text)) !== null) {
+      const root = m[0].startsWith('/home') ? '/home' : '/Users';
+      edits.push({ index: m.index, length: m[0].length, repl: shell ? '$HOME' : `${root}/<user>`, category: 'home_path' });
+    }
+    while ((m = reFlat.exec(text)) !== null) {
+      const root = m[0].startsWith('-home') ? '-home-' : '-Users-';
+      edits.push({ index: m.index, length: m[0].length, repl: shell ? `${root}$USER-` : `${root}<user>-`, category: 'home_path' });
+    }
+  }
+  for (const h of patterns.findAll(text, ['email'])) {
+    if (emailIsIdentity(ids, h.match)) edits.push({ index: h.index, length: h.length, repl: fakeEmail(h.match, mailDomain), category: 'email' });
+  }
+  edits.sort((a, b) => a.index - b.index || b.length - a.length);
+  const kept = [];
+  let end = -1;
+  for (const e of edits) {
+    if (e.index < end) continue;
+    kept.push(e);
+    end = e.index + e.length;
+  }
+  let out = '';
+  let pos = 0;
+  for (const e of kept) {
+    out += text.slice(pos, e.index) + e.repl;
+    pos = e.index + e.length;
+  }
+  out += text.slice(pos);
+  return { text: out, edits: kept };
+}
+
+function excludedByPath(list, file) {
+  return list.some((x) => (x.endsWith('/') ? file.startsWith(x) : file === x));
+}
+
+function runIdentityMode(o, root, exempt, treeExempt) {
+  const ids = loadIdentities(o.identities);
+  const realRoot = fs.realpathSync(root);
+  const gitDirs = [path.join(realRoot, '.git')];
+  try {
+    for (const flag of ['--absolute-git-dir', '--git-common-dir']) {
+      gitDirs.push(fs.realpathSync(path.resolve(root, git(root, ['rev-parse', flag]).toString('utf8').trim())));
+    }
+  } catch (_) { /* the .git entry above still applies */ }
+  const ctx = { realRoot, gitDirs };
+  const listed = git(root, ['ls-files', '-z', '-s']).toString('utf8').split('\0').filter(Boolean);
+  const files = [];
+  for (const rec of listed) {
+    const tab = rec.indexOf('\t');
+    if (tab < 0) continue;
+    const mode = rec.slice(0, rec.indexOf(' '));
+    const file = rec.slice(tab + 1);
+    if (!file || file.split('/').includes('..') || mode === '120000') continue;
+    files.push(file);
+  }
+  // pass 1: read every text file once; collect sha256 tokens (pinned-by map)
+  const store = new Map();
+  const shaRef = new Map(); // sha -> first file naming it
+  for (const file of files) {
+    const abs = path.join(root, file);
+    if (!insideRoot(ctx, abs)) continue;
+    let st;
+    try { st = fs.lstatSync(abs); } catch (e) { failIo(file, e.code, 'unreadable tracked file'); }
+    if (!st.isFile()) continue;
+    const buf = readTracked(abs, file);
+    if (buf.includes(0) || hasBinaryMagic(buf)) continue;
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf); } catch (_) { continue; }
+    store.set(file, { abs, buf, text, mode: st.mode });
+    if (text.length < 8 * 1024 * 1024) {
+      for (const m of text.matchAll(HEX64)) if (!shaRef.has(m[0])) shaRef.set(m[0], new Set());
+      for (const m of text.matchAll(HEX64)) shaRef.get(m[0]).add(file);
+    }
+  }
+  const rewritten = { files: new Set(), lines: new Set(), byCategory: { home_path: { files: new Set(), lines: new Set() }, email: { files: new Set(), lines: new Set() } }, byBucket: { evidence: { files: new Set(), lines: new Set() }, archive: { files: new Set(), lines: new Set() }, other: { files: new Set(), lines: new Set() } } };
+  const excluded = [];
+  const jobs = [];
+  for (const [file, rec] of store) {
+    const shell = isShellLike(file, rec.text);
+    const { text: out, edits } = identityRewrite(rec.text, ids, shell, o.emailDomain.get(file));
+    const live = edits.filter((e) => !exempt.has(`${file}\0${e.category}`));
+    if (live.length === 0) continue;
+    const lineSet = new Set(live.map((e) => lineNo(rec.text, e.index)));
+    let reason = null;
+    const prot = PROTECTED_PREFIXES.find(([p]) => file.startsWith(p));
+    if (prot) reason = prot[1];
+    else if (excludedByPath(o.exclude, file)) reason = 'explicit --exclude';
+    else if (treeExempt.has(file)) reason = 'leak-guard sha256 tree exemption';
+    else if (file.split('/').some((seg) => /^[0-9a-f]{64}$/.test(seg))) reason = 'path carries a sha256 segment';
+    else {
+      const own = crypto.createHash('sha256').update(rec.buf).digest('hex');
+      const by = shaRef.get(own);
+      if (by) {
+        const others = [...by].filter((f) => f !== file);
+        if (others.length) reason = `sha256 pinned by ${others.length} other tracked file(s)`;
+      }
+    }
+    if (reason) {
+      excluded.push({ file: safePath(file) ? file : '(path withheld)', hits: live.length, lines: lineSet.size, reason, pinned_by: reason.startsWith('sha256 pinned') ? [...shaRef.get(crypto.createHash('sha256').update(rec.buf).digest('hex'))].filter((f) => f !== file && safePath(f)).slice(0, 3) : undefined });
+      continue;
+    }
+    const b = bucketOf(file);
+    for (const e of live) {
+      const k = `${file}\0${lineNo(rec.text, e.index)}`;
+      rewritten.files.add(file);
+      rewritten.lines.add(k);
+      rewritten.byCategory[e.category].files.add(file);
+      rewritten.byCategory[e.category].lines.add(k);
+      rewritten.byBucket[b].files.add(file);
+      rewritten.byBucket[b].lines.add(k);
+    }
+    // only apply identity edits that are not registry-exempt: rebuild with those removed
+    const liveSet = new Set(live);
+    let text2 = '';
+    let pos = 0;
+    for (const e of edits) {
+      if (!liveSet.has(e)) continue;
+      text2 += rec.text.slice(pos, e.index) + e.repl;
+      pos = e.index + e.length;
+    }
+    text2 += rec.text.slice(pos);
+    jobs.push({ abs: rec.abs, file, text: text2, mode: rec.mode });
+  }
+  if (o.apply) {
+    for (const job of jobs) {
+      let still = false;
+      try { still = insideRoot(ctx, job.abs) && fs.lstatSync(job.abs).isFile(); } catch (_) { still = false; }
+      if (!still) continue;
+      if (!REPLACE_ON) continue;
+      try { writeAtomic(job.abs, job.text, job.mode); } catch (e) { failIo(job.file, e.code, 'write failed'); }
+    }
+  }
+  const sz = (x) => ({ files: x.files.size, lines: x.lines.size });
+  const report = {
+    mode: o.apply ? 'apply' : 'dry-run',
+    identity_mode: true,
+    rewritable: {
+      ...sz(rewritten),
+      by_category: { home_path: sz(rewritten.byCategory.home_path), email: sz(rewritten.byCategory.email) },
+      by_bucket: { evidence: sz(rewritten.byBucket.evidence), archive: sz(rewritten.byBucket.archive), other: sz(rewritten.byBucket.other) },
+    },
+    excluded,
+  };
+  if (o.report) fs.writeFileSync(o.report, JSON.stringify(report, null, 2) + '\n');
+  if (o.json) process.stdout.write(JSON.stringify(report) + '\n');
+  else {
+    const L = [`mode ${report.mode}`, 'identity_mode true', `rewritable_files ${report.rewritable.files}`, `rewritable_lines ${report.rewritable.lines}`];
+    for (const c of ['home_path', 'email']) L.push(`category ${c} files ${report.rewritable.by_category[c].files} lines ${report.rewritable.by_category[c].lines}`);
+    for (const b of ['evidence', 'archive', 'other']) L.push(`bucket ${b} files ${report.rewritable.by_bucket[b].files} lines ${report.rewritable.by_bucket[b].lines}`);
+    const groups = new Map();
+    for (const x of excluded) {
+      const k = x.reason.replace(/\d+ other/, 'N other');
+      const g = groups.get(k) || { files: 0, hits: 0 };
+      g.files++;
+      g.hits += x.hits;
+      groups.set(k, g);
+    }
+    for (const [k, g] of groups) L.push(`excluded files ${g.files} hits ${g.hits} (${k})`);
+    if (!o.report) L.push('(pass --report FILE for the per-file excluded list)');
+    process.stdout.write(L.join('\n') + '\n');
+  }
+  process.exit(0);
+}
+
 function main() {
   const o = parseArgs(process.argv.slice(2));
   const topRaw = git(o.root, ['rev-parse', '--show-toplevel']);
@@ -392,6 +639,7 @@ function main() {
   } catch (e) {
     fail(2, 'host list unusable');
   }
+  if (o.identities) runIdentityMode(o, root, exempt, treeExempt);
   const counts = emptyCounts();
   counts.exempt = exempt;
   counts.pending = [];

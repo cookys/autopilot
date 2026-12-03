@@ -11,6 +11,7 @@
  * Fail-open: any error -> one stderr line, exit 0, no stdout.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('promise-needs-id-guard', module);
 
 const fs = require('fs');
 const path = require('path');

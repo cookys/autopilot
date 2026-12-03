@@ -229,7 +229,7 @@ notification. Sensing is MANDATORY for `/l4 /l5 /l6`; it is observation-only
 REACTING too fast, not from seeing too little):
 
 1. **Before dispatch**, check seats and quota with `node bin/autopilot.js status` (default overview; subcommands `quota`, `roster`, `readiness`) and `node bin/autopilot.js endpoints list|which|doctor`. Then depth-0 chooses the run id + ledger path
-   (`${TMPDIR}/autopilot-dispatch-runs/<foreman-run-id>.ledger.jsonl` by
+   (`<runsDir>/<foreman-run-id>.ledger.jsonl`, directory from `scripts/lib/runtime-paths.js` `runsDir`, by
    convention), exports the foreman lineage (`AUTOPILOT_PARENT_RUN_ID=<foreman-run-id>`,
    `AUTOPILOT_ROOT_RUN_ID=<foreman-run-id>`, `AUTOPILOT_DISPATCH_DEPTH=1`), and writes both
    the foreman run-id + watcher arg into the foreman prompt. This is the outer

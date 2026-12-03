@@ -114,14 +114,8 @@ function grabSub(s, i) {
     return { inner: s.slice(i + 1, end), next: end + 1 };
   }
   if (s[i] === '$' && s[i + 1] === '(') {
-    let depth = 1;
-    let j = i + 2;
-    while (j < s.length && depth > 0) {
-      if (s[j] === '(') depth += 1;
-      else if (s[j] === ')') depth -= 1;
-      j += 1;
-    }
-    return { inner: s.slice(i + 2, depth === 0 ? j - 1 : j), next: j };
+    const j = matchParen(s, i + 1);
+    return j < 0 ? { inner: s.slice(i + 2), next: s.length } : { inner: s.slice(i + 2, j), next: j + 1 };
   }
   return null;
 }
@@ -190,6 +184,48 @@ function terminalCall(words) {
 // A heredoc body is text, not commands: keep the `<<EOF` line, drop everything up to its delimiter.
 function stripHeredocs(command) {
   return command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\n|$)/g, (m) => m.slice(0, m.indexOf('\n')));
+}
+
+// What the read-back checks look at: commands only. One pass drops shell comments (an unquoted `#` that starts a
+// word) and heredoc bodies, so a `<<X` written in a comment opens nothing and a body never changes quote state.
+function commandText(command) {
+  let out = '';
+  const pending = []; // heredoc delimiters whose bodies start at the next newline
+  let quote = null;
+  let wordStart = true;
+  for (let i = 0; i < command.length; i += 1) {
+    const c = command[i];
+    // Shell syntax only: unquoted, or inside a `"$( ... "` substitution.
+    if (c === '<' && command[i - 1] !== '<' && (!quote || (quote === '"' && /\$\([^()]*$/.test(out)))) {
+      const m = /^<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(command.slice(i, i + 200));
+      if (m) pending.push(m[2]);
+    }
+    if (c === '\n' && pending.length) {
+      let at = i;
+      for (const word of pending.splice(0)) {
+        const end = new RegExp(`\\n[ \\t]*${word}(?=\\n|$)`).exec(command.slice(at));
+        if (end) at += end.index + end[0].length;
+      }
+      if (at > i) { i = at - 1; continue; }
+    }
+    if (c === '\\' && quote !== "'") {
+      out += c + (command[i + 1] || '');
+      if (command[i + 1] !== '\n') wordStart = false;
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === '#' && wordStart) {
+      while (i + 1 < command.length && command[i + 1] !== '\n') i += 1;
+      continue;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    }
+    wordStart = !quote && /[\s;|&()]/.test(c);
+    out += c;
+  }
+  return out;
 }
 
 function scan(command, ctx, found) {
@@ -339,20 +375,166 @@ const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&
 
 // The script text really runs the read-back (not merely names the file), at any shell -c depth.
 function runsReadback(command) {
-  const { segs, subs } = lex(stripHeredocs(command));
+  const { segs, subs } = lex(commandText(command));
   return segs.some((s) => {
     const body = shellScriptBody(s.words);
     return isReadbackInvocation(s.words) || (body !== null && runsReadback(body));
   }) || subs.some(runsReadback);
 }
 
+// Index of the `)` that matches `(` at openIdx, respecting quotes, comments and
+// the unpaired `)` that ends a `case` pattern. -1 if it never closes.
+function matchParen(command, openIdx) {
+  let depth = 1;
+  let quote = null;
+  let j = openIdx + 1;
+  const cases = []; // paren depth at each open `case`
+  const atCommand = (at) => /(?:^|[;&|(){}\n]|\b(?:then|do|else))[ \t]*$/.test(command.slice(openIdx, at));
+  while (j < command.length && depth > 0) {
+    const c = command[j];
+    if (quote) {
+      if (quote === '"' && c === '\\') { j += 2; continue; }
+      if (c === quote) quote = null;
+      j += 1;
+      continue;
+    }
+    if (c === '\\') { j += 2; continue; }
+    if (c === "'" || c === '"') { quote = c; j += 1; continue; }
+    if (c === '#' && /[\s;|&(]/.test(command[j - 1])) {
+      while (j < command.length && command[j] !== '\n') j += 1;
+      continue;
+    }
+    const word = /[ce]/.test(c) && !/[\w$-]/.test(command[j - 1]) && /^(?:case|esac)(?![\w=-])/.exec(command.slice(j, j + 5));
+    if (word && atCommand(j)) {
+      if (word[0] === 'case') cases.push(depth); else cases.pop();
+      j += 4;
+      continue;
+    }
+    if (c === '(') depth += 1;
+    else if (c === ')' && cases[cases.length - 1] !== depth) depth -= 1;
+    if (depth > 0) j += 1;
+  }
+  return depth === 0 ? j : -1;
+}
+
+// Redirects and pipes that follow a just-closed compound, up to the next command terminator.
+// `2>&1` and a stderr-only redirect do not divert stdout. A pipe does.
+function followingDiverts(command, i) {
+  let j = i;
+  let quote = null;
+  while (j < command.length) {
+    const c = command[j];
+    if (quote) {
+      if (quote === '"' && c === '\\') { j += 2; continue; }
+      if (c === quote) quote = null;
+      j += 1;
+      continue;
+    }
+    if (c === '\\' && command[j + 1] === '\n') { j += 2; continue; }
+    if (c === "'" || c === '"') { quote = c; j += 1; continue; }
+    if (c === '\n' || c === ';') break;
+    if (c === '&' && command[j + 1] === '&') break;
+    if (c === '|' && command[j + 1] === '|') break;
+    if (c === '|') return true;
+    if (c === '&' && command[j + 1] !== '>' && command[j - 1] !== '>' && command[j - 1] !== '<') break;
+    j += 1;
+  }
+  const { segs } = lex(command.slice(i, j));
+  for (const seg of segs) if (stdoutDiverted(seg.words)) return true;
+  return false;
+}
+
+// `<(read-back)` captures that command's stdout into a pipe. A `{ ... }`, `( ... )`, `if ... fi`, `case ... esac`, or
+// `for`/`while`/`until ... done` applies a trailing `>`/`>>`/`&>` or pipe to every command
+// inside it, including the read-back. Quoted mentions of these forms are not commands.
+function readbackGroupLost(command) {
+  const n = command.length;
+  let i = 0;
+  let quote = null;
+  let cmdPos = true;
+  const stack = [];
+  const hidden = (text) => runsReadback(text) || readbackGroupLost(text) !== null;
+  const opens = { if: 'if', for: 'loop', while: 'loop', until: 'loop', case: 'case' };
+  const closes = { fi: 'if', done: 'loop', esac: 'case' };
+  while (i < n) {
+    const c = command[i];
+    if (quote) {
+      if (quote === '"' && c === '\\' && i + 1 < n) { i += 2; continue; }
+      if (c === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (c === '\\' && i + 1 < n) { i += 2; continue; }
+    if (c === "'" || c === '"') { quote = c; cmdPos = false; i += 1; continue; }
+    if (c === ' ' || c === '\t') { i += 1; continue; }
+    if (c === '\n' || c === ';') { cmdPos = true; i += 1; continue; }
+    if (c === '&' && command[i + 1] === '&') { cmdPos = true; i += 2; continue; }
+    if (c === '|' && (command[i + 1] === '|' || command[i + 1] === '&')) { cmdPos = true; i += 2; continue; }
+    if (c === '|') { cmdPos = true; i += 1; continue; }
+    if (c === '&' && command[i + 1] !== '>') { cmdPos = true; i += 1; continue; }
+    if (c === '<' && command[i + 1] === '(') {
+      const close = matchParen(command, i + 1);
+      if (close < 0) { i += 2; continue; }
+      if (hidden(command.slice(i + 2, close))) return READBACK_LOST;
+      cmdPos = false;
+      i = close + 1;
+      continue;
+    }
+    if (c === '{' && cmdPos) { stack.push({ kind: 'brace', bodyStart: i + 1 }); i += 1; continue; }
+    if (c === '}' && cmdPos && stack.length && stack[stack.length - 1].kind === 'brace') {
+      const top = stack.pop();
+      if (hidden(command.slice(top.bodyStart, i)) && followingDiverts(command, i + 1)) return READBACK_LOST;
+      cmdPos = false;
+      i += 1;
+      continue;
+    }
+    // A `( ... )` subshell takes a trailing redirect or pipe like any other compound.
+    if (c === '(' && cmdPos) { stack.push({ kind: 'paren', bodyStart: i + 1 }); i += 1; continue; }
+    if (c === ')' && stack.length && stack[stack.length - 1].kind === 'paren') {
+      const top = stack.pop();
+      if (hidden(command.slice(top.bodyStart, i)) && followingDiverts(command, i + 1)) return READBACK_LOST;
+      cmdPos = stack.length > 0 && stack[stack.length - 1].kind === 'case'; // `(pattern)` of a case arm
+      i += 1;
+      continue;
+    }
+    // The `)` that ends a case pattern starts a command.
+    if (c === ')' && stack.length && stack[stack.length - 1].kind === 'case') { cmdPos = true; i += 1; continue; }
+    if (c === '{' || c === '}' || c === '(' || c === ')' || c === '<' || c === '>') { i += 1; continue; }
+    const start = i;
+    let w = '';
+    while (i < n) {
+      const d = command[i];
+      if (d === '\\' && i + 1 < n) { w += command[i + 1]; i += 2; continue; }
+      if (d === "'" || d === '"' || d === ' ' || d === '\t' || d === '\n' || d === ';' || d === '|' || d === '&' || d === '{' || d === '}' || d === '(' || d === ')' || d === '<' || d === '>') break;
+      w += d;
+      i += 1;
+    }
+    if (i === start) { i += 1; continue; }
+    if (cmdPos && opens[w]) { stack.push({ kind: opens[w], bodyStart: w === 'case' ? start : i }); continue; }
+    if (cmdPos && closes[w] && stack.length && stack[stack.length - 1].kind === closes[w]) {
+      const top = stack.pop();
+      if (hidden(command.slice(top.bodyStart, start)) && followingDiverts(command, i)) return READBACK_LOST;
+      cmdPos = false;
+      continue;
+    }
+    if (cmdPos && (w === 'then' || w === 'do' || w === 'else' || w === 'elif')) continue;
+    if (!/^(?:&>>?|[0-9]*>>?|[0-9]*<|[0-9]*<>|<<<?)$/.test(w)) cmdPos = false;
+  }
+  return null;
+}
+
 // stdout of the read-back must land in the session. `2>&1` alone is not a diversion; a leading pipe is stdin.
 // A bash/sh/zsh/dash -c string or an eval body is scanned the same way. Redirecting or piping that outer
 // command diverts the read-back too. A shell -c of the read-back with no redirect still passes.
+// A process substitution or a redirected/piped compound (`{...}`, `if/fi`, `for`/`while`/`until ... done`)
+// diverts it even when the redirect is not on the read-back word itself.
 function readbackDiversion(command, seen = new Set()) {
   if (seen.has(command)) return null;
   seen.add(command);
-  const { segs, subs } = lex(stripHeredocs(command));
+  const text = commandText(command);
+  const grouped = readbackGroupLost(text);
+  if (grouped) return grouped;
+  const { segs, subs } = lex(text);
   for (const s of segs) {
     if (isReadbackInvocation(s.words)) {
       const readbackStdoutPiped = s.after === '|';

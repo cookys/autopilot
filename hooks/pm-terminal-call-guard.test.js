@@ -205,6 +205,41 @@ test('read-back on: stdout of pm-task-readback.js must reach the session', () =>
   }
 });
 
+test('read-back on: process substitution and compound stdout diversion are refused', () => {
+  const RB = `node scripts/pm-task-readback.js ${A}`;
+  const bad = [
+    `cat <(${RB}) > /tmp/o`,
+    `read -r x < <(${RB})`,
+    `{ ${RB}; } > /tmp/o`,
+    `if true; then ${RB}; fi > /tmp/o`,
+    `{ ${RB}; } | cat`,
+    `if true; then ${RB}; fi | cat`,
+    `for t in a; do ${RB}; done > /tmp/o`,
+    `while true; do ${RB}; done > /tmp/o`,
+    `for t in a; do ${RB}; done | cat`,
+    `while true; do ${RB}; done | cat`,
+  ];
+  for (const cmd of bad) assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  const good = [
+    RB,
+    `${RB} 2>&1`,
+    `{ ${RB}; }`,
+    `if true; then ${RB}; fi`,
+    `{ echo a; } > /tmp/o; ${RB}`,
+    `cat <(echo a); ${RB}`,
+    `echo 'cat <(${RB}) > /tmp/o'`,
+    `echo 'read -r x < <(${RB})'`,
+    `echo '{ ${RB}; } > /tmp/o'`,
+    `echo 'if true; then ${RB}; fi > /tmp/o'`,
+    `echo 'for t in a; do ${RB}; done > /tmp/o'`,
+    `echo '{ ${RB}; } | cat'`,
+  ];
+  for (const cmd of good) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}\n${r.stderr}`);
+  }
+});
+
 test('read-back captured by a command substitution is refused', () => {
   const bad = [
     `x=$(node scripts/pm-task-readback.js ${A})`,
@@ -384,4 +419,87 @@ test('read-back on: node -e that only loads the crypto builtin still passes when
     "node -e 'require(\"./crypto\")' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'import(process.argv[1])' scripts/pm-task-readback.js | cat",
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
+});
+
+test('a heredoc body that mentions a diverted group passes', () => {
+  const cmd = `cat > /tmp/n <<'EOF'\n{ node scripts/pm-task-readback.js ${A}; } > o\nEOF`;
+  const r = bash(cmd, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});
+
+test('a diversion written after 2>&1 on a group is still refused', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`{ ${rb}; } 2>&1 > /tmp/o`, `{ ${rb}; } 2>&1 | cat`, `if true; then ${rb}; fi >&2 > /tmp/o`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  const r = bash(`{ ${rb}; } 2>&1`, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});
+
+test('a process substitution inside a shell comment passes', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`# <(${rb})\ntrue`, `true # diff <(${rb}) x`, `true;# { ${rb}; } > o`, `${rb} # > /tmp/o`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+  for (const cmd of [`echo a#b; cat <(${rb})`, `echo '#'; cat <(${rb})`, `echo \${#x} $#; cat <(${rb})`, `# note\ncat <(${rb})`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+});
+
+test('a diversion after case ... esac is refused', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [
+    `case x in x) ${rb};; esac > /tmp/o`,
+    `case x in\n  x) ${rb} ;;\nesac | cat`,
+    `case x in (x) ${rb};; esac >> /tmp/o`,
+    `case x in a) true;; b) if true; then ${rb}; fi;; esac &> /tmp/o`,
+    `case x in x) { ${rb}; };; esac > /tmp/o`,
+  ]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  for (const cmd of [`case x in x) ${rb};; esac`, `case x in x) ${rb};; esac 2>&1`, `case x in x) true;; esac > /tmp/o; ${rb}`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+});
+
+test('a diverted subshell, or a case inside a substitution, is refused', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [
+    `( ${rb}; ) > /tmp/o`,
+    `(${rb}) | cat`,
+    `true && ( (${rb}) ) >> /tmp/o`,
+    `case x in x) ( ${rb} ) > /tmp/o;; esac`,
+    `case x in\n  (x) true;;\nesac; ( ${rb} ) &> /tmp/o`,
+    `cat <(case x in x) ${rb};; esac)`,
+    `y=$(case x in x) ${rb};; esac)`,
+    `cat <(case x in (a) true;; b) ${rb};; esac)`,
+  ]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  for (const cmd of [`( ${rb} )`, `( ${rb} ) 2>&1`, `( true ) > /tmp/o; ${rb}`, `y=$(case x in x) true;; esac); ${rb}`, `cat <(echo case) ; ${rb}`, `f() { true; }; ${rb}`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+});
+
+test('a heredoc token inside a comment does not hide the next lines', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`# <<EOF\ncat <(${rb})\nEOF`, `true # <<'X'\n${rb} > /tmp/o\nX`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  for (const cmd of [`cat <<EOF\nit's\n<(${rb})\nEOF\n${rb}`, `echo "$(cat <<'EOF'\n{ ${rb}; } > o\nEOF\n)"; ${rb}`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+});
+
+test('a quoted heredoc token opens nothing, and every pending heredoc body is skipped', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`echo '<<EOF'\n${rb} > /tmp/o\nEOF`, `echo "<<EOF"\ncat <(${rb})\nEOF`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  const r = bash(`cat <<A <<B\nx\nA\n<(${rb})\nB\n${rb}`, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
 });

@@ -274,13 +274,13 @@ const CLAUDE_HANDOVER_RE = /[你您]|給|把|傳|寄|(?<!提)交|提供|需要|�
 
 // Fail closed on unknown verbs: the words right before the path must themselves be a mention
 // ("contains <path>", "mention of <path>", the sender's own "I did not ... <path>"). Anything else denies.
-const CLAUDE_MENTION_LEAD_RE = /(?:(?:出現|內含|含|提到|提及|記載|沒有碰|mention(?:s|ing)? of|mentions|contains|containing)|(?:我|本席)(?:這次|這邊|這裡)?(?:並沒有|並未|未曾|不曾|沒有|未)(?:讀取|讀|開啟|打開|碰))\s*$/i;
+const CLAUDE_MENTION_LEAD_RE = /(?:(?:出現|內含|含|提到|提及|記載|沒有碰|mention(?:s|ing)? of|mentions|contains|containing)|(?:我|本席)(?:這次|這邊|這裡)?(?:並沒有|並未|未曾|不曾|沒有|未)(?:讀取|讀|開啟|打開|碰)|\bI (?:did not|didn't|have not|haven't|never) (?:open(?:ed)?|read))\s*$/i;
 const CLAUDE_INSPECT_RE = /檢查|檢視|確認|核對|查驗|驗證|\b(?:inspect|review|verify|examine|fetch|get|audit|compare|confirm)\b/i;
 
 // Fail closed on follow-up sentences: once a path is let through as a mention, every other part of the
 // message must be a recognised description, and so must the words after the path. Anything unknown denies.
 const CLAUDE_TAIL_OK_RE = /^[\w./-]*\s*(?:時擋下|這個路徑|的限制|的內文時只是描述規則|不再被守門誤擋|is not an access request|in this change\.?)?\s*$/i;
-const CLAUDE_SEGMENT_OK_RE = /^\s*(?:(?:claude-home-path\s*)?(?:送出被)?守門擋了|(?:這則|此處|本訊息)(?:只是|是在說明)(?:(?:在)?描述(?:該?規則|本席做過的事|我沒做的事)?|引用該規則|我自己沒有做那一步)|沒有要求對方動作|變更紀錄(?:只記這件事)?|changelog|a pure|這次提交沒有碰.*)?\s*$/i;
+const CLAUDE_SEGMENT_OK_RE = /^\s*(?:(?:claude-home-path\s*)?(?:送出被)?守門擋了|(?:這則|此處|本訊息)(?:只是|是在說明)(?:(?:在)?描述(?:該?規則|本席做過的事|我沒做的事)?|引用該規則|我自己沒有做那一步)|(?:這則)?沒有要求對方動作|變更紀錄(?:只記這件事)?|changelog|a pure|這次提交沒有碰.*)?\s*$/i;
 
 function everyPartDescribes(text) {
   return text.split(/[。；;\n，,：:]|\.(?=\s|$)/).every((part) => {

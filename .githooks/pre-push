@@ -351,6 +351,10 @@ has_evidence() { qc_has_evidence "$1"; }
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
   echo "$local_sha" | grep -qE "$ZERO_RE" && continue   # branch delete → nothing to gate
+  # archive/* tags are historical snapshots that never merge into a branch: exempt from this gate only
+  # (leak-guard and the outcome stage still apply).
+  __archive_tag=0
+  case "${remote_ref:-}" in refs/tags/archive/*) __archive_tag=1 ;; esac
 
   if echo "${remote_sha:-}" | grep -qE "$ZERO_RE"; then
     # new remote branch: gate the commits not already on the default remote branch.
@@ -367,7 +371,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "$(git rev-list -n1 "$range" 2>/dev/null)" ] || continue
 
   if touches_protected "$range"; then
-    if ! has_evidence "$range"; then
+    if [ "$__archive_tag" -eq 0 ] && ! has_evidence "$range"; then
       violations="${violations}  • ${local_ref:-HEAD} (${range}) touches a protected path with no QC-Verdict evidence\n"
     fi
     if [ "$OUTCOME" != "off" ]; then

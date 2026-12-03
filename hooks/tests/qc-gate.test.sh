@@ -119,4 +119,18 @@ assert_eq "$EX" "0" "hook: resolver missing -> degrade open exit 0"
 assert_contains "$OUT" "qc-gate: WARNING resolver" "hook: resolver missing -> stderr warning"
 mv "$SBX/scripts/resolve-qc-gate.sh.off" "$SBX/scripts/resolve-qc-gate.sh"
 
+# T11: archive/* tag push is exempt from this gate only (historical snapshot, never merges);
+# a normal tag or branch push of the same range is still blocked.
+run_ref() { # <remote_ref> <local_sha> <remote_sha> <config>
+  echo "$1 $2 $1 $3" | ( cd "$SBX" && QC_GATE_CONFIG_OVERRIDE="$4" bash .githooks/pre-push 2>&1 )
+}
+OUT="$(run_ref refs/tags/archive/fix/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: archive tag push touching protected path, no trailer → exit 0"
+assert_not_contains "$OUT" "without review evidence" "hook: archive tag push not blocked by qc-gate"
+OUT="$(run_ref refs/tags/v1 "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "1" "hook: normal tag push same range → still exit 1"
+assert_contains "$OUT" "without review evidence" "hook: normal tag push still prints banner"
+OUT="$(run_ref refs/heads/archive/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "1" "hook: branch named archive/x is not exempt"
+
 finalize_test

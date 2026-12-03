@@ -233,6 +233,12 @@ __ts_inplace_wrap() {
   ts_guard_before "$REPO_ROOT" "$TS_GUARD_STATE"
 }
 
+# Outer run only. Inner snapshots set AUTOPILOT_TEST_SNAPSHOT_ROOT and skip.
+# Fixture repos that copy this runner without dispatch-hetero.sh skip too.
+if [ -z "${AUTOPILOT_TEST_SNAPSHOT_ROOT:-}" ] && [ -f "$REPO_ROOT/$SCRIPTS_DIR_REL/dispatch-hetero.sh" ]; then
+  bash "$REPO_ROOT/$SCRIPTS_DIR_REL/dispatch-hetero.sh" --wait-bench-window || exit $?
+fi
+
 # G3: inner / opt-out / missing rsync / outer snapshot. Snapshot is default for
 # every run, including --parallel; original argv is passed through unchanged.
 if [ -n "${AUTOPILOT_TEST_SNAPSHOT_ROOT:-}" ]; then

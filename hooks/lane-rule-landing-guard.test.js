@@ -31,13 +31,13 @@ const noPhrase = mkRepo('laneA3', 'CLAUDE.md', '# a\n- 別的\n');
 const MAP = path.join(TMP, 'map.json');
 fs.writeFileSync(MAP, JSON.stringify({ lanea: laneA.dir, laneb: laneB.dir, lanea2: unrelated.dir, lanea3: noPhrase.dir }));
 
-// fake fleet: serves task fixtures by id from a dir; unknown id -> "not found"; id TIMEOUT0... -> exit 3 other error
+// fake fleet: serves task fixtures by id from a dir; unknown id -> verbatim real fleet two-line stderr; id TIMEOUT0... -> exit 3 other error
 const FIX = path.join(TMP, 'fix'); fs.mkdirSync(FIX);
 const FLEET = path.join(TMP, 'fleet');
 fs.writeFileSync(FLEET, `#!/usr/bin/env node
 const fs=require('fs');const id=process.argv[4];const f=${JSON.stringify(FIX)}+'/'+id+'.json';
 if(id===${JSON.stringify(fakeId(99))}){console.error('connection reset');process.exit(3);}
-if(!fs.existsSync(f)){console.error('task not found');process.exit(1);}
+if(!fs.existsSync(f)){console.error("no task '"+id+"' in this courier's table or at the hub");console.error('finished tasks older than 3 days are archived: add --archive to search them');process.exit(1);}
 process.stdout.write(fs.readFileSync(f,'utf8'));
 `, { mode: 0o755 });
 function putTask(n, over) { const t = showFixture({ task_id: fakeId(n), ...over, assignee_addr: `ns/c/${over.assignee}` }); fs.writeFileSync(path.join(FIX, `${t.task_id}.json`), JSON.stringify(t)); return t.task_id; }
@@ -92,6 +92,12 @@ test('正向與反向：task 落地', () => {
   assert.ok(blocked(write(memo(L(`task:${doneTask}`)))), '終態單');
   assert.ok(blocked(write(memo(L(`task:${fakeId(50)}`)))), '不存在的單');
   assert.ok(blocked(write(memo(L('task:short')))), '格式不對');
+});
+
+test('task: 落地指向不存在 26 碼單號要擋（真 fleet stderr 兩行）', () => {
+  const r = write(memo(L(`task:${fakeId(77)}`)));
+  assert.ok(blocked(r), r.stderr);
+  assert.ok(!/fail-open|逾時/.test(r.stderr), r.stderr);
 });
 
 test('fleet show 逾時／其他錯誤 -> fail-open 並寫稽核列', () => {

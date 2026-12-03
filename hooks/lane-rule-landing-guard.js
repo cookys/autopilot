@@ -38,7 +38,7 @@ function realShowTask(id, env) {
   const err = String(r.stderr || '');
   if (r.error || r.status !== 0) {
     const why = String((r.error && r.error.message) || err || 'show failed').replace(/\s+/g, ' ').slice(0, 180);
-    return { ok: false, notFound: /not found/i.test(err), why: why };
+    return { ok: false, notFound: /not found|no task '|archived/i.test(err), why: why };
   }
   try { return { ok: true, task: JSON.parse(r.stdout || '{}') }; }
   catch (e) { return { ok: false, notFound: false, why: 'bad json' }; }

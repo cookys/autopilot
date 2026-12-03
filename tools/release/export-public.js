@@ -287,10 +287,16 @@ function decodeJsString(raw) {
     if (n === 'u' && raw[i + 1] === '{') {
       const end = raw.indexOf('}', i + 2);
       const hex = end < 0 ? '' : raw.slice(i + 2, end);
-      if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
-        out += String.fromCodePoint(parseInt(hex, 16));
-        i = end;
-        continue;
+      // JS allows any number of hex digits; only the code point is bounded.
+      // Strip leading zeros so a long digit run cannot lose precision in parseInt.
+      const significant = hex.replace(/^0+/, '') || (hex ? '0' : '');
+      if (/^[0-9a-fA-F]+$/.test(significant) && significant.length <= 6) {
+        const cp = parseInt(significant, 16);
+        if (cp <= 0x10FFFF) {
+          out += String.fromCodePoint(cp);
+          i = end;
+          continue;
+        }
       }
     }
     if (n === 'u' && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 1, i + 5))) {

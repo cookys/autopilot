@@ -9,6 +9,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('bash-test-timeout-guard', module);
 
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');

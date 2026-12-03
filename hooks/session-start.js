@@ -739,6 +739,15 @@ function run() {
       }
     } catch { /* advisory only: not a repo, no spool */ }
 
+    // 14 days of guard stats collected: write the report once and say where it is.
+    try {
+      const report = require('./_shared/hook-log.js').reportIfDue();
+      if (report) {
+        const line = `guard stats: 14-day report written to ${report}; use it to decide which guards to cut`;
+        updateNotice = updateNotice ? `${updateNotice}\n\n${line}` : line;
+      }
+    } catch { /* advisory only */ }
+
     // Any source: t2 + gap must fit under window - 33000, else compaction comes before the T2 handoff reminder (with auto-compact set T2 never asks to stop). One line, no changes made.
     // BL-0205: model ids for context_budget.per_model, in priority order: the payload's own, then the
     // statusline live file's model.id and the context-budget hook's remembered one for this session.

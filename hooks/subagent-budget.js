@@ -65,6 +65,7 @@
  * internal error => exit 0 with no stdout. This hook is its own process, separate from dispatch-model-guard.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('subagent-budget', module);
 
 const fs = require('fs');
 const path = require('path');

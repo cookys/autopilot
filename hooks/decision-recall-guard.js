@@ -16,6 +16,7 @@
 const fs = require('fs');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+require('./_shared/hook-log.js').armStats('decision-recall-guard', module);
 
 const HEADER = /^\s*\[操作員決定\]/;
 const MARK = /\[not-answered-before:\s*([^\]]*\S[^\]]*)\]/;

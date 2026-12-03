@@ -11,6 +11,7 @@
  * start with `cd`. Opt-out: AUTOPILOT_BASH_WORKDIR_PREFIX=0. Fail-open: any error -> one stderr line, exit 0.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('bash-workdir-prefix', module);
 
 const fs = require('fs');
 const path = require('path');

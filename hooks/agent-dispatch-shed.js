@@ -28,6 +28,7 @@ const { applyShedRouting } = require('./fleet-dispatch-class.js');
 const { longCallDeny } = require('./_shared/long-call.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+require('./_shared/hook-log.js').armStats('agent-dispatch-shed', module);
 
 const SHED_HIT_LINE_RE = /^Shed: hit engine=(\S+) run_id=(\S+) signal_at=(\S+)\s*$/m;
 

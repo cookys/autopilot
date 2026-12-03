@@ -66,6 +66,7 @@
  * State: ~/.autopilot/foreman-guard/<session>-<agent>.json (host-stable, not TMPDIR).
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('foreman-guard', module);
 const fs = require('fs');
 const os = require('os');
 const { configPath, readContextBudget } = require('../scripts/lib/config-path.js');

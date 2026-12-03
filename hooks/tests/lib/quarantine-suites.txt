@@ -1,0 +1,8 @@
+# Quarantined suites: kept in the repo, not run by hooks/tests/run.sh or scripts/affected-suites.js --run.
+# One repo-relative path per line; # starts a comment. AUTOPILOT_RUN_QUARANTINED=1 runs them anyway.
+# PM go 01M8XFPQE1 (2026-12-03). Remove a line when its suite is stable again.
+
+# red 2 checks on a loaded baseline, rc=0 alone (known-flaky-2026-11-27)
+hooks/tests/dispatch-hetero-target-precommit.test.sh
+# times out (rc=124 at 90s and 600s) on both base and branch; cause not established
+hooks/tests/opencode-discovery-probe.test.sh

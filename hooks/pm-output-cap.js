@@ -20,6 +20,7 @@
  * Fail-open: any error writes one stderr line and exits 0 without stdout.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('pm-output-cap', module);
 
 const crypto = require('crypto');
 const fs = require('fs');

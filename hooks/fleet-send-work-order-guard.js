@@ -35,6 +35,7 @@
  * Fail-open: any error -> one stderr line, exit 0, no stdout.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('fleet-send-work-order-guard', module);
 
 const fs = require('fs');
 const { isEnabled } = require('./_shared/opt-in');

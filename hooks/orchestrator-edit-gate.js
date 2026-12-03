@@ -27,6 +27,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('orchestrator-edit-gate', module);
 
 const fs = require('fs');
 const os = require('os');

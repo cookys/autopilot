@@ -21,6 +21,7 @@ const { scanPii, piiSummary } = require('./_shared/secret-patterns.js');
 const { secretMode } = require('./secret-output-redact.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+require('./_shared/hook-log.js').armStats('pii-read-guard', module);
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_FILES = 2000;

@@ -272,7 +272,13 @@ function accessCueNegated(text, index) {
 // Anything that addresses a receiver or moves content to someone keeps the deny, mention frame or not.
 const CLAUDE_HANDOVER_RE = /[你您]|給|把|傳|寄|交|提供|需要|一份|一下|\b(?:you|me|us|send|give|share|forward|attach|include|provide|dump|upload|post|tell|need|needs)\b/i;
 
+// Fail closed on unknown verbs: the words right before the path must themselves be a mention
+// ("contains <path>", "mention of <path>", the sender's own "I did not ... <path>"). Anything else denies.
+const CLAUDE_MENTION_LEAD_RE = /(?:(?:出現|內含|含|提到|提及|記載|沒有碰|mention(?:s|ing)? of|mentions|contains|containing)|(?:我|本席)(?:這次|這邊|這裡)?(?:並沒有|並未|未曾|不曾|沒有|未)(?:讀取|讀|開啟|打開|碰))\s*$/i;
+const CLAUDE_INSPECT_RE = /檢查|檢視|確認|核對|查驗|驗證|\b(?:inspect|review|verify|examine|fetch|get|audit|compare|confirm)\b/i;
+
 function messageAsksForAccess(text) {
+  if (CLAUDE_INSPECT_RE.test(text.replace(new RegExp(CLAUDE_HOME_RE.source, 'g'), ' '))) return true;
   if (CLAUDE_HANDOVER_RE.test(text.replace(new RegExp(CLAUDE_HOME_RE.source, 'g'), ' '))) return true;
   if (CLAUDE_ASK_RE.test(text)) return true;
   const verbRe = new RegExp(CLAUDE_ACCESS_VERB_RE.source, 'gi');
@@ -294,7 +300,8 @@ function claudePathDeny(input) {
   let live = false;
   while ((m = re.exec(text))) {
     if (pathOccurrenceNegated(text, m.index)) continue;
-    if (!clauseIsPureMention(clauseExtent(text, m.index))) return preToolDeny(CLAUDE_PATH_DENY);
+    if (!CLAUDE_MENTION_LEAD_RE.test(text.slice(clauseStart(text, m.index), m.index))
+      || !clauseIsPureMention(clauseExtent(text, m.index))) return preToolDeny(CLAUDE_PATH_DENY);
     live = true;
   }
   if (live && messageAsksForAccess(text)) return preToolDeny(CLAUDE_PATH_DENY);

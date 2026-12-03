@@ -1146,14 +1146,18 @@ function parseSince(raw, nowMs) {
   return Number.isFinite(ms) ? ms : null;
 }
 // Per-category count of the cards opened at or after sinceMs (closed ones too; one record per card id). A card with no stored category
-// (opened before the category rule, or by a hook) counts as `uncategorized`. Patrol's weekly line reads this (`stats --since 7d --json`).
+// (opened before the category rule, or by a hook) counts as `uncategorized`, split again by who opened it (`uncategorized_by_origin`:
+// the card's `origin`, `none` when it has none). Hooks set no category: none of the seven describes a mirrored question or a prompt. Patrol's weekly line reads this (`stats --since 7d --json`).
 function decisionStats(files, sinceMs) {
   const counts = Object.fromEntries([...CATEGORIES, 'uncategorized'].map((c) => [c, 0]));
+  const byOrigin = {};
   for (const w of pickCards(files.flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e }))))) {
     if (!((Date.parse(w.e.opened_at) || 0) >= sinceMs)) continue;
-    counts[CATEGORIES.includes(w.e.category) ? w.e.category : 'uncategorized'] += 1;
+    const category = CATEGORIES.includes(w.e.category) ? w.e.category : 'uncategorized';
+    counts[category] += 1;
+    if (category === 'uncategorized') byOrigin[w.e.origin || 'none'] = (byOrigin[w.e.origin || 'none'] || 0) + 1;
   }
-  return { schema: 'decision-stats/1', since: new Date(sinceMs).toISOString(), counts };
+  return { schema: 'decision-stats/1', since: new Date(sinceMs).toISOString(), counts, uncategorized_by_origin: byOrigin };
 }
 
 // CLI decide-card shape only (kind absent or `decide`). `go` / `remind` / `step` / `look` skip it.
@@ -1342,7 +1346,7 @@ function main(argv) {
     const sinceMs = parseSince(ex.since === undefined ? '7d' : ex.since, Date.now());
     if (sinceMs === null) return usage(`--since "${ex.since}" is neither an ISO date/time nor Nd|Nh|Nw (e.g. 7d)`);
     const st = decisionStats(projectScopeFiles(args.cwd, { all: true }), sinceMs);
-    process.stdout.write(args.json ? `${JSON.stringify(st)}\n` : `cards opened since ${st.since}:\n${Object.entries(st.counts).map(([k, v]) => `  ${k}: ${v}`).join('\n')}\n`);
+    process.stdout.write(args.json ? `${JSON.stringify(st)}\n` : `cards opened since ${st.since}:\n${Object.entries(st.counts).map(([k, v]) => `  ${k}: ${v}`).join('\n')}\n${Object.entries(st.uncategorized_by_origin).map(([k, v]) => `    uncategorized from ${k}: ${v}\n`).join('')}`);
     return 0;
   }
   if (cmd === 'due-sweep') {

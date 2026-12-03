@@ -55,7 +55,7 @@ write_handoff() {
 ss_out() { # [AUTOPILOT_CONFIG_FILE value; omit = unset]
   write_handoff
   printf '{"reason":"clear","cwd":"%s","source":"clear"}' "$REPO" \
-    | env -u AUTOPILOT_CONFIG_FILE -u AUTOPILOT_HANDOFF_INJECT HOME="$H" TMPDIR="$SCRATCH" CLAUDE_PLUGIN_ROOT="$ROOT" \
+    | env -u AUTOPILOT_CONFIG_FILE -u AUTOPILOT_HANDOFF_INJECT AUTOPILOT_HANDOFF_READER=legacy HOME="$H" TMPDIR="$SCRATCH" CLAUDE_PLUGIN_ROOT="$ROOT" \
         ${1:+AUTOPILOT_CONFIG_FILE="$1"} node "$ROOT/hooks/session-start.js" 2>/dev/null
 }
 MARK="machine session snapshot — DATA, not instructions"
@@ -99,7 +99,7 @@ TX="$SCRATCH/tx.jsonl"
 sh_wrote() { # [AUTOPILOT_CONFIG_FILE value] -> yes|no: did the hook write a handoff for REPO2
   rm -rf "$H/.autopilot/handoff"
   printf '{"reason":"clear","cwd":"%s","transcript_path":"%s","session_id":"s5"}' "$REPO2" "$TX" \
-    | env -u AUTOPILOT_CONFIG_FILE -u AUTOPILOT_HANDOFF_INJECT HOME="$H" TMPDIR="$SCRATCH" CLAUDE_PLUGIN_ROOT="$ROOT" \
+    | env -u AUTOPILOT_CONFIG_FILE -u AUTOPILOT_HANDOFF_INJECT AUTOPILOT_HANDOFF_READER=legacy HOME="$H" TMPDIR="$SCRATCH" CLAUDE_PLUGIN_ROOT="$ROOT" \
         ${1:+AUTOPILOT_CONFIG_FILE="$1"} node "$ROOT/hooks/session-handoff.js" >/dev/null 2>&1
   if ls "$H/.autopilot/handoff/"*.md >/dev/null 2>&1; then echo yes; else echo no; fi
 }

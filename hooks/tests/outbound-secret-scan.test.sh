@@ -173,7 +173,7 @@ git -C "$HREPO" init -q -b develop
 git -C "$HREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 printf 'Write a config. Use this token: %s\n' "$GHP" > "$TEST_TMP/hetero-leak.txt"
 rm -f "$SENTINEL"
-HT_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
+HT_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
   bash "$HETERO" --no-verify-tip --runner grok --model grok-test \
   --grok-bin "$HSTUB_DIR/grok" --prompt-file "$TEST_TMP/hetero-leak.txt" \

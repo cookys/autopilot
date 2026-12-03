@@ -387,12 +387,24 @@
 # lines are not ids (`N passed, M failed`, `test result: FAILED`,
 # `FAILED (failures=N)`), including a summary after a `FAIL [suite] `
 # prefix. Accepted only when the tip id set is non-empty,
-# the base run exited normally with the same rc, and no id occurs more
-# times on the tip than on the base. Otherwise, including no parsable ids
+# the base run exited normally with the same rc, no id occurs more
+# times on the tip than on the base, every crash signature on the tip is
+# covered by the base, and summary lines are not fewer on the tip with a
+# total failed count that is not higher. Crash signatures are ANSI-stripped
+# stdout+stderr lines matching Segmentation fault, core dumped,
+# Bus error, Illegal instruction, Floating point exception,
+# Traceback (most recent call last), panic:, panicked at, a JS `Error: `
+# or `Uncaught ` line, bash `: line N:` (command not found, syntax error,
+# or unbound variable), syntax error, Aborted, Killed, or out of memory.
+# Each signature drops volatile numbers (line, pid, address, duration) and absolute temp or worktree paths; a line
+# already parsed as a failing-case id is not a signature. Summary lines are
+# `N passed, M failed`, including after `FAIL [suite] `. A changed pass
+# count alone stays accepted. The baseline object adds "unnamed": short
+# reason strings, empty when none. Otherwise, including no parsable ids
 # or any error creating or running the base, the command stays a failure.
 # An accepted command counts as passed for tip_verify status and keeps its
 # real rc and tail. Each compared command records
-# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted}.
+# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted, unnamed}.
 # When the base worktree cannot be created, or the base run does not exit
 # normally, baseline is still recorded with base_rc null, base_reds [],
 # new_reds equal to tip_reds, accepted false, and a short error string.
@@ -4951,6 +4963,59 @@ function multisetDiff(tipIds, baseIds) {
   }
   return out;
 }
+function isCrashLine(line) {
+  if (/Segmentation fault/.test(line)) return true;
+  if (/core dumped/.test(line)) return true;
+  if (/Bus error|Illegal instruction|Floating point exception/.test(line)) return true;
+  if (/Traceback \(most recent call last\)/.test(line)) return true;
+  if (/panic:/.test(line)) return true;
+  if (/panicked at/.test(line)) return true;
+  if (/^\s*(?:\w+)?Error: /.test(line)) return true;
+  if (/^\s*Uncaught /.test(line)) return true;
+  if (/: line \d+: .*(?:command not found|syntax error|unbound variable)/.test(line)) return true;
+  if (/syntax error/.test(line)) return true;
+  if (/\bAborted\b/.test(line)) return true;
+  if (/\bKilled\b/.test(line)) return true;
+  if (/out of memory/i.test(line)) return true;
+  return false;
+}
+function normalizeSig(line) {
+  let s = String(line);
+  for (const root of [worktree, baseWt, baseTmp]) {
+    if (root) s = s.split(root).join("");
+  }
+  s = s.replace(/\/(?:private\/tmp|var\/tmp|tmp)\/\S*/g, "");
+  s = s.replace(/\/\S*worktrees?\S*/g, "");
+  // Drop only volatile numbers; other digits tell two crashes apart.
+  s = s.replace(/\bline \d+/g, "line").replace(/\b(pid|goroutine|thread) \d+/gi, "$1");
+  s = s.replace(/0x[0-9a-f]+/gi, "0x").replace(/(:\d+)+\b/g, "").replace(/\b\d+(?:\.\d+)?(?:ms|s)\b/g, "");
+  s = s.replace(/^((?:[^\s:]+: )?)\d+ (?=Segmentation|Aborted|Killed|Bus|Illegal|Floating)/, "$1");
+  return s.trim();
+}
+function crashSigs(text) {
+  const out = [];
+  for (const raw of stripAnsi(text).split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (!line || parseIds(line).length > 0 || !isCrashLine(line)) continue;
+    out.push(normalizeSig(line));
+  }
+  return out;
+}
+function summaryStats(text) {
+  let lines = 0;
+  let failed = 0;
+  for (const raw of stripAnsi(text).split("\n")) {
+    let body = raw.replace(/\r$/, "").trim();
+    if (!body) continue;
+    const pref = /^FAIL \[([^\]]+)\]\s*(.*)$/.exec(body);
+    if (pref) body = pref[2].trim();
+    const m = /^(\d+) passed, (\d+) failed\b/.exec(body);
+    if (!m) continue;
+    lines += 1;
+    failed += Number(m[2]);
+  }
+  return { lines, failed };
+}
 function normalExit(result) {
   if (!result || result.error || result.signal) return null;
   if (typeof result.status !== "number" || result.status === 124) return null;
@@ -5024,16 +5089,27 @@ function compareOnBase(cmd, tipResult, tipRc) {
   }
   const baseRc = normalExit(baseResult);
   if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
-  const tipReds = parseIds(combinedText(tipResult.stdout, tipResult.stderr));
-  const baseReds = parseIds(combinedText(baseResult.stdout, baseResult.stderr));
+  const tipText = combinedText(tipResult.stdout, tipResult.stderr);
+  const baseText = combinedText(baseResult.stdout, baseResult.stderr);
+  const tipReds = parseIds(tipText);
+  const baseReds = parseIds(baseText);
   const newReds = multisetDiff(tipReds, baseReds);
+  const unnamed = [];
+  for (const sig of multisetDiff(crashSigs(tipText), crashSigs(baseText))) {
+    unnamed.push(sig.length > 80 ? sig.slice(0, 80) : sig);
+  }
+  const tipSum = summaryStats(tipText);
+  const baseSum = summaryStats(baseText);
+  if (tipSum.lines < baseSum.lines) unnamed.push("summary lines fewer");
+  if (tipSum.failed > baseSum.failed) unnamed.push("summary failed up");
   return {
     base: baseSha,
     base_rc: baseRc,
     tip_reds: tipReds,
     base_reds: baseReds,
     new_reds: newReds,
-    accepted: tipReds.length > 0 && baseRc === tipRc && newReds.length === 0,
+    accepted: tipReds.length > 0 && baseRc === tipRc && newReds.length === 0 && unnamed.length === 0,
+    unnamed,
   };
 }
 const commands = [];

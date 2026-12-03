@@ -5,7 +5,7 @@ unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY \
   AUTOPILOT_ENDPOINTS_ENV AUTOPILOT_MINIMAX_BASE_URL MINIMAX_API_KEY
 while IFS= read -r _endpoint_var; do unset "$_endpoint_var"; done \
   < <(compgen -e | sed -n '/^AUTOPILOT_ENDPOINT_/p')
-unset _endpoint_var
+unset _endpoint_var AUTOPILOT_CN_WORK_TIER
 . "$(dirname "$0")/lib.sh"
 scrub_session_env
 
@@ -67,8 +67,15 @@ assert_file_exists "$TEST_TMP/default.spawned" "default endpoint reaches stub ru
 
 run_review cloud --endpoint glm_cloud; RC=$?
 assert_exit_code "$RC" "2" "Chinese-operated cloud GLM stays barred"
-assert_contains "$(cat "$TEST_TMP/cloud.out")$(cat "$TEST_TMP/cloud.err")" "cn_model_dispatch_barred zhipu restricted_operator_private_workdir" \
-  "cloud GLM refusal identifies restricted operator"
+assert_contains "$(cat "$TEST_TMP/cloud.out")$(cat "$TEST_TMP/cloud.err")" "cn_model_dispatch_barred zhipu restricted_operator_not_public_source" \
+  "cloud GLM refusal identifies restricted operator (undeclared work tier)"
 assert_file_absent "$TEST_TMP/cloud.spawned" "cloud GLM is refused before runner spawn"
+
+# A declared public tier still does not open a private workdir.
+AUTOPILOT_CN_WORK_TIER=T0 run_review cloud_t0 --endpoint glm_cloud; RC=$?
+assert_exit_code "$RC" "2" "cloud GLM with a declared tier stays barred from a private workdir"
+assert_contains "$(cat "$TEST_TMP/cloud_t0.out")$(cat "$TEST_TMP/cloud_t0.err")" "cn_model_dispatch_barred zhipu restricted_operator_private_workdir" \
+  "declared-tier refusal identifies the private workdir"
+assert_file_absent "$TEST_TMP/cloud_t0.spawned" "declared-tier cloud GLM is refused before runner spawn"
 
 finalize_test

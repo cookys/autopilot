@@ -122,6 +122,78 @@ function editFileOk(f) {
   if (typeof f !== 'string' || !path.isAbsolute(f) || /[*?\[\]{}$`\\\0]/.test(f)) return false;
   return f.split('/').slice(1).every((x) => x && x !== '.' && x !== '..') && !CRED_NAME.test(path.basename(f));
 }
+// The card text itself declares the scope. One line, across question and background:
+// AUTOPILOT-CLAUDE-HOME-GRANT {"option":"<chosen label>","mode":"edit|copy|usage|hooks-read","hours":N,...}
+const GRANT_MARK = 'AUTOPILOT-CLAUDE-HOME-GRANT';
+const HOURS_CAP = { edit: 24, copy: 168, usage: 168, 'hooks-read': 168 };
+function courierJson(result) {
+  if (!result || result.status !== 0) return null;
+  try {
+    const out = JSON.parse(String(result.stdout || ''));
+    return out && typeof out === 'object' && !Array.isArray(out) ? out : null;
+  } catch { return null; }
+}
+function normAbs(p) {
+  if (typeof p !== 'string' || !path.isAbsolute(p) || p.split(path.sep).includes('..')) return null;
+  return path.resolve(p);
+}
+function declarationFromCard(card) {
+  if (!card || typeof card !== 'object') return null;
+  if (typeof card.question !== 'string') return null;
+  // courier omits background on a card without one; any other non-string shape fails closed
+  if (card.background != null && typeof card.background !== 'string') return null;
+  const q = card.question;
+  const b = typeof card.background === 'string' ? card.background : '';
+  const lines = `${q}\n${b}`.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith(GRANT_MARK));
+  if (lines.length !== 1) return null;
+  const rest = lines[0].slice(GRANT_MARK.length).trim();
+  if (!rest.startsWith('{')) return null;
+  let decl;
+  try { decl = JSON.parse(rest); } catch { return null; }
+  if (!decl || typeof decl !== 'object' || Array.isArray(decl)) return null;
+  if (typeof decl.option !== 'string' || !decl.option || !Object.prototype.hasOwnProperty.call(HOURS_CAP, decl.mode)) return null;
+  if (typeof decl.hours !== 'number' || !Number.isFinite(decl.hours) || decl.hours <= 0 || decl.hours > HOURS_CAP[decl.mode]) return null;
+  const has = (k) => Object.prototype.hasOwnProperty.call(decl, k);
+  if (decl.mode === 'edit') {
+    if (!has('files') || has('items') || has('dest') || !Array.isArray(decl.files) || decl.files.some((f) => normAbs(f) == null)) return null;
+  } else if (decl.mode === 'copy') {
+    if (has('files') || !has('items') || !has('dest') || !Array.isArray(decl.items) || decl.items.some((i) => typeof i !== 'string') || normAbs(decl.dest) == null) return null;
+  } else if (has('files') || has('items') || has('dest')) return null;
+  return decl;
+}
+// Verify proves the (card, answer, sha) triple. Show's card text is what bounds mode, files, items, dest and expiry.
+function grantScopeBound(grant, verify, show) {
+  if (!verify || verify.outcome !== 'verified' || verify.card_id !== grant.card || verify.answer_id !== grant.answer) return false;
+  if (!Object.prototype.hasOwnProperty.call(verify, 'free_text')) return false;
+  if (!(verify.free_text == null || verify.free_text === '')) return false;
+  if (typeof verify.card_revision !== 'number' || !Number.isFinite(verify.card_revision)) return false;
+  if (!show || show.state !== 'answered' || !show.card || show.card.card_id !== grant.card) return false;
+  if (show.card.card_revision !== verify.card_revision) return false;
+  // Local show carries answer; a hub mirror has no answer object and binds by content sha.
+  if (show.answer) {
+    if (show.answer.card_id !== grant.card || show.answer.answer_id !== grant.answer) return false;
+    if (show.answer.card_revision !== verify.card_revision) return false;
+  } else if (show.answer_content_sha256 !== grant.content_sha256) return false;
+  const decl = declarationFromCard(show.card);
+  if (!decl || verify.option !== decl.option || decl.mode !== grant.mode) return false;
+  const answered = Date.parse(verify.answered_at);
+  if (!(answered > 0)) return false;
+  const capMs = decl.hours * 3600000;
+  if (!(Date.now() < answered + capMs)) return false;
+  if (grant.expires_at != null) {
+    const exp = Date.parse(grant.expires_at);
+    if (!(exp > Date.now()) || exp > answered + capMs) return false;
+  }
+  if (grant.mode === 'edit') {
+    const allowed = new Set(decl.files.map((f) => normAbs(f)));
+    if (!grant.files.every((f) => allowed.has(normAbs(f)))) return false;
+  }
+  if (grant.mode === 'copy') {
+    if (!grant.items.every((i) => decl.items.includes(i))) return false;
+    if (normAbs(grant.dest) !== normAbs(decl.dest)) return false;
+  }
+  return true;
+}
 // All courier-verified grants for a mode (first one only unless `all`). copy grants also need items, dest and a future expiry.
 function cardGrants(wanted = 'usage', all = false) {
   const os = require('node:os');
@@ -141,10 +213,14 @@ function cardGrants(wanted = 'usage', all = false) {
           typeof grant.dest === 'string' && path.isAbsolute(grant.dest))) continue;
       if (wanted === 'edit' && !(Array.isArray(grant.files) && grant.files.length && grant.files.every(editFileOk) &&
           Date.parse(grant.issued_at) > 0 && Date.parse(grant.expires_at) - Date.parse(grant.issued_at) <= 864e5 + 1000)) continue;
-      // Always re-verify with the courier: a grant file or its timestamp proves nothing by itself.
-      const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet',
-        ['decision', 'verify', grant.card, grant.answer, '--content-sha256', grant.content_sha256], { timeout: 3000 });
-      if (result.status !== 0) continue;
+      // Exit code alone does not authorize: the scope has to be the one line on the verified card.
+      const fleet = process.env.AUTOPILOT_FLEET_BIN || 'fleet';
+      const verify = courierJson(spawnSync(fleet,
+        ['decision', 'verify', grant.card, grant.answer, '--content-sha256', grant.content_sha256],
+        { timeout: 3000, encoding: 'utf8' }));
+      if (!verify) continue;
+      const show = courierJson(spawnSync(fleet, ['decision', 'show', grant.card, '--json'], { timeout: 3000, encoding: 'utf8' }));
+      if (!grantScopeBound(grant, verify, show)) continue;
       grant.verified_at = new Date().toISOString();
       fs.writeFileSync(file, JSON.stringify(grant), { mode: 0o600 });
       found.push(grant);

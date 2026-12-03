@@ -3,6 +3,7 @@
 # note as reserved sections: SessionStart's injection limit cuts optional sections (git, dispatches, marker) first.
 . "$(dirname "$0")/lib.sh"
 unset AUTOPILOT_SESSION_ID AUTOPILOT_FLEET_ADDRESS
+export AUTOPILOT_HANDOFF_READER=legacy   # the table section exists only on the session-file reader
 export AUTOPILOT_LIVE_DIR="$TEST_TMP/live"; mkdir -p "$AUTOPILOT_LIVE_DIR"; chmod 0700 "$AUTOPILOT_LIVE_DIR"
 HD="$TEST_TMP/handoff"; mkdir -p "$HD"
 REPO="$TEST_TMP/repo"; mkdir -p "$REPO"

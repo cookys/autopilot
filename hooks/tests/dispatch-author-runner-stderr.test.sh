@@ -33,7 +33,7 @@ for spec in "claude-native:claude-fable-5" "grok:grok-4.5"; do
   F="$TEST_TMP/fake-quota-$runner"
   make_fake "$F" 'Error: HTTP 402 Payment Required: balance exhausted, please top up' 1
   OUT="$(run_author "$runner" "$model" "$F")"
-  assert_contains "$OUT" '"status": "runner_failed"' "$runner quota: runner_failed"
+  assert_contains "$OUT" '"status": "quota_exhausted"' "$runner quota: quota_exhausted"
   assert_contains "$OUT" 'balance exhausted' "$runner quota: stderr excerpt in error"
   assert_contains "$OUT" '"transport_status": "quota"' "$runner quota: classified quota"
   RAW="$(raw_log_of "$OUT")"

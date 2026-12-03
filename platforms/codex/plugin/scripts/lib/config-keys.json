@@ -2970,6 +2970,32 @@
       "note": "Multiplier suites apply to upper-bound timing assertions. run.sh --parallel N and affected-suites --jobs N default it to N for pooled suites and 1 for the serial part; a value already in the environment wins."
     },
     {
+      "name": "AUTOPILOT_BENCH_WINDOW_MAX_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "3000",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Longest dispatch-hetero waits for a bench window to clear, in seconds. A non-number falls back to the default."
+    },
+    {
+      "name": "AUTOPILOT_BENCH_WINDOW_POLL_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "15",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds between bench window checks in dispatch-hetero. A non-number falls back to the default."
+    },
+    {
       "name": "AUTOPILOT_GATEWAY_TOKEN_DIR",
       "kind": "env",
       "audience": "internal",

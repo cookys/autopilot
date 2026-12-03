@@ -191,6 +191,38 @@ function stripHeredocs(command) {
   return command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\n|$)/g, (m) => m.slice(0, m.indexOf('\n')));
 }
 
+// Drop shell comments: an unquoted `#` that starts a word, up to the end of the line.
+function stripComments(command) {
+  let out = '';
+  let quote = null;
+  let wordStart = true;
+  for (let i = 0; i < command.length; i += 1) {
+    const c = command[i];
+    if (c === '\\' && quote !== "'") {
+      out += c + (command[i + 1] || '');
+      if (command[i + 1] !== '\n') wordStart = false;
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === '#' && wordStart) {
+      while (i + 1 < command.length && command[i + 1] !== '\n') i += 1;
+      continue;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    }
+    wordStart = !quote && /[\s;|&()]/.test(c);
+    out += c;
+  }
+  return out;
+}
+
+// What the read-back checks look at: commands only, no heredoc bodies, no comments.
+function commandText(command) {
+  return stripComments(stripHeredocs(command));
+}
+
 function scan(command, ctx, found) {
   const { segs, subs } = lex(stripHeredocs(command));
   let loop = 0;
@@ -338,7 +370,7 @@ const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&
 
 // The script text really runs the read-back (not merely names the file), at any shell -c depth.
 function runsReadback(command) {
-  const { segs, subs } = lex(stripHeredocs(command));
+  const { segs, subs } = lex(commandText(command));
   return segs.some((s) => {
     const body = shellScriptBody(s.words);
     return isReadbackInvocation(s.words) || (body !== null && runsReadback(body));
@@ -394,7 +426,7 @@ function followingDiverts(command, i) {
   return false;
 }
 
-// `<(read-back)` captures that command's stdout into a pipe. A `{ ... }`, `if ... fi`, or
+// `<(read-back)` captures that command's stdout into a pipe. A `{ ... }`, `if ... fi`, `case ... esac`, or
 // `for`/`while`/`until ... done` applies a trailing `>`/`>>`/`&>` or pipe to every command
 // inside it, including the read-back. Quoted mentions of these forms are not commands.
 function readbackGroupLost(command) {
@@ -404,8 +436,8 @@ function readbackGroupLost(command) {
   let cmdPos = true;
   const stack = [];
   const hidden = (text) => runsReadback(text) || readbackGroupLost(text) !== null;
-  const opens = { if: 'if', for: 'loop', while: 'loop', until: 'loop' };
-  const closes = { fi: 'if', done: 'loop' };
+  const opens = { if: 'if', for: 'loop', while: 'loop', until: 'loop', case: 'case' };
+  const closes = { fi: 'if', done: 'loop', esac: 'case' };
   while (i < n) {
     const c = command[i];
     if (quote) {
@@ -438,6 +470,8 @@ function readbackGroupLost(command) {
       i += 1;
       continue;
     }
+    // The `)` that ends a case pattern starts a command.
+    if (c === ')' && stack.length && stack[stack.length - 1].kind === 'case') { cmdPos = true; i += 1; continue; }
     if (c === '{' || c === '}' || c === '(' || c === ')' || c === '<' || c === '>') { i += 1; continue; }
     const start = i;
     let w = '';
@@ -449,7 +483,7 @@ function readbackGroupLost(command) {
       i += 1;
     }
     if (i === start) { i += 1; continue; }
-    if (cmdPos && opens[w]) { stack.push({ kind: opens[w], bodyStart: i }); continue; }
+    if (cmdPos && opens[w]) { stack.push({ kind: opens[w], bodyStart: w === 'case' ? start : i }); continue; }
     if (cmdPos && closes[w] && stack.length && stack[stack.length - 1].kind === closes[w]) {
       const top = stack.pop();
       if (hidden(command.slice(top.bodyStart, start)) && followingDiverts(command, i)) return READBACK_LOST;
@@ -470,9 +504,10 @@ function readbackGroupLost(command) {
 function readbackDiversion(command, seen = new Set()) {
   if (seen.has(command)) return null;
   seen.add(command);
-  const grouped = readbackGroupLost(stripHeredocs(command));
+  const text = commandText(command);
+  const grouped = readbackGroupLost(text);
   if (grouped) return grouped;
-  const { segs, subs } = lex(stripHeredocs(command));
+  const { segs, subs } = lex(text);
   for (const s of segs) {
     if (isReadbackInvocation(s.words)) {
       const readbackStdoutPiped = s.after === '|';

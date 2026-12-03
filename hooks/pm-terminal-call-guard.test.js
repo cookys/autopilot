@@ -419,3 +419,31 @@ test('a diversion written after 2>&1 on a group is still refused', () => {
   const r = bash(`{ ${rb}; } 2>&1`, { env: rbOn() });
   assert.ok(passed(r), r.stderr);
 });
+
+test('a process substitution inside a shell comment passes', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`# <(${rb})\ntrue`, `true # diff <(${rb}) x`, `true;# { ${rb}; } > o`, `${rb} # > /tmp/o`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+  for (const cmd of [`echo a#b; cat <(${rb})`, `echo '#'; cat <(${rb})`, `echo \${#x} $#; cat <(${rb})`, `# note\ncat <(${rb})`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+});
+
+test('a diversion after case ... esac is refused', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [
+    `case x in x) ${rb};; esac > /tmp/o`,
+    `case x in\n  x) ${rb} ;;\nesac | cat`,
+    `case x in (x) ${rb};; esac >> /tmp/o`,
+    `case x in a) true;; b) if true; then ${rb}; fi;; esac &> /tmp/o`,
+    `case x in x) { ${rb}; };; esac > /tmp/o`,
+  ]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  for (const cmd of [`case x in x) ${rb};; esac`, `case x in x) ${rb};; esac 2>&1`, `case x in x) true;; esac > /tmp/o; ${rb}`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+});

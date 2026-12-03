@@ -28,7 +28,7 @@
 const fs = require('fs');
 const { configPath, metricsDirOf, costsFileOf } = require('../scripts/lib/config-path.js');
 const { claudeAccount } = require('../scripts/lib/account-alias.js');
-const { fromEnv: attributionFromEnv, memberFor } = require('../scripts/lib/event-attribution.js');
+const { fromEnv: attributionFromEnv, memberFor, seatTaskFor } = require('../scripts/lib/event-attribution.js');
 const path = require('path');
 // default-on since v2.35.15 (was opt-in); opt out with AUTOPILOT_COST_TRACKER=false.
 
@@ -37,15 +37,34 @@ const { resolveTranscriptPath } = require('./transcript-reader-lib');
 
 // Seat address of this session. The whoami answer is cached per session under the private runtime dir so a Stop hook
 // does not spawn `fleet` every turn; any failure gives null (fail-open).
+function cacheFileIn(name) {
+  try {
+    const { userRuntimeBase, ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
+    const base = userRuntimeBase(process.env);
+    const ensured = base.startsWith('/tmp/') ? { ok: false } : ensurePrivateDir(base);
+    return ensured.ok ? path.join(ensured.path, name) : null;
+  } catch (_) { return null; }
+}
+
+// The seat's own open task (no rail env at top level), cached 120 s per session; null when unknown.
+function resolveSeatTask(session, member) {
+  try {
+    return seatTaskFor({
+      member,
+      sessionId: session,
+      cacheFile: cacheFileIn('cost-tracker-task-cache.json'),
+      list: () => {
+        const { spawnSync } = require('child_process');
+        const r = spawnSync(require('../scripts/lib/fleet-task.js').bin(), ['tasks', '--mine', '--json'], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
+        return r.status === 0 ? JSON.parse(r.stdout) : null;
+      },
+    });
+  } catch (_) { return null; }
+}
+
 function resolveMember(session) {
   try {
-    let cacheFile = null;
-    try {
-      const { userRuntimeBase, ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
-      const base = userRuntimeBase(process.env);
-      const ensured = base.startsWith('/tmp/') ? { ok: false } : ensurePrivateDir(base);
-      if (ensured.ok) cacheFile = path.join(ensured.path, 'cost-tracker-member-cache.json');
-    } catch (_) { cacheFile = null; }
+    const cacheFile = cacheFileIn('cost-tracker-member-cache.json');
     return memberFor({
       env: process.env,
       sessionId: session,
@@ -184,6 +203,8 @@ try {
   const attr = attributionFromEnv(process.env);
   // member: the fleet seat address that spent this (env, else cached `fleet whoami --session`); null when unresolved, never guessed.
   attr.member = resolveMember(session);
+  // fleet_task: the rail's env wins; a top-level seat session falls back to the seat's own open task.
+  if (!attr.fleet_task) attr.fleet_task = resolveSeatTask(session, attr.member);
   const rows = [...deltas, ...subDeltas].map((d) => JSON.stringify({
     ts,
     session,

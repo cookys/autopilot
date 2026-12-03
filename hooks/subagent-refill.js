@@ -53,6 +53,11 @@ function audit(sessionId, line) {
   }
 }
 
+// One JSON line per SubagentStop that reached a decision: live subagents, candidates, deficit, call and why.
+function auditDecision(sessionId, now, fields) {
+  audit(sessionId, JSON.stringify({ ts: new Date(now).toISOString(), ...fields }));
+}
+
 function readSuggested(dir, now) {
   const file = path.join(dir, 'suggested.json');
   let raw = null;
@@ -181,7 +186,8 @@ function claimStopGeneration(dir) {
 }
 
 // Re-read and write stay inside the lock, so a newer claim cannot land between them.
-function publishPendingIfCurrent(dir, token, pending, keep) {
+function publishPendingIfCurrent(dir, gen, pending, keep) {
+  let published = false;
   withStopLock(dir, () => {
     let cur = '';
     try {
@@ -189,10 +195,12 @@ function publishPendingIfCurrent(dir, token, pending, keep) {
     } catch {
       return;
     }
-    if (cur !== token) return;
-    writePending(dir, { ...pending, gen: token });
+    if (cur !== gen) return;
+    writePending(dir, { ...pending, gen });
     if (Object.keys(keep).length) writeSuggested(dir, keep);
+    published = true;
   });
+  return published;
 }
 
 function writeDelivered(dir, obj) {
@@ -243,8 +251,11 @@ function onSubagentStop(payload) {
   // Dropped up front, under the generation claim: a failed or older query must not
   // leave an earlier instruction, and must not republish over a newer conclusion.
   const dir = refillDir(sessionId);
-  const token = claimStopGeneration(dir);
-  if (!token) return;
+  const gen = claimStopGeneration(dir);
+  if (!gen) {
+    auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'lock_busy' });
+    return;
+  }
 
   const consoleRun = runFleet(bin(), ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
   if (consoleRun.error || consoleRun.status !== 0) {
@@ -268,33 +279,54 @@ function onSubagentStop(payload) {
   const member = address.slice(address.lastIndexOf('/') + 1);
   const line = doc.lines.find((row) => row && row.line_id === member);
   const seat = doc.seats.find((row) => row && row.seat === address);
-  if (!line || !seat || !Array.isArray(seat.subagents) || !Array.isArray(line.open) || !line.tasks || typeof line.tasks.running !== 'number') {
+  if (!line || !seat || !Array.isArray(seat.subagents) || !Array.isArray(line.open)) {
     audit(sessionId, 'console missing line, seat, open or subagents');
     return;
   }
 
   const { keep, recent } = readSuggested(dir, now);
-  const candidates = line.open.filter((row) => {
+  const running = seat.subagents.filter((row) => row && row.state === 'running' && row.agent_id !== agentId);
+  // Subagents carry only a free-text description, so a task counts as covered when a live one names its id.
+  const described = running.map((row) => String(row.description || '')).join('\n');
+  const tasks = line.open.filter((row) => {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) return false;
-    if (row.state !== 'open' && row.state !== 'queued') return false;
+    if (row.state !== 'open' && row.state !== 'queued' && row.state !== 'running') return false;
     if (row.waiting_on || row.blocked_on) return false;
     return true;
   });
-  const running = seat.subagents.filter((row) => row && row.state === 'running' && row.agent_id !== agentId);
-  const deficit = candidates.length + line.tasks.running - running.length;
+  const ready = (Array.isArray(line.ready) ? line.ready : [])
+    .filter((row) => row && typeof row.id === 'string' && row.id)
+    .map((row) => ({ task_id: row.id, title: row.title, kind: 'ready' }));
+  const seen = new Set();
+  const candidates = [...tasks.filter((row) => !described.includes(row.task_id)), ...ready].filter((row) => {
+    if (seen.has(row.task_id)) return false;
+    seen.add(row.task_id);
+    return true;
+  });
+  const deficit = tasks.length + ready.length - running.length;
   const pick = candidates.find((row) => !recent.has(row.task_id));
+  let decision = 'skip';
+  let reason = 'no_candidates';
+  if (candidates.length) reason = deficit > 0 ? 'already_suggested' : 'no_deficit';
   if (deficit > 0 && pick) {
-    publishPendingIfCurrent(dir, token, {
+    const published = publishPendingIfCurrent(dir, gen, {
       task_id: pick.task_id,
       title: typeof pick.title === 'string' ? pick.title : '',
       deficit,
       at_ms: now,
+      ...(pick.kind ? { kind: pick.kind } : {}),
     }, keep);
+    decision = published ? 'refill' : 'skip';
+    reason = published ? 'picked' : 'superseded';
   }
+  auditDecision(sessionId, now, { alive: running.length, candidates: candidates.length, deficit, decision, reason });
 }
 
 function textFor(pending) {
   const title = String(pending.title || '').slice(0, 80);
+  if (pending.kind === 'ready') {
+    return `子代理剛結束，本席可開工缺額 ${pending.deficit}。請立刻開下一條子代理處理 backlog READY 列 ${pending.task_id}（${title}）。`;
+  }
   return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
 }
 
@@ -396,7 +428,7 @@ function deliver(payload, event) {
       hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
     }));
   }
-  writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
+  if (pending.kind !== 'ready') writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
 }
 
 function main() {

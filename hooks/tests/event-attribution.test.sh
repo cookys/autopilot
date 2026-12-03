@@ -125,9 +125,7 @@ eq "[null,null,null,\"pool-test\",null,null]" "$(echo "$COST" | sed -n 3p)" "cos
 
 # 4b. cost.turn member (capacity AR 9: spend of seats on other hosts): env address, cached whoami, or null; never guessed
 unset FLEET_ADDRESS FLEET_MEMBER AUTOPILOT_FLEET_ADDRESS 2>/dev/null || true
-# cost-tracker refuses to cache under /tmp, so the fake runtime dir sits in /dev/shm.
-XDG_RUNTIME_DIR="$(mktemp -d /dev/shm/autopilot-test-evattr-XXXXXX)"; export XDG_RUNTIME_DIR; chmod 700 "$XDG_RUNTIME_DIR"
-trap 'rm -rf "$XDG_RUNTIME_DIR" "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
+export XDG_RUNTIME_DIR="$(mktemp -d -p /dev/shm autopilot-test-xdg-XXXXXX)"; chmod 700 "$XDG_RUNTIME_DIR"; trap 'rm -rf "$AUTOPILOT_LIVE_DIR" "$XDG_RUNTIME_DIR"; cleanup_test_tmp' EXIT
 WHO_OK="$TEST_TMP/fleet-who-ok"; printf '#!/bin/sh\n[ "$1" = whoami ] && echo "nsx/couriery/seatz--claude@sess123" && exit 0\nexit 1\n' > "$WHO_OK"; chmod +x "$WHO_OK"
 WHO_BAD="$TEST_TMP/fleet-who-bad"; printf '#!/bin/sh\nexit 2\n' > "$WHO_BAD"; chmod +x "$WHO_BAD"
 LEDGER_BAK="$LEDGER"; : > "$LEDGER"
@@ -157,7 +155,7 @@ LEDGER="$LEDGER_BAK"
 # 5. no token / email / credential-like string anywhere in what was written
 ALL="$(cat "$LEDGER" "$TEST_TMP"/runs*/*.manifest.json)"
 SECRET_RE='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}|ghp_[A-Za-z0-9]{20,}|\.credentials\.json'
-if grep -qE "$SECRET_RE" <<<"$ALL"; then fail "token/email/credential-like string in written events: $(printf '%s' "$ALL" | grep -oE "$SECRET_RE" | head -2)"; else echo "ok  no token/email-like string in manifests or costs.jsonl"; fi
+if printf '%s' "$ALL" | grep -qE "$SECRET_RE"; then fail "token/email/credential-like string in written events: $(printf '%s' "$ALL" | grep -oE "$SECRET_RE" | head -2)"; else echo "ok  no token/email-like string in manifests or costs.jsonl"; fi
 # negative control: the scan fires on a planted secret
 if printf '%s' "$ALL s""k-abcdefghijklmnopqrstuv" | grep -qE "$SECRET_RE"; then echo "ok  control: the scan sees a planted token"; else fail "scan is blind"; fi
 

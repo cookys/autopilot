@@ -269,7 +269,11 @@ function accessCueNegated(text, index) {
   return /(?:沒有|未曾|不曾|並未|並沒有|並沒|別|勿|不用|不要|不必|不需|不能|不可以|禁止|never\s+|do not\s+|don't\s+|did not\s+|didn't\s+|without\s+|not\s+)$/i.test(before);
 }
 
+// Anything that addresses a receiver or moves content to someone keeps the deny, mention frame or not.
+const CLAUDE_HANDOVER_RE = /[你您]|給|把|傳|寄|交|提供|需要|一份|一下|\b(?:you|me|us|send|give|share|forward|attach|include|provide|dump|upload|post|tell|need|needs)\b/i;
+
 function messageAsksForAccess(text) {
+  if (CLAUDE_HANDOVER_RE.test(text.replace(new RegExp(CLAUDE_HOME_RE.source, 'g'), ' '))) return true;
   if (CLAUDE_ASK_RE.test(text)) return true;
   const verbRe = new RegExp(CLAUDE_ACCESS_VERB_RE.source, 'gi');
   let m;

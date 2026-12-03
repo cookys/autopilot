@@ -1749,11 +1749,19 @@ elif [[ "$RUNNER" = "kimi" && "$KIMI_VIA_BROKER" -eq 1 ]]; then
   KIMI_TMP_REPO="$(mktemp -d -t dispatch-author-kimirepo-XXXXXX)"
   KIMI_BROKER_OUT="$(mktemp -t dispatch-author-kimiout-XXXXXX)"
   cp -a "$PWD/." "$KIMI_TMP_REPO/" 2>/dev/null || true
-  git -C "$KIMI_TMP_REPO" init -q --shared=group
+  # A linked worktree stores a gitdir pointer in .git. Leaving that copy makes
+  # init/add/commit write the caller's repository (an empty "sandbox snapshot").
+  rm -rf "$KIMI_TMP_REPO/.git"
+  # GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE / GIT_COMMON_DIR override -C.
+  kimi_broker_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+      git -C "$KIMI_TMP_REPO" "$@"
+  }
+  kimi_broker_git init -q --shared=group
   chmod -R g+rwX "$KIMI_TMP_REPO"
   chmod 2770 "$KIMI_TMP_REPO" "$KIMI_TMP_REPO/.git"
-  git -C "$KIMI_TMP_REPO" add -A
-  git -C "$KIMI_TMP_REPO" -c user.name=autopilot-dispatch -c user.email=autopilot@localhost commit -q --allow-empty -m "sandbox snapshot"
+  kimi_broker_git add -A
+  kimi_broker_git -c user.name=autopilot-dispatch -c user.email=autopilot@localhost commit -q --allow-empty -m "sandbox snapshot"
   # The broker accepts timeout_s only in 60..3600; clamp the hard cap into that window.
   KIMI_BROKER_TIMEOUT_S="$AUTHOR_HARD_S"
   [ "$KIMI_BROKER_TIMEOUT_S" -gt 3600 ] && KIMI_BROKER_TIMEOUT_S=3600
@@ -1762,7 +1770,8 @@ elif [[ "$RUNNER" = "kimi" && "$KIMI_VIA_BROKER" -eq 1 ]]; then
   set +e
   AUTHOR_TIMEOUT_START=$SECONDS
   author_watch_prepare "$RUNNER_ERR_FILE"
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$KIMI_BROKER_JS" \
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$KIMI_BROKER_JS" \
     "$KIMI_TMP_REPO" "$PROMPT_FILE" "$MODEL" "$KIMI_BROKER_TIMEOUT_S" "${AUTHOR_RUN_ID:-author-$$-$RANDOM}" "$KIMI_BROKER_OUT" kimi \
     </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
   RUNNER_EXIT=$?
@@ -1773,10 +1782,13 @@ elif [[ "$RUNNER" = "kimi" && "$KIMI_VIA_BROKER" -eq 1 ]]; then
   if [ "$RUNNER_EXIT" -eq 0 ]; then
     while IFS= read -r -d '' _kimi_rel; do
       [ -n "$_kimi_rel" ] || continue
+      case "$_kimi_rel" in
+        .git|.git/*) continue ;;
+      esac
       [ -e "$KIMI_TMP_REPO/$_kimi_rel" ] || continue
       mkdir -p "$(dirname "$PWD/$_kimi_rel")"
       cp -a "$KIMI_TMP_REPO/$_kimi_rel" "$PWD/$_kimi_rel"
-    done < <(git -C "$KIMI_TMP_REPO" status --porcelain -z | node -e '
+    done < <(kimi_broker_git status --porcelain -z | node -e '
       const e = require("fs").readFileSync(0).toString("utf8").split("\0").filter(Boolean);
       for (const x of e) { if (!x.slice(0, 2).includes("D")) process.stdout.write(x.slice(3) + "\0"); }')
   fi

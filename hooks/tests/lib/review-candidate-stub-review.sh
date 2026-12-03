@@ -9,6 +9,25 @@
 model=""
 diff=""
 spec=""
+
+# One relative path under dir. "/" stays a nested provider/model id (opencode-go/x.y).
+# "." and ".." segments are traversal and are refused (empty result).
+seat_model_file() {
+  local id="$1" dir="$2" ext="$3" seg rel=""
+  [ -n "$id" ] || return 0
+  case "$id" in
+    /*|..|../*|*/..|*/../*) return 0 ;;
+  esac
+  IFS=/ read -ra parts <<< "$id"
+  for seg in "${parts[@]}"; do
+    case "$seg" in
+      ""|.|..) return 0 ;;
+    esac
+    rel="${rel:+$rel/}$seg"
+  done
+  printf '%s\n' "$dir/$rel.$ext"
+}
+
 while [ "$#" -gt 0 ]; do
   [ "$1" = "--model" ] && model="$2"
   [ "$1" = "--diff-file" ] && diff="$2"
@@ -18,16 +37,27 @@ done
 printf '%s\n' "$model" >> "$RC_LOG"
 [ -n "${RC_FAIL_MODEL:-}" ] && [ "$model" = "$RC_FAIL_MODEL" ] && exit 3
 if [ -n "${RC_DIFF_DIR:-}" ] && [ -n "$diff" ] && [ -f "$diff" ]; then
-  cp "$diff" "$RC_DIFF_DIR/$model.diff"
+  seat_file="$(seat_model_file "$model" "$RC_DIFF_DIR" diff)"
+  if [ -n "$seat_file" ]; then
+    mkdir -p "$(dirname "$seat_file")"
+    cp "$diff" "$seat_file"
+  fi
 fi
 # BL-0146 D4: what the packet around the diff holds (tree listing, delta.diff), kept apart from
 # RC_DIFF_DIR whose every file the driver reads as a seat diff.
 if [ -n "${RC_PACKET_DIR:-}" ] && [ -n "$diff" ] && [ -f "$diff" ]; then
   pdir="$(dirname "$diff")"
   mkdir -p "$RC_PACKET_DIR"
-  if [ -d "$pdir/tree" ]; then (cd "$pdir/tree" && find . -type f | sort) > "$RC_PACKET_DIR/$model.tree"; fi
-  if [ -f "$pdir/delta.diff" ]; then cp "$pdir/delta.diff" "$RC_PACKET_DIR/$model.delta"; fi
-  if [ -f "$pdir/spec.md" ]; then cp "$pdir/spec.md" "$RC_PACKET_DIR/$model.spec"; fi
+  for ext in tree delta spec; do
+    seat_file="$(seat_model_file "$model" "$RC_PACKET_DIR" "$ext")"
+    [ -n "$seat_file" ] || continue
+    mkdir -p "$(dirname "$seat_file")"
+    case "$ext" in
+      tree) [ -d "$pdir/tree" ] && (cd "$pdir/tree" && find . -type f | sort) > "$seat_file" ;;
+      delta) [ -f "$pdir/delta.diff" ] && cp "$pdir/delta.diff" "$seat_file" ;;
+      spec) [ -f "$pdir/spec.md" ] && cp "$pdir/spec.md" "$seat_file" ;;
+    esac
+  done
 fi
 case "${RC_VERDICT:-ship}" in
   resolve|resolve_s1)

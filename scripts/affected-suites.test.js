@@ -2251,3 +2251,49 @@ test('dep-cache pruning: weak_mention/path_string outside requires, shell source
     assert.strictEqual(mentionsOutsideRequires("require('./lib/unused.js');\nconsole.log('unused');\n", 'scripts/lib/unused.js'), true);
   } finally { r.cleanup(); }
 });
+
+test('contrib (BL-0333): --json reports per changed file the suites pulled in and pulled in only by it', () => {
+  const r = makeRepo(LAYOUT);
+  try {
+    const head = r.change({ 'scripts/other.js': 'console.log("changed");\n' });
+    const one = r.select(head);
+    assert.deepStrictEqual(one.contrib, { 'scripts/other.js': { pulled: 1, sole: 1 } });
+    // two files reaching one shared suite plus one own suite: the shared suite is nobody's sole
+    const head2 = r.change({ 'scripts/lib/core.js': 'module.exports = 2;\n', 'scripts/tool.js': "const core = require('./lib/core.js');\nconsole.log(core, 2);\n" });
+    const two = r.select(head2);
+    assert.deepStrictEqual(two.contrib['scripts/lib/core.js'], { pulled: 1, sole: 0 });
+    assert.deepStrictEqual(two.contrib['scripts/tool.js'], { pulled: 1, sole: 0 });
+    assert.deepStrictEqual(two.contrib['scripts/other.js'], { pulled: 1, sole: 1 });
+  } finally { r.cleanup(); }
+});
+
+test('contrib (BL-0333): --only-glob attributes the reported suites a changed file pulled in', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'scripts/lib/x.js': 'module.exports = 1;\n',
+    'evals/ordinary.test.js': 'require("../scripts/lib/x.js");\n',
+    'evals/untouched.test.js': 'require("../scripts/other.js");\n',
+  });
+  try {
+    const head = r.change({ 'evals/ordinary.test.js': 'require("../scripts/lib/x.js"); // changed\n' });
+    const out = r.select(head, ['--only-glob', 'evals/**']);
+    assert.ok(out.suites.includes('evals/ordinary.test.js'));
+    assert.ok(out.suites.includes('evals/untouched.test.js'));
+    // counted over the suites this mode reports: the changed eval pulls itself, not the other glob match
+    assert.deepStrictEqual(out.contrib['evals/ordinary.test.js'], { pulled: 1, sole: 1 });
+  } finally { r.cleanup(); }
+});
+
+test('contrib (BL-0333): a changed file named __proto__ is not dropped', () => {
+  const files = Object.create(null);
+  Object.assign(files, LAYOUT);
+  files['__proto__'] = 'console.log(1);\n';
+  const r = makeRepo(files);
+  try {
+    const delta = Object.create(null);
+    delta['__proto__'] = 'console.log(2);\n';
+    const head = r.change(delta);
+    const out = r.select(head);
+    assert.deepStrictEqual(out.contrib['__proto__'], { pulled: 0, sole: 0 });
+  } finally { r.cleanup(); }
+});

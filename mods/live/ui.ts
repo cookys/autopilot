@@ -705,7 +705,22 @@ export function isAllowedLinkHref(raw: string): boolean {
 export function isLocalAttachPath(raw: string): boolean {
   const s = raw.trim()
   if (s === '' || /[\x00-\x1f\x7f]/.test(s)) return false
+  if (/^[^:]*[./][^:]*:end$/.test(s)) return true // `ui.ts:end` is a file, not a scheme
   return !/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+$)/.test(s)
+}
+// First local attachment a look card may open in the viewer when it has no look_target. URI schemes are skipped.
+// A trailing `:<line>` or `:end` is stripped the same way `cardAttachRows` does.
+export function firstLocalAttachTarget(attachments: readonly string[] | null | undefined): { path: string; line: number | 'end' | null } | null {
+  if (attachments == null) return null
+  for (const raw of attachments) {
+    const att = raw.trim()
+    // `ftp:12` passes isLocalAttachPath (digits read as a line number). `word:N` with no `.` or `/` cannot be told from a URI, so it is never opened here.
+    if (att === '' || !isLocalAttachPath(att) || /^[a-z][a-z0-9+-]*:(?:\d+|end)$/i.test(att)) continue
+    const lineMatch = /^(.+?):(\d+|end)$/.exec(att)
+    if (lineMatch === null) return { path: att, line: null }
+    return { path: lineMatch[1], line: lineMatch[2] === 'end' ? 'end' : Number(lineMatch[2]) }
+  }
+  return null
 }
 // Attachments (`--attach`) on a card: local file paths open in the viewer via `show:<path>[:<line>|:end]`; https / localhost URLs render as `<Link>`; other schemes are inert dim text.
 export function cardAttachRows(u: Ctx, key: string, attachments: readonly string[], o: { fact: FactId }): PaneLine[] {

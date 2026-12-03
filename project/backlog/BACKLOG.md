@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0573 -->
+<!-- next-id: BL-0575 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -570,20 +570,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: evidence/2026-10-21-discoverability-audit/README.md
 - **Context**: Detail in remaining-discoverability-entry-gaps.md. Dispatch-tree sentence withdrawn 2026-10-23: neither pilot arm opened depth0-control-loop.md; needs a SKILL.md-level change with its own eval.
 
-### Seat schema admits / and . in engine and model; audit path-building consumers
-- **Id**: BL-0291
-- **Status**: open
-- **Since**: 2026-10-24
-- **Origin**: self
-- **Problem**: 座位 schema 現在允許引擎與模型名稱含斜線和句點（oqseat 單元），所以含上層目錄的名稱也能通過檢查；所有用這些名稱組檔案路徑的使用端都需要逐一檢查。
-- **Impact**: 若某處直接把 id 拼進檔案路徑，可能寫到預期目錄之外。
-- **Trigger**: the audit can be picked up now; no merge needed
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: 2026-10-24 oqseat review (lane/oqseat, not yet on develop)
-- **Pointer**: project/backlog/seat-schema-slash-dot-path-consumers.md
-- **Context**: The widening is on lane/oqseat, not yet on develop; develop's isSafeSeatId still rejects them. Details in sidecar.
-
 ### plan-review: author-side precondition_failed burns the logical id
 - **Id**: BL-0296
 - **Status**: open
@@ -727,34 +713,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: M
 - **Source**: bltidy20 handoff list 2026-10-28; idle cap shipped ae247356e, paid-batch auth stop shipped 8183aaaf2
 - **Pointer**: project/backlog/review-seat-fault-no-auto-redispatch.md
-
-### Selection result reports each changed file's contribution
-- **Id**: BL-0333
-- **Status**: open
-- **Since**: 2026-10-29
-- **Origin**: owner
-- **Problem**: 選出幾百支套件時，看不出是哪個改動檔把它們拉進來的，也就不知道該先處理哪個。
-- **Impact**: 每次都要手動逐檔試跑才能找出灌水來源，這次調研就花了大量時間。
-- **Trigger**: 3.0.0 之後；work can start now
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: owner request 2026-10-29 (suite speed research)
-- **Pointer**: project/backlog/pre-push-suite-speed.md
-- **Context**: Contribution report: add per-file contrib to --json. Negative control: single-suite diff reports exactly 1 sole-pulled. After BL-0332.
-
-### Time assertions scale with the timing factor and host-wide process scans are prefix-scoped
-- **Id**: BL-0334
-- **Status**: open
-- **Since**: 2026-10-29
-- **Origin**: owner
-- **Problem**: 幾支測試用固定的短時間判斷（例如 2 秒內工人要啟動），機器忙的時候工人還沒起來就被判失敗；另有測試掃整台機器的程序，會看到別人的。
-- **Impact**: 2026-10-29 串行跑已紅過一次；平行下預期更多假紅（預測：負載 30+ 時牆鐘斷言串行下就已紅）。
-- **Trigger**: work can start now
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: owner request 2026-10-29 (suite speed research)
-- **Pointer**: project/backlog/pre-push-suite-speed.md
-- **Context**: Scale time asserts by test_timing_scale, prefix-scope pgrep, wait FAKE_STARTED in gate-rules R2 :133. Negative control: red under load before, green after (B3).
 
 ### Missing paths, files or tools abort or silently disable autopilot on a fresh host or after a /tmp wipe
 - **Id**: BL-0336
@@ -1347,48 +1305,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: Proposal: run leak-guard at pre-commit, or in the merge recipe, on the merge diff.
 
-### 審查派工的發現項目是一段文字不是清單
-- **Id**: BL-0440
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 審查派工回傳的結果裡，發現項目是一整段文字，不是一列一列的項目，讀的人必須自己拆開文字。
-- **Impact**: 每個下游都要自己解析同一段文字，格式一變就全部對不上。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M78BH1）
-- **Pointer**: none
-- **Context**: dispatch-review JSON: findings is a string, not an array.
-
-### 新複本預設強制模式讓異質派工無法開工
-- **Id**: BL-0442
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 新的工作複本一開始就是任務強制模式，異質派工因此過不了前置條件，要先改治理檔。把那個改動暫存起來會悄悄把強制模式又打開。
-- **Impact**: 新複本不能直接派工；暫存治理檔改動後，強制模式在不知情下恢復。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M78BH1）
-- **Pointer**: none
-- **Context**: Precondition: Mission enforce mode requires a sealed campaign strict projection. Stashing the governance-file change re-enables enforce.
-
-### agy reviewer bundle README effort label medium rejected by checkEffortLabel
-- **Id**: BL-0444
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: agy 審查包的說明檔把心力標成 medium，檢查只接受 none，等於審查包內容過期，資格流程會在這關被擋下。
-- **Impact**: agy 的審查資格流程每次都卡在這關，做不完。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: Bundle README effort label medium refused by checkEffortLabel (scripts/lib/qualification-effort-label.js); only none passes. Bundle out of date.
-
 ### GLM registry has two engine names differing only by case (glm-5.3 / GLM-5.3)
 - **Id**: BL-0446
 - **Status**: open
@@ -1416,48 +1332,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-13
 - **Pointer**: none
 - **Context**: validateBaseUrl takes https/loopback only and ignores AUTOPILOT_ENDPOINT_<X>_TRANSPORT=plaintext-private; anthropic-compatible + qwen_local fails rc=2 before any model call; cc-shim works.
-
-### Manual cc-shim dispatch lacks pre-probe and cloud fallback
-- **Id**: BL-0449
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 手動指定繞路器的審查派工沒有事前探測，也沒有備援；端點故障時要等約三分鐘才以無結論收場。
-- **Impact**: 端點壞掉時每次手動審查都白等三分鐘，結果仍是無結論。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M79W9B）
-- **Pointer**: none
-- **Context**: dispatch-review --runner cc-shim --endpoint <X>: no pre-probe, no cloud fallback; qwen down -> ~3 min to no_verdict. Add the roster reviewer's probe + one fallback.
-
-### Roster review cloud-fallback rung rejects endpoint runners, blocking GLM fallback
-- **Id**: BL-0450
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 名冊審查的雲端備援只接受雲端繞路器，用端點跑的引擎被排除在外，本地端點故障時換不上另一家引擎。
-- **Impact**: 本地審查端點故障時沒有備援可換，審查迴圈停擺。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M79WDM）
-- **Pointer**: none
-- **Context**: resolve-review-loop.sh rejects cc-shim and anthropic-compatible for the cloud-fallback rung (current rung: agyclaude); allow GLM (endpoint runner) as fallback when qwen_local is down.
-
-### Pane look-press fallback would open an https attachment as a local path
-- **Id**: BL-0451
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 面板查看按鍵在卡片沒有查看目標時，會把第一個附件當成本地路徑打開；附件若是網址就會開錯。目前走不到這條路，先加過濾。
-- **Impact**: 日後一旦走到，網址附件會被當本地檔案路徑開啟而失敗。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M7A0JM）
-- **Pointer**: none
-- **Context**: LOOK_PRESS falls back to showPath(attachments[0]) when a look card has no look_target; an https attachment would open as a path. Unreachable today; filter with isLocalAttachPath.
 
 ### LookTarget type and cleaning logic exist in three places; consolidate
 - **Id**: BL-0452
@@ -2494,4 +2368,30 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 01M8XXE63P 要求記錄；本次合併已另帶參數手動重跑，結果 pass。
+- **Pointer**: none
+
+### 審查雲端備援可能退回剛失敗端點的 DNS 別名
+- **Id**: BL-0573
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 備援端點若是用另一個主機名指向剛失敗端點的同一個公開位址，同端點檢查只比名稱與主機字串，仍會選它。
+- **Impact**: 向同一台伺服器多做一次失敗的退回後結束；位址逐一分級，不放寬守門或隱私分級，資料不會送到別的伺服器。
+- **Trigger**: 實際設定出現同一伺服器的兩個主機名時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: BL-0450 審查 fallback-host-alias（codex/gpt-6.1-terra 2026-12-03）
+- **Pointer**: none
+
+### 審查備援配置的端點等於剛失敗端點時整段不退回
+- **Id**: BL-0574
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: family_guard_select 選到的備援 rung 與失敗端點相同時，端點相等條件會否決整個選擇，不會改試下一個合格 rung。
+- **Impact**: 少一次雲端備援機會，結果是 no_verdict（失敗關閉），不會送錯端點或放寬守門。
+- **Trigger**: 手動 cc-shim 呼叫指名到已設定的備援端點且該端點不可用時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: 併 blr 批次的審查（codex/gpt-6.1-sol 2026-12-03）
 - **Pointer**: none

@@ -22,6 +22,10 @@
     "findings": {
       "type": "string"
     },
+    "findings_list": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "no_finding_proof": {
       "type": ["string", "null"]
     },

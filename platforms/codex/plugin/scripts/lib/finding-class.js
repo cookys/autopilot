@@ -293,9 +293,121 @@ function readJson(filePath, fs) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+function jsonFindingItems(parsed) {
+  if (Array.isArray(parsed)) {
+    const out = [];
+    for (const el of parsed) {
+      if (Array.isArray(el)) out.push(...jsonFindingItems(el));
+      else if (el && typeof el === 'object') out.push(JSON.stringify(el));
+      else out.push(typeof el === 'string' ? el : JSON.stringify(el));
+    }
+    return out;
+  }
+  if (parsed && typeof parsed === 'object') {
+    if (Array.isArray(parsed.findings)) return jsonFindingItems(parsed.findings);
+    return [JSON.stringify(parsed)];
+  }
+  return null;
+}
+
+function tryWholeJson(text) {
+  const trimmed = text.trim();
+  if (!isJsonLine(trimmed)) return null;
+  try {
+    return jsonFindingItems(JSON.parse(trimmed));
+  } catch (_err) {
+    return null;
+  }
+}
+
+// A new finding starts at column 0: a bullet, a numbered marker, or a
+// severity header. Indented lines are continuations. SEVERITY_HEADER allows
+// a leading marker prefix, so test the raw line, not a trimmed copy.
+function isTopLevelItemStart(line) {
+  if (/^\s/.test(line)) return false;
+  if (/^[-*+]\s+\S/.test(line)) return true;
+  if (/^\d+[.)]\s+\S/.test(line)) return true;
+  return SEVERITY_HEADER.test(line);
+}
+
+// Once a finding has a severity header, a following unindented bullet is
+// detail of that finding. A bullet that is itself a severity header (the
+// header pattern allows a leading marker) still starts the next finding.
+// Output with no severity header keeps the bullet-splits-findings rule.
+function isSeverityDetailBullet(line, severityOpen) {
+  return severityOpen && /^[-*+]\s+\S/.test(line) && !SEVERITY_HEADER.test(line);
+}
+
+function fenceChar(line) {
+  const mark = /^(`{3,}|~{3,})/.exec(line.trim());
+  return mark ? mark[1][0] : null;
+}
+
+// One string per finding. Placeholder text is an empty list. A JSON object or
+// array is one JSON.stringify per object (an array expands). Prose with no
+// marker is one item. Joining non-JSON items with newlines reproduces the input.
+function splitFindingsList(text) {
+  if (typeof text !== 'string') return [];
+  if (!text.trim() || isPlaceholderLine(text.trim())) return [];
+  const whole = tryWholeJson(text);
+  if (whole) return whole;
+
+  const lines = text.split(/\r?\n/);
+  const items = [];
+  let current = [];
+  let fence = null;
+  let severityOpen = false;
+  const hasText = (parts) => parts.some((part) => part.trim().length > 0);
+  const flush = () => {
+    if (current.length === 0) return;
+    items.push(current.join('\n'));
+    current = [];
+    severityOpen = false;
+  };
+  for (const line of lines) {
+    if (fence) {
+      current.push(line);
+      if (fenceChar(line) === fence) fence = null;
+      continue;
+    }
+    const opened = fenceChar(line);
+    if (opened) {
+      current.push(line);
+      fence = opened;
+      continue;
+    }
+    if (!/^\s/.test(line) && isJsonLine(line.trim())) {
+      try {
+        const pieces = jsonFindingItems(JSON.parse(line.trim()));
+        if (pieces) {
+          if (hasText(current)) flush();
+          else if (current.length > 0) {
+            pieces[0] = `${current.join('\n')}\n${pieces[0]}`;
+            current = [];
+          }
+          items.push(...pieces);
+          continue;
+        }
+      } catch (_err) {
+        // A brace that is not JSON stays in the prose item.
+      }
+    }
+    if (isTopLevelItemStart(line) && hasText(current) && !isSeverityDetailBullet(line, severityOpen)) flush();
+    current.push(line);
+    if (!/^\s/.test(line) && SEVERITY_HEADER.test(line)) severityOpen = true;
+  }
+  flush();
+  return items.length > 0 ? items : [text];
+}
+
 function main(argv) {
   const fs = require('fs');
   const cmd = argv[2];
+  if (cmd === 'split-findings') {
+    const text = argv[3] ? fs.readFileSync(argv[3], 'utf8') : fs.readFileSync(0, 'utf8');
+    process.stdout.write(`${JSON.stringify(splitFindingsList(text))}\n`);
+    process.exit(0);
+  }
   if (cmd === 'validate-review-text') {
     const text = argv[3] ? fs.readFileSync(argv[3], 'utf8') : fs.readFileSync(0, 'utf8');
     const result = validateReviewText(text);
@@ -315,7 +427,7 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify({ ok: true, classes: result.findings.map((f) => f.class) })}\n`);
     process.exit(0);
   }
-  process.stderr.write('usage: finding-class.js validate-review <file> | validate-review-text [file]\n');
+  process.stderr.write('usage: finding-class.js validate-review <file> | validate-review-text [file] | split-findings [file]\n');
   process.exit(2);
 }
 
@@ -324,6 +436,7 @@ module.exports = {
   sameClass,
   validateReview,
   validateReviewText,
+  splitFindingsList,
   demandsClass,
   classesOf,
   missingClassScan,

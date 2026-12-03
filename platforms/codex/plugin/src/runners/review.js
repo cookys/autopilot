@@ -32,6 +32,7 @@ const REVIEW_RESULT_OPTIONAL_FIELDS = [
   'unratified_verdict', 'frame_closed_by', 'exit_code', 'stage', 'stderr_tail',
   'implementer_family', 'fallback',
   'diff_sha256', 'head_sha',
+  'findings_list',
 ];
 const REVIEW_STATUSES = ['reviewed', 'no_verdict', 'precondition_failed'];
 const REVIEW_VERDICTS = ['SHIP-AS-IS', 'FIX-THEN-SHIP', null];
@@ -180,6 +181,12 @@ function validateReviewResult(value) {
   }
   if (typeof value.findings !== 'string') {
     throw new Error('review output JSON field findings must be a string');
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'findings_list')) {
+    if (!Array.isArray(value.findings_list)
+      || value.findings_list.some((item) => typeof item !== 'string')) {
+      throw new Error('review output JSON findings_list must be an array of strings');
+    }
   }
   if (value.no_finding_proof !== null
     && (typeof value.no_finding_proof !== 'string' || value.no_finding_proof.length === 0)) {

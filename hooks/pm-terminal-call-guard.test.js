@@ -478,3 +478,12 @@ test('a heredoc token inside a comment does not hide the next lines', () => {
     assert.ok(passed(r), `${cmd}: ${r.stderr}`);
   }
 });
+
+test('a quoted heredoc token opens nothing, and every pending heredoc body is skipped', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`echo '<<EOF'\n${rb} > /tmp/o\nEOF`, `echo "<<EOF"\ncat <(${rb})\nEOF`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  const r = bash(`cat <<A <<B\nx\nA\n<(${rb})\nB\n${rb}`, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});

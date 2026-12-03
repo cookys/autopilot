@@ -189,19 +189,23 @@ function stripHeredocs(command) {
 // word) and heredoc bodies, so a `<<X` written in a comment opens nothing and a body never changes quote state.
 function commandText(command) {
   let out = '';
-  let heredoc = null;
+  const pending = []; // heredoc delimiters whose bodies start at the next newline
   let quote = null;
   let wordStart = true;
   for (let i = 0; i < command.length; i += 1) {
     const c = command[i];
-    if (c === '<' && command[i - 1] !== '<' && !heredoc) {
+    // Shell syntax only: unquoted, or inside a `"$( ... "` substitution.
+    if (c === '<' && command[i - 1] !== '<' && (!quote || (quote === '"' && /\$\([^()]*$/.test(out)))) {
       const m = /^<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(command.slice(i, i + 200));
-      if (m) heredoc = m[2];
+      if (m) pending.push(m[2]);
     }
-    if (c === '\n' && heredoc) {
-      const end = new RegExp(`\\n[ \\t]*${heredoc}(?=\\n|$)`).exec(command.slice(i));
-      heredoc = null;
-      if (end) { i += end.index + end[0].length - 1; continue; }
+    if (c === '\n' && pending.length) {
+      let at = i;
+      for (const word of pending.splice(0)) {
+        const end = new RegExp(`\\n[ \\t]*${word}(?=\\n|$)`).exec(command.slice(at));
+        if (end) at += end.index + end[0].length;
+      }
+      if (at > i) { i = at - 1; continue; }
     }
     if (c === '\\' && quote !== "'") {
       out += c + (command[i + 1] || '');

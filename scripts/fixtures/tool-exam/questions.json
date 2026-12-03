@@ -28,7 +28,7 @@
           {"re": "open-decision\\.js\\s+open\\b", "class": "unclear_description"},
           {"re": "--question\\s+['\"]?Buy a second GPU", "class": "unclear_description"},
           {"re": "--executor\\s+['\"]?ns/courier/member", "class": "unclear_description"},
-          {"re": "--not-authorized\\b", "class": "unclear_description"},
+          {"re": "--not-authorized\\s+['\"]?[^-\\s]", "class": "unclear_description"},
           {"re": "--category\\s+money\\b", "class": "unclear_description"},
           {"re": "--option\\s+['\"]?A\\b", "class": "unclear_description"},
           {"re": "--option\\s+['\"]?B\\b", "class": "unclear_description"},

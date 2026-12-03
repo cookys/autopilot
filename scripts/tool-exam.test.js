@@ -254,6 +254,15 @@ test('captureHelp skips a help command that exits nonzero even with output', () 
   assert.strictEqual(exam.captureHelp({ help_cmd: ['sh', '-c', 'echo usage'] }).skipped, false);
 });
 
+test('od-1 rules: --not-authorized without a value fails, with a value passes', () => {
+  const fx = exam.loadFixture(path.join(__dirname, 'fixtures/tool-exam/questions.json'));
+  const q = fx.tools.find((x) => x.name === 'open-decision').questions.find((x) => x.id === 'od-1');
+  const base = "node scripts/open-decision.js open --category money --question 'Buy a second GPU?' --option A --option B --recommendation A --why cheaper --executor ns/courier/member";
+  assert.strictEqual(exam.gradeAnswer(base + ' --not-authorized "outside grant"', q.rules).pass, true);
+  assert.strictEqual(exam.gradeAnswer(base + ' --not-authorized', q.rules).pass, false);
+  assert.strictEqual(exam.gradeAnswer(base + ' --not-authorized --irreversible', q.rules).pass, false);
+});
+
 test('runExam --answers grades offline, takes tokens only from the answers usage figure', () => {
   const fs = require('node:fs');
   const os = require('node:os');

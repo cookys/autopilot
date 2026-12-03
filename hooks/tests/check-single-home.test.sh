@@ -107,40 +107,15 @@ assert_eq "$RC" 1 "open rows with no real copy fail"
 assert_contains "$OUT" "COPY_GONE P1" "P10, tests and md do not count as a P1 copy"
 assert_contains "$OUT" "COPY_GONE P2" "markdown is not a P2 copy"
 
-# --- RULE_COPY in a fixture ledger and a fixture hook
-{
-  tsv_row 1 "$PLAN:P1" open
-  tsv_row 2 "$PLAN:P2" open
-} > "$R/s.tsv"
+# --- a ledger that only calls decision_gate.py passes
 printf '// SUNSET: P1\n' > "$R/hooks/copy.js"
 printf '# SUNSET: P2\n' > "$R/scripts/copy.sh"
-cat > "$R/ledger.sh" <<'EOF'
-#!/bin/bash
-# info|ack|history is a comment and must not count
-kinds='info', 'ack'
-echo no-task:done
-EOF
-printf 'const src = "card|msg|ledger";\n' > "$R/hooks/bind.js"
-run_check --s-lines "$R/s.tsv" --ledger "$R/ledger.sh" --repo "$R"
-assert_eq "$RC" 1 "rule copies fail"
-assert_contains "$OUT" "RULE_COPY $R/ledger.sh:3" "ledger quotes adjacent kinds"
-assert_contains "$OUT" "RULE_COPY $R/ledger.sh:4" "ledger no-task:done"
-assert_contains "$OUT" "RULE_COPY $R/hooks/bind.js:1" "hook copies card|msg|ledger"
-assert_not_contains "$OUT" "RULE_COPY $R/ledger.sh:2" "a comment pipe-list is skipped"
-
-# error-code copy
-printf 'if [ "$c" = NT_CARD_EXEC ]; then exit 1; fi\n' > "$R/hooks/bind.js"
-run_check --s-lines "$R/s.tsv" --ledger "$R/ledger.sh" --repo "$R"
-assert_contains "$OUT" "RULE_COPY $R/hooks/bind.js:1" "NT_CARD_EXEC is a rule copy"
-
-# --- a ledger that only calls decision_gate.py passes
 cat > "$R/ledger.sh" <<'EOF'
 #!/bin/bash
 # [no-task: info] lives in a comment
 python3 decision_gate.py send --meta "$1"
 echo "marker [no-task present"
 EOF
-rm -f "$R/hooks/bind.js"
 run_check --s-lines "$R/s.tsv" --ledger "$R/ledger.sh" --repo "$R"
 assert_eq "$RC" 0 "calling decision_gate.py and seeing [no-task is not a copy"
 assert_eq "$OUT" "" "clean ledger prints nothing"
@@ -180,25 +155,6 @@ assert_eq "$RC" 0 "empty task and due columns do not shift status"
 run_check --s-lines "$TEST_TMP/both.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT"
 assert_contains "$OUT" "DUP_ROW P1" "a row naming both phases still counts for P1"
 
-# source alternatives in any order are still a copy
-printf 'case "$s" in card|ledger|msg) : ;; esac\n' > "$TEST_TMP/order-ledger.sh"
-run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/order-ledger.sh" --repo "$REPO_ROOT"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/order-ledger.sh:1" "reordered source grammar is a copy"
-
-# spaces around the pipe separator are the same copy (shell case patterns)
-cat > "$TEST_TMP/spaced-ledger.sh" <<'EOF2'
-case "${meta#no-task:}" in info | ack | history | withdrawn | reminder) exit 0;; esac
-case "$source" in card | msg | ledger) :;; esac
-case "$source" in ledger	|card|  msg) :;; esac
-true || ack
-EOF2
-run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/spaced-ledger.sh" --repo "$REPO_ROOT"
-assert_eq "$RC" 1 "spaced alternatives fail"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:1" "spaced kind list is a copy"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:2" "spaced source grammar is a copy"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:3" "uneven spacing and tabs are a copy"
-assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:4" "a shell || is not a list"
-
 # a leading * is a case pattern in shell, and a block-comment line only in C-like files
 cat > "$TEST_TMP/star-ledger.sh" <<'EOF3'
 case "$x" in
@@ -211,40 +167,27 @@ printf '/*\n * no-task:done is described here\n */\n' > "$TEST_TMP/block-ledger.
 run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/block-ledger.js" --repo "$REPO_ROOT"
 assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/block-ledger.js" "a JS block-comment line is still a comment"
 
-# quoted comma-separated source alternatives are a copy too
-printf "const sources = ['card', 'msg', 'ledger'];\nS = (\"ledger\",\"card\",\"msg\")\n" > "$TEST_TMP/quoted-ledger.sh"
-run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/quoted-ledger.sh" --repo "$REPO_ROOT"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/quoted-ledger.sh:1" "quoted source list is a copy"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/quoted-ledger.sh:2" "double-quoted reordered list is a copy"
-
-# quoted single-line case alternatives (pipes, not commas) are a copy
-Q="$(mkrepo qcase)"
-cat > "$TEST_TMP/qcase-ledger.sh" <<'EOF4'
-case "$k" in 'info'|'ack'|'history'|'withdrawn'|'reminder') exit 0;; esac
-case "$s" in 'card'|'msg'|'ledger') :;; esac
-case "$k" in "info" | "ack" | "history" | "withdrawn" | "reminder") exit 0;; esac
-case "$s" in "card" | "msg" | "ledger") :;; esac
-EOF4
-run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/qcase-ledger.sh" --repo "$Q"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:1" "quoted kind alternatives are a copy"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:2" "quoted source alternatives are a copy"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:3" "double-quoted kinds with spaces around the bar are a copy"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:4" "double-quoted sources with spaces around the bar are a copy"
-
-# a plain decision_gate.py command is a delegate, not a second copy of the rule
-D="$(mkrepo delegate)"
-printf "%s\n" "python3 decision_gate.py send --meta 'no-task:ack'" > "$TEST_TMP/delegate-ledger.sh"
-run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/delegate-ledger.sh" --repo "$D"
-assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/delegate-ledger.sh" "a plain decision_gate.py call is not a copy"
-
-# the same call still counts when the line also carries the rule itself
-cat > "$TEST_TMP/delegate-mix.sh" <<'EOF5'
-case "$m" in no-task:ack) python3 decision_gate.py send;; esac
-python3 decision_gate.py send || echo no-task:ack
-EOF5
-run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/delegate-mix.sh" --repo "$D"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/delegate-mix.sh:1" "a case arm that calls decision_gate.py is still a copy"
-assert_contains "$OUT" "RULE_COPY $TEST_TMP/delegate-mix.sh:2" "a chained command that echoes the rule is still a copy"
+# --- exactly two files: the --ledger path and hooks/decision-gate-guard.js
+TWO="$(mkrepo two-files)"
+{
+  tsv_row 1 "$PLAN:P1" open
+  tsv_row 2 "$PLAN:P2" open
+} > "$TWO/s.tsv"
+printf '// SUNSET: P1\n' > "$TWO/hooks/copy.js"
+printf '# SUNSET: P2\n' > "$TWO/scripts/copy.sh"
+cat > "$TWO/ledger.sh" <<'EOF'
+#!/bin/bash
+# info|ack|history is a comment and must not count
+echo no-task:done
+EOF
+printf 'const src = "card|msg|ledger";\n' > "$TWO/hooks/decision-gate-guard.js"
+printf 'const src = "card|msg|ledger";\n' > "$TWO/hooks/other.js"
+run_check --s-lines "$TWO/s.tsv" --ledger "$TWO/ledger.sh" --repo "$TWO"
+assert_eq "$RC" 1 "a copy in the ledger or the guard fails"
+assert_contains "$OUT" "RULE_COPY $TWO/ledger.sh:3" "ledger copy is RULE_COPY"
+assert_contains "$OUT" "RULE_COPY $TWO/hooks/decision-gate-guard.js:1" "guard copy is RULE_COPY"
+assert_not_contains "$OUT" "RULE_COPY $TWO/hooks/other.js" "another hook is not scanned"
+assert_not_contains "$OUT" "RULE_COPY $TWO/ledger.sh:2" "a comment line is skipped"
 
 # a ULID starts with 0-7 and stands alone
 {

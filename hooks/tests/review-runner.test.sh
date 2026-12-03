@@ -814,6 +814,65 @@ assert_contains "$SHARED_OUT" "solo_env_keys=true" "batch of one env keys match"
 assert_contains "$SHARED_OUT" "skip_launch=true" "mutated seat dir refused skipLaunch (RED at base fd4ea3a6: no skipLaunch on hash mismatch)"
 assert_contains "$SHARED_OUT" "precondition=true" "mismatch is precondition_failed"
 
+# BL-0524: a packet identity whose candidateSha is a full lowercase hex is passed as --head-sha.
+# RED before the review.js append: appended=false.
+HEAD_OUT="$(node - "$REPO_ROOT" "$PKT_REPO" "$PKT_BASE" "$PKT_CAND" "$PKT_DIFF" "$PKT_SPEC" "$PKT_STUB" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const repo = process.argv[3];
+const base = process.argv[4];
+const cand = process.argv[5];
+const diff = process.argv[6];
+const spec = process.argv[7];
+const stub = process.argv[8];
+const review = require(path.join(root, 'src', 'runners', 'review'));
+const baseArgs = [
+  '--runner', 'codex', '--model', 'gpt-5.5',
+  '--diff-file', diff, '--spec-file', spec, '--bin', stub,
+];
+function launch(args, options) {
+  const prepared = review.prepareReviewLaunch(args, {
+    scriptPath: stub,
+    blindDiscovery: true,
+    ...options,
+  });
+  if (prepared.blindCwd) fs.rmSync(prepared.blindCwd, { recursive: true, force: true });
+  return prepared.launchArgs || [];
+}
+function headValue(argv) {
+  const i = argv.indexOf('--head-sha');
+  return i < 0 ? '' : argv[i + 1];
+}
+const caller = baseArgs.slice();
+const appended = launch(caller, {
+  packet: { repo, baseSha: base, candidateSha: cand, denyExtra: [] },
+});
+const supplied = 'b'.repeat(40);
+const withFlag = [...baseArgs, '--head-sha', supplied];
+const kept = launch(withFlag, {
+  packet: { repo, baseSha: base, candidateSha: cand, denyExtra: [] },
+});
+const noPacketCaller = baseArgs.slice();
+const noPacket = launch(noPacketCaller, {});
+const refCaller = baseArgs.slice();
+const refName = launch(refCaller, {
+  packet: { repo, baseSha: base, candidateSha: 'HEAD', denyExtra: [] },
+});
+console.log(`appended=${headValue(appended) === cand && appended.filter((a) => a === '--head-sha').length === 1}`);
+console.log(`caller_untouched=${!caller.includes('--head-sha')}`);
+console.log(`not_duplicated=${kept.filter((a) => a === '--head-sha').length === 1 && headValue(kept) === supplied}`);
+console.log(`absent_no_packet=${!noPacket.includes('--head-sha') && !noPacketCaller.includes('--head-sha')}`);
+console.log(`ref_unchanged=${!refName.includes('--head-sha') && !refCaller.includes('--head-sha')}`);
+NODE
+)"
+assert_eq "0" "$?" "packet head_sha launch: $HEAD_OUT"
+assert_contains "$HEAD_OUT" "appended=true" "packet candidateSha is appended as --head-sha (RED before review.js append)"
+assert_contains "$HEAD_OUT" "caller_untouched=true" "the caller's args array is not mutated"
+assert_contains "$HEAD_OUT" "not_duplicated=true" "a caller-supplied --head-sha is kept and not duplicated"
+assert_contains "$HEAD_OUT" "absent_no_packet=true" "no packet option leaves args without --head-sha"
+assert_contains "$HEAD_OUT" "ref_unchanged=true" "a non-hex candidateSha is not passed as --head-sha"
+
 # RED at base 7f5d6ee8: no scripts/lib/review-fanout.js (ENOENT)
 FANOUT="$REPO_ROOT/scripts/lib/review-fanout.js"
 test -x "$FANOUT"

@@ -12,8 +12,8 @@
  *
  * Rewritten categories: home_path, tmp_claude_path, run_user_path, host,
  * private_ip, email. A file is rewritten only when its path has an evidence or
- * _archive directory segment, it is not a shell file (.sh/.bash/.zsh, or a
- * any "#!" first line), and its mode is not executable.
+ * _archive directory segment, its extension is a plain-text one (json, jsonl, txt, md, log, ...),
+ * it is not a shell file (.sh/.bash/.zsh, or any "#!" first line), and its mode is not executable.
  * Every other file with those hits stays byte-identical and is counted as
  * manual_code (files and lines only). Rewritable counts are exactly what
  * --apply would change. A registry (path, category) entry and a
@@ -112,7 +112,7 @@ function hasShebang(text) {
 function isHistoricalRecord(file, text, mode) {
   const bucket = bucketOf(file);
   if (bucket !== 'evidence' && bucket !== 'archive') return false;
-  if (shellExtension(file) || hasShebang(text)) return false;
+  if (shellExtension(file) || !plainTextExtension(file) || hasShebang(text)) return false;
   if ((mode & 0o111) !== 0) return false;
   return true;
 }
@@ -169,24 +169,28 @@ function addManual(counts, category, file, line) {
 
 // True when the real path of the file's parent directory is the repository root
 // or inside it. A swapped parent (a symlink to somewhere else) fails this.
-function insideRoot(realRoot, abs) {
+function insideRoot(counts, abs) {
   let dir;
   try {
     dir = fs.realpathSync(path.dirname(abs));
   } catch (_) {
     return false;
   }
-  const base = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
-  const gitDir = path.join(realRoot, '.git');
-  if (dir === gitDir || dir.startsWith(gitDir + path.sep)) return false; // never read or write Git metadata
-  return dir === realRoot || dir.startsWith(base);
+  const realRoot = counts.realRoot;
+  const under = (d, top) => d === top || d.startsWith(top.endsWith(path.sep) ? top : top + path.sep);
+  if (counts.gitDirs.some((g) => under(dir, g))) return false; // never read or write Git metadata
+  return under(dir, realRoot);
 }
 
-// Leading bytes of binary document formats that can be NUL-free; a rewrite shifts offsets and corrupts them.
-const BINARY_MAGIC = ['%PDF-', 'PK\x03\x04', '\x89PNG', 'GIF8', '\xff\xd8\xff', '%!PS', 'SQLite format 3'];
-function hasBinaryMagic(buf) {
-  const head = buf.subarray(0, 16).toString('latin1');
-  return BINARY_MAGIC.some((m) => head.startsWith(m));
+// A file is rewritten only when its extension says it is plain text. Anything else (no extension, a dotfile,
+// an image, a document, a database, any format not listed) is left byte-identical and counted as manual:
+// a replacement changes byte counts, which corrupts formats that carry offsets or lengths.
+const TEXT_EXT = new Set(['json', 'jsonl', 'txt', 'md', 'log', 'out', 'err', 'exit', 'stdout', 'stderr', 'diff', 'patch',
+  'tsv', 'csv', 'rc', 'ansi', 'result', 'before', 'after', 'base', 'trace', 'html', 'yml', 'yaml']);
+function plainTextExtension(file) {
+  const base = file.slice(file.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && TEXT_EXT.has(base.slice(dot + 1).toLowerCase());
 }
 
 function writeAtomic(file, text, mode) {
@@ -273,7 +277,7 @@ function recordPathNameHits(counts, file) {
 function scanFile(counts, root, file, pinnedSha) {
   const abs = path.join(root, file);
   recordPathNameHits(counts, file);
-  if (!insideRoot(counts.realRoot, abs)) return; // parent real path first: nothing outside the repo is touched, not even lstat
+  if (!insideRoot(counts, abs)) return; // parent real path first: nothing outside the repo is touched, not even lstat
   let st;
   try {
     st = fs.lstatSync(abs);
@@ -292,7 +296,7 @@ function scanFile(counts, root, file, pinnedSha) {
   if (!st.isFile()) return;
   const buf = readTracked(abs, file);
   if (pinnedSha && crypto.createHash('sha256').update(buf).digest('hex') === pinnedSha) return;
-  if (buf.includes(0) || hasBinaryMagic(buf)) {
+  if (buf.includes(0)) {
     counts.binary++;
     return;
   }
@@ -380,6 +384,10 @@ function main() {
   counts.exempt = exempt;
   counts.pending = [];
   counts.realRoot = fs.realpathSync(root);
+  counts.gitDirs = [path.join(counts.realRoot, '.git')];
+  try {
+    counts.gitDirs.push(fs.realpathSync(git(root, ['rev-parse', '--absolute-git-dir']).toString('utf8').trim()));
+  } catch (_) { /* the .git entry above still applies */ }
   const listed = git(root, ['ls-files', '-z', '-s']);
   let i = 0;
   while (i < listed.length) {
@@ -401,7 +409,7 @@ function main() {
         // re-check right before writing: the tree may have changed since the scan
         let still = false;
         try {
-          still = insideRoot(counts.realRoot, job.abs) && fs.lstatSync(job.abs).isFile();
+          still = insideRoot(counts, job.abs) && fs.lstatSync(job.abs).isFile();
         } catch (_) {
           still = false; // removed since the scan; never surface the raw error (it carries the path)
         }

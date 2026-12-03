@@ -359,18 +359,46 @@ printf '%%PDF-1.4 ran %s\n' "$PERSONAL" > "$GM/evidence/doc.pdf"
 mkdir -p "$GM/.git/logs" "$GM/evidence/lg"
 printf 'ref %s\n' "$MAIL" > "$GM/.git/logs/HEAD"
 printf 'tracked\n' > "$GM/evidence/lg/HEAD"
+printf 'P6\n1 1\n255\n%s\n' "$PERSONAL" > "$GM/evidence/pix.ppm"
+printf 'export X=%s\n' "$PERSONAL" > "$GM/evidence/.bashrc"
 git -C "$GM" add -A
 git -C "$GM" commit -q -m base
 rm -rf "$GM/evidence/lg"
 ln -s ../.git/logs "$GM/evidence/lg"
 cp -a "$GM/evidence/doc.pdf" "$TEST_TMP/doc.before"
 cp -a "$GM/.git/logs/HEAD" "$TEST_TMP/head.before"
+cp -a "$GM/evidence/pix.ppm" "$TEST_TMP/pix.before"
+cp -a "$GM/evidence/.bashrc" "$TEST_TMP/rc.before"
 (cd "$GM" && node "$SCRUB" --apply --json >/dev/null 2>&1)
 assert_eq "$?" "0" "magic/git-metadata apply exits 0"
 cmp -s "$GM/evidence/doc.pdf" "$TEST_TMP/doc.before"
 assert_eq "$?" "0" "PDF-magic file untouched"
 cmp -s "$GM/.git/logs/HEAD" "$TEST_TMP/head.before"
 assert_eq "$?" "0" "Git metadata behind an evidence symlink untouched"
+cmp -s "$GM/evidence/pix.ppm" "$TEST_TMP/pix.before"
+assert_eq "$?" "0" "extension outside the plain-text list untouched"
+cmp -s "$GM/evidence/.bashrc" "$TEST_TMP/rc.before"
+assert_eq "$?" "0" "shell dotfile untouched"
+
+# a Git directory kept elsewhere inside the work tree is metadata too
+GS="$TEST_TMP/gs"
+mkdir -p "$GS/evidence/lg" "$GS/scripts"
+printf '{"version":1,"entries":[]}\n' > "$GS/scripts/leak-guard-registry.json"
+git init -q --separate-git-dir "$GS/gitdata" "$GS"
+git -C "$GS" config core.hooksPath /dev/null
+git -C "$GS" config commit.gpgsign false
+printf 'tracked\n' > "$GS/evidence/lg/HEAD"
+git -C "$GS" add evidence scripts
+git -C "$GS" commit -q -m base
+mkdir -p "$GS/gitdata/logs"
+printf 'ref %s\n' "$MAIL" > "$GS/gitdata/logs/HEAD"
+rm -rf "$GS/evidence/lg"
+ln -s ../gitdata/logs "$GS/evidence/lg"
+cp -a "$GS/gitdata/logs/HEAD" "$TEST_TMP/gs.before"
+(cd "$GS" && node "$SCRUB" --apply --json >/dev/null 2>&1)
+assert_eq "$?" "0" "separate git dir apply exits 0"
+cmp -s "$GS/gitdata/logs/HEAD" "$TEST_TMP/gs.before"
+assert_eq "$?" "0" "separate Git directory behind an evidence symlink untouched"
 
 # negative control: with REPLACE_ON forced off, a planted path survives --apply
 scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED

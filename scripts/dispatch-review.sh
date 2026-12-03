@@ -1009,6 +1009,12 @@ if [[ -n "$ENDPOINT" ]]; then
   # must NOT silently fall through to the raw-env base-url/token path below (R6).
   { [[ -n "$EP_URL" ]] && [[ -n "$EP_TOKEN_ENV" ]]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
   if [[ "$RUNNER" = "cc-shim" ]]; then
+    case "$EP_URL" in
+      */v1|*/v1/)
+        _ep_error="--endpoint '$ENDPOINT' base_url ends with /v1 ($EP_URL); the claude CLI appends /v1/messages itself, so this would call /v1/v1/messages and fail as unrecognized_model. Set AUTOPILOT_ENDPOINT_${ENDPOINT^^}_URL without the trailing /v1."
+        printf '%s\n' "$_ep_error" >&2
+        die_precondition "$_ep_error" ;;
+    esac
     set +x
     export ANTHROPIC_BASE_URL="$EP_URL"
     export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
@@ -1093,6 +1099,12 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
                   EP_TOKEN_ENV="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
                   { [[ -n "$EP_URL" ]] && [[ -n "$EP_TOKEN_ENV" ]]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
                   if [[ "$RUNNER" = "cc-shim" ]]; then
+                    case "$EP_URL" in
+                      */v1|*/v1/)
+                        _ep_error="--endpoint '$ENDPOINT' base_url ends with /v1 ($EP_URL); the claude CLI appends /v1/messages itself, so this would call /v1/v1/messages and fail as unrecognized_model. Set AUTOPILOT_ENDPOINT_${ENDPOINT^^}_URL without the trailing /v1."
+                        printf '%s\n' "$_ep_error" >&2
+                        die_precondition "$_ep_error" ;;
+                    esac
                     set +x
                     export ANTHROPIC_BASE_URL="$EP_URL"
                     export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"

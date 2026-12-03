@@ -41,6 +41,10 @@
  *    enforcement (MiniMax panel finding). T3 deny tier deliberately DEFERRED
  *    until warn-mode calibration exists (see plan §Out of scope).
  *
+ * Restart-loop guards (2026-12-02): a live total of 0 (published right after a compaction) is not a measurement, so it
+ * never resets a tier or clears a land fire. A session SessionStart marked fresh (startup / clear) gets no T2 for
+ * 30 minutes (`freshAt`; resume drops it). T2 percentages are stated against the compaction point T2 is computed from.
+ *
  * Cost control: below T1 the transcript is parsed only every 5th call; at/after
  * T1, every call (burst-overshoot finding). State (call counters, last-fire
  * marks) lives in ~/.autopilot/context-budget/<sid>.json — host-stable, NOT
@@ -270,6 +274,13 @@ function recordLandFire(st, d, contextTokens, tiers) {
   const thr = tiers && Number.isFinite(tiers[d.tier]) ? tiers[d.tier] : undefined;
   st.landFire[d.tier] = { at: Date.now(), ctx: contextTokens, thr, blocks: 0, done: false };
 }
+// A freshly started session (SessionStart startup / clear stamps `freshAt`) is not asked to land at T2 for this long:
+// a seat whose startup size is already near T2 would otherwise hand off minutes after every restart. T3 still applies.
+const FRESH_GRACE_MS = 30 * 60 * 1000;
+function holdFreshT2(st, d) {
+  if (d.tier !== 't2' || !(Date.now() - st.freshAt < FRESH_GRACE_MS)) return d;
+  return { tier: null, message: null };
+}
 function clearLandFire(st, tier) {
   if (st.landFire && st.landFire[tier]) delete st.landFire[tier];
 }
@@ -415,7 +426,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
     const liveWrittenMs = liveMain ? Date.parse(liveMain.written_at) : NaN;
     const preCompactLive = Number.isFinite(st.postCompactArmedAt) && Number.isFinite(liveWrittenMs) && liveWrittenMs <= st.postCompactArmedAt;
     const liveTotal = liveMain && liveMain.context_window && !preCompactLive
-      && Number.isFinite(liveMain.context_window.total_input_tokens)
+      && liveMain.context_window.total_input_tokens > 0 // 0 = published right after a compaction, not a measurement
       ? liveMain.context_window.total_input_tokens : null;
     const liveUsable = liveWindow !== null && liveTotal !== null;
     st.lastLive.used = liveUsable; // false also when present but the window/total was rejected (review 🟡)
@@ -458,10 +469,10 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
       st.lastContext = contextTokens;
       st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, contextTokens);
       resetBelowTiers(st, contextTokens, liveCfg);
-      const d = onceFilter(st, cfg, budgetDecision(
+      const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
         { contextTokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
         { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: 'statusline', autocompactWindow: autocompactForT2(contextTokens, liveCfg.t2, payload, st.knownModel) },
-      ));
+      )));
       if (d.tier === 't1') {
         st.lastT1Context = contextTokens;
         const message = withAutocompactTip(d.message, liveWindow, payload, st.knownModel);
@@ -520,14 +531,14 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
             ? tiersForKnownWindow(cfg, rememberedWindow, fleetSeat, acwOf(st, payload))
             : scaleTiers(cfg, inferWindowTokens(st.observedMax));
           resetBelowTiers(st, tokens, liveCfg);
-          const d = onceFilter(st, cfg, budgetDecision(
+          const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
             { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
             rememberedWindow !== null
               ? { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: overrideWindow !== null ? 'override' : 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
               // Unknown window: no live file, nothing remembered, and observedMax < 200K (200K and
               // 1M are indistinguishable). A user-explicit T2 keeps today's directive behaviour.
               : { ...liveCfg, handoffPath, storeSeat: seatStore, windowUnknown: !cfg.explicitT2 && st.observedMax < BASE_WINDOW },
-          ));
+          )));
           if (d.tier === 't1' || (d.tier === 't2' && d.advisory)) {
             if (d.tier === 't2') { st.lastT2Context = tokens; }
             else { st.lastT1Context = tokens; }

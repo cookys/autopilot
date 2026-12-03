@@ -326,7 +326,7 @@ function shellScriptBody(words) {
   return w[idx + 1].text;
 }
 
-const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&> 或管線），內容沒有進到這個 session。請直接跑 node scripts/pm-task-readback.js <ids...>；單獨的 2>&1 可以。';
+const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&>、管線或 $(...)／反引號擷取），內容沒有進到這個 session。請直接跑 node scripts/pm-task-readback.js <ids...>；單獨的 2>&1 可以。';
 
 // The script text really runs the read-back (not merely names the file), at any shell -c depth.
 function runsReadback(command) {
@@ -357,10 +357,8 @@ function readbackDiversion(command, seen = new Set()) {
       if (inner) return inner;
     }
   }
-  for (const inner of subs) {
-    const p = readbackDiversion(inner, seen);
-    if (p) return p;
-  }
+  // A command substitution captures stdout, so a read-back inside one never reaches the session.
+  if (subs.some(runsReadback)) return READBACK_LOST;
   return null;
 }
 

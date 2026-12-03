@@ -89,6 +89,8 @@ run red; rc=$?
 mkdir -p "$T/bin"; printf '#!/usr/bin/env bash\nexit 97\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
 ( . "$LIB"; unset AUTOPILOT_MODS_REAL_CLAUDE; PATH="$T/bin:$PATH" mods_run_plugin_test "$T/plug" ) >/dev/null 2>&1; rc=$?
 [ "$rc" = 97 ] && ok || bad "unset var must use PATH claude unchanged (rc=$rc)"
+( . "$LIB"; unset AUTOPILOT_MODS_REAL_CLAUDE; mkdir -p "$T/nopath"; PATH="$T/nopath"; mods_run_plugin_test "$T/plug" ) >/dev/null 2>"$T/noclaude.err"; rc=$?
+{ [ "$rc" = 127 ] && grep -q 'did NOT run' "$T/noclaude.err"; } && ok || bad "no claude on PATH must say the engine tests did not run (rc=$rc)"
 ( . "$LIB"; AUTOPILOT_MODS_REAL_CLAUDE=/nonexistent/claude PATH="$T/bin:$PATH" mods_run_plugin_test "$T/plug" ) >/dev/null 2>&1; rc=$?
 [ "$rc" = 99 ] && ok || bad "a non-executable path must be refused, not fall back to PATH (rc=$rc)"
 

@@ -545,7 +545,7 @@
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
       "name": "decision_recall_embed_url",
-      "default": "http://192.168.101.25:8078/v1/embeddings",
+      "default": "http://llm-gw.cookys.org:8780/v1/embeddings",
       "readers": [
         "scripts/lib/decision-recall-embed.js"
       ],

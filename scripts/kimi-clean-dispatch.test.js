@@ -124,7 +124,7 @@ test('a non-mechanical role, a missing private-data attestation and a gate switc
 test('the unchanged CN gate still blocks: host names, LAN addresses, accounts, paths, non-template briefs', () => world(async (w) => {
   const bad = {
     'host name': TEMPLATE.replace('None.\nOutput', 'Call build01.internal for data.\nOutput'),
-    'path': TEMPLATE.replace('One file.', 'Write /home/team/x.js.'),
+    'path': TEMPLATE.replace('One file.', 'Write ' + ['', 'home', 'someone', 'x.js'].join('/') + '.'),
     'not a template': 'Please fix the bug in our repo.\n',
     'secret': TEMPLATE.replace('None.\nOutput', 'Use key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.\nOutput'),
   };
@@ -290,7 +290,7 @@ test('pi-minimax negative: the unchanged gate still blocks non-public briefs (ho
     host: TEMPLATE.replace('None.\nOutput', 'Call build01.internal for data.\nOutput'),
     lan: TEMPLATE.replace('None.\nOutput', 'Fetch from 192.168.1.20.\nOutput'),
     secret: TEMPLATE.replace('None.\nOutput', 'Use key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.\nOutput'),
-    path: TEMPLATE.replace('One file.', 'Write /home/team/x.js.'),
+    path: TEMPLATE.replace('One file.', 'Write ' + ['', 'home', 'someone', 'x.js'].join('/') + '.'),
     nontemplate: 'Please fix the bug in our repo.\n',
   };
   for (const text of Object.values(bad)) {

@@ -6,7 +6,7 @@ import { PALETTE } from '../../tux/palette.ts'
 import { brokenRow } from './rows'
 import type { Row } from './rows'
 
-export const METER_PACK_DIR = '/home/team/projects/capacity/out/r5-feedback'
+export const METER_PACK_SUBDIR = 'projects/capacity/out/r5-feedback' // under $HOME; AUTOPILOT_R5_FEEDBACK_DIR overrides
 export const METER_MAX_BYTES = 256 * 1024
 // attention/warning is ~3.25:1 on 256-colour light. remember (PALETTE.action) stays >= 4.5:1 on both themes.
 export const METER_WARN_COLOR = PALETTE.action

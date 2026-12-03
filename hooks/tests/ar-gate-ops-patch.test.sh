@@ -3,7 +3,7 @@
 # `key:card:<id>` from --ops; red before (unpatched copy flags every record), green after (tag + closed card is handled).
 . "$(dirname "$0")/lib.sh"
 PLUGIN="${AP_PLUGIN_ROOT:-$REPO_ROOT}"
-CAP="${CAPACITY_REPO:-/home/team/projects/capacity}"
+CAP="${CAPACITY_REPO:-$HOME/projects/capacity}"
 [ -f "$CAP/scripts/ar_gate.py" ] || { echo "SKIP [ar-gate-ops-patch] capacity repo not on this host"; exit 0; }
 W="$TEST_TMP/cap"; mkdir -p "$W/scripts" "$W/out"
 cp "$CAP"/scripts/*.py "$W/scripts/"

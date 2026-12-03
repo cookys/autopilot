@@ -84,8 +84,10 @@
 #                               #   and retreats once along routing-table.json pace.fallback.reviewer
 #                               #   (hydrogen -> grok -> glm -> agyclaude, skipping implementer_family
 #                               #   when known, never codex). A cc-shim --endpoint call that is not
-#                               #   that tuple uses the same probe and one retreat, under the global
-#                               #   on_engine_unavailable only, with cloud_fallback_rung / the same
+#                               #   that tuple uses the same probe and one retreat, under the same
+#                               #   effective reviewer policy and rung (reviewer_on_engine_unavailable
+#                               #   when set, else the global on_engine_unavailable; reviewer_cloud_fallback_rung
+#                               #   when the reviewer field is set, else cloud_fallback_rung) and the same
 #                               #   family_guard_select walk. Other runners stay tuple-only.
 #                               #   AUTOPILOT_ENDPOINT_PREPROBE=off skips the probe. ask and the other
 #                               #   policies do not retreat. A healthy endpoint keeps the requested model.
@@ -1029,12 +1031,12 @@ if [[ -n "$ENDPOINT" ]]; then
   fi
   unset _ep_json
   # Reviewer-seat pre-probe (PM 01M726SXVB, BL-0449). After detach, before any request.
-  # The resolved reviewer tuple (engine + runner + endpoint) uses its effective policy:
-  # an explicit reviewer_on_engine_unavailable, or the global on_engine_unavailable when
-  # that field is empty. The explicit field retreats via reviewer_cloud_fallback_rung;
-  # following the global uses cloud_fallback_rung. A cc-shim --endpoint call that is not
-  # that tuple uses only the global policy and cloud_fallback_rung, then the same
-  # family_guard_select walk. Other runners stay tuple-only. One retreat. A failed
+  # The resolved reviewer tuple (engine + runner + endpoint), and any cc-shim
+  # --endpoint call, use the same effective policy: an explicit
+  # reviewer_on_engine_unavailable, or the global on_engine_unavailable when that
+  # field is empty. The explicit field retreats via reviewer_cloud_fallback_rung;
+  # following the global uses cloud_fallback_rung, then the same family_guard_select
+  # walk. Other runners stay tuple-only. One retreat. A failed
   # resolve does not block the review. AUTOPILOT_ENDPOINT_PREPROBE=off skips the block.
   if [[ "${AUTOPILOT_ENDPOINT_PREPROBE:-on}" != "off" ]]; then
     # shellcheck source=lib/endpoint-probe.sh
@@ -1062,7 +1064,7 @@ process.stdout.write(row.map(clean).join("|"));
       _rv_rf=""
       _rv_rr=""
       _rv_apply=0
-      if [[ "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]]; then
+      if [[ "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || [[ "$RUNNER" == "cc-shim" ]]; then
         if [[ -n "$_rv_rpol" ]]; then
           _rv_pol="$_rv_rpol"
           _rv_re="$_rv_rre"
@@ -1074,12 +1076,6 @@ process.stdout.write(row.map(clean).join("|"));
           _rv_rf="$_rv_crf"
           _rv_rr="$_rv_crr"
         fi
-        _rv_apply=1
-      elif [[ "$RUNNER" == "cc-shim" ]]; then
-        _rv_pol="$_rv_gpol"
-        _rv_re="$_rv_cre"
-        _rv_rf="$_rv_crf"
-        _rv_rr="$_rv_crr"
         _rv_apply=1
       fi
       if [[ "$_rv_apply" -eq 1 && "$_rv_pol" == "cloud-fallback" ]]; then

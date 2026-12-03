@@ -25,7 +25,7 @@ const scopeText = (items) => `\`\`\`yaml\nscope:\n  items:\n${items.map((i) => `
 
 function mk(opts = {}) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'm6-'));
-  const root = path.join(d, 'repo'); const planRepo = path.join(d, 'plan'); const home = path.join(d, 'home');
+  const root = path.join(d, 'repo'); const planRepo = path.join(d, 'pm'); const home = path.join(d, 'home');
   fs.mkdirSync(root); fs.mkdirSync(planRepo); fs.mkdirSync(home);
   sh(root, ['init', '-q', '-b', 'develop']); sh(planRepo, ['init', '-q', '-b', 'main']);
   const cfgText = opts.repo ? CFG.replace('"repo": "autopilot"', `"repo": ${JSON.stringify(opts.repo)}`) : CFG;
@@ -221,14 +221,51 @@ test('fail-open (C1): a broken repo makes the gate pass, write a patrol notice a
   assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /"gate":"m6-merge-gate".*gate_error/);
 });
 
-test('PM ruling M6-1: an unreadable plan repo fails open with a patrol notice; a missing Plan still blocks', () => {
+test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo named pm-fleet', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
+  const pmFleet = path.join(c.d, 'pm-fleet');
+  fs.mkdirSync(pmFleet); sh(pmFleet, ['init', '-q', '-b', 'main']);
+  put(pmFleet, 'plan.md', c.planA); const A = commit(pmFleet, 'plan A');
+  const ref = `autopilot:plan.md@${A}#M6`;
+  const receipt = receiptFor(c, tip, ref);
+  const rec = JSON.parse(fs.readFileSync(receipt, 'utf8')); rec.plan_base_sha = A; fs.writeFileSync(receipt, JSON.stringify(rec));
+  const r = gate(c, { tip, receipt, planRepo: pmFleet, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+});
+
+test('PM ruling M6-1: a registered repo blocks when the plan repo is unreadable; a missing Plan still blocks', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
   const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
-  const r = gate(c, { tip, receipt, planRepo: path.join(c.d, 'no-such-plan-repo'), extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
-  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.result, 'fail_open'); assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
-  assert.match(fs.readFileSync(c.env.AUTOPILOT_PATROL_NOTICES, 'utf8'), /plan_repo_unreadable/);
-  const r2 = gate(c, { tip, receipt, planRepo: path.join(c.d, 'no-such-plan-repo'), extra: withMsg(c, 'feat: no plan line\n') });
+  const missing = path.join(c.d, 'no-such-plan-repo');
+  const r = gate(c, { tip, receipt, planRepo: missing, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.result, 'block'); assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+  assert.match(r.out.detail, /pm/); assert.match(r.out.detail, /no-such-plan-repo/);
+  const r2 = gate(c, { tip, receipt, planRepo: missing, extra: withMsg(c, 'feat: no plan line\n') });
   assert.strictEqual(r2.code, 1, JSON.stringify(r2));
+});
+
+test('autopilot: prefix with the plan inside the gated repo resolves from the root', () => {
+  const c = mk();
+  put(c.root, 'plan.md', c.planA); const A = commit(c.root, 'plan in root');
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
+  const ref = `autopilot:plan.md@${A}#M6`;
+  const receipt = receiptFor(c, tip, ref);
+  const rec = JSON.parse(fs.readFileSync(receipt, 'utf8')); rec.plan_base_sha = A; fs.writeFileSync(receipt, JSON.stringify(rec));
+  const pmFleet = path.join(c.d, 'pm-fleet'); fs.mkdirSync(pmFleet);
+  const r = gate(c, { tip, receipt, planRepo: pmFleet, extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('unconfigured pm: prefix blocks in merge mode for a registered repo', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
+  const ref = 'pm:plan.md@deadbeef1#M6'; const receipt = receiptFor(c, tip, ref);
+  const r = gate(c, { tip, receipt, planRepo: null, env: envUnsetPlan(c), extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
+  assert.match(r.out.detail, /prefix pm/);
 });
 
 // Env for the push-mode holes: the host may have AUTOPILOT_PLAN_REPO set. Drop it.

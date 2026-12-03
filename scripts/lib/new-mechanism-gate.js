@@ -10,10 +10,17 @@
  * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
  * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
  * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
- * PM ruling M6-1 stays for a repo that is not in this file's plan_registered_repos. A registered repo
- * (config `repo` listed in DEFAULT_CONFIG.plan_registered_repos, not in the pushed copy) is fail-closed
- * for plan_repo_unreadable only when invoked with --push. A receipt that is not a plain object with an
- * array `files` is receipt_invalid in every mode.
+ * The plan repo comes from the Plan trailer's <repo> prefix. When the prefix equals cfg.repo, that repo
+ * is the gated repo root (--repo-root), whatever --plan-repo-root or AUTOPILOT_PLAN_REPO says. Any other
+ * prefix uses the configured path only when its directory name matches: basename with a trailing ".git"
+ * removed, and for a path ending in /.git the parent name, same rule. Prefix "pm" also matches "pm-fleet"
+ * (PLAN_REPO_NAME_ALIASES). No match, or no configured path, is plan_repo_unreadable; the detail names
+ * the prefix and the configured path.
+ * PM ruling M6-1 stays for a repo that is not in this file's plan_registered_repos: plan_repo_unreadable
+ * fails open and the audit row records repo and sha. A registered repo (config `repo` listed in
+ * DEFAULT_CONFIG.plan_registered_repos, not in the pushed copy) blocks on plan_repo_unreadable in every
+ * mode, not only --push. A receipt that is not a plain object with an array `files` is receipt_invalid
+ * in every mode.
  */
 const fs = require('fs');
 const path = require('path');
@@ -23,6 +30,8 @@ const stopLib = require('../../hooks/stop-aggregator-lib');
 
 const GATE = 'm6-merge-gate';
 const ZERO = /^0+$/;
+// Directory-name alias for a Plan trailer prefix. Not managed-paths.json: that file is itself a gated mechanism.
+const PLAN_REPO_NAME_ALIASES = { pm: 'pm-fleet' };
 const DEFAULT_CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'managed-paths.json'), 'utf8'));
 
 class Block extends Error { constructor(reason, detail) { super(detail || reason); this.reason = reason; this.detail = detail || ''; } }
@@ -126,6 +135,22 @@ function readReceipt(file) {
     throw new Block('receipt_invalid', 'receipt must be a plain object with an array files');
   }
   return receipt;
+}
+
+function planRepoBasename(p) {
+  const resolved = path.resolve(p);
+  const base = path.basename(resolved);
+  const named = base === '.git' ? path.basename(path.dirname(resolved)) : base;
+  return named.replace(/\.git$/, '');
+}
+
+// Trailer prefix picks the plan repo. cfg.repo (autopilot) is always the gated root.
+function resolvePlanRepo(prefix, cfg, root, configured) {
+  if (prefix === cfg.repo) return root;
+  const name = configured ? planRepoBasename(configured) : '';
+  const alias = PLAN_REPO_NAME_ALIASES[prefix];
+  if (configured && (name === prefix || (alias !== undefined && name === alias))) return configured;
+  throw new Block('plan_repo_unreadable', `plan repo prefix ${prefix} does not match configured path ${configured == null ? '' : configured}`);
 }
 
 function checkLineage({ plan, planRepo, receipt, ledger }) {
@@ -252,7 +277,8 @@ function judge({ root, base, tip, cfg, det, files, result, ...opts }, env) {
   const plan = { repo: m[1], path: m[2], sha: m[3], id: m[4] };
   const receiptFile = opts.receipt || path.join(opts.ledger, `mech-receipt-${plan.id}.json`);
   const receipt = readReceipt(receiptFile);
-  const scopeB = checkLineage({ plan, planRepo: opts.planRepo, receipt, ledger: path.dirname(receiptFile) });
+  const planRepo = resolvePlanRepo(plan.repo, cfg, root, opts.planRepo);
+  const scopeB = checkLineage({ plan, planRepo, receipt, ledger: path.dirname(receiptFile) });
   if (!scopeB.some((i) => i.id === plan.id)) throw new Block('plan_id_unknown', `mechanism id ${plan.id} is not in the plan scope block`);
   for (const f of files) {
     const ok = scopeB.some((i) => i.id === plan.id && i.repo === cfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
@@ -283,11 +309,11 @@ function run(flags, env = process.env) {
     else if (isCommit(root, opts.tip)) opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
     res = evaluate(opts, env);
   } catch (e) {
-    // PM ruling (M6-1): an unreadable plan repo stays fail-open, except --push on a registered repo.
+    // Registered repos block on plan_repo_unreadable in every mode. Unregistered repos stay fail-open (M6-1).
     if (e instanceof Block && e.reason === 'plan_repo_unreadable') {
       const repo = e.repoName || DEFAULT_CONFIG.repo;
       const sha = tipSha(root, opts.tip);
-      const closed = flags.push === true && registeredRepo(repo);
+      const closed = registeredRepo(repo);
       if (!closed) stopLib.notifyPatrol(env, GATE, `plan_repo_unreadable: ${e.detail}`);
       res = { ...(e.result || {}), gate: GATE, result: closed ? 'block' : 'fail_open', reason: 'plan_repo_unreadable', detail: e.detail, repo, sha };
     } else if (e instanceof Block) res = { ...(e.result || {}), gate: GATE, result: 'block', reason: e.reason, detail: e.detail };
@@ -307,4 +333,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE };
+module.exports = { run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES };

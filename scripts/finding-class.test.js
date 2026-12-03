@@ -94,6 +94,23 @@ test('splitFindingsList partitions a findings string without dropping text', () 
   );
 });
 
+test('unindented detail bullet stays with the current severity-headed finding', () => {
+  const headed = '🔴 [a] one\n- detail stays\nclass: alpha\n🟠 [b] two\n* second detail';
+  assert.deepEqual(findingClass.splitFindingsList(headed), [
+    '🔴 [a] one\n- detail stays\nclass: alpha',
+    '🟠 [b] two\n* second detail',
+  ]);
+  assert.deepEqual(
+    findingClass.splitFindingsList('Major [a] one\n+ detail stays\nMinor [b] two'),
+    ['Major [a] one\n+ detail stays', 'Minor [b] two'],
+  );
+  assert.deepEqual(findingClass.splitFindingsList('- alpha\n- beta'), ['- alpha', '- beta']);
+  assert.deepEqual(
+    findingClass.splitFindingsList('- intro\n🔴 [a] one\n- detail stays'),
+    ['- intro', '🔴 [a] one\n- detail stays'],
+  );
+});
+
 test('legacy colon severity prose stays on the line parser', () => {
   const colon = findingClass.validateReviewText('Critical: SQL injection vulnerability\n\nMajor: Unhandled promise rejection');
   assert.equal(colon.ok, true);

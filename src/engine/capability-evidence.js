@@ -11,8 +11,8 @@ const {
 } = require('./owner-kernel/canonical');
 // CAPABILITY_ROLES, not ROLES (plan 2026-08-28-consult-discuss-qualification.md
 // §2.6): the qualification-evidence path validates against the capability
-// namespace, which includes the two qualification-seat-only roles `consult`
-// and `discuss` in addition to the execution roles. Kept under the name
+// namespace, which includes the qualification-seat-only roles `consult`,
+// `discuss`, and `plan_reviewer` in addition to the execution roles. Kept under the name
 // `ROLES` locally so every call site below is unchanged.
 const { CAPABILITY_ROLES: ROLES } = require('./roles');
 // Reuse D2's wilsonLower — do not reimplement (plan 2026-08-29 D5 / ADR-0001).

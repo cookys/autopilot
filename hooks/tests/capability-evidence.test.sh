@@ -185,7 +185,7 @@ for (const schemaName of [
     JSON.stringify(schema.$defs.role.enum) === JSON.stringify(ROLE_IDS),
     `${schemaName} uses the canonical EXECUTION role taxonomy (never consult/discuss)`,
   );
-  for (const bogusRole of ['consult', 'discuss']) {
+  for (const bogusRole of ['consult', 'discuss', 'plan_reviewer']) {
     check(
       validateJsonSchema(schema.$defs.role, bogusRole).valid === false,
       `${schemaName} role enum REJECTS the qualification-seat role '${bogusRole}' — `
@@ -1409,6 +1409,17 @@ rejects(
     rolesModule.normalizeRole('consult') === null && rolesModule.normalizeRole('discuss') === null,
     '(i) normalizeRole (same roles module) REJECTS consult/discuss — the two normalizers disagree',
   );
+  check(
+    engineBarrel.CAPABILITY_ROLE_IDS.includes('plan_reviewer')
+    && engineBarrel.normalizeCapabilityRole('plan_reviewer') === 'plan_reviewer',
+    '(i) barrel capability role set ACCEPTS plan_reviewer',
+  );
+  check(
+    !rolesModule.ROLE_IDS.includes('plan_reviewer')
+    && rolesModule.normalizeRole('plan_reviewer') === null
+    && rolesModule.normalizeRole('planner', { allowLegacy: true }) === 'owner',
+    '(i) ROLE_IDS / normalizeRole REJECT plan_reviewer; planner stays an alias of owner',
+  );
 }
 // resolve-scaffold-tier.js is asserted UNCHANGED: consult is still not a
 // scaffold-tier role. It imports normalizeRole (execution-only) from
@@ -1473,6 +1484,16 @@ EOF
   SEAT_OUT=$(node "$SCORECARD_CLI" seat-status --engine "test-$ROLE-engine" --runner test-runner --role "$ROLE" --now 2026-08-29 2>&1)
   assert_contains "$SEAT_OUT" "\"admission_status\"" "(f) seat-status succeeds end-to-end for role=$ROLE"
 done
+
+# plan_reviewer is a recordable, evidence-only exam role: manual scorecard
+# record/current round-trips, and --role-default-scope has no frozen corpus.
+PLAN_ROW='{"engine":"test-plan-reviewer-engine","runner":"test-runner","family":"test-family","role":"plan_reviewer","model_version":"1.0","version_source":"operator-asserted","corpus_version":"manual-plan-review-v1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-08-28","quality":{"corpus_pass":"1/1"},"capability_score":1.0,"cost":{"source":"unknown"},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-08-28"}'
+PLAN_RECORD=$(printf '%s\n' "$PLAN_ROW" | node "$SCORECARD_CLI" record 2>&1); PLAN_RC=$?
+assert_exit_code "$PLAN_RC" "0" "engine-scorecard.js record accepts a manual role=plan_reviewer row ($PLAN_RECORD)"
+PLAN_CURRENT=$(node "$SCORECARD_CLI" current --role plan_reviewer --now 2026-08-29 2>&1)
+assert_contains "$PLAN_CURRENT" '"role":"plan_reviewer"' "current --role plan_reviewer reads the recorded row back"
+PLAN_SCOPE_ERR=$(node "$SCORECARD_CLI" current --role plan_reviewer --role-default-scope 2>&1 >/dev/null || true)
+assert_contains "$PLAN_SCOPE_ERR" "no frozen scope" "plan_reviewer --role-default-scope is refused (no frozen corpus)"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Verdict-stability D5 consumer matrix (a)/(b)/(e)/(h-schema)

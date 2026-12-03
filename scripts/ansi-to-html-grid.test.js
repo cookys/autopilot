@@ -77,6 +77,25 @@ test('gate rejects HTML stripped of color styles', () => {
   assert.ok(gate(input, html).failures.some(f => f.rc === 5));
 });
 
+test('gate rejects a page whose CJK text lost its color while the rest kept it', () => {
+  const fs = require('node:fs');
+  const { gate } = require('./ansi-to-html-grid.js');
+  const input = fs.readFileSync(require('node:path').join(__dirname, 'fixtures/term-capture/L-00-base.ans'), 'utf8');
+  const isCjk = ch => /[　-ヿ一-鿿가-힣＀-｠￠-￦]/.test(ch);
+  const html = render(input).replace(/<span style="([^"]*)">([^<]*)<\/span>/g, (all, style, text) =>
+    isCjk([...text][0] || '') ? `<span style="${style.replace(/color:#[0-9a-f]{6}/i, 'color:#d4d4d4').replace(/background:#[0-9a-f]{6}/i, 'background:#1e1e1e')}">${text}</span>` : all);
+  const result = gate(input, html);
+  assert.deepEqual(result.failures.map(f => f.rc), [6]);
+  assert.ok(gate(input, render(input)).ok);
+});
+
+test('gate counts every colored CJK char in a merged span', () => {
+  const { gate } = require('./ansi-to-html-grid.js');
+  const input = '\x1b[31m現況待決資料\x1b[0m abc\n';
+  const merged = '<div class="row"><span style="width:12ch;color:#cd3131;background:#1e1e1e;">現況待決資料</span></div>';
+  assert.ok(!gate(input, merged).failures.some(f => f.rc === 6));
+});
+
 test('real captures pass the CLI gate', () => {
   const { spawnSync } = require('node:child_process');
   const path = require('node:path');

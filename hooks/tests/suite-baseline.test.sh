@@ -191,6 +191,25 @@ grep -q '^flaky-under-parallel: hooks/tests/flaky.test.sh (rc=1 in pool)$' "$T/f
 grep -q '^rc=0 hooks/tests/flaky.test.sh$' "$T/fl.out" && ok || bad "flaky suite should end rc=0 after the rerun"
 grep -q '^red-in-both-runs: hooks/tests/redboth.test.sh (rc=1 in pool, rc=1 alone)$' "$T/fl.out" && ok || bad "red-in-both marker line missing"
 grep -q '^rc=1 hooks/tests/redboth.test.sh$' "$T/fl.out" && ok || bad "red-in-both suite should end rc=1"
+# BL-0397: the pool run's output is a file whose path is printed; the marker lines record parses stay exact.
+pool_kept() { # $1 results, $2 suite id, $3 text only the pool run printed
+  node -e '
+const fs=require("fs");
+const lines=fs.readFileSync(process.argv[1],"utf8").split("\n");
+const id=process.argv[2], needle=process.argv[3];
+const hits=lines.filter((l)=>l.startsWith("pool-output: "));
+const hit=hits.find((l)=>l.includes(id.replaceAll("/","__")));
+if(!hit){console.error("no pool-output line for "+id);process.exit(2)}
+const p=hit.slice("pool-output: ".length);
+if(!fs.existsSync(p)){console.error("missing "+p);process.exit(3)}
+const body=fs.readFileSync(p,"utf8");
+if(!body.includes(needle)){console.error("pool file lacks needle");process.exit(4)}
+process.exit(0)' "$1" "$2" "$3"
+}
+pool_kept "$T/fl.out" hooks/tests/flaky.test.sh "Summary: 3 passed, 1 failed" && ok || bad "flaky pool output was dropped"
+pool_kept "$T/fl.out" hooks/tests/redboth.test.sh "Summary: 1 passed, 1 failed" && ok || bad "red-in-both pool output was dropped"
+# the rerun text stays in the results stream; the pool's failing summary is not only there
+awk '/^flaky-under-parallel: hooks\/tests\/flaky.test.sh /{p=1} /^rc=0 hooks\/tests\/flaky.test.sh$/{exit} p' "$T/fl.out" | grep -q 'Summary: 3 passed, 1 failed' && bad "pool failure text was inlined where record would read it as the suite body" || ok
 grep -q '^rc=0 hooks/tests/tmpdir.test.sh$' "$T/fl.out" && ok || bad "pool suite did not get its own /tmp/sbj.* TMPDIR"
 
 # record reads the markers: default conservative (fail), --flaky-as-green passes it; both-red stays fail

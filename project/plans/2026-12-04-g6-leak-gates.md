@@ -55,7 +55,7 @@ Hook 只讀工具輸入的路徑與內容，不讀不寫真 `~/.claude`；scan �
 
 ```yaml
 scope:
-  - { id: base, repo: autopilot, paths: [scripts/lib/dangling-close.js, scripts/lib/dangling-close.test.js, scripts/lib/g6-fleet-fields.js, scripts/g6-fleet-probe.js, scripts/g6-fleet-probe.test.js, hooks/lib/bash-lexer.js] }
+  - { id: base, repo: autopilot, paths: [scripts/lib/dangling-close.js, scripts/lib/dangling-close.test.js, scripts/lib/g6-fleet-fields.js, scripts/g6-fleet-probe.js, scripts/g6-fleet-probe.test.js, hooks/lib/bash-lexer.js, hooks/lib/bash-lexer.test.js, hooks/pm-terminal-call-guard.js, scripts/CLAUDE.md, docs/scripts-inventory.md] }
   - { id: terminal, repo: autopilot, paths: [hooks/pm-terminal-call-guard.js, hooks/pm-terminal-call-guard.test.js] }
   - { id: close, repo: autopilot, paths: [hooks/close-dangling-guard.js, hooks/close-dangling-guard.test.js] }
   - { id: ask-wait, repo: autopilot, paths: [hooks/pm-backlog-stop-gate.js, hooks/pm-backlog-stop-gate.test.js, scripts/pm-ask.js, scripts/pm-ask.test.js, hooks/askpm-log.js, hooks/askpm-log.test.js, hooks/askpm-remind.js, hooks/askpm-remind.test.js] }

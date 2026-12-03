@@ -2,14 +2,17 @@
 'use strict';
 
 // subagent-refill — SubagentStop writes a pending refill; the parent session's
-// PostToolUse (no agent_id) or Stop delivers it once. AUTOPILOT_SUBAGENT_REFILL=off|0|false disables it.
-// SubagentStop never writes stdout and always exits 0.
+// PostToolUse (no agent_id) or Stop delivers it once and remembers the task.
+// SubagentStart consumes that record (younger than 120s) and reports child-start.
+// AUTOPILOT_SUBAGENT_REFILL=off|0|false disables it.
+// SubagentStop and SubagentStart never write stdout and always exit 0.
 
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
 const TEN_MIN_MS = 10 * 60 * 1000;
+const DELIVERED_TTL_MS = 120 * 1000;
 const CONSOLE_MAX_BUFFER = 64 * 1024 * 1024;
 
 function disabled() {
@@ -94,6 +97,22 @@ function deletePending(dir) {
   }
 }
 
+function writeDelivered(dir, obj) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'delivered.json');
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(obj)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+function noteFloor(sessionId, floor) {
+  const floorRc = floor.error ? null : floor.status;
+  if (floor.error || (floorRc !== 0 && floorRc !== 3)) {
+    const why = floor.error && floor.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${floorRc}`;
+    audit(sessionId, `floor-event ${why}`);
+  }
+}
+
 function runFleet(binPath, args, timeoutMs, maxBuffer) {
   return spawnSync(binPath, args, {
     encoding: 'utf8',
@@ -121,11 +140,7 @@ function onSubagentStop(payload) {
     '--status', 'ok',
     '--at', String(now),
   ], 1500, 1024 * 1024);
-  const floorRc = floor.error ? null : floor.status;
-  if (floor.error || (floorRc !== 0 && floorRc !== 3)) {
-    const why = floor.error && floor.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${floorRc}`;
-    audit(sessionId, `floor-event ${why}`);
-  }
+  noteFloor(sessionId, floor);
 
   const consoleRun = runFleet(bin(), ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
   if (consoleRun.error || consoleRun.status !== 0) {
@@ -157,10 +172,10 @@ function onSubagentStop(payload) {
   const dir = refillDir(sessionId);
   const { keep, recent } = readSuggested(dir, now);
   const candidates = line.open.filter((row) => {
-    if (!row || typeof row.id !== 'string' || !row.id) return false;
+    if (!row || typeof row.task_id !== 'string' || !row.task_id) return false;
     if (row.state !== 'open' && row.state !== 'queued') return false;
     if (row.waiting_on || row.blocked_on) return false;
-    if (recent.has(row.id)) return false;
+    if (recent.has(row.task_id)) return false;
     return true;
   });
   const running = seat.subagents.filter((row) => row && row.state === 'running' && row.agent_id !== agentId);
@@ -168,7 +183,7 @@ function onSubagentStop(payload) {
   if (deficit > 0 && candidates.length > 0) {
     const pick = candidates[0];
     writePending(dir, {
-      task_id: pick.id,
+      task_id: pick.task_id,
       title: typeof pick.title === 'string' ? pick.title : '',
       deficit,
       at_ms: now,
@@ -181,7 +196,43 @@ function onSubagentStop(payload) {
 
 function textFor(pending) {
   const title = String(pending.title || '').slice(0, 80);
-  return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。`;
+  return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
+}
+
+function onSubagentStart(payload) {
+  const sessionId = payload.session_id;
+  const agentId = payload.agent_id;
+  if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
+  const dir = refillDir(sessionId);
+  const file = path.join(dir, 'delivered.json');
+  let rec;
+  try {
+    rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  if (!rec || typeof rec.at_ms !== 'number' || now - rec.at_ms >= DELIVERED_TTL_MS) return;
+  if (typeof rec.task_id !== 'string' || !rec.task_id) return;
+  const { ownerAddress, bin } = require('../scripts/lib/fleet-task.js');
+  const address = ownerAddress();
+  if (!address) return;
+  const claim = `${file}.claim-${process.pid}`;
+  try {
+    fs.renameSync(file, claim);
+  } catch {
+    return;
+  }
+  try { fs.unlinkSync(claim); } catch { /* gone */ }
+  const floor = runFleet(bin(), [
+    'patrol', 'floor-event', 'child-start',
+    '--seat', address,
+    '--session', sessionId,
+    '--child', agentId,
+    '--task', rec.task_id,
+    '--at-ms', String(rec.at_ms),
+  ], 1500, 1024 * 1024);
+  noteFloor(sessionId, floor);
 }
 
 function deliver(payload, event) {
@@ -224,6 +275,7 @@ function deliver(payload, event) {
       hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
     }));
   }
+  writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
 }
 
 function main() {
@@ -236,6 +288,14 @@ function main() {
       onSubagentStop(payload);
     } catch (err) {
       audit(payload.session_id, `subagent-stop ${err.message}`);
+    }
+    return;
+  }
+  if (event === 'SubagentStart') {
+    try {
+      onSubagentStart(payload);
+    } catch (err) {
+      audit(payload.session_id, `subagent-start ${err.message}`);
     }
     return;
   }

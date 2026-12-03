@@ -547,6 +547,46 @@
    "file": "scripts/lib/decision-recall-embed.js",
    "match": "const base = env.XDG_RUNTIME_DIR || os.tmpdir();",
    "reason": "cachePath 實際前綴=($XDG_RUNTIME_DIR||tmpdir)/autopilot/decision-recall-embed.json,已登記 registry(scratch);0600+tmp+rename,內容可完全再生,殘留無害。"
+  },
+  {
+   "file": "hooks/bash-workdir-prefix.js",
+   "match": "env.XDG_RUNTIME_DIR || require('os').tmpdir()",
+   "reason": "Chooses the runtime parent for one session marker under autopilot/bash-workdir-prefix; the line itself has no literal prefix to register."
+  },
+  {
+   "file": "hooks/cost-tracker.js",
+   "match": "base.startsWith('/tmp/')",
+   "reason": "Comparison rejects a shared temp-root path; it allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "spawnSync(\"mktemp\", [\"-d\"]",
+   "reason": "Bare mktemp -d for the baseline worktree parent; removeBaseWt deletes baseTmp when the baseline is dropped."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "const mk = (prefix) => { const d = fs.mkdtempSync(path.join(parent, prefix));",
+   "reason": "Helper allocates pi-scratch-, pi-before- and pi-session- under the runtime parent; the finally block removes every directory it created."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "each is a literal mkdtemp path created above",
+   "reason": "Cleanup of the pi-* directories allocated above; this line allocates nothing."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "path.join(root, 'scratch-')",
+   "reason": "from-scratch work dir under the broker work root, removed in the same function's finally."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "stage is the mkdtemp path created above",
+   "reason": "Cleanup of the kimi-clean- stage directory; this line allocates nothing."
+  },
+  {
+   "file": "scripts/kimi-clean-dispatch.js",
+   "match": "mkdtemp path under the work root",
+   "reason": "Cleanup of the from-scratch work dir; this line allocates nothing."
   }
  ]
 }

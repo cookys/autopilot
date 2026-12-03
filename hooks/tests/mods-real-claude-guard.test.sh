@@ -9,7 +9,7 @@ export HOME="$OUTER/home" CLAUDE_CONFIG_DIR="$OUTER/home/.claude" XDG_CONFIG_HOM
 mkdir -p "$HOME" "$CLAUDE_CONFIG_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB="${MODS_REAL_CLAUDE_LIB:-$REPO_ROOT/mods/lib/real-claude-env.sh}"
-T="$(mktemp -d)"; trap 'chmod -R u+rwX "$T" "$OUTER" 2>/dev/null; rm -rf "$T" "$OUTER"' EXIT
+T="$(mktemp -d)"; trap 'if [ -n "${LINGER:-}" ]; then for f in "$LINGER/pid" "$LINGER/nap.pid" "$LINGER/napint.pid"; do [ -f "$f" ] && kill -KILL "$(cat "$f")" 2>/dev/null || true; done; fi; chmod -R u+rwX "$T" "$OUTER" 2>/dev/null; rm -rf "$T" "$OUTER"' EXIT
 PASS=0; FAIL=0
 ok() { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -68,6 +68,54 @@ run rootlink; rc=$?; rp="$(cat "$T/rootlink.path" 2>/dev/null)"
 fake innerlink 'ln -s "$OUT" "$CLAUDE_CONFIG_DIR/lnk"; ln -s "$OUT" "$HOME/lnk2"; exit 0'
 run innerlink; rc=$?
 { [ "$rc" = 0 ] && [ "$(snap)" = "$before" ]; } && ok || bad "a symlink inside the sandbox must not be followed by the cleanup (rc=$rc)"
+
+# BL-0396: a background descendant that stays in this process group must already be dead when the guard
+# scans. Nothing after the scan kills foreign pids, so a pid still alive after return was alive during the scan.
+# A descendant that calls setsid (its own session) is out of scope; see mods/lib/real-claude-env.sh.
+LINGER="$T/linger-dir"; mkdir -p "$LINGER"; export LINGER
+fake lingerbin '( trap "" TERM; echo $BASHPID > "$LINGER/pid"; while true; do echo alive >> "$LINGER/pulse"; sleep 30; done ) &
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$LINGER/pid" ] && break; sleep 0.05; done
+exit 0'
+run lingerbin; rc=$?
+lpid="$(cat "$LINGER/pid" 2>/dev/null || true)"
+if [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; then
+  [ "$rc" = 0 ] && ok || bad "a clean run that leaves a descendant must still return 0 (rc=$rc)"
+else
+  [ -n "$lpid" ] && kill -KILL "$lpid" 2>/dev/null || true
+  bad "background descendant must be dead when the guard scans (pid=${lpid:-missing} rc=$rc)"
+fi
+
+# Ctrl-C (INT) and TERM at the caller must stop the child. Signalling only this subshell's pid
+# does not reach a child that sits in its own process group unless the helper forwards it.
+stop_child() { # <signal> <pidfile-suffix>
+  # A background job of this shell ignores SIGINT, and bash will not undo that. Python puts SIGINT back to
+  # the default and starts its own session, so the signal is the one Ctrl-C would deliver to a foreground caller.
+  local sig="$1" suffix="$2" spid caller child gone=0 i
+  fake "nap$suffix" "echo \$BASHPID > \"\$LINGER/nap${suffix}.pid\"; exec sleep 120"
+  python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.setsid(); os.execv("/bin/bash", ["bash", "-c", sys.argv[1]])' "echo \$\$ > '$LINGER/caller${suffix}.pid'; . '$LIB'; AUTOPILOT_MODS_REAL_CLAUDE='$T/nap${suffix}' mods_run_plugin_test '$T/plug'" >"$T/nap$suffix.out" 2>"$T/nap$suffix.err" </dev/null &
+  spid=$!
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+    [ -s "$LINGER/nap${suffix}.pid" ] && [ -s "$LINGER/caller${suffix}.pid" ] && break
+    sleep 0.05
+  done
+  caller="$(cat "$LINGER/caller${suffix}.pid" 2>/dev/null || true)"
+  [ -n "$caller" ] && kill -"$sig" "$caller" 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+    kill -0 "$spid" 2>/dev/null || { gone=1; break; }
+    sleep 0.05
+  done
+  child="$(cat "$LINGER/nap${suffix}.pid" 2>/dev/null || true)"
+  if [ "$gone" = 1 ] && [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then
+    ok
+  else
+    kill -KILL "$spid" 2>/dev/null || true
+    [ -n "$caller" ] && kill -KILL "$caller" 2>/dev/null || true
+    [ -n "$child" ] && { kill -KILL "$child" 2>/dev/null || true; kill -KILL -"$(ps -o pgid= -p "$child" 2>/dev/null | tr -d ' ')" 2>/dev/null || true; }
+    bad "$sig to the caller must stop the child (caller_gone=$gone child=${child:-missing})"
+  fi
+}
+stop_child INT int
+stop_child TERM term
 
 fake cred 'echo FAKE-credentials > "$CLAUDE_CONFIG_DIR/.credentials.json"; exit 0'
 run cred; rc=$?

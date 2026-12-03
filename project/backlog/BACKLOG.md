@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0566 -->
+<!-- next-id: BL-0568 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2571,3 +2571,31 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
 - **Pointer**: none
+
+### viewer 與 roundtable 測試腳本刪不掉子目錄的 live 套件
+- **Id**: BL-0566
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: viewer 與 roundtable 的 run-tests.sh 用 mods/live/*.test.ts 清掉複製進來的 live 套件，只比對第一層；mods/live/pages/ 與 mods/live/wide/ 底下的 *.test.ts 沒刪到，會跟著一起跑。
+- **Impact**: 兩支腳本混跑 live 套件：耗時變長、通過數失真，live 的紅燈會被算成 viewer 或 roundtable 的紅燈。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: autopilot lane 2026-12-03
+- **Pointer**: none
+- **Context**: 修法方向：改成遞迴刪除複製目錄裡的測試檔，並加一支子目錄測試檔的負向對照。live 自己的 run-tests.sh 刪 viewer 套件的寫法一併檢查。
+
+### PATH 沒有 claude 時 mods 測試腳本只回 127、訊息不清
+- **Id**: BL-0567
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 未設 AUTOPILOT_MODS_REAL_CLAUDE 且 PATH 找不到 claude 時，mods/lib/real-claude-env.sh 直接讓 timeout 回 127，沒有說明缺的是 claude。
+- **Impact**: 看不出是環境缺 claude 還是 timeout 或包裝壞掉，要人工追查。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: autopilot lane 2026-12-03
+- **Pointer**: none
+- **Context**: 與 BL-0458（viewer 與 roundtable 收尾回 127）相關，這很可能是其成因，尚未證實；建議併在一起處理。修法方向：執行前檢查 claude 是否可用，不可用時印出原因。

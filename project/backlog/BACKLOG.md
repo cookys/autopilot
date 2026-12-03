@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0557 -->
+<!-- next-id: BL-0558 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2744,4 +2744,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 01M8WRDHAY
+- **Pointer**: none
+
+### claude-home grant 驗證：真卡驗證待下次真 grant
+- **Id**: BL-0557
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8WTZZ7813JNP5HPWMQQY8DQ
+- **Reply**: none
+- **Problem**: fail-closed 修正只用沙箱 fixture 卡驗過正反例，沒用真卡。下次操作員真的給 grant 時順帶驗。
+- **Impact**: 真卡格式若與 fixture 不同，合法 grant 可能被擋
+- **Trigger**: 操作員下次真的要給 claude-home grant
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8WTZZ78
 - **Pointer**: none

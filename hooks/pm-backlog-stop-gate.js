@@ -24,6 +24,9 @@
  *  - sample 1 ask source: an askpm.jsonl ask older than 30 min (and younger than the 14-day archive window) with no
  *    disposition row (pm-ask close|progress|supersede) is RED, whatever the fleet status says. Read straight from the ask log.
  *
+ * Latency: `pm status` rides fleet's own cache (--max-age 30); a RED task's `task show` result is kept in the state file and
+ * reused while its status-row signature (state/owner/waiting_on/flags/last_progress/next_evidence_due) is unchanged and < 10 min old.
+ *
  * Blocks only the PM seat, and only a fleet wake-up turn; an operator-typed turn gets a reminder (systemMessage).
  * Fleet unreadable / timeout / unparseable JSON -> allow + patrol notice + audit row (C1).
  * Override: AUTOPILOT_PM_BACKLOG_GATE=off|0|false|no (audited on every skip).
@@ -37,6 +40,8 @@ const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = requ
 const GATE = 'pm-backlog-stop-gate';
 const FLEET_TIMEOUT_MS = 12000; // AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests)
 const MAX_SHOWS = 25;
+const STATUS_MAX_AGE_S = 30; // fleet's own cache for `pm status --json`: a Stop turn burst reuses one fetch
+const SHOW_REUSE_MS = 10 * 60 * 1000; // a cached task-show result is re-read after this even when the status row is unchanged
 const TYPED_WAIT = /^(task|card|msg|message|external|resource|person|operator|host|time):\S/;
 const SELF_TRIGGER_WAIT = /^(task|card|msg|message):\S/; // an event that fires by itself; every other type needs a future next_evidence_due
 const ASK_GRACE_MS = 30 * 60 * 1000;
@@ -60,6 +65,8 @@ function openAsks({ asks, disposed, nowMs }) {
     return Number.isFinite(ts) && nowMs - ts > ASK_GRACE_MS && nowMs - ts < ASK_ARCHIVE_MS;
   });
 }
+/** Status-row fields that move when a task is touched; a cached `task show` is reused only while this signature is unchanged. */
+const rowSig = (t) => JSON.stringify([t.state, t.owner, t.waiting_on, t.overdue, t.stuck, t.last_progress_at_ms, t.next_evidence_due_ms]);
 const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
 function fleetJson(env, args) {
@@ -150,7 +157,7 @@ async function main(stdinText, env) {
   if (memberOf(addr) !== 'pm--claude') return null; // only the PM seat is gated
 
   const me = memberOf(addr);
-  const st = await fleetJson(env, ['pm', 'status', '--json']);
+  const st = await fleetJson(env, ['pm', 'status', '--json', '--max-age', String(STATUS_MAX_AGE_S)]);
   const statusTasks = st.ok && st.json && Array.isArray(st.json.projects) ? st.json.projects.flatMap((p) => (Array.isArray(p.tasks) ? p.tasks : [])) : null;
   const staleAsks = readOpenAsks(env, payload);
   if (!statusTasks && staleAsks.length === 0) { const why = st.ok ? 'status JSON has no projects[]' : st.why; notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); auditRow(env, payload, 'release', `fail_open: ${why}`); return null; }
@@ -158,18 +165,25 @@ async function main(stdinText, env) {
   const tasks = statusTasks || [];
 
   const red = tasks.filter((t) => isRed(t)).slice(0, MAX_SHOWS);
+  const file = stateFile(env, me);
+  const lib = require('./live-session-lib.js');
+  const saved = lib.readJsonFile(file) || {};
+  const prev = saved.tasks || {};
+  const cache = saved.shows && typeof saved.shows === 'object' ? saved.shows : {};
+  const nowMs = Date.now();
   const shows = {};
+  const nextCache = {};
   await Promise.all(red.map(async (t) => {
+    const sig = rowSig(t);
+    const c = cache[t.id];
+    if (c && c.sig === sig && c.show && Number.isFinite(c.at_ms) && nowMs - c.at_ms >= 0 && nowMs - c.at_ms < SHOW_REUSE_MS) { shows[t.id] = c.show; nextCache[t.id] = c; return; }
     const r = await fleetJson(env, ['task', 'show', t.id, '--json']);
-    if (r.ok && r.json && typeof r.json === 'object') shows[t.id] = r.json;
+    if (r.ok && r.json && typeof r.json === 'object') { shows[t.id] = r.json; nextCache[t.id] = { sig, at_ms: nowMs, show: r.json }; }
     else { shows[t.id] = null; notifyPatrol(env, GATE, `task show ${t.short_id || t.id}: ${r.why || 'bad JSON'}`, t.id); }
   }));
 
-  const file = stateFile(env, me);
-  const lib = require('./live-session-lib.js');
-  const prev = (lib.readJsonFile(file) || {}).tasks || {};
-  const ev = evaluate({ tasks: red, shows, prev, me, nowMs: Date.now() });
-  try { lib.atomicWriteJson(file, { tasks: ev.next, at: new Date().toISOString() }); } catch (e) { notifyPatrol(env, GATE, `state_write_failed: ${e && e.message}`); }
+  const ev = evaluate({ tasks: red, shows, prev, me, nowMs });
+  try { lib.atomicWriteJson(file, { tasks: ev.next, shows: nextCache, at: new Date().toISOString() }); } catch (e) { notifyPatrol(env, GATE, `state_write_failed: ${e && e.message}`); }
   if (ev.open.length === 0 && staleAsks.length === 0) return null;
 
   const taskList = ev.open.map(({ task: t, why }) => `- ${t.short_id || t.id} [${why}] ${String(t.title || '').slice(0, 80)} (owner ${memberOf(t.owner)})`);

@@ -2019,6 +2019,7 @@ async function main(argv) {
       // pool and rerun alike. AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR=1 keeps the caller's value.
       if (process.env.AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR !== '1') process.env.AUTOPILOT_ACCOUNTS_DIR = path.join(os.tmpdir(), `autopilot-no-accounts-${process.pid}`, 'accounts');
       else process.stderr.write(`WARNING: AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR=1: the caller's AUTOPILOT_ACCOUNTS_DIR is kept; a wired claude caller may read the operator's REAL account registry (WARNING)\n`);
+      process.env.AUTOPILOT_GUARD_STATS ||= 'off'; // suite runs must not count as real guard runs
       if (!SIG_INSTALLED) installSignalKill();
       const runT0 = Date.now();
       const ran = await runSelected(root, doc, doc.mode === 'full' ? runAlways : doc.always_run, a.budget, a.entryTimeout, a.jobs || 1, !!a.fast);

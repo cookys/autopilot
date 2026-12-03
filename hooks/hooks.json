@@ -372,6 +372,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-reclaim-guard.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -515,6 +526,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -524,6 +546,17 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js PostToolUseFailure"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       }

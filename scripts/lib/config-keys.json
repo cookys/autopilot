@@ -49,6 +49,49 @@
   },
   "entries": [
     {
+      "name": "AUTOPILOT_FLEET_STATE_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/lib/lease-lib.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_LEASE_RECLAIM_GUARD"
+      ],
+      "note": "Overrides the fleet state directory (default ~/.local/state/fleet) where lease-reclaim-guard reads reclaim/<runner id>.json."
+    },
+    {
+      "name": "AUTOPILOT_LEASE_PROGRESS",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "on",
+      "readers": [
+        "hooks/lease-progress-emit.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"off\" to stop a subagent's git commit and test-command results being sent to the fleet as lease progress events."
+    },
+    {
+      "name": "AUTOPILOT_LEASE_RECLAIM_GUARD",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "on",
+      "readers": [
+        "hooks/lease-reclaim-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_FLEET_STATE_DIR"
+      ],
+      "summary": "Set to \"off\" to stop denying a subagent's tool calls after the fleet reclaimed it for no progress."
+    },
+    {
       "name": "AUTOPILOT_LIVE_V5",
       "kind": "env",
       "audience": "internal",

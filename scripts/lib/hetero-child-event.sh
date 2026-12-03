@@ -18,9 +18,9 @@
 # Test hooks: AUTOPILOT_FLEET_BIN (stub fleet), HCE_POLL_S, HCE_RESEND_FIRST_S, HCE_RESEND_EVERY_S.
 
 _HCE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
-HCE_ID=""
-HCE_STATE_DIR=""
-_HCE_LAST_EPOCH=0   # never reset: two runs in one shell get distinct ids even within the same second
+: "${HCE_ID:=}"   # dispatch-hetero re-sources this lib per worker: init only when unset
+: "${HCE_STATE_DIR:=}"
+: "${_HCE_LAST_EPOCH:=0}"   # never reset: two runs in one shell get distinct ids even within the same second
 
 hce_start() {
   [ -z "$HCE_ID" ] || return 0   # one live run per shell

@@ -101,7 +101,7 @@ assert_file_absent "$STUB_FLEET_LOG" "no seat: no event sent"
 
 # Case 8: two runs in one shell within one second get distinct ids; each end matches its own start
 export STUB_FLEET_LOG="$TEST_TMP/c8.log"
-bash -c '. "$1"; hce_start grok "a"; hce_end 1; hce_start codex "b"; hce_end 0; sleep 0.5' _ "$LIB"
+bash -c '. "$1"; hce_start grok "a"; hce_end 1; . "$1"; hce_start codex "b"; hce_end 0; sleep 0.5' _ "$LIB"
 wait_for "$STUB_FLEET_LOG" "^end .*--runner codex" || fail "two runs: no codex end"
 sleep 0.5
 assert_eq "2" "$(grep -o -- '--id [^ ]*' "$STUB_FLEET_LOG" | sort -u | wc -l | tr -d ' ')" "two runs: two distinct ids"

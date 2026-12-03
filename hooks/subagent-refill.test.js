@@ -451,3 +451,82 @@ test('audit reasons: covered work is no_deficit; recently named is already_sugge
   assert.equal(l[1].reason, 'already_suggested');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+// --- [fill] block on the wake brief (fleet task 01M8YECCBY1D3TY3K26JRCZN6H) ---
+const F1 = '01M8YECCBY1D3TY3K26JRCZN6H';
+const F2 = '01M8Y8GKCFXJHMBFXR7V7QAZR3';
+const F3 = '01M8YFILLTHREE000000000003';
+
+function transcriptWith(sb, text, ageMs = 60000) {
+  const file = path.join(sb.root, 'transcript.jsonl');
+  const row = { type: 'user', timestamp: new Date(Date.now() - ageMs).toISOString(), message: { role: 'user', content: text } };
+  fs.writeFileSync(file, `${JSON.stringify(row)}\n`);
+  return file;
+}
+
+const FILL_TEXT = `wake\n[fill] seat=seat1 startable=3 pool_reading=ok five_hour_pct=20\nfill: ${F1} 第一條\nfill: ${F2} 第二條\nfill: ${F3} 第三條\n`;
+
+test('fill block: one pending names every uncovered listed task; Stop text asks for one worker each', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'c1', state: 'running' }], 0));
+  const tp = transcriptWith(sb, FILL_TEXT);
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sf1', agent_id: 'c1', transcript_path: tp });
+  const pending = JSON.parse(fs.readFileSync(pendingFile(sb, 'sf1'), 'utf8'));
+  assert.deepEqual(pending.fill_ids, [F1, F2, F3]);
+  assert.equal(pending.deficit, 3);
+  const r = run(sb, { hook_event_name: 'Stop', session_id: 'sf1' });
+  const reason = JSON.parse(r.stdout).reason;
+  for (const id of [F1, F2, F3]) {
+    assert.match(reason, new RegExp(`${id}`));
+    assert.match(reason, new RegExp(`Fleet-Task: ${id}`));
+  }
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('fill block: a listed task already named by a live subagent is skipped', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [
+    { agent_id: 'c1', state: 'running' },
+    { agent_id: 'c2', state: 'running', description: `做 ${F1}` },
+  ], 0));
+  const tp = transcriptWith(sb, FILL_TEXT);
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sf2', agent_id: 'c1', transcript_path: tp });
+  const pending = JSON.parse(fs.readFileSync(pendingFile(sb, 'sf2'), 'utf8'));
+  assert.deepEqual(pending.fill_ids, [F2, F3]);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('fill block: SubagentStart reports child-start once per listed task', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'c1', state: 'running' }], 0));
+  const tp = transcriptWith(sb, FILL_TEXT);
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sf3', agent_id: 'c1', transcript_path: tp });
+  run(sb, { hook_event_name: 'Stop', session_id: 'sf3' });
+  fs.writeFileSync(sb.argvLog, '');
+  for (const child of ['n1', 'n2', 'n3', 'n4']) run(sb, { hook_event_name: 'SubagentStart', session_id: 'sf3', agent_id: child });
+  const starts = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.includes('child-start'));
+  assert.equal(starts.length, 3);
+  assert.match(starts[0], new RegExp(`--task ${F1}`));
+  assert.match(starts[1], new RegExp(`--task ${F2}`));
+  assert.match(starts[2], new RegExp(`--task ${F3}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('negative controls: braked, malformed-only, stale and absent block keep the console-driven single refill', () => {
+  const cases = {
+    braked: [`[fill] seat=seat1 startable=3 braked=pool_85\nfill: ${F1} x\n`, 60000],
+    malformed: ['[fill] seat=seat1 startable=3\nfill: SHORT x\nfill:\n', 60000],
+    stale: [FILL_TEXT, 3600000],
+    absent: ['plain wake brief', 60000],
+  };
+  for (const [name, [text, age]] of Object.entries(cases)) {
+    const sb = sandbox();
+    writeConsole(sb, consoleDoc([{ task_id: TASK, title: '舊路徑', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
+    const tp = transcriptWith(sb, text, age);
+    run(sb, { hook_event_name: 'SubagentStop', session_id: `sn-${name}`, agent_id: 'c1', transcript_path: tp });
+    const pending = JSON.parse(fs.readFileSync(pendingFile(sb, `sn-${name}`), 'utf8'));
+    assert.equal(pending.task_id, TASK, name);
+    assert.equal(pending.fill_ids, undefined, name);
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});

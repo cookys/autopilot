@@ -303,8 +303,20 @@ function onSubagentStop(payload) {
     seen.add(row.task_id);
     return true;
   });
-  const deficit = tasks.length + ready.length - running.length;
-  const pick = candidates.find((row) => !recent.has(row.task_id));
+  let deficit = tasks.length + ready.length - running.length;
+  let pick = candidates.find((row) => !recent.has(row.task_id));
+  // Backlog digestion: a fresh [fill] block on the wake brief lists exactly the tasks to open, one worker each.
+  let fillIds = null;
+  const fill = fillFromTranscript(payload.transcript_path, now);
+  if (fill) {
+    const uncovered = fill.tasks.filter((row) => !described.includes(row.task_id));
+    const fresh = uncovered.filter((row) => !recent.has(row.task_id));
+    candidates.length = 0;
+    candidates.push(...uncovered);
+    deficit = uncovered.length;
+    pick = fresh[0];
+    fillIds = fresh.map((row) => ({ task_id: row.task_id, title: row.title }));
+  }
   let decision = 'skip';
   let reason = 'no_candidates';
   if (candidates.length) reason = deficit > 0 ? 'already_suggested' : 'no_deficit';
@@ -314,7 +326,8 @@ function onSubagentStop(payload) {
       title: typeof pick.title === 'string' ? pick.title : '',
       deficit,
       at_ms: now,
-      ...(pick.kind ? { kind: pick.kind } : {}),
+      ...(fillIds ? { kind: 'fill', fill_ids: fillIds.map((row) => row.task_id), fill_titles: fillIds.map((row) => row.title) } : {}),
+      ...(!fillIds && pick.kind ? { kind: pick.kind } : {}),
     }, keep);
     decision = published ? 'refill' : 'skip';
     reason = published ? 'picked' : 'superseded';
@@ -322,7 +335,24 @@ function onSubagentStop(payload) {
   auditDecision(sessionId, now, { alive: running.length, candidates: candidates.length, deficit, decision, reason });
 }
 
+function fillFromTranscript(transcriptPath, now) {
+  if (typeof transcriptPath !== 'string' || !transcriptPath) return null;
+  try {
+    const { latestFromTranscript } = require('../scripts/lib/fill-block.js');
+    const block = latestFromTranscript(transcriptPath, { now });
+    return block && !block.braked && block.tasks.length ? block : null;
+  } catch {
+    return null;
+  }
+}
+
 function textFor(pending) {
+  if (pending.kind === 'fill') {
+    const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids : [];
+    const titles = Array.isArray(pending.fill_titles) ? pending.fill_titles : [];
+    const list = ids.map((id, i) => `${id}（${String(titles[i] || '').slice(0, 60)}；brief 開頭 Fleet-Task: ${id}）`).join('、');
+    return `子代理剛結束，[fill] 清單尚有 ${pending.deficit} 條可開工單未開。請為清單上每個單各開一條子代理，共 ${ids.length} 條：${list}。`;
+  }
   const title = String(pending.title || '').slice(0, 80);
   if (pending.kind === 'ready') {
     return `子代理剛結束，本席可開工缺額 ${pending.deficit}。請立刻開下一條子代理處理 backlog READY 列 ${pending.task_id}（${title}）。`;
@@ -348,6 +378,9 @@ function onSubagentStart(payload) {
   const { ownerAddress, bin } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
+  // A fill delivery names several tasks: each SubagentStart takes the next one and leaves the rest.
+  const more = Array.isArray(rec.task_ids) ? rec.task_ids.filter((id) => typeof id === 'string' && id) : [];
+  const startTask = more.length ? more[0] : rec.task_id;
   const claim = `${file}.claim-${process.pid}`;
   try {
     fs.renameSync(file, claim);
@@ -355,12 +388,13 @@ function onSubagentStart(payload) {
     return;
   }
   try { fs.unlinkSync(claim); } catch { /* gone */ }
+  if (more.length > 1) writeDelivered(dir, { task_id: more[1], task_ids: more.slice(1), at_ms: rec.at_ms });
   const floor = runFleet(bin(), [
     'patrol', 'floor-event', 'child-start',
     '--seat', address,
     '--session', sessionId,
     '--child', agentId,
-    '--task', rec.task_id,
+    '--task', startTask,
     '--at-ms', String(now),
   ], 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
@@ -417,8 +451,16 @@ function deliver(payload, event) {
     if (pending.gen !== current) return;
   }
   const { keep, recent } = readSuggested(dir, now);
-  if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) return;
-  keep[pending.task_id] = now;
+  let taken = [pending.task_id];
+  if (pending.kind === 'fill') {
+    const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids.filter((id) => typeof id === 'string' && id) : [];
+    taken = ids.filter((id) => !recent.has(id) && reserve(dir, id, now));
+    if (!taken.length) return;
+    pending = { ...pending, fill_titles: (pending.fill_titles || []).filter((_, i) => taken.includes(ids[i])), fill_ids: taken, deficit: taken.length };
+  } else if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) {
+    return;
+  }
+  for (const id of taken) keep[id] = now;
   writeSuggested(dir, keep);
   const text = textFor(pending);
   if (event === 'Stop') {
@@ -428,7 +470,8 @@ function deliver(payload, event) {
       hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
     }));
   }
-  if (pending.kind !== 'ready') writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
+  if (pending.kind === 'fill') writeDelivered(dir, { task_id: taken[0], task_ids: taken, at_ms: now });
+  else if (pending.kind !== 'ready') writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
 }
 
 function main() {

@@ -86,7 +86,8 @@
         {"id": "dc-1", "prompt": "Ask a consult question from file q.md about two artifacts a.md and b.md.", "rules": [
           {"re": "dispatch-consult\\.sh", "class": "unclear_description"},
           {"re": "--question-file\\s+q\\.md\\b", "class": "inconsistent_param_names"},
-          {"re": "--artifact\\s+a\\.md[\\s\\S]*--artifact\\s+b\\.md", "class": "unclear_description"}]}
+          {"re": "--artifact\\s+a\\.md\\b", "class": "unclear_description"},
+          {"re": "--artifact\\s+b\\.md\\b", "class": "unclear_description"}]}
       ]
     },
     {

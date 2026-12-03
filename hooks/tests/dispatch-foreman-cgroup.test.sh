@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: stub dispatch tests carry no Size/Role/Scope
 # RED at 027f7d863: FAIL [dispatch-foreman-cgroup] 1 passed, 2 failed — containment expected 'cgroup' got 'setsid'; setsid grandchild still alive after cap teardown
 # RED at 26bffb06b: (pid file never written) FAIL [dispatch-foreman-cgroup] 1: gc.pid is non-empty before teardown — got empty
 # RED at 26bffb06b: (systemd-run launch exits 1) FAIL [dispatch-foreman-cgroup] 3: failed scope launch reports setsid: expected 'setsid', got 'cgroup'

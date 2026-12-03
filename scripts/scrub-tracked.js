@@ -186,7 +186,13 @@ function insideRoot(counts, abs) {
 // an image, a document, a database, any format not listed) is left byte-identical and counted as manual:
 // a replacement changes byte counts, which corrupts formats that carry offsets or lengths.
 const TEXT_EXT = new Set(['json', 'jsonl', 'txt', 'md', 'log', 'out', 'err', 'exit', 'stdout', 'stderr', 'diff', 'patch',
-  'tsv', 'csv', 'rc', 'ansi', 'result', 'before', 'after', 'base', 'trace', 'html', 'yml', 'yaml']);
+  'tsv', 'csv', 'ansi', 'result', 'before', 'after', 'base', 'trace', 'html', 'yml', 'yaml']);
+// Leading bytes of binary document formats that can be NUL-free, whatever the file is named.
+const BINARY_MAGIC = ['%PDF-', 'PK\x03\x04', '\x89PNG', 'GIF8', '\xff\xd8\xff', '%!PS', 'SQLite format 3', 'P6\n', 'P5\n', 'P4\n'];
+function hasBinaryMagic(buf) {
+  const head = buf.subarray(0, 16).toString('latin1');
+  return BINARY_MAGIC.some((m) => head.startsWith(m));
+}
 function plainTextExtension(file) {
   const base = file.slice(file.lastIndexOf('/') + 1);
   const dot = base.lastIndexOf('.');
@@ -296,7 +302,7 @@ function scanFile(counts, root, file, pinnedSha) {
   if (!st.isFile()) return;
   const buf = readTracked(abs, file);
   if (pinnedSha && crypto.createHash('sha256').update(buf).digest('hex') === pinnedSha) return;
-  if (buf.includes(0)) {
+  if (buf.includes(0) || hasBinaryMagic(buf)) {
     counts.binary++;
     return;
   }
@@ -386,7 +392,9 @@ function main() {
   counts.realRoot = fs.realpathSync(root);
   counts.gitDirs = [path.join(counts.realRoot, '.git')];
   try {
-    counts.gitDirs.push(fs.realpathSync(git(root, ['rev-parse', '--absolute-git-dir']).toString('utf8').trim()));
+    for (const flag of ['--absolute-git-dir', '--git-common-dir']) {
+      counts.gitDirs.push(fs.realpathSync(path.resolve(root, git(root, ['rev-parse', flag]).toString('utf8').trim())));
+    }
   } catch (_) { /* the .git entry above still applies */ }
   const listed = git(root, ['ls-files', '-z', '-s']);
   let i = 0;

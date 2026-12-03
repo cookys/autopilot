@@ -172,7 +172,7 @@ function recall(question, opts = {}) {
     // A card question repeated verbatim is a hit whatever the backend says (long option text dilutes the similarity).
     const squash = (t) => String(t).replace(/\s+/g, '');
     const flat = squash(q);
-    scores = scores.map((s, i) => { const own = squash(candidates[i].question || ''); return own.length >= 8 && flat.includes(own) ? 1 : s; });
+    scores = scores.map((s, i) => { const own = squash(candidates[i].question || ''); return own && flat.includes(own) ? 1 : s; });
     const seen = new Set();
     result.hits = candidates.map((cand, i) => ({ cand, score: scores[i] }))
       .filter((x) => x.score >= THRESHOLD)

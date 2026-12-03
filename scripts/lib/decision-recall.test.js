@@ -112,6 +112,12 @@ test('verbatim question hits even when the similarity backend scores it low', ()
   assert.equal(r.hits.length, 1);
 });
 
+test('short verbatim question hits when the backend scores it low', () => {
+  const short = HUB({ card: { ...HUB().card, question: '要部署嗎？' } });
+  const r = dr.recall('要部署嗎？', { env: env0, fleetCards: () => [short], similarity: (q, c) => c.map(() => 0.1) });
+  assert.equal(r.hits.length, 1);
+});
+
 test('source read failures are user-visible warnings', () => {
   const f = fakeFleet('not json');
   try {

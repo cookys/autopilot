@@ -49,7 +49,8 @@ done
 
 evidence_ok() {
   local s="$1" chunk
-  [[ "$s" =~ [0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26} ]] && return 0
+  local ulid='(^|[^0-9A-Za-z])[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}([^0-9A-Za-z]|$)'
+  [[ "$s" =~ $ulid ]] && return 0
   while IFS= read -r chunk; do
     [ "${#chunk}" -ge 8 ] || continue
     [[ "$chunk" =~ [0-9] ]] && return 0
@@ -177,6 +178,8 @@ rule_hit() {
   [[ "$line" =~ no-task:[[:space:]]*(info|ack|history|withdrawn|reminder|done|card:) ]] && return 0
   [[ "$line" =~ NT_NOT_|NT_NO_|NT_CARD_EXEC|KEY_MISSING|KEY_TASK_MISMATCH|KEY_NOT_DECLARED|PD_NO_WAKE|PD_REPEAT ]] && return 0
   [[ "$line" =~ (^|[^a-z])$src$bar$src$bar$src([^a-z]|$) ]] && return 0
+  local item="['\"]${src}['\"]" comma='[[:space:]]*,[[:space:]]*'
+  [[ "$line" =~ $item$comma$item$comma$item ]] && return 0
   return 1
 }
 

@@ -199,4 +199,19 @@ assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:2" "spaced source g
 assert_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:3" "uneven spacing and tabs are a copy"
 assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/spaced-ledger.sh:4" "a shell || is not a list"
 
+# quoted comma-separated source alternatives are a copy too
+printf "const sources = ['card', 'msg', 'ledger'];\nS = (\"ledger\",\"card\",\"msg\")\n" > "$TEST_TMP/quoted-ledger.sh"
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/quoted-ledger.sh" --repo "$REPO_ROOT"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/quoted-ledger.sh:1" "quoted source list is a copy"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/quoted-ledger.sh:2" "double-quoted reordered list is a copy"
+
+# a ULID starts with 0-7 and stands alone
+{
+  tsv_row 1 "$PLAN:P1" "done:ZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+  tsv_row 2 "$PLAN:P2" "done:8ZZZZZZZZZZZZZZZZZZZZZZZZZ"
+} > "$TEST_TMP/overflow.tsv"
+run_check --s-lines "$TEST_TMP/overflow.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT"
+assert_contains "$OUT" "BAD_EVIDENCE P1" "overflow ULID is bad evidence"
+assert_contains "$OUT" "BAD_EVIDENCE P2" "ULID cannot start with 8"
+
 finalize_test

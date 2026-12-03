@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0560 -->
+<!-- next-id: BL-0564 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2778,8 +2778,65 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: fleet 01M8WN9QQ4YK9R2PT3BQP1YXPE；PM 01M8X2GZ8KC8WVSZH02RCA9EMF（dispatch-hetero 一支）
 - **Pointer**: none
 
-### hooks/git/pre-push 串接整支 .githooks/pre-push
+### 匯出引用檢查漏掃三種寫法（模板插值、跳脫字元路徑、shell source 同行尾段）
 - **Id**: BL-0559
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: tools/release/export-public.js 掃不到三種寫法：模板字串插值內的 require；含 JavaScript 跳脫字元的模組路徑；shell source 之後同一行還有註解或下一個指令。
+- **Impact**: 匯出可能寫出指向被排除測試檔的引用而不擋下；對外公開前必須清零。
+- **Trigger**: 對外公開 repo 之前必須清零
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: codex gpt-6.1-sol 審查 fix/export-no-tests；PM 裁定 01M8X9XJ46
+- **Pointer**: none
+
+### 匯出樹有 32 處 dangling reference require 未匯出的 evals/
+- **Id**: BL-0560
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: scripts/engine-qualify.js、scripts/qualification-review-provider.js 及 platforms/codex/plugin 下的鏡像共 32 處 require 未匯出的 evals/ 模組。
+- **Impact**: 公開版執行這些腳本會找不到模組；對外公開前必須清零。
+- **Trigger**: 對外公開 repo 之前必須清零
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: export-public dry-run ref 26dd33242；PM 裁定 01M8X9XJ46
+- **Pointer**: none
+
+### pane 還原：指標檔或 commonDir 讀不到時被當成已讀且空
+- **Id**: BL-0561
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8X9QS2FEQX09AX8JVM93SM0
+- **Reply**: none
+- **Problem**: mods/live 的快照在指標檔或 commonDir 讀不到時，把決策卡庫記為已讀且空，而不是未讀
+- **Impact**: 只存在卡庫的卡片，其未送出草稿與游標可能在暫時讀取失敗後被丟掉
+- **Trigger**: 下次修改 pane 狀態保留或快照讀取時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: fleet 01M8X40MC2XH8XB2PMQ8NBDRP2；PM 01M8X9QS2FEQX09AX8JVM93SM0
+- **Pointer**: none
+- **Context**: owner codeforge。修法：讀不到要當未讀（storeRead=false），附反向測試（先紅後綠）
+
+### M6 閘計畫 repo 指錯時放行
+- **Id**: BL-0562
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: P1。Plan 指的 repo 與 AUTOPILOT_PLAN_REPO 不同時回 fail_open rc=0。
+- **Impact**: 新機制未驗收據即可併入
+- **Trigger**: 下次改 new-mechanism-gate 時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
+- **Pointer**: none
+- **Context**: 修法：plan repo 依 trailer 的 <repo>: 前綴解析。反向樣本：--mech-gate --plan-repo-root /srv/git/pm-fleet.git，Plan 指 autopilot sha 128ecbd18
+
+### hooks/git/pre-push 串接整支 .githooks/pre-push
+- **Id**: BL-0563
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer

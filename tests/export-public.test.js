@@ -160,6 +160,8 @@ test('*.test.* files at several depths are absent from a written export', () => 
     'skills/a/nested/x.test.sh',
     'hooks/y.test.ts',
     'mods/deep/dir/z.test.mjs',
+    'mods/tux/index.js',
+    'mods/live/run-tests.sh',
   ];
   commitExtra(repo, Object.fromEntries(extras.map((p) => [p, 'x'])));
   const target = path.join(root, 'out');

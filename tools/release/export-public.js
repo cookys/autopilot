@@ -40,6 +40,8 @@ const IGNORE_PATH = [
   /^docs\/plans\//, /^docs\/mission-[^/]*\.json$/, /^\.github\/workflows\//,
   // mods/tux/index.js only requires the tux test files.
   /^mods\/tux\/index\.js$/,
+  // per-mod test runners: every file they run is an excluded test.
+  /^mods\/[^/]+\/run-tests\.sh$/,
 ];
 
 function classify(p) {

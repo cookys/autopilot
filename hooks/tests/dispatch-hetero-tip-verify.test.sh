@@ -705,4 +705,18 @@ assert_eq "$(jget "$J" status)" "committed" "stale local develop is committed"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$C1_SHA" "stale local develop: base is the fetched origin/develop"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "stale local develop: no new reds"
 
+# Diverged local develop (unpushed merges, not an ancestor of origin/develop): a successful fetch
+# still makes the remote the default base (the stale-clone grok rerun was cut from local develop).
+SBX3="$TEST_TMP/repo3"
+git clone -q "$ORIGIN2" "$SBX3"
+git -C "$SBX3" -c user.email=t@t -c user.name=t commit -q --allow-empty -m local-only
+git -C "$TEST_TMP/up2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m c2-upstream
+git -C "$TEST_TMP/up2" push -q origin develop
+C2_SHA="$(git -C "$TEST_TMP/up2" rev-parse HEAD)"
+SBX_KEEP="$SBX"; SBX="$SBX3"
+run_case tv-diverged-develop --verify-cmd "bash $SEL --base develop --fast --run"
+SBX="$SBX_KEEP"
+assert_eq "$EXIT" "0" "diverged local develop exits 0"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$C2_SHA" "diverged local develop: base is the fetched origin/develop"
+
 finalize_test

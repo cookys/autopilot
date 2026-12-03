@@ -4579,14 +4579,17 @@ else
 fi
 
 git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
-# Default base only: a stale local `develop` (behind the remote) must not seed the worktree or
-# the tip-verify baseline. Fetch once (best effort) and use origin/develop when local develop is
+# Default base only: a stale or diverged local `develop` (behind the remote, or holding unpushed
+# merges) must not seed the worktree or the tip-verify baseline. Fetch once (best effort); when the
+# fetch succeeds the remote is authoritative, else origin/develop is used only if local develop is
 # an ancestor of it. An explicit --base, a contract base and repos without origin keep their ref.
 if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
    && git remote get-url origin >/dev/null 2>&1; then
-  timeout 30 git fetch -q origin develop >/dev/null 2>&1 || true
+  _base_fetched=0
+  timeout 30 git fetch -q origin develop >/dev/null 2>&1 && _base_fetched=1
   if git rev-parse --verify --quiet "refs/remotes/origin/develop^{commit}" >/dev/null \
-     && git merge-base --is-ancestor "refs/heads/develop" "refs/remotes/origin/develop" 2>/dev/null; then
+     && { [ "$_base_fetched" -eq 1 ] \
+          || git merge-base --is-ancestor "refs/heads/develop" "refs/remotes/origin/develop" 2>/dev/null; }; then
     BASE="origin/develop"
   fi
 fi

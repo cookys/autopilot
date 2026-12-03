@@ -63,9 +63,9 @@ function run(sb, payload, extra) {
   });
 }
 
-function consoleDoc(open, subagents, runningTasks = 0) {
+function consoleDoc(open, subagents, runningTasks = 0, ready = []) {
   return {
-    lines: [{ line_id: 'seat1', tasks: { running: runningTasks }, open }],
+    lines: [{ line_id: 'seat1', tasks: { running: runningTasks }, open, ready }],
     seats: [{ seat: ADDRESS, subagents }],
   };
 }
@@ -93,13 +93,13 @@ test('deficit: Stop names the task once; SubagentStop stdout stays empty; floor-
   assert.match(args, new RegExp(`patrol floor-event child-stop --seat ${ADDRESS} --session sess-1 --child child-1 --status ok --at \\d+`));
   const pending = JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-1'), 'utf8'));
   assert.equal(pending.task_id, TASK);
-  assert.equal(pending.deficit, 2);
+  assert.equal(pending.deficit, 1);
 
   const delivered = run(sb, { hook_event_name: 'Stop', session_id: 'sess-1' });
   assert.equal(delivered.status, 0);
   const body = JSON.parse(delivered.stdout);
   assert.equal(body.decision, 'block');
-  assert.match(body.reason, new RegExp(`缺額 2。請立刻開下一條子代理處理單 ${TASK}（補下一條）。新子代理的 brief 開頭帶 Fleet-Task: ${TASK}。`));
+  assert.match(body.reason, new RegExp(`缺額 1。請立刻開下一條子代理處理單 ${TASK}（補下一條）。新子代理的 brief 開頭帶 Fleet-Task: ${TASK}。`));
   const remembered = JSON.parse(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-1')), 'delivered.json'), 'utf8'));
   assert.equal(remembered.task_id, TASK);
   assert.equal(typeof remembered.at_ms, 'number');
@@ -364,5 +364,90 @@ test('a pending file from a superseded generation is not delivered', () => {
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-g', agent_id: 'c2' });
   fs.writeFileSync(pendingFile(sb, 'sess-g'), stale);
   assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-g' }).stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+function auditLines(sb, sid) {
+  const file = path.join(sb.live, 'subagent-refill', sid, 'audit.jsonl');
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+test('seat shape: many running tasks with no subagent are candidates and get refilled', () => {
+  const sb = sandbox();
+  const rows = ['A', 'B', 'C'].map((c) => ({ task_id: `01RUNNING${c}`.padEnd(26, '0'), title: `跑中${c}`, state: 'running' }));
+  writeConsole(sb, consoleDoc(rows, [{ agent_id: 'child-r', state: 'running' }], 3));
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-r', agent_id: 'child-r' });
+  assert.equal(r.stdout, '');
+  const pending = JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-r'), 'utf8'));
+  assert.equal(pending.task_id, rows[0].task_id);
+  assert.equal(pending.deficit, 3);
+  const [a] = auditLines(sb, 'sess-r');
+  assert.equal(a.candidates, 3);
+  assert.equal(a.decision, 'refill');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a task already named by a live subagent is not a candidate again', () => {
+  const sb = sandbox();
+  const covered = '01COVERED'.padEnd(26, '0');
+  const free = '01FREE'.padEnd(26, '0');
+  writeConsole(sb, consoleDoc(
+    [{ task_id: covered, title: '有人做', state: 'running' }, { task_id: free, title: '沒人做', state: 'running' }],
+    [{ agent_id: 'child-c', state: 'running' }, { agent_id: 'w', state: 'running', description: `Fleet-Task: ${covered} 實作` }],
+  ));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-c', agent_id: 'child-c' });
+  const [a] = auditLines(sb, 'sess-c');
+  assert.equal(a.candidates, 1);
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-c'), 'utf8')).task_id, free);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('backlog READY rows count as candidates alongside tasks', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc(
+    [{ task_id: TASK, title: '單', state: 'open' }],
+    [{ agent_id: 'child-b', state: 'running' }],
+    0,
+    [{ id: 'BL-0042', title: '待開工列', status: 'READY' }],
+  ));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-b', agent_id: 'child-b' });
+  const [a] = auditLines(sb, 'sess-b');
+  assert.equal(a.candidates, 2);
+  assert.equal(a.deficit, 2);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('every stop writes one audit line, including when there is no candidate (negative control)', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'a', state: 'running' }, { agent_id: 'x', state: 'running' }]));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-n', agent_id: 'a' });
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-n', agent_id: 'a' });
+  const lines = auditLines(sb, 'sess-n');
+  assert.equal(lines.length, 2);
+  for (const l of lines) {
+    assert.deepEqual(Object.keys(l).sort(), ['alive', 'candidates', 'deficit', 'decision', 'reason', 'ts'].sort());
+    assert.equal(l.alive, 1);
+    assert.equal(l.candidates, 0);
+    assert.equal(l.decision, 'skip');
+    assert.equal(l.reason, 'no_candidates');
+    assert.equal(typeof l.ts, 'string');
+  }
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-n')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('audit reasons: covered work is no_deficit; recently named is already_suggested', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], [{ agent_id: 'a', state: 'running' }, { agent_id: 'x', state: 'running' }]));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-q', agent_id: 'a' });
+  assert.equal(auditLines(sb, 'sess-q')[0].reason, 'no_deficit');
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], [{ agent_id: 'a', state: 'running' }]));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-q2', agent_id: 'a' });
+  run(sb, { hook_event_name: 'Stop', session_id: 'sess-q2' });
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-q2', agent_id: 'a' });
+  const l = auditLines(sb, 'sess-q2');
+  assert.equal(l[0].decision, 'refill');
+  assert.equal(l[1].reason, 'already_suggested');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

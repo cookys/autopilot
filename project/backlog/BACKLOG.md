@@ -1259,22 +1259,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM fleet 01M6FJW5Z8Q6N76XPQ05HKJAQN
 - **Pointer**: project/backlog/g39-no-hosted-ci.md
 
-### 受影響套件漏掉被改審查腳本自己的套件與新的計畫路徑測試
-- **Id**: BL-0410
-- **Status**: open
-- **Since**: 2026-11-06
-- **Origin**: peer
-- **Reporter**: PM（pm--claude）
-- **Report**: 01M6HB7DK2BGZEZHT69R4DQX7C
-- **Reply**: none
-- **Problem**: 受影響套件挑選漏掉被改動的審查腳本自己的套件，也漏掉新的計畫路徑測試，有假綠風險。結果閘門只認受影響套件的紀錄，認不得全套紀錄。
-- **Impact**: 漏挑的套件若紅，合併時看不到。
-- **Trigger**: WIP 空出來即可；排在 bl-ap-streamjson 之前
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM fleet 01M6HB7DK2BGZEZHT69R4DQX7C
-- **Pointer**: project/backlog/affected-suites-accuracy-2026-11-06.md
-
 ### A3 要求每個會 commit 的帳號都有 hippo，但有兩類帳號沒有
 - **Id**: BL-0411
 - **Status**: open
@@ -1576,23 +1560,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M7DKWK sub-item 2 (D13), fleet task 01M7DM1FHVSJGKNMSZ25F2XRP2
 - **Pointer**: project/backlog/pm-01m7dkwk-subitems.md
 - **Context**: Part 1 (A9 lint) merged at 717f85ef2 (scripts/lib/role-kit.js). Part 2 adds synthetic Stop-hook replay fixtures.
-
-### D14 lead-watch 改版：資料源改快照事件並補齊兩列停滯、熱池改道與 needs_queue
-- **Id**: BL-0464
-- **Status**: open
-- **Since**: 2026-11-14
-- **Origin**: peer
-- **Reporter**: pm--claude
-- **Report**: fleet 01M7DKWKB6 (PM, 2026-11-14)
-- **Reply**: unknown
-- **Problem**: 目前的 lead-watch 技能仍以時間作為判斷依據，尚未改用快照事件作為資料來源，也缺少兩列停滯偵測、熱池改道與佇列需求標記，且指引改動需附評測。
-- **Impact**: 主管無法從快照即時掌握兩列停滯、熱池改道與排隊需求，仍依賴粗略的時間閾值誤判進度。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM 01M7DKWK sub-item 3 (D14), fleet task 01M7DM1JSMA467YV28Y5FB471W
-- **Pointer**: project/backlog/pm-01m7dkwk-subitems.md
-- **Context**: skills/lead-watch currently uses elapsed time; migrate data source to snapshot events, add two-row stall, hot-pool reroute, and needs_queue with eval.
 
 ### 5a 本地模型分流：文件化並接上可改走本地的四處呼叫點
 - **Id**: BL-0465
@@ -2305,6 +2272,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: fleet task 01M88X4V7XCCS7XX1YA4GX59X8
 - **Pointer**: none
+- **Context**: 12-03 資料源沒壞（探針 total=1）；本機無 PM/lead 席故 total=0；role 多空白出不了結論。下一步取 PM/lead 主機七日報告，仍 0 就刪重派檢查。
 
 ### M6 閘接受 PM 裁定 msg id 當 Plan 來源(需 courier attested from=PM)
 - **Id**: BL-0547

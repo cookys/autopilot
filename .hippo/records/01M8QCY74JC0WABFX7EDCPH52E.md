@@ -9,3 +9,4 @@ created: 2026-11-30T23:34:14.930Z
 - **Trigger**: 2026-12-02 七日帳 ticket-usage.jsonl 滿七天後跑 mechanical-reroute-report.js
 - **Source**: fleet task 01M88X4V7XCCS7XX1YA4GX59X8
 - **Pointer**: none
+- **Context**: 12-03 資料源沒壞（探針 total=1）；本機無 PM/lead 席故 total=0；role 多空白出不了結論。下一步取 PM/lead 主機七日報告，仍 0 就刪重派檢查。

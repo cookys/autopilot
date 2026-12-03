@@ -1141,8 +1141,10 @@ fi
 # agy gemini-4-carbon-* reviewer (below). cloud-fallback is this seat only — dispatch-review.sh
 # pre-probes its endpoint and retreats once to reviewer_cloud_fallback_rung. Cloud runners use
 # engine/effort@runner. An endpoint runner (cc-shim, anthropic-compatible) is allowed only as
-# engine/effort@runner#endpoint when that endpoint is a different public tls endpoint, not the
-# local one that is down and not loopback/private. The implementer cloud_fallback_rung allowlist
+# engine/effort@runner#endpoint when that endpoint's HOST is a different public host: not the
+# down endpoint's host, and not loopback, private or link-local. transport_security=tls does
+# not make the host public. A name that cannot be resolved is refused. The implementer
+# cloud_fallback_rung allowlist
 # is unchanged. Always emitted (null rung when unset). An explicit policy uses the same set as
 # on_engine_unavailable (ask|solo-fallback|wait-reset|cloud-fallback) and is kept. Garbage is
 # coerced to empty and is NOT the carbon default: only a truly unset field becomes cloud-fallback.
@@ -1202,23 +1204,110 @@ if [[ -n "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" ]]; then
         echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is the local endpoint that is down: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
         exit 3
       fi
-      _rcf_ep_json="$("$SCRIPT_DIR/resolve-endpoint.sh" "$_rcfep" 2>/dev/null)" || _rcf_ep_json=""
-      _rcf_transport="$(node -e '
+      _rcf_ep_json="$(env -u RESOLVE_ENDPOINT_FUNCS_ONLY "$SCRIPT_DIR/resolve-endpoint.sh" "$_rcfep" 2>/dev/null || true)"
+      _rcf_base="$(node -e '
 let j = null; try { j = JSON.parse(String(process.argv[1]).split("\n").find((s) => s.startsWith("{")) || "null"); } catch {}
-process.stdout.write(j && j.transport_security ? String(j.transport_security) : "");
-' "$_rcf_ep_json" 2>/dev/null)" || _rcf_transport=""
-      case "$_rcf_transport" in
-        tls) ;;
+process.stdout.write(j && j.base_url ? String(j.base_url) : "");
+' "$_rcf_ep_json" 2>/dev/null)" || _rcf_base=""
+      _rcf_host=""
+      if [[ "$_rcf_base" =~ ^https?://(\[[^]/]+\]|[^/:@]+)(:[0-9]+)?(/|$) ]]; then
+        _rcf_host="${BASH_REMATCH[1]}"
+      fi
+      if [[ -z "$_rcf_host" ]]; then
+        echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is not a public tls endpoint; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+        exit 3
+      fi
+      if ! declare -F _host_is_private_literal >/dev/null 2>&1; then
+        RESOLVE_ENDPOINT_FUNCS_ONLY=1 . "$SCRIPT_DIR/resolve-endpoint.sh"
+        unset RESOLVE_ENDPOINT_FUNCS_ONLY
+      fi
+      _rcf_host_key="${_rcf_host,,}"
+      _rcf_host_key="${_rcf_host_key%.}"
+      _rcf_host_bare="${_rcf_host_key#[}"
+      _rcf_host_bare="${_rcf_host_bare%]}"
+      _rcf_host_class=""
+      _rcf_classify_host() {
+        local h="$1"
+        local bare="${h,,}"
+        bare="${bare%.}"; bare="${bare#[}"; bare="${bare%]}"
+        case "$bare" in
+          localhost|::1) printf 'loopback'; return ;;
+        esac
+        if [[ "$bare" =~ ^127\. ]] && _ipv4_octets_ok "$bare"; then
+          printf 'loopback'; return
+        fi
+        case "$bare" in
+          169.254.*) printf 'link-local'; return ;;
+          fe80:*) printf 'link-local'; return ;;
+        esac
+        if _host_is_private_literal "$h" || _host_is_private_literal "$bare"; then
+          case "$bare" in
+            169.254.*|fe80:*) printf 'link-local' ;;
+            *) printf 'private' ;;
+          esac
+          return
+        fi
+        if [[ "$bare" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && _ipv4_octets_ok "$bare"; then
+          printf 'public'; return
+        fi
+        if _ipv6_literal_ok "$bare"; then
+          printf 'public'; return
+        fi
+        local addr addrs
+        addrs="$(getent ahosts "$bare" 2>/dev/null | awk '{print $1}' | sort -u || true)"
+        if [[ -z "$addrs" ]]; then
+          printf 'unresolved'; return
+        fi
+        while IFS= read -r addr; do
+          [ -z "$addr" ] && continue
+          case "${addr,,}" in
+            ::1|127.*|0.0.0.0) printf 'loopback'; return ;;
+            169.254.*|fe80:*) printf 'link-local'; return ;;
+          esac
+          if _host_is_private_literal "$addr"; then
+            printf 'private'; return
+          fi
+        done <<< "$addrs"
+        printf 'public'
+      }
+      _rcf_host_class="$(_rcf_classify_host "$_rcf_host")"
+      case "$_rcf_host_class" in
+        public) ;;
         loopback)
           echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is loopback; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
           exit 3 ;;
-        plaintext_private)
+        link-local)
+          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is link-local; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          exit 3 ;;
+        private)
           echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is private; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          exit 3 ;;
+        unresolved)
+          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} host ${_rcf_host} cannot be resolved: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
           exit 3 ;;
         *)
           echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is not a public tls endpoint; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
           exit 3 ;;
       esac
+      if [[ -n "$REV_ENDPOINT" ]]; then
+        _rcf_down_json="$(env -u RESOLVE_ENDPOINT_FUNCS_ONLY "$SCRIPT_DIR/resolve-endpoint.sh" "$REV_ENDPOINT" 2>/dev/null || true)"
+        _rcf_down_base="$(node -e '
+let j = null; try { j = JSON.parse(String(process.argv[1]).split("\n").find((s) => s.startsWith("{")) || "null"); } catch {}
+process.stdout.write(j && j.base_url ? String(j.base_url) : "");
+' "$_rcf_down_json" 2>/dev/null)" || _rcf_down_base=""
+        _rcf_down_host=""
+        if [[ "$_rcf_down_base" =~ ^https?://(\[[^]/]+\]|[^/:@]+)(:[0-9]+)?(/|$) ]]; then
+          _rcf_down_host="${BASH_REMATCH[1]}"
+        fi
+        _rcf_down_key="${_rcf_down_host,,}"
+        _rcf_down_key="${_rcf_down_key%.}"
+        _rcf_down_bare="${_rcf_down_key#[}"
+        _rcf_down_bare="${_rcf_down_bare%]}"
+        if [[ -n "$_rcf_down_bare" && "$_rcf_host_bare" == "$_rcf_down_bare" ]]; then
+          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} host ${_rcf_host} is the down endpoint's host: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          exit 3
+        fi
+      fi
       _rcf_local="$(node -e '
 const fs = require("fs");
 let names = [];

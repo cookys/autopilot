@@ -86,8 +86,10 @@
 #                               #   when known, never codex). A cc-shim --endpoint call that is not
 #                               #   that tuple uses the same probe and one retreat, under the same
 #                               #   effective reviewer policy and rung (reviewer_on_engine_unavailable
-#                               #   when set, else the global on_engine_unavailable; reviewer_cloud_fallback_rung
-#                               #   when the reviewer field is set, else cloud_fallback_rung) and the same
+#                               #   when set, else the global on_engine_unavailable). A configured
+#                               #   reviewer_cloud_fallback_rung is used whenever that policy is
+#                               #   cloud-fallback, including an inherited global policy. With no
+#                               #   reviewer rung the walk keeps cloud_fallback_rung. Same
 #                               #   family_guard_select walk. Other runners stay tuple-only.
 #                               #   AUTOPILOT_ENDPOINT_PREPROBE=off skips the probe. ask and the other
 #                               #   policies do not retreat. A healthy endpoint keeps the requested model.
@@ -1034,9 +1036,10 @@ if [[ -n "$ENDPOINT" ]]; then
   # The resolved reviewer tuple (engine + runner + endpoint), and any cc-shim
   # --endpoint call, use the same effective policy: an explicit
   # reviewer_on_engine_unavailable, or the global on_engine_unavailable when that
-  # field is empty. The explicit field retreats via reviewer_cloud_fallback_rung;
-  # following the global uses cloud_fallback_rung, then the same family_guard_select
-  # walk. Other runners stay tuple-only. One retreat. A failed
+  # field is empty. A configured reviewer_cloud_fallback_rung is the retreat target
+  # whenever the effective policy is cloud-fallback, including that inherited case.
+  # With no reviewer rung the walk keeps cloud_fallback_rung, then the same
+  # family_guard_select walk. Other runners stay tuple-only. One retreat. A failed
   # resolve does not block the review. AUTOPILOT_ENDPOINT_PREPROBE=off skips the block.
   if [[ "${AUTOPILOT_ENDPOINT_PREPROBE:-on}" != "off" ]]; then
     # shellcheck source=lib/endpoint-probe.sh
@@ -1068,12 +1071,18 @@ process.stdout.write(row.map(clean).join("|"));
       if [[ "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || [[ "$RUNNER" == "cc-shim" ]]; then
         if [[ -n "$_rv_rpol" ]]; then
           _rv_pol="$_rv_rpol"
+        else
+          _rv_pol="$_rv_gpol"
+        fi
+        # Empty reviewer_on_engine_unavailable still emits reviewer_cloud_fallback_rung.
+        # Use that rung whenever it is configured. Repos with no reviewer rung keep
+        # cloud_fallback_rung and the picker walk.
+        if [[ -n "$_rv_rre" ]]; then
           _rv_re="$_rv_rre"
           _rv_rf="$_rv_rrf"
           _rv_rr="$_rv_rrr"
           _rv_rep="$_rv_rrep"
         else
-          _rv_pol="$_rv_gpol"
           _rv_re="$_rv_cre"
           _rv_rf="$_rv_crf"
           _rv_rr="$_rv_crr"
@@ -1528,7 +1537,9 @@ let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
 const s = (v) => (v === null || v === undefined) ? "" : String(v);
 const policyField = s(j.reviewer_on_engine_unavailable);
 const policy = policyField || s(j.on_engine_unavailable);
-const rung = policyField ? j.reviewer_cloud_fallback_rung : j.cloud_fallback_rung;
+const reviewerRung = j.reviewer_cloud_fallback_rung;
+const reviewerSet = reviewerRung && typeof reviewerRung === "object" && s(reviewerRung.engine);
+const rung = reviewerSet ? reviewerRung : j.cloud_fallback_rung;
 let re = "", rf = "", rr = "", rep = "";
 if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort); rr = s(rung.runner); rep = s(rung.endpoint); }
 const clean = (v) => String(v).replace(/[|\n]/g, " ");

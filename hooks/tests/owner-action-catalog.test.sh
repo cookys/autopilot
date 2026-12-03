@@ -181,7 +181,8 @@ assert.throws(() => normalizeActionAuthority(policy, {
     trustTier: 'test', identity: 'test-executor', attestation_hash: hash('test-executor'), worker_uid: 1000,
     broker: brokerAdapter(),
   },
-}), /must be external/);
+// The fixture capability carries a fixed window; evaluate it on the same fixed clock as every other case here.
+}, { now: new Date('2026-07-02T00:00:00.000Z') }), /must be external/);
 const authority = normalizeActionAuthority(policy, {
   host_capability: full,
   host_capability_verifier: testHostCapabilityVerifier(),

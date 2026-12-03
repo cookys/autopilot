@@ -11,14 +11,16 @@ const HOOK = path.resolve(__dirname, 'dispatch-model-guard.js');
 const REPORT = path.resolve(__dirname, '../scripts/mechanical-reroute-report.js');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-reroute-test-'));
 const fakeCwd = path.join(tmpRoot, 'cwd');
-const fakeRuntime = path.join(tmpRoot, 'runtime');
+// The hook refuses to cache under /tmp, so the fake runtime dir must live elsewhere.
+const runtimeRoot = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'mech-reroute-run-'));
+const fakeRuntime = path.join(runtimeRoot, 'runtime');
 fs.mkdirSync(fakeCwd, { recursive: true });
 fs.mkdirSync(fakeRuntime, { recursive: true });
 const fakeState = path.join(tmpRoot, 'state');
 const logPath = path.join(fakeState, 'mechanical-reroute-shadow.jsonl');
 
 function baseEnv(extra) {
-  const env = { ...process.env, XDG_RUNTIME_DIR: fakeRuntime, AUTOPILOT_STATE_DIR: fakeState, AUTOPILOT_PACE_FILE: path.join(tmpRoot, 'no-pace.json'), AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'remind' };
+  const env = { ...process.env, XDG_RUNTIME_DIR: fakeRuntime, AUTOPILOT_STATE_DIR: fakeState, AUTOPILOT_PACE_FILE: path.join(tmpRoot, 'no-pace.json'), AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'remind', FLEET_BIN: '/nonexistent/fleet-not-for-tests', AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G' };
   for (const k of ['AUTOPILOT_SEAT_ROLE', 'AUTOPILOT_MECHANICAL_REROUTE', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'FLEET_ADDRESS']) delete env[k];
   return { ...env, ...extra };
 }
@@ -238,4 +240,5 @@ assert.strictEqual(decision(conflictSh), undefined);
 assert.strictEqual(JSON.parse(roLogLines().pop()).precedence, 'mechanical_reroute');
 
 fs.rmSync(tmpRoot, { recursive: true, force: true });
+fs.rmSync(runtimeRoot, { recursive: true, force: true });
 console.log('PASS: dispatch-model-guard-mechanical-reroute.test.js');

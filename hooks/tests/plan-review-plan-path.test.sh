@@ -71,7 +71,8 @@ git -C "$WT" checkout -q -- plan.md
 # Outside --repo-root is refused.
 printf '# outside\n' >"$TEST_TMP/outside.md"
 OUTABS="$(cd "$MAIN" && node "$SCRIPT" --repo-root "$WT" --plan-file "$TEST_TMP/outside.md" --rubric-file "$WT/rubric.md" --ticket t-abs --session-id s-abs --generation 1 --manifest-file "$MANIFEST" --state-dir "$STATE_DIR" --allow-unregistered --expect-revision HEAD 2>&1 </dev/null)"; RC=$?
-assert_contains "rc=$RC $OUTABS" "rc=2 dispatch-plan-review: --expect-revision needs a --plan-file inside" "expect-revision with plan outside repo refused"
+assert_exit_code "$RC" "2" "expect-revision with plan outside repo exits 2"
+assert_contains "$OUTABS" "dispatch-plan-review: --expect-revision needs a --plan-file inside" "expect-revision with plan outside repo refused"
 assert_contains "$OUTABS" "needs a --plan-file inside" "expect-revision outside message"
 OUT="$(cd "$MAIN" && node "$SCRIPT" --repo-root "$WT" --plan-file ../outside.md --rubric-file "$WT/rubric.md" --ticket t-out --session-id s-out --generation 1 --manifest-file "$MANIFEST" --state-dir "$STATE_DIR" --allow-unregistered 2>&1 </dev/null)"; RC=$?
 assert_contains "rc=$RC $OUT" "rc=2 dispatch-plan-review: --plan-file must be inside --repo-root" "relative plan escaping repo-root refused"

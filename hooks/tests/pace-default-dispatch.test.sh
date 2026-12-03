@@ -178,6 +178,24 @@ assert_eq "$?" 0 'review retry completes through the real rail'
 result="$(node -e 'const m=require(process.argv[1]); console.log(m.pace_choice?.engine);' "$AUTOPILOT_DISPATCH_RUNS_DIR/pace-retreat-child.manifest.json")"
 assert_eq "$result" codex 'retry child retains pace_choice in its manifest'
 
+# BL-0499: the retreat applies the chosen seat's effort, as the default pace block does; none falls back to high.
+mkdir -p "$TEST_TMP/effort-tools"
+cat > "$TEST_TMP/effort-tools/pace-select.js" <<'STUB'
+const eff = process.env.PACE_STUB_EFFORT;
+process.stdout.write(['grok', 'grok-4.7', '', JSON.stringify(eff ? { effort: eff } : {}), '{}'].join('\n') + '\n');
+STUB
+for want in low:low :high; do
+  (
+    . "$TEST_TMP/picker.sh"
+    family_guard_bind() { :; }
+    export PACE_STUB_EFFORT="${want%%:*}"
+    _REVIEW_SELF_DIR="$TEST_TMP/effort-tools" IMPLEMENTER_FAMILY=google RUNNER=agy MODEL=x SPEC_FILE=''
+    family_guard_select '' '' '' '{}'
+    printf '%s' "$_FG_EFFORT"
+  ) > "$TEST_TMP/effort.out" 2> "$TEST_TMP/effort.err"
+  assert_eq "$(cat "$TEST_TMP/effort.out")" "${want#*:}" "reviewer pace retreat effort (seat: '${want%%:*}')"
+done
+
 # Empty IMPLEMENTER_FAMILY must not pass an empty --exclude-family to pace-select.
 (
   . "$TEST_TMP/picker.sh"

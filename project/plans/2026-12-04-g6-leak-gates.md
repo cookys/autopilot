@@ -60,7 +60,7 @@ scope:
   - { id: close-wait, repo: autopilot, paths: [hooks/close-dangling-guard.js, hooks/close-dangling-guard.test.js, hooks/waiting-typed-guard.js, hooks/waiting-typed-guard.test.js, scripts/lib/config-keys.json] }
   - { id: ask-wait, repo: autopilot, paths: [hooks/pm-backlog-stop-gate.js, hooks/pm-backlog-stop-gate.test.js, scripts/pm-ask.js, scripts/pm-ask.test.js, hooks/askpm-log.js, hooks/askpm-log.test.js, hooks/askpm-remind.js, hooks/askpm-remind.test.js] }
   - { id: lane-rule, repo: autopilot, paths: [hooks/lane-rule-landing-guard.js, hooks/lane-rule-landing-guard.test.js, scripts/lane-rule-landing-scan.js, scripts/lane-rule-landing-scan.test.js, scripts/lib/config-keys.json, scripts/CLAUDE.md] }
-  - { id: probe-reg, repo: autopilot, paths: [scripts/g6-reverse-probe.sh, hooks/hooks.json, hooks/gates.tsv, hooks/README.md, scripts/lib/config-keys.json, scripts/CLAUDE.md, docs/scripts-inventory.md, CHANGELOG.md] }
+  - { id: probe-reg, repo: autopilot, paths: [scripts/g6-reverse-probe.sh, hooks/hooks.json, hooks/gates.tsv, hooks/README.md, hooks/advisory-relay.js, hooks/opt-in-multiplexer.js, hooks/opt-in-manifest.json, scripts/lib/config-keys.json, scripts/CLAUDE.md, docs/scripts-inventory.md, CHANGELOG.md] }
 ```
 
 ## 4. Phases

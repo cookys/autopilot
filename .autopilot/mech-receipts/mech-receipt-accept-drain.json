@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-03-pm-accept-drain.md@e8ec6edeb12ec9031222b78e24f81cc8ba549159#accept-drain",
+  "plan_base_sha": "e8ec6edeb12ec9031222b78e24f81cc8ba549159",
+  "trio_artifact": "trio-accept-drain.json",
+  "pm_ruling": "01M8Y8VAYAZ38H1VFZ0CZ80A9Z",
+  "note": "PM ruling 01M8Y8VAYAZ38H1VFZ0CZ80A9Z: one single-seat PASS review (of e8ec6edeb12ec9031222b78e24f81cc8ba549159) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude-subagent/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "accept-drain",
+    "source_verdict": "PASS",
+    "source_head_sha": "e8ec6edeb12ec9031222b78e24f81cc8ba549159",
+    "review_verbatim": {
+      "runner": "claude-subagent",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "PASS",
+      "findings": "none",
+      "head_sha": "e8ec6edeb12ec9031222b78e24f81cc8ba549159"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/pm-backlog-stop-gate.js",
+      "mode": "100644",
+      "before": "c6bab37ad78754d0e87e4f41acb571c2386b884a",
+      "after": "0fe5da915896f248fd72024af237d2a7e6f3ac75"
+    },
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "eee532bf867d181d78d203982ca47fc4b7a63627",
+      "after": "e798f4ed01d85cf1e8805b0807bfc478d36c3600"
+    },
+    {
+      "path": "scripts/pm-accept-drain.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "e5f26778880b59402a1ed0a9d20d1ac5e026a454"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "65e00f8171a86fe13e6d0418eb76788f4e6209f3",
+      "after": "d5a1462b8dcde410ef8842e6b30938b7f68d4db8"
+    }
+  ]
+}

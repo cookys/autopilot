@@ -22,7 +22,7 @@ set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 # autopilot guard stats: one row per run, never changes the exit code
-__gs_now() { local t=${EPOCHREALTIME-}; [ -n "$t" ] || t=$(date +%s).000000; t=${t//[!0-9]/}; echo $(( 10#${t:-0} / 1000 )); }  # ms; not date %3N (uutils drops leading zeros)
+__gs_now() { local t=${EPOCHREALTIME-}; [ -n "$t" ] || t=$(node -p "Date.now()*1000" 2>/dev/null); t=${t//[!0-9]/}; echo $(( 10#${t:-0} / 1000 )); }  # ms; not date %3N (uutils drops leading zeros)
 __gs_t0=$(__gs_now)
 trap '__gs_rc=$?; node "$REPO_ROOT/hooks/_shared/hook-log.js" stat git-pre-commit "$__gs_rc" "$(( $(__gs_now) - __gs_t0 ))" >/dev/null 2>&1 || true' EXIT
 cd "$REPO_ROOT"

@@ -80,12 +80,12 @@ a=\$(__gs_now); sleep 0.3; echo \$((\$(__gs_now) - a))")"
   [ "$d" -ge 250 ] && [ "$d" -lt 5000 ] && ok "clock $h" || no "clock $h: $d"
 done
 
-# bash < 5 has no EPOCHREALTIME: fall back to whole seconds, not 0
+# bash < 5 has no EPOCHREALTIME: fall back to a millisecond clock
 for h in .githooks/pre-commit .githooks/pre-merge-commit .githooks/pre-push hooks/git/pre-commit; do
   d="$(bash -c "unset EPOCHREALTIME
 $(grep '^__gs_now()' "$ROOT/$h")
 a=\$(__gs_now); sleep 1.2; echo \$((\$(__gs_now) - a))")"
-  [ "$d" -ge 1000 ] && [ "$d" -le 3000 ] && ok "clock-old-bash $h" || no "clock-old-bash $h: $d"
+  [ "$d" -ge 1150 ] && [ "$d" -le 3000 ] && ok "clock-old-bash $h" || no "clock-old-bash $h: $d"
 done
 
 exit "$fail"

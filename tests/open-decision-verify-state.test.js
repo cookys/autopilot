@@ -48,6 +48,10 @@ if (cmd === 'whoami') {
   process.stdout.write(state.whoami + '\\n');
   process.exit(0);
 }
+if (cmd === 'task' && to === 'show') {
+  process.stdout.write(JSON.stringify({ task_id: text, state: 'running' }) + '\\n');
+  process.exit(0);
+}
 if (cmd === 'verify') {
   if (state.verifyExit !== 0) {
     process.stderr.write('simulated verify failure\\n');
@@ -235,7 +239,7 @@ for (let i = 0; i < REASK_FIXTURES.length; i += 1) {
       const rc = runCli(['close', '--id', cardId, '--answer', fx.answer, '--cwd', repo], { repo, env });
       assert.equal(rc.status, 0, rc.stderr);
 
-      const rd = runCli(['close', '--id', cardId, '--dispatched', `task-${i + 1}`, '--cwd', repo], { repo, env });
+      const rd = runCli(['close', '--id', cardId, '--dispatched', `01M8TEEJBS79SN260H5FM2N8${String(i + 10)}`, '--cwd', repo], { repo, env });
       assert.equal(rd.status, 0, rd.stderr);
 
       const countBefore = readCards(repo, env).length;

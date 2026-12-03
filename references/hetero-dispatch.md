@@ -296,6 +296,8 @@ become `<n>s`, a value with a unit (`9m`, `900s`, `1h30m`) passes unchanged, any
 before agy runs. Note: in `dispatch-review.sh` a bare number still means milliseconds for the
 `anthropic-compatible` runner only; for agy it is seconds. Test: `hooks/tests/agy-print-timeout.test.sh`.
 
+When the timer fires, agy 1.5.23 still exits 0. The stream-json `result` event keeps `status: SUCCESS` and sets `finished_reason` to `print_timeout`; `response` may be empty or a partial text. `scripts/lib/agy-stream-json.js` treats that structured field (never the response prose) as a failure before the empty-response check: both the default parse and `--text-compat` exit 1 and write one stderr line beginning `agy-stream-json.js: agy_print_timeout:` (`--text-compat` still writes the partial text to stdout). `dispatch-hetero.sh` reads that line from the helper's stderr file (including under `--sandbox bwrap` and in the detached child). The outcome is `error_category: timeout` and an error string containing `agy print timeout`, with status `failure`, or `dirty` when uncommitted edits remain. A commit already captured stays in `commit` and the worktree is kept; the run is not `committed`, `question_suspected`, `engine_unavailable` or `network_failed`. A run whose stderr lacks that line is unchanged.
+
 ### agy prompt transport — stdin stream-json, argv wall removed, stdin wall fail-closed
 
 `agy -p <prompt>` puts the whole prompt in ONE argv string, and Linux caps a single argv string at

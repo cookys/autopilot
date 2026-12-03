@@ -142,3 +142,84 @@ test('garbage stdin is fail-open', () => {
   const r = spawnSync(process.execPath, [HOOK], { input: '{x', encoding: 'utf8', timeout: 5000 });
   assert.equal(r.status, 0);
 });
+
+// ---- accepted event (PM ruling 01M8YF7DFSZCEE3FR0Z68BHQJH point 2) ----
+function runAcc(ctx, { event = 'PreToolUse', sub = true, env = {}, agent = 'a1' } = {}) {
+  const payload = { hook_event_name: event, tool_name: 'Read', tool_input: {}, session_id: SID, transcript_path: ctx.tp, cwd: ctx.repo };
+  if (sub) payload.agent_id = agent;
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify(payload), encoding: 'utf8', timeout: 8000,
+    env: { ...process.env, FLEET_BIN: ctx.stub, FLEET_ADDRESS: 'ns/courier/seat', AUTOPILOT_FLEET_STATE_DIR: path.join(ctx.dir, 'state'), ...env },
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  return fs.existsSync(ctx.log) ? fs.readFileSync(ctx.log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+}
+
+test('accepted: first PreToolUse sends once with task_id and lease_due_ms = now + 20 min', () => {
+  const ctx = setup();
+  const before = Date.now();
+  const ev = runAcc(ctx);
+  const after = Date.now();
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].state, 'accepted');
+  assert.equal(ev[0].session_id, 'claude-a1');
+  assert.equal(ev[0].task_id, TASK);
+  assert.ok(ev[0].lease_due_ms >= before + 20 * 60000 && ev[0].lease_due_ms <= after + 20 * 60000);
+  assert.equal(ev[0].lease_due_ms, ev[0].ts + 20 * 60000);
+});
+
+test('accepted: second call for the same agent does not send again', () => {
+  const ctx = setup();
+  runAcc(ctx);
+  assert.equal(runAcc(ctx).length, 1);
+  assert.equal(runAcc(ctx, { event: 'SubagentStart' }).length, 1);
+});
+
+test('accepted: a different agent_id sends its own event', () => {
+  const ctx = setup();
+  runAcc(ctx);
+  assert.equal(runAcc(ctx, { agent: 'a2' }).length, 2);
+});
+
+test('accepted: unresolved task sends task_id=unbound on PreToolUse', () => {
+  const ctx = setup({ task: null });
+  const ev = runAcc(ctx);
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].task_id, 'unbound');
+  assert.equal(ev[0].state, 'accepted');
+});
+
+test('accepted: SubagentStart with unresolved task defers, then PreToolUse sends unbound once', () => {
+  const ctx = setup({ task: null });
+  assert.equal(runAcc(ctx, { event: 'SubagentStart' }).length, 0);
+  assert.equal(runAcc(ctx).length, 1);
+});
+
+test('accepted: SubagentStart with a resolvable task sends it', () => {
+  const ctx = setup();
+  const ev = runAcc(ctx, { event: 'SubagentStart' });
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].task_id, TASK);
+});
+
+test('accepted: AUTOPILOT_LEASE_DUE_MIN overrides the minutes', () => {
+  const ctx = setup();
+  const ev = runAcc(ctx, { env: { AUTOPILOT_LEASE_DUE_MIN: '3' } });
+  assert.equal(ev[0].lease_due_ms, ev[0].ts + 3 * 60000);
+});
+
+test('accepted: fleet failure is fail-open (exit 0, silent)', () => {
+  const ctx = setup({ fleetExit: 1 });
+  runAcc(ctx); // assertions on status/stdout inside runAcc
+});
+
+test('accepted: non-subagent session sends nothing', () => {
+  const ctx = setup();
+  assert.equal(runAcc(ctx, { sub: false }).length, 0);
+});
+
+test('accepted: AUTOPILOT_LEASE_PROGRESS=off sends nothing', () => {
+  const ctx = setup();
+  assert.equal(runAcc(ctx, { env: { AUTOPILOT_LEASE_PROGRESS: 'off' } }).length, 0);
+});

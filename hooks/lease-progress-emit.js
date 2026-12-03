@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * lease-progress-emit — PostToolUse(Bash) + PostToolUseFailure(Bash) [default-on]
+ * lease-progress-emit — PostToolUse(Bash) + PostToolUseFailure(Bash) + SubagentStart + PreToolUse [default-on]
  *
  * Lease plan L3 (Claude subagent side): a successful `git commit` or a finished test command is verifiable progress.
  * Emits one `autopilot.agent-event/1` event to `fleet event emit`: state=stage, detail
@@ -10,6 +10,11 @@
  * Only for a subagent (payload.agent_id) or a session whose marker binds a Fleet-Task, and only when a Fleet-Task is
  * bound. Tool-call counts and output sizes are never progress. A 40-hex sha is cut to 16 (fleet refuses 40).
  * Missing fleet, any failure -> fail-open, exit 0, nothing on stdout.
+ *
+ * Also sends the lease-opening `accepted` event once per subagent (state=accepted, task_id from the brief's
+ * `Fleet-Task:` or `unbound`, lease_due_ms = now + AUTOPILOT_LEASE_DUE_MIN minutes, default 20). SubagentStart sends it
+ * only when the task resolves; the first PreToolUse sends it regardless (`unbound` when unresolved). A per-agent flag
+ * file under <fleet state dir>/lease-accepted/ dedupes.
  *
  * Opt-out: AUTOPILOT_LEASE_PROGRESS=off
  */
@@ -110,7 +115,44 @@ function buildEvent(payload, detail, taskId, env = process.env) {
   };
 }
 
+function dueMs(env = process.env) {
+  const m = Number(env.AUTOPILOT_LEASE_DUE_MIN);
+  return (Number.isFinite(m) && m > 0 ? m : 20) * 60000;
+}
+
+function buildAcceptedEvent(payload, taskId, env = process.env, now = Date.now()) {
+  const ev = buildEvent(payload, 'accepted', taskId, env);
+  ev.ts = now;
+  ev.seq = now;
+  ev.event_id = `${ev.session_id}-accepted-${now}`;
+  ev.state = 'accepted';
+  ev.stage = 'accepted';
+  ev.lease_due_ms = now + dueMs(env);
+  return ev;
+}
+
+// One `accepted` event per subagent. Returns null when nothing was sent.
+function handleAccepted(payload, env = process.env, now = Date.now()) {
+  const agentId = L.subagentId(payload);
+  if (!agentId) return null;
+  const ev0 = String(payload.hook_event_name || '');
+  const resolved = L.boundTaskId(payload);
+  if (!resolved && ev0 !== 'PreToolUse') return null; // SubagentStart: brief not readable yet, wait for the first tool call
+  const flag = path.join(L.fleetStateDir(env), 'lease-accepted', L.runnerId(agentId));
+  try {
+    fs.mkdirSync(path.dirname(flag), { recursive: true });
+    fs.writeFileSync(flag, `${now}\n`, { flag: 'wx' });
+  } catch { return null; } // already sent (or state dir unwritable: fail-open, send nothing)
+  const ev = buildAcceptedEvent(payload, resolved || 'unbound', env, now);
+  const r = spawnSync(L.fleetBin(env), ['event', 'emit'], { input: `${JSON.stringify(ev)}\n`, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
+  return { event: ev, ok: !r.error && r.status === 0 };
+}
+
 function handle(payload, env = process.env) {
+  if (payload && typeof payload === 'object' && (payload.hook_event_name === 'SubagentStart' || payload.hook_event_name === 'PreToolUse')) {
+    if (String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() === 'off') return null;
+    return handleAccepted(payload, env);
+  }
   if (!payload || typeof payload !== 'object' || payload.tool_name !== 'Bash') return null;
   if (String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() === 'off') return null;
   const detail = progressDetail(payload);
@@ -132,4 +174,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { handle, progressDetail, buildEvent, parseRc, sixteenHex };
+module.exports = { handle, handleAccepted, buildAcceptedEvent, dueMs, progressDetail, buildEvent, parseRc, sixteenHex };

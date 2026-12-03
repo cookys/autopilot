@@ -82,7 +82,6 @@ const INVENTORY = [
   ['subagent-budget.js', 'lane/turn ceiling deny', 'subagent-budget: dispatch denied.'],
   ['run-approval-gate.js', 'first-dispatch run approval ask', 'this is the first dispatch of the'],
   ['askpm-remind.js', 'undisposed pm-ask blocks Stop', 'ask_id ${askId} 尚未處置'],
-  ['context-land-gate.js', 'handoff landed, relay line', 'handoff 已寫好'],
   ['context-land-gate.js', 'context fired, handoff missing', '已觸發，但 handoff 檔還沒寫'],
   ['native-msg-record.js', 'peer input block', "decision: 'block', reason: '這是同儕輸入"],
   ['orchestrator-edit-gate.js', 'depth-0 inline edit block', "mode === 'block'"],

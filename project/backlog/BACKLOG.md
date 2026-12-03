@@ -104,19 +104,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PEER-REPORTED revival.3d 2026-11-06
 - **Pointer**: project/backlog/dispatch-hetero-fingerprint-branch-ref.md
 
-### fleet task 派工時能否帶 next_evidence_due
-- **Id**: BL-0417
-- **Status**: open
-- **Since**: 2026-11-06
-- **Origin**: owner
-- **Problem**: PM 要求另排一項：派工時能不能順便帶上下次證據到期時間；hub 79000b8 會丟掉 task_result 的 until，已排在 fleet 的 BL-0014。
-- **Impact**: 沒有到期時間，PM 看不出一個任務何時該有新證據。
-- **Trigger**: fleet BL-0014 unfreezes on 2026-11-10
-- **Trigger-Type**: date:2026-11-10
-- **Effort**: S
-- **Source**: PM fleet 01M6RQYG00 (2026-11-06)
-- **Pointer**: project/backlog/fleet-lane-text-and-task-due.md
-
 ### seedclean g3 其餘加固：trap 還原、fork 後的空窗、review 路徑 timeout -k
 - **Id**: BL-0421
 - **Status**: open
@@ -1073,7 +1060,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Origin**: peer
 - **Reporter**: PM（pm--claude）
 - **Report**: 2026-11-05 fleet
-- **Reply**: none
+- **Reply**: 2026-12-03 project/backlog/unresolved-finding-audit.md
 - **Problem**: 全機統計 443 份審查收據中有 99 份留有前幾代已驗證卻沒寫解決記錄的發現。粗估其中 54 條所引用的檔案之後從沒被改過，可能是被漏修，不只是漏記。
 - **Impact**: 真的被漏修的 Major 發現會帶著已通過的收據上線，沒人知道。
 - **Trigger**: 期限 2026-11-08，進行中的工作線優先
@@ -1233,22 +1220,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM fleet 01M6FJW5Z8Q6N76XPQ05HKJAQN
 - **Pointer**: project/backlog/g39-no-hosted-ci.md
 
-### 受影響套件漏掉被改審查腳本自己的套件與新的計畫路徑測試
-- **Id**: BL-0410
-- **Status**: open
-- **Since**: 2026-11-06
-- **Origin**: peer
-- **Reporter**: PM（pm--claude）
-- **Report**: 01M6HB7DK2BGZEZHT69R4DQX7C
-- **Reply**: none
-- **Problem**: 受影響套件挑選漏掉被改動的審查腳本自己的套件，也漏掉新的計畫路徑測試，有假綠風險。結果閘門只認受影響套件的紀錄，認不得全套紀錄。
-- **Impact**: 漏挑的套件若紅，合併時看不到。
-- **Trigger**: WIP 空出來即可；排在 bl-ap-streamjson 之前
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM fleet 01M6HB7DK2BGZEZHT69R4DQX7C
-- **Pointer**: project/backlog/affected-suites-accuracy-2026-11-06.md
-
 ### A3 要求每個會 commit 的帳號都有 hippo，但有兩類帳號沒有
 - **Id**: BL-0411
 - **Status**: open
@@ -1290,20 +1261,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: usagetab g1/g2 review Suggestions (2026-11-07)
 - **Pointer**: project/backlog/usage-tab-follow-ups.md
-
-### 2026-11-16 刪除 codex 額度視窗的暫時路由設定
-- **Id**: BL-0426
-- **Status**: open
-- **Since**: 2026-11-11
-- **Origin**: owner
-- **Problem**: PM 01M747R1N0 因 codex 額度見底，把實作者、審查者雲端退路、驗證作者、計畫審查暫時改走其他引擎，並放行同 runner 雙席；11-16 重置後要刪掉並確認路由回到名冊。驗證作者先換回 argon（qodercn 到 11-21）。
-- **Impact**: 不刪的話，過期設定仍然生效，路由會一直繞開 codex 且同 runner 的獨立性被削弱。
-- **Trigger**: date:2026-11-16
-- **Trigger-Type**: date:2026-11-16
-- **Effort**: XS
-- **Source**: PM fleet 01M747R1N0 (2026-11-11)
-- **Pointer**: project/backlog/BACKLOG.md
-- **Context**: 11-16 order (PM 01M74FDC5Z): VA to gemini-4-argon-high@agy until qodercn works, then restore roster-overlay test pins, then delete other override blocks and allow_same_runner_dual_seat; keep qc_panel.
 
 ### Lead and lane skills should default to parallel for unrelated work
 - **Id**: BL-0427

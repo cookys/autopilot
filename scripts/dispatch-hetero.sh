@@ -20,6 +20,9 @@
 #
 # USAGE:
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
+#       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
+#                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
+#                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
 #       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
 #       [--model <id>]                        # no built-in model. An implementer call with no --runner,
 #                                             # and no pace selection or strict-contract pin, uses runner local
@@ -465,6 +468,7 @@ MAIN_CHECKOUT_FP_EXCLUDE_PATHS=()     # --sibling-path-prefix; pruned from the f
 MAIN_CHECKOUT_FP_REF_SCOPE=round
 WRAPPER_COMMITTED=0  # set when the rail's own capture commit is made; gates --expect-wrapper-subject
 RETENTION_OWNER=""
+FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task gate fills it
 RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
@@ -3115,6 +3119,10 @@ ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --branch) BRANCH="${2:-}"; shift 2 ;;
+    --fleet-task)
+      [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] \
+        || die_precondition "--fleet-task requires a 26-character ULID"
+      FLEET_TASK_ARG="$2"; shift 2 ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
     --scratch) SCRATCH=1; shift ;;
@@ -3632,7 +3640,9 @@ esac
 [ -n "$PROMPT_FILE" ] || die_precondition "--prompt-file is required"
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
-HETERO_FLEET_TASK_ID="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
+HETERO_FLEET_TASK_ID="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent \
+  ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
+  --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
 _HETERO_AEE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" ] && . "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" && {
@@ -3982,14 +3992,25 @@ elif [ "$_pd_rc" -ne 0 ]; then
   die_precondition "PADDED_DEADLINE check failed to run: ${_pd_msg:-rc ${_pd_rc}}"
 fi
 if [ "$KEEP" -eq 1 ]; then
+  _keep_errs=()
   [[ "$RETENTION_OWNER" =~ ^[A-Za-z0-9._-]+$ ]] \
-    || die_precondition "--keep-worktree requires --retain-owner matching [A-Za-z0-9._-]+"
+    || _keep_errs+=("--keep-worktree requires --retain-owner matching [A-Za-z0-9._-]+")
   [ -n "$RETENTION_REASON" ] \
-    || die_precondition "--keep-worktree requires --retain-reason"
-  [[ "$RETENTION_EXPIRES_AT" =~ ^[0-9]+$ ]] \
-    || die_precondition "--keep-worktree requires --retain-until epoch seconds"
-  [ "$RETENTION_EXPIRES_AT" -gt "$(date +%s)" ] \
-    || die_precondition "--retain-until must be in the future"
+    || _keep_errs+=("--keep-worktree requires --retain-reason")
+  if [[ "$RETENTION_EXPIRES_AT" =~ ^[0-9]+$ ]]; then
+    [ "$RETENTION_EXPIRES_AT" -gt "$(date +%s)" ] \
+      || _keep_errs+=("--retain-until must be in the future")
+  else
+    _keep_errs+=("--keep-worktree requires --retain-until epoch seconds")
+  fi
+  if [ "${#_keep_errs[@]}" -gt 0 ]; then
+    _keep_joined=""
+    for _keep_one in "${_keep_errs[@]}"; do
+      if [ -z "$_keep_joined" ]; then _keep_joined="$_keep_one"; else _keep_joined="${_keep_joined}; ${_keep_one}"; fi
+    done
+    die_precondition "$_keep_joined"
+  fi
+  unset _keep_errs _keep_joined
   RETENTION_REASON_SHA256="$(
     printf '%s' "$RETENTION_REASON" | sha256sum | awk '{print $1}'
   )"
@@ -4767,14 +4788,45 @@ const env = Object.assign({}, process.env);
 delete env.AUTOPILOT_SESSION_ID;
 let devnull = null;
 try { devnull = fs.openSync("/dev/null", "r"); } catch (e) { devnull = "ignore"; }
-function tailOf(out, err) {
+function combinedText(out, err) {
   const a = out ? out.toString("utf8") : "";
   const b = err ? err.toString("utf8") : "";
   let s = a;
   if (b) s += (s && !s.endsWith("\n") ? "\n" : "") + b;
-  const lines = s.split("\n");
+  return s;
+}
+function tailOf(out, err) {
+  const lines = combinedText(out, err).split("\n");
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
   return lines.slice(-40).join("\n");
+}
+function stripAnsi(s) {
+  return String(s).replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+}
+function isFailureLine(line) {
+  if (/^(?:✖|✗|×|✘|❌)/.test(line)) return true;
+  if (/\bnot ok\b/.test(line)) return true;
+  if (/--- FAIL:/.test(line)) return true;
+  if (/\bFAIL:/.test(line)) return true;
+  if (/\bFAILED\b/.test(line)) return true;
+  if (/(^|\s)FAIL(\s|$)/.test(line)) return true;
+  return false;
+}
+function prependFailingLines(out, err, tail) {
+  const lines = stripAnsi(combinedText(out, err)).split("\n");
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const inTail = new Set(String(tail).split("\n"));
+  const seen = new Set();
+  const hits = [];
+  for (const line of lines) {
+    if (!isFailureLine(line) || inTail.has(line) || seen.has(line)) continue;
+    seen.add(line);
+    hits.push(line);
+    if (hits.length === 20) break;
+  }
+  if (!hits.length) return tail;
+  const block = "failing lines:\n" + hits.join("\n");
+  return tail ? block + "\n" + tail : block;
 }
 function gitSha(args) {
   const r = cp.spawnSync("git", ["-C", worktree].concat(args), {
@@ -4831,6 +4883,7 @@ for (const cmd of cmds) {
     anyFail = true;
   }
   if (timedOut) anyTimeout = true;
+  if (rc !== 0) tail = prependFailingLines(result.stdout, result.stderr, tail);
   // TIP_MOVED_GATE: a verify command must not move the committed tip.
   const headNow = gitSha(["rev-parse", "HEAD"]);
   const branchNow = gitSha(["rev-parse", "--verify", "refs/heads/" + branch]);
@@ -7276,13 +7329,17 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
      || ! _wt_git var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
     _identity_args=(-c user.email=autopilot@example.invalid -c user.name=Autopilot)
   fi
+  _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
+  _wrap_msgs=()
   if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ] && [ -s "$AUTOPILOT_EVIDENCE_NOTES" ]; then
-    _wt_git -c commit.gpgsign=false "${_identity_args[@]}" commit --no-verify -q -m "dispatch-hetero($_runner_label): edits on $BRANCH" -m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")" >/dev/null 2>&1 \
-      && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
-  else
-    _wt_git -c commit.gpgsign=false "${_identity_args[@]}" commit --no-verify -q -m "dispatch-hetero($_runner_label): edits on $BRANCH" >/dev/null 2>&1 \
-      && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
+    _wrap_msgs+=(-m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")")
   fi
+  _wrap_task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-}}"
+  if [ -n "$_wrap_task" ]; then
+    _wrap_msgs+=(-m "Fleet-Task: $_wrap_task")
+  fi
+  _wt_git -c commit.gpgsign=false "${_identity_args[@]}" commit --no-verify -q -m "$_wrap_subject" "${_wrap_msgs[@]}" >/dev/null 2>&1 \
+    && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
   fi
 fi
 
@@ -8593,7 +8650,7 @@ dispatch_detached_run() {
       TARGET_PRECOMMIT_STATUS TARGET_PRECOMMIT_HOOK TARGET_PRECOMMIT_RC TARGET_PRECOMMIT_TAIL \
       OUTCOME_DISPATCHER_CALLED OUTCOME_MODEL_CALLS OUTCOME_MUTATION_ATTEMPTS OUTCOME_GATE_ATTEMPTS OUTCOME_RESOURCES_CREATED OUTCOME_ZERO_DIFF_RECEIPT_DIGEST \
       CLASSIFIED_ERROR \
-      ORPHAN_LOG OUTCOME_ORPHAN WT_LOCK_FD LINEAGE_PARENT LINEAGE_ROOT LINEAGE_JOB_ROOT WORKTREE_ROOT_RUN_ID LINEAGE_DEPTH HETERO_FLEET_TASK_ID \
+      ORPHAN_LOG OUTCOME_ORPHAN WT_LOCK_FD LINEAGE_PARENT LINEAGE_ROOT LINEAGE_JOB_ROOT WORKTREE_ROOT_RUN_ID LINEAGE_DEPTH HETERO_FLEET_TASK_ID FLEET_TASK_ARG \
       STRICT_SCOPE_ALLOW_PATHS STRICT_SCOPE_DENY_PATHS STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS STRICT_SCOPE_MAX_FILES STRICT_SCOPE_MAX_DIFF_LINES STRICT_OUTPUT_PATHS STRICT_REQUIRED_CHANGE_PATHS STRICT_POSTCHECK_OK STRICT_POSTCHECK_STATUS STRICT_POSTCHECK_ERROR \
       DISPATCH_RUN_ID DISPATCH_STARTED_EPOCH MANIFEST_DIR_PATH MANIFEST_FILE MANIFEST_CONTAINMENT \
       LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \

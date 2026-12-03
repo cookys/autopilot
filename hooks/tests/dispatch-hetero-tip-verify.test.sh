@@ -502,4 +502,16 @@ assert_file_exists "$MARKER" "negative control: empty list taking no_source runs
 grep -q 'tip_verify_refuse # empty-grace-refuse' "$SAVED_SCRIPT" \
   || fail "negative control: original empty-grace refuse was not restored"
 
+# --- a failing name printed before a long tail is still in tip_verify tail ---
+run_case tv-fail-name --verify-cmd 'node -e "process.stdout.write(\"FAIL: my_broken_test\\n\"); for (let i = 0; i < 60; i++) process.stdout.write(\"noise \" + i + \"\\n\"); process.exit(1)"'
+assert_eq "$EXIT" "3" "buried failing name exits 3"
+assert_eq "$(jget "$J" tip_verify.status)" "fail" "buried failing name is tip_verify fail"
+FAIL_TAIL="$(jget "$J" tip_verify.commands.0.tail)"
+assert_contains "$FAIL_TAIL" "failing lines:" "buried failing name prepends failing lines"
+assert_contains "$FAIL_TAIL" "my_broken_test" "buried failing name is in the tail"
+run_case tv-pass-fail-word --verify-cmd 'printf "FAIL: my_broken_test\n"; exit 0'
+PASS_TAIL="$(jget "$J" tip_verify.commands.0.tail)"
+assert_eq "$EXIT" "0" "passing command that prints FAIL exits 0"
+assert_eq "$PASS_TAIL" "FAIL: my_broken_test" "passing command tail stays the raw last lines"
+
 finalize_test

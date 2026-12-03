@@ -205,6 +205,18 @@ test('read-back on: stdout of pm-task-readback.js must reach the session', () =>
   }
 });
 
+test('read-back captured by a command substitution is refused', () => {
+  const bad = [
+    `x=$(node scripts/pm-task-readback.js ${A})`,
+    `x="$(node scripts/pm-task-readback.js ${A} 2>&1)"`,
+    'x=`node scripts/pm-task-readback.js ' + A + '`',
+    `x=$(bash -c 'node scripts/pm-task-readback.js ${A}')`,
+  ];
+  for (const cmd of bad) assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  const r = bash(`x=$(cat scripts/pm-task-readback.js)`, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});
+
 test('read-back inside shell -c or eval is refused when stdout is diverted, and a bare shell -c passes', () => {
   const bad = [
     `bash -c 'node scripts/pm-task-readback.js ${A} > /tmp/out'`,

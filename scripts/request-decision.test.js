@@ -1,5 +1,6 @@
 'use strict';
 require('./lib/test-git-env.js');
+process.env.AUTOPILOT_DECISION_RECALL = 'off'; // Decision recall would read the real fleet card list and print its warnings; not this suite's subject.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('child_process');

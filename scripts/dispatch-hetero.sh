@@ -464,7 +464,7 @@ bench_window_wait() {
       return 0
     fi
     held=0
-    if printf '%s\n' "$out" | node -e '
+    printf '%s\n' "$out" | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
@@ -477,8 +477,13 @@ process.stdin.on("end", () => {
   }
   process.exit(held ? 0 : 1);
 });
-'; then
+'
+    nrc=${PIPESTATUS[1]}
+    if [ "$nrc" -eq 0 ]; then
       held=1
+    elif [ "$nrc" -ne 1 ]; then
+      echo "bench-window: fleet lock query failed; continuing" >&2
+      return 0
     fi
     if [ "$held" -eq 0 ]; then
       if [ "$announced" -eq 1 ]; then

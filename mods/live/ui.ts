@@ -713,7 +713,8 @@ export function firstLocalAttachTarget(attachments: readonly string[] | null | u
   if (attachments == null) return null
   for (const raw of attachments) {
     const att = raw.trim()
-    if (att === '' || !isLocalAttachPath(att)) continue
+    // `https:12` passes isLocalAttachPath (digits read as a line number): a bare URI scheme is never a file here.
+    if (att === '' || !isLocalAttachPath(att) || /^(?:https?|file|data|javascript|mailto):/i.test(att)) continue
     const lineMatch = /^(.+?):(\d+|end)$/.exec(att)
     if (lineMatch === null) return { path: att, line: null }
     return { path: lineMatch[1], line: lineMatch[2] === 'end' ? 'end' : Number(lineMatch[2]) }

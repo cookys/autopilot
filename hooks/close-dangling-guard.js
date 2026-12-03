@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+/**
+ * close-dangling-guard — PreToolUse, matcher Bash|mcp__fleet__task_result (G6 樣本 2, assignee 側)
+ *
+ * Failure it blocks: an assignee closes a task as done with text that says 「建議／下一步／後續／follow-up／next step」
+ * but leaves no live child task and no `後續: task:<26 碼>` line, so the follow-up is lost.
+ * The judgement is scripts/lib/dangling-close.js (G6 P0); this hook only extracts the close text and the task id and
+ * re-derives the facts from `fleet tasks --all --json` (never from the author's say-so).
+ *
+ * Triggers: MCP task_result whose `result ?? status` is `done` (accepted and progress never trigger); Bash
+ * `fleet task result <id> done ...` and `fleet task close <id> ...` (close is a closing write too).
+ * MCP text = `content ?? text`; id = `task_id ?? message_id`. Bash text = every word after the id (minus the status word)
+ * plus heredoc bodies. A heredoc body made of variables / command substitution, or a text word that is a variable or a
+ * command substitution (other than the `$(cat <<'EOF'` heredoc carrier), cannot be read statically: blocked, write it literally.
+ *
+ * Child lookup: `fleet task show --json` has no children and no relates, so children and successor rows come from
+ * `fleet tasks --all --json` by `parent_task_id`. A `後續: task:` target that is only `relate`d to this task is not
+ * visible and is refused; open the follow-up as a child of this task.
+ *
+ * SUNSET: removed together with the fleet writer's own dangling-close check (plan §8 #2).
+ * Opt-out: AUTOPILOT_CLOSE_DANGLING_GUARD=off|0|false|no (the skip writes an audit row).
+ * Fail-open: any internal error or a fleet timeout -> one stderr line, one audit row, exit 0.
+ */
+'use strict';
+require('./_shared/hook-log.js').armStats('close-dangling-guard', module);
+
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { logTarget } = require('./_shared/hook-log.js');
+const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
+const dangling = require('../scripts/lib/dangling-close.js');
+
+const HOOK = 'close-dangling-guard';
+const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const HEREDOC = /<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n([\s\S]*?)\n[ \t]*\2(?=\n|$)/g;
+const CARRIER = /^\$\(\s*cat\s*<<-?\s*['"]?[A-Za-z_]/;
+const RELATES_HINT = 'fleet task show 讀不到 relates，只認 parent_task_id：請把後續單開成本單的子單（fleet task open --parent <本單>）';
+
+function audit(rule, decision, intercepted, env) {
+  try {
+    const t = logTarget(env);
+    if (!t) return;
+    if (t.dflt) fs.mkdirSync(path.dirname(t.file), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(t.file, `${JSON.stringify({ hook: HOOK, rule, decision, intercepted, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  } catch (e) { process.stderr.write(`${HOOK}: audit failed: ${e.message}\n`); }
+}
+
+function off(env) { return /^(off|0|false|no)$/i.test(String(env.AUTOPILOT_CLOSE_DANGLING_GUARD || '').trim()); }
+
+function heredocBodies(command) {
+  const out = [];
+  const re = new RegExp(HEREDOC.source, 'g');
+  let m;
+  while ((m = re.exec(command))) out.push(m[3]);
+  return out;
+}
+
+// Closing calls in a Bash command: { id, idLiteral, text, unreadable }.
+function bashCalls(command, out) {
+  const { segs, subs } = lex(stripHeredocs(command));
+  for (const s of segs) {
+    const w = normalize(s.words);
+    if (w.length) {
+      const head = w[0].text.split('/').pop();
+      let k = 1;
+      while (head === 'fleet' && k < w.length && w[k].text.startsWith('-')) k += 1;
+      if (head === 'fleet' && w[k] && w[k].text === 'task' && w[k + 1] && (w[k + 1].text === 'result' || w[k + 1].text === 'close')) {
+        const verb = w[k + 1].text;
+        const rest = w.slice(k + 2);
+        const idIdx = rest.findIndex((x) => !x.text.startsWith('-'));
+        const idWord = idIdx >= 0 ? rest[idIdx] : null;
+        const after = rest.filter((_, i) => i !== idIdx);
+        let isDone = verb === 'close';
+        const words = [];
+        let unreadable = false;
+        let statusSeen = false;
+        for (const x of after) {
+          if (x.text.startsWith('-')) {
+            const eq = x.text.indexOf('=');
+            if (eq > 0) words.push({ text: x.text.slice(eq + 1), dyn: x.dyn });
+            continue;
+          }
+          if (verb === 'result' && !statusSeen) {
+            statusSeen = true;
+            if (x.text === 'done') isDone = true;
+            continue;
+          }
+          words.push(x);
+        }
+        if (isDone) {
+          for (const x of words) if (x.dyn && !CARRIER.test(x.text)) unreadable = true;
+          out.push({ id: idWord ? idWord.text : '', idLiteral: !!idWord && !idWord.dyn, text: words.filter((x) => !(x.dyn && CARRIER.test(x.text))).map((x) => x.text).join('\n'), unreadable });
+        }
+      }
+    }
+    const body = shellScriptBody(s.words);
+    if (body !== null) bashCalls(body, out);
+  }
+  for (const inner of subs) bashCalls(inner, out);
+}
+
+function fleetTasks(env, run = spawnSync) {
+  const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || r.status !== 0) throw new Error(`fleet tasks failed: ${(r.error && r.error.message) || (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}`}`);
+  const v = JSON.parse(r.stdout);
+  return Array.isArray(v) ? v : (v && Array.isArray(v.tasks) ? v.tasks : []);
+}
+
+// -> null (allow) or [reasons]
+function judge({ id, idLiteral, text, unreadable }, deps) {
+  if (unreadable) return ['結案文字由變數或命令替換組成，讀不到內容；請改成字面文字（heredoc 用 <<\'EOF\' 帶引號）'];
+  if (!dangling.mentionsFollowup(text)) return null;
+  if (!idLiteral || !ID26.test(id)) return [`結案提到後續，但單號不是逐字 26 碼（「${id || '（空）'}」），無法驗證子單`];
+  const rows = deps.tasks();
+  const children = rows.filter((r) => r && (r.parent_task_id === id || r.parent_id === id));
+  const res = dangling.checkDangling({ text, taskId: id, children, lookup: (x) => rows.find((r) => r && r.task_id === x) || null });
+  if (res.ok) return null;
+  return [...res.reasons, RELATES_HINT];
+}
+
+function decide(input, env, deps = {}) {
+  const tool = input && input.tool_name;
+  const ti = (input && input.tool_input) || {};
+  const calls = [];
+  if (tool === 'mcp__fleet__task_result') {
+    const result = String(ti.result ?? ti.status ?? '');
+    if (result !== 'done') return null;
+    calls.push({ id: String(ti.task_id ?? ti.message_id ?? ''), idLiteral: true, text: String(ti.content ?? ti.text ?? ''), unreadable: false });
+  } else if (tool === 'Bash' && typeof ti.command === 'string') {
+    if (!/fleet/.test(ti.command) || !/\b(result|close)\b/.test(ti.command)) return null;
+    bashCalls(ti.command, calls);
+    if (!calls.length) return null;
+    const unreadableDoc = dangling.unreadableHeredoc(ti.command);
+    const bodies = heredocBodies(ti.command).join('\n');
+    for (const c of calls) {
+      c.text = [c.text, bodies].filter(Boolean).join('\n');
+      if (unreadableDoc) c.unreadable = true;
+    }
+  } else return null;
+  const dep = { tasks: deps.tasks || (() => fleetTasks(env)) };
+  const problems = [];
+  for (const c of calls) {
+    const p = judge(c, dep);
+    if (p) problems.push(...p);
+  }
+  return problems.length ? [...new Set(problems)] : null;
+}
+
+function main() {
+  const env = process.env;
+  let input;
+  try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
+  if (off(env)) {
+    const tool = input && input.tool_name;
+    const cmd = input && input.tool_input && input.tool_input.command;
+    if (tool === 'mcp__fleet__task_result' || (tool === 'Bash' && typeof cmd === 'string' && /fleet/.test(cmd))) audit('off', 'allow', false, env);
+    return;
+  }
+  let problems;
+  try { problems = decide(input, env); } catch (e) {
+    process.stderr.write(`${HOOK}: ${e.message}\n`);
+    audit('fail-open', 'allow', false, env);
+    return;
+  }
+  if (!problems) return;
+  audit('dangling_close', 'block', true, env);
+  process.stderr.write(`BLOCKED: 結案（done）寫了「建議／下一步／後續」卻沒有可驗證的後續單：${problems.join('；')}。\n`);
+  process.exit(2);
+}
+
+if (require.main === module) {
+  try { main(); } catch (e) { process.stderr.write(`${HOOK}: ${e.message}\n`); }
+}
+
+module.exports = { decide, bashCalls, judge };

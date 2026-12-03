@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const F = require('../scripts/lib/g6-fleet-fields.js');
+
+const SRC = path.resolve(__dirname, 'close-dangling-guard.js');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cdg-'));
+const T = F.fakeId(10); // the task being closed
+const LIVE_CHILD = F.fakeId(11);
+const DEAD_CHILD = F.fakeId(12);
+const LIVE_OTHER = F.fakeId(13); // live, parent is another task
+const LIVE_UNDER_T = F.fakeId(14); // live, parent is T
+const MISSING = F.fakeId(15);
+
+// A fake fleet binary: prints the JSON file named by FAKE_TASKS (or fails when FAKE_FAIL=1).
+const FAKE = path.join(TMP, 'fleet');
+fs.writeFileSync(FAKE, '#!/bin/sh\nif [ "$FAKE_FAIL" = 1 ]; then echo boom >&2; exit 1; fi\ncat "$FAKE_TASKS"\n', { mode: 0o755 });
+function tasksFile(rows) {
+  const f = path.join(TMP, `t-${Math.random().toString(36).slice(2)}.json`);
+  fs.writeFileSync(f, JSON.stringify(rows));
+  return f;
+}
+const NO_CHILD = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_OTHER, 'running', F.fakeId(99)), F.tasksRow(DEAD_CHILD, 'done', T), F.tasksRow(LIVE_UNDER_T, 'running', T)].filter((r) => r.task_id !== LIVE_UNDER_T));
+const WITH_CHILD = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_CHILD, 'running', T)]);
+const DEAD_ONLY = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(DEAD_CHILD, 'done', T)]);
+const SUCC_OK = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_UNDER_T, 'running', T)]);
+const SUCC_OTHER = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_OTHER, 'running', F.fakeId(99))]);
+const SUCC_DEAD = DEAD_ONLY;
+
+function run(input, { env = {}, hook = SRC } = {}) {
+  return spawnSync(process.execPath, [hook], {
+    input: JSON.stringify(input), encoding: 'utf8', timeout: 8000,
+    env: { PATH: process.env.PATH, HOME: TMP, XDG_STATE_HOME: path.join(TMP, 'state'), FLEET_BIN: FAKE, FAKE_TASKS: NO_CHILD, AUTOPILOT_GUARD_STATS: 'off', ...env },
+  });
+}
+const bash = (command, env, hook) => run({ tool_name: 'Bash', tool_input: { command } }, { env, hook });
+const mcp = (ti, env, hook) => run({ tool_name: 'mcp__fleet__task_result', tool_input: ti }, { env, hook });
+const denied = (r) => r.status === 2 && /BLOCKED/.test(r.stderr);
+const passed = (r) => r.status === 0 && r.stderr === '';
+
+const DANGLING = '做完了。建議下一步另開單處理 X。';
+
+test('reverse: dangling done text with no child and no 後續 line is blocked (MCP)', () => {
+  const r = mcp({ message_id: T, result: 'done', content: DANGLING });
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, /子任務|後續: task:/);
+});
+
+test('negative control: gate off -> passes, audit row written; on -> blocks', () => {
+  const log = path.join(TMP, 'audit.jsonl');
+  const off = mcp({ message_id: T, result: 'done', content: DANGLING }, { AUTOPILOT_CLOSE_DANGLING_GUARD: 'off', AUTOPILOT_HOOK_LOG: log });
+  assert.ok(passed(off));
+  const row = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop());
+  assert.equal(row.hook, 'close-dangling-guard');
+  assert.equal(row.rule, 'off');
+  for (const v of ['0', 'false', 'no']) assert.ok(passed(mcp({ message_id: T, result: 'done', content: DANGLING }, { AUTOPILOT_CLOSE_DANGLING_GUARD: v, AUTOPILOT_HOOK_LOG: log })));
+  assert.ok(denied(mcp({ message_id: T, result: 'done', content: DANGLING })));
+});
+
+test('MCP field normalisation: status/text work like result/content', () => {
+  assert.ok(denied(mcp({ message_id: T, status: 'done', text: DANGLING })));
+  assert.ok(denied(mcp({ task_id: T, result: 'done', content: DANGLING })));
+});
+
+test('only done triggers: accepted, progress, failed pass', () => {
+  for (const result of ['accepted', 'progress', 'failed']) assert.ok(passed(mcp({ message_id: T, result, content: DANGLING })), result);
+});
+
+test('pass A1: live child exists, no 後續 line needed', () => {
+  assert.ok(passed(mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_TASKS: WITH_CHILD })));
+});
+
+test('only-terminal children do not count', () => {
+  assert.ok(denied(mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_TASKS: DEAD_ONLY })));
+});
+
+test('pass A2: 後續 line pointing at a live child of this task', () => {
+  const content = `${DANGLING}\n後續: task:${LIVE_UNDER_T}`;
+  assert.ok(passed(mcp({ message_id: T, result: 'done', content }, { FAKE_TASKS: SUCC_OK })));
+  // one-change control: same text, target now unrelated -> blocked
+  assert.ok(denied(mcp({ message_id: T, result: 'done', content }, { FAKE_TASKS: SUCC_OTHER })));
+});
+
+test('後續 line: dead, missing and self targets are blocked; relates-only hint is shown', () => {
+  const dead = mcp({ message_id: T, result: 'done', content: `${DANGLING}\n後續: task:${DEAD_CHILD}` }, { FAKE_TASKS: SUCC_DEAD });
+  assert.ok(denied(dead));
+  assert.match(dead.stderr, /終態/);
+  const miss = mcp({ message_id: T, result: 'done', content: `${DANGLING}\n後續: task:${MISSING}` }, { FAKE_TASKS: SUCC_OTHER });
+  assert.ok(denied(miss));
+  assert.match(miss.stderr, /不存在/);
+  const self = mcp({ message_id: T, result: 'done', content: `${DANGLING}\n後續: task:${T}` }, { FAKE_TASKS: SUCC_OTHER });
+  assert.ok(denied(self));
+  const other = mcp({ message_id: T, result: 'done', content: `${DANGLING}\n後續: task:${LIVE_OTHER}` }, { FAKE_TASKS: SUCC_OTHER });
+  assert.match(other.stderr, /parent_task_id/);
+});
+
+test('no self-declared exit: 後續: none:<理由> does not pass', () => {
+  assert.ok(denied(mcp({ message_id: T, result: 'done', content: `${DANGLING}\n後續: none:不需要` })));
+});
+
+test('false-positive guard: no follow-up wording, or negated wording, passes', () => {
+  assert.ok(passed(mcp({ message_id: T, result: 'done', content: '全部完成，已合併。' })));
+  assert.ok(passed(mcp({ message_id: T, result: 'done', content: '完成。無後續，沒有下一步，no follow-up.' })));
+});
+
+test('fleet failure is fail-open with an audit row', () => {
+  const log = path.join(TMP, 'audit-failopen.jsonl');
+  const r = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_FAIL: '1', AUTOPILOT_HOOK_LOG: log });
+  assert.equal(r.status, 0);
+  assert.match(r.stderr, /close-dangling-guard: fleet tasks failed/);
+  assert.equal(JSON.parse(fs.readFileSync(log, 'utf8').trim()).rule, 'fail-open');
+});
+
+test('Bash: fleet task result <id> done with dangling text is blocked; accepted/progress pass', () => {
+  assert.ok(denied(bash(`fleet task result ${T} done "${DANGLING}"`)));
+  assert.ok(passed(bash(`fleet task result ${T} progress "${DANGLING}"`)));
+  assert.ok(passed(bash(`fleet task result ${T} accepted "${DANGLING}"`)));
+  assert.ok(passed(bash(`fleet task result ${T} done "做完了"`)));
+});
+
+test('Bash: fleet task close with dangling note is blocked; with live child passes', () => {
+  assert.ok(denied(bash(`fleet task close ${T} --note '${DANGLING}'`)));
+  assert.ok(passed(bash(`fleet task close ${T} --note '${DANGLING}'`, { FAKE_TASKS: WITH_CHILD })));
+  assert.ok(denied(bash(`fleet task close ${T} --note="${DANGLING}"`)));
+});
+
+test('Bash: 後續 line inside a heredoc carrier is read', () => {
+  const cmd = (extra) => `fleet task result ${T} done "$(cat <<'EOF'\n${DANGLING}\n${extra}\nEOF\n)"`;
+  assert.ok(passed(bash(cmd(`後續: task:${LIVE_UNDER_T}`), { FAKE_TASKS: SUCC_OK })));
+  assert.ok(denied(bash(cmd('另開單'))));
+  assert.ok(denied(bash(cmd(`後續: task:${DEAD_CHILD}`), { FAKE_TASKS: SUCC_DEAD })));
+});
+
+test('Bash: heredoc body made of expansion is unreadable and blocked; quoted body is fine', () => {
+  const unq = `fleet task result ${T} done "$(cat <<EOF\n完成 $X\nEOF\n)"`;
+  const r = bash(unq);
+  assert.ok(denied(r));
+  assert.match(r.stderr, /讀不到/);
+  const q = `fleet task result ${T} done "$(cat <<'EOF'\n完成 $X\nEOF\n)"`;
+  assert.ok(passed(bash(q)));
+});
+
+test('Bash: text built from variable or command substitution is blocked', () => {
+  assert.ok(denied(bash(`fleet task result ${T} done "$MSG"`)));
+  assert.ok(denied(bash(`fleet task result ${T} done "$(cat note.txt)"`)));
+});
+
+test('Bash: variable id with follow-up wording is blocked, without wording passes', () => {
+  assert.ok(denied(bash(`fleet task result $T done '${DANGLING}'`)));
+  assert.ok(passed(bash('fleet task result $T done ok')));
+});
+
+test('Bash: nested in bash -c and wrapped by timeout are seen', () => {
+  assert.ok(denied(bash(`bash -c "fleet task result ${T} done '${DANGLING}'"`)));
+  assert.ok(denied(bash(`timeout 30 fleet task result ${T} done '${DANGLING}'`)));
+});
+
+test('false-positive guard: unrelated commands, reads, git merge text and dispatch receipts pass', () => {
+  for (const c of [
+    'git merge --no-ff feat/x -m "next step: merge"',
+    `fleet task show ${T}`,
+    'echo "fleet task close x 建議"',
+    `fleet task comment ${T} '建議下一步'`,
+    'ls',
+  ]) assert.ok(passed(bash(c)), c);
+  assert.ok(passed(run({ tool_name: 'mcp__fleet__task_progress', tool_input: { task_id: T, state: 'running', note: DANGLING } })));
+  assert.ok(passed(run({ tool_name: 'mcp__fleet__send', tool_input: { to: 'x', content: DANGLING } })));
+});
+
+test('mutant: dropping the child-lookup check makes the reverse test pass wrongly (control)', () => {
+  const src = fs.readFileSync(SRC, 'utf8');
+  const from = 'if (res.ok) return null;';
+  assert.ok(src.includes(from));
+  const file = path.join(__dirname, `.mut-cdg-${process.pid}.js`);
+  fs.writeFileSync(file, src.replace(from, 'return null;'));
+  try {
+    assert.ok(passed(mcp({ message_id: T, result: 'done', content: DANGLING }, {}, file)), 'mutant lets the dangling close through');
+    assert.ok(denied(mcp({ message_id: T, result: 'done', content: DANGLING })), 'real hook still blocks');
+  } finally { fs.rmSync(file, { force: true }); }
+});

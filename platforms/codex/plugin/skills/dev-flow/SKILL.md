@@ -416,6 +416,8 @@ The merge step deletes the local branch, the remote branch, and the matching wor
 
 ## Session Rules (persist throughout)
 
+**Unrelated work runs in parallel by default.** A new item that does not depend on the one in hand gets its own worker (subagent, hetero seat or member) at once; mechanical and read-only items go to a light seat. "Queued behind X" is valid only for a real dependency or the same scarce resource, named.
+
 These apply to all subsequent work in this session, whichever skills are invoked.
 
 | Activity | Read first (if it exists) | Contains |

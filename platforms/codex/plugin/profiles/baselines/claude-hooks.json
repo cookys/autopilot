@@ -218,6 +218,39 @@
         ]
       },
       {
+        "matcher": "Bash|mcp__fleet__task_result",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/close-dangling-guard.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|mcp__fleet__task_progress|mcp__fleet__task_result",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/waiting-typed-guard.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lane-rule-landing-guard.js",
+            "timeout": 12,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "Bash|CronDelete",
         "hooks": [
           {

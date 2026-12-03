@@ -109,10 +109,10 @@ function recordStat(hook, result, seconds, env = process.env) {
     const file = statsPath(env);
     if (!file) return;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    // a FIFO (or other non-regular file) would block the guard's exit
-    try { if (!fs.statSync(file).isFile()) return; } catch (e) { if (e.code !== 'ENOENT') return; }
     const row = { hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString() };
-    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+    // non-blocking open, then check the opened descriptor: a FIFO must never hold up a guard's exit
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK, 0o600);
+    try { if (fs.fstatSync(fd).isFile()) fs.writeSync(fd, `${JSON.stringify(row)}\n`); } finally { fs.closeSync(fd); }
   } catch { /* measurement only */ }
 }
 
@@ -139,7 +139,10 @@ function armStats(hook, mod) {
 
 function readStats(file) {
   let text = '';
-  try { if (!fs.statSync(file).isFile()) return []; text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try { if (fs.fstatSync(fd).isFile()) text = fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
+  } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const rows = [];
   for (const line of text.split('\n')) {
     try { const r = JSON.parse(line); if (r.hook && r.at) rows.push(r); } catch { /* blank or torn line */ }

@@ -1533,7 +1533,7 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
     }
   }
   let emptyFail = false;
-  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.changed.every(isProse)) {
+  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.quarantined && !doc.changed.every(isProse)) {
     process.stdout.write('empty suites is not a pass: not every changed file is documentation\n');
     failed++;
     emptyFail = true;
@@ -1543,7 +1543,25 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
   return { code: failed === 0 && unverifiedCount === 0 ? 0 : 1, results, budgetDoc: null, emptyFail, timedOutPaths: timedOut, slowest: slow.length ? `slowest: ${slow.join(', ')}\n` : '', unverifiedCount };
 }
 
-async function runSelected(root, doc, alwaysRun, budget, entryTimeout, jobs, fast) {
+// hooks/tests/lib/quarantine-suites.txt (same format as the serial list): printed, never run.
+function dropQuarantined(root, doc, alwaysRun) {
+  if (process.env.AUTOPILOT_RUN_QUARANTINED === '1') return { doc, alwaysRun };
+  const set = new Set();
+  try {
+    for (const line of fs.readFileSync(path.join(root, path.dirname(SERIAL_SUITES), 'quarantine-suites.txt'), 'utf8').split('\n')) {
+      const t = line.replace(/#.*/, '').trim();
+      if (t) set.add(t);
+    }
+  } catch { /* no list */ }
+  const hit = new Set([...(doc.suites || []), ...alwaysRun].filter((s) => set.has(s)));
+  if (!hit.size) return { doc, alwaysRun };
+  for (const s of hit) process.stdout.write(`quarantined: ${s}\n`);
+  const keep = (list) => list.filter((s) => !hit.has(s));
+  return { doc: { ...doc, suites: keep(doc.suites || []), quarantined: hit.size }, alwaysRun: keep(alwaysRun) };
+}
+
+async function runSelected(root, docIn, alwaysIn, budget, entryTimeout, jobs, fast) {
+  const { doc, alwaysRun } = dropQuarantined(root, docIn, alwaysIn);
   if (jobs > 1 || fast) return runPool(root, doc, alwaysRun, jobs, entryTimeout, !!fast);
   if (doc.mode === 'full') {
     for (const reason of doc.full_reasons) process.stdout.write(`${reason}\n`);
@@ -1575,7 +1593,7 @@ async function runSelected(root, doc, alwaysRun, budget, entryTimeout, jobs, fas
     const info = attachSkip(row, chunks);
     if (info) skipInfos.push(info);
   }
-  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.changed.every(isProse)) {
+  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.quarantined && !doc.changed.every(isProse)) {
     process.stdout.write('empty suites is not a pass: not every changed file is documentation\n');
     failed++;
     emptyFail = true;

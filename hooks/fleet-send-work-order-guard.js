@@ -12,9 +12,11 @@
  * ~/.claude path (`~/`, `$HOME/`, `/home/<user>/`, `/Users/<user>/`) is judged alone.
  * A path under `.claude/projects/` is allowed. Any other occurrence is allowed only
  * when its clause (split on 。；; newline and a sentence-ending `.`), within 12
- * characters before the path, contains a negator (不讀 / do not read / never / …).
- * One occurrence without that negator denies the message. Reading the real ~/.claude
- * needs the operator's card.
+ * characters before the path, contains a negator (不讀 / do not read / never / …),
+ * or the clause is a positive non-request mention (the guard, a rule, a changelog,
+ * or the sender's own act) and the whole message does not ask the receiver to read
+ * the path. A bare path, a list item, a command, or anything ambiguous is denied.
+ * Reading the real ~/.claude needs the operator's card.
  *
  * mcp__fleet__reply (same rule, default-on): a reply that is a work order is denied unless it carries task context
  * (a `task_id: <26-char id>` header line at the top of the body, or a 26-char task id in the text). fyi=true does not exempt a send/reply that asks for work
@@ -239,6 +241,44 @@ function pathOccurrenceNegated(text, index) {
   return false;
 }
 
+function clauseExtent(text, index) {
+  const start = clauseStart(text, index);
+  const after = text.slice(index);
+  const boundary = /[。；;\n]|\.(?=\s|$)/.exec(after);
+  const end = boundary ? index + boundary.index : text.length;
+  return text.slice(start, end);
+}
+
+// Same-clause frames that state a fact and ask nothing. Absence of a request is not enough.
+function clauseIsPureMention(clause) {
+  if (/(?:我|本席)(?:這次|這邊|這裡)?(?:並沒有|並未|未曾|不曾|沒有|未)/.test(clause)) return true;
+  if (/\bI (?:did not|didn't|have not|haven't|never)\b/i.test(clause)) return true;
+  if (/changelog|變更紀錄/i.test(clause)) return true;
+  if (/守門/.test(clause) && /擋/.test(clause)) return true;
+  if (/只是(?:在)?描述|純提及|引用該規則|沒有要求對方|不要求對方/.test(clause)) return true;
+  if (/the guard/i.test(clause) && /\b(?:deny|denies|denied|block|blocks)\b/i.test(clause)) return true;
+  if (/這次提交/.test(clause) && /沒有/.test(clause)) return true;
+  return false;
+}
+
+const CLAUDE_ASK_RE = /請|幫我|幫忙|幫看|幫查|幫讀|勞駕|拜託|麻煩|各席|可否|能不能|是否可以|看一下|看一看|看看|你看|看它|貼給|貼上|附上|列出|列一下|比對|抄給|抄一下|抄(?=\s*(?:~|\$HOME|\/home|\/Users))|回報|是什麼|是啥|裡面的|有哪些|算一下|算\s*sha|\bsha256\b|can you|could you|would you|please\b|send me|show me|look at|[?？]/i;
+const CLAUDE_ACCESS_VERB_RE = /讀取|讀一下|讀它|讀這個|打開|開啟|查看|查一下|查閱|看(?=\s*(?:它|這|那|~|\$HOME|\/home|\/Users))|讀(?=\s*(?:它|這|那|~|\$HOME|\/home|\/Users))|查(?=\s*(?:它|這|那|~|\$HOME|\/home|\/Users))|\b(?:cat|ls|grep|egrep|fgrep|rg|head|tail|less|more|sed|awk|wc|stat|file|find|cp|mv|diff|shasum|sha256sum|sha1sum|md5sum|xdg-open|open|bat|nl|od|hexdump|strings|base64|xxd|paste|source|vim|vi|nano|read|show|print|check|hash|copy)\b/gi;
+
+function accessCueNegated(text, index) {
+  const before = text.slice(Math.max(0, index - 16), index);
+  return /(?:沒有|未曾|不曾|並未|並沒有|並沒|別|勿|不用|不要|不必|不需|不能|不可以|禁止|never\s+|do not\s+|don't\s+|did not\s+|didn't\s+|without\s+|not\s+)$/i.test(before);
+}
+
+function messageAsksForAccess(text) {
+  if (CLAUDE_ASK_RE.test(text)) return true;
+  const verbRe = new RegExp(CLAUDE_ACCESS_VERB_RE.source, 'gi');
+  let m;
+  while ((m = verbRe.exec(text))) {
+    if (!accessCueNegated(text, m.index)) return true;
+  }
+  return false;
+}
+
 function claudePathDeny(input) {
   const name = input && input.tool_name;
   if (name !== 'mcp__fleet__send' && name !== 'mcp__fleet__dispatch' && name !== 'mcp__fleet__task_comment') return null;
@@ -247,9 +287,13 @@ function claudePathDeny(input) {
   if (typeof text !== 'string') return null;
   const re = new RegExp(CLAUDE_HOME_RE.source, 'g');
   let m;
+  let live = false;
   while ((m = re.exec(text))) {
-    if (!pathOccurrenceNegated(text, m.index)) return preToolDeny(CLAUDE_PATH_DENY);
+    if (pathOccurrenceNegated(text, m.index)) continue;
+    if (!clauseIsPureMention(clauseExtent(text, m.index))) return preToolDeny(CLAUDE_PATH_DENY);
+    live = true;
   }
+  if (live && messageAsksForAccess(text)) return preToolDeny(CLAUDE_PATH_DENY);
   return null;
 }
 

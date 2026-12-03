@@ -13,7 +13,7 @@
  * Rewritten categories: home_path, tmp_claude_path, run_user_path, host,
  * private_ip, email. A file is rewritten only when its path has an evidence or
  * _archive directory segment, it is not a shell file (.sh/.bash/.zsh, or a
- * first line that is a sh/bash/zsh shebang), and its mode is not executable.
+ * any "#!" first line), and its mode is not executable.
  * Every other file with those hits stays byte-identical and is counted as
  * manual_code (files and lines only). Rewritable counts are exactly what
  * --apply would change. A registry (path, category) entry and a
@@ -98,27 +98,21 @@ function bucketOf(file) {
 
 function shellExtension(file) {
   const base = file.slice(file.lastIndexOf('/') + 1);
-  return base.endsWith('.sh') || base.endsWith('.bash') || base.endsWith('.zsh');
+  return ['.sh', '.bash', '.zsh', '.ksh', '.dash', '.csh', '.fish'].some((e) => base.endsWith(e));
 }
 
-function shellShebang(text) {
+// Conservative: any "#!" first line means the interpreter cannot be known to be
+// harmless (dash, ksh, env -S bash ...), so the file is never a historical record.
+function hasShebang(text) {
   let line = text;
   if (line.charCodeAt(0) === 0xfeff) line = line.slice(1);
-  const nl = line.indexOf('\n');
-  if (nl >= 0) line = line.slice(0, nl);
-  if (line.endsWith('\r')) line = line.slice(0, -1);
-  if (!line.startsWith('#!')) return false;
-  const parts = line.slice(2).trim().split(/\s+/);
-  const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
-  let name = baseName(parts[0] || '');
-  if (name === 'env') name = parts[1] ? baseName(parts[1]) : '';
-  return name === 'sh' || name === 'bash' || name === 'zsh';
+  return line.startsWith('#!');
 }
 
 function isHistoricalRecord(file, text, mode) {
   const bucket = bucketOf(file);
   if (bucket !== 'evidence' && bucket !== 'archive') return false;
-  if (shellExtension(file) || shellShebang(text)) return false;
+  if (shellExtension(file) || hasShebang(text)) return false;
   if ((mode & 0o111) !== 0) return false;
   return true;
 }
@@ -171,6 +165,18 @@ function addManual(counts, category, file, line) {
   if ((category === 'secret' || category === 'env_file') && safePath(file)) {
     counts.locations.push({ category, file, line });
   }
+}
+
+// True when the real path of the file's parent directory is the repository root
+// or inside it. A swapped parent (a symlink to somewhere else) fails this.
+function insideRoot(realRoot, abs) {
+  let dir;
+  try {
+    dir = fs.realpathSync(path.dirname(abs));
+  } catch (_) {
+    return false;
+  }
+  return dir === realRoot || dir.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep);
 }
 
 function writeAtomic(file, text, mode) {
@@ -263,6 +269,7 @@ function scanFile(counts, root, file, pinnedSha) {
     failIo(file, e.code, 'unreadable tracked file');
   }
   recordPathNameHits(counts, file);
+  if (!insideRoot(counts.realRoot, abs)) return;
   if (st.isSymbolicLink()) {
     const target = readTrackedLink(abs, file);
     if (pinnedSha) {
@@ -362,6 +369,7 @@ function main() {
   const counts = emptyCounts();
   counts.exempt = exempt;
   counts.pending = [];
+  counts.realRoot = fs.realpathSync(root);
   const listed = git(root, ['ls-files', '-z', '-s']);
   let i = 0;
   while (i < listed.length) {
@@ -380,6 +388,8 @@ function main() {
     for (const job of counts.pending) {
       const { text } = patterns.redact(job.text, job.rewriteCats);
       if (text !== job.text && REPLACE_ON) {
+        // re-check right before writing: the tree may have changed since the scan
+        if (!insideRoot(counts.realRoot, job.abs) || !fs.lstatSync(job.abs).isFile()) continue;
         try {
           writeAtomic(job.abs, text, job.mode);
         } catch (e) {

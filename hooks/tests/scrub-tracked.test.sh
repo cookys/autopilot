@@ -298,6 +298,45 @@ node -e '
 ' "$SCRUB"
 assert_eq "$?" "0" "wx temp create does not follow an existing symlink"
 
+# --apply must not write through a swapped parent directory, and an unknown shebang is never rewritten
+mk_mini() { # mk_mini <dir>
+  mkdir -p "$1/evidence/d" "$1/scripts"
+  printf '{"version":1,"entries":[]}\n' > "$1/scripts/leak-guard-registry.json"
+  git init -q "$1"
+  git -C "$1" config core.hooksPath /dev/null
+  git -C "$1" config commit.gpgsign false
+  printf 'p %s\n' "$PERSONAL" > "$1/evidence/d/p.txt"
+  printf 'p %s\n' "$PERSONAL" > "$1/evidence/plain.txt"
+  printf '#!/bin/dash\np %s\n' "$PERSONAL" > "$1/evidence/dash.txt"
+  printf '#!/usr/bin/env -S bash -e\np %s\n' "$PERSONAL" > "$1/evidence/envs.txt"
+  printf '#!/usr/bin/env node\np %s\n' "$PERSONAL" > "$1/evidence/node.txt"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m base
+}
+ESC="$TEST_TMP/esc"
+mkdir -p "$ESC/outside"
+mk_mini "$ESC/repo"
+printf 'outside %s\n' "$PERSONAL" > "$ESC/outside/p.txt"
+cp -a "$ESC/outside/p.txt" "$ESC/outside.before"
+rm -r "$ESC/repo/evidence/d"
+ln -s "$ESC/outside" "$ESC/repo/evidence/d"
+(cd "$ESC/repo" && node "$SCRUB" --apply --json >"$ESC/out" 2>"$ESC/err")
+assert_eq "$?" "0" "apply with a swapped parent symlink exits 0"
+cmp -s "$ESC/outside/p.txt" "$ESC/outside.before"
+assert_eq "$?" "0" "file behind a symlinked parent directory stays byte-identical"
+assert_not_contains "$(cat "$ESC/out" "$ESC/err")" "$ESC/outside" "output names no outside path"
+# reverse sample: the same layout without the swap is rewritten, and unknown shebangs are not
+mk_mini "$ESC/ok"
+(cd "$ESC/ok" && node "$SCRUB" --apply --json >/dev/null 2>&1)
+grep -q -F "$PERSONAL" "$ESC/ok/evidence/d/p.txt"
+assert_eq "$?" "1" "reverse sample: in-repo nested record is rewritten"
+grep -q -F "$PERSONAL" "$ESC/ok/evidence/plain.txt"
+assert_eq "$?" "1" "reverse sample: plain record is rewritten"
+for f in dash envs node; do
+  grep -q -F "$PERSONAL" "$ESC/ok/evidence/$f.txt"
+  assert_eq "$?" "0" "shebang file $f.txt is left untouched"
+done
+
 # negative control: with REPLACE_ON forced off, a planted path survives --apply
 scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED
   local script="$1" mini="$TEST_TMP/mini-$$-$RANDOM"

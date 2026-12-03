@@ -202,6 +202,22 @@ function armPostCompactSizeCheck(sessionId) {
   } finally { if (release) release(); }
 }
 
+// Seat sessions: write a fresh machine section to the seat store before anything reads it, so the
+// post-compact injection is current (plan 2026-12-01-seat-handoff-files item 5). The model section is
+// carried by handoff-write, never written here. Fail-open.
+function writeSeatHandoff(input) {
+  try {
+    const seat = require('./lib/pm-resume.js').resolveSeat(input, process.env);
+    if (!seat || input.agent_id) return;
+    const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '../scripts/handoff-write.js'),
+      '--seat', seat.member, '--role', seat.role === 'pm' ? 'pm' : 'worker', '--trigger', 'precompact',
+      '--session-id', input.session_id || '', '--cwd', input.cwd || process.cwd()], { encoding: 'utf8', timeout: 20000 });
+    if (r.status !== 0) process.stderr.write(`[state-checkpoint] seat handoff not written: ${String((r.error && r.error.code) || r.stderr).trim().slice(0, 200)}\n`);
+  } catch (err) {
+    process.stderr.write(`[state-checkpoint] seat handoff not written: ${err.message}\n`);
+  }
+}
+
 // === Main ===
 
 (function main() {
@@ -247,6 +263,8 @@ function armPostCompactSizeCheck(sessionId) {
     if (!fs.existsSync(STATE_DIR)) fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 
     appendLog({ ts: timestamp, hostname: os.hostname(), session_id: sessionId, status: 'start', transcript_path: transcriptPath });
+
+    writeSeatHandoff(input);
 
     // Build machine state header
     const failureCount = readFailureCounter();

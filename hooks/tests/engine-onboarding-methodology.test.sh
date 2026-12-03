@@ -11,7 +11,7 @@ REF_BODY="$(cat "$REF")"
 
 assert_contains "$SKILL_BODY" "role-and-harness-governance.md" "engine-onboarding links governance reference"
 assert_contains "$SKILL_BODY" "planner, implementer, verifier, reviewer, or orchestrator" "engine-onboarding trigger names all governed roles"
-assert_contains "$SKILL_BODY" 'Canonical roles are `owner`, `implementer`, `reviewer`, `verification_author`, and `explorer`' "engine-onboarding records canonical role evidence support"
+assert_contains "$SKILL_BODY" 'Canonical execution roles are `owner`, `implementer`, `reviewer`, `verification_author`, and `explorer`' "engine-onboarding records canonical role evidence support"
 assert_contains "$SKILL_BODY" "stored and returned rows are canonical" "engine-onboarding separates legacy aliases from canonical evidence"
 assert_contains "$SKILL_BODY" 'Disk-backed `report`/`ladder` never returns a qualified routing candidate' "engine-onboarding blocks disk-backed ladder authority"
 assert_contains "$SKILL_BODY" "Reviewer, owner, and brain-seat end-to-end qualification are shipped gate paths today" "engine-onboarding records implemented protected-role gates"

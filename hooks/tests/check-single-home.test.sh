@@ -217,6 +217,35 @@ run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/quoted-ledger.sh" -
 assert_contains "$OUT" "RULE_COPY $TEST_TMP/quoted-ledger.sh:1" "quoted source list is a copy"
 assert_contains "$OUT" "RULE_COPY $TEST_TMP/quoted-ledger.sh:2" "double-quoted reordered list is a copy"
 
+# quoted single-line case alternatives (pipes, not commas) are a copy
+Q="$(mkrepo qcase)"
+cat > "$TEST_TMP/qcase-ledger.sh" <<'EOF4'
+case "$k" in 'info'|'ack'|'history'|'withdrawn'|'reminder') exit 0;; esac
+case "$s" in 'card'|'msg'|'ledger') :;; esac
+case "$k" in "info" | "ack" | "history" | "withdrawn" | "reminder") exit 0;; esac
+case "$s" in "card" | "msg" | "ledger") :;; esac
+EOF4
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/qcase-ledger.sh" --repo "$Q"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:1" "quoted kind alternatives are a copy"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:2" "quoted source alternatives are a copy"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:3" "double-quoted kinds with spaces around the bar are a copy"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/qcase-ledger.sh:4" "double-quoted sources with spaces around the bar are a copy"
+
+# a plain decision_gate.py command is a delegate, not a second copy of the rule
+D="$(mkrepo delegate)"
+printf "%s\n" "python3 decision_gate.py send --meta 'no-task:ack'" > "$TEST_TMP/delegate-ledger.sh"
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/delegate-ledger.sh" --repo "$D"
+assert_not_contains "$OUT" "RULE_COPY $TEST_TMP/delegate-ledger.sh" "a plain decision_gate.py call is not a copy"
+
+# the same call still counts when the line also carries the rule itself
+cat > "$TEST_TMP/delegate-mix.sh" <<'EOF5'
+case "$m" in no-task:ack) python3 decision_gate.py send;; esac
+python3 decision_gate.py send || echo no-task:ack
+EOF5
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/delegate-mix.sh" --repo "$D"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/delegate-mix.sh:1" "a case arm that calls decision_gate.py is still a copy"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/delegate-mix.sh:2" "a chained command that echoes the rule is still a copy"
+
 # a ULID starts with 0-7 and stands alone
 {
   tsv_row 1 "$PLAN:P1" "done:ZZZZZZZZZZZZZZZZZZZZZZZZZZ"

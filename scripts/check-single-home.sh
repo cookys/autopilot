@@ -176,16 +176,41 @@ classify_phase 2 "$COPY_P2"
 rule_hit() {
   local line="$1"
   # a pipe separator may carry blanks on either side (shell case patterns)
+  # each alternative may be wrapped in single or double quotes
   local bar='[[:space:]]*\|[[:space:]]*'
+  local q="['\"]?"
   local kinds='(info|ack|history|withdrawn|reminder)' src='(card|msg|ledger)'
-  [[ "$line" =~ $kinds($bar$kinds)+ ]] && return 0
+  [[ "$line" =~ $q$kinds$q($bar$q$kinds$q)+ ]] && return 0
   [[ "$line" =~ [\'\"](info|ack|history|withdrawn|reminder)[\'\"][[:space:]]*,[[:space:]]*[\'\"](info|ack|history|withdrawn|reminder)[\'\"] ]] && return 0
   [[ "$line" =~ no-task:[[:space:]]*(info|ack|history|withdrawn|reminder|done|card:) ]] && return 0
   [[ "$line" =~ NT_NOT_|NT_NO_|NT_CARD_EXEC|KEY_MISSING|KEY_TASK_MISMATCH|KEY_NOT_DECLARED|PD_NO_WAKE|PD_REPEAT ]] && return 0
-  [[ "$line" =~ (^|[^a-z])$src$bar$src$bar$src([^a-z]|$) ]] && return 0
+  [[ "$line" =~ (^|[^a-z])$q$src$q$bar$q$src$q$bar$q$src$q([^a-z]|$) ]] && return 0
   local item="['\"]${src}['\"]" comma='[[:space:]]*,[[:space:]]*'
   [[ "$line" =~ $item$comma$item$comma$item ]] && return 0
   return 1
+}
+
+# one simple command that only invokes decision_gate.py (a delegate, not a copy).
+# ; | & chaining, a case arm, or command substitution outside quotes stays a copy.
+plain_delegate() {
+  local line="$1" out="" i c q=""
+  local n=${#line}
+  for ((i = 0; i < n; i++)); do
+    c=${line:i:1}
+    if [ -n "$q" ]; then
+      [ "$c" = "$q" ] && q=""
+      continue
+    fi
+    case "$c" in
+      "'" | '"') q=$c ;;
+      *) out+=$c ;;
+    esac
+  done
+  [[ "$out" == *'$('* || "$out" == *'`'* ]] && return 1
+  [[ "$out" == *';'* || "$out" == *'|'* || "$out" == *'&'* ]] && return 1
+  [[ "$out" =~ (^|[[:space:]])case[[:space:]] || "$out" == *';;'* || "$out" == *')'* ]] && return 1
+  [[ "$out" =~ (^|[[:space:]/=])decision_gate\.py([[:space:]]|$) ]] || return 1
+  return 0
 }
 
 scan_rules() {
@@ -194,7 +219,7 @@ scan_rules() {
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     is_comment "$line" "$f" && continue
-    if rule_hit "$line"; then
+    if rule_hit "$line" && ! plain_delegate "$line"; then
       add "RULE_COPY $f:$n"
     fi
   done < "$f"

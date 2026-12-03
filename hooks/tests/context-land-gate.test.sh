@@ -379,6 +379,13 @@ reset; use_context 117000; rc="$(fire_w)"
 [ "$rc" != 2 ] && ok "(L3d) 1M + autoCompactWindow 200k at 117k: below the ratio cap, no T2" || bad "(L3d) rc=$rc err=$(cat "$TMP/fire.err")"
 reset; use_context 230000; rc="$(fire_w)"; err="$(cat "$TMP/fire.err")"
 has "$err" '115% of the ~200k auto-compact window' && ok "(L3c) usage past the compaction point: T2 still reports against it" || bad "(L3c) rc=$rc $err"
+# (L3e/L3f) startup / clear over a leftover state file of the same session id restamps a missing or expired freshAt
+for src in startup clear; do
+  reset; mkdir -p "$TMP/state"; printf '{"calls":3,"lastT2Context":0}\n' > "$STATE"; session_start "$src"; use_context 142000; rc="$(fire_w)"
+  [ "$rc" = 0 ] && ok "(L3e $src) leftover state without freshAt is restamped: no T2" || bad "(L3e $src) rc=$rc"
+  reset; mkdir -p "$TMP/state"; printf '{"calls":3,"freshAt":1}\n' > "$STATE"; session_start "$src"; use_context 142000; rc="$(fire_w)"
+  [ "$rc" = 0 ] && ok "(L3f $src) leftover state with expired freshAt is restamped: no T2" || bad "(L3f $src) rc=$rc"
+done
 reset; session_start resume; use_context 142000; rc="$(fire_w)"
 [ "$rc" = 2 ] && ok "(L4) resumed session is not exempt" || bad "(L4) rc=$rc"
 reset; session_start startup; session_start resume; use_context 142000; rc="$(fire_w)"

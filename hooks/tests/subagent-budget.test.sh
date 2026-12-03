@@ -12,6 +12,8 @@ export AUTOPILOT_SUBAGENT_BUDGET_NOW_MS=$NOW
 export AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK=1
 unset AUTOPILOT_SUBAGENT_BUDGET_MODE AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX
 unset AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE
+# Legacy fixtures below were written for ceiling 4 and advisory 3; pinned explicitly. Defaults (8/8) are tested in subagent-budget-defaults.test.sh.
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 # The default mode is warn; the KR/LR/hdrhint suites below test the opt-in remind behaviour, so they say so explicitly.
 export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
@@ -183,7 +185,7 @@ export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
 export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=2
 mk s10 "$(same_lane 2 envl)"
 expect_deny s10 'Engine: sonnet\nLane: envl\ngo' "" "env override lane_dispatch_max=2"
-unset AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4
 printf '{"subagent_budget":{"lane_turns_max":5}}' >"$AUTOPILOT_CONFIG_FILE"
 mk s10b '[{"id":"k1","brief":["Lane: cfgl"],"turns":5}]'
 expect_deny s10b 'Engine: sonnet\nLane: cfgl\ngo' "" "config file lane_turns_max=5"
@@ -432,7 +434,7 @@ fi
 
 # ---- P2 concurrency advisory (never denies). RED captured on the unmodified hook. ------------------------------------
 # RED at 36493565d13db8bcdbe25559b74c4683270fc4ac: 210 passed, 5 failed — no "subagents appear running" line at 3 stamps, no "scan truncated" line on a 250-file dir, and AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX / config concurrent_advise_max were not read.
-ADV_EXACT='3 subagents appear running (advisory threshold 3; token-discipline: keep lightweight subagents at most 3 at a time)'
+ADV_EXACT='3 subagents appear running (advisory threshold 3; 有積單：維持 8 條)'
 write_agents() {
   node -e '
     const fs = require("fs");
@@ -473,7 +475,7 @@ mk advz '[]'
 write_agents advz "$(running_body 3)"
 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=0 fire advz 'Task: x\ngo'
 assert_eq "$ADV_BASE" "$__RUN_STDOUT" "advisory: knob 0 is byte-identical to the baseline"
-unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX
+export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 
 mk adva '[]'
 write_agents adva "$(running_body 3)"
@@ -491,17 +493,18 @@ assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "advisory part
 mk adve '[]'
 write_agents adve "$(running_body 1)"
 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=1 fire adve 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" '1 subagents appear running (advisory threshold 1; token-discipline: keep lightweight subagents at most 3 at a time)' "advisory: env override lowers the threshold to 1"
-unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX
+assert_contains "$__RUN_STDOUT" '1 subagents appear running (advisory threshold 1; 有積單：維持 8 條)' "advisory: env override lowers the threshold to 1"
+unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX  # let the config file speak
 printf '%s\n' '{"subagent_budget":{"concurrent_advise_max":1}}' >"$AUTOPILOT_CONFIG_FILE"
 mk advf '[]'
 write_agents advf "$(running_body 1)"
 fire advf 'Task: x\ngo'
 assert_contains "$__RUN_STDOUT" 'advisory threshold 1;' "advisory: config file concurrent_advise_max is read"
 rm -f "$AUTOPILOT_CONFIG_FILE"
+export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=4 fire adv3 'Task: x\ngo'
 assert_not_contains "$__RUN_STDOUT" 'appear running' "advisory: env override 4 hides 3 running stamps"
-unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX
+export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 
 # ---- default warn mode + runaway ceiling (PM 2026-11-03). RED before the change: default was remind, no runaway_multiple. -----
 # Override remind for this section only; every case below runs with the mode UNSET (the default) unless it says otherwise.
@@ -567,6 +570,8 @@ mk w9 "$(same_lane 20 wl9)"
 fire w9 'Engine: sonnet\nLane: wl9\ngo'
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "runaway_multiple=5: 5x denies"
 unset AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE
+# Legacy fixtures below were written for ceiling 4 and advisory 3; pinned explicitly. Defaults (8/8) are tested in subagent-budget-defaults.test.sh.
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 printf '{"subagent_budget":{"runaway_multiple":2}}' >"$AUTOPILOT_CONFIG_FILE"
 mk w10 "$(same_lane 8 wl10)"
 fire w10 'Engine: sonnet\nLane: wl10\ngo'

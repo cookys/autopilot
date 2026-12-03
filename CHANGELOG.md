@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- subagent-budget：有積單時 `lane_dispatch_max` 與 `concurrent_advise_max` 預設都改為 8（原 4 與 3），提醒文字改為「有積單：維持 8 條」，不再說 at most 3；token-discipline 第 4 條同步（Fleet 01M8Y8GKCFXJHMBFXR7V7QAZR3）。
 - New opt-in hook `plan-gap-hint` (PostToolUse/Bash): after a `git commit` it surfaces a plan-gap hint as advisory context; never blocks.
 - suite-baseline (BL-0392, no version bump): `run-all` reruns a red serial-listed suite once, alone, and prints the same `flaky-under-parallel:` / `red-in-both-runs:` lines a pool suite already prints (the stderr counters include those reruns). A green serial suite is unchanged. Recipe success waits in `hooks/bash-launch-guard.test.js` scale with `AUTOPILOT_TEST_TIMING_FACTOR` from a 15s base; the negative waiter that shares `WAIT` stays at `--timeout 4`.
 - live mod：修正 hooks module 載入失敗（`bandCache` 等收 `$` 的 helper 改為 function declaration）；中文窄列問句清單不再顯示英文 `no answer`。

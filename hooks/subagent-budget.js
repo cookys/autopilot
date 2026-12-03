@@ -28,8 +28,8 @@
  * the remind-mode deny. A brief not starting with `Engine:` (Explore etc.) still falls back to `description`
  * and only counts toward the root total.
  *
- * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= lane_dispatch_max (default 4, so
- * the 5th is over); lane turns >= lane_turns_max (300); root subagent turns in the last 60 min >= root_turns_per_hour_max (400).
+ * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= lane_dispatch_max (default 8, so
+ * the 9th is over); lane turns >= lane_turns_max (300); root subagent turns in the last 60 min >= root_turns_per_hour_max (400).
  * RUNAWAY CEILING (warn mode): a ceiling hit whose actual count is >= runaway_multiple (default 3, 0 = off) times its limit
  * is denied even in warn mode, a `runaway_block` row goes to the decision ledger, and NO owner card is opened (the operator
  * answers such cards with "you decide", so they only interrupt). `Budget-Ack:` still passes it. Remind mode is opt-in and
@@ -59,7 +59,7 @@
  * MODES (default warn): ~/.autopilot/config.json {"subagent_budget": {"mode": "remind"|"warn"|"off", "lane_dispatch_max", "lane_turns_max",
  * "root_turns_per_hour_max", "runaway_multiple", "lane_window_minutes", "concurrent_advise_max"}} or the matching environment variables registered in scripts/lib/config-keys.json.
  * lane_window_minutes (default 360, env AUTOPILOT_SUBAGENT_BUDGET_LANE_WINDOW_MINUTES, 0 = count every transcript) is how far back a subagent start counts toward lane dispatches and lane turns.
- * concurrent_advise_max (default 3, env AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX, 0 off) appends one advisory
+ * concurrent_advise_max (default 8, env AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX, 0 off) appends one advisory
  * sentence after an allow. It never denies. AUTOPILOT_AGENT_ACTIVITY=off skips it. A thrown reader fails open.
  * Clock: AUTOPILOT_SUBAGENT_BUDGET_NOW_MS, honoured only with AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK=1 (tests). FAIL-OPEN: no transcript_path, an unreadable or corrupt transcript, or any
  * internal error => exit 0 with no stdout. This hook is its own process, separate from dispatch-model-guard.
@@ -73,7 +73,7 @@ const crypto = require('crypto');
 
 const HOUR_MS = 3600000;
 const READONLY_AGENT_TYPES = new Set(['probe', 'hands', 'test-runner', 'transcript-digest']);
-const DEFAULTS = { mode: 'warn', lane_dispatch_max: 4, lane_turns_max: 300, root_turns_per_hour_max: 400, runaway_multiple: 3, lane_window_minutes: 360, concurrent_advise_max: 3, per_ticket_usd: 5 };
+const DEFAULTS = { mode: 'warn', lane_dispatch_max: 8, lane_turns_max: 300, root_turns_per_hour_max: 400, runaway_multiple: 3, lane_window_minutes: 360, concurrent_advise_max: 8, per_ticket_usd: 5 };
 const { LANE_RE, headerDenialSuffix } = require('./lib/brief-header-template.js');
 const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 const { gateHint } = require('./lib/gate-hint.js');
@@ -179,7 +179,7 @@ function advisorySuffix(payload) {
   if (!scan || !(scan.count >= threshold)) return '';
   if (scan.partial) return `at least ${scan.count} appear running (scan truncated)`;
   const shown = max === 0 ? DEFAULTS.concurrent_advise_max : max;
-  return `${scan.count} subagents appear running (advisory threshold ${shown}; token-discipline: keep lightweight subagents at most 3 at a time)`;
+  return `${scan.count} subagents appear running (advisory threshold ${shown}; 有積單：維持 8 條)`;
 }
 
 function withAdvisory(payload, base) {

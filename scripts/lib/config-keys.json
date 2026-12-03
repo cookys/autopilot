@@ -1867,7 +1867,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "hooks",
-      "default": 4,
+      "default": 8,
       "readers": [
         "hooks/subagent-budget.js"
       ],
@@ -1947,7 +1947,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "hooks",
-      "default": 3,
+      "default": 8,
       "readers": [
         "hooks/subagent-budget.js"
       ],

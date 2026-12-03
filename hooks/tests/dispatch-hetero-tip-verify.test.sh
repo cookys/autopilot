@@ -607,4 +607,14 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_red"]' "
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base signal is not accepted"
 assert_neq "$(jget "$J" tip_verify.commands.0.baseline.error)" "" "base signal records an error"
 
+# A `#N` inside a FAIL [suite] name is part of the id. Stripping every ` #...`
+# collapses `parameter #1` and `parameter #2` into one id and accepts a new red.
+run_case tv-base-hash-param --verify-cmd 'if test -f ok.txt; then printf "FAIL [s] parameter #2\n"; else printf "FAIL [s] parameter #1\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "hash suffix in a FAIL name exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "hash suffix in a FAIL name is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "hash suffix in a FAIL name is not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["[s] parameter #1"]' "hash suffix keeps the base parameter number"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["[s] parameter #2"]' "hash suffix keeps the tip parameter number"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["[s] parameter #2"]' "hash suffix new_reds names [s] parameter #2"
+
 finalize_test

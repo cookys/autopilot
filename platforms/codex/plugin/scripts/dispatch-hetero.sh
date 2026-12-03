@@ -379,8 +379,9 @@
 # signal, or a moved tip) is re-run with the same env and timeout in a
 # temporary detached worktree of DIFF_BASE_SHA, created under mktemp and
 # always removed with `git worktree remove --force`. Failing-case ids come
-# from the full ANSI-stripped stdout+stderr. Shapes, with durations and
-# trailing messages stripped: `not ok N - name` (drop N); `FAIL: name`;
+# from the full ANSI-stripped stdout+stderr. Shapes, with durations
+# stripped: `not ok N - name` (drop N; also drop a TAP directive
+# `# TODO`, `# SKIP`, or `# time=`); `FAIL: name`;
 # `FAIL [suite] message`; `--- FAIL: Name (0.01s)`; `test x ... FAILED`;
 # `FAILED path::name - msg`; a line starting with ✖ ✗ × ✘ or ❌. Summary
 # lines are not ids (`N passed, M failed`, `test result: FAILED`,
@@ -4884,7 +4885,10 @@ function gitSha(args) {
   return String(r.stdout || "").replace(/\s+$/, "");
 }
 function cleanId(s) {
-  return String(s).replace(/\s+\(\d+(?:\.\d+)?s\)\s*$/, "").replace(/\s+#.*$/, "").trim();
+  return String(s).replace(/\s+\(\d+(?:\.\d+)?s\)\s*$/, "").trim();
+}
+function cleanTapId(s) {
+  return cleanId(s).replace(/\s+#\s*(?:TODO|SKIP|time=).*$/, "").trim();
 }
 function isSummaryCount(s) {
   return /^\d+ passed, \d+ failed\b/.test(String(s).trim());
@@ -4904,7 +4908,7 @@ function parseIds(text) {
       continue;
     }
     if ((m = /^not ok \d+ - (.*)$/.exec(line))) {
-      const id = cleanId(m[1]);
+      const id = cleanTapId(m[1]);
       if (id) ids.push(id);
       continue;
     }

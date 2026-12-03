@@ -206,13 +206,16 @@ fi
 # Hosted CI is off (operator), so this push gate is the only place it runs.
 # It scans the whole tree, but only when a pushed range adds or renames a path
 # (`git diff --diff-filter=AR`). A range that cannot be determined still runs it.
-# A content-only range does not.
+# A content-only range does not. A push line whose remote ref is refs/tags/archive/*
+# (a historical snapshot) is skipped and never sets the run flag; only this rule is
+# exempt, the leak-guard and gitleaks sections still apply to archive tags.
 __LL="$REPO_ROOT/scripts/layout-lint.js"
 if [ -r "$__LL" ] && command -v node >/dev/null 2>&1; then
   __ll_run=0
   while read -r __ll_lref __ll_lsha __ll_rref __ll_rsha; do
     [ -z "${__ll_lsha:-}" ] && continue
     echo "$__ll_lsha" | grep -qE '^0+$' && continue
+    case "${__ll_rref:-}" in refs/tags/archive/*) continue ;; esac
     __ll_base=""
     __ll_known=1
     if echo "${__ll_rsha:-}" | grep -qE '^0+$'; then

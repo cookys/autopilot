@@ -73,4 +73,15 @@ push_line "refs/heads/feature $REN refs/heads/feature 00000000000000000000000000
 assert_eq "$PUSH_RC" "0" "new branch whose origin/HEAD range adds nothing does not block"
 assert_file_absent "$MARK" "empty AR range does not run layout-lint"
 
+# Archive tags are historical snapshots: layout-lint is skipped for a remote ref under
+# refs/tags/archive/, even when the range is undetermined (no origin/HEAD). Other tags still lint.
+$GIT -C "$SBX" update-ref -d refs/remotes/origin/HEAD
+ZERO40=0000000000000000000000000000000000000000
+push_line "refs/tags/archive/fix/x $REN refs/tags/archive/fix/x $ZERO40"
+assert_eq "$PUSH_RC" "0" "archive tag push does not run layout-lint"
+assert_file_absent "$MARK" "archive tag push leaves the lint marker absent"
+push_line "refs/tags/v1 $REN refs/tags/v1 $ZERO40"
+assert_eq "$PUSH_RC" "1" "a normal tag still runs layout-lint and blocks"
+assert_file_exists "$MARK" "normal tag invoked layout-lint"
+
 finalize_test

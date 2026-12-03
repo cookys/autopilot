@@ -110,6 +110,12 @@ const BARE_DECIDE_TAIL = /^要[你您]決定[。.！]?$/;
 function explainsOwnerRule(sentence, clause) {
   return RULE_OWNERSHIP.test(sentence) && RULE_CONSEQUENCE.test(sentence) && BARE_DECIDE_TAIL.test(clause.trim());
 }
+// A sentence that opens by naming a reminder or guard rule and saying what it is or does ("提醒規則是：…") explains
+// the rule; the words 卡 / 你 in it ask nothing of the operator. A clause with 請, or the writer's own 我, still counts.
+const RULE_EXPLAINER = /^[-*\s]*(?:這條|這個|這支)?(?:提醒|守門|比對)(?:的)?(?:規則|機制)(?:的意思)?(?:是|：|:|只)/;
+function explainsReminderRule(sentence, clause) {
+  return RULE_EXPLAINER.test(sentence) && !ENDS_WITH_QUESTION.test(sentence) && !/[請我]/.test(clause);
+}
 function habitualPastRole(sentence) {
   return HABITUAL_ROLE_FRAME.test(sentence) && ROLE_SPLIT_WORK.test(sentence);
 }
@@ -318,6 +324,7 @@ function findHits(text) {
       if (CONDITION_ON_OWNER.test(clause)) classes.add('question');
       if (NEGATED.test(clause)) continue;
       if (explainsOwnerRule(s, clause)) continue;
+      if (explainsReminderRule(s, clause)) continue;
       for (const [kind, patterns] of Object.entries(HIT_PATTERNS)) {
         if (patterns.some((re) => re.test(clause))) classes.add(kind);
       }

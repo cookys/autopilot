@@ -175,8 +175,11 @@ assert(emptyBase.includes(BRIEF_HEADER_TEMPLATE.split('\n')[0]), 'template engin
 assert(emptyBase.includes(BRIEF_HEADER_TEMPLATE.split('\n')[1]), 'template role line');
 assert(emptyBase.includes(BRIEF_HEADER_TEMPLATE.split('\n')[2]), 'template lane line');
 assert(emptyBase.indexOf('Agent brief first lines:') < emptyBase.length, 'hint is in the base context');
-const hintLine = emptyBase.split('\n').find((l) => l.includes('Agent brief first lines:'));
-assert(hintLine && hintLine.length <= 200, 'brief template hint is one line of at most 200 characters');
+const hintLines = emptyBase.split('\n').filter((l) => l.includes('Agent brief first lines:') || /^(Engine|Role|Lane|Size|Used-by|Cost|Model-Reason):/.test(l));
+assert(hintLines.length > 1, 'brief template hint is multiple lines');
+assert(hintLines.every((l) => l.length <= 200), 'each brief template hint line is at most 200 characters');
+assert(emptyBase.includes('Engine: <model> (intentional: <why>)'), 'hint names the intentional Engine form');
+assert(emptyBase.includes('Model-Reason: <why>'), 'hint names the Model-Reason line');
 const longRoot = path.join('/tmp', 'r'.repeat(180));
 const longBase = buildBaseContext(longRoot);
 const longKeep = negHead.length + negTail.length + 80;

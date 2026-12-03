@@ -159,13 +159,25 @@ function headerDenialSuffix(prompt, model, { engineBy, laneBy, includeLane = tru
   return out;
 }
 
-// One SessionStart line. Engine / Role / Lane, then the Cost slot for fable/opus.
+// Copyable SessionStart hint: one header field per line, including the opus/fable
+// forms (intentional Engine line, exact Cost line, Model-Reason within 8 lines).
 function sessionStartBriefHeaderLine() {
-  const line = `Agent brief first lines: ${BRIEF_HEADER_TEMPLATE.replace(/\n/g, ' | ')} | Cost: <fable/opus 必填，見 costLineFor>`;
-  if (line.length > 200) {
-    throw new Error(`brief header hint is ${line.length} characters`);
+  const lines = [
+    'Agent brief first lines (one field per line):',
+    'Engine: <model> (intentional: <why>)',
+    'Role: <role>',
+    'Lane: <slug>',
+    'Size: XS|S|M|L|XL',
+    'Used-by: user|e2e|n/a <reason>',
+    FABLE_OPUS_COST_LINE,
+    'Model-Reason: <why>',
+  ];
+  for (const line of lines) {
+    if (line.length > 200) {
+      throw new Error(`brief header hint line is ${line.length} characters`);
+    }
   }
-  return line;
+  return lines.join('\n');
 }
 
 module.exports = {

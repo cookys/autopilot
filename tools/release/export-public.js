@@ -310,7 +310,7 @@ function specsIn(filePath, text) {
       if (t.startsWith('#') || t.startsWith('//') || t.startsWith('*')) continue;
       const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1(?=$|[\s;&|<>)])/);
       if (quoted) { specs.push(quoted[2]); continue; }
-      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`;&|]+)/);
+      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`;&|<>]+)/);
       if (bare) specs.push(bare[1]);
     }
   }

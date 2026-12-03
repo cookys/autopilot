@@ -344,3 +344,16 @@ test('CRLF and U+2028 line continuations inside a module path are still caught',
   assert.match(r.err, /skills\/a\/crlf\.js -> skills\/a\/a\.test\.js/);
   assert.match(r.err, /skills\/a\/ls\.js -> skills\/a\/a\.test\.js/);
 });
+
+test('a redirection glued to a bare source path does not hide the reference', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/out.sh': 'source ./a.test.sh>/dev/null; echo hi\n',
+    'skills/a/in.sh': '. ./a.test.sh</dev/null\n',
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/out\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/in\.sh -> skills\/a\/a\.test\.sh/);
+});

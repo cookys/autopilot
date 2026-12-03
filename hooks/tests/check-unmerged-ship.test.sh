@@ -3,6 +3,7 @@
 # the max age is flagged once, appends a blocked line to its fleet task, and the Stop hook fires it throttled.
 # Temp repos, temp ledgers, fake dispatch manifests and a PATH `fleet` shim only; the real fleet is never called.
 . "$(dirname "$0")/lib.sh"
+unset FLEET_BIN   # this suite stubs `fleet` on PATH
 
 CHECK="$REPO_ROOT/scripts/check-unmerged-ship.js"
 export AUTOPILOT_LIVE_DIR="$TEST_TMP/live"; mkdir -p "$AUTOPILOT_LIVE_DIR"

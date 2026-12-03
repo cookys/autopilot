@@ -54,10 +54,6 @@ export AUTOPILOT_CARD_NOTIFY=off
 # The post-compaction handoff runs `fleet tasks` and reads capacity's AR file unless this is off; no suite may reach the real fleet by accident.
 # A suite that tests the Fleet State block re-exports it as on with a stub AUTOPILOT_FLEET_BIN.
 export AUTOPILOT_CHECKPOINT_FLEET=off
-# fleet-task-ref.js checks a Fleet-Task id with `$FLEET_BIN task show`. On a host with a real fleet that says not_found for a fixture id
-# (or for any id once a suite swaps HOME/XDG_RUNTIME_DIR); with no binary it is "unavailable" and fails open. Suites run hermetic: point it at
-# nothing. A suite that tests the check or the progress lines exports its own stub FLEET_BIN.
-export FLEET_BIN="${FLEET_BIN:-/nonexistent/fleet-not-for-tests}"
 
 # Fake-runner prompt + nonce-frame helpers (generic over AUTOPILOT-REVIEW /
 # AUTOPILOT-AUTHOR). Lifted from hooks/tests/dispatch-review-{a,b,c}.test.sh so consumer
@@ -197,6 +193,10 @@ esac
 SH
 chmod +x "$FLEET_SENTINEL_DIR/fleet"
 export PATH="$FLEET_SENTINEL_DIR:$PATH"
+# The PATH entry is not enough: a suite that narrows PATH (node and the real `fleet` can share a directory) would reach the real courier.
+# $FLEET_BIN pins the rails to the sentinel too (set after the FLEET_* unset above, which would otherwise drop it).
+# A suite that stubs `fleet` on PATH only unsets or re-exports FLEET_BIN after sourcing this file.
+export FLEET_BIN="$FLEET_SENTINEL_DIR/fleet"
 # dispatch-hetero refuses (disk-guard) below 20% free on the worktree filesystem; a suite result must not depend on how full this host disk is.
 # A suite that tests the guard exports its own AUTOPILOT_DISK_GUARD_FAKE_STATFS.
 if [ -z "${AUTOPILOT_DISK_GUARD_FAKE_STATFS:-}" ]; then printf '{"free_pct":50}\n' > "$TEST_TMP/disk-guard-fake-statfs.json"; export AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/disk-guard-fake-statfs.json"; fi

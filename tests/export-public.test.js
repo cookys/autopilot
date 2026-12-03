@@ -370,3 +370,23 @@ test('a braced unicode escape with leading zeros still names an excluded test fi
   assert.match(r.err + r.out, /skills\/a\/zeros\.js -> skills\/a\/a\.test\.js/);
   assert.ok(!fs.existsSync(target));
 });
+
+test('private qualification tools are not exported and Markdown mentions say so', () => {
+  const { root, repo } = fixture();
+  const priv = ['engine-qualify.js', 'engine-qualify.sh', 'qualification-review-provider.js',
+    'measure-streamjson-equivalence.js', 'qualification-sweep.sh', 'test-grok-effort.sh'];
+  const extra = { 'evals/gen.js': 'x', 'scripts/keep.js': '1;\n', 'skills/dev-flow/SKILL.md': 'run engine-qualify.js\n',
+    'references/r.md': 'run `node scripts/engine-qualify.js x` then qualification-sweep.sh\nkeep.js only\n' };
+  for (const d of ['scripts/', 'platforms/codex/plugin/scripts/']) for (const n of priv) extra[d + n] = "require('../evals/gen');\n";
+  commitExtra(repo, extra);
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /dangling references: 0\n/);
+  for (const d of ['scripts/', 'platforms/codex/plugin/scripts/']) for (const n of priv) assert.ok(!fs.existsSync(path.join(target, d + n)), d + n);
+  assert.ok(fs.existsSync(path.join(target, 'scripts/keep.js')));
+  assert.equal(fs.readFileSync(path.join(target, 'references/r.md'), 'utf8'),
+    'run `node scripts/engine-qualify.js x` then qualification-sweep.sh（不公開：engine-qualify.js、qualification-sweep.sh）\nkeep.js only\n');
+  // hash-pinned skill text is copied byte for byte
+  assert.equal(fs.readFileSync(path.join(target, 'skills/dev-flow/SKILL.md'), 'utf8'), 'run engine-qualify.js\n');
+});

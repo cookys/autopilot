@@ -27,6 +27,8 @@ pair_section() { # lines of the pair section only (header plus following "- " li
 }
 
 # non-version-update + mismatch
+# 887f7ae92: t2_gap_over_window reads only env AUTOPILOT_CONTEXT_BUDGET_T2 (a config-file t2 is superseded).
+export AUTOPILOT_CONTEXT_BUDGET_T2=150000
 printf '%s' "3.0.1" > "$HOOK_HOME/.autopilot/last-seen-version"
 printf '{"autoCompactWindow":200000}' > "$CLAUDE_CONFIG_DIR/settings.json"
 printf '%s' '{"config_schema_version":2,"context_budget":{"t2":150000,"gap":50000}}' > "$CFG"
@@ -37,13 +39,15 @@ SEC="$(pair_section "$OUT")"
 SEC_LINES="$(printf '%s\n' "$SEC" | grep -c . || true)"
 if [ "$SEC_LINES" -ge 1 ] && [ "$SEC_LINES" -le 2 ]; then echo "ok pair section lines: $SEC_LINES"; else fail "pair section has $SEC_LINES lines (want 1..2): $SEC"; fi
 
-# negative control: pair fits
+# negative control: pair fits (env t2 is what the rule reads, 887f7ae92)
+export AUTOPILOT_CONTEXT_BUDGET_T2=100000
 printf '%s' '{"config_schema_version":2,"context_budget":{"t2":100000,"gap":20000}}' > "$CFG"
 OUT="$(run_hook)"
 assert_not_contains "$OUT" "t2_gap_over_window" "fitting pair: no finding"
 assert_not_contains "$OUT" "[Autopilot config pair]" "fitting pair: no section"
 
-# env opt-out
+# env opt-out (mismatch is live again via AUTOPILOT_CONTEXT_BUDGET_T2, 887f7ae92)
+export AUTOPILOT_CONTEXT_BUDGET_T2=150000
 printf '%s' '{"config_schema_version":2,"context_budget":{"t2":150000,"gap":50000}}' > "$CFG"
 OUT="$(run_hook AUTOPILOT_CONFIG_PAIR_CHECK=0)"
 assert_not_contains "$OUT" "t2_gap_over_window" "AUTOPILOT_CONFIG_PAIR_CHECK=0: no finding"
@@ -61,6 +65,13 @@ COUNT="$(printf '%s\n' "$OUT" | grep -o 't2_gap_over_window' | wc -l | tr -d ' '
 assert_eq "$COUNT" "1" "version-update + mismatch: t2_gap_over_window exactly once"
 assert_contains "$OUT" "[Autopilot config check:" "version-update: existing block still prints"
 assert_not_contains "$OUT" "[Autopilot config pair]" "version-update: pair section not added on top"
+unset AUTOPILOT_CONTEXT_BUDGET_T2
+
+# same t2/gap only in the config file: the env gate is what the rule reads (887f7ae92)
+printf '%s' "3.0.1" > "$HOOK_HOME/.autopilot/last-seen-version"
+printf '%s' '{"config_schema_version":2,"context_budget":{"t2":150000,"gap":50000}}' > "$CFG"
+OUT="$(run_hook)"
+assert_not_contains "$OUT" "t2_gap_over_window" "config-file t2 alone: no t2_gap_over_window"
 
 # empty temp HOME: nothing configured, no pair section
 rm -f "$CLAUDE_CONFIG_DIR/settings.json" "$CFG"

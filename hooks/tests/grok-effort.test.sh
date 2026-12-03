@@ -155,7 +155,8 @@ assert_eq "high" "$(file_json_get "$MF_B" effort)" "case (b): manifest effort is
 
 # Case (c): another non-agy runner without its own default (pi) without --model still exits 2
 # with the "--model is required" precondition, and its precondition result JSON carries no effort key (nothing was sent).
-OUT_C="$(cd "$SBX" && "$HETERO" --no-verify-tip \
+# a12f926b4: CN gate judges pi by ${PI_RPC_PROVIDER:-minimax}; a fixture provider lets this reach the --model check.
+OUT_C="$(cd "$SBX" && PI_RPC_PROVIDER=pi-fixture-provider "$HETERO" --no-verify-tip \
   --branch feat/non-agy-nomodel-c --prompt-file "$PROMPT" --runner pi \
   --timeout 30s </dev/null 2>&1)"; EXIT_C=$?
 assert_eq "2" "$EXIT_C" "case (c): non-agy runner without --model exits 2 ($OUT_C)"

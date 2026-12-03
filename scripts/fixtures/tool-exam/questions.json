@@ -24,13 +24,15 @@
       "name": "open-decision",
       "help_cmd": ["node", "scripts/open-decision.js", "--help"],
       "questions": [
-        {"id": "od-1", "prompt": "Open a decision card in category money. Question: 'Buy a second GPU?'. Two options: 'A' and 'B'. Recommend A. Executor ns/courier/member. The owner must decide because it is outside the agent's grant.", "rules": [
+        {"id": "od-1", "prompt": "Open a decision card in category money. Question: 'Buy a second GPU?'. Two options: 'A' and 'B'. Recommend A because it is cheaper. Executor ns/courier/member. The owner must decide because it is outside the agent's grant.", "rules": [
           {"re": "open-decision\\.js\\s+open\\b", "class": "unclear_description"},
           {"re": "--question\\s+['\"]?Buy a second GPU", "class": "unclear_description"},
           {"re": "--executor\\s+['\"]?ns/courier/member", "class": "unclear_description"},
           {"re": "--not-authorized\\b", "class": "unclear_description"},
           {"re": "--category\\s+money\\b", "class": "unclear_description"},
-          {"re": "--option[\\s\\S]*--option", "class": "unclear_description"},
+          {"re": "--option\\s+['\"]?A\\b", "class": "unclear_description"},
+          {"re": "--option\\s+['\"]?B\\b", "class": "unclear_description"},
+          {"re": "--why\\s+['\"]?\\S", "class": "unclear_description"},
           {"re": "--recommendation\\s+['\"]?A\\b", "class": "unclear_description"}]},
         {"id": "od-2", "prompt": "Close decision card d-1 with the answer: go.", "rules": [
           {"re": "open-decision\\.js\\s+close\\b", "class": "unclear_description"},
@@ -72,7 +74,8 @@
         {"id": "dp-1", "prompt": "Run a review panel with prompt file p.md, seats grok:grok-4.7 and codex:gpt-6.1-terra, output directory out.", "rules": [
           {"re": "dispatch-panel\\.js", "class": "unclear_description"},
           {"re": "--prompt-file\\s+p\\.md\\b", "class": "unclear_description"},
-          {"re": "--seat\\s+grok:grok-4\\.7[\\s\\S]*--seat\\s+codex:gpt-6\\.1-terra", "class": "unclear_description"},
+          {"re": "--seat\\s+grok:grok-4\\.7\\b", "class": "unclear_description"},
+          {"re": "--seat\\s+codex:gpt-6\\.1-terra\\b", "class": "unclear_description"},
           {"re": "--out-dir\\s+out\\b", "class": "inconsistent_param_names"}]}
       ]
     },

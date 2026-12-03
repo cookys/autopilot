@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Guard stats rows + 14-day report, and the suite quarantine list (PM 01M8XFPQE1).
 set -uo pipefail
+. "$(dirname "$0")/lib.sh"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/autopilot-test-gstats.XXXXXX")"
-trap 'rm -rf "$T"' EXIT
+trap 'rm -rf "$T"; cleanup_test_tmp' EXIT
 export HOME="$T/home"
 mkdir -p "$HOME"
 export AUTOPILOT_GUARD_STATS="$T/state/guard-stats.jsonl"

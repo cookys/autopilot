@@ -24,5 +24,7 @@ PM 待驗收（AWAITING_MY_ACCEPT / result_reported）單超過 5 張時，由�
 ## 5. Scope（M6）
 ```yaml
 scope:
-  - { id: accept-drain, repo: autopilot, paths: [scripts/pm-accept-drain.sh, hooks/pm-backlog-stop-gate.js] }
+  - { id: accept-drain, repo: autopilot, paths: [scripts/pm-accept-drain.sh, hooks/pm-backlog-stop-gate.js, scripts/CLAUDE.md, scripts/tmp-residue-allowlist.json] }
 ```
+
+`scripts/CLAUDE.md` 與 `scripts/tmp-residue-allowlist.json` 兩條：僅登錄用（腳本名單與 tmp 殘留閘的 allowlist），不增新行為。

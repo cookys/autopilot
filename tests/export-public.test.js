@@ -316,3 +316,31 @@ test('a # inside a shell word and a two-digit octal escape are still caught', ()
   assert.match(r.err, /skills\/a\/hashword\.sh -> skills\/a\/a#b\.test\.sh/);
   assert.match(r.err, /skills\/a\/oct\.js -> skills\/a\/ 0\.test\.js/);
 });
+
+test('interpolation boundaries, regex context and shell word ends do not invent references', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/bound.js': "const s = `${from}${'./a.test.js'}`;\n",
+    'skills/a/arrow.js': "const f = () => /require('.\\/a.test.js')/;\n",
+    'skills/a/after-comment.js': "const r = ( /* c */ /require('.\\/a.test.js')/);\n",
+    'skills/a/suffix.sh': 'source "./a.test.sh".bak\n',
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /dangling references: 0\n/);
+});
+
+test('CRLF and U+2028 line continuations inside a module path are still caught', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/crlf.js': "require('./a.te\\\r\nst.js');\n",
+    'skills/a/ls.js': "require('./a.te\\ st.js');\n",
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/crlf\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/ls\.js -> skills\/a\/a\.test\.js/);
+});

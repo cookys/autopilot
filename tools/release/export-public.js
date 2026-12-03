@@ -131,17 +131,10 @@ function maskJs(text) {
     out += `"${strings.push(raw) - 1}"`;
   }
 
-  function canBeRegex(pos) {
-    let j = pos;
-    while (j > 0 && /\s/.test(text[j - 1])) j--;
-    if (j === 0) return true;
-    const prev = text[j - 1];
-    if ('(,=:[!&|?{};'.includes(prev)) return true;
-    if (text.slice(Math.max(0, j - 6), j) === 'return') {
-      const before = j >= 7 ? text[j - 7] : '';
-      return !/[A-Za-z0-9_$]/.test(before);
-    }
-    return false;
+  // Decided on the masked output so far, where comments are already blank.
+  function canBeRegex() {
+    const before = out.trimEnd();
+    return before === '' || /(?:[(,=:[!&|?{};]|=>|(?<![A-Za-z0-9_$])return)$/.test(before);
   }
 
   function readRegex() {
@@ -182,7 +175,7 @@ function maskJs(text) {
         pieces.push(lit);
         if (pieces.length === 1) pushStr(lit);
         else {
-          for (let p = 0; p < pieces.length; p++) out += p % 2 === 0 ? ' ' : pieces[p];
+          for (let p = 0; p < pieces.length; p++) out += p % 2 === 0 ? ' ' : `(${pieces[p]})`;
         }
         return;
       }
@@ -223,7 +216,10 @@ function maskJs(text) {
         let j = i + 1;
         let raw = '';
         while (j < n && text[j] !== q && text[j] !== '\n') {
-          if (text[j] === '\\') { raw += text[j] + (text[j + 1] || ''); j += 2; continue; }
+          if (text[j] === '\\') {
+            const len = text.startsWith('\r\n', j + 1) ? 3 : 2;
+            raw += text.slice(j, j + len); j += len; continue;
+          }
           raw += text[j];
           j++;
         }
@@ -232,7 +228,7 @@ function maskJs(text) {
         continue;
       }
       if (c === '`') { readTemplate(); continue; }
-      if (c === '/' && text[i + 1] !== '/' && text[i + 1] !== '*' && canBeRegex(i)) {
+      if (c === '/' && text[i + 1] !== '/' && text[i + 1] !== '*' && canBeRegex()) {
         if (readRegex()) continue;
       }
       if (c === '{') { depth++; out += c; i++; continue; }
@@ -262,7 +258,7 @@ function decodeJsString(raw) {
     if (n === undefined) break;
     const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '`': '`' };
     if (Object.prototype.hasOwnProperty.call(simple, n)) { out += simple[n]; continue; }
-    if (n === '\n') continue;
+    if (n === '\n' || n === '\u2028' || n === '\u2029') continue;
     if (n === '\r') { if (raw[i + 1] === '\n') i++; continue; }
     if (n === 'x' && /^[0-9a-fA-F]{2}/.test(raw.slice(i + 1, i + 3))) {
       out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16));
@@ -312,7 +308,7 @@ function specsIn(filePath, text) {
       // A fully commented line is not a reference. A source/dot path is still one
       // when a comment or another command follows it on the same line.
       if (t.startsWith('#') || t.startsWith('//') || t.startsWith('*')) continue;
-      const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1/);
+      const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1(?=$|[\s;&|<>)])/);
       if (quoted) { specs.push(quoted[2]); continue; }
       const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`;&|]+)/);
       if (bare) specs.push(bare[1]);

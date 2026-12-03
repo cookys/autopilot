@@ -264,12 +264,12 @@ function modelNotePath(sessionId, dirs) {
 // The whole section, header and cut marker included, stays within SECTION_CAPS.model bytes whatever the path
 // length: a long path is shown by its tail only.
 function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadlineAt, sink }) {
-  // Store reader (default): a seat with a fleet address reads its handoff store through the one shared read function;
-  // no seat (or AUTOPILOT_HANDOFF_READER=legacy) keeps the session-file path below. A direct call with neither an address
-  // in the env nor a deadline never asks fleet who it is.
+  // Store reader (default): the same seat resolution as the <seat-handoff> block (env, else
+  // `fleet whoami --session <sid>`). No seat, or AUTOPILOT_HANDOFF_READER=legacy, keeps the session-file path below.
+  // A failed resolution does not read the legacy handoff file.
   const hr = require('./handoff-read.js');
   if (hr.readerMode() === 'store') {
-    const addr = process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS || (Number.isFinite(deadlineAt) ? fleetSelfAddress(deadlineAt) : null);
+    const addr = fleetSelfAddress(deadlineAt, sessionId);
     const seat = hr.seatOfAddress(addr);
     if (seat) {
       let legacyFile;
@@ -279,7 +279,7 @@ function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadline
       return r.text;
     }
     // seat 解析失敗不再靜默落回舊制手寫檔（雙注入的來源）：store 是唯一讀端，解不到就明說
-    return unavailable('store reader is active but the fleet seat is unresolved (set AUTOPILOT_FLEET_ADDRESS); the legacy handoff file is not read');
+    return unavailable('fleet seat unresolved');
   }
   if (!sessionId) return unavailable('no session id, so no handoff file path');
   let file;
@@ -357,8 +357,8 @@ const TABLE_KEYS = ['operator_thread', 'artifacts', 'pending_rulings', 'subagent
 const TABLE_TITLE = '接續表 (reserved, never cut)';
 const TABLE_CAP = 900;
 const TABLE_READ_BYTES = 256 * 1024;
-// Resolved like the fleet-state block does (env, else `fleet whoami`); callers compute it once per build.
-function isPmSeat(deadlineAt) { return /(^|\/)pm--claude(@|$)/.test(String(fleetSelfAddress(deadlineAt) || '')); }
+// Same seat resolution as the model note (env, else `fleet whoami --session`).
+function isPmSeat(deadlineAt, sessionId) { return /(^|\/)pm--claude(@|$)/.test(String(fleetSelfAddress(deadlineAt, sessionId) || '')); }
 function handoffTableSection(noteText, pm) {
   if (!pm) return '';
   // The note is appended to: several 接續表 blocks mean the LAST one is the newest.
@@ -547,17 +547,49 @@ function pmLedgerPart(cap) {
 }
 
 // This session's full fleet address (namespace/courier/member), which is what capacity writes in `lane`.
-// 1. $AUTOPILOT_FLEET_ADDRESS when set. 2. Otherwise the `address:` line of `fleet whoami`. null when neither gives one.
+// Same order as hooks/lib/pm-resume.js resolveSeat (the <seat-handoff> block):
+// 1. $FLEET_ADDRESS, else $AUTOPILOT_FLEET_ADDRESS.
+// 2. Else `fleet whoami --session <sid>` (sid argument, else $CLAUDE_CODE_SESSION_ID), timeout bounded by deadlineAt.
+//    First stdout line is `ns/courier/member` (whoamiSession), or an `address:` line. A null result is "resolved nothing".
+// 3. Otherwise the `address:` line of plain `fleet whoami` (kept so a session id that resolves nothing stays as before).
 // The shell CLI answers with its own identity (member `fleet-cli`, never a lane), which is treated as unknown.
 // A `@<session>` suffix is not part of a lane address: laneKey strips it on both sides of the comparison.
-function fleetSelfAddress(deadlineAt) {
-  const env = String(process.env.AUTOPILOT_FLEET_ADDRESS || '').trim();
+function whoamiBin() {
+  if (process.env.AUTOPILOT_FLEET_BIN) return process.env.AUTOPILOT_FLEET_BIN;
+  if (process.env.FLEET_BIN) return process.env.FLEET_BIN;
+  return fleetBinResolved();
+}
+function fleetCallBin(binPath, args, deadlineAt) {
+  const r = spawnSync(binPath, args, { encoding: 'utf8', timeout: boundedTimeout(FLEET_CALL_TIMEOUT_MS, deadlineAt), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 20 });
+  if (r.error) return { err: r.error.code === 'ETIMEDOUT' ? 'timeout' : String((r.error && r.error.code) || r.error.message).slice(0, 60) };
+  if (r.status !== 0) return { err: `exit ${r.status}` };
+  return { lines: String(r.stdout || '').split('\n').map((l) => l.replace(/\s+$/, '')).filter(Boolean), text: String(r.stdout || '') };
+}
+function addressLine(text) { return (/^address:\s*(\S+)/m.exec(String(text || '')) || [])[1] || null; }
+function sessionAddress(text) {
+  const first = String(text || '').split('\n')[0].trim().replace(/@.*$/, '');
+  if (/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(first) && !/\/fleet-cli$/.test(first)) return first;
+  const line = addressLine(text);
+  return line && !/\/fleet-cli$/.test(line) ? line : null;
+}
+function fleetSelfAddress(deadlineAt, sessionId) {
+  const env = String(process.env.FLEET_ADDRESS || process.env.AUTOPILOT_FLEET_ADDRESS || '').trim();
   if (env) return env;
+  const plain = () => {
+    try {
+      const w = fleetCallBin(whoamiBin(), ['whoami'], deadlineAt);
+      const addr = w.err ? null : addressLine(w.text);
+      return addr && !/\/fleet-cli$/.test(addr) ? addr : null;
+    } catch { return null; }
+  };
+  const sid = String(sessionId || process.env.CLAUDE_CODE_SESSION_ID || '').trim();
+  if (!sid) return plain();
   try {
-    const w = fleetCall(['whoami'], deadlineAt);
-    const addr = w.err ? null : (/^address:\s*(\S+)/m.exec(w.text) || [])[1];
-    return addr && !/\/fleet-cli$/.test(addr) ? addr : null;
-  } catch { return null; }
+    const w = fleetCallBin(whoamiBin(), ['whoami', '--session', sid], deadlineAt);
+    const got = w.err ? null : sessionAddress(w.text);
+    if (got) return got;
+  } catch { /* session id resolved nothing: keep the plain whoami result */ }
+  return plain();
 }
 function laneKey(a) { return String(a).replace(/@.*$/, ''); }
 
@@ -570,7 +602,7 @@ function taipeiTime(ms) { return `${new Date(ms + 8 * 3600 * 1000).toISOString()
 //   "無資料" = no source for that class, which is NOT zero. Fields are only ever added; a breaking change moves to /2,
 //   which this reader reports as unavailable. generated_at_ms older than 26 h = stale, no rows injected. File absent =
 //   the job never ran.
-function capacityArGatePart(deadlineAt, cap) {
+function capacityArGatePart(deadlineAt, cap, sessionId) {
   const f = process.env.AUTOPILOT_CAPACITY_AR_GATE_FILE || require('./capacity-out.js').capacityOutFile('ar-gate.v1.json');
   const title = 'Capacity ar-gate differences';
   let raw;
@@ -590,7 +622,7 @@ function capacityArGatePart(deadlineAt, cap) {
     const v = d[field];
     if (typeof v === 'string') { out.push(`${field}: 無來源`); continue; }
     if (!Array.isArray(v)) continue;
-    if (!laneTried) { lane = fleetSelfAddress(deadlineAt); laneTried = true; }
+    if (!laneTried) { lane = fleetSelfAddress(deadlineAt, sessionId); laneTried = true; }
     if (!lane) { out.push(`${field}: lane address unknown (set AUTOPILOT_FLEET_ADDRESS)`); continue; }
     for (const r of v) if (r && typeof r.lane === 'string' && laneKey(r.lane) === laneKey(lane)) out.push(`${field}: ${r.task_id} (days ${r.days})`);
   }
@@ -720,7 +752,7 @@ function collectFleetState(opts = {}) {
   const openPart = openTasksPart({ sessionId: opts.sessionId, dirs: opts.dirs, deadlineAt });
   const stuckPart = fleetTasksPart('fleet tasks --stuck --mine', ['tasks', '--stuck', '--mine'], null, deadlineAt);
   const treeRaw = (!openPart.rendered && !openPart.err) ? fleetTreeRaw(deadlineAt) : null;
-  return { openPart, stuckPart, treeRaw, deadlineAt };
+  return { openPart, stuckPart, treeRaw, deadlineAt, sessionId: opts.sessionId || '' };
 }
 
 function renderFleetState(collected, capScale) {
@@ -742,7 +774,7 @@ function renderFleetState(collected, capScale) {
     + (errs.length ? `${FLEET_UNKNOWN_LINE} (${errs.join('; ')})\n` : '')
     + parts.filter((p) => !p.err).map(renderPart).join('')
     + pmLedgerPart(caps.ledger)
-    + capacityArGatePart(collected.deadlineAt, caps.ar) + '\n';
+    + capacityArGatePart(collected.deadlineAt, caps.ar, collected.sessionId) + '\n';
 }
 
 // Always returns text unless the kill switch is off ('' then).
@@ -802,7 +834,7 @@ function buildHandoff(opts = {}) {
   const modelTitle = 'Model Handoff Note (reserved, never cut)';
   const machine = opts.machineState ? `${opts.machineState.replace(/\s+$/, '')}\n\n` : '';
   const inboundText = inboundSection(opts.inbound, INBOUND_BUDGET, inboundListWriter(sessionId, dirs));
-  const pmSeat = safe(() => isPmSeat(deadlineAt)) === true;
+  const pmSeat = safe(() => isPmSeat(deadlineAt, sessionId)) === true;
   const tableReserve = pmSeat ? Buffer.byteLength(`## ${TABLE_TITLE}\n`) + TABLE_CAP + 2 : 0; // known before the note is read
   const fleetRaw = safe(() => collectFleetState({ cwd: opts.cwd, sessionId, dirs, deadlineAt }));
   let fleetText = typeof fleetRaw === 'string' ? fleetRaw : renderFleetState(fleetRaw, 1);

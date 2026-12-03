@@ -337,6 +337,17 @@ for f in dash envs node; do
   assert_eq "$?" "0" "shebang file $f.txt is left untouched"
 done
 
+# a tracked file whose NAME is evidence/_archive is not inside a record directory
+node -e '
+  const { bucketOf } = require(process.argv[1]);
+  if (bucketOf("evidence") !== "other") process.exit(2);
+  if (bucketOf("_archive") !== "other") process.exit(3);
+  if (bucketOf("x/evidence") !== "other") process.exit(4);
+  if (bucketOf("evidence/a.txt") !== "evidence") process.exit(5);
+  if (bucketOf("a/_archive/b/c.txt") !== "archive") process.exit(6);
+' "$SCRUB"
+assert_eq "$?" "0" "bucketOf reads directory segments only"
+
 # negative control: with REPLACE_ON forced off, a planted path survives --apply
 scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED
   local script="$1" mini="$TEST_TMP/mini-$$-$RANDOM"

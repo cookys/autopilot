@@ -90,7 +90,7 @@ function lineNo(text, index) {
 }
 
 function bucketOf(file) {
-  const parts = file.split('/');
+  const parts = file.split('/').slice(0, -1); // directory segments only, never the file name
   if (parts.includes('evidence')) return 'evidence';
   if (parts.includes('_archive')) return 'archive';
   return 'other';
@@ -389,7 +389,13 @@ function main() {
       const { text } = patterns.redact(job.text, job.rewriteCats);
       if (text !== job.text && REPLACE_ON) {
         // re-check right before writing: the tree may have changed since the scan
-        if (!insideRoot(counts.realRoot, job.abs) || !fs.lstatSync(job.abs).isFile()) continue;
+        let still = false;
+        try {
+          still = insideRoot(counts.realRoot, job.abs) && fs.lstatSync(job.abs).isFile();
+        } catch (_) {
+          still = false; // removed since the scan; never surface the raw error (it carries the path)
+        }
+        if (!still) continue;
         try {
           writeAtomic(job.abs, text, job.mode);
         } catch (e) {

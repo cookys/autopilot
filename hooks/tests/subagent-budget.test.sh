@@ -355,13 +355,13 @@ assert_eq "$((before + 1))" "$(ledger_rows)" "LR ack writes one ledger row"
 # warn mode only warns; off ignores
 AUTOPILOT_SUBAGENT_BUDGET_MODE=warn fire lr1 'Engine: sonnet\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "LR warn mode never denies"
-assert_contains "$__RUN_STDOUT" 'lane ceilings cannot apply' "LR warn mode adds the warning"
+assert_not_contains "$__RUN_STDOUT" 'lane ceilings cannot apply' "LR warn mode does not warn on a missing lane"
 AUTOPILOT_SUBAGENT_BUDGET_MODE=off fire lr1 'Engine: sonnet\ngo'; expect_silent "LR mode off"
 
 # an Engine: brief without Lane: is never billed to its description lane (that lane is at its ceiling here)
 mk lr4 '[{"id":"d0","description":"dsc"},{"id":"d1","description":"dsc"},{"id":"d2","description":"dsc"},{"id":"d3","description":"dsc"}]'
 AUTOPILOT_SUBAGENT_BUDGET_MODE=warn fire lr4 'Engine: sonnet\ngo' "dsc"
-assert_contains "$__RUN_STDOUT" 'lane ceilings cannot apply' "LR warn: missing Lane: still warned"
+assert_not_contains "$__RUN_STDOUT" 'lane ceilings cannot apply' "LR warn: missing Lane: is not warned"
 assert_not_contains "$__RUN_STDOUT" "lane 'dsc' already has" "LR warn: description lane is not counted for an Engine: brief"
 c0=$(cards); before=$(ledger_rows)
 expect_allow lr4 'Engine: sonnet\nBudget-Ack: format exception for test\ngo' "dsc" "LR ack: Engine: brief without Lane: passes"
@@ -548,9 +548,10 @@ assert_eq "$((LB1 + 1))" "$(ledger_rows)" "runaway: Budget-Ack writes a ledger r
 assert_eq "$RB1" "$(runaway_rows)" "runaway: Budget-Ack writes no runaway_block row"
 fire w3 'Engine: sonnet\nLane: wl3\nBudget-Ack: short\ngo'
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "runaway: a short Budget-Ack still denies"
-# lane_missing under the default stays warn-only
+# lane_missing warning is gone in the default (warn) mode; remind mode still denies (see LR above)
 fire w1 'Engine: sonnet\ngo'
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: lane_missing only warns"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: lane_missing does not deny"
+assert_not_contains "$__RUN_STDOUT" 'lane ceilings cannot apply' "default mode: lane_missing does not warn"
 # none of the above opened an owner card or a pointer file
 assert_eq "$NC0" "$(card_files)/$(ptr_files)" "default mode: no card file and no card pointer was created (1x, 2.75x, 3x, ack)"
 # runaway_multiple knob

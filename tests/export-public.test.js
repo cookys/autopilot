@@ -377,3 +377,26 @@ test('private qualification tools are not exported and Markdown mentions say so'
   // hash-pinned skill text is copied byte for byte
   assert.equal(fs.readFileSync(path.join(target, 'skills/dev-flow/SKILL.md'), 'utf8'), 'run engine-qualify.js\n');
 });
+
+test('a regex after throw and other expression-start keywords is not scanned as code', () => {
+  const { root, repo } = fixture();
+  const re = "/require('.\\/a.test.js')/";
+  const extra = { 'skills/a/a.test.js': 'x' };
+  for (const kw of ['throw', 'typeof', 'void', 'delete', 'await', 'yield', 'case', 'else', 'do', 'in', 'instanceof', 'new']) {
+    extra[`skills/a/kw-${kw}.js`] = `${kw} ${re};\n`;
+  }
+  commitExtra(repo, extra);
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /dangling references: 0\n/);
+});
+
+test('division after a property named like a keyword does not hide a require', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/prop.js': "const v = o.throw / require('./a.test.js') / 2;\n",
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.notEqual(r.code, 0, r.out + r.err);
+});

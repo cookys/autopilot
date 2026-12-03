@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0568 -->
+<!-- next-id: BL-0570 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -1317,19 +1317,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: usagetab g1/g2 review Suggestions (2026-11-07)
 - **Pointer**: project/backlog/usage-tab-follow-ups.md
 
-### review-server 的測試在高負載下回 000，要查出根因
-- **Id**: BL-0425
-- **Status**: open
-- **Since**: 2026-11-07
-- **Origin**: owner
-- **Problem**: review-server 測試裡「watcher 啟動的伺服器回 200」在全套負載 44 時回 000，全套與單獨重跑都紅；但單獨在兩個基底上各跑一次都綠。要在高負載穩定重現並修好根因。
-- **Impact**: 全套高負載時出現假紅，真壞掉會被當成雜訊放過。
-- **Trigger**: ready；在負載 40 以上用壓力工具或平行套件重現
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM fleet 01M6TY1Q06 (2026-11-07)
-- **Pointer**: project/backlog/flaky-under-load-suites.md
-
 ### 2026-11-16 刪除 codex 額度視窗的暫時路由設定
 - **Id**: BL-0426
 - **Status**: open
@@ -1555,34 +1542,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-16
 - **Pointer**: project/backlog/base-red-second-batch-2026-11-16.md
 - **Context**: 第二批名單與基準 761162e91 在旁檔。test-pipefail-grep-q 仍歸 BL-0313。runner-binary 另見 BL-0414（單獨跑綠）。
-
-### viewer 與 roundtable 測試收尾的 timeout 回傳 127
-- **Id**: BL-0458
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: viewer 與 roundtable 的測試結尾，timeout 回傳 127。通過數仍算過關，但 127 代表 timeout 指令找不到，或是包裝錯了。develop 主線上也一樣。
-- **Impact**: 收尾失敗被當成通過，指令壞掉時這次的結束碼抓不到。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: mods viewer and roundtable runners end with timeout rc=127 on develop too. Counts still pass. 127 means timeout is missing or wrapped wrong.
-
-### 單件選套件漏掉檢查設定段的那一支
-- **Id**: BL-0459
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: 只改變更紀錄裡的設定段、多了一個設定開關時，單件挑選沒有選到會檢查該段的套件。整包全跑才抓到。
-- **Impact**: 只跑挑到的套件會假綠，設定段的檢查壞了也能合併。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: scripts/affected-suites.js single select misses preflight-slash-probe-optin after a CHANGELOG Settings-section switch is added. Full suite caught it. Same family as BL-0391 and BL-0410.
 
 ### D9 PM 專用驗證器：S4 檢查結尾行與快照執行、S9 統計抓漏數
 - **Id**: BL-0462
@@ -2261,7 +2220,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: self
-- **Problem**: console v5 wide band 為 opt-in（env AUTOPILOT_LIVE_V5=1，幾何以 209x49 實測；mods/live/wide/decide.ts、tree.tsx），自有按鍵表與提示行；B120 只改 v7.4 frame，該面仍教舊鍵 p/n/s/y/x，新鍵模型缺席。
+- **Problem**: console 第五版寬版面是選用功能（要開環境變數，幾何以 209x49 實測），有自己的按鍵表與提示行；B120 只改了舊版面，該面仍教舊鍵 p、n、s、y、x，缺新按鍵模型。
 - **Impact**: 操作員席若開 v5，待決頁看到舊按鍵提示、新鍵模型不生效；未開則暫無可見影響，但設計稿範圍未写明 wide 面取捨。
 - **Trigger**: PM 確認操作員席 AUTOPILOT_LIVE_V5 開關後：開則補齊 wide 面 HINT 與 hotkey（比照 B120 鍵表），關則在 b120 設計稿標明 wide 面不在範圍
 - **Trigger-Type**: event
@@ -2384,7 +2343,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: self
-- **Problem**: 主機名稱遮罩只涵蓋經 scripts/lib/hippo.js 的寫入；直接用 hippo CLI 寫入公開存放處仍未消毒。
+- **Problem**: 主機名稱遮罩只涵蓋經專案寫入器的寫入；直接用 hippo 指令寫入公開存放處仍未消毒。
 - **Impact**: 直接 CLI 寫入公開存放處時，主機名稱不會被遮罩。
 - **Trigger**: 下次變更 hippo 紀錄寫入時。
 - **Trigger-Type**: event
@@ -2507,7 +2466,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
-- **Problem**: tools/release/export-public.js 的 canBeRegex 不認 throw 等運算式起點，regex 內的 require 字樣會被當成引用。
+- **Problem**: 匯出掃描器不認得 throw 等運算式起點，正規表示式裡的 require 字樣會被當成引用。
 - **Impact**: 匯出可能誤擋（不會漏放）。
 - **Trigger**: 匯出掃描器下次修改時
 - **Trigger-Type**: event
@@ -2552,4 +2511,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: fleet 01M8XE9KG5P4D36APHCGNJFEH0；codex gpt-6.1-terra 覆審
+- **Pointer**: none
+
+### dispatch-gitconfig-containment 紅：四個環境變數未登記
+- **Id**: BL-0568
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8XFPQE1
+- **Reply**: none
+- **Problem**: config_docs_registry_check 回報 AUTOPILOT_BENCH_WINDOW_MAX_S、AUTOPILOT_BENCH_WINDOW_POLL_S、AUTOPILOT_REVIEW_RESOLVED_BASE_URL、AUTOPILOT_REVIEW_RESOLVED_TRANSPORT 被讀取但不在登記表；整合批 integ/1203-all 上仍紅（31 過 1 紅）
+- **Impact**: 套件常紅，新的 gitconfig 隔離問題會被蓋住
+- **Trigger**: 下次修改 dispatch-hetero 或設定登記表時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8XFPQE1；盤點 reds.tsv
 - **Pointer**: none

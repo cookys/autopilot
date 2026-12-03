@@ -150,10 +150,17 @@ kill "$W_PID" 2>/dev/null
 for _ in $(seq 1 150); do [ "$(alive "$W_PID")" = no ] && break; sleep 0.1; done
 rm -f "$LIVE/runs/$KEY.json"
 
-start_watcher 1; wait_writer
+# BL-0425: under heavy load python3 binds late (000 at load 44). Reproduce it deterministically: the server's
+# interpreter start is delayed past the old 5 s window; the other python3 calls (--version) stay fast.
+SLOW="$SB/slowpy"; mkdir -p "$SLOW"
+printf '#!/bin/sh\ncase "$*" in *http.server*) sleep 7 ;; esac\nexec %s "$@"\n' "$(command -v python3)" > "$SLOW/python3"
+chmod +x "$SLOW/python3"
+OLD_PATH="$PATH"; PATH="$SLOW:$PATH"
+start_watcher 1; PATH="$OLD_PATH"; wait_writer
 eq yes "$([ -n "$W_PID" ] && echo yes || echo no)" "watcher (autostart 1) published an envelope"
 # The wrapper publishes server.json before Python binds the socket.
-for _ in $(seq 1 50); do
+# A bounded readiness wait, not a speed assertion: the checks below stay exact.
+for _ in $(seq 1 600); do
   [ -s "$LIVE/review/server.json" ] && [ -n "$(listen_addr "$PORT")" ] && break
   sleep 0.1
 done

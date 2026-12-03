@@ -12,6 +12,11 @@
 mods_run_plugin_test() {
   local tmp="$1"; shift
   if [ -z "${AUTOPILOT_MODS_REAL_CLAUDE:-}" ]; then
+    # BL-0458: without this, `timeout` exits 127 silently after the node tests have already printed their pass counts.
+    if ! command -v claude >/dev/null 2>&1; then
+      echo "mods: claude is not on PATH; the engine tests did NOT run (set AUTOPILOT_MODS_REAL_CLAUDE or fix PATH)" >&2
+      return 127
+    fi
     (cd "$tmp" && timeout 600 claude plugin test "$tmp" "$@")
     return $?
   fi

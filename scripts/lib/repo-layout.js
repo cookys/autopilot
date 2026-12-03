@@ -165,9 +165,9 @@ const DEFAULT_REGISTRY = {
     // Every entry says what it is for. `since` (default bootstrap) lets a later stage add a directory.
     // The public export list is not this allowlist. It is the C2 publish set in
     // project/plans/2026-10-31-repo-relayout-3-0-0.md (tools/release/export-public.js): an explicit
-    // include list that does not name `.hippo/` or `.gitattributes`. Names below only let layout-lint
-    // accept the tracked internal store; they do not publish it, and the hippo lines of `.gitattributes`
-    // are not on that include list either.
+    // include list that does not name `.hippo/`. Names below only let layout-lint
+    // accept the tracked internal store; they do not publish it. `.gitattributes` is exported, including
+    // its hippo lines, which match nothing in the exported tree.
     top_dirs: [
       { name: '.agents', purpose: 'Codex/agents marketplace manifest and skills link' },
       { name: '.autopilot', purpose: 'two tracked benchmark evidence files that plans and missions cite' },

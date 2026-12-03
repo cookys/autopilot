@@ -44,6 +44,24 @@ const IGNORE_PATH = [
   /^mods\/[^/]+\/run-tests\.sh$/,
 ];
 
+// Qualification exam tooling depends on the unpublished evals/ corpus (PM ruling 01M8XCECBQ): not exported,
+// and each Markdown line naming one of these files gets a "not public" note.
+const PRIVATE_TOOLS = ['engine-qualify.js', 'engine-qualify.sh', 'qualification-review-provider.js',
+  'measure-streamjson-equivalence.js', 'qualification-sweep.sh', 'test-grok-effort.sh'];
+const PRIVATE_TOOL_PATHS = new Set(PRIVATE_TOOLS.flatMap((n) => [`scripts/${n}`, `platforms/codex/plugin/scripts/${n}`]));
+// Their text is pinned by profile hashes, so it is copied unchanged.
+const NO_NOTE = /(^|\/)skills\/(dev-flow|ceo-agent)\/SKILL\.md$/;
+
+function annotate(filePath, buf) {
+  if (!filePath.endsWith('.md') || NO_NOTE.test(filePath)) return buf;
+  const text = buf.toString('utf8');
+  if (!PRIVATE_TOOLS.some((n) => text.includes(n))) return buf;
+  return text.split('\n').map((line) => {
+    const named = PRIVATE_TOOLS.filter((n) => line.includes(n));
+    return named.length ? `${line}（不公開：${named.join('、')}）` : line;
+  }).join('\n');
+}
+
 function classify(p) {
   const segs = p.split('/');
   const base = segs[segs.length - 1];
@@ -51,6 +69,7 @@ function classify(p) {
   if (EXCLUDE_BASENAME.some((re) => re.test(base))) return 'excluded';
   if (base.includes('.test.')) return 'excluded';
   if (IGNORE_TOP.has(segs[0]) || IGNORE_PATH.some((re) => re.test(p))) return 'excluded';
+  if (PRIVATE_TOOL_PATHS.has(p)) return 'excluded';
   if (ALLOW_FILES.has(p)) return 'allowed';
   if (segs.length === 1) {
     if (ALLOW_ROOT_EXACT.includes(base) || ALLOW_ROOT_PREFIX.some((x) => base.startsWith(x))) return 'allowed';
@@ -387,7 +406,7 @@ function main(argv) {
     const dest = path.join(target, f.path);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (f.link) { fs.symlinkSync(f.link, dest); continue; }
-    fs.writeFileSync(dest, git(repoRoot, ['cat-file', 'blob', f.sha]), { mode: f.mode === '100755' ? 0o755 : 0o644 });
+    fs.writeFileSync(dest, annotate(f.path, git(repoRoot, ['cat-file', 'blob', f.sha])), { mode: f.mode === '100755' ? 0o755 : 0o644 });
   }
   lines.push(`wrote ${files.length} files`);
   console.log(lines.join('\n'));

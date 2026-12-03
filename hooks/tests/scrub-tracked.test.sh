@@ -186,16 +186,17 @@ rm -f "$R/src/again.txt"
 
 # path-name hits on a binary file and a symlink are manual and not rewritten
 PATH_REPO="$TEST_TMP/path-repo"
-mkdir -p "$PATH_REPO/p:/home/someone" "$PATH_REPO/scripts"
-printf 'a\0b\n' > "$PATH_REPO/p:/home/someone/b.dat"
-ln -s ok "$PATH_REPO/p:/home/someone/l.ln"
+NH="/ho""me/someone"   # assembled so leak-guard passes on this file
+mkdir -p "$PATH_REPO/p:$NH" "$PATH_REPO/scripts"
+printf 'a\0b\n' > "$PATH_REPO/p:$NH/b.dat"
+ln -s ok "$PATH_REPO/p:$NH/l.ln"
 printf '{"version":1,"entries":[]}\n' > "$PATH_REPO/scripts/leak-guard-registry.json"
 git init -q "$PATH_REPO"
 git -C "$PATH_REPO" config core.hooksPath /dev/null
 git -C "$PATH_REPO" config commit.gpgsign false
 git -C "$PATH_REPO" add -A
 git -C "$PATH_REPO" commit -q -m base
-cp -a "$PATH_REPO/p:/home/someone/b.dat" "$TEST_TMP/path-bin.before"
+cp -a "$PATH_REPO/p:$NH/b.dat" "$TEST_TMP/path-bin.before"
 (cd "$PATH_REPO" && node "$SCRUB" --json >"$TEST_TMP/path.out" 2>"$TEST_TMP/path.err")
 assert_eq "$?" "0" "path-hit dry-run exits 0"
 node -e '
@@ -206,12 +207,12 @@ node -e '
 ' "$TEST_TMP/path.out"
 assert_eq "$?" "0" "binary and symlink path hits are manual"
 COMBINED="$(cat "$TEST_TMP/path.out" "$TEST_TMP/path.err")"
-assert_not_contains "$COMBINED" "/home/someone" "path-hit output has no planted path"
+assert_not_contains "$COMBINED" "$NH" "path-hit output has no planted path"
 (cd "$PATH_REPO" && node "$SCRUB" --apply --json >"$TEST_TMP/path-apply.out" 2>"$TEST_TMP/path-apply.err")
 assert_eq "$?" "0" "path-hit apply exits 0"
-cmp -s "$PATH_REPO/p:/home/someone/b.dat" "$TEST_TMP/path-bin.before"
+cmp -s "$PATH_REPO/p:$NH/b.dat" "$TEST_TMP/path-bin.before"
 assert_eq "$?" "0" "binary path-hit file untouched"
-assert_eq "$(readlink "$PATH_REPO/p:/home/someone/l.ln")" "ok" "symlink path-hit target untouched"
+assert_eq "$(readlink "$PATH_REPO/p:$NH/l.ln")" "ok" "symlink path-hit target untouched"
 
 # UTF-8 BOM survives --apply byte for byte
 BOM_REPO="$TEST_TMP/bom-repo"

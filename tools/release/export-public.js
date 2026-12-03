@@ -153,7 +153,12 @@ function maskJs(text) {
   // Decided on the masked output so far, where comments are already blank.
   function canBeRegex() {
     const before = out.trimEnd();
-    return before === '' || /(?:[(,=:[!&|?{};]|=>|(?<![A-Za-z0-9_$])return)$/.test(before);
+    // A keyword starts an expression (so `/` can be a regex) only as its own token.
+    // Identifier continues (\p{ID_Continue}, $, ZWNJ, ZWJ), a private `#`, a
+    // `.` with optional space (`o. throw`, `πthrow`, `this.#in`), or a brace
+    // unicode escape (`foo\u{61}throw`) glue it into a name, so the `/` is
+    // division. `await` and `yield` can be plain identifiers.
+    return before === '' || /(?:[(,=:[!&|?{};]|=>|(?<![\p{ID_Continue}$\u200C\u200D#]|\.\s*|\\u\{[0-9A-Fa-f]+\})(?:throw|typeof|void|delete|case|else|do|instanceof|in|new|return))$/u.test(before);
   }
 
   function readRegex() {

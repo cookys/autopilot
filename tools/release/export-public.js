@@ -10,6 +10,8 @@
 // (exclusion first at every level). --strict also fails when a tracked top-level entry is neither allowlisted nor
 // on the known-excluded list (the plan's "unregistered path fails" rule); without it such paths are only counted.
 // Target must be outside the repo and must not exist or must be an empty directory.
+// Basenames containing ".test." are excluded at any depth. A relative reference to an excluded
+// test file aborts before any write; other excluded targets are reported as dangling references.
 
 const fs = require('fs');
 const path = require('path');
@@ -34,14 +36,40 @@ const KNOWN_EXCLUDED_TOP = new Set(['tests', 'evals', 'evidence', 'project', '.c
 // Ruled not exported (when in doubt, do not export): whole top-level entries, then narrower path prefixes/files.
 // A new path elsewhere stays 'unregistered' until someone rules on it.
 const IGNORE_TOP = new Set(['.hippo', '.qc', 'tools', 'skill-creator-workspace', 'website', 'AGENTS.md', 'CLAUDE.md', '.mailmap']);
-const IGNORE_PATH = [/^docs\/plans\//, /^docs\/mission-[^/]*\.json$/, /^\.github\/workflows\//];
+const IGNORE_PATH = [
+  /^docs\/plans\//, /^docs\/mission-[^/]*\.json$/, /^\.github\/workflows\//,
+  // mods/tux/index.js only requires the tux test files.
+  /^mods\/tux\/index\.js$/,
+  // per-mod test runners: every file they run is an excluded test.
+  /^mods\/[^/]+\/run-tests\.sh$/,
+];
+
+// Qualification exam tooling depends on the unpublished evals/ corpus (PM ruling 01M8XCECBQ): not exported,
+// and each Markdown line naming one of these files gets a "not public" note.
+const PRIVATE_TOOLS = ['engine-qualify.js', 'engine-qualify.sh', 'qualification-review-provider.js',
+  'measure-streamjson-equivalence.js', 'qualification-sweep.sh', 'test-grok-effort.sh'];
+const PRIVATE_TOOL_PATHS = new Set(PRIVATE_TOOLS.flatMap((n) => [`scripts/${n}`, `platforms/codex/plugin/scripts/${n}`]));
+// Their text is pinned by profile hashes, so it is copied unchanged.
+const NO_NOTE = /(^|\/)skills\/(dev-flow|ceo-agent)\/SKILL\.md$/;
+
+function annotate(filePath, buf) {
+  if (!filePath.endsWith('.md') || NO_NOTE.test(filePath)) return buf;
+  const text = buf.toString('utf8');
+  if (!PRIVATE_TOOLS.some((n) => text.includes(n))) return buf;
+  return text.split('\n').map((line) => {
+    const named = PRIVATE_TOOLS.filter((n) => line.includes(n));
+    return named.length ? `${line}（不公開：${named.join('、')}）` : line;
+  }).join('\n');
+}
 
 function classify(p) {
   const segs = p.split('/');
   const base = segs[segs.length - 1];
   if (segs.slice(0, -1).some((s) => EXCLUDE_SEGMENTS.has(s))) return 'excluded';
   if (EXCLUDE_BASENAME.some((re) => re.test(base))) return 'excluded';
+  if (base.includes('.test.')) return 'excluded';
   if (IGNORE_TOP.has(segs[0]) || IGNORE_PATH.some((re) => re.test(p))) return 'excluded';
+  if (PRIVATE_TOOL_PATHS.has(p)) return 'excluded';
   if (ALLOW_FILES.has(p)) return 'allowed';
   if (segs.length === 1) {
     if (ALLOW_ROOT_EXACT.includes(base) || ALLOW_ROOT_PREFIX.some((x) => base.startsWith(x))) return 'allowed';
@@ -77,6 +105,7 @@ function checkTarget(repoRoot, target) {
 function plan(repo, ref) {
   const out = git(repo, ['ls-tree', '-r', '-z', '--full-tree', ref]).toString('utf8');
   const files = [];
+  const tracked = new Set();
   const counts = { allowed: 0, excluded: 0, unregistered: 0 };
   const unregTop = new Map();
   for (const rec of out.split('\0')) {
@@ -85,6 +114,7 @@ function plan(repo, ref) {
     const [mode, type, sha] = rec.slice(0, tab).split(' ');
     const p = rec.slice(tab + 1);
     if (type !== 'blob') continue; // submodule commits are never exported
+    tracked.add(p);
     const c = classify(p);
     counts[c]++;
     if (c === 'unregistered') {
@@ -104,7 +134,239 @@ function plan(repo, ref) {
       files.push({ path: p, mode, sha });
     }
   }
-  return { files, counts, unregTop };
+  return { files, counts, unregTop, tracked };
+}
+
+const CODE_EXT = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx']);
+
+// One pass over comments, strings and regex literals; each quoted string becomes "<index>".
+function maskJs(text) {
+  const strings = [];
+  let out = '';
+  let i = 0;
+  const n = text.length;
+
+  function pushStr(raw) {
+    out += `"${strings.push(raw) - 1}"`;
+  }
+
+  // Decided on the masked output so far, where comments are already blank.
+  function canBeRegex() {
+    const before = out.trimEnd();
+    return before === '' || /(?:[(,=:[!&|?{};]|=>|(?<![A-Za-z0-9_$])return)$/.test(before);
+  }
+
+  function readRegex() {
+    let j = i + 1;
+    while (j < n) {
+      const c = text[j];
+      if (c === '\\') { j += 2; continue; }
+      if (c === '[') {
+        j++;
+        while (j < n && text[j] !== '\n' && text[j] !== ']') {
+          if (text[j] === '\\') j += 2; else j++;
+        }
+        if (j < n && text[j] === ']') j++;
+        continue;
+      }
+      if (c === '/' || c === '\n') break;
+      j++;
+    }
+    if (j >= n || text[j] !== '/') return false;
+    j++;
+    while (j < n && /[A-Za-z]/.test(text[j])) j++;
+    out += '0';
+    i = j;
+    return true;
+  }
+
+  // A template with no ${} is a string. Literal text is dropped; each ${} is code,
+  // including nested templates and nested braces.
+  function readTemplate() {
+    i++;
+    const pieces = [];
+    let lit = '';
+    while (i < n) {
+      const c = text[i];
+      if (c === '\\') { lit += c + (text[i + 1] || ''); i += 2; continue; }
+      if (c === '`') {
+        i++;
+        pieces.push(lit);
+        if (pieces.length === 1) pushStr(lit);
+        else {
+          for (let p = 0; p < pieces.length; p++) out += p % 2 === 0 ? ' ' : `(${pieces[p]})`;
+        }
+        return;
+      }
+      if (c === '$' && text[i + 1] === '{') {
+        pieces.push(lit);
+        lit = '';
+        i += 2;
+        const saved = out;
+        out = '';
+        scan(true);
+        pieces.push(out);
+        out = saved;
+        continue;
+      }
+      lit += c;
+      i++;
+    }
+  }
+
+  function scan(stopBrace) {
+    let depth = stopBrace ? 1 : 0;
+    while (i < n) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '/') {
+        const nl = text.indexOf('\n', i);
+        i = nl < 0 ? n : nl;
+        out += ' ';
+        continue;
+      }
+      if (c === '/' && text[i + 1] === '*') {
+        const end = text.indexOf('*/', i + 2);
+        i = end < 0 ? n : end + 2;
+        out += ' ';
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        const q = c;
+        let j = i + 1;
+        let raw = '';
+        while (j < n && text[j] !== q && text[j] !== '\n') {
+          if (text[j] === '\\') {
+            const len = text.startsWith('\r\n', j + 1) ? 3 : 2;
+            raw += text.slice(j, j + len); j += len; continue;
+          }
+          raw += text[j];
+          j++;
+        }
+        if (j < n && text[j] === q) { i = j + 1; pushStr(raw); }
+        else { out += c; i++; }
+        continue;
+      }
+      if (c === '`') { readTemplate(); continue; }
+      if (c === '/' && text[i + 1] !== '/' && text[i + 1] !== '*' && canBeRegex()) {
+        if (readRegex()) continue;
+      }
+      if (c === '{') { depth++; out += c; i++; continue; }
+      if (c === '}') {
+        if (stopBrace) {
+          depth--;
+          if (depth === 0) { i++; return; }
+        }
+        out += c;
+        i++;
+        continue;
+      }
+      out += c;
+      i++;
+    }
+  }
+
+  scan(false);
+  return { code: out, strings };
+}
+
+function decodeJsString(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== '\\') { out += raw[i]; continue; }
+    const n = raw[++i];
+    if (n === undefined) break;
+    const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '`': '`' };
+    if (Object.prototype.hasOwnProperty.call(simple, n)) { out += simple[n]; continue; }
+    if (n === '\n' || n === '\u2028' || n === '\u2029') continue;
+    if (n === '\r') { if (raw[i + 1] === '\n') i++; continue; }
+    if (n === 'x' && /^[0-9a-fA-F]{2}/.test(raw.slice(i + 1, i + 3))) {
+      out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16));
+      i += 2;
+      continue;
+    }
+    if (n === 'u' && raw[i + 1] === '{') {
+      const end = raw.indexOf('}', i + 2);
+      const hex = end < 0 ? '' : raw.slice(i + 2, end);
+      if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+        out += String.fromCodePoint(parseInt(hex, 16));
+        i = end;
+        continue;
+      }
+    }
+    if (n === 'u' && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 1, i + 5))) {
+      out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 5), 16));
+      i += 4;
+      continue;
+    }
+    if (n >= '0' && n <= '7') {
+      let oct = n;
+      for (let k = n <= '3' ? 2 : 1; k > 0 && raw[i + 1] >= '0' && raw[i + 1] <= '7'; k--) oct += raw[++i];
+      out += String.fromCharCode(parseInt(oct, 8));
+      continue;
+    }
+    out += n;
+  }
+  return out;
+}
+
+function specsIn(filePath, text) {
+  const specs = [];
+  const ext = path.posix.extname(filePath);
+  if (CODE_EXT.has(ext)) {
+    // Whole-text match (a call may span lines) on code with comments dropped and string bodies set aside.
+    const { code, strings } = maskJs(text);
+    const re = /(?:\brequire\s*\(\s*|\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)"(\d+)"/g;
+    let m;
+    while ((m = re.exec(code))) {
+      const spec = decodeJsString(strings[m[1]]);
+      if (spec.startsWith('.')) specs.push(spec);
+    }
+  } else if (ext === '.sh') {
+    for (const line of text.split('\n')) {
+      const t = line.trim();
+      // A fully commented line is not a reference. A source/dot path is still one
+      // when a comment or another command follows it on the same line.
+      if (t.startsWith('#') || t.startsWith('//') || t.startsWith('*')) continue;
+      const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1(?=$|[\s;&|<>)])/);
+      if (quoted) { specs.push(quoted[2]); continue; }
+      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`;&|<>]+)/);
+      if (bare) specs.push(bare[1]);
+    }
+  }
+  return specs;
+}
+
+function resolveTracked(from, spec, tracked) {
+  if (!spec.startsWith('.')) return null;
+  const joined = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
+  if (joined.startsWith('..') || path.posix.isAbsolute(joined)) return null;
+  const candidates = [joined];
+  if (!path.posix.extname(joined)) {
+    candidates.push(joined + '.js', joined + '.ts', joined + '.json', joined + '/index.js');
+  } else if (joined.endsWith('.js')) {
+    candidates.push(joined.slice(0, -3) + '.ts');
+  }
+  for (const c of candidates) if (tracked.has(c)) return c;
+  return null;
+}
+
+function scanRefs(repo, files, tracked) {
+  const broken = new Set();
+  const dangling = new Set();
+  for (const f of files) {
+    if (f.link) continue;
+    const ext = path.posix.extname(f.path);
+    if (!CODE_EXT.has(ext) && ext !== '.sh') continue;
+    const text = git(repo, ['cat-file', 'blob', f.sha]).toString('utf8');
+    for (const spec of specsIn(f.path, text)) {
+      const to = resolveTracked(f.path, spec, tracked);
+      if (!to || classify(to) !== 'excluded') continue;
+      const pair = `${f.path} -> ${to}`;
+      if (path.posix.basename(to).includes('.test.')) broken.add(pair);
+      else dangling.add(pair);
+    }
+  }
+  return { broken: [...broken].sort(), dangling: [...dangling].sort() };
 }
 
 function main(argv) {
@@ -122,10 +384,18 @@ function main(argv) {
   if (!args.target) throw new Error('usage: export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict]');
   const repoRoot = git(args.repo, ['rev-parse', '--show-toplevel']).toString().trim();
   const target = checkTarget(repoRoot, args.target);
-  const { files, counts, unregTop } = plan(repoRoot, args.ref);
+  const { files, counts, unregTop, tracked } = plan(repoRoot, args.ref);
+  const { broken, dangling } = scanRefs(repoRoot, files, tracked);
   const lines = [`mode: ${args.write ? 'WRITE' : 'dry-run'}  ref: ${args.ref}  target: ${target}`,
     `allowed: ${counts.allowed}  excluded: ${counts.excluded}  unregistered: ${counts.unregistered}`];
   if (unregTop.size) lines.push('unregistered top-level (not exported): ' + [...unregTop].map(([k, v]) => `${k}(${v})`).join(' '));
+  for (const d of dangling) lines.push(`dangling reference: ${d}`);
+  lines.push(`dangling references: ${dangling.length}`);
+  if (broken.length) {
+    for (const b of broken) console.error(`broken reference (test file): ${b}`);
+    console.log(lines.join('\n'));
+    throw new Error('refusing: reference to an excluded test file');
+  }
   if (args.strict && unregTop.size) { console.log(lines.join('\n')); throw new Error('--strict: unregistered top-level paths present'); }
   if (!args.write) {
     for (const f of files) lines.push(f.path);
@@ -136,7 +406,7 @@ function main(argv) {
     const dest = path.join(target, f.path);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (f.link) { fs.symlinkSync(f.link, dest); continue; }
-    fs.writeFileSync(dest, git(repoRoot, ['cat-file', 'blob', f.sha]), { mode: f.mode === '100755' ? 0o755 : 0o644 });
+    fs.writeFileSync(dest, annotate(f.path, git(repoRoot, ['cat-file', 'blob', f.sha])), { mode: f.mode === '100755' ? 0o755 : 0o644 });
   }
   lines.push(`wrote ${files.length} files`);
   console.log(lines.join('\n'));

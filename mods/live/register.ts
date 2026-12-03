@@ -79,6 +79,7 @@ import { collapsedRowMark, initialBandCollapsed, toggleBand, toggleFold, type Ba
 import type { Card } from './shell'
 import type { LeftItem } from './shell'
 import type { FleetLaneSum, RoomRow } from './shell'
+import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
 import { PANE_COLS, wideNext } from './wide/geometry'
@@ -122,7 +123,7 @@ import type { ShowRequest } from '../viewer/model'
 import { reopenLook, showPath } from '../viewer/show'
 import {
   acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
-  isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
+  isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, DECISION_STORE_SCHEMA, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
   readForeman, readLoadSource, readSpendHistory, hourlySpend, readJobModel, readManifest, readMarker, readQc, readQcAt, readResidue, readReview, readStageWalk, readTasks, reviewLink, sanitizeSid, scopeKeyOf, sessionUsd,
   paneWidth, DEFAULT_PANE_COLS, slotTab, slotUnfolds, sparkText, truncateToWidth, spendOf, startMsOf, stateText, stalledCount, POINTER_SCHEMA, NO_DETAIL, usd, scanBackground, lastOutputLine, bgLabel, readQuota, readAccount,
 } from './model'
@@ -152,6 +153,9 @@ let factsPrunedAt = -Infinity // band-facts cleanup runs at most once a minute; 
 let petText: string | null = null // `Name Lv.N` from codeforge's pet.json, read every refresh; null draws no pet
 let paneTab: PaneTab = 'now'
 let panePage: PageId = 'now'
+let cursorCardId: string | null = null // the card the cursor stands on; inserts ahead of it move the index, not the card
+let navRestored = false // saveNav is a no-op until startLive has finished restoring
+let navWritten = '' // last string handed to the store; a same snapshot does not write again
 // the Fleet tab's feed (fleet.ts): `fleet tasks --tree --json`, kicked on every tick and when the Fleet tab is drawn. The TTL inside the feed keeps the runs 30 s apart.
 // Never awaited by a render.
 const fleetFeed = makeFleetFeed()
@@ -163,6 +167,8 @@ const asksFeed = makeAsksFeed()
 const awaitingFeed = makeAwaitingFeed()
 let durableOpenCards: DecideCard[] = [] // open-decision.js store, refreshed with the snapshot; merged with the fleet list by card id
 let durableAwaiting: DurableAwaiting[] = [] // the store's answered cards still waiting on the operator's own step (awaiting_operator_action); the decide page's 等你動手 block
+let durableStoreKnown = false
+let anchorSeenInFleet: string | null = null
 const durableClosedIds = new Set<string>() // ids s wrote to the card store; the fleet list can still name them until the next fetch
 export function v74ArrowFromScroll(page: string, by: number): { kind: 'move'; by: 1 | -1 } | null {
   if ((page !== 'decide' && page !== 'todo') || by === 0) return null
@@ -324,6 +330,24 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
   const nav = await read($, V74_NAV)
   // The host Pane's 待決 tab stays the retired pointer. Only the band box merges the card store.
   const decide = offerTodo(withStore ? mergedDecide() : decideFeed.cards(), V74_TODO)
+  // An unfetched list must not re-anchor. A card still in the list keeps the cursor on its id; a null anchor or a card that was answered adopts the id at the clamped index and leaves that index.
+  if (withStore && decideFeed.cards() !== null) {
+    const ids = decide.map(c => c.id)
+    const fleetCards = decideFeed.cards()
+    if (cursorCardId !== null && ids.indexOf(cursorCardId) >= 0) {
+      decideLocal = { ...decideLocal, cursor: followCard(ids, cursorCardId, decideLocal.cursor) }
+      if (fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
+    } else if (cursorCardId !== null && !durableStoreKnown && anchorSeenInFleet !== cursorCardId) {
+      // store was not read: keep anchor, cursor and draft
+    } else {
+      if (cursorCardId !== null) {
+        decideLocal = { ...decideLocal, textMode: false, textBuf: '', opt: NO_NAV.opt, armed: false, detailOffset: 0 }
+        noteArmed = false
+      }
+      cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
+      if (cursorCardId !== null && fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
+    }
+  }
   const pmErr = pmFeed.error()
   const decErr = decideFeed.error()
   const fltErr = fleetFeed.error()
@@ -440,6 +464,44 @@ async function readOthers($: EngineInterface, nowMs: number): Promise<ReturnType
   if (dir === null) return othersView(null, null, nowMs)
   return othersView(await readText($, dir.replace(/\/$/, '') + '/fleet-card-mirror.json'), await readText($, dir.replace(/\/$/, '') + '/fleet-card-todo.json'), nowMs)
 }
+// the operator's place (tab, card cursor, unsent note, scroll offsets), kept in the plugin store per cwd; startLive restores it (navstate.ts)
+function navSnapshot(): SavedNav {
+  const decide: SavedNav['decide'] = {
+    cursor: decideLocal.cursor,
+    folded: decideLocal.folded,
+    textMode: decideLocal.textMode,
+    textBuf: decideLocal.textBuf,
+    opt: decideLocal.opt,
+    bgOpen: decideLocal.bgOpen,
+    compactExpanded: decideLocal.compactExpanded,
+  }
+  if (typeof decideLocal.detailOffset === 'number') decide.detailOffset = decideLocal.detailOffset
+  return {
+    v: 1,
+    panePage,
+    paneTab,
+    cursorCardId,
+    decide,
+    pageView,
+    pageScroll: { ...pageScroll },
+    pendingList: scrollFields(pendingScroll.list),
+    pendingDetail: scrollFields(pendingScroll.detail),
+    pendingCursor: pendingScroll.cursor,
+    decideScroll: scrollFields(decideScroll),
+  }
+}
+async function saveNav($: EngineInterface): Promise<void> {
+  if (!navRestored) return
+  const prev = navWritten
+  try {
+    const body = JSON.stringify(navSnapshot())
+    if (body === navWritten) return
+    navWritten = body
+    await $.store.set('live.nav:' + (await $.session.cwd()), body)
+  } catch (_e) {
+    navWritten = prev
+  }
+}
 // one tick of the shared timer: the Fleet fetch rides along (never awaited, its failure dropped) and the tick returns refresh's promise, as before G23, rather than
 // dropping it (review g1). Nothing awaits that promise today: the engine's `$.clock.every` ignores what its callback returns and the test kit's `clock.advance`
 // resolves once the event loop settles; refresh catches its own failures. ui-lint TICK_SHAPE holds the shape.
@@ -448,6 +510,7 @@ export function liveTick($: EngineInterface): Promise<void> {
   return refresh($)
 }
 async function fleetTick($: EngineInterface): Promise<void> {
+  void saveNav($) // catch-all: offsets moved by a click or ui.scroll reach the store within a tick
   const paneOpenNow = bandExpand.expanded ? 1 : 0
   if (paneOpenWritten !== paneOpenNow) {
     paneOpenWritten = paneOpenNow
@@ -655,6 +718,19 @@ async function readMeterPack($: EngineInterface): Promise<void> {
     meterPack = null
   }
 }
+// Absent only on stat " failed: ENOENT". A resolved stat or any other rejection stays present (unknown).
+// allowEnotdir is only for <dir>/.git/HEAD when <dir>/.git is a file (linked worktree -> ENOTDIR).
+const pathAbsent = async ($: EngineInterface, path: string, allowEnotdir = false): Promise<boolean> => {
+  try {
+    await $.fs.stat(path)
+    return false
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : ''
+    if (msg.endsWith(' failed: ENOENT')) return true
+    return allowEnotdir && msg.endsWith(' failed: ENOTDIR')
+  }
+}
+
 async function readText($: EngineInterface, path: string): Promise<string | null> {
   try {
     const v = await $.fs.read(path)
@@ -1005,14 +1081,23 @@ async function launchFailure($: EngineInterface, autopilotHome: string, key: str
 }
 
 async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{ snap: LiveSnapshot; counts: Counts | null; acceptance: string | null }> {
-  durableOpenCards = []
-  durableAwaiting = []
+  const next: { open: DecideCard[]; awaiting: typeof durableAwaiting; storeRead: boolean } = { open: [], awaiting: [], storeRead: false }
+  const result = await buildSnapshotInto($, nowMs, t, next)
+  durableOpenCards = next.open
+  durableAwaiting = next.awaiting
+  durableStoreKnown = next.storeRead
+  return result
+}
+
+async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: { open: DecideCard[]; awaiting: typeof durableAwaiting; storeRead: boolean }): Promise<{ snap: LiveSnapshot; counts: Counts | null; acceptance: string | null }> {
   const none = (snap: LiveSnapshot) => ({ snap, counts: null, acceptance: null })
   const STATE_TEXT = stateText(t)
   const home = await $.env.get('HOME')
-  if (!home) { durableOpenCards = []; durableAwaiting = []; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
-  const pointerText = await readText($, home + '/.autopilot/live-pointer.json')
-  if (pointerText === null) return none(plain('no-pointer', STATE_TEXT.noPointer))
+  if (!home) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
+  const pointerPath = home + '/.autopilot/live-pointer.json'
+  const pointerText = await readText($, pointerPath)
+  // No pointer file is an empty read. A present file that cannot be read leaves the store unread.
+  if (pointerText === null) { next.storeRead = await pathAbsent($, pointerPath); return none(plain('no-pointer', STATE_TEXT.noPointer)) }
   const parsed = parseJson(pointerText)
   if (!parsed.ok || !isObject(parsed.value) || parsed.value.schema !== POINTER_SCHEMA || typeof parsed.value.live_base !== 'string' || !parsed.value.live_base) {
     return none(plain('unreadable', STATE_TEXT.unreadable))
@@ -1028,8 +1113,7 @@ async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{
   const scope = await resolveScope($, autopilotHome, liveBase, sid, nowMs)
   if (scope === null) {
     const wt = await orphanResidueCount($)
-    durableOpenCards = []
-    durableAwaiting = []
+    next.storeRead = true
     return none(plain('no-project', wt > 0 ? STATE_TEXT.noProjectWt(wt) : STATE_TEXT.noProject))
   }
 
@@ -1144,14 +1228,23 @@ async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{
   // The durable read resolves the common dir from the session's own repo, then the git repo above the session cwd,
   // then the marker's repo root: a session resumed from a cwd outside the marker repo (non-repo or another repo)
   // must still read the cards of the repo its marker names (01M8V347W).
-  let commonDir = commonDirOf(identity) ?? await commonDirAt($, await $.session.cwd().catch(() => ''))
+  // Unreadable git on the session walk stays unread even if the marker root later yields cards.
+  // A failed cwd() counts as unread only when no common dir is found at all.
+  let sessionUnread = false
+  let cwdFailed = false
+  let commonDir = commonDirOf(identity) ?? await commonDirAt($, await $.session.cwd().catch(() => { cwdFailed = true; return '' }), () => { sessionUnread = true })
   if (commonDir === null) {
     const markerRoot = markerRepoRootOf(scope.marker)
-    if (markerRoot !== null) commonDir = await commonDirAt($, markerRoot)
+    if (markerRoot !== null) commonDir = await commonDirAt($, markerRoot, () => { sessionUnread = true })
   }
+  if (cwdFailed && commonDir === null) sessionUnread = true
   const durable = await readDurableDecisions($, commonDir, scope.key, identity, nowMs)
-  durableOpenCards = durable.open.flatMap(d => { const c = liveToDecideCard(d); return c === null ? [] : [c] })
-  durableAwaiting = durable.awaiting
+  if (durable.failed !== true && (!sessionUnread || commonDir !== null)) {
+    // partial: show the cards we could read, but do not mark the store read (drafts stay).
+    if (!sessionUnread && durable.partial !== true) next.storeRead = true
+    next.open = durable.open.flatMap(d => { const c = liveToDecideCard(d); return c === null ? [] : [c] })
+    next.awaiting = durable.awaiting
+  }
   const dismissed = (await read($, DECIDE).catch(() => NO_DECIDE)).dismissed ?? {}
   const baseDecisions = jobModel === null || !jobModel.needs_decision ? [] : jobModel.decisions
   const mergedPending = mergeDurableDecisions(baseDecisions, durable, dismissed)
@@ -1472,7 +1565,7 @@ async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[num
   return r.stdout
 }
 
-async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[] }> {
+async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[]; failed?: boolean; partial?: boolean }> {
   if (commonDir === null) return { open: [], closedIds: new Set(), awaiting: [] }
   const dir = commonDir + '/autopilot/decisions'
   let names: string[] = []
@@ -1483,14 +1576,22 @@ async function readDurableDecisions($: EngineInterface, commonDir: string | null
       .sort()
       .slice(0, MAX_PATH_FILES)
   } catch (_e) {
-    return { open: [], closedIds: new Set(), awaiting: [] }
+    // Missing decisions dir (ENOENT only) is an empty store. Any other list/probe failure is unread.
+    if (await pathAbsent($, dir)) return { open: [], closedIds: new Set(), awaiting: [] }
+    return { open: [], closedIds: new Set(), awaiting: [], failed: true }
   }
   const texts: string[] = []
+  let partial = false
   for (const name of names) {
     const text = await readText($, dir + '/' + name)
-    if (text !== null) texts.push(text)
+    if (text === null) { partial = true; continue }
+    const parsed = parseJson(text)
+    // Bad read/JSON/schema makes the store unread. Other project_key / repo_identity stays for the filter below.
+    if (!parsed.ok || !isObject(parsed.value) || parsed.value.schema !== DECISION_STORE_SCHEMA) { partial = true; continue }
+    texts.push(text)
   }
-  return readDurableDecisionFiles(texts, { project_key: projectKey, repo_identity: identity }, nowMs)
+  const result = readDurableDecisionFiles(texts, { project_key: projectKey, repo_identity: identity }, nowMs)
+  return partial ? { ...result, partial: true } : result
 }
 
 function showItemLabel(req: ShowRequest, lane: string): { text: string; lookTarget: LookTarget; attach: string[] } {
@@ -1564,14 +1665,29 @@ async function dismissCard($: EngineInterface, id: string, done: boolean, key: s
 }
 let cleaning = false
 // the common git dir of the checkout a path belongs to: the first `.git` met walking up (a directory holds HEAD, a gitfile names the gitdir); null when there is none (a directory that is gone)
-async function commonDirAt($: EngineInterface, start: string): Promise<string | null> {
+async function commonDirAt($: EngineInterface, start: string, onUnread?: () => void): Promise<string | null> {
   let dir = start
   for (let i = 0; i < MAX_GIT_WALK && dir !== ''; i++) {
-    if (await readText($, dir + '/.git/HEAD') !== null) return normalizeAbs(dir + '/.git')
-    const gitText = await readText($, dir + '/.git')
+    const head = dir + '/.git/HEAD'
+    if (await readText($, head) !== null) return normalizeAbs(dir + '/.git')
+    // HEAD is there but unreadable: do not borrow a parent repo.
+    if (!(await pathAbsent($, head, true))) { onUnread?.(); return null }
+    const gitFile = dir + '/.git'
+    const gitText = await readText($, gitFile)
     if (gitText !== null) {
       const gitdir = gitdirOfGitFile(gitText, dir)
-      return gitdir === null ? null : commonDirOfGitdir(gitdir, await readText($, gitdir + '/commondir'))
+      // a .git file that names no gitdir (malformed, caught mid-write): unread, not "no repo"
+      if (gitdir === null) { onUnread?.(); return null }
+      const cd = gitdir + '/commondir'
+      const cdText = await readText($, cd)
+      // commondir present but unreadable: do not guess the gitdir or strip worktrees/.
+      if (cdText === null && !(await pathAbsent($, cd))) { onUnread?.(); return null }
+      return commonDirOfGitdir(gitdir, cdText)
+    }
+    // A .git file that cannot be read. A .git directory without HEAD still walks up.
+    if (!(await pathAbsent($, gitFile))) {
+      const st = await $.fs.stat(gitFile).catch(() => null) // a failed stat is unknown, same as a failed read
+      if (st === null || st.kind === 'file') { onUnread?.(); return null }
     }
     const cut = dir.lastIndexOf('/')
     if (cut <= 0) break
@@ -1898,6 +2014,7 @@ async function panePagePress($: EngineInterface, id: PageId): Promise<void> {
   // tab of the page left (4 → tab:review). Back on 待決, Down then lands on tab:spend, three tabs away, which v74TabStep reads as the wrap (Up).
   // Put the ring on the page's own tab, as armNote does for the note.
   if (v74Open && (id === 'decide' || id === 'todo')) void ringToTab($, id)
+  void saveNav($)
 }
 async function renderLater($: EngineInterface): Promise<void> {
   await Promise.resolve()
@@ -1916,12 +2033,14 @@ async function paneTabPress($: EngineInterface, t: PaneTab, legacy = false): Pro
     if (t === paneTab) {
       markPaneClosed()
       try { await $.ui.close({ id: PANE_ID }) } catch (_e) { /* already closed */ }
+      void saveNav($)
       return
     }
     paneTab = t
     panePage = pageOfTab(t)
     decideLocal = { ...decideLocal, textMode: false, textBuf: '', armed: false }
     $.ui.invalidate('ui.render')
+    void saveNav($)
     return
   }
   return panePagePress($, pageOfTab(t))
@@ -1937,6 +2056,7 @@ const bodyCut = (page: string): boolean => SCROLL_PAGES.has(page) && bodyWin.pag
 function scrollBody($: EngineInterface, by: number): boolean {
   if (!SCROLL_PAGES.has(panePage) || bodyWin.page !== panePage || bodyWin.max <= 0 || by === 0) return false
   pageScroll[panePage] = Math.min(bodyWin.max, Math.max(0, bodyWin.from + by))
+  void saveNav($)
   void $.ui.invalidate('ui.render')
   return true
 }
@@ -2120,6 +2240,7 @@ export async function frameKey($: EngineInterface, k: KeyAction): Promise<void> 
   const run = frameKeyChain.then(() => frameKeyBody($, k))
   frameKeyChain = run.then(() => undefined, () => undefined)
   await run
+  void saveNav($)
 }
 async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
   const cursorBefore = decideLocal.cursor
@@ -2176,6 +2297,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const nowMs = await $.clock.now()
       const st = await read($, DECIDE)
       const v74 = await v74CtxOf($, true)
+      if (k.kind === 'text_save' && (!decideLocal.textMode || (cursorCardId !== null && v74.decide?.[decideLocal.cursor]?.id !== cursorCardId))) return
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
       const compactCollapsed = decideMaxRows < DECIDE_COMPACT_MAX_ROWS && decideLocal.compactExpanded !== true
@@ -2189,8 +2311,13 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       }
       const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, t: tr, nowMs, v74 }
       const prevStyle = decideLocal.style ?? 'D'
+      const cursorAtReduce = decideLocal.cursor
       const r = decideReduce({ ...st, ...decideLocal }, k, ctx, nowMs)
       decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded }
+      if (v74.decide !== null && decideLocal.cursor !== cursorAtReduce) {
+        const anchored = v74.decide[decideLocal.cursor]
+        cursorCardId = anchored === undefined ? null : anchored.id
+      }
       if ((r.nav.style ?? 'D') !== prevStyle) void $.store.set('decide.style', r.nav.style ?? 'D').catch(() => undefined)
       if (k.kind === 'style' || k.kind === 'expand' || k.kind === 'move' || k.kind === 'cursor' || k.kind === 'prev' || k.kind === 'next') pendingScroll.detail.offset = 0
       if (k.kind === 'cursor') {
@@ -2302,6 +2429,7 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
     // a press never takes the session down
   }
   void $.ui.invalidate('ui.render')
+  void saveNav($)
 }
 
 // Fleet 01M8W0SR37: /reload-plugins re-runs `register` but not `session.start`, so the live mod's
@@ -2331,6 +2459,7 @@ export async function sessionStart($: EngineInterface): Promise<void> {
 // the live mod's session start. A function of its own because Claude Code refuses a second matcher-less `session.start` hook in one plugin: the composed module
 // (mods/register.ts) registers the one hook and calls this and the viewer's start; the live mod's own tests use `register` below, which hooks it alone.
 export async function startLive($: EngineInterface): Promise<void> {
+  navRestored = false
   await readTerminalColour($)
   try {
     await $.command.register({ name: 'live-pane', description: 'Open the Autopilot side pane (it is never opened on its own)' })
@@ -2339,6 +2468,13 @@ export async function startLive($: EngineInterface): Promise<void> {
   }
   paneTab = 'now'
   panePage = 'now'
+  cursorCardId = null
+  durableOpenCards = []
+  durableAwaiting = []
+  durableStoreKnown = false
+  anchorSeenInFleet = null
+  for (const key of Object.keys(pageScroll)) delete pageScroll[key]
+  Object.assign(decideScroll, newScroll())
   bandLegacy = null
   bandWide = false // a new session measures its own size; a carried-over true would skip the wide host-Pane open
   wideHostOpen = false
@@ -2357,6 +2493,34 @@ export async function startLive($: EngineInterface): Promise<void> {
   const savedStyle = await $.store.get('decide.style').catch(() => undefined)
   decideLocal = { cursor: NO_NAV.cursor, folded: NO_NAV.folded, textMode: NO_NAV.textMode, textBuf: NO_NAV.textBuf, opt: NO_NAV.opt, style: savedStyle === 'C' ? 'C' : 'D', bgOpen: false, compactExpanded: false }
   Object.assign(pendingScroll, { list: newScroll(), detail: newScroll(), cursor: '' })
+  const navRaw = await $.store.get('live.nav:' + (await $.session.cwd())).catch(() => undefined)
+  const savedNav = parseSavedNav(navRaw)
+  if (savedNav !== null) {
+    panePage = savedNav.panePage as PageId
+    paneTab = savedNav.paneTab as PaneTab
+    cursorCardId = savedNav.cursorCardId
+    decideLocal = {
+      ...decideLocal,
+      cursor: savedNav.decide.cursor,
+      folded: savedNav.decide.folded,
+      textMode: savedNav.decide.textMode,
+      textBuf: savedNav.decide.textBuf,
+      opt: savedNav.decide.opt as typeof decideLocal.opt,
+      bgOpen: savedNav.decide.bgOpen,
+      compactExpanded: savedNav.decide.compactExpanded,
+      ...(savedNav.decide.detailOffset === undefined ? {} : { detailOffset: savedNav.decide.detailOffset }),
+    }
+    pageView = savedNav.pageView
+    for (const key of Object.keys(savedNav.pageScroll)) pageScroll[key] = savedNav.pageScroll[key]
+    Object.assign(pendingScroll.list, savedNav.pendingList)
+    Object.assign(pendingScroll.detail, savedNav.pendingDetail)
+    pendingScroll.cursor = savedNav.pendingCursor
+    Object.assign(decideScroll, savedNav.decideScroll)
+    bandExpand = initialBandExpand(panePage)
+    if (v74Open) bandExpand = { ...bandExpand, expanded: true }
+  }
+  navWritten = JSON.stringify(navSnapshot())
+  navRestored = true
   resetNoteInputs()
   consoleReadMs = -Infinity
   consoleFeed = makeConsoleFeed(undefined, undefined, consoleIngestFrom)
@@ -3303,7 +3467,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree
@@ -3313,6 +3477,7 @@ const pendingScroll = { list: newScroll(), detail: newScroll(), cursor: '' }
 function scrollPendingPane($: EngineInterface, by: number, queue = false): void {
   const model = queue ? pendingScroll.list : pendingScroll.detail
   applyScroll(model, { by, contentRows: 0 })
+  void saveNav($)
   void $.ui.invalidate('ui.render')
 }
 const decideScroll = newScroll()

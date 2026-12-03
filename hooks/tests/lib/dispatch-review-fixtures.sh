@@ -254,6 +254,8 @@ case "$MODE" in
     echo "$BEGIN"
     echo "VERDICT: FIX-THEN-SHIP"
     echo "FINDINGS: MUST-FIX parser accepts unsafe input"
+    echo "class: unchecked-input"
+    echo "class_sites: src/parser.js:1"
     echo "NO-FINDING-PROOF: checked=parser; evidence=unsafe input reproduces; conclusion=blocking failure exists"
     echo "$END"
     ;;
@@ -679,8 +681,8 @@ NODE
 
 FAKE_NODE_DIR="$TEST_TMP/fake-node-bin"
 mkdir -p "$FAKE_NODE_DIR"
-# The rails also call `node scripts/lib/runtime-paths.js ...` (BL-0336, runs_dir_ensure) and `node scripts/lib/dispatch-usage.js append ...` (the usage ledger, 98ad57336); those calls must reach the real node and must not overwrite the adapter argv.
-printf '#!/usr/bin/env bash\ncase "${1:-}" in */runtime-paths.js|*/dispatch-usage.js) exec "%s" "$@" ;; esac\n' "$(command -v node)" > "$FAKE_NODE_DIR/node"
+# Only the anthropic adapter is faked: every other `node` call the rails make (pace selection, gates, usage ledger) must reach the real node.
+printf '#!/usr/bin/env bash\ncase "${1:-}" in */dispatch-anthropic-review.js) ;; *) exec "%s" "$@" ;; esac\n' "$(command -v node)" > "$FAKE_NODE_DIR/node"
 cat >> "$FAKE_NODE_DIR/node" <<'EOF'
 printf '%s\n' "$@" > "$ANTHROPIC_ARGV_FILE"
 prompt_file=""

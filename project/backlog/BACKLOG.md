@@ -2275,13 +2275,14 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: self
-- **Problem**: console v5 wide band 為 opt-in（env AUTOPILOT_LIVE_V5=1，幾何以 209x49 實測；mods/live/wide/decide.ts、tree.tsx），自有按鍵表與提示行；B120 只改 v7.4 frame，該面仍教舊鍵 p/n/s/y/x，新鍵模型缺席。
+- **Problem**: 寬版待決面是需另外開啟的功能，自有按鍵表與提示行；上次按鍵改版只改了舊版面，寬版仍教舊按鍵，新按鍵模型缺席。
 - **Impact**: 操作員席若開 v5，待決頁看到舊按鍵提示、新鍵模型不生效；未開則暫無可見影響，但設計稿範圍未写明 wide 面取捨。
 - **Trigger**: PM 確認操作員席 AUTOPILOT_LIVE_V5 開關後：開則補齊 wide 面 HINT 與 hotkey（比照 B120 鍵表），關則在 b120 設計稿標明 wide 面不在範圍
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: reviewer MUST-FIX 01M8MD4T416EAYN7VT6PVCC9KX 2026-11-30
 - **Pointer**: none
+- **Context**: 寬版以環境變數 AUTOPILOT_LIVE_V5=1 開啟（幾何以 209x49 實測）；程式在 mods/live/wide/decide.ts、tree.tsx；B120 只改 v7.4 frame，舊鍵為 p/n/s/y/x。
 
 ### 席位啟動時預載常用 deferred 工具（ToolSearch、fleet MCP），免每次手動載入
 - **Id**: BL-0539
@@ -2398,13 +2399,14 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: self
-- **Problem**: 主機名稱遮罩只涵蓋經 scripts/lib/hippo.js 的寫入；直接用 hippo CLI 寫入公開存放處仍未消毒。
+- **Problem**: 主機名稱遮罩只涵蓋經外掛自家寫入程式的寫入；直接用 hippo 指令寫入公開存放處仍未消毒。
 - **Impact**: 直接 CLI 寫入公開存放處時，主機名稱不會被遮罩。
 - **Trigger**: 下次變更 hippo 紀錄寫入時。
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: BL-0536 收尾 2026-12-03（585771ef5）
 - **Pointer**: none
+- **Context**: 有遮罩的寫入路徑是 scripts/lib/hippo.js；直接呼叫 hippo CLI 不經過它。
 
 ### parked: fleet-flow-verify（stage-graph 驗收腳本）未併
 - **Id**: BL-0553
@@ -2521,13 +2523,14 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
-- **Problem**: tools/release/export-public.js 的 canBeRegex 不認 throw 等運算式起點，regex 內的 require 字樣會被當成引用。
+- **Problem**: 匯出掃描器不認得某些運算式起點，會把規則運算式裡的字樣當成引用。
 - **Impact**: 匯出可能誤擋（不會漏放）。
 - **Trigger**: 匯出掃描器下次修改時
 - **Trigger-Type**: event
 - **Effort**: XS
 - **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
 - **Pointer**: none
+- **Context**: 程式在 tools/release/export-public.js 的 canBeRegex（不認 throw 等起點）。
 
 ### 匯出掃描器漏掉前導零的大括號 Unicode 跳脫
 - **Id**: BL-0564

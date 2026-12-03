@@ -20,13 +20,17 @@
 _HCE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 HCE_ID=""
 HCE_STATE_DIR=""
+_HCE_LAST_EPOCH=0   # never reset: two runs in one shell get distinct ids even within the same second
 
 hce_start() {
   [ -z "$HCE_ID" ] || return 0   # one live run per shell
   local runner="${1:-}" detail="${2:-}"
   [ -n "$runner" ] || return 0
   local owner="$$"
-  HCE_ID="${owner}-$(date +%s)"
+  local epoch; epoch="$(date +%s)"
+  [ "$epoch" -gt "$_HCE_LAST_EPOCH" ] || epoch=$((_HCE_LAST_EPOCH + 1))
+  _HCE_LAST_EPOCH="$epoch"
+  HCE_ID="${owner}-${epoch}"
   HCE_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hce-XXXXXX" 2>/dev/null)" || { HCE_ID=""; return 0; }
   (
     # A background process must not hold the runner's pipes or its lease locks.

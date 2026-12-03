@@ -700,6 +700,9 @@ cat > "$PACE_OK" <<'EOF'
 EOF
 
 PAYLOAD_MECH='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+# These briefs carry no Lane: header, so the guard falls back to the seat's lane (BL-0534). Pin it: otherwise the
+# result depends on whether the suite's cwd sits under ~/projects/<repo>.
+export AUTOPILOT_LANE=autopilot
 AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-blocks"
 assert_contains "$__RUN_STDOUT" "agy" "overloaded-claude-mechanical-names-agy"
@@ -726,6 +729,12 @@ EOF
 AUTOPILOT_PACE_FILE="$PACE_AGY_RESERVE" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-agy-reserve-blocks"
 assert_contains "$__RUN_STDOUT" "minimax" "overloaded-claude-mechanical-agy-reserve-skips-agy"
+
+# Negative control: an unregistered seat lane stays Claude-only even with a listed hetero target.
+AUTOPILOT_LANE=no-such-lane AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-unregistered-ambient-lane-blocks"
+assert_contains "$__RUN_STDOUT" "僅限 Claude" "overloaded-claude-unregistered-ambient-lane-claude-only"
+assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-unregistered-ambient-lane-no-agy"
 
 # stale generated_at (> 24h old) -> treated as stale, does nothing
 PACE_STALE_GEN="$TEST_TMP/pace-stale-gen.json"

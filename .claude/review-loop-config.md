@@ -1,16 +1,11 @@
 # Review-Loop Config — autopilot (self-hosting)
 
-> Follows the roster (`project-config-template/review-loop-config.md`) for every seat; the override blocks below are temporary.
-> Codex window (PM 01M747R1N0, codex quota nearly gone until its 2026-11-16 reset): implementer, loop-reviewer cloud rung and plan-review seats are routed away from codex until 2026-11-15; the roster itself is unchanged, and allow_same_runner_dual_seat is on for the window. On 2026-11-16 delete those blocks (see BACKLOG).
-> Older: the grok implementer block is replaced by the agy one for the codex window.
+> Follows the roster (`project-config-template/review-loop-config.md`) for every seat.
 > Seat history before 2026-11-06 is in git; roster changes are logged in the template's changelog. Consumed by `scripts/resolve-review-loop.sh` (precedence slot 3).
 
 ## Settings
 
 <!-- DISABLED until tested (operator, 2026-11-15; pace-roles.json _disabled lists kimi and minimax for the picker): kimi-code/kimi-for-coding/high@kimi and MiniMax-M3.1-Flash/high@cc-shim stay out of every implementer ladder. -->
-
-<!-- allow_same_runner_dual_seat: on is part of the codex window (PM 01M747R1N0, until 2026-11-15): the agy implementer shares a runner with the reviewer cloud rung and plan chair, and the grok ladder rung with the VA and plan second reviewer. Delete this line with the override blocks on 2026-11-16. Kept only together with the dispatch-time family guard, PM 01M74FDC5Z. -->
-- allow_same_runner_dual_seat: on
 
 - on_family_conflict: fallback
 

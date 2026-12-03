@@ -1454,7 +1454,7 @@ author_manifest_finalize() {
   AUTHOR_MANIFEST_ENDED_EPOCH="$(date +%s)"
   if [ -n "${AUTHOR_STARTED_EPOCH:-}" ] && [ "$AUTHOR_MANIFEST_ENDED_EPOCH" -le "$AUTHOR_STARTED_EPOCH" ]; then
     AUTHOR_MANIFEST_ENDED_EPOCH="$((AUTHOR_STARTED_EPOCH + 1))"
-    AUTHOR_MANIFEST_ENDED="$(date -u -d "@$AUTHOR_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+    AUTHOR_MANIFEST_ENDED="$(date -u -d "@$AUTHOR_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$AUTHOR_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
   fi
   write_author_manifest
 }

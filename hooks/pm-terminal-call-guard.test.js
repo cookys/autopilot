@@ -447,3 +447,23 @@ test('a diversion after case ... esac is refused', () => {
     assert.ok(passed(r), `${cmd}: ${r.stderr}`);
   }
 });
+
+test('a diverted subshell, or a case inside a substitution, is refused', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [
+    `( ${rb}; ) > /tmp/o`,
+    `(${rb}) | cat`,
+    `true && ( (${rb}) ) >> /tmp/o`,
+    `case x in x) ( ${rb} ) > /tmp/o;; esac`,
+    `case x in\n  (x) true;;\nesac; ( ${rb} ) &> /tmp/o`,
+    `cat <(case x in x) ${rb};; esac)`,
+    `y=$(case x in x) ${rb};; esac)`,
+    `cat <(case x in (a) true;; b) ${rb};; esac)`,
+  ]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  for (const cmd of [`( ${rb} )`, `( ${rb} ) 2>&1`, `( true ) > /tmp/o; ${rb}`, `y=$(case x in x) true;; esac); ${rb}`, `cat <(echo case) ; ${rb}`, `f() { true; }; ${rb}`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+});

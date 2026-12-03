@@ -113,14 +113,8 @@ function grabSub(s, i) {
     return { inner: s.slice(i + 1, end), next: end + 1 };
   }
   if (s[i] === '$' && s[i + 1] === '(') {
-    let depth = 1;
-    let j = i + 2;
-    while (j < s.length && depth > 0) {
-      if (s[j] === '(') depth += 1;
-      else if (s[j] === ')') depth -= 1;
-      j += 1;
-    }
-    return { inner: s.slice(i + 2, depth === 0 ? j - 1 : j), next: j };
+    const j = matchParen(s, i + 1);
+    return j < 0 ? { inner: s.slice(i + 2), next: s.length } : { inner: s.slice(i + 2, j), next: j + 1 };
   }
   return null;
 }
@@ -377,11 +371,14 @@ function runsReadback(command) {
   }) || subs.some(runsReadback);
 }
 
-// Index of the `)` that matches `(` at openIdx, respecting quotes. -1 if it never closes.
+// Index of the `)` that matches `(` at openIdx, respecting quotes, comments and
+// the unpaired `)` that ends a `case` pattern. -1 if it never closes.
 function matchParen(command, openIdx) {
   let depth = 1;
   let quote = null;
   let j = openIdx + 1;
+  const cases = []; // paren depth at each open `case`
+  const atCommand = (at) => /(?:^|[;&|(){}\n]|\b(?:then|do|else))[ \t]*$/.test(command.slice(openIdx, at));
   while (j < command.length && depth > 0) {
     const c = command[j];
     if (quote) {
@@ -392,8 +389,18 @@ function matchParen(command, openIdx) {
     }
     if (c === '\\') { j += 2; continue; }
     if (c === "'" || c === '"') { quote = c; j += 1; continue; }
+    if (c === '#' && /[\s;|&(]/.test(command[j - 1])) {
+      while (j < command.length && command[j] !== '\n') j += 1;
+      continue;
+    }
+    const word = /[ce]/.test(c) && !/[\w$-]/.test(command[j - 1]) && /^(?:case|esac)(?![\w=-])/.exec(command.slice(j, j + 5));
+    if (word && atCommand(j)) {
+      if (word[0] === 'case') cases.push(depth); else cases.pop();
+      j += 4;
+      continue;
+    }
     if (c === '(') depth += 1;
-    else if (c === ')') depth -= 1;
+    else if (c === ')' && cases[cases.length - 1] !== depth) depth -= 1;
     if (depth > 0) j += 1;
   }
   return depth === 0 ? j : -1;
@@ -426,7 +433,7 @@ function followingDiverts(command, i) {
   return false;
 }
 
-// `<(read-back)` captures that command's stdout into a pipe. A `{ ... }`, `if ... fi`, `case ... esac`, or
+// `<(read-back)` captures that command's stdout into a pipe. A `{ ... }`, `( ... )`, `if ... fi`, `case ... esac`, or
 // `for`/`while`/`until ... done` applies a trailing `>`/`>>`/`&>` or pipe to every command
 // inside it, including the read-back. Quoted mentions of these forms are not commands.
 function readbackGroupLost(command) {
@@ -467,6 +474,15 @@ function readbackGroupLost(command) {
       const top = stack.pop();
       if (hidden(command.slice(top.bodyStart, i)) && followingDiverts(command, i + 1)) return READBACK_LOST;
       cmdPos = false;
+      i += 1;
+      continue;
+    }
+    // A `( ... )` subshell takes a trailing redirect or pipe like any other compound.
+    if (c === '(' && cmdPos) { stack.push({ kind: 'paren', bodyStart: i + 1 }); i += 1; continue; }
+    if (c === ')' && stack.length && stack[stack.length - 1].kind === 'paren') {
+      const top = stack.pop();
+      if (hidden(command.slice(top.bodyStart, i)) && followingDiverts(command, i + 1)) return READBACK_LOST;
+      cmdPos = stack.length > 0 && stack[stack.length - 1].kind === 'case'; // `(pattern)` of a case arm
       i += 1;
       continue;
     }

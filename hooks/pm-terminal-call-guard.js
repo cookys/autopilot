@@ -470,7 +470,7 @@ function readbackGroupLost(command) {
 function readbackDiversion(command, seen = new Set()) {
   if (seen.has(command)) return null;
   seen.add(command);
-  const grouped = readbackGroupLost(command);
+  const grouped = readbackGroupLost(stripHeredocs(command));
   if (grouped) return grouped;
   const { segs, subs } = lex(stripHeredocs(command));
   for (const s of segs) {

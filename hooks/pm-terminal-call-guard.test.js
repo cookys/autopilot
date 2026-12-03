@@ -404,3 +404,9 @@ test('read-back on: node -e/-p that only takes the script name as an argument pa
     `node scripts/pm-task-readback.js -e ${A} > /tmp/out`,
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
 });
+
+test('a heredoc body that mentions a diverted group passes', () => {
+  const cmd = `cat > /tmp/n <<'EOF'\n{ node scripts/pm-task-readback.js ${A}; } > o\nEOF`;
+  const r = bash(cmd, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});

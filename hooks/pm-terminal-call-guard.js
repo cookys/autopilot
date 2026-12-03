@@ -298,8 +298,8 @@ function isReadbackScript(text) {
   return /(^|\/)pm-task-readback\.js$/.test(text);
 }
 
-// require/import of anything but a few plain builtins, a child process, or the script's own name.
-const EVAL_LOADS = /pm-task-readback|child_process|\b(?:require|import)\b(?!\s*\(\s*['"](?:node:)?(?:fs|path|os|util)['"]\s*\))/;
+// require/import of anything but a few plain builtins (incl. crypto), a child process, or the script's own name.
+const EVAL_LOADS = /pm-task-readback|child_process|\b(?:require|import)\b(?!\s*\(\s*['"](?:node:)?(?:fs|path|os|util|crypto)['"]\s*\))/;
 
 function isReadbackInvocation(words) {
   const w = normalize(words);

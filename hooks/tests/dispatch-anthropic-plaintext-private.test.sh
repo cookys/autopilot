@@ -143,7 +143,7 @@ assert_rejected "resolved class bound to a different URL"
 # dispatch-review.sh forwards the resolver class when the URL is only in the endpoints file.
 EF="$TEST_TMP/endpoints.env"
 printf 'AUTOPILOT_ENDPOINT_LAN_URL=http://10.0.0.1:9\nAUTOPILOT_ENDPOINT_LAN_TOKEN=fake-token-not-a-secret\n' > "$EF"
-chmod 600
+chmod 600 "$EF"
 cat > "$SENTINEL/node" <<EOF
 #!/bin/bash
 for a in "\$@"; do

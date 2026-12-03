@@ -62,38 +62,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PEER-REPORTED PM 2026-11-20
 - **Pointer**: none
 
-### dispatch-hetero 的測試缺少哨兵 PATH，失誤時可能叫起真的 CLI
-- **Id**: BL-0476
-- **Status**: open
-- **Since**: 2026-11-20
-- **Origin**: peer
-- **Reporter**: autopilot
-- **Report**: n/a
-- **Reply**: none
-- **Problem**: dispatch-hetero 的測試缺少哨兵 PATH，失誤時可能會叫起真的 CLI。
-- **Impact**: dispatch-hetero 測試失敗時可能因 PATH 未隔離而產生真實外部呼叫與額外費用。
-- **Trigger**: 下次修改 dispatch-hetero 測試套件並補上哨兵 PATH 時處理
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PEER-REPORTED autopilot 2026-11-20
-- **Pointer**: none
-
-### gitconfig 圍堵把 ops 合法改的 core.sshCommand 還原掉
-- **Id**: BL-0479
-- **Status**: open
-- **Since**: 2026-11-20
-- **Origin**: peer
-- **Reporter**: twgameproject
-- **Report**: 01M7T72M
-- **Reply**: 2026-11-30 develop-d267be97c
-- **Problem**: gitconfig 圍堵把 ops 合法修改的 core.sshCommand 還原掉，建議告警並列出 restored_keys 且加上鎖檔。
-- **Impact**: ops 在 gitconfig 合法設定的 core.sshCommand 會被靜默還原，導致遠端操作失敗。
-- **Trigger**: 下次修改 gitconfig 圍堵並為 core.sshCommand 加上 restored_keys 告警時處理
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PEER-REPORTED twgameproject 2026-11-20
-- **Pointer**: none
-
 ### 三支測試套件只在負載下紅，單獨跑綠
 - **Id**: BL-0414
 - **Status**: open
@@ -1076,22 +1044,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 2026-11-04/05 (approved)
 - **Pointer**: project/backlog/mods-run-tests-full-suite.md
 
-### rrint1 審查留下的後續小項
-- **Id**: BL-0394
-- **Status**: open
-- **Since**: 2026-11-05
-- **Origin**: peer
-- **Reporter**: review seats（hetero-review rrint1 g1）
-- **Report**: rrint1 g1 review, 2026-11-05
-- **Reply**: none
-- **Problem**: 審查迴圈有幾個小缺口：Range 的值大小寫不一致會被當成無法辨識、單獨的 --expect-range 被默默忽略、重新定稿路徑不提醒未解決項，另有兩個測試不夠嚴。
-- **Impact**: 都是小缺口，不修不會壞，但審查範圍檢查偶爾會誤判或漏報。
-- **Trigger**: 下次改 hetero-review-loop.js 時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: rrint1 g1 deferred Suggestions
-- **Pointer**: project/backlog/rrint1-review-follow-ups.md
-
 ### 主 checkout 的 hooksPath 指進工作線目錄，會蓋掉全域實驗室鉤子
 - **Id**: BL-0395
 - **Status**: open
@@ -1306,22 +1258,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PM fleet 01M6FJW5Z8Q6N76XPQ05HKJAQN
 - **Pointer**: project/backlog/g39-no-hosted-ci.md
-
-### G25：角色套件實驗併入 rolekit 計畫後關掉
-- **Id**: BL-0409
-- **Status**: open
-- **Since**: 2026-11-06
-- **Origin**: peer
-- **Reporter**: PM（pm--claude）
-- **Report**: 01M6FAH6W29MQH5ATPC8E080MK
-- **Reply**: none
-- **Problem**: 角色套件實驗的內容要併進 rolekit 計畫的附錄，併完這一條就關掉。附錄由 rolekit lane 寫，這裡只記處置。
-- **Impact**: 不記的話，實驗內容散在兩處，容易漏。
-- **Trigger**: rolekit lane 寫完附錄
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: PM fleet 01M6FAH6W29MQH5ATPC8E080MK
-- **Pointer**: project/backlog/g25-role-bundle-into-rolekit.md
 
 ### 受影響套件漏掉被改審查腳本自己的套件與新的計畫路徑測試
 - **Id**: BL-0410
@@ -1633,20 +1569,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-13
 - **Pointer**: none
 - **Context**: scripts/pace-select.js emits reviewer_exclude for every role; restrict to implementer.
-
-### pace-select lacks a test that --exclude removes a key from the priority walk
-- **Id**: BL-0454
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 配速選擇缺少一個測試，證明排除參數會把對應的鍵從優先序走訪中移除。
-- **Impact**: 排除與優先序的互動壞掉時，測試抓不到。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: Add a test that --exclude removes a key from the priority walk in scripts/pace-select.js.
 
 ### manifest endpoint field is null in dispatch manifests
 - **Id**: BL-0455
@@ -2654,33 +2576,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: BL-0536 收尾 2026-12-03（585771ef5）
 - **Pointer**: none
-
-### lane-ops land 仍呼叫已不存在的預設腳本
-- **Id**: BL-0551
-- **Status**: open
-- **Since**: 2026-12-02
-- **Origin**: self
-- **Problem**: scripts/lane-ops.sh 的 land 會跑預設腳本（$SCRATCH/par/land.sh），該檔不存在；scripts/land-branch.js 已取代它。
-- **Impact**: 走預設 land 會因腳本不存在而失敗。
-- **Trigger**: 下次編輯 lane-ops.sh 時。
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: BL-0507 收尾 2026-12-03
-- **Pointer**: none
-
-### long-call 守門漏掉省略 timeout 的長測試指令
-- **Id**: BL-0552
-- **Status**: open
-- **Since**: 2026-12-02
-- **Origin**: self
-- **Problem**: Minor：hooks/_shared/long-call.js 只擋明寫 timeout 大於 60000 的 Bash；省略 timeout 的長測試指令仍可讓基礎席前景卡到預設逾時。
-- **Impact**: 基礎席可能整段回合被一條長測試指令卡住，守門不會提示。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: XS
-- **Source**: Minor，t3 backreview 2026-12-03
-- **Pointer**: none
-- **Context**: 建議只擋「省略 timeout 且看起來是測試或檢查」的指令（判斷可沿用 bash-test-timeout-guard 的偵測）。來源 .autopilot/backreview/2026-12-03/t3.disposition.md。
 
 ### parked: fleet-flow-verify（stage-graph 驗收腳本）未併
 - **Id**: BL-0553

@@ -19,8 +19,8 @@ test('firstLocalAttachTarget skips URI schemes and strips a trailing :<line> or 
   assert.deepEqual(ui.firstLocalAttachTarget(['https://example.com/a', ' mods/live/ui.ts:12 ']), { path: 'mods/live/ui.ts', line: 12 })
   assert.deepEqual(ui.firstLocalAttachTarget(['notes/a.md:end']), { path: 'notes/a.md', line: 'end' })
   assert.deepEqual(ui.firstLocalAttachTarget(['src/plain.ts']), { path: 'src/plain.ts', line: null })
-  assert.equal(ui.firstLocalAttachTarget(['https:12', 'FILE:3', 'data:end']), null)
-  assert.deepEqual(ui.firstLocalAttachTarget(['Makefile:12']), { path: 'Makefile', line: 12 })
+  assert.equal(ui.firstLocalAttachTarget(['https:12', 'FILE:3', 'data:end', 'ftp:12', 'tel:5']), null)
+  assert.deepEqual(ui.firstLocalAttachTarget(['./Makefile:12']), { path: './Makefile', line: 12 })
 })
 
 test('LOOK_PRESS wiring uses firstLocalAttachTarget and does not open attachments[0] raw', () => {

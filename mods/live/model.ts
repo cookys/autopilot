@@ -1064,19 +1064,22 @@ function parseAttachments(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((a): a is string => typeof a === 'string' && a.trim() !== '').map(a => a.trim()) : []
 }
 
-function parseLookTarget(v: unknown): LookTarget | null {
+// Same character class as scripts/lib/card-notice.js CONTROL (TITLE_CONTROL in src/status/decision-input.js cleanLookTarget). A mod cannot require that file.
+const TITLE_CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/
+
+export function parseLookTarget(v: unknown): LookTarget | null {
   if (!isObject(v)) return null
-  if (v.kind === 'path' && typeof v.path === 'string' && v.path !== '') {
+  if (v.kind === 'path' && typeof v.path === 'string' && v.path.trim() !== '' && !TITLE_CONTROL.test(v.path)) {
     return {
       kind: 'path',
-      path: v.path,
+      path: v.path.trim(),
       start: Number.isInteger(v.start) && (v.start as number) >= 1 ? (v.start as number) : null,
       end: Number.isInteger(v.end) && (v.end as number) >= 1 ? (v.end as number) : null,
       ...(v.tail === true ? { tail: true } : {}),
     }
   }
   if (v.kind === 'diff' && Array.isArray(v.args)) {
-    return { kind: 'diff', args: v.args.filter((a): a is string => typeof a === 'string') }
+    return { kind: 'diff', args: v.args.filter((a): a is string => typeof a === 'string' && !TITLE_CONTROL.test(a)) }
   }
   return null
 }

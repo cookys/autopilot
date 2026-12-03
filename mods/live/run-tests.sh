@@ -25,6 +25,7 @@ node "$here/gen-locales.js" --check
 # the shared contract: band-contract-data.ts must match band-statusline-contract.json (a hooks module cannot import the JSON)
 node "$here/gen-band-contract.js" --check
 node --test "$here/gen-locales.test.js"
+node --test "$here/look-target.test.js"
 # the glyph tables, vocabulary and the all-mod design lints (L3, I5 (a), I20, L1b-L9 over every mods/* source): imports the real ui.ts, so the tables it lints are the ones the pane draws
 node --test "$here/ui-lint.test.js"
 # shared tux: strict PALETTE = tokens.roles, manifest shas, golden locks (negative controls included)

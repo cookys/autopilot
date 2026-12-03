@@ -142,4 +142,4 @@ function hasOpenDecision({ identity, key, nowMs = Date.now() }) {
   return readDecision({ commonDir, key, identity, nowMs, liveBase: null }) !== null;
 }
 
-module.exports = { readDecision, hasOpenDecision, decisionFile, sessionGone, cardTitle, STALE_MS };
+module.exports = { readDecision, hasOpenDecision, decisionFile, sessionGone, cardTitle, cleanLookTarget, STALE_MS };

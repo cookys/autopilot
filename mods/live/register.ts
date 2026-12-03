@@ -123,7 +123,7 @@ import type { ShowRequest } from '../viewer/model'
 import { reopenLook, showPath } from '../viewer/show'
 import {
   acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
-  isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
+  isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, DECISION_STORE_SCHEMA, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
   readForeman, readLoadSource, readSpendHistory, hourlySpend, readJobModel, readManifest, readMarker, readQc, readQcAt, readResidue, readReview, readStageWalk, readTasks, reviewLink, sanitizeSid, scopeKeyOf, sessionUsd,
   paneWidth, DEFAULT_PANE_COLS, slotTab, slotUnfolds, sparkText, truncateToWidth, spendOf, startMsOf, stateText, stalledCount, POINTER_SCHEMA, NO_DETAIL, usd, scanBackground, lastOutputLine, bgLabel, readQuota, readAccount,
 } from './model'
@@ -718,6 +718,19 @@ async function readMeterPack($: EngineInterface): Promise<void> {
     meterPack = null
   }
 }
+// Absent only on stat " failed: ENOENT". A resolved stat or any other rejection stays present (unknown).
+// allowEnotdir is only for <dir>/.git/HEAD when <dir>/.git is a file (linked worktree -> ENOTDIR).
+const pathAbsent = async ($: EngineInterface, path: string, allowEnotdir = false): Promise<boolean> => {
+  try {
+    await $.fs.stat(path)
+    return false
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : ''
+    if (msg.endsWith(' failed: ENOENT')) return true
+    return allowEnotdir && msg.endsWith(' failed: ENOTDIR')
+  }
+}
+
 async function readText($: EngineInterface, path: string): Promise<string | null> {
   try {
     const v = await $.fs.read(path)
@@ -1081,8 +1094,10 @@ async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: 
   const STATE_TEXT = stateText(t)
   const home = await $.env.get('HOME')
   if (!home) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
-  const pointerText = await readText($, home + '/.autopilot/live-pointer.json')
-  if (pointerText === null) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
+  const pointerPath = home + '/.autopilot/live-pointer.json'
+  const pointerText = await readText($, pointerPath)
+  // No pointer file is an empty read. A present file that cannot be read leaves the store unread.
+  if (pointerText === null) { next.storeRead = await pathAbsent($, pointerPath); return none(plain('no-pointer', STATE_TEXT.noPointer)) }
   const parsed = parseJson(pointerText)
   if (!parsed.ok || !isObject(parsed.value) || parsed.value.schema !== POINTER_SCHEMA || typeof parsed.value.live_base !== 'string' || !parsed.value.live_base) {
     return none(plain('unreadable', STATE_TEXT.unreadable))
@@ -1213,14 +1228,20 @@ async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: 
   // The durable read resolves the common dir from the session's own repo, then the git repo above the session cwd,
   // then the marker's repo root: a session resumed from a cwd outside the marker repo (non-repo or another repo)
   // must still read the cards of the repo its marker names (01M8V347W).
-  let commonDir = commonDirOf(identity) ?? await commonDirAt($, await $.session.cwd().catch(() => ''))
+  // Unreadable git on the session walk stays unread even if the marker root later yields cards.
+  // A failed cwd() counts as unread only when no common dir is found at all.
+  let sessionUnread = false
+  let cwdFailed = false
+  let commonDir = commonDirOf(identity) ?? await commonDirAt($, await $.session.cwd().catch(() => { cwdFailed = true; return '' }), () => { sessionUnread = true })
   if (commonDir === null) {
     const markerRoot = markerRepoRootOf(scope.marker)
-    if (markerRoot !== null) commonDir = await commonDirAt($, markerRoot)
+    if (markerRoot !== null) commonDir = await commonDirAt($, markerRoot, () => { sessionUnread = true })
   }
+  if (cwdFailed && commonDir === null) sessionUnread = true
   const durable = await readDurableDecisions($, commonDir, scope.key, identity, nowMs)
-  if (durable.failed !== true) {
-    next.storeRead = true
+  if (durable.failed !== true && (!sessionUnread || commonDir !== null)) {
+    // partial: show the cards we could read, but do not mark the store read (drafts stay).
+    if (!sessionUnread && durable.partial !== true) next.storeRead = true
     next.open = durable.open.flatMap(d => { const c = liveToDecideCard(d); return c === null ? [] : [c] })
     next.awaiting = durable.awaiting
   }
@@ -1544,7 +1565,7 @@ async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[num
   return r.stdout
 }
 
-async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[]; failed?: boolean }> {
+async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[]; failed?: boolean; partial?: boolean }> {
   if (commonDir === null) return { open: [], closedIds: new Set(), awaiting: [] }
   const dir = commonDir + '/autopilot/decisions'
   let names: string[] = []
@@ -1555,14 +1576,22 @@ async function readDurableDecisions($: EngineInterface, commonDir: string | null
       .sort()
       .slice(0, MAX_PATH_FILES)
   } catch (_e) {
+    // Missing decisions dir (ENOENT only) is an empty store. Any other list/probe failure is unread.
+    if (await pathAbsent($, dir)) return { open: [], closedIds: new Set(), awaiting: [] }
     return { open: [], closedIds: new Set(), awaiting: [], failed: true }
   }
   const texts: string[] = []
+  let partial = false
   for (const name of names) {
     const text = await readText($, dir + '/' + name)
-    if (text !== null) texts.push(text)
+    if (text === null) { partial = true; continue }
+    const parsed = parseJson(text)
+    // Bad read/JSON/schema makes the store unread. Other project_key / repo_identity stays for the filter below.
+    if (!parsed.ok || !isObject(parsed.value) || parsed.value.schema !== DECISION_STORE_SCHEMA) { partial = true; continue }
+    texts.push(text)
   }
-  return readDurableDecisionFiles(texts, { project_key: projectKey, repo_identity: identity }, nowMs)
+  const result = readDurableDecisionFiles(texts, { project_key: projectKey, repo_identity: identity }, nowMs)
+  return partial ? { ...result, partial: true } : result
 }
 
 function showItemLabel(req: ShowRequest, lane: string): { text: string; lookTarget: LookTarget; attach: string[] } {
@@ -1636,14 +1665,29 @@ async function dismissCard($: EngineInterface, id: string, done: boolean, key: s
 }
 let cleaning = false
 // the common git dir of the checkout a path belongs to: the first `.git` met walking up (a directory holds HEAD, a gitfile names the gitdir); null when there is none (a directory that is gone)
-async function commonDirAt($: EngineInterface, start: string): Promise<string | null> {
+async function commonDirAt($: EngineInterface, start: string, onUnread?: () => void): Promise<string | null> {
   let dir = start
   for (let i = 0; i < MAX_GIT_WALK && dir !== ''; i++) {
-    if (await readText($, dir + '/.git/HEAD') !== null) return normalizeAbs(dir + '/.git')
-    const gitText = await readText($, dir + '/.git')
+    const head = dir + '/.git/HEAD'
+    if (await readText($, head) !== null) return normalizeAbs(dir + '/.git')
+    // HEAD is there but unreadable: do not borrow a parent repo.
+    if (!(await pathAbsent($, head, true))) { onUnread?.(); return null }
+    const gitFile = dir + '/.git'
+    const gitText = await readText($, gitFile)
     if (gitText !== null) {
       const gitdir = gitdirOfGitFile(gitText, dir)
-      return gitdir === null ? null : commonDirOfGitdir(gitdir, await readText($, gitdir + '/commondir'))
+      // a .git file that names no gitdir (malformed, caught mid-write): unread, not "no repo"
+      if (gitdir === null) { onUnread?.(); return null }
+      const cd = gitdir + '/commondir'
+      const cdText = await readText($, cd)
+      // commondir present but unreadable: do not guess the gitdir or strip worktrees/.
+      if (cdText === null && !(await pathAbsent($, cd))) { onUnread?.(); return null }
+      return commonDirOfGitdir(gitdir, cdText)
+    }
+    // A .git file that cannot be read. A .git directory without HEAD still walks up.
+    if (!(await pathAbsent($, gitFile))) {
+      const st = await $.fs.stat(gitFile).catch(() => null) // a failed stat is unknown, same as a failed read
+      if (st === null || st.kind === 'file') { onUnread?.(); return null }
     }
     const cut = dir.lastIndexOf('/')
     if (cut <= 0) break

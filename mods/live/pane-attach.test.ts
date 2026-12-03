@@ -282,7 +282,7 @@ function statPath(files: Tree, p: string, resolve?: boolean) {
   if (p === CWD || p === REPO || Object.keys(files).some(k => k.startsWith(prefix))) {
     return { kind: 'dir' as const, isLink: false as const, size: 0, mtimeMs: 0, realPath: resolve ? p : undefined }
   }
-  throw new Error('ENOENT ' + p)
+  return null
 }
 
 function existsPath(w: World, p: string): boolean {
@@ -321,7 +321,10 @@ function world(on: On, files: Tree = baseFiles(), locale: 'en' | 'zh-TW' = 'zh-T
   on('fs.exists', (_$, e) => ({ value: existsPath(w, e.path) }))
   on('fs.write', () => ({ value: undefined }))
   on('fs.list', (_$, e) => ({ value: listDir(w.files, e.path) }))
-  on('fs.stat', (_$, e) => ({ value: statPath(w.files, e.path, e.resolve) }))
+  on('fs.stat', (_$, e) => {
+    const value = statPath(w.files, e.path, e.resolve)
+    return value === null ? { deny: e.path + ' failed: ENOENT' } : { value }
+  })
   on('config.list', () => ({ value: [] }))
   on('session.id', () => ({ value: SID }))
   on('session.cwd', () => ({ value: CWD }))
@@ -350,7 +353,11 @@ function pluginEngine(w: World): EngineInterface {
         return w.files[p]
       },
       exists: async (p: string) => existsPath(w, p),
-      stat: async (p: string, opts?: { resolve?: boolean }) => statPath(w.files, p, opts?.resolve),
+      stat: async (p: string, opts?: { resolve?: boolean }) => {
+        const value = statPath(w.files, p, opts?.resolve)
+        if (value === null) throw new Error(p + ' failed: ENOENT')
+        return value
+      },
       list: async (p: string) => listDir(w.files, p),
       write: async () => undefined,
     },

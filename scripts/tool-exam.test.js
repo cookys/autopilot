@@ -229,6 +229,27 @@ test('runExam --answers grades even when the tool help cannot be captured', () =
   }
 });
 
+test('runExam a failed model call stops further paid calls (cost unknown)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-exam-test-'));
+  try {
+    const stub = path.join(dir, 'bad.sh');
+    fs.writeFileSync(stub, '#!/bin/sh\ncat >/dev/null\nexit 3\n', { mode: 0o755 });
+    const q2 = { id: 'q2', prompt: 'again', rules: [{ re: 'node', flags: '', not: false, class: 'unclear_description' }] };
+    const fixture = writeFixture(dir, [oneQ[0], q2]);
+    const { result } = exam.runExam({ model: 'stub', fixture, out: path.join(dir, 'out'), runner: stub, costCapUsd: 0.5, noSeed: true });
+    assert.strictEqual(result.questions[0].cost_unknown, true);
+    assert.strictEqual(result.questions[1].not_run, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('captureHelp skips a help command that exits nonzero even with output', () => {
+  const r = exam.captureHelp({ help_cmd: ['sh', '-c', 'echo usage; exit 2'] });
+  assert.strictEqual(r.skipped, true);
+  assert.strictEqual(exam.captureHelp({ help_cmd: ['sh', '-c', 'echo usage'] }).skipped, false);
+});
+
 test('runExam --answers grades offline, takes tokens only from the answers usage figure', () => {
   const fs = require('node:fs');
   const os = require('node:os');

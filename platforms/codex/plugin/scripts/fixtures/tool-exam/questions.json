@@ -41,6 +41,8 @@
           {"re": "--since\\s+7d\\b", "class": "unclear_description"},
           {"re": "--json\\b", "class": "unclear_description"}]},
         {"id": "od-4", "prompt": "Open a step card (the operator must do one thing) in category presence: 'Plug in the cable', executor ns/courier/member.", "rules": [
+          {"re": "open-decision\\.js\\s+open\\b", "class": "unclear_description"},
+          {"re": "--question\\s+['\"]?Plug in the cable", "class": "unclear_description"},
           {"re": "--kind\\s+step\\b", "class": "unclear_description"},
           {"re": "--category\\s+presence\\b", "class": "unclear_description"},
           {"re": "--executor\\s+['\"]?ns/courier/member", "class": "unclear_description"}]}
@@ -56,6 +58,7 @@
           {"re": "--model\\s+grok-4\\.7\\b", "class": "unclear_description"},
           {"re": "--prompt-file\\s+p\\.md\\b", "class": "inconsistent_param_names"}]},
         {"id": "da-2", "prompt": "Use the strict roster mode for repo /r with prompt file p.md (do not pick a runner or model yourself).", "rules": [
+          {"re": "dispatch-author\\.sh", "class": "unclear_description"},
           {"re": "--strict-roster\\b", "class": "unclear_description"},
           {"re": "--repo-root\\s+/r\\b", "class": "unclear_description"},
           {"re": "--prompt-file\\s+p\\.md\\b", "class": "unclear_description"},
@@ -106,6 +109,7 @@
           {"re": "--json\\b", "class": "unclear_description"}]},
         {"id": "ib-2", "prompt": "For member m1, mark message msg9 as no_action with the reason: duplicate.", "rules": [
           {"re": "inbox-cli\\s+mark\\b", "class": "unclear_description"},
+          {"re": "--member\\s+m1\\b", "class": "unclear_description"},
           {"re": "--id\\s+msg9\\b", "class": "unclear_description"},
           {"re": "--disposition\\s+no_action\\b", "class": "unclear_description"},
           {"re": "--reason\\s+['\"]?duplicate", "class": "unclear_description"}]}

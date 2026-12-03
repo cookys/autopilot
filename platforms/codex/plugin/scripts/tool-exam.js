@@ -138,9 +138,7 @@ function captureHelp(tool) {
     maxBuffer: HELP_MAX,
   });
   const text = String(r.stdout || '') + String(r.stderr || '');
-  const empty = text.trim().length === 0;
-  if (r.error && empty) return { skipped: true, reason: 'help_failed' };
-  if (r.status !== 0 && empty) return { skipped: true, reason: 'help_failed' };
+  if (r.error || r.status !== 0) return { skipped: true, reason: 'help_failed' };
   return { skipped: false, text: text.slice(0, HELP_CHARS) };
 }
 
@@ -341,6 +339,9 @@ function runExam(opts) {
       };
       if (!ran || ran.error || ran.status !== 0) {
         rec.error = 'spawn_failed';
+        rec.cost_unknown = true;
+        stopped = true;
+        cost = Math.max(cost, cap);
         const graded = gradeAnswer('', q.rules);
         rec.pass = graded.pass;
         rec.failed = graded.failed;
@@ -350,6 +351,9 @@ function runExam(opts) {
       const parsed = parseModelJson(ran.stdout);
       if (!parsed) {
         rec.error = 'bad_json';
+        rec.cost_unknown = true;
+        stopped = true;
+        cost = Math.max(cost, cap);
       } else {
         if (typeof parsed.total_cost_usd === 'number' && !Number.isNaN(parsed.total_cost_usd)) {
           cost += parsed.total_cost_usd;
@@ -452,6 +456,7 @@ function main(argv) {
 }
 
 module.exports = {
+  captureHelp,
   loadFixture,
   buildPrompt,
   extractCommand,

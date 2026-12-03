@@ -34,6 +34,27 @@ test('open-decision ledger close is autopilot even when the text also says pane 
   assert.strictEqual(c.verdict, 'misroute');
   assert.strictEqual(c.owner, 'autopilot');
 });
+// Regression: fleet task 01M8WMK57C (review and merge a mods/ branch of the autopilot repo) was judged codeforge.
+const MR = '(1) 審 origin/fix/pane-first-fill（mods/live/register.ts）：pane 輪詢降載，併入前跑 mods 測試';
+
+test('merge review is owned by the repo, not by the UI implementer', () => {
+  assert.strictEqual(check(T, 'autopilot', MR).verdict, 'ok');
+  const c = check(T, 'codeforge', MR);
+  assert.strictEqual(c.verdict, 'misroute');
+  assert.strictEqual(c.owner, 'autopilot');
+});
+test('merge review of a codeforge repo branch stays with codeforge', () => {
+  const t = '請審併 fix/pane-x（codeforge repo，pane 版面）';
+  assert.strictEqual(check(T, 'codeforge', t).verdict, 'ok');
+  assert.strictEqual(check(T, 'autopilot', t).owner, 'codeforge');
+  assert.strictEqual(check(T, 'codeforge', MR, [], 'codeforge').verdict, 'ok');
+});
+test('implementation that only hands off to review stays with codeforge', () => {
+  const t = '修 mods/live/register.ts 的 pane 版面，推 fix/pane-x，做完交 autopilot 審併';
+  assert.strictEqual(check(T, 'codeforge', t).verdict, 'ok');
+  assert.strictEqual(check(T, 'autopilot', t).owner, 'codeforge');
+});
+
 test('a real UI ask stays with codeforge', () => {
   const t = '待決 pane 版面調整，console 畫面要實拍';
   assert.strictEqual(check(T, 'codeforge', t).verdict, 'ok');

@@ -153,9 +153,11 @@ function maskJs(text) {
   // Decided on the masked output so far, where comments are already blank.
   function canBeRegex() {
     const before = out.trimEnd();
-    // A keyword starts an expression (so `/` can be a regex) only when it is not
-    // glued to an identifier and not a property name (`o.throw / x` is division).
-    return before === '' || /(?:[(,=:[!&|?{};]|=>|(?<![A-Za-z0-9_$.])(?:throw|typeof|void|delete|await|yield|case|else|do|instanceof|in|new|return))$/.test(before);
+    // A keyword starts an expression (so `/` can be a regex) only as its own token.
+    // Identifier continues (\p{ID_Continue}, $, ZWNJ, ZWJ), a private `#`, or a
+    // `.` with optional space (`o. throw`, `πthrow`, `this.#in`) glue it into a
+    // name, so the `/` is division. `await` and `yield` can be plain identifiers.
+    return before === '' || /(?:[(,=:[!&|?{};]|=>|(?<![\p{ID_Continue}$\u200C\u200D#]|\.\s*)(?:throw|typeof|void|delete|case|else|do|instanceof|in|new|return))$/u.test(before);
   }
 
   function readRegex() {

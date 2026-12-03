@@ -49,9 +49,10 @@ const modeOf = (p) => fs.statSync(p).mode & 0o7777;
 const depsFor = (extra = {}) => ({ home: '/nonexistent-home', ...extra });
 
 test('runsDir precedence: AUTOPILOT_DISPATCH_RUNS_DIR, then a private TMPDIR, then the per-user base', () => {
+  const noRam = { uid: 4242, fs: dirsFs([]) };
   assert.strictEqual(rp.runsDir({ AUTOPILOT_DISPATCH_RUNS_DIR: '/x/y', TMPDIR: '/t' }), '/x/y');
   assert.strictEqual(rp.runsDir({ TMPDIR: '/t' }), path.join('/t', rp.RUNS_DIR_NAME));
-  assert.strictEqual(rp.runsDir({}, { uid: 4242 }), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
+  assert.strictEqual(rp.runsDir({}, noRam), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
 });
 
 // fs that reports only the named paths as directories. Injected through deps.fs (BL-0485).
@@ -87,18 +88,23 @@ test('per-user runs dir: a writable XDG_RUNTIME_DIR wins', () => {
   assert.strictEqual(rp.userRuntimeBase({ XDG_RUNTIME_DIR: xdg }), path.join(xdg, 'autopilot'));
 });
 
-test('per-user runs dir: XDG unset (or unwritable) gives /tmp/autopilot-<uid>, TMPDIR=/tmp is not honoured', () => {
-  assert.strictEqual(rp.runsDir({}, { uid: 4242 }), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
-  assert.strictEqual(rp.runsDir({ TMPDIR: '/tmp/' }, { uid: 4242 }), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
-  assert.strictEqual(rp.runsDir({ XDG_RUNTIME_DIR: '/nonexistent-xdg-dir' }, { uid: 4242 }), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
+test('per-user runs dir: no RAM candidate gives /tmp/autopilot-<uid>, TMPDIR=/tmp is not honoured', () => {
+  const noRam = { uid: 4242, fs: dirsFs([]) };
+  assert.strictEqual(rp.runsDir({}, noRam), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
+  assert.strictEqual(rp.runsDir({ TMPDIR: '/tmp/' }, noRam), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
+  // A set XDG is the runs base even before that directory exists. userRuntimeBase still requires it writable.
+  assert.strictEqual(rp.runsDir({ XDG_RUNTIME_DIR: '/nonexistent-xdg-dir' }, noRam), path.join('/nonexistent-xdg-dir', 'autopilot', rp.RUNS_DIR_NAME));
+  assert.strictEqual(rp.userRuntimeBase({ XDG_RUNTIME_DIR: '/nonexistent-xdg-dir' }, { uid: 4242 }), path.join('/tmp', 'autopilot-4242'));
 });
 
 test('per-user runs dir: /tmp/autopilot-<uid> already owned by another uid is refused, naming path and owner', () => {
   const base = `/tmp/autopilot-${ME}`;
   const stat = Object.assign(Object.create(fs.statSync('/tmp')), {});
   const fake = { isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false, uid: OTHER, gid: OTHER, mode: 0o40700 };
+  const hidden = new Set(['/dev/shm', `/run/user/${ME}`]);
+  const miss = () => { const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error; };
   const w = Object.assign(Object.create(fs), {
-    lstatSync: (p) => (p === base ? fake : fs.lstatSync(p)),
+    lstatSync: (p) => (hidden.has(p) ? miss() : p === base ? fake : fs.lstatSync(p)),
     statSync: (p) => (p === base ? fake : fs.statSync(p)),
   });
   void stat;

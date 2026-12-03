@@ -235,3 +235,70 @@ test('references inside trailing comments, block comments and strings are ignore
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /dangling references: 0\n/);
 });
+
+test('a require path with JavaScript string escapes is decoded before resolving', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/hex.js': "require('./a\\x2etest.js');\n",
+    'skills/a/uni.js': "require('./a\\u002etest.js');\n",
+    'skills/a/ident.js': "require('./\\a.test.js');\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/hex\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/uni\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/ident\.js -> skills\/a\/a\.test\.js/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a shell source or dot with a trailing comment or command still aborts', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/trail-hash.sh': 'source ./a.test.sh # comment\n',
+    'skills/a/trail-semi.sh': '. ./a.test.sh; echo hi\n',
+    'skills/a/trail-and.sh': 'source ./a.test.sh && echo hi\n',
+    'skills/a/trail-quoted.sh': 'source "./a.test.sh" && echo hi\n',
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/trail-hash\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/trail-semi\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/trail-and\.sh -> skills\/a\/a\.test\.sh/);
+  assert.match(r.err, /skills\/a\/trail-quoted\.sh -> skills\/a\/a\.test\.sh/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a fully commented shell source line is ignored', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.sh': 'echo t\n',
+    'skills/a/commented.sh': '# source ./a.test.sh\n# . ./a.test.sh && echo hi\n',
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.err + r.out, /broken reference/);
+  assert.match(r.out, /dangling references: 0\n/);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.sh')));
+});
+
+test('a require inside a template interpolation aborts, including nested braces and templates', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/tpl.js': 'const s = `x ${require(\'./a.test.js\')} y`;\n',
+    'skills/a/nested.js': 'const s = `head ${ foo({ a: require(`./a.test.js`) }) } tail`;\n',
+    'skills/a/outside.js': 'const s = `require(\'./a.test.js\') ${1}`;\n',
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/tpl\.js -> skills\/a\/a\.test\.js/);
+  assert.match(r.err, /skills\/a\/nested\.js -> skills\/a\/a\.test\.js/);
+  assert.doesNotMatch(r.err + r.out, /outside\.js -> /);
+  assert.ok(!fs.existsSync(target));
+});

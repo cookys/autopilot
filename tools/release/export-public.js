@@ -121,16 +121,177 @@ function plan(repo, ref) {
 const CODE_EXT = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx']);
 
 // One pass over comments, strings and regex literals; each quoted string becomes "<index>".
-const JS_TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|'((?:\\.|[^'\\\n])*)'|"((?:\\.|[^"\\\n])*)"|`(?:\\.|[^`\\])*`|((?:^|[(,=:[!&|?{};]|\breturn)\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//g;
-
 function maskJs(text) {
   const strings = [];
-  const code = text.replace(JS_TOKEN, (tok, single, double, beforeRegex) => {
-    const str = single !== undefined ? single : double;
-    if (str !== undefined) return `"${strings.push(str) - 1}"`;
-    return beforeRegex !== undefined ? `${beforeRegex}0` : ' ';
-  });
-  return { code, strings };
+  let out = '';
+  let i = 0;
+  const n = text.length;
+
+  function pushStr(raw) {
+    out += `"${strings.push(raw) - 1}"`;
+  }
+
+  function canBeRegex(pos) {
+    let j = pos;
+    while (j > 0 && /\s/.test(text[j - 1])) j--;
+    if (j === 0) return true;
+    const prev = text[j - 1];
+    if ('(,=:[!&|?{};'.includes(prev)) return true;
+    if (text.slice(Math.max(0, j - 6), j) === 'return') {
+      const before = j >= 7 ? text[j - 7] : '';
+      return !/[A-Za-z0-9_$]/.test(before);
+    }
+    return false;
+  }
+
+  function readRegex() {
+    let j = i + 1;
+    while (j < n) {
+      const c = text[j];
+      if (c === '\\') { j += 2; continue; }
+      if (c === '[') {
+        j++;
+        while (j < n && text[j] !== '\n' && text[j] !== ']') {
+          if (text[j] === '\\') j += 2; else j++;
+        }
+        if (j < n && text[j] === ']') j++;
+        continue;
+      }
+      if (c === '/' || c === '\n') break;
+      j++;
+    }
+    if (j >= n || text[j] !== '/') return false;
+    j++;
+    while (j < n && /[A-Za-z]/.test(text[j])) j++;
+    out += '0';
+    i = j;
+    return true;
+  }
+
+  // A template with no ${} is a string. Literal text is dropped; each ${} is code,
+  // including nested templates and nested braces.
+  function readTemplate() {
+    i++;
+    const pieces = [];
+    let lit = '';
+    while (i < n) {
+      const c = text[i];
+      if (c === '\\') { lit += c + (text[i + 1] || ''); i += 2; continue; }
+      if (c === '`') {
+        i++;
+        pieces.push(lit);
+        if (pieces.length === 1) pushStr(lit);
+        else {
+          for (let p = 0; p < pieces.length; p++) out += p % 2 === 0 ? ' ' : pieces[p];
+        }
+        return;
+      }
+      if (c === '$' && text[i + 1] === '{') {
+        pieces.push(lit);
+        lit = '';
+        i += 2;
+        const saved = out;
+        out = '';
+        scan(true);
+        pieces.push(out);
+        out = saved;
+        continue;
+      }
+      lit += c;
+      i++;
+    }
+  }
+
+  function scan(stopBrace) {
+    let depth = stopBrace ? 1 : 0;
+    while (i < n) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '/') {
+        const nl = text.indexOf('\n', i);
+        i = nl < 0 ? n : nl;
+        out += ' ';
+        continue;
+      }
+      if (c === '/' && text[i + 1] === '*') {
+        const end = text.indexOf('*/', i + 2);
+        i = end < 0 ? n : end + 2;
+        out += ' ';
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        const q = c;
+        let j = i + 1;
+        let raw = '';
+        while (j < n && text[j] !== q && text[j] !== '\n') {
+          if (text[j] === '\\') { raw += text[j] + (text[j + 1] || ''); j += 2; continue; }
+          raw += text[j];
+          j++;
+        }
+        if (j < n && text[j] === q) { i = j + 1; pushStr(raw); }
+        else { out += c; i++; }
+        continue;
+      }
+      if (c === '`') { readTemplate(); continue; }
+      if (c === '/' && text[i + 1] !== '/' && text[i + 1] !== '*' && canBeRegex(i)) {
+        if (readRegex()) continue;
+      }
+      if (c === '{') { depth++; out += c; i++; continue; }
+      if (c === '}') {
+        if (stopBrace) {
+          depth--;
+          if (depth === 0) { i++; return; }
+        }
+        out += c;
+        i++;
+        continue;
+      }
+      out += c;
+      i++;
+    }
+  }
+
+  scan(false);
+  return { code: out, strings };
+}
+
+function decodeJsString(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== '\\') { out += raw[i]; continue; }
+    const n = raw[++i];
+    if (n === undefined) break;
+    const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '`': '`' };
+    if (Object.prototype.hasOwnProperty.call(simple, n)) { out += simple[n]; continue; }
+    if (n === '\n') continue;
+    if (n === '\r') { if (raw[i + 1] === '\n') i++; continue; }
+    if (n === 'x' && /^[0-9a-fA-F]{2}/.test(raw.slice(i + 1, i + 3))) {
+      out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16));
+      i += 2;
+      continue;
+    }
+    if (n === 'u' && raw[i + 1] === '{') {
+      const end = raw.indexOf('}', i + 2);
+      const hex = end < 0 ? '' : raw.slice(i + 2, end);
+      if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+        out += String.fromCodePoint(parseInt(hex, 16));
+        i = end;
+        continue;
+      }
+    }
+    if (n === 'u' && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 1, i + 5))) {
+      out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 5), 16));
+      i += 4;
+      continue;
+    }
+    if (n >= '0' && n <= '7') {
+      let oct = n;
+      for (let k = 0; k < 2 && raw[i + 1] >= '0' && raw[i + 1] <= '7'; k++) oct += raw[++i];
+      out += String.fromCharCode(parseInt(oct, 8));
+      continue;
+    }
+    out += n;
+  }
+  return out;
 }
 
 function specsIn(filePath, text) {
@@ -141,14 +302,19 @@ function specsIn(filePath, text) {
     const { code, strings } = maskJs(text);
     const re = /(?:\brequire\s*\(\s*|\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)"(\d+)"/g;
     let m;
-    while ((m = re.exec(code))) if (strings[m[1]].startsWith('.')) specs.push(strings[m[1]]);
+    while ((m = re.exec(code))) {
+      const spec = decodeJsString(strings[m[1]]);
+      if (spec.startsWith('.')) specs.push(spec);
+    }
   } else if (ext === '.sh') {
     for (const line of text.split('\n')) {
       const t = line.trim();
-      if (t.startsWith('//') || t.startsWith('*')) continue;
-      const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1\s*$/);
+      // A fully commented line is not a reference. A source/dot path is still one
+      // when a comment or another command follows it on the same line.
+      if (t.startsWith('#') || t.startsWith('//') || t.startsWith('*')) continue;
+      const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1/);
       if (quoted) { specs.push(quoted[2]); continue; }
-      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`]+)\s*$/);
+      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`;&|#]+)/);
       if (bare) specs.push(bare[1]);
     }
   }

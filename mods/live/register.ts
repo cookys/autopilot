@@ -79,6 +79,7 @@ import { collapsedRowMark, initialBandCollapsed, toggleBand, toggleFold, type Ba
 import type { Card } from './shell'
 import type { LeftItem } from './shell'
 import type { FleetLaneSum, RoomRow } from './shell'
+import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
 import { PANE_COLS, wideNext } from './wide/geometry'
@@ -91,7 +92,7 @@ import type { PaneModel } from './wide/pane'
 import { wideNow } from './wide/now'
 import { wideDispatch } from './wide/dispatch'
 import { wideReview } from './wide/review'
-import { METER_MAX_BYTES, METER_PACK_DIR, meteringPaneBlock, meteringWideRows, parseMeterPack } from './pages/metering'
+import { METER_MAX_BYTES, METER_PACK_SUBDIR, meteringPaneBlock, meteringWideRows, parseMeterPack } from './pages/metering'
 import type { MeterPack } from './pages/metering'
 import { wideSpend } from './wide/spend'
 import { wideHygiene } from './wide/hygiene'
@@ -152,6 +153,9 @@ let factsPrunedAt = -Infinity // band-facts cleanup runs at most once a minute; 
 let petText: string | null = null // `Name Lv.N` from codeforge's pet.json, read every refresh; null draws no pet
 let paneTab: PaneTab = 'now'
 let panePage: PageId = 'now'
+let cursorCardId: string | null = null // the card the cursor stands on; inserts ahead of it move the index, not the card
+let navRestored = false // saveNav is a no-op until startLive has finished restoring
+let navWritten = '' // last string handed to the store; a same snapshot does not write again
 // the Fleet tab's feed (fleet.ts): `fleet tasks --tree --json`, kicked on every tick and when the Fleet tab is drawn. The TTL inside the feed keeps the runs 30 s apart.
 // Never awaited by a render.
 const fleetFeed = makeFleetFeed()
@@ -163,6 +167,8 @@ const asksFeed = makeAsksFeed()
 const awaitingFeed = makeAwaitingFeed()
 let durableOpenCards: DecideCard[] = [] // open-decision.js store, refreshed with the snapshot; merged with the fleet list by card id
 let durableAwaiting: DurableAwaiting[] = [] // the store's answered cards still waiting on the operator's own step (awaiting_operator_action); the decide page's 等你動手 block
+let durableStoreKnown = false
+let anchorSeenInFleet: string | null = null
 const durableClosedIds = new Set<string>() // ids s wrote to the card store; the fleet list can still name them until the next fetch
 export function v74ArrowFromScroll(page: string, by: number): { kind: 'move'; by: 1 | -1 } | null {
   if ((page !== 'decide' && page !== 'todo') || by === 0) return null
@@ -268,6 +274,7 @@ const NO_V74_NAV: CardNav = { cursor: 0, picks: {}, notes: {}, noteMode: false }
 const V74_NAV = atom({ plugin: 'autopilot', key: 'v74_nav' } as const, NO_V74_NAV)
 // Nobody watching (no tmux client attached to this pane's session, or its window is not the shown one) = no fleet CLI poll; the feeds keep their last data. tmux not in use
 // (no TMUX in the env), or a probe that fails, polls as before. One probe per SEEN_TTL_MS (pollgate.ts), shared by the three polls.
+// First fill: while the pane is open (v74Open), a feed that has never had data fetches even unseen (the feed's TTL spaces retries); with data the gate applies as above.
 let seenGate = makeSeenGate() // per session: startLive makes a new one, like consoleFeed
 async function pollSeen($: EngineInterface, nowMs: number): Promise<boolean> {
   return seenGate.check(async () => {
@@ -278,22 +285,23 @@ async function pollSeen($: EngineInterface, nowMs: number): Promise<boolean> {
   }, nowMs)
 }
 function kickV74($: EngineInterface, nowMs: number): void {
-  void pollSeen($, nowMs).then(seen => { if (seen) kickV74Seen($, nowMs) }, () => {}).catch(() => {})
+  void pollSeen($, nowMs).then(seen => { if (seen || v74Open) kickV74Seen($, nowMs, seen) }, () => {}).catch(() => {})
 }
-function kickV74Seen($: EngineInterface, nowMs: number): void {
+function kickV74Seen($: EngineInterface, nowMs: number, seen = true): void {
   // nice -n 10 comes from the cache layer (fleetcache.ts prefixes every real fleet start)
   const run = (argv: readonly string[]) => bandCache($).run(argv, 8_000)
-  void pmFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
-  void decideFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  const cold = (ms: number | null) => seen || ms === null
+  if (cold(pmFeed.fetchedMs())) void pmFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  if (cold(decideFeed.fetchedMs())) void decideFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // pm-ask.js shares one grouping algorithm with the CLI; AUTOPILOT_PM_ASK_BIN overrides the script path (tests, a pinned copy)
-  void $.env.get('AUTOPILOT_PM_ASK_BIN').then(bin => {
+  if (cold(asksFeed.fetchedMs())) void $.env.get('AUTOPILOT_PM_ASK_BIN').then(bin => {
     const script = typeof bin === 'string' && bin.trim() !== '' ? bin.trim() : $.plugin.root + '/scripts/pm-ask.js'
     return asksFeed.refresh(run, ['node', script, ...ASKS_LIST_TAIL], nowMs)
   }).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // knowledge-review candidates (審查 候選教訓, fleet 01M8ARXSD4): the plugin tree's knowledge-review.js; AUTOPILOT_KREVIEW_BIN overrides it (tests, a pinned copy)
-  void krListArgv($).then(argv => kreviewFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  if (cold(kreviewFeed.fetchedMs())) void krListArgv($).then(argv => kreviewFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // 等你動手 follows the store's status at every poll (PM 01M8N4VP): open-decision.js show --json; AUTOPILOT_DECIDE_STORE_BIN overrides it (tests, a pinned copy)
-  void awaitingListArgv($).then(argv => awaitingFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  if (cold(awaitingFeed.fetchedMs())) void awaitingListArgv($).then(argv => awaitingFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
 }
 // the awaiting feed reads the decision store itself (not the fleet list): the script sits in the plugin tree; the bin is resolved once per session (tests pin it through AUTOPILOT_DECIDE_STORE_BIN)
 let awaitingBin: string | null = null
@@ -322,6 +330,24 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
   const nav = await read($, V74_NAV)
   // The host Pane's 待決 tab stays the retired pointer. Only the band box merges the card store.
   const decide = offerTodo(withStore ? mergedDecide() : decideFeed.cards(), V74_TODO)
+  // An unfetched list must not re-anchor. A card still in the list keeps the cursor on its id; a null anchor or a card that was answered adopts the id at the clamped index and leaves that index.
+  if (withStore && decideFeed.cards() !== null) {
+    const ids = decide.map(c => c.id)
+    const fleetCards = decideFeed.cards()
+    if (cursorCardId !== null && ids.indexOf(cursorCardId) >= 0) {
+      decideLocal = { ...decideLocal, cursor: followCard(ids, cursorCardId, decideLocal.cursor) }
+      if (fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
+    } else if (cursorCardId !== null && !durableStoreKnown && anchorSeenInFleet !== cursorCardId) {
+      // store was not read: keep anchor, cursor and draft
+    } else {
+      if (cursorCardId !== null) {
+        decideLocal = { ...decideLocal, textMode: false, textBuf: '', opt: NO_NAV.opt, armed: false, detailOffset: 0 }
+        noteArmed = false
+      }
+      cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
+      if (cursorCardId !== null && fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
+    }
+  }
   const pmErr = pmFeed.error()
   const decErr = decideFeed.error()
   const fltErr = fleetFeed.error()
@@ -383,7 +409,7 @@ function bandRawRunner($: EngineInterface) {
   return (argv: readonly string[]) => bandCacheDeps($).run(argv, 5000)
 }
 function kickFleet($: EngineInterface, nowMs: number): void {
-  void pollSeen($, nowMs).then(seen => { if (seen) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
+  void pollSeen($, nowMs).then(seen => { if (seen || (v74Open && fleetFeed.fetchedMs() === null)) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
 }
 function kickFleetSeen($: EngineInterface, nowMs: number): void {
   void fleetFeed.refresh(cliRunner($), nowMs).then(async ran => {
@@ -438,6 +464,44 @@ async function readOthers($: EngineInterface, nowMs: number): Promise<ReturnType
   if (dir === null) return othersView(null, null, nowMs)
   return othersView(await readText($, dir.replace(/\/$/, '') + '/fleet-card-mirror.json'), await readText($, dir.replace(/\/$/, '') + '/fleet-card-todo.json'), nowMs)
 }
+// the operator's place (tab, card cursor, unsent note, scroll offsets), kept in the plugin store per cwd; startLive restores it (navstate.ts)
+function navSnapshot(): SavedNav {
+  const decide: SavedNav['decide'] = {
+    cursor: decideLocal.cursor,
+    folded: decideLocal.folded,
+    textMode: decideLocal.textMode,
+    textBuf: decideLocal.textBuf,
+    opt: decideLocal.opt,
+    bgOpen: decideLocal.bgOpen,
+    compactExpanded: decideLocal.compactExpanded,
+  }
+  if (typeof decideLocal.detailOffset === 'number') decide.detailOffset = decideLocal.detailOffset
+  return {
+    v: 1,
+    panePage,
+    paneTab,
+    cursorCardId,
+    decide,
+    pageView,
+    pageScroll: { ...pageScroll },
+    pendingList: scrollFields(pendingScroll.list),
+    pendingDetail: scrollFields(pendingScroll.detail),
+    pendingCursor: pendingScroll.cursor,
+    decideScroll: scrollFields(decideScroll),
+  }
+}
+async function saveNav($: EngineInterface): Promise<void> {
+  if (!navRestored) return
+  const prev = navWritten
+  try {
+    const body = JSON.stringify(navSnapshot())
+    if (body === navWritten) return
+    navWritten = body
+    await $.store.set('live.nav:' + (await $.session.cwd()), body)
+  } catch (_e) {
+    navWritten = prev
+  }
+}
 // one tick of the shared timer: the Fleet fetch rides along (never awaited, its failure dropped) and the tick returns refresh's promise, as before G23, rather than
 // dropping it (review g1). Nothing awaits that promise today: the engine's `$.clock.every` ignores what its callback returns and the test kit's `clock.advance`
 // resolves once the event loop settles; refresh catches its own failures. ui-lint TICK_SHAPE holds the shape.
@@ -446,6 +510,7 @@ export function liveTick($: EngineInterface): Promise<void> {
   return refresh($)
 }
 async function fleetTick($: EngineInterface): Promise<void> {
+  void saveNav($) // catch-all: offsets moved by a click or ui.scroll reach the store within a tick
   const paneOpenNow = bandExpand.expanded ? 1 : 0
   if (paneOpenWritten !== paneOpenNow) {
     paneOpenWritten = paneOpenNow
@@ -537,7 +602,7 @@ async function consoleSource($: EngineInterface, runFleet?: FleetCache['run']): 
   const runArgv: FleetCache['run'] = runFleet ?? ((argv, timeoutMs) => $.process.run(niceArgv(argv), { timeoutMs }))
   // not awaited: the command may take its whole timeout; the next tick draws what it left (an unchanged snapshot keeps its identity, so only a change redraws)
   void pollSeen($, nowMs).then(seen => {
-    if (!seen) return
+    if (!seen && !(v74Open && consoleFeed.current(nowMs) === null)) return
     return consoleFeed.refresh(argv => runArgv(argv, CONSOLE_TIMEOUT_MS), () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') })
   }).catch(() => {})
   return consoleFeed.current(nowMs)
@@ -632,7 +697,8 @@ async function readMeterPack($: EngineInterface): Promise<void> {
   try {
     const raw = await $.env.get('AUTOPILOT_R5_FEEDBACK_DIR').catch(() => undefined)
     const over = typeof raw === 'string' ? raw.trim() : ''
-    const dir = (over !== '' ? over : METER_PACK_DIR).replace(/\/$/, '')
+    const home = over !== '' ? '' : await $.env.get('HOME').catch(() => undefined)
+    const dir = (over !== '' ? over : `${home ?? ''}/${METER_PACK_SUBDIR}`).replace(/\/$/, '')
     const entries = await $.fs.list(dir)
     const files = entries.filter(e => e.kind === 'file' && e.name.endsWith('.json'))
     files.sort((a, b) => {
@@ -1002,14 +1068,21 @@ async function launchFailure($: EngineInterface, autopilotHome: string, key: str
 }
 
 async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{ snap: LiveSnapshot; counts: Counts | null; acceptance: string | null }> {
-  durableOpenCards = []
-  durableAwaiting = []
+  const next: { open: DecideCard[]; awaiting: typeof durableAwaiting; storeRead: boolean } = { open: [], awaiting: [], storeRead: false }
+  const result = await buildSnapshotInto($, nowMs, t, next)
+  durableOpenCards = next.open
+  durableAwaiting = next.awaiting
+  durableStoreKnown = next.storeRead
+  return result
+}
+
+async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: { open: DecideCard[]; awaiting: typeof durableAwaiting; storeRead: boolean }): Promise<{ snap: LiveSnapshot; counts: Counts | null; acceptance: string | null }> {
   const none = (snap: LiveSnapshot) => ({ snap, counts: null, acceptance: null })
   const STATE_TEXT = stateText(t)
   const home = await $.env.get('HOME')
-  if (!home) { durableOpenCards = []; durableAwaiting = []; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
+  if (!home) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
   const pointerText = await readText($, home + '/.autopilot/live-pointer.json')
-  if (pointerText === null) return none(plain('no-pointer', STATE_TEXT.noPointer))
+  if (pointerText === null) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
   const parsed = parseJson(pointerText)
   if (!parsed.ok || !isObject(parsed.value) || parsed.value.schema !== POINTER_SCHEMA || typeof parsed.value.live_base !== 'string' || !parsed.value.live_base) {
     return none(plain('unreadable', STATE_TEXT.unreadable))
@@ -1025,8 +1098,7 @@ async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{
   const scope = await resolveScope($, autopilotHome, liveBase, sid, nowMs)
   if (scope === null) {
     const wt = await orphanResidueCount($)
-    durableOpenCards = []
-    durableAwaiting = []
+    next.storeRead = true
     return none(plain('no-project', wt > 0 ? STATE_TEXT.noProjectWt(wt) : STATE_TEXT.noProject))
   }
 
@@ -1147,8 +1219,11 @@ async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{
     if (markerRoot !== null) commonDir = await commonDirAt($, markerRoot)
   }
   const durable = await readDurableDecisions($, commonDir, scope.key, identity, nowMs)
-  durableOpenCards = durable.open.flatMap(d => { const c = liveToDecideCard(d); return c === null ? [] : [c] })
-  durableAwaiting = durable.awaiting
+  if (durable.failed !== true) {
+    next.storeRead = true
+    next.open = durable.open.flatMap(d => { const c = liveToDecideCard(d); return c === null ? [] : [c] })
+    next.awaiting = durable.awaiting
+  }
   const dismissed = (await read($, DECIDE).catch(() => NO_DECIDE)).dismissed ?? {}
   const baseDecisions = jobModel === null || !jobModel.needs_decision ? [] : jobModel.decisions
   const mergedPending = mergeDurableDecisions(baseDecisions, durable, dismissed)
@@ -1469,7 +1544,7 @@ async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[num
   return r.stdout
 }
 
-async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[] }> {
+async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[]; failed?: boolean }> {
   if (commonDir === null) return { open: [], closedIds: new Set(), awaiting: [] }
   const dir = commonDir + '/autopilot/decisions'
   let names: string[] = []
@@ -1480,7 +1555,7 @@ async function readDurableDecisions($: EngineInterface, commonDir: string | null
       .sort()
       .slice(0, MAX_PATH_FILES)
   } catch (_e) {
-    return { open: [], closedIds: new Set(), awaiting: [] }
+    return { open: [], closedIds: new Set(), awaiting: [], failed: true }
   }
   const texts: string[] = []
   for (const name of names) {
@@ -1895,6 +1970,7 @@ async function panePagePress($: EngineInterface, id: PageId): Promise<void> {
   // tab of the page left (4 → tab:review). Back on 待決, Down then lands on tab:spend, three tabs away, which v74TabStep reads as the wrap (Up).
   // Put the ring on the page's own tab, as armNote does for the note.
   if (v74Open && (id === 'decide' || id === 'todo')) void ringToTab($, id)
+  void saveNav($)
 }
 async function renderLater($: EngineInterface): Promise<void> {
   await Promise.resolve()
@@ -1913,12 +1989,14 @@ async function paneTabPress($: EngineInterface, t: PaneTab, legacy = false): Pro
     if (t === paneTab) {
       markPaneClosed()
       try { await $.ui.close({ id: PANE_ID }) } catch (_e) { /* already closed */ }
+      void saveNav($)
       return
     }
     paneTab = t
     panePage = pageOfTab(t)
     decideLocal = { ...decideLocal, textMode: false, textBuf: '', armed: false }
     $.ui.invalidate('ui.render')
+    void saveNav($)
     return
   }
   return panePagePress($, pageOfTab(t))
@@ -1934,6 +2012,7 @@ const bodyCut = (page: string): boolean => SCROLL_PAGES.has(page) && bodyWin.pag
 function scrollBody($: EngineInterface, by: number): boolean {
   if (!SCROLL_PAGES.has(panePage) || bodyWin.page !== panePage || bodyWin.max <= 0 || by === 0) return false
   pageScroll[panePage] = Math.min(bodyWin.max, Math.max(0, bodyWin.from + by))
+  void saveNav($)
   void $.ui.invalidate('ui.render')
   return true
 }
@@ -2117,6 +2196,7 @@ export async function frameKey($: EngineInterface, k: KeyAction): Promise<void> 
   const run = frameKeyChain.then(() => frameKeyBody($, k))
   frameKeyChain = run.then(() => undefined, () => undefined)
   await run
+  void saveNav($)
 }
 async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
   const cursorBefore = decideLocal.cursor
@@ -2173,6 +2253,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const nowMs = await $.clock.now()
       const st = await read($, DECIDE)
       const v74 = await v74CtxOf($, true)
+      if (k.kind === 'text_save' && (!decideLocal.textMode || (cursorCardId !== null && v74.decide?.[decideLocal.cursor]?.id !== cursorCardId))) return
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
       const compactCollapsed = decideMaxRows < DECIDE_COMPACT_MAX_ROWS && decideLocal.compactExpanded !== true
@@ -2186,8 +2267,13 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       }
       const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, t: tr, nowMs, v74 }
       const prevStyle = decideLocal.style ?? 'D'
+      const cursorAtReduce = decideLocal.cursor
       const r = decideReduce({ ...st, ...decideLocal }, k, ctx, nowMs)
       decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded }
+      if (v74.decide !== null && decideLocal.cursor !== cursorAtReduce) {
+        const anchored = v74.decide[decideLocal.cursor]
+        cursorCardId = anchored === undefined ? null : anchored.id
+      }
       if ((r.nav.style ?? 'D') !== prevStyle) void $.store.set('decide.style', r.nav.style ?? 'D').catch(() => undefined)
       if (k.kind === 'style' || k.kind === 'expand' || k.kind === 'move' || k.kind === 'cursor' || k.kind === 'prev' || k.kind === 'next') pendingScroll.detail.offset = 0
       if (k.kind === 'cursor') {
@@ -2299,6 +2385,7 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
     // a press never takes the session down
   }
   void $.ui.invalidate('ui.render')
+  void saveNav($)
 }
 
 // Fleet 01M8W0SR37: /reload-plugins re-runs `register` but not `session.start`, so the live mod's
@@ -2328,6 +2415,7 @@ export async function sessionStart($: EngineInterface): Promise<void> {
 // the live mod's session start. A function of its own because Claude Code refuses a second matcher-less `session.start` hook in one plugin: the composed module
 // (mods/register.ts) registers the one hook and calls this and the viewer's start; the live mod's own tests use `register` below, which hooks it alone.
 export async function startLive($: EngineInterface): Promise<void> {
+  navRestored = false
   await readTerminalColour($)
   try {
     await $.command.register({ name: 'live-pane', description: 'Open the Autopilot side pane (it is never opened on its own)' })
@@ -2336,6 +2424,13 @@ export async function startLive($: EngineInterface): Promise<void> {
   }
   paneTab = 'now'
   panePage = 'now'
+  cursorCardId = null
+  durableOpenCards = []
+  durableAwaiting = []
+  durableStoreKnown = false
+  anchorSeenInFleet = null
+  for (const key of Object.keys(pageScroll)) delete pageScroll[key]
+  Object.assign(decideScroll, newScroll())
   bandLegacy = null
   bandWide = false // a new session measures its own size; a carried-over true would skip the wide host-Pane open
   wideHostOpen = false
@@ -2354,6 +2449,34 @@ export async function startLive($: EngineInterface): Promise<void> {
   const savedStyle = await $.store.get('decide.style').catch(() => undefined)
   decideLocal = { cursor: NO_NAV.cursor, folded: NO_NAV.folded, textMode: NO_NAV.textMode, textBuf: NO_NAV.textBuf, opt: NO_NAV.opt, style: savedStyle === 'C' ? 'C' : 'D', bgOpen: false, compactExpanded: false }
   Object.assign(pendingScroll, { list: newScroll(), detail: newScroll(), cursor: '' })
+  const navRaw = await $.store.get('live.nav:' + (await $.session.cwd())).catch(() => undefined)
+  const savedNav = parseSavedNav(navRaw)
+  if (savedNav !== null) {
+    panePage = savedNav.panePage as PageId
+    paneTab = savedNav.paneTab as PaneTab
+    cursorCardId = savedNav.cursorCardId
+    decideLocal = {
+      ...decideLocal,
+      cursor: savedNav.decide.cursor,
+      folded: savedNav.decide.folded,
+      textMode: savedNav.decide.textMode,
+      textBuf: savedNav.decide.textBuf,
+      opt: savedNav.decide.opt as typeof decideLocal.opt,
+      bgOpen: savedNav.decide.bgOpen,
+      compactExpanded: savedNav.decide.compactExpanded,
+      ...(savedNav.decide.detailOffset === undefined ? {} : { detailOffset: savedNav.decide.detailOffset }),
+    }
+    pageView = savedNav.pageView
+    for (const key of Object.keys(savedNav.pageScroll)) pageScroll[key] = savedNav.pageScroll[key]
+    Object.assign(pendingScroll.list, savedNav.pendingList)
+    Object.assign(pendingScroll.detail, savedNav.pendingDetail)
+    pendingScroll.cursor = savedNav.pendingCursor
+    Object.assign(decideScroll, savedNav.decideScroll)
+    bandExpand = initialBandExpand(panePage)
+    if (v74Open) bandExpand = { ...bandExpand, expanded: true }
+  }
+  navWritten = JSON.stringify(navSnapshot())
+  navRestored = true
   resetNoteInputs()
   consoleReadMs = -Infinity
   consoleFeed = makeConsoleFeed(undefined, undefined, consoleIngestFrom)
@@ -3300,7 +3423,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await read($, STEPS)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree
@@ -3310,6 +3433,7 @@ const pendingScroll = { list: newScroll(), detail: newScroll(), cursor: '' }
 function scrollPendingPane($: EngineInterface, by: number, queue = false): void {
   const model = queue ? pendingScroll.list : pendingScroll.detail
   applyScroll(model, { by, contentRows: 0 })
+  void saveNav($)
   void $.ui.invalidate('ui.render')
 }
 const decideScroll = newScroll()

@@ -167,13 +167,18 @@ test('pm-terminal-call-guard read-back joins an existing problem', () => {
   }, env, { showTask: () => ({ ok: false }) });
   assert.ok(idOnly && idOnly.length === 1);
 
-  readback.recordCred('sid1', TASK26, 'v1', env);
-  const passed = guard.decide({
+  const task = { id: TASK26, state: 'running' };
+  readback.recordCred('sid1', TASK26, readback.version(task), env);
+  const accepted = {
     session_id: 'sid1',
     tool_name: 'mcp__fleet__task_cancel',
     tool_input: { task_id: TASK26, note: '殘餘: done_elsewhere:evidence' },
-  }, env, { showTask: () => ({ ok: false }) });
-  assert.equal(passed, null);
+  };
+  assert.equal(guard.decide(accepted, env, { showTask: () => ({ ok: true, task }) }), null);
+  // M2: a held credential no longer passes when the live show fails; it refuses.
+  const unreadable = guard.decide(accepted, env, { showTask: () => ({ ok: false }) });
+  assert.ok(unreadable && unreadable.length === 1);
+  assert.match(unreadable[0], /fleet task show 失敗/);
 
   const noteOnly = runNode(script, JSON.stringify({
     session_id: 'sid1',

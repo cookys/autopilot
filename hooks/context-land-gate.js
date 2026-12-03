@@ -8,13 +8,8 @@
  *   - handoff older than the fire (or missing): PM first attempts a scripted snapshot; otherwise blocks
  *     the stop, reason = run /handoff. At most 2 blocks
  *     per tier fire; the 3rd stop is allowed and one audit line is appended to the state (`landAudit`).
- *   - handoff written after the fire: the first Stop after it blocks once more:
- *     - PM seat (`pm--claude`) or unresolvable fleet seat: tells the model to relay one copyable line to the
- *       operator (`read <path> 接續`, plugin can be updated and the session restarted).
- *     - Any other resolved fleet seat, T2 only: allowed silently, no restart ticket.
- *     - Any other resolved fleet seat, T3: dispatches one ops task to hangar (`fleet dispatch`) — or to
- *       `ops--claude` when the seat itself is `hangar--claude` — and tells the model not to relay to the
- *       operator; falls back to the operator relay if dispatch fails.
+ *   - handoff written after the fire (any tier, any seat): mark the fires done and return. No stdout,
+ *     no fleet call, no restart line. Restart prompts belong to the plugin/harness update flow, not this hook.
  *     Every later stop is allowed.
  * Seat store check (P2): a session whose fleet address resolves is judged on `scripts/lib/handoff-note-validate.js`
  * gateStatus (LATEST_WITH_NOTE is a freshly written, schema-valid model section, not older than the last open_ids
@@ -35,7 +30,6 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { readContextBudget } = require('../scripts/lib/config-path.js');
 const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
-const { ownerAddress } = require('../scripts/lib/fleet-task.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat } = require('./context-budget-lib.js');
 const { gateHint } = require('./lib/gate-hint.js');
@@ -44,9 +38,6 @@ const { gateStatus } = require('../scripts/lib/handoff-note-validate.js');
 const MAX_BLOCKS = 2;
 const NOTE_MAX_BLOCKS = 3; // seat store path: three blocks, then the gate writes a `model_note: missing` handoff and lets go
 const TIERS = ['t3', 't2']; // highest first
-const HANGAR_MEMBER = 'hangar--claude';
-const OPS_MEMBER = 'ops--claude';
-const DISPATCH_TIMEOUT_MS = 20000;
 
 function mtimeMs(p) {
   try { return fs.statSync(p).mtimeMs; } catch { return null; }
@@ -72,62 +63,6 @@ function block(reason) {
   process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
 }
 
-function parseTaskId(stdout) {
-  const raw = String(stdout || '').trim();
-  if (!raw) return '';
-  try {
-    const j = JSON.parse(raw);
-    const id = (j && (j.id || j.task_id || (j.task && j.task.id))) || '';
-    if (typeof id === 'string' && id.trim()) return id.trim();
-  } catch { /* not JSON */ }
-  const m = raw.match(/\b(01[0-9A-Z]{24})\b/);
-  return m ? m[1] : '';
-}
-
-// The dispatch target is read from the fleet directory (`fleet peers --json`), never hardcoded: the courier of a member
-// moves (hangar and ops left openclaw for cookys-ctl). Override: env var holding a full address. A live member wins over
-// an offline one; no match returns null and the caller falls back to the operator relay.
-function resolvePeerAddress(member, envName, fleetBin, env) {
-  if (process.env[envName]) return process.env[envName];
-  const r = spawnSync(fleetBin, ['peers', '--json'], { encoding: 'utf8', timeout: DISPATCH_TIMEOUT_MS, env });
-  if (r.error || r.status !== 0) return null;
-  let members;
-  try { members = JSON.parse(r.stdout).members; } catch { return null; }
-  if (!Array.isArray(members)) return null;
-  const hits = members.filter((m) => m && m.member === member && m.namespace && m.courier);
-  const best = hits.find((m) => m.state === 'live') || hits[0];
-  return best ? `${best.namespace}/${best.courier}/${best.member}` : null;
-}
-
-function dispatchHangarRestart(sid, landed) {
-  const selfAddr = ownerAddress() || String(process.env.AUTOPILOT_FLEET_ADDRESS || '').replace(/@.*$/, '').trim() || '未知';
-  const member = selfAddr.includes('/') ? selfAddr.slice(selfAddr.lastIndexOf('/') + 1) : selfAddr;
-  const isHangarSelf = member === HANGAR_MEMBER;
-  const targetLabel = isHangarSelf ? 'ops' : 'hangar';
-  const fleetBin = require('../scripts/lib/fleet-task.js').bin(process.env);
-  const target = isHangarSelf
-    ? resolvePeerAddress(OPS_MEMBER, 'AUTOPILOT_OPS_ADDRESS', fleetBin, process.env)
-    : resolvePeerAddress(HANGAR_MEMBER, 'AUTOPILOT_HANGAR_ADDRESS', fleetBin, process.env);
-  if (!target) return { ok: false, targetLabel, error: `${isHangarSelf ? OPS_MEMBER : HANGAR_MEMBER} not found in the fleet directory` };
-  const text = `席位 ${selfAddr}（session ${sid}）已完成 handoff（${landed}）。plugin 可以更新、session 可以重啟；重啟後請對該席貼：read ${landed} 接續`;
-  const env = { ...process.env };
-  delete env.FLEET_AS_CLI;
-  delete env.FLEET_FYI;
-  const r = spawnSync(
-    fleetBin,
-    ['dispatch', target, '--size', 'XS', '--kind', 'ops', '--class', 'chat', '--priority', 'P3', '--priority-reason', 'seat restart request', text],
-    { encoding: 'utf8', timeout: DISPATCH_TIMEOUT_MS, env }
-  );
-  if (r.error) {
-    return { ok: false, targetLabel, error: r.error.code === 'ENOENT' ? 'no fleet binary' : r.error.message };
-  }
-  if (r.status !== 0) {
-    const firstErr = String(r.stderr || '').trim().split('\n')[0] || 'no output';
-    return { ok: false, targetLabel, error: `fleet dispatch exit ${r.status}: ${firstErr}` };
-  }
-  return { ok: true, targetLabel, taskId: parseTaskId(r.stdout) };
-}
-
 function main() {
   const cfg = readContextBudget();
   if (cfg.mode === 'off') return;
@@ -148,7 +83,7 @@ function main() {
     if (!fires || typeof fires !== 'object') return;
     // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
     // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
-    // seat at 21% writing a handoff) is dropped: no block, no restart dispatch.
+    // seat at 21% writing a handoff) is dropped: no block.
     const ctxNow = Number.isFinite(st.lastContext) ? st.lastContext : 0;
     let dropped = false;
     for (const t of TIERS) {
@@ -179,28 +114,13 @@ function main() {
       }
     }
 
-    const hardBlock = cfg.t2HardBlock === true && Object.hasOwn(cfg.t2PctBySeat || {}, resolveFleetSeat(payload));
     if (landed) {
       for (const t of pending) fires[t].done = true;
       fs.writeFileSync(stateFile, JSON.stringify(st));
-      const seat = resolveFleetSeat(payload);
-      // T2 only asks for the handoff; a restart ticket is dispatched at T3 (near the window) alone.
-      if (seat && seat !== 'pm' && !pending.includes('t3')) return;
-      const operatorMsg = `handoff 已寫好。請把下面這行原樣轉給操作員，並告訴他：plugin 可以更新、session 可以重啟了。\nread ${landed} 接續`;
-      const operatorHint = gateHint('把上面一行原樣轉給操作員，然後再結束 turn', 'autopilot:handoff');
-      if (seat && seat !== 'pm') {
-        const res = dispatchHangarRestart(sid, landed);
-        if (res.ok) {
-          const taskLabel = res.taskId ? `task ${res.taskId}` : 'task';
-          block(`handoff 已寫好，已自動派單給 ${res.targetLabel} 重啟（${taskLabel}），你不必再通知任何人，可以結束 turn。${gateHint('不必再通知任何人，直接結束 turn', 'autopilot:handoff')}`);
-          return;
-        }
-        block(`${operatorMsg}\n（自動派單給 ${res.targetLabel || 'hangar'} 失敗：${res.error}）${operatorHint}`);
-        return;
-      }
-      block(operatorMsg + operatorHint);
       return;
     }
+
+    const hardBlock = cfg.t2HardBlock === true && Object.hasOwn(cfg.t2PctBySeat || {}, resolveFleetSeat(payload));
 
     if (!gate && resolveFleetSeat(payload) === 'pm') {
       const result = spawnSync(process.execPath, [path.join(__dirname, '../scripts/pm-handoff-write.js'), '--sid', sid],

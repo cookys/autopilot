@@ -72,7 +72,22 @@ function version(task) {
     due: task.next_evidence_due, done_when: task.done_when, open,
     comments: (task.comments || []).map((c) => c.id),
   };
+  // A non-null degraded_reason is a new version, so a credential taken before the degradation no longer matches.
+  if (task.degraded_reason != null) pick.degraded_reason = task.degraded_reason;
   return crypto.createHash('sha256').update(JSON.stringify(pick)).digest('hex').slice(0, 16);
+}
+
+// Non-null degraded_reason: the show payload is not a read. Empty string is still non-null.
+function degradedWhy(task) {
+  if (!task || task.degraded_reason == null) return '';
+  return `降級未讀：${task.degraded_reason}`;
+}
+
+// Every comment whose text starts with one of these, system authors included. Full text, no length cap.
+function extendTexts(comments) {
+  return (comments || [])
+    .filter((c) => /^\[extend:(?:ask|scope-add)\]/.test(String(c && c.text || '')))
+    .map((c) => String(c.text));
 }
 
 function summarize(task) {
@@ -88,13 +103,20 @@ function summarize(task) {
     `done_when: ${task.done_when ? `${task.done_when.checked}/${task.done_when.total}` : '（無）'}${open.length ? ` 未勾：${open.map((i) => i.text || i.id || JSON.stringify(i)).join('；')}` : ''}`,
     `最近 ${last3.length} 則非系統留言（全 ${human.length} 則）：`,
     ...last3.map((c) => `- ${c.id}：${String(c.text || '').replace(/\n/g, ' ')}`),
-    `version: ${version(task)}`,
   ];
+  const extend = extendTexts(task.comments);
+  if (extend.length) {
+    lines.push(`延長請求全文（${extend.length} 則，不截斷）：`);
+    lines.push(...extend);
+  }
+  lines.push(`version: ${version(task)}`);
   return lines.join('\n');
 }
 
-function showTask(id, { run = spawnSync, env = process.env } = {}) {
-  const r = run('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout: 20000, env });
+// Default 20s for the CLI. The terminal-call guard passes about 3.5s so this returns before the hook's 5s cap.
+// 16 MiB: Node's 1 MiB spawn default truncates a task whose extend comments exceed it.
+function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = {}) {
+  const r = run('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 });
   if (r.status !== 0) return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}` };
   try {
     const task = JSON.parse(r.stdout);
@@ -103,4 +125,4 @@ function showTask(id, { run = spawnSync, env = process.env } = {}) {
   } catch (e) { return { ok: false, why: `bad json: ${e.message}` }; }
 }
 
-module.exports = { MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, sessionKey };
+module.exports = { MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, sessionKey, degradedWhy };

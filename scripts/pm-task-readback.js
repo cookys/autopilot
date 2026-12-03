@@ -28,6 +28,8 @@ function main(argv, deps = {}) {
   for (const id of ids) {
     const r = (deps.showTask || rb.showTask)(id);
     if (!r.ok) { failed.push(`${id}（${r.why}）`); continue; }
+    const degraded = rb.degradedWhy(r.task);
+    if (degraded) { failed.push(`${id}（${degraded}）`); continue; }
     process.stdout.write(`${rb.summarize(r.task)}\n\n`);
     rb.recordCred(sid, id, rb.version(r.task));
   }

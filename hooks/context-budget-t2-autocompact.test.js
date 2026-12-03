@@ -103,7 +103,7 @@ function cleanEnv(sb, configFile, extraEnv) {
   };
 }
 
-test('(a) PM seat triggers T2 at 36%, non-PM seat below 45% does not trigger', () => {
+test('(a) t2_pct_by_seat does not set T2: 360k on a 1M window fires for neither seat', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({
@@ -124,18 +124,18 @@ test('(a) PM seat triggers T2 at 36%, non-PM seat below 45% does not trigger', (
       encoding: 'utf8',
       env: cleanEnv(sb, configFile, { AUTOPILOT_FLEET_ADDRESS: 'cookys/openclaw/pm--claude' }),
     });
-    assert.strictEqual(pmRes.status, 2);
+    assert.strictEqual(pmRes.status, 0, pmRes.stderr);
 
     const otherRes = spawnSync(process.execPath, [BUDGET_HOOK], {
       input: JSON.stringify({ transcript_path: transcript, session_id: `${sid}-other` }),
       encoding: 'utf8',
       env: cleanEnv(sb, configFile, { AUTOPILOT_FLEET_ADDRESS: 'cookys/openclaw/worker--claude' }),
     });
-    assert.strictEqual(otherRes.status, 0);
+    assert.strictEqual(otherRes.status, 0, otherRes.stderr);
   });
 });
 
-test('(b) & (c) PM hard block keeps blocking past 2 Stops until the handoff is written, then relays once', () => {
+test('(b) & (c) PM hard block keeps blocking past 2 Stops until the handoff is written, then stays silent', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({ context_budget: { t2_hard_block: true } }));
@@ -163,9 +163,9 @@ test('(b) & (c) PM hard block keeps blocking past 2 Stops until the handoff is w
 
     fs.mkdirSync(handoffDir, { recursive: true });
     fs.writeFileSync(path.join(handoffDir, `${sid}.md`), '# handoff\n');
-    const relay = JSON.parse(runGate().stdout.trim());
-    assert.strictEqual(relay.decision, 'block');
-    assert.match(relay.reason, /handoff 已寫好/);
+    const landed = runGate();
+    assert.strictEqual(landed.status, 0);
+    assert.strictEqual(landed.stdout.trim(), '', 'a landed handoff is silent: no restart line');
     assert.strictEqual(runGate().stdout.trim(), '');
   });
 });

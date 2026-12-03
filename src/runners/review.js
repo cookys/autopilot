@@ -333,6 +333,16 @@ function prepareReviewLaunch(args, options = {}) {
       blindCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-review-blind-'));
       fs.chmodSync(blindCwd, 0o700);
       launchArgs = [...args];
+      // Packet identity: pass a full lowercase commit id through as --head-sha. A ref name
+      // is not echoed. A caller-supplied --head-sha wins. launchArgs is a copy of args.
+      if (options.packet && typeof options.packet === 'object' && !Array.isArray(options.packet)) {
+        const candidateSha = options.packet.candidateSha;
+        if (typeof candidateSha === 'string'
+            && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(candidateSha)
+            && !launchArgs.includes('--head-sha')) {
+          launchArgs.push('--head-sha', candidateSha);
+        }
+      }
       if (options.sharedPacket && typeof options.sharedPacket === 'object') {
         const diffIndex = launchArgs.indexOf('--diff-file');
         const specIndex = launchArgs.indexOf('--spec-file');

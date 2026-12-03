@@ -8,6 +8,7 @@
  * blocking branch, (c) a net-new automatic action call, (d) any change to the config file itself (even one deleted line).
  * Then the merge needs `Plan: <repo>:<path>@<sha>#<id>` and a receipt (lineage + per-file path/mode/before/after blob),
  * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
+ * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
  * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
  */
 const fs = require('fs');
@@ -214,8 +215,13 @@ function judge({ root, base, tip, cfg, det, files, result, ...opts }, env) {
   if (fixOf && !planRaw) {
     checkFixOf(fixOf, root, env);
     const urgent = det.kinds.b.length + det.kinds.c.length + det.kinds.d.length > 0;
+    const ruling = trailer(msg, 'PM-Cap-Ruling');
+    const base = { ...result, result: 'pass', reason: 'fix_of', fix_of: fixOf, urgent };
+    if (ruling && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ruling)) {
+      return { ...base, review_ticket: 'skipped_pm_cap_ruling', pm_cap_ruling: ruling };
+    }
     const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${tip}` });
-    return { ...result, result: 'pass', reason: 'fix_of', fix_of: fixOf, urgent, review_ticket: ticket };
+    return { ...base, review_ticket: ticket };
   }
   if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
   if (/^plan-first$/i.test(planRaw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');
@@ -266,7 +272,9 @@ function run(flags, env = process.env) {
     }
   }
   try {
-    stopLib.appendRow(stopLib.auditPath(env), { at: new Date().toISOString(), gate: GATE, verdict: res.result === 'block' ? 'block' : 'pass', reason: res.reason, result: res.result, files: res.files || [], kinds: res.kinds || {}, tip: opts.tip });
+    const row = { at: new Date().toISOString(), gate: GATE, verdict: res.result === 'block' ? 'block' : 'pass', reason: res.reason, result: res.result, files: res.files || [], kinds: res.kinds || {}, tip: opts.tip };
+    if (res.pm_cap_ruling) row.pm_cap_ruling = res.pm_cap_ruling;
+    stopLib.appendRow(stopLib.auditPath(env), row);
   } catch (e) { stopLib.notifyPatrol(env, GATE, `audit_write_failed: ${e.message}`); }
   process.stdout.write(`${JSON.stringify(res)}\n`);
   if (res.result === 'block') process.stderr.write(`${GATE}: blocked (${res.reason}) ${res.detail || ''}\n`);

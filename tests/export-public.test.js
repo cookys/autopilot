@@ -32,6 +32,13 @@ function fixture() {
     'tests/t.test.js': 't', 'evals/e.json': 'e', 'evidence/x.md': 'x', 'project/p.md': 'p', '.claude/settings.json': '{}',
     'hooks/tests/ht.sh': 'ht', 'skills/a/fixtures/f.txt': 'f', 'skills/a/run.jsonl': 'j', 'scripts/.env': 'SECRET=1',
     'docs/plans/private.md': 'priv', 'unlisted.txt': 'u', 'CLAUDE.md': 'cm',
+    // ruled not exported
+    '.hippo/r.md': 'h', '.qc/v.json': '{}', 'tools/t.js': 't', 'skill-creator-workspace/s.json': '{}', 'website/index.md': 'w',
+    'AGENTS.md': 'am', '.mailmap': 'mm', '.github/workflows/w.yml': 'w', 'docs/mission-x.json': '{}',
+    // ruled exported
+    '.githooks/pre-commit': 'p', 'config/c.json': '{}', 'docs/README.md': 'dr', 'docs/assets/a.svg': 'a',
+    'docs/metrics/m.json': '{}', 'docs/scripts-inventory.md': 'si', 'tsconfig.json': '{}', '.gitignore': 'nothing-here',
+    '.gitattributes': '', 'settings.example.json': '{}',
   };
   fs.mkdirSync(repo, { recursive: true });
   const g = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe' });
@@ -50,8 +57,9 @@ function fixture() {
   return { root, repo };
 }
 
-const ALLOWED = ['CHANGELOG.md', 'LICENSE', 'README.md', 'docs/dev/d.md', 'docs/guide/g.md', 'docs/guide/skills-link',
-  'hooks/h.sh', 'plugin.json', 'skills/a/SKILL.md'];
+const ALLOWED = ['.gitattributes', '.githooks/pre-commit', '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'config/c.json',
+  'docs/README.md', 'docs/assets/a.svg', 'docs/dev/d.md', 'docs/guide/g.md', 'docs/guide/skills-link', 'docs/metrics/m.json',
+  'docs/scripts-inventory.md', 'hooks/h.sh', 'plugin.json', 'settings.example.json', 'skills/a/SKILL.md', 'tsconfig.json'].sort();
 
 test('write: allowlisted tracked files appear, nothing else does (negative control)', () => {
   const { root, repo } = fixture();
@@ -62,7 +70,8 @@ test('write: allowlisted tracked files appear, nothing else does (negative contr
   // negative control: tracked-but-not-allowlisted and untracked files are absent
   for (const bad of ['tests/t.test.js', 'evals/e.json', 'evidence/x.md', 'project/p.md', '.claude/settings.json',
     'hooks/tests/ht.sh', 'skills/a/fixtures/f.txt', 'skills/a/run.jsonl', 'scripts/.env', 'docs/plans/private.md',
-    'unlisted.txt', 'CLAUDE.md', 'skills/a/untracked.md', 'README-untracked.md']) {
+    'unlisted.txt', 'CLAUDE.md', '.hippo/r.md', '.qc/v.json', 'tools/t.js', 'skill-creator-workspace/s.json',
+    'website/index.md', 'AGENTS.md', '.mailmap', '.github/workflows/w.yml', 'docs/mission-x.json', 'skills/a/untracked.md', 'README-untracked.md']) {
     assert.ok(!fs.existsSync(path.join(target, bad)), `${bad} must not be exported`);
   }
   assert.equal(fs.readlinkSync(path.join(target, 'docs/guide/skills-link')), '../../skills');
@@ -118,7 +127,9 @@ test('--strict fails on unregistered top-level paths', () => {
   const { root, repo } = fixture();
   const r = run([path.join(root, 'out'), '--strict', '--repo', repo]);
   assert.equal(r.code, 1);
-  assert.match(r.out, /unregistered top-level.*unlisted\.txt|unregistered top-level.*docs\(1\)/);
+  // only the unruled path counts: ignored entries are 'excluded', not 'unregistered'
+  assert.match(r.out, /unregistered: 1\n/);
+  assert.match(r.out, /unregistered top-level \(not exported\): unlisted\.txt\(1\)$/m);
 });
 
 test('a symlink leaving the allowlist fails the export', () => {
@@ -131,4 +142,96 @@ test('a symlink leaving the allowlist fails the export', () => {
   assert.equal(r.code, 1);
   assert.match(r.err, /leaves the allowlist/);
   assert.ok(!fs.existsSync(target));
+});
+
+function commitExtra(repo, files) {
+  for (const [p, c] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(repo, p)), { recursive: true });
+    fs.writeFileSync(path.join(repo, p), c);
+  }
+  execFileSync('git', ['-C', repo, 'add', '-A']);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'extra']);
+}
+
+test('*.test.* files at several depths are absent from a written export', () => {
+  const { root, repo } = fixture();
+  const extras = [
+    'skills/a/a.test.js',
+    'skills/a/nested/x.test.sh',
+    'hooks/y.test.ts',
+    'mods/deep/dir/z.test.mjs',
+    'mods/tux/index.js',
+    'mods/live/run-tests.sh',
+  ];
+  commitExtra(repo, Object.fromEntries(extras.map((p) => [p, 'x'])));
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  for (const p of extras) assert.ok(!fs.existsSync(path.join(target, p)), `${p} must not be exported`);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/SKILL.md')));
+});
+
+test('a require of an excluded *.test.js aborts before writing', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'module.exports = 1;\n',
+    'skills/a/uses.js': "const t = require('./a.test.js');\n",
+  });
+  const target = path.join(root, 'out');
+  for (const args of [[target, '--write', '--repo', repo], [target, '--repo', repo]]) {
+    const r = run(args);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.err + r.out, /broken reference \(test file\): skills\/a\/uses\.js -> skills\/a\/a\.test\.js/);
+    assert.ok(!fs.existsSync(target));
+  }
+});
+
+test('a require of an excluded non-test file is listed and the run still exits 0', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/uses-tool.js': "module.exports = require('../../tools/t.js');\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /dangling reference: skills\/a\/uses-tool\.js -> tools\/t\.js/);
+  assert.match(r.out, /dangling references: 1\n/);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/uses-tool.js')));
+  assert.ok(!fs.existsSync(path.join(target, 'tools/t.js')));
+});
+
+test('a commented-out require is not reported', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'module.exports = 1;\n',
+    'skills/a/commented.js': "// require('./a.test.js')\n/*\n * require('../../tools/t.js')\n */\nmodule.exports = 1;\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out + r.err, /broken reference/);
+  assert.doesNotMatch(r.out, /dangling reference: /);
+  assert.match(r.out, /dangling references: 0\n/);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.js')));
+});
+
+test('a require split across lines is still caught', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, { 'skills/a/a.test.js': 'x', 'skills/a/multi.js': "const r = /['\"]/;\nrequire(\n  './a.test.js'\n);\n" });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.err, /skills\/a\/multi\.js -> skills\/a\/a\.test\.js/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('references inside trailing comments, block comments and strings are ignored', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/inert.js': "const x = 1; // require('./a.test.js')\n/*\n require('./a.test.js') */\nconst s = \"require('./a.test.js')\";\nconst t = `import './a.test.js'`;\n",
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /dangling references: 0\n/);
 });

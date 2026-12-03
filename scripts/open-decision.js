@@ -30,6 +30,10 @@
  *                                        instead, the same as --awaiting-operator; an explicit --awaiting-operator wins. A decline answer stays open.)
  *   node scripts/open-decision.js close --id <id> --dispatched <task_id>   (pending_dispatch -> closed, once the caller really dispatched; the task is read with `fleet task show`: unreadable, not the full id, or cancelled -> exit 2, card unchanged)
  *   node scripts/open-decision.js close --id <id> --dispatched-msg <message_id>   (pending_dispatch -> closed, closed_via 'fleet_message', when delivered via plain fleet send)
+ *   node scripts/open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]
+ *                                       (before any card change, claim, or send: `python3 $PM_DECISION_GATE register --key card:<id>#<item> --disposition <value|execute>`.
+ *                                        The external script is the only judge of those values. Unset, missing, timeout, or any exit other than 0 refuses, exit 2, card unchanged.
+ *                                        Exit 0 on an already-closed card prints `registered <key>` and stops. Without --item nothing changes.)
  *   node scripts/open-decision.js done  --id <id> [--note <evidence>]      (ends awaiting_operator_action; on an open --kind remind card: the reminder is done; with required --note, ends pending_dispatch executed without a dispatch)
  *   node scripts/open-decision.js show  [--root-run-id <id>] [--all] [--json] [--cwd <dir>]    (lists every live card: open questions, awaiting_operator_action, pending_dispatch; --all: closed ones too)
  *   node scripts/open-decision.js show  --id <id> [--json]     (ONE card, closed or not)      list = show without --id
@@ -237,7 +241,7 @@ function usage(message, out = process.stderr) {
     + '       --category values: money（錢） identity（身分：操作員本人的登入、憑證、金鑰、scope） presence（到場） goal（改目標） public-release（對外） unbackable-loss（無備份的損失） authority（改授權）\n'
     + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
     + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
-    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js done --id <id> [--note <evidence>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated)\n');
+    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]   (close only; --disposition/--ref/--evidence need --item; registers card:<id>#<item> with $PM_DECISION_GATE before any card change, default disposition execute)\n       open-decision.js done --id <id> [--note <evidence>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated)\n');
   return 2;
 }
 
@@ -900,7 +904,7 @@ function takeFreeText(argv) {
 // BL cardtrail flags are lifted out like --kind/--target (parse()'s valued Set stays byte-identical to the frozen ask stub).
 // -> { rest, extra: { answer, executor, asker, 'awaiting-operator', 'reask-after', from, dispatched, 'dispatched-msg', title, note, 'operator-step', all, apply } } | { error }
 // operator-step is repeatable and may hold several steps separated by newlines. parse()'s valued Set stays untouched (frozen ask stub).
-const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none', 'scope', 'reversible', 'signals', 'not-covered-by'];
+const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none', 'scope', 'reversible', 'signals', 'not-covered-by', 'item', 'disposition', 'ref', 'evidence'];
 const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of'];
 const EXTRA_SWITCH = ['all', 'apply', 'irreversible', 'premise-inferred', 'panel-done', 'panel-dismiss', 'dry-run'];
 // M8 (plan 2026-12-02-mechanize-backlog-gates#M8): identity cards must say whether the question is already covered by C-442faf8d
@@ -1198,6 +1202,37 @@ function decideCardShapeError(args, ex, options) {
   return premiseShapeError(args, ex);
 }
 
+// close --item: the external gate is the only judge. Returns an exit code to stop, or null to keep closing.
+// A missing card is left to the existing not-found path (null, no gate call).
+function registerCloseItem(args, ex) {
+  const hit = findBest(args.cwd, args.id);
+  if (!hit) return null;
+  const script = process.env.PM_DECISION_GATE;
+  const key = `card:${args.id}#${ex.item}`;
+  const disposition = ex.disposition !== undefined ? ex.disposition : 'execute';
+  const refuse = (why, gateStderr) => {
+    process.stderr.write(`open-decision: decision gate refused: ${why}\n`);
+    if (gateStderr) process.stderr.write(gateStderr.endsWith('\n') ? gateStderr : `${gateStderr}\n`);
+    return 2;
+  };
+  if (!script) return refuse('PM_DECISION_GATE is unset');
+  if (!fs.existsSync(script)) return refuse(`script missing: ${script}`);
+  const gateArgs = [script, 'register', '--key', key, '--disposition', disposition];
+  if (ex.ref !== undefined) gateArgs.push('--ref', ex.ref);
+  if (ex.evidence !== undefined) gateArgs.push('--evidence', ex.evidence);
+  if (ex.dispatched !== undefined) gateArgs.push('--task', ex.dispatched);
+  if (ex['dispatched-msg'] !== undefined) gateArgs.push('--msg', ex['dispatched-msg']);
+  if (process.env.PM_DECISION_OPS_LOG) gateArgs.push('--ops-log', process.env.PM_DECISION_OPS_LOG);
+  const r = spawnSync('python3', gateArgs, { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' });
+  if (r.error) return refuse(r.error.code === 'ETIMEDOUT' ? 'timeout' : r.error.message, r.stderr);
+  if (r.status !== 0) return refuse(`exit ${r.status === null ? `signal ${r.signal}` : r.status}`, r.stderr);
+  if (isClosedEntry(hit.entry)) {
+    process.stdout.write(`registered ${key}\n`);
+    return 0;
+  }
+  return null;
+}
+
 function main(argv) {
   siblingCloseSearch = false;
   // Help only in the command slot or right after it; elsewhere `--help` may be a flag's value.
@@ -1251,6 +1286,11 @@ function main(argv) {
 
   const ex = args.extra;
   const stray = (names) => names.find((n) => ex[n] !== undefined);
+  if (cmd !== 'close') {
+    for (const name of ['item', 'disposition', 'ref', 'evidence']) {
+      if (ex[name] !== undefined) return usage(`--${name} is only a close argument`);
+    }
+  }
   if (cmd === 'show' || cmd === 'list') {
     if (cmd === 'list' && args.id !== undefined) return usage('list takes no --id (use `show --id <id>`)');
     const bad = stray(['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'operator-step', 'from', 'apply', 'dispatched', 'dispatched-msg', 'irreversible', 'from-request', 'note', 'category', 'since']);
@@ -1389,6 +1429,11 @@ function main(argv) {
     if (typeof args.id !== 'string' || !SAFE_ID.test(args.id)) return usage('close needs --id <id> (see `show`)');
     const bad = stray(['all', 'apply', 'from', 'irreversible', 'from-request', 'note']);
     if (bad) return usage(`--${bad} is not a close argument`);
+    if (ex.item === undefined && (ex.disposition !== undefined || ex.ref !== undefined || ex.evidence !== undefined)) return usage('--disposition, --ref and --evidence need --item');
+    if (ex.item !== undefined) {
+      const registered = registerCloseItem(args, ex);
+      if (registered !== null) return registered;
+    }
     if (ex.dispatched !== undefined || ex['dispatched-msg'] !== undefined) return markDispatched(args, ex);
     const panelAction = ex['panel-done'] === true ? 'panel_done' : ex['panel-dismiss'] === true ? 'panel_dismiss' : null;
     if (ex['panel-done'] === true && ex['panel-dismiss'] === true) return usage('--panel-done and --panel-dismiss are mutually exclusive');

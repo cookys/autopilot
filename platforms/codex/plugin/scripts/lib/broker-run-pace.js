@@ -6,8 +6,8 @@
  * 1. Real reading wins: when capacity.pace/1 has a fresh row with finite
  *    used_pct and expected_pct for the engine's pool (for kimi, reading
  *    freshness is judged by row seen_at within 24 h, never by reset_at or
- *    file mtime), `basis = "pace"` and `behind` is true iff status is
- *    `ALERT_behind` or `behind_early` (`isBehindPaceRow` from pace-reading.js).
+ *    file mtime), `basis = "pace"` and `behind` follows `isBehindPaceRow`
+ *    (`ALERT_behind`, `behind_early`, or fresh `WARN_behind` with slack >= 20).
  * 2. Daily-run proxy fallback: otherwise count today's completed runs (in the
  *    Asia/Taipei calendar day) from the published read-only broker audit TSV
  *    (`/srv/<runner>-broker/audit.tsv`, configured in routing-table.json

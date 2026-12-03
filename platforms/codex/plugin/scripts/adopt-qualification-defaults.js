@@ -101,8 +101,8 @@ const SCRIPT_DIR = __dirname;
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 
 // Sourced from the registry (plan 2026-08-28-consult-discuss-qualification.md
-// §2.6), not hand-listed: the capability namespace, which includes the two
-// qualification-seat-only roles `consult` and `discuss` alongside the
+// §2.6), not hand-listed: the capability namespace, which includes the
+// qualification-seat-only roles `consult`, `discuss`, and `plan_reviewer` alongside the
 // execution roles. Adoption is disclosure of qualification evidence, never an
 // execution-authority grant, so the wider namespace is the correct one here.
 const { CAPABILITY_ROLE_IDS } = require('../src/engine/roles');

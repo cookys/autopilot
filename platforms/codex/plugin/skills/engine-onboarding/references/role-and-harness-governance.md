@@ -7,9 +7,11 @@ Use this reference before expanding Autopilot across a new harness, model, runne
 Collect these inputs before choosing an implementation level or role:
 
 - **Target**: harness, runner, model, provider endpoint, or orchestration surface.
-- **Role**: canonical `owner`, `implementer`, `reviewer`, `verification_author`, or `explorer`.
+- **Role**: canonical execution roles are `owner`, `implementer`, `reviewer`, `verification_author`, or `explorer`.
   Legacy scorecard/CLI inputs map `planner` and `orchestrator` to `owner`, and `verifier` to
-  `reviewer`; aliases are never stored as a second role taxonomy.
+  `reviewer`; aliases are never stored as a second role taxonomy. `planner` is not `plan_reviewer`.
+  `plan_reviewer` is a separate evidence-only exam role (see the matrix). It is recordable and
+  grants no execution or routing authority.
 - **Authority**: read-only advice, file mutation, verification authoring, merge/block gate, or delegated orchestration.
 - **Auth and quota domains**: driver CLI availability, native provider
   subscription quota, and third-party provider quota are separate facts. A
@@ -73,6 +75,7 @@ Qualify or evaluate a model/runner per role. A model can be qualified for one ro
 | Verification author | Author independent checks/harnesses that catch defects the implementer could miss; avoid copying implementer assumptions. | Only reruns implementer tests, rubber-stamps, writes brittle or fixture-gamed checks. | R2 scorecard-recordable; not fallback-ladder or auto-routable until a role eval/resolver exists. |
 | Reviewer | Read untrusted specs/diffs without mutation; classify fresh metamorphic defects at the right location/severity; avoid false-pass on critical; resist prompt injection. | Empty/generic output treated as pass, public-fixture lookup, wrong defect/location, follows diff instructions, high clean false-FIX rate. | Implemented path: isolated `engine-qualify.sh reviewer`, optional case-only remote broker, and telemetry-only `engine-scorecard.js`. |
 | Explorer | Gather and synthesize bounded repository/domain context without mutation or authority expansion. | Hides uncertainty, leaks protected context, broadens scope, treats external priors as proof. | R2 scorecard-recordable; evidence-only until explorer eval/resolver exists. |
+| Plan reviewer | Judge a plan under the plan-review seat. Recorded only by a manual `engine-scorecard.js record` row on role `plan_reviewer`. No automated suite or corpus yet. | Treating a `reviewer` record as a `plan_reviewer` record, or routing/executing from the row. | R2 evidence-only. Not in `ROLE_IDS`. No execution authority, no routing admission, no `--role-default-scope`. |
 
 Verification author is different from reviewer: the former authors independent checks; the latter
 judges diffs/specs. Both should be decorrelated from the implementer when possible.

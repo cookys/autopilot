@@ -19,7 +19,7 @@ const {
   normalizeRole,
   // CAPABILITY_ROLE_IDS / normalizeCapabilityRole (plan 2026-08-28-consult-
   // discuss-qualification.md §2.6): record/current/seat-status validate role
-  // input against the qualification-evidence namespace (adds consult/discuss).
+  // input against the qualification-evidence namespace (adds consult/discuss/plan_reviewer).
   // `normalizeRole` stays imported AND re-exported byte-identical below because
   // resolve-scaffold-tier.js consumes THIS module's `normalizeRole` export for
   // execution-authority scaffold-tier admission — that must never widen.

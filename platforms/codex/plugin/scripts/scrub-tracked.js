@@ -11,8 +11,13 @@
  * and every _archive/ directory). Content is the working-tree bytes.
  *
  * Rewritten categories: home_path, tmp_claude_path, run_user_path, host,
- * private_ip, email. A registry (path, category) entry and a TREE_EXEMPT_FILES
- * sha256 pin (shared with leak-guard.js) are left as is.
+ * private_ip, email. A file is rewritten only when its path has an evidence or
+ * _archive directory segment, it is not a shell file (.sh/.bash/.zsh, or a
+ * first line that is a sh/bash/zsh shebang), and its mode is not executable.
+ * Every other file with those hits stays byte-identical and is counted as
+ * manual_code (files and lines only). Rewritable counts are exactly what
+ * --apply would change. A registry (path, category) entry and a
+ * TREE_EXEMPT_FILES sha256 pin (shared with leak-guard.js) are left as is.
  *
  * Reported as manual and never rewritten: secret, env_file, a hit inside a
  * symlink target, a hit in a tracked path name (including a binary file or a
@@ -91,6 +96,33 @@ function bucketOf(file) {
   return 'other';
 }
 
+function shellExtension(file) {
+  const base = file.slice(file.lastIndexOf('/') + 1);
+  return base.endsWith('.sh') || base.endsWith('.bash') || base.endsWith('.zsh');
+}
+
+function shellShebang(text) {
+  let line = text;
+  if (line.charCodeAt(0) === 0xfeff) line = line.slice(1);
+  const nl = line.indexOf('\n');
+  if (nl >= 0) line = line.slice(0, nl);
+  if (line.endsWith('\r')) line = line.slice(0, -1);
+  if (!line.startsWith('#!')) return false;
+  const parts = line.slice(2).trim().split(/\s+/);
+  const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
+  let name = baseName(parts[0] || '');
+  if (name === 'env') name = parts[1] ? baseName(parts[1]) : '';
+  return name === 'sh' || name === 'bash' || name === 'zsh';
+}
+
+function isHistoricalRecord(file, text, mode) {
+  const bucket = bucketOf(file);
+  if (bucket !== 'evidence' && bucket !== 'archive') return false;
+  if (shellExtension(file) || shellShebang(text)) return false;
+  if ((mode & 0o111) !== 0) return false;
+  return true;
+}
+
 function pathHasHit(file) {
   return patterns.findAll(file).length > 0;
 }
@@ -113,8 +145,14 @@ function emptyCounts() {
     byBucket,
     binary: 0,
     manual,
+    manualCode: { files: new Set(), lines: new Set() },
     locations: [],
   };
+}
+
+function addManualCode(counts, file, line) {
+  counts.manualCode.files.add(file);
+  counts.manualCode.lines.add(`${file}\0${line}`);
 }
 
 function addRewritable(counts, file, line, category) {
@@ -169,9 +207,10 @@ function writeAtomic(file, text, mode) {
   throw err;
 }
 
-function classifyText(counts, file, text, rewriteCats, canRewrite) {
+function classifyText(counts, file, text, rewriteCats, canRewrite, recordOk) {
   const hits = patterns.findAll(text);
   const seenLine = new Set();
+  const seenCodeLine = new Set();
   for (const h of hits) {
     if (leakExempt(counts, file, h.category)) continue;
     const line = lineNo(text, h.index);
@@ -179,7 +218,11 @@ function classifyText(counts, file, text, rewriteCats, canRewrite) {
       const k = `${h.category}\0${line}`;
       if (seenLine.has(k)) continue;
       seenLine.add(k);
-      addRewritable(counts, file, line, h.category);
+      if (recordOk) addRewritable(counts, file, line, h.category);
+      else if (!seenCodeLine.has(line)) {
+        seenCodeLine.add(line);
+        addManualCode(counts, file, line);
+      }
     } else addManual(counts, h.category, file, line);
   }
 }
@@ -226,7 +269,7 @@ function scanFile(counts, root, file, pinnedSha) {
       const sha = crypto.createHash('sha256').update(Buffer.from(target)).digest('hex');
       if (sha === pinnedSha) return;
     }
-    classifyText(counts, file, target, new Set(), false);
+    classifyText(counts, file, target, new Set(), false, false);
     return;
   }
   if (!st.isFile()) return;
@@ -248,10 +291,11 @@ function scanFile(counts, root, file, pinnedSha) {
   }
   const text = decKeep.decode(buf);
   const canRewrite = validUtf8 && !pathUnsafe && !envFile;
+  const recordOk = canRewrite && isHistoricalRecord(file, text, st.mode);
   const rewriteCats = new Set(REWRITABLE.filter((c) => !leakExempt(counts, file, c)));
   if (envFile && !leakExempt(counts, file, 'env_file')) addManual(counts, 'env_file', file, 0);
-  classifyText(counts, file, text, rewriteCats, canRewrite);
-  if (canRewrite && counts.files.has(file)) {
+  classifyText(counts, file, text, rewriteCats, canRewrite, recordOk);
+  if (recordOk && counts.files.has(file)) {
     counts.pending.push({ abs, file, text, mode: st.mode, rewriteCats });
   }
 }
@@ -270,6 +314,7 @@ function project(counts, apply) {
   return {
     mode: apply ? 'apply' : 'dry-run',
     rewritable: { files: counts.files.size, lines: counts.lines.size, by_category: cat, by_bucket: bucket },
+    manual_code: { files: counts.manualCode.files.size, lines: counts.manualCode.lines.size },
     binary_skipped: counts.binary,
     manual: { by_category: manual, locations: counts.locations },
   };
@@ -280,6 +325,8 @@ function printText(report) {
   lines.push(`mode ${report.mode}`);
   lines.push(`rewritable_files ${report.rewritable.files}`);
   lines.push(`rewritable_lines ${report.rewritable.lines}`);
+  lines.push(`manual_code_files ${report.manual_code.files}`);
+  lines.push(`manual_code_lines ${report.manual_code.lines}`);
   for (const c of REWRITABLE) {
     const row = report.rewritable.by_category[c];
     lines.push(`category ${c} files ${row.files} lines ${row.lines}`);

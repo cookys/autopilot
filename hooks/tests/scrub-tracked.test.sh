@@ -47,9 +47,14 @@ git -C "$R" config core.hooksPath /dev/null
 git -C "$R" config commit.gpgsign false
 mkdir -p "$R/evidence" "$R/legacy/_archive" "$R/src" "$R/cfg" "$R/scripts"
 printf 'ran %s\n' "$PERSONAL" > "$R/evidence/note.txt"
+printf 'sh %s\n' "$PERSONAL" > "$R/evidence/in.sh"
+printf '#!/bin/bash\np %s\n' "$PERSONAL" > "$R/evidence/shebang.txt"
+printf 'ex %s\n' "$PERSONAL" > "$R/evidence/exec.txt"
 printf 'mail %s\n' "$MAIL" > "$R/legacy/_archive/old.txt"
 printf 'ip %s\nmeet @%s end\n' "$IP" "$HOSTA" > "$R/src/a.txt"
 printf 'tmp %s\n' "$TMPCL" > "$R/src/c.txt"
+printf 'sh %s\n' "$PERSONAL" > "$R/src/out.sh"
+printf 'js %s\n' "$PERSONAL" > "$R/src/code.js"
 printf 'keep %s\n' "$PERSONAL" > "$R/src/keep.txt"
 printf 'pin %s\n' "$PERSONAL" > "$R/src/pinned.txt"
 printf 'k %s\n' "$SK" > "$R/src/secret.txt"
@@ -66,7 +71,8 @@ printf '{"path":"src/pinned.txt","sha256":"%s"}\n' "$PIN_SHA" | node -e '
 ' "$TEST_TMP/tree-exempt.json"
 export LEAK_GUARD_TEST_TREE_EXEMPT="$TEST_TMP/tree-exempt.json"
 printf '{"version":1,"entries":[{"path":"src/keep.txt","category":"home_path","reason":"fixture exemption for the scrub test"}]}\n' > "$R/scripts/leak-guard-registry.json"
-chmod 640 "$R/src/a.txt"
+chmod 640 "$R/evidence/note.txt"
+chmod 755 "$R/evidence/exec.txt"
 git -C "$R" add -A
 git -C "$R" commit -q -m base
 
@@ -77,6 +83,13 @@ cp -a "$R/src/keep.txt" "$TEST_TMP/keep.before"
 cp -a "$R/src/secret.txt" "$TEST_TMP/secret.before"
 cp -a "$R/src/bin.dat" "$TEST_TMP/bin.before"
 cp -a "$R/src/badenc.txt" "$TEST_TMP/badenc.before"
+cp -a "$R/src/a.txt" "$TEST_TMP/a.before"
+cp -a "$R/src/c.txt" "$TEST_TMP/c.before"
+cp -a "$R/src/out.sh" "$TEST_TMP/outsh.before"
+cp -a "$R/src/code.js" "$TEST_TMP/code.before"
+cp -a "$R/evidence/in.sh" "$TEST_TMP/insh.before"
+cp -a "$R/evidence/shebang.txt" "$TEST_TMP/shebang.before"
+cp -a "$R/evidence/exec.txt" "$TEST_TMP/exec.before"
 readlink "$R/src/link.ln" > "$TEST_TMP/link.before"
 
 run_scrub() { (cd "$R" && node "$SCRUB" "$@" >"$TEST_TMP/scrub.out" 2>"$TEST_TMP/scrub.err"); }
@@ -92,25 +105,27 @@ node -e '
   const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   const eq = (g, w, m) => { if (g !== w) { process.stderr.write(m + " got " + g + "\n"); process.exit(1); } };
   eq(r.mode, "dry-run", "mode");
-  eq(r.rewritable.files, 4, "files");
-  eq(r.rewritable.lines, 5, "lines");
+  eq(r.rewritable.files, 2, "files");
+  eq(r.rewritable.lines, 2, "lines");
   eq(r.rewritable.by_category.home_path.files, 1, "home files");
   eq(r.rewritable.by_category.home_path.lines, 1, "home lines");
   eq(r.rewritable.by_category.email.files, 1, "email files");
   eq(r.rewritable.by_category.email.lines, 1, "email lines");
-  eq(r.rewritable.by_category.private_ip.files, 1, "ip files");
-  eq(r.rewritable.by_category.private_ip.lines, 1, "ip lines");
-  eq(r.rewritable.by_category.host.files, 1, "host files");
-  eq(r.rewritable.by_category.host.lines, 1, "host lines");
-  eq(r.rewritable.by_category.tmp_claude_path.files, 1, "tmp files");
-  eq(r.rewritable.by_category.tmp_claude_path.lines, 1, "tmp lines");
+  eq(r.rewritable.by_category.private_ip.files, 0, "ip files");
+  eq(r.rewritable.by_category.private_ip.lines, 0, "ip lines");
+  eq(r.rewritable.by_category.host.files, 0, "host files");
+  eq(r.rewritable.by_category.host.lines, 0, "host lines");
+  eq(r.rewritable.by_category.tmp_claude_path.files, 0, "tmp files");
+  eq(r.rewritable.by_category.tmp_claude_path.lines, 0, "tmp lines");
   eq(r.rewritable.by_category.run_user_path.files, 0, "run files");
   eq(r.rewritable.by_bucket.evidence.files, 1, "evidence files");
   eq(r.rewritable.by_bucket.evidence.lines, 1, "evidence lines");
   eq(r.rewritable.by_bucket.archive.files, 1, "archive files");
   eq(r.rewritable.by_bucket.archive.lines, 1, "archive lines");
-  eq(r.rewritable.by_bucket.other.files, 2, "other files");
-  eq(r.rewritable.by_bucket.other.lines, 3, "other lines");
+  eq(r.rewritable.by_bucket.other.files, 0, "other files");
+  eq(r.rewritable.by_bucket.other.lines, 0, "other lines");
+  eq(r.manual_code.files, 7, "manual code files");
+  eq(r.manual_code.lines, 8, "manual code lines");
   eq(r.binary_skipped, 1, "binary");
   eq(r.manual.by_category.secret, 1, "manual secret");
   eq(r.manual.by_category.env_file, 1, "manual env");
@@ -123,13 +138,24 @@ assert_eq "$?" "0" "dry-run counts match the planted tree"
 
 run_scrub --apply --json
 assert_eq "$?" "0" "apply exits 0"
-assert_eq "$(stat -c %a "$R/src/a.txt")" "640" "apply preserves mode bits"
+assert_eq "$(stat -c %a "$R/evidence/note.txt")" "640" "apply preserves mode bits"
 assert_contains "$(cat "$R/evidence/note.txt")" '$HOME' "evidence/ file was rewritten"
 assert_not_contains "$(cat "$R/evidence/note.txt")" "$PERSONAL" "evidence/ planted path is gone"
 assert_contains "$(cat "$R/legacy/_archive/old.txt")" '<email>' "archive file was rewritten"
-assert_not_contains "$(cat "$R/src/a.txt")" "$IP" "private ip rewritten"
-assert_not_contains "$(cat "$R/src/a.txt")" "$HOSTA" "host rewritten"
-assert_contains "$(cat "$R/src/c.txt")" '/tmp/claude-<uid>' "tmp path rewritten"
+cmp -s "$R/src/a.txt" "$TEST_TMP/a.before"
+assert_eq "$?" "0" "text outside records stays byte-identical"
+cmp -s "$R/src/c.txt" "$TEST_TMP/c.before"
+assert_eq "$?" "0" "tmp path outside records stays byte-identical"
+cmp -s "$R/src/out.sh" "$TEST_TMP/outsh.before"
+assert_eq "$?" "0" "shell file outside records stays byte-identical"
+cmp -s "$R/src/code.js" "$TEST_TMP/code.before"
+assert_eq "$?" "0" "js file outside records stays byte-identical"
+cmp -s "$R/evidence/in.sh" "$TEST_TMP/insh.before"
+assert_eq "$?" "0" "shell file inside evidence stays byte-identical"
+cmp -s "$R/evidence/shebang.txt" "$TEST_TMP/shebang.before"
+assert_eq "$?" "0" "shebang file inside evidence stays byte-identical"
+cmp -s "$R/evidence/exec.txt" "$TEST_TMP/exec.before"
+assert_eq "$?" "0" "executable file inside evidence stays byte-identical"
 cmp -s "$R/src/keep.txt" "$TEST_TMP/keep.before"
 assert_eq "$?" "0" "registry-exempt file untouched"
 cmp -s "$R/src/pinned.txt" "$TEST_TMP/pinned.before"
@@ -171,7 +197,7 @@ node -e '
 assert_eq "$?" "0" "dry-run after apply reports 0 rewritable lines"
 
 # manual leftovers that leak-guard still scans are removed from this commit only
-git -C "$R" rm -q src/link.ln src/badenc.txt
+git -C "$R" rm -q src/link.ln src/badenc.txt src/a.txt src/c.txt src/out.sh src/code.js
 git -C "$R" add -A
 git -C "$R" commit -q -m scrubbed
 CATS="home_path,tmp_claude_path,run_user_path,host,private_ip,email"
@@ -226,12 +252,12 @@ assert_eq "$(readlink "$PATH_REPO/p:$NH/l.ln")" "ok" "symlink path-hit target un
 
 # UTF-8 BOM survives --apply byte for byte
 BOM_REPO="$TEST_TMP/bom-repo"
-mkdir -p "$BOM_REPO/scripts"
+mkdir -p "$BOM_REPO/evidence" "$BOM_REPO/scripts"
 printf '{"version":1,"entries":[]}\n' > "$BOM_REPO/scripts/leak-guard-registry.json"
 git init -q "$BOM_REPO"
 git -C "$BOM_REPO" config core.hooksPath /dev/null
 git -C "$BOM_REPO" config commit.gpgsign false
-{ printf '\357\273\277'; printf 'p %s\n' "$PERSONAL"; } > "$BOM_REPO/bom.txt"
+{ printf '\357\273\277'; printf 'p %s\n' "$PERSONAL"; } > "$BOM_REPO/evidence/bom.txt"
 git -C "$BOM_REPO" add -A
 git -C "$BOM_REPO" commit -q -m base
 (cd "$BOM_REPO" && node "$SCRUB" --apply --json >/dev/null)
@@ -241,7 +267,7 @@ node -e '
   const b = fs.readFileSync(process.argv[1]);
   if (b[0] !== 0xef || b[1] !== 0xbb || b[2] !== 0xbf) process.exit(2);
   if (b.includes(Buffer.from(process.argv[2]))) process.exit(3);
-' "$BOM_REPO/bom.txt" "$PERSONAL"
+' "$BOM_REPO/evidence/bom.txt" "$PERSONAL"
 assert_eq "$?" "0" "utf-8 bom kept and planted path rewritten"
 
 # exclusive temp create: a symlink at the chosen temp path is not followed
@@ -275,16 +301,16 @@ assert_eq "$?" "0" "wx temp create does not follow an existing symlink"
 # negative control: with REPLACE_ON forced off, a planted path survives --apply
 scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED
   local script="$1" mini="$TEST_TMP/mini-$$-$RANDOM"
-  mkdir -p "$mini/repo/scripts"
+  mkdir -p "$mini/repo/evidence" "$mini/repo/scripts"
   printf '{"version":1,"entries":[]}\n' > "$mini/repo/scripts/leak-guard-registry.json"
   git init -q "$mini/repo"
   git -C "$mini/repo" config core.hooksPath /dev/null
   git -C "$mini/repo" config commit.gpgsign false
-  printf 'p %s\n' "$PERSONAL" > "$mini/repo/p.txt"
+  printf 'p %s\n' "$PERSONAL" > "$mini/repo/evidence/p.txt"
   git -C "$mini/repo" add -A
   git -C "$mini/repo" commit -q -m base
   (cd "$mini/repo" && node "$script" --apply --json >/dev/null 2>&1) || true
-  if grep -q -F "$PERSONAL" "$mini/repo/p.txt"; then printf 'RED'; else printf 'GREEN'; fi
+  if grep -q -F "$PERSONAL" "$mini/repo/evidence/p.txt"; then printf 'RED'; else printf 'GREEN'; fi
 }
 assert_eq "$(scrub_verdict "$SCRUB")" "GREEN" "negative control twin: real script rewrites"
 MUT="$TEST_TMP/mut"

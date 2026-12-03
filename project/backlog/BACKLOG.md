@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0580 -->
+<!-- next-id: BL-0581 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -1448,20 +1448,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: LookTarget type in mods/viewer/show.ts and mods/live/model.ts; cleaning in model.ts parseLookTarget and src/status/decision-input.js cleanLookTarget.
 
-### develop 第二批套件在基準點就已經是紅的
-- **Id**: BL-0457
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: 2026-11-16 第二批全套對照主線基準，又有一批測試在基準點就失敗，不是這次改動新引入的。其中一支早已列在基準紅名單，其餘是新點名的。
-- **Impact**: 全套紅燈分不出新壞掉與本來就紅，驗收會把舊紅當成這次的退步。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: project/backlog/base-red-second-batch-2026-11-16.md
-- **Context**: 第二批名單與基準 761162e91 在旁檔。test-pipefail-grep-q 仍歸 BL-0313。runner-binary 另見 BL-0414（單獨跑綠）。
-
 ### D9 PM 專用驗證器：S4 檢查結尾行與快照執行、S9 統計抓漏數
 - **Id**: BL-0462
 - **Status**: open
@@ -2509,22 +2495,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: M6 閘缺口修復 01M8WJNC9HFJMKEZF4E6GED5CQ
 - **Pointer**: none
 
-### dispatch-gitconfig-containment 紅：四個環境變數未登記
-- **Id**: BL-0568
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
-- **Report**: 01M8XFPQE1
-- **Reply**: none
-- **Problem**: config_docs_registry_check 回報 AUTOPILOT_BENCH_WINDOW_MAX_S、AUTOPILOT_BENCH_WINDOW_POLL_S、AUTOPILOT_REVIEW_RESOLVED_BASE_URL、AUTOPILOT_REVIEW_RESOLVED_TRANSPORT 被讀取但不在登記表；整合批 integ/1203-all 上仍紅（31 過 1 紅）
-- **Impact**: 套件常紅，新的 gitconfig 隔離問題會被蓋住
-- **Trigger**: 下次修改 dispatch-hetero 或設定登記表時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 01M8XFPQE1；盤點 reds.tsv
-- **Pointer**: none
-
 ### scrub-tracked 兩項殘留：evidence/setup.txt 只當純文字改寫；無 NUL 的 ar 檔改名 txt 會被改壞
 - **Id**: BL-0570
 - **Status**: open
@@ -2563,3 +2533,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PM 01M8XXE63P 要求記錄；本次合併已另帶參數手動重跑，結果 pass。
 - **Pointer**: none
+
+### 讀回守門的詞法有兩個 heredoc 邊角
+- **Id**: BL-0580
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: (a) <<'END-OF' 這類非識別字分隔詞的內文被當指令掃描而誤擋。(b) "$(echo '<<EOF' 換行 讀回 > /tmp/o 換行 EOF 換行 )" 內層引號的記號被當 heredoc，重導向的讀回漏擋。
+- **Impact**: 兩例都需刻意構造；(a) 誤擋合法指令，(b) 讀回輸出可被導走而守門放行（develop 版同樣放行）
+- **Trigger**: 下次要改讀回守門詞法時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: codex gpt-6.1-terra 審查 fix/rb-capture-group2（2026-12-03）
+- **Pointer**: none
+- **Context**: 重現：對 hooks/pm-terminal-call-guard.js 開 AUTOPILOT_PM_TERMINAL_GUARD=1 與 AUTOPILOT_PM_READBACK=1 餵上述指令。建議改成單一詞法器，不再逐項補。Fleet-Task 01M8WGE7KWR1DV3RA1H43C0VHF

@@ -18,9 +18,8 @@
 # bypass pre-commit hooks, so single-writer drift is boundary_rejected with
 # boundary_code backlog_single_writer). See references/hetero-dispatch.md.
 #
-# USAGE:
-# --wait-bench-window (first argument only): wait while fleet lock
-#   strix-bench-window is ACTIVE, then exit with that status. Does not dispatch.
+# BENCH WINDOW: while fleet lock strix-bench-window is ACTIVE every dispatch waits (max 50 min,
+# exit 75). `--wait-bench-window` (first argument only) runs just that wait; no dispatch.
 #
 # USAGE:
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>

@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0587 -->
+<!-- next-id: BL-0589 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2619,3 +2619,29 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-12-04 affected 對照乾淨 develop
 - **Pointer**: none
 - **Context**: 證據：本席 2026-12-04 在 origin/develop 77cf254cc 乾淨 worktree 重跑，三處失敗訊息與分支上一致。
+
+### fleet upload：6~30MB 的檔上傳一律回 hub_unavailable
+- **Id**: BL-0587
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: fleet upload 傳 252 位元組成功；傳 6MB、66MB 檔的 30MB 分段每次回 hub_unavailable，掛 send attachments 也一樣；文件上限是每段 20MB、每檔 50MB。
+- **Impact**: 席位間無法用 fleet 搬大證據或 bundle，只能退回 rsync。交 fleet--claude。
+- **Trigger**: fleet lane 排入；現在即可開工
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: fleet task 01M8TEEJBS79SN260H5FM2N81E
+- **Pointer**: none
+
+### codex plugin payload 與基準不同步，擋住 WIP commit
+- **Id**: BL-0588
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 分支 fix/bl-0395 worktree 有 WIP commit 待交時，pre-commit 拒絕：platforms/codex/plugin/profiles/baselines/claude-hooks.json was deleted 且 codex plugin payload has drifted。需跑 sync-codex-plugin-skills.sh dry-run 查因並修正或寫明。
+- **Impact**: 帶這個漂移的分支都無法 commit。
+- **Trigger**: 平台線排入；現在即可開工
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: fleet task 01M8TEEJBS79SN260H5FM2N81E
+- **Pointer**: none

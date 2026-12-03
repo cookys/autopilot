@@ -1317,19 +1317,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: usagetab g1/g2 review Suggestions (2026-11-07)
 - **Pointer**: project/backlog/usage-tab-follow-ups.md
 
-### review-server 的測試在高負載下回 000，要查出根因
-- **Id**: BL-0425
-- **Status**: open
-- **Since**: 2026-11-07
-- **Origin**: owner
-- **Problem**: review-server 測試裡「watcher 啟動的伺服器回 200」在全套負載 44 時回 000，全套與單獨重跑都紅；但單獨在兩個基底上各跑一次都綠。要在高負載穩定重現並修好根因。
-- **Impact**: 全套高負載時出現假紅，真壞掉會被當成雜訊放過。
-- **Trigger**: ready；在負載 40 以上用壓力工具或平行套件重現
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM fleet 01M6TY1Q06 (2026-11-07)
-- **Pointer**: project/backlog/flaky-under-load-suites.md
-
 ### 2026-11-16 刪除 codex 額度視窗的暫時路由設定
 - **Id**: BL-0426
 - **Status**: open
@@ -1555,34 +1542,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-16
 - **Pointer**: project/backlog/base-red-second-batch-2026-11-16.md
 - **Context**: 第二批名單與基準 761162e91 在旁檔。test-pipefail-grep-q 仍歸 BL-0313。runner-binary 另見 BL-0414（單獨跑綠）。
-
-### viewer 與 roundtable 測試收尾的 timeout 回傳 127
-- **Id**: BL-0458
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: viewer 與 roundtable 的測試結尾，timeout 回傳 127。通過數仍算過關，但 127 代表 timeout 指令找不到，或是包裝錯了。develop 主線上也一樣。
-- **Impact**: 收尾失敗被當成通過，指令壞掉時這次的結束碼抓不到。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: mods viewer and roundtable runners end with timeout rc=127 on develop too. Counts still pass. 127 means timeout is missing or wrapped wrong.
-
-### 單件選套件漏掉檢查設定段的那一支
-- **Id**: BL-0459
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: 只改變更紀錄裡的設定段、多了一個設定開關時，單件挑選沒有選到會檢查該段的套件。整包全跑才抓到。
-- **Impact**: 只跑挑到的套件會假綠，設定段的檢查壞了也能合併。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: scripts/affected-suites.js single select misses preflight-slash-probe-optin after a CHANGELOG Settings-section switch is added. Full suite caught it. Same family as BL-0391 and BL-0410.
 
 ### 開卡範例缺必填分類，函式庫開的卡也沒分類
 - **Id**: BL-0460

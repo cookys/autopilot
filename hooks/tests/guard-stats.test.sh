@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Guard stats rows + 14-day report, and the suite quarantine list (PM 01M8XFPQE1).
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/autopilot-test-gstats.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+export HOME="$T/home"
+mkdir -p "$HOME"
+export AUTOPILOT_GUARD_STATS="$T/state/guard-stats.jsonl"
+fail=0
+ok() { echo "PASS $1"; }
+no() { echo "FAIL $1"; fail=1; }
+
+# A probe guard that denies, one that allows, one that is only required.
+cat >"$T/probe.js" <<EOF
+require('$ROOT/hooks/_shared/hook-log.js').armStats('probe', module);
+if (process.argv[2] === 'deny') process.stdout.write(JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny' } }));
+if (process.argv[2] === 'exit2') process.exitCode = 2;
+EOF
+node "$T/probe.js" allow >/dev/null
+node "$T/probe.js" deny >"$T/deny.out"
+node "$T/probe.js" exit2
+ec=$?
+got="$(node -e 'console.log(require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map((l)=>JSON.parse(l)).map((r)=>r.result+":"+(r.seconds>0)).join(" "))' "$AUTOPILOT_GUARD_STATS")"
+[ "$got" = "allow:true block:true block:true" ] && ok rows || no "rows: $got"
+grep -q permissionDecision "$T/deny.out" && [ "$ec" -eq 2 ] && ok guard-unchanged || no guard-unchanged
+node -e "require('$T/probe.js')"
+[ "$(wc -l <"$AUTOPILOT_GUARD_STATS")" -eq 3 ] && ok require-silent || no require-silent
+# negative control: switched off writes nothing
+AUTOPILOT_GUARD_STATS=off node "$T/probe.js" deny >/dev/null
+[ "$(wc -l <"$AUTOPILOT_GUARD_STATS")" -eq 3 ] && ok off || no off
+# an unwritable stats file never changes the guard result
+AUTOPILOT_GUARD_STATS="$T/probe.js/x" node "$T/probe.js" allow && ok unwritable || no unwritable
+
+# a real wired guard writes its row
+echo '{"tool_name":"Bash","tool_input":{"command":"true"}}' | node "$ROOT/hooks/bash-test-timeout-guard.js" >/dev/null 2>&1
+grep -q '"hook":"bash-test-timeout-guard"' "$AUTOPILOT_GUARD_STATS" && ok wired || no wired
+
+# report: young data is not due; 15-day-old data is due once.
+due() { node -e "const r=require('$ROOT/hooks/_shared/hook-log.js').reportIfDue();console.log(r||'none')"; }
+[ "$(due)" = none ] && ok not-due || no not-due
+old="$(date -u -d '15 days ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+new="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+printf '{"hook":"old-g","result":"block","seconds":1,"at":"%s"}\n{"hook":"new-g","result":"block","seconds":2,"at":"%s"}\n' "$old" "$new" >"$AUTOPILOT_GUARD_STATS"
+r="$(due)"
+if [ -f "$r" ] && grep -q '| new-g | 1 | 0 | 0 | 0 | 1 | 0 | 2 | 2 |' "$r" && ! grep -q 'old-g' "$r"; then ok report; else no "report: $r"; fi
+[ "$(due)" = none ] && ok due-once || no due-once
+
+# quarantine: the real list names existing suites, and run.sh / affected-suites skip a listed one.
+while IFS= read -r line; do
+  line="${line%%#*}"
+  line="${line//[[:space:]]/}"
+  [ -z "$line" ] || [ -f "$ROOT/$line" ] || no "listed suite missing: $line"
+done <"$ROOT/hooks/tests/lib/quarantine-suites.txt"
+q=hooks/tests/opencode-discovery-probe.test.sh
+fn="$(sed -n '/^function dropQuarantined/,/^}/p' "$ROOT/scripts/affected-suites.js")"
+probe="const fs=require('fs'),path=require('path');const SERIAL_SUITES='hooks/tests/lib/serial-suites.txt';$fn
+const r=dropQuarantined('$ROOT',{suites:['$q','hooks/tests/guard-stats.test.sh']},[]);console.log(r.doc.suites.join(','))"
+[ "$(node -e "$probe" | tail -1)" = hooks/tests/guard-stats.test.sh ] && ok affected-skips || no affected-skips
+[ "$(AUTOPILOT_RUN_QUARANTINED=1 node -e "$probe" | tail -1)" = "$q,hooks/tests/guard-stats.test.sh" ] && ok affected-override || no affected-override
+qfn="$(sed -n '/^# Quarantined suites are listed/,/^}/p' "$ROOT/hooks/tests/run.sh")"
+sh_probe() { REPO_ROOT="$ROOT" TESTS_DIR="$ROOT/hooks/tests" bash -c "set -u; $qfn
+if is_quarantined \"$ROOT/$1\" >/dev/null; then echo skip; else echo run; fi"; }
+[ "$(sh_probe "$q")" = skip ] && ok runsh-skips || no runsh-skips
+[ "$(sh_probe hooks/tests/guard-stats.test.sh)" = run ] && ok runsh-keeps || no runsh-keeps
+
+exit "$fail"

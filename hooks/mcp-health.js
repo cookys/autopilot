@@ -6,6 +6,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('mcp-health', module);
 
 const fs = require('fs');
 const os = require('os');

@@ -13,6 +13,7 @@
  * Off: AUTOPILOT_LANE_MISROUTE_GUARD=off. Fail-open: any error exits 0, no stdout.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('lane-misroute-guard', module);
 
 const fs = require('fs');
 const path = require('path');

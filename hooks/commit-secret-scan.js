@@ -6,6 +6,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('commit-secret-scan', module);
 
 const fs = require('fs');
 const { spawnSync } = require('child_process');

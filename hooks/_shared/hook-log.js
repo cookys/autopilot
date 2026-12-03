@@ -90,4 +90,106 @@ function callFields(payload) {
   return out;
 }
 
-module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, callFields };
+// ---- guard stats: one line per guard run {hook, result, seconds, at}; plain measurement, never affects the guard ----
+// AUTOPILOT_GUARD_STATS=<file>|off; default ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/guard-stats.jsonl.
+// Test runs (AUTOPILOT_TEST_RUN_GUARD=1) record only when the file is named explicitly.
+const REPORT_AFTER_DAYS = 14;
+const RESULTS = ['allow', 'warn', 'rewrite', 'ask', 'block', 'error'];
+
+function statsPath(env = process.env) {
+  const o = envVar(env, 'AUTOPILOT_GUARD_STATS');
+  if (o) return o.toLowerCase() === 'off' ? null : o;
+  if (env.AUTOPILOT_TEST_RUN_GUARD === '1') return null;
+  const state = envVar(env, 'XDG_STATE_HOME') || path.join(envVar(env, 'HOME') || os.homedir(), '.local', 'state');
+  return path.join(state, 'autopilot', 'guard-stats.jsonl');
+}
+
+function recordStat(hook, result, seconds, env = process.env) {
+  try {
+    const file = statsPath(env);
+    if (!file) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const row = { hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString() };
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+  } catch { /* measurement only */ }
+}
+
+function classify(code, out) {
+  if (code === 2 || /"permissionDecision"\s*:\s*"deny"|"decision"\s*:\s*"block"/.test(out)) return 'block';
+  if (code !== 0) return 'error';
+  if (/"permissionDecision"\s*:\s*"ask"/.test(out)) return 'ask';
+  if (out.includes('"updatedInput"')) return 'rewrite';
+  if (out.includes('"additionalContext"') || out.includes('"systemMessage"')) return 'warn';
+  return 'allow';
+}
+
+// Called once at the top of a guard script: armStats('<stem>', module). Does nothing when the file is only required.
+function armStats(hook, mod) {
+  if (require.main !== mod || !statsPath()) return;
+  let out = '';
+  const keep = (chunk) => { if (out.length < 65536) out += String(chunk); };
+  const write = process.stdout.write;
+  process.stdout.write = function tap(chunk, ...rest) { keep(chunk); return write.call(this, chunk, ...rest); };
+  const writeSync = fs.writeSync;
+  fs.writeSync = function tapSync(fd, chunk, ...rest) { if (fd === 1) keep(chunk); return writeSync.call(fs, fd, chunk, ...rest); };
+  process.on('exit', (code) => recordStat(hook, classify(code, out), process.uptime()));
+}
+
+function readStats(file) {
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const rows = [];
+  for (const line of text.split('\n')) {
+    try { const r = JSON.parse(line); if (r.hook && r.at) rows.push(r); } catch { /* blank or torn line */ }
+  }
+  return rows;
+}
+
+// Markdown table per hook over the given rows.
+function buildReport(rows) {
+  const by = new Map();
+  for (const r of rows) (by.get(r.hook) || by.set(r.hook, []).get(r.hook)).push(r);
+  const times = rows.map((r) => r.at).sort();
+  const lines = [
+    `# guard stats ${times[0] || '-'} .. ${times[times.length - 1] || '-'} (${rows.length} rows)`, '',
+    `| hook | runs | ${RESULTS.slice(1).join(' | ')} | median s | total s |`,
+    `|---|---|${RESULTS.slice(1).map(() => '---|').join('')}---|---|`,
+  ];
+  for (const [hook, list] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const secs = list.map((r) => Number(r.seconds) || 0).sort((a, b) => a - b);
+    const counts = RESULTS.slice(1).map((k) => list.filter((r) => r.result === k).length);
+    lines.push(`| ${hook} | ${list.length} | ${counts.join(' | ')} | ${secs[Math.floor(secs.length / 2)]} | ${Math.round(secs.reduce((a, b) => a + b, 0))} |`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+// Due = the oldest row is at least REPORT_AFTER_DAYS old and no report was written in that many days.
+// Writes guard-stats-report-<date>.md beside the stats file and returns its path; null when not due.
+function reportIfDue(env = process.env, now = Date.now()) {
+  const file = statsPath(env);
+  if (!file) return null;
+  const span = REPORT_AFTER_DAYS * 86400000;
+  const dir = path.dirname(file);
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return null; }
+  const last = names.map((n) => /^guard-stats-report-(\d{4}-\d{2}-\d{2})\.md$/.exec(n)).filter(Boolean).map((m) => Date.parse(m[1])).sort((a, b) => a - b).pop();
+  if (last !== undefined && now - last < span) return null;
+  const rows = readStats(file);
+  if (!rows.length || now - Date.parse(rows[0].at) < span) return null;
+  const since = new Date(now - span).toISOString();
+  const out = path.join(dir, `guard-stats-report-${new Date(now).toISOString().slice(0, 10)}.md`);
+  fs.writeFileSync(out, buildReport(rows.filter((r) => r.at >= since)), { mode: 0o600 });
+  return out;
+}
+
+// CLI: `report` prints the table for all rows; `stat <name> <rc> <ms>` records a git hook run.
+function cli(argv) {
+  const [cmd, name, rc, ms] = argv;
+  if (cmd === 'stat') recordStat(name, Number(rc) === 0 ? 'allow' : 'block', Number(ms) / 1000);
+  else if (cmd === 'report') process.stdout.write(buildReport(readStats(statsPath() || '')));
+  else { process.stderr.write('usage: hook-log.js report | stat <name> <rc> <ms>\n'); process.exitCode = 64; }
+}
+
+module.exports = { logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, callFields, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
+
+if (require.main === module) cli(process.argv.slice(2));

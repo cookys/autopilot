@@ -6,6 +6,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('config-protection', module);
 
 const fs = require('fs');
 const path = require('path');

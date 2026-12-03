@@ -29,6 +29,7 @@
  * Opt-out: AUTOPILOT_PATROL_RETIRE_GUARD=0.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('patrol-retire-guard', module);
 
 const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');

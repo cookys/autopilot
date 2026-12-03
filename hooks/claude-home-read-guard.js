@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('./_shared/hook-log.js').armStats('claude-home-read-guard', module);
 
 // PreToolUse Claude default-config boundary. Card exceptions (never enabled by default):
 // d-522f32f4 / d-7436a800: read this seat's own project's session files; writes only in its memory/.

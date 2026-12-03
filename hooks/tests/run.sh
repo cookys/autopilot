@@ -873,9 +873,25 @@ if [ "${#NON_EXEC[@]}" -gt 0 ]; then
   exit 1
 fi
 
+# Quarantined suites are listed, not run (hooks/tests/lib/quarantine-suites.txt).
+declare -A QUARANTINE_SET=()
+if [ "${AUTOPILOT_RUN_QUARANTINED:-}" != 1 ] && [ -r "$TESTS_DIR/lib/quarantine-suites.txt" ]; then
+  while IFS= read -r _ql || [ -n "$_ql" ]; do
+    _ql="${_ql%%#*}"; _ql="${_ql//[[:space:]]/}"
+    if [ -n "$_ql" ]; then QUARANTINE_SET["$_ql"]=1; fi
+  done < "$TESTS_DIR/lib/quarantine-suites.txt"
+  unset _ql
+fi
+is_quarantined() {
+  local _r="${1#"$REPO_ROOT"/}"
+  [ -n "${QUARANTINE_SET[$_r]+x}" ] || return 1
+  echo "quarantined: $_r"
+}
+
 if [ "$PARALLEL" -eq 0 ]; then
   # ── Serial path (default; same output content as pre--parallel, printed per file after it finishes) ──
   for file in "$TESTS_DIR"/*.test.sh; do
+    if is_quarantined "$file"; then continue; fi
     run_one "$file"
   done
   # scripts/*.test.sh — same never-scanned gap as the L1 note above.
@@ -910,6 +926,7 @@ else
     if [ -n "$FILTER" ] && [[ "$rel" != *"$FILTER"* ]]; then
       continue
     fi
+    if is_quarantined "$file"; then continue; fi
     # The serial tail lives in hooks/tests/lib/serial-suites.txt (one source, also read by
     # scripts/affected-suites.js --jobs); each entry there carries its reason.
     if [ -n "${SERIAL_SUITE_SET[$rel]+x}" ]; then

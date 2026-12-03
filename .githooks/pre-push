@@ -15,6 +15,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+# autopilot guard stats: one row per run, never changes the exit code
+__gs_t0=$(date +%s%3N 2>/dev/null || echo 0)
+trap '__gs_rc=$?; node "$REPO_ROOT/hooks/_shared/hook-log.js" stat git-pre-push "$__gs_rc" "$(( $(date +%s%3N 2>/dev/null || echo 0) - __gs_t0 ))" >/dev/null 2>&1 || true' EXIT
 __PUSH_STDIN="$(cat || true)"
 __PUSH_REMOTE="${1-}"
 

@@ -212,6 +212,8 @@ printf '# BACKLOG\n\n<!-- next-id: BL-0001 -->\n\n' > "$RM/$BL"
 cp "$REPO_ROOT/.githooks/pre-merge-commit" "$RM/.githooks/pre-merge-commit"
 chmod +x "$RM/.githooks/pre-merge-commit"
 ln -s "$REPO_ROOT/scripts/check-backlog-single-writer.js" "$RM/scripts/check-backlog-single-writer.js"
+ln -s "$REPO_ROOT/scripts/leak-guard.js" "$RM/scripts/leak-guard.js"
+ln -s "$REPO_ROOT/scripts/leak-guard-registry.json" "$RM/scripts/leak-guard-registry.json"
 git -C "$RM" config core.hooksPath "$RM/.githooks"
 git -C "$RM" config autopilot.testIdentityGate off
 git -C "$RM" add -A >/dev/null && git -C "$RM" commit -q --no-verify -m "base with hook" || fail "mergehook base"

@@ -330,6 +330,14 @@ function isTopLevelItemStart(line) {
   return SEVERITY_HEADER.test(line);
 }
 
+// Once a finding has a severity header, a following unindented bullet is
+// detail of that finding. A bullet that is itself a severity header (the
+// header pattern allows a leading marker) still starts the next finding.
+// Output with no severity header keeps the bullet-splits-findings rule.
+function isSeverityDetailBullet(line, severityOpen) {
+  return severityOpen && /^[-*+]\s+\S/.test(line) && !SEVERITY_HEADER.test(line);
+}
+
 function fenceChar(line) {
   const mark = /^(`{3,}|~{3,})/.exec(line.trim());
   return mark ? mark[1][0] : null;
@@ -348,11 +356,13 @@ function splitFindingsList(text) {
   const items = [];
   let current = [];
   let fence = null;
+  let severityOpen = false;
   const hasText = (parts) => parts.some((part) => part.trim().length > 0);
   const flush = () => {
     if (current.length === 0) return;
     items.push(current.join('\n'));
     current = [];
+    severityOpen = false;
   };
   for (const line of lines) {
     if (fence) {
@@ -382,8 +392,9 @@ function splitFindingsList(text) {
         // A brace that is not JSON stays in the prose item.
       }
     }
-    if (isTopLevelItemStart(line) && hasText(current)) flush();
+    if (isTopLevelItemStart(line) && hasText(current) && !isSeverityDetailBullet(line, severityOpen)) flush();
     current.push(line);
+    if (!/^\s/.test(line) && SEVERITY_HEADER.test(line)) severityOpen = true;
   }
   flush();
   return items.length > 0 ? items : [text];

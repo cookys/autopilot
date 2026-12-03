@@ -142,6 +142,9 @@ function onSubagentStop(payload) {
   ], 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
 
+  // Dropped up front: a failed query must not leave an earlier instruction to be delivered.
+  deletePending(refillDir(sessionId));
+
   const consoleRun = runFleet(bin(), ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
   if (consoleRun.error || consoleRun.status !== 0) {
     const why = consoleRun.error && consoleRun.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${consoleRun.status}`;
@@ -175,13 +178,12 @@ function onSubagentStop(payload) {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) return false;
     if (row.state !== 'open' && row.state !== 'queued') return false;
     if (row.waiting_on || row.blocked_on) return false;
-    if (recent.has(row.task_id)) return false;
     return true;
   });
   const running = seat.subagents.filter((row) => row && row.state === 'running' && row.agent_id !== agentId);
   const deficit = candidates.length + line.tasks.running - running.length;
-  if (deficit > 0 && candidates.length > 0) {
-    const pick = candidates[0];
+  const pick = candidates.find((row) => !recent.has(row.task_id));
+  if (deficit > 0 && pick) {
     writePending(dir, {
       task_id: pick.task_id,
       title: typeof pick.title === 'string' ? pick.title : '',
@@ -189,8 +191,6 @@ function onSubagentStop(payload) {
       at_ms: now,
     });
     if (Object.keys(keep).length) writeSuggested(dir, keep);
-  } else {
-    deletePending(dir);
   }
 }
 
@@ -264,7 +264,8 @@ function deliver(payload, event) {
   const now = Date.now();
   if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS) return;
   if (typeof pending.task_id !== 'string' || !pending.task_id) return;
-  const { keep } = readSuggested(dir, now);
+  const { keep, recent } = readSuggested(dir, now);
+  if (recent.has(pending.task_id)) return; // a concurrent stop already got it delivered
   keep[pending.task_id] = now;
   writeSuggested(dir, keep);
   const text = textFor(pending);

@@ -152,7 +152,7 @@ test('all waiting: no candidates, no output', () => {
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('console failure: one audit line, no stdout, pending left in place', () => {
+test('console failure: one audit line, no stdout, stale pending dropped', () => {
   const sb = sandbox();
   const dir = path.dirname(pendingFile(sb, 'sess-5'));
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -161,7 +161,7 @@ test('console failure: one audit line, no stdout, pending left in place', () => 
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-5', agent_id: 'child-5' }, { CONSOLE_FAIL: '2' });
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
-  assert.deepEqual(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-5'), 'utf8')), seeded);
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-5')), false);
   const audit = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8');
   assert.match(audit, /console rc 2/);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -259,5 +259,31 @@ test('child-start rc 64 exits 0 with empty stdout and one audit line', () => {
   assert.equal(r.stdout, '');
   const audit = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8').trim().split('\n');
   assert.deepEqual(audit, ['floor-event rc 64']);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a recently named task still counts toward the deficit; the other one is named', () => {
+  const sb = sandbox();
+  const OTHER = '01REFILLTASK00000000000002';
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], []));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-d', agent_id: 'c1' });
+  run(sb, { hook_event_name: 'Stop', session_id: 'sess-d' });
+  writeConsole(sb, consoleDoc(
+    [{ task_id: TASK, title: 'a', state: 'open' }, { task_id: OTHER, title: 'b', state: 'open' }],
+    [{ agent_id: 'busy', state: 'running' }],
+  ));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-d', agent_id: 'c2' });
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-d'), 'utf8')).task_id, OTHER);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a pending file rewritten for an already delivered task is not named twice', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], []));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-r', agent_id: 'c1' });
+  const copy = fs.readFileSync(pendingFile(sb, 'sess-r'), 'utf8');
+  run(sb, { hook_event_name: 'Stop', session_id: 'sess-r' });
+  fs.writeFileSync(pendingFile(sb, 'sess-r'), copy);
+  assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-r' }).stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

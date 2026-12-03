@@ -3,6 +3,7 @@
 # RED at 48aa19a3fdc8eb21ab3a1036dbc7a32a6a61e0ef: 87 passed, 4 failed — both-missing deny had no "Lane:", no three-line template, and did not name subagent-budget.
 # Test for dispatch-model-guard.js hook
 . "$(dirname "$0")/lib.sh"
+unset AUTOPILOT_FLEET_TASK   # this suite tests the Fleet-Task gate itself (lib.sh exports a fixture id)
 
 unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL CLAUDE_CODE_SUBAGENT_MODEL AUTOPILOT_CHAIR_FAMILY
 

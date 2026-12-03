@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0589 -->
+<!-- next-id: BL-0590 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2644,4 +2644,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: fleet task 01M8TEEJBS79SN260H5FM2N81E
+- **Pointer**: none
+
+### develop 乾淨底既有紅 5 項逐支查因並修好或標為已知
+- **Id**: BL-0589
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8YNSR0QBEZZ7DJ55BV8J5KW
+- **Reply**: none
+- **Problem**: 乾淨 develop 紅 5 項：stop-aggregator、askpm-disposition-auto、askpm-reply-writer、hook-log-autopilot、codex-mirror-require-closure；每次併入手工比對紅清單，逐支查因、清單只縮不增
+- **Impact**: 併入判紅靠手工對清單，易誤放或誤擋
+- **Trigger**: G6 P5 併入時乾淨 develop 也紅；PM 要求另開 BL
+- **Trigger-Type**: event
+- **Effort**: M
+- **Source**: fleet 01M8TVXAKD3HE2PT55Y5HK9S5X
 - **Pointer**: none

@@ -1543,20 +1543,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: project/backlog/base-red-second-batch-2026-11-16.md
 - **Context**: 第二批名單與基準 761162e91 在旁檔。test-pipefail-grep-q 仍歸 BL-0313。runner-binary 另見 BL-0414（單獨跑綠）。
 
-### 開卡範例缺必填分類，函式庫開的卡也沒分類
-- **Id**: BL-0460
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: 執行長技能的開卡範例少了必填的分類。從函式庫開卡的提問與權限阻擋也沒帶分類，統計會把它們算成未分類。改那個範例要重釘設定檔雜湊。
-- **Impact**: 照範例開卡會直接失敗；沒分類的卡在統計裡混在一起，看不出種類。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: skills/ceo-agent/SKILL.md near line 91: open-decision.js open lacks required --category; edit via profiles-hash-repin. ask-decision and permission-block have no category (uncategorized). BL-0320 is the separate DOA gap.
-
 ### D9 PM 專用驗證器：S4 檢查結尾行與快照執行、S9 統計抓漏數
 - **Id**: BL-0462
 - **Status**: open

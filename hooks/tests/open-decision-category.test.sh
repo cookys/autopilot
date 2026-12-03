@@ -41,6 +41,10 @@ fs.writeFileSync(f,JSON.stringify(v));' "$(find "$R/.git/autopilot/decisions" -n
 ST="$(node "$OD" stats --since 7d --json --cwd "$R")"
 assert_eq "$(printf '%s' "$ST" | node -e 'const s=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(s.schema+" "+Object.entries(s.counts).map(([k,v])=>k+"="+v).join(","))')" "decision-stats/1 money=1,identity=1,presence=1,goal=1,public-release=1,unbackable-loss=1,authority=1,uncategorized=1" "stats 7d: one per category, the new card without category is uncategorized, the 30-day-old one is outside"
 assert_contains "$(node "$OD" stats --since 60d --json --cwd "$R" | node -e 'const s=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write("u="+s.counts.uncategorized)')" "u=2" "stats 60d: the old card counts as uncategorized"
+# the uncategorized bucket is split by who opened the card (hook cards carry an origin, no category)
+node -e 'require(process.argv[1]).openDecision({cwd:process.argv[2],question:"hook card?",origin:"permission_prompt",source:"t"})' "$OD" "$R"
+assert_eq "$(node "$OD" stats --since 7d --json --cwd "$R" | node -e 'const s=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(s.counts.uncategorized+" "+JSON.stringify(Object.entries(s.uncategorized_by_origin).sort()))')" '2 [["none",1],["permission_prompt",1]]' "stats: uncategorized split by origin"
+assert_contains "$(node "$OD" stats --since 7d --cwd "$R")" "uncategorized from permission_prompt: 1" "stats text: origin line"
 node "$OD" stats --since nonsense --cwd "$R" >/dev/null 2>&1; assert_eq "$?" 2 "stats: bad --since is a usage error"
 
 # Decide-card shape (CLI open only). Red before the check existed: the inferred 2180 card still opened,

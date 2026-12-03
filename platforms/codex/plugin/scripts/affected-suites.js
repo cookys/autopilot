@@ -135,7 +135,10 @@
 //
 // Output (default): one test path per line; the single line `FULL` when the diff cannot be judged.
 // Output (--json): {schema:1, mode:"selective"|"full", base, head, changed:[], suites:[],
-//   always_run:[], extra_runners:[], full_reasons:[], unreferenced:[], chains:{suite:[path...]}, stats:{}}.
+//   always_run:[], extra_runners:[], full_reasons:[], unreferenced:[], chains:{suite:[path...]}, stats:{},
+//   contrib:{ "<changed file>": {pulled, sole} }}.
+//   pulled = suites in `suites` that file pulled in; sole = those pulled in only by that file.
+//   In mode "full", `suites` is empty, so every changed file is {pulled:0, sole:0}.
 //   extra_runners = entry points outside run.sh that the diff needs (mods/live/**, mods/viewer/**, mods/register.ts => mods/live/run-tests.sh + mods/viewer/run-tests.sh);
 //   present in both modes. Text output prints them as extra lines after the suites (or after FULL).
 //   mode "full" means: run the whole suite (hooks/tests/run.sh); `suites` is then empty.
@@ -1063,6 +1066,30 @@ function select(changed, headTree, maxWeak = DEFAULT_MAX_WEAK) {
 
 function reasonsFor(suite, changedFile, selection) { return selection.reasonsFor(suite, changedFile); }
 
+// BL-0333. Counts against the suites actually reported (after prune / --fast), not the pre-narrowing walk.
+function contribFor(changed, suites, selection) {
+  const owners = new Map(suites.map((s) => [s, 0]));
+  const pulled = new Map();
+  for (const file of changed) {
+    const list = [];
+    for (const suite of suites) {
+      if (selection && selection.reasonsFor(suite, file).length) {
+        list.push(suite);
+        owners.set(suite, owners.get(suite) + 1);
+      }
+    }
+    pulled.set(file, list);
+  }
+  const contrib = Object.create(null);
+  for (const file of changed) {
+    const list = pulled.get(file);
+    let sole = 0;
+    for (const suite of list) if (owners.get(suite) === 1) sole++;
+    contrib[file] = { pulled: list.length, sole };
+  }
+  return contrib;
+}
+
 function allSuites(tree, release = false) { return tree.files.filter((p) => isDiscoveredSuite(p) && !isEvalSuite(p) && (release || !isSkillOnOffSuite(p))).sort(); }
 
 // Same invocation run.sh uses for that kind of file: bash for a .sh, node --test for a .test.js.
@@ -1914,8 +1941,16 @@ async function main(argv) {
     let runAlways;
     if (a.onlyGlob) {
       const re = globRegex(a.onlyGlob);
+      let globChanged = [];
+      if (a.useFiles) globChanged = (changed || []).slice().sort();
+      else if (a.base) {
+        const diffDoc = computeDoc(root, a.base, a.head || null);
+        globChanged = diffDoc.changed;
+        baseRef = diffDoc.base;
+        headRef = diffDoc.head;
+      }
       const suites = tree.files.filter((p) => isEvalSuite(p) && re.test(p)).sort();
-      doc = { schema: 1, mode: 'selective', base: null, head: null, changed: [], suites, always_run: [], extra_runners: [], full_reasons: [], unreferenced: [], chains: {}, stats: { changed: 0, selected: suites.length, total_suites: suites.length, graph_files: 0 } };
+      doc = { schema: 1, mode: 'selective', base: a.base ? baseRef : null, head: a.base ? headRef : null, changed: globChanged, suites, always_run: [], extra_runners: [], full_reasons: [], unreferenced: [], chains: {}, stats: { changed: globChanged.length, selected: suites.length, total_suites: suites.length, graph_files: 0 } };
       runAlways = [];
     } else if (!a.useFiles && !a.listAll) {
       doc = computeDoc(root, a.base, a.head || null);
@@ -2052,6 +2087,14 @@ async function main(argv) {
         process.stdout.write(`pruned: ${p.suite} (cache traced, ${p.files.join(', ')} not executed)\n`);
       }
       return 0;
+    }
+    if (a.json) {
+      let selection = null;
+      if (doc.mode === 'selective' && (doc.changed || []).length) {
+        if (!tree) tree = (a.useFiles || !doc.head) ? diskTree(root) : gitTree(root, doc.head);
+        selection = select(doc.changed, tree, maxWeak);
+      }
+      doc.contrib = contribFor(doc.changed || [], doc.suites, selection);
     }
     const extra = doc.extra_runners.map((x) => x + '\n').join('');
     const full = doc.mode === 'full';

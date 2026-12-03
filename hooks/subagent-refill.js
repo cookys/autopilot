@@ -235,6 +235,21 @@ function onSubagentStart(payload) {
   noteFloor(sessionId, floor);
 }
 
+// Exclusive create is the one step two concurrent hooks cannot both pass.
+function reserve(dir, taskId, now) {
+  const file = path.join(dir, `sent-${taskId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+  try {
+    if (now - fs.statSync(file).mtimeMs >= TEN_MIN_MS) fs.unlinkSync(file);
+  } catch { /* not reserved yet */ }
+  try {
+    fs.writeFileSync(file, '', { flag: 'wx' });
+    return true;
+  } catch (err) {
+    if (err.code === 'EEXIST') return false;
+    throw err;
+  }
+}
+
 function deliver(payload, event) {
   if (event === 'PostToolUse' && payload.agent_id) return;
   const sessionId = payload.session_id;
@@ -265,7 +280,7 @@ function deliver(payload, event) {
   if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS) return;
   if (typeof pending.task_id !== 'string' || !pending.task_id) return;
   const { keep, recent } = readSuggested(dir, now);
-  if (recent.has(pending.task_id)) return; // a concurrent stop already got it delivered
+  if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) return;
   keep[pending.task_id] = now;
   writeSuggested(dir, keep);
   const text = textFor(pending);

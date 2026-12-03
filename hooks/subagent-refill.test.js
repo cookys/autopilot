@@ -287,3 +287,13 @@ test('a pending file rewritten for an already delivered task is not named twice'
   assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-r' }).stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+test('a reservation held by a concurrent delivery blocks the second one', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], []));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-x', agent_id: 'c1' });
+  // The other delivery has reserved but not yet written suggested.json.
+  fs.writeFileSync(path.join(path.dirname(pendingFile(sb, 'sess-x')), `sent-${TASK}`), '');
+  assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-x' }).stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

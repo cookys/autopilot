@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const HOOK = path.join(__dirname, 'subagent-refill.js');
+const ADDRESS = 'ns/c/seat1';
+const TASK = '01REFILLTASK00000000000001';
+
+function sandbox() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'subagent-refill-'));
+  const home = path.join(root, 'home');
+  const live = path.join(root, 'live');
+  const accounts = path.join(root, 'accounts');
+  fs.mkdirSync(home, { mode: 0o700 });
+  fs.mkdirSync(live, { mode: 0o700 });
+  fs.mkdirSync(accounts, { mode: 0o700 });
+  const argvLog = path.join(root, 'argv.log');
+  const consoleFile = path.join(root, 'console.json');
+  const stub = path.join(root, 'fleet');
+  fs.writeFileSync(stub, `#!/bin/bash
+printf '%s\\n' "$*" >> ${JSON.stringify(argvLog)}
+if [ "$1" = "patrol" ]; then exit "\${FLOOR_RC:-0}"; fi
+if [ "$1" = "console" ]; then
+  if [ -n "\${CONSOLE_FAIL:-}" ]; then exit "$CONSOLE_FAIL"; fi
+  cat ${JSON.stringify(consoleFile)}
+  exit 0
+fi
+exit 99
+`, { mode: 0o755 });
+  return { root, home, live, accounts, argvLog, consoleFile, stub };
+}
+
+function envOf(sb, extra = {}) {
+  return {
+    PATH: process.env.PATH,
+    HOME: sb.home,
+    TMPDIR: sb.root,
+    AUTOPILOT_LIVE_DIR: sb.live,
+    AUTOPILOT_ACCOUNTS_DIR: sb.accounts,
+    FLEET_BIN: sb.stub,
+    FLEET_ADDRESS: ADDRESS,
+    ...extra,
+  };
+}
+
+function run(sb, payload, extra) {
+  return spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    timeout: 10000,
+    env: envOf(sb, extra),
+  });
+}
+
+function consoleDoc(open, subagents, runningTasks = 0) {
+  return {
+    lines: [{ line_id: 'seat1', tasks: { running: runningTasks }, open }],
+    seats: [{ seat: ADDRESS, subagents }],
+  };
+}
+
+function writeConsole(sb, doc) {
+  fs.writeFileSync(sb.consoleFile, JSON.stringify(doc));
+}
+
+function pendingFile(sb, sid) {
+  return path.join(sb.live, 'subagent-refill', sid, 'pending.json');
+}
+
+test('deficit: Stop names the task once; SubagentStop stdout stays empty; floor-event args recorded', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc(
+    [{ id: TASK, title: '補下一條', state: 'open' }],
+    [{ agent_id: 'child-1', state: 'running' }],
+    1,
+  ));
+  const stopPayload = { hook_event_name: 'SubagentStop', session_id: 'sess-1', agent_id: 'child-1' };
+  const wrote = run(sb, stopPayload, { FLOOR_RC: '3' });
+  assert.equal(wrote.status, 0);
+  assert.equal(wrote.stdout, '');
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`patrol floor-event child-stop --seat ${ADDRESS} --session sess-1 --child child-1 --status ok --at \\d+`));
+  const pending = JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-1'), 'utf8'));
+  assert.equal(pending.task_id, TASK);
+  assert.equal(pending.deficit, 2);
+
+  const delivered = run(sb, { hook_event_name: 'Stop', session_id: 'sess-1' });
+  assert.equal(delivered.status, 0);
+  const body = JSON.parse(delivered.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(`缺額 2。請立刻開下一條子代理處理單 ${TASK}（補下一條）`));
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-1')), false);
+
+  const again = run(sb, { hook_event_name: 'Stop', session_id: 'sess-1' });
+  assert.equal(again.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('PostToolUse on the root delivers the pending file', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc(
+    [{ id: TASK, title: '根行程補件', state: 'queued' }],
+    [{ agent_id: 'child-2', state: 'running' }],
+    0,
+  ));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-2', agent_id: 'child-2' });
+  const r = run(sb, { hook_event_name: 'PostToolUse', session_id: 'sess-2', tool_name: 'Bash' });
+  const body = JSON.parse(r.stdout);
+  assert.equal(body.hookSpecificOutput.hookEventName, 'PostToolUse');
+  assert.match(body.hookSpecificOutput.additionalContext, new RegExp(TASK));
+  assert.match(body.hookSpecificOutput.additionalContext, /根行程補件/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('no deficit writes nothing and emits nothing', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc(
+    [{ id: TASK, title: '有人在跑', state: 'open' }],
+    [
+      { agent_id: 'child-3', state: 'running' },
+      { agent_id: 'other', state: 'running' },
+    ],
+    0,
+  ));
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-3', agent_id: 'child-3' });
+  assert.equal(r.stdout, '');
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-3')), false);
+  const stop = run(sb, { hook_event_name: 'Stop', session_id: 'sess-3' });
+  assert.equal(stop.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('all waiting: no candidates, no output', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc(
+    [{ id: TASK, title: '在等', state: 'open', waiting_on: 'card' }, { id: '01OTHER', title: '堵住', state: 'queued', blocked_on: 'x' }],
+    [{ agent_id: 'child-4', state: 'running' }],
+    3,
+  ));
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-4', agent_id: 'child-4' });
+  assert.equal(r.stdout, '');
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-4')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('console failure: one audit line, no stdout, pending left in place', () => {
+  const sb = sandbox();
+  const dir = path.dirname(pendingFile(sb, 'sess-5'));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const seeded = { task_id: TASK, title: '舊的', deficit: 1, at_ms: Date.now() };
+  fs.writeFileSync(pendingFile(sb, 'sess-5'), `${JSON.stringify(seeded)}\n`);
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-5', agent_id: 'child-5' }, { CONSOLE_FAIL: '2' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.deepEqual(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-5'), 'utf8')), seeded);
+  const audit = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8');
+  assert.match(audit, /console rc 2/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a subagent PostToolUse does not consume the pending file', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc(
+    [{ id: TASK, title: '留給父層', state: 'open' }],
+    [{ agent_id: 'child-6', state: 'running' }],
+    0,
+  ));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-6', agent_id: 'child-6' });
+  const child = run(sb, { hook_event_name: 'PostToolUse', session_id: 'sess-6', agent_id: 'child-6', tool_name: 'Bash' });
+  assert.equal(child.stdout, '');
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-6')), true);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('expired pending is deleted and not delivered', () => {
+  const sb = sandbox();
+  const dir = path.dirname(pendingFile(sb, 'sess-7'));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(pendingFile(sb, 'sess-7'), `${JSON.stringify({
+    task_id: TASK, title: '過期', deficit: 1, at_ms: Date.now() - 11 * 60 * 1000,
+  })}\n`);
+  const r = run(sb, { hook_event_name: 'Stop', session_id: 'sess-7' });
+  assert.equal(r.stdout, '');
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-7')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('the same task id is not named again within 10 minutes', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc(
+    [{ id: TASK, title: '只點一次', state: 'open' }],
+    [{ agent_id: 'child-8', state: 'running' }],
+    0,
+  ));
+  const payload = { hook_event_name: 'SubagentStop', session_id: 'sess-8', agent_id: 'child-8' };
+  run(sb, payload);
+  const first = run(sb, { hook_event_name: 'Stop', session_id: 'sess-8' });
+  assert.match(first.stdout, new RegExp(TASK));
+  run(sb, payload);
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-8')), false);
+  const second = run(sb, { hook_event_name: 'Stop', session_id: 'sess-8' });
+  assert.equal(second.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

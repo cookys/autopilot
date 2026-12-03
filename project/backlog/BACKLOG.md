@@ -1388,20 +1388,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: Acceptance: warn when the final reply lists more than 2 decision-card ids (d- plus 8 hex) neither opened nor closed this turn. Negative control: a reply listing 3 untouched ids warns; one that opens or closes them does not.
 
-### develop 上審查派工測試有一則案例仍失敗
-- **Id**: BL-0437
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 主線單獨重跑審查派工測試，一百六十六則通過、一則失敗。失敗案例是相容封包層的執行器走到替身程式。
-- **Impact**: 主線已有這一則紅燈，之後的合併無法單靠這支測試判斷是不是新壞掉。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane，menucard 合併（PM 01M78BH1 要求列為可開工）
-- **Pointer**: none
-- **Context**: 166 passed, 1 failed. Case: anthropic-compatible: packet-tier runner reached the stub binary (rc=99 signature). Standalone on develop 9d3c5bd5e. hooks/tests/dispatch-review-b.test.sh.
-
 ### agy 實作回合被預設列印逾時切斷
 - **Id**: BL-0438
 - **Status**: open

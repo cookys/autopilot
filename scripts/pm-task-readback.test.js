@@ -21,7 +21,7 @@ const B = '01M8NB95C6YD00CKJR5AZ8T52T';
 const env = { AUTOPILOT_PM_READBACK: '1', AUTOPILOT_LIVE_DIR: LIVE, AUTOPILOT_CONFIG_FILE: path.join(LIVE, 'none.json') };
 const task = (id, over = {}) => ({
   task_id: id, state: 'waiting', title: 't', next_step: 'x', progress: 'p', waiting_on: null, next_evidence_due: null,
-  done_when: { total: 1, checked: 0 }, done_when_items: [{ id: 'i1', text: '未勾項', checked: false }],
+  done_when: { total: 1, checked: 0 }, done_when_items: [{ id: 'i1', text: '未勾項', checked: false, evidence: 'sha:abc1234' }],
   comments: [{ id: 'c1', author: { member: 'pm--claude' }, text: '放行條件 canary' }, { id: 'c2', author: { member: 'courier' }, text: 'sys' }],
   ...over,
 });

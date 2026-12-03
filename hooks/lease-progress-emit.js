@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * lease-progress-emit — PostToolUse(Bash) + PostToolUseFailure(Bash) [default-on]
+ *
+ * Lease plan L3 (Claude subagent side): a successful `git commit` or a finished test command is verifiable progress.
+ * Emits one `autopilot.agent-event/1` event to `fleet event emit`: state=stage, detail
+ *   `progress:commit <sha16>`  or  `progress:test <cmd> rc=<n>`.
+ * Only for a subagent (payload.agent_id) or a session whose marker binds a Fleet-Task, and only when a Fleet-Task is
+ * bound. Tool-call counts and output sizes are never progress. A 40-hex sha is cut to 16 (fleet refuses 40).
+ * Missing fleet, any failure -> fail-open, exit 0, nothing on stdout.
+ *
+ * Opt-out: AUTOPILOT_LEASE_PROGRESS=off
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { splitShellSegments, isTestOrCheckSegment } = require('./bash-test-timeout-guard.js');
+const L = require('./lib/lease-lib.js');
+
+const DETAIL_MAX = 200;
+const GIT_COMMIT_RE = /^(?:\S+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+|--no-pager\s+)*commit(?:\s|$)/;
+const WRAPPER_RE = /^(?:(?:nice(?:\s+-n\s*\d+)?|nohup|time|env)\s+|(?:timeout|gtimeout)\s+\S+\s+|heavy-run\b[^\n]*?--\s+|\S+=\S*\s+)+/;
+
+function sixteenHex(text) {
+  return String(text).replace(/\b[0-9a-f]{17,64}\b/gi, (m) => m.slice(0, 16));
+}
+
+function parseRc(payload) {
+  const ev = String(payload.hook_event_name || '');
+  const resp = payload.tool_response && typeof payload.tool_response === 'object' ? payload.tool_response : {};
+  for (const k of ['exit_code', 'exitCode', 'returnCode', 'rc']) {
+    if (Number.isInteger(resp[k])) return resp[k];
+  }
+  if (ev !== 'PostToolUseFailure') return 0;
+  const text = [payload.error, typeof payload.tool_response === 'string' ? payload.tool_response : ''].join(' ');
+  const m = /Exit code (\d+)/i.exec(text);
+  return m ? Number(m[1]) : 1;
+}
+
+function repoDirOf(command, cwd) {
+  const m = /(?:^|\s)git\s+-C\s+(\S+)/.exec(command) || /(?:^|[;&|]\s*)cd\s+(\S+)\s*(?:&&|;)/.exec(command);
+  if (m) {
+    const p = m[1].replace(/^['"]|['"]$/g, '');
+    return path.isAbsolute(p) ? p : path.resolve(cwd || '.', p);
+  }
+  return cwd || process.cwd();
+}
+
+function commitSha16(command, payload) {
+  const out = payload.tool_response && typeof payload.tool_response === 'object'
+    ? String(payload.tool_response.stdout || '') : String(payload.tool_response || '');
+  const m = /\[[^\]\n]*?\s([0-9a-f]{7,40})\]/.exec(out);
+  const ref = m ? m[1] : 'HEAD';
+  const r = spawnSync('git', ['-C', repoDirOf(command, payload.cwd), 'rev-parse', ref], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const full = r.status === 0 ? String(r.stdout).trim() : '';
+  return /^[0-9a-f]{40,64}$/.test(full) ? full.slice(0, 16) : '';
+}
+
+// Returns the detail string for this tool call, or '' when it is not progress.
+function progressDetail(payload) {
+  const command = payload.tool_input && typeof payload.tool_input.command === 'string' ? payload.tool_input.command : '';
+  if (!command.trim()) return '';
+  const rc = parseRc(payload);
+  const segs = splitShellSegments(command);
+  if (rc === 0 && segs.some((s) => GIT_COMMIT_RE.test(s) && !/--dry-run/.test(s))) {
+    const sha = commitSha16(command, payload);
+    if (sha) return `progress:commit ${sha}`;
+    return '';
+  }
+  const bare = segs.map((s) => s.replace(WRAPPER_RE, '').replace(/\s+/g, ' ').trim());
+  const cmdSeg = bare.find((s) => s && isTestOrCheckSegment(s));
+  if (!cmdSeg) return '';
+  const cmd = sixteenHex(cmdSeg).slice(0, 120);
+  return `progress:test ${cmd} rc=${rc}`.slice(0, DETAIL_MAX);
+}
+
+function seatOf(payload, env) {
+  const addr = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
+  if (addr) return addr;
+  try {
+    const { whoamiSession } = require('../scripts/lib/fleet-task.js');
+    const r = whoamiSession(payload.session_id, { binPath: L.fleetBin(env), env });
+    if (r.ok) return r.address;
+  } catch { /* unresolved */ }
+  return 'unknown';
+}
+
+function buildEvent(payload, detail, taskId, env = process.env) {
+  const agentId = L.subagentId(payload);
+  const rid = agentId ? L.runnerId(agentId) : `claude-${String(payload.session_id || 'nosession')}`;
+  const ts = Date.now();
+  return {
+    schema: 'autopilot.agent-event/1',
+    ts,
+    seat: seatOf(payload, env),
+    session_id: rid,
+    runner: 'claude',
+    agent_kind: agentId ? 'subagent' : 'dispatch',
+    lane: env.AUTOPILOT_LANE || 'autopilot',
+    state: 'stage',
+    seq: ts,
+    event_id: `${rid}-${ts}`,
+    run_id: rid,
+    stage: 'build',
+    task_id: taskId,
+    detail,
+  };
+}
+
+function handle(payload, env = process.env) {
+  if (!payload || typeof payload !== 'object' || payload.tool_name !== 'Bash') return null;
+  if (String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() === 'off') return null;
+  const detail = progressDetail(payload);
+  if (!detail) return null;
+  const taskId = L.boundTaskId(payload);
+  if (!taskId) return null;
+  const ev = buildEvent(payload, detail, taskId, env);
+  const r = spawnSync(L.fleetBin(env), ['event', 'emit'], { input: `${JSON.stringify(ev)}\n`, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
+  return { event: ev, ok: !r.error && r.status === 0 };
+}
+
+if (require.main === module) {
+  try {
+    const raw = fs.readFileSync(0, 'utf8');
+    if (raw.trim()) handle(JSON.parse(raw));
+  } catch (e) {
+    try { process.stderr.write(`lease-progress-emit: ${e && e.message ? e.message : e} (fail-open)\n`); } catch { /* ignore */ }
+  }
+  process.exit(0);
+}
+
+module.exports = { handle, progressDetail, buildEvent, parseRc, sixteenHex };

@@ -18,11 +18,11 @@ cat > "$AUTOPILOT_FLEET_BIN" <<'SH'
 set -eu
 if [ "${1:-}" = decision ] && [ "${2:-}" = verify ]; then
   [ "${FLEET_RC:-0}" = 0 ]
-  exec node -e 'const a=process.argv.slice(1); process.stdout.write(JSON.stringify({outcome:"verified",card_id:a[0],answer_id:a[1],via:"local",option:process.env.FLEET_OPTION||"approve",free_text:process.env.FLEET_FREE_TEXT?process.env.FLEET_FREE_TEXT:null,card_revision:Number(process.env.FLEET_REVISION||1),answered_at:process.env.FLEET_ANSWERED_AT,operator:null}))' "$3" "$4"
+  exec node -e 'const a=process.argv.slice(1); const o={outcome:"verified",card_id:a[0],answer_id:a[1],via:"local",option:process.env.FLEET_OPTION||"approve",card_revision:Number(process.env.FLEET_REVISION||1),answered_at:process.env.FLEET_ANSWERED_AT,operator:null}; if(process.env.OMIT_FREE_TEXT!=="1") o.free_text=process.env.FLEET_FREE_TEXT?process.env.FLEET_FREE_TEXT:null; process.stdout.write(JSON.stringify(o))' "$3" "$4"
 fi
 if [ "${1:-}" = decision ] && [ "${2:-}" = show ]; then
   [ "${SHOW_RC:-0}" = 0 ]
-  exec node -e 'const fs=require("fs"); const id=process.argv[1]; const rev=Number(process.env.FLEET_REVISION||1); const at=process.env.FLEET_ANSWERED_AT; const card={card_id:id,question:fs.readFileSync(process.env.CARD_QUESTION_FILE,"utf8"),background:fs.readFileSync(process.env.CARD_BACKGROUND_FILE,"utf8"),options:[{label:process.env.FLEET_OPTION||"approve"}],card_revision:rev,card_sha256:process.env.CARD_SHA||""}; const shape=process.env.SHOW_SHAPE||""; let body; if (shape==="hub") body={answer_content_sha256:process.env.FLEET_SHOW_SHA||process.env.CARD_SHA,basis:"in_session",card,origin_courier:"other",published_age_ms:1,source:"hub",state:"answered"}; else if (shape==="neither") body={basis:"in_session",card,origin_courier:"other",published_age_ms:1,source:"hub",state:"answered"}; else body={card,state:"answered",answer:{card_id:id,answer_id:process.env.FLEET_ANSWER,option:process.env.FLEET_OPTION||"approve",card_revision:rev,answered_at:at}}; process.stdout.write(JSON.stringify(body))' "$3"
+  exec node -e 'const fs=require("fs"); const id=process.argv[1]; const rev=Number(process.env.FLEET_REVISION||1); const at=process.env.FLEET_ANSWERED_AT; const q=fs.readFileSync(process.env.CARD_QUESTION_FILE,"utf8"); const b=fs.readFileSync(process.env.CARD_BACKGROUND_FILE,"utf8"); const omitQ=process.env.OMIT_QUESTION==="1"; const card={card_id:id,background:omitQ?q:b,options:[{label:process.env.FLEET_OPTION||"approve"}],card_revision:rev,card_sha256:process.env.CARD_SHA||""}; if(!omitQ) card.question=q; const shape=process.env.SHOW_SHAPE||""; let body; if (shape==="hub") body={answer_content_sha256:process.env.FLEET_SHOW_SHA||process.env.CARD_SHA,basis:"in_session",card,origin_courier:"other",published_age_ms:1,source:"hub",state:"answered"}; else if (shape==="neither") body={basis:"in_session",card,origin_courier:"other",published_age_ms:1,source:"hub",state:"answered"}; else body={card,state:"answered",answer:{card_id:id,answer_id:process.env.FLEET_ANSWER,option:process.env.FLEET_OPTION||"approve",card_revision:rev,answered_at:at}}; process.stdout.write(JSON.stringify(body))' "$3"
 fi
 exit "${FLEET_RC:-0}"
 SH
@@ -113,4 +113,9 @@ fresh
 SHOW_SHAPE=hub FLEET_SHOW_SHA=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee chk deny "cat $c/CLAUDE.md"
 fresh
 SHOW_SHAPE=neither chk deny "cat $c/CLAUDE.md"
+# 9. missing courier fields fail closed: no free_text key, and no string question (declaration only in background)
+fresh
+OMIT_FREE_TEXT=1 chk deny "cat $c/CLAUDE.md"
+fresh
+OMIT_QUESTION=1 chk deny "cat $c/CLAUDE.md"
 echo 'PASS: claude-home edit grant'

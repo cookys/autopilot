@@ -139,7 +139,8 @@ function normAbs(p) {
 }
 function declarationFromCard(card) {
   if (!card || typeof card !== 'object') return null;
-  const q = typeof card.question === 'string' ? card.question : '';
+  if (typeof card.question !== 'string') return null;
+  const q = card.question;
   const b = typeof card.background === 'string' ? card.background : '';
   const lines = `${q}\n${b}`.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith(GRANT_MARK));
   if (lines.length !== 1) return null;
@@ -161,6 +162,7 @@ function declarationFromCard(card) {
 // Verify proves the (card, answer, sha) triple. Show's card text is what bounds mode, files, items, dest and expiry.
 function grantScopeBound(grant, verify, show) {
   if (!verify || verify.outcome !== 'verified' || verify.card_id !== grant.card || verify.answer_id !== grant.answer) return false;
+  if (!Object.prototype.hasOwnProperty.call(verify, 'free_text')) return false;
   if (!(verify.free_text == null || verify.free_text === '')) return false;
   if (typeof verify.card_revision !== 'number' || !Number.isFinite(verify.card_revision)) return false;
   if (!show || show.state !== 'answered' || !show.card || show.card.card_id !== grant.card) return false;

@@ -16,6 +16,7 @@
  * Malformed stdin JSON -> exit 0 silently (fail-open).
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('fleet-dispatch-class', module);
 
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');

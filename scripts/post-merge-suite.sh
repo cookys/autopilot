@@ -5,7 +5,7 @@
 #   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>]
 #
 # In a detached worktree of <merged>, runs
-#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <nproc/2>
+#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <min(6, nproc/2), or AUTOPILOT_TEST_JOBS>
 # (the copy inside that worktree when it exists, otherwise this repo's script with --root).
 # Every red is rerun once, alone, in a detached worktree of <base>. A red that is green on base
 # (or absent there) is NEW. Writes <out>/post-merge.json:
@@ -46,6 +46,8 @@ short=$(git -C "$ROOT" rev-parse --short "$full_m")
 jobs=$(nproc 2>/dev/null || echo 2)
 jobs=$((jobs / 2))
 if [ "$jobs" -lt 1 ]; then jobs=1; fi
+if [ "$jobs" -gt 6 ]; then jobs=6; fi
+if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_TEST_JOBS; fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/post-merge-suite.XXXXXX")
 wt=$tmp/merged

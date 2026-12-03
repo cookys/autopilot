@@ -550,8 +550,8 @@
   },
   {
    "file": "hooks/bash-workdir-prefix.js",
-   "match": "const base = env.XDG_RUNTIME_DIR || require('os').tmpdir();",
-   "reason": "Parent for a fixed autopilot/bash-workdir-prefix/<session> empty first-call marker; the marker must outlive the hook process, so no finally cleanup applies."
+   "match": "env.XDG_RUNTIME_DIR || require('os').tmpdir()",
+   "reason": "Chooses the runtime parent for one session marker under autopilot/bash-workdir-prefix; the line itself has no literal prefix to register."
   },
   {
    "file": "hooks/cost-tracker.js",
@@ -560,33 +560,33 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
-   "match": "cp.spawnSync(\"mktemp\", [\"-d\"]",
-   "reason": "Bare mktemp -d holding the one reused baseline worktree; removeBaseWt() removes the worktree and this directory."
+   "match": "spawnSync(\"mktemp\", [\"-d\"]",
+   "reason": "Bare mktemp -d for the baseline worktree parent; removeBaseWt deletes baseTmp when the baseline is dropped."
   },
   {
    "file": "scripts/kimi-clean-dispatch.js",
-   "match": "fs.mkdtempSync(path.join(parent, prefix))",
-   "reason": "mk() helper; callers pass literal pi-* prefixes and the enclosing finally removes every directory it recorded."
+   "match": "const mk = (prefix) => { const d = fs.mkdtempSync(path.join(parent, prefix));",
+   "reason": "Helper allocates pi-scratch-, pi-before- and pi-session- under the runtime parent; the finally block removes every directory it created."
   },
   {
    "file": "scripts/kimi-clean-dispatch.js",
-   "match": "for (const d of dirs) fs.rmSync(d,",
-   "reason": "Removal of the directories mk() created; it allocates nothing."
+   "match": "each is a literal mkdtemp path created above",
+   "reason": "Cleanup of the pi-* directories allocated above; this line allocates nothing."
   },
   {
    "file": "scripts/kimi-clean-dispatch.js",
-   "match": "fs.mkdtempSync(path.join(root, 'scratch-'))",
-   "reason": "Allocated under the broker work root, not a temp root; removed in the enclosing finally. A scratch-* registry pattern would be too broad for the reaper."
+   "match": "path.join(root, 'scratch-')",
+   "reason": "from-scratch work dir under the broker work root, removed in the same function's finally."
   },
   {
    "file": "scripts/kimi-clean-dispatch.js",
-   "match": "fs.rmSync(stage, { recursive: true, force: true }); // stage",
-   "reason": "Removal of the kimi-clean-* stage directory; it allocates nothing."
+   "match": "stage is the mkdtemp path created above",
+   "reason": "Cleanup of the kimi-clean- stage directory; this line allocates nothing."
   },
   {
    "file": "scripts/kimi-clean-dispatch.js",
-   "match": "if (scratchDir) fs.rmSync(scratchDir",
-   "reason": "Removal of the from-scratch work directory; it allocates nothing."
+   "match": "mkdtemp path under the work root",
+   "reason": "Cleanup of the from-scratch work dir; this line allocates nothing."
   }
  ]
 }

@@ -27,6 +27,7 @@
  * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=0. Fail-open: any internal error -> one stderr line, exit 0.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
 
 const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');

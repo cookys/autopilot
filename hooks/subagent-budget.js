@@ -22,9 +22,11 @@
  *
  * LANE REQUIRED (owner card d-0bb18035): a brief whose line 1 starts with `Engine:` (same test as foreman-guard's
  * isAutopilotDispatched) must carry a lane: a valid `Lane:` in its first 5 lines, or one inherited from the dispatching
- * subagent / its ancestors. Otherwise remind mode denies (marker-independent, no panel card: a format problem the
- * dispatcher fixes itself), warn mode only warns, off ignores. `Budget-Ack:` passes it. A brief not starting with
- * `Engine:` (Explore etc.) still falls back to `description` and only counts toward the root total.
+ * subagent / its ancestors. Otherwise remind mode (non-default) denies (marker-independent, no panel card: a format
+ * problem the dispatcher fixes itself). The default warn mode does not warn and does not block on a missing lane
+ * (the lane_missing warning was removed; the runaway ceiling is unchanged). Off ignores it. `Budget-Ack:` passes
+ * the remind-mode deny. A brief not starting with `Engine:` (Explore etc.) still falls back to `description`
+ * and only counts toward the root total.
  *
  * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= lane_dispatch_max (default 4, so
  * the 5th is over); lane turns >= lane_turns_max (300); root subagent turns in the last 60 min >= root_turns_per_hour_max (400).
@@ -63,6 +65,7 @@
  * internal error => exit 0 with no stdout. This hook is its own process, separate from dispatch-model-guard.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('subagent-budget', module);
 
 const fs = require('fs');
 const path = require('path');
@@ -800,7 +803,8 @@ function run(payload) {
     hits.push({ id: 'root_turns_per_hour_max', scope: 'root', actual: c.hourTurns, limit: cfg.root_turns_per_hour_max, text: `this session's subagents used ${c.hourTurns} turns in the last 60 minutes (root_turns_per_hour_max ${cfg.root_turns_per_hour_max})` });
   }
 
-  if (laneMissing) {
+  // Warn mode used to print lane_missing and keep going. That warning is gone. Remind mode still denies.
+  if (laneMissing && cfg.mode !== 'warn') {
     hits.push({
       id: 'lane_missing',
       scope: 'format',

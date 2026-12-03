@@ -394,6 +394,12 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
+          },
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "timeout": 8,
+            "onFailure": "continue"
           }
         ]
       },
@@ -597,6 +603,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "timeout": 8,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "SubagentStart": [
@@ -606,6 +623,12 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+          },
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       }
@@ -633,6 +656,12 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js",
             "timeout": 5,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "timeout": 8,
             "onFailure": "continue"
           }
         ]

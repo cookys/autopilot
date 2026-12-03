@@ -82,16 +82,16 @@ assert_eq 0 "$__RUN_EXIT" "context-budget T1 inject: exit 0"
 assert_advisory_stdout "PostToolUse" "context-budget T1 (knob=inject)"
 assert_file_absent "$AUTOPILOT_LIVE_DIR/advisories/ctx-t1-inj.jsonl" "context-budget T1 inject: no advisory row"
 
-# ── 3. depth0-delegate-gate nudge at threshold 8 ──────────────────────
+# ── 3. depth0-delegate-gate read-counter warning removed ─────────────
 D0_PAYLOAD='{"tool_name":"Read","session_id":"d0-adv-sid","tool_input":{},"hook_event_name":"PreToolUse"}'
 i=1
 while [ "$i" -le 8 ]; do
   run_hook depth0-delegate-gate.js "$D0_PAYLOAD"
   i=$((i + 1))
 done
-assert_eq 0 "$__RUN_EXIT" "depth0-delegate-gate: exit 0 on nudge"
-assert_contains "$__RUN_STDERR" "consecutive read-class calls" "depth0-delegate-gate: stderr still has advisory"
-assert_advisory_stdout "PreToolUse" "depth0-delegate-gate"
+assert_eq 0 "$__RUN_EXIT" "depth0-delegate-gate: exit 0 at the old threshold"
+assert_not_contains "$__RUN_STDERR" "consecutive read-class calls" "depth0-delegate-gate: no read-counter warning"
+assert_eq "" "$__RUN_STDOUT" "depth0-delegate-gate: no advisory on stdout"
 
 # ── 4. reload-watch detected mtime change ─────────────────────────────
 INSTALLED="$HOOK_HOME/.claude/plugins/installed_plugins.json"

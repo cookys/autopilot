@@ -6848,6 +6848,19 @@
       "note": "Epoch-ms clock for hooks/subagent-budget.js; the hook suite injects it so the 60-minute window is deterministic. Honoured only when AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK=1 is also set."
     },
     {
+      "name": "AUTOPILOT_SUBAGENT_REFILL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/subagent-refill.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "off, 0 or false skips the subagent-stop refill hook. Unset keeps it on."
+    },
+    {
       "name": "AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK",
       "kind": "env",
       "audience": "internal",

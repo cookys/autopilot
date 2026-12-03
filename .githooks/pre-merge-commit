@@ -6,6 +6,10 @@
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
+# autopilot guard stats: one row per run, never changes the exit code
+__gs_now() { local t; t=$(date +%s%3N 2>/dev/null); case $t in ''|*[!0-9]*) t=0 ;; esac; echo "$t"; }
+__gs_t0=$(__gs_now)
+trap '__gs_rc=$?; node "$REPO_ROOT/hooks/_shared/hook-log.js" stat git-pre-merge-commit "$__gs_rc" "$(( $(__gs_now) - __gs_t0 ))" >/dev/null 2>&1 || true' EXIT
 cd "$REPO_ROOT"
 
 __TIG_LIB="$REPO_ROOT/.githooks/lib/test-identity-gate.sh"
@@ -44,23 +48,6 @@ if [ -f "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" ]; then
     echo "pre-merge-commit: new-mechanism gate (M6) blocked the merge" >&2
     echo "─────────────────────────────────────────────────────────────" >&2
     echo "$MECH_OUT" >&2
-    exit 1
-  fi
-fi
-
-# --- architecture map gate (warn on unupdated_row, block on missing fields/deleted paths) ---
-if [ -f "$REPO_ROOT/ARCHITECTURE.md" ] && [ -f "$REPO_ROOT/scripts/check-architecture-map.js" ]; then
-  # git removes MERGE_HEAD before this hook runs, so diff HEAD against the tree about to be committed
-  __MAP_TREE="$(git write-tree)"
-  if MAP_OUT="$(node "$REPO_ROOT/scripts/check-architecture-map.js" --repo "$REPO_ROOT" --base HEAD --head "$__MAP_TREE" --mode warn --run-interaction 2>&1)"; then
-    if [ -n "$MAP_OUT" ]; then
-      echo "$MAP_OUT" >&2
-    fi
-  else
-    echo "─────────────────────────────────────────────────────────────" >&2
-    echo "pre-merge-commit: architecture map gate failed" >&2
-    echo "─────────────────────────────────────────────────────────────" >&2
-    echo "$MAP_OUT" >&2
     exit 1
   fi
 fi

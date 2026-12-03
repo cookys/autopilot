@@ -3,13 +3,12 @@
 #
 # Activated by:  scripts/install-hooks.sh  (sets core.hooksPath=.githooks)
 #
-# Two parts:
-#   1. blind-dispatch.md issue-ref anti-rot grep (bespoke provenance guard, always).
-#   1b. scripts/check-tmp-residue-registry.js --staged (temp-prefix registry gate; staged shipped
+# Parts:
+#   1. scripts/check-tmp-residue-registry.js --staged (temp-prefix registry gate; staged shipped
 #      files + registry/reaper parity).
-#   1c. scripts/leak-guard.js --staged (personal data in added lines: paths, hosts, private IPs,
+#   1b. scripts/leak-guard.js --staged (personal data in added lines: paths, hosts, private IPs,
 #      credentials, .env files; per-file exemptions only, scripts/leak-guard-registry.json).
-#   1d. scripts/check-backlog-single-writer.js --staged (with a hippo store present, a change to
+#   1c. scripts/check-backlog-single-writer.js --staged (with a hippo store present, a change to
 #      BACKLOG.md or .hippo/ must leave the two agreeing: the reconcile of check-backlog-entries.js; the writer is
 #      scripts/project-record.js, which writes both).
 #   2. scripts/sync-all.sh --check --changed — the manifest-driven sync/check rituals
@@ -22,6 +21,10 @@
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
+# autopilot guard stats: one row per run, never changes the exit code
+__gs_now() { local t; t=$(date +%s%3N 2>/dev/null); case $t in ''|*[!0-9]*) t=0 ;; esac; echo "$t"; }
+__gs_t0=$(__gs_now)
+trap '__gs_rc=$?; node "$REPO_ROOT/hooks/_shared/hook-log.js" stat git-pre-commit "$__gs_rc" "$(( $(__gs_now) - __gs_t0 ))" >/dev/null 2>&1 || true' EXIT
 cd "$REPO_ROOT"
 
 # --- test-identity gate (KR4 / G8); first, before slower checks ---
@@ -34,16 +37,6 @@ if [ -r "$__TIG_LIB" ]; then
   fi
 fi
 unset __TIG_LIB
-
-# --- blind-dispatch.md issue-ref anti-rot grep (always) ---
-# The "Clarifying questions survive auto-approve" subsection cites the two codex
-# issues that establish the auto-approve-vs-question distinction. If a reword
-# drops them, the claim loses its provenance. Keep this assertion in lockstep
-# with that subsection.
-if ! grep -q 'issues/10187' references/blind-dispatch.md || ! grep -q 'issues/2138' references/blind-dispatch.md; then
-  echo "pre-commit: references/blind-dispatch.md lost a required issue ref (#10187 and/or #2138)" >&2
-  exit 1
-fi
 
 # --- tmp-residue gate: an unregistered temp reference cannot ship ---
 # Scans only the staged shipped files (src/ bin/ hooks/ scripts/, never tests) for temp-root

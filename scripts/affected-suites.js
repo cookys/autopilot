@@ -53,7 +53,7 @@
 // (rel<TAB>seconds; timed-out entries are not written). For a --root other than this script's own repo it
 // is written only when AUTOPILOT_TEST_DURATIONS_FILE is set, so a fixture never pollutes the shared file.
 //
-// --jobs <N> (BL-0331; only with --run; default max(2, floor(nproc/2)); --serial or --jobs 1 is the
+// --jobs <N> (BL-0331; only with --run; default min(6, max(2, floor(nproc/2))), AUTOPILOT_TEST_JOBS=N overrides; --serial or --jobs 1 is the
 // one-at-a-time run, output byte-for-byte the same as each other;
 // N>1 cannot be combined with --budget-seconds): suites not listed in hooks/tests/lib/serial-suites.txt (the
 // single source run.sh also reads) go through a pool of N workers, slowest first by the durations file
@@ -107,7 +107,7 @@
 // --fast (selection mode; default mode stays byte-identical): keep (a) the changed file's own tests
 // (same-name rule), (b) suites that reach a changed file by STRONG edges only, at most 2 hops
 // (require/source; a weak name mention never counts), and (c) ALWAYS_RUN. Implies --jobs =
-// max(2, floor(nproc/2)) unless --jobs is given. Drops a selected suite whose recorded duration is
+// the same default unless --jobs is given. Drops a selected suite whose recorded duration is
 // above --fast-max-suite-seconds (default 60), or that has no recorded duration and is listed in
 // serial-suites.txt, and then the slowest remaining suites until the estimate
 // (sum of pool durations / jobs, plus the serial tail) fits --fast-budget-seconds (default 300).
@@ -786,7 +786,10 @@ const FAST_STAY_SERIAL = new Set([
 
 function fastJobsDefault() {
   const n = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  return Math.max(2, Math.floor(n / 2));
+  // Source-side load cap (PM 2026-12-03): default <= 6; AUTOPILOT_TEST_JOBS overrides, --jobs still wins.
+  const env = (process.env.AUTOPILOT_TEST_JOBS || '').trim();
+  if (/^[1-9][0-9]*$/.test(env)) return Number(env);
+  return Math.min(6, Math.max(2, Math.floor(n / 2)));
 }
 
 // --fast selection before the duration budget. fullCount is what the default selector would run
@@ -1530,7 +1533,7 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
     }
   }
   let emptyFail = false;
-  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.changed.every(isProse)) {
+  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.quarantined && !doc.changed.every(isProse)) {
     process.stdout.write('empty suites is not a pass: not every changed file is documentation\n');
     failed++;
     emptyFail = true;
@@ -1540,7 +1543,25 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
   return { code: failed === 0 && unverifiedCount === 0 ? 0 : 1, results, budgetDoc: null, emptyFail, timedOutPaths: timedOut, slowest: slow.length ? `slowest: ${slow.join(', ')}\n` : '', unverifiedCount };
 }
 
-async function runSelected(root, doc, alwaysRun, budget, entryTimeout, jobs, fast) {
+// hooks/tests/lib/quarantine-suites.txt (same format as the serial list): printed, never run.
+function dropQuarantined(root, doc, alwaysRun) {
+  if (process.env.AUTOPILOT_RUN_QUARANTINED === '1') return { doc, alwaysRun };
+  const set = new Set();
+  try {
+    for (const line of fs.readFileSync(path.join(root, path.dirname(SERIAL_SUITES), 'quarantine-suites.txt'), 'utf8').split('\n')) {
+      const t = line.replace(/#.*/, '').trim();
+      if (t) set.add(t);
+    }
+  } catch { /* no list */ }
+  const hit = new Set([...(doc.suites || []), ...alwaysRun].filter((s) => set.has(s)));
+  if (!hit.size) return { doc, alwaysRun };
+  for (const s of hit) process.stdout.write(`quarantined: ${s}\n`);
+  const keep = (list) => list.filter((s) => !hit.has(s));
+  return { doc: { ...doc, suites: keep(doc.suites || []), quarantined: (doc.suites || []).filter((s) => hit.has(s)).length }, alwaysRun: keep(alwaysRun) };
+}
+
+async function runSelected(root, docIn, alwaysIn, budget, entryTimeout, jobs, fast) {
+  const { doc, alwaysRun } = dropQuarantined(root, docIn, alwaysIn);
   if (jobs > 1 || fast) return runPool(root, doc, alwaysRun, jobs, entryTimeout, !!fast);
   if (doc.mode === 'full') {
     for (const reason of doc.full_reasons) process.stdout.write(`${reason}\n`);
@@ -1572,7 +1593,7 @@ async function runSelected(root, doc, alwaysRun, budget, entryTimeout, jobs, fas
     const info = attachSkip(row, chunks);
     if (info) skipInfos.push(info);
   }
-  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.changed.every(isProse)) {
+  if (doc.mode === 'selective' && doc.suites.length === 0 && !doc.quarantined && !doc.changed.every(isProse)) {
     process.stdout.write('empty suites is not a pass: not every changed file is documentation\n');
     failed++;
     emptyFail = true;

@@ -9,6 +9,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('branch-protection', module);
 
 const fs = require('fs');
 const { spawnSync } = require('child_process');

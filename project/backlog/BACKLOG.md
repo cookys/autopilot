@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0573 -->
+<!-- next-id: BL-0574 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2565,7 +2565,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Context**: Related: BL-0555
 
 ### 兩支測試依賴 /dev/shm
-- **Id**: BL-0567
+- **Id**: BL-0573
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self

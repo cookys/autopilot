@@ -17,6 +17,7 @@
  * Fail-open: any error exits 0 with no stdout. hooks.json onFailure=continue.
  */
 'use strict';
+require('./_shared/hook-log.js').armStats('scheduled-wakeup-guard', module);
 
 const fs = require('fs');
 

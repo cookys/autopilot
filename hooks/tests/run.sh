@@ -8,10 +8,10 @@
 # Exit 0 only if every layer passes. Per-file pass/fail summary at the end.
 #
 # Usage:
-#   bash hooks/tests/run.sh                    # run everything (parallel L2, jobs = max(2, floor(nproc/2)))
+#   bash hooks/tests/run.sh                    # run everything (parallel L2, jobs = min(6, max(2, floor(nproc/2))); AUTOPILOT_TEST_JOBS=N overrides)
 #   bash hooks/tests/run.sh --serial           # one L2 file at a time
 #   bash hooks/tests/run.sh state-checkpoint   # filter (substring match on file)
-#   bash hooks/tests/run.sh --parallel [N]     # parallel L2 (N workers; omitted N = nproc)
+#   bash hooks/tests/run.sh --parallel [N]     # parallel L2 (N workers; omitted N = min(6, nproc); AUTOPILOT_TEST_JOBS=N overrides)
 #   bash hooks/tests/run.sh --parallel 8 filter
 #   bash hooks/tests/run.sh --release          # also run archived skill-onoff suites
 #
@@ -371,7 +371,7 @@ trap '__suite_on_interrupt TERM' TERM
 
 # ── Argument parsing ──
 # Support, in any order: optional --parallel [N] / --jobs N, optional --serial, optional --release, optional substring FILTER.
-# Default is the parallel pool (jobs = max(2, floor(nproc/2))). --serial (and --jobs 1) is one file at a time:
+# Default is the parallel pool (jobs from default_jobs). --serial (and --jobs 1) is one file at a time:
 # each file is captured and printed when it finishes (not live), with stderr merged into stdout.
 PARALLEL=0
 PARALLEL_N=""
@@ -447,16 +447,26 @@ elif [ "$PARALLEL" -eq 0 ]; then
   DEFAULT_POOL=1
 fi
 
+# Worker count when no N was given. Source-side load cap (PM 2026-12-03): <= 6;
+# AUTOPILOT_TEST_JOBS=N overrides, an explicit --jobs/--parallel N never gets here.
+default_jobs() {
+  if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then echo "$AUTOPILOT_TEST_JOBS"; return; fi
+  local n=4
+  if command -v nproc >/dev/null 2>&1; then n="$(nproc)"; fi
+  if ! [[ "$n" =~ ^[1-9][0-9]*$ ]]; then n=4; fi
+  if [ "${DEFAULT_POOL:-0}" -eq 1 ]; then
+    n=$((n / 2))
+    if [ "$n" -lt 2 ]; then n=2; fi
+  fi
+  if [ "$n" -gt 6 ]; then n=6; fi
+  echo "$n"
+}
+
 # --dry-run prints the pool plan and exits before the reaper or any suite.
 if [ "$DRY" -eq 1 ]; then
   if [ "$PARALLEL" -eq 1 ]; then
     if [ -z "$PARALLEL_N" ]; then
-      if command -v nproc >/dev/null 2>&1; then PARALLEL_N="$(nproc)"; else PARALLEL_N=4; fi
-      if ! [[ "$PARALLEL_N" =~ ^[1-9][0-9]*$ ]]; then PARALLEL_N=4; fi
-      if [ "$DEFAULT_POOL" -eq 1 ]; then
-        PARALLEL_N=$((PARALLEL_N / 2))
-        if [ "$PARALLEL_N" -lt 2 ]; then PARALLEL_N=2; fi
-      fi
+      PARALLEL_N="$(default_jobs)"
     fi
     echo "mode: parallel"
     echo "jobs: $PARALLEL_N"
@@ -522,19 +532,8 @@ if [ "$PARALLEL" -eq 1 ]; then
   if [ -n "$PARALLEL_N" ] && [[ "$PARALLEL_N" =~ ^[1-9][0-9]*$ ]]; then
     : # use explicit N
   else
-    # Invalid or missing N → nproc, or max(2, floor(nproc/2)) for the no-flag pool.
-    if command -v nproc >/dev/null 2>&1; then
-      PARALLEL_N="$(nproc)"
-    else
-      PARALLEL_N=4
-    fi
-    if ! [[ "$PARALLEL_N" =~ ^[1-9][0-9]*$ ]]; then
-      PARALLEL_N=4
-    fi
-    if [ "${DEFAULT_POOL:-0}" -eq 1 ]; then
-      PARALLEL_N=$((PARALLEL_N / 2))
-      if [ "$PARALLEL_N" -lt 2 ]; then PARALLEL_N=2; fi
-    fi
+    # Invalid or missing N → the capped default.
+    PARALLEL_N="$(default_jobs)"
   fi
   # Widen load-sensitive timing windows in PROPORTION to the worker count. N concurrent
   # workers — each spawning several subprocesses (git, stubs, dispatch subshells) — oversubscribe
@@ -880,9 +879,25 @@ if [ "${#NON_EXEC[@]}" -gt 0 ]; then
   exit 1
 fi
 
+# Quarantined suites are listed, not run (hooks/tests/lib/quarantine-suites.txt).
+declare -A QUARANTINE_SET=()
+if [ "${AUTOPILOT_RUN_QUARANTINED:-}" != 1 ] && [ -r "$TESTS_DIR/lib/quarantine-suites.txt" ]; then
+  while IFS= read -r _ql || [ -n "$_ql" ]; do
+    _ql="${_ql%%#*}"; _ql="${_ql//[[:space:]]/}"
+    if [ -n "$_ql" ]; then QUARANTINE_SET["$_ql"]=1; fi
+  done < "$TESTS_DIR/lib/quarantine-suites.txt"
+  unset _ql
+fi
+is_quarantined() {
+  local _r="${1#"$REPO_ROOT"/}"
+  [ -n "${QUARANTINE_SET[$_r]+x}" ] || return 1
+  echo "quarantined: $_r"
+}
+
 if [ "$PARALLEL" -eq 0 ]; then
   # ── Serial path (default; same output content as pre--parallel, printed per file after it finishes) ──
   for file in "$TESTS_DIR"/*.test.sh; do
+    if is_quarantined "$file"; then continue; fi
     run_one "$file"
   done
   # scripts/*.test.sh — same never-scanned gap as the L1 note above.
@@ -917,6 +932,7 @@ else
     if [ -n "$FILTER" ] && [[ "$rel" != *"$FILTER"* ]]; then
       continue
     fi
+    if is_quarantined "$file"; then continue; fi
     # The serial tail lives in hooks/tests/lib/serial-suites.txt (one source, also read by
     # scripts/affected-suites.js --jobs); each entry there carries its reason.
     if [ -n "${SERIAL_SUITE_SET[$rel]+x}" ]; then

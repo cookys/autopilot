@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('./_shared/hook-log.js').armStats('secret-output-redact', module);
 
 // PostToolUse Bash: return a response-shaped object; Claude ignores string replacements.
 // Also masks personal data (tw_national_id, tw_mobile, email, card_number) via redactOutput and appends

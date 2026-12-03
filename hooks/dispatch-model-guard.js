@@ -63,6 +63,7 @@ const {
 } = require('./lib/brief-header-template.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
+require('./_shared/hook-log.js').armStats('dispatch-model-guard', module);
 const { BRIEF_HEAD_WINDOW, headLines, findHeadMatch } = require('./lib/brief-head.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { record: recordHookLog, callFields } = require('./_shared/hook-log');

@@ -12,14 +12,14 @@
 //   run-all [--root <dir>] [--ids <file>] [--pending] [--entry-timeout <secs>] [--jobs <N>] [--serial] [--dry-run]
 //     Runs the listed suites (`.test.js` with `node --test`, `.sh` with `bash`, stdin
 //     /dev/null, AUTOPILOT_SESSION_ID and CLAUDE_CODE_SESSION_ID removed) and prints each suite's output
-//     followed by `rc=N <path>` (124 = timed out). Default jobs = max(2, floor(nproc/2)). --serial or
+//     followed by `rc=N <path>` (124 = timed out). Default jobs = min(6, max(2, floor(nproc/2))), AUTOPILOT_TEST_JOBS overrides. --serial or
 //     --jobs 1 is one at a time, output byte-for-byte the same as each other. Each suite's wall cap is
 //     min(600, max(30, 3 x recorded seconds)) from the durations file, or 600 with no row; --entry-timeout
 //     overrides that cap for every suite. Expiry sends TERM, then KILL 5s later, prints
 //     `timeout: <path> <cap>s`, records a red row, and continues. That stream is what `record` reads.
 //     --ids: run only the ids in that file (one per line) instead of `list`; --pending: run the
 //     scripts/tests/ suites instead. Use it before AND after a move so both sides are measured the same way.
-//     --jobs N (BL-0353; default max(2, floor(nproc/2)); --serial or --jobs 1 = the one-at-a-time run above; max 6 on this host
+//     --jobs N (BL-0353; default min(6, max(2, floor(nproc/2))), AUTOPILOT_TEST_JOBS overrides; --serial or --jobs 1 = the one-at-a-time run above; max 6 on this host
 //     by convention): suites NOT listed in hooks/tests/lib/serial-suites.txt (the file run.sh and
 //     affected-suites --jobs read) run up to N at a time; when the pool has drained, each listed suite runs alone,
 //     one at a time, so nothing ever overlaps it. Every suite gets its own TMPDIR (/tmp/sbj.XXXXXX, removed after)
@@ -271,7 +271,9 @@ function cmdCompare(o) {
 
 function defaultJobs() {
   const n = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  return Math.max(2, Math.floor(n / 2));
+  const env = (process.env.AUTOPILOT_TEST_JOBS || '').trim();
+  if (/^[1-9][0-9]*$/.test(env)) return Number(env);
+  return Math.min(6, Math.max(2, Math.floor(n / 2)));
 }
 function durationsFile() {
   return process.env.AUTOPILOT_TEST_DURATIONS_FILE || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'autopilot', 'test-durations.tsv');

@@ -435,7 +435,8 @@ test('Phase 2: hooks.json registers the chain for intent-capture, audit-log, log
   const cmds = starCommands(hooksJson);
   assert.ok(cmds.some((c) => /hooks\/reload-watch\.js/.test(c)), 'reload-watch stays a separate registration');
   assert.ok(cmds.some((c) => /hooks\/failure-escalation\.js/.test(c)), 'failure-escalation stays a separate registration');
-  assert.equal(cmds.length, 5, 'PostToolUse `.*` spawns five processes');
+  assert.ok(cmds.some((c) => /hooks\/subagent-refill\.js/.test(c)), 'subagent-refill stays a separate registration');
+  assert.equal(cmds.length, 6, 'PostToolUse `.*` spawns six processes');
   // negative controls: dropping a member, or registering one directly as well, is detected
   assert.ok(!wiringOk(REGISTERED_CHAIN.slice(1), hooksJson));
   const dup = JSON.parse(JSON.stringify(hooksJson));

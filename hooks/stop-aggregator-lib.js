@@ -124,7 +124,13 @@ function audit(env, rows) {
 function runMember(member, stdin, dir, env) {
   return new Promise((resolve) => {
     let done = false;
-    const finish = (r) => { if (!done) { done = true; resolve({ stem: member.stem, err: '', ...r }); } };
+    const t0 = Date.now();
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      require('./_shared/hook-log.js').recordStat(member.stem, r.kind === 'pass' ? 'allow' : r.kind, (Date.now() - t0) / 1000, env);
+      resolve({ stem: member.stem, err: '', ...r });
+    };
     let child;
     try {
       child = spawn(process.execPath, [path.join(dir, `${member.stem}.js`)], { stdio: ['pipe', 'pipe', 'pipe'], env });

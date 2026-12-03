@@ -10,6 +10,8 @@
 // (exclusion first at every level). --strict also fails when a tracked top-level entry is neither allowlisted nor
 // on the known-excluded list (the plan's "unregistered path fails" rule); without it such paths are only counted.
 // Target must be outside the repo and must not exist or must be an empty directory.
+// Basenames containing ".test." are excluded at any depth. A relative reference to an excluded
+// test file aborts before any write; other excluded targets are reported as dangling references.
 
 const fs = require('fs');
 const path = require('path');
@@ -34,13 +36,20 @@ const KNOWN_EXCLUDED_TOP = new Set(['tests', 'evals', 'evidence', 'project', '.c
 // Ruled not exported (when in doubt, do not export): whole top-level entries, then narrower path prefixes/files.
 // A new path elsewhere stays 'unregistered' until someone rules on it.
 const IGNORE_TOP = new Set(['.hippo', '.qc', 'tools', 'skill-creator-workspace', 'website', 'AGENTS.md', 'CLAUDE.md', '.mailmap']);
-const IGNORE_PATH = [/^docs\/plans\//, /^docs\/mission-[^/]*\.json$/, /^\.github\/workflows\//];
+const IGNORE_PATH = [
+  /^docs\/plans\//, /^docs\/mission-[^/]*\.json$/, /^\.github\/workflows\//,
+  // mods/tux/index.js only requires the tux test files.
+  /^mods\/tux\/index\.js$/,
+  // per-mod test runners: every file they run is an excluded test.
+  /^mods\/[^/]+\/run-tests\.sh$/,
+];
 
 function classify(p) {
   const segs = p.split('/');
   const base = segs[segs.length - 1];
   if (segs.slice(0, -1).some((s) => EXCLUDE_SEGMENTS.has(s))) return 'excluded';
   if (EXCLUDE_BASENAME.some((re) => re.test(base))) return 'excluded';
+  if (base.includes('.test.')) return 'excluded';
   if (IGNORE_TOP.has(segs[0]) || IGNORE_PATH.some((re) => re.test(p))) return 'excluded';
   if (ALLOW_FILES.has(p)) return 'allowed';
   if (segs.length === 1) {
@@ -77,6 +86,7 @@ function checkTarget(repoRoot, target) {
 function plan(repo, ref) {
   const out = git(repo, ['ls-tree', '-r', '-z', '--full-tree', ref]).toString('utf8');
   const files = [];
+  const tracked = new Set();
   const counts = { allowed: 0, excluded: 0, unregistered: 0 };
   const unregTop = new Map();
   for (const rec of out.split('\0')) {
@@ -85,6 +95,7 @@ function plan(repo, ref) {
     const [mode, type, sha] = rec.slice(0, tab).split(' ');
     const p = rec.slice(tab + 1);
     if (type !== 'blob') continue; // submodule commits are never exported
+    tracked.add(p);
     const c = classify(p);
     counts[c]++;
     if (c === 'unregistered') {
@@ -104,7 +115,77 @@ function plan(repo, ref) {
       files.push({ path: p, mode, sha });
     }
   }
-  return { files, counts, unregTop };
+  return { files, counts, unregTop, tracked };
+}
+
+const CODE_EXT = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx']);
+
+// One pass over comments, strings and regex literals; each quoted string becomes "<index>".
+const JS_TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|'((?:\\.|[^'\\\n])*)'|"((?:\\.|[^"\\\n])*)"|`(?:\\.|[^`\\])*`|((?:^|[(,=:[!&|?{};]|\breturn)\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//g;
+
+function maskJs(text) {
+  const strings = [];
+  const code = text.replace(JS_TOKEN, (tok, single, double, beforeRegex) => {
+    const str = single !== undefined ? single : double;
+    if (str !== undefined) return `"${strings.push(str) - 1}"`;
+    return beforeRegex !== undefined ? `${beforeRegex}0` : ' ';
+  });
+  return { code, strings };
+}
+
+function specsIn(filePath, text) {
+  const specs = [];
+  const ext = path.posix.extname(filePath);
+  if (CODE_EXT.has(ext)) {
+    // Whole-text match (a call may span lines) on code with comments dropped and string bodies set aside.
+    const { code, strings } = maskJs(text);
+    const re = /(?:\brequire\s*\(\s*|\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)"(\d+)"/g;
+    let m;
+    while ((m = re.exec(code))) if (strings[m[1]].startsWith('.')) specs.push(strings[m[1]]);
+  } else if (ext === '.sh') {
+    for (const line of text.split('\n')) {
+      const t = line.trim();
+      if (t.startsWith('//') || t.startsWith('*')) continue;
+      const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1\s*$/);
+      if (quoted) { specs.push(quoted[2]); continue; }
+      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`]+)\s*$/);
+      if (bare) specs.push(bare[1]);
+    }
+  }
+  return specs;
+}
+
+function resolveTracked(from, spec, tracked) {
+  if (!spec.startsWith('.')) return null;
+  const joined = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
+  if (joined.startsWith('..') || path.posix.isAbsolute(joined)) return null;
+  const candidates = [joined];
+  if (!path.posix.extname(joined)) {
+    candidates.push(joined + '.js', joined + '.ts', joined + '.json', joined + '/index.js');
+  } else if (joined.endsWith('.js')) {
+    candidates.push(joined.slice(0, -3) + '.ts');
+  }
+  for (const c of candidates) if (tracked.has(c)) return c;
+  return null;
+}
+
+function scanRefs(repo, files, tracked) {
+  const broken = new Set();
+  const dangling = new Set();
+  for (const f of files) {
+    if (f.link) continue;
+    const ext = path.posix.extname(f.path);
+    if (!CODE_EXT.has(ext) && ext !== '.sh') continue;
+    const text = git(repo, ['cat-file', 'blob', f.sha]).toString('utf8');
+    for (const spec of specsIn(f.path, text)) {
+      const to = resolveTracked(f.path, spec, tracked);
+      if (!to || classify(to) !== 'excluded') continue;
+      const pair = `${f.path} -> ${to}`;
+      if (path.posix.basename(to).includes('.test.')) broken.add(pair);
+      else dangling.add(pair);
+    }
+  }
+  return { broken: [...broken].sort(), dangling: [...dangling].sort() };
 }
 
 function main(argv) {
@@ -122,10 +203,18 @@ function main(argv) {
   if (!args.target) throw new Error('usage: export-public.js <target-dir> [--write] [--ref <rev>] [--repo <dir>] [--strict]');
   const repoRoot = git(args.repo, ['rev-parse', '--show-toplevel']).toString().trim();
   const target = checkTarget(repoRoot, args.target);
-  const { files, counts, unregTop } = plan(repoRoot, args.ref);
+  const { files, counts, unregTop, tracked } = plan(repoRoot, args.ref);
+  const { broken, dangling } = scanRefs(repoRoot, files, tracked);
   const lines = [`mode: ${args.write ? 'WRITE' : 'dry-run'}  ref: ${args.ref}  target: ${target}`,
     `allowed: ${counts.allowed}  excluded: ${counts.excluded}  unregistered: ${counts.unregistered}`];
   if (unregTop.size) lines.push('unregistered top-level (not exported): ' + [...unregTop].map(([k, v]) => `${k}(${v})`).join(' '));
+  for (const d of dangling) lines.push(`dangling reference: ${d}`);
+  lines.push(`dangling references: ${dangling.length}`);
+  if (broken.length) {
+    for (const b of broken) console.error(`broken reference (test file): ${b}`);
+    console.log(lines.join('\n'));
+    throw new Error('refusing: reference to an excluded test file');
+  }
   if (args.strict && unregTop.size) { console.log(lines.join('\n')); throw new Error('--strict: unregistered top-level paths present'); }
   if (!args.write) {
     for (const f of files) lines.push(f.path);

@@ -97,6 +97,104 @@ function deletePending(dir) {
   }
 }
 
+// A SubagentStop that started earlier can finish its console query later. Only the
+// newest claim may publish pending.json. Each attempt is its own directory
+// stop.lock.N (exclusive mkdir of N+1). A holder releases by writing "done" into
+// its own directory and never deletes a lock that might still be current. The
+// highest N is free when it holds "done" or its mtime is older than
+// STOP_LOCK_STALE_MS. Numbers are never removed, so none can be reused (ABA).
+const STOP_LOCK_STALE_MS = 10000;
+// Two waits plus floor-event (1.5s) and console (4s) must fit the 8s hook timeout.
+const STOP_LOCK_WAIT_MS = 500;
+
+function generationFile(dir) {
+  return path.join(dir, 'stop-generation');
+}
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function highestStopLock(dir) {
+  let max = 0;
+  for (const name of fs.readdirSync(dir)) {
+    const match = /^stop\.lock\.(\d+)$/.exec(name);
+    if (!match) continue;
+    const n = Number(match[1]);
+    if (n > max) max = n;
+  }
+  return max;
+}
+
+function stopLockFree(dir, n) {
+  if (n === 0) return true;
+  const lock = path.join(dir, `stop.lock.${n}`);
+  if (fs.existsSync(path.join(lock, 'done'))) return true;
+  let mtime = Date.now();
+  try {
+    mtime = fs.statSync(lock).mtimeMs;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return true;
+    throw err;
+  }
+  return Date.now() - mtime > STOP_LOCK_STALE_MS;
+}
+
+function withStopLock(dir, fn) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + STOP_LOCK_WAIT_MS;
+  for (;;) {
+    const n = highestStopLock(dir);
+    if (stopLockFree(dir, n)) {
+      const next = n + 1;
+      const mine = path.join(dir, `stop.lock.${next}`);
+      try {
+        fs.mkdirSync(mine);
+      } catch (err) {
+        if (!err || err.code !== 'EEXIST') throw err;
+        if (Date.now() > deadline) return false;
+        sleepMs(20);
+        continue;
+      }
+      let ran = false;
+      try {
+        fn();
+        ran = true;
+      } finally {
+        try { fs.writeFileSync(path.join(mine, 'done'), ''); } catch { /* released best-effort */ }
+      }
+      return ran;
+    }
+    if (Date.now() > deadline) return false;
+    sleepMs(20);
+  }
+}
+
+// Claim and delete are one critical section. Returns null when the lock cannot be taken (fail open).
+function claimStopGeneration(dir) {
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const claimed = withStopLock(dir, () => {
+    fs.writeFileSync(generationFile(dir), token);
+    deletePending(dir);
+  });
+  return claimed ? token : null;
+}
+
+// Re-read and write stay inside the lock, so a newer claim cannot land between them.
+function publishPendingIfCurrent(dir, token, pending, keep) {
+  withStopLock(dir, () => {
+    let cur = '';
+    try {
+      cur = fs.readFileSync(generationFile(dir), 'utf8');
+    } catch {
+      return;
+    }
+    if (cur !== token) return;
+    writePending(dir, { ...pending, gen: token });
+    if (Object.keys(keep).length) writeSuggested(dir, keep);
+  });
+}
+
 function writeDelivered(dir, obj) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, 'delivered.json');
@@ -142,8 +240,11 @@ function onSubagentStop(payload) {
   ], 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
 
-  // Dropped up front: a failed query must not leave an earlier instruction to be delivered.
-  deletePending(refillDir(sessionId));
+  // Dropped up front, under the generation claim: a failed or older query must not
+  // leave an earlier instruction, and must not republish over a newer conclusion.
+  const dir = refillDir(sessionId);
+  const token = claimStopGeneration(dir);
+  if (!token) return;
 
   const consoleRun = runFleet(bin(), ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
   if (consoleRun.error || consoleRun.status !== 0) {
@@ -172,7 +273,6 @@ function onSubagentStop(payload) {
     return;
   }
 
-  const dir = refillDir(sessionId);
   const { keep, recent } = readSuggested(dir, now);
   const candidates = line.open.filter((row) => {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) return false;
@@ -184,13 +284,12 @@ function onSubagentStop(payload) {
   const deficit = candidates.length + line.tasks.running - running.length;
   const pick = candidates.find((row) => !recent.has(row.task_id));
   if (deficit > 0 && pick) {
-    writePending(dir, {
+    publishPendingIfCurrent(dir, token, {
       task_id: pick.task_id,
       title: typeof pick.title === 'string' ? pick.title : '',
       deficit,
       at_ms: now,
-    });
-    if (Object.keys(keep).length) writeSuggested(dir, keep);
+    }, keep);
   }
 }
 
@@ -279,6 +378,12 @@ function deliver(payload, event) {
   const now = Date.now();
   if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS) return;
   if (typeof pending.task_id !== 'string' || !pending.task_id) return;
+  // Fence: a publisher whose lock was taken over while it was paused can still write.
+  if (pending.gen) {
+    let current = '';
+    try { current = fs.readFileSync(generationFile(dir), 'utf8'); } catch { return; }
+    if (pending.gen !== current) return;
+  }
   const { keep, recent } = readSuggested(dir, now);
   if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) return;
   keep[pending.task_id] = now;

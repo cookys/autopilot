@@ -30,8 +30,8 @@ orchestration loop in a dispatcher-created worktree, drives hands through
 `dispatch-hetero.sh` and review through `dispatch-review.sh`, and leaves the
 verdict at depth 0 (header of the script; `references/hetero-dispatch.md` § A
 non-Claude foreman). `/l5` does not wire this script in automatically. The
-default path stays `engine implement-review`. The script is only the
-clone-per-unit recipe under Parallel units.
+default path stays `engine implement-review`. In this reference the script
+otherwise appears only in the clone-per-unit recipe under Parallel units.
 
 ## Roster resolution (single source of truth)
 

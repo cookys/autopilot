@@ -348,6 +348,30 @@ node -e '
 ' "$SCRUB"
 assert_eq "$?" "0" "bucketOf reads directory segments only"
 
+# binary document without NUL (PDF magic) and an evidence symlink into Git metadata are never rewritten
+GM="$TEST_TMP/gm"
+mkdir -p "$GM/evidence" "$GM/scripts"
+printf '{"version":1,"entries":[]}\n' > "$GM/scripts/leak-guard-registry.json"
+git init -q "$GM"
+git -C "$GM" config core.hooksPath /dev/null
+git -C "$GM" config commit.gpgsign false
+printf '%%PDF-1.4 ran %s\n' "$PERSONAL" > "$GM/evidence/doc.pdf"
+mkdir -p "$GM/.git/logs" "$GM/evidence/lg"
+printf 'ref %s\n' "$MAIL" > "$GM/.git/logs/HEAD"
+printf 'tracked\n' > "$GM/evidence/lg/HEAD"
+git -C "$GM" add -A
+git -C "$GM" commit -q -m base
+rm -rf "$GM/evidence/lg"
+ln -s ../.git/logs "$GM/evidence/lg"
+cp -a "$GM/evidence/doc.pdf" "$TEST_TMP/doc.before"
+cp -a "$GM/.git/logs/HEAD" "$TEST_TMP/head.before"
+(cd "$GM" && node "$SCRUB" --apply --json >/dev/null 2>&1)
+assert_eq "$?" "0" "magic/git-metadata apply exits 0"
+cmp -s "$GM/evidence/doc.pdf" "$TEST_TMP/doc.before"
+assert_eq "$?" "0" "PDF-magic file untouched"
+cmp -s "$GM/.git/logs/HEAD" "$TEST_TMP/head.before"
+assert_eq "$?" "0" "Git metadata behind an evidence symlink untouched"
+
 # negative control: with REPLACE_ON forced off, a planted path survives --apply
 scrub_verdict() { # scrub_verdict <script>  -> GREEN or RED
   local script="$1" mini="$TEST_TMP/mini-$$-$RANDOM"

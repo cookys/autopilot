@@ -176,7 +176,17 @@ function insideRoot(realRoot, abs) {
   } catch (_) {
     return false;
   }
-  return dir === realRoot || dir.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep);
+  const base = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+  const gitDir = path.join(realRoot, '.git');
+  if (dir === gitDir || dir.startsWith(gitDir + path.sep)) return false; // never read or write Git metadata
+  return dir === realRoot || dir.startsWith(base);
+}
+
+// Leading bytes of binary document formats that can be NUL-free; a rewrite shifts offsets and corrupts them.
+const BINARY_MAGIC = ['%PDF-', 'PK\x03\x04', '\x89PNG', 'GIF8', '\xff\xd8\xff', '%!PS', 'SQLite format 3'];
+function hasBinaryMagic(buf) {
+  const head = buf.subarray(0, 16).toString('latin1');
+  return BINARY_MAGIC.some((m) => head.startsWith(m));
 }
 
 function writeAtomic(file, text, mode) {
@@ -262,14 +272,14 @@ function recordPathNameHits(counts, file) {
 
 function scanFile(counts, root, file, pinnedSha) {
   const abs = path.join(root, file);
+  recordPathNameHits(counts, file);
+  if (!insideRoot(counts.realRoot, abs)) return; // parent real path first: nothing outside the repo is touched, not even lstat
   let st;
   try {
     st = fs.lstatSync(abs);
   } catch (e) {
     failIo(file, e.code, 'unreadable tracked file');
   }
-  recordPathNameHits(counts, file);
-  if (!insideRoot(counts.realRoot, abs)) return;
   if (st.isSymbolicLink()) {
     const target = readTrackedLink(abs, file);
     if (pinnedSha) {
@@ -282,7 +292,7 @@ function scanFile(counts, root, file, pinnedSha) {
   if (!st.isFile()) return;
   const buf = readTracked(abs, file);
   if (pinnedSha && crypto.createHash('sha256').update(buf).digest('hex') === pinnedSha) return;
-  if (buf.includes(0)) {
+  if (buf.includes(0) || hasBinaryMagic(buf)) {
     counts.binary++;
     return;
   }

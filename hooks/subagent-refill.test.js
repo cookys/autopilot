@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const HOOK = path.join(__dirname, 'subagent-refill.js');
 const ADDRESS = 'ns/c/seat1';
@@ -28,7 +28,12 @@ printf '%s\\n' "$*" >> ${JSON.stringify(argvLog)}
 if [ "$1" = "patrol" ]; then exit "\${FLOOR_RC:-0}"; fi
 if [ "$1" = "console" ]; then
   if [ -n "\${CONSOLE_FAIL:-}" ]; then exit "$CONSOLE_FAIL"; fi
-  cat ${JSON.stringify(consoleFile)}
+  out="$(cat ${JSON.stringify(consoleFile)})"
+  if [ -n "\${CONSOLE_HOLD:-}" ]; then
+    : > "$CONSOLE_HOLD.reached"
+    for _ in $(seq 1 60); do [ -e "$CONSOLE_HOLD.release" ] && break; sleep 0.05; done
+  fi
+  printf '%s' "$out"
   exit 0
 fi
 exit 99
@@ -295,5 +300,69 @@ test('a reservation held by a concurrent delivery blocks the second one', () => 
   // The other delivery has reserved but not yet written suggested.json.
   fs.writeFileSync(path.join(path.dirname(pendingFile(sb, 'sess-x')), `sent-${TASK}`), '');
   assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-x' }).stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a stale leftover lock does not block publishing', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], []));
+  const dir = path.dirname(pendingFile(sb, 'sess-stale'));
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, 'stop.lock.3');
+  fs.mkdirSync(lock);
+  const old = new Date(Date.now() - 11000);
+  fs.utimesSync(lock, old, old);
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-stale', agent_id: 'c1' });
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-stale'), 'utf8')).task_id, TASK);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a fresh held lock makes SubagentStop exit 0 with no stdout and no pending.json', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], []));
+  const dir = path.dirname(pendingFile(sb, 'sess-held'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'stop.lock.1'));
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-held', agent_id: 'c1' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-held')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('an older SubagentStop finishing late does not override a newer no-deficit result', async () => {
+  const sb = sandbox();
+  const hold = path.join(sb.root, 'hold');
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '舊快照', state: 'open' }], []));
+  const older = spawn(process.execPath, [HOOK], {
+    env: envOf(sb, { CONSOLE_HOLD: hold }),
+    stdio: ['pipe', 'ignore', 'ignore'],
+    timeout: 10000,
+  });
+  const done = new Promise((resolve) => older.on('exit', resolve));
+  older.stdin.end(JSON.stringify({ hook_event_name: 'SubagentStop', session_id: 'sess-race', agent_id: 'c1' }));
+  for (let i = 0; i < 200 && !fs.existsSync(`${hold}.reached`); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(fs.existsSync(`${hold}.reached`), true);
+  writeConsole(sb, consoleDoc([], []));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-race', agent_id: 'c2' });
+  fs.writeFileSync(`${hold}.release`, '');
+  assert.equal(await done, 0);
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-race')), false);
+  assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-race' }).stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a pending file from a superseded generation is not delivered', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], []));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-g', agent_id: 'c1' });
+  const stale = fs.readFileSync(pendingFile(sb, 'sess-g'), 'utf8');
+  writeConsole(sb, consoleDoc([], []));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-g', agent_id: 'c2' });
+  fs.writeFileSync(pendingFile(sb, 'sess-g'), stale);
+  assert.equal(run(sb, { hook_event_name: 'Stop', session_id: 'sess-g' }).stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

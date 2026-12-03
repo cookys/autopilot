@@ -293,7 +293,11 @@ if case_enabled k; then
   mkdir -p "$denied"
   chmod 000 "$denied"
   sock="$denied/sock"
-  avail_msg="$(AUTOPILOT_KIMI_BROKER_SOCK="$sock" node "$REPO_ROOT/scripts/lib/cursor-broker-client.js" available kimi 2>&1)"
+  # A wrapper that still cannot see the socket, so the probe must not fall through to real sg.
+  k_wrapper="$TEST_TMP/k-group-wrapper"
+  printf '#!/usr/bin/env bash\nbash -c "$3"\n' > "$k_wrapper"
+  chmod +x "$k_wrapper"
+  avail_msg="$(AUTOPILOT_KIMI_BROKER_SOCK="$sock" AUTOPILOT_KIMI_GROUP_WRAPPER="$k_wrapper" node "$REPO_ROOT/scripts/lib/cursor-broker-client.js" available kimi 2>&1)"
   avail_rc=$?
   AUTOPILOT_KIMI_BROKER_SOCK="$sock" run_dispatch k-denied --runner kimi
   chmod 755 "$denied" || true
@@ -302,5 +306,59 @@ if case_enabled k; then
   assert_eq "$DISPATCH_RC" 2 '(k) dispatch refuses inaccessible broker'
   assert_contains "$(cat "$TEST_TMP/k-denied.json")" "kimi broker socket not accessible: run under the socket's group (e.g. sg lanegit -c ...)" '(k) precondition is the access message'
   assert_not_contains "$(cat "$TEST_TMP/k-denied.json")" 'quota exhausted' '(k) access is not reported as quota exhaustion'
+fi
+if case_enabled l; then
+  denied="$TEST_TMP/kimi-sock-group"
+  mkdir -p "$denied"
+  sock="$denied/sock"
+  node -e 'const net=require("net"); const s=net.createServer(); s.listen(process.argv[1], () => {});' "$sock" &
+  group_sock_pid=$!
+  for ((i=0; i<50; i++)); do [ -S "$sock" ] && break; sleep 0.02; done
+  assert_file_exists "$sock" '(l) unix socket exists before the dir is closed'
+  chmod 000 "$denied"
+  l_wrapper="$TEST_TMP/l-group-wrapper"
+  cat > "$l_wrapper" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = lanegit ] && [ "\$2" = -c ] || exit 99
+chmod 755 $(printf '%q' "$denied")
+bash -c "\$3"
+rc=\$?
+chmod 000 $(printf '%q' "$denied") || true
+exit \$rc
+EOF
+  chmod +x "$l_wrapper"
+  mkdir -p "$TEST_TMP/live-group-empty"
+  AUTOPILOT_LIVE_DIR="$TEST_TMP/live-group-empty" AUTOPILOT_KIMI_BROKER_SOCK="$sock" AUTOPILOT_KIMI_GROUP_WRAPPER="$l_wrapper" \
+    node "$REPO_ROOT/scripts/lib/cursor-broker-client.js" available kimi >/dev/null
+  avail_rc=$?
+  chmod 755 "$denied" || true
+  kill "$group_sock_pid" 2>/dev/null || true
+  wait "$group_sock_pid" 2>/dev/null || true
+  assert_eq "$avail_rc" 0 '(l) group wrapper probe reaches a socket the process cannot see'
+fi
+if case_enabled m; then
+  denied="$TEST_TMP/kimi-sock-now"
+  mkdir -p "$denied"
+  chmod 000 "$denied"
+  sock="$denied/sock"
+  m_wrapper="$TEST_TMP/m-group-wrapper"
+  m_log="$TEST_TMP/m-recorded"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$3" > %q\nexit 0\n' "$m_log" > "$m_wrapper"
+  chmod +x "$m_wrapper"
+  node - "$REPO_ROOT" "$sock" "$m_wrapper" <<'NODE'
+const assert = require('assert/strict');
+const broker = require(process.argv[2] + '/scripts/lib/cursor-broker-client');
+const env = Object.assign({}, process.env, {
+  AUTOPILOT_KIMI_BROKER_SOCK: process.argv[3],
+  AUTOPILOT_KIMI_GROUP_WRAPPER: process.argv[4],
+});
+const now = 1700000000000;
+assert.equal(broker.brokerAvailable('kimi', { env, now }), true);
+NODE
+  node_rc=$?
+  chmod 755 "$denied" || true
+  assert_eq "$node_rc" 0 '(m) brokerAvailable with now returns through the wrapper'
+  assert_contains "$(cat "$m_log")" 'available-direct' '(m) probe uses available-direct'
+  assert_contains "$(cat "$m_log")" '1700000000000' '(m) denied probe passes now'
 fi
 finalize_test

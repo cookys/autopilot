@@ -20,6 +20,9 @@
 #
 # USAGE:
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
+#       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
+#                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
+#                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
 #       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
 #       [--model <id>]                        # no built-in model. An implementer call with no --runner,
 #                                             # and no pace selection or strict-contract pin, uses runner local
@@ -358,35 +361,62 @@
 # /dev/null, environment without AUTOPILOT_SESSION_ID. --verify-timeout is a
 # positive integer (default 1800). GNU timeout exit 124, or a spawn error
 # ETIMEDOUT, is tip_verify status "timeout" (a command that itself exits 124
-# is also recorded as timeout). Any other non-zero rc is "fail". A spawn
+# is also recorded as timeout). Any other non-zero rc is "fail" unless
+# baseline comparison accepts it. A spawn
 # error other than ETIMEDOUT or ENOENT is "fail" and is decided before the
 # exit status; that error's code is included in the command tail. stdout and
 # stderr are kept up to 64 MiB (maxBuffer). All commands
 # are recorded. If any command times out, tip_verify.status is "timeout"; else
-# if any rc is non-zero, "fail"; else "pass". A missing `timeout` binary is
+# if any rc is non-zero and was not baseline-accepted, "fail"; else "pass".
+# A missing `timeout` binary is
 # fail with rc 127. After each command, `git -C <worktree> rev-parse HEAD` and
 # `git -C <worktree> rev-parse --verify refs/heads/<branch>` must both still
 # equal the committed sha. If either differs, that command is "fail" (rc 1
 # when the command itself exited 0) and its tail names the command, the
-# expected sha, and both observed shas. Untracked or modified files left by
-# the command are not a failure. Result JSON, when this path runs:
+# expected sha, and both observed shas. A moved tip is not baseline-compared.
+# Untracked or modified files left by the command are not a failure.
+# Baseline comparison: a normal non-zero exit (not timeout, spawn error,
+# signal, or a moved tip) is re-run with the same env and timeout in a
+# temporary detached worktree of DIFF_BASE_SHA, created under mktemp and
+# always removed with `git worktree remove --force`. Failing-case ids come
+# from the full ANSI-stripped stdout+stderr. Shapes, with durations
+# stripped: `not ok N - name` (drop N; also drop a TAP directive
+# `# TODO`, `# SKIP`, or `# time=`); `FAIL: name`;
+# `FAIL [suite] message`; `--- FAIL: Name (0.01s)`; `test x ... FAILED`;
+# `FAILED path::name - msg`; a line starting with ✖ ✗ × ✘ or ❌. Summary
+# lines are not ids (`N passed, M failed`, `test result: FAILED`,
+# `FAILED (failures=N)`), including a summary after a `FAIL [suite] `
+# prefix. Accepted only when the tip id set is non-empty,
+# the base run exited normally with the same rc, and no id occurs more
+# times on the tip than on the base. Otherwise, including no parsable ids
+# or any error creating or running the base, the command stays a failure.
+# An accepted command counts as passed for tip_verify status and keeps its
+# real rc and tail. Each compared command records
+# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted}.
+# When the base worktree cannot be created, or the base run does not exit
+# normally, baseline is still recorded with base_rc null, base_reds [],
+# new_reds equal to tip_reds, accepted false, and a short error string.
+# Result JSON, when this path runs:
 #   "tip_verify": { "status": "pass"|"fail"|"timeout", "commit": "<sha>",
 #     "source": "flag"|"brief"|"repo_config",
-#     "commands": [ { "cmd", "rc", "duration_s", "tail" } ] }
+#     "commands": [ { "cmd", "rc", "duration_s", "tail", "baseline"? } ] }
 #   tail is the last 40 lines of stdout followed by stderr (one trailing empty
 #   line from a final newline is dropped). duration_s is integer seconds.
 #   When no source yields a command and the grace list is non-empty,
 #   "tip_verify" is the string "no_source" (not an object). An empty grace
 #   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
 #   --no-verify-tip sets the string "skipped_by_flag".
-# Any non-zero rc or timeout → dispatch status verify_failed, exit 3.
+# A non-zero rc that baseline comparison did not accept, or a timeout →
+# dispatch status verify_failed, exit 3.
 # no_source is not verify_failed.
 # The same write_manifest that stamps final_status records compact
 # "tip_verify" (the object's status pass|fail|timeout, the string
-# no_source|skipped_by_flag, or null when this path never computed one)
-# and "tip_verify_source" (flag|brief|repo_config, else null). Source is
-# null for no_source, skipped_by_flag, and when tip verify was not computed.
-# Command tails stay in the result JSON.
+# no_source|skipped_by_flag, or null when this path never computed one),
+# "tip_verify_source" (flag|brief|repo_config, else null), and
+# "tip_verify_baseline" (array of {cmd, tip_reds, base_reds, new_reds,
+# accepted} for each compared command, or null when nothing was compared).
+# Source is null for no_source, skipped_by_flag, and when tip verify was
+# not computed. Command tails stay in the result JSON.
 
 set -uo pipefail
 
@@ -465,6 +495,7 @@ MAIN_CHECKOUT_FP_EXCLUDE_PATHS=()     # --sibling-path-prefix; pruned from the f
 MAIN_CHECKOUT_FP_REF_SCOPE=round
 WRAPPER_COMMITTED=0  # set when the rail's own capture commit is made; gates --expect-wrapper-subject
 RETENTION_OWNER=""
+FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task gate fills it
 RETENTION_REASON=""
 RETENTION_REASON_SHA256=""
 RETENTION_EXPIRES_AT=""
@@ -3028,7 +3059,7 @@ write_manifest() {
   # only the status scalar and the source. Inline so detach's declare -f of
   # write_manifest carries it. Stdin, not an env copy of the result: a tail
   # can contain $(...) and must not be re-expanded.
-  local tip_verify_json="null" tip_verify_source_json="null"
+  local tip_verify_json="null" tip_verify_source_json="null" tip_verify_baseline_json="null"
   if [ -n "${TIP_VERIFY_RESULT_JSON:-}" ]; then
     local _tv_pair=""
     _tv_pair="$(printf '%s' "${TIP_VERIFY_RESULT_JSON}" | TIP_SRC="${TIP_VERIFY_SOURCE:-}" node -e '
@@ -3052,15 +3083,33 @@ write_manifest() {
             if (sources.has(src)) source = src;
           }
         }
-        process.stdout.write(JSON.stringify(tip) + "\n" + JSON.stringify(source) + "\n");
+        let baseline = null;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.commands)) {
+          const rows = [];
+          for (const c of parsed.commands) {
+            const b = c && c.baseline;
+            if (!b || typeof b !== "object") continue;
+            rows.push({
+              cmd: String(c.cmd == null ? "" : c.cmd),
+              tip_reds: Array.isArray(b.tip_reds) ? b.tip_reds : [],
+              base_reds: Array.isArray(b.base_reds) ? b.base_reds : [],
+              new_reds: Array.isArray(b.new_reds) ? b.new_reds : [],
+              accepted: b.accepted === true,
+            });
+          }
+          if (rows.length) baseline = rows;
+        }
+        process.stdout.write(JSON.stringify(tip) + "\n" + JSON.stringify(source) + "\n" + JSON.stringify(baseline) + "\n");
       });
     ' 2>/dev/null)" || _tv_pair=""
     if [ -n "$_tv_pair" ]; then
       tip_verify_json="$(printf '%s\n' "$_tv_pair" | sed -n '1p')"
       tip_verify_source_json="$(printf '%s\n' "$_tv_pair" | sed -n '2p')"
+      tip_verify_baseline_json="$(printf '%s\n' "$_tv_pair" | sed -n '3p')"
     fi
     printf '%s\n' "$tip_verify_json" | grep -Eq '^(null|"pass"|"fail"|"timeout"|"no_source"|"skipped_by_flag")$' || tip_verify_json="null"
     printf '%s\n' "$tip_verify_source_json" | grep -Eq '^(null|"flag"|"brief"|"repo_config")$' || tip_verify_source_json="null"
+    printf '%s\n' "$tip_verify_baseline_json" | grep -Eq '^(null|\[.*\])$' || tip_verify_baseline_json="null"
   fi
   # sha256 of the bytes this runner actually reads (banner + prompt when the runner
   # gets a banner). Sealed just before spawn. Before that, the scanned PROMPT_FILE.
@@ -3076,12 +3125,12 @@ write_manifest() {
     fi
   fi
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "tip_verify": %s, "tip_verify_source": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "target_precommit": %s%s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
       "${BASE_SHA:-}" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
       "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
-      "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$tip_verify_json" "$tip_verify_source_json" "$parent_json" "$root_json" "$depth_json" \
+      "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
       "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
@@ -3115,6 +3164,10 @@ ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --branch) BRANCH="${2:-}"; shift 2 ;;
+    --fleet-task)
+      [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] \
+        || die_precondition "--fleet-task requires a 26-character ULID"
+      FLEET_TASK_ARG="$2"; shift 2 ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
     --scratch) SCRATCH=1; shift ;;
@@ -3632,7 +3685,9 @@ esac
 [ -n "$PROMPT_FILE" ] || die_precondition "--prompt-file is required"
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
-HETERO_FLEET_TASK_ID="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
+HETERO_FLEET_TASK_ID="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent \
+  ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
+  --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
 _HETERO_AEE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" ] && . "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" && {
@@ -3982,14 +4037,25 @@ elif [ "$_pd_rc" -ne 0 ]; then
   die_precondition "PADDED_DEADLINE check failed to run: ${_pd_msg:-rc ${_pd_rc}}"
 fi
 if [ "$KEEP" -eq 1 ]; then
+  _keep_errs=()
   [[ "$RETENTION_OWNER" =~ ^[A-Za-z0-9._-]+$ ]] \
-    || die_precondition "--keep-worktree requires --retain-owner matching [A-Za-z0-9._-]+"
+    || _keep_errs+=("--keep-worktree requires --retain-owner matching [A-Za-z0-9._-]+")
   [ -n "$RETENTION_REASON" ] \
-    || die_precondition "--keep-worktree requires --retain-reason"
-  [[ "$RETENTION_EXPIRES_AT" =~ ^[0-9]+$ ]] \
-    || die_precondition "--keep-worktree requires --retain-until epoch seconds"
-  [ "$RETENTION_EXPIRES_AT" -gt "$(date +%s)" ] \
-    || die_precondition "--retain-until must be in the future"
+    || _keep_errs+=("--keep-worktree requires --retain-reason")
+  if [[ "$RETENTION_EXPIRES_AT" =~ ^[0-9]+$ ]]; then
+    [ "$RETENTION_EXPIRES_AT" -gt "$(date +%s)" ] \
+      || _keep_errs+=("--retain-until must be in the future")
+  else
+    _keep_errs+=("--keep-worktree requires --retain-until epoch seconds")
+  fi
+  if [ "${#_keep_errs[@]}" -gt 0 ]; then
+    _keep_joined=""
+    for _keep_one in "${_keep_errs[@]}"; do
+      if [ -z "$_keep_joined" ]; then _keep_joined="$_keep_one"; else _keep_joined="${_keep_joined}; ${_keep_one}"; fi
+    done
+    die_precondition "$_keep_joined"
+  fi
+  unset _keep_errs _keep_joined
   RETENTION_REASON_SHA256="$(
     printf '%s' "$RETENTION_REASON" | sha256sum | awk '{print $1}'
   )"
@@ -4740,8 +4806,9 @@ run_tip_verify() {
     printf '%s' "$TIP_VERIFY_CMDS_JSON" > "$cmdfile" || tip_verify_rc=1
   fi
   if [ "$tip_verify_rc" -eq 0 ]; then
-    tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" <<'NODE'
+    tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" "${DIFF_BASE_SHA:-}" <<'NODE'
 const fs = require("fs");
+const path = require("path");
 const cp = require("child_process");
 // `node -` puts "-" in argv[1]; the real arguments start at argv[2].
 const worktree = process.argv[2];
@@ -4750,6 +4817,7 @@ const source = process.argv[4];
 const timeoutSec = Number(process.argv[5]);
 const cmdFile = process.argv[6];
 const branch = process.argv[7];
+const baseSha = process.argv[8] || "";
 function emit(payload, code) {
   process.stdout.write(JSON.stringify(payload));
   process.exit(code);
@@ -4767,14 +4835,45 @@ const env = Object.assign({}, process.env);
 delete env.AUTOPILOT_SESSION_ID;
 let devnull = null;
 try { devnull = fs.openSync("/dev/null", "r"); } catch (e) { devnull = "ignore"; }
-function tailOf(out, err) {
+function combinedText(out, err) {
   const a = out ? out.toString("utf8") : "";
   const b = err ? err.toString("utf8") : "";
   let s = a;
   if (b) s += (s && !s.endsWith("\n") ? "\n" : "") + b;
-  const lines = s.split("\n");
+  return s;
+}
+function tailOf(out, err) {
+  const lines = combinedText(out, err).split("\n");
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
   return lines.slice(-40).join("\n");
+}
+function stripAnsi(s) {
+  return String(s).replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+}
+function isFailureLine(line) {
+  if (/^(?:✖|✗|×|✘|❌)/.test(line)) return true;
+  if (/\bnot ok\b/.test(line)) return true;
+  if (/--- FAIL:/.test(line)) return true;
+  if (/\bFAIL:/.test(line)) return true;
+  if (/\bFAILED\b/.test(line)) return true;
+  if (/(^|\s)FAIL(\s|$)/.test(line)) return true;
+  return false;
+}
+function prependFailingLines(out, err, tail) {
+  const lines = stripAnsi(combinedText(out, err)).split("\n");
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const inTail = new Set(String(tail).split("\n"));
+  const seen = new Set();
+  const hits = [];
+  for (const line of lines) {
+    if (!isFailureLine(line) || inTail.has(line) || seen.has(line)) continue;
+    seen.add(line);
+    hits.push(line);
+    if (hits.length === 20) break;
+  }
+  if (!hits.length) return tail;
+  const block = "failing lines:\n" + hits.join("\n");
+  return tail ? block + "\n" + tail : block;
 }
 function gitSha(args) {
   const r = cp.spawnSync("git", ["-C", worktree].concat(args), {
@@ -4784,6 +4883,158 @@ function gitSha(args) {
   });
   if (!r || r.error || r.status !== 0) return "";
   return String(r.stdout || "").replace(/\s+$/, "");
+}
+function cleanId(s) {
+  return String(s).replace(/\s+\(\d+(?:\.\d+)?s\)\s*$/, "").trim();
+}
+function cleanTapId(s) {
+  return cleanId(s).replace(/\s+#\s*(?:TODO|SKIP|time=).*$/, "").trim();
+}
+function isSummaryCount(s) {
+  return /^\d+ passed, \d+ failed\b/.test(String(s).trim());
+}
+function parseIds(text) {
+  const ids = [];
+  for (const raw of stripAnsi(text).split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (!line) continue;
+    if (isSummaryCount(line)) continue;
+    if (/^test result: FAILED\b/.test(line)) continue;
+    if (/^FAILED \(failures=\d+\)/.test(line)) continue;
+    let m;
+    if ((m = /^(?:✖|✗|×|✘|❌)\s*(.*)$/.exec(line))) {
+      const id = cleanId(m[1]);
+      if (id) ids.push(id);
+      continue;
+    }
+    if ((m = /^not ok \d+ - (.*)$/.exec(line))) {
+      const id = cleanTapId(m[1]);
+      if (id) ids.push(id);
+      continue;
+    }
+    if ((m = /^--- FAIL:\s+(.*)$/.exec(line))) {
+      const id = cleanId(m[1]);
+      if (id) ids.push(id);
+      continue;
+    }
+    if ((m = /^FAIL:\s+(.*)$/.exec(line))) {
+      const id = cleanId(m[1]);
+      if (id) ids.push(id);
+      continue;
+    }
+    if ((m = /^FAIL \[([^\]]+)\]\s*(.*)$/.exec(line))) {
+      if (isSummaryCount(m[2])) continue;
+      const id = cleanId("[" + m[1] + "] " + m[2]);
+      if (id && !isSummaryCount(id)) ids.push(id);
+      continue;
+    }
+    if ((m = /^test (.+) \.\.\. FAILED$/.exec(line))) {
+      const id = cleanId(m[1]);
+      if (id) ids.push(id);
+      continue;
+    }
+    if ((m = /^FAILED\s+(.+?)\s+-\s+/.exec(line))) {
+      const id = cleanId(m[1]);
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+function multisetDiff(tipIds, baseIds) {
+  const left = new Map();
+  for (const id of baseIds) left.set(id, (left.get(id) || 0) + 1);
+  const out = [];
+  for (const id of tipIds) {
+    const n = left.get(id) || 0;
+    if (n > 0) left.set(id, n - 1);
+    else out.push(id);
+  }
+  return out;
+}
+function normalExit(result) {
+  if (!result || result.error || result.signal) return null;
+  if (typeof result.status !== "number" || result.status === 124) return null;
+  return result.status;
+}
+let baseWt = "";
+let baseTmp = "";
+function removeBaseWt() {
+  if (baseWt) {
+    cp.spawnSync("git", ["-C", worktree, "worktree", "remove", "--force", baseWt], {
+      encoding: "utf8",
+      timeout: 30000,
+    });
+  }
+  if (baseTmp) {
+    try { fs.rmSync(baseTmp, { recursive: true, force: true }); } catch (e) { /* temp dir already gone */ }
+  }
+  baseWt = "";
+  baseTmp = "";
+}
+function ensureBaseWt() {
+  if (!baseSha) return "";
+  if (baseWt) {
+    const reset = cp.spawnSync("git", ["-C", baseWt, "reset", "--hard", baseSha], { encoding: "utf8", timeout: 30000 });
+    const clean = cp.spawnSync("git", ["-C", baseWt, "clean", "-fd"], { encoding: "utf8", timeout: 30000 });
+    if (!reset || reset.error || reset.status !== 0 || !clean || clean.error || clean.status !== 0) return "";
+    return baseWt;
+  }
+  const made = cp.spawnSync("mktemp", ["-d"], { encoding: "utf8", timeout: 30000 });
+  if (!made || made.error || made.status !== 0) return "";
+  baseTmp = String(made.stdout || "").trim();
+  if (!baseTmp) return "";
+  const dest = path.join(baseTmp, "base");
+  const add = cp.spawnSync("git", ["-C", worktree, "worktree", "add", "--detach", dest, baseSha], {
+    encoding: "utf8",
+    timeout: 60000,
+  });
+  if (!add || add.error || add.status !== 0) {
+    removeBaseWt();
+    return "";
+  }
+  baseWt = dest;
+  return baseWt;
+}
+function refusedBaseline(tipResult, error) {
+  const tipReds = parseIds(combinedText(tipResult && tipResult.stdout, tipResult && tipResult.stderr));
+  return {
+    base: baseSha,
+    base_rc: null,
+    tip_reds: tipReds,
+    base_reds: [],
+    new_reds: tipReds,
+    accepted: false,
+    error: String(error),
+  };
+}
+function compareOnBase(cmd, tipResult, tipRc) {
+  const cwd = ensureBaseWt();
+  if (!cwd) return refusedBaseline(tipResult, "base worktree unavailable");
+  let baseResult;
+  try {
+    baseResult = cp.spawnSync("timeout", [String(timeoutSec), "bash", "-c", String(cmd)], {
+      cwd,
+      env,
+      stdio: [devnull, "pipe", "pipe"],
+      timeout: (timeoutSec + 15) * 1000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch (e) {
+    return refusedBaseline(tipResult, "base run threw");
+  }
+  const baseRc = normalExit(baseResult);
+  if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
+  const tipReds = parseIds(combinedText(tipResult.stdout, tipResult.stderr));
+  const baseReds = parseIds(combinedText(baseResult.stdout, baseResult.stderr));
+  const newReds = multisetDiff(tipReds, baseReds);
+  return {
+    base: baseSha,
+    base_rc: baseRc,
+    tip_reds: tipReds,
+    base_reds: baseReds,
+    new_reds: newReds,
+    accepted: tipReds.length > 0 && baseRc === tipRc && newReds.length === 0,
+  };
 }
 const commands = [];
 let anyTimeout = false;
@@ -4822,7 +5073,6 @@ for (const cmd of cmds) {
   } else if (typeof result.status === "number") {
     rc = result.status;
     if (rc === 124) timedOut = true;
-    else if (rc !== 0) anyFail = true;
   } else if (result.signal) {
     rc = 128;
     anyFail = true;
@@ -4831,17 +5081,29 @@ for (const cmd of cmds) {
     anyFail = true;
   }
   if (timedOut) anyTimeout = true;
+  if (rc !== 0) tail = prependFailingLines(result.stdout, result.stderr, tail);
   // TIP_MOVED_GATE: a verify command must not move the committed tip.
   const headNow = gitSha(["rev-parse", "HEAD"]);
   const branchNow = gitSha(["rev-parse", "--verify", "refs/heads/" + branch]);
+  let tipMoved = false;
   if (headNow !== commit || branchNow !== commit) {
+    tipMoved = true;
     anyFail = true;
     if (rc === 0) rc = 1;
     const note = "tip moved: cmd=" + String(cmd) + " expected=" + commit + " head=" + headNow + " branch=" + branchNow;
     tail = note + (tail ? "\n" + tail : "");
   }
-  commands.push({ cmd: String(cmd), rc, duration_s, tail });
+  let baseline = null;
+  const normalFail = !timedOut && !tipMoved && !result.error && !result.signal && typeof result.status === "number" && result.status !== 0 && result.status !== 124;
+  if (normalFail) {
+    baseline = compareOnBase(cmd, result, rc);
+    if (!baseline || baseline.accepted !== true) anyFail = true;
+  }
+  const row = { cmd: String(cmd), rc, duration_s, tail };
+  if (baseline) row.baseline = baseline;
+  commands.push(row);
 }
+removeBaseWt();
 if (typeof devnull === "number") { try { fs.closeSync(devnull); } catch (e) { /* fd already closed */ } }
 const status = anyTimeout ? "timeout" : (anyFail ? "fail" : "pass");
 const code = status === "pass" ? 0 : (status === "timeout" ? 2 : 1);
@@ -7276,13 +7538,17 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
      || ! _wt_git var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
     _identity_args=(-c user.email=autopilot@example.invalid -c user.name=Autopilot)
   fi
+  _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
+  _wrap_msgs=()
   if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ] && [ -s "$AUTOPILOT_EVIDENCE_NOTES" ]; then
-    _wt_git -c commit.gpgsign=false "${_identity_args[@]}" commit --no-verify -q -m "dispatch-hetero($_runner_label): edits on $BRANCH" -m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")" >/dev/null 2>&1 \
-      && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
-  else
-    _wt_git -c commit.gpgsign=false "${_identity_args[@]}" commit --no-verify -q -m "dispatch-hetero($_runner_label): edits on $BRANCH" >/dev/null 2>&1 \
-      && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
+    _wrap_msgs+=(-m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")")
   fi
+  _wrap_task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-}}"
+  if [ -n "$_wrap_task" ]; then
+    _wrap_msgs+=(-m "Fleet-Task: $_wrap_task")
+  fi
+  _wt_git -c commit.gpgsign=false "${_identity_args[@]}" commit --no-verify -q -m "$_wrap_subject" "${_wrap_msgs[@]}" >/dev/null 2>&1 \
+    && WRAPPER_COMMITTED=1   # capture path taken: the content gate may assert the wrapper subject
   fi
 fi
 
@@ -8593,7 +8859,7 @@ dispatch_detached_run() {
       TARGET_PRECOMMIT_STATUS TARGET_PRECOMMIT_HOOK TARGET_PRECOMMIT_RC TARGET_PRECOMMIT_TAIL \
       OUTCOME_DISPATCHER_CALLED OUTCOME_MODEL_CALLS OUTCOME_MUTATION_ATTEMPTS OUTCOME_GATE_ATTEMPTS OUTCOME_RESOURCES_CREATED OUTCOME_ZERO_DIFF_RECEIPT_DIGEST \
       CLASSIFIED_ERROR \
-      ORPHAN_LOG OUTCOME_ORPHAN WT_LOCK_FD LINEAGE_PARENT LINEAGE_ROOT LINEAGE_JOB_ROOT WORKTREE_ROOT_RUN_ID LINEAGE_DEPTH HETERO_FLEET_TASK_ID \
+      ORPHAN_LOG OUTCOME_ORPHAN WT_LOCK_FD LINEAGE_PARENT LINEAGE_ROOT LINEAGE_JOB_ROOT WORKTREE_ROOT_RUN_ID LINEAGE_DEPTH HETERO_FLEET_TASK_ID FLEET_TASK_ARG \
       STRICT_SCOPE_ALLOW_PATHS STRICT_SCOPE_DENY_PATHS STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS STRICT_SCOPE_MAX_FILES STRICT_SCOPE_MAX_DIFF_LINES STRICT_OUTPUT_PATHS STRICT_REQUIRED_CHANGE_PATHS STRICT_POSTCHECK_OK STRICT_POSTCHECK_STATUS STRICT_POSTCHECK_ERROR \
       DISPATCH_RUN_ID DISPATCH_STARTED_EPOCH MANIFEST_DIR_PATH MANIFEST_FILE MANIFEST_CONTAINMENT \
       LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \

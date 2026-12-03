@@ -11,8 +11,16 @@
  * command `fleet task cancel|accept|reject <id> ...`. The whole command is refused (zero writes) when a terminal call
  * sits in a loop / `$(...)` / backticks / a `bash -c` or `eval` string / either side of a pipe or under xargs, when
  * its id is not a literal 26-char id, or when the command holds more than one terminal call. One literal call, queries
- * and text that merely quotes the words all pass. cancel must also carry a note line `殘餘: successor:<26-char id>`,
- * `殘餘: done_elsewhere:<evidence>` or `殘餘: obsolete:<authorization>` (the P0 carrier of the per-item disposition).
+ * and text that merely quotes the words all pass. A cancel has exactly one destination. That line must start
+ * its own line (leading spaces or tabs allowed): `殘餘: successor:<26-char id>`, `殘餘: done_elsewhere:<evidence>`
+ * or `殘餘: obsolete:<authorization>` (the P0 carrier of the per-item disposition). A mention inside a sentence
+ * does not satisfy it. The successor id ends at the end of the note, whitespace, or ; , ； ， 。 — a longer token
+ * is refused. Every `successor:` / `done_elsewhere:` / `obsolete:` anywhere in the note counts, so a second kind
+ * on the same line is two destinations and is refused. The successor id must differ from the task being cancelled.
+ * MCP `successor` /
+ * `drop_reason` and Bash `--successor` / `--drop-reason` (including `--successor=<id>`) are that same destination:
+ * a set successor must be a literal 26-char id, match the note's `殘餘: successor:` line, and cannot be combined
+ * with drop_reason. The block also names `node scripts/pm-task-readback.js <ids...>`.
  * MCP: the same id and 殘餘 rules on task_id / note.
  *
  * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
@@ -28,12 +36,11 @@ const VERBS = new Set(['cancel', 'accept', 'reject']);
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const WRAPPERS = new Set(['timeout', 'nice', 'ionice', 'sudo', 'doas', 'env', 'command', 'exec', 'time', 'nohup', 'stdbuf', 'setsid']);
 const WRAPPER_VALUE = new Set(['-u', '-g', '-h', '-p', '-C', '-U', '-D', '-R']);
-const VALUE_FLAGS = new Set(['--note', '--reason', '--at', '--due', '--until', '-m', '--by', '--ask']);
+const VALUE_FLAGS = new Set(['--note', '--reason', '--at', '--due', '--until', '-m', '--by', '--ask', '--successor', '--drop-reason']);
 const LOOP_OPEN = new Set(['for', 'while', 'until']);
 const CONTROL = new Set(['do', 'then', 'else', 'elif', '!']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
 const CALL_TEXT = /fleet\s+(?:--?\S+\s+)*task\s+(cancel|accept|reject)\b/;
-const DISPOSITION = /(^|\n)[ \t]*殘餘:[ \t]*(successor:[0-9A-HJKMNP-TV-Z]{26}|done_elsewhere:\S+|obsolete:\S+)/;
 
 // Split into simple commands. Each: { words: [{ text, dyn }], before, after } where before/after is the separator.
 // Substitutions found outside single quotes are lexed on their own and flagged sub.
@@ -155,16 +162,28 @@ function terminalCall(words) {
   else return null;
   let id = null;
   let note = null;
+  let successor;
+  let dropReason;
   for (let m = k + 2; m < w.length; m += 1) {
     const t = w[m].text;
     if (t === '--note' && w[m + 1]) { note = w[m + 1].text; m += 1; continue; }
     if (t.startsWith('--note=')) { note = t.slice(7); continue; }
+    if (t === '--successor' || t.startsWith('--successor=')) {
+      successor = t.startsWith('--successor=') ? t.slice('--successor='.length) : (w[m + 1] ? w[m + 1].text : '');
+      if (t === '--successor') m += 1;
+      continue;
+    }
+    if (t === '--drop-reason' || t.startsWith('--drop-reason=')) {
+      dropReason = t.startsWith('--drop-reason=') ? t.slice('--drop-reason='.length) : (w[m + 1] ? w[m + 1].text : '');
+      if (t === '--drop-reason') m += 1;
+      continue;
+    }
     if (VALUE_FLAGS.has(t)) { m += 1; continue; }
     if (/^[0-9&]*[<>]/.test(t)) { if (/^[0-9&]*(>>?|<)$/.test(t)) m += 1; continue; }
     if (t.startsWith('-')) continue;
     if (id === null) id = w[m];
   }
-  return { verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note, dynVerb: verb === '?' || dynSub };
+  return { verb, id: id ? id.text : '', idDyn: id ? id.dyn : false, note, successor, dropReason, dynVerb: verb === '?' || dynSub };
 }
 
 // A heredoc body is text, not commands: keep the `<<EOF` line, drop everything up to its delimiter.
@@ -209,12 +228,140 @@ const WHY = {
 };
 
 let ctxRaw = '';
+
+// A required destination starts its own line. A successor id is exactly 26 chars and then ends
+// (end, whitespace, or ; , ； ， 。). A longer token is not a destination.
+const DEST_LINE = /(?:^|\n)[ \t]*殘餘:[ \t]*(successor:([0-9A-HJKMNP-TV-Z]{26})(?=$|[\s;,；，。])|done_elsewhere:\S+|obsolete:\S+)/g;
+const SUCC_TOKEN = /(?:^|\n)[ \t]*殘餘:[ \t]*successor:([^\s;,；，。]*)/g;
+const DEST_MENTION = /successor:|done_elsewhere:|obsolete:/g;
+
+function destinations(text) {
+  const out = [];
+  const re = new RegExp(DEST_LINE.source, 'g');
+  let m;
+  while ((m = re.exec(text || ''))) {
+    if (m[2]) out.push({ kind: 'successor', id: m[2] });
+    else if (m[1].startsWith('done_elsewhere:')) out.push({ kind: 'done_elsewhere' });
+    else out.push({ kind: 'obsolete' });
+  }
+  return out;
+}
+
+function successorTokens(text) {
+  const out = [];
+  const re = new RegExp(SUCC_TOKEN.source, 'g');
+  let m;
+  while ((m = re.exec(text || ''))) out.push(m[1]);
+  return out;
+}
+
+function mentionCount(text) {
+  return ((text || '').match(DEST_MENTION) || []).length;
+}
+
+// A heredoc note is stripped before lexing; the body still sits in the raw command.
+function cancelNote(note) {
+  const n = note || '';
+  if (destinations(n).length || !/<</.test(n)) return n;
+  return ctxRaw || n;
+}
+
+const MISSING_DEST = 'cancel 的 note 缺「殘餘: successor:<26 碼單號>」「殘餘: done_elsewhere:<完成證據>」或「殘餘: obsolete:<授權紀錄>」其中一行';
+
+function checkDisposition(c, problems) {
+  const text = cancelNote(c.note);
+  const dests = destinations(text);
+  const hasSucc = c.successor !== undefined && c.successor !== null && String(c.successor) !== '';
+  const hasDrop = c.dropReason !== undefined && c.dropReason !== null && String(c.dropReason) !== '';
+  if (mentionCount(text) > 1) problems.push('cancel 的 note 有多於一個處置去向（successor、done_elsewhere、obsolete 只能留一行）');
+  if (!hasSucc) {
+    if (!dests.length) problems.push(MISSING_DEST);
+    if (dests.some((d) => d.kind === 'successor' && d.id === c.id)) problems.push('successor 不能等於被取消的單號');
+    return;
+  }
+  const succ = String(c.successor);
+  if (hasSucc && !ID26.test(succ)) problems.push(`successor 必須逐字寫出完整 26 碼，現為「${succ}」`);
+  if (dests.some((d) => d.kind === 'successor' && d.id === c.id)) problems.push('successor 不能等於被取消的單號');
+  if (hasSucc && hasDrop) problems.push('successor 與 drop_reason 不能同時指定');
+  if (dests.some((d) => d.kind !== 'successor')) problems.push('已指定 successor，note 再寫別種處置就是兩個去向');
+  const tokens = successorTokens(text);
+  if (tokens.length !== 1 || tokens[0] !== succ) problems.push('note 的「殘餘: successor:」必須等於指定的 successor');
+}
+
 function checkCall(c, problems) {
   if (c.why) problems.push(WHY[c.why]);
   if (c.verb !== '?' && (c.idDyn || !ID26.test(c.id))) problems.push(`單號必須逐字寫出完整 26 碼，現為「${c.id || '（空）'}」`);
-  if (c.verb === 'cancel' && !DISPOSITION.test(c.note || '') && !(/<</.test(c.note || '') && DISPOSITION.test(ctxRaw))) {
-    problems.push('cancel 的 note 缺「殘餘: successor:<26 碼單號>」「殘餘: done_elsewhere:<完成證據>」或「殘餘: obsolete:<授權紀錄>」其中一行');
+  if (c.verb === 'cancel') checkDisposition(c, problems);
+}
+
+function isReadbackScript(text) {
+  return /(^|\/)pm-task-readback\.js$/.test(text);
+}
+
+function isReadbackInvocation(words) {
+  const w = normalize(words);
+  if (!w.length) return false;
+  const head = w[0].text.split('/').pop();
+  const idx = w.findIndex((x) => isReadbackScript(x.text));
+  if (idx < 0) return false;
+  return idx === 0 || head === 'node';
+}
+
+function stdoutDiverted(words) {
+  return words.some((w) => /^(?:&>>?|1?>>?)/.test(w.text));
+}
+
+// The script passed to `bash|sh|zsh|dash -c` or to `eval`. null when this simple command is neither.
+function shellScriptBody(words) {
+  const w = normalize(words);
+  if (!w.length) return null;
+  const head = w[0].text.split('/').pop();
+  if (head === 'eval') {
+    if (w.length < 2) return null;
+    return w.slice(1).map((x) => x.text).join(' ');
   }
+  if (!SHELLS.has(head)) return null;
+  const idx = w.findIndex((x) => x.text === '-c' || /^-[a-z]*c$/.test(x.text));
+  if (idx < 0 || idx + 1 >= w.length) return null;
+  return w[idx + 1].text;
+}
+
+const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&> 或管線），內容沒有進到這個 session。請直接跑 node scripts/pm-task-readback.js <ids...>；單獨的 2>&1 可以。';
+
+// The script text really runs the read-back (not merely names the file), at any shell -c depth.
+function runsReadback(command) {
+  const { segs, subs } = lex(stripHeredocs(command));
+  return segs.some((s) => {
+    const body = shellScriptBody(s.words);
+    return isReadbackInvocation(s.words) || (body !== null && runsReadback(body));
+  }) || subs.some(runsReadback);
+}
+
+// stdout of the read-back must land in the session. `2>&1` alone is not a diversion; a leading pipe is stdin.
+// A bash/sh/zsh/dash -c string or an eval body is scanned the same way. Redirecting or piping that outer
+// command diverts the read-back too. A shell -c of the read-back with no redirect still passes.
+function readbackDiversion(command, seen = new Set()) {
+  if (seen.has(command)) return null;
+  seen.add(command);
+  const { segs, subs } = lex(stripHeredocs(command));
+  for (const s of segs) {
+    if (isReadbackInvocation(s.words)) {
+      const readbackStdoutPiped = s.after === '|';
+      if (readbackStdoutPiped || stdoutDiverted(s.words)) return READBACK_LOST;
+    }
+    const body = shellScriptBody(s.words);
+    if (body && runsReadback(body)) {
+      const shellStdoutPiped = s.after === '|';
+      if (shellStdoutPiped || stdoutDiverted(s.words)) return READBACK_LOST;
+      const inner = readbackDiversion(body, seen);
+      if (inner) return inner;
+    }
+  }
+  for (const inner of subs) {
+    const p = readbackDiversion(inner, seen);
+    if (p) return p;
+  }
+  return null;
 }
 
 // M2/C1: a literal-id terminal call needs a same-epoch read-back credential whose version still matches the live task.
@@ -226,9 +373,15 @@ function readbackProblems(ids, sid, env, problems, deps) {
     let held = null;
     try { held = readback.hasCred(sid, id, env); } catch { continue; }
     if (held === null) { fresh.push(id); continue; }
-    const r = (deps.showTask || readback.showTask)(id);
-    // fleet unreadable here: fall back to "credential exists" (fail-open); a changed version is only detectable when the read works
-    if (r.ok && readback.version(r.task) !== held) fresh.push(id);
+    let shown = null;
+    try { shown = (deps.showTask || readback.showTask)(id, { timeout: 3500 }); }
+    catch (e) { shown = { ok: false, why: e.message }; }
+    const showFailed = !shown || shown.ok !== true;
+    if (showFailed) {
+      problems.push(`有讀回憑據，但 fleet task show 失敗（${id}）。先跑 node scripts/pm-task-readback.js ${id}`);
+      continue;
+    }
+    if (readback.version(shown.task) !== held) fresh.push(id);
   }
   if (fresh.length) {
     problems.push(`壓縮後尚未讀回當前版本（或讀回後單已變動）：${fresh.join('、')}。先跑 node scripts/pm-task-readback.js ${fresh.slice(0, readback.MAX_BATCH).join(' ')}（一次最多 8 張，只讀不寫）`);
@@ -250,10 +403,20 @@ function decide(input, env, deps = {}) {
   const problems = [];
   if (typeof tool === 'string' && /^mcp__fleet__task_(cancel|accept|reject)$/.test(tool)) {
     const verb = tool.slice('mcp__fleet__task_'.length);
-    checkCall({ verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '', why: null }, problems);
+    ctxRaw = '';
+    checkCall({
+      verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '',
+      successor: ti.successor, dropReason: ti.drop_reason, why: null,
+    }, problems);
     if (readbackEnabled(env)) readbackProblems([String(ti.task_id || '')], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
-    if (!/fleet/.test(ti.command) || !/(cancel|accept|reject|\$)/.test(ti.command)) return null;
+    if (readbackEnabled(env)) {
+      const lost = readbackDiversion(ti.command);
+      if (lost) problems.push(lost);
+    }
+    if (!/fleet/.test(ti.command) || !/(cancel|accept|reject|\$)/.test(ti.command)) {
+      return problems.length ? [...new Set(problems)] : null;
+    }
     const found = [];
     scan(ti.command, {}, found);
     if (CALL_TEXT.test(ti.command) && SHELL_READER.test(ti.command)) found.push({ verb: '?', id: '', idDyn: true, note: null, why: 'string' });
@@ -284,7 +447,8 @@ function main() {
   if (!problems) return;
   process.stderr.write(
     `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${problems.join('；')}。`
-    + '改成一次一筆、逐字寫出完整 26 碼單號的 CLI 或 MCP 呼叫；cancel 的 note 要有「殘餘:」逐項處置行。\n'
+    + '改成一次一筆、逐字寫出完整 26 碼單號的 CLI 或 MCP 呼叫；cancel 的 note 要有「殘餘:」逐項處置行。'
+    + '先跑 node scripts/pm-task-readback.js <ids...>。\n'
   );
   process.exit(2);
 }

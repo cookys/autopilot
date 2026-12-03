@@ -1,4 +1,10 @@
 #!/bin/sh
+# autopilot: no LAN/CGNAT address or home-directory path in added lines (this clone runs hooks/git, not .githooks,
+# so the .githooks/pre-commit leak-guard never fired here). Placeholders pass: $HOME, /home/<user>, <private-ip>, 192.0.2.x.
+r=$(git rev-parse --show-toplevel 2>/dev/null)
+if [ -n "$r" ] && [ -f "$r/scripts/leak-guard.js" ]; then
+  node "$r/scripts/leak-guard.js" --staged --categories private_ip,home_path || exit 1
+fi
 if [ -f "$(git rev-parse --show-toplevel)/scripts/knowledge-review.js" ] && [ -d "$HOME/.autopilot/knowledge-candidates" ] && command -v node >/dev/null 2>&1; then
   node "$(git rev-parse --show-toplevel)/scripts/knowledge-review.js" scan-staged || exit 1
 fi

@@ -3,7 +3,7 @@
 //   makeBackend({ env, keyword }) -> similarity(queryText, candidateTexts[], ctx{notes}) -> number[]
 // Scores are on decision-recall's THRESHOLD scale (0.4 = hit): cosine >= EMBED_THRESHOLD maps to the cosine itself,
 // below it maps linearly under 0.4, so embedding and keyword scores can be mixed in one ranking.
-// Endpoint (gateway llm-gw.cookys.org:8780, x-lane 記帳; fallback 回退: 直連 http://192.168.101.25:8078/v1/embeddings): POST {model:"bge-m3", input:[...]} -> data[].embedding (1024 dims).
+// Endpoint (gateway llm-gw.cookys.org:8780, x-lane 記帳; fallback 回退: 直連 http://<private-ip>:8078/v1/embeddings): POST {model:"bge-m3", input:[...]} -> data[].embedding (1024 dims).
 // Config: decision_recall_embed_url (env AUTOPILOT_DECISION_RECALL_EMBED_URL overrides); AUTOPILOT_DECISION_RECALL_EMBED=off -> keywords.
 // The HTTP call is made synchronously through a spawnSync'd node child (no shell). Total budget TOTAL_BUDGET_MS including indexing.
 // Vector cache: $XDG_RUNTIME_DIR (else os.tmpdir())/autopilot/decision-recall-embed.json, key = sha256(text)[0:16], 0600, tmp + rename.

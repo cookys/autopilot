@@ -193,10 +193,38 @@ touch codex_uncommitted.txt
 EOF
 chmod +x "$STUB_CODEX_UNCOMMITTED"
 
+# Wrapper-commit evidence notes: the rail replaces AUTOPILOT_EVIDENCE_NOTES
+# before the worker, so the worker must write the path it actually inherits.
+STUB_CODEX_NOTES="$TEST_TMP/codex-notes"
+cat > "$STUB_CODEX_NOTES" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
+  *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ]; then
+  printf 'evidence paragraph\n' > "$AUTOPILOT_EVIDENCE_NOTES"
+fi
+touch codex_uncommitted.txt
+EOF
+chmod +x "$STUB_CODEX_NOTES"
+
 # 1. --help exits 0 and mentions the worktree rail
 HELP_OUT="$("$SCRIPT" --no-verify-tip --help 2>&1)"; HELP_EXIT=$?
 assert_eq "0" "$HELP_EXIT" "--help exit code"
 assert_contains "$HELP_OUT" "worktree" "--help mentions worktree"
+assert_contains "$HELP_OUT" "--fleet-task" "--help documents --fleet-task"
+
+# 1b. --fleet-task is a real flag (26-char ULID). A bad value fails in the parser.
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --fleet-task NOT-A-ULID --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "bad --fleet-task exit code"
+assert_contains "$OUT" '"status": "precondition_failed"' "bad --fleet-task status"
+assert_contains "$OUT" "--fleet-task requires a 26-character ULID" "bad --fleet-task names the ULID rule"
+assert_not_contains "$OUT" "unknown argument: --fleet-task" "bad --fleet-task is not an unknown argument"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --fleet-task 01M8W5372WK7A5Y2MA2RV5CVKW 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "accepted --fleet-task still requires --branch and --prompt-file"
+assert_contains "$OUT" "--branch is required" "accepted --fleet-task reaches the branch precondition"
+assert_not_contains "$OUT" "unknown argument" "accepted --fleet-task is not an unknown argument"
 
 # 2. missing --branch → precondition_failed, exit 2
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
@@ -552,6 +580,22 @@ assert_contains "$OUT" '"status": "precondition_failed"' \
   "bare keep-worktree is a precondition failure"
 assert_contains "$OUT" 'requires --retain-owner' \
   "bare keep-worktree names missing lease owner"
+assert_contains "$OUT" 'requires --retain-reason' \
+  "bare keep-worktree names missing lease reason in the same error"
+assert_contains "$OUT" 'requires --retain-until' \
+  "bare keep-worktree names missing lease until in the same error"
+BARE_KEEP_ERR="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{process.stdout.write(JSON.parse(s).error||"")})')"
+assert_eq "$(printf '%s' "$BARE_KEEP_ERR" | awk -F'; ' '{print NF-1}')" "2" \
+  "bare keep-worktree joins every missing lease field with '; '"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/keep-past --prompt-file "$PROMPT" \
+  --agy-bin "$STUB_OK" --keep-worktree --retain-until 1 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "past retain-until with missing owner and reason rejects"
+PAST_KEEP_ERR="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{process.stdout.write(JSON.parse(s).error||"")})')"
+assert_contains "$PAST_KEEP_ERR" 'requires --retain-owner' "past retain-until still names missing owner"
+assert_contains "$PAST_KEEP_ERR" 'requires --retain-reason' "past retain-until still names missing reason"
+assert_contains "$PAST_KEEP_ERR" '--retain-until must be in the future' "past retain-until names the future rule"
+assert_eq "2" "$(printf '%s' "$PAST_KEEP_ERR" | awk -F'; ' '{print NF-1}')" \
+  "past retain-until reports owner, reason, and future in one message"
 assert_eq "0" "$(git -C "$SBX" branch --list feat/bare-keep | wc -l | tr -d ' ')" \
   "bare keep-worktree creates no branch"
 
@@ -781,6 +825,32 @@ assert_contains "$OUT" '"status": "committed"' "codex wrapper-commit status"
 assert_contains "$OUT" '"files_changed": 1' "codex wrapper-commit diff stat"
 assert_contains "$OUT" '"runner": "codex"' "codex wrapper-commit runner reported"
 assert_eq "dispatch-hetero(codex): edits on feat/codex-no-commit" "$(git -C "$SBX" log -1 --pretty=%s feat/codex-no-commit)" "codex wrapper-commit message"
+
+# 5f2. wrapper commit keeps the subject and appends the resolved Fleet-Task as its own paragraph.
+FT_CLI="01M8W5372WK7A5Y2MA2RV5CVKW"
+OUT="$( (
+  cd "$SBX"
+  CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
+    CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-ft.log" CODEX_THREAD_ID=controller-thread \
+    AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV \
+    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --fleet-task "$FT_CLI" \
+    --codex-bin "$STUB_CODEX_NOTES" \
+    --branch feat/codex-fleet-task --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+) 2>&1 )"; EXIT=$?
+assert_eq "0" "$EXIT" "wrapper Fleet-Task commit exit code"
+assert_eq "dispatch-hetero(codex): edits on feat/codex-fleet-task" "$(git -C "$SBX" log -1 --pretty=%s feat/codex-fleet-task)" "wrapper Fleet-Task commit keeps the subject"
+assert_eq "$FT_CLI" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueonly)' feat/codex-fleet-task)" "wrapper commit trailer is the --fleet-task id"
+assert_contains "$(git -C "$SBX" log -1 --pretty=%B feat/codex-fleet-task)" "evidence paragraph" "wrapper commit with notes keeps the evidence paragraph"
+OUT="$( (
+  cd "$SBX"
+  env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_PARENT_RUN_ID=wrapper-no-task \
+    CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
+    CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-notask.log" CODEX_THREAD_ID=controller-thread \
+    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip \
+    --branch feat/codex-no-fleet-task --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+) 2>&1 )"; EXIT=$?
+assert_eq "0" "$EXIT" "wrapper commit with no Fleet-Task id exits 0"
+assert_eq "" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueonly)' feat/codex-no-fleet-task)" "wrapper commit with no id has no Fleet-Task trailer"
 assert_eq "1" "$(wc -l < "$CODEX_ISOLATION_LOG" | tr -d ' ')" \
   "managed Codex implementer runs exactly once through an isolated child CODEX_HOME"
 

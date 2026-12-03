@@ -160,7 +160,7 @@
       "relates": [
         "context_budget.t2"
       ],
-      "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window. Only when the share exceeds point - 33000 and point - 33000 - 50000 is positive does T2 become that cap (200k -> 117k; autoCompactWindow 320k stays 272k; 1M stays 850k). Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
+      "summary": "T2 = this share (0 to 1) of the seat's effective compaction point: autoCompactWindow when set, else the model window. Only when the share exceeds point - 33000 and point - 33000 - 50000 is positive does the cap bind: a model window of 200k or less becomes that absolute (200k -> 117k); a model window above 200k becomes round((point - 33000) x this share) (1M model, autoCompactWindow 200k -> 141950). autoCompactWindow 320k stays 272k; 1M with none set stays 850k. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins."
     },
     {
       "name": "context_budget.window",
@@ -176,7 +176,7 @@
       "relates": [
         "context_budget.t2_ratio"
       ],
-      "summary": "Model window in tokens for a seat whose window is not 200K/1M and that has no statusline live file (e.g. 262144). Treated as a known window: T2 = point x t2_ratio, and only when that exceeds point - 33000 does T2 become point - 33000 - 50000. Env AUTOPILOT_CONTEXT_WINDOW wins."
+      "summary": "Model window in tokens for a seat whose window is not 200K/1M and that has no statusline live file (e.g. 262144). Treated as a known window: T2 = point x t2_ratio, with the same cap as t2_ratio (absolute point - 33000 - 50000 at a model window of 200k or less; round((point - 33000) x t2_ratio) when the model window is above 200k and the cap binds). Env AUTOPILOT_CONTEXT_WINDOW wins."
     },
     {
       "name": "context_budget.t2_pct_by_seat",
@@ -545,7 +545,7 @@
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
       "name": "decision_recall_embed_url",
-      "default": "http://192.168.101.25:8078/v1/embeddings",
+      "default": "http://llm-gw.cookys.org:8780/v1/embeddings",
       "readers": [
         "scripts/lib/decision-recall-embed.js"
       ],
@@ -9813,46 +9813,6 @@
       ],
       "doc": null,
       "relates": []
-    },
-    {
-      "kind": "env",
-      "audience": "internal",
-      "doc": null,
-      "name": "AUTOPILOT_HANGAR_ADDRESS",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "hooks/context-land-gate.js"
-      ],
-      "relates": [],
-      "note": "Fleet address override for the hangar recipient of the context-land gate message."
-    },
-    {
-      "kind": "env",
-      "audience": "internal",
-      "doc": null,
-      "name": "AUTOPILOT_OPS_ADDRESS",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "hooks/context-land-gate.js"
-      ],
-      "relates": [],
-      "note": "Fleet address override for the ops recipient of the context-land gate message."
-    },
-    {
-      "kind": "config_key",
-      "audience": "internal",
-      "doc": null,
-      "name": "task_id",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/context-land-gate.js"
-      ],
-      "relates": [],
-      "note": "Not an autopilot setting: the context-land gate reads task_id from a fleet task JSON payload.",
-      "type": "string"
     },
     {
       "name": "AUTOPILOT_DISPATCH_WRAPPER",

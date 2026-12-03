@@ -14,11 +14,11 @@ const PACK = JSON.stringify({
   evidence: { lines: [] },
 })
 
-async function host($, on, pack: string | null) {
+async function host($, on, pack: string | null, override = true) {
   const root = '/fixture/v5-meter'
-  const dir = '/fixture/r5-feedback'
+  const dir = override ? '/fixture/r5-feedback' : root + '/projects/capacity/out/r5-feedback'
   const clock = mock.clock(on, { now: Date.parse('2026-11-27T01:00:00Z') })
-  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? root : e.name === 'AUTOPILOT_LOCALE' ? 'zh-TW' : e.name === 'AUTOPILOT_LIVE_V5' ? '1' : e.name === 'AUTOPILOT_R5_FEEDBACK_DIR' ? dir : undefined }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? root : e.name === 'AUTOPILOT_LOCALE' ? 'zh-TW' : e.name === 'AUTOPILOT_LIVE_V5' ? '1' : e.name === 'AUTOPILOT_R5_FEEDBACK_DIR' && override ? dir : undefined }))
   on('fs.read', (_, e) => { if (e.path.endsWith('/.git/HEAD')) return { value: 'ref: refs/heads/main\n' }; if (e.path === dir + '/pack.json' && pack !== null) return { value: pack }; throw new Error('ENOENT') })
   on('fs.exists', () => ({ value: false }))
   on('fs.write', () => ({ value: undefined }))
@@ -103,4 +103,11 @@ test('v5 spend page: a missing pack draws the broken row in the pane and the ban
   expect(pane).toContain('計量覆蓋')
   expect(pane).toContain('無來源：計量覆蓋檔不存在或讀不了')
   expect(pane).not.toContain('88/137')
+})
+
+test('v5 spend page: without the override the pack is read from under HOME', async ($, on) => {
+  const h = await host($, on, PACK, false)
+  await h.key('5')
+  expect(text(await h.pane())).toContain('計量覆蓋')
+  expect(text(await h.pane())).toContain('覆蓋 88/137')
 })

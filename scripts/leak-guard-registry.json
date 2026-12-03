@@ -297,16 +297,6 @@
    "reason": "historical hippo record: host labels are part of the recorded ops fact"
   },
   {
-   "path": "scripts/lib/decision-recall-embed.js",
-   "category": "private_ip",
-   "reason": "回退路徑註解:gateway 不可用時直連 embedding 服務的 LAN 位址(operators 回退用,同 endpoints.env.example 類例)"
-  },
-  {
-   "path": "platforms/codex/plugin/scripts/lib/decision-recall-embed.js",
-   "category": "private_ip",
-   "reason": "codex 鏡像:回退路徑註解同主檔(gateway 不可用時直連 embedding 服務的 LAN 位址,operators 回退用)"
-  },
-  {
    "path": "hooks/decision-recall-guard.test.js",
    "category": "host",
    "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"

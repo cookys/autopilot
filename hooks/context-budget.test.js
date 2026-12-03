@@ -425,6 +425,39 @@ test('tiersForKnownWindow: formula T2 cap binds at 200k (117000), autoCompactWin
   assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, null, 0).t2, 850_000);
 });
 
+test('tiersForKnownWindow: model window above 200k uses the ratio cap, not the 117k absolute', () => {
+  const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, explicitT1: false, t2Ratio: 0.85, t3: 0, explicitT3: false, step: 0 };
+  // 1M model, autoCompactWindow 200k: formula 170k exceeds point-33000, so T2 = round(167000 * 0.85) = 141950.
+  const wide = tiersForKnownWindow(cfg, 1_000_000, null, 200_000);
+  assert.strictEqual(wide.t2, 141_950);
+  const at117 = budgetDecision({ contextTokens: 117_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, wide);
+  assert.notStrictEqual(at117.tier, 't2', '117k on a 1M seat with autoCompactWindow 200k is below the ratio cap');
+  // A model window of 200k keeps the absolute cap, including when autoCompactWindow equals that window.
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 117_000);
+  assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 200_000).t2, 117_000);
+});
+
+test('wrapper: 1M live window with autoCompactWindow 200k does not fire T2 at 117k', () => {
+  const env = freshEnv();
+  fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'), JSON.stringify({ autoCompactWindow: 200000 }));
+  const sid = 'wide-acw-117';
+  writeLiveMain(env.AUTOPILOT_LIVE_DIR, sid, liveMainFixture({
+    session_id: sid,
+    context_window: {
+      context_window_size: 1_000_000,
+      used_percentage: 11.7,
+      total_input_tokens: 117_000,
+      current_usage: { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 116_000 },
+    },
+  }));
+  const r = runHook({
+    transcript_path: tmpFile([usageLine(1_000, 116_000, 0, 10, new Date().toISOString())]),
+    session_id: sid,
+  }, env);
+  assert.notStrictEqual(r.status, 2, `117k must not be T2 (stderr: ${r.stderr})`);
+  assert.doesNotMatch(r.stderr, /Context budget T2/);
+});
+
 test('tiersForKnownWindow: env t2 still wins at a 200k window', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: true, t2Ratio: 0.85 };
   assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 177_000);

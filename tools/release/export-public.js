@@ -19,21 +19,30 @@ const { execFileSync } = require('child_process');
 const ALLOW_DIRS = [
   '.claude-plugin', '.agents', '.opencode', 'skills', 'agents', 'hooks', 'lib', 'scripts', 'mods', 'bin', 'src',
   'schemas', 'references', 'profiles', 'project-config-template', 'platforms', 'docs/guide', 'docs/dev',
+  'docs/assets', 'docs/metrics', '.githooks', 'config',
 ];
 // Root-level files: exact names or prefix patterns (README*, CHANGELOG*, ...).
-const ALLOW_ROOT_EXACT = ['LICENSE', 'plugin.json'];
+const ALLOW_ROOT_EXACT = ['LICENSE', 'plugin.json', '.gitattributes', '.gitignore', 'settings.example.json', 'tsconfig.json'];
+// Single files outside the allowlisted directories.
+const ALLOW_FILES = new Set(['docs/README.md', 'docs/scripts-inventory.md']);
 const ALLOW_ROOT_PREFIX = ['README', 'CHANGELOG', 'CONTRIBUTING', 'SECURITY', 'CODE_OF_CONDUCT'];
 // Never exported, at any depth: tests depend on unpublished evidence; fixtures/evidence-style files are private.
 const EXCLUDE_SEGMENTS = new Set(['tests', 'evals', 'evidence', 'project', '.claude', 'fixtures']);
 const EXCLUDE_BASENAME = [/^\.env(\..*)?$/, /\.jsonl$/];
 // Known-excluded top-level entries; anything else unregistered trips --strict.
 const KNOWN_EXCLUDED_TOP = new Set(['tests', 'evals', 'evidence', 'project', '.claude']);
+// Ruled not exported (when in doubt, do not export): whole top-level entries, then narrower path prefixes/files.
+// A new path elsewhere stays 'unregistered' until someone rules on it.
+const IGNORE_TOP = new Set(['.hippo', '.qc', 'tools', 'skill-creator-workspace', 'website', 'AGENTS.md', 'CLAUDE.md', '.mailmap']);
+const IGNORE_PATH = [/^docs\/plans\//, /^docs\/mission-[^/]*\.json$/, /^\.github\/workflows\//];
 
 function classify(p) {
   const segs = p.split('/');
   const base = segs[segs.length - 1];
   if (segs.slice(0, -1).some((s) => EXCLUDE_SEGMENTS.has(s))) return 'excluded';
   if (EXCLUDE_BASENAME.some((re) => re.test(base))) return 'excluded';
+  if (IGNORE_TOP.has(segs[0]) || IGNORE_PATH.some((re) => re.test(p))) return 'excluded';
+  if (ALLOW_FILES.has(p)) return 'allowed';
   if (segs.length === 1) {
     if (ALLOW_ROOT_EXACT.includes(base) || ALLOW_ROOT_PREFIX.some((x) => base.startsWith(x))) return 'allowed';
     return 'unregistered';

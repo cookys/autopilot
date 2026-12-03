@@ -44,7 +44,7 @@ In a Mission graph, each node's `verification_commands` hold only fast, fixed ch
 | Plans | `docs/plans/` (`project/projects/INDEX.md`, `references/plan-template.md`) |
 | Architecture decisions | `docs/dev/adr/` |
 | Release notes | `CHANGELOG.md` |
-| Per-session gotchas | `~/.claude/projects/-home-cookys-projects-autopilot/memory/` |
+| Per-session gotchas | `~/.claude/projects/-home-<user>-projects-autopilot/memory/` |
 | Dogfood / coexistence knowledge | `.claude/knowledge/` — read `INDEX.md` first (`references/knowledge-routing.md`) |
 | Directory rules | `{scripts,skills,references,platforms,mods}/CLAUDE.md` |
 

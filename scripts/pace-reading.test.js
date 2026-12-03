@@ -177,6 +177,16 @@ test('isBehindPaceRow: fresh finite reading AND behind status', () => {
   assert.equal(isBehindPaceRow({ ...behind, used_pct: null }), false);
 });
 
+test('isBehindPaceRow: fresh WARN_behind is behind only when slack is at least 20', () => {
+  const warn = { ...FRESH_ROW, status: 'WARN_behind', used_pct: 11, expected_pct: 80 };
+  assert.equal(freshReading(warn).slack, 69);
+  assert.equal(isBehindPaceRow(warn), true);
+  const narrow = { ...FRESH_ROW, status: 'WARN_behind', used_pct: 21, expected_pct: 40 };
+  assert.equal(freshReading(narrow).slack, 19);
+  assert.equal(isBehindPaceRow(narrow), false);
+  assert.equal(isBehindPaceRow({ ...warn, stale: true }), false);
+});
+
 test('rowRemaining: 100 - used_pct, or waste_pct_if_unused on ALERT_behind rows', () => {
   assert.equal(rowRemaining(FRESH_ROW), 74);
   assert.equal(rowRemaining({ ...FRESH_ROW, used_pct: 0 }), 100);

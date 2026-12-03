@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0567 -->
+<!-- next-id: BL-0568 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2566,4 +2566,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: fleet 01M8XE9KG5P4D36APHCGNJFEH0；codex gpt-6.1-terra 覆審
+- **Pointer**: none
+
+### subagent-refill 並行 stop 可能覆蓋新結果
+- **Id**: BL-0567
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 並行 SubagentStop 時，較舊的缺額計算可蓋掉較新的無缺額結果。修法草稿在分支 origin/fix/substop-race（未併、未審）。PM 01M8XAS9GF 接受先上。
+- **Impact**: 父席可能多開一條子代理
+- **Trigger**: 下次改 subagent-refill.js 時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
 - **Pointer**: none

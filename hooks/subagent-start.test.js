@@ -45,7 +45,10 @@ const readJ = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 test('wiring: hooks.json has a SubagentStart entry hosted by awaiting-owner.js (no new hook file)', () => {
   const g = HOOKS.SubagentStart;
   assert.ok(Array.isArray(g) && g.length === 1, 'one SubagentStart group');
-  assert.deepStrictEqual(g[0].hooks.map((h) => h.command), ['node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js']);
+  assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
+    'node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
+    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
+  ]);
 });
 
 test('SubagentStart creates the stamp: last_tool_at now, last_tool_name null, agent_type, no ended_at', () => {

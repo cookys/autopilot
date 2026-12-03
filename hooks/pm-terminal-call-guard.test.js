@@ -205,6 +205,41 @@ test('read-back on: stdout of pm-task-readback.js must reach the session', () =>
   }
 });
 
+test('read-back on: process substitution and compound stdout diversion are refused', () => {
+  const RB = `node scripts/pm-task-readback.js ${A}`;
+  const bad = [
+    `cat <(${RB}) > /tmp/o`,
+    `read -r x < <(${RB})`,
+    `{ ${RB}; } > /tmp/o`,
+    `if true; then ${RB}; fi > /tmp/o`,
+    `{ ${RB}; } | cat`,
+    `if true; then ${RB}; fi | cat`,
+    `for t in a; do ${RB}; done > /tmp/o`,
+    `while true; do ${RB}; done > /tmp/o`,
+    `for t in a; do ${RB}; done | cat`,
+    `while true; do ${RB}; done | cat`,
+  ];
+  for (const cmd of bad) assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  const good = [
+    RB,
+    `${RB} 2>&1`,
+    `{ ${RB}; }`,
+    `if true; then ${RB}; fi`,
+    `{ echo a; } > /tmp/o; ${RB}`,
+    `cat <(echo a); ${RB}`,
+    `echo 'cat <(${RB}) > /tmp/o'`,
+    `echo 'read -r x < <(${RB})'`,
+    `echo '{ ${RB}; } > /tmp/o'`,
+    `echo 'if true; then ${RB}; fi > /tmp/o'`,
+    `echo 'for t in a; do ${RB}; done > /tmp/o'`,
+    `echo '{ ${RB}; } | cat'`,
+  ];
+  for (const cmd of good) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}\n${r.stderr}`);
+  }
+});
+
 test('read-back captured by a command substitution is refused', () => {
   const bad = [
     `x=$(node scripts/pm-task-readback.js ${A})`,

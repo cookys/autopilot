@@ -76,7 +76,7 @@ test('runsDir default is RAM-backed: XDG, else existing /run/user/<uid>, else /d
   assert.strictEqual(rp.runsDir({ AUTOPILOT_DISPATCH_RUNS_DIR: '/x/y', XDG_RUNTIME_DIR: '/xdg' }, bare), '/x/y');
   assert.strictEqual(rp.runsDir({ TMPDIR: '/private/t', XDG_RUNTIME_DIR: '/xdg' }, bare), path.join('/private/t', name));
   assert.strictEqual(rp.runsDir({ XDG_RUNTIME_DIR: '/xdg', TMPDIR: '/tmp' }, bare), path.join('/xdg', 'autopilot', name));
-  assert.strictEqual(rp.runsDir({ XDG_RUNTIME_DIR: '', TMPDIR: '/tmp/' }, { uid: 4242, fs: dirsFs(['/run/user/4242']) }), path.join('/run/user/4242', 'autopilot', name));
+  assert.strictEqual(rp.runsDir({ XDG_RUNTIME_DIR: '', TMPDIR: '/tmp/' }, { uid: 4242, fs: dirsFs([path.join('/run/user', '4242')]) }), path.join('/run/user', '4242', 'autopilot', name));
   assert.strictEqual(rp.runsDir({}, { uid: 4242, fs: dirsFs(['/dev/shm']) }), path.join('/dev/shm', 'autopilot-4242', name));
   assert.strictEqual(rp.runsDir({ TMPDIR: '/tmp' }, bare), path.join('/tmp', 'autopilot-4242', name));
 });

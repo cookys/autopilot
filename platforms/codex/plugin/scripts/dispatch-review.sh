@@ -1090,7 +1090,8 @@ process.stdout.write(row.map(clean).join("|"));
           case "$PROBE_DECISION" in
             unreachable|busy)
               echo "dispatch-review: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (status ${PROBE_STATUS:-none}, ${PROBE_MS:-0} ms, ${PROBE_REASON}); nothing sent" >&2
-              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep"; then
+              # Never retreat onto the endpoint that just failed (manual cc-shim calls may name it).
+              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep" && [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]; then
                 _rv_from_seat="${MODEL}@${RUNNER}${ENDPOINT:+#${ENDPOINT}}"
                 _rv_to_rung="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
                 _rv_fb_reason="${PROBE_CLASS:-endpoint_${PROBE_DECISION}}"

@@ -49,7 +49,7 @@ envelope_pid() {
 wait_writer() { # waits (<=15 s) for an envelope with a writer pid that is not $1; sets W_PID
   local i
   W_PID=""
-  for i in $(seq 1 150); do
+  for i in $(seq 1 "$(test_timing_scale 150)"); do
     W_PID="$(envelope_pid)"
     [ -n "$W_PID" ] && [ "$W_PID" != "${1:-}" ] && break
     W_PID=""
@@ -171,11 +171,11 @@ eq "" "$HOOK_ERR" "second run is silent (a held lock is the normal outcome)"
 sleep 1
 eq "$FIRST_PID" "$(envelope_pid)" "second run starts nothing (same writer.pid)"
 eq "1" "$(count_watchers)" "still exactly one watcher after the second run"
-eq "yes" "$([ "$HOOK_MS" -lt 4000 ] && echo yes || echo no)" "second run is a fast path (${HOOK_MS} ms < 4000)"
+eq "yes" "$([ "$HOOK_MS" -lt "$(test_timing_scale 4000)" ] && echo yes || echo no)" "second run is a fast path (${HOOK_MS} ms < $(test_timing_scale 4000))"
 
 # --- 3. non-git cwd: no-op (no pointer, no watcher) -----------------------------------------------------
 kill -9 "$FIRST_PID" 2> /dev/null
-eq "0" "$(lock_free_within 3)" "lock free after killing the first watcher"
+eq "0" "$(lock_free_within "$(test_timing_scale 3)")" "lock free after killing the first watcher"
 rm -f "$POINTER" "$ENV_FILE"
 run_hook_in "$NONREPO"
 eq "0" "$HOOK_RC" "non-git: exits 0"
@@ -209,7 +209,7 @@ printf '{"schema":"autopilot.attention/1","project_key":"otherproject0000","upda
 AUTOPILOT_RUNS_WATCH_IDLE_EXIT_S=2 AUTOPILOT_RUNS_WATCH_INTERVAL_S=1 run_hook_in "$REPO"
 wait_writer
 eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "idle case: watcher started"
-eq "0" "$(lock_free_within 40)" "idle watcher exits by itself and frees the lock (stale tasks file + other-project attention file do not hold it)"
+eq "0" "$(lock_free_within "$(test_timing_scale 40)")" "idle watcher exits by itself and frees the lock (stale tasks file + other-project attention file do not hold it)"
 eq "0" "$(count_watchers)" "idle case: no watcher process left"
 
 # --- 6b. a FRESH tasks file of this project keeps the watcher alive past the idle window; once it goes stale it exits ----
@@ -227,7 +227,7 @@ eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "heartbeat case: watcher st
 sleep 12 # >> idle window (3 s): only the fresh tasks file can be holding it
 eq "1" "$(count_watchers)" "a fresh tasks file keeps the watcher alive past the idle window"
 kill "$HB_PID" 2> /dev/null; wait "$HB_PID" 2> /dev/null
-eq "0" "$(lock_free_within 40)" "after the tasks file goes stale the watcher idle-exits"
+eq "0" "$(lock_free_within "$(test_timing_scale 40)")" "after the tasks file goes stale the watcher idle-exits"
 
 # --- 6c. opt-in scope (G1 R9): AS unset => only an opted-in repo gets a watcher ----------------------------------------
 AS="" run_hook_in "$REPO"
@@ -240,7 +240,7 @@ AS="" AUTOPILOT_RUNS_WATCH_IDLE_EXIT_S=2 AUTOPILOT_RUNS_WATCH_INTERVAL_S=1 run_h
 wait_writer
 eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "repo with .claude/dispatch-config.md (onboard output): watcher started without the force knob"
 eq "1" "$(count_watchers)" "config opt-in: exactly one watcher running"
-eq "0" "$(lock_free_within 40)" "opt-in watcher idle-exits"
+eq "0" "$(lock_free_within "$(test_timing_scale 40)")" "opt-in watcher idle-exits"
 rm -rf "$REPO/.claude" "$ENV_FILE"
 mkdir -p "$MARKERS"
 node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({project_key:process.argv[2],session_id:"s1",expires_at:new Date(Date.now()+3600e3).toISOString()}))' "$MARKERS/s1.json" "$KEY"
@@ -249,7 +249,7 @@ wait_writer
 eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "unexpired session-mode marker opts the repo in"
 eq "1" "$(count_watchers)" "marker opt-in: exactly one watcher running"
 kill -9 "$W_PID" 2> /dev/null
-eq "0" "$(lock_free_within 3)" "lock free after killing the marker-case watcher"
+eq "0" "$(lock_free_within "$(test_timing_scale 3)")" "lock free after killing the marker-case watcher"
 rm -f "$MARKERS/s1.json" "$ENV_FILE"
 
 # --- 6d. UserPromptSubmit re-ensures: starts one when free, never a second while held ----------------------------------
@@ -263,7 +263,7 @@ sleep 1
 eq "$UPS_PID" "$(envelope_pid)" "UserPromptSubmit while held starts nothing (same writer.pid)"
 eq "1" "$(count_watchers)" "exactly one watcher after repeated prompts"
 kill -9 "$UPS_PID" 2> /dev/null
-eq "0" "$(lock_free_within 3)" "lock free after killing the prompt-case watcher"
+eq "0" "$(lock_free_within "$(test_timing_scale 3)")" "lock free after killing the prompt-case watcher"
 
 # --- 6e. the production UserPromptSubmit path: advisory-relay.js hosts the ensure (mods P1W PERF) --------------------
 HOST="$REPO_ROOT/hooks/advisory-relay.js"
@@ -278,7 +278,7 @@ eq "" "$(cat "$SB/h.err")" "hosted UserPromptSubmit with the watcher alive is si
 eq "$HOST_PID" "$(envelope_pid)" "hosted fast path starts nothing (same writer.pid)"
 eq "1" "$(count_watchers)" "exactly one watcher after hosted prompts"
 kill -9 "$HOST_PID" 2> /dev/null
-eq "0" "$(lock_free_within 3)" "lock free after killing the hosted-case watcher"
+eq "0" "$(lock_free_within "$(test_timing_scale 3)")" "lock free after killing the hosted-case watcher"
 
 # --- 7. wiring ------------------------------------------------------------------------------------------------
 eq "yes" "$(node -e '

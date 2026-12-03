@@ -268,6 +268,8 @@ const HELP = `Usage:
   --panel-env). A mismatch exits 2 with no exam and no spend; --allow-effort-mismatch runs it anyway
   and marks the emitted row effort_check_override=true (effort_check stays mismatch). An effort that
   cannot be observed (custom panel command, no QRP_* variable) is never blocked.
+  agy exams (QRP_CLI_KIND=agy) are always labelled --effort none: agy takes no effort flag (effort lives
+  in the model name), so any other label, e.g. medium copied from a bundle README, is a mismatch.
 
   With --seat-file, identity fields that were not passed as flags are derived
   before any exam write (a flag always wins):

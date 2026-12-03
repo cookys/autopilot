@@ -5,8 +5,11 @@
 // how to make them exist safely (BL-0336). Node >= 20.10, built-ins only.
 //
 //   runsDir(env)            where dispatch run manifests live: $AUTOPILOT_DISPATCH_RUNS_DIR, else a private
-//                           $TMPDIR/<name>, else $XDG_RUNTIME_DIR/autopilot/<name>, else /tmp/autopilot-<uid>/<name>
-//                           (never the shared /tmp root: another account may own it). Pure string work; no filesystem access.
+//                           $TMPDIR/<name> (not the shared /tmp root), else the RAM-backed chain
+//                           $XDG_RUNTIME_DIR/autopilot/<name> → existing /run/user/<uid>/autopilot/<name>
+//                           → /dev/shm/autopilot-<uid>/<name> → /tmp/autopilot-<uid>/<name>
+//                           (same order as the live dir in hooks/README.md; userRuntimeBase is unchanged).
+//                           lstat only, to see whether /run/user/<uid> and /dev/shm already exist.
 //   evaluateRunsDir(env)    PURE verdict for that directory (never mkdir, never chmod): { decision, path,
 //   evaluateTmpdir(env)     reason, would_create, would_tighten }. decision is 'ok' | 'create' | 'tighten' | 'refuse'.
 //   evaluatePrivateDir(p)   the same verdict for any private directory (live dir, ~/.autopilot/**).
@@ -94,13 +97,25 @@ function userRuntimeBase(env = process.env, deps) {
   return ctx.path.join('/tmp', `autopilot-${ctx.uid}`);
 }
 
+function isExistingDir(ctx, target) {
+  try { return ctx.fs.lstatSync(target).isDirectory(); } catch (_error) { return false; }
+}
+
 // $AUTOPILOT_DISPATCH_RUNS_DIR; else a TMPDIR the user set to something private (not the shared /tmp root);
-// else the per-user runtime base. No side effects (one access probe on XDG_RUNTIME_DIR).
+// else the RAM-backed chain (XDG, existing /run/user/<uid>, existing /dev/shm, then /tmp/autopilot-<uid>).
+// Does not call userRuntimeBase: that helper stays "writable XDG else /tmp" for its other callers.
+// lstat of the two optional parents only; nothing is created here.
 function runsDir(env = process.env, deps) {
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return env.AUTOPILOT_DISPATCH_RUNS_DIR;
   const t = env.TMPDIR;
   if (t && t.replace(/\/+$/, '') !== '/tmp') return path.join(t, RUNS_DIR_NAME);
-  return path.join(userRuntimeBase(env, deps), RUNS_DIR_NAME);
+  const ctx = defaults(deps);
+  const xdg = env.XDG_RUNTIME_DIR;
+  if (xdg && ctx.path.isAbsolute(xdg)) return ctx.path.join(xdg, 'autopilot', RUNS_DIR_NAME);
+  const runUser = ctx.path.join('/run/user', String(ctx.uid));
+  if (isExistingDir(ctx, runUser)) return ctx.path.join(runUser, 'autopilot', RUNS_DIR_NAME);
+  if (isExistingDir(ctx, '/dev/shm')) return ctx.path.join('/dev/shm', `autopilot-${ctx.uid}`, RUNS_DIR_NAME);
+  return ctx.path.join('/tmp', `autopilot-${ctx.uid}`, RUNS_DIR_NAME);
 }
 
 function tmpdirOf(env = process.env) {
@@ -307,8 +322,8 @@ if (require.main === module) {
   }
   let r;
   if (what === 'runs-dir') {
-    // The runs dir normally sits under TMPDIR: make a TMPDIR that does not exist yet first (same rules), so the
-    // reason names the right layer. An explicit AUTOPILOT_DISPATCH_RUNS_DIR does not depend on TMPDIR.
+    // Trust-check the resolved runs directory (RAM-backed by default). An explicit AUTOPILOT_DISPATCH_RUNS_DIR
+    // does not depend on TMPDIR.
     r = ensureRunsDir(process.env);
   } else {
     r = ensureTmpdir(process.env);

@@ -333,6 +333,12 @@ emit_result_json() {
     "$(json_array "${RESULT_MISSING[@]}")" "$(json_escape "$RESULT_SOURCE")"
 }
 
+# Library mode: resolve-review-loop.sh sources the host classifiers and returns
+# before the CLI. A direct invocation never sets this.
+if [ "${RESOLVE_ENDPOINT_FUNCS_ONLY:-}" = 1 ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
 # --- arg parse ---
 NAME="" LIST=0
 while [ $# -gt 0 ]; do

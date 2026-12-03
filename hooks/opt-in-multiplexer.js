@@ -29,7 +29,7 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
 // hooks/opt-in-manifest.json except per-turn-gate, which stays a direct hooks.json
 // command (this multiplexer does not forward a Stop decision). askpm-log's
 // UserPromptSubmit half is hosted by advisory-relay.js (no extra process);
-// its Stop half is this table. 14 unique stems here; mcp-health on two events.
+// its Stop half is this table. 14 unique stems here; mcp-health on two events. askpm-log is `defaultOn` since G6 P3/P5 (explicit off still wins).
 // context-budget, dispatch-model-guard and cost-tracker became default-on in
 // v2.35.15 and are wired directly in hooks.json.
 const EVENT_TABLE = {
@@ -55,20 +55,20 @@ const EVENT_TABLE = {
     { stem: 'session-summary', matcher: '', args: [] },
     { stem: 'check-console', matcher: '', args: [] },
     { stem: 'batch-format', matcher: '', args: [] },
-    { stem: 'askpm-log', matcher: '', args: [] },
+    { stem: 'askpm-log', matcher: '', args: [], defaultOn: true },
   ],
 };
 
-function isEnabled(stem, userConfig) {
+function isEnabled(stem, userConfig, defaultOn) {
   const envKey = `AUTOPILOT_HOOK_${stem.replace(/-/g, '_').toUpperCase()}`;
   const envVal = process.env[envKey];
   if (envVal === '1' || envVal === 'true') return true;
-  if (envVal === '0' || envVal === 'false') return false;
+  if (envVal === '0' || envVal === 'false' || (defaultOn === true && /^(off|no)$/i.test(envVal || ''))) return false;
   const hooks = userConfig && userConfig.hooks;
   if (hooks && Object.prototype.hasOwnProperty.call(hooks, stem)) {
-    return hooks[stem] === true;
+    return hooks[stem] === true || (defaultOn === true && hooks[stem] !== false && !/^(false|0|off|no)$/i.test(String(hooks[stem])));
   }
-  return false;
+  return defaultOn === true;
 }
 
 function matcherHits(matcher, toolName) {
@@ -104,7 +104,7 @@ function main() {
   let exit2Child = null;
   let nonZeroExit = null;
   for (const reg of EVENT_TABLE[eventName]) {
-    if (!isEnabled(reg.stem, userConfig)) continue;
+    if (!isEnabled(reg.stem, userConfig, reg.defaultOn)) continue;
     if (!matcherHits(reg.matcher, toolName)) continue;
     const script = path.join(PLUGIN_ROOT, 'hooks', `${reg.stem}.js`);
     if (!fs.existsSync(script)) continue;

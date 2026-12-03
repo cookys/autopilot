@@ -526,7 +526,7 @@ test('two Stops in one turn record one reply', () => {
   assert.deepEqual(replies[0].lines, ['要我合併嗎', '好了']);
 });
 
-test('wiring: askpm-log is opt-in, not a per-prompt spawn', () => {
+test('wiring: askpm-log is default-on via the relay, not a per-prompt spawn', () => {
   const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8'));
   const commands = (event) => (hooks.hooks[event] || []).flatMap((g) => (g.hooks || []).map((h) => h.command));
   assert.equal(commands('UserPromptSubmit').some((c) => c.includes('/hooks/askpm-log.js')), false, 'UserPromptSubmit must not spawn askpm-log');
@@ -537,11 +537,11 @@ test('wiring: askpm-log is opt-in, not a per-prompt spawn', () => {
   assert.ok(ups.some((c) => c.includes('/hooks/past-reference-recall.js')), 'past-reference-recall stays on UserPromptSubmit');
   assert.ok(ups.some((c) => c.includes('/hooks/scheduled-wakeup-guard.js')), 'scheduled-wakeup-guard is a UserPromptSubmit process');
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
-  assert.equal((manifest.opt_in || []).includes('askpm-log'), true, 'missing from opt-in manifest');
+  assert.equal((manifest.opt_in || []).includes('askpm-log'), false, 'askpm-log is default-on (G6 P3), not in the opt-in manifest');
   const mux = fs.readFileSync(path.join(__dirname, 'opt-in-multiplexer.js'), 'utf8');
   assert.match(mux, /stem: 'askpm-log'/);
   const host = fs.readFileSync(path.join(__dirname, 'advisory-relay.js'), 'utf8');
-  assert.match(host, /isEnabled\('askpm-log'\)/);
+  assert.match(host, /askpm-log'\)\.isOn\(/);
   assert.match(host, /askpm-log'\)\.handle|askpm-log\.js'\)|require\('\.\/askpm-log'\)\.handle/);
   const classes = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'profiles', 'hook-classes.json'), 'utf8'));
   const row = classes.hooks.find((h) => h.stem === 'askpm-log');

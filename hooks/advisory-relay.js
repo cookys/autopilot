@@ -293,14 +293,13 @@ try {
   }
   try {
     if (payload && typeof payload === 'object') {
-      const optIn = require('./_shared/opt-in');
       const askpmEnv = {
         AUTOPILOT_STATE_DIR: process.env.AUTOPILOT_STATE_DIR,
         XDG_STATE_HOME: process.env.XDG_STATE_HOME,
         HOME: process.env.HOME,
       };
-      const askpmLogOn = optIn.isEnabled('askpm-log');
-      const askpmRemindOn = optIn.isEnabled('askpm-remind');
+      const askpmLogOn = require('./askpm-log').isOn('askpm-log');
+      const askpmRemindOn = require('./askpm-log').isOn('askpm-remind');
       let askRes = null;
       if (askpmLogOn) {
         askRes = require('./askpm-log').handle(payload, askpmEnv);

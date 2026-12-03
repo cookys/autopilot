@@ -2,8 +2,6 @@
  "//": "Declarative SSOT for which hooks wired in hooks.json are OPT-IN (default-off, gated by hooks/_shared/opt-in.js). check-hook-inventory.js derives the opt-in tier from opt_in; everything else wired in hooks.json is default-on. Enable a listed hook or opt-in sub-stem via ~/.autopilot/config.json {\"hooks\":{\"<stem>\":true}} or env AUTOPILOT_HOOK_<STEM_UPPER>. Every stem in opt_in MUST be wired in hooks.json AND self-gate via opt-in.js; opt_in_sub_stems maps opt-in feature stems hosted inside a default-on hook script.",
  "opt_in": [
   "accumulator",
-  "askpm-log",
-  "askpm-remind",
   "batch-format",
   "branch-protection",
   "check-console",

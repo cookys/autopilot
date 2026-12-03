@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-git-env');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

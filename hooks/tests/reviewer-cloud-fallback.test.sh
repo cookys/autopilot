@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
-# Reviewer-seat cloud retreat (PM 01M726SXVB). ONLY the roster reviewer tuple, and only when
-# reviewer_on_engine_unavailable is cloud-fallback (empty follows the global on_engine_unavailable).
+# Reviewer-seat cloud retreat (PM 01M726SXVB). The roster reviewer tuple retreats when its
+# effective policy is cloud-fallback (reviewer_on_engine_unavailable, else the global).
+# A cc-shim --endpoint call that is not that tuple uses the same effective reviewer
+# policy and rung (reviewer_on_engine_unavailable, else the global; reviewer rung when
+# the reviewer field is set, else cloud_fallback_rung) and the same walk. Other runners
+# stay tuple-only.
 # A 503 on GET /v1/models retreats ONCE to reviewer_cloud_fallback_rung; a later 200 with the
 # model listed returns to the local endpoint and writes no second cloud-fallbacks.jsonl row.
 # No real network: the endpoint is a 127.0.0.1 stub, the cloud runner is a PATH stub.
@@ -275,8 +279,107 @@ REVIEW_LOOP_CONFIG_OVERRIDE="$CFG_FB" ENGINE_CAPABILITY_DIR="$TEST_TMP/cap-other
     >"$DIFF_MODEL_OUT" 2>"$TEST_TMP/err-other" < /dev/null
 set -uo pipefail
 OTHER_JSON="$(json_line "$(cat "$DIFF_MODEL_OUT")")"
-assert_eq "$(jget "$OTHER_JSON" model)" "GLM-5.3" "a non-reviewer model is not retreated"
-assert_eq "$(jget "$OTHER_JSON" probe)" "null" "a non-reviewer dispatch carries no probe"
-assert_eq "$(row_count "$TEST_TMP/cap-other")" "0" "a non-reviewer dispatch writes no row"
+assert_eq "$(jget "$OTHER_JSON" model)" "GLM-5.3" "a non-reviewer anthropic-compatible model is not retreated"
+assert_eq "$(jget "$OTHER_JSON" probe)" "null" "a non-reviewer anthropic-compatible dispatch carries no probe"
+assert_eq "$(row_count "$TEST_TMP/cap-other")" "0" "a non-reviewer anthropic-compatible dispatch writes no row"
+
+# BL-0449: a manual cc-shim --endpoint call that is not the roster tuple uses the same
+# effective reviewer policy and rung as the roster reviewer (reviewer field, else global).
+CC_BIND="$TEST_TMP/bin-cc"
+mkdir -p "$CC_BIND"
+cat > "$CC_BIND/claude" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/claude-argv"
+printf 'not a review\n'
+exit 0
+EOF
+cat > "$CC_BIND/agy" <<'EOF'
+#!/usr/bin/env bash
+printf 'agy-stub-ran\n' >&2
+exit 2
+EOF
+cat > "$CC_BIND/grok" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/grok-argv"
+printf 'not a review\n'
+exit 0
+EOF
+cat > "$CC_BIND/cursor" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/cursor-argv"
+printf 'not a review\n'
+exit 0
+EOF
+cat > "$CC_BIND/bwrap" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/cc-bwrap"
+exec ${REAL_BWRAP} "\$@"
+EOF
+chmod +x "$CC_BIND/claude" "$CC_BIND/agy" "$CC_BIND/grok" "$CC_BIND/cursor" "$CC_BIND/bwrap"
+make_agy_stub_versioned "$CC_BIND/agy"
+cc_review() { # $1 config  $2 tag  $3 preprobe  $4 model
+  local cfg="$1" tag="$2" preprobe="$3" model="$4"
+  mkdir -p "$TEST_TMP/cap-$tag"
+  rm -f "$TEST_TMP/claude-argv" "$TEST_TMP/cc-bwrap" "$TEST_TMP/grok-argv" "$TEST_TMP/cursor-argv"
+  : > "$HITS_FILE"
+  local out="$TEST_TMP/out-$tag"
+  set +e
+  REVIEW_LOOP_CONFIG_OVERRIDE="$cfg" ENGINE_CAPABILITY_DIR="$TEST_TMP/cap-$tag" \
+    AUTOPILOT_ENDPOINT_PREPROBE="$preprobe" PATH="$CC_BIND:$PATH" \
+    "$REVIEW" --runner cc-shim --model "$model" --effort high \
+      --endpoint qwen_local --diff-file "$DIFF" --context-window off --timeout 30s --bin "$CC_BIND/claude" \
+      >"$out" 2>"$TEST_TMP/err-$tag" < /dev/null
+  CC_RC=$?
+  set -uo pipefail
+  CC_OUT="$(json_line "$(cat "$out")")"
+  CC_HITS="$(cat "$HITS_FILE")"
+}
+printf 'busy' > "$MODE_FILE"
+cc_review "$CFG_FB" "cc-busy" "on" "GLM-5.3"
+assert_eq "$(jget "$CC_OUT" runner)" "agy" "non-roster cc-shim 503 retreats to agy"
+assert_eq "$(jget "$CC_OUT" model)" "gemini-4-hydrogen-high" "non-roster cc-shim 503 lands on the picker model"
+assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "non-roster cc-shim 503 probe is busy"
+assert_eq "$(row_count "$TEST_TMP/cap-cc-busy")" "1" "non-roster cc-shim 503 writes one cloud-fallbacks row"
+assert_not_contains "$CC_HITS" "POST" "non-roster cc-shim 503 sends nothing to the local endpoint"
+[ ! -s "$TEST_TMP/claude-argv" ] || fail "non-roster cc-shim 503 must not start claude"
+printf 'ok' > "$MODE_FILE"
+# Same endpoint and model id as the roster seat, different runner: the tuple still does not match,
+# and /models lists this id so the probe is healthy.
+cc_review "$CFG_FB" "cc-ok" "on" "$MODEL_ID"
+assert_eq "$(jget "$CC_OUT" runner)" "cc-shim" "healthy non-roster cc-shim stays on cc-shim"
+assert_eq "$(jget "$CC_OUT" model)" "$MODEL_ID" "healthy non-roster cc-shim keeps the requested model"
+assert_eq "$(jget "$CC_OUT" probe.decision)" "ok" "healthy non-roster cc-shim probe is ok"
+assert_eq "$(row_count "$TEST_TMP/cap-cc-ok")" "0" "healthy non-roster cc-shim writes no row"
+[ -s "$TEST_TMP/claude-argv" ] || fail "healthy non-roster cc-shim must start claude"
+printf 'busy' > "$MODE_FILE"
+cc_review "$CFG_FB" "cc-off" "off" "GLM-5.3"
+assert_eq "$(jget "$CC_OUT" probe)" "null" "AUTOPILOT_ENDPOINT_PREPROBE=off skips the cc-shim probe"
+assert_eq "$(jget "$CC_OUT" runner)" "cc-shim" "preprobe off does not retreat a dead cc-shim endpoint"
+assert_eq "$(row_count "$TEST_TMP/cap-cc-off")" "0" "preprobe off writes no row"
+CFG_GLOBAL_ASK="$TEST_TMP/reviewer-global-ask.md"
+write_reviewer_cfg "$CFG_GLOBAL_ASK" "- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: gpt-6.1-sol/high@codex
+- on_engine_unavailable: ask"
+cc_review "$CFG_GLOBAL_ASK" "cc-ask" "on" "GLM-5.3"
+assert_eq "$(jget "$CC_OUT" runner)" "agy" "reviewer cloud-fallback retreats a non-roster cc-shim call when global is ask"
+assert_eq "$(jget "$CC_OUT" model)" "gemini-4-hydrogen-high" "reviewer cloud-fallback with a codex rung walks the picker"
+assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "reviewer cloud-fallback probes a non-roster cc-shim call when global is ask"
+assert_eq "$(row_count "$TEST_TMP/cap-cc-ask")" "1" "reviewer cloud-fallback writes one row when global is ask"
+assert_not_contains "$CC_HITS" "POST" "reviewer cloud-fallback sends nothing to the local endpoint when global is ask"
+[ ! -s "$TEST_TMP/claude-argv" ] || fail "reviewer cloud-fallback must not start claude when global is ask"
+# The two rungs differ: the manual call must land on the reviewer rung, not the global one.
+CFG_RUNGS="$TEST_TMP/reviewer-rungs-differ.md"
+write_reviewer_cfg "$CFG_RUNGS" "- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: grok-4.7/high@grok
+- on_engine_unavailable: cloud-fallback
+- cloud_fallback_rung: cursor-composer/high@cursor"
+cc_review "$CFG_RUNGS" "cc-rungs" "on" "GLM-5.3"
+assert_eq "$(jget "$CC_OUT" runner)" "grok" "non-roster cc-shim retreat uses the reviewer rung runner"
+assert_eq "$(jget "$CC_OUT" model)" "grok-4.7" "non-roster cc-shim retreat uses the reviewer rung model"
+assert_eq "$(jget "$CC_OUT" served_by)" "grok-4.7/high@grok" "non-roster cc-shim served_by is the reviewer rung"
+assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "differing rungs still probe"
+[ -s "$TEST_TMP/grok-argv" ] || fail "reviewer rung must start grok"
+[ ! -s "$TEST_TMP/cursor-argv" ] || fail "global cloud_fallback_rung must not start cursor"
+assert_eq "$(row_count "$TEST_TMP/cap-cc-rungs")" "1" "differing rungs write one cloud-fallbacks row"
 
 finalize_test

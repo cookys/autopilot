@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-04-g6-leak-gates.md@0cba20ccb0fb66e61085268ebbee386b7b5598da#ask-wait",
+  "plan_base_sha": "0cba20ccb0fb66e61085268ebbee386b7b5598da",
+  "trio_artifact": "trio-ask-wait.json",
+  "pm_ruling": "01M8YDYR81HXA9XJ57Y0DCZ7M6",
+  "note": "PM ruling 01M8YDYR81HXA9XJ57Y0DCZ7M6: one single-seat PASS review (of 8618ccb0742e707de5207b71e774bb7e9382b94b) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude-subagent/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "ask-wait",
+    "source_verdict": "PASS",
+    "source_head_sha": "8618ccb0742e707de5207b71e774bb7e9382b94b",
+    "review_verbatim": {
+      "runner": "claude-subagent",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "PASS",
+      "findings": "none blocking",
+      "head_sha": "8618ccb0742e707de5207b71e774bb7e9382b94b"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/askpm-log.js",
+      "mode": "100644",
+      "before": "c06786927177b16763e9524047331f7792e21449",
+      "after": "0bc845b7a737c63f2fec883022dca380fca9fe2f"
+    },
+    {
+      "path": "hooks/askpm-remind.js",
+      "mode": "100644",
+      "before": "3b580d270b768aa1b4bd165e11cf6e94b20c4d16",
+      "after": "bfac439dc526735b1b8d755d4cf217620b9e4b26"
+    },
+    {
+      "path": "hooks/pm-backlog-stop-gate.js",
+      "mode": "100644",
+      "before": "0fe5da915896f248fd72024af237d2a7e6f3ac75",
+      "after": "9e194eef2273dbbec1a1eac98eecb7c205c945b7"
+    },
+    {
+      "path": "scripts/pm-ask.js",
+      "mode": "100644",
+      "before": "6af8b5e6b5ebd65a0d29f021d218ff2a054ec311",
+      "after": "f31417dad09205e19a14d76543f7142b61c6bbc0"
+    }
+  ]
+}

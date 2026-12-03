@@ -548,12 +548,12 @@ test('wiring: askpm-log is opt-in, not a per-prompt spawn', () => {
   assert.equal(row && row.class, 'invariant_effect');
   const off = run(
     { hook_event_name: 'UserPromptSubmit', session_id: 's', prompt: 'opt-in off records nothing' },
-    { AUTOPILOT_HOOK_ASKPM_LOG: '' },
+    { AUTOPILOT_HOOK_ASKPM_LOG: '0' },
     { '.claude/console.json': CONSOLE_OK },
   );
   assert.equal(off.status, 0, off.stderr);
   assert.equal(off.stdout, '');
-  assert.equal(off.lines.length, 0, 'opt-in off still recorded');
+  assert.equal(off.lines.length, 0, 'explicitly-off still recorded');
 });
 
 test('child git repo under PM workspace writes passive ask without ask_id or session_id', () => {
@@ -706,5 +706,29 @@ test('Stop voids ask when transcript user entry has non-human origin, isMeta, or
     assert.equal(rows.filter((r) => r.kind === 'reply').length, 1);
   } finally {
     sOk.cleanup();
+  }
+});
+
+test('G6 P3: askpm-log / askpm-remind are default-on; only an explicit off (env or config) switches them off', () => {
+  const { isOn } = require('./askpm-log.js');
+  const cfg = path.join(os.tmpdir(), `askpm-cfg-${process.pid}.json`);
+  const saved = { c: process.env.AUTOPILOT_CONFIG_FILE, l: process.env.AUTOPILOT_HOOK_ASKPM_LOG, r: process.env.AUTOPILOT_HOOK_ASKPM_REMIND };
+  try {
+    delete process.env.AUTOPILOT_HOOK_ASKPM_LOG; delete process.env.AUTOPILOT_HOOK_ASKPM_REMIND;
+    process.env.AUTOPILOT_CONFIG_FILE = path.join(os.tmpdir(), `askpm-none-${process.pid}.json`);
+    assert.equal(isOn('askpm-log'), true, 'nothing set -> on');
+    assert.equal(isOn('askpm-remind'), true);
+    for (const off of ['0', 'off', 'false', 'no']) { process.env.AUTOPILOT_HOOK_ASKPM_LOG = off; assert.equal(isOn('askpm-log'), false, `env ${off}`); }
+    process.env.AUTOPILOT_HOOK_ASKPM_LOG = '1'; assert.equal(isOn('askpm-log'), true);
+    delete process.env.AUTOPILOT_HOOK_ASKPM_LOG;
+    process.env.AUTOPILOT_CONFIG_FILE = cfg;
+    fs.writeFileSync(cfg, JSON.stringify({ hooks: { 'askpm-log': false } }));
+    assert.equal(isOn('askpm-log'), false, 'config false');
+    assert.equal(isOn('askpm-remind'), true, 'other stem unaffected');
+    fs.writeFileSync(cfg, '{not json');
+    assert.equal(isOn('askpm-log'), true, 'unreadable config keeps the default');
+  } finally {
+    fs.rmSync(cfg, { force: true });
+    for (const [k, v] of [['AUTOPILOT_CONFIG_FILE', saved.c], ['AUTOPILOT_HOOK_ASKPM_LOG', saved.l], ['AUTOPILOT_HOOK_ASKPM_REMIND', saved.r]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });

@@ -55,69 +55,118 @@ function askRow(id, text, atIso, sessionId = 's1') {
   return { schema: SCHEMA, kind: 'ask', at: atIso, ask_id: id, session_id: sessionId, text };
 }
 
-test('close accepts valid evidence formats and refuses missing or invalid evidence', () => {
-  const now = new Date().toISOString();
-  const s = makeStore([askRow('a-11111111', 'check build', now)]);
+// --- G6 P3 (sample 1): evidence and task must be dated not before the ask ---
+const ASK_AT = '2026-12-04T00:00:00.000Z';
+const ALPHA = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+function ulidAt(iso) { // a real ULID whose time part encodes `iso`
+  let t = Date.parse(iso); let head = '';
+  for (let i = 0; i < 10; i += 1) { head = ALPHA[t % 32] + head; t = Math.floor(t / 32); }
+  return `${head}AAAAAAAAAAAAAAAA`;
+}
+const OLD_ULID = ulidAt('2026-12-03T00:00:00.000Z');
+const NEW_ULID = ulidAt('2026-12-04T01:00:00.000Z');
+const PM_ADDR = 'ns/courier/pm--claude';
+
+function gitRepo(home) { // two commits: one before the ask, one after it
+  const repo = path.join(home, 'repo'); fs.mkdirSync(repo);
+  const sh = (args, date) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}) } });
+  sh(['init', '-q']);
+  fs.writeFileSync(path.join(repo, 'f'), '1'); sh(['add', 'f']); sh(['commit', '-q', '-m', 'old'], '2026-12-03T00:00:00Z');
+  const oldSha = sh(['rev-parse', 'HEAD']).stdout.trim();
+  fs.writeFileSync(path.join(repo, 'f'), '2'); sh(['commit', '-q', '-am', 'new'], '2026-12-05T00:00:00Z');
+  const newSha = sh(['rev-parse', 'HEAD']).stdout.trim();
+  return { repo, oldSha, newSha };
+}
+
+test('close: evidence must be an artifact dated not before the ask (self-reports, URLs, cards, old shas refused)', () => {
+  const s = makeStore([askRow('a-11111111', 'check build', ASK_AT)]);
   try {
-    const absFile = path.join(s.home, 'proof.txt');
-    fs.writeFileSync(absFile, 'ok');
-
-    // Refused cases
-    const missingFlag = s.run(['close', 'a-11111111']);
-    assert.equal(missingFlag.status, 2);
-
-    const doneRefused = s.run(['close', 'a-11111111', '--evidence', 'done']);
-    assert.equal(doneRefused.status, 2);
-
-    const shortSha = s.run(['close', 'a-11111111', '--evidence', 'abc123']);
-    assert.equal(shortSha.status, 2);
-
-    const httpRefused = s.run(['close', 'a-11111111', '--evidence', 'http://example.com/1']);
-    assert.equal(httpRefused.status, 2);
-
-    const missingAbs = s.run(['close', 'a-11111111', '--evidence', path.join(s.home, 'missing.txt')]);
-    assert.equal(missingAbs.status, 2);
-
-    const unknownId = s.run(['close', 'a-99999999', '--evidence', 'abc1234']);
-    assert.equal(unknownId.status, 2);
-
+    const { repo, oldSha, newSha } = gitRepo(s.home);
+    const absNew = path.join(s.home, 'proof-new.txt'); fs.writeFileSync(absNew, 'ok');
+    const absOld = path.join(s.home, 'proof-old.txt'); fs.writeFileSync(absOld, 'ok');
+    fs.utimesSync(absOld, new Date('2026-12-03T00:00:00Z'), new Date('2026-12-03T00:00:00Z'));
+    fs.utimesSync(absNew, new Date('2026-12-05T00:00:00Z'), new Date('2026-12-05T00:00:00Z'));
+    for (const bad of [null, 'done', 'abc123', 'http://example.com/1', path.join(s.home, 'missing.txt')]) {
+      assert.equal(s.run(bad === null ? ['close', 'a-11111111'] : ['close', 'a-11111111', '--evidence', bad]).status, 2, String(bad));
+    }
+    assert.equal(s.run(['close', 'a-99999999', '--evidence', `${repo}@${newSha}`]).status, 2, 'unknown ask');
+    // refused although well-formed: not comparable (URL, card) or older than the ask
+    const ghost = fleetStub(s.home);
+    for (const ref of ['https://example.com/pr/42', 'd-522f32f4', `${repo}@${oldSha}`, OLD_ULID, absOld, 'abc1234', s.home, NEW_ULID]) {
+      const r = s.run(['close', 'a-11111111', '--evidence', ref], { FLEET_BIN: ghost.bin, STUB_DIR: ghost.dir });
+      assert.equal(r.status, 2, `${ref} must be refused`);
+    }
+    assert.match(s.run(['close', 'a-11111111', '--evidence', `${repo}@${oldSha}`]).stderr, /predates the ask/);
+    // a well-formed ULID that no fleet knows (real stderr text) is refused, not trusted by its timestamp
+    const gone = s.run(['close', 'a-11111111', '--evidence', NEW_ULID], { FLEET_BIN: ghost.bin, STUB_DIR: ghost.dir });
+    assert.equal(gone.status, 2); assert.match(gone.stderr, /not exist|not found/i);
+    // a directory is not an artifact
+    const dir = s.run(['close', 'a-11111111', '--evidence', s.home]);
+    assert.equal(dir.status, 2);
     assert.equal(s.readRows().filter((r) => r.kind === 'disposition').length, 0);
-
-    // Accepted cases: 7-40 hex sha, 26-char ULID, d-8hex card, https URL, existing abs path
-    for (const ref of ['abc1234', VALID_ULID, 'd-522f32f4', 'https://example.com/pr/42', absFile]) {
-      const ok = s.run(['close', 'a-11111111', '--evidence', ref]);
+    // control: the same ask closes when only the artifact is newer
+    const st = fleetStub(s.home);
+    st.show(NEW_ULID, { requester: 'pm--claude', state: 'running' });
+    const fenv = { FLEET_BIN: st.bin, STUB_DIR: st.dir };
+    for (const ref of [`${repo}@${newSha}`, NEW_ULID, absNew]) {
+      const ok = s.run(['close', 'a-11111111', '--evidence', ref], fenv);
       assert.equal(ok.status, 0, `${ref} should succeed: ${ok.stderr}`);
     }
-    const dispositions = s.readRows().filter((r) => r.kind === 'disposition');
-    assert.equal(dispositions.length, 5);
-    assert.deepEqual(
-      dispositions.map((d) => ({ ask_id: d.ask_id, action: d.action, evidence: d.evidence })),
-      [
-        { ask_id: 'a-11111111', action: 'close', evidence: 'abc1234' },
-        { ask_id: 'a-11111111', action: 'close', evidence: VALID_ULID },
-        { ask_id: 'a-11111111', action: 'close', evidence: 'd-522f32f4' },
-        { ask_id: 'a-11111111', action: 'close', evidence: 'https://example.com/pr/42' },
-        { ask_id: 'a-11111111', action: 'close', evidence: absFile },
-      ],
-    );
+    assert.deepEqual(s.readRows().filter((r) => r.kind === 'disposition').map((d) => d.evidence), [`${repo}@${newSha}`, NEW_ULID, absNew]);
   } finally {
     s.cleanup();
   }
 });
 
-test('progress validates task ULID and ask_id existence', () => {
-  const now = new Date().toISOString();
-  const s = makeStore([askRow('a-22222222', 'run p1', now)]);
+function fleetStub(home) {
+  const f = path.join(home, 'fleet-stub.js');
+  fs.writeFileSync(f, `#!/usr/bin/env node
+const fs=require('fs');const a=process.argv.slice(2);const d=process.env.STUB_DIR;
+if(process.env.STUB_MODE==='boom'){process.stderr.write('boom\\n');process.exit(1);}
+try{process.stdout.write(fs.readFileSync(d+'/show-'+a[2]+'.json','utf8'));}catch{process.stderr.write("fleet: no task '"+a[2]+"' in this courier's table or at the hub\\n");process.exit(1);}
+`, { mode: 0o755 });
+  const dir = fs.mkdtempSync(path.join(home, 'stub-'));
+  return { bin: f, dir, show(id, obj) { fs.writeFileSync(path.join(dir, `show-${id}.json`), JSON.stringify({ task_id: id, ...obj })); } };
+}
+
+test('progress validates task ULID, ask_id, and (G6) that the task exists, is the PM seat\'s and is not older than the ask', () => {
+  const s = makeStore([askRow('a-22222222', 'run p1', ASK_AT)]);
   try {
-    assert.equal(s.run(['progress', 'a-22222222', '--task', 'bad-ulid']).status, 2);
-    assert.equal(s.run(['progress', 'a-unknown1', '--task', VALID_ULID]).status, 2);
-    const ok = s.run(['progress', 'a-22222222', '--task', VALID_ULID]);
+    const st = fleetStub(s.home);
+    const env = { FLEET_BIN: st.bin, STUB_DIR: st.dir, AUTOPILOT_FLEET_ADDRESS: PM_ADDR };
+    st.show(NEW_ULID, { requester: 'pm--claude', requester_addr: PM_ADDR, state: 'running' });
+    st.show(OLD_ULID, { requester: 'pm--claude', requester_addr: PM_ADDR, state: 'running' });
+    const OTHER = ulidAt('2026-12-04T02:00:00.000Z'); st.show(OTHER, { requester: 'lane--claude', requester_addr: 'ns/courier/lane--claude', state: 'running' });
+    const GONE = ulidAt('2026-12-04T03:00:00.000Z');
+    assert.equal(s.run(['progress', 'a-22222222', '--task', 'bad-ulid'], env).status, 2);
+    assert.equal(s.run(['progress', 'a-unknown1', '--task', NEW_ULID], env).status, 2);
+    const noTask = s.run(['progress', 'a-22222222', '--task', GONE], env);
+    assert.equal(noTask.status, 2); assert.match(noTask.stderr, /does not exist/);
+    const notMine = s.run(['progress', 'a-22222222', '--task', OTHER], env);
+    assert.equal(notMine.status, 2); assert.match(notMine.stderr, /requester is lane--claude/);
+    const tooOld = s.run(['progress', 'a-22222222', '--task', OLD_ULID], env);
+    assert.equal(tooOld.status, 2); assert.match(tooOld.stderr, /created before the ask/);
+    assert.equal(s.readRows().filter((r) => r.kind === 'disposition').length, 0);
+    // control: only the task changed
+    const ok = s.run(['progress', 'a-22222222', '--task', NEW_ULID], env);
     assert.equal(ok.status, 0, ok.stderr);
     const disp = s.readRows().find((r) => r.kind === 'disposition');
     assert.equal(disp.schema, SCHEMA);
     assert.equal(disp.ask_id, 'a-22222222');
     assert.equal(disp.action, 'progress');
-    assert.equal(disp.task, VALID_ULID);
+    assert.equal(disp.task, NEW_ULID);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('progress: fleet unreadable (not "not found") is fail-open with a warning', () => {
+  const s = makeStore([askRow('a-33333333', 'run p1', ASK_AT)]);
+  try {
+    const st = fleetStub(s.home);
+    const r = s.run(['progress', 'a-33333333', '--task', NEW_ULID], { FLEET_BIN: st.bin, STUB_DIR: st.dir, STUB_MODE: 'boom', AUTOPILOT_FLEET_ADDRESS: PM_ADDR });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /not verified/);
   } finally {
     s.cleanup();
   }

@@ -35,28 +35,34 @@ PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); printf 'ok — %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL — %s\n' "$1"; }
 
-# 120k: past T1 (100k), below T2 (150k).
+# 120k: past T1 (100k), below the default T2 (150k). A 200k window is the exception below.
 TRANSCRIPT="$TMP/transcript.jsonl"
-printf '%s\n' \
-  '{"timestamp":"2026-10-12T08:00:00.000Z","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":120000,"cache_creation_input_tokens":0,"output_tokens":10}}}' \
-  > "$TRANSCRIPT"
 PAYLOAD="{\"transcript_path\":\"$TRANSCRIPT\",\"session_id\":\"$SID\"}"
 
-write_live() {  # $1 = window, $2 = model id
+write_transcript() {  # $1 = cache_read tokens
+  printf '%s\n' \
+    "{\"timestamp\":\"2026-10-12T08:00:00.000Z\",\"message\":{\"usage\":{\"input_tokens\":2,\"cache_read_input_tokens\":$1,\"cache_creation_input_tokens\":0,\"output_tokens\":10}}}" \
+    > "$TRANSCRIPT"
+}
+
+write_live() {  # $1 = window, $2 = model id, $3 = cache_read tokens
+  local tokens="$3" total=$((tokens + 2))
   cat > "$LIVE/context/$SID.json" <<JSON
 {"cc_version":"2.1.296","schema_version":1,"session_id":"$SID",
  "model":{"display_name":"test","id":"$2"},
- "context_window":{"context_window_size":$1,"total_input_tokens":120002,
-   "current_usage":{"input_tokens":2,"cache_read_input_tokens":120000,"cache_creation_input_tokens":0,"output_tokens":10},
+ "context_window":{"context_window_size":$1,"total_input_tokens":$total,
+   "current_usage":{"input_tokens":2,"cache_read_input_tokens":$tokens,"cache_creation_input_tokens":0,"output_tokens":10},
    "used_percentage":12},
  "written_at":"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"}
 JSON
 }
 
 # One fresh T1 per case: state is cleared so the step throttle never hides the message.
-run_case() {  # $1 = window, $2 = model id; prints stderr, rc in $TMP/rc
+run_case() {  # $1 = window, $2 = model id, $3 = cache_read tokens (default 120000); prints stderr, rc in $TMP/rc
+  local tokens="${3:-120000}"
   rm -rf "$TMP/state" "$LIVE/advisory" 2>/dev/null
-  write_live "$1" "$2"
+  write_transcript "$tokens"
+  write_live "$1" "$2" "$tokens"
   printf '%s' "$PAYLOAD" | node "$HOOK" >/dev/null 2>"$TMP/err.txt"
   echo "$?" > "$TMP/rc"
   cat "$TMP/err.txt"
@@ -79,8 +85,9 @@ expect() {  # $1 = label, $2 = tip|none, $3 = stderr
 # 1. 1M window, nothing set anywhere => tip
 expect "1M, unset" tip "$(run_case 1000000 'claude-opus-5[1m]')"
 
-# 2. 200K window => the session compacts near 200K anyway, no tip
-expect "200K window" none "$(run_case 200000 'claude-opus-5')"
+# 2. 200K window => the session compacts near 200K anyway, no tip.
+# 13c9b7a65 caps T2 at 117k on a 200k window, so 120k is T2 here; 110k stays T1.
+expect "200K window" none "$(run_case 200000 'claude-opus-5' 110000)"
 
 # 3. user top-level key set => no tip
 echo '{"autoCompactWindow": 250000}' > "$CFG/settings.json"

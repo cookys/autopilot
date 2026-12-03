@@ -122,6 +122,7 @@
 ```yaml
 scope:
   - { id: P0, repo: autopilot, paths: [scripts/tool-exam.js, scripts/lib/claude-spawn-sites.json, scripts/CLAUDE.md] }
+  - { id: P0-hard, repo: autopilot, paths: [scripts/fixtures/tool-exam/questions-hard.json, platforms/codex/plugin/scripts/fixtures/tool-exam/questions-hard.json, scripts/tool-exam-hard.test.js] }
 ```
 
 ## Review log

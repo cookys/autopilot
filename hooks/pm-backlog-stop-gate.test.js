@@ -25,7 +25,7 @@ const PATROL = path.join(SB, 'patrol.jsonl');
 const STUBDIR = path.join(SB, 'stub'); fs.mkdirSync(STUBDIR);
 const STUB = path.join(SB, 'fleet-stub.js');
 fs.writeFileSync(STUB, `#!/usr/bin/env node
-const fs=require('fs');const d=process.env.STUB_DIR;const a=process.argv.slice(2);const mode=process.env.STUB_MODE||'';
+const fs=require('fs');const d=process.env.STUB_DIR;const a=process.argv.slice(2);try{fs.appendFileSync(d+'/calls.log',a.join(' ')+'\\n');}catch{}const mode=process.env.STUB_MODE||'';
 if(mode==='fail'){process.stderr.write('boom\\n');process.exit(1);}
 if(mode==='hang'){setTimeout(()=>{},60000);return;}
 if(mode==='garbage'){process.stdout.write('not json');process.exit(0);}
@@ -78,10 +78,46 @@ function mutant(name, from, to) {
   const src = SRC.replace(from, to).replace(/require\('\.\/(stop-aggregator-lib|live-session-lib)\.js'\)/g, (_m, n) => `require(${JSON.stringify(path.join(HOOKS, `${n}.js`))})`).replace("require('../scripts/pm-ask.js')", `require(${JSON.stringify(path.join(REPO, 'scripts', 'pm-ask.js'))})`);
   const f = path.join(dir, 'pm-backlog-stop-gate.js'); fs.writeFileSync(f, src); return f;
 }
+const calls = () => (fs.existsSync(path.join(STUBDIR, 'calls.log')) ? fs.readFileSync(path.join(STUBDIR, 'calls.log'), 'utf8').split('\n').filter(Boolean) : []);
+const clearCalls = () => fs.rmSync(path.join(STUBDIR, 'calls.log'), { force: true });
 const REAL = path.join(HOOKS, 'pm-backlog-stop-gate.js');
 const fresh = () => { fs.rmSync(path.join(LIVE, 'pm-backlog-gate'), { recursive: true, force: true }); fs.rmSync(PATROL, { force: true }); fs.rmSync(AUDIT, { force: true }); };
 
 // ---- scenarios ----
+
+function scShowCache(f) { // perf: 2nd turn reuses status (--max-age) and cached task-show; only a changed row is re-read; verdicts unchanged
+  fresh();
+  const ids = [1, 2, 3].map((n) => `01M8TASKAAAAAAAAAAAAAAAAA${n}`);
+  const mk = (n, over = {}) => task({ id: ids[n], short_id: `01M8T${n}`, overdue: true, ...over });
+  const all = () => [mk(0), mk(1), mk(2)];
+  setFleet(all());
+  const tp = transcript(WAKE);
+  clearCalls();
+  const a = runHook(f, tp, envFor());
+  const c1 = calls();
+  clearCalls();
+  const b = runHook(f, tp, envFor()); // nothing changed
+  const c2 = calls();
+  clearCalls();
+  const rows2 = all(); rows2[1] = mk(1, { next_evidence_due_ms: NOW + HOUR, overdue: false }); // PM extended #2 -> now not RED
+  setFleet(rows2, { [ids[1]]: { evidence_extensions: [{ at_ms: NOW, by: PM_ADDR }] } });
+  clearCalls();
+  const c = runHook(f, tp, envFor());
+  const c3 = calls();
+  clearCalls();
+  const rows3 = all(); rows3[2] = mk(2, { next_evidence_due_ms: NOW - 3 * HOUR }); // row #3 changed but still RED, extension by PM after RED
+  setFleet(rows3, { [ids[2]]: { evidence_extensions: [{ at_ms: NOW + 1, by: PM_ADDR }] } });
+  clearCalls();
+  const d = runHook(f, tp, envFor());
+  const c4 = calls();
+  const shows = (cs) => cs.filter((l) => l.startsWith('task show'));
+  return Boolean(
+    a.json && a.json.decision === 'block' && /01M8T0/.test(a.json.reason) && /01M8T2/.test(a.json.reason)
+    && shows(c1).length === 3 && c1.some((l) => l === 'pm status --json --max-age 30')
+    && shows(c2).length === 0 && c2.length === 1 && b.json && b.json.decision === 'block' && b.json.reason === a.json.reason
+    && shows(c3).length === 0 && c.json && !/01M8T1/.test(c.json.reason) && /01M8T0/.test(c.json.reason) && /01M8T2/.test(c.json.reason) // #2 left RED: nothing to read
+    && shows(c4).some((l) => l.includes(ids[2])) && d.json && /01M8T0/.test(d.json.reason) && /01M8T1/.test(d.json.reason) && !/01M8T2/.test(d.json.reason)); // #3 row changed -> re-read -> PM extension seen -> disposed
+}
 function scBlock(f) { // wake turn, PM's own overdue task with nothing done -> block naming it
   fresh(); setFleet([task({ overdue: true })]);
   const r = runHook(f, transcript(WAKE), envFor());
@@ -244,8 +280,18 @@ test('override: aggregator audits a member switched off by its env (AUTOPILOT_<S
   await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['operator-quote-source-guard'] });
   assert.ok(rows(AUDIT).some((x) => x.session === s && x.gate === 'operator-quote-source-guard' && x.verdict === 'override' && /AUTOPILOT_OPERATOR_QUOTE_SOURCE_GUARD=off/.test(x.override_source)));
 });
+test('perf: pm status rides fleet --max-age 30; task show is re-read only for rows that changed; RED verdicts match the uncached run', () => assert.ok(scShowCache(REAL)));
 
 // ---- negative controls: broken copies must make the scenario FALSE ----
+test('negative control: re-reading every task show each turn (no cache) is caught by the perf case', () => {
+  assert.ok(!scShowCache(mutant('nocache', 'c && c.sig === sig &&', 'false &&')));
+});
+test('negative control: reusing a cached show without comparing the row signature is caught by the perf case', () => {
+  assert.ok(!scShowCache(mutant('nosig', 'c && c.sig === sig &&', 'c &&')));
+});
+test('negative control: dropping --max-age from pm status is caught by the perf case', () => {
+  assert.ok(!scShowCache(mutant('nomaxage', "'--json', '--max-age', String(STATUS_MAX_AGE_S)", "'--json'")));
+});
 test('negative control: judging by state only (ignoring the overdue/stuck flags) is caught by the flags case', () => {
   assert.ok(!scFlagOnWaiting(mutant('stateonly', 't.overdue === true || t.stuck === true', 'false')));
 });

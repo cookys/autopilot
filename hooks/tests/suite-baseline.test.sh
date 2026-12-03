@@ -193,6 +193,25 @@ grep -q '^red-in-both-runs: hooks/tests/redboth.test.sh (rc=1 in pool, rc=1 alon
 grep -q '^rc=1 hooks/tests/redboth.test.sh$' "$T/fl.out" && ok || bad "red-in-both suite should end rc=1"
 grep -q '^rc=0 hooks/tests/tmpdir.test.sh$' "$T/fl.out" && ok || bad "pool suite did not get its own /tmp/sbj.* TMPDIR"
 
+# BL-0392: a serial-listed suite that is red is rerun once, alone, with the same marker lines as a pool suite.
+# A green serial suite stays a plain rc line. These assertions are red until run-all reruns serial failures.
+mk sflaky.test.sh 'if [ -e "$FXSTAMPS/sflaky.flag" ]; then echo "Summary: 2 passed, 0 failed"; else : > "$FXSTAMPS/sflaky.flag"; echo "Summary: 1 passed, 1 failed"; exit 1; fi'
+mk sred.test.sh 'echo "Summary: 1 passed, 1 failed"; exit 1'
+mk sgreen.test.sh 'echo "Summary: 1 passed, 0 failed"'
+printf '# serial list\nhooks/tests/s1.test.sh\nhooks/tests/s2.test.sh\nhooks/tests/sflaky.test.sh\nhooks/tests/sred.test.sh\nhooks/tests/sgreen.test.sh\n' > "$FX/hooks/tests/lib/serial-suites.txt"
+printf '%s\n' hooks/tests/sflaky.test.sh hooks/tests/sred.test.sh hooks/tests/sgreen.test.sh > "$T/ids-ser.txt"
+rm -f "$FX/stamps"/*
+node "$SB" run-all --root "$FX" --ids "$T/ids-ser.txt" --jobs 3 > "$T/ser.out" 2>"$T/ser.err" </dev/null
+grep -q '^flaky-under-parallel: hooks/tests/sflaky.test.sh (rc=1 in pool)$' "$T/ser.out" && ok || bad "serial flaky marker line missing"
+grep -q '^rc=0 hooks/tests/sflaky.test.sh$' "$T/ser.out" && ok || bad "serial flaky suite should end rc=0 after the rerun"
+grep -q '^red-in-both-runs: hooks/tests/sred.test.sh (rc=1 in pool, rc=1 alone)$' "$T/ser.out" && ok || bad "serial red-in-both marker line missing"
+grep -q '^rc=1 hooks/tests/sred.test.sh$' "$T/ser.out" && ok || bad "serial red-in-both suite should end rc=1"
+grep -q 'flaky-under-parallel: hooks/tests/sgreen' "$T/ser.out" && bad "green serial suite must not carry a rerun marker" || ok
+grep -q '^rc=0 hooks/tests/sgreen.test.sh$' "$T/ser.out" && ok || bad "green serial suite should stay a plain rc=0 line"
+grep -q '3 run (0 pooled, 3 serial), 1 flaky-under-parallel, 1 red in both runs' "$T/ser.err" && ok || bad "stderr tally must count serial flaky and red-in-both"
+# restore the short serial list the later overlap-sensitive cases do not need, but skip-in-pool overwrites it anyway
+printf '# serial list\nhooks/tests/s1.test.sh\nhooks/tests/s2.test.sh\n' > "$FX/hooks/tests/lib/serial-suites.txt"
+
 # record reads the markers: default conservative (fail), --flaky-as-green passes it; both-red stays fail
 mkdir -p "$T/root0"
 rcis 0 "record of a parallel run" node "$SB" record --results "$T/fl.out" --root "$T/root0" --out "$T/fl.json"

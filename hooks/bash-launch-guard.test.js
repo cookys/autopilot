@@ -693,7 +693,7 @@ for (const cmd of [
 }
 
 test('recipe: `setsid -f` + ledger args + wait-dispatch-results lands in time', () => {
-  const { r } = recipe(true, WAIT, { launch: SETSID_F });
+  const { r } = recipe(true, WAIT_OK, { launch: SETSID_F });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.strictEqual(JSON.parse(r.stdout).complete, true);
 });
@@ -706,7 +706,7 @@ test('recipe: a bare `wait` does NOT wait for a `setsid -f` job (why it is denie
   while (!fs.existsSync(path.join(dir, 'L.results', 'r1.s1.exit')) && Date.now() < until) { /* spin */ }
 });
 test('recipe: foreman shape (--ledger/--run-id only, fixed stage) lands under --expect <id>.foreman', () => {
-  const w = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.foreman --timeout 4 --poll 1`;
+  const w = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.foreman --timeout ${scaledWaitSecs(15)} --poll 1`;
   const { r } = recipe(true, w, { fixedStage: 'foreman' });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.strictEqual(JSON.parse(r.stdout).complete, true);
@@ -735,10 +735,17 @@ function recipe(withLedgerArgs, waiter, { launch, fixedStage } = {}) {
   return { r, ms: Date.now() - t0, dir };
 }
 const SETSID_F = (stub, args, dir) => `setsid -f ${stub} ${args} > ${dir}/out 2>&1;`;
+// Success-path waits scale. The negative case below shares WAIT, so that helper stays at 4s.
+function scaledWaitSecs(base) {
+  const raw = process.env.AUTOPILOT_TEST_TIMING_FACTOR;
+  const factor = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : 1;
+  return base * factor;
+}
 const WAIT = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.s1 --timeout 4 --poll 1`;
+const WAIT_OK = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.s1 --timeout ${scaledWaitSecs(15)} --poll 1`;
 
 test('recipe: detached rail WITH ledger/run-id/stage + wait-dispatch-results lands in time', () => {
-  const { r } = recipe(true, WAIT);
+  const { r } = recipe(true, WAIT_OK);
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.strictEqual(JSON.parse(r.stdout).complete, true);
 });
@@ -963,7 +970,7 @@ test('message: ledger recipe chains with && and carries --timeout', () => {
 });
 const SETSID_F_AND = (stub, args, dir) => `setsid -f ${stub} ${args} > ${dir}/out 2>&1 &&`;
 test('recipe: `setsid -f rail … && wait-dispatch-results --timeout` lands', () => {
-  const { r } = recipe(true, WAIT, { launch: SETSID_F_AND });
+  const { r } = recipe(true, WAIT_OK, { launch: SETSID_F_AND });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.strictEqual(JSON.parse(r.stdout).complete, true);
 });

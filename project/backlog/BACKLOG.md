@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0586 -->
+<!-- next-id: BL-0587 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2605,3 +2605,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 單 01M8XZ2F9P 2026-12-03
 - **Pointer**: none
 - **Context**: 待 hangar ctl 唯讀查該帳號 plugin 啟用狀態與版本後再判斷是設定或程式問題；本席不碰 hangar。
+
+### develop 既有 3 支紅：finalize-gate、codex-plugin-package、mods/live（10 條）
+- **Id**: BL-0586
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: affected-suites 在乾淨 develop 同樣紅三處：test-suite-finalize-gate（guard-stats.test.sh 缺 finalize_test）、codex-plugin-package（2 條 guided payload）、mods/live run-tests（10 條）。
+- **Impact**: 每次合併都要對照清單才能判斷是否新紅，容易漏看分支新增的紅。
+- **Trigger**: 有人修
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: autopilot lane 2026-12-04 affected 對照乾淨 develop
+- **Pointer**: none
+- **Context**: 證據：本席 2026-12-04 在 origin/develop 77cf254cc 乾淨 worktree 重跑，三處失敗訊息與分支上一致。

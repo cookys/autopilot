@@ -288,6 +288,28 @@ OUT="$(node - "$REPO_ROOT" <<'NODE'
 const path = require('path');
 const root = process.argv[2];
 const { parseReviewOutput } = require(path.join(root, 'src', 'runners', 'review'));
+const parsed = parseReviewOutput(JSON.stringify({
+  runner: 'codex',
+  model: 'gpt-5.5',
+  status: 'reviewed',
+  verdict: 'FIX-THEN-SHIP',
+  findings: '- one\n- two',
+  findings_list: ['- one', '- two'],
+  no_finding_proof: null,
+  raw_log: '/tmp/log',
+  error: null,
+  usage: null,
+}));
+console.log(Array.isArray(parsed.findings_list) && parsed.findings_list.length === 2 ? 'list-ok' : 'list-bad');
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "review output parser accepts findings_list process exits 0"
+assert_contains "$OUT" "list-ok" "review output parser keeps findings_list"
+
+OUT="$(node - "$REPO_ROOT" <<'NODE'
+const path = require('path');
+const root = process.argv[2];
+const { parseReviewOutput } = require(path.join(root, 'src', 'runners', 'review'));
 const base = {
   runner: 'codex',
   model: 'gpt-5.5',

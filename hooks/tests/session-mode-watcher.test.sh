@@ -56,7 +56,7 @@ envelope_pid() { # prints writer.pid of the published envelope, or empty
 wait_writer() { # waits (<=15 s) for an envelope with a writer pid that is not $1; sets W_PID
   local i
   W_PID=""
-  for i in $(seq 1 150); do
+  for i in $(seq 1 "$(test_timing_scale 150)"); do
     W_PID="$(envelope_pid)"
     [ -n "$W_PID" ] && [ "$W_PID" != "${1:-}" ] && break
     W_PID=""
@@ -113,7 +113,7 @@ eq "yes" "$(printf '%s' "$SET_OUT" | node -e 'let s="";process.stdin.on("data",d
 
 # --- 3. kill the writer by PID -> lock free -> set again -> a new writer -----------------------------
 kill -9 "$FIRST_PID" 2> /dev/null
-eq "0" "$(lock_free_within 3)" "after killing the writer the lock is free"
+eq "0" "$(lock_free_within "$(test_timing_scale 3)")" "after killing the writer the lock is free"
 do_set
 wait_writer "$FIRST_PID"
 eq "yes" "$([ -n "$W_PID" ] && [ "$W_PID" != "$FIRST_PID" ] && echo yes || echo no)" "set after the writer was killed starts a new writer"
@@ -121,7 +121,7 @@ eq "1" "$(count_watchers)" "one watcher after restart"
 
 # --- 4. AUTOSTART=0 never starts a watcher ------------------------------------------------------------
 kill -9 "$W_PID" 2> /dev/null
-eq "0" "$(lock_free_within 3)" "lock free again before the AUTOSTART=0 case"
+eq "0" "$(lock_free_within "$(test_timing_scale 3)")" "lock free again before the AUTOSTART=0 case"
 rm -f "$ENV_FILE"
 AUTOPILOT_RUNS_WATCH_AUTOSTART=0 do_set
 eq "0" "$SET_RC" "AUTOSTART=0: set exits 0"

@@ -8,7 +8,8 @@ Keeps personal data out of tracked files. Two scripts share one pattern engine.
 | Gate | `scripts/leak-guard.js` |
 | Per-file exemptions | `scripts/leak-guard-registry.json` |
 | Redactor | `scripts/redact-personal.js` over `scripts/lib/personal-data-redact.js` |
-| Tests | `hooks/tests/leak-guard.test.sh` |
+| Tracked-tree scrub | `scripts/scrub-tracked.js` |
+| Tests | `hooks/tests/leak-guard.test.sh`, `hooks/tests/scrub-tracked.test.sh` |
 
 ## What counts
 
@@ -38,6 +39,16 @@ Restoring cleaned data adds it back, so a plain `git revert` of a redaction comm
 ## The registry
 
 `scripts/leak-guard-registry.json`: `{"version":1,"entries":[{"path","category","reason"}]}`. One full repo path and one category per entry, with a reason. A glob, a directory, an unknown category or a missing reason makes the registry invalid. A missing or invalid registry fails the gate. The registry holds only files that are edited and must keep a hit (guard tests and docs, `endpoints.env.example` and mirrors).
+
+## Tracked-tree scrub
+
+`node scripts/scrub-tracked.js [--apply] [--root DIR] [--registry FILE] [--json]` reads `git ls-files -z -s` and the working-tree bytes of every tracked file, including `evidence/` and any `_archive/` directory. The default is a dry-run (exit 0, no writes). It does not read or write git history, the index, or refs.
+
+Rewritten categories are `home_path`, `tmp_claude_path`, `run_user_path`, `host`, `private_ip` and `email`. A file is rewritten only when its path has an `evidence` or `_archive` directory segment, it is not a shell file (a shell extension, or any `#!` first line because the interpreter cannot be known to be harmless), its real parent directory resolves inside the repository, and its mode is not executable. Every other file with a hit in those categories stays byte-identical and is counted as `manual_code` (files and lines only). Rewritable counts are exactly what `--apply` would change, so a dry-run after `--apply` reports 0. A registry entry for that path and category, and a `TREE_EXEMPT_FILES` pin whose sha256 matches the working-tree bytes, are left as is. `secret`, `env_file`, a hit in a symlink target, a hit in a tracked path, and a hit in a file that is not valid UTF-8 are counted as manual and not rewritten. A file with a NUL byte is skipped and counted. Output is counts only, plus `file:line` for `secret` and `env_file` when the path itself has no hit. The matched text is never printed.
+
+`--apply` exits 2 without writing when the host list file is missing. Writes use a temporary file and `rename`, and keep the mode bits. A second `--apply` changes nothing.
+
+`patterns.redact(text, categories)` takes an optional category filter. The default is unchanged. A hit in a category that was not requested stays byte-identical.
 
 ## The redactor
 

@@ -188,12 +188,24 @@ function findAll(text, categories = null) {
   return out;
 }
 
+/** True when a hit shares a character with a hit of a category outside `categories`: replacing it would alter that one. */
+function overlapsExcluded(text, hit, categories) {
+  if (!categories) return false;
+  const kept = new Set(categories);
+  const others = CATEGORIES.filter((c) => !kept.has(c));
+  if (others.length === 0) return false;
+  return findAll(text, others).some((o) => o.index < hit.index + hit.length && hit.index < o.index + o.length);
+}
+
 /**
  * Replace every hit with its placeholder. When one line carries 2+ DISTINCT host names they become
  * <host-a>, <host-b>, ... in order of first appearance (a repeat reuses its letter); a single host stays <host>.
+ * @param {string} text
+ * @param {Set<string>|string[]|null} [categories] same filter as findAll; omitted means every category.
+ *        A hit whose category is excluded is left byte-identical.
  */
-function redact(text) {
-  const hits = findAll(text);
+function redact(text, categories = null) {
+  const hits = findAll(text, categories).filter((h) => !overlapsExcluded(text, h, categories));
   const lineOf = (i) => text.lastIndexOf('\n', i - 1) + 1;
   const perLine = new Map();
   for (const h of hits) {
@@ -239,4 +251,4 @@ function hasHostSerial(text) {
   return false;
 }
 
-module.exports = { CATEGORIES, PLACEHOLDER, findAll, redact, isEnvFileName, isPrivateIp, rules, hostsFilePath, hasHostSerial };
+module.exports = { CATEGORIES, PLACEHOLDER, findAll, redact, overlapsExcluded, isEnvFileName, isPrivateIp, rules, hostsFilePath, hasHostSerial };

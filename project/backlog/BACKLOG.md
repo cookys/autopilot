@@ -1262,19 +1262,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: usagetab g1/g2 review Suggestions (2026-11-07)
 - **Pointer**: project/backlog/usage-tab-follow-ups.md
 
-### Lead and lane skills should default to parallel for unrelated work
-- **Id**: BL-0427
-- **Status**: open
-- **Since**: 2026-11-11
-- **Origin**: self
-- **Problem**: Operator rule (2026-11-11): unrelated incoming work gets its own worker at once (mechanical work to Haiku, Sonnet or a non-Claude seat); "queued behind X" only for a real dependency or the same scarce resource. The shipped lead and lane skills do not state this, so sessions queue serially.
-- **Impact**: Unrelated items wait behind the one in hand and the lead does mechanical work itself.
-- **Trigger**: ready; needs eval ON/OFF evidence before the wording ships (skills/CLAUDE.md)
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM 01M74K28MQ (2026-11-11)
-- **Pointer**: project/backlog/parallel-by-default-for-leads.md
-
 ### Quota cache is empty after a reboot until the next session writes it
 - **Id**: BL-0430
 - **Status**: open
@@ -2536,4 +2523,43 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 01M8XFPQE1；盤點 reds.tsv
+- **Pointer**: none
+
+### scrub-tracked 兩項殘留：evidence/setup.txt 只當純文字改寫；無 NUL 的 ar 檔改名 txt 會被改壞
+- **Id**: BL-0570
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 個資佔位化腳本以副檔名判斷純文字。歷史證據裡的 setup 文字檔若內容其實是 shell，會被改寫但只當純文字處理；無 NUL 的 ar 檔若改名成 txt，會被判成文字而改壞。
+- **Impact**: 極少數歷史檔可能被改壞；只在 --apply 時發生，預設 dry-run 不受影響。
+- **Trigger**: 下次調整 scrub-tracked 的二進位判斷時
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: PM 要求記一行（impl_review 第 6 輪殘留，裁定 01M8XXCACYBXVC1HCS7Z9858V9）。
+- **Pointer**: none
+
+### 需人工處理約 488 檔的個資佔位化（依檔案分批，grok foreman 平行）
+- **Id**: BL-0571
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 約 488 個檔案的個資無法由 個資佔位化腳本 自動佔位化（屬 shell／可執行或非歷史紀錄類），需人工處理。
+- **Impact**: leak-guard 在這批檔案上仍有命中，公開匯出前要清完。
+- **Trigger**: 公開匯出前
+- **Trigger-Type**: ready
+- **Effort**: L
+- **Source**: PM 01M8XMAPBH。做法：依檔案分批，用 grok foreman 平行處理，每批各自審查。
+- **Pointer**: none
+
+### 合併閘預設不認同 repo 的計畫：本機回報 fail-open 而非重算
+- **Id**: BL-0572
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 合併閘預設找不到同 repo 的計畫，沒給計畫庫位置就報 plan_repo_unreadable 並放行（fail-open）。重現：不帶計畫庫參數跑閘得 fail_open，帶本 repo 為計畫庫得 pass。預期：計畫在本 repo 時預設就重算。
+- **Impact**: 本機合併時閘門悄悄放行，新機制的計畫來源沒被驗到。
+- **Trigger**: 下次修改合併閘或計畫庫鏡像時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8XXE63P 要求記錄；本次合併已另帶參數手動重跑，結果 pass。
 - **Pointer**: none

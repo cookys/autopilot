@@ -44,6 +44,8 @@ The lead keeps three things: judgment, checking the key facts, and irreversible 
 - Edit files to a template, run a fixed check: standard tier (`fast-worker` / `implementer` role).
 - Judge a result, merge, push: the lead.
 
+**Unrelated work runs in parallel by default.** A new item that does not depend on the one in hand gets its own worker (subagent, hetero seat or member) at once; mechanical and read-only items go to a light seat. "Queued behind X" is valid only for a real dependency or the same scarce resource, named.
+
 ## Work orders
 
 - Every dispatch lists N, N+1 and N+2 with each one's entry condition and an evidence time, so the chain runs without a round trip.

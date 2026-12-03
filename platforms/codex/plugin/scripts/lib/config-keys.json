@@ -55,7 +55,8 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "hooks/lib/lease-lib.js"
+        "hooks/lib/lease-lib.js",
+        "scripts/lib/agent-event-emit.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
@@ -4383,19 +4384,6 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "How often a hetero dispatch samples the agent log bytes and process-tree CPU, in seconds. A positive number; tests set 1."
-    },
-    {
-      "name": "AUTOPILOT_FLEET_STATE_DIR",
-      "kind": "env",
-      "audience": "internal",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "scripts/lib/agent-event-emit.sh"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Fleet state dir whose reclaim/<session_id>.json file tells a hetero dispatch fleet took the task back. Default: $XDG_STATE_HOME/fleet. Tests point it at a temp dir."
     },
     {
       "name": "AUTOPILOT_LEASE_POLL_S",

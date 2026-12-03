@@ -71,19 +71,23 @@ function keywordSimilarity(queryText, candidates) {
 
 // A long records/ledger paragraph that restates the question and then adds rationale dilutes the whole-text coefficient below
 // THRESHOLD. Compare each sentence of the candidate with the whole query, with a stricter floor (more shared words, higher ratio).
-const SEG_MIN_SHARED = 4;
-const SEG_THRESHOLD = 0.5;
+const SEG_MIN_SHARED = 8;
+const SEG_THRESHOLD = 0.4;
+// The shared words must also be a real share of the query, so background vocabulary alone (same context, other question) cannot hit.
+const SEG_QUERY_COVERAGE = 0.25;
+// A short context fragment (a title or tag list) is not a restated question: the segment must carry a sentence's worth of words.
+const SEG_MIN_KEYS = 30;
 function segmentScore(q, candidateText) {
   const segs = String(candidateText).split(/[。！？!?；;\n]+/).map((s) => s.trim()).filter((s) => s.length >= 6);
   if (segs.length < 2) return 0;
   let best = 0;
   for (const s of segs) {
     const k = keywords(s);
-    if (!k.size) continue;
+    if (k.size < SEG_MIN_KEYS) continue;
     let shared = 0;
     for (const w of k) if (q.has(w)) shared += 1;
     const r = shared / k.size;
-    if (shared >= SEG_MIN_SHARED && r >= SEG_THRESHOLD && r > best) best = r;
+    if (shared >= SEG_MIN_SHARED && r >= SEG_THRESHOLD && shared / q.size >= SEG_QUERY_COVERAGE && r > best) best = r;
   }
   return best;
 }

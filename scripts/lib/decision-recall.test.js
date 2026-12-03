@@ -99,3 +99,12 @@ test('keyword fallback: a different question against the same long paragraph sti
   const r = withRecords('背景：kimi 週額度即將重置。\n問題：要不要續約 kimi 週額度？\n選項 A 續約 B 不續。建議 A。');
   assert.equal(r.hits.length, 0);
 });
+
+test('keyword fallback: shared background wording with a different question still passes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-ctx-'));
+  fs.writeFileSync(path.join(dir, 'r.md'), '生產環境 資料庫 備份 保留；保留期限改為九十天，過期備份由排程清除，並且每週一由維運席檢查清除結果、把異常回報給 PM，歸檔舊的備份清單到冷儲存，操作員已答 A，之後各 lane 照辦不再詢問，也不必另外開卡確認，理由已寫進 ledger，後續變更才需要重新詢問操作員。\n');
+  try {
+    const r = dr.recall('生產環境 資料庫 備份 加密金鑰要不要每季輪替？選項 A 輪替 B 不輪替，建議 A，請決定。', { env: { ...env0, AUTOPILOT_RECALL_RECORDS_DIR: dir }, fleetCards: () => [] });
+    assert.equal(r.hits.length, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

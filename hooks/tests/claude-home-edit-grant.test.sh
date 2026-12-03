@@ -6,13 +6,34 @@ guard=${GUARD:-$repo/hooks/claude-home-read-guard.js}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/runtime" AUTOPILOT_CLAUDE_HOME_ROOTS="$tmp/home" AUTOPILOT_FLEET_BIN="$tmp/fleet" FLEET_RC=0
+export FLEET_OPTION=approve FLEET_ANSWER=a1 FLEET_REVISION=1
+export FLEET_ANSWERED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+export CARD_QUESTION_FILE="$tmp/card-question.txt" CARD_BACKGROUND_FILE="$tmp/card-background.txt" CARD_SHA=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 c="$HOME/.claude"
-mkdir -p "$c" "$XDG_RUNTIME_DIR"
+mkdir -p "$c" "$XDG_RUNTIME_DIR" "$tmp/copyout"
 echo rules > "$c/CLAUDE.md"; echo '{}' > "$c/settings.json"; echo secret > "$c/.credentials.json"; echo n > "$c/other.md"
-printf '#!/usr/bin/env bash\nexit "${FLEET_RC:-0}"\n' > "$AUTOPILOT_FLEET_BIN"; chmod +x "$AUTOPILOT_FLEET_BIN"
+cat > "$AUTOPILOT_FLEET_BIN" <<'SH'
+#!/usr/bin/env bash
+# Stub courier. Card text is whatever the test wrote into CARD_QUESTION_FILE / CARD_BACKGROUND_FILE.
+set -eu
+if [ "${1:-}" = decision ] && [ "${2:-}" = verify ]; then
+  [ "${FLEET_RC:-0}" = 0 ]
+  exec node -e 'const a=process.argv.slice(1); process.stdout.write(JSON.stringify({outcome:"verified",card_id:a[0],answer_id:a[1],via:"local",option:process.env.FLEET_OPTION||"approve",free_text:process.env.FLEET_FREE_TEXT?process.env.FLEET_FREE_TEXT:null,card_revision:Number(process.env.FLEET_REVISION||1),answered_at:process.env.FLEET_ANSWERED_AT,operator:null}))' "$3" "$4"
+fi
+if [ "${1:-}" = decision ] && [ "${2:-}" = show ]; then
+  [ "${SHOW_RC:-0}" = 0 ]
+  exec node -e 'const fs=require("fs"); const id=process.argv[1]; const rev=Number(process.env.FLEET_REVISION||1); const at=process.env.FLEET_ANSWERED_AT; process.stdout.write(JSON.stringify({card:{card_id:id,question:fs.readFileSync(process.env.CARD_QUESTION_FILE,"utf8"),background:fs.readFileSync(process.env.CARD_BACKGROUND_FILE,"utf8"),options:[{label:process.env.FLEET_OPTION||"approve"}],card_revision:rev,card_sha256:process.env.CARD_SHA||""},state:"answered",answer:{card_id:id,answer_id:process.env.FLEET_ANSWER,option:process.env.FLEET_OPTION||"approve",card_revision:rev,answered_at:at}}))' "$3"
+fi
+exit "${FLEET_RC:-0}"
+SH
+chmod +x "$AUTOPILOT_FLEET_BIN"
 card=d-f31a1a33; sha=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 grant="$XDG_RUNTIME_DIR/autopilot/card-exceptions/$card.json"
 future=$(date -u -d '+23 hours' +%Y-%m-%dT%H:%M:%SZ)
+card_edit() {
+  node -e 'const fs=require("fs"); const hours=Number(process.argv[1]); const files=process.argv.slice(2); const line="AUTOPILOT-CLAUDE-HOME-GRANT "+JSON.stringify({option:"approve",mode:"edit",hours,files}); fs.writeFileSync(process.env.CARD_QUESTION_FILE,"Approve the scoped Claude home grant.\n"+line+"\n"); fs.writeFileSync(process.env.CARD_BACKGROUND_FILE,"Background without a second grant line.\n");' "$1" "${@:2}"
+}
+card_edit 24 "$c/CLAUDE.md" "$c/settings.json"
 g() { node "$repo/scripts/card-exception-grant.js" "$@"; }
 chk() {
   local expected=$1 cmd=$2 output
@@ -56,4 +77,33 @@ g grant --card "$card" --answer a1 --content-sha256 "$sha" --mode edit --files "
 chk allow "cat $c/CLAUDE.md"
 g revoke --card "$card"
 chk deny "cat $c/CLAUDE.md"
+# 7. A verifiable (card, answer, sha) triple does not authorize a hand-edited grant file.
+fresh() { g grant --card "$card" --answer a1 --content-sha256 "$sha" --mode edit --files "$c/CLAUDE.md,$c/settings.json" --expires-at "$future"; card_edit 24 "$c/CLAUDE.md" "$c/settings.json"; }
+fresh
+node -e 'const fs=require("fs"); const p=process.argv[1]; const extra=process.argv[2]; const g=JSON.parse(fs.readFileSync(p)); g.files.push(extra); fs.writeFileSync(p, JSON.stringify(g));' "$grant" "$c/other.md"
+chk deny "cat $c/other.md"
+chk deny "cat $c/CLAUDE.md"
+fresh
+node -e 'const fs=require("fs"); const p=process.argv[1]; const dest=process.argv[2]; const g=JSON.parse(fs.readFileSync(p)); g.mode="copy"; g.items=["settings.json"]; g.dest=dest; fs.writeFileSync(p, JSON.stringify(g));' "$grant" "$tmp/copyout"
+chk deny "tar -czf $tmp/copyout/a.tgz -C $c settings.json"
+fresh
+node -e 'const fs=require("fs"); const p=process.argv[1]; const g=JSON.parse(fs.readFileSync(p)); g.mode="usage"; fs.writeFileSync(p, JSON.stringify(g));' "$grant"
+chk deny "cat $c/projects/otherseat/x.jsonl"
+fresh
+card_edit 1 "$c/CLAUDE.md" "$c/settings.json"
+node -e 'const fs=require("fs"); const p=process.argv[1]; const g=JSON.parse(fs.readFileSync(p)); g.expires_at=new Date(Date.now()+23*3600*1000).toISOString(); fs.writeFileSync(p, JSON.stringify(g));' "$grant"
+chk deny "cat $c/CLAUDE.md"
+fresh
+printf 'Approve edit of the rules file.\n' > "$CARD_QUESTION_FILE"
+printf 'No grant declaration in this card.\n' > "$CARD_BACKGROUND_FILE"
+chk deny "cat $c/CLAUDE.md"
+fresh
+node -e 'const fs=require("fs"); const line="AUTOPILOT-CLAUDE-HOME-GRANT "+JSON.stringify({option:"approve",mode:"edit",hours:24,files:process.argv.slice(1)}); fs.writeFileSync(process.env.CARD_QUESTION_FILE,"Approve.\n"+line+"\n"); fs.writeFileSync(process.env.CARD_BACKGROUND_FILE,line+"\n");' "$c/CLAUDE.md" "$c/settings.json"
+chk deny "cat $c/CLAUDE.md"
+fresh
+FLEET_OPTION=reject chk deny "cat $c/CLAUDE.md"
+fresh
+FLEET_FREE_TEXT=operator-note chk deny "cat $c/CLAUDE.md"
+fresh
+SHOW_RC=1 chk deny "cat $c/CLAUDE.md"
 echo 'PASS: claude-home edit grant'

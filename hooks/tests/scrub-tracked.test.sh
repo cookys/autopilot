@@ -362,6 +362,7 @@ printf 'tracked\n' > "$GM/evidence/lg/x.txt"
 printf 'P6\n1 1\n255\n%s\n' "$PERSONAL" > "$GM/evidence/pix.ppm"
 printf 'export X=%s\n' "$PERSONAL" > "$GM/evidence/.bashrc"
 printf 'export X=%s\n' "$PERSONAL" > "$GM/evidence/setup.rc"
+printf 'P6\r\n1 1\r\n255\r\n%s\n' "$PERSONAL" > "$GM/evidence/crlf.txt"
 printf '%%PDF-1.4 ran %s\n' "$PERSONAL" > "$GM/evidence/disguised.txt"
 git -C "$GM" add -A
 git -C "$GM" commit -q -m base
@@ -372,6 +373,7 @@ cp -a "$GM/.git/logs/x.txt" "$TEST_TMP/head.before"
 cp -a "$GM/evidence/pix.ppm" "$TEST_TMP/pix.before"
 cp -a "$GM/evidence/.bashrc" "$TEST_TMP/rc.before"
 cp -a "$GM/evidence/setup.rc" "$TEST_TMP/setuprc.before"
+cp -a "$GM/evidence/crlf.txt" "$TEST_TMP/crlf.before"
 cp -a "$GM/evidence/disguised.txt" "$TEST_TMP/dis.before"
 (cd "$GM" && node "$SCRUB" --apply --json >/dev/null 2>&1)
 assert_eq "$?" "0" "magic/git-metadata apply exits 0"
@@ -385,8 +387,27 @@ cmp -s "$GM/evidence/.bashrc" "$TEST_TMP/rc.before"
 assert_eq "$?" "0" "shell dotfile untouched"
 cmp -s "$GM/evidence/setup.rc" "$TEST_TMP/setuprc.before"
 assert_eq "$?" "0" "rc file untouched"
+cmp -s "$GM/evidence/crlf.txt" "$TEST_TMP/crlf.before"
+assert_eq "$?" "0" "PPM header with CRLF untouched"
 cmp -s "$GM/evidence/disguised.txt" "$TEST_TMP/dis.before"
 assert_eq "$?" "0" "PDF signature under a text name untouched"
+
+# the default registry is not read through a parent directory that leaves the repository
+RG="$TEST_TMP/rg"
+mkdir -p "$RG/repo/evidence" "$TEST_TMP/rg-out"
+printf '{"version":1,"entries":[]}\n' > "$TEST_TMP/rg-out/leak-guard-registry.json"
+git init -q "$RG/repo"
+git -C "$RG/repo" config core.hooksPath /dev/null
+git -C "$RG/repo" config commit.gpgsign false
+printf 'p %s\n' "$PERSONAL" > "$RG/repo/evidence/p.txt"
+ln -s "$TEST_TMP/rg-out" "$RG/repo/scripts"
+git -C "$RG/repo" add -A
+git -C "$RG/repo" commit -q -m base
+cp -a "$RG/repo/evidence/p.txt" "$TEST_TMP/rg.before"
+(cd "$RG/repo" && node "$SCRUB" --apply --json >/dev/null 2>&1)
+assert_eq "$?" "2" "default registry behind a symlinked parent is refused"
+cmp -s "$RG/repo/evidence/p.txt" "$TEST_TMP/rg.before"
+assert_eq "$?" "0" "refused registry run wrote nothing"
 
 # a Git directory kept elsewhere inside the work tree is metadata too
 GS="$TEST_TMP/gs"

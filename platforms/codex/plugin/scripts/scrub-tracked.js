@@ -188,10 +188,10 @@ function insideRoot(counts, abs) {
 const TEXT_EXT = new Set(['json', 'jsonl', 'txt', 'md', 'log', 'out', 'err', 'exit', 'stdout', 'stderr', 'diff', 'patch',
   'tsv', 'csv', 'ansi', 'result', 'before', 'after', 'base', 'trace', 'html', 'yml', 'yaml']);
 // Leading bytes of binary document formats that can be NUL-free, whatever the file is named.
-const BINARY_MAGIC = ['%PDF-', 'PK\x03\x04', '\x89PNG', 'GIF8', '\xff\xd8\xff', '%!PS', 'SQLite format 3', 'P6\n', 'P5\n', 'P4\n'];
+const BINARY_MAGIC = ['%PDF-', 'PK\x03\x04', '\x89PNG', 'GIF8', '\xff\xd8\xff', '%!PS', 'SQLite format 3'];
 function hasBinaryMagic(buf) {
   const head = buf.subarray(0, 16).toString('latin1');
-  return BINARY_MAGIC.some((m) => head.startsWith(m));
+  return BINARY_MAGIC.some((m) => head.startsWith(m)) || /^P[1-7][ \t\r\n]/.test(head);
 }
 function plainTextExtension(file) {
   const base = file.slice(file.lastIndexOf('/') + 1);
@@ -374,6 +374,12 @@ function main() {
   const root = topRaw.toString('utf8').trim();
   if (o.apply && !fs.existsSync(patterns.hostsFilePath())) fail(2, 'host list missing; --apply refused');
   const registry = o.registry ? path.resolve(o.registry) : path.join(root, leakGuard.DEFAULT_REGISTRY);
+  if (!o.registry) { // the repo's own registry is read only when its directory really lies inside the repo
+    const top = fs.realpathSync(root);
+    let dir = null;
+    try { dir = fs.realpathSync(path.dirname(registry)); } catch (_) { /* refused below */ }
+    if (!dir || !(dir === top || dir.startsWith(top.endsWith(path.sep) ? top : top + path.sep))) fail(2, 'default registry directory is outside the repository');
+  }
   const exempt = leakGuard.loadRegistry(registry, root);
   let treeExempt;
   try {

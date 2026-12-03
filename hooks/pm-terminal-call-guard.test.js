@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const G = require('../scripts/lib/g6-fleet-fields.js');
 
 const SRC = path.resolve(__dirname, 'pm-terminal-call-guard.js');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ptcg-'));
@@ -15,12 +16,40 @@ const B = '01M8NB95C6YD00CKJR5AZ8T52T';
 const C = '01M8NBBPZ1E5H01C4AD0X41TD7';
 const NOTE = `--note '殘餘: successor:${B}'`;
 
+// Default fake `fleet` on PATH (no real fleet is ever reached). Per test, FAKE_FLEET_DIR may hold
+// <id>.json (show output), <id>.notfound (show fails with "not found"), <id>.slow (seconds to sleep), tasks.json.
+const DEFBIN = path.join(TMP, 'defbin');
+fs.mkdirSync(DEFBIN, { recursive: true });
+const FAKE_FLEET = [
+  "const fs = require('fs'); const path = require('path');",
+  "const a = process.argv.slice(2); const d = process.env.FAKE_FLEET_DIR || '';",
+  "const has = (f) => d && fs.existsSync(path.join(d, f));",
+  "if (a[0] === 'tasks') { process.stdout.write(has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'); process.exit(0); }",
+  "const id = a[2];",
+  "if (has(id + '.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(path.join(d, id + '.slow'), 'utf8')) * 1000);",
+  "if (has(id + '.notfound')) { process.stderr.write('Error: task ' + id + ' not found\\n'); process.exit(1); }",
+  "if (has(id + '.json')) { process.stdout.write(fs.readFileSync(path.join(d, id + '.json'), 'utf8')); process.exit(0); }",
+  "process.stdout.write(JSON.stringify({ task_id: id, state: 'running', done_when: { total: 0, checked: 0 }, done_when_items: [], result: null }));",
+].join('\n');
+fs.writeFileSync(path.join(DEFBIN, 'fleet'), `#!${process.execPath}\n${FAKE_FLEET}\n`, { mode: 0o755 });
+// Write fake-fleet state for one test: { [id]: show-object | 'notfound' | { slow: seconds } , tasks: rows }
+function fakeDir(spec = {}) {
+  const dir = fs.mkdtempSync(path.join(TMP, 'ff-'));
+  for (const [id, v] of Object.entries(spec)) {
+    if (id === 'tasks') fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(v));
+    else if (v === 'notfound') fs.writeFileSync(path.join(dir, id + '.notfound'), '');
+    else if (v && v.slow) fs.writeFileSync(path.join(dir, id + '.slow'), String(v.slow));
+    else fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(v));
+  }
+  return { FAKE_FLEET_DIR: dir };
+}
+
 function run(input, { env = {}, hook = SRC, config, timeout = 5000 } = {}) {
   const cfg = path.join(TMP, 'c-' + Math.random().toString(36).slice(2) + '.json');
   if (config) fs.writeFileSync(cfg, JSON.stringify(config));
   const r = spawnSync(process.execPath, [hook], {
     input: JSON.stringify(input), encoding: 'utf8', timeout,
-    env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: config ? cfg : path.join(TMP, 'none.json'), ...env },
+    env: { PATH: `${DEFBIN}:${process.env.PATH}`, HOME: TMP, AUTOPILOT_CONFIG_FILE: config ? cfg : path.join(TMP, 'none.json'), ...env },
   });
   return r;
 }
@@ -100,11 +129,13 @@ const PASS = [
 for (const [name, cmd] of DENY) test(`deny: ${name}`, () => { assert.ok(denied(bash(cmd)), cmd); });
 for (const [name, cmd] of PASS) test(`pass: ${name}`, () => { const r = bash(cmd); assert.ok(passed(r), r.stderr); });
 
-test('inert by default, off with =0, on via config key', () => {
+test('default on, off with =0/off/false/no, off via config false', () => {
   const cmd = 'fleet task accept $t';
-  assert.ok(passed(run({ tool_name: 'Bash', tool_input: { command: cmd } })));
-  assert.ok(passed(run({ tool_name: 'Bash', tool_input: { command: cmd } }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '0' }, config: { pm_terminal_guard: true } })));
-  assert.ok(denied(run({ tool_name: 'Bash', tool_input: { command: cmd } }, { config: { pm_terminal_guard: true } })));
+  assert.ok(denied(run({ tool_name: 'Bash', tool_input: { command: cmd } })));
+  for (const v of ['0', 'off', 'false', 'no']) {
+    assert.ok(passed(run({ tool_name: 'Bash', tool_input: { command: cmd } }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: v } })), v);
+  }
+  assert.ok(passed(run({ tool_name: 'Bash', tool_input: { command: cmd } }, { config: { pm_terminal_guard: false } })));
 });
 
 test('mcp: short id denied, full id passes, cancel needs 殘餘', () => {
@@ -315,7 +346,7 @@ function fleetBin(dir, { sleepS = 0, ok = true, task } = {}) {
 
 const shownTask = () => ({
   task_id: A, state: 'waiting', title: 't', next_step: 'x', progress: 'p', waiting_on: null, next_evidence_due: null,
-  done_when: { total: 1, checked: 0 }, done_when_items: [{ id: 'i1', text: '未勾項', checked: false }],
+  done_when: { total: 1, checked: 0 }, done_when_items: [{ text: '已附證據項', evidence: 'sha1', evidence_by_assignee: true }],
   comments: [{ id: 'c1', author: { member: 'pm--claude' }, text: '放行條件' }],
 });
 
@@ -502,4 +533,137 @@ test('a quoted heredoc token opens nothing, and every pending heredoc body is sk
   }
   const r = bash(`cat <<A <<B\nx\nA\n<(${rb})\nB\n${rb}`, { env: rbOn() });
   assert.ok(passed(r), r.stderr);
+});
+
+// ---- G6 P1: samples 2 (accept side), 3, 4 ----
+const X = '01M8Z0000000000000000000XA'; // merge target
+const Y = '01M8Z0000000000000000000XB'; // second target
+const show = (o) => G.showFixture(o);
+const cancelCmd = (note) => `fleet task cancel ${A} --note '${note}'`;
+const ref = (text) => G.doneWhenItem(text, 'sha-abc');
+const noRef = (text) => G.doneWhenItem(text);
+
+test('sample 3: cancel 併入 a done target is refused; the same call with a live target passes', () => {
+  const note = `併入 ${X}\n殘餘: successor:${X}`;
+  const dead = bash(cancelCmd(note), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: 'done' }) }) } });
+  assert.ok(denied(dead), dead.stderr);
+  assert.match(dead.stderr, /已是終態 done/);
+  const live = bash(cancelCmd(note), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: 'running' }) }) } });
+  assert.ok(passed(live), live.stderr);
+});
+
+test('sample 3: a missing target is refused, for 併入 text, merge into text, and --successor', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'notfound' }) };
+  const a = bash(cancelCmd(`併入 ${X}\n殘餘: done_elsewhere:sha1`), { env });
+  assert.ok(denied(a), a.stderr);
+  assert.match(a.stderr, /不存在/);
+  assert.ok(denied(bash(cancelCmd(`merge into ${X}\n殘餘: obsolete:ok`), { env })));
+  assert.ok(denied(bash(`fleet task cancel ${A} --successor ${X} --note '殘餘: successor:${X}'`, { env })));
+  assert.ok(denied(mcp('cancel', { task_id: A, note: `殘餘: successor:${X}` }, { env })));
+});
+
+test('sample 3: every terminal state of the target refuses', () => {
+  for (const st of ['done', 'accepted', 'cancelled', 'rejected', 'failed', 'declined']) {
+    const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: st }) }) };
+    assert.ok(denied(bash(cancelCmd(`殘餘: successor:${X}`), { env })), st);
+  }
+  for (const st of ['open', 'running', 'waiting', 'result_reported', 'task_accepted']) {
+    const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: st }) }) };
+    assert.ok(passed(bash(cancelCmd(`殘餘: successor:${X}`), { env })), st);
+  }
+});
+
+test('sample 3: plain git merge wording does not trigger a show', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'notfound', [B]: 'notfound' }) };
+  const r = bash(cancelCmd(`已 git merge into develop 並併入 develop 分支\n殘餘: done_elsewhere:sha1`), { env });
+  assert.ok(passed(r), r.stderr);
+});
+
+test('sample 3: a successor disposition plus a 併入 id verifies the 併入 id too', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: 'running' }), [Y]: show({ task_id: Y, state: 'done' }) }) };
+  const r = bash(cancelCmd(`併入 ${Y}\n殘餘: successor:${X}`), { env });
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, new RegExp(Y));
+});
+
+test('sample 3: a slow show fails open and writes an audit row', () => {
+  const log = path.join(TMP, 'audit-slow.jsonl');
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [X]: { slow: 5 } }) };
+  const r = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env, timeout: 9000 });
+  assert.ok(passed(r), r.stderr);
+  assert.match(fs.readFileSync(log, 'utf8'), /cancel-target-show-failed-open/);
+});
+
+test('guard =off writes an audit row', () => {
+  const log = path.join(TMP, 'audit-off.jsonl');
+  const r = bash('fleet task accept $t', { env: { AUTOPILOT_PM_TERMINAL_GUARD: 'off', AUTOPILOT_HOOK_LOG: log } });
+  assert.ok(passed(r), r.stderr);
+  assert.match(fs.readFileSync(log, 'utf8'), /guard-off/);
+});
+
+test('sample 4: accept with a done_when item lacking a ref is refused and names it; with all refs it passes', () => {
+  const items = [ref('第一項'), noRef('第二項缺證據')];
+  const bad = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: items, done_when: { total: 2, checked: 2 } }) }) } });
+  assert.ok(denied(bad), bad.stderr);
+  assert.match(bad.stderr, /第二項缺證據/);
+  assert.doesNotMatch(bad.stderr, /第一項/);
+  const ok = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [ref('第一項'), ref('第二項缺證據')] }) }) } });
+  assert.ok(passed(ok), ok.stderr);
+});
+
+test('sample 4: a blank ref does not count, the MCP accept path checks too, and a task with no items passes', () => {
+  const blank = show({ task_id: A, done_when_items: [{ text: '空白', evidence: '   ' }] });
+  assert.ok(denied(mcp('accept', { task_id: A }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: blank }) } })));
+  assert.ok(passed(mcp('accept', { task_id: A }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A }) }) } })));
+});
+
+test('sample 4: a show failure on accept fails open', () => {
+  const r = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: 'notfound' }) } });
+  assert.ok(passed(r), r.stderr);
+});
+
+test('sample 2: accept whose result says 建議/下一步 with no child and no 後續 line is refused', () => {
+  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
+  const r = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, tasks: [] }) } });
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, /建議／下一步/);
+});
+
+test('sample 2: a live child (A1) or a 後續 line to a live related task (A2) lets the accept pass', () => {
+  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
+  const child = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, tasks: [G.tasksRow(X, 'running', A)] }) } });
+  assert.ok(passed(child), child.stderr);
+  const t2 = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${X}` });
+  const a2 = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'running', parent_task_id: A }) }) } });
+  assert.ok(passed(a2), a2.stderr);
+  const dead = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'done', parent_task_id: A }) }) } });
+  assert.ok(denied(dead), dead.stderr);
+});
+
+test('sample 2: a negated mention, no mention, or no result passes (false-block surface)', () => {
+  for (const result of ['全部完成，無後續', 'dispatch 回執: 已收到，PASS', null]) {
+    const r = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, result }), tasks: [] }) } });
+    assert.ok(passed(r), `${result}: ${r.stderr}`);
+  }
+});
+
+test('G6 P1 mutants: breaking each new check lets its bad case through', () => {
+  const badCancel = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: show({ task_id: X, state: 'done' }) }) } };
+  const cmdC = cancelCmd(`併入 ${X}\n殘餘: successor:${X}`);
+  const badAccept = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) } };
+  const badClose = { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, result: '建議另開單' }), tasks: [] }) } };
+  const cases = [
+    ['terminal', 'F.TERMINAL_STATES.has(r.task.state)', 'false', cmdC, badCancel],
+    ['notfound', 'NOT_FOUND.test(r.why || \'\')) problems.push(`併入', 'false) problems.push(`併入', cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'notfound' }) } }],
+    ['hasref', 'F.itemsOf(r.task).filter((it) => !F.hasRef(it))', '[]', `fleet task accept ${A}`, badAccept],
+    ['dangling', 'if (!res.ok) problems.push', 'if (false) problems.push', `fleet task accept ${A}`, badClose],
+  ];
+  for (const [name, from, to, cmd, opts] of cases) {
+    const file = mutant(`g6-${name}`, from, to);
+    try {
+      assert.ok(denied(bash(cmd, opts)), `real hook must deny: ${name}`);
+      const slipped = bash(cmd, { ...opts, hook: file });
+      assert.ok(passed(slipped), `${name}: ${slipped.stderr}`);
+    } finally { fs.rmSync(file, { force: true }); }
+  }
 });

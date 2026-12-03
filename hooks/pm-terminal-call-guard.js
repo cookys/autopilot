@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * pm-terminal-call-guard — PreToolUse/Bash + mcp__fleet__task_(cancel|accept|reject)
- * (default-on, inert until config `pm_terminal_guard` is true or AUTOPILOT_PM_TERMINAL_GUARD=1)
+ * (default-on since G6 P1; off with config `pm_terminal_guard` false or AUTOPILOT_PM_TERMINAL_GUARD=off)
  *
  * PM tracking-loss plan v3, M1 "P0 入口" (Fleet-Task 01M8NBBPZ1E5H01C4AD0X41TD6). The failure it blocks: a seat
  * cancels, accepts or rejects tasks in a loop, through `$t`, a command substitution, a pipe/xargs, a `bash -c`
@@ -23,8 +23,10 @@
  * with drop_reason. The block also names `node scripts/pm-task-readback.js <ids...>`.
  * MCP: the same id and 殘餘 rules on task_id / note.
  *
+ * G6 P1 additions: cancel `併入 <id>` / `merge into <id>` / successor targets and accept's done_when refs and dangling follow-ups are checked via show.
+ *
  * SUNSET: P1 — the fleet authoritative writer validates ids and dispositions at the commit point; remove this copy then.
- * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=0. Fail-open: any internal error -> one stderr line, exit 0.
+ * Opt-out: AUTOPILOT_PM_TERMINAL_GUARD=off|0|false|no (writes an audit row). Fail-open: any internal error -> one stderr line, exit 0.
  */
 'use strict';
 require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
@@ -32,6 +34,9 @@ require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
 const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');
 const readback = require('../scripts/lib/pm-readback.js');
+const { spawnSync } = require('child_process');
+const dangling = require('../scripts/lib/dangling-close.js');
+const F = require('../scripts/lib/g6-fleet-fields.js');
 const { lex, normalize, stripHeredocs, commandText, stdoutDiverted, shellScriptBody, matchParen, SHELLS } = require('./lib/bash-lexer.js');
 
 const VERBS = new Set(['cancel', 'accept', 'reject']);
@@ -383,6 +388,98 @@ function readbackEnabled(env) {
   } catch { return false; }
 }
 
+// G6 P1 (plan project/plans/2026-12-04-g6-leak-gates.md, samples 2-accept / 3 / 4): checks that read the live task
+// through `fleet task show --json`. They do not depend on readbackEnabled. A show that fails for any reason other than
+// "not found" (timeout, fleet missing, bad json) fails open and writes one audit row.
+const SHOW_TIMEOUT = 3500;
+const MERGE_INTO = /(?:併入|[Mm]erge into)[ \t:：]*([0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])/g;
+const NOT_FOUND = /not found/i;
+
+// One decision-log row in hook-log's format. Written directly: hooks/gates.tsv registration of this hook is P5's.
+function audit(rule, decision, intercepted, env) {
+  try {
+    const t = require('./_shared/hook-log.js').logTarget(env);
+    if (!t) return;
+    if (t.dflt) fs.mkdirSync(require('path').dirname(t.file), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(t.file, `${JSON.stringify({ hook: 'pm-terminal-call-guard', rule, decision, intercepted, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  } catch { /* audit is best effort; the guard itself must not fail */ }
+}
+
+function mergeTargets(note) {
+  const out = [];
+  const re = new RegExp(MERGE_INTO.source, 'g');
+  let m;
+  while ((m = re.exec(note || ''))) out.push(m[1]);
+  return out;
+}
+
+// Flatten whatever string content a show's `result` carries (string, or object with text/content fields).
+function resultText(task) {
+  const out = [];
+  const walk = (v) => {
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(task && task.result);
+  return out.join('\n');
+}
+
+function listTasksDefault(opts = {}) {
+  const r = spawnSync('fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: opts.timeout || SHOW_TIMEOUT, maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0) return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}` };
+  try {
+    const rows = JSON.parse(r.stdout);
+    return Array.isArray(rows) ? { ok: true, rows } : { ok: false, why: 'not an array' };
+  } catch (e) { return { ok: false, why: `bad json: ${e.message}` }; }
+}
+
+function showCheckProblems(c, env, deps, problems) {
+  const show = (id) => {
+    try { return (deps.showTask || readback.showTask)(id, { timeout: SHOW_TIMEOUT }); } catch (e) { return { ok: false, why: e.message }; }
+  };
+  if (c.verb === 'cancel') {
+    const note = cancelNote(c.note);
+    const ids = new Set(mergeTargets(note));
+    for (const d of destinations(note)) if (d.kind === 'successor') ids.add(d.id);
+    if (c.successor && ID26.test(String(c.successor))) ids.add(String(c.successor));
+    ids.delete(c.id);
+    for (const id of ids) {
+      const r = show(id);
+      if (!r || r.ok !== true) {
+        if (r && NOT_FOUND.test(r.why || '')) problems.push(`併入／successor 的目標 ${id} 不存在`);
+        else audit('cancel-target-show-failed-open', 'allow', false, env);
+      } else if (F.TERMINAL_STATES.has(r.task.state)) {
+        problems.push(`併入／successor 的目標 ${id} 已是終態 ${r.task.state}，不能當去向`);
+      }
+    }
+  } else if (c.verb === 'accept') {
+    const r = show(c.id);
+    if (!r || r.ok !== true) { audit('accept-show-failed-open', 'allow', false, env); return; }
+    const missing = F.itemsOf(r.task).filter((it) => !F.hasRef(it));
+    if (missing.length) {
+      problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
+    }
+    const text = resultText(r.task);
+    if (text && dangling.mentionsFollowup(text)) {
+      const listed = (deps.listTasks || listTasksDefault)({ timeout: SHOW_TIMEOUT });
+      if (!listed || listed.ok !== true) { audit('accept-children-list-failed-open', 'allow', false, env); return; }
+      const children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);
+      const res = dangling.checkDangling({
+        text, taskId: c.id, children,
+        lookup: (id) => {
+          const s = show(id);
+          if (s && s.ok === true) return s.task;
+          if (s && NOT_FOUND.test(s.why || '')) return null;
+          audit('accept-successor-show-failed-open', 'allow', false, env);
+          return { state: 'running', parent_task_id: c.id };
+        },
+      });
+      if (!res.ok) problems.push(`被 accept 的單結案文字寫了建議／下一步卻沒有後續：${res.reasons.join('；')}`);
+    }
+  }
+}
+
 function decide(input, env, deps = {}) {
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};
@@ -394,6 +491,9 @@ function decide(input, env, deps = {}) {
       verb, id: String(ti.task_id || ''), idDyn: false, note: ti.note ? String(ti.note) : '',
       successor: ti.successor, dropReason: ti.drop_reason, why: null,
     }, problems);
+    if (!problems.length && ID26.test(String(ti.task_id || ''))) {
+      showCheckProblems({ verb, id: String(ti.task_id), note: ti.note ? String(ti.note) : '', successor: ti.successor }, env, deps, problems);
+    }
     if (readbackEnabled(env)) readbackProblems([String(ti.task_id || '')], input.session_id, env, problems, deps);
   } else if (tool === 'Bash' && typeof ti.command === 'string') {
     if (readbackEnabled(env)) {
@@ -409,6 +509,7 @@ function decide(input, env, deps = {}) {
     ctxRaw = ti.command;
     if (found.length > 1) problems.push(`一個指令內有 ${found.length} 個終態呼叫，只能一次一筆`);
     for (const c of found) checkCall(c, problems);
+    if (!problems.length) for (const c of found) if (c.verb !== '?' && ID26.test(c.id)) showCheckProblems(c, env, deps, problems);
     if (readbackEnabled(env)) readbackProblems(found.map((c) => c.id), input.session_id, env, problems, deps);
   } else return null;
   if (!problems.length) return null;
@@ -416,12 +517,12 @@ function decide(input, env, deps = {}) {
 }
 
 function enabled(env) {
-  if (env.AUTOPILOT_PM_TERMINAL_GUARD === '0') return false;
+  if (/^(?:off|0|false|no)$/i.test(env.AUTOPILOT_PM_TERMINAL_GUARD || '')) { audit('guard-off', 'allow', false, env); return false; }
   if (env.AUTOPILOT_PM_TERMINAL_GUARD === '1') return true;
   try {
     const file = configPath({ env });
-    return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).pm_terminal_guard === true;
-  } catch { return false; }
+    return !(fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).pm_terminal_guard === false);
+  } catch { return true; }
 }
 
 function main() {

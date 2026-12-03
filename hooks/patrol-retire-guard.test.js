@@ -69,6 +69,15 @@ const CASES = [
   ['unit: status is ignored', baseU, {}, sys('systemctl --user status old.timer'), false],
   ['unit: second unit in chain is checked', baseU, { 'new.timer': OK(10) }, sys('systemctl --user stop old.timer && systemctl --user stop new.timer'), true, 'new.timer'],
   ['unit: quoted text mentioning it is not a call', baseU, {}, sys("echo 'systemctl --user stop old.timer'"), false],
+  ['cron: array leaves one duty uncovered', [job('OLD', 'cron', ['S-events', 'S-track']), job('NEW', 'cron', 'S-events')], { NEW: OK(10) }, cron('OLD'), true, 'S-track'],
+  ['cron: array both duties covered by one replacement', [job('OLD', 'cron', ['S-events', 'S-track']), job('NEW', 'cron', ['S-events', 'S-track'])], { NEW: OK(10) }, cron('OLD'), false],
+  ['cron: replacement array covers the duty', [job('OLD', 'cron', 'S-events'), job('NEW', 'cron', ['S-other', 'S-events'])], { NEW: OK(10) }, cron('OLD'), false],
+  ['cron: a later row of the replacement covers the duty', [job('OLD', 'cron', 'S-events'), job('NEW', 'cron', 'S-other'), job('NEW', 'cron', 'S-events')], { NEW: OK(10) }, cron('OLD'), false],
+  ['cron: two duties need two replacements', [job('OLD', 'cron', 'S-events'), job('OLD', 'cron', 'S-track'), job('NEW', 'cron', 'S-events')], { NEW: OK(10) }, cron('OLD'), true, 'S-track'],
+  ['cron: two rows each have a replacement outside the request', [job('OLD', 'cron', 'S-events'), job('OLD', 'cron', 'S-track'), job('NEW', 'cron', 'S-events'), job('NEW2', 'cron', 'S-track')], { NEW: OK(10), NEW2: OK(10) }, cron('OLD'), false],
+  ['cron: a retired row does not excuse the live duty', [job('OLD', 'cron', 'S-events', { retired_by_operator: true }), job('OLD', 'cron', 'S-track'), job('NEW', 'cron', 'S-events')], { NEW: OK(10) }, cron('OLD'), true, 'S-track'],
+  ['unit: peers in one request cannot replace each other', [job('old.timer', 'systemd', ['S-old', 'S-new']), job('new.timer', 'systemd', ['S-old', 'S-new'])], { 'old.timer': OK(10), 'new.timer': OK(10) }, sys('systemctl --user disable old.timer new.timer'), true, '沒有另一個登記'],
+  ['unit: a third job covers both targets of one request', [job('old.timer', 'systemd', 'S-events'), job('new.timer', 'systemd', 'S-events'), job('keep.timer', 'systemd', 'S-events')], { 'keep.timer': OK(10) }, sys('systemctl --user disable old.timer new.timer'), false],
 ];
 
 for (const [name, jobs, runs, input, expectBlock, frag] of CASES) {
@@ -107,8 +116,10 @@ test('unreadable heartbeat on a protected target still blocks', () => {
 // negative controls: each broken copy lets a case through that the real hook blocks
 const MUTANTS = [
   ['stale-check', 'if (!(age <= 2 * o.period_s))', 'if (false)', 'cron: replacement heartbeat stale'],
-  ['self-check', "j !== me && norm(j.id) !== norm(me.id) &&", '', 'cron: replacement is itself'],
-  ['covers-check', 'j.covers === me.covers', 'true', 'cron: replacement covers a different duty'],
+  ['self-check', 'norm(j.id) !== norm(target.id) && !targetIds.has(norm(j.id)) &&', '', 'cron: replacement is itself'],
+  ['target-set', '!targetIds.has(norm(j.id)) &&', '', 'unit: peers in one request cannot replace each other'],
+  ['covers-check', 'dutiesOf(j.covers).includes(duty)', 'true', 'cron: replacement covers a different duty'],
+  ['every-duty', 'dutiesOf(row.covers)', 'dutiesOf(row.covers).slice(0, 1)', 'cron: array leaves one duty uncovered'],
   ['exit-check', 'if (r.exit !== 0 || r.err_rows !== 0)', 'if (false)', 'cron: replacement last run failed'],
   ['user-flag', "!rest.includes('--user')", 'false', null],
 ];

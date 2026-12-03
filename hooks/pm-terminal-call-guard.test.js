@@ -12,13 +12,14 @@ const SRC = path.resolve(__dirname, 'pm-terminal-call-guard.js');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ptcg-'));
 const A = '01M8NBBPZ1E5H01C4AD0X41TD6';
 const B = '01M8NB95C6YD00CKJR5AZ8T52T';
+const C = '01M8NBBPZ1E5H01C4AD0X41TD7';
 const NOTE = `--note '殘餘: successor:${B}'`;
 
-function run(input, { env = {}, hook = SRC, config } = {}) {
+function run(input, { env = {}, hook = SRC, config, timeout = 5000 } = {}) {
   const cfg = path.join(TMP, 'c-' + Math.random().toString(36).slice(2) + '.json');
   if (config) fs.writeFileSync(cfg, JSON.stringify(config));
   const r = spawnSync(process.execPath, [hook], {
-    input: JSON.stringify(input), encoding: 'utf8', timeout: 5000,
+    input: JSON.stringify(input), encoding: 'utf8', timeout,
     env: { PATH: process.env.PATH, HOME: TMP, AUTOPILOT_CONFIG_FILE: config ? cfg : path.join(TMP, 'none.json'), ...env },
   });
   return r;
@@ -29,11 +30,11 @@ const denied = (r) => r.status === 2 && /BLOCKED/.test(r.stderr);
 const passed = (r) => r.status === 0 && r.stderr === '';
 
 // mutant: a copy of the hook with one check broken, kept next to it so its require paths still resolve
-function mutant(name, from, to) {
+function mutant(name, from, to, all) {
   const src = fs.readFileSync(SRC, 'utf8');
   assert.ok(src.includes(from), `mutant anchor missing: ${name}`);
   const file = path.join(__dirname, `.mut-${name}-${process.pid}.js`);
-  fs.writeFileSync(file, src.replace(from, to));
+  fs.writeFileSync(file, all ? src.replaceAll(from, to) : src.replace(from, to));
   return file;
 }
 
@@ -65,6 +66,13 @@ const DENY = [
   ['function body', `x() { fleet task accept $1; }; x $t`],
   ['case arm', `case $x in a) fleet task accept $t;; esac`],
   ['redirect then pipe', `fleet task accept ${A} 2>&1 | tail -3`],
+  ['two destinations in one note', `fleet task cancel ${A} --note '殘餘: successor:${B} 殘餘: done_elsewhere:sha1'`],
+  ['two successors', `fleet task cancel ${A} --note '殘餘: successor:${B} 殘餘: successor:${C}'`],
+  ['successor equals the cancelled task', `fleet task cancel ${A} --note '殘餘: successor:${A}'`],
+  ['successor flag does not match the note', `fleet task cancel --successor ${A} ${B} --note '殘餘: successor:${C}'`],
+  ['successor together with drop-reason', `fleet task cancel ${A} --successor ${B} --drop-reason gone --note '殘餘: successor:${B}'`],
+  ['successor plus another destination kind', `fleet task cancel ${A} --successor ${B} --note '殘餘: successor:${B} 殘餘: obsolete:d-1'`],
+  ['successor flag is not a 26-char id', `fleet task cancel ${A} --successor short --note '殘餘: successor:short'`],
 ];
 const PASS = [
   ['single literal accept', `fleet task accept ${A}`],
@@ -84,6 +92,9 @@ const PASS = [
   ['note first then continued id', `fleet task cancel --note '殘餘: obsolete:x' \\\n  ${A}`],
   ['heredoc note cancel', `fleet task cancel ${A} --note "$(cat <<'EOF'\n背景\n殘餘: obsolete:x\nEOF\n)"`],
   ['redirect no pipe', `fleet task accept ${A} 2>&1`],
+  ['successor flag names the other task, target stays A', `fleet task cancel --successor ${B} ${A} --note '殘餘: successor:${B}'`],
+  ['successor equals form', `fleet task cancel ${A} --successor=${B} --note '殘餘: successor:${B}'`],
+  ['drop-reason alone with one destination', `fleet task cancel ${A} --drop-reason gone --note '殘餘: obsolete:d-1'`],
 ];
 
 for (const [name, cmd] of DENY) test(`deny: ${name}`, () => { assert.ok(denied(bash(cmd)), cmd); });
@@ -103,6 +114,38 @@ test('mcp: short id denied, full id passes, cancel needs 殘餘', () => {
   assert.ok(passed(mcp('cancel', { task_id: A, note: `背景\n殘餘: successor:${B}` })));
 });
 
+test('cancel destination is one own-line 殘餘, and a 26-char successor id must end there', () => {
+  const bad = [
+    `fleet task cancel ${A} --note '見殘餘: successor:${B} 於正文'`,
+    `fleet task cancel ${A} --note '殘餘: successor:${B}X'`,
+    `fleet task cancel ${A} --successor ${B} --note '殘餘: successor:${B}X'`,
+    `fleet task cancel ${A} --note '殘餘: successor:${B} obsolete:x'`,
+  ];
+  for (const cmd of bad) assert.ok(denied(bash(cmd)), cmd);
+  const good = [
+    `fleet task cancel ${A} --note '背景\n  殘餘: successor:${B}'`,
+    `fleet task cancel ${A} --note '殘餘: successor:${B};'`,
+    `fleet task cancel ${A} --note '殘餘: successor:${B}。'`,
+    `fleet task cancel ${A} --note "$(cat <<'EOF'\n背景\n殘餘: obsolete:x\nEOF\n)"`,
+  ];
+  for (const cmd of good) {
+    const r = bash(cmd);
+    assert.ok(passed(r), `${cmd}\n${r.stderr}`);
+  }
+});
+
+test('mcp cancel: one successor destination passes, a second destination or a mismatched field is refused', () => {
+  assert.ok(passed(mcp('cancel', { task_id: A, successor: B, note: `殘餘: successor:${B}` })));
+  assert.ok(denied(mcp('cancel', { task_id: A, successor: B, drop_reason: 'gone', note: `殘餘: successor:${B}` })));
+  assert.ok(denied(mcp('cancel', { task_id: A, successor: A, note: `殘餘: successor:${A}` })));
+  assert.ok(denied(mcp('cancel', { task_id: A, successor: B, note: `殘餘: done_elsewhere:ev` })));
+  assert.ok(denied(mcp('cancel', { task_id: A, successor: B, note: `殘餘: successor:${C}` })));
+  assert.ok(denied(mcp('cancel', { task_id: A, successor: 'short', note: '殘餘: successor:short' })));
+  assert.ok(denied(mcp('cancel', { task_id: A, note: `殘餘: successor:${B}\n殘餘: obsolete:x` })));
+  const blockedNote = mcp('cancel', { task_id: A, note: 'plain' });
+  assert.match(blockedNote.stderr, /node scripts\/pm-task-readback\.js <ids\.\.\.>/);
+});
+
 test('garbage input fails open', () => {
   const r = spawnSync(process.execPath, [SRC], { input: 'not json', encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_PM_TERMINAL_GUARD: '1' } });
   assert.equal(r.status, 0);
@@ -114,15 +157,182 @@ test('mutants: breaking a check lets the bad call through', () => {
     ['noloop', "loop > 0 ? 'loop'", "false ? 'loop'", `for t in a; do fleet task accept ${A}; done`],
     ['noid', "(c.idDyn || !ID26.test(c.id))", "(false)", 'fleet task accept 01M895DH0Z'],
     ['nopipe', "const piped = s.before === '|' || s.after === '|';", "const piped = false;", `fleet task accept ${A} | tee o`],
-    ['nonote', "!DISPOSITION.test(c.note || '')", "false", `fleet task cancel ${A} --note x`],
+    ['nonote', 'if (!dests.length) problems.push(MISSING_DEST);', 'if (false) problems.push(MISSING_DEST);', `fleet task cancel ${A} --note x`],
+    ['multidest', 'if (mentionCount(text) > 1)', 'if (false)', `fleet task cancel ${A} --note '殘餘: successor:${B} 殘餘: obsolete:x'`],
+    ['selfsucc', "d.kind === 'successor' && d.id === c.id", "d.kind === 'successor' && false", `fleet task cancel ${A} --successor=${A} --note '殘餘: successor:${A}'`, true],
+    ['succdrop', 'if (hasSucc && hasDrop)', 'if (false)', `fleet task cancel ${A} --successor ${B} --drop-reason gone --note '殘餘: successor:${B}'`],
+    ['succnote', 'if (tokens.length !== 1 || tokens[0] !== succ)', 'if (false)', `fleet task cancel --successor ${B} ${A} --note '殘餘: successor:${C}'`],
+    ['succkind', 'if (mentionCount(text) > 1)', 'if (false)', `fleet task cancel ${A} --successor ${B} --note '殘餘: successor:${B} 殘餘: obsolete:d-1'`],
+    ['succid', 'if (hasSucc && !ID26.test(succ))', 'if (false)', `fleet task cancel ${A} --successor short --note '殘餘: successor:short'`],
+    ['succflag', "t === '--successor' || t.startsWith('--successor=')", 'false', `fleet task cancel --successor ${A} ${B} --note '殘餘: successor:${C}'`],
     ['nostring', "if (CALL_TEXT.test(body))", "if (false)", `bash -c 'fleet task reject ${A}'`],
     ['nomulti', "if (found.length > 1)", "if (false)", `fleet task accept ${A}; fleet task accept ${B}`],
   ];
-  for (const [name, from, to, cmd] of cases) {
-    const file = mutant(name, from, to);
+  for (const [name, from, to, cmd, all] of cases) {
+    const file = mutant(name, from, to, all);
     try {
       assert.ok(denied(bash(cmd)), `real hook must deny: ${name}`);
       assert.ok(passed(bash(cmd, { hook: file })), `mutant ${name} must let it through (negative control)`);
     } finally { fs.rmSync(file, { force: true }); }
   }
+});
+
+const rbOn = (extra = {}) => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_PM_READBACK: '1', AUTOPILOT_LIVE_DIR: TMP, ...extra });
+
+test('read-back off: redirecting pm-task-readback.js still passes', () => {
+  assert.ok(passed(bash(`node scripts/pm-task-readback.js ${A} > /tmp/out`)));
+});
+
+test('read-back on: stdout of pm-task-readback.js must reach the session', () => {
+  const bad = [
+    `node scripts/pm-task-readback.js ${A} > /tmp/out`,
+    `node scripts/pm-task-readback.js ${A} >> /tmp/out`,
+    `node scripts/pm-task-readback.js ${A} &> /tmp/out`,
+    `node scripts/pm-task-readback.js ${A} | cat`,
+    `node scripts/pm-task-readback.js ${A} 2>&1 | cat`,
+  ];
+  for (const cmd of bad) assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  const good = [
+    `node scripts/pm-task-readback.js ${A} 2>&1`,
+    `echo 'node scripts/pm-task-readback.js ${A} > /tmp/out'`,
+    `cat scripts/pm-task-readback.js`,
+    `grep foo scripts/pm-task-readback.js > /tmp/out`,
+    `cat ids.txt | node scripts/pm-task-readback.js ${A}`,
+  ];
+  for (const cmd of good) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}\n${r.stderr}`);
+  }
+});
+
+test('read-back inside shell -c or eval is refused when stdout is diverted, and a bare shell -c passes', () => {
+  const bad = [
+    `bash -c 'node scripts/pm-task-readback.js ${A} > /tmp/out'`,
+    `sh -c 'node scripts/pm-task-readback.js ${A} | cat'`,
+    `zsh -c 'node scripts/pm-task-readback.js ${A} >> /tmp/out'`,
+    `dash -c 'node scripts/pm-task-readback.js ${A} &> /tmp/out'`,
+    `bash -lc 'node scripts/pm-task-readback.js ${A} > /tmp/out'`,
+    `eval 'node scripts/pm-task-readback.js ${A} > /tmp/out'`,
+    `bash -c 'node scripts/pm-task-readback.js ${A}' > /tmp/out`,
+    `bash -c 'node scripts/pm-task-readback.js ${A}' | cat`,
+    `eval 'node scripts/pm-task-readback.js ${A}' | cat`,
+  ];
+  for (const cmd of bad) assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  const good = [
+    `bash -c 'node scripts/pm-task-readback.js ${A}'`,
+    `sh -c 'node scripts/pm-task-readback.js ${A} 2>&1'`,
+    `zsh -c 'node scripts/pm-task-readback.js ${A}'`,
+    `dash -c 'node scripts/pm-task-readback.js ${A}'`,
+    `eval 'node scripts/pm-task-readback.js ${A}'`,
+    `cat ids.txt | bash -c 'node scripts/pm-task-readback.js ${A}'`,
+  ];
+  for (const cmd of good) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}\n${r.stderr}`);
+  }
+});
+
+test('read-back diversion mutants let a redirected read-back through', () => {
+  const cases = [
+    ['nopipeout', "const readbackStdoutPiped = s.after === '|';", 'const readbackStdoutPiped = false;', `node scripts/pm-task-readback.js ${A} | cat`],
+    ['noredirect', 'stdoutDiverted(s.words)', 'false', `node scripts/pm-task-readback.js ${A} > /tmp/out`],
+  ];
+  for (const [name, from, to, cmd] of cases) {
+    const file = mutant(name, from, to);
+    try {
+      assert.ok(denied(bash(cmd, { env: rbOn() })), `real hook must deny: ${name}`);
+      assert.ok(passed(bash(cmd, { env: rbOn(), hook: file })), `mutant ${name} must let it through`);
+    } finally { fs.rmSync(file, { force: true }); }
+  }
+});
+
+test('missing session id stays fail-open when read-back is on', () => {
+  const r = run({ tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } }, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});
+
+function fleetBin(dir, { sleepS = 0, ok = true, task } = {}) {
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  if (task) fs.writeFileSync(path.join(dir, 'task.json'), JSON.stringify(task));
+  const script = [
+    '#!/bin/sh',
+    'sleep ' + sleepS,
+    ok ? 'cat "$FLEET_TASK_JSON"' : 'echo nope >&2',
+    'exit ' + (ok ? '0' : '1'),
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(bin, 'fleet'), script, { mode: 0o755 });
+  return bin;
+}
+
+const shownTask = () => ({
+  task_id: A, state: 'waiting', title: 't', next_step: 'x', progress: 'p', waiting_on: null, next_evidence_due: null,
+  done_when: { total: 1, checked: 0 }, done_when_items: [{ id: 'i1', text: '未勾項', checked: false }],
+  comments: [{ id: 'c1', author: { member: 'pm--claude' }, text: '放行條件' }],
+});
+
+test('a credential whose live show fails is refused; a matching show is allowed', () => {
+  const readback = require('../scripts/lib/pm-readback.js');
+  const live = fs.mkdtempSync(path.join('/dev/shm', 'ptcg-live-'));
+  const sid = 'show-sid';
+  const task = shownTask();
+  readback.recordCred(sid, A, readback.version(task), { AUTOPILOT_LIVE_DIR: live });
+  const badBin = fleetBin(path.join(TMP, 'fleet-bad'), { ok: false });
+  const bad = run({
+    session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` },
+  }, { env: rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${badBin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(TMP, 'fleet-bad', 'task.json') }) });
+  assert.ok(denied(bad), bad.stderr);
+  assert.match(bad.stderr, /fleet task show 失敗/);
+  const goodDir = path.join(TMP, 'fleet-good');
+  const goodBin = fleetBin(goodDir, { task });
+  const good = run({
+    session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` },
+  }, { env: rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${goodBin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(goodDir, 'task.json') }) });
+  assert.ok(passed(good), good.stderr);
+});
+
+test('show-failure mutant allows a credential when fleet task show fails', () => {
+  const readback = require('../scripts/lib/pm-readback.js');
+  const live = fs.mkdtempSync(path.join('/dev/shm', 'ptcg-live-'));
+  const sid = 'show-mut';
+  readback.recordCred(sid, A, 'stale', { AUTOPILOT_LIVE_DIR: live });
+  const bin = fleetBin(path.join(TMP, 'fleet-mut'), { ok: false });
+  const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}` });
+  const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
+  const file = mutant('showfail', "problems.push(`有讀回憑據，但 fleet task show 失敗（${id}）。先跑 node scripts/pm-task-readback.js ${id}`);\n      continue;", 'continue;');
+  try {
+    assert.ok(denied(run(input, { env })), 'real hook must deny');
+    const slipped = run(input, { env, hook: file });
+    assert.ok(passed(slipped), slipped.stderr);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('the guard show times out at 3.5s and then refuses; a 20s timeout would accept the same slow show', () => {
+  const readback = require('../scripts/lib/pm-readback.js');
+  const live = fs.mkdtempSync(path.join('/dev/shm', 'ptcg-live-'));
+  const sid = 'show-slow';
+  const task = shownTask();
+  readback.recordCred(sid, A, readback.version(task), { AUTOPILOT_LIVE_DIR: live });
+  const dir = path.join(TMP, 'fleet-slow');
+  const bin = fleetBin(dir, { sleepS: 4, task });
+  const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(dir, 'task.json') });
+  const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
+  const file = mutant('showtimeout', 'timeout: 3500', 'timeout: 20000');
+  try {
+    const real = run(input, { env, timeout: 8000 });
+    assert.ok(denied(real), real.stderr);
+    const slow = run(input, { env, hook: file, timeout: 12000 });
+    assert.ok(passed(slow), slow.stderr);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('read-back on: a redirected shell wrapper that only names the script passes', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_PM_READBACK: '1' };
+  assert.ok(passed(bash("bash -c 'cat scripts/pm-task-readback.js' > /tmp/out", { env })));
+  assert.ok(denied(bash(`bash -c 'node scripts/pm-task-readback.js ${A}' > /tmp/out`, { env })));
+  const file = mutant('names-only', 'body && runsReadback(body)', "body && body.includes('pm-task-readback.js')");
+  try {
+    assert.ok(denied(bash("bash -c 'cat scripts/pm-task-readback.js' > /tmp/out", { env, hook: file })));
+  } finally { fs.unlinkSync(file); }
 });

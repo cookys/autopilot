@@ -2266,3 +2266,34 @@ test('contrib (BL-0333): --json reports per changed file the suites pulled in an
     assert.deepStrictEqual(two.contrib['scripts/other.js'], { pulled: 1, sole: 1 });
   } finally { r.cleanup(); }
 });
+
+test('contrib (BL-0333): --only-glob attributes the reported suites a changed file pulled in', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'scripts/lib/x.js': 'module.exports = 1;\n',
+    'evals/ordinary.test.js': 'require("../scripts/lib/x.js");\n',
+    'evals/untouched.test.js': 'require("../scripts/other.js");\n',
+  });
+  try {
+    const head = r.change({ 'evals/ordinary.test.js': 'require("../scripts/lib/x.js"); // changed\n' });
+    const out = r.select(head, ['--only-glob', 'evals/**']);
+    assert.ok(out.suites.includes('evals/ordinary.test.js'));
+    assert.ok(out.suites.includes('evals/untouched.test.js'));
+    // counted over the suites this mode reports: the changed eval pulls itself, not the other glob match
+    assert.deepStrictEqual(out.contrib['evals/ordinary.test.js'], { pulled: 1, sole: 1 });
+  } finally { r.cleanup(); }
+});
+
+test('contrib (BL-0333): a changed file named __proto__ is not dropped', () => {
+  const files = Object.create(null);
+  Object.assign(files, LAYOUT);
+  files['__proto__'] = 'console.log(1);\n';
+  const r = makeRepo(files);
+  try {
+    const delta = Object.create(null);
+    delta['__proto__'] = 'console.log(2);\n';
+    const head = r.change(delta);
+    const out = r.select(head);
+    assert.deepStrictEqual(out.contrib['__proto__'], { pulled: 0, sole: 0 });
+  } finally { r.cleanup(); }
+});

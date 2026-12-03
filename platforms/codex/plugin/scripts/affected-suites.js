@@ -1080,7 +1080,7 @@ function contribFor(changed, suites, selection) {
     }
     pulled.set(file, list);
   }
-  const contrib = {};
+  const contrib = Object.create(null);
   for (const file of changed) {
     const list = pulled.get(file);
     let sole = 0;
@@ -1941,8 +1941,16 @@ async function main(argv) {
     let runAlways;
     if (a.onlyGlob) {
       const re = globRegex(a.onlyGlob);
+      let globChanged = [];
+      if (a.useFiles) globChanged = (changed || []).slice().sort();
+      else if (a.base) {
+        const diffDoc = computeDoc(root, a.base, a.head || null);
+        globChanged = diffDoc.changed;
+        baseRef = diffDoc.base;
+        headRef = diffDoc.head;
+      }
       const suites = tree.files.filter((p) => isEvalSuite(p) && re.test(p)).sort();
-      doc = { schema: 1, mode: 'selective', base: null, head: null, changed: [], suites, always_run: [], extra_runners: [], full_reasons: [], unreferenced: [], chains: {}, stats: { changed: 0, selected: suites.length, total_suites: suites.length, graph_files: 0 } };
+      doc = { schema: 1, mode: 'selective', base: a.base ? baseRef : null, head: a.base ? headRef : null, changed: globChanged, suites, always_run: [], extra_runners: [], full_reasons: [], unreferenced: [], chains: {}, stats: { changed: globChanged.length, selected: suites.length, total_suites: suites.length, graph_files: 0 } };
       runAlways = [];
     } else if (!a.useFiles && !a.listAll) {
       doc = computeDoc(root, a.base, a.head || null);
@@ -2082,7 +2090,7 @@ async function main(argv) {
     }
     if (a.json) {
       let selection = null;
-      if (doc.mode === 'selective' && !a.onlyGlob && (doc.changed || []).length) {
+      if (doc.mode === 'selective' && (doc.changed || []).length) {
         if (!tree) tree = (a.useFiles || !doc.head) ? diskTree(root) : gitTree(root, doc.head);
         selection = select(doc.changed, tree, maxWeak);
       }

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 
 const SCRIPT = path.resolve(__dirname, 'native-msg-outbox.js');
 
@@ -107,7 +107,66 @@ try {
     assert.equal(fs.existsSync(path.join(staleDir, 'native-msg-outbox.lock')), false, 'lock released');
   }
 
-  console.log('native-msg-outbox.test.js: PASS');
-} finally {
+  const lib = require('./native-msg-outbox.js');
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitExit = (child) => new Promise((r) => child.on('close', r));
+
+  (async () => {
+    // 8. a live holder is never robbed, however old the lock file: record() times out instead of stealing.
+    {
+      const d = path.join(tmp, 'live');
+      fs.mkdirSync(d, { recursive: true });
+      const lock = path.join(d, 'native-msg-outbox.lock');
+      fs.writeFileSync(lock, `${process.pid}:tok\n`);
+      const old = new Date(Date.now() - 10000);
+      fs.utimesSync(lock, old, old);
+      assert.throws(() => lib.record({ from: 'a/b/c', to: 'd/e/f', summary: 'x' }, d), /Timed out/);
+      assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid}:tok\n`, 'live holder lock untouched');
+    }
+
+    // 9. a record() made while flush is mid-send keeps its row (flush merges, never overwrites with a snapshot).
+    {
+      const d = path.join(tmp, 'concurrent');
+      lib.record({ from: 'a/b/c', to: 'd/e/f', summary: 'first' }, d);
+      const slow = path.join(tmp, 'fleet-slow.sh');
+      fs.writeFileSync(slow, '#!/usr/bin/env bash\nsleep 4\n', { mode: 0o755 });
+      const child = spawn(process.execPath, [SCRIPT, 'flush', '--fleet-bin', slow], {
+        env: { ...process.env, AUTOPILOT_STATE_DIR: d }, stdio: 'ignore',
+      });
+      await sleepMs(3800);
+      lib.record({ from: 'a/b/c', to: 'd/e/f', summary: 'during-flush' }, d);
+      await waitExit(child);
+      const rows = lib.readRows(lib.outboxPath(d));
+      assert.deepEqual(rows.map((r) => [r.summary, r.replayed]), [['first', true], ['during-flush', false]]);
+    }
+
+    // 10. several processes racing to take over one dead-holder lock: never two holders at once.
+    for (let round = 0; round < 15; round++) {
+      const d = path.join(tmp, `race${round}`);
+      fs.mkdirSync(d, { recursive: true });
+      const lock = path.join(d, 'native-msg-outbox.lock');
+      const marker = path.join(d, 'held');
+      const log = path.join(d, 'double.log');
+      fs.writeFileSync(lock, '2147483646\n');
+      const code = `
+        const fs = require('fs');
+        const rel = require(${JSON.stringify(SCRIPT)}).acquireLock(${JSON.stringify(lock)}, 8000);
+        try { fs.writeFileSync(${JSON.stringify(marker)}, '1', { flag: 'wx' }); }
+        catch { fs.appendFileSync(${JSON.stringify(log)}, 'DOUBLE\\n'); }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+        try { fs.unlinkSync(${JSON.stringify(marker)}); } catch {}
+        rel();`;
+      const kids = Array.from({ length: 32 }, () => spawn(process.execPath, ['-e', code], { stdio: 'ignore' }));
+      const codes = await Promise.all(kids.map(waitExit));
+      assert.deepEqual(codes, new Array(32).fill(0));
+      assert.equal(fs.existsSync(log), false, 'two processes held the lock at once');
+    }
+
+    console.log('native-msg-outbox.test.js: PASS');
+  })().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+} catch (e) {
   fs.rmSync(tmp, { recursive: true, force: true });
+  throw e;
 }

@@ -143,3 +143,72 @@ test('a symlink leaving the allowlist fails the export', () => {
   assert.match(r.err, /leaves the allowlist/);
   assert.ok(!fs.existsSync(target));
 });
+
+function commitExtra(repo, files) {
+  for (const [p, c] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(repo, p)), { recursive: true });
+    fs.writeFileSync(path.join(repo, p), c);
+  }
+  execFileSync('git', ['-C', repo, 'add', '-A']);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'extra']);
+}
+
+test('*.test.* files at several depths are absent from a written export', () => {
+  const { root, repo } = fixture();
+  const extras = [
+    'skills/a/a.test.js',
+    'skills/a/nested/x.test.sh',
+    'hooks/y.test.ts',
+    'mods/deep/dir/z.test.mjs',
+  ];
+  commitExtra(repo, Object.fromEntries(extras.map((p) => [p, 'x'])));
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  for (const p of extras) assert.ok(!fs.existsSync(path.join(target, p)), `${p} must not be exported`);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/SKILL.md')));
+});
+
+test('a require of an excluded *.test.js aborts before writing', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'module.exports = 1;\n',
+    'skills/a/uses.js': "const t = require('./a.test.js');\n",
+  });
+  const target = path.join(root, 'out');
+  for (const args of [[target, '--write', '--repo', repo], [target, '--repo', repo]]) {
+    const r = run(args);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.err + r.out, /broken reference \(test file\): skills\/a\/uses\.js -> skills\/a\/a\.test\.js/);
+    assert.ok(!fs.existsSync(target));
+  }
+});
+
+test('a require of an excluded non-test file is listed and the run still exits 0', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/uses-tool.js': "module.exports = require('../../tools/t.js');\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /dangling reference: skills\/a\/uses-tool\.js -> tools\/t\.js/);
+  assert.match(r.out, /dangling references: 1\n/);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/uses-tool.js')));
+  assert.ok(!fs.existsSync(path.join(target, 'tools/t.js')));
+});
+
+test('a commented-out require is not reported', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'module.exports = 1;\n',
+    'skills/a/commented.js': "// require('./a.test.js')\n * require('../../tools/t.js')\nmodule.exports = 1;\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out + r.err, /broken reference/);
+  assert.doesNotMatch(r.out, /dangling reference: /);
+  assert.match(r.out, /dangling references: 0\n/);
+  assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.js')));
+});

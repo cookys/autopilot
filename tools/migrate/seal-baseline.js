@@ -428,11 +428,22 @@ function cmdCheckRewrite(o) {
     const headSha = blobShas(root, m[2], paths.map((p) => M.mapPath(p)));
     const movedPaths = paths.filter((p) => M.mapPath(p) !== p);
     const origHead = movedPaths.length ? blobShas(root, m[2], movedPaths) : new Map();
+    // dest path -> sha256s of listed sources that map onto it and exist at the base.
+    // c.path !== e.path is implied: mapPath(c) === e.path and mapPath(c) !== c.path.
+    const filledBy = new Map();
+    for (const c of list.entries) {
+      const dp = M.mapPath(c.path);
+      if (dp === c.path || baseSha.get(c.path) === null) continue;
+      let shas = filledBy.get(dp);
+      if (!shas) filledBy.set(dp, shas = new Set());
+      shas.add(c.sha256);
+    }
     for (const e of list.entries) {
       const hp = M.mapPath(e.path); const hs = headSha.get(hp);
       // a listed path that a map entry fills may keep a file at head only if that file is exactly a verified move into it:
       // the source is listed, exists at the base, and the bytes now at this path equal the source's listed sha256
-      const filledByMove = list.entries.some((c) => c.path !== e.path && M.mapPath(c.path) === e.path && baseSha.get(c.path) !== null && origHead.get(e.path) === c.sha256);
+      const at = filledBy.get(e.path);
+      const filledByMove = at !== undefined && at.has(origHead.get(e.path));
       if (hp !== e.path && !filledByMove && origHead.get(e.path) !== null) { diffs.push(`${e.path}: still present at ${m[2]} although the layout-map moves it to ${hp} (a copy, not a move)`); continue; }
       if (hs === null) { diffs.push(`${e.path}: absent at ${m[2]}${hp !== e.path ? ` as ${hp}` : ''} (renamed without a layout-map entry, or deleted)`); continue; }
       if (hs !== e.sha256) diffs.push(`${hp}: bytes changed (listed ${e.sha256.slice(0, 12)}, now ${hs.slice(0, 12)}${baseSha.get(e.path) === hs ? '; the listing itself is stale at the base' : '; modified inside the range'})`);

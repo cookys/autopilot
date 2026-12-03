@@ -1,6 +1,7 @@
 'use strict';
 // P3 integration: SessionStart's resume block carries exactly one handoff block for the four sources and every seat,
 // from the seat store; AUTOPILOT_HANDOFF_READER=legacy keeps the old clear+pm path. Sandbox HOME, handoff root and a fake fleet.
+require('../../scripts/lib/test-git-env');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

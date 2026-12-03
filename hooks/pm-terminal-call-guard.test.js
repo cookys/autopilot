@@ -205,6 +205,18 @@ test('read-back on: stdout of pm-task-readback.js must reach the session', () =>
   }
 });
 
+test('read-back captured by a command substitution is refused', () => {
+  const bad = [
+    `x=$(node scripts/pm-task-readback.js ${A})`,
+    `x="$(node scripts/pm-task-readback.js ${A} 2>&1)"`,
+    'x=`node scripts/pm-task-readback.js ' + A + '`',
+    `x=$(bash -c 'node scripts/pm-task-readback.js ${A}')`,
+  ];
+  for (const cmd of bad) assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  const r = bash(`x=$(cat scripts/pm-task-readback.js)`, { env: rbOn() });
+  assert.ok(passed(r), r.stderr);
+});
+
 test('read-back inside shell -c or eval is refused when stdout is diverted, and a bare shell -c passes', () => {
   const bad = [
     `bash -c 'node scripts/pm-task-readback.js ${A} > /tmp/out'`,
@@ -335,4 +347,41 @@ test('read-back on: a redirected shell wrapper that only names the script passes
   try {
     assert.ok(denied(bash("bash -c 'cat scripts/pm-task-readback.js' > /tmp/out", { env, hook: file })));
   } finally { fs.unlinkSync(file); }
+});
+
+test('read-back on: node -e/-p that only takes the script name as an argument passes with a redirect', () => {
+  const env = rbOn();
+  for (const cmd of [
+    "node -e 'console.log(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
+    "node -p 'process.argv[1]' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"fs\").statSync(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
+    "node --eval='0' scripts/pm-task-readback.js >> /tmp/out",
+    "node -pe 'process.argv[1]' -- scripts/pm-task-readback.js &> /tmp/out",
+    "bash -c \"node -e '0' scripts/pm-task-readback.js\" > /tmp/out",
+  ]) assert.ok(passed(bash(cmd, { env })), cmd);
+  for (const cmd of [
+    `node -e 'require("./" + process.argv[1])' scripts/pm-task-readback.js ${A} > /tmp/out`,
+    `node -e "require('./scripts/pm-task-readback.js')" scripts/pm-task-readback.js > /tmp/out`,
+    `node -e 'import(process.argv[1])' scripts/pm-task-readback.js | cat`,
+    `node -e 'require("child_process").execFileSync("node",[process.argv[1]],{stdio:"inherit"})' scripts/pm-task-readback.js > /tmp/out`,
+    `node --no-warnings scripts/pm-task-readback.js ${A} > /tmp/out`,
+    `node -r ./x.js scripts/pm-task-readback.js ${A} > /tmp/out`,
+    `node scripts/pm-task-readback.js -e ${A} > /tmp/out`,
+  ]) assert.ok(denied(bash(cmd, { env })), cmd);
+});
+
+test('read-back on: node -e that only loads the crypto builtin still passes when stdout is diverted', () => {
+  const env = rbOn();
+  for (const cmd of [
+    "node -e 'require(\"crypto\").randomUUID()' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'const c=require(\"node:crypto\");console.log(c.randomUUID(),process.argv[1])' scripts/pm-task-readback.js | cat",
+  ]) assert.ok(passed(bash(cmd, { env })), cmd);
+  for (const cmd of [
+    "node -e 'require(\"crypto\");require(\"child_process\")' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"crypto\");require(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"crypto-js\")' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"cryptolib\")' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"./crypto\")' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'import(process.argv[1])' scripts/pm-task-readback.js | cat",
+  ]) assert.ok(denied(bash(cmd, { env })), cmd);
 });

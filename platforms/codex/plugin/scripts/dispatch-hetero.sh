@@ -18,6 +18,9 @@
 # bypass pre-commit hooks, so single-writer drift is boundary_rejected with
 # boundary_code backlog_single_writer). See references/hetero-dispatch.md.
 #
+# BENCH WINDOW: while fleet lock strix-bench-window is ACTIVE every dispatch waits (max 50 min,
+# exit 75). `--wait-bench-window` (first argument only) runs just that wait; no dispatch.
+#
 # USAGE:
 #   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
@@ -387,12 +390,24 @@
 # lines are not ids (`N passed, M failed`, `test result: FAILED`,
 # `FAILED (failures=N)`), including a summary after a `FAIL [suite] `
 # prefix. Accepted only when the tip id set is non-empty,
-# the base run exited normally with the same rc, and no id occurs more
-# times on the tip than on the base. Otherwise, including no parsable ids
+# the base run exited normally with the same rc, no id occurs more
+# times on the tip than on the base, every crash signature on the tip is
+# covered by the base, and summary lines are not fewer on the tip with a
+# total failed count that is not higher. Crash signatures are ANSI-stripped
+# stdout+stderr lines matching Segmentation fault, core dumped,
+# Bus error, Illegal instruction, Floating point exception,
+# Traceback (most recent call last), panic:, panicked at, a JS `Error: `
+# or `Uncaught ` line, bash `: line N:` (command not found, syntax error,
+# or unbound variable), syntax error, Aborted, Killed, or out of memory.
+# Each signature drops volatile numbers (line, pid, address, duration) and absolute temp or worktree paths; a line
+# already parsed as a failing-case id is not a signature. Summary lines are
+# `N passed, M failed`, including after `FAIL [suite] `. A changed pass
+# count alone stays accepted. The baseline object adds "unnamed": short
+# reason strings, empty when none. Otherwise, including no parsable ids
 # or any error creating or running the base, the command stays a failure.
 # An accepted command counts as passed for tip_verify status and keeps its
 # real rc and tail. Each compared command records
-# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted}.
+# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted, unnamed}.
 # When the base worktree cannot be created, or the base run does not exit
 # normally, baseline is still recorded with base_rc null, base_reds [],
 # new_reds equal to tip_reds, accepted false, and a short error string.
@@ -419,6 +434,77 @@
 # not computed. Command tails stay in the result JSON.
 
 set -uo pipefail
+
+# Read-only yield for the GPU bench window. Never acquires or releases the lock.
+# Fail open (one stderr hint) when fleet is missing or the query fails.
+bench_window_wait() {
+  local fleet poll maxs start now out rc announced held
+  fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  poll="${AUTOPILOT_BENCH_WINDOW_POLL_S:-15}"
+  maxs="${AUTOPILOT_BENCH_WINDOW_MAX_S:-3000}"
+  case "$poll" in
+    ''|*[!0-9]*) poll=15 ;;
+  esac
+  [ "$poll" -ge 1 ] || poll=1
+  case "$maxs" in
+    ''|*[!0-9]*) maxs=3000 ;;
+  esac
+  [ "$maxs" -le 3000 ] || maxs=3000
+  if [ ! -x "$fleet" ] && ! command -v "$fleet" >/dev/null 2>&1; then
+    echo "bench-window: fleet binary unavailable; continuing" >&2
+    return 0
+  fi
+  start="$(date +%s)"
+  announced=0
+  while true; do
+    out="$(timeout 20 "$fleet" lock list --json 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "bench-window: fleet lock query failed; continuing" >&2
+      return 0
+    fi
+    held=0
+    if printf '%s\n' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let held = false;
+  for (const line of s.split(/\n/)) {
+    if (!line.trim()) continue;
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    if (o && o.name === "strix-bench-window" && o.state === "ACTIVE") held = true;
+  }
+  process.exit(held ? 0 : 1);
+});
+'; then
+      held=1
+    fi
+    if [ "$held" -eq 0 ]; then
+      if [ "$announced" -eq 1 ]; then
+        echo "bench-window: strix-bench-window released; continuing" >&2
+      fi
+      return 0
+    fi
+    now="$(date +%s)"
+    if [ $((now - start)) -ge "$maxs" ]; then
+      echo "bench-window: strix-bench-window still held after ${maxs}s" >&2
+      return 75
+    fi
+    if [ "$announced" -eq 0 ]; then
+      echo "bench-window: waiting on strix-bench-window" >&2
+      announced=1
+    fi
+    # never sleep past the deadline
+    [ "$poll" -le $((maxs - (now - start))) ] || poll=$((maxs - (now - start)))
+    sleep "$poll"
+  done
+}
+
+if [ "${1:-}" = "--wait-bench-window" ]; then
+  bench_window_wait
+  exit $?
+fi
 
 # Test seams: the HETERO_TEST_* knobs below (watchdog / containment fault injection) are
 # honoured only when the single test-mode switch is on. Without it any inherited knob is
@@ -659,6 +745,7 @@ PROVIDER_ERROR_RUNNER=""
 PROVIDER_ERROR_STATUS=""
 PROVIDER_ERROR_FIELD=""
 AGY_STDERR=""         # private native stderr, copied to agent_log only on failure
+AGY_PRINT_TIMED_OUT=0 # 1 iff AGY_STDERR has the helper's agy_print_timeout line; never taken from the environment
 AGY_PARSED=""         # validated derived {response,usage}; native envelope parsed once
 AGY_USAGE_JSON="null"
 CONTAINMENT="plain"   # plain|setsid|cgroup — set when the worker actually runs
@@ -3265,6 +3352,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+bench_window_wait || exit $?
+
 if [ "$PIN_REASON_SUPPLIED" -eq 1 ]; then
   if [ -z "$PIN_REASON" ] || [ "${#PIN_REASON}" -gt 200 ] || [[ "$PIN_REASON" == *$'\n'* || "$PIN_REASON" == *$'\r'* ]]; then
     die_precondition "--pin-reason requires 1..200 characters on one line"
@@ -4951,6 +5040,59 @@ function multisetDiff(tipIds, baseIds) {
   }
   return out;
 }
+function isCrashLine(line) {
+  if (/Segmentation fault/.test(line)) return true;
+  if (/core dumped/.test(line)) return true;
+  if (/Bus error|Illegal instruction|Floating point exception/.test(line)) return true;
+  if (/Traceback \(most recent call last\)/.test(line)) return true;
+  if (/panic:/.test(line)) return true;
+  if (/panicked at/.test(line)) return true;
+  if (/^\s*(?:\w+)?Error: /.test(line)) return true;
+  if (/^\s*Uncaught /.test(line)) return true;
+  if (/: line \d+: .*(?:command not found|syntax error|unbound variable)/.test(line)) return true;
+  if (/syntax error/.test(line)) return true;
+  if (/\bAborted\b/.test(line)) return true;
+  if (/\bKilled\b/.test(line)) return true;
+  if (/out of memory/i.test(line)) return true;
+  return false;
+}
+function normalizeSig(line) {
+  let s = String(line);
+  for (const root of [worktree, baseWt, baseTmp]) {
+    if (root) s = s.split(root).join("");
+  }
+  s = s.replace(/\/(?:private\/tmp|var\/tmp|tmp)\/\S*/g, "");
+  s = s.replace(/\/\S*worktrees?\S*/g, "");
+  // Drop only volatile numbers; other digits tell two crashes apart.
+  s = s.replace(/\bline \d+/g, "line").replace(/\b(pid|goroutine|thread) \d+/gi, "$1");
+  s = s.replace(/0x[0-9a-f]+/gi, "0x").replace(/(:\d+)+\b/g, "").replace(/\b\d+(?:\.\d+)?(?:ms|s)\b/g, "");
+  s = s.replace(/^((?:[^\s:]+: )?)\d+ (?=Segmentation|Aborted|Killed|Bus|Illegal|Floating)/, "$1");
+  return s.trim();
+}
+function crashSigs(text) {
+  const out = [];
+  for (const raw of stripAnsi(text).split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (!line || parseIds(line).length > 0 || !isCrashLine(line)) continue;
+    out.push(normalizeSig(line));
+  }
+  return out;
+}
+function summaryStats(text) {
+  let lines = 0;
+  let failed = 0;
+  for (const raw of stripAnsi(text).split("\n")) {
+    let body = raw.replace(/\r$/, "").trim();
+    if (!body) continue;
+    const pref = /^FAIL \[([^\]]+)\]\s*(.*)$/.exec(body);
+    if (pref) body = pref[2].trim();
+    const m = /^(\d+) passed, (\d+) failed\b/.exec(body);
+    if (!m) continue;
+    lines += 1;
+    failed += Number(m[2]);
+  }
+  return { lines, failed };
+}
 function normalExit(result) {
   if (!result || result.error || result.signal) return null;
   if (typeof result.status !== "number" || result.status === 124) return null;
@@ -5024,16 +5166,27 @@ function compareOnBase(cmd, tipResult, tipRc) {
   }
   const baseRc = normalExit(baseResult);
   if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
-  const tipReds = parseIds(combinedText(tipResult.stdout, tipResult.stderr));
-  const baseReds = parseIds(combinedText(baseResult.stdout, baseResult.stderr));
+  const tipText = combinedText(tipResult.stdout, tipResult.stderr);
+  const baseText = combinedText(baseResult.stdout, baseResult.stderr);
+  const tipReds = parseIds(tipText);
+  const baseReds = parseIds(baseText);
   const newReds = multisetDiff(tipReds, baseReds);
+  const unnamed = [];
+  for (const sig of multisetDiff(crashSigs(tipText), crashSigs(baseText))) {
+    unnamed.push(sig.length > 80 ? sig.slice(0, 80) : sig);
+  }
+  const tipSum = summaryStats(tipText);
+  const baseSum = summaryStats(baseText);
+  if (tipSum.lines < baseSum.lines) unnamed.push("summary lines fewer");
+  if (tipSum.failed > baseSum.failed) unnamed.push("summary failed up");
   return {
     base: baseSha,
     base_rc: baseRc,
     tip_reds: tipReds,
     base_reds: baseReds,
     new_reds: newReds,
-    accepted: tipReds.length > 0 && baseRc === tipRc && newReds.length === 0,
+    accepted: tipReds.length > 0 && baseRc === tipRc && newReds.length === 0 && unnamed.length === 0,
+    unnamed,
   };
 }
 const commands = [];
@@ -7367,6 +7520,12 @@ NODE
       process.stdout.write(JSON.stringify(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).usage));
     ' "$AGY_PARSED")"
   fi
+  # Read the helper's own stderr line before bwrap teardown removes SANDBOX_TMP.
+  # A value inherited from the environment was cleared at init (AGY_PRINT_TIMED_OUT=0).
+  AGY_PRINT_TIMED_OUT=0
+  if [ -n "${AGY_STDERR:-}" ] && [ -r "$AGY_STDERR" ] && grep -q '^agy-stream-json.js: agy_print_timeout:' "$AGY_STDERR"; then
+    AGY_PRINT_TIMED_OUT=1
+  fi
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied
     sandbox_teardown
@@ -8685,6 +8844,23 @@ classify_outcome() {
       ' "${LOG:-}")" || AGENT_LAST_MESSAGE=""
     fi
   fi
+  # agy --print-timeout: the helper named the cut-off on its own stderr. This wins over
+  # question_suspected, engine_unavailable, network_failed and committed. A commit already
+  # captured stays in OUTCOME_COMMIT and the worktree stays; uncommitted edits stay dirty.
+  if [ "${AGY_PRINT_TIMED_OUT:-0}" = 1 ]; then
+    CLASSIFIED_ERROR="timeout"
+    if [ "$OUTCOME_STATUS" != "dirty" ]; then
+      OUTCOME_STATUS="failure"
+    fi
+    OUTCOME_EXIT=1
+    if [ "$OUTCOME_STATUS" = "dirty" ]; then
+      OUTCOME_ERR="agy print timeout; edits left uncommitted (agent exit $AGENT_EXIT); worktree kept"
+    elif [ -n "${OUTCOME_COMMIT:-}" ]; then
+      OUTCOME_ERR="agy print timeout; commit kept (agent exit $AGENT_EXIT); worktree kept"
+    else
+      OUTCOME_ERR="agy print timeout (agent exit $AGENT_EXIT); worktree kept"
+    fi
+  fi
   _emit_question_waiting_event || true
   # R1 retention record: every path that leaves the worktree on disk stamps its marker with
   # why and until when (residue.lease_hours, default 72 h) — repo-residue-sweep.js reap --auto
@@ -8850,7 +9026,7 @@ dispatch_detached_run() {
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR RUNNER_RESOLVED CURSOR_FAST PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
-      AGY_ENVELOPE AGY_STDERR AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
+      AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \
       PACKED_PROMPT_TEMP LEDGER RUN_ID STAGE RESULTS_DIR RESULT_FILE EXIT_FILE HEARTBEAT_SECS \
       STRICT_CONTRACT STRICT_CONTRACT_RESULT_FIELDS STRICT_UNIT_ID STRICT_CONTRACT_SHA STRICT_SPEC_SHA STRICT_GO STRICT_ENGINE_ASSURANCE CONSUMING_REPO_ROOT CONTRACT_FILE_SUPPLIED CONTRACT_FILE \

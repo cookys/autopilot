@@ -35,7 +35,7 @@ assert_eq() {
 
 assert_contains() {
   local name="$1" hay="$2" needle="$3"
-  if printf '%s' "$hay" | grep -qF "$needle"; then
+  if grep -qF "$needle" <<<"$hay"; then
     PASS=$((PASS + 1))
   else
     echo "FAIL [$name]: expected to contain '$needle', got: $hay" >&2
@@ -87,7 +87,7 @@ assert_contains "guard-non-pm-missing" "$OUT" '"permissionDecision":"deny"'
 
 # 2. Non-PM seat with open Fleet-Task -> allowed
 OUT="$(STUB_FLEET_MODE=open run_guard $'Engine: sonnet\nFleet-Task: 01M88GP63J9GTMXM23MNW5HSRK\nLane: autopilot\nDo work')"
-if printf '%s' "$OUT" | grep -qF '"permissionDecision":"deny"'; then
+if grep -qF '"permissionDecision":"deny"' <<<"$OUT"; then
   echo "FAIL [guard-open]: unexpectedly denied: $OUT" >&2
   FAIL=$((FAIL + 1))
 else
@@ -104,7 +104,7 @@ assert_contains "guard-closed" "$OUT" '"permissionDecision":"deny"'
 
 # 5. unavailable -> fail-open (allowed)
 OUT="$(STUB_FLEET_MODE=unavailable run_guard $'Engine: sonnet\nFleet-Task: 01M88GP63J9GTMXM23MNW5HSRK\nLane: autopilot\nDo work')"
-if printf '%s' "$OUT" | grep -qF '"permissionDecision":"deny"'; then
+if grep -qF '"permissionDecision":"deny"' <<<"$OUT"; then
   echo "FAIL [guard-unavailable]: unexpectedly denied: $OUT" >&2
   FAIL=$((FAIL + 1))
 else

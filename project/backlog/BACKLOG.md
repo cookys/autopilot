@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0573 -->
+<!-- next-id: BL-0579 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -168,32 +168,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: M
 - **Source**: sealbase acceptance runs cv1 and cv2, 2026-11-01
 - **Pointer**: project/backlog/four-suites-red-on-develop-base.md
-
-### 專案路徑解析的後續兩點
-- **Id**: BL-0367
-- **Status**: open
-- **Since**: 2026-11-01
-- **Origin**: self
-- **Problem**: 專案根目錄預設取目前所在目錄，在子目錄執行檢查會失敗而且訊息沒說用了哪個根；另有一個測試的讀取計數在走正規路徑時會漏算。
-- **Impact**: 使用者在子目錄執行會看到不明原因的失敗；漏算的計數讓測試可能假綠。
-- **Trigger**: next edit to graph-check, graduation or doc-drift-gate, or a report of a failure caused by running from a subdirectory
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: planpath acceptance, 3b39f9077, 2026-11-01
-- **Pointer**: project/backlog/planpath-follow-ups.md
-
-### 封存基準檢查在搬檔時太慢
-- **Id**: BL-0368
-- **Status**: open
-- **Since**: 2026-11-01
-- **Origin**: self
-- **Problem**: 封存基準的改寫檢查對每筆清單條目都重掃全部約四千六百筆，一次檢查要算約兩千一百萬次路徑對應；結果正確但很慢。
-- **Impact**: 搬檔階段每次跑檢查都要等很久。
-- **Trigger**: P1 file-move lane uses check-rewrite and finds it slow
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: sealbase review, 6b31d2a67, 2026-11-01
-- **Pointer**: project/backlog/seal-baseline-filledbymove-slow.md
 
 ### live pane 在來源沒變時仍顯示「資料過舊」
 - **Id**: BL-0365
@@ -1298,11 +1272,12 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Reply**: 2026-11-12 01M767WQ3R
 - **Problem**: The usage quota cache lives in memory-backed storage on purpose. A power cut or reboot clears it, and an account with no running session shows no quota until a session or timer writes again.
 - **Impact**: After a power cut the usage page shows no quota for idle accounts for hours, so pacing alerts and the page miss them.
-- **Trigger**: ready
-- **Trigger-Type**: ready
+- **Trigger**: 等 registry 建立（PM 01M8XEZ1AP 裁定，不開卡）
+- **Trigger-Type**: event
 - **Effort**: S
 - **Source**: hangar report after the 2026-11-12 power cut (fleet message 01M767AX)
 - **Pointer**: project/backlog/quota-cache-after-reboot.md
+- **Context**: 該主機無帳號 registry，設定 quota_probe_demand=registry 無作用。
 
 
 ### Stop hook 在最終回覆重列超過兩張未開未關的決策卡時警告
@@ -1312,8 +1287,8 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Origin**: owner
 - **Problem**: PM 每次回覆結尾都把整排待決卡再列一次。即時窗已經顯示待決卡，這份清單是重複的。助手最後一則回覆若列出超過兩張本輪既未開也未關的決策卡，Stop hook 應警告。
 - **Impact**: 操作員每則回覆都要重讀同一排卡，本輪真正新開或結掉的卡被淹沒。
-- **Trigger**: ready
-- **Trigger-Type**: ready
+- **Trigger**: 暫緩（PM 01M8XE5MJP）
+- **Trigger-Type**: event
 - **Effort**: S
 - **Source**: operator via PM 01M787BF, 2026-11-13
 - **Pointer**: none
@@ -2154,6 +2129,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: reviewer MUST-FIX 01M8MD4T416EAYN7VT6PVCC9KX 2026-11-30
 - **Pointer**: none
+- **Context**: 寬版以環境變數 AUTOPILOT_LIVE_V5=1 開啟（幾何以 209x49 實測）；程式在 mods/live/wide/decide.ts、tree.tsx；B120 只改 v7.4 frame，舊鍵為 p/n/s/y/x。
 
 ### 席位啟動時預載常用 deferred 工具（ToolSearch、fleet MCP），免每次手動載入
 - **Id**: BL-0539
@@ -2278,6 +2254,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: BL-0536 收尾 2026-12-03（585771ef5）
 - **Pointer**: none
+- **Context**: 有遮罩的寫入路徑是 scripts/lib/hippo.js；直接呼叫 hippo CLI 不經過它。
 
 ### parked: fleet-flow-verify（stage-graph 驗收腳本）未併
 - **Id**: BL-0553
@@ -2326,6 +2303,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PM 01M8WRDHAY
 - **Pointer**: none
+- **Context**: 62822c1a 併入後殘留：清單外崩潰（例 FATAL: database crashed）仍放行。PM 01M8X8SDYA 接受併入，本列保留開著。
 
 ### tip_verify：# 後綴紅例比對修正未經異質審查
 - **Id**: BL-0556
@@ -2401,6 +2379,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
 - **Pointer**: none
+- **Context**: 程式在 tools/release/export-public.js 的 canBeRegex（不認 throw 等起點）。
 
 ### 匯出掃描器漏掉前導零的大括號 Unicode 跳脫
 - **Id**: BL-0564
@@ -2439,6 +2418,95 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: fleet 01M8XE9KG5P4D36APHCGNJFEH0；codex gpt-6.1-terra 覆審
+- **Pointer**: none
+
+### tip_verify：影子模式「紅例名單以外非零一律擋」
+- **Id**: BL-0575
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8X8SDYAWJX2GBKXG46THVQR
+- **Reply**: none
+- **Problem**: 簽章比對放不掉清單外崩潰。要改成紅例名單以外的非零一律擋，先以影子模式量誤擋。
+- **Impact**: 清單外的新崩潰仍可能被當成基準既有紅而放行
+- **Trigger**: fix/tip-verify-baseline 併入後
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8X8SDYA
+- **Pointer**: none
+- **Context**: Related: BL-0555
+
+### 兩支測試依賴 /dev/shm
+- **Id**: BL-0573
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 兩支測試寫死共享記憶體目錄，沒有該目錄的主機會失敗。
+- **Impact**: 無共享記憶體目錄的主機上測試假紅
+- **Trigger**: 下次改到這兩支測試時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: 01M8XBZGNB447FWF4M59EDVHXT
+- **Pointer**: none
+- **Context**: hooks/dispatch-model-guard-mechanical-reroute.test.js:15、hooks/tests/event-attribution.test.sh:129。改 os.tmpdir 或無目錄時 skip；hooks 拒絕在系統暫存目錄快取。
+
+### viewer 與 roundtable 測試腳本刪不掉子目錄的 live 套件
+- **Id**: BL-0576
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 檢視器與圓桌兩支模組的測試腳本，只清掉第一層的即時面板測試，子目錄裡的測試會跟著一起跑。
+- **Impact**: 兩支腳本混跑 live 套件：耗時變長、通過數失真，live 的紅燈會被算成 viewer 或 roundtable 的紅燈。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: autopilot lane 2026-12-03
+- **Pointer**: none
+- **Context**: mods/viewer 與 mods/roundtable 的 run-tests.sh 只清 mods/live/*.test.ts，漏 pages/、wide/。改遞迴刪並加負向對照。
+
+### PATH 沒有 claude 時 mods 測試腳本只回 127、訊息不清
+- **Id**: BL-0577
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 沒有指定 Claude 執行檔、系統路徑上也找不到時，模組測試只回失敗碼，沒有說明缺的是什麼。
+- **Impact**: 看不出是環境缺 claude 還是 timeout 或包裝壞掉，要人工追查。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: autopilot lane 2026-12-03
+- **Pointer**: none
+- **Context**: mods/lib/real-claude-env.sh 退出碼 127。BL-0458 已加缺 claude 的訊息，本列很可能可結案。
+
+### 派工共用同一個 clone 時別席合併會誤標 boundary_rejected
+- **Id**: BL-0574
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 多個派工共用同一個 clone 時，別席在派工期間合併，會讓該輪看到不屬於自己的變動而被標成 boundary_rejected。
+- **Impact**: 正常的實作輪被誤判越界而作廢，要重派或人工覆核，浪費額度與時間。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: PM 01M8XDDZB0；autopilot lane 2026-12-03
+- **Pointer**: none
+- **Context**: 修法方向：派工不要共用同一個 clone，每次派工各用自己的 worktree 或 clone。
+
+### hooks/git/pre-push 串接整支 .githooks/pre-push
+- **Id**: BL-0578
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: pm--claude
+- **Report**: 01M8X8PCRHB6VDKMJ1V875DJBH
+- **Reply**: none
+- **Problem**: core.hooksPath=hooks/git 的 clone 只掛了 M6 一項；.githooks/pre-push 的 leak-guard、evidence-guard、layout-lint、backlog、inputs-landed、qc-gate 在該 clone 推送時不執行。
+- **Impact**: 這些閘在推送時沒有擋任何東西
+- **Trigger**: PM 裁定要啟用其餘 push 閘時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: M6 閘缺口修復 01M8WJNC9HFJMKEZF4E6GED5CQ
 - **Pointer**: none
 
 ### dispatch-gitconfig-containment 紅：四個環境變數未登記

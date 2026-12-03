@@ -173,11 +173,19 @@ git -C "$HREPO" init -q -b develop
 git -C "$HREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 printf 'Write a config. Use this token: %s\n' "$GHP" > "$TEST_TMP/hetero-leak.txt"
 rm -f "$SENTINEL"
+# Fleet-Task and the CN gate run before the scan. A clean shell has no open task,
+# so the rail used to die as missing Fleet-Task and the category never appeared.
+# probe-* is the documented bin-stub/caller exemption; this case is about the scan.
 HT_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
+  -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID -u AUTOPILOT_PARENT_RUN_ID \
+  -u AUTOPILOT_ROOT_RUN_ID \
+  AUTOPILOT_DISPATCH_ROLE=probe-outbound-secret-scan \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
   bash "$HETERO" --no-verify-tip --runner grok --model grok-test \
   --grok-bin "$HSTUB_DIR/grok" --prompt-file "$TEST_TMP/hetero-leak.txt" \
-  --branch hands/outbound-scan --context-window off 2>&1)"; HT_RC=$?
+  --branch hands/outbound-scan --context-window off \
+  --scaffold-tier off --skill-mode off 2>&1)"; HT_RC=$?
 assert_eq "2" "$HT_RC" "hetero: leaked token is precondition_failed (exit 2), no spawn"
 assert_file_absent "$SENTINEL" "hetero: stub runner never invoked"
 assert_contains "$HT_OUT" "outbound_secret: token_prefix" "hetero: reason names the category"

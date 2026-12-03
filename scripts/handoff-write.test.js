@@ -25,7 +25,7 @@ esac
   const repo = path.join(d, 'repo');
   fs.mkdirSync(repo);
   const g = (...a) => spawnSync('git', a, { cwd: repo, stdio: 'ignore' });
-  g('init', '-q'); g('-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
+  g('init', '-q'); g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
   fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');
   const env = { ...process.env, AUTOPILOT_HANDOFF_ROOT: path.join(d, 'root'), FLEET_BIN: stub, AUTOPILOT_SCRUB_HOSTS: 'fakebox' };
   const run = (extra = []) => spawnSync(process.execPath, [WRITER, '--seat', 'pm--claude', '--role', 'pm', '--cwd', repo, ...extra], { env, encoding: 'utf8' });

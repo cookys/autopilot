@@ -51,6 +51,7 @@ process.exit(1);
 JS
 chmod +x "$STUB/fleet"
 export STUB_DIR="$STUB" AUTOPILOT_FLEET_BIN="$STUB/fleet"
+export AUTOPILOT_ALLOW_SCRATCH_CARD=1   # scratch repo on purpose; the only fleet reachable is the stub
 export PATH="$STUB:$PATH" # a bare `fleet` is the stub too: this suite can never reach the real one
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 R="$TEST_TMP/repo"; mkdir -p "$R"; $GIT -C "$R" init -q; $GIT -C "$R" commit -q --allow-empty -m base

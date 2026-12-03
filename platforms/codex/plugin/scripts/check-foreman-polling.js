@@ -4,7 +4,7 @@
  *
  * A sub-orchestrator that waits on leaves with foreground sleep loops, cats leaf
  * `<session>/tasks/*.output` into its own context, or burns >40 Bash calls is
- * a red-line (revival.3d session 5ca9b104: opus foreman polling cost).
+ * a red-line (one observed session: opus foreman polling cost).
  *
  * Usage:
  *   node scripts/check-foreman-polling.js <transcript> [transcript...]

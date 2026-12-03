@@ -296,6 +296,8 @@ become `<n>s`, a value with a unit (`9m`, `900s`, `1h30m`) passes unchanged, any
 before agy runs. Note: in `dispatch-review.sh` a bare number still means milliseconds for the
 `anthropic-compatible` runner only; for agy it is seconds. Test: `hooks/tests/agy-print-timeout.test.sh`.
 
+When the timer fires, agy 1.5.23 still exits 0. The stream-json `result` event keeps `status: SUCCESS` and sets `finished_reason` to `print_timeout`; `response` may be empty or a partial text. `scripts/lib/agy-stream-json.js` treats that structured field (never the response prose) as a failure before the empty-response check: both the default parse and `--text-compat` exit 1 and write one stderr line beginning `agy-stream-json.js: agy_print_timeout:` (`--text-compat` still writes the partial text to stdout). `dispatch-hetero.sh` reads that line from the helper's stderr file (including under `--sandbox bwrap` and in the detached child). The outcome is `error_category: timeout` and an error string containing `agy print timeout`, with status `failure`, or `dirty` when uncommitted edits remain. A commit already captured stays in `commit` and the worktree is kept; the run is not `committed`, `question_suspected`, `engine_unavailable` or `network_failed`. A run whose stderr lacks that line is unchanged.
+
 ### agy prompt transport — stdin stream-json, argv wall removed, stdin wall fail-closed
 
 `agy -p <prompt>` puts the whole prompt in ONE argv string, and Linux caps a single argv string at
@@ -1078,8 +1080,8 @@ When codex has no quota, grok, kimi, glm and minimax review together in the Astr
 
 ```
 node scripts/review-jury.js run --pack <artifact.txt> --implementer-family <family> --seats grok --out <dir-team>      # team account
-node scripts/review-jury.js run --pack <artifact.txt> --implementer-family <family> --seats kimi,glm,minimax --out <dir-cookys>   # cookys account
-node scripts/review-jury.js merge --out <merged-dir> <dir-team> <dir-cookys>
+node scripts/review-jury.js run --pack <artifact.txt> --implementer-family <family> --seats kimi,glm,minimax --out <dir-other>   # other account
+node scripts/review-jury.js merge --out <merged-dir> <dir-team> <dir-other>
 ```
 
 `--pack` may be a single file, a review-pack directory or a `.tar`/`.tar.xz` (its `FILES.sha256` is mandatory and must list exactly the pack's files, a symlink or special file anywhere refuses the pack, a tar with an absolute or `..` member is refused before extraction, and a mismatch refuses the pack; `--diff` defaults to the one top-level `*.diff` or `*.patch`, `QUESTIONS.md` becomes the spec, other small text files become the context, 300 KB cap). `--seats` is optional (default all four; a seat this account cannot reach is `unavailable`, not a failure). The seat of the implementer's own family is dropped (family is fixed per seat; `--implementer-family` must be a known family id; `merge` refuses run dirs with different implementer families). When the pack's QUESTIONS.md has `Q<n>` lines each seat answers every question (`ANSWER Q<n> | conclusion=.. | basis=<file:line> | counterexample=..` inside FINDINGS); `merged.json` lists the answers per question and `missing_answers`, which never changes `round_valid`. Files left out of the context are listed as `skipped_files` and named on the first line of the context. Seats are blind to each other. `merged.json` holds the union of findings with every source seat, `qualified_seats` / `advisory_seats` (a seat with no qualified reviewer row is advisory and cannot block or release alone), and `round_valid` (>= 2 valid seats, else exit 1). `blocking_candidate` is a mark only: depth-0 verifies each one. Never run another account's seat with this account's credentials or HOME.

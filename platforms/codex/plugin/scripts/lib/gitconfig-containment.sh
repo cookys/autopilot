@@ -163,7 +163,7 @@ _gc_diff_keys() {
   fi
 }
 
-# BL-0479 allowlist (outside the repo, maintained by hangar; a worker cannot reach it). Path:
+# BL-0479 allowlist (outside the repo, maintained by the infra lane; a worker cannot reach it). Path:
 # $AUTOPILOT_GITCONFIG_ALLOWLIST, else ~/.config/autopilot/gitconfig-allowlist.tsv. One entry per line, TAB-separated:
 #   <repo path, realpath>  <key as `git config --list` prints it>  <sha16>
 # sha16 = first 16 hex of sha256 over the key's current values, each NUL-terminated:

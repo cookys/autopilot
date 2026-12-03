@@ -3,6 +3,7 @@
 # RED at 48aa19a3fdc8eb21ab3a1036dbc7a32a6a61e0ef: 87 passed, 4 failed — both-missing deny had no "Lane:", no three-line template, and did not name subagent-budget.
 # Test for dispatch-model-guard.js hook
 . "$(dirname "$0")/lib.sh"
+unset AUTOPILOT_FLEET_TASK   # this suite tests the Fleet-Task gate itself (lib.sh exports a fixture id)
 
 unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL CLAUDE_CODE_SUBAGENT_MODEL AUTOPILOT_CHAIR_FAMILY
 
@@ -381,7 +382,8 @@ COST_LIB="$(node -e '
   if (t.missingCostLine("Engine: sonnet\n", "sonnet")) process.exit(9);
   if (t.missingCostLine("Engine: haiku\n", "haiku")) process.exit(10);
   const hint = t.sessionStartBriefHeaderLine();
-  if (hint.length > 200 || !hint.includes("Cost:")) process.exit(11);
+  if (!hint.includes("\n") || !hint.includes("Cost:") || !hint.includes("Model-Reason:")) process.exit(11);
+  if (hint.split("\n").some((l) => l.length > 200)) process.exit(11);
   const suffix = t.headerDenialSuffix("Engine: opus\nRole: r\nLane: a\n", "opus", { engineBy: "self", laneBy: "other" });
   if (!suffix.includes(exp)) process.exit(12);
   const suffixHaiku = t.headerDenialSuffix("no header", "haiku", { engineBy: "self", laneBy: "other" });
@@ -392,6 +394,87 @@ COST_LIB_EC=$?
 assert_eq "$COST_LIB_EC" "0" "costLineFor table and session hint (exit ${COST_LIB_EC})"
 assert_eq "costlib_ok" "$COST_LIB" "costLineFor table wrote costlib_ok"
 assert_eq "Cost: 中價模型；機械性讀檔與搜尋可再派 haiku" "$COST_SONNET" "sonnet cost line text"
+
+# BL-0338: copy the SessionStart hint's field lines, fill placeholders, and run both hooks.
+# The old one-line " | " form stays denied, and fable without Model-Reason stays denied.
+node -e '
+  const fs = require("fs");
+  const t = require(process.argv[1]);
+  const hint = t.sessionStartBriefHeaderLine();
+  const cost = t.costLineFor("fable");
+  const fieldRe = /^(Engine|Role|Lane|Size|Used-by|Cost|Model-Reason|Stages):/;
+  const lines = hint.split(/\n/).map((l) => l.trim()).filter((l) => fieldRe.test(l));
+  if (!lines.some((l) => /^Engine:\s*<model>\s+\(intentional:\s*<why>\)/.test(l))) process.exit(3);
+  if (!lines.some((l) => l === "Model-Reason: <why>")) process.exit(4);
+  if (!lines.includes(cost)) process.exit(5);
+  const costAt = lines.indexOf(cost);
+  const reasonAt = lines.indexOf("Model-Reason: <why>");
+  if (costAt < 0 || costAt > 5 || reasonAt < 0 || reasonAt > 7) process.exit(6);
+  function fill(model) {
+    return lines.map((l) => l
+      .replaceAll("<model>", model)
+      .replaceAll("<why>", "hardest judgment only")
+      .replaceAll("<role>", "worker")
+      .replaceAll("<slug>", "alpha")
+      .replaceAll("<reason>", "gate check"))
+      .map((l) => {
+        if (l.startsWith("Size:") && l.includes("|")) return "Size: S";
+        if (l.startsWith("Used-by:") && l.includes("|")) return "Used-by: e2e";
+        return l;
+      }).join("\n") + "\nDo the work.";
+  }
+  const dir = process.argv[2];
+  fs.writeFileSync(dir + "/hint-sonnet.json", JSON.stringify({
+    tool_name: "Agent", tool_input: { model: "sonnet", prompt: fill("sonnet") },
+    hook_event_name: "PreToolUse", cwd: dir,
+  }));
+  fs.writeFileSync(dir + "/hint-fable.json", JSON.stringify({
+    tool_name: "Agent", tool_input: { model: "fable", prompt: fill("fable") },
+    hook_event_name: "PreToolUse", cwd: dir,
+  }));
+  const noReason = fill("fable").split("\n").filter((l) => !l.startsWith("Model-Reason:")).join("\n");
+  fs.writeFileSync(dir + "/hint-fable-noreason.json", JSON.stringify({
+    tool_name: "Agent", tool_input: { model: "fable", prompt: noReason },
+    hook_event_name: "PreToolUse", cwd: dir,
+  }));
+  const oldLine = [
+    "Engine: fable (intentional: hardest judgment only)",
+    "Role: worker",
+    "Lane: alpha",
+    "Size: S",
+    "Used-by: e2e",
+    cost,
+    "Model-Reason: hardest judgment only",
+  ].join(" | ") + "\nDo the work.";
+  fs.writeFileSync(dir + "/hint-old-oneline.json", JSON.stringify({
+    tool_name: "Agent", tool_input: { model: "fable", prompt: oldLine },
+    hook_event_name: "PreToolUse", cwd: dir,
+  }));
+' "$REPO_ROOT/hooks/lib/brief-header-template.js" "$TEST_TMP"
+assert_eq "$?" "0" "hint template names intentional Engine, Model-Reason, and the exact Cost line inside the windows"
+
+run_hook dispatch-model-guard.js "$(cat "$TEST_TMP/hint-sonnet.json")"
+assert_eq 0 "$__RUN_EXIT" "hint-sonnet-guard-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hint-sonnet guard allows the filled template"
+run_hook subagent-budget.js "$(cat "$TEST_TMP/hint-sonnet.json")"
+assert_eq 0 "$__RUN_EXIT" "hint-sonnet-budget-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hint-sonnet budget allows the filled template"
+
+run_hook dispatch-model-guard.js "$(cat "$TEST_TMP/hint-fable.json")"
+assert_eq 0 "$__RUN_EXIT" "hint-fable-guard-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hint-fable guard allows the filled template"
+run_hook subagent-budget.js "$(cat "$TEST_TMP/hint-fable.json")"
+assert_eq 0 "$__RUN_EXIT" "hint-fable-budget-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hint-fable budget allows the filled template"
+
+run_hook dispatch-model-guard.js "$(cat "$TEST_TMP/hint-old-oneline.json")"
+assert_eq 0 "$__RUN_EXIT" "hint-old-oneline-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "old one-line | form is still denied"
+
+run_hook dispatch-model-guard.js "$(cat "$TEST_TMP/hint-fable-noreason.json")"
+assert_eq 0 "$__RUN_EXIT" "hint-fable-noreason-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "fable without Model-Reason is still denied"
+assert_contains "$__RUN_STDOUT" "Model-Reason:" "fable without Model-Reason names the missing line"
 
 # opus brief without Cost → deny, reason contains the exact line.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: worker\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -575,6 +658,8 @@ printf 'ref: refs/heads/main\n' > "$NON_PM_REPO/.git/HEAD"
 printf '{"schema":"autopilot.console/1","mode":"program"}\n' > "$PM_REPO/.claude/console.json"
 
 unset AUTOPILOT_DISPATCH_ROLE
+# Harness exports these; either one bypasses the Fleet-Task gate the cases below measure.
+unset AUTOPILOT_PARENT_RUN_ID AUTOPILOT_FLEET_TASK
 FLEET_STUB_OPEN="$TEST_TMP/fleet-open"
 FLEET_STUB_DONE="$TEST_TMP/fleet-done"
 FLEET_STUB_NF="$TEST_TMP/fleet-nf"

@@ -1,6 +1,7 @@
 {
   "gate": "m6-merge-gate",
   "repo": "autopilot",
+  "plan_registered_repos": ["autopilot"],
   "config_file": "scripts/lib/managed-paths.json",
   "managed": ["hooks/", "scripts/"],
   "non_managed_patterns": ["(^|/)tests?/", "\\.test\\.(js|sh)$", "(^|/)fixtures/"],

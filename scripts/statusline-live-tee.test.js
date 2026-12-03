@@ -1,8 +1,9 @@
 /**
  * Tests for scripts/statusline-live-tee.js — the live-file writer for hosts without codeforge.
  * The load-bearing test is end-to-end: a status-line tick through the tee, then the real
- * context-budget hook on a ~160k transcript. Without the tee that hook fires T2 on a 1M
- * session (the inference path assumes 200K until usage passes 200K); with it, it must not.
+ * context-budget hook on a ~160k transcript. Without the tee the window is unknown.
+ * With it, ca674ded0 makes T2 = compaction point x 0.85 (850k on 1M), so 159k is T1
+ * and 860k is T2 against the real 1M window.
  * Run: node --test scripts/statusline-live-tee.test.js
  */
 
@@ -67,21 +68,24 @@ function runHook(stdinObj, liveDir) {
   });
 }
 
-function transcriptAt(tokens) {
+function transcriptAt(tokens, timestamp) {
   const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tee-t-')), 't.jsonl');
-  fs.writeFileSync(p, JSON.stringify({
+  const row = {
     type: 'assistant',
     message: { role: 'assistant', usage: {
       input_tokens: 10, cache_read_input_tokens: tokens - 1_000, cache_creation_input_tokens: 990, output_tokens: 5,
     } },
-  }) + '\n');
+  };
+  // A row with no timestamp is ignored once a live tick exists (context-budget.js trusts
+  // the live total unless the transcript row has a parseable timestamp).
+  if (timestamp) row.timestamp = timestamp;
+  fs.writeFileSync(p, JSON.stringify(row) + '\n');
   return p;
 }
 
-// Tiers are absolute since 59c471ca (T2 = 150k whatever the window), so 159k is a T2 on a 1M window too;
-// what the tee changes is that the decision is made against the real window (a directive T2, exit 2) instead of
-// an unknown one (an advisory T2, exit 0).
-test('end-to-end: 1M session at ~160k ⇒ advisory T2 without the tee, T2 against the real 1M window after one tee tick', () => {
+// ca674ded0: T2 = compaction point x 0.85 (850k on a 1M window). 159k is T1 once the tee
+// names that window; 860k is past the cap and exits 2. Without the tee the window stays unknown.
+test('end-to-end: 1M session at ~160k is T1 after one tee tick; 860k is T2 against the real window', () => {
   const liveDir = shmTmp('tee-e2e-');
   const sid = 'tee-e2e-sid';
   const t = transcriptAt(159_000);
@@ -97,9 +101,17 @@ test('end-to-end: 1M session at ~160k ⇒ advisory T2 without the tee, T2 agains
   assert.strictEqual(tee.status, 0, tee.stderr);
 
   const after = runHook({ transcript_path: t, session_id: sid }, liveDir);
-  assert.strictEqual(after.status, 2, `absolute T2 at 159k on a known window; stderr=${after.stderr}`);
+  assert.strictEqual(after.status, 0, `159k is T1 on a 1M window; stderr=${after.stderr}`);
+  assert.match(after.stderr, /Context budget T1/);
   assert.match(after.stderr, /~1000k window \(statusline\)/, 'the decision must be made against the real 1M window');
   assert.doesNotMatch(after.stderr, /context window is unknown/);
+
+  const over = runHook({
+    transcript_path: transcriptAt(860_000, new Date(Date.now() + 60_000).toISOString()),
+    session_id: sid,
+  }, liveDir);
+  assert.strictEqual(over.status, 2, `860k is T2 on the 1M window; stderr=${over.stderr}`);
+  assert.match(over.stderr, /~1000k window \(statusline\)/);
 });
 
 test('end-to-end: a real 200K window at ~160k still gets T2 through the tee', () => {

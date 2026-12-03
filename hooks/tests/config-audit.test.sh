@@ -61,7 +61,13 @@ check_rule bad_value 250000 "{$V1,\"context_budget\":{\"mode\":\"of\"}}"
 check_rule bad_type 250000 "{$V1,\"update_check\":\"yes\"}"
 check_rule unreadable 250000 '{not json'
 check_rule t1_not_below_t2 250000 "{$V1,\"context_budget\":{\"t1\":200000,\"t2\":150000}}"
-check_rule t2_gap_over_window 250000 "{$V1,\"context_budget\":{\"t2\":300000}}"
+# 887f7ae92: t2_gap_over_window reads only env AUTOPILOT_CONTEXT_BUDGET_T2 (a config-file t2 is superseded).
+export AUTOPILOT_CONTEXT_BUDGET_T2=300000
+check_rule t2_gap_over_window 250000 "{$V1}"
+unset AUTOPILOT_CONTEXT_BUDGET_T2
+set_window 250000; cfg "{$V1,\"context_budget\":{\"t2\":300000}}"
+case " $(rules_of "$LIBDIR") " in *" t2_gap_over_window "*) fail "config-file t2 alone must not report t2_gap_over_window (887f7ae92)";; esac
+echo "ok config-file t2 alone: no t2_gap_over_window"
 check_rule no_autocompact_window "" "{$V1}"
 set_window ""; cfg "{$V1}"
 OUT="$(node "$LIBDIR/config-audit.js" --config "$TEST_TMP/cfg.json")"

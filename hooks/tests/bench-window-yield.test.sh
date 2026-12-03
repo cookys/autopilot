@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Yield to fleet lock strix-bench-window before dispatch or the suite runner.
+. "$(dirname "$0")/lib.sh"
+
+unset CLAUDE_CODE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_PID TMUX_PANE
+unset AUTOPILOT_TEST_SNAPSHOT_ROOT
+
+SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
+RUNNER="$REPO_ROOT/hooks/tests/run.sh"
+LOG="$TEST_TMP/fleet-argv.log"
+STATE="$TEST_TMP/lock-state.json"
+MODE="$TEST_TMP/fleet-mode"
+: >"$LOG"
+printf '%s\n' 'ok' >"$MODE"
+
+STUB="$TEST_TMP/fleet-stub"
+cat >"$STUB" <<'EOF'
+#!/usr/bin/env bash
+log="${BENCH_STUB_LOG:?}"
+mode="${BENCH_STUB_MODE:?}"
+state="${BENCH_STUB_STATE:?}"
+printf '%s\n' "$*" >>"$log"
+if [ "$*" = "lock list --json" ]; then
+  if [ "$(cat "$mode")" = "fail" ]; then
+    echo "stub query failed" >&2
+    exit 3
+  fi
+  cat "$state"
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$STUB"
+export BENCH_STUB_LOG="$LOG" BENCH_STUB_MODE="$MODE" BENCH_STUB_STATE="$STATE"
+export FLEET_BIN="$STUB" AUTOPILOT_FLEET_BIN="$STUB"
+export AUTOPILOT_BENCH_WINDOW_POLL_S=1
+
+held_json() {
+  printf '%s\n' '{"name":"strix-bench-window","holder":"x","member":null,"expires_at":"2026-12-04T20:33:39.081Z","state":"ACTIVE","mine":false}'
+}
+expired_json() {
+  printf '%s\n' '{"name":"strix-bench-window","holder":"x","member":null,"expires_at":"2026-12-04T20:33:39.081Z","state":"EXPIRED","mine":false}'
+}
+
+# --- claim held, then released: --wait-bench-window ---
+held_json >"$STATE"
+out="$TEST_TMP/wait.out"
+err="$TEST_TMP/wait.err"
+export AUTOPILOT_BENCH_WINDOW_MAX_S=20
+bash "$SCRIPT" --wait-bench-window >"$out" 2>"$err" &
+pid=$!
+seen=0
+for _ in 1 2 3 4 5 6 7 8; do
+  if grep -q 'waiting on strix-bench-window' "$err" 2>/dev/null; then seen=1; break; fi
+  if ! kill -0 "$pid" 2>/dev/null; then break; fi
+  sleep 1
+done
+assert_eq "$seen" 1 "wait-bench-window stays waiting while the claim is ACTIVE"
+assert_eq "$(wc -c <"$out" | tr -d ' ')" 0 "wait-bench-window writes nothing to stdout while held"
+expired_json >"$STATE"
+wait "$pid"
+rc=$?
+assert_eq "$rc" 0 "wait-bench-window exits 0 after release"
+assert_contains "$(cat "$err")" "released; continuing" "resume line after release"
+assert_eq "$(wc -c <"$out" | tr -d ' ')" 0 "wait-bench-window never writes stdout"
+
+# --- same hold blocks a real dispatch until release; precondition JSON only after ---
+held_json >"$STATE"
+dout="$TEST_TMP/disp.out"
+derr="$TEST_TMP/disp.err"
+bash "$SCRIPT" --no-verify-tip --verify-cmd true >"$dout" 2>"$derr" &
+dpid=$!
+dseen=0
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if grep -q 'waiting on strix-bench-window' "$derr" 2>/dev/null; then dseen=1; break; fi
+  if ! kill -0 "$dpid" 2>/dev/null; then break; fi
+  sleep 1
+done
+assert_eq "$dseen" 1 "dispatch stays waiting while the claim is ACTIVE"
+assert_not_contains "$(cat "$dout" 2>/dev/null || true)" "precondition_failed" "no precondition JSON while held"
+kill -0 "$dpid" 2>/dev/null
+assert_eq "$?" 0 "dispatch process still running while held"
+expired_json >"$STATE"
+wait "$dpid"
+drc=$?
+assert_eq "$drc" 2 "dispatch reaches the post-parse precondition after release"
+assert_contains "$(cat "$dout")" "precondition_failed" "precondition JSON appears after release"
+assert_contains "$(cat "$derr")" "released; continuing" "dispatch prints a resume line"
+
+# --- EXPIRED passes immediately and prints nothing ---
+expired_json >"$STATE"
+eout="$TEST_TMP/exp.out"
+eerr="$TEST_TMP/exp.err"
+bash "$SCRIPT" --wait-bench-window >"$eout" 2>"$eerr"
+assert_eq "$?" 0 "EXPIRED is not held"
+assert_eq "$(wc -c <"$eout" | tr -d ' ')" 0 "EXPIRED writes no stdout"
+assert_eq "$(wc -c <"$eerr" | tr -d ' ')" 0 "EXPIRED writes no stderr"
+
+# --- missing fleet binary: one hint, continue ---
+export AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-fleet" FLEET_BIN="$TEST_TMP/no-such-fleet"
+mout="$TEST_TMP/miss.out"
+merr="$TEST_TMP/miss.err"
+bash "$SCRIPT" --wait-bench-window >"$mout" 2>"$merr"
+assert_eq "$?" 0 "missing fleet binary fails open"
+assert_eq "$(grep -c . "$merr")" 1 "missing fleet binary prints one hint line"
+assert_contains "$(cat "$merr")" "fleet binary unavailable" "missing-binary hint"
+assert_eq "$(wc -c <"$mout" | tr -d ' ')" 0 "missing binary writes no stdout"
+export FLEET_BIN="$STUB" AUTOPILOT_FLEET_BIN="$STUB"
+
+# --- failing query: one hint, continue ---
+printf '%s\n' fail >"$MODE"
+fout="$TEST_TMP/fail.out"
+ferr="$TEST_TMP/fail.err"
+bash "$SCRIPT" --wait-bench-window >"$fout" 2>"$ferr"
+assert_eq "$?" 0 "failing lock query fails open"
+assert_eq "$(grep -c . "$ferr")" 1 "failing query prints one hint line"
+assert_contains "$(cat "$ferr")" "fleet lock query failed" "failing-query hint"
+assert_eq "$(wc -c <"$fout" | tr -d ' ')" 0 "failing query writes no stdout"
+printf '%s\n' ok >"$MODE"
+
+# --- still held at max: exit 75 ---
+held_json >"$STATE"
+export AUTOPILOT_BENCH_WINDOW_MAX_S=0
+tout="$TEST_TMP/max.out"
+terr="$TEST_TMP/max.err"
+bash "$SCRIPT" --wait-bench-window >"$tout" 2>"$terr"
+assert_eq "$?" 75 "still held at max exits 75"
+assert_contains "$(cat "$terr")" "still held" "max-wait error on stderr"
+assert_eq "$(wc -c <"$tout" | tr -d ' ')" 0 "max-wait writes no stdout"
+export AUTOPILOT_BENCH_WINDOW_MAX_S=20
+
+# --- stub log never acquire or release ---
+assert_not_contains "$(cat "$LOG")" "acquire" "stub log has no acquire"
+assert_not_contains "$(cat "$LOG")" "release" "stub log has no release"
+
+# --- suite runner exits 75 before any test when the claim is held ---
+held_json >"$STATE"
+export AUTOPILOT_BENCH_WINDOW_MAX_S=0
+unset AUTOPILOT_TEST_SNAPSHOT_ROOT
+sout="$TEST_TMP/suite.out"
+serr="$TEST_TMP/suite.err"
+bash "$RUNNER" '___bench_window_yield_matches_nothing___' >"$sout" 2>"$serr"
+assert_eq "$?" 75 "suite runner exits 75 while the bench window is held"
+assert_not_contains "$(cat "$sout")" "L1 unit tests" "suite runner starts no tests while held"
+assert_not_contains "$(cat "$LOG")" "acquire" "suite path never acquires the lock"
+assert_not_contains "$(cat "$LOG")" "release" "suite path never releases the lock"
+
+finalize_test

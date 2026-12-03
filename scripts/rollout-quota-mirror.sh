@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rollout-quota-mirror.sh — per-OS-account quota-mirror rollout (hangar runs it
+# rollout-quota-mirror.sh — per-OS-account quota-mirror rollout (the infra lane runs it
 # over ssh as that account). It never ssh-es. It never runs `codeforge install`.
 #
 #   scripts/rollout-quota-mirror.sh [--inventory]
@@ -38,7 +38,7 @@
 # No snapshot file contents are printed.
 # Exit 0 when verdict is ok or nothing_applicable and codeforge is on PATH.
 # Exit 3 for other verdicts, or when codeforge is missing. For codeforge missing
-# or no_snapshot, stderr names the reason and the command hangar should run:
+# or no_snapshot, stderr names the reason and the command the infra lane should run:
 #   codeforge install --all
 #
 # --apply backs up existing quota-mirror.service/.timer to <file>.bak.<epoch>

@@ -2,7 +2,7 @@
 'use strict';
 // build-check-lane-bundle.js — pack `data-class-policy.js check-lane` and everything it requires into ONE
 // self-contained .js file (policy, routing table lanes and endpoint example embedded) for hosts that have no
-// autopilot checkout (hangar CHECK_LANE_CMD, fleet task 01M8QKJEM9). Prints "<out> sha256=<hex>".
+// autopilot checkout (infra CHECK_LANE_CMD). Prints "<out> sha256=<hex>".
 // usage: node scripts/build-check-lane-bundle.js [--out FILE]
 // Deploy: `node FILE --lane L --engine E [--model M] [--endpoint EP] [--data-class transcript]`; the
 // bundle's argv is the same as `data-class-policy.js check-lane`, so "check-lane" is implied.

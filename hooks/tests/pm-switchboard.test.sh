@@ -7,6 +7,12 @@
 
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID AUTOPILOT_CHILD_SESSION_ID
 unset AUTOPILOT_PM_SWITCHBOARD AUTOPILOT_PM_INBOX_ADAPTER AUTOPILOT_FLEET_REPO
+# The fleet adapter prefers an `inbox-cli` on PATH (a real one reads the real fleet): drop every PATH dir that has it,
+# keeping node reachable through a node-only dir.
+NODE_ONLY="$TEST_TMP/node-only"; mkdir -p "$NODE_ONLY"; ln -s "$(command -v node)" "$NODE_ONLY/node"
+_p="$NODE_ONLY"; IFS=: read -r -a _dirs <<< "$PATH"
+for _d in "${_dirs[@]}"; do [ -x "$_d/inbox-cli" ] || _p="$_p:$_d"; done
+export PATH="$_p"; unset _p _d _dirs
 unset AUTOPILOT_PM_INBOX_MEMBER AUTOPILOT_PM_ACCEPT_CMD AUTOPILOT_PM_TASK_SHOW_CMD
 unset AUTOPILOT_PM_SWITCHBOARD_FALLBACK AUTOPILOT_PM_LEAK_STATUS_FILE AUTOPILOT_PM_AUTO_ACCEPT
 

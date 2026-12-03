@@ -593,6 +593,11 @@ function run() {
             let dirty = false;
             if (st && st.landFire) { delete st.landFire; st.lastT2Context = 0; st.lastT3Context = 0; dirty = true; } // step throttle restarts too: a still-high ctx fires again at once
             if (st && st.freshAt && source === 'resume') { delete st.freshAt; dirty = true; }
+            // Same grace as context-budget FRESH_GRACE_MS: a leftover state file is not a new conversation until restamped.
+            if ((source === 'startup' || source === 'clear') && st && !(Date.now() - st.freshAt < 30 * 60 * 1000)) {
+              st.freshAt = Date.now();
+              dirty = true;
+            }
             if (dirty) fs.writeFileSync(sf, JSON.stringify(st));
           } finally { if (rel) { try { rel(); } catch { /* ignore */ } } }
         }

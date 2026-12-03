@@ -2228,12 +2228,18 @@ assert_contains "$OUT" '"model": "gemini-4-hydrogen-low"' \
 assert_not_contains "$OUT" 'carbon' "the agy default never names carbon"
 
 # --- runners without their own default (e.g. pi) must be told; codex/grok/agy/opencode default (impl-defaults.test.sh) ---
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/nomodel-pi --prompt-file "$PROMPT" \
+# a12f926b4: the CN gate judges runner pi by endpoint ${PI_RPC_PROVIDER:-minimax}. A non-minimax
+# fixture provider reaches the --model precondition; the default endpoint is refused first.
+OUT="$(cd "$SBX" && PI_RPC_PROVIDER=pi-fixture-provider "$SCRIPT" --no-verify-tip --branch feat/nomodel-pi --prompt-file "$PROMPT" \
   --runner pi --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "non-agy runner without --model exit code"
 assert_contains "$OUT" '"status": "precondition_failed"' "non-agy default refusal is a precondition"
 assert_contains "$OUT" "--model is required for runner 'pi'" \
   "the refusal names the runner and says --model is required"
+OUT="$(cd "$SBX" && env -u PI_RPC_PROVIDER "$SCRIPT" --no-verify-tip --branch feat/nomodel-pi-default-endpoint --prompt-file "$PROMPT" \
+  --runner pi --pin-reason "test fixture" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "pi without PI_RPC_PROVIDER is barred before the --model check ($OUT)"
+assert_contains "$OUT" "cn_model_dispatch_barred" "pi default endpoint (minimax) is cn_model_dispatch_barred"
 
 # (The old agy argv-payload ceiling refusal is gone: agy takes the prompt on stdin. Large-prompt
 # delivery is covered by agy-stdin-transport.test.sh.)
@@ -3249,7 +3255,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AU
   "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
   --run-id ht-prog-none --branch feat/ht-prog-none --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-none.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero no-task run exits 0"
-assert_file_absent "$HT_FLEET_LOG" "hetero no-task writes no progress line"
+assert_not_contains "$(cat "$HT_FLEET_LOG" 2>/dev/null)" "task " "hetero no-task writes no progress line"
 
 # (c) Fail-soft: FLEET_BIN exit 3 does not alter stdout JSON or exit code
 OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$HT_FLEET_EXIT3" AUTOPILOT_UPSTREAM_TASK_ID="$HT_TASK_ID" \

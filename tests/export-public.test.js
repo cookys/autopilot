@@ -286,6 +286,26 @@ test('a fully commented shell source line is ignored', () => {
   assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.sh')));
 });
 
+test('a line comment inside a template interpolation ends at CR, U+2028 and U+2029', () => {
+  const cases = [
+    ['cr.js', '\r'],
+    ['ls.js', '\u2028'],
+    ['ps.js', '\u2029'],
+  ];
+  for (const [name, eol] of cases) {
+    const { root, repo } = fixture();
+    commitExtra(repo, {
+      'skills/a/a.test.js': 'x',
+      [`skills/a/${name}`]: 'const s = `${ 1 // c' + eol + " + require('./a.test.js') }`;\n",
+    });
+    const target = path.join(root, 'out');
+    const r = run([target, '--write', '--repo', repo]);
+    assert.equal(r.code, 1, name + '\n' + r.out + r.err);
+    assert.match(r.err, new RegExp(`skills/a/${name.replace(/\./g, '\\.')} -> skills/a/a\\.test\\.js`));
+    assert.ok(!fs.existsSync(target), name);
+  }
+});
+
 test('a require inside a template interpolation aborts, including nested braces and templates', () => {
   const { root, repo } = fixture();
   commitExtra(repo, {
@@ -358,6 +378,19 @@ test('a redirection glued to a bare source path does not hide the reference', ()
   assert.match(r.err, /skills\/a\/in\.sh -> skills\/a\/a\.test\.sh/);
 });
 
+test('a braced unicode escape with leading zeros still names an excluded test file', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/zeros.js': "require('./\\u{0000061}.test.js');\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err + r.out, /skills\/a\/zeros\.js -> skills\/a\/a\.test\.js/);
+  assert.ok(!fs.existsSync(target));
+});
+
 test('private qualification tools are not exported and Markdown mentions say so', () => {
   const { root, repo } = fixture();
   const priv = ['engine-qualify.js', 'engine-qualify.sh', 'qualification-review-provider.js',
@@ -376,4 +409,40 @@ test('private qualification tools are not exported and Markdown mentions say so'
     'run `node scripts/engine-qualify.js x` then qualification-sweep.sh（不公開：engine-qualify.js、qualification-sweep.sh）\nkeep.js only\n');
   // hash-pinned skill text is copied byte for byte
   assert.equal(fs.readFileSync(path.join(target, 'skills/dev-flow/SKILL.md'), 'utf8'), 'run engine-qualify.js\n');
+});
+
+test('a regex after throw and other expression-start keywords is not scanned as code', () => {
+  const { root, repo } = fixture();
+  const re = "/require('.\\/a.test.js')/";
+  const extra = { 'skills/a/a.test.js': 'x' };
+  for (const kw of ['throw', 'typeof', 'void', 'delete', 'case', 'else', 'do', 'in', 'instanceof', 'new']) {
+    extra[`skills/a/kw-${kw}.js`] = `${kw} ${re};\n`;
+  }
+  commitExtra(repo, extra);
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /dangling references: 0\n/);
+});
+
+test('division after a property named like a keyword does not hide a require', () => {
+  const { root, repo } = fixture();
+  const req = "require('./a.test.js')";
+  const files = {
+    'skills/a/a.test.js': 'x',
+    'skills/a/prop.js': `const v = o.throw / ${req} / 2;\n`,
+    'skills/a/dot-space.js': `const v = o. throw / ${req} / 2;\n`,
+    'skills/a/dot-nl.js': `const v = o.\nthrow / ${req} / 2;\n`,
+    'skills/a/await-id.js': `var await = 4; await / ${req} / 2;\n`,
+    'skills/a/yield-id.js': `var yield = 4; yield / ${req} / 2;\n`,
+    'skills/a/unicode-id.js': `const v = πthrow / ${req} / 2;\n`,
+    'skills/a/private-in.js': `const v = this.#in / ${req} / 2;\n`,
+    'skills/a/brace-escape.js': `const v = foo\\u{61}throw / ${req} / 2;\n`,
+  };
+  commitExtra(repo, files);
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  const reported = r.out + r.err;
+  assert.notEqual(r.code, 0, reported);
+  for (const name of ['prop.js', 'dot-space.js', 'dot-nl.js', 'await-id.js', 'yield-id.js', 'unicode-id.js', 'private-in.js', 'brace-escape.js']) {
+    assert.match(reported, new RegExp(`broken reference \\(test file\\): skills/a/${name} -> `));
+  }
 });

@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "kimi-clean-*",
+   "kind": "scratch",
+   "owner": "scripts/kimi-clean-dispatch.js",
+   "retention_days": 1,
+   "reason": "Gate sandbox and send repo for one clean-room dispatch; removed in a finally block."
+  },
+  {
    "pattern": "grok-live-probe-*",
    "kind": "scratch",
    "owner": "scripts/lib/grok-live-probe.js",
@@ -963,13 +970,6 @@
    "owner": "scripts/lib/decision-recall-embed.js",
    "retention_days": 14,
    "reason": "embedding 向量快取(sha256(text)[0:16]→1024 維),0600+tmp+rename,3000 條上限;可完全再生,刪除只損快取命中。"
-  },
-  {
-   "pattern": "kimi-clean-*",
-   "kind": "scratch",
-   "owner": "scripts/kimi-clean-dispatch.js",
-   "retention_days": 1,
-   "reason": "Stage directory for one kimi clean dispatch; the function's finally removes it."
   },
   {
    "pattern": "subagent-refill-*",

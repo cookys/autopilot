@@ -68,7 +68,7 @@ agy_resolve_model_alias() {
 
 # agy_effort_clamp <effort> — agy 1.1.26 REQUIRES `--effort` for gemini-3.8-flash ("--model
 # gemini-3.8-flash requires --effort (available: low, medium, high)", found 2026-09-05 by the
-# provider-readiness live probe on hangar-bridge). The rail vocabulary is low|medium|high|xhigh|max;
+# provider-readiness live probe on a bridge repo). The rail vocabulary is low|medium|high|xhigh|max;
 # agy's is low|medium|high, so xhigh/max fold to high. Always prints a valid value.
 agy_effort_clamp() {
   case "${1:-}" in

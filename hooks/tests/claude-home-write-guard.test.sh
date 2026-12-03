@@ -7,6 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/runtime" AUTOPILOT_CLAUDE_HOME_ROOTS="$tmp/home" AUTOPILOT_FLEET_BIN="$tmp/fleet"
 unset AUTOPILOT_CLAUDE_HOME_EXCEPTION CLAUDE_PROJECT_DIR
+export AUTOPILOT_ACCOUNTS_DIR="$tmp/accounts"
 own="$HOME/.claude/projects/-tmp-test-project"
 mkdir -p "$own/memory" "$XDG_RUNTIME_DIR" "$tmp/work"
 : > "$own/s.jsonl"
@@ -84,7 +85,7 @@ checkbash allow "echo 'see $HOME/.claude/settings.json for details'"   # quoted 
 checkbash allow "printf '%s\\n' \"edit $HOME/.claude/settings.json by hand\""
 printf 'echo hi > %s\n' "$O" > "$tmp/work/ok.sh"
 checkbash allow "bash $tmp/work/ok.sh"
-# shell script FILE that only NAMES the config dir (read-only mask / comment) while writing elsewhere: it runs (dispatch-hetero.sh shape)
+# shell script FILE that only NAMES the config dir (read-only mask / comment) while writing elsewhere: it runs (hetero rail shape)
 printf '# the config dir is masked read-only\nARGV+=(--ro-bind /dev/null "$HOME/.claude")\necho hi > %s\n' "$O" > "$tmp/work/mask.sh"
 checkbash allow "bash $tmp/work/mask.sh"
 checkbash allow "AUTOPILOT_FLEET_TASK=x timeout 3300 bash $tmp/work/mask.sh --runner agy"
@@ -99,7 +100,7 @@ checkbash allow "bash $tmp/work/cm.sh"
 printf "# it's a comment\necho x > %s\n" "$S" > "$tmp/work/cm2.sh"
 checkbash deny "bash $tmp/work/cm2.sh"                # a real write after a comment is still caught
 checkbash deny "echo x > $S # comment does not hide it"
-# a trailing `-` after a script path is that script's own argument, not a stdin script body (dispatch-hetero.sh: node lib/x.js append --from-result -)
+# a trailing `-` after a script path is that script's own argument, not a stdin script body (hetero rail: node lib/x.js append --from-result -)
 printf 'echo x > %s\nprintf "%%s" "$j" | node "$D/lib/u.js" append --from-result - --role r\n' "$O" > "$tmp/work/dash.sh"
 printf 'echo "keep $HOME/.claude read-only"\n' >> "$tmp/work/dash.sh"
 checkbash allow "bash $tmp/work/dash.sh"

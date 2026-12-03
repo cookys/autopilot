@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- New opt-in hook `plan-gap-hint` (PostToolUse/Bash): after a `git commit` it surfaces a plan-gap hint as advisory context; never blocks.
+- suite-baseline (BL-0392, no version bump): `run-all` reruns a red serial-listed suite once, alone, and prints the same `flaky-under-parallel:` / `red-in-both-runs:` lines a pool suite already prints (the stderr counters include those reruns). A green serial suite is unchanged. Recipe success waits in `hooks/bash-launch-guard.test.js` scale with `AUTOPILOT_TEST_TIMING_FACTOR` from a 15s base; the negative waiter that shares `WAIT` stays at `--timeout 4`.
 - live mod：修正 hooks module 載入失敗（`bandCache` 等收 `$` 的 helper 改為 function declaration）；中文窄列問句清單不再顯示英文 `no answer`。
 - 刪除 `scripts/switchboard-quality.js` 與其測試（PM 裁定；Fleet 01M8TEEHNNTM73AAJ3YZYZ738C）；pm-auto-clear-resume 計畫表頭註明 Phase 3 已停。
 - 待辦清理：對過 develop 歷史後，已完成列歸檔。

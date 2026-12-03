@@ -1,0 +1,5 @@
+#!/bin/sh
+# autopilot: only the M6 new-mechanism gate (PM ruling 01M8X8PCRH). The other .githooks/pre-push gates are not chained here.
+r=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+[ -r "$r/.githooks/lib/m6-pre-push.sh" ] || exit 0
+exec bash "$r/.githooks/lib/m6-pre-push.sh" "$@"

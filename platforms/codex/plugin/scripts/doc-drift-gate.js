@@ -532,6 +532,7 @@ function main(argv) {
   out += "========================================\n";
   if (failed > 0) {
     out += `${failed} check(s) FAILED\n`;
+    out += `repository root: ${AUDIT_ROOT} (--repo-root overrides it)\n`;
     process.stdout.write(out);
     process.exit(1);
   }

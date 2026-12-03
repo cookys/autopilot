@@ -36,7 +36,7 @@
 //        Writes <out>/seats/<seat>.json (dispatch-review's stdout; plus an answers[] field in question mode), <out>/run.json
 //        (what happened to each seat) and <out>/merged.json.
 //        Never borrows another account's credentials or HOME: a seat this account cannot reach is
-//        run by the account that can (grok in team, kimi/glm/minimax in cookys) and merged later.
+//        run by the account that can (grok in team, kimi/glm/minimax in another account) and merged later.
 // merge  Reads one or more run dirs (they may come from different accounts, moved by fleet blob),
 //        writes <out>/merged.json: union of findings, per-seat state, round_valid. Run dirs whose implementer_family differ are
 //        refused (rc 2); a seat whose own family equals it is excluded_family and never counts as valid.

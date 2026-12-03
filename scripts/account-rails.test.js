@@ -302,8 +302,10 @@ function claudeChildren(marker, binDir) {
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /**
- * Runs `timeout [flags] 3 <cmd>` against a hanging claude and returns the claude processes still alive 6 s later (they are killed
+ * Runs `timeout [flags] <seconds> <cmd>` against a hanging claude and returns the claude processes still alive 6 s later (they are killed
  * by pid afterwards). tool: path of the timeout binary. deaf: the claude double ignores SIGTERM.
+ * The rail must actually start the double before the outer timeout fires. Author now spends about 4s
+ * on the Fleet-Task and CN gates, so 3s killed the rail first and the cleanup case proved nothing.
  */
 function orphanRun(tool, flags, kind, deaf, legacy, forkExtra) {
   const fx = makeFixture({ aliases: [{ alias: 'a' }] });
@@ -340,7 +342,7 @@ function orphanRun(tool, flags, kind, deaf, legacy, forkExtra) {
       cmd = ['bash', path.join(REPO, 'scripts', 'dispatch-review.sh'), '--runner', 'claude-native', '--model', 'haiku', '--diff-file', diff, '--bin', path.join(fx.shim.binDir, 'claude'), '--timeout', '120s'];
     }
     const t0 = Date.now();
-    const r = spawnSync(tool, [...flags, '3', ...cmd], { env, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL', stdio: 'ignore' });
+    const r = spawnSync(tool, [...flags, '12', ...cmd], { env, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL', stdio: 'ignore' });
     assert.ok(Date.now() - t0 < 29000, 'the outer timeout did not return (the wrapper never exited)');
     // the claude double was really started (a registry-present run) before the signal
     assert.ok(fx.shim.calls().length >= 1 || fs.existsSync(started), 'the claude double was never started: the case proves nothing');

@@ -1278,4 +1278,44 @@ done
 hk_commit 'see $HOME/x /home/<user>/x <private-ip> 192.0.2.10'
 assert_eq "$?" "0" "hooks/git pre-commit lets the listed placeholders through"
 
+# ── pre-merge-commit: a merge that adds a credential-shaped literal is refused; a clean merge passes ──
+MG="$TEST_TMP/lgmerge"
+git init -q -b main "$MG"
+git -C "$MG" config commit.gpgsign false
+git -C "$MG" config autopilot.testIdentityGate off
+mkdir -p "$MG/.githooks" "$MG/scripts/lib" "$MG/hooks/_shared" "$MG/src"
+cp "$REPO_ROOT/.githooks/pre-merge-commit" "$MG/.githooks/pre-merge-commit"
+chmod +x "$MG/.githooks/pre-merge-commit"
+cp "$REPO_ROOT/scripts/leak-guard.js" "$MG/scripts/leak-guard.js"
+cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$MG/scripts/lib/personal-data-patterns.js"
+cp "$REPO_ROOT/hooks/_shared/secret-patterns.js" "$MG/hooks/_shared/secret-patterns.js"
+printf '{"version":1,"entries":[]}\n' > "$MG/scripts/leak-guard-registry.json"
+printf 'process.exit(0);\n' > "$MG/scripts/check-backlog-single-writer.js"
+git -C "$MG" config core.hooksPath "$MG/.githooks"
+echo "clean base" > "$MG/src/a.txt"
+git -C "$MG" add src/a.txt
+git -C "$MG" commit -q --no-verify -m "base"
+git -C "$MG" checkout -q -b leak-side
+printf 'token %s\n' "$SK" > "$MG/src/secret.txt"
+git -C "$MG" add src/secret.txt
+git -C "$MG" commit -q --no-verify -m "add credential-shaped literal"
+git -C "$MG" checkout -q main
+echo "advance main" >> "$MG/src/a.txt"
+git -C "$MG" add src/a.txt
+git -C "$MG" commit -q --no-verify -m "advance main"
+MG_BEFORE="$(git -C "$MG" rev-parse HEAD)"
+MG_OUT="$(git -C "$MG" merge --no-ff -m "merge leak-side" leak-side 2>&1 < /dev/null)"; MG_RC=$?
+assert_eq "$MG_RC" "1" "pre-merge-commit refuses git merge --no-ff that adds a credential-shaped literal"
+assert_contains "$MG_OUT" "leak-guard failed" "pre-merge-commit names leak-guard on a credential merge"
+assert_eq "$(git -C "$MG" rev-parse HEAD)" "$MG_BEFORE" "refused merge does not advance HEAD"
+git -C "$MG" merge --abort 2>/dev/null || git -C "$MG" reset --hard -q "$MG_BEFORE"
+git -C "$MG" checkout -q -b clean-side
+echo "plain note" > "$MG/src/ok.txt"
+git -C "$MG" add src/ok.txt
+git -C "$MG" commit -q --no-verify -m "clean side"
+git -C "$MG" checkout -q main
+MG_OK_OUT="$(git -C "$MG" merge --no-ff -m "merge clean-side" clean-side 2>&1 < /dev/null)"; MG_OK_RC=$?
+assert_eq "$MG_OK_RC" "0" "pre-merge-commit allows a clean git merge --no-ff ($MG_OK_OUT)"
+assert_contains "$(cat "$REPO_ROOT/.githooks/pre-merge-commit")" "leak-guard.js --staged" "wiring: pre-merge-commit runs leak-guard --staged"
+
 finalize_test

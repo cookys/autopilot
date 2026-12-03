@@ -302,7 +302,7 @@ function validateCampaignJournalLease(row, currentLease) {
   }
 }
 
-// v2.36.6 (cuda revival.3d QUIET-a). Resolve what a Mission claim's campaign looks like in
+// v2.36.6 (a game project QUIET-a). Resolve what a Mission claim's campaign looks like in
 // THIS ledger, for `mission withdraw`:
 //   { kind: 'direct', campaign_id }              — intake rows keyed by the claim's own id
 //                                                  (legacy/v1 claims: the ledger id IS the claim id)

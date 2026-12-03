@@ -885,7 +885,7 @@ assert_contains "$INSTALL_DRY_OUT" "$REPO_ROOT/scripts/runner-smoke.js" "--insta
 assert_contains "$INSTALL_DRY_OUT" "test/canary/ops" "--install-timer --dry-run substitutes @FLEET_ADDRESS@"
 assert_contains "$INSTALL_DRY_OUT" "Environment=PATH=%h/.local/bin:%h/.grok/bin:/usr/local/bin:/usr/bin:/bin" "rendered service includes ~/.local/bin PATH"
 assert_contains "$INSTALL_DRY_OUT" "systemctl --user enable --now runner-smoke.timer" "--install-timer prints systemctl --user instructions"
-if printf '%s' "$INSTALL_DRY_OUT" | grep -qE '@[A-Z0-9_]+@'; then
+if grep -qE '@[A-Z0-9_]+@' <<<"$INSTALL_DRY_OUT"; then
   assert_eq "found" "none" "--install-timer --dry-run leaves no @...@ placeholders"
 else
   assert_eq "none" "none" "--install-timer --dry-run leaves no @...@ placeholders"

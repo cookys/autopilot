@@ -573,6 +573,11 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
   if [ -n "$_pace_pick" ]; then
     { IFS= read -r _FG_RUNNER; IFS= read -r _FG_ENGINE; IFS= read -r _FG_ENDPOINT; IFS= read -r _ps_full; IFS= read -r _FG_PACE_CHOICE_JSON; } <<< "$_pace_pick"
     _FG_EFFORT=high
+    if [ -n "${_ps_full:-}" ]; then
+      _ps_effort="$(node -e 'let o; try { o=JSON.parse(process.argv[1]); } catch { process.exit(0); } if (o && typeof o.effort === "string" && o.effort) process.stdout.write(o.effort);' "$_ps_full" 2>/dev/null || true)"
+      [ -n "${_ps_effort:-}" ] && _FG_EFFORT="$_ps_effort"
+      unset _ps_effort
+    fi
     return 0
   fi
 
@@ -992,7 +997,7 @@ timeout_to_ms() {
 # (→ export ANTHROPIC_BASE_URL/AUTH_TOKEN). When absent, every existing caller is
 # byte-identical. resolve-endpoint.sh emits only the token's env NAME; the value is read
 # via ${!name} (cc-shim, set +x) or by the JS from --token-env — never printed here. ---
-EP_URL=""; EP_TOKEN_ENV=""
+EP_URL=""; EP_TOKEN_ENV=""; EP_TRANSPORT=""
 ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-}"; ANTHROPIC_TOKEN_ENV=""; TIMEOUT_MS=""
 if [[ -n "$ENDPOINT" ]]; then
   case "$RUNNER" in
@@ -1005,6 +1010,7 @@ if [[ -n "$ENDPOINT" ]]; then
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
   EP_URL="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   EP_TOKEN_ENV="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
+  EP_TRANSPORT="$(printf '%s' "$_ep_json" | sed -n 's/.*"transport_security":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — a ready endpoint with an unparseable base_url
   # must NOT silently fall through to the raw-env base-url/token path below (R6).
   { [[ -n "$EP_URL" ]] && [[ -n "$EP_TOKEN_ENV" ]]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
@@ -1083,6 +1089,7 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
                 ENDPOINT="${_FG_ENDPOINT:-}"
                 EP_URL=""
                 EP_TOKEN_ENV=""
+                EP_TRANSPORT=""
                 ANTHROPIC_BASE_URL=""
                 ANTHROPIC_TOKEN_ENV=""
                 unset ANTHROPIC_AUTH_TOKEN
@@ -1091,6 +1098,7 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
                   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
                   EP_URL="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
                   EP_TOKEN_ENV="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
+                  EP_TRANSPORT="$(printf '%s' "$_ep_json" | sed -n 's/.*"transport_security":"\([^"]*\)".*/\1/p')"
                   { [[ -n "$EP_URL" ]] && [[ -n "$EP_TOKEN_ENV" ]]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
                   if [[ "$RUNNER" = "cc-shim" ]]; then
                     set +x
@@ -2267,7 +2275,7 @@ elif [[ "$RUNNER" = "cursor" ]]; then
   PARSE_INPUT="$CURSOR_OUT"
 elif [[ "$RUNNER" = "kimi" ]]; then
   _kimi_stop="$(node "$_REVIEW_SELF_DIR/lib/kimi-local-stop.js" check 2>&1)" || die_precondition "$_kimi_stop"
-  # Kimi Code CLI (Moonshot) — Revival review seat for kimi-code/k3 (user 2026-07-28).
+  # Kimi Code CLI (Moonshot) — review seat for kimi-code/k3 (user 2026-07-28).
   # Binary: `kimi` from PATH (typical: ~/.kimi-code/bin/kimi). Model alias e.g. kimi-code/k3.
   # READ-ONLY posture (best-effort): scratch cwd; prompt via -p from PROMPT_FILE; no --auto/--plan
   # (those cannot combine with -p). Enforced timeout; FAIL-CLOSED before parser on non-zero.
@@ -2718,7 +2726,15 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
   if [ -n "$CLAUDE_EFFORT_ARG" ]; then
     ANTHROPIC_ARGS+=(--effort "$CLAUDE_EFFORT_ARG")
   fi
-  AUTOPILOT_FLEET_TASK_ENDPOINT="${ENDPOINT:-}" node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
+  # Resolved class is the fail-closed stand-in when AUTOPILOT_ENDPOINT_<NAME>_URL is not
+  # in this process (the resolver loaded it from the endpoints file and did not export it).
+  # Only plaintext_private is forwarded; the JS still re-checks the private-range literal.
+  _REVIEW_RESOLVED_TRANSPORT=""
+  [ "${EP_TRANSPORT:-}" = "plaintext_private" ] && _REVIEW_RESOLVED_TRANSPORT="plaintext_private"
+  AUTOPILOT_FLEET_TASK_ENDPOINT="${ENDPOINT:-}" \
+    AUTOPILOT_REVIEW_RESOLVED_BASE_URL="${EP_URL:-}" \
+    AUTOPILOT_REVIEW_RESOLVED_TRANSPORT="$_REVIEW_RESOLVED_TRANSPORT" \
+    node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
   ANTHROPIC_RC=$?
   if [ "$ANTHROPIC_RC" -ne 0 ]; then
     printf '\n[dispatch-review: anthropic-compatible transport exited non-zero (rc=%s) — partial output NOT parsed]\n' \

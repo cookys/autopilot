@@ -62,6 +62,30 @@
       "note": "console v5 wide band (mods/live/wide); 1 turns it on at >= 200 columns, default off while the 209-column suites pin the v7.4 frame."
     },
     {
+      "name": "AUTOPILOT_REVIEW_RESOLVED_BASE_URL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-anthropic-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_RESOLVED_TRANSPORT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-anthropic-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_RESUME_STOP",
       "kind": "env",
       "audience": "internal",
@@ -2221,6 +2245,22 @@
       "type": "string"
     },
     {
+      "name": "m6.plan_repo",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "m6",
+      "default": null,
+      "readers": [
+        "scripts/lib/new-mechanism-gate.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_PLAN_REPO"
+      ],
+      "summary": "Local clone of the plan repo used by the M6 merge gate when the Plan trailer prefix is not this repo. The directory name must match the prefix (pm also matches pm-fleet). Empty or non-string means unset.",
+      "type": "string"
+    },
+    {
       "name": "residue.archive_branch_days",
       "kind": "config_key",
       "audience": "user",
@@ -2928,6 +2968,32 @@
       "doc": null,
       "relates": [],
       "note": "Multiplier suites apply to upper-bound timing assertions. run.sh --parallel N and affected-suites --jobs N default it to N for pooled suites and 1 for the serial part; a value already in the environment wins."
+    },
+    {
+      "name": "AUTOPILOT_BENCH_WINDOW_MAX_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "3000",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Longest dispatch-hetero waits for a bench window to clear, in seconds. A non-number falls back to the default."
+    },
+    {
+      "name": "AUTOPILOT_BENCH_WINDOW_POLL_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "15",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds between bench window checks in dispatch-hetero. A non-number falls back to the default."
     },
     {
       "name": "AUTOPILOT_GATEWAY_TOKEN_DIR",
@@ -10223,7 +10289,9 @@
         "scripts/lib/new-mechanism-gate.js"
       ],
       "doc": null,
-      "relates": []
+      "relates": [
+        "m6.plan_repo"
+      ]
     },
     {
       "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",

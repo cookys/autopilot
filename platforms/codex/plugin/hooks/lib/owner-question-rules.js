@@ -107,6 +107,10 @@ const ROLE_SPLIT_WORK = /我起草|提方案|由我維護|是我在維護|我在
 const RULE_OWNERSHIP = /[是由][你您](?:指定|制定|訂|定)的/;
 const RULE_CONSEQUENCE = /等於(?:改|換|動)[你您]的/;
 const BARE_DECIDE_TAIL = /^要[你您]決定[。.！]?$/;
+// A clause that reports an operator step as already done ("操作員已登入一次", "登入步驟已完成") names the step
+// but asks nothing; "請 / 還要 / 尚未 / 等" in the same clause keeps it an ask. Applies to operator-step only.
+const DONE_STATEMENT = /已(?:經)?(?:登入|完成|做完|處理|執行|操作|換)|(?:步驟|流程|登入)已|[完做]完了/;
+const STILL_ASKS = /請|還(?:要|需|沒|未)|尚未|等/;
 function explainsOwnerRule(sentence, clause) {
   return RULE_OWNERSHIP.test(sentence) && RULE_CONSEQUENCE.test(sentence) && BARE_DECIDE_TAIL.test(clause.trim());
 }
@@ -325,7 +329,9 @@ function findHits(text) {
       if (NEGATED.test(clause)) continue;
       if (explainsOwnerRule(s, clause)) continue;
       if (explainsReminderRule(s, clause)) continue;
+      const doneStatement = DONE_STATEMENT.test(clause) && !STILL_ASKS.test(clause);
       for (const [kind, patterns] of Object.entries(HIT_PATTERNS)) {
+        if (kind === 'operator-step' && doneStatement) continue;
         if (patterns.some((re) => re.test(clause))) classes.add(kind);
       }
       if (BARE_PAIBAN.test(clause) && !habitualPastRole(s)) classes.add('question');

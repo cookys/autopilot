@@ -95,6 +95,17 @@ live 驗收（M6 後、PM go 後）：canary 一席換版，對該席在沙箱�
 - ref 欄位名稱猜錯：P0 先探針，欄位未確認不寫 P1 樣本 4。
 - hook 本身沒在跑（evidence-discipline 舊傷）：P5 的 live 反向探針就是為此，違反一次確認被擋。
 
+## 6.5 第 2 輪審查後補充（寫入實作 brief，逐字傳給各席）
+- 樣本 2：`close-dangling-guard` 只在結案態 done 觸發（accepted 與 progress 不觸發）；MCP 欄位先正規化 `result ?? status`、`content ?? text`；Bash 要看 heredoc 本文，本文由變數或命令替換組成時視為讀不到而擋並提示改字面；先剝掉否定句（無後續、無需後續、沒有下一步、no follow-up、no next step）再比對關鍵字；`accept` 路徑讀被 accept 單的結案文字（show），同一判斷。
+- 樣本 3：cancel 的任何處置去向（successor、done_elsewhere、obsolete）若 note 另含 `併入 <id>`，該 id 一律驗證；`併入` 比對限定在 `併入 <26 碼>` 與 `merge into <26 碼>`，不吃一般 git merge 用語。
+- 樣本 1：`pm-ask.js close --evidence` 的證據要有「晚於 ask 時間」的可重導成品：`<repo>@<sha>`（`git -C <repo> show` 的提交時間不早於 ask）或 fleet 單／訊息（show 的建立時間不早於 ask）；路徑與 URL 只在與 ask 時間可比對時收。§5 增一條反向：以早於 ask 的舊 sha 關閉 → 擋。
+- 樣本 6：`落地: pm-only:<理由>` 只在 `lane:` 欄位缺席（非 lane 規則）時收；有 `lane:` 的規則不收此出口。
+- 樣本 5：waiting 的合法觸發源 = typed waiting_on 指向會自己觸發的事件（`task:`／`card:`／`msg:`）或有未來的 next_evidence_due；`external:`／`resource:` 這類必須有 next_evidence_due；`wait_untyped` 在欄位滿足不變式或離開 waiting 前持續 RED，既有的處置（延長、換手）不得單獨放行；P3 附兩次呼叫的回歸（缺 due → 補 typed 但仍缺 due → 仍擋）。
+- 誤擋面：dispatch 回執、單純 `git merge` 敘述、操作員或資源等待，皆需正向夾具證明放行。
+- 探針：on-pass 不設 `AUTOPILOT_<GATE>`、不設 config 選擇（證明預設開，含 pm-terminal-call-guard、askpm-log、askpm-remind）；off-pass 設 `=off` 並讀回稽核列；清環境後需補設沙箱 PM 身分與 `AUTOPILOT_LANE_REPO_MAP`；`g6-fleet-probe.js` 以假 `FLEET_BIN` 執行。
+- 補漏：§3 檔表加入 `scripts/g6-fleet-probe.js`、`scripts/g6-fleet-probe.test.js`、`hooks/lib/bash-lexer.js`、`hooks/lib/bash-lexer.test.js`；P1 含把 pm-terminal-call-guard 內嵌 lexer 換成共用檔；所有 `node --test` 加 `--test-concurrency=2`；P5 驗收加 `check-claude-md-inventory.js`；`lane_repo_map` 登記 config-keys.json 並在 canary 於 PM 席配置、做一次 live 樣本 6 探針。
+- §8 移除條件修正：fleet 的 origin 巡邏只涵蓋有單的 ask；沒有對應單的操作員來話仍由本 repo 的 ask 逾時來源擋，該來源保留到 fleet 端獨立消費 ask 並通過同一反向探針才移除；`close-dangling-guard` 隨 #2 writer 驗證上線一併移除。
+
 ## 7. Out of scope
 fleet 側 writer 與 hub 巡邏（只開單，見 §8）；改 PM 的 memory 機制；任何 hash chain／帳本；hosted CI；實作本身（本階段只交計畫）。
 
@@ -105,4 +116,6 @@ fleet 側 writer 與 hub 巡邏（只開單，見 §8）；改 PM 的 memory 機
 無需 Board 回答；P0 探針回來若欄位名稱與計畫不符，依探針修 P1，不另問。
 
 ## Review log
+- G1（2026-12-04）CONDITIONAL，10 條候選阻擋，全採納並修正（0d4cd3dd6）。
+- G2 CONDITIONAL，終態 generation_cap_requires_depth_0_adjudication：astra 3 條非阻擋；carbon 4 條候選阻擋（R1 樣本 2/3 通道、R2 樣本 1/6 自述出口、R5 誤擋面、R4 探針預設開與環境），內容已寫入 §6.5，未跑 repair-recheck，待 PM 裁定。
 - R0: author sonnet（planner），2026-12-04。manifest 與 rubric 見 `project/plans/evidence/2026-12-04-g6-leak-gates/`。

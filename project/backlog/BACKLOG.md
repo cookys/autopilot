@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0563 -->
+<!-- next-id: BL-0564 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2834,3 +2834,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
 - **Pointer**: none
 - **Context**: 修法：plan repo 依 trailer 的 <repo>: 前綴解析。反向樣本：--mech-gate --plan-repo-root /srv/git/pm-fleet.git，Plan 指 autopilot sha 128ecbd18
+
+### subagent-refill 並行 stop 可能覆蓋新結果
+- **Id**: BL-0563
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 並行 SubagentStop 時，較舊的缺額計算可蓋掉較新的無缺額結果。
+- **Impact**: 父席可能多開一條子代理
+- **Trigger**: 下次改 subagent-refill.js 時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
+- **Pointer**: none
+- **Context**: 修法：每 session 讀寫加鎖或 compare-and-swap，附反向測試。PM 01M8XAS9GF 接受先上

@@ -332,7 +332,13 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
   if (withStore && decideFeed.cards() !== null) {
     const ids = decide.map(c => c.id)
     if (cursorCardId !== null && ids.indexOf(cursorCardId) >= 0) decideLocal = { ...decideLocal, cursor: followCard(ids, cursorCardId, decideLocal.cursor) }
-    else cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
+    else {
+      if (cursorCardId !== null) {
+        decideLocal = { ...decideLocal, textMode: false, textBuf: '', opt: NO_NAV.opt, armed: false, detailOffset: 0 }
+        noteArmed = false
+      }
+      cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
+    }
   }
   const pmErr = pmFeed.error()
   const decErr = decideFeed.error()
@@ -2230,6 +2236,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const nowMs = await $.clock.now()
       const st = await read($, DECIDE)
       const v74 = await v74CtxOf($, true)
+      if (k.kind === 'text_save' && !decideLocal.textMode) return
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
       const compactCollapsed = decideMaxRows < DECIDE_COMPACT_MAX_ROWS && decideLocal.compactExpanded !== true
@@ -2243,9 +2250,10 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       }
       const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, t: tr, nowMs, v74 }
       const prevStyle = decideLocal.style ?? 'D'
+      const cursorAtReduce = decideLocal.cursor
       const r = decideReduce({ ...st, ...decideLocal }, k, ctx, nowMs)
       decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded }
-      if (v74.decide !== null && decideLocal.cursor !== cursorBefore) {
+      if (v74.decide !== null && decideLocal.cursor !== cursorAtReduce) {
         const anchored = v74.decide[decideLocal.cursor]
         cursorCardId = anchored === undefined ? null : anchored.id
       }

@@ -37,6 +37,9 @@ async function host($: any, on: any, maxRows = 34) {
   on('session.end', () => ({ sessionId: 'keep-state' }))
   on('command.register', (_: any, e: any) => ({ value: { command: e.name } }))
   on('ui.invalidate', () => ({ value: undefined }))
+  const gate = { held: false, frames: 0 } // held: state writes are swallowed, so nothing redraws a mounted band
+  on('state.set', (_: any, e: any, next: any) => (gate.held ? { value: undefined } : next(e)))
+  on('ui.render', { component: 'AbovePrompt' }, () => { gate.frames++; return { type: 'engine', ref: 0 } })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.focus', () => ({ value: undefined }))
   on('ui.scroll', () => ({ value: undefined }))
@@ -47,7 +50,6 @@ async function host($: any, on: any, maxRows = 34) {
     const ok = e.argv.includes('decision')
     return { value: { exitCode: ok ? 0 : 1, stdout: ok ? JSON.stringify({ cards: ids.map(card) }) : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'engine', ref: 0 }))
 
   await $.session.start({ surface: 'terminal', cwd: root })
   await clock.advance(5000)
@@ -84,7 +86,8 @@ async function host($: any, on: any, maxRows = 34) {
   const restart = async () => { await tick(); await drop(); await $.session.end({ reason: 'exit' }); await $.session.start({ surface: 'terminal', cwd: root }); await tick() }
   const close = async () => { await drop(); await $.session.end({ reason: 'exit' }) }
   await draw()
-  return { ids, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
+  const mounted = async () => { await draw(); return band }
+  return { ids, mounted, gate, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
 }
 
 // tab 2 (待決, not 'now'), cursor on card 3
@@ -193,5 +196,60 @@ test('keep-state: repaints keep the scroll position', async ($, on) => {
   await h.key('j')
   for (let i = 0; i < 6; i++) { await h.tick(); await h.draw() }
   expect(await h.shown()).toMatch(/↑ 還有 2 列/)
+  await h.close()
+})
+
+// A's unsent draft belongs to A: when A is answered elsewhere the cursor lands on a neighbour, which must not inherit it
+async function typingOnCard2(h: Awaited<ReturnType<typeof host>>) {
+  await h.key('2')
+  await h.key('j')
+  await h.key('m')
+  await h.type('only for keep-2')
+  expect(await h.noteValue(), 'typed').toBe('only for keep-2')
+}
+const answerElsewhere = async (h: Awaited<ReturnType<typeof host>>) => { h.ids.splice(h.ids.indexOf('keep-2'), 1); await h.tick(31_000); await h.tick() }
+const noDraft = async (h: Awaited<ReturnType<typeof host>>) => {
+  expect(await h.noteValue()).toBeUndefined()
+  const shown = await h.shown()
+  expect(shown).toContain('Question for keep-3?')
+  expect(shown).not.toContain('only for keep-2')
+}
+
+test('keep-state: a draft whose card was answered elsewhere does not move to the neighbour', async ($, on) => {
+  const h = await host($, on)
+  await typingOnCard2(h)
+  await answerElsewhere(h)
+  await noDraft(h)
+  await h.close()
+})
+
+test('keep-state: a draft whose card was answered before a reload does not move to the neighbour', async ($, on) => {
+  const h = await host($, on)
+  await typingOnCard2(h)
+  await h.tick()
+  h.ids.splice(h.ids.indexOf('keep-2'), 1)
+  await h.tick(31_000)
+  await h.reload()
+  await noDraft(h)
+  await h.close()
+})
+
+test('keep-state: previous before the repaint that shows an inserted card stays where it went', async ($, on) => {
+  const h = await host($, on)
+  await onCard3(h)
+  const band = await h.mounted()
+  const prev = walk(await band.drawn()).find(n => n.type === 'Button' && n.props?.hotkey === 'k')
+  h.gate.held = true
+  h.ids.unshift('keep-0')
+  const frames = h.gate.frames
+  await h.tick(31_000)
+  await h.tick()
+  expect(h.gate.frames - frames, 'FRAMES').toBe(0)
+  await band.press({ key: prev.props.key })
+  await h.tick(50)
+  h.gate.held = false
+  const shown = await h.shown()
+  expect(shown.match(/卡 #\d+ \/ \d+/)?.[0]).toBe('卡 #03 / 4')
+  expect(shown).toContain('Question for keep-2?')
   await h.close()
 })

@@ -1676,7 +1676,8 @@ async function commonDirAt($: EngineInterface, start: string, onUnread?: () => v
     const gitText = await readText($, gitFile)
     if (gitText !== null) {
       const gitdir = gitdirOfGitFile(gitText, dir)
-      if (gitdir === null) return null
+      // a .git file that names no gitdir (malformed, caught mid-write): unread, not "no repo"
+      if (gitdir === null) { onUnread?.(); return null }
       const cd = gitdir + '/commondir'
       const cdText = await readText($, cd)
       // commondir present but unreadable: do not guess the gitdir or strip worktrees/.

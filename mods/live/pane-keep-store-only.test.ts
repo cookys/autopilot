@@ -266,3 +266,28 @@ test('linked worktree: the HEAD probe under a .git file (ENOTDIR) is absent, so 
   expect(await h.shown()).toContain('Question for store-only?')
   await h.close()
 })
+
+test('malformed .git file: draft on a store-only card survives after recovery', async ($, on) => {
+  const h = await host($, on)
+  const root = '/fixture/keep-state'
+  // Null scope identity forces commonDirAt; the marker names no repo_root, so there is no fallback.
+  const runs = '/fixture/live/runs/0123456789abcdef--root-1.json'
+  const env = JSON.parse(h.files[runs])
+  env.scope.repo_identity = null
+  h.files[runs] = JSON.stringify(env)
+  await h.tick(); await h.tick()
+  await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.key('m'); await h.type('store draft')
+  expect(await h.noteValue(), 'typed').toBe('store draft')
+  const head = h.files[root + '/.git/HEAD']
+  delete h.files[root + '/.git/HEAD']
+  h.files[root + '/.git'] = 'gitd' // caught mid-write
+  await h.tick(); await h.draw(); await h.tick()
+  await h.draw()
+  delete h.files[root + '/.git']
+  h.files[root + '/.git/HEAD'] = head
+  await h.tick(); await h.draw()
+  expect(await h.shown()).toContain('Question for store-only?')
+  expect(await h.noteValue(), 'draft after recovery').toBe('store draft')
+  await h.close()
+})

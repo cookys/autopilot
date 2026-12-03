@@ -185,13 +185,24 @@ function stripHeredocs(command) {
   return command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\n|$)/g, (m) => m.slice(0, m.indexOf('\n')));
 }
 
-// Drop shell comments: an unquoted `#` that starts a word, up to the end of the line.
-function stripComments(command) {
+// What the read-back checks look at: commands only. One pass drops shell comments (an unquoted `#` that starts a
+// word) and heredoc bodies, so a `<<X` written in a comment opens nothing and a body never changes quote state.
+function commandText(command) {
   let out = '';
+  let heredoc = null;
   let quote = null;
   let wordStart = true;
   for (let i = 0; i < command.length; i += 1) {
     const c = command[i];
+    if (c === '<' && command[i - 1] !== '<' && !heredoc) {
+      const m = /^<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(command.slice(i, i + 200));
+      if (m) heredoc = m[2];
+    }
+    if (c === '\n' && heredoc) {
+      const end = new RegExp(`\\n[ \\t]*${heredoc}(?=\\n|$)`).exec(command.slice(i));
+      heredoc = null;
+      if (end) { i += end.index + end[0].length - 1; continue; }
+    }
     if (c === '\\' && quote !== "'") {
       out += c + (command[i + 1] || '');
       if (command[i + 1] !== '\n') wordStart = false;
@@ -210,11 +221,6 @@ function stripComments(command) {
     out += c;
   }
   return out;
-}
-
-// What the read-back checks look at: commands only, no heredoc bodies, no comments.
-function commandText(command) {
-  return stripComments(stripHeredocs(command));
 }
 
 function scan(command, ctx, found) {

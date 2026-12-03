@@ -467,3 +467,14 @@ test('a diverted subshell, or a case inside a substitution, is refused', () => {
     assert.ok(passed(r), `${cmd}: ${r.stderr}`);
   }
 });
+
+test('a heredoc token inside a comment does not hide the next lines', () => {
+  const rb = `node scripts/pm-task-readback.js ${A}`;
+  for (const cmd of [`# <<EOF\ncat <(${rb})\nEOF`, `true # <<'X'\n${rb} > /tmp/o\nX`]) {
+    assert.ok(denied(bash(cmd, { env: rbOn() })), cmd);
+  }
+  for (const cmd of [`cat <<EOF\nit's\n<(${rb})\nEOF\n${rb}`, `echo "$(cat <<'EOF'\n{ ${rb}; } > o\nEOF\n)"; ${rb}`]) {
+    const r = bash(cmd, { env: rbOn() });
+    assert.ok(passed(r), `${cmd}: ${r.stderr}`);
+  }
+});

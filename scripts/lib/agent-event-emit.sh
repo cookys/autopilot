@@ -3,13 +3,17 @@
 # Emits `autopilot.agent-event/1` JSON lines to `fleet event emit` on stdin.
 # Never fails the dispatch: any emit failure prints one stderr hint and returns 0.
 
-_AEE_SEQ=0
-_AEE_RUN_ID=""
-_AEE_TASK_ID=""
-_AEE_FLEET_TASK_ID=""
-_AEE_STAGE="build"
-_AEE_RUNNER="claude"
-_AEE_SEAT=""
+# `:=` so a detached dispatch child that re-sources this lib keeps the state restored by declare -p.
+: "${_AEE_SEQ:=0}"
+: "${_AEE_RUN_ID:=}"
+: "${_AEE_TASK_ID:=}"
+: "${_AEE_FLEET_TASK_ID:=}"
+: "${_AEE_STAGE:=build}"
+: "${_AEE_RUNNER:=claude}"
+: "${_AEE_SEAT:=}"
+_AEE_LEASE_MS=1200000   # the accepted event carries lease_due_ms = now + 20 min
+: "${_AEE_SEQ_FILE:=}"  # set while the progress watcher runs: seq is shared through this file
+: "${_AEE_WATCH_PID:=}"
 
 _aee_json_escape() {
   local s="$1"
@@ -135,16 +139,35 @@ agent_event_emit_init() {
   _AEE_SEAT="$(_aee_resolve_seat)"
 }
 
+_aee_session_id() {
+  local session_id="${AUTOPILOT_SESSION_ID:-$$}"
+  [ -z "$_AEE_FLEET_TASK_ID" ] || session_id="fleet-$_AEE_FLEET_TASK_ID"
+  printf '%s' "$session_id"
+}
+
+# The progress watcher is a second process emitting under the same run: seq lives in a file while it runs.
+_aee_next_seq() {
+  local n=""
+  if [ -n "$_AEE_SEQ_FILE" ] && [ -f "$_AEE_SEQ_FILE" ]; then
+    n="$(cat "$_AEE_SEQ_FILE" 2>/dev/null)"
+    case "$n" in ''|*[!0-9]*) n="$_AEE_SEQ" ;; esac
+    _AEE_SEQ=$((n + 1))
+    printf '%s' "$_AEE_SEQ" > "$_AEE_SEQ_FILE" 2>/dev/null || true
+  else
+    _AEE_SEQ=$((_AEE_SEQ + 1))
+  fi
+}
+
 _aee_emit_line() {
   local state="$1"
   local rc="${2:-}"
   local detail="${3:-}"
 
-  _AEE_SEQ=$((_AEE_SEQ + 1))
+  _aee_next_seq
   local ts
   ts="$(_aee_ts_ms)"
-  local session_id="${AUTOPILOT_SESSION_ID:-$$}"
-  [ -z "$_AEE_FLEET_TASK_ID" ] || session_id="fleet-$_AEE_FLEET_TASK_ID"
+  local session_id
+  session_id="$(_aee_session_id)"
   local lane="${AUTOPILOT_LANE:-autopilot}"
   local event_id="${_AEE_RUN_ID}-${_AEE_SEQ}"
   local seat="${_AEE_SEAT:-$(_aee_resolve_seat)}"
@@ -164,6 +187,12 @@ _aee_emit_line() {
 
   if [ -n "$_AEE_TASK_ID" ]; then
     json="${json},\"task_id\":\"$(_aee_json_escape "$_AEE_TASK_ID")\""
+  fi
+  if [ "$state" = "accepted" ]; then
+    json="${json},\"lease_due_ms\":$((ts + _AEE_LEASE_MS))"
+  fi
+  if [ "$state" = "stage" ] && [ -n "$detail" ]; then
+    json="${json},\"detail\":\"$(_aee_json_escape "$detail")\""
   fi
   if [ "$state" = "ended" ]; then
     local rc_num=0
@@ -188,6 +217,68 @@ _aee_emit_line() {
 
 agent_event_emit_accepted() {
   _aee_emit_line "accepted"
+}
+
+# One state=stage event whose detail is "progress:<kind> <value>" (a new commit or a test result).
+agent_event_emit_progress() {
+  _aee_emit_line "stage" "" "${1:-}"
+}
+
+# Path of the reclaim file fleet writes when it takes the task back: <fleet state dir>/reclaim/<session_id>.json.
+# Test seam: AUTOPILOT_FLEET_STATE_DIR replaces the state dir.
+agent_event_reclaim_file() {
+  local dir="${AUTOPILOT_FLEET_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/fleet}"
+  printf '%s/reclaim/%s.json' "$dir" "$(_aee_session_id)"
+}
+
+_aee_progress_loop() {
+  local owner="$1" wt="$2" log="$3"
+  local last head off=0 size line
+  last="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+  while kill -0 "$owner" 2>/dev/null; do
+    sleep "${AUTOPILOT_LEASE_POLL_S:-10}"
+    head="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+    if [ -n "$head" ] && [ "$head" != "$last" ]; then
+      last="$head"
+      agent_event_emit_progress "progress:commit ${head:0:16}"
+    fi
+    size="$(wc -c < "$log" 2>/dev/null || echo 0)"
+    if [ "$size" -gt "$off" ]; then
+      while IFS= read -r line; do
+        agent_event_emit_progress "${line:0:200}"
+      done < <(tail -c +$((off + 1)) "$log" 2>/dev/null | head -c $((size - off)) | grep -a '^progress:test ' || true)
+      off="$size"
+    fi
+  done
+}
+
+# Start one background watcher for the run: new commit in <worktree> and `progress:test <cmd> rc=<n>` lines
+# in <log> become state=stage events. Output bytes and tool-call counts are not progress. Fail-open.
+agent_event_progress_watch_start() {
+  local wt="${1:-}" log="${2:-}"
+  [ -z "$_AEE_WATCH_PID" ] && [ -d "$wt" ] && [ -n "$log" ] || return 0
+  _AEE_SEQ_FILE="${log}.aeeseq"
+  printf '%s' "$_AEE_SEQ" > "$_AEE_SEQ_FILE" 2>/dev/null || { _AEE_SEQ_FILE=""; return 0; }
+  (
+    exec </dev/null >/dev/null 2>&1
+    _aee_progress_loop "$$" "$wt" "$log"
+  ) &
+  _AEE_WATCH_PID=$!
+  disown 2>/dev/null || true
+  return 0
+}
+
+agent_event_progress_watch_stop() {
+  [ -n "$_AEE_WATCH_PID" ] || return 0
+  kill "$_AEE_WATCH_PID" 2>/dev/null || true
+  _AEE_WATCH_PID=""
+  if [ -f "$_AEE_SEQ_FILE" ]; then
+    local n; n="$(cat "$_AEE_SEQ_FILE" 2>/dev/null)"
+    case "$n" in ''|*[!0-9]*) ;; *) _AEE_SEQ="$n" ;; esac
+    rm -f "$_AEE_SEQ_FILE"
+  fi
+  _AEE_SEQ_FILE=""
+  return 0
 }
 
 agent_event_emit_ended() {

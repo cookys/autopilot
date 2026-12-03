@@ -41,6 +41,8 @@ L/XL-size task
 └── Unsure? → Solo Phase 0 design first, then decide
 ```
 
+**Unrelated work runs in parallel by default.** A new item that does not depend on the one in hand gets its own worker (subagent, hetero seat or member) at once; mechanical and read-only items go to a light seat. "Queued behind X" is valid only for a real dependency or the same scarce resource, named.
+
 ## Role Templates
 
 | Role | subagent_type | Use Case |

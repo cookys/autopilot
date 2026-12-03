@@ -357,3 +357,16 @@ test('a redirection glued to a bare source path does not hide the reference', ()
   assert.match(r.err, /skills\/a\/out\.sh -> skills\/a\/a\.test\.sh/);
   assert.match(r.err, /skills\/a\/in\.sh -> skills\/a\/a\.test\.sh/);
 });
+
+test('a braced unicode escape with leading zeros still names an excluded test file', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/zeros.js': "require('./\\u{0000061}.test.js');\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err + r.out, /skills\/a\/zeros\.js -> skills\/a\/a\.test\.js/);
+  assert.ok(!fs.existsSync(target));
+});

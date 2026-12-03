@@ -340,8 +340,10 @@ mkdir -p "$TEST_TMP/rbc"; cp "$AL/repo/docs/m.json" "$TEST_TMP/rbc/outside.json"
 reads_of() { node -e '
   const fs = require("fs");
   const g = require(process.argv[1] + "/scripts/mission-execution-graph-check.js");
-  const target = process.argv[2]; let reads = 0; const old = fs.readFileSync;
-  fs.readFileSync = function (f, ...a) { if (String(f) === target) reads++; return old.call(this, f, ...a); };
+  const target = process.argv[2];
+  const canonical = fs.realpathSync(target);
+  let reads = 0; const old = fs.readFileSync;
+  fs.readFileSync = function (f, ...a) { const s = String(f); if (s === target || s === canonical) reads++; return old.call(this, f, ...a); };
   let code = "none";
   try { g.loadSourceCoverageManifest(target, { repoRoot: process.argv[3] }); } catch (e) { code = e.code || e.message.slice(0, 40); }
   fs.readFileSync = old; console.log("reads=" + reads + " code=" + code);' "$REPO_ROOT" "$1" "$ALR"; }

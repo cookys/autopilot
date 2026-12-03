@@ -188,7 +188,7 @@ function insideRoot(counts, abs) {
 const TEXT_EXT = new Set(['json', 'jsonl', 'txt', 'md', 'log', 'out', 'err', 'exit', 'stdout', 'stderr', 'diff', 'patch',
   'tsv', 'csv', 'ansi', 'result', 'before', 'after', 'base', 'trace', 'html', 'yml', 'yaml']);
 // Leading bytes of binary document formats that can be NUL-free, whatever the file is named.
-const BINARY_MAGIC = ['%PDF-', 'PK\x03\x04', '\x89PNG', 'GIF8', '\xff\xd8\xff', '%!PS', 'SQLite format 3'];
+const BINARY_MAGIC = ['%PDF-', 'PK\x03\x04', '\x89PNG', 'GIF8', '\xff\xd8\xff', '%!PS', 'SQLite format 3', '!<arch>'];
 function hasBinaryMagic(buf) {
   const head = buf.subarray(0, 16).toString('latin1');
   return BINARY_MAGIC.some((m) => head.startsWith(m)) || /^P[1-7][ \t\r\n]/.test(head);

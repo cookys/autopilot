@@ -163,7 +163,7 @@ function headerDenialSuffix(prompt, model, { engineBy, laneBy, includeLane = tru
 // forms (intentional Engine line, exact Cost line, Model-Reason within 8 lines).
 function sessionStartBriefHeaderLine() {
   const lines = [
-    'Agent brief first lines (one field per line):',
+    'Agent brief first lines:',
     'Engine: <model> (intentional: <why>)',
     'Role: <role>',
     'Lane: <slug>',

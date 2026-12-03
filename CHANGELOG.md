@@ -4,6 +4,8 @@
 - live mod：修正 hooks module 載入失敗（`bandCache` 等收 `$` 的 helper 改為 function declaration）；中文窄列問句清單不再顯示英文 `no answer`。
 - 刪除 `scripts/switchboard-quality.js` 與其測試（PM 裁定；Fleet 01M8TEEHNNTM73AAJ3YZYZ738C）；pm-auto-clear-resume 計畫表頭註明 Phase 3 已停。
 - 待辦清理：對過 develop 歷史後，已完成列歸檔。
+- BL-0427：ceo-agent、dev-flow、lead-watch、team、level-front-door 加一條「不相關的工作預設平行開工」。
+  prose-justification: ON/OFF 評測基準 2/12、改後 12/12（evals/skill-onoff/results/par.v1.jsonl）；補的是原本缺的規則（何時才可排隊等前一件），不是重述；profiles 重釘 canonical rules 617 → 619、guided 不變、`obsolete: 0` 保留。
 
 ## 3.0.0-alpha.14
 - check-plan-graduation (BL-0349 items 2 and 3): `run()` now sets the explicit `--plans-dir` mode from its own options, so a later run in the same process reads the registry directories again. Deliberate behaviour, noted here: with `--plans-dir`, the peer-row Id lookup reads that tree (plan and `_archive`) instead of the registry archive; the default invocation is unchanged.

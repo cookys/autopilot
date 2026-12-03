@@ -94,6 +94,19 @@ try {
   const finalLines = fs.readFileSync(logFile, 'utf8').trim().split('\n').length;
   assert.equal(finalLines, beforeLines);
 
+  // 7. a stale lock (dead holder) must not stall record(): the hook has a 5 s timeout.
+  {
+    const staleDir = path.join(tmp, 'stale');
+    fs.mkdirSync(staleDir, { recursive: true });
+    fs.writeFileSync(path.join(staleDir, 'native-msg-outbox.lock'), '2147483646\n');
+    const t0 = Date.now();
+    const { record } = require('./native-msg-outbox.js');
+    const entry = record({ from: 'a/b/c', to: 'd/e/f', summary: 'x' }, staleDir);
+    assert.ok(entry, 'record returned an entry');
+    assert.ok(Date.now() - t0 < 1000, `stale lock stolen in <1s, took ${Date.now() - t0}ms`);
+    assert.equal(fs.existsSync(path.join(staleDir, 'native-msg-outbox.lock')), false, 'lock released');
+  }
+
   console.log('native-msg-outbox.test.js: PASS');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

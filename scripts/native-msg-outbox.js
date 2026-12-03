@@ -44,6 +44,24 @@ function readRows(filePath) {
   return rows;
 }
 
+// A lock whose holder died (killed at the hook timeout, OOM) is never released; without a steal every later
+// caller spins out its whole deadline (the repeated 5 s hook timeouts seen on ctl, 2026-12-03). A lock is stale
+// when its pid is gone or it is older than STALE_LOCK_MS (a live holder keeps it for milliseconds).
+const STALE_LOCK_MS = 3000;
+
+function lockIsStale(lockPath) {
+  try {
+    if (Date.now() - fs.statSync(lockPath).mtimeMs > STALE_LOCK_MS) return true;
+    const pid = parseInt(fs.readFileSync(lockPath, 'utf8'), 10);
+    if (Number.isInteger(pid) && pid > 0) {
+      try { process.kill(pid, 0); } catch (err) { if (err.code === 'ESRCH') return true; }
+    }
+  } catch {
+    return true; // vanished since the failed open: the retry takes it
+  }
+  return false;
+}
+
 function acquireLock(lockPath, deadlineMs = 5000) {
   const start = Date.now();
   while (true) {
@@ -56,13 +74,14 @@ function acquireLock(lockPath, deadlineMs = 5000) {
       };
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
+      if (lockIsStale(lockPath)) {
+        try { fs.unlinkSync(lockPath); } catch {}
+        continue;
+      }
       if (Date.now() - start >= deadlineMs) {
         throw new Error(`Timed out waiting for outbox lock: ${lockPath}`);
       }
-      const waitUntil = Date.now() + 25;
-      while (Date.now() < waitUntil) {
-        // busy-wait briefly
-      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
 }
@@ -89,7 +108,7 @@ function record({ from, to, summary, ts, dedupeKey, refusal }, stateDir = resolv
     ...(refusal ? { refusal: 'hub_required' } : {}),
     replayed: false,
   };
-  const release = acquireLock(path.join(stateDir, 'native-msg-outbox.lock'));
+  const release = acquireLock(path.join(stateDir, 'native-msg-outbox.lock'), 1500);
   try {
     if (dedupeKey && readRows(filePath).some((row) => row.dedupe_key === dedupeKey)) return null;
     if (dedupeKey) entry.dedupe_key = dedupeKey;

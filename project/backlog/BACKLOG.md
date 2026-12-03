@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0562 -->
+<!-- next-id: BL-0563 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2820,3 +2820,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: fleet 01M8X40MC2XH8XB2PMQ8NBDRP2；PM 01M8X9QS2FEQX09AX8JVM93SM0
 - **Pointer**: none
 - **Context**: owner codeforge。修法：讀不到要當未讀（storeRead=false），附反向測試（先紅後綠）
+
+### M6 閘計畫 repo 指錯時放行
+- **Id**: BL-0562
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: P1。Plan 指的 repo 與 AUTOPILOT_PLAN_REPO 不同時回 fail_open rc=0。
+- **Impact**: 新機制未驗收據即可併入
+- **Trigger**: 下次改 new-mechanism-gate 時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
+- **Pointer**: none
+- **Context**: 修法：plan repo 依 trailer 的 <repo>: 前綴解析。反向樣本：--mech-gate --plan-repo-root /srv/git/pm-fleet.git，Plan 指 autopilot sha 128ecbd18

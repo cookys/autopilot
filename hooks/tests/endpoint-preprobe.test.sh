@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Endpoint pre-probe: a dispatch to a local endpoint (--endpoint) first does one GET <base>/models
 # (2 s total) before any worker is opened, and a consult does the same before its question is sent.
+# dispatch-review.sh: the roster reviewer tuple, and a cc-shim --endpoint call that is not that
+# tuple, share this probe (global on_engine_unavailable for the non-roster cc-shim call). That
+# cc-shim case is asserted in reviewer-cloud-fallback.test.sh. Other review runners stay tuple-only.
 #   - down / refused / hung / model missing -> endpoint_unreachable, 503/429 -> endpoint_busy, both as the
 #     engine_unavailable result a dead worker would give, so on_engine_unavailable (ask / cloud-fallback)
 #     applies unchanged: cloud-fallback retreats once to the cloud rung, ask stops.

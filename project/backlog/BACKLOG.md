@@ -1259,22 +1259,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM fleet 01M6FJW5Z8Q6N76XPQ05HKJAQN
 - **Pointer**: project/backlog/g39-no-hosted-ci.md
 
-### 受影響套件漏掉被改審查腳本自己的套件與新的計畫路徑測試
-- **Id**: BL-0410
-- **Status**: open
-- **Since**: 2026-11-06
-- **Origin**: peer
-- **Reporter**: PM（pm--claude）
-- **Report**: 01M6HB7DK2BGZEZHT69R4DQX7C
-- **Reply**: none
-- **Problem**: 受影響套件挑選漏掉被改動的審查腳本自己的套件，也漏掉新的計畫路徑測試，有假綠風險。結果閘門只認受影響套件的紀錄，認不得全套紀錄。
-- **Impact**: 漏挑的套件若紅，合併時看不到。
-- **Trigger**: WIP 空出來即可；排在 bl-ap-streamjson 之前
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM fleet 01M6HB7DK2BGZEZHT69R4DQX7C
-- **Pointer**: project/backlog/affected-suites-accuracy-2026-11-06.md
-
 ### A3 要求每個會 commit 的帳號都有 hippo，但有兩類帳號沒有
 - **Id**: BL-0411
 - **Status**: open

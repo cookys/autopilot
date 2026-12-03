@@ -194,6 +194,27 @@ test('a data file is reached through the directory its tests name', () => {
   } finally { r.cleanup(); }
 });
 
+test('same basename in two directories: the memo does not let the read one vouch for the unread one', () => {
+  const files = {
+    ...LAYOUT,
+    'hooks/tests/fixtures/alpha/x.json': '{}\n',
+    'hooks/tests/fixtures/beta/x.json': '{}\n',
+    'hooks/tests/alpha.test.sh': '#!/usr/bin/env bash\nFX="$ROOT/hooks/tests/fixtures"\nfor f in "$FX"/alpha/*; do cat "$f"; done\n',
+  };
+  const one = makeRepo(files);
+  try {
+    const both = one.select(one.change({ 'hooks/tests/fixtures/alpha/x.json': '{"a":1}\n', 'hooks/tests/fixtures/beta/x.json': '{"b":1}\n' }));
+    assert.deepStrictEqual(both.unreferenced, ['hooks/tests/fixtures/beta/x.json']);
+    assert.strictEqual(both.mode, 'full');
+  } finally { one.cleanup(); }
+  const two = makeRepo(files);
+  try {
+    const alpha = two.select(two.change({ 'hooks/tests/fixtures/alpha/x.json': '{"a":2}\n' }));
+    assert.strictEqual(alpha.mode, 'selective');
+    assert.deepStrictEqual(alpha.suites, ['hooks/tests/alpha.test.sh']);
+  } finally { two.cleanup(); }
+});
+
 test('a data file nobody names forces the full suite instead of an empty list', () => {
   const r = makeRepo({ ...LAYOUT, 'hooks/tests/fixtures/stray/x.json': '{}\n' });
   try {

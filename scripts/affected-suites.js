@@ -53,7 +53,7 @@
 // (rel<TAB>seconds; timed-out entries are not written). For a --root other than this script's own repo it
 // is written only when AUTOPILOT_TEST_DURATIONS_FILE is set, so a fixture never pollutes the shared file.
 //
-// --jobs <N> (BL-0331; only with --run; default max(2, floor(nproc/2)); --serial or --jobs 1 is the
+// --jobs <N> (BL-0331; only with --run; default min(6, max(2, floor(nproc/2))), AUTOPILOT_TEST_JOBS=N overrides; --serial or --jobs 1 is the
 // one-at-a-time run, output byte-for-byte the same as each other;
 // N>1 cannot be combined with --budget-seconds): suites not listed in hooks/tests/lib/serial-suites.txt (the
 // single source run.sh also reads) go through a pool of N workers, slowest first by the durations file
@@ -107,7 +107,7 @@
 // --fast (selection mode; default mode stays byte-identical): keep (a) the changed file's own tests
 // (same-name rule), (b) suites that reach a changed file by STRONG edges only, at most 2 hops
 // (require/source; a weak name mention never counts), and (c) ALWAYS_RUN. Implies --jobs =
-// max(2, floor(nproc/2)) unless --jobs is given. Drops a selected suite whose recorded duration is
+// the same default unless --jobs is given. Drops a selected suite whose recorded duration is
 // above --fast-max-suite-seconds (default 60), or that has no recorded duration and is listed in
 // serial-suites.txt, and then the slowest remaining suites until the estimate
 // (sum of pool durations / jobs, plus the serial tail) fits --fast-budget-seconds (default 300).
@@ -786,7 +786,10 @@ const FAST_STAY_SERIAL = new Set([
 
 function fastJobsDefault() {
   const n = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  return Math.max(2, Math.floor(n / 2));
+  // Source-side load cap (PM 2026-12-03): default <= 6; AUTOPILOT_TEST_JOBS overrides, --jobs still wins.
+  const env = (process.env.AUTOPILOT_TEST_JOBS || '').trim();
+  if (/^[1-9][0-9]*$/.test(env)) return Number(env);
+  return Math.min(6, Math.max(2, Math.floor(n / 2)));
 }
 
 // --fast selection before the duration budget. fullCount is what the default selector would run

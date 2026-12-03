@@ -101,6 +101,13 @@
    "reason": "raw dispatch logs"
   },
   {
+   "pattern": "hce-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/hetero-child-event.sh",
+   "retention_days": 1,
+   "reason": "child-event watcher state; the watcher removes it when it sends the end event"
+  },
+  {
    "pattern": "hetero-detach-state-*",
    "kind": "scratch",
    "owner": "scripts/lib/dispatch-detach.sh",

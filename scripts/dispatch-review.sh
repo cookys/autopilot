@@ -1673,6 +1673,7 @@ cleanup() {
   # (0 reviewed / 1 no_verdict / 2 precondition_failed; anything else = killed/aborted).
   # Captured FIRST, before rm/rmdir can clobber it.
   _cleanup_rc=$?
+  declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_rc"
   rm -f "$PROMPT_FILE" "$BLOCK_FILE"
   [ -n "${_SUP_PAYLOAD:-}" ] && rm -f "$_SUP_PAYLOAD"
   [ -n "${_SUP_ERR:-}" ] && rm -f "$_SUP_ERR"
@@ -1729,6 +1730,10 @@ cleanup() {
   declare -F review_manifest_finalize >/dev/null 2>&1 && review_manifest_finalize
 }
 trap cleanup EXIT
+# fleet console runner count: one start here, one end in cleanup (lib/hetero-child-event.sh).
+# Past the detach supervisor, so only the run itself reports, not the waiting parent.
+# shellcheck source=lib/hetero-child-event.sh
+{ . "$_REVIEW_SELF_DIR/lib/hetero-child-event.sh" && hce_start "${RUNNER:-claude}" "review"; } 2>/dev/null || true
 
 # BL-0293 idle cap: empty / 0 = off (unchanged behaviour). Otherwise every wrapped runner is
 # started as `timeout "$TIMEOUT" <IDLE_WRAP> <cmd>` (lib/idle-watch.sh).

@@ -930,7 +930,9 @@ _cont_finalize_or_die() {
   return 0
 }
 cleanup() {
+  _cleanup_entry_rc=$?
   trap - EXIT
+  declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_entry_rc"
   release_local_lease || true
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
@@ -6714,6 +6716,9 @@ _wait_worker_with_watchdog() {
   local secs=""
   WORKER_RP="$rp"
   _hetero_registry_start "$rp"
+  # fleet console runner count: one start here, one end after the worker (lib/hetero-child-event.sh)
+  # shellcheck source=lib/hetero-child-event.sh
+  { . "${SELF_DIR:-}/lib/hetero-child-event.sh" && hce_start "$(current_runner_name)" "$BRANCH"; } 2>/dev/null || true
   if [ "${WATCHDOG_DISARMED:-0}" -ne 1 ]; then
     if [ -z "${WATCHDOG_IDLE_S:-}" ]; then
       _hetero_resolve_watch_limits || true
@@ -6869,6 +6874,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   fi
   reap_container   # reap on the NORMAL exit path too (catch escaped survivors), set CONTAINED
   _hetero_registry_end "${AGENT_EXIT:-1}"
+  declare -F hce_end >/dev/null 2>&1 && hce_end "${AGENT_EXIT:-1}"
 }
 
 # --- the agent runner (its stdout/stderr go to LOG, never our stdout) ---

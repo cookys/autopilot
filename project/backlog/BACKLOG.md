@@ -1444,20 +1444,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: Precondition: Mission enforce mode requires a sealed campaign strict projection. Stashing the governance-file change re-enables enforce.
 
-### agy reviewer bundle README effort label medium rejected by checkEffortLabel
-- **Id**: BL-0444
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: agy 審查包的說明檔把心力標成 medium，檢查只接受 none，等於審查包內容過期，資格流程會在這關被擋下。
-- **Impact**: agy 的審查資格流程每次都卡在這關，做不完。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: Bundle README effort label medium refused by checkEffortLabel (scripts/lib/qualification-effort-label.js); only none passes. Bundle out of date.
-
 ### GLM registry has two engine names differing only by case (glm-5.3 / GLM-5.3)
 - **Id**: BL-0446
 - **Status**: open

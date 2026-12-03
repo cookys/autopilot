@@ -219,8 +219,15 @@ function maskJs(text) {
     while (i < n) {
       const c = text[i];
       if (c === '/' && text[i + 1] === '/') {
-        const nl = text.indexOf('\n', i);
-        i = nl < 0 ? n : nl;
+        // ECMAScript LineTerminator: LF, CR, U+2028, U+2029. Stopping only at LF
+        // swallows the code after a CR/LS/PS (including inside ${}).
+        let j = i + 2;
+        while (j < n) {
+          const d = text[j];
+          if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') break;
+          j++;
+        }
+        i = j;
         out += ' ';
         continue;
       }
@@ -287,10 +294,16 @@ function decodeJsString(raw) {
     if (n === 'u' && raw[i + 1] === '{') {
       const end = raw.indexOf('}', i + 2);
       const hex = end < 0 ? '' : raw.slice(i + 2, end);
-      if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
-        out += String.fromCodePoint(parseInt(hex, 16));
-        i = end;
-        continue;
+      // JS allows any number of hex digits; only the code point is bounded.
+      // Strip leading zeros so a long digit run cannot lose precision in parseInt.
+      const significant = hex.replace(/^0+/, '') || (hex ? '0' : '');
+      if (/^[0-9a-fA-F]+$/.test(significant) && significant.length <= 6) {
+        const cp = parseInt(significant, 16);
+        if (cp <= 0x10FFFF) {
+          out += String.fromCodePoint(cp);
+          i = end;
+          continue;
+        }
       }
     }
     if (n === 'u' && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 1, i + 5))) {

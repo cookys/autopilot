@@ -573,6 +573,11 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
   if [ -n "$_pace_pick" ]; then
     { IFS= read -r _FG_RUNNER; IFS= read -r _FG_ENGINE; IFS= read -r _FG_ENDPOINT; IFS= read -r _ps_full; IFS= read -r _FG_PACE_CHOICE_JSON; } <<< "$_pace_pick"
     _FG_EFFORT=high
+    if [ -n "${_ps_full:-}" ]; then
+      _ps_effort="$(node -e 'let o; try { o=JSON.parse(process.argv[1]); } catch { process.exit(0); } if (o && typeof o.effort === "string" && o.effort) process.stdout.write(o.effort);' "$_ps_full" 2>/dev/null || true)"
+      [ -n "${_ps_effort:-}" ] && _FG_EFFORT="$_ps_effort"
+      unset _ps_effort
+    fi
     return 0
   fi
 

@@ -286,6 +286,26 @@ test('a fully commented shell source line is ignored', () => {
   assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.sh')));
 });
 
+test('a line comment inside a template interpolation ends at CR, U+2028 and U+2029', () => {
+  const cases = [
+    ['cr.js', '\r'],
+    ['ls.js', '\u2028'],
+    ['ps.js', '\u2029'],
+  ];
+  for (const [name, eol] of cases) {
+    const { root, repo } = fixture();
+    commitExtra(repo, {
+      'skills/a/a.test.js': 'x',
+      [`skills/a/${name}`]: 'const s = `${ 1 // c' + eol + " + require('./a.test.js') }`;\n",
+    });
+    const target = path.join(root, 'out');
+    const r = run([target, '--write', '--repo', repo]);
+    assert.equal(r.code, 1, name + '\n' + r.out + r.err);
+    assert.match(r.err, new RegExp(`skills/a/${name.replace(/\./g, '\\.')} -> skills/a/a\\.test\\.js`));
+    assert.ok(!fs.existsSync(target), name);
+  }
+});
+
 test('a require inside a template interpolation aborts, including nested braces and templates', () => {
   const { root, repo } = fixture();
   commitExtra(repo, {
@@ -356,6 +376,19 @@ test('a redirection glued to a bare source path does not hide the reference', ()
   assert.equal(r.code, 1, r.out + r.err);
   assert.match(r.err, /skills\/a\/out\.sh -> skills\/a\/a\.test\.sh/);
   assert.match(r.err, /skills\/a\/in\.sh -> skills\/a\/a\.test\.sh/);
+});
+
+test('a braced unicode escape with leading zeros still names an excluded test file', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a.test.js': 'x',
+    'skills/a/zeros.js': "require('./\\u{0000061}.test.js');\n",
+  });
+  const target = path.join(root, 'out');
+  const r = run([target, '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err + r.out, /skills\/a\/zeros\.js -> skills\/a\/a\.test\.js/);
+  assert.ok(!fs.existsSync(target));
 });
 
 test('private qualification tools are not exported and Markdown mentions say so', () => {

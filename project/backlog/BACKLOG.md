@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0566 -->
+<!-- next-id: BL-0567 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -1367,11 +1367,12 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Reply**: 2026-11-12 01M767WQ3R
 - **Problem**: The usage quota cache lives in memory-backed storage on purpose. A power cut or reboot clears it, and an account with no running session shows no quota until a session or timer writes again.
 - **Impact**: After a power cut the usage page shows no quota for idle accounts for hours, so pacing alerts and the page miss them.
-- **Trigger**: ready
-- **Trigger-Type**: ready
+- **Trigger**: 等 registry 建立（PM 01M8XEZ1AP 裁定，不開卡）
+- **Trigger-Type**: event
 - **Effort**: S
 - **Source**: hangar report after the 2026-11-12 power cut (fleet message 01M767AX)
 - **Pointer**: project/backlog/quota-cache-after-reboot.md
+- **Context**: 該主機無帳號 registry，設定 quota_probe_demand=registry 無作用。
 
 
 ### Stop hook 在最終回覆重列超過兩張未開未關的決策卡時警告
@@ -1381,8 +1382,8 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Origin**: owner
 - **Problem**: PM 每次回覆結尾都把整排待決卡再列一次。即時窗已經顯示待決卡，這份清單是重複的。助手最後一則回覆若列出超過兩張本輪既未開也未關的決策卡，Stop hook 應警告。
 - **Impact**: 操作員每則回覆都要重讀同一排卡，本輪真正新開或結掉的卡被淹沒。
-- **Trigger**: ready
-- **Trigger-Type**: ready
+- **Trigger**: 暫緩（PM 01M8XE5MJP）
+- **Trigger-Type**: event
 - **Effort**: S
 - **Source**: operator via PM 01M787BF, 2026-11-13
 - **Pointer**: none
@@ -2571,3 +2572,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
 - **Pointer**: none
+
+### 決策卡庫已讀標記與版本庫搜尋的三個既有問題
+- **Id**: BL-0566
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 取不到家目錄時沒讀任何內容卻記為已讀；決策檔超過上限時多的被默默丟掉仍記為已讀；向上找版本庫時越過缺提交指標的版本庫目錄，可能借用上層專案。
+- **Impact**: 待決卡可能漏顯示且沒有未讀提示，或掛到錯誤的專案。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: codeforge bl-0561 覆審（PM 01M8XEZ1AP）
+- **Pointer**: none
+- **Context**: mods/live/register.ts: storeRead if (!home) branch; slice(0, MAX_PATH_FILES) truncation; walk continues past .git without HEAD.

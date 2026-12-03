@@ -88,4 +88,13 @@ a=\$(__gs_now); sleep 1.2; echo \$((\$(__gs_now) - a))")"
   [ "$d" -ge 1150 ] && [ "$d" -le 3000 ] && ok "clock-old-bash $h" || no "clock-old-bash $h: $d"
 done
 
+# a suite run by affected-suites records no guard stats
+F="$T/fix"; mkdir -p "$F/hooks/tests"
+g() { git -C "$F" -c user.name=t -c user.email=t@example.com -c core.hooksPath=/dev/null "$@"; }
+g init -q; g commit -q --allow-empty -m a
+printf '#!/usr/bin/env bash\necho "seen=${AUTOPILOT_GUARD_STATS-unset}" >"%s"\n' "$T/seen" >"$F/hooks/tests/probe.test.sh"
+chmod +x "$F/hooks/tests/probe.test.sh"; g add -A; g commit -qm b
+env -u AUTOPILOT_GUARD_STATS timeout 120 node "$ROOT/scripts/affected-suites.js" --root "$F" --base HEAD~1 --run --allow-missing --jobs 1 >"$T/aff.log" 2>&1
+[ "$(cat "$T/seen" 2>/dev/null)" = seen=off ] && ok affected-stats-off || no "affected-stats-off: $(cat "$T/seen" 2>/dev/null) $(tail -3 "$T/aff.log")"
+
 exit "$fail"

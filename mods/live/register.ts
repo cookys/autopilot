@@ -167,6 +167,8 @@ const asksFeed = makeAsksFeed()
 const awaitingFeed = makeAwaitingFeed()
 let durableOpenCards: DecideCard[] = [] // open-decision.js store, refreshed with the snapshot; merged with the fleet list by card id
 let durableAwaiting: DurableAwaiting[] = [] // the store's answered cards still waiting on the operator's own step (awaiting_operator_action); the decide page's 等你動手 block
+let durableStoreKnown = false
+let anchorSeenInFleet: string | null = null
 const durableClosedIds = new Set<string>() // ids s wrote to the card store; the fleet list can still name them until the next fetch
 export function v74ArrowFromScroll(page: string, by: number): { kind: 'move'; by: 1 | -1 } | null {
   if ((page !== 'decide' && page !== 'todo') || by === 0) return null
@@ -331,13 +333,19 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
   // An unfetched list must not re-anchor. A card still in the list keeps the cursor on its id; a null anchor or a card that was answered adopts the id at the clamped index and leaves that index.
   if (withStore && decideFeed.cards() !== null) {
     const ids = decide.map(c => c.id)
-    if (cursorCardId !== null && ids.indexOf(cursorCardId) >= 0) decideLocal = { ...decideLocal, cursor: followCard(ids, cursorCardId, decideLocal.cursor) }
-    else {
+    const fleetCards = decideFeed.cards()
+    if (cursorCardId !== null && ids.indexOf(cursorCardId) >= 0) {
+      decideLocal = { ...decideLocal, cursor: followCard(ids, cursorCardId, decideLocal.cursor) }
+      if (fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
+    } else if (cursorCardId !== null && !durableStoreKnown && anchorSeenInFleet !== cursorCardId) {
+      // store was not read: keep anchor, cursor and draft
+    } else {
       if (cursorCardId !== null) {
         decideLocal = { ...decideLocal, textMode: false, textBuf: '', opt: NO_NAV.opt, armed: false, detailOffset: 0 }
         noteArmed = false
       }
       cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
+      if (cursorCardId !== null && fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
     }
   }
   const pmErr = pmFeed.error()
@@ -1060,14 +1068,21 @@ async function launchFailure($: EngineInterface, autopilotHome: string, key: str
 }
 
 async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{ snap: LiveSnapshot; counts: Counts | null; acceptance: string | null }> {
-  durableOpenCards = []
-  durableAwaiting = []
+  const next: { open: DecideCard[]; awaiting: typeof durableAwaiting; storeRead: boolean } = { open: [], awaiting: [], storeRead: false }
+  const result = await buildSnapshotInto($, nowMs, t, next)
+  durableOpenCards = next.open
+  durableAwaiting = next.awaiting
+  durableStoreKnown = next.storeRead
+  return result
+}
+
+async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: { open: DecideCard[]; awaiting: typeof durableAwaiting; storeRead: boolean }): Promise<{ snap: LiveSnapshot; counts: Counts | null; acceptance: string | null }> {
   const none = (snap: LiveSnapshot) => ({ snap, counts: null, acceptance: null })
   const STATE_TEXT = stateText(t)
   const home = await $.env.get('HOME')
-  if (!home) { durableOpenCards = []; durableAwaiting = []; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
+  if (!home) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
   const pointerText = await readText($, home + '/.autopilot/live-pointer.json')
-  if (pointerText === null) return none(plain('no-pointer', STATE_TEXT.noPointer))
+  if (pointerText === null) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
   const parsed = parseJson(pointerText)
   if (!parsed.ok || !isObject(parsed.value) || parsed.value.schema !== POINTER_SCHEMA || typeof parsed.value.live_base !== 'string' || !parsed.value.live_base) {
     return none(plain('unreadable', STATE_TEXT.unreadable))
@@ -1083,8 +1098,7 @@ async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{
   const scope = await resolveScope($, autopilotHome, liveBase, sid, nowMs)
   if (scope === null) {
     const wt = await orphanResidueCount($)
-    durableOpenCards = []
-    durableAwaiting = []
+    next.storeRead = true
     return none(plain('no-project', wt > 0 ? STATE_TEXT.noProjectWt(wt) : STATE_TEXT.noProject))
   }
 
@@ -1205,8 +1219,11 @@ async function buildSnapshot($: EngineInterface, nowMs: number, t: T): Promise<{
     if (markerRoot !== null) commonDir = await commonDirAt($, markerRoot)
   }
   const durable = await readDurableDecisions($, commonDir, scope.key, identity, nowMs)
-  durableOpenCards = durable.open.flatMap(d => { const c = liveToDecideCard(d); return c === null ? [] : [c] })
-  durableAwaiting = durable.awaiting
+  if (durable.failed !== true) {
+    next.storeRead = true
+    next.open = durable.open.flatMap(d => { const c = liveToDecideCard(d); return c === null ? [] : [c] })
+    next.awaiting = durable.awaiting
+  }
   const dismissed = (await read($, DECIDE).catch(() => NO_DECIDE)).dismissed ?? {}
   const baseDecisions = jobModel === null || !jobModel.needs_decision ? [] : jobModel.decisions
   const mergedPending = mergeDurableDecisions(baseDecisions, durable, dismissed)
@@ -1527,7 +1544,7 @@ async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[num
   return r.stdout
 }
 
-async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[] }> {
+async function readDurableDecisions($: EngineInterface, commonDir: string | null, projectKey: string, identity: unknown, nowMs: number): Promise<{ open: LiveDecision[]; closedIds: Set<string>; awaiting: DurableAwaiting[]; failed?: boolean }> {
   if (commonDir === null) return { open: [], closedIds: new Set(), awaiting: [] }
   const dir = commonDir + '/autopilot/decisions'
   let names: string[] = []
@@ -1538,7 +1555,7 @@ async function readDurableDecisions($: EngineInterface, commonDir: string | null
       .sort()
       .slice(0, MAX_PATH_FILES)
   } catch (_e) {
-    return { open: [], closedIds: new Set(), awaiting: [] }
+    return { open: [], closedIds: new Set(), awaiting: [], failed: true }
   }
   const texts: string[] = []
   for (const name of names) {
@@ -2236,7 +2253,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const nowMs = await $.clock.now()
       const st = await read($, DECIDE)
       const v74 = await v74CtxOf($, true)
-      if (k.kind === 'text_save' && !decideLocal.textMode) return
+      if (k.kind === 'text_save' && (!decideLocal.textMode || (cursorCardId !== null && v74.decide?.[decideLocal.cursor]?.id !== cursorCardId))) return
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
       const compactCollapsed = decideMaxRows < DECIDE_COMPACT_MAX_ROWS && decideLocal.compactExpanded !== true
@@ -2408,6 +2425,10 @@ export async function startLive($: EngineInterface): Promise<void> {
   paneTab = 'now'
   panePage = 'now'
   cursorCardId = null
+  durableOpenCards = []
+  durableAwaiting = []
+  durableStoreKnown = false
+  anchorSeenInFleet = null
   for (const key of Object.keys(pageScroll)) delete pageScroll[key]
   Object.assign(decideScroll, newScroll())
   bandLegacy = null

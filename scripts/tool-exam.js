@@ -286,6 +286,7 @@ function runExam(opts) {
   const skipped = {};
   let cost = 0;
   let stopped = false;
+  let costUnknown = false;
   let seen = 0;
   const answers = opts.answers ? JSON.parse(fs.readFileSync(opts.answers, 'utf8')) : null;
 
@@ -297,7 +298,7 @@ function runExam(opts) {
     }
     for (const q of tool.questions || []) {
       if (opts.limit != null && seen >= opts.limit) break;
-      if (cost >= cap) {
+      if (cost >= cap || costUnknown) {
         stopped = true;
         questions.push({
           id: q.id,
@@ -341,7 +342,7 @@ function runExam(opts) {
         rec.error = 'spawn_failed';
         rec.cost_unknown = true;
         stopped = true;
-        cost = Math.max(cost, cap);
+        costUnknown = true;
         const graded = gradeAnswer('', q.rules);
         rec.pass = graded.pass;
         rec.failed = graded.failed;
@@ -353,7 +354,7 @@ function runExam(opts) {
         rec.error = 'bad_json';
         rec.cost_unknown = true;
         stopped = true;
-        cost = Math.max(cost, cap);
+        costUnknown = true;
       } else {
         if (typeof parsed.total_cost_usd === 'number' && !Number.isNaN(parsed.total_cost_usd)) {
           cost += parsed.total_cost_usd;
@@ -361,7 +362,7 @@ function runExam(opts) {
           // cost unknown: fail closed, stop further paid calls
           rec.cost_unknown = true;
           stopped = true;
-          cost = Math.max(cost, cap);
+          costUnknown = true;
         }
         rec.command = extractCommand(parsed.result);
         const tokens = usageTokens(parsed.usage);
@@ -389,6 +390,7 @@ function runExam(opts) {
     ts: tsDate.toISOString(),
     fixture_sha256,
     cost_usd: cost,
+    cost_unknown: costUnknown,
     stopped_at_cap: stopped,
     per_tool,
     questions,

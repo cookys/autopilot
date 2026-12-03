@@ -208,6 +208,8 @@ test('runExam missing total_cost_usd fails closed: no further live calls', () =>
     const { result } = exam.runExam({ model: 'stub', fixture, out: path.join(dir, 'out'), runner: stub, costCapUsd: 0.5, noSeed: true });
     assert.strictEqual(result.stopped_at_cap, true);
     assert.strictEqual(result.questions[0].cost_unknown, true);
+    assert.strictEqual(result.cost_unknown, true);
+    assert.ok(result.cost_usd < 0.5);
     assert.strictEqual(result.questions[1].not_run, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -238,6 +240,8 @@ test('runExam a failed model call stops further paid calls (cost unknown)', () =
     const fixture = writeFixture(dir, [oneQ[0], q2]);
     const { result } = exam.runExam({ model: 'stub', fixture, out: path.join(dir, 'out'), runner: stub, costCapUsd: 0.5, noSeed: true });
     assert.strictEqual(result.questions[0].cost_unknown, true);
+    assert.strictEqual(result.cost_unknown, true);
+    assert.ok(result.cost_usd < 0.5);
     assert.strictEqual(result.questions[1].not_run, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

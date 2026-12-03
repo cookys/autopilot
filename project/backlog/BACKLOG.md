@@ -1542,33 +1542,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: LookTarget type in mods/viewer/show.ts and mods/live/model.ts; cleaning in model.ts parseLookTarget and src/status/decision-input.js cleanLookTarget.
 
-### pace-select emits reviewer_exclude for every role instead of implementer only
-- **Id**: BL-0453
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 配速選擇對每一個角色都發出審查排除條件，而不是只對實作角色發。
-- **Impact**: 非實作角色被多餘的排除條件綁住，選出的配置不符預期。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: scripts/pace-select.js emits reviewer_exclude for every role; restrict to implementer.
-
-### manifest endpoint field is null in dispatch manifests
-- **Id**: BL-0455
-- **Status**: open
-- **Since**: 2026-11-14
-- **Origin**: self
-- **Problem**: dispatch manifest 在用 --endpoint 跑的派工裡把 endpoint 欄位記成 null。
-- **Impact**: capacity 無法把非 Claude 池的用量算到對應來源。
-- **Trigger**: next touch of dispatch manifest writing, or when capacity needs non-Claude pool attribution
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-15
-- **Pointer**: none
-
 ### develop 第二批套件在基準點就已經是紅的
 - **Id**: BL-0457
 - **Status**: open
@@ -2279,19 +2252,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PEER-REPORTED cookys/aimax395/pm--claude 2026-11-29
-- **Pointer**: none
-
-### run manifest 加 brief_header 欄位（解析 brief 首行 Engine/Role/Lane/Size/Used-by）
-- **Id**: BL-0532
-- **Status**: open
-- **Since**: 2026-11-29
-- **Origin**: self
-- **Problem**: rail manifest 沒記 brief 首行，事後無法依 Size/Used-by 統計派工。只加欄位，不改既有欄位。
-- **Impact**: manifest 讀回即可統計各 lane 的派工 Size 與 Used-by；欄位純增，舊讀者不受影響。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: fleet 單 01M8KSCBW3YW2C4RMPA9QQFC3Y（gpu-lead 轉 PM 同意）
 - **Pointer**: none
 
 ### verifier-calibration receipt 會因 grader 套件版本漂移而過期

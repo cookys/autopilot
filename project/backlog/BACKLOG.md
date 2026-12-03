@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0558 -->
+<!-- next-id: BL-0559 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2760,4 +2760,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM 01M8WTZZ78
+- **Pointer**: none
+
+### develop 基準紅燈 45 支套件：分類並修掉或登記原因
+- **Id**: BL-0558
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8X2GZ8KC8WVSZH02RCA9EMF
+- **Reply**: none
+- **Problem**: 45 支套件在整合前的 develop 就是紅的，未逐支查因；其中 dispatch-hetero 在 live 8c5d0f3a4 與 fae09b3ff 都紅（pi runner 缺 --model 的拒絕訊息）
+- **Impact**: 新紅燈容易被舊紅燈蓋住，每次併入都要人工比對
+- **Trigger**: 每次合併或換版比對都要先扣掉這批紅燈
+- **Trigger-Type**: event
+- **Effort**: L
+- **Source**: fleet 01M8WN9QQ4YK9R2PT3BQP1YXPE；PM 01M8X2GZ8KC8WVSZH02RCA9EMF（dispatch-hetero 一支）
 - **Pointer**: none

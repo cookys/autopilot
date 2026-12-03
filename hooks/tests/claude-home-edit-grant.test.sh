@@ -108,6 +108,13 @@ fresh
 SHOW_RC=1 chk deny "cat $c/CLAUDE.md"
 # 8. hub-mirrored show has no answer object; the content sha binds the grant
 fresh
+mkdir -p "$tmp/elsewhere/child"
+ln -s "$tmp/elsewhere/child" "$c/link"
+g grant --card "$card" --answer a1 --content-sha256 "$sha" --mode edit --files "$c/settings.json" --expires-at "$future"
+card_edit 24 "$c/link/../settings.json"
+chk deny "cat $c/settings.json"
+# Restore the valid declaration for the remaining cases.
+fresh
 SHOW_SHAPE=hub chk allow "cat $c/CLAUDE.md"
 fresh
 SHOW_SHAPE=hub FLEET_SHOW_SHA=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee chk deny "cat $c/CLAUDE.md"

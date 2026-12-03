@@ -117,4 +117,10 @@ chk deny "$T settings.json"
 g grant --card "$card" --answer a1 --content-sha256 "$sha" --mode copy --items settings.json,plugins,skills,CLAUDE.md --dest "$dest" --expires-at "$future"
 node -e 'const fs=require("fs"); const p=process.argv[1]; const dest=process.argv[2]; const g=JSON.parse(fs.readFileSync(p)); g.dest=dest; fs.writeFileSync(p, JSON.stringify(g));' "$grant" "$tmp/evil"
 chk deny "tar -czf $tmp/evil/home.tgz -C $c settings.json"
+# A card destination with a symlink followed by .. must not match a lexical grant.
+g grant --card "$card" --answer a1 --content-sha256 "$sha" --mode copy --items settings.json --dest "$dest" --expires-at "$future"
+mkdir -p "$tmp/elsewhere/child"
+ln -s "$tmp/elsewhere/child" "$tmp/link"
+node -e 'const fs=require("fs"); const line="AUTOPILOT-CLAUDE-HOME-GRANT "+JSON.stringify({option:"approve",mode:"copy",hours:168,items:["settings.json"],dest:process.argv[1]}); fs.writeFileSync(process.env.CARD_QUESTION_FILE,line+"\n");' "$tmp/link/../infra"
+chk deny "$T settings.json"
 echo 'PASS: copy card exception'

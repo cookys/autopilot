@@ -134,7 +134,7 @@ function courierJson(result) {
   } catch { return null; }
 }
 function normAbs(p) {
-  if (typeof p !== 'string' || !path.isAbsolute(p)) return null;
+  if (typeof p !== 'string' || !path.isAbsolute(p) || p.split(path.sep).includes('..')) return null;
   return path.resolve(p);
 }
 function declarationFromCard(card) {

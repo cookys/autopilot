@@ -1653,7 +1653,7 @@ test('routing-table pace _disabled: a disabled key with a fresh pace row is neve
   const pace = priorityPace([paceRow('minimax', 5, 60)]);
   const pools = loadPools();
   const stock = loadRoles();
-  assert.deepEqual(stock._disabled, ['minimax']);
+  assert.deepEqual(stock._disabled, ['minimax', 'minimax-m4']);
   const roles = { ...stock, implementer: [...stock.implementer, 'minimax'] };
   const run = (r) => { try { return selectEngine({ pace, pools, roles: r, role: 'implementer', checkEndpoint: allEndpointsReady }); } catch (e) { return { error: e.code || e.message }; } };
   const off = run(roles);

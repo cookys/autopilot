@@ -293,7 +293,7 @@ function runExam(opts) {
 
   for (const tool of fixture.tools) {
     const help = captureHelp(tool);
-    if (help.skipped) {
+    if (help.skipped && !answers) {
       skipped[tool.name] = { skipped: true, reason: help.reason };
       continue;
     }
@@ -313,7 +313,7 @@ function runExam(opts) {
         continue;
       }
       seen += 1;
-      const prompt = buildPrompt(help.text, q.prompt);
+      const prompt = buildPrompt(help.skipped ? '(help skipped: ' + help.reason + ')' : help.text, q.prompt);
       if (opts.dumpPrompts) {
         fs.mkdirSync(opts.dumpPrompts, { recursive: true });
         fs.writeFileSync(path.join(opts.dumpPrompts, q.id + '.md'), prompt + '\n');
@@ -353,6 +353,11 @@ function runExam(opts) {
       } else {
         if (typeof parsed.total_cost_usd === 'number' && !Number.isNaN(parsed.total_cost_usd)) {
           cost += parsed.total_cost_usd;
+        } else {
+          // cost unknown: fail closed, stop further paid calls
+          rec.cost_unknown = true;
+          stopped = true;
+          cost = Math.max(cost, cap);
         }
         rec.command = extractCommand(parsed.result);
         const tokens = usageTokens(parsed.usage);

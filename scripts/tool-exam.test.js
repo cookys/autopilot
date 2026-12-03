@@ -198,6 +198,37 @@ test('runExam cost cap stops after the first question', () => {
   }
 });
 
+test('runExam missing total_cost_usd fails closed: no further live calls', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-exam-test-'));
+  try {
+    const usage = { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    const stub = writeStub(dir, 'runner.sh', { result: fenced('node -e true'), usage });
+    const q2 = { id: 'q2', prompt: 'again', rules: [{ re: 'node', flags: '', not: false, class: 'unclear_description' }] };
+    const fixture = writeFixture(dir, [oneQ[0], q2]);
+    const { result } = exam.runExam({ model: 'stub', fixture, out: path.join(dir, 'out'), runner: stub, costCapUsd: 0.5, noSeed: true });
+    assert.strictEqual(result.stopped_at_cap, true);
+    assert.strictEqual(result.questions[0].cost_unknown, true);
+    assert.strictEqual(result.questions[1].not_run, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runExam --answers grades even when the tool help cannot be captured', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'te-ans-'));
+  try {
+    const fx = path.join(d, 'f.json');
+    fs.writeFileSync(fx, JSON.stringify({ schema: 'tool-exam-fixture/1', tools: [{ name: 't', help_cmd: ['/nonexistent-tool-xyz', '--help'], questions: [
+      { id: 'q1', prompt: 'p', rules: [{ re: 'x --a', class: 'unclear_description' }] }] }] }));
+    const ans = path.join(d, 'a.json');
+    fs.writeFileSync(ans, JSON.stringify({ q1: { text: 'x --a', tokens: 5 } }));
+    const r = exam.runExam({ model: 'm', fixture: fx, out: d, answers: ans });
+    assert.strictEqual(r.result.totals.correct, 1);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test('runExam --answers grades offline, takes tokens only from the answers usage figure', () => {
   const fs = require('node:fs');
   const os = require('node:os');

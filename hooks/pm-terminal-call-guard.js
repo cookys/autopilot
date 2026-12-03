@@ -298,13 +298,21 @@ function isReadbackScript(text) {
   return /(^|\/)pm-task-readback\.js$/.test(text);
 }
 
+// require/import of anything but a few plain builtins, a child process, or the script's own name.
+const EVAL_LOADS = /pm-task-readback|child_process|\b(?:require|import)\b(?!\s*\(\s*['"](?:node:)?(?:fs|path|os|util)['"]\s*\))/;
+
 function isReadbackInvocation(words) {
   const w = normalize(words);
   if (!w.length) return false;
   const head = w[0].text.split('/').pop();
   const idx = w.findIndex((x) => isReadbackScript(x.text));
   if (idx < 0) return false;
-  return idx === 0 || head === 'node';
+  if (idx === 0) return true;
+  if (head !== 'node') return false;
+  const before = w.slice(1, idx);
+  if (!before.some((x) => /^(?:-pe?|-e|--eval|--print)(?:=|$)/.test(x.text))) return true;
+  // node -e/-p code before the script name: the name is only an argument, unless that code can load or spawn it.
+  return EVAL_LOADS.test(before.map((x) => x.text).join(' '));
 }
 
 function stdoutDiverted(words) {

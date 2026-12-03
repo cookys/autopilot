@@ -73,5 +73,16 @@
     "endpoint": "minimax",
     "model": "MiniMax-M3.1-Flash",
     "max_parallel": 2
+  },
+  "minimax-m4": {
+    "key": "minimax-m4",
+    "runner": "cc-shim",
+    "endpoint": "minimax",
+    "model": "MiniMax-M4",
+    "family": "minimax",
+    "cloud_cn": true,
+    "max_parallel": 1,
+    "verified_at": "2026-12-04",
+    "verified_by": "minimal /v1/messages ping on the fleet minimax endpoint, model MiniMax-M4: http 200, response model field MiniMax-M4 (Fleet-Task 01M8YJDK11Q7MBKZXEA8XFJ334)"
   }
 }

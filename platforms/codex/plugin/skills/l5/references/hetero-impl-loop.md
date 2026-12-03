@@ -25,6 +25,14 @@ dispatched through the canonical `engine implement-review` path:
   (`independent_harness:on` ⇒ depth-0 builds its own adversarial harness and never
   trusts the implementer's green) and captures diff-domain metrics per project config.
 
+`scripts/dispatch-foreman.sh` is a non-Claude (kimi) foreman rail: it holds the
+orchestration loop in a dispatcher-created worktree, drives hands through
+`dispatch-hetero.sh` and review through `dispatch-review.sh`, and leaves the
+verdict at depth 0 (header of the script; `references/hetero-dispatch.md` § A
+non-Claude foreman). `/l5` does not wire this script in automatically. The
+default path stays `engine implement-review`. The script is only the
+clone-per-unit recipe under Parallel units.
+
 ## Roster resolution (single source of truth)
 
 Resolve the roster and execution parameters ONCE from
@@ -201,7 +209,10 @@ done differently is marked. Paths are this repo's; a consumer substitutes its ow
    `NODE=packet`); each graph must still claim every rubric id (a coverage rule, not the node's acceptance).
    `mission prepare --repo . --authority <envelope> --graph <graph> --out prepared.json`, then
    `mission grant --repo . --prepared prepared.json --node <id>` → `contract_path`, `seal_path`,
-   `branch`, `base_sha`. Each grant is one attempt; a rejected INTAKE still consumes it. The graph's
+   `branch`, `base_sha`. Each grant is one attempt; a rejected INTAKE still consumes it.
+   The other `mission` subcommands (`successor`, `init`, `consume`, `withdraw`, `control`,
+   `finalize-abort`, `check`, `receipt`; `src/mission/cli.js` `COMMANDS`) are engine-internal
+   or manual. `/l5` does not teach them. The graph's
    `required_paths` must exist at `base_sha` — a file the hand will CREATE goes in `authorized_creates`
    and `output_paths` only (2026-09-15: listing it burned an attempt). Changing the graph after a
    lineage exists needs a new lineage (amend `intent.objective`) — same adoption key + new digest is

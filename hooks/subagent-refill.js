@@ -102,11 +102,10 @@ function deletePending(dir) {
 // stop.lock.N (exclusive mkdir of N+1). A holder releases by writing "done" into
 // its own directory and never deletes a lock that might still be current. The
 // highest N is free when it holds "done" or its mtime is older than
-// STOP_LOCK_STALE_MS. Numbers at least 10 below the one just acquired are pruned.
+// STOP_LOCK_STALE_MS. Numbers are never removed, so none can be reused (ABA).
 const STOP_LOCK_STALE_MS = 10000;
 // Two waits plus floor-event (1.5s) and console (4s) must fit the 8s hook timeout.
 const STOP_LOCK_WAIT_MS = 500;
-const STOP_LOCK_PRUNE_GAP = 10;
 
 function generationFile(dir) {
   return path.join(dir, 'stop-generation');
@@ -141,16 +140,6 @@ function stopLockFree(dir, n) {
   return Date.now() - mtime > STOP_LOCK_STALE_MS;
 }
 
-function pruneOldStopLocks(dir, acquired) {
-  const floor = acquired - STOP_LOCK_PRUNE_GAP;
-  if (floor < 1) return;
-  for (const name of fs.readdirSync(dir)) {
-    const match = /^stop\.lock\.(\d+)$/.exec(name);
-    if (!match || Number(match[1]) > floor) continue;
-    try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); } catch { /* raced */ }
-  }
-}
-
 function withStopLock(dir, fn) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const deadline = Date.now() + STOP_LOCK_WAIT_MS;
@@ -167,7 +156,6 @@ function withStopLock(dir, fn) {
         sleepMs(20);
         continue;
       }
-      pruneOldStopLocks(dir, next);
       let ran = false;
       try {
         fn();

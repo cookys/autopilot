@@ -144,19 +144,16 @@ test('below threshold: silent for each of Read/Grep/Glob/WebFetch/WebSearch', ()
   }
 });
 
-// ---- threshold nudge + refire cadence ----
+// ---- read counter still increments; the threshold warning is gone ----
 
-test('threshold nudge fires at 8 and refires every 8 after, silent in between', () => {
+test('reads past the old threshold stay silent while the counter increments', () => {
   const env = freshEnv();
   for (let i = 1; i <= 24; i += 1) {
     const r = runHook(payload('Read'), env);
     assert.strictEqual(r.status, 0);
-    if (i % 8 === 0) {
-      assert.match(r.stderr, /depth0-delegate-gate: \d+ consecutive read-class calls at depth-0/);
-      assert.match(r.stderr, new RegExp(`^depth0-delegate-gate: ${i} consecutive`));
-    } else {
-      assert.strictEqual(r.stderr.trim(), '', `call ${i} must be silent`);
-    }
+    assert.strictEqual(r.stderr.trim(), '', `call ${i} must not warn`);
+    assert.doesNotMatch(r.stdout, /consecutive read-class/);
+    assert.strictEqual(readState(env.AUTOPILOT_LIVE_DIR, 'd0-test-session').reads, i);
   }
 });
 
@@ -171,13 +168,12 @@ for (const resetTool of ['Agent', 'Task', 'Skill']) {
     assert.strictEqual(r.status, 0);
     assert.strictEqual(r.stderr.trim(), '');
     assert.strictEqual(readState(env.AUTOPILOT_LIVE_DIR, 'd0-test-session').reads, 0);
-    // and the next 7 reads stay silent again (post-reset)
-    for (let i = 0; i < 7; i += 1) {
+    // and the next 8 reads stay silent (the old threshold warning is gone) while the counter climbs
+    for (let i = 1; i <= 8; i += 1) {
       const rr = runHook(payload('Read'), env);
       assert.strictEqual(rr.stderr.trim(), '');
     }
-    const nudge = runHook(payload('Read'), env);
-    assert.match(nudge.stderr, /8 consecutive/);
+    assert.strictEqual(readState(env.AUTOPILOT_LIVE_DIR, 'd0-test-session').reads, 8);
   });
 }
 
@@ -249,7 +245,7 @@ for (const modelId of ['claude-sonnet-5', 'fable-ish', 'claude-fable']) {
     let r;
     for (let i = 1; i <= 16; i += 1) r = runHook(payload('Read'), env);
     assert.doesNotMatch(r.stdout, /"permissionDecision":"deny"/);
-    assert.match(r.stderr, /16 consecutive/, 'still nudges via stderr in block mode');
+    assert.strictEqual(r.stderr.trim(), '', 'read-counter warning is gone in block mode too');
   });
 }
 
@@ -271,12 +267,12 @@ test('block mode: stale live file (>120s) never blocks', () => {
   assert.doesNotMatch(r.stdout, /"permissionDecision":"deny"/);
 });
 
-test('block mode: absent live file never blocks, only warns', () => {
+test('block mode: absent live file never blocks and does not warn', () => {
   const env = blockEnv();
   let r;
   for (let i = 1; i <= 16; i += 1) r = runHook(payload('Read'), env);
   assert.doesNotMatch(r.stdout, /"permissionDecision":"deny"/);
-  assert.match(r.stderr, /16 consecutive/);
+  assert.strictEqual(r.stderr.trim(), '');
 });
 
 test('warn mode never blocks even with a fresh guarded model far past 2x threshold', () => {
@@ -287,13 +283,14 @@ test('warn mode never blocks even with a fresh guarded model far past 2x thresho
   assert.doesNotMatch(r.stdout, /"permissionDecision":"deny"/);
 });
 
-test('below-2x-threshold reads with a fresh guarded model in block mode only warn, never deny', () => {
+test('below-2x-threshold reads with a fresh guarded model in block mode stay silent', () => {
   const env = blockEnv();
   writeLiveMain(env.AUTOPILOT_LIVE_DIR, 'd0-test-session', liveMainFixture());
   let r;
   for (let i = 1; i <= 8; i += 1) r = runHook(payload('Read'), env);
   assert.doesNotMatch(r.stdout, /"permissionDecision":"deny"/);
-  assert.match(r.stderr, /8 consecutive/);
+  assert.strictEqual(r.stderr.trim(), '');
+  assert.strictEqual(readState(env.AUTOPILOT_LIVE_DIR, 'd0-test-session').reads, 8);
 });
 
 // ---- state location ----
@@ -382,7 +379,7 @@ test('garbage env mode maps to warn even when config says block and the live mod
   for (let i = 1; i <= 16; i += 1) last = runHook(payload('Read'), env); // 16 = 2x threshold: block would deny here
   assert.strictEqual(last.status, 0);
   assert.doesNotMatch(last.stdout, /"permissionDecision":"deny"/);
-  assert.match(last.stderr, /16 consecutive read-class calls/);
+  assert.strictEqual(last.stderr.trim(), '');
 });
 
 
@@ -476,7 +473,7 @@ test('wait advisory: throttled to the 1st hit and every 5th after in a session',
 test('wait advisory: does not touch the read counter', () => {
   const env = freshEnv();
   for (let i = 0; i < 7; i += 1) runHook(waitBash('sleep 30'), env);
-  // 7 waits must not have counted as reads: the 8th Read is the first read nudge.
-  for (let i = 1; i <= 7; i += 1) assert.strictEqual(runHook(payload('Read'), env).stderr.trim(), '');
-  assert.match(runHook(payload('Read'), env).stderr, /8 consecutive read-class/);
+  // 7 waits must not have counted as reads. The 8th Read increments the counter and does not warn.
+  for (let i = 1; i <= 8; i += 1) assert.strictEqual(runHook(payload('Read'), env).stderr.trim(), '');
+  assert.strictEqual(readState(env.AUTOPILOT_LIVE_DIR, 'd0-test-session').reads, 8);
 });

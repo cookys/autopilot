@@ -24,15 +24,14 @@
  * (grep/cat/find/etc.) are not a silent bypass of the read-burst counter; recorded here so the delta
  * from the frozen plan is explicit.
  *
- * WARN (default mode): at `reads >= threshold` and every `threshold` calls after, one
- * stderr line naming the count; exit 0 always (a nudge, never enforcement without a live
- * model in `block` mode).
+ * READ-COUNTER WARNING: removed. The per-session counter still increments and still resets
+ * on delegation, because block mode reads it. No stderr nudge is emitted at `threshold`.
  *
  * BLOCK: only when the CURRENT model is fresh (statusline live main file, schema_version 1,
  * written_at within 120s) and its family (scripts/lib/live-state-dir.js modelFamily) is in
  * `guarded_models`, deny at `reads >= 2*threshold` (every call past that point) with the
- * same JSON shape foreman-guard.js emits. Without a live file the model is `unknown` — never
- * blocks, only warns (§2.6: this is new stderr by design).
+ * same JSON shape foreman-guard.js emits. Without a live file the model is `unknown` and
+ * the call is allowed.
  *
  * FOREGROUND-WAIT ADVISORY (advice-only): independent of the read counter, a depth-0 Bash call
  * that is NOT `run_in_background` and (a) runs `sleep` >= 20 s, (b) is a `while`/`until` loop whose
@@ -512,11 +511,9 @@ function classify(tool, input) {
       st.reads += 1;
       const reads = st.reads;
       const threshold = cfg.threshold;
-      const nudge = reads >= threshold && reads % threshold === 0;
-      if (nudge) st.lastFireAt = new Date().toISOString();
-      const action = cfg.mode === 'block' && reads >= 2 * threshold ? 'maybe-block' : (nudge ? 'nudge' : 'silent');
+      const action = cfg.mode === 'block' && reads >= 2 * threshold ? 'maybe-block' : 'silent';
       saveState(file, st);
-      return { action, nudge, reads, waitNudge };
+      return { action, reads, waitNudge };
     });
 
     if (verdict.action === 'maybe-block') {
@@ -534,10 +531,6 @@ function classify(tool, input) {
     }
 
     const advisories = [...launchWarns];
-    if (verdict.nudge) {
-      advisories.push(`depth0-delegate-gate: ${verdict.reads} consecutive read-class calls at depth-0 — `
-        + 'delegate to an Explore/survey subagent (model: sonnet) and read only its conclusion');
-    }
     if (verdict.waitNudge) {
       advisories.push(`depth0-delegate-gate: foreground wait at depth-0 (${waitRule}) — prefer run_in_background `
         + 'with a completion notification, the Monitor tool, or an `until` loop run in the background, '

@@ -340,4 +340,42 @@ bash -n "$SBX/.githooks/pre-push.mut-warn" || fail "warn mutation broke the hook
 run_push "HEAD $HEADSHA refs/heads/develop $BASE" .githooks/pre-push.mut-warn
 assert_not_contains "$PUSH_OUT" "peer_report_lost" "warn mutation: a silent warn mode is caught (the suite can tell)"
 
+# Narrowing: a non-peer_report_lost block finding must not block the push.
+# The mutated hook restores "any exit 1 blocks" and must fail that push (the pre-change behaviour).
+NB="$(new_repo narrow)"
+mkdir -p "$NB/scripts/lib" "$NB/references" "$NB/.githooks"
+cp "$REPO_ROOT/references/stage-graph.json" "$NB/references/"
+cp "$GATE" "$REPO_ROOT/scripts/resolve-project-paths.sh" "$REPO_ROOT/scripts/project-detect.js" "$NB/scripts/"
+cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$REPO_ROOT/scripts/lib/resolve-config.sh" "$REPO_ROOT/scripts/lib/repo-layout.js" "$NB/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/backlog-rules.js" "$NB/scripts/lib/"
+sed_mutate "$NB/scripts/lib/repo-layout.js" -E "s#'project/(plans|plans/_archive|projects|projects/INDEX.md|projects/_archive)'#'docs/\\1'#"
+sed_mutate "$NB/scripts/lib/repo-layout.js" "s#'project/backlog/BACKLOG.md'#'docs/BACKLOG.md'#"
+cp "$REPO_ROOT/.githooks/pre-push" "$NB/.githooks/pre-push"
+write_backlog "$NB" 3 "$(row 'Peer row one' BL-0001 cuda '2026-09-05 fleet' none)"
+NBASE="$(commit_all "$NB" base)"
+DUPROW="$(row 'Peer row two' BL-0001 cuda '2026-09-06 fleet' answered)"
+write_backlog "$NB" 3 "$(row 'Peer row one' BL-0001 cuda '2026-09-05 fleet' none)" "$DUPROW"
+NDUP="$(commit_all "$NB" "duplicate id")"
+run_push_nb() { # <stdin line> [hook]
+  PUSH_OUT="$(cd "$NB" && printf '%s\n' "$1" | bash "${2:-.githooks/pre-push}" origin 2>&1)"
+}
+# Old semantics, still demonstrated: treat every exit 1 as a block.
+sed 's/grep -q '\''peer_report_lost'\''/grep -q ./' "$NB/.githooks/pre-push" > "$NB/.githooks/pre-push.block-any"
+if cmp -s "$NB/.githooks/pre-push" "$NB/.githooks/pre-push.block-any"; then fail "block-any mutation did not apply"; fi
+run_push_nb "HEAD $NDUP refs/heads/develop $NBASE" .githooks/pre-push.block-any; rc=$?
+assert_eq "$rc" "1" "pre-change semantics: a non-peer_report_lost finding (duplicate_id) blocks"
+assert_contains "$PUSH_OUT" "duplicate_id" "pre-change semantics: the blocking output names duplicate_id"
+# After the narrowing, the same push warns and continues.
+run_push_nb "HEAD $NDUP refs/heads/develop $NBASE"; rc=$?
+assert_eq "$rc" "0" "narrowed gate: duplicate_id does not block"
+assert_contains "$PUSH_OUT" "warning only, push not blocked" "narrowed gate: duplicate_id is a warning"
+assert_contains "$PUSH_OUT" "duplicate_id" "narrowed gate: the warning prints the finding"
+assert_not_contains "$PUSH_OUT" ") blocked" "narrowed gate: the blocked banner is absent"
+# peer_report_lost still blocks on the unmutated hook.
+write_backlog "$NB" 4 "$(row 'Kept row' BL-0002 cuda '2026-09-07 fleet' answered)"
+NLOST="$(commit_all "$NB" "drop unanswered row")"
+run_push_nb "HEAD $NLOST refs/heads/develop $NDUP"; rc=$?
+assert_eq "$rc" "1" "narrowed gate: peer_report_lost still blocks"
+assert_contains "$PUSH_OUT" "peer_report_lost" "narrowed gate: the block names peer_report_lost"
+
 finalize_test

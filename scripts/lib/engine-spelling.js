@@ -2,15 +2,23 @@
 // BL-0157 / BL-0187: the Kimi Code seat has been recorded under two spellings -- scorecard rows use
 // `kimi-code-k3`, strike rows `kimi-code/k3`. The equivalence is the `kimi-code` provider prefix
 // followed by `/` or `-`; nothing else is aliased (`kimi-codex-k3`, `kimi-code/k3-256k` stay
-// distinct). Normalise on READ/COMPARE only: recorded rows and seat_hash inputs are never
-// rewritten, because seat_hash is part of each row's identity.
+// distinct).
+// BL-0446: `glm-5.3` (routing / noncq pools) and `GLM-5.3` (provider bootstrap) are one engine.
+// Only those two strings; `glm-5.3-flash` and `local-glm` stay distinct. Canonical is `GLM-5.3`.
+// Normalise on READ/COMPARE only: recorded rows and seat_hash inputs are never rewritten,
+// because seat_hash is part of each row's identity and the model id is sent to the runner verbatim.
 
 const KIMI_CODE_ENGINE_RE = /^kimi-code[/-](.+)$/u;
+const GLM_53_SPELLINGS = ['GLM-5.3', 'glm-5.3'];
 
 // Every spelling equivalent to `engine` (the engine itself when it has no alias).
+// The first entry is the canonical spelling used for grouping keys.
 function engineSpellings(engine) {
-  const m = typeof engine === 'string' ? KIMI_CODE_ENGINE_RE.exec(engine) : null;
-  return m ? [`kimi-code/${m[1]}`, `kimi-code-${m[1]}`] : [engine];
+  if (typeof engine !== 'string') return [engine];
+  const m = KIMI_CODE_ENGINE_RE.exec(engine);
+  if (m) return [`kimi-code/${m[1]}`, `kimi-code-${m[1]}`];
+  if (GLM_53_SPELLINGS.includes(engine)) return GLM_53_SPELLINGS.slice();
+  return [engine];
 }
 
 function sameEngine(a, b) {

@@ -62,3 +62,12 @@ test('a real UI ask stays with codeforge', () => {
   assert.strictEqual(a.verdict, 'misroute');
   assert.strictEqual(a.owner, 'codeforge');
 });
+
+// Original case (codeforge dispatch 01M8WMHJQQ): the first fix of 01M8WMK57C missed these two wordings.
+const ORIG = ['請審併 autopilot 本地分支 fix/pane-keep-state（mods/ pane 版面）', '[審查+併 develop] mods/live pane 版面保留狀態，請審併 develop'];
+
+test('merge-review wording with words before the branch, or only "併 develop", follows the repo', () => {
+  for (const t of ORIG) assert.strictEqual(check(T, 'autopilot', t, [], 'autopilot').verdict, 'ok', t);
+  assert.strictEqual(check(T, 'autopilot', ORIG[0]).verdict, 'ok');
+  assert.strictEqual(check(T, 'codeforge', ORIG[0]).owner, 'autopilot');
+});

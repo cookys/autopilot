@@ -29,7 +29,7 @@ function mergeReviewOwner(table, text, scored, repo) {
   if (!rule || !rule.markers.some((m) => new RegExp(m).test(String(text || '')))) return null;
   const low = String(text || '').toLowerCase();
   const name = repo
-    || (table.lanes.find((l) => low.includes(`${l.lane} repo`)) || {}).lane
+    || (table.lanes.find((l) => low.includes(`${l.lane} repo`) || low.includes(`${l.lane} 本地分支`)) || {}).lane
     || (scored.some((x) => x.hits.some((h) => table.lanes.some((l) => l.paths.includes(h)))) ? rule.paths_repo : null);
   return scored.find((x) => x.lane === name) || null;
 }

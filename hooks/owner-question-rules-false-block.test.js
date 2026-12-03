@@ -278,4 +278,13 @@ describe('owner-question-rules false-block regressions', () => {
       assert.match(res.reason, /该/);
     });
   });
+
+  describe('explaining a reminder rule / saying no action is needed', () => {
+    for (const text of ['提醒規則是：卡片逾期時系統會提醒你。', '不用你動手，換版由 updater 做。']) {
+      it(`passes: ${text}`, () => assert.deepEqual(rules.unresolvedHits(text), []));
+    }
+    it('still blocks a real ask after a rule explanation opener', () => {
+      assert.equal(rules.unresolvedHits('提醒規則是新的，請你確認。').length, 1);
+    });
+  });
 });

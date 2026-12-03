@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0581 -->
+<!-- next-id: BL-0583 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2495,19 +2495,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: M6 閘缺口修復 01M8WJNC9HFJMKEZF4E6GED5CQ
 - **Pointer**: none
 
-### scrub-tracked 兩項殘留：evidence/setup.txt 只當純文字改寫；無 NUL 的 ar 檔改名 txt 會被改壞
-- **Id**: BL-0570
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: 個資佔位化腳本以副檔名判斷純文字。歷史證據裡的 setup 文字檔若內容其實是 shell，會被改寫但只當純文字處理；無 NUL 的 ar 檔若改名成 txt，會被判成文字而改壞。
-- **Impact**: 極少數歷史檔可能被改壞；只在 --apply 時發生，預設 dry-run 不受影響。
-- **Trigger**: 下次調整 scrub-tracked 的二進位判斷時
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: PM 要求記一行（impl_review 第 6 輪殘留，裁定 01M8XXCACYBXVC1HCS7Z9858V9）。
-- **Pointer**: none
-
 ### 需人工處理約 488 檔的個資佔位化（依檔案分批，grok foreman 平行）
 - **Id**: BL-0571
 - **Status**: open
@@ -2547,3 +2534,32 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: codex gpt-6.1-terra 審查 fix/rb-capture-group2（2026-12-03）
 - **Pointer**: none
 - **Context**: 重現：對 hooks/pm-terminal-call-guard.js 開 AUTOPILOT_PM_TERMINAL_GUARD=1 與 AUTOPILOT_PM_READBACK=1 餵上述指令。建議改成單一詞法器，不再逐項補。Fleet-Task 01M8WGE7KWR1DV3RA1H43C0VHF
+
+### cost.turn 只存本機 costs.jsonl，沒接進 fleet 事件或 hub
+- **Id**: BL-0581
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cost-attr-b
+- **Report**: 2026-12-03 fleet
+- **Reply**: none
+- **Problem**: cost.turn 只由 hooks/cost-tracker.js 寫本機 costs.jsonl，再由 src/status/events/sources/cost.js 唯讀轉成事件；沒有任何發送點把它送進 fleet 訊息或 hub。
+- **Impact**: member 欄位（23b20a598）為跨機歸屬而設，資料卻到不了 fleet，他機 capacity 只能讀各機檔案。
+- **Trigger**: 做跨機花費歸屬時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: fleet task 01M8XQSRQJN9VYJ8NE2Y71QSWZ 探針；建議：Stop hook 寫列後以 fleet fyi 事件送 member、task、model、token、cost_usd
+- **Pointer**: none
+
+### 從 store 重繪 BACKLOG.md 列的機制（清掉 store-drift 已知漂移）
+- **Id**: BL-0582
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: BL-0537/0550/0563 的 Context、BL-0571/0572 的 Pointer 列與 store 不一致，只能掛 store-drift.json；沒有工具把列從 store 重繪。
+- **Impact**: 漂移清單無法縮減，閘長期帶 5 筆已知項。
+- **Trigger**: BL-0579~0581 併入 develop 後
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8Y7VA2J；後續單 01M8Y7ZS6GZD35QA3A85ZSG8MH
+- **Pointer**: none

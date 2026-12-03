@@ -10376,6 +10376,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_LANE_REPO_MAP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lane-rule-landing-guard.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_LANE_RULE_LANDING_GUARD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/lane-rule-landing-guard.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PLAN_REPO",
       "kind": "env",
       "audience": "internal",

@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0576 -->
+<!-- next-id: BL-0579 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2452,7 +2452,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Context**: hooks/dispatch-model-guard-mechanical-reroute.test.js:15、hooks/tests/event-attribution.test.sh:129。改 os.tmpdir 或無目錄時 skip；hooks 拒絕在系統暫存目錄快取。
 
 ### viewer 與 roundtable 測試腳本刪不掉子目錄的 live 套件
-- **Id**: BL-0570
+- **Id**: BL-0576
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
@@ -2466,7 +2466,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Context**: mods/viewer 與 mods/roundtable 的 run-tests.sh 只清 mods/live/*.test.ts，漏 pages/、wide/。改遞迴刪並加負向對照。
 
 ### PATH 沒有 claude 時 mods 測試腳本只回 127、訊息不清
-- **Id**: BL-0571
+- **Id**: BL-0577
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
@@ -2494,7 +2494,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Context**: 修法方向：派工不要共用同一個 clone，每次派工各用自己的 worktree 或 clone。
 
 ### hooks/git/pre-push 串接整支 .githooks/pre-push
-- **Id**: BL-0572
+- **Id**: BL-0578
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer

@@ -575,7 +575,7 @@ function run() {
     }
 
     // A seat restart (startup/resume/clear) opens a new context cycle: a land fire left in the state from before
-    // it must not make the first handoff of the restarted seat dispatch another restart (context-land-gate).
+    // it must not make the restarted seat hand off again for the previous cycle (context-land-gate).
     if (source === 'startup' || source === 'resume' || source === 'clear') {
       try {
         const lib = require('./context-budget-lib.js');

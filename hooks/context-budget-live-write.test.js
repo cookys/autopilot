@@ -124,7 +124,9 @@ test('fresh status-line file ⇒ left byte-identical', () => {
   const live = shm('w2f-live-');
   const before = putFile(live, statusLineRec(1000000), SID, 5000);
   const r = run(live, transcript([2, 388327, 2023]));
-  assert.strictEqual(r.status, 2, r.stderr); // T2 fires at the absolute 150k; the file must still be untouched
+  // Known 1M window: T2 is 85% (850k), so 390k is T1 (exit 0). The file must still be untouched.
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /Context budget T1/);
   assert.strictEqual(fs.readFileSync(fileOf(live), 'utf8'), before);
 });
 

@@ -150,4 +150,20 @@ OUT="$(AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-fleet" run_case feat/lease-e progr
 JSON="$(last_json "$OUT")"
 eq "committed" "$(json_get "$JSON" status)" "e: missing fleet does not block the runner"
 
+# f. detached child (ledger coordinates): the worker runs in the setsid child, which must still emit and honour reclaim
+LEDGER_F="$TEST_TMP/ledger-f.jsonl"
+bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_F" >/dev/null
+export STUB_FLEET_LOG="$TEST_TMP/f.log"; : > "$STUB_FLEET_LOG"
+OUT="$(run_case feat/lease-f progress --ledger "$LEDGER_F" --run-id rf --stage implement --timeout 30s --idle-timeout 20s --hard-timeout 60s)"
+JSON="$(last_json "$OUT")"
+eq "committed" "$(json_get "$JSON" status)" "f: detached run committed"
+eq "1" "$(grep -c '"detail":"progress:commit' "$STUB_FLEET_LOG")" "f: detached child emits the commit progress event"
+eq "1" "$(grep -c '"detail":"progress:test' "$STUB_FLEET_LOG")" "f: detached child emits the test progress event"
+export STUB_FLEET_LOG="$TEST_TMP/g.log"; : > "$STUB_FLEET_LOG"
+echo '{"reason":"no_progress"}' > "$AUTOPILOT_FLEET_STATE_DIR/reclaim/$SESSION.json"
+OUT="$(run_case feat/lease-g hang --ledger "$LEDGER_F" --run-id rg --stage implement --timeout 60s --idle-timeout 50s --hard-timeout 120s)"
+rm -f "$AUTOPILOT_FLEET_STATE_DIR/reclaim/$SESSION.json"
+JSON="$(last_json "$OUT")"
+eq "true" "$(json_get "$JSON" timed_out)" "g: detached child honours the reclaim file"
+
 finalize_test

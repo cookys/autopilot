@@ -3,16 +3,17 @@
 # Emits `autopilot.agent-event/1` JSON lines to `fleet event emit` on stdin.
 # Never fails the dispatch: any emit failure prints one stderr hint and returns 0.
 
-_AEE_SEQ=0
-_AEE_RUN_ID=""
-_AEE_TASK_ID=""
-_AEE_FLEET_TASK_ID=""
-_AEE_STAGE="build"
-_AEE_RUNNER="claude"
-_AEE_SEAT=""
+# `:=` so a detached dispatch child that re-sources this lib keeps the state restored by declare -p.
+: "${_AEE_SEQ:=0}"
+: "${_AEE_RUN_ID:=}"
+: "${_AEE_TASK_ID:=}"
+: "${_AEE_FLEET_TASK_ID:=}"
+: "${_AEE_STAGE:=build}"
+: "${_AEE_RUNNER:=claude}"
+: "${_AEE_SEAT:=}"
 _AEE_LEASE_MS=1200000   # the accepted event carries lease_due_ms = now + 20 min
-_AEE_SEQ_FILE=""        # set while the progress watcher runs: seq is shared through this file
-_AEE_WATCH_PID=""
+: "${_AEE_SEQ_FILE:=}"  # set while the progress watcher runs: seq is shared through this file
+: "${_AEE_WATCH_PID:=}"
 
 _aee_json_escape() {
   local s="$1"

@@ -270,7 +270,7 @@ function accessCueNegated(text, index) {
 }
 
 // Anything that addresses a receiver or moves content to someone keeps the deny, mention frame or not.
-const CLAUDE_HANDOVER_RE = /[你您]|給|把|傳|寄|交|提供|需要|一份|一下|\b(?:you|me|us|send|give|share|forward|attach|include|provide|dump|upload|post|tell|need|needs)\b/i;
+const CLAUDE_HANDOVER_RE = /[你您]|給|把|傳|寄|(?<!提)交|提供|需要|一份|一下|\b(?:you|me|us|send|give|share|forward|attach|include|provide|dump|upload|post|tell|need|needs)\b/i;
 
 // Fail closed on unknown verbs: the words right before the path must themselves be a mention
 // ("contains <path>", "mention of <path>", the sender's own "I did not ... <path>"). Anything else denies.

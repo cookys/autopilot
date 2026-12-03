@@ -27,7 +27,7 @@ const FAKE_FLEET = [
   "if (a[0] === 'tasks') { process.stdout.write(has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'); process.exit(0); }",
   "const id = a[2];",
   "if (has(id + '.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(path.join(d, id + '.slow'), 'utf8')) * 1000);",
-  "if (has(id + '.notfound')) { process.stderr.write('Error: task ' + id + ' not found\\n'); process.exit(1); }",
+  "if (has(id + '.notfound')) { process.stderr.write(\"no task '\" + id + \"' in this courier's table or at the hub\\nfinished tasks older than 3 days are archived: add --archive to search them\\n\"); process.exit(1); }",
   "if (has(id + '.json')) { process.stdout.write(fs.readFileSync(path.join(d, id + '.json'), 'utf8')); process.exit(0); }",
   "process.stdout.write(JSON.stringify({ task_id: id, state: 'running', done_when: { total: 0, checked: 0 }, done_when_items: [], result: null }));",
 ].join('\n');
@@ -666,4 +666,44 @@ test('G6 P1 mutants: breaking each new check lets its bad case through', () => {
       assert.ok(passed(slipped), `${name}: ${slipped.stderr}`);
     } finally { fs.rmSync(file, { force: true }); }
   }
+});
+
+test('B1: the real fleet not-found / archived messages are refused as a target (not fail-open)', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'notfound' }) };
+  const r = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env });
+  assert.ok(denied(r), r.stderr);
+  const f = fs.readFileSync(path.join(TMP, 'defbin', 'fleet'), 'utf8');
+  assert.match(f, /no task '/);
+  assert.match(f, /archived/);
+});
+
+test('B2: MCP accept:false (send back) is not checked; accept:true and accept+waive still are', () => {
+  const bad = fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) });
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...bad };
+  const back = mcp('accept', { task_id: A, accept: false }, { env });
+  assert.ok(passed(back), back.stderr);
+  assert.ok(denied(mcp('accept', { task_id: A, accept: true }, { env })));
+  assert.ok(denied(mcp('accept', { task_id: A, accept: true, waive: true }, { env })));
+  assert.ok(denied(mcp('accept', { task_id: A }, { env })));
+});
+
+test('B2 mutant: ignoring accept:false blocks the send-back', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) };
+  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, accept: false } };
+  const file = mutant('b2', "verb === 'accept' && ti.accept === false", 'false');
+  try {
+    assert.ok(passed(run(input, { env })));
+    assert.ok(denied(run(input, { env, hook: file })));
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('worst accept path stays inside the 5s hook cap', () => {
+  const t = show({ task_id: A, result: '建議後續\n後續: task:' + X });
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: { slow: 2 }, [X]: { slow: 2 }, tasks: [] }) };
+  fs.writeFileSync(path.join(env.FAKE_FLEET_DIR, A + '.json'), JSON.stringify(t));
+  fs.writeFileSync(path.join(env.FAKE_FLEET_DIR, X + '.json'), JSON.stringify(show({ task_id: X, parent_task_id: A })));
+  const t0 = Date.now();
+  const r = bash(`fleet task accept ${A}`, { env, timeout: 8000 });
+  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
+  assert.equal(r.status, 0);
 });

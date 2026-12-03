@@ -163,9 +163,13 @@ function grantScopeBound(grant, verify, show) {
   if (!verify || verify.outcome !== 'verified' || verify.card_id !== grant.card || verify.answer_id !== grant.answer) return false;
   if (!(verify.free_text == null || verify.free_text === '')) return false;
   if (typeof verify.card_revision !== 'number' || !Number.isFinite(verify.card_revision)) return false;
-  if (!show || show.state !== 'answered' || !show.card || !show.answer) return false;
-  if (show.card.card_id !== grant.card || show.answer.card_id !== grant.card || show.answer.answer_id !== grant.answer) return false;
-  if (show.card.card_revision !== verify.card_revision || show.answer.card_revision !== verify.card_revision) return false;
+  if (!show || show.state !== 'answered' || !show.card || show.card.card_id !== grant.card) return false;
+  if (show.card.card_revision !== verify.card_revision) return false;
+  // Local show carries answer; a hub mirror has no answer object and binds by content sha.
+  if (show.answer) {
+    if (show.answer.card_id !== grant.card || show.answer.answer_id !== grant.answer) return false;
+    if (show.answer.card_revision !== verify.card_revision) return false;
+  } else if (show.answer_content_sha256 !== grant.content_sha256) return false;
   const decl = declarationFromCard(show.card);
   if (!decl || verify.option !== decl.option || decl.mode !== grant.mode) return false;
   const answered = Date.parse(verify.answered_at);

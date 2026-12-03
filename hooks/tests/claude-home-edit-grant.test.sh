@@ -22,7 +22,7 @@ if [ "${1:-}" = decision ] && [ "${2:-}" = verify ]; then
 fi
 if [ "${1:-}" = decision ] && [ "${2:-}" = show ]; then
   [ "${SHOW_RC:-0}" = 0 ]
-  exec node -e 'const fs=require("fs"); const id=process.argv[1]; const rev=Number(process.env.FLEET_REVISION||1); const at=process.env.FLEET_ANSWERED_AT; process.stdout.write(JSON.stringify({card:{card_id:id,question:fs.readFileSync(process.env.CARD_QUESTION_FILE,"utf8"),background:fs.readFileSync(process.env.CARD_BACKGROUND_FILE,"utf8"),options:[{label:process.env.FLEET_OPTION||"approve"}],card_revision:rev,card_sha256:process.env.CARD_SHA||""},state:"answered",answer:{card_id:id,answer_id:process.env.FLEET_ANSWER,option:process.env.FLEET_OPTION||"approve",card_revision:rev,answered_at:at}}))' "$3"
+  exec node -e 'const fs=require("fs"); const id=process.argv[1]; const rev=Number(process.env.FLEET_REVISION||1); const at=process.env.FLEET_ANSWERED_AT; const card={card_id:id,question:fs.readFileSync(process.env.CARD_QUESTION_FILE,"utf8"),background:fs.readFileSync(process.env.CARD_BACKGROUND_FILE,"utf8"),options:[{label:process.env.FLEET_OPTION||"approve"}],card_revision:rev,card_sha256:process.env.CARD_SHA||""}; const shape=process.env.SHOW_SHAPE||""; let body; if (shape==="hub") body={answer_content_sha256:process.env.FLEET_SHOW_SHA||process.env.CARD_SHA,basis:"in_session",card,origin_courier:"other",published_age_ms:1,source:"hub",state:"answered"}; else if (shape==="neither") body={basis:"in_session",card,origin_courier:"other",published_age_ms:1,source:"hub",state:"answered"}; else body={card,state:"answered",answer:{card_id:id,answer_id:process.env.FLEET_ANSWER,option:process.env.FLEET_OPTION||"approve",card_revision:rev,answered_at:at}}; process.stdout.write(JSON.stringify(body))' "$3"
 fi
 exit "${FLEET_RC:-0}"
 SH
@@ -106,4 +106,11 @@ fresh
 FLEET_FREE_TEXT=operator-note chk deny "cat $c/CLAUDE.md"
 fresh
 SHOW_RC=1 chk deny "cat $c/CLAUDE.md"
+# 8. hub-mirrored show has no answer object; the content sha binds the grant
+fresh
+SHOW_SHAPE=hub chk allow "cat $c/CLAUDE.md"
+fresh
+SHOW_SHAPE=hub FLEET_SHOW_SHA=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee chk deny "cat $c/CLAUDE.md"
+fresh
+SHOW_SHAPE=neither chk deny "cat $c/CLAUDE.md"
 echo 'PASS: claude-home edit grant'

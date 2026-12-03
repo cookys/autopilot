@@ -503,8 +503,8 @@ function checkMechanicalReroute(input, toolInput, prompt) {
 
 
 function mechanicalReroute(input, toolInput, prompt) {
-  const modeRaw = String(process.env.AUTOPILOT_MECHANICAL_REROUTE || 'shadow').trim().toLowerCase();
-  const mode = (modeRaw === 'off' || modeRaw === 'shadow' || modeRaw === 'enforce') ? modeRaw : 'shadow';
+  const modeRaw = String(process.env.AUTOPILOT_MECHANICAL_REROUTE || 'enforce').trim().toLowerCase();
+  const mode = (modeRaw === 'off' || modeRaw === 'shadow' || modeRaw === 'enforce') ? modeRaw : 'enforce';
   if (mode === 'off') return;
 
   const envSeat = String(process.env.AUTOPILOT_SEAT_ROLE || '').trim().toLowerCase();
@@ -548,8 +548,13 @@ function mechanicalReroute(input, toolInput, prompt) {
 
   const engineField = fields.find((f) => /^Engine:/i.test(f)) || '';
   const intentional = /\(intentional:\s*[^)]+\)/i.test(engineField);
+  // Overrides: keep the mechanical Role line and add `Role: implementer`, or mark the Engine line intentional.
+  const override = fields.some((f) => /^Role:\s*implementer(?![\w-])/i.test(f))
+    ? 'role-implementer'
+    : (intentional ? 'intentional' : '');
 
-  if (mode === 'shadow') {
+  // Shadow logs every match; enforce logs only the overrides (one row each).
+  if (mode === 'shadow' || override) {
     const entry = {
       ts: new Date().toISOString(),
       seat,
@@ -563,6 +568,7 @@ function mechanicalReroute(input, toolInput, prompt) {
     const taskId = findTaskId(head.join('\n'));
     if (taskId) entry['Fleet-Task'] = taskId;
     if (intentional) entry.intentional = true;
+    if (mode === 'enforce') entry.override = override;
 
     try {
       const ensured = ensurePrivateDir(stateDir(process.env));
@@ -575,14 +581,12 @@ function mechanicalReroute(input, toolInput, prompt) {
     return;
   }
 
-  if (intentional) return;
-
   const isReadOnly = MECHANICAL_READONLY_ROLES.has(matchedRole);
   const cmd = 'scripts/dispatch-hetero.sh --runner local --branch <branch> --prompt-file <file>（備援：--runner grok）'
     + (isReadOnly ? '；此為唯讀類工作，brief 內寫明「不得修改檔案，結果寫在回覆」，並用拋棄式分支' : '');
   emitDeny(
-    `PM / Lead 席位機械性工作轉派阻擋：偵測到 ${seat} 席位以 Claude subagent 執行機械性任務（Role: ${matchedRole}）。請改用低成本引擎派工：${cmd}；若確有必要使用 Claude subagent，請在 brief 的 Engine: 行加上 (intentional: <原因>)。`
-    + gateHint('用 scripts/dispatch-hetero.sh 改派低成本引擎；非用 Claude 不可時在 Engine: 行加 (intentional: <原因>)', 'hooks/README.md')
+    `PM / Lead 席位機械性工作轉派阻擋：偵測到 ${seat} 席位以 Claude subagent 執行機械性任務（Role: ${matchedRole}）。請改用低成本引擎派工：${cmd}；若確有必要使用 Claude subagent，保留原 Role 行，在 brief 前 6 行內加一行「Role: implementer」即可越過（Engine: 行加 (intentional: <原因>) 亦可；每次越過都記一筆，筆數用 scripts/mechanical-reroute-report.js --since 7d 查）。`
+    + gateHint('用 scripts/dispatch-hetero.sh 改派低成本引擎；非用 Claude 不可時加一行 Role: implementer（保留原 Role 行）', 'hooks/README.md')
   );
 }
 

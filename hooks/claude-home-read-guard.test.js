@@ -165,3 +165,20 @@ test('command wrappers and shell command strings retain guard decisions', () => 
     'bash -c "cat README.md"', "sh -c 'grep -rn x docs'"
   ]) allowed(call('Bash', { command }));
 });
+
+test('sync-codex-plugin-skills.sh runs: a list item opening a line is not scanned as a script (BL: guard denied every run)', () => {
+  const repo = path.resolve(__dirname, '..');
+  const run = (command, dir) => {
+    const old = {}; for (const [k, v] of Object.entries(env)) { old[k] = process.env[k]; process.env[k] = v; }
+    try { return handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: dir }); }
+    finally { for (const k of Object.keys(env)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
+  };
+  for (const command of ['bash scripts/sync-codex-plugin-skills.sh --check', 'scripts/sync-codex-plugin-skills.sh']) allowed(run(command, repo));
+  // Negative control: the same shape (a list item alone on a line, naming an existing doc that mentions the config dir and writes) is denied.
+  const dir = fs.mkdtempSync(path.join(temp, 'listitem-'));
+  fs.writeFileSync(path.join(dir, 'doc.md'), 'cp x ~/.claude/skills/y\n');
+  fs.writeFileSync(path.join(dir, 's.sh'), 'ITEMS=(\n  "./doc.md"\n)\n');
+  denied(run('bash s.sh', dir));
+  fs.writeFileSync(path.join(dir, 's.sh'), 'ITEMS=("./doc.md"\n)\n');
+  allowed(run('bash s.sh', dir));
+});

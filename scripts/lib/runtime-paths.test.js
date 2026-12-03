@@ -54,6 +54,32 @@ test('runsDir precedence: AUTOPILOT_DISPATCH_RUNS_DIR, then a private TMPDIR, th
   assert.strictEqual(rp.runsDir({}, { uid: 4242 }), path.join('/tmp/autopilot-4242', rp.RUNS_DIR_NAME));
 });
 
+// fs that reports only the named paths as directories. Injected through deps.fs (BL-0485).
+function dirsFs(present) {
+  const set = new Set(present);
+  return {
+    lstatSync: (p) => {
+      if (!set.has(p)) {
+        const error = new Error(`ENOENT ${p}`);
+        error.code = 'ENOENT';
+        throw error;
+      }
+      return { isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false };
+    },
+  };
+}
+
+test('runsDir default is RAM-backed: XDG, else existing /run/user/<uid>, else /dev/shm, else /tmp (BL-0485)', () => {
+  const name = rp.RUNS_DIR_NAME;
+  const bare = { uid: 4242, fs: dirsFs([]) };
+  assert.strictEqual(rp.runsDir({ AUTOPILOT_DISPATCH_RUNS_DIR: '/x/y', XDG_RUNTIME_DIR: '/xdg' }, bare), '/x/y');
+  assert.strictEqual(rp.runsDir({ TMPDIR: '/private/t', XDG_RUNTIME_DIR: '/xdg' }, bare), path.join('/private/t', name));
+  assert.strictEqual(rp.runsDir({ XDG_RUNTIME_DIR: '/xdg', TMPDIR: '/tmp' }, bare), path.join('/xdg', 'autopilot', name));
+  assert.strictEqual(rp.runsDir({ XDG_RUNTIME_DIR: '', TMPDIR: '/tmp/' }, { uid: 4242, fs: dirsFs(['/run/user/4242']) }), path.join('/run/user/4242', 'autopilot', name));
+  assert.strictEqual(rp.runsDir({}, { uid: 4242, fs: dirsFs(['/dev/shm']) }), path.join('/dev/shm', 'autopilot-4242', name));
+  assert.strictEqual(rp.runsDir({ TMPDIR: '/tmp' }, bare), path.join('/tmp', 'autopilot-4242', name));
+});
+
 // ---- per-user runtime dir: never the shared /tmp root (PM task 01M7J92W) ----
 test('per-user runs dir: a writable XDG_RUNTIME_DIR wins', () => {
   const xdg = fixture();

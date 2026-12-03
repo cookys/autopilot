@@ -375,6 +375,36 @@ case "$MODE" in
     echo "line two"
     echo "$END"
     ;;
+  findings_bullets)
+    echo "$BEGIN"
+    echo "VERDICT: FIX-THEN-SHIP"
+    echo "FINDINGS:"
+    echo "- alpha stays"
+    echo "  with indent"
+    echo '```'
+    echo "const sample = true"
+    echo '```'
+    echo "1. beta numbered"
+    echo "$END"
+    ;;
+  findings_severity)
+    echo "$BEGIN"
+    echo "VERDICT: FIX-THEN-SHIP"
+    echo "FINDINGS:"
+    echo "🔴 [a] note"
+    echo "class: alpha"
+    echo "class_sites: a.js:1"
+    echo "🟠 [b] note"
+    echo "class: beta"
+    echo "class_sites: b.js:2"
+    echo "$END"
+    ;;
+  findings_json)
+    echo "$BEGIN"
+    echo "VERDICT: FIX-THEN-SHIP"
+    echo 'FINDINGS: [{"class":"alpha","class_sites":["a.js:1"]},{"class":"beta","class_sites":["b.js:2"]}]'
+    echo "$END"
+    ;;
   missing_findings)
     echo "$BEGIN"
     echo "VERDICT: SHIP-AS-IS"
@@ -681,8 +711,10 @@ NODE
 
 FAKE_NODE_DIR="$TEST_TMP/fake-node-bin"
 mkdir -p "$FAKE_NODE_DIR"
-# Only the anthropic adapter is faked: every other `node` call the rails make (pace selection, gates, usage ledger) must reach the real node.
-printf '#!/usr/bin/env bash\ncase "${1:-}" in */dispatch-anthropic-review.js) ;; *) exec "%s" "$@" ;; esac\n' "$(command -v node)" > "$FAKE_NODE_DIR/node"
+# The rails also call `node scripts/lib/runtime-paths.js ...` (BL-0336, runs_dir_ensure) and `node scripts/lib/dispatch-usage.js append ...` (the usage ledger, 98ad57336); those calls must reach the real node and must not overwrite the adapter argv.
+# Only the anthropic reviewer entrypoint is the fake. Helper node programs
+# (pace-select, finding-class, runtime-paths, dispatch-usage) must stay real.
+printf '#!/usr/bin/env bash\ncase "${1:-}" in *dispatch-anthropic-review.js) ;; *) exec "%s" "$@" ;; esac\n' "$(command -v node)" > "$FAKE_NODE_DIR/node"
 cat >> "$FAKE_NODE_DIR/node" <<'EOF'
 printf '%s\n' "$@" > "$ANTHROPIC_ARGV_FILE"
 prompt_file=""

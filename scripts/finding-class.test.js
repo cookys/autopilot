@@ -72,6 +72,28 @@ test('emoji finding without MUST-FIX still requires class', () => {
   assert.match(result.reason, /lacks class/);
 });
 
+test('splitFindingsList partitions a findings string without dropping text', () => {
+  const fenced = '- alpha stays\n  with indent\n```\n- not a new item\n```\n1. beta numbered\nplain tail';
+  assert.deepEqual(findingClass.splitFindingsList(fenced), [
+    '- alpha stays\n  with indent\n```\n- not a new item\n```',
+    '1. beta numbered\nplain tail',
+  ]);
+  assert.equal(findingClass.splitFindingsList(fenced).join('\n'), fenced);
+  assert.deepEqual(findingClass.splitFindingsList('none'), []);
+  assert.deepEqual(findingClass.splitFindingsList('  N/A\n'), []);
+  assert.deepEqual(findingClass.splitFindingsList('No Findings'), []);
+  assert.deepEqual(findingClass.splitFindingsList('just one paragraph'), ['just one paragraph']);
+  const jsonLine = '[{"class":"alpha","class_sites":["a.js:1"]},{"class":"beta","class_sites":["b.js:2"]}]';
+  assert.deepEqual(findingClass.splitFindingsList(jsonLine), [
+    '{"class":"alpha","class_sites":["a.js:1"]}',
+    '{"class":"beta","class_sites":["b.js:2"]}',
+  ]);
+  assert.deepEqual(
+    findingClass.splitFindingsList('🔴 [a] one\nclass: alpha\n🟠 [b] two'),
+    ['🔴 [a] one\nclass: alpha', '🟠 [b] two'],
+  );
+});
+
 test('legacy colon severity prose stays on the line parser', () => {
   const colon = findingClass.validateReviewText('Critical: SQL injection vulnerability\n\nMajor: Unhandled promise rejection');
   assert.equal(colon.ok, true);

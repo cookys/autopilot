@@ -167,6 +167,7 @@
 # OUTPUT: one JSON object on stdout:
 #   { "runner": "codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
 #     "verdict": "SHIP-AS-IS|FIX-THEN-SHIP|null", "findings": "...",
+#     "findings_list"?: ["<one finding>", ...] (reviewed only; findings string unchanged),
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
 #     "usage": { ... }|null, "diff_sha256"?: "<64 hex of --diff-file after that precondition>", "head_sha"?: "<--head-sha echo>" }
 #   no_verdict emissions additionally carry "unratified_verdict":
@@ -3047,8 +3048,9 @@ if [ "$VERDICT" = "SHIP-AS-IS" ]; then
   NO_FINDING_PROOF="$BATTERY_PROOF"
 fi
 
-_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s"%s%s }' \
-  "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" \
+_FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
+_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s"%s%s }' \
+  "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \
   "$([ -n "$NO_FINDING_PROOF" ] && printf '"%s"' "$(json_escape "$NO_FINDING_PROOF")" || printf 'null')" \
   "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" \
   "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON"; [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || printf ', "role_kit": null, "role_kit_skipped": %s' "$ROLE_KIT_SKIPPED_JSON")" \

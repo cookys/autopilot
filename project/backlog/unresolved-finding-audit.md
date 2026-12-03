@@ -16,3 +16,4 @@ Source: PM ruling, fleet, 2026-11-05. Data: "host count 2026-11-05" (held by the
 
 ## Notes
 - Trigger: date 2026-11-08. Effort M.
+- 2026-12-03: waiting on the PM for the list of the 54 (receipt id plus finding id). The repo holds only the counts, and the 2026-11-08 deadline has passed.

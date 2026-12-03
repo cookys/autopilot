@@ -392,10 +392,11 @@
 # covered by the base, and summary lines are not fewer on the tip with a
 # total failed count that is not higher. Crash signatures are ANSI-stripped
 # stdout+stderr lines matching Segmentation fault, core dumped,
+# Bus error, Illegal instruction, Floating point exception,
 # Traceback (most recent call last), panic:, panicked at, a JS `Error: `
 # or `Uncaught ` line, bash `: line N:` (command not found, syntax error,
 # or unbound variable), syntax error, Aborted, Killed, or out of memory.
-# Each signature drops digits and absolute temp or worktree paths; a line
+# Each signature drops volatile numbers (line, pid, address, duration) and absolute temp or worktree paths; a line
 # already parsed as a failing-case id is not a signature. Summary lines are
 # `N passed, M failed`, including after `FAIL [suite] `. A changed pass
 # count alone stays accepted. The baseline object adds "unnamed": short
@@ -4965,6 +4966,7 @@ function multisetDiff(tipIds, baseIds) {
 function isCrashLine(line) {
   if (/Segmentation fault/.test(line)) return true;
   if (/core dumped/.test(line)) return true;
+  if (/Bus error|Illegal instruction|Floating point exception/.test(line)) return true;
   if (/Traceback \(most recent call last\)/.test(line)) return true;
   if (/panic:/.test(line)) return true;
   if (/panicked at/.test(line)) return true;
@@ -4984,7 +4986,10 @@ function normalizeSig(line) {
   }
   s = s.replace(/\/(?:private\/tmp|var\/tmp|tmp)\/\S*/g, "");
   s = s.replace(/\/\S*worktrees?\S*/g, "");
-  s = s.replace(/\d+/g, "");
+  // Drop only volatile numbers; other digits tell two crashes apart.
+  s = s.replace(/\bline \d+/g, "line").replace(/\b(pid|goroutine|thread) \d+/gi, "$1");
+  s = s.replace(/0x[0-9a-f]+/gi, "0x").replace(/(:\d+)+\b/g, "").replace(/\b\d+(?:\.\d+)?(?:ms|s)\b/g, "");
+  s = s.replace(/^((?:[^\s:]+: )?)\d+ (?=Segmentation|Aborted|Killed|Bus|Illegal|Floating)/, "$1");
   return s.trim();
 }
 function crashSigs(text) {

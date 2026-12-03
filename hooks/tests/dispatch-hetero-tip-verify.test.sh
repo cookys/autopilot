@@ -650,4 +650,12 @@ assert_neq "$(jget "$J" status)" "verify_failed" "same crash is not verify_faile
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "same crash accepted"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" "[]" "same crash unnamed empty"
 
+run_case tv-base-crash-digit --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "Error: failure 2\n"; else printf "Error: failure 1\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "crash message differing by a digit exits 3"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "crash message differing by a digit is not accepted"
+
+run_case tv-base-buserror --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "Bus error\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "tip bus error exits 3"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "tip bus error is not accepted"
+
 finalize_test

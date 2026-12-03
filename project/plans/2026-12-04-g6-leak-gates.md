@@ -57,10 +57,9 @@ Hook 只讀工具輸入的路徑與內容，不讀不寫真 `~/.claude`；scan �
 scope:
   - { id: base, repo: autopilot, paths: [scripts/lib/dangling-close.js, scripts/lib/dangling-close.test.js, scripts/lib/g6-fleet-fields.js, scripts/g6-fleet-probe.js, scripts/g6-fleet-probe.test.js, hooks/lib/bash-lexer.js, hooks/lib/bash-lexer.test.js, hooks/pm-terminal-call-guard.js, scripts/CLAUDE.md, docs/scripts-inventory.md] }
   - { id: terminal, repo: autopilot, paths: [hooks/pm-terminal-call-guard.js, hooks/pm-terminal-call-guard.test.js] }
-  - { id: close, repo: autopilot, paths: [hooks/close-dangling-guard.js, hooks/close-dangling-guard.test.js] }
+  - { id: close-wait, repo: autopilot, paths: [hooks/close-dangling-guard.js, hooks/close-dangling-guard.test.js, hooks/waiting-typed-guard.js, hooks/waiting-typed-guard.test.js, scripts/lib/config-keys.json] }
   - { id: ask-wait, repo: autopilot, paths: [hooks/pm-backlog-stop-gate.js, hooks/pm-backlog-stop-gate.test.js, scripts/pm-ask.js, scripts/pm-ask.test.js, hooks/askpm-log.js, hooks/askpm-log.test.js, hooks/askpm-remind.js, hooks/askpm-remind.test.js] }
-  - { id: waiting, repo: autopilot, paths: [hooks/waiting-typed-guard.js, hooks/waiting-typed-guard.test.js] }
-  - { id: lane-rule, repo: autopilot, paths: [hooks/lane-rule-landing-guard.js, hooks/lane-rule-landing-guard.test.js, scripts/lane-rule-landing-scan.js, scripts/lane-rule-landing-scan.test.js] }
+  - { id: lane-rule, repo: autopilot, paths: [hooks/lane-rule-landing-guard.js, hooks/lane-rule-landing-guard.test.js, scripts/lane-rule-landing-scan.js, scripts/lane-rule-landing-scan.test.js, scripts/lib/config-keys.json] }
   - { id: probe-reg, repo: autopilot, paths: [scripts/g6-reverse-probe.sh, hooks/hooks.json, hooks/gates.tsv, hooks/README.md, scripts/lib/config-keys.json, scripts/CLAUDE.md, docs/scripts-inventory.md, CHANGELOG.md] }
 ```
 

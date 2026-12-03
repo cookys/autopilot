@@ -11,6 +11,11 @@ Strix 主機是共用的推論與席位機器。測試套件在上面跑會吃�
 - 單次全量上限 600 秒，計時在快照之前開始。
 - 接入點：`scripts/affected-suites.js`、`scripts/post-merge-suite.sh`；`scripts/leak-guard-registry.json` 登記主機名（設定本身）；`scripts/CLAUDE.md` 一行說明。
 
+## 2.5 既有計畫盤點
+- 盤點範圍：autopilot repo 的 docs/plans 與 scripts/lib 內與測試平行度、套件降權相關者。
+- 重疊群組：只有 `affected-suites.js --jobs` 平行度上限（01M8XGHC89，管同時幾個行程）；本計畫管單行程優先序、核心數與時限，不重疊。
+- 要退役的零件：無，沒有被取代的舊機制。
+
 ## 2.6 Change-policy decisions
 - **Compatibility impact**: `internal-only`：只影響本 repo 的測試跑法；非 Strix 主機行為不變。
 - **Dependency decision**: `platform/stdlib`：只用 `nice`、Node 內建。

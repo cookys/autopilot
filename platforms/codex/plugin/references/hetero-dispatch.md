@@ -194,7 +194,7 @@ scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
   `status` is `ALERT_behind` or `behind_early` in `scripts/lib/pace-reading.js`; any other status is
   not behind). Otherwise `scripts/lib/broker-run-pace.js` counts today's completed `Asia/Taipei` runs
   from `broker_audit` in `scripts/lib/routing-table.json (pace)` (defaults `/srv/cursor-broker/audit.tsv` and
-  `/srv/kimi-broker/audit.tsv`, overridable via `AUTOPILOT_CURSOR_BROKER_AUDIT` and
+  `~/.local/state/kimi-broker/audit.tsv`, overridable via `AUTOPILOT_CURSOR_BROKER_AUDIT` and
   `AUTOPILOT_KIMI_BROKER_AUDIT`) against `daily_run_targets` (`{ "cursor": 15, "kimi": 12 }` times
   the elapsed fraction of the Taipei day; `basis: "proxy_runs"`). This daily-run proxy measures runs
   per day, not quota percent (`note: "runs per day, not quota percent"`, alongside `runs_today`,

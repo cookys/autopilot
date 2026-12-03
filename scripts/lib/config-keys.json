@@ -9481,7 +9481,7 @@
       "kind": "env",
       "audience": "internal",
       "class": "path_seam",
-      "default": "/srv/kimi-broker/audit.tsv",
+      "default": "~/.local/state/kimi-broker/audit.tsv",
       "readers": [
         "scripts/lib/broker-run-pace.js"
       ],
@@ -9489,7 +9489,7 @@
       "relates": [
         "AUTOPILOT_CURSOR_BROKER_AUDIT"
       ],
-      "note": "Overrides routing-table.json (pace) broker_audit.kimi (default /srv/kimi-broker/audit.tsv) for the daily-run behind-pace proxy in pace-select.js."
+      "note": "Overrides routing-table.json (pace) broker_audit.kimi (default ~/.local/state/kimi-broker/audit.tsv) for the daily-run behind-pace proxy in pace-select.js."
     },
     {
       "name": "AUTOPILOT_ENV_PROBE",

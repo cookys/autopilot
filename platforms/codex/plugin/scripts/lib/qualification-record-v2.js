@@ -1,6 +1,6 @@
 'use strict';
 // qualification-record-v2.js — BL-0194 P3. Builds the registry's schema-2 record from one scorecard row
-// (the Node twin of llm-playground scripts/eval/import-autopilot-qualification.py v2_record_from_row).
+// (the Node twin of the registry repo scripts/eval/import-autopilot-qualification.py v2_record_from_row).
 // A row without transcript_hash / producer / observed_at is legacy and returns null: it keeps its own
 // basis and is never sent. The record_id is the shared recordIdV1 (parity fixture record-id-parity.json).
 const q = require('./qualification-metrics.js');
@@ -29,7 +29,7 @@ function daysInMonth(year, month) {
   return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
 }
 
-// Same gate as llm-playground v2_record_from_row. The rule mirrors llm-playground ts_utc
+// Same gate as the registry repo v2_record_from_row. The rule mirrors the registry repo ts_utc
 // (truncation to milliseconds): YYYY-MM-DDTHH:MM:SS(.f 1-9)?(Z|+HH:MM|-HH:MM) or date-only YYYY-MM-DD.
 // Impossible calendar dates throw. Non-strings stay null. Output is UTC, millisecond precision, .000 dropped.
 function tsUtc(v) {

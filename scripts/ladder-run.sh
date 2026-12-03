@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # ladder-run — the ACCEPTANCE-DELEGATION LADDER harness (ROADMAP P2.2).
-# Callers: external only (owner-run ladder cycles; llm-playground/qc-metrics reads the store). No skill, hook or script in this repo calls it.
+# Callers: external only (owner-run ladder cycles; <qc-metrics repo> reads the store). No skill, hook or script in this repo calls it.
 #
-# WHY (ROADMAP §0): cookys is progressively removed from the acceptance loop by moving a
-# task CLASS up a ladder — T0 (cookys per-item) → T1 (agent verifies, cookys samples X%) →
-# T2 (agent verifies, cookys audits only). A class may only move up when the MEASURED QC
+# WHY (ROADMAP §0): the owner is progressively removed from the acceptance loop by moving a
+# task CLASS up a ladder — T0 (owner per-item) → T1 (agent verifies, owner samples X%) →
+# T2 (agent verifies, owner audits only). A class may only move up when the MEASURED QC
 # escape rate stays below a threshold over enough samples. The escape gate is the WHOLE
 # point — so this harness is built so a real escape can actually be recorded and counted.
 #
 # SUBCOMMANDS
 #   run   (default) — run ONE cycle: impl artifact → decorrelated ISOLATED verify →
-#                     emit QC event → deterministic cookys-sample flag → per-class report.
+#                     emit QC event → deterministic owner-sample flag → per-class report.
 #   audit           — record a LATER-STAGE finding/escape for an ALREADY-RUN change_id
 #                     (a defect let through in-cycle but caught later by depth-0 /
-#                     publish-review / cookys audit). Because its caught_at_stage is later
+#                     publish-review / owner audit). Because its caught_at_stage is later
 #                     than the verdict stage, qc_metric.py's union-merge counts it as a
 #                     CLASS ESCAPE — which is how a class is honestly kept off T1 until its
 #                     escape rate is really low. Without this path the in-cycle verifier is

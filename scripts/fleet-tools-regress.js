@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Checks watch registration and cancellation only: asynchronous wakeup cannot be
-// observed in isolation here. Run after each harness update from hangar.
+// observed in isolation here. Run after each harness update from the infra lane.
 'use strict';
 const fs = require('fs');
 const os = require('os');

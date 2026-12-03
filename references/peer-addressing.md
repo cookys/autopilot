@@ -4,7 +4,7 @@ Discipline for messaging **already-running sessions on other machines** over
 fleet messaging v2 (the `fleet` CLI, or the fleet MCP server's `send` / `reply` /
 `directory` / `state` tools inside a Claude Code session). Transport mechanics and
 route selection belong to `autopilot:agent-call`; this file is the addressing rule
-that binds any skill sending peer traffic. (The hangar-bridge relay, `send_to_peer`,
+that binds any skill sending peer traffic. (The legacy bridge relay, `send_to_peer`,
 `to_filter`, `fleet_wide` and `@team` were retired at the 2026-09-28 cutover.)
 
 ## The one address form
@@ -34,7 +34,7 @@ that binds any skill sending peer traffic. (The hangar-bridge relay, `send_to_pe
 
 A channel is an audience owned by a namespace: it declares posters, auto-join, whether
 cross-namespace dispatch is allowed (off by default), and needs two-sided consent for
-foreign members. It is declared in hangar `fleet/_access/`. You can post only where you
+foreign members. It is declared in the infra repo `fleet/_access/`. You can post only where you
 are a poster, and only members who joined receive it.
 
 ## What a send tells you

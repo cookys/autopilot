@@ -2,7 +2,7 @@
 // Every seat ran its own copy of the same command per feed TTL, so N seats meant N fleet starts per interval (6 seats measured: 300 spawns / 10 min). This module
 // shares ONE result per distinct argv across all seats of a host: the first seat to refresh runs the command single-flight under flock, the others wait on the lock
 // and read the cached result. A result is reused for FLEETCACHE_TTL_MS (30 s = the shortest feed TTL); every command that really runs gets `nice -n 10` so the
-// band's reads never fight the interactive work for the CPU (hangar M-task 01M8RDFZQ, PM 01M8RD8EV1).
+// band's reads never fight the interactive work for the CPU (infra task).
 //
 // The four-way split of the single-flight run (plan 2026-12-01-band-fleet-cache, review generation 1):
 //   flock -n -o -E 204 <lock> nice -n 10 <argv...>

@@ -268,6 +268,7 @@ const NO_V74_NAV: CardNav = { cursor: 0, picks: {}, notes: {}, noteMode: false }
 const V74_NAV = atom({ plugin: 'autopilot', key: 'v74_nav' } as const, NO_V74_NAV)
 // Nobody watching (no tmux client attached to this pane's session, or its window is not the shown one) = no fleet CLI poll; the feeds keep their last data. tmux not in use
 // (no TMUX in the env), or a probe that fails, polls as before. One probe per SEEN_TTL_MS (pollgate.ts), shared by the three polls.
+// First fill: while the pane is open (v74Open), a feed that has never had data fetches even unseen (the feed's TTL spaces retries); with data the gate applies as above.
 let seenGate = makeSeenGate() // per session: startLive makes a new one, like consoleFeed
 async function pollSeen($: EngineInterface, nowMs: number): Promise<boolean> {
   return seenGate.check(async () => {
@@ -278,22 +279,23 @@ async function pollSeen($: EngineInterface, nowMs: number): Promise<boolean> {
   }, nowMs)
 }
 function kickV74($: EngineInterface, nowMs: number): void {
-  void pollSeen($, nowMs).then(seen => { if (seen) kickV74Seen($, nowMs) }, () => {}).catch(() => {})
+  void pollSeen($, nowMs).then(seen => { if (seen || v74Open) kickV74Seen($, nowMs, seen) }, () => {}).catch(() => {})
 }
-function kickV74Seen($: EngineInterface, nowMs: number): void {
+function kickV74Seen($: EngineInterface, nowMs: number, seen = true): void {
   // nice -n 10 comes from the cache layer (fleetcache.ts prefixes every real fleet start)
   const run = (argv: readonly string[]) => bandCache($).run(argv, 8_000)
-  void pmFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
-  void decideFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  const cold = (ms: number | null) => seen || ms === null
+  if (cold(pmFeed.fetchedMs())) void pmFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  if (cold(decideFeed.fetchedMs())) void decideFeed.refresh(run, nowMs).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // pm-ask.js shares one grouping algorithm with the CLI; AUTOPILOT_PM_ASK_BIN overrides the script path (tests, a pinned copy)
-  void $.env.get('AUTOPILOT_PM_ASK_BIN').then(bin => {
+  if (cold(asksFeed.fetchedMs())) void $.env.get('AUTOPILOT_PM_ASK_BIN').then(bin => {
     const script = typeof bin === 'string' && bin.trim() !== '' ? bin.trim() : $.plugin.root + '/scripts/pm-ask.js'
     return asksFeed.refresh(run, ['node', script, ...ASKS_LIST_TAIL], nowMs)
   }).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // knowledge-review candidates (審查 候選教訓, fleet 01M8ARXSD4): the plugin tree's knowledge-review.js; AUTOPILOT_KREVIEW_BIN overrides it (tests, a pinned copy)
-  void krListArgv($).then(argv => kreviewFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  if (cold(kreviewFeed.fetchedMs())) void krListArgv($).then(argv => kreviewFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // 等你動手 follows the store's status at every poll (PM 01M8N4VP): open-decision.js show --json; AUTOPILOT_DECIDE_STORE_BIN overrides it (tests, a pinned copy)
-  void awaitingListArgv($).then(argv => awaitingFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  if (cold(awaitingFeed.fetchedMs())) void awaitingListArgv($).then(argv => awaitingFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
 }
 // the awaiting feed reads the decision store itself (not the fleet list): the script sits in the plugin tree; the bin is resolved once per session (tests pin it through AUTOPILOT_DECIDE_STORE_BIN)
 let awaitingBin: string | null = null
@@ -383,7 +385,7 @@ function bandRawRunner($: EngineInterface) {
   return (argv: readonly string[]) => bandCacheDeps($).run(argv, 5000)
 }
 function kickFleet($: EngineInterface, nowMs: number): void {
-  void pollSeen($, nowMs).then(seen => { if (seen) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
+  void pollSeen($, nowMs).then(seen => { if (seen || (v74Open && fleetFeed.fetchedMs() === null)) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
 }
 function kickFleetSeen($: EngineInterface, nowMs: number): void {
   void fleetFeed.refresh(cliRunner($), nowMs).then(async ran => {
@@ -537,7 +539,7 @@ async function consoleSource($: EngineInterface, runFleet?: FleetCache['run']): 
   const runArgv: FleetCache['run'] = runFleet ?? ((argv, timeoutMs) => $.process.run(niceArgv(argv), { timeoutMs }))
   // not awaited: the command may take its whole timeout; the next tick draws what it left (an unchanged snapshot keeps its identity, so only a change redraws)
   void pollSeen($, nowMs).then(seen => {
-    if (!seen) return
+    if (!seen && !(v74Open && consoleFeed.current(nowMs) === null)) return
     return consoleFeed.refresh(argv => runArgv(argv, CONSOLE_TIMEOUT_MS), () => (path === null ? Promise.resolve(null) : readText($, path)), parseConsole, nowMs).then(async () => { if (consoleFeed.current(await $.clock.now()) !== before) void $.ui.invalidate('ui.render') })
   }).catch(() => {})
   return consoleFeed.current(nowMs)

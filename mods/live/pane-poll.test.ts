@@ -76,7 +76,7 @@ function statPath(files: Tree, p: string, resolve?: boolean) {
 }
 
 // the engine below the mod; the fake `fleet` records every argv it is asked to run and fails each one (exit 1, no output), as a host without a fleet bus would
-function world(on: On, files: Tree): World {
+function world(on: On, files: Tree, fleet?: (argv: readonly string[]) => string | null): World {
   const w: World = { files, runs: [], panes: [], clock: undefined as never, tmuxRuns: [], tmux: { env: false, answer: { exitCode: 0, stdout: '1 1\n' } } }
   w.clock = mock.clock(on, { now: NOW_FRESH })
   on('env.get', (_$, e) => ({ value: ({ HOME, AUTOPILOT_LOCALE: 'zh-TW', ...(w.tmux.env ? { TMUX: '/tmp/tmux-1/default,1,0', TMUX_PANE: '%1' } : {}) } as Record<string, string>)[e.name] }))
@@ -105,7 +105,8 @@ function world(on: On, files: Tree): World {
   on('process.run', (_$, e) => {
     if (e.argv[0] === 'tmux') { w.tmuxRuns.push([...e.argv]); return { value: { ...w.tmux.answer, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } }
     w.runs.push([...e.argv])
-    return { value: { exitCode: 1, stdout: '', stderr: 'fake fleet: no bus', isStdoutTruncated: false, isStderrTruncated: false } }
+    const ok = fleet?.(e.argv) ?? null // null = fail, as every case without a `fleet` answerer
+    return { value: { exitCode: ok === null ? 1 : 0, stdout: ok ?? '', stderr: ok === null ? 'fake fleet: no bus' : '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   return w
 }
@@ -245,4 +246,43 @@ test('attach gate: tmux not in use (no TMUX) -> no probe, the polls run as befor
   const p = polls(w)
   expect(w.tmuxRuns, 'no probe').toEqual([])
   expect(p.tasks.length > 0 && p.pm.length > 0 && p.console.length > 0, 'all three poll ' + j(w.runs)).toBe(true)
+})
+
+// ---- first fill (fleet 01M8WJ52DX7EGWJ3M989F1KZ2F) ----
+const PM_OK = j({ schema: 'fleet.pm.status', schema_version: 1, generated_at_ms: 1, selector: null, projects: [] })
+const TASKS_OK = '[]'
+const CONSOLE_OK = j({ schema: 'fleet.console/1', generated_at_ms: 1, sources: {}, counts: { decisions: 0, exceptions: 0, quota_risk: 0, tabs: {}, summary: { lines: {}, hosts: {}, hints: 0, quota_worst: null } }, items: [], cards: [], lines: [] })
+function fleetOk(argv: readonly string[]): string | null {
+  const a = [...argv]
+  if (isPmRun(a)) return PM_OK
+  if (isTasksRun(a)) return TASKS_OK
+  if (isConsoleRun(a)) return CONSOLE_OK
+  return null
+}
+const counts = (w: World): number[] => { const p = polls(w); return [p.pm.length, p.tasks.length, p.console.length] }
+const UNSEEN = { exitCode: 0, stdout: '0 1\n' }
+async function ticks($: any, w: World, n: number): Promise<void> {
+  for (let i = 0; i < n; i++) await w.clock.advance(TICK_MS)
+}
+
+// The feeds are module state: the cases below run in this order (closed leaves them empty).
+test('first fill: pane closed + unseen + empty -> pm / tasks / console are not run', async ($, on) => {
+  const w = world(on, baseFiles(), fleetOk)
+  w.tmux = { env: true, answer: UNSEEN }
+  await begin($)
+  await ticks($, w, 16) // 80 s, past the 30 s / 60 s feed TTLs
+  expect(counts(w), j(w.runs)).toEqual([0, 0, 0])
+  await $.session.end({ reason: 'exit' })
+})
+
+test('first fill: pane open + unseen + empty -> each fetched once; with data, nothing more past 60 s', async ($, on) => {
+  const w = world(on, baseFiles(), fleetOk)
+  w.tmux = { env: true, answer: UNSEEN }
+  await begin($)
+  await $.command.run({ command: 'live-pane' })
+  await ticks($, w, 3)
+  expect(counts(w), 'first fill ' + j(w.runs)).toEqual([1, 1, 1])
+  await ticks($, w, 16)
+  expect(counts(w), 'has data: the gate holds ' + j(w.runs)).toEqual([1, 1, 1])
+  await $.session.end({ reason: 'exit' })
 })

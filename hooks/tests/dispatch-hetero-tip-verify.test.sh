@@ -617,4 +617,37 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["[s] paramet
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["[s] parameter #2"]' "hash suffix keeps the tip parameter number"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["[s] parameter #2"]' "hash suffix new_reds names [s] parameter #2"
 
+# An extra crash or a worse summary, with no new failing-case id, is not accepted.
+run_case tv-base-segfault --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "Segmentation fault\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "tip segmentation fault exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "tip segmentation fault is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "tip segmentation fault is not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "tip segmentation fault adds no id"
+assert_contains "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" "Segmentation fault" "tip segmentation fault records unnamed"
+
+run_case tv-base-typeerror --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "TypeError: x is not a function\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "tip TypeError exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "tip TypeError is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "tip TypeError is not accepted"
+assert_contains "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" "TypeError" "tip TypeError records unnamed"
+
+run_case tv-base-summary-up --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "1 passed, 2 failed\n"; else printf "1 passed, 1 failed\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "summary failed count up exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "summary failed count up is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "summary failed count up is not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "summary failed count up adds no id"
+assert_contains "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" "summary failed up" "summary failed count up records unnamed"
+
+run_case tv-base-summary-drop --verify-cmd 'printf "FAIL: shared_red\n"; if test ! -f ok.txt; then printf "1 passed, 1 failed\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "dropped summary line exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "dropped summary line is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "dropped summary line is not accepted"
+assert_contains "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" "summary lines fewer" "dropped summary line records unnamed"
+
+run_case tv-base-crash-same --verify-cmd 'printf "FAIL: shared_red\nSegmentation fault\n"; exit 1'
+assert_eq "$EXIT" "0" "same crash on base and tip exits 0"
+assert_neq "$(jget "$J" status)" "verify_failed" "same crash is not verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "same crash accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" "[]" "same crash unnamed empty"
+
 finalize_test

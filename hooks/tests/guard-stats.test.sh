@@ -74,7 +74,8 @@ if is_quarantined \"$ROOT/$1\" >/dev/null; then echo skip; else echo run; fi"; }
 # git-hook clock: milliseconds from EPOCHREALTIME in every hook, even when `date` mangles %3N
 printf '#!/bin/sh\necho 1\n' >"$T/date"; chmod +x "$T/date"
 for h in .githooks/pre-commit .githooks/pre-merge-commit .githooks/pre-push hooks/git/pre-commit; do
-  d="$(PATH="$T:$PATH" bash -c "$(grep '^__gs_now()' "$ROOT/$h")
+  sb="$(head -1 "$ROOT/$h")"; sb="${sb##*[ /]}" # the hook's own interpreter
+  d="$(PATH="$T:$PATH" "$sb" -c "$(grep '^__gs_now()' "$ROOT/$h")
 a=\$(__gs_now); sleep 0.3; echo \$((\$(__gs_now) - a))")"
   [ "$d" -ge 250 ] && [ "$d" -lt 5000 ] && ok "clock $h" || no "clock $h: $d"
 done

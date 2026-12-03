@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # autopilot: no LAN/CGNAT address or home-directory path in added lines (this clone runs hooks/git, not .githooks,
 # so the .githooks/pre-commit leak-guard never fired here). Placeholders pass: $HOME, /home/<user>, <private-ip>, 192.0.2.x.
 r=$(git rev-parse --show-toplevel 2>/dev/null)

@@ -2913,6 +2913,49 @@
       "note": "Overrides the red-history TSV. Default is test-reds.tsv beside the durations file. Tests point it at a temp file."
     },
     {
+      "name": "AUTOPILOT_TEST_JOBS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js",
+        "scripts/post-merge-suite.sh",
+        "tools/migrate/suite-baseline.js",
+        "hooks/tests/run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test suite parallelism override. Default is capped at 6; an explicit --jobs/--parallel N wins."
+    },
+    {
+      "name": "AUTOPILOT_GUARD_STATS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/_shared/hook-log.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Where guard run statistics are written: a file path, or off. Default is autopilot/guard-stats.jsonl under the XDG state dir."
+    },
+    {
+      "name": "AUTOPILOT_RUN_QUARANTINED",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js",
+        "hooks/tests/run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "1 runs quarantined suites, which are otherwise listed and skipped."
+    },
+    {
       "name": "AUTOPILOT_TEST_TIMING_FACTOR",
       "kind": "env",
       "audience": "internal",

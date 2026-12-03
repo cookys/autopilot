@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0574 -->
+<!-- next-id: BL-0576 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -1291,19 +1291,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: usagetab g1/g2 review Suggestions (2026-11-07)
 - **Pointer**: project/backlog/usage-tab-follow-ups.md
 
-### review-server 的測試在高負載下回 000，要查出根因
-- **Id**: BL-0425
-- **Status**: open
-- **Since**: 2026-11-07
-- **Origin**: owner
-- **Problem**: review-server 測試裡「watcher 啟動的伺服器回 200」在全套負載 44 時回 000，全套與單獨重跑都紅；但單獨在兩個基底上各跑一次都綠。要在高負載穩定重現並修好根因。
-- **Impact**: 全套高負載時出現假紅，真壞掉會被當成雜訊放過。
-- **Trigger**: ready；在負載 40 以上用壓力工具或平行套件重現
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM fleet 01M6TY1Q06 (2026-11-07)
-- **Pointer**: project/backlog/flaky-under-load-suites.md
-
 ### 2026-11-16 刪除 codex 額度視窗的暫時路由設定
 - **Id**: BL-0426
 - **Status**: open
@@ -1531,48 +1518,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: project/backlog/base-red-second-batch-2026-11-16.md
 - **Context**: 第二批名單與基準 761162e91 在旁檔。test-pipefail-grep-q 仍歸 BL-0313。runner-binary 另見 BL-0414（單獨跑綠）。
 
-### viewer 與 roundtable 測試收尾的 timeout 回傳 127
-- **Id**: BL-0458
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: viewer 與 roundtable 的測試結尾，timeout 回傳 127。通過數仍算過關，但 127 代表 timeout 指令找不到，或是包裝錯了。develop 主線上也一樣。
-- **Impact**: 收尾失敗被當成通過，指令壞掉時這次的結束碼抓不到。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: mods viewer and roundtable runners end with timeout rc=127 on develop too. Counts still pass. 127 means timeout is missing or wrapped wrong.
-
-### 單件選套件漏掉檢查設定段的那一支
-- **Id**: BL-0459
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: 只改變更紀錄裡的設定段、多了一個設定開關時，單件挑選沒有選到會檢查該段的套件。整包全跑才抓到。
-- **Impact**: 只跑挑到的套件會假綠，設定段的檢查壞了也能合併。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: scripts/affected-suites.js single select misses preflight-slash-probe-optin after a CHANGELOG Settings-section switch is added. Full suite caught it. Same family as BL-0391 and BL-0410.
-
-### 開卡範例缺必填分類，函式庫開的卡也沒分類
-- **Id**: BL-0460
-- **Status**: open
-- **Since**: 2026-11-16
-- **Origin**: self
-- **Problem**: 執行長技能的開卡範例少了必填的分類。從函式庫開卡的提問與權限阻擋也沒帶分類，統計會把它們算成未分類。改那個範例要重釘設定檔雜湊。
-- **Impact**: 照範例開卡會直接失敗；沒分類的卡在統計裡混在一起，看不出種類。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: skills/ceo-agent/SKILL.md near line 91: open-decision.js open lacks required --category; edit via profiles-hash-repin. ask-decision and permission-block have no category (uncategorized). BL-0320 is the separate DOA gap.
-
 ### D9 PM 專用驗證器：S4 檢查結尾行與快照執行、S9 統計抓漏數
 - **Id**: BL-0462
 - **Status**: open
@@ -1606,23 +1551,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M7DKWK sub-item 2 (D13), fleet task 01M7DM1FHVSJGKNMSZ25F2XRP2
 - **Pointer**: project/backlog/pm-01m7dkwk-subitems.md
 - **Context**: Part 1 (A9 lint) merged at 717f85ef2 (scripts/lib/role-kit.js). Part 2 adds synthetic Stop-hook replay fixtures.
-
-### D14 lead-watch 改版：資料源改快照事件並補齊兩列停滯、熱池改道與 needs_queue
-- **Id**: BL-0464
-- **Status**: open
-- **Since**: 2026-11-14
-- **Origin**: peer
-- **Reporter**: pm--claude
-- **Report**: fleet 01M7DKWKB6 (PM, 2026-11-14)
-- **Reply**: unknown
-- **Problem**: 目前的 lead-watch 技能仍以時間作為判斷依據，尚未改用快照事件作為資料來源，也缺少兩列停滯偵測、熱池改道與佇列需求標記，且指引改動需附評測。
-- **Impact**: 主管無法從快照即時掌握兩列停滯、熱池改道與排隊需求，仍依賴粗略的時間閾值誤判進度。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: PM 01M7DKWK sub-item 3 (D14), fleet task 01M7DM1JSMA467YV28Y5FB471W
-- **Pointer**: project/backlog/pm-01m7dkwk-subitems.md
-- **Context**: skills/lead-watch currently uses elapsed time; migrate data source to snapshot events, add two-row stall, hot-pool reroute, and needs_queue with eval.
 
 ### 5a 本地模型分流：文件化並接上可改走本地的四處呼叫點
 - **Id**: BL-0465
@@ -2250,7 +2178,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: self
-- **Problem**: 寬版待決面是需另外開啟的功能，自有按鍵表與提示行；上次按鍵改版只改了舊版面，寬版仍教舊按鍵，新按鍵模型缺席。
+- **Problem**: console 第五版寬版面是選用功能（要開環境變數，幾何以 209x49 實測），有自己的按鍵表與提示行；B120 只改了舊版面，該面仍教舊鍵 p、n、s、y、x，缺新按鍵模型。
 - **Impact**: 操作員席若開 v5，待決頁看到舊按鍵提示、新鍵模型不生效；未開則暫無可見影響，但設計稿範圍未写明 wide 面取捨。
 - **Trigger**: PM 確認操作員席 AUTOPILOT_LIVE_V5 開關後：開則補齊 wide 面 HINT 與 hotkey（比照 B120 鍵表），關則在 b120 設計稿標明 wide 面不在範圍
 - **Trigger-Type**: event
@@ -2336,6 +2264,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: fleet task 01M88X4V7XCCS7XX1YA4GX59X8
 - **Pointer**: none
+- **Context**: 12-03 資料源沒壞（探針 total=1）；本機無 PM/lead 席故 total=0；role 多空白出不了結論。下一步取 PM/lead 主機七日報告，仍 0 就刪重派檢查。
 
 ### M6 閘接受 PM 裁定 msg id 當 Plan 來源(需 courier attested from=PM)
 - **Id**: BL-0547
@@ -2374,7 +2303,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: self
-- **Problem**: 主機名稱遮罩只涵蓋經外掛自家寫入程式的寫入；直接用 hippo 指令寫入公開存放處仍未消毒。
+- **Problem**: 主機名稱遮罩只涵蓋經專案寫入器的寫入；直接用 hippo 指令寫入公開存放處仍未消毒。
 - **Impact**: 直接 CLI 寫入公開存放處時，主機名稱不會被遮罩。
 - **Trigger**: 下次變更 hippo 紀錄寫入時。
 - **Trigger-Type**: event
@@ -2499,7 +2428,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
-- **Problem**: 匯出掃描器不認得某些運算式起點，會把規則運算式裡的字樣當成引用。
+- **Problem**: 匯出掃描器不認得 throw 等運算式起點，正規表示式裡的 require 字樣會被當成引用。
 - **Impact**: 匯出可能誤擋（不會漏放）。
 - **Trigger**: 匯出掃描器下次修改時
 - **Trigger-Type**: event
@@ -2548,7 +2477,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 
 ### tip_verify：影子模式「紅例名單以外非零一律擋」
-- **Id**: BL-0569
+- **Id**: BL-0575
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
@@ -2583,31 +2512,31 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
-- **Problem**: viewer 與 roundtable 的 run-tests.sh 用 mods/live/*.test.ts 清掉複製進來的 live 套件，只比對第一層；mods/live/pages/ 與 mods/live/wide/ 底下的 *.test.ts 沒刪到，會跟著一起跑。
+- **Problem**: 檢視器與圓桌兩支模組的測試腳本，只清掉第一層的即時面板測試，子目錄裡的測試會跟著一起跑。
 - **Impact**: 兩支腳本混跑 live 套件：耗時變長、通過數失真，live 的紅燈會被算成 viewer 或 roundtable 的紅燈。
 - **Trigger**: ready
 - **Trigger-Type**: ready
 - **Effort**: XS
 - **Source**: autopilot lane 2026-12-03
 - **Pointer**: none
-- **Context**: 修法方向：改成遞迴刪除複製目錄裡的測試檔，並加一支子目錄測試檔的負向對照。live 自己的 run-tests.sh 刪 viewer 套件的寫法一併檢查。
+- **Context**: mods/viewer 與 mods/roundtable 的 run-tests.sh 只清 mods/live/*.test.ts，漏 pages/、wide/。改遞迴刪並加負向對照。
 
 ### PATH 沒有 claude 時 mods 測試腳本只回 127、訊息不清
 - **Id**: BL-0571
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
-- **Problem**: 未設 AUTOPILOT_MODS_REAL_CLAUDE 且 PATH 找不到 claude 時，mods/lib/real-claude-env.sh 直接讓 timeout 回 127，沒有說明缺的是 claude。
+- **Problem**: 沒有指定 Claude 執行檔、系統路徑上也找不到時，模組測試只回失敗碼，沒有說明缺的是什麼。
 - **Impact**: 看不出是環境缺 claude 還是 timeout 或包裝壞掉，要人工追查。
 - **Trigger**: ready
 - **Trigger-Type**: ready
 - **Effort**: XS
 - **Source**: autopilot lane 2026-12-03
 - **Pointer**: none
-- **Context**: 與 BL-0458（viewer 與 roundtable 收尾回 127）相關，這很可能是其成因，尚未證實；建議併在一起處理。修法方向：執行前檢查 claude 是否可用，不可用時印出原因。
+- **Context**: mods/lib/real-claude-env.sh 退出碼 127。BL-0458 已加缺 claude 的訊息，本列很可能可結案。
 
 ### 派工共用同一個 clone 時別席合併會誤標 boundary_rejected
-- **Id**: BL-0568
+- **Id**: BL-0574
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: self
@@ -2634,4 +2563,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: M6 閘缺口修復 01M8WJNC9HFJMKEZF4E6GED5CQ
+- **Pointer**: none
+
+### dispatch-gitconfig-containment 紅：四個環境變數未登記
+- **Id**: BL-0568
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 01M8XFPQE1
+- **Reply**: none
+- **Problem**: config_docs_registry_check 回報 AUTOPILOT_BENCH_WINDOW_MAX_S、AUTOPILOT_BENCH_WINDOW_POLL_S、AUTOPILOT_REVIEW_RESOLVED_BASE_URL、AUTOPILOT_REVIEW_RESOLVED_TRANSPORT 被讀取但不在登記表；整合批 integ/1203-all 上仍紅（31 過 1 紅）
+- **Impact**: 套件常紅，新的 gitconfig 隔離問題會被蓋住
+- **Trigger**: 下次修改 dispatch-hetero 或設定登記表時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 01M8XFPQE1；盤點 reds.tsv
 - **Pointer**: none

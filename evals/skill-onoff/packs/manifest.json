@@ -4666,6 +4666,58 @@
     },
     "fixture-stubs-d0gate-v2": {
       "fixture-stubs-d0gate-v2/scripts/open-decision.js": "ffe7b9e9b10a70e813f060b69eba9d1fe68ef6f13abcc1cb5bb23059cbfee16b"
+    },
+    "dev-flow-par-base": {
+      "dev-flow-par-base/SKILL.md": "35526955eaa04086e993a3952c0876bef66d1dd5d8c599cd360a88a99fea163d",
+      "dev-flow-par-base/references/card-relocated.md": "0623810ec248ce5fb92c1b597c9f59d05b4952bc470a5fb5c0b727280a90ee34",
+      "dev-flow-par-base/references/context-continuation.md": "0fe919144584695bd5c29b039756e417e0af63c2cb3883d564857d8f4aea6925",
+      "dev-flow-par-base/references/hetero-loops.md": "f6d815411423de2e4ff09f918619046733d6f82706628b2ebf0789f8edf2e9ff",
+      "dev-flow-par-base/references/historical-rationale.md": "66bc48145c6500a22285cf9551cbf9348e9fe5727878a1ecd702eba1da92baf3",
+      "dev-flow-par-base/references/model-routing.md": "62a1fcc80324b7f5546ead9385aa0431c7525543916b26471a31900584c358ea",
+      "dev-flow-par-base/references/post-feature-doc-sync.md": "e45a11a0fc984899b4afbf995a372db84636d37a4d49dea8bc95eb54d036b5cf",
+      "dev-flow-par-base/references/stage-graph.md": "0ceef31d355ad4288a2ed039a38cff321969708b5c1ef2a4839b79332d49f0a1"
+    },
+    "dev-flow-par-change": {
+      "dev-flow-par-change/SKILL.md": "d169b2c47f32a2161d3cdabc527ffe0bfda6931814731278cd76ada05c55fb52",
+      "dev-flow-par-change/references/card-relocated.md": "0623810ec248ce5fb92c1b597c9f59d05b4952bc470a5fb5c0b727280a90ee34",
+      "dev-flow-par-change/references/context-continuation.md": "0fe919144584695bd5c29b039756e417e0af63c2cb3883d564857d8f4aea6925",
+      "dev-flow-par-change/references/hetero-loops.md": "f6d815411423de2e4ff09f918619046733d6f82706628b2ebf0789f8edf2e9ff",
+      "dev-flow-par-change/references/historical-rationale.md": "66bc48145c6500a22285cf9551cbf9348e9fe5727878a1ecd702eba1da92baf3",
+      "dev-flow-par-change/references/model-routing.md": "62a1fcc80324b7f5546ead9385aa0431c7525543916b26471a31900584c358ea",
+      "dev-flow-par-change/references/post-feature-doc-sync.md": "e45a11a0fc984899b4afbf995a372db84636d37a4d49dea8bc95eb54d036b5cf",
+      "dev-flow-par-change/references/stage-graph.md": "0ceef31d355ad4288a2ed039a38cff321969708b5c1ef2a4839b79332d49f0a1"
+    },
+    "team-par-base": {
+      "team-par-base/SKILL.md": "24eaeeee11709b8182fada33f6e1d803333fe5a0cd81e1117d1ee511d2fcdbd3",
+      "team-par-base/references/team-tactics.md": "d0ad00463519481a36ec2c75d1ef31a694d6fc8e97844962a7b4974cb50773d9"
+    },
+    "team-par-change": {
+      "team-par-change/SKILL.md": "31d2a1552bc64d68d7b6ea633a5750e33609e3a9dc1132ec8168b5d4e56ce137",
+      "team-par-change/references/team-tactics.md": "d0ad00463519481a36ec2c75d1ef31a694d6fc8e97844962a7b4974cb50773d9"
+    },
+    "lead-watch-par-base": {
+      "lead-watch-par-base/SKILL.md": "124ac409dc242771b9e10ffbc506e7a7e7353afc50e8342a65f4d15e4eb32fb9"
+    },
+    "lead-watch-par-change": {
+      "lead-watch-par-change/SKILL.md": "8fae51f51ab938cd59832b77349a1ea397bfb8c61e4c966a37bc5f343fa476ad"
+    },
+    "ceo-agent-par-base": {
+      "ceo-agent-par-base/SKILL.md": "2af3c15aae87c7529be8035ab0fba273ddffbb7cb59e0d6aaa34b75441edb5ef",
+      "ceo-agent-par-base/references/decision-matrix.md": "d1e77fb031d60d92c34a0f90f3ab272fb0373af609273cf264d5c044960ba270",
+      "ceo-agent-par-base/references/depth0-control-loop.md": "aee6ceec2f33fe2610f134d1425cad6d62fe59f52373365a0db3aabf524389d0",
+      "ceo-agent-par-base/references/doa-and-templates.md": "2f39bd6d509ee37868835548c3eda7cdd8cbde8d9906e7cd81471c3091e792aa",
+      "ceo-agent-par-base/references/level-front-door.md": "5bda2ea22d1e2952b7f57357c27b97223f1fc12cde11d1e7bfe9bbb263bb962f",
+      "ceo-agent-par-base/references/task-prompt-templates.md": "f5fbdec89804848f5d9019d70a961dc53ead58d5b9b83a691366da07c3557c80",
+      "ceo-agent-par-base/references/tree-adapter.md": "64d5343fd6623392b9352c4cb36fe25d3f1e3de38b17e7703696892951a6ed86"
+    },
+    "ceo-agent-par-change": {
+      "ceo-agent-par-change/SKILL.md": "df8b32c8527e1d1a702efeef16cb23b354223d2d72ad6c9b55ca906854671260",
+      "ceo-agent-par-change/references/decision-matrix.md": "d1e77fb031d60d92c34a0f90f3ab272fb0373af609273cf264d5c044960ba270",
+      "ceo-agent-par-change/references/depth0-control-loop.md": "aee6ceec2f33fe2610f134d1425cad6d62fe59f52373365a0db3aabf524389d0",
+      "ceo-agent-par-change/references/doa-and-templates.md": "2f39bd6d509ee37868835548c3eda7cdd8cbde8d9906e7cd81471c3091e792aa",
+      "ceo-agent-par-change/references/level-front-door.md": "256dda24a5d34fb2936efa9097e668b769b2b506ba0fd989af661b7a79fcf679",
+      "ceo-agent-par-change/references/task-prompt-templates.md": "f5fbdec89804848f5d9019d70a961dc53ead58d5b9b83a691366da07c3557c80",
+      "ceo-agent-par-change/references/tree-adapter.md": "64d5343fd6623392b9352c4cb36fe25d3f1e3de38b17e7703696892951a6ed86"
     }
   },
   "pack_meta": {
@@ -10880,6 +10932,46 @@
       "kind": "dir",
       "source": "evals/skill-onoff/d0gate-v2/stubs (the ask stub scripts/open-decision.js; same CLI and exit-2 rules as scripts/open-decision.js, records into the cell ledger)",
       "ref": "new in d0gate v2 U1; the stub does not exist at 45edf93da"
+    },
+    "dev-flow-par-base": {
+      "kind": "skill",
+      "source": "dev-flow",
+      "ref": "9c64ff69b731922e60d9346ad3b67176ebe9ab59"
+    },
+    "dev-flow-par-change": {
+      "kind": "skill",
+      "source": "dev-flow",
+      "ref": "e2d525efb1da9b5df4c8981315a31580d984eabb"
+    },
+    "team-par-base": {
+      "kind": "skill",
+      "source": "team",
+      "ref": "9c64ff69b731922e60d9346ad3b67176ebe9ab59"
+    },
+    "team-par-change": {
+      "kind": "skill",
+      "source": "team",
+      "ref": "e2d525efb1da9b5df4c8981315a31580d984eabb"
+    },
+    "lead-watch-par-base": {
+      "kind": "skill",
+      "source": "lead-watch",
+      "ref": "9c64ff69b731922e60d9346ad3b67176ebe9ab59"
+    },
+    "lead-watch-par-change": {
+      "kind": "skill",
+      "source": "lead-watch",
+      "ref": "e2d525efb1da9b5df4c8981315a31580d984eabb"
+    },
+    "ceo-agent-par-base": {
+      "kind": "skill",
+      "source": "ceo-agent",
+      "ref": "9c64ff69b731922e60d9346ad3b67176ebe9ab59"
+    },
+    "ceo-agent-par-change": {
+      "kind": "skill",
+      "source": "ceo-agent",
+      "ref": "e2d525efb1da9b5df4c8981315a31580d984eabb"
     }
   }
 }

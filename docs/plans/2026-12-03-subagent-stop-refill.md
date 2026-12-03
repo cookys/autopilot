@@ -36,3 +36,9 @@
 
 ## 6. 驗收證據（沙箱端到端，真 claude CLI + 假端點 + 假 fleet）
 pos-fg／pos-bg：第二條子代理開出（child 請求 2），child-start 帶同一單號。neg-fg／neg-bg：只有 1 條。live canary 需併入並換版後才能做。
+
+## 7. Scope（M6）
+```yaml
+scope:
+  - { id: refill, repo: autopilot, paths: [hooks/subagent-refill.js, hooks/hooks.json, hooks/README.md, scripts/lib/config-keys.json, scripts/lib/tmp-residue-registry.json, scripts/tmp-residue-allowlist.json] }
+```

@@ -114,6 +114,20 @@ function selectEngine(options = {}) {
   return rawSelectEngine({ ...options, env });
 }
 
+// The cursor and opencode brokers are retired (Fleet task 01M8Z0DYY49F0DDHG6TQA7W326): the live table no longer
+// registers them. These tests exercise the still-shipped cursor behind-pace and observer code, so they load a frozen
+// copy of the pre-retirement table; scripts/tests/retired-cursor-opencode.test.js pins that the live table is clean.
+const LEGACY_CURSOR_TABLE = path.join(FIXTURES_DIR, 'routing-table-with-cursor.json');
+function legacyCursorTest(name, fn) {
+  return test(name, async (t) => {
+    const prev = process.env.AUTOPILOT_ROUTING_TABLE_PATH;
+    process.env.AUTOPILOT_ROUTING_TABLE_PATH = LEGACY_CURSOR_TABLE;
+    try { return await fn(t); } finally {
+      if (prev === undefined) delete process.env.AUTOPILOT_ROUTING_TABLE_PATH; else process.env.AUTOPILOT_ROUTING_TABLE_PATH = prev;
+    }
+  });
+}
+
 function withoutRankedCandidates(value) {
   const { ranked_candidates, ...rest } = value;
   return rest;
@@ -286,10 +300,10 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.match(roles._why, /yes\/no preference/);
 
   assert.deepEqual(roles.reviewer, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'deepseek']);
-  assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi', 'cursor', 'opencode']);
+  assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
-    implementer: ['agy', 'grok', 'glm', 'opencode'],
+    implementer: ['agy', 'grok', 'glm'],
     reviewer: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
@@ -297,7 +311,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
     assert.equal(roles.role_models[role].agy, 'gemini-4-hydrogen-low');
     assert.equal(roles.role_models[role].codex, 'gpt-6.1-terra');
     assert.equal(roles.role_models[role].grok, 'grok-4.7');
-    assert.equal(roles.role_models[role].opencode, 'opencode-go/beam-free');
+    assert.equal(roles.role_models[role].opencode, undefined);
   }
   assert.equal(roles.unpinned_seats.agy.model, 'gemini-4-hydrogen-low');
   assert.equal(roles.unpinned_seats.codex.model, 'gpt-6.1-terra');
@@ -310,10 +324,8 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.equal(roles.implementer.includes('minimax'), false);
 
   assert.deepEqual(roles.pools, {
-    cursor: { key: 'cursor', runner: 'cursor', model: 'composer-2.5', max_parallel: 1 },
     'codex A': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
     'codex B': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
-    opencode: { key: 'opencode', runner: 'opencode', model: 'opencode-go/beam-free' },
     deepseek: roles.pools.deepseek, // the cn_gate seat: pinned field by field in the (deepseek 1) test
   });
 
@@ -367,7 +379,6 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
       { engine: 'glm', pool: 'glm', slack_pts: -3 },
       { engine: 'codex', reason: 'unknown' },
       { engine: 'grok', pool: 'grok-cli', slack_pts: 14 },
-      { engine: 'opencode', reason: 'unknown' },
     ],
   });
 
@@ -407,7 +418,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
   assert.equal(agyClaudeLater.candidates.some((c) => c.engine === 'agyclaude'), false);
 });
 
-test('observer stores are isolated by default; explicit env opts into cursor and kimi observations', async () => {
+legacyCursorTest('observer stores are isolated by default; explicit env opts into cursor and kimi observations', async () => {
   const observedLiveDir = makeLiveDir();
   const socket = path.join(observedLiveDir, 'broker.sock');
   const server = require('net').createServer(conn => conn.destroy());
@@ -702,7 +713,6 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
       { engine: 'glm', reason: 'unknown' },
       { engine: 'codex', reason: 'unknown' },
       { engine: 'grok', pool: 'grok-cli(alias 2)', slack_pts: 11 },
-      { engine: 'opencode', reason: 'unknown' },
     ],
   });
 });
@@ -746,7 +756,6 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
       { engine: 'glm', reason: 'unknown' },
       { engine: 'codex', pool: 'codex A', slack_pts: -35, basis: 'pace', demoted: 'ahead' },
       { engine: 'grok', reason: 'unknown' },
-      { engine: 'opencode', reason: 'unknown' },
     ],
   });
 
@@ -1191,7 +1200,7 @@ test('(seat-fallback cn) reviewer fallback drops every barred Chinese-model rung
 
 test('(seat-fallback d) implementer default policy retreats along priority.implementer without codex', () => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
   const chainAll = implementerFallbackChain({});
-  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm', 'opencode']);
+  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm']);
   assert.equal(chainAll[0].model, 'gemini-4-hydrogen-low');
   assert.equal(chainAll[1].key, 'grok');
   assert.equal(chainAll[1].runner, 'grok');
@@ -1587,7 +1596,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
     const implPlan = implementerFallbackPlan({ pacePath: agyLowPace });
-    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'opencode', 'agy']);
+    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
     // 4. CLI supports --pace and AUTOPILOT_PACE_FILE.
@@ -1601,7 +1610,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
       SEAT_FALLBACK_CLI, 'implementer', '--all',
     ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace } });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
-    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'opencode', 'agy']);
+    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'agy']);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1624,7 +1633,7 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.demoted, []);
 
       const imp = implementerFallbackPlan({ pacePath });
-      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm', 'opencode']);
+      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {
@@ -1653,7 +1662,7 @@ test('routing-table pace _disabled: a disabled key with a fresh pace row is neve
   const pace = priorityPace([paceRow('minimax', 5, 60)]);
   const pools = loadPools();
   const stock = loadRoles();
-  assert.deepEqual(stock._disabled, ['minimax', 'minimax-m4']);
+  assert.deepEqual(stock._disabled, ['minimax', 'minimax-m4', 'cursor', 'opencode']);
   const roles = { ...stock, implementer: [...stock.implementer, 'minimax'] };
   const run = (r) => { try { return selectEngine({ pace, pools, roles: r, role: 'implementer', checkEndpoint: allEndpointsReady }); } catch (e) { return { error: e.code || e.message }; } };
   const off = run(roles);
@@ -2135,7 +2144,7 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
 const TAIPEI_1500_ISO = '2026-11-18T15:00:00+08:00';
 const TAIPEI_1500_DATE = new Date(TAIPEI_1500_ISO);
 
-test('behind-pace config & behind-pace helper: reuses pace-reading ALERT_behind|behind_early and configures targets/audit paths', () => {
+legacyCursorTest('behind-pace config & behind-pace helper: reuses pace-reading ALERT_behind|behind_early and configures targets/audit paths', () => {
   const roles = loadRoles();
   assert.deepEqual(roles.daily_run_targets, { cursor: 15, kimi: 12 });
   assert.deepEqual(roles.broker_audit, {
@@ -2170,7 +2179,7 @@ test('behind-pace config & behind-pace helper: reuses pace-reading ALERT_behind|
   assert.equal(isBehindPaceRow({ pool: 'cursor', stale: false, status: 'ALERT_behind', used_pct: null, expected_pct: 55 }), false);
 });
 
-test('behind-pace (1): cursor proxy behind (2 runs at 15:00 Taipei, target 15) beats high-score agy -> cursor chosen, basis proxy_runs', () => {
+legacyCursorTest('behind-pace (1): cursor proxy behind (2 runs at 15:00 Taipei, target 15) beats high-score agy -> cursor chosen, basis proxy_runs', () => {
   const cursor = require('./lib/cursor-quota-observe');
   cursor.observe({ verdict: 'done', liveDir: testLiveDir });
 
@@ -2235,7 +2244,7 @@ test('behind-pace (1): cursor proxy behind (2 runs at 15:00 Taipei, target 15) b
   }
 });
 
-test('behind-pace (2): cursor proxy ahead (12 runs at 15:00 Taipei) -> choice unchanged, candidates still carry proxy fields', () => {
+legacyCursorTest('behind-pace (2): cursor proxy ahead (12 runs at 15:00 Taipei) -> choice unchanged, candidates still carry proxy fields', () => {
   const cursor = require('./lib/cursor-quota-observe');
   cursor.observe({ verdict: 'done', liveDir: testLiveDir });
 
@@ -2269,7 +2278,7 @@ test('behind-pace (2): cursor proxy ahead (12 runs at 15:00 Taipei) -> choice un
   );
 });
 
-test('behind-pace (4): kimi behind, prompt passes gate, broker available -> kimi chosen; model from noncq-pools.json & exclusions respected', async () => {
+legacyCursorTest('behind-pace (4): kimi behind, prompt passes gate, broker available -> kimi chosen; model from noncq-pools.json & exclusions respected', async () => {
   const sockDir = makeLiveDir();
   const socket = path.join(sockDir, 'broker.sock');
   const server = require('net').createServer((conn) => conn.destroy());
@@ -2508,7 +2517,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
   }
 });
 
-test('behind-pace (6): missing audit file -> no throw, basis none, old behaviour preserved', async () => {
+legacyCursorTest('behind-pace (6): missing audit file -> no throw, basis none, old behaviour preserved', async () => {
   const sockDir = makeLiveDir();
   const socket = path.join(sockDir, 'broker.sock');
   const server = require('net').createServer((conn) => conn.destroy());
@@ -2563,7 +2572,7 @@ test('behind-pace (6): missing audit file -> no throw, basis none, old behaviour
   }
 });
 
-test('behind-pace (2a): fresh pace row counts as behind iff status is ALERT_behind or behind_early', async () => {
+legacyCursorTest('behind-pace (2a): fresh pace row counts as behind iff status is ALERT_behind or behind_early', async () => {
   const sockDir = makeLiveDir();
   const socket = path.join(sockDir, 'broker.sock');
   const server = require('net').createServer((conn) => conn.destroy());
@@ -2852,7 +2861,7 @@ test('behind-pace (2b): kimi reading freshness is judged by row seen_at, not res
   }
 });
 
-test('behind-pace (2c): behind signal is a yes/no preference only with no proportional boost by points behind', async () => {
+legacyCursorTest('behind-pace (2c): behind signal is a yes/no preference only with no proportional boost by points behind', async () => {
   const sockDir = makeLiveDir();
   const socket = path.join(sockDir, 'broker.sock');
   const server = require('net').createServer((conn) => conn.destroy());

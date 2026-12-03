@@ -575,4 +575,36 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "base green 
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base green tip red is not accepted"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_only"]' "base green tip red names tip_only"
 
+# A suite summary (`N passed, M failed`), including after `FAIL [suite] `, is not an id.
+# A changed pass count with the same named failure stays accepted.
+run_case tv-base-summary --verify-cmd 'printf "FAIL [s] old\n"; if test -f ok.txt; then printf "FAIL [s] 5 passed, 1 failed\n"; else printf "FAIL [s] 3 passed, 1 failed\n"; fi; exit 1'
+assert_eq "$EXIT" "0" "summary count change with the same named failure exits 0"
+assert_eq "$(jget "$J" status)" "committed" "summary count change is committed"
+assert_eq "$(jget "$J" tip_verify.status)" "pass" "summary count change tip_verify.status pass"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "summary count change accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["[s] old"]' "summary count change tip set is the named failure"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["[s] old"]' "summary count change base set is the named failure"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "summary count change new_reds empty"
+
+# A summary with no named failure is still a failure.
+run_case tv-base-summary-only --verify-cmd 'printf "FAIL [s] 3 passed, 1 failed\n"; exit 1'
+assert_eq "$EXIT" "3" "summary alone exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "summary alone is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "summary alone is not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" "[]" "summary alone tip set empty"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "summary alone new_reds empty"
+
+# Base run killed by a signal (ok.txt is absent only on the base worktree) still records a baseline.
+# SIGKILL the timeout parent: SIGTERM is caught and reaped as exit 143, which is a normal exit.
+run_case tv-base-signal --verify-cmd 'if test ! -f ok.txt; then kill -KILL "$PPID"; sleep 3; exit 1; fi; printf "FAIL: tip_red\n"; exit 1'
+assert_eq "$EXIT" "3" "base signal exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "base signal is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$BASE_SHA_SBX" "base signal records the base sha"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "" "base signal base_rc is null"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["tip_red"]' "base signal tip set"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" "[]" "base signal base set empty"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_red"]' "base signal new_reds are the tip reds"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base signal is not accepted"
+assert_neq "$(jget "$J" tip_verify.commands.0.baseline.error)" "" "base signal records an error"
+
 finalize_test

@@ -384,13 +384,17 @@
 # `FAIL [suite] message`; `--- FAIL: Name (0.01s)`; `test x ... FAILED`;
 # `FAILED path::name - msg`; a line starting with ✖ ✗ × ✘ or ❌. Summary
 # lines are not ids (`N passed, M failed`, `test result: FAILED`,
-# `FAILED (failures=N)`). Accepted only when the tip id set is non-empty,
+# `FAILED (failures=N)`), including a summary after a `FAIL [suite] `
+# prefix. Accepted only when the tip id set is non-empty,
 # the base run exited normally with the same rc, and no id occurs more
 # times on the tip than on the base. Otherwise, including no parsable ids
 # or any error creating or running the base, the command stays a failure.
 # An accepted command counts as passed for tip_verify status and keeps its
 # real rc and tail. Each compared command records
 # "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted}.
+# When the base worktree cannot be created, or the base run does not exit
+# normally, baseline is still recorded with base_rc null, base_reds [],
+# new_reds equal to tip_reds, accepted false, and a short error string.
 # Result JSON, when this path runs:
 #   "tip_verify": { "status": "pass"|"fail"|"timeout", "commit": "<sha>",
 #     "source": "flag"|"brief"|"repo_config",
@@ -4882,12 +4886,15 @@ function gitSha(args) {
 function cleanId(s) {
   return String(s).replace(/\s+\(\d+(?:\.\d+)?s\)\s*$/, "").replace(/\s+#.*$/, "").trim();
 }
+function isSummaryCount(s) {
+  return /^\d+ passed, \d+ failed\b/.test(String(s).trim());
+}
 function parseIds(text) {
   const ids = [];
   for (const raw of stripAnsi(text).split("\n")) {
     const line = raw.replace(/\r$/, "").trim();
     if (!line) continue;
-    if (/^\d+ passed, \d+ failed\b/.test(line)) continue;
+    if (isSummaryCount(line)) continue;
     if (/^test result: FAILED\b/.test(line)) continue;
     if (/^FAILED \(failures=\d+\)/.test(line)) continue;
     let m;
@@ -4912,8 +4919,9 @@ function parseIds(text) {
       continue;
     }
     if ((m = /^FAIL \[([^\]]+)\]\s*(.*)$/.exec(line))) {
+      if (isSummaryCount(m[2])) continue;
       const id = cleanId("[" + m[1] + "] " + m[2]);
-      if (id) ids.push(id);
+      if (id && !isSummaryCount(id)) ids.push(id);
       continue;
     }
     if ((m = /^test (.+) \.\.\. FAILED$/.exec(line))) {
@@ -4983,9 +4991,21 @@ function ensureBaseWt() {
   baseWt = dest;
   return baseWt;
 }
+function refusedBaseline(tipResult, error) {
+  const tipReds = parseIds(combinedText(tipResult && tipResult.stdout, tipResult && tipResult.stderr));
+  return {
+    base: baseSha,
+    base_rc: null,
+    tip_reds: tipReds,
+    base_reds: [],
+    new_reds: tipReds,
+    accepted: false,
+    error: String(error),
+  };
+}
 function compareOnBase(cmd, tipResult, tipRc) {
   const cwd = ensureBaseWt();
-  if (!cwd) return null;
+  if (!cwd) return refusedBaseline(tipResult, "base worktree unavailable");
   let baseResult;
   try {
     baseResult = cp.spawnSync("timeout", [String(timeoutSec), "bash", "-c", String(cmd)], {
@@ -4996,10 +5016,10 @@ function compareOnBase(cmd, tipResult, tipRc) {
       maxBuffer: 64 * 1024 * 1024,
     });
   } catch (e) {
-    return null;
+    return refusedBaseline(tipResult, "base run threw");
   }
   const baseRc = normalExit(baseResult);
-  if (baseRc === null) return null;
+  if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
   const tipReds = parseIds(combinedText(tipResult.stdout, tipResult.stderr));
   const baseReds = parseIds(combinedText(baseResult.stdout, baseResult.stderr));
   const newReds = multisetDiff(tipReds, baseReds);

@@ -97,6 +97,12 @@ function scResultReported(f) { // result_reported waits for accept/reject
   const r = runHook(f, transcript(WAKE), envFor());
   return Boolean(r.json && r.json.decision === 'block' && /result_reported/.test(r.json.reason));
 }
+function manyAwaiting(n) { return Array.from({ length: n }, (_x, i) => task({ id: `01M8ACCEPTAAAAAAAAAAAAAA${String(i).padStart(2, '0')}`, short_id: `ACC${i}`, state: 'result_reported', owner: 'ns/courier/w--claude' })); }
+function scAcceptDrain(f, n) { // > 5 awaiting-accept tasks: block reason carries ready Agent calls from pm-accept-drain.sh
+  fresh(); setFleet(manyAwaiting(n));
+  const r = runHook(f, transcript(WAKE), envFor());
+  return Boolean(r.json && r.json.decision === 'block' && /Agent\(description="accept queue 1\//.test(r.json.reason));
+}
 function scCleanAllow(f) { // nothing RED -> silent
   fresh(); setFleet([task({ state: 'running' })]);
   return runHook(f, transcript(WAKE), envFor()).out === '';
@@ -146,6 +152,9 @@ function scTypedWait(f) { // PM wrote a typed waiting_on after the first RED sig
 
 test('block: wake turn + PM-requested RED task without disposition -> block naming the task', () => assert.ok(scBlock(REAL)));
 test('flags: overdue / stuck booleans on a waiting task are RED (not just state)', () => assert.ok(scFlagOnWaiting(REAL)));
+test('7 awaiting-accept tasks: block reason has Agent calls', () => assert.ok(scAcceptDrain(REAL, 7)));
+test('5 awaiting-accept tasks (== threshold): no Agent calls', () => assert.ok(!scAcceptDrain(REAL, 5)));
+test('negative control: drain call removed -> no Agent calls at 7', () => assert.ok(!scAcceptDrain(mutant('nodrain', '${acceptDrain(env, ev.open)}', ''), 7)));
 test('result_reported is RED', () => assert.ok(scResultReported(REAL)));
 test('release: nothing RED -> silent', () => assert.ok(scCleanAllow(REAL)));
 test('release: non-PM seat is never gated', () => assert.ok(scNonPm(REAL)));

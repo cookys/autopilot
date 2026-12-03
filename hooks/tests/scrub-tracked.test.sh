@@ -364,6 +364,7 @@ printf 'export X=%s\n' "$PERSONAL" > "$GM/evidence/.bashrc"
 printf 'export X=%s\n' "$PERSONAL" > "$GM/evidence/setup.rc"
 printf 'P6\r\n1 1\r\n255\r\n%s\n' "$PERSONAL" > "$GM/evidence/crlf.txt"
 printf '%%PDF-1.4 ran %s\n' "$PERSONAL" > "$GM/evidence/disguised.txt"
+printf '!<arch>\n%s\n' "$PERSONAL" > "$GM/evidence/lib.txt"
 git -C "$GM" add -A
 git -C "$GM" commit -q -m base
 rm -rf "$GM/evidence/lg"
@@ -375,6 +376,7 @@ cp -a "$GM/evidence/.bashrc" "$TEST_TMP/rc.before"
 cp -a "$GM/evidence/setup.rc" "$TEST_TMP/setuprc.before"
 cp -a "$GM/evidence/crlf.txt" "$TEST_TMP/crlf.before"
 cp -a "$GM/evidence/disguised.txt" "$TEST_TMP/dis.before"
+cp -a "$GM/evidence/lib.txt" "$TEST_TMP/ar.before"
 (cd "$GM" && node "$SCRUB" --apply --json >/dev/null 2>&1)
 assert_eq "$?" "0" "magic/git-metadata apply exits 0"
 cmp -s "$GM/evidence/doc.pdf" "$TEST_TMP/doc.before"
@@ -391,6 +393,8 @@ cmp -s "$GM/evidence/crlf.txt" "$TEST_TMP/crlf.before"
 assert_eq "$?" "0" "PPM header with CRLF untouched"
 cmp -s "$GM/evidence/disguised.txt" "$TEST_TMP/dis.before"
 assert_eq "$?" "0" "PDF signature under a text name untouched"
+cmp -s "$GM/evidence/lib.txt" "$TEST_TMP/ar.before"
+assert_eq "$?" "0" "ar archive without NUL under a text name untouched"
 
 # the default registry is not read through a parent directory that leaves the repository
 RG="$TEST_TMP/rg"

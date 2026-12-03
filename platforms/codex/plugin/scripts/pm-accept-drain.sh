@@ -9,14 +9,17 @@
 #   --ids-stdin  stdin is any text; every 26-char id in it is a task to accept (used by hooks that already hold the ids).
 #   --threshold  drain only when the count is MORE than this (default 5); at or below, print nothing, exit 0.
 #   --max-queues queue cap (default 8); sizes differ by at most 1.
+#   --show-cmd   command that prints a task's JSON as `<cmd> <id> --json` (default: `${FLEET_BIN:-fleet} task show`; tests inject a stub).
+#                Before splitting, every task whose state is known and no longer result_reported is dropped (hub sync drift,
+#                not a real backlog); an unreadable or state-less show keeps the task. Dropped count: line `sync_drift: <k>`.
 #   --out-dir    where accept-queue-K.md briefs go (default: a new temp dir; printed on the first line).
-# Output (stdout, only when draining): "drain: <n> tasks -> <q> queues, briefs in <dir>" then one Agent call per queue.
+# Output (stdout): `sync_drift: <k>` when k > 0 (even when silent otherwise); when draining: "drain: <n> tasks -> <q> queues, briefs in <dir>" then one Agent call per queue.
 # Each brief opens with the header lines dispatch-model-guard and the Fleet-Task hook read (Engine/Role/Lane/Size/Used-by/
 # Stages/Fleet-Task); Fleet-Task is the queue's first real task id. Exit: 0 ok (drained or nothing to do), 2 usage/input error.
 # Failure it prevents: PM sits on >5 result_reported tasks and the Stop hook only blocks, with no ready-to-open dispatch.
 # Contract: this header. Tests: hooks/tests/pm-accept-drain.test.sh (stubbed input, never the real fleet).
 set -u
-INPUT= IDS_STDIN=0 SEAT=pm--claude THRESH=5 MAXQ=8 OUT= MODEL=sonnet
+SHOWCMD= INPUT= IDS_STDIN=0 SEAT=pm--claude THRESH=5 MAXQ=8 OUT= MODEL=sonnet
 die() { echo "pm-accept-drain: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -25,7 +28,7 @@ while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "missing value for $1"
   case "$1" in
     --input) INPUT=$2 ;; --seat) SEAT=$2 ;; --threshold) THRESH=$2 ;; --max-queues) MAXQ=$2 ;;
-    --out-dir) OUT=$2 ;; --model) MODEL=$2 ;;
+    --out-dir) OUT=$2 ;; --show-cmd) SHOWCMD=$2 ;; --model) MODEL=$2 ;;
     *) die "unknown option $1" ;;
   esac
   shift 2
@@ -49,6 +52,18 @@ else
 fi
 
 N=$(printf '%s' "$IDS" | grep -c . || true)
+DRIFT=0
+if [ "$N" -gt "$THRESH" ]; then
+  [ -n "$SHOWCMD" ] || SHOWCMD="${FLEET_BIN:-fleet} task show"
+  KEEP=
+  while IFS= read -r id; do
+    st=$($SHOWCMD "$id" --json 2>/dev/null </dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(String(j.state||(j.task&&j.task.state)||""))}catch{console.log("")}})')
+    if [ -n "$st" ] && [ "$st" != "result_reported" ]; then DRIFT=$((DRIFT + 1)); else KEEP="$KEEP$id"$'\n'; fi
+  done <<< "$IDS"
+  IDS=$(printf '%s' "$KEEP" | grep . || true)
+  N=$(printf '%s' "$IDS" | grep -c . || true)
+fi
+[ "$DRIFT" -eq 0 ] || echo "sync_drift: $DRIFT"
 [ "$N" -gt "$THRESH" ] || exit 0
 
 Q=$N; [ "$Q" -le "$MAXQ" ] || Q=$MAXQ

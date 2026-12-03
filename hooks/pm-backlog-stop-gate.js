@@ -159,7 +159,10 @@ function acceptDrain(env, open) {
     const script = path.join(__dirname, '..', 'scripts', 'pm-accept-drain.sh');
     const r = require('child_process').spawnSync('bash', [script, '--ids-stdin'], { input: ids.join('\n'), encoding: 'utf8', timeout: 10000, env });
     if (r.status !== 0 || !r.stdout) return '';
-    return `\n待驗收積壓超過 5 張，直接開下列 Agent（每份佇列一個，並行）：\n${r.stdout.trim()}`;
+    const out = r.stdout.trim();
+    const drift = out.split('\n').filter((l) => l.startsWith('sync_drift:')).join('\n');
+    if (!/^drain:/m.test(out)) return drift ? `\n${drift}（hub 同步落差：這些單已不是 result_reported，不算積壓）` : '';
+    return `\n待驗收積壓超過 5 張，直接開下列 Agent（每份佇列一個，並行）：\n${out}`;
   } catch { return ''; }
 }
 

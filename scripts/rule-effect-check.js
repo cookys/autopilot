@@ -635,7 +635,7 @@ function readTranscriptSeatTimes(transcriptPath) {
 }
 
 function loadSeatsTsv(seatsPath) {
-  // The seat table has one source: hangar's seat-decl.tsv (14 columns). This check needs seat, host and sid from it.
+  // The seat table has one source: the infra lane's seat-decl.tsv (14 columns). This check needs seat, host and sid from it.
   let decl;
   try {
     decl = require('./lib/seat-decl').readSeatDecl(seatsPath);

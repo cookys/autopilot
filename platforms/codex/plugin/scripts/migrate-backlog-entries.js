@@ -30,7 +30,7 @@
  * Default is dry-run: print the manifest JSON and a unified diff, write nothing.
  * --apply writes only after every sidecar re-read contains moved_sha256 text.
  *
- * Table style (v2.36.51, revival.3d via cuda 2026-09-16): a backlog whose entries are
+ * Table style (v2.36.51, a game project, 2026-09-16): a backlog whose entries are
  * markdown table rows (any headers) is rewritten table-by-table into the schema columns
  * `| Id | Title | Status | Trigger | Effort | Source | Pointer | Context |`; every row that
  * violates the gate has its ORIGINAL row line moved verbatim into a sidecar and its Pointer

@@ -6,7 +6,7 @@
 //   (b) PM go-ledger: config key decision_recall_ledger or env AUTOPILOT_DECISION_RECALL_LEDGER (.md/.jsonl/.tsv, plain text, line by line); unset = skipped
 //   (c) hippo records: AUTOPILOT_RECALL_RECORDS_DIR, default ~/projects/pm/.hippo/records (same rule as hooks/past-reference-recall.js); absent dir = skipped
 // Similarity is an injectable backend: similarity(queryText, candidateTexts[]) -> number[] (one score per candidate, 0..1).
-// The default is the embedding backend (decision-recall-embed.js: bge-m3 on the fleet-internal hangar endpoint, vector cache in tmpfs);
+// The default is the embedding backend (decision-recall-embed.js: bge-m3 on the fleet-internal endpoint, vector cache in tmpfs);
 // any embedding failure falls back to the keyword backend (overlap coefficient) with one note "embedding 不可用: ...".
 // AUTOPILOT_DECISION_RECALL_EMBED=off uses keywords only. A backend that throws or returns a bad shape falls back to keywords
 // and leaves one warning line in notes.

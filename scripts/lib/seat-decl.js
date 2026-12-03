@@ -1,5 +1,5 @@
 'use strict';
-// Reader for hangar's seat-decl.tsv (the single source of seat facts). 14 tab-separated columns in a fixed order,
+// Reader for the infra lane's seat-decl.tsv (the single source of seat facts). 14 tab-separated columns in a fixed order,
 // "-" means unset, primary key is (host, seat). A wrong column count or a repeated key is an error, never a guess.
 const fs = require('fs');
 

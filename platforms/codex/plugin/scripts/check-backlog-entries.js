@@ -407,7 +407,7 @@ function parseTable(text) {
       continue;
     }
     // A file with several tables (one per `##` section) repeats the header; a row whose
-    // cells equal the header is that repeat, not an entry (revival.3d shape, 2026-09-16).
+    // cells equal the header is that repeat, not an entry (game-project shape, 2026-09-16).
     if (cells.length === header.length && cells.every((c, n) => c.replace(/\*/g, '') === header[n])) continue;
     rows.push({ cells, raw: line });
   }

@@ -22,7 +22,7 @@
 #   - Skill body quality, methodology fidelity, or workflow correctness
 #   - Whether quality-pipeline / ceo-agent / etc. correctly chain
 #
-# The "2.5% trigger rate baseline" observed at v2.7.0 (cookys-dogfood log
+# The "2.5% trigger rate baseline" observed at v2.7.0 (dogfood log
 # 2026-05-14_122359) is the description-in-isolation FLOOR — not a routing
 # regression metric. Stochasticity is ±1-2 cases / 10 with runs-per-query=1.
 # Use RUNS_PER_QUERY=5 + MODEL=claude-opus-4-8 for a high-fidelity baseline

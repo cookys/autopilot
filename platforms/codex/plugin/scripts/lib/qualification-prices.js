@@ -12,7 +12,7 @@
  * Top-level fields beyond schema/generated_at/stale_after_days/rows (unpriced, content_digest,
  * source_revision, n_rows, ...) are accepted and ignored by the reader.
  *
- * Reader strictness matches the publisher's gate (llm-playground model-prices-v1 schema): effective and
+ * Reader strictness matches the publisher's gate (the registry repo model-prices-v1 schema): effective and
  * verified are real calendar days, generated_at is a real UTC YYYY-MM-DDTHH:MM:SSZ (no fraction), and
  * source_url is https with a present ASCII host (punycode ok), no explicit port, whitespace, query, fragment,
  * userinfo or dot-segment. An input price of null is an unknown price, accepted.

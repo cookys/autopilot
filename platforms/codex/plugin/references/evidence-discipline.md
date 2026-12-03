@@ -1145,7 +1145,7 @@ baseline from history every clone has (e.g. the parent of the commit that introd
 never a SHA from a scratch clone, and (c) be shown to fail on an injected drift before it is trusted
 (§48: a check that cannot fail proves nothing).
 
-Same family, 2026-10-20 (634b4736a): the parity test in `scripts/qualification-metrics.test.js` that compares the vendored qualification schemas with llm-playground defaulted to a nonexistent host path, so it always skipped and never compared anything; it also read a working tree, which false-reds when that checkout's master lags. Rule: a skip must name what it skipped, an implicit-default skip must be shown to be impossible to hit on the host that gates the merge or turned into a failure, and the comparison must read committed bytes (`git show <ref>:<path>`) not a work tree. Fix: 634b4736a, with negative controls built on temp git repos (different bytes fail, identical bytes pass).
+Same family, 2026-10-20 (634b4736a): the parity test in `scripts/qualification-metrics.test.js` that compares the vendored qualification schemas with the registry repo defaulted to a nonexistent host path, so it always skipped and never compared anything; it also read a working tree, which false-reds when that checkout's master lags. Rule: a skip must name what it skipped, an implicit-default skip must be shown to be impossible to hit on the host that gates the merge or turned into a failure, and the comparison must read committed bytes (`git show <ref>:<path>`) not a work tree. Fix: 634b4736a, with negative controls built on temp git repos (different bytes fail, identical bytes pass).
 
 ## 51. A lib.sh suite that never calls finalize_test is green by construction
 

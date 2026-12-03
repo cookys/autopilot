@@ -38,7 +38,7 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const METRICS_SCHEMA_PATH = path.join(REPO_ROOT, 'schemas', 'qualification-feed-v2.schema.json');
 const RECORD_SCHEMA_PATH = path.join(REPO_ROOT, 'schemas', 'qualification-record.schema.json');
 
-// ── canonical keys (cross-language parity with llm-playground check_qualification_feed.py) ──
+// ── canonical keys (cross-language parity with the registry repo check_qualification_feed.py) ──
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -122,7 +122,7 @@ function checkBenchmark(p, e) {
   // n_timeout are null, and they are NOT the count of all attempts. Attempt-based derivations
   // (counts, rate, ci, cost per task) are skipped for null counts; the reader never substitutes a
   // number for them. The attempt-free lints (speed_basis, low_n, cost coverage) still run, aligned
-  // with llm-playground check_qualification_feed.py, which lints them for both populations.
+  // with the registry repo check_qualification_feed.py, which lints them for both populations.
   const attemptFree = () => {
     const [a, z] = s.speed_basis.split('..');
     if (a !== sm.window_start || z !== e.window_end || !(tsKey(a) <= tsKey(z))) {

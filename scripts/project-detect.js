@@ -518,7 +518,7 @@ function extractBalancedBlock(text, startIndex) {
 // pathological config could misparse. Acceptable: coverage parsing is documented
 // best-effort (a bad parse yields {} / a wrong number, never a throw — main()'s
 // top-level guard backstops any escape). Real vitest/jest threshold blocks parse
-// correctly (verified against hangar-bridge's exact values).
+// correctly (verified against a reference bridge repo's exact values).
 function stripJsNoise(text) {
   return text
     .replace(/\/\*[\s\S]*?\*\//g, '')

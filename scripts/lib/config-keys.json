@@ -62,6 +62,30 @@
       "note": "console v5 wide band (mods/live/wide); 1 turns it on at >= 200 columns, default off while the 209-column suites pin the v7.4 frame."
     },
     {
+      "name": "AUTOPILOT_REVIEW_RESOLVED_BASE_URL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-anthropic-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_RESOLVED_TRANSPORT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-anthropic-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_RESUME_STOP",
       "kind": "env",
       "audience": "internal",

@@ -24,6 +24,8 @@ export PATH="$FAKE_BIN_DIR:/usr/bin:/bin"
 # on a host with kimi installed the "installed runners" set gained kimi and Cases 1-2
 # red. Point HOME at lib.sh's empty per-test home so installed == exactly the fake bin.
 export HOME="$HOOK_HOME"
+# Same for the host brokers: availability now probes through the lanegit group, so point both sockets at nothing.
+export AUTOPILOT_KIMI_BROKER_SOCK="$TEST_TMP/no-kimi.sock" AUTOPILOT_CURSOR_BROKER_SOCK="$TEST_TMP/no-cursor.sock"
 
 # Test scratch dirs for store redirection
 FIXTURE_STORE_DIR="$TEST_TMP/fixture-store"

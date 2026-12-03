@@ -45,9 +45,9 @@ assert_eq "$?" "0" "the written receipt passes the real M6 gate"
 assert_contains "$(cat "$TEST_TMP/gate.out")" "plan_receipt_ok" "gate verdict is plan_receipt_ok"
 
 neg() { # <label> <args...> : must exit 2 and write nothing
-  rm -rf "$OUT"; local o; o=$(run "$@"); local rc=$?
-  assert_eq "$rc" "2" "negative: $1 exits 2"
-  assert_file_absent "$OUT/mech-receipt-demo.json" "negative: $1 writes nothing"
+  rm -rf "$OUT"; local lbl="$1"; shift; local o; o=$(run "$@"); local rc=$?
+  assert_eq "$rc" "2" "negative: $lbl exits 2 ($o)"
+  assert_file_absent "$OUT/mech-receipt-demo.json" "negative: $lbl writes nothing"
 }
 neg "missing --pm-msg" --plan "docs/plan.md@$PLAN_SHA" --id demo --impl-branch feat --review-json "$TEST_TMP/review-good.json"
 neg "missing --id" --plan "docs/plan.md@$PLAN_SHA" --impl-branch feat --review-json "$TEST_TMP/review-good.json" --pm-msg "$PM"
@@ -60,6 +60,17 @@ neg "unknown impl branch" --plan "docs/plan.md@$PLAN_SHA" --id demo --impl-branc
 git -C "$R" switch -q -c side develop; echo s > "$R/side.txt"; git -C "$R" add -A; git -C "$R" commit -q -m side
 mkrev "$(git -C "$R" rev-parse HEAD)" side; git -C "$R" switch -q develop
 neg "review head not an ancestor of the branch tip" --plan "docs/plan.md@$PLAN_SHA" --id demo --impl-branch feat --review-json "$TEST_TMP/review-side.json" --pm-msg "$PM"
+
+# verdict vocabulary: only SHIP / SHIP-AS-IS / pass (case-insensitive) may become "implements"
+mkrevv() { printf '{"runner":"grok","model":"grok-4.7","status":"reviewed","verdict":"%s","findings":"x","head_sha":"%s"}\n' "$1" "$TIP" > "$TEST_TMP/review-v-$2.json"; }
+for v in BLOCK FAIL fail needs-work; do
+  mkrevv "$v" "$v"
+  neg "review verdict $v" --plan "docs/plan.md@$PLAN_SHA" --id demo --impl-branch feat --review-json "$TEST_TMP/review-v-$v.json" --pm-msg "$PM"
+done
+for v in SHIP ship Pass; do
+  mkrevv "$v" "$v"; rm -rf "$OUT"; o=$(run --plan "docs/plan.md@$PLAN_SHA" --id demo --impl-branch feat --review-json "$TEST_TMP/review-v-$v.json" --pm-msg "$PM")
+  assert_eq "$?" "0" "positive: review verdict $v accepted"
+done
 
 [ -x "$SCRIPT" ]; assert_eq "$?" "0" "script has the executable bit"
 finalize_test

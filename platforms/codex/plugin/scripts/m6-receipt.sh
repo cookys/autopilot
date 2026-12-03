@@ -61,6 +61,7 @@ const scope = gate.parseScope(textB);
 if (!scope.some((i) => i.id === E.M6_ID)) fail(`mechanism id ${E.M6_ID} is not in the plan scope block at ${B}`);
 let rv; try { rv = JSON.parse(fs.readFileSync(E.M6_REVIEW, "utf8").split("\n").filter((l) => l.trim().startsWith("{")).join("\n")); } catch (e) { fail(`review json unreadable: ${e.message}`); }
 for (const k of ["runner", "model", "verdict", "head_sha"]) if (!rv[k]) fail(`review json lacks ${k}`);
+if (!/^(SHIP|SHIP-AS-IS|pass)$/i.test(String(rv.verdict))) fail(`review verdict ${JSON.stringify(rv.verdict)} is not SHIP / SHIP-AS-IS / pass; a non-passing review cannot become "implements"`);
 const tip = rev(E.M6_REPO, E.M6_BRANCH); if (!tip) fail(`impl branch ${E.M6_BRANCH} not found`);
 const base = rev(E.M6_REPO, E.M6_BASE); if (!base) fail(`base ${E.M6_BASE} not found`);
 const head = rev(E.M6_REPO, rv.head_sha); if (!head) fail(`review head ${rv.head_sha} not in ${E.M6_REPO}`);

@@ -437,6 +437,7 @@ bench_window_wait() {
   case "$maxs" in
     ''|*[!0-9]*) maxs=3000 ;;
   esac
+  [ "$maxs" -le 3000 ] || maxs=3000
   if [ ! -x "$fleet" ] && ! command -v "$fleet" >/dev/null 2>&1; then
     echo "bench-window: fleet binary unavailable; continuing" >&2
     return 0
@@ -482,6 +483,8 @@ process.stdin.on("end", () => {
       echo "bench-window: waiting on strix-bench-window" >&2
       announced=1
     fi
+    # never sleep past the deadline
+    [ "$poll" -le $((maxs - (now - start))) ] || poll=$((maxs - (now - start)))
     sleep "$poll"
   done
 }

@@ -705,6 +705,7 @@ export function isAllowedLinkHref(raw: string): boolean {
 export function isLocalAttachPath(raw: string): boolean {
   const s = raw.trim()
   if (s === '' || /[\x00-\x1f\x7f]/.test(s)) return false
+  if (/^[^:]*[./][^:]*:end$/.test(s)) return true // `ui.ts:end` is a file, not a scheme
   return !/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+$)/.test(s)
 }
 // First local attachment a look card may open in the viewer when it has no look_target. URI schemes are skipped.

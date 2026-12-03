@@ -1,0 +1,60 @@
+{
+  "plan": "autopilot:project/plans/2026-12-04-g6-leak-gates.md@6d086e3e29820db868ec64dc192330c42cdf86c4#base",
+  "plan_base_sha": "6d086e3e29820db868ec64dc192330c42cdf86c4",
+  "trio_artifact": "trio-base.json",
+  "pm_ruling": "01M8YC5KGA7TC2SKYHJ1R0R96V",
+  "note": "PM ruling 01M8YC5KGA7TC2SKYHJ1R0R96V: single-seat sonnet PASS counts as implements",
+  "impl_review": {
+    "reviewer": "claude-subagent/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "base",
+    "source_verdict": "PASS",
+    "source_head_sha": "fcdd9724035172549cea51534662ae914926e73a",
+    "review_verbatim": {
+      "runner": "claude-subagent",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "PASS",
+      "findings": "none blocking",
+      "head_sha": "fcdd9724035172549cea51534662ae914926e73a"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/lib/bash-lexer.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ca6ed3c10cb478441130886c8ee56a7dd888a516"
+    },
+    {
+      "path": "hooks/pm-terminal-call-guard.js",
+      "mode": "100644",
+      "before": "bfafb5ca99e1787a39ba75279f985b09b8b7f05b",
+      "after": "4d14b754ef935631dc86d02fbe49f91edfff4ddb"
+    },
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "e798f4ed01d85cf1e8805b0807bfc478d36c3600",
+      "after": "cb9544542a9b33cc87768f99bd7c78a0759e59f6"
+    },
+    {
+      "path": "scripts/g6-fleet-probe.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ae02dfd9d86b7abe559bdf0b1758dda15a7fcda8"
+    },
+    {
+      "path": "scripts/lib/dangling-close.js",
+      "mode": "100644",
+      "before": null,
+      "after": "fbd8629848fd457eca074f8254f579c3b87bc068"
+    },
+    {
+      "path": "scripts/lib/g6-fleet-fields.js",
+      "mode": "100644",
+      "before": null,
+      "after": "1d0621a7dd5090de9dda0743545cf22c0ed41ad7"
+    }
+  ]
+}

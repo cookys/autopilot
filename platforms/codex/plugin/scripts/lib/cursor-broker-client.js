@@ -2,8 +2,10 @@
 'use strict';
 // One newline-delimited JSON request/response over a Unix socket. Persist only the
 // broker's allowed content fields; ok/rc/redactions are never logged or stored.
+const { spawnSync } = require('child_process');
 const fs = require('fs');
 const net = require('net');
+const os = require('os');
 const path = require('path');
 
 const EDIT_ONLY = `=== HARNESS DIRECTIVE (overrides any conflicting instruction in the task) ===
@@ -104,13 +106,48 @@ function socketDenied(runner, env = process.env) {
   try { fs.accessSync(socket, fs.constants.W_OK); } catch (err) { return denied(err); }
   return false;
 }
-function brokerAvailable(runner = 'kimi', { env = process.env, now } = {}) {
+function brokerAvailableDirect(runner = 'kimi', { env = process.env, now } = {}) {
   try {
     const config = brokerConfig(runner, env);
     if (!fs.statSync(config.socket).isSocket()) return false;
     const quota = require(config.quotaObserver);
     return runner === 'kimi' ? !quota.exhaustedKimi({ env, now }) : quota.cursorState({ env, now }) !== 'exhausted';
   } catch { return false; }
+}
+function shQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+// sg prompts for a password when the user is not a configured member. Never call it then.
+function lanegitMember() {
+  let username;
+  try { username = os.userInfo().username; } catch { return false; }
+  const listed = spawnSync('id', ['-Gn', username], {
+    encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (listed.status !== 0 || typeof listed.stdout !== 'string') return false;
+  return listed.stdout.trim().split(/\s+/).includes('lanegit');
+}
+function groupWrapperBin(runner, env) {
+  const key = runner === 'kimi' ? 'AUTOPILOT_KIMI_GROUP_WRAPPER' : runner === 'cursor' ? 'AUTOPILOT_CURSOR_GROUP_WRAPPER' : '';
+  const override = key ? env[key] : '';
+  if (override) return override;
+  return lanegitMember() ? 'sg' : '';
+}
+// One shot through the group wrapper. `available-direct` does not call this, so a still-denied inner run stays denied.
+function probeAvailable(runner, env, now) {
+  const wrapper = groupWrapperBin(runner, env);
+  if (!wrapper) return 4;
+  const args = [process.execPath, __filename, 'available-direct', runner];
+  if (now !== undefined) args.push(String(now));
+  const command = args.map(shQuote).join(' ');
+  const probed = spawnSync(wrapper, ['lanegit', '-c', command], {
+    env, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return probed.status === 0 || probed.status === 3 ? probed.status : 4;
+}
+function brokerAvailable(runner = 'kimi', { env = process.env, now } = {}) {
+  if (socketDenied(runner, env)) return probeAvailable(runner, env, now) === 0;
+  return brokerAvailableDirect(runner, { env, now });
 }
 function observeQuota(runner, verdict, fields = {}) {
   return require(brokerConfig(runner).quotaObserver).observe({
@@ -120,13 +157,21 @@ function observeQuota(runner, verdict, fields = {}) {
   });
 }
 async function main(argv) {
-  if (argv[0] === 'available') {
-    if (argv.length !== 2) throw new Error('broker available requires runner');
+  if (argv[0] === 'available' || argv[0] === 'available-direct') {
+    const direct = argv[0] === 'available-direct';
+    if (direct ? argv.length !== 2 && argv.length !== 3 : argv.length !== 2) throw new Error('broker available requires runner');
+    const deniedMsg = `${argv[1]} broker socket not accessible: run under the socket's group (e.g. sg lanegit -c ...)\n`;
     if (socketDenied(argv[1])) {
-      process.stderr.write(`${argv[1]} broker socket not accessible: run under the socket's group (e.g. sg lanegit -c ...)\n`);
+      if (direct) {
+        process.stderr.write(deniedMsg);
+        return 4;
+      }
+      const probed = probeAvailable(argv[1], process.env);
+      if (probed === 0 || probed === 3) return probed;
+      process.stderr.write(deniedMsg);
       return 4;
     }
-    return brokerAvailable(argv[1]) ? 0 : 3;
+    return brokerAvailableDirect(argv[1], direct && argv[2] !== undefined ? { now: argv[2] } : {}) ? 0 : 3;
   }
   if (argv[0] === 'observe') {
     if (argv.length !== 3 && argv.length !== 5) throw new Error('broker observe requires runner and verdict');

@@ -9,8 +9,9 @@
  *   - For `kimi`: reading freshness is judged by `seen_at` within the last 24 h
  *     (`0 <= now - Date.parse(seen_at) <= 24 h`), never by `reset_at` or file mtime.
  *   - Only finite JSON numbers count; missing or null fields are unknown, never 0.
- *   - A fresh row counts as behind pace when `status` is `ALERT_behind` or `behind_early`
- *     (any other status is not behind).
+ *   - A fresh row counts as behind pace when `status` is `ALERT_behind` or `behind_early`,
+ *     or when `status` is `WARN_behind` and slack (expected_pct - used_pct) is at least 20.
+ *     Any other status is not behind. `isBehindPaceStatus` still names only the two alert statuses.
  *
  * Node >= 20.10, built-ins only.
  */
@@ -100,10 +101,14 @@ function freshReading(row, opts) {
 
 /**
  * True when row has a fresh finite reading and its capacity.pace/1 status is
- * ALERT_behind or behind_early. Any other status is not behind.
+ * ALERT_behind or behind_early, or WARN_behind with slack >= 20.
+ * A stale row, or WARN_behind with slack under 20, is not behind.
  */
 function isBehindPaceRow(row, opts) {
-  return freshReading(row, opts) !== null && isBehindPaceStatus(row.status);
+  const reading = freshReading(row, opts);
+  if (reading === null) return false;
+  if (isBehindPaceStatus(row.status)) return true;
+  return row.status === 'WARN_behind' && reading.slack >= 20;
 }
 
 /**

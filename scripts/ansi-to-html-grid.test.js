@@ -89,6 +89,13 @@ test('gate rejects a page whose CJK text lost its color while the rest kept it',
   assert.ok(gate(input, render(input)).ok);
 });
 
+test('gate counts every colored CJK char in a merged span', () => {
+  const { gate } = require('./ansi-to-html-grid.js');
+  const input = '\x1b[31m現況待決資料\x1b[0m abc\n';
+  const merged = '<div class="row"><span style="width:12ch;color:#cd3131;background:#1e1e1e;">現況待決資料</span></div>';
+  assert.ok(!gate(input, merged).failures.some(f => f.rc === 6));
+});
+
 test('real captures pass the CLI gate', () => {
   const { spawnSync } = require('node:child_process');
   const path = require('node:path');

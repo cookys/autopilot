@@ -101,9 +101,9 @@ function gate(inputText, htmlText) {
   scan(inputText.slice(at));
   let cjkOut=0;
   for (const m of htmlText.matchAll(/<span\b[^>]*style="([^"]*)"[^>]*>([^<]*)<\/span>/g)) {
-    const ch=[...m[2].replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>')][0];
+    const text=[...m[2].replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>')].filter(isCjk).length;
     const fg=/(?:^|;)color:(#[0-9a-f]{6})/i.exec(m[1]), bg=/(?:^|;)background:(#[0-9a-f]{6})/i.exec(m[1]);
-    if (ch && isCjk(ch) && ((fg && fg[1].toLowerCase()!=='#d4d4d4') || (bg && bg[1].toLowerCase()!=='#1e1e1e'))) cjkOut++;
+    if ((fg && fg[1].toLowerCase()!=='#d4d4d4') || (bg && bg[1].toLowerCase()!=='#1e1e1e')) cjkOut+=text;
   }
   if (cjkIn>0 && cjkOut<0.5*cjkIn) failures.push({check:'cjk-color',rc:6,message:`CJK 字的色彩掉了：頁面 ${cjkOut} 個有色，輸入 ${cjkIn} 個有色`});
   const nOut=[...htmlText.matchAll(/<span\b[^>]*style="[^"]*(?:^|[;"\s])(?:color|background|font-weight)\s*:/g)].length;

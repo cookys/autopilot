@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# m6-receipt.sh — write the M6 merge-gate receipt (mech-receipt-<id>.json + trio-<id>.json) for one mechanism.
+#
+# Usage:
+#   scripts/m6-receipt.sh --plan <path>@<sha> --id <mechanism id> --impl-branch <ref> \
+#       --review-json <file> --pm-msg <26-char message id> [--base <ref>] [--plan-base-sha <sha>] \
+#       [--plan-repo-root <dir>] [--repo-root <dir>] [--out-dir <dir>] [--note <text>]
+#
+#   --plan           plan path inside the plan repo and the commit that holds the final plan (B)
+#   --impl-branch    branch whose tip is merged; its changed managed files become the receipt's files[]
+#   --review-json    the verbatim review object (dispatch-review JSON line): needs runner, model, verdict, head_sha;
+#                    head_sha must be the branch tip or an ancestor of it
+#   --pm-msg         PM ruling message id (26-char ULID) that lets the single-seat review count as "implements"
+#   --base           the branch it merges into (default: develop); files[] = base vs the merged tree, as the gate sees it;
+#                    regenerate if base later moves a listed file
+#   --plan-base-sha  trio-converged base A (default: the plan sha, i.e. A == B)
+#   --out-dir        default <repo-root>/.autopilot/mech-receipts
+# Output: the two files, one line of JSON on stdout. Exit: 0 written, 2 usage / input mismatch (nothing written).
+# Files and blob ids come from scripts/lib/new-mechanism-gate.js (the same detector the merge gate runs), never retyped.
+# Contract: this header. Tests: hooks/tests/m6-receipt.test.sh.
+
+set -u
+PLAN= ID= BRANCH= REVIEW= PM= BASE=develop PLAN_BASE= PLAN_REPO= REPO= OUT= NOTE=
+die() { echo "m6-receipt: $*" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || die "missing value for $1"
+  case "$1" in
+    --plan) PLAN=$2 ;; --id) ID=$2 ;; --impl-branch) BRANCH=$2 ;; --review-json) REVIEW=$2 ;;
+    --pm-msg) PM=$2 ;; --base) BASE=$2 ;; --plan-base-sha) PLAN_BASE=$2 ;; --plan-repo-root) PLAN_REPO=$2 ;;
+    --repo-root) REPO=$2 ;; --out-dir) OUT=$2 ;; --note) NOTE=$2 ;;
+    *) die "unknown argument $1" ;;
+  esac
+  shift 2
+done
+for v in PLAN ID BRANCH REVIEW PM; do [ -n "${!v}" ] || die "--$(echo "$v" | tr 'A-Z_' 'a-z-') is required"; done
+[[ "$PLAN" =~ ^[^@[:space:]]+@[0-9a-f]{7,40}$ ]] || die "--plan must be <path>@<sha>"
+[[ "$ID" =~ ^[A-Za-z0-9_-]+$ ]] || die "--id must match [A-Za-z0-9_-]+"
+[[ "$PM" =~ ^[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]] || die "--pm-msg must be a 26-char ULID"
+[ -f "$REVIEW" ] || die "--review-json file not found: $REVIEW"
+SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[ -n "$REPO" ] || REPO=$(git rev-parse --show-toplevel) || die "not in a git repo"
+[ -n "$PLAN_REPO" ] || PLAN_REPO=$REPO
+[ -n "$OUT" ] || OUT=$REPO/.autopilot/mech-receipts
+
+M6_PLAN=$PLAN M6_ID=$ID M6_BRANCH=$BRANCH M6_REVIEW=$REVIEW M6_PM=$PM M6_BASE=$BASE M6_PLAN_BASE=$PLAN_BASE \
+M6_PLAN_REPO=$PLAN_REPO M6_REPO=$REPO M6_OUT=$OUT M6_NOTE=$NOTE M6_GATE="$SELF/lib/new-mechanism-gate.js" \
+exec node -e '
+const fs = require("fs"), path = require("path"), crypto = require("crypto"), cp = require("child_process");
+const E = process.env;
+const fail = (m) => { process.stderr.write(`m6-receipt: ${m}\n`); process.exit(2); };
+const git = (root, a) => cp.spawnSync("git", ["-C", root, ...a], { encoding: "utf8", maxBuffer: 1 << 28 });
+const rev = (root, r) => { const x = git(root, ["rev-parse", "--verify", `${r}^{commit}`]); return x.status === 0 ? x.stdout.trim() : null; };
+const [planPath, planSha] = E.M6_PLAN.split(/@(?=[0-9a-f]{7,40}$)/);
+const B = rev(E.M6_PLAN_REPO, planSha); if (!B) fail(`plan sha ${planSha} not found in ${E.M6_PLAN_REPO}`);
+const A = E.M6_PLAN_BASE ? rev(E.M6_PLAN_REPO, E.M6_PLAN_BASE) : B; if (!A) fail(`plan base ${E.M6_PLAN_BASE} not found`);
+if (git(E.M6_PLAN_REPO, ["merge-base", "--is-ancestor", A, B]).status !== 0) fail("plan base A is not an ancestor of plan sha B");
+const showPlan = (s) => { const x = git(E.M6_PLAN_REPO, ["show", `${s}:${planPath}`]); if (x.status !== 0) fail(`${planPath} missing at ${s}`); return x.stdout; };
+const textA = showPlan(A), textB = showPlan(B);
+const gate = require(E.M6_GATE);
+const scope = gate.parseScope(textB);
+if (!scope.some((i) => i.id === E.M6_ID)) fail(`mechanism id ${E.M6_ID} is not in the plan scope block at ${B}`);
+let rv; try { rv = JSON.parse(fs.readFileSync(E.M6_REVIEW, "utf8").split("\n").filter((l) => l.trim().startsWith("{")).join("\n")); } catch (e) { fail(`review json unreadable: ${e.message}`); }
+for (const k of ["runner", "model", "verdict", "head_sha"]) if (!rv[k]) fail(`review json lacks ${k}`);
+const tip = rev(E.M6_REPO, E.M6_BRANCH); if (!tip) fail(`impl branch ${E.M6_BRANCH} not found`);
+const base = rev(E.M6_REPO, E.M6_BASE); if (!base) fail(`base ${E.M6_BASE} not found`);
+const head = rev(E.M6_REPO, rv.head_sha); if (!head) fail(`review head ${rv.head_sha} not in ${E.M6_REPO}`);
+if (git(E.M6_REPO, ["merge-base", "--is-ancestor", head, tip]).status !== 0) fail(`review head ${head} is not the tip or an ancestor of ${E.M6_BRANCH} (${tip})`);
+const cfg = gate.loadConfig(E.M6_REPO, base);
+const mt = git(E.M6_REPO, ["merge-tree", "--write-tree", base, tip]); // what the gate sees: base vs the merged tree
+if (mt.status !== 0) fail(`${E.M6_BRANCH} does not merge cleanly into ${E.M6_BASE}`);
+const det = gate.detect(E.M6_REPO, base, mt.stdout.split("\n")[0], cfg);
+if (!det.files.length) fail(`no managed file changed in ${E.M6_BASE}..${E.M6_BRANCH}`);
+const planRaw = `${cfg.repo}:${planPath}@${B}#${E.M6_ID}`;
+const note = E.M6_NOTE || `PM ruling ${E.M6_PM}: one single-seat ${rv.verdict} review (of ${head}) counts as implements.`;
+const receipt = {
+  plan: planRaw, plan_base_sha: A, trio_artifact: `trio-${E.M6_ID}.json`, pm_ruling: E.M6_PM, note,
+  impl_review: { reviewer: `${rv.runner}/${rv.model}`, verdict: "implements", mechanism_id: E.M6_ID, source_verdict: rv.verdict, source_head_sha: head, review_verbatim: rv },
+  files: det.files.map((f) => ({ path: f.path, mode: f.mode, before: f.before, after: f.after })),
+};
+const trio = { plan_sha256: crypto.createHash("sha256").update(textA).digest("hex"), note: `Plan base ${A}${A === B ? " (A == B, no later plan edit)" : ""}; no trio plan review. ${note}` };
+fs.mkdirSync(E.M6_OUT, { recursive: true });
+const rf = path.join(E.M6_OUT, `mech-receipt-${E.M6_ID}.json`), tf = path.join(E.M6_OUT, `trio-${E.M6_ID}.json`);
+fs.writeFileSync(rf, JSON.stringify(receipt, null, 2) + "\n"); fs.writeFileSync(tf, JSON.stringify(trio, null, 2) + "\n");
+process.stdout.write(JSON.stringify({ receipt: rf, trio: tf, plan: planRaw, tip, base, files: receipt.files.length }) + "\n");
+'

@@ -339,7 +339,7 @@ const server = http.createServer((req, res) => {
     const wrapped = (text) => `${nonceBegin}\n${text}\n${nonceEnd}`;
     const response = {
       debug: `Authorization: Bearer ${expectedToken}`,
-      content: [{ type: 'text', text: wrapped('VERDICT: FIX-THEN-SHIP\nFINDINGS:\nfirst finding\n```\nconst sample = true\n```\nsecond finding\n') }],
+      content: [{ type: 'text', text: wrapped('VERDICT: FIX-THEN-SHIP\nFINDINGS:\n- first finding\n```\nconst sample = true\n```\n- second finding\n') }],
     };
     if (calls === 2) {
       response.content[0].text = wrapped('VERDICT: SHIP-AS-IS');
@@ -401,6 +401,9 @@ assert_contains "$OUT" '"verdict": "FIX-THEN-SHIP"' "anthropic-compatible mock v
 assert_contains "$OUT" 'first finding' "anthropic-compatible mock multiline findings first line parsed"
 assert_contains "$OUT" 'second finding' "anthropic-compatible mock multiline findings second line parsed"
 assert_not_contains "$OUT" '```' "anthropic-compatible mock findings omit fence delimiters"
+ANTHROPIC_LIST="$(node -e 'const line=process.argv[1].split(/\n/).find((row)=>row.startsWith("{")&&row.endsWith("}")); const o=JSON.parse(line); process.stdout.write(JSON.stringify(o.findings_list))' "$OUT")"
+assert_eq "$ANTHROPIC_LIST" '["- first finding","- second finding"]' \
+  "anthropic-compatible reviewed result splits findings_list on top-level bullets"
 assert_contains "$OUT" '"runner": "anthropic-compatible"' "anthropic-compatible mock runner provenance"
 assert_not_contains "$OUT" "$TEST_AUTH_TOKEN" "mock success output does not leak token"
 assert_contains "$(cat "$MOCK_LOG")" 'POST /v1/messages' "mock server received /v1/messages POST"

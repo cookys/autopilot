@@ -73,7 +73,7 @@ OUT="$(PATH="$FAKE_NODE_DIR:$PATH" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic
 assert_eq "0" "$EXIT" "anthropic-compatible omission preserves reviewed behavior"
 assert_not_contains "$(cat "$ANTHROPIC_ARGV_FILE")" '--max-tokens' "anthropic-compatible omission adds no adapter argv"
 RESULT_KEYS="$(node -e 'const v=JSON.parse(process.argv[1]); console.log(Object.keys(v).sort().join(","))' "$OUT")"
-assert_eq "diff_sha256,error,findings,frame_closed_by,model,no_finding_proof,raw_log,runner,status,usage,verdict" "$RESULT_KEYS" \
+assert_eq "diff_sha256,error,findings,findings_list,frame_closed_by,model,no_finding_proof,raw_log,runner,status,usage,verdict" "$RESULT_KEYS" \
   "omitted --max-tokens preserves result JSON shape"
 
 # 3. codex path: verdict parsed → reviewed, exit 0
@@ -117,6 +117,32 @@ assert_eq "0" "$EXIT" "multiline findings reviewed exit 0"
 assert_contains "$OUT" 'line one' "multiline findings first line captured"
 assert_contains "$OUT" 'line two' "multiline findings second line captured"
 assert_not_contains "$OUT" '```' "multiline findings omit fence delimiters"
+
+# BL-0440: reviewed results keep findings as one string and also emit findings_list.
+findings_list_of() {
+  node -e 'const line=process.argv[1].split(/\n/).find((row)=>row.startsWith("{")&&row.endsWith("}")); const o=JSON.parse(line); if(!Array.isArray(o.findings_list)||o.findings_list.some((x)=>typeof x!=="string")) process.exit(3); process.stdout.write(JSON.stringify(o.findings_list));' "$1"
+}
+OUT="$(DISPATCH_QUIET=1 STUB_MODE=findings_bullets "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>/dev/null)"; EXIT=$?
+assert_eq "$EXIT" "0" "bullet findings reviewed exit 0"
+assert_eq "$(findings_list_of "$OUT")" '["- alpha stays\n  with indent","1. beta numbered"]' \
+  "top-level bullet and numbered line split; an indented continuation stays with the item"
+assert_contains "$OUT" '"findings": "- alpha stays\n  with indent\n1. beta numbered"' \
+  "findings string is unchanged when findings_list is added"
+OUT="$(DISPATCH_QUIET=1 STUB_MODE=findings_severity "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>/dev/null)"; EXIT=$?
+assert_eq "$EXIT" "0" "severity-header findings reviewed exit 0"
+assert_eq "$(findings_list_of "$OUT")" '["🔴 [a] note\nclass: alpha\nclass_sites: a.js:1","🟠 [b] note\nclass: beta\nclass_sites: b.js:2"]' \
+  "severity header starts a findings_list item"
+OUT="$(DISPATCH_QUIET=1 STUB_MODE=findings_json "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>/dev/null)"; EXIT=$?
+assert_eq "$EXIT" "0" "JSON findings reviewed exit 0"
+assert_eq "$(findings_list_of "$OUT")" '["{\"class\":\"alpha\",\"class_sites\":[\"a.js:1\"]}","{\"class\":\"beta\",\"class_sites\":[\"b.js:2\"]}"]' \
+  "a JSON findings array is one findings_list string per object"
+OUT="$(DISPATCH_QUIET=1 STUB_MODE=ship "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>/dev/null)"; EXIT=$?
+assert_eq "$EXIT" "0" "none findings still review"
+assert_eq "$(findings_list_of "$OUT")" '[]' "placeholder findings split to an empty findings_list"
+OUT="$(DISPATCH_QUIET=1 STUB_MODE=pass "$SCRIPT" --runner grok --model grok-4.6 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>/dev/null)"; EXIT=$?
+assert_eq "$EXIT" "0" "unmarked findings still review on grok"
+assert_eq "$(findings_list_of "$OUT")" '["the slice does not reverse"]' \
+  "text with no split markers is one findings_list item"
 
 # 4d. A verdict without the required FINDINGS line is fail-closed.
 OUT="$(STUB_MODE=missing_findings "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>&1)"; EXIT=$?

@@ -78,13 +78,19 @@
 #       [--endpoint <name>]     # anthropic-compatible/cc-shim: resolve creds via
 #                               #   resolve-endpoint.sh (AUTOPILOT_ENDPOINT_<NAME>_*);
 #                               #   raw env still used when omitted (byte-identical).
-#                               #   The roster reviewer tuple, and only that tuple, pre-probes
-#                               #   the endpoint when its effective policy is cloud-fallback
-#                               #   (reviewer_on_engine_unavailable, else global on_engine_unavailable,
-#                               #   which defaults to cloud-fallback) and retreats once along
-#                               #   routing-table.json pace.fallback.reviewer (hydrogen -> grok -> glm -> agyclaude,
-#                               #   skipping implementer_family when known, never codex).
-#                               #   AUTOPILOT_ENDPOINT_PREPROBE=off skips the probe. Other seats are unchanged.
+#                               #   The roster reviewer tuple pre-probes when its effective policy
+#                               #   is cloud-fallback (reviewer_on_engine_unavailable, else the
+#                               #   global on_engine_unavailable, which defaults to cloud-fallback)
+#                               #   and retreats once along routing-table.json pace.fallback.reviewer
+#                               #   (hydrogen -> grok -> glm -> agyclaude, skipping implementer_family
+#                               #   when known, never codex). A cc-shim --endpoint call that is not
+#                               #   that tuple uses the same probe and one retreat, under the same
+#                               #   effective reviewer policy and rung (reviewer_on_engine_unavailable
+#                               #   when set, else the global on_engine_unavailable; reviewer_cloud_fallback_rung
+#                               #   when the reviewer field is set, else cloud_fallback_rung) and the same
+#                               #   family_guard_select walk. Other runners stay tuple-only.
+#                               #   AUTOPILOT_ENDPOINT_PREPROBE=off skips the probe. ask and the other
+#                               #   policies do not retreat. A healthy endpoint keeps the requested model.
 #                               #   An agy reviewer whose call matches that tuple (model + runner
 #                               #   + endpoint) and whose effective policy is cloud-fallback
 #                               #   retreats ONCE after a no_verdict classified quota_exhausted,
@@ -167,6 +173,7 @@
 # OUTPUT: one JSON object on stdout:
 #   { "runner": "codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
 #     "verdict": "SHIP-AS-IS|FIX-THEN-SHIP|null", "findings": "...",
+#     "findings_list"?: ["<one finding>", ...] (reviewed only; findings string unchanged),
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
 #     "usage": { ... }|null, "diff_sha256"?: "<64 hex of --diff-file after that precondition>", "head_sha"?: "<--head-sha echo>" }
 #   no_verdict emissions additionally carry "unratified_verdict":
@@ -1023,14 +1030,14 @@ if [[ -n "$ENDPOINT" ]]; then
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
   fi
   unset _ep_json
-  # Reviewer-seat pre-probe (PM 01M726SXVB). After detach, before any request is sent.
-  # Only the resolved reviewer tuple (engine + runner + endpoint), and only when that
-  # seat's effective policy is cloud-fallback: an explicit reviewer_on_engine_unavailable,
-  # or the global on_engine_unavailable when the reviewer field is empty. The explicit
-  # field retreats to reviewer_cloud_fallback_rung; following the global uses
-  # cloud_fallback_rung. One retreat, then the cloud runner. A failed resolve does not
-  # block the review — a non-reviewer --endpoint dispatch must still run.
-  # AUTOPILOT_ENDPOINT_PREPROBE=off skips the whole block (hook-test default).
+  # Reviewer-seat pre-probe (PM 01M726SXVB, BL-0449). After detach, before any request.
+  # The resolved reviewer tuple (engine + runner + endpoint), and any cc-shim
+  # --endpoint call, use the same effective policy: an explicit
+  # reviewer_on_engine_unavailable, or the global on_engine_unavailable when that
+  # field is empty. The explicit field retreats via reviewer_cloud_fallback_rung;
+  # following the global uses cloud_fallback_rung, then the same family_guard_select
+  # walk. Other runners stay tuple-only. One retreat. A failed
+  # resolve does not block the review. AUTOPILOT_ENDPOINT_PREPROBE=off skips the block.
   if [[ "${AUTOPILOT_ENDPOINT_PREPROBE:-on}" != "off" ]]; then
     # shellcheck source=lib/endpoint-probe.sh
     . "$_REVIEW_SELF_DIR/lib/endpoint-probe.sh"
@@ -1043,16 +1050,35 @@ if [[ -n "$ENDPOINT" ]]; then
       _rv_parsed="$(node -e '
 let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
 const s = (v) => (v === null || v === undefined) ? "" : String(v);
-const policyField = s(j.reviewer_on_engine_unavailable);
-const policy = policyField || s(j.on_engine_unavailable);
-const rung = policyField ? j.reviewer_cloud_fallback_rung : j.cloud_fallback_rung;
-let re = "", rf = "", rr = "";
-if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort); rr = s(rung.runner); }
+const parts = (rung) => {
+  if (!rung || typeof rung !== "object") return ["", "", ""];
+  return [s(rung.engine), s(rung.effort), s(rung.runner)];
+};
 const clean = (v) => String(v).replace(/[|\n]/g, " ");
-process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), policy, re, rf, rr].map(clean).join("|"));
+const row = [s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), s(j.reviewer_on_engine_unavailable), s(j.on_engine_unavailable), ...parts(j.reviewer_cloud_fallback_rung), ...parts(j.cloud_fallback_rung)];
+process.stdout.write(row.map(clean).join("|"));
 ' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
-      IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr <<< "${_rv_parsed}"
-      if [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]]; then
+      IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_rpol _rv_gpol _rv_rre _rv_rrf _rv_rrr _rv_cre _rv_crf _rv_crr <<< "${_rv_parsed}"
+      _rv_pol=""
+      _rv_re=""
+      _rv_rf=""
+      _rv_rr=""
+      _rv_apply=0
+      if [[ "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || [[ "$RUNNER" == "cc-shim" ]]; then
+        if [[ -n "$_rv_rpol" ]]; then
+          _rv_pol="$_rv_rpol"
+          _rv_re="$_rv_rre"
+          _rv_rf="$_rv_rrf"
+          _rv_rr="$_rv_rrr"
+        else
+          _rv_pol="$_rv_gpol"
+          _rv_re="$_rv_cre"
+          _rv_rf="$_rv_crf"
+          _rv_rr="$_rv_crr"
+        fi
+        _rv_apply=1
+      fi
+      if [[ "$_rv_apply" -eq 1 && "$_rv_pol" == "cloud-fallback" ]]; then
         endpoint_preprobe "$ENDPOINT" "$MODEL"
         if [[ -n "$PROBE_JSON" ]]; then
           SERVED_BY="$ENDPOINT"
@@ -3047,8 +3073,9 @@ if [ "$VERDICT" = "SHIP-AS-IS" ]; then
   NO_FINDING_PROOF="$BATTERY_PROOF"
 fi
 
-_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s"%s%s }' \
-  "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" \
+_FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
+_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s"%s%s }' \
+  "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \
   "$([ -n "$NO_FINDING_PROOF" ] && printf '"%s"' "$(json_escape "$NO_FINDING_PROOF")" || printf 'null')" \
   "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" \
   "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON"; [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || printf ', "role_kit": null, "role_kit_skipped": %s' "$ROLE_KIT_SKIPPED_JSON")" \

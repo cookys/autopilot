@@ -18,32 +18,58 @@ SCRIPT="$REPO_ROOT/scripts/dispatch-author.sh"
 PROMPT="$TEST_TMP/prompt.txt"
 printf '%s' "Write a verification plan for the change and include exactly three bullet items." > "$PROMPT"
 
-# Unique markers. The character class is only in the pgrep pattern so
-# `pgrep -f` does not match its own command line.
+# Unique markers. The sleeper's argv0 is a path under TEST_TMP so a host-wide
+# scan cannot see (or kill) another process that merely sleeps the same length.
 GROK_SLEEP_SECS=86421
-GROK_SLEEP_PAT='sleep 8642[1]'
+GROK_MARKER="$TEST_TMP/marker-grok-$GROK_SLEEP_SECS"
 CLAUDE_SLEEP_SECS=86423
-CLAUDE_SLEEP_PAT='sleep 8642[3]'
+CLAUDE_MARKER="$TEST_TMP/marker-claude-$CLAUDE_SLEEP_SECS"
+
+# Pids whose cmdline contains marker (a path under TEST_TMP). The last
+# character is a class so pgrep does not match its own argv; the case
+# match is a fixed string, so a foreign `sleep <same length>` is ignored.
+pids_with_marker() {
+  local marker="$1" p cmd out="" pat
+  pat="${marker%?}[${marker: -1}]"
+  for p in $(pgrep -f "$pat" 2>/dev/null || true); do
+    [ -r "/proc/$p/cmdline" ] || continue
+    cmd="$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null || true)"
+    case "$cmd" in
+      *"$marker"*) out="${out:+$out }$p" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
 
 cleanup_kill_after_sleepers() {
   local pids
-  pids="$(pgrep -f "$GROK_SLEEP_PAT" || true)"
-  pids="$pids $(pgrep -f "$CLAUDE_SLEEP_PAT" || true)"
+  pids="$(pids_with_marker "$GROK_MARKER") $(pids_with_marker "$CLAUDE_MARKER")"
   # shellcheck disable=SC2086
   kill -9 $pids 2>/dev/null || true
 }
 trap 'cleanup_kill_after_sleepers; cleanup_test_tmp' EXIT
 
-# Bound is timeout (2) + grace (2) + slack. An outer timeout -k only exists so a
-# red run (no kill-after) can finish and record the failure.
-BOUND_SECS=12
+# Negative control: a same-length sleeper outside TEST_TMP must stay invisible to
+# the scan, while one carrying the marker is found.
+( exec -a foreign-sleeper sleep "$GROK_SLEEP_SECS" ) & FOREIGN_PID=$!
+( exec -a "$GROK_MARKER" sleep "$GROK_SLEEP_SECS" ) & OWN_PID=$!
+sleep 0.5
+assert_eq "$OWN_PID" "$(pids_with_marker "$GROK_MARKER")" "scan finds only the TEST_TMP-marked sleeper, not a foreign one"
+kill -9 "$FOREIGN_PID" "$OWN_PID" 2>/dev/null || true
+wait "$FOREIGN_PID" "$OWN_PID" 2>/dev/null || true
+
+# Bound is timeout (2) + grace (2) + slack, widened only by the timing factor.
+# An outer timeout -k only exists so a red run (no kill-after) can finish and
+# record the failure. It scales with the same factor so it stays above the bound.
+BOUND_SECS="$(test_timing_scale 12)"
+HANG_WRAP_SECS="$(test_timing_scale 20)"
 
 run_hang() {
   local runner="$1" bin="$2"
   local start out elapsed exit_code
   start=$(date +%s)
   set +e
-  out="$(timeout -k 2 20s env DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
+  out="$(timeout -k "$(test_timing_scale 2)" "${HANG_WRAP_SECS}s" env DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
     "$SCRIPT" --runner "$runner" --model "${RUN_HANG_MODEL:-gpt-test}" --prompt-file "$PROMPT" --bin "$bin" --timeout 2s 2>&1)"
   exit_code=$?
   set -e
@@ -56,7 +82,7 @@ STUB_GROK_HANG="$TEST_TMP/runner-grok-hang"
 cat > "$STUB_GROK_HANG" <<EOF
 #!/usr/bin/env bash
 trap '' TERM
-exec sleep $GROK_SLEEP_SECS
+exec -a "$GROK_MARKER" sleep $GROK_SLEEP_SECS
 EOF
 chmod +x "$STUB_GROK_HANG"
 
@@ -69,7 +95,7 @@ assert_eq "0" "$([[ "$GROK_HANG_ELAPSED" -le "$BOUND_SECS" ]] && echo 0 || echo 
   "grok TERM-ignoring sleeper returns within timeout+grace+slack (elapsed=${GROK_HANG_ELAPSED}s exit=${GROK_HANG_EXIT})"
 assert_contains "$GROK_HANG_OUT" '"transport_status": "idle_timeout"' "grok kill-after maps to transport_status idle_timeout"
 sleep 0.5
-GROK_LEFT="$(pgrep -f "$GROK_SLEEP_PAT" || true)"
+GROK_LEFT="$(pids_with_marker "$GROK_MARKER")"
 assert_eq "" "$GROK_LEFT" "no fake grok sleeper remains after timeout plus grace"
 
 # --- grok: normal exit is not a timeout ---
@@ -105,7 +131,7 @@ GROK_OK_EXIT=$?
 GROK_OK_ELAPSED=$(( $(date +%s) - GROK_OK_START ))
 assert_eq "0" "$GROK_OK_EXIT" "normal grok stub exits 0"
 assert_not_contains "$GROK_OK_OUT" '"transport_status": "timeout"' "normal grok stub is not transport_status timeout"
-assert_eq "0" "$([[ "$GROK_OK_ELAPSED" -le 8 ]] && echo 0 || echo "$GROK_OK_ELAPSED")" \
+assert_eq "0" "$([[ "$GROK_OK_ELAPSED" -le "$(test_timing_scale 8)" ]] && echo 0 || echo "$GROK_OK_ELAPSED")" \
   "normal grok stub finishes fast (elapsed=${GROK_OK_ELAPSED}s)"
 
 # --- grok: early self-SIGKILL is not a timeout ---
@@ -130,7 +156,7 @@ STUB_CLAUDE_HANG="$TEST_TMP/runner-claude-hang"
 cat > "$STUB_CLAUDE_HANG" <<EOF
 #!/usr/bin/env bash
 trap '' TERM
-exec sleep $CLAUDE_SLEEP_SECS
+exec -a "$CLAUDE_MARKER" sleep $CLAUDE_SLEEP_SECS
 EOF
 chmod +x "$STUB_CLAUDE_HANG"
 
@@ -143,7 +169,7 @@ assert_eq "0" "$([[ "$CLAUDE_HANG_ELAPSED" -le "$BOUND_SECS" ]] && echo 0 || ech
   "claude-native TERM-ignoring sleeper returns within timeout+grace+slack (elapsed=${CLAUDE_HANG_ELAPSED}s exit=${CLAUDE_HANG_EXIT})"
 assert_contains "$CLAUDE_HANG_OUT" '"transport_status": "idle_timeout"' "claude-native kill-after maps to transport_status idle_timeout"
 sleep 0.5
-CLAUDE_LEFT="$(pgrep -f "$CLAUDE_SLEEP_PAT" || true)"
+CLAUDE_LEFT="$(pids_with_marker "$CLAUDE_MARKER")"
 assert_eq "" "$CLAUDE_LEFT" "no fake claude sleeper remains after timeout plus grace"
 
 # --- claude-native: normal exit is not a timeout ---
@@ -168,7 +194,7 @@ CLAUDE_OK_EXIT=$?
 CLAUDE_OK_ELAPSED=$(( $(date +%s) - CLAUDE_OK_START ))
 assert_eq "0" "$CLAUDE_OK_EXIT" "normal claude-native stub exits 0"
 assert_not_contains "$CLAUDE_OK_OUT" '"transport_status": "timeout"' "normal claude-native stub is not transport_status timeout"
-assert_eq "0" "$([[ "$CLAUDE_OK_ELAPSED" -le 8 ]] && echo 0 || echo "$CLAUDE_OK_ELAPSED")" \
+assert_eq "0" "$([[ "$CLAUDE_OK_ELAPSED" -le "$(test_timing_scale 8)" ]] && echo 0 || echo "$CLAUDE_OK_ELAPSED")" \
   "normal claude-native stub finishes fast (elapsed=${CLAUDE_OK_ELAPSED}s)"
 
 # --- claude-native: early self-SIGKILL is not a timeout ---

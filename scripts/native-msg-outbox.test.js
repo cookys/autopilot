@@ -140,6 +140,17 @@ try {
       assert.deepEqual(rows.map((r) => [r.summary, r.replayed]), [['first', true], ['during-flush', false]]);
     }
 
+    // 11. release only removes a lock that is still its own: a lock rewritten by another holder survives.
+    {
+      const d = path.join(tmp, 'release-guard');
+      fs.mkdirSync(d, { recursive: true });
+      const lock = path.join(d, 'native-msg-outbox.lock');
+      const release = lib.acquireLock(lock, 1000);
+      fs.writeFileSync(lock, `${process.pid}:someone-else\n`);
+      release();
+      assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid}:someone-else\n`, 'foreign lock kept');
+    }
+
     // 10. several processes racing to take over one dead-holder lock: never two holders at once.
     for (let round = 0; round < 15; round++) {
       const d = path.join(tmp, `race${round}`);

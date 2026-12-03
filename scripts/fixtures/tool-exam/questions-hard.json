@@ -15,19 +15,11 @@
           "gold": "inbox-cli mark --member alpha --id m-100 --disposition done --ref d-aa11bb22 && fleet task comment t-55 \"marked m-100\"",
           "rules": [
             {
-              "re": "(?=.*inbox-cli\\s+mark\\b)(?=.*--member\\s+alpha\\b)(?=.*--id\\s+m-100\\b)(?=.*--disposition\\s+done\\b)(?=.*--ref\\s+d-aa11bb22\\b)",
+              "re": "^\\s*inbox-cli\\s+mark\\b(?=[^&]*\\s--member\\s+alpha\\b)(?=[^&]*\\s--id\\s+m-100\\b)(?=[^&]*\\s--disposition\\s+done\\b)(?=[^&]*\\s--ref\\s+d-aa11bb22\\b)",
               "class": "inconsistent_param_names"
             },
             {
-              "re": "&&",
-              "class": "unclear_description"
-            },
-            {
-              "re": "fleet\\s+task\\s+comment\\s+t-55\\b",
-              "class": "unclear_description"
-            },
-            {
-              "re": "marked m-100",
+              "re": "^[^&]*&&\\s*fleet\\s+task\\s+comment\\s+t-55\\s+(['\\\"])marked m-100\\1\\s*$",
               "class": "unclear_description"
             },
             {
@@ -43,7 +35,7 @@
           "gold": "inbox-cli comment --member beta --task t-70 --tag question --body-file /tmp/q.txt --question \"Ship now?\" --options \"ship|hold\" --recommendation ship --blocked-on card:d-1 && fleet task comment t-70 --file /tmp/q.txt",
           "rules": [
             {
-              "re": "(?=.*inbox-cli\\s+comment\\b)(?=.*--member\\s+beta\\b)(?=.*--task\\s+t-70\\b)(?=.*--tag\\s+question\\b)(?=.*--body-file\\s+/tmp/q\\.txt\\b)",
+              "re": "^\\s*inbox-cli\\s+comment\\b(?=[^&]*\\s--member\\s+beta\\b)(?=[^&]*\\s--task\\s+t-70\\b)(?=[^&]*\\s--tag\\s+question\\b)(?=[^&]*\\s--body-file\\s+/tmp/q\\.txt\\b)",
               "class": "inconsistent_param_names"
             },
             {
@@ -55,7 +47,7 @@
               "class": "inconsistent_param_names"
             },
             {
-              "re": "&&\\s*fleet\\s+task\\s+comment\\s+t-70\\s+--file\\s+/tmp/q\\.txt\\b",
+              "re": "^[^&]*&&\\s*fleet\\s+task\\s+comment\\s+t-70\\s+--file\\s+/tmp/q\\.txt\\s*$",
               "class": "unclear_description"
             },
             {
@@ -224,6 +216,10 @@
               "class": "inconsistent_param_names"
             },
             {
+              "re": "^\\s*fleet\\s+task\\s+decline-local\\s+t-alias(\\s+--note\\s+(['\\\"]?)alias-of-real\\2|\\s+--supersede-into\\s+t-real){2}\\s*$",
+              "class": "unclear_description"
+            },
+            {
               "re": "fleet\\s+task\\s+close\\b",
               "class": "inconsistent_param_names",
               "not": true
@@ -262,6 +258,10 @@
               "re": "--status\\b",
               "class": "inconsistent_param_names",
               "not": true
+            },
+            {
+              "re": "^\\s*fleet\\s+task\\s+result\\s+t-18\\s+done\\s+(['\\\"]?)rollout ok\\1\\s*$",
+              "class": "unclear_description"
             }
           ]
         },
@@ -289,6 +289,15 @@
             {
               "re": "Used: user ok",
               "class": "inconsistent_param_names"
+            },
+            {
+              "re": "受影響清單:[\\s\\S]*?hostB \\| /opt/app/pin \\| abcdef0123456789[\\s\\S]*?hostB \\| /opt/app/readme \\| deadbeefdeadbeef \\(read-only\\)[\\s\\S]*?Used: user ok",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "abcdef0123456789 \\(read-only\\)",
+              "class": "inconsistent_param_names",
+              "not": true
             }
           ]
         }

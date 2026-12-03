@@ -1,6 +1,6 @@
 {
-  "plan": "autopilot:project/plans/2026-12-03-pm-accept-drain.md@e8ec6edeb12ec9031222b78e24f81cc8ba549159#accept-drain",
-  "plan_base_sha": "e8ec6edeb12ec9031222b78e24f81cc8ba549159",
+  "plan": "autopilot:project/plans/2026-12-03-pm-accept-drain.md@cb73c8366922ac3cfa0178a717b0b8052c4e3ca9#accept-drain",
+  "plan_base_sha": "cb73c8366922ac3cfa0178a717b0b8052c4e3ca9",
   "trio_artifact": "trio-accept-drain.json",
   "pm_ruling": "01M8Y8VAYAZ38H1VFZ0CZ80A9Z",
   "note": "PM ruling 01M8Y8VAYAZ38H1VFZ0CZ80A9Z: one single-seat PASS review (of e8ec6edeb12ec9031222b78e24f81cc8ba549159) counts as implements.",

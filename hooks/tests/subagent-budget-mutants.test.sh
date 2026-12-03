@@ -24,6 +24,7 @@ unset AUTOPILOT_SUBAGENT_BUDGET_MODE AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX
   AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX \
   AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX AUTOPILOT_AGENT_ACTIVITY \
   AUTOPILOT_TEST_SUBAGENT_BUDGET_MUTANT AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_MUTANT
+export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3  # legacy fixtures use 3 running; default (8) tested in subagent-budget-defaults.test.sh
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 REPO="$TEST_TMP/repo"; mkdir -p "$REPO"
 git -C "$REPO" init -q 2>/dev/null
@@ -123,7 +124,7 @@ scenario_resume_restart_counts_running() {
   prepare "$sid"
   fresh_running "$sid" 3
   fire "$sid"
-  local want='3 subagents appear running (advisory threshold 3; token-discipline: keep lightweight subagents at most 3 at a time)'
+  local want='3 subagents appear running (advisory threshold 3; 有積單：維持 8 條)'
   case "$__RUN_STDOUT" in
     *"$want"*) ;;
     *) bad resume_restart_counts_running; return ;;
@@ -180,7 +181,7 @@ scenario_compaction_no_double_count() {
   AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=2 fire "$sid"
   local first="$__RUN_STDOUT" e1="$__RUN_EXIT"
   AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=2 fire "$sid"
-  unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX
+  export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
   if [ "$e1" != 0 ] || [ "$__RUN_EXIT" != 0 ]; then bad compaction_no_double_count; return; fi
   case "$first$__RUN_STDOUT" in
     *"$ADV_MARK"*|*'permissionDecision":"deny'*) bad compaction_no_double_count ;;
@@ -191,9 +192,9 @@ scenario_knob_zero_silent() {
   local sid="m-zero" base
   prepare "$sid"
   fire "$sid"; base="$__RUN_STDOUT"
-  fresh_running "$sid" 3
+  fresh_running "$sid" 8
   AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=0 fire "$sid"
-  unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX
+  export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
   expect_match_base knob_zero_silent "$base"
 }
 
@@ -232,8 +233,8 @@ scenario_older_running_stamp_included() {
     process.stdout.write(JSON.stringify(rows));
   ' "$NOW" | { read -r json; write_rows "$sid" "$json"; }
   AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=1 fire "$sid"
-  unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX
-  local want='1 subagents appear running (advisory threshold 1; token-discipline: keep lightweight subagents at most 3 at a time)'
+  export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
+  local want='1 subagents appear running (advisory threshold 1; 有積單：維持 8 條)'
   case "$__RUN_STDOUT" in
     *"$want"*) ;;
     *) bad older_running_stamp_included; return ;;
@@ -335,11 +336,11 @@ gate_without_allow() {
   local sid="m-gate" base
   prepare "$sid"
   fire "$sid"; base="$__RUN_STDOUT"
-  fresh_running "$sid" 3
+  fresh_running "$sid" 8
   AUTOPILOT_TEST_SUBAGENT_BUDGET_MUTANT=knob_zero_silent \
     AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=0 \
     fire "$sid"
-  unset AUTOPILOT_TEST_SUBAGENT_BUDGET_MUTANT AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX
+  unset AUTOPILOT_TEST_SUBAGENT_BUDGET_MUTANT; export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
   [ "$__RUN_STDOUT" = "$base" ] && [ "$__RUN_EXIT" = 0 ]
 }
 

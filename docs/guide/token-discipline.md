@@ -8,7 +8,7 @@ Advisory only. Nothing in this document blocks a tool call, a commit, or a sessi
 1. Hand off by each machine's own context-budget setting. Do not copy another machine's token count.
 2. Read a file enough in one read. A second read of the same range is waste.
 3. Do not sleep-then-check poll. Use a background run with a wake-up, or Monitor, and wait for that wake-up.
-4. Subagents doing light work use a cheap model at low effort, and at most 3 at once.
+4. Subagents doing light work use a cheap model at low effort. With a backlog (有積單), keep 8 running: the advisory threshold and `lane_dispatch_max` both default to 8.
 5. Accumulate peer messages, then reply once.
 
 ## Resident seats

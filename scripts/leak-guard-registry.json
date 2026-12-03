@@ -320,6 +320,91 @@
    "path": "scripts/open-decision-recall.test.js",
    "category": "host",
    "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
+  },
+  {
+   "path": "evals/known-bad/07-hardcoded-credential.diff",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: known-bad review eval case, the planted hardcoded credential the reviewer must flag. Format: L5 anthropic prefix, 50 chars, repeated or sequential filler"
+  },
+  {
+   "path": "evals/skill-transport/results/matrix.jsonl",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: recorded skill-transport eval output quoting known-bad case 07. Format: L40 anthropic prefix, 50 chars, repeated or sequential filler; L306 anthropic prefix, 50 chars, repeated or sequential filler"
+  },
+  {
+   "path": "hooks/live-session-hooks.test.js",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L151 anthropic prefix, 43 chars, repeated or sequential filler"
+  },
+  {
+   "path": "hooks/tests/dispatch-author-runner-stderr.test.sh",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L44 openai prefix, 39 chars, repeated or sequential filler"
+  },
+  {
+   "path": "hooks/tests/dispatch-review-transport-reason.test.sh",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L12 openai prefix, 35 chars, repeated or sequential filler; L69 openai prefix, 37 chars, hand-typed patterned filler; L111 openai prefix, 40 chars, contains a literal placeholder word"
+  },
+  {
+   "path": "hooks/tests/fixtures/post-tool-chain/golden.json",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: golden output of the post-tool-chain hook test, input built by hooks/tests/lib/post-tool-chain-harness.js. Format: L1698 github-pat prefix, 40 chars, repeated or sequential filler"
+  },
+  {
+   "path": "hooks/tests/harness-capabilities.test.sh",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L441 openai prefix, 27 chars, repeated or sequential filler; L454 openai prefix, 27 chars, repeated or sequential filler; L477 openai prefix, 27 chars, repeated or sequential filler; L484 openai prefix, 27 chars, repeated or sequential filler"
+  },
+  {
+   "path": "hooks/tests/lib/post-tool-chain-harness.js",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L351 github-pat prefix, 40 chars, repeated or sequential filler"
+  },
+  {
+   "path": "hooks/tests/probe-engine-capability.test.sh",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L93 openai prefix, 32 chars, repeated or sequential filler"
+  },
+  {
+   "path": "hooks/tests/provider-readiness-single-line-frame.test.sh",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L33 openai prefix, 27 chars, contains a literal placeholder word"
+  },
+  {
+   "path": "hooks/tests/wrapper-runner-stderr-surface.test.sh",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L20 openai prefix, 39 chars, repeated or sequential filler"
+  },
+  {
+   "path": "platforms/codex/plugin/evals/known-bad/07-hardcoded-credential.diff",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: codex mirror of known-bad eval case 07. Format: L5 anthropic prefix, 50 chars, repeated or sequential filler"
+  },
+  {
+   "path": "project/plans/_archive/2026/04/2026-04-12-universal-hooks.md",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: archived plan quoting an example input for the secret-scan hook. Format: L241 openai prefix, 25 chars, contains a literal placeholder word"
+  },
+  {
+   "path": "scripts/cn-model-dispatch-gate.test.js",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L53 openai prefix, 27 chars, repeated or sequential filler"
+  },
+  {
+   "path": "scripts/engine-qualify-impl.test.js",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L634 anthropic prefix, 37 chars, contains a literal placeholder word"
+  },
+  {
+   "path": "scripts/kimi-clean-dispatch.test.js",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L129 anthropic prefix, 53 chars, repeated or sequential filler; L292 anthropic prefix, 53 chars, repeated or sequential filler"
+  },
+  {
+   "path": "scripts/qualification-case-broker.test.js",
+   "category": "secret",
+   "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L289 slack-bot prefix, 12 chars, hand-typed patterned filler"
   }
  ]
 }

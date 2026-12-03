@@ -587,6 +587,11 @@
    "file": "scripts/kimi-clean-dispatch.js",
    "match": "mkdtemp path under the work root",
    "reason": "Cleanup of the from-scratch work dir; this line allocates nothing."
+  },
+  {
+   "file": "scripts/pm-accept-drain.sh",
+   "match": "accept-drain.XXXXXX",
+   "reason": "Default brief dir only when --out-dir is omitted; the briefs are the deliverable the PM's Agent calls read, so no trap-cleanup is possible; callers pass --out-dir under their scratchpad."
   }
  ]
 }

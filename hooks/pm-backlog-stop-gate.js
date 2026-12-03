@@ -148,7 +148,22 @@ async function main(stdinText, env) {
     auditRow(env, payload, 'remind', `operator turn: ${ev.open.length} RED tasks`, { tasks: ev.open.map((o) => o.task.id) });
     return { systemMessage: `PM 積單提醒：${ev.open.length} 張自己名下的單處於 RED、尚無處置。\n${list}\n${how}` };
   }
-  return { decision: 'block', reason: `PM 名下有 ${ev.open.length} 張 RED 單沒有處置，先處置再結束 turn：\n${list}\n${how}` };
+  return { decision: 'block', reason: `PM 名下有 ${ev.open.length} 張 RED 單沒有處置，先處置再結束 turn：\n${list}\n${how}${acceptDrain(env, ev.open)}` };
+}
+
+/** > 5 result_reported tasks: scripts/pm-accept-drain.sh splits them into <= 8 queues and prints the Agent calls to open. '' otherwise or on any failure. */
+function acceptDrain(env, open) {
+  try {
+    const ids = open.filter((o) => o.why === 'result_reported').map((o) => o.task.id);
+    if (ids.length <= 5) return '';
+    const script = path.join(__dirname, '..', 'scripts', 'pm-accept-drain.sh');
+    const r = require('child_process').spawnSync('bash', [script, '--ids-stdin'], { input: ids.join('\n'), encoding: 'utf8', timeout: 10000, env });
+    if (r.status !== 0 || !r.stdout) return '';
+    const out = r.stdout.trim();
+    const drift = out.split('\n').filter((l) => l.startsWith('sync_drift:')).join('\n');
+    if (!/^drain:/m.test(out)) return drift ? `\n${drift}（hub 同步落差：這些單已不是 result_reported，不算積壓）` : '';
+    return `\n待驗收積壓超過 5 張，直接開下列 Agent（每份佇列一個，並行）：\n${out}`;
+  } catch { return ''; }
 }
 
 if (require.main === module) {

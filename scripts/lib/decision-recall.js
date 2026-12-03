@@ -2,7 +2,7 @@
 // decision-recall.js — before a question goes to the operator, look up whether an equal question was already answered.
 //   recall(question, opts?) -> { hits: [{source, card_id|ref, answer_id, answer, score}] (max 3), notes: [string] }
 // Sources (each missing/failing source is skipped with one line in notes; never throws):
-//   (a) `fleet decision list --all --json` (answered cards, local ones included; no shell, 5 s timeout)
+//   (a) `fleet decision list --all --json` (answered cards, local ones included, with or without an `answer` object; no shell, 5 s timeout)
 //   (b) PM go-ledger: config key decision_recall_ledger or env AUTOPILOT_DECISION_RECALL_LEDGER (.md/.jsonl/.tsv, plain text, line by line); unset = skipped
 //   (c) hippo records: AUTOPILOT_RECALL_RECORDS_DIR, default ~/projects/pm/.hippo/records (same rule as hooks/past-reference-recall.js); absent dir = skipped
 // Similarity is an injectable backend: similarity(queryText, candidateTexts[]) -> number[] (one score per candidate, 0..1).
@@ -21,6 +21,8 @@ const THRESHOLD = 0.4;
 const MIN_SHARED = 3;
 const MAX_HITS = 3;
 const FLEET_TIMEOUT_MS = 5000;
+// The list is one JSON document and passes 800 KiB on a real fleet; spawnSync's 1 MiB default would drop the whole source.
+const FLEET_MAX_BUFFER = 64 * 1024 * 1024;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_FILES = 2000;
 
@@ -75,7 +77,7 @@ function questionText(card) {
 
 function defaultFleetCards(env, notes) {
   const bin = env.AUTOPILOT_DECISION_RECALL_FLEET_BIN || 'fleet';
-  const r = spawnSync(bin, ['decision', 'list', '--all', '--json'], { encoding: 'utf8', timeout: FLEET_TIMEOUT_MS, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync(bin, ['decision', 'list', '--all', '--json'], { encoding: 'utf8', timeout: FLEET_TIMEOUT_MS, maxBuffer: FLEET_MAX_BUFFER, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
   if (r.error || r.status !== 0) { notes.push(`fleet decision list skipped: ${r.error ? r.error.message : `exit ${r.status}`}`); return []; }
   const j = JSON.parse(r.stdout);
   return Array.isArray(j.cards) ? j.cards : [];
@@ -86,10 +88,14 @@ function fleetCandidates(cards) {
   const out = [];
   for (const c of cards) {
     const card = c && c.card; const ans = c && c.answer;
-    if (!card || !ans) continue;
-    if (c.state !== undefined && c.state !== 'answered' && (card.state === undefined || card.state !== 'answered')) continue;
-    const answer = [ans.option, ans.free_text].filter((x) => typeof x === 'string' && x).join(' ');
-    out.push({ source: 'fleet-card', ref: card.card_id, card_id: card.card_id, answer_id: ans.answer_id || null, answer, text: questionText(card) });
+    if (!card) continue;
+    const answered = c.state === 'answered' || card.state === 'answered';
+    if (c.state !== undefined && !answered) continue;
+    // Hub cards answered in-session are listed as state "answered" with no `answer` object: still answered, the text just is not here.
+    if (!ans && !answered) continue;
+    const answer = ans ? [ans.option, ans.free_text].filter((x) => typeof x === 'string' && x).join(' ')
+      : `（答覆內容未同步到本機，basis ${c.basis || '未知'}；向 PM 查這張卡的答覆）`;
+    out.push({ source: 'fleet-card', ref: card.card_id, card_id: card.card_id, answer_id: (ans && ans.answer_id) || null, answer, text: questionText(card), question: card.question || '' });
   }
   return out;
 }
@@ -163,6 +169,10 @@ function recall(question, opts = {}) {
       notes.push(`similarity backend failed (${e.message}); fell back to keywords`);
       scores = keywordSimilarity(q, texts);
     }
+    // A card question repeated verbatim is a hit whatever the backend says (long option text dilutes the similarity).
+    const squash = (t) => String(t).replace(/\s+/g, '');
+    const flat = squash(q);
+    scores = scores.map((s, i) => { const own = squash(candidates[i].question || ''); return own.length >= 8 && flat.includes(own) ? 1 : s; });
     const seen = new Set();
     result.hits = candidates.map((cand, i) => ({ cand, score: scores[i] }))
       .filter((x) => x.score >= THRESHOLD)
@@ -174,8 +184,8 @@ function recall(question, opts = {}) {
   return result;
 }
 
-// Embedding warnings (stderr lines for open-decision and the hook).
-function warnings(notes) { return (notes || []).filter((n) => /^embedding 不可用|未索引/.test(n)); }
+// Degraded-recall warnings (stderr lines for open-decision and the hook): embedding fallback and any source that could not be read.
+function warnings(notes) { return (notes || []).filter((n) => /^embedding 不可用|未索引| skipped: |^recall failed|^similarity backend failed/.test(n)); }
 
 // One stderr-ready line per hit.
 function describe(hit) {

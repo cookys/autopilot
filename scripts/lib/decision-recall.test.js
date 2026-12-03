@@ -79,3 +79,44 @@ test('max 3 hits', () => {
   const many = Array.from({ length: 6 }, (_, i) => ({ ...CARDS[0], card: { ...CARDS[0].card, card_id: `d-0000000${i}` }, answer: { answer_id: `a-${i}`, option: 'A' } }));
   assert.equal(run('PM 新地址換授權表', { fleetCards: () => many }).hits.length, 3);
 });
+
+// Shapes of `fleet decision list --all --json` for hub cards answered in-session: no `answer` object.
+const HUB = (extra) => ({ state: 'answered', basis: 'in_session', source: 'hub', card: { card_id: 'd-aaaa0001', question: '搬遷後權限表要把 PM 地址換成哪個？', options: [{ label: '甲', description: '長說明'.repeat(50) }] }, ...extra });
+const fakeFleet = (body) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-fleet-'));
+  const bin = path.join(dir, 'fleet');
+  fs.writeFileSync(path.join(dir, 'out'), body);
+  fs.writeFileSync(bin, `#!/bin/sh\ncat "${path.join(dir, 'out')}"\n`, { mode: 0o755 });
+  return { dir, env: { ...env0, PATH: process.env.PATH, AUTOPILOT_DECISION_RECALL_FLEET_BIN: bin } };
+};
+
+test('answered hub card without an answer object still hits (original question)', () => {
+  for (const extra of [{}, { answer_content_sha256: 'x' }]) {
+    const f = fakeFleet(JSON.stringify({ cards: [HUB(extra)] }));
+    try {
+      const r = dr.recall(HUB().card.question, { env: f.env });
+      assert.equal(r.hits.length, 1);
+      assert.equal(r.hits[0].card_id, 'd-aaaa0001');
+      assert.match(r.hits[0].answer, /答覆內容未同步/);
+    } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+  }
+});
+
+test('fleet output above 1 MiB is read', () => {
+  const f = fakeFleet(JSON.stringify({ cards: [HUB()], pad: 'x'.repeat(2 * 1024 * 1024) }));
+  try { assert.equal(dr.recall(HUB().card.question, { env: f.env }).hits.length, 1); } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('verbatim question hits even when the similarity backend scores it low', () => {
+  const r = dr.recall(`${HUB().card.question}\n背景`, { env: env0, fleetCards: () => [HUB()], similarity: (q, c) => c.map(() => 0.1) });
+  assert.equal(r.hits.length, 1);
+});
+
+test('source read failures are user-visible warnings', () => {
+  const f = fakeFleet('not json');
+  try {
+    assert.ok(dr.warnings(dr.recall('PM 新地址換授權表', { env: f.env }).notes).some((n) => /^fleet skipped/.test(n)));
+    const g = dr.recall('PM 新地址換授權表', { env: { ...env0, AUTOPILOT_DECISION_RECALL_FLEET_BIN: '/nonexistent-fleet' } });
+    assert.ok(dr.warnings(g.notes).some((n) => /fleet decision list skipped/.test(n)));
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});

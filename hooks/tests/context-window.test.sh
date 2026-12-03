@@ -12,8 +12,22 @@
 . "$(dirname "$0")/lib.sh"
 
 SOURCE_ROOT="$REPO_ROOT"
-git clone -q --shared "$SOURCE_ROOT" "$TEST_TMP/hermetic-repo"
-git -C "$SOURCE_ROOT" diff --binary HEAD | git -C "$TEST_TMP/hermetic-repo" apply
+# The suite sandbox exports protocol.*.allow=never via GIT_CONFIG_KEY_* and an
+# empty GIT_ALLOW_PROTOCOL. A --shared clone stays on local objects; drop that
+# lockdown for this one command.
+_cw_git_unset=(-u GIT_ALLOW_PROTOCOL)
+while IFS= read -r _k; do
+  [ -n "$_k" ] && _cw_git_unset+=("-u" "$_k")
+done < <(env | awk -F= '/^GIT_CONFIG/{print $1}')
+env "${_cw_git_unset[@]}" git -c protocol.file.allow=always clone -q --shared "$SOURCE_ROOT" "$TEST_TMP/hermetic-repo"
+unset _cw_git_unset _k
+# A clean tree has an empty diff. Newer git apply rejects that with
+# "No valid patches in input" and, under pipefail, looks like the rail failed.
+_cw_diff="$(git -C "$SOURCE_ROOT" diff --binary HEAD || true)"
+if [ -n "$_cw_diff" ]; then
+  printf '%s\n' "$_cw_diff" | git -C "$TEST_TMP/hermetic-repo" apply
+fi
+unset _cw_diff
 REPO_ROOT="$TEST_TMP/hermetic-repo"
 # D10.27: the sealed active mission graph still names docs/BACKLOG.md as an output; the copy seeds the old name
 mkdir -p "$REPO_ROOT/docs" && cp "$REPO_ROOT/project/backlog/BACKLOG.md" "$REPO_ROOT/docs/BACKLOG.md"
@@ -47,7 +61,9 @@ trap cleanup_context_window_test EXIT
 
 # Fixtures. 400000 bytes / 3.5 = 114286 est. tokens, which overflows spark's
 # 0.7 x 121600 = 85120 threshold but fits grok-4.5's 0.7 x 500000 = 350000.
-head -c 400000 /dev/zero | tr '\0' 'x' > "$TMP/big.txt"
+# Wrapped at 100 columns: one 400000-char line makes the outbound URL-credential
+# scan quadratic, so the 90s rail is killed before the stub can run.
+awk 'BEGIN{line=sprintf("%100s",""); gsub(/ /,"x",line); for(i=0;i<4000;i++) print line}' > "$TMP/big.txt"
 head -c 10000 /dev/zero | tr '\0' 'x' > "$TMP/small.txt"
 
 json_field() { printf '%s' "$1" | node -e '

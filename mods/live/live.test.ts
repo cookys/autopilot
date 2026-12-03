@@ -257,6 +257,8 @@ function world(on: On, files: Tree, nowMs = NOW_FRESH, sid = SID_A, locale: 'en'
     w.order.push('stat')
     w.statPaths.push(e.path)
     if (w.statErrors[e.path] !== undefined) throw new Error(w.statErrors[e.path])
+    // a missing path under .git refuses as the host does: commonDirAt reads only a confirmed ENOENT as absent
+    if (/\/\.git(\/|$)/.test(e.path) && w.stats[e.path] === undefined && !Object.keys(w.files).some(k => k === e.path || k.startsWith(e.path + '/'))) return { deny: e.path + ' failed: ENOENT' }
     return statOf(e)
   })
   const statOf = (e: { path: string; resolve?: boolean }) => (w.stats[e.path] !== undefined ? { value: { kind: 'file' as const, isLink: false, ...w.stats[e.path] } } : {

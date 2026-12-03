@@ -54,7 +54,22 @@ for __a in "$@"; do
   esac
   __prev_arg="$__a"
 done
-if [ "$__full_run" -eq 1 ]; then node "$__CAP_JS" full-guard || exit 2; fi
+if [ "$__full_run" -eq 1 ]; then
+  node "$__CAP_JS" full-guard || exit 2
+  # Wall limit: AUTOPILOT_SUITE_FULL_MAX_S (default 600 s), counted from here so the snapshot copy below is included.
+  # PM 01M8Y1A7YM: this limit wins over any longer timeout rule. TERM goes to this shell; its interrupt traps
+  # forward it to the running suites (serial job, parallel workers, snapshot child).
+  __full_max=$(node "$__CAP_JS" max-s)
+  __full_parent=$$
+  (
+    for ((__i = 0; __i < __full_max; __i++)); do
+      sleep 1
+      kill -0 "$__full_parent" 2>/dev/null || exit 0
+    done
+    echo "run.sh: 全量套件超過 ${__full_max} 秒上限（PM 01M8Y1A7YM），自行收掉；請改跑 affected 範圍或到別台跑。" >&2
+    kill -TERM "$__full_parent" 2>/dev/null
+  ) &
+fi
 
 # Environment hygiene: git exports GIT_DIR (etc.) to hooks; in a linked worktree
 # that is <main>/.git/worktrees/<wt>, and every child inherits it. A test's
@@ -456,21 +471,6 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
-
-# Full run (no filter): limited to AUTOPILOT_SUITE_FULL_MAX_S (default 600 s). PM 01M8Y1A7YM: this limit wins over
-# any longer timeout rule.
-if [ -z "$FILTER" ] && [ "$DRY" -eq 0 ]; then
-  __full_max=$(node "$__CAP_JS" max-s)
-  __full_parent=$$
-  (
-    for ((__i = 0; __i < __full_max; __i++)); do
-      sleep 1
-      kill -0 "$__full_parent" 2>/dev/null || exit 0
-    done
-    echo "run.sh: 全量套件超過 ${__full_max} 秒上限（PM 01M8Y1A7YM），自行收掉；請改跑 affected 範圍或到別台跑。" >&2
-    kill -TERM "$__full_parent" 2>/dev/null
-  ) &
-fi
 
 if [ "$SERIAL_REQ" -eq 1 ]; then
   PARALLEL=0

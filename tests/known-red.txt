@@ -1,6 +1,5 @@
 # develop 既有紅燈套件（2026-12-02，d0428563a 單獨重跑；紅因未查）。
 # 規則：這份清單不得變長；修好一支就刪一行。用法：scripts/land-branch.js --known-red tests/known-red.txt
-hooks/dispatch-model-guard-mechanical-reroute.test.js
 hooks/hook-hosting.test.js
 hooks/no-env-serialisation.test.js
 hooks/tests/check-config-docs.test.sh

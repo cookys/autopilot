@@ -2,6 +2,7 @@
 'use strict';
 
 // scripts/mechanical-reroute-report.js — summarize mechanical-reroute-shadow.jsonl
+// (shadow-mode matches plus enforce-mode override rows; `overrides` counts the latter)
 // Usage: node scripts/mechanical-reroute-report.js [--since 2h] [--json]
 
 const fs = require('fs');
@@ -45,6 +46,8 @@ const bySeat = {};
 const byRole = {};
 const bySubagentType = {};
 let total = 0;
+let overrides = 0;
+const byOverride = {};
 
 if (fs.existsSync(logFile)) {
   const lines = fs.readFileSync(logFile, 'utf8').split('\n');
@@ -55,6 +58,10 @@ if (fs.existsSync(logFile)) {
     const ts = Date.parse(row.ts || '');
     if (!Number.isFinite(ts) || ts < cutoff) continue;
     total += 1;
+    if (row.override) {
+      overrides += 1;
+      byOverride[row.override] = (byOverride[row.override] || 0) + 1;
+    }
     const seat = row.seat || '(none)';
     const role = row.role || '(none)';
     const st = row.subagent_type || '(empty)';
@@ -65,9 +72,10 @@ if (fs.existsSync(logFile)) {
 }
 
 if (jsonOut) {
-  process.stdout.write(`${JSON.stringify({ since: sinceSpec, total, by_seat: bySeat, by_role: byRole, by_subagent_type: bySubagentType }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ since: sinceSpec, total, overrides, by_override: byOverride, by_seat: bySeat, by_role: byRole, by_subagent_type: bySubagentType }, null, 2)}\n`);
 } else {
-  process.stdout.write(`Mechanical reroute shadow report (since ${sinceSpec}): total=${total}\n`);
+  process.stdout.write(`Mechanical reroute report (since ${sinceSpec}): total=${total} overrides=${overrides}\n`);
+  process.stdout.write(`  by override: ${JSON.stringify(byOverride)}\n`);
   process.stdout.write(`  by seat: ${JSON.stringify(bySeat)}\n`);
   process.stdout.write(`  by role: ${JSON.stringify(byRole)}\n`);
   process.stdout.write(`  by subagent_type: ${JSON.stringify(bySubagentType)}\n`);

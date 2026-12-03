@@ -9,7 +9,8 @@ const { spawnSync } = require('child_process');
 
 const HOOK = path.resolve(__dirname, 'dispatch-model-guard.js');
 const REPORT = path.resolve(__dirname, '../scripts/mechanical-reroute-report.js');
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-reroute-test-'));
+// The seat cache is skipped for a runtime base under /tmp/, so build the sandbox on /dev/shm when present.
+const tmpRoot = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'mech-reroute-test-'));
 const fakeCwd = path.join(tmpRoot, 'cwd');
 const fakeRuntime = path.join(tmpRoot, 'runtime');
 fs.mkdirSync(fakeCwd, { recursive: true });
@@ -17,8 +18,9 @@ fs.mkdirSync(fakeRuntime, { recursive: true });
 const fakeState = path.join(tmpRoot, 'state');
 const logPath = path.join(fakeState, 'mechanical-reroute-shadow.jsonl');
 
+// AUTOPILOT_PARENT_RUN_ID skips the PM Fleet-Task gate: this suite tests the reroute only and must not query the real fleet.
 function baseEnv(extra) {
-  const env = { ...process.env, XDG_RUNTIME_DIR: fakeRuntime, AUTOPILOT_STATE_DIR: fakeState, AUTOPILOT_PACE_FILE: path.join(tmpRoot, 'no-pace.json'), AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'remind' };
+  const env = { ...process.env, XDG_RUNTIME_DIR: fakeRuntime, AUTOPILOT_STATE_DIR: fakeState, AUTOPILOT_PACE_FILE: path.join(tmpRoot, 'no-pace.json'), AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'remind', AUTOPILOT_PARENT_RUN_ID: 'test-run', FLEET_BIN: '/bin/false' };
   for (const k of ['AUTOPILOT_SEAT_ROLE', 'AUTOPILOT_MECHANICAL_REROUTE', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'FLEET_ADDRESS']) delete env[k];
   return { ...env, ...extra };
 }
@@ -47,17 +49,31 @@ assert.deepStrictEqual([row.seat, row.role, row.subagent_type, row.model, row.La
   ['lead', 'stats', 'general-purpose', 'sonnet', 'test-lane', '01M7ZDSR7X7C6GVSB6T3Q6YC3G']);
 assert.ok(row.ts && !row.intentional);
 
-// default mode (env unset) is shadow
+// default mode (env unset) is enforce; case-insensitive Role
 const dflt = runHook(call('Engine: sonnet\nRole: LOGS\nDo it.'), { AUTOPILOT_SEAT_ROLE: 'pm' });
-assert.strictEqual(decision(dflt), undefined);
-assert.strictEqual(logLines().length, 2, 'default mode = shadow, case-insensitive Role');
+assert.strictEqual(decision(dflt), 'deny', 'default mode = enforce');
+assert.ok(dflt.out.hookSpecificOutput.permissionDecisionReason.includes('Role: implementer'), 'deny names the override');
+assert.strictEqual(logLines().length, 1);
+runHook(call('Engine: sonnet\nRole: LOGS\nDo it.'), { AUTOPILOT_SEAT_ROLE: 'pm', AUTOPILOT_MECHANICAL_REROUTE: 'shadow' });
+assert.strictEqual(logLines().length, 2);
 
 const enf = runHook(call('Engine: sonnet\nRole: stats\nDo stats.'), LEAD('enforce'));
 assert.strictEqual(decision(enf), 'deny');
 const reason = enf.out.hookSpecificOutput.permissionDecisionReason;
 assert.ok(reason.includes('scripts/dispatch-hetero.sh --runner local --branch <branch> --prompt-file <file>'));
 assert.ok(reason.includes('--runner grok') && reason.includes('intentional') && /[一-鿿]/.test(reason));
-assert.strictEqual(logLines().length, 2, 'enforce does not log');
+assert.strictEqual(logLines().length, 2, 'enforce deny does not log');
+
+// 1b. override: added `Role: implementer` allows and logs one row; a lookalike role does not override
+const ov = runHook(call('Engine: sonnet\nRole: stats\nRole: implementer\nx'), { AUTOPILOT_SEAT_ROLE: 'lead' });
+assert.strictEqual(decision(ov), undefined);
+assert.strictEqual(logLines().length, 3, 'one row per override');
+assert.strictEqual(JSON.parse(logLines()[2]).override, 'role-implementer');
+assert.strictEqual(decision(runHook(call('Engine: sonnet\nRole: stats\nRole: implementer-x\nx'), LEAD('enforce'))), 'deny');
+assert.strictEqual(logLines().length, 3);
+const ovRep = JSON.parse(spawnSync(process.execPath, [REPORT, '--json', '--since', '1h'], { encoding: 'utf8', env: baseEnv({}) }).stdout);
+assert.deepStrictEqual([ovRep.overrides, ovRep.by_override['role-implementer']], [1, 1]);
+fs.writeFileSync(logPath, logLines().slice(0, 2).join('\n') + '\n');
 
 // 2. other roles / role outside first 6 lines / missing role: untouched
 for (const prompt of ['Engine: sonnet\nRole: reviewer\nx', 'Engine: sonnet\nDo stats.',
@@ -85,7 +101,10 @@ assert.strictEqual(decision(pm), 'deny');
 
 // 4. intentional: enforce allows; shadow logs intentional:true
 const inten = 'Engine: sonnet (intentional: need claude context)\nRole: stats\nx';
+const beforeInten = logLines().length;
 assert.strictEqual(decision(runHook(call(inten), LEAD('enforce'))), undefined);
+assert.strictEqual(logLines().length, beforeInten + 1);
+assert.strictEqual(JSON.parse(logLines().pop()).override, 'intentional');
 assert.strictEqual(decision(runHook(call(inten), LEAD('shadow'))), undefined);
 assert.strictEqual(JSON.parse(logLines().pop()).intentional, true);
 
@@ -156,7 +175,7 @@ const fleetCall = (sessionId, prompt = 'Engine: sonnet\nRole: stats\nFleet-Task:
 
 // 10a. pm--claude -> seat pm, seat_source fleet
 const beforeFleetPm = logLines().length;
-const fleetPm = runHook(fleetCall('sess-pm-1'), { FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude' });
+const fleetPm = runHook(fleetCall('sess-pm-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude' });
 assert.strictEqual(fleetPm.status, 0);
 assert.strictEqual(decision(fleetPm), undefined);
 assert.strictEqual(logLines().length, beforeFleetPm + 1);
@@ -166,7 +185,7 @@ assert.strictEqual(fleetPmRow.seat_source, 'console');
 
 // 10b. *-lead--claude -> seat lead
 const beforeFleetLead = logLines().length;
-const fleetLead = runHook(fleetCall('sess-lead-1'), { FLEET_BIN: stubBin, STUB_ADDR: 'cookys/cuda/game-lead--claude' });
+const fleetLead = runHook(fleetCall('sess-lead-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/cuda/game-lead--claude' });
 assert.strictEqual(fleetLead.status, 0);
 assert.strictEqual(decision(fleetLead), undefined);
 assert.strictEqual(logLines().length, beforeFleetLead + 1);
@@ -176,36 +195,36 @@ assert.strictEqual(fleetLeadRow.seat_source, 'fleet');
 
 // 10c. other member (autopilot--claude) -> not covered, no log line
 const beforeFleetOther = logLines().length;
-const fleetOther = runHook(fleetCall('sess-other-1'), { FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395-team/autopilot--claude' });
+const fleetOther = runHook(fleetCall('sess-other-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395-team/autopilot--claude' });
 assert.strictEqual(fleetOther.status, 0);
 assert.strictEqual(decision(fleetOther), undefined);
 assert.strictEqual(logLines().length, beforeFleetOther);
 
 // 10d. stub exits 3 -> allowed, no log line
-const fleetErr = runHook(fleetCall('sess-err-1'), { FLEET_BIN: stubBin, STUB_EXIT: '3' });
+const fleetErr = runHook(fleetCall('sess-err-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_EXIT: '3' });
 assert.strictEqual(fleetErr.status, 0);
 assert.strictEqual(decision(fleetErr), undefined);
 assert.strictEqual(logLines().length, beforeFleetOther);
 
 // 10d2. a failed whoami is not cached: the same session answering later is covered
 const errCounter = path.join(stubDir, 'err-calls.txt');
-runHook(fleetCall('sess-err-2'), { FLEET_BIN: stubBin, STUB_EXIT: '3', STUB_COUNTER: errCounter });
+runHook(fleetCall('sess-err-2'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_EXIT: '3', STUB_COUNTER: errCounter });
 const beforeRetry = logLines().length;
-runHook(fleetCall('sess-err-2'), { FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: errCounter });
+runHook(fleetCall('sess-err-2'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: errCounter });
 assert.strictEqual(fs.readFileSync(errCounter, 'utf8').trim().split('\n').length, 2, 'failed whoami must be retried');
 assert.strictEqual(logLines().length, beforeRetry + 1);
 
 // 10e. second call with same session id uses cache, does not call stub again
 const beforeCache = logLines().length;
-runHook(fleetCall('sess-cache-1'), { FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: stubCounter });
-runHook(fleetCall('sess-cache-1'), { FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: stubCounter });
+runHook(fleetCall('sess-cache-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: stubCounter });
+runHook(fleetCall('sess-cache-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: stubCounter });
 const callCount = fs.readFileSync(stubCounter, 'utf8').trim().split('\n').filter(Boolean).length;
 assert.strictEqual(callCount, 1, 'whoami stub must be called only once per session');
 assert.strictEqual(logLines().length, beforeCache + 2);
 
 // 10f. env AUTOPILOT_SEAT_ROLE=lead still wins, with seat_source env
 const beforeEnvWin = logLines().length;
-const envWin = runHook(fleetCall('sess-pm-1'), { AUTOPILOT_SEAT_ROLE: 'lead', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude' });
+const envWin = runHook(fleetCall('sess-pm-1'), { AUTOPILOT_SEAT_ROLE: 'lead', AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude' });
 assert.strictEqual(envWin.status, 0);
 assert.strictEqual(logLines().length, beforeEnvWin + 1);
 const envWinRow = JSON.parse(logLines().pop());

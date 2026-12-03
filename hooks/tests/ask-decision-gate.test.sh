@@ -15,6 +15,9 @@ DEFAULT_FLEET_STUB="$TEST_TMP/fleet-default-stub"
 printf '#!/usr/bin/env bash\nexit 2\n' > "$DEFAULT_FLEET_STUB"
 chmod +x "$DEFAULT_FLEET_STUB"
 export FLEET_BIN="$DEFAULT_FLEET_STUB"
+# The whoami cases below reach the per-session seat cache under $XDG_RUNTIME_DIR; keep it off the live one.
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg"
+mkdir -p "$XDG_RUNTIME_DIR"
 
 REPO="$TEST_TMP/repo"
 mkdir -p "$REPO"

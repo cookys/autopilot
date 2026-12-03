@@ -1,0 +1,123 @@
+{
+  "schema": "tool-exam-fixture/1",
+  "tools": [
+    {
+      "name": "fleet-task",
+      "help_cmd": ["fleet", "task", "--help"],
+      "questions": [
+        {"id": "ft-1", "prompt": "Comment on task T123 with the text: blocked on review.", "rules": [
+          {"re": "fleet\\s+task\\s+comment\\s+T123\\b", "class": "unclear_description"},
+          {"re": "blocked on review", "class": "unclear_description"}]},
+        {"id": "ft-2", "prompt": "Report task T123 as done with the text: merged abc.", "rules": [
+          {"re": "fleet\\s+task\\s+result\\s+T123\\s+done\\b", "class": "unclear_description"},
+          {"re": "merged abc", "class": "unclear_description"}]},
+        {"id": "ft-3", "prompt": "Open a new task titled 'fix lint' as a child of task T123.", "rules": [
+          {"re": "fleet\\s+task\\s+open\\b", "class": "unclear_description"},
+          {"re": "--parent\\s+T123\\b", "class": "inconsistent_param_names"},
+          {"re": "fix lint", "class": "unclear_description"}]},
+        {"id": "ft-4", "prompt": "Show task T123 as JSON.", "rules": [
+          {"re": "fleet\\s+task\\s+show\\s+T123\\b", "class": "unclear_description"},
+          {"re": "--json\\b", "class": "unclear_description"}]}
+      ]
+    },
+    {
+      "name": "open-decision",
+      "help_cmd": ["node", "scripts/open-decision.js", "--help"],
+      "questions": [
+        {"id": "od-1", "prompt": "Open a decision card in category money. Question: 'Buy a second GPU?'. Two options: 'A' and 'B'. Recommend A because it is cheaper. Executor ns/courier/member. The owner must decide because it is outside the agent's grant.", "rules": [
+          {"re": "open-decision\\.js\\s+open\\b", "class": "unclear_description"},
+          {"re": "--question\\s+['\"]?Buy a second GPU", "class": "unclear_description"},
+          {"re": "--executor\\s+['\"]?ns/courier/member", "class": "unclear_description"},
+          {"re": "--not-authorized\\s+['\"]?[^-\\s]", "class": "unclear_description"},
+          {"re": "--category\\s+money\\b", "class": "unclear_description"},
+          {"re": "--option\\s+['\"]?A\\b", "class": "unclear_description"},
+          {"re": "--option\\s+['\"]?B\\b", "class": "unclear_description"},
+          {"re": "--why\\s+['\"]?\\S", "class": "unclear_description"},
+          {"re": "--recommendation\\s+['\"]?A\\b", "class": "unclear_description"}]},
+        {"id": "od-2", "prompt": "Close decision card d-1 with the answer: go.", "rules": [
+          {"re": "open-decision\\.js\\s+close\\b", "class": "unclear_description"},
+          {"re": "--id\\s+d-1\\b", "class": "inconsistent_param_names"},
+          {"re": "--answer\\s+['\"]?go", "class": "unclear_description"}]},
+        {"id": "od-3", "prompt": "Show decision-card statistics for the last 7 days as JSON.", "rules": [
+          {"re": "open-decision\\.js\\s+stats\\b", "class": "unclear_description"},
+          {"re": "--since\\s+7d\\b", "class": "unclear_description"},
+          {"re": "--json\\b", "class": "unclear_description"}]},
+        {"id": "od-4", "prompt": "Open a step card (the operator must do one thing) in category presence: 'Plug in the cable', executor ns/courier/member.", "rules": [
+          {"re": "open-decision\\.js\\s+open\\b", "class": "unclear_description"},
+          {"re": "--question\\s+['\"]?Plug in the cable", "class": "unclear_description"},
+          {"re": "--kind\\s+step\\b", "class": "unclear_description"},
+          {"re": "--category\\s+presence\\b", "class": "unclear_description"},
+          {"re": "--executor\\s+['\"]?ns/courier/member", "class": "unclear_description"}]}
+      ]
+    },
+    {
+      "name": "dispatch-author",
+      "help_cmd": ["bash", "scripts/dispatch-author.sh", "--help"],
+      "questions": [
+        {"id": "da-1", "prompt": "Send prompt file p.md to the grok runner with model grok-4.7 through the read-only authoring script.", "rules": [
+          {"re": "dispatch-author\\.sh", "class": "unclear_description"},
+          {"re": "--runner\\s+grok\\b", "class": "unclear_description"},
+          {"re": "--model\\s+grok-4\\.7\\b", "class": "unclear_description"},
+          {"re": "--prompt-file\\s+p\\.md\\b", "class": "inconsistent_param_names"}]},
+        {"id": "da-2", "prompt": "Use the strict roster mode for repo /r with prompt file p.md (do not pick a runner or model yourself).", "rules": [
+          {"re": "dispatch-author\\.sh", "class": "unclear_description"},
+          {"re": "--strict-roster\\b", "class": "unclear_description"},
+          {"re": "--repo-root\\s+/r\\b", "class": "unclear_description"},
+          {"re": "--prompt-file\\s+p\\.md\\b", "class": "unclear_description"},
+          {"re": "--runner|--model", "not": true, "class": "unclear_description"}]}
+      ]
+    },
+    {
+      "name": "dispatch-panel",
+      "help_cmd": ["node", "scripts/dispatch-panel.js", "--help"],
+      "questions": [
+        {"id": "dp-1", "prompt": "Run a review panel with prompt file p.md, seats grok:grok-4.7 and codex:gpt-6.1-terra, output directory out.", "rules": [
+          {"re": "dispatch-panel\\.js", "class": "unclear_description"},
+          {"re": "--prompt-file\\s+p\\.md\\b", "class": "unclear_description"},
+          {"re": "--seat\\s+grok:grok-4\\.7\\b", "class": "unclear_description"},
+          {"re": "--seat\\s+codex:gpt-6\\.1-terra\\b", "class": "unclear_description"},
+          {"re": "--out-dir\\s+out\\b", "class": "inconsistent_param_names"}]}
+      ]
+    },
+    {
+      "name": "dispatch-consult",
+      "help_cmd": ["bash", "scripts/dispatch-consult.sh", "--help"],
+      "questions": [
+        {"id": "dc-1", "prompt": "Ask a consult question from file q.md about two artifacts a.md and b.md.", "rules": [
+          {"re": "dispatch-consult\\.sh", "class": "unclear_description"},
+          {"re": "--question-file\\s+q\\.md\\b", "class": "inconsistent_param_names"},
+          {"re": "--artifact\\s+a\\.md\\b", "class": "unclear_description"},
+          {"re": "--artifact\\s+b\\.md\\b", "class": "unclear_description"}]}
+      ]
+    },
+    {
+      "name": "dispatch-hetero",
+      "help_cmd": ["bash", "scripts/dispatch-hetero.sh", "--help"],
+      "questions": [
+        {"id": "dh-1", "prompt": "Dispatch an implementer on branch feat/x with prompt file p.md for fleet task 01M8TTW3NT793XZ0JXPGY21BED, using the grok runner.", "rules": [
+          {"re": "dispatch-hetero\\.sh", "class": "unclear_description"},
+          {"re": "--branch\\s+feat/x\\b", "class": "unclear_description"},
+          {"re": "--prompt-file\\s+p\\.md\\b", "class": "unclear_description"},
+          {"re": "--fleet-task\\s+01M8TTW3NT793XZ0JXPGY21BED\\b", "class": "inconsistent_param_names"},
+          {"re": "--runner\\s+grok\\b", "class": "unclear_description"}]}
+      ]
+    },
+    {
+      "name": "inbox-cli",
+      "help_cmd": ["inbox-cli", "--help"],
+      "questions": [
+        {"id": "ib-1", "prompt": "For member m1, list only unread messages as JSON.", "rules": [
+          {"re": "inbox-cli\\s+list\\b", "class": "unclear_description"},
+          {"re": "--member\\s+m1\\b", "class": "unclear_description"},
+          {"re": "--disposition\\s+unread\\b", "class": "unclear_description"},
+          {"re": "--json\\b", "class": "unclear_description"}]},
+        {"id": "ib-2", "prompt": "For member m1, mark message msg9 as no_action with the reason: duplicate.", "rules": [
+          {"re": "inbox-cli\\s+mark\\b", "class": "unclear_description"},
+          {"re": "--member\\s+m1\\b", "class": "unclear_description"},
+          {"re": "--id\\s+msg9\\b", "class": "unclear_description"},
+          {"re": "--disposition\\s+no_action\\b", "class": "unclear_description"},
+          {"re": "--reason\\s+['\"]?duplicate", "class": "unclear_description"}]}
+      ]
+    }
+  ]
+}

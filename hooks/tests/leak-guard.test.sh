@@ -776,6 +776,12 @@ assert_eq "$LT_PUSH_RC" "1" "push-tree: fake host in an old, already-pushed file
 assert_contains "$LT_PUSH_OUT" "src/legacy-host.txt:1" "push-tree: names the old file and line"
 assert_contains "$LT_PUSH_OUT" "[host]" "push-tree: names the host category"
 
+# An archive tag is exempt from layout-lint only: its commit still carries the host, so leak-guard blocks it
+LT_PUSH_OUT="$(cd "$LT" && printf '%s\n' "refs/tags/archive/fix/x $LT_NEW refs/tags/archive/fix/x $ZERO" | bash "$REPO_ROOT/.githooks/pre-push" origin 2>&1)"
+LT_PUSH_RC=$?
+assert_eq "$LT_PUSH_RC" "1" "push-tree: archive tag on a commit with a host leak still blocks pre-push"
+assert_contains "$LT_PUSH_OUT" "[host]" "push-tree: archive tag block names the host category"
+
 # Pre-push GREEN + evidence exclusion: removing testhost-a from src/legacy-host.txt while keeping testhost-a in evidence/ passes
 printf 'deployed to <host> yesterday\n' > "$LT/src/legacy-host.txt"
 git -C "$LT" add src/legacy-host.txt

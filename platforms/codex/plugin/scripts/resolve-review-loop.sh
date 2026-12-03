@@ -1139,11 +1139,13 @@ fi
 
 # reviewer_on_engine_unavailable: empty follows the global on_engine_unavailable, except an
 # agy gemini-4-carbon-* reviewer (below). cloud-fallback is this seat only — dispatch-review.sh
-# pre-probes its endpoint and retreats once to reviewer_cloud_fallback_rung. Same rung shape and
-# cloud-runner allowlist as cloud_fallback_rung. Always emitted (null rung when unset). An explicit
-# policy uses the same set as on_engine_unavailable (ask|solo-fallback|wait-reset|cloud-fallback)
-# and is kept. Garbage is coerced to empty and is NOT the carbon default: only a truly unset
-# field becomes cloud-fallback.
+# pre-probes its endpoint and retreats once to reviewer_cloud_fallback_rung. Cloud runners use
+# engine/effort@runner. An endpoint runner (cc-shim, anthropic-compatible) is allowed only as
+# engine/effort@runner#endpoint when that endpoint is a different public tls endpoint, not the
+# local one that is down and not loopback/private. The implementer cloud_fallback_rung allowlist
+# is unchanged. Always emitted (null rung when unset). An explicit policy uses the same set as
+# on_engine_unavailable (ask|solo-fallback|wait-reset|cloud-fallback) and is kept. Garbage is
+# coerced to empty and is NOT the carbon default: only a truly unset field becomes cloud-fallback.
 REVIEWER_ON_ENGINE_UNAVAILABLE="$(read_field "$CONFIG" reviewer_on_engine_unavailable "")"
 _reviewer_policy_unset=0
 case "$REVIEWER_ON_ENGINE_UNAVAILABLE" in
@@ -1173,22 +1175,68 @@ if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE" == gemini-4-carbon-* ]]; then
   esac
 fi
 REVIEWER_CLOUD_FALLBACK_RUNG_JSON="null"
-_rcfe=""; _rcff=""; _rcfr=""
+_rcfe=""; _rcff=""; _rcfr=""; _rcfep=""
 if [[ -n "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" ]]; then
-  if [[ ! "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" =~ ^([^@[:space:]]+)/([^/@[:space:]]+)@([^/@[:space:]]+)$ ]]; then
-    echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung (expected engine/effort@runner): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+  if [[ ! "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" =~ ^([^@[:space:]]+)/([^/@[:space:]]+)@([^/@#[:space:]]+)(#([^[:space:]]+))?$ ]]; then
+    echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung (expected engine/effort@runner or engine/effort@runner#endpoint): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
     exit 3
   fi
-  _rcfe="${BASH_REMATCH[1]}"; _rcff="${BASH_REMATCH[2]}"; _rcfr="${BASH_REMATCH[3]}"
+  _rcfe="${BASH_REMATCH[1]}"; _rcff="${BASH_REMATCH[2]}"; _rcfr="${BASH_REMATCH[3]}"; _rcfep="${BASH_REMATCH[5]:-}"
   case "$_rcff" in
     default|low|medium|high|xhigh|max) ;;
     *) echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung effort (must be default|low|medium|high|xhigh|max): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2; exit 3 ;;
   esac
   case "$_rcfr" in
-    codex|agy|grok|cursor|kimi) ;;
+    codex|agy|grok|cursor|kimi)
+      if [[ -n "$_rcfep" ]]; then
+        echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung (a cloud runner takes engine/effort@runner, not an endpoint): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+        exit 3
+      fi
+      ;;
+    cc-shim|anthropic-compatible)
+      if [[ -z "$_rcfep" ]]; then
+        echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung runner (must be a cloud runner: codex|agy|grok|cursor|kimi; cc-shim, anthropic-compatible and other local-endpoint runners are refused): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+        exit 3
+      fi
+      if [[ "$_rcfep" == "$REV_ENDPOINT" ]]; then
+        echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is the local endpoint that is down: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+        exit 3
+      fi
+      _rcf_ep_json="$("$SCRIPT_DIR/resolve-endpoint.sh" "$_rcfep" 2>/dev/null)" || _rcf_ep_json=""
+      _rcf_transport="$(node -e '
+let j = null; try { j = JSON.parse(String(process.argv[1]).split("\n").find((s) => s.startsWith("{")) || "null"); } catch {}
+process.stdout.write(j && j.transport_security ? String(j.transport_security) : "");
+' "$_rcf_ep_json" 2>/dev/null)" || _rcf_transport=""
+      case "$_rcf_transport" in
+        tls) ;;
+        loopback)
+          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is loopback; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          exit 3 ;;
+        plaintext_private)
+          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is private; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          exit 3 ;;
+        *)
+          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is not a public tls endpoint; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          exit 3 ;;
+      esac
+      _rcf_local="$(node -e '
+const fs = require("fs");
+let names = [];
+try { names = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).local_sandbox_endpoints || []; } catch {}
+process.stdout.write(names.map(String).includes(process.argv[2]) ? "1" : "0");
+' "$SCRIPT_DIR/lib/local-sandbox-endpoints.json" "$_rcfep" 2>/dev/null)" || _rcf_local="0"
+      if [[ "$_rcf_local" == "1" ]]; then
+        echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is a local endpoint; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+        exit 3
+      fi
+      ;;
     *) echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung runner (must be a cloud runner: codex|agy|grok|cursor|kimi; cc-shim, anthropic-compatible and other local-endpoint runners are refused): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2; exit 3 ;;
   esac
-  REVIEWER_CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_rcfe")\", \"effort\": \"${_rcff}\", \"runner\": \"${_rcfr}\"}"
+  if [[ -n "$_rcfep" ]]; then
+    REVIEWER_CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_rcfe")\", \"effort\": \"${_rcff}\", \"runner\": \"${_rcfr}\", \"endpoint\": \"$(json_escape "$_rcfep")\"}"
+  else
+    REVIEWER_CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_rcfe")\", \"effort\": \"${_rcff}\", \"runner\": \"${_rcfr}\"}"
+  fi
 fi
 if [[ "$REVIEWER_ON_ENGINE_UNAVAILABLE" == "cloud-fallback" && "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" == "null" ]]; then
   echo "resolve-review-loop: reviewer_on_engine_unavailable: cloud-fallback requires reviewer_cloud_fallback_rung (engine/effort@runner)" >&2

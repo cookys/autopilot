@@ -1203,6 +1203,20 @@ assert_contains "$OUT" "authoritative session-mode marker is invalid" \
 assert_eq "false" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo false)" \
   "malformed marker rejection spawns no runner"
 
+# 12g1. stage-events.json (stage-event.js's dedupe store) shares the marker directory but is not a
+# marker (no `level`). It must not fail the gate: the first dispatch after a stage event used to die
+# "marker level is invalid" until the sweep removed the file, and the rerun passed.
+STAGE_EVENTS_DIR="$TEST_TMP/campaign-session-mode-stage-events"
+mkdir -p "$STAGE_EVENTS_DIR"
+printf '%s\n' '{"keys":{"T\nqc/fail\nabc":true}}' > "$STAGE_EVENTS_DIR/stage-events.json"
+rm -f "$TEST_TMP/captured_prompt.txt"
+OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$STAGE_EVENTS_DIR" \
+  "$SCRIPT" --no-verify-tip --branch feat/campaign-stage-events --prompt-file "$PROMPT" \
+  --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
+assert_not_contains "$OUT" "session-mode marker is invalid" "stage-events.json is not read as a session marker"
+assert_eq "true" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo false)" \
+  "a dir holding only stage-events.json still spawns the runner"
+
 # 12g2-12g4. Several markers: the gate classifies them in one node process and maps the
 # results back by position, so each case puts the deciding marker SECOND — an index slip
 # would read the first marker's verdict instead. First offender in glob order wins.

@@ -1619,6 +1619,8 @@ check_session_mode_gate() {
     if [ "$marker" = "$marker_dir/*.json" ] && [ ! -e "$marker" ]; then
       continue
     fi
+    # stage-events.json is stage-event.js's dedupe store, not a session marker (it has no level).
+    [ "${marker##*/}" = "stage-events.json" ] && continue
     markers+=("$marker")
   done
   [ "${#markers[@]}" -gt 0 ] || return 0
@@ -4577,6 +4579,17 @@ else
 fi
 
 git rev-parse --git-dir >/dev/null 2>&1 || die_precondition "not inside a git repository"
+# Default base only: a stale local `develop` (behind the remote) must not seed the worktree or
+# the tip-verify baseline. Fetch once (best effort) and use origin/develop when local develop is
+# an ancestor of it. An explicit --base, a contract base and repos without origin keep their ref.
+if [ "$BASE_SUPPLIED" -eq 0 ] && [ "$BASE" = "develop" ] \
+   && git remote get-url origin >/dev/null 2>&1; then
+  timeout 30 git fetch -q origin develop >/dev/null 2>&1 || true
+  if git rev-parse --verify --quiet "refs/remotes/origin/develop^{commit}" >/dev/null \
+     && git merge-base --is-ancestor "refs/heads/develop" "refs/remotes/origin/develop" 2>/dev/null; then
+    BASE="origin/develop"
+  fi
+fi
 git rev-parse --verify --quiet "$BASE" >/dev/null || die_precondition "base ref not found: $BASE"
 BASE_SHA="$(git rev-parse "$BASE")"
 
@@ -5156,12 +5169,24 @@ function refusedBaseline(tipResult, error) {
     error: String(error),
   };
 }
+// The verify command's own base ref (`--base develop`) is a moving branch name: on a stale
+// local develop the baseline run (tree at baseSha, HEAD == baseSha) sees an empty diff and runs
+// nothing, so every pre-existing red looks new. Pin the ref to the dispatch-time base sha; the
+// baseline run keeps the tip's selection by adding `--head <tip commit>` (same suites, base tree).
+const BASE_REF_RE = /--base(=|\s+)(?:origin\/)?(?:develop|main)(?![\w./-])/g;
+function pinBase(cmd, forBaseline) {
+  const text = String(cmd);
+  if (!baseSha) return text;
+  const hasHead = /--head\b/.test(text);
+  return text.replace(BASE_REF_RE, (m, sep) =>
+    "--base" + sep + baseSha + (forBaseline && !hasHead ? " --head " + commit : ""));
+}
 function compareOnBase(cmd, tipResult, tipRc) {
   const cwd = ensureBaseWt();
   if (!cwd) return refusedBaseline(tipResult, "base worktree unavailable");
   let baseResult;
   try {
-    baseResult = cp.spawnSync("timeout", [String(timeoutSec), "bash", "-c", String(cmd)], {
+    baseResult = cp.spawnSync("timeout", [String(timeoutSec), "bash", "-c", pinBase(cmd, true)], {
       cwd,
       env,
       stdio: [devnull, "pipe", "pipe"],
@@ -5203,7 +5228,7 @@ for (const cmd of cmds) {
   const started = Date.now();
   let result;
   try {
-    result = cp.spawnSync("timeout", [String(timeoutSec), "bash", "-c", String(cmd)], {
+    result = cp.spawnSync("timeout", [String(timeoutSec), "bash", "-c", pinBase(cmd, false)], {
       cwd: worktree,
       env,
       stdio: [devnull, "pipe", "pipe"],

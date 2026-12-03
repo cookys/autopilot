@@ -302,3 +302,17 @@ test('a require inside a template interpolation aborts, including nested braces 
   assert.doesNotMatch(r.err + r.out, /outside\.js -> /);
   assert.ok(!fs.existsSync(target));
 });
+
+test('a # inside a shell word and a two-digit octal escape are still caught', () => {
+  const { root, repo } = fixture();
+  commitExtra(repo, {
+    'skills/a/a#b.test.sh': 'echo t\n',
+    'skills/a/hashword.sh': 'source ./a#b.test.sh\n',
+    'skills/a/ 0.test.js': 'x',
+    'skills/a/oct.js': "require('./\\400.test.js');\n",
+  });
+  const r = run([path.join(root, 'out'), '--write', '--repo', repo]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /skills\/a\/hashword\.sh -> skills\/a\/a#b\.test\.sh/);
+  assert.match(r.err, /skills\/a\/oct\.js -> skills\/a\/ 0\.test\.js/);
+});

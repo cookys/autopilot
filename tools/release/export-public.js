@@ -285,7 +285,7 @@ function decodeJsString(raw) {
     }
     if (n >= '0' && n <= '7') {
       let oct = n;
-      for (let k = 0; k < 2 && raw[i + 1] >= '0' && raw[i + 1] <= '7'; k++) oct += raw[++i];
+      for (let k = n <= '3' ? 2 : 1; k > 0 && raw[i + 1] >= '0' && raw[i + 1] <= '7'; k--) oct += raw[++i];
       out += String.fromCharCode(parseInt(oct, 8));
       continue;
     }
@@ -314,7 +314,7 @@ function specsIn(filePath, text) {
       if (t.startsWith('#') || t.startsWith('//') || t.startsWith('*')) continue;
       const quoted = t.match(/^(?:source|\.)\s+(['"])(\.[^'"]+)\1/);
       if (quoted) { specs.push(quoted[2]); continue; }
-      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`;&|#]+)/);
+      const bare = t.match(/^(?:source|\.)\s+(\.[^\s$`;&|]+)/);
       if (bare) specs.push(bare[1]);
     }
   }

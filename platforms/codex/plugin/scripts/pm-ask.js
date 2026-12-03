@@ -75,7 +75,7 @@ function fleetShow(id) {
   if (r.error) return { ok: false, unreadable: true, why: r.error.code === 'ETIMEDOUT' ? 'timeout' : r.error.message };
   if (r.status !== 0) {
     const err = `${r.stderr || ''}${r.stdout || ''}`;
-    if (/no task\b|not found|unknown task/i.test(err)) return { ok: false, notFound: true, why: err.trim().split('\n')[0] };
+    if (/no task\b|no task '|not found|unknown task|archived/i.test(err)) return { ok: false, notFound: true, why: err.trim().split('\n')[0] };
     return { ok: false, unreadable: true, why: err.trim().split('\n')[0] || `exit ${r.status}` };
   }
   try { return { ok: true, task: JSON.parse(r.stdout) }; } catch { return { ok: false, unreadable: true, why: 'unparseable JSON' }; }
@@ -99,8 +99,12 @@ function evidenceTimeRefusal(ref, askAtIso) {
   let ms;
   if (m) ms = gitCommitMs(m[1], m[2]);
   else if (SHA_RE.test(ref)) ms = gitCommitMs(process.cwd(), ref);
-  else if (isValidUlid(ref)) ms = ulidTimeMs(ref);
-  else if (path.isAbsolute(ref) && fs.existsSync(ref)) ms = fs.statSync(ref).mtimeMs;
+  else if (isValidUlid(ref)) {
+    const shown = fleetShow(ref);
+    if (shown.notFound) return `fleet task/message ${ref} does not exist (${shown.why})`;
+    if (shown.unreadable) process.stderr.write(`pm-ask: fleet unreadable (${shown.why}); ${ref} not verified, using its ULID time\n`);
+    ms = ulidTimeMs(ref);
+  } else if (path.isAbsolute(ref) && fs.existsSync(ref) && fs.statSync(ref).isFile()) ms = fs.statSync(ref).mtimeMs;
   else return `${CARD_RE.test(ref) ? 'a d-card' : 'a URL'} cannot be compared with the ask time; give <repo>@<sha>, a fleet task/message id or a path created after the ask`;
   if (!Number.isFinite(ms)) return 'the artifact cannot be read back (unknown sha / repo)';
   if (ms < askMs) return `the artifact predates the ask (${new Date(ms).toISOString()} < ${askAtIso})`;

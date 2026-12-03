@@ -91,15 +91,25 @@ test('close: evidence must be an artifact dated not before the ask (self-reports
     }
     assert.equal(s.run(['close', 'a-99999999', '--evidence', `${repo}@${newSha}`]).status, 2, 'unknown ask');
     // refused although well-formed: not comparable (URL, card) or older than the ask
-    for (const ref of ['https://example.com/pr/42', 'd-522f32f4', `${repo}@${oldSha}`, OLD_ULID, absOld, 'abc1234']) {
-      const r = s.run(['close', 'a-11111111', '--evidence', ref]);
+    const ghost = fleetStub(s.home);
+    for (const ref of ['https://example.com/pr/42', 'd-522f32f4', `${repo}@${oldSha}`, OLD_ULID, absOld, 'abc1234', s.home, NEW_ULID]) {
+      const r = s.run(['close', 'a-11111111', '--evidence', ref], { FLEET_BIN: ghost.bin, STUB_DIR: ghost.dir });
       assert.equal(r.status, 2, `${ref} must be refused`);
     }
     assert.match(s.run(['close', 'a-11111111', '--evidence', `${repo}@${oldSha}`]).stderr, /predates the ask/);
+    // a well-formed ULID that no fleet knows (real stderr text) is refused, not trusted by its timestamp
+    const gone = s.run(['close', 'a-11111111', '--evidence', NEW_ULID], { FLEET_BIN: ghost.bin, STUB_DIR: ghost.dir });
+    assert.equal(gone.status, 2); assert.match(gone.stderr, /not exist|not found/i);
+    // a directory is not an artifact
+    const dir = s.run(['close', 'a-11111111', '--evidence', s.home]);
+    assert.equal(dir.status, 2);
     assert.equal(s.readRows().filter((r) => r.kind === 'disposition').length, 0);
     // control: the same ask closes when only the artifact is newer
+    const st = fleetStub(s.home);
+    st.show(NEW_ULID, { requester: 'pm--claude', state: 'running' });
+    const fenv = { FLEET_BIN: st.bin, STUB_DIR: st.dir };
     for (const ref of [`${repo}@${newSha}`, NEW_ULID, absNew]) {
-      const ok = s.run(['close', 'a-11111111', '--evidence', ref]);
+      const ok = s.run(['close', 'a-11111111', '--evidence', ref], fenv);
       assert.equal(ok.status, 0, `${ref} should succeed: ${ok.stderr}`);
     }
     assert.deepEqual(s.readRows().filter((r) => r.kind === 'disposition').map((d) => d.evidence), [`${repo}@${newSha}`, NEW_ULID, absNew]);
@@ -115,7 +125,7 @@ const fs=require('fs');const a=process.argv.slice(2);const d=process.env.STUB_DI
 if(process.env.STUB_MODE==='boom'){process.stderr.write('boom\\n');process.exit(1);}
 try{process.stdout.write(fs.readFileSync(d+'/show-'+a[2]+'.json','utf8'));}catch{process.stderr.write("fleet: no task '"+a[2]+"' in this courier's table or at the hub\\n");process.exit(1);}
 `, { mode: 0o755 });
-  const dir = path.join(home, 'stub'); fs.mkdirSync(dir);
+  const dir = fs.mkdtempSync(path.join(home, 'stub-'));
   return { bin: f, dir, show(id, obj) { fs.writeFileSync(path.join(dir, `show-${id}.json`), JSON.stringify({ task_id: id, ...obj })); } };
 }
 

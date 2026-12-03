@@ -145,3 +145,12 @@ test('SHOULD_NOT table is big enough and no sentence is found', () => {
   const flagged = SHOULD_NOT.filter((s) => findOwnerQuestion(s) !== null);
   assert.deepStrictEqual(flagged, []);
 });
+
+// Operator-step false positives: a clause that reports the step as already done asks nothing (Fleet-Task 01M8TEEJBS79SN260H5FM2N81E).
+// The ask forms stay blocked (negative control).
+const DONE_NOT_ASK = ['操作員登入一次的步驟已完成。', '操作員 2026-11-12 已登入一次，token 已換。', '登入流程已做完了，沒有待辦。'];
+const STILL_ASK = ['操作員要自己登入一次。', '等操作員登入一次。', '操作員已登入一次，還要再登入一次。', '請你下次到場時處理。'];
+test('operator-step: done statements pass, real operator asks still block', () => {
+  assert.deepStrictEqual(DONE_NOT_ASK.filter((x) => findOwnerQuestion(x) !== null), []);
+  assert.deepStrictEqual(STILL_ASK.filter((x) => findOwnerQuestion(x) === null), []);
+});

@@ -6,6 +6,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+process.env.AUTOPILOT_HOOK_ASKPM_REMIND = '0'; // askpm-remind is default-on; these tests exercise askpm-log's own writer
+
 const askpmLogPath = path.resolve(__dirname, '..', 'askpm-log.js');
 const { handle, readRows, writeDisposition, logFile, SCHEMA } = require(askpmLogPath);
 

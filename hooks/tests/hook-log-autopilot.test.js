@@ -96,7 +96,7 @@ test('AUTOPILOT_HOOK_LOG=off writes nothing', () => {
   const home = fs.mkdtempSync(path.join(tmp, 'home-off-'));
   const r = run('fleet-send-work-order-guard.js', workOrder, 'off', home);
   assert.strictEqual(r.status, 0);
-  assert.ok(!fs.existsSync(path.join(home, '.local')));
+  assert.ok(!fs.existsSync(path.join(home, '.local', 'state', 'autopilot', 'hook-log.jsonl'))); // guard-stats may still create .local
 });
 
 test('negative control: default path that cannot be created exits non-zero', () => {

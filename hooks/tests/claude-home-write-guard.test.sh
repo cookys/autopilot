@@ -7,6 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/runtime" AUTOPILOT_CLAUDE_HOME_ROOTS="$tmp/home" AUTOPILOT_FLEET_BIN="$tmp/fleet"
 unset AUTOPILOT_CLAUDE_HOME_EXCEPTION CLAUDE_PROJECT_DIR
+export AUTOPILOT_ACCOUNTS_DIR="$tmp/accounts"
 own="$HOME/.claude/projects/-tmp-test-project"
 mkdir -p "$own/memory" "$XDG_RUNTIME_DIR" "$tmp/work"
 : > "$own/s.jsonl"

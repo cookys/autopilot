@@ -130,7 +130,7 @@ const hostsStem = (cmd, stem) => {
 
 test('wiring: ONE new PreToolUse entry with the exact matcher AskUserQuestion; no new PostToolUse process; classified', () => {
   const groups = HOOKS.PreToolUse.filter((g) => g.hooks.some((h) => h.command.includes('/hooks/ask-decision.js')));
-  assert.deepStrictEqual(groups.map((g) => g.matcher), ['AskUserQuestion', 'EnterPlanMode|ExitPlanMode']);
+  assert.deepStrictEqual(groups.map((g) => g.matcher), ['AskUserQuestion|EnterPlanMode|ExitPlanMode']);
   const postCmds = HOOKS.PostToolUse.filter((g) => !g.matcher || g.matcher === '.*').flatMap((g) => g.hooks.map((h) => h.command));
   assert.ok(!postCmds.some((c) => c.includes('ask-decision') || c.includes('merge-task-status')), 'hosted in audit-log.js, no own process');
   // 5 = the former 7 minus the 2 folded into post-tool-chain (intent-capture + audit-log + log-error in one process; guard port, depth-0 ruling (a))

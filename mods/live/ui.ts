@@ -707,6 +707,19 @@ export function isLocalAttachPath(raw: string): boolean {
   if (s === '' || /[\x00-\x1f\x7f]/.test(s)) return false
   return !/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+$)/.test(s)
 }
+// First local attachment a look card may open in the viewer when it has no look_target. URI schemes are skipped.
+// A trailing `:<line>` or `:end` is stripped the same way `cardAttachRows` does.
+export function firstLocalAttachTarget(attachments: readonly string[] | null | undefined): { path: string; line: number | 'end' | null } | null {
+  if (attachments == null) return null
+  for (const raw of attachments) {
+    const att = raw.trim()
+    if (att === '' || !isLocalAttachPath(att)) continue
+    const lineMatch = /^(.+?):(\d+|end)$/.exec(att)
+    if (lineMatch === null) return { path: att, line: null }
+    return { path: lineMatch[1], line: lineMatch[2] === 'end' ? 'end' : Number(lineMatch[2]) }
+  }
+  return null
+}
 // Attachments (`--attach`) on a card: local file paths open in the viewer via `show:<path>[:<line>|:end]`; https / localhost URLs render as `<Link>`; other schemes are inert dim text.
 export function cardAttachRows(u: Ctx, key: string, attachments: readonly string[], o: { fact: FactId }): PaneLine[] {
   const room = Math.max(1, u.cols - 1 - KEY_W)

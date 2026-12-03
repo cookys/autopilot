@@ -54,7 +54,7 @@ case "$mode" in
       printf 'fixture %s\n' "$n" > "docs/grok-ab-$n.md"
     fi
     git add "docs/grok-ab-$n.md"
-    git -c user.email=grok-ab-test@example.invalid \
+    git -c user.email=<email> \
       -c user.name='Grok AB Test' commit -qm "fixture attempt $n"
     printf '{"status":"committed","runner":"%s","model":"%s","provider_session_id":"%s","commit":"%s","files_changed":1,"model_calls":1,"error":null}\n' \
       "$runner" "$model" "$provider" "$(git rev-parse HEAD)"
@@ -63,7 +63,7 @@ case "$mode" in
     mkdir -p docs
     printf 'fixture %s\n' "$n" > "docs/grok-ab-$n.md"
     git add "docs/grok-ab-$n.md"
-    git -c user.email=grok-ab-test@example.invalid \
+    git -c user.email=<email> \
       -c user.name='Grok AB Test' commit -qm "fixture attempt $n"
     printf '{"status":"committed","runner":"wrong-runner","model":"wrong-model","provider_session_id":null,"commit":"%s","files_changed":1,"model_calls":1,"error":null}\n' \
       "$(git rev-parse HEAD)"

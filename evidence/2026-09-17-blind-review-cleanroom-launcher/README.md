@@ -41,7 +41,7 @@
   `dogfood-packet-MANIFEST.json`): a real packet built from the mission worktree (`buildReviewPacket`, base
   `c69f4bc5` → `4936e27c`, 3391 entries, `packet_hash c495e41d…`), then `dispatch-review.sh --runner codex --model
   gpt-5.6-sol` under `AUTOPILOT_BLIND_DISCOVERY=1` with the REAL codex 0.154.0 release bin/ and the real
-  `~/.codex/auth.json`. Outcome: codex started inside the seat (`workdir: /home/review/work`, `sandbox:
+  `~/.codex/auth.json`. Outcome: codex started inside the seat (`workdir: $HOME/work`, `sandbox:
   danger-full-access`), read the prompt from stdin, and hit `ERROR: You've hit your usage limit … try again at Sep
   19th, 2026 8:26 AM` **inside the boundary** — the copied credential was read from the seat HOME and the transport
   left the sandbox; the seat clock says 08:26 where the host says 16:26 for the same instant, so no host TZ leaks in.

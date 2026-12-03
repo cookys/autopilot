@@ -28,12 +28,12 @@
   `unprivileged_userns_clone=1`, `apparmor_restrict_unprivileged_userns=1` with the distro
   `bwrap-userns-restrict` profile): a stub inside `bwrap --unshare-all --share-net --die-with-parent
   --clearenv` with `/usr`, `/etc/resolv.conf`, `/etc/ssl` ro-bound, a two-line `/etc/passwd`, `/proc`,
-  `/dev`, `/tmp` tmpfs and ONLY the seat dir bound at `/home/review` gets `DENIED` on the host repo,
+  `/dev`, `/tmp` tmpfs and ONLY the seat dir bound at `$HOME` gets `DENIED` on the host repo,
   `~/.codex/auth.json`, a sibling seat dir and `/etc/hostname`; `/home` lists `review` only; `/proc`
   holds 4 pids; **`/proc/1/cmdline` still shows the bwrap argv** (host paths). pid 1 inside the
   namespace is bwrap's own reaper, so a wrapper around the runner cannot clean it; probed instead:
   `bwrap --args 9 -- /bin/sh …` with the options in a NUL-separated file read through fd 9 makes
-  `/proc/1/cmdline` exactly `bwrap --args 9 -- /bin/sh /home/review/bin/…` — no host path
+  `/proc/1/cmdline` exactly `bwrap --args 9 -- /bin/sh $HOME/bin/…` — no host path
   (`bwrap-probe-2026-09-17.md`). Host `/tmp` is on the root fs (`rw,relatime`, not `noexec`), but a
   `noexec` `/tmp` elsewhere would break an exec of a script bound from it, so scripts inside are run
   through `/bin/sh` explicitly. `codex exec` under a sanitized `CODEX_HOME` (only `auth.json` + a two-line
@@ -97,20 +97,20 @@
      `model_reasoning_effort = "<e>"` — no `[projects.*]`, no MCP, no `history.jsonl`), `work/`
      (empty mount point), `passwd` (two lines: `review` and `nobody`), `prompt` (the prompt bytes,
      `0400`), and `bwrap.args` (the complete bwrap option list, NUL-separated).
-   - runs `timeout <T> bwrap --args 9 -- /bin/sh -c 'exec "$0" "$@"' /home/review/bin/codex exec …
+   - runs `timeout <T> bwrap --args 9 -- /bin/sh -c 'exec "$0" "$@"' $HOME/bin/codex exec …
      9< <seat>/bwrap.args`, where `bwrap.args` holds `--unshare-all --share-net --die-with-parent
      --new-session --hostname review --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64
      /lib64 --symlink usr/bin /bin --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/ssl
      /etc/ssl --ro-bind-try /etc/ca-certificates /etc/ca-certificates --ro-bind <seat>/passwd
-     /etc/passwd --proc /proc --dev /dev --tmpfs /tmp --bind <seat>/home /home/review --ro-bind
-     <packet>/tree /home/review/work --ro-bind <seat>/prompt /home/review/prompt --ro-bind <bin-dir>
-     /home/review/bin --clearenv --setenv HOME /home/review --setenv CODEX_HOME /home/review/.codex
-     --setenv PATH /home/review/bin:/usr/bin --setenv TERM dumb --chdir /home/review/work`; the
+     /etc/passwd --proc /proc --dev /dev --tmpfs /tmp --bind <seat>/home $HOME --ro-bind
+     <packet>/tree $HOME/work --ro-bind <seat>/prompt $HOME/prompt --ro-bind <bin-dir>
+     $HOME/bin --clearenv --setenv HOME $HOME --setenv CODEX_HOME $HOME/.codex
+     --setenv PATH $HOME/bin:/usr/bin --setenv TERM dumb --chdir $HOME/work`; the
      inner command is `codex exec --model <m> --sandbox danger-full-access --skip-git-repo-check
      --ignore-user-config -c model_reasoning_effort="<e>" --output-last-message
-     /home/review/last-message` with the prompt on stdin (`< <seat>/prompt`), stdout → `--out`,
+     $HOME/last-message` with the prompt on stdin (`< <seat>/prompt`), stdout → `--out`,
      stderr → `--err`. Every host path lives in the args FILE, so `/proc/1/cmdline` inside is
-     exactly `bwrap --args 9 -- /bin/sh -c … /home/review/bin/codex …` (probed 2026-09-17); the
+     exactly `bwrap --args 9 -- /bin/sh -c … $HOME/bin/codex …` (probed 2026-09-17); the
      probe script in preflight mode is likewise run through `/bin/sh` (a `noexec` seat mount cannot
      break it). `--sandbox danger-full-access` is legal ONLY here: the bwrap boundary is the sandbox
      (probe 2026-09-16; nested `read-only` cannot create its userns). Nothing under the operator
@@ -172,7 +172,7 @@
    file, and the stub asserts `ls /proc/self/fd` is exactly `0 1 2` (plus the fds `/bin/sh` opens for
    the script itself, enumerated) and `cat /proc/self/fd/7` and `/proc/self/fd/9` both fail (RED at
    base: launcher absent); (b) the stub sleeps past `--timeout 2s` → launcher exit 124, JSON `timed_out:
-   true`, seat root removed; (c) the stub writes into `/home/review/.codex` and `/tmp` → succeeds, and
+   true`, seat root removed; (c) the stub writes into `$HOME/.codex` and `/tmp` → succeeds, and
    nothing appears outside the seat root on the host; the seat root is gone after exit; (d) the
    stub's stdout/stderr land byte-equal in `--out`/`--err`; (e) `--preflight --deny-path <repo>
    --deny-path <home>` exits 0 on this host, and with `--bwrap /nonexistent` exits 2 (never 0) with a

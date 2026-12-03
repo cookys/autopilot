@@ -7,7 +7,7 @@ FINDINGS: 🟠 [engine-t7-vertical-failed] MUST-FIX The engine-level T7 inspects
 Reading prompt from stdin...
 OpenAI Codex v0.154.0
 --------
-workdir: /home/cookys/projects/autopilot
+workdir: $HOME/projects/autopilot
 model: gpt-5.6-sol
 provider: openai
 approval: never
@@ -320,7 +320,7 @@ index f198a7a8..ddd8c2b7 100755
 +RED_PATH_SBX="$TEST_TMP/red-verify-repair-repo"
 +mkdir -p "$RED_PATH_SBX/.claude" "$RED_PATH_SBX/src"
 +git -C "$RED_PATH_SBX" init -q
-+git -C "$RED_PATH_SBX" config user.email "red-path@example.invalid"
++git -C "$RED_PATH_SBX" config user.email "<email>"
 +git -C "$RED_PATH_SBX" config user.name "Red Path Test"
 +write_mission_governance "$RED_PATH_SBX/.claude/owner-kernel-governance.json" shadow
 +printf 'base\n' > "$RED_PATH_SBX/src/value.txt"
@@ -410,7 +410,7 @@ index f198a7a8..ddd8c2b7 100755
 +}
 +
 +function commitValue(content) {
-+  spawnSync('git', ['-C', worktree, 'config', 'user.email', 'red-path@example.invalid'], { stdio: 'ignore' });
++  spawnSync('git', ['-C', worktree, 'config', 'user.email', '<email>'], { stdio: 'ignore' });
 +  spawnSync('git', ['-C', worktree, 'config', 'user.name', 'red-path'], { stdio: 'ignore' });
 +  fs.writeFileSync(path.join(worktree, 'src/value.txt'), content);
 +  spawnSync('git', ['add', 'src/value.txt'], { cwd: worktree, stdio: 'ignore' });
@@ -747,7 +747,7 @@ index f198a7a8..ddd8c2b7 100755
 +RED_PATH_T5_SBX="$TEST_TMP/red-verify-repair-t5-repo"
 +mkdir -p "$RED_PATH_T5_SBX/.claude" "$RED_PATH_T5_SBX/src"
 +git -C "$RED_PATH_T5_SBX" init -q
-+git -C "$RED_PATH_T5_SBX" config user.email "red-path-t5@example.invalid"
++git -C "$RED_PATH_T5_SBX" config user.email "<email>"
 +git -C "$RED_PATH_T5_SBX" config user.name "Red Path T5 Test"
 +write_mission_governance "$RED_PATH_T5_SBX/.claude/owner-kernel-governance.json" shadow
 +printf 'base\n' > "$RED_PATH_T5_SBX/src/value.txt"

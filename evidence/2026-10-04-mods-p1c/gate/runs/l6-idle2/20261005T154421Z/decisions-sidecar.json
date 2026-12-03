@@ -2,7 +2,7 @@
   "schema": "autopilot.decisions-sidecar/1",
   "scope": {
     "project_key": "7b58821dcc9cdc24",
-    "repo_identity": "git-common-dir:/home/cookys/projects/gate-sandbox5/.git",
+    "repo_identity": "git-common-dir:$HOME/projects/gate-sandbox5/.git",
     "root_run_id": "job-1791214894-125d3d13"
   },
   "rows": [],

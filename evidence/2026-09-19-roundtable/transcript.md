@@ -3,12 +3,12 @@
 Moderator: openclaw#01M2TZ3DHF7JK4ACS5E11ZM0R0 (this hangar session). Plan: hangar `docs/plans/peer-advisory-availability.md`
 (copied as a single file to `~/roundtable/peer-advisory/` on each participant host — hangar clones are forbidden off-hub, ADR-_global/0008).
 
-Seats: cuda/codex `peer-advisory--roundtable-codex` (tmux session `roundtable`, YOLO) · aimax395/claude `peer-advisory--roundtable-claude`
+Seats: cuda/codex `peer-advisory--roundtable-codex` (tmux session `roundtable`, YOLO) · <host>/claude `peer-advisory--roundtable-claude`
 (channel peer, instance 01M2VC38J9TEBHEMJMEPB6RE27).
 
 ## Round 1 — Q1: is presence the right home for the offer, or a durable per-host record?
 
-**aimax395/claude** (intended seat, msg_01M2VC6CYGKPNSN8BV6BXTP0K5, ~6 min):
+**<host>/claude** (intended seat, msg_01M2VC6CYGKPNSN8BV6BXTP0K5, ~6 min):
 Presence. The offer advertises *loaded* knowledge — context sitting in a live window that can answer in one turn — and that is
 exactly as perishable as the session. The reusable thing is the lesson, which already has a durable home (knowledge files,
 MEMORY.md, docs/plans); an availability signal is the wrong container for it. Failure mode of the durable record: within days it
@@ -32,13 +32,13 @@ Misrouted acks (not positions): cuda llm-playground (01M2S5VK…), cuda revival.
 plan file not in cwd, not answering in codex's seat". One of them noted the misroute is itself a data point for Q1.
 
 ## Roster change after round 1 (operator: "1+2")
-Keep aimax395/claude; seat the misrouted cuda/claude (revival-world-city-war) formally; replace codex with another non-Claude
+Keep <host>/claude; seat the misrouted cuda/claude (revival-world-city-war) formally; replace codex with another non-Claude
 harness on cuda. kimi: pasted via tmux (agent-call's kimi adapter refused: "requires a reviewed Kimi foreground command; observed
 kimi desktop"), answered with "403 You've reached your 5-hour usage limit". grok: third try, see below.
 
 ## Round 2 — Q2: if the artifact is what persists, does `offer` need to exist? What does it buy that a doc link + `fleet peers` cannot?
 
-**aimax395/claude** (msg_01M2VJ6M0HR1DENQJESDA1E00D, ~3 min): Not nothing, but narrower. Three things: (1) **unwritten context** —
+**<host>/claude** (msg_01M2VJ6M0HR1DENQJESDA1E00D, ~3 min): Not nothing, but narrower. Three things: (1) **unwritten context** —
 dead ends, why the obvious fix failed, the host quirk; writing all of it up front is the cost the feature exists to avoid; `offer` is
 a pointer to context that is not yet an artifact and may never deserve to be one. (2) **Mapping, not retrieval** — a doc cannot
 answer "is my StartLimitIntervalSec problem the same as yours?"; a live session can in one turn; the index helps the asker who
@@ -66,7 +66,7 @@ repo + written pit log a *new* session can answer from), measured in P3.
 
 ## Round 3 — Q3 (final): will "the asker must write the lesson" be a paper obligation? Is auto-seeding from `basis` better, worse, or a false choice? One enforceable mechanism.
 
-**aimax395/claude** (msg_01M2VJQHCQK7CTJVGVR3DB2T7N, ~2 min): (a) **Yes** — the asker is mid-task and just got unblocked, the moment
+**<host>/claude** (msg_01M2VJQHCQK7CTJVGVR3DB2T7N, ~2 min): (a) **Yes** — the asker is mid-task and just got unblocked, the moment
 of lowest motivation; every "update the docs" rule fails at exactly that moment. (b) **Mostly a false choice, but auto-seeding is
 the right half** — `basis` is the advisor's *prior*, the lesson is the *delta* the asker used; seeding from basis alone yields a
 lessons index full of biographies. The fix is to make the default state "written badly" rather than "unwritten". Mechanism:

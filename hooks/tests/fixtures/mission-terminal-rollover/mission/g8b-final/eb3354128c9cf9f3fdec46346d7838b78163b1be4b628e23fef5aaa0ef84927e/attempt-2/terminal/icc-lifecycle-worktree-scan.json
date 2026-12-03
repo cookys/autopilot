@@ -2,7 +2,7 @@
   "schema": 1,
   "command": "scan",
   "repo": "/tmp/hetero-mission-7d89f8d57856-next-touch-debt-retirement-a4-m44IgB",
-  "git_common_dir": "/home/cookys/projects/autopilot/.git",
+  "git_common_dir": "$HOME/projects/autopilot/.git",
   "root_run_id": "campaign-v1-0dd7641f7dfac06f506d9c40b25033d7bbabbdcf5836bd6124883542ba1e5dc5",
   "observed_owned_count": 0,
   "owned_worktree_count": 0,

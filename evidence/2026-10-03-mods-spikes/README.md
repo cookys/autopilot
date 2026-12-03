@@ -1,6 +1,6 @@
 # mods plan P0 spikes — 2026-10-03
 
-Plan: `docs/plans/2026-10-03-mods-visible-dispatch.md` §4 P0 (results written back as R4.2). Host: aimax395, Claude Code
+Plan: `docs/plans/2026-10-03-mods-visible-dispatch.md` §4 P0 (results written back as R4.2). Host: <host>, Claude Code
 2.1.288, Linux; desktop (Code tab) not reachable from this host. Two sonnet hands ran in parallel from scratchpad briefs
 (Hand A: S1, S2, S5(b) — real `claude -p` sessions against a local clone of the plugin at `3e0ae789`; Hand B: S5(a), S6,
 S3, S4). Every child `claude` ran with a dedicated `CLAUDE_CONFIG_DIR` + fake `HOME`, no `AUTOPILOT_SESSION_ID`.

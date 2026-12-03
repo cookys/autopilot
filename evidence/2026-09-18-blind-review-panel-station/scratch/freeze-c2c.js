@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
-const root = '/home/cookys/projects/autopilot';
+const root = '$HOME/projects/autopilot';
 const slug = process.env.NODE === 'packet' ? 'blind-review-shared-packet-2026-09-18' : 'blind-review-panel-station-2026-09-18';
 const planRel = 'plans/2026-09-18-blind-review-panel-station.md';
 const rubricRel = 'plans/2026-09-18-blind-review-panel-station.rubric.md';

@@ -46,7 +46,7 @@ type World = {
 
 function world(on: On): World {
   const w: World = {
-    files: { [LOG]: LOG_TEXT }, env: { HOME: '/home/u', AUTOPILOT_ROOMS_DIR: ROOMS, AUTOPILOT_LOCALE: 'zh-TW' },
+    files: { [LOG]: LOG_TEXT }, env: { HOME: '$HOME', AUTOPILOT_ROOMS_DIR: ROOMS, AUTOPILOT_LOCALE: 'zh-TW' },
     opens: [], runs: [], invalidates: 0, logs: [], commands: [], tools: [], live: 0, chain: 0, throwRt: false, throwRun: false,
     exitCode: 1, stderr: 'boom-fail\n',
   }

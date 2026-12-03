@@ -2,7 +2,7 @@
   "schema": "autopilot.runs-live/1",
   "scope": {
     "project_key": "51de403da82a23f0",
-    "repo_identity": "git-common-dir:/home/cookys/projects/gate-sandbox/.git",
+    "repo_identity": "git-common-dir:$HOME/projects/gate-sandbox/.git",
     "root_run_id": "job-1791189812-21ee42e7"
   },
   "published_at": "2026-10-05T08:59:43.701Z",
@@ -32,7 +32,7 @@
       "elapsed_s": 239,
       "rc": null,
       "final_status": null,
-      "project": "git-common-dir:/home/cookys/projects/gate-sandbox/.git",
+      "project": "git-common-dir:$HOME/projects/gate-sandbox/.git",
       "source": {
         "manifest": "/tmp/autopilot-dispatch-runs/hetero-1791190544-1262971-9190.manifest.json",
         "status_probe": "dispatch-status.js --run hetero-1791190544-1262971-9190 --stall-secs 180",

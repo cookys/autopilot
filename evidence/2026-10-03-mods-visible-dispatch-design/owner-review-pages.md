@@ -12,8 +12,8 @@ Method: GET only (`curl -sk -m 15`), plus the Artifact tool `read` for the claud
 
 ## Per-page findings
 
-### 1. http://<lan-host>:8790/  "c4140 加速進度"
-- Project and purpose: plan 069 Phase 2, making the local Qwen 3.8 Flash-Next model faster on dell-c4140 (4x V100). It is a plain-language progress report for the owner.
+### 1. http://<lan-host>:8790/  "<host> 加速進度"
+- Project and purpose: plan 069 Phase 2, making the local Qwen 3.8 Flash-Next model faster on <host> (4x V100). It is a plain-language progress report for the owner.
 - Type: progress/status dashboard written as narrative, one page, "updated 2026-10-03 18:45" in the subtitle.
 - Layout (top to bottom):
   - H1 plus subtitle (plan, update time, machine, service port).
@@ -30,7 +30,7 @@ Method: GET only (`curl -sk -m 15`), plus the Artifact tool `read` for the claud
 - Fast-review devices: one-sentence callout first; every finding carries a PASS/FAIL-style tag; explicit "invalid result" markers (`void`); KPIs with deltas; "what is running now" timeline with a `now` dot and end time.
 
 ### 2. https://claude.ai/artifact/MNcLywhxk5EdqLoZpzRVSd  "KV Cache 校準"
-- Purpose: explainer for the same c4140 effort (FP8 E4M3 KV-cache scale calibration on V100, with calibration pack, three approaches, bench table).
+- Purpose: explainer for the same <host> effort (FP8 E4M3 KV-cache scale calibration on V100, with calibration pack, three approaches, bench table).
 - Type: explainer plus embedded interactive instrument, published as a private claude.ai artifact (no capabilities declared, no runtime contract pin).
 - Layout: single 46rem reading column, eyebrow line (machine, GPUs, model), H1, lede, then H2 sections: why FP8; what E4M3 looks like (bit-field chips); interactive lab; per-layer table; three approaches table (chosen row highlighted `tr.pick`); why corpus matters; "how far we got" numbered steps; bench table FP16 vs E4M3 first vs E4M3 fixed; footer with sources.
 - Data source: embedded JS array (24 per-layer K/V entries from the published calibration manifest), synthetic samples generated client-side; canvas histogram.

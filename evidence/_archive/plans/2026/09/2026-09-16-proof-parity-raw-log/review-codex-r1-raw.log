@@ -9,7 +9,7 @@ FINDINGS:
 Reading prompt from stdin...
 OpenAI Codex v0.154.0
 --------
-workdir: /home/cookys/projects/autopilot
+workdir: $HOME/projects/autopilot
 model: gpt-5.6-sol
 provider: openai
 approval: never
@@ -664,7 +664,7 @@ index b53c85c2..b051fc5e 100755
 +  sbx="$TEST_TMP/proof-parity-$tag-repo"
 +  mkdir -p "$sbx/.claude" "$sbx/src"
 +  git -C "$sbx" init -q
-+  git -C "$sbx" config user.email "proof-parity@example.invalid"
++  git -C "$sbx" config user.email "<email>"
 +  git -C "$sbx" config user.name "Proof Parity Test"
 +  write_mission_governance "$sbx/.claude/owner-kernel-governance.json" shadow
 +  printf 'base\n' > "$sbx/src/value.txt"

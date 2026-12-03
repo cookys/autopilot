@@ -2,8 +2,8 @@ Engine: sonnet
 
 # Closeout foreman — v2.36.100 (context-budget live-dir fix): evidence, doc-sync, BACKLOG, lesson, HANDOFF (no version bump)
 
-Repo `/home/cookys/projects/autopilot`, develop HEAD `b8d0aa43` (clean). Nothing else runs here, so commit here.
-`H=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir`.
+Repo `$HOME/projects/autopilot`, develop HEAD `b8d0aa43` (clean). Nothing else runs here, so commit here.
+`H=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir`.
 Stay under ~40 tool calls. Pass an explicit Bash timeout on long commands and keep them in the foreground.
 Prefix suites/rails with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix `< /dev/null`.
 
@@ -24,7 +24,7 @@ Prefix suites/rails with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID`
    Then `node scripts/check-backlog-entries.js --backlog docs/BACKLOG.md` (exit 0).
 4. **Lesson** — append `§47` to `references/evidence-discipline.md` in the file's existing section shape (incident, why the green lied, the preventing artifact):
    "A real-host proof that mutates the state it proves makes every later proof vacuous." Incident: round 1's real-host proof chmod'd the real
-   `/run/user/1000/autopilot` 0775→0700; round 2's proof and depth-0's own before/after then ran against 0700 and passed, while the r2 rule
+   `/run/user/<uid>/autopilot` 0775→0700; round 2's proof and depth-0's own before/after then ran against 0700 and passed, while the r2 rule
    still rejected the production 0775 dir; only the landing combined review caught it (🔴). Also: the spec author (depth-0) had written the wrong
    rule ("no other bits") despite having observed 0775 in the pre-check. Preventing artifact: the r3 proof restores the precondition (`chmod 0775`
    and `stat` it) before each run, and the test names the production case (0775 under 0700 parent). Also note round 1 wrote a synthetic

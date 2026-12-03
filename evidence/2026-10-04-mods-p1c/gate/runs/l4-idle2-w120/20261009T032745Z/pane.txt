@@ -26,7 +26,7 @@
 ✻ Sautéed for 4m 17s · done 11:25 AM · 4 shells still running         │
                                                                       │
 ❯ 請只執行這一個指令，然後回報退出碼，不要做別的事：node              │
-  /home/cookys/projects/autopilot/scripts/session-mode.js set --level │
+  $HOME/projects/autopilot/scripts/session-mode.js set --level │
   l4 --repo-root "$PWD"                                               │
                                                                       │
   Ran 1 shell command                                                 │

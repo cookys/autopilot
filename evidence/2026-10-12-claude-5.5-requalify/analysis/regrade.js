@@ -1,5 +1,5 @@
 const fs=require('fs'),crypto=require('crypto');
-const R='/home/cookys/projects/autopilot';
+const R='$HOME/projects/autopilot';
 const {canonicalJson}=require(R+'/src/engine/owner-kernel/canonical');
 const gen=require(R+'/evals/brain-eval-generator.js');
 const {gradeAdministration}=require(R+'/evals/brain-eval-grader.js');

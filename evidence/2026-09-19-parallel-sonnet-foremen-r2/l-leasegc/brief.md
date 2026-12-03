@@ -1,5 +1,5 @@
 # Brief L — unit name for this run: `leasegc-l` (repair: `leasegc-l-r2`, retry: `leasegc-l-retry`)
-clone = /home/cookys/projects/autopilot-par4-leasegc · base_sha = 964aaa4a63e61858d9ebe80d8ea231f1748cb2ce (clone HEAD, includes the shadow commit) · run_id = par5-l · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par5/l/run
+clone = $HOME/projects/autopilot-par4-leasegc · base_sha = 964aaa4a63e61858d9ebe80d8ea231f1748cb2ce (clone HEAD, includes the shadow commit) · run_id = par5-l · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par5/l/run
 
 # Stale campaign leases must be garbage-collectable, so the ledger's rotation carry can shrink
 

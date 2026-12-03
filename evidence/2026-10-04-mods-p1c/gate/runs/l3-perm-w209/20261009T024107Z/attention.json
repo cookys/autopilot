@@ -4,7 +4,7 @@
   "project_key": "51de403da82a23f0",
   "kind": "permission",
   "tool_name": "Bash",
-  "summary": "Bash: node /home/cookys/projects/autopilot/scripts/session-mode.js set --level l3 --repo-root /home/cookys/projects/gat…",
+  "summary": "Bash: node $HOME/projects/autopilot/scripts/session-mode.js set --level l3 --repo-root $HOME/projects/gat…",
   "since": "2026-10-09T02:40:53.425Z",
   "updated_at": "2026-10-09T02:40:59.422Z",
   "pending": [
@@ -13,7 +13,7 @@
       "tool_name": "Bash",
       "input_digest": "97fd499bc042fee7",
       "kind": "permission",
-      "summary": "Bash: node /home/cookys/projects/autopilot/scripts/session-mode.js set --level l3 --repo-root /home/cookys/projects/gat…",
+      "summary": "Bash: node $HOME/projects/autopilot/scripts/session-mode.js set --level l3 --repo-root $HOME/projects/gat…",
       "since": "2026-10-09T02:40:53.425Z",
       "updated_at": "2026-10-09T02:40:53.425Z"
     }

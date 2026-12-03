@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const S = '/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/p0';
+const S = '/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/p0';
 
 let input = '';
 process.stdin.on('data', (d) => { input += d; });

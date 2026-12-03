@@ -1,6 +1,6 @@
 # C4 research: surfacing proxy decisions in the `live` mod
 
-Paths are relative to /home/cookys/projects/autopilot unless noted. P1b code: `$L` = /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1b/land.
+Paths are relative to $HOME/projects/autopilot unless noted. P1b code: `$L` = /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1b/land.
 Note: `mods/live` does not exist yet in the repo (ls fails); `scripts/render-review-page.js` is only in `$L`, not in the repo checkout.
 
 ## Q1. Where ledgers live

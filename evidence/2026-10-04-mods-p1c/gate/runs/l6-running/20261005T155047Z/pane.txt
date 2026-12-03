@@ -9,7 +9,7 @@
 ✻ Churned for 53s · done 11:45 PM · 2 shells still running                                                    │1 件派工無決策紀錄
                                                                                                               │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
 ❯ 驗證作者那段記為 BLOCKED（quota 狀態是 unknown，不是你能修的，不要探測、不要改                              │a212b3ebf2ac9dfe1 · — · 3m 前
-  roster/override、不要降級）。直接做實作 campaign：mission prepare → grant → brief 到 /tmp/claude-1000/-home │ae8df7a59b5c3dde7 · — · 4m 前
+  roster/override、不要降級）。直接做實作 campaign：mission prepare → grant → brief 到 /tmp/claude-<uid>/-home │ae8df7a59b5c3dde7 · — · 4m 前
   -cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2/brief-hand-l6.md →       │afbb41f195dbd2ec5 · — · 7m 前
   engine implement-review（AUTOPILOT_LEVEL=l6，只 env -u                                                      │ab31c0d395a5d5261 · — · 9m 前
   AUTOPILOT_SESSION_ID，run_in_background，送出後結束回合等通知）。其餘照原本的指示。                         │open the review page

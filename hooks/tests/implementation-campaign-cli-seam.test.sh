@@ -22,7 +22,7 @@ SBX="$TEST_TMP/repo"
 
 mkdir -p "$SBX"
 git -C "$SBX" init -q
-git -C "$SBX" config user.email "campaign-seam@example.invalid"
+git -C "$SBX" config user.email "<email>"
 git -C "$SBX" config user.name "Campaign Seam Test"
 mkdir -p "$SBX/.claude"
 write_mission_governance "$SBX/.claude/owner-kernel-governance.json" shadow

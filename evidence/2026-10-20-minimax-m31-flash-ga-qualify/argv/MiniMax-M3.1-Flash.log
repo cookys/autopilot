@@ -1,4 +1,4 @@
-2026-10-20T04:01:35+08:00	cwd=/tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/m31ga/clone	argv=--version
+2026-10-20T04:01:35+08:00	cwd=/tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/m31ga/clone	argv=--version
 2026-10-20T04:01:38+08:00	cwd=/tmp/tmp.fyYXyO7UlG/.claude/worktrees/hetero-probe-1-oChcLK	argv=-p --session-id 87230199-b392-4581-9541-911ca89b4817 --model MiniMax-M3.1-Flash --dangerously-skip-permissions --effort high
 2026-10-20T04:01:56+08:00	cwd=/tmp/impl-qualify-live-HnzSew/impl-live-63e379b635e6-8h6UbB/.claude/worktrees/hetero-impl-exam-63e379b635e6-MODgsR	argv=-p --session-id 52c12c29-6b7e-473c-a99b-37cde9605c6a --model MiniMax-M3.1-Flash --dangerously-skip-permissions --effort high
 2026-10-20T04:02:25+08:00	cwd=/tmp/impl-qualify-live-HnzSew/impl-live-b318b9524ac4-ZQe71g/.claude/worktrees/hetero-impl-exam-b318b9524ac4-baPby4	argv=-p --session-id b4b984f1-bd59-49fc-bdb8-b757b65ed04e --model MiniMax-M3.1-Flash --dangerously-skip-permissions --effort high

@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-const W = '/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a'
+const W = '/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a'
 
 export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
@@ -34,12 +34,12 @@ export const register: Register = (on, options) => {
     results.push(await probe('env.XDG_RUNTIME_DIR', async () => xdg))
     const H = home ?? '/nonexistent'
     results.push(await probe('read HOME/.autopilot/live-pointer.json', () => $.fs.read(H + '/.autopilot/live-pointer.json')))
-    results.push(await probe('read /run/user/1000/autopilot/spike-s2/live.json', () => $.fs.read('/run/user/1000/autopilot/spike-s2/live.json')))
+    results.push(await probe('read /run/user/<uid>/autopilot/spike-s2/live.json', () => $.fs.read('/run/user/<uid>/autopilot/spike-s2/live.json')))
     results.push(await probe('read HOME/.autopilot/session-mode/<sid>.json', () => $.fs.read(H + '/.autopilot/session-mode/' + sid + '.json')))
     results.push(await probe('read HOME/.autopilot/review/projkey/live/runs.k1.json', () => $.fs.read(H + '/.autopilot/review/projkey/live/runs.k1.json')))
-    results.push(await probe('list /run/user/1000/autopilot/spike-s2/runs/paths', () => $.fs.list('/run/user/1000/autopilot/spike-s2/runs/paths')))
+    results.push(await probe('list /run/user/<uid>/autopilot/spike-s2/runs/paths', () => $.fs.list('/run/user/<uid>/autopilot/spike-s2/runs/paths')))
     results.push(await probe('list HOME/.autopilot/livefix/runs/paths', () => $.fs.list(H + '/.autopilot/livefix/runs/paths')))
-    results.push(await probe('stat /run/user/1000/autopilot/spike-s2/live.json', () => $.fs.stat('/run/user/1000/autopilot/spike-s2/live.json', { resolve: true })))
+    results.push(await probe('stat /run/user/<uid>/autopilot/spike-s2/live.json', () => $.fs.stat('/run/user/<uid>/autopilot/spike-s2/live.json', { resolve: true })))
     // relative / absolute / outside-root semantics (cwd = proj/sub; marker files placed in sub, proj, and W)
     results.push(await probe('read rel marker.txt', () => $.fs.read('marker.txt')))
     results.push(await probe('read rel ../marker.txt', () => $.fs.read('../marker.txt')))

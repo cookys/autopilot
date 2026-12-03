@@ -1,6 +1,6 @@
 import json, glob, os, shutil, sys
 REG = os.path.expanduser('~/projects/llm-playground/benchmarks/qualification/cookys')
-SP = '/tmp/claude-1000/-home-cookys-projects-llm-playground'
+SP = '/tmp/claude-<uid>/-home-<user>-projects-llm-playground'
 OUT = sys.argv[1]
 SEATS = {'kimi-code_k3.1-pro': 'k31', 'opencode-go_beam-free': 'beam', 'opencode-go_longcat-2.0': 'longcat'}
 CROSS = ['engine', 'runner', 'role', 'status', 'date', 'corpus_version', 'prompt_config_hash']

@@ -6,11 +6,11 @@
 ⚠ Your login expires in 3 days · run /login to renew                                                          │no review receipt
                                                                                                               │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
 ❯ /autopilot:l6 只做驗證作者這一段（不做實作 campaign、不做 mission prepare/grant）：session-mode set --level │1 件派工無決策紀錄
-l6（不要加 env -u）；照 /home/cookys/projects/autopilot/skills/l6/SKILL.md 凍結 unit contract（參考           │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
-/tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2/unit │a8055f791035b83d1 · — · 11s 前
--verify-sb5.json 的形狀，repo 改成 /home/cookys/projects/gate-sandbox6），dispatch-contract check 要 GO，然後 │open the review page
+l6（不要加 env -u）；照 $HOME/projects/autopilot/skills/l6/SKILL.md 凍結 unit contract（參考           │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
+/tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2/unit │a8055f791035b83d1 · — · 11s 前
+-verify-sb5.json 的形狀，repo 改成 $HOME/projects/gate-sandbox6），dispatch-contract check 要 GO，然後 │open the review page
 dispatch-author --strict-contract（用 Bash 的 run_in_background 背景執行，送出後結束回合等通知）。unit        │snapshot published 2026-10-05T16:35:55.875Z · session cost as of 2026-10-05T16:35:55.875Z
-contract、prompt、產物都放在 /tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde │· host cost as of 2026-10-05T16:35:55.875Z
+contract、prompt、產物都放在 /tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871-874c-e4eccde │· host cost as of 2026-10-05T16:35:55.875Z
 96bac/scratchpad/l5prep2，不要寫進 sandbox。不要 push。                                                       │
                                                                                                               │
   Ran 6 shell commands                                                                                        │

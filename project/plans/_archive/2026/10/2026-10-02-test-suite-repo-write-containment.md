@@ -104,7 +104,7 @@ a scratch write into a real one, silently, and it gets pushed. After this plan:
 | `hooks/tests/lib.sh` | G9 ceiling dirs |
 | `hooks/tests/lib/suite-residue-reap.sh` | G5: `autopilot-test-snapshot.*` is lock-gated residue |
 | `.githooks/pre-commit`, `.githooks/pre-merge-commit` (new), `.githooks/pre-push` | KR4 |
-| `hooks/tests/test-identity-guard.test.sh` (new) | KR3–KR5 + negative control `2537196+cookys@users.noreply.github.com`, `cookys@stranity.com` |
+| `hooks/tests/test-identity-guard.test.sh` (new) | KR3–KR5 + negative control `<email>`, `<email>` |
 | `hooks/tests/test-snapshot.test.sh` (new) | KR1, KR2, G3 opt-out line, G4 (origin neutered, link count 1 on objects and files), G5 exit paths, inversion (c) |
 | `hooks/tests/check-canonical-invariants.test.sh` | P0 fix |
 | the 5 non-`lib.sh` tests | source `lib.sh` |
@@ -124,7 +124,7 @@ Each row: RED = the new case fails at the row's base; NC = negative control that
   `is_test_identity_email`, never restate G2. Second inventory: every git-invoking `*.test.sh` sources `lib.sh`
   (fix the five). Hunt the `/tmp/.git` creator (a `.git` mkdir whose base can be `os.tmpdir()`/`$TMPDIR`); fix
   or record "not reproduced". RED: rule cases + both inventories fail at base. NC: the two owner emails, and
-  `foo@example.community`, are NOT test identities.
+  `<email>`, are NOT test identities.
 - **P2 (S)** `lib/test-snapshot.sh` guard + baseline functions (G6, G7), wired into run.sh with the snapshot
   still off. RED: a child sets `core.foo` in a fixture real repo → fail + restored + key named, value absent from
   output; baseline `user.email t@t` → refuse. NC: a child setting `branch.x.remote` passes; a clean baseline runs.

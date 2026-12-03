@@ -3,14 +3,14 @@
 ▝▜██████▀  Sonnet 5.5 · Claude Max                                    │ Spend  Hygiene
  ▝▝   ▝▝   ~/projects/gate-sandbox                                    │session $— · host $121.53 · ctx 5%
                                                                       │▲ 要你決定 gate-sandbox · 0m
-                                                                      │等你批准：Bash: node /home/cookys/projects/autop…
+                                                                      │等你批准：Bash: node $HOME/projects/autop…
 ❯ /autopilot:l6 在 README 加一行測試字                                │no data · no stage recorded for this session
                                                                       │no data · no unit recorded
 ● 先依 /l6 規則設定 session mode,同時看一下 repo 現況。               │progress  —
                                                                       │phase  —
   Setting L6 session mode and inspecting repo                         │要你決定
-  ⎿  $ node /home/cookys/projects/autopilot/scripts/session-mode.js   │等你批准：Bash: node /home/cookys/projects/autop…
-     set --level l6 --repo-root /home/cookys/projects/gate-sandbox;   │
+  ⎿  $ node $HOME/projects/autopilot/scripts/session-mode.js   │等你批准：Bash: node $HOME/projects/autop…
+     set --level l6 --repo-root $HOME/projects/gate-sandbox;   │
      echo "exit=$?"; ls; git branch --show-current; head -20 README.md│
                                                                       │
 ──────────────────────────────────────────────────────────────────────│
@@ -19,8 +19,8 @@
  auto mode" below                                                     │
  Set L6 session mode and inspect repo                                 │
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
- │ node /home/cookys/projects/autopilot/scripts/session-mode.js set   │
- │ --level l6 --repo-root /home/cookys/projects/gate-sandbox; echo    │
+ │ node $HOME/projects/autopilot/scripts/session-mode.js set   │
+ │ --level l6 --repo-root $HOME/projects/gate-sandbox; echo    │
  │ "exit=$?"; ls; git branch --show-current; head -20 README.md       │
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
  This command requires approval                                       │
@@ -28,9 +28,9 @@
  Do you want to proceed?                                              │
  ❯ 1. Yes                                                             │
    2. Yes, and don't ask again for node                               │
-      /home/cookys/projects/autopilot/scripts/session-mode.js set     │
-      --level l6 --repo-root /home/cookys/projects/gate-sandbox and   │
-      "echo \"exit=$?\"" commands in /home/cookys/projects/gate-sandbo│
+      $HOME/projects/autopilot/scripts/session-mode.js set     │
+      --level l6 --repo-root $HOME/projects/gate-sandbox and   │
+      "echo \"exit=$?\"" commands in $HOME/projects/gate-sandbo│
    3. Yes, and switch to auto mode · auto mode handles these prompts  │
       for you                                                         │
    4. No                                                              │

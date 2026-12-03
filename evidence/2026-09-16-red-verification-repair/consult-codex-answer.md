@@ -18,7 +18,7 @@ VERTICAL_VERIFICATION
   → REPAIRING
 ```
 
-That edge already exists in [implementation-campaign.js](/home/cookys/projects/autopilot/src/engine/implementation-campaign.js:1001). The advisory review remains durable in the controller Work Order: its digest, findings, verdict, and `vertical_failed`-bound input are recorded by the full-diff gate in [campaign-composition.js](/home/cookys/projects/autopilot/src/engine/campaign-composition.js:1901).
+That edge already exists in [implementation-campaign.js]($HOME/projects/autopilot/src/engine/implementation-campaign.js:1001). The advisory review remains durable in the controller Work Order: its digest, findings, verdict, and `vertical_failed`-bound input are recorded by the full-diff gate in [campaign-composition.js]($HOME/projects/autopilot/src/engine/campaign-composition.js:1901).
 
 ### Why not (b)
 
@@ -27,14 +27,14 @@ It gives a red candidate a misleading `REVIEWING → ADJUDICATING` state.
 The concrete failure is false terminalization:
 
 - Without a marker guard, `TERMINAL_READY` accepts the red candidate.
-- Guarding only `TERMINAL_READY` still leaves `TERMINAL_FOLLOW_UP` open; both transitions currently accept any `ADJUDICATING` state in [implementation-campaign.js](/home/cookys/projects/autopilot/src/engine/implementation-campaign.js:1028).
+- Guarding only `TERMINAL_READY` still leaves `TERMINAL_FOLLOW_UP` open; both transitions currently accept any `ADJUDICATING` state in [implementation-campaign.js]($HOME/projects/autopilot/src/engine/implementation-campaign.js:1028).
 - A correct implementation also needs marker initialization, replay compatibility, clearing after repair/green verification, and exact-state/schema changes.
 
 That churn buys campaign-ledger evidence by weakening the meaning of the state machine.
 
 ### Why not (c)
 
-As stated, it does not actually reach repair. `mutate('vertical_repair')` independently calls `requireFullDiffBeforeRepair` in [campaign-composition.js](/home/cookys/projects/autopilot/src/engine/campaign-composition.js:1239), which returns `FULL_DIFF_BARRIER_REQUIRED` when generation N has no barrier ([controller-execution.js](/home/cookys/projects/autopilot/src/engine/controller-execution.js:676)).
+As stated, it does not actually reach repair. `mutate('vertical_repair')` independently calls `requireFullDiffBeforeRepair` in [campaign-composition.js]($HOME/projects/autopilot/src/engine/campaign-composition.js:1239), which returns `FULL_DIFF_BARRIER_REQUIRED` when generation N has no barrier ([controller-execution.js]($HOME/projects/autopilot/src/engine/controller-execution.js:676)).
 
 Removing that second guard would permit blind repair spend. It would also remove the baseline used for same-process remediation comparison, potentially discovering unrelated full-diff defects only after consuming the final repair generation.
 
@@ -46,10 +46,10 @@ No reader requires `REVIEW_COMPLETED(N)` before `REPAIR_AUTHORIZED(N+1)`.
 |---|---|
 | Reducer replay | Explicitly accepts `REPAIR_AUTHORIZED` from `VERTICAL_VERIFICATION`. |
 | Inspect/status | Replays events and reports projected phase; no historical review search. |
-| Resume | `VERTICAL_VERIFICATION` requires a bound Git candidate. Only `ADJUDICATING` resume requires the last artifact to be `product_review` ([campaign-intake.js](/home/cookys/projects/autopilot/src/engine/campaign-intake.js:844), [cli.js](/home/cookys/projects/autopilot/src/campaign/cli.js:879)). |
+| Resume | `VERTICAL_VERIFICATION` requires a bound Git candidate. Only `ADJUDICATING` resume requires the last artifact to be `product_review` ([campaign-intake.js]($HOME/projects/autopilot/src/engine/campaign-intake.js:844), [cli.js]($HOME/projects/autopilot/src/campaign/cli.js:879)). |
 | Terminalization ladder | Uses current state, live lease, and candidate/boundary evidence—not historical review-event presence. |
 | Repair authorization/scope | Uses `fullDiffBarriers`, the controller repair ticket, and supplied repair findings. |
-| `findReusableGate` | Reads only `controller.gate_journal` and exact input digest ([controller-execution.js](/home/cookys/projects/autopilot/src/engine/controller-execution.js:248)). |
+| `findReusableGate` | Reads only `controller.gate_journal` and exact input digest ([controller-execution.js]($HOME/projects/autopilot/src/engine/controller-execution.js:248)). |
 
 The red review does have consumers, just not through the campaign event:
 
@@ -66,7 +66,7 @@ One recovery caveat: failed verification gates are not reusable, while the revie
 
 ### Composition test
 
-Extend the existing R3 case in [implementation-campaign-state.test.sh](/home/cookys/projects/autopilot/hooks/tests/implementation-campaign-state.test.sh:4146).
+Extend the existing R3 case in [implementation-campaign-state.test.sh]($HOME/projects/autopilot/hooks/tests/implementation-campaign-state.test.sh:4146).
 
 Assert:
 
@@ -91,7 +91,7 @@ Use ordered indices rather than comparing the entire trace, since unrelated inst
 
 ### Engine/reducer integration test
 
-Put the live adapter/journal case in [implementation-campaign-routing.test.sh](/home/cookys/projects/autopilot/hooks/tests/implementation-campaign-routing.test.sh).
+Put the live adapter/journal case in [implementation-campaign-routing.test.sh]($HOME/projects/autopilot/hooks/tests/implementation-campaign-routing.test.sh).
 
 Wrap `campaignEventAppender`, recording attempted calls before delegating. Assert:
 
@@ -129,7 +129,7 @@ A full live-engine test may reveal a second, independent failure: vertical repai
 { id: 'vertical-acceptance', claim: 'contract verification did not pass' }
 ```
 
-from [campaign-composition.js](/home/cookys/projects/autopilot/src/engine/campaign-composition.js:2198), but `findingBoundRepairPaths` rejects findings without an explicit allowed path ([autopilot-engine.js](/home/cookys/projects/autopilot/src/engine/autopilot-engine.js:1514)). This rejection is already tested in [implementation-campaign-state.test.sh](/home/cookys/projects/autopilot/hooks/tests/implementation-campaign-state.test.sh:2621).
+from [campaign-composition.js]($HOME/projects/autopilot/src/engine/campaign-composition.js:2198), but `findingBoundRepairPaths` rejects findings without an explicit allowed path ([autopilot-engine.js]($HOME/projects/autopilot/src/engine/autopilot-engine.js:1514)). This rejection is already tested in [implementation-campaign-state.test.sh]($HOME/projects/autopilot/hooks/tests/implementation-campaign-state.test.sh:2621).
 
 Therefore:
 

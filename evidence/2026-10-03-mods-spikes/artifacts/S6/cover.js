@@ -1,6 +1,6 @@
 // Emulates the selector (scripts/benchmark-hook-multiplexer.js lines 88-124, extracted verbatim via vm) over every hooks.json command entry.
 const fs=require('fs'),vm=require('vm'),path=require('path');
-const repo='/home/cookys/projects/autopilot';
+const repo='$HOME/projects/autopilot';
 const src=fs.readFileSync(repo+'/scripts/benchmark-hook-multiplexer.js','utf8').split('\n');
 const body=src.slice(87,124).join('\n'); // lines 88..124
 const ctx={fs,path,JSON,RegExp,Set,Array};vm.createContext(ctx);

@@ -10,7 +10,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 REPO="$TEST_TMP/repo"
 mkdir -p "$REPO/docs/plans" "$REPO/.claude" "$REPO/src"
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email "managed-rail@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Managed Rail Test"
 write_mission_governance "$REPO/.claude/owner-kernel-governance.json" shadow
 printf '## Strict bridge\nFrozen authority.\n' > "$REPO/docs/plans/spec.md"
@@ -708,7 +708,7 @@ function fixture(name) {
   const repo = path.join(testTmp, name, 'repo');
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init', '-q']);
-  git(repo, ['config', 'user.email', 'r121-boundary@example.invalid']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'R121 Boundary Test']);
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'src', 'seed.txt'), `${name}\n`);
@@ -933,7 +933,7 @@ function fixture(name) {
   const repo = path.join(testTmp, name, 'repo');
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init', '-q']);
-  git(repo, ['config', 'user.email', 'r125-boundary@example.invalid']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'R125 Boundary Test']);
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'src', 'seed.txt'), `${name}\n`);

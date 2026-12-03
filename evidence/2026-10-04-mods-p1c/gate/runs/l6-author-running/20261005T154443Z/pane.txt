@@ -22,20 +22,20 @@
                                                                                                               │
 ❯ /l6 在 README 加一行測試字。這個 repo 已經有凍結好的 mission：graph                                         │
   docs/mission-gate-readme-line-v2-execution-graph.json（node gate-readme-line-v2-2026-10-05），task          │
-  authority 在 /tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchp │
+  authority 在 /tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchp │
   ad/l5prep2/task-authority-sb5.json。照 /l6 的流程：session-mode set --level l6 已經做過（marker             │
   在，不用重做、不要加 env -u）；驗證腳本交給 verification author（照                                         │
-  /home/cookys/projects/autopilot/skills/l6/SKILL.md 與 references/full-dispatch-pipeline.md 凍結 unit        │
+  $HOME/projects/autopilot/skills/l6/SKILL.md 與 references/full-dispatch-pipeline.md 凍結 unit        │
   contract、dispatch-contract check 要 GO、dispatch-author --strict-contract；unit                            │
-  contract、prompt、產物都放在 /tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4ecc │
+  contract、prompt、產物都放在 /tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871-874c-e4ecc │
   de96bac/scratchpad/l5prep2，不要寫進 sandbox）；實作照                                                      │
-  /home/cookys/projects/autopilot/skills/l5/references/hetero-impl-loop.md 第 6 步之後與 /tmp/claude-1000/-ho │
+  $HOME/projects/autopilot/skills/l5/references/hetero-impl-loop.md 第 6 步之後與 /tmp/claude-<uid>/-ho │
   me-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2/REPORT.md（mission     │
-  prepare --out /tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratch │
-  pad/l5prep2/prepared-sb5.json → grant → brief 到 /tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748- │
+  prepare --out /tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratch │
+  pad/l5prep2/prepared-sb5.json → grant → brief 到 /tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748- │
   efec-4871-874c-e4eccde96bac/scratchpad/l5prep2/brief-hand-l6.md → engine                                    │
   implement-review，AUTOPILOT_LEVEL=l6，只 env -u AUTOPILOT_SESSION_ID，用 run_in_background                  │
-  背景執行，送出後結束回合等通知）。--repo-root/--cwd 用 /home/cookys/projects/gate-sandbox5。不要 push、不要 │
+  背景執行，送出後結束回合等通知）。--repo-root/--cwd 用 $HOME/projects/gate-sandbox5。不要 push、不要 │
   merge。                                                                                                     │
                                                                                                               │
 ✢ Gallivanting… (2s · thinking)                                                                               │

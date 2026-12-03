@@ -3,7 +3,7 @@
 Plan (archived): `docs/plans/_archive/2026/10/2026-10-02-test-suite-repo-write-containment.md` — G1/G2 artifacts and dispositions beside it.
 
 ## Incident that started it
-Main clone on cookys-aimax395 carried local `user.name=Test User`/`user.email=test@example.com` from 2026-09-04 20:36 (reflog: second merge of `worktree-agent-a0b646e…`, D5-integration pass 2) to 2026-10-02; 632 commits on develop. Vector: `GIT_DIR` exported to hooks in a linked worktree + a test's bare `git config`. v2.36.103 unset the env but its guard trusted the polluted baseline (`c99e2a16` still shipped as Test User). Cleared by hand 2026-10-02 with operator approval.
+Main clone on <host> carried local `user.name=Test User`/`user.email=test@example.com` from 2026-09-04 20:36 (reflog: second merge of `worktree-agent-a0b646e…`, D5-integration pass 2) to 2026-10-02; 632 commits on develop. Vector: `GIT_DIR` exported to hooks in a linked worktree + a test's bare `git config`. v2.36.103 unset the env but its guard trusted the polluted baseline (`c99e2a16` still shipped as Test User). Cleared by hand 2026-10-02 with operator approval.
 
 ## Probes (depth-0)
 - bwrap read-only `.git`: works one level, but `kernel.apparmor_restrict_unprivileged_userns=1` forbids nested bwrap, and 10 suites + the reviewer sandbox use bwrap → kernel isolation rejected; pivot to a disposable snapshot.

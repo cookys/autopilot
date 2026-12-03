@@ -19,7 +19,7 @@ cp -r "$REPO_ROOT/scripts/lib" "$SCR/scripts/lib"
 mkdir -p "$SCR/src"; cp -r "$REPO_ROOT/src/status" "$SCR/src/status"
 git init -q "$SCR"
 git -C "$SCR" add -A
-git -C "$SCR" -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m init
+git -C "$SCR" -c user.email=<email> -c user.name=t commit -q --allow-empty -m init
 chmod +x "$SCR/hooks/tests/run.sh"
 
 # mk_suite <name> <body>: write an executable fake suite into the scratch tree.

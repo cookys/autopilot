@@ -74,7 +74,7 @@ function fx(name = 'plain') {
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(markers, { recursive: true });
   fs.chmodSync(live, 0o700);
-  for (const args of [['init', '-q', '-b', 'develop'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init']]) {
+  for (const args of [['init', '-q', '-b', 'develop'], ['-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'init']]) {
     assert.strictEqual(spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).status, 0);
   }
   const env = {

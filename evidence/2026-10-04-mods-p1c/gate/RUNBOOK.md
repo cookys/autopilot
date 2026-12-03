@@ -6,14 +6,14 @@
 
 ## 0. 準備（做一次）
 
-1. 落地版已經是這台機器的 live plugin（主 checkout `/home/cookys/projects/autopilot` 在 2160351c，Claude Code 透過 dev symlink 載入它），直接開 `claude` 就是新版，不需要 `--plugin-dir`。
+1. 落地版已經是這台機器的 live plugin（主 checkout `$HOME/projects/autopilot` 在 2160351c，Claude Code 透過 dev symlink 載入它），直接開 `claude` 就是新版，不需要 `--plugin-dir`。
 2. 測試 repo 用 `~/projects/gate-sandbox`（已接 autopilot、預設分支 develop、origin 是本機 bare repo `~/projects/gate-sandbox-origin.git`，可以放心改、merge、刪）。**不要拿 autopilot 本身當測試 repo**：它就是正在運作的 plugin。
 3. 用 sonnet 或 opus 時，你要在啟動 `claude` 前設 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`，否則任務清單那一格不會有資料。
 4. 你要開兩個 tmux 視窗：視窗 A 跑 Claude Code，視窗 B 跑下面的 capture 與 check 指令。
 5. 下面的指令都假設你先設好這個變數（路徑換成你的 clone）：
 
 ```bash
-G=/home/cookys/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate
+G=$HOME/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate
 ```
 
 ## 1. 每一格怎麼做
@@ -32,7 +32,7 @@ tmux 的細節（兩個 session 同時開時最容易出錯）：
 - 私人 tmux server（`tmux -L <name>`）和它啟動的 claude 必須在結束時拆掉：在第一個 `new-session` 之前 source `scripts/lib/test-tmux-claude-teardown.sh`，呼叫 `ap_arm_tmux_claude_teardown <name>`（EXIT 時對同一個 `-L` 做 `kill-server`），claude 的 PID 用 `ap_record_claude_pid` 記下並只 kill 那個 PID。不要用 pkill。
 - 第一次在測試 repo 啟動 `claude` 會跳出信任資料夾的對話框，預設選項是「No, exit」：按 Down 再按 Enter 才是信任。
 - 被驅動的 session 裡，Bash 工具會擋掉單獨的前景 `sleep N`。要等就寫成迴圈（`for i in 1 2 3; do echo tick $i; sleep 6; done`），迴圈第一次會問權限，核准即可。
-- 叫 depth-0 派工時，把腳本的絕對路徑一起給它（例如 `/home/cookys/projects/autopilot/scripts/dispatch-hetero.sh`），否則它會自己 `find /` 去找。
+- 叫 depth-0 派工時，把腳本的絕對路徑一起給它（例如 `$HOME/projects/autopilot/scripts/dispatch-hetero.sh`），否則它會自己 `find /` 去找。
 - 這台機器的 ChatGPT 帳號不接受 `--model gpt-5.5-codex`（回 400）。派 codex 時要帶 `--model gpt-6-astra`：`dispatch-hetero.sh` 對非 agy 的 runner 不帶 `--model` 會直接拒絕，而且 codex 是用 `--ignore-user-config` 啟動，`~/.codex/config.toml` 的預設不會生效。
 
 `capture.sh` 只讀、不寫 live 目錄和 marker 目錄；它會自己從 pane 的目錄找到最新的 session marker。找錯時，把 session id 當第三個參數傳進去。

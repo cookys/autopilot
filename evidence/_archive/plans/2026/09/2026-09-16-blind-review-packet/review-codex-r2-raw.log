@@ -481,7 +481,7 @@ index 4ddf4973..cfd63cae 100755
 +# (h4b) an invalid-UTF-8 path that exists only at BASE (deleted in the candidate) also fails closed
 +U8D="$TEST_TMP/utf8-del"
 +git init --object-format=sha1 -q "$U8D"
-+git -C "$U8D" config user.email t@t.example
++git -C "$U8D" config user.email <email>
 +git -C "$U8D" config user.name t
 +printf 'ok\n' > "$U8D/ok.txt"
 +node -e 'require("fs").writeFileSync(Buffer.from(`${process.argv[1]}/gone\xff`, "latin1"), "x\n")' "$U8D"
@@ -513,7 +513,7 @@ index 4ddf4973..cfd63cae 100755
 +# (k) a tracked .gitattributes that is a SYMLINK is restored as a symlink and survives integrity
 +KS="$TEST_TMP/attrlink"
 +git init --object-format=sha1 -q "$KS"
-+git -C "$KS" config user.email t@t.example
++git -C "$KS" config user.email <email>
 +git -C "$KS" config user.name t
 +printf 'a.txt -text\n' > "$KS/attrs.real"
 +ln -s attrs.real "$KS/.gitattributes"

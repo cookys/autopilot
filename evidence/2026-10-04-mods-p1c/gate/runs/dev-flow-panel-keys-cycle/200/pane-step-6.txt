@@ -4,7 +4,7 @@
  ▝▝   ▝▝   ~/projects/gate-sandbox                                                                            │load source · dev
                                                                                                               │  plugin 3.0.0-alpha.1 · source dev · marketplace directory · behind upstream 0
                                                                                                               │  flags stale_cache_dirs
-                                                                                                              │  cache dir /home/cookys/.claude/plugins/cache/autopilot/autopilot/2.36.36 · in use by 1…
+                                                                                                              │  cache dir $HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36 · in use by 1…
                                                                                                               │reapable worktrees · 1
                                                                                                               │  clean-integrated 1
                                                                                                               │

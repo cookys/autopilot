@@ -64,12 +64,12 @@ index 00000000..dece26d5
 +  "schema_version": 1,
 +  "artifact_type": "red_green_polarity_receipt",
 +  "test_command_digest": "11af8e8ab4c7d140148f8417d94bb9d18c9148fd5bcae8efc5d15ec933171dee",
-+  "verify_command_path": "/tmp/claude-1000/-home-cookys-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/rg-p1.sh",
++  "verify_command_path": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/rg-p1.sh",
 +  "verify_command_bytes_sha256": "e605c083c779d3d240bf291d2d5a9cf0a307b2b3db3ffbfb4b2833aa9749afcc",
 +  "verify_command_base_bytes_sha256": "e605c083c779d3d240bf291d2d5a9cf0a307b2b3db3ffbfb4b2833aa9749afcc",
 +  "verify_command_head_bytes_sha256": "e605c083c779d3d240bf291d2d5a9cf0a307b2b3db3ffbfb4b2833aa9749afcc",
 +  "execution_argv": [
-+    "/tmp/claude-1000/-home-cookys-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/rg-p1.sh",
++    "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/rg-p1.sh",
 +    "<detached-worktree>"
 +  ],
 +  "execution_artifacts": [

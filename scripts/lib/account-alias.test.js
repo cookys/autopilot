@@ -67,12 +67,12 @@ test('codex: needs an existing directory', () => {
 
 test('identityKey: same key as identityTier for the same org + e-mail; null when either is empty', () => {
   const h = mk();
-  writeClaudeJson(h, ORG1, 'member@example.invalid');
+  writeClaudeJson(h, ORG1, '<email>');
   const viaTier = A.claudeAccount({ HOME: h });
-  assert.strictEqual(A.identityKey(ORG1, 'member@example.invalid'), viaTier);
+  assert.strictEqual(A.identityKey(ORG1, '<email>'), viaTier);
   assert.match(viaTier, /^acct-[0-9a-f]{8}$/);
-  assert.notStrictEqual(A.identityKey(ORG1, 'other@example.invalid'), viaTier);
+  assert.notStrictEqual(A.identityKey(ORG1, '<email>'), viaTier);
   assert.strictEqual(A.identityKey(ORG1, ''), null);
-  assert.strictEqual(A.identityKey('', 'member@example.invalid'), null);
+  assert.strictEqual(A.identityKey('', '<email>'), null);
   assert.strictEqual(A.identityKey(undefined, undefined), null);
 });

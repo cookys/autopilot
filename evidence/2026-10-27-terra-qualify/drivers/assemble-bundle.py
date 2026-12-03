@@ -1,6 +1,6 @@
 import json, glob, os, shutil, sys
 REG = os.path.expanduser('~/projects/llm-playground/benchmarks/qualification/cookys')
-SP = '/tmp/claude-1000/-home-cookys-projects-llm-playground'
+SP = '/tmp/claude-<uid>/-home-<user>-projects-llm-playground'
 OUT = sys.argv[1]
 SEATS = {'gpt-6.1-terra': 'terra'}
 CROSS = ['engine', 'runner', 'role', 'status', 'date', 'corpus_version', 'prompt_config_hash']

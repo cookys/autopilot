@@ -57,7 +57,7 @@ opt-out-receipt-with-a-non-existent-config-path-hashes-the-empty-buffer.md	A	het
 peer-addressing-md-says-message-rows-live-forever-a-spec-says-7-days.md	A	references/peer-addressing.md no longer carries the persistence claim (grep persist/forever/indefinite empty)
 peer-reported-308-8f-an-agy-hand-commits-to-the-main-checkout-from-inside-its-wo.md	A	scripts/dispatch-hetero.sh:3909-3915 and scripts/dispatch-explore.sh:199-201 pass --new-project to agy
 peer-reported-308-dogfood-acceptance-records-no-accepted-sha-so-containment-cann.md	A	scripts/record-integration.js, check-inputs-landed.js, repo-residue-sweep.js exist; resolve-review-loop.sh:830-860 now prints reasons
-peer-reported-7840hs-unverified-locally-four-dispatch-layer-defects-three-of-the.md	A	CHANGELOG v2.36.33 sections (1)-(4) all shipped
+<host>.md	A	CHANGELOG v2.36.33 sections (1)-(4) all shipped
 peer-reported-chatgpt-tunnel-host-via-cuda-a-non-claude-foreman-rail-and-two-con.md	A	CHANGELOG v2.36.32/34/45: (A) qc-panel out dir, (B) wait-dispatch-results.js, (D) wrapper subject, (E) check-hands-commit, foreman rail
 peer-reported-cuda-for-revival-3d-a-backlog-entry-has-no-schema-no-di-and-no-mec.md	A	file says Phases 1-3 shipped v2.36.38, migration v2.36.39; scripts/check-backlog-entries.js
 peer-reported-openclaw-an-active-l5-marker-deadlocks-the-bounded-campaign-l5-its.md	C	main claim shipped v2.36.28; side effects (a) rejection says released but state keeps live_lease and (b) verify_cmd PATH classification: only mention at HEAD is docs/plans/2026-09-12-integration-ledger-and-marker-gates.md:118 non-goal "Logged"; no BACKLOG row

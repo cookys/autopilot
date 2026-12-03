@@ -2,7 +2,7 @@
   "schema": "autopilot.runs-live/1",
   "scope": {
     "project_key": "51de403da82a23f0",
-    "repo_identity": "git-common-dir:/home/cookys/projects/gate-sandbox/.git",
+    "repo_identity": "git-common-dir:$HOME/projects/gate-sandbox/.git",
     "root_run_id": "job-1791186062-55b7eca3"
   },
   "published_at": "2026-10-05T07:51:44.652Z",
@@ -28,7 +28,7 @@
       "elapsed_s": 6,
       "rc": null,
       "final_status": "question_suspected",
-      "project": "git-common-dir:/home/cookys/projects/gate-sandbox/.git",
+      "project": "git-common-dir:$HOME/projects/gate-sandbox/.git",
       "stall": null,
       "alive": null,
       "source": {
@@ -58,7 +58,7 @@
       "elapsed_s": 9,
       "rc": null,
       "final_status": null,
-      "project": "git-common-dir:/home/cookys/projects/gate-sandbox/.git",
+      "project": "git-common-dir:$HOME/projects/gate-sandbox/.git",
       "source": {
         "manifest": "/tmp/autopilot-dispatch-runs/hetero-1791186695-906856-efe5.manifest.json",
         "status_probe": "dispatch-status.js --run hetero-1791186695-906856-efe5 --stall-secs 180",

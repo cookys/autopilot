@@ -9,7 +9,7 @@ FINDINGS:
 Reading prompt from stdin...
 OpenAI Codex v0.154.0
 --------
-workdir: /home/cookys/projects/autopilot
+workdir: $HOME/projects/autopilot
 model: gpt-5.6-sol
 provider: openai
 approval: never
@@ -276,7 +276,7 @@ index 9a99956f..36c25863 100644
  ### Managed rail (cuda P1): GLM tautological no_finding_proof stops full_diff_review; final panel seat transport_failed
 -- **Status**: fired 2026-09-16
 +- **Status**: shipped v2.36.58 2026-09-16
- - **Trigger**: cuda P1 (fleet-comms): r2 GLM no_verdict (tautological no_finding_proof) stopped the campaign; r3 `final_panel_seat_transport_failed`; aimax395 campaign C 2026-09-16: codex seat transport_failed, panel 2/3
+ - **Trigger**: cuda P1 (fleet-comms): r2 GLM no_verdict (tautological no_finding_proof) stopped the campaign; r3 `final_panel_seat_transport_failed`; <host> campaign C 2026-09-16: codex seat transport_failed, panel 2/3
  - **Effort**: Fix
  - **Source**: `cuda` via hangar-bridge 2026-09-16, msg `msg_01M2KKK4FVS88RA6DDAR2MN3GB`
  - **Pointer**: docs/projects/ongoing-maintenance/HANDOFF.md
@@ -435,7 +435,7 @@ index 5900b8df..ec7da432 100755
 +BLIND_SBX="$TEST_TMP/blind-incompat-repo"
 +mkdir -p "$BLIND_SBX/.claude" "$BLIND_SBX/src"
 +git -C "$BLIND_SBX" init -q
-+git -C "$BLIND_SBX" config user.email "blind-incompat@example.invalid"
++git -C "$BLIND_SBX" config user.email "<email>"
 +git -C "$BLIND_SBX" config user.name "Blind Incompat Test"
 +write_mission_governance "$BLIND_SBX/.claude/owner-kernel-governance.json" shadow
 +printf 'base\n' > "$BLIND_SBX/src/value.txt"

@@ -5,7 +5,7 @@ Engine: sonnet
 Authorized by depth-0. You are a hand: make ONE commit on your own branch. Speed only — never weaken, drop, or merge away an assertion.
 
 ## Where
-- Clone `C=/tmp/claude-1000/-home-cookys-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/trwc/clone`. Never touch `/home/cookys/projects/autopilot`; never fetch/pull/push in the clone.
+- Clone `C=/tmp/claude-<uid>/-home-<user>-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/trwc/clone`. Never touch `$HOME/projects/autopilot`; never fetch/pull/push in the clone.
 - Create your own worktree: `git -C $C worktree add -q $C/../st-<unit> -b speed/<unit> 1aea60d3` and work only there (1aea60d3 = current release content; it sits on a clone-local shadow commit — never touch `.claude/owner-kernel-governance.json`). Other hands work in sibling worktrees at the same time: touch ONLY your unit's files.
 - Git identity in the clone is real (cookys). Never set a test identity; never `--no-verify`.
 

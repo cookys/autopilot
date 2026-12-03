@@ -4,7 +4,7 @@
   Cursor Agent can execute code and access files in this directory.
   Do you trust the contents of this directory?
 
-    /home/cookys/projects/autopilot
+    $HOME/projects/autopilot
 
   To proceed, you can either:
     • Run 'agent' interactively to decide

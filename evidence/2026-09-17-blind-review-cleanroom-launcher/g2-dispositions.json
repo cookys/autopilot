@@ -43,7 +43,7 @@
    "fingerprint": "23915549a0594a58d3ad4fb6f6217cd3ae87e9b52b360b084c4b32ddd7714860",
    "disposition": "accepted_nonblocking",
    "candidate_blocker": false,
-   "rationale": "Accepted: the host credential path is a literal resolved on the host before launch; /home/review/.codex/auth.json readable is the positive control (\u00a71.5(a), \u00a74 boundary)."
+   "rationale": "Accepted: the host credential path is a literal resolved on the host before launch; $HOME/.codex/auth.json readable is the positive control (\u00a71.5(a), \u00a74 boundary)."
   },
   {
    "fingerprint": "d77bad84dc4fe4ada5042ba7fcbfeaeb0bc66f90d0cac4580f393da7d95a7268",

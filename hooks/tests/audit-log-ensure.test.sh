@@ -27,7 +27,7 @@ cleanup_ale() {
 trap 'cleanup_ale; cleanup_test_tmp' EXIT
 for r in "$REPO" "$PLAIN"; do
   git -C "$r" init -q
-  git -C "$r" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+  git -C "$r" -c user.name=t -c user.email=<email> commit -q --allow-empty -m init
 done
 mkdir -p "$REPO/.claude"; printf '# dispatch\n' > "$REPO/.claude/dispatch-config.md" # onboarded; $PLAIN is a git repo with no config
 KEY="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).project_key)' "$REPO_ROOT/src/status/project-key.js")"

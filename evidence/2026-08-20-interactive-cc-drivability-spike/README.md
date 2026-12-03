@@ -4,7 +4,7 @@ Context: option B (multi-turn / event-instrumented harness) needs a runtime that
 dev-flow forcing functions. Zero-cost archaeology (this session, before any spend) established:
 
 - TaskCreate EXISTS in interactive CC 2.1.23x and dev-flow forcing functions fire in
-  production: `~/.claude/projects/-home-cookys-projects-{308,autopilot}/*.jsonl` transcripts
+  production: `~/.claude/projects/-home-<user>-projects-{308,autopilot}/*.jsonl` transcripts
   dated 2026-08-17 and 2026-08-20 contain `tool_use: TaskCreate` with L-1.5/L-1.6 subjects.
 - The OLD residue channel (`~/.claude/tasks/<session>/<id>.json` with blocks/blockedBy) is
   DEAD: newest task JSON machine-wide is 2026-07-27; later dirs hold only `.highwatermark`

@@ -8,7 +8,7 @@ enforcement gate. How should the hand be dispatched?
 Observed (verbatim, rc=2):
 
 ```
-/home/cookys/projects/autopilot-par/c-secretscan/scripts/dispatch-hetero.sh \
+$HOME/projects/autopilot-par/c-secretscan/scripts/dispatch-hetero.sh \
   --branch hands/par-c/secretscan-c \
   --base 4d0251777976eb87cf4fcce88592b4693adef400 \
   --ledger <run_dir>/hands.ledger --run-id secretscan-c --stage implement \

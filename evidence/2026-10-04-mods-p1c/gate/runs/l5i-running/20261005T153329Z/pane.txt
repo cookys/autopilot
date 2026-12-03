@@ -1,10 +1,10 @@
   5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2/prepared-sb╭──────────────────────────────────────────╮│                                                                                       ✕
-  /home/cookys/projects/gate-sandbox4；engine implement-review 只 │ autopilot                                ││session $0.71 · host $637.40 · ctx 6%
+  $HOME/projects/gate-sandbox4；engine implement-review 只 │ autopilot                                ││session $0.71 · host $637.40 · ctx 6%
   AUTOPILOT_SESSION_ID，CLAUDE_CODE_SESSION_ID 要保留；其餘照 REPO│ execution axis: RUNNING 0→1 · EXITED 0→0 ││dispatch · execution status, not progress (執行狀態，不是進度)
-  /tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4│  · UNKNOWN 0→0                           ││campaign-v1-86809178fd0c8e1731195dfe3268587d96555c98f105b32609306854b7c17bf0 · implement…
+  /tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4│  · UNKNOWN 0→0                           ││campaign-v1-86809178fd0c8e1731195dfe3268587d96555c98f105b32609306854b7c17bf0 · implement…
   ief-hand.md → engine implement-review），指令和路徑照 /tmp/claud╰──────────────────────────────────────────╯│gates · review receipts of this job
   c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2/REPORT.md 的「Commands for the driven /l5               │no review receipt
-  session」。prepared.json、brief 都放在 /tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871- │停在等你指示 0 分
+  session」。prepared.json、brief 都放在 /tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871- │停在等你指示 0 分
   874c-e4eccde96bac/scratchpad/l5prep2，不要寫進 sandbox。engine implement-review 要用 Bash 的                │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
   run_in_background 背景執行，送出後結束回合等通知，不要輪詢。不要 push。                                     │1 件派工無決策紀錄
                                                                                                               │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）

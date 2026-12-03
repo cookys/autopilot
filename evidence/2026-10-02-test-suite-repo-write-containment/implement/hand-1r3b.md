@@ -26,11 +26,11 @@ Plan: docs/plans/2026-10-02-test-suite-repo-write-containment.md (frozen). You i
   `is_test_identity_email`, never restate G2. Second inventory: every git-invoking `*.test.sh` sources `lib.sh`
   (fix the five). Hunt the `/tmp/.git` creator (a `.git` mkdir whose base can be `os.tmpdir()`/`$TMPDIR`); fix
   or record "not reproduced". RED: rule cases + both inventories fail at base. NC: the two owner emails, and
-  `foo@example.community`, are NOT test identities.
+  `<email>`, are NOT test identities.
 
 ## Product
 
-Repair pass on top of the head of hands/trwc/1-r3 (add ONE new commit). One MUST-FIX finding: the previous commit added owner@stranity.com to the declared control list CONTROL_EMAILS in hooks/tests/test-identity-guard.test.sh, a third real-domain address beyond the declared set. The control list must stay exactly the declared set (the two owner emails and foo@example.community). The literal is used by hooks/tests/test-snapshot.test.sh (about fifteen git config --local user.email lines for fixture repos) because those fixture repos need a NON-test identity so the baseline check does not refuse them; rewriting to example.invalid would make that check refuse them, which is wrong. Fix: remove owner@stranity.com from the control list, and in hooks/tests/test-snapshot.test.sh replace every occurrence of owner@stranity.com with the already-declared control address cookys@stranity.com (a plain textual replace of that one literal; change nothing else in that file). Search hooks/tests and scripts for any other occurrence of owner@stranity.com and replace it the same way. Never weaken an assertion.
+Repair pass on top of the head of hands/trwc/1-r3 (add ONE new commit). One MUST-FIX finding: the previous commit added <email> to the declared control list CONTROL_EMAILS in hooks/tests/test-identity-guard.test.sh, a third real-domain address beyond the declared set. The control list must stay exactly the declared set (the two owner emails and <email>). The literal is used by hooks/tests/test-snapshot.test.sh (about fifteen git config --local user.email lines for fixture repos) because those fixture repos need a NON-test identity so the baseline check does not refuse them; rewriting to example.invalid would make that check refuse them, which is wrong. Fix: remove <email> from the control list, and in hooks/tests/test-snapshot.test.sh replace every occurrence of <email> with the already-declared control address <email> (a plain textual replace of that one literal; change nothing else in that file). Search hooks/tests and scripts for any other occurrence of <email> and replace it the same way. Never weaken an assertion.
 
 ## Tests (RED-first)
 
@@ -42,7 +42,7 @@ Run, with AUTOPILOT_SESSION_ID unset, stdin from /dev/null and one at a time: ba
 
 ## Allowed files
 
-hooks/tests/test-identity-guard.test.sh and hooks/tests/test-snapshot.test.sh (and any other file where the literal owner@stranity.com occurs).
+hooks/tests/test-identity-guard.test.sh and hooks/tests/test-snapshot.test.sh (and any other file where the literal <email> occurs).
 
 Commit ONE commit; touch no other file; run every Verify command in the foreground before committing.
 

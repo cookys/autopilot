@@ -2,8 +2,8 @@ Engine: sonnet
 
 # Closeout foreman — v2.36.101 (dispatch-hetero wall-timeout watchdog): evidence, doc-sync, lesson, HANDOFF (no version bump)
 
-Repo `/home/cookys/projects/autopilot`, develop HEAD `27b2e583` (clean). Nothing else runs here, so commit here.
-`H=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog`.
+Repo `$HOME/projects/autopilot`, develop HEAD `27b2e583` (clean). Nothing else runs here, so commit here.
+`H=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog`.
 Stay under ~40 tool calls. Explicit Bash timeouts; keep long commands in the foreground; never wait on a background monitor.
 Prefix suites/rails with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix `< /dev/null`.
 If a subagent tool refuses to write a file this brief requires, write it with a Bash heredoc instead.

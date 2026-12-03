@@ -5,7 +5,7 @@
   "candidate_ref": "HEAD",
   "base_sha": "8932a8e49c50aafc8fc47ca02287c064667b6fc4",
   "candidate_sha": "3e0ae78965ea07b93beac24854495e4bc3dfe284",
-  "fixtures_path": "../../../../tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-b/s6/fixtures.json",
+  "fixtures_path": "../../../../tmp/claude-1000/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-b/s6/fixtures.json",
   "fixtures_sha256": "16a74fe5bb696433d5457bdf3200eca72755ad3df3c94b72926a951d32639318",
   "warmups": 0,
   "repetitions": 1,

@@ -13,8 +13,8 @@
 
 ● Running 1 shell command…
   ⎿  $ git branch --show-current && ls
-     /home/cookys/projects/autopilot/skills/dev-flow/scripts 2>/dev/null | head;
-     ls /home/cookys/projects/autopilot/scripts 2>/dev/null | grep -E
+     $HOME/projects/autopilot/skills/dev-flow/scripts 2>/dev/null | head;
+     ls $HOME/projects/autopilot/scripts 2>/dev/null | grep -E
      "session-mode|stage-"
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -24,14 +24,14 @@
  Run shell command
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  │ git branch --show-current && ls
- │ /home/cookys/projects/autopilot/skills/dev-flow/scripts 2>/dev/null | head;
- │ ls /home/cookys/projects/autopilot/scripts 2>/dev/null | grep -E
+ │ $HOME/projects/autopilot/skills/dev-flow/scripts 2>/dev/null | head;
+ │ ls $HOME/projects/autopilot/scripts 2>/dev/null | grep -E
  │ "session-mode|stage-"
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  Do you want to proceed?
  ❯ 1. Yes
-   2. Yes, allow reading from /home/cookys/projects/autopilot/skills/dev-flow
-      and /home/cookys/projects/autopilot/scripts from this project
+   2. Yes, allow reading from $HOME/projects/autopilot/skills/dev-flow
+      and $HOME/projects/autopilot/scripts from this project
    3. Yes, and switch to auto mode · auto mode handles these prompts for you
    4. No
 

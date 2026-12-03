@@ -712,7 +712,7 @@ done
 SBX="$TEST_TMP/resume-repo"
 mkdir -p "$SBX/.claude" "$SBX/src"
 git -C "$SBX" init -q
-git -C "$SBX" config user.email "campaign-p3@example.invalid"
+git -C "$SBX" config user.email "<email>"
 git -C "$SBX" config user.name "Campaign P3 Test"
 write_mission_governance "$SBX/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$SBX/src/value.txt"
@@ -1408,7 +1408,7 @@ assert_not_contains "$STATUS_OUT" '"can_close"' \
 DISP_SBX="$TEST_TMP/disp-resume-repo"
 mkdir -p "$DISP_SBX/.claude" "$DISP_SBX/src"
 git -C "$DISP_SBX" init -q
-git -C "$DISP_SBX" config user.email "disp-resume@example.invalid"
+git -C "$DISP_SBX" config user.email "<email>"
 git -C "$DISP_SBX" config user.name "Disp Resume Test"
 write_mission_governance "$DISP_SBX/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$DISP_SBX/src/value.txt"
@@ -2269,7 +2269,7 @@ const engine = new AutopilotEngine({
     return control;
   },
   implementationDispatcher() {
-    spawnSync('git', ['-C', worktree, 'config', 'user.email', 'disp@example.invalid'], { stdio: 'ignore' });
+    spawnSync('git', ['-C', worktree, 'config', 'user.email', '<email>'], { stdio: 'ignore' });
     spawnSync('git', ['-C', worktree, 'config', 'user.name', 'disp'], { stdio: 'ignore' });
     const reset = spawnSync('git', ['reset', '--hard', c1], { cwd: worktree, encoding: 'utf8' });
     assert.strictEqual(reset.status, 0, reset.stderr);
@@ -2433,7 +2433,7 @@ const git = (args, cwd = repo) => spawnSync('git', ['-C', cwd, ...args], {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
 });
 git(['init', '-q']);
-git(['config', 'user.email', 'unbound@example.invalid']);
+git(['config', 'user.email', '<email>']);
 git(['config', 'user.name', 'Unbound']);
 const govSrc = path.join(root, '.claude', 'owner-kernel-governance.json');
 const gov = JSON.parse(fs.readFileSync(govSrc, 'utf8'));
@@ -2597,7 +2597,7 @@ done
 RED_PATH_SBX="$TEST_TMP/red-verify-repair-repo"
 mkdir -p "$RED_PATH_SBX/.claude" "$RED_PATH_SBX/src"
 git -C "$RED_PATH_SBX" init -q
-git -C "$RED_PATH_SBX" config user.email "red-path@example.invalid"
+git -C "$RED_PATH_SBX" config user.email "<email>"
 git -C "$RED_PATH_SBX" config user.name "Red Path Test"
 write_mission_governance "$RED_PATH_SBX/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$RED_PATH_SBX/src/value.txt"
@@ -2690,7 +2690,7 @@ function gitC(cwd, args) {
 }
 
 function commitValue(content) {
-  spawnSync('git', ['-C', worktree, 'config', 'user.email', 'red-path@example.invalid'], { stdio: 'ignore' });
+  spawnSync('git', ['-C', worktree, 'config', 'user.email', '<email>'], { stdio: 'ignore' });
   spawnSync('git', ['-C', worktree, 'config', 'user.name', 'red-path'], { stdio: 'ignore' });
   fs.writeFileSync(path.join(worktree, 'src/value.txt'), content);
   spawnSync('git', ['add', 'src/value.txt'], { cwd: worktree, stdio: 'ignore' });
@@ -3289,7 +3289,7 @@ done
 RED_PATH_T5_SBX="$TEST_TMP/red-verify-repair-t5-repo"
 mkdir -p "$RED_PATH_T5_SBX/.claude" "$RED_PATH_T5_SBX/src"
 git -C "$RED_PATH_T5_SBX" init -q
-git -C "$RED_PATH_T5_SBX" config user.email "red-path-t5@example.invalid"
+git -C "$RED_PATH_T5_SBX" config user.email "<email>"
 git -C "$RED_PATH_T5_SBX" config user.name "Red Path T5 Test"
 write_mission_governance "$RED_PATH_T5_SBX/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$RED_PATH_T5_SBX/src/value.txt"
@@ -3344,7 +3344,7 @@ proof_parity_run() {
   sbx="$TEST_TMP/proof-parity-$tag-repo"
   mkdir -p "$sbx/.claude" "$sbx/src"
   git -C "$sbx" init -q
-  git -C "$sbx" config user.email "proof-parity@example.invalid"
+  git -C "$sbx" config user.email "<email>"
   git -C "$sbx" config user.name "Proof Parity Test"
   write_mission_governance "$sbx/.claude/owner-kernel-governance.json" shadow
   printf 'base\n' > "$sbx/src/value.txt"
@@ -3427,7 +3427,7 @@ const sbx = path.join(tmp, 'station-repo');
 fs.mkdirSync(path.join(sbx, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(sbx, 'src'), { recursive: true });
 spawnSync('git', ['-C', sbx, 'init', '-q']);
-spawnSync('git', ['-C', sbx, 'config', 'user.email', 'station@example.invalid']);
+spawnSync('git', ['-C', sbx, 'config', 'user.email', '<email>']);
 spawnSync('git', ['-C', sbx, 'config', 'user.name', 'Station']);
 const gov = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'owner-kernel-governance.json'), 'utf8'));
 gov.mission_convergence = {
@@ -3869,7 +3869,7 @@ assert_contains "$PROOF_ENGINE_OUT" "tautology_blocked_raw_log=true" \
 BLIND_SBX="$TEST_TMP/blind-incompat-repo"
 mkdir -p "$BLIND_SBX/.claude" "$BLIND_SBX/src"
 git -C "$BLIND_SBX" init -q
-git -C "$BLIND_SBX" config user.email "blind-incompat@example.invalid"
+git -C "$BLIND_SBX" config user.email "<email>"
 git -C "$BLIND_SBX" config user.name "Blind Incompat Test"
 write_mission_governance "$BLIND_SBX/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$BLIND_SBX/src/value.txt"
@@ -4425,7 +4425,7 @@ assert_contains "$PROBE_STUB_OUT" "default_cleanroom_probe_stubs=true" \
 ENFORCE_SBX="$TEST_TMP/blind-enforce-repo"
 mkdir -p "$ENFORCE_SBX/.claude"
 git -C "$ENFORCE_SBX" init -q
-git -C "$ENFORCE_SBX" config user.email "e@example.invalid"
+git -C "$ENFORCE_SBX" config user.email "<email>"
 git -C "$ENFORCE_SBX" config user.name "E"
 write_mission_governance "$ENFORCE_SBX/.claude/owner-kernel-governance.json" enforce
 printf 'x\n' > "$ENFORCE_SBX/README"

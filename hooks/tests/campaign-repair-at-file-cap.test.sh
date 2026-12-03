@@ -131,7 +131,7 @@ function reviewingFixture(name, { usageFiles = null, churnFull = false } = {}) {
   const repo = path.join(testTmp, name, 'repo');
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   git(repo, ['init', '-q']);
-  git(repo, ['config', 'user.email', 'reviewing-resume@example.invalid']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'Reviewing Resume']);
   fs.writeFileSync(path.join(repo, 'src', 'seed.txt'), `${name}\n`);
   fs.writeFileSync(path.join(repo, 'fixture.js'), 'process.exit(0);\n');
@@ -621,7 +621,7 @@ assert_contains "$OUT" "d_no_strict_dispatch=0" "no advisory when the contract c
 ADV_REPO="$TEST_TMP/adv-repo"
 mkdir -p "$ADV_REPO/docs/plans" "$ADV_REPO/.claude"
 git -C "$ADV_REPO" init -q -b main
-git -C "$ADV_REPO" config user.email "advisory@example.invalid"
+git -C "$ADV_REPO" config user.email "<email>"
 git -C "$ADV_REPO" config user.name "Advisory Test"
 write_mission_governance "$ADV_REPO/.claude/owner-kernel-governance.json" shadow
 printf '## Strict bridge\nx\n' > "$ADV_REPO/docs/plans/spec.md"

@@ -3,7 +3,7 @@ Verdict: yes — the launch recipe `setsid nohup flock -n LOCK node STUB` (from 
 ## Setup
 - `scripts/lib/live-state-dir.js` honours `AUTOPILOT_LIVE_DIR` (first candidate, "override"; accepted only if tmpfs/ramfs — see its header). The stub reads $AUTOPILOT_LIVE_DIR directly; the tmpfs check was NOT exercised (fixture is under /tmp which is ext4 on this host).
 - Files (artifacts/S5/): stub-watcher.js (writes $LIVE/runs/spikeproj.json {writer_pid, at} every 2 s, atomic rename), launch.js (the launcher: `spawn('setsid',['nohup','flock','-n',LOCK,'node',STUB,'spikeproj'],{detached:true,stdio:'ignore'}).unref()`, prints wrapper pid and exits), holder.sh (finds lock holders: inode from `stat`, matches /proc/locks, then scans /proc/<pid>/fd for that file), run-s5b.sh (the 5-step proof), inner-launch.sh + run-child.sh (in-claude case).
-- Tools: /usr/bin/setsid, nohup, flock; node v24.16.0. Run: `/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/run-s5b.sh`.
+- Tools: /usr/bin/setsid, nohup, flock; node v24.16.0. Run: `/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/run-s5b.sh`.
 
 ## Raw output of the 5-step proof (artifacts/S5/s5b-direct.txt, verbatim)
 ```
@@ -62,7 +62,7 @@ and 25 s later still ticking (`at 15:21:09.479Z`, `ps`: pid 654873 ppid 654872 s
 CC sandbox: the child's settings were the defaults of a fresh CLAUDE_CONFIG_DIR; nothing in the debug log mentions a sandbox and setsid/flock ran without error, so there was no blocking — but that says nothing about a user who has CC's sandbox enabled (not tested).
 
 ## Cleanup
-All started processes killed by PID (none remain: `ps -eo pid,cmd | grep "[n]ode .*stub-watcher"` -> 0). $WORK/s5/project.lock and live fixture remain under $WORK only. /run/user/1000/autopilot/spike-s2 removed.
+All started processes killed by PID (none remain: `ps -eo pid,cmd | grep "[n]ode .*stub-watcher"` -> 0). $WORK/s5/project.lock and live fixture remain under $WORK only. /run/user/<uid>/autopilot/spike-s2 removed.
 
 ## Does NOT prove
 - The real `session-mode.js set` / project watcher (do not exist yet); only a stub with the same launch shape.

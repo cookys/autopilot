@@ -2,16 +2,16 @@ Engine: sonnet
 
 # Landing foreman — w112 (4 rows, 9 hand commits)
 
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad`, `RUN=$B/run2-land` (create it). Depth-0 accepted every row after checking it in git.
-Do NOT work in `/home/cookys/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad`, `RUN=$B/run2-land` (create it). Depth-0 accepted every row after checking it in git.
+Do NOT work in `$HOME/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $B/land2 && cd $B/land2 && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/v2.36.112 origin/develop && git config core.hooksPath .githooks && git config user.name cookys && git config user.email 2537196+cookys@users.noreply.github.com && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q $HOME/projects/autopilot $B/land2 && cd $B/land2 && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/v2.36.112 origin/develop && git config core.hooksPath .githooks && git config user.name cookys && git config user.email <email> && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 
 **`git config core.hooksPath .githooks` must run in this same setup line, before any pick or commit.** A landing clone without it never runs the pre-push qc-gate, and a release can ship with a broken trailer unnoticed (this happened once — see the skill's Rules learned).
 
-**Author email is the GitHub noreply address `2537196+cookys@users.noreply.github.com` (name `cookys`)**: GitHub's email-privacy setting rejects a push authored as the gmail address (the v2.36.111 landing had to rewrite 10 commits). Never a test identity, never `--no-verify`.
+**Author email is the GitHub noreply address `<email>` (name `cookys`)**: GitHub's email-privacy setting rejects a push authored as the gmail address (the v2.36.111 landing had to rewrite 10 commits). Never a test identity, never `--no-verify`.
 
 Cherry-pick in order: c90e7d87, 6996617d (E); 1a19afd3, 74452fec, 2623c044 (F); bf81332c, f1b8985e, 7f087a2f (G); 62aa00f8 (H) — branches hands/w112/{E,F,G,H} in the unit remote.
 NEVER pick `(none — no shadow commit in this bundle)` (PARALLEL-RUN LOCAL ONLY shadow). After every pick, `grep enforcement_mode .claude/owner-kernel-governance.json` must still show `enforce`.

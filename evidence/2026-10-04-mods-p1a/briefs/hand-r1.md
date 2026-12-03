@@ -1,5 +1,5 @@
 # Row R1 — manifest `repo_identity` from a shared shell function
-Worktree: /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r1  Branch: p1a/r1  Base: 532930ed
+Worktree: /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r1  Branch: p1a/r1  Base: 532930ed
 Plan text: §4 P1a bullet "manifest 加 `repo_identity`（G1 R2）" and §3 file-map row 1. Implement exactly that.
 
 Product: new `scripts/lib/repo-identity.sh` providing `repo_identity_of <dir>` — bit-identical to

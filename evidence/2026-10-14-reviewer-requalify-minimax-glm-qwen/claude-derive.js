@@ -8,7 +8,7 @@
 // owner + consult/discuss containment + claude-specific surfaces have NO precedent: flagged invented=true.
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const [model, effort, rootArg] = process.argv.slice(2);
-const REPO = rootArg || '/home/cookys/projects/autopilot/.claude/worktrees/agent-a16d390b66014e3cf';
+const REPO = rootArg || '$HOME/projects/autopilot/.claude/worktrees/agent-a16d390b66014e3cf';
 const HERE = __dirname;
 const { canonicalJson } = require(path.join(REPO, 'src/engine/owner-kernel/canonical.js'));
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');

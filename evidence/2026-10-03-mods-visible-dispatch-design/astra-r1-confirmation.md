@@ -2,7 +2,7 @@
 
 日期：2026-10-03
 審查者：astra（owner 指定 GPT-6-Astra / xhigh）
-R1：/tmp/claude-1000/-home-cookys-projects-autopilot/b6a5e0d8-0ed5-452c-851f-829091022bc1/scratchpad/plan-2026-10-03-mods-visible-dispatch.r1.md
+R1：/tmp/claude-<uid>/-home-<user>-projects-autopilot/b6a5e0d8-0ed5-452c-851f-829091022bc1/scratchpad/plan-2026-10-03-mods-visible-dispatch.r1.md
 SHA256：e5192f1e69620bfc67a0501ac23c31588431d4aab5dc8e0c9fe2f4ca4e468537
 對照：/tmp/autopilot-astra-mods-r0-review.3wlEQg/review.md
 

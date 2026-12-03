@@ -5,7 +5,7 @@ Read `w-common.md` first (paths, isolation, suite discipline, commit rules). Thi
 ## Goal
 One branch `w/int` in the clone, worktree `$P/wt-int`, based on `refs/remotes/main/develop` (local develop, docs-only commits ahead of origin), carrying exactly the 10 accepted P1W commits in this order, conflicts resolved, full suite run once.
 
-Setup (you do it): `cd $P/clone && git fetch -q /home/cookys/projects/autopilot develop:refs/remotes/main/develop && git worktree add -b w/int $P/wt-int refs/remotes/main/develop`, then copy the author identity from `$P/wt-w1a` (`git -C $P/wt-w1a config user.name/user.email`) into the new worktree config.
+Setup (you do it): `cd $P/clone && git fetch -q $HOME/projects/autopilot develop:refs/remotes/main/develop && git worktree add -b w/int $P/wt-int refs/remotes/main/develop`, then copy the author identity from `$P/wt-w1a` (`git -C $P/wt-w1a config user.name/user.email`) into the new worktree config.
 
 ## Cherry-pick list (exact, in order; use `git cherry-pick -x`)
 1. `6e40bcc4` (p1c/r, C3b-R)

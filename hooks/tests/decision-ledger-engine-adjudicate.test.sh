@@ -19,7 +19,7 @@ scenario() {
   local REPO="$T/repo"
   mkdir -p "$REPO/.claude" "$REPO/dist"
   git -C "$REPO" init -q -b develop
-  git -C "$REPO" config user.email "w1h@example.invalid"
+  git -C "$REPO" config user.email "<email>"
   git -C "$REPO" config user.name "W1h Test"
   write_mission_governance "$REPO/.claude/owner-kernel-governance.json" shadow
   printf '.autopilot/\n' > "$REPO/.gitignore"

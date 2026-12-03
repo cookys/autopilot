@@ -3,7 +3,7 @@
 #
 # TWO RECIPE ERRORS were corrected here after sitting 1 died on transport. Both are
 # independently sufficient to fail, and both are present in the recipes that were
-# circulating (the 2026-08-17 dogfood README and the aimax395 dispatch note):
+# circulating (the 2026-08-17 dogfood README and the <host> dispatch note):
 #   1. --remote-provider-cmd MUST be an ABSOLUTE path. The broker runs the provider
 #      command with cwd set to its own temp providerRoot, so a relative
 #      'node scripts/qualification-review-provider.js' cannot resolve.
@@ -38,7 +38,7 @@ exec bash scripts/engine-qualify.sh brain \
   --prompt-config-hash 5feb7076fc7ee775e8adfde08e56cc54bc5d715ea0d36c665a127ac7a7e41a84 \
   --semantic-fingerprint ce16a20ec9d79132886e6c8283f0e880f5782a2530c48d92c168f1e5cd3098f4 \
   --containment-fingerprint cd222ee9ac6d9a9d97dd0e1fd98d4bcf052cd228cab6974248d9d5ffdf8ffa98 \
-  --remote-provider-cmd /tmp/claude-1000/qrp-wrapper.sh \
+  --remote-provider-cmd /tmp/claude-<uid>/qrp-wrapper.sh \
   --remote-provider sglang-flash-next \
   --provider-env QRP_BASE_URL \
   --provider-env QRP_AUTH_TOKEN \

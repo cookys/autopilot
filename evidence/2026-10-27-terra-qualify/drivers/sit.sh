@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "$LANE" = k31 ]; then
   node "$HERE/../../../scripts/lib/kimi-local-stop.js" check || exit $?
 fi
-AP=/home/cookys/projects/autopilot; LP=/home/cookys/projects/llm-playground
+AP=$HOME/projects/autopilot; LP=$HOME/projects/llm-playground
 D="$HERE/out/$LANE-$ROLE"; mkdir -p "$D"; LOG="$D/intake.log"
 case "$LANE" in
   k31)     CELL=kimi/kimi-k3.1-pro-high; MV=kimi-k3.1-pro;;

@@ -3,7 +3,7 @@
 Owner request 2026-09-19 after `/next`: "能排的都依序排下去, ceo mode /l5, foreman = sonnet, impl = grok 4.6 low, 最大平行度, 有問題找 hetero engine 討論後你做主".
 
 ## Topology (what changed from the 2026-09-18 kimi run)
-- Same shape: one `git clone` per unit under `/home/cookys/projects/autopilot-par2/`, one clone-local "PARALLEL-RUN LOCAL ONLY"
+- Same shape: one `git clone` per unit under `$HOME/projects/autopilot-par2/`, one clone-local "PARALLEL-RUN LOCAL ONLY"
   shadow-governance commit per clone (never merged), hands via `dispatch-hetero.sh --runner cursor --model cursor-grok-4.6-low
   --effort low`, review via `dispatch-review.sh --runner claude-native --model claude-fable-5-1 --effort high`, verdict at depth 0 from git,
   hands landed by cherry-pick. Base `da5d9610` (origin/develop at launch).

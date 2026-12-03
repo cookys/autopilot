@@ -2,12 +2,12 @@ Engine: sonnet
 
 # Landing foreman — kimi ELF + file-count invariant (2 rows, 2 hand commits)
 
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/wave`, `RUN=$B/run-land-v109` (create it). Depth-0 accepted every row after checking it in git.
-Do NOT work in `/home/cookys/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/wave`, `RUN=$B/run-land-v109` (create it). Depth-0 accepted every row after checking it in git.
+Do NOT work in `$HOME/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $B/land-v109 && cd $B/land-v109 && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/v109 origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/wave/*:refs/remotes/unit/wave/*'`
+`git clone -q $HOME/projects/autopilot $B/land-v109 && cd $B/land-v109 && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/v109 origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/wave/*:refs/remotes/unit/wave/*'`
 
 **`git config core.hooksPath .githooks` must run in this same setup line, before any pick or commit.** A landing clone without it never runs the pre-push qc-gate, and a release can ship with a broken trailer unnoticed (this happened once — see the skill's Rules learned).
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "artifact_type": "mission_prepare_receipt",
-  "repo_identity": "git-common-dir:/home/cookys/projects/autopilot/.git",
+  "repo_identity": "git-common-dir:$HOME/projects/autopilot/.git",
   "adoption_key": "16c3e9be1a874d3a416530bc79562e4344c18ecc1521132761b95bd54d44cd48",
   "mission_lineage_id": "lineage-v1-16c3e9be1a874d3a416530bc79562e4344c18ecc1521132761b95bd54d44cd48",
   "task_authority_id": "be3f5b62eb3daca5460d945ebf839f43c3841049219de3f87392cc976bb31875",

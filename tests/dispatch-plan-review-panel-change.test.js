@@ -27,7 +27,7 @@ function makeSandbox() {
 
   const git = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', env: { ...process.env, HOME: home } });
   git('init', '-q');
-  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.email', '<email>');
   git('config', 'user.name', 't');
   git('add', '-A');
   git('commit', '-q', '-m', 'init');

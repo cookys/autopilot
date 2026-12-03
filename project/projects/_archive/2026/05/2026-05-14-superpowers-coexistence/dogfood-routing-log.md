@@ -126,7 +126,7 @@ These are documented as deferred verification in plan §7 success criterion foot
 
 **Caveat**: verification log, not regression test.
 
-**disabledSkills patch applied** (`/home/twgs-dev/projects/autopilot/.claude/settings.local.json`, JSON valid, gitignored per `.gitignore:7`):
+**disabledSkills patch applied** (`$HOME/projects/autopilot/.claude/settings.local.json`, JSON valid, gitignored per `.gitignore:7`):
 
 ```json
 {

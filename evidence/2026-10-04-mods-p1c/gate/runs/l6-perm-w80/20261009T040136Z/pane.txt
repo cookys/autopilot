@@ -9,8 +9,8 @@
 ● 先依 /l6 規則設定 session mode,同時看一下 repo 現況。
 
   Setting L6 session mode and inspecting repo
-  ⎿  $ node /home/cookys/projects/autopilot/scripts/session-mode.js set --level
-     l6 --repo-root /home/cookys/projects/gate-sandbox; echo "exit=$?"; ls; git
+  ⎿  $ node $HOME/projects/autopilot/scripts/session-mode.js set --level
+     l6 --repo-root $HOME/projects/gate-sandbox; echo "exit=$?"; ls; git
      branch --show-current; head -20 README.md
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -19,8 +19,8 @@
  below
  Set L6 session mode and inspect repo
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
- │ node /home/cookys/projects/autopilot/scripts/session-mode.js set --level l6
- │ --repo-root /home/cookys/projects/gate-sandbox; echo "exit=$?"; ls; git
+ │ node $HOME/projects/autopilot/scripts/session-mode.js set --level l6
+ │ --repo-root $HOME/projects/gate-sandbox; echo "exit=$?"; ls; git
  │ branch --show-current; head -20 README.md
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  This command requires approval
@@ -28,9 +28,9 @@
  Do you want to proceed?
  ❯ 1. Yes
    2. Yes, and don't ask again for node
-      /home/cookys/projects/autopilot/scripts/session-mode.js set --level l6
-      --repo-root /home/cookys/projects/gate-sandbox and "echo \"exit=$?\""
-      commands in /home/cookys/projects/gate-sandbox
+      $HOME/projects/autopilot/scripts/session-mode.js set --level l6
+      --repo-root $HOME/projects/gate-sandbox and "echo \"exit=$?\""
+      commands in $HOME/projects/gate-sandbox
    3. Yes, and switch to auto mode · auto mode handles these prompts for you
    4. No
 

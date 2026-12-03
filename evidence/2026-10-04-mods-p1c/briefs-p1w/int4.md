@@ -18,5 +18,5 @@ Branch `w/int4`, worktree `$P/wt-int4`, created by depth-0 at `w/int3` (297ab2e0
 Do not change production code in this commit.
 
 ## Verify
-As `int.md`: checks, L1, L2 via `hooks/tests/run.sh` once, long hetero suites one at a time, reds solo then on a clean `w/int3` worktree; plus the mod wrapper run (tsc, `live.test.ts`). After the full run: `ps` shows no `runs --watch` process with an `hh-` live dir, and `ls -d /dev/shm/hh-live-* /tmp/hh-home-* /tmp/hh-repo-*` is not larger than before the run. Real store: `/run/user/1000/autopilot/runs` listing identical before and after.
+As `int.md`: checks, L1, L2 via `hooks/tests/run.sh` once, long hetero suites one at a time, reds solo then on a clean `w/int3` worktree; plus the mod wrapper run (tsc, `live.test.ts`). After the full run: `ps` shows no `runs --watch` process with an `hh-` live dir, and `ls -d /dev/shm/hh-live-* /tmp/hh-home-* /tmp/hh-repo-*` is not larger than before the run. Real store: `/run/user/<uid>/autopilot/runs` listing identical before and after.
 Report `$P/run-w/int4/REPORT.md`. Final message: report path, head SHA, 5-line summary.

@@ -3,7 +3,7 @@
 Reviewer: astra（owner 指定 GPT-6-Astra / xhigh）
 Date: 2026-10-03
 Review type: R0 advisory review，供作者修稿；不是正式 G1/G2 gate receipt。
-Plan: /tmp/claude-1000/-home-cookys-projects-autopilot/b6a5e0d8-0ed5-452c-851f-829091022bc1/scratchpad/plan-2026-10-03-mods-visible-dispatch.md
+Plan: /tmp/claude-<uid>/-home-<user>-projects-autopilot/b6a5e0d8-0ed5-452c-851f-829091022bc1/scratchpad/plan-2026-10-03-mods-visible-dispatch.md
 Plan SHA256: 6f43308d175e79a7ce96c77781095d47c260d64fdee119e83cb0ddee273b7723（163 行）
 Repo HEAD observed: 9ebea9280636b7633e91399fae39cfbf6e53e88a
 

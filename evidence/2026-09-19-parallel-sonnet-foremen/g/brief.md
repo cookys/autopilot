@@ -1,5 +1,5 @@
 # Brief G — unit name for this run: `planreview-g` (repair: `planreview-g-r2`, retry: `planreview-g-retry`)
-clone = /home/cookys/projects/autopilot-par2/g-planreview · base_sha = 15ae809f898104212d14dfb4cce1869c0dc17ed1 (clone HEAD, includes the shadow commit) · run_id = par3-g · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/g/run
+clone = $HOME/projects/autopilot-par2/g-planreview · base_sha = 15ae809f898104212d14dfb4cce1869c0dc17ed1 (clone HEAD, includes the shadow commit) · run_id = par3-g · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/g/run
 
 # Two small rows: a plan-review seat killed by a precondition must record the precondition's reason; the secret-scan suite must not plant key literals
 

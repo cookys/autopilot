@@ -44,7 +44,7 @@ const PLAIN = path.join(tmp, 'repo-plain');
 for (const r of [OPTED, PLAIN]) {
   fs.mkdirSync(r);
   execFileSync('git', ['-C', r, 'init', '-q']);
-  execFileSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init']);
+  execFileSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'init']);
 }
 fs.mkdirSync(path.join(OPTED, '.claude'));
 fs.writeFileSync(path.join(OPTED, '.claude', 'dispatch-config.md'), '# cfg\n');

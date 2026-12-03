@@ -8,8 +8,8 @@
   "mission_claim_base_sha": "1f9c53f4f070b152950a4115660026c4bb4fbede",
   "campaign_id": "campaign-v1-97a4ceae42aa197a24c0cc8dd220fa346d14be7a03dd12f0ff7f865561c9d241",
   "raw_campaign_contract_digest": "87d1a3cea7973c39a956e7e2905c7b4937d6ffb23d8239142da3a5e04966fc92",
-  "contract_path": "/home/cookys/projects/autopilot/.git/autopilot/mission/artifacts/fcca6ea6231e5b68414a3be9075c035a643ee20b121071a91d2a299d8bee02eb/next-touch-debt-retirement/attempt-1/campaign.json",
-  "ledger_path": "/home/cookys/projects/autopilot/.git/autopilot/implementation-campaign.jsonl",
+  "contract_path": "$HOME/projects/autopilot/.git/autopilot/mission/artifacts/fcca6ea6231e5b68414a3be9075c035a643ee20b121071a91d2a299d8bee02eb/next-touch-debt-retirement/attempt-1/campaign.json",
+  "ledger_path": "$HOME/projects/autopilot/.git/autopilot/implementation-campaign.jsonl",
   "generation": 1,
   "generation_nonce_digest": "058705246a9fcaab34a643bb373dc07a5bf258c9c9cef2e0bfde1cdda1f6abd7",
   "event_digests": [

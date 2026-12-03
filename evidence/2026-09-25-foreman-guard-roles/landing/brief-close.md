@@ -2,7 +2,7 @@ Engine: sonnet
 
 # Closeout foreman — v2.36.97 (foreman-guard): small fixes, evidence, doc-sync, HANDOFF (no version bump)
 
-Repo `/home/cookys/projects/autopilot`, develop HEAD `edc0e9cc` (clean). Nothing else runs here, so commit here. `F=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg`.
+Repo `$HOME/projects/autopilot`, develop HEAD `edc0e9cc` (clean). Nothing else runs here, so commit here. `F=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg`.
 Stay under ~40 tool calls. Run long commands in the foreground with an explicit Bash timeout.
 
 1. **Known follow-ups from the landing self-review and the final review (fix them):**

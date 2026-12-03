@@ -51,7 +51,7 @@ three-way. Operator's verdict on worth (cookys, 2026-09-19): **worth it** — �
 - agent-call adapters drift with harness releases (kimi 2.0.1); the paste path should not depend on them.
 
 ## Cost
-aimax395/claude seat: ctx 59,481 · out 4,985 · 9 turns (fleet-cockpit status, before /exit). cuda/claude: not separable — it is
+<host>/claude seat: ctx 59,481 · out 4,985 · 9 turns (fleet-cockpit status, before /exit). cuda/claude: not separable — it is
 the operator's working session. grok: not cockpit-tracked. codex, kimi: died before spending. Moderator: one hangar session,
 ~30 tool calls for the room itself.
 

@@ -50,7 +50,7 @@ const isImplControl = scenario === 'implement_control';
 
 // ---- throwaway repo ----------------------------------------------------------------------------
 spawnSync('git', ['-C', sbx, 'init', '-q']);
-git(sbx, 'config', 'user.email', 'rc@example.invalid');
+git(sbx, 'config', 'user.email', '<email>');
 git(sbx, 'config', 'user.name', 'RC');
 fs.mkdirSync(path.join(sbx, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(sbx, 'src'), { recursive: true });

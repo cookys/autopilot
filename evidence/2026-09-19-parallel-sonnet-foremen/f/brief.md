@@ -1,5 +1,5 @@
 # Brief F — unit name for this run: `suites-f` (repair: `suites-f-r2`, retry: `suites-f-retry`)
-clone = /home/cookys/projects/autopilot-par2/f-suites · base_sha = 4360c58b2303e8ad5b8d4c7cc942c170d7bc0288 (clone HEAD, includes the shadow commit) · run_id = par3-f · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/f/run
+clone = $HOME/projects/autopilot-par2/f-suites · base_sha = 4360c58b2303e8ad5b8d4c7cc942c170d7bc0288 (clone HEAD, includes the shadow commit) · run_id = par3-f · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/f/run
 
 # `provider-readiness-consumer` and `autopilot-cli` suites must be hermetic — they track the host's live review-loop config today
 

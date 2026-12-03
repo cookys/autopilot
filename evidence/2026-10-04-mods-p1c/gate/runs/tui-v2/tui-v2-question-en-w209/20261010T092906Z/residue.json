@@ -16,8 +16,8 @@
       "age_days": 1.19,
       "bytes": 147456,
       "reason": "HEAD is an ancestor of the integration ref",
-      "command": "git -C '/home/cookys/projects/gate-sandbox' worktree remove '/home/cookys/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993'",
-      "path": "/home/cookys/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993"
+      "command": "git -C '$HOME/projects/gate-sandbox' worktree remove '$HOME/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993'",
+      "path": "$HOME/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993"
     }
   ],
   "auto_ran_at": "2026-10-10T04:57:46.160Z",

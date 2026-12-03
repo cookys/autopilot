@@ -11,7 +11,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 REPO="$TEST_TMP/057-repo"
 mkdir -p "$REPO/.claude" "$REPO/assets"
 git -C "$REPO" init -q -b develop
-git -C "$REPO" config user.email 057@example.invalid
+git -C "$REPO" config user.email <email>
 git -C "$REPO" config user.name "ICC 057 Dogfood"
 write_mission_governance "$REPO/.claude/owner-kernel-governance.json" shadow
 printf 'alpha\n' >"$REPO/assets/source.txt"

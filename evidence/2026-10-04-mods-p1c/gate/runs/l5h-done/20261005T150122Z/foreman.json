@@ -2,7 +2,7 @@
   "schema": "autopilot.foreman-activity/1",
   "scope": {
     "project_key": "b117859bc6b398f8",
-    "repo_identity": "git-common-dir:/home/cookys/projects/gate-sandbox3/.git",
+    "repo_identity": "git-common-dir:$HOME/projects/gate-sandbox3/.git",
     "root_run_id": "job-1791212203-645d7584"
   },
   "binding": "session",

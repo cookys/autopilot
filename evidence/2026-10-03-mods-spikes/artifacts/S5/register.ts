@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 const VERSION = 'v3'
 const GEN = 'g' + Math.random().toString(36).slice(2, 8)
-const FILE = '/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-b/out/ticks/' + GEN + '.log'
+const FILE = '/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-b/out/ticks/' + GEN + '.log'
 
 export const register: Register = on => {
   const lines: string[] = []

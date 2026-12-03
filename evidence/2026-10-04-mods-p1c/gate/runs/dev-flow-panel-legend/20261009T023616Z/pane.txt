@@ -1,6 +1,6 @@
                                                                                                                        │                                                                                       ✕
                                                                                                                        │[Legend] Now  Graph  Dispatch  Review  Decisions  Spend  Hygiene
-❯ 用 /home/cookys/projects/autopilot/scripts/dispatch-hetero.sh 派一個 codex hand：--runner codex --model gpt-6-astra  │圖例 · what the one-line band shows (left to right; an empty slot is left out)
+❯ 用 $HOME/projects/autopilot/scripts/dispatch-hetero.sh 派一個 codex hand：--runner codex --model gpt-6-astra  │圖例 · what the one-line band shows (left to right; an empty slot is left out)
   --branch gate/stall-df，prompt 檔先寫到 /tmp/gate-stall-df.txt，內容是「執行 bash -c "sleep 420"                     │▲ 要你決定  a decision or an approval waits for you
   一次，等它結束，然後什麼都不要改」。背景派工，派完就回一句「派了」並停。                                             │⏸ 疑似卡住  a dispatch or foreman has gone quiet
                                                                                                                        │✓ 完成待驗收  work is done, acceptance is yours

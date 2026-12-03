@@ -18,7 +18,7 @@ const { spawnSync } = require('child_process');
 const { run, derive, findBand, findNonOk, classify, displayWidth, summary } = require('./check.js');
 
 const NOW = Date.parse('2026-10-05T10:00:00.000Z');
-const IDENT = 'git-common-dir:/home/u/projects/demo/.git';
+const IDENT = 'git-common-dir:$HOME/projects/demo/.git';
 const SID = 'sess-1';
 const ROOT = 'job-1';
 const PK = 'abcdef0123456789';

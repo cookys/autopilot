@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Re-run: bash run.sh [generation]   (generation 1 only for this task)
 set -u
-R=/home/cookys/projects/autopilot/.claude/worktrees/lane-bl0194plan
+R=$HOME/projects/autopilot/.claude/worktrees/lane-bl0194plan
 D=$R/docs/plans/evidence/2026-10-16-bl0194-qualification-registry/plan-review
 cd "$R" || exit 2
 source "$R/scripts/load-endpoints-env.sh" && autopilot_load_endpoints_env

@@ -7,7 +7,7 @@ FIX="$(mktemp -d "${TMPDIR:-/tmp}/evasion.XXXXXX")"
 trap 'rm -rf "$FIX"' EXIT
 mkdir -p "$FIX/.claude" "$FIX/hooks/tests"
 git -C "$FIX" init -q
-git -C "$FIX" config user.email e@e.invalid; git -C "$FIX" config user.name e
+git -C "$FIX" config user.email <email>; git -C "$FIX" config user.name e
 printf "## Mode\nmode: warn\n\n## Test Paths\n- '**/*.test.sh'\n" > "$FIX/.claude/test-integrity-config.md"
 printf '#!/usr/bin/env bash\necho base\n' > "$FIX/hooks/tests/s.test.sh"
 git -C "$FIX" add -A; git -C "$FIX" commit -qm base

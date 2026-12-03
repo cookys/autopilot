@@ -1,4 +1,4 @@
-capture /home/cookys/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/tui-v2/tui-v2-running3-zh-w80/20261010T093037Z  cell=tui-v2-running3-zh-w80
+capture $HOME/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/tui-v2/tui-v2-running3-zh-w80/20261010T093037Z  cell=tui-v2-running3-zh-w80
 surface: panel
 width: bodyColumns=75 [meta.window_width 80 - 5 (engine right margin; no docked pane assumed)]
 panel: ◌ 待命  gate-sandbox · 已進行 3m

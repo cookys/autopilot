@@ -103,4 +103,4 @@ Do:
 3. RED-first regression: a case (in the existing suite or a new small suite) that runs the affected path with a symlinked TMPDIR. Then the full `dispatch-author.test.sh` must pass under TMPDIR=/tmp AND under a symlinked TMPDIR AND under a non-/tmp real dir.
 Commit message: `fix(dispatch-author): a symlinked TMPDIR no longer breaks <what you found>`
 
-Addendum (depth-0, after the full repro finished): a non-/tmp REAL directory (`/home/cookys/.cache/tdprobe`) passes 144/144. Only the symlinked shape fails. So the cause is symlink resolution, not the /tmp prefix.
+Addendum (depth-0, after the full repro finished): a non-/tmp REAL directory (`$HOME/.cache/tdprobe`) passes 144/144. Only the symlinked shape fails. So the cause is symlink resolution, not the /tmp prefix.

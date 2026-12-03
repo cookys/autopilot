@@ -10,15 +10,15 @@
                                                                                                               │a160864f4e8d75a6a · — · 1m 前
 ✻ Baked for 30s · done 9:53 PM                                                                                │aede5009f325097d6 · — · 5m 前
                                                                                                               │open the review page
-● Background command "cd /home/cookys/projects/gate-sandbox2; A=/home/cookys/projects/autopilot;              │snapshot published 2026-10-05T13:58:45.827Z · session cost as of 2026-10-05T13:57:36.138Z
-P=/tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2    │· host cost as of 2026-10-05T13:57:36.138Z
-D=/home/cookys/projects/gate-sandbox2/.git/autopilot/mission/artifacts/0d79866fc5e39773fe6d63e10b8644716987fc2│
+● Background command "cd $HOME/projects/gate-sandbox2; A=$HOME/projects/autopilot;              │snapshot published 2026-10-05T13:58:45.827Z · session cost as of 2026-10-05T13:57:36.138Z
+P=/tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2    │· host cost as of 2026-10-05T13:57:36.138Z
+D=$HOME/projects/gate-sandbox2/.git/autopilot/mission/artifacts/0d79866fc5e39773fe6d63e10b8644716987fc2│
 3ff6e0c0604e9b3cb9d2f4d2f/gate-readme-line-v2-2026-10-05/attempt-1                                            │
 env -u AUTOPILOT_SESSION_ID env AUTOPILOT_LEVEL=l5 AUTOPILOT_ROOT_RUN_ID=mission-0d79866fc5e39773fe6d63e1 node│
 $A/bin/autopilot.js engine implement-review --campaign-contract $D/campaign.json --campaign-seal              │
 $D/campaign.seal.json --mission-prepared $P/prepared-sb2.json --prompt-file $P/brief-hand.md --branch         │
 mission/0d79866fc5e3/gate-readme-line-v2-2026-10-05-a1 --base e1316d0a60e0468314c34a1e882fb7ffac7f947a --cwd  │
-/home/cookys/projects/gate-sandbox2 --max-rounds 3 > $P/implement-review-sb2.out 2>                           │
+$HOME/projects/gate-sandbox2 --max-rounds 3 > $P/implement-review-sb2.out 2>                           │
 $P/implement-review-sb2.err; echo "rc=$?" >> $P/implement-review-sb2.err" completed (exit code 0)             │
                                                                                                               │
   Ran 2 shell commands                                                                                        │

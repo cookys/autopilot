@@ -138,7 +138,7 @@ function auditAgyRun({ logDir, brainDir, cleanroom = false, agentsDir = null, ag
       return 'agy log lacks "agentScript=true" — agent selection unverified';
     }
     // agy 1.2.15 migrates <HOME>/.gemini/antigravity-cli/agents to <HOME>/.gemini/config/agents and leaves
-    // an ABSOLUTE symlink behind; inside the bwrap seat HOME is /home/review, so on the host that symlink
+    // an ABSOLUTE symlink behind; inside the bwrap seat HOME is $HOME, so on the host that symlink
     // dangles. Judge the UNION of every agy-recognised agents dir: each is listed, an absent one is skipped,
     // a symlink is tolerated only as the alias of a config/agents dir, anything else unreadable is a breach,
     // and at least one dir must be listable. Exactly the tool-less agent must remain across them.

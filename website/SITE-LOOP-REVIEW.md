@@ -200,15 +200,15 @@ What passes: top navigation exposes Demo, Levels, Recipes, and Install; `/autopi
 
 ## 2. TOP 5
 
-1. 🔴 Critical · B/C/D · [custom.css](/home/codepower/projects/autopilot/website/.vitepress/theme/custom.css:1241) · The global `.vp-doc h1 { display: none }` also hides every component hero `<h1>`. Landing, Demo, Levels, Recipes, and Install all rendered with `display:none`, zero height, and no accessible page heading. Fix by scoping the rule to direct Markdown headings, such as `.vp-doc > h1`, or removing it; add a route smoke check asserting one visible `<h1>` per page.
+1. 🔴 Critical · B/C/D · [custom.css]($HOME/projects/autopilot/website/.vitepress/theme/custom.css:1241) · The global `.vp-doc h1 { display: none }` also hides every component hero `<h1>`. Landing, Demo, Levels, Recipes, and Install all rendered with `display:none`, zero height, and no accessible page heading. Fix by scoping the rule to direct Markdown headings, such as `.vp-doc > h1`, or removing it; add a route smoke check asserting one visible `<h1>` per page.
 
-2. 🟠 Major · D/E · [NARRATIVE.md](/home/codepower/projects/autopilot/website/NARRATIVE.md:20), [Landing.vue](/home/codepower/projects/autopilot/website/.vitepress/theme/components/Landing.vue:434) · The frozen landing centerpiece is “同一張工單、兩種一天,” but the implementation repeats the nested-loop abstraction already shown on Demo. On 390 px, the page is about 7,462 px tall and day one starts more than 6,000 px down. Replace only this comparison section with the same-ticket, two-timeline story; keep rings and state detail on Demo.
+2. 🟠 Major · D/E · [NARRATIVE.md]($HOME/projects/autopilot/website/NARRATIVE.md:20), [Landing.vue]($HOME/projects/autopilot/website/.vitepress/theme/components/Landing.vue:434) · The frozen landing centerpiece is “同一張工單、兩種一天,” but the implementation repeats the nested-loop abstraction already shown on Demo. On 390 px, the page is about 7,462 px tall and day one starts more than 6,000 px down. Replace only this comparison section with the same-ticket, two-timeline story; keep rings and state detail on Demo.
 
-3. 🟠 Major · A/E · [Landing.vue](/home/codepower/projects/autopilot/website/.vitepress/theme/components/Landing.vue:398), [StoryChrome.vue](/home/codepower/projects/autopilot/website/.vitepress/theme/components/StoryChrome.vue:60), [InstallPage.vue](/home/codepower/projects/autopilot/website/.vitepress/theme/components/pages/InstallPage.vue:299) · Landing and the pre-footer expose only `marketplace add`, while installation actually requires two commands. The day-one CTA then jumps to `/install#day-one`, past the full command block. Show both commands everywhere or show only an Install CTA; link first-time users to `/install`, with visible `安裝／第一天／第二天` anchors.
+3. 🟠 Major · A/E · [Landing.vue]($HOME/projects/autopilot/website/.vitepress/theme/components/Landing.vue:398), [StoryChrome.vue]($HOME/projects/autopilot/website/.vitepress/theme/components/StoryChrome.vue:60), [InstallPage.vue]($HOME/projects/autopilot/website/.vitepress/theme/components/pages/InstallPage.vue:299) · Landing and the pre-footer expose only `marketplace add`, while installation actually requires two commands. The day-one CTA then jumps to `/install#day-one`, past the full command block. Show both commands everywhere or show only an Install CTA; link first-time users to `/install`, with visible `安裝／第一天／第二天` anchors.
 
-4. 🟠 Major · G · [ProofPage.vue](/home/codepower/projects/autopilot/website/.vitepress/theme/components/pages/ProofPage.vue:75), [MultiHarnessPage.vue](/home/codepower/projects/autopilot/website/.vitepress/theme/components/pages/MultiHarnessPage.vue:17) · The trust pages promise evidence and verified platform boundaries, but none of the claims links to a changelog entry, experiment result, corpus, or portability reference. Add direct receipts to each Proof claim and a compact skills/agents/hooks/delegation matrix on Multi-harness, including explicit “verified / unverified” states.
+4. 🟠 Major · G · [ProofPage.vue]($HOME/projects/autopilot/website/.vitepress/theme/components/pages/ProofPage.vue:75), [MultiHarnessPage.vue]($HOME/projects/autopilot/website/.vitepress/theme/components/pages/MultiHarnessPage.vue:17) · The trust pages promise evidence and verified platform boundaries, but none of the claims links to a changelog entry, experiment result, corpus, or portability reference. Add direct receipts to each Proof claim and a compact skills/agents/hooks/delegation matrix on Multi-harness, including explicit “verified / unverified” states.
 
-5. 🟠 Major · B/C · [custom.css](/home/codepower/projects/autopilot/website/.vitepress/theme/custom.css:1731), [RecipesPage.vue](/home/codepower/projects/autopilot/website/.vitepress/theme/components/pages/RecipesPage.vue:316) · Human-readable command examples remain `white-space: pre`. At 390 px, some blocks scroll to 763 px inside a 348 px container. Wrap prose-like commands with `pre-wrap` and `overflow-wrap:anywhere`; retain horizontal scrolling only for tables and ASCII diagrams.
+5. 🟠 Major · B/C · [custom.css]($HOME/projects/autopilot/website/.vitepress/theme/custom.css:1731), [RecipesPage.vue]($HOME/projects/autopilot/website/.vitepress/theme/components/pages/RecipesPage.vue:316) · Human-readable command examples remain `white-space: pre`. At 390 px, some blocks scroll to 763 px inside a 348 px container. Wrap prose-like commands with `pre-wrap` and `overflow-wrap:anywhere`; retain horizontal scrolling only for tables and ASCII diagrams.
 
 ## 3. COPY fixes
 
@@ -220,7 +220,7 @@ What passes: top navigation exposes Demo, Levels, Recipes, and Install; `/autopi
 | Multi-harness hero | 「Claude Code 是完整路徑；其他平台只承諾下表已驗證的能力。」 |
 | Levels token claim | 「主因是保住主腦 context。把機械實作卸給合適引擎時，token／費用也可能下降。」 |
 | English CTA | Replace unsupported “Install in 5 minutes” with “Open install guide.” |
-| [zh-TW/levels.md](/home/codepower/projects/autopilot/website/zh-TW/levels.md:3) title | 「委派層級」取代「懶到哪一層」，與導覽及頁面主題一致。 |
+| [zh-TW/levels.md]($HOME/projects/autopilot/website/zh-TW/levels.md:3) title | 「委派層級」取代「懶到哪一層」，與導覽及頁面主題一致。 |
 
 ## 4. UX fixes
 
@@ -230,8 +230,8 @@ What passes: top navigation exposes Demo, Levels, Recipes, and Install; `/autopi
 4. Add `scroll-margin-top` to `#day-one` and `#day-two` so fixed navigation does not cover their headings.
 5. Wrap recipe/trace commands on mobile; keep `.eng-table-wrap` and ASCII diagrams scrollable.
 6. Promote visual `.eng-h2` paragraphs to real `<h2>` elements; cards remain `<h3>`.
-7. Replace light-mode `#64748b` small text in [custom.css](/home/codepower/projects/autopilot/website/.vitepress/theme/custom.css:3748) with `var(--text-3)` or darker—the current combination is about 4.39:1.
-8. Turn the custom `<footer class="lp-footer">` into a pre-footer `<section>` so the page has only one semantic `contentinfo` landmark. Re-enable internal dead-link checking in [config.mts](/home/codepower/projects/autopilot/website/.vitepress/config.mts:22).
+7. Replace light-mode `#64748b` small text in [custom.css]($HOME/projects/autopilot/website/.vitepress/theme/custom.css:3748) with `var(--text-3)` or darker—the current combination is about 4.39:1.
+8. Turn the custom `<footer class="lp-footer">` into a pre-footer `<section>` so the page has only one semantic `contentinfo` landmark. Re-enable internal dead-link checking in [config.mts]($HOME/projects/autopilot/website/.vitepress/config.mts:22).
 
 ## 5. OUT OF SCOPE
 

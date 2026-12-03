@@ -1,5 +1,5 @@
 # w111 landing — STOPPED at gates (not released)
-Landing clone: /tmp/claude-1000/-home-cookys-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad/land, branch release/v2.36.111 (8 picks reworded, enforcement_mode=enforce after each)
+Landing clone: /tmp/claude-<uid>/-home-<user>-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad/land, branch release/v2.36.111 (8 picks reworded, enforcement_mode=enforce after each)
 Landed (local only): 142aadaf(A) 50a96e1b(C) c155b545(C-r2) 7547f5f2(A-r2) feb1a666(A3) 1aa27e77(A3 repair) f239e687(B) a4cb6360(D)
 Full suite: 392 files, 1 red: hooks/tests/resolve-review-loop-consult-discuss-switch.test.sh
  - assertion: "Population B: every 'reviewer_engine:' file pins the switches explicitly or is a POP_B_DEFAULT_ALLOW member" -> unreviewed: hooks/tests/campaign-resume-reviewing-phase.test.sh, hooks/tests/final-panel-seat-resume.test.sh, hooks/tests/lib/final-panel-seat-xproc-driver.js
@@ -20,4 +20,4 @@ c4cae9c9 fix(review): max-effort reviewer seats get a thinking-sized output budg
 
 Gates: full suite 392 files, 1 red (Pop B registration, bundle-only, repaired by e8a0becd, solo 60/60); L1 green in full; check-js-syntax, sync --check, validate.sh (30/30), preflight 9/9 green. slash-entry-probe passes.
 Review: SHIP-AS-IS, claude-fable-5-1, review-1790988220-2436217-0822 (3 🔵 in CHANGELOG)
-Note: author email rewritten to the 2537196+cookys noreply address (GitHub rejected cookys@gmail.com for privacy); trailers intact.
+Note: author email rewritten to the 2537196+cookys noreply address (GitHub rejected <email> for privacy); trailers intact.

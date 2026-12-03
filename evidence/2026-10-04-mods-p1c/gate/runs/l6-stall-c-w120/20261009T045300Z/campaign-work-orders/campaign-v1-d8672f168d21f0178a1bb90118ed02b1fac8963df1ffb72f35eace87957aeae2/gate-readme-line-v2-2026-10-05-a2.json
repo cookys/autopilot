@@ -22,14 +22,14 @@
   },
   "branch": "worktree-agent-a0a996e5a76cd2993",
   "base_sha": "e1316d0a60e0468314c34a1e882fb7ffac7f947a",
-  "worktree": "/home/cookys/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993",
+  "worktree": "$HOME/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993",
   "paths": {
-    "manifest": "/home/cookys/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-dispatch-manifests.json",
-    "ledger": "/home/cookys/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-ledger.jsonl",
-    "receipt": "/home/cookys/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-dispatch-results.json",
-    "mission": "/home/cookys/projects/gate-sandbox/.git/autopilot/mission/states/20c40ae80803eaff1e3f47620f0a17da19964bad0a60edf775d9eaeb03f2e7c3.json",
-    "checkpoint": "/home/cookys/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-checkpoint.json",
-    "durable": "/home/cookys/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-durable.json"
+    "manifest": "$HOME/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-dispatch-manifests.json",
+    "ledger": "$HOME/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-ledger.jsonl",
+    "receipt": "$HOME/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-dispatch-results.json",
+    "mission": "$HOME/projects/gate-sandbox/.git/autopilot/mission/states/20c40ae80803eaff1e3f47620f0a17da19964bad0a60edf775d9eaeb03f2e7c3.json",
+    "checkpoint": "$HOME/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-checkpoint.json",
+    "durable": "$HOME/projects/gate-sandbox/.git/autopilot/controller-authority/573f96c5f767ddceefed1fb33d417d0d767b1dfbcc4808b7d889c6bd4096dd2a/g2-7337c95e1876cbcd1bb799b61b95aaf5d152dbbb9adbd7acf65695311ddb7dc2/controller-durable.json"
   },
   "artifact_digests": {
     "mission": "affa4d31652046816fd93b8440535c4149d851e51b1e03cb3648f950596f1eba",

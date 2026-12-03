@@ -1,5 +1,5 @@
 # Row R2 — `project_key`, session-mode marker scope fields, live pointer
-Worktree: /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r2  Branch: p1a/r2  Base: 532930ed
+Worktree: /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r2  Branch: p1a/r2  Base: 532930ed
 Plan text: §2.7 row "project（檔名用）", §2.8 bullets 1, 2 (writes (2) only — the marker; (1) envelope and (3)
 `runs/paths` are R4's) and the pointer mechanism of bullet 3 (G2 R4), §3 file-map rows `src/status/project-key.js` and
 `scripts/session-mode.js` (marker + pointer parts ONLY — the watcher launch and idle supersede are later rows).

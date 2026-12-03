@@ -26,7 +26,7 @@ wenv() {
     AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" ENGINE_CAPABILITY_DIR="$SB/cap" AUTOPILOT_REVIEW_SERVER_AUTOSTART=0 "$@"
 }
 mkrepo() { # <dir>: a repo with one commit
-  mkdir -p "$1"; git -C "$1" init -q; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+  mkdir -p "$1"; git -C "$1" init -q; git -C "$1" -c user.name=t -c user.email=<email> commit -q --allow-empty -m init
 }
 
 cat > "$SB/w.js" <<'JS'

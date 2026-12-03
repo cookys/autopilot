@@ -183,7 +183,7 @@ const { scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, cardState, pickC
 const { withWriteLock } = require('./lib/jsonl-store');
 const { checkOperatorSteps } = require('./lib/operator-step-check');
 const { showTask } = require('./lib/pm-readback');
-const OPERATOR_STEP_HINT = 'open-decision: 缺少 --operator-step：請說明位置（網址/IP/主機:port/檔案路徑）、動作（指令或點哪裡）、驗證（做完如何確認）。例如：--operator-step \'打開 https://10.0.0.5/ 執行 `設定密碼` 並確認結果\'；若無須操作可用 --operator-step-none "理由"。';
+const OPERATOR_STEP_HINT = 'open-decision: 缺少 --operator-step：請說明位置（網址/IP/主機:port/檔案路徑）、動作（指令或點哪裡）、驗證（做完如何確認）。例如：--operator-step \'打開 https://<private-ip>/ 執行 `設定密碼` 並確認結果\'；若無須操作可用 --operator-step-none "理由"。';
 
 const SCHEMA = 'autopilot.decision/2';
 const SAFE_ROOT = /^[A-Za-z0-9._-]+$/;

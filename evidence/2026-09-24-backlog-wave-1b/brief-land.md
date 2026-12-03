@@ -4,12 +4,12 @@ Engine: sonnet
 
 You are the landing foreman. Depth-0 accepted every row below after checking each one in git. Your job: integrate
 the rows onto the latest `origin/develop` in a fresh clone, run the gates, run one final review, cut the release,
-and push. Record everything in `RUN/REPORT.md`, where `RUN=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/w1b/run-land`.
-Do not work in `/home/cookys/projects/autopilot`, the main checkout. Keep to ~40 tool calls in total, and combine read-only commands.
+and push. Record everything in `RUN/REPORT.md`, where `RUN=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/w1b/run-land`.
+Do not work in `$HOME/projects/autopilot`, the main checkout. Keep to ~40 tool calls in total, and combine read-only commands.
 
 ## 0. Setup
-`W=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/w1b`
-`git clone -q /home/cookys/projects/autopilot $W/land && cd $W/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/w1b origin/develop && git config core.hooksPath .githooks`
+`W=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/w1b`
+`git clone -q $HOME/projects/autopilot $W/land && cd $W/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/w1b origin/develop && git config core.hooksPath .githooks`
 Add each unit clone as a remote and fetch its hands branches: `for u in rlr hlsm dlrm mrce; do git remote add $u $W/$u; git fetch -q $u 'refs/heads/hands/*:refs/remotes/'$u'/hands/*'; done`
 
 ## 1. Cherry-pick in exactly this order (hand commits ONLY)

@@ -2,14 +2,14 @@ Engine: sonnet
 
 # Landing foreman — context-budget live-dir fix (1 row, 2 hand commits)
 
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir`, `RUN=$B/run-land` (create it). Depth-0 accepted the row after checking it in git
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir`, `RUN=$B/run-land` (create it). Depth-0 accepted the row after checking it in git
 (diff read; real-host end-to-end `hooks/context-budget.js` run with XDG unset: base → `present:false`, 200K inference, false T1 at 109k;
 accepted head → `present:true`, `knownWindow:1000000`, silent).
-Do NOT work in `/home/cookys/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
+Do NOT work in `$HOME/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/livedir origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q $HOME/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/livedir origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 
 **`git config core.hooksPath .githooks` must run in this same setup line, before any pick or commit.**
 

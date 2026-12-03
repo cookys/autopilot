@@ -9,7 +9,7 @@
                                                                                                               │1 件派工無決策紀錄
 ✻ Baked for 3s · done 4:52 PM · 1 shell still running                                                         │工頭狀態：來源未接
                                                                                                               │open the review page
-❯ 用 Bash 工具（run_in_background=true）執行：/home/cookys/projects/autopilot/scripts/dispatch-hetero.sh      │snapshot published 2026-10-05T08:59:43.701Z · session cost as of 2026-10-05T08:59:43.701Z
+❯ 用 Bash 工具（run_in_background=true）執行：$HOME/projects/autopilot/scripts/dispatch-hetero.sh      │snapshot published 2026-10-05T08:59:43.701Z · session cost as of 2026-10-05T08:59:43.701Z
   --branch gate2-stall-1 --prompt-file /tmp/gate-stall-prompt.txt --runner codex （不要帶                     │· host cost as of 2026-10-05T08:59:43.701Z
   --model），執行後只回報背景任務 id，不要等它。                                                              │
                                                                                                               │

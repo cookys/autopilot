@@ -288,7 +288,7 @@ test('pi-minimax negative: the unchanged gate still blocks non-public briefs (ho
   const f = fakePi(w);
   const bad = {
     host: TEMPLATE.replace('None.\nOutput', 'Call build01.internal for data.\nOutput'),
-    lan: TEMPLATE.replace('None.\nOutput', 'Fetch from 192.168.1.20.\nOutput'),
+    lan: TEMPLATE.replace('None.\nOutput', 'Fetch from <private-ip>.\nOutput'),
     secret: TEMPLATE.replace('None.\nOutput', 'Use key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.\nOutput'),
     path: TEMPLATE.replace('One file.', 'Write ' + ['', 'home', 'someone', 'x.js'].join('/') + '.'),
     nontemplate: 'Please fix the bug in our repo.\n',

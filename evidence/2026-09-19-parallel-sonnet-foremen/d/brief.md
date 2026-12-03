@@ -1,5 +1,5 @@
 # Brief D — unit name for this run: `author-d` (repair: `author-d-r2`, retry: `author-d-retry`)
-clone = /home/cookys/projects/autopilot-par2/d-author · base_sha = 6d19cd18ca676318440fac9e40b7fa7a95971a0e (clone HEAD, includes the shadow commit) · run_id = par3-d · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/d/run
+clone = $HOME/projects/autopilot-par2/d-author · base_sha = 6d19cd18ca676318440fac9e40b7fa7a95971a0e (clone HEAD, includes the shadow commit) · run_id = par3-d · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/d/run
 
 # `dispatch-author.sh` must prove completion positively; truncated or tool-narrating output is `truncated`, not `authored`
 

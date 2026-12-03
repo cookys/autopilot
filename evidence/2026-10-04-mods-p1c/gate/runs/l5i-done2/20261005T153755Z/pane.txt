@@ -1,10 +1,10 @@
---campaign-contract /home/cookys/projects/gate-sandbox4/.git/autopilot/mission/artifacts/490e369abdd648ade6899│                                                                                       ✕
+--campaign-contract $HOME/projects/gate-sandbox4/.git/autopilot/mission/artifacts/490e369abdd648ade6899│                                                                                       ✕
 26cbf0af891ff5a10f3fc171a405880d2f279388b3d/gate-readme-line-v2-2026-10-05/attempt-1/campaign.json            │session $0.84 · host $637.52 · ctx 7%
---campaign-seal /home/cookys/projects/gate-sandbox4/.git/autopilot/mission/artifacts/490e369abdd648ade689926cb│dispatch · execution status, not progress (執行狀態，不是進度)
+--campaign-seal $HOME/projects/gate-sandbox4/.git/autopilot/mission/artifacts/490e369abdd648ade689926cb│dispatch · execution status, not progress (執行狀態，不是進度)
 f0af891ff5a10f3fc171a405880d2f279388b3d/gate-readme-line-v2-2026-10-05/attempt-1/campaign.seal.json           │no runs in this scope
 --mission-prepared $P/prepared-sb4.json --prompt-file $P/brief-hand.md --branch                               │gates · review receipts of this job
 mission/490e369abdd6/gate-readme-line-v2-2026-10-05-a1 --base e1316d0a60e0468314c34a1e882fb7ffac7f947a --cwd  │no review receipt
-/home/cookys/projects/gate-sandbox4 --max-rounds 3 > $P/implement-review-sb4.out 2>                           │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
+$HOME/projects/gate-sandbox4 --max-rounds 3 > $P/implement-review-sb4.out 2>                           │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
 $P/implement-review-sb4.err; echo rc=$? >> $P/implement-review-sb4.err" completed (exit code 0)               │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
                                                                                                               │acf4a1a522ac176d1 · — · 54s 前
   Ran 2 shell commands                                                                                        │a2050ae40e823a31c · — · 6m 前

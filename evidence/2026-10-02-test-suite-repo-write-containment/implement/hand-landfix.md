@@ -5,10 +5,10 @@ Engine: sonnet
 You are a hand: you edit code and commit ONE commit. depth-0 authorized this brief.
 
 ## Where
-- Repo: `C=/tmp/claude-1000/-home-cookys-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/trwc/clone` (a clone; never touch `/home/cookys/projects/autopilot`; never fetch/pull/push).
+- Repo: `C=/tmp/claude-<uid>/-home-<user>-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/trwc/clone` (a clone; never touch `$HOME/projects/autopilot`; never fetch/pull/push).
 - First: `git -C $C checkout -q -b hands/trwc/landfix e0cf0511` (e0cf0511 = last accepted head; it sits on a clone-local shadow commit 63c4caeb — never modify it, never touch `.claude/owner-kernel-governance.json`).
 - The plan (frozen): `$C/docs/plans/2026-10-02-test-suite-repo-write-containment.md`. §2.5 G1–G11 bind you; read them first.
-- The review that found these: `/tmp/claude-1000/-home-cookys-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/trwc/run-land/trwc.review.json` (read its findings text).
+- The review that found these: `/tmp/claude-<uid>/-home-<user>-projects-autopilot/7236b3c6-6662-4434-ab03-07d7d2a66500/scratchpad/trwc/run-land/trwc.review.json` (read its findings text).
 
 ## Fix exactly these (depth-0 accepted them)
 1. 🟠 pre-push commit set (`.githooks/lib/test-identity-gate.sh`): for EVERY pushed ref (new or existing) judge `git rev-list <local_sha> --not --remotes=<remote name, pre-push argv $1>`; skip deletions (all-zero local sha). If `--remotes=<name>` matches no ref at all (remote never fetched), judge `<local_sha> --not <remote_sha>` when remote_sha exists locally, else all of `<local_sha>`'s ancestry is NOT judged blindly — instead refuse with a message telling the operator to `git fetch <remote>` first (fail closed, never silent pass). Tests (in `hooks/tests/test-identity-guard.test.sh`): (a) pushing an existing branch that merges a base containing an already-on-remote test-identity commit PASSES; (b) a new test-identity commit on top is REFUSED; (c) a remote whose old tip is absent locally does NOT silently pass; (d) the existing two-remote case still holds.

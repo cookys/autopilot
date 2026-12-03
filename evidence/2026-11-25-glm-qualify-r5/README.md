@@ -11,4 +11,4 @@ develop at run: 93a4e7b7 (provider reads QRP_CN_WORK_TIER; api.z.ai classified a
 
 Reviewer failures: known-bad sensitivity miss, panel result not `{verdict,findings}`, witness call outside the case domain,
 defect-reversal mutation control failed. PM ruling 01M89NZGZZ: reviewer is not listed; retest on the next GLM version.
-Raw cell outputs stay in /home/team/.tmp/glm-qual/cells/r5-* (not committed).
+Raw cell outputs stay in $HOME/.tmp/glm-qual/cells/r5-* (not committed).

@@ -33,7 +33,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const utcDay = () => new Date().toISOString().slice(0, 10); // computed at write time: a run across 00:00 UTC must not flake
 
 function git(cwd, ...a) {
-  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=<email>', ...a], { cwd, encoding: 'utf8' });
   assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }

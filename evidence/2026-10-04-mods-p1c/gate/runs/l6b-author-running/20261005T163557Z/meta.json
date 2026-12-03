@@ -9,15 +9,15 @@
   "project_key": "82260658b379f698",
   "root_run_id": "job-1791218095-61f7d60d",
   "scope_key": "82260658b379f698--job-1791218095-61f7d60d",
-  "live_base": "/run/user/1000/autopilot",
-  "autopilot_home": "/home/cookys/.autopilot",
-  "pane_cwd": "/home/cookys/projects/gate-sandbox6",
-  "git_common_dir": "/home/cookys/projects/gate-sandbox6/.git",
+  "live_base": "/run/user/<uid>/autopilot",
+  "autopilot_home": "$HOME/.autopilot",
+  "pane_cwd": "$HOME/projects/gate-sandbox6",
+  "git_common_dir": "$HOME/projects/gate-sandbox6/.git",
   "missing": [
-    "attention.json (/run/user/1000/autopilot/attention/fa1b0f33-5dcd-42af-a448-84fbe8ee84bc.json)",
-    "tasks.json (/run/user/1000/autopilot/tasks/fa1b0f33-5dcd-42af-a448-84fbe8ee84bc.json)",
-    "turn-effective.json (/run/user/1000/autopilot/turn-effective/fa1b0f33-5dcd-42af-a448-84fbe8ee84bc.json)",
-    "decision-file.json (/home/cookys/projects/gate-sandbox6/.git/autopilot/decisions/82260658b379f698--job-1791218095-61f7d60d.json)",
-    "work-orders (/home/cookys/projects/gate-sandbox6/.git/autopilot/work-orders/job-1791218095-61f7d60d)"
+    "attention.json (/run/user/<uid>/autopilot/attention/fa1b0f33-5dcd-42af-a448-84fbe8ee84bc.json)",
+    "tasks.json (/run/user/<uid>/autopilot/tasks/fa1b0f33-5dcd-42af-a448-84fbe8ee84bc.json)",
+    "turn-effective.json (/run/user/<uid>/autopilot/turn-effective/fa1b0f33-5dcd-42af-a448-84fbe8ee84bc.json)",
+    "decision-file.json ($HOME/projects/gate-sandbox6/.git/autopilot/decisions/82260658b379f698--job-1791218095-61f7d60d.json)",
+    "work-orders ($HOME/projects/gate-sandbox6/.git/autopilot/work-orders/job-1791218095-61f7d60d)"
   ]
 }

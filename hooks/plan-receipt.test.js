@@ -34,7 +34,7 @@ function makeRepo(dir, subjects) {
   fs.mkdirSync(dir, { recursive: true });
   gitIn(dir, 'init', '-q');
   gitIn(dir, 'config', 'user.name', 'test');
-  gitIn(dir, 'config', 'user.email', 'test@example.invalid');
+  gitIn(dir, 'config', 'user.email', '<email>');
   return subjects.map((s) => {
     gitIn(dir, 'commit', '-q', '--allow-empty', '-m', `${path.basename(dir)} ${s}`);
     return gitIn(dir, 'rev-parse', 'HEAD');

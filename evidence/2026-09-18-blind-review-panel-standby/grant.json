@@ -7,8 +7,8 @@
   "mission_campaign_id": "campaign-v2-7ca7ed49bd43c4cc517e9d12e3614789898556ad7f76dc1d87a3fb7bfab990e1",
   "graph_node_id": "blind-review-panel-standby-2026-09-18",
   "graph_attempt": 1,
-  "contract_path": "/home/cookys/projects/autopilot/.git/autopilot/mission/artifacts/1077fd40c74c41b797107832e076785fe781c32a652c2c0fce2e20833ffe2d48/blind-review-panel-standby-2026-09-18/attempt-1/campaign.json",
-  "seal_path": "/home/cookys/projects/autopilot/.git/autopilot/mission/artifacts/1077fd40c74c41b797107832e076785fe781c32a652c2c0fce2e20833ffe2d48/blind-review-panel-standby-2026-09-18/attempt-1/campaign.seal.json",
+  "contract_path": "$HOME/projects/autopilot/.git/autopilot/mission/artifacts/1077fd40c74c41b797107832e076785fe781c32a652c2c0fce2e20833ffe2d48/blind-review-panel-standby-2026-09-18/attempt-1/campaign.json",
+  "seal_path": "$HOME/projects/autopilot/.git/autopilot/mission/artifacts/1077fd40c74c41b797107832e076785fe781c32a652c2c0fce2e20833ffe2d48/blind-review-panel-standby-2026-09-18/attempt-1/campaign.seal.json",
   "branch": "mission/1077fd40c74c/blind-review-panel-standby-2026-09-18-a1",
   "base_sha": "83e3ac9c3ba7ac083d22d48d4e1b57dfbfa3eeb2",
   "state_hash": "f05767e1ba9f588e01c70fd24cf8a30e1fdab42e5af8d05e63b62b738e100a9d"

@@ -83,7 +83,7 @@ test('two-level scan: level 1 discards secret-bearing event, level 2 redacts per
   const piiEvent = {
     id: 'e2',
     type: 'operator',
-    text: 'read /home/alice/project and mail alice@corp.example.net',
+    text: 'read $HOME/project and mail <email>',
     turns: [],
   };
 
@@ -99,8 +99,8 @@ test('two-level scan: level 1 discards secret-bearing event, level 2 redacts per
   const resPii = scanCandidateItem(piiEvent);
   assert.equal(resPii.passed, true);
   assert.ok(resPii.level2Replacements >= 1);
-  assert.ok(!resPii.item.text.includes('/home/alice'));
-  assert.ok(!resPii.item.text.includes('alice@corp.example.net'));
+  assert.ok(!resPii.item.text.includes('$HOME'));
+  assert.ok(!resPii.item.text.includes('<email>'));
 });
 
 test('scanAndSampleEvents: deterministic with fixed seed and aborts on insufficient quota', () => {
@@ -164,16 +164,16 @@ test('buildPrefillPrefix never splits tool_use and tool_result pair', () => {
 test('writeSliceOutput: writes deterministic files, verifies sha256, rejects non-empty dir, and leaks no matched content', () => {
   const fakeToken = ['sk', 'ant', 'api03', 'secretkeyvalue1234567890abcdefgh'].join('-');
   const session = [
-    makeUserEntry('prefix turn for /home/alice/repo', '2026-11-23T09:00:00Z'),
+    makeUserEntry('prefix turn for $HOME/repo', '2026-11-23T09:00:00Z'),
     makeAssistantEntry('prefix reply', '2026-11-23T09:00:01Z'),
     makeUserEntry(`secret prompt ${fakeToken}`, '2026-11-23T09:30:00Z'),
-    makeUserEntry('operator prompt from alice@corp.example.net', '2026-11-23T10:00:00Z'),
+    makeUserEntry('operator prompt from <email>', '2026-11-23T10:00:00Z'),
     {
       type: 'assistant',
       timestamp: '2026-11-23T10:00:05Z',
       message: {
         role: 'assistant',
-        content: [{ type: 'tool_use', id: 'tu_2', name: 'Edit', input: { file_path: '/home/alice/x.js' } }],
+        content: [{ type: 'tool_use', id: 'tu_2', name: 'Edit', input: { file_path: '$HOME/x.js' } }],
         usage: { input_tokens: 50, output_tokens: 10 },
       },
     },
@@ -214,8 +214,8 @@ test('writeSliceOutput: writes deterministic files, verifies sha256, rejects non
     const actualHash = crypto.createHash('sha256').update(raw).digest('hex');
     assert.equal(actualHash, expectedHash);
     assert.ok(!raw.includes(fakeToken));
-    assert.ok(!raw.includes('/home/alice'));
-    assert.ok(!raw.includes('alice@corp.example.net'));
+    assert.ok(!raw.includes('$HOME'));
+    assert.ok(!raw.includes('<email>'));
   }
 
   fs.rmSync(tmpBase, { recursive: true, force: true });

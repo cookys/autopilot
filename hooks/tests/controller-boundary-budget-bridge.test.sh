@@ -61,7 +61,7 @@ function fixture(name) {
   const repo = path.join(testTmp, name, 'repo');
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init', '-q']);
-  git(repo, ['config', 'user.email', 'controller-bridge@example.invalid']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'Controller Bridge Test']);
   fs.writeFileSync(path.join(repo, 'README.md'), `${name}\n`);
   git(repo, ['add', 'README.md']);

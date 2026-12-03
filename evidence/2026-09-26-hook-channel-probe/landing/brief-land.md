@@ -2,12 +2,12 @@ Engine: sonnet
 
 # Landing foreman — hook advisories reach the model (plan `2026-09-26-hook-advisories-reach-model`)
 
-`H=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/ha`, `RUN=$H/run-land` (create it). Depth-0 accepted every row and independently re-derived the foreman's refutations.
-Do NOT work in `/home/cookys/projects/autopilot`, the main checkout. For every command that may exceed 2 minutes, pass an explicit Bash timeout (600000, or 1500000 for reviews) and keep it in the FOREGROUND.
+`H=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/ha`, `RUN=$H/run-land` (create it). Depth-0 accepted every row and independently re-derived the foreman's refutations.
+Do NOT work in `$HOME/projects/autopilot`, the main checkout. For every command that may exceed 2 minutes, pass an explicit Bash timeout (600000, or 1500000 for reviews) and keep it in the FOREGROUND.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $H/land && cd $H/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/ha origin/develop && git config core.hooksPath .githooks && git remote add unit $H/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q $HOME/projects/autopilot $H/land && cd $H/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/ha origin/develop && git config core.hooksPath .githooks && git remote add unit $H/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 
 Cherry-pick in this order:
 - `7f2919bb` (p1a), `ae262ac9` (p1b);

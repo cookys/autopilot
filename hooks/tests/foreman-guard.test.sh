@@ -44,7 +44,7 @@ assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "depth-0 Monitor d
 
 # ── 2. polling deny for a subagent in an l4 session ───────────────────
 reset_state
-for cmd in 'true' ':' 'sleep 10' 'sleep 240; echo waited' 'while ! grep -q REVIEW out.txt; do sleep 10; done' 'pgrep agy' 'ps -p 1234' 'kill -0 4321' 'tail -c 8000 /home/u/.claude/tasks/abc.output' 'cat /tmp/x/tasks/t1.output | head'; do
+for cmd in 'true' ':' 'sleep 10' 'sleep 240; echo waited' 'while ! grep -q REVIEW out.txt; do sleep 10; done' 'pgrep agy' 'ps -p 1234' 'kill -0 4321' 'tail -c 8000 $HOME/.claude/tasks/abc.output' 'cat /tmp/x/tasks/t1.output | head'; do
   run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
   assert_eq 0 "$__RUN_EXIT" "poll '$cmd': exit 0"
   assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "poll '$cmd' denied"

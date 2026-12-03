@@ -43,7 +43,7 @@ p2-3-h55 (Haiku 5.5) {"ON":{"n":30,"m1":30,"m2":23,"m3":23,"blocks":59},"C":{"n"
   Fisher M3 ON>C p=8.7055e-11  Fisher M2 ON<C p=1.0000e+0
 ```
 
-Counts and p values equal the RESULT files (the trade-check p of about 0.99999 is recorded there as 1). The raw run directories under `/home/cookys/.autopilot/bl0055-*` were not read for this note.
+Counts and p values equal the RESULT files (the trade-check p of about 0.99999 is recorded there as 1). The raw run directories under `$HOME/.autopilot/bl0055-*` were not read for this note.
 
 ## 4. What was measured and what was not (plan section 6)
 

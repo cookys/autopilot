@@ -11,8 +11,8 @@
 ✻ Baked for 23s · done 12:35 AM · 1 shell still running                                                       │a8055f791035b83d1 · — · 1m 前
                                                                                                               │open the review page
 ● Background command                                                                                          │snapshot published 2026-10-05T16:37:03.997Z · session cost as of 2026-10-05T16:37:03.997Z
-"S=/tmp/claude-1000/-home-cookys-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2;  │· host cost as of 2026-10-05T16:37:03.997Z
-P=/home/cookys/projects/autopilot; R=/home/cookys/projects/gate-sandbox6                                      │
+"S=/tmp/claude-<uid>/-home-<user>-projects-autopilot/34a5c748-efec-4871-874c-e4eccde96bac/scratchpad/l5prep2;  │· host cost as of 2026-10-05T16:37:03.997Z
+P=$HOME/projects/autopilot; R=$HOME/projects/gate-sandbox6                                      │
 cd $R && $P/scripts/dispatch-author.sh --strict-contract --contract-file $S/unit-verify-sb6.json --repo-root  │
 $R --prompt-file $S/prompt-verify-sb6.md > $S/author-sb6.out 2> $S/author-sb6.err; echo "exit=$?" >>          │
 $S/author-sb6.out" completed (exit code 0)                                                                    │

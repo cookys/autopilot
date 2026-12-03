@@ -2,8 +2,8 @@ Engine: sonnet
 
 # Hand — row C3: redesign the `live` band around "what a returning human needs" (owner decision 2026-10-04, option B)
 
-OLD=/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad
-Worktree: $OLD/p1c/wt-c (branch p1c/c, HEAD 2279e6d0 = C1+C2, clean). Do NOT use the main checkout. Foreground long commands (Bash timeout 600000); prefix with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID`, suffix `< /dev/null`. Author user.name cookys, user.email 2537196+cookys@users.noreply.github.com. Never --no-verify. No push, no version bump, no CHANGELOG/INDEX, do not edit the plan.
+OLD=/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad
+Worktree: $OLD/p1c/wt-c (branch p1c/c, HEAD 2279e6d0 = C1+C2, clean). Do NOT use the main checkout. Foreground long commands (Bash timeout 600000); prefix with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID`, suffix `< /dev/null`. Author user.name cookys, user.email <email>. Never --no-verify. No push, no version bump, no CHANGELOG/INDEX, do not edit the plan.
 
 Read first: $OLD/p1c/run/hand-common.md, $OLD/p1c/run/hand-c.md (C2 spec, still binding for everything this brief does not change), $OLD/p1c/run/c2.REPORT.md.
 The job-model source of truth is the P1b renderer, NOT in this worktree: $OLD/p1b/land/scripts/render-review-page.js (function building the `review-job-model/1` object around lines 150-200) and its tests/fixtures; read it, do not copy it. The mod reads `<autopilot_home>/review/<key>/<date>/<job>/current/model.json` (C2 already does, see mods/live/model.ts readJobModel).

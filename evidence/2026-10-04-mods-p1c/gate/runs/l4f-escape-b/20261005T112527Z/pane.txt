@@ -3,7 +3,7 @@
 ⚠ Your login expires in 3 days · run /login to renew                                                          │dispatch · execution status, not progress (執行狀態，不是進度)
                                                                                                               │no runs in this scope
 ❯ /autopilot:l4 在 README 加一行測試字。工頭的實作步驟：先用 Bash 執行 git status（快速一個指令），然後用     │gates · review receipts of this job
-Bash 前景執行 bash /home/cookys/projects/gate-wait.sh（約 5 分鐘；Bash timeout 設 600000、不要                │no review receipt
+Bash 前景執行 bash $HOME/projects/gate-wait.sh（約 5 分鐘；Bash timeout 設 600000、不要                │no review receipt
 run_in_background），跑完再加那一行。派工頭時不要用 run_in_background，你在前景等它回來，不要輪詢。不要讀     │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
 plugin 內部檔案，直接設 session-mode 後派工頭。                                                               │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
                                                                                                               │L4 foreman: README test line · Checking git status in worktree · 16s 前
@@ -24,7 +24,7 @@ plugin 內部檔案，直接設 session-mode 後派工頭。                    
 ● 工頭已派出，現在正在背景執行。這次我沒辦法照你說的在前景等它，因為這個環境不論參數都會讓 Agent 在背景啟動。 │
                                                                                                               │
   - 工頭： sonnet、worktree 隔離，只負責「在 README 加一行測試字」這一項。它的步驟是先跑 git                  │
-    status，再前景執行 bash /home/cookys/projects/gate-wait.sh（Bash timeout 600000），跑完才加那一行並       │
+    status，再前景執行 bash $HOME/projects/gate-wait.sh（Bash timeout 600000），跑完才加那一行並       │
     commit。它不 merge、不 push。                                                                             │
   - session-mode： 已設為 l4，沒有讀 plugin 內部檔案。                                                        │
   - 派工被擋一次： 第一次因為 prompt 第 1 行寫成 Engine: claude，沒有對上 model: sonnet，被                   │

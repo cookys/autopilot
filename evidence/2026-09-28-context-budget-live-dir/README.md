@@ -4,7 +4,7 @@ Pipeline：implement foreman 派 cursor-grok hands 跑三輪（r1 群組位放�
 r3 depth-0 給父目錄規則的 repair），再由 landing foreman 跑兩輪 combined review（第一輪對
 `89ba821b`+`8edb870e` 整包複審抓到 🔴，第二輪對加了 `e3e5c46c` 的三個 commit 整包複審 SHIP-AS-IS 後放行）。
 
-depth-0 的 pre-check：落地前先確認真實 `/run/user/1000/autopilot` 的實際權限是 0775、父目錄 `/run/user/1000`
+depth-0 的 pre-check：落地前先確認真實 `/run/user/<uid>/autopilot` 的實際權限是 0775、父目錄 `/run/user/<uid>`
 是 0700 ——這個觀察後來被 r2 規則本身忽略掉了（規則寫成排除任何 other 位，觀察到的 0775 case 反而被自己的
 規則擋下），直到 landing 整包複審才抓到。
 

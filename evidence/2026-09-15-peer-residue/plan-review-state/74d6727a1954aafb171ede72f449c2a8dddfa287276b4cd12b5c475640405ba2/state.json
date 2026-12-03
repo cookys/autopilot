@@ -1,7 +1,7 @@
 {
   "version": 2,
   "session_key": "74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2",
-  "repo_identity": "git-common-dir:/home/cookys/projects/autopilot/.git",
+  "repo_identity": "git-common-dir:$HOME/projects/autopilot/.git",
   "logical_plan_id": "peer-residue-2026-09-15",
   "ticket": "peer-residue-2026-09-15",
   "rubric_sha256": "e6ee44260f2b33b77dec487c7968c5ee61441d538433f7f818526003515f5243",
@@ -34,7 +34,7 @@
         "session_inode": "76685263"
       },
       "status": "complete",
-      "artifact": "/home/cookys/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-01.json",
+      "artifact": "$HOME/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-01.json",
       "attempt_count": 2
     },
     {
@@ -51,13 +51,13 @@
         "session_inode": "76685263"
       },
       "status": "complete",
-      "artifact": "/home/cookys/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-02.json",
+      "artifact": "$HOME/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-02.json",
       "attempt_count": 2
     }
   ],
   "artifacts": [
-    "/home/cookys/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-01.json",
-    "/home/cookys/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-02.json"
+    "$HOME/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-01.json",
+    "$HOME/projects/autopilot/docs/plans/evidence/2026-09-15-peer-residue/plan-review-state/74d6727a1954aafb171ede72f449c2a8dddfa287276b4cd12b5c475640405ba2/generation-02.json"
   ],
   "accepted_blocker_fingerprints": [
     "5eb2196208e8d1c62b7a0cbccde45e6ada80c7a68029eb3c0804f17d82b51c94",

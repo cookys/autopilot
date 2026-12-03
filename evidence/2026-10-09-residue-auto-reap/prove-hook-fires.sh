@@ -32,7 +32,7 @@ ok() { say "PASS  $1"; }
 bad() { say "FAIL  $1"; fails=$((fails + 1)); }
 check() { if eval "$2" 2>/dev/null; then ok "$1"; else bad "$1"; fi; } # check <label> <shell test>
 
-g() { git -C "$repo" -c user.name=proof -c user.email=proof@example.invalid "$@"; }
+g() { git -C "$repo" -c user.name=proof -c user.email=<email> "$@"; }
 now=$(date +%s)
 old=$((now - 100 * 3600))
 old15=$((now - 15 * 86400))
@@ -50,7 +50,7 @@ marker() { # marker <worktree> <branch> <id>   (schema 2, 7 lines, no retention 
 }
 
 g worktree add -q -b hands/expired "$dir/wt-expired"
-git -C "$dir/wt-expired" -c user.name=proof -c user.email=proof@example.invalid commit -q --allow-empty -m "expired work"
+git -C "$dir/wt-expired" -c user.name=proof -c user.email=<email> commit -q --allow-empty -m "expired work"
 marker "$dir/wt-expired" hands/expired proof-expired
 
 g worktree add -q -b hands/dirty "$dir/wt-dirty"
@@ -58,7 +58,7 @@ marker "$dir/wt-dirty" hands/dirty proof-dirty
 printf 'unsaved\n' > "$dir/wt-dirty/untracked.txt"
 
 tree="$(git -C "$repo" rev-parse 'HEAD^{tree}')"
-oldtip="$(GIT_AUTHOR_DATE="$old15 +0000" GIT_COMMITTER_DATE="$old15 +0000" GIT_AUTHOR_NAME=p GIT_AUTHOR_EMAIL=p@e.invalid GIT_COMMITTER_NAME=p GIT_COMMITTER_EMAIL=p@e.invalid git -C "$repo" commit-tree "$tree" -p "$base" -m "old unintegrated work")"
+oldtip="$(GIT_AUTHOR_DATE="$old15 +0000" GIT_COMMITTER_DATE="$old15 +0000" GIT_AUTHOR_NAME=p GIT_AUTHOR_EMAIL=<email> GIT_COMMITTER_NAME=p GIT_COMMITTER_EMAIL=<email> git -C "$repo" commit-tree "$tree" -p "$base" -m "old unintegrated work")"
 git -C "$repo" -c core.logAllRefUpdates=false update-ref refs/heads/hands/x "$oldtip"
 git -C "$repo" reflog expire --expire=now --all
 

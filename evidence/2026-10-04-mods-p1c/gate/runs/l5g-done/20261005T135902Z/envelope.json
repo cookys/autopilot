@@ -2,7 +2,7 @@
   "schema": "autopilot.runs-live/1",
   "scope": {
     "project_key": "bd9bd5b9221b0b2a",
-    "repo_identity": "git-common-dir:/home/cookys/projects/gate-sandbox2/.git",
+    "repo_identity": "git-common-dir:$HOME/projects/gate-sandbox2/.git",
     "root_run_id": "job-1791208074-91773e8e"
   },
   "published_at": "2026-10-05T13:58:45.827Z",
@@ -12,7 +12,7 @@
     "pid": 3768226,
     "session_id": "6bae5b13-c3dc-4541-9504-b6268030a1e9",
     "started_at": "2026-10-05T13:46:49.985Z",
-    "plugin_root": "/home/cookys/projects/autopilot",
+    "plugin_root": "$HOME/projects/autopilot",
     "plugin_version": "2.36.116"
   },
   "runs": [],

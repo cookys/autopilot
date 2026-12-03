@@ -12,7 +12,7 @@ The copy has two changes:
 - Run1 overrides `engine.implementTask` to return the exact shape the engine's boundary-rejected path produces. This is `status:'boundary_rejected'`, `candidate_ref`, `possibly_effectful:true`, `dispatcher_called:true`, and an `implementation` object carrying the worktree and run identity.
 - A hook on `rebuildTranscriptAudit` logs the audit problems.
 
-Files, all under `/tmp/claude-1000/-home-cookys-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad/run/dbg/`:
+Files, all under `/tmp/claude-<uid>/-home-<user>-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad/run/dbg/`:
 - Driver and stub: `xdriver.js`, `stub.sh`.
 - Env-scrub wrapper: `e.sh` (a `env -u …` wrapper script, because zsh rejected the inline form).
 - Contexts: `x2/ctx.json` is the boundary case; `x3/ctx.json` is the control.
@@ -95,4 +95,4 @@ Remaining risks:
 - The stage's cleanup was exercised only through injection, so I did not verify real worktree removal after resume.
 - Neither fix half was applied, so the sketch is untested.
 
-The scratch worktree is removed (`wt-dbg` is gone from the clone's worktree list). The scratch drivers remain under `/tmp/claude-1000/-home-cookys-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad/run/dbg/`. I edited no tracked files.
+The scratch worktree is removed (`wt-dbg` is gone from the clone's worktree list). The scratch drivers remain under `/tmp/claude-<uid>/-home-<user>-projects-autopilot/76c98aac-1838-4acb-bedd-e36d6bed7724/scratchpad/run/dbg/`. I edited no tracked files.

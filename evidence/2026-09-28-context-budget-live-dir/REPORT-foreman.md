@@ -82,12 +82,12 @@ untested at the 0705 boundary) and again at accepted head `8edb870e` (full green
 ## Real-host proof (from throwaway worktree RUN/verify at accepted head)
 
 env -u XDG_RUNTIME_DIR node -e resolveLiveDir()
-→ {"base":"/run/user/1000/autopilot","source":"xdg-inferred"}
+→ {"base":"/run/user/<uid>/autopilot","source":"xdg-inferred"}
 
-/run/user/1000/autopilot was chmod'd from 0775 to 0700 by this call, as depth-0 pre-authorized in
-the brief. Confirmed after: stat -c '%a %U' /run/user/1000/autopilot → 700 cookys.
+/run/user/<uid>/autopilot was chmod'd from 0775 to 0700 by this call, as depth-0 pre-authorized in
+the brief. Confirmed after: stat -c '%a %U' /run/user/<uid>/autopilot → 700 cookys.
 
-readLive on a fresh sid written under /run/user/1000/autopilot/context/<sid>.json
+readLive on a fresh sid written under /run/user/<uid>/autopilot/context/<sid>.json
 (schema_version: 1, fresh written_at, context_window_size: 1000000):
 {"schema_version":1,"written_at":"2026-09-28T03:03:21.036Z","context_window_size":1000000}
 context_window_size=1000000
@@ -178,8 +178,8 @@ All green.
 
 ## Real-host proof
 
-chmod 0775 /run/user/1000/autopilot → stat shows 775.
-env -u XDG_RUNTIME_DIR node -e resolveLiveDir() → `{"base":"/run/user/1000/autopilot","source":"xdg-inferred"}`.
+chmod 0775 /run/user/<uid>/autopilot → stat shows 775.
+env -u XDG_RUNTIME_DIR node -e resolveLiveDir() → `{"base":"/run/user/<uid>/autopilot","source":"xdg-inferred"}`.
 stat after → 700. Matches the exact production case the r2→r3 spec correction targets.
 
 hooks/context-budget.js end-to-end, XDG unset, `AUTOPILOT_CONTEXT_BUDGET_DIR=RUN/cbstate-r3`, stdin
@@ -188,12 +188,12 @@ nudge fired (context ~130k > 100k threshold). State file:
 `{"calls":1,...,"lastLive":{"at":"...","ageMs":337082,"present":false,"used":false}}`.
 
 **Deviation from the brief's expected `lastLive.present:true`/`knownWindow:1000000`:** the real live
-file for this session (`/run/user/1000/autopilot/context/d9a21e11-....json`, written by the actual
+file for this session (`/run/user/<uid>/autopilot/context/d9a21e11-....json`, written by the actual
 codeforge statusline writer, `context_window_size: 1000000`) was already on disk, but it was last
 written ~345s before this proof step ran — stale relative to `readLive`'s 120s freshness window
 (`DEFAULT_MAX_AGE_MS`, pre-existing v2.36.1 contract, unrelated to this row's change) because no
 statusline re-render occurred during this background foreman turn to refresh it. The brief
-explicitly forbids writing any file into `/run/user/1000/autopilot/context/` to manufacture
+explicitly forbids writing any file into `/run/user/<uid>/autopilot/context/` to manufacture
 freshness (round 1 already left one there, which depth-0 had to remove), so I did not work around
 this by writing a fresh file. This is an environmental timing artifact of running the proof from a
 non-interactive background session, not a defect in the shipped code: `readLive`'s freshness

@@ -30,7 +30,7 @@
                                                                                                               │
 ✻ Cogitated for 3s · done 5:05 PM · 1 shell still running                                                     │
                                                                                                               │
-❯ 用 Bash 工具（run_in_background=true）執行：/home/cookys/projects/autopilot/scripts/dispatch-hetero.sh      │
+❯ 用 Bash 工具（run_in_background=true）執行：$HOME/projects/autopilot/scripts/dispatch-hetero.sh      │
   --branch gate2-stall-2 --prompt-file /tmp/gate-stall-prompt.txt --runner codex --model gpt-6-astra          │
   ，只回報背景任務 id，不要等它。                                                                             │
                                                                                                               │

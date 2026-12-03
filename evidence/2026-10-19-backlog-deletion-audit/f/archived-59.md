@@ -102,4 +102,4 @@
 ### 順帶發現：歸檔時連帶被刪的 open 追蹤列
 5f3aa3b1d 同時刪了 Pointer 指向這批已歸檔 plan 的 open 列，例如：final-panel-per-seat-pins 的「Managed rail never passes scorecard scope files - fallback_ladder always []」（v2.36.46 診斷出同一病因，但修法選的是常設 pin，不是讓 rail 傳 scope 檔，所以該缺陷是否仍在：未確認）；ledger-rotation-order 的「already-scrambled carry-only ledger segments cannot project」（CHANGELOG 只說重估為 L，BACKLOG 現無此列）；disposition-resume-scope-sha 的「ADJUDICATING / VERTICAL_VERIFICATION resumes still spend the Mission claim」。這三條建議列入下一輪列級稽核（詳見 buried-plans.md 根因節）。
 
-附錄資料：/tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/f/archived-raw.txt（59 份原始狀態欄與命中行）、moved-stems.txt（59 個 stem）。
+附錄資料：/tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/f/archived-raw.txt（59 份原始狀態欄與命中行）、moved-stems.txt（59 個 stem）。

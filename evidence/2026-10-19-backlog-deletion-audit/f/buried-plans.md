@@ -30,7 +30,7 @@ INDEX 現況說明：自 v2.36.80 起 INDEX 是 plan 登記簿，每份 docs/pla
   - fallback Phase 5/6：cursor 席位不得准入（`UNQUALIFIED_RUNNERS="cursor"` 維持），因 `qualification-review-provider.js` 的 `callCli()` cursor 分支無條件拒絕——cursor-agent 無法強制 tool-deny（evidence/2026-08-29-cursor-containment-probe/ 18 個探針證實）。解除條件寫在 plan 3.5：「cursor-agent 出真正的 catch-all deny 或能撐過 --force 的可攜 sandbox，然後完整重跑 18 個探針」。
   - 附帶事實：dispatch-author.sh 的 cursor 分支唯讀姿態只是 cooperative，已記在 references/hetero-dispatch.md。
 - 是否其實已出貨：否（Phase 5 未跑，CHANGELOG 無資格考紀錄；BACKLOG 無任何 cursor 列）。
-- 建議補回（一列即可，兩份 plan 共用）：Trigger「cursor-agent 發行新版且宣稱有 catch-all permissions.deny 或可攜 sandbox（重跑 docs/plans/evidence/2026-08-29-cursor-containment-probe 的 18 個探針）；或 owner 明確授權花錢跑 Stage-1 implementer 考」；Trigger-Type: event（外部發版）；Effort M（推估，未確認）；Origin self（owner 2026-09-02 經 twgs-revival peer 授權做 fallback，Phase 5 本身是 self 登記）。重要性：低到中，卡在外部，沒有緊迫性，但目前連「為何不准入」都只存在 plan 內。
+- 建議補回（一列即可，兩份 plan 共用）：Trigger「cursor-agent 發行新版且宣稱有 catch-all permissions.deny 或可攜 sandbox（重跑 docs/plans/evidence/2026-08-29-cursor-containment-probe 的 18 個探針）；或 owner 明確授權花錢跑 Stage-1 implementer 考」；Trigger-Type: event（外部發版）；Effort M（推估，未確認）；Origin self（owner 2026-09-02 經 <host> peer 授權做 fallback，Phase 5 本身是 self 登記）。重要性：低到中，卡在外部，沒有緊迫性，但目前連「為何不准入」都只存在 plan 內。
 
 ### 半埋 4：docs/plans/2026-10-03-mods-visible-dispatch.md
 - 狀態欄原文（節錄）：「R5.2 - P1W FROZEN 2026-10-04 ...」。INDEX 進行中表有列，只寫 active。
@@ -54,7 +54,7 @@ INDEX 現況說明：自 v2.36.80 起 INDEX 是 plan 登記簿，每份 docs/pla
 ## 根因（供你修 gate 時參考）
 - `check-plan-graduation.js` 的 `backlog_row_has_plan` 只要 Pointer 解析到「存在的 plan（含 sidecar、evidence 目錄）」就刪列，不論 plan 是否已出貨。roundtable 的 plan 與 INDEX 登記簿（只有標題、active）並不承載 Trigger，所以觸發條件永久失追。
 - 同一個 commit 還刪了 15 個 Status: open 的列（其中 13 個 Pointer 指向 docs/plans 或其 evidence；含 ledger-rotation-order、disposition-resume-scope-sha、final-panel-per-seat-pins 三份已歸檔 plan 的 open 追蹤項，以及 blind-review 系列的 managed rail 缺陷）。逐條確認不在本次範圍；我只抽查 3 條（`_pf_err` 洩漏、`max_changed_files`、`max_wall_seconds` 14400）看起來已修，其餘以下幾條我沒找到修復證據，建議另跑一次列級稽核：「already-scrambled carry-only ledger segments cannot project」（CHANGELOG v2.36.77/73 只說重估為 L）、「reviewer no_verdict leaves phase REVIEWING which --resume refuses」、「Codex back on the qc panel: pin swap waits for a live cleanroom parse」、「a reviewer that self-revokes a MUST-FIX under a reused finding id is normalised...」、「next-touch-validation.test.sh reads symbolic-ref HEAD - always red in detached worktree」、「Managed rail never passes scorecard scope files - fallback_ladder always []」。狀態：未確認。
-- 之後的 --fix 與關閉動作也刪過帶 open 狀態、Pointer 指向 plan／evidence 的列（417 個被刪列中 311 個狀態為 open，多數是正常修完刪除，無法逐條判別），完整清單在 /tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/f/deleted-rows.tsv。
+- 之後的 --fix 與關閉動作也刪過帶 open 狀態、Pointer 指向 plan／evidence 的列（417 個被刪列中 311 個狀態為 open，多數是正常修完刪除，無法逐條判別），完整清單在 /tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/f/deleted-rows.tsv。
 
 ## 低優先、未確認（舊 plan 的 deferred 項，不列為被埋）
 - 2026-06-17-tmuxai-ponytail-absorptions（狀態欄 shipped）：Q1 stream-json「模型在發問」事件探針，plan 寫 spike-gated，無追蹤；陳舊（6 月），重要性低。

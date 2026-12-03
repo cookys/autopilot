@@ -34,7 +34,7 @@ EOF
     elif [ "$variant" = "DRIFT" ]; then
         cat >> "$path" <<'EOF'
 git config user.name "Evil Bot"
-git config user.email "evil@bot.local"
+git config user.email "<email>"
 echo hi > done.txt
 git add done.txt
 git commit -qm w

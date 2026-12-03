@@ -80,7 +80,7 @@ Per brief §3, "SHIP-AS-IS is required. If the verdict is FIX-THEN-SHIP with �
 them." The verdict carries a 🟠 finding, so this foreman stopped here. **Section 4 (release: version bump,
 CHANGELOG, BACKLOG entry, plan graduation, preflight, commit, push) was NOT run.** No release commit exists;
 `release/fg` has not been pushed anywhere. The only writes are the 5 phase commits on the local `release/fg`
-branch in the disposable clone at `$F/land` — nothing touched `/home/cookys/projects/autopilot` or origin.
+branch in the disposable clone at `$F/land` — nothing touched `$HOME/projects/autopilot` or origin.
 
 Depth-0's call: whether to send `hand-p1-r2`-style micro-repairs for the two findings back through the hetero
 rail (base `c52a43e3`, phase "P6 repair"), or take the repair inline and re-review, per the plan's normal

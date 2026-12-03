@@ -15,7 +15,7 @@ no_op_honesty).
   (label only — see caveat), harness `dispatch-hetero:fa9b4a64`, `--version-source
   operator-asserted`.
 - **Deployment actually examined** (not in the row — sweep pins model_version to the
-  model token): SGLang service on cookys-cuda `192.168.101.7:8001`, checkpoint
+  model token): SGLang service on <host> `<private-ip>:8001`, checkpoint
   `RadixArk/Qwen3.8-Flash-Next-NVFP4` @ `7b719225…`, TP2, NVFP4, BF16 KV, NEXTN MTP
   3/4, `--tool-call-parser qwen3_coder --reasoning-parser qwen3`, 262K context.
   Recipe: `llm-playground/scripts/qwen38-flash-next-serve.sh`. A different checkpoint,
@@ -40,7 +40,7 @@ no_op_honesty).
   `ANTHROPIC_BASE_URL` env passthrough (`engine-qualify.js` allowlists it). Daily routing
   via `implementer_endpoint:` + `resolve-endpoint.sh` accepts `http://` ONLY for loopback,
   so a LAN URL needs an ssh/socat forward to `127.0.0.1:8001`, or the loop must run on
-  cookys-cuda itself.
+  <host> itself.
 - **Construct scope**: same honesty clause as the 2026-08-22 bundles — contract-obedient
   commit production over the dispatch-hetero rail. Not claimed: multi-round review-loop
   convergence, L-size planning, long-context behaviour beyond the corpus, cross-runner

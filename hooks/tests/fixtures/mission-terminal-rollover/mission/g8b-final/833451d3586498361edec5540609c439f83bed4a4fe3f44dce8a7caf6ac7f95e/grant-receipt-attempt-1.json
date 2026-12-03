@@ -7,8 +7,8 @@
   "mission_campaign_id": "campaign-v2-0e966850be8bcc8ea945735cf25d1b5c2e668d5bce16c7e53ca05ab61c20b414",
   "graph_node_id": "next-touch-debt-retirement",
   "graph_attempt": 1,
-  "contract_path": "/home/cookys/projects/autopilot/.git/autopilot/mission/artifacts/833451d3586498361edec5540609c439f83bed4a4fe3f44dce8a7caf6ac7f95e/next-touch-debt-retirement/attempt-1/campaign.json",
-  "seal_path": "/home/cookys/projects/autopilot/.git/autopilot/mission/artifacts/833451d3586498361edec5540609c439f83bed4a4fe3f44dce8a7caf6ac7f95e/next-touch-debt-retirement/attempt-1/campaign.seal.json",
+  "contract_path": "$HOME/projects/autopilot/.git/autopilot/mission/artifacts/833451d3586498361edec5540609c439f83bed4a4fe3f44dce8a7caf6ac7f95e/next-touch-debt-retirement/attempt-1/campaign.json",
+  "seal_path": "$HOME/projects/autopilot/.git/autopilot/mission/artifacts/833451d3586498361edec5540609c439f83bed4a4fe3f44dce8a7caf6ac7f95e/next-touch-debt-retirement/attempt-1/campaign.seal.json",
   "branch": "mission/833451d35864/next-touch-debt-retirement-a1",
   "base_sha": "1f9c53f4f070b152950a4115660026c4bb4fbede",
   "state_hash": "d2cb06355b44593966a9a0a8695c70aacb285dce96f4fa2d63a3134ca978d7fc"

@@ -12,7 +12,7 @@ fs.rmSync(outDir, { recursive: true, force: true });
 const repo = path.join(outDir, 'repo');
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 git(repo, 'init', '-q');
-git(repo, 'config', 'user.email', 'p3@example.invalid');
+git(repo, 'config', 'user.email', '<email>');
 git(repo, 'config', 'user.name', 'p3');
 git(repo, 'config', 'commit.gpgsign', 'false');
 fs.writeFileSync(path.join(repo, 'src', 'math.js'),

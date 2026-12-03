@@ -26,7 +26,7 @@ Plan: docs/plans/2026-10-02-test-suite-repo-write-containment.md (frozen). You i
   `is_test_identity_email`, never restate G2. Second inventory: every git-invoking `*.test.sh` sources `lib.sh`
   (fix the five). Hunt the `/tmp/.git` creator (a `.git` mkdir whose base can be `os.tmpdir()`/`$TMPDIR`); fix
   or record "not reproduced". RED: rule cases + both inventories fail at base. NC: the two owner emails, and
-  `foo@example.community`, are NOT test identities.
+  `<email>`, are NOT test identities.
 
 ## Product
 

@@ -1,9 +1,9 @@
 # K3.1 Pro / Beam-free / LongCat-2.0 role qualification (2026-10-24 ~ 25)
 
-Three seats sat all six roles on llm-playground@cookys-7840hs. This bundle carries every
-row (12 qualified, 6 failed) so aimax395 can import them into its single scorecard and rebuild
+Three seats sat all six roles on llm-playground@<host>. This bundle carries every
+row (12 qualified, 6 failed) so <host> can import them into its single scorecard and rebuild
 `official-qualification-defaults` there. Nothing here was written into a scorecard or capability
-store on 7840hs: the exams ran through `intake-qualify.py` with a scratch store and `--emit-record`.
+store on <host>: the exams ran through `intake-qualify.py` with a scratch store and `--emit-record`.
 
 **Only the qualified rows are proposed for the official defaults.** The failed rows are recorded
 faithfully (every failing case was `transport_ok` with no parse error, so they are model answers)
@@ -105,16 +105,16 @@ No credentials are included (credentials were staged into a copy-only exam home 
 - `raw/` — exchanges and usage jsonl (all small enough to include in full).
 
 **Anchor caveat:** `evidence_store.event_id` numbers the intake's *scratch* store (it is 1 on all 18 rows),
-not aimax395's capability store. On import the wrapper has to be appended to the real
+not <host>'s capability store. On import the wrapper has to be appended to the real
 capability store and the row's anchor re-pointed to the event id it receives there.
 
 **`expires` caveat:** rows still carry `expires` / `expires_at` (30 days). Per the owner ruling
-of 2026-10-26 qualifications no longer expire; aimax395 drops the field on import.
+of 2026-10-26 qualifications no longer expire; <host> drops the field on import.
 
-## Original locations on 7840hs
+## Original locations on <host>
 
 - k31 roles: `~/.autopilot/qualify-drivers/roles/out/k31-<role>/scratch/<role>/`
-- beam / longcat roles: `/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/<lane>-<role>/scratch/<role>/`
+- beam / longcat roles: `/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/<lane>-<role>/scratch/<role>/`
 - implementer: k31 `/tmp/intake-qualify-o8qc5mnz/implementer/`, beam `/tmp/intake-qualify-fu0ccyrt/implementer/`, longcat `/tmp/intake-qualify-5p4nedz3/implementer/`
 
 The `/tmp` copies are not durable; this bundle is the copy of record.

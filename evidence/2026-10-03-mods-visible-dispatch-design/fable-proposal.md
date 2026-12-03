@@ -1,6 +1,6 @@
 # fable 提案：工作回合紀錄（work-round record）→ 一個生產者、三個消費者
 
-> 狀態：唯讀研究提案，未改 repo。2026-10-03。作者：fable session（claude-fable-5-1，aimax395）。
+> 狀態：唯讀研究提案，未改 repo。2026-10-03。作者：fable session（claude-fable-5-1，<host>）。
 > 證據標記：[V-file] 讀 repo 檔或 CC 2.1.288 plugin-authoring 型別檔；[V-run] 本機跑過；[SPIKE] 未驗證。
 
 ## 0. 三句話答案
@@ -61,7 +61,7 @@
 
 | 層 | 路徑 | 寫入時機 | 依據 |
 |---|---|---|---|
-| live | `<live-base>/work-round/<project_id>/<round_id>.json`（tmpfs，`scripts/lib/live-state-dir.js`；本機 [V-run] 解析到 `/run/user/1000/autopilot`，旁邊已有 `context/`、`context-budget/`、`run-approval/` 等同族子目錄） | 每 tick（≤ 5 s）或每個來源檔 mtime 變動時，atomic rename | repo 規則「live 狀態檔落 tmpfs」 |
+| live | `<live-base>/work-round/<project_id>/<round_id>.json`（tmpfs，`scripts/lib/live-state-dir.js`；本機 [V-run] 解析到 `/run/user/<uid>/autopilot`，旁邊已有 `context/`、`context-budget/`、`run-approval/` 等同族子目錄） | 每 tick（≤ 5 s）或每個來源檔 mtime 變動時，atomic rename | repo 規則「live 狀態檔落 tmpfs」 |
 | durable | `docs/plans/evidence/<date>-<work-round>/work-round.json`（＋`visual/`） | phase 轉換與回合結束時 | 既有 evidence 目錄慣例（看 `2026-10-01-grok-4.7-low-seats/` 的 layout） |
 | cockpit 投影 | `autopilot status work-round --projection progress` → `progress.json`（位置依 cockpit study §6） | 同 durable | fleet-cockpit-boundary-study §6 的 schema；`phase` enum 共用 |
 

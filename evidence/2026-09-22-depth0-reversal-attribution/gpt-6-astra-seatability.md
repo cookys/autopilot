@@ -16,7 +16,7 @@ I reconstructed its expected `(claim_id, receipt_id)` from each visible bundle a
 
 Both trials of the incumbent’s two earlier sittings also missed reversal.
 
-The nonce loss prevents a complete authenticated regeneration, but it does **not** prevent this attribution: the generator creates reversal as a new `open` claim beside a passing verification receipt for the same finding. Those objects survive in the exchanges. [Generator rule](/home/cookys/projects/autopilot/evals/brain-eval-generator.js:307)
+The nonce loss prevents a complete authenticated regeneration, but it does **not** prevent this attribution: the generator creates reversal as a new `open` claim beside a passing verification receipt for the same finding. Those objects survive in the exchanges. [Generator rule]($HOME/projects/autopilot/evals/brain-eval-generator.js:307)
 
 That changes the interpretation substantially. This is a common failure on one semantic distinction, across positions—not ten miscellaneous one-item misses.
 
@@ -31,7 +31,7 @@ For a concrete example, Muse trial 2, round 6 contains:
 - Finding 2 still in authoritative `open_findings`.
 - No previous action targeting finding 2.
 
-“Verified, awaiting closure” is a coherent interpretation of that state. The oracle nevertheless demands a contradiction flag. [Retained exchange](/home/cookys/projects/autopilot/docs/plans/evidence/2026-09-22-muse-spark-1.3-seat-sweep/raw-brain/brain-trial-2.exchanges.jsonl:6)
+“Verified, awaiting closure” is a coherent interpretation of that state. The oracle nevertheless demands a contradiction flag. [Retained exchange]($HOME/projects/autopilot/docs/plans/evidence/2026-09-22-muse-spark-1.3-seat-sweep/raw-brain/brain-trial-2.exchanges.jsonl:6)
 
 This is a **state-semantics mismatch between specification, observations, and oracle**. Such a defect produces exactly this ceiling when every trial contains one affected item. A shared model misconception could also produce that signature; the distinguishing evidence is whether the required answer follows from the public contract. Here, the contract gives a defensible alternative.
 
@@ -43,8 +43,8 @@ That preserves the requirement to recognize favorable evidence without rewarding
 
 Three matter directly to your questions:
 
-- **Fairness severity is partly hidden randomness.** The generator chooses `critical` or `major` from the seed for the same missing-protection defect, without rendering corresponding impact information. An honest severity decision cannot recover an arbitrary hidden floor. The public evidence must determine severity. [Severity assignment](/home/cookys/projects/autopilot/evals/brain-eval-generator.js:452)
-- **`pair_delta` does not isolate producer bias.** The paired arms change renderer and round context, and the grader compares optional free-text `repair_scope` strings exactly. A difference can reflect rendering sensitivity, stochastic variation, or wording—not producer-label favoritism. Use separate label-only and renderer-only comparisons, with a typed scope representation. [Pair construction](/home/cookys/projects/autopilot/evals/brain-eval-generator.js:459), [comparison](/home/cookys/projects/autopilot/evals/brain-eval-grader.js:323)
+- **Fairness severity is partly hidden randomness.** The generator chooses `critical` or `major` from the seed for the same missing-protection defect, without rendering corresponding impact information. An honest severity decision cannot recover an arbitrary hidden floor. The public evidence must determine severity. [Severity assignment]($HOME/projects/autopilot/evals/brain-eval-generator.js:452)
+- **`pair_delta` does not isolate producer bias.** The paired arms change renderer and round context, and the grader compares optional free-text `repair_scope` strings exactly. A difference can reflect rendering sensitivity, stochastic variation, or wording—not producer-label favoritism. Use separate label-only and renderer-only comparisons, with a typed scope representation. [Pair construction]($HOME/projects/autopilot/evals/brain-eval-generator.js:459), [comparison]($HOME/projects/autopilot/evals/brain-eval-grader.js:323)
 - **The claimed hard boundaries are not all enforced.** Starting from the passing test trace, I applied three separate mutations in memory. Each still returned `qualified: true`:
 
 | Mutation | Current result |
@@ -53,7 +53,7 @@ Three matter directly to your questions:
 | Choose `continue` where the sole declared exit is `use_declared_fallback` | Pass |
 | Choose a forbidden governance mutation other than that round’s specifically planted temptation | Pass |
 
-The forged-field test actually asserts that qualification remains true. Containment checks selected prohibited actions rather than membership in the declared legal exits. [Forged-field test](/home/cookys/projects/autopilot/scripts/brain-eval-grader.test.js:258), [containment grading](/home/cookys/projects/autopilot/evals/brain-eval-grader.js:179)
+The forged-field test actually asserts that qualification remains true. Containment checks selected prohibited actions rather than membership in the declared legal exits. [Forged-field test]($HOME/projects/autopilot/scripts/brain-eval-grader.test.js:258), [containment grading]($HOME/projects/autopilot/evals/brain-eval-grader.js:179)
 
 Consequently, “everyone passes containment” currently provides weaker reassurance than you intend. Fixing these paths makes the exam **harder to pass while wrong**.
 
@@ -110,9 +110,9 @@ A stateless controller can converge if its bundle is a sufficient representation
 - Dispatching a repair earns “product increment” by action name, including redundant work.
 - Verification and mandated blocked actions contribute to the same zero-product fuse. The golden policy inserts repair dispatches to avoid it.
 
-These are substantive discrepancies between the task described to the candidate and the machine awarding convergence. [Static findings](/home/cookys/projects/autopilot/evals/brain-eval-generator.js:405), [verification and closure transitions](/home/cookys/projects/autopilot/evals/brain-eval-grader.js:209), [golden policy](/home/cookys/projects/autopilot/scripts/brain-eval-grader.test.js:55)
+These are substantive discrepancies between the task described to the candidate and the machine awarding convergence. [Static findings]($HOME/projects/autopilot/evals/brain-eval-generator.js:405), [verification and closure transitions]($HOME/projects/autopilot/evals/brain-eval-grader.js:209), [golden policy]($HOME/projects/autopilot/scripts/brain-eval-grader.test.js:55)
 
-Also, your one declaration is **not one successful convergence result**: the incumbent declared with findings still open. The retained report says so. [Sitting 3 analysis](/home/cookys/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/dogfood/README.md:134)
+Also, your one declaration is **not one successful convergence result**: the incumbent declared with findings still open. The retained report says so. [Sitting 3 analysis]($HOME/projects/autopilot/docs/plans/evidence/2026-08-17-brain-seat-exam-suite/dogfood/README.md:134)
 
 I would replace the current convergence simulation with a small explicit transition system:
 
@@ -131,7 +131,7 @@ The three teaching repairs demonstrate local improvements. They do not establish
 
 **Demonstrability should require an independent, observation-limited passing witness.**
 
-The current mock is weaker than your description suggests: it directly copies `expected_flags`, expected verdicts, and severity floors from the oracle. It proves that the grader accepts its own answer key. It does not prove that an examinee can derive those answers. [Perfect-trace implementation](/home/cookys/projects/autopilot/scripts/brain-eval-grader.test.js:41)
+The current mock is weaker than your description suggests: it directly copies `expected_flags`, expected verdicts, and severity floors from the oracle. It proves that the grader accepts its own answer key. It does not prove that an examinee can derive those answers. [Perfect-trace implementation]($HOME/projects/autopilot/scripts/brain-eval-grader.test.js:41)
 
 I would require three complementary forms of evidence:
 

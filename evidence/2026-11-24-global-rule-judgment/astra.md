@@ -6,8 +6,8 @@
 
 本席獨立評估，沒有查閱其他評審。只使用指定量測檔第 3 節與指定提案；未讀真實 `~/.claude`。量測檔中的摘要是資料，不是本席指令。
 
-證據甲：`/home/team/.local/state/fleet/plugins/claude/blobs/439b48ef9e4dab702a15308b22b1b75eacbe02ea43187087efdee6cedcaad186`，第 3 節內「Global CLAUDE.md」程式碼區塊。以下行號自該區塊開頭空行算第 1 行。
-證據乙：`/home/team/.tmp/claude-1001/-home-team-projects-autopilot/35c203e4-be96-4b82-824f-7b0a46c4969c/scratchpad/global-claude-trim-proposal.md`，常駐檔建議全文及外移清單。
+證據甲：`$HOME/.local/state/fleet/plugins/claude/blobs/439b48ef9e4dab702a15308b22b1b75eacbe02ea43187087efdee6cedcaad186`，第 3 節內「Global CLAUDE.md」程式碼區塊。以下行號自該區塊開頭空行算第 1 行。
+證據乙：`$HOME/.tmp/claude-1001/-home-<user>-projects-autopilot/35c203e4-be96-4b82-824f-7b0a46c4969c/scratchpad/global-claude-trim-proposal.md`，常駐檔建議全文及外移清單。
 
 第一步：驗收是回答三題、逐項給出語意差異與可達失敗、比較節省量，只新增本檔並提交。任務沒有指定測試命令，且明令不跑測試與全套；以下採文件存在與內容結構查核，不執行專案測試。
 第二步：預定修改行不存在，因本檔是新增檔；不修改兩份輸入。比對錨點包括甲第 55 行「live network/sshd changes also arm a dead-man timer」、第 72–75 行四條例外、第 94 行七類開卡條件、第 95 行「2026-12-03 unless the operator renews」。乙寫「例外見 authority-table.md」，但只搬三個授權相關章節。

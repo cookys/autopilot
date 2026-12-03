@@ -2,16 +2,16 @@ Engine: sonnet
 
 # Landing foreman — dispatch-hetero wall-timeout watchdog (1 row, 5 hand commits)
 
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog`, `RUN=$B/run-land` (create it). Depth-0 accepted the row after checking it in git
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog`, `RUN=$B/run-land` (create it). Depth-0 accepted the row after checking it in git
 and re-deriving a real cursor-rail proof at head 9d50f318 (`--timeout 20s`, agent told to `sleep 300`): returned in 26 s, `status:failure`,
 `timed_out:true`, `timeout_enforced:true`, containment setsid, no surviving process. The implement foreman's REPORT could not be written by it; its content
 is at `$B/run/REPORT.md` (depth-0 saved it).
-Do NOT work in `/home/cookys/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
+Do NOT work in `$HOME/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 If a subagent tool refuses to write a report file, write it with a Bash heredoc into `$RUN` instead — the brief requires it.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/wdog origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q $HOME/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/wdog origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 
 **`git config core.hooksPath .githooks` must run in this same setup line, before any pick or commit.**
 

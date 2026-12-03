@@ -22,8 +22,8 @@ Base for RED evidence and byte-identity: `ceb7c81d`.
    credential/binary; empty `work/`). Seat root `mktemp -d -t cleanroom-seat.XXXXXX` or `--seat-root`
    (`home/.codex/{auth.json,config.toml}`, `work/`, `passwd`, `prompt`, `bwrap.args`). EVERY bwrap
    option goes into the NUL-separated `bwrap.args` and bwrap is invoked as `timeout <T> bwrap --args 9
-   -- /bin/sh -c 'exec "$0" "$@"' /home/review/bin/codex exec … 9< bwrap.args` (so `/proc/1/cmdline`
-   holds no host path; the release `bin/` is ro-bound at `/home/review/bin`, no wrapper script). Pass
+   -- /bin/sh -c 'exec "$0" "$@"' $HOME/bin/codex exec … 9< bwrap.args` (so `/proc/1/cmdline`
+   holds no host path; the release `bin/` is ro-bound at `$HOME/bin`, no wrapper script). Pass
    the inner rc through (124 untouched); print the one-line JSON (`cleanroom_launch`, `profile`
    `codex`|`preflight`, `seat_root`); trap `EXIT INT TERM HUP` → remove only a root it created
    (unless `--keep-seat`) and re-raise. Before bwrap close every fd 3..1023 (`exec {fd}>&-`), then
@@ -55,7 +55,7 @@ Base for RED evidence and byte-identity: `ceb7c81d`.
 - NEW `hooks/tests/cleanroom-launch.test.sh` (`chmod +x`): `AUTOPILOT_HOST_ISOLATION` unset →
   `SKIP: …` + `finalize_test`; set → drive the REAL launcher with a hostile stub `codex`
   (shell script in a temp `--bin-dir`) and assert §1.5 (a)–(h) exactly: host credential path as a
-  LITERAL in the stub (denied) with `/home/review/.codex/auth.json` readable as the positive control,
+  LITERAL in the stub (denied) with `$HOME/.codex/auth.json` readable as the positive control,
   parent shell holding `exec 7<` on a host secret → `/proc/self/fd` shows no 7/9 and reopening
   fails, plain-argv control that DOES show host paths, seat-root removal on SIGTERM, pre-existing
   `--seat-root` → exit 2, nonexistent `--deny-path` → exit 2. Missing `bwrap` with the env set =

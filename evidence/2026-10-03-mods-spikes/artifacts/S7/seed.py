@@ -1,5 +1,5 @@
 import json
-real=json.load(open('/home/cookys/.claude.json'))
+real=json.load(open('$HOME/.claude.json'))
 S='$C1'
 d={'hasCompletedOnboarding':True,'theme':'dark','lastOnboardingVersion':real.get('lastOnboardingVersion')}
 if 'oauthAccount' in real: d['oauthAccount']=real['oauthAccount']

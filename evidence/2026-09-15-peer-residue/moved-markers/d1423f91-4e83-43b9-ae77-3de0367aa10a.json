@@ -1,7 +1,7 @@
 {
   "session_id": "d1423f91-4e83-43b9-ae77-3de0367aa10a",
   "level": "l3",
-  "repo_root": "/home/cookys/projects/autopilot",
+  "repo_root": "$HOME/projects/autopilot",
   "started_at": "2026-09-14T02:13:16.724Z",
   "expires_at": "2026-09-15T02:13:16.724Z",
   "entry_level": "l5",
@@ -15,7 +15,7 @@
       "schema_version": 1,
       "artifact_type": "mission_routing_admission",
       "authority_status": "enforce",
-      "repo_identity": "git-common-dir:/home/cookys/projects/autopilot/.git",
+      "repo_identity": "git-common-dir:$HOME/projects/autopilot/.git",
       "mission_policy_digest": "23373ee72afbff25f8be9b16f3bcd18e3e07a4b88e9f7071d282e54b8e84bdb9",
       "mission_graph_digest": "6868bba687688a206623c4e73304306c652841290f439d5a182228355bf68e36",
       "sources_digest": "de57576fcda2ed6fc0e6dfa7269ec3701bc4222f5cb4e4ae556bae9321b34a84",

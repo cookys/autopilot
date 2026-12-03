@@ -1,5 +1,5 @@
 # Brief A — unit name for this run: `wall-a` (repair: `wall-a-r2`, retry: `wall-a-retry`)
-clone = /home/cookys/projects/autopilot-par2/a-wall · base_sha = 2042c2b122408095d2b72596db5705aca5cb041a (clone HEAD, includes the shadow commit) · run_id = par3-a · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/a/run
+clone = $HOME/projects/autopilot-par2/a-wall · base_sha = 2042c2b122408095d2b72596db5705aca5cb041a (clone HEAD, includes the shadow commit) · run_id = par3-a · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/a/run
 
 # A managed campaign whose wall expires must reach a journaled terminal disposition and always write its summary JSON
 

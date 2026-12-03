@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run every guard.yml step locally over origin/master..HEAD.
 cd ~/projects/llm-playground
-export RUNNER_TEMP=/tmp/claude-1000/-home-cookys-projects-llm-playground/ed053e45-2dc4-4c58-b697-94598c39635c/scratchpad/rt; mkdir -p $RUNNER_TEMP
+export RUNNER_TEMP=/tmp/claude-<uid>/-home-<user>-projects-llm-playground/ed053e45-2dc4-4c58-b697-94598c39635c/scratchpad/rt; mkdir -p $RUNNER_TEMP
 B=$(git rev-parse origin/master); H=$(git rev-parse HEAD); fail=0
 while IFS= read -r c; do out=$(timeout 600 bash -c "$c" 2>&1); rc=$?; [ $rc -ne 0 ] && { fail=1; echo "FAIL rc=$rc: $c"; echo "$out" | tail -5; }; done <<EOF
 python3 scripts/eval/guard-derived-artifacts.py --check-range $B..$H

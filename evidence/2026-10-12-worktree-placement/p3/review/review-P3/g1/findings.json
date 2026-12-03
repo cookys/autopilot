@@ -10,7 +10,7 @@
       "id": "83ea39aff75c7d06e5695d814a3c6f014e57be39c8dfdb909011f61da9818ea3",
       "severity": "Suggestion",
       "seat": "s0",
-      "text": "🔵 [p3-receipt-volatile-verify-path] CUT/FOLLOW-UP `p3-red-green.json` records `verify_command_path` under a `/tmp/claude-1000/.../scratchpad/` directory that will not survive; the receipt still carries the script's sha256 and argv so the digest is checkable. Excluded: matches the P2 receipt shape and the spec does not require the verify script to be committed."
+      "text": "🔵 [p3-receipt-volatile-verify-path] CUT/FOLLOW-UP `p3-red-green.json` records `verify_command_path` under a `/tmp/claude-<uid>/.../scratchpad/` directory that will not survive; the receipt still carries the script's sha256 and argv so the digest is checkable. Excluded: matches the P2 receipt shape and the spec does not require the verify script to be committed."
     }
   ]
 }

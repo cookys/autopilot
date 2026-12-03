@@ -1,9 +1,9 @@
 # gpt-6.1-terra (codex / low) six-role qualification (2026-10-27)
 
-One seat sat all six roles on llm-playground@cookys-7840hs. This bundle carries every row
-(6 qualified, 0 failed) so aimax395 can import them into its single scorecard and rebuild
+One seat sat all six roles on llm-playground@<host>. This bundle carries every row
+(6 qualified, 0 failed) so <host> can import them into its single scorecard and rebuild
 `official-qualification-defaults` there. Nothing here was written into a scorecard or capability
-store on 7840hs: the exams ran through `intake-qualify.py` with a scratch store and `--emit-record`.
+store on <host>: the exams ran through `intake-qualify.py` with a scratch store and `--emit-record`.
 
 **All six rows are proposed for the official defaults.**
 
@@ -32,7 +32,7 @@ implementer's.
 
 ## How the exams were run
 
-- autopilot checkout during every exam: develop `c9366c79a` (the 7840hs working tree's reflog shows
+- autopilot checkout during every exam: develop `c9366c79a` (the <host> working tree's reflog shows
   it fast-forwarded to `c9366c79a` at 14:26 and not moved again until 21:13; the implementer exam finished 16:56 and the last role exam 17:23).
 - Implementer (finished 16:56): `intake-qualify.py` → dispatch-hetero `impl-live-rail-v1`, seat effort
   `low` → `engine-qualify --effort low` → dispatch-hetero passes `-c model_reasoning_effort=low` to codex.
@@ -61,15 +61,15 @@ emitted record, equal on every recipe cross-check field to the record ingested i
 `seat-<role>.json`, `raw/`.
 
 **Anchor caveat:** `evidence_store.event_id` numbers the intake's *scratch* store (it is 1 on all 6 rows),
-not aimax395's capability store. On import the wrapper has to be appended to the real capability store
+not <host>'s capability store. On import the wrapper has to be appended to the real capability store
 and the row's anchor re-pointed to the event id it receives there.
 
 **No `expires`:** the exams ran after autopilot noexpiry; no row, record or evidence wrapper in this
 bundle carries `expires` / `expires_at`.
 
-## Original locations on 7840hs
+## Original locations on <host>
 
 - roles: `~/.autopilot/qualify-drivers/roles/out/terra-<role>/scratch/<role>/`
-- implementer: `/tmp/claude-1000/-home-cookys-projects-llm-playground/44b9af4a-6e4a-4328-bed5-f47d430fa1e7/scratchpad/terra-impl/implementer/`
+- implementer: `/tmp/claude-<uid>/-home-<user>-projects-llm-playground/44b9af4a-6e4a-4328-bed5-f47d430fa1e7/scratchpad/terra-impl/implementer/`
 
 The `/tmp` copy is not durable; this bundle is the copy of record.

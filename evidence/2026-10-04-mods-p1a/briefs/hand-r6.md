@@ -1,6 +1,6 @@
 # Row R6 — combined-review repair for P1a (ONE commit)
-Worktree: /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r6  Branch: p1a/r6  Base: 367affdd (R1 is NOT on this base; R2–R5 are). Already checked out.
-Source: the combined review `/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/run-land/p1a.review.json` (read its findings) — depth-0 re-derived each item below.
+Worktree: /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r6  Branch: p1a/r6  Base: 367affdd (R1 is NOT on this base; R2–R5 are). Already checked out.
+Source: the combined review `/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/run-land/p1a.review.json` (read its findings) — depth-0 re-derived each item below.
 
 1. 🟡 MUST-FIX (plan §2.7 is binding: `--project` accepts the 16-hex `project_key` OR the full `repo_identity` string,
    normalised to project_key by the CLI): `src/status/runs-watch.js` `resolveKey` rejects a `git-common-dir:…` argument
@@ -9,9 +9,9 @@ Source: the combined review `/tmp/claude-1000/-home-cookys-projects-autopilot/74
    output header must carry the normalised `project_key` (keep the raw selector only if an existing test pins it; add
    `project_key`). RED-first cases in runs-watch.test.sh and status-runs-fields.test.sh.
 2. Real-store leak: `hooks/tests/manifest-repo-identity.test.sh` (R1's suite — it exists only on p1a/r1, NOT on your base) runs
-   `status runs` without isolating the live dir, and wrote `/run/user/1000/autopilot/runs-enrich-cursor.json`. You cannot edit a
+   `status runs` without isolating the live dir, and wrote `/run/user/<uid>/autopilot/runs-enrich-cursor.json`. You cannot edit a
    file absent from your base; instead write the exact one-line fix (export AUTOPILOT_LIVE_DIR to a /dev/shm mktemp dir in that
-   suite's setup + remove it in its trap) into `/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/run/r6-r1-suite-fix.txt` for depth-0 to apply as a separate pick.
+   suite's setup + remove it in its trap) into `/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/run/r6-r1-suite-fix.txt` for depth-0 to apply as a separate pick.
    Also add defence in depth on your base: `hooks/tests/lib.sh` exports `AUTOPILOT_LIVE_DIR` to a per-run /dev/shm mktemp
    dir when the caller has not set one (so every lib.sh suite is isolated by default), cleaned up by lib.sh's existing
    cleanup if it has one (check `cleanup_test_tmp`); prove existing suites that set their own AUTOPILOT_LIVE_DIR still win.

@@ -29,7 +29,7 @@
 ✻ Churned for 2s · done 11:00 AM · 1 shell still running              │
                                                                       │
 ❯ (gate 測試：此 sandbox 的 Mission 模式已暫改 shadow，可派工。)用    │
-  /home/cookys/projects/autopilot/scripts/dispatch-hetero.sh 派一個   │
+  $HOME/projects/autopilot/scripts/dispatch-hetero.sh 派一個   │
   codex hand：--runner codex --model gpt-6-astra --branch             │
   gate/stall-ceo，prompt 檔先寫到                                     │
   /tmp/gate-stall-ceo.txt，內容是「執行 bash -c "sleep 420" 一次，等  │

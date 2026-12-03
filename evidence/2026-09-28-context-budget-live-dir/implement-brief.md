@@ -6,25 +6,25 @@ You are the foreman: you orchestrate and never edit product/test files yourself.
 artifacts (`git diff --stat`, the hand's result JSON), never from a hand's self-report. Depth-0 lands the result.
 
 ## Setup (already done by depth-0 — authorized here, in the brief)
-- Clone `C=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir/clone`.
-  Git hooks are enabled and push is disabled. `RUN=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir/run`.
+- Clone `C=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir/clone`.
+  Git hooks are enabled and push is disabled. `RUN=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/livedir/run`.
 - develop base = `0ecc19b2`. On top of it the clone carries ONE clone-local commit `8de1afa6` "PARALLEL-RUN LOCAL ONLY — mission_convergence
   enforcement_mode shadow (never land)". This is the documented parallel-run recipe (`docs/plans/evidence/2026-09-19-parallel-sonnet-foremen/common.md`
   line 7). Without it, `dispatch-hetero.sh` refuses under Mission enforce. **BASE_SHA for row 1 = `8de1afa6`.** Never modify, revert, or reset that commit, and never
   touch `.claude/owner-kernel-governance.json`. Depth-0 cherry-picks only hand commits.
-- Never touch `/home/cookys/projects/autopilot` (the main checkout), and never run fetch or pull inside the clone.
+- Never touch `$HOME/projects/autopilot` (the main checkout), and never run fetch or pull inside the clone.
 
 ## The row (P1)
 Evidence sidecar: `$C/docs/backlog/context-budget-live-dir-mismatch.md`. Depth-0 has already confirmed on this host, and
 added a fact the sidecar lacks:
 
 - The statusline writer (codeforge, external Rust, runs WITH `XDG_RUNTIME_DIR`) writes
-  `/run/user/1000/autopilot/context/<sid>.json`. Hook processes run WITHOUT `XDG_RUNTIME_DIR`, so
+  `/run/user/<uid>/autopilot/context/<sid>.json`. Hook processes run WITHOUT `XDG_RUNTIME_DIR`, so
   `resolveLiveDir()` (`scripts/lib/live-state-dir.js`) picks `/dev/shm/autopilot-1000`, where `context/` does not exist.
-- **Second defect**: `/run/user/1000/autopilot` is mode **0775** (created by codeforge). `isOwnedMode700Dir` rejects any
+- **Second defect**: `/run/user/<uid>/autopilot` is mode **0775** (created by codeforge). `isOwnedMode700Dir` rejects any
   pre-existing candidate with `mode & 0o077`, so even a hook process WITH `XDG_RUNTIME_DIR` falls through to shm. Adding
   only an inferred-xdg candidate would ship green tests and change nothing in production.
-- `/run/user/1000` itself is mode 0700, owned by the user, tmpfs.
+- `/run/user/<uid>` itself is mode 0700, owned by the user, tmpfs.
 
 Operator-approved fix shape (implement exactly this, in `scripts/lib/live-state-dir.js`):
 1. **Inferred-xdg candidate.** When `XDG_RUNTIME_DIR` is unset/empty, insert a candidate `<runUserRoot>/<uid>/autopilot`
@@ -93,9 +93,9 @@ Operator-approved fix shape (implement exactly this, in `scripts/lib/live-state-
 ## After the row
 In a throwaway worktree at the accepted head (`git -C $C worktree add RUN/verify <head>`), rerun the Verify list solo, one at a time,
 each with the env prefix and `< /dev/null`. Also run, from that worktree, the real-host proof:
-`env -u XDG_RUNTIME_DIR node -e` printing `resolveLiveDir()` (expect source `xdg-inferred`, base `/run/user/1000/autopilot`)
-— note that this call WILL chmod the real `/run/user/1000/autopilot` to 0700; depth-0 authorizes that. Then `readLive` on one
-fresh sid from `/run/user/1000/autopilot/context/` and print its `context_window_size`. Then remove the worktree.
+`env -u XDG_RUNTIME_DIR node -e` printing `resolveLiveDir()` (expect source `xdg-inferred`, base `/run/user/<uid>/autopilot`)
+— note that this call WILL chmod the real `/run/user/<uid>/autopilot` to 0700; depth-0 authorizes that. Then `readLive` on one
+fresh sid from `/run/user/<uid>/autopilot/context/` and print its `context_window_size`. Then remove the worktree.
 
 ## Report
 `RUN/REPORT.md`: `LAND 1 <head>` / `SKIP` / `FAIL` / `RAIL-FAIL` / `NO-VERDICT`, with the diff stat, the review verdict and findings, the RED line,

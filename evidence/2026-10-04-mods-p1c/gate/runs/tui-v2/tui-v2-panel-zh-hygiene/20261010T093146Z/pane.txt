@@ -6,12 +6,12 @@
                                                                                                                        │來源        dev  v3.0.0-alpha.4
   卡在哪                                                                                                               │市集        ✓ directory
   - 上一輪的 session marker 停在 qc-gate,unit 固定為 3 個單元,已經跑到 3/3。                                           │旗標        stale_cache_dirs
-  - 我試了兩次進 implement,都被拒絕(exit 3):phase:1/3 被拒,原因是單元編號不能倒退。phase:4/6                           │  快取目錄 /home/cookys/.claude/plugins/cache/autopilot/autopilot/2.36.36 · 使用中 18089…
+  - 我試了兩次進 implement,都被拒絕(exit 3):phase:1/3 被拒,原因是單元編號不能倒退。phase:4/6                           │  快取目錄 $HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36 · 使用中 18089…
     也被拒,原因是單元總數固定為 3。                                                                                    │── 要你處理的 worktree 與分支 ────────────────────────────────────────── ⚑ 1  144 KB ──
   - 合法的下一步只有 finish 或 implement,其中 implement 只能延續舊的 3 單元編號。                                      │1 項要你處理 · 144 KB · 4h33m 前自動清理：刪 0 個 worktree、封存 0 條分支
   - 我不會直接改 marker 檔去繞過它。                                                                                   │ …worktr……/worktrees/agent-a0a99… · clean-integrated · 1d · 144 KB · HEAD is an ancestor…
-                                                                                                                       │   git -C '/home/cookys/projects/gate-sandbox' worktree remove
-  目前狀態                                                                                                             │'/home/cookys/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993'
+                                                                                                                       │   git -C '$HOME/projects/gate-sandbox' worktree remove
+  目前狀態                                                                                                             │'$HOME/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993'
   - 三個新任務已建好:#4 exclaim、#5 repeat、#6 caps。#4 已先改回 pending,因為還沒開始做。                              │
   - 工作樹是乾淨的,lib/greet.js 和 test.js 都是原始版本。上一輪的 whisper、title、reverse 都沒了,也沒有                │
     commit,我不知道是誰還原的。                                                                                        │

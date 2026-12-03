@@ -282,7 +282,7 @@ async function main() {
     ['{"token":12345}', ['12345']],
     ['Cookie: a=1; b=SECRETVAL', ['SECRETVAL', 'a=1']],
     ['Authorization: token abcSECRET', ['abcSECRET']],
-    ['proxy https://bob:hunter2@proxy.example/x', ['bob', 'hunter2']],
+    ['proxy https://bob:<email>/x', ['bob', 'hunter2']],
     ['gh ghp_abc123', ['ghp_abc123']],
     ['gh gho_abc123', ['gho_abc123']],
     ['pat github_pat_11AB', ['github_pat_11AB']],

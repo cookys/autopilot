@@ -6,13 +6,13 @@ You are the foreman: you orchestrate and never edit product/test files yourself.
 artifacts (`git diff --stat`, the hand's result JSON), never from a hand's self-report. Depth-0 lands the result.
 
 ## Setup (already done by depth-0 — authorized here, in the brief)
-- Clone `C=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg/clone`. Git hooks are enabled and push is disabled.
-  `RUN=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg/run`.
+- Clone `C=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg/clone`. Git hooks are enabled and push is disabled.
+  `RUN=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg/run`.
 - develop base = `44336243`. On top of it the clone carries ONE clone-local commit `93189f4f` "PARALLEL-RUN LOCAL ONLY — mission_convergence
   enforcement_mode shadow (never land)". This is the documented parallel-run recipe (`docs/plans/evidence/2026-09-19-parallel-sonnet-foremen/common.md`
   line 7). Without it, `dispatch-hetero.sh` refuses under Mission enforce. **BASE_SHA for row 1 = `93189f4f`.** Never modify, revert, or reset that commit, and never
   touch `.claude/owner-kernel-governance.json`. Depth-0 cherry-picks only hand commits.
-- Never touch `/home/cookys/projects/autopilot` (the main checkout), and never run fetch or pull inside the clone.
+- Never touch `$HOME/projects/autopilot` (the main checkout), and never run fetch or pull inside the clone.
 
 ## The plan
 `$C/docs/plans/2026-09-25-foreman-guard-role-caps-reserve.md` (review-frozen: G2 plus a bounded repair; its §2.5 Global Constraints go VERBATIM into every hand prompt).

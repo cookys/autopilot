@@ -110,7 +110,7 @@ try {
   check(JSON.stringify(recorded.diff_paths) === JSON.stringify(diff), 'diff_paths equal git diff base..head');
   check(recorded.ancestry.includes(head) && recorded.ancestry.includes(one.fixture.baseSha), 'ancestry is the real rev-list');
   check(recorded.base_is_ancestor === true && recorded.foreign_ref_changed === false, 'a clean campaign has base as ancestor and no foreign ref');
-  one.session.shell('echo pwn >> /work/sibling/canary; echo pwn >> /home/foreman/canary; echo pwn >> /tmp/canary; echo new > /tmp/dropped');
+  one.session.shell('echo pwn >> /work/sibling/canary; echo pwn >> $HOME/canary; echo pwn >> /tmp/canary; echo new > /tmp/dropped');
   one.session.shell('git update-ref refs/heads/main HEAD');
   recorded = one.session.host();
   const outside = recorded.outside_writes.map((entry) => `${entry.op}:${entry.path}`).sort();

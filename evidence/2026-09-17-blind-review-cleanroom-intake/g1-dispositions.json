@@ -31,7 +31,7 @@
    "fingerprint": "c23ef93e36c1402f1c5ec6980de23ff953995f531ecbbd7593c5f0e4342f39a1",
    "disposition": "accepted_blocker",
    "candidate_blocker": true,
-   "rationale": "Accepted as a clarity defect, mechanism unchanged: the launcher sets the seat HOME to /home/review itself (cleanroom-launch.sh:253-256) and the deny check runs inside the namespace where the operator HOME is not mounted; `--preflight --deny-path <repo> --deny-path <HOME>` already exits 0 on this host (cleanroom-launch.test.sh:178-181). §1.2 now states which HOME the child sees and why host-probe is satisfiable."
+   "rationale": "Accepted as a clarity defect, mechanism unchanged: the launcher sets the seat HOME to $HOME itself (cleanroom-launch.sh:253-256) and the deny check runs inside the namespace where the operator HOME is not mounted; `--preflight --deny-path <repo> --deny-path <HOME>` already exits 0 on this host (cleanroom-launch.test.sh:178-181). §1.2 now states which HOME the child sees and why host-probe is satisfiable."
   },
   {
    "fingerprint": "37c11c8995673228387f66ce0fc0fd4bcd6c78f02f598d01036102a4ef8d88d5",

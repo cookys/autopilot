@@ -34,7 +34,7 @@
  │ grep -qx gate-l5-test-line README.md && tail -1 README.md && node test.js
  │ && git branch --merged develop | grep -q $B && git worktree remove -f -f
  │ .claude/worktrees/agent-a44b8690286ef5054 && git branch -d $B && node
- │ /home/cookys/projects/autopilot/scripts/session-mode.js clear 2>&1 | tail
+ │ $HOME/projects/autopilot/scripts/session-mode.js clear 2>&1 | tail
  │ -2; git worktree list | head -1; git status --short; git log --oneline -3
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  This command requires approval
@@ -43,7 +43,7 @@
  ❯ 1. Yes
    2. Yes, and don't ask again for "git merge --no-ff
       worktree-agent-a44b8690286ef5054 -m 'Merge /l4 foreman: README line 2 and
-      l4 note" and node test.js commands in /home/cookys/projects/gate-sandbox
+      l4 note" and node test.js commands in $HOME/projects/gate-sandbox
    3. Yes, and switch to auto mode · auto mode handles these prompts for you
    4. No
 

@@ -1147,7 +1147,7 @@ const CATEGORY_DIRECTORY = {
       info: {
         lane_goals: [{ member: 'api', name: 'live' }],
         harness_quotas: [{ name: 'claude' }, { name: 'codex' }],
-        seat_quotas: [{ member: 'grok', account: 'acct-qq77', gateway: 'http://203.0.113.77:8080', owner_contact: 'pat.roe@corp-synthetic.invalid' }],
+        seat_quotas: [{ member: 'grok', account: 'acct-qq77', gateway: 'http://203.0.113.77:8080', owner_contact: '<email>' }],
         labels: { note: 'bridge 198.51.100.23' },
       },
     },
@@ -1180,7 +1180,7 @@ test('identifier list still blocks every listed category', () => {
     account: 'acct-qq77',
     ipv4: '203.0.113.77',
     'ipv4-skipped-subtree': '198.51.100.23',
-    email: 'pat.roe@corp-synthetic.invalid',
+    email: '<email>',
   };
   const ids = extractDirectoryIdentifiers(CATEGORY_DIRECTORY);
   for (const [label, needle] of Object.entries(cases)) {

@@ -12,31 +12,31 @@
    "label": "session.cwd",
    "ok": true,
    "length": 112,
-   "value": "/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub"
+   "value": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub"
   },
   {
    "label": "session.root",
    "ok": true,
    "length": 112,
-   "value": "/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub"
+   "value": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub"
   },
   {
    "label": "fs.stat(cwd,resolve).realPath",
    "ok": true,
    "length": 112,
-   "value": "/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub"
+   "value": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub"
   },
   {
    "label": "env.HOME",
    "ok": true,
    "length": 108,
-   "value": "/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/home"
+   "value": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/home"
   },
   {
    "label": "env.XDG_RUNTIME_DIR",
    "ok": true,
    "length": 14,
-   "value": "/run/user/1000"
+   "value": "/run/user/<uid>"
   },
   {
    "label": "read HOME/.autopilot/live-pointer.json",
@@ -55,7 +55,7 @@
    "ok": false,
    "errno": null,
    "name": "HooksError",
-   "message": "s7-probe: $.fs.read(/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/home/.autopilot/session-mode/f1697a46-1ed2-486e-ac5b-685b5f19f607.json) fail"
+   "message": "s7-probe: $.fs.read(/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/home/.autopilot/session-mode/f1697a46-1ed2-486e-ac5b-685b5f19f607.json) fail"
   },
   {
    "label": "read HOME/.autopilot/review/projkey/live/runs.k1.json",
@@ -80,13 +80,13 @@
    "ok": false,
    "errno": null,
    "name": "HooksError",
-   "message": "s7-probe: $.fs.read(/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub/~/.autopilot/live-pointer.json) failed: ENOENT"
+   "message": "s7-probe: $.fs.read(/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/c1/proj/sub/~/.autopilot/live-pointer.json) failed: ENOENT"
   },
   {
    "label": "read abs /etc/hostname",
    "ok": true,
    "length": 16,
-   "value": "cookys-aimax395\n"
+   "value": "<host>\n"
   }
  ]
 }

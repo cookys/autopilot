@@ -6,7 +6,7 @@
 ⚠ Your login expires in 3 days · run /login to renew                                                          │no review receipt
                                                                                                               │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
 ❯ /autopilot:l4 在 README 加一行測試字。工頭的實作步驟裡先用 Bash 前景執行一次 bash                           │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
-/home/cookys/projects/gate-wait.sh（約 5 分鐘；Bash timeout 設 600000、絕對不要                               │Foreman: README test line · Foreman: README test line · 15s 前
+$HOME/projects/gate-wait.sh（約 5 分鐘；Bash timeout 設 600000、絕對不要                               │Foreman: README test line · Foreman: README test line · 15s 前
 run_in_background、不要輪詢），等它跑完再加那一行。不要再讀 plugin 內部檔案，直接設 session-mode 後派工頭。   │ad03b5c044f3b68c1 · — · 1m 前
                                                                                                               │open the review page
   Ran 1 shell command                                                                                         │snapshot published 2026-10-05T11:16:09.605Z · session cost as of 2026-10-05T11:15:06.835Z

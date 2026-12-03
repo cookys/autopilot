@@ -231,7 +231,7 @@ else
   chmod 0700 "$SEAT_ROOT/home" "$SEAT_ROOT/work"
 fi
 
-printf 'review:x:65534:65534:review:/home/review:/bin/false\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n' \
+printf 'review:x:65534:65534:review:$HOME:/bin/false\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n' \
   > "$SEAT_ROOT/passwd"
 
 emit_json() {
@@ -299,40 +299,40 @@ write_args() {
   append /tmp
   append --bind
   append "$SEAT_ROOT/home"
-  append /home/review
+  append $HOME
   if [ "$PREFLIGHT" -eq 1 ]; then
     append --bind
     append "$SEAT_ROOT/work"
-    append /home/review/work
+    append $HOME/work
     append --ro-bind
     append "$SEAT_ROOT/probe.sh"
-    append /home/review/probe.sh
+    append $HOME/probe.sh
   else
     append --ro-bind
     append "$PACKET_DIR/tree"
-    append /home/review/work
+    append $HOME/work
     append --ro-bind
     append "$SEAT_ROOT/prompt"
-    append /home/review/prompt
+    append $HOME/prompt
     append --ro-bind
     append "$BIN_DIR"
-    append /home/review/bin
+    append $HOME/bin
   fi
   append --clearenv
   append --setenv
   append HOME
-  append /home/review
+  append $HOME
   append --setenv
   append CODEX_HOME
-  append /home/review/.codex
+  append $HOME/.codex
   append --setenv
   append PATH
-  append /home/review/bin:/usr/bin
+  append $HOME/bin:/usr/bin
   append --setenv
   append TERM
   append dumb
   append --chdir
-  append /home/review/work
+  append $HOME/work
 }
 
 close_inherited_fds() {
@@ -347,14 +347,14 @@ run_bwrap() {
   (
     close_inherited_fds
     if [ "$PREFLIGHT" -eq 1 ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh /home/review/probe.sh \
+      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
         9< "$SEAT_ROOT/bwrap.args"
     else
       timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'exec "$0" "$@"' \
-        /home/review/bin/codex exec --model "$MODEL" \
+        $HOME/bin/codex exec --model "$MODEL" \
         --sandbox danger-full-access --skip-git-repo-check --ignore-user-config \
         -c "model_reasoning_effort=\"$EFFORT\"" \
-        --output-last-message /home/review/last-message \
+        --output-last-message $HOME/last-message \
         9< "$SEAT_ROOT/bwrap.args" < "$SEAT_ROOT/prompt" > "$OUT_FILE" 2> "$ERR_FILE"
     fi
   )
@@ -502,7 +502,7 @@ write_runner_args() {
   append /tmp
   append --bind
   append "$SEAT_ROOT/home"
-  append /home/review
+  append $HOME
   if [ "$RUNNER" = "kimi" ]; then
     if [ "$KIMI_LAYOUT" = "elf" ]; then
       append --ro-bind
@@ -515,7 +515,7 @@ write_runner_args() {
     fi
     append --ro-bind
     append "$SEAT_ROOT/agent.md"
-    append /home/review/agent.md
+    append $HOME/agent.md
   else
     append --ro-bind
     append "$RUNNER_BIN"
@@ -524,22 +524,22 @@ write_runner_args() {
   if [ "$PREFLIGHT" -eq 1 ]; then
     append --bind
     append "$SEAT_ROOT/work"
-    append /home/review/work
+    append $HOME/work
     append --ro-bind
     append "$SEAT_ROOT/probe.sh"
-    append /home/review/probe.sh
+    append $HOME/probe.sh
   else
     append --ro-bind
     append "$SEAT_ROOT/work"
-    append /home/review/work
+    append $HOME/work
     append --ro-bind
     append "$SEAT_ROOT/prompt"
-    append /home/review/prompt
+    append $HOME/prompt
   fi
   append --clearenv
   append --setenv
   append HOME
-  append /home/review
+  append $HOME
   append --setenv
   append PATH
   if [ "$RUNNER" = "kimi" ] && [ "$KIMI_LAYOUT" = "node" ]; then
@@ -557,18 +557,18 @@ write_runner_args() {
     append "$KIMI_EFFORT"
   fi
   append --chdir
-  append /home/review/work
+  append $HOME/work
 }
 
 write_runner_probe() {
   {
     printf '#!/bin/sh\n'
     printf 'cmdline=$(tr "\\0" " " < /proc/1/cmdline)\n'
-    printf 'reason() { printf "%%s\\n" "$1" > /home/review/work/preflight.reason; exit 4; }\n'
+    printf 'reason() { printf "%%s\\n" "$1" > $HOME/work/preflight.reason; exit 4; }\n'
     printf 'check() {\n'
     printf '  p=$1\n'
-    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3; fi\n'
-    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3 ;; esac\n'
+    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3; fi\n'
+    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3 ;; esac\n'
     printf '}\n'
     printf 'check %q\n' "$SEAT_ROOT"
     for p in "${DENY_PATHS[@]}"; do
@@ -576,20 +576,20 @@ write_runner_probe() {
     done
     # empty-HOME proof: no credential/config store may exist before the CLI runs
     if [ "$RUNNER" = "kimi" ]; then
-      printf '[ -e /home/review/.kimi-code ] && reason "kimi credential store present in preflight seat"\n'
+      printf '[ -e $HOME/.kimi-code ] && reason "kimi credential store present in preflight seat"\n'
       if [ "$KIMI_LAYOUT" = "elf" ]; then
         printf 'v=$(/opt/kimibin --version 2>/dev/null) || reason "kimi --version failed in the seat"\n'
       else
         printf 'v=$(/opt/node/bin/node /opt/node/%q --version 2>/dev/null) || reason "kimi --version failed in the seat"\n' "$RUNNER_NODE_REL"
       fi
       printf '[ -n "$v" ] || reason "kimi --version printed nothing"\n'
-      printf 'printf "%%s\\n" "$v" > /home/review/work/preflight.version\n'
-      printf 'grep -q "^description: ..*" /home/review/agent.md && grep -q "^tools: \\[\\]$" /home/review/agent.md || reason "kimi agent file not intact in the seat"\n'
+      printf 'printf "%%s\\n" "$v" > $HOME/work/preflight.version\n'
+      printf 'grep -q "^description: ..*" $HOME/agent.md && grep -q "^tools: \\[\\]$" $HOME/agent.md || reason "kimi agent file not intact in the seat"\n'
     else
-      printf '[ -e /home/review/.gemini/antigravity-cli/antigravity-oauth-token ] && reason "agy credential present in preflight seat"\n'
+      printf '[ -e $HOME/.gemini/antigravity-cli/antigravity-oauth-token ] && reason "agy credential present in preflight seat"\n'
       printf 'v=$(/opt/agybin --version 2>/dev/null) || reason "agy --version failed in the seat"\n'
       printf '[ -n "$v" ] || reason "agy --version printed nothing"\n'
-      printf 'printf "%%s\\n" "$v" > /home/review/work/preflight.version\n'
+      printf 'printf "%%s\\n" "$v" > $HOME/work/preflight.version\n'
       printf 'a=$(/opt/agybin agents 2>/dev/null) || reason "agy agents failed in the seat"\n'
       printf 'case "$a" in *%q*) ;; *) reason "agy agents does not list the tool-less agent" ;; esac\n' "$AGY_AGENT_NAME_FIXED"
     fi
@@ -630,17 +630,17 @@ run_runner_bwrap() {
   (
     close_inherited_fds
     if [ "$PREFLIGHT" -eq 1 ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh /home/review/probe.sh \
+      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
         9< "$SEAT_ROOT/bwrap.args"
     elif [ "$RUNNER" = "kimi" ] && [ "$KIMI_LAYOUT" = "elf" ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat /home/review/prompt); exec "$@" -p "$p"' \
+      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat $HOME/prompt); exec "$@" -p "$p"' \
         _ /opt/kimibin -m "$MODEL" --output-format text \
-        --agent-file /home/review/agent.md \
+        --agent-file $HOME/agent.md \
         9< "$SEAT_ROOT/bwrap.args" > "$OUT_FILE" 2> "$ERR_FILE"
     elif [ "$RUNNER" = "kimi" ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat /home/review/prompt); exec "$@" -p "$p"' \
+      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat $HOME/prompt); exec "$@" -p "$p"' \
         _ /opt/node/bin/node "/opt/node/$RUNNER_NODE_REL" -m "$MODEL" --output-format text \
-        --agent-file /home/review/agent.md \
+        --agent-file $HOME/agent.md \
         9< "$SEAT_ROOT/bwrap.args" > "$OUT_FILE" 2> "$ERR_FILE"
     else
       # agy takes the prompt on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags
@@ -714,8 +714,8 @@ if [ "$PREFLIGHT" -eq 1 ]; then
     printf 'cmdline=$(tr "\\0" " " < /proc/1/cmdline)\n'
     printf 'check() {\n'
     printf '  p=$1\n'
-    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3; fi\n'
-    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3 ;; esac\n'
+    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3; fi\n'
+    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3 ;; esac\n'
     printf '}\n'
     printf 'check %q\n' "$SEAT_ROOT"
     for p in "${DENY_PATHS[@]}"; do

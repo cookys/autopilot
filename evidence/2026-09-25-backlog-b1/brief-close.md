@@ -2,8 +2,8 @@ Engine: sonnet
 
 # Closeout foreman — v2.36.96 (B1): scoped doc-sync fixes + evidence + HANDOFF (docs-only, no version bump)
 
-Repo: `/home/cookys/projects/autopilot`, branch `develop`, HEAD `9fc56347` (clean). Nothing else runs against this checkout, so commit here.
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/b1`. Stay under ~40 tool calls.
+Repo: `$HOME/projects/autopilot`, branch `develop`, HEAD `9fc56347` (clean). Nothing else runs against this checkout, so commit here.
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/b1`. Stay under ~40 tool calls.
 
 ## 1. Scoped doc-drift (read both sides before you claim anything)
 The scope is `git diff 4c8c953a 9fc56347 -- scripts hooks src`. The changed behaviors are:

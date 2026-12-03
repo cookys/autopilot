@@ -1,6 +1,6 @@
                                                                                                                        │                                                                                       ✕
                                                                                                                        │ Legend  Now [Graph] Dispatch  Review  Decisions  Spend  Hygiene
-❯ 用 /home/cookys/projects/autopilot/scripts/dispatch-hetero.sh 派一個 codex hand：--runner codex --model gpt-6-astra  │session $1.25 · host $33.37 · ctx —
+❯ 用 $HOME/projects/autopilot/scripts/dispatch-hetero.sh 派一個 codex hand：--runner codex --model gpt-6-astra  │session $1.25 · host $33.37 · ctx —
   --branch gate/stall-df，prompt 檔先寫到 /tmp/gate-stall-df.txt，內容是「執行 bash -c "sleep 420"                     │XS
   一次，等它結束，然後什麼都不要改」。背景派工，派完就回一句「派了」並停。                                             │⊢ implement → qc-gate → finish ⊣
                                                                                                                        │entry implement · terminal finish · now finish

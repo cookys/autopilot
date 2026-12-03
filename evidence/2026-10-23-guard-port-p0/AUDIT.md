@@ -47,7 +47,7 @@ Findings relevant to the chain:
 
 ## D6 validator re-run
 
-Command: `node scripts/validate-hook-multiplexer-benchmark.js /home/cookys/projects/autopilot/.autopilot/evidence/hook-multiplexer-benchmark.json` printed `ok` (the report is gitignored and lives in the main checkout; it was read, not modified). Base `f6805529`, candidate `1e7e5b69`. Median / p95 in ms, read from the report:
+Command: `node scripts/validate-hook-multiplexer-benchmark.js $HOME/projects/autopilot/.autopilot/evidence/hook-multiplexer-benchmark.json` printed `ok` (the report is gitignored and lives in the main checkout; it was read, not modified). Base `f6805529`, candidate `1e7e5b69`. Median / p95 in ms, read from the report:
 
 | Row (line in report) | Base | Candidate | Plan cites |
 |---|---|---|---|

@@ -6,7 +6,7 @@ Owner request 2026-09-18 after v2.36.69: "maximise parallelism, foreman = kimi k
 - **One checkout cannot host two rails.** `scripts/lib/main-checkout-boundary.sh` fingerprints EVERY ref except the
   rail's own branch (and a foreman's `hands/<run>/*`), so a second foreman on the same `.git` is `main_checkout_mutated`
   for the first. Worktrees share `.git`. The only parallel shape is one **`git clone` per unit**
-  (`/home/cookys/projects/autopilot-par/{a-parser,b-envscrub,c-secretscan,d-terminal}` at develop `4d025177`).
+  (`$HOME/projects/autopilot-par/{a-parser,b-envscrub,c-secretscan,d-terminal}` at develop `4d025177`).
 - **A kimi foreman is not /l5.** `engine implement-review` intake matches the l5 marker through
   `CLAUDE_CODE_SESSION_ID`; kimi has none. The non-Claude foreman rail is `scripts/dispatch-foreman.sh` (2026-09-13,
   kimi 2.0.1 today: `-p`, `-c`, `--output-format stream-json` all present — smoke `smoke1` completed in 25 s): the foreman

@@ -7536,7 +7536,7 @@ if { [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)" = "$BASE_SHA" ] 
   _identity_args=()
   if ! _wt_git var GIT_AUTHOR_IDENT >/dev/null 2>&1 \
      || ! _wt_git var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
-    _identity_args=(-c user.email=autopilot@example.invalid -c user.name=Autopilot)
+    _identity_args=(-c user.email=<email> -c user.name=Autopilot)
   fi
   _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
   _wrap_msgs=()

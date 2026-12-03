@@ -48,7 +48,7 @@
     "pch": "16b45e1a0ed1",
     "harness": "dispatch-hetero:7481ead3",
     "runner_version": "codex-cli-0.164.0",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/44b9af4a-6e4a-4328-bed5-f47d430fa1e7/scratchpad/terra-impl/implementer"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/44b9af4a-6e4a-4328-bed5-f47d430fa1e7/scratchpad/terra-impl/implementer"
   },
   {
     "lane": "terra-owner",

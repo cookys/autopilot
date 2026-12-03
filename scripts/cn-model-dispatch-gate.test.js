@@ -79,12 +79,12 @@ test('(h) a raw local URL is allowed for a Chinese model', () => fixture((root) 
 }));
 test('(j) a restricted-looking endpoint name that resolves to a local gateway host is allowed (hangar on-prem GLM v4 review)', () => fixture((root) => {
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
-  const got = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: { ...endpointEnv('glm', 'http://10.1.2.3:9876/anthropic'), AUTOPILOT_LOCAL_GATEWAY_HOSTS: '10.1.2.3' } });
+  const got = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: { ...endpointEnv('glm', 'http://<private-ip>:9876/anthropic'), AUTOPILOT_LOCAL_GATEWAY_HOSTS: '<private-ip>' } });
   assert.equal(got.allowed, true);
 }));
 test('(k) the same endpoint name resolving to a private address not listed as local, or to the cloud, stays barred', () => fixture((root) => {
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
-  const unlisted = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: endpointEnv('glm', 'http://10.1.2.3:9876/anthropic') });
+  const unlisted = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: endpointEnv('glm', 'http://<private-ip>:9876/anthropic') });
   assert.equal(unlisted.allowed, false);
   const cloud = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: endpointEnv('glm', 'https://open.bigmodel.cn/api') });
   assert.equal(cloud.allowed, false);

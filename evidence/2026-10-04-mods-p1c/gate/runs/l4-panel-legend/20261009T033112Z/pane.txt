@@ -14,7 +14,7 @@
 ✻ Sautéed for 4m 17s · done 11:25 AM · 4 shells still running                                                 │  decided on your behalf · dispatches with no decision record · latest escalation rung
                                                                                                               │$120/150  brain-tier spend today / cap · warning from 80 %, error from 100 %
 ❯ 請只執行這一個指令，然後回報退出碼，不要做別的事：node                                                      │dev ↓3 · wt 2  plugin load source (⚠ = look at it) · reapable worktrees
-  /home/cookys/projects/autopilot/scripts/session-mode.js set --level l4 --repo-root "$PWD"                   │ⓘ  opens this panel
+  $HOME/projects/autopilot/scripts/session-mode.js set --level l4 --repo-root "$PWD"                   │ⓘ  opens this panel
                                                                                                               │narrow terminals drop slots: < 160 hygiene · < 140 spend, decisions · < 120 review, age …
   Ran 1 shell command                                                                                         │
                                                                                                               │

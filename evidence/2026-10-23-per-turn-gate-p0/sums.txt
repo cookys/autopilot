@@ -1,4 +1,4 @@
-# SCRATCH ROOT (the only place the absolute path appears): /tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/p0probe
+# SCRATCH ROOT (the only place the absolute path appears): /tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/p0probe
 # each line: sha256  <scratch>/run/trials/<trial>/<file>  with <scratch> = the root above
 5c5b0dafa89437a17af5db67ae67cfc97b07aa4de9f9e66565d10d6df86c18df  <scratch>/run/trials/A0/cost.txt
 af1499e9a558de8cf518b94b92c15eda04d223d2372871669f583dac5f9830bb  <scratch>/run/trials/A0/counter.json

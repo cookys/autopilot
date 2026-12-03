@@ -2,7 +2,7 @@
 # P1 wrapper: runs C-NN..C-MM sequentially, one harness call per id, never a second attempt.
 # usage: p1-wrapper.sh <first> <last>      (ids are C-01..C-30)
 set -u
-ROOT=/tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo
+ROOT=/tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo
 RUN=$ROOT/p1base/run; CLONE=$ROOT/p0probe/clone
 PREREG=docs/plans/evidence/2026-10-24-per-turn-gate-p1/preregistration.md
 CAP=18; MEAN=0.5453; TOTAL=30

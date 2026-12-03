@@ -12,12 +12,12 @@
   "schema_version": 1,
   "artifact_type": "red_green_polarity_receipt",
   "test_command_digest": "38fdcae338fcc9622710ed2ec8664b5aa55f7a276b6dbcfe38806553af446b77",
-  "verify_command_path": "/tmp/claude-1000/-home-cookys-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/p2-verify.sh",
+  "verify_command_path": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/p2-verify.sh",
   "verify_command_bytes_sha256": "1a90059366c93082998e10b71836350782ca6c5f54da02c91ced25876d564874",
   "verify_command_base_bytes_sha256": "1a90059366c93082998e10b71836350782ca6c5f54da02c91ced25876d564874",
   "verify_command_head_bytes_sha256": "1a90059366c93082998e10b71836350782ca6c5f54da02c91ced25876d564874",
   "execution_argv": [
-    "/tmp/claude-1000/-home-cookys-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/p2-verify.sh",
+    "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/p2-verify.sh",
     "<detached-worktree>"
   ],
   "execution_artifacts": [

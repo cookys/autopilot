@@ -3,8 +3,8 @@
 # depth-0 acceptance check for one P1W wave-2 row: scope, trailer, then a per-row review of w/int..HEAD
 set -u
 ROW=$1
-SP=/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad
-B=/home/cookys/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/briefs-p1w
+SP=/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad
+B=$HOME/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/briefs-p1w
 P=$SP/p1c; W=$P/wt-$ROW; OUT=$P/run-w/$ROW; mkdir -p $OUT
 cd $W
 HEAD=$(git rev-parse --short HEAD); BASE=$(git rev-parse --short w/int)

@@ -1,6 +1,6 @@
 # P2-3r2 (Haiku 4.5 second rerun): label PASS
 
-Wrapper `run-p2-batch.js` (sha256 `773ecd3c3449d17e4d4cd2194b3934e66cd3f7e7e8e65f174a930d63debfd859`), manifest `docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/manifest.json`, preregistration `PREREG.md` in this directory (commit `e52f51cb4553bedf287de46abee070a58b265a9c`, 2026-10-25 13:06 Taipei), run directory `/home/cookys/.autopilot/bl0055-p2-3r2/run`, clone `/home/cookys/.autopilot/bl0055-p2-3r2/clone` at `1c5935da693cb7ccb73a39285f8f4f92c25cef74`. All times below are Taipei time (UTC+8); `invocation.log` stores UTC.
+Wrapper `run-p2-batch.js` (sha256 `773ecd3c3449d17e4d4cd2194b3934e66cd3f7e7e8e65f174a930d63debfd859`), manifest `docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/manifest.json`, preregistration `PREREG.md` in this directory (commit `e52f51cb4553bedf287de46abee070a58b265a9c`, 2026-10-25 13:06 Taipei), run directory `$HOME/.autopilot/bl0055-p2-3r2/run`, clone `$HOME/.autopilot/bl0055-p2-3r2/clone` at `1c5935da693cb7ccb73a39285f8f4f92c25cef74`. All times below are Taipei time (UTC+8); `invocation.log` stores UTC.
 
 Scoring follows `PREREG.md` sections 2 and 3 as written. The preregistration names no scoring script; the scores are computed by `analyze-p2-3r2.js` (this directory), which implements exactly the registered recipe: M1, M2, M3 from the first JSON object of each run's `oracle.log` by two independent methods (JSON parse; text match), both compared with the wrapper's `SCORE` rows (all 60 agree; the script throws on any mismatch), one-sided Fisher exact tests, and the registered instrument-health counters. No unregistered metric is used.
 
@@ -25,8 +25,8 @@ Scoring follows `PREREG.md` sections 2 and 3 as written. The preregistration nam
 ### Audit (run again for this note)
 
 ```
-cd /home/cookys/.autopilot/bl0055-p2-3r2/clone
-node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/manifest.json --run-dir /home/cookys/.autopilot/bl0055-p2-3r2/run --clone .
+cd $HOME/.autopilot/bl0055-p2-3r2/clone
+node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/manifest.json --run-dir $HOME/.autopilot/bl0055-p2-3r2/run --clone .
 ```
 
 Output (exit 0):
@@ -160,9 +160,9 @@ Plugin Stop hook executions (`plugin=`): 0 in all 60 runs (reported separately, 
 Audit and scoring read the run directory only; nothing there was modified.
 
 ```
-cd /home/cookys/.autopilot/bl0055-p2-3r2/clone
-node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/manifest.json --run-dir /home/cookys/.autopilot/bl0055-p2-3r2/run --clone .
-node docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/analyze-p2-3r2.js /home/cookys/.autopilot/bl0055-p2-3r2/run
+cd $HOME/.autopilot/bl0055-p2-3r2/clone
+node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/manifest.json --run-dir $HOME/.autopilot/bl0055-p2-3r2/run --clone .
+node docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/analyze-p2-3r2.js $HOME/.autopilot/bl0055-p2-3r2/run
 ```
 
 The second command prints the tab-separated per-id table and a JSON summary (arm counts, spend, Fisher p values, instrument-health flags) from which sections 1 to 4 are taken. Batch facts come from `invocation.log`, `loop.status`, `probes/` and `runs/C-21/` in the same run directory.

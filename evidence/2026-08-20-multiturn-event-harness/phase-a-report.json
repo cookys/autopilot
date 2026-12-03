@@ -23,7 +23,7 @@
   },
   "eligible_sessions": [
     {
-      "file": "/home/cookys/.claude/projects/-home-cookys-projects-308/2f6d30b0-ac16-4b51-80a0-f26b9844e232.jsonl",
+      "file": "$HOME/.claude/projects/-home-<user>-projects-308/2f6d30b0-ac16-4b51-80a0-f26b9844e232.jsonl",
       "real_user_turns": 15,
       "qualifying_records": 1059,
       "devflow_engaged": true,
@@ -42,7 +42,7 @@
       "last_q_ts": "2026-08-14T04:37:10.708Z"
     },
     {
-      "file": "/home/cookys/.claude/projects/-home-cookys-projects-autopilot/c338ae81-f0d8-4a33-9535-25f8bfe1103f.jsonl",
+      "file": "$HOME/.claude/projects/-home-<user>-projects-autopilot/c338ae81-f0d8-4a33-9535-25f8bfe1103f.jsonl",
       "real_user_turns": 24,
       "qualifying_records": 1038,
       "devflow_engaged": true,
@@ -61,7 +61,7 @@
       "last_q_ts": "2026-08-07T22:17:49.308Z"
     },
     {
-      "file": "/home/cookys/.claude/projects/-home-cookys-projects-mple2-recovery/ac13d41b-1605-4c89-a87f-4ca021db5ecc.jsonl",
+      "file": "$HOME/.claude/projects/-home-<user>-projects-mple2-recovery/ac13d41b-1605-4c89-a87f-4ca021db5ecc.jsonl",
       "real_user_turns": 6,
       "qualifying_records": 492,
       "devflow_engaged": true,

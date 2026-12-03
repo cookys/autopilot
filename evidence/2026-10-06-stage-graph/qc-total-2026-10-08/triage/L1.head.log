@@ -476,7 +476,7 @@ brain qualifier: 64 assertions passed
 ✔ scripts/engine-qualify-consult.test.js (123551.099005ms)
 55 assertions passed
 ✔ scripts/engine-qualify-discuss.test.js (94910.662776ms)
-engine-qualify: --endpoint 'examlan' is PLAINTEXT to a private-range address (http://10.7.7.7:8001); the row will disclose transport_security=plaintext_private
+engine-qualify: --endpoint 'examlan' is PLAINTEXT to a private-range address (http://<private-ip>:8001); the row will disclose transport_security=plaintext_private
 PASS [engine-qualify-impl] 75 assertions
 ✔ scripts/engine-qualify-impl.test.js (35306.91461ms)
 owner qualifier: 31 assertions passed
@@ -767,11 +767,11 @@ qualification case broker: 42 assertions passed
 test at scripts/import-aa-capabilities.test.js:113:1
 ✖ refresh fetches fixed paginated endpoint and writes only bounded provisional roles (5.729275ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:128:24)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:128:24)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.start (node:internal/test_runner/test:1177:17)
@@ -780,11 +780,11 @@ test at scripts/import-aa-capabilities.test.js:113:1
 test at scripts/import-aa-capabilities.test.js:206:1
 ✖ all-tie cohorts use a deterministic neutral percentile (0.937776ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:209:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:209:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -794,11 +794,11 @@ test at scripts/import-aa-capabilities.test.js:206:1
 test at scripts/import-aa-capabilities.test.js:224:1
 ✖ index versions remain separate content-addressed cohorts (0.968854ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:232:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:232:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -808,17 +808,17 @@ test at scripts/import-aa-capabilities.test.js:224:1
 test at scripts/import-aa-capabilities.test.js:271:1
 ✖ missing key and API failures preserve current cache and evidence bytes (2.211252ms)
   AssertionError [ERR_ASSERTION]: 401
-      at async TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:314:5)
+      at async TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:314:5)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: false,
     code: 'ERR_ASSERTION',
     actual: Error: AA cache directory must be outside a Git worktree
-        at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-        at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-        at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-        at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-        at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:315:7)
+        at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+        at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+        at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+        at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+        at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:315:7)
         at async Test.run (node:internal/test_runner/test:1313:7)
         at async Test.processPendingSubtests (node:internal/test_runner/test:897:7),
     expected: /HTTP 401/,
@@ -832,17 +832,17 @@ test at scripts/import-aa-capabilities.test.js:330:1
   
   'Error: AA cache directory must be outside a Git worktree'
   
-      at async TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:337:3)
+      at async TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:337:3)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
     code: 'ERR_ASSERTION',
     actual: Error: AA cache directory must be outside a Git worktree
-        at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-        at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-        at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-        at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-        at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:338:5)
+        at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+        at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+        at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+        at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+        at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:338:5)
         at Test.runInAsyncScope (node:async_hooks:227:14)
         at Test.run (node:internal/test_runner/test:1306:25)
         at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -856,11 +856,11 @@ test at scripts/import-aa-capabilities.test.js:330:1
 test at scripts/import-aa-capabilities.test.js:367:1
 ✖ CLI exposes no endpoint override and cache integrity is fail-closed (115.008759ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:383:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:383:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -873,17 +873,17 @@ test at scripts/import-aa-capabilities.test.js:416:1
   
   'Error: AA cache directory must be outside a Git worktree'
   
-      at async TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:438:3)
+      at async TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:438:3)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
     code: 'ERR_ASSERTION',
     actual: Error: AA cache directory must be outside a Git worktree
-        at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-        at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-        at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-        at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-        at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:439:5)
+        at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+        at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+        at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+        at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+        at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:439:5)
         at async Test.run (node:internal/test_runner/test:1313:7)
         at async Test.processPendingSubtests (node:internal/test_runner/test:897:7),
     expected: /credential material/,
@@ -897,17 +897,17 @@ test at scripts/import-aa-capabilities.test.js:450:1
   
   'Error: AA cache directory must be outside a Git worktree'
   
-      at async TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:454:3)
+      at async TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:454:3)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
     code: 'ERR_ASSERTION',
     actual: Error: AA cache directory must be outside a Git worktree
-        at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-        at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-        at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-        at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-        at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:455:5)
+        at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+        at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+        at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+        at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+        at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:455:5)
         at Test.runInAsyncScope (node:async_hooks:227:14)
         at Test.run (node:internal/test_runner/test:1306:25)
         at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -921,11 +921,11 @@ test at scripts/import-aa-capabilities.test.js:450:1
 test at scripts/import-aa-capabilities.test.js:503:1
 ✖ aa-import ledger producer rejects non-external evidence and unknown producers (1.801822ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:505:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:505:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -935,11 +935,11 @@ test at scripts/import-aa-capabilities.test.js:503:1
 test at scripts/import-aa-capabilities.test.js:599:1
 ✖ aa importer cannot claim an evidence id owned by another producer (0.80766ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:601:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:601:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -952,17 +952,17 @@ test at scripts/import-aa-capabilities.test.js:642:1
   
   'Error: AA cache directory must be outside a Git worktree'
   
-      at async TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:647:3)
+      at async TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:647:3)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
     code: 'ERR_ASSERTION',
     actual: Error: AA cache directory must be outside a Git worktree
-        at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-        at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-        at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-        at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-        at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:648:5)
+        at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+        at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+        at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+        at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+        at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:648:5)
         at Test.runInAsyncScope (node:async_hooks:227:14)
         at Test.run (node:internal/test_runner/test:1306:25)
         at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -979,17 +979,17 @@ test at scripts/import-aa-capabilities.test.js:663:1
   
   'Error: AA cache directory must be outside a Git worktree'
   
-      at async TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:666:3)
+      at async TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:666:3)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
     code: 'ERR_ASSERTION',
     actual: Error: AA cache directory must be outside a Git worktree
-        at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-        at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-        at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-        at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-        at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:667:5)
+        at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+        at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+        at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+        at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+        at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:667:5)
         at Test.runInAsyncScope (node:async_hooks:227:14)
         at Test.run (node:internal/test_runner/test:1306:25)
         at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1003,11 +1003,11 @@ test at scripts/import-aa-capabilities.test.js:663:1
 test at scripts/import-aa-capabilities.test.js:690:1
 ✖ ledger validation failure leaves prior current and cache objects unchanged (0.633944ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:692:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:692:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1017,11 +1017,11 @@ test at scripts/import-aa-capabilities.test.js:690:1
 test at scripts/import-aa-capabilities.test.js:723:1
 ✖ new cohorts retire prior candidates that fall below floor or disappear (0.681493ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:725:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:725:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1031,11 +1031,11 @@ test at scripts/import-aa-capabilities.test.js:723:1
 test at scripts/import-aa-capabilities.test.js:792:1
 ✖ recorded candidates are retired even when their cache was lost (0.643792ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:794:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:794:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1045,11 +1045,11 @@ test at scripts/import-aa-capabilities.test.js:792:1
 test at scripts/import-aa-capabilities.test.js:849:1
 ✖ equal-time retirement evidence wins over a provisional prior (0.771482ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:852:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:852:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1059,11 +1059,11 @@ test at scripts/import-aa-capabilities.test.js:849:1
 test at scripts/import-aa-capabilities.test.js:900:1
 ✖ transactional evidence cannot become visible before cache publication (0.639473ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:902:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:902:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1073,11 +1073,11 @@ test at scripts/import-aa-capabilities.test.js:900:1
 test at scripts/import-aa-capabilities.test.js:946:1
 ✖ a later recorded refresh carries retirement debt across no-record snapshots (0.745052ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:948:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:948:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1087,11 +1087,11 @@ test at scripts/import-aa-capabilities.test.js:946:1
 test at scripts/import-aa-capabilities.test.js:1017:1
 ✖ retirement after an unrecorded provisional targets recorded lineage (0.656967ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1027:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1027:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1101,11 +1101,11 @@ test at scripts/import-aa-capabilities.test.js:1017:1
 test at scripts/import-aa-capabilities.test.js:1081:1
 ✖ readCurrent binds manifest metadata and every raw object to the snapshot (0.634003ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1083:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1083:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1115,11 +1115,11 @@ test at scripts/import-aa-capabilities.test.js:1081:1
 test at scripts/import-aa-capabilities.test.js:1129:1
 ✖ an older completed fetch cannot overwrite a newer current snapshot (0.571495ms)
   Error: AA cache directory must be outside a Git worktree
-      at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-      at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-      at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-      at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-      at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1131:9)
+      at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+      at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+      at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+      at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+      at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1131:9)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -1132,17 +1132,17 @@ test at scripts/import-aa-capabilities.test.js:1154:1
   
   'Error: AA cache directory must be outside a Git worktree'
   
-      at async TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1162:3)
+      at async TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1162:3)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
     code: 'ERR_ASSERTION',
     actual: Error: AA cache directory must be outside a Git worktree
-        at assertOutsideGit (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
-        at assertCacheDestination (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
-        at normalizeRefreshOptions (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
-        at refreshCapabilities (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
-        at TestContext.<anonymous> (/home/cookys/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1163:5)
+        at assertOutsideGit ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:771:11)
+        at assertCacheDestination ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:786:3)
+        at normalizeRefreshOptions ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1368:3)
+        at refreshCapabilities ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.js:1387:19)
+        at TestContext.<anonymous> ($HOME/projects/autopilot/.claude/worktrees/release-3.0.0/scripts/import-aa-capabilities.test.js:1163:5)
         at Test.runInAsyncScope (node:async_hooks:227:14)
         at Test.run (node:internal/test_runner/test:1306:25)
         at Test.processPendingSubtests (node:internal/test_runner/test:897:18)

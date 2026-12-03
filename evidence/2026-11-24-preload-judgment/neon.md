@@ -10,29 +10,29 @@
 | 區塊 | 現在 token | 處置 | 預估省多少 | 刪掉後回來的失敗 | 負責的檔案 |
 |---|---:|---|---:|---|---|
 | **一、每次啟動固定預載** | | | | | |
-| 全域 `CLAUDE.md` | 5,306 | 改寫壓短 | ~3,000–3,500 | 若全刪：面對 Tier-2 破壞操作、憑證／`~/.claude` 越權請求或 peer 訊息假傳指令時喪失紅線與授權邊界；退回「測綠即 done」、手跑重複流程與簡體漂移 | `/home/cookys/.claude/CLAUDE.md`（授權全表另拆 `~/.claude/authority-table.md`） |
+| 全域 `CLAUDE.md` | 5,306 | 改寫壓短 | ~3,000–3,500 | 若全刪：面對 Tier-2 破壞操作、憑證／`~/.claude` 越權請求或 peer 訊息假傳指令時喪失紅線與授權邊界；退回「測綠即 done」、手跑重複流程與簡體漂移 | `$HOME/.claude/CLAUDE.md`（授權全表另拆 `~/.claude/authority-table.md`） |
 | host 檔（`CLAUDE.host.md`） | 未查到 | 維持（未查到，待補量測） | 未查到 | 未查到實體內容；若存在且承載本機專屬硬體／路徑禁區，全刪可能誤觸本機限制，但重複全域規則者應刪 | `~/.claude/CLAUDE.host.md`（由 `hangar` 維護） |
-| repo `CLAUDE.md`（PM） | 1,623 | 改寫壓短 | ~900–1,050 | 若全刪：壓縮後遺失 Goal 區塊與「PM 不代 lane 動手」定位；在 `pm` repo commit／ledger 洩漏主機名、內網 IP 或帳號名（lab pre-commit hook 僅為 `warn` 模式） | `/home/cookys/projects/pm/CLAUDE.md` |
-| `MEMORY.md` 索引（108 行） | 4,379 | 改成按需載入 | ~3,200–3,500 | 若全刪：私有資料誤派中國雲端、額度未滿 100% 提前重置、誤用 `fleet reject` 終結待補證據工單、未查證轉述 lane 錯訊、誤刪／遮罩 transcript；但僅約 20 條需常駐，其餘 ~85 條重複或長尾可刪／按需查 | `/home/cookys/.claude/projects/-home-cookys-projects-pm/memory/MEMORY.md` |
+| repo `CLAUDE.md`（PM） | 1,623 | 改寫壓短 | ~900–1,050 | 若全刪：壓縮後遺失 Goal 區塊與「PM 不代 lane 動手」定位；在 `pm` repo commit／ledger 洩漏主機名、內網 IP 或帳號名（lab pre-commit hook 僅為 `warn` 模式） | `$HOME/projects/pm/CLAUDE.md` |
+| `MEMORY.md` 索引（108 行） | 4,379 | 改成按需載入 | ~3,200–3,500 | 若全刪：私有資料誤派中國雲端、額度未滿 100% 提前重置、誤用 `fleet reject` 終結待補證據工單、未查證轉述 lane 錯訊、誤刪／遮罩 transcript；但僅約 20 條需常駐，其餘 ~85 條重複或長尾可刪／按需查 | `$HOME/.claude/projects/-home-<user>-projects-pm/memory/MEMORY.md` |
 | Skill 清單（70 個）— 重複 `fleet-usage` | ~170 | 刪 | ~170 | 無（與 `autopilot:fleet-usage` 逐字重複） | `~/.claude/skills/` 或重複掛載設定 |
-| Skill 清單（70 個）— 其餘 69 個 | ~7,152 | 改成按需載入 | ~5,300–6,000 | 若全刪：收到觸發語時不載入 `lead-watch`／`hetero-review`／`handoff`／`fleet-usage`，退回自創流程或 shell `sleep` 輪詢；但 PM 不寫碼，停用無關外掛並壓短 `SKILL.md` 描述不會讓失敗回來 | `/home/cookys/projects/autopilot/skills/*/SKILL.md`、`~/.claude/settings.json` |
+| Skill 清單（70 個）— 其餘 69 個 | ~7,152 | 改成按需載入 | ~5,300–6,000 | 若全刪：收到觸發語時不載入 `lead-watch`／`hetero-review`／`handoff`／`fleet-usage`，退回自創流程或 shell `sleep` 輪詢；但 PM 不寫碼，停用無關外掛並壓短 `SKILL.md` 描述不會讓失敗回來 | `$HOME/projects/autopilot/skills/*/SKILL.md`、`~/.claude/settings.json` |
 | MCP instructions — `autopilot`／`easel`／`plugin-authoring` | ~51 | 刪 | ~51 | 無（純樣板佔位句「Tools registered by ...」，零行為約束；後兩外掛在 PM 席本身也不需要） | `autopilot`／`cc-plugin-easel`／`cc-plugin-plugin-authoring` 外掛註冊處、`~/.claude/settings.json` |
 | MCP instructions — `claude.ai Claude Docs` | ~490 | 刪 | ~490 | 無（PM 席不走 Claude Docs 協作，改以面板與 HTML Artifact 回報；真需使用時再按需載入） | `~/.claude/settings.json`（或 claude.ai connector 啟用設定） |
-| MCP instructions — `fleet` | ~751 | 改寫壓短 | ~500–550 | 若全刪：在未載入 `fleet` 工具前誤用 shell `fleet send`（回覆掉進無席位讀的 inbox）或直接貼 >50 行大檔進訊息；但重複列舉 22 工具與 `fyi` 說明可刪 | `/home/cookys/projects/fleet/plugins/lib/tools/tools.ts` |
+| MCP instructions — `fleet` | ~751 | 改寫壓短 | ~500–550 | 若全刪：在未載入 `fleet` 工具前誤用 shell `fleet send`（回覆掉進無席位讀的 inbox）或直接貼 >50 行大檔進訊息；但重複列舉 22 工具與 `fyi` 說明可刪 | `$HOME/projects/fleet/plugins/lib/tools/tools.ts` |
 | `SessionStart` hook — 固定前導（skill 簡介表等） | ~625 | 改寫壓短 | ~450–520 | 若連動態待派卡片行也刪：重開／壓縮後漏派已答覆的 `pending_dispatch` 卡；但 12 列 skill 表與 `Skill listing` 完全重複、brief 格式已有 hook 機械擋，皆無真實失敗回來 | `src/hooks/handlers/session-start.js`、`hooks/session-start.js` |
 | `SessionStart:compact hook 3`（空輸出） | 0 | 刪（需先核對設定） | 0 | 未查到對應腳本；若確認為空殼殘留，刪掉無失敗回來且省開機行程開銷 | `~/.claude/settings.json` |
-| Deferred tool 清單（67 工具） | 2,022 | 改寫壓短 | ~250–350 | 若全刪：不知道可 `ToolSearch` 載入 `fleet` MCP 工具而改跑 shell CLI；但停用未認證 Gmail／Calendar／Drive、Claude Docs、easel、plugin-authoring 共 16 個工具無失敗回來（內建 28 工具屬 harness 不可改） | `~/.claude/settings.json`、`/home/cookys/projects/fleet/plugins/lib/tools/tools.ts` |
+| Deferred tool 清單（67 工具） | 2,022 | 改寫壓短 | ~250–350 | 若全刪：不知道可 `ToolSearch` 載入 `fleet` MCP 工具而改跑 shell CLI；但停用未認證 Gmail／Calendar／Drive、Claude Docs、easel、plugin-authoring 共 16 個工具無失敗回來（內建 28 工具屬 harness 不可改） | `~/.claude/settings.json`、`$HOME/projects/fleet/plugins/lib/tools/tools.ts` |
 | Agent types 清單 — `autopilot:README` | ~14 | 刪 | ~14 | 無（將說明文件誤掃為 `All tools` agent 屬 bug，刪掉反而消除誤派風險） | `agents/README.md`（移出 `agents/` 目錄） |
 | Agent types 清單 — 其餘 10 個 | ~1,473 | 改寫壓短 | ~170–190 | 若全刪 autopilot 3 代理：lane 無法派發 `reviewer`／`debugger`／`planner`；僅壓短 3 檔 frontmatter 描述無失敗回來（內建 7 代理屬 harness 不可改） | `agents/debugger.md`、`agents/planner.md`、`agents/reviewer.md` |
 | Harness 固定小欄位（`session_context`、`date`、`env`、`model`、`language`、`advisor`、`org`、`remote`） | 461 | 維持 | 0 | harness 內建基礎狀態；缺少日期／cwd／模型／語言會導致時間判斷、路徑與語系錯亂 | Claude Code harness（不可控） |
-| `Session cron carry`（每小時巡查排程） | 190 | 改寫壓短 | ~130 | 若全刪：每小時巡查排程失效；將 260 字規則外移至檔案、cron prompt 縮成 1 行指令不會讓巡查失效 | `/home/cookys/projects/pm/scripts/patrol-classify.py`（新增巡查規則檔與精簡 cron） |
+| `Session cron carry`（每小時巡查排程） | 190 | 改寫壓短 | ~130 | 若全刪：每小時巡查排程失效；將 260 字規則外移至檔案、cron prompt 縮成 1 行指令不會讓巡查失效 | `$HOME/projects/pm/scripts/patrol-classify.py`（新增巡查規則檔與精簡 cron） |
 | **二、壓縮／長對話帶回（非每次冷開機）** | | | | | |
 | `restored-state`（`SessionStart` 內嵌 `<autopilot-restored-state>`） | ~1,875 | 改成按需載入 | ~1,300–1,500 | 若全刪：壓縮前後到達的 fleet 訊息會被漏讀；但目前 68 筆 `Operator initiatives`（含 39 筆 `no_task` 與 25 筆 `stale_24h`）把 9,999 字元上限撐爆，反把真正的工作狀態截斷 | `scripts/lib/compaction-handoff.js`、`hooks/state-checkpoint.js`、`~/projects/pm/scripts/initiatives.sh` |
 | `restored-state`（獨立 handoff 檔 `rec 14126`） | 911 | 改寫壓短 | ~450–550 | 若全刪：harness 摘要易漏精準單號、卡號、換池門檻（如 96%）與最新 P0 約束；精簡掉「今晚完成」歷史回顧並只留未結動作不會漏狀態 | `skills/handoff/SKILL.md`、`scripts/lib/compaction-handoff.js` |
 | `Compaction summary`（`rec 14125`） | 3,654 | 改寫壓短 | ~1,000–1,500 | 若全刪：壓縮後完全失去前段脈絡與待回覆診斷；移除摘要中重抄的安全規則清單與逐字巡查文案不影響續做 | `hooks/state-checkpoint.js`（`PreCompact` 摘要指示） |
-| `Restored files / memory files`（4 個檔案） | 1,711 | 改成按需載入 | ~800–1,500 | `scratchpad/design/index.html`（836 tok）已選完定案，刪掉無任何失敗回來；其餘記憶檔需時再讀即可（屬 harness 恢復近期 `Read` 機制，主席避免直接讀大檔即可迴避） | `/home/cookys/projects/pm/CLAUDE.md`（規範主席委派子代理讀大檔）＋ Claude Code harness |
-| Deferred tool schema — `Artifact`（1 工具） | ~9,000 | 改成按需載入 | ~9,000 | 若 PM 完全不發 Artifact：操作員看不到視覺頁面（違反 `images-via-artifact`）；但改由一次性子代理發布，操作員照拿連結且 PM 主席永不載入這 9k schema | `/home/cookys/projects/pm/CLAUDE.md`（發布 Artifact 改派輕量 subagent） |
-| Deferred tool schema — `fleet` 9 工具 | ~6,428 | 改寫壓短 | ~3,800–4,300 | 若全刪：無法透過 MCP 派單與回覆；但拔除跨工具重複 3–5 次的 `fyi`／`attachments` 長文、`DEPRECATED` 參數與過期日期文案無任何失敗回來 | `/home/cookys/projects/fleet/plugins/lib/tools/tools.ts` |
+| `Restored files / memory files`（4 個檔案） | 1,711 | 改成按需載入 | ~800–1,500 | `scratchpad/design/index.html`（836 tok）已選完定案，刪掉無任何失敗回來；其餘記憶檔需時再讀即可（屬 harness 恢復近期 `Read` 機制，主席避免直接讀大檔即可迴避） | `$HOME/projects/pm/CLAUDE.md`（規範主席委派子代理讀大檔）＋ Claude Code harness |
+| Deferred tool schema — `Artifact`（1 工具） | ~9,000 | 改成按需載入 | ~9,000 | 若 PM 完全不發 Artifact：操作員看不到視覺頁面（違反 `images-via-artifact`）；但改由一次性子代理發布，操作員照拿連結且 PM 主席永不載入這 9k schema | `$HOME/projects/pm/CLAUDE.md`（發布 Artifact 改派輕量 subagent） |
+| Deferred tool schema — `fleet` 9 工具 | ~6,428 | 改寫壓短 | ~3,800–4,300 | 若全刪：無法透過 MCP 派單與回覆；但拔除跨工具重複 3–5 次的 `fyi`／`attachments` 長文、`DEPRECATED` 參數與過期日期文案無任何失敗回來 | `$HOME/projects/fleet/plugins/lib/tools/tools.ts` |
 | **三、未歸類的 88k（`Remainder: 88,461`）** | | | | | |
 | 其中已知：`system` + 核心 `tools`（`api-request-shape` 交叉量測） | ~30,260（可能與上列 15.4k 重疊） | 維持 | 0 | harness 系統提示詞與核心內建工具定義，不可由專案刪除；僅能靠關閉非必要 MCP 減少工具數量 | Claude Code harness（不可控） |
 | 其中未知：剩餘未歸類區塊（詳見正文對帳） | ~58,201（若與 15.4k 重疊則達 ~73,629） | 維持（未查到，待補證據） | 未查到 | **未查到**實際內容、確切大小與是否每次冷開機載入；禁止猜測，須先補抓 `rec 14121`、`rec 14154`、`rec 14155..14290` 與冷開機樣本 | 待驗證：Claude Code harness 壓縮尾段／`data-flow-records`／PM transcript |
@@ -41,7 +41,7 @@
 | `task_reminder`（每 prompt，出現 164 次） | ~9／次（累計 ~1,476） | 維持 | 0 | 內容為空陣列，理論上可刪且無失敗回來，但屬 harness 內建不可控 | Claude Code harness（不可控） |
 | `silent_turn_reminder`（出現 56 次） | ~28／次（累計 ~1,568） | 維持 | 0 | 屬 harness 內建；長串工具呼叫時提醒告知操作員進度，防誤判卡死 | Claude Code harness（不可控） |
 | `auto_mode`（出現 5 次） | ~37／次（累計 ~185） | 維持 | 0 | 屬 harness 內建狀態旗標，總量極小 | Claude Code harness（不可控） |
-| `queued_command`（fleet 進站訊息） | ~185–310／則 | 改寫壓短 | 長對話估省進站雜訊 30%–50% | 若全刪：收不到 lane 回報；精簡外殼欄位並過濾 FYI／patrol 噪音不影響有效訊息送達，反防重要回報被洗掉 | `/home/cookys/projects/fleet/plugins/`、`/home/cookys/projects/pm/scripts/patrol-classify.py` |
+| `queued_command`（fleet 進站訊息） | ~185–310／則 | 改寫壓短 | 長對話估省進站雜訊 30%–50% | 若全刪：收不到 lane 回報；精簡外殼欄位並過濾 FYI／patrol 噪音不影響有效訊息送達，反防重要回報被洗掉 | `$HOME/projects/fleet/plugins/`、`$HOME/projects/pm/scripts/patrol-classify.py` |
 | `PreToolUse:Agent hook_additional_context` | ~125–150／次 | 改寫壓短 | 安全派工 100%（~125–150／次） | 若刪整支 `subagent-budget.js`：會重演單一 lane 失控連派百個子代理燒預算的事故；但低於 80% 安全區改為靜默、僅 ≥80% 或違規才注入，不會讓失控回來 | `hooks/subagent-budget.js`、`hooks/dispatch-model-guard.js` |
 
 ---

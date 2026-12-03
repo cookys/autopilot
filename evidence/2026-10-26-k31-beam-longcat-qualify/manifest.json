@@ -31,7 +31,7 @@
     "pch": "1479cfe29685",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-consult/scratch/consult"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-consult/scratch/consult"
   },
   {
     "lane": "longcat-consult",
@@ -48,7 +48,7 @@
     "pch": "1479cfe29685",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-consult/scratch/consult"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-consult/scratch/consult"
   },
   {
     "lane": "k31-discuss",
@@ -82,7 +82,7 @@
     "pch": "977f546946ba",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-discuss/scratch/discuss"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-discuss/scratch/discuss"
   },
   {
     "lane": "longcat-discuss",
@@ -99,7 +99,7 @@
     "pch": "977f546946ba",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-discuss/scratch/discuss"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-discuss/scratch/discuss"
   },
   {
     "lane": "k31-implementer",
@@ -184,7 +184,7 @@
     "pch": "72a9552a6549",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-owner/scratch/owner"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-owner/scratch/owner"
   },
   {
     "lane": "longcat-owner",
@@ -201,7 +201,7 @@
     "pch": "72a9552a6549",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-owner/scratch/owner"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-owner/scratch/owner"
   },
   {
     "lane": "k31-reviewer",
@@ -235,7 +235,7 @@
     "pch": "3cbe203c5958",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-reviewer/scratch/reviewer"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-reviewer/scratch/reviewer"
   },
   {
     "lane": "longcat-reviewer",
@@ -252,7 +252,7 @@
     "pch": "3cbe203c5958",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-reviewer/scratch/reviewer"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-reviewer/scratch/reviewer"
   },
   {
     "lane": "k31-verification_author",
@@ -286,7 +286,7 @@
     "pch": "99d8c8386b23",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-verification_author/scratch/verification_author"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/beam-verification_author/scratch/verification_author"
   },
   {
     "lane": "longcat-verification_author",
@@ -303,6 +303,6 @@
     "pch": "99d8c8386b23",
     "harness": "engine-qualify-ea0726c9",
     "runner_version": "1.19.4",
-    "source": "/tmp/claude-1000/-home-cookys-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-verification_author/scratch/verification_author"
+    "source": "/tmp/claude-<uid>/-home-<user>-projects-llm-playground/7c708602-3287-4ce1-be30-edb612bd6272/scratchpad/roles/out/longcat-verification_author/scratch/verification_author"
   }
 ]

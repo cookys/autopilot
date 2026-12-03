@@ -122,7 +122,7 @@ const writeMap = (dir, map) => {
   for (const [p, text] of Object.entries(map)) fs.writeFileSync(path.join(dir, p), text);
 };
 spawnSync('git', ['-C', sbx, 'init', '-q']);
-git(sbx, 'config', 'user.email', 'd5@example.invalid');
+git(sbx, 'config', 'user.email', '<email>');
 git(sbx, 'config', 'user.name', 'D5');
 fs.mkdirSync(path.join(sbx, '.claude'), { recursive: true });
 const gov = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'owner-kernel-governance.json'), 'utf8'));

@@ -2,12 +2,12 @@ Engine: sonnet
 
 # Landing foreman — B1 review-loop-resolver-a (7 BACKLOG rows, 8 hand commits)
 
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/b1`, `RUN=$B/run-land` (create it). Depth-0 accepted every row after checking it in git.
-Do NOT work in `/home/cookys/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/b1`, `RUN=$B/run-land` (create it). Depth-0 accepted every row after checking it in git.
+Do NOT work in `$HOME/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/b1 origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q $HOME/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/b1 origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 Cherry-pick in order: `789c7f6a` (row 23), `09a47301` (36), `2678cf10` (41), `e4c3e1dc` (42), `65527b86` (43), `28b25cb8` (44), `82e9dc04` then `05f4f20e` (row 54 and its repair; you may squash these two).
 NEVER pick `56189ee6` (PARALLEL-RUN LOCAL ONLY shadow). After every pick, `grep enforcement_mode .claude/owner-kernel-governance.json` must still show `enforce`.
 Reword each commit to `fix(<area>): <what> (backlog B1 row <n>)`, taking the content from `$B/run/REPORT.md`. Use `git rebase -i` with `GIT_SEQUENCE_EDITOR`, NOT sed with `/` delimiters.

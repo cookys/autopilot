@@ -1,5 +1,5 @@
 # Brief A — unit name for this run: `resume-a` (repair: `resume-a-r2`, retry: `resume-a-retry`)
-clone = /home/cookys/projects/autopilot-par3/a-resume · base_sha = ff6037bfadeb2749d112ca985d4548cd67c1c07b (clone HEAD, includes the shadow commit) · run_id = par4-a · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par4/a/run
+clone = $HOME/projects/autopilot-par3/a-resume · base_sha = ff6037bfadeb2749d112ca985d4548cd67c1c07b (clone HEAD, includes the shadow commit) · run_id = par4-a · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par4/a/run
 
 # The managed rail must derive the repair-round branch itself — on every round ≥ 2, resumed or not
 

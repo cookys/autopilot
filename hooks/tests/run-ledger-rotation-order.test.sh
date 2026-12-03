@@ -34,7 +34,7 @@ chmod +x "$TEST_TMP/bin/date"
 export PATH="$TEST_TMP/bin:$PATH"
 
 git init -q "$SCRATCH"
-git -C "$SCRATCH" config user.email "rot-order@example.test"
+git -C "$SCRATCH" config user.email "<email>"
 git -C "$SCRATCH" config user.name "rot-order"
 printf 'fixture\n' > "$SCRATCH/README"
 git -C "$SCRATCH" add README

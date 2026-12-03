@@ -2,10 +2,10 @@ Engine: sonnet
 
 # Repair foreman — wave-1b landing reds (5 suites red only on release/w1b)
 
-`W=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/w1b`, `RUN=$W/run-repair` (create it).
+`W=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/w1b`, `RUN=$W/run-repair` (create it).
 Clone: `$W/land`, branch `release/w1b`, tip `ca39a653`, which is 10 row commits on top of `origin/develop` `8564ef2c`. The landing report is at
 `$W/run-land/REPORT.md`, the gate logs are in `$W/run-land/gates/`, and a clean-base worktree is at `$W/base-wt`. You orchestrate: hands write the code, and you never
-edit product or test files yourself. Stay under ~40 tool calls and combine read-only commands. Do not push. Do not touch `/home/cookys/projects/autopilot`.
+edit product or test files yourself. Stay under ~40 tool calls and combine read-only commands. Do not push. Do not touch `$HOME/projects/autopilot`.
 Prefix every suite, rail, and git-bisect command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`. Run suites one at a time.
 
 ## Red suites (all green at 8564ef2c)

@@ -12,7 +12,7 @@ const GATE = path.join(__dirname, 'check-backlog-single-writer.js');
 
 test('a range diff over 1 MiB of file names does not make the gate fail', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'bsw-big-'));
-  const sh = (a) => spawnSync('git', ['-C', d, '-c', 'user.email=dev@autopilot-team.dev', '-c', 'user.name=dev', ...a], { encoding: 'utf8' });
+  const sh = (a) => spawnSync('git', ['-C', d, '-c', 'user.email=<email>', '-c', 'user.name=dev', ...a], { encoding: 'utf8' });
   sh(['init', '-q', '-b', 'main']);
   fs.mkdirSync(path.join(d, '.hippo'));
   fs.writeFileSync(path.join(d, '.hippo', 'repo.toml'), '');

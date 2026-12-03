@@ -11,7 +11,7 @@ It also reuses the recorded branch and worktree lineage. That makes Git reconcil
 
 Option (a) fails closed if the candidate branch, tree, ancestry, or retained resource identity drifted. Its availability cost is that an otherwise read-only disposition could be rejected when the immutable commit still exists but its retained branch/worktree was removed outside the recognized cleanup protocol.
 
-One residual failure remains in the current verifier: it accepts an absent worktree when cleanup is `pending_intent` or `completed` at [campaign-intake.js:605](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:605>). If the owner then authorizes a repair, intake succeeds but retained-worktree reuse can fail later. That is a separate phase-sensitive resource-precondition gap, not a reason to omit Git verification.
+One residual failure remains in the current verifier: it accepts an absent worktree when cleanup is `pending_intent` or `completed` at [campaign-intake.js:605](<$HOME/projects/autopilot/src/engine/campaign-intake.js:605>). If the owner then authorizes a repair, intake succeeds but retained-worktree reuse can fail later. That is a separate phase-sensitive resource-precondition gap, not a reason to omit Git verification.
 
 Option (b) permits an integrity failure. For example, a Git replacement can make the recorded commit resolve to a different tree while preserving the textual commit ID. The persisted verification and focused review still describe the original tree, but a shape-only resume accepts them. Branch/worktree movement similarly advances durable disposition state before the repair dispatcher eventually discovers that the retained lineage no longer matches. In the worst case, stale verification evidence is reused for different effective content.
 
@@ -19,16 +19,16 @@ Option (b) permits an integrity failure. For example, a Git replacement can make
 
 There is no artifact evidence that cleanup or retention expiry motivated the skip.
 
-The code introduced the durable-wait branch as “exact replay / durable-wait no-op adoption” and specifically discusses preserving a possibly unbound `BOUNDARY_REJECTED` candidate at [campaign-intake.js:787](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:787>). It then assigns the raw reference at [campaign-intake.js:808](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:808>) and excludes the durable phases from the ordinary verifier at [campaign-intake.js:816](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:816>). Git history shows those choices landed together in commit `3c5c6356`.
+The code introduced the durable-wait branch as “exact replay / durable-wait no-op adoption” and specifically discusses preserving a possibly unbound `BOUNDARY_REJECTED` candidate at [campaign-intake.js:787](<$HOME/projects/autopilot/src/engine/campaign-intake.js:787>). It then assigns the raw reference at [campaign-intake.js:808](<$HOME/projects/autopilot/src/engine/campaign-intake.js:808>) and excludes the durable phases from the ordinary verifier at [campaign-intake.js:816](<$HOME/projects/autopilot/src/engine/campaign-intake.js:816>). Git history shows those choices landed together in commit `3c5c6356`.
 
-The likely reason was coarse handling of all durable waits, particularly `BOUNDARY_REJECTED`, which may contain only `candidate_ref: "unbound-candidate"`. Calling `verifyResumeCandidate` unconditionally would reject that because it requires `kind === "git_candidate"` at [campaign-intake.js:524](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:524>). Option (a)’s kind guard preserves that case.
+The likely reason was coarse handling of all durable waits, particularly `BOUNDARY_REJECTED`, which may contain only `candidate_ref: "unbound-candidate"`. Calling `verifyResumeCandidate` unconditionally would reject that because it requires `kind === "git_candidate"` at [campaign-intake.js:524](<$HOME/projects/autopilot/src/engine/campaign-intake.js:524>). Option (a)’s kind guard preserves that case.
 
 Cleanup is already accounted for:
 
-- Properly journaled missing worktrees are accepted as `pending_intent` or `completed` at [campaign-intake.js:605](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:605>).
-- Completed cleanup is idempotently recognized at [repair-lineage-cleanup-transaction.js:73](</home/cookys/projects/autopilot/src/engine/repair-lineage-cleanup-transaction.js:73>).
-- The verifier does not compare retention expiry with the current time; it only requires a positive epoch at [campaign-intake.js:544](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:544>).
-- An actually expired campaign is independently rejected by the wall-clock budget check at [campaign-intake.js:889](</home/cookys/projects/autopilot/src/engine/campaign-intake.js:889>).
+- Properly journaled missing worktrees are accepted as `pending_intent` or `completed` at [campaign-intake.js:605](<$HOME/projects/autopilot/src/engine/campaign-intake.js:605>).
+- Completed cleanup is idempotently recognized at [repair-lineage-cleanup-transaction.js:73](<$HOME/projects/autopilot/src/engine/repair-lineage-cleanup-transaction.js:73>).
+- The verifier does not compare retention expiry with the current time; it only requires a positive epoch at [campaign-intake.js:544](<$HOME/projects/autopilot/src/engine/campaign-intake.js:544>).
+- An actually expired campaign is independently rejected by the wall-clock budget check at [campaign-intake.js:889](<$HOME/projects/autopilot/src/engine/campaign-intake.js:889>).
 
 Therefore recognized cleanup does not justify skipping verification. An absent worktree without matching cleanup evidence should be treated as drift.
 

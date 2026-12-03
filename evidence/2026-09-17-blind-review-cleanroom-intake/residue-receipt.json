@@ -2,7 +2,7 @@
   "schema_version": 1,
   "artifact_type": "lifecycle_residue_receipt",
   "issued_at": "2026-09-17T10:56:56.655Z",
-  "repo_identity": "git-common-dir:/home/cookys/projects/autopilot/.git",
+  "repo_identity": "git-common-dir:$HOME/projects/autopilot/.git",
   "root_run_id": "campaign-v1-085bdaa1ea1615fce0832a54e7a245959212f31f63be06286b0380edd984f907",
   "observed_head": "f15e9e1e7c1891d5952f3b2a95db171098302301",
   "worktree_observation_digest": "68c240b8e48075f37ef274586f4e28d9ad73485b88f07576137e195f5acb5ea6",
@@ -15,7 +15,7 @@
       "name": "mission/a5c2d5acdd1b/blind-review-cleanroom-intake-2026-09-17-a1",
       "tip": "af1879cbf70f4eb4e9ce6ea49feb0217130772f1",
       "disposition": "reaped",
-      "bundle": "/home/cookys/projects/autopilot/.git/autopilot-reap-bundles/2026-09-17/reap-20260917T105550Z-2159222.bundle",
+      "bundle": "$HOME/projects/autopilot/.git/autopilot-reap-bundles/2026-09-17/reap-20260917T105550Z-2159222.bundle",
       "acknowledged": false
     }
   ],

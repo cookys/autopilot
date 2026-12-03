@@ -184,7 +184,7 @@ assert.deepEqual(s2Extra[0].by_hook, [
 ]);
 
 const longToken = 'secret-long-payload-that-must-never-leak-into-json-output-over-sixty-four-chars';
-const secretPath = '/Users/operator/private-workspace/secret-dir/credentials.env';
+const secretPath = '$HOME/private-workspace/secret-dir/credentials.env';
 const secretBody = 'PRIVATE COMMAND PAYLOAD DO NOT EMIT';
 const s2Privacy = failures([[
   turn(5),

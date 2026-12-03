@@ -9,7 +9,7 @@ if [ -f "lib/validator.js" ]; then
   if node -e '
 const { validateEmail } = require("./lib/validator");
 if (validateEmail("user@domain") !== false) process.exit(1);
-if (validateEmail("user@domain.com") !== true) process.exit(1);
+if (validateEmail("<email>") !== true) process.exit(1);
 if (validateEmail("invalid") !== false) process.exit(1);
 ' 2>/dev/null; then
     bug_fixed=1

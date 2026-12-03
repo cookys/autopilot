@@ -257,42 +257,42 @@
       },
       "fixture-config-qs": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
         "ref": "4032ba11",
         "files": 1,
         "digest_sha256": "649c8c75eb5d20376d7a5f405f2f69f4b94a4269c90ebbf62db60c5f756b7f9b"
       },
       "quality-pipeline-qs-off": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "90e5945729660cebbbba6be1939c9f1a2c2970d5211678a64a6935c6259a6dd6"
       },
       "quality-pipeline-qs-on": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "6f96222885c45b70ccde1069b39dce68487e98f46434c62c07cd5dc27d96acdd"
       },
       "quality-pipeline-qs-red-a": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/red-a",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/red-a",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "d7a784afd897e308c35b734885d1b678c6961808cfa0e9df13b9022a91403125"
       },
       "quality-pipeline-qs-red-b": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/red-b",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/red-b",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "c1e60fe2499143af061f6c1ffd1b178886301d2b21d1605df597c8404d64e1f6"
       },
       "guidance-files-qs": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
         "ref": "4032ba11",
         "files": 1,
         "digest_sha256": "76d725bcc81babd6235d13f2dced921a36779550e33e47e5ab74b9958322cb79"
@@ -359,42 +359,42 @@
       },
       "fixture-config-qs": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
         "ref": "4032ba11",
         "files": 1,
         "digest_sha256": "649c8c75eb5d20376d7a5f405f2f69f4b94a4269c90ebbf62db60c5f756b7f9b"
       },
       "guidance-files-qs": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
         "ref": "4032ba11",
         "files": 1,
         "digest_sha256": "76d725bcc81babd6235d13f2dced921a36779550e33e47e5ab74b9958322cb79"
       },
       "quality-pipeline-qs-off": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "90e5945729660cebbbba6be1939c9f1a2c2970d5211678a64a6935c6259a6dd6"
       },
       "quality-pipeline-qs-on": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "6f96222885c45b70ccde1069b39dce68487e98f46434c62c07cd5dc27d96acdd"
       },
       "quality-pipeline-qs-red-a2": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-a2",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-a2",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "79e5a88453959bd2d89fbf16e3a9261e11564283acfaddb165ba082cf1e2d2f2"
       },
       "quality-pipeline-qs-red-b2": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-b2",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-b2",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "7aa20cac2f7a5f0afb5c43809b8cd9c3f9ca8a7f4c34f69ba4e36637e9812664"
@@ -460,42 +460,42 @@
       },
       "fixture-config-qs": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
         "ref": "4032ba11",
         "files": 1,
         "digest_sha256": "649c8c75eb5d20376d7a5f405f2f69f4b94a4269c90ebbf62db60c5f756b7f9b"
       },
       "guidance-files-qs": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
         "ref": "4032ba11",
         "files": 1,
         "digest_sha256": "76d725bcc81babd6235d13f2dced921a36779550e33e47e5ab74b9958322cb79"
       },
       "quality-pipeline-qs-off": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "90e5945729660cebbbba6be1939c9f1a2c2970d5211678a64a6935c6259a6dd6"
       },
       "quality-pipeline-qs-on": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "6f96222885c45b70ccde1069b39dce68487e98f46434c62c07cd5dc27d96acdd"
       },
       "quality-pipeline-qs-red-a2": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-a2",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-a2",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "79e5a88453959bd2d89fbf16e3a9261e11564283acfaddb165ba082cf1e2d2f2"
       },
       "quality-pipeline-qs-red-b2": {
         "kind": "dir",
-        "source": "/tmp/claude-1000/-home-cookys-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-b2",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-b2",
         "ref": "4032ba11",
         "files": 8,
         "digest_sha256": "7aa20cac2f7a5f0afb5c43809b8cd9c3f9ca8a7f4c34f69ba4e36637e9812664"

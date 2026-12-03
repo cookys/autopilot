@@ -15,8 +15,8 @@
  below
  Set session mode l3 and list repo
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
- │ node /home/cookys/projects/autopilot/scripts/session-mode.js set --level l3
- │ --repo-root /home/cookys/projects/gate-sandbox; echo "exit=$?"; ls; git
+ │ node $HOME/projects/autopilot/scripts/session-mode.js set --level l3
+ │ --repo-root $HOME/projects/gate-sandbox; echo "exit=$?"; ls; git
  │ status --short | head
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  This command requires approval
@@ -24,9 +24,9 @@
  Do you want to proceed?
  ❯ 1. Yes
    2. Yes, and don't ask again for node
-      /home/cookys/projects/autopilot/scripts/session-mode.js set --level l3
-      --repo-root /home/cookys/projects/gate-sandbox and "echo \"exit=$?\""
-      commands in /home/cookys/projects/gate-sandbox
+      $HOME/projects/autopilot/scripts/session-mode.js set --level l3
+      --repo-root $HOME/projects/gate-sandbox and "echo \"exit=$?\""
+      commands in $HOME/projects/gate-sandbox
    3. Yes, and switch to auto mode · auto mode handles these prompts for you
    4. No
 

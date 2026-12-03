@@ -2,7 +2,7 @@
   "schema_version": 1,
   "artifact_type": "lifecycle_residue_receipt",
   "issued_at": "2026-09-17T03:55:38.437Z",
-  "repo_identity": "git-common-dir:/home/cookys/projects/autopilot/.git",
+  "repo_identity": "git-common-dir:$HOME/projects/autopilot/.git",
   "root_run_id": "campaign-v1-ab6a547c7e73f2e7ca1309c1bb5bbda4f8a31db582a81d54bbc02576d986e2c7",
   "observed_head": "69c7668bcd2eee7884d2fcd2722a1dfd37018559",
   "worktree_observation_digest": "09a4b830518c37912b651a2a1aff346c76d67d329ec651c8446d52c516563e74",
@@ -15,7 +15,7 @@
       "name": "mission/7feb157fc2c9/blind-review-packet-engine-2026-09-17-a1",
       "tip": "f81f94254ed8fa9004fbac513e9db2269063fb51",
       "disposition": "reaped",
-      "bundle": "/home/cookys/projects/autopilot/.git/autopilot-reap-bundles/2026-09-17/reap-20260917T035529Z-2975659.bundle",
+      "bundle": "$HOME/projects/autopilot/.git/autopilot-reap-bundles/2026-09-17/reap-20260917T035529Z-2975659.bundle",
       "acknowledged": false
     }
   ],

@@ -4,14 +4,14 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
-const REPO_ROOT = '/home/cookys/projects/autopilot/.claude/worktrees/agent-a87d28a1b7faa49b4';
+const REPO_ROOT = '$HOME/projects/autopilot/.claude/worktrees/agent-a87d28a1b7faa49b4';
 const [outDir, kind] = process.argv.slice(2);
 const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8' }).trim();
 fs.rmSync(outDir, { recursive: true, force: true });
 const repo = path.join(outDir, 'repo');
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 git(repo, 'init', '-q');
-git(repo, 'config', 'user.email', 'ro10@example.invalid');
+git(repo, 'config', 'user.email', '<email>');
 git(repo, 'config', 'user.name', 'ro10');
 git(repo, 'config', 'commit.gpgsign', 'false');
 fs.writeFileSync(path.join(repo, 'src', 'math.js'),

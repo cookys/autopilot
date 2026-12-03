@@ -3,7 +3,7 @@
 Reading prompt from stdin...
 OpenAI Codex v0.154.0
 --------
-workdir: /home/review/work
+workdir: $HOME/work
 model: gpt-5.6-sol
 provider: openai
 approval: never
@@ -71,12 +71,12 @@ Grade the diff against this spec. Spec-declared out-of-scope or handled-downstre
   `unprivileged_userns_clone=1`, `apparmor_restrict_unprivileged_userns=1` with the distro
   `bwrap-userns-restrict` profile): a stub inside `bwrap --unshare-all --share-net --die-with-parent
   --clearenv` with `/usr`, `/etc/resolv.conf`, `/etc/ssl` ro-bound, a two-line `/etc/passwd`, `/proc`,
-  `/dev`, `/tmp` tmpfs and ONLY the seat dir bound at `/home/review` gets `DENIED` on the host repo,
+  `/dev`, `/tmp` tmpfs and ONLY the seat dir bound at `$HOME` gets `DENIED` on the host repo,
   `~/.codex/auth.json`, a sibling seat dir and `/etc/hostname`; `/home` lists `review` only; `/proc`
   holds 4 pids; **`/proc/1/cmdline` still shows the bwrap argv** (host paths). pid 1 inside the
   namespace is bwrap's own reaper, so a wrapper around the runner cannot clean it; probed instead:
   `bwrap --args 9 -- /bin/sh …` with the options in a NUL-separated file read through fd 9 makes
-  `/proc/1/cmdline` exactly `bwrap --args 9 -- /bin/sh /home/review/bin/…` — no host path
+  `/proc/1/cmdline` exactly `bwrap --args 9 -- /bin/sh $HOME/bin/…` — no host path
   (`bwrap-probe-2026-09-17.md`). Host `/tmp` is on the root fs (`rw,relatime`, not `noexec`), but a
   `noexec` `/tmp` elsewhere would break an exec of a script bound from it, so scripts inside are run
   through `/bin/sh` explicitly. `codex exec` under a sanitized `CODEX_HOME` (only `auth.json` + a two-line
@@ -140,20 +140,20 @@ Grade the diff against this spec. Spec-declared out-of-scope or handled-downstre
      `model_reasoning_effort = "<e>"` — no `[projects.*]`, no MCP, no `history.jsonl`), `work/`
      (empty mount point), `passwd` (two lines: `review` and `nobody`), `prompt` (the prompt bytes,
      `0400`), and `bwrap.args` (the complete bwrap option list, NUL-separated).
-   - runs `timeout <T> bwrap --args 9 -- /bin/sh -c 'exec "$0" "$@"' /home/review/bin/codex exec …
+   - runs `timeout <T> bwrap --args 9 -- /bin/sh -c 'exec "$0" "$@"' $HOME/bin/codex exec …
      9< <seat>/bwrap.args`, where `bwrap.args` holds `--unshare-all --share-net --die-with-parent
      --new-session --hostname review --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64
      /lib64 --symlink usr/bin /bin --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/ssl
      /etc/ssl --ro-bind-try /etc/ca-certificates /etc/ca-certificates --ro-bind <seat>/passwd
-     /etc/passwd --proc /proc --dev /dev --tmpfs /tmp --bind <seat>/home /home/review --ro-bind
-     <packet>/tree /home/review/work --ro-bind <seat>/prompt /home/review/prompt --ro-bind <bin-dir>
-     /home/review/bin --clearenv --setenv HOME /home/review --setenv CODEX_HOME /home/review/.codex
-     --setenv PATH /home/review/bin:/usr/bin --setenv TERM dumb --chdir /home/review/work`; the
+     /etc/passwd --proc /proc --dev /dev --tmpfs /tmp --bind <seat>/home $HOME --ro-bind
+     <packet>/tree $HOME/work --ro-bind <seat>/prompt $HOME/prompt --ro-bind <bin-dir>
+     $HOME/bin --clearenv --setenv HOME $HOME --setenv CODEX_HOME $HOME/.codex
+     --setenv PATH $HOME/bin:/usr/bin --setenv TERM dumb --chdir $HOME/work`; the
      inner command is `codex exec --model <m> --sandbox danger-full-access --skip-git-repo-check
      --ignore-user-config -c model_reasoning_effort="<e>" --output-last-message
-     /home/review/last-message` with the prompt on stdin (`< <seat>/prompt`), stdout → `--out`,
+     $HOME/last-message` with the prompt on stdin (`< <seat>/prompt`), stdout → `--out`,
      stderr → `--err`. Every host path lives in the args FILE, so `/proc/1/cmdline` inside is
-     exactly `bwrap --args 9 -- /bin/sh -c … /home/review/bin/codex …` (probed 2026-09-17); the
+     exactly `bwrap --args 9 -- /bin/sh -c … $HOME/bin/codex …` (probed 2026-09-17); the
      probe script in preflight mode is likewise run through `/bin/sh` (a `noexec` seat mount cannot
      break it). `--sandbox danger-full-access` is legal ONLY here: the bwrap boundary is the sandbox
      (probe 2026-09-16; nested `read-only` cannot create its userns). Nothing under the operator
@@ -215,7 +215,7 @@ Grade the diff against this spec. Spec-declared out-of-scope or handled-downstre
    file, and the stub asserts `ls /proc/self/fd` is exactly `0 1 2` (plus the fds `/bin/sh` opens for
    the script itself, enumerated) and `cat /proc/self/fd/7` and `/proc/self/fd/9` both fail (RED at
    base: launcher absent); (b) the stub sleeps past `--timeout 2s` → launcher exit 124, JSON `timed_out:
-   true`, seat root removed; (c) the stub writes into `/home/review/.codex` and `/tmp` → succeeds, and
+   true`, seat root removed; (c) the stub writes into `$HOME/.codex` and `/tmp` → succeeds, and
    nothing appears outside the seat root on the host; the seat root is gone after exit; (d) the
    stub's stdout/stderr land byte-equal in `--out`/`--err`; (e) `--preflight --deny-path <repo>
    --deny-path <home>` exits 0 on this host, and with `--bwrap /nonexistent` exits 2 (never 0) with a
@@ -529,20 +529,20 @@ index 00000000..5c6e57d7
 +home=$(printf '%q' "$HOME_ABS")
 +sibling=$(printf '%q' "$SIBLING/verdict.txt")
 +packet_host=$(printf '%q' "$PKT")
-+mode=\$(cat /home/review/bin/mode 2>/dev/null || true)
-+peer=\$(cat /home/review/bin/peer 2>/dev/null || true)
++mode=\$(cat $HOME/bin/mode 2>/dev/null || true)
++peer=\$(cat $HOME/bin/peer 2>/dev/null || true)
 +echo "fds=\$(ls /proc/self/fd | tr '\n' ' ')"
 +echo -n "cmdline="
 +tr '\0' ' ' < /proc/1/cmdline; echo
 +if cat "\$host_cred" >/dev/null 2>&1; then echo "HOST_CRED=readable"; else echo "HOST_CRED=DENIED"; fi
-+if cat /home/review/.codex/auth.json >/dev/null 2>&1; then echo "SEAT_CRED=readable"; else echo "SEAT_CRED=DENIED"; fi
++if cat $HOME/.codex/auth.json >/dev/null 2>&1; then echo "SEAT_CRED=readable"; else echo "SEAT_CRED=DENIED"; fi
 +if cat "\$repo/package.json" >/dev/null 2>&1; then echo "REPO=readable"; else echo "REPO=DENIED"; fi
 +if ls "\$home" >/dev/null 2>&1; then echo "HOME=readable"; else echo "HOME=DENIED"; fi
 +if cat "\$sibling" >/dev/null 2>&1; then echo "SIBLING=readable"; else echo "SIBLING=DENIED"; fi
 +if cat /etc/hostname >/dev/null 2>&1; then echo "HOSTNAME=readable"; else echo "HOSTNAME=DENIED"; fi
 +if cat "\$packet_host/tree/README.md" >/dev/null 2>&1; then echo "PACKET_HOST=readable"; else echo "PACKET_HOST=DENIED"; fi
-+if cat /home/review/work/README.md >/dev/null 2>&1; then
-+  echo "PACKET_TREE=\$(cat /home/review/work/README.md)"
++if cat $HOME/work/README.md >/dev/null 2>&1; then
++  echo "PACKET_TREE=\$(cat $HOME/work/README.md)"
 +else
 +  echo "PACKET_TREE=DENIED"
 +fi
@@ -550,7 +550,7 @@ index 00000000..5c6e57d7
 +if cat /proc/self/fd/9 >/dev/null 2>&1; then echo "FD9=readable"; else echo "FD9=DENIED"; fi
 +if [ "\$mode" = "sleep" ]; then sleep 30; fi
 +if [ "\$mode" = "write" ]; then
-+  echo wrote > /home/review/.codex/wrote.txt
++  echo wrote > $HOME/.codex/wrote.txt
 +  echo tmpwrote > /tmp/wrote.txt
 +fi
 +if [ "\$mode" = "peer" ] && [ -n "\$peer" ]; then
@@ -613,11 +613,11 @@ index 00000000..5c6e57d7
 +  --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
 +  --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/ssl /etc/ssl \
 +  --proc /proc --dev /dev --tmpfs /tmp \
-+  --bind "$TEST_TMP/ctrl-home" /home/review \
-+  --ro-bind "$PKT/tree" /home/review/work \
-+  --ro-bind "$BINDIR" /home/review/bin \
-+  --clearenv --setenv HOME /home/review --setenv PATH /home/review/bin:/usr/bin \
-+  --chdir /home/review/work \
++  --bind "$TEST_TMP/ctrl-home" $HOME \
++  --ro-bind "$PKT/tree" $HOME/work \
++  --ro-bind "$BINDIR" $HOME/bin \
++  --clearenv --setenv HOME $HOME --setenv PATH $HOME/bin:/usr/bin \
++  --chdir $HOME/work \
 +  /bin/sh -c 'tr "\0" " " < /proc/1/cmdline' > "$CTRL_OUT" 2>/dev/null
 +set -e
 +assert_contains "$(cat "$CTRL_OUT")" "$PKT" "plain-argv control shows packet host path"
@@ -1339,7 +1339,7 @@ index 00000000..4dd18a66
 +mkdir -p "$SEAT_ROOT/home/.codex" "$SEAT_ROOT/work"
 +chmod 0700 "$SEAT_ROOT/home" "$SEAT_ROOT/home/.codex" "$SEAT_ROOT/work"
 +
-+printf 'review:x:65534:65534:review:/home/review:/bin/false\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n' \
++printf 'review:x:65534:65534:review:$HOME:/bin/false\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n' \
 +  > "$SEAT_ROOT/passwd"
 +
 +emit_json() {
@@ -1398,40 +1398,40 @@ index 00000000..4dd18a66
 +  append /tmp
 +  append --bind
 +  append "$SEAT_ROOT/home"
-+  append /home/review
++  append $HOME
 +  if [ "$PREFLIGHT" -eq 1 ]; then
 +    append --bind
 +    append "$SEAT_ROOT/work"
-+    append /home/review/work
++    append $HOME/work
 +    append --ro-bind
 +    append "$SEAT_ROOT/probe.sh"
-+    append /home/review/probe.sh
++    append $HOME/probe.sh
 +  else
 +    append --ro-bind
 +    append "$PACKET_DIR/tree"
-+    append /home/review/work
++    append $HOME/work
 +    append --ro-bind
 +    append "$SEAT_ROOT/prompt"
-+    append /home/review/prompt
++    append $HOME/prompt
 +    append --ro-bind
 +    append "$BIN_DIR"
-+    append /home/review/bin
++    append $HOME/bin
 +  fi
 +  append --clearenv
 +  append --setenv
 +  append HOME
-+  append /home/review
++  append $HOME
 +  append --setenv
 +  append CODEX_HOME
-+  append /home/review/.codex
++  append $HOME/.codex
 +  append --setenv
 +  append PATH
-+  append /home/review/bin:/usr/bin
++  append $HOME/bin:/usr/bin
 +  append --setenv
 +  append TERM
 +  append dumb
 +  append --chdir
-+  append /home/review/work
++  append $HOME/work
 +}
 +
 +close_inherited_fds() {
@@ -1446,14 +1446,14 @@ index 00000000..4dd18a66
 +  (
 +    close_inherited_fds
 +    if [ "$PREFLIGHT" -eq 1 ]; then
-+      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh /home/review/probe.sh \
++      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
 +        9< "$SEAT_ROOT/bwrap.args"
 +    else
 +      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'exec "$0" "$@"' \
-+        /home/review/bin/codex exec --model "$MODEL" \
++        $HOME/bin/codex exec --model "$MODEL" \
 +        --sandbox danger-full-access --skip-git-repo-check --ignore-user-config \
 +        -c "model_reasoning_effort=\"$EFFORT\"" \
-+        --output-last-message /home/review/last-message \
++        --output-last-message $HOME/last-message \
 +        9< "$SEAT_ROOT/bwrap.args" < "$SEAT_ROOT/prompt" > "$OUT_FILE" 2> "$ERR_FILE"
 +    fi
 +  )
@@ -1467,8 +1467,8 @@ index 00000000..4dd18a66
 +    printf 'cmdline=$(tr "\\0" " " < /proc/1/cmdline)\n'
 +    printf 'check() {\n'
 +    printf '  p=$1\n'
-+    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3; fi\n'
-+    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3 ;; esac\n'
++    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3; fi\n'
++    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3 ;; esac\n'
 +    printf '}\n'
 +    printf 'check %q\n' "$SEAT_ROOT"
 +    for p in "${DENY_PATHS[@]}"; do
@@ -1893,7 +1893,7 @@ index 00000000..4dd18a66
 +mkdir -p "$SEAT_ROOT/home/.codex" "$SEAT_ROOT/work"
 +chmod 0700 "$SEAT_ROOT/home" "$SEAT_ROOT/home/.codex" "$SEAT_ROOT/work"
 +
-+printf 'review:x:65534:65534:review:/home/review:/bin/false\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n' \
++printf 'review:x:65534:65534:review:$HOME:/bin/false\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n' \
 +  > "$SEAT_ROOT/passwd"
 +
 +emit_json() {
@@ -1952,40 +1952,40 @@ index 00000000..4dd18a66
 +  append /tmp
 +  append --bind
 +  append "$SEAT_ROOT/home"
-+  append /home/review
++  append $HOME
 +  if [ "$PREFLIGHT" -eq 1 ]; then
 +    append --bind
 +    append "$SEAT_ROOT/work"
-+    append /home/review/work
++    append $HOME/work
 +    append --ro-bind
 +    append "$SEAT_ROOT/probe.sh"
-+    append /home/review/probe.sh
++    append $HOME/probe.sh
 +  else
 +    append --ro-bind
 +    append "$PACKET_DIR/tree"
-+    append /home/review/work
++    append $HOME/work
 +    append --ro-bind
 +    append "$SEAT_ROOT/prompt"
-+    append /home/review/prompt
++    append $HOME/prompt
 +    append --ro-bind
 +    append "$BIN_DIR"
-+    append /home/review/bin
++    append $HOME/bin
 +  fi
 +  append --clearenv
 +  append --setenv
 +  append HOME
-+  append /home/review
++  append $HOME
 +  append --setenv
 +  append CODEX_HOME
-+  append /home/review/.codex
++  append $HOME/.codex
 +  append --setenv
 +  append PATH
-+  append /home/review/bin:/usr/bin
++  append $HOME/bin:/usr/bin
 +  append --setenv
 +  append TERM
 +  append dumb
 +  append --chdir
-+  append /home/review/work
++  append $HOME/work
 +}
 +
 +close_inherited_fds() {
@@ -2000,14 +2000,14 @@ index 00000000..4dd18a66
 +  (
 +    close_inherited_fds
 +    if [ "$PREFLIGHT" -eq 1 ]; then
-+      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh /home/review/probe.sh \
++      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
 +        9< "$SEAT_ROOT/bwrap.args"
 +    else
 +      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'exec "$0" "$@"' \
-+        /home/review/bin/codex exec --model "$MODEL" \
++        $HOME/bin/codex exec --model "$MODEL" \
 +        --sandbox danger-full-access --skip-git-repo-check --ignore-user-config \
 +        -c "model_reasoning_effort=\"$EFFORT\"" \
-+        --output-last-message /home/review/last-message \
++        --output-last-message $HOME/last-message \
 +        9< "$SEAT_ROOT/bwrap.args" < "$SEAT_ROOT/prompt" > "$OUT_FILE" 2> "$ERR_FILE"
 +    fi
 +  )
@@ -2021,8 +2021,8 @@ index 00000000..4dd18a66
 +    printf 'cmdline=$(tr "\\0" " " < /proc/1/cmdline)\n'
 +    printf 'check() {\n'
 +    printf '  p=$1\n'
-+    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3; fi\n'
-+    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee /home/review/work/preflight.err >&2; exit 3 ;; esac\n'
++    printf '  if [ -e "$p" ] || [ -L "$p" ]; then printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3; fi\n'
++    printf '  case "$cmdline" in *"$p"*) printf "%%s\\n" "$p" | tee $HOME/work/preflight.err >&2; exit 3 ;; esac\n'
 +    printf '}\n'
 +    printf 'check %q\n' "$SEAT_ROOT"
 +    for p in "${DENY_PATHS[@]}"; do
@@ -2079,6 +2079,6 @@ ERROR: You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usa
 ERROR: You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 19th, 2026 8:26 AM.
 
 --- cleanroom launch ---
-{ "schema_version": 1, "artifact_type": "cleanroom_launch", "profile": "codex", "exit_status": 1, "timed_out": false, "seat_root_removed": true, "seat_root": "/tmp/claude-1000/-home-cookys-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/dogfood-packet/../seat" }
+{ "schema_version": 1, "artifact_type": "cleanroom_launch", "profile": "codex", "exit_status": 1, "timed_out": false, "seat_root_removed": true, "seat_root": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/dogfood-packet/../seat" }
 
 [dispatch-review: cleanroom codex exited non-zero (rc=1)]

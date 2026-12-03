@@ -86,7 +86,7 @@ function makeRepo(tag) {
   const repo = path.join(tmp, `repo-${tag}`);
   fs.mkdirSync(repo, { recursive: true });
   execFileSync('git', ['-C', repo, 'init', '-q']);
-  git(repo, 'config', 'user.email', 'w@example.invalid'); git(repo, 'config', 'user.name', 'W');
+  git(repo, 'config', 'user.email', '<email>'); git(repo, 'config', 'user.name', 'W');
   fs.mkdirSync(path.join(repo, 'src'));
   fs.writeFileSync(path.join(repo, 'README'), 'base\n');
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base');

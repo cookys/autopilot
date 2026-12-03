@@ -3,7 +3,7 @@ Engine: sonnet
 # Repair round r2 — mission branch `mission/1077fd40c74c/blind-review-panel-standby-2026-09-18-a1`
 
 Work ONLY in the worktree `/tmp/hetero-mission-1077fd40c74c-blind-review-panel-standby-2026-09-18-a1-f0Opkc`
-(branch above, HEAD `3641cbef`). Never touch `/home/cookys/projects/autopilot`. Never `git stash`, never push,
+(branch above, HEAD `3641cbef`). Never touch `$HOME/projects/autopilot`. Never `git stash`, never push,
 never rebase. Commit on that branch when done (one commit, message below). Node built-ins only.
 
 Allowed files (sealed; nothing else, nothing created):

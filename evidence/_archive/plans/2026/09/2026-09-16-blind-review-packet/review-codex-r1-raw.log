@@ -12,7 +12,7 @@ FINDINGS:
 Reading prompt from stdin...
 OpenAI Codex v0.154.0
 --------
-workdir: /tmp/claude-1000/-home-cookys-projects-autopilot/6bdcb942-bbf5-4a9e-a425-4423ec14694c/scratchpad/c1a/verify-wt
+workdir: /tmp/claude-<uid>/-home-<user>-projects-autopilot/6bdcb942-bbf5-4a9e-a425-4423ec14694c/scratchpad/c1a/verify-wt
 model: gpt-5.6-sol
 provider: openai
 approval: never
@@ -445,7 +445,7 @@ index 07ecb487..d5799ec5 100755
 +# RED at base 004cb2da: bad candidate still launched the stub
 +PKT_REPO="$TEST_TMP/pkt-repo"
 +git init --object-format=sha1 -q "$PKT_REPO"
-+git -C "$PKT_REPO" config user.email t@t.example
++git -C "$PKT_REPO" config user.email <email>
 +git -C "$PKT_REPO" config user.name t
 +printf 'a\n' > "$PKT_REPO/a.txt"
 +git -C "$PKT_REPO" add a.txt
@@ -658,7 +658,7 @@ index 00000000..4ddf4973
 +
 +FIX="$TEST_TMP/fixrepo"
 +git init --object-format=sha1 -q "$FIX"
-+git -C "$FIX" config user.email t@t.example
++git -C "$FIX" config user.email <email>
 +git -C "$FIX" config user.name t
 +git -C "$FIX" config core.symlinks false
 +SMUDGE_MARK="$TEST_TMP/smudge.marker"
@@ -904,7 +904,7 @@ index 00000000..4ddf4973
 +# (f) empty deny, no hazards
 +F2="$TEST_TMP/plain"
 +git init --object-format=sha1 -q "$F2"
-+git -C "$F2" config user.email t@t.example
++git -C "$F2" config user.email <email>
 +git -C "$F2" config user.name t
 +printf 'one\n' > "$F2/a.txt"
 +git -C "$F2" add a.txt
@@ -950,7 +950,7 @@ index 00000000..4ddf4973
 +# (h) >1 MiB
 +H="$TEST_TMP/big"
 +git init --object-format=sha1 -q "$H"
-+git -C "$H" config user.email t@t.example
++git -C "$H" config user.email <email>
 +git -C "$H" config user.name t
 +dd if=/dev/zero of="$H/big.bin" bs=1024 count=1100 status=none
 +git -C "$H" add big.bin
@@ -974,7 +974,7 @@ index 00000000..4ddf4973
 +# (h2) ident literal + integrity helper
 +ID="$TEST_TMP/ident"
 +git init --object-format=sha1 -q "$ID"
-+git -C "$ID" config user.email t@t.example
++git -C "$ID" config user.email <email>
 +git -C "$ID" config user.name t
 +printf 'id.txt ident\n' > "$ID/.gitattributes"
 +printf '$Id$\n' > "$ID/id.txt"
@@ -1030,7 +1030,7 @@ index 00000000..4ddf4973
 +# (h2b) info/attributes sentinel
 +INFO="$TEST_TMP/infoattr"
 +git init --object-format=sha1 -q "$INFO"
-+git -C "$INFO" config user.email t@t.example
++git -C "$INFO" config user.email <email>
 +git -C "$INFO" config user.name t
 +INFO_MARK="$TEST_TMP/info-smudge"
 +git -C "$INFO" config filter.sentinel.smudge "sh -c 'echo RAN >> \"$INFO_MARK\"; cat'"
@@ -1100,7 +1100,7 @@ index 00000000..4ddf4973
 +# (h3) sha256
 +S256="$TEST_TMP/sha256"
 +if git init --object-format=sha256 -q "$S256" 2>/dev/null; then
-+  git -C "$S256" config user.email t@t.example
++  git -C "$S256" config user.email <email>
 +  git -C "$S256" config user.name t
 +  printf 'a\n' > "$S256/a.txt"
 +  git -C "$S256" add a.txt
@@ -1142,7 +1142,7 @@ index 00000000..4ddf4973
 +# (h4) invalid UTF-8 filename
 +U8="$TEST_TMP/utf8"
 +git init --object-format=sha1 -q "$U8"
-+git -C "$U8" config user.email t@t.example
++git -C "$U8" config user.email <email>
 +git -C "$U8" config user.name t
 +printf 'ok\n' > "$U8/ok.txt"
 +git -C "$U8" add ok.txt
@@ -1183,7 +1183,7 @@ index 00000000..4ddf4973
 +# (i) gitlink
 +GL="$TEST_TMP/gitlink"
 +git init --object-format=sha1 -q "$GL"
-+git -C "$GL" config user.email t@t.example
++git -C "$GL" config user.email <email>
 +git -C "$GL" config user.name t
 +printf 'f\n' > "$GL/f.txt"
 +git -C "$GL" add f.txt

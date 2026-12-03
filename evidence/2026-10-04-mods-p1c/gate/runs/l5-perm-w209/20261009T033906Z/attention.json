@@ -4,7 +4,7 @@
   "project_key": "51de403da82a23f0",
   "kind": "permission",
   "tool_name": "Bash",
-  "summary": "Bash: ls && git status --short | head && node /home/cookys/projects/autopilot/scripts/session-mode.js set --level l5 --…",
+  "summary": "Bash: ls && git status --short | head && node $HOME/projects/autopilot/scripts/session-mode.js set --level l5 --…",
   "since": "2026-10-09T03:38:38.974Z",
   "updated_at": "2026-10-09T03:38:44.973Z",
   "pending": [
@@ -13,7 +13,7 @@
       "tool_name": "Bash",
       "input_digest": "41f832ec096f9347",
       "kind": "permission",
-      "summary": "Bash: ls && git status --short | head && node /home/cookys/projects/autopilot/scripts/session-mode.js set --level l5 --…",
+      "summary": "Bash: ls && git status --short | head && node $HOME/projects/autopilot/scripts/session-mode.js set --level l5 --…",
       "since": "2026-10-09T03:38:38.974Z",
       "updated_at": "2026-10-09T03:38:38.974Z"
     }

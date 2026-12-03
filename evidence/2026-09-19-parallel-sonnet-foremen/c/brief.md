@@ -1,5 +1,5 @@
 # Brief C — unit name for this run: `park-c` (repair: `park-c-r2`, retry: `park-c-retry`)
-clone = /home/cookys/projects/autopilot-par2/c-park · base_sha = 56e2c097fcf6fd7898f65fb75205bf5a6d9b99a0 (clone HEAD, includes the shadow commit) · run_id = par3-c · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/c/run
+clone = $HOME/projects/autopilot-par2/c-park · base_sha = 56e2c097fcf6fd7898f65fb75205bf5a6d9b99a0 (clone HEAD, includes the shadow commit) · run_id = par3-c · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/c/run
 
 # A park at `awaiting_disposition` must account for the repair round it authorises: name the shortfall, refuse a resume that cannot fit
 

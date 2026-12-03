@@ -1,7 +1,7 @@
 {
   "schema": "autopilot.session-tasks/1",
   "session_id": "94d641f7-fb20-4646-9968-96c5b604acaf",
-  "cwd": "/home/cookys/projects/gate-sandbox",
+  "cwd": "$HOME/projects/gate-sandbox",
   "project_key": "51de403da82a23f0",
   "updated_at": "2026-10-09T03:51:44.709Z",
   "first_created_at": "2026-10-09T03:51:43.301Z",

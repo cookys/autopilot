@@ -42,7 +42,7 @@
 - 備註：row 43 的 sidecar 候選方案是「重生 cache 或發出明確警告」，採後者（eb6fd6b54），符合；row 36 是審計類，修了 scorecard、pin 兩處比對共三點。7 列全 A。
 
 ### ab00b82ec（3 列，順便看）
-- 機制：訊息逐項說明（改測試基準、把 `>=100` 門檻降到 20、codeforge 0700 已在 codeforge 1b388ed 修）。前兩項的修法就在本 commit 的測試 diff；第三項我在 `/home/cookys/projects/codeforge` 查到 1b388ed（2026-09-29，`create live-dir ancestors 0700`）。3 列 A。
+- 機制：訊息逐項說明（改測試基準、把 `>=100` 門檻降到 20、codeforge 0700 已在 codeforge 1b388ed 修）。前兩項的修法就在本 commit 的測試 diff；第三項我在 `$HOME/projects/codeforge` 查到 1b388ed（2026-09-29，`create live-dir ancestors 0700`）。3 列 A。
 
 ### 2b312c356 / 79c0960f7 / dabdd20e0（10-03，4 + 3 + 5 列）
 - 機制：訊息只寫「BACKLOG rows resolved」加 QC-Verdict；對照表是 CHANGELOG v2.36.107／111／112 的逐列（row 1..7、A/B/C/D、E/F/G/H）和每列一個 `(wave-B S fixes row N)`／`(w111 row X)`／`(w112 row X)` commit。12 列全 A。

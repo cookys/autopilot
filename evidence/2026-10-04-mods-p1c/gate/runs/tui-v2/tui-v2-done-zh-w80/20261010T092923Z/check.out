@@ -1,4 +1,4 @@
-capture /home/cookys/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/tui-v2/tui-v2-done-zh-w80/20261010T092923Z  cell=tui-v2-done-zh-w80
+capture $HOME/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/tui-v2/tui-v2-done-zh-w80/20261010T092923Z  cell=tui-v2-done-zh-w80
 surface: band
 width: bodyColumns=75 [meta.window_width 80 - 5 (engine right margin; no docked pane assumed)]
 band: ✓ 完成待驗收 │ ⚑1 │ ⓘ

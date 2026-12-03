@@ -5,8 +5,8 @@
                                                                                                               │gates · review receipts of this job
 ⚠ Your login expires in 3 days · run /login to renew                                                          │no review receipt
                                                                                                               │停在等你指示 0 分
-❯ /autopilot:l6 先只做一件事：執行 node /home/cookys/projects/autopilot/scripts/session-mode.js set --level   │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
-l6 --repo-root /home/cookys/projects/gate-sandbox5 （不要加 env                                               │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
+❯ /autopilot:l6 先只做一件事：執行 node $HOME/projects/autopilot/scripts/session-mode.js set --level   │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
+l6 --repo-root $HOME/projects/gate-sandbox5 （不要加 env                                               │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
 -u），做完回報結果就停下來等我的下一步指示，不要做其他事、不要開始任何工作。                                  │afbb41f195dbd2ec5 · — · 1m 前
                                                                                                               │ab31c0d395a5d5261 · — · 2m 前
   Ran 1 shell command                                                                                         │open the review page
@@ -14,8 +14,8 @@ l6 --repo-root /home/cookys/projects/gate-sandbox5 （不要加 env             
 ● 已設為 L6，指令成功（ok: true），沒有加 env -u。                                                            │· host cost as of 2026-10-05T15:43:06.524Z
                                                                                                               │
   - Level：l6，entry_level 也是 l6，fallback_reason 為 none                                                   │
-  - Repo：/home/cookys/projects/gate-sandbox5                                                                 │
-  - Marker：/home/cookys/.autopilot/session-mode/77e32751-d0cb-486c-8029-59c9ad9bf124.json                    │
+  - Repo：$HOME/projects/gate-sandbox5                                                                 │
+  - Marker：$HOME/.autopilot/session-mode/77e32751-d0cb-486c-8029-59c9ad9bf124.json                    │
   - 有效期：2026-10-05 15:41:34 UTC 起，到 2026-10-06 15:41:34 UTC 到期                                       │
   - root_run_id：job-1791214894-125d3d13                                                                      │
   - Mission routing：狀態 READY，已 admit，would_block 為 false。有 1 個 deliverable、1 個 batch，預算為 1 個 │

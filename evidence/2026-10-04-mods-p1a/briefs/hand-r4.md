@@ -1,5 +1,5 @@
 # Row R4 — project watcher `src/status/runs-watch.js` (TWO commits: R4a then R4b)
-Worktree: /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r4  Branch: p1a/r4  Base: c51f901f (= R2 ce5398b1 + R3 picks e0ea329a, c51f901f; already checked out)
+Worktree: /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r4  Branch: p1a/r4  Base: c51f901f (= R2 ce5398b1 + R3 picks e0ea329a, c51f901f; already checked out)
 EXCEPTION to the common brief's one-commit rule: this row makes exactly TWO commits, R4a then R4b, each with its own
 RED-first tests and full Verify, because depth-0 reviews them separately. Do not squash.
 Plan text (binding, read fully): §4 P1a bullets "watcher `src/status/runs-watch.js`", "watcher 生命週期", "鎖的前提與退路"

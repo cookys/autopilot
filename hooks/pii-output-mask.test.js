@@ -71,7 +71,7 @@ test('long identifiers, hashes and timestamps are not mistaken for PII', () => {
     `${mobile[0]}1`,                         // 11 digits: longer run
     `id${validId}x`,                         // glued to word characters
     '12345678-1234-1234-1234-123456789012',  // uuid-shaped digits
-    'git@github.com:org/repo.git',           // scp remote, not an email
+    '<email>:org/repo.git',           // scp remote, not an email
     'lodash@4.17.21 pkg@1.2.3',
     `x${makeCard('4', 16)}`,                 // card digits glued to a letter
   ];
@@ -175,7 +175,7 @@ test('negative control: without tw_national_id the replay leaks IDs (so the repl
 
 test('placeholder emails (Co-Authored-By noreply) are neither masked nor counted toward blocking', () => {
   const trailer = Array.from({ length: 5 }, (_, i) => `Co-Authored-By: X${i} <noreply@anthropic.com>`).join('\n');
-  const text = `${trailer}\nCo-Authored-By: Y <12345+y@users.noreply.github.com>\nlane@host.invalid\nz@example.net\n`;
+  const text = `${trailer}\nCo-Authored-By: Y <<email>>\<email>\nz@example.net\n`;
   assert.deepEqual(scanPii(text), {});
   assert.equal(redactOutput(text), text);
   const file = path.join(tmp, 'trailers.txt');

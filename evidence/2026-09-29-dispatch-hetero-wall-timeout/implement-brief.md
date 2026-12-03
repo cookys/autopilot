@@ -6,13 +6,13 @@ You are the foreman: you orchestrate and never edit product/test files yourself.
 artifacts (`git diff --stat`, the hand's result JSON), never from a hand's self-report. Depth-0 lands the result.
 
 ## Setup (already done by depth-0 — authorized here, in the brief)
-- Clone `C=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog/clone`.
-  Git hooks are enabled and push is disabled. `RUN=/tmp/claude-1000/-home-cookys-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog/run`.
+- Clone `C=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog/clone`.
+  Git hooks are enabled and push is disabled. `RUN=/tmp/claude-<uid>/-home-<user>-projects-autopilot/d9a21e11-1567-4886-9a15-da347b58e585/scratchpad/wdog/run`.
 - develop base = `9dbe88a7`. On top of it the clone carries ONE clone-local commit `1f81de14` "PARALLEL-RUN LOCAL ONLY — mission_convergence
   enforcement_mode shadow (never land)" (documented recipe: `docs/plans/evidence/2026-09-19-parallel-sonnet-foremen/common.md` line 7). Without it,
   `dispatch-hetero.sh` refuses under Mission enforce. **BASE_SHA for row 1 = `1f81de14`.** Never modify, revert, or reset that commit, and never
   touch `.claude/owner-kernel-governance.json`. Depth-0 cherry-picks only hand commits.
-- Never touch `/home/cookys/projects/autopilot` (the main checkout), and never run fetch or pull inside the clone.
+- Never touch `$HOME/projects/autopilot` (the main checkout), and never run fetch or pull inside the clone.
 - Irony to respect: the hand's OWN dispatch below is not bounded by `--timeout` (that is the bug). Your dead-man timer is the bound.
 
 ## The row (P1)

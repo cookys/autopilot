@@ -1,5 +1,5 @@
 # Brief B — unit name for this run: `migrate-b` (repair: `migrate-b-r2`, retry: `migrate-b-retry`)
-clone = /home/cookys/projects/autopilot-par3/b-migrate · base_sha = 488dc6dca085a26a7a0896a8b76352cfd883f396 (clone HEAD, includes the shadow commit) · run_id = par4-b · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par4/b/run
+clone = $HOME/projects/autopilot-par3/b-migrate · base_sha = 488dc6dca085a26a7a0896a8b76352cfd883f396 (clone HEAD, includes the shadow commit) · run_id = par4-b · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par4/b/run
 
 # `migrate-backlog-entries.js` table migration must never invent a status, drop a column, or claim `preserved` for bytes it lost
 

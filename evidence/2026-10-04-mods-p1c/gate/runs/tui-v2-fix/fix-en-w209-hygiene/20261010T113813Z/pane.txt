@@ -6,13 +6,13 @@
                                                                                                                        │source      dev  v3.0.0-alpha.4
 ❯ Create three tasks with TaskCreate: alpha, beta, gamma; mark alpha in_progress; reply ready                          │marketplace ✓ directory
                                                                                                                        │flags       stale_cache_dirs
-● ready                                                                                                                │  cache dir /home/cookys/.claude/plugins/cache/autopilot/autopilot/2.36.36 · in use by
+● ready                                                                                                                │  cache dir $HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36 · in use by
                                                                                                                        │  1808913, 2097570 · alive —
   已建立 alpha、beta、gamma 三個任務,alpha 已標為 in_progress。                                                        │── Worktrees and branches that need you ────────────────────────────────── ⚑ 1  144 KB ──
                                                                                                                        │1 need you · 144 KB · auto 6h40m ago: −0 worktrees, 0 branches archived
-✻ Sautéed for 7s · done 7:37 PM                                                                                        │ ⚑ worktree /home/cookys/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993
+✻ Sautéed for 7s · done 7:37 PM                                                                                        │ ⚑ worktree $HOME/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993
                                                                                                                        │            · clean-integrated · 1d · 144 KB · HEAD is an ancestor of the integration ref
-                                                                                                                       │   git -C '/home/cookys/projects/gate-sandbox' worktree remove '/home/cookys/projects/
+                                                                                                                       │   git -C '$HOME/projects/gate-sandbox' worktree remove '$HOME/projects/
                                                                                                                        │   gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993'
                                                                                                                        │
                                                                                                                        │

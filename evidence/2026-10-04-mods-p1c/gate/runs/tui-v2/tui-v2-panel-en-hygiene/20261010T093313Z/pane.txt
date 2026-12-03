@@ -6,12 +6,12 @@
   Ran 2 shell commands                                                                                                 │source      dev  v3.0.0-alpha.4
                                                                                                                        │marketplace ✓ directory
 ● 任務 1（whisper）我寫好了，但我停在這裡，因為工作目錄裡有不是我寫的改動，需要你決定。                                │flags       stale_cache_dirs
-                                                                                                                       │  cache dir /home/cookys/.claude/plugins/cache/autopilot/autopilot/2.36.36 · in use by 1…
+                                                                                                                       │  cache dir $HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36 · in use by 1…
   我只寫了 whisper 的實作、一條測試和一行 README。之後 lib/greet.js、test.js、README.md 在磁碟上被改過：               │── Worktrees and branches that need you ──────────────────────────────── ⚑ 1  144 KB ──
                                                                                                                        │1 need you · 144 KB · auto 4h35m ago: −0 worktrees, 0 branches archived
   - lib/greet.js：title 選項已經實作好了。                                                                             │ …worktr……/worktrees/agent-a0a99… · clean-integrated · 1d · 144 KB · HEAD is an ancestor…
-  - test.js：多了 {title: 'Dr'} 的測試，以及一條多的 whisper 測試（'Owner' 那條，我的是 'OWNER'）。                    │   git -C '/home/cookys/projects/gate-sandbox' worktree remove
-  - README.md：多了 title 那一行，whisper 那一行重複了兩次。                                                           │'/home/cookys/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993'
+  - test.js：多了 {title: 'Dr'} 的測試，以及一條多的 whisper 測試（'Owner' 那條，我的是 'OWNER'）。                    │   git -C '$HOME/projects/gate-sandbox' worktree remove
+  - README.md：多了 title 那一行，whisper 那一行重複了兩次。                                                           │'$HOME/projects/gate-sandbox/.claude/worktrees/agent-a0a996e5a76cd2993'
                                                                                                                        │
   node test.js 目前會通過（輸出 ok），但任務 2（title）等於在我開工前就被別人做掉了。這違反你要求的「一次一個、各自標  │
   in_progress 再 completed」。我不確定這是你或另一個 session 刻意做的，所以沒有動它，也沒有還原。                      │

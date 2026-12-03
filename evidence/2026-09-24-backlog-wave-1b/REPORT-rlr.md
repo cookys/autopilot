@@ -12,7 +12,7 @@ a clone-local-only shadow commit `2ec76a22ce41cdf7ad2fde3ae5540e852f780681` ("PA
 mission_convergence enforcement_mode shadow (never land)") flipping that one field to `"shadow"`; this commit
 never lands and the hand's commit is cherry-picked at landing. NEW BASE_SHA for row 131 =
 `2ec76a22ce41cdf7ad2fde3ae5540e852f780681`. A first retry at this new base still hit the same gate because the
-foreman's shell cwd was `/home/cookys/projects/autopilot` (the main checkout, untouched — read-only
+foreman's shell cwd was `$HOME/projects/autopilot` (the main checkout, untouched — read-only
 `git rev-parse --show-toplevel` only) rather than the clone, so `dispatch-hetero.sh` resolved the wrong repo's
 governance file; re-running with `cd` into the clone before invoking `dispatch-hetero.sh` fixed it. All three
 rows below dispatched and landed cleanly after that.

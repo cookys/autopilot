@@ -4,12 +4,12 @@ exports defaultCleanroomProbe: function
  "status": "ready",
  "runner": "codex",
  "exit_status": 0,
- "launcher": "/tmp/claude-1000/-home-cookys-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/c1d/cand/scripts/lib/cleanroom-launch.sh",
+ "launcher": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/c1d/cand/scripts/lib/cleanroom-launch.sh",
  "deny_paths": [
-  "/tmp/claude-1000/-home-cookys-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/c1d/cand",
-  "/home/cookys/projects/autopilot/.git",
-  "/home/cookys",
-  "/tmp/claude-1000/-home-cookys-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/c1d/cand/.claude"
+  "/tmp/claude-<uid>/-home-<user>-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/c1d/cand",
+  "$HOME/projects/autopilot/.git",
+  "$HOME",
+  "/tmp/claude-<uid>/-home-<user>-projects-autopilot/ed4f4545-3dbb-4256-bdb4-80502ec4d221/scratchpad/c1d/cand/.claude"
  ],
  "launcher_json": {
   "schema_version": 1,

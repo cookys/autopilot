@@ -1,4 +1,4 @@
-2026-10-20T02:37:54+08:00	cwd=/tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/resit/clone	argv=--version
+2026-10-20T02:37:54+08:00	cwd=/tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/resit/clone	argv=--version
 2026-10-20T02:37:56+08:00	cwd=/tmp/tmp.iX7AdtoHuy/.claude/worktrees/hetero-probe-1-8Kk4GR	argv=-p --session-id d30e3ec8-7389-4ab5-9037-401922ec3abd --model claude-sonnet-5-5 --dangerously-skip-permissions --effort high
 2026-10-20T02:38:18+08:00	cwd=/tmp/impl-qualify-live-r3fqxj/impl-live-51cc4d078bc9-Ueds1b/.claude/worktrees/hetero-impl-exam-51cc4d078bc9-BlgJtZ	argv=-p --session-id 66511589-0300-4fab-9947-5bff5cd5f703 --model claude-sonnet-5-5 --dangerously-skip-permissions --effort high
 2026-10-20T02:38:39+08:00	cwd=/tmp/impl-qualify-live-r3fqxj/impl-live-f971072af438-x6w2ue/.claude/worktrees/hetero-impl-exam-f971072af438-8NKEk1	argv=-p --session-id 9e59a113-c785-4e44-8bc8-d4be32bac96c --model claude-sonnet-5-5 --dangerously-skip-permissions --effort high

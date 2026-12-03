@@ -202,7 +202,7 @@ unset STUB_RESPONSE_s0 STUB_RESPONSE_s1 STUB_RESPONSE_s2 AUTOPILOT_DISPATCH_REVI
 ER="$TEST_TMP/engine-repo"
 mkdir -p "$ER/docs/plans" "$ER/.claude" "$ER/src"
 git -C "$ER" init -q -b main
-git -C "$ER" config user.email e@example.invalid; git -C "$ER" config user.name e
+git -C "$ER" config user.email <email>; git -C "$ER" config user.name e
 write_mission_governance "$ER/.claude/owner-kernel-governance.json" shadow
 printf 'seed\n' >"$ER/src/fixture.js"; printf '.autopilot/\n' >"$ER/.gitignore"
 git -C "$ER" add .; git -C "$ER" commit -qm base

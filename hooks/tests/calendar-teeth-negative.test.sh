@@ -145,7 +145,7 @@ build_contract_fixture() {
   (
     cd "$repo" || exit 1
     git init -q
-    git config user.email test@test.local
+    git config user.email <email>
     git config user.name test
     echo "# API" > specs/api.md
     printf 'package main\nfunc main() {}\n' > src/main.go

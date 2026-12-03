@@ -9,15 +9,15 @@
   "project_key": "7b58821dcc9cdc24",
   "root_run_id": "job-1791214894-125d3d13",
   "scope_key": "7b58821dcc9cdc24--job-1791214894-125d3d13",
-  "live_base": "/run/user/1000/autopilot",
-  "autopilot_home": "/home/cookys/.autopilot",
-  "pane_cwd": "/home/cookys/projects/gate-sandbox5",
-  "git_common_dir": "/home/cookys/projects/gate-sandbox5/.git",
+  "live_base": "/run/user/<uid>/autopilot",
+  "autopilot_home": "$HOME/.autopilot",
+  "pane_cwd": "$HOME/projects/gate-sandbox5",
+  "git_common_dir": "$HOME/projects/gate-sandbox5/.git",
   "missing": [
-    "tasks.json (/run/user/1000/autopilot/tasks/77e32751-d0cb-486c-8029-59c9ad9bf124.json)",
-    "turn-effective.json (/run/user/1000/autopilot/turn-effective/77e32751-d0cb-486c-8029-59c9ad9bf124.json)",
-    "decision-file.json (/home/cookys/projects/gate-sandbox5/.git/autopilot/decisions/7b58821dcc9cdc24--job-1791214894-125d3d13.json)",
-    "work-orders (/home/cookys/projects/gate-sandbox5/.git/autopilot/work-orders/job-1791214894-125d3d13)",
-    "campaign-work-orders/mission-31493d52a09f0f323ec80d5c (/home/cookys/projects/gate-sandbox5/.git/autopilot/work-orders/mission-31493d52a09f0f323ec80d5c)"
+    "tasks.json (/run/user/<uid>/autopilot/tasks/77e32751-d0cb-486c-8029-59c9ad9bf124.json)",
+    "turn-effective.json (/run/user/<uid>/autopilot/turn-effective/77e32751-d0cb-486c-8029-59c9ad9bf124.json)",
+    "decision-file.json ($HOME/projects/gate-sandbox5/.git/autopilot/decisions/7b58821dcc9cdc24--job-1791214894-125d3d13.json)",
+    "work-orders ($HOME/projects/gate-sandbox5/.git/autopilot/work-orders/job-1791214894-125d3d13)",
+    "campaign-work-orders/mission-31493d52a09f0f323ec80d5c ($HOME/projects/gate-sandbox5/.git/autopilot/work-orders/mission-31493d52a09f0f323ec80d5c)"
   ]
 }

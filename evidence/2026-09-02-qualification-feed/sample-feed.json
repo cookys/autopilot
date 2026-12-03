@@ -328,7 +328,7 @@
    "default_id": "feed:cookys:implementer:GLM-5.3:cc-shim:high:a228313b",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "a228313b1da1d3590e5c6e22c86487b14d26eda0b9644f6e3ea6ce5b5c0f4175",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -613,7 +613,7 @@
    "default_id": "feed:cookys:implementer:MiniMax-M3:cc-shim:high:d8f3618b",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "d8f3618b22f762f369c40acda2efb325d53f5cbce80cf2495e700828d250b7bf",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -898,7 +898,7 @@
    "default_id": "feed:cookys:implementer:Qwen3.8-Max:qoderclicn:high:d8c6a7e1",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "d8c6a7e17718d0820a0fae2b15ef02b5cf1f640bfb31bcef56d3dbaef3a94129",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -1183,7 +1183,7 @@
    "default_id": "feed:cookys:implementer:claude-opus-5:cc-shim:high:ae0f6e79",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "ae0f6e7948ded44c45d9207b7a45abb81b70806ec7fcec6e7bbd59dc37b347b9",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -1468,7 +1468,7 @@
    "default_id": "feed:cookys:implementer:claude-sonnet-5:cc-shim:high:b9e089c2",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "b9e089c234a3e8312f63d67dc15bf87145af4838f550b17f650c4fd4d5654f2d",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -1753,7 +1753,7 @@
    "default_id": "feed:cookys:implementer:gemini-3.1-pro-high:agy:high:7aaded50",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "7aaded5048802296c06ed5fc99fdabbddde1c42182680627f0ab159e98c9a40e",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -2038,7 +2038,7 @@
    "default_id": "feed:cookys:implementer:gemini-3.7-flash-high:agy:high:138c1a0d",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "138c1a0d80669c1aab745bad60a9862bc80094aff439601cef953303ea628a46",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -2334,7 +2334,7 @@
    "default_id": "feed:cookys:implementer:gemini-3.7-flash-medium:agy:high:29c60613",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "29c60613fd6064e35121b964ab0afe6621cc96ccf39c478e6fde0fca3e78baca",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -2429,7 +2429,7 @@
    "default_id": "feed:cookys:implementer:gpt-5.3-codex-spark:codex:default:a4aad437",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "a4aad437f00c7dad7429010dde8aead788d93d61bae7ad3460179943464bf318",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -2725,7 +2725,7 @@
    "default_id": "feed:cookys:implementer:gpt-5.3-codex-spark:codex:high:12f41a25",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "12f41a257f4296a9a0fa36b7664f96bc4bc341d8527859120c0571045194c4e5",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -3010,7 +3010,7 @@
    "default_id": "feed:cookys:implementer:gpt-5.6-luna:codex:medium:dc4f6cce",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "dc4f6cce0298b4b71cfd010a2aaa11ff1746d5fcb5f141f07292a6788fe66deb",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -3295,7 +3295,7 @@
    "default_id": "feed:cookys:implementer:gpt-5.6-sol:codex:high:636c28a5",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "636c28a5bd225c29beb0799247a6c0704956a915e745b4e24a0e418b250c3c25",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -3379,7 +3379,7 @@
    "default_id": "feed:cookys:implementer:grok-4.5:grok:default:04e036f9",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "04e036f96185d78087e8123acdbb637a6d6c1403f2868158e7366ba65f568c3d",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -3675,7 +3675,7 @@
    "default_id": "feed:cookys:implementer:grok-4.5:grok:high:e7a39b22",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "e7a39b2220d5999c2bea3efb8f4371441ffc6e0b68b3e9fa76717d15488626dd",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -3971,7 +3971,7 @@
    "default_id": "feed:cookys:implementer:grok-4.6:grok:high:17349528",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "173495280d3dbed7f45d5abeeef97fbdb483b60e404c0adcfda57831c2dbc038",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -4267,7 +4267,7 @@
    "default_id": "feed:cookys:implementer:grok-4.6:grok:low:7635a64d",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "7635a64d7d29e48da2a0d4832799559ae29be4b781bec24f53bb96d409ac2704",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-scorecard",
@@ -4611,7 +4611,7 @@
    "default_id": "feed:cookys:reviewer:GLM-5.2:anthropic-compatible:high:f4b8bd37",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "f4b8bd379e8981fb72a59711880c4eb5f8c9dedd92fcd753a167a0684151c6f0",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -4944,7 +4944,7 @@
    "default_id": "feed:cookys:reviewer:GLM-5.3:anthropic-compatible:high:d21f4954",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "d21f49541f215fa2c5ee369658bc2b6cce486cd53c645723ac3f21ca5399153e",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -5028,7 +5028,7 @@
    "default_id": "feed:cookys:reviewer:MiniMax-M3:anthropic-compatible:default:cf6a2d04",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "cf6a2d046d7fa9dc854d7b473ab9229f52d1d3a8310dcd55891ba6a679d025d8",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -5112,7 +5112,7 @@
    "default_id": "feed:cookys:reviewer:MiniMax-M3:cc-shim:default:9425116d",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "9425116d07ae4106178a6a0c25b5c50892b6f2b63e1e2e40332a5fcb181ff1dd",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -5200,7 +5200,7 @@
    "default_id": "feed:cookys:reviewer:claude-haiku:claude-native:default:9a3d4a1e",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "9a3d4a1ee04acdc4f880642ed701348c956d75ed284256fcb7a3fd8ad9b1f15c",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -5285,7 +5285,7 @@
    "default_id": "feed:cookys:reviewer:claude-opus:claude-native:default:56f93ef7",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "56f93ef7e2393d612026dda74faa68902ee417f4171819e86acf3787ce1ccfee",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -5368,7 +5368,7 @@
    "default_id": "feed:cookys:reviewer:gpt-5.5:codex:default:487dcba0",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "487dcba0f3f496dc82b9849e1f3ae88d81540b48c9d180af816e5ec415b69e24",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -5463,7 +5463,7 @@
    "default_id": "feed:cookys:reviewer:gpt-5.6-sol:codex:default:c7faefd6",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "c7faefd6438a3dc9a0217ce26532c8b7e770a2503c49cededc7f090681c4db60",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -5559,7 +5559,7 @@
    "default_id": "feed:cookys:reviewer:gpt-5.6-sol:codex:high:19b97ced",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "19b97ced72239d687ef00b2b2fe8ab92893e6008a70a40693d699e0f77364a90",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -5892,7 +5892,7 @@
    "default_id": "feed:cookys:reviewer:gpt-5.6-sol:codex-cli:max:e3bc81fa",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "e3bc81fa9ec99e2978f92adfcd9f9f7b4ee1d3ff6f63d88d7bebeefcaed2a9f6",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -5976,7 +5976,7 @@
    "default_id": "feed:cookys:reviewer:gpt-5.6-sol-high:codex:default:b9bfdd21",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "b9bfdd213dcc1cf5b18b8963694f1ecb9a2701463f2e0456249a1b1814fd71a4",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",
@@ -6269,7 +6269,7 @@
    "default_id": "feed:cookys:verification_author:GLM-5.3:anthropic-compatible:high:c0751003",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "c0751003c969b8fb782e8fd5d5f059494cbcc0a75aed61e62d891f10474dcf5d",
     "record_id_basis": "evidence_id",
     "source_kind": "autopilot-official-defaults",
@@ -6353,7 +6353,7 @@
    "default_id": "feed:cookys:verification_author:glm-5.2:anthropic-compatible:default:bfe8f949",
    "feed": {
     "owner": "cookys",
-    "origin_host": "cookys-7840hs",
+    "origin_host": "<host>",
     "record_id": "bfe8f9496018d056dc24266f930e3c996fb070eb9541e1b4dba9e81fd8c84653",
     "record_id_basis": "row_digest",
     "source_kind": "autopilot-scorecard",

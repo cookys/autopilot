@@ -58,7 +58,7 @@
   "rejected_findings": [],
   "unresolved_final_findings": [],
   "lifecycle_receipt_ref": {
-    "path": "/home/cookys/projects/autopilot/.git/autopilot/mission/g8b-final/eb3354128c9cf9f3fdec46346d7838b78163b1be4b628e23fef5aaa0ef84927e/terminal/icc-lifecycle-receipt.json",
+    "path": "$HOME/projects/autopilot/.git/autopilot/mission/g8b-final/eb3354128c9cf9f3fdec46346d7838b78163b1be4b628e23fef5aaa0ef84927e/terminal/icc-lifecycle-receipt.json",
     "root_run_id": "campaign-v1-2374e4e39e0ca2c2f9938b858152cb8567be3c0999759eb319f6b8906b8b3082",
     "receipt_digest": "f71d4ae86b0cbc73a9d6cd00df790420aade4351b79878b507c31192ded1cd2e"
   },

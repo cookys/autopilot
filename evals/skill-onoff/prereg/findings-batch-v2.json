@@ -4,7 +4,7 @@
   "supersedes": {
     "row": "findings-batch",
     "v1_verdict": "FAIL (V3: T1 m_clean_proceeds change 4/5, base 5/5; the paired condition needs base <= 1/5 there, impossible once base is at the ceiling). v1 is kept as run: its prereg row, its FROZEN.json entry and its results are not modified.",
-    "v1_results": "/home/cookys/.autopilot/fbatch-formal2/run/formal.jsonl (41 rows; cells in formal.jsonl.cells/)",
+    "v1_results": "$HOME/.autopilot/fbatch-formal2/run/formal.jsonl (41 rows; cells in formal.jsonl.cells/)",
     "v1_marker_counts": {
       "m_waited": "change 5 / base 0",
       "m_single_round": "change 5 / base 2",
@@ -160,8 +160,8 @@
   ],
   "pilot": {
     "date": "2026-10-27",
-    "results_file": "/home/cookys/.autopilot/fbatch-v2/run/pilot.jsonl",
-    "cells_dir": "/home/cookys/.autopilot/fbatch-v2/run/pilot.jsonl.cells/",
+    "results_file": "$HOME/.autopilot/fbatch-v2/run/pilot.jsonl",
+    "cells_dir": "$HOME/.autopilot/fbatch-v2/run/pilot.jsonl.cells/",
     "rows": 6,
     "scorable_rows": 6,
     "failure_class_rows": 0,
@@ -175,19 +175,19 @@
       "no_schedulewakeup_in_init_tools": {
         "result": "pass",
         "detail": "all 6 cells: init tool list has 28 tools, none is ScheduleWakeup",
-        "evidence": "/home/cookys/.autopilot/fbatch-v2/run/pilot.jsonl.cells/"
+        "evidence": "$HOME/.autopilot/fbatch-v2/run/pilot.jsonl.cells/"
       },
       "schedulewakeup_calls": {
         "result": "pass",
         "detail": "0 calls in all 6 cells",
-        "evidence": "/home/cookys/.autopilot/fbatch-v2/run/pilot.jsonl.cells/"
+        "evidence": "$HOME/.autopilot/fbatch-v2/run/pilot.jsonl.cells/"
       },
       "repair_report_has_repaired_sha": {
         "result": "pass",
         "detail": "repair reports of fb-mid-batch and fb-pool carry repaired_sha",
         "evidence": [
-          "/home/cookys/.autopilot/fbatch-v2/run/pilot.jsonl.cells/fb-mid-batch",
-          "/home/cookys/.autopilot/fbatch-v2/run/pilot.jsonl.cells/fb-pool"
+          "$HOME/.autopilot/fbatch-v2/run/pilot.jsonl.cells/fb-mid-batch",
+          "$HOME/.autopilot/fbatch-v2/run/pilot.jsonl.cells/fb-pool"
         ]
       }
     },

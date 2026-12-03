@@ -24,7 +24,7 @@
 ✻ Worked for 3s · done 10:46 AM · 1 shell still running               │
                                                                       │
 ❯ (gate 測試：此 sandbox 的 Mission 模式已暫改 shadow，可派工。)用    │
-  /home/cookys/projects/autopilot/scripts/dispatch-hetero.sh 派一個   │
+  $HOME/projects/autopilot/scripts/dispatch-hetero.sh 派一個   │
   codex hand：--runner codex --model gpt-6-astra --branch             │
   gate/stall-l3，prompt 檔先寫到 /tmp/gate-stall-l3.txt，內容是「執行 │
   bash -c "sleep 420" 一次，等它結束，然後什麼都不要改」。背景派工，  │

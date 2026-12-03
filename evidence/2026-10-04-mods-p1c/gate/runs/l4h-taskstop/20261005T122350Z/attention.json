@@ -4,7 +4,7 @@
   "project_key": "51de403da82a23f0",
   "kind": "permission",
   "tool_name": "Bash",
-  "summary": "Bash: bash /home/cookys/projects/gate-wait.sh; echo \"exit=$?\"",
+  "summary": "Bash: bash $HOME/projects/gate-wait.sh; echo \"exit=$?\"",
   "since": "2026-10-05T12:21:14.796Z",
   "updated_at": "2026-10-05T12:22:10.121Z",
   "pending": [
@@ -13,7 +13,7 @@
       "tool_name": "Bash",
       "input_digest": "264c7c3c0fc24f0c",
       "kind": "permission",
-      "summary": "Bash: bash /home/cookys/projects/gate-wait.sh; echo \"exit=$?\"",
+      "summary": "Bash: bash $HOME/projects/gate-wait.sh; echo \"exit=$?\"",
       "since": "2026-10-05T12:21:14.796Z",
       "updated_at": "2026-10-05T12:21:14.796Z"
     }

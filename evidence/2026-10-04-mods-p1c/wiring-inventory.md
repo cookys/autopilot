@@ -1,12 +1,12 @@
 # Wiring inventory: writer -> screen (mods band / pane / toast / review page)
 
-Read-only. Main = /home/cookys/projects/autopilot (v2.36.116). MOD = `$OLD/wt-c/mods/live/*` (unshipped, `$OLD`=.../74f6f85f-.../scratchpad/p1c). RENDER-R = `$OLD/wt-r` (phase, unshipped). Anything I did not run is marked `unknown`.
-Commands I ran (all read-only): grep/ls/sed over the repo; `node bin/autopilot.js status task --root-run-id hetero-1-2-ab --json` (rc: input unavailable); ls of ~/.autopilot, /run/user/1000/autopilot, /tmp/autopilot-*.
+Read-only. Main = $HOME/projects/autopilot (v2.36.116). MOD = `$OLD/wt-c/mods/live/*` (unshipped, `$OLD`=.../74f6f85f-.../scratchpad/p1c). RENDER-R = `$OLD/wt-r` (phase, unshipped). Anything I did not run is marked `unknown`.
+Commands I ran (all read-only): grep/ls/sed over the repo; `node bin/autopilot.js status task --root-run-id hetero-1-2-ab --json` (rc: input unavailable); ls of ~/.autopilot, /run/user/<uid>/autopilot, /tmp/autopilot-*.
 
 ## 0. Headline
 The watcher publishes a job page from **only two inputs**: the run rows and a `status task` poll. `src/status/runs-watch.js:394` hard-codes `task, progress: null, decision: null, planned: null, compare: []`. And the `status task` input has **no producer anywhere in the repo** (see 3). So on every watcher-published page: decision, progress, planned, compare, acceptance verdict and phase are always empty. On the band that makes `要你決定`, `完成待驗收`, the phase, `n done*` and `%` **unreachable today**. Only `疑似卡住`, `進行中`, `待命`, project, and elapsed can ever render. Elapsed is project-wide, not per job (gap 6).
 
-Machine state right now: `~/.autopilot/live-pointer.json` absent, `~/.autopilot/review/` absent, `/run/user/1000/autopilot/runs/` holds only `paths/`, `/tmp/autopilot-task-status/` absent. The mods pipeline has never produced a real artifact on this host (evidence-discipline "wired but not firing" family).
+Machine state right now: `~/.autopilot/live-pointer.json` absent, `~/.autopilot/review/` absent, `/run/user/<uid>/autopilot/runs/` holds only `paths/`, `/tmp/autopilot-task-status/` absent. The mods pipeline has never produced a real artifact on this host (evidence-discipline "wired but not firing" family).
 
 ## 1. Common chain: how a session gets any band at all
 | link | code | fires in real use? | evidence |
@@ -88,7 +88,7 @@ Note: the page text even says "無 receipt -> 本回合尚無驗收 verdict" (NO
 |---|---|---|---|
 | W cost | `hooks/cost-tracker.js` (default-on since v2.35.15, hooks.json:191) appends `~/.claude/metrics/costs.jsonl` (live row for this session at 23:16 today) | yes | tail of file |
 | P cost | `runs-watch.js:152-205` incremental read -> envelope `sessions{}` for sessions active in 24 h or holding a marker, plus `host_today_usd` (all projects) | yes while a watcher lives | code |
-| W context | `<live>/context/<sid>.json` written **only** by the user's `statusLine` command: codeforge here (`~/.claude/settings.json`), or `scripts/statusline-live-tee.js` if the user wires it (opt-in; hooks/README.md:299-319). Files exist on this host (`/run/user/1000/autopilot/context/*.json`) | yes here; **unknown / no on a host with another status line** (shows `ctx —`) | ls |
+| W context | `<live>/context/<sid>.json` written **only** by the user's `statusLine` command: codeforge here (`~/.claude/settings.json`), or `scripts/statusline-live-tee.js` if the user wires it (opt-in; hooks/README.md:299-319). Files exist on this host (`/run/user/<uid>/autopilot/context/*.json`) | yes here; **unknown / no on a host with another status line** (shows `ctx —`) | ls |
 | R | `model.ts:236-258`; reads `.../context/<sid>.json` with 120 s staleness bound (`CONTEXT_MAX_AGE_MS`) | yes here | MOD |
 Cost is shared (any CC host with the default-on hook); context is host-config dependent.
 

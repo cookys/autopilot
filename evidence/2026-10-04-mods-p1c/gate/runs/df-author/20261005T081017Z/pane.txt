@@ -6,8 +6,8 @@
                                                                                                               │author-1791187770-950914 · author · codex/gpt-6-astra · started 16:09 · elapsed 11s · ph…
 ✻ Cogitated for 2s · done 4:06 PM                                                                             │hetero-1791187303-930594-c53a · implementer · codex/gpt-6-astra · started 16:09 · elapse…
                                                                                                               │gates · review receipts of this job
-❯ 用 /home/cookys/projects/autopilot/scripts/dispatch-author.sh 派一個小工作（前景執行即可）：--runner codex  │no review receipt
-  --model gpt-6-astra --prompt-file /home/cookys/projects/gate-author-prompt.txt 。把輸出和 exit code         │任務 2/2 完成 · 進行中 0
+❯ 用 $HOME/projects/autopilot/scripts/dispatch-author.sh 派一個小工作（前景執行即可）：--runner codex  │no review receipt
+  --model gpt-6-astra --prompt-file $HOME/projects/gate-author-prompt.txt 。把輸出和 exit code         │任務 2/2 完成 · 進行中 0
   原樣貼給我。                                                                                                │[x] 任務A 慢指令
                                                                                                               │[x] 任務B 收尾
   Ran 1 shell command                                                                                         │4 件派工無決策紀錄

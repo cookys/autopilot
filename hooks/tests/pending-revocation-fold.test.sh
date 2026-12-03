@@ -59,7 +59,7 @@ mkdir -p "$MINI_REPO"/{specs/feat,src,.claude,.codex/mirror,tools,scripts,initia
 cd "$MINI_REPO" || fail "cd mini_repo"
 git init -q
 git config user.name "Test Bot"
-git config user.email "bot@test.local"
+git config user.email "<email>"
 echo A > initial/A.txt
 git add . && git commit -q -m "Commit A"
 DEP_SHA=$(git rev-parse HEAD)

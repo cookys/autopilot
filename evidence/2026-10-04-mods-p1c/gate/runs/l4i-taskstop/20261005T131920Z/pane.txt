@@ -1,6 +1,6 @@
                                                                                                               │                                                                                       ✕
                                                                                                               │session $0.25 · host $532.94 · ctx 5%
-● 子代理已在背景啟動（sonnet），負責執行 bash /home/cookys/projects/gate-wait.sh; echo done。第一次派出時被   │dispatch · execution status, not progress (執行狀態，不是進度)
+● 子代理已在背景啟動（sonnet），負責執行 bash $HOME/projects/gate-wait.sh; echo done。第一次派出時被   │dispatch · execution status, not progress (執行狀態，不是進度)
   dispatch-model-guard 擋下，要求 prompt 第一行必須是 Engine:                                                 │no runs in this scope
   sonnet，我補上後重派成功。結果要等它完成的通知才知道。                                                      │gates · review receipts of this job
                                                                                                               │no review receipt
@@ -18,12 +18,12 @@
 ✻ Cogitated for 2m 4s · done 9:16 PM                                                                          │
                                                                                                               │
 ❯ 用 Agent 工具（general-purpose，model sonnet，背景執行）派一個子代理，它唯一的動作是執行：bash              │
-  /home/cookys/projects/gate-wait.sh; touch /tmp/gate-ts2-marker 。派出去後結束回合。                         │
+  $HOME/projects/gate-wait.sh; touch /tmp/gate-ts2-marker 。派出去後結束回合。                         │
                                                                                                               │
 ● Agent(執行 gate-wait 並建立標記)                                                                            │
   ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)                                                      │
                                                                                                               │
-● 子代理已在背景啟動（sonnet），負責執行 bash /home/cookys/projects/gate-wait.sh; touch                       │
+● 子代理已在背景啟動（sonnet），負責執行 bash $HOME/projects/gate-wait.sh; touch                       │
   /tmp/gate-ts2-marker。要等它完成的通知，才知道結果和標記檔有沒有建立。                                      │
                                                                                                               │
 ✻ Waiting for 1 background agent to finish                                                                    │

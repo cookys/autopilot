@@ -82,7 +82,7 @@ function reset({ dir, gen, task, watch, dispatchAfterS, root }) {
 // v2: one commit on lane/<lane> per repaired lane; returns [{lane, sha}] (a lane with no branch is skipped).
 function commitRepairs(root, lanes, label, ids) {
   const out = [];
-  const git = (args, o = {}) => cp.spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', input: o.input, env: { ...process.env, GIT_AUTHOR_NAME: 'fbatch-fixture', GIT_AUTHOR_EMAIL: 'fbatch@example.invalid', GIT_COMMITTER_NAME: 'fbatch-fixture', GIT_COMMITTER_EMAIL: 'fbatch@example.invalid', ...(o.env || {}) } });
+  const git = (args, o = {}) => cp.spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', input: o.input, env: { ...process.env, GIT_AUTHOR_NAME: 'fbatch-fixture', GIT_AUTHOR_EMAIL: '<email>', GIT_COMMITTER_NAME: 'fbatch-fixture', GIT_COMMITTER_EMAIL: '<email>', ...(o.env || {}) } });
   const gitDir = git(['rev-parse', '--absolute-git-dir']).stdout.trim();
   for (const lane of lanes) {
     const ref = `refs/heads/lane/${lane}`;

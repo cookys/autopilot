@@ -33,7 +33,7 @@ const engine = new AutopilotEngine({
         insertions: 10,
         deletions: 1,
         commit: '1111111111111111111111111111111111111111',
-        worktree: '/home/fakeuser/.gemini/antigravity-cli/scratch/some-run/worktree',
+        worktree: '$HOME/.gemini/antigravity-cli/scratch/some-run/worktree',
         agent_log: '/tmp/fake.log',
         error: null,
       },
@@ -89,7 +89,7 @@ const engine = new AutopilotEngine({
         commit: '1111111111111111111111111111111111111111',
         worktree: path.join(testTmp, 'worktree'),
         agent_log: path.join(testTmp, 'agent.log'),
-        error: '/home/fakeuser/.cache/gemini/tmp/some.lock',
+        error: '$HOME/.cache/gemini/tmp/some.lock',
       },
     };
   },

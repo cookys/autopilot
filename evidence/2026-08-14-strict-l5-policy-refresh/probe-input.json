@@ -11,7 +11,7 @@
     "effort": "high",
     "endpoint": null,
     "family": "xai",
-    "binary_realpath": "/home/cookys/.grok/downloads/grok-1.0.3-linux-x86_64",
+    "binary_realpath": "$HOME/.grok/downloads/grok-1.0.3-linux-x86_64",
     "cli_version": "1.0.3"
    },
    "official_contract": {
@@ -47,7 +47,7 @@
     "effort": "high",
     "endpoint": "minimax",
     "family": "minimax",
-    "binary_realpath": "/home/cookys/.local/share/claude/versions/2.1.232",
+    "binary_realpath": "$HOME/.local/share/claude/versions/2.1.232",
     "cli_version": "2.1.232"
    },
    "official_contract": {
@@ -83,7 +83,7 @@
     "effort": "high",
     "endpoint": "glm",
     "family": "zhipu",
-    "binary_realpath": "/home/cookys/.local/share/claude/versions/2.1.232",
+    "binary_realpath": "$HOME/.local/share/claude/versions/2.1.232",
     "cli_version": "2.1.232"
    },
    "official_contract": {
@@ -119,7 +119,7 @@
     "effort": "high",
     "endpoint": "glm",
     "family": "zhipu",
-    "binary_realpath": "/home/cookys/.local/share/claude/versions/2.1.232",
+    "binary_realpath": "$HOME/.local/share/claude/versions/2.1.232",
     "cli_version": "2.1.232"
    },
    "official_contract": {
@@ -155,7 +155,7 @@
     "effort": "max",
     "endpoint": null,
     "family": "openai",
-    "binary_realpath": "/home/cookys/.codex/packages/standalone/releases/0.147.0-x86_64-unknown-linux-musl/bin/codex",
+    "binary_realpath": "$HOME/.codex/packages/standalone/releases/0.147.0-x86_64-unknown-linux-musl/bin/codex",
     "cli_version": "0.147.0"
    },
    "official_contract": {
@@ -191,7 +191,7 @@
     "effort": "high",
     "endpoint": "minimax",
     "family": "minimax",
-    "binary_realpath": "/home/cookys/.local/share/claude/versions/2.1.232",
+    "binary_realpath": "$HOME/.local/share/claude/versions/2.1.232",
     "cli_version": "2.1.232"
    },
    "official_contract": {

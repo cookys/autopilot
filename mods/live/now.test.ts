@@ -369,7 +369,7 @@ const richSnap = (): LiveSnapshot => {
   const s = withQuota([{ kind: 'five_hour', pct: 40, resetsAtMs: NOW + 3_600_000 }, { kind: 'seven_day', pct: 92, resetsAtMs: null }]) as never as { detail: { residue: object } }
   s.detail.residue = { reapable: 0, by_class: {}, at: null, needs_human_count: 2, needs_human_bytes: 3_000_000, auto_ran_at: iso(3_600_000), auto_removed_count: 2, auto_archived_count: 1,
     needs_human: [
-      { kind: 'worktree', target: '/home/u/proj/.claude/worktrees/hands-x', class: 'dirty', age_days: 4, bytes: 2_000_000, reason: 'uncommitted work', command: 'git worktree remove --force /home/u/proj/.claude/worktrees/hands-x' },
+      { kind: 'worktree', target: '$HOME/proj/.claude/worktrees/hands-x', class: 'dirty', age_days: 4, bytes: 2_000_000, reason: 'uncommitted work', command: 'git worktree remove --force $HOME/proj/.claude/worktrees/hands-x' },
       { kind: 'branch', target: 'feature/old', class: 'unintegrated-branch', age_days: 20, bytes: null, reason: null, command: 'git branch -D feature/old' },
     ] }
   return s as never

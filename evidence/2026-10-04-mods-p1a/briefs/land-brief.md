@@ -2,15 +2,15 @@ Engine: sonnet
 
 # Landing foreman — mods plan P1a (5 rows, 9 commits to pick) → v2.36.115
 
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a`, `RUN=$B/run-land` (create it). Depth-0 accepted every row from git evidence and per-row reviews
-(`$B/run/accepted-heads.txt`, `$B/run/*.review.json`). Do NOT work in `/home/cookys/projects/autopilot` (the main checkout).
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a`, `RUN=$B/run-land` (create it). Depth-0 accepted every row from git evidence and per-row reviews
+(`$B/run/accepted-heads.txt`, `$B/run/*.review.json`). Do NOT work in `$HOME/projects/autopilot` (the main checkout).
 Run every long command in the FOREGROUND (Bash timeout 600000) so you don't park. Prefix every suite, rail and review
 command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 zsh is the Bash tool's shell: use `bash -c` for bash semantics; `ls` may hang (use find/wc); pgrep/pkill -f match
 themselves (use PIDs). The tool guard blocks destructive-looking words even in heredocs — write scripts to files.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/v2.36.115 origin/develop && git config core.hooksPath .githooks && git config user.name cookys && git config user.email 2537196+cookys@users.noreply.github.com && git remote add unit $B/clone && git fetch -q unit 'refs/heads/p1a/*:refs/remotes/unit/p1a/*'`
+`git clone -q $HOME/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/v2.36.115 origin/develop && git config core.hooksPath .githooks && git config user.name cookys && git config user.email <email> && git remote add unit $B/clone && git fetch -q unit 'refs/heads/p1a/*:refs/remotes/unit/p1a/*'`
 (hooksPath MUST be set in that same line, before any pick.) Author identity: name `cookys`, email the GitHub noreply
 address above — never gmail, never a test identity, never `--no-verify`.
 
@@ -21,7 +21,7 @@ Cherry-pick in this order (keep the existing commit messages; no reword):
 .claude/owner-kernel-governance.json` must still show `enforce`. If a pick conflicts, STOP and report the files.
 
 ## 2. Gates
-- BEFORE the suite: snapshot the real stores — `find ~/.autopilot /run/user/1000/autopilot -type f -printf '%p %T@\n' 2>/dev/null | sort > $RUN/store-before.txt`.
+- BEFORE the suite: snapshot the real stores — `find ~/.autopilot /run/user/<uid>/autopilot -type f -printf '%p %T@\n' 2>/dev/null | sort > $RUN/store-before.txt`.
   Check no other full suite is running on this host (look for a running `hooks/tests/run.sh` by PID listing, pattern spelled
   via variables; if one runs, wait for it — oracle lock).
 - Full suite ONCE, DETACHED (foreground Bash is capped at 10 min; the suite takes ≈20 min): write `$RUN/full.sh` containing
@@ -38,7 +38,7 @@ Cherry-pick in this order (keep the existing commit messages; no reword):
   throwaway worktree (`git worktree add $RUN/base origin/develop`). Red at base = pre-existing, record it (expected:
   `qualification-scorecard-tools` r51/r52 seat_hash — hands saw it red at base). Red only on the branch → `git bisect
   run` and STOP with the first-bad commit and failing assertions. Never repair anything yourself.
-- After the suite (and solo reruns): `find ~/.autopilot /run/user/1000/autopilot -type f -printf '%p %T@\n' 2>/dev/null | sort > $RUN/store-after.txt`
+- After the suite (and solo reruns): `find ~/.autopilot /run/user/<uid>/autopilot -type f -printf '%p %T@\n' 2>/dev/null | sort > $RUN/store-after.txt`
   and `diff $RUN/store-before.txt $RUN/store-after.txt > $RUN/store.diff`. Live sessions on this host legitimately touch some
   files (e.g. context/, depth0-gate/, costs, session-mode markers of real sessions) — classify every changed/new path as
   real-session activity or test-created (fixture-looking names, temp-dir keys, null-admission-test-*, live-pointer.json,

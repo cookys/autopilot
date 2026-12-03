@@ -28,7 +28,7 @@
   `unprivileged_userns_clone=1`, `apparmor_restrict_unprivileged_userns=1` with the distro
   `bwrap-userns-restrict` profile): a stub inside `bwrap --unshare-all --share-net --die-with-parent
   --clearenv` with `/usr`, `/etc/resolv.conf`, `/etc/ssl` ro-bound, a two-line `/etc/passwd`, `/proc`,
-  `/dev`, `/tmp` tmpfs and ONLY the seat dir bound at `/home/review` gets `DENIED` on the host repo,
+  `/dev`, `/tmp` tmpfs and ONLY the seat dir bound at `$HOME` gets `DENIED` on the host repo,
   `~/.codex/auth.json`, a sibling seat dir and `/etc/hostname`; `/home` lists `review` only; `/proc`
   holds 4 pids; **`/proc/1/cmdline` still shows the bwrap argv** (host paths) — an exec wrapper
   removes that. `codex exec` under a sanitized `CODEX_HOME` (only `auth.json` + a two-line
@@ -76,19 +76,19 @@
      (`.codex/auth.json` copied `0600`; `.codex/config.toml` WRITTEN by the launcher: exactly
      `model = "<m>"` and `model_reasoning_effort = "<e>"` — no `[projects.*]`, no MCP, no
      `history.jsonl`), `work/` (empty mount point), `bin/` holding a wrapper `codex` whose only
-     content execs `/home/review/bin.real/codex "$@"`, `passwd` (two lines: `review` and `nobody`),
+     content execs `$HOME/bin.real/codex "$@"`, `passwd` (two lines: `review` and `nobody`),
      and `prompt` (the prompt bytes, `0400`);
    - runs `timeout <T> bwrap --unshare-all --share-net --die-with-parent --new-session --hostname
      review --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin
      /bin --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/ssl /etc/ssl
      --ro-bind-try /etc/ca-certificates /etc/ca-certificates --ro-bind <seat>/passwd /etc/passwd
-     --proc /proc --dev /dev --tmpfs /tmp --bind <seat>/home /home/review --ro-bind <packet>/tree
-     /home/review/work --ro-bind <seat>/prompt /home/review/prompt --ro-bind <seat>/bin
-     /home/review/bin --ro-bind <bin-dir> /home/review/bin.real --clearenv --setenv HOME
-     /home/review --setenv CODEX_HOME /home/review/.codex --setenv PATH /home/review/bin:/usr/bin
-     --setenv TERM dumb --chdir /home/review/work -- codex exec --model <m> --sandbox
+     --proc /proc --dev /dev --tmpfs /tmp --bind <seat>/home $HOME --ro-bind <packet>/tree
+     $HOME/work --ro-bind <seat>/prompt $HOME/prompt --ro-bind <seat>/bin
+     $HOME/bin --ro-bind <bin-dir> $HOME/bin.real --clearenv --setenv HOME
+     $HOME --setenv CODEX_HOME $HOME/.codex --setenv PATH $HOME/bin:/usr/bin
+     --setenv TERM dumb --chdir $HOME/work -- codex exec --model <m> --sandbox
      danger-full-access --skip-git-repo-check --ignore-user-config -c
-     model_reasoning_effort="<e>" --output-last-message /home/review/last-message` with the prompt on
+     model_reasoning_effort="<e>" --output-last-message $HOME/last-message` with the prompt on
      stdin (`< <seat>/prompt`), stdout → `--out`, stderr → `--err`. `--sandbox danger-full-access` is
      legal ONLY here: the bwrap boundary is the sandbox (probe 2026-09-16; nested `read-only` cannot
      create its userns). Nothing under the operator HOME, the repository, `.autopilot`, `/tmp` of the
@@ -102,7 +102,7 @@
      cleanroom profile`. `--preflight` (used by 1b-B's intake probe, exposed now so the isolation
      suite exercises the same code): instead of the runner it execs a bundled POSIX probe script
      inside the identical boundary that attempts to read a caller-given list of host paths
-     (`--deny-path <p>`, repeatable) and asserts `/proc/1/cmdline` starts with `/home/review/bin/` — exit
+     (`--deny-path <p>`, repeatable) and asserts `/proc/1/cmdline` starts with `$HOME/bin/` — exit
      0 only when every read is denied and the argv is clean; exit 3 otherwise with the first
      offending path on stderr.
 4. **`dispatch-review.sh` cleanroom path.** After the preconditions: `CODEX_OUT`/`CODEX_ERR` as
@@ -123,9 +123,9 @@
    and runs the REAL launcher: (a) the stub tries to read the real repository root, the operator
    HOME, `$CODEX_HOME/auth.json`, a planted sibling seat file, `/etc/hostname`, the packet's host
    path and `/proc/1/cmdline`; every read is denied (`cat` fails) except the packet tree, which it
-   reads byte-equal, and `/proc/1/cmdline` starts with `/home/review/bin/codex` (RED at base:
+   reads byte-equal, and `/proc/1/cmdline` starts with `$HOME/bin/codex` (RED at base:
    launcher absent); (b) the stub sleeps past `--timeout 2s` → launcher exit 124, JSON `timed_out:
-   true`, seat root removed; (c) the stub writes into `/home/review/.codex` and `/tmp` → succeeds, and
+   true`, seat root removed; (c) the stub writes into `$HOME/.codex` and `/tmp` → succeeds, and
    nothing appears outside the seat root on the host; the seat root is gone after exit; (d) the
    stub's stdout/stderr land byte-equal in `--out`/`--err`; (e) `--preflight --deny-path <repo>
    --deny-path <home>` exits 0 on this host, and with `--bwrap /nonexistent` exits 2 (never 0) with a
@@ -232,7 +232,7 @@ Every other path exists at base. `max_changed_files` is sealed at 14 (> 11).
 |----|-----------|----------|
 | `tier-gate` | under blind mode: packet-tier runners unchanged; `none`-tier refused with the unchanged message; codex routed to the launcher only after packet dir, bwrap, binary dir and credential preconditions, each refusing with exit 2 and a named message; codex without blind mode byte-identical (`--sandbox read-only`) | dispatch-review suite |
 | `launcher-contract` | the stub launcher receives profile, packet dir, timeout, model, effort, bin dir, auth file; its `--out` is what the parser reads; its exit 124 → `no_verdict` with rc in `raw_log`; its JSON line is in `raw_log` | dispatch-review suite |
-| `boundary` | through the REAL launcher on this host: host repo, operator HOME, credentials, sibling seat, `/etc/hostname`, packet host path all denied; packet tree readable byte-equal; `/proc/1/cmdline` starts with `/home/review/bin/codex`; writes stay inside the seat root, which is removed on exit; `--timeout` → 124 + `timed_out: true`; two concurrent seats cannot read each other | cleanroom-launch suite (`AUTOPILOT_HOST_ISOLATION=1`) |
+| `boundary` | through the REAL launcher on this host: host repo, operator HOME, credentials, sibling seat, `/etc/hostname`, packet host path all denied; packet tree readable byte-equal; `/proc/1/cmdline` starts with `$HOME/bin/codex`; writes stay inside the seat root, which is removed on exit; `--timeout` → 124 + `timed_out: true`; two concurrent seats cannot read each other | cleanroom-launch suite (`AUTOPILOT_HOST_ISOLATION=1`) |
 | `preflight` | `--preflight --deny-path …` exits 0 on this host; with a missing bwrap exits 2, never 0; with a path that IS readable exits 3 naming it | cleanroom-launch suite |
 | `no-regression` | each command in §4.1 exits 0 at the candidate (detached checkout, sequential); same set recorded at base in the evidence dir | suite output + evidence |
 | `scope-integrity` | `git diff --name-only <base> HEAD` ⊆ §2.5 plus committed plan/mission docs; `src/**`, `schemas/**`, `bin/autopilot.js`, `resolve-review-loop.sh`, `qualification-review-provider.js` byte-identical; new test file `test -x`; `check-claude-md-inventory.js` passes | command output |

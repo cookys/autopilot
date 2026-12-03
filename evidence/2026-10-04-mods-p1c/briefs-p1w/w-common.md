@@ -1,8 +1,8 @@
 # P1W hand — common rules (read fully before your row brief)
 
-P=/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c
-Your worktree is `$P/wt-<row>` (branch `w/<row>`), already created by depth-0 with author identity set. Work ONLY there. Never touch /home/cookys/projects/autopilot (the main checkout), the real ~/.claude, or the real ~/.autopilot / /run/user/1000/autopilot (tests must use temp dirs; the suites' lib already isolates the live dir — keep it that way).
-Binding design: /home/cookys/projects/autopilot/docs/plans/2026-10-03-mods-visible-dispatch.md §4 "P1W" (your row) plus §2.5 Global Constraints; evidence /home/cookys/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/wiring-inventory.md (file:line facts). Read both.
+P=/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c
+Your worktree is `$P/wt-<row>` (branch `w/<row>`), already created by depth-0 with author identity set. Work ONLY there. Never touch $HOME/projects/autopilot (the main checkout), the real ~/.claude, or the real ~/.autopilot / /run/user/<uid>/autopilot (tests must use temp dirs; the suites' lib already isolates the live dir — keep it that way).
+Binding design: $HOME/projects/autopilot/docs/plans/2026-10-03-mods-visible-dispatch.md §4 "P1W" (your row) plus §2.5 Global Constraints; evidence $HOME/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/wiring-inventory.md (file:line facts). Read both.
 Other P1W rows run IN PARALLEL in sibling worktrees. Stay inside your row's files; if you must touch a file another row obviously owns (listed in the plan table), STOP and report instead.
 
 Discipline:

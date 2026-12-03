@@ -88,5 +88,5 @@ run zero 29/30: 0 hook lines, cost 0.0074, spent 0.6659
 run enabled 30/30: 190 hook lines, cost 0.0080, spent 0.6739
 run positive_control 30/30: 210 hook lines, cost 0.0078, spent 0.6817
 run zero 30/30: 0 hook lines, cost 0.0075, spent 0.6893
-wrote /tmp/claude-1000/-home-cookys-projects-autopilot/92ec79e7-0033-4c98-bb31-9597cc878979/scratchpad/p2/hook-latency-baseline.json; spent 0.689258 USD; conclusion open_guard_port_plan
+wrote /tmp/claude-<uid>/-home-<user>-projects-autopilot/92ec79e7-0033-4c98-bb31-9597cc878979/scratchpad/p2/hook-latency-baseline.json; spent 0.689258 USD; conclusion open_guard_port_plan
 rc=0

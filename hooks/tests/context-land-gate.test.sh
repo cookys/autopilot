@@ -356,7 +356,7 @@ reset; use_context 160000; fire >/dev/null; write_handoff
 o="$(stop)"
 [ -z "$o" ] && ok "(o4) no-seat session: session file newer than fire lands silently" || bad "(o4) $o"
 
-# --- restart loop (aimax395 llm-playground 2026-12-02, handoff seq 25/26)
+# --- restart loop (<host> llm-playground 2026-12-02, handoff seq 25/26)
 SESSION_START="$REPO_ROOT/hooks/session-start.js"
 session_start() {  # $1 = source
   printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"%s"}' "$SID" "$PROJ" "$1" | node "$SESSION_START" >/dev/null 2>&1

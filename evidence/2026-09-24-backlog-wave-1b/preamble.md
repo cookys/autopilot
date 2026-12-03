@@ -6,7 +6,7 @@ of this bundle; only the rows listed in YOUR UNIT below remain.
 
 1. **Repo & base.** Your clone: `CLONE` (already created, HEAD = `475ebdc78ac9c0494c8c1fb794de45e763fc3599` on branch
    `w1b-base`; git hooks enabled; push disabled). BASE_SHA = `475ebdc7…` for the first row. `<rail>` = `CLONE/scripts`.
-   Run dir: `RUNDIR`. Never touch `/home/cookys/projects/autopilot` (the main checkout) — not even `git fetch`.
+   Run dir: `RUNDIR`. Never touch `$HOME/projects/autopilot` (the main checkout) — not even `git fetch`.
 2. **Premise check FIRST, per row, before any hand.** One Bash call per row: re-derive the row's defect at base
    (grep the named symbol / run the named repro). Line numbers in the brief are stale — find the current site.
    - Defect gone at base → record `SKIP <n> already-shipped (<sha or file:line evidence>)` in REPORT.md, no hand.

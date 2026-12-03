@@ -1,5 +1,5 @@
 # Row R5 — `session-mode.js set` starts the project watcher; `references/mods.md`
-Worktree: /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r5  Branch: p1a/r5  Base: 95634d0c (R2 + R3 + R4 incl. repairs; already checked out)
+Worktree: /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r5  Branch: p1a/r5  Base: 95634d0c (R2 + R3 + R4 incl. repairs; already checked out)
 Plan text (binding): §4 P1a bullet "誰起 watcher" (the `set` path), the "真實啟動路徑（S5b）" item of "驗收", §2.8 (pointer is
 already written by `set` since R2), §3 file-map rows `scripts/session-mode.js` (watcher launch only — idle supersede is P3)
 and `references/mods.md`. Evidence for the launch shape: docs/plans/evidence/2026-10-03-mods-spikes/S5b.md.
@@ -18,7 +18,7 @@ and `references/mods.md`. Evidence for the launch shape: docs/plans/evidence/202
    `hooks/tests/lib.sh`, then enumerate every test that runs `session-mode.js set` WITHOUT sourcing lib.sh
    (`git grep -l "session-mode" -- 'hooks/tests/*.sh' '*.test.js'`) and set it there too. Prove it: after your full
    consumer sweep, `pgrep -af "status runs --watch"` (spell the pattern via a variable so pgrep does not match its own
-   shell — see the pkill self-match trap) shows no new watcher, and no new files appear under /run/user/1000/autopilot/runs.
+   shell — see the pkill self-match trap) shows no new watcher, and no new files appear under /run/user/<uid>/autopilot/runs.
 3. Follow-up from R2 review: `session-mode.js` has a pre-existing `markerRepoIdentity()` and R2 added `scopeFromCwd()`. If
    they derive the same value for main worktree, linked worktree and symlinked cwd, make `markerRepoIdentity()` delegate to
    `scopeFromCwd()` (one source); if they can differ, do NOT merge — document why in a comment and in your report.

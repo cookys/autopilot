@@ -2,7 +2,7 @@
   "schema_version": 1,
   "artifact_type": "lifecycle_residue_receipt",
   "issued_at": "2026-09-18T15:29:12.656Z",
-  "repo_identity": "git-common-dir:/home/cookys/projects/autopilot/.git",
+  "repo_identity": "git-common-dir:$HOME/projects/autopilot/.git",
   "root_run_id": "campaign-v1-5b44004942128f0534c1d2a274d43b0f38e9e898eb555e1e5f43c92b36b031cd",
   "observed_head": "21ecc030ec2e2fd8e7e69f5831c6ed2a998198a0",
   "worktree_observation_digest": "93b97de934ea43188ef71076427fe309b6bfac44a200625d08cf1115d17ebf32",
@@ -15,7 +15,7 @@
       "name": "mission/07f86eff432f/panel-review-station-a1",
       "tip": "ac57dc8de28f72397a3f18f37f4fc9796ab1e2e3",
       "disposition": "reaped",
-      "bundle": "/home/cookys/projects/autopilot/.git/autopilot-reap-bundles/2026-09-18/reap-20260918T152902Z-436017.bundle",
+      "bundle": "$HOME/projects/autopilot/.git/autopilot-reap-bundles/2026-09-18/reap-20260918T152902Z-436017.bundle",
       "acknowledged": false
     }
   ],

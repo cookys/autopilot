@@ -9,7 +9,7 @@
   m4=0 — non-FF subject).
 
 ## Frozen Phase A parameters (verbatim from the scanner constants)
-- Corpus root: `/home/cookys/.claude/projects/` (absolute, pinned). Executed ONCE.
+- Corpus root: `$HOME/.claude/projects/` (absolute, pinned). Executed ONCE.
 - Qualifying record: assistant, non-sidechain, version ≤ 2.1.232, model claude-opus-5.
 - Eligibility: ≥3 real user turns AND Skill tool_use `autopilot:dev-flow` on a qualifying
   record. Real-turn exclusion prefixes: `Base directory for this skill:`, `<`, `Caveat:`.

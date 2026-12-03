@@ -996,7 +996,7 @@ group('p3-canonical-producer-ledger', () => {
     try {
       git('init', '-q', '-b', 'develop');
       git('config', 'user.name', 'Status Producer Fixture');
-      git('config', 'user.email', 'status@example.invalid');
+      git('config', 'user.email', '<email>');
       git('config', 'commit.gpgsign', 'false');
       git('config', 'core.hooksPath', '/dev/null');
       fs.writeFileSync(path.join(repo, 'file'), 'base');

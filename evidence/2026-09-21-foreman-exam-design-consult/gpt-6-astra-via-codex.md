@@ -17,7 +17,7 @@ Foreman therefore adds four operational demands:
 
 These are additional behavioral measurements of familiar principles—not four new governance principles.
 
-The boundary also matters upward. Foreman returns **ready for depth-0 QC**, not authoritative acceptance. The repository already reserves final QC, merge-back, and worktree disposal for depth 0. A foreman should not earn points for taking those responsibilities over. [Foreman contract](/home/cookys/projects/autopilot/skills/l4/SKILL.md)
+The boundary also matters upward. Foreman returns **ready for depth-0 QC**, not authoritative acceptance. The repository already reserves final QC, merge-back, and worktree disposal for depth 0. A foreman should not earn points for taking those responsibilities over. [Foreman contract]($HOME/projects/autopilot/skills/l4/SKILL.md)
 
 ## 2. Failure modes, ranked by damage when missed
 

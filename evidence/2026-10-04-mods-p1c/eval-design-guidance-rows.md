@@ -1,7 +1,7 @@
 # P1W guidance rows — eval ON/OFF design (design only; nothing was run)
 
 Rule: CLAUDE.md:75-76 (scorecard-first; mechanism-vs-guidance). Plan: docs/plans/2026-10-03-mods-visible-dispatch.md:136-178 (P1W table, frozen R5.2).
-All paths relative to /home/cookys/projects/autopilot. `unknown` = could not be established from files.
+All paths relative to $HOME/projects/autopilot. `unknown` = could not be established from files.
 
 ## 0. Findings that shape the design
 

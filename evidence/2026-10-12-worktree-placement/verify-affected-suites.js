@@ -2,7 +2,7 @@
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const W = '/home/cookys/projects/autopilot/.claude/worktrees/autocompact-detect';
+const W = '$HOME/projects/autopilot/.claude/worktrees/autocompact-detect';
 const changed = execFileSync('git', ['diff', '--name-only', '4abd667f..HEAD'], { cwd: W, encoding: 'utf8' })
   .split('\n').filter((f) => /^(scripts|hooks|src|bin)\//.test(f) && !/^hooks\/tests\//.test(f) && /\.(js|sh|mjs|json)$/.test(f));
 const names = [...new Set(changed.map((f) => path.basename(f)))];

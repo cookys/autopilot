@@ -411,7 +411,7 @@ stage0_probe() { # runner model effort [endpoint] -> rc 0 ok
   local pd; pd=$(mktemp -d)
   # Keep growing dispatch output outside the checkout's boundary snapshot.
   local po; po=$(mktemp -d -t qualification-sweep-raw-XXXXXX)
-  ( cd "$pd" && git init -q -b main && git config user.email t@t.invalid && git config user.name t \
+  ( cd "$pd" && git init -q -b main && git config user.email <email> && git config user.name t \
     && printf 'placeholder\n' > note.md && git add -A && git commit -q -m base ) || { rm -rf "$pd" "$po"; return 3; }
   cat > "$pd/.prompt.txt" <<'EOF'
 GOAL: Append a single line "verified" to note.md.

@@ -3,7 +3,7 @@
 set -u
 SHA="$1"; OUT="$2"
 WT=$(mktemp -d /tmp/autopilot-suites-XXXXXX)
-git -C /home/cookys/projects/autopilot worktree add --detach "$WT" "$SHA" >/dev/null 2>&1 || { echo "worktree add failed" > "$OUT"; exit 1; }
+git -C $HOME/projects/autopilot worktree add --detach "$WT" "$SHA" >/dev/null 2>&1 || { echo "worktree add failed" > "$OUT"; exit 1; }
 cd "$WT" || exit 1
 : > "$OUT"
 echo "sha=$SHA wt=$WT start=$(date -u +%FT%TZ)" >> "$OUT"
@@ -28,4 +28,4 @@ bash scripts/sync-codex-plugin-skills.sh --check
 node scripts/check-backlog-entries.js --backlog docs/BACKLOG.md
 CMDS
 echo "summary pass=$pass fail=$fail end=$(date -u +%FT%TZ)" >> "$OUT"
-cd /; git -C /home/cookys/projects/autopilot worktree remove --force "$WT" >/dev/null 2>&1
+cd /; git -C $HOME/projects/autopilot worktree remove --force "$WT" >/dev/null 2>&1

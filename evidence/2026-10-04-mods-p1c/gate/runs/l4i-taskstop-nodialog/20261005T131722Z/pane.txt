@@ -6,7 +6,7 @@
 ⚠ Your login expires in 3 days · run /login to renew                                                          │no review receipt
                                                                                                               │停在等你指示 0 分
 ❯ 用 Agent 工具（general-purpose，model sonnet，背景執行）派一個子代理，它唯一的動作是執行：bash              │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
-  /home/cookys/projects/gate-wait.sh; echo done 。派出去後結束回合。                                          │工頭狀態：來源未接
+  $HOME/projects/gate-wait.sh; echo done 。派出去後結束回合。                                          │工頭狀態：來源未接
                                                                                                               │open the review page
 ● Agent(執行 gate-wait 腳本)                                                                                  │snapshot published 2026-10-05T13:17:17.652Z · session cost as of 2026-10-05T13:16:17.115Z
   ⎿  Initializing…                                                                                            │· host cost as of 2026-10-05T13:16:17.115Z
@@ -16,7 +16,7 @@
 ● Agent(執行 gate-wait 腳本)                                                                                  │
   ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)                                                      │
                                                                                                               │
-● 子代理已在背景啟動（sonnet），負責執行 bash /home/cookys/projects/gate-wait.sh; echo done。第一次派出時被   │
+● 子代理已在背景啟動（sonnet），負責執行 bash $HOME/projects/gate-wait.sh; echo done。第一次派出時被   │
   dispatch-model-guard 擋下，要求 prompt 第一行必須是 Engine:                                                 │
   sonnet，我補上後重派成功。結果要等它完成的通知才知道。                                                      │
                                                                                                               │

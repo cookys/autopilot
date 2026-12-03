@@ -34,7 +34,7 @@
  *
  * FALSE POSITIVES ARE EXPECTED: these are shape detectors, and several shapes are
  * publishable. A vendor domain (z.ai, example.com) matches fqdn; a synthetic fixture
- * identity (bot@test.local) matches email. A finding is a prompt to CLASSIFY, not a
+ * identity (<email>) matches email. A finding is a prompt to CLASSIFY, not a
  * verdict — see references/knowledge-routing.md §5. Callers must NOT auto-reject on
  * exit 1; route the hits to the human category check.
  *

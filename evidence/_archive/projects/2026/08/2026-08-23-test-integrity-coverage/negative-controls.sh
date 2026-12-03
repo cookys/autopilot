@@ -57,7 +57,7 @@ grep -q '^mode: block$' "$CFG_BLOCK" || { echo "could not build block-mode confi
 FIX="$WORK/fixture"
 mkdir -p "$FIX/hooks/tests" "$FIX/project-config-template" "$FIX/.claude"
 git -C "$FIX" init -q
-git -C "$FIX" config user.email negctl@example.invalid
+git -C "$FIX" config user.email <email>
 git -C "$FIX" config user.name negctl
 
 # The template config is what the engine falls back to when a repo has no

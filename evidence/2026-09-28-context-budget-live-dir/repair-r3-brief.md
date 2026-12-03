@@ -28,10 +28,10 @@ symlink, not a directory) keeps reject-and-fall-through. Update the code comment
 3. Review `8de1afa6..hands/livedir/1-r3` (full range) with the same dispatch-review command; spec file = this file plus
    `RUN/implement-brief.md`. You may not dismiss a 🔴/🟠.
 4. Real-host proof, from a throwaway worktree at the r3 head, in THIS order (depth-0 authorizes both chmods):
-   `chmod 0775 /run/user/1000/autopilot` then `stat -c %a` it (must print 775), then `env -u XDG_RUNTIME_DIR node -e` printing
-   `resolveLiveDir()` (expect `xdg-inferred`, `/run/user/1000/autopilot`), then `stat -c %a` again (must print 700). Then run
-   `hooks/context-budget.js` end-to-end with XDG unset: stdin `{"session_id":"d9a21e11-1567-4886-9a15-da347b58e585","transcript_path":"<that sid's jsonl under ~/.claude/projects/-home-cookys-projects-autopilot/>"}`
+   `chmod 0775 /run/user/<uid>/autopilot` then `stat -c %a` it (must print 775), then `env -u XDG_RUNTIME_DIR node -e` printing
+   `resolveLiveDir()` (expect `xdg-inferred`, `/run/user/<uid>/autopilot`), then `stat -c %a` again (must print 700). Then run
+   `hooks/context-budget.js` end-to-end with XDG unset: stdin `{"session_id":"d9a21e11-1567-4886-9a15-da347b58e585","transcript_path":"<that sid's jsonl under ~/.claude/projects/-home-<user>-projects-autopilot/>"}`
    and `AUTOPILOT_CONTEXT_BUDGET_DIR=RUN/cbstate-r3`; print the state file — expect `lastLive.present:true` and `knownWindow:1000000`.
-   **Do NOT write any file into `/run/user/1000/autopilot/context/`** (round 1 left `livedir-proof-497208.json` there; depth-0 removed it).
+   **Do NOT write any file into `/run/user/<uid>/autopilot/context/`** (round 1 left `livedir-proof-497208.json` there; depth-0 removed it).
 5. Append an r3 section to `RUN/REPORT.md`: `LAND 1 <r3 head>` or FAIL/RAIL-FAIL, diff stat, verdict + findings, RED line, verify table, proof output.
    Final message: that line. No version bump, CHANGELOG, BACKLOG, merge, or push.

@@ -1,5 +1,5 @@
 # Brief C — unit name for this run: `claim-c` (repair: `claim-c-r2`, retry: `claim-c-retry`)
-clone = /home/cookys/projects/autopilot-par3/c-claim · base_sha = 1cea5a7ef071824724bcafd16c803679cd953502 (clone HEAD, includes the shadow commit) · run_id = par4-c · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par4/c/run
+clone = $HOME/projects/autopilot-par3/c-claim · base_sha = 1cea5a7ef071824724bcafd16c803679cd953502 (clone HEAD, includes the shadow commit) · run_id = par4-c · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par4/c/run
 
 # A rejected managed intake must either release the Mission claim it holds or name the stranded claim and its recovery — never strand it silently
 

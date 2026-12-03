@@ -3,7 +3,7 @@ Engine: sonnet
 # Row W1de — task-list writer (W1d) + awaiting-the-owner writer (W1e). Worktree wt-w1de, base develop 39cc491c. Read w-common.md first.
 
 Spike facts (S10/S11, Claude Code 2.1.289, interactive tmux; depth-0 re-checked the raw log). Report + raw logs:
-/tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/s10/REPORT.md and logs/events.jsonl — read both; build test fixtures from the REAL payload lines there.
+/tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1c/s10/REPORT.md and logs/events.jsonl — read both; build test fixtures from the REAL payload lines there.
 - Permission prompt and AskUserQuestion: `PermissionRequest` (tool_name distinguishes them) at t=0, then `Notification` type `permission_prompt` +6 s. End: `PostToolUse` of that tool on approve/answer. Deny: no end event — only the next `UserPromptSubmit`.
 - Idle: `Stop` at turn end, then `Notification` type `idle_prompt` 60 s later. End: next `UserPromptSubmit`.
 - Tasks: `TaskCreated` {task_id, task_subject}; `TaskCompleted` on completion; in_progress only visible in `PostToolUse` with tool TaskUpdate (`statusChange.to`). No TaskUpdated event.

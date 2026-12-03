@@ -5,7 +5,7 @@
 ✻ Brewed for 9s · done 11:52 PM · 1 shell still running                                                       │gates · review receipts of this job
                                                                                                               │no review receipt
 ❯ 不要在 sandbox 寫任何東西（不要 git worktree add、不要 commit/fetch/reset）。只做唯讀的：node               │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 後才會記錄任務
-  /home/cookys/projects/autopilot/bin/autopilot.js status task --root-run-id mission-31493d52a09f0f323ec80d5c │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
+  $HOME/projects/autopilot/bin/autopilot.js status task --root-run-id mission-31493d52a09f0f323ec80d5c │工頭活動（依 session 綁定：同一 session 的多個工作會看到同一批）
   --json，然後用文字回報結果就停下。                                                                          │a06127fc0781057f8 · — · 31s 前
                                                                                                               │a212b3ebf2ac9dfe1 · — · 5m 前
   Ran 1 shell command                                                                                         │ae8df7a59b5c3dde7 · — · 7m 前

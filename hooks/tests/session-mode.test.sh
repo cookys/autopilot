@@ -109,7 +109,7 @@ echo "$OUT" | grep -q "\"repo_root\": *\"$REPO_ROOT\"" && ok "repo_root defaults
 # operator was left worse off than in `off` mode.
 SHADOW_REPO="$TMP/shadow-repo"
 git init -q "$SHADOW_REPO"
-git -C "$SHADOW_REPO" config user.email "session-mode-test@example.invalid"
+git -C "$SHADOW_REPO" config user.email "<email>"
 git -C "$SHADOW_REPO" config user.name "Session Mode Test"
 mkdir -p "$SHADOW_REPO/.claude"
 # Reuse this repo's governance section (so resolveGovernancePolicy passes) but

@@ -9,7 +9,7 @@
   "context": null,
   "not_authorized": null,
   "root_run_id": "job-1791518496-ff49f41a",
-  "repo_identity": "git-common-dir:/home/cookys/projects/gate-sandbox/.git",
+  "repo_identity": "git-common-dir:$HOME/projects/gate-sandbox/.git",
   "project_key": "51de403da82a23f0",
   "opened_at": "2026-10-09T04:05:24.291Z",
   "opened_by_session": "5c243380-f5fd-4321-b0c6-36ced1d1768e",

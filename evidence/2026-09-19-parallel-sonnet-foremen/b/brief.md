@@ -1,5 +1,5 @@
 # Brief B — unit name for this run: `boundary-b` (repair: `boundary-b-r2`, retry: `boundary-b-retry`)
-clone = /home/cookys/projects/autopilot-par2/b-boundary · base_sha = 14168cad6c352d3651e60104202b3faa1a6ff588 (clone HEAD, includes the shadow commit) · run_id = par3-b · run_dir = /tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/b/run
+clone = $HOME/projects/autopilot-par2/b-boundary · base_sha = 14168cad6c352d3651e60104202b3faa1a6ff588 (clone HEAD, includes the shadow commit) · run_id = par3-b · run_dir = /tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/b/run
 
 # A managed campaign parked at BOUNDARY_REJECTED must be resumable into a re-dispatch, as its own message promises
 

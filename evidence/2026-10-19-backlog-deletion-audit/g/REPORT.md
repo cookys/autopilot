@@ -100,6 +100,6 @@ A 類的證據多數是「HEAD 程式碼中已有對應機制」（讀程式碼�
 
 ## 產物
 
-- `/tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/g/sidecars.tsv`（95 行：檔名、類別、證據）
-- `/tmp/claude-1000/-home-cookys-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/g/REPORT.md`
+- `/tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/g/sidecars.tsv`（95 行：檔名、類別、證據）
+- `/tmp/claude-<uid>/-home-<user>-projects-autopilot/e40cc506-6c9a-4bf7-bc9f-8a4187de5604/scratchpad/ceo/blaudit/g/REPORT.md`
 - `list.txt`、`all.txt`（刪除前全文串接）、`map.js`（分類產生器）為中間檔。

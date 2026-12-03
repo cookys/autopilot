@@ -1,5 +1,5 @@
 # Row R3 — `autopilot status runs` new fields, selectors, bounded-rotation enrich
-Worktree: /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r3  Branch: p1a/r3  Base: 532930ed
+Worktree: /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/p1a/wt-r3  Branch: p1a/r3  Base: 532930ed
 Plan text: §4 P1a bullets "現況", "`runs --json` 每列加", "enrich", and the `status-runs-fields.test.sh` part of
 "驗收" plus the matching "負對照" items (manifest without terminal state + `--run` says exited → `rc:null, phase:exited`;
 two repos' manifests in one dir with `--project`; rows without the field land in `unscoped`). NOT the watcher.

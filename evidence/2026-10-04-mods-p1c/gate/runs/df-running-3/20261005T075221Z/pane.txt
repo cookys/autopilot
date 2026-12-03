@@ -2,9 +2,9 @@
 ● 已派出，背景任務 run id 是 bw8itz378。                                                                      │session $0.81 · host $298.35 · ctx 6%
                                                                                                               │dispatch · execution status, not progress (執行狀態，不是進度)
   - 我只讀了 dispatch-hetero.sh 的 usage 標頭，沒有改 autopilot repo。                                        │hetero-1791186647-903653-6977 · implementer · codex/gpt-5.5-codex · started 15:50 · elap…
-  - 派工在 /home/cookys/projects/gate-sandbox 執行：--branch gate-stall --prompt-file                         │hetero-1791186695-906856-efe5 · implementer · codex/gpt-6-astra · started 15:51 · elapse…
-    /home/cookys/projects/gate-hand-prompt.txt --runner codex --model gpt-5.5-codex。                         │gates · review receipts of this job
-  - 輸出寫到 /tmp/claude-1000/-home-cookys-projects-gate-sandbox/3ceb2799-5528-4390-91f4-91412ddda7d9/tasks/bw│no review receipt
+  - 派工在 $HOME/projects/gate-sandbox 執行：--branch gate-stall --prompt-file                         │hetero-1791186695-906856-efe5 · implementer · codex/gpt-6-astra · started 15:51 · elapse…
+    $HOME/projects/gate-hand-prompt.txt --runner codex --model gpt-5.5-codex。                         │gates · review receipts of this job
+  - 輸出寫到 /tmp/claude-<uid>/-home-<user>-projects-gate-sandbox/3ceb2799-5528-4390-91f4-91412ddda7d9/tasks/bw│no review receipt
     8itz378.output，完成時會有通知。                                                                          │任務 2/2 完成 · 進行中 0
                                                                                                               │[x] 任務A 慢指令
   我先停在這裡，不等它。                                                                                      │[x] 任務B 收尾
@@ -35,7 +35,7 @@
 ● 已重新派出，背景任務 ID 是 b8z1bvat6。dispatch-hetero 自己的 run id                                         │
   要等腳本印出才有，目前我還沒讀輸出，所以先給這個背景任務 ID。                                               │
                                                                                                               │
-  這次改用 --model gpt-6-astra、--branch gate-stall2，其餘參數照舊。輸出寫到 /tmp/claude-1000/-home-cookys-pro│
+  這次改用 --model gpt-6-astra、--branch gate-stall2，其餘參數照舊。輸出寫到 /tmp/claude-<uid>/-home-<user>-pro│
   jects-gate-sandbox/3ceb2799-5528-4390-91f4-91412ddda7d9/tasks/b8z1bvat6.output。我先停在這裡，不等它。      │
                                                                                                               │
 ✻ Cooked for 5s · done 3:51 PM · 1 shell still running                                                        │

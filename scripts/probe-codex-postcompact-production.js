@@ -162,7 +162,7 @@ function parseArgs(argv) {
 function initRepo(repo) {
   fs.mkdirSync(repo, { recursive: true });
   execFileSync('git', ['init', '-q', repo]);
-  execFileSync('git', ['-C', repo, 'config', 'user.email', 'd3-live@example.invalid']);
+  execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
   execFileSync('git', ['-C', repo, 'config', 'user.name', 'D3 Live Driver']);
   fs.writeFileSync(path.join(repo, 'seed'), 'seed\n');
   execFileSync('git', ['-C', repo, 'add', 'seed']);

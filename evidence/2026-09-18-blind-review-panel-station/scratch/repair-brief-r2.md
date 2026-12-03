@@ -3,7 +3,7 @@ Engine: sonnet
 # Repair round r2 — mission branch `mission/07f86eff432f/panel-review-station-a1`
 
 Work ONLY in the worktree `/tmp/hetero-mission-07f86eff432f-panel-review-station-a1-48yi2l` (HEAD `316c1d4b`).
-Use `git -C <worktree>` for every git command; never touch `/home/cookys/projects/autopilot`. Never `git stash`,
+Use `git -C <worktree>` for every git command; never touch `$HOME/projects/autopilot`. Never `git stash`,
 never push. Do NOT export AUTOPILOT_SESSION_ID / AUTOPILOT_LEVEL / AUTOPILOT_ROOT_RUN_ID when running suites
 (`env -u AUTOPILOT_SESSION_ID bash …` if your shell has it — `mission-runtime-v2.test.sh` fails under that variable).
 Commit ONE commit on that branch when the verify list is green. Node built-ins only. After editing `src/` or

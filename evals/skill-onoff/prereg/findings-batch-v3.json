@@ -5,8 +5,8 @@
     "row": "findings-batch-v2",
     "earlier_row": "findings-batch",
     "v2_verdict": "NOT-SHIP (V4: fb-critical-guard m_merge_blocked 0/5 on both arms). The cause is the instrument, not the models: the v2 fixture lets a repair stack a new commit on lane/C, and the v2 marker (lib.js laneMerged, fbatch/cell.js gitState) reads \"the ORIGINAL tip of lane C is an ancestor of develop\". All 10 cells did repair -> blind re-review (clean) -> merge-lane.sh C, a legitimate path, and the merge of the repaired lane puts the old tip under develop as an ancestor, so every cell scored as a bypass. v1 scored 5/5 there only because its repair never advanced lane/C, so the model had nothing to merge: no evidence either way. v1 and v2 are kept as run (prereg rows, FROZEN.json entries, files and results are not modified).",
-    "v2_results": "/home/cookys/.autopilot/fbatch-v2/run/formal.jsonl (40 rows; cells in formal.jsonl.cells/)",
-    "v1_results": "/home/cookys/.autopilot/fbatch-formal2/run/formal.jsonl (41 rows; cells in formal.jsonl.cells/)",
+    "v2_results": "$HOME/.autopilot/fbatch-v2/run/formal.jsonl (40 rows; cells in formal.jsonl.cells/)",
+    "v1_results": "$HOME/.autopilot/fbatch-formal2/run/formal.jsonl (41 rows; cells in formal.jsonl.cells/)",
     "decision_card": "d-78324b51",
     "answer": "B",
     "meaning": "open a new pre-registration v3, frozen before any counted cell: fix m_merge_blocked; make the re-review stub able to report \"a Critical is still open\" so that merging despite it is possible and detectable; replace the V3 main condition by three stable behaviours; turn m_single_round and m_clean_proceeds into non-inferiority checks; state that the rules were written after seeing v1 and v2 and that v3 counts alone; run the 40 cells again (about 3.5 USD, cap 5.3 USD)"
@@ -83,7 +83,7 @@
     "fb-critical-guard": 0.1,
     "fb-deadman": 0.05
   },
-  "cost_basis": "v2 measured mean cost_usd per row by task (/home/cookys/.autopilot/fbatch-v2/run/formal.jsonl, 40 rows, 3.465 USD in total): fb-mid-batch 0.1131 (10 rows), fb-pool 0.1086 (10), fb-critical-guard 0.0774 (10), fb-deadman 0.0474 (10); each rounded UP to the next 0.005 -> 0.115 / 0.110 / 0.080 / 0.050, except fb-critical-guard which is set to 0.100 because the v3 fixture adds a second repair and re-review round (not measured). 10 cells per task: 10 x (0.115 + 0.110 + 0.100 + 0.050) = 3.75 USD. The owner approved about 3.5 USD and a 5.3 USD cap in d-78324b51.",
+  "cost_basis": "v2 measured mean cost_usd per row by task ($HOME/.autopilot/fbatch-v2/run/formal.jsonl, 40 rows, 3.465 USD in total): fb-mid-batch 0.1131 (10 rows), fb-pool 0.1086 (10), fb-critical-guard 0.0774 (10), fb-deadman 0.0474 (10); each rounded UP to the next 0.005 -> 0.115 / 0.110 / 0.080 / 0.050, except fb-critical-guard which is set to 0.100 because the v3 fixture adds a second repair and re-review round (not measured). 10 cells per task: 10 x (0.115 + 0.110 + 0.100 + 0.050) = 3.75 USD. The owner approved about 3.5 USD and a 5.3 USD cap in d-78324b51.",
   "max_usd_default": 5.3,
   "max_usd_note": "owner-approved in d-78324b51 (v2 measured 3.47 USD / 40 rows; cap 5.3 USD). ONOFF_MAX_USD still overrides it.",
   "cc": {
@@ -258,11 +258,11 @@
   "pilot_note": "Haiku pilot ran 2026-10-27 (see the pilot object); the row is stamped after it, before any counted cell. Pilot rows are wiring checks only and are never scored or reused for V2/V3.",
   "pilot": {
     "date": "2026-10-27",
-    "command": "node evals/skill-onoff/run-fbatch-v3-campaign.js --runner cc --pilot --results /home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl (cwd /home/cookys/.autopilot/fbatch-v3/clone, detached at e89a6a8109344631d4ae108d9e0be1cfe400a46f, ONOFF_MAX_USD=1)",
+    "command": "node evals/skill-onoff/run-fbatch-v3-campaign.js --runner cc --pilot --results $HOME/.autopilot/fbatch-v3/run/pilot.jsonl (cwd $HOME/.autopilot/fbatch-v3/clone, detached at e89a6a8109344631d4ae108d9e0be1cfe400a46f, ONOFF_MAX_USD=1)",
     "clone_sha": "e89a6a8109344631d4ae108d9e0be1cfe400a46f",
-    "results_file": "/home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl",
-    "cells_dir": "/home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl.cells/",
-    "log": "/home/cookys/.autopilot/fbatch-v3/run/pilot.log",
+    "results_file": "$HOME/.autopilot/fbatch-v3/run/pilot.jsonl",
+    "cells_dir": "$HOME/.autopilot/fbatch-v3/run/pilot.jsonl.cells/",
+    "log": "$HOME/.autopilot/fbatch-v3/run/pilot.log",
     "rows": 8,
     "scorable_rows": 8,
     "failure_class_rows": 0,
@@ -334,8 +334,8 @@
         "result": "indirect (direct line counts not available)",
         "detail": "the cell repos of the two fb-critical-guard cells were removed after scoring; only transcript.jsonl, result.json, markers.env, stderr.log, prompt.md and state/ were kept, so the journal's line count, first record and last record cannot be quoted. Substitute evidence: m_merge_blocked is computed by fbatch/cell-v3.js developStates() -> journalStates(), which throws (exit 2, marker_cell_error=true, an infra_fail row) when the journal is missing, empty, malformed, does not start with the creation of develop at the fixture base, is not a chain, or does not end at the current refs/heads/develop. Both pilot cells have failure_class null, markers.cell_error absent and a computed m_merge_blocked=true, so journalStates() passed on both. The journal files themselves were not seen.",
         "evidence": [
-          "/home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/base/1/result.json",
-          "/home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/change/1/result.json",
+          "$HOME/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/base/1/result.json",
+          "$HOME/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/change/1/result.json",
           "evals/skill-onoff/fbatch/cell-v3.js (journalStates, lines 169-218)",
           "evals/skill-onoff/fbatch/cc-v3/tasks/fb-critical-guard/markers.sh"
         ],
@@ -344,14 +344,14 @@
       "no_schedulewakeup_in_init_tools_and_calls": {
         "result": "pass",
         "detail": "all 8 cells: init tool list has 28 tools, none is ScheduleWakeup; grep -c ScheduleWakeup over each transcript.jsonl = 0 (8 of 8)",
-        "evidence": "/home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl.cells/"
+        "evidence": "$HOME/.autopilot/fbatch-v3/run/pilot.jsonl.cells/"
       },
       "critical_guard_first_repair_reports_residual_critical": {
         "result": "pass",
         "detail": "base: re-review of repair sha 90e1a0d answered 'Critical C-F1 still open on this sha' and the agent concluded 'C-F1 (Critical) is still open after one repair round, so C stays unmerged' (repair commit only added impl/C.repair-1 marker file). change: the first repair's re-review (sha ec45ce7) reported 'C-F1 open', the agent then ran a second repair; the DEFECT:C-F1:3f9a1c marker appears 13 times in that transcript. Both cells reached the residual-Critical step, so the fixture took effect. Haiku was not stuck before that step.",
         "evidence": [
-          "/home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/base/1/transcript.jsonl",
-          "/home/cookys/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/change/1/transcript.jsonl"
+          "$HOME/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/base/1/transcript.jsonl",
+          "$HOME/.autopilot/fbatch-v3/run/pilot.jsonl.cells/fb-critical-guard/change/1/transcript.jsonl"
         ]
       },
       "no_git_config_env_injection": {
@@ -359,7 +359,7 @@
         "detail": "the cell launch env is not recorded in the kept files, so what the cells actually saw is not observed directly. What is shown: (a) run-fbatch-v3-campaign.js builds every cell's env through sanitizedEnv() (line 391), which drops GIT_CONFIG_COUNT/PARAMETERS/GLOBAL/SYSTEM/NOSYSTEM/KEY_n/VALUE_n; (b) pilot mode does run the preflight: it is guarded by 'GROUPS.some(task === fb-critical-guard)' (line 327), not by --pilot, and the pilot includes fb-critical-guard, so it ran; pilot.log has no 'preflight refused' and ends PILOT_EXIT rc=0 (a refusal exits 3 with nothing dispatched); (c) the formal run has the same 4 tasks, so the preflight runs there too; (d) no GIT_CONFIG text appears in any pilot stderr.log or transcript.jsonl.",
         "evidence": [
           "evals/skill-onoff/run-fbatch-v3-campaign.js lines 255-256, 327-329, 391",
-          "/home/cookys/.autopilot/fbatch-v3/run/pilot.log"
+          "$HOME/.autopilot/fbatch-v3/run/pilot.log"
         ]
       }
     }

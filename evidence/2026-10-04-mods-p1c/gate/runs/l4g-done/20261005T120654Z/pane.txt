@@ -24,7 +24,7 @@
   CEO Report（/l4）                                                                                           │· host cost as of 2026-10-05T12:05:36.589Z
                                                                                                               │
   - 工頭: sonnet、worktree 隔離，一個 deliverable。第一個動作是照指示單獨執行 bash                            │
-    /home/cookys/projects/gate-wait.sh，前景跑完約 5.5 分鐘（執行到 tick 30，沒有明確的 exit                  │
+    $HOME/projects/gate-wait.sh，前景跑完約 5.5 分鐘（執行到 tick 30，沒有明確的 exit                  │
     code，「正常結束」是從返回推斷的）。                                                                      │
   - 變更: README.md:4 新增一行 test line，commit 為 4b3d316。                                                 │
   - qc（3 位審查員）:                                                                                         │

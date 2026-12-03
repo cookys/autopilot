@@ -37,7 +37,7 @@
 
 ## 證據（grep 指令與結果）
 
-全部在 `/home/cookys/projects/autopilot` 執行。
+全部在 `$HOME/projects/autopilot` 執行。
 
 **G1 open-decision 在 agent 入口的出現位置**
 ```

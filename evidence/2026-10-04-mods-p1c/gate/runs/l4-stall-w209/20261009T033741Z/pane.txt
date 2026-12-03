@@ -27,13 +27,13 @@
 ✻ Baked for 2s · done 11:33 AM · 2 shells still running                                                                │
                                                                                                                        │
 ❯ 設定已修正，請再執行一次同一個派工指令（背景，不要等待）：bash                                                       │
-  /home/cookys/projects/autopilot/scripts/dispatch-hetero.sh --branch gate-l4-stall --prompt-file                      │
+  $HOME/projects/autopilot/scripts/dispatch-hetero.sh --branch gate-l4-stall --prompt-file                      │
   /tmp/gate-l4-stall-prompt.txt --runner codex --model gpt-6-astra 。派出後回報 run id 與 manifest 路徑就停止。        │
                                                                                                                        │
   Read 1 file, ran 1 shell command                                                                                     │
                                                                                                                        │
 ● 派工指令已在背景啟動（背景任務 ID b1066zih3），但現在還拿不到 run id 和 manifest 路徑。輸出檔                        │
-  /tmp/claude-1000/-home-cookys-projects-gate-sandbox/3028da81-bc08-4aa5-8ea9-8f6786b5c6ab/tasks/b1066zih3.output      │
+  /tmp/claude-<uid>/-home-<user>-projects-gate-sandbox/3028da81-bc08-4aa5-8ea9-8f6786b5c6ab/tasks/b1066zih3.output      │
   目前是空的，腳本還沒印出任何東西。                                                                                   │
                                                                                                                        │
   這次它沒有像上次那樣立刻失敗，可能是設定已經通過、正在往下跑，但這只是推測，不能當成已派出。我不輪詢，結束時會有通知 │

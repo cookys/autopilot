@@ -119,7 +119,7 @@ function buildFixture({ root, scratch, rootRunId }) {
   const repo = path.join(scratch, 'repo');
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init', '-q', '-b', 'main']);
-  git(repo, ['config', 'user.email', 'fixture@example.invalid']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'fixture']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
   git(repo, ['add', '.']);

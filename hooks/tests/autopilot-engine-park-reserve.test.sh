@@ -7,7 +7,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 PARK_REPO="$TEST_TMP/park-reserve-repo"
 mkdir -p "$PARK_REPO/.claude" "$PARK_REPO/dist"
 git -C "$PARK_REPO" init -q -b develop
-git -C "$PARK_REPO" config user.email "engine-test@example.invalid"
+git -C "$PARK_REPO" config user.email "<email>"
 git -C "$PARK_REPO" config user.name "Engine Test"
 write_mission_governance "$PARK_REPO/.claude/owner-kernel-governance.json" shadow
 printf '.autopilot/\n' > "$PARK_REPO/.gitignore"

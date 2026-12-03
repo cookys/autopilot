@@ -77,7 +77,7 @@ cd "$MINI_REPO" || { echo "FATAL: cd mini_repo failed"; exit 1; }
 
 git init -q
 git config user.name "Test Bot"
-git config user.email "bot@test.local"
+git config user.email "<email>"
 
 mkdir -p initial
 cat > initial/A.txt <<'EOF'

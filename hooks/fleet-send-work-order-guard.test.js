@@ -199,8 +199,8 @@ test('a brief that tells seats to read ~/.claude is denied', () => {
 test('$HOME/.claude outside projects is denied', () => {
   for (const content of [
     '請讀 $HOME/.claude/settings.json',
-    '請讀 /home/someone/.claude/settings.json',
-    '請讀 /Users/someone/.claude/settings.json',
+    '請讀 $HOME/.claude/settings.json',
+    '請讀 $HOME/.claude/settings.json',
   ]) {
     const out = guard.decide({
       tool_name: 'mcp__fleet__send',

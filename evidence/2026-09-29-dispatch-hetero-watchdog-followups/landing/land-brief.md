@@ -2,12 +2,12 @@ Engine: sonnet
 
 # Landing foreman — watchdog-followups (5 rows, 7 hand commits)
 
-`B=/tmp/claude-1000/-home-cookys-projects-autopilot/f66e4da1-524e-49e7-9bb6-ef4e7a6c5451/scratchpad/wdogfu`, `RUN=$B/run-land` (create it). Depth-0 accepted every row after checking it in git.
-Do NOT work in `/home/cookys/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
+`B=/tmp/claude-<uid>/-home-<user>-projects-autopilot/f66e4da1-524e-49e7-9bb6-ef4e7a6c5451/scratchpad/wdogfu`, `RUN=$B/run-land` (create it). Depth-0 accepted every row after checking it in git.
+Do NOT work in `$HOME/projects/autopilot` (the main checkout). Run every long command in the FOREGROUND (Bash timeout 600000) so that you don't park.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/wdfu origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q $HOME/projects/autopilot $B/land && cd $B/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/wdfu origin/develop && git config core.hooksPath .githooks && git remote add unit $B/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 
 **`git config core.hooksPath .githooks` must run in this same setup line, before any pick or commit.** A landing clone without it never runs the pre-push qc-gate, and a release can ship with a broken trailer unnoticed (this happened once — see the skill's Rules learned).
 

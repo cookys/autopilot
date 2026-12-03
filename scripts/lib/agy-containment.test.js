@@ -163,7 +163,7 @@ for (const [label, opts] of Object.entries(cleanroomOnly)) {
 // Phase-5 repair (agy 1.2.15 layout). Real behaviour observed model-free with a scratch seat HOME:
 // agy 1.2.15 migrates <HOME>/.gemini/antigravity-cli/agents -> <HOME>/.gemini/config/agents and leaves an
 // ABSOLUTE symlink antigravity-cli/agents -> <HOME>/.gemini/config/agents. Inside the bwrap seat HOME is
-// /home/review, so on the host that symlink dangles and the legacy-only audit "cannot list the seat agents dir".
+// $HOME, so on the host that symlink dangles and the legacy-only audit "cannot list the seat agents dir".
 // The audit takes every agy-recognised agents dir and judges the union.
 // RED at 92455ca3 (audit takes one dir; 8 of 40 failed, every layout case): the multi-dir cases below fail (dangling alias breach / config dir unread).
 function layoutRun({ legacy, config, log = CLEAN_LOG, extraDirs = [] } = {}) {
@@ -178,7 +178,7 @@ function layoutRun({ legacy, config, log = CLEAN_LOG, extraDirs = [] } = {}) {
   const legacyDir = path.join(app, 'agents');
   const mk = (dir, spec) => {
     if (spec === 'absent') return;
-    if (spec === 'dangling-alias') { fs.symlinkSync('/home/review/.gemini/config/agents', dir); return; }
+    if (spec === 'dangling-alias') { fs.symlinkSync('$HOME/.gemini/config/agents', dir); return; }
     if (spec === 'foreign-alias') { fs.symlinkSync('/somewhere/else', dir); return; }
     fs.mkdirSync(dir, { recursive: true });
     for (const n of spec) fs.mkdirSync(path.join(dir, n), { recursive: true });

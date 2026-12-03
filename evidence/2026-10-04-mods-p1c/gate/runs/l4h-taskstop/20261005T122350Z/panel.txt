@@ -1,2 +1,2 @@
 要你決定
-等你批准：Bash: bash /home/cookys/projects/gate-wait.sh; echo "exit=$?"（等了 2 分）
+等你批准：Bash: bash $HOME/projects/gate-wait.sh; echo "exit=$?"（等了 2 分）

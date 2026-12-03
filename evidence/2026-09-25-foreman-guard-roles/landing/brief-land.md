@@ -2,12 +2,12 @@ Engine: sonnet
 
 # Landing foreman — foreman-guard role caps / close-out reserve / model-visible advisories (plan `2026-09-25-foreman-guard-role-caps-reserve`)
 
-`F=/tmp/claude-1000/-home-cookys-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg`, `RUN=$F/run-land` (create it). Depth-0 accepted every phase from git.
-Do NOT work in `/home/cookys/projects/autopilot`, the main checkout. Run every long command in the FOREGROUND (Bash timeout 600000).
+`F=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/fg`, `RUN=$F/run-land` (create it). Depth-0 accepted every phase from git.
+Do NOT work in `$HOME/projects/autopilot`, the main checkout. Run every long command in the FOREGROUND (Bash timeout 600000).
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 
 ## 1. Setup and picks
-`git clone -q /home/cookys/projects/autopilot $F/land && cd $F/land && git remote set-url origin "$(git -C /home/cookys/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/fg origin/develop && git config core.hooksPath .githooks && git remote add unit $F/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
+`git clone -q $HOME/projects/autopilot $F/land && cd $F/land && git remote set-url origin "$(git -C $HOME/projects/autopilot remote get-url origin)" && git fetch -q origin && git checkout -q -B release/fg origin/develop && git config core.hooksPath .githooks && git remote add unit $F/clone && git fetch -q unit 'refs/heads/hands/*:refs/remotes/unit/hands/*'`
 
 Cherry-pick in this order, squashing each phase with its repair:
 - P1 `245ffc62` then its repair `b8fc7bac`, squashed;

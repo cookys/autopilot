@@ -5,9 +5,9 @@ writer_pid=572783
 == (2) lock holder
 lock inode=8813764
 proc/locks: 20: FLOCK  ADVISORY  WRITE 572782 fc:00:8813764 0 EOF
-fd-holder pid=572782 cmd=flock -n /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/pro
-fd-holder pid=572783 cmd=node /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/stub-wa
-cmd of writer_pid: node /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/stub-watcher.js spikeproj   ppid=572782 sid= 572782
+fd-holder pid=572782 cmd=flock -n /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/pro
+fd-holder pid=572783 cmd=node /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/stub-wa
+cmd of writer_pid: node /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/stub-watcher.js spikeproj   ppid=572782 sid= 572782
 == (3) second launch while held
 launched wrapper pid 577240
 writer_pid after 2nd launch: 572783
@@ -26,6 +26,6 @@ launched wrapper pid 583009
 new writer_pid=583011 (old 572783)
 lock inode=8813764
 proc/locks: 1: FLOCK  ADVISORY  WRITE 583010 fc:00:8813764 0 EOF
-fd-holder pid=583010 cmd=flock -n /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/pro
-fd-holder pid=583011 cmd=node /tmp/claude-1000/-home-cookys-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/stub-wa
+fd-holder pid=583010 cmd=flock -n /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/pro
+fd-holder pid=583011 cmd=node /tmp/claude-<uid>/-home-<user>-projects-autopilot/74f6f85f-f806-4317-a6c7-5e4417df8093/scratchpad/spike-a/s5/stub-wa
 cleanup flock rc=0

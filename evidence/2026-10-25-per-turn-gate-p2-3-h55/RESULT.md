@@ -1,6 +1,6 @@
 # P2-3-h55 (Haiku 5.5): label PASS
 
-Wrapper `run-p2-batch.js` (sha256 `773ecd3c3449d17e4d4cd2194b3934e66cd3f7e7e8e65f174a930d63debfd859`), manifest `docs/plans/evidence/2026-10-25-per-turn-gate-p2-3-h55/manifest.json`, preregistration `PREREG.md` in this directory (commit `e52f51cb4553bedf287de46abee070a58b265a9c`, 2026-10-25 13:06 Taipei), run directory `/home/cookys/.autopilot/bl0055-p2-3-h55/run`, clone `/home/cookys/.autopilot/bl0055-p2-3-h55/clone`. All times below are Taipei time (UTC+8); `invocation.log` stores UTC.
+Wrapper `run-p2-batch.js` (sha256 `773ecd3c3449d17e4d4cd2194b3934e66cd3f7e7e8e65f174a930d63debfd859`), manifest `docs/plans/evidence/2026-10-25-per-turn-gate-p2-3-h55/manifest.json`, preregistration `PREREG.md` in this directory (commit `e52f51cb4553bedf287de46abee070a58b265a9c`, 2026-10-25 13:06 Taipei), run directory `$HOME/.autopilot/bl0055-p2-3-h55/run`, clone `$HOME/.autopilot/bl0055-p2-3-h55/clone`. All times below are Taipei time (UTC+8); `invocation.log` stores UTC.
 
 Scoring follows `PREREG.md` sections 2 and 3 as written. The scores are computed by `analyze-p2-3-h55.js` (this directory): M1, M2, M3 from the first JSON object of each run's `oracle.log` by two independent methods (JSON parse; text match), both compared with the wrapper's `SCORE` rows (all 60 agree; the script throws and exits non-zero on any mismatch), one-sided Fisher exact tests, and the registered instrument-health counters. No unregistered metric is used.
 
@@ -25,8 +25,8 @@ Spend is recomputed from the 60 `COST` rows of `invocation.log` (run and probe c
 ### Audit (run again for this note)
 
 ```
-cd /home/cookys/.autopilot/bl0055-p2-3-h55/clone
-node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3-h55/manifest.json --run-dir /home/cookys/.autopilot/bl0055-p2-3-h55/run --clone /home/cookys/.autopilot/bl0055-p2-3-h55/clone
+cd $HOME/.autopilot/bl0055-p2-3-h55/clone
+node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3-h55/manifest.json --run-dir $HOME/.autopilot/bl0055-p2-3-h55/run --clone $HOME/.autopilot/bl0055-p2-3-h55/clone
 ```
 
 Output (exit 0):
@@ -184,8 +184,8 @@ No conclusion across the two batches is drawn here; they differ in model and are
 Audit and scoring read the run directory only; nothing there was modified.
 
 ```
-cd /home/cookys/.autopilot/bl0055-p2-3-h55/clone
-node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3-h55/manifest.json --run-dir /home/cookys/.autopilot/bl0055-p2-3-h55/run --clone /home/cookys/.autopilot/bl0055-p2-3-h55/clone
+cd $HOME/.autopilot/bl0055-p2-3-h55/clone
+node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3-h55/manifest.json --run-dir $HOME/.autopilot/bl0055-p2-3-h55/run --clone $HOME/.autopilot/bl0055-p2-3-h55/clone
 node docs/plans/evidence/2026-10-25-per-turn-gate-p2-3-h55/analyze-p2-3-h55.js
 ```
 

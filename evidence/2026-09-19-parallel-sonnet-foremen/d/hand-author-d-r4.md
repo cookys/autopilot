@@ -13,7 +13,7 @@ pre-wrap prompt bytes:
 - `hooks/tests/dispatch-author-result-provenance.test.sh` (1 at base → 2 now)
 - `hooks/tests/dispatch-author-strict-roster.test.sh` (9 at base → 13 now)
 - `hooks/tests/dispatch-author-session-mode.test.sh` (1 at base → 1 now; run it, must not grow)
-The base failing-assertion lists are in `/tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/d/run/base-red/<suite>.txt` (/tmp/claude-1000/-home-cookys-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/d/run is the directory of this file).
+The base failing-assertion lists are in `/tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/d/run/base-red/<suite>.txt` (/tmp/claude-<uid>/-home-<user>-projects-autopilot/38a23a44-ca0a-4350-96bd-315ba7dd269d/scratchpad/par3/d/run is the directory of this file).
 
 ## Product (tests only — NO product code)
 1. Lift the established pattern from `hooks/tests/dispatch-review.test.sh` (`read_prompt_arg`, the marker-extraction

@@ -1,6 +1,6 @@
 # P2-3r (Haiku 4.5 rerun): label U (unusable)
 
-Wrapper `run-p2-batch.js` (sha256 `773ecd3c3449d17e4d4cd2194b3934e66cd3f7e7e8e65f174a930d63debfd859`), manifest `docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r/manifest.json`, run directory `/home/cookys/.autopilot/bl0055-p2-3r/run`, started 2026-10-24T22:34:45Z (2026-10-25 06:34 Taipei time).
+Wrapper `run-p2-batch.js` (sha256 `773ecd3c3449d17e4d4cd2194b3934e66cd3f7e7e8e65f174a930d63debfd859`), manifest `docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r/manifest.json`, run directory `$HOME/.autopilot/bl0055-p2-3r/run`, started 2026-10-24T22:34:45Z (2026-10-25 06:34 Taipei time).
 
 - Label: **U**. The batch is not counted in any verdict. Owner decision d-3acc8c4e: repeat the Haiku 4.5 batch with a new preregistration (`docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r2/`).
 - Stop: `STOP_COST before C-06 arm=C projected=18.6463 cap=18` (exit 5), after 11 runs had started and finished (C 5, ON 6; the next id was the 12th position, C-06). `COMPLETE ON=6/30 C=5/30`.
@@ -27,10 +27,10 @@ Wrapper `run-p2-batch.js` (sha256 `773ecd3c3449d17e4d4cd2194b3934e66cd3f7e7e8e65
 
 ## Audit output
 
-Command, run in `/home/cookys/.autopilot/bl0055-p2-3r/clone` (the run directory was not modified):
+Command, run in `$HOME/.autopilot/bl0055-p2-3r/clone` (the run directory was not modified):
 
 ```
-node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r/manifest.json --run-dir /home/cookys/.autopilot/bl0055-p2-3r/run --clone .
+node evals/orchestration/run-p2-batch.js --audit --manifest docs/plans/evidence/2026-10-25-per-turn-gate-p2-3r/manifest.json --run-dir $HOME/.autopilot/bl0055-p2-3r/run --clone .
 ```
 
 Output (exit 1):

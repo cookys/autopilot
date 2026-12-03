@@ -3,7 +3,7 @@
 Read `w-common.md` (P, isolation, RED-first, mutations, consumer sweep, commit rules), `gate/runs/RESULTS.md` (the l4 (FF4) rows and the DEPTH-0 ADJUDICATION block), `gate/runs/l4f/DRIVING.md`, the previous row `w-row-watchver-foreman.md` and its report `$P/run-w/land/WATCHVER-FOREMAN.md`, and spike `../spike-s10-s11.md` (hook payload order). Work in `$P/land` on `land/v2.37.0` (head 7f14319a = live code; clean). Never touch the main checkout. **Two commits**, in this order. Report `$P/run-w/land/FOREMAN2.md`; outputs under `$P/run-w/land/foreman3-*` (do not overwrite the existing `foreman-*`/`foreman2-*` files).
 
 ## Verify first (quote the source; STOP and report if a premise is false)
-Claude Code 2.1.289 is installed at `/home/cookys/.local/share/claude/versions/2.1.289` (single ELF; `grep -ao` works on it).
+Claude Code 2.1.289 is installed at `$HOME/.local/share/claude/versions/2.1.289` (single ELF; `grep -ao` works on it).
 - `SubagentStart` exists in the hook event list and its schema carries `agent_id` and `agent_type` (depth-0 saw `hook_event_name:R("SubagentStart"),agent_id:o(),agent_type:o()`). Quote it.
 - The base hook input carries `agent_id: optional` ("Subagent id …"). Find out whether a `PermissionRequest` raised INSIDE a subagent actually populates `agent_id` (trace where the PermissionRequest hook input is built and whether the base fields, incl. agent_id, are filled from the subagent's context). If you cannot establish it, use the fallback in commit 2 and say so.
 

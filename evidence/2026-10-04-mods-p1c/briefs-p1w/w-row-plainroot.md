@@ -14,6 +14,6 @@ Owner reversed the MARKER exclusion: a plain session (`level: null`) is also one
 6. **Volume check**: start 5 plain sessions in one fixture repo (temp live dir under /dev/shm, autostart off except where the test drives it) → exactly 5 root scopes; after the window with all markers expired → 0 root live files left.
 
 ## Verify
-Consumers: session-mode*, plain-session-marker, runs-watch*, runs-watch-inputs, runs-watch-sidecars, open-decision tests, dispatch-job-root (W1f), project-key, live-pointer, mod suite (`claude plugin test` on a wrapper under `$P/run-w/plainroot/`, tsc), L1, checks, codex sync. Long hetero suites only if dispatch-hetero.sh changes. Every manual probe: XDG_RUNTIME_DIR and AUTOPILOT_LIVE_DIR under /dev/shm, AUTOPILOT_RUNS_WATCH_AUTOSTART=0, and confirm `/run/user/1000/autopilot/runs` unchanged.
+Consumers: session-mode*, plain-session-marker, runs-watch*, runs-watch-inputs, runs-watch-sidecars, open-decision tests, dispatch-job-root (W1f), project-key, live-pointer, mod suite (`claude plugin test` on a wrapper under `$P/run-w/plainroot/`, tsc), L1, checks, codex sync. Long hetero suites only if dispatch-hetero.sh changes. Every manual probe: XDG_RUNTIME_DIR and AUTOPILOT_LIVE_DIR under /dev/shm, AUTOPILOT_RUNS_WATCH_AUTOSTART=0, and confirm `/run/user/<uid>/autopilot/runs` unchanged.
 
 One commit `feat(session-mode): plain sessions get a job root; watcher drops idle root scopes (mods P1W PLAINROOT)`. Report `$P/run-w/plainroot/REPORT.md`.

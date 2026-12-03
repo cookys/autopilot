@@ -10,7 +10,7 @@ trap 'rm -rf "$FIX"' EXIT
 
 mkdir -p "$FIX/.claude"
 git -C "$FIX" init -q
-git -C "$FIX" config user.email r@e.invalid; git -C "$FIX" config user.name r
+git -C "$FIX" config user.email <email>; git -C "$FIX" config user.name r
 printf "## Mode\nmode: warn\n\n## Test Paths\n- '**/*.test.sh'\n" > "$FIX/.claude/test-integrity-config.md"
 git -C "$FIX" add -A; git -C "$FIX" commit -qm base
 

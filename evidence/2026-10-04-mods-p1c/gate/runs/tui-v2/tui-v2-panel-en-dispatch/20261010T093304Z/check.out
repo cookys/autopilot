@@ -1,4 +1,4 @@
-capture /home/cookys/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/tui-v2/tui-v2-panel-en-dispatch/20261010T093304Z  cell=tui-v2-panel-en-dispatch
+capture $HOME/projects/autopilot/docs/plans/evidence/2026-10-04-mods-p1c/gate/runs/tui-v2/tui-v2-panel-en-dispatch/20261010T093304Z  cell=tui-v2-panel-en-dispatch
 surface: band
 width: bodyColumns=114 [docked pane: transcript column 119 cells (border │ at cell 119 on 43 rows of pane.txt) - 5]
 band: ● Running │ ▰▱▱ │ $▰▰▰ │ ⚑1 │ ⓘ

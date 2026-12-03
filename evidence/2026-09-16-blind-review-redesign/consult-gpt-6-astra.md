@@ -73,12 +73,12 @@ Depth-0 still executes verification and substantiates findings before applying u
 
 | Module | Change |
 |---|---|
-| [src/runners/review.js](/home/cookys/projects/autopilot/src/runners/review.js) | Replace scratch-cwd blinding with bundle/profile launch; fresh sessions, private outputs, timeout and cleanup parity. |
-| [scripts/dispatch-review.sh](/home/cookys/projects/autopilot/scripts/dispatch-review.sh) | Replace the runner-name blind gate with shared profile validation and enforced launch; preserve raw transport output. |
-| [src/engine/final-panel-qualification.js](/home/cookys/projects/autopilot/src/engine/final-panel-qualification.js) | Separate model qualification from runner/profile isolation capability. |
-| [src/engine/campaign-intake.js](/home/cookys/projects/autopilot/src/engine/campaign-intake.js) | Validate and seal the complete executable roster before spending. |
+| [src/runners/review.js]($HOME/projects/autopilot/src/runners/review.js) | Replace scratch-cwd blinding with bundle/profile launch; fresh sessions, private outputs, timeout and cleanup parity. |
+| [scripts/dispatch-review.sh]($HOME/projects/autopilot/scripts/dispatch-review.sh) | Replace the runner-name blind gate with shared profile validation and enforced launch; preserve raw transport output. |
+| [src/engine/final-panel-qualification.js]($HOME/projects/autopilot/src/engine/final-panel-qualification.js) | Separate model qualification from runner/profile isolation capability. |
+| [src/engine/campaign-intake.js]($HOME/projects/autopilot/src/engine/campaign-intake.js) | Validate and seal the complete executable roster before spending. |
 | `scripts/resolve-review-loop.sh`, `src/engine/resolve-review-loop.js` | Resolve profile defaults, validate configuration, and expose actionable diagnostics using the shared policy. |
-| [src/engine/autopilot-engine.js](/home/cookys/projects/autopilot/src/engine/autopilot-engine.js) | Prepare one bundle; make `performFinalPanel` invoke the concurrent supervisor; aggregate in stable seat order. Namespace finding IDs by seat to prevent unrelated duplicate IDs from conflicting. |
+| [src/engine/autopilot-engine.js]($HOME/projects/autopilot/src/engine/autopilot-engine.js) | Prepare one bundle; make `performFinalPanel` invoke the concurrent supervisor; aggregate in stable seat order. Namespace finding IDs by seat to prevent unrelated duplicate IDs from conflicting. |
 | `src/engine/campaign-composition.js`, `src/engine/campaign-verification.js` | Make one panel satisfy both review obligations and one controller execution satisfy both verification obligations; preserve repair, resume, invalidation, and budget semantics. |
 
 Add small bundle and isolation-launcher modules. Update closed schemas, configuration templates, blind-dispatch documentation, and generated Codex mirrors through the existing generator. Record profile and input identity in existing receipts; introduce no separate attestation infrastructure.

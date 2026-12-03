@@ -434,7 +434,7 @@ downstream gate with an explicit terminal receipt; it does not silently change a
   `5fa5c74e7fc71697bcafd010373cc7ec9d12d874a3a204d8581fa3ed95c53d12`, rubric
   `851531ee781e01ce59456eaed1eec8a557f7ee4edc09bb8f189a5dd1358da560`, and manifest
   `0b0e4be04999232bcccbc728c80b579efe20c7e82539c851c96245f8ed20c331`. The controller artifact at
-  `/home/cookys/.autopilot/plan-review/86c6fe1a48cd998176137a2e3f982dd1884c66de67ccb0bf13461f79ba84801e/generation-01.json`
+  `$HOME/.autopilot/plan-review/86c6fe1a48cd998176137a2e3f982dd1884c66de67ccb0bf13461f79ba84801e/generation-01.json`
   is terminal `CONDITIONAL` with policy `required_seat_transport_exhausted`,
   `semantic_verdict:null`, `repair_authorized:false`, and `next_generation:null`. Both Codex
   transports succeeded but returned parser-invalid findings envelopes; Gemini transport/parser
@@ -448,7 +448,7 @@ downstream gate with an explicit terminal receipt; it does not silently change a
   `6bd4bf5c3857928e3d0c806d0e5f535211bc7202b8540bb20130b68bfaa631de`, rubric
   `c5e0228093da7f0cb39fea4e7e132ac8aeb246b49dcfabe21798e9daac34df51`, and manifest
   `a3368b3db19ef1a88849d72faa3198c2ba5519c2fe9ba17e95bafc94a392b10b`. The controller artifact is
-  `/home/cookys/.autopilot/plan-review/600fa0d7e15caa3cc8c738fdd62e429da596742c2824f8f07ddb09dab7877bc9/generation-01.json`.
+  `$HOME/.autopilot/plan-review/600fa0d7e15caa3cc8c738fdd62e429da596742c2824f8f07ddb09dab7877bc9/generation-01.json`.
   Both required Codex attempts ran from the canonical worktree in read-only mode and reached the
   controller's default five-minute seat timeout: exit 3, zero stdout/last-message, raw stderr only
   prompt/runtime chrome, and no private raw reference. Gemini parsed semantic `READY` with empty
@@ -461,7 +461,7 @@ downstream gate with an explicit terminal receipt; it does not silently change a
   `platform-capability-trigger-activation-2026-08-04-r4`, session
   `platform-trigger-activation-r4-g1`, and session key
   `9d76ee510ba046bd6aab6484cfb193b5e376afcfe689490d1c484ff063363bab`. The immutable controller
-  artifact at `/home/cookys/.autopilot/plan-review/9d76ee510ba046bd6aab6484cfb193b5e376afcfe689490d1c484ff063363bab/generation-01.json`
+  artifact at `$HOME/.autopilot/plan-review/9d76ee510ba046bd6aab6484cfb193b5e376afcfe689490d1c484ff063363bab/generation-01.json`
   has SHA-256 `805b805d5bd4fe5d150ed079d42e0319bde3fe23a46fe3c9d3f170888d40486d`:
   Sol returned semantic `CONDITIONAL`, Gemini returned semantic `READY`, and R8 fingerprint
   `e9f817092f3b54635588d1c76aca049615ff918c5ef4e3c4e5f373d951c88645` is the sole blocker.

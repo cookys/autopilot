@@ -7,8 +7,8 @@
   "mission_campaign_id": "campaign-v2-2537732bc062d7438729bc410f5e049db651843ecca04b5ba3dbbd3f8e19719f",
   "graph_node_id": "final-panel-pins-2026-09-15",
   "graph_attempt": 1,
-  "contract_path": "/home/cookys/projects/autopilot/.git/autopilot/mission/artifacts/2ee60fd0ace961ce9721bdaf968d91f7564e6ac801c889df8ab94ced613d77d4/final-panel-pins-2026-09-15/attempt-1/campaign.json",
-  "seal_path": "/home/cookys/projects/autopilot/.git/autopilot/mission/artifacts/2ee60fd0ace961ce9721bdaf968d91f7564e6ac801c889df8ab94ced613d77d4/final-panel-pins-2026-09-15/attempt-1/campaign.seal.json",
+  "contract_path": "$HOME/projects/autopilot/.git/autopilot/mission/artifacts/2ee60fd0ace961ce9721bdaf968d91f7564e6ac801c889df8ab94ced613d77d4/final-panel-pins-2026-09-15/attempt-1/campaign.json",
+  "seal_path": "$HOME/projects/autopilot/.git/autopilot/mission/artifacts/2ee60fd0ace961ce9721bdaf968d91f7564e6ac801c889df8ab94ced613d77d4/final-panel-pins-2026-09-15/attempt-1/campaign.seal.json",
   "branch": "mission/2ee60fd0ace9/final-panel-pins-2026-09-15-a1",
   "base_sha": "afe55e6a4ff5b3315a4175dc7eb1bee56d49f2b8",
   "state_hash": "b12b4a20a56579a5a9f44a483466ce0f852c0ceccd0e2c71a4d0a5636b037d34"

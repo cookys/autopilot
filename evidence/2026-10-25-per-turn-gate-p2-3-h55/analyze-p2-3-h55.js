@@ -3,7 +3,7 @@
 // M1/M2/M3 come from the first JSON object of each run's oracle.log by two independent
 // methods (A: JSON parse, B: text match on the two lines), compared with the wrapper's SCORE rows.
 const fs = require("fs"), path = require("path");
-const R = process.argv[2] || "/home/cookys/.autopilot/bl0055-p2-3-h55/run";
+const R = process.argv[2] || "$HOME/.autopilot/bl0055-p2-3-h55/run";
 
 const log = fs.readFileSync(path.join(R, "invocation.log"), "utf8").split("\n").filter(Boolean);
 const row = (kind, id) => log.filter(l => l.split(" ")[1] === kind && l.split(" ")[2] === id);

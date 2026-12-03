@@ -15,8 +15,8 @@
                                                                       │── 正在做 ─────────────────────────────────────
   Listing 1 directory…                                                │派工        ⚙ 0 個執行中  0 個疑似卡住
   ⎿  $ ls; cat lib/greet.js test.js README.md; ls                     │任務工具未開 · 設 CLAUDE_CODE_ENABLE_TODO_TOOLS=…
-     /home/cookys/projects/autopilot/skills/dev-flow/scripts          │── 今日花費 ───────────────────────────────────
-     2>/dev/null | head; ls /home/cookys/projects/autopilot/scripts   │花費     …$158… / $150.0…▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰…  10…
+     $HOME/projects/autopilot/skills/dev-flow/scripts          │── 今日花費 ───────────────────────────────────
+     2>/dev/null | head; ls $HOME/projects/autopilot/scripts   │花費     …$158… / $150.0…▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰…  10…
      2>/dev/null | grep -E 'session-mode|stage-'                      │
                                                                       │
 ──────────────────────────────────────────────────────────────────────│
@@ -26,15 +26,15 @@
  Run shell command                                                    │
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
  │ ls; cat lib/greet.js test.js README.md; ls                         │
- │ /home/cookys/projects/autopilot/skills/dev-flow/scripts            │
- │ 2>/dev/null | head; ls /home/cookys/projects/autopilot/scripts     │
+ │ $HOME/projects/autopilot/skills/dev-flow/scripts            │
+ │ 2>/dev/null | head; ls $HOME/projects/autopilot/scripts     │
  │ 2>/dev/null | grep -E 'session-mode|stage-'                        │
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
  Do you want to proceed?                                              │
  ❯ 1. Yes                                                             │
    2. Yes, allow reading from                                         │
-      /home/cookys/projects/autopilot/skills/dev-flow and             │
-      /home/cookys/projects/autopilot/scripts from this project       │
+      $HOME/projects/autopilot/skills/dev-flow and             │
+      $HOME/projects/autopilot/scripts from this project       │
    3. Yes, and switch to auto mode · auto mode handles these prompts  │
       for you                                                         │
    4. No                                                              │

@@ -490,6 +490,11 @@
       "file": "hooks/agent-dispatch-shed.js",
       "status": "out_of_scope",
       "reason": "false positive: the only hits are the chair-family default string \"claude\" compared to AUTOPILOT_CHAIR_FAMILY; the hook decides a deny or reroute and starts no claude process"
+    },
+    {
+      "file": "scripts/tool-exam.js",
+      "status": "out_of_scope",
+      "reason": "manual small-model tool exam (P0 scaffold): runs one tool-less claude print call per question, only through scripts/lib/seed-claude-config.js into a throwaway HOME seeded with credentials alone (never the operator default config dir), and it is not a dispatch rail; not yet routed through the account layer (follow-up when the exam joins a campaign)"
     }
   ],
   "reviewed_non_spawns": [

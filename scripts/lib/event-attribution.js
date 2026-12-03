@@ -12,6 +12,7 @@
 //   member      (cost.turn only, additive) the fleet seat address ns/courier/member of the session that spent it; null when unknown
 //               (never guessed): env FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS / FLEET_MEMBER when address-shaped, else a cached
 //               `fleet whoami --session` answer.
+//   fleet_task  for a top-level seat session with no rail env: the seat's own open task with the latest progress (seatTaskFor).
 // API: fleetTask(v) laneSlug(v) runIdOf(v) poolFor({runner,endpoint,env}) fromEnv(env) memberAddress(v) memberFor({env,sessionId,whoami,cacheFile})
 // CLI: node event-attribution.js pool --runner R [--endpoint E]   -> prints a JSON string or null (always exit 0)
 // Node >= 20.10, built-ins only.
@@ -56,6 +57,40 @@ function memberFor({ env, sessionId, whoami, cacheFile } = {}) {
     try { cache[sid] = addr; fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch (_) { /* cache is an optimisation */ }
   }
   return addr;
+}
+
+// A top-level seat session has no dispatch-rail env, so its fleet_task is the seat's own open task (state running / waiting,
+// assignee == member) with the latest last_progress_at. `list() -> task rows | null` is `fleet tasks --mine --json`; the answer
+// is cached per session for 120 s (a Stop hook fires every turn). Anything unreadable gives null.
+const OPEN_STATES = new Set(['running', 'waiting', 'queued']);
+function seatTaskFor({ member, sessionId, list, cacheFile, now = Date.now() } = {}) {
+  const sid = String(sessionId || '').trim();
+  if (!member || !sid) return null;
+  let cache = {};
+  try {
+    if (cacheFile && fs.existsSync(cacheFile)) {
+      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cache = parsed;
+    }
+  } catch (_) { cache = {}; }
+  const hit = cache[sid];
+  if (hit && now - hit.at < 120000) return fleetTask(hit.task);
+  let task = null;
+  let answered = false;
+  try {
+    const rows = list ? list() : null;
+    if (Array.isArray(rows)) {
+      answered = true;
+      const mine = rows.filter((t) => t && OPEN_STATES.has(t.state) && memberAddress(t.assignee_addr) === member && fleetTask(t.task_id));
+      mine.sort((a, b) => String(b.last_progress_at || '').localeCompare(String(a.last_progress_at || '')));
+      task = mine.length ? mine[0].task_id : null;
+    }
+  } catch (_) { task = null; }
+  if (!answered) return hit ? fleetTask(hit.task) : null; // fleet down: the stale answer beats nothing
+  if (cacheFile) {
+    try { cache[sid] = { at: now, task }; fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch (_) { /* optimisation only */ }
+  }
+  return task;
 }
 
 function noncqKey(runner, endpoint) {
@@ -108,4 +143,4 @@ if (require.main === module) {
   process.stdout.write(out);
 }
 
-module.exports = { fleetTask, laneSlug, runIdOf, poolFor, fromEnv, memberAddress, memberFor, ULID_RE };
+module.exports = { fleetTask, laneSlug, runIdOf, poolFor, fromEnv, memberAddress, memberFor, seatTaskFor, ULID_RE };

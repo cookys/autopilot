@@ -162,12 +162,26 @@ function testMutant() {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
+// Backlog digestion: the courier's [fill] block on the wake brief (scripts/lib/fill-block.js). While a fresh block
+// with fill: lines is in the session transcript the ceiling is the number of listed startable tasks; braked,
+// stale, absent or line-less blocks return null and the configured limits stay. Fails open to null.
+function fillCeiling(payload) {
+  try {
+    if (!payload || typeof payload.transcript_path !== 'string' || !payload.transcript_path) return null;
+    const { latestFromTranscript, ceilingOf } = require('../scripts/lib/fill-block.js');
+    return ceilingOf(latestFromTranscript(payload.transcript_path, { now: nowMs() }));
+  } catch {
+    return null;
+  }
+}
+
 // One extra sentence, or '' when the advisory is off, under threshold, or the reader fails open.
 function advisorySuffix(payload) {
   const mutant = testMutant();
   const { knobOff, liveBase } = require('./live-session-lib.js');
   if (knobOff('AUTOPILOT_AGENT_ACTIVITY') && mutant !== 'activity_off_silent') return '';
-  const max = loadConfig().concurrent_advise_max;
+  const fillMax = fillCeiling(payload);
+  const max = fillMax !== null ? fillMax : loadConfig().concurrent_advise_max;
   if (max === 0 && mutant !== 'knob_zero_silent') return '';
   const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
   const { scanRunningAdvisory } = require('../scripts/lib/workflow-snapshot.js');
@@ -179,6 +193,7 @@ function advisorySuffix(payload) {
   if (!scan || !(scan.count >= threshold)) return '';
   if (scan.partial) return `at least ${scan.count} appear running (scan truncated)`;
   const shown = max === 0 ? DEFAULTS.concurrent_advise_max : max;
+  if (fillMax !== null) return `${scan.count} subagents appear running (advisory threshold ${shown}; [fill] 單池有 ${fillMax} 條可開工，上限＝清單條數)`;
   return `${scan.count} subagents appear running (advisory threshold ${shown}; 有積單：維持 8 條)`;
 }
 
@@ -793,7 +808,7 @@ function run(payload) {
   }
 
   const hits = [];
-  if (lane && !reviewer && c.laneDispatches >= cfg.lane_dispatch_max) {
+  if (lane && !reviewer && c.laneDispatches >= cfg.lane_dispatch_max && fillCeiling(payload) === null) {
     hits.push({ id: 'lane_dispatch_max', scope: lane, actual: c.laneDispatches, limit: cfg.lane_dispatch_max, text: `lane '${lane}' already has ${c.laneDispatches} dispatches (lane_dispatch_max ${cfg.lane_dispatch_max})` });
   }
   if (lane && c.laneTurns >= cfg.lane_turns_max) {

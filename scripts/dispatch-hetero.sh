@@ -26,6 +26,10 @@
 #       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
 #                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
 #                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
+#       [--fill-file <file>]                  # wake-brief text carrying the courier [fill] block.
+#                                             #   With no --fleet-task, no env task and no
+#                                             #   Fleet-Task line in the brief, the oldest listed task nobody claimed
+#                                             #   yet becomes the Fleet-Task (scripts/lib/fill-block.js claim).
 #       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
 #       [--model <id>]                        # no built-in model. An implementer call with no --runner,
 #                                             # and no pace selection or strict-contract pin, uses runner local
@@ -598,6 +602,7 @@ PROVIDER_SESSION_REUSED=0
 WORKTREE_REUSED=0
 BRANCH=""
 PROMPT_FILE=""
+FILL_FILE_ARG=""    # --fill-file; wake-brief text with the [fill] block
 CONTINUATION_CHECKPOINT=""
 CONTINUATION_DURABLE=""
 CAMPAIGN_CONTRACT_FILE=""
@@ -3265,6 +3270,7 @@ while [ $# -gt 0 ]; do
         || die_precondition "--fleet-task requires a 26-character ULID"
       FLEET_TASK_ARG="$2"; shift 2 ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
+    --fill-file) FILL_FILE_ARG="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
     --scratch) SCRATCH=1; shift ;;
     --scaffold-tier) SCAFFOLD_TIER_ARG="${2:-}"; shift 2 ;;
@@ -3783,6 +3789,13 @@ esac
 [ -n "$PROMPT_FILE" ] || die_precondition "--prompt-file is required"
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
+# [fill] list (backlog digestion): no explicit task anywhere -> take the next listed, unclaimed one.
+_fill_file="${FILL_FILE_ARG:-}"
+if [ -n "$_fill_file" ] && [ -r "$_fill_file" ] && [ -z "${FLEET_TASK_ARG:-}" ] && [ -z "${AUTOPILOT_FLEET_TASK:-}" ] \
+    && [ -z "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] && ! grep -Eq '^[[:space:]]*Fleet-Task:' "$PROMPT_FILE"; then
+  FLEET_TASK_ARG="$(node "$SELF_DIR/lib/fill-block.js" claim "$_fill_file" 2>/dev/null || true)"
+fi
+unset _fill_file
 HETERO_FLEET_TASK_ID="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent \
   ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
   --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"

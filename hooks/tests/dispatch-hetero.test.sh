@@ -854,6 +854,26 @@ assert_eq "" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueon
 assert_eq "1" "$(wc -l < "$CODEX_ISOLATION_LOG" | tr -d ' ')" \
   "managed Codex implementer runs exactly once through an isolated child CODEX_HOME"
 
+# 5f3. --fill-file: no explicit task anywhere -> the oldest listed, unclaimed task becomes the Fleet-Task; a second
+# dispatch takes the next one (negative control: no --fill-file leaves the trailer empty, see 5f2 above).
+FILL_F1="01M8YECCBY1D3TY3K26JRCZN6H"
+FILL_F2="01M8Y8GKCFXJHMBFXR7V7QAZR3"
+printf 'wake\n[fill] seat=autopilot--claude startable=2 pool_reading=ok five_hour_pct=10\nfill: %s one\nfill: %s two\n' "$FILL_F1" "$FILL_F2" > "$TEST_TMP/fill-brief.txt"
+for pair in "feat/codex-fill-a:$FILL_F1" "feat/codex-fill-b:$FILL_F2"; do
+  FILL_BR="${pair%%:*}"; FILL_WANT="${pair##*:}"
+  OUT="$( (
+    cd "$SBX"
+    env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_PARENT_RUN_ID="wrapper-fill-$FILL_WANT" \
+      CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
+      CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-fill.log" CODEX_THREAD_ID=controller-thread \
+      PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --fill-file "$TEST_TMP/fill-brief.txt" \
+      --codex-bin "$STUB_CODEX_NOTES" \
+      --branch "$FILL_BR" --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+  ) 2>&1 )"; EXIT=$?
+  assert_eq "0" "$EXIT" "fill-file dispatch $FILL_BR exit code"
+  assert_eq "$FILL_WANT" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueonly)' "$FILL_BR")" "fill-file dispatch $FILL_BR takes the next listed task"
+done
+
 # 5g. wrapper-commit identity fallback covers author-only environments too.
 # `git commit` needs both author and committer identity; an author env alone is
 # not enough when HOME has no git config.

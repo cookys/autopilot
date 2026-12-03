@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0559 -->
+<!-- next-id: BL-0560 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2780,3 +2780,20 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: L
 - **Source**: fleet 01M8WN9QQ4YK9R2PT3BQP1YXPE；PM 01M8X2GZ8KC8WVSZH02RCA9EMF（dispatch-hetero 一支）
 - **Pointer**: none
+
+### 讀回守門仍誤擋只載入雜湊模組的行內指令
+- **Id**: BL-0559
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: 2026-12-03 01M8X6M9509ZEEBB18TE06HZZF
+- **Reply**: none
+- **Problem**: 行內指令只載入雜湊模組，並把讀回腳本名稱當一般參數再轉出結果時，讀回守門仍會誤擋。
+- **Impact**: 無害的指令被擋，需改寫指令才能繼續；只多擋，不會漏放。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: PM 上限裁定 01M8X6M9509ZEEBB18TE06HZZF
+- **Pointer**: none
+- **Context**: 重現：(1) node -e 'require("crypto").randomUUID()' scripts/pm-task-readback.js > /tmp/out (2) node -e 'const c=require("node:crypto");console.log(c.randomUUID(),process.argv[1])' scripts/pm-task-readback.js | cat

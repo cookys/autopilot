@@ -286,6 +286,26 @@ test('a fully commented shell source line is ignored', () => {
   assert.ok(fs.existsSync(path.join(target, 'skills/a/commented.sh')));
 });
 
+test('a line comment inside a template interpolation ends at CR, U+2028 and U+2029', () => {
+  const cases = [
+    ['cr.js', '\r'],
+    ['ls.js', '\u2028'],
+    ['ps.js', '\u2029'],
+  ];
+  for (const [name, eol] of cases) {
+    const { root, repo } = fixture();
+    commitExtra(repo, {
+      'skills/a/a.test.js': 'x',
+      [`skills/a/${name}`]: 'const s = `${ 1 // c' + eol + " + require('./a.test.js') }`;\n",
+    });
+    const target = path.join(root, 'out');
+    const r = run([target, '--write', '--repo', repo]);
+    assert.equal(r.code, 1, name + '\n' + r.out + r.err);
+    assert.match(r.err, new RegExp(`skills/a/${name.replace(/\./g, '\\.')} -> skills/a/a\\.test\\.js`));
+    assert.ok(!fs.existsSync(target), name);
+  }
+});
+
 test('a require inside a template interpolation aborts, including nested braces and templates', () => {
   const { root, repo } = fixture();
   commitExtra(repo, {

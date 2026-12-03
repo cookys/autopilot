@@ -219,8 +219,15 @@ function maskJs(text) {
     while (i < n) {
       const c = text[i];
       if (c === '/' && text[i + 1] === '/') {
-        const nl = text.indexOf('\n', i);
-        i = nl < 0 ? n : nl;
+        // ECMAScript LineTerminator: LF, CR, U+2028, U+2029. Stopping only at LF
+        // swallows the code after a CR/LS/PS (including inside ${}).
+        let j = i + 2;
+        while (j < n) {
+          const d = text[j];
+          if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') break;
+          j++;
+        }
+        i = j;
         out += ' ';
         continue;
       }

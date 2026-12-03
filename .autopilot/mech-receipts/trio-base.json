@@ -1,4 +1,4 @@
 {
-  "plan_sha256": "265c5bfa5d74ae1c18024a5d1983d3c8dd53322c116c9dbb7520fdb2bf31f4e3",
-  "note": "Plan base 6d086e3e29820db868ec64dc192330c42cdf86c4 (A == B, no later plan edit); no trio plan review. PM ruling 01M8YC5KGA7TC2SKYHJ1R0R96V: single-seat sonnet PASS counts as implements"
+  "plan_sha256": "15ff92a1e456f12ac980605864f454c7f96d3d9714ba5da0e1d831f290ae40e4",
+  "note": "Plan base 0cba20ccb0fb66e61085268ebbee386b7b5598da (A == B, no later plan edit); no trio plan review. PM ruling 01M8YC5KGA7TC2SKYHJ1R0R96V: single-seat sonnet PASS counts as implements"
 }

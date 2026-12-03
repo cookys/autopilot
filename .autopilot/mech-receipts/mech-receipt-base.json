@@ -1,6 +1,6 @@
 {
-  "plan": "autopilot:project/plans/2026-12-04-g6-leak-gates.md@6d086e3e29820db868ec64dc192330c42cdf86c4#base",
-  "plan_base_sha": "6d086e3e29820db868ec64dc192330c42cdf86c4",
+  "plan": "autopilot:project/plans/2026-12-04-g6-leak-gates.md@0cba20ccb0fb66e61085268ebbee386b7b5598da#base",
+  "plan_base_sha": "0cba20ccb0fb66e61085268ebbee386b7b5598da",
   "trio_artifact": "trio-base.json",
   "pm_ruling": "01M8YC5KGA7TC2SKYHJ1R0R96V",
   "note": "PM ruling 01M8YC5KGA7TC2SKYHJ1R0R96V: single-seat sonnet PASS counts as implements",

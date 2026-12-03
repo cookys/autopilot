@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0563 -->
+<!-- next-id: BL-0566 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -60,38 +60,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PEER-REPORTED PM 2026-11-20
-- **Pointer**: none
-
-### dispatch-hetero 的測試缺少哨兵 PATH，失誤時可能叫起真的 CLI
-- **Id**: BL-0476
-- **Status**: open
-- **Since**: 2026-11-20
-- **Origin**: peer
-- **Reporter**: autopilot
-- **Report**: n/a
-- **Reply**: none
-- **Problem**: dispatch-hetero 的測試缺少哨兵 PATH，失誤時可能會叫起真的 CLI。
-- **Impact**: dispatch-hetero 測試失敗時可能因 PATH 未隔離而產生真實外部呼叫與額外費用。
-- **Trigger**: 下次修改 dispatch-hetero 測試套件並補上哨兵 PATH 時處理
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PEER-REPORTED autopilot 2026-11-20
-- **Pointer**: none
-
-### gitconfig 圍堵把 ops 合法改的 core.sshCommand 還原掉
-- **Id**: BL-0479
-- **Status**: open
-- **Since**: 2026-11-20
-- **Origin**: peer
-- **Reporter**: twgameproject
-- **Report**: 01M7T72M
-- **Reply**: 2026-11-30 develop-d267be97c
-- **Problem**: gitconfig 圍堵把 ops 合法修改的 core.sshCommand 還原掉，建議告警並列出 restored_keys 且加上鎖檔。
-- **Impact**: ops 在 gitconfig 合法設定的 core.sshCommand 會被靜默還原，導致遠端操作失敗。
-- **Trigger**: 下次修改 gitconfig 圍堵並為 core.sshCommand 加上 restored_keys 告警時處理
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PEER-REPORTED twgameproject 2026-11-20
 - **Pointer**: none
 
 ### 三支測試套件只在負載下紅，單獨跑綠
@@ -1076,22 +1044,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 2026-11-04/05 (approved)
 - **Pointer**: project/backlog/mods-run-tests-full-suite.md
 
-### rrint1 審查留下的後續小項
-- **Id**: BL-0394
-- **Status**: open
-- **Since**: 2026-11-05
-- **Origin**: peer
-- **Reporter**: review seats（hetero-review rrint1 g1）
-- **Report**: rrint1 g1 review, 2026-11-05
-- **Reply**: none
-- **Problem**: 審查迴圈有幾個小缺口：Range 的值大小寫不一致會被當成無法辨識、單獨的 --expect-range 被默默忽略、重新定稿路徑不提醒未解決項，另有兩個測試不夠嚴。
-- **Impact**: 都是小缺口，不修不會壞，但審查範圍檢查偶爾會誤判或漏報。
-- **Trigger**: 下次改 hetero-review-loop.js 時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: rrint1 g1 deferred Suggestions
-- **Pointer**: project/backlog/rrint1-review-follow-ups.md
-
 ### 主 checkout 的 hooksPath 指進工作線目錄，會蓋掉全域實驗室鉤子
 - **Id**: BL-0395
 - **Status**: open
@@ -1307,22 +1259,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM fleet 01M6FJW5Z8Q6N76XPQ05HKJAQN
 - **Pointer**: project/backlog/g39-no-hosted-ci.md
 
-### G25：角色套件實驗併入 rolekit 計畫後關掉
-- **Id**: BL-0409
-- **Status**: open
-- **Since**: 2026-11-06
-- **Origin**: peer
-- **Reporter**: PM（pm--claude）
-- **Report**: 01M6FAH6W29MQH5ATPC8E080MK
-- **Reply**: none
-- **Problem**: 角色套件實驗的內容要併進 rolekit 計畫的附錄，併完這一條就關掉。附錄由 rolekit lane 寫，這裡只記處置。
-- **Impact**: 不記的話，實驗內容散在兩處，容易漏。
-- **Trigger**: rolekit lane 寫完附錄
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: PM fleet 01M6FAH6W29MQH5ATPC8E080MK
-- **Pointer**: project/backlog/g25-role-bundle-into-rolekit.md
-
 ### 受影響套件漏掉被改審查腳本自己的套件與新的計畫路徑測試
 - **Id**: BL-0410
 - **Status**: open
@@ -1451,20 +1387,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: operator via PM 01M787BF, 2026-11-13
 - **Pointer**: none
 - **Context**: Acceptance: warn when the final reply lists more than 2 decision-card ids (d- plus 8 hex) neither opened nor closed this turn. Negative control: a reply listing 3 untouched ids warns; one that opens or closes them does not.
-
-### develop 上審查派工測試有一則案例仍失敗
-- **Id**: BL-0437
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 主線單獨重跑審查派工測試，一百六十六則通過、一則失敗。失敗案例是相容封包層的執行器走到替身程式。
-- **Impact**: 主線已有這一則紅燈，之後的合併無法單靠這支測試判斷是不是新壞掉。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane，menucard 合併（PM 01M78BH1 要求列為可開工）
-- **Pointer**: none
-- **Context**: 166 passed, 1 failed. Case: anthropic-compatible: packet-tier runner reached the stub binary (rc=99 signature). Standalone on develop 9d3c5bd5e. hooks/tests/dispatch-review-b.test.sh.
 
 ### agy 實作回合被預設列印逾時切斷
 - **Id**: BL-0438
@@ -1619,47 +1541,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane（PM 01M7A0JM）
 - **Pointer**: none
 - **Context**: LookTarget type in mods/viewer/show.ts and mods/live/model.ts; cleaning in model.ts parseLookTarget and src/status/decision-input.js cleanLookTarget.
-
-### pace-select emits reviewer_exclude for every role instead of implementer only
-- **Id**: BL-0453
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 配速選擇對每一個角色都發出審查排除條件，而不是只對實作角色發。
-- **Impact**: 非實作角色被多餘的排除條件綁住，選出的配置不符預期。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: scripts/pace-select.js emits reviewer_exclude for every role; restrict to implementer.
-
-### pace-select lacks a test that --exclude removes a key from the priority walk
-- **Id**: BL-0454
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 配速選擇缺少一個測試，證明排除參數會把對應的鍵從優先序走訪中移除。
-- **Impact**: 排除與優先序的互動壞掉時，測試抓不到。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: Add a test that --exclude removes a key from the priority walk in scripts/pace-select.js.
-
-### manifest endpoint field is null in dispatch manifests
-- **Id**: BL-0455
-- **Status**: open
-- **Since**: 2026-11-14
-- **Origin**: self
-- **Problem**: dispatch manifest 在用 --endpoint 跑的派工裡把 endpoint 欄位記成 null。
-- **Impact**: capacity 無法把非 Claude 池的用量算到對應來源。
-- **Trigger**: next touch of dispatch manifest writing, or when capacity needs non-Claude pool attribution
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-15
-- **Pointer**: none
 
 ### develop 第二批套件在基準點就已經是紅的
 - **Id**: BL-0457
@@ -2196,19 +2077,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: tip-verify 呼叫 scripts/affected-suites.js --run；基線另有 12 套紅
 
-### 基線有十二套測試套件紅，根因未查
-- **Id**: BL-0509
-- **Status**: open
-- **Since**: 2026-11-23
-- **Origin**: self
-- **Problem**: develop 基線一直有十二套測試套件失敗，沒人查過根因，每次合併都要拿基線差集比對，容易誤判。
-- **Impact**: 新紅會被當成舊紅放過，合併審查多一道人工比對
-- **Trigger**: 任何一次要判斷新紅或舊紅時
-- **Trigger-Type**: event
-- **Effort**: M
-- **Source**: autopilot--claude 2026-11-24 對帳
-- **Pointer**: none
-
 ### 派工時不可叫沙箱引擎先抓遠端更新
 - **Id**: BL-0510
 - **Status**: open
@@ -2273,110 +2141,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: 單 01M7XY35R2 第二次驗證結論
 - **Pointer**: none
-
-### 不做：PM 席拆成雙席（L6），11-29 目標日取消
-- **Id**: BL-0515
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: 有人提議把 PM 席拆成兩個 Opus 席來降成本。三家評審都選維持單席。
-- **Impact**: 雙席兩席合計只省約 3–11%，先做單席改良後邊際約 2%，還多出接線與交接成本。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
-
-### 不做：常駐接線生，也不再評 Sonnet 前台
-- **Id**: BL-0516
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: 有人提議加常駐接線生或把前台換成 Sonnet 來省額度。
-- **Impact**: 三家評審認為收益不抵接線與品質風險，額度主因在別處（池漂移、整回合喚醒）。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
-
-### 不做：把 Q 釘到 PM 席，也不擴大部署 Z
-- **Id**: BL-0517
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: Q 量的對象已退役、Z 的無上限 Stop 擋沒有真實使用。
-- **Impact**: 擴大只會增加每次呼叫成本；Q 改每日小量抽樣，Z 收斂為顯式開啟。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
-
-### 不做：壓縮門檻直接設 200k，也不定時換 session
-- **Id**: BL-0518
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: 有人提議把壓縮門檻一次降到 200k，或固定時間換 session。
-- **Impact**: 底線未降前壓縮會過密、重問率上升；門檻改依實測與防抖規則調整。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
-
-### 不做：為保暖快取製造叫醒，也不把累計數當叫醒條件
-- **Id**: BL-0519
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: 有人提議定時叫醒保持快取，或用累計量決定是否叫醒。
-- **Impact**: 叫醒本身就是整回合成本；累計數會讓同一件事反覆觸發。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
-
-### 不做：重啟分類器處理收件殘餘
-- **Id**: BL-0520
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: 收件殘餘有人想再開分類器處理。
-- **Impact**: 三家評審一致不建；殘餘改由服務端收斂成 courier 一套規則。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
-
-### 不做：三家 panel 當每個設計問題的預設
-- **Id**: BL-0521
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: 每個設計問題都叫三家評審，額度成本高。
-- **Impact**: 只用在難回頭的方向性決定，並記每次額度成本。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
-
-### 不做：因操作員即時反應在同一小時改設計語意
-- **Id**: BL-0522
-- **Status**: open
-- **Since**: 2026-11-24
-- **Origin**: self
-- **Problem**: P0 一小時內設計語意改了三版，工程反覆。
-- **Impact**: 改語意先寫回單、等證據再動，否則已併的東西又被推翻。
-- **Trigger**: 不做：PM 裁定 ledger 29b4b76d，之後被重提時先看這列
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 裁定 29b4b76d；三家評審合成 056407312
-- **Pointer**: evidence/2026-11-24-pm-mech-judgment/synthesis.md
 
 ### GLM reviewer 資格考未過，下次 GLM 版本更新時再考
 - **Id**: BL-0523
@@ -2488,19 +2252,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PEER-REPORTED cookys/aimax395/pm--claude 2026-11-29
-- **Pointer**: none
-
-### run manifest 加 brief_header 欄位（解析 brief 首行 Engine/Role/Lane/Size/Used-by）
-- **Id**: BL-0532
-- **Status**: open
-- **Since**: 2026-11-29
-- **Origin**: self
-- **Problem**: rail manifest 沒記 brief 首行，事後無法依 Size/Used-by 統計派工。只加欄位，不改既有欄位。
-- **Impact**: manifest 讀回即可統計各 lane 的派工 Size 與 Used-by；欄位純增，舊讀者不受影響。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: fleet 單 01M8KSCBW3YW2C4RMPA9QQFC3Y（gpu-lead 轉 PM 同意）
 - **Pointer**: none
 
 ### verifier-calibration receipt 會因 grader 套件版本漂移而過期
@@ -2655,33 +2406,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: BL-0536 收尾 2026-12-03（585771ef5）
 - **Pointer**: none
 
-### lane-ops land 仍呼叫已不存在的預設腳本
-- **Id**: BL-0551
-- **Status**: open
-- **Since**: 2026-12-02
-- **Origin**: self
-- **Problem**: scripts/lane-ops.sh 的 land 會跑預設腳本（$SCRATCH/par/land.sh），該檔不存在；scripts/land-branch.js 已取代它。
-- **Impact**: 走預設 land 會因腳本不存在而失敗。
-- **Trigger**: 下次編輯 lane-ops.sh 時。
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: BL-0507 收尾 2026-12-03
-- **Pointer**: none
-
-### long-call 守門漏掉省略 timeout 的長測試指令
-- **Id**: BL-0552
-- **Status**: open
-- **Since**: 2026-12-02
-- **Origin**: self
-- **Problem**: Minor：hooks/_shared/long-call.js 只擋明寫 timeout 大於 60000 的 Bash；省略 timeout 的長測試指令仍可讓基礎席前景卡到預設逾時。
-- **Impact**: 基礎席可能整段回合被一條長測試指令卡住，守門不會提示。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: XS
-- **Source**: Minor，t3 backreview 2026-12-03
-- **Pointer**: none
-- **Context**: 建議只擋「省略 timeout 且看起來是測試或檢查」的指令（判斷可沿用 bash-test-timeout-guard 的偵測）。來源 .autopilot/backreview/2026-12-03/t3.disposition.md。
-
 ### parked: fleet-flow-verify（stage-graph 驗收腳本）未併
 - **Id**: BL-0553
 - **Status**: open
@@ -2778,32 +2502,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: fleet 01M8WN9QQ4YK9R2PT3BQP1YXPE；PM 01M8X2GZ8KC8WVSZH02RCA9EMF（dispatch-hetero 一支）
 - **Pointer**: none
 
-### 匯出引用檢查漏掃三種寫法（模板插值、跳脫字元路徑、shell source 同行尾段）
-- **Id**: BL-0559
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: tools/release/export-public.js 掃不到三種寫法：模板字串插值內的 require；含 JavaScript 跳脫字元的模組路徑；shell source 之後同一行還有註解或下一個指令。
-- **Impact**: 匯出可能寫出指向被排除測試檔的引用而不擋下；對外公開前必須清零。
-- **Trigger**: 對外公開 repo 之前必須清零
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: codex gpt-6.1-sol 審查 fix/export-no-tests；PM 裁定 01M8X9XJ46
-- **Pointer**: none
-
-### 匯出樹有 32 處 dangling reference require 未匯出的 evals/
-- **Id**: BL-0560
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: scripts/engine-qualify.js、scripts/qualification-review-provider.js 及 platforms/codex/plugin 下的鏡像共 32 處 require 未匯出的 evals/ 模組。
-- **Impact**: 公開版執行這些腳本會找不到模組；對外公開前必須清零。
-- **Trigger**: 對外公開 repo 之前必須清零
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: export-public dry-run ref 26dd33242；PM 裁定 01M8X9XJ46
-- **Pointer**: none
-
 ### pane 還原：指標檔或 commonDir 讀不到時被當成已讀且空
 - **Id**: BL-0561
 - **Status**: open
@@ -2834,3 +2532,42 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
 - **Pointer**: none
 - **Context**: 修法：plan repo 依 trailer 的 <repo>: 前綴解析。反向樣本：--mech-gate --plan-repo-root /srv/git/pm-fleet.git，Plan 指 autopilot sha 128ecbd18
+
+### 匯出掃描器把 throw 之後的 regex 當程式碼掃
+- **Id**: BL-0563
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: tools/release/export-public.js 的 canBeRegex 不認 throw 等運算式起點，regex 內的 require 字樣會被當成引用。
+- **Impact**: 匯出可能誤擋（不會漏放）。
+- **Trigger**: 匯出掃描器下次修改時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
+- **Pointer**: none
+
+### 匯出掃描器漏掉前導零的大括號 Unicode 跳脫
+- **Id**: BL-0564
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: decodeJsString 只收 1 到 6 位十六進位；超過 6 位（前導零）的合法大括號跳脫不解碼。
+- **Impact**: 用這種寫法引用被排除的測試檔時，匯出不會擋下。
+- **Trigger**: 匯出掃描器下次修改時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
+- **Pointer**: none
+
+### 匯出掃描器的插值內行註解只認 LF 結尾
+- **Id**: BL-0565
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: template 插值裡的行註解若以 CR 或 U+2028/2029 結尾，掃描器會吞掉後面的內容。
+- **Impact**: 之後的引用可能漏掃，匯出不會擋下。
+- **Trigger**: 匯出掃描器下次修改時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
+- **Pointer**: none

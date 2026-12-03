@@ -2524,13 +2524,14 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: self
-- **Problem**: console v5 wide band 為 opt-in（env AUTOPILOT_LIVE_V5=1，幾何以 209x49 實測；mods/live/wide/decide.ts、tree.tsx），自有按鍵表與提示行；B120 只改 v7.4 frame，該面仍教舊鍵 p/n/s/y/x，新鍵模型缺席。
+- **Problem**: 寬版待決面是需另外開啟的功能，自有按鍵表與提示行；上次按鍵改版只改了舊版面，寬版仍教舊按鍵，新按鍵模型缺席。
 - **Impact**: 操作員席若開 v5，待決頁看到舊按鍵提示、新鍵模型不生效；未開則暫無可見影響，但設計稿範圍未写明 wide 面取捨。
 - **Trigger**: PM 確認操作員席 AUTOPILOT_LIVE_V5 開關後：開則補齊 wide 面 HINT 與 hotkey（比照 B120 鍵表），關則在 b120 設計稿標明 wide 面不在範圍
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: reviewer MUST-FIX 01M8MD4T416EAYN7VT6PVCC9KX 2026-11-30
 - **Pointer**: none
+- **Context**: 寬版以環境變數 AUTOPILOT_LIVE_V5=1 開啟（幾何以 209x49 實測）；程式在 mods/live/wide/decide.ts、tree.tsx；B120 只改 v7.4 frame，舊鍵為 p/n/s/y/x。
 
 ### 席位啟動時預載常用 deferred 工具（ToolSearch、fleet MCP），免每次手動載入
 - **Id**: BL-0539
@@ -2647,40 +2648,42 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: self
-- **Problem**: 主機名稱遮罩只涵蓋經 scripts/lib/hippo.js 的寫入；直接用 hippo CLI 寫入公開存放處仍未消毒。
+- **Problem**: 主機名稱遮罩只涵蓋經外掛自家寫入程式的寫入；直接用 hippo 指令寫入公開存放處仍未消毒。
 - **Impact**: 直接 CLI 寫入公開存放處時，主機名稱不會被遮罩。
 - **Trigger**: 下次變更 hippo 紀錄寫入時。
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: BL-0536 收尾 2026-12-03（585771ef5）
 - **Pointer**: none
+- **Context**: 有遮罩的寫入路徑是 scripts/lib/hippo.js；直接呼叫 hippo CLI 不經過它。
 
 ### lane-ops land 仍呼叫已不存在的預設腳本
 - **Id**: BL-0551
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: self
-- **Problem**: scripts/lane-ops.sh 的 land 會跑預設腳本（$SCRATCH/par/land.sh），該檔不存在；scripts/land-branch.js 已取代它。
+- **Problem**: 工作線操作工具的併入指令仍呼叫一支已不存在的預設腳本，另一支新腳本早已取代它。
 - **Impact**: 走預設 land 會因腳本不存在而失敗。
 - **Trigger**: 下次編輯 lane-ops.sh 時。
 - **Trigger-Type**: event
 - **Effort**: XS
 - **Source**: BL-0507 收尾 2026-12-03
 - **Pointer**: none
+- **Context**: scripts/lane-ops.sh 的 land 預設跑 $SCRATCH/par/land.sh（不存在）；取代者是 scripts/land-branch.js。
 
 ### long-call 守門漏掉省略 timeout 的長測試指令
 - **Id**: BL-0552
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: self
-- **Problem**: Minor：hooks/_shared/long-call.js 只擋明寫 timeout 大於 60000 的 Bash；省略 timeout 的長測試指令仍可讓基礎席前景卡到預設逾時。
+- **Problem**: Minor：長呼叫守門只擋明寫很長逾時的指令；省略逾時的長測試指令仍可讓基礎席前景卡到預設逾時。
 - **Impact**: 基礎席可能整段回合被一條長測試指令卡住，守門不會提示。
 - **Trigger**: ready
 - **Trigger-Type**: ready
 - **Effort**: XS
 - **Source**: Minor，t3 backreview 2026-12-03
 - **Pointer**: none
-- **Context**: 建議只擋「省略 timeout 且看起來是測試或檢查」的指令（判斷可沿用 bash-test-timeout-guard 的偵測）。來源 .autopilot/backreview/2026-12-03/t3.disposition.md。
+- **Context**: 只擋省略 timeout 的測試／檢查指令（沿用 bash-test-timeout-guard 偵測）。程式 hooks/_shared/long-call.js（門檻 60000）。來源 .autopilot/backreview/2026-12-03/t3.disposition.md。
 
 ### parked: fleet-flow-verify（stage-graph 驗收腳本）未併
 - **Id**: BL-0553

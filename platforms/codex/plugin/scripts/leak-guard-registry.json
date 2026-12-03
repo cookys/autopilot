@@ -405,6 +405,11 @@
    "path": "scripts/qualification-case-broker.test.js",
    "category": "secret",
    "reason": "synthetic fixture, never issued. Source: input of the test in this file (it asserts how that key shape is scrubbed, refused or surfaced). Format: L289 slack-bot prefix, 12 chars, hand-typed patterned filler"
+  },
+  {
+   "path": "hooks/tests/resolve-endpoint.test.sh",
+   "category": "email",
+   "reason": "synthetic URL in the endpoint refusal test (L159): a private address as userinfo before a reserved .example domain; reads as an e-mail shape, not an address"
   }
  ]
 }

@@ -2140,15 +2140,15 @@ test('behind-pace config & behind-pace helper: reuses pace-reading ALERT_behind|
   assert.deepEqual(roles.daily_run_targets, { cursor: 15, kimi: 12 });
   assert.deepEqual(roles.broker_audit, {
     cursor: '/srv/cursor-broker/audit.tsv',
-    kimi: '/srv/kimi-broker/audit.tsv',
+    kimi: '~/.local/state/kimi-broker/audit.tsv',
   });
   assert.deepEqual(DEFAULT_DAILY_RUN_TARGETS, { cursor: 15, kimi: 12 });
   assert.deepEqual(DEFAULT_BROKER_AUDIT, {
     cursor: '/srv/cursor-broker/audit.tsv',
-    kimi: '/srv/kimi-broker/audit.tsv',
+    kimi: '~/.local/state/kimi-broker/audit.tsv',
   });
   assert.equal(resolveAuditPath('cursor', { roles, env: {} }), '/srv/cursor-broker/audit.tsv');
-  assert.equal(resolveAuditPath('kimi', { roles, env: {} }), '/srv/kimi-broker/audit.tsv');
+  assert.equal(resolveAuditPath('kimi', { roles, env: { HOME: '/h' }, expandHome: (r, e) => r.replace(/^~/, e.HOME) }), '/h/.local/state/kimi-broker/audit.tsv');
   assert.equal(
     resolveAuditPath('cursor', { roles, env: { AUTOPILOT_CURSOR_BROKER_AUDIT: '/custom/cursor-audit.tsv' } }),
     '/custom/cursor-audit.tsv',

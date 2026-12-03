@@ -40,7 +40,7 @@ const DEFAULT_DAILY_RUN_TARGETS = Object.freeze({
 
 const DEFAULT_BROKER_AUDIT = Object.freeze({
   cursor: '/srv/cursor-broker/audit.tsv',
-  kimi: '/srv/kimi-broker/audit.tsv',
+  kimi: '~/.local/state/kimi-broker/audit.tsv',
 });
 
 const AUDIT_ENV_KEYS = Object.freeze({

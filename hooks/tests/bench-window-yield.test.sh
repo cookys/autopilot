@@ -118,6 +118,16 @@ assert_contains "$(cat "$ferr")" "fleet lock query failed" "failing-query hint"
 assert_eq "$(wc -c <"$fout" | tr -d ' ')" 0 "failing query writes no stdout"
 printf '%s\n' ok >"$MODE"
 
+# --- node helper crashes on a successful query: fail open with one hint ---
+held_json >"$STATE"
+FAKEBIN="$TEST_TMP/fakenode"; mkdir -p "$FAKEBIN"
+printf '#!/bin/sh\nexit 7\n' >"$FAKEBIN/node"; chmod +x "$FAKEBIN/node"
+nout="$TEST_TMP/node.out"; nerr="$TEST_TMP/node.err"
+PATH="$FAKEBIN:$PATH" bash "$SCRIPT" --wait-bench-window >"$nout" 2>"$nerr"
+assert_eq "$?" 0 "node helper failure fails open"
+assert_eq "$(grep -c . "$nerr")" 1 "node helper failure prints one hint line"
+assert_contains "$(cat "$nerr")" "fleet lock query failed" "node helper failure hint"
+
 # --- still held at max: exit 75 ---
 held_json >"$STATE"
 export AUTOPILOT_BENCH_WINDOW_MAX_S=0

@@ -1,0 +1,18 @@
+{
+  "plan_sha256": "2c3f62dbcc04b1193ea6f5c3cb57e27728268d7297b383e394300fe7ffd443be",
+  "note": "Single script: no trio. One single-seat plan review (grok, non-author) of the plan at plan_base_sha.",
+  "review_verbatim": {
+    "runner": "grok",
+    "model": "grok-4.5",
+    "status": "reviewed",
+    "verdict": "SHIP-AS-IS",
+    "findings": "none",
+    "no_finding_proof": "checked=plan §2 history/dry-run/safety, §3 out-of-scope (~488 manual), §4 acceptance (dry-run first, positive, negative control, completion bar), §5 scope YAML four paths; evidence=§2 states no rewrite of git history/index/refs and default dry-run; §4.4 bar is 可改寫類 leak-guard 命中 = 0 with manual class excluded; §4.3 negative control covers binary/non-UTF-8/#! /symlink/escape/missing host list/exclusion overlap; scope lists exactly scripts/scrub-tracked.js, scripts/leak-guard.js, scripts/lib/personal-data-patterns.js, scripts/CLAUDE.md; conclusion=spec items (1)–(4) met, acceptance has negative control, no overclaim or internal contradiction with a reachable concrete failure",
+    "raw_log": "/tmp/dispatch-review-log-DyINa4",
+    "error": null,
+    "usage": null,
+    "frame_closed_by": "end-marker",
+    "diff_sha256": "d761e52074e7ff1698f9e6166ee799046738b05ed69607de3331ddb33eab49e5",
+    "head_sha": "a8ea546035a2f151dcc224cf574f43f8a0935f4a"
+  }
+}

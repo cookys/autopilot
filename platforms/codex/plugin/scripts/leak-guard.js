@@ -615,4 +615,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { TREE_EXEMPT_FILES };
+module.exports = { TREE_EXEMPT_FILES, DEFAULT_REGISTRY, loadRegistry, loadTreeExemptMap };

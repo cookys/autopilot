@@ -98,4 +98,5 @@ chmod +x "$F/hooks/tests/probe.test.sh"; g add -A; g commit -qm b
 env -u AUTOPILOT_GUARD_STATS timeout 120 node "$ROOT/scripts/affected-suites.js" --root "$F" --base HEAD~1 --run --allow-missing --jobs 1 >"$T/aff.log" 2>&1
 [ "$(cat "$T/seen" 2>/dev/null)" = seen=off ] && ok affected-stats-off || no "affected-stats-off: $(cat "$T/seen" 2>/dev/null) $(tail -3 "$T/aff.log")"
 
-exit "$fail"
+[ "$fail" -eq 0 ] || fail "guard-stats: $fail check(s) failed"
+finalize_test

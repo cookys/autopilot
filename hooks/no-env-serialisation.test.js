@@ -81,6 +81,14 @@ const WHITELIST = {
   'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
   'hooks/pm-terminal-call-guard.js': 1, // local alias, single keys read
   'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
+  'hooks/_shared/hook-log.js': 3, // default-param/local env for in-process readers
+  'hooks/close-dangling-guard.js': 1, // default-param/local env for in-process readers
+  'hooks/lane-rule-landing-guard.js': 1, // default-param/local env for in-process readers
+  'hooks/lease-progress-emit.js': 5, // default-param/local env for in-process readers
+  'hooks/lease-reclaim-guard.js': 1, // default-param/local env for in-process readers
+  'hooks/lib/lease-lib.js': 2, // default-param/local env for in-process readers
+  'hooks/state-checkpoint.js': 1, // default-param/local env for in-process readers
+  'hooks/waiting-typed-guard.js': 1, // default-param/local env for in-process readers
 };
 
 // Members of `process` that never hand out the whole env. Every one has to stay that way.

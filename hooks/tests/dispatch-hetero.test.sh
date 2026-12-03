@@ -193,6 +193,22 @@ touch codex_uncommitted.txt
 EOF
 chmod +x "$STUB_CODEX_UNCOMMITTED"
 
+# Wrapper-commit evidence notes: the rail replaces AUTOPILOT_EVIDENCE_NOTES
+# before the worker, so the worker must write the path it actually inherits.
+STUB_CODEX_NOTES="$TEST_TMP/codex-notes"
+cat > "$STUB_CODEX_NOTES" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
+  *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ]; then
+  printf 'evidence paragraph\n' > "$AUTOPILOT_EVIDENCE_NOTES"
+fi
+touch codex_uncommitted.txt
+EOF
+chmod +x "$STUB_CODEX_NOTES"
+
 # 1. --help exits 0 and mentions the worktree rail
 HELP_OUT="$("$SCRIPT" --no-verify-tip --help 2>&1)"; HELP_EXIT=$?
 assert_eq "0" "$HELP_EXIT" "--help exit code"
@@ -569,7 +585,7 @@ assert_contains "$OUT" 'requires --retain-reason' \
 assert_contains "$OUT" 'requires --retain-until' \
   "bare keep-worktree names missing lease until in the same error"
 BARE_KEEP_ERR="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{process.stdout.write(JSON.parse(s).error||"")})')"
-assert_eq "1" "$(printf '%s' "$BARE_KEEP_ERR" | grep -c 'requires --retain-owner; ')" \
+assert_eq "$(printf '%s' "$BARE_KEEP_ERR" | awk -F'; ' '{print NF-1}')" "2" \
   "bare keep-worktree joins every missing lease field with '; '"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/keep-past --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --keep-worktree --retain-until 1 2>&1)"; EXIT=$?
@@ -812,14 +828,13 @@ assert_eq "dispatch-hetero(codex): edits on feat/codex-no-commit" "$(git -C "$SB
 
 # 5f2. wrapper commit keeps the subject and appends the resolved Fleet-Task as its own paragraph.
 FT_CLI="01M8W5372WK7A5Y2MA2RV5CVKW"
-FT_NOTES="$TEST_TMP/wrapper-evidence-notes.md"
-printf 'evidence paragraph\n' > "$FT_NOTES"
 OUT="$( (
   cd "$SBX"
   CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
     CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-ft.log" CODEX_THREAD_ID=controller-thread \
-    AUTOPILOT_EVIDENCE_NOTES="$FT_NOTES" AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV \
+    AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV \
     PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --fleet-task "$FT_CLI" \
+    --codex-bin "$STUB_CODEX_NOTES" \
     --branch feat/codex-fleet-task --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "wrapper Fleet-Task commit exit code"

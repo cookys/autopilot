@@ -503,7 +503,7 @@ grep -q 'tip_verify_refuse # empty-grace-refuse' "$SAVED_SCRIPT" \
   || fail "negative control: original empty-grace refuse was not restored"
 
 # --- a failing name printed before a long tail is still in tip_verify tail ---
-run_case tv-fail-name --verify-cmd 'node -e "process.stdout.write(\"FAIL: my_broken_test\\n\"); for (let i = 0; i < 60; i++) process.stdout.write(\"noise \" + i + \"\\n\"); process.exit(1)"'
+run_case tv-fail-name --verify-cmd 'node -e "if (!require(\"fs\").existsSync(\"ok.txt\")) process.exit(0); process.stdout.write(\"FAIL: my_broken_test\\n\"); for (let i = 0; i < 60; i++) process.stdout.write(\"noise \" + i + \"\\n\"); process.exit(1)"'
 assert_eq "$EXIT" "3" "buried failing name exits 3"
 assert_eq "$(jget "$J" tip_verify.status)" "fail" "buried failing name is tip_verify fail"
 FAIL_TAIL="$(jget "$J" tip_verify.commands.0.tail)"
@@ -513,5 +513,66 @@ run_case tv-pass-fail-word --verify-cmd 'printf "FAIL: my_broken_test\n"; exit 0
 PASS_TAIL="$(jget "$J" tip_verify.commands.0.tail)"
 assert_eq "$EXIT" "0" "passing command that prints FAIL exits 0"
 assert_eq "$PASS_TAIL" "FAIL: my_broken_test" "passing command tail stays the raw last lines"
+
+# Baseline comparison: a red that already fails on DIFF_BASE_SHA is not a new failure.
+# The verify command reads ok.txt, which the stub commits only on the tip.
+BASE_SHA_SBX="$(git -C "$SBX" rev-parse HEAD)"
+manifest_baseline() {
+  local id runs mf
+  id="$(jget "$J" run_id)"
+  [ -n "$id" ] || fail "baseline manifest: result has no run_id"
+  if [ -n "${AUTOPILOT_DISPATCH_RUNS_DIR:-}" ]; then
+    runs="$AUTOPILOT_DISPATCH_RUNS_DIR"
+  else
+    runs="${TMPDIR:-/tmp}/autopilot-dispatch-runs"
+  fi
+  mf="$runs/${id}.manifest.json"
+  node -e '
+    const fs = require("fs");
+    const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const b = m.tip_verify_baseline;
+    process.stdout.write(b === undefined || b === null ? "null" : JSON.stringify(b));
+  ' "$mf"
+}
+
+run_case tv-base-same --verify-cmd 'printf "FAIL: shared_red\n"; exit 1'
+assert_eq "$EXIT" "0" "same red on base and tip exits 0"
+assert_neq "$(jget "$J" status)" "verify_failed" "same red is not verify_failed"
+assert_eq "$(jget "$J" status)" "committed" "same red status committed"
+assert_eq "$(jget "$J" tip_verify.status)" "pass" "same red tip_verify.status pass"
+assert_eq "$(jget "$J" tip_verify.commands.0.rc)" "1" "same red keeps the real rc"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$BASE_SHA_SBX" "same red records the base sha"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "1" "same red base rc matches"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["shared_red"]' "same red tip set"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["shared_red"]' "same red base set"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "same red new_reds empty"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "same red accepted"
+SAME_MF="$(manifest_baseline)"
+assert_contains "$SAME_MF" '"accepted":true' "same red manifest records accepted"
+assert_contains "$SAME_MF" '"new_reds":[]' "same red manifest new_reds empty"
+assert_contains "$SAME_MF" 'shared_red' "same red manifest records both sets"
+
+run_case tv-base-new --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "FAIL: new_one\n"; fi; exit 1'
+assert_eq "$EXIT" "3" "new red on top of the base red exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "new red is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "new red is not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["new_one"]' "new red names new_one"
+NEW_MF="$(manifest_baseline)"
+assert_contains "$NEW_MF" 'new_one' "new red manifest names new_one"
+assert_contains "$NEW_MF" '"accepted":false' "new red manifest accepted false"
+
+run_case tv-base-unparsed --verify-cmd 'printf "no case id\n"; exit 1'
+assert_eq "$EXIT" "3" "unparsed non-zero exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "unparsed non-zero is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "unparsed non-zero is not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" "[]" "unparsed tip set empty"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" "[]" "unparsed base set empty"
+
+run_case tv-base-green --verify-cmd 'if test -f ok.txt; then printf "FAIL: tip_only\n"; exit 1; fi; exit 0'
+assert_eq "$EXIT" "3" "base green tip red exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "base green tip red is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "base green records base rc 0"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base green tip red is not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_only"]' "base green tip red names tip_only"
 
 finalize_test

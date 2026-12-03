@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0583 -->
+<!-- next-id: BL-0586 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2563,3 +2563,45 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: PM 01M8Y7VA2J；後續單 01M8Y7ZS6GZD35QA3A85ZSG8MH
 - **Pointer**: none
+
+### develop 既有紅：hooks/tests/test-identity-guard（4 支）
+- **Id**: BL-0583
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: 乾淨 origin/develop 上 hooks/tests/test-identity-guard 就紅（4 支）：scripts/check-backlog-single-writer-bigdiff.test.js:15 含 PII 樣式 email、scripts/handoff-write.test.js:28 含 a@b.c、guard-stats.test.sh 呼叫 git 卻沒載入 lib.sh。與任何分支改動無關。
+- **Impact**: 每次 affected 都出現分支外紅，需人工比對 develop 基準才能判讀，會讓真正的新紅被淹沒。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: autopilot lane base3 evidence 2026-12-03
+- **Pointer**: none
+- **Context**: 修法方向：測試改用佔位網域與 example.invalid 身分，guard-stats.test.sh 補 lib.sh。證據：scratchpad base3/evidence.md 與 odvs 回報。尚未收入 standing-reds 記憶清單。
+
+### owner-question-guard 對「請操作員確認」不擋，是否新增規則待 PM 決定
+- **Id**: BL-0584
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: owner-question-guard 對把決定推給操作員的措辭（例如「請操作員確認」）不擋；現行規則只涵蓋既定的提問句型。
+- **Impact**: 席位可用此措辭把本該自行決定的事丟給操作員，繞過「決定歸 PM、操作員只拿不可替代的事」的流程。
+- **Trigger**: PM 裁定是否新增規則
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: autopilot lane 2026-12-03
+- **Pointer**: none
+- **Context**: 這是新規則議題，需 PM 先決定要不要加、擋到什麼程度；決定前不動 guard。
+
+### cost.turn：infra 帳號一筆都沒有（單 01M8XZ2F9P）
+- **Id**: BL-0585
+- **Status**: open
+- **Since**: 2026-12-03
+- **Origin**: self
+- **Problem**: infra 帳號的 cost.turn 紀錄一筆都沒有，其他帳號有。懷疑該帳號未啟用 autopilot plugin 或版本過舊。
+- **Impact**: infra 帳號的用量無法歸因，成本統計缺一塊。
+- **Trigger**: hangar ctl 唯讀查完 plugin 啟用與版本
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: autopilot lane 單 01M8XZ2F9P 2026-12-03
+- **Pointer**: none
+- **Context**: 待 hangar ctl 唯讀查該帳號 plugin 啟用狀態與版本後再判斷是設定或程式問題；本席不碰 hangar。

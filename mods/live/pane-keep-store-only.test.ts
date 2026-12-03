@@ -29,10 +29,12 @@ async function host($: any, on: any, maxRows = 34) {
     [root + '/.git/autopilot/decisions/' + PROJ + '.json']: JSON.stringify({ schema: 'autopilot.decision/2', project_key: PROJ, repo_identity: ident, root_run_id: 'root-1', updated_at: PUB, decisions: [{ id: 'store-only', question: 'Question for store-only?', status: 'open', options: [{ label: 'Alpha', description: 'a' }], opened_at: PUB }] }),
   }
   const store = new Map<string, unknown>()
+  const failRead = new Set<string>() // fs.read throws; fs.exists stays on `files`
   const ids = ['keep-1', 'keep-2', 'keep-3']
   const clock = mock.clock(on, { now: Date.parse('2026-11-01T00:00:00Z') })
   on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? root : e.name === 'AUTOPILOT_LOCALE' ? 'zh-TW' : undefined }))
   on('fs.read', async (_: any, e: any) => {
+    if (failRead.has(e.path)) throw new Error('EIO')
     if (hold.on && e.path.includes('/autopilot/decisions/')) { hold.hits++; await new Promise<void>(r => hold.release.push(r)) }
     seen.push(e.path)
     if (files[e.path] === undefined) throw new Error('ENOENT')
@@ -41,6 +43,7 @@ async function host($: any, on: any, maxRows = 34) {
   on('fs.exists', (_: any, e: any) => ({ value: files[e.path] !== undefined }))
   on('fs.write', () => ({ value: undefined }))
   on('fs.list', (_: any, e: any) => {
+    if (failRead.has(e.path)) throw new Error('ENOENT')
     seen.push('LIST ' + e.path)
     const p = e.path + '/'
     const names = Object.keys(files).filter(k => k.startsWith(p) && !k.slice(p.length).includes('/')).map(k => ({ name: k.slice(p.length), kind: 'file', size: 1, mtimeMs: 0, isLink: false }))
@@ -107,7 +110,7 @@ async function host($: any, on: any, maxRows = 34) {
   const close = async () => { await drop(); await $.session.end({ reason: 'exit' }) }
   await draw()
   const mounted = async () => { await draw(); return band }
-  return { seen, hold, drop, store, ids, mounted, gate, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
+  return { seen, hold, drop, store, ids, files, failRead, mounted, gate, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
 }
 
 
@@ -152,5 +155,63 @@ test('keep-state: startup before the card store has loaded keeps the draft of a 
   await h.tick(); await h.tick()
   expect(await h.shown()).toContain('Question for store-only?')
   expect(await h.noteValue()).toBe('store draft')
+  await h.close()
+})
+
+test('pointer read fails transiently: draft on a store-only card survives after recovery', async ($, on) => {
+  const h = await host($, on)
+  await h.tick(); await h.tick()
+  await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  expect(await h.shown(), 'on store card').toContain('Question for store-only?')
+  await h.key('m'); await h.type('store draft')
+  expect(await h.noteValue(), 'typed').toBe('store draft')
+  const pointer = '/fixture/keep-state/.autopilot/live-pointer.json'
+  h.failRead.add(pointer)
+  await h.tick()
+  await h.draw()
+  expect(await h.noteValue(), 'draft while pointer unreadable').toBe('store draft')
+  h.failRead.delete(pointer)
+  await h.tick(); await h.draw()
+  expect(await h.shown()).toContain('Question for store-only?')
+  expect(await h.noteValue(), 'draft after pointer recovery').toBe('store draft')
+  await h.close()
+})
+
+test('common dir unreadable: draft on a store-only card survives after recovery', async ($, on) => {
+  const h = await host($, on)
+  // Null scope identity forces commonDirAt. The store file's repo_identity is still accepted.
+  const runs = '/fixture/live/runs/0123456789abcdef--root-1.json'
+  const env = JSON.parse(h.files[runs])
+  env.scope.repo_identity = null
+  h.files[runs] = JSON.stringify(env)
+  await h.tick(); await h.tick()
+  await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  expect(await h.shown(), 'on store card').toContain('Question for store-only?')
+  await h.key('m'); await h.type('store draft')
+  expect(await h.noteValue(), 'typed').toBe('store draft')
+  const head = '/fixture/keep-state/.git/HEAD'
+  h.failRead.add(head)
+  await h.tick()
+  await h.draw()
+  expect(await h.noteValue(), 'draft while common dir unreadable').toBe('store draft')
+  h.failRead.delete(head)
+  await h.tick(); await h.draw()
+  expect(await h.shown()).toContain('Question for store-only?')
+  expect(await h.noteValue(), 'draft after common dir recovery').toBe('store draft')
+  await h.close()
+})
+
+test('absent decisions directory counts as read: the draft of a vanished store-only card is dropped', async ($, on) => {
+  const h = await host($, on)
+  await h.tick(); await h.tick()
+  await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.key('m'); await h.type('store draft')
+  expect(await h.noteValue(), 'typed').toBe('store draft')
+  const dir = '/fixture/keep-state/.git/autopilot/decisions'
+  delete h.files[dir + '/0123456789abcdef.json']
+  h.failRead.add(dir) // list of a directory that is not there throws
+  await h.tick(); await h.draw(); await h.tick()
+  expect(await h.shown()).not.toContain('Question for store-only?')
+  expect(await h.noteValue() === 'store draft', 'draft dropped').toBe(false)
   await h.close()
 })

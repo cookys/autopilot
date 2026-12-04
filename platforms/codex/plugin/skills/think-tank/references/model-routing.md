@@ -35,7 +35,7 @@ CP dispatch defaults (plan 2026-12-04). A more expensive engine than the row's d
 | architecture | astra or neon (external pool, two proposals) | both proposals miss compatibility/rollback, or the change crosses >=3 modules, permissions, or a data migration -> fable | keep the existing interface -> sonnet | inference n=3 |
 | plan review | sonnet, one round, with a counterexample | a blocking dispute remains after one round -> fable, at most 2 rounds | missing field -> script; GLM barred | partial |
 | solution search / research | non-private: neon; private or transcript: sonnet | two rounds with no usable conclusion -> fable, read-only | one known source -> local excerpt | inference n=2 |
-| implementation | closed spec: local GLM; otherwise sonnet foreman | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
+| implementation | closed spec: local GLM; otherwise sonnet 5.5 foreman | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
 | code review | sonnet, sha and file list locked | permissions, safety gate, data migration, live pin, or >300 lines -> fable | formatting -> lint; GLM barred | partial |
 | debug | sonnet | two root-cause hypotheses both reproduced and rejected -> astra, then fable | known error code -> local compare | inference n=2 |
 | test writing | local GLM (spec locked) | reviewer catches a false green -> sonnet | same-shape boundary -> parameterized generator | inference |
@@ -144,7 +144,7 @@ Based on benchmark (2026-04-13, 90 runs, 10 real cases, 6 providers):
 
 ```bash
 scripts/resolve-dispatch.sh --role implementer --tree
-# {"model":"sonnet","mode":"default","agent":"","table":"tree","source":"default"}
+# {"model":"grok-4.7","mode":"default","agent":"","effort":"low","table":"tree","source":"default"}
 scripts/resolve-dispatch.sh --role manager --tree
 # MANAGER_NOT_DISPATCHABLE (exit 3) — Amendment 11 enforced at the tool layer
 ```
@@ -161,7 +161,7 @@ so routing economy is auditable, not assumed.
 | **Fable escalation triggers** | — | ONLY: top-fork adjudication, panel-dissent arbitration, DOA setting/changes, Board interface. Everything else never reaches Fable |
 | **Sub-orchestrator** (depth 1) | opus/sonnet-class | Absorbs sub-decisions; DOA-bounded |
 | **Planner / researcher** | sonnet-class | Existing routing default unchanged (see Default Routing Table above) |
-| **Implementer** | sonnet-class or hetero flash-class (Gemini) | Cost arbitrage proven (`references/hetero-dispatch.md`); use flash for closed-spec tasks |
+| **Implementer** | grok-4.7 low | Unset engine (legacy and --tree). An explicit project row still wins. Load route above 70% Claude 5H is unchanged |
 | **QC panel judges** | flash/haiku-class, cross-family | PoLL evidence: panels of small judges beat a single large judge at ~1/7 cost — cheap judges are the design, not a compromise |
 | **Synthesizer** | deterministic script + haiku-class pass | Merge is mechanical; judgment already happened upstream |
 

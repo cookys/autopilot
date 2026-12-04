@@ -71,10 +71,11 @@ assert_contains "$OUT" '"mode":"plan"'                       "legacy debugger mo
 assert_contains "$OUT" '"agent":"autopilot:debugger"'        "legacy debugger agent"
 assert_not_contains "$OUT" '"table"'                         "legacy debugger no table field"
 
-# implementer → sonnet/default (specifically asserted)
+# implementer → grok-4.7/default/low (PM 01M8TEEK5D)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                                        "legacy implementer exit code"
-assert_contains "$OUT" '"model":"sonnet"'                    "legacy implementer model=sonnet (specific check)"
+assert_contains "$OUT" '"model":"grok-4.7"'                  "legacy implementer model=grok-4.7"
+assert_contains "$OUT" '"effort":"low"'                      "legacy implementer effort=low"
 assert_contains "$OUT" '"mode":"default"'                    "legacy implementer mode=default"
 assert_contains "$OUT" '"agent":""'                          "legacy implementer agent empty"
 assert_not_contains "$OUT" '"table"'                         "legacy implementer no table field (byte-stability proxy)"
@@ -150,10 +151,11 @@ assert_contains "$OUT" '"model":"sonnet"'            "tree researcher model=sonn
 assert_contains "$OUT" '"mode":"default"'            "tree researcher mode=default"
 assert_contains "$OUT" '"table":"tree"'              "tree researcher table=tree"
 
-# implementer → sonnet/default (specifically asserted — differs from legacy opus)
+# implementer → grok-4.7/default/low (PM 01M8TEEK5D)
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                                "tree implementer exit code"
-assert_contains "$OUT" '"model":"sonnet"'            "tree implementer model=sonnet (not opus)"
+assert_contains "$OUT" '"model":"grok-4.7"'          "tree implementer model=grok-4.7"
+assert_contains "$OUT" '"effort":"low"'              "tree implementer effort=low"
 assert_contains "$OUT" '"mode":"default"'            "tree implementer mode=default"
 assert_contains "$OUT" '"table":"tree"'              "tree implementer table=tree"
 assert_contains "$OUT" '"source":"default"'          "tree implementer source=default"
@@ -212,7 +214,7 @@ assert_contains "$OUT" '"mode":"plan"'            "override legacy: mode from ba
 assert_contains "$OUT" '"source":"project"'       "override legacy: source=project"
 assert_not_contains "$OUT" '"table"'              "override legacy: no table field"
 
-# (c) config with ONLY bare implementer does NOT match --tree (falls back to tree default sonnet)
+# (c) config with ONLY bare implementer does NOT match --tree (falls back to tree default grok-4.7)
 OVERRIDE_FILE="$OVERRIDE_DIR/bare-only.md"
 cat > "$OVERRIDE_FILE" <<'CFGEOF'
 | Role | Model | Mode |
@@ -221,11 +223,11 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "bare-only config: tree fallback exit code"
-assert_contains "$OUT" '"model":"sonnet"'         "bare-only config: tree falls back to sonnet default (not haiku)"
+assert_contains "$OUT" '"model":"grok-4.7"'       "bare-only config: tree falls back to grok-4.7 default (not haiku)"
 assert_contains "$OUT" '"source":"default"'       "bare-only config: tree source=default"
 assert_contains "$OUT" '"table":"tree"'           "bare-only config: tree table present"
 
-# (d) config with ONLY tree:implementer does NOT match legacy lookups (falls back to sonnet)
+# (d) config with ONLY tree:implementer does NOT match legacy lookups (falls back to grok-4.7)
 OVERRIDE_FILE="$OVERRIDE_DIR/tree-only.md"
 cat > "$OVERRIDE_FILE" <<'CFGEOF'
 | Role | Model | Mode |
@@ -234,7 +236,7 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "tree-only config: legacy fallback exit code"
-assert_contains "$OUT" '"model":"sonnet"'         "tree-only config: legacy falls back to sonnet default"
+assert_contains "$OUT" '"model":"grok-4.7"'       "tree-only config: legacy falls back to grok-4.7 default"
 assert_contains "$OUT" '"source":"default"'       "tree-only config: legacy source=default"
 assert_not_contains "$OUT" '"table"'              "tree-only config: legacy no table field"
 
@@ -259,11 +261,11 @@ assert_contains "$OUT" "invalid --role"          "sanitize: pipe-in-role --tree 
 # Clean valid inputs still work (regression)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean legacy still works"
-assert_contains "$OUT" '"model":"sonnet"'         "sanitize: clean legacy correct model"
+assert_contains "$OUT" '"model":"grok-4.7"'       "sanitize: clean legacy correct model"
 
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean tree still works"
-assert_contains "$OUT" '"model":"sonnet"'         "sanitize: clean tree correct model"
+assert_contains "$OUT" '"model":"grok-4.7"'       "sanitize: clean tree correct model"
 
 # ── 11. Malformed override → no crash, falls back to defaults ────────────
 MALFORMED_FILE="$TEST_TMP/malformed-routing.md"
@@ -275,12 +277,12 @@ BEOF
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed legacy: exit code (no crash)"
-assert_contains "$OUT" '"model":"sonnet"'         "malformed legacy: falls back to sonnet default"
+assert_contains "$OUT" '"model":"grok-4.7"'       "malformed legacy: falls back to grok-4.7 default"
 
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed tree: exit code (no crash)"
-assert_contains "$OUT" '"model":"sonnet"'         "malformed tree: falls back to sonnet default"
+assert_contains "$OUT" '"model":"grok-4.7"'       "malformed tree: falls back to grok-4.7 default"
 assert_contains "$OUT" '"table":"tree"'           "malformed tree: table=tree still present"
 
 # ── 12. --help must not leak implementation code ──────────────────────────
@@ -301,7 +303,7 @@ OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject tree: exit code (no crash)"
 assert_not_contains "$OUT" '"injected"'            "inject tree: crafted field NOT in output"
-assert_contains "$OUT" '"model":"sonnet"'          "inject tree: falls back to tree default"
+assert_contains "$OUT" '"model":"grok-4.7"'        "inject tree: falls back to tree default"
 assert_contains "$OUT" '"source":"default"'        "inject tree: source=default (row ignored)"
 assert_contains "$OUT" "warning: ignoring override row" "inject tree: loud stderr warning"
 
@@ -309,7 +311,7 @@ OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject legacy: exit code (no crash)"
 assert_not_contains "$OUT" 'bad"value'             "inject legacy: crafted value NOT in output"
-assert_contains "$OUT" '"model":"sonnet"'          "inject legacy: falls back to sonnet default"
+assert_contains "$OUT" '"model":"grok-4.7"'        "inject legacy: falls back to grok-4.7 default"
 
 # ── 14. Negative-control: no legacy default resolves to opus ─────────────
 for r in implementer fast-worker test-runner researcher hands; do

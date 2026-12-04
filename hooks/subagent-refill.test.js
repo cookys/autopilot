@@ -29,6 +29,10 @@ if [ "$1" = "patrol" ]; then
   if [ -n "\${FLOOR_JSON:-}" ] && [ -f "\$FLOOR_JSON" ]; then cat "\$FLOOR_JSON"; fi
   exit "\${FLOOR_RC:-0}"
 fi
+if [ "$1" = "tasks" ]; then
+  if [ -n "\${TASKS_JSON:-}" ] && [ -f "\$TASKS_JSON" ]; then cat "\$TASKS_JSON"; exit "\${TASKS_RC:-0}"; fi
+  exit "\${TASKS_RC:-99}"
+fi
 if [ "$1" = "console" ]; then
   if [ -n "\${CONSOLE_FAIL:-}" ]; then exit "$CONSOLE_FAIL"; fi
   out="$(cat ${JSON.stringify(consoleFile)})"
@@ -690,6 +694,164 @@ test('delivered start waiting on fleet cannot lose a concurrent plain launch row
   assert.equal(args.split(`--task ${OTHER_TASK}`).length - 1, 1);
   assert.equal(args.split(`--task ${BRIEF_TASK}`).length - 1, 1);
   assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+const FILL_A = '01M8STOPFILL00000000000001';
+const FILL_B = '01M8STOPFILL00000000000002';
+
+function floorFile(sb, doc) {
+  const file = path.join(sb.root, 'floor.json');
+  fs.writeFileSync(file, JSON.stringify(doc));
+  return file;
+}
+
+function tasksFile(sb, rows) {
+  const file = path.join(sb.root, 'tasks.json');
+  fs.writeFileSync(file, JSON.stringify(rows));
+  return file;
+}
+
+function stopTurn(sb, extra = {}) {
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 2, queued: 2, productive: 0 }] });
+  const tasks = tasksFile(sb, [
+    { task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null },
+    { task_id: FILL_B, title: '第二張', state: 'running', waiting_on: '' },
+  ]);
+  return run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill', stop_hook_active: extra.stop_hook_active === true }, {
+    FLOOR_JSON: floor, TASKS_JSON: tasks, ...extra,
+  });
+}
+
+test('Stop blocks when this seat has startable work and no Fleet-Task launch this turn', () => {
+  const sb = sandbox();
+  const blocked = stopTurn(sb);
+  assert.equal(blocked.status, 0);
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(FILL_A));
+  assert.match(body.reason, /先補這張/);
+  assert.match(body.reason, /waiting_on/);
+  assert.match(body.reason, new RegExp(FILL_B));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a Fleet-Task launch this turn lets the same Stop through', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-fill' }, env);
+  run(sb, {
+    hook_event_name: 'PreToolUse', session_id: 'sess-fill', tool_name: 'Agent',
+    tool_input: { prompt: `Fleet-Task: 01M8STQPFH2Y00000000000001\n做這張` },
+  }, env);
+  // The PreToolUse call alone is not a launch: a denied or failed Agent call never starts a child.
+  const early = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(early.stdout).decision, 'block');
+  run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-fill', agent_id: 'agent-fill-1' }, env);
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('reading the dispatcher script is not a launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PreToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'cat scripts/dispatch-hetero.sh | head' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('two Stop blocks then the third is allowed, including stop_hook_active', () => {
+  const sb = sandbox();
+  const first = stopTurn(sb);
+  const second = stopTurn(sb, { stop_hook_active: true });
+  const third = stopTurn(sb, { stop_hook_active: true });
+  assert.equal(JSON.parse(first.stdout).decision, 'block');
+  assert.equal(JSON.parse(second.stdout).decision, 'block');
+  assert.equal(third.stdout, '');
+  const state = JSON.parse(fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-fill', 'stop-fill.json'), 'utf8'));
+  assert.equal(state.blocks, 2);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('waiting_on on every open row leaves startable at 0 and the Stop is allowed', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '在等', state: 'queued', waiting_on: 'task:01M8OTHER0000000000000001' }]);
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  assert.equal(allowed.stdout, '');
+  const explicit = run(sb, { hook_event_name: 'Stop', session_id: 'sess-zero' }, {
+    FLOOR_JSON: floorFile(sb, { seats: [{ seat: 'seat1', startable: 0, queued: 1, productive: 0 }] }),
+    TASKS_JSON: tasks,
+  });
+  assert.equal(explicit.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a fleet failure allows the Stop and writes one advisory line', () => {
+  const sb = sandbox();
+  const failed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, { FLOOR_RC: '2' });
+  assert.equal(failed.stdout, '');
+  assert.match(failed.stderr, /stop-fill 放行/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('AUTOPILOT_STOP_FILL=off allows the Stop', () => {
+  const sb = sandbox();
+  const allowed = stopTurn(sb, { AUTOPILOT_STOP_FILL: 'off' });
+  assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('an agent_kind=dispatch event counts as launched', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-fill' }, env);
+  run(sb, { hook_event_name: 'PostToolUse', session_id: 'sess-fill', agent_kind: 'dispatch', tool_name: 'Bash' }, env);
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a Bash dispatch-hetero.sh call counts as launched', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'bash scripts/dispatch-hetero.sh --role implementer' },
+  }, env);
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a dispatcher mention in quoted text, or a call that never ran, is not a launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: "echo 'bash scripts/dispatch-hetero.sh --role implementer'" },
+  }, env);
+  run(sb, {
+    hook_event_name: 'PreToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'bash scripts/dispatch-hetero.sh --role implementer' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

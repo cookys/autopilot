@@ -310,6 +310,12 @@ The pragmatic split:
   - **Codex — cannot, in the shipped package.** The comparison table above documents `SubagentStart` / `SubagentStop` / `UserPromptSubmit` / `PreToolUse`, but `platforms/codex/hooks/hooks.json` registers only `PostCompact`, `Stop` and `SessionEnd`. Live-fire of the documented subagent events is unverified.
   - **agy — cannot, as shipped.** `src/harness/capabilities/agy.json` verified native `SessionStart`, `PreToolUse`, `PostToolUse` and `Stop` from `.agents/hooks.json`. `UserPromptSubmit` and `Subagent*` were not observed. Autopilot's `hooks/hooks.json` is not loaded (agy reads `hooks.json` at the plugin root). Gap: no verified subagent lifecycle event.
   - **OpenCode — cannot for this pair.** `platforms/opencode/README.md` and `src/harness/capabilities/opencode.json`: tool hooks verified, session hooks unavailable. No verified `SubagentStart` / `SubagentStop` equivalent. Gap: child-start/stop cannot be hooked.
+- **Stop-fill block (`hooks/subagent-refill.js` Stop, `AUTOPILOT_STOP_FILL`).** The gate prints `decision:"block"` on Claude Code's Stop event when this seat still has startable work and the turn launched no Fleet-Task subagent (at most twice). That block is not portable:
+  - **Claude Code — can.** `hooks/hooks.json` registers this hook on Stop, separate from `stop-aggregator.js`, and a `decision:"block"` stdout is the verified Stop channel (section above).
+  - **Codex — cannot block.** `platforms/codex/hooks/hooks.json` registers Stop, but the shipped Stop hook is the warn-only `dirty-protected-paths` reminder. This gate is not in that package, and a Claude-style `decision:"block"` is not a verified Codex Stop result.
+  - **Grok — Stop exists, this block does not.** `src/harness/capabilities/grok.json` verified a native Stop event. Execution of autopilot `hooks/hooks.json` is not verified, so the gate does not run there.
+  - **agy — cannot, as shipped.** Native Stop was observed, but agy does not load `hooks/hooks.json`.
+  - **OpenCode — cannot.** Session hooks, including Stop, are unavailable. No Stop-block equivalent is verified.
 
 ---
 

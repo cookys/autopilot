@@ -6882,6 +6882,19 @@
       "summary": "Environment override of reply_language (beats ~/.autopilot/config.json). Set to \"zh-Hant\" to require Traditional Chinese replies in owner-question-guard; any other value disables the check even when reply_language is set in config.json."
     },
     {
+      "name": "AUTOPILOT_STOP_FILL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/subagent-refill.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "off, 0 or false lets a Stop through even when this seat has startable fleet tasks and this turn launched no subagent. Unset keeps the stop-fill gate on (at most two blocks per turn)."
+    },
+    {
       "name": "AUTOPILOT_STOP_ONCE",
       "kind": "env",
       "audience": "user",

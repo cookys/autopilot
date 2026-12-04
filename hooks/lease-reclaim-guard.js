@@ -51,9 +51,11 @@ function isActiveP0(taskId, env) {
 function heartbeatReclaim(payload, agentId, env) {
   const seatDispatch = require('../scripts/lib/seat-dispatch');
   if (!seatDispatch.enabled(env)) return '';
-  const opened = seatDispatch.readHeartbeat(L.fleetStateDir(env), agentId);
+  const stateDir = L.fleetStateDir(env);
+  const opened = seatDispatch.readHeartbeat(stateDir, agentId);
   if (opened === null) return '';
-  if (!seatDispatch.leaseTiming(Date.now() - opened, true).reclaim) return '';
+  const progressAt = seatDispatch.readProgress(stateDir, agentId);
+  if (!seatDispatch.reclaimDue(opened, progressAt, Date.now())) return '';
   const taskId = L.boundTaskId(payload);
   if (!taskId) return '';
   if (isActiveP0(taskId, env)) {

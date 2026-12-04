@@ -304,6 +304,40 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
   });
 }
 
+function seatStateFile(sessionId) {
+  const { liveBase } = require('./live-session-lib.js');
+  const { stateDirOf, sessionIdOf } = require('./context-budget-lib.js');
+  return path.join(stateDirOf(liveBase()), `${sessionIdOf({ session_id: sessionId })}.json`);
+}
+
+function readSeatState(sessionId) {
+  try {
+    const st = JSON.parse(fs.readFileSync(seatStateFile(sessionId), 'utf8'));
+    if (st && typeof st === 'object') return st;
+  } catch { /* absent */ }
+  return {};
+}
+
+function writeSeatState(sessionId, st) {
+  const file = seatStateFile(sessionId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(st));
+  fs.renameSync(tmp, file);
+}
+
+// Unreadable git status counts as dirty: a handoff needs a clean tree.
+function treeDirty(cwd) {
+  if (typeof cwd !== 'string' || !cwd) return true;
+  try {
+    const r = spawnSync('git', ['-C', cwd, 'status', '--porcelain'], { encoding: 'utf8', timeout: 2000 });
+    if (!r || r.error || r.status !== 0) return true;
+    return String(r.stdout || '').trim() !== '';
+  } catch {
+    return true;
+  }
+}
+
 function onSubagentStop(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
@@ -396,19 +430,25 @@ function onSubagentStop(payload) {
   try {
     const seatDispatch = require('../scripts/lib/seat-dispatch');
     if (seatDispatch.enabled(process.env)) {
-      const nonP0 = running.filter((row) => !row || row.priority !== 'P0').length;
-      const pressureDir = seatDispatch.pressureDirOf(process.env);
-      const band = pressureDir ? seatDispatch.bandFromDir(pressureDir, process.platform) : null;
+      const nonP0 = running.filter((row) => row && row.priority !== 'P0').length;
+      const measured = seatDispatch.hostBand({ env: process.env, platform: process.platform });
+      if (measured.warning) process.stderr.write(`${measured.warning}\n`);
+      const band = measured.band;
       const stamp = path.join(dir, 'pressure-high.json');
       let shrinkMinutes = 0;
+      let appliedMinutes = 0;
+      let stoppedIds = [];
+      let highSince = now;
       if (band === 'high') {
         let since = now;
         try {
           const prev = JSON.parse(fs.readFileSync(stamp, 'utf8'));
           if (Number.isInteger(prev.since)) since = prev.since;
+          if (Number.isInteger(prev.appliedMinutes)) appliedMinutes = prev.appliedMinutes;
+          if (Array.isArray(prev.stopped)) stoppedIds = prev.stopped.filter((id) => typeof id === 'string' && id);
         } catch { /* first minute of this high band */ }
-        fs.writeFileSync(stamp, JSON.stringify({ since }));
         shrinkMinutes = Math.max(0, Math.floor((now - since) / 60000));
+        highSince = since;
       } else {
         try { fs.unlinkSync(stamp); } catch { /* no stamp */ }
       }
@@ -418,18 +458,93 @@ function onSubagentStop(payload) {
         startedMs: row && Number.isInteger(row.started_ms) ? row.started_ms : null,
       }));
       const lim = seatDispatch.loadLimit({ band, runningNonP0: nonP0, shrinkMinutes, running: runningRows });
-      const judged = seatDispatch.slotDecision({
-        enabled: true,
-        S: null,
-        P: null,
-        L: lim.L,
-        runningNonP0: nonP0,
-        priority: pick && pick.priority === 'P0' ? 'P0' : 'normal',
-      });
-      if (judged.applied && !judged.allow) {
-        deficit = 0;
-        pick = undefined;
+      const dueStops = band === 'high' ? Math.max(0, shrinkMinutes - appliedMinutes) : 0;
+      if (dueStops > 0 && lim.stopAgentId) {
+        const newly = [];
+        const pool = runningRows.filter((row) => row && row.priority !== 'P0' && Number.isInteger(row.startedMs) && row.id);
+        for (let i = 0; i < dueStops; i += 1) {
+          const left = pool.filter((row) => !stoppedIds.includes(row.id) && !newly.includes(row.id));
+          left.sort((a, b) => b.startedMs - a.startedMs);
+          if (!left.length) break;
+          newly.push(left[0].id);
+        }
+        if (!newly.includes(lim.stopAgentId) && !stoppedIds.includes(lim.stopAgentId)) newly.unshift(lim.stopAgentId);
+        if (newly.length) {
+          fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+          const lines = newly.map((id) => JSON.stringify({ at_ms: now, agent_id: id, through_minute: shrinkMinutes }));
+          fs.appendFileSync(path.join(dir, 'pressure-stops.jsonl'), `${lines.join('\n')}\n`);
+          stoppedIds = stoppedIds.concat(newly);
+        }
+        appliedMinutes = shrinkMinutes;
       }
+      if (band === 'high') {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(stamp, JSON.stringify({ since: highSince, appliedMinutes, stopped: stoppedIds }));
+      }
+      const st = readSeatState(sessionId);
+      const tokens = Number.isFinite(Number(st.lastContext)) ? Number(st.lastContext) : 0;
+      if (!Number.isInteger(st.seatStartedAt)) st.seatStartedAt = now;
+      const ageMs = now - st.seatStartedAt;
+      const taskCount = Number.isInteger(st.seatTaskCount) ? st.seatTaskCount : (tasks.length + ready.length);
+      st.seatClock = seatDispatch.clockRotation({ enabled: true, ageMs, taskCount });
+      writeSeatState(sessionId, st);
+      const priorityOf = new Map();
+      for (const row of tasks) if (row && row.task_id && row.priority) priorityOf.set(row.task_id, row.priority);
+      for (const row of ready) if (row && row.task_id && row.priority && !priorityOf.has(row.task_id)) priorityOf.set(row.task_id, row.priority);
+      const tagged = candidates.map((row) => {
+        const priority = row.priority || priorityOf.get(row.task_id);
+        return priority ? { ...row, priority } : row;
+      });
+      const inflight = running.map((row) => ({
+        task_id: row && row.task_id,
+        worktree: row && row.worktree,
+        progress: row && row.progress,
+      }));
+      const dirty = tokens >= seatDispatch.HANDOFF_TOKENS ? treeDirty(payload.cwd) : false;
+      const gateOf = (priority) => seatDispatch.contextGate({
+        enabled: true, tokens, priority, dirty, inflight,
+      });
+      const lineGate = gateOf('normal');
+      if (lineGate.action === 'resume') {
+        const resumeTaskIds = lineGate.resumeTaskIds.filter((id) => typeof id === 'string' && id);
+        const published = publishPendingIfCurrent(dir, gen, {
+          task_id: resumeTaskIds[0] || 'handoff',
+          title: '交接',
+          kind: 'handoff',
+          deficit: resumeTaskIds.length,
+          resume_task_ids: resumeTaskIds,
+          at_ms: now,
+        }, keep);
+        auditDecision(sessionId, now, {
+          alive: running.length,
+          candidates: candidates.length,
+          deficit: resumeTaskIds.length,
+          decision: published ? 'refill' : 'skip',
+          reason: published ? 'handoff' : 'superseded',
+        });
+        return;
+      }
+      const gated = tagged.filter((row) => gateOf(row.priority === 'P0' ? 'P0' : 'normal').admit);
+      let used = nonP0;
+      const admitted = [];
+      for (const row of gated) {
+        const priority = row.priority === 'P0' ? 'P0' : 'normal';
+        const one = seatDispatch.slotDecision({
+          enabled: true, S: null, P: null, L: lim.L, runningNonP0: used, priority,
+        });
+        if (!one.applied || !one.allow) continue;
+        admitted.push(row);
+        if (priority !== 'P0') used += 1;
+      }
+      candidates.length = 0;
+      candidates.push(...admitted);
+      if (fillIds) {
+        const allow = new Set(admitted.map((row) => row.task_id));
+        fillIds = fillIds.filter((row) => allow.has(row.task_id));
+      }
+      deficit = admitted.length;
+      pick = admitted.find((row) => !recent.has(row.task_id));
+      if (fillIds) pick = fillIds.find((row) => !recent.has(row.task_id));
     }
   } catch { /* seat cap is fail-open */ }
   let decision = 'skip';
@@ -462,6 +577,11 @@ function fillFromTranscript(transcriptPath, now) {
 }
 
 function textFor(pending) {
+  if (pending.kind === 'handoff') {
+    const ids = Array.isArray(pending.resume_task_ids) ? pending.resume_task_ids.filter((id) => typeof id === 'string' && id) : [];
+    const list = ids.length ? ids.join('、') : '（無在飛單）';
+    return `上下文已達交接線。請用 scripts/handoff-note.js 交接。交接後依單號接回：${list}。不要中斷仍健康的子代理。`;
+  }
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids : [];
     const titles = Array.isArray(pending.fill_titles) ? pending.fill_titles : [];
@@ -1360,6 +1480,13 @@ function deliver(payload, event) {
 function main() {
   const payload = readPayload();
   if (!payload) return;
+  try {
+    const seatDispatch = require('../scripts/lib/seat-dispatch');
+    if (seatDispatch.enabled(process.env)) {
+      const { fleetStateDir } = require('./lib/lease-lib.js');
+      seatDispatch.catchUpHeartbeats(fleetStateDir(process.env), Date.now());
+    }
+  } catch { /* heartbeat catch-up is fail-open */ }
   const event = payload.hook_event_name;
   if (!disabled() && payload.agent_kind === 'dispatch') {
     try { setLaunched(payload.session_id); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }

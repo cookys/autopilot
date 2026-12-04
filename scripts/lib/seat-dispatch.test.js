@@ -52,6 +52,18 @@ test('handoff_180_250: 180k freezes a new non-P0 and still admits P0', () => {
   assert.equal(below.action, 'admit');
 });
 
+test('p0_blocked_at_handoff: 250k admits P0 before the handoff line is ready', () => {
+  const inflight = [{ task_id: 'T1' }];
+  const dirty = sd.contextGate({ enabled: true, tokens: 250000, priority: 'P0', dirty: true, inflight });
+  assert.equal(dirty.action, 'p0_take');
+  assert.equal(dirty.admit, true);
+  const missing = sd.contextGate({ enabled: true, tokens: 250000, priority: 'P0', dirty: false, inflight });
+  assert.equal(missing.admit, true);
+  const held = sd.contextGate({ enabled: true, tokens: 250000, priority: 'normal', dirty: true, inflight });
+  assert.equal(held.action, 'wait_line');
+  assert.equal(held.admit, false);
+});
+
 test('handoff_180_250: 250k waits for the handoff line, then resumes by task id', () => {
   const inflight = [{ task_id: 'T1', worktree: 'wt', progress: 'half' }];
   const dirty = sd.contextGate({ enabled: true, tokens: 250000, priority: 'normal', dirty: true, inflight });
@@ -146,6 +158,38 @@ test('psi_high: either some avg60 above 40 shrinks one per minute and stops the 
   assert.equal(lim.L, 3);
   assert.equal(lim.stopAgentId, 'late');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('windows pressure: injected probe feeds the existing bands; failure fails open low', () => {
+  const ok = sd.measureWin32({
+    command: '',
+    spawnImpl: () => ({ status: 0, stdout: '96 50\n' }),
+  });
+  assert.equal(ok.band, 'high');
+  assert.equal(ok.warning, null);
+  const mid = sd.measureWin32({
+    command: '',
+    spawnImpl: () => ({ status: 0, stdout: '81 40\n' }),
+  });
+  assert.equal(mid.band, 'mid');
+  const low = sd.hostBand({
+    env: { AUTOPILOT_SEAT_DISPATCH_PLATFORM: 'win32', AUTOPILOT_SEAT_DISPATCH_WIN_PROBE: 'probe' },
+    platform: 'linux',
+    spawnImpl: () => ({ status: 0, stdout: '10 50\n' }),
+  });
+  assert.equal(low.band, 'low');
+  const failed = sd.measureWin32({
+    command: '',
+    spawnImpl: () => { throw new Error('timeout'); },
+  });
+  assert.equal(failed.band, 'low');
+  assert.match(failed.warning, /fail-open low/);
+  const bad = sd.measureWin32({
+    command: '',
+    spawnImpl: () => ({ status: 1, stdout: '' }),
+  });
+  assert.equal(bad.band, 'low');
+  assert.ok(bad.warning);
 });
 
 test('psi windows: CPU and available memory map onto the same three bands', () => {

@@ -96,6 +96,29 @@ test('wrong shape does not block (array, wrong reason, missing task_id, non-stri
   }
 });
 
+test('heartbeat reclaim uses a progress stamp and still reclaims a silent lease', () => {
+  const now = Date.now();
+  const silent = setup();
+  const hb = path.join(silent.state, 'lease-heartbeat');
+  fs.mkdirSync(hb, { recursive: true });
+  fs.writeFileSync(path.join(hb, 'claude-agent-a1'), `${now - 16 * 60 * 1000}\n`);
+  assert.equal(denied(run(silent, { env: { AUTOPILOT_SEAT_DISPATCH: 'on' } })), true);
+
+  const alive = setup();
+  const hb2 = path.join(alive.state, 'lease-heartbeat');
+  const prog = path.join(alive.state, 'lease-progress');
+  fs.mkdirSync(hb2, { recursive: true });
+  fs.mkdirSync(prog, { recursive: true });
+  fs.writeFileSync(path.join(hb2, 'claude-agent-a1'), `${now - 16 * 60 * 1000}\n`);
+  fs.writeFileSync(path.join(prog, 'claude-agent-a1'), `${now - 60 * 1000}\n`);
+  assert.equal(run(alive, { env: { AUTOPILOT_SEAT_DISPATCH: 'on' } }), '');
+
+  const fourteen = setup();
+  fs.mkdirSync(path.join(fourteen.state, 'lease-heartbeat'), { recursive: true });
+  fs.writeFileSync(path.join(fourteen.state, 'lease-heartbeat', 'claude-agent-a1'), `${now - 14 * 60 * 1000}\n`);
+  assert.equal(run(fourteen, { env: { AUTOPILOT_SEAT_DISPATCH: 'on' } }), '');
+});
+
 test('no reclaim file does not block', () => {
   assert.equal(run(setup()), '');
 });

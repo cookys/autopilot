@@ -223,3 +223,26 @@ test('accepted: AUTOPILOT_LEASE_PROGRESS=off sends nothing', () => {
   const ctx = setup();
   assert.equal(runAcc(ctx, { env: { AUTOPILOT_LEASE_PROGRESS: 'off' } }).length, 0);
 });
+
+test('PostToolUse refreshes a live lease heartbeat and leaves a silent one', () => {
+  const ctx = setup();
+  const state = path.join(ctx.dir, 'state');
+  const hb = path.join(state, 'lease-heartbeat');
+  fs.mkdirSync(hb, { recursive: true });
+  const now = Date.now();
+  fs.writeFileSync(path.join(hb, 'claude-a1'), `${now - 6 * 60 * 1000}\n`);
+  fs.writeFileSync(path.join(hb, 'claude-other'), `${now - 6 * 60 * 1000}\n`);
+  fs.writeFileSync(path.join(hb, 'claude-stale'), `${now - 16 * 60 * 1000}\n`);
+  run(ctx, {
+    command: 'npm test',
+    env: { AUTOPILOT_SEAT_DISPATCH: 'on', AUTOPILOT_FLEET_STATE_DIR: state },
+  });
+  const fresh = Number(fs.readFileSync(path.join(hb, 'claude-a1'), 'utf8'));
+  const other = Number(fs.readFileSync(path.join(hb, 'claude-other'), 'utf8'));
+  const stale = Number(fs.readFileSync(path.join(hb, 'claude-stale'), 'utf8'));
+  assert.ok(fresh >= now - 5000);
+  assert.ok(other >= now - 5000);
+  assert.ok(stale <= now - 16 * 60 * 1000 + 1000);
+  const prog = Number(fs.readFileSync(path.join(state, 'lease-progress', 'claude-a1'), 'utf8'));
+  assert.ok(prog >= now - 5000);
+});

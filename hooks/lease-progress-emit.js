@@ -177,7 +177,21 @@ function handleHeartbeat(payload, env = process.env, now = Date.now()) {
   return { event: ev, ok: !r.error && r.status === 0 };
 }
 
-function handle(payload, env = process.env) {
+function handle(payload, env = process.env, now = Date.now()) {
+  // Every invocation, not only SubagentStart / PreToolUse: refresh live leases
+  // and record a progress stamp when this call itself is a progress event.
+  if (payload && typeof payload === 'object' && String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() !== 'off') {
+    try {
+      const seatDispatch = require('../scripts/lib/seat-dispatch');
+      if (seatDispatch.enabled(env)) {
+        const agentId = L.subagentId(payload);
+        if (agentId && payload.tool_name === 'Bash' && progressDetail(payload)) {
+          seatDispatch.writeProgress(L.fleetStateDir(env), agentId, now);
+        }
+        seatDispatch.catchUpHeartbeats(L.fleetStateDir(env), now);
+      }
+    } catch { /* fail-open */ }
+  }
   if (payload && typeof payload === 'object' && (payload.hook_event_name === 'SubagentStart' || payload.hook_event_name === 'PreToolUse')) {
     if (String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() === 'off') return null;
     return handleAccepted(payload, env) || handleHeartbeat(payload, env);

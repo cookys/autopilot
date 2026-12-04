@@ -11,6 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const HARD_CAP = 8;
 const FREEZE_TOKENS = 180000;
@@ -120,15 +121,17 @@ function checkpointReady(agent) {
 // 180k: new non-P0 work is frozen (finish only). 250k: one handoff line —
 // no unwritten file changes, and every in-flight subagent has a checkpoint
 // (task id, worktree, progress). After that, the new context resumes those
-// task ids and does not interrupt a healthy agent. P0 is taken at once.
+// task ids and does not interrupt a healthy agent. P0 is judged first and is
+// taken at once, including when the handoff line is not ready. The handoff
+// itself still waits for that line.
 function contextGate({ enabled: on, tokens, priority, dirty, inflight }) {
   if (!on) return { action: 'current', admit: true, resumeTaskIds: [] };
   const p0 = priority === 'P0';
   const agents = Array.isArray(inflight) ? inflight : [];
   if (Number(tokens) >= HANDOFF_TOKENS) {
+    if (p0) return { action: 'p0_take', admit: true, resumeTaskIds: [] };
     const line = dirty !== true && agents.every(checkpointReady);
     if (!line) return { action: 'wait_line', admit: false, resumeTaskIds: [] };
-    if (p0) return { action: 'p0_take', admit: true, resumeTaskIds: [] };
     return {
       action: 'resume',
       admit: false,
@@ -162,8 +165,61 @@ function clockRotation({ enabled: on, ageMs, taskCount }) {
   };
 }
 
+// Windows production reading. One PowerShell call: CPU load percent and
+// available memory percent. Timeout, a non-zero exit, or an unparseable
+// reading fails open as low and returns one warning line. `command` is the
+// test seam (a probe that prints "<cpu> <availPct>"); production leaves it
+// empty and runs PowerShell. `spawnImpl` is the same seam for in-process tests.
+function measureWin32({ spawnImpl, command, timeoutMs } = {}) {
+  const spawn = spawnImpl || spawnSync;
+  const timeout = Number.isInteger(timeoutMs) ? timeoutMs : 3000;
+  const warning = 'seat-dispatch: windows pressure unavailable, fail-open low';
+  try {
+    const script = [
+      '$p = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average',
+      '$o = Get-CimInstance Win32_OperatingSystem',
+      '$a = 100 * $o.FreePhysicalMemory / $o.TotalVisibleMemorySize',
+      'Write-Output "$p $a"',
+    ].join('; ');
+    const run = command
+      ? spawn(command, { encoding: 'utf8', timeout, shell: true })
+      : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout });
+    if (!run || run.error || run.status) return { band: 'low', warning };
+    const parts = String(run.stdout || '').trim().split(/\s+/).map(Number);
+    if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+      return { band: 'low', warning };
+    }
+    const band = bandFromReadings({ platform: 'win32', cpuAvg60: parts[0], memAvailPct: parts[1] });
+    if (!band) return { band: 'low', warning };
+    return { band, warning: null };
+  } catch {
+    return { band: 'low', warning };
+  }
+}
+
+// Explicit pressure dir wins. Otherwise win32 uses measureWin32 and every
+// other platform uses the PSI directory (pressureDirOf).
+function hostBand({ env = process.env, platform = process.platform, spawnImpl } = {}) {
+  const plat = String(env.AUTOPILOT_SEAT_DISPATCH_PLATFORM || platform || '');
+  const explicit = typeof env.AUTOPILOT_SEAT_DISPATCH_PRESSURE_DIR === 'string' && env.AUTOPILOT_SEAT_DISPATCH_PRESSURE_DIR;
+  if (plat === 'win32' && !explicit) {
+    return measureWin32({
+      spawnImpl,
+      command: typeof env.AUTOPILOT_SEAT_DISPATCH_WIN_PROBE === 'string' ? env.AUTOPILOT_SEAT_DISPATCH_WIN_PROBE : '',
+      timeoutMs: 3000,
+    });
+  }
+  const dir = explicit || (plat === 'win32' ? null : pressureDirOf(env));
+  if (!dir) return { band: null, warning: null };
+  return { band: bandFromDir(dir, plat === 'win32' ? 'win32' : (plat || 'linux')), warning: null };
+}
+
 function heartbeatPath(stateDir, agentId) {
   return path.join(stateDir, 'lease-heartbeat', `claude-${agentId}`);
+}
+
+function progressPath(stateDir, agentId) {
+  return path.join(stateDir, 'lease-progress', `claude-${agentId}`);
 }
 
 function writeHeartbeat(stateDir, agentId, now) {
@@ -179,6 +235,60 @@ function readHeartbeat(stateDir, agentId) {
   } catch {
     return null;
   }
+}
+
+function writeProgress(stateDir, agentId, now) {
+  const file = progressPath(stateDir, agentId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${now}\n`);
+}
+
+function readProgress(stateDir, agentId) {
+  try {
+    const n = Number(fs.readFileSync(progressPath(stateDir, agentId), 'utf8'));
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function listHeartbeatAgents(stateDir) {
+  try {
+    return fs.readdirSync(path.join(stateDir, 'lease-heartbeat'))
+      .filter((name) => name.startsWith('claude-') && name.length > 'claude-'.length)
+      .map((name) => name.slice('claude-'.length));
+  } catch {
+    return [];
+  }
+}
+
+// A lease is live while the later of its heartbeat and its progress stamp is
+// inside the 15-minute reclaim window. Each hook call refreshes those leases
+// when the heartbeat itself is at least 5 minutes old. A lease already past
+// 15 minutes is left untouched so the reclaim rule still sees it.
+function catchUpHeartbeats(stateDir, now) {
+  const wrote = [];
+  for (const agentId of listHeartbeatAgents(stateDir)) {
+    const hb = readHeartbeat(stateDir, agentId);
+    if (hb === null) continue;
+    const prog = readProgress(stateDir, agentId);
+    const life = Math.max(hb, prog === null ? 0 : prog);
+    if (now - life >= RECLAIM_MS) continue;
+    if (now - hb >= HEARTBEAT_MS) {
+      writeHeartbeat(stateDir, agentId, now);
+      wrote.push(agentId);
+    }
+  }
+  return wrote;
+}
+
+// No heartbeat file: this rule does not apply. A progress stamp newer than
+// the heartbeat is liveness (a healthy agent that still emitted output)
+// and is not reclaimed.
+function reclaimDue(heartbeatAt, progressAt, now) {
+  if (heartbeatAt === null || heartbeatAt === undefined) return false;
+  const life = Math.max(heartbeatAt, Number.isFinite(progressAt) ? progressAt : 0);
+  return leaseTiming(now - life, true).reclaim;
 }
 
 module.exports = {
@@ -202,4 +312,12 @@ module.exports = {
   heartbeatPath,
   writeHeartbeat,
   readHeartbeat,
+  progressPath,
+  writeProgress,
+  readProgress,
+  listHeartbeatAgents,
+  catchUpHeartbeats,
+  reclaimDue,
+  measureWin32,
+  hostBand,
 };

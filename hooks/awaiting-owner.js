@@ -1,21 +1,26 @@
 #!/usr/bin/env node
 /**
- * awaiting-owner — PermissionRequest | Notification | Stop | PostToolUse | UserPromptSubmit | SubagentStart |
+ * awaiting-owner — PermissionRequest | Notification | Stop | StopFailure | PostToolUse | UserPromptSubmit | SubagentStart |
  * SubagentStop | SessionEnd. Default-on (mods P1W W1e). Maintains <live>/attention/<sid>.json while Claude Code
  * waits on the human. Opt-out: AUTOPILOT_AWAITING_OWNER=off.
  *
  * File shape (schema "autopilot.attention/1"), present ONLY while something is pending. ONE ENTRY PER PENDING DIALOG (mods P1W
  * FOREMAN2, additive): { schema, session_id, project_key|null, kind, tool_name|null, summary, since, updated_at,
- *   pending: [{ agent_id|null, tool_name|null, input_digest|null, kind: "permission"|"question"|"idle", summary, since, updated_at }] }
+ *   pending: [{ agent_id|null, tool_name|null, input_digest|null, kind: "permission"|"question"|"idle"|"limit"|"api_error", summary, since, updated_at }] }
  * The top-level kind/tool_name/summary/since keep their old meaning (mods/live/model.ts and the gate kit read them): they are the OLDEST
- * permission/question entry, "idle" only when no permission/question entry exists. A file without `pending` (older writer) is read as one
+ * permission/question entry, else the oldest limit/api_error entry, "idle" only when neither exists. A file without `pending` (older writer) is read as one
  * main-thread entry and rewritten in the new shape on the next event.
  *
  * Start / end signals (spike S10, Claude Code 2.1.289). agent_id is the payload's (a subagent's tool call carries it: the base hook
  * input is built with `agent_id: toolUseContext.agentId` for every event incl. PermissionRequest); the main thread is agent_id null.
  *   PermissionRequest                 -> add / refresh the entry keyed (agent_id, tool_name, input_digest) (AskUserQuestion => question);
  *                                        input_digest = sha256 of the canonical JSON of tool_input, 16 hex; idle entries are dropped
- *   Notification idle_prompt          -> add idle (NOT Stop: idle_prompt is the +60 s confirmation) only when no permission/question entry
+ *   Notification idle_prompt          -> add idle (NOT Stop: idle_prompt is the +60 s confirmation) only when no permission/question/limit/api_error entry
+ *   StopFailure                       -> one main-thread entry (agent_id null): error text containing "rate_limit" (field error, else
+ *                                        error_type, else error.type) => kind "limit", anything else or missing => "api_error". Summary is
+ *                                        that type plus error_details or message, <= 200 chars. Replaces the main-thread idle (and any
+ *                                        earlier main-thread limit/api_error); permission/question entries stay. A plain Stop does not
+ *                                        create this entry. UserPromptSubmit and SessionEnd end it (Stop still ends every main-thread entry).
  *   Notification permission_prompt    -> heartbeat (updated_at) only; never creates a file, so a late Notification cannot resurrect
  *                                        PERMWATCH: the oldest permission entry not yet marked also becomes state "BLOCKED_ON_PERMISSION" (the prompt is
  *                                        still up ~6 s after PermissionRequest) and opens ONE owner-panel card (hooks/permission-block-lib.js); the card
@@ -54,10 +59,34 @@ function redact(s) { // lazy: only the summary-building (PermissionRequest) path
 }
 
 const MAX = 120;
+const FAIL_MAX = 200;
+const ENTRY_KINDS = ['permission', 'question', 'idle', 'limit', 'api_error'];
+const PROMPT_KINDS = new Set(['permission', 'question']);
+const FAILURE_KINDS = new Set(['limit', 'api_error']);
 
 function flat(s) {
+  return clip(s, MAX);
+}
+
+function clip(s, max) {
   const t = redact(String(s)).replace(/\s+/g, ' ').trim();
-  return t.length > MAX ? `${t.slice(0, MAX - 1)}…` : t;
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+// StopFailure: field `error`, else `error_type`, else `error.type`. Substring rate_limit => limit.
+function classifyStopFailure(p) {
+  let typeText = '';
+  if (typeof p.error === 'string') typeText = p.error;
+  else if (p.error && typeof p.error === 'object') typeText = p.error.type != null ? String(p.error.type) : '';
+  else if (p.error != null && p.error !== '') typeText = String(p.error);
+  else if (typeof p.error_type === 'string') typeText = p.error_type;
+  const kind = typeText.includes('rate_limit') ? 'limit' : 'api_error';
+  let detail = '';
+  if (typeof p.error_details === 'string') detail = p.error_details;
+  else if (p.error && typeof p.error === 'object' && typeof p.error.message === 'string') detail = p.error.message;
+  else if (typeof p.message === 'string') detail = p.message;
+  const summary = clip(detail ? `${typeText || kind}: ${detail}` : (typeText || kind), FAIL_MAX);
+  return { kind, summary };
 }
 
 function summarize(p) {
@@ -104,18 +133,20 @@ function closeGoneCards(p, prev, next) {
 // The entries of a parsed attention file; an old-shape file (no `pending`) is one main-thread entry.
 function entriesOf(cur) {
   if (Array.isArray(cur.pending)) {
-    return cur.pending.filter((e) => e && typeof e === 'object' && ['permission', 'question', 'idle'].includes(e.kind) && Number.isFinite(Date.parse(e.since)))
+    return cur.pending.filter((e) => e && typeof e === 'object' && ENTRY_KINDS.includes(e.kind) && Number.isFinite(Date.parse(e.since)))
       .map((e) => ({ agent_id: typeof e.agent_id === 'string' && e.agent_id ? e.agent_id : null, tool_name: e.tool_name || null, input_digest: e.input_digest || null, kind: e.kind, summary: String(e.summary || ''), since: e.since, updated_at: e.updated_at || e.since, ...blockedFields(e) }));
   }
-  if (!['permission', 'question', 'idle'].includes(cur.kind) || !Number.isFinite(Date.parse(cur.since))) return [];
+  if (!ENTRY_KINDS.includes(cur.kind) || !Number.isFinite(Date.parse(cur.since))) return [];
   return [{ agent_id: null, tool_name: cur.tool_name || null, input_digest: null, kind: cur.kind, summary: String(cur.summary || ''), since: cur.since, updated_at: cur.updated_at || cur.since }];
 }
 
-// Write the file from its entries (top-level = oldest permission/question entry, else idle) or remove it when none are left.
+// Write the file from its entries (top-level = oldest permission/question, else oldest limit/api_error, else idle)
+// or remove it when none are left.
 function writeEntries(file, p, entries, projectKey, now) {
   if (entries.length === 0) { L.removeFile(file); return; }
-  const live = entries.filter((e) => e.kind !== 'idle').sort(bySince);
-  const top = live[0] || entries[0];
+  const top = entries.filter((e) => PROMPT_KINDS.has(e.kind)).sort(bySince)[0]
+    || entries.filter((e) => FAILURE_KINDS.has(e.kind)).sort(bySince)[0]
+    || entries[0];
   L.atomicWriteJson(file, {
     schema: 'autopilot.attention/1',
     session_id: p.session_id,
@@ -203,7 +234,7 @@ function handle(p) {
     if (ev === 'UserPromptSubmit' || ev === 'Stop') {
       commit(entries.filter((e) => e.agent_id !== null));
     } else if (ev === 'PostToolUse') {
-      const live = (e) => e.kind === 'permission' || e.kind === 'question';
+      const live = (e) => PROMPT_KINDS.has(e.kind);
       const digest = inputDigest(p.tool_input);
       let hit = entries.find((e) => live(e) && e.agent_id === agent && e.tool_name === p.tool_name && e.input_digest === digest);
       if (!hit) hit = entries.filter((e) => live(e) && e.agent_id === agent && e.tool_name === p.tool_name).sort(bySince)[0];
@@ -238,6 +269,12 @@ function handle(p) {
       const idle = entries.find((e) => e.kind === 'idle');
       commit([idle ? { ...idle, updated_at: now } : {
         agent_id: null, tool_name: null, input_digest: null, kind: 'idle', summary: 'waiting for your input', since: now, updated_at: now,
+      }]);
+    } else if (ev === 'StopFailure') {
+      const { kind, summary } = classifyStopFailure(p);
+      const kept = entries.filter((e) => !(e.agent_id === null && (e.kind === 'idle' || FAILURE_KINDS.has(e.kind))));
+      commit([...kept, {
+        agent_id: null, tool_name: null, input_digest: null, kind, summary, since: now, updated_at: now,
       }]);
     }
   });

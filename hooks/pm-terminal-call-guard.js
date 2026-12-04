@@ -219,6 +219,34 @@ function nodeArgsAllowPlainEval(args) {
   return EVAL_CHARSET.test(source) && !evalCanLoad(source);
 }
 
+// `node -e scripts/pm-task-readback.js` evaluates that path as source text. It does not run the file.
+// True only when every eval/print payload is exactly that path and no loader flag is present.
+function evalPayloadsOnlyScriptPath(args) {
+  for (const a of args) {
+    const t = a.text;
+    if (t.startsWith('--') && !/^--(?:eval|print)(?:=|$)/.test(t)) return false;
+    if (t === '-r' || t.startsWith('-r')) return false;
+  }
+  const flag = /^(?:--eval|--print|-pe|-p|-e)$/;
+  const attached = /^(?:--eval|--print|-pe|-p|-e)=(.*)$/s;
+  const glued = /^-(?:pe|p|e)(.+)$/s;
+  const payloads = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i].text;
+    const eq = attached.exec(t);
+    if (eq) { payloads.push(eq[1]); continue; }
+    if (flag.test(t)) {
+      if (!args[i + 1]) return false;
+      payloads.push(args[i + 1].text);
+      i += 1;
+      continue;
+    }
+    const g = glued.exec(t);
+    if (g) payloads.push(g[1]);
+  }
+  return payloads.length > 0 && payloads.every((p) => /^[A-Za-z0-9_.\/-]*pm-task-readback\.js$/.test(p) && isReadbackScript(p)) && !evalCanLoad(payloads.join('\n'));
+}
+
 // The flag name (--eval, -e) is not source. Only the program text is.
 function evalSource(words) {
   const parts = [];
@@ -252,6 +280,7 @@ function isReadbackInvocation(words) {
   const args = w.slice(1);
   const evalAt = args.findIndex((x) => /^(?:-pe?|-e|--eval|--print)(?:=|$)/.test(x.text) || /^-(?:pe|e).+$/.test(x.text));
   if (evalAt < 0) return true;
+  if (evalPayloadsOnlyScriptPath(args)) return false;
   // The script name is only data when it is its own argument after plain -e/-p/--eval source.
   // A name before the flag is the program node runs. A name buried in the source, a loader flag,
   // or any other long option keeps the block.
@@ -517,7 +546,8 @@ function showCheckProblems(c, env, deps, problems) {
     if (missing.length) {
       problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
     }
-    const text = resultText(r.task);
+    // The follow-up line is often only on the accept note, not in the stored result.
+    const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
     if (text && dangling.mentionsFollowup(text)) {
       const listed = (deps.listTasks || listTasksDefault)({ timeout: slice() });
       if (!listed || listed.ok !== true) { audit('accept-children-list-failed-open', 'allow', false, env); return; }

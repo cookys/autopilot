@@ -20,6 +20,7 @@ if (mode === 'exit1') process.exit(1);
 if (mode === 'garbage') { process.stdout.write('not-json'); process.exit(0); }
 if (mode === 'p0') { process.stdout.write(JSON.stringify({ priority: 'P0', ended_at_ms: null })); process.exit(0); }
 if (mode === 'p0-ended') { process.stdout.write(JSON.stringify({ priority: 'P0', ended_at_ms: 1 })); process.exit(0); }
+if (mode === 'p0-no-end-field') { process.stdout.write(JSON.stringify({ priority: 'P0' })); process.exit(0); }
 process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null }));
 `);
 fs.chmodSync(FAKE_BIN, 0o755);
@@ -166,6 +167,11 @@ test('P1 on the same stalled reclaim is still denied', () => {
 test('ended P0 is still denied', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
   assert.equal(denied(run(ctx, { env: { FAKE_MODE: 'p0-ended' } })), true);
+});
+
+test('P0 response missing ended_at_ms is still denied', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx, { env: { FAKE_MODE: 'p0-no-end-field' } })), true);
 });
 
 test('fleet lookup failure, garbage and hang stay denied', () => {

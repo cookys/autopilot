@@ -40,7 +40,7 @@ function isActiveP0(taskId, env) {
     });
     if (!r || r.status !== 0 || typeof r.stdout !== 'string') return false;
     const obj = JSON.parse(r.stdout);
-    return obj.priority === 'P0' && obj.ended_at_ms == null;
+    return obj.priority === 'P0' && obj.ended_at_ms === null;
   } catch {
     return false;
   }

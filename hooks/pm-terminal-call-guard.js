@@ -195,16 +195,25 @@ function isReadbackScript(text) {
 // means the source can alias or invoke a loader (const r=require; eval("require")(...)).
 // Built from strings so the bare word is not a `process` identifier. The env scan does not lex regexes;
 // a literal /...process.../ is counted as a hand-over of the account token.
+// writefile covers writeFile and writeFileSync. readline is not a read-only core module.
 const EVAL_FORBIDDEN = new RegExp(
-  'require|import|eval|function|pro' + 'cess|child_process|spawn|exec|globalthis|constructor|fs|readfilesync',
+  'require|import|eval|function|pro' + 'cess|child_process|spawn|exec|globalthis|constructor|fs|readfilesync|writefile',
   'i',
+);
+// Exact require("name") / require("node:name") of modules that cannot write or spawn.
+// Anything else (readline, net, http, child_process, fs.writeFile, a bare require alias) stays forbidden.
+const READONLY_CORE_MODULES = 'fs|path|os|util|crypto|url|querystring|assert|events|string_decoder|zlib|buffer';
+const ALLOW_REQUIRE = new RegExp(
+  `\\brequire\\s*\\(\\s*['"](?:node:)?(?:${READONLY_CORE_MODULES})['"]\\s*\\)`,
+  'gi',
 );
 // Allow-list charset. Plus, backslash, backtick, $, %, # and slash are absent so concatenation,
 // escapes and paths cannot hide a loader. Prefer a false block over a miss.
 const EVAL_CHARSET = /^[A-Za-z0-9\s.,;:(){}\[\]=<>!&|_'"-]*$/;
 
 function evalCanLoad(source) {
-  return EVAL_FORBIDDEN.test(source);
+  ALLOW_REQUIRE.lastIndex = 0;
+  return EVAL_FORBIDDEN.test(source.replace(ALLOW_REQUIRE, ''));
 }
 
 // True only when every node arg is a plain eval flag or data: no loader/preload, and no long

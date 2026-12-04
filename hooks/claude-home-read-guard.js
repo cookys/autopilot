@@ -248,7 +248,7 @@ function logDriftUse(grant) {
     process.stderr.write(`claude-home-read-guard: cannot record drift-md grant: ${e.message}\n`);
     return false;
   }
-  if (!file) return true;
+  if (!file) return false;
   const line = `${JSON.stringify({ hook: 'claude-home-read-guard', rule: 'drift-md', decision: 'allow', intercepted: false, card: grant.card, answer: grant.answer, at: new Date().toISOString() })}\n`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

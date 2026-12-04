@@ -53,6 +53,9 @@ const SHOULD = [
   // an approval request riding on a ruled-decision shape is still an ask
   '已裁:G29/example-host/還原上一版，請你批准新增支出。',
   'Please confirm additional spend, 已裁:G29/example-host/rollback，若有異議請你確認。',
+  '已裁:G29/please-confirm/rollback，若有異議，請你確認。',
+  '已裁:G29/example-host/request-approval，若有異議，請你確認。',
+  '已裁:G29/需要你拍板/還原，若有異議，請你確認。',
   '已裁:G29/example-host/還原上一版並請你批准新增支出，若有異議請你確認。',
   '已裁:G29/example-host/還原上一版，請你確認是否可以新增支出。',
   '已裁:G29/example-host/還原上一版：請你批准新增支出，若有異議請你確認。',

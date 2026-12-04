@@ -132,7 +132,7 @@ function habitualPastRole(sentence) {
 const RULED_FIXED_TAIL = /^[，,]\s*若有(?:異議|不同意見)[，,]?\s*請你(?:確認|告知)[。.]?\s*$/;
 // The words before 已裁 may only be a plain statement of the decision; anything else (English, other clauses) keeps it a hit.
 const RULED_PLAIN_PREFIX = /^[我已決定議裁，,：:\s]*$/;
-const PREFIX_ASK = /請|確認|告知|批准|核准|授權|同意|准許|是否|可否|能否|嗎|[？?]|approve|authori[sz]e|sign[ -]?off|go[ -]ahead|whether|\bobject/i;
+const PREFIX_ASK = /confirm|approval|please|request|proceed|拍板|請|確認|告知|批准|核准|授權|同意|准許|是否|可否|能否|嗎|[？?]|approve|authori[sz]e|sign[ -]?off|go[ -]ahead|whether|\bobject/i;
 function ruledDecision(sentence) {
   const m = RULED_DECISION.exec(sentence);
   if (!m) return false;

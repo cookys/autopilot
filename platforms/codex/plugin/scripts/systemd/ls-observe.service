@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily line-status observation row (stops after 2026-12-12)
+
+[Service]
+Type=oneshot
+# @ENV_FILE@ and @SCRIPT@ are rewritten by install-ls-observe-timer.sh.
+# No shell wrapper: systemd expands unescaped dollars before bash sees them.
+EnvironmentFile=-@ENV_FILE@
+Environment=LS_OBSERVE_ALLOW_TIMER_DISABLE=1
+ExecStart=@SCRIPT@
+Nice=10

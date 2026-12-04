@@ -1,0 +1,18 @@
+[Unit]
+Description=Daily line-status observation at 06:10 UTC
+
+[Timer]
+Unit=ls-observe.service
+OnCalendar=2026-12-04 06:10:00 UTC
+OnCalendar=2026-12-05 06:10:00 UTC
+OnCalendar=2026-12-06 06:10:00 UTC
+OnCalendar=2026-12-07 06:10:00 UTC
+OnCalendar=2026-12-08 06:10:00 UTC
+OnCalendar=2026-12-09 06:10:00 UTC
+OnCalendar=2026-12-10 06:10:00 UTC
+OnCalendar=2026-12-11 06:10:00 UTC
+OnCalendar=2026-12-12 06:10:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

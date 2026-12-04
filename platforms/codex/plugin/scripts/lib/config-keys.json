@@ -10534,6 +10534,72 @@
       "doc": "references/model-routing.md",
       "relates": [],
       "summary": "JSON stub for the route fallback endpoint probe, tests only."
+    },
+    {
+      "name": "LS_OBSERVE_OUT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ls-observe.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "TSV path for the daily line-status row. Default: $XDG_STATE_HOME/autopilot/ls-observe.tsv."
+    },
+    {
+      "name": "LS_ROSTER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ls-observe.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Lane roster YAML. Default: line-roster.yml next to the fleet binary."
+    },
+    {
+      "name": "LS_PM_ADDR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/ls-observe.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Placeholder fleet address that receives the daily FYI."
+    },
+    {
+      "name": "LS_OBSERVE_TODAY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/ls-observe.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Injected UTC day YYYY-MM-DD. Default is the current UTC date."
+    },
+    {
+      "name": "LS_OWNER_*",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "prefix": "LS_OWNER_",
+      "default": null,
+      "readers": [
+        "scripts/ls-observe.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides scripts/lib/ls-observe-owners.json per item (LS_OWNER_STALE and the other item names)."
     }
   ]
 }

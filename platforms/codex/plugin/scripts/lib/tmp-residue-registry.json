@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "ls-observe.*",
+   "kind": "scratch",
+   "owner": "scripts/ls-observe.sh",
+   "retention_days": 1,
+   "reason": "per-run fleet JSON scratch; the script removes it on exit"
+  },
+  {
    "pattern": "kimi-clean-*",
    "kind": "scratch",
    "owner": "scripts/kimi-clean-dispatch.js",

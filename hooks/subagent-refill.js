@@ -391,39 +391,43 @@ function textFor(pending) {
   return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
 }
 
-function pendingStartFile(dir) {
-  return path.join(dir, 'pending-start.jsonl');
+// One file per queued launch: enqueue is a single exclusive create and pop is a single rename, so
+// concurrent hooks never read-modify-write the same bytes and two pops can never take the same row.
+function pendingStartDir(dir) {
+  return path.join(dir, 'pending-start');
 }
 
 function enqueuePendingStart(sessionId, taskId) {
-  const dir = refillDir(sessionId);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.appendFileSync(pendingStartFile(dir), `${JSON.stringify({ at_ms: Date.now(), task_id: taskId || null })}\n`);
+  const qdir = pendingStartDir(refillDir(sessionId));
+  fs.mkdirSync(qdir, { recursive: true, mode: 0o700 });
+  const at = Date.now();
+  const name = `${String(at).padStart(15, '0')}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`;
+  fs.writeFileSync(path.join(qdir, name), JSON.stringify({ at_ms: at, task_id: taskId || null }), { flag: 'wx', mode: 0o600 });
 }
 
-// Oldest row younger than 120s. Older rows are dropped. Missing file returns null.
+// Oldest row younger than 120s; older rows are dropped. Missing queue returns null.
 function popPendingStart(dir, now) {
-  const file = pendingStartFile(dir);
-  let raw;
+  const qdir = pendingStartDir(dir);
+  let names;
   try {
-    raw = fs.readFileSync(file, 'utf8');
+    names = fs.readdirSync(qdir).filter((n) => n.endsWith('.json')).sort();
   } catch {
     return null;
   }
-  const fresh = [];
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
+  for (const name of names) {
+    const file = path.join(qdir, name);
+    const claim = `${file}.claim-${process.pid}`;
     try {
-      const row = JSON.parse(line);
-      if (row && typeof row.at_ms === 'number' && now - row.at_ms < DELIVERED_TTL_MS) fresh.push(row);
-    } catch { /* skip a torn line */ }
+      fs.renameSync(file, claim);
+    } catch {
+      continue; // another hook took it
+    }
+    let row = null;
+    try { row = JSON.parse(fs.readFileSync(claim, 'utf8')); } catch { /* torn row */ }
+    try { fs.unlinkSync(claim); } catch { /* gone */ }
+    if (row && typeof row.at_ms === 'number' && now - row.at_ms < DELIVERED_TTL_MS) return row;
   }
-  const picked = fresh.shift() || null;
-  try {
-    if (fresh.length) fs.writeFileSync(file, fresh.map((row) => `${JSON.stringify(row)}\n`).join(''));
-    else fs.unlinkSync(file);
-  } catch { /* the pop already happened in memory */ }
-  return picked;
+  return null;
 }
 
 function markerTaskId(sessionId) {
@@ -523,6 +527,8 @@ function onSubagentStart(payload) {
     try { fs.unlinkSync(claim); } catch { /* gone */ }
     if (more.length > 1) writeDelivered(dir, { task_id: more[1], task_ids: more.slice(1), at_ms: rec.at_ms });
     reportChildStart(sessionId, agentId, startTask, now);
+    // This launch queued its own row at PreToolUse; consume it so a later plain launch is not paired with it.
+    if (!reportOff()) popPendingStart(dir, now);
     return;
   }
   if (reportOff()) return;

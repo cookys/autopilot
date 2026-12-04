@@ -619,3 +619,41 @@ test('UserPromptSubmit names startable work when this seat has no running childr
   assert.equal(busy.stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+function runAsync(sb, payload) {
+  const child = spawn(process.execPath, [HOOK], { env: envOf(sb), stdio: ['pipe', 'ignore', 'ignore'] });
+  child.stdin.end(JSON.stringify(payload));
+  return child;
+}
+
+const OTHER_TASK = '01M8ZZZZZZZZZZZZZZZZZZZZZZ';
+
+test('mixed launches: a delivered-record start consumes its own queued row, the next plain launch keeps its own task', () => {
+  const sb = sandbox();
+  const sid = 'sess-mixed';
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'delivered.json'), JSON.stringify({ task_id: OTHER_TASK, at_ms: Date.now() }));
+  preTool(sb, sid, `Fleet-Task: ${OTHER_TASK}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-a' });
+  preTool(sb, sid, `Fleet-Task: ${BRIEF_TASK}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-b' });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`--child child-a --task ${OTHER_TASK}`));
+  assert.match(args, new RegExp(`--child child-b --task ${BRIEF_TASK}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('concurrent starts: each queued row is taken by exactly one SubagentStart', async () => {
+  const sb = sandbox();
+  const sid = 'sess-race';
+  const ids = ['01M8Y1111111111111111111AA', '01M8Y2222222222222222222BB', '01M8Y3333333333333333333CC', '01M8Y4444444444444444444DD'];
+  for (const id of ids) preTool(sb, sid, `Fleet-Task: ${id}\n`);
+  await Promise.all(ids.map((_, i) => new Promise((resolve) => {
+    const child = runAsync(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: `race-${i}` });
+    child.on('close', resolve);
+  })));
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  for (const id of ids) assert.equal(args.split(`--task ${id}`).length - 1, 1, `task ${id} reported once`);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

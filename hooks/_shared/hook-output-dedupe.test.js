@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { dedupe, sanitizeSessionId } = require('./advisory-dedupe.js');
+const { dedupe, sanitizeSessionId } = require('./hook-output.js');
 
 function sandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-dedupe-'));
@@ -231,7 +231,7 @@ test('a held lock fails open and still emits', () => {
 test('two processes emit the same advisory once', async () => {
   const s = sandbox();
   try {
-    const code = `const { dedupe } = require(${JSON.stringify(path.join(__dirname, 'advisory-dedupe.js'))});
+    const code = `const { dedupe } = require(${JSON.stringify(path.join(__dirname, 'hook-output.js'))});
 process.stdout.write(dedupe({ session_id: 'same', cwd: '/tmp' }, 'k', 'hello'));`;
     const env = { ...process.env, HOME: s.home, XDG_RUNTIME_DIR: s.xdg, FLEET_ADDRESS: 'test/courier/pm--claude' };
     delete env.AUTOPILOT_ADVISORY_DEDUPE;
@@ -267,7 +267,7 @@ function findUp(rel) {
 test('published wording says off disables dedupe', () => {
   const phrase = 'off 關閉去重，允許重複 advisory';
   const bad = 'stop the PM seat from saying an unchanged hook advisory more than once';
-  const js = fs.readFileSync(path.join(__dirname, 'advisory-dedupe.js'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, 'hook-output.js'), 'utf8');
   const doc = fs.readFileSync(findUp('docs/guide/settings-reference.md'), 'utf8');
   const keys = fs.readFileSync(findUp('scripts/lib/config-keys.json'), 'utf8');
   assert.equal(js.includes(phrase), true);

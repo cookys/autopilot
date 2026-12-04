@@ -15,7 +15,7 @@ require('./_shared/hook-log.js').armStats('bash-workdir-prefix', module);
 
 const fs = require('fs');
 const path = require('path');
-const { dedupe } = require('./_shared/advisory-dedupe.js');
+const { dedupe } = require('./_shared/hook-output.js');
 const { configPath } = require('../scripts/lib/config-path.js');
 
 function shQuote(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }

@@ -98,7 +98,7 @@ const INFRA_SEAT_MEMBERS = new Set([
   'capacity--claude',
 ]);
 const { LANE_RE, headerDenialSuffix } = require('./lib/brief-header-template.js');
-const { dedupe } = require('./_shared/advisory-dedupe.js');
+const { dedupe } = require('./_shared/hook-output.js');
 const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const REVIEWER_RE = /^Role:[ \t]*reviewer[ \t]*$/;

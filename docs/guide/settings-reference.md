@@ -109,7 +109,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_HANDOFF_TRANSCRIPT_CAP` | Maximum transcript bytes the snapshot writer reads (16 MiB). | `16777216` |  |
 | `advisory_bridge.mode` (config.json) | Where hook advisories go: "sink" shows them as a band toast (default); "inject" puts them in the model context as before. | sink | `AUTOPILOT_ADVISORY_BRIDGE`: inject or sink for all four advisory hooks at once. |
 | `advisory_bridge.<hook>` (config.json) | Per-hook override of advisory_bridge.mode; `<hook>` is cost_tracker, version_drift, context_budget or suggest_compact. | unset | `AUTOPILOT_ADVISORY_BRIDGE_<HOOK>`: inject or sink for one hook; `<HOOK>` is COST_TRACKER, VERSION_DRIFT, CONTEXT_BUDGET or SUGGEST_COMPACT. Beats the global variable. |
-| `AUTOPILOT_ADVISORY_DEDUPE` | off 關閉去重，允許重複 advisory。 | on |  |
+| `AUTOPILOT_ADVISORY_DEDUPE` | off 關閉去重，允許重複 advisory。 | on | `hooks/_shared/hook-output.js` |
 | `AUTOPILOT_ADVISORY_RELAY` | Set to "off" to stop the UserPromptSubmit hook that drains queued advisories into the next prompt. | on |  |
 | `AUTOPILOT_PAST_RECALL` | Set to "off" to stop the UserPromptSubmit hook that, when the prompt mentions the past (之前, 不是說過, 說過, 我有講, 講過, 上次, 又 except 又名, already told, last time), injects up to 5 keyword hits from AUTOPILOT_RECALL_RECORDS_DIR (default ~/projects/pm/.hippo/records) and this session's transcript. | on |  |
 | `AUTOPILOT_OPERATOR_QUOTE_SOURCE_GUARD` | Set to "off" to stop the hook that denies a fleet message (and, on the PM seat, a reply) that quotes the operator without a source (fleet message id, `d-` card answer id, or "操作員在本席親口說 <UTC>"). Default on. |

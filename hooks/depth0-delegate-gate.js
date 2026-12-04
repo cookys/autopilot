@@ -107,7 +107,7 @@ const { resolveLiveDir, sanitizeSessionId, readLive, modelFamily } = require('..
 const { executableText, detectForegroundWait } = require('../scripts/lib/bash-wait-rules.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { record, callFields } = require('./_shared/hook-log');
-const { dedupe } = require('./_shared/advisory-dedupe.js');
+const { dedupe } = require('./_shared/hook-output.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
 // Bash-launch hazards (BL-0019): detach-without-wake, pkill -f self-match, bare ls, recursive rm guards, zsh syntax.

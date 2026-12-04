@@ -6151,7 +6151,7 @@
       "group": "context",
       "default": "on",
       "readers": [
-        "hooks/_shared/advisory-dedupe.js"
+        "hooks/_shared/hook-output.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],

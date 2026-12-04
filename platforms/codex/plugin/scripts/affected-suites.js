@@ -53,7 +53,7 @@
 // (rel<TAB>seconds; timed-out entries are not written). For a --root other than this script's own repo it
 // is written only when AUTOPILOT_TEST_DURATIONS_FILE is set, so a fixture never pollutes the shared file.
 //
-// --jobs <N> (BL-0331; only with --run; default min(6, max(2, floor(nproc/2))), AUTOPILOT_TEST_JOBS=N overrides; --serial or --jobs 1 is the
+// --jobs <N> (BL-0331; only with --run; default 2, AUTOPILOT_TEST_JOBS=N overrides; --serial or --jobs 1 is the
 // one-at-a-time run, output byte-for-byte the same as each other;
 // N>1 cannot be combined with --budget-seconds): suites not listed in hooks/tests/lib/serial-suites.txt (the
 // single source run.sh also reads) go through a pool of N workers, slowest first by the durations file
@@ -107,7 +107,11 @@
 // --fast (selection mode; default mode stays byte-identical): keep (a) the changed file's own tests
 // (same-name rule), (b) suites that reach a changed file by STRONG edges only, at most 2 hops
 // (require/source; a weak name mention never counts), and (c) ALWAYS_RUN. Implies --jobs =
-// the same default unless --jobs is given. Drops a selected suite whose recorded duration is
+// 2 unless --jobs or AUTOPILOT_TEST_JOBS is given. Each child is `nice -n 19` (AUTOPILOT_SUITE_NICE)
+// and `ionice -c 3` when ionice is on PATH. A node --test child also gets --test-concurrency
+// (AUTOPILOT_SUITE_TEST_CONCURRENCY, default 1) so one suite does not fan out across every core,
+// and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
+// Drops a selected suite whose recorded duration is
 // above --fast-max-suite-seconds (default 60), or that has no recorded duration and is listed in
 // serial-suites.txt, and then the slowest remaining suites until the estimate
 // (sum of pool durations / jobs, plus the serial tail) fits --fast-budget-seconds (default 300).
@@ -836,11 +840,40 @@ const FAST_STAY_SERIAL = new Set([
 ]);
 
 function fastJobsDefault() {
-  const n = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  // Source-side load cap (PM 2026-12-03): default <= 6; AUTOPILOT_TEST_JOBS overrides, --jobs still wins.
+  // Host load cap: two suites at once. AUTOPILOT_TEST_JOBS overrides; --jobs still wins.
   const env = (process.env.AUTOPILOT_TEST_JOBS || '').trim();
   if (/^[1-9][0-9]*$/.test(env)) return Number(env);
-  return Math.min(6, Math.max(2, Math.floor(n / 2)));
+  return 2;
+}
+
+function boundedInt(raw, fallback, max) {
+  const s = raw == null ? '' : String(raw).trim();
+  if (!/^(?:0|[1-9][0-9]*)$/.test(s)) return fallback;
+  return Math.min(max, Number(s));
+}
+
+// niceness of every suite child. 19 is the conservative default; 0..19 accepted.
+function suiteNice() {
+  return boundedInt(process.env.AUTOPILOT_SUITE_NICE, 19, 19);
+}
+
+// Workers inside one `node --test` child. Default 1: the pool already runs two suites.
+function suiteTestConcurrency() {
+  const n = boundedInt(process.env.AUTOPILOT_SUITE_TEST_CONCURRENCY, 1, 64);
+  return n < 1 ? 1 : n;
+}
+
+function onPath(name) {
+  return (process.env.PATH || '').split(path.delimiter).some((dir) => {
+    if (!dir) return false;
+    try { fs.accessSync(path.join(dir, name), fs.constants.X_OK); return true; } catch { return false; }
+  });
+}
+
+function calmChildEnv(base) {
+  const env = { ...base };
+  if (!env.UV_THREADPOOL_SIZE) env.UV_THREADPOOL_SIZE = String(suiteTestConcurrency());
+  return env;
 }
 
 // --fast selection before the duration budget. fullCount is what the default selector would run
@@ -1146,9 +1179,21 @@ function allSuites(tree, release = false) { return tree.files.filter((p) => isDi
 // Same invocation run.sh uses for that kind of file: bash for a .sh, node --test for a .test.js.
 // argv's last element is the repo-relative path; runEntry substitutes the absolute path.
 function entryCommand(rel) {
-  if (rel.endsWith('.test.js')) return { cmd: 'node', argv: ['--test', rel] };
-  if (rel.endsWith('.sh')) return { cmd: 'bash', argv: [rel] };
-  return null;
+  let cmd;
+  let argv;
+  if (rel.endsWith('.test.js')) {
+    cmd = 'node';
+    argv = ['--test', `--test-concurrency=${suiteTestConcurrency()}`, rel];
+  } else if (rel.endsWith('.sh')) {
+    cmd = 'bash';
+    argv = [rel];
+  } else return null;
+  // Last argv element stays the suite path: runEntry rewrites it to an absolute path.
+  const front = [];
+  if (onPath('nice')) front.push('nice', '-n', String(suiteNice()));
+  if (onPath('ionice')) front.push('ionice', '-c', '3');
+  if (!front.length) return { cmd, argv };
+  return { cmd: front[0], argv: front.slice(1).concat(cmd, argv) };
 }
 
 // Process groups of entries currently running with an --entry-timeout (killed on TERM/INT too).
@@ -1206,7 +1251,7 @@ function writeSkipSummary(n, failed, timedOut, infos) {
 // 'close' finishes a normal suite; 'exit' plus 300 ms finishes one whose pipe a leftover process keeps open.
 function runEntry(root, rel, timeoutSecs, group, opts) {
   const capture = !!(opts && opts.capture); // --jobs: buffer output, the caller prints it with the rc line
-  const env = opts && opts.env ? opts.env : undefined;
+  const env = calmChildEnv(opts && opts.env ? opts.env : process.env);
   const spec = entryCommand(rel);
   if (!spec) {
     const msg = `affected-suites: no runner for ${rel} (run.sh runs .sh with bash and .test.js with node --test)\n`;

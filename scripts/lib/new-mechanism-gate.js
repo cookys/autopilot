@@ -43,8 +43,15 @@ const DEFAULT_CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'managed-
 
 class Block extends Error { constructor(reason, detail) { super(detail || reason); this.reason = reason; this.detail = detail || ''; } }
 
+// A git hook runs with GIT_DIR (and friends) pointing at the pushing repo; `git -C <other>` would still use it.
+const GIT_REPO_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'];
+function cleanGitEnv(env) {
+  const e = { ...env };
+  for (const k of GIT_REPO_ENV) delete e[k];
+  return e;
+}
 function git(root, args, opts = {}) {
-  const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
+  const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts, env: cleanGitEnv(opts.env || process.env) });
   if (r.error) throw r.error;
   return r;
 }
@@ -365,4 +372,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES };
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES };

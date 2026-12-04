@@ -1,0 +1,68 @@
+{
+  "plan": "autopilot:project/plans/2026-12-05-pm-p0-stop-gate.md@13c6f139fe4a44f1385c0a422bcc1fd63112a216#pm-p0-stop-gate",
+  "plan_base_sha": "13c6f139fe4a44f1385c0a422bcc1fd63112a216",
+  "trio_artifact": "trio-pm-p0-stop-gate.json",
+  "pm_ruling": "01M91J1XV0KVQ316F574VP8D02",
+  "note": "PM ruling 01M91J1XV0KVQ316F574VP8D02 at generation cap; only finding (250 ms deadline) fixed in the tip",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "pm-p0-stop-gate",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "7678ef0aadb50fc84002750765b27e0e16d3a6b8",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"class\":\"timeout-cap-exceeded\",\"class_sites\":[\"hooks/pm-p0-stop-gate.js:42\"],\"claim\":\"🟠 [p0-timeout-cap] MUST-FIX With the default timeout, a fleet process whose descendant keeps stdout open is killed at 5000 ms, but its callback can remain pending until pipe closure. The independent deadline resolves only at 5250 ms, exceeding specification §5's ≤5-second limit. Remove the additional 250 ms from that deadline and verify the retained-pipe case releases within the configured cap.\"}",
+      "findings_list": [
+        "{\"class\":\"timeout-cap-exceeded\",\"class_sites\":[\"hooks/pm-p0-stop-gate.js:42\"],\"claim\":\"🟠 [p0-timeout-cap] MUST-FIX With the default timeout, a fleet process whose descendant keeps stdout open is killed at 5000 ms, but its callback can remain pending until pipe closure. The independent deadline resolves only at 5250 ms, exceeding specification §5's ≤5-second limit. Remove the additional 250 ms from that deadline and verify the retained-pipe case releases within the configured cap.\"}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/tmp/dispatch-review-log-QSyxyK",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "583239ad41bd43759b38507b9de9ec1a6798ee370400b537ceca2af1e99802cc",
+      "head_sha": "7678ef0aadb50fc84002750765b27e0e16d3a6b8"
+    },
+    "basis": "pm_adjudicated",
+    "generation": 3,
+    "generation_cap": 2,
+    "pm_msg": "01M91J1XV0KVQ316F574VP8D02",
+    "follows_task": "01M91FJCXVDJ53F230ZV1M96GE"
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "b394a6ee8c42367c9312b6e7c01c212faf8d04c0",
+      "after": "0aa77ab2630a2776689c6d7acf7cb6c6778fea7d"
+    },
+    {
+      "path": "hooks/gates.tsv",
+      "mode": "100644",
+      "before": "64d56f95813dda36bbc6de3f22d0919112348316",
+      "after": "f58a4f9e3f8bbe3a5726f40f6cbb788ae41bd342"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "ec471d88a596a76ca0012eb8ecf9d8b41b9398e3",
+      "after": "2d9aaf80eb99f6bb0cd2a76514725884fcb7f20f"
+    },
+    {
+      "path": "hooks/pm-p0-stop-gate.js",
+      "mode": "100644",
+      "before": null,
+      "after": "bfae080f77851b73db09927c79c9bd4f21986177"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "9109c6bc0c7123669221f51e253409f3e501e7cc",
+      "after": "e63c086288147d6756650f0a451613e0aa853e2c"
+    }
+  ]
+}

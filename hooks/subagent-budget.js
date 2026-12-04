@@ -98,6 +98,7 @@ const INFRA_SEAT_MEMBERS = new Set([
   'capacity--claude',
 ]);
 const { LANE_RE, headerDenialSuffix } = require('./lib/brief-header-template.js');
+const { dedupe } = require('./_shared/advisory-dedupe.js');
 const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const REVIEWER_RE = /^Role:[ \t]*reviewer[ \t]*$/;
@@ -847,6 +848,17 @@ function emit(obj) {
   try { fs.writeSync(1, `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...obj } })}\n`); } catch { /* fail-open */ }
 }
 
+// Numbers in the allow-line (turns, USD, heaviest lane) do not count as a new advisory.
+function shapeAdvisory(text) {
+  return String(text).replace(/\d+(\.\d+)?/g, '#');
+}
+
+function emitAllowContext(payload, key, text) {
+  const shown = dedupe(payload, key, text, shapeAdvisory);
+  if (!shown) return;
+  emit({ additionalContext: shown });
+}
+
 // ---- main ----------------------------------------------------------------------------------------------------------
 
 function run(payload) {
@@ -971,7 +983,7 @@ function run(payload) {
   }
 
   const line = contextLine(c) + ticketAdvisory;
-  if (hits.length === 0) { emit({ additionalContext: withAdvisory(payload, line) }); return; }
+  if (hits.length === 0) { emitAllowContext(payload, 'subagent-budget:allow', withAdvisory(payload, line)); return; }
 
   const summary = hits.map((h) => h.text).join('; ');
   const ack = ackFromBrief(brief);
@@ -983,7 +995,7 @@ function run(payload) {
       process.stderr.write(`subagent-budget: ${summary}\n`);
       // Warn mode blocks nothing here: it is log-only, and the shared hook log says so (per 01M88SBJ98).
       logWarnOnly(hits, payload);
-      emit({ additionalContext: withAdvisory(payload, `subagent-budget (warn mode, not blocking): ${summary}. ${line}`) });
+      emitAllowContext(payload, 'subagent-budget:warn', withAdvisory(payload, `subagent-budget (warn mode, not blocking): ${summary}. ${line}`));
       return;
     }
     const rtext = runaway.map((h) => `${h.id} ${h.actual} is ${(h.actual / h.limit).toFixed(1)}x its limit ${h.limit}`).join('; ');
@@ -993,7 +1005,7 @@ function run(payload) {
     }
     if (ack && ack.reason) {
       appendAckRow(payload, lane || 'root', (lane ? c.laneDispatches : c.files) + 1, ack.reason, runaway);
-      emit({ additionalContext: withAdvisory(payload, `subagent-budget: runaway ceiling passed on Budget-Ack (${rtext}). ${line}`) });
+      emitAllowContext(payload, 'subagent-budget:ack', withAdvisory(payload, `subagent-budget: runaway ceiling passed on Budget-Ack (${rtext}). ${line}`));
       return;
     }
     appendRunawayRow(payload, lane || 'root', runaway, cfg.runaway_multiple);
@@ -1013,7 +1025,7 @@ function run(payload) {
   }
   if (ack && ack.reason) {
     appendAckRow(payload, lane || 'root', (lane ? c.laneDispatches : c.files) + 1, ack.reason, hits);
-    emit({ additionalContext: withAdvisory(payload, `subagent-budget: passed on Budget-Ack (${summary}). ${line}`) });
+    emitAllowContext(payload, 'subagent-budget:ack', withAdvisory(payload, `subagent-budget: passed on Budget-Ack (${summary}). ${line}`));
     return;
   }
   if (isInfraSeat()) {

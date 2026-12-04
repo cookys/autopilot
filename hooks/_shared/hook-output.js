@@ -15,8 +15,14 @@ function additionalContextJson(eventName, text) {
 }
 
 // Writes the object plus a newline through process.stdout.write (the chain swaps that function while a member runs).
-function emitAdditionalContext(eventName, text) {
-  process.stdout.write(`${additionalContextJson(eventName, text)}\n`);
+// opts {payload, key} dedupes PM-seat advisory text. A suppressed repeat writes nothing. Deny paths do not use this.
+function emitAdditionalContext(eventName, text, opts) {
+  let shown = text;
+  if (opts && opts.payload && opts.key) {
+    shown = require('./advisory-dedupe.js').dedupe(opts.payload, opts.key, text);
+    if (!shown) return;
+  }
+  process.stdout.write(`${additionalContextJson(eventName, shown)}\n`);
 }
 
 // Parses one stdout stream as a pure context object: returns { event, text } or null when it is anything else

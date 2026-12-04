@@ -83,14 +83,15 @@ function consumeStdin() {
       // AUTOPILOT_ADVISORY_BRIDGE_SUGGEST_COMPACT=inject = no row; the text goes to the model as PostToolUse additionalContext.
       try {
         const sink = require('./_shared/advisory-sink.js');
+        let parsed = {};
         let psid = '';
-        try { const p = JSON.parse(rawIn); if (p && typeof p.session_id === 'string') psid = p.session_id; } catch { /* env */ }
+        try { parsed = JSON.parse(rawIn) || {}; if (parsed && typeof parsed.session_id === 'string') psid = parsed.session_id; } catch { parsed = {}; }
         const sid = psid || process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || '';
         if (sid && sink.advisoryMode('suggest_compact') === 'sink') {
           sink.writeAdvisory({ sid, kind: 'suggest-compact', severity: 'info', text: decision.message });
         } else {
           // inject mode (or no session id): stderr on exit 0 never reaches the model (BL-0304), so carry the text as additionalContext.
-          require('./_shared/hook-output.js').emitAdditionalContext('PostToolUse', decision.message);
+          require('./_shared/hook-output.js').emitAdditionalContext('PostToolUse', decision.message, { payload: parsed, key: 'suggest-compact' });
         }
       } catch { /* the bridge never breaks the hook */ }
     }

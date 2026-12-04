@@ -210,7 +210,7 @@ function runHook(rawInput) {
       const msg = escalationMessage(count);
       if (msg) {
         // PostToolUse plain stdout never reaches the model (BL-0304): ship it as additionalContext, text unchanged.
-        emitAdditionalContext('PostToolUse', msg);
+        emitAdditionalContext('PostToolUse', msg, { payload: input, key: 'failure-escalation' });
       }
     } else {
       // Success: reset consecutive counter

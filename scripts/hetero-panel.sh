@@ -2,11 +2,12 @@
 # hetero-panel.sh — thin wrapper around scripts/dispatch-panel.js for PM two-engine panel runs.
 #
 # Usage:
-#   scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH]
+#   scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--trio] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH]
 #
 # Seats:
 #   Default: PM's pinned judge engine resolved via scripts/resolve-dispatch.sh --role reviewer.
 #   With --astra: adds a second independent seat (codex:astra).
+#   With --trio: only the three seats from resolve-dispatch.sh --role trio. Mutually exclusive with --astra.
 #
 # Exit codes:
 #   0  all seats processed and receipts written
@@ -22,6 +23,7 @@ RESOLVE_DISPATCH_SH="$SCRIPT_DIR/resolve-dispatch.sh"
 PROMPT_FILE=""
 ATTACH_FILES=()
 USE_ASTRA=0
+USE_TRIO=0
 DO_UPLOAD=0
 TIMEOUT="15m"
 RUN_ID=""
@@ -30,7 +32,7 @@ AUTHOR_CMD=""
 
 usage() {
   cat <<'EOF' >&2
-Usage: scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH]
+Usage: scripts/hetero-panel.sh <prompt.md> [--attach FILE]... [--astra] [--trio] [--upload] [--timeout 15m] [--run-id NAME] [--out-dir DIR] [--author-cmd PATH]
 EOF
   exit 2
 }
@@ -47,6 +49,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --astra)
       USE_ASTRA=1
+      shift
+      ;;
+    --trio)
+      USE_TRIO=1
       shift
       ;;
     --upload)
@@ -90,6 +96,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$PROMPT_FILE" ]] || usage
+if [[ "$USE_TRIO" -eq 1 && "$USE_ASTRA" -eq 1 ]]; then
+  echo "hetero-panel: --trio and --astra cannot be combined" >&2
+  usage
+fi
 if [[ ! -f "$PROMPT_FILE" ]]; then
   echo "hetero-panel: prompt file not found: $PROMPT_FILE" >&2
   exit 4
@@ -131,9 +141,26 @@ if [[ ${#ATTACH_FILES[@]} -gt 0 ]]; then
   done
 fi
 
-# Resolve default judge seat from resolve-dispatch.sh (no hardcoded model id)
-RESOLVED_JSON="$(bash "$RESOLVE_DISPATCH_SH" --role reviewer)"
-PRIMARY_SEAT="$(node -e '
+PANEL_OUT="$TMP_WORK/panel"
+PANEL_ARGS=(
+  "$DISPATCH_PANEL_JS"
+  --prompt-file "$EFFECTIVE_PROMPT"
+  --out-dir "$PANEL_OUT"
+  --timeout "$TIMEOUT"
+)
+if [[ "$USE_TRIO" -eq 1 ]]; then
+  # Seats come only from the resolver. available: is not part of the seat id.
+  TRIO_OUT="$(bash "$RESOLVE_DISPATCH_SH" --role trio)" || { echo "hetero-panel: trio resolver failed" >&2; exit 3; }
+  [[ "$(printf '%s\n' "$TRIO_OUT" | grep -c .)" -eq 3 ]] || { echo "hetero-panel: trio resolver did not return three seats" >&2; exit 3; }
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    seat="${line%% available:*}"
+    PANEL_ARGS+=(--seat "$seat")
+  done <<< "$TRIO_OUT"
+else
+  # Resolve default judge seat from resolve-dispatch.sh (no hardcoded model id)
+  RESOLVED_JSON="$(bash "$RESOLVE_DISPATCH_SH" --role reviewer)"
+  PRIMARY_SEAT="$(node -e '
 const data = JSON.parse(process.argv[1]);
 const m = String(data.model || "").trim();
 if (!m) process.exit(1);
@@ -141,17 +168,10 @@ if (m.includes(":")) { console.log(m); }
 else if (["sonnet","opus","haiku","fable"].includes(m)) { console.log("claude-native:" + m); }
 else { console.log(m); }
 ' "$RESOLVED_JSON")"
-
-PANEL_OUT="$TMP_WORK/panel"
-PANEL_ARGS=(
-  "$DISPATCH_PANEL_JS"
-  --prompt-file "$EFFECTIVE_PROMPT"
-  --out-dir "$PANEL_OUT"
-  --timeout "$TIMEOUT"
-  --seat "$PRIMARY_SEAT"
-)
-if [[ "$USE_ASTRA" -eq 1 ]]; then
-  PANEL_ARGS+=(--seat "codex:astra")
+  PANEL_ARGS+=(--seat "$PRIMARY_SEAT")
+  if [[ "$USE_ASTRA" -eq 1 ]]; then
+    PANEL_ARGS+=(--seat "codex:astra")
+  fi
 fi
 if [[ -n "$AUTHOR_CMD" ]]; then
   PANEL_ARGS+=(--author-cmd "$AUTHOR_CMD")

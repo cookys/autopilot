@@ -10,6 +10,9 @@
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --model glm-5.3
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --endpoint qwen_local
+#   scripts/resolve-dispatch.sh --role trio
+#     three runner:model lines (fable, astra, neon) plus available:true|false.
+#     Ignores project reviewer overrides. A missing codex or agy binary still prints that seat.
 #
 # Order of precedence:
 #   1. ${MODEL_ROUTING_CONFIG_OVERRIDE:-.claude/model-routing-config.md}
@@ -93,6 +96,35 @@ done
 if ! [[ "$ROLE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "invalid --role value (only [A-Za-z0-9._-] allowed): $ROLE" >&2
   exit 2
+fi
+
+# Trio is a fixed three-seat list. It does not consult reviewer overrides,
+# pool routing, or the single-seat role table.
+if [[ "$ROLE" == "trio" ]]; then
+  ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
+  TRIO_JSON="$(node "$ROUTING_TABLE_JS" trio)" || exit $?
+  TRIO_LINES="$(node -e '
+const seats = JSON.parse(process.argv[1]);
+if (!Array.isArray(seats) || seats.length !== 3) process.exit(3);
+const out = [];
+for (const s of seats) {
+  const runner = String(s.runner || "");
+  const model = String(s.model || "");
+  if (!/^[A-Za-z0-9._-]+$/.test(runner) || !/^[A-Za-z0-9._-]+$/.test(model)) process.exit(3);
+  out.push(runner + "\t" + model);
+}
+process.stdout.write(out.join("\n") + "\n");
+' "$TRIO_JSON")" || exit 3
+  printf '%s\n' "$TRIO_LINES" | while IFS=$'\t' read -r runner model; do
+    avail=true
+    if [[ "$runner" == "codex" || "$runner" == "agy" ]]; then
+      if ! command -v "$runner" >/dev/null 2>&1; then
+        avail=false
+      fi
+    fi
+    printf '%s:%s available:%s\n' "$runner" "$model" "$avail"
+  done
+  exit 0
 fi
 
 # Override-row column values flow into printf-built JSON; allowlist them like

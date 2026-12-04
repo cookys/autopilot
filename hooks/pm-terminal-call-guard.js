@@ -193,10 +193,25 @@ function isReadbackScript(text) {
 
 // Case-insensitive spellings. A hit anywhere in node -e/-p source, including inside a string,
 // means the source can alias or invoke a loader (const r=require; eval("require")(...)).
-const EVAL_FORBIDDEN = /require|import|eval|function|process|child_process|spawn|exec|globalthis|constructor/i;
+const EVAL_FORBIDDEN = /require|import|eval|function|process|child_process|spawn|exec|globalthis|constructor|fs|readfilesync/i;
+// Allow-list charset. Plus, backslash, backtick, $, %, # and slash are absent so concatenation,
+// escapes and paths cannot hide a loader. Prefer a false block over a miss.
+const EVAL_CHARSET = /^[A-Za-z0-9\s.,;:(){}\[\]=<>!&|_'"-]*$/;
 
 function evalCanLoad(source) {
   return EVAL_FORBIDDEN.test(source);
+}
+
+// True only when every node arg is a plain eval flag or data: no loader/preload, and no long
+// option other than --eval. -r / --require / --import / --loader / --experimental-loader never pass.
+function nodeArgsAllowPlainEval(args) {
+  for (const a of args) {
+    const t = a.text;
+    if (t.startsWith('--') && !/^--eval(?:=|$)/.test(t)) return false;
+    if (t === '-r' || t.startsWith('-r')) return false;
+  }
+  const source = evalSource(args);
+  return EVAL_CHARSET.test(source) && !evalCanLoad(source);
 }
 
 // The flag name (--eval, -e) is not source. Only the program text is.
@@ -225,13 +240,18 @@ function isReadbackInvocation(words) {
   if (!w.length) return false;
   const head = w[0].text.split('/').pop();
   const idx = w.findIndex((x) => isReadbackScript(x.text));
-  if (idx < 0) return false;
+  const mentions = idx >= 0 || w.some((x) => x.text.includes('pm-task-readback.js'));
+  if (!mentions) return false;
   if (idx === 0) return true;
   if (head !== 'node') return false;
-  const before = w.slice(1, idx);
-  if (!before.some((x) => /^(?:-pe?|-e|--eval|--print)(?:=|$)/.test(x.text))) return true;
-  // node -e/-p code before the script name: the name is only an argument when that code has no loader spelling.
-  return evalCanLoad(evalSource(before));
+  const args = w.slice(1);
+  const evalAt = args.findIndex((x) => /^(?:-pe?|-e|--eval|--print)(?:=|$)/.test(x.text) || /^-(?:pe|e).+$/.test(x.text));
+  if (evalAt < 0) return true;
+  // The script name is only data when it is its own argument after plain -e/-p/--eval source.
+  // A name before the flag is the program node runs. A name buried in the source, a loader flag,
+  // or any other long option keeps the block.
+  if (idx < 0 || idx - 1 < evalAt) return true;
+  return !nodeArgsAllowPlainEval(args);
 }
 
 const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&>、管線或 $(...)／反引號擷取），內容沒有進到這個 session。請直接跑 node scripts/pm-task-readback.js <ids...>；單獨的 2>&1 可以。';

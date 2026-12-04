@@ -419,12 +419,20 @@ test('read-back on: node -e/-p that only takes the script name as an argument pa
   const env = rbOn();
   for (const cmd of [
     "node -e 'console.log(1)' scripts/pm-task-readback.js > /tmp/out",
-    "node -p '1+1' scripts/pm-task-readback.js | cat",
+    "node -p '11' scripts/pm-task-readback.js | cat",
     "node --eval='0' scripts/pm-task-readback.js >> /tmp/out",
-    "node -pe '2' -- scripts/pm-task-readback.js &> /tmp/out",
+    "node -pe '2' scripts/pm-task-readback.js &> /tmp/out",
     "bash -c \"node -e '0' scripts/pm-task-readback.js\" > /tmp/out",
   ]) assert.ok(passed(bash(cmd, { env })), cmd);
   for (const cmd of [
+    "node -p '1+1' scripts/pm-task-readback.js | cat",
+    "node -pe '2' -- scripts/pm-task-readback.js &> /tmp/out",
+    "node -e '0' --require ./scripts/pm-task-readback.js > /tmp/out",
+    "node -e '0' -r ./scripts/pm-task-readback.js > /tmp/out",
+    "node -e '0' --import ./scripts/pm-task-readback.js > /tmp/out",
+    "node -e '0' --loader ./scripts/pm-task-readback.js > /tmp/out",
+    "node -e '0' --experimental-loader ./scripts/pm-task-readback.js > /tmp/out",
+    `node -e 'this["req"+"uire"]("child_"+"pro"+"cess")["ex"+"ecFileSync"]("node",["scripts/pm-task-readback.js"])' > /tmp/out`,
     "node -e 'console.log(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
     "node -p 'process.argv[1]' scripts/pm-task-readback.js | cat",
     "node -e 'require(\"fs\").statSync(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",

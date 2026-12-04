@@ -15,7 +15,10 @@
 // The same UserPromptSubmit resets this session's stop-fill record to {launched:false, blocks:0}.
 // Stop blocks (at most twice) when this seat still has startable work and this turn launched
 // nothing: decision "block", reason in Traditional Chinese. A fresh pending.json delivered on
-// Stop shares that knob and that two-block budget, and increments the same counter. A third
+// Stop shares that knob and that two-block budget, and increments the same counter. Before
+// that pending instruction is emitted, Stop applies the current floor qualification: a stale
+// seat, capped === 'budget', every startable row budget_capped, or the named pending ids all
+// budget_capped, allows the Stop (the floor path writes the advisory). A third
 // Stop, or stop_hook_active when blocks is already 2, is allowed. AUTOPILOT_STOP_FILL=off
 // skips that block.
 // Floor JSON is `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?, ...}]}`
@@ -588,8 +591,12 @@ function floorSeats(doc) {
 }
 
 function ownSeat(doc, address) {
+  const seats = floorSeats(doc).filter((row) => row && typeof row.seat === 'string');
+  const full = seats.find((row) => row.seat === address);
+  if (full) return full;
   const member = address.slice(address.lastIndexOf('/') + 1);
-  return floorSeats(doc).find((row) => row && (row.seat === address || row.seat === member)) || null;
+  const shorts = seats.filter((row) => row.seat === member);
+  return shorts.length === 1 ? shorts[0] : null;
 }
 
 function taskList(doc) {
@@ -669,69 +676,58 @@ function agentToolFailed(payload) {
   return !!(res && typeof res === 'object' && (res.is_error === true || res.isError === true));
 }
 
-// A successful Bash line is not evidence the dispatcher ran when that simple command is
-// the skipped side of `||` (`true || scripts/dispatch-author.sh`, a parenthesized group,
-// or the same split across a newline). `&&` still counts. Uncertain branches do not.
+// A successful Bash line counts as a launch only when a dispatcher simple-command
+// definitely ran. `&&` / `||` arms, and if/elif/else, while/until/for, and case
+// bodies, are not definite. The lexer in hooks/lib/bash-lexer.js splits segments;
+// anything uncertain is not a launch.
 function bashRanDispatcher(cmd) {
-  const { lex, normalize, shellScriptBody, commandText, matchParen } = require('./lib/bash-lexer.js');
-  return dispatcherReached(commandText(String(cmd)), { lex, normalize, shellScriptBody, matchParen });
+  const { lex, normalize, shellScriptBody, commandText } = require('./lib/bash-lexer.js');
+  return dispatcherReached(commandText(String(cmd)), { lex, normalize, shellScriptBody });
 }
 
-function stripSkippedOr(src, matchParen) {
-  let out = '';
-  let quote = null;
-  for (let i = 0; i < src.length; i += 1) {
-    const c = src[i];
-    if (quote) {
-      out += c;
-      if (c === '\\' && quote === '"') { out += src[i + 1] || ''; i += 1; continue; }
-      if (c === quote) quote = null;
-      continue;
-    }
-    if (c === '\\') { out += c + (src[i + 1] || ''); i += 1; continue; }
-    if (c === "'" || c === '"') { quote = c; out += c; continue; }
-    if (c === '|' && src[i + 1] === '|') {
-      i = skipOrBranch(src, i + 2, matchParen) - 1;
-      out += ' ';
-      continue;
-    }
-    out += c;
-  }
-  return out;
+function bodyKeyword(words) {
+  return words.some((w) => w.text === 'then' || w.text === 'else' || w.text === 'elif' || w.text === 'do');
 }
 
-// One `||` alternative: a parenthesized group, or one simple command that may
-// continue onto the next line. The following `;`, `&`, `|` or later newline stays.
-function skipOrBranch(src, i, matchParen) {
-  while (i < src.length && /[ \t\n]/.test(src[i])) i += 1;
-  if (src[i] === '(') {
-    const j = matchParen(src, i);
-    return j < 0 ? src.length : j + 1;
-  }
-  let seen = false;
-  let quote = null;
-  while (i < src.length) {
-    const c = src[i];
-    if (quote) {
-      if (c === '\\' && quote === '"') { i += 2; continue; }
-      if (c === quote) quote = null;
-      i += 1;
-      continue;
+function inConditionalBody(stack) {
+  return stack.some((s) => s === 'if-body' || s === 'loop-body' || s === 'for' || s === 'for-body' || s === 'case');
+}
+
+function updateStruct(stack, words) {
+  for (const w of words) {
+    const t = w.text;
+    if (t === 'if') stack.push('if-cond');
+    else if (t === 'elif') {
+      const i = stack.lastIndexOf('if-body');
+      if (i >= 0) stack[i] = 'if-cond';
+      else stack.push('if-cond');
+    } else if (t === 'then') {
+      const i = stack.lastIndexOf('if-cond');
+      if (i >= 0) stack[i] = 'if-body';
+      else stack.push('if-body');
+    } else if (t === 'else') {
+      const i = Math.max(stack.lastIndexOf('if-cond'), stack.lastIndexOf('if-body'));
+      if (i >= 0) stack[i] = 'if-body';
+      else stack.push('if-body');
+    } else if (t === 'while' || t === 'until') stack.push('loop-cond');
+    else if (t === 'for') stack.push('for');
+    else if (t === 'do') {
+      const loop = Math.max(stack.lastIndexOf('loop-cond'), stack.lastIndexOf('for'));
+      if (loop >= 0 && stack[loop] === 'for') stack[loop] = 'for-body';
+      else if (loop >= 0) stack[loop] = 'loop-body';
+      else stack.push('loop-body');
+    } else if (t === 'done') {
+      const i = Math.max(stack.lastIndexOf('loop-body'), stack.lastIndexOf('loop-cond'), stack.lastIndexOf('for'), stack.lastIndexOf('for-body'));
+      if (i >= 0) stack.splice(i, 1);
+    } else if (t === 'case') stack.push('case');
+    else if (t === 'esac') {
+      const i = stack.lastIndexOf('case');
+      if (i >= 0) stack.splice(i, 1);
+    } else if (t === 'fi') {
+      const i = Math.max(stack.lastIndexOf('if-body'), stack.lastIndexOf('if-cond'));
+      if (i >= 0) stack.splice(i, 1);
     }
-    if (c === '\\') { seen = true; i += 2; continue; }
-    if (c === "'" || c === '"') { quote = c; seen = true; i += 1; continue; }
-    if (!seen && /[ \t\n]/.test(c)) { i += 1; continue; }
-    if (c === '\n' || c === ';' || c === '&' || c === '|') return i;
-    if (c === '(') {
-      const j = matchParen(src, i);
-      i = j < 0 ? src.length : j + 1;
-      seen = true;
-      continue;
-    }
-    seen = true;
-    i += 1;
   }
-  return i;
 }
 
 function dispatchScript(text) {
@@ -751,15 +747,48 @@ function wordsDispatch(words, normalize, shellScriptBody, ctx) {
 }
 
 function dispatcherReached(src, ctx) {
-  const stripped = stripSkippedOr(src, ctx.matchParen);
-  const { segs, subs } = ctx.lex(stripped);
+  const { segs } = ctx.lex(src);
+  const stack = [];
+  let chained = false;
   for (const seg of segs) {
-    if (wordsDispatch(seg.words, ctx.normalize, ctx.shellScriptBody, ctx)) return true;
-  }
-  for (const inner of subs) {
-    if (dispatcherReached(inner, ctx)) return true;
+    const definite = !chained && !inConditionalBody(stack) && !bodyKeyword(seg.words);
+    if (definite) {
+      if (wordsDispatch(seg.words, ctx.normalize, ctx.shellScriptBody, ctx)) return true;
+      const blob = seg.words.map((w) => w.text).join(' ');
+      for (const inner of ctx.lex(blob).subs) {
+        if (dispatcherReached(inner, ctx)) return true;
+      }
+    }
+    updateStruct(stack, seg.words);
+    if (seg.after === '&&' || seg.after === '||') chained = true;
+    else if (seg.after !== '|') chained = false;
   }
   return false;
+}
+
+function pendingTaskIds(pending) {
+  if (pending && pending.kind === 'fill') {
+    return Array.isArray(pending.fill_ids) ? pending.fill_ids.filter((id) => typeof id === 'string' && id) : [];
+  }
+  return pending && typeof pending.task_id === 'string' && pending.task_id ? [pending.task_id] : [];
+}
+
+// Positive floor evidence that this pending instruction must not be emitted.
+// Unreadable floor is not a veto: the pending text still delivers.
+function stopFloorVeto(address, pending) {
+  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
+  const parsed = parseFleet(floor);
+  if (!parsed.ok) return false;
+  const seat = ownSeat(parsed.doc, address);
+  if (!seat) return false;
+  if (seat.stale === true) return true;
+  if (seat.capped === 'budget') return true;
+  if (!Array.isArray(seat.startable_tasks)) return false;
+  const listed = seat.startable_tasks.filter((row) => row && typeof row.task_id === 'string' && row.task_id);
+  const uncapped = listed.filter((row) => row.budget_capped !== true);
+  if (listed.length > 0 && uncapped.length === 0) return true;
+  const ids = pendingTaskIds(pending);
+  return ids.length > 0 && ids.every((id) => listed.some((row) => row.task_id === id && row.budget_capped === true));
 }
 
 function noteToolLaunch(payload, phase) {
@@ -1073,6 +1102,11 @@ function deliver(payload, event) {
     if (pending.gen !== current) return false;
   }
   const { keep, recent } = readSuggested(dir, now);
+  if (event === 'Stop') {
+    const { ownerAddress } = require('../scripts/lib/fleet-task.js');
+    const address = ownerAddress();
+    if (address && stopFloorVeto(address, pending)) return false;
+  }
   let taken = [pending.task_id];
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids.filter((id) => typeof id === 'string' && id) : [];

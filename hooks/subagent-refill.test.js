@@ -1193,6 +1193,69 @@ test('report off: transcript picks B from delivered [A, B] and leaves A', () => 
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+test('Stop does not deliver a fresh pending.json when the current floor seat is stale or the named task is budget_capped', () => {
+  const sb = sandbox();
+  function plant(sid, floorSeat) {
+    const dir = path.join(sb.live, 'subagent-refill', sid);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, 'pending.json'), JSON.stringify({
+      task_id: TASK, title: '過期建議', deficit: 1, at_ms: Date.now(),
+    }));
+    const floor = floorFile(sb, { seats: [{ seat: 'seat1', productive: 0, queued: 0, startable: 1, ...floorSeat }] });
+    return floor;
+  }
+  const staleFloor = plant('sess-pend-stale', {
+    stale: true,
+    startable_tasks: [{ task_id: TASK, title: '過期建議', budget_capped: false }],
+  });
+  const stale = run(sb, { hook_event_name: 'Stop', session_id: 'sess-pend-stale' }, { FLOOR_JSON: staleFloor });
+  assert.equal(stale.stdout, '');
+  assert.match(stale.stderr, /stop-fill 放行（stale）/);
+  assert.doesNotMatch(`${stale.stdout}${stale.stderr}`, new RegExp(TASK));
+
+  const capFloor = plant('sess-pend-cap', {
+    capped: null,
+    startable_tasks: [{ task_id: TASK, title: '過期建議', budget_capped: true }],
+  });
+  const capped = run(sb, { hook_event_name: 'Stop', session_id: 'sess-pend-cap' }, { FLOOR_JSON: capFloor });
+  assert.equal(capped.stdout, '');
+  assert.match(capped.stderr, /stop-fill 放行（budget）/);
+  assert.doesNotMatch(`${capped.stdout}${capped.stderr}`, new RegExp(TASK));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('full seat address wins over an earlier short name from another courier', () => {
+  const sb = sandbox();
+  const own = 'ns/alpha/lead';
+  const other = '01M8OTHERSEAT0000000000001';
+  const floor = floorFile(sb, {
+    seats: [
+      { seat: 'lead', stale: true, startable: 1, productive: 0, startable_tasks: [{ task_id: other, title: '別席', budget_capped: false }] },
+      { seat: own, stale: false, startable: 1, productive: 0, startable_tasks: [{ task_id: CAP_A, title: '本席', budget_capped: false }] },
+    ],
+  });
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-seat' }, { FLOOR_JSON: floor, FLEET_ADDRESS: own });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(CAP_A));
+  assert.doesNotMatch(body.reason, new RegExp(other));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('false && scripts/dispatch-author.sh; true does not count as a dispatcher launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'false && scripts/dispatch-author.sh; true' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('Stop delivery of a fresh pending.json obeys the stop-fill knob and the two-block budget', () => {
   const sb = sandbox();
   function plant(sid) {

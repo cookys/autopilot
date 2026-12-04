@@ -560,6 +560,11 @@ COMMIT_QUIET_SECS=120
 COMMIT_QUIET_ENDED=0
 AGY_BIN="agy"
 GROK_BIN="grok"
+# GROK_BOUNDARY_SCOPE=ownproc — grok attributes main-checkout deltas to this worker's writes.
+# Negative control: sed 's/GROK_BOUNDARY_SCOPE=ownproc/GROK_BOUNDARY_SCOPE=allcheckout/'.
+GROK_BOUNDARY_SCOPE=""
+GROK_BOUNDARY_LOG=""
+GROK_BOUNDARY_PREFIX=()
 CODEX_BIN="codex"    # test seam / explicit pin — resolve a specific codex (PATH ambiguity: a
                      # stale codex earlier in PATH lacks --dangerously-bypass-hook-trust)
 # Set only when the matching --*-bin flag was supplied (a value equal to the
@@ -6067,7 +6072,9 @@ fi
 #     any other refs/heads/* is not a mutation, and adding or removing another worktree is
 #     not one either. A real main-checkout change (HEAD moved, its branch moved, the working
 #     tree dirtied, a tag/remote/replace/config/hook change) still rejects as
-#     `main_checkout_mutated`. A measurement that fails yields UNVERIFIABLE-<nonce> and
+#     `main_checkout_mutated`, except `--runner grok`: that runner rejects only when its own
+#     worker process wrote the delta (GROK_BOUNDARY_SCOPE=ownproc). Another lane's merge does
+#     not. A measurement that fails yields UNVERIFIABLE-<nonce> and
 #     never compares equal. This CANNOT attribute a real change: a concurrent edit of this
 #     checkout discards the round with the worktree retained. Re-dispatch once the main
 #     checkout is quiescent.
@@ -6873,6 +6880,19 @@ _verify_no_setsid_watchdog_or_disarm() {
   fi
 }
 
+# GROK_BOUNDARY_SCOPE=ownproc is the attribution switch. allcheckout (the sed negative control)
+# leaves the prefix empty, so every fingerprint delta stays main_checkout_mutated.
+grok_boundary_arm() {
+  GROK_BOUNDARY_SCOPE=ownproc
+  GROK_BOUNDARY_LOG=""
+  GROK_BOUNDARY_PREFIX=()
+  [ "${IS_GROK:-0}" -eq 1 ] || return 0
+  [ "$GROK_BOUNDARY_SCOPE" = ownproc ] || return 0
+  command -v strace >/dev/null 2>&1 || return 0
+  GROK_BOUNDARY_LOG="$(mktemp -t dispatch-hetero-grok-boundary-XXXXXX)" || { GROK_BOUNDARY_LOG=""; return 0; }
+  GROK_BOUNDARY_PREFIX=(strace -f -q -o "$GROK_BOUNDARY_LOG" -e trace=open,openat,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,linkat --)
+}
+
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT
   # Every branch below launches the worker through `env -u AUTOPILOT_SESSION_ID`: the runner is a
   # CHILD session, and session-mode.js getSessionId() prefers that variable, so a leaked parent id
@@ -6895,6 +6915,12 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   # Mount isolation (01M7E4JC): outermost wrapper of the worker argv, so every branch below
   # (scope, setsid, plain) starts the worker inside the private mount namespace.
   if [ "${#WORKER_MOUNT_PREFIX[@]}" -gt 0 ]; then set -- "${WORKER_MOUNT_PREFIX[@]}" "$@"; fi
+  # Grok boundary: trace only this worker. A later fingerprint delta counts when the log shows
+  # this process wrote the main checkout outside its worktree (see grok_boundary_foreign_ignored).
+  if [ "${IS_GROK:-0}" -eq 1 ]; then
+    grok_boundary_arm
+    if [ "${#GROK_BOUNDARY_PREFIX[@]}" -gt 0 ]; then set -- "${GROK_BOUNDARY_PREFIX[@]}" "$@"; fi
+  fi
   WORKER_TIMED_OUT=0
   : >"$LOG"
   if [ -n "${ENGINE_PREFLIGHT_LOG_LINE:-}" ]; then printf '%s\n' "$ENGINE_PREFLIGHT_LOG_LINE" >> "$LOG"; fi
@@ -8041,6 +8067,10 @@ check_main_checkout_boundary() {
     return 1 ;;
   esac
   if [ "$after" != "$MAIN_CHECKOUT_BEFORE" ]; then
+    # Grok: another lane merging this checkout is not this worker's write.
+    if grok_boundary_foreign_ignored; then
+      return 0
+    fi
     HANDS_BOUNDARY_CODE="main_checkout_mutated"
     delta="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts")"
     leaks="$(main_checkout_wt_symlink_leaks "$WT")"
@@ -9186,7 +9216,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks check_main_checkout_boundary run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture classify_outcome _emit_question_waiting_event heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

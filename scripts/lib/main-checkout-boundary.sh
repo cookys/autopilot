@@ -48,6 +48,8 @@
 # Outputs:
 #   main_checkout_fingerprint → 64-hex digest or UNVERIFIABLE-… on stdout
 #   build_hands_git_env       → HANDS_GIT_ENV array (prepends to any inherited GIT_CONFIG_COUNT)
+#   grok_boundary_foreign_ignored → 0 when a fingerprint delta is not this grok worker's write
+#     (GROK_BOUNDARY_SCOPE=ownproc and GROK_BOUNDARY_LOG). 1 keeps the main_checkout_mutated reject.
 #   main_checkout_validate_sibling_ref_prefix / _path_prefix → shared validators for the two
 #     --sibling-* flags (308 BACKLOG #46); print an error on stdout and return 1, or return 0.
 #   main_checkout_seed_sibling_env_defaults → appends AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX /
@@ -59,6 +61,74 @@
 # Every function here must stay in dispatch-hetero.sh's `declare -f` list for its detached child.
 
 _fp_unverifiable() { printf 'UNVERIFIABLE-%s-%s-%s' "$1" "$$" "$(date +%s%N)"; }
+
+# grok only (dispatch-hetero sets GROK_BOUNDARY_SCOPE=ownproc and points GROK_BOUNDARY_LOG at
+# the worker's strace). A fingerprint delta is this dispatch's write when the worker opened,
+# created, renamed or unlinked a path in the main checkout outside its own worktree and outside
+# the git bookkeeping of its own branch (objects, logs, worktree admin, refs/heads/$BRANCH).
+# Another process merging the main checkout is not in that log, so the delta is ignored.
+# Missing log or any other scope fails closed (return 1: keep the rejection).
+grok_boundary_foreign_ignored() {
+  [ "${IS_GROK:-0}" -eq 1 ] || return 1
+  [ "${GROK_BOUNDARY_SCOPE:-}" = ownproc ] || return 1
+  [ -n "${GROK_BOUNDARY_LOG:-}" ] && [ -f "${GROK_BOUNDARY_LOG}" ] || return 1
+  local verdict=""
+  verdict="$(node - "$GROK_BOUNDARY_LOG" "$MAIN_CHECKOUT" "${WT:-}" "${BRANCH:-}" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [logPath, mainRaw, wtRaw, branch] = process.argv.slice(2);
+function real(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+const main = real(mainRaw);
+const wt = wtRaw ? real(wtRaw) : '';
+const text = fs.readFileSync(logPath, 'utf8');
+const writeSyscall = /^(open|openat|creat|unlink|unlinkat|rename|renameat|renameat2|mkdir|mkdirat|rmdir|truncate|symlink|symlinkat|linkat)$/;
+function quoted(args) {
+  const out = [];
+  const re = /"((?:\\.|[^"\\])*)"/g;
+  let m;
+  while ((m = re.exec(args))) {
+    out.push(m[1].replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c)));
+  }
+  return out;
+}
+function counted(abs) {
+  let p = abs;
+  try { p = fs.realpathSync(abs); } catch { p = path.resolve(abs); }
+  if (p !== main && !p.startsWith(main + path.sep)) return false;
+  if (wt && (p === wt || p.startsWith(wt + path.sep))) return false;
+  const rel = p.slice(main.length + 1);
+  if (rel === '.claude/worktrees' || rel.startsWith('.claude/worktrees/')) return false;
+  if (rel.startsWith('.git/objects/') || rel.startsWith('.git/logs/') || rel.startsWith('.git/worktrees/')) return false;
+  if (branch && (rel === `.git/refs/heads/${branch}` || rel.startsWith(`.git/refs/heads/${branch}/`))) return false;
+  if (rel.startsWith('.git/')) {
+    if (rel === '.git/HEAD' || rel === '.git/index' || rel === '.git/config' || rel === '.git/packed-refs') return true;
+    if (rel.startsWith('.git/refs/heads/')) return true;
+    return false;
+  }
+  return rel.length > 0;
+}
+let hit = false;
+for (const line of text.split('\n')) {
+  const hm = /^(?:\d+\s+)?([a-z0-9_]+)\((.*)\)\s*=\s*(-?\d+)/.exec(line);
+  if (!hm || hm[3] === '-1') continue;
+  const name = hm[1];
+  if (!writeSyscall.test(name)) continue;
+  if ((name === 'open' || name === 'openat') && !/O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND/.test(hm[2])) continue;
+  for (const q of quoted(hm[2])) {
+    if (!q || q.startsWith('/dev/') || q.startsWith('/proc/')) continue;
+    const abs = q.startsWith('/') ? q : path.resolve(wt || main, q);
+    if (counted(abs)) { hit = true; break; }
+  }
+  if (hit) break;
+}
+process.stdout.write(hit ? 'hit' : 'miss');
+NODE
+)" || return 1
+  [ "$verdict" = miss ] && return 0
+  return 1
+}
 main_checkout_fingerprint() {
   local head sym refs dirty
   [ -n "$MAIN_CHECKOUT" ] || { _fp_unverifiable no-main-checkout; return 0; }

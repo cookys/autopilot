@@ -63,10 +63,11 @@ evidence_ok() {
 
 # a leading * or /* is a comment only in languages with block comments (a shell case pattern is code)
 is_comment() {
-  [[ "$1" =~ ^[[:space:]]*(\#|//) ]] && return 0
   case "$2" in
-    *.js|*.cjs|*.mjs|*.ts|*.tsx|*.c|*.h|*.go|*.rs|*.java) [[ "$1" =~ ^[[:space:]]*(\*|/\*) ]] ;;
-    *) return 1 ;;
+    *.js|*.cjs|*.mjs|*.ts|*.tsx|*.c|*.h|*.go|*.rs|*.java)
+      # in C-like files a leading # is a private field or directive, not a comment
+      [[ "$1" =~ ^[[:space:]]*(//|\*|/\*) ]] ;;
+    *) [[ "$1" =~ ^[[:space:]]*(\#|//) ]] ;;
   esac
 }
 
@@ -207,7 +208,8 @@ rule_hit() {
 
 scan_rules() {
   local f="$1" line n=0
-  [ -r "$f" ] || return 0
+  [ -e "$f" ] || return 0
+  [ -r "$f" ] || { echo "check-single-home: unreadable $f" >&2; exit 2; }
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     is_comment "$line" "$f" && continue

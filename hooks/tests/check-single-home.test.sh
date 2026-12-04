@@ -198,4 +198,21 @@ run_check --s-lines "$TEST_TMP/overflow.tsv" --ledger "$TEST_TMP/clean-ledger.sh
 assert_contains "$OUT" "BAD_EVIDENCE P1" "overflow ULID is bad evidence"
 assert_contains "$OUT" "BAD_EVIDENCE P2" "ULID cannot start with 8"
 
+# a JS line starting with # (private field) is code, not a comment
+printf 'class A { }\n#x = "no-task:done";\n' > "$TEST_TMP/hash-ledger.js"
+run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/hash-ledger.js" --repo "$REPO_ROOT"
+assert_contains "$OUT" "RULE_COPY $TEST_TMP/hash-ledger.js:2" "a JS line starting with # is scanned"
+
+# an unreadable guard is exit 2, never a silent pass
+UNR="$(mkrepo unreadable-guard)"
+printf 'no-task:done\n' > "$UNR/hooks/decision-gate-guard.js"
+chmod 000 "$UNR/hooks/decision-gate-guard.js"
+{ tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$UNR/s.tsv"
+printf 'echo ok\n' > "$UNR/ledger.sh"
+if [ "$(id -u)" -ne 0 ]; then
+  run_check --s-lines "$UNR/s.tsv" --ledger "$UNR/ledger.sh" --repo "$UNR"
+  assert_eq "$RC" 2 "unreadable guard exits 2"
+fi
+chmod 644 "$UNR/hooks/decision-gate-guard.js"
+
 finalize_test

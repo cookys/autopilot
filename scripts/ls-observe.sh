@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Append one UTC-day row of line-status observations.
-# Re-running the same day replaces that row. After 2026-12-12 the script
+# Append one observation row for the completed window ending 06:10 UTC on
+# LS_OBSERVE_TODAY (date_utc is that end date). The first run covers the
+# previous 24h. Later runs start at the watermark stored next to the tsv.
+# Re-running the same window replaces that row. After 2026-12-12 the script
 # prints "expired", exits 0, and (when LS_OBSERVE_ALLOW_TIMER_DISABLE=1)
-# disables the user timer ls-observe.timer.
+# disables the user timer. The run on 2026-12-12 also disables the timer
+# after it writes the row.
 # Unknown sources write n/a and a one-line stderr note; the process still exits 0.
+# pm_status_subagents is n/a: `fleet feed` has no `events` subcommand and no
+# progress-inquiry marker, so child-starts are not counted.
 # Env: LS_OBSERVE_OUT LS_ROSTER LS_PM_ADDR LS_OBSERVE_TODAY LS_OWNER_* AUTOPILOT_FLEET_BIN
 set -uo pipefail
 
@@ -25,14 +30,15 @@ json_escape() {
 }
 
 audit_line() {
-  # $1 expired true/false, $2 row json or null, $3 dispatched json array
+  # $1 expired true/false, $2 row json or null, $3 dispatched json array, $4 note
   mkdir -p "$(dirname "$AUDIT")"
-  local ts row disp
+  local ts row disp note_json
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   row="${2:-null}"
   disp="${3:-[]}"
-  printf '{"ts":"%s","date":"%s","row":%s,"dispatched":%s,"expired":%s}\n' \
-    "$ts" "$TODAY" "$row" "$disp" "$1" >> "$AUDIT"
+  note_json="$(printf '%s' "${4:-}" | json_escape)"
+  printf '{"ts":"%s","date":"%s","row":%s,"dispatched":%s,"expired":%s,"note":%s}\n' \
+    "$ts" "$TODAY" "$row" "$disp" "$1" "$note_json" >> "$AUDIT"
 }
 
 disable_timer() {
@@ -49,9 +55,31 @@ disable_timer() {
 if [[ "$TODAY" > "$EXPIRY" ]]; then
   echo "expired"
   disable_timer
-  audit_line true null "[]"
+  audit_line true null "[]" ""
   exit 0
 fi
+
+# Window end is the 06:10 UTC slot on TODAY. Watermark lives next to the tsv.
+END_AT="${TODAY}T06:10:00Z"
+WM="$(dirname "$OUT")/ls-observe.watermark"
+mkdir -p "$(dirname "$OUT")"
+START_AT="$(node -e '
+  const fs = require("fs");
+  const end = process.argv[1];
+  const wm = process.argv[2];
+  const endMs = Date.parse(end);
+  let startMs = endMs - 24 * 60 * 60 * 1000;
+  if (fs.existsSync(wm)) {
+    const j = JSON.parse(fs.readFileSync(wm, "utf8"));
+    if (j.window_end === end && j.window_start) {
+      process.stdout.write(j.window_start);
+      process.exit(0);
+    }
+    const prev = Date.parse(j.window_end || "");
+    if (Number.isFinite(prev) && prev < endMs) startMs = prev;
+  }
+  process.stdout.write(new Date(startMs).toISOString().replace(".000Z", "Z"));
+' "$END_AT" "$WM")"
 
 TMP=""
 trap '[ -n "$TMP" ] && rm -rf "$TMP"' EXIT
@@ -69,18 +97,10 @@ run_fleet() {
   node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));' "$out" >/dev/null 2>&1
 }
 
+# No progress-inquiry marker exists on `fleet feed` (only `feed show`).
 PM_JSON="null"
-if run_fleet "$TMP/pm.json" feed events --kind child-start --day "$TODAY" --json; then
-  PM_N="$(node -e '
-    const {countChildStarts}=require(process.argv[1]);
-    const j=JSON.parse(require("fs").readFileSync(process.argv[2],"utf8"));
-    const ev=Array.isArray(j)?j:(j.events||j.items||[]);
-    process.stdout.write(String(countChildStarts(ev, process.argv[3])));
-  ' "$LIB" "$TMP/pm.json" "$TODAY")"
-  PM_JSON="$PM_N"
-else
-  note "pm child-start source unavailable"
-fi
+PM_NOTE="pm_status_subagents n/a: fleet feed has no events subcommand and no progress-inquiry marker"
+note "$PM_NOTE"
 
 ROSTER="${LS_ROSTER:-}"
 if [ -z "$ROSTER" ]; then
@@ -94,6 +114,7 @@ if [ -z "$ROSTER" ]; then
 fi
 
 LINE_OK=0
+PARTIAL=0
 LINE_FILE="$TMP/lines.json"
 printf '{"events":[]}\n' > "$LINE_FILE"
 if [ -z "$ROSTER" ] || [ ! -f "$ROSTER" ]; then
@@ -130,7 +151,8 @@ else
       ' "$TMP/all-events.jsonl" "$LINE_FILE"
       LINE_OK=1
       if [ "$any_fail" = 1 ]; then
-        note "one or more line feeds unavailable"
+        PARTIAL=1
+        note "one or more line feeds unavailable; aggregate counts n/a"
       fi
     else
       note "line feeds unavailable"
@@ -147,29 +169,33 @@ fi
 
 ROW_JSON="$(node -e '
   const fs = require("fs");
-  const { tallyLineEvents, tallyRescues, fmtNum } = require(process.argv[1]);
+  const { tallyLineEvents, tallyRescues } = require(process.argv[1]);
   const day = process.argv[2];
   const pm = process.argv[3];
   const lineOk = process.argv[4] === "1";
   const rescueOk = process.argv[5] === "1";
-  const lines = lineOk ? JSON.parse(fs.readFileSync(process.argv[6], "utf8")).events : [];
-  const rescueDoc = rescueOk ? JSON.parse(fs.readFileSync(process.argv[7], "utf8")) : {};
-  const counts = lineOk ? tallyLineEvents(lines, day) : null;
-  const rescue = rescueOk ? tallyRescues(rescueDoc.tasks || rescueDoc.events || [], day) : null;
-  const cell = (v) => v === null || v === undefined ? "n/a" : fmtNum(v);
+  const partial = process.argv[6] === "1";
+  const scope = { start: process.argv[7], end: process.argv[8] };
+  const lines = lineOk ? JSON.parse(fs.readFileSync(process.argv[9], "utf8")).events : [];
+  const rescueDoc = rescueOk ? JSON.parse(fs.readFileSync(process.argv[10], "utf8")) : {};
+  const counts = lineOk ? tallyLineEvents(lines, scope) : null;
+  const showCounts = lineOk && !partial ? counts : null;
+  const rescue = rescueOk ? tallyRescues(rescueDoc.tasks || rescueDoc.events || [], scope) : null;
   const row = {
     date_utc: day,
     pm_status_subagents: pm === "null" ? "n/a" : pm,
   };
   for (const f of ["stale","source_down","rejected","receipt_mismatch"]) {
-    row[f + "_real"] = counts ? String(counts[f + "_real"]) : "n/a";
-    row[f + "_false"] = counts ? String(counts[f + "_false"]) : "n/a";
+    row[f + "_real"] = showCounts ? String(showCounts[f + "_real"]) : "n/a";
+    row[f + "_false"] = showCounts ? String(showCounts[f + "_false"]) : "n/a";
+    row["ticket_" + f + "_false"] = counts ? String(counts[f + "_false"]) : "0";
   }
   row.rescue_count = rescue ? String(rescue.count) : "n/a";
+  row.rescue_failed = rescue ? String(rescue.failed) : "n/a";
   row.rescue_success_pct = rescue && rescue.success_pct !== null ? String(rescue.success_pct) : "n/a";
   row.rescue_avg_seconds = rescue && rescue.avg_seconds !== null ? String(rescue.avg_seconds) : "n/a";
   process.stdout.write(JSON.stringify(row));
-' "$LIB" "$TODAY" "$PM_JSON" "$LINE_OK" "$RESCUE_OK" "$LINE_FILE" "${TMP}/rescue.json")"
+' "$LIB" "$TODAY" "$PM_JSON" "$LINE_OK" "$RESCUE_OK" "$PARTIAL" "$START_AT" "$END_AT" "$LINE_FILE" "${TMP}/rescue.json")"
 
 HEADER="date_utc	pm_status_subagents	stale_real	stale_false	source_down_real	source_down_false	rejected_real	rejected_false	receipt_mismatch_real	receipt_mismatch_false	rescue_count	rescue_success_pct	rescue_avg_seconds"
 
@@ -179,7 +205,6 @@ TSV_ROW="$(node -e '
   process.stdout.write(cols.map((c) => row[c]).join("\t"));
 ' "$ROW_JSON" "$HEADER")"
 
-mkdir -p "$(dirname "$OUT")"
 if [ -f "$OUT" ]; then
   node -e '
     const fs = require("fs");
@@ -192,8 +217,10 @@ if [ -f "$OUT" ]; then
 else
   printf '%s\n%s\n' "$HEADER" "$TSV_ROW" > "$OUT"
 fi
+printf '{"window_start":"%s","window_end":"%s"}\n' "$START_AT" "$END_AT" > "$WM"
 
-# Tickets: one per item with a false count, plus rescue when success_pct < 100.
+# Tickets: false positives that were actually read (even when a failed lane
+# forces the aggregate cells to n/a), plus rescue when rescue_failed > 0.
 DEDUPE="$(dirname "$OUT")/ls-observe-dedupe.json"
 [ -f "$DEDUPE" ] || printf '{}\n' > "$DEDUPE"
 
@@ -201,12 +228,11 @@ mapfile -t ITEMS < <(node -e '
   const row = JSON.parse(process.argv[1]);
   const items = ["stale","source_down","rejected","receipt_mismatch"];
   for (const it of items) {
-    const n = Number(row[it + "_false"]);
+    const n = Number(row["ticket_" + it + "_false"]);
     if (Number.isFinite(n) && n > 0) console.log(it);
   }
-  const pct = Number(row.rescue_success_pct);
-  const cnt = Number(row.rescue_count);
-  if (Number.isFinite(pct) && Number.isFinite(cnt) && cnt > 0 && pct < 100) console.log("rescue");
+  const failed = Number(row.rescue_failed);
+  if (Number.isFinite(failed) && failed > 0) console.log("rescue");
 ' "$ROW_JSON")
 
 DISPATCHED="[]"
@@ -268,6 +294,9 @@ if [ "${#ITEMS[@]}" -gt 0 ]; then
   DISPATCHED="$SENT"
 fi
 
-audit_line false "$ROW_JSON" "$DISPATCHED"
+audit_line false "$ROW_JSON" "$DISPATCHED" "$PM_NOTE"
+if [[ "$TODAY" == "$EXPIRY" ]]; then
+  disable_timer
+fi
 echo "ls-observe: wrote $TODAY"
 exit 0

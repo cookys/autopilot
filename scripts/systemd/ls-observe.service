@@ -3,7 +3,9 @@ Description=Daily line-status observation row (stops after 2026-12-12)
 
 [Service]
 Type=oneshot
-EnvironmentFile=-%h/.config/autopilot/ls-observe.env
+# @ENV_FILE@ and @SCRIPT@ are rewritten by install-ls-observe-timer.sh.
+# No shell wrapper: systemd expands unescaped dollars before bash sees them.
+EnvironmentFile=-@ENV_FILE@
 Environment=LS_OBSERVE_ALLOW_TIMER_DISABLE=1
-ExecStart=/usr/bin/env bash -c 'exec "${LS_OBSERVE_SCRIPT:-%h/.local/share/autopilot/ls-observe.sh}"'
+ExecStart=@SCRIPT@
 Nice=10

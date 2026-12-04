@@ -24,6 +24,10 @@ if [ "$cmd" = "feed" ] && [ "${1:-}" = "events" ]; then
   exit 0
 fi
 if [ "$cmd" = "feed" ] && [ "${1:-}" = "show" ]; then
+  if [ -n "${FLEET_FAIL_LANE:-}" ] && [[ "$*" == *"$FLEET_FAIL_LANE"* ]]; then
+    echo "lane down" >&2
+    exit 1
+  fi
   cat "$FLEET_LINE_JSON"
   exit 0
 fi
@@ -81,7 +85,10 @@ rows="$(tail -n +2 "$LS_OBSERVE_OUT" | wc -l)"
 [ "$rows" = "1" ] || fail "expected 1 data row, got $rows"
 row="$(tail -n 1 "$LS_OBSERVE_OUT")"
 printf '%s\n' "$row" | awk -F'\t' '$1!="2026-12-04"{exit 1}' || fail "date"
-printf '%s\n' "$row" | awk -F'\t' '$2!=1{exit 1}' || fail "pm count"
+# Negative control: the fixture has a child-start. Counting it would yield 1.
+# fleet feed has no events subcommand and no progress-inquiry marker, so the cell is n/a.
+printf '%s\n' "$row" | awk -F'\t' '$2!="n/a"{exit 1}' || fail "pm must be n/a, got $row"
+grep -q 'no progress-inquiry marker' "$XDG_STATE_HOME/autopilot/ls-observe-audit.jsonl" || fail "audit missing pm note"
 printf '%s\n' "$row" | awk -F'\t' '$3!=0 || $4!=1 {exit 1}' || fail "stale real/false want 0/1 got $row"
 printf '%s\n' "$row" | awk -F'\t' '$5!=1 || $6!=0 {exit 1}' || fail "source_down"
 printf '%s\n' "$row" | awk -F'\t' '$7!=1 || $8!=0 {exit 1}' || fail "rejected"
@@ -157,7 +164,124 @@ printf '%s\n' '{"events":[]}' > "$T/lines.json"
 printf '%s\n' '{"tasks":[]}' > "$T/rescue.json"
 bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/zero.err"
 z="$(awk -F'\t' '$1=="2026-12-06"{print}' "$LS_OBSERVE_OUT")"
-printf '%s\n' "$z" | awk -F'\t' '$2!=0 || $4!=0 || $11!=0 {exit 1}' || fail "zero row $z"
+printf '%s\n' "$z" | awk -F'\t' '$2!="n/a" || $4!=0 || $11!=0 {exit 1}' || fail "zero row $z"
 printf '%s\n' "$z" | awk -F'\t' '$12!="n/a" || $13!="n/a" {exit 1}' || fail "empty rescue pct should be n/a: $z"
+
+# Negative control: a calendar-day filter drops the previous afternoon.
+# Window ending 2026-12-07T06:10Z includes 2026-12-06T12:00Z and excludes 2026-12-06T01:00Z.
+export LS_OBSERVE_TODAY="2026-12-07"
+cat > "$T/lines.json" <<'EOF'
+{"events":[
+  {"family":"stale","at":"2026-12-06T12:00:00Z","flagged_at_ms":1000,"receipt_at_ms":5000,"now_ms":6000,"ttl_ms":10000},
+  {"family":"stale","at":"2026-12-06T01:00:00Z","flagged_at_ms":9,"receipt_at_ms":1,"now_ms":9,"ttl_ms":1}
+]}
+EOF
+printf '%s\n' '{"events":[]}' > "$T/pm.json"
+printf '%s\n' '{"tasks":[]}' > "$T/rescue.json"
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/win.err"
+w="$(awk -F'\t' '$1=="2026-12-07"{print}' "$LS_OBSERVE_OUT")"
+printf '%s\n' "$w" | awk -F'\t' '$4!=1 {exit 1}' || fail "window should count previous afternoon: $w"
+grep -q '2026-12-07T06:10:00Z' "$(dirname "$LS_OBSERVE_OUT")/ls-observe.watermark" || fail "watermark end"
+# Same window again still one row for that end date.
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/win2.err"
+rows="$(awk -F'\t' '$1=="2026-12-07"' "$LS_OBSERVE_OUT" | wc -l)"
+[ "$rows" = "1" ] || fail "same-window rerun rows $rows"
+# A later run starts at the watermark, not a fresh 24h. 12:00 is before a
+# watermark moved to 20:00; a fixed 24h window would still count it.
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const j = JSON.parse(fs.readFileSync(p, "utf8"));
+  j.window_end = "2026-12-07T20:00:00Z";
+  fs.writeFileSync(p, JSON.stringify(j) + "\n");
+' "$(dirname "$LS_OBSERVE_OUT")/ls-observe.watermark"
+export LS_OBSERVE_TODAY="2026-12-08"
+cat > "$T/lines.json" <<'EOF'
+{"events":[
+  {"family":"stale","at":"2026-12-07T12:00:00Z","flagged_at_ms":1000,"receipt_at_ms":5000,"now_ms":6000,"ttl_ms":10000},
+  {"family":"stale","at":"2026-12-07T21:00:00Z","flagged_at_ms":9,"receipt_at_ms":1,"now_ms":9,"ttl_ms":1}
+]}
+EOF
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/wm.err"
+w8="$(awk -F'\t' '$1=="2026-12-08"{print}' "$LS_OBSERVE_OUT")"
+printf '%s\n' "$w8" | awk -F'\t' '$3!=1 || $4!=0 {exit 1}' || fail "watermark window: $w8"
+
+# Negative control: one failed lane must not publish a partial total, but a
+# false positive from a lane that did read still opens a ticket.
+export LS_OBSERVE_TODAY="2026-12-09"
+printf '%s\n' '- lane-a' '- lane-b' > "$T/roster.yml"
+export FLEET_FAIL_LANE="lane-b"
+cat > "$T/lines.json" <<'EOF'
+{"events":[
+  {"family":"stale","at":"2026-12-09T01:00:00Z","flagged_at_ms":1000,"receipt_at_ms":5000,"now_ms":6000,"ttl_ms":10000}
+]}
+EOF
+: > "$FLEET_LOG"
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/part.err"
+p="$(awk -F'\t' '$1=="2026-12-09"{print}' "$LS_OBSERVE_OUT")"
+printf '%s\n' "$p" | awk -F'\t' '{for(i=3;i<=10;i++) if($i!="n/a") exit 1}' || fail "partial totals must be n/a: $p"
+grep -q 'dispatch --to example/courier/fleet--placeholder' "$FLEET_LOG" || fail "partial false positive did not ticket"
+unset FLEET_FAIL_LANE
+printf '%s\n' '- lane-a' > "$T/roster.yml"
+
+# Negative control: Math.round(100*199/200) is 100, which would hide one failure.
+# The ticket must follow rescue_failed. Average uses only measured durations
+# (the failure has seconds 10; the successes have none) so the mean is 10, not 10/200.
+export LS_OBSERVE_TODAY="2026-12-10"
+node -e '
+  const tasks = [{tag:"rescue", at:"2026-12-10T01:00:00Z", ok:false, seconds:10}];
+  for (let i = 0; i < 199; i++) tasks.push({tag:"rescue", at:"2026-12-10T01:00:00Z", ok:true});
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({tasks}));
+' "$T/rescue.json"
+printf '%s\n' '{"events":[]}' > "$T/lines.json"
+: > "$FLEET_LOG"
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/resc.err"
+r="$(awk -F'\t' '$1=="2026-12-10"{print}' "$LS_OBSERVE_OUT")"
+printf '%s\n' "$r" | awk -F'\t' '$12!=100 || $13!=10 {exit 1}' || fail "rounded pct / measured avg: $r"
+grep -q 'dispatch .*rescue' "$FLEET_LOG" || fail "rescue_failed did not ticket when pct rounds to 100"
+
+# Timer must not schedule a day after 2026-12-12, and the last permitted run disables it.
+grep -q '2026-12-13' "$HERE/systemd/ls-observe.timer" && fail "timer lists a day after the deadline"
+grep -F -q 'OnCalendar=*-*-* ' "$HERE/systemd/ls-observe.timer" && fail "timer is unbounded"
+grep -q 'OnCalendar=2026-12-12 06:10:00 UTC' "$HERE/systemd/ls-observe.timer" || fail "timer missing final day"
+grep -q '\${' "$HERE/systemd/ls-observe.service" && fail "service still has a shell expansion systemd would eat"
+mkdir -p "$T/bin"
+cat > "$T/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SYSTEMCTL_LOG"
+exit 0
+EOF
+chmod +x "$T/bin/systemctl"
+export SYSTEMCTL_LOG="$T/systemctl.log"
+: > "$SYSTEMCTL_LOG"
+export PATH="$T/bin:$PATH"
+export LS_OBSERVE_ALLOW_TIMER_DISABLE=1
+export LS_OBSERVE_TODAY="2026-12-12"
+printf '%s\n' '{"events":[]}' > "$T/lines.json"
+printf '%s\n' '{"tasks":[]}' > "$T/rescue.json"
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/last.err"
+grep -q 'disable --now ls-observe.timer' "$SYSTEMCTL_LOG" || fail "final run did not disable timer"
+unset LS_OBSERVE_ALLOW_TIMER_DISABLE
+
+# Installer: env file path is the unit EnvironmentFile, including a custom XDG config home.
+# Resolved LS_OBSERVE_OUT follows --pm-log-dir and is printed. ExecStart is the script path.
+export XDG_CONFIG_HOME="$T/cfg"
+export HOME="$T/home"
+mkdir -p "$HOME"
+: > "$SYSTEMCTL_LOG"
+bash "$HERE/install-ls-observe-timer.sh" --pm-log-dir "$T/pm-log" >"$T/inst.out"
+envf="$XDG_CONFIG_HOME/autopilot/ls-observe.env"
+unit="$XDG_CONFIG_HOME/systemd/user/ls-observe.service"
+[ -f "$envf" ] || fail "env file missing"
+grep -qx "LS_OBSERVE_OUT=$T/pm-log/ls-observe.tsv" "$envf" || fail "env out: $(cat "$envf")"
+grep -q "EnvironmentFile=-$envf" "$unit" || fail "unit EnvironmentFile is not the env file: $(grep EnvironmentFile "$unit")"
+grep -q "ExecStart=$HERE/ls-observe.sh" "$unit" || fail "ExecStart was not the resolved script"
+grep -q "ls-observe destination: $T/pm-log/ls-observe.tsv" "$T/inst.out" || fail "installer did not print destination"
+# Without a PM log dir the destination is the XDG state path, not a hard-coded home.
+rm -f "$envf"
+export XDG_STATE_HOME="$T/state2"
+bash "$HERE/install-ls-observe-timer.sh" >"$T/inst2.out"
+grep -qx "LS_OBSERVE_OUT=$T/state2/autopilot/ls-observe.tsv" "$envf" || fail "default out: $(cat "$envf")"
+grep -q "ls-observe destination: $T/state2/autopilot/ls-observe.tsv" "$T/inst2.out" || fail "default destination not printed"
 
 echo "ls-observe.test.sh: ok"

@@ -69,16 +69,48 @@ test('tally keeps another day out and splits real vs false', () => {
 });
 
 test('child-start count and rescue average', () => {
-  assert.equal(countChildStarts([
+  const events = [
     { at: '2026-12-04T00:00:00Z', kind: 'child-start' },
     { at: '2026-12-04T00:00:00Z', text: 'patrol floor-event child-start --seat pm' },
     { at: '2026-12-03T00:00:00Z', kind: 'child-start' },
-  ], '2026-12-04'), 2);
+  ];
+  // Negative control: counting every child-start answers 2. That is not a progress inquiry.
+  function countEveryChildStart(rows, day) {
+    return rows.filter((ev) => String(ev.at || '').slice(0, 10) === day).length;
+  }
+  assert.equal(countEveryChildStart(events, '2026-12-04'), 2);
+  assert.equal(countChildStarts(events, '2026-12-04'), null);
   const r = tallyRescues([
     { tag: 'rescue', at: '2026-12-04T00:00:00Z', ok: true, seconds: 10 },
     { tags: ['rescue'], at: '2026-12-04T01:00:00Z', ok: false, seconds: 30 },
   ], '2026-12-04');
   assert.equal(r.count, 2);
+  assert.equal(r.failed, 1);
   assert.equal(r.success_pct, 50);
   assert.equal(r.avg_seconds, 20);
+});
+
+test('negative control: rounded percent hides a failure; average uses measured durations only', () => {
+  const tasks = [{ tag: 'rescue', at: '2026-12-04T00:00:00Z', ok: false, seconds: 10 }];
+  for (let i = 0; i < 199; i += 1) {
+    tasks.push({ tag: 'rescue', at: '2026-12-04T00:00:00Z', ok: true });
+  }
+  const rounded = Math.round((100 * 199) / 200);
+  assert.equal(rounded, 100);
+  const r = tallyRescues(tasks, '2026-12-04');
+  assert.equal(r.success_pct, 100);
+  assert.equal(r.failed, 1);
+  assert.equal(r.avg_seconds, 10);
+  assert.equal(tallyRescues([
+    { tag: 'rescue', at: '2026-12-04T00:00:00Z', ok: false },
+  ], '2026-12-04').avg_seconds, null);
+});
+
+test('window scope keeps the previous afternoon and drops the hour before the start', () => {
+  const counts = tallyLineEvents([
+    { family: 'stale', at: '2026-12-06T12:00:00Z', ...falseStale },
+    { family: 'stale', at: '2026-12-06T01:00:00Z', flagged_at_ms: 9, receipt_at_ms: 1, now_ms: 9, ttl_ms: 1 },
+  ], { start: '2026-12-06T06:10:00Z', end: '2026-12-07T06:10:00Z' });
+  assert.equal(counts.stale_false, 1);
+  assert.equal(counts.stale_real, 0);
 });

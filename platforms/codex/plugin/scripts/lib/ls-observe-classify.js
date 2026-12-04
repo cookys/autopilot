@@ -65,42 +65,56 @@ function emptyCounts() {
   return o;
 }
 
-function tallyLineEvents(events, day) {
+function eventTimeMs(ev) {
+  if (ev && typeof ev.at === 'string') {
+    const ms = Date.parse(ev.at);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return num(ev && ev.at_ms);
+}
+
+// scope is a UTC day string, or {start, end} ISO instants, end inclusive, start exclusive.
+function inScope(ev, scope) {
+  if (scope && typeof scope === 'object') {
+    const t = eventTimeMs(ev);
+    const start = Date.parse(scope.start);
+    const end = Date.parse(scope.end);
+    if (t === null || !Number.isFinite(start) || !Number.isFinite(end)) return false;
+    return t > start && t <= end;
+  }
+  return eventDay(ev) === scope;
+}
+
+function tallyLineEvents(events, scope) {
   const counts = emptyCounts();
   for (const ev of events || []) {
     if (!ev || !FAMILIES.includes(ev.family)) continue;
     if (ev.flagged === false) continue;
-    if (eventDay(ev) !== day) continue;
+    if (!inScope(ev, scope)) continue;
     const kind = classify(ev.family, ev);
     counts[ev.family + '_' + kind] += 1;
   }
   return counts;
 }
 
-function countChildStarts(events, day) {
-  let n = 0;
-  for (const ev of events || []) {
-    if (eventDay(ev) !== day) continue;
-    const kind = ev && (ev.kind || ev.type || '');
-    const text = ev && typeof ev.text === 'string' ? ev.text : '';
-    const question = ev && (ev.question || ev.prompt || '');
-    if (question && !String(question).includes('progress-check')) continue;
-    if (kind === 'child-start' || text.includes('floor-event child-start')) n += 1;
-  }
-  return n;
+// `fleet feed events` is not a fleet subcommand (`fleet feed` only accepts `show`).
+// Nothing in that output names a progress-inquiry. Counting child-starts would
+// answer a different question, so the column stays n/a.
+function countChildStarts() {
+  return null;
 }
 
-function tallyRescues(tasks, day) {
+function tallyRescues(tasks, scope) {
   const rows = [];
   for (const t of tasks || []) {
     if (!t) continue;
     const tags = Array.isArray(t.tags) ? t.tags : [];
     const tagged = t.tag === 'rescue' || t.rescue === true || tags.includes('rescue');
     if (!tagged) continue;
-    if (eventDay(t) !== day) continue;
+    if (!inScope(t, scope)) continue;
     rows.push(t);
   }
-  if (rows.length === 0) return { count: 0, success_pct: null, avg_seconds: null };
+  if (rows.length === 0) return { count: 0, failed: 0, success_pct: null, avg_seconds: null };
   let ok = 0;
   let sec = 0;
   let secN = 0;
@@ -110,8 +124,8 @@ function tallyRescues(tasks, day) {
     if (s !== null) { sec += s; secN += 1; }
   }
   const pct = Math.round((100 * ok) / rows.length);
-  const avg = secN === 0 ? null : Math.round((sec / rows.length) * 10) / 10;
-  return { count: rows.length, success_pct: pct, avg_seconds: avg };
+  const avg = secN === 0 ? null : Math.round((sec / secN) * 10) / 10;
+  return { count: rows.length, failed: rows.length - ok, success_pct: pct, avg_seconds: avg };
 }
 
 function fmtNum(n) {

@@ -1,0 +1,85 @@
+{
+  "plan": "pm:knowledge/plans/2026-12-04-line-status-feed.md@0bf2d13bd9f459fcebd582288d99b7ebdca31a12#P7",
+  "plan_base_sha": "0bf2d13bd9f459fcebd582288d99b7ebdca31a12",
+  "trio_artifact": "trio-P7.json",
+  "pm_ruling": "01M8ZSGYR5E6VXE3ZA4SZJGPYY",
+  "note": "PM ruling 01M8ZSGYR5E6VXE3ZA4SZJGPYY: one single-seat SHIP-AS-IS review (of aa10deb0b6c03ba9b00c8c714a019a1fa6665e30) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-sol",
+    "verdict": "implements",
+    "mechanism_id": "P7",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "aa10deb0b6c03ba9b00c8c714a019a1fa6665e30",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-sol",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=dispatch-failure watermark handling in both script copies and scripts/ls-observe.test.sh; evidence=failed dispatch sets DISPATCH_FAIL=1 and blocks watermark writes; regression test asserts failure preserves the watermark, retries dispatch, and writes the watermark after success (inspected, not executed); conclusion=the PM ruling’s sole required fix is present and covered by a regression test; no in-scope MUST-FIX remains",
+      "raw_log": "/tmp/dispatch-review-log-CQez1z",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "36f953dcbcee6a09a5ad5f8d540c6d120d5fada4bc0d3cc6637b4b6aeeb11208",
+      "head_sha": "aa10deb0b6c03ba9b00c8c714a019a1fa6665e30"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "00915a70d3243440631e6043134253a255057c5c",
+      "after": "a44420cf22ea2f52d91d13d2d573c4aaf6db1cad"
+    },
+    {
+      "path": "scripts/install-ls-observe-timer.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "800e7bb2ef2571938110f985f79ee3a0274a1ad8"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "93a979803ae37595b4f6a418528407c9042a3c50",
+      "after": "d2bc3847381a35a9ae2883ceb57d5ec8b022134b"
+    },
+    {
+      "path": "scripts/lib/ls-observe-classify.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a04fd4ab109b28377672fc061368f640634be062"
+    },
+    {
+      "path": "scripts/lib/ls-observe-owners.json",
+      "mode": "100644",
+      "before": null,
+      "after": "c032301deb1188958c44ed6e97501e3b96bc0811"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "0266e7b30af849f7aa98e4daa9178c0732ba11a1",
+      "after": "ccec828cddc4f16c13224a6f19341bf57927acf5"
+    },
+    {
+      "path": "scripts/ls-observe.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "cc3ed1d3f34348d3b15a6df7798568c2cde3e976"
+    },
+    {
+      "path": "scripts/systemd/ls-observe.service",
+      "mode": "100644",
+      "before": null,
+      "after": "c5a353ef092ddf99ad1c84846cb6caf2bee3e782"
+    },
+    {
+      "path": "scripts/systemd/ls-observe.timer",
+      "mode": "100644",
+      "before": null,
+      "after": "ae092924b14928b17dcf36a74cc58076a37d19fe"
+    }
+  ]
+}

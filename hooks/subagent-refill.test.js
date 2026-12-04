@@ -901,7 +901,7 @@ test('startable_tasks names the same ids on refill and blocks Stop', () => {
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('refill names exactly the startable_tasks ids minus a live subagent cover', () => {
+test('refill names exactly the startable_tasks ids, a live subagent mention does not hide one', () => {
   const sb = sandbox();
   const sid = 'sess-parity';
   const floor = seatFloor(sb, {
@@ -915,10 +915,10 @@ test('refill names exactly the startable_tasks ids minus a live subagent cover',
   liveChild(sb, sid, 'child-cover', { description: `正在做 ${CAP_B}` });
   const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floor });
   const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
-  assert.match(text, /本席有 2 張可開工/);
+  assert.match(text, /本席有 3 張可開工/);
   assert.match(text, new RegExp(CAP_A));
+  assert.match(text, new RegExp(CAP_B));
   assert.match(text, new RegExp(CAP_C));
-  assert.doesNotMatch(text, new RegExp(CAP_B));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

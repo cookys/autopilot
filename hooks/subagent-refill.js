@@ -720,40 +720,12 @@ function liveChildCount(sessionId) {
   }
 }
 
-function liveCoverText(sessionId, seat) {
-  const parts = [];
-  if (seat && Array.isArray(seat.subagents)) {
-    for (const row of seat.subagents) {
-      if (!row || row.state !== 'running') continue;
-      parts.push(String(row.description || ''), String(row.task_id || ''));
-    }
-  }
-  if (typeof sessionId !== 'string' || !sessionId) return parts.join('\n');
-  try {
-    const { liveBase } = require('./live-session-lib.js');
-    const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
-    const adir = path.join(liveBase(), 'agents', sanitizeSessionId(sessionId));
-    for (const name of fs.readdirSync(adir)) {
-      if (!name.endsWith('.json')) continue;
-      let v;
-      try { v = JSON.parse(fs.readFileSync(path.join(adir, name), 'utf8')); } catch { continue; }
-      if (!v || v.ended_at) continue;
-      const at = Date.parse(v.last_tool_at);
-      if (!(Number.isFinite(at) && Date.now() - at < LIVE_CHILD_MAX_AGE_MS)) continue;
-      parts.push(String(v.description || ''), String(v.brief || ''), String(v.task_id || ''), String(v.fleet_task_id || ''));
-    }
-  } catch { /* no stamps */ }
-  return parts.join('\n');
-}
-
-// Own-seat startable_tasks, oldest first, budget-capped and already-covered rows removed. Max 20.
+// Own-seat startable_tasks, oldest first, budget-capped rows removed. Max 20.
 function nameableStartable(seat, sessionId) {
-  const covered = liveCoverText(sessionId, seat);
   const out = [];
   for (const row of seat.startable_tasks) {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) continue;
     if (row.budget_capped === true) continue;
-    if (covered.includes(row.task_id)) continue;
     out.push({ task_id: row.task_id, title: String(row.title || '').slice(0, 80) });
     if (out.length >= 20) break;
   }

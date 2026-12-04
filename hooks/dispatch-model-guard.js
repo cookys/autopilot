@@ -50,6 +50,7 @@ const os = require('os');
 const path = require('path');
 const {
   BRIEF_HEADER_TEMPLATE,
+  REPORT_CAP_RULE,
   LANE_RE,
   hasBriefLane,
   briefSizeFromHead,
@@ -849,6 +850,16 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, rout
 // This check does not rewrite the prompt; when `Stages:` is absent
 // and `Size:` is present, do not deny — emit the computed `Stages: <list>` line
 // in the allow-path additionalContext so the dispatcher can paste it.
+// Autopilot briefs (Lane: in the first 5 lines) should tell the subagent to cap
+// its final report. Advisory only: never denies, never rewrites the prompt.
+const REPORT_CAP_PRESENT_RE = /(final report|最終回報|最後回報)[^\n]{0,60}1200\s*(chars?|characters|字元|字)/i;
+
+function checkReportCapRule(prompt, advisories) {
+  if (!hasBriefLane(prompt)) return;
+  if (REPORT_CAP_PRESENT_RE.test(prompt)) return;
+  advisories.push(`dispatch-model-guard: ADVISORY: ${REPORT_CAP_RULE}`);
+}
+
 function checkBriefSizeUsedByStages(config, prompt, advisories) {
   if (!hasBriefLane(prompt)) return;
   const size = briefSizeFromHead(prompt);
@@ -958,6 +969,7 @@ try {
     checkReadonlyRoleShadow(toolInput, promptAbsent);
     checkOverloadedClaudeMechanical(toolInput, promptAbsent, advisories);
     checkBriefSizeUsedByStages(config, promptAbsent, advisories);
+    checkReportCapRule(promptAbsent, advisories);
     applyCpRoute(promptAbsent, 'sonnet', advisories, config.mode);
     flushDenials();
     // One advisory line for the default; it rides the same stderr + additionalContext
@@ -1034,6 +1046,7 @@ try {
 
   // Size / Used-by / Stages check for autopilot briefs (Lane: present).
   checkBriefSizeUsedByStages(config, promptRaw, advisories);
+  checkReportCapRule(promptRaw, advisories);
 
   // Model-Reason gate (2026-11): opus/fable must be justified per dispatch and are
   // counted. The non-empty "Model-Reason: <why>" line within the brief's first 8 lines

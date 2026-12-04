@@ -6,6 +6,9 @@
 // Fable/opus add a Cost line (see costLineFor); the session hint names it.
 const BRIEF_HEADER_TEMPLATE = 'Engine: <model>\nRole: <role>\nLane: <slug>\nSize: XS|S|M|L|XL\nUsed-by: user|e2e|n/a <reason>';
 
+// Advisory only (dispatch-model-guard never denies on it). One canonical sentence.
+const REPORT_CAP_RULE = 'Report-cap: final report <=1200 chars; write details to a file and give its path.';
+
 // Same lane line as hooks/subagent-budget.js (first 5 lines of the brief).
 const LANE_RE = /^Lane:[ \t]*([A-Za-z0-9][A-Za-z0-9._-]{0,63})[ \t]*$/;
 
@@ -182,6 +185,7 @@ function sessionStartBriefHeaderLine() {
 
 module.exports = {
   BRIEF_HEADER_TEMPLATE,
+  REPORT_CAP_RULE,
   LANE_RE,
   SIZE_RE,
   USED_BY_RE,

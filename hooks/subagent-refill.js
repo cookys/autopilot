@@ -582,21 +582,21 @@ function parseFleet(res) {
   }
 }
 
-function noteToolLaunch(payload) {
+function noteToolLaunch(payload, phase) {
   const sessionId = payload.session_id;
   const name = payload.tool_name;
   const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
-  if (name === 'Agent' || name === 'Task') {
+  if ((name === 'Agent' || name === 'Task') && phase === 'pre') {
     const prompt = typeof input.prompt === 'string' ? input.prompt : '';
     // A Fleet-Task launch counts once the child really started (SubagentStart); the pending-start queue is off
     // only with the child-report knob, and then the brief alone is the evidence.
     if (reportOff() && /^Fleet-Task:/m.test(prompt)) setLaunched(sessionId);
     return;
   }
-  if (name === 'Bash') {
+  if (name === 'Bash' && phase === 'post') {
     const cmd = typeof input.command === 'string' ? input.command : '';
     // Only a command that runs the dispatcher counts; reading or grepping its file does not.
-    if (/(^|[;&|(]\s*|\b(?:bash|sh)\s+)(?:\S*\/)?(?:scripts\/)?dispatch-(?:hetero|author)\.(?:sh|js)\b/m.test(cmd)) setLaunched(sessionId);
+    if (/(^|[;&|(]\s*)(?:(?:bash|sh)\s+)?(?:\S*\/)?(?:scripts\/)?dispatch-(?:hetero|author)\.(?:sh|js)\b/m.test(cmd)) setLaunched(sessionId);
   }
 }
 
@@ -843,7 +843,7 @@ function main() {
     if (disabled()) return;
     try {
       if (event === 'PreToolUse') {
-        noteToolLaunch(payload);
+        noteToolLaunch(payload, 'pre');
         if (!reportOff()) onPreToolUse(payload);
       } else {
         resetStopFill(payload.session_id);
@@ -873,6 +873,9 @@ function main() {
     return;
   }
   if (event === 'PostToolUse' || event === 'Stop') {
+    if (event === 'PostToolUse' && !disabled()) {
+      try { noteToolLaunch(payload, 'post'); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
+    }
     let wrote = false;
     try {
       wrote = deliver(payload, event) === true;

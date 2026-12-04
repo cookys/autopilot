@@ -829,11 +829,29 @@ test('a Bash dispatch-hetero.sh call counts as launched', () => {
   const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
   const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
   run(sb, {
-    hook_event_name: 'PreToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
     tool_input: { command: 'bash scripts/dispatch-hetero.sh --role implementer' },
   }, env);
   const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
   assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a dispatcher mention in quoted text, or a call that never ran, is not a launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: "echo 'bash scripts/dispatch-hetero.sh --role implementer'" },
+  }, env);
+  run(sb, {
+    hook_event_name: 'PreToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'bash scripts/dispatch-hetero.sh --role implementer' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

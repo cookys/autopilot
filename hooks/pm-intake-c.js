@@ -4,7 +4,9 @@
  *
  * Triggers when the tool is mcp__fleet__dispatch, mcp__fleet__reply or
  * mcp__fleet__task_comment and the text contains `ruling` or one of go / 凍結 /
- * 核准, and when Bash runs `open-decision.js close`.
+ * 核准, when Bash runs `open-decision.js close`, and when Bash runs
+ * `fleet task go <id> --scope <text>` (the compliance line must be inside
+ * --scope; a bare sha is not exempt). There is no fleet task_go MCP tool.
  *
  * When `$PM_DECISION_GATE` is set (PM seat only), a `mcp__fleet__send`,
  * `mcp__fleet__reply`, or a Bash `fleet send` / `fleet reply` is normalized and
@@ -46,6 +48,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
+const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 
 const GATE_TIMEOUT_MS = 5000;
 const RECENT_TIMEOUT_MS = 3000;
@@ -199,6 +202,73 @@ function overrideOk(message, ledger, bin, cache) {
 function compliant(message, id) {
   const re = new RegExp(`${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*(?:符合|不適用：\\S+)`);
   return re.test(message);
+}
+
+// Same line `compliant` detects (`<id>: 符合` / `<id>: 不適用：…`), plus the
+// pin wording the PM writes into --scope (`約束符合: …`).
+function scopeHasComplianceLine(text) {
+  const s = String(text);
+  if (compliant(s, '約束符合')) return true;
+  if (/約束符合\s*:/.test(s)) return true;
+  const re = /(\S+)\s*:\s*(?:符合|不適用：\S+)/g;
+  let m;
+  while ((m = re.exec(s))) {
+    if (compliant(s, m[1])) return true;
+  }
+  return false;
+}
+
+// Scope strings of real `fleet task go` commands. Missing --scope is ''.
+// Words come from the shared bash lexer (continuations, escapes, comments), same walk as waiting-typed-guard.
+function collectTaskGoScopes(command, scopes) {
+  const { segs, subs } = lex(stripHeredocs(command));
+  for (const s of segs) {
+    const words = normalize(s.words);
+    const cmd = words[0] && words[0].text;
+    if (cmd && (cmd === 'fleet' || cmd.endsWith('/fleet')) && words[1] && words[1].text === 'task' && words[2] && words[2].text === 'go') {
+      let scope = null;
+      for (let i = 3; i < words.length; i += 1) {
+        const w = words[i].text;
+        if (w === '--') break;
+        if (w === '--scope') {
+          if (i + 1 >= words.length) throw new Error('missing --scope value');
+          scope = words[i + 1].text;
+          i += 1;
+          continue;
+        }
+        if (w.startsWith('--scope=')) scope = w.slice('--scope='.length);
+      }
+      scopes.push(scope == null ? '' : scope);
+    }
+    const body = shellScriptBody(s.words);
+    if (body !== null) collectTaskGoScopes(body, scopes);
+  }
+  for (const inner of subs) collectTaskGoScopes(inner, scopes);
+}
+
+function taskGoScopes(command) {
+  const scopes = [];
+  collectTaskGoScopes(command, scopes);
+  return scopes;
+}
+
+function taskGoDecision(input) {
+  if (!input || input.tool_name !== 'Bash') return null;
+  const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  if (typeof toolInput.command !== 'string') return null;
+  let scopes;
+  try {
+    scopes = taskGoScopes(toolInput.command);
+  } catch (err) {
+    process.stderr.write(`pm-intake-c: fail-open: ${err && err.message}\n`);
+    return null;
+  }
+  if (scopes.length === 0) return null;
+  for (const scope of scopes) {
+    if (scopeHasComplianceLine(scope)) continue;
+    return deny('fleet task go 的 --scope 少了約束符合行。請把這一行寫進 --scope 文字（可寫成 `<sha> 約束符合: …`，裸 sha 不算），這樣才會出現在 `fleet task approvals ... --json` 的 scope。');
+  }
+  return null;
 }
 
 function deny(reason) {
@@ -784,6 +854,8 @@ function decisionGate(input) {
 
 function evaluate(input) {
   if (resolveFleetSeat(input) !== 'pm') return null;
+  const taskGo = taskGoDecision(input);
+  if (taskGo) return taskGo;
   const gated = decisionGate(input);
   if (gated) return gated;
   const message = messageText(input);

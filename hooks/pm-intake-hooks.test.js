@@ -563,6 +563,89 @@ test('negative control: a forbid hit still blocks and is never filled in', () =>
   assert.strictEqual(fs.existsSync(path.join(home, '.autopilot/pm-intake-c/autofill.jsonl')), false);
 });
 
+function bash(command) {
+  return { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } };
+}
+
+test('fleet task go without a compliance line in --scope is blocked', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope "ship the hook"'), HC_ENV(home));
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  const reason = out.hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /約束符合/);
+  assert.match(reason, /--scope/);
+  assert.match(reason, /fleet task approvals/);
+  assert.match(reason, /--json/);
+});
+
+test('fleet task go with the compliance line in --scope is allowed', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope "deadbeef 約束符合: 沒改目標"'), HC_ENV(home));
+  assert.strictEqual(r.stdout, '', r.stderr);
+});
+
+test('fleet task go --scope= form with the line is allowed', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope="C-16c69c54-f2: 符合" --executors a,b'), HC_ENV(home));
+  assert.strictEqual(r.stdout, '', r.stderr);
+});
+
+test('fleet task go with a bare sha scope is blocked', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope abc1234'), HC_ENV(home));
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /--scope/);
+});
+
+test('backslash-newline continuation of fleet task go without the line is blocked', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet \\\ntask go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope'), HC_ENV(home));
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('escaped spaces in --scope keep the compliance line and are allowed', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope abc\\ 約束符合:\\ yes'), HC_ENV(home));
+  assert.strictEqual(r.stdout, '', r.stderr);
+});
+
+test('a trailing # comment cannot supply the compliance line', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope # --scope "約束符合: yes"'), HC_ENV(home));
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('echo mention of fleet task go is not a go', () => {
+  const home = tmp();
+  const quoted = run(HOOK_C, bash('echo "fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope"'), HC_ENV(home));
+  assert.strictEqual(quoted.stdout, '', quoted.stderr);
+  const bare = run(HOOK_C, bash('echo fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope'), HC_ENV(home));
+  assert.strictEqual(bare.stdout, '', bare.stderr);
+  const chained = run(HOOK_C, bash('true && fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope'), HC_ENV(home));
+  const out = JSON.parse(chained.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('quote-split executable name cannot dodge the go check', () => {
+  const home = tmp();
+  const split = run(HOOK_C, bash("f'leet' task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope"), HC_ENV(home));
+  const out = JSON.parse(split.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('non-PM fleet task go is unaffected', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope'), {
+    HOME: home, FLEET_ADDRESS: OTHER, PM_CONSTRAINTS_FILE: FIXTURE,
+  });
+  assert.strictEqual(r.status, 0);
+  assert.strictEqual(r.stdout, '');
+});
+
 test('a Bash close cannot be rewritten: it is denied with the missing lines listed', () => {
   const home = tmp();
   const bash = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'node scripts/open-decision.js close d-12345678 --note 搬遷用目錄打包' } };

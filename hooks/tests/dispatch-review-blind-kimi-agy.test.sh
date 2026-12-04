@@ -407,4 +407,16 @@ for R in kimi agy; do
   assert_eq "1" "$EXIT" "version mismatch never rescues a breach: blind $R tool-call is still no_verdict"
 done
 
+# Reverse of the $HOME receipt acceptance in platform-capability-claims.js: a relative
+# binary_realpath still fails closed. Removing the absolute check turns this red.
+REL_RECEIPT="$TEST_TMP/relative-realpath-receipt.json"
+node - "$REPO_ROOT/docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json" "$REL_RECEIPT" <<'NODE'
+const fs = require('fs');
+const receipt = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+receipt.claims[0].target_identity.binary_realpath = 'not-absolute/agy';
+fs.writeFileSync(process.argv[3], JSON.stringify(receipt));
+NODE
+REL_OUT="$(node "$REPO_ROOT/scripts/platform-capability-claims.js" validate-consumer --receipt "$REL_RECEIPT" --consumer D2 --claim-id cap-v1-60b3c8d855d3cfb31c4ebf9cce62c4fc5c564f7b340abf2c75614e4cb269d64d 2>&1)"
+assert_contains "$REL_OUT" 'binary_realpath must be absolute' "relative binary_realpath stays refused"
+
 finalize_test

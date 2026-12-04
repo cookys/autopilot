@@ -101,7 +101,12 @@ function validateTarget(target, label) {
   stringValue(target.endpoint, `${label}.endpoint`, { nullable: true });
   stringValue(target.family, `${label}.family`);
   stringValue(target.binary_realpath, `${label}.binary_realpath`);
-  if (!path.isAbsolute(target.binary_realpath)) throw new ClaimsError(`${label}.binary_realpath must be absolute`);
+  // Public receipts store `$HOME/...` instead of a machine path. That prefix is absolute
+  // once HOME is known; a relative path still fails closed. The digest stays over the
+  // stored text, so the placeholder and command_sha256 move together.
+  if (!path.isAbsolute(target.binary_realpath) && target.binary_realpath !== '$HOME' && !target.binary_realpath.startsWith('$HOME/')) {
+    throw new ClaimsError(`${label}.binary_realpath must be absolute`);
+  }
   stringValue(target.cli_version, `${label}.cli_version`);
 }
 

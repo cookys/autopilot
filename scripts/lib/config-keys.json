@@ -10621,6 +10621,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/pm-p0-stop-gate.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_PM_P0_STOP_GATE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/pm-p0-stop-gate.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_BACKLOG_GATE",
       "kind": "env",
       "audience": "internal",

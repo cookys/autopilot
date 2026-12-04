@@ -3,9 +3,10 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # Reviewer-seat cloud retreat (PM 01M726SXVB). The roster reviewer tuple retreats when its
 # effective policy is cloud-fallback (reviewer_on_engine_unavailable, else the global).
 # A cc-shim --endpoint call that is not that tuple uses the same effective reviewer
-# policy and rung (reviewer_on_engine_unavailable, else the global; reviewer rung when
-# the reviewer field is set, else cloud_fallback_rung) and the same walk. Other runners
-# stay tuple-only.
+# policy and rung. A configured reviewer_cloud_fallback_rung is used whenever that
+# policy is cloud-fallback, including when the reviewer field is empty and the global
+# policy is inherited. With no reviewer rung, the walk keeps cloud_fallback_rung.
+# Other runners stay tuple-only.
 # A 503 on GET /v1/models retreats ONCE to reviewer_cloud_fallback_rung; a later 200 with the
 # model listed returns to the local endpoint and writes no second cloud-fallbacks.jsonl row.
 # No real network: the endpoint is a 127.0.0.1 stub, the cloud runner is a PATH stub.
@@ -381,5 +382,190 @@ assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "differing rungs still probe
 [ -s "$TEST_TMP/grok-argv" ] || fail "reviewer rung must start grok"
 [ ! -s "$TEST_TMP/cursor-argv" ] || fail "global cloud_fallback_rung must not start cursor"
 assert_eq "$(row_count "$TEST_TMP/cap-cc-rungs")" "1" "differing rungs write one cloud-fallbacks row"
+
+# Empty reviewer_on_engine_unavailable inherits the global cloud-fallback policy, and the
+# configured reviewer rung still wins over cloud_fallback_rung.
+CFG_INHERIT="$TEST_TMP/reviewer-inherit.md"
+write_reviewer_cfg "$CFG_INHERIT" "- reviewer_cloud_fallback_rung: grok-4.7/high@grok
+- on_engine_unavailable: cloud-fallback
+- cloud_fallback_rung: cursor-composer/high@cursor"
+INHERIT_POL="$(REVIEW_LOOP_CONFIG_OVERRIDE="$CFG_INHERIT" bash "$RESOLVE" --field reviewer_on_engine_unavailable 2>/dev/null)"
+assert_eq "$INHERIT_POL" "" "unset reviewer policy stays empty and inherits the global"
+cc_review "$CFG_INHERIT" "cc-inherit" "on" "GLM-5.3"
+assert_eq "$(jget "$CC_OUT" runner)" "grok" "inherited cloud-fallback uses the reviewer rung runner"
+assert_eq "$(jget "$CC_OUT" model)" "grok-4.7" "inherited cloud-fallback uses the reviewer rung model"
+assert_eq "$(jget "$CC_OUT" served_by)" "grok-4.7/high@grok" "inherited cloud-fallback served_by is the reviewer rung"
+[ -s "$TEST_TMP/grok-argv" ] || fail "inherited cloud-fallback must start grok"
+[ ! -s "$TEST_TMP/cursor-argv" ] || fail "inherited cloud-fallback must not start the global rung"
+
+# No reviewer rung: the inherited policy keeps cloud_fallback_rung.
+CFG_NORUNG="$TEST_TMP/reviewer-norung.md"
+write_reviewer_cfg "$CFG_NORUNG" "- on_engine_unavailable: cloud-fallback
+- cloud_fallback_rung: cursor-composer/high@cursor"
+cc_review "$CFG_NORUNG" "cc-norung" "on" "GLM-5.3"
+assert_eq "$(jget "$CC_OUT" runner)" "agy" "no reviewer rung keeps the picker walk"
+assert_eq "$(jget "$CC_OUT" model)" "gemini-4-hydrogen-high" "no reviewer rung keeps the picker model"
+assert_eq "$(jget "$CC_OUT" served_by)" "gemini-4-hydrogen-high/high@agy" "no reviewer rung served_by stays the picker rung"
+[ ! -s "$TEST_TMP/cursor-argv" ] || fail "no reviewer rung must not pin cloud_fallback_rung"
+[ ! -s "$TEST_TMP/grok-argv" ] || fail "no reviewer rung must not start grok"
+
+# BL-0450: an endpoint-backed cloud reviewer rung (GLM) is allowed when it is not the
+# local endpoint that is down. The written rung carries the endpoint dispatch-review
+# selects. A loopback, plaintext-private, or same-as-down endpoint is still refused.
+# The implementer cloud_fallback_rung allowlist is unchanged.
+export AUTOPILOT_ENDPOINT_GLM_URL="https://192.0.2.10/anthropic"
+export AUTOPILOT_ENDPOINT_GLM_TOKEN="fake-glm-token-not-real"
+GLM_CFG="$TEST_TMP/reviewer-glm.md"
+write_reviewer_cfg "$GLM_CFG" "- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#glm"
+cat >> "$GLM_CFG" <<'EOF'
+- override: implementer | until 2099-01-01 | cross-family so the glm rung stays runnable
+- implementer_engine: grok-4.7
+- implementer_runner: grok
+- implementer_effort: low
+- implementer_ladder:
+EOF
+assert_eq "$(resolve_rc "$GLM_CFG")" "0" "public tls glm endpoint rung resolves"
+GLM_RUNG="$(REVIEW_LOOP_CONFIG_OVERRIDE="$GLM_CFG" bash "$RESOLVE" --field reviewer_cloud_fallback_rung 2>/dev/null)"
+assert_eq "$(jget "$GLM_RUNG" engine)" "glm-5.3" "glm rung engine"
+assert_eq "$(jget "$GLM_RUNG" effort)" "high" "glm rung effort"
+assert_eq "$(jget "$GLM_RUNG" runner)" "cc-shim" "glm rung runner"
+assert_eq "$(jget "$GLM_RUNG" endpoint)" "glm" "glm rung carries the endpoint dispatch needs"
+
+LOOP_CFG="$TEST_TMP/reviewer-loopback.md"
+bad_cfg "$LOOP_CFG" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#loop"
+export AUTOPILOT_ENDPOINT_LOOP_URL="http://127.0.0.1:${SRV_PORT}"
+export AUTOPILOT_ENDPOINT_LOOP_TOKEN="fake-loop-token"
+assert_eq "$(resolve_rc "$LOOP_CFG")" "3" "loopback endpoint reviewer rung exits 3"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "invalid reviewer_cloud_fallback_rung" "loopback refusal names the reviewer rung"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "loopback" "loopback refusal says loopback"
+
+PRIV_CFG="$TEST_TMP/reviewer-private.md"
+bad_cfg "$PRIV_CFG" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#lan"
+_lan_ip="$(printf '%s.%s.%s.%s' 10 1 2 3)"
+AUTOPILOT_ENDPOINT_LAN_URL="http://${_lan_ip}/v1" AUTOPILOT_ENDPOINT_LAN_TOKEN="fake" \
+  AUTOPILOT_ENDPOINT_LAN_TRANSPORT="plaintext-private" \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$PRIV_CFG" bash "$RESOLVE" >/dev/null 2>"$TEST_TMP/resolve.err"
+assert_eq "$?" "3" "plaintext-private endpoint reviewer rung exits 3"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "private" "private refusal says private"
+
+# transport_security=tls does not make a non-public host acceptable.
+TLS_PRIV="$TEST_TMP/reviewer-tls-private.md"
+bad_cfg "$TLS_PRIV" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#tlspriv"
+AUTOPILOT_ENDPOINT_TLSPRIV_URL="https://${_lan_ip}/v1" AUTOPILOT_ENDPOINT_TLSPRIV_TOKEN="fake" \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$TLS_PRIV" bash "$RESOLVE" >/dev/null 2>"$TEST_TMP/resolve.err"
+assert_eq "$?" "3" "tls to a private host exits 3"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "private" "tls private refusal says private"
+
+_ll_ip="$(printf '%s.%s.%s.%s' 169 254 1 1)"
+TLS_LL="$TEST_TMP/reviewer-tls-linklocal.md"
+bad_cfg "$TLS_LL" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#tlsll"
+AUTOPILOT_ENDPOINT_TLSLL_URL="https://${_ll_ip}/v1" AUTOPILOT_ENDPOINT_TLSLL_TOKEN="fake" \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$TLS_LL" bash "$RESOLVE" >/dev/null 2>"$TEST_TMP/resolve.err"
+assert_eq "$?" "3" "tls to a link-local host exits 3"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "link-local" "tls link-local refusal says link-local"
+
+TLS_LOOP="$TEST_TMP/reviewer-tls-loop.md"
+bad_cfg "$TLS_LOOP" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#tlsloop"
+AUTOPILOT_ENDPOINT_TLSLOOP_URL="https://127.0.0.1/v1" AUTOPILOT_ENDPOINT_TLSLOOP_TOKEN="fake" \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$TLS_LOOP" bash "$RESOLVE" >/dev/null 2>"$TEST_TMP/resolve.err"
+assert_eq "$?" "3" "tls to loopback exits 3"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "loopback" "tls loopback refusal says loopback"
+
+NX_CFG="$TEST_TMP/reviewer-nx.md"
+bad_cfg "$NX_CFG" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#nx"
+AUTOPILOT_ENDPOINT_NX_URL="https://no-such-host.invalid/v1" AUTOPILOT_ENDPOINT_NX_TOKEN="fake" \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$NX_CFG" bash "$RESOLVE" >/dev/null 2>"$TEST_TMP/resolve.err"
+assert_eq "$?" "3" "unresolvable fallback host exits 3"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "cannot be resolved" "unresolvable refusal says it cannot be resolved"
+
+SAME_CFG="$TEST_TMP/reviewer-same-host.md"
+bad_cfg "$SAME_CFG" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#twin"
+AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://192.0.2.10:9" AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="fake" \
+  AUTOPILOT_ENDPOINT_TWIN_URL="https://192.0.2.10/v1" AUTOPILOT_ENDPOINT_TWIN_TOKEN="fake" \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$SAME_CFG" bash "$RESOLVE" >/dev/null 2>"$TEST_TMP/resolve.err"
+assert_eq "$?" "3" "fallback host equal to the down endpoint host exits 3"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "down endpoint" "same-host refusal names the down endpoint"
+
+IMPL_EP="$TEST_TMP/impl-endpoint.md"
+{
+  printf '%s\n' "- override: reviewer | until 2099-01-01 | impl rung unchanged"
+  printf '%s\n' "- reviewer_engine: $MODEL_ID"
+  printf '%s\n' "- reviewer_runner: anthropic-compatible"
+  printf '%s\n' "- reviewer_effort: default"
+  printf '%s\n' "- reviewer_endpoint: qwen_local"
+  printf '%s\n' "- on_engine_unavailable: cloud-fallback"
+  printf '%s\n' "- cloud_fallback_rung: glm-5.3/high@cc-shim#glm"
+  printf '%s\n' "- consult_dispatch: off"
+  printf '%s\n' "- discuss_dispatch: off"
+} > "$IMPL_EP"
+assert_eq "$(resolve_rc "$IMPL_EP")" "3" "implementer cloud_fallback_rung still refuses an endpoint runner"
+assert_contains "$(cat "$TEST_TMP/resolve.err")" "invalid cloud_fallback_rung" "implementer refusal names cloud_fallback_rung"
+
+# One retreat onto the glm endpoint. claude is invoked once; the local /messages path is not used.
+GLM_BIND="$TEST_TMP/bin-glm"
+mkdir -p "$GLM_BIND"
+cat > "$GLM_BIND/claude" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "model=\$ANTHROPIC_BASE_URL :: \$*" >> "$TEST_TMP/glm-claude-argv"
+printf 'not a review\n'
+exit 0
+EOF
+cat > "$GLM_BIND/agy" <<'EOF'
+#!/usr/bin/env bash
+printf 'agy-stub-ran\n' >&2
+exit 2
+EOF
+cat > "$GLM_BIND/bwrap" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/glm-bwrap"
+exec ${REAL_BWRAP} "\$@"
+EOF
+chmod +x "$GLM_BIND/claude" "$GLM_BIND/agy" "$GLM_BIND/bwrap"
+make_agy_stub_versioned "$GLM_BIND/agy"
+printf 'busy' > "$MODE_FILE"
+rm -f "$TEST_TMP/glm-claude-argv"
+: > "$HITS_FILE"
+GLM_CAP="$TEST_TMP/cap-glm"
+mkdir -p "$GLM_CAP"
+set +e
+REVIEW_LOOP_CONFIG_OVERRIDE="$GLM_CFG" ENGINE_CAPABILITY_DIR="$GLM_CAP" \
+  AUTOPILOT_ENDPOINT_PREPROBE=on PATH="$GLM_BIND:$PATH" \
+  "$REVIEW" --runner anthropic-compatible --model "$MODEL_ID" --effort default \
+    --endpoint qwen_local --diff-file "$DIFF" --context-window off --timeout 30s \
+    >"$TEST_TMP/out-glm" 2>"$TEST_TMP/err-glm" < /dev/null
+GLM_RC=$?
+set -uo pipefail
+GLM_OUT="$(json_line "$(cat "$TEST_TMP/out-glm")")"
+assert_eq "$(jget "$GLM_OUT" runner)" "cc-shim" "503 retreat dispatches the glm cc-shim rung"
+assert_eq "$(jget "$GLM_OUT" model)" "glm-5.3" "503 retreat uses the glm model"
+assert_eq "$(jget "$GLM_OUT" served_by)" "glm-5.3/high@cc-shim#glm" "503 served_by carries the glm endpoint"
+assert_eq "$(row_count "$GLM_CAP")" "1" "glm retreat writes one cloud-fallbacks row"
+[ -s "$TEST_TMP/glm-claude-argv" ] || fail "glm retreat must start claude once"
+assert_eq "$(wc -l < "$TEST_TMP/glm-claude-argv" | tr -d ' ')" "1" "glm retreat is one shot, no second loop"
+assert_contains "$(cat "$TEST_TMP/glm-claude-argv")" "192.0.2.10" "claude sees the glm base url"
+assert_contains "$(cat "$TEST_TMP/glm-claude-argv")" "--model glm-5.3" "claude is started with the glm model"
+assert_not_contains "$(cat "$HITS_FILE")" "POST" "glm retreat sends nothing to the down local endpoint"
+[ ! -s "$TEST_TMP/glm-bwrap" ] || fail "glm retreat must not also launch agy"
+
+# CN gate still bars the glm operator on this private worktree. The rung is not dispatched.
+printf 'busy' > "$MODE_FILE"
+rm -f "$TEST_TMP/glm-claude-argv"
+set +e
+env -u AUTOPILOT_TEST_CN_GATE_OFF \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$GLM_CFG" ENGINE_CAPABILITY_DIR="$TEST_TMP/cap-glm-cn" \
+  AUTOPILOT_ENDPOINT_PREPROBE=on PATH="$GLM_BIND:$PATH" \
+  AUTOPILOT_ENDPOINT_GLM_URL="$AUTOPILOT_ENDPOINT_GLM_URL" \
+  AUTOPILOT_ENDPOINT_GLM_TOKEN="$AUTOPILOT_ENDPOINT_GLM_TOKEN" \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL" \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN" \
+  "$REVIEW" --runner anthropic-compatible --model "$MODEL_ID" --effort default \
+    --endpoint qwen_local --diff-file "$DIFF" --context-window off --timeout 30s \
+    >"$TEST_TMP/out-glm-cn" 2>"$TEST_TMP/err-glm-cn" < /dev/null
+set -uo pipefail
+CN_OUT="$(json_line "$(cat "$TEST_TMP/out-glm-cn")")"
+assert_neq "$(jget "$CN_OUT" runner)" "cc-shim" "cn gate does not dispatch the glm fallback"
+assert_contains "$(cat "$TEST_TMP/err-glm-cn")" "cn_model_dispatch_barred" "cn gate refusal is unchanged"
+[ ! -s "$TEST_TMP/glm-claude-argv" ] || fail "cn gate must not start the glm claude"
 
 finalize_test

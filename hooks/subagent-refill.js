@@ -43,7 +43,8 @@
 // AUTOPILOT_SUBAGENT_REFILL=off|0|false disables the hook.
 // AUTOPILOT_AGENT_CHILD_REPORT=off|0|false disables the pending-start queue and the floor nudge.
 // The delivered-record child-start path stays on unless AUTOPILOT_SUBAGENT_REFILL is off.
-// SubagentStop and SubagentStart never write stdout and always exit 0.
+// SubagentStop writes stdout only to name a pressure stop. SubagentStart
+// never writes stdout. Both always exit 0.
 // A background SubagentStop after the parent has already stopped writes pending.json only.
 // Nothing delivers that file until a later parent PostToolUse or Stop. It does not refill
 // the stopped session. patrol serial_queue is the backstop; this hook does not simulate one.
@@ -470,12 +471,23 @@ function onSubagentStop(payload) {
         }
         if (!newly.includes(lim.stopAgentId) && !stoppedIds.includes(lim.stopAgentId)) newly.unshift(lim.stopAgentId);
         if (newly.length) {
-          fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-          const lines = newly.map((id) => JSON.stringify({ at_ms: now, agent_id: id, through_minute: shrinkMinutes }));
-          fs.appendFileSync(path.join(dir, 'pressure-stops.jsonl'), `${lines.join('\n')}\n`);
-          stoppedIds = stoppedIds.concat(newly);
+          const text = newly.map((id) => `請停止 subagent ${id}（最晚開工的非 P0）`).join('\n');
+          const body = JSON.stringify({
+            hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
+          });
+          let emitted = false;
+          try {
+            process.stdout.write(body);
+            emitted = true;
+          } catch { /* appliedMinutes stays until a later call emits the stop */ }
+          if (emitted) {
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            const lines = newly.map((id) => JSON.stringify({ at_ms: now, agent_id: id, through_minute: shrinkMinutes }));
+            fs.appendFileSync(path.join(dir, 'pressure-stops.jsonl'), `${lines.join('\n')}\n`);
+            stoppedIds = stoppedIds.concat(newly);
+            appliedMinutes = shrinkMinutes;
+          }
         }
-        appliedMinutes = shrinkMinutes;
       }
       if (band === 'high') {
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -505,26 +517,11 @@ function onSubagentStop(payload) {
         enabled: true, tokens, priority, dirty, inflight,
       });
       const lineGate = gateOf('normal');
-      if (lineGate.action === 'resume') {
-        const resumeTaskIds = lineGate.resumeTaskIds.filter((id) => typeof id === 'string' && id);
-        const published = publishPendingIfCurrent(dir, gen, {
-          task_id: resumeTaskIds[0] || 'handoff',
-          title: '交接',
-          kind: 'handoff',
-          deficit: resumeTaskIds.length,
-          resume_task_ids: resumeTaskIds,
-          at_ms: now,
-        }, keep);
-        auditDecision(sessionId, now, {
-          alive: running.length,
-          candidates: candidates.length,
-          deficit: resumeTaskIds.length,
-          decision: published ? 'refill' : 'skip',
-          reason: published ? 'handoff' : 'superseded',
-        });
-        return;
-      }
-      const gated = tagged.filter((row) => gateOf(row.priority === 'P0' ? 'P0' : 'normal').admit);
+      const handingOff = lineGate.action === 'resume';
+      const gated = tagged.filter((row) => {
+        if (handingOff) return row.priority === 'P0';
+        return gateOf(row.priority === 'P0' ? 'P0' : 'normal').admit;
+      });
       let used = nonP0;
       const admitted = [];
       for (const row of gated) {
@@ -535,6 +532,28 @@ function onSubagentStop(payload) {
         if (!one.applied || !one.allow) continue;
         admitted.push(row);
         if (priority !== 'P0') used += 1;
+      }
+      if (handingOff) {
+        const resumeTaskIds = lineGate.resumeTaskIds.filter((id) => typeof id === 'string' && id);
+        const p0Admitted = admitted.filter((row) => row.priority === 'P0');
+        const published = publishPendingIfCurrent(dir, gen, {
+          task_id: resumeTaskIds[0] || 'handoff',
+          title: '交接',
+          kind: 'handoff',
+          deficit: resumeTaskIds.length,
+          resume_task_ids: resumeTaskIds,
+          p0_task_ids: p0Admitted.map((row) => row.task_id),
+          p0_titles: p0Admitted.map((row) => (typeof row.title === 'string' ? row.title : '')),
+          at_ms: now,
+        }, keep);
+        auditDecision(sessionId, now, {
+          alive: running.length,
+          candidates: p0Admitted.length,
+          deficit: resumeTaskIds.length,
+          decision: published ? 'refill' : 'skip',
+          reason: published ? 'handoff' : 'superseded',
+        });
+        return;
       }
       candidates.length = 0;
       candidates.push(...admitted);
@@ -580,7 +599,11 @@ function textFor(pending) {
   if (pending.kind === 'handoff') {
     const ids = Array.isArray(pending.resume_task_ids) ? pending.resume_task_ids.filter((id) => typeof id === 'string' && id) : [];
     const list = ids.length ? ids.join('、') : '（無在飛單）';
-    return `上下文已達交接線。請用 scripts/handoff-note.js 交接。交接後依單號接回：${list}。不要中斷仍健康的子代理。`;
+    const p0ids = Array.isArray(pending.p0_task_ids) ? pending.p0_task_ids.filter((id) => typeof id === 'string' && id) : [];
+    const p0titles = Array.isArray(pending.p0_titles) ? pending.p0_titles : [];
+    const p0list = p0ids.map((id, i) => `${id}（${String(p0titles[i] || '').slice(0, 60)}）`).join('、');
+    const p0line = p0ids.length ? `請先開 P0 子代理（不計 8 槽）：${p0list}。` : '';
+    return `${p0line}上下文已達交接線。請用 scripts/handoff-note.js 交接。交接後依單號接回：${list}。不要中斷仍健康的子代理。`;
   }
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids : [];
@@ -1483,8 +1506,12 @@ function main() {
   try {
     const seatDispatch = require('../scripts/lib/seat-dispatch');
     if (seatDispatch.enabled(process.env)) {
-      const { fleetStateDir } = require('./lib/lease-lib.js');
-      seatDispatch.catchUpHeartbeats(fleetStateDir(process.env), Date.now());
+      const { fleetStateDir, subagentId } = require('./lib/lease-lib.js');
+      const agentId = subagentId(payload);
+      const ev = payload.hook_event_name;
+      if (agentId && (ev === 'PreToolUse' || ev === 'PostToolUse')) {
+        seatDispatch.catchUpHeartbeats(fleetStateDir(process.env), Date.now(), { agentId, kind: ev });
+      }
     }
   } catch { /* heartbeat catch-up is fail-open */ }
   const event = payload.hook_event_name;

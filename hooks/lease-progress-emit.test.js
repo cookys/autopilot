@@ -241,8 +241,38 @@ test('PostToolUse refreshes a live lease heartbeat and leaves a silent one', () 
   const other = Number(fs.readFileSync(path.join(hb, 'claude-other'), 'utf8'));
   const stale = Number(fs.readFileSync(path.join(hb, 'claude-stale'), 'utf8'));
   assert.ok(fresh >= now - 5000);
-  assert.ok(other >= now - 5000);
+  assert.ok(other <= now - 6 * 60 * 1000 + 1000);
+  assert.ok(other >= now - 6 * 60 * 1000 - 1000);
   assert.ok(stale <= now - 16 * 60 * 1000 + 1000);
   const prog = Number(fs.readFileSync(path.join(state, 'lease-progress', 'claude-a1'), 'utf8'));
   assert.ok(prog >= now - 5000);
+});
+
+test('silent agent A is reclaimable at 15 min after unrelated calls at 6, 12 and 18', () => {
+  const emit = require('./lease-progress-emit');
+  const sd = require('../scripts/lib/seat-dispatch');
+  const ctx = setup();
+  const state = path.join(ctx.dir, 'state');
+  const t0 = 1700000000000;
+  sd.writeHeartbeat(state, 'A', t0);
+  const env = {
+    AUTOPILOT_SEAT_DISPATCH: 'on',
+    AUTOPILOT_FLEET_STATE_DIR: state,
+    FLEET_BIN: ctx.stub,
+    HOME: ctx.dir,
+  };
+  for (const min of [6, 12, 18]) {
+    emit.handle({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Read',
+      tool_input: {},
+      session_id: SID,
+      agent_id: 'B',
+      transcript_path: ctx.tp,
+      cwd: ctx.repo,
+    }, env, t0 + min * 60 * 1000);
+  }
+  assert.equal(sd.readHeartbeat(state, 'A'), t0);
+  assert.equal(sd.reclaimDue(sd.readHeartbeat(state, 'A'), sd.readProgress(state, 'A'), t0 + 15 * 60 * 1000), true);
+  fs.rmSync(ctx.dir, { recursive: true, force: true });
 });

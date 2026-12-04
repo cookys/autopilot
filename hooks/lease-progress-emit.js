@@ -185,10 +185,17 @@ function handle(payload, env = process.env, now = Date.now()) {
       const seatDispatch = require('../scripts/lib/seat-dispatch');
       if (seatDispatch.enabled(env)) {
         const agentId = L.subagentId(payload);
+        const eventName = String(payload.hook_event_name || '');
+        let kind = '';
         if (agentId && payload.tool_name === 'Bash' && progressDetail(payload)) {
           seatDispatch.writeProgress(L.fleetStateDir(env), agentId, now);
+          kind = 'progress';
+        } else if (agentId && (eventName === 'PreToolUse' || eventName === 'PostToolUse')) {
+          kind = eventName;
         }
-        seatDispatch.catchUpHeartbeats(L.fleetStateDir(env), now);
+        if (kind) {
+          seatDispatch.catchUpHeartbeats(L.fleetStateDir(env), now, { agentId, kind });
+        }
       }
     } catch { /* fail-open */ }
   }

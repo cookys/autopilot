@@ -262,22 +262,26 @@ function listHeartbeatAgents(stateDir) {
   }
 }
 
-// A lease is live while the later of its heartbeat and its progress stamp is
-// inside the 15-minute reclaim window. Each hook call refreshes those leases
-// when the heartbeat itself is at least 5 minutes old. A lease already past
-// 15 minutes is left untouched so the reclaim rule still sees it.
-function catchUpHeartbeats(stateDir, now) {
+// Refresh one agent's heartbeat only from that agent's own fresh evidence:
+// a progress stamp written at `now`, or a PreToolUse / PostToolUse whose
+// agent_id is this agent. Any other hook call leaves every heartbeat file
+// alone. A lease already past 15 minutes is left untouched so reclaim still
+// sees it. `evidence` is { agentId, kind } with kind progress|PreToolUse|PostToolUse.
+function catchUpHeartbeats(stateDir, now, evidence) {
   const wrote = [];
-  for (const agentId of listHeartbeatAgents(stateDir)) {
-    const hb = readHeartbeat(stateDir, agentId);
-    if (hb === null) continue;
-    const prog = readProgress(stateDir, agentId);
-    const life = Math.max(hb, prog === null ? 0 : prog);
-    if (now - life >= RECLAIM_MS) continue;
-    if (now - hb >= HEARTBEAT_MS) {
-      writeHeartbeat(stateDir, agentId, now);
-      wrote.push(agentId);
-    }
+  const agentId = evidence && typeof evidence.agentId === 'string' ? evidence.agentId : '';
+  const kind = evidence && evidence.kind;
+  if (!agentId) return wrote;
+  if (kind !== 'progress' && kind !== 'PreToolUse' && kind !== 'PostToolUse') return wrote;
+  const hb = readHeartbeat(stateDir, agentId);
+  if (hb === null) return wrote;
+  const prog = readProgress(stateDir, agentId);
+  if (kind === 'progress' && prog !== now) return wrote;
+  const life = Math.max(hb, prog === null ? 0 : prog);
+  if (now - life >= RECLAIM_MS) return wrote;
+  if (now - hb >= HEARTBEAT_MS) {
+    writeHeartbeat(stateDir, agentId, now);
+    wrote.push(agentId);
   }
   return wrote;
 }

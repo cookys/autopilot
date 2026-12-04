@@ -192,6 +192,24 @@ test('windows pressure: injected probe feeds the existing bands; failure fails o
   assert.ok(bad.warning);
 });
 
+test('silent lease: unrelated calls at 6, 12 and 18 min leave A reclaimable at 15', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-dispatch-hb-'));
+  const t0 = 1700000000000;
+  sd.writeHeartbeat(dir, 'A', t0);
+  for (const min of [6, 12, 18]) {
+    const now = t0 + min * 60 * 1000;
+    assert.deepEqual(sd.catchUpHeartbeats(dir, now), []);
+    assert.deepEqual(sd.catchUpHeartbeats(dir, now, { agentId: 'B', kind: 'PostToolUse' }), []);
+    assert.deepEqual(sd.catchUpHeartbeats(dir, now, { agentId: 'A', kind: 'Stop' }), []);
+  }
+  assert.equal(sd.readHeartbeat(dir, 'A'), t0);
+  assert.equal(sd.reclaimDue(t0, null, t0 + 15 * 60 * 1000), true);
+  const own = sd.catchUpHeartbeats(dir, t0 + 6 * 60 * 1000, { agentId: 'A', kind: 'PreToolUse' });
+  assert.deepEqual(own, ['A']);
+  assert.equal(sd.readHeartbeat(dir, 'A'), t0 + 6 * 60 * 1000);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('psi windows: CPU and available memory map onto the same three bands', () => {
   assert.equal(sd.bandFromReadings({ platform: 'win32', cpuAvg60: 80, memAvailPct: 15 }), 'low');
   assert.equal(sd.bandFromReadings({ platform: 'win32', cpuAvg60: 80.01, memAvailPct: 50 }), 'mid');

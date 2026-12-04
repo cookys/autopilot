@@ -140,7 +140,7 @@ function main(argv) {
   ];
   const cost = costLineFor(engine);
   if (cost) lines.push(cost);
-  if (modelReason) lines.push(`Model-Reason: ${modelReason}`);
+  lines.push(`Model-Reason: ${modelReason || `routing-table default for role ${role}`}`);
   lines.push(stagesLineForSize(size));
   lines.push(`Fleet-Task: ${fleetTask}`);
   process.stdout.write(`${lines.join('\n')}\n`);

@@ -34,6 +34,8 @@ assert_contains "$HDR" "Used-by: n/a generated" "header Used-by line"
 assert_contains "$HDR" "Model-Reason: hardest judgment only" "header Model-Reason line"
 assert_contains "$HDR" "Stages: build,review,merged" "header Stages line"
 assert_contains "$HDR" "Fleet-Task: $TASK_ID" "header Fleet-Task line"
+HDR_MIN="$(node "$SCRIPT" --fleet-task "$TASK_ID" --role worker --lane autopilot --size S --engine opus)"
+assert_contains "$HDR_MIN" "Model-Reason: " "required flags only still print a Model-Reason line"
 COST="$(node -e 'process.stdout.write(require(process.argv[1]).costLineFor("opus"))' "$REPO_ROOT/hooks/lib/brief-header-template.js")"
 assert_contains "$HDR" "$COST" "header Cost line matches the guard cost table"
 

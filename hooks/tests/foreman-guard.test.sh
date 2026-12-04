@@ -44,11 +44,21 @@ assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "depth-0 Monitor d
 
 # ── 2. polling deny for a subagent in an l4 session ───────────────────
 reset_state
-for cmd in 'true' ':' 'sleep 10' 'sleep 240; echo waited' 'while ! grep -q REVIEW out.txt; do sleep 10; done' 'pgrep agy' 'ps -p 1234' 'kill -0 4321' 'tail -c 8000 $HOME/.claude/tasks/abc.output' 'cat /tmp/x/tasks/t1.output | head'; do
+for cmd in 'true' ':' 'sleep 10' 'sleep 240; echo waited' 'while ! grep -q REVIEW out.txt; do sleep 10; done' 'pgrep agy' 'ps -p 1234' 'kill -0 4321'; do
   run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
   assert_eq 0 "$__RUN_EXIT" "poll '$cmd': exit 0"
   assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "poll '$cmd' denied"
   assert_contains "$__RUN_STDOUT" 'run_in_background' "poll '$cmd' deny names the sanctioned wait"
+done
+# leaf-output-read warns and allows. Negative control: the sleep/Monitor denies above stay deny;
+# if leaf-output-read is switched back to block, these asserts go red.
+for cmd in 'tail -c 8000 $HOME/.claude/tasks/abc.output' 'cat /tmp/x/tasks/t1.output | head'; do
+  run_hook foreman-guard.js "$(bash_payload agent-1 "$cmd")"
+  assert_eq 0 "$__RUN_EXIT" "leaf read '$cmd': exit 0"
+  assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "leaf read '$cmd' is warn, not deny"
+  assert_contains "$__RUN_STDOUT" 'leaf-output-read' "leaf read '$cmd' names the rule"
+  assert_contains "$__RUN_STDOUT" 'additionalContext' "leaf read '$cmd' reaches the model as context"
+  assert_contains "$__RUN_STDERR" 'warn only, allowed' "leaf read '$cmd' stderr is warn-only"
 done
 # background waits are the sanctioned form
 run_hook foreman-guard.js "$(bash_payload agent-1 'sleep 600; echo WAKE' true)"

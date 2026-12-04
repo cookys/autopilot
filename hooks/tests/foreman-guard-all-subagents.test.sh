@@ -111,6 +111,30 @@ assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "no marker poll: d
 assert_contains "$__RUN_STDOUT" 'run_in_background' "no marker poll: mentions run_in_background"
 assert_event_line "no marker poll deny" "agent-nm" "sleep" "deny"
 
+# ── no marker: leaf-output-read warns after enforce date; sleep still denies ──
+clear_marker
+reset_events
+rm -f "$POLLHITS"
+run_hook foreman-guard.js "$(bash_payload agent-leaf "cat $TASK_OUT")"
+assert_eq 0 "$__RUN_EXIT" "leaf read: exit 0"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "leaf read: not denied"
+assert_contains "$__RUN_STDOUT" 'additionalContext' "leaf read: additionalContext"
+assert_contains "$__RUN_STDERR" 'warn only, allowed' "leaf read: warn-only stderr"
+assert_event_line "leaf read warn" "agent-leaf" "leaf-output-read" "advise"
+node -e '
+  const fs = require("fs");
+  const raw = fs.readFileSync(process.argv[1], "utf8");
+  const lines = raw.trim().split("\n");
+  if (lines.length !== 1) process.exit(1);
+  const row = JSON.parse(lines[0]);
+  if (row.rule !== "leaf-output-read" || row.mode !== "warn") process.exit(2);
+  if (row.agent_id !== "agent-leaf") process.exit(3);
+' "$POLLHITS" || fail "leaf read: poll-hit mode warn"
+# negative control: Monitor still denies with no marker
+reset_events
+run_hook foreman-guard.js "$(printf '{"tool_name":"Monitor","agent_id":"agent-mon","session_id":"fg-all-sub-session","tool_input":{"command":"tail -f x"},"hook_event_name":"PreToolUse"}')"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "no marker Monitor still denied"
+
 # ── poll_scope=foreman: no marker poll allowed (legacy) ──
 clear_marker
 reset_events

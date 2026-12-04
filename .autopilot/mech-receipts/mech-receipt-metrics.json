@@ -1,0 +1,55 @@
+{
+  "plan": "autopilot:project/plans/2026-12-04-adaptive-capacity.md@a122d478fdae595bd449c4f04d431399132fb1bf#metrics",
+  "plan_base_sha": "a122d478fdae595bd449c4f04d431399132fb1bf",
+  "trio_artifact": "trio-metrics.json",
+  "pm_ruling": "01M906FEJKSQXAZB8XR7A61ZQS",
+  "note": "PM ruling 01M906FEJKSQXAZB8XR7A61ZQS: one single-seat SHIP-AS-IS review (of 2a837bfc3fad32d101972bbb0d3d3f96e166f84a) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-sol",
+    "verdict": "implements",
+    "mechanism_id": "metrics",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "2a837bfc3fad32d101972bbb0d3d3f96e166f84a",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-sol",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both controller/metrics copies, configuration registration, inventory, and supplied tests; evidence=all three read results gate report writes, malformed document shapes return read_failed, missing required dispatch inputs suppress fill, S_dispatchable counts explicitly dispatchable startable tasks excluding budget-capped entries, and fleet calls contain only read commands; tests inspected but not executed; conclusion=no concrete MUST-FIX established against the supplied P1 requirements",
+      "raw_log": "/tmp/dispatch-review-log-Cf8wvN",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "3e0895e196118a4562f1a8b47483385875b8a5146d5cbf11380e8918557b834c",
+      "head_sha": "2a837bfc3fad32d101972bbb0d3d3f96e166f84a"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "798dc3d1c319c30451aa7587c4f459523fdd8966",
+      "after": "76f531b540d263ea0213c6695e3914e2a17658d7"
+    },
+    {
+      "path": "scripts/capacity-tick.js",
+      "mode": "100644",
+      "before": null,
+      "after": "6cae5886d5064489b22b75704b1975f270faee01"
+    },
+    {
+      "path": "scripts/lib/capacity-metrics.js",
+      "mode": "100644",
+      "before": null,
+      "after": "c6584386277981d6ad61a188c0c50d7381085b00"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "61004e5c1f2803532805f3fdc61f1a273e615f8a",
+      "after": "3c79cf0388d090c309c29ba6741ac336ad3e9576"
+    }
+  ]
+}

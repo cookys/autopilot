@@ -2660,6 +2660,20 @@
       "note": "Path of capacity's ar-gate file (default ~/projects/capacity/out/ar-gate.v1.json, schema capacity.ar-gate/1). Read by the post-compaction handoff: this lane's rows of the five difference fields; a file older than 26 h reads stale."
     },
     {
+      "name": "AUTOPILOT_CAPACITY_MODE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": "advise",
+      "readers": [
+        "scripts/capacity-tick.js"
+      ],
+      "needle": "AUTOPILOT_CAPACITY_MODE",
+      "doc": null,
+      "relates": [],
+      "note": "Capacity controller mode. Absent, empty, or any value other than the literal advise is advise in P1 (the report notes the coercion). Literal values the later phases accept are advise, act, and off. P1 never calls a fleet write."
+    },
+    {
       "name": "AUTOPILOT_FLEET_ADDRESS",
       "kind": "env",
       "audience": "internal",

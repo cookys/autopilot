@@ -889,6 +889,56 @@ function liveChild(sb, sid, agentId, extra) {
   }));
 }
 
+test('hub external/person/train until and result_reported are not startable', () => {
+  // Shape of 01M8TCFX1T, 01M8TSTG8C, 01M8TSTR05, 01M8TVAXR6, 01M8TWMTGB:
+  // floor still lists them, hub says waiting on external/person/train until a future instant,
+  // or the task is already result_reported.
+  const sb = sandbox();
+  const held = [
+    ['01M8TCFX1T', 'waiting', 'external:hangar until 2099-01-01T00:00:00Z'],
+    ['01M8TSTG8C', 'waiting', 'person:ops until 2099-01-01T00:00:00Z'],
+    ['01M8TSTR05', 'running', 'train:pool until 2099-06-01T00:00:00Z'],
+    ['01M8TVAXR6', 'queued', 'external:vendor until 2099-01-01T00:00:00Z'],
+    ['01M8TWMTGB', 'result_reported', null],
+  ];
+  const expired = '01M8UNTILPASSED00000000001';
+  const openId = '01M8STILLSTARTABLE000000001';
+  const ballOther = '01M8BALLOTHER0000000000001';
+  const ballSelf = '01M8BALLSELF00000000000001';
+  const floor = seatFloor(sb, {
+    startable: 9,
+    startable_tasks: [
+      ...held.map(([id]) => ({ task_id: id, title: id, budget_capped: false })),
+      { task_id: expired, title: 'until 已過', budget_capped: false },
+      { task_id: openId, title: '真的可開', budget_capped: false },
+      { task_id: ballOther, title: '球在別人', budget_capped: false },
+      { task_id: ballSelf, title: '球在自己', budget_capped: false },
+    ],
+  });
+  const tasks = tasksFile(sb, [
+    ...held.map(([task_id, state, waiting_on]) => ({ task_id, title: task_id, state, waiting_on })),
+    { task_id: expired, title: 'until 已過', state: 'waiting', waiting_on: 'external:hangar until 2020-01-01T00:00:00Z' },
+    { task_id: openId, title: '真的可開', state: 'queued', waiting_on: null },
+    { task_id: ballOther, title: '球在別人', state: 'queued', waiting_on: null, ball: 'other' },
+    { task_id: ballSelf, title: '球在自己', state: 'waiting', waiting_on: 'external:hangar until 2099-01-01T00:00:00Z', ball: 'self' },
+  ]);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-held' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(openId));
+  assert.match(body.reason, new RegExp(expired));
+  assert.match(body.reason, new RegExp(ballSelf));
+  for (const [id] of held) assert.doesNotMatch(body.reason, new RegExp(id));
+  assert.doesNotMatch(body.reason, new RegExp(ballOther));
+  const onlyHeld = seatFloor(sb, {
+    startable: 5,
+    startable_tasks: held.map(([id]) => ({ task_id: id, title: id, budget_capped: false })),
+  });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-held-only' }, { FLOOR_JSON: onlyHeld, TASKS_JSON: tasks });
+  assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('startable_tasks names the same ids on refill and blocks Stop', () => {
   const sb = sandbox();
   const floor = seatFloor(sb, {
@@ -910,7 +960,7 @@ test('startable_tasks names the same ids on refill and blocks Stop', () => {
   assert.equal(body.decision, 'block');
   assert.match(body.reason, new RegExp(CAP_A));
   assert.match(body.reason, new RegExp(CAP_B));
-  assert.doesNotMatch(fs.readFileSync(sb.argvLog, 'utf8'), /^tasks /m);
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /^tasks --mine --json$/m);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

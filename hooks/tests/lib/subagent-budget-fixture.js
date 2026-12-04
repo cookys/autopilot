@@ -5,7 +5,7 @@
 // Writes <projectDir>/<sessionId>.jsonl (main transcript, empty) and, per agent,
 // <projectDir>/<sessionId>/subagents/agent-<id>.jsonl (+ .meta.json when `description` is given).
 // Agent spec: { id, brief?: [lines after the Engine header], description?, turns?: n, ageMs?: age of every turn
-// (default 60000), parent?: parentAgentId, depth?: spawnDepth (either writes a meta.json), ages?: [per-turn ages], noTs?: true, body?: last brief line (default 'body'), writes?: true makes turn 0 a Write tool_use (output evidence), mtimeAgeMs?: file mtime age (default 0), raw?: literal file text }.
+// (default 60000), parent?: parentAgentId, depth?: spawnDepth (either writes a meta.json), ages?: [per-turn ages], noTs?: true, body?: last brief line (default 'body'), bash?: command string run by turn 0 as a Bash tool_use, writes?: true makes turn 0 a Write tool_use (output evidence), mtimeAgeMs?: file mtime age (default 0), raw?: literal file text }.
 const fs = require('fs');
 const path = require('path');
 
@@ -30,7 +30,7 @@ for (const a of agents) {
       const age = Array.isArray(a.ages) ? a.ages[i] : (a.ageMs === undefined ? 60000 : a.ageMs);
       const rec = {
         type: 'assistant', agentId: a.id, isSidechain: true, requestId: `r-${a.id}-${i}`,
-        message: { id: `m-${a.id}-${i}`, model: 'claude-sonnet-5-5', role: 'assistant', content: a.writes && i === 0 ? [{ type: 'tool_use', id: `tu-${a.id}`, name: 'Write', input: { file_path: '/tmp/x' } }] : [{ type: 'text', text: 'x' }],
+        message: { id: `m-${a.id}-${i}`, model: 'claude-sonnet-5-5', role: 'assistant', content: a.bash && i === 0 ? [{ type: 'tool_use', id: `tb-${a.id}`, name: 'Bash', input: { command: a.bash } }] : a.writes && i === 0 ? [{ type: 'tool_use', id: `tu-${a.id}`, name: 'Write', input: { file_path: '/tmp/x' } }] : [{ type: 'text', text: 'x' }],
           usage: { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0 } },
       };
       if (!a.noTs) rec.timestamp = new Date(now - age).toISOString();

@@ -824,6 +824,10 @@ assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "different briefs do not t
 mk spinout "$(spin_agents 3 60000 so '{"writes":true}')"
 expect_allow spinout "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "three same-brief starts that wrote output are not a reopen block"
 assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "starts with output do not trip the reopen block"
+for gitcmd in 'git -C /repo commit -m done' 'git -c push.default=current push'; do
+  mk spingit "$(spin_agents 3 60000 sg "{\"bash\":\"$gitcmd\"}")"
+  expect_allow spingit "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "same-brief starts that ran '$gitcmd' are output, not a reopen block"
+done
 # Same three starts, but older than 10 minutes: not counted.
 mk spinold "$(spin_agents 3 660000 sold)"
 expect_allow spinold "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "3 starts older than 10 minutes are not a reopen block"

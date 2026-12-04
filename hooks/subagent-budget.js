@@ -413,7 +413,7 @@ function transcriptProduced(lines) {
       if (!part || part.type !== 'tool_use') continue;
       const name = String(part.name || '');
       if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name) || /^mcp__fleet__(task_result|task_progress|send|reply)$/.test(name)) return true;
-      if (name === 'Bash' && part.input && /\bgit\s+(commit|push)\b/.test(String(part.input.command || ''))) return true;
+      if (name === 'Bash' && part.input && /\bgit\b[^;&|\n]*?\s(?:commit|push)\b/.test(String(part.input.command || ''))) return true;
     }
   }
   return false;

@@ -22,7 +22,7 @@
 #   - Skill body quality, methodology fidelity, or workflow correctness
 #   - Whether quality-pipeline / ceo-agent / etc. correctly chain
 #
-# The "2.5% trigger rate baseline" observed at v2.7.0 (cookys-dogfood log
+# The "2.5% trigger rate baseline" observed at v2.7.0 (dogfood log
 # 2026-05-14_122359) is the description-in-isolation FLOOR — not a routing
 # regression metric. Stochasticity is ±1-2 cases / 10 with runs-per-query=1.
 # Use RUNS_PER_QUERY=5 + MODEL=claude-opus-4-8 for a high-fidelity baseline
@@ -30,7 +30,7 @@
 #
 # For real routing fidelity check, augment with manual scenario walks
 # (e.g. dogfood-routing-log.md D-1/D-2 9-query pattern). For a future
-# automated alternative, see docs/plans/2026-05-14-eval-router-judge.md.
+# automated alternative, see project/plans/_archive/2026/05/2026-05-14-eval-router-judge.md.
 #
 # Configurable via env vars:
 #   RUNS_PER_QUERY  (default: 1)   — runs per case; 5+ stabilises stochasticity
@@ -40,6 +40,8 @@
 #
 # Example high-fidelity baseline run:
 #   RUNS_PER_QUERY=5 MODEL=claude-opus-4-8 bash scripts/run-eval-batch.sh
+# EXIT CODES: 0 done · 1 usage / lock held / selftest contamination · 6 STOP_AUTH: the first authentication
+# failure of a run_eval stops the whole batch (BL-0294, scripts/lib/auth-stop.js).
 set -euo pipefail
 
 # Single-instance lock: two concurrent eval batches would each create
@@ -77,6 +79,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# G37 W5 (A9): with an account registry every claude call of this batch goes through claude-account.js; a broken registry stops the
+# batch here, before any spawn. No registry (or mode_off) = the path below is unchanged.
+_EVAL_SELF_DIR0="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/eval-account.sh
+[ -r "$_EVAL_SELF_DIR0/lib/eval-account.sh" ] || { echo "eval-account: the account-layer helper $_EVAL_SELF_DIR0/lib/eval-account.sh is missing; refusing to start (nothing was spawned, no credentials copied)" >&2; exit 2; }
+. "$_EVAL_SELF_DIR0/lib/eval-account.sh"
+eval_account_probe eval-batch || exit $?
+
 extract_loaded_plugins() {
   local log_file="$1"
   local loaded=""
@@ -109,11 +119,17 @@ mkdir -p "$EMPTY_PLUGIN_DIR"
 # Write the wrapper script
 cat << 'EOF' > "$WRAPPER_DIR/claude"
 #!/usr/bin/env bash
-WRAPPER_DIR=$(cd "$(dirname "$0")" && pwd)
+if [ "${AUTOPILOT_TOKEN_SEAT:-}" = "1" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] \
+    && ! { [ -n "${ANTHROPIC_BASE_URL:-}" ] && { [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; }; }; then
+  printf '%s\n' 'token seat refused: AUTOPILOT_TOKEN_SEAT=1 but CLAUDE_CODE_OAUTH_TOKEN is missing; refusing to spawn claude (would fall back to the host login)' >&2
+  exit 78
+fi
+WRAPPER_DIR=$(cd "$(dirname "$0")" && pwd -P)
+# -ef compares inodes: a TMPDIR with a trailing slash or a symlink makes the PATH spelling differ from pwd, and a string compare would find this wrapper as the "real" claude and exec itself forever
 REAL_CLAUDE=""
 IFS=':' read -ra ADDR <<< "$PATH"
 for dir in "${ADDR[@]}"; do
-  if [[ "$dir" != "$WRAPPER_DIR" && -x "$dir/claude" ]]; then
+  if [[ ! "$dir" -ef "$WRAPPER_DIR" && -x "$dir/claude" ]]; then
     REAL_CLAUDE="$dir/claude"
     break
   fi
@@ -128,13 +144,34 @@ fi
 # Print manifest info for selftest/verification
 if [[ -n "${ARM_PLUGIN_DIR:-}" ]]; then
   echo "[runner] Loaded plugins: [$(basename "$ARM_PLUGIN_DIR")]" >&2
-  exec "$REAL_CLAUDE" "$@" --setting-sources project,local --plugin-dir "$ARM_PLUGIN_DIR"
+  PLUGIN_ARGS=(--plugin-dir "$ARM_PLUGIN_DIR")
 else
   echo "[runner] Loaded plugins: []" >&2
-  exec "$REAL_CLAUDE" "$@" --setting-sources project,local --plugin-dir "$EMPTY_PLUGIN_DIR"
+  PLUGIN_ARGS=(--plugin-dir "$EMPTY_PLUGIN_DIR")
 fi
+
+# BL-0294: run_eval.py (an external plugin) swallows claude's stderr and exit code, returns on the first type=result line and SIGKILLs
+# the child, so the evidence is captured here at the claude boundary by the shared wrapper tail (scripts/lib/claude-call-capture-exec.sh;
+# design in claude-call-capture.js). The tail ends in `exec claude`, keeps the kill semantics, and refuses to start a claude after an
+# earlier call died on authentication. No record dir (selftest) = the plain pass-through it always was.
+EXTRA_ARGS=("$@" --strict-mcp-config --setting-sources project,local "${PLUGIN_ARGS[@]}")
+# G37 W5: with an account registry the claude below runs under `claude-account.js exec --pick` (token only in the child env).
+[ -n "${EVAL_ACCOUNT_SH:-}" ] && . "$EVAL_ACCOUNT_SH" && eval_account_wrap_claude
+. "$CLAUDE_CAPTURE_TAIL"
 EOF
 chmod +x "$WRAPPER_DIR/claude"
+
+# BL-0251 fleet contract: every claude -p the eval runner spawns inherits FLEET_LIFETIME/FLEET_PARENT/FLEET_ROLE=eval-run
+# (child_session_mint also mints a CHILD_SESSION_ID nobody here uses -- harmless).
+_EVAL_SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/repo-identity.sh
+[ -r "$_EVAL_SELF_DIR/lib/repo-identity.sh" ] && . "$_EVAL_SELF_DIR/lib/repo-identity.sh" || true
+declare -F child_session_mint >/dev/null 2>&1 && child_session_mint eval-run
+# shellcheck source=lib/auth-stop.sh
+. "$_EVAL_SELF_DIR/lib/auth-stop.sh"
+
+# shellcheck source=lib/claude-call-capture.sh
+. "$_EVAL_SELF_DIR/lib/claude-call-capture.sh"
 
 # Prepend WRAPPER_DIR to PATH
 export PATH="$WRAPPER_DIR:$PATH"
@@ -294,8 +331,10 @@ for skill in "${SKILLS[@]}"; do
   cd "$SKILL_CREATOR_DIR"
   # Snapshot this skill's command files right before run_eval so we can delete
   # exactly what it creates (and nothing a concurrent run/user owns).
+  eval_rc=0
   before_cmds="$(ls "$CMD_DIR/${skill}-skill-"*.md 2>/dev/null | sort || true)"
   export ARM_PLUGIN_DIR="$SKILL_PATH"
+  claude_capture_begin "$RESULT_DIR/claude-calls"   # one record per claude call of THIS skill, plus a STOP marker
   $RUN_EVAL_CMD \
     --eval-set "$EVAL_FILE" \
     --skill-path "$SKILL_PATH" \
@@ -305,7 +344,7 @@ for skill in "${SKILLS[@]}"; do
     --model "$MODEL" \
     --verbose \
     > "$RESULT_DIR/eval-output.json" \
-    2> "$RESULT_DIR/eval-log.txt" || true
+    2> "$RESULT_DIR/eval-log.txt" || eval_rc=$?
   after_cmds="$(ls "$CMD_DIR/${skill}-skill-"*.md 2>/dev/null | sort || true)"
   while IFS= read -r nf; do
     [[ -n "$nf" ]] && CREATED_CMDS+=("$nf")
@@ -314,6 +353,25 @@ for skill in "${SKILLS[@]}"; do
   # verbose output goes to stderr (captured in eval-log.txt)
   # JSON results go to stdout (captured in eval-output.json)
   cat "$RESULT_DIR/eval-log.txt"
+
+  # BL-0294: a dead credential fails every remaining skill the same way, so the first authentication
+  # failure stops the whole batch (STOP_AUTH line, exit 6) after removing the command files made so far.
+  # run_eval-level signal: failed when run_eval exited non-zero or printed no summary (it swallows claude's own failures, hence the
+  # per-call records judged below); text phrases only count for a failed call.
+  eval_failed=0
+  { [ "$eval_rc" -ne 0 ] || ! grep -q '"summary"' "$RESULT_DIR/eval-output.json" 2>/dev/null; } && eval_failed=1
+  # Every recorded claude call is judged once its streams are closed (waits up to 10 s for stragglers; an unclosed one is judged as
+  # failed). The wrapper already refused to start a claude after an earlier record died on authentication -- this is the second,
+  # independent check, and it also covers the last in-flight calls.
+  auth_hit=0
+  claude_capture_judge "$skill/" --final || auth_hit=1
+  if [ "$auth_hit" -eq 0 ]; then
+    auth_stop_check "$skill" --failed "$eval_failed" --stderr "$RESULT_DIR/eval-log.txt" --log "$RESULT_DIR/eval-output.json" || auth_hit=1
+  fi
+  if [ "$auth_hit" -eq 1 ]; then
+    for f in "${CREATED_CMDS[@]+"${CREATED_CMDS[@]}"}"; do [[ -e "$f" ]] && rm -f "$f"; done
+    exit "$AUTH_STOP_EXIT"
+  fi
 
   SCORE=$(python3 -c "
 import json

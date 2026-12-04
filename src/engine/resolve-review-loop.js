@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { bufferToString, findJsonObjectCandidates } = require('../lib/common');
+const { normalizeDenyList } = require('../runners/review-packet');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const RESOLVE_REVIEW_LOOP = path.join(REPO_ROOT, 'scripts', 'resolve-review-loop.sh');
@@ -93,6 +94,7 @@ function validateReviewLoopConfig(value) {
     'plan_review',
     'independent_harness',
     'qc_panel_aggregation',
+    'in_rail_review',
     'review_risk',
     'review_diff_scope',
     'source',
@@ -109,12 +111,59 @@ function validateReviewLoopConfig(value) {
   assertOneOf(value, 'implementer_effort', schemaEnum('implementer_effort'));
   assertOneOf(value, 'reviewer_runner', schemaEnum('reviewer_runner'));
   assertOneOf(value, 'implementer_runner', schemaEnum('implementer_runner'));
+  assertField(value, 'implementer_ladder', Array.isArray, 'an array');
+  {
+    const runnerEnum = schemaEnum('implementer_runner');
+    const effortEnum = schemaEnum('implementer_effort');
+    for (const [index, row] of value.implementer_ladder.entries()) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)
+          || typeof row.engine !== 'string' || row.engine.length === 0
+          || !effortEnum.includes(row.effort)
+          || !runnerEnum.includes(row.runner)) {
+        throw new Error(
+          `review-loop output JSON field implementer_ladder[${index}] must be {engine,effort,runner}`,
+        );
+      }
+    }
+  }
   assertOneOf(value, 'spec_review', schemaEnum('spec_review'));
   assertOneOf(value, 'plan_review', schemaEnum('plan_review'));
   assertOneOf(value, 'independent_harness', schemaEnum('independent_harness'));
+  assertOneOf(value, 'consult_dispatch', schemaEnum('consult_dispatch'));
+  assertOneOf(value, 'discuss_dispatch', schemaEnum('discuss_dispatch'));
+  // unknown-escalation ladder knob (plan 2026-09-07-unknown-escalation-ladder P2):
+  // tri-state enum + three non-negative integer climb budgets + provenance enum.
+  assertOneOf(value, 'unknown_escalation', schemaEnum('unknown_escalation'));
+  assertOneOf(value, 'unknown_resolved_from', schemaEnum('unknown_resolved_from'));
+  for (const field of ['unknown_budget_u1', 'unknown_budget_u2', 'unknown_budget_u3']) {
+    assertField(value, field, (v) => Number.isInteger(v) && v >= 0, 'a non-negative integer');
+  }
+  // consult_dispatch/discuss_dispatch=on with an empty seat tuple is a
+  // misconfiguration, never a silent no-op (plan §4 D6, evidence-discipline
+  // §14). Tuple-presence only — the switch-on QUALIFICATION gate over role
+  // evidence is D7 and out of scope here.
+  if (value.consult_dispatch === 'on') {
+    for (const field of ['consult_engine', 'consult_runner', 'consult_effort']) {
+      assertField(value, field, nonEmptyString, 'a non-empty string when consult_dispatch=on');
+    }
+  }
+  if (value.discuss_dispatch === 'on') {
+    for (const field of ['discuss_engine', 'discuss_runner', 'discuss_effort']) {
+      assertField(value, field, nonEmptyString, 'a non-empty string when discuss_dispatch=on');
+    }
+  }
   assertOneOf(value, 'qc_panel_aggregation', schemaEnum('qc_panel_aggregation'));
+  assertOneOf(value, 'in_rail_review', schemaEnum('in_rail_review'));
   assertOneOf(value, 'review_risk', schemaEnum('review_risk'));
   assertOneOf(value, 'review_diff_scope', schemaEnum('review_diff_scope'));
+  assertField(value, 'review_packet_deny_extra', Array.isArray, 'an array');
+  for (const [index, element] of value.review_packet_deny_extra.entries()) {
+    try {
+      normalizeDenyList([element]);
+    } catch (_err) {
+      throw new Error(`review_packet_deny_extra[${index}] invalid pattern: ${element}`);
+    }
+  }
   assertOneOf(value, 'work_domain', schemaEnum('work_domain'));
   assertOneOf(value, 'domain_source', schemaEnum('domain_source'));
   assertField(value, 'loop_max_rounds', (v) => Number.isInteger(v), 'an integer');
@@ -242,6 +291,27 @@ function validateReviewLoopConfig(value) {
   );
   assertField(value, 'min_panel_size', (v) => Number.isInteger(v) && v >= 1, 'an integer >= 1');
   assertOneOf(value, 'on_engine_unavailable', schemaEnum('on_engine_unavailable'));
+  assertOneOf(value, 'reviewer_on_engine_unavailable', schemaEnum('reviewer_on_engine_unavailable'));
+  {
+    const rung = value.reviewer_cloud_fallback_rung;
+    if (rung !== null && (
+      !rung || typeof rung !== 'object' || Array.isArray(rung)
+      || !nonEmptyString(rung.engine) || !nonEmptyString(rung.effort) || !nonEmptyString(rung.runner)
+    )) {
+      throw new Error('review-loop output JSON field reviewer_cloud_fallback_rung must be {engine, effort, runner} or null');
+    }
+    if (value.reviewer_on_engine_unavailable === 'cloud-fallback' && rung === null) {
+      throw new Error('review-loop output JSON field reviewer_cloud_fallback_rung is required when reviewer_on_engine_unavailable is cloud-fallback');
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'cloud_fallback_rung')) {
+    const rung = value.cloud_fallback_rung;
+    if (!rung || typeof rung !== 'object' || Array.isArray(rung)
+        || !nonEmptyString(rung.engine) || !nonEmptyString(rung.effort)
+        || !nonEmptyString(rung.runner)) {
+      throw new Error('review-loop output JSON field cloud_fallback_rung must be {engine, effort, runner}');
+    }
+  }
   for (const field of ['reviewer_fallback_preference', 'reviewer_fallback_preference_low_risk']) {
     assertField(value, field, Array.isArray, 'an array');
     for (const member of value[field]) {
@@ -323,7 +393,7 @@ function validateReviewLoopConfig(value) {
 
 function looksLikeReviewLoopConfig(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return [...REVIEW_LOOP_FIELDS, 'reviewer_qualified', 'fallback_ladder', 'verify_first'].some((field) =>
+  return [...REVIEW_LOOP_FIELDS, 'reviewer_qualified', 'fallback_ladder', 'cloud_fallback_rung', 'verify_first'].some((field) =>
     Object.prototype.hasOwnProperty.call(value, field),
   );
 }

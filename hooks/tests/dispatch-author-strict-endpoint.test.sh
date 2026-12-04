@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # dispatch-author-strict-endpoint — strict endpoint dispatch test.
 . "$(dirname "$0")/lib.sh"
 
@@ -11,15 +12,24 @@ export SENTINEL="$TEST_TMP/sentinel_touched"
 export RUN_COUNT_FILE="$TEST_TMP/run_count"
 export RECORDED_ARGV="$TEST_TMP/recorded_argv"
 export RECORDED_ENV="$TEST_TMP/recorded_env"
+export AUTOPILOT_TEST_LIB="$REPO_ROOT/hooks/tests/lib.sh"
 
 FAKE_RUNNER="$TEST_TMP/fake-runner"
-cat <<'EOF' > "$FAKE_RUNNER"
+cat <<EOF > "$FAKE_RUNNER"
 #!/usr/bin/env bash
-touch "$SENTINEL"
-echo "started" >> "$RUN_COUNT_FILE"
-echo "$@" > "$RECORDED_ARGV"
-printf '%s\n' "ANTHROPIC_BASE_URL=$ANTHROPIC_BASE_URL" "ANTHROPIC_AUTH_TOKEN=$ANTHROPIC_AUTH_TOKEN" > "$RECORDED_ENV"
-echo "OK-WRITTEN"
+$(declare -f read_fake_runner_prompt extract_autopilot_frame_markers print_autopilot_frame_markers)
+touch "\$SENTINEL"
+echo "started" >> "\$RUN_COUNT_FILE"
+echo "\$@" > "\$RECORDED_ARGV"
+printf '%s\\n' "ANTHROPIC_BASE_URL=\$ANTHROPIC_BASE_URL" "ANTHROPIC_AUTH_TOKEN=\$ANTHROPIC_AUTH_TOKEN" > "\$RECORDED_ENV"
+BODY="OK-WRITTEN"
+if MARKERS="\$(print_autopilot_frame_markers AUTOPILOT-AUTHOR "\$@")"; then
+  BEGIN="\$(printf '%s\\n' "\$MARKERS" | sed -n '1p')"
+  END="\$(printf '%s\\n' "\$MARKERS" | sed -n '2p')"
+  printf '%s\\n%s\\n%s\\n' "\$BEGIN" "\$BODY" "\$END"
+else
+  printf '%s\\n' "\$BODY"
+fi
 exit 0
 EOF
 chmod +x "$FAKE_RUNNER"
@@ -65,12 +75,16 @@ export AUTOPILOT_ENDPOINT_UNIT2B_EP_OK_TOKEN="secret-token-value-here"
 CASE1_DIR="$TEST_TMP/case_ok"
 mkdir -p "$CASE1_DIR/.claude"
 cat <<EOF > "$CASE1_DIR/.claude/review-loop-config.md"
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: cc-shim
 - verification_author_effort: high
 - verification_author_endpoint: UNIT2B_EP_OK
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
+- implementer_runner: codex
+- implementer_effort: high
 EOF
 
 # Invoke dispatch-author.sh under strict roster mode
@@ -94,12 +108,21 @@ if [ -f "$RUN_COUNT_FILE" ]; then
 fi
 assert_eq "1" "$run_count" "Case 1: fake runner started exactly once"
 
-# Assert exact model argument reached the fake process
+# Assert the FULL cc-shim argv shape, not just that --model was present somewhere.
+# --model-only coverage would pass even if --setting-sources/--strict-mcp-config/--tools
+# were silently dropped (the surface-reduction posture dispatch-author.sh:1051-1055
+# documents as mirroring dispatch-review.sh's blast-radius controls) — that regression
+# must fail this test. Exact pin, in order: -p --model <model> --setting-sources project
+# --strict-mcp-config --tools "" (empty --tools value, per the bash -c template at
+# scripts/dispatch-author.sh's cc-shim branch).
 argv_content=""
 if [ -f "$RECORDED_ARGV" ]; then
-  argv_content=$(cat "$RECORDED_ARGV")
+  # The rail mints the claude child's --session-id (child_session_mint); mask the random UUID.
+  argv_content=$(sed -E -e 's#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}#UUID#g' -e 's# --settings \{"hooks".*# --settings SETTINGS_JSON#' "$RECORDED_ARGV")
 fi
-assert_contains "$argv_content" "--model glm-5.2" "Case 1: model argument glm-5.2 reached fake process"
+assert_eq "$argv_content" \
+  "-p --session-id UUID --model glm-5.2 --setting-sources project --strict-mcp-config --tools  --effort high --settings SETTINGS_JSON" \
+  "Case 1: full cc-shim argv shape reached fake process (not just --model)"
 
 # Assert endpoint-derived ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN reached the fake process
 recorded_url=""
@@ -130,12 +153,16 @@ export ANTHROPIC_AUTH_TOKEN="raw-fallback-token"
 CASE2_DIR="$TEST_TMP/case_unready"
 mkdir -p "$CASE2_DIR/.claude"
 cat <<EOF > "$CASE2_DIR/.claude/review-loop-config.md"
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: cc-shim
 - verification_author_effort: high
 - verification_author_endpoint: UNIT2B_EP_UNREADY
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
+- implementer_runner: codex
+- implementer_effort: high
 EOF
 
 # Invoke dispatch-author.sh under strict roster mode

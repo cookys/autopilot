@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # ICC P4: hermetic 057 miniature-repository convergence dogfood.
 . "$(dirname "$0")/lib.sh"
+# BL-0077: composition fixtures make effect admission an explicit adapter.
+export NODE_OPTIONS="${NODE_OPTIONS:-} --require $REPO_ROOT/hooks/tests/lib/explicit-admission-preload.js"
 # Ambient mission harness env must not poison hermetic unit tests.
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
@@ -9,7 +11,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 REPO="$TEST_TMP/057-repo"
 mkdir -p "$REPO/.claude" "$REPO/assets"
 git -C "$REPO" init -q -b develop
-git -C "$REPO" config user.email 057@example.invalid
+git -C "$REPO" config user.email <email>
 git -C "$REPO" config user.name "ICC 057 Dogfood"
 write_mission_governance "$REPO/.claude/owner-kernel-governance.json" shadow
 printf 'alpha\n' >"$REPO/assets/source.txt"
@@ -552,7 +554,7 @@ const { AutopilotEngine, runCampaignIntake } = require(path.join(root, 'src', 'e
 const roster = {
   reviewer_engine: 'fixture-reviewer',
   reviewer_effort: 'high',
-  reviewer_runner: 'fixture',
+  reviewer_runner: 'cc-shim',
   reviewer_qualified: true,
   implementer_engine: 'fixture-implementer',
   implementer_effort: 'high',
@@ -562,7 +564,9 @@ const roster = {
   min_panel_size: 1,
   qc_panel_seats_complete: true,
   qc_panel_seats: [{
-    role: 'qc', runner: 'fixture', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
+    // v2.36.58 intake rejects a qc seat whose runner is not blind-discovery capable; the
+    // dispatcher is injected, so the runner name only has to pass that gate.
+    role: 'qc', runner: 'cc-shim', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
   }],
 };
 const engine = new AutopilotEngine({
@@ -655,7 +659,7 @@ const { AutopilotEngine, runCampaignIntake } = require(path.join(root, 'src', 'e
 const roster = {
   reviewer_engine: 'fixture-reviewer',
   reviewer_effort: 'high',
-  reviewer_runner: 'fixture',
+  reviewer_runner: 'cc-shim',
   reviewer_qualified: true,
   implementer_engine: 'fixture-implementer',
   implementer_effort: 'high',
@@ -665,10 +669,14 @@ const roster = {
   min_panel_size: 1,
   qc_panel_seats_complete: true,
   qc_panel_seats: [{
-    role: 'qc', runner: 'fixture', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
+    // v2.36.58 intake rejects a qc seat whose runner is not blind-discovery capable; the
+    // dispatcher is injected, so the runner name only has to pass that gate.
+    role: 'qc', runner: 'cc-shim', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
   }],
 };
 let implementationCalls = 0;
+const reviewArgsSeen = [];
+const reviewOptionsSeen = [];
 const engine = new AutopilotEngine({
   cwd: repo,
   clock: () => '2026-07-28T01:00:05.000Z',
@@ -683,7 +691,9 @@ const engine = new AutopilotEngine({
     implementationCalls += 1;
     throw new Error('resume must not repeat implementation');
   },
-  reviewDispatcher() {
+  reviewDispatcher(args, options) {
+    reviewArgsSeen.push(args);
+    reviewOptionsSeen.push(options);
     return {
       error: null,
       status: 0,
@@ -762,13 +772,49 @@ const result = engine.runImplementationReviewLoop({
 assert.strictEqual(result.status, 'converged', JSON.stringify(result));
 assert.strictEqual(implementationCalls, 0);
 assert.strictEqual(Number(fs.readFileSync(countPath, 'utf8')), 1);
-assert.strictEqual(result.campaign_control.initial_state.phase, 'TERMINAL_READY');
+assert.strictEqual(result.campaign_control.current_state.phase, 'TERMINAL_READY');
 console.log('kill_resume_adopts_commit=true');
+// Rail defect 2026-09-17: every managed review dispatch (in-loop AND final panel) must carry an
+// explicit `--timeout` bounded by the sealed wall budget, never dispatch-review.sh's 5m default.
+// Kill run started the campaign at 01:00:00, this process observes 01:00:05, cap 120 s,
+// one qualified panel seat → 115 s remain for the in-loop review and for the single seat.
+assert.ok(reviewArgsSeen.length >= 2, `expected in-loop + final-panel review dispatches, saw ${reviewArgsSeen.length}`);
+const timeouts = reviewArgsSeen.map((args) => args[args.indexOf('--timeout') + 1]);
+console.log(`review_dispatch_timeouts=${timeouts.join(',')}`);
+assert.ok(timeouts[0] === '115s',
+  `in-rail review keeps the remaining wall budget: ${JSON.stringify(reviewArgsSeen)}`);
+assert.ok(timeouts.slice(1).every((value) => value === timeouts[1]),
+  `every final-panel seat carries the same remainder timeout: ${JSON.stringify(reviewArgsSeen)}`);
+assert.ok(reviewOptionsSeen.length === reviewArgsSeen.length);
+for (const options of reviewOptionsSeen) {
+  assert.strictEqual(options.blindDiscovery, true);
+  assert.ok(options.packet, `RED at base bee8da3d: packet undefined; got ${JSON.stringify(options)}`);
+  assert.strictEqual(options.packet.repo, repo);
+  assert.strictEqual(options.packet.baseSha, base);
+  assert.strictEqual(options.packet.candidateSha, candidate);
+}
+const findSeats = (value) => {
+  if (!value || typeof value !== 'object') return null;
+  if (Array.isArray(value.final_panel_seat_receipts)) return value.final_panel_seat_receipts;
+  for (const child of Object.values(value)) {
+    const found = findSeats(child);
+    if (found) return found;
+  }
+  return null;
+};
+const seats = findSeats(result);
+assert.ok(Array.isArray(seats) && seats.length >= 1, `seats=${JSON.stringify(seats)}`);
+for (const seat of seats) {
+  assert.ok(!Object.prototype.hasOwnProperty.call(seat, 'packet_hash'),
+    'stubbed dispatcher leaves packet_hash absent (preservation, green at base)');
+}
 NODE
 )"
 assert_exit_code "$?" "0" "new engine process resumes the real durable campaign journal"
 assert_contains "$RESUME_OUT" "kill_resume_adopts_commit=true" \
   "resume adopts the committed candidate and leaves implementation count unchanged"
+assert_contains "$RESUME_OUT" "review_dispatch_timeouts=115s,115s" \
+  "in-loop review remains 115s; panel seat timeout equals the remaining panel budget"
 
 # Case 6 uses the public WLB issuer/inspector, then hands the exact nonzero receipt to ICC and LSM.
 LIFECYCLE_ROOT="$(node - "$REPO_ROOT" "$TEST_TMP/057-intake.json" <<'NODE'
@@ -1228,8 +1274,10 @@ assert_contains "$HANDOFF_OUT" "downstream_lsm_can_close_false=true" \
 # a campaign lease is live; status/inspect must remain found and heartbeats must
 # still bind to the original lease/generation (duplicate dispatch = 0).
 # ---------------------------------------------------------------------------
+printf '{"run_ledger":{"max_rotations":4}}\n' > "$TEST_TMP/rot4-config.json"
+printf '{"run_ledger":{"max_rotations":8}}\n' > "$TEST_TMP/rot8-config.json"
 ROT_OUT="$(
-  RUN_LEDGER_MAX_BYTES=450 RUN_LEDGER_MAX_ROTATIONS=4 \
+  RUN_LEDGER_MAX_BYTES=450 AUTOPILOT_CONFIG_FILE="$TEST_TMP/rot4-config.json" \
   node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'
 'use strict';
 const assert = require('assert');
@@ -1252,7 +1300,7 @@ const {
 
 const rotationEnv = {
   RUN_LEDGER_MAX_BYTES: '700',
-  RUN_LEDGER_MAX_ROTATIONS: '8',
+  AUTOPILOT_CONFIG_FILE: path.join(tmp, 'rot8-config.json'),
 };
 const rl = path.join(root, 'scripts', 'run-ledger.sh');
 const ledger = path.join(tmp, 'rotation-campaign.jsonl');

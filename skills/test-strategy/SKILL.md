@@ -1,6 +1,9 @@
 ---
 name: test-strategy
-description: Testing strategy and baseline management — test pyramid placement, baseline守則, failure investigation funnel, regression scoping, flaky-test systemic handling. Invoke when validating changes or designing test approach. Not for: TDD red-green-refactor coding cycle (→ superpowers:test-driven-development if installed; this skill is orthogonal — see Coexistence section), specific test debugging (→ debug), or quality gate (→ quality-pipeline).
+description: >
+  Testing strategy and baseline management: test pyramid, regression scoping, flaky-test handling.
+  Use when: designing test approach or validating changes.
+  Not for: TDD coding loop (→ superpowers:TDD), bug debug (→ debug), quality gate (→ quality-pipeline).
 ---
 
 # Test Strategy
@@ -31,7 +34,7 @@ Unit (frequent, per build) > E2E (per feature) > Stress (pre-release, rare)
 | Unit | Logic correctness | Every build | Single function/class |
 | E2E | System integration | Per feature / nightly | Full stack |
 | Stress | Capacity limits | Before release | System under load |
-| Regression | No breakage | Every PR | Affected modules |
+| Regression | No breakage | Every PR | Affected modules via `node scripts/affected-suites.js` |
 
 ---
 

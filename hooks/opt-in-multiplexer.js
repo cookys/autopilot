@@ -18,6 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { configPath } = require('../scripts/lib/config-path.js');
 const { spawnSync } = require('child_process');
 
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
@@ -25,44 +26,49 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
 
 // Closed table: event → ordered [{stem, matcher, args[]}]
 // Matchers use the same strings as hooks.json. Keep membership in lockstep with
-// hooks/opt-in-manifest.json (15 unique stems; mcp-health on two events).
+// hooks/opt-in-manifest.json except per-turn-gate, which stays a direct hooks.json
+// command (this multiplexer does not forward a Stop decision). askpm-log's
+// UserPromptSubmit half is hosted by advisory-relay.js (no extra process);
+// its Stop half is this table. 14 unique stems here; mcp-health on two events. askpm-log is `defaultOn` since G6 P3/P5 (explicit off still wins).
+// context-budget, dispatch-model-guard and cost-tracker became default-on in
+// v2.35.15 and are wired directly in hooks.json.
 const EVENT_TABLE = {
   PreToolUse: [
     { stem: 'branch-protection', matcher: 'Bash', args: [] },
+    { stem: 'exec-boundary', matcher: 'Bash', args: [] },
     { stem: 'commit-secret-scan', matcher: 'Bash', args: [] },
     { stem: 'large-file-warner', matcher: 'Read', args: [] },
     { stem: 'config-protection', matcher: 'Write|Edit', args: [] },
     { stem: 'mcp-health', matcher: 'mcp__.*', args: ['pre'] },
-    { stem: 'dispatch-model-guard', matcher: 'Task|Agent', args: [] },
     { stem: 'orchestrator-edit-gate', matcher: 'Edit|Write|NotebookEdit', args: [] },
   ],
   PostToolUse: [
-    { stem: 'context-budget', matcher: '.*', args: [] },
     { stem: 'accumulator', matcher: 'Write|Edit', args: [] },
     { stem: 'test-runner', matcher: 'Write|Edit', args: [] },
     { stem: 'design-quality', matcher: 'Write|Edit', args: [] },
+    { stem: 'plan-gap-hint', matcher: 'Bash', args: [] },
   ],
   PostToolUseFailure: [
     { stem: 'mcp-health', matcher: 'mcp__.*', args: ['failure'] },
   ],
   Stop: [
-    { stem: 'cost-tracker', matcher: '', args: [] },
     { stem: 'session-summary', matcher: '', args: [] },
     { stem: 'check-console', matcher: '', args: [] },
     { stem: 'batch-format', matcher: '', args: [] },
+    { stem: 'askpm-log', matcher: '', args: [], defaultOn: true },
   ],
 };
 
-function isEnabled(stem, userConfig) {
+function isEnabled(stem, userConfig, defaultOn) {
   const envKey = `AUTOPILOT_HOOK_${stem.replace(/-/g, '_').toUpperCase()}`;
   const envVal = process.env[envKey];
   if (envVal === '1' || envVal === 'true') return true;
-  if (envVal === '0' || envVal === 'false') return false;
+  if (envVal === '0' || envVal === 'false' || (defaultOn === true && /^(off|no)$/i.test(envVal || ''))) return false;
   const hooks = userConfig && userConfig.hooks;
   if (hooks && Object.prototype.hasOwnProperty.call(hooks, stem)) {
-    return hooks[stem] === true;
+    return hooks[stem] === true || (defaultOn === true && hooks[stem] !== false && !/^(false|0|off|no)$/i.test(String(hooks[stem])));
   }
-  return false;
+  return defaultOn === true;
 }
 
 function matcherHits(matcher, toolName) {
@@ -83,7 +89,7 @@ function main() {
   let userConfig = {};
   try {
     userConfig = JSON.parse(
-      fs.readFileSync(path.join(os.homedir(), '.autopilot', 'config.json'), 'utf8'),
+      fs.readFileSync(configPath(), 'utf8'),
     );
   } catch (_e) { /* empty */ }
 
@@ -94,9 +100,11 @@ function main() {
     toolName = payload.tool_name || payload.toolName || '';
   } catch (_e) { /* unmatched matchers treated carefully below */ }
 
-  let exitCode = 0;
+  const ran = [];
+  let exit2Child = null;
+  let nonZeroExit = null;
   for (const reg of EVENT_TABLE[eventName]) {
-    if (!isEnabled(reg.stem, userConfig)) continue;
+    if (!isEnabled(reg.stem, userConfig, reg.defaultOn)) continue;
     if (!matcherHits(reg.matcher, toolName)) continue;
     const script = path.join(PLUGIN_ROOT, 'hooks', `${reg.stem}.js`);
     if (!fs.existsSync(script)) continue;
@@ -105,13 +113,77 @@ function main() {
       env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT },
       maxBuffer: 16 * 1024 * 1024,
     });
-    if (child.stdout && child.stdout.length) process.stdout.write(child.stdout);
+    ran.push(child);
     if (child.stderr && child.stderr.length) process.stderr.write(child.stderr);
-    if (typeof child.status === 'number' && child.status !== 0) {
-      exitCode = child.status;
+    if (typeof child.status === 'number') {
+      if (child.status === 2) {
+        exit2Child = child;
+      } else if (child.status !== 0) {
+        nonZeroExit = child.status;
+      }
     }
   }
-  process.exit(exitCode);
+
+  if (exit2Child) {
+    if (exit2Child.stdout && exit2Child.stdout.length) {
+      process.stdout.write(exit2Child.stdout);
+    }
+    process.exit(2);
+  }
+
+  if (typeof nonZeroExit === 'number') {
+    process.exit(nonZeroExit);
+  }
+
+  const contexts = [];
+  let mergedDecision = null;
+  let mergedReason;
+  for (const child of ran) {
+    if (!child.stdout || !child.stdout.length) continue;
+    let obj;
+    try {
+      obj = JSON.parse(child.stdout.toString('utf8'));
+    } catch (_e) {
+      continue;
+    }
+    const hso = obj && obj.hookSpecificOutput;
+    if (!hso || typeof hso !== 'object') continue;
+    if (typeof hso.additionalContext === 'string') {
+      contexts.push(hso.additionalContext);
+    }
+    const decision = hso.permissionDecision;
+    if (decision === 'deny') {
+      mergedDecision = 'deny';
+      if (typeof hso.permissionDecisionReason === 'string') {
+        mergedReason = hso.permissionDecisionReason;
+      } else {
+        mergedReason = undefined;
+      }
+    } else if (decision === 'ask' && mergedDecision !== 'deny') {
+      mergedDecision = 'ask';
+      if (typeof hso.permissionDecisionReason === 'string') {
+        mergedReason = hso.permissionDecisionReason;
+      } else {
+        mergedReason = undefined;
+      }
+    }
+  }
+  if (contexts.length || mergedDecision) {
+    const hookSpecificOutput = {
+      hookEventName: eventName,
+    };
+    if (contexts.length) {
+      hookSpecificOutput.additionalContext = contexts.join('\n');
+    }
+    if (mergedDecision) {
+      hookSpecificOutput.permissionDecision = mergedDecision;
+      if (typeof mergedReason === 'string') {
+        hookSpecificOutput.permissionDecisionReason = mergedReason;
+      }
+    }
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput })}\n`);
+  }
+  process.exit(0);
 }
 
 try {

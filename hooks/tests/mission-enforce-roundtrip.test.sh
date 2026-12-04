@@ -5,7 +5,7 @@
 REPO="$TEST_TMP/repo"
 mkdir -p "$REPO/.claude" "$REPO/src"
 git -C "$REPO" init -q
-git -C "$REPO" config user.email "mission-roundtrip@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Mission Roundtrip Oracle"
 write_mission_governance "$REPO/.claude/owner-kernel-governance.json" enforce
 printf '## Roundtrip\nbase\n' > "$REPO/src/value.txt"

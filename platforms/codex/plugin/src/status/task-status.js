@@ -18,6 +18,7 @@ const {
   CAMPAIGN_STATES,
   campaignIdFor,
   canonicalDigest,
+  boundCampaignArtifactDigest,
   createCampaignState,
   normalizeCampaignArtifactReference,
   replayCampaignEvents,
@@ -26,6 +27,13 @@ const {
 const {
   validateFinalPanelReceipt,
 } = require('../engine/campaign-composition');
+const {
+  IDENTITY_SCHEME_V2,
+  claimMissionSubjectDigest,
+  isMissionSubjectV2Claim,
+  missionCampaignIdFor,
+  missionSubjectDigest,
+} = require('../engine/mission-campaign-identity');
 
 const SCHEMA_VERSION = 1;
 const ARTIFACT_TYPE = 'task_status_receipt';
@@ -130,6 +138,10 @@ const CAMPAIGN_LIMIT_KEYS = Object.freeze([
   'max_changed_files',
   'baseline_churn',
   'max_churn',
+  // cut 2-A (v2.36.65): sealed panel pocket + full-suite reuse flag (both integers) —
+  // must stay equal to LIMIT_KEYS in src/engine/implementation-campaign.js.
+  'final_panel_reserve_seconds',
+  'full_suite_reuse',
 ]);
 
 const CAMPAIGN_USAGE_KEYS = Object.freeze([
@@ -166,6 +178,16 @@ const TERMINAL_RECEIPT_KEYS = Object.freeze([
   'lifecycle_receipt_ref',
   'trace',
   'receipt_digest',
+]);
+const TERMINAL_RECEIPT_QUORUM_KEYS = Object.freeze([
+  ...TERMINAL_RECEIPT_KEYS,
+  'final_panel_quorum_met',
+  'sealed_required_review_families',
+  'implementer_family',
+]);
+const TERMINAL_RECEIPT_AUTHOR_EXCLUDED_KEYS = Object.freeze([
+  ...TERMINAL_RECEIPT_QUORUM_KEYS,
+  'author_family_excluded',
 ]);
 
 const VERIFICATION_RECEIPT_KEYS = Object.freeze([
@@ -241,6 +263,31 @@ function isCanonicalTimestamp(value) {
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
 }
 
+function hasMergeExecutionKeys(value) {
+  const base = [
+    'schema_version', 'artifact_type', 'manifest_seal', 'root_run_id',
+    'status', 'halt_reason', 'halt_edge', 'edges', 'receipt_digest',
+  ];
+  if (!isPlainObject(value)) return false;
+  const allowed = new Set(base);
+  if (Object.prototype.hasOwnProperty.call(value, 'state')) allowed.add('state');
+  if (Object.prototype.hasOwnProperty.call(value, 'intent_edges')) allowed.add('intent_edges');
+  const actual = Object.keys(value);
+  if (actual.length !== allowed.size) return false;
+  for (const key of actual) {
+    if (!allowed.has(key)) return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'state')
+      && !['in_progress', 'completed', 'halted'].includes(value.state)) {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'intent_edges')
+      && !Array.isArray(value.intent_edges)) {
+    return false;
+  }
+  return true;
+}
+
 function hasExactKeySet(value, keys) {
   if (!isPlainObject(value)) return false;
   const expected = new Set(keys);
@@ -262,6 +309,13 @@ function campaignReceiptBodyDigest(receipt) {
   if (!isPlainObject(receipt) || typeof receipt.receipt_digest !== 'string') return null;
   const { receipt_digest: _ignored, ...body } = receipt;
   return canonicalDigest(body);
+}
+
+function publishedCampaignContractDigest(contract) {
+  // implementation-campaign-check publishes the sealed contract with this exact
+  // byte encoding. ICC therefore carries the SHA-256 of these bytes, while
+  // in-memory and legacy fixtures carry canonicalDigest(contract).
+  return sha256(`${JSON.stringify(contract, null, 2)}\n`);
 }
 
 function safeCall(fn, args, label) {
@@ -512,7 +566,12 @@ function validateVerificationReceipt(verificationReceipt, campaignId) {
 }
 
 function validateTerminalReceipt(terminalReceipt) {
-  if (!hasExactKeySet(terminalReceipt, TERMINAL_RECEIPT_KEYS)) {
+  const hasLegacyShape = hasExactKeySet(terminalReceipt, TERMINAL_RECEIPT_KEYS);
+  const hasAuthorExcludedShape = hasExactKeySet(terminalReceipt, TERMINAL_RECEIPT_AUTHOR_EXCLUDED_KEYS)
+    && terminalReceipt.author_family_excluded === true;
+  const hasQuorumShape = hasExactKeySet(terminalReceipt, TERMINAL_RECEIPT_QUORUM_KEYS)
+    || hasAuthorExcludedShape;
+  if (!hasLegacyShape && !hasQuorumShape) {
     return { ok: false, reason: 'campaign_terminal_receipt_invalid' };
   }
   if (terminalReceipt.schema_version !== 1
@@ -553,6 +612,12 @@ function validateTerminalReceipt(terminalReceipt) {
     sealed_min_panel_size: terminalReceipt.sealed_min_panel_size,
     final_panel_count: terminalReceipt.final_panel_count,
     final_panel_seat_receipts: terminalReceipt.final_panel_seat_receipts,
+    ...(hasQuorumShape ? {
+      final_panel_quorum_met: terminalReceipt.final_panel_quorum_met,
+      sealed_required_review_families: terminalReceipt.sealed_required_review_families,
+      implementer_family: terminalReceipt.implementer_family,
+      ...(hasAuthorExcludedShape ? { author_family_excluded: true } : {}),
+    } : {}),
   }, terminalReceipt.sealed_min_panel_size);
   if (finalPanel.passed !== true) {
     return { ok: false, reason: `campaign_${finalPanel.reason}` };
@@ -656,9 +721,17 @@ function validateTerminalEvent(events, terminalReceipt) {
       'registry_complete', 'registry_digest', 'convergence_digest',
       'lifecycle_receipt_ref', 'reason',
     ];
+  const receiptBoundByLegacyOutput = isPlainObject(terminalEvent)
+    && terminalEvent.output_artifact_digest === terminalReceipt.receipt_digest;
+  // The publisher wraps terminal artifacts (including repair lineage) before
+  // hashing event output. Its payload keeps the raw receipt digest so consumers
+  // can verify the receipt without reconstructing omitted lineage metadata.
+  const receiptBoundByProducerPayload = isPlainObject(terminalEvent)
+    && isPlainObject(terminalEvent.payload)
+    && terminalEvent.payload.convergence_digest === terminalReceipt.receipt_digest;
   if (!isPlainObject(terminalEvent)
       || terminalEvent.event_type !== expectedType
-      || terminalEvent.output_artifact_digest !== terminalReceipt.receipt_digest
+      || (!receiptBoundByLegacyOutput && !receiptBoundByProducerPayload)
       || !hasExactKeySet(terminalEvent.payload, payloadKeys)
       || terminalEvent.payload.registry_complete !== true
       || canonicalDigest(terminalEvent.payload.lifecycle_receipt_ref)
@@ -769,10 +842,13 @@ function validateCampaignEntry(entry, index, expectedRepoIdentity) {
   }
   const campaignId = state.campaign_id;
 
-  const contractDigest = canonicalDigest(contract);
-  if (contractDigest !== state.contract_digest) {
+  const canonicalContractDigest = canonicalDigest(contract);
+  const publishedContractDigest = publishedCampaignContractDigest(contract);
+  if (state.contract_digest !== canonicalContractDigest
+      && state.contract_digest !== publishedContractDigest) {
     return campaignInvalid(campaignId, 'campaign_contract_digest_mismatch');
   }
+  const contractDigest = state.contract_digest;
   try {
     const initial = createCampaignState({
       contract,
@@ -815,9 +891,18 @@ function validateCampaignEntry(entry, index, expectedRepoIdentity) {
     (event) => event && event.event_type === CAMPAIGN_EVENTS.VERTICAL_VERIFIED,
   );
   const terminalVerificationEvent = verticalEvents[verticalEvents.length - 1];
+  // Production ICC events bind the artifact reference; older in-memory builders
+  // placed the receipt digest directly in output_artifact_digest.
+  const producerVerificationDigest = boundCampaignArtifactDigest({
+    kind: 'verification_receipt',
+    digest: verificationReceipt.receipt_digest,
+  });
   if (!terminalVerificationEvent
-      || terminalVerificationEvent.output_artifact_digest
-        !== verificationReceipt.receipt_digest
+      || (
+        terminalVerificationEvent.output_artifact_digest
+          !== verificationReceipt.receipt_digest
+        && terminalVerificationEvent.output_artifact_digest !== producerVerificationDigest
+      )
       || !isPlainObject(terminalVerificationEvent.payload)
       || terminalVerificationEvent.payload.evidence_digest
         !== verificationReceipt.receipt_digest) {
@@ -827,7 +912,7 @@ function validateCampaignEntry(entry, index, expectedRepoIdentity) {
   if (terminalReceipt.verification_receipt_digest !== verificationReceipt.receipt_digest) {
     return campaignInvalid(campaignId, 'campaign_verification_binding_mismatch');
   }
-  if (state.last_output_artifact_digest !== terminalReceipt.receipt_digest) {
+  if (state.last_output_artifact_digest !== events[events.length - 1].output_artifact_digest) {
     return campaignInvalid(campaignId, 'campaign_terminal_state_binding_mismatch');
   }
   if (terminalReceipt.repair_generations !== state.generation) {
@@ -895,6 +980,7 @@ function validateCampaignEntry(entry, index, expectedRepoIdentity) {
     campaign_id: campaignId,
     candidate: normalizedCandidate,
     state,
+    contract,
     binding: null,
     blockers,
     deferred_count: followUp.length,
@@ -959,6 +1045,7 @@ function bindCampaignEntry(item, missionResult, adapters) {
       missionState: missionResult.state,
       campaignState: item.state,
       candidate: item.candidate,
+      contract: item.contract,
     }],
     'resolveCampaignBinding',
   );
@@ -1062,8 +1149,33 @@ function bindCampaignEntry(item, missionResult, adapters) {
       },
     };
   }
-  if (matched.campaign_contract_digest !== item.state.contract_digest
-      || matched.base_sha !== item.candidate.base) {
+  let authorityMatches = matched.base_sha === item.candidate.base;
+  if (authorityMatches && isMissionSubjectV2Claim(matched)) {
+    try {
+      const subjectDigest = missionSubjectDigest(item.contract);
+      authorityMatches = binding.identity_scheme === IDENTITY_SCHEME_V2
+        && binding.mission_subject_digest === subjectDigest
+        && claimMissionSubjectDigest(matched) === subjectDigest
+        && (matched.mission_subject_digest === undefined
+          || matched.mission_subject_digest === subjectDigest)
+        && (matched.campaign_contract_digest === undefined
+          || matched.campaign_contract_digest === subjectDigest)
+        && item.contract.mission_grant_ref === matched.binding_digest
+        && item.contract.repo_identity === item.state.repo_identity
+        && item.contract.ticket === item.state.ticket
+        && item.contract.base_sha === item.candidate.base
+        && matched.campaign_id === missionCampaignIdFor(
+          item.state.repo_identity,
+          item.state.ticket,
+          subjectDigest,
+        );
+    } catch (_error) {
+      authorityMatches = false;
+    }
+  } else if (authorityMatches) {
+    authorityMatches = matched.campaign_contract_digest === item.state.contract_digest;
+  }
+  if (!authorityMatches) {
     return {
       ...item,
       valid: false,
@@ -1582,7 +1694,7 @@ function validateMergePreflight(value) {
   if (!isPlainObject(value)
       || keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))
       || Object.keys(value).some((key) => !allowedKeys.has(key))
-      || value.schema_version !== 1
+      || value.schema_version !== 2
       || value.artifact_type !== 'merge_intent_preflight'
       || !isSha256(value.manifest_seal)
       || !['safe', 'overlapping', 'ambiguous', 'blocked'].includes(value.status)
@@ -1609,6 +1721,41 @@ function validateMergePreflight(value) {
       evidence: {
         status: 'invalid',
         reason: 'merge_preflight_digest_invalid',
+        manifest_seal: value.manifest_seal,
+        preflight_status: value.status,
+      },
+    };
+  }
+  const preflightEdgeKeys = new Set([
+    'sequence',
+    'source_ref',
+    'source_sha',
+    'source_worktree',
+    'source_from_edge',
+    'target_ref',
+    'target_sha',
+    'target_worktree',
+    'target_from_edge',
+    'mode',
+    'required_result',
+    'status',
+    'dirty',
+    'incoming_paths',
+    'overlapping_paths',
+    'preservation_proposal',
+    'dirty_proof',
+    'reason',
+    'blockers',
+  ]);
+  if (!value.edges.every((edge) => isPlainObject(edge)
+      && Array.isArray(edge.dirty_proof)
+      && Object.keys(edge).every((key) => preflightEdgeKeys.has(key)))) {
+    return {
+      valid: false,
+      safe: false,
+      evidence: {
+        status: 'invalid',
+        reason: 'merge_preflight_shape_invalid',
         manifest_seal: value.manifest_seal,
         preflight_status: value.status,
       },
@@ -1658,10 +1805,7 @@ function validateMergeExecution(value, rootRunId, preflight) {
   });
   if (value === null) return unknown('merge_execution_unknown');
   if (!isPlainObject(value)
-      || !hasExactKeySet(value, [
-        'schema_version', 'artifact_type', 'manifest_seal', 'root_run_id',
-        'status', 'halt_reason', 'halt_edge', 'edges', 'receipt_digest',
-      ])
+      || !hasMergeExecutionKeys(value)
       || value.schema_version !== 1
       || value.artifact_type !== 'merge_execution_receipt'
       || !isSha256(value.receipt_digest)
@@ -1685,13 +1829,19 @@ function validateMergeExecution(value, rootRunId, preflight) {
     && value.edges.length === preflightEdgeCount
     && value.edges.every((edge, index) => {
       const declared = preflight.raw_edges[index];
+      const legacyKeys = [
+        'sequence', 'source_ref', 'target_ref', 'mode', 'status',
+        'source_validation', 'target_validation', 'before_sha', 'after_sha',
+        'merge_commit', 'conflicts', 'error', 'preservation', 'edge_receipt_digest',
+      ];
+      // The canonical executor adds this complete integration-ledger projection.
+      // Accept legacy receipts unchanged; partial or unknown extensions fail closed.
+      const ledgerKeys = ['source_sha', 'accepted_sha', 'integration_method', 'unit_id'];
+      const hasLedger = isPlainObject(edge)
+        && hasExactKeySet(edge, [...legacyKeys, ...ledgerKeys]);
       if (!isPlainObject(edge)
           || !isPlainObject(declared)
-          || !hasExactKeySet(edge, [
-            'sequence', 'source_ref', 'target_ref', 'mode', 'status',
-            'source_validation', 'target_validation', 'before_sha', 'after_sha',
-            'merge_commit', 'conflicts', 'error', 'preservation', 'edge_receipt_digest',
-          ])
+          || (!hasExactKeySet(edge, legacyKeys) && !hasLedger)
           || edge.sequence !== index + 1
           || edge.source_ref !== declared.source_ref
           || edge.target_ref !== declared.target_ref
@@ -1731,6 +1881,12 @@ function validateMergeExecution(value, rootRunId, preflight) {
           || !isSha256(edge.edge_receipt_digest)) {
         return false;
       }
+      if (hasLedger && (
+        edge.source_sha !== edge.source_validation.actual_sha
+        || edge.accepted_sha !== edge.after_sha
+        || edge.integration_method !== (edge.mode === 'no-ff' ? 'merge' : 'ff')
+        || edge.unit_id !== `${rootRunId}:edge-${edge.sequence}`
+      )) return false;
       const { edge_receipt_digest: edgeDigest, ...edgeBody } = edge;
       return canonicalDigest(edgeBody) === edgeDigest;
     });

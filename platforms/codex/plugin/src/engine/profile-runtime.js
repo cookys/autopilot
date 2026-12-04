@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { tokenSeatError } = require('../../scripts/lib/token-seat');
 const { TextDecoder } = require('util');
 const {
   canonicalJson,
@@ -584,12 +585,23 @@ function claudeArgs(runtime, model, systemPrompt, outputFormat = 'json') {
 }
 
 function invokeClaude(binary, args, input, cwd, timeoutMs) {
+  // The profile runner is a child claude session: never let it inherit the parent's explicit
+  // session binding (session-mode.js getSessionId() prefers AUTOPILOT_SESSION_ID).
+  const runnerEnv = { ...process.env, AUTOPILOT_PROFILE_RUNTIME: '1' };
+  delete runnerEnv.AUTOPILOT_SESSION_ID;
+  // BL-0251 fleet contract (shell rails get it from child_session_mint): the runner is a short-lived profile run.
+  runnerEnv.FLEET_LIFETIME = 'ephemeral';
+  runnerEnv.FLEET_ROLE = 'profile-run';
+  const fleetParent = process.env.FLEET_PARENT || process.env.CLAUDE_CODE_SESSION_ID || '';
+  if (fleetParent) runnerEnv.FLEET_PARENT = fleetParent; else delete runnerEnv.FLEET_PARENT;
+  const seatErr = tokenSeatError(runnerEnv);
+  if (seatErr) runtimeError(seatErr, 'TOKEN_SEAT_MISSING');
   const result = spawnSync(binary, args, {
     cwd,
     input,
     timeout: timeoutMs,
     maxBuffer: MAX_RUNNER_OUTPUT_BYTES,
-    env: { ...process.env, AUTOPILOT_PROFILE_RUNTIME: '1' },
+    env: runnerEnv,
   });
   if (result.error || result.signal || result.status !== 0) {
     runtimeError(

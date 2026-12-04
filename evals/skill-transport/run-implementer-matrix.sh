@@ -7,6 +7,8 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+# shellcheck source=../../scripts/lib/auth-stop.sh
+. "$REPO_ROOT/scripts/lib/auth-stop.sh"
 MANIFEST="$HERE/implementer-tasks.json"
 TASKS_ROOT="$REPO_ROOT/evals/orchestration/tasks"
 PACK="$HERE/packs/implementer-pack.md"
@@ -355,7 +357,7 @@ fs.writeFileSync(process.argv[1],p.join("\n"));' "$prompt"
   dispatch_err="$cell/dispatch.stderr"
   branch="bench/$cell_slug"
   dispatch_args=(--branch "$branch" --prompt-file "$prompt" --runner codex --model "$ENGINE" --effort "$EFFORT" \
-    --base "$base_sha" --timeout "$TIMEOUT" --codex-bin "$CODEX_BIN" --context-window block)
+    --base "$base_sha" --timeout "$TIMEOUT" --codex-bin "$CODEX_BIN" --context-window block --no-verify-tip)
   if [ "$arm" = "pack" ]; then dispatch_args+=(--skill-mode prompt --skill implementer-pack); else dispatch_args+=(--skill-mode off); fi
   set +e
   (cd "$repo" && DISPATCH_DETACH=0 AUTOPILOT_PARENT_RUN_ID="$ROOT_RUN_ID" AUTOPILOT_ROOT_RUN_ID="$ROOT_RUN_ID" \
@@ -381,6 +383,14 @@ NODE
     effective="$(printf '%s' "$parsed" | cut -f3 | base64 -d)"
     model_calls="$(printf '%s' "$parsed" | cut -f4)"
     returned_wt="$(printf '%s' "$parsed" | cut -f5 | base64 -d)"
+  fi
+
+  # BL-0294: first authentication failure stops the matrix (STOP_AUTH, exit 6) before this cell is recorded; the
+  # dispatcher's worktree is removed first, and a re-run redoes the cell because no row was written.
+  # failed = the dispatcher exited non-zero or its result status is not committed / reviewed (no_op counts as failed)
+  if ! auth_stop_check "$key" --failed "$(( dispatch_rc != 0 ))" --failed-from "$dispatch_json" --dispatch "$dispatch_json" --stderr "$dispatch_err"; then
+    if [ -n "$returned_wt" ] && [ -d "$returned_wt" ]; then git -C "$repo" worktree remove --force "$returned_wt" >/dev/null 2>&1 || true; fi
+    exit "$AUTH_STOP_EXIT"
   fi
 
   row_status="completed"; infra=""; oracle_rc=255
@@ -421,6 +431,12 @@ NODE
           --spec-file "$TASKS_ROOT/$path/task.md" --context-window block < /dev/null) > "$cell/review.json" 2> "$cell/review.stderr"
         review_rc=$?
         set -e
+        # the reviewer is a paid call too (failed = non-zero exit or result status not reviewed); stop before the cell is recorded
+        if ! auth_stop_check "$key/review" --failed "$(( review_rc != 0 ))" --failed-from "$cell/review.json" --dispatch "$cell/review.json" --stderr "$cell/review.stderr"; then
+          git -C "$repo" worktree remove --force "$candidate" >/dev/null 2>&1 || true
+          if [ -n "$returned_wt" ] && [ -d "$returned_wt" ]; then git -C "$repo" worktree remove --force "$returned_wt" >/dev/null 2>&1 || true; fi
+          exit "$AUTH_STOP_EXIT"
+        fi
         normalize_review "$cell/review.json" "$review_norm"
         review_valid="$(node -e 'const o=require(process.argv[1]);process.stdout.write(String(o.valid))' "$review_norm")"
         review_reason="$(node -e 'const o=require(process.argv[1]);process.stdout.write(String(o.reason||""))' "$review_norm")"

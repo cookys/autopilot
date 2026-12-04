@@ -50,6 +50,8 @@ RESPONSE="$response" node -e '
 EOF
 chmod +x "$AGY_FIXTURE_HELPER"
 export AGY_FIXTURE_HELPER
+# Not a containment test: pin the worker mount mode so a sudo env_reset wrapper (sudo_private_ns hosts) cannot drop AGY_FIXTURE_HELPER for the stubs.
+export WORKER_MOUNT_FORCE_MODE=no_root
 
 # track worktrees KEEP=1 leaves behind so we can reap them at the end (no /tmp leak)
 LEAKED_WTS=()
@@ -85,7 +87,7 @@ mk_slow_stub "$STUB_SLOW" 5
 _prev_pwd="$PWD"
 cd "$SBX"
 DISPATCH_HEARTBEAT_SECS=1 bash "$SCRIPT" \
-  --branch feat/kill --prompt-file "$PROMPT" --agy-bin "$STUB_SLOW" \
+  --no-verify-tip --branch feat/kill --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_SLOW" \
   --ledger "$LEDGER_A" --run-id rk --stage implement \
   >"$TEST_TMP/kill-wrapper.out" 2>"$TEST_TMP/kill-wrapper.err" &
 WRAPPER_PID=$!
@@ -190,7 +192,7 @@ mkdir -p "$TEST_TMP/pack-term"
 (
   cd "$SBX"
   TMPDIR="$TEST_TMP/pack-term" DISPATCH_HEARTBEAT_SECS=1 \
-    bash "$SCRIPT" --branch feat/pack-term --prompt-file "$PROMPT" --agy-bin "$STUB_PACK_TERM" \
+    bash "$SCRIPT" --no-verify-tip --branch feat/pack-term --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_PACK_TERM" \
       --skill-mode prompt --skill autopilot:dev-flow --ledger "$LEDGER_PACK" --run-id pg --stage implement > "$TEST_TMP/pack-term.out" 2> "$TEST_TMP/pack-term.err"
 ) &
 WRAPPER_G_PID=$!
@@ -224,7 +226,7 @@ STUB_QUICK="$TEST_TMP/agy-quick"
 mk_slow_stub "$STUB_QUICK" 1
 
 OUT_C="$(cd "$SBX" && DISPATCH_HEARTBEAT_SECS=1 bash "$SCRIPT" \
-  --branch feat/normal --prompt-file "$PROMPT" --agy-bin "$STUB_QUICK" \
+  --no-verify-tip --branch feat/normal --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_QUICK" \
   --ledger "$LEDGER_C" --run-id rc --stage implement 2>/dev/null)"; EXIT_C=$?
 [ "$EXIT_C" -eq 0 ] || printf 'dispatch-detach diagnostic (transparent normal): %s\n' "$OUT_C" >&2
 reap_wt "$OUT_C"
@@ -263,7 +265,7 @@ make_agy_stub_versioned "$STUB_CONCURRENT"
 (
   cd "$SBX"
   AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H" bash "$SCRIPT" \
-    --branch feat/concurrent --prompt-file "$PROMPT" --agy-bin "$STUB_CONCURRENT" \
+    --no-verify-tip --branch feat/concurrent --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT" \
     --ledger "$LEDGER_H" --run-id same-tuple --stage implement \
     > "$TEST_TMP/h/first.out" 2> "$TEST_TMP/h/first.err"
 ) &
@@ -274,7 +276,7 @@ fi
 (
   cd "$SBX"
   AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H" bash "$SCRIPT" \
-    --branch feat/concurrent-second --prompt-file "$PROMPT" --agy-bin "$STUB_CONCURRENT" \
+    --no-verify-tip --branch feat/concurrent-second --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT" \
     --ledger "$LEDGER_H" --run-id same-tuple --stage implement
 ) > "$TEST_TMP/h/second.out" 2> "$TEST_TMP/h/second.err"
 SECOND_H_RC=$?
@@ -308,10 +310,15 @@ RELEASE_H2="$TEST_TMP/h2/release"
 FAKEBIN_H2="$TEST_TMP/h2/bin"
 mkdir -p "$FAKEBIN_H2" "$MANIFEST_H2"
 bash "$LEDGER_SH" init --ledger "$LEDGER_H2" >/dev/null
-cat > "$FAKEBIN_H2/setsid" <<'EOF'
+# HAVE_SETSID requires --wait in `setsid --help`. The plain fallback still runs
+# `setsid env ...` when setsid exists (see dispatch-hetero run_worker), so the
+# shim must omit --wait from help AND still exec — a no-op stub swallows the
+# worker (sibling pattern: hooks/tests/dispatch-runner-session-id-scrub.test.sh).
+REAL_SETSID_H2="$(command -v setsid)"
+cat > "$FAKEBIN_H2/setsid" <<EOF
 #!/usr/bin/env bash
-echo "fixture setsid without wait support"
-exit 0
+[ "\${1:-}" = "--help" ] && { echo "usage: setsid [options] program"; exit 0; }
+exec "$REAL_SETSID_H2" "\$@"
 EOF
 chmod +x "$FAKEBIN_H2/setsid"
 STUB_CONCURRENT_H2="$TEST_TMP/h2/agy-concurrent"
@@ -329,8 +336,8 @@ make_agy_stub_versioned "$STUB_CONCURRENT_H2"
 (
   cd "$SBX"
   PATH="$FAKEBIN_H2:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H2" bash "$SCRIPT" \
-    --branch feat/concurrent-no-setsid --prompt-file "$PROMPT" \
-    --agy-bin "$STUB_CONCURRENT_H2" \
+    --no-verify-tip --branch feat/concurrent-no-setsid --prompt-file "$PROMPT" \
+    --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT_H2" \
     --ledger "$LEDGER_H2" --run-id same-tuple-no-setsid --stage implement \
     > "$TEST_TMP/h2/first.out" 2> "$TEST_TMP/h2/first.err"
 ) &
@@ -348,8 +355,8 @@ assert_eq "1" "$H2_WORKTREES_DURING" \
 (
   cd "$SBX"
   PATH="$FAKEBIN_H2:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H2" bash "$SCRIPT" \
-    --branch feat/concurrent-no-setsid-second --prompt-file "$PROMPT" \
-    --agy-bin "$STUB_CONCURRENT_H2" \
+    --no-verify-tip --branch feat/concurrent-no-setsid-second --prompt-file "$PROMPT" \
+    --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT_H2" \
     --ledger "$LEDGER_H2" --run-id same-tuple-no-setsid --stage implement
 ) > "$TEST_TMP/h2/second.out" 2> "$TEST_TMP/h2/second.err"
 SECOND_H2_RC=$?
@@ -408,8 +415,8 @@ make_agy_stub_versioned "$STUB_NEVER_I"
 (
   cd "$SBX"
   PATH="$FAKEBIN_I:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_I" \
-    bash "$SCRIPT" --branch feat/handoff-fail --prompt-file "$PROMPT" \
-    --agy-bin "$STUB_NEVER_I" --ledger "$LEDGER_I" \
+    bash "$SCRIPT" --no-verify-tip --branch feat/handoff-fail --prompt-file "$PROMPT" \
+    --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_NEVER_I" --ledger "$LEDGER_I" \
     --run-id handoff-fail --stage implement \
     > "$TEST_TMP/i/parent.out" 2> "$TEST_TMP/i/parent.err"
 ) &
@@ -485,6 +492,7 @@ normalize() { # strip run-volatile fields (commit sha / worktree / agent_log / b
     -e 's#"agent_log": "[^"]*"#"agent_log": "LOG"#' \
     -e 's#"branch": "[^"]*"#"branch": "BR"#' \
     -e 's#"run_id": "[^"]*"#"run_id": "RID"#' \
+    -e 's#"evidence_pack": "[^"]*"#"evidence_pack": "EP"#' \
     -e 's#"wall_secs": [0-9]+#"wall_secs": W#'
 }
 
@@ -492,10 +500,10 @@ normalize() { # strip run-volatile fields (commit sha / worktree / agent_log / b
 LEDGER_B="$TEST_TMP/b/ledger.jsonl"
 mkdir -p "$TEST_TMP/b"
 bash "$LEDGER_SH" init --ledger "$LEDGER_B" >/dev/null
-OUT_BASE="$(cd "$SBX" && bash "$SCRIPT" --branch feat/inline-base --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>/dev/null)"; EXIT_BASE=$?
+OUT_BASE="$(cd "$SBX" && bash "$SCRIPT" --no-verify-tip --branch feat/inline-base --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"; EXIT_BASE=$?
 
 # DISPATCH_DETACH=0 WITH ledger coords → must take the SAME inline path (detach fully bypassed).
-OUT_OFF="$(cd "$SBX" && DISPATCH_DETACH=0 bash "$SCRIPT" --branch feat/inline-off --prompt-file "$PROMPT" --agy-bin "$STUB_OK" \
+OUT_OFF="$(cd "$SBX" && DISPATCH_DETACH=0 bash "$SCRIPT" --no-verify-tip --branch feat/inline-off --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" \
   --ledger "$LEDGER_B" --run-id rb --stage implement 2>/dev/null)"; EXIT_OFF=$?
 
 assert_eq "$EXIT_BASE" "$EXIT_OFF" "DISPATCH_DETACH=0: exit code matches the legacy inline path"
@@ -511,7 +519,7 @@ assert_file_absent "${LEDGER_B}.results/rb.implement.result.json" "DISPATCH_DETA
 # =========================================================================================
 # (d) detach engages ONLY with ledger coords: default detach-on but NO coords → inline
 # =========================================================================================
-OUT_NC="$(cd "$SBX" && bash "$SCRIPT" --branch feat/nocoords --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>/dev/null)"; EXIT_NC=$?
+OUT_NC="$(cd "$SBX" && bash "$SCRIPT" --no-verify-tip --branch feat/nocoords --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"; EXIT_NC=$?
 assert_eq "0" "$EXIT_NC" "no ledger coords: inline committed exit 0"
 assert_contains "$OUT_NC" '"worktree": null' "no ledger coords: inline path (worktree removed)"
 
@@ -597,7 +605,7 @@ git -C "$STRICT_SBX" commit -q -m "Prereq commit"
 STRICT_DEP_SHA=$(git -C "$STRICT_SBX" rev-parse HEAD)
 
 printf '## Unit spec\nStable spec content\n' > "$STRICT_SBX/docs/plans/spec.md"
-printf '# Review Loop Config\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n' > "$STRICT_SBX/.claude/review-loop-config.md"
+printf '# Review Loop Config\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n- override: reviewer | until 2099-01-01 | test fixture seat\n- reviewer_engine: claude-opus\n- reviewer_runner: claude-native\n- implementer_effort: high\n- reviewer_effort: low\n' > "$STRICT_SBX/.claude/review-loop-config.md"
 git -C "$STRICT_SBX" add -A
 git -C "$STRICT_SBX" commit -q -m "Base commit"
 STRICT_BASE_SHA=$(git -C "$STRICT_SBX" rev-parse HEAD)
@@ -620,7 +628,7 @@ cat > "$STRICT_CONTRACT" <<EOF
 }
 EOF
 
-ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}'
+ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}'
 RUNTIME_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Exact resolver tuple: implementer_effort defaults to high; endpoint "" → null/@none.
 ENGINE_EVENT="{\"schema_version\":1,\"observed_at\":\"$RUNTIME_UTC\",\"runner\":\"codex\",\"model\":\"gpt-5.3-codex-spark\",\"role\":\"implementer\",\"effort\":\"high\",\"endpoint\":null,\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"reset_at\":null,\"evidence\":\"test\"}}}"

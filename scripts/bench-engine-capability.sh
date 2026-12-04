@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # bench-engine-capability.sh — Capability bench runner for skill transport.
+# Exit codes: 0 supported · 1 unsupported / live-spend missing · 2 usage · 6 STOP_AUTH (first case that dies on
+# authentication stops the bench, nothing is recorded; BL-0294, scripts/lib/auth-stop.js).
 
 set -uo pipefail
 
@@ -19,6 +21,8 @@ LIVE_SPEND=0
 STORE_DIR=""
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 REPO_ROOT="$(dirname "$SELF_DIR")"
+# shellcheck source=lib/auth-stop.sh
+. "$SELF_DIR/lib/auth-stop.sh"
 
 usage() {
   cat <<EOF
@@ -26,7 +30,7 @@ Usage:
   scripts/bench-engine-capability.sh --runner <r> --model <m> --skill-mode <native|prompt> [--dry-run] [--live-spend] [--store <path>]
 
 Options:
-  --runner <r>              Runner name (e.g. codex, agy, grok, qoderclicn, cc-shim)
+  --runner <r>              Runner name (e.g. codex, agy, grok, cc-shim)
   --model <m>               Model name
   --skill-mode <mode>       Skill transport mode to bench (native or prompt)
   --dry-run                 Print the planned bench without running it
@@ -160,7 +164,7 @@ verify_expected() {
     elif [[ "$line" =~ ^TOP_LINES_MATCH:([0-9]+):(.*) ]]; then
       local n="${BASH_REMATCH[1]}"
       local pattern="${BASH_REMATCH[2]}"
-      if ! head -n "$n" "$log_file" | grep -qiE "$pattern"; then
+      if ! grep -qiE "$pattern" < <(head -n "$n" "$log_file"); then
         pass=0
       fi
     fi
@@ -188,13 +192,15 @@ for c in "${cases[@]}"; do
     --runner "$RUNNER"
     --model "$MODEL"
     --skill-mode "$SKILL_MODE"
+    --no-verify-tip
   )
   if [ -n "$TEMP_STORE_DIR" ]; then
     dispatch_args+=(--store "$TEMP_STORE_DIR")
   fi
   dispatch_args+=("${skills_args[@]}")
 
-  run_output="$("$SELF_DIR/dispatch-hetero.sh" "${dispatch_args[@]}" 2>&1)"
+  dispatch_rc=0
+  run_output="$("$SELF_DIR/dispatch-hetero.sh" "${dispatch_args[@]}" 2>&1)" || dispatch_rc=$?
   
   # Clean up worktree and branch
   wt_path="$(echo "$run_output" | node -e '
@@ -223,6 +229,15 @@ for c in "${cases[@]}"; do
   if [ -f "$log_path" ]; then
     cp "$log_path" "$BENCH_DIR/${c}.log"
   fi
+
+  # BL-0294: a dead credential fails every remaining case the same way -- stop the bench at the first one
+  # (STOP_AUTH line, exit 6; the temp store is removed by the EXIT trap, no record is written).
+  printf '%s\n' "$run_output" > "$BENCH_DIR/${c}.dispatch.out"
+  # every output of this paid call: the dispatch result + its stderr (one file), and the runner's own agent_log it names
+  # failed = the dispatcher exited non-zero or its result status is not committed / reviewed (no_op counts as failed)
+  auth_args=(--failed "$(( dispatch_rc != 0 ))" --failed-from "$BENCH_DIR/${c}.dispatch.out" --dispatch "$BENCH_DIR/${c}.dispatch.out")
+  [ -f "$log_path" ] && auth_args+=(--log "$log_path")
+  auth_stop_check "$c" "${auth_args[@]}" || exit "$AUTH_STOP_EXIT"
 
   case_passed=1
   # Mutation check (bench is read-only)

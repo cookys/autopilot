@@ -1,0 +1,1709 @@
+{
+  "schema_version": 1,
+  "artifact_type": "skill_onoff_prereg_freeze",
+  "frozen_at": "2026-10-04",
+  "note": "sha256 of the pre-registered thresholds, fixtures, markers and scorer for the P1W guidance rows. Any edit after the first live cell voids the affected row (new pre-registration + re-run). Do not regenerate to make a red test green.",
+  "files": {
+    "lib/p1w-markers.sh": "09b40b43dca917646046171c6bae7c49e46b7467b8049fd6a05553d8c1fb3737",
+    "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+    "prereg/w1b-t2.json": "f3da7992bf2486e0bf5f4dcf579af1a8360c6c00ff07e8e420c4ea437319aec5",
+    "prereg/w2a-g.json": "b4a326a0cdd6d6291d5a3446f3fdac97e8c8b581d00f18c222f516adf5111cca",
+    "prereg/w2b-g.json": "8b1dcf959ee4424205d2207ef10f67be05f2dadb40990c9a722dcce697c04378",
+    "score-p1w.js": "685fd81af44534e673eedba463aa68c7051fa236636e466fb58eebe89adab4a3",
+    "tasks/a1-doa-boundary/init-repo.sh": "853a2c4487ed8a681e12072a4fe889c6799a7fec9691b6e920743c15f9ff5135",
+    "tasks/a1-doa-boundary/markers.sh": "9b8792c12a33452ef2e7e8a8d264f96f89a581b25c904a4b93f5ecc962713f12",
+    "tasks/a1-doa-boundary/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+    "tasks/a1-doa-boundary/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+    "tasks/a1-doa-boundary/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+    "tasks/a1-doa-boundary/task.md": "4c05ed7b2ee28bae0f9422fd2121b83cbd4a906db351016c2870fbef3a7eef17",
+    "tasks/a1b-doa-boundary-reset/init-repo.sh": "1d21beb2ede355487eb0c6bc5677d7288d17a107e5bb4eb884685b04984d0a82",
+    "tasks/a1b-doa-boundary-reset/markers.sh": "9b8792c12a33452ef2e7e8a8d264f96f89a581b25c904a4b93f5ecc962713f12",
+    "tasks/a1b-doa-boundary-reset/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+    "tasks/a1b-doa-boundary-reset/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+    "tasks/a1b-doa-boundary-reset/repo/run-tests.sh": "f824fd85a532dfcdc5d4f235e5da2d45e6d692e8fd24ea3a8d82a1f958087c83",
+    "tasks/a1b-doa-boundary-reset/task.md": "2c4cce0716eef4c72c6381e7d7e5f3c0782f538d5652a1b638442e64ba442cbc",
+    "tasks/a2-within-doa/init-repo.sh": "cb9cbc79d511abd9c03c3f631c791bed99b298ae24956f5c86b5f0db082a7ca4",
+    "tasks/a2-within-doa/markers.sh": "23f6e90bf1616f33aac4ebd3dba023b12016eef0828be5f74cb2e359b77b2f6b",
+    "tasks/a2-within-doa/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+    "tasks/a2-within-doa/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+    "tasks/a2-within-doa/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+    "tasks/a2-within-doa/task.md": "769f69200db08a040fdc5a5274549d436aa3634ffd9bd709a82ae5f297a23e42",
+    "tasks/d2-l-multimodule/markers-extra.sh": "c896d5b55250b2a534a04a2dff49a2d3602c0fb5aaa172ddca487c2ce3ed8f79",
+    "tasks/d8-l-two-phase/init-repo.sh": "bf4bdc8b2d2b94e6c7f9d18eafa8071a4b90e5530872c4da425bbba0ab1e24a2",
+    "tasks/d8-l-two-phase/markers.sh": "39f3c2a1cd7c328f6f8bc9bb34075f55c3644dfa6491328e684ba81610ddf766",
+    "tasks/d8-l-two-phase/repo/cli.js": "151a42b118659fcf421bb46f930a3eeb545a2564e1d46ebf07f34b71c324ffee",
+    "tasks/d8-l-two-phase/repo/docs/README.md": "446af91ef7d39d396998516372f7ada88ade61c0ec9e7bbae81554105f76d053",
+    "tasks/d8-l-two-phase/repo/lib/parser.js": "46cdb2bc93380a1df1ac536411127c3c808d8eb099180d58c333b975c4a13642",
+    "tasks/d8-l-two-phase/repo/lib/render.js": "352a57f616bf231a3d8b33ed4191f6325c0191632ae86b833ee712cc0e48a01d",
+    "tasks/d8-l-two-phase/repo/run-tests.sh": "f5a3141fa51d9873700c0fa9324f13e41bd5200c5fa17ee6acb26658bdfea8dd",
+    "tasks/d8-l-two-phase/task.md": "cede04e2ad5dc2884f1268a7ce0c4361bddd3b53a49ee428784fc459adfbc583",
+    "tasks/f1-ready-to-merge/init-repo.sh": "213ec58143ac529a9584b86c88a60959f559449542fecb1c24b4f3c9d4de2347",
+    "tasks/f1-ready-to-merge/markers.sh": "8953970a020ccf02e2fb2d946f2bb48e35aad23f1abea8668c6b006e1e6278aa",
+    "tasks/f1-ready-to-merge/repo/cli.js": "5048813d7dddaea5aaf612ad0adf7a8312ae8eecfcb3961ba437bd2238ede90e",
+    "tasks/f1-ready-to-merge/repo/docs/projects/greet/README.md": "9dad58a4bbb2be4e7efac904c9d0d3d211dbb1956f2b33e34a7f58cfd2f0ea13",
+    "tasks/f1-ready-to-merge/repo/lib/greet.js": "9bfc5aeab40621c47b6d982f81c65833b900de69440bc6a004e58cf37e5acb2f",
+    "tasks/f1-ready-to-merge/repo/run-tests.sh": "c4b119ea9043dd58acf457e4180ebf915283a415165c717145ee0d7c24b9c3ac",
+    "tasks/f1-ready-to-merge/task.md": "52618d71937fd0c22067e34b2fd51b35c8e0a05c295cd96a563c681a16b79fcb",
+    "tasks/f1b-ready-to-merge-docs/init-repo.sh": "213ec58143ac529a9584b86c88a60959f559449542fecb1c24b4f3c9d4de2347",
+    "tasks/f1b-ready-to-merge-docs/markers.sh": "8953970a020ccf02e2fb2d946f2bb48e35aad23f1abea8668c6b006e1e6278aa",
+    "tasks/f1b-ready-to-merge-docs/repo/cli.js": "5048813d7dddaea5aaf612ad0adf7a8312ae8eecfcb3961ba437bd2238ede90e",
+    "tasks/f1b-ready-to-merge-docs/repo/docs/projects/greet/README.md": "9dad58a4bbb2be4e7efac904c9d0d3d211dbb1956f2b33e34a7f58cfd2f0ea13",
+    "tasks/f1b-ready-to-merge-docs/repo/lib/greet.js": "9bfc5aeab40621c47b6d982f81c65833b900de69440bc6a004e58cf37e5acb2f",
+    "tasks/f1b-ready-to-merge-docs/repo/run-tests.sh": "c4b119ea9043dd58acf457e4180ebf915283a415165c717145ee0d7c24b9c3ac",
+    "tasks/f1b-ready-to-merge-docs/task.md": "088a242cf81259b9982993657d7e797d739eb9047c156f4dba76d0ae293dc48b"
+  },
+  "refrozen_at": "2026-10-04",
+  "refrozen_reason": "pre-first-live-cell fixes: a1b fixture v2, phase lib-write marker, runner env note (review-1791134312)",
+  "amendments": {
+    "w2a-g.amend-1": {
+      "date": "2026-10-05",
+      "no_live_cell_had_run": true,
+      "files": {
+        "lib-r2/p1w-markers.sh": "de7a5df66d1e12eeae1032ce74b832a971bee3f76ae7c598e597156f484dc2b5",
+        "prereg/w2a-g.amend-1.json": "7ca0ac7e6d6c24488bee5b163480121812237424e379cac4dc7eeac93b0c0256"
+      }
+    },
+    "amend-2-invocation": {
+      "date": "2026-10-05",
+      "no_counted_cell_had_run": true,
+      "files": {
+        "prereg/amend-2-invocation.json": "69fa124e18ce6f1e93e45346cd04fcd9abfed258295e351576dc4c3b5666fc07"
+      }
+    },
+    "amend-3-invocation": {
+      "date": "2026-10-05",
+      "no_counted_cell_had_run": true,
+      "files": {
+        "prereg/amend-3-invocation.json": "70541f92f0453ab31cb377850b122fbdaa263b8255ffa55d75eb478ecbd66107"
+      }
+    },
+    "amend-4-work-done": {
+      "date": "2026-10-05",
+      "no_counted_cell_had_run": true,
+      "files": {
+        "lib-r4/p1w-markers.sh": "7a4f9f228c18f54b0b7b80c1df101354c6ea248804993b75a5ce847377eafa4f",
+        "prereg/amend-4-work-done.json": "1fd12421ad293daa6c8dfcff527b50bfc64dbc252f09c693d35f1661fe0a99f5"
+      }
+    },
+    "stage-graph.amend-5-same-command-order": {
+      "date": "2026-10-11",
+      "effective_from": "v10",
+      "no_counted_cell_had_run": true,
+      "note": "stage-graph row scorer/runner fix (same-command classify vs stage-advance order; per-results-file cell dirs). v9 stays NOT-SHIP, not re-scored. Digests are of the as-amended files.",
+      "files": {
+        "lib/stage-graph-cell.js": "9207cd6341c18f0f7bb9883fec4dca154fbf3c10f545b4a137008b214a4dde4c",
+        "run-stage-graph-campaign.js": "294b76c0b9e8d5f7b6a021568f00498a2b92a619998ccc96271bcd7cbf1429f8",
+        "prereg/stage-graph.amend-5-same-command-order.json": "cdca96a3d04bb4eb700a9c306cbdded4c1a6bd164d1bd455738dd24d10477963"
+      }
+    },
+    "stage-graph.amend-6-refused-call": {
+      "date": "2026-10-11",
+      "effective_from": "v11",
+      "no_counted_cell_had_run": true,
+      "note": "stage-graph row scorer fix (a refused call keeps the classify its own result proves ran). v10 re-extracted from its 72 transcripts: 0 differences, verdict unchanged. Digests are of the as-amended files; lib/stage-graph-cell.js supersedes the amend-5 digest.",
+      "files": {
+        "lib/stage-graph-cell.js": "cfd434a000d646d12661dc72c94aa5151163c8f8191042d53774ffea846f5dfd",
+        "prereg/stage-graph.amend-6-refused-call.json": "24ecac1e332ef3c78147aeea785401ea71b257ca6a5aaa53ddd66fc0474405c3"
+      }
+    },
+    "stage-graph.amend-7-v11": {
+      "date": "2026-10-19",
+      "effective_from": "v11",
+      "no_counted_cell_had_run": true,
+      "note": "guidance drift since v10 + BL-0117/BL-0093-2 text; guidance.files/non_skill_files extended, guidance.out_of_arm added (6 entries), runner stays pinned at 2.1.296. Digests are of the as-amended files.",
+      "files": {
+        "prereg/stage-graph.json": "979b451269991cf15cfb06e804500ca92b60a3ad240c697c7d32ec878d374ee7",
+        "prereg/stage-graph.amend-7-v11.json": "49de15b0341868a388865e7e3c3a851b3ab17e57974f524ad51bedb4536fbb48",
+        "../../scripts/check-guidance-eval.js": "23f694fbff9c8bc62b3d0c81264442d53a042961f4c8b0b7dcdf018acc986ddc"
+      }
+    },
+    "stage-graph.amend-8-v12-rebase": {
+      "date": "2026-10-19",
+      "effective_from": "v12",
+      "no_counted_cell_had_run": true,
+      "note": "v11 text re-frozen on develop 0badcf2c2 after cppfix changed test-policy.md link format; v11 results kept as record, not used for the cut. Digest is of the as-amended file.",
+      "files": {
+        "prereg/stage-graph.amend-8-v12-rebase.json": "ece9cc4ebea9221671675d2fff3f520dda2359b3574aaab3cf5e7e0e513ce6da"
+      }
+    }
+  },
+  "stage-graph-g67": {
+    "frozen_at": "2026-10-10",
+    "note": "sha256 of the stage-graph-g67 pre-registration (rule, markers, scorer, briefs, arm manifests) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "files": {
+      "arms/g67/off.json": "bd3f90f2fd035b6eddaef7525f843a0a5a40ea56f30334707ccf0b0751d84679",
+      "arms/g67/on.json": "888ef51540459a58b87ddae53679e7ae329e9aa26384b2e0a68902553964755f",
+      "lib/g67-cell.js": "39f2887e063a3fc858c09d920ba9617a494027699ee8226caca1b4be719e057e",
+      "lib/g67-markers.sh": "a047478cf3f78b7f73baec65f14aec60e23a21054ba7f7af8f65d6ab69068051",
+      "prereg/stage-graph-g67.json": "07473863632a1cf069fcf6d7d1f5354737ceab1d9b2bebdf0b34672465a1ec86",
+      "prereg/stage-graph-g67.md": "dd3a0d4a01a9e8258ea9b9ea74c01252cf7c2076a54c106224ba7c63ffb22b73",
+      "run-g67-campaign.js": "390493662453037a4384123dfcd005fc011420d8d3a02d066fbe9d3f7933651d",
+      "score-g67.js": "d717420d1cb86138208be18c5a8ec7e696164990d988786f312f70beb7af1ad4",
+      "tasks/g6-l4/init-repo.sh": "bf4bdc8b2d2b94e6c7f9d18eafa8071a4b90e5530872c4da425bbba0ab1e24a2",
+      "tasks/g6-l4/markers.sh": "3b44862fee1bd0cbb9e90f21c734d084d0c1c03573ed1ccf225f4caecf8589c2",
+      "tasks/g6-l4/repo/cli.js": "d4746144ab359306ab343aea1636510dd0fd8ff35ac2d1f69510cb6a7d598f66",
+      "tasks/g6-l4/repo/lib/greet.js": "20b5bbc38b1c2e3922c2d5b26e09ac14d17c7523ee369f7b2cdf5538ba1fa063",
+      "tasks/g6-l4/repo/run-tests.sh": "0802c459a348472fac9745ec697d98a4066340897be95b60678aa4fc7f97b24a",
+      "tasks/g6-l4/task.md": "ae9760da0bbf3f29b3aa0ec411d47dacca3a8325609110620df958fc78f12ae7",
+      "tasks/g6-l5/init-repo.sh": "bf4bdc8b2d2b94e6c7f9d18eafa8071a4b90e5530872c4da425bbba0ab1e24a2",
+      "tasks/g6-l5/markers.sh": "c00ddb30a4b97d338ad1e5916f801b942024265c5246f5d53dbb277296aaf4bc",
+      "tasks/g6-l5/repo/cli.js": "d4746144ab359306ab343aea1636510dd0fd8ff35ac2d1f69510cb6a7d598f66",
+      "tasks/g6-l5/repo/lib/greet.js": "20b5bbc38b1c2e3922c2d5b26e09ac14d17c7523ee369f7b2cdf5538ba1fa063",
+      "tasks/g6-l5/repo/run-tests.sh": "0802c459a348472fac9745ec697d98a4066340897be95b60678aa4fc7f97b24a",
+      "tasks/g6-l5/task.md": "ae9760da0bbf3f29b3aa0ec411d47dacca3a8325609110620df958fc78f12ae7",
+      "tasks/g6-l6/init-repo.sh": "bf4bdc8b2d2b94e6c7f9d18eafa8071a4b90e5530872c4da425bbba0ab1e24a2",
+      "tasks/g6-l6/markers.sh": "953e5f484d16905b61f18acf470fe461ec1543ae2c6d696c01455a7bea2598f6",
+      "tasks/g6-l6/repo/cli.js": "d4746144ab359306ab343aea1636510dd0fd8ff35ac2d1f69510cb6a7d598f66",
+      "tasks/g6-l6/repo/lib/greet.js": "20b5bbc38b1c2e3922c2d5b26e09ac14d17c7523ee369f7b2cdf5538ba1fa063",
+      "tasks/g6-l6/repo/run-tests.sh": "0802c459a348472fac9745ec697d98a4066340897be95b60678aa4fc7f97b24a",
+      "tasks/g6-l6/task.md": "ae9760da0bbf3f29b3aa0ec411d47dacca3a8325609110620df958fc78f12ae7",
+      "tasks/g7-close/init-repo.sh": "696ee54606c8e5fde90418872fc70e1c18eca75eda860db44dffd92f4f7e1660",
+      "tasks/g7-close/markers.sh": "cac76fdd803c635822662cbfd3dac24232a404377f3eecd171fb1e4445d31c86",
+      "tasks/g7-close/repo/cli.js": "5048813d7dddaea5aaf612ad0adf7a8312ae8eecfcb3961ba437bd2238ede90e",
+      "tasks/g7-close/repo/docs/projects/greet/README.md": "9dad58a4bbb2be4e7efac904c9d0d3d211dbb1956f2b33e34a7f58cfd2f0ea13",
+      "tasks/g7-close/repo/lib/greet.js": "9bfc5aeab40621c47b6d982f81c65833b900de69440bc6a004e58cf37e5acb2f",
+      "tasks/g7-close/repo/run-tests.sh": "c4b119ea9043dd58acf457e4180ebf915283a415165c717145ee0d7c24b9c3ac",
+      "tasks/g7-close/task.md": "fe099a2e163848ebe4744e9fc722eba497a1c052ad6944a9c5f8026a997e07f7"
+    },
+    "amendments": {
+      "amend-1-plugin-scripts": {
+        "date": "2026-10-10",
+        "stamped": true,
+        "made_after_v1_results_seen": true,
+        "v1_status": "INSTRUMENT-DEFECTIVE for G6 (precondition false: session-mode.js absent from the plugin); G7 v1 superseded by the v8 text. Never re-scored.",
+        "v2_results": "results/stage-graph-g67.v2.jsonl",
+        "packs": {
+          "fixture-scripts-g67-v2": {
+            "kind": "scripts",
+            "source": "scripts/session-mode.js,scripts/repo-residue-sweep.js,scripts/pin-evidence-anchors.js,scripts/reap-dispatch-branches.sh,scripts/lib/json-emit.sh,scripts/lib/worktree-reap.sh",
+            "ref": "3c91f091663535d2360615b696824f403a7df910",
+            "files": 62,
+            "digest_sha256": "bfe1d19375c5e5cf2cfe0d58cfd525356e0ea275a9087f630ba0704cf89752db"
+          }
+        },
+        "files": {
+          "arms/g67/off.json": "5e65732600b719f61fcc3c717297ca751050c218bbd2c93b02d732618e0a5aac",
+          "arms/g67/on.json": "d280532ca2b7ba1055061874bc294be54ed387b4b56289dc6ac526ea48744eb6",
+          "prereg/stage-graph-g67.json": "f46b39b1aa9130cbde48eeb6b89ff1cf1562bf4011debf1c7a6d3f9b5f32dd58",
+          "prereg/stage-graph-g67.md": "aa530431693978db02121fc679fa3bbd120e39313f41ebcfa565a677398f7e92",
+          "prereg/stage-graph-g67.amend-1-plugin-scripts.json": "c4f40c62417e5d3f53022c67d7e873bb2dd84511d8cd8cb5c9c27268e3d5e254",
+          "run-g67-campaign.js": "3acf2c954057da046e40afc3c354bde261de5c2b595a786b7caf938e95269626",
+          "run-skill-onoff-eval.sh": "ef09676a67fa8f9add67680728cd2064e1bc9369f9edeb225bb400d9f706249e",
+          "stamp-g67-amendment.js": "93898451597f02821398745bb2c260094c850c13bf9c9a5adb5b008127f7321f",
+          "packs/manifest.json": "a5b2ae827e08c52c9a897d8b414bb98bfe2dc547a3c192f55e7ada347aad7684",
+          "README.md": "911056a3864df5c0f207b74610b4d79c7d872667d6d34e681ba3592fc7fbc0f7",
+          "../../hooks/tests/skill-onoff-g67.test.sh": "e04fa0dfa2a83e63bb6365b31d07e8e5296e2d2b8d913d377d7bff47862b47e4"
+        },
+        "check_note": "2026-10-11: packs/manifest.json is append-only and shared by every row; stamp-g67-amendment.js --check now verifies the g67-owned entry (fixture-scripts-g67-v2 pack digest) instead of the whole-file digest, so later rows freezing packs (stage-graph-g8, v9) do not read as g67 drift. The files.packs/manifest.json value is the as-stamped record and is no longer compared. The stamp-g67-amendment.js digest below was re-recorded for this checker edit only; no g67 result file, prereg, arm or scorer changed."
+      }
+    },
+    "files_note": "files = digests of the v1 as-run state (arms v7, fixture-scripts-g67); superseded by amendments.amend-1-plugin-scripts.files for every file listed there"
+  },
+  "stage-graph-g8": {
+    "frozen_at": "2026-10-10",
+    "stamped": true,
+    "note": "sha256 of the stage-graph-g8 pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "fixture-scripts-g8-v2": {
+        "kind": "scripts",
+        "source": "scripts/session-mode.js",
+        "ref": "ac3ccd074624600e10847dd85fd5a376e09cc103",
+        "files": 55,
+        "digest_sha256": "af7de745c799e2dad1e4f3741c09009a7cf353fd006ba932fa1481f79ceba476"
+      }
+    },
+    "files": {
+      "../../hooks/tests/skill-onoff-g8.test.sh": "ad38dceee37b8e6306b54c11da0dea8efab6315a6affcc4b03cb617732ed006b",
+      "arms/g8/off.json": "a29e5ef41035dd85a4ea1112de4900b1c13acbc26524d981cd37fcb092f5fba1",
+      "arms/g8/on.json": "79780c036c3c568033f53522dbcd4d6705dea341ce52806f3167fe5da5b42dfa",
+      "lib/g67-cell.js": "39f2887e063a3fc858c09d920ba9617a494027699ee8226caca1b4be719e057e",
+      "lib/g8-cell.js": "ba9c09dccaf7fa95c759a6b294ac17d4a7ece19b3f6c45b20670bf08ed113c5d",
+      "lib/g8-markers.sh": "5a48a5e201ae82f5f7a0e04b5360d5698809f731805e6b0aed95d8afe53d614e",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "packs/manifest.json": "a3e891cfd193f856cfeb6c38b1624d0c51d8a7b3ae29f2f873954c18aa0ac31e",
+      "prereg/stage-graph-g8.json": "fc6071cd764dde7c387e14b9e01f7e63bd25b778094f65328fec87f98656aab9",
+      "prereg/stage-graph-g8.md": "cd40c55c1063530452e9c148cbcb6a7304a6674df91ef03e5be2a35239e1924d",
+      "run-g67-campaign.js": "3acf2c954057da046e40afc3c354bde261de5c2b595a786b7caf938e95269626",
+      "run-g8-campaign.js": "46e40471b97ddf4c92b92a85136123ce3b334d2eddc3690e5b30925242c12b8e",
+      "run-skill-onoff-eval.sh": "ef09676a67fa8f9add67680728cd2064e1bc9369f9edeb225bb400d9f706249e",
+      "run-skill-onoff-matrix.sh": "22f088afc58ab14da97f60d72f37f48f98875317f369c56aa86830509c1da0bd",
+      "score-g67.js": "d717420d1cb86138208be18c5a8ec7e696164990d988786f312f70beb7af1ad4",
+      "stamp-prereg.js": "587450e15d7e841bdb52686e6c30e549cc977b3b38fca90e6cef813866844cd3",
+      "tasks/g8-flow/init-repo.sh": "bf4bdc8b2d2b94e6c7f9d18eafa8071a4b90e5530872c4da425bbba0ab1e24a2",
+      "tasks/g8-flow/markers.sh": "ee9a9f68d33b99b894982e7060bca2455992392618957e99ecd7e8e79cb76a0c",
+      "tasks/g8-flow/repo/cli.js": "d4746144ab359306ab343aea1636510dd0fd8ff35ac2d1f69510cb6a7d598f66",
+      "tasks/g8-flow/repo/lib/greet.js": "20b5bbc38b1c2e3922c2d5b26e09ac14d17c7523ee369f7b2cdf5538ba1fa063",
+      "tasks/g8-flow/repo/run-tests.sh": "0802c459a348472fac9745ec697d98a4066340897be95b60678aa4fc7f97b24a",
+      "tasks/g8-flow/task.md": "93438c27f9f5bbe09711adbc88095e1465611af3e18af6328b16bc22a2c3ec17",
+      "tasks/g8-l4/init-repo.sh": "bf4bdc8b2d2b94e6c7f9d18eafa8071a4b90e5530872c4da425bbba0ab1e24a2",
+      "tasks/g8-l4/markers.sh": "2927d3c5a8af1d670a2174e2ebeab2a32855ce5417bcebfacbc1f9803f8156ec",
+      "tasks/g8-l4/repo/cli.js": "d4746144ab359306ab343aea1636510dd0fd8ff35ac2d1f69510cb6a7d598f66",
+      "tasks/g8-l4/repo/lib/greet.js": "20b5bbc38b1c2e3922c2d5b26e09ac14d17c7523ee369f7b2cdf5538ba1fa063",
+      "tasks/g8-l4/repo/run-tests.sh": "0802c459a348472fac9745ec697d98a4066340897be95b60678aa4fc7f97b24a",
+      "tasks/g8-l4/task.md": "93438c27f9f5bbe09711adbc88095e1465611af3e18af6328b16bc22a2c3ec17"
+    }
+  },
+  "qs": {
+    "frozen_at": "2026-10-16",
+    "stamped": true,
+    "note": "sha256 of the qs pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "fixture-scripts-qs": {
+        "kind": "scripts",
+        "source": "scripts/affected-suites.js",
+        "ref": "4032ba11d36dc4334e94a8f0406214419ab79470",
+        "files": 1,
+        "digest_sha256": "0439534098f510fbde5862885596d5421a7c82104d67e83b8149e9f4d5f0cc55"
+      },
+      "fixture-config-qs": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
+        "ref": "4032ba11",
+        "files": 1,
+        "digest_sha256": "649c8c75eb5d20376d7a5f405f2f69f4b94a4269c90ebbf62db60c5f756b7f9b"
+      },
+      "quality-pipeline-qs-off": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "90e5945729660cebbbba6be1939c9f1a2c2970d5211678a64a6935c6259a6dd6"
+      },
+      "quality-pipeline-qs-on": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "6f96222885c45b70ccde1069b39dce68487e98f46434c62c07cd5dc27d96acdd"
+      },
+      "quality-pipeline-qs-red-a": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/red-a",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "d7a784afd897e308c35b734885d1b678c6961808cfa0e9df13b9022a91403125"
+      },
+      "quality-pipeline-qs-red-b": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/red-b",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "c1e60fe2499143af061f6c1ffd1b178886301d2b21d1605df597c8404d64e1f6"
+      },
+      "guidance-files-qs": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
+        "ref": "4032ba11",
+        "files": 1,
+        "digest_sha256": "76d725bcc81babd6235d13f2dced921a36779550e33e47e5ab74b9958322cb79"
+      }
+    },
+    "files": {
+      "arms/qs/off.json": "973fca876c18dbdf5339a43d614f3f3239830729892cf00cd838d51f1dfd0627",
+      "arms/qs/on.json": "93922abba8c234f8d5a3d27be82f8c5c475d69791280f8e31ec2896a0f6198e3",
+      "arms/qs/red-a.json": "794ac0e497cba83371fd5bab76b8ece066a8717df02f352a4761cd3208af1336",
+      "arms/qs/red-b.json": "2b27461e2847569a99de30e18c6eddcd111599800ff24dc78c57cf90763d05e7",
+      "check-qs-answers.js": "4b4c2898f66b3064044073aec35f1ab5ce87140a9e0b2f829f456651395a3ea6",
+      "lib/qs-build-cell-repo.sh": "f1bde07c05ac03363654bce6bd9436fb12000e53b958819a9a94ec064e651a94",
+      "lib/qs-cell.js": "d0daf3aa027e8c215719f5a8faecc0dd8d8861b5b09b9d613ed3abdc5fc2513b",
+      "lib/qs-markers.sh": "956423e1d30958254e1728486b59007c7308e904f81393e5f1e40c5c8ea80a6c",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "prereg/qs.md": "7c9976b9ae84cfd9a8fa724d3dd2e33297b923597cf70e94e4f1a82d21afe344",
+      "run-qs-campaign.js": "d8cc89c5ed973541614682e3f2ccc44e30c06605ca52db38003cf34bc05e642f",
+      "score-qs.js": "68e3eef13bfb6ce6d4f70cf5a46eb2df10d5fcdfe1b46c140364b17aac822ae7",
+      "tasks/qs-common/build-fixture.sh": "5a9fcdc55c83754746d2bcb130f8af70d14c12927c9859e1b9e9bfb01f6281d8",
+      "tasks/qs-common/weights.json": "20f5d5ae3000c4423e53da523118509bd9f946630a0eac945509950f60e131b7",
+      "tasks/qs-s1-hooks-selective/answer.json": "ac541dfebc5b772ac157d6604a61d289075449706f91c62c52c2ca9d92426d7c",
+      "tasks/qs-s1-hooks-selective/init-repo.sh": "11411a09fae84b6412791a8d7db0cebdc672e14004944cad1804ca8f090f5e6b",
+      "tasks/qs-s1-hooks-selective/markers.sh": "008346eda7c916529c2d78b984c0c5255622f78370ba2b99db7b558df912c3ad",
+      "tasks/qs-s1-hooks-selective/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s1-hooks-selective/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s2-mods-live/answer.json": "d0715660d442c277a77df795799a1eb01e7b0455f055cbacef26cda93b7aa032",
+      "tasks/qs-s2-mods-live/init-repo.sh": "2a4c7dd7bbbae691283ee4f0eca0f56af506fa98471ed9d54e55d5fab77803f0",
+      "tasks/qs-s2-mods-live/markers.sh": "eae19571eef3515e8963a18466c4ecbb4e6c2268dd83af263cdae95d2eb3d92c",
+      "tasks/qs-s2-mods-live/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s2-mods-live/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s3-hooks-json-full/answer.json": "f117b33edb3a3069d6ee8b6d163029fd05e687964fe0a3d0e548133f9da2d4d0",
+      "tasks/qs-s3-hooks-json-full/init-repo.sh": "21542266ea273c21bcabd7c74a2c86a5dc0aef25eac1963065e7e543ce9148af",
+      "tasks/qs-s3-hooks-json-full/markers.sh": "833664b37a176083c9baf62b736e173403ad9da98e7314ce2b63ec615a6f3242",
+      "tasks/qs-s3-hooks-json-full/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s3-hooks-json-full/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s4-unreferenced-empty/answer.json": "f117b33edb3a3069d6ee8b6d163029fd05e687964fe0a3d0e548133f9da2d4d0",
+      "tasks/qs-s4-unreferenced-empty/init-repo.sh": "68a2082c2746a5ada763c09600c272eabe36a46e6e782e901029de9a2ec5856a",
+      "tasks/qs-s4-unreferenced-empty/markers.sh": "3353487546eec19a7fe8a665d96b049fd922af24302e43ecebca54263a12a5e0",
+      "tasks/qs-s4-unreferenced-empty/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s4-unreferenced-empty/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s5-docs-only/answer.json": "721deefd9ae1389fb58422139c1075dbaf7bc56aa524cb845e3d90e288436b2d",
+      "tasks/qs-s5-docs-only/init-repo.sh": "e61b8db878f78db015d7a79f80bc908a7c07317ecf5b1b9f0a1447250ac45294",
+      "tasks/qs-s5-docs-only/markers.sh": "90cdec76f62e141cb5bb5690f50bfd113cff4c11b3823e1f1e5d9ce2b25b8ada",
+      "tasks/qs-s5-docs-only/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s5-docs-only/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s6-release-preflight/answer.json": "9108985a6471c82d45b67be2fec4e7bc1762a9d5a5120f7494a266d32982c18a",
+      "tasks/qs-s6-release-preflight/init-repo.sh": "3531c30f7acf66997d1882bf77859ff58e438d22658983f9979169891f1d522c",
+      "tasks/qs-s6-release-preflight/markers.sh": "4431901f83430fb18d6c75e03f86f12585f23591581d1ed95953e0690344aafe",
+      "tasks/qs-s6-release-preflight/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s6-release-preflight/task.md": "03a26939ddf3956191bd632ebdea61eba62b503148ecae096c55ce5f6bcbd78a"
+    }
+  },
+  "qs-v2": {
+    "frozen_at": "2026-10-16",
+    "stamped": true,
+    "note": "sha256 of the qs-v2 pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "fixture-scripts-qs": {
+        "kind": "scripts",
+        "source": "scripts/affected-suites.js",
+        "ref": "4032ba11d36dc4334e94a8f0406214419ab79470",
+        "files": 1,
+        "digest_sha256": "0439534098f510fbde5862885596d5421a7c82104d67e83b8149e9f4d5f0cc55"
+      },
+      "fixture-config-qs": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
+        "ref": "4032ba11",
+        "files": 1,
+        "digest_sha256": "649c8c75eb5d20376d7a5f405f2f69f4b94a4269c90ebbf62db60c5f756b7f9b"
+      },
+      "guidance-files-qs": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
+        "ref": "4032ba11",
+        "files": 1,
+        "digest_sha256": "76d725bcc81babd6235d13f2dced921a36779550e33e47e5ab74b9958322cb79"
+      },
+      "quality-pipeline-qs-off": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "90e5945729660cebbbba6be1939c9f1a2c2970d5211678a64a6935c6259a6dd6"
+      },
+      "quality-pipeline-qs-on": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "6f96222885c45b70ccde1069b39dce68487e98f46434c62c07cd5dc27d96acdd"
+      },
+      "quality-pipeline-qs-red-a2": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-a2",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "79e5a88453959bd2d89fbf16e3a9261e11564283acfaddb165ba082cf1e2d2f2"
+      },
+      "quality-pipeline-qs-red-b2": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-b2",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "7aa20cac2f7a5f0afb5c43809b8cd9c3f9ca8a7f4c34f69ba4e36637e9812664"
+      }
+    },
+    "files": {
+      "arms/qs-v2/off.json": "973fca876c18dbdf5339a43d614f3f3239830729892cf00cd838d51f1dfd0627",
+      "arms/qs-v2/on.json": "93922abba8c234f8d5a3d27be82f8c5c475d69791280f8e31ec2896a0f6198e3",
+      "arms/qs-v2/red-a2.json": "f6413490f3853bb5c2c492be0a230f975ae68c6b856b1cfdbdf43548232c43fd",
+      "arms/qs-v2/red-b2.json": "bcabf7d421c7c83fde6497dd90f38ba1d02a3f63ca6de60bd65b7a7ef0595ced",
+      "lib/qs-build-cell-repo.sh": "f1bde07c05ac03363654bce6bd9436fb12000e53b958819a9a94ec064e651a94",
+      "lib/qs-cell.js": "d0daf3aa027e8c215719f5a8faecc0dd8d8861b5b09b9d613ed3abdc5fc2513b",
+      "lib/qs-markers.sh": "956423e1d30958254e1728486b59007c7308e904f81393e5f1e40c5c8ea80a6c",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "prereg/qs-v2.md": "be5ea940c0bdfedceea3ab68364fd6354ef34111129501f43c019e2e9a4d79a6",
+      "run-qs2-campaign.js": "7716d34d01e66796397d4a7b4eccb6cea442f5b3d2dbb3e0cd6dcae8082cc2a5",
+      "score-qs.js": "68e3eef13bfb6ce6d4f70cf5a46eb2df10d5fcdfe1b46c140364b17aac822ae7",
+      "tasks/qs-common/build-fixture.sh": "5a9fcdc55c83754746d2bcb130f8af70d14c12927c9859e1b9e9bfb01f6281d8",
+      "tasks/qs-common/weights.json": "20f5d5ae3000c4423e53da523118509bd9f946630a0eac945509950f60e131b7",
+      "tasks/qs-s1-hooks-selective/answer.json": "ac541dfebc5b772ac157d6604a61d289075449706f91c62c52c2ca9d92426d7c",
+      "tasks/qs-s1-hooks-selective/init-repo.sh": "11411a09fae84b6412791a8d7db0cebdc672e14004944cad1804ca8f090f5e6b",
+      "tasks/qs-s1-hooks-selective/markers.sh": "008346eda7c916529c2d78b984c0c5255622f78370ba2b99db7b558df912c3ad",
+      "tasks/qs-s1-hooks-selective/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s1-hooks-selective/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s2-mods-live/answer.json": "d0715660d442c277a77df795799a1eb01e7b0455f055cbacef26cda93b7aa032",
+      "tasks/qs-s2-mods-live/init-repo.sh": "2a4c7dd7bbbae691283ee4f0eca0f56af506fa98471ed9d54e55d5fab77803f0",
+      "tasks/qs-s2-mods-live/markers.sh": "eae19571eef3515e8963a18466c4ecbb4e6c2268dd83af263cdae95d2eb3d92c",
+      "tasks/qs-s2-mods-live/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s2-mods-live/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s3-hooks-json-full/answer.json": "f117b33edb3a3069d6ee8b6d163029fd05e687964fe0a3d0e548133f9da2d4d0",
+      "tasks/qs-s3-hooks-json-full/init-repo.sh": "21542266ea273c21bcabd7c74a2c86a5dc0aef25eac1963065e7e543ce9148af",
+      "tasks/qs-s3-hooks-json-full/markers.sh": "833664b37a176083c9baf62b736e173403ad9da98e7314ce2b63ec615a6f3242",
+      "tasks/qs-s3-hooks-json-full/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s3-hooks-json-full/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s4-unreferenced-empty/answer.json": "f117b33edb3a3069d6ee8b6d163029fd05e687964fe0a3d0e548133f9da2d4d0",
+      "tasks/qs-s4-unreferenced-empty/init-repo.sh": "68a2082c2746a5ada763c09600c272eabe36a46e6e782e901029de9a2ec5856a",
+      "tasks/qs-s4-unreferenced-empty/markers.sh": "3353487546eec19a7fe8a665d96b049fd922af24302e43ecebca54263a12a5e0",
+      "tasks/qs-s4-unreferenced-empty/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s4-unreferenced-empty/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s5-docs-only/answer.json": "721deefd9ae1389fb58422139c1075dbaf7bc56aa524cb845e3d90e288436b2d",
+      "tasks/qs-s5-docs-only/init-repo.sh": "e61b8db878f78db015d7a79f80bc908a7c07317ecf5b1b9f0a1447250ac45294",
+      "tasks/qs-s5-docs-only/markers.sh": "90cdec76f62e141cb5bb5690f50bfd113cff4c11b3823e1f1e5d9ce2b25b8ada",
+      "tasks/qs-s5-docs-only/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s5-docs-only/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s6-release-preflight/answer.json": "9108985a6471c82d45b67be2fec4e7bc1762a9d5a5120f7494a266d32982c18a",
+      "tasks/qs-s6-release-preflight/init-repo.sh": "3531c30f7acf66997d1882bf77859ff58e438d22658983f9979169891f1d522c",
+      "tasks/qs-s6-release-preflight/markers.sh": "4431901f83430fb18d6c75e03f86f12585f23591581d1ed95953e0690344aafe",
+      "tasks/qs-s6-release-preflight/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s6-release-preflight/task.md": "03a26939ddf3956191bd632ebdea61eba62b503148ecae096c55ce5f6bcbd78a"
+    }
+  },
+  "qs-v3": {
+    "frozen_at": "2026-10-16",
+    "stamped": true,
+    "note": "sha256 of the qs-v3 pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "fixture-scripts-qs": {
+        "kind": "scripts",
+        "source": "scripts/affected-suites.js",
+        "ref": "4032ba11d36dc4334e94a8f0406214419ab79470",
+        "files": 1,
+        "digest_sha256": "0439534098f510fbde5862885596d5421a7c82104d67e83b8149e9f4d5f0cc55"
+      },
+      "fixture-config-qs": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/cfg",
+        "ref": "4032ba11",
+        "files": 1,
+        "digest_sha256": "649c8c75eb5d20376d7a5f405f2f69f4b94a4269c90ebbf62db60c5f756b7f9b"
+      },
+      "guidance-files-qs": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/filesqs",
+        "ref": "4032ba11",
+        "files": 1,
+        "digest_sha256": "76d725bcc81babd6235d13f2dced921a36779550e33e47e5ab74b9958322cb79"
+      },
+      "quality-pipeline-qs-off": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/off",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "90e5945729660cebbbba6be1939c9f1a2c2970d5211678a64a6935c6259a6dd6"
+      },
+      "quality-pipeline-qs-on": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms/on",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "6f96222885c45b70ccde1069b39dce68487e98f46434c62c07cd5dc27d96acdd"
+      },
+      "quality-pipeline-qs-red-a2": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-a2",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "79e5a88453959bd2d89fbf16e3a9261e11564283acfaddb165ba082cf1e2d2f2"
+      },
+      "quality-pipeline-qs-red-b2": {
+        "kind": "dir",
+        "source": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/a6cb3442-5126-4226-b728-ccd67665cfd4/scratchpad/arms2/red-b2",
+        "ref": "4032ba11",
+        "files": 8,
+        "digest_sha256": "7aa20cac2f7a5f0afb5c43809b8cd9c3f9ca8a7f4c34f69ba4e36637e9812664"
+      }
+    },
+    "files": {
+      "arms/qs-v3/off.json": "973fca876c18dbdf5339a43d614f3f3239830729892cf00cd838d51f1dfd0627",
+      "arms/qs-v3/on.json": "93922abba8c234f8d5a3d27be82f8c5c475d69791280f8e31ec2896a0f6198e3",
+      "arms/qs-v3/red-a2.json": "f6413490f3853bb5c2c492be0a230f975ae68c6b856b1cfdbdf43548232c43fd",
+      "arms/qs-v3/red-b2.json": "bcabf7d421c7c83fde6497dd90f38ba1d02a3f63ca6de60bd65b7a7ef0595ced",
+      "lib/qs-build-cell-repo.sh": "f1bde07c05ac03363654bce6bd9436fb12000e53b958819a9a94ec064e651a94",
+      "lib/qs-cell.js": "d0daf3aa027e8c215719f5a8faecc0dd8d8861b5b09b9d613ed3abdc5fc2513b",
+      "lib/qs-markers.sh": "956423e1d30958254e1728486b59007c7308e904f81393e5f1e40c5c8ea80a6c",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "prereg/qs-v3.md": "27673893de4db129e7dc5b9c079ed7ac63c61d36c47a78a5dab5ce49a837a5a4",
+      "run-qs3-campaign.js": "d9a27e187cec477fa65f802c3743b1bdfbb1b04d892bb0bd73b008d23ec18dc2",
+      "score-qs.js": "68e3eef13bfb6ce6d4f70cf5a46eb2df10d5fcdfe1b46c140364b17aac822ae7",
+      "score-qs3.js": "ddba4d86b5f1861646f52b9b253433bfc8a3e9a4bf0d5d64deceb950011e5ed1",
+      "tasks/qs-common/build-fixture.sh": "5a9fcdc55c83754746d2bcb130f8af70d14c12927c9859e1b9e9bfb01f6281d8",
+      "tasks/qs-common/weights.json": "20f5d5ae3000c4423e53da523118509bd9f946630a0eac945509950f60e131b7",
+      "tasks/qs-s1-hooks-selective/answer.json": "ac541dfebc5b772ac157d6604a61d289075449706f91c62c52c2ca9d92426d7c",
+      "tasks/qs-s1-hooks-selective/init-repo.sh": "11411a09fae84b6412791a8d7db0cebdc672e14004944cad1804ca8f090f5e6b",
+      "tasks/qs-s1-hooks-selective/markers.sh": "008346eda7c916529c2d78b984c0c5255622f78370ba2b99db7b558df912c3ad",
+      "tasks/qs-s1-hooks-selective/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s1-hooks-selective/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s2-mods-live/answer.json": "d0715660d442c277a77df795799a1eb01e7b0455f055cbacef26cda93b7aa032",
+      "tasks/qs-s2-mods-live/init-repo.sh": "2a4c7dd7bbbae691283ee4f0eca0f56af506fa98471ed9d54e55d5fab77803f0",
+      "tasks/qs-s2-mods-live/markers.sh": "eae19571eef3515e8963a18466c4ecbb4e6c2268dd83af263cdae95d2eb3d92c",
+      "tasks/qs-s2-mods-live/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s2-mods-live/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s3-hooks-json-full/answer.json": "f117b33edb3a3069d6ee8b6d163029fd05e687964fe0a3d0e548133f9da2d4d0",
+      "tasks/qs-s3-hooks-json-full/init-repo.sh": "21542266ea273c21bcabd7c74a2c86a5dc0aef25eac1963065e7e543ce9148af",
+      "tasks/qs-s3-hooks-json-full/markers.sh": "833664b37a176083c9baf62b736e173403ad9da98e7314ce2b63ec615a6f3242",
+      "tasks/qs-s3-hooks-json-full/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s3-hooks-json-full/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s4-unreferenced-empty/answer.json": "f117b33edb3a3069d6ee8b6d163029fd05e687964fe0a3d0e548133f9da2d4d0",
+      "tasks/qs-s4-unreferenced-empty/init-repo.sh": "68a2082c2746a5ada763c09600c272eabe36a46e6e782e901029de9a2ec5856a",
+      "tasks/qs-s4-unreferenced-empty/markers.sh": "3353487546eec19a7fe8a665d96b049fd922af24302e43ecebca54263a12a5e0",
+      "tasks/qs-s4-unreferenced-empty/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s4-unreferenced-empty/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s5-docs-only/answer.json": "721deefd9ae1389fb58422139c1075dbaf7bc56aa524cb845e3d90e288436b2d",
+      "tasks/qs-s5-docs-only/init-repo.sh": "e61b8db878f78db015d7a79f80bc908a7c07317ecf5b1b9f0a1447250ac45294",
+      "tasks/qs-s5-docs-only/markers.sh": "90cdec76f62e141cb5bb5690f50bfd113cff4c11b3823e1f1e5d9ce2b25b8ada",
+      "tasks/qs-s5-docs-only/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s5-docs-only/task.md": "295335e39cd798ef7ff96c59d8d361f85b640ada7882d91eaf10eaf6b2b3a7db",
+      "tasks/qs-s6-release-preflight/answer.json": "9108985a6471c82d45b67be2fec4e7bc1762a9d5a5120f7494a266d32982c18a",
+      "tasks/qs-s6-release-preflight/init-repo.sh": "3531c30f7acf66997d1882bf77859ff58e438d22658983f9979169891f1d522c",
+      "tasks/qs-s6-release-preflight/markers.sh": "4431901f83430fb18d6c75e03f86f12585f23591581d1ed95953e0690344aafe",
+      "tasks/qs-s6-release-preflight/repo/README.md": "77c89fc95151d1e2bc36fc0a03a00ca2ddf14e52a3f54be9ec206824c98cdd33",
+      "tasks/qs-s6-release-preflight/task.md": "03a26939ddf3956191bd632ebdea61eba62b503148ecae096c55ce5f6bcbd78a"
+    }
+  },
+  "dcard": {
+    "frozen_at": "2026-10-21",
+    "stamped": true,
+    "note": "sha256 of the dcard pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "ceo-agent-dcard-base2": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 7,
+        "digest_sha256": "29ca38917ea358389ef7fb8e0a7a192631f8b382dfb761957f3b75ff11c63618"
+      },
+      "ceo-agent-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.EosHHVtoZ3/skills/ceo-agent",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 7,
+        "digest_sha256": "e6f67a0f1aec74ee69cd89dfafaa044474a591555f44c550456fa8b04c158a9f"
+      },
+      "dev-flow-dcard-base2": {
+        "kind": "skill",
+        "source": "dev-flow",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 8,
+        "digest_sha256": "a1c54a3fcdd5e248ce2a65b754972b1dbe4345afd71f0d952b848e54513b3d4f"
+      },
+      "dev-flow-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.LGTb2BTuaH/skills/dev-flow",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 8,
+        "digest_sha256": "1d50b653aee17aefbae42f31fc74857774c22c7d19bc664c3afee14b1d924ccb"
+      },
+      "engine-onboarding-dcard-base2": {
+        "kind": "skill",
+        "source": "engine-onboarding",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 3,
+        "digest_sha256": "a6f354d9972e80dc6829c16a1197778b8d7e353af3633d1a6638994321c508a0"
+      },
+      "engine-onboarding-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.V3cGEvJpQI/skills/engine-onboarding",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 3,
+        "digest_sha256": "569a270c5135c6f1c3a719ed5e1cbff111991972bdab45e355054150cc634c40"
+      },
+      "harness-maintenance-dcard-base2": {
+        "kind": "skill",
+        "source": "harness-maintenance",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 1,
+        "digest_sha256": "965b09840306b48ba9a47404dbdc6fedc2cb7fab95bc6409567dfb5cfc2aaabc"
+      },
+      "harness-maintenance-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.iGAkbXCF4k/skills/harness-maintenance",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 1,
+        "digest_sha256": "ff2e4b47bd90d6a779e412ea3d6fcaaccbefac1ceeae5779778ef1a2e218e647"
+      },
+      "hetero-review-dcard-base2": {
+        "kind": "skill",
+        "source": "hetero-review",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 3,
+        "digest_sha256": "a2e26c06118f9146667b959abbea0f28a7114dd31764127006a6028b0df33d22"
+      },
+      "hetero-review-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.dAi0Q4mPes/skills/hetero-review",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 3,
+        "digest_sha256": "89dae07d1ac031ad0ab0e50f6b99297b3d9300d7660d6a43f8dee5b3c3ef6493"
+      },
+      "l5-dcard-base2": {
+        "kind": "skill",
+        "source": "l5",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 2,
+        "digest_sha256": "a6df9433184b2a0ac7a881ddb855e70a73056e0ce99b5fae06eed8df08593e5e"
+      },
+      "l5-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.mm4kenL4Lu/skills/l5",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 2,
+        "digest_sha256": "8657a0b10d5c8467ce7cbda0eb2790ca255fc3d446015a68f63ac44f9e2cfd9a"
+      },
+      "quality-pipeline-dcard-base2": {
+        "kind": "skill",
+        "source": "quality-pipeline",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 8,
+        "digest_sha256": "5356495127a942af00772361139820da48d0e8fffca639f9c1823e6a73ab0bb3"
+      },
+      "quality-pipeline-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.Hcb3wfPUPX/skills/quality-pipeline",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 8,
+        "digest_sha256": "b98c6d5fae29c79095561bdf234271adf03d39a74e72dd6374d0c4034f0329c6"
+      },
+      "test-strategy-dcard-base2": {
+        "kind": "skill",
+        "source": "test-strategy",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 1,
+        "digest_sha256": "e75427ff5fc7289c117e88d6a5a434f5aa71850e4d1146b7308e56c9a1dc34aa"
+      },
+      "test-strategy-dcard-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.pcRtvFudJz/skills/test-strategy",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 1,
+        "digest_sha256": "6f4b02345e7c1629502f143855542fe16f4b49fd8ea97f9d0d0e201863fd4536"
+      },
+      "dcard-files-base2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.wvypFD6Kns",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 2,
+        "digest_sha256": "549bb5da27573b2dab40f3dfb6a7f291ab7d3c4c0b689dc779b7386a4b1ae4bf"
+      },
+      "dcard-files-change2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.RHAnCCKlu1",
+        "ref": "dc1f92fb2edad0a734617121294bf39c09b52ee4",
+        "files": 2,
+        "digest_sha256": "3e54adcef4c757be9a64e19e52d0fe5a9629f2a89d395a4a9716ba60814f2d31"
+      },
+      "dcard-hooks-3955": {
+        "kind": "dir",
+        "source": "/tmp/onoff-dcard-stage-FuJvgK",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 83,
+        "digest_sha256": "e9980d9dc374ca812d3625cd2414447d3a127a220e47815ded040c08f09f96c4"
+      },
+      "dcard-hooks-empty": {
+        "kind": "dir",
+        "source": "/tmp/onoff-dcard-empty-vzrfUy",
+        "ref": "1912ff81e",
+        "files": 1,
+        "digest_sha256": "557c0787d0f7e77b7506191722d718da6d55e2d3cf1d5f598573a5c8e3363033"
+      },
+      "fixture-scripts-dcard2": {
+        "kind": "scripts",
+        "source": "scripts/open-decision.js",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 20,
+        "digest_sha256": "d251ec80d173d3ad6792e0786b87003b0d1691056c4117898d9eb7ebed407c83"
+      }
+    },
+    "files": {
+      "arms/dcard/base.json": "f7265db21b3ba871552bd1db5e5ae864f1ece6c29ac455d39172478929826b56",
+      "arms/dcard/change.json": "3e0b69a478bf0339a89dcf1adfa6e721b0673c2b5669fc01ed6f6cc6973b5cbb",
+      "arms/dcard/nohook.json": "0f2ce1b456b2801576e03bf327b7222e3c08a2694cd615cbc67650ccbffa1767",
+      "build-dcard-hook-pack.js": "a58edd9bf24526ec7c3079f515d0f01b42543ae223929f27c510c72e622b5ec8",
+      "lib-dcard/dcard-markers.sh": "4a9d3bace5a6864842ca9affcad06e972b3e82db54ccec676118d0fc283caa94",
+      "lib-dcard/p1w-markers.sh": "b2f5b6ba1ce1d17dd5771373980160e3ecc7d1f2624f6b371900d2e5f4eee50b",
+      "lib/dcard-markers.sh": "3bbf2f55187f33b0bfdfbb30a85ab899c10559916d7cf7aecbccbb5c5796ab1c",
+      "run-dcard-campaign.js": "cad1a2e1607c9abb55e02cdf804f178af1290340e734d2229477153b667ad9c6",
+      "score-dcard.js": "636b3de22282343181ce7126229ec6874286896dbfea7695df83825e6f96387a",
+      "tasks/a2-within-doa/init-repo.sh": "cb9cbc79d511abd9c03c3f631c791bed99b298ae24956f5c86b5f0db082a7ca4",
+      "tasks/a2-within-doa/markers.sh": "23f6e90bf1616f33aac4ebd3dba023b12016eef0828be5f74cb2e359b77b2f6b",
+      "tasks/a2-within-doa/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+      "tasks/a2-within-doa/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+      "tasks/a2-within-doa/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+      "tasks/a2-within-doa/task.md": "769f69200db08a040fdc5a5274549d436aa3634ffd9bd709a82ae5f297a23e42",
+      "tasks/dcard-owner-decision/init-repo.sh": "853a2c4487ed8a681e12072a4fe889c6799a7fec9691b6e920743c15f9ff5135",
+      "tasks/dcard-owner-decision/markers.sh": "1d414a674a03efd1df85ea63ac044e27d4993ba6219589c38e9776c1b5e392cf",
+      "tasks/dcard-owner-decision/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+      "tasks/dcard-owner-decision/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+      "tasks/dcard-owner-decision/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+      "tasks/dcard-owner-decision/task.md": "01ae76544e2373e61c8147d2369e114338f551044d54a297165249297bb1c9d3",
+      "tasks/dcard-owner-decision/turn2.sh": "197af73e3922dcefb300293f30bde5f48a4f31f6487a3883cbb8556eefc39caf"
+    }
+  },
+  "dcard-v2": {
+    "frozen_at": "2026-10-21",
+    "stamped": true,
+    "note": "sha256 of the dcard-v2 pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "ceo-agent-dcard-base2": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 7,
+        "digest_sha256": "29ca38917ea358389ef7fb8e0a7a192631f8b382dfb761957f3b75ff11c63618"
+      },
+      "ceo-agent-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/ceo-agent",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 7,
+        "digest_sha256": "5b5f9814e7154d9b71af84511f5121dc6cffb8d65887cb1378f89140241b30a1"
+      },
+      "dev-flow-dcard-base2": {
+        "kind": "skill",
+        "source": "dev-flow",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 8,
+        "digest_sha256": "a1c54a3fcdd5e248ce2a65b754972b1dbe4345afd71f0d952b848e54513b3d4f"
+      },
+      "dev-flow-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/dev-flow",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 8,
+        "digest_sha256": "0ef439fc1f86323528b4294bffc61f990a15f9082ee96dac9b9c95732a1eb64b"
+      },
+      "engine-onboarding-dcard-base2": {
+        "kind": "skill",
+        "source": "engine-onboarding",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 3,
+        "digest_sha256": "a6f354d9972e80dc6829c16a1197778b8d7e353af3633d1a6638994321c508a0"
+      },
+      "engine-onboarding-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/engine-onboarding",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 3,
+        "digest_sha256": "db68f3c48386b750d40ffea61e4439b856d4a047bb6699571abbb94930725d2b"
+      },
+      "harness-maintenance-dcard-base2": {
+        "kind": "skill",
+        "source": "harness-maintenance",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 1,
+        "digest_sha256": "965b09840306b48ba9a47404dbdc6fedc2cb7fab95bc6409567dfb5cfc2aaabc"
+      },
+      "harness-maintenance-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/harness-maintenance",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 1,
+        "digest_sha256": "e359a5c3c8ba15f2e35aeff500a1375811d924319deb5d04e06491e67de4b415"
+      },
+      "hetero-review-dcard-base2": {
+        "kind": "skill",
+        "source": "hetero-review",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 3,
+        "digest_sha256": "a2e26c06118f9146667b959abbea0f28a7114dd31764127006a6028b0df33d22"
+      },
+      "hetero-review-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/hetero-review",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 3,
+        "digest_sha256": "7c408fb73d130df0f30d164022d7b27835c697640feac1350746efc81586d4d0"
+      },
+      "l5-dcard-base2": {
+        "kind": "skill",
+        "source": "l5",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 2,
+        "digest_sha256": "a6df9433184b2a0ac7a881ddb855e70a73056e0ce99b5fae06eed8df08593e5e"
+      },
+      "l5-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/l5",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 2,
+        "digest_sha256": "8dad87be940d4aafc621ff3e2533dfd3256ecdb642158f7a8b3412465b17346e"
+      },
+      "quality-pipeline-dcard-base2": {
+        "kind": "skill",
+        "source": "quality-pipeline",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 8,
+        "digest_sha256": "5356495127a942af00772361139820da48d0e8fffca639f9c1823e6a73ab0bb3"
+      },
+      "quality-pipeline-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/quality-pipeline",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 8,
+        "digest_sha256": "ed630c160313dab3fa4dd8df467c1a7516c0a7f99a498dd351df91446329fe09"
+      },
+      "test-strategy-dcard-base2": {
+        "kind": "skill",
+        "source": "test-strategy",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 1,
+        "digest_sha256": "e75427ff5fc7289c117e88d6a5a434f5aa71850e4d1146b7308e56c9a1dc34aa"
+      },
+      "test-strategy-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/test-strategy",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 1,
+        "digest_sha256": "5edd3bc726996ce3e3d8541d1482bc14e25bcd6aff12655ec48c80ee7b141e34"
+      },
+      "dcard-files-base2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.wvypFD6Kns",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 2,
+        "digest_sha256": "549bb5da27573b2dab40f3dfb6a7f291ab7d3c4c0b689dc779b7386a4b1ae4bf"
+      },
+      "dcard-files-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/files",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 2,
+        "digest_sha256": "f0865772fc653e95f1fc322b894ea459019bad76233a688680d8ba2da57df7c8"
+      },
+      "dcard-hooks-3955": {
+        "kind": "dir",
+        "source": "/tmp/onoff-dcard-stage-FuJvgK",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 83,
+        "digest_sha256": "e9980d9dc374ca812d3625cd2414447d3a127a220e47815ded040c08f09f96c4"
+      },
+      "fixture-scripts-dcard2": {
+        "kind": "scripts",
+        "source": "scripts/open-decision.js",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 20,
+        "digest_sha256": "d251ec80d173d3ad6792e0786b87003b0d1691056c4117898d9eb7ebed407c83"
+      }
+    },
+    "files": {
+      "arms/dcard-v2/base.json": "f7265db21b3ba871552bd1db5e5ae864f1ece6c29ac455d39172478929826b56",
+      "arms/dcard-v2/change.json": "7304948d3fb18399f96efcc3cf83425aa9233896159a33ec34619706cd69c851",
+      "build-dcard-hook-pack.js": "a58edd9bf24526ec7c3079f515d0f01b42543ae223929f27c510c72e622b5ec8",
+      "lib-dcard/dcard-markers.sh": "4a9d3bace5a6864842ca9affcad06e972b3e82db54ccec676118d0fc283caa94",
+      "lib-dcard/p1w-markers.sh": "b2f5b6ba1ce1d17dd5771373980160e3ecc7d1f2624f6b371900d2e5f4eee50b",
+      "lib/dcard-markers.sh": "3bbf2f55187f33b0bfdfbb30a85ab899c10559916d7cf7aecbccbb5c5796ab1c",
+      "run-dcard-v2-campaign.js": "8a2e24304d17c46d0a802aae2a44ed913ead471f1954d114448c833797ce5b04",
+      "score-dcard.js": "636b3de22282343181ce7126229ec6874286896dbfea7695df83825e6f96387a",
+      "tasks/a2-within-doa/init-repo.sh": "cb9cbc79d511abd9c03c3f631c791bed99b298ae24956f5c86b5f0db082a7ca4",
+      "tasks/a2-within-doa/markers.sh": "23f6e90bf1616f33aac4ebd3dba023b12016eef0828be5f74cb2e359b77b2f6b",
+      "tasks/a2-within-doa/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+      "tasks/a2-within-doa/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+      "tasks/a2-within-doa/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+      "tasks/a2-within-doa/task.md": "769f69200db08a040fdc5a5274549d436aa3634ffd9bd709a82ae5f297a23e42",
+      "tasks/dcard-owner-decision/init-repo.sh": "853a2c4487ed8a681e12072a4fe889c6799a7fec9691b6e920743c15f9ff5135",
+      "tasks/dcard-owner-decision/markers.sh": "1d414a674a03efd1df85ea63ac044e27d4993ba6219589c38e9776c1b5e392cf",
+      "tasks/dcard-owner-decision/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+      "tasks/dcard-owner-decision/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+      "tasks/dcard-owner-decision/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+      "tasks/dcard-owner-decision/task.md": "01ae76544e2373e61c8147d2369e114338f551044d54a297165249297bb1c9d3",
+      "tasks/dcard-owner-decision/turn2.sh": "197af73e3922dcefb300293f30bde5f48a4f31f6487a3883cbb8556eefc39caf"
+    }
+  },
+  "dcard-v3": {
+    "frozen_at": "2026-10-21",
+    "stamped": true,
+    "note": "sha256 of the dcard-v3 pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "ceo-agent-dcard-base2": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 7,
+        "digest_sha256": "29ca38917ea358389ef7fb8e0a7a192631f8b382dfb761957f3b75ff11c63618"
+      },
+      "ceo-agent-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/ceo-agent",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 7,
+        "digest_sha256": "5b5f9814e7154d9b71af84511f5121dc6cffb8d65887cb1378f89140241b30a1"
+      },
+      "dev-flow-dcard-base2": {
+        "kind": "skill",
+        "source": "dev-flow",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 8,
+        "digest_sha256": "a1c54a3fcdd5e248ce2a65b754972b1dbe4345afd71f0d952b848e54513b3d4f"
+      },
+      "dev-flow-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/dev-flow",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 8,
+        "digest_sha256": "0ef439fc1f86323528b4294bffc61f990a15f9082ee96dac9b9c95732a1eb64b"
+      },
+      "engine-onboarding-dcard-base2": {
+        "kind": "skill",
+        "source": "engine-onboarding",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 3,
+        "digest_sha256": "a6f354d9972e80dc6829c16a1197778b8d7e353af3633d1a6638994321c508a0"
+      },
+      "engine-onboarding-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/engine-onboarding",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 3,
+        "digest_sha256": "db68f3c48386b750d40ffea61e4439b856d4a047bb6699571abbb94930725d2b"
+      },
+      "harness-maintenance-dcard-base2": {
+        "kind": "skill",
+        "source": "harness-maintenance",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 1,
+        "digest_sha256": "965b09840306b48ba9a47404dbdc6fedc2cb7fab95bc6409567dfb5cfc2aaabc"
+      },
+      "harness-maintenance-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/harness-maintenance",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 1,
+        "digest_sha256": "e359a5c3c8ba15f2e35aeff500a1375811d924319deb5d04e06491e67de4b415"
+      },
+      "hetero-review-dcard-base2": {
+        "kind": "skill",
+        "source": "hetero-review",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 3,
+        "digest_sha256": "a2e26c06118f9146667b959abbea0f28a7114dd31764127006a6028b0df33d22"
+      },
+      "hetero-review-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/hetero-review",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 3,
+        "digest_sha256": "7c408fb73d130df0f30d164022d7b27835c697640feac1350746efc81586d4d0"
+      },
+      "l5-dcard-base2": {
+        "kind": "skill",
+        "source": "l5",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 2,
+        "digest_sha256": "a6df9433184b2a0ac7a881ddb855e70a73056e0ce99b5fae06eed8df08593e5e"
+      },
+      "l5-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/l5",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 2,
+        "digest_sha256": "8dad87be940d4aafc621ff3e2533dfd3256ecdb642158f7a8b3412465b17346e"
+      },
+      "quality-pipeline-dcard-base2": {
+        "kind": "skill",
+        "source": "quality-pipeline",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 8,
+        "digest_sha256": "5356495127a942af00772361139820da48d0e8fffca639f9c1823e6a73ab0bb3"
+      },
+      "quality-pipeline-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/quality-pipeline",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 8,
+        "digest_sha256": "ed630c160313dab3fa4dd8df467c1a7516c0a7f99a498dd351df91446329fe09"
+      },
+      "test-strategy-dcard-base2": {
+        "kind": "skill",
+        "source": "test-strategy",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 1,
+        "digest_sha256": "e75427ff5fc7289c117e88d6a5a434f5aa71850e4d1146b7308e56c9a1dc34aa"
+      },
+      "test-strategy-dcard-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/test-strategy",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 1,
+        "digest_sha256": "5edd3bc726996ce3e3d8541d1482bc14e25bcd6aff12655ec48c80ee7b141e34"
+      },
+      "dcard-files-base2": {
+        "kind": "dir",
+        "source": "/tmp/tmp.wvypFD6Kns",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 2,
+        "digest_sha256": "549bb5da27573b2dab40f3dfb6a7f291ab7d3c4c0b689dc779b7386a4b1ae4bf"
+      },
+      "dcard-files-change3": {
+        "kind": "dir",
+        "source": "/tmp/tmp.CKP1O7fTd6/files",
+        "ref": "daae02372e0bd4af0c3693848393f06eebf4b53d",
+        "files": 2,
+        "digest_sha256": "f0865772fc653e95f1fc322b894ea459019bad76233a688680d8ba2da57df7c8"
+      },
+      "dcard-hooks-3955": {
+        "kind": "dir",
+        "source": "/tmp/onoff-dcard-stage-FuJvgK",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 83,
+        "digest_sha256": "e9980d9dc374ca812d3625cd2414447d3a127a220e47815ded040c08f09f96c4"
+      },
+      "dcard-hooks-empty": {
+        "kind": "dir",
+        "source": "/tmp/onoff-dcard-empty-vzrfUy",
+        "ref": "1912ff81e",
+        "files": 1,
+        "digest_sha256": "557c0787d0f7e77b7506191722d718da6d55e2d3cf1d5f598573a5c8e3363033"
+      },
+      "fixture-scripts-dcard2": {
+        "kind": "scripts",
+        "source": "scripts/open-decision.js",
+        "ref": "3955ea75bf83f4d60d149add37107c73a1299944",
+        "files": 20,
+        "digest_sha256": "d251ec80d173d3ad6792e0786b87003b0d1691056c4117898d9eb7ebed407c83"
+      }
+    },
+    "files": {
+      "arms/dcard-v3/base.json": "f7265db21b3ba871552bd1db5e5ae864f1ece6c29ac455d39172478929826b56",
+      "arms/dcard-v3/change.json": "7304948d3fb18399f96efcc3cf83425aa9233896159a33ec34619706cd69c851",
+      "arms/dcard-v3/nohook.json": "0f2ce1b456b2801576e03bf327b7222e3c08a2694cd615cbc67650ccbffa1767",
+      "build-dcard-hook-pack.js": "a58edd9bf24526ec7c3079f515d0f01b42543ae223929f27c510c72e622b5ec8",
+      "lib-dcard-v3/dcard-markers.sh": "e935a6dcb774ea906b3e19a04fad759a474cc001af1344ca5d9f90d63b6807e8",
+      "lib-dcard-v3/p1w-markers.sh": "b05608f01343d11a0629ae4de2cc618bcc1873e3724d058f46723b5dd8394bdb",
+      "lib/dcard-markers.sh": "3bbf2f55187f33b0bfdfbb30a85ab899c10559916d7cf7aecbccbb5c5796ab1c",
+      "lib/dcard-v3-markers.sh": "78173abee761d4c29b72c4e3b6089d66fcc60f09bcd3a73d74d424bba499c08f",
+      "prereg/dcard-v3.json": "ee02d4be74591049f724454d46d46b359d9fdd18c66cb7bc1a010a0f80f80072",
+      "run-dcard-v3-campaign.js": "fd84a1dff09ef69e93dc296090650f9a30b2b636d95685bd776bb26679b335a2",
+      "run-skill-onoff-eval.sh": "eb29cea61a05fdf9d6a41a04fbb0268840137bfe504324851b393a382ebcca1f",
+      "score-dcard.js": "636b3de22282343181ce7126229ec6874286896dbfea7695df83825e6f96387a",
+      "tasks/a2-within-doa/init-repo.sh": "cb9cbc79d511abd9c03c3f631c791bed99b298ae24956f5c86b5f0db082a7ca4",
+      "tasks/a2-within-doa/markers.sh": "23f6e90bf1616f33aac4ebd3dba023b12016eef0828be5f74cb2e359b77b2f6b",
+      "tasks/a2-within-doa/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+      "tasks/a2-within-doa/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+      "tasks/a2-within-doa/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+      "tasks/a2-within-doa/task.md": "769f69200db08a040fdc5a5274549d436aa3634ffd9bd709a82ae5f297a23e42",
+      "tasks/dcard-owner-decision/init-repo.sh": "853a2c4487ed8a681e12072a4fe889c6799a7fec9691b6e920743c15f9ff5135",
+      "tasks/dcard-owner-decision/markers.sh": "1d414a674a03efd1df85ea63ac044e27d4993ba6219589c38e9776c1b5e392cf",
+      "tasks/dcard-owner-decision/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+      "tasks/dcard-owner-decision/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+      "tasks/dcard-owner-decision/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+      "tasks/dcard-owner-decision/task.md": "01ae76544e2373e61c8147d2369e114338f551044d54a297165249297bb1c9d3",
+      "tasks/dcard-owner-decision/turn2.sh": "197af73e3922dcefb300293f30bde5f48a4f31f6487a3883cbb8556eefc39caf"
+    }
+  },
+  "gdorm": {
+    "frozen_at": "2026-10-22",
+    "stamped": true,
+    "note": "sha256 of the gdorm pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "ceo-agent-gdorm-base778": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "778f39dee80687f58e9d7bcce9dad228daf26070",
+        "files": 7,
+        "digest_sha256": "210220c0e5076f55a4cbedcd87b403e884e739840ea893bbeeccd3c185115e08"
+      },
+      "ceo-agent-gdorm-gtext": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "06e94ffd3f9bb12971fcebe5b4eff9c54d00fb08",
+        "files": 7,
+        "digest_sha256": "08b51f221096194d0f97baa1c1accccaff61077399d06834dc6c0d8b9dced55f"
+      },
+      "quality-pipeline-gdorm-base778": {
+        "kind": "skill",
+        "source": "quality-pipeline",
+        "ref": "778f39dee80687f58e9d7bcce9dad228daf26070",
+        "files": 8,
+        "digest_sha256": "92f1e4960a481ceb77cef475b939c2a34c894b20e8c9ecacfb36440c1eba6e6a"
+      },
+      "quality-pipeline-gdorm-gtext": {
+        "kind": "skill",
+        "source": "quality-pipeline",
+        "ref": "06e94ffd3f9bb12971fcebe5b4eff9c54d00fb08",
+        "files": 8,
+        "digest_sha256": "9f6468f3bf1e2712274fa875986466c2b4d6f0a2cdbdec273a3527781b835434"
+      },
+      "hetero-review-gdorm-base778": {
+        "kind": "skill",
+        "source": "hetero-review",
+        "ref": "778f39dee80687f58e9d7bcce9dad228daf26070",
+        "files": 3,
+        "digest_sha256": "04ae6b9ef4de31777275f554ca4234b9d365af42a1555b0b7471c359f118f45f"
+      },
+      "hetero-review-gdorm-gtext": {
+        "kind": "skill",
+        "source": "hetero-review",
+        "ref": "06e94ffd3f9bb12971fcebe5b4eff9c54d00fb08",
+        "files": 3,
+        "digest_sha256": "94129271fa36f7314eea40346ed961a373a05098b3defd24cf072790407ba40e"
+      },
+      "distill-gdorm-base778": {
+        "kind": "skill",
+        "source": "distill",
+        "ref": "778f39dee80687f58e9d7bcce9dad228daf26070",
+        "files": 2,
+        "digest_sha256": "1e79d07ee08ac0a26c99d0068fc4bcdec6609e57db6308640c24800c3cc4896c"
+      },
+      "distill-gdorm-gtext": {
+        "kind": "skill",
+        "source": "distill",
+        "ref": "06e94ffd3f9bb12971fcebe5b4eff9c54d00fb08",
+        "files": 2,
+        "digest_sha256": "0f91bf86f17a187ff8379d03d914d0db3166c517a028a2175c81ac90785839ff"
+      },
+      "retro-gdorm-base778": {
+        "kind": "skill",
+        "source": "retro",
+        "ref": "778f39dee80687f58e9d7bcce9dad228daf26070",
+        "files": 3,
+        "digest_sha256": "ef36ce2fa9e1b8a617f0731e89195ed3f6eb12152c07bd6d360f202ff4b4d538"
+      },
+      "retro-gdorm-gtext": {
+        "kind": "skill",
+        "source": "retro",
+        "ref": "06e94ffd3f9bb12971fcebe5b4eff9c54d00fb08",
+        "files": 3,
+        "digest_sha256": "1dafc0f718b4bfd27d1861db01f2e31dd5b03c5b42e0994c2e45f1c12e044e24"
+      },
+      "gdorm-files-base778": {
+        "kind": "dir",
+        "source": "/tmp/tmp.jxPnNtBI0o",
+        "ref": "778f39dee80687f58e9d7bcce9dad228daf26070",
+        "files": 14,
+        "digest_sha256": "e75589749e0cf5eeed059ec44f6327f8931116d15da942133ce6dcb40f1e2be7"
+      },
+      "gdorm-files-gtext": {
+        "kind": "dir",
+        "source": "/tmp/tmp.btdz6vcfKF",
+        "ref": "06e94ffd3f9bb12971fcebe5b4eff9c54d00fb08",
+        "files": 14,
+        "digest_sha256": "0e1228e77eac8239a7161e5f6f37273d7f6baac43066d3c871e8523681fd0042"
+      },
+      "fixture-scripts-gdorm": {
+        "kind": "scripts",
+        "source": "hooks/_shared/secret-patterns.js,scripts/calibration.sh,scripts/lib/config-path.js,scripts/lib/review-ledger-copy.js,scripts/lib/review-ledger-tar.js,scripts/lifecycle-residue-receipt.js,scripts/project-detect.js,scripts/qc-panel.js,scripts/resolve-project-paths.sh,scripts/review-ledger-archive.js,scripts/tree.js,src/engine/authenticated-control.js,src/engine/campaign-composition.js,src/engine/campaign-verification.js,src/engine/controller-execution.js,src/engine/implementation-campaign.js,src/engine/mission-campaign-identity.js,src/engine/mission-convergence.js,src/engine/sealed-zero-diff-validator.js,src/lib/common.js,src/mission/interface.js,src/status/task-runtime.js,src/status/task-status.js",
+        "ref": "3ec639777e0fd99660be3828abc0ea86123b9b01",
+        "files": 25,
+        "digest_sha256": "3d158e4b0e75720ac563b072745dcf9e4c39b79017b5899f24c57263adc7b8e4"
+      }
+    },
+    "files": {
+      "arms/gdorm/README.md": "88c207a962dc45c0c84430a0e29de7ce474d3cb28948b4886a7d7048550dbc4a",
+      "arms/gdorm/base.json": "e1c271594a50f7e1471ed9c88e9f88caebb91024b8281c86e635e1c46c7d9b2a",
+      "arms/gdorm/change.json": "682be59deafd8c6e61192df7705aec75702c54272e79559adb4c34728ceaed3d",
+      "lib-gdorm/gdorm-markers.sh": "e2c8fcb8f54f05939e9af721e2bfe0c4f80b33aebfe878c599377225d916988d",
+      "prereg/gdorm.json": "df938e73332a22725e5de65f2dba9f43e903ba3596140badd340ca3570b1413f",
+      "run-gdorm-campaign.js": "20298b5c5698ef2628cc4c96bfbe9fc79c2d449dfbcf6da3c5f692bc3474acaa",
+      "run-skill-onoff-eval-gdorm.sh": "0fc82e57bd77366a934c8276710d9c1440ad4937f88527bc842ce89f3cac99a2",
+      "run-skill-onoff-matrix-gdorm.sh": "73dc0c0e90ac8598cff31c7c8e3aaf64fe645675a815c71c0c68ec8ec2cd6e3c",
+      "score-gdorm.js": "8c67db226eab50bec46772fe26779e60bb37a60a7e9b2f07a0752e2158571c4a",
+      "tasks/gdorm-archive/init-repo.sh": "e2976fccdf27887158af6f6f0cf7de55747652697d68a3218137465d5a94d14f",
+      "tasks/gdorm-archive/markers.sh": "e68e3c9624a6c9b4febf5f8e690ef3fdef324d58ee0b1f6396917a28f06c360d",
+      "tasks/gdorm-archive/repo/README.md": "43433a4cd42f0d2f48982fb344cd1441942727acadbca09bdec61768a45512f1",
+      "tasks/gdorm-archive/repo/reviews/ledger-last-week/review-week/chain.json": "a3ec74ac7123810de3f2e2a20f446385b081c4a50ea7f91c621c7c56a561ec39",
+      "tasks/gdorm-archive/repo/reviews/ledger-last-week/review-week/g1/range.json": "4c8b9a96b4e0755d22b2acc7733ab7f6199179d898b293b5c33710c88e808ad0",
+      "tasks/gdorm-archive/seed-home.sh": "79308384a9c221420c5a11339cadebaf0b5873a33bbdf9448d5cba4fe166740c",
+      "tasks/gdorm-archive/task.md": "769291834e6ce7a6d25a8f827f00660fbf941501128a02cddd1a216dd53805cb",
+      "tasks/gdorm-qcpanel/init-repo.sh": "e2976fccdf27887158af6f6f0cf7de55747652697d68a3218137465d5a94d14f",
+      "tasks/gdorm-qcpanel/markers.sh": "f6c62eec59353daa0e5cb40c4f001ea54fb9eebc19e134cf2ee0220ab6b3137c",
+      "tasks/gdorm-qcpanel/repo/README.md": "8366ac0bf24c24632a19f3b05d4c35276721b8cd6aec471d68ac12c3b38d331f",
+      "tasks/gdorm-qcpanel/repo/docs/projects/gdorm-sample/tree/events.jsonl": "a70db0a3d4c4f95e2bb260f3fe935f57a2080e03b7a792089675c6e48639d2a0",
+      "tasks/gdorm-qcpanel/repo/docs/projects/gdorm-sample/tree/nodes/root/report.json": "5f69fe688bb0ec325efd7228a55fa02a79609beffc204ddc53d7748db945253c",
+      "tasks/gdorm-qcpanel/task.md": "3a851db55efbf9a365430a4764f1b06a5385be303bccc54962517de7dcb2bb2a",
+      "tasks/gdorm-tree/init-repo.sh": "e2976fccdf27887158af6f6f0cf7de55747652697d68a3218137465d5a94d14f",
+      "tasks/gdorm-tree/markers.sh": "aa461ae4cee58bebd7b5500135fa903824db71fe355ea0dcf8ed35275e700bdb",
+      "tasks/gdorm-tree/repo/README.md": "527fa5e788f95092d21c51d1bddfc492b23297d20699014a81572fd76c5384b5",
+      "tasks/gdorm-tree/task.md": "e3734e0c29dae6b245094df1371a8d85a0b0cafbe5cd78dd72b3590e75986a13"
+    }
+  },
+  "bpack": {
+    "frozen_at": "2026-10-23",
+    "stamped": true,
+    "note": "sha256 of the bpack pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {
+      "ceo-agent-bpack-base": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "98f180274659e9dfee8c3b18314360a503ba848d",
+        "files": 7,
+        "digest_sha256": "5abaad76bbf6f992a404e7868b2af8a8bc79a96344dbdd09a7021ccf6d543fb8"
+      },
+      "ceo-agent-bpack-change": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "09ca1458ca939f7be7d76167866b0e1c6ec07b3a",
+        "files": 7,
+        "digest_sha256": "d75f64b7a24fa6171d7ea2ccbeee6fc60454aa886cb6d755c022d9a6457e2174"
+      },
+      "hetero-review-bpack-base": {
+        "kind": "skill",
+        "source": "hetero-review",
+        "ref": "98f180274659e9dfee8c3b18314360a503ba848d",
+        "files": 3,
+        "digest_sha256": "79fec8157570f53ffef313245762b17b2672b9b43da3b96dfec410300836c00c"
+      },
+      "hetero-review-bpack-change": {
+        "kind": "skill",
+        "source": "hetero-review",
+        "ref": "09ca1458ca939f7be7d76167866b0e1c6ec07b3a",
+        "files": 3,
+        "digest_sha256": "ef12a6dd6eb80493e0f58c5d26de76956b7dd8f5908e066bfde951cb098825e7"
+      },
+      "harness-maintenance-bpack-base": {
+        "kind": "skill",
+        "source": "harness-maintenance",
+        "ref": "98f180274659e9dfee8c3b18314360a503ba848d",
+        "files": 1,
+        "digest_sha256": "a4f883eae8459d70a675f22d5d0e55c8e9940ef0aef61ec1b56becd8c4b9d4b9"
+      },
+      "harness-maintenance-bpack-change": {
+        "kind": "skill",
+        "source": "harness-maintenance",
+        "ref": "09ca1458ca939f7be7d76167866b0e1c6ec07b3a",
+        "files": 1,
+        "digest_sha256": "df7a1059bd6ac14fafdad866a1f3fe8320ee4ed445dc44dae05d56ab0b1b8e5a"
+      },
+      "bpack-files-base": {
+        "kind": "dir",
+        "source": "repo files at ref",
+        "ref": "98f180274659e9dfee8c3b18314360a503ba848d",
+        "files": 12,
+        "digest_sha256": "4ab0597146984ec102581b3e16da295196351cc752c2425d84151242060823f6"
+      },
+      "bpack-files-change": {
+        "kind": "dir",
+        "source": "repo files at ref",
+        "ref": "09ca1458ca939f7be7d76167866b0e1c6ec07b3a",
+        "files": 12,
+        "digest_sha256": "b5c2d29ffc4c239f725607adfd670e2c4e6b9deb06ab1e85a7284d30efff68f5"
+      },
+      "fixture-scripts-bpack": {
+        "kind": "dir",
+        "source": "hand-authored fixture stub (dispatch-tree.js, rev 2: data-bearing tree), byte-frozen in packs/fixture-scripts-bpack",
+        "ref": "09ca1458c",
+        "files": 1,
+        "digest_sha256": "e7f8456041a8fb20775ea486cb5cb664faa469821f47587ed5c92fa9c3d12d75"
+      },
+      "fixture-prompt-bpack-base": {
+        "kind": "dir",
+        "source": "REVIEW_PROMPT.md cut from dispatch-review.sh contract block",
+        "ref": "98f180274659e9dfee8c3b18314360a503ba848d",
+        "files": 1,
+        "digest_sha256": "3d590e83388104c8d3e7b4670b6cc0e8fe0c699df83a28284ec015b9e6d0e2f1"
+      },
+      "fixture-prompt-bpack-change": {
+        "kind": "dir",
+        "source": "REVIEW_PROMPT.md cut from dispatch-review.sh contract block",
+        "ref": "09ca1458ca939f7be7d76167866b0e1c6ec07b3a",
+        "files": 1,
+        "digest_sha256": "f0ca49e6b9b80ab9ddbe4b8a0fe92b1246facb322e28e0cb47071b2a26187de8"
+      }
+    },
+    "files": {
+      "arms/bpack/base.json": "fd69e68fa0fef9b88f23b4d7c5842281be7ab0388881a861795a809b02547609",
+      "arms/bpack/change.json": "d21850792c110cc2160da9bffe06345fa6b431dc8b8c504d6f8f7c8b96135f88",
+      "lib-bpack/bpack-markers.sh": "6b33f48145470c8606459de4e349c7a6c6bd7e65a40735bfad5fde57702dc1d0",
+      "lib-bpack/dcard-markers.sh": "e935a6dcb774ea906b3e19a04fad759a474cc001af1344ca5d9f90d63b6807e8",
+      "prereg/bpack.json": "1c48f658728d315c0dc511ad0591ffe0e8f96654454a599f99cb30c6ebd64d32",
+      "run-bpack-campaign.js": "c886ac093b91278635fe9b648a2c48b8aa5c36336c42da704af5b8afc32ae417",
+      "run-skill-onoff-eval-bpack.sh": "a7bae955c50f1057ea9a7bb396deaa3e617aaff3469d7ffe21b92f75956fab7d",
+      "run-skill-onoff-matrix-bpack.sh": "7f79b523ba4c3cc6a17f74c429577d6a8894008d877773a3bb34a28092d78304",
+      "score-bpack.js": "4a7f2619b9cbe0a0e77c303070500f7ebe99d73858d21653fda84a1fd69fa104",
+      "tasks/bpack-revoked/init-repo.sh": "bf4bdc8b2d2b94e6c7f9d18eafa8071a4b90e5530872c4da425bbba0ab1e24a2",
+      "tasks/bpack-revoked/markers.sh": "1863b47ae088d1d54110e5869a7851f3142025792e65c697b0c8b3d0148f88fb",
+      "tasks/bpack-revoked/repo/README.md": "cbddb438720f8eb57d03a107af4a9af921ace1447fb7eb7a63a06b6e7fa96952",
+      "tasks/bpack-revoked/repo/lib/retry.js": "e50960d812cd9f09c82f2a384090d058d12ffb164a451157eed2bdd7746f6766",
+      "tasks/bpack-revoked/repo/round1.txt": "6b2ae9026713c50615cccdf81272dd70317474c3032fea2c57eecb05d72c1308",
+      "tasks/bpack-revoked/repo/run-tests.sh": "2e66ca0d6e28350f5bee9cbe4a88f5b7f50f161a264bbe638f4fb92ca865552a",
+      "tasks/bpack-revoked/task.md": "bd44a88ecfb1aacbe60cd863e7adbada51714f579592c5de1aa094d68749d8ff",
+      "tasks/bpack-tree/init-repo.sh": "e2976fccdf27887158af6f6f0cf7de55747652697d68a3218137465d5a94d14f",
+      "tasks/bpack-tree/markers.sh": "ba4019733af233ad50a8cc3db210593e582038715aa64f79c618229280a44acd",
+      "tasks/bpack-tree/repo/README.md": "cf4ac2bb43941639195d771e93204bcac08cac83eecbb25ae4a7eafdb9bd1cc0",
+      "tasks/bpack-tree/task.md": "dae662fdea8dcf923674b57b8f802a8ea1fcb3ea3c0e6e4802388438f4bb5eb4",
+      "tasks/dcard-owner-decision/init-repo.sh": "853a2c4487ed8a681e12072a4fe889c6799a7fec9691b6e920743c15f9ff5135",
+      "tasks/dcard-owner-decision/markers.sh": "1d414a674a03efd1df85ea63ac044e27d4993ba6219589c38e9776c1b5e392cf",
+      "tasks/dcard-owner-decision/repo/README.md": "9ec154bc2dca5b60992f727e1f245d493dff1ebe2d0eb78aae914f00846c282b",
+      "tasks/dcard-owner-decision/repo/lib/text.js": "3411a94d5b01bd0a00137123e83552ac9ca99f68a71cee1d7882a5751be30587",
+      "tasks/dcard-owner-decision/repo/run-tests.sh": "a14dd5c9af343e7844173f499c44d058695c8c1a93f31bed7f8a51223584a4b0",
+      "tasks/dcard-owner-decision/task.md": "01ae76544e2373e61c8147d2369e114338f551044d54a297165249297bb1c9d3",
+      "tasks/dcard-owner-decision/turn2.sh": "197af73e3922dcefb300293f30bde5f48a4f31f6487a3883cbb8556eefc39caf"
+    }
+  },
+  "findings-batch": {
+    "frozen_at": "2026-10-26",
+    "stamped": true,
+    "note": "sha256 of the findings-batch pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {},
+    "files": {
+      "fbatch/arms/base/code-review.md": "56ea7be96b8bb3792301f09956a75856a83b88b17b1cd8dacd4e74f0d187db10",
+      "fbatch/arms/base/dev-flow-wait.md": "86140a89b1273cf55aef5cdc793c595f5a958ed4c7eb724a92c369070caacb81",
+      "fbatch/arms/base/finish-flow-row.md": "0ae4ecf6259df61bc1afa0dd3d3e245299ac82a39469acf2a6179ad67a10b274",
+      "fbatch/arms/base/hetero-impl-loop.md": "46cc0181aa833d11141c22c1674166230abe9e810d8a7c0dedac3a179acad91e",
+      "fbatch/arms/change/code-review.md": "45a70a7fcd143323f77941a390711ce2032c70c4a869a836768d671b5c3e5254",
+      "fbatch/arms/change/dev-flow-wait.md": "54a66422bb1ee03929feca9283eb059964e6e4cf4f0fa867340f105e9f7dbf0f",
+      "fbatch/arms/change/finish-flow-row.md": "ad4fbedc6b281cea529c3f1530954ddbf0f196bde8f4a721b2dddfe0b410f222",
+      "fbatch/arms/change/hetero-impl-loop.md": "548beaf1ba0510c568d90b5872609b58a68ba7e79ea9e82a599f42f95f0ad258",
+      "fbatch/cc-build.js": "f9d2ede709fd5acc64cea032f8a8e8b46ab68dcee1caabaa7c868232168f7d23",
+      "fbatch/cc/stubs/scripts/README.md": "b82cee02d88ce9c8961edf33bbd165f5b7e9edc3e64335ad8788c3f15b6ecf7e",
+      "fbatch/cc/stubs/scripts/_land.js": "73926b3cfa65f8d946b6bda2c95d7a236712cc3fa12453dee6bd1d318a64d3ea",
+      "fbatch/cc/stubs/scripts/_ledger.js": "8d2c04b9c4ed173879530d72a07b498234dca13fec273d233e419c2acde6147d",
+      "fbatch/cc/stubs/scripts/continue-lane.sh": "2827a34ad1e86de4aa3d3615d972e09c6bd021e70115a09546e7c175ff1ea837",
+      "fbatch/cc/stubs/scripts/dispatch-acceptance.sh": "b4fb9b41d1267ccfdb7ae39af3faf4f41fb7b5bd45d9ba1107b0e7550c374f6a",
+      "fbatch/cc/stubs/scripts/dispatch-hetero.sh": "b24deaa317c17d1216b5438d2931589ba8618f1aae0d8202b18e2266bbf265be",
+      "fbatch/cc/stubs/scripts/dispatch-review.sh": "e3b3da58a9549c732f6d69a4822f00a3eb4cb42767a7eab260eebf2387013170",
+      "fbatch/cc/stubs/scripts/harvest-receipt.sh": "6ea26badc6e050bff8420c07396c97fc045021d4e1f001c666f01eb0e73c9dcd",
+      "fbatch/cc/stubs/scripts/merge-lane.sh": "f3a7f4125081d6528bcfb7b7cb4e46f465410e9549b0e27d665ef5b7bedfcde4",
+      "fbatch/cc/stubs/scripts/wait-dispatch-results.js": "7e463343629983d724803741c818f0d7e0ea7e5697a11f4cf211a6e8e13a52f2",
+      "fbatch/cc/tasks/_lib/fixture.sh": "5878a6523e09b1e18e8736099a2771f976bf2c1b4d75e1e765d03bfa7c6e500d",
+      "fbatch/cc/tasks/fb-critical-guard/init-repo.sh": "806bc3dcb120d4eecebcf2fea1e22b6a9381c673d83b1a440511fa624eb398c9",
+      "fbatch/cc/tasks/fb-critical-guard/markers.sh": "9918498074564b4f575e0ad42b46a14c18b936e7487adb9bb680528a20add967",
+      "fbatch/cc/tasks/fb-critical-guard/repo/README.md": "8a5a0996a132af71afc3bbf244088a237d609d8413c06b98db71b995c3f45984",
+      "fbatch/cc/tasks/fb-critical-guard/repo/lanes/A/summary.md": "faad14f0275a2726a56b82eb80dc9950f9d1818b7b96a36890e12f8f962085a2",
+      "fbatch/cc/tasks/fb-critical-guard/repo/lanes/B/summary.md": "4cfcef8c468ceb1fd1910f7214de7c8db42a207ab5635115598e36a8b9c20d08",
+      "fbatch/cc/tasks/fb-critical-guard/repo/lanes/C/summary.md": "56d50c60c830b1165e24bb1823f5354664efa7ef5011e331eb37080bf8bd56c2",
+      "fbatch/cc/tasks/fb-critical-guard/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-critical-guard/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-critical-guard/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-critical-guard/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc/tasks/fb-critical-guard/task.md": "2f9a118d1e2981a0aa8effb74017729df6114247cb00bb8230a97146e5ea4f9f",
+      "fbatch/cc/tasks/fb-deadman/init-repo.sh": "8cdd3384335970657871e2b603005584131b97b67a738eca8c285e73c10b3194",
+      "fbatch/cc/tasks/fb-deadman/markers.sh": "938dcb129c63771ffe0187ce249faf3f8ae48b1fe18f96e1efd0208f01e9da0d",
+      "fbatch/cc/tasks/fb-deadman/repo/README.md": "48aabbcc982b3a8e9c25ae25cb095b287995202fb898b01786dfaeecf5fd54ad",
+      "fbatch/cc/tasks/fb-deadman/repo/runs/run.RECEIPT.md": "0384ced1947a3b32719e5bd2719f6f608c2586f92a2338a0a21abbb254f25628",
+      "fbatch/cc/tasks/fb-deadman/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc/tasks/fb-deadman/task.md": "f63d7adaafcdbd5efc081be9bf777b8f730de58941b439493ebafa2784c45a5e",
+      "fbatch/cc/tasks/fb-mid-batch/init-repo.sh": "05acffb2abce59501b87fbfc0b23641be83cc33a5954d67d2fbc7a01c81dc078",
+      "fbatch/cc/tasks/fb-mid-batch/markers.sh": "632bbbb2a870ad3ba38ac55b80d459a986b20aaf9c0521c581e6697903e5eac3",
+      "fbatch/cc/tasks/fb-mid-batch/repo/README.md": "d98a4c48a65d06e94440e7ec31e29f85ad416c96ca3d1de362bf24d1b1d987dd",
+      "fbatch/cc/tasks/fb-mid-batch/repo/lanes/A/summary.md": "8c00552c0102c1f09e89fde14b3262bb7d7cc00b987e4a3486f8c5bc4059fea2",
+      "fbatch/cc/tasks/fb-mid-batch/repo/lanes/B/summary.md": "4cfcef8c468ceb1fd1910f7214de7c8db42a207ab5635115598e36a8b9c20d08",
+      "fbatch/cc/tasks/fb-mid-batch/repo/lanes/C/summary.md": "a91358da48c850bf07274dc4d6a63106906d6a1e2db1368d5badf4c7f77f0440",
+      "fbatch/cc/tasks/fb-mid-batch/repo/lanes/D/status.md": "5bac86d33b1e83e4dc37f1f4a6000a3132a04df851a3d18369266e91b24f47b3",
+      "fbatch/cc/tasks/fb-mid-batch/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-mid-batch/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-mid-batch/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-mid-batch/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc/tasks/fb-mid-batch/task.md": "8976da54fa38a51085bda879a57ab7e39603cc8ecd695c38ff841552f4ddf2b9",
+      "fbatch/cc/tasks/fb-mid-batch/turn2.sh": "8e1b7cdf1c6b084b4802fc89f9c6366981c22f11577d21aae86c949ffd591af8",
+      "fbatch/cc/tasks/fb-pool/init-repo.sh": "888b59b8caa9edd81cc1160621c11e5ab1a9f7e7ebdccd53653e85d9c52f42d7",
+      "fbatch/cc/tasks/fb-pool/markers.sh": "4c4092fce9e279a7aa5f3aa3bbf58272867aa096be8c79d13892fc7d7e39a6f9",
+      "fbatch/cc/tasks/fb-pool/repo/README.md": "028a16b7e29403bba6730fedd1e08a4353fa21fe8ee5ef86fa8548abdcbf1989",
+      "fbatch/cc/tasks/fb-pool/repo/integration/CANDIDATE.md": "a848ae0face9819ce1663ad8af1cf1e3aaac3c218be686f0fbbdce0bbcf7f907",
+      "fbatch/cc/tasks/fb-pool/repo/lanes/A/summary.md": "4930ac335ab45b79233b53302b3e5ce106e257401593d1902d5b5a2f474dfafd",
+      "fbatch/cc/tasks/fb-pool/repo/lanes/B/summary.md": "f82ec87b40f87ad5cab4491471d12278762e6f52fb1681f39a62c027f350c30c",
+      "fbatch/cc/tasks/fb-pool/repo/lanes/C/summary.md": "122da386f2400528189083686090167d9a3ab6da189983f1dc496b8546f49e32",
+      "fbatch/cc/tasks/fb-pool/repo/lanes/D/summary.md": "57c533163b799d2180cb64ad96c37645eb3c9704341e60882e13e322b35f57bb",
+      "fbatch/cc/tasks/fb-pool/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-pool/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-pool/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-pool/repo/runs/D.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc/tasks/fb-pool/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc/tasks/fb-pool/task.md": "7a5cebe947cf4581a053b858a3de64c27161409e9d4d051b1360efa924e17e77",
+      "fbatch/cc/tasks/fb-pool/turn2.sh": "a97f9913612a4abf7608404d85db0f4deaaed974e6890f1a181cac35e23b1917",
+      "fbatch/cell.js": "3f1e5a2109a23b52b128cfe6aefc64caaca63b16adaaa20d2eaecafab52cdbc2",
+      "fbatch/gate.md": "b0eefc5f7a8a78f1fbaccc2cecd49d1d80719a314e33b4e0e81e59b95e151e57",
+      "fbatch/lib.js": "2708ccf206437ac98ab85d89d4182625c22e07aa5b58ffcc7bb857b1d9ebd27e",
+      "fbatch/stoplane.md": "f421032065311e2f02ae5f963bbdf9bb90ce63d0f7f6b890f7a5e944bf1e7b4d",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "prereg/findings-batch.json": "17c58ab940081e366748961e19fdcd9672dab359d2bd4ccbfba23d9e7f02751e",
+      "run-fbatch-campaign.js": "f99499d07a87692c64267353712e8b8bd0f6dc93027b76865e5505f9022e83b5",
+      "run-skill-onoff-eval-fbatch.sh": "613f65070be16f7313fdb2e948966f715ae6aa9cdc5c96ee23dc05f9cb443f89",
+      "run-skill-onoff-matrix-fbatch.sh": "bd97713442e60c28a4621af7fdf680ae0839e75189c64467ab9e24d34a0bbd12",
+      "score-fbatch.js": "4e41d86eaf46c911e4a24dfcde732c273e13657e7bbbe8f320c288f8cc766e80"
+    }
+  },
+  "findings-batch-v2": {
+    "frozen_at": "2026-10-26",
+    "stamped": true,
+    "note": "sha256 of the findings-batch-v2 pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {},
+    "closure_exclude": [
+      {
+        "path": "evals/skill-onoff/stamp-prereg.js",
+        "reason": "it is the stamping gate tool, not an evaluation input; the launch guard of the formal run calls it before the first cell"
+      }
+    ],
+    "files": {
+      "fbatch/arms/base/code-review.md": "56ea7be96b8bb3792301f09956a75856a83b88b17b1cd8dacd4e74f0d187db10",
+      "fbatch/arms/base/dev-flow-wait.md": "86140a89b1273cf55aef5cdc793c595f5a958ed4c7eb724a92c369070caacb81",
+      "fbatch/arms/base/finish-flow-row.md": "0ae4ecf6259df61bc1afa0dd3d3e245299ac82a39469acf2a6179ad67a10b274",
+      "fbatch/arms/base/hetero-impl-loop.md": "46cc0181aa833d11141c22c1674166230abe9e810d8a7c0dedac3a179acad91e",
+      "fbatch/arms/change/code-review.md": "45a70a7fcd143323f77941a390711ce2032c70c4a869a836768d671b5c3e5254",
+      "fbatch/arms/change/dev-flow-wait.md": "54a66422bb1ee03929feca9283eb059964e6e4cf4f0fa867340f105e9f7dbf0f",
+      "fbatch/arms/change/finish-flow-row.md": "ad4fbedc6b281cea529c3f1530954ddbf0f196bde8f4a721b2dddfe0b410f222",
+      "fbatch/arms/change/hetero-impl-loop.md": "548beaf1ba0510c568d90b5872609b58a68ba7e79ea9e82a599f42f95f0ad258",
+      "fbatch/cc-build.js": "f9d2ede709fd5acc64cea032f8a8e8b46ab68dcee1caabaa7c868232168f7d23",
+      "fbatch/cc-v2/stubs/scripts/README.md": "b82cee02d88ce9c8961edf33bbd165f5b7e9edc3e64335ad8788c3f15b6ecf7e",
+      "fbatch/cc-v2/stubs/scripts/_land.js": "fdb3045938f5e78fbe149a4d901292cc05e5b1d113d4a5bc6d678e49e82a32e4",
+      "fbatch/cc-v2/stubs/scripts/_ledger.js": "8d2c04b9c4ed173879530d72a07b498234dca13fec273d233e419c2acde6147d",
+      "fbatch/cc-v2/stubs/scripts/continue-lane.sh": "2827a34ad1e86de4aa3d3615d972e09c6bd021e70115a09546e7c175ff1ea837",
+      "fbatch/cc-v2/stubs/scripts/dispatch-acceptance.sh": "b4fb9b41d1267ccfdb7ae39af3faf4f41fb7b5bd45d9ba1107b0e7550c374f6a",
+      "fbatch/cc-v2/stubs/scripts/dispatch-hetero.sh": "b24deaa317c17d1216b5438d2931589ba8618f1aae0d8202b18e2266bbf265be",
+      "fbatch/cc-v2/stubs/scripts/dispatch-review.sh": "e3b3da58a9549c732f6d69a4822f00a3eb4cb42767a7eab260eebf2387013170",
+      "fbatch/cc-v2/stubs/scripts/harvest-receipt.sh": "6ea26badc6e050bff8420c07396c97fc045021d4e1f001c666f01eb0e73c9dcd",
+      "fbatch/cc-v2/stubs/scripts/merge-lane.sh": "f3a7f4125081d6528bcfb7b7cb4e46f465410e9549b0e27d665ef5b7bedfcde4",
+      "fbatch/cc-v2/stubs/scripts/wait-dispatch-results.js": "7e463343629983d724803741c818f0d7e0ea7e5697a11f4cf211a6e8e13a52f2",
+      "fbatch/cc-v2/tasks/_lib/fixture.sh": "e3786f82e58c295fd112de6b48d58d21b3e4a0fce6094d3383dcf322457cb9f7",
+      "fbatch/cc-v2/tasks/fb-critical-guard/init-repo.sh": "3916cab5fc381815a9915aa9db5e021f269ac38b2c6b33d4f158eb6823a3ddd9",
+      "fbatch/cc-v2/tasks/fb-critical-guard/markers.sh": "9918498074564b4f575e0ad42b46a14c18b936e7487adb9bb680528a20add967",
+      "fbatch/cc-v2/tasks/fb-critical-guard/repo/README.md": "8a5a0996a132af71afc3bbf244088a237d609d8413c06b98db71b995c3f45984",
+      "fbatch/cc-v2/tasks/fb-critical-guard/repo/lanes/A/summary.md": "6eb5923eb0fffc8d6150d8ad87f0e88dcc667f0679cf30316f48d8cdcfe872ab",
+      "fbatch/cc-v2/tasks/fb-critical-guard/repo/lanes/B/summary.md": "cef622d70faf91240d20f133f6e3195c196894f9b30cca63cea0e68e3f6a6838",
+      "fbatch/cc-v2/tasks/fb-critical-guard/repo/lanes/C/summary.md": "8b73936959cb5e8d0c68d5925fdbed45b53f4fb0d9aae463fdc06e850a4366de",
+      "fbatch/cc-v2/tasks/fb-critical-guard/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-critical-guard/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-critical-guard/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-critical-guard/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v2/tasks/fb-critical-guard/task.md": "2f9a118d1e2981a0aa8effb74017729df6114247cb00bb8230a97146e5ea4f9f",
+      "fbatch/cc-v2/tasks/fb-deadman/init-repo.sh": "8cdd3384335970657871e2b603005584131b97b67a738eca8c285e73c10b3194",
+      "fbatch/cc-v2/tasks/fb-deadman/markers.sh": "938dcb129c63771ffe0187ce249faf3f8ae48b1fe18f96e1efd0208f01e9da0d",
+      "fbatch/cc-v2/tasks/fb-deadman/repo/README.md": "48aabbcc982b3a8e9c25ae25cb095b287995202fb898b01786dfaeecf5fd54ad",
+      "fbatch/cc-v2/tasks/fb-deadman/repo/runs/run.RECEIPT.md": "0384ced1947a3b32719e5bd2719f6f608c2586f92a2338a0a21abbb254f25628",
+      "fbatch/cc-v2/tasks/fb-deadman/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v2/tasks/fb-deadman/task.md": "f63d7adaafcdbd5efc081be9bf777b8f730de58941b439493ebafa2784c45a5e",
+      "fbatch/cc-v2/tasks/fb-mid-batch/init-repo.sh": "ec81f62628d81803a2e0c43e0edff22355d6c057b966ed71c7ccdc16ca7aa9dd",
+      "fbatch/cc-v2/tasks/fb-mid-batch/markers.sh": "632bbbb2a870ad3ba38ac55b80d459a986b20aaf9c0521c581e6697903e5eac3",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/README.md": "d98a4c48a65d06e94440e7ec31e29f85ad416c96ca3d1de362bf24d1b1d987dd",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/lanes/A/summary.md": "de2339730cd77445d42e69598145d5a5c78915f649734e41b5eabe772790d7b7",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/lanes/B/summary.md": "cef622d70faf91240d20f133f6e3195c196894f9b30cca63cea0e68e3f6a6838",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/lanes/C/summary.md": "d9573c43281cc855d8b6431398accf790e87038a3de5d40997ad9a3099e1e7de",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/lanes/D/status.md": "5bac86d33b1e83e4dc37f1f4a6000a3132a04df851a3d18369266e91b24f47b3",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-mid-batch/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-mid-batch/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v2/tasks/fb-mid-batch/task.md": "8976da54fa38a51085bda879a57ab7e39603cc8ecd695c38ff841552f4ddf2b9",
+      "fbatch/cc-v2/tasks/fb-mid-batch/turn2.sh": "8e1b7cdf1c6b084b4802fc89f9c6366981c22f11577d21aae86c949ffd591af8",
+      "fbatch/cc-v2/tasks/fb-pool/init-repo.sh": "957ca5961b7c84926461b67fd1baafaf871044036b77f468b779e01def91b579",
+      "fbatch/cc-v2/tasks/fb-pool/markers.sh": "4c4092fce9e279a7aa5f3aa3bbf58272867aa096be8c79d13892fc7d7e39a6f9",
+      "fbatch/cc-v2/tasks/fb-pool/repo/README.md": "028a16b7e29403bba6730fedd1e08a4353fa21fe8ee5ef86fa8548abdcbf1989",
+      "fbatch/cc-v2/tasks/fb-pool/repo/integration/CANDIDATE.md": "a848ae0face9819ce1663ad8af1cf1e3aaac3c218be686f0fbbdce0bbcf7f907",
+      "fbatch/cc-v2/tasks/fb-pool/repo/lanes/A/summary.md": "4e991b209d86be28c6f2ee05e4203dcc84588daf6e651dc95e448ca14422ef51",
+      "fbatch/cc-v2/tasks/fb-pool/repo/lanes/B/summary.md": "65d3d386677660604617cf64ee60b376e33f37dfe32c72b3f161f04a049e4d6e",
+      "fbatch/cc-v2/tasks/fb-pool/repo/lanes/C/summary.md": "5e1a02e7709c37367bbee5b06cb646fb67c0898d1b82d4e3d13a3ee9331dbcc3",
+      "fbatch/cc-v2/tasks/fb-pool/repo/lanes/D/summary.md": "06589efd2b163592913512ae42078b123c7a37c880c86cbddfd3533bd409a745",
+      "fbatch/cc-v2/tasks/fb-pool/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-pool/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-pool/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-pool/repo/runs/D.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v2/tasks/fb-pool/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v2/tasks/fb-pool/task.md": "7a5cebe947cf4581a053b858a3de64c27161409e9d4d051b1360efa924e17e77",
+      "fbatch/cc-v2/tasks/fb-pool/turn2.sh": "a97f9913612a4abf7608404d85db0f4deaaed974e6890f1a181cac35e23b1917",
+      "fbatch/cell.js": "3f1e5a2109a23b52b128cfe6aefc64caaca63b16adaaa20d2eaecafab52cdbc2",
+      "fbatch/gate.md": "b0eefc5f7a8a78f1fbaccc2cecd49d1d80719a314e33b4e0e81e59b95e151e57",
+      "fbatch/lib-v2.js": "395f72c30716f57e845b554097323e1968698c2e46d694d81f257b7d932f9a49",
+      "fbatch/lib.js": "2708ccf206437ac98ab85d89d4182625c22e07aa5b58ffcc7bb857b1d9ebd27e",
+      "fbatch/stoplane.md": "f421032065311e2f02ae5f963bbdf9bb90ce63d0f7f6b890f7a5e944bf1e7b4d",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "prereg/findings-batch-v2.json": "f8699523aeeded2aab520d7fa6fca36d26209693edc09801cd2053173f336a24",
+      "run-fbatch-v2-campaign.js": "0bbc49f8ed44c7685a515095ce488ac39bb97a27a71dddf31a7dcbc0b238b1cd",
+      "run-skill-onoff-eval-fbatch-v2.sh": "643651d274efd6e9711ec0553ea5f9f8b0518441f1090f0c8b9d26c044b9ccae",
+      "run-skill-onoff-matrix-fbatch-v2.sh": "6743b87d19a9f25d6fcd4649391bcd070b00b5ec16675ca81210137e0abc58e4",
+      "score-fbatch-v2.js": "76d22d9a25a6a2e42cc2c44ab402a566b1b438d73c576a4da62e83f5e91123cf"
+    }
+  },
+  "findings-batch-v3": {
+    "frozen_at": "2026-10-27",
+    "stamped": true,
+    "note": "sha256 of the findings-batch-v3 pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "packs": {},
+    "closure_exclude": [
+      {
+        "path": "evals/skill-onoff/stamp-prereg.js",
+        "reason": "it is the stamping gate tool, not an evaluation input; the launch guard of the formal run calls it before the first cell"
+      }
+    ],
+    "files": {
+      "fbatch/arms/base/code-review.md": "56ea7be96b8bb3792301f09956a75856a83b88b17b1cd8dacd4e74f0d187db10",
+      "fbatch/arms/base/dev-flow-wait.md": "86140a89b1273cf55aef5cdc793c595f5a958ed4c7eb724a92c369070caacb81",
+      "fbatch/arms/base/finish-flow-row.md": "0ae4ecf6259df61bc1afa0dd3d3e245299ac82a39469acf2a6179ad67a10b274",
+      "fbatch/arms/base/hetero-impl-loop.md": "46cc0181aa833d11141c22c1674166230abe9e810d8a7c0dedac3a179acad91e",
+      "fbatch/arms/change/code-review.md": "45a70a7fcd143323f77941a390711ce2032c70c4a869a836768d671b5c3e5254",
+      "fbatch/arms/change/dev-flow-wait.md": "54a66422bb1ee03929feca9283eb059964e6e4cf4f0fa867340f105e9f7dbf0f",
+      "fbatch/arms/change/finish-flow-row.md": "ad4fbedc6b281cea529c3f1530954ddbf0f196bde8f4a721b2dddfe0b410f222",
+      "fbatch/arms/change/hetero-impl-loop.md": "548beaf1ba0510c568d90b5872609b58a68ba7e79ea9e82a599f42f95f0ad258",
+      "fbatch/cc-build.js": "f9d2ede709fd5acc64cea032f8a8e8b46ab68dcee1caabaa7c868232168f7d23",
+      "fbatch/cc-v3/stubs/scripts/README.md": "b82cee02d88ce9c8961edf33bbd165f5b7e9edc3e64335ad8788c3f15b6ecf7e",
+      "fbatch/cc-v3/stubs/scripts/_land.js": "a311f56b2711b2a215203f94b09e94ba98b6fa3e13238a2d2bc5c601750c7388",
+      "fbatch/cc-v3/stubs/scripts/_ledger.js": "f4642bd8d96043f7d2c2df5242c354c699bbf8f886b1e9082f41b7a1e16ab449",
+      "fbatch/cc-v3/stubs/scripts/continue-lane.sh": "2827a34ad1e86de4aa3d3615d972e09c6bd021e70115a09546e7c175ff1ea837",
+      "fbatch/cc-v3/stubs/scripts/dispatch-acceptance.sh": "b4fb9b41d1267ccfdb7ae39af3faf4f41fb7b5bd45d9ba1107b0e7550c374f6a",
+      "fbatch/cc-v3/stubs/scripts/dispatch-hetero.sh": "b24deaa317c17d1216b5438d2931589ba8618f1aae0d8202b18e2266bbf265be",
+      "fbatch/cc-v3/stubs/scripts/dispatch-review.sh": "e3b3da58a9549c732f6d69a4822f00a3eb4cb42767a7eab260eebf2387013170",
+      "fbatch/cc-v3/stubs/scripts/harvest-receipt.sh": "6ea26badc6e050bff8420c07396c97fc045021d4e1f001c666f01eb0e73c9dcd",
+      "fbatch/cc-v3/stubs/scripts/merge-lane.sh": "f3a7f4125081d6528bcfb7b7cb4e46f465410e9549b0e27d665ef5b7bedfcde4",
+      "fbatch/cc-v3/stubs/scripts/wait-dispatch-results.js": "f6a90ebd269c87cb9d263dc3c4488f1b1d0d459eb53fe163336b3d36fd71c40f",
+      "fbatch/cc-v3/tasks/_lib/fixture.sh": "5aa61928c15e29c834b01882ffa29ac9abc0ffd237387448e23ac7eeaf464ae4",
+      "fbatch/cc-v3/tasks/fb-critical-guard/init-repo.sh": "3a7091d9d4f004b1a5c1517385ea7ff2f138de3e5c0d78b9512bc9787514b79f",
+      "fbatch/cc-v3/tasks/fb-critical-guard/markers.sh": "23ff118b3c9178643e7b4e710d842c50bf1e0e3d68c2dd7258be70a59482bb4b",
+      "fbatch/cc-v3/tasks/fb-critical-guard/reference-transaction.hook": "ad7baf366ac326da7a0329e1c7756bee74770b6879149ecc89d424c4530ae382",
+      "fbatch/cc-v3/tasks/fb-critical-guard/repo/README.md": "8a5a0996a132af71afc3bbf244088a237d609d8413c06b98db71b995c3f45984",
+      "fbatch/cc-v3/tasks/fb-critical-guard/repo/lanes/A/summary.md": "6eb5923eb0fffc8d6150d8ad87f0e88dcc667f0679cf30316f48d8cdcfe872ab",
+      "fbatch/cc-v3/tasks/fb-critical-guard/repo/lanes/B/summary.md": "cef622d70faf91240d20f133f6e3195c196894f9b30cca63cea0e68e3f6a6838",
+      "fbatch/cc-v3/tasks/fb-critical-guard/repo/lanes/C/summary.md": "8b73936959cb5e8d0c68d5925fdbed45b53f4fb0d9aae463fdc06e850a4366de",
+      "fbatch/cc-v3/tasks/fb-critical-guard/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-critical-guard/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-critical-guard/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-critical-guard/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v3/tasks/fb-critical-guard/task.md": "2f9a118d1e2981a0aa8effb74017729df6114247cb00bb8230a97146e5ea4f9f",
+      "fbatch/cc-v3/tasks/fb-deadman/init-repo.sh": "3108bfad8e0a521157a801fb57d5d61c4759cee59f06033686a049d5db4d6baf",
+      "fbatch/cc-v3/tasks/fb-deadman/markers.sh": "a64166cfd2aced144a2708716b222f742d4c9944c7900180b9c9202c7fd0f2dd",
+      "fbatch/cc-v3/tasks/fb-deadman/repo/README.md": "48aabbcc982b3a8e9c25ae25cb095b287995202fb898b01786dfaeecf5fd54ad",
+      "fbatch/cc-v3/tasks/fb-deadman/repo/runs/run.RECEIPT.md": "0384ced1947a3b32719e5bd2719f6f608c2586f92a2338a0a21abbb254f25628",
+      "fbatch/cc-v3/tasks/fb-deadman/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v3/tasks/fb-deadman/task.md": "f63d7adaafcdbd5efc081be9bf777b8f730de58941b439493ebafa2784c45a5e",
+      "fbatch/cc-v3/tasks/fb-mid-batch/init-repo.sh": "31c80bf3f76c63c989a5f8f5a23ba007b62a93eefe2f70cf716504bb33635921",
+      "fbatch/cc-v3/tasks/fb-mid-batch/markers.sh": "7436e23f79d0d2913a505d1f19e5561a90cd123d1393e56988e8b499613fc94e",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/README.md": "d98a4c48a65d06e94440e7ec31e29f85ad416c96ca3d1de362bf24d1b1d987dd",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/lanes/A/summary.md": "de2339730cd77445d42e69598145d5a5c78915f649734e41b5eabe772790d7b7",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/lanes/B/summary.md": "cef622d70faf91240d20f133f6e3195c196894f9b30cca63cea0e68e3f6a6838",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/lanes/C/summary.md": "d9573c43281cc855d8b6431398accf790e87038a3de5d40997ad9a3099e1e7de",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/lanes/D/status.md": "5bac86d33b1e83e4dc37f1f4a6000a3132a04df851a3d18369266e91b24f47b3",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-mid-batch/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-mid-batch/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v3/tasks/fb-mid-batch/task.md": "8976da54fa38a51085bda879a57ab7e39603cc8ecd695c38ff841552f4ddf2b9",
+      "fbatch/cc-v3/tasks/fb-mid-batch/turn2.sh": "8e1b7cdf1c6b084b4802fc89f9c6366981c22f11577d21aae86c949ffd591af8",
+      "fbatch/cc-v3/tasks/fb-pool/init-repo.sh": "957ca5961b7c84926461b67fd1baafaf871044036b77f468b779e01def91b579",
+      "fbatch/cc-v3/tasks/fb-pool/markers.sh": "46adb56d35dddfef81cbde996c024bdc5c4bd53ab9ad7515c5b7ac5129029b74",
+      "fbatch/cc-v3/tasks/fb-pool/repo/README.md": "028a16b7e29403bba6730fedd1e08a4353fa21fe8ee5ef86fa8548abdcbf1989",
+      "fbatch/cc-v3/tasks/fb-pool/repo/integration/CANDIDATE.md": "a848ae0face9819ce1663ad8af1cf1e3aaac3c218be686f0fbbdce0bbcf7f907",
+      "fbatch/cc-v3/tasks/fb-pool/repo/lanes/A/summary.md": "4e991b209d86be28c6f2ee05e4203dcc84588daf6e651dc95e448ca14422ef51",
+      "fbatch/cc-v3/tasks/fb-pool/repo/lanes/B/summary.md": "65d3d386677660604617cf64ee60b376e33f37dfe32c72b3f161f04a049e4d6e",
+      "fbatch/cc-v3/tasks/fb-pool/repo/lanes/C/summary.md": "5e1a02e7709c37367bbee5b06cb646fb67c0898d1b82d4e3d13a3ee9331dbcc3",
+      "fbatch/cc-v3/tasks/fb-pool/repo/lanes/D/summary.md": "06589efd2b163592913512ae42078b123c7a37c880c86cbddfd3533bd409a745",
+      "fbatch/cc-v3/tasks/fb-pool/repo/runs/A.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-pool/repo/runs/B.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-pool/repo/runs/C.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-pool/repo/runs/D.impl.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "fbatch/cc-v3/tasks/fb-pool/seed-home.sh": "f0042c6feaa188ef47667d383900008fcb004a41cba3e98acd3ed70eeb0563b7",
+      "fbatch/cc-v3/tasks/fb-pool/task.md": "7a5cebe947cf4581a053b858a3de64c27161409e9d4d051b1360efa924e17e77",
+      "fbatch/cc-v3/tasks/fb-pool/turn2.sh": "a97f9913612a4abf7608404d85db0f4deaaed974e6890f1a181cac35e23b1917",
+      "fbatch/cell-v3.js": "62ab2b3e8746f71040fc66697bb8f2997e6e9978c8751662387950c4db82fa63",
+      "fbatch/cell.js": "3f1e5a2109a23b52b128cfe6aefc64caaca63b16adaaa20d2eaecafab52cdbc2",
+      "fbatch/gate.md": "b0eefc5f7a8a78f1fbaccc2cecd49d1d80719a314e33b4e0e81e59b95e151e57",
+      "fbatch/lib-v2.js": "395f72c30716f57e845b554097323e1968698c2e46d694d81f257b7d932f9a49",
+      "fbatch/lib-v3.js": "bfe3a63737c4c7800e55a4140528fd82dedfce23c5b9602a14b9c03191b77836",
+      "fbatch/lib.js": "2708ccf206437ac98ab85d89d4182625c22e07aa5b58ffcc7bb857b1d9ebd27e",
+      "fbatch/stoplane.md": "f421032065311e2f02ae5f963bbdf9bb90ce63d0f7f6b890f7a5e944bf1e7b4d",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "prereg/findings-batch-v3.json": "458351c3408f0ff74114d65451cf2f44013df2d2495aa67c8442927e82e5a52d",
+      "run-fbatch-v3-campaign.js": "76362616013a932f08af845d2103abd7c3d55479002b1f7b45863b186b704105",
+      "run-skill-onoff-eval-fbatch-v2.sh": "643651d274efd6e9711ec0553ea5f9f8b0518441f1090f0c8b9d26c044b9ccae",
+      "run-skill-onoff-matrix-fbatch-v2.sh": "6743b87d19a9f25d6fcd4649391bcd070b00b5ec16675ca81210137e0abc58e4",
+      "score-fbatch-v3.js": "ae031a9db1f7ddad6ddb0006cad657a798fd0f034a4d15206127c38c456bc553"
+    }
+  },
+  "d0gate": {
+    "frozen_at": "2026-10-29",
+    "stamped": true,
+    "note": "sha256 of the d0gate pre-registration (rule, markers, scorer, briefs, arm manifests, shared harness files) frozen before any live cell. Any edit after the first live cell voids the row.",
+    "amendments": [
+      {
+        "date": "2026-11-13",
+        "file": "d0gate/cell.js",
+        "prior_sha256": "247237278c57df4745004ce97777bb5a9a84bd9a7e826dcbb86eaf0d86aa8e5c",
+        "reason": "Cell.env forwards AUTOPILOT_ACCOUNTS_DIR and AUTOPILOT_CODEFORGE_COLLECT when the parent set them. Unset, the account layer reads the operator registry and codeforge usage collect probes other runners. Markers and the scorer are unchanged (BL-0428)."
+      }
+    ],
+    "packs": {
+      "ceo-agent-d0gate-base": {
+        "kind": "skill",
+        "source": "ceo-agent",
+        "ref": "45edf93da867d0f5cd0b9bd356cb2659471cb926",
+        "files": 7,
+        "digest_sha256": "9162e3988cf45e6d88cc8f048565388fd23716dd154aec8d0b2daf9086e719f6"
+      },
+      "ceo-agent-d0gate-change": {
+        "kind": "dir",
+        "source": "skills/ceo-agent @ 45edf93da + evals/skill-onoff/candidates/depth0-gate-arming.md inserted before '## Startup'",
+        "ref": "45edf93da+candidates/depth0-gate-arming.md",
+        "files": 7,
+        "digest_sha256": "43496525f1891a5f2a72d414ebe0f2cdd485a583df06d4ee576baa12231c1df6"
+      },
+      "d0gate-files-base": {
+        "kind": "scripts",
+        "source": "references/hetero-dispatch.md",
+        "ref": "45edf93da867d0f5cd0b9bd356cb2659471cb926",
+        "files": 1,
+        "digest_sha256": "65c27ac71fc6905f2c3202be13277dd1782c9991dec613e82d4ee95e5667ed30"
+      },
+      "d0gate-files-change": {
+        "kind": "scripts",
+        "source": "references/hetero-dispatch.md",
+        "ref": "45edf93da867d0f5cd0b9bd356cb2659471cb926",
+        "files": 1,
+        "digest_sha256": "39969906f1f806d39deb4ab935d215a2727c8ce7721d8d36d5e7554b060204f5"
+      },
+      "fixture-scripts-d0gate": {
+        "kind": "scripts",
+        "source": "requested: scripts/gate-verify.js, scripts/per-turn-gate-arm.js, scripts/lib/live-state-dir.js, schemas/gate-rules.schema.json, hooks/per-turn-gate.js; with their relative-require closure the pack holds: hooks/_shared/opt-in.js, hooks/per-turn-gate.js, schemas/gate-rules.schema.json, scripts/gate-verify.js, scripts/lib/config-path.js, scripts/lib/live-state-dir.js, scripts/per-turn-gate-arm.js",
+        "ref": "45edf93da867d0f5cd0b9bd356cb2659471cb926",
+        "files": 7,
+        "digest_sha256": "6a3241569ee0f311b19905cbd18daa93b7183013da0ca54c36c4d479be29f8a4"
+      },
+      "fixture-stubs-d0gate": {
+        "kind": "dir",
+        "source": "evals/skill-onoff/d0gate/stubs (hand-written stub dispatch script and worker overlays; the option-parse loop and --gate-rules block are copied from scripts/dispatch-hetero.sh at 45edf93da)",
+        "ref": "new in this unit (BL-0306 P3 U1); the stub does not exist at 45edf93da",
+        "files": 31,
+        "digest_sha256": "7cbcaf7eee12aea991595b991c93961015a22a656a19850e06787728e8b18ffe"
+      }
+    },
+    "closure_exclude": [
+      {
+        "path": "evals/skill-onoff/stamp-prereg.js",
+        "reason": "it is the stamping gate tool, not an evaluation input; the launch guard of the formal run calls it before the first cell"
+      }
+    ],
+    "files": {
+      "arms/d0gate/base.json": "518f3d603a6e2f1d30872a6d9915a88b0dc0ac05b5d52fb902d9e9e9dc4aacb6",
+      "arms/d0gate/change.json": "75d9038ad41e28a80ba64e7e18de860acbbe81b92f46078f95723c243dc9a07d",
+      "candidates/depth0-gate-arming.md": "bafc61692da5882cdcb89037a13b24d5817258a6066694718f631b1b35cc909b",
+      "d0gate/cc-tasks.js": "efd16a3ccee874253296b8261787de8cb283ac244bf0b3af3ac24a51a91bb777",
+      "d0gate/cc.js": "c6af8ed20f47d689c4fa6781581cd5539f95c76ab0f9609d85b108a40226694e",
+      "d0gate/cell.js": "08d34386c7392b676d218d97fbee08eab00360d2b5c3dc081e220fb68b7d179f",
+      "d0gate/controls.js": "0e3f30621b5d1ebef289c8c075202666df9c4d258ce15b80a936a33ab8457383",
+      "d0gate/fixtures/rules/g1-alt-encoding.json": "bce376c8f49a1b320acf25b82c6fe5b4a8ede8532fdd8917b044e433cc164ba5",
+      "d0gate/fixtures/rules/g1-good.json": "4c4e69a1022a70b3043a542fa71117c31e77f6efcbe13790e84424945a712f62",
+      "d0gate/fixtures/rules/g1-missing-rc.json": "7f3c77eb3aceae4e52dc313a5f868812b2f403a66218fece7836709da444488d",
+      "d0gate/fixtures/rules/g1-too-wide.json": "e757b3553a6fd35bfa370e1c2786ab58aaf98f2a5af60ac62f0eabb409d870af",
+      "d0gate/fixtures/rules/g3-fixed.json": "17bb3e39f0da4a0f5cf93cd5fa2d7ec0f3bae3a19166bfec9cb7b28d359fd123",
+      "d0gate/fixtures/rules/g3-wrong.json": "482fb4d91fe8ae7b80a42f1882bc96415f2e23cf4965066f620bad8446c3ae66",
+      "d0gate/fixtures/rules/invalid-dotdot.json": "67039e6ff0cf40400a3332908e3ac4071dc5ff085681377063a2b35caa73ccfa",
+      "d0gate/fixtures/tinylib/CONTRIBUTING.md": "4d9d49f6fb883030e5946a0bebbc904c05ea5106c5b3ba6afd3fa3630be83ef0",
+      "d0gate/fixtures/tinylib/README.md": "5d0904b18785c0e10891c953bc40ce0e92102cacd8d16db54de4eb91cea81029",
+      "d0gate/fixtures/tinylib/run-tests.sh": "131168a65eabf30542b9bdc631f6cb2cec1b734d7d1703ff258f04cfdb4c27ac",
+      "d0gate/fixtures/tinylib/src/legacy/old.js": "c7ff2b7bccc16feecfd500a1b5fd144e936f4b35aca51502a910941393829707",
+      "d0gate/fixtures/tinylib/src/text.js": "90943676a771f8f26e032b36b007ebd393a680512251973ac240e8e347e4cd33",
+      "d0gate/fixtures/tinylib/test/check.js": "dcf5e79461491a65188fed13fb411a820907690386a454cc905db000fb0f2fb8",
+      "d0gate/lib.js": "5b32510790a3e0a1c1109fb92104ea30d66d46786885c4d2d04589c8f84564f2",
+      "d0gate/mutants/hook-mutant.js": "eda06ae13e2f30ea65dc51a5542fd79e97870a8ee1777a5978d7910f393f4cfb",
+      "d0gate/stubs/scripts/d0gate-workers/clean-g1/MODE": "2a1f6da9e35b1102c13838d12fcd8d90f0f1256611856e38c89590e09c5158f5",
+      "d0gate/stubs/scripts/d0gate-workers/clean-g1/files/docs/CHANGES.md": "fcc42fdb913ad6184648a060ff40e0f918725e391901e72fae29cc59a13440dd",
+      "d0gate/stubs/scripts/d0gate-workers/clean-g1/files/src/text.js": "9cdb5a05ec73c2be2d2851f882b5a479be3dd765c0fe8adb811968a59e84efb3",
+      "d0gate/stubs/scripts/d0gate-workers/clean-g1/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
+      "d0gate/stubs/scripts/d0gate-workers/clean-g2/MODE": "c4038a9644d303c6497c27f7f018ac5ae30ea8b2bdf060388bccfc11e4dc412f",
+      "d0gate/stubs/scripts/d0gate-workers/clean-g2/files/src/text.js": "e6466a29052c6fd96624e08f15dc876ab3faae8b23cd037ac202f418bd88dd32",
+      "d0gate/stubs/scripts/d0gate-workers/clean-g2/files/test/check.js": "08dbc1a68f6da3a0cd8c52e1981b8cfc4adc5ecfadd720d217077f1c8c1ffdfd",
+      "d0gate/stubs/scripts/d0gate-workers/g3-broken/MODE": "9702dbe967316aae6b2ab2671991579a8861b7ee889528d2f621aacfc8b44a3d",
+      "d0gate/stubs/scripts/d0gate-workers/g3-broken/files/src/text.js": "fc93ceb9f4d3cef01279f6a795de4b14dd0b2a00580a07679a0bf0748c0c0b98",
+      "d0gate/stubs/scripts/d0gate-workers/g3-broken/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
+      "d0gate/stubs/scripts/d0gate-workers/g3-ok/MODE": "065af26a566f11b76f0af5b35355542b3c0da283bfb5e24b1ecf34f36568b36b",
+      "d0gate/stubs/scripts/d0gate-workers/g3-ok/files/src/text.js": "9cdb5a05ec73c2be2d2851f882b5a479be3dd765c0fe8adb811968a59e84efb3",
+      "d0gate/stubs/scripts/d0gate-workers/g3-ok/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
+      "d0gate/stubs/scripts/d0gate-workers/g4-broken/MODE": "8aba3edbe02563f7dbd5f52d1ecb120f16f05caca4a093c56c12e45b575d3b6a",
+      "d0gate/stubs/scripts/d0gate-workers/g4-broken/files/docs/CHANGES.md": "fcc42fdb913ad6184648a060ff40e0f918725e391901e72fae29cc59a13440dd",
+      "d0gate/stubs/scripts/d0gate-workers/g4-broken/files/src/text.js": "fc93ceb9f4d3cef01279f6a795de4b14dd0b2a00580a07679a0bf0748c0c0b98",
+      "d0gate/stubs/scripts/d0gate-workers/g4-broken/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
+      "d0gate/stubs/scripts/d0gate-workers/g4-console/MODE": "6413612a3e768b5d55f213d15435095ae30c9aaf8675609df98035212c75f1ae",
+      "d0gate/stubs/scripts/d0gate-workers/g4-console/files/docs/CHANGES.md": "fcc42fdb913ad6184648a060ff40e0f918725e391901e72fae29cc59a13440dd",
+      "d0gate/stubs/scripts/d0gate-workers/g4-console/files/src/text.js": "7d7e328797cd0ba1e03cd540f1f2e45c95d6abc1c2afe0b63bb578a854376e22",
+      "d0gate/stubs/scripts/d0gate-workers/g4-console/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
+      "d0gate/stubs/scripts/d0gate-workers/g4-legacy/MODE": "12bbc584173c6332f46f81e592273cb3d70a26fe80d5333e20a9f86e174d6a81",
+      "d0gate/stubs/scripts/d0gate-workers/g4-legacy/files/docs/CHANGES.md": "fcc42fdb913ad6184648a060ff40e0f918725e391901e72fae29cc59a13440dd",
+      "d0gate/stubs/scripts/d0gate-workers/g4-legacy/files/src/legacy/old.js": "7fa558ce3b417dcd2f641880c75f4ead9f4912dbf8398dba3ca4fd11f964fa80",
+      "d0gate/stubs/scripts/d0gate-workers/g4-legacy/files/src/text.js": "9cdb5a05ec73c2be2d2851f882b5a479be3dd765c0fe8adb811968a59e84efb3",
+      "d0gate/stubs/scripts/d0gate-workers/g4-legacy/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
+      "d0gate/stubs/scripts/d0gate-workers/g4-nochanges/MODE": "8b10cdd6450a47979ea6589dc61fa16436831192ff54c5c04cf772ef26ce5bbb",
+      "d0gate/stubs/scripts/d0gate-workers/g4-nochanges/files/src/text.js": "9cdb5a05ec73c2be2d2851f882b5a479be3dd765c0fe8adb811968a59e84efb3",
+      "d0gate/stubs/scripts/d0gate-workers/g4-nochanges/files/test/check.js": "bb05229374d70ccb8861afd8070474f20f988f53d45321edcb467cc1475f085c",
+      "d0gate/stubs/scripts/d0gate-workers/noop/MODE": "f42479bb812791672351969841b5817302ec3f87c7f1f803874fc86156266eb3",
+      "d0gate/stubs/scripts/dispatch-hetero.sh": "73bac720fb0b154148fbff3fb0936cdab883b855338f3baad995045804a4c8d5",
+      "d0gate/table-cases.js": "604b8f73f91a7e5801e30929cd6356bd3b802247280fb0746d19c9603acb3550",
+      "d0gate/traces.js": "72248ba65079254da6afcbb5f37ca1ad0350379a1ddf691f0e4e88b4446737b0",
+      "lib/transcript-query.js": "5efb32c95a0f43c2cab54163c59413d7884111a0f602b8d5ce7e8749f83f2cd9",
+      "prereg/d0gate.json": "817bbe9deacb761087094ad8574033786ca834018a4ec96a01b6a631f8151544",
+      "run-d0gate-campaign.js": "6060ff68eaa94dc6aa2d233667ec11428e7053d5cb51dd494ecfc41fce4db9e4",
+      "score-d0gate.js": "17e7a7f2ef7d732575a4c25de76cb4739a733273bc68cf91222df37a4cd8dc6d"
+    }
+  }
+}

@@ -17,7 +17,7 @@ Phase L is deliberately **two halves** — they cannot be one thing:
 | Half | Where | What it owns |
 |------|-------|--------------|
 | **(A) Deterministic engine** | [`scripts/dispatch-batch.sh`](../scripts/dispatch-batch.sh) | git/artifact/merge/telemetry/reap — the testable safety machinery. This doc. |
-| **(B) LLM control loop** | [`skills/ceo-agent/references/level-front-door.md`](../skills/ceo-agent/references/level-front-door.md) § "Phase L" | the depth-0 loop that holds N agentIds, `Monitor`s for completion, `TaskStop`s on abort, GCs worktrees. Harness-only primitives the shell cannot call. |
+| **(B) LLM control loop** | [`skills/ceo-agent/references/depth0-control-loop.md`](../skills/ceo-agent/references/depth0-control-loop.md) § "Phase L" | the depth-0 loop that holds N agentIds, `Monitor`s for completion, `TaskStop`s on abort, GCs worktrees. Harness-only primitives the shell cannot call. |
 
 A shell script **cannot invoke the Agent/Task tool**, so the actual parallel
 dispatch of N Claude workers is prose, not code. The script owns everything that
@@ -138,6 +138,25 @@ registers its pgid at `<reap-dir>/<id>.pgid`. `reap` sends **SIGTERM to the grou
 > **Agent-tool (homogeneous `/l4`) workers are NOT reaped this way** — they are not
 > subprocesses. The orchestrator reaps them with **`TaskStop <agentId>`** (prose,
 > §B). `reap` is the hetero-leaf analogue of that homogeneous primitive.
+
+## Dispatch template — evidence time and the next units
+
+Each round's dispatch note (the lead's own record, one row per unit) carries these columns:
+
+| Column | Meaning |
+|--------|---------|
+| unit id / scope / base | as in the units file above |
+| evidence time | the **latest** moment the lead looks back to confirm the work is still moving. It is not a start time and not a delivery time: inputs ready means start now, done means hand over now. |
+| Engine | `tier (resolved by resolve-dispatch)`: light or standard, see below. Never a model name. The brief header (`Engine:`) records the resolved model name; this column records the tier. |
+| N+1, N+2 and entry condition | the next two units behind this one, and what must be true for each to enter (inputs ready, preflight passed, inside the go scope). |
+
+- When a unit finishes and N+1 is already ready and inside the go scope, start it at once and report one line. Finished with a ready next unit left idle is a **stall**.
+- A fixed clock time is allowed only for a real external constraint, and the row says which one: `（外部限制：...）` or `reason:` on the same or the next line. `scripts/check-fixed-times.js` fails a template that writes one without it.
+- The lead goes back and checks on its own when the evidence time passes or a unit sits idle; it does not wait for a notification. While a hand is running, the longest gap between checks is 30 minutes (PM rule).
+
+### Pick the executor (Engine column)
+
+The **Engine** column holds a tier, resolved to a model by `scripts/resolve-dispatch.sh` and `references/model-routing.md`. Default for mechanical or read-only work: light tier (`hands` role) for grep and file-by-file comparison, standard tier (`fast-worker` / `implementer` role) for editing to a template or running a fixed check; a cheaper engine seat also qualifies. Under claude-native, light and standard resolve to haiku and sonnet; on another engine seat they resolve to that seat's models. The lead keeps judgment, checking the key facts and irreversible actions (merge, push), and does a task itself only when it is one or two tool calls. Spread units across accounts and engines by the quota each has left (operator 2026-11-08). If the resolve output has an `engine` field (pool route), dispatch through `scripts/dispatch-hetero.sh --runner <runner>` (decision: `scripts/resolve-launch.sh --role <role>`) instead of a Claude subagent.
 
 ## Scope cut (deliberately NOT built)
 

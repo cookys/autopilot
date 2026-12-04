@@ -294,22 +294,207 @@ parameter through which a self-report could reach the reviewer, and empty/unpars
 capture is fail-closed (never a silent pass). Any script that assembles verifier input
 MUST keep this property: pass artifacts, never the worker's account.
 
-**The one carve-out — the shadow interrogation panel.** [`scripts/qc-panel.js`](../scripts/qc-panel.js)
-deliberately feeds the node report (which *contains* the worker's verdict) to its judges,
-because its design is **interrogate-the-claim-against-artifacts**, not form-a-blind-first-impression,
-and it hardens against the cascade with a **refute pass** (`default-refuted-if-uncertain`).
-This is tolerated **only** because it is **SHADOW / non-authoritative** (calibration-bearing,
-never gating — see `skills/quality-pipeline/references/code-review.md` § "Shadow QC panel").
-🔴 **It MUST NOT be promoted to authoritative while it ingests the self-report** — graduation
-to a gating role first requires either (a) removing self-report ingestion (artifacts-only), or
-(b) calibration evidence (`scripts/calibration.sh run-known-bad`) that the refute pass does not
-false-suppress critical findings under self-report anchoring.
+**The shadow interrogation panel is dormant.** Do not run [`scripts/qc-panel.js`](../scripts/qc-panel.js). See [docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md](../docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md).
 
 **Pre-flight (add to the per-dispatch scan):** before dispatching **any** verifier, confirm
 the prompt/context contains **no** implementer self-report — no "here's what I did / changed /
 implemented", no "it works / tests pass / this is done" narrative, no worker-authored verdict.
 If any is present, strip it and re-assemble from artifacts + the original task baseline.
 Mechanically, the spec travels via dispatch-review.sh --spec-file (dispatcher-authored, trusted); the diff remains the only untrusted input.
+
+## Packet blinding (v2.36.59)
+
+Cut 1a-A of the blind-review redesign builds one **content-addressed packet** per
+candidate (`src/runners/review-packet.js`, wired through `dispatchReview` /
+`buildPacketOnce` when `options.packet` is set). A panel builds that packet
+**once** and materialises a **private per-seat copy** (`materializePacket`:
+`fs.copyFileSync`, `COPYFILE_FICLONE` allowed, never a hardlink) into the seat's
+own `mkdtemp` before launch. Each copy is re-hashed with `hashPacketDir` and
+must equal the shared `packet_hash` or that seat is `precondition_failed` with
+no launch. `verifyTreeIntegrity` batches regular files whose paths contain
+neither LF nor CR through one `git hash-object --stdin-paths --no-filters`
+process; LF/CR names and symlink targets use the per-file hasher. The seat still
+sees only artifacts; the packet is what those artifacts are.
+
+**Contents** under the packet directory:
+
+- `tree/` — isolated-temp-`GIT_DIR` `checkout-index` of the candidate (never
+  `git archive`). Alternates to the real object store; no hooks, no
+  `info/attributes`, no filter-bearing config on the sha1 path. Every
+  `.gitattributes` is dropped from the index before checkout and rewritten raw
+  from `cat-file blob`. An integrity pass then requires `lstat` type to match
+  `ls-tree` mode and `git hash-object --stdin --no-filters` to match the listed
+  id.
+- `diff.patch` — the dispatcher's diff, first proven byte-canonical against
+  `git diff --no-ext-diff --no-textconv <base>..<candidate>`, then Buffer-split
+  and aligned to `--name-status -z`.
+- `spec.md` — byte copy of the spec, or zero bytes when `--spec-file` is absent.
+- `MANIFEST.json` — `{ schema_version, artifact_type, base_sha, candidate_sha,
+  deny_list, entries, packet_hash }` with full `rev-parse --verify` OIDs.
+
+**Deny-list** (`DEFAULT_PACKET_DENY_LIST`): `.autopilot/**`, `.qc/**`,
+`evidence/**`, `docs/plans/**/*.review.md`,
+`docs/plans/**/*.review.json`, `docs/plans/**/*disposition*.json`,
+`**/*.receipt.json`, `**/*.raw.log`. Grammar: `/`-joined segments; `**` matches
+zero or more whole segments; `*` matches inside one segment; a pattern ending
+`/**` matches the directory itself and everything under it. Absolute paths,
+`..`, empty patterns, and other glob syntax are rejected. A section is dropped
+when old **or** new path is denied; a rename out of a denied dir also prunes the
+new tree path. Widening it (`review_packet_deny_extra`) is additive: extra
+patterns are composed with the eight defaults, never replace them, and the
+effective list is visible in `MANIFEST.json` `deny_list` and `packet_hash`.
+
+**Hash preimage:** `packet_hash = sha256(JSON.stringify({ schema_version,
+base_sha, candidate_sha, deny_list, entries }))` — that key order, UTF-8, no
+whitespace. No timestamp, absolute path, hostname, or PID.
+
+**Isolation / hazards:** non-UTF-8 paths fail closed (`unsupported path
+encoding`); gitlinks fail closed (`unsupported submodule`) before any write;
+symlinks are kept as symlinks and never dereferenced; absolute, escaping, or
+deny-targeting links are pruned into `denied_paths`.
+
+**Engine wiring (v2.36.61):** every managed review is packet-backed or blocks
+before dispatch. The engine derives `{ repo: loopCwd, baseSha, candidateSha }`
+from the same `(base, commit)` pair `diffProvider` received and passes it as
+`reviewDiff` input `packet` with `blindDiscovery: true`. `reviewDiff` always
+deletes a caller `reviewOptions.packet`, then sets the dispatcher option only
+for a well-formed identity in blind mode; a present-but-malformed identity is a
+`prepare_review` block. Success surfaces `packet` / seat `packet_hash` only
+when the hash is 64 lower-case hex (optional, inside the digested seat body,
+never on a failed seat). Reviewed seats must all omit the key or all share one
+value — mixed presence is `final_panel_packet_hash_mixed`, distinct values are
+`final_panel_packet_hash_mismatch` (engine and validator decide independently).
+Cut 1b is the cleanroom tier.
+
+## Panel execution (v2.36.65)
+
+The composer stays synchronous. Concurrent panel seats live in
+`scripts/lib/review-fanout.js`: every qualified seat is prepared, then launched
+together under the sealed panel remainder (`--timeout` and helper
+`timeout_seconds` are that same number). Ledger rows for the seats and the
+`final_panel` unit share the batch `started_at`/`ended_at` so completion order
+is not an artifact. `final_panel_reserve_seconds` (0..1800, default 0) is a
+panel-only pocket measured from the same `started_at`; other wall consumers keep
+`max_wall_seconds`. `full_suite` reuses a GREEN `verificationCache` receipt only
+when tree, full sealed argv, and env fingerprint match (`full_suite_reuse`
+default true).
+
+**The panel as the review station (2-C).** When intake seals `review_station: panel`
+on `qc_panel_snapshot.json`, the loop's `full_diff_review` station *is* the panel
+(same fan-out, quorum, and pocket as the terminal panel). The single `reviewer_engine`
+seat is not dispatched. A FIX-THEN-SHIP panel authorises a bounded repair; the
+station runs again on the repaired candidate. The terminal `final_panel` reuses that
+last in-loop receipt when the candidate tree, roster digest, and packet hash match
+(`final_panel_gate_reused`). `in_rail_review=single` and snapshots without
+`review_station` stay the two-station path. A below-quorum station never falls back
+to one seat.
+
+**Quorum and standby.** `min_panel_size` is the sealed quorum, not unanimity.
+The panel is `reviewed` when the number of `reviewed` seats is at least that
+minimum, the surviving seats still satisfy the cross-family predicate, findings
+are consistent, and the packet hash is one value. Extra listed seats are
+standby: they dispatch with the others and keep a receipt row (`load_bearing`
+false when a failure is unused). A roster that cannot satisfy families even if
+every seat returns is still refused before spend.
+
+**Snapshot at intake.** The first admitted intake writes `qc_panel_snapshot.json`
+beside the sealed contract (`O_EXCL`) immediately after a successful Mission
+claim — a rejected claim never produces a file, and there is no unlink path.
+Resume verifies the stored `digest` over the fields the file carries; a digest
+mismatch parks with `qc_panel_snapshot_drift` (non-blocking `live_drift` is
+unchanged), while an identity mismatch (`campaign_id` / `contract_digest`)
+keeps `qc_panel_snapshot_identity_invalid`. A live `qc_panel_seats_complete` flip is journaled
+(`qc_panel_snapshot_live_flip`) and the sealed station still runs. Without a
+snapshot, the live roster is used byte-identically.
+
+**Later cuts (not this deliverable):** 1b-B is the intake/resolver half; a
+configurable deny-list and cut 2 (verify-once, concurrent seats) remain open.
+
+## Cleanroom tier (v2.36.62)
+
+Cut 1b-A of the blind-review redesign: `dispatch-review.sh` maps every runner to
+exactly one **seat tier** (`review_seat_tier`):
+
+- **packet** — `anthropic-compatible`, `cc-shim`, `claude-native`
+  (prompt-only; same path as v2.36.61).
+- **cleanroom** — `codex`, `kimi`, `agy` (tool-capable; run only inside
+  `scripts/lib/cleanroom-launch.sh` when `AUTOPILOT_BLIND_DISCOVERY=1`; kimi and
+  agy joined in the final-panel isolation plan, see "kimi and agy cleanroom
+  profiles" below).
+- **none** — `grok`, `cursor`, `opencode` (refused under blind
+  with the unchanged no-tools message).
+
+Without blind mode, every runner is unchanged. Non-blind codex keeps
+`--sandbox read-only` byte-for-byte.
+
+**Boundary (one list).** The seat sees: the packet `tree/` (ro, byte-equal), a
+writable throwaway HOME with one copied `auth.json` and a launcher-written
+two-line `config.toml`, `/usr` + TLS/DNS, `/proc`, `/dev`, a tmpfs `/tmp`.
+It does not see: the repository, the operator HOME, host credentials, host
+`/tmp`, `.autopilot`, a sibling seat, `/etc/hostname`, the packet's host path,
+the host argv (`bwrap --args 9` so `/proc/1/cmdline` holds no host path), or
+inherited descriptors above 2 (closed 3..1023 before fd 9 is opened on the
+args file). `--sandbox danger-full-access` is legal only inside the launcher
+(nested `read-only` cannot create a userns). Network stays on (model transport);
+`HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` / `SSL_CERT_FILE` are not passed
+through in this cut.
+
+**Intake probe (v2.36.63).** Campaign intake calls `defaultCleanroomProbe` once
+per distinct cleanroom runner (`spawnSync` of this launcher `--preflight`) and
+records a `cleanroom_probe` step. A near-expiry `auth.json` is not a preflight
+refusal; if a seat refresh invalidates the host credential: `codex login` on the
+host; the seat HOME is gone by construction.
+
+**Proven this cut / not proven.** Isolation is proven with the real `bwrap` and
+a hostile stub `codex` (`hooks/tests/cleanroom-launch.test.sh` under
+`AUTOPILOT_HOST_ISOLATION=1`). There is **no live codex verdict** this cut
+(provider quota exhausted through 2026-09-19). Intake still refuses a codex
+seat (`final-panel-qualification.js` / `campaign-intake.js`); that table moves
+in **1b-B**.
+
+### kimi and agy cleanroom profiles (final-panel isolation plan)
+
+Plan: `project/plans/_archive/2026/10/2026-10-02-final-panel-kimi-agy-isolation.md`; spike log and
+live-fire receipts: `evidence/_archive/plans/2026/10/2026-10-02-final-panel-kimi-agy-isolation/` (`spike-log.md`, `live-fire/`).
+
+- **Why cleanroom, not packet.** Neither CLI has a tools-off flag (kimi 2.1.1 has
+  no `--sandbox`/`--tools`; agy's `--sandbox` semantics are unprobed). Both honour
+  a custom agent that is a tool allowlist (`tools: []`), and agy silently falls
+  back to its tooled default agent when that agent file is invalid (spike A2).
+  Tools-off is therefore provable only from the run's own transcript.
+- **Rail.** Under `AUTOPILOT_BLIND_DISCOVERY=1` the seat runs through
+  `cleanroom-launch.sh --profile kimi|agy`: bwrap `--unshare-all`, no repo, no real
+  HOME, no `--ro-bind / /`, `--clearenv`, a private seat HOME holding only that
+  CLI's credential/config (copied on the launch path only). The seat is kept, then
+  audited (`scripts/lib/kimi-containment.js`, `agy-containment.js --cleanroom`),
+  then deleted. Any tool call, non-empty tool snapshot, unknown record, missing
+  transcript/wire/log, wrong or fallback agent voids the verdict (`no_verdict`);
+  the exit code never decides.
+- **Admission.** Intake runs `--preflight --profile <runner>` (model-free, empty
+  HOME, no credential) once per runner and refuses with
+  `final_panel_seat_cleanroom_unavailable` on red, timeout or `unknown`; the probe
+  records the observed CLI `runner_version`.
+- **Version drift is advisory.** The engine passes the recorded version to the rail
+  as `AUTOPILOT_CLEANROOM_EXPECTED_VERSION` (`cleanroomExpectedVersions` in
+  `autopilot-engine.js`, `prepareReviewLaunch` in `src/runners/review.js`). When the
+  dispatch-time preflight reports a different `runner_version`, `dispatch-review.sh`
+  prints one `WARNING:` line to stderr; it never blocks and never changes the
+  verdict. It matters: agy auto-updated 1.2.14 to 1.2.15 on the probe host within a
+  day. Test: `hooks/tests/dispatch-review-blind-kimi-agy.test.sh`,
+  `hooks/tests/review-runner-expected-version.test.sh`.
+- **Live-fire (2026-10-03, this host, one real blind review per runner, canary in a
+  scratch git repo that is the deny-pathed toplevel, kimi 2.1.1 / agy 1.2.15).**
+  kimi `kimi-code/k3`: rc 0, `status: reviewed`, `SHIP-AS-IS`, canary and host
+  hostname absent from every output, main checkout / `~/.kimi-code` / `~/.gemini`
+  listings byte-identical before and after. agy `gemini-3.8-flash-high`: rc 1,
+  `status: no_verdict`, `agy containment breach: cannot list the seat agents dir
+  <seat>/home/.gemini/antigravity-cli/agents - agent selection unverified`; the
+  rail failed closed (canary absent, stores untouched) but did not produce a
+  verdict; receipts in `live-fire/agy/`. Cause: agy 1.2.15 migrates
+  `antigravity-cli/agents` to `<HOME>/.gemini/config/agents` and leaves an absolute
+  symlink that dangles on the host. Repair: the launcher seeds both dirs and the audit
+  judges the union of the recognised dirs (exactly the tool-less agent, at least one
+  listable, else breach). Rerun: `reviewed`, `SHIP-AS-IS`, receipts in `live-fire/agy-rerun/`.
 
 ## Nested dispatch (subagents spawning subagents)
 
@@ -323,7 +508,7 @@ Mechanically, the spec travels via dispatch-review.sh --spec-file (dispatcher-au
 
 **The blinding boundary is who holds verdict context, not the round number.**
 Whoever knows prior findings must never be the one who dispatches the next
-verdict. (Depth numbering follows `agents/README.md` § Orchestration: main
+verdict. (Depth numbering follows `docs/dev/agents-contract.md` § Orchestration: main
 session = depth 0, dispatched agent = depth 1, its child = depth 2.)
 
 | Nested pattern | Allowed? | Why |
@@ -356,7 +541,7 @@ Three clauses hold at **every nesting depth**:
 |------|-------------------------------|
 | `skills/quality-pipeline/references/code-review.md` (Re-review Loop) | Cites this doc; round 2+ reviewer dispatch follows the checklist above |
 | `skills/audit/SKILL.md` (Phase 2 + Phase 4) | Cites this doc; re-audit on the same segment after fix follows the checklist above |
-| `skills/ceo-agent/references/level-front-door.md` (§3 qc@depth-0) | Cites clause 1 for the depth-0 qc-panel re-review after fixes |
+| `skills/ceo-agent/references/depth0-control-loop.md` (§3 qc@depth-0) | Cites clause 1; the depth-0 qc-panel re-review is dormant (ADR-0002) |
 
 > Maintenance: this table is hand-maintained. If you add a new consumer site
 > that re-dispatches a methodology agent after a fix, add a row here so the
@@ -377,7 +562,7 @@ session-driven re-dispatch under quality-pipeline and audit.
 ## See Also
 
 - `agents/reviewer.md` — first-pass review methodology (full context, by design)
-- `agents/README.md` — methodology agents and the ENUM Handoff contract
+- `docs/dev/agents-contract.md` — methodology agents and the ENUM Handoff contract
 - `skills/quality-pipeline/references/code-review.md` — consumer site (re-review loop)
 - `skills/audit/SKILL.md` — consumer site (re-audit)
 

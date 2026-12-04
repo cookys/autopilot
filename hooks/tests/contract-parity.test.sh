@@ -3,6 +3,10 @@
 
 # Pin config path so resolver evaluates the template config deterministically.
 export REVIEW_LOOP_CONFIG_OVERRIDE="$REPO_ROOT/project-config-template/review-loop-config.md"
+# The resolver's `auto` knobs read ~/.autopilot/topology.json by default — host state.
+# Pin it to a path that never exists so every resolve below sees the same (absent)
+# topology on every machine; cases that need a topology pass their own.
+export AUTOPILOT_TOPOLOGY_FILE="$TEST_TMP/no-such-topology.json"
 
 # Create the validator script
 cat <<'JS' > "$TEST_TMP/validate-parity.js"
@@ -108,7 +112,7 @@ DENSITY_HIGH_STORE="$TEST_TMP/contract-density-high-scorecard"
 mkdir -p "$DENSITY_HIGH_STORE"
 RECIMPL_HIGH_JSON="$DENSITY_HIGH_STORE/rec.json"
 cat > "$RECIMPL_HIGH_JSON" <<'JSON'
-{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"ph","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0.0,"usd_per_mtok_output":0.0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"ph","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0.0,"usd_per_mtok_output":0.0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 JSON
 ENGINE_SCORECARD_DIR="$DENSITY_HIGH_STORE" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$RECIMPL_HIGH_JSON" > /dev/null
 DENSITY_HIGH_OUT="$(ENGINE_SCORECARD_DIR="$DENSITY_HIGH_STORE" "$REPO_ROOT/scripts/resolve-review-loop.sh" --scale-by-capability --diff-lines 0 --protected-path 0 --oracle-available 1 --security-surface 0)"
@@ -127,7 +131,7 @@ assert_contains "$VALIDATE_DENSITY_HIGH" "parity-ok" "conservative density valid
 
 # Case C: reviewer_runner enum parity for direct Anthropic-compatible reviewer.
 AC_CFG="$TEST_TMP/review-loop-anthropic-compatible.md"
-printf -- '- reviewer_runner: anthropic-compatible\n- reviewer_engine: MiniMax-M3\n' > "$AC_CFG"
+printf -- '- override: reviewer | until 2099-01-01 | test fixture seat\n- reviewer_runner: anthropic-compatible\n- reviewer_engine: MiniMax-M3\n- reviewer_effort: low\n' > "$AC_CFG"
 AC_ERR="$TEST_TMP/review-loop-anthropic-compatible.stderr"
 AC_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$AC_CFG" "$REPO_ROOT/scripts/resolve-review-loop.sh" 2>"$AC_ERR")"
 EXIT_AC=$?
@@ -162,17 +166,19 @@ EXIT_VALIDATE_AC=$?
 assert_eq "$EXIT_VALIDATE_AC" "0" "JS-side validator accepts anthropic-compatible reviewer_runner"
 assert_contains "$VALIDATE_AC" "parity-ok" "anthropic-compatible validation returns parity-ok"
 
-# Case C2: qoderclicn reviewer/implementer runner enum parity.
-QODER_CFG="$TEST_TMP/review-loop-qoderclicn.md"
-printf -- '- reviewer_runner: qoderclicn\n- reviewer_engine: Qwen3.8-Max-Preview\n- implementer_runner: qoderclicn\n- implementer_engine: Qwen3.8-Max-Preview\n' > "$QODER_CFG"
-QODER_ERR="$TEST_TMP/review-loop-qoderclicn.stderr"
-QODER_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$QODER_CFG" "$REPO_ROOT/scripts/resolve-review-loop.sh" 2>"$QODER_ERR")"
-EXIT_QODER=$?
-assert_eq "$EXIT_QODER" "0" "resolve-review-loop exits 0 with qoderclicn runners"
-QODER_RUNNERS="$(node -e 'const fs = require("fs"); const obj = JSON.parse(fs.readFileSync(0, "utf8")); console.log(`${obj.reviewer_runner}/${obj.implementer_runner}`);' <<< "$QODER_OUT")"
-assert_eq "$QODER_RUNNERS" "qoderclicn/qoderclicn" "shell preserves qoderclicn reviewer and implementer runners"
+# Case C3: kimi reviewer runner + kimi QC seat enum parity. The JS validator gates
+# qc_panel_seats[].runner on the reviewer_runner enum, so shell, schema, and JS must
+# agree that `kimi` (a first-class dispatch-review.sh transport) is admissible.
+KIMI_CFG="$TEST_TMP/review-loop-kimi.md"
+printf -- '- override: reviewer | until 2099-01-01 | test fixture seat\n- reviewer_runner: kimi\n- reviewer_engine: kimi-code/k3\n- override: qc_panel | until 2099-01-01 | test fixture seat\n- qc_panel: kimi-code/k3\n- qc_panel_runners: kimi\n- qc_panel_efforts: high\n- qc_panel_endpoints: @none\n- reviewer_effort: low\n' > "$KIMI_CFG"
+KIMI_ERR="$TEST_TMP/review-loop-kimi.stderr"
+KIMI_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$KIMI_CFG" "$REPO_ROOT/scripts/resolve-review-loop.sh" 2>"$KIMI_ERR")"
+EXIT_KIMI=$?
+assert_eq "$EXIT_KIMI" "0" "resolve-review-loop exits 0 with a kimi reviewer runner"
+KIMI_SHAPE="$(node -e 'const fs = require("fs"); const obj = JSON.parse(fs.readFileSync(0, "utf8")); console.log(`${obj.reviewer_runner}/${obj.qc_panel_seats_complete}/${(obj.qc_panel_seats[0] || {}).runner}`);' <<< "$KIMI_OUT")"
+assert_eq "$KIMI_SHAPE" "kimi/true/kimi" "shell admits kimi as reviewer runner and as QC seat runner"
 
-QODER_JS_RUNNERS="$(REVIEW_LOOP_CONFIG_OVERRIDE="$QODER_CFG" node -e '
+KIMI_JS_RUNNER="$(REVIEW_LOOP_CONFIG_OVERRIDE="$KIMI_CFG" node -e '
 const { resolveReviewLoopJson } = require("./src/engine/resolve-review-loop.js");
 const resolved = resolveReviewLoopJson([]);
 if (resolved.error || resolved.parseError || resolved.status !== 0) {
@@ -184,16 +190,16 @@ if (resolved.error || resolved.parseError || resolved.status !== 0) {
   }));
   process.exit(1);
 }
-console.log(`${resolved.result.reviewer_runner}/${resolved.result.implementer_runner}`);
+console.log(resolved.result.qc_panel_seats[0].runner);
 ')"
-EXIT_QODER_JS=$?
-assert_eq "$EXIT_QODER_JS" "0" "JS module resolves qoderclicn runners without error"
-assert_eq "$QODER_JS_RUNNERS" "$QODER_RUNNERS" "JS module preserves same qoderclicn runners as shell"
+EXIT_KIMI_JS=$?
+assert_eq "$EXIT_KIMI_JS" "0" "JS module resolves a kimi QC seat without error"
+assert_eq "$KIMI_JS_RUNNER" "kimi" "JS module preserves the kimi QC seat runner"
 
-VALIDATE_QODER="$(node "$TEST_TMP/validate-parity.js" "$REPO_ROOT" "false" <<< "$QODER_OUT")"
-EXIT_VALIDATE_QODER=$?
-assert_eq "$EXIT_VALIDATE_QODER" "0" "JS-side validator accepts qoderclicn runners"
-assert_contains "$VALIDATE_QODER" "parity-ok" "qoderclicn validation returns parity-ok"
+VALIDATE_KIMI="$(node "$TEST_TMP/validate-parity.js" "$REPO_ROOT" "false" <<< "$KIMI_OUT")"
+EXIT_VALIDATE_KIMI=$?
+assert_eq "$EXIT_VALIDATE_KIMI" "0" "JS-side validator accepts a kimi QC seat"
+assert_contains "$VALIDATE_KIMI" "parity-ok" "kimi validation returns parity-ok"
 
 
 # Case D: Negative check - unknown key added

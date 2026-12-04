@@ -6,6 +6,7 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('mcp-health', module);
 
 const fs = require('fs');
 const os = require('os');
@@ -13,6 +14,8 @@ const path = require('path');
 const { isEnabled } = require('./_shared/opt-in');
 
 if (!isEnabled('mcp-health')) process.exit(0);
+
+const { gateHint } = require('./lib/gate-hint.js');
 
 const CACHE_FILE = path.join(os.homedir(), '.claude', 'mcp-health-cache.json');
 const BASE_BACKOFF_MS = 30000; // 30 seconds
@@ -62,10 +65,11 @@ try {
   if (mode === 'pre') {
     if (!entry.healthy && Date.now() < entry.nextRetry) {
       const waitSec = Math.ceil((entry.nextRetry - Date.now()) / 1000);
-      process.stderr.write(
+      const text =
         `MCP server '${server}' is unhealthy (${entry.failures} failures). ` +
-        `Retry in ${waitSec}s. Last error: ${entry.lastError || 'unknown'}\n`
-      );
+        `Retry in ${waitSec}s. Last error: ${entry.lastError || 'unknown'}\n` +
+        gateHint(`等 ${waitSec} 秒後重試，或先檢查該 MCP server 是否正常啟動`, 'hooks/README.md');
+      process.stderr.write(text);
       process.exit(2);
     }
     // Past retry window or healthy — clear and allow
@@ -84,10 +88,16 @@ try {
       entry.lastError = output.slice(0, 200);
       cache[server] = entry;
       writeCache(cache);
-      process.stderr.write(
+      const text =
         `MCP server '${server}' marked unhealthy (failure #${entry.failures}). ` +
-        `Backoff: ${Math.round(backoff / 1000)}s.\n`
-      );
+        `Backoff: ${Math.round(backoff / 1000)}s.\n`;
+      process.stderr.write(text);
+      process.stdout.write(`${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PostToolUseFailure',
+          additionalContext: text.replace(/\n$/, ''),
+        },
+      })}\n`);
     }
   }
 

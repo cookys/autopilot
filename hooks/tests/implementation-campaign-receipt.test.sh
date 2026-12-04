@@ -92,7 +92,7 @@ const sameDatabaseSecretChange = createVerificationRequest({
   verifyCmd: 'node test.js',
   env: {
     ...env,
-    DATABASE_URL: 'postgres://fixture-user:credential-a@example.invalid/db',
+    DATABASE_URL: 'postgres://fixture-user:<email>/db',
   },
   envAllowlist: ['NODE_ENV', 'DATABASE_URL', 'CI'],
 });
@@ -101,7 +101,7 @@ const changedDatabaseSecret = createVerificationRequest({
   verifyCmd: 'node test.js',
   env: {
     ...env,
-    DATABASE_URL: 'postgres://fixture-user:credential-b@example.invalid/db',
+    DATABASE_URL: 'postgres://fixture-user:<email>/db',
   },
   envAllowlist: ['NODE_ENV', 'DATABASE_URL', 'CI'],
 });
@@ -142,7 +142,7 @@ const secretValueFingerprint = (value) => createVerificationRequest({
   envAllowlist: ['CI', 'EXECUTION_HINT'],
 }).env_fingerprint;
 for (const [left, right] of [
-  ['https://token-a@example.invalid/path', 'https://token-b@example.invalid/path'],
+  ['https://<email>/path', 'https://<email>/path'],
   [
     'https://example.invalid/path?access_token=token-a',
     'https://example.invalid/path?access_token=token-b',
@@ -164,8 +164,8 @@ for (const [left, right] of [
     'https://example.invalid/path#access_token=token-b',
   ],
   [
-    'jdbc:postgresql://fixture-user:credential-a@example.invalid/db',
-    'jdbc:postgresql://fixture-user:credential-b@example.invalid/db',
+    'jdbc:postgresql://fixture-user:<email>/db',
+    'jdbc:postgresql://fixture-user:<email>/db',
   ],
   [
     'host=example.invalid user=fixture password=credential-a',
@@ -647,6 +647,7 @@ const composition = runCampaignComposition({ promptBytes: 0, maxRepairGeneration
   minPanelSize: 1,
 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit, the default no longer admits without a repository
   preEffectAdmit({ wouldCreateWorktree }) {
     compositionPreEffects += 1;
     compositionWorktreeProjection.push(wouldCreateWorktree === true);
@@ -742,6 +743,7 @@ const dispositionConflict = runCampaignComposition({ promptBytes: 0, maxRepairGe
   minPanelSize: 1,
 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit, the default no longer admits without a repository
   implement: () => ({ committed: true, tree_sha: TREE_A }),
   scopeCheck: () => ({ passed: true }),
   verify: () => ({ passed: true, receipt_digest: '6'.repeat(64) }),
@@ -782,6 +784,7 @@ const evidenceConflict = runCampaignComposition({ promptBytes: 0, maxRepairGener
   minPanelSize: 1,
 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit, the default no longer admits without a repository
   implement: () => ({ committed: true, tree_sha: TREE_A }),
   scopeCheck: () => ({ passed: true }),
   verify: () => ({ passed: true, receipt_digest: '8'.repeat(64) }),
@@ -815,6 +818,7 @@ const missingRetentionEvidence = runCampaignComposition({ promptBytes: 0, maxRep
   minPanelSize: 1,
 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit, the default no longer admits without a repository
   implement: () => ({ committed: true, tree_sha: TREE_A }),
   scopeCheck: () => ({ passed: true }),
   verify: () => ({ passed: true, receipt_digest: 'a'.repeat(64) }),
@@ -849,6 +853,7 @@ const incomplete = runCampaignComposition({ promptBytes: 0, maxRepairGenerations
   minPanelSize: 1,
 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit, the default no longer admits without a repository
   implement() {
     incompleteMutations += 1;
     return { committed: true, tree_sha: TREE_A };
@@ -879,6 +884,7 @@ const vertical = runCampaignComposition({ promptBytes: 0, maxRepairGenerations: 
   minPanelSize: 1,
 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit, the default no longer admits without a repository
   preEffectAdmit({ wouldCreateWorktree }) {
     verticalPreEffects += 1;
     verticalWorktreeProjection.push(wouldCreateWorktree === true);
@@ -947,6 +953,282 @@ console.log('one_bounded_repair=true');
 console.log('mechanical_adjudication=true');
 console.log('missing_disposition_blocks=true');
 console.log('vertical_first=true');
+
+const { validateFinalPanelReceipt } = require(path.join(root, 'src', 'engine', 'campaign-composition'));
+const v1Seat = {
+  schema_version: 1,
+  artifact_type: 'implementation_campaign_final_panel_seat',
+  seat_index: 1,
+  runner: 'fixture', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
+  status: 'reviewed', verdict: 'SHIP-AS-IS', review_digest: 'f'.repeat(64), reason: null,
+};
+v1Seat.receipt_digest = canonicalDigest(v1Seat);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1, final_panel_seat_receipts: [v1Seat],
+}, 1).passed, true);
+console.log('v1_seat_without_raw_log=true');
+
+// RED at base 0e3ea3cc (plan §1.3, R5/R6): the composition seat validation rejected any
+// `raw_log` key (observed: "failed seat raw_log is digested; empty raw_log rejected:
+// 'failed_seat_raw_log_digest=true' not found"), and the schema rejected it too
+// ("schema accepts optional seat raw_log: expected exit 0, got 2"). The unknown-key
+// cases below are preservation guards (green at base).
+const failedBody = {
+  schema_version: 1,
+  artifact_type: 'implementation_campaign_final_panel_seat',
+  seat_index: 1,
+  runner: 'fixture', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
+  status: 'no_verdict', verdict: null, review_digest: null,
+  reason: 'final_panel_seat_no_verdict',
+  raw_log: '/tmp/rejected.log',
+};
+const failedSeat = { ...failedBody, receipt_digest: canonicalDigest(failedBody) };
+const failedMeta = validateFinalPanelReceipt({
+  reviewed: false, verdict: null, findings: '[]', review_digest: null,
+  sealed_min_panel_size: 1, final_panel_count: 0, final_panel_seat_receipts: [failedSeat],
+}, 1);
+assert.notStrictEqual(failedMeta.reason, 'final_panel_metadata_incomplete');
+assert.notStrictEqual(failedMeta.reason, 'final_panel_receipt_digest_mismatch');
+const tamperedBody = { ...failedBody, raw_log: '/tmp/tampered.log' };
+assert.notStrictEqual(canonicalDigest(tamperedBody), failedSeat.receipt_digest);
+const tamperedSeat = { ...failedSeat, raw_log: '/tmp/tampered.log' };
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: false, verdict: null, findings: '[]', review_digest: null,
+  sealed_min_panel_size: 1, final_panel_count: 0, final_panel_seat_receipts: [tamperedSeat],
+}, 1).reason, 'final_panel_receipt_digest_mismatch');
+fs.writeFileSync(path.join(temp, 'seat-with-raw-log.json'), `${JSON.stringify({
+  ...composition,
+  final_panel_seat_receipts: [failedSeat],
+}, null, 2)}\n`);
+const emptyRaw = { ...failedBody, raw_log: '' };
+emptyRaw.receipt_digest = canonicalDigest(emptyRaw);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: false, verdict: null, findings: '[]', review_digest: null,
+  sealed_min_panel_size: 1, final_panel_count: 0, final_panel_seat_receipts: [emptyRaw],
+}, 1).reason, 'final_panel_metadata_incomplete');
+fs.writeFileSync(path.join(temp, 'seat-empty-raw-log.json'), `${JSON.stringify({
+  ...composition,
+  final_panel_seat_receipts: [emptyRaw],
+}, null, 2)}\n`);
+console.log('failed_seat_raw_log_digest=true');
+
+const extraBody = {
+  schema_version: 1,
+  artifact_type: 'implementation_campaign_final_panel_seat',
+  seat_index: 1,
+  runner: 'fixture', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
+  status: 'reviewed', verdict: 'SHIP-AS-IS', review_digest: 'f'.repeat(64), reason: null,
+  unexpected: 'nope',
+};
+const extraSeat = { ...extraBody, receipt_digest: canonicalDigest(extraBody) };
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1, final_panel_seat_receipts: [extraSeat],
+}, 1).reason, 'final_panel_metadata_incomplete');
+fs.writeFileSync(path.join(temp, 'seat-extra-key.json'), `${JSON.stringify({
+  ...composition,
+  final_panel_seat_receipts: [extraSeat],
+}, null, 2)}\n`);
+console.log('unknown_key_rejected=true');
+
+// RED at base bee8da3d: validateFinalPanelReceipt reason=final_panel_metadata_incomplete
+// (unknown-key guard) for a reviewed seat carrying packet_hash; schema validate
+// of a receipt with that seat exited 1 ("$ must match exactly one oneOf branch; matched 0").
+const HASH_B = 'b'.repeat(64);
+const HASH_C = 'c'.repeat(64);
+const hashedBody = {
+  schema_version: 1,
+  artifact_type: 'implementation_campaign_final_panel_seat',
+  seat_index: 1,
+  runner: 'fixture', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
+  status: 'reviewed', verdict: 'SHIP-AS-IS', review_digest: 'f'.repeat(64), reason: null,
+  packet_hash: HASH_B,
+};
+const hashedSeat = { ...hashedBody, receipt_digest: canonicalDigest(hashedBody) };
+assert.strictEqual(canonicalDigest((({ receipt_digest, ...body }) => body)(hashedSeat)), hashedSeat.receipt_digest);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1, final_panel_seat_receipts: [hashedSeat],
+}, 1).passed, true);
+fs.writeFileSync(path.join(temp, 'seat-with-packet-hash.json'), `${JSON.stringify({
+  ...composition,
+  final_panel_seat_receipts: [hashedSeat],
+}, null, 2)}\n`);
+const upperBody = { ...hashedBody, packet_hash: 'B'.repeat(64) };
+upperBody.receipt_digest = canonicalDigest(upperBody);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1, final_panel_seat_receipts: [upperBody],
+}, 1).reason, 'final_panel_metadata_incomplete');
+const shortBody = { ...hashedBody, packet_hash: 'b'.repeat(63) };
+shortBody.receipt_digest = canonicalDigest(shortBody);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1, final_panel_seat_receipts: [shortBody],
+}, 1).reason, 'final_panel_metadata_incomplete');
+const failedHashBody = {
+  schema_version: 1,
+  artifact_type: 'implementation_campaign_final_panel_seat',
+  seat_index: 1,
+  runner: 'fixture', model: 'fixture-reviewer', effort: 'high', endpoint: null, family: 'fixture',
+  status: 'no_verdict', verdict: null, review_digest: null,
+  reason: 'final_panel_seat_no_verdict',
+  packet_hash: HASH_B,
+};
+const failedHashSeat = { ...failedHashBody, receipt_digest: canonicalDigest(failedHashBody) };
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: false, verdict: null, findings: '[]', review_digest: null,
+  sealed_min_panel_size: 1, final_panel_count: 0, final_panel_seat_receipts: [failedHashSeat],
+}, 1).reason, 'final_panel_metadata_incomplete');
+const seatB = {
+  schema_version: 1,
+  artifact_type: 'implementation_campaign_final_panel_seat',
+  seat_index: 2,
+  runner: 'fixture', model: 'fixture-reviewer-b', effort: 'high', endpoint: null, family: 'fixture',
+  status: 'reviewed', verdict: 'SHIP-AS-IS', review_digest: 'f'.repeat(64), reason: null,
+  packet_hash: HASH_C,
+};
+seatB.receipt_digest = canonicalDigest(seatB);
+const hashedA = { ...hashedBody, packet_hash: HASH_B };
+hashedA.receipt_digest = canonicalDigest(hashedA);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 2, final_panel_count: 2, final_panel_seat_receipts: [hashedA, seatB],
+}, 2).reason, 'final_panel_packet_hash_mismatch');
+const mixedB = {
+  schema_version: 1,
+  artifact_type: 'implementation_campaign_final_panel_seat',
+  seat_index: 2,
+  runner: 'fixture', model: 'fixture-reviewer-b', effort: 'high', endpoint: null, family: 'fixture',
+  status: 'reviewed', verdict: 'SHIP-AS-IS', review_digest: 'f'.repeat(64), reason: null,
+};
+mixedB.receipt_digest = canonicalDigest(mixedB);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 2, final_panel_count: 2, final_panel_seat_receipts: [hashedA, mixedB],
+}, 2).reason, 'final_panel_packet_hash_mixed');
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1, final_panel_seat_receipts: [v1Seat],
+}, 1).passed, true);
+const tamperedHash = { ...hashedSeat, packet_hash: HASH_C };
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1, final_panel_seat_receipts: [tamperedHash],
+}, 1).reason, 'final_panel_receipt_digest_mismatch');
+const zzBody = { ...hashedBody, packet_hash: 'zz' };
+zzBody.receipt_digest = canonicalDigest(zzBody);
+fs.writeFileSync(path.join(temp, 'seat-packet-hash-zz.json'), `${JSON.stringify({
+  ...composition,
+  final_panel_seat_receipts: [{ ...zzBody }],
+}, null, 2)}\n`);
+console.log('packet_hash_validator=true');
+
+// RED at base 83e3ac9c: quorum flag / load_bearing / legacy unanimity / failed-row packet ignore.
+function quorumSeat(index, overrides = {}) {
+  const body = {
+    schema_version: 1,
+    artifact_type: 'implementation_campaign_final_panel_seat',
+    seat_index: index,
+    runner: `runner-${index}`,
+    model: `model-${index}`,
+    effort: 'high',
+    endpoint: null,
+    family: `family-${index}`,
+    status: 'reviewed',
+    verdict: 'SHIP-AS-IS',
+    review_digest: String(index).repeat(64).slice(0, 64),
+    reason: null,
+    load_bearing: true,
+    ...overrides,
+  };
+  return { ...body, receipt_digest: canonicalDigest(body) };
+}
+const qSeats = [quorumSeat(1, { family: 'anthropic' }), quorumSeat(2, { family: 'openai' }),
+  quorumSeat(3, { family: 'zhipu' }), quorumSeat(4, {
+    family: 'minimax',
+    status: 'transport_failed',
+    verdict: null,
+    review_digest: null,
+    reason: 'final_panel_seat_transport_failed',
+    load_bearing: false,
+  })];
+const qOk = validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 3, final_panel_count: 3, final_panel_seat_receipts: qSeats,
+  final_panel_quorum_met: true, sealed_required_review_families: 2, implementer_family: 'xai',
+}, 3);
+assert.strictEqual(qOk.passed, true, qOk.reason);
+const qMismatch = validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 3, final_panel_count: 3, final_panel_seat_receipts: qSeats,
+  final_panel_quorum_met: false, sealed_required_review_families: 2, implementer_family: 'xai',
+}, 3);
+assert.strictEqual(qMismatch.reason, 'final_panel_quorum_flag_mismatch');
+const qBearing = qSeats.map((s, i) => {
+  if (i !== 3) return s;
+  const body = { ...s };
+  delete body.receipt_digest;
+  body.load_bearing = true;
+  return { ...body, receipt_digest: canonicalDigest(body) };
+});
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 3, final_panel_count: 3, final_panel_seat_receipts: qBearing,
+  final_panel_quorum_met: true, sealed_required_review_families: 2, implementer_family: 'xai',
+}, 3).reason, 'final_panel_metadata_incomplete');
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: false, verdict: null, findings: '[]', review_digest: null,
+  sealed_min_panel_size: 1, final_panel_count: 0, final_panel_seat_receipts: [failedSeat],
+}, 1).reason, 'final_panel_seat_no_verdict');
+const failedNoHash = quorumSeat(4, {
+  family: 'minimax',
+  status: 'transport_failed',
+  verdict: null,
+  review_digest: null,
+  reason: 'final_panel_seat_transport_failed',
+  load_bearing: false,
+});
+const hashedReviewed = { ...hashedBody, family: 'anthropic', load_bearing: true, model: 'claude-x' };
+hashedReviewed.receipt_digest = canonicalDigest(hashedReviewed);
+const hashedReviewedB = {
+  ...hashedBody,
+  seat_index: 2,
+  family: 'openai',
+  load_bearing: true,
+  model: 'gpt-x',
+  runner: 'runner-b',
+};
+hashedReviewedB.receipt_digest = canonicalDigest(hashedReviewedB);
+assert.strictEqual(validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 2, final_panel_count: 2,
+  final_panel_seat_receipts: [hashedReviewed, hashedReviewedB, failedNoHash],
+  final_panel_quorum_met: true, sealed_required_review_families: 2, implementer_family: 'xai',
+}, 2).passed, true);
+console.log('quorum_receipt_validator=true');
+
+// RED at 3641cbef: diversity threshold must key off REVIEWED rows, not all seat receipts
+// (including transport-failed rows), matching the engine's terminalPanelCrossFamilySatisfied
+// predicate (seats.length > 1 over the reviewed subset).
+const reviewedOnlySeat = quorumSeat(1, { family: 'anthropic', load_bearing: true });
+const failedOnlySeat = quorumSeat(2, {
+  family: 'openai',
+  status: 'transport_failed',
+  verdict: null,
+  review_digest: null,
+  reason: 'final_panel_seat_transport_failed',
+  load_bearing: false,
+});
+const reviewedRowsDiversity = validateFinalPanelReceipt({
+  reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]', review_digest: 'e'.repeat(64),
+  sealed_min_panel_size: 1, final_panel_count: 1,
+  final_panel_seat_receipts: [reviewedOnlySeat, failedOnlySeat],
+  final_panel_quorum_met: true, sealed_required_review_families: 1, implementer_family: 'xai',
+}, 1);
+assert.strictEqual(reviewedRowsDiversity.passed, true, reviewedRowsDiversity.reason);
+console.log('reviewed_rows_diversity_threshold=true');
 NODE
 )"
 assert_exit_code "$?" "0" "campaign receipt and composition tests execute"
@@ -960,6 +1242,18 @@ assert_contains "$OUT" "missing_disposition_blocks=true" \
   "missing disposition fails closed before repair"
 assert_contains "$OUT" "vertical_first=true" \
   "failed vertical evidence repairs before broad review"
+assert_contains "$OUT" "v1_seat_without_raw_log=true" \
+  "v1 seat without raw_log still validates (preservation)"
+assert_contains "$OUT" "failed_seat_raw_log_digest=true" \
+  "failed seat raw_log is digested; empty raw_log rejected"
+assert_contains "$OUT" "unknown_key_rejected=true" \
+  "unrelated extra key is rejected by composition validation"
+assert_contains "$OUT" "packet_hash_validator=true" \
+  "packet_hash validator and digest rules"
+assert_contains "$OUT" "quorum_receipt_validator=true" \
+  "quorum flag re-derive, load_bearing, legacy unanimity, failed-row packet ignore"
+assert_contains "$OUT" "reviewed_rows_diversity_threshold=true" \
+  "diversity threshold keys off reviewed rows, not all seat receipts"
 
 node "$REPO_ROOT/scripts/validate-json-schema.js" \
   --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
@@ -973,5 +1267,50 @@ node "$REPO_ROOT/scripts/validate-json-schema.js" \
   --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
   --document "$TEST_TMP/invalid-terminal.json" >/dev/null 2>&1
 assert_exit_code "$?" "1" "terminal schema rejects a finding without evidence and authority"
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/seat-with-raw-log.json" >/dev/null
+assert_exit_code "$?" "0" "schema accepts optional seat raw_log"
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/seat-empty-raw-log.json" >/dev/null 2>&1
+assert_exit_code "$?" "1" "schema rejects empty raw_log"
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/seat-extra-key.json" >/dev/null 2>&1
+assert_exit_code "$?" "1" "schema rejects an unrelated extra seat key (preservation)"
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/seat-with-packet-hash.json" >/dev/null
+assert_exit_code "$?" "0" "schema accepts optional seat packet_hash (RED at base bee8da3d: exit 1 oneOf matched 0)"
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/seat-packet-hash-zz.json" >/dev/null 2>&1
+assert_exit_code "$?" "1" "schema rejects non-hex packet_hash"
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/seat-extra-key.json" >/dev/null 2>&1
+assert_exit_code "$?" "1" "seat-extra-key.json stays rejected (preservation)"
+
+node - "$TEST_TMP" "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" "$TEST_TMP/terminal.json" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [temp, schema, terminalPath] = process.argv.slice(2);
+const terminal = JSON.parse(fs.readFileSync(terminalPath, 'utf8'));
+terminal.budget_source = 'pocket';
+terminal.seat_timeout_seconds = 300;
+terminal.reused_from = 'campaign_verification';
+fs.writeFileSync(path.join(temp, 'terminal-optional.json'), `${JSON.stringify(terminal)}\n`);
+terminal.budget_source = 'nope';
+fs.writeFileSync(path.join(temp, 'terminal-unknown-budget.json'), `${JSON.stringify(terminal)}\n`);
+NODE
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/terminal-optional.json" >/dev/null
+assert_exit_code "$?" "0" "schema admits optional final_panel and full_suite reuse fields"
+node "$REPO_ROOT/scripts/validate-json-schema.js" \
+  --schema "$REPO_ROOT/schemas/implementation-campaign-receipt.schema.json" \
+  --document "$TEST_TMP/terminal-unknown-budget.json" >/dev/null 2>&1
+assert_exit_code "$?" "1" "schema rejects unknown budget_source"
 
 finalize_test

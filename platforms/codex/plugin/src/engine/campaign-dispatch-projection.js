@@ -107,7 +107,8 @@ function generationForStage(stage) {
 
 function expectedBranch({ campaignBranch, base, generation }) {
   if (generation === 0) return campaignBranch;
-  return `${campaignBranch}-repair-r${generation + 1}-${base.slice(0, 7)}`;
+  const short = base ? String(base).slice(0, 7) : 'base';
+  return `${campaignBranch}-repair-r${generation + 1}-${short}`;
 }
 
 function normalizeCampaignAuthority(contract) {
@@ -244,8 +245,26 @@ function normalizeCampaignAuthority(contract) {
     'strict_dispatch.budget.max_wall_seconds',
     1,
   );
-  if (maxWallSeconds < 10 || maxWallSeconds > 3600) {
-    throw new TypeError('strict_dispatch.budget.max_wall_seconds must be in 10..3600');
+  // Upstream cap: implementation-campaign-contract.schema.json max_wall_seconds <= 7200, and the budget must equal it (below).
+  if (maxWallSeconds < 10 || maxWallSeconds > 7200) {
+    throw new TypeError('strict_dispatch.budget.max_wall_seconds must be in 10..7200');
+  }
+  let finalPanelReserveSeconds = 0;
+  if (Object.prototype.hasOwnProperty.call(contract, 'final_panel_reserve_seconds')) {
+    finalPanelReserveSeconds = requireInteger(
+      contract.final_panel_reserve_seconds,
+      'campaign final_panel_reserve_seconds',
+    );
+    if (finalPanelReserveSeconds > 1800) {
+      throw new TypeError('campaign final_panel_reserve_seconds must be in 0..1800');
+    }
+  }
+  let fullSuiteReuse = true;
+  if (Object.prototype.hasOwnProperty.call(contract, 'full_suite_reuse')) {
+    if (typeof contract.full_suite_reuse !== 'boolean') {
+      throw new TypeError('campaign full_suite_reuse must be a boolean');
+    }
+    fullSuiteReuse = contract.full_suite_reuse;
   }
   requireInteger(budget.max_output_bytes, 'strict_dispatch.budget.max_output_bytes', 1);
   requireInteger(budget.max_tool_calls, 'strict_dispatch.budget.max_tool_calls', 1);
@@ -324,6 +343,8 @@ function normalizeCampaignAuthority(contract) {
     verificationCommands,
     maxChangedFiles,
     maxWallSeconds,
+    finalPanelReserveSeconds,
+    fullSuiteReuse,
     maxEngineAttempts,
     maxDiffLines: Math.max(1, Math.min(ratioLimit, additiveLimit)),
   };
@@ -577,6 +598,7 @@ module.exports = {
   buildMissionZeroDiffReceipt,
   canonicalDigest,
   deriveCampaignDispatchUnit,
+  expectedBranch,
   generationForStage,
   hasCampaignDispatchAuthority,
   normalizeCampaignAuthority,

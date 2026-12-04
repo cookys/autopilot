@@ -1,0 +1,88 @@
+{
+  "grok-cli": {
+    "key": "grok",
+    "runner": "grok",
+    "model": "grok-4.7",
+    "max_parallel": 3
+  },
+  "grok-cli(alias 2)": {
+    "key": "grok",
+    "runner": "grok",
+    "model": "grok-4.7",
+    "max_parallel": 3
+  },
+  "glm": {
+    "key": "glm",
+    "runner": "cc-shim",
+    "endpoint": "glm",
+    "model": "glm-5.3",
+    "family": "zhipu",
+    "max_parallel": 2
+  },
+  "agy": {
+    "key": "agy",
+    "runner": "agy",
+    "model": "gemini-4-hydrogen-low",
+    "max_parallel": 2
+  },
+  "agy(alias 2)": {
+    "key": "agy",
+    "runner": "agy",
+    "model": "gemini-4-hydrogen-low",
+    "max_parallel": 2
+  },
+  "agyneon": {
+    "key": "agyneon",
+    "runner": "agy",
+    "model": "gemini-4-neon-high",
+    "max_parallel": 2,
+    "verified_at": "2026-11-22T10:15:00+08:00",
+    "verified_by": "agy --output-format stream-json --model gemini-4-neon-high -p='...' init.model = gemini-4-neon-high (live call 2026-11-22, conversation b99bab9b-91c6-41d9-899d-1a5a589df5d7)"
+  },
+  "agyneon-medium": {
+    "key": "agyneon-medium",
+    "runner": "agy",
+    "model": "gemini-4-neon-medium",
+    "max_parallel": 2
+  },
+  "agyclaude": {
+    "key": "agyclaude",
+    "runner": "agy",
+    "model": "claude-opus-5-5-medium",
+    "max_parallel": 2,
+    "verified_at": "2026-11-12T12:05:00+08:00",
+    "verified_by": "agy -p --output-format stream-json init.model = claude-opus-5-5-medium (live call 2026-11-12, conversation 076ce0da-9ac0-4ea4-ab9e-0d3aaaabf434)"
+  },
+  "agyclaude(alias 2)": {
+    "key": "agyclaude",
+    "runner": "agy",
+    "model": "claude-opus-5-5-medium",
+    "max_parallel": 2,
+    "verified_at": "2026-11-12T12:05:00+08:00",
+    "verified_by": "agy -p --output-format stream-json init.model = claude-opus-5-5-medium (live call 2026-11-12, conversation 076ce0da-9ac0-4ea4-ab9e-0d3aaaabf434)"
+  },
+  "kimi": {
+    "key": "kimi",
+    "runner": "kimi",
+    "model": "kimi-code/kimi-for-coding",
+    "max_parallel": 2
+  },
+  "minimax": {
+    "key": "minimax",
+    "runner": "cc-shim",
+    "endpoint": "minimax",
+    "model": "MiniMax-M3.1-Flash",
+    "max_parallel": 2
+  },
+  "minimax-m4": {
+    "key": "minimax-m4",
+    "runner": "cc-shim",
+    "endpoint": "minimax",
+    "model": "MiniMax-M4",
+    "family": "minimax",
+    "cloud_cn": true,
+    "max_parallel": 1,
+    "verified_at": "2026-12-04",
+    "verified_by": "minimal /v1/messages ping on the fleet minimax endpoint, model MiniMax-M4: http 200, response model field MiniMax-M4 (Fleet-Task 01M8YJDK11Q7MBKZXEA8XFJ334)"
+  }
+}

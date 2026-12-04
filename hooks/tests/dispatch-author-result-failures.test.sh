@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # hooks/tests/dispatch-author-result-failures.test.sh
 # Unit 2c.ii verification oracle: strict failure-outcome provenance matrix
+# Exit table: 0 authored, 1 empty_output, 2 precondition_failed, 3 runner_failed,
+# 4 containment_breach, 5 truncated.
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-author.sh"
@@ -26,6 +29,8 @@ validate_json_result() {
   local raw_log_null="$6"
   local error_substr="$7"
 
+  local json_line
+  json_line="$(printf '%s\n' "$out" | grep '^{' | tail -n1)"
   PY_OUT="$(python3 -c "
 import sys, json
 
@@ -104,16 +109,17 @@ if expected_error_substr != \"null\":
 else:
     check_val(\"error\", None)
 
-# Verify forbidden values are absent from the entire raw JSON string
-raw_json = sys.argv[1]
+# Forbidden-substring scan covers full captured stdout+stderr (argv[8]), not
+# only the last JSON object line. Shape checks above parse json_line.
+raw_scan = sys.argv[8]
 for val in forbidden_values:
-    if val and val in raw_json:
+    if val and val in raw_scan:
         errors.append(f\"Forbidden value {chr(39)}{val}{chr(39)} found in result JSON\")
 
 if errors:
     print(\"; \".join(errors))
     sys.exit(1)
-" "$out" "$status" "$endpoint" "$path" "$forbidden" "$raw_log_null" "$error_substr" 2>&1)"
+  " "$json_line" "$status" "$endpoint" "$path" "$forbidden" "$raw_log_null" "$error_substr" "$out" 2>&1)"
   assert_eq "0" "$?" "JSON validation failed: $PY_OUT"
 }
 
@@ -124,6 +130,8 @@ cleanup_env() {
   unset AUTOPILOT_ENDPOINT_READY_FAIL_EP_TOKEN
   unset AUTOPILOT_ENDPOINT_READY_EMPTY_EP_URL
   unset AUTOPILOT_ENDPOINT_READY_EMPTY_EP_TOKEN
+  unset AUTOPILOT_ENDPOINT_READY_TRUNC_EP_URL
+  unset AUTOPILOT_ENDPOINT_READY_TRUNC_EP_TOKEN
   unset ANTHROPIC_BASE_URL
   unset ANTHROPIC_AUTH_TOKEN
   unset ANTHROPIC_COMPATIBLE_BASE_URL
@@ -148,12 +156,16 @@ mkdir -p "$CASE1_DIR/.claude"
 EXPECTED_PATH1="$CASE1_DIR/.claude/review-loop-config.md"
 
 cat <<EOF > "$EXPECTED_PATH1"
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: cc-shim
 - verification_author_effort: high
 - verification_author_endpoint: UNREADY_FAIL_EP
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
+- implementer_runner: codex
+- implementer_effort: high
 EOF
 
 # Fake runner that shouldn't be executed
@@ -194,12 +206,16 @@ mkdir -p "$CASE2_DIR/.claude"
 EXPECTED_PATH2="$CASE2_DIR/.claude/review-loop-config.md"
 
 cat <<EOF > "$EXPECTED_PATH2"
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: cc-shim
 - verification_author_effort: high
 - verification_author_endpoint: READY_FAIL_EP
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
+- implementer_runner: codex
+- implementer_effort: high
 EOF
 
 # Fake runner that starts then exits 17
@@ -243,12 +259,16 @@ mkdir -p "$CASE3_DIR/.claude"
 EXPECTED_PATH3="$CASE3_DIR/.claude/review-loop-config.md"
 
 cat <<EOF > "$EXPECTED_PATH3"
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: cc-shim
 - verification_author_effort: high
 - verification_author_endpoint: READY_EMPTY_EP
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
+- implementer_runner: codex
+- implementer_effort: high
 EOF
 
 # Fake runner that exits 0 with no output
@@ -276,6 +296,42 @@ ABS_EXPECTED_PATH3="$(cd "$CASE3_DIR" && pwd)/.claude/review-loop-config.md"
 
 # Assert endpoint URL and token fixture values are absent from the JSON result
 validate_json_result "$OUT" "empty_output" "READY_EMPTY_EP" "$ABS_EXPECTED_PATH3" "$EP_URL_FIXTURE3,$EP_TOKEN_FIXTURE3" "false" "no non-whitespace output from runner"
+
+# --- Case 4: truncated (exit 5) — non-empty output without the AUTHOR/END frame ---
+cleanup_env
+EP_URL_FIXTURE4="https://api.ready-trunc-fixture.org/v1"
+EP_TOKEN_FIXTURE4="endpoint-token-secret-fixture-trunc"
+export AUTOPILOT_ENDPOINT_READY_TRUNC_EP_URL="$EP_URL_FIXTURE4"
+export AUTOPILOT_ENDPOINT_READY_TRUNC_EP_TOKEN="$EP_TOKEN_FIXTURE4"
+CASE4_DIR="$TEST_TMP/case4"
+mkdir -p "$CASE4_DIR/.claude"
+EXPECTED_PATH4="$CASE4_DIR/.claude/review-loop-config.md"
+cat <<EOF > "$EXPECTED_PATH4"
+- override: verification_author | until 2099-01-01 | test fixture seat
+- verification_author_present: true
+- verification_author_engine: glm-5.2
+- verification_author_runner: cc-shim
+- verification_author_effort: high
+- verification_author_endpoint: READY_TRUNC_EP
+- override: implementer | until 2099-01-01 | test fixture seat
+- implementer_engine: gpt-5.3-codex-spark
+- implementer_runner: codex
+- implementer_effort: high
+EOF
+FAKE_RUNNER4="$TEST_TMP/fake-runner-4"
+cat <<'EOF' > "$FAKE_RUNNER4"
+#!/usr/bin/env bash
+touch "$SENTINEL"
+echo "started" >> "$RUN_COUNT_FILE"
+printf '%s' 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx['
+exit 0
+EOF
+chmod +x "$FAKE_RUNNER4"
+rm -f "$SENTINEL" "$RUN_COUNT_FILE"
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --strict-roster --repo-root "$CASE4_DIR" --prompt-file "$PROMPT" --bin "$FAKE_RUNNER4" 2>&1)"; EXIT=$?
+assert_eq "5" "$EXIT" "Case 4: exit code 5"
+ABS_EXPECTED_PATH4="$(cd "$CASE4_DIR" && pwd)/.claude/review-loop-config.md"
+validate_json_result "$OUT" "truncated" "READY_TRUNC_EP" "$ABS_EXPECTED_PATH4" "$EP_URL_FIXTURE4,$EP_TOKEN_FIXTURE4" "false" "frame_missing"
 
 cleanup_env
 finalize_test

@@ -1,17 +1,24 @@
 #!/usr/bin/env node
 /**
- * cost-tracker — Stop
- * Logs per-session token usage + estimated cost to ~/.claude/metrics/costs.jsonl.
- * Opt-out: set AUTOPILOT_COST_TRACKER=false (or autopilot.costTracker=false in
- * settings.json, injected as that env var).
+ * cost-tracker — Stop (default-on since v2.35.15; opt-in before)
+ * Logs per-session token usage + estimated cost to $AUTOPILOT_COSTS_FILE, else <CLAUDE_CONFIG_DIR or ~/.claude>/metrics/costs.jsonl.
+ * Opt-out: set the env var AUTOPILOT_COST_TRACKER=false (settings.json `env` block works; there is no
+ * `autopilot.costTracker` setting).
  *
  * The Stop hook fires once per assistant turn, but the 2.1.186 Stop payload has
  * NO usage field — so usage is summed from the transcript (`transcript_path` in
  * the payload). Because the transcript is cumulative and Stop fires per turn, a
- * per-session cursor (~/.claude/metrics/.cursors/<session>.json) tracks how many
+ * per-session cursor (<CLAUDE_CONFIG_DIR or ~/.claude>/metrics/.cursors/<session>.json) tracks how many
  * assistant turns were already logged, and only NEW turns are appended each Stop.
  * Summing every row in costs.jsonl then yields the true session cost with no
- * double-count. See cost-tracker-lib.js for the aggregation.
+ * double-count. See cost-tracker-lib.js for the aggregation. One API response spans several
+ * transcript lines, so turns are deduped by (message.id, requestId) first (a pre-dedup cursor
+ * larger than the deduped count re-baselines: a one-time minor undercount, never a double-count).
+ *
+ * Subagents: their turns are NOT in the main transcript; Claude Code writes them to
+ * <transcript minus .jsonl>/subagents/agent-<id>.jsonl. Each Stop also reads those files (per-agent
+ * cursor in cursor.agents) and appends rows with `sidechain:true` + `agent_id`; every row (main or sidechain) carries `account`
+ * (scripts/lib/account-alias.js hash, never the email or uuid); rows written before it have none. scripts/cost-digest.js reads the flag (--by agent).
  *
  * Fail-open: any error → exit 0, write nothing (a metrics hook must never block).
  */
@@ -19,17 +26,77 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
+const { configPath, metricsDirOf, costsFileOf } = require('../scripts/lib/config-path.js');
+const { claudeAccount } = require('../scripts/lib/account-alias.js');
+const { fromEnv: attributionFromEnv, memberFor, seatTaskFor } = require('../scripts/lib/event-attribution.js');
 const path = require('path');
-const { isEnabled } = require('./_shared/opt-in');
+// default-on since v2.35.15 (was opt-in); opt out with AUTOPILOT_COST_TRACKER=false.
 
-if (!isEnabled('cost-tracker')) process.exit(0);
-
-const { parseAssistantTurns, aggregateSince } = require('./cost-tracker-lib');
+const { parseAssistantTurns, aggregateSince, readAgentTree, getRate, hasPriceRow } = require('./cost-tracker-lib');
 const { resolveTranscriptPath } = require('./transcript-reader-lib');
+
+// Seat address of this session. The whoami answer is cached per session under the private runtime dir so a Stop hook
+// does not spawn `fleet` every turn; any failure gives null (fail-open).
+function cacheFileIn(name) {
+  try {
+    const { userRuntimeBase, ensurePrivateDir } = require('../scripts/lib/runtime-paths.js');
+    const base = userRuntimeBase(process.env);
+    const ensured = base.startsWith('/tmp/') ? { ok: false } : ensurePrivateDir(base);
+    return ensured.ok ? path.join(ensured.path, name) : null;
+  } catch (_) { return null; }
+}
+
+// The seat's own open task (no rail env at top level), cached 120 s per session; null when unknown.
+function resolveSeatTask(session, member) {
+  try {
+    return seatTaskFor({
+      member,
+      sessionId: session,
+      cacheFile: cacheFileIn('cost-tracker-task-cache.json'),
+      list: () => {
+        const { spawnSync } = require('child_process');
+        const r = spawnSync(require('../scripts/lib/fleet-task.js').bin(), ['tasks', '--mine', '--json'], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
+        return r.status === 0 ? JSON.parse(r.stdout) : null;
+      },
+    });
+  } catch (_) { return null; }
+}
+
+function resolveMember(session) {
+  try {
+    const cacheFile = cacheFileIn('cost-tracker-member-cache.json');
+    return memberFor({
+      env: process.env,
+      sessionId: session,
+      cacheFile,
+      whoami: (sid) => {
+        const r = require('../scripts/lib/fleet-task.js').whoamiSession(sid, { timeoutMs: 1500 });
+        return r.ok ? r.address : null;
+      },
+    });
+  } catch (_) { return null; }
+}
 
 function sanitizeSession(s) {
   return String(s || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_') || 'unknown';
+}
+
+// Real window fill, read the way context-budget reads it: the statusline live file
+// (<live-dir>/context/<sid>.json), fresh <=120s and schema-valid, else null (unknown).
+// Never throws.
+function readContextNow(sid) {
+  try {
+    const { resolveLiveDir, sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
+    const live = readLive(resolveLiveDir().base, sanitizeSessionId(sid), { kind: 'main' });
+    const cw = live && live.context_window;
+    if (!cw) return null;
+    const window = Number(cw.context_window_size);
+    const tokens = Number(cw.total_input_tokens);
+    if (!(window > 0) || !Number.isFinite(tokens)) return null;
+    const pct = Number.isFinite(Number(cw.used_percentage))
+      ? Math.round(Number(cw.used_percentage)) : Math.round((tokens / window) * 100);
+    return { pct, tokens, window };
+  } catch { return null; }
 }
 
 try {
@@ -39,7 +106,7 @@ try {
   catch { raw = fs.readFileSync('/dev/stdin', 'utf8'); }
   const input = JSON.parse(raw);
 
-  // Opt-out (settings.json injects autopilot.costTracker as this env var).
+  // Opt-out: the env var itself (settings.json `env` block or the shell).
   if (process.env.AUTOPILOT_COST_TRACKER === 'false') process.exit(0);
 
   const session = input.session_id || process.env.CLAUDE_CODE_SESSION_ID ||
@@ -64,14 +131,26 @@ try {
   const turns = parseAssistantTurns(transcript);
   if (turns.length === 0) process.exit(0);
 
-  const metricsDir = path.join(os.homedir(), '.claude', 'metrics');
+  const metricsDir = metricsDirOf();
   const cursorDir = path.join(metricsDir, '.cursors');
   fs.mkdirSync(cursorDir, { recursive: true });
   const cursorFile = path.join(cursorDir, `${sanitizeSession(session)}.json`);
 
   let processed = 0;
-  try { processed = Number(JSON.parse(fs.readFileSync(cursorFile, 'utf8')).turns) || 0; }
+  let cursor = {};
+  try { cursor = JSON.parse(fs.readFileSync(cursorFile, 'utf8')) || {}; processed = Number(cursor.turns) || 0; }
   catch { /* first run for this session → 0 */ }
+  // KNOWN, ACCEPTED (one-time): cursors written before dedup-by-(message.id, requestId) count RAW transcript
+  // lines, while `processed` is now compared against deduped turns. A session in progress at upgrade time
+  // therefore skips a stretch of rows once (under-count, never double-count). Deliberately not migrated.
+  // Cursor writes are tmp+rename and PRESERVE unrelated fields (cache_read_warned lives
+  // here too; the plain overwrite reset it every turn — review round 1, gpt-5.6-sol).
+  const writeCursor = (patch) => {
+    cursor = { ...cursor, ...patch };
+    const tmp = `${cursorFile}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(cursor));
+    fs.renameSync(tmp, cursorFile);
+  };
 
   const { totalTurns, deltas } = aggregateSince(turns, processed);
 
@@ -81,15 +160,60 @@ try {
   // session (it does — one Stop per assistant turn). Per-session cursor files
   // mean different sessions never contend.
   const ts = new Date().toISOString();
-  fs.writeFileSync(cursorFile, JSON.stringify({ turns: totalTurns, ts }));
 
-  if (deltas.length === 0) process.exit(0); // nothing new since last Stop
+  // Subagent turns live in SEPARATE files (<transcript minus .jsonl>/subagents/agent-<id>.jsonl) —
+  // the main transcript has no sidechain lines, so without this their spend never reached the
+  // ledger. Each file gets its own cursor entry (cursor.agents[agentId] = turns already logged);
+  // the rows carry `sidechain:true` + `agent_id`. Fail-soft per file.
+  const agentCursor = (cursor.agents && typeof cursor.agents === 'object') ? { ...cursor.agents } : {};
+  // agent_files[agentId] = {size, mtimeMs} seen last Stop: an unchanged file is skipped (no re-parse of
+  // every subagent file on every Stop). Old cursors lack the field → every file is just parsed once.
+  const fileCursor = (cursor.agent_files && typeof cursor.agent_files === 'object') ? { ...cursor.agent_files } : {};
+  const subDeltas = [];
+  try {
+    const subDir = path.join(tpath.replace(/\.jsonl$/, ''), 'subagents');
+    for (const name of fs.readdirSync(subDir)) {
+      const m = /^agent-(.+)\.jsonl$/.exec(name);
+      if (!m) continue;
+      try {
+        const aPath = path.join(subDir, name);
+        const st = fs.statSync(aPath);
+        const seen = fileCursor[m[1]];
+        if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs && m[1] in agentCursor) continue;
+        const aTurns = parseAssistantTurns(fs.readFileSync(aPath, 'utf8'));
+        const agg = aggregateSince(aTurns, Number(agentCursor[m[1]]) || 0);
+        agentCursor[m[1]] = agg.totalTurns;
+        fileCursor[m[1]] = { size: st.size, mtimeMs: st.mtimeMs };
+        // Agent tree (parent link / depth / type) from the sidecar agent-<id>.meta.json; read only for files
+        // that were actually parsed. Missing or malformed sidecar → no extra fields (rows as before).
+        const tree = readAgentTree(path.join(subDir, `agent-${m[1]}.meta.json`));
+        for (const d of agg.deltas) subDeltas.push({ ...d, ...tree, agentId: m[1] });
+      } catch { /* one unreadable subagent file never blocks the rest */ }
+    }
+  } catch { /* no subagents dir → nothing to add */ }
+
+  writeCursor({ turns: totalTurns, ts, agents: agentCursor, agent_files: fileCursor });
+
+  if (deltas.length === 0 && subDeltas.length === 0) process.exit(0); // nothing new since last Stop
 
   const cwd = input.cwd || process.cwd();
-  const rows = deltas.map((d) => JSON.stringify({
+  // account: the hash alias scripts/lib/account-alias.js gives this session's runner (never the email or the uuid).
+  const account = claudeAccount();
+  // run_id / fleet_task / pool / commit / lane: what the dispatch rails exported to this child (null at top level).
+  const attr = attributionFromEnv(process.env);
+  // member: the fleet seat address that spent this (env, else cached `fleet whoami --session`); null when unresolved, never guessed.
+  attr.member = resolveMember(session);
+  // fleet_task: the rail's env wins; a top-level seat session falls back to the seat's own open task.
+  if (!attr.fleet_task) attr.fleet_task = resolveSeatTask(session, attr.member);
+  const rows = [...deltas, ...subDeltas].map((d) => JSON.stringify({
     ts,
     session,
+    account,
     model: d.model,
+    ...(d.agentId ? { sidechain: true, agent_id: d.agentId } : {}),
+    ...(d.agentId && d.parentAgentId ? { parent_agent_id: d.parentAgentId } : {}),
+    ...(d.agentId && d.depth ? { depth: d.depth } : {}),
+    ...(d.agentId && d.agentType ? { agent_type: d.agentType } : {}),
     input_tokens: d.input,
     output_tokens: d.output,
     cache_read_tokens: d.cacheRead,
@@ -97,9 +221,129 @@ try {
     turns: d.turns,
     cost_usd: d.cost_usd,
     cwd,
+    ...attr,
   })).join('\n') + '\n';
 
-  fs.appendFileSync(path.join(metricsDir, 'costs.jsonl'), rows);
+  const costsFile = costsFileOf();
+  fs.mkdirSync(path.dirname(costsFile), { recursive: true });
+  fs.appendFileSync(costsFile, rows);
+  // Cumulative cache-read report (v2.35.15, <host> digest #6): the money is in cache_read
+  // on long-lived sessions, and nobody saw it accumulate. Sum THIS session's rows and
+  // print one stderr line the first time the total crosses the threshold and at each
+  // doubling after. Threshold: ~/.autopilot/config.json cost_tracker.cache_read_warn_tokens
+  // or AUTOPILOT_COST_TRACKER_CACHE_READ_WARN (default 50M tokens). Fail-open.
+  try {
+    let threshold = 50000000;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+      const t = cfg && cfg.cost_tracker && Number(cfg.cost_tracker.cache_read_warn_tokens);
+      if (Number.isFinite(t) && t > 0) threshold = t;
+    } catch { /* default */ }
+    const envT = Number(process.env.AUTOPILOT_COST_TRACKER_CACHE_READ_WARN);
+    if (Number.isFinite(envT) && envT > 0) threshold = envT;
+    // What this counts: the SUM of cache_read_tokens over every call of this session
+    // (calls x window) — a spend figure, NOT how full the window is. Alongside it we gather
+    // the call count and its dollar share, so the message can say so.
+    let cacheRead = 0;
+    let calls = 0;
+    let readUsd = 0;
+    let totalUsd = 0;
+    let priced = true;
+    for (const line of fs.readFileSync(costsFile, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const r = JSON.parse(line);
+        if (r.session !== session) continue;
+        const cr = Number(r.cache_read_tokens) || 0;
+        cacheRead += cr;
+        calls += Number(r.turns) || 0;
+        totalUsd += Number(r.cost_usd) || 0;
+        if (!hasPriceRow(r.model)) priced = false;
+        else readUsd += (cr * getRate(r.model).cacheRead) / 1_000_000;
+      } catch { /* skip */ }
+    }
+    const warned = Number(cursor.cache_read_warned) || 0;
+    let next = warned ? warned * 2 : threshold;
+    if (cacheRead >= next) {
+      while (cacheRead >= next * 2) next *= 2;
+      const fmt = (n) => n.toLocaleString('en-US');
+      const spend = priced && totalUsd > 0
+        ? `~$${readUsd.toFixed(2)} ≈ ${Math.round((readUsd / totalUsd) * 100)}% of this session's spend, at ledger rates`
+        : 'cost unknown (a model in this session has no price row)';
+      const ctx = readContextNow(input.session_id || session);
+      const ctxText = ctx
+        ? `context now ${ctx.pct}% (${fmt(ctx.tokens)} of ${fmt(ctx.window)} tokens)`
+        : 'context % unknown (no fresh statusline live file)';
+      // Keep-working backup ONLY when the real window fill is at/above the threshold.
+      // Below it the window is healthy and the money is calls x window (so split the work or
+      // push mechanical work to cheaper hands); with no fresh live file there is no % to act on,
+      // so the window itself is not judged.
+      let clearPct = 50;
+      try {
+        const cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+        const c = cfg && cfg.cost_tracker && Number(cfg.cost_tracker.context_clear_pct);
+        if (Number.isFinite(c) && c > 0) clearPct = c;
+      } catch { /* default */ }
+      const envC = Number(process.env.AUTOPILOT_COST_TRACKER_CLEAR_PCT);
+      if (Number.isFinite(envC) && envC > 0) clearPct = envC;
+      let advice;
+      if (ctx && ctx.pct >= clearPct) {
+        advice = `The window is ${ctx.pct}% full (≥ ${clearPct}%). Keep working. Claude Code auto-compacts at the window; write a handoff file as a BACKUP (not as a stopping point) and continue the task.`;
+      } else if (ctx) {
+        advice = 'The window is fine; the cost comes from calls × window — consider splitting the work or dispatching mechanical work to cheaper hands.';
+      } else {
+        advice = 'No window reading is available, so the window itself is not judged; if the work is mechanical, consider splitting it or dispatching it to cheaper hands.';
+      }
+      const msg = `cost-tracker: session ${session} has read ${fmt(cacheRead)} cache tokens cumulatively across ${fmt(calls)} calls (threshold ${fmt(next)}) — ${spend}; this is a cost sum (calls × window), not window fill. ${ctxText}. ${advice}`;
+      process.stderr.write(`${msg}\n`);
+      try {
+        const sid = input.session_id;
+        const qtext = msg;
+        if (typeof sid === 'string' && sid.length > 0 && require('./_shared/advisory-sink.js').advisoryMode('cost_tracker') === 'sink') {
+          // P7a advisory bridge: the owner's nudge goes to <live>/advisories/<sid>.jsonl (shown by the live mod), not the
+          // model's context. AUTOPILOT_ADVISORY_BRIDGE_COST_TRACKER=inject restores the advisory-queue -> advisory-relay path.
+          require('./_shared/advisory-sink.js').writeAdvisory({ sid, kind: 'cost-tracker', severity: 'warn', text: qtext });
+        } else if (typeof sid === 'string' && sid.length > 0) {
+          const { resolveLiveDir, sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+          const qdir = path.join(resolveLiveDir().base, 'advisory-queue');
+          fs.mkdirSync(qdir, { recursive: true });
+          const qfile = path.join(qdir, `${sanitizeSessionId(sid)}.jsonl`);
+          const qfd = fs.openSync(qfile, 'a');
+          try {
+            fs.writeSync(qfd, `${JSON.stringify({ ts: new Date().toISOString(), source: 'cost-tracker', text: qtext })}\n`);
+          } finally { fs.closeSync(qfd); }
+          const qlines = fs.readFileSync(qfile, 'utf8').split('\n').filter((l) => l.length > 0);
+          const qents = [];
+          for (const ql of qlines) {
+            try { qents.push(JSON.parse(ql)); } catch {
+              process.stderr.write('cost-tracker: debug dropped corrupt advisory-queue line\n');
+            }
+          }
+          const qdump = () => qents.map((e) => `${JSON.stringify(e)}\n`).join('');
+          while (qents.length > 20) {
+            qents.shift();
+            process.stderr.write('cost-tracker: debug dropped advisory-queue entry (cap eviction)\n');
+          }
+          while (qents.length > 1 && Buffer.byteLength(qdump(), 'utf8') > 8192) {
+            qents.shift();
+            process.stderr.write('cost-tracker: debug dropped advisory-queue entry (cap eviction)\n');
+          }
+          if (qents.length === 1 && Buffer.byteLength(qdump(), 'utf8') > 8192) {
+            let t = typeof qents[0].text === 'string' ? qents[0].text : '';
+            while (t.length > 0 && Buffer.byteLength(`${JSON.stringify({ ...qents[0], text: t })}\n`, 'utf8') > 8192) t = t.slice(0, -1);
+            qents[0].text = t;
+            process.stderr.write('cost-tracker: debug dropped advisory-queue entry (cap eviction)\n');
+          }
+          const tmpPath = `${qfile}.tmp.${process.pid}`;
+          fs.writeFileSync(tmpPath, qdump());
+          fs.renameSync(tmpPath, qfile);
+        } else {
+          process.stderr.write('cost-tracker: debug missing/empty session_id; advisory not enqueued\n');
+        }
+      } catch { /* queue is best-effort */ }
+      writeCursor({ cache_read_warned: next });
+    }
+  } catch { /* report is best-effort */ }
   process.exit(0);
 } catch (e) {
   process.stderr.write(`cost-tracker error: ${e.message}\n`);

@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # ladder-run — the ACCEPTANCE-DELEGATION LADDER harness (ROADMAP P2.2).
+# Callers: external only (owner-run ladder cycles; <qc-metrics repo> reads the store). No skill, hook or script in this repo calls it.
 #
-# WHY (ROADMAP §0): cookys is progressively removed from the acceptance loop by moving a
-# task CLASS up a ladder — T0 (cookys per-item) → T1 (agent verifies, cookys samples X%) →
-# T2 (agent verifies, cookys audits only). A class may only move up when the MEASURED QC
+# WHY (ROADMAP §0): the owner is progressively removed from the acceptance loop by moving a
+# task CLASS up a ladder — T0 (owner per-item) → T1 (agent verifies, owner samples X%) →
+# T2 (agent verifies, owner audits only). A class may only move up when the MEASURED QC
 # escape rate stays below a threshold over enough samples. The escape gate is the WHOLE
 # point — so this harness is built so a real escape can actually be recorded and counted.
 #
 # SUBCOMMANDS
 #   run   (default) — run ONE cycle: impl artifact → decorrelated ISOLATED verify →
-#                     emit QC event → deterministic cookys-sample flag → per-class report.
+#                     emit QC event → deterministic owner-sample flag → per-class report.
 #   audit           — record a LATER-STAGE finding/escape for an ALREADY-RUN change_id
 #                     (a defect let through in-cycle but caught later by depth-0 /
-#                     publish-review / cookys audit). Because its caught_at_stage is later
+#                     publish-review / owner audit). Because its caught_at_stage is later
 #                     than the verdict stage, qc_metric.py's union-merge counts it as a
 #                     CLASS ESCAPE — which is how a class is honestly kept off T1 until its
 #                     escape rate is really low. Without this path the in-cycle verifier is
@@ -22,7 +23,7 @@ set -euo pipefail
 # The in-cycle verifier is a WEAK oracle (esp. diff-only for doc-sync): a clean in-cycle
 # pass is caught_at_stage=depth0_panel = the verdict stage, so it is NOT an escape. The
 # escape rate only becomes meaningful once later/stronger review records its finds via the
-# `audit` path. See docs/ladder-run.md.
+# `audit` path. See docs/dev/ladder-run.md.
 #
 # Verifier isolation is STRUCTURAL: verify calls dispatch-review.sh, whose prompt is the
 # DIFF TEXT ONLY — the implementer's self-report never reaches the verifier
@@ -51,7 +52,14 @@ RUN artifact (exactly one — providing both is rejected):
   --diff-file <path>                              already-produced change diff (verifier reads this only)
   --impl-prompt-file <f> --branch <name> [--impl-runner codex] [--impl-model M]
 RUN verify/measure:
-  --reviewer-runner <r> (codex)   --reviewer-model <m> (gpt-5.5)   --lenses a,b (doc-accuracy,link-integrity)
+  --reviewer-runner <r> (codex)   --reviewer-model <m> (gpt-5.6-sol)   --lenses a,b (doc-accuracy,link-integrity)
+  --gate-cmd '<shell>'   MECHANICAL oracle run IN-CYCLE alongside the LLM verifier (e.g. the doc-drift
+                         Layer-1 gate, a test suite, a version-sync check). Exit 0 = pass; non-zero = fail;
+                         the cycle passes only if BOTH the gate and the verifier pass (union of catches).
+                         Runs with cwd = --gate-dir if given, else the caller's cwd (pass --gate-dir
+                         <checkout> when invoking from elsewhere); stdout/stderr tail kept on the finding.
+                         Without it the in-cycle oracle is the diff-only LLM alone — a WEAK oracle for any
+                         claim that points outside the diff (version numbers, counts, file existence).
   --mock-verdict SHIP-AS-IS|FIX-THEN-SHIP   TEST SEAM only (never a real datapoint)
   --store <path> ($QC_METRIC_STORE)   --qc-metric-py <path>   --sample-rate <f>   --dry-run
 
@@ -96,7 +104,7 @@ $extra_id"; fi
       [ -n "$line" ] || continue
       cid=$(printf '%s' "$line" | jq -r '.change_id' 2>/dev/null || echo "")
       [ -n "$cid" ] || continue
-      if printf '%s\n' "$ids" | grep -qxF "$cid"; then printf '%s\n' "$line" >> "$tmp"; fi
+      if grep -qxF "$cid" < <(printf '%s\n' "$ids"); then printf '%s\n' "$line" >> "$tmp"; fi
     done < "$src_store"
   fi
   set +e
@@ -257,8 +265,8 @@ fi
 # ------------------------------------------------------------------ RUN subcommand
 TASK_CLASS=""; CHANGE_ID=""; REPO=""; STATE_FILE=""; BASE_SHA=""; HEAD_SHA=""
 DIFF_FILE=""; IMPL_PROMPT=""; BRANCH=""; IMPL_RUNNER="codex"; IMPL_MODEL=""
-REVIEWER_RUNNER="codex"; REVIEWER_MODEL="gpt-5.5"; LENSES="doc-accuracy,link-integrity"
-MOCK_VERDICT=""; STORE=""; QC_PY=""; SAMPLE_RATE=""; DRY_RUN=0
+REVIEWER_RUNNER="codex"; REVIEWER_MODEL="gpt-5.6-sol"; LENSES="doc-accuracy,link-integrity"
+MOCK_VERDICT=""; STORE=""; QC_PY=""; SAMPLE_RATE=""; DRY_RUN=0; GATE_CMD=""; GATE_DIR=""
 while [ $# -gt 0 ]; do case "$1" in
   --task-class) TASK_CLASS="$2"; shift 2;;
   --change-id) CHANGE_ID="$2"; shift 2;;
@@ -275,6 +283,8 @@ while [ $# -gt 0 ]; do case "$1" in
   --reviewer-model) REVIEWER_MODEL="$2"; shift 2;;
   --lenses) LENSES="$2"; shift 2;;
   --mock-verdict) MOCK_VERDICT="$2"; shift 2;;
+  --gate-cmd) GATE_CMD="$2"; shift 2;;
+  --gate-dir) GATE_DIR="$2"; shift 2;;
   --store) STORE="$2"; shift 2;;
   --qc-metric-py) QC_PY="$2"; shift 2;;
   --sample-rate) SAMPLE_RATE="$2"; shift 2;;
@@ -306,6 +316,9 @@ if [ -n "$IMPL_PROMPT" ]; then
   echo "-- impl: dispatching worktree-isolated implementer ($IMPL_RUNNER) --"
   HARGS=(--branch "$BRANCH" --prompt-file "$IMPL_PROMPT" --runner "$IMPL_RUNNER" --base "$BASE_SHA")
   [ -n "$IMPL_MODEL" ] && HARGS+=(--model "$IMPL_MODEL")
+  # The ladder's own acceptance is the later review and optional --gate-cmd, not the
+  # tip rail. The impl prompt is an owner task, not a fenced ## Acceptance command.
+  HARGS+=(--no-verify-tip)
   IMPL_JSON="$("$HETERO" "${HARGS[@]}")" || die "dispatch-hetero failed: $IMPL_JSON"
   [ "$(printf '%s' "$IMPL_JSON" | jq -r '.status')" = "committed" ] || die "implementer did not commit ($(printf '%s' "$IMPL_JSON" | jq -r '.status'))"
   IMPL_COMMIT=$(printf '%s' "$IMPL_JSON" | jq -r '.commit // empty')
@@ -351,20 +364,59 @@ else
 fi
 NEEDS_HUMAN=0
 case "$VSTATUS/$VERDICT_RAW" in
-  reviewed/SHIP-AS-IS)    PANEL_VERDICT="pass";;
-  reviewed/FIX-THEN-SHIP) PANEL_VERDICT="fail";;
-  *)                      PANEL_VERDICT="fail"; NEEDS_HUMAN=1;;   # no_verdict/precondition — fail-closed
+  reviewed/SHIP-AS-IS)    LLM_VERDICT="pass";;
+  reviewed/FIX-THEN-SHIP) LLM_VERDICT="fail";;
+  *)                      LLM_VERDICT="fail"; NEEDS_HUMAN=1;;   # no_verdict/precondition — fail-closed
 esac
-echo "   verifier: status=$VSTATUS verdict=$VERDICT_RAW → panel_verdict=$PANEL_VERDICT needs_human=$NEEDS_HUMAN"
+# Keep WHAT the verifier said, not just that it said no. Before 2026-09-03 only the verdict
+# survived; a `fail` then cost a second full dispatch-review to become actionable (fuchikoma
+# doc-sync cycles #3–#4). Text is untrusted model output: cap it, strip control chars.
+VFINDINGS_TEXT=""
+if [ -z "$MOCK_VERDICT" ]; then
+  VFINDINGS_TEXT=$(printf '%s' "$VJSON" | jq -r '(.findings // "") | if type=="array" then join("") else tostring end' 2>/dev/null \
+    | tr -d '\000-\010\013\014\016-\037\177' | head -c 2000 || true)
+fi
+echo "   verifier: status=$VSTATUS verdict=$VERDICT_RAW → llm_verdict=$LLM_VERDICT needs_human=$NEEDS_HUMAN"
+
+# ---- 2b. MECHANICAL ORACLE (optional, --gate-cmd) — runs in-cycle, union with the LLM ----
+# The diff-only verifier is structurally blind to any claim that points OUTSIDE the diff
+# (a version literal that moved after the diff was written, a count, a path that does not
+# exist). A deterministic gate reads the repo, not the text. Both must pass; either catch is
+# a depth0_panel catch (not an escape). Gate output is kept on the finding for triage.
+GATE_VERDICT="n/a"; GATE_RC=""; GATE_TAIL=""
+if [ -n "$GATE_CMD" ]; then
+  GATE_WD="${GATE_DIR:-$PWD}"
+  echo "-- gate: mechanical oracle in $GATE_WD: $GATE_CMD --"
+  # Stream the gate's output to a temp file, never into a shell variable: a verbose test
+  # suite must not be able to OOM the ladder run and turn a controlled gate failure into a
+  # crash with no record. Only the sanitized tail is kept.
+  GATE_LOG="$(mktemp)"
+  set +e
+  ( cd "$GATE_WD" && bash -c "$GATE_CMD" ) >"$GATE_LOG" 2>&1; GATE_RC=$?
+  set -e
+  GATE_TAIL=$(tail -c 1500 "$GATE_LOG" | tr -d '\000-\010\013\014\016-\037\177')
+  rm -f "$GATE_LOG"
+  if [ "$GATE_RC" = "0" ]; then GATE_VERDICT="pass"; else GATE_VERDICT="fail"; fi
+  echo "   gate: rc=$GATE_RC → gate_verdict=$GATE_VERDICT"
+fi
+
+if [ "$LLM_VERDICT" = "pass" ] && [ "$GATE_VERDICT" != "fail" ]; then PANEL_VERDICT="pass"; else PANEL_VERDICT="fail"; fi
+echo "   panel: llm=$LLM_VERDICT gate=$GATE_VERDICT → panel_verdict=$PANEL_VERDICT"
 
 # Findings caught at THIS gate are caught_at_stage=depth0_panel = verdict stage ⇒ a CATCH,
 # NOT an escape. Escapes are recorded later via the `audit` subcommand. Clean pass ⇒ [].
-FINDINGS_JSON="[]"
-if [ "$NEEDS_HUMAN" = "1" ]; then
-  FINDINGS_JSON='[{"id":"verifier-no-verdict","severity":"high","lens":"verifier-isolation","verified":"unverified","caught_at_stage":"depth0_panel"}]'
-elif [ "$PANEL_VERDICT" = "fail" ]; then
-  FINDINGS_JSON='[{"id":"verifier-flagged-onstage","severity":"medium","lens":"doc-accuracy","verified":"unverified","caught_at_stage":"depth0_panel"}]'
-fi
+FINDINGS_JSON=$(jq -cn --arg nh "$NEEDS_HUMAN" --arg llm "$LLM_VERDICT" --arg gate "$GATE_VERDICT" \
+  --arg vtext "$VFINDINGS_TEXT" --arg gtail "$GATE_TAIL" --arg gcmd "$GATE_CMD" --arg grc "$GATE_RC" '
+  ( if $nh == "1" then
+      [{"id":"verifier-no-verdict","severity":"high","lens":"verifier-isolation","verified":"unverified","caught_at_stage":"depth0_panel"}]
+    elif $llm == "fail" then
+      [{"id":"verifier-flagged-onstage","severity":"medium","lens":"doc-accuracy","verified":"unverified","caught_at_stage":"depth0_panel",
+        "detail": $vtext}]
+    else [] end )
+  + ( if $gate == "fail" then
+      [{"id":"mechanical-gate-failed","severity":"medium","lens":"mechanical-gate","verified":"real","caught_at_stage":"depth0_panel",
+        "detail": ("gate `" + $gcmd + "` rc=" + $grc + "\n" + $gtail)}]
+    else [] end )')
 
 # ---- 4. SAMPLE (H1: keyed on head_sha + optional secret salt, NOT change_id) ----
 SALT="${LADDER_SAMPLE_SALT:-}"
@@ -399,7 +451,15 @@ if [ "${NEEDS_HUMAN_PROMO:-0}" = "1" ]; then NEEDS_HUMAN=1; fi
 rm -f "$TMP_METRIC"
 echo ""
 echo "== ladder report: class=$TASK_CLASS tier=$TIER =="
-echo "   verifier         : $VRUNNER/$VMODEL → $PANEL_VERDICT"
+echo "   verifier         : $VRUNNER/$VMODEL → $LLM_VERDICT"
+echo "   mechanical gate  : ${GATE_CMD:-(none)} → $GATE_VERDICT"
+echo "   panel verdict    : $PANEL_VERDICT"
+if [ "$LLM_VERDICT" = "fail" ] && [ -n "$VFINDINGS_TEXT" ]; then
+  echo "   verifier findings: $(printf '%s' "$VFINDINGS_TEXT" | head -c 400 | tr '\n' ' ')"
+fi
+if [ "$GATE_VERDICT" = "fail" ]; then
+  echo "   gate output tail : $(printf '%s' "$GATE_TAIL" | tail -c 400 | tr '\n' ' ')"
+fi
 echo "   cookys sample    : $SAMPLED (rate $SAMPLE_RATE)"
 echo "   class escape rate: ${CLASS_ESC_PCT:-n/a}%  (real defects: ${CLASS_REAL:-0}, cycles: ${VERIFIED_CYCLES:-0})  calc_ok=${CALC_OK}"
 echo "   endorsement rate : ${ENDORSE_PCT:-n/a}%"
@@ -414,8 +474,11 @@ CYCLE=$(jq -n --arg cid "$CHANGE_ID" --arg repo "$REPO" --arg ts "$TS" --arg ver
   --arg sampled "$SAMPLED" --arg reviewer "$VRUNNER/$VMODEL" --arg esc "${CLASS_ESC_PCT:-}" \
   --arg real "${CLASS_REAL:-0}" --arg cycles "${VERIFIED_CYCLES:-0}" --arg promo "$PROMO" \
   --arg reason "$REASON" --arg nh "$NEEDS_HUMAN" --arg auton "$AUTON_STATE" --arg calc "${CALC_OK:-0}" \
+  --arg llm "$LLM_VERDICT" --arg gate "$GATE_VERDICT" --arg gcmd "$GATE_CMD" --argjson findings "$FINDINGS_JSON" \
   '{type:"cycle", change_id:$cid, repo:$repo, timestamp:$ts, verdict:$verdict, autonomous:($auton=="true"),
-    cookys_sample:($sampled=="true"), reviewer:$reviewer, class_escape_rate_pct:($esc|tonumber? // null),
+    cookys_sample:($sampled=="true"), reviewer:$reviewer, llm_verdict:$llm, gate_verdict:$gate,
+    gate_cmd:(if $gcmd=="" then null else $gcmd end), findings:$findings,
+    class_escape_rate_pct:($esc|tonumber? // null),
     class_real_defects:($real|tonumber? // 0), class_verified_cycles:($cycles|tonumber? // 0),
     calc_ok:($calc=="1"), needs_human:($nh=="1"), promotion:$promo, reason:$reason}')
 STATE_BAK="$(mktemp)"; cat "$STATE_FILE" > "$STATE_BAK"

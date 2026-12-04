@@ -20,7 +20,7 @@
 //       not a verdict about fields: without this, a schema or git failure would produce no
 //       table while CI stayed green, defeating the report's only purpose.
 //
-// Plan: docs/plans/2026-07-25-roster-field-report.md
+// Plan: project/plans/_archive/2026/07/2026-07-25-roster-field-report.md
 // Node built-ins only.
 
 const fs = require('fs');
@@ -41,6 +41,16 @@ const EXCLUDE_FILES = new Set([
   'scripts/check-contract-schema.js',    // the producers' parity gate
   'CHANGELOG.md',                        // (redundant today) release notes
   'CLAUDE.md',                           // (redundant today) script-inventory table
+  'scripts/CLAUDE.md',                   // directory entry docs: prose that names fields, not consumers
+  'scripts/AGENTS.md',
+  'skills/CLAUDE.md',
+  'skills/AGENTS.md',
+  'references/CLAUDE.md',
+  'references/AGENTS.md',
+  'platforms/CLAUDE.md',                 // (redundant today) outside SCAN_ROOTS; kept so the five directory entry docs are covered together
+  'platforms/AGENTS.md',
+  'mods/CLAUDE.md',                      // (redundant today) outside SCAN_ROOTS
+  'mods/AGENTS.md',
   'project-config-template/review-loop-config.md', // (redundant today) names every field by construction
 ]);
 const EXCLUDE_PREFIXES = [

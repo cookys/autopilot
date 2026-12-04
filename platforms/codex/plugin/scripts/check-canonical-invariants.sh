@@ -139,6 +139,43 @@ check_no_relative_links() {
   fi
 }
 
+# ── reader-allowlist invariant ─────────────────────────────────────────────────────
+# A token whose READERS form a CLOSED set. Built for the unratified_* salvage columns
+# (verdict-bytes preservation, v2.34.33): content-verified but transport-unratified
+# data exists ONLY for human adjudication — no consumer may derive authority from it,
+# and the cheapest durable enforcement is "any new file that mentions the token must
+# be explicitly allowlisted here" (g1 disposition 2162610231 + 6d7fb3b4). Scans tracked
+# files (the index included), so a staged rogue consumer is caught at commit; outside a
+# git checkout the check is skipped out loud, never passed vacuously.
+check_reader_allowlist() {
+  local label="$1"; local token="$2"; shift 2
+  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "  - reader-allowlist[$label]: SKIPPED — not inside a git checkout (tracked-file scan impossible)"
+    return 0
+  fi
+  local allowed=("$@")
+  local file hit candidate bad_found=0
+  while IFS= read -r file; do
+    hit=0
+    for candidate in "${allowed[@]}"; do
+      # shellcheck disable=SC2254
+      case "$file" in
+        $candidate) hit=1; break ;;
+      esac
+    done
+    if [ "$hit" = "0" ]; then
+      bad "reader-allowlist[$label]: $file mentions '$token' but is not in the closed reader allowlist — unratified data is HUMAN-adjudication-only, never authority (project/plans/_archive/2026/08/2026-08-21-verdict-bytes-preservation.md §2). If this file is a legitimate producer/display/test, add it to the seed in the SAME commit."
+      bad_found=1
+    fi
+  # Tracked files only: the invariant is about repo content. A recursive grep of
+  # the working tree also read gitignored local state (e.g. .codeforge/) and
+  # blocked unrelated commits (2026-09-29).
+  done < <(git ls-files -z -- . ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/.claude/**' \
+      ':(exclude,glob)**/.autopilot/**' ':(exclude,glob)**/worktrees/**' 2>/dev/null \
+      | xargs -0 grep -Il -- "$token" 2>/dev/null)
+  [ "$bad_found" = "0" ] && ok "reader-allowlist[$label]: every '$token' mention is allowlisted"
+}
+
 # ── reference-mode invariant ───────────────────────────────────────────────────────
 # referencing_file must contain anchor_in_referrer; canonical_file must contain
 # heading_in_canonical. Both are fixed-string matches.
@@ -227,30 +264,12 @@ check_reference "reviewer→code-review/Invocation" \
   "agents/reviewer.md"                               "code-review.md) Invocation §" \
   "skills/quality-pipeline/references/code-review.md" "## Invocation"
 
-# repeat #3 — S-scope-gate block invariants. Seed the TaskCreate title line, the three
-# indicator lines, and the "Mark this task ONLY when" line across dev-flow and ceo-agent.
-check_repeat "s-scope-gate-title" \
-  'TaskCreate: "S-scope-gate: Evaluate scope before every commit"' \
-  "skills/dev-flow/SKILL.md" \
-  "skills/ceo-agent/SKILL.md"
-
-check_repeat "s-scope-gate-ind1" \
-  '    (1) Fewer than 3 commits on this task so far?' \
-  "skills/dev-flow/SKILL.md" \
-  "skills/ceo-agent/SKILL.md"
-
-check_repeat "s-scope-gate-ind2" \
-  '    (2) Fewer than 3 different modules touched?' \
-  "skills/dev-flow/SKILL.md" \
-  "skills/ceo-agent/SKILL.md"
-
-check_repeat "s-scope-gate-ind3" \
-  '    (3) No features added beyond original goal?' \
-  "skills/dev-flow/SKILL.md" \
-  "skills/ceo-agent/SKILL.md"
-
-check_repeat "s-scope-gate-mark" \
-  '  Mark this task ONLY when: work is complete AND scope stayed S throughout (all YES),' \
+# repeat #3 — the E1 size-bump command. The old scope-gate TaskCreate block (title, three indicator lines, "Mark this
+# task ONLY when") was deleted in 3.0.0 (P5): the scope-vs-size check is now mechanical (`stage-advance.js` exits 4 with
+# `bump_to` when the diff outgrew its size). What the old block protected — that an outgrown size is bumped, not ignored —
+# lives in the bump command both skills must state verbatim. Reword ritual: change it here AND in both files.
+check_repeat "size-bump-command" \
+  'session-mode.js set --size <bump_to>' \
   "skills/dev-flow/SKILL.md" \
   "skills/ceo-agent/SKILL.md"
 
@@ -269,9 +288,42 @@ check_reference "code-review→blind-dispatch/VerifierIsolation" \
   "skills/quality-pipeline/references/code-review.md" "(canonical: references/blind-dispatch.md § Verifier isolation)" \
   "references/blind-dispatch.md" "## Verifier isolation — artifacts only, never the implementer's self-report (EVERY dispatch)"
 
+# reader-allowlist #1 — the unratified_* salvage columns. Producers, schemas,
+# display-only projections, the pass-through validator, the codex PLUGIN mirror
+# subtree (kept byte-equal to canonical by sync-codex-plugin-skills --check — the
+# narrower seed is deliberate: platform-NATIVE sources like platforms/codex/hooks/*
+# have no canonical counterpart and no parity gate, so they stay OUTSIDE the
+# allowlist; round-1 review 2026-08-21), tests, and docs. Everything else that
+# mentions the token is a rogue consumer.
+# Docs of this repo = docs/ plus the top directory of every work-record path the layout registry names
+# (plans, projects, backlog: docs/ at bootstrap, project/ from P1), so the allowlist follows a relayout.
+DOC_GLOBS=("docs/*")
+for _k in plans_dir projects_dir backlog_file; do
+  _p="$(node "$REPO/scripts/lib/repo-layout.js" path "$_k" 2>/dev/null)" || continue
+  _g="${_p%%/*}/*"
+  case " ${DOC_GLOBS[*]} " in *" $_g "*) ;; *) DOC_GLOBS+=("$_g") ;; esac
+done
+check_reader_allowlist "unratified-columns" \
+  "unratified" \
+  "scripts/dispatch-review.sh" \
+  "scripts/dispatch-plan-review.js" \
+  "scripts/dispatch-status.js" \
+  "scripts/lib/plan-review-normalize.js" \
+  "scripts/lib/plan-review-panel.js" \
+  "scripts/check-canonical-invariants.sh" \
+  "src/runners/review.js" \
+  "schemas/*" \
+  "platforms/codex/plugin/*" \
+  "hooks/tests/*" \
+  "evidence/*" \
+  "${DOC_GLOBS[@]}" \
+  "CHANGELOG.md" \
+  "README.md" \
+  "README.zh-TW.md"
+
 # reference #5 — level-front-door references code-review's Panel aggregation section.
 check_reference "level-front-door→code-review/PanelAggregation" \
-  "skills/ceo-agent/references/level-front-door.md" "code-review.md) § \"Panel aggregation\"" \
+  "skills/ceo-agent/references/depth0-control-loop.md" "code-review.md) § \"Panel aggregation\"" \
   "skills/quality-pipeline/references/code-review.md" "## Panel aggregation (multi-reviewer / disjoint-family qc)"
 
 
@@ -288,6 +340,60 @@ check_mirror "model-routing" \
 # lint #1 — the model-routing canonical must stay free of relative links (see
 # check_no_relative_links rationale).
 check_no_relative_links "model-routing" "references/model-routing.md"
+
+# ── reference-size invariant ─────────────────────────────────────────────────────
+# skills/*/references/*.md are MUST-READ whole-file reads; the Read tool silently
+# truncates them past ~60KB numbered. Hard cap 48KB numbered bytes so growth fails
+# loudly here instead of as a silent truncation in a session (level-front-door.md,
+# 2026-09). Details/overrides: scripts/check-reference-sizes.js.
+if ! command -v node >/dev/null 2>&1; then
+  envx "reference-size: node is required to run scripts/check-reference-sizes.js"
+elif node "$REPO/scripts/check-reference-sizes.js" >/dev/null 2>&1; then
+  ok "reference-size: all skills/*/references/*.md under the 48KB numbered cap"
+else
+  bad "reference-size: a skills/*/references/*.md file exceeds the 48KB numbered cap — run node scripts/check-reference-sizes.js"
+fi
+
+# ── supersession-anchor invariant ────────────────────────────────────────────────
+# A code comment that states a Board ruling which has since been superseded is a trap
+# for the next reader: it reads as current. Every such site is frozen in
+# hooks/fixtures/supersession-anchors.json and must carry a dated pointer. The same
+# manifest pins the regions a plan declared out of scope, so an "untouched" claim is
+# verified rather than trusted. Details: scripts/check-supersession-anchors.js.
+if ! command -v node >/dev/null 2>&1; then
+  envx "supersession-anchors: node is required to run scripts/check-supersession-anchors.js"
+elif node "$REPO/scripts/check-supersession-anchors.js" >/dev/null 2>&1; then
+  ok "supersession-anchors: every superseded ruling carries a dated pointer; protected regions unchanged"
+else
+  bad "supersession-anchors: a superseded ruling lacks its pointer, or a protected region changed — run node scripts/check-supersession-anchors.js"
+fi
+
+# ── stage-vocabulary invariant ───────────────────────────────────────────────────
+# The 3.0.0 stage-graph vocabulary replaced the L-n / H-n / S.n / F.n numbering, the S/L/H/Fix size enum, the marker
+# phase fields and the old ladder owner rung. A shipped file that names an old id is a stale instruction. History and
+# digest-frozen instruments are excluded by path inside the script (see its header). Gate mode: exit 1 on any hit.
+if [ "$IS_PLUGIN" = "1" ]; then
+  : # the plugin payload is a mirror of files already gated in the source repo
+elif ! command -v node >/dev/null 2>&1; then
+  envx "stage-vocab: node is required to run scripts/check-stage-vocab.js"
+elif node "$REPO/scripts/check-stage-vocab.js" --gate --summary >/dev/null 2>&1; then
+  ok "stage-vocab: no old stage ids, size enum, marker phase fields or owner-U4 wording in shipped files"
+else
+  bad "stage-vocab: a shipped file names an old stage id / size enum / marker phase / owner-U4 wording — run node scripts/check-stage-vocab.js"
+fi
+
+# ── lead-watch fixed-time invariant ──────────────────────────────────────────────
+# A fixed clock time in a dispatch template needs its external-constraint reason beside it (rule constants and the
+# default target list are in the script header). A default target that does not exist is skipped.
+if [ "$IS_PLUGIN" = "1" ]; then
+  : # the plugin payload is a mirror of files already gated in the source repo
+elif ! command -v node >/dev/null 2>&1; then
+  envx "fixed-times: node is required to run scripts/check-fixed-times.js"
+elif node "$REPO/scripts/check-fixed-times.js" --root "$REPO" >/dev/null 2>&1; then
+  ok "fixed-times: no unexplained fixed clock time in the dispatch templates"
+else
+  bad "fixed-times: a dispatch template writes a fixed clock time with no reason - run node scripts/check-fixed-times.js"
+fi
 
 echo ""
 if [ "$ENV_ERR" = "1" ]; then

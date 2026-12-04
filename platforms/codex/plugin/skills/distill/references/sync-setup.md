@@ -22,8 +22,11 @@ Cloning the pack only lets a machine **consume** the existing skills. To also **
 1. **Install autopilot** on that machine — the `distill` skill (the factory) ships with it.
 2. **Clone the pack** to `~/.claude/skills/autopilot-distill-skills/` (see Option A below) — distill
    writes approved global skills there. (First-ever `~/.claude/skills/` creation → one CC restart.)
-3. *(optional)* Create `~/.autopilot/distill/identifiers.deny` with that machine's real hostnames /
-   client names (one per line) so the lint can catch the identifiers a regex can't infer.
+3. Nothing to configure for identifier safety — and that is deliberate. `scripts/identifier-scan.js`
+   catches structured tokens only; the machine's real hostnames and client names are caught by the
+   **human review gate in Step 3**, never by a per-machine list. (A deny-list would silently pass
+   every name it was not told and still report "clean" — rejected under ADR-0001; see
+   `references/knowledge-routing.md` §5.)
 4. Run **`/autopilot:distill`** — it scans *this* machine's `~/.claude/projects/`, proposes candidates
    from its own history, you approve, and it writes them into the cloned pack (global) or the relevant
    project's `.claude/skills/`.
@@ -42,13 +45,13 @@ A remote is always-on store-and-forward, so machines that are on at different ti
 ```bash
 cd ~/.claude/skills/autopilot-distill-skills
 # create a PRIVATE repo on your host (no gh? create it in the web UI, then:)
-git remote add origin git@github.com:<you>/autopilot-distill-skills.git
+git remote add origin <email>:<you>/autopilot-distill-skills.git
 git push -u origin main        # sets upstream; first-run guard for later pulls
 ```
 
 **One-time, every other machine (fleet enrollment):**
 ```bash
-git clone git@github.com:<you>/autopilot-distill-skills.git \
+git clone <email>:<you>/autopilot-distill-skills.git \
   ~/.claude/skills/autopilot-distill-skills
 ```
 Creating `~/.claude/skills/` for the first time needs one Claude Code restart to be watched.

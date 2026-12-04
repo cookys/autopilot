@@ -15,8 +15,303 @@
 set -uo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+# autopilot guard stats: one row per run, never changes the exit code
+__gs_now() { local t=${EPOCHREALTIME-}; [ -n "$t" ] || t=$(node -p "Date.now()*1000" 2>/dev/null) || t=0; t=${t//[!0-9]/}; echo $(( 10#${t:-0} / 1000 )); }  # ms; not date %3N (uutils drops leading zeros)
+__gs_t0=$(__gs_now)
+trap '__gs_rc=$?; node "$REPO_ROOT/hooks/_shared/hook-log.js" stat git-pre-push "$__gs_rc" "$(( $(__gs_now) - __gs_t0 ))" >/dev/null 2>&1 || true' EXIT
+__PUSH_STDIN="$(cat || true)"
+__PUSH_REMOTE="${1-}"
+
+__TIG_LIB="$REPO_ROOT/.githooks/lib/test-identity-gate.sh"
+if [ -r "$__TIG_LIB" ]; then
+  # shellcheck disable=SC1090
+  . "$__TIG_LIB"
+  if ! test_identity_gate_bypassed; then
+    printf '%s\n' "$__PUSH_STDIN" | test_identity_refuse_push_range "$__PUSH_REMOTE" || exit 1
+  fi
+fi
+
+# --- leak-guard: no personal data in commits the remote does not already have ---
+# pre-commit already runs leak-guard --staged, but cherry-picks, merges, rebases and commits made in
+# another clone never pass through it. Peel each pushed object to a commit (<new>^{commit}). A
+# deletion (all-zero sha) or a tag that does not point at a commit is skipped. Scan only
+# `git rev-list <peeled> --not --remotes=<remote>` (no remote name: `--remotes`). An empty list
+# passes without scanning, so a tag on a commit already on the remote does not re-judge published
+# history. The remote sha on the push line is not the base: a new tag's is all zeros, and using
+# origin/HEAD instead scanned an unrelated ref up to the tag object. One published parent is one
+# two-dot diff, the same net change a linear branch push scanned before. Exit 1 blocks; exit 2
+# (git failure, bad registry) also blocks, since leak-guard treats it as "never a pass".
+__LG="$REPO_ROOT/scripts/leak-guard.js"
+if [ -r "$__LG" ] && command -v node >/dev/null 2>&1; then
+  __lg_fail=0
+  if [ -n "${__PUSH_REMOTE:-}" ]; then
+    __lg_not=(--not "--remotes=${__PUSH_REMOTE}")
+  else
+    __lg_not=(--not --remotes)
+  fi
+  __lg_scan() {
+    if ! __lg_out="$(cd "$REPO_ROOT" && node "$__LG" --range "$1" 2>&1)"; then
+      printf '\n\033[1mleak-guard: %s (%s) blocked\033[0m\n%s\n' "${__lg_lref:-HEAD}" "$1" "$__lg_out" >&2
+      __lg_fail=1
+    fi
+  }
+  __lg_tree_scan() {
+    if ! __lg_out="$(cd "$REPO_ROOT" && node "$__LG" --tree "$1" --categories host 2>&1)"; then
+      printf '\n\033[1mleak-guard: %s (tree %s) blocked\033[0m\n%s\n' "${__lg_lref:-HEAD}" "$1" "$__lg_out" >&2
+      __lg_fail=1
+    fi
+  }
+  while read -r __lg_lref __lg_lsha __lg_rref __lg_rsha; do
+    [ -z "${__lg_lsha:-}" ] && continue
+    echo "$__lg_lsha" | grep -qE '^0+$' && continue
+    # __lg_rref / __lg_rsha are this line's remote side. Exclusion is every remote-tracking
+    # ref of the push remote, not this sha (a new tag's remote sha is all zeros).
+    __lg_new="$(git rev-parse --verify --quiet "${__lg_lsha}^{commit}" 2>/dev/null || true)"
+    [ -n "$__lg_new" ] || continue
+    if ! __lg_raw="$(git rev-list --boundary "$__lg_new" "${__lg_not[@]}" 2>/dev/null)"; then
+      printf 'leak-guard: %s: could not list commits not already on the remote - push blocked\n' "${__lg_lref:-HEAD}" >&2
+      __lg_fail=1
+      continue
+    fi
+    __lg_tree_scan "$__lg_lsha"
+    [ -n "$__lg_raw" ] || continue
+    __lg_commits=""
+    __lg_bounds=""
+    while read -r __lg_line; do
+      [ -n "$__lg_line" ] || continue
+      case "$__lg_line" in
+        -*) __lg_bounds="${__lg_bounds}${__lg_line#-}"$'\n' ;;
+        *)  __lg_commits="${__lg_commits}${__lg_line}"$'\n' ;;
+      esac
+    done <<< "$__lg_raw"
+    [ -n "$__lg_commits" ] || continue
+    __lg_bn=0
+    __lg_b=""
+    while read -r __lg_line; do
+      [ -n "$__lg_line" ] || continue
+      __lg_bn=$((__lg_bn + 1))
+      __lg_b="$__lg_line"
+    done <<< "$__lg_bounds"
+    if [ "$__lg_bn" -eq 1 ]; then
+      __lg_scan "${__lg_b}..${__lg_new}"
+    else
+      while read -r __lg_c; do
+        [ -n "$__lg_c" ] || continue
+        __lg_p="$(git rev-parse --verify --quiet "${__lg_c}^" 2>/dev/null || true)"
+        if [ -n "$__lg_p" ]; then
+          __lg_scan "${__lg_p}..${__lg_c}"
+        else
+          __lg_empty="$(git hash-object -t tree /dev/null)"
+          __lg_scan "${__lg_empty}..${__lg_c}"
+        fi
+      done <<< "$__lg_commits"
+    fi
+  done <<< "$__PUSH_STDIN"
+  if [ "$__lg_fail" -ne 0 ]; then
+    printf 'Fix with the redaction command above in a new commit; this repo is public.\n\n' >&2
+    exit 1
+  fi
+fi
+
+# --- evidence-guard: no new evidence/ files may be pushed to the remote ---
+# Modifying or deleting existing tracked evidence files is allowed while legacy evidence is retired;
+# adding a path starting with evidence/ or containing /evidence/ in ANY newly pushed commit
+# (including renames/copies via --no-renames, even if a later commit in the push deletes it) is
+# refused before layout-lint and the qc-gate.
+__ev_fail=0
+__ev_check_diff() {
+  local __ev_left="$1" __ev_right="$2" __ev_p
+  while IFS= read -r -d '' __ev_p; do
+    case "$__ev_p" in
+      evidence/*|*/evidence/*)
+        __ev_refused+=("$__ev_p")
+        ;;
+    esac
+  done < <(git -C "$REPO_ROOT" -c core.quotepath=false -c diff.renames=false diff --no-renames --diff-filter=A --name-only -z "$__ev_left" "$__ev_right" 2>/dev/null || true)
+}
+__ev_added_in_diff() {
+  local __ev_a="$1" __ev_b="$2" __ev_target="$3" __ev_item
+  while IFS= read -r -d '' __ev_item; do
+    [ "$__ev_item" = "$__ev_target" ] && return 0
+  done < <(git -C "$REPO_ROOT" -c core.quotepath=false -c diff.renames=false diff --no-renames --diff-filter=A --name-only -z "$__ev_a" "$__ev_b" -- "$__ev_target" 2>/dev/null || true)
+  return 1
+}
+while read -r __ev_lref __ev_lsha __ev_rref __ev_rsha; do
+  [ -z "${__ev_lsha:-}" ] && continue
+  echo "$__ev_lsha" | grep -qE '^0+$' && continue
+  __ev_new="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "${__ev_lsha}^{commit}" 2>/dev/null || true)"
+  [ -n "$__ev_new" ] || continue
+  __ev_not=(--not)
+  __ev_have_rsha=0
+  if [ -n "${__ev_rsha:-}" ] && ! echo "$__ev_rsha" | grep -qE '^0+$'; then
+    if git -C "$REPO_ROOT" cat-file -e "${__ev_rsha}^{commit}" 2>/dev/null; then
+      __ev_not+=("$__ev_rsha")
+      __ev_have_rsha=1
+    fi
+  fi
+  if [ -n "${__PUSH_REMOTE:-}" ]; then
+    __ev_not+=("--remotes=${__PUSH_REMOTE}")
+  elif [ "$__ev_have_rsha" -eq 0 ]; then
+    __ev_not+=(--remotes)
+  fi
+  if ! __ev_commits="$(git -C "$REPO_ROOT" rev-list "$__ev_new" "${__ev_not[@]}" 2>/dev/null)"; then
+    printf 'pre-push: %s: could not list commits not already on the remote - push blocked\n' "${__ev_lref:-HEAD}" >&2
+    __ev_fail=1
+    continue
+  fi
+  [ -n "$__ev_commits" ] || continue
+  __ev_refused=()
+  __ev_empty=""
+  while read -r __ev_c; do
+    [ -n "$__ev_c" ] || continue
+    if git -C "$REPO_ROOT" rev-parse --verify --quiet "${__ev_c}^2" >/dev/null 2>&1; then
+      while IFS= read -r -d '' __ev_p; do
+        case "$__ev_p" in
+          evidence/*|*/evidence/*)
+            __ev_in_parent=0
+            while read -r __ev_par; do
+              [ -n "$__ev_par" ] || continue
+              if git -C "$REPO_ROOT" cat-file -e "${__ev_par}^{commit}" 2>/dev/null \
+                 && ! __ev_added_in_diff "$__ev_par" "$__ev_c" "$__ev_p"; then
+                __ev_in_parent=1
+                break
+              fi
+            done < <(git -C "$REPO_ROOT" rev-parse "${__ev_c}^@" 2>/dev/null || true)
+            [ "$__ev_in_parent" -eq 0 ] && __ev_refused+=("$__ev_p")
+            ;;
+        esac
+      done < <(git -C "$REPO_ROOT" -c core.quotepath=false -c diff.renames=false diff --no-renames --diff-filter=A --name-only -z "${__ev_c}^1" "$__ev_c" 2>/dev/null || true)
+    else
+      __ev_p1="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "${__ev_c}^1" 2>/dev/null || true)"
+      if [ -n "$__ev_p1" ]; then
+        __ev_check_diff "$__ev_p1" "$__ev_c"
+      else
+        [ -n "$__ev_empty" ] || __ev_empty="$(git -C "$REPO_ROOT" hash-object -t tree /dev/null)"
+        __ev_check_diff "$__ev_empty" "$__ev_c"
+      fi
+    fi
+  done <<< "$__ev_commits"
+  if [ "${#__ev_refused[@]}" -gt 0 ]; then
+    printf '\n\033[1mpre-push: %s blocked — new evidence file(s) refused:\033[0m\n' "${__ev_lref:-HEAD}" >&2
+    printf '%s\n' "${__ev_refused[@]}" | awk '!seen[$0]++ { print "  " $0 }' >&2
+    __ev_fail=1
+  fi
+done <<< "$__PUSH_STDIN"
+if [ "$__ev_fail" -ne 0 ]; then
+  printf 'evidence stays local; keep it in an untracked directory.\n\n' >&2
+  exit 1
+fi
+
+# --- layout-lint: tracked files stay where the repo layout allows ---
+# Hosted CI is off (operator), so this push gate is the only place it runs.
+# It scans the whole tree, but only when a pushed range adds or renames a path
+# (`git diff --diff-filter=AR`). A range that cannot be determined still runs it.
+# A content-only range does not. A push line whose remote ref is refs/tags/archive/*
+# (a historical snapshot) is skipped and never sets the run flag; only this rule is
+# exempt, the leak-guard and gitleaks sections still apply to archive tags.
+__LL="$REPO_ROOT/scripts/layout-lint.js"
+if [ -r "$__LL" ] && command -v node >/dev/null 2>&1; then
+  __ll_run=0
+  while read -r __ll_lref __ll_lsha __ll_rref __ll_rsha; do
+    [ -z "${__ll_lsha:-}" ] && continue
+    echo "$__ll_lsha" | grep -qE '^0+$' && continue
+    case "${__ll_rref:-}" in refs/tags/archive/*) continue ;; esac
+    __ll_base=""
+    __ll_known=1
+    if echo "${__ll_rsha:-}" | grep -qE '^0+$'; then
+      __ll_base="$(git -C "$REPO_ROOT" rev-parse --verify --quiet origin/HEAD 2>/dev/null || true)"
+      [ -n "$__ll_base" ] || __ll_known=0
+    elif git -C "$REPO_ROOT" cat-file -e "${__ll_rsha}^{commit}" 2>/dev/null; then
+      __ll_base="$__ll_rsha"
+    else
+      __ll_known=0
+    fi
+    if [ "$__ll_known" -eq 0 ]; then
+      __ll_run=1
+      break
+    fi
+    __ll_names="$(git -C "$REPO_ROOT" diff --diff-filter=AR --name-only "$__ll_base" "$__ll_lsha" 2>/dev/null)" || __ll_names="__undetermined__"
+    if [ -n "$__ll_names" ]; then
+      __ll_run=1
+      break
+    fi
+  done <<< "$__PUSH_STDIN"
+  if [ "$__ll_run" -eq 1 ]; then
+    if ! __ll_out="$(cd "$REPO_ROOT" && node "$__LL" 2>&1)"; then
+      printf '\n\033[1mlayout-lint: push blocked\033[0m\n%s\n\n' "$__ll_out" >&2
+      exit 1
+    fi
+  fi
+fi
+
+# --- backlog gate (peer_report_lost + the file gate on the pushed commit) ---
+# Runs before the qc-gate so qc-gate `mode: off` cannot switch it off. Per pushed ref the range is
+# the same one the qc-gate below uses: <remote_sha>..<local_sha>, or origin/HEAD..<local_sha> for a
+# new remote branch (the whole history when origin/HEAD is unknown). A range that never touched the
+# backlog is skipped. A remote sha this clone does not have is skipped with a printed line (fetch,
+# then push again to have that range checked).
+# Strength follows .claude/backlog-config.md `mode` (no config → warn: violations are printed, the
+# push is never blocked). In block mode only `peer_report_lost` blocks; every other finding is
+# printed and the push continues. Exit other than 0 or 1 (the gate crashed or could not run) is
+# printed and not enforced, as before.
+__BL_GATE="$REPO_ROOT/scripts/check-backlog-entries.js"
+__BL_PATHS="$REPO_ROOT/scripts/resolve-project-paths.sh"
+if [ -r "$__BL_GATE" ] && [ -r "$__BL_PATHS" ] && command -v node >/dev/null 2>&1; then
+  __BL_REL="$(bash "$__BL_PATHS" --target "$REPO_ROOT" --field backlog 2>/dev/null || echo none)"
+  if [ -n "$__BL_REL" ] && [ "$__BL_REL" != "none" ]; then
+    __bl_fail=0
+    while read -r __bl_lref __bl_lsha __bl_rref __bl_rsha; do
+      [ -z "${__bl_lsha:-}" ] && continue
+      echo "$__bl_lsha" | grep -qE '^0+$' && continue
+      if echo "${__bl_rsha:-}" | grep -qE '^0+$'; then
+        __bl_base="$(git rev-parse --verify --quiet origin/HEAD 2>/dev/null || true)"
+        if [ -n "$__bl_base" ]; then __bl_range="${__bl_base}..${__bl_lsha}"; else __bl_range="$__bl_lsha"; fi
+      else
+        if ! git cat-file -e "${__bl_rsha}^{commit}" 2>/dev/null; then
+          printf 'backlog gate: %s: remote commit %s is not in this clone - range not checked (git fetch, then push again)\n' "${__bl_lref:-HEAD}" "$__bl_rsha" >&2
+          continue
+        fi
+        __bl_range="${__bl_rsha}..${__bl_lsha}"
+      fi
+      [ -n "$(git rev-list -n1 "$__bl_range" -- "$__BL_REL" 2>/dev/null)" ] || continue
+      __bl_out="$(node "$__BL_GATE" --backlog "$REPO_ROOT/$__BL_REL" --range "$__bl_range" 2>&1)"
+      __bl_rc=$?
+      if [ "$__bl_rc" -eq 1 ]; then
+        if printf '%s' "$__bl_out" | grep -q 'peer_report_lost'; then
+          printf '\n\033[1mbacklog gate: %s (%s) blocked\033[0m\n%s\n' "${__bl_lref:-HEAD}" "$__bl_range" "$__bl_out" >&2
+          __bl_fail=1
+        else
+          # Every other finding is a warning. A crash (exit other than 1) stays on the branch below.
+          printf '\nbacklog gate: %s (%s) has violations - warning only, push not blocked\n%s\n' "${__bl_lref:-HEAD}" "$__bl_range" "$__bl_out" >&2
+        fi
+      elif [ "$__bl_rc" -ne 0 ]; then
+        printf 'backlog gate: WARNING could not check %s (%s), exit %s - NOT enforced\n%s\n' "${__bl_lref:-HEAD}" "$__bl_range" "$__bl_rc" "$__bl_out" >&2
+      elif printf '%s' "$__bl_out" | grep -qE '"(new_count|warn_count)":[1-9]'; then
+        # warn mode (or warn-level codes only): show the violations, never block.
+        printf '\nbacklog gate: %s (%s) has violations - warning only, push not blocked\n%s\n' "${__bl_lref:-HEAD}" "$__bl_range" "$__bl_out" >&2
+      fi
+    done <<< "$__PUSH_STDIN"
+    if [ "$__bl_fail" -ne 0 ]; then
+      printf 'Fix: reply to the reporter and record it in Reply, or name the row Id in docs/plans/ or CHANGELOG.md; see references/backlog-entry.md.\n' >&2
+      printf 'Deliberate bypass (logged by git): git push --no-verify\n\n' >&2
+      exit 1
+    fi
+  fi
+fi
+
+# --- M6 new-mechanism gate (before the qc-gate, whose `mode: off` exits 0) ---
+# One copy, shared with hooks/git/pre-push.
+__M6_RUN="$REPO_ROOT/.githooks/lib/m6-pre-push.sh"
+if [ -r "$__M6_RUN" ]; then
+  printf '%s\n' "$__PUSH_STDIN" | bash "$__M6_RUN" "$__PUSH_REMOTE" || exit 1
+fi
+
 RESOLVE="$REPO_ROOT/scripts/resolve-qc-gate.sh"
-[ -x "$RESOLVE" ] || exit 0   # no resolver → don't block (degrade open)
+if [ ! -x "$RESOLVE" ]; then
+  # Degrade open (a broken install must not wedge every push), but never silently.
+  printf 'qc-gate: WARNING resolver %s missing - qc-gate NOT enforced (broken install?)\n' "$RESOLVE" >&2
+  exit 0
+fi
 
 MODE="$("$RESOLVE" --field mode 2>/dev/null || echo block)"
 [ "$MODE" = "off" ] && exit 0
@@ -25,43 +320,41 @@ PATHS_CSV="$("$RESOLVE" --field protected_paths 2>/dev/null || echo 'skills/,age
 EVIDENCE="$("$RESOLVE" --field evidence 2>/dev/null || echo trailer)"
 IFS=',' read -r -a PROTECTED <<< "$PATHS_CSV"
 
+# Outcome stage (opt-in). Resolved once; only this call shows resolver stderr
+# (hatch notice and unknown-value fallback). mode: off already returned above.
+OUTCOME="$("$RESOLVE" --field outcome || echo off)"
+OUTCOME_RERUN="$("$RESOLVE" --field outcome_rerun 2>/dev/null || echo sample)"
+OUTCOME_SAMPLE="$("$RESOLVE" --field outcome_sample 2>/dev/null || echo 20)"
+OUTCOME_BUDGET_S="$("$RESOLVE" --field outcome_budget_s 2>/dev/null || echo 600)"
+outcome_refused=0
+if [ "$OUTCOME" = "block" ] && [ "$OUTCOME_RERUN" = "none" ]; then
+  printf 'outcome gate: block needs a re-run; outcome_rerun none is warn-only. Treated as warn.\n' >&2
+  OUTCOME="warn"
+fi
+
 ZERO_RE='^0+$'   # all-zero sha = branch create (no remote sha) or delete
 violations=""
 
-touches_protected() { # range
-  local range="$1" f
-  while IFS= read -r f; do
-    [ -z "$f" ] && continue
-    for p in "${PROTECTED[@]}"; do
-      p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"  # trim (defensive; resolver also normalizes)
-      [ -z "$p" ] && continue
-      case "$f" in "$p"*) return 0 ;; esac
-    done
-  done < <(git diff --name-only "$range" 2>/dev/null)
-  return 1
-}
-
-has_evidence() { # range
-  local range="$1"
-  if [ "$EVIDENCE" = "trailer" ] || [ "$EVIDENCE" = "either" ]; then
-    # here-string, NOT `git log | grep -q`: under `set -o pipefail` grep -q closes
-    # the pipe on its first match and git log gets SIGPIPE (141), which pipefail
-    # surfaces as the pipeline's exit → the `&& return 0` silently misfires and a
-    # legitimately-trailered push is racily blocked. Buffer first, then match.
-    grep -qiE '^[[:space:]]*QC-Verdict:[[:space:]]*PASS' <<< "$(git log "$range" --format=%B 2>/dev/null)" && return 0
-  fi
-  if [ "$EVIDENCE" = "artifact" ] || [ "$EVIDENCE" = "either" ]; then
-    local sha
-    while IFS= read -r sha; do
-      [ -f "$REPO_ROOT/.qc/${sha}.verdict.json" ] && return 0
-    done < <(git rev-list "$range" 2>/dev/null)
-  fi
-  return 1
-}
+# The protected-path / evidence decision lives in ONE place, shared with the status
+# fact (scripts/qc-evidence-status.js): scripts/lib/qc-evidence.sh.
+__QC_LIB="$REPO_ROOT/scripts/lib/qc-evidence.sh"
+if [ ! -r "$__QC_LIB" ]; then
+  # Same posture as a missing resolver: degrade open, but loudly.
+  printf 'qc-gate: WARNING shared decision lib %s missing - qc-gate NOT enforced (broken install?)\n' "$__QC_LIB" >&2
+  exit 0
+fi
+# shellcheck disable=SC1090
+. "$__QC_LIB"
+touches_protected() { qc_touches_protected "$1"; }
+has_evidence() { qc_has_evidence "$1"; }
 
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
   echo "$local_sha" | grep -qE "$ZERO_RE" && continue   # branch delete → nothing to gate
+  # archive/* tags are historical snapshots that never merge into a branch: exempt from this gate only
+  # (leak-guard and the outcome stage still apply).
+  __archive_tag=0
+  case "${remote_ref:-}" in refs/tags/archive/*) __archive_tag=1 ;; esac
 
   if echo "${remote_sha:-}" | grep -qE "$ZERO_RE"; then
     # new remote branch: gate the commits not already on the default remote branch.
@@ -78,23 +371,70 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "$(git rev-list -n1 "$range" 2>/dev/null)" ] || continue
 
   if touches_protected "$range"; then
-    if ! has_evidence "$range"; then
+    if [ "$__archive_tag" -eq 0 ] && ! has_evidence "$range"; then
       violations="${violations}  • ${local_ref:-HEAD} (${range}) touches a protected path with no QC-Verdict evidence\n"
     fi
+    if [ "$OUTCOME" != "off" ]; then
+      __oc_checker="$REPO_ROOT/scripts/check-test-outcome.js"
+      if ! command -v node >/dev/null 2>&1 || [ ! -f "$__oc_checker" ]; then
+        printf 'outcome gate: WARNING could not check (exit 127) - NOT enforced\n' >&2
+      else
+        __oc_out="$(mktemp)"
+        __oc_err="$(mktemp)"
+        env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_PREFIX \
+          node "$__oc_checker" --root "$REPO_ROOT" --range "$range" --head "$local_sha" \
+          --rerun "$OUTCOME_RERUN" --sample "$OUTCOME_SAMPLE" --budget-s "$OUTCOME_BUDGET_S" \
+          >"$__oc_out" 2>"$__oc_err"
+        __oc_rc=$?
+        # A refuse always prints one JSON verdict. A crash (selector throws on load)
+        # is also exit 1 and has no verdict: that is "could not check", never a silent pass.
+        __oc_crashed=0
+        if [ "$__oc_rc" -eq 1 ] && ! grep -q '"verdict"' "$__oc_out" 2>/dev/null; then
+          __oc_crashed=1
+        fi
+        if [ "$__oc_crashed" -eq 1 ]; then
+          printf 'outcome gate: WARNING could not check (exit %s) - NOT enforced\n' "$__oc_rc" >&2
+          cat "$__oc_err" >&2
+        elif [ "$__oc_rc" -eq 0 ]; then
+          cat "$__oc_err" >&2
+        elif [ "$__oc_rc" -eq 1 ]; then
+          cat "$__oc_err" >&2
+          printf 'Deliberate bypass: AUTOPILOT_QC_OUTCOME=off for this stage, or git push --no-verify\n' >&2
+          if [ "$OUTCOME" = "block" ]; then
+            outcome_refused=1
+          else
+            printf '(outcome=warn, allowing the push)\n' >&2
+          fi
+        else
+          printf 'outcome gate: WARNING could not check (exit %s) - NOT enforced\n' "$__oc_rc" >&2
+          cat "$__oc_err" >&2
+        fi
+        rm -f "$__oc_out" "$__oc_err"
+      fi
+    fi
   fi
-done
+done <<< "$__PUSH_STDIN"
 
-[ -z "$violations" ] && exit 0
+if [ -z "$violations" ]; then
+  if [ "$outcome_refused" -ne 0 ]; then
+    exit 1
+  fi
+  exit 0
+fi
 
 printf '\n\033[1mqc-gate: protected-path push without review evidence\033[0m\n' >&2
 printf '%b' "$violations" >&2
 printf '\nProtected: %s\nEvidence required: %s (mode=%s)\n' "$PATHS_CSV" "$EVIDENCE" "$MODE" >&2
 printf 'Fix: run the qc gate (quality-pipeline / reviewer), then add a trailer to the landing commit:\n' >&2
 printf '     QC-Verdict: PASS (reviewer <id>, %s)\n' "$(date +%Y-%m-%d 2>/dev/null || echo YYYY-MM-DD)" >&2
+printf 'The QC-Verdict trailer must be in the same final paragraph of the commit message as Co-Authored-By (same paragraph, no blank line between them), otherwise git cannot read it as a trailer.\n' >&2
 printf 'Deliberate bypass (logged by git): git push --no-verify\n\n' >&2
 
 if [ "$MODE" = "warn" ]; then
   printf '\033[33m(mode=warn — allowing the push)\033[0m\n\n' >&2
+  if [ "$outcome_refused" -ne 0 ]; then
+    exit 1
+  fi
   exit 0
 fi
 exit 1

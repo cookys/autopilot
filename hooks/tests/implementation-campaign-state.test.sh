@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# RED at base 80377e7f: AssertionError actual 'invalid_mission_claim' expected
+#   'final_panel_seat_unqualified' (unadmitted qc_panel_seats[1] reached claim).
+# preservation guard (green at base): override_admitted_seats ['qc_panel[1]'] reaches a
+#   claim adapter (spy count >= 1). Incomplete panel with an unadmitted seat is still
+#   refused pre-claim (RED at base: same invalid_mission_claim).
 . "$(dirname "$0")/lib.sh"
 # Ambient mission harness env must not poison hermetic unit tests.
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
@@ -460,6 +465,47 @@ expectCode('MUTATION_FAILURE_EVIDENCE_REQUIRED', () => reduceCampaignState(
   },
 ));
 
+// RED at dec4a01b: controller MUTATION_FAILED wrapping campaign_terminal +
+// repair_lineage digested the wrapper while the reducer recomputed {kind, digest}
+// only → MUTATION_FAILURE_EVIDENCE_REQUIRED. Both sides now bind the same
+// reference (kind + failure-receipt digest + repair_lineage when present);
+// omitting lineage from the digest or naming the wrong receipt is still refused.
+const repairLineageStub = {
+  lineage_id: `campaign-v1-${'c'.repeat(64)}`,
+  branch: 'owned-branch',
+};
+const lineageControllerDigest = canonicalDigest({
+  kind: 'campaign_terminal',
+  digest: failureDigest,
+  repair_lineage: repairLineageStub,
+});
+expectCode('MUTATION_FAILURE_EVIDENCE_REQUIRED', () => reduceCampaignState(
+  mutationLeased,
+  {
+    ...mutationFailure,
+    idempotency_key: 'lineage-wrong-digest',
+    output_artifact_digest: canonicalDigest({
+      kind: 'campaign_terminal',
+      digest: failureDigest,
+    }),
+    payload: {
+      ...mutationFailure.payload,
+      repair_lineage: repairLineageStub,
+    },
+  },
+));
+const lineageControllerBinding = reduceCampaignState(mutationLeased, {
+  ...mutationFailure,
+  idempotency_key: 'lineage-controller-binding',
+  output_artifact_digest: lineageControllerDigest,
+  payload: {
+    ...mutationFailure.payload,
+    repair_lineage: repairLineageStub,
+  },
+});
+assert.strictEqual(lineageControllerBinding.phase, S.TERMINAL_STOP);
+assert.strictEqual(lineageControllerBinding.live_lease, null);
+
 console.log('valid_terminal=true');
 console.log('contract_digest_namespaces_campaign=true');
 console.log('valid_resume=true');
@@ -488,6 +534,8 @@ console.log('mutation_failure_terminalizes_lease=true');
 console.log('mutation_failure_replay_safe=true');
 console.log('mutation_failure_owner_fenced=true');
 console.log('mutation_failure_effect_state_required=true');
+console.log('mutation_failure_lineage_digest_refused=true');
+console.log('mutation_failure_controller_binding_accepted=true');
 NODE
 )"
 PURE_EXIT=$?
@@ -501,24 +549,29 @@ for key in valid_terminal contract_digest_namespaces_campaign valid_resume valid
   artifact_chain_break_rejected terminal_registry_required initial_identity_recomputed \
   resume_authority_preserved mutation_requires_remaining_wall_budget \
   mutation_failure_terminalizes_lease mutation_failure_replay_safe \
-  mutation_failure_owner_fenced mutation_failure_effect_state_required; do
+  mutation_failure_owner_fenced mutation_failure_effect_state_required \
+  mutation_failure_lineage_digest_refused mutation_failure_controller_binding_accepted; do
   assert_contains "$PURE_OUT" "$key=true" "pure reducer proves $key"
 done
 
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX/.claude"
 git -C "$SBX" init -q
-git -C "$SBX" config user.email "campaign-state@example.invalid"
+git -C "$SBX" config user.email "<email>"
 git -C "$SBX" config user.name "Campaign State Test"
 write_mission_governance "$SBX/.claude/owner-kernel-governance.json" shadow
 printf 'fixture\n' > "$SBX/README.md"
+# The suite parks ledgers under $SBX/.autopilot/; intake now re-derives the contract
+# checker's clean-tree rule before the claim, so the sandbox ignores it like a real repo.
+printf '.autopilot/\n' > "$SBX/.gitignore"
 git -C "$SBX" add .
 git -C "$SBX" commit -qm "fixture"
 BASE_SHA="$(git -C "$SBX" rev-parse HEAD)"
 COMMON_RAW="$(git -C "$SBX" rev-parse --git-common-dir)"
 COMMON_DIR="$(realpath "$SBX/$COMMON_RAW")"
-CONTRACT="$TEST_TMP/campaign.json"
-SEAL="$TEST_TMP/campaign.seal.json"
+mkdir -p "$TEST_TMP/campaign" "$TEST_TMP/drift-campaign"
+CONTRACT="$TEST_TMP/campaign/campaign.json"
+SEAL="$TEST_TMP/campaign/campaign.seal.json"
 PROMPT="$TEST_TMP/prompt.txt"
 printf 'bounded implementation\n' > "$PROMPT"
 node - "$CONTRACT" "$COMMON_DIR" "$BASE_SHA" <<'NODE'
@@ -549,8 +602,8 @@ node "$REPO_ROOT/scripts/implementation-campaign-check.js" seal \
   --contract "$CONTRACT" --repo "$SBX" --mission-mode shadow --out "$SEAL" >/dev/null
 assert_exit_code "$?" "0" "state fixture campaign contract seals"
 
-DRIFT_CONTRACT="$TEST_TMP/drift-campaign.json"
-DRIFT_SEAL="$TEST_TMP/drift-campaign.seal.json"
+DRIFT_CONTRACT="$TEST_TMP/drift-campaign/campaign.json"
+DRIFT_SEAL="$TEST_TMP/drift-campaign/campaign.seal.json"
 cp "$CONTRACT" "$DRIFT_CONTRACT"
 node "$REPO_ROOT/scripts/implementation-campaign-check.js" seal \
   --contract "$DRIFT_CONTRACT" --repo "$SBX" --mission-mode shadow \
@@ -607,12 +660,15 @@ const roster = {
   qc_panel_seats_complete: true,
   qc_panel_seats: [{
     role: 'qc',
-    runner: 'fixture',
+    runner: 'cc-shim',
     model: 'fixture-reviewer',
     effort: 'high',
     endpoint: null,
     family: 'fixture',
   }],
+  fallback_ladder: [
+    { runner: 'cc-shim', model: 'fixture-reviewer', effort: 'high', family: 'fixture' },
+  ],
   implementer_engine: 'fixture-implementer',
   implementer_effort: 'high',
   implementer_runner: 'fixture',
@@ -963,12 +1019,12 @@ console.log(`invalid_max_phase=${invalidMax.phase}`);
 console.log(`invalid_max_intake_calls=${preflightIntakeCalls}`);
 
 const campaignId = campaignIdFor(
-  admitted.initial_state.repo_identity,
+  admitted.current_state.repo_identity,
   admitted.contract.ticket,
   'c'.repeat(64),
 );
 const campaignLedger = path.join(repo, '.autopilot', 'identity-ledger.jsonl');
-function campaignControlFixture(nonce, initialState = admitted.initial_state) {
+function campaignControlFixture(nonce, initialState = admitted.current_state) {
   // Per-nonce ticket becomes the controller graph_node so sequential fixture
   // scenarios do not attach one shared active controller Work Order (which would
   // correctly preserve joint-budget usage across independent cases). Production
@@ -986,7 +1042,7 @@ function campaignControlFixture(nonce, initialState = admitted.initial_state) {
     },
     contract_path: contractPath,
     seal_path: sealPath,
-    initial_state: initialState,
+    current_state: initialState,
     generation_claim: {
       ledger: campaignLedger,
       generation: 1,
@@ -1000,7 +1056,7 @@ function campaignControlFixture(nonce, initialState = admitted.initial_state) {
 }
 
 const terminalOrder = [];
-const terminalContractPath = path.join(repo, 'mission-terminal-campaign.json');
+const terminalContractPath = path.join(repo, '..', 'mission-terminal-campaign.json');
 const terminalContract = {
   ...admitted.contract,
   mission_grant_ref: 'd'.repeat(64),
@@ -1033,8 +1089,8 @@ function durableFailureControl() {
       claim_id: terminalClaimId,
       campaign_id: `campaign-v1-${'2'.repeat(64)}`,
     },
-    initial_state: {
-      ...admitted.initial_state,
+    current_state: {
+      ...admitted.current_state,
       phase: 'IMPLEMENTING',
       generation: 0,
       event_count: 1,
@@ -1093,10 +1149,10 @@ const durableTerminalEngine = new AutopilotEngine({
         timestamp: input.observedAt,
       },
       state: {
-        ...input.campaignControl.initial_state,
+        ...input.campaignControl.current_state,
         phase: 'TERMINAL_STOP',
         live_lease: null,
-        event_count: input.campaignControl.initial_state.event_count + 1,
+        event_count: input.campaignControl.current_state.event_count + 1,
       },
     };
   },
@@ -1156,7 +1212,7 @@ const resumedPastMutation = new AutopilotEngine({
   clock: () => '2026-07-26T00:00:01.000Z',
   campaignIntake() {
     return campaignControlFixture('phase-resume', {
-      ...admitted.initial_state,
+      ...admitted.current_state,
       phase: 'VERTICAL_VERIFICATION',
     });
   },
@@ -1182,7 +1238,7 @@ console.log(`phase_resume_release_calls=${phaseResumeReleaseCalls}`);
 
 let fileBudgetImplementationCalls = 0;
 let fileBudgetReleaseCalls = 0;
-const exhaustedFileState = JSON.parse(JSON.stringify(admitted.initial_state));
+const exhaustedFileState = JSON.parse(JSON.stringify(admitted.current_state));
 exhaustedFileState.usage.changed_files = exhaustedFileState.limits.max_changed_files;
 const exhaustedFileBudget = new AutopilotEngine({
   cwd: repo,
@@ -1210,7 +1266,7 @@ console.log(`file_budget_calls=${fileBudgetImplementationCalls}`);
 console.log(`file_budget_release_calls=${fileBudgetReleaseCalls}`);
 
 let churnBudgetImplementationCalls = 0;
-const exhaustedChurnState = JSON.parse(JSON.stringify(admitted.initial_state));
+const exhaustedChurnState = JSON.parse(JSON.stringify(admitted.current_state));
 exhaustedChurnState.usage.churn = exhaustedChurnState.limits.max_churn;
 const exhaustedChurnBudget = new AutopilotEngine({
   cwd: repo,
@@ -1379,7 +1435,7 @@ function durableManagedControl(nonce) {
   // release is covered by mission-runtime-v2.
   const control = campaignControlFixture(
     nonce,
-    JSON.parse(JSON.stringify(admitted.initial_state)),
+    JSON.parse(JSON.stringify(admitted.current_state)),
   );
   return {
     ...control,
@@ -1408,7 +1464,7 @@ function runDurableLeafCase(label, leafOverrides = {}) {
       if (input.eventType === 'mutation_failed' || input.eventType === 'terminal_stop') {
         mutationFailed = true;
       }
-      const state = input.campaignControl.initial_state;
+      const state = input.campaignControl.current_state;
       if (input.eventType === 'implementation_started') {
         return {
           status: 'appended',
@@ -1559,7 +1615,7 @@ const durableReleaseFail = (() => {
     },
     campaignEventAppender(input) {
       events.push(input.eventType);
-      const state = input.campaignControl.initial_state;
+      const state = input.campaignControl.current_state;
       if (input.eventType === 'implementation_started') {
         return {
           status: 'appended',
@@ -1624,8 +1680,8 @@ console.log(`durable_release_fail_no_mutation=${
 // ambiguous post-dispatch remain possibly effectful.
 const sealedRootRunId = 'sealed-root-identity-v1';
 const strictBranch = 'impl/icc-p1-intake';
-const strictContractPath = path.join(repo, 'strict-root-identity-campaign.json');
-const strictSealPath = path.join(repo, 'strict-root-identity-campaign.seal.json');
+const strictContractPath = path.join(repo, '..', 'strict-root-identity-campaign.json');
+const strictSealPath = path.join(repo, '..', 'strict-root-identity-campaign.seal.json');
 const strictMissionLineage = `lineage-v1-${missionSha256('strict-root-lineage')}`;
 const strictMissionPolicyDigest = missionSha256('strict-root-policy');
 const strictTaskAuthorityId = missionSha256('strict-root-task-authority');
@@ -1671,7 +1727,7 @@ const strictContract = {
   ticket: 'icc-p1-intake',
   profile: 'poc',
   mission_grant_ref: 'a'.repeat(64),
-  repo_identity: admitted.initial_state.repo_identity,
+  repo_identity: admitted.current_state.repo_identity,
   base_sha: base,
   branch: strictBranch,
   vertical_acceptance: ['root identity zero-effect'],
@@ -1825,7 +1881,7 @@ const strictContractDigest = crypto.createHash('sha256')
   .update(strictContractBytes)
   .digest('hex');
 const strictCampaignId = campaignIdFor(
-  admitted.initial_state.repo_identity,
+  admitted.current_state.repo_identity,
   strictContract.ticket,
   strictContractDigest,
 );
@@ -1877,7 +1933,7 @@ function runDurableStrictIdentityCase(label, env, loopOverrides = {}) {
       if (input.eventType === 'mutation_failed' || input.eventType === 'terminal_stop') {
         mutationFailed = true;
       }
-      const state = input.campaignControl.initial_state;
+      const state = input.campaignControl.current_state;
       if (input.eventType === 'implementation_started') {
         return {
           status: 'appended',
@@ -1930,6 +1986,9 @@ function runDurableStrictIdentityCase(label, env, loopOverrides = {}) {
   });
   // Mission-backed, so managed dev-flow admission does apply here and wants an
   // admitted session before the strict root-identity check is even reached.
+  delete process.env.AUTOPILOT_SESSION_ID;
+  process.env.CLAUDE_CODE_SESSION_ID = 'autopilot-test-session';
+  process.env.CLAUDE_SESSION_ID = 'autopilot-test-session';
   sealSessionMarker({
     root,
     dir: path.join(repo, '.autopilot', 'session-mode'),
@@ -2531,7 +2590,9 @@ console.log(`grok_lineage_recurring=${
 }`);
 
 const boundedLineageCalls = [];
-let boundedPredispatchRejected = false;
+let boundedPathlessFallbackCommitted = false;
+let boundedPathlessFallbackScope = null;
+let boundedLastRepairScopeSeal = null;
 const boundedLineageInput = {
   promptFile,
   branch: 'impl/icc-p1-bounded-lineage',
@@ -2619,8 +2680,16 @@ const boundedLineageEngine = new AutopilotEngine({
             claim: 'finding without an explicit repair path',
           }],
         });
-        boundedPredispatchRejected = rejectedBeforeDispatch.committed === false
-          && rejectedBeforeDispatch.phase === 'campaign_repair_scope_seal';
+        // 620ef6ed (BACKLOG "repair scope is derived from the reviewer's claim
+        // text", backlog note managed-rail-repair-scope-pathless-finding, deleted 2026-10-18, see git history): a
+        // path-less finding no longer terminalizes pre-dispatch; it falls back to
+        // disposition.task_surface, then to the round's changed files, and only
+        // PARKS when neither yields a path. Here the initial round changed
+        // src/fixture.js, so the repair dispatches sealed to exactly that file.
+        boundedPathlessFallbackCommitted = rejectedBeforeDispatch.committed === true;
+        boundedPathlessFallbackScope = boundedLastRepairScopeSeal
+          ? boundedLastRepairScopeSeal.allowed_paths.join(',')
+          : null;
       }
     }
     return {
@@ -2661,7 +2730,8 @@ const boundedLineageEngine = new AutopilotEngine({
       },
     };
   },
-  repairPromptWriter() {
+  repairPromptWriter(args) {
+    boundedLastRepairScopeSeal = args && args.repairScopeSeal ? args.repairScopeSeal : null;
     return promptFile;
   },
   campaignTreeResolver() {
@@ -2687,7 +2757,8 @@ console.log(`bounded_lineage_reuse_count=${boundedLineageCalls.filter(
 console.log(`bounded_lineage_non_reuse_reason=${
   boundedLineageEngine.repair_lineage.provider_session_non_reuse_reason
 }`);
-console.log(`bounded_predispatch_rejected=${boundedPredispatchRejected}`);
+console.log(`bounded_pathless_fallback_committed=${boundedPathlessFallbackCommitted}`);
+console.log(`bounded_pathless_fallback_scope=${boundedPathlessFallbackScope}`);
 console.log(`bounded_finding_a_occurrences=${
   boundedLineageEngine.repair_lineage.finding_occurrences
     .find((item) => item.finding_id === 'finding-a').occurrences
@@ -2985,8 +3056,9 @@ assert_contains "$INTAKE_OUT" \
   "ordered=mission,provider_readiness,context_window,worktree_lifecycle,campaign_generation" \
   "intake adapters execute in the frozen owner order"
 assert_contains "$INTAKE_OUT" \
-  "step_order=mission,campaign_contract,provider_readiness,context_window,worktree_lifecycle,campaign_generation" \
-  "contract validation occupies the second intake slot"
+  "step_order=mission,qc_panel_snapshot,campaign_contract,provider_readiness,context_window,worktree_lifecycle,campaign_generation" \
+  "contract validation occupies the third intake slot"
+# RED at base df26dbe8: step_order=qc_panel_snapshot,mission,... (snapshot written before claim)
 assert_contains "$INTAKE_OUT" "admitted=admitted" "valid ordered intake admits"
 assert_contains "$INTAKE_OUT" "full_enforcement=true" "all-known injected axes advertise full enforcement"
 assert_contains "$INTAKE_OUT" "unpaired_code=mission_adapter_pair_required" \
@@ -3194,10 +3266,12 @@ assert_contains "$INTAKE_OUT" "bounded_lineage_reuse_count=2" \
 assert_contains "$INTAKE_OUT" \
   "bounded_lineage_non_reuse_reason=runner_resume_not_verified:fixture" \
   "runner without verified resume records an explicit non-reuse reason"
-assert_contains "$INTAKE_OUT" "bounded_predispatch_rejected=true" \
-  "finding repair without an explicit path fails before dispatch"
-assert_contains "$INTAKE_OUT" "bounded_finding_a_occurrences=1" \
-  "pre-dispatch seal failure does not consume finding recurrence budget"
+assert_contains "$INTAKE_OUT" "bounded_pathless_fallback_committed=true" \
+  "finding repair without an explicit path falls back to the round's changed files (620ef6ed)"
+assert_contains "$INTAKE_OUT" "bounded_pathless_fallback_scope=src/fixture.js" \
+  "path-less fallback repair is sealed to exactly the round's changed files"
+assert_contains "$INTAKE_OUT" "bounded_finding_a_occurrences=2" \
+  "the dispatched path-less fallback repair consumes one finding recurrence occurrence"
 assert_contains "$INTAKE_OUT" "sealed_scope_dispatches=2" \
   "finding-bound repair scope is checked after the repair dispatch"
 assert_contains "$INTAKE_OUT" \
@@ -3371,11 +3445,40 @@ runLedger([
   '--to-state', 'dead',
   '--idempotency-key', 'fixture-journal-abandon',
 ]);
-const alternatePath = path.join(repo, 'alternate-campaign.jsonl');
+const alternatePath = path.join(repo, '..', 'alternate-campaign.jsonl');
 const alternate = runCampaignIntake({
   ...commonInput,
   ledgerPath: alternatePath,
 }, adapters);
+// A non-canonical --campaign-ledger is argv validation: it must be refused
+// BEFORE the Mission claim adapter runs, so the refusal cannot consume a grant
+// attempt (2026-09-14 dogfood: attempt 1 was claimed then released with a
+// no-effect receipt, and `mission grant` minted attempt 2).
+let ledgerFlagClaimCalls = 0;
+let ledgerFlagReleaseCalls = 0;
+const ledgerFlagRejection = runCampaignIntake({
+  ...commonInput,
+  ledgerPath: alternatePath,
+}, {
+  ...adapters,
+  missionClaim: () => {
+    ledgerFlagClaimCalls += 1;
+    return { owner: 'mission', status: 'claimed', claim_id: 'claim-ledger-flag' };
+  },
+  releaseMission: () => {
+    ledgerFlagReleaseCalls += 1;
+    return { owner: 'mission_release', status: 'released' };
+  },
+});
+console.log(`ledger_flag_rejected_before_claim=${
+  ledgerFlagRejection.status === 'blocked'
+  && ledgerFlagRejection.rejection.code === 'campaign_ledger_path_mismatch'
+  && ledgerFlagClaimCalls === 0
+  && ledgerFlagReleaseCalls === 0
+  && ledgerFlagRejection.steps.length === 1
+  && ledgerFlagRejection.pre_spend_no_effect_receipt === null
+}`);
+console.log(`ledger_flag_claim_calls=${ledgerFlagClaimCalls}`);
 const result = runCampaignIntake({
   ...commonInput,
   ledgerPath,
@@ -3487,6 +3590,10 @@ NODE
 )"
 DEFAULT_INTAKE_EXIT=$?
 assert_exit_code "$DEFAULT_INTAKE_EXIT" "0" "default generation claim writes a durable ledger"
+assert_contains "$DEFAULT_INTAKE_OUT" "ledger_flag_rejected_before_claim=true" \
+  "non-canonical --campaign-ledger is refused before the Mission claim adapter runs"
+assert_contains "$DEFAULT_INTAKE_OUT" "ledger_flag_claim_calls=0" \
+  "non-canonical --campaign-ledger never reaches the Mission claim adapter"
 assert_contains "$DEFAULT_INTAKE_OUT" "alternate_code=campaign_ledger_path_mismatch" \
   "alternate ledger paths cannot create an independent campaign authority"
 assert_contains "$DEFAULT_INTAKE_OUT" "alternate_exists=false" \
@@ -3571,8 +3678,8 @@ const resumed = runCampaignIntake({
 }, adapters);
 console.log(`implicit_code=${implicit.rejection.code}`);
 console.log(`resumed_status=${resumed.status}`);
-console.log(`resumed_events=${resumed.initial_state.event_count}`);
-console.log(`resumed_elapsed=${resumed.initial_state.usage.elapsed_wall_seconds}`);
+console.log(`resumed_events=${resumed.current_state.event_count}`);
+console.log(`resumed_elapsed=${resumed.current_state.usage.elapsed_wall_seconds}`);
 NODE
 )"
 assert_exit_code "$?" "0" "durable resume intake process exits zero"
@@ -4084,11 +4191,13 @@ for (const axis of ctrl.REPAIR_BUDGET_AXES) {
     const unobs = ctrl.checkJointRepairBudget(
       { ...ctrl.emptyBudgetUsage(), fresh_input_tokens: null },
       { fresh_input_tokens: 1 },
+      { projectedDelta: {} },
     );
     assert.strictEqual(unobs.ok, true, 'unobserved tokens must not zero-fill');
     const obs = ctrl.checkJointRepairBudget(
       ctrl.applyBudgetUsage(ctrl.emptyBudgetUsage(), { fresh_input_tokens: 10 }),
       { fresh_input_tokens: 5 },
+      { projectedDelta: {} },
     );
     assert.strictEqual(obs.status, ctrl.AWAITING_CONVERGENCE);
     assert.strictEqual(obs.allow_spend, false);
@@ -4096,23 +4205,30 @@ for (const axis of ctrl.REPAIR_BUDGET_AXES) {
   }
   const usage = ctrl.applyBudgetUsage(ctrl.emptyBudgetUsage(), { [axis]: 100 });
   const limits = ctrl.defaultBudgetLimits({ [axis]: 10 });
-  const check = ctrl.checkJointRepairBudget(usage, limits);
+  const check = ctrl.checkJointRepairBudget(usage, limits, { projectedDelta: {} });
   assert.strictEqual(check.status, ctrl.AWAITING_CONVERGENCE, axis);
   assert.strictEqual(check.allow_spend, false, axis);
   assert.ok(check.exceeded.includes(axis), axis);
 }
 
 // R3 full-diff before repair (vertical fail still requires barrier).
+// Preservation guards (green at base d14bfb68): ordered subsequence, vertical_failed
+// flags, mutation kinds initial then vertical_repair, T7 gen-0 gate journal.
 let fullDiffCalls = 0;
 let repairCalls = 0;
+const verticalReviewInputs = [];
+const verticalMutationKinds = [];
+let verticalController = null;
 const vertical = runCampaignComposition({ maxRepairGenerations: 1, minPanelSize: 1, promptBytes: 0 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit
   implement: ({ kind }) => {
+    verticalMutationKinds.push(kind);
     if (kind !== 'initial') repairCalls += 1;
     return {
       committed: true,
       commit: 'a'.repeat(40),
-      tree_sha: 'b'.repeat(40),
+      tree_sha: kind === 'initial' ? 'b'.repeat(40) : '1'.repeat(40),
     };
   },
   scopeCheck: () => ({ passed: true }),
@@ -4121,15 +4237,24 @@ const vertical = runCampaignComposition({ maxRepairGenerations: 1, minPanelSize:
     receipt_digest: 'c'.repeat(64),
     reason: gen === 0 ? 'vertical fail' : null,
   }),
-  review: ({ scope }) => {
-    if (scope === 'full_diff' || scope === undefined) fullDiffCalls += 1;
+  review: ({ scope, vertical_failed: vf, repair_generation: gen }) => {
+    if (scope === 'full_diff' || scope === undefined) {
+      fullDiffCalls += 1;
+      verticalReviewInputs.push({
+        generation: gen,
+        vertical_failed: vf === true,
+      });
+    }
     return {
       reviewed: true,
       review_input_mode: 'full_diff_generation',
-      review_digest: 'd'.repeat(64),
+      review_digest: gen === 0 ? 'd'.repeat(64) : 'e'.repeat(64),
       findings: '[]',
-      verdict: 'REWORK',
+      verdict: gen === 0 ? 'REWORK' : 'SHIP-AS-IS',
     };
+  },
+  onControllerUpdate: (controller) => {
+    verticalController = JSON.parse(JSON.stringify(controller));
   },
   adjudicate: () => ({
     registry_complete: true,
@@ -4167,6 +4292,35 @@ const vertical = runCampaignComposition({ maxRepairGenerations: 1, minPanelSize:
 assert.ok(fullDiffCalls >= 1, 'full-diff runs before repair on vertical fail');
 assert.ok(repairCalls >= 1, 'repair still happens after full-diff');
 assert.ok(vertical.trace.includes('full_diff_review'), 'trace records full_diff_review');
+const subseq = ['verify', 'full_diff_review', 'scope_before_repair', 'convergence'];
+let subseqFrom = 0;
+for (const step of subseq) {
+  const idx = vertical.trace.indexOf(step, subseqFrom);
+  assert.ok(idx >= 0, `missing ${step} after ${subseqFrom} in ${vertical.trace.join(',')}`);
+  subseqFrom = idx + 1;
+}
+const repairIdx = vertical.trace.findIndex((step, i) => i >= subseqFrom
+  && (step === 'repair' || step === 'mutate' || step === 'implement'));
+assert.ok(
+  vertical.trace.indexOf('convergence') < (repairIdx >= 0 ? repairIdx : vertical.trace.length),
+  `repair mutation must follow convergence: ${vertical.trace.join(',')}`,
+);
+assert.deepStrictEqual(verticalMutationKinds.slice(0, 2), ['initial', 'vertical_repair']);
+const gen0Reviews = verticalReviewInputs.filter((row) => row.generation === 0);
+assert.strictEqual(gen0Reviews.length, 1, JSON.stringify(verticalReviewInputs));
+assert.strictEqual(gen0Reviews[0].vertical_failed, true);
+const gen1Reviews = verticalReviewInputs.filter((row) => row.generation === 1);
+if (gen1Reviews.length > 0) {
+  assert.ok(gen1Reviews.every((row) => row.vertical_failed === false),
+    JSON.stringify(gen1Reviews));
+}
+const t7Ctrl = vertical.controller || verticalController;
+assert.ok(t7Ctrl && t7Ctrl.gate_journal, 'T7 composition controller gate_journal missing');
+const t7Full = (t7Ctrl.gate_journal.entries || []).filter((entry) => entry.kind === 'full_diff_review');
+assert.ok(t7Full.length >= 1);
+assert.strictEqual(t7Full[0].result.success, true);
+assert.strictEqual(t7Full[0].result.review_digest, 'd'.repeat(64));
+assert.strictEqual(gen0Reviews[0].vertical_failed, true);
 
 // Focused-only cannot authorize repair.
 const focusedOnly = ctrl.requireFullDiffBeforeRepair({
@@ -4307,11 +4461,152 @@ step(CAMPAIGN_EVENTS.AWAITING_DISPOSITION, 0, {
   candidate_ref: '3'.repeat(40),
 }, 5, canonicalDigest('w'));
 assert.strictEqual(state2.phase, CAMPAIGN_STATES.AWAITING_DISPOSITION);
-step(CAMPAIGN_EVENTS.DISPOSITION_RESUMED, 0, {
-  registry_complete: true,
-  registry_digest: 'e'.repeat(64),
-}, 6, canonicalDigest('x'));
+
+// Wall-clock pause while parked: (a) a RESUMED replay observed far past the
+// contract's max_wall_seconds (3600) must be accepted with the FROZEN park
+// value (5), not the raw wall delta, and started_at shifts forward by the
+// parked interval so accrual resumes from the frozen value once un-parked.
+const preParkStartedAt = state2.started_at;
+const preParkLastEventAt = state2.last_event_at;
+state2 = reduceCampaignState(state2, {
+  schema_version: 1,
+  event_type: CAMPAIGN_EVENTS.RESUMED,
+  campaign_id: state2.campaign_id,
+  contract_digest: d2,
+  generation: state2.generation,
+  idempotency_key: 'resumed-far-past-wall',
+  input_artifact_digest: state2.last_output_artifact_digest,
+  output_artifact_digest: state2.last_output_artifact_digest,
+  timestamp: '2026-07-30T03:00:00.000Z',
+  stage_identity: 'ctrl-stage',
+  usage: {
+    repair_generations: state2.generation,
+    elapsed_wall_seconds: 5,
+    changed_files: state2.usage.changed_files,
+    churn: state2.usage.churn,
+  },
+  payload: {},
+});
+assert.strictEqual(state2.phase, CAMPAIGN_STATES.AWAITING_DISPOSITION);
+assert.strictEqual(state2.usage.elapsed_wall_seconds, 5);
+const expectedShiftedStartedAt = new Date(
+  Date.parse(preParkStartedAt)
+    + (Date.parse('2026-07-30T03:00:00.000Z') - Date.parse(preParkLastEventAt)),
+).toISOString();
+assert.strictEqual(state2.started_at, expectedShiftedStartedAt);
+assert.notStrictEqual(state2.started_at, preParkStartedAt);
+
+// (d) negative: un-parking with the raw (unfrozen) wall value throws WALL_CLOCK_RESET.
+assert.throws(() => reduceCampaignState(state2, {
+  schema_version: 1,
+  event_type: CAMPAIGN_EVENTS.DISPOSITION_RESUMED,
+  campaign_id: state2.campaign_id,
+  contract_digest: d2,
+  generation: state2.generation,
+  idempotency_key: 'disposition-resumed-bad',
+  input_artifact_digest: state2.last_output_artifact_digest,
+  output_artifact_digest: canonicalDigest('x'),
+  timestamp: '2026-07-30T03:00:01.000Z',
+  stage_identity: 'ctrl-stage',
+  usage: {
+    repair_generations: state2.generation,
+    elapsed_wall_seconds: 6,
+    changed_files: state2.usage.changed_files,
+    churn: state2.usage.churn,
+  },
+  payload: {
+    registry_complete: true,
+    registry_digest: 'e'.repeat(64),
+  },
+}), (e) => e.code === 'WALL_CLOCK_RESET');
+
+// (b) DISPOSITION_RESUMED un-parks with the frozen value (5) → ADJUDICATING.
+state2 = reduceCampaignState(state2, {
+  schema_version: 1,
+  event_type: CAMPAIGN_EVENTS.DISPOSITION_RESUMED,
+  campaign_id: state2.campaign_id,
+  contract_digest: d2,
+  generation: state2.generation,
+  idempotency_key: 'disposition-resumed-ok',
+  input_artifact_digest: state2.last_output_artifact_digest,
+  output_artifact_digest: canonicalDigest('x'),
+  timestamp: '2026-07-30T03:00:01.000Z',
+  stage_identity: 'ctrl-stage',
+  usage: {
+    repair_generations: state2.generation,
+    elapsed_wall_seconds: 5,
+    changed_files: state2.usage.changed_files,
+    churn: state2.usage.churn,
+  },
+  payload: {
+    registry_complete: true,
+    registry_digest: 'e'.repeat(64),
+  },
+});
 assert.strictEqual(state2.phase, CAMPAIGN_STATES.ADJUDICATING);
+assert.strictEqual(state2.usage.elapsed_wall_seconds, 5);
+
+// (c') negative: after un-parking, the raw wall value measured from the ORIGINAL
+// started_at (not the shifted origin) is refused — the shifted origin is the clock.
+const postParkEvent = (elapsed, key) => ({
+  schema_version: 1,
+  event_type: CAMPAIGN_EVENTS.REPAIR_AUTHORIZED,
+  campaign_id: state2.campaign_id,
+  contract_digest: d2,
+  generation: state2.generation + 1,
+  idempotency_key: key,
+  input_artifact_digest: state2.last_output_artifact_digest,
+  output_artifact_digest: canonicalDigest('repair-post-park'),
+  timestamp: '2026-07-30T03:00:11.000Z',
+  stage_identity: 'ctrl-stage',
+  usage: {
+    repair_generations: state2.generation + 1,
+    elapsed_wall_seconds: elapsed,
+    changed_files: state2.usage.changed_files,
+    churn: state2.usage.churn,
+  },
+  payload: {
+    registry_complete: true,
+    registry_digest: 'f'.repeat(64),
+    repair_gate_passed: true,
+    repair_gate_digest: 'a'.repeat(64),
+  },
+});
+const rawWall = Math.floor(
+  (Date.parse('2026-07-30T03:00:11.000Z') - Date.parse(preParkStartedAt)) / 1000,
+);
+assert.notStrictEqual(rawWall, 15);
+assert.throws(() => reduceCampaignState(state2, postParkEvent(rawWall, 'repair-authorized-raw-wall')),
+  (e) => e.code === 'WALL_CLOCK_RESET');
+
+// (c) once un-parked, accrual continues from the frozen value: +10s later
+// carries 5 + 10 = 15.
+state2 = reduceCampaignState(state2, {
+  schema_version: 1,
+  event_type: CAMPAIGN_EVENTS.REPAIR_AUTHORIZED,
+  campaign_id: state2.campaign_id,
+  contract_digest: d2,
+  generation: state2.generation + 1,
+  idempotency_key: 'repair-authorized-post-park',
+  input_artifact_digest: state2.last_output_artifact_digest,
+  output_artifact_digest: canonicalDigest('repair-post-park'),
+  timestamp: '2026-07-30T03:00:11.000Z',
+  stage_identity: 'ctrl-stage',
+  usage: {
+    repair_generations: state2.generation + 1,
+    elapsed_wall_seconds: 15,
+    changed_files: state2.usage.changed_files,
+    churn: state2.usage.churn,
+  },
+  payload: {
+    registry_complete: true,
+    registry_digest: 'f'.repeat(64),
+    repair_gate_passed: true,
+    repair_gate_digest: 'a'.repeat(64),
+  },
+});
+assert.strictEqual(state2.phase, CAMPAIGN_STATES.REPAIRING);
+assert.strictEqual(state2.usage.elapsed_wall_seconds, 15);
 
 // Repair tickets append without successor identity.
 let woCtrl = ctrl.emptyControllerState({
@@ -4425,6 +4720,7 @@ const seat = () => {
 };
 const result = runCampaignComposition({ maxRepairGenerations: 1, minPanelSize: 1, promptBytes: 0 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit
   implement: () => ({ committed: true, commit: 'a'.repeat(40), tree_sha: 'b'.repeat(40) }),
   scopeCheck: () => ({ passed: true }),
   verify: () => ({ passed: true, receipt_digest: 'c'.repeat(64) }),
@@ -4534,6 +4830,7 @@ const over = runCampaignComposition({
   includeControllerMeta: true,
 }, {
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit
   implement: () => {
     implementCalls += 1;
     return { committed: true, commit: 'a'.repeat(40), tree_sha: 'b'.repeat(40) };
@@ -4657,6 +4954,7 @@ const result = runCampaignComposition({
 }, {
   onCampaignEvent: (e) => { events.push(e.event_type); },
   preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit
   implement: () => {
     implementCalls += 1;
     return { committed: true, commit: candidate.commit, tree_sha: candidate.tree_sha };
@@ -4712,5 +5010,863 @@ assert_contains "$DISP_OUT" '"disposition_resume_zero_impl":true' "disposition r
 assert_contains "$DISP_OUT" '"disposition_resume_zero_verify":true' "disposition resume zero verify"
 assert_contains "$DISP_OUT" '"disposition_resume_zero_review":true' "disposition resume zero review"
 assert_contains "$DISP_OUT" '"disposition_event_emitted":true' "DISPOSITION_RESUMED emitted"
+
+
+# --- Lease-fenced bridge events must carry the live lease identity ------------
+# Regression: the composition-event bridge (autopilot-engine.js onCampaignEvent)
+# synthesized `controller-<event>:<gen>` stage identities for EVERY event, so a
+# real boundary rejection during IMPLEMENTING was rejected LEASE_FENCED and the
+# journal stranded at IMPLEMENTING with the mutation lease held.
+LEASE_OUT="$(node - "$REPO_ROOT" <<'NODE'
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const root = process.argv[2];
+const {
+  CAMPAIGN_EVENTS: E,
+  CAMPAIGN_STATES: S,
+  CampaignStateError,
+  campaignIdFor,
+  canonicalDigest,
+  createCampaignState,
+  reduceCampaignState,
+  replayCampaignEvents,
+  resolveCampaignEventLeaseIdentity,
+} = require(path.join(root, 'src', 'engine'));
+
+const D = 'a'.repeat(64);
+const REPO = 'git-common-dir:/fixture';
+const STARTED = '2026-08-30T00:00:00.000Z';
+const contract = {
+  ticket: 'lease-fence',
+  profile: 'poc',
+  max_repair_generations: 2,
+  max_wall_seconds: 120,
+  max_changed_files: 4,
+  baseline_churn: 10,
+  max_extra_churn: 5,
+};
+const campaignId = campaignIdFor(REPO, contract.ticket, D);
+const prepared = () => createCampaignState({
+  contract,
+  contractDigest: D,
+  repoIdentity: REPO,
+  startedAt: STARTED,
+});
+function mkEvent(o) {
+  return {
+    schema_version: 1,
+    event_type: o.type,
+    campaign_id: campaignId,
+    contract_digest: D,
+    generation: o.generation,
+    idempotency_key: o.key,
+    input_artifact_digest: o.input,
+    output_artifact_digest: o.output,
+    timestamp: new Date(Date.parse(STARTED) + o.seconds * 1000).toISOString(),
+    stage_identity: o.stage,
+    usage: {
+      repair_generations: o.generation,
+      elapsed_wall_seconds: o.seconds,
+      changed_files: 0,
+      churn: 0,
+    },
+    payload: o.payload,
+  };
+}
+function expectCode(code, fn) {
+  try {
+    fn();
+  } catch (error) {
+    assert.ok(error instanceof CampaignStateError, String(error));
+    assert.strictEqual(error.code, code, `expected ${code}, got ${error.code}`);
+    return;
+  }
+  assert.fail(`expected ${code}`);
+}
+
+// Producer shape: autopilot-engine.js records mutation start as
+// `campaign-mutation:${repairGeneration}` — this is the real journal's first row.
+const IMPL_STARTED = mkEvent({
+  type: E.IMPLEMENTATION_STARTED,
+  generation: 0,
+  stage: 'campaign-mutation:0',
+  key: 'impl-started-0',
+  input: D,
+  output: 'b'.repeat(64),
+  seconds: 1,
+  payload: { sealed_contract: true },
+});
+const implementing = reduceCampaignState(prepared(), IMPL_STARTED);
+assert.strictEqual(implementing.phase, S.IMPLEMENTING);
+assert.strictEqual(implementing.live_lease.stage_identity, 'campaign-mutation:0');
+
+// The bridge's pre-fix fallback identity, kept verbatim as the reverse pin.
+const synthesized = (type) => `controller-${String(type).toLowerCase()}:0`;
+
+// (a) IMPLEMENTING + boundary rejection.
+const boundaryReceipt = 'c'.repeat(64);
+const boundaryPayload = {
+  reason: 'implementer commit touched an unauthorized output path',
+  boundary_reason: 'unauthorized output path',
+  candidate_ref: 'd'.repeat(40),
+  boundary_receipt_digest: boundaryReceipt,
+};
+const boundaryOutput = canonicalDigest({
+  kind: 'campaign_boundary_rejected',
+  digest: boundaryReceipt,
+});
+const boundaryIdentity = resolveCampaignEventLeaseIdentity(
+  implementing,
+  E.BOUNDARY_REJECTED,
+  { generation: 0, stageIdentity: synthesized(E.BOUNDARY_REJECTED) },
+);
+assert.strictEqual(boundaryIdentity.lease_bound, true);
+assert.strictEqual(boundaryIdentity.stage_identity, 'campaign-mutation:0');
+assert.strictEqual(boundaryIdentity.generation, 0);
+const BOUNDARY = mkEvent({
+  type: E.BOUNDARY_REJECTED,
+  generation: boundaryIdentity.generation,
+  stage: boundaryIdentity.stage_identity,
+  key: 'boundary-0',
+  input: implementing.last_output_artifact_digest,
+  output: boundaryOutput,
+  seconds: 2,
+  payload: boundaryPayload,
+});
+const rejectedState = reduceCampaignState(implementing, BOUNDARY);
+assert.strictEqual(rejectedState.phase, S.BOUNDARY_REJECTED);
+assert.strictEqual(rejectedState.live_lease, null);
+assert.strictEqual(rejectedState.boundary_rejected.candidate_ref, boundaryPayload.candidate_ref);
+
+// Reverse pin: the synthesized controller identity is still fenced — the fence
+// was not weakened, the emitter was corrected.
+expectCode('LEASE_FENCED', () => reduceCampaignState(implementing, mkEvent({
+  type: E.BOUNDARY_REJECTED,
+  generation: 0,
+  stage: synthesized(E.BOUNDARY_REJECTED),
+  key: 'boundary-synth',
+  input: implementing.last_output_artifact_digest,
+  output: boundaryOutput,
+  seconds: 2,
+  payload: boundaryPayload,
+})));
+
+// (b) Same for AWAITING_CONVERGENCE declared while the mutation lease is live.
+const convergencePayload = {
+  reason: 'joint repair budget exhausted mid-mutation',
+  exceeded_axes: ['model_calls'],
+  budget_receipt_digest: 'e'.repeat(64),
+};
+const convergenceIdentity = resolveCampaignEventLeaseIdentity(
+  implementing,
+  E.AWAITING_CONVERGENCE,
+  { generation: 0, stageIdentity: synthesized(E.AWAITING_CONVERGENCE) },
+);
+assert.strictEqual(convergenceIdentity.lease_bound, true);
+assert.strictEqual(convergenceIdentity.stage_identity, 'campaign-mutation:0');
+const convergedState = reduceCampaignState(implementing, mkEvent({
+  type: E.AWAITING_CONVERGENCE,
+  generation: convergenceIdentity.generation,
+  stage: convergenceIdentity.stage_identity,
+  key: 'converge-0',
+  input: implementing.last_output_artifact_digest,
+  output: 'f'.repeat(64),
+  seconds: 3,
+  payload: convergencePayload,
+}));
+assert.strictEqual(convergedState.phase, S.AWAITING_CONVERGENCE_ADJUDICATION);
+assert.strictEqual(convergedState.live_lease, null);
+expectCode('LEASE_FENCED', () => reduceCampaignState(implementing, mkEvent({
+  type: E.AWAITING_CONVERGENCE,
+  generation: 0,
+  stage: synthesized(E.AWAITING_CONVERGENCE),
+  key: 'converge-synth',
+  input: implementing.last_output_artifact_digest,
+  output: 'f'.repeat(64),
+  seconds: 3,
+  payload: convergencePayload,
+})));
+
+// Unchanged: with no live lease the wait keeps its own (non-lease) identity.
+const leaseless = resolveCampaignEventLeaseIdentity(
+  prepared(),
+  E.AWAITING_CONVERGENCE,
+  { generation: 0, stageIdentity: synthesized(E.AWAITING_CONVERGENCE) },
+);
+assert.strictEqual(leaseless.lease_bound, false);
+assert.strictEqual(leaseless.stage_identity, synthesized(E.AWAITING_CONVERGENCE));
+const leaselessState = reduceCampaignState(prepared(), mkEvent({
+  type: E.AWAITING_CONVERGENCE,
+  generation: 0,
+  stage: leaseless.stage_identity,
+  key: 'converge-leaseless',
+  input: D,
+  output: 'f'.repeat(64),
+  seconds: 4,
+  payload: convergencePayload,
+}));
+assert.strictEqual(leaselessState.phase, S.AWAITING_CONVERGENCE_ADJUDICATION);
+assert.strictEqual(leaselessState.live_lease, null);
+
+// Non-lease-bound events are never re-stamped with the lease identity.
+const dispositionIdentity = resolveCampaignEventLeaseIdentity(
+  implementing,
+  E.AWAITING_DISPOSITION,
+  { generation: 0, stageIdentity: synthesized(E.AWAITING_DISPOSITION) },
+);
+assert.strictEqual(dispositionIdentity.lease_bound, false);
+assert.strictEqual(dispositionIdentity.stage_identity, synthesized(E.AWAITING_DISPOSITION));
+
+// (c) Replay of the exact real journal shape: one implementation_started at
+// generation 0 / stage campaign-mutation:0, then the boundary rejection.
+const replayed = replayCampaignEvents(prepared(), [IMPL_STARTED, BOUNDARY]);
+assert.strictEqual(replayed.phase, S.BOUNDARY_REJECTED);
+assert.strictEqual(replayed.live_lease, null);
+assert.strictEqual(replayed.event_count, 2);
+assert.strictEqual(BOUNDARY.stage_identity, IMPL_STARTED.stage_identity);
+
+console.log(JSON.stringify({
+  boundary_reduces_from_implementing: true,
+  boundary_releases_lease: true,
+  boundary_synthesized_identity_still_fenced: true,
+  convergence_reduces_with_live_lease: true,
+  convergence_releases_lease: true,
+  convergence_synthesized_identity_still_fenced: true,
+  leaseless_convergence_unchanged: true,
+  non_lease_event_identity_unchanged: true,
+  real_journal_replay_boundary_rejected: true,
+}));
+NODE
+)"
+assert_exit_code "$?" "0" "lease-bound campaign event identity suite exits zero"
+assert_contains "$LEASE_OUT" '"boundary_reduces_from_implementing":true' "IMPLEMENTING boundary reduces"
+assert_contains "$LEASE_OUT" '"boundary_releases_lease":true' "boundary releases the mutation lease"
+assert_contains "$LEASE_OUT" '"boundary_synthesized_identity_still_fenced":true' "requireLease not weakened"
+assert_contains "$LEASE_OUT" '"convergence_reduces_with_live_lease":true' "convergence wait under live lease"
+assert_contains "$LEASE_OUT" '"convergence_releases_lease":true' "convergence releases the lease"
+assert_contains "$LEASE_OUT" '"convergence_synthesized_identity_still_fenced":true' "convergence fence intact"
+assert_contains "$LEASE_OUT" '"leaseless_convergence_unchanged":true' "leaseless convergence unchanged"
+assert_contains "$LEASE_OUT" '"non_lease_event_identity_unchanged":true' "non-lease events keep identity"
+assert_contains "$LEASE_OUT" '"real_journal_replay_boundary_rejected":true' "real journal replay lands BOUNDARY_REJECTED"
+
+# Wiring: the production bridge must consume the resolver (a resolver whose only
+# caller is this test would prove nothing — references/evidence-discipline.md §1).
+BRIDGE_SRC="$(sed -n '/onCampaignEvent: ({/,/^      preEffectAdmit/p' \
+  "$REPO_ROOT/src/engine/autopilot-engine.js")"
+assert_contains "$BRIDGE_SRC" "resolveCampaignEventLeaseIdentity(" "bridge calls the lease resolver"
+assert_contains "$BRIDGE_SRC" "stageIdentity: identity.stage_identity" "bridge emits the resolved identity"
+
+# Controller durable phase must never advance past a reducer the journal rejected.
+ORDER_OUT="$(node - "$REPO_ROOT" <<'NODE'
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const root = process.argv[2];
+const { runCampaignComposition } = require(path.join(root, 'src/engine/campaign-composition'));
+const ctrl = require(path.join(root, 'src/engine/controller-execution'));
+
+// A frozen denominator is required for appendRoundProgress to actually persist a
+// progress receipt — without it the phase write is a no-op and the ordering
+// defect is invisible (references/evidence-discipline.md §13, production shape).
+const frozenDenominator = ctrl.buildFrozenDenominator({
+  projectId: 'lease-fence',
+  graphDigest: 'a'.repeat(64),
+  deliverableIds: ['n1'],
+});
+
+function run(onCampaignEvent, order) {
+  return runCampaignComposition({
+    maxRepairGenerations: 1,
+    minPanelSize: 1,
+    promptBytes: 0,
+    frozenDenominator,
+  }, {
+    preflight: () => ({ passed: true }),
+    preEffectAdmit: () => ({ ok: true }), // BL-0077: explicit
+    implement: () => ({
+      status: 'boundary_rejected',
+      commit: 'a'.repeat(40),
+      error: 'unauthorized output path',
+    }),
+    scopeCheck: () => ({ passed: true }),
+    verify: () => ({ passed: true, receipt_digest: 'c'.repeat(64) }),
+    review: () => ({
+      reviewed: true,
+      review_input_mode: 'full_diff_generation',
+      review_digest: 'd'.repeat(64),
+      findings: '[]',
+      verdict: 'SHIP-AS-IS',
+    }),
+    adjudicate: () => ({
+      registry_complete: true,
+      repair_gate_passed: true,
+      registry_digest: '1'.repeat(64),
+      must_fix_now: [],
+      follow_up: [],
+      rejected: [],
+    }),
+    convergence: () => ({ passed: true }),
+    finalPanel: () => ({ reviewed: true, verdict: 'SHIP-AS-IS', findings: '[]' }),
+    onControllerUpdate: (c) => order.push(`controller:${c.phase}`),
+    onCampaignEvent,
+  });
+}
+
+// Reducer rejects the boundary event: nothing downstream may advance.
+const rejectedOrder = [];
+let rejectedThrew = false;
+try {
+  run(() => {
+    rejectedOrder.push('event:BOUNDARY_REJECTED');
+    const err = new Error('mutation writer does not own the durable campaign lease');
+    err.code = 'LEASE_FENCED';
+    throw err;
+  }, rejectedOrder);
+} catch (error) {
+  rejectedThrew = true;
+}
+assert.ok(rejectedOrder.includes('event:BOUNDARY_REJECTED'), rejectedOrder.join(','));
+assert.ok(
+  !rejectedOrder.includes('controller:boundary_rejected'),
+  `controller advanced past a rejected reducer event: ${rejectedOrder.join(',')}`,
+);
+
+// Accepted: the journal event is emitted BEFORE the controller phase advances.
+const acceptedOrder = [];
+run(() => { acceptedOrder.push('event:BOUNDARY_REJECTED'); }, acceptedOrder);
+const eventAt = acceptedOrder.indexOf('event:BOUNDARY_REJECTED');
+const controllerAt = acceptedOrder.indexOf('controller:boundary_rejected');
+assert.ok(eventAt >= 0 && controllerAt >= 0, acceptedOrder.join(','));
+assert.ok(eventAt < controllerAt, `order=${acceptedOrder.join(',')}`);
+
+console.log(JSON.stringify({
+  boundary_reject_stops_controller_advance: true,
+  boundary_reject_threw: rejectedThrew,
+  boundary_journal_precedes_controller: true,
+}));
+NODE
+)"
+assert_exit_code "$?" "0" "controller/journal ordering suite exits zero"
+assert_contains "$ORDER_OUT" '"boundary_reject_stops_controller_advance":true' "rejected event does not advance controller"
+assert_contains "$ORDER_OUT" '"boundary_journal_precedes_controller":true' "journal event precedes controller phase"
+
+# Repository facts are re-derived BEFORE the Mission claim (RED at base 9d957fd2: both
+# rejections below reached the claim adapter — dirty tree and a required path absent at base
+# used to be found only by dispatch-hetero's contract checker, after the grant was consumed).
+REPO_FACTS_OUT="$(node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const root = process.argv[2];
+const tmp = fs.mkdtempSync(path.join(process.argv[3], 'repo-facts-'));
+const { runCampaignIntake } = require(path.join(root, 'src', 'engine'));
+
+const git = (args) => execFileSync('git', ['-C', tmp, ...args], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+git(['init', '-q']);
+git(['config', 'user.email', 't@t']);
+git(['config', 'user.name', 't']);
+fs.writeFileSync(path.join(tmp, 'present.txt'), 'x\n');
+git(['add', 'present.txt']);
+git(['commit', '-q', '-m', 'base']);
+const base = git(['rev-parse', 'HEAD']);
+
+function contract(requiredPaths) {
+  const file = path.join(tmp, `..`, `campaign-${Math.random().toString(16).slice(2)}.json`);
+  fs.writeFileSync(file, JSON.stringify({
+    schema_version: 1, base_sha: base, strict_dispatch: { required_paths: requiredPaths },
+  }));
+  return file;
+}
+function spies() {
+  const counts = { missionClaim: 0, claimGeneration: 0 };
+  return {
+    counts,
+    adapters: {
+      now: () => '2026-07-26T00:00:00.000Z',
+      missionClaim() { counts.missionClaim += 1; return { owner: 'mission', status: 'claimed', claim_id: 'must-not-run' }; },
+      releaseMission() { return { owner: 'mission_release', status: 'released' }; },
+      claimGeneration() { counts.claimGeneration += 1; return { owner: 'campaign_generation', status: 'claimed', generation: 1, nonce: 'n' }; },
+    },
+  };
+}
+const roster = {
+  reviewer_engine: 'fixture-reviewer', reviewer_effort: 'high', reviewer_runner: 'fixture',
+  implementer_engine: 'fixture-implementer', implementer_effort: 'high', implementer_runner: 'fixture',
+};
+
+// (1) required path absent at base → refused before any claim.
+const missing = spies();
+const missingResult = runCampaignIntake({ repo: tmp, roster, contractPath: contract(['present.txt', 'not-yet.js']) }, missing.adapters);
+assert.strictEqual(missingResult.status, 'blocked');
+assert.strictEqual(missingResult.rejection.code, 'campaign_repo_precondition_failed');
+assert.match(missingResult.rejection.reason, /required path not-yet\.js not present at base/);
+assert.strictEqual(missingResult.pre_spend_no_effect_receipt, null);
+assert.deepStrictEqual(missingResult.steps, [missingResult.rejection]);
+assert.strictEqual(missing.counts.missionClaim, 0);
+assert.strictEqual(missing.counts.claimGeneration, 0);
+
+// (2) dirty tree → refused before any claim.
+fs.writeFileSync(path.join(tmp, 'scratch.txt'), 'dirty\n');
+const dirty = spies();
+const dirtyResult = runCampaignIntake({ repo: tmp, roster, contractPath: contract(['present.txt']) }, dirty.adapters);
+assert.strictEqual(dirtyResult.status, 'blocked');
+assert.strictEqual(dirtyResult.rejection.code, 'campaign_repo_precondition_failed'); // (preservation, green at base)
+// RED at base fe225ff5: dirty: repository has uncommitted changes
+assert.match(dirtyResult.rejection.reason, /dirty: repository has uncommitted changes \(commit them, or pass a clean checkout\/worktree as --cwd\)$/);
+assert.strictEqual(dirty.counts.missionClaim, 0);
+assert.strictEqual(dirty.counts.claimGeneration, 0);
+fs.unlinkSync(path.join(tmp, 'scratch.txt'));
+
+// (3) preservation guard (green at base): clean tree, paths present → the claim adapter is reached.
+const clean = spies();
+runCampaignIntake({ repo: tmp, roster, contractPath: contract(['present.txt']) }, clean.adapters);
+assert.ok((clean.counts.missionClaim + clean.counts.claimGeneration) >= 1);
+
+console.log('repo-facts-intake assertions passed');
+NODE
+)"
+assert_contains "$REPO_FACTS_OUT" "repo-facts-intake assertions passed" \
+  "campaign intake refuses dirty tree / missing required path before claim"
+
+PANEL_INTAKE_OUT="$(node - "$REPO_ROOT" <<'NODE'
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const root = process.argv[2];
+const { runCampaignIntake } = require(path.join(root, 'src', 'engine'));
+
+const unadmittedSeat = {
+  role: 'qc',
+  runner: 'cc-shim',
+  model: 'glm-unadmitted',
+  effort: 'high',
+  endpoint: null,
+  family: 'other',
+};
+const admittedIncumbent = {
+  role: 'qc',
+  runner: 'cc-shim',
+  model: 'fixture-reviewer',
+  effort: 'high',
+  endpoint: null,
+  family: 'fixture',
+};
+const roster = {
+  reviewer_engine: 'fixture-reviewer',
+  reviewer_effort: 'high',
+  reviewer_runner: 'cc-shim',
+  reviewer_qualified: true,
+  min_panel_size: 1,
+  qc_panel_seats_complete: true,
+  qc_panel_seats: [admittedIncumbent, unadmittedSeat],
+  implementer_engine: 'fixture-implementer',
+  implementer_effort: 'high',
+  implementer_runner: 'fixture',
+};
+
+function spies() {
+  const counts = { missionClaim: 0, claimGeneration: 0 };
+  return {
+    counts,
+    adapters: {
+      now: () => '2026-07-26T00:00:00.000Z',
+      missionClaim() {
+        counts.missionClaim += 1;
+        return { owner: 'mission', status: 'claimed', claim_id: 'must-not-run' };
+      },
+      releaseMission() {
+        return { owner: 'mission_release', status: 'released' };
+      },
+      claimGeneration() {
+        counts.claimGeneration += 1;
+        return { owner: 'campaign_generation', status: 'claimed', generation: 1, nonce: 'n' };
+      },
+    },
+  };
+}
+
+const blocked = spies();
+const result = runCampaignIntake({ repo: process.cwd(), roster }, blocked.adapters);
+assert.strictEqual(result.status, 'blocked');
+assert.strictEqual(result.rejection.code, 'final_panel_seat_unqualified');
+assert.strictEqual(result.pre_spend_no_effect_receipt, null);
+assert.deepStrictEqual(result.steps, [result.rejection]);
+assert.match(result.rejection.reason, /qc_panel\[1\]/);
+assert.match(result.rejection.reason, /pin-seat --role qc_panel/);
+assert.strictEqual(blocked.counts.missionClaim, 0);
+assert.strictEqual(blocked.counts.claimGeneration, 0);
+
+const happy = spies();
+const admitted = runCampaignIntake({
+  repo: process.cwd(),
+  roster: { ...roster, override_admitted_seats: ['qc_panel[1]'] },
+}, happy.adapters);
+assert.ok((happy.counts.missionClaim + happy.counts.claimGeneration) >= 1);
+
+const incomplete = spies();
+const incompleteResult = runCampaignIntake({
+  repo: process.cwd(),
+  roster: { ...roster, qc_panel_seats_complete: false },
+}, incomplete.adapters);
+assert.strictEqual(incompleteResult.status, 'blocked');
+assert.strictEqual(incompleteResult.rejection.code, 'final_panel_seat_unqualified');
+assert.strictEqual(incomplete.counts.missionClaim, 0);
+assert.strictEqual(incomplete.counts.claimGeneration, 0);
+
+console.log('final-panel-intake assertions passed');
+NODE
+)"
+assert_contains "$PANEL_INTAKE_OUT" "final-panel-intake assertions passed" \
+  "campaign intake refuses unadmitted qc seats before claim"
+
+# RED at base 9b049c00: qualified gpt-5.6-sol/codex admitted past qc; spies
+#   {"status":"blocked","code":"invalid_mission_claim","missionClaim":1,"claimGeneration":0}
+# RED at base 9b049c00: unqualified codex → final_panel_seat_unqualified
+#   "qc_panel[0] gpt-5.6-sol/codex@@none; record a standing pin: ..."
+# RED at base 9b049c00: override_admitted / standing-pin (override_admitted_seats, no
+#   ladder) still admitted past qc (missionClaim 1).
+# preservation (green at base): GLM-5.2/cc-shim and claude-native admitted past qc.
+BLIND_INTAKE_OUT="$(node - "$REPO_ROOT" <<'NODE'
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const root = process.argv[2];
+const { runCampaignIntake } = require(path.join(root, 'src', 'engine'));
+
+function spies() {
+  const counts = { missionClaim: 0, claimGeneration: 0 };
+  return {
+    counts,
+    adapters: {
+      now: () => '2026-07-26T00:00:00.000Z',
+      missionClaim() {
+        counts.missionClaim += 1;
+        return { owner: 'mission', status: 'claimed', claim_id: 'must-not-run' };
+      },
+      releaseMission() {
+        return { owner: 'mission_release', status: 'released' };
+      },
+      claimGeneration() {
+        counts.claimGeneration += 1;
+        return { owner: 'campaign_generation', status: 'claimed', generation: 1, nonce: 'n' };
+      },
+    },
+  };
+}
+
+function baseRoster(seats, extra) {
+  return {
+    reviewer_engine: 'fixture-reviewer',
+    reviewer_effort: 'high',
+    reviewer_runner: 'cc-shim',
+    reviewer_qualified: true,
+    min_panel_size: 1,
+    qc_panel_seats_complete: true,
+    qc_panel_seats: seats,
+    implementer_engine: 'fixture-implementer',
+    implementer_effort: 'high',
+    implementer_runner: 'fixture',
+    ...extra,
+  };
+}
+
+const grokNone = {
+  role: 'qc', runner: 'grok', model: 'grok-4.5', effort: 'high', endpoint: null, family: 'xai',
+};
+const grokEp = {
+  role: 'qc', runner: 'grok', model: 'grok-4.5', effort: 'high', endpoint: 'xai', family: 'xai',
+};
+const ccSeat = {
+  role: 'qc', runner: 'cc-shim', model: 'GLM-5.2', effort: 'high', endpoint: null, family: 'other',
+};
+const cursorSeat = {
+  role: 'qc', runner: 'cursor', model: 'cursor-grok-4.6-low', effort: 'high', endpoint: null, family: 'cursor',
+};
+const nativeSeat = {
+  role: 'qc', runner: 'claude-native', model: 'claude-opus', effort: 'high', endpoint: null, family: 'anthropic',
+};
+// Phase 4 (final-panel isolation): kimi is cleanroom tier (covered by final-panel-kimi-agy-intake.test.sh)
+// and opencode joined the packet tier in d78630000 (BL-0204), so the still-`none` runner here is copilot.
+const kimiSeat = {
+  role: 'qc', runner: 'copilot', model: 'copilot/fixture', effort: 'high', endpoint: null, family: 'copilot',
+};
+const opencodeSeat = {
+  role: 'qc', runner: 'opencode', model: 'opencode/fixture', effort: 'high', endpoint: null, family: 'opencode',
+};
+const codexSeat = {
+  role: 'qc', runner: 'codex', model: 'gpt-5.6-sol', effort: 'high', endpoint: null, family: 'openai',
+};
+
+function assertBlindBlock(result, spiesObj) {
+  assert.strictEqual(result.status, 'blocked');
+  assert.strictEqual(result.rejection.code, 'final_panel_seat_blind_incompatible');
+  assert.strictEqual(result.pre_spend_no_effect_receipt, null);
+  assert.deepStrictEqual(result.steps, [result.rejection]);
+  assert.match(result.rejection.reason, /pins and overrides do not bypass containment/);
+  assert.strictEqual(spiesObj.counts.missionClaim, 0);
+  assert.strictEqual(spiesObj.counts.claimGeneration, 0);
+}
+
+const ladderGrok = [{ runner: 'grok', model: 'grok-4.5', effort: 'high', family: 'xai' }];
+const s1 = spies();
+const r1 = runCampaignIntake({
+  repo: process.cwd(),
+  roster: baseRoster([grokNone], { fallback_ladder: ladderGrok }),
+}, s1.adapters);
+assertBlindBlock(r1, s1);
+assert.match(r1.rejection.reason, /qc_panel\[0\] grok-4\.5\/grok@@none/);
+assert.strictEqual(r1.rejection.reason.split('\n').length, 1);
+
+const sEp = spies();
+const rEp = runCampaignIntake({
+  repo: process.cwd(),
+  roster: baseRoster([grokEp], { fallback_ladder: [{ runner: 'grok', model: 'grok-4.5', effort: 'high', endpoint: 'xai', family: 'xai' }] }),
+}, sEp.adapters);
+assertBlindBlock(rEp, sEp);
+assert.match(rEp.rejection.reason, /qc_panel\[0\] grok-4\.5\/grok@xai/);
+
+const twoSeats = [grokNone, ccSeat, cursorSeat];
+const twoLadder = [
+  ...ladderGrok,
+  { runner: 'cc-shim', model: 'GLM-5.2', effort: 'high', family: 'other' },
+  { runner: 'cursor', model: 'cursor-grok-4.6-low', effort: 'high', family: 'cursor' },
+];
+const s2 = spies();
+const r2 = runCampaignIntake({
+  repo: process.cwd(),
+  roster: baseRoster(twoSeats, { fallback_ladder: twoLadder }),
+}, s2.adapters);
+assertBlindBlock(r2, s2);
+const lines = r2.rejection.reason.split('\n');
+assert.strictEqual(lines.length, 2);
+assert.match(lines[0], /^qc_panel\[0\] grok-4\.5\/grok@@none /);
+assert.match(lines[1], /^qc_panel\[2\] cursor-grok-4\.6-low\/cursor@@none /);
+
+const sOvr = spies();
+const rOvr = runCampaignIntake({
+  repo: process.cwd(),
+  roster: baseRoster([grokNone], { fallback_ladder: ladderGrok, override_admitted_seats: ['qc_panel[0]'] }),
+}, sOvr.adapters);
+assertBlindBlock(rOvr, sOvr);
+
+// Standing pin at the INTAKE layer: resolve-review-loop turns a pin-store admission into
+// roster.override_admitted_seats (resolve-review-loop-standing-pin.test.sh pins that step);
+// intake never reads the pin store itself, so "pinned" == override_admitted_seats here with
+// NO ladder entry (the seat is admitted by the pin alone). Codex r1 asked for a
+// pin-store-backed fixture: not addressable at this layer — refuted with this rationale.
+const sPin = spies();
+const rPin = runCampaignIntake({
+  repo: process.cwd(),
+  roster: baseRoster([grokNone], { override_admitted_seats: ['qc_panel[0]'] }),
+}, sPin.adapters);
+assertBlindBlock(rPin, sPin);
+
+const sPrec = spies();
+const rPrec = runCampaignIntake({
+  repo: process.cwd(),
+  roster: baseRoster([grokNone], { fallback_ladder: [] }),
+}, sPrec.adapters);
+assertBlindBlock(rPrec, sPrec);
+assert.notStrictEqual(rPrec.rejection.code, 'final_panel_seat_unqualified');
+
+for (const bad of [kimiSeat, cursorSeat]) {
+  const sb = spies();
+  const rb = runCampaignIntake({
+    repo: process.cwd(),
+    roster: baseRoster([bad], {
+      fallback_ladder: [{ runner: bad.runner, model: bad.model, effort: 'high', family: bad.family }],
+    }),
+  }, sb.adapters);
+  assertBlindBlock(rb, sb);
+}
+
+function assertAdmitted(seat) {
+  const s = spies();
+  const result = runCampaignIntake({
+    repo: process.cwd(),
+    roster: baseRoster([seat], {
+      fallback_ladder: [{ runner: seat.runner, model: seat.model, effort: seat.effort, family: seat.family }],
+    }),
+  }, s.adapters);
+  // Control (codex r1): the blind gate did NOT fire and the Mission claim was reached (spent
+  // exactly once). Full `admitted` needs a sealed contract + real claim adapters; that
+  // engine-level control is the routing suite's red-path / proof blocks, whose qc seats are
+  // cc-shim and which run to completion at head.
+  assert.ok(!result.rejection || result.rejection.code !== 'final_panel_seat_blind_incompatible', `${seat.runner}: ${JSON.stringify(result.rejection)}`);
+  assert.strictEqual(s.counts.missionClaim, 1, `${seat.runner}: missionClaim calls (gate passed, claim reached)`);
+}
+
+assertAdmitted(ccSeat);
+assertAdmitted(nativeSeat);
+assertAdmitted(opencodeSeat);
+
+const sProbe = spies();
+sProbe.adapters.cleanroomProbe = () => ({
+  owner: 'cleanroom_probe',
+  status: 'ready',
+  runner: 'codex',
+  exit_status: 0,
+  launcher: '/tmp/stub-launcher',
+  deny_paths: [process.cwd()],
+  launcher_json: { artifact_type: 'cleanroom_launch', profile: 'preflight' },
+});
+const rProbe = runCampaignIntake({
+  repo: process.cwd(),
+  roster: baseRoster([codexSeat], {
+    fallback_ladder: [{ runner: 'codex', model: 'gpt-5.6-sol', effort: 'high', family: 'openai' }],
+  }),
+}, sProbe.adapters);
+assert.ok(!rProbe.rejection || rProbe.rejection.code !== 'final_panel_seat_blind_incompatible',
+  JSON.stringify(rProbe.rejection));
+assert.strictEqual(sProbe.counts.missionClaim, 1);
+const probeStep = (rProbe.steps || []).find((s) => s && s.owner === 'cleanroom_probe');
+assert.ok(probeStep, JSON.stringify(rProbe.steps));
+assert.strictEqual(probeStep.status, 'ready');
+assert.strictEqual(probeStep.runner, 'codex');
+assert.strictEqual(probeStep.exit_status, 0);
+assert.ok(probeStep.launcher);
+assert.ok(Array.isArray(probeStep.deny_paths));
+assert.strictEqual(probeStep.launcher_json.profile, 'preflight');
+
+const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-snap-'));
+const snapContract = path.join(snapDir, 'campaign.json');
+fs.writeFileSync(snapContract, `${JSON.stringify({
+  schema_version: 1,
+  ticket: 'qc-snap-state',
+  profile: 'poc',
+})}\n`);
+const snapSpies = spies();
+const snapResult = runCampaignIntake({
+  repo: process.cwd(),
+  contractPath: snapContract,
+  roster: baseRoster([ccSeat], {
+    fallback_ladder: [{ runner: ccSeat.runner, model: ccSeat.model, effort: ccSeat.effort, family: ccSeat.family }],
+    min_panel_size: 1,
+    implementer_engine: 'fixture-implementer',
+    in_rail_review: 'panel',
+  }),
+}, snapSpies.adapters);
+const snapFile = path.join(snapDir, 'qc_panel_snapshot.json');
+assert.ok(fs.existsSync(snapFile), 'intake writes qc_panel_snapshot.json beside the contract');
+const snapStep = (snapResult.steps || []).find((s) => s && s.owner === 'qc_panel_snapshot');
+assert.ok(snapStep, JSON.stringify(snapResult.steps));
+assert.strictEqual(snapStep.status, 'ready');
+assert.ok(typeof snapStep.digest === 'string' && /^[0-9a-f]{64}$/.test(snapStep.digest));
+assert.strictEqual(snapStep.seat_count, 1);
+assert.ok(typeof snapStep.path === 'string' && snapStep.path.length > 0);
+assert.ok(!Object.prototype.hasOwnProperty.call(snapStep, 'live_drift'));
+const parsedSnap = JSON.parse(fs.readFileSync(snapFile, 'utf8'));
+assert.strictEqual(parsedSnap.schema_version, 1);
+assert.strictEqual(parsedSnap.seats_complete, true);
+assert.strictEqual(parsedSnap.review_station, 'panel');
+assert.strictEqual(snapStep.review_station, 'panel');
+
+const fixtureSnapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-snap-2b-'));
+const fixtureContract = path.join(fixtureSnapDir, 'campaign.json');
+fs.writeFileSync(fixtureContract, `${JSON.stringify({
+  schema_version: 1,
+  ticket: 'qc-snap-2b-legacy',
+  profile: 'poc',
+})}\n`);
+const { canonicalDigest } = require(path.join(root, 'src', 'engine', 'campaign-verification'));
+const { campaignIdFor } = require(path.join(root, 'src', 'engine', 'implementation-campaign'));
+const { canonicalRepoIdentity } = require(path.join(root, 'scripts', 'implementation-campaign-check'));
+const crypto = require('crypto');
+const fixtureDigest = crypto.createHash('sha256').update(fs.readFileSync(fixtureContract)).digest('hex');
+const fixtureId = campaignIdFor(canonicalRepoIdentity(process.cwd()), 'qc-snap-2b-legacy', fixtureDigest);
+const legacyBody = {
+  schema_version: 1,
+  campaign_id: fixtureId,
+  contract_digest: fixtureDigest,
+  seats: [ {
+    role: ccSeat.role, runner: ccSeat.runner, model: ccSeat.model,
+    effort: ccSeat.effort, endpoint: ccSeat.endpoint === undefined ? null : ccSeat.endpoint,
+    family: ccSeat.family,
+  } ],
+  seats_complete: true,
+  min_panel_size: 1,
+  required_review_families: 1,
+  implementer_family: 'unknown',
+};
+const legacySnap = { ...legacyBody, digest: canonicalDigest(legacyBody) };
+assert.ok(!Object.prototype.hasOwnProperty.call(legacySnap, 'review_station'));
+fs.writeFileSync(path.join(fixtureSnapDir, 'qc_panel_snapshot.json'), `${JSON.stringify(legacySnap)}\n`, { flag: 'wx' });
+const fixtureSpies = spies();
+const fixtureResult = runCampaignIntake({
+  repo: process.cwd(),
+  contractPath: fixtureContract,
+  roster: baseRoster([ccSeat], {
+    fallback_ladder: [{ runner: ccSeat.runner, model: ccSeat.model, effort: ccSeat.effort, family: ccSeat.family }],
+    min_panel_size: 1,
+    implementer_engine: 'fixture-implementer',
+    in_rail_review: 'panel',
+  }),
+}, fixtureSpies.adapters);
+const fixtureStep = (fixtureResult.steps || []).find((s) => s && s.owner === 'qc_panel_snapshot');
+assert.ok(fixtureStep, JSON.stringify(fixtureResult));
+assert.strictEqual(fixtureStep.status, 'ready');
+assert.strictEqual(fixtureStep.review_station, 'single');
+assert.ok(!Object.prototype.hasOwnProperty.call(fixtureStep, 'live_drift'), JSON.stringify(fixtureStep));
+const fixtureOnDisk = JSON.parse(fs.readFileSync(path.join(fixtureSnapDir, 'qc_panel_snapshot.json'), 'utf8'));
+assert.strictEqual(fixtureOnDisk.digest, legacySnap.digest);
+assert.ok(!Object.prototype.hasOwnProperty.call(fixtureOnDisk, 'review_station'));
+
+const driftSpies = spies();
+const driftResult = runCampaignIntake({
+  repo: process.cwd(),
+  contractPath: snapContract,
+  roster: baseRoster([ccSeat], {
+    fallback_ladder: [{ runner: ccSeat.runner, model: ccSeat.model, effort: ccSeat.effort, family: ccSeat.family }],
+    min_panel_size: 1,
+    implementer_engine: 'fixture-implementer',
+    in_rail_review: 'single',
+  }),
+}, driftSpies.adapters);
+const driftStep = (driftResult.steps || []).find((s) => s && s.owner === 'qc_panel_snapshot');
+assert.ok(driftStep.live_drift, JSON.stringify(driftStep));
+console.log('review_station_snapshot=true');
+
+// RED at 3641cbef: an incomplete roster (base engine refuses such a panel) must never get a
+// snapshot written with a hard-coded seats_complete: true.
+const incompleteSnapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-snap-incomplete-'));
+const incompleteSnapContract = path.join(incompleteSnapDir, 'campaign.json');
+fs.writeFileSync(incompleteSnapContract, `${JSON.stringify({
+  schema_version: 1,
+  ticket: 'qc-snap-incomplete-state',
+  profile: 'poc',
+})}\n`);
+const incompleteSnapSpies = spies();
+const incompleteSnapResult = runCampaignIntake({
+  repo: process.cwd(),
+  contractPath: incompleteSnapContract,
+  roster: baseRoster([ccSeat], {
+    fallback_ladder: [{ runner: ccSeat.runner, model: ccSeat.model, effort: ccSeat.effort, family: ccSeat.family }],
+    min_panel_size: 1,
+    implementer_engine: 'fixture-implementer',
+    qc_panel_seats_complete: false,
+  }),
+}, incompleteSnapSpies.adapters);
+const incompleteSnapFile = path.join(incompleteSnapDir, 'qc_panel_snapshot.json');
+assert.ok(!fs.existsSync(incompleteSnapFile),
+  'incomplete roster must not get a qc_panel_snapshot.json');
+assert.ok(!(incompleteSnapResult.steps || []).some((s) => s && s.owner === 'qc_panel_snapshot'),
+  JSON.stringify(incompleteSnapResult.steps));
+console.log('incomplete_roster_no_snapshot=true');
+
+console.log('final-panel-blind-intake assertions passed');
+NODE
+)"
+assert_contains "$BLIND_INTAKE_OUT" "final-panel-blind-intake assertions passed" \
+  "campaign intake refuses blind-incompatible qc seats before claim"
+assert_contains "$BLIND_INTAKE_OUT" "review_station_snapshot=true" \
+  "snapshot carries review_station; 2-B fixture without the key is single; live flip is drift"
+assert_contains "$BLIND_INTAKE_OUT" "incomplete_roster_no_snapshot=true" \
+  "an incomplete roster never gets a snapshot written with a hard-coded seats_complete: true"
 
 finalize_test

@@ -18,19 +18,30 @@ Before dispatching an Agent, determine the role and look up model + mode:
 3. Apply model + mode to Agent() call
 ```
 
+**Mechanical roles (`hands`, `fast-worker`, `test-runner`): resolve through `scripts/resolve-launch.sh --role <role>`.**
+If the resolve output has an `engine` field (pool route, e.g. a singularaion seat; off with
+`AUTOPILOT_POOL_MECH_ROUTE=0`), dispatch through `scripts/dispatch-hetero.sh --runner <runner>` instead of a
+Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"argv":[...]}`; run that `argv`
+(add `--branch`/`--prompt-file`, or pass them to the helper). With no `engine` field it prints
+`{"launch":"claude",...}` and the Agent() call above is unchanged. A private lane is refused a Chinese-model runner (exit 3).
+
 ## Default Routing Table
 
+<!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->
 | Role | Model | Mode | Rationale |
 |------|-------|------|-----------|
 | **planner** | sonnet | plan | Analysis tasks: sonnet ≥ opus accuracy, -34% cost |
 | **reviewer** | opus | plan | Safety-critical gate: headroom over cost (2026-04 parity benchmark is stale — see Evidence); matches agents/reviewer.md frontmatter |
 | **debugger** | opus | plan | Same headroom rationale as reviewer; matches agents/debugger.md frontmatter |
-| **implementer** | opus | default | Needs full tool access + deep reasoning |
+| **implementer** | sonnet | default | hands tier — brain (fable/opus) briefs and adjudicates, never implements (owner ruling 2026-09-04, plan 2026-09-04-default-dispatch-topology). Load route: while the own pool's Claude 5H usage (newest seat reading in `fleet seats --quota --json`; no 5H number in the pool -> its 7D over 80%, `threshold_7d_pct`; other pools never count) is over 70% (`pool_mech_route.load_route.threshold_pct`) it resolves to grok, then agy, then codex; unreadable usage keeps sonnet; a project override row wins; the data-class gate still applies |
 | **deep-reasoner** | opus | plan | Reasoning-dense consults: architecture, complex debugging analysis, algorithm design — returns actionable conclusions to the orchestrator (capability-tier routing; 2026-07 orchestrator-economy absorption) |
-| **fast-worker** | sonnet | default | Mechanical sub-steps: boilerplate, bulk edits, formatting, test scaffolding — burns worker-tier tokens instead of the (possibly premium/capped) session model |
+| **fast-worker** | sonnet | default | Mechanical sub-steps: boilerplate, bulk edits, formatting, test scaffolding — burns worker-tier tokens instead of the (possibly premium/capped) session model. Same load route as implementer (grok, then agy, then codex above 70% own-pool Claude 5H, or 80% 7D when the pool has no 5H) |
+| **hands** | haiku | default | Mechanical implementation cuts: boilerplate, bulk edits, scaffolding — owner ruling 2026-09-04, plan 2026-09-04-default-dispatch-topology |
 | **test-runner** | haiku | default | Execution-focused, speed priority |
 | **researcher** | sonnet | default | Web search + synthesis, needs tools |
 | **think-tank-role** | sonnet | plan | Analysis only, no implementation |
+| **ar-analyst** | haiku | default | AR transcript digest. First seat is haiku, then sonnet, then grok, carbon, hydrogen, astra. `--data-class transcript` stays on the allowlist in `scripts/lib/data-class-policy.json`. |
+<!-- END GENERATED DEFAULT ROUTING TABLE -->
 
 ## Agent Dispatch Pattern
 
@@ -80,9 +91,24 @@ Fallback starts admission and profile resolution again for the replacement ident
 
 Artificial Analysis is an optional model-level prior for implementer/explorer discovery only.
 Imported rows are user-local and `provisional`; no bundled score or external reputation can qualify
-owner/reviewer. Likewise, scorecard and capability-state JSON are editable same-UID telemetry.
-Plugin-native admission requires the evaluator and Owner Kernel to share a live non-serializable
-verifier; a restart or JSON roundtrip cannot recreate it.
+owner/reviewer. Likewise, scorecard and capability-state JSON are editable same-UID telemetry:
+treat disk rows as advisory priors, never as admission authority. (The kernel-mediated
+live-verifier admission path was retired 2026-08-16 with the owner-kernel machinery; the surviving
+rule is the epistemic one — a routing decision must not claim stronger authority than the
+telemetry it reads, and the strongest available evidence tier is a live in-process qualification
+run via `scripts/engine-qualify.js`.)
+
+## Vision capability
+
+An engine accepts image input only when its vision capability is `supported`.
+`scripts/lib/engine-vision.json` is the static default (`unsupported` or `unknown`;
+anything not listed is `unknown`). A recorded `capability.vision` row in the engine
+capability store overrides that default. `unknown` is not acceptance:
+`scripts/lib/vision-guard.js` refuses the dispatch (non-zero, naming the engine and
+the file) when an input file is an image by magic bytes and the engine is not
+`supported`. Dispatch rails call the guard before the model runs. Evidence for the
+static rows is in `engine-vision.json`.
+Static unsupported engines: GLM-5.3, Qwen3.8-27B-QUASAR-NVFP4, and deepseek-v4* (`*/deepseek-v4*`).
 
 ## Codex-host native child boundary
 

@@ -26,11 +26,17 @@ described as receiving or exporting a `CODEX_THREAD_ID` binding. The marker is a
 CLI/Engine admission artifact; it is not a production hook admission proof. A marker from another
 explicitly bound session is not reusable when the managed CLI validates it.
 
-Continue only when the emitted marker contains `mission_routing.status: "READY"`, `admitted: true`, and
-`would_block: false`. Managed implementation then follows the existing Mission admission, sealed
-campaign, and `AUTOPILOT_LEVEL=<level> node
+Read the emitted marker's `mission_routing` exactly as the canonical skills do (dev-flow /
+ceo-agent Mission routing sections): `READY` (with `admitted: true`, `would_block: false`) is the
+only enforce-mode admission — only then does managed implementation follow the existing Mission
+admission, sealed campaign, and `AUTOPILOT_LEVEL=<level> node
 "<plugin-root>/bin/autopilot.js" engine implement-review ...`
-route. Repairs attach to and resume that same engine/campaign lineage. A Codex implementer launched
+route. `SHADOW` (the repo's `mission-routing-config.json` has `enforcement_mode: shadow`) is
+observation only: record `admitted` / `would_block` honestly in the run summary and continue
+through the ordinary non-managed workflow without claiming an enforced receipt or grant, and
+without calling the managed engine route (the managed CLI rejects a non-READY marker). `LEGACY`
+means the project's Mission policy is off. Switching a repo from shadow to enforce is that repo
+owner's policy decision, not a gate to be bypassed. Repairs attach to and resume that same engine/campaign lineage. A Codex implementer launched
 inside that route receives a credentials-only isolated `CODEX_HOME`, never the controller plugin or
 configuration.
 
@@ -119,6 +125,8 @@ Normal mode:  dev-flow -> ask user at each decision point
 CEO mode:     dev-flow -> CEO decides within DOA
                        -> only escalate at DOA boundary
 ```
+
+When the owner must decide, open a card with `node scripts/open-decision.js open` because a card needs a question, at least two options, a recommendation and a reason (`--category <money|identity|presence|goal|public-release|unbackable-loss|authority>`, required: only these seven kinds of question reach the operator, anything else you or the PM decide (exit 7); `--executor <address>`, required, who carries out the answer (the PM address for a card the PM handles itself); `--question`, repeated `--option <label>::<description>`, `--recommendation <label>`, `--why <reason>`, and `--not-authorized <boundary>[:<why the owner must decide>]`, required; boundary is `read_only|reversible|external|irreversible|goal-change|scope-expansion|resources-2x|red-line`, and a class your DOA lets you decide alone is refused: decide it yourself), write the printed id in the reply, act on an owner line starting `[待決回覆]`, then `node scripts/open-decision.js close --id <id>` ([`references/review-page.md`](../../references/review-page.md) decisions; [`references/mods.md`](../../references/mods.md)).
 
 CEO can autonomously invoke any skill (autopilot:survey, autopilot:think-tank, autopilot:think-tank-dialectic, autopilot:quality-pipeline, etc.) and any parallel dispatcher configured in `.claude/dispatch-config.md`.
 
@@ -223,8 +231,12 @@ set the execution posture:
 
 Overrides: `-x <csv>` (red lines), `--expand` (scope), `--solo` (autonomy without offload
 — also the degradation fallback when the foreman can't start). Full semantics
-(topology, the P0-verified kill+reap mechanism, run-summary ledger):
-[`references/level-front-door.md`](references/level-front-door.md).
+(topology, the P0-verified kill+reap mechanism):
+[`references/level-front-door.md`](references/level-front-door.md);
+depth-0 control loop and run-summary ledger:
+[`references/depth0-control-loop.md`](references/depth0-control-loop.md).
+Which rail to call: the intent table in [`references/hetero-dispatch.md`](../../references/hetero-dispatch.md).
+When idle and looking for the next item: `node scripts/next-pick.js parse|pick` (usage in [`skills/next/SKILL.md`](../next/SKILL.md)).
 
 ## Startup
 
@@ -260,7 +272,7 @@ Ask which posture to take toward scope:
 > 3. **Hold** — make it bulletproof, no scope changes in either direction
 > 4. **Reduce** — ruthless minimalism, strip to absolute essentials
 
-Default if user doesn't choose: **Hold** for S-size tasks, **Selective** for L-size tasks.
+Default if user doesn't choose: **Hold** for XS/S tasks, **Selective** for M/L/XL tasks.
 
 Scope mode shapes how the CEO handles every fork in the road:
 - **Expand**: when encountering optional improvements, propose them enthusiastically with effort estimate
@@ -285,7 +297,8 @@ Ask if anything is absolutely off-limits. If none, use default DOA.
 | Decision Type | Examples |
 |---------------|----------|
 | Tech selection | zstd vs deflate, which library |
-| Research | Whether to run survey, what topic |
+| Research | Invoke `autopilot:survey` only when the unknown-escalation ladder probe says `recommend: U2` with budget left; a judgment-only research wish is recorded as a ledger `note`, never dispatched |
+| Unknown escalation | Ladder U0 local · U1 consult · U2 survey · U3 panel · U4 experiment · U5 owner. Climb U1–U4 when `scripts/probe-unknown.js classify` recommends them (budgeted per `review-loop-config.md`): U3 panel via dispatch-discuss when the discuss seat is qualified, else think-tank (`whether`) / debugger PUA (`why`); U4 = a spike in a throwaway worktree, only after a U2 receipt with the unknown still present, receipt `--question --criterion --result`. U5 (owner) is a Board escalation reached only by the caller's own stop (stall fuse / DOA stop) — classify never emits it |
 | Team composition | Agent count, roles, parallel vs sequential |
 | Implementation path | Phase order, file structure, API design |
 | Error recovery | Build failure fix, test failure handling |
@@ -302,16 +315,7 @@ Record all decisions in CEO Report for traceability. No prior approval needed, b
 | Irreversible ops | Delete files/branches, force-push, drop tables | Cannot undo |
 | Resources 2x+ | Work estimate doubles original | Exceeds implied budget |
 
-**Note on merge as an "irreversible op"**: A `git merge --no-ff` into `develop` (or equivalent
-team-default branch) is considered **within CEO DOA** for L-size workflows when all pre-merge
-gates pass. This is tactical and locally reversible (`git reset --hard`). Merging to `main`
-or force-pushing is NOT within DOA. The forcing function in `autopilot:finish-flow` treats
-merge (L-5.3 / H-9.3) as an autonomous sub-task; CEO does not pause to ask before merging.
-Deleting an **already-merged** feature branch during finish-flow cleanup (L-5.7 / F.5 /
-H-9.5 — merged-status verified first) is likewise within CEO DOA; the "Delete
-files/branches" escalation row above covers unmerged or protected branches.
-
-A mid-run desire to "confirm direction" is not an escalation trigger — see level-front-door.md § "Mid-run question discipline".
+**Note on merge as an "irreversible op"**: Merging into `develop` is within CEO DOA for M/L/XL workflows; see [references/level-front-door.md](references/level-front-door.md) § "Mid-run question discipline".
 
 When encountering these, pause and propose:
 
@@ -329,56 +333,44 @@ When encountering these, pause and propose:
 
 ```
 1. Confirm OKR + involvement level + scope mode + red lines
-2. Size the task (S/L/H) — same criteria as dev-flow
-   IF S-size: create S-scope-gate TaskCreate BEFORE any implementation (see Scope Creep
-   Detection section). CEO mode does NOT exempt this — "I'll track scope mentally" is
-   exactly the failure mode the TaskCreate exists to prevent.
-3. IF L-size:
-   a. Create project dir (docs/projects/YYYY-MM-DD-<name>/)     ← MANDATORY, not optional
-   b. Write README.md with OKR, phases, success criteria
-   c. Update INDEX.md
-   c2. `scripts/tree.js init <proj>` + emit root node — tree dual-run (shadow) is
-      the DEFAULT for CEO L-size tasks (Board directive 2026-06-12: accumulate
-      calibration samples + audit trail; TaskCreate stays authoritative, zero
-      authority change). Skip only if the Board says so for this task.
+2. Enter the stage graph — size the task XS/S/M/L/XL (`--bug` for a bug, `--urgent` for `S!`), same criteria as dev-flow:
+   `node scripts/session-mode.js set --size <size> [--urgent] [--bug]`. Walk with
+   `node scripts/stage-advance.js --to <node>`; the node sequence is `node scripts/stage-graph.js nodes --size <size>`.
+   CEO mode does NOT exempt entry or the E1 size bump (see Scope Creep Detection).
+3. IF M/L/XL (multi-deliverable work):
+   a. (L/XL) Create project dir (<projects_dir>/YYYY-MM-DD-<name>/)    ← MANDATORY, not optional
+      projects_dir from `scripts/resolve-project-paths.sh --target <repo>`; never literal docs/.
+      `projects_dir: none` ⇒ STOP and ask the user where projects live; a mandatory step
+      with no location is a question, not a `none/…` path.
+   b. (L/XL) Write README.md with OKR, phases, success criteria
+   c. (L/XL) Update INDEX.md
    d. Create feature branch
-   e. **Scope Completeness Audit** (MANDATORY before phase TaskCreate):
-      TaskCreate "L-1.5: Scope completeness audit" as the FIRST task. Walk the
-      dev-flow L-1 dimensions checklist (source/tests/docs/API/templates/CHANGELOG/
+   e. (L/XL) **Scope Completeness Audit** (`intent` node, MANDATORY before phase TaskCreate):
+      TaskCreate "intent: scope completeness audit" as the FIRST task. Walk the
+      dev-flow `intent` dimensions checklist (source/tests/docs/API/templates/CHANGELOG/
       version/migration/consumers/dogfood). For each "yes" row, add a phase task
       OR record it as explicitly out-of-scope in README. Do not proceed to (f) until
-      README scope boundary reflects this coverage. Historical rationale: scope holes
-      cannot be recovered by the L-5 forcing function — a phase plan that correctly
+      README scope boundary reflects this coverage. A phase plan that correctly
       executes an incomplete scope still ships incomplete work.
-   f. TaskCreate phase tasks (P0..PN) AND both dev-flow parent forcing-function tasks:
-      "L-1.6: Skill routing — invoke required skills for all affected code areas" and
-      "L-5: Invoke autopilot:finish-flow". The parent tasks are the forcing functions
-      for skill routing and L-5 completion and are NON-OPTIONAL — missing either =
-      failed L-1 gate.
+   f. TaskCreate phase tasks (P0..PN; each phase is a graph `unit`) AND (L/XL) both forcing-function tasks:
+      "intent: skill routing — invoke required skills for all affected code areas" and
+      "finish: invoke autopilot:finish-flow". Both are NON-OPTIONAL — missing either =
+      failed intent gate.
    CEO mode does NOT exempt project setup. "I'll track it mentally" is NOT acceptable.
-4. IF H-size:
-   a. Create hotfix branch (`hotfix/<description>`).
-   b. TaskCreate parent "H-9: Invoke autopilot:finish-flow" closing task with full description:
-      ```
-      TaskCreate: "H-9: Invoke autopilot:finish-flow"
-        description: MANDATORY hotfix completion. Invoke autopilot:finish-flow
-        which will expand into 6 discrete sub-tasks (verify fix, quality gate,
-        merge to main --no-ff, post-incident learn [MANDATORY], delete hotfix
-        branch, session end). Do not mark completed until all 6 sub-tasks
-        reach completed.
-      ```
-   The parent task is the forcing function for H-9 and is NON-OPTIONAL.
+   Review layers (per-phase verifier, one hetero code review on the full diff, qc gate): `node scripts/stage-graph.js nodes --size <size>`; strength per `scripts/resolve-review-loop.sh`.
+4. IF urgent (`S!` / `M!`): create a `hotfix/<description>` branch; finish-flow carries the urgent closing (post-finish code-review for urgent-low M and up; XS/S urgency is a mark only) and learn is unconditional.
 5. Execute phases:
    - Within DOA? → CEO decides, record
    - Beyond DOA? → Pause, propose to Board
 6. Produce CEO Reports per involvement level
-7. Need research? → Autonomously invoke autopilot:survey
+7. Need research? → run `node scripts/probe-unknown.js classify --ledger <ledger> --work-unit <run> --terms <nouns>`; invoke `autopilot:survey` only on `recommend: U2` with budget left, then `node scripts/probe-unknown.js receipt --ledger <ledger> --rung U2 --unknown-type <type> --terms <terms> --signals <ids from classify> --work-unit <run>`; a judgment-only wish becomes a ledger `note`, not a dispatch
 8. Need multi-perspective analysis? → Invoke think-tank (see trigger rules above)
 9. Need parallel execution? → Pick the first AVAILABLE entry from `.claude/dispatch-config.md` → Parallel Dispatch. If no config file exists, or `superpowers:dispatching-parallel-agents` is listed but the plugin is not installed, fall back to `native` — issue multiple `Task` tool calls in a single response. (dev-flow session rules inject team config either way.)
-   - For L-size parallel dispatch: use Seven-Element Task Prompt from [references/task-prompt-templates.md](references/task-prompt-templates.md)
-   - Every subagent prompt MUST include a `### SKILLS` section instructing the subagent to invoke each required skill via the Skill tool before touching code. Paraphrasing a skill's methodology in the prompt is NOT a substitute — same discipline dev-flow L-1.6 enforces on the main session, applied to dispatch.
+   - **Unrelated work runs in parallel by default.** A new item that does not depend on the one in hand gets its own worker (subagent, hetero seat or member) at once; mechanical and read-only items go to a light seat. "Queued behind X" is valid only for a real dependency or the same scarce resource, named.
+   - For M/L/XL parallel dispatch: use Seven-Element Task Prompt from [references/task-prompt-templates.md](references/task-prompt-templates.md)
+   - Every subagent prompt MUST include a `### SKILLS` section instructing the subagent to invoke each required skill via the Skill tool before touching code. Paraphrasing a skill's methodology in the prompt is NOT a substitute — same discipline dev-flow's intent-node skill routing enforces on the main session, applied to dispatch.
    - Subagents report via [COMPLETION] / [ESCALATION] structured formats
-10. At workflow end (L or H): invoke `autopilot:finish-flow`. Execute all sub-tasks autonomously
+10. At the `finish` node (every size): invoke `autopilot:finish-flow`. Execute all sub-tasks autonomously
     within DOA. Do NOT pause between sub-tasks to ask the user — the forcing function is not
     a pause point, it is a completeness gate.
 11. Final CEO Report with complete decision log.
@@ -386,31 +378,14 @@ When encountering these, pause and propose:
 
 ## Scope Creep Detection (mandatory forcing function)
 
-"This is a hard gate" in passive markdown is still passive markdown. The gate requires a
-TaskCreate — see the historical rationale for L-1.6 and L-5: passive bullets get mentally
-compressed into "I know this". CEO mode provides no exemption.
+"This is a hard gate" in passive markdown is still passive markdown. The size gate is mechanical:
+`stage-advance.js` into `verify` or `qc-gate` compares the diff to the size limits
+(`node scripts/stage-graph.js limits --size <size>`) and exits 4 with `bump_to` when the work outgrew its size.
+CEO mode provides no exemption: run `session-mode.js set --size <bump_to>`, advance to
+`stage-graph.js next --from <current stage>` under the new size (never retry the original `--to`), and for a bump
+into L/XL create the project dir + README + INDEX retroactively and record prior commits as completed phases.
 
-**S → L escalation** — create this at S-start before ANY implementation:
-
-```
-TaskCreate: "S-scope-gate: Evaluate scope before every commit"
-  description: MANDATORY before every commit. Check all three indicators:
-    (1) Fewer than 3 commits on this task so far?
-    (2) Fewer than 3 different modules touched?
-    (3) No features added beyond original goal?
-  If ANY indicator is NO → STOP. Escalate to L:
-    - Create project dir + README + INDEX (retroactive)
-    - Record prior commits as completed phases
-    - Create L-1.6 and L-5 TaskCreates, then continue with L Workflow tracking
-  Mark this task ONLY when: work is complete AND scope stayed S throughout (all YES),
-  OR L-escalation is complete and project tracking is in place.
-```
-
-CEO's "Focus as subtraction" cognitive pattern is a thinking instinct — not a substitute for
-the TaskCreate. The task stays pending and surfaces before every tool use; the instinct only
-fires when the CEO thinks to invoke it. Use both.
-
-**L scope expansion** (L work grows beyond its original README scope boundary):
+**Scope expansion** (L/XL work grows beyond its original README scope boundary):
 
 ```
 After every phase, ask: "Does remaining scope still match the README scope boundary?"
@@ -437,7 +412,7 @@ Hard-stop mechanism independent of CEO judgment:
 |---------|--------|
 | 3 consecutive build/test failures with same fix strategy | Pause, change strategy or report |
 | Scope drift (modified files unrelated to goal) | Pause, self-check |
-| Context near limit | Produce handoff, suggest new session |
+| Context near limit | Write the handoff as a backup and keep working; auto-compact restores context |
 
 ## Quality Checks
 
@@ -457,49 +432,7 @@ User responses to reports:
 
 ## Tree Adapter (task-tree engine)
 
-> Full procedure: [references/tree-adapter.md](references/tree-adapter.md)
-
-When `docs/projects/<proj>/tree/` exists, the task-tree engine is ACTIVE for
-this project. Check at startup and at each phase boundary.
-
-**Authority gate** — before routing any decisions through the tree, run:
-```bash
-scripts/tree.js board-status <proj>
-```
-- `null` output (or error) → **dual-run (shadow)**: emit lifecycle events; TaskCreate stays authoritative.
-- `.active == true` (present AND `decision == "graduate"`) → **post-signoff (active)**: decisions flow from `scripts/tree.js next-decision`.
-- `.present == true` but `.active == false` (e.g. decision was extend/abort) → stay in **dual-run**; the signoff is recorded but does not activate.
-
-> Non-CC fallback: `jq 'select(.type=="board_signoff" and .decision=="graduate")' docs/projects/<proj>/tree/events.jsonl` (empty = shadow).
-
-**Post-signoff decision loop** (replaces TaskCreate-driven loop):
-1. `scripts/tree.js next-decision <proj>` → compact JSON `{node, question, options[], evidence_pointers[]}`. This is the manager's ONLY default input.
-2. Adjudicate via `scripts/resolve-doa.sh`. Emit `doa_decision` event.
-3. Within DOA → emit `decision_resolved` with the `decision_id`. Beyond DOA → emit `escalation_opened`, pause for Board, emit `escalation_resolved`.
-4. Repeat until `next-decision` returns empty.
-
-**KR1 rule**: never Read work products directly on the happy path. Every artifact
-read MUST go through `scripts/tree.js fetch <proj> <node> --raw` — this emits
-a `manager_raw_read` event (the logged escalation valve). KR1 is measured by
-post-hoc transcript audit by the P6 reviewer (retro-style scan), not self-reported.
-The P4 shadow period provides the before-baseline so P6 reports a delta.
-
-**No tree dir → legacy path**: zero behavior change (KR5).
-
-**Model routing** (Amendment 11): manager at depth 0 is Fable-class. Fable is
-NEVER dispatched as a delegate. Sub-orchestrators are opus/sonnet-class;
-implementers are sonnet-class or hetero flash-class. Use
-`scripts/resolve-dispatch.sh --role <role> --tree` (tree table; `manager` refuses
-with exit 3). See `references/model-routing.md` §"Tree roles".
-
-| References/scripts | Purpose |
-|--------------------|---------|
-| [`references/tree-adapter.md`](references/tree-adapter.md) | Full adapter procedure: modes, event cheat-sheet, authority gate command, depth policy, initialization |
-| [`references/tree-contracts.md`](../../references/tree-contracts.md) | Event schemas, node report contract, invariants |
-| [`scripts/tree.js`](../../scripts/tree.js) | Tree CLI: `init`, `emit`, `next-decision`, `report`, `escalations`, `fetch --raw`, `board-status` |
-| [`scripts/resolve-doa.sh`](../../scripts/resolve-doa.sh) | Role/tier → DOA preset JSON |
-| [`scripts/check-node-report.js`](../../scripts/check-node-report.js) | Validate a delegate's node report before accepting it: schema + evidence-pointer resolution + artifact sha256 |
-| [`references/model-routing.md`](../../references/model-routing.md) §Tree roles | Model routing for TREE roles — resolve via `scripts/resolve-dispatch.sh --role <role> --tree` (v2.17.0); `manager` refuses with exit 3 (never dispatched by design) |
+The task tree is dormant: do not run `scripts/tree.js`. See docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md. Historical procedure: [references/tree-adapter.md](references/tree-adapter.md).
 
 ## Anti-patterns
 
@@ -507,34 +440,30 @@ with exit 3). See `references/model-routing.md` §"Tree roles".
 |-------|-------|
 | Ask user about every small decision | Tactical: autonomous + record |
 | Report only good news | Risks and bad news are more important |
-| Skip quality-pipeline "because I'm sure" | Quality gate is non-negotiable |
+| Skip quality-pipeline "because I'm sure" | the `qc-gate` node runs it before `finish`; finish-flow re-checks at the merge boundary |
 | Pivot without evidence | Must have data/research backing |
 | Silently expand scope | Beyond original scope → must report |
 | Same fix strategy after repeated failure | Consecutive failures → circuit breaker |
-| L-size work without project dir | **Always** create project + README + INDEX |
+| L/XL work without project dir | **Always** create project + README + INDEX |
 | "CEO mode exempts me from project tracking" | CEO wraps dev-flow, does not skip it |
-| Scope grew from S→L but no project created | Scope creep detection gate → stop and create |
+| Scope grew past its size but no project created | Scope creep detection gate → stop and create |
 | "I'll track it in my head" | TodoWrite is the tracking mechanism, not memory |
-| Skip S-scope-gate TaskCreate "CEO's Focus-as-subtraction instinct covers this" | Cognitive patterns fire when you think to invoke them; the TaskCreate surfaces before every tool use. Use both |
-| Evaluate S-scope-gate only at task end rather than before every commit | Task must be created at S-start; system-reminder surfaces it continuously, not just at completion |
+| Ignore a `stage-advance.js` exit 4 (size bump) "because the diff is small enough in spirit" | The limits are `stage-graph.js limits`; bump with `session-mode.js set --size <bump_to>` and continue from `next --from <current stage>` |
 | L-scope expansion approved autonomously by CEO as a tactical decision | Doubled estimate or new subsystem = DOA "Resources 2x+ / Scope expansion" = Board Decision; CEO cannot approve unilaterally |
 | "Skip edge cases to save time" | Boil the Lake — completeness costs minutes with AI |
 | Say "handle errors" without specifics | Name the error, trigger, recovery, and user impact |
 | Drift from chosen scope mode mid-execution | Commit to the mode; raise Board Decision if mode itself needs changing |
 | Decide without thinking through failure modes | Inversion reflex — always ask "what would make this fail?" |
-| Stop at "ready for PR, your call" at L-5 | Merge to develop is within DOA; invoke `finish-flow` and execute all 7 sub-tasks autonomously |
-| Inline L-5 / H-9 closing steps "because CEO is fast" | Speed does not mean skipping — invoke `finish-flow`; the TaskCreate forcing function IS the speed discipline |
-| Skip `autopilot:learn` at L-5.6 / H-9.4 "nothing notable" | Evaluate the 5 learn-trigger questions first; for H-size, learn is unconditional MANDATORY |
-| Skip the L-1.5 Scope Completeness Audit "because the task is obvious" | Scope holes are invisible until after you've shipped the wrong deliverable; the audit is cheap and the alternative is not |
+| Stop at "ready for PR, your call" at the `finish` node | Merge to develop is within DOA; invoke `finish-flow` and execute all its sub-tasks autonomously |
+| Inline the `finish` closing steps "because CEO is fast" | Speed does not mean skipping — invoke `finish-flow`; the TaskCreate forcing function IS the speed discipline |
+| Skip `autopilot:learn` at `finish` "nothing notable" | Evaluate the 5 learn-trigger questions first; for urgent work, learn is unconditional MANDATORY |
+| Skip the `intent` Scope Completeness Audit "because the task is obvious" | Scope holes are invisible until after you've shipped the wrong deliverable; the audit is cheap and the alternative is not |
 | Enumerate phases before running the scope audit | Scope audit determines WHICH phases exist; phase TaskCreate comes second |
 | Bump version in one file from memory without grepping | Always `grep <old-version>` across the repo first; if the grep returns N hits, the edit list must touch all N. Memory drops files (marketplace.json, README badges) silently |
-| Absorb external OSS / prior art design without crediting source | The L-1.5 `Credit / attribution` row triggers — README's `Inspired By` section is part of scope, not an afterthought caught by the user pointing it out post-merge |
-| Dispatch subagent with prompt that paraphrases a skill's methodology | The subagent must invoke the skill via the Skill tool — same as dev-flow L-1.6 enforces on the main session. Paraphrasing loses fidelity (full checklist / red-line rules / rationalization table). Every L-size dispatch prompt must include the `### SKILLS` section per `references/task-prompt-templates.md` |
-| Route decisions through `tree.js next-decision` before `board_signoff` exists | Check the authority gate first — no `board_signoff` event = dual-run (shadow) mode; TaskCreate stays authoritative |
-| Read a work product directly when the tree is active | All artifact reads go through `scripts/tree.js fetch <proj> <node> --raw` — this emits the logged `manager_raw_read` event; a bare Read is a KR1 violation |
+| Absorb external OSS / prior art design without crediting source | The `intent` audit `Credit / attribution` row triggers — README's `Inspired By` section is part of scope, not an afterthought caught by the user pointing it out post-merge |
+| Dispatch subagent with prompt that paraphrases a skill's methodology | The subagent must invoke the skill via the Skill tool — same as dev-flow's intent-node skill routing enforces on the main session. Paraphrasing loses fidelity (full checklist / red-line rules / rationalization table). Every M/L/XL dispatch prompt must include the `### SKILLS` section per `references/task-prompt-templates.md` |
 | Dispatch Fable-class model as a delegate | Manager (depth 0) is Fable-class; Fable is NEVER dispatched — delegates are opus/sonnet-class at most |
 | Delegate to depth 3 without a Board decision | v1 depth limit is 2 (manager → sub-orchestrator → worker); depth-3 requires a named bound + escalation rule approved by the Board |
-| Archive the project (L-5.5) before emitting final node verdicts | `tree.js` rejects `_archive/<proj>` (proj-name validation) — archived trees are read-only; emit every node's closing verdict BEFORE the archive move (2026-06-12 dogfood divergence) |
 
 ## Capability-adaptive projection (shadow)
 
@@ -552,6 +481,8 @@ lifecycle and cannot enable autonomous guidance.
 
 The profile changes guidance only. Existing DOA, hooks, assurance, effect, acceptance, and
 finish-flow gates remain authoritative.
+
+No TaskCreate means bookkeeping is unavailable, not that a required capability is missing: keep going, record the tasks in the report instead, and never stop for it.
 
 The `profile-session.js prepare -> measure -> run -> check` lane is a no-effect isolation probe.
 `run` yields a same-process observation and `check` only validates rehashable disk structure;

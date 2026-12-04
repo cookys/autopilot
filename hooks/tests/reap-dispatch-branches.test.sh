@@ -249,7 +249,7 @@ test_sha256_recorded_tip_is_reaped_with_bundle() {
   else
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   fi
-  if find "$TEST_TMP/sha256-bundles" -name '*.bundle' -type f | grep -q .; then
+  if grep -q . < <(find "$TEST_TMP/sha256-bundles" -name '*.bundle' -type f); then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
     fail "SHA-256 branch is preserved in a verified bundle"
@@ -257,6 +257,40 @@ test_sha256_recorded_tip_is_reaped_with_bundle() {
 }
 
 test_sha256_recorded_tip_is_reaped_with_bundle
+
+# BL-0063: the persisted ack must round-trip for both object formats; wrong lengths and non-hex are dropped.
+test_ack_roundtrip_both_object_formats() {
+  local fmt repo cand tip ackf rc
+  for fmt in sha1 sha256; do
+    repo="$TEST_TMP/ack-$fmt"
+    git init -q --object-format="$fmt" -b develop "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name "Test User"
+    git -C "$repo" commit -q --allow-empty -m base
+    git -C "$repo" checkout -q -b ceo-integration-candidate-r1
+    git -C "$repo" commit -q --allow-empty -m cand
+    git -C "$repo" checkout -q develop
+    tip=$(git -C "$repo" rev-parse ceo-integration-candidate-r1)
+    ackf="$repo/.git/autopilot-reap-ack"
+    bash "$SCRIPT" check --repo "$repo" --into develop --ack ceo-integration-candidate-r1 >/dev/null 2>&1
+    assert_eq "$?" 0 "$fmt: --ack clears the gate"
+    set +e
+    bash "$SCRIPT" check --repo "$repo" --into develop >/dev/null 2>&1; rc=$?
+    set -e
+    assert_eq "$rc" 0 "$fmt: persisted ack still clears the gate on the next check"
+    assert_contains "$(cat "$ackf")" "ceo-integration-candidate-r1 $tip" "$fmt: ack line kept"
+    # negative controls: malformed shas in the ack file are dropped and re-arm the gate
+    for bad in "${tip:0:39}" "${tip}0" "${tip:0:30}" "$(printf 'g%.0s' $(seq 1 ${#tip}))"; do
+      printf 'ceo-integration-candidate-r1 %s\n' "$bad" > "$ackf"
+      set +e
+      bash "$SCRIPT" check --repo "$repo" --into develop >/dev/null 2>&1; rc=$?
+      set -e
+      assert_eq "$rc" 1 "$fmt: malformed ack sha (${#bad} chars) is rejected"
+    done
+  done
+}
+
+test_ack_roundtrip_both_object_formats
 
 test_exact_inventory_recovers_after_post_delete_crash() {
   local repo="$TEST_TMP/post-delete-crash" base common identity inventory hook out rc
@@ -893,7 +927,7 @@ test_relative_bundle_dir_is_repo_relative() {
   git -C "$repo" branch agent/contained-r1-20260715 develop
   mkdir -p "$caller"
   (cd "$caller" && bash "$SCRIPT" reap --repo "$repo" --into develop --yes --bundle-dir relative-bundles >/dev/null)
-  if find "$repo/relative-bundles" -name '*.bundle' -type f | grep -q .; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "relative bundle dir resolves against repo root"; fi
+  if grep -q . < <(find "$repo/relative-bundles" -name '*.bundle' -type f); then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "relative bundle dir resolves against repo root"; fi
   if [ -e "$caller/relative-bundles" ]; then fail "relative bundle dir must not depend on caller cwd"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
 }
 
@@ -927,7 +961,7 @@ test_finish_flow_package_root_resolver
 test_lifecycle_wiring_is_explicit() {
   local finish front
   finish=$(cat "$REPO_ROOT/skills/finish-flow/SKILL.md")
-  front=$(cat "$REPO_ROOT/skills/ceo-agent/references/level-front-door.md")
+  front=$(cat "$REPO_ROOT/skills/ceo-agent/references/depth0-control-loop.md")
   assert_contains "$finish" '--into "$integration_target"' "finish-flow passes derived integration target explicitly"
   assert_contains "$finish" 'resolve_finish_flow_package_root()' "finish-flow ships an executable fail-closed package-root resolver"
   assert_contains "$finish" 'Never substitute the consumer git root or a newest-cache search' "finish-flow forbids consumer-root and newest-cache fallback"

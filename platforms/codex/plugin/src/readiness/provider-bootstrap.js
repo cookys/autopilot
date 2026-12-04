@@ -31,15 +31,44 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const SORT_EQUAL = 0;
 
 class StrictL5ProviderBootstrapError extends Error {
-  constructor(code, message) {
+  constructor(code, message, diagnostics) {
     super(message);
     this.name = 'StrictL5ProviderBootstrapError';
     this.code = code;
+    if (diagnostics !== undefined) this.diagnostics = diagnostics;
   }
 }
 
-function fail(code, message) {
-  throw new StrictL5ProviderBootstrapError(code, message);
+function fail(code, message, diagnostics) {
+  throw new StrictL5ProviderBootstrapError(code, message, diagnostics);
+}
+
+function safeCode(value) {
+  return typeof value === 'string' && CODE_RE.test(value) ? value : null;
+}
+
+/** Sanitized per-seat view of the receipt the consumer already decided on.
+ * Only bounded-code fields; never endpoints, keys, or raw transport output. */
+function providerReadinessDiagnostics(receipt) {
+  const seats = receipt && Array.isArray(receipt.seats) ? receipt.seats : [];
+  return seats.map((seat) => {
+    const tuple = seat && seat.decision && seat.decision.tuple
+      ? seat.decision.tuple : {};
+    return {
+      seat_id: safeCode(seat && seat.seat_id),
+      role: safeCode(tuple.role),
+      runner: safeCode(tuple.runner),
+      model: safeCode(tuple.model),
+      required: !!(seat && seat.required),
+      status: safeCode(seat && seat.status),
+      reasons: (seat && Array.isArray(seat.failing_axes) ? seat.failing_axes : [])
+        .map((axis) => ({
+          axis: safeCode(axis.axis),
+          status: safeCode(axis.status),
+          reason: safeCode(axis.reason),
+        })),
+    };
+  });
 }
 
 function isRecord(value) {
@@ -107,12 +136,12 @@ function deepFreeze(value) {
 }
 
 const STRICT_L5_CLAIM_IDS = deepFreeze([
-  'cap-v1-2cddccba68504249195990b87d1f9a10678a17d470129395266738ee3c1696da',
-  'cap-v1-800438d87ae89a3c18a6b16171d44a691295d8a469890a9f10186bdd08f8dc5b',
-  'cap-v1-441c3e019522b5db5a860dedf0184371bdf4f26fc4a41003b841aa78e8bc271b',
-  'cap-v1-a1c91e7003c74984b6cd71aa1cd70cbc9f1990a7fbe4ac2926973926652673b6',
-  'cap-v1-747b0b73ff612b90bdac2edbf3a020adbfe2b134dc2af303a4a772eb74c2f0f9',
-  'cap-v1-be30ff9211e8a9a3f49df86171b4e4aa4cd9137655d7e45f16327d3bfec40237',
+  'cap-v1-a54d6bfbf98c01d574b9796d505102ec5138b0c602b507ae0a3162b8d9589228',
+  'cap-v1-d9f54c6ab76ce759952fc002e27db01793ec0879c5e3c44f74ac677a295ff9c0',
+  'cap-v1-a9955fa33587fac9f0d66a05a5649d29503ad076588e1f49d8fa179c28a52374',
+  'cap-v1-130fe8efc090d4cde6b2231a6476e7151fcd09a75468c901f0ffa94d599a7049',
+  'cap-v1-aeb419cbb9f6048442a98c79d8cd37dfea7d9a0156af77d85d6bd4138a9cf650',
+  'cap-v1-73c31ce5465da5cf36d16c0c975af9dc32f9d77734dd22923b77f2d4789021c4',
 ]);
 
 const STRICT_L5_PROVIDER_POLICY = deepFreeze([
@@ -120,7 +149,7 @@ const STRICT_L5_PROVIDER_POLICY = deepFreeze([
     claim_id: STRICT_L5_CLAIM_IDS[0],
     tuple: {
       runner: 'cc-shim',
-      model: 'GLM-5.2',
+      model: 'GLM-5.3',
       role: 'verification_author',
       effort: 'high',
       endpoint: 'glm',
@@ -131,7 +160,7 @@ const STRICT_L5_PROVIDER_POLICY = deepFreeze([
     claim_id: STRICT_L5_CLAIM_IDS[1],
     tuple: {
       runner: 'cc-shim',
-      model: 'GLM-5.2',
+      model: 'GLM-5.3',
       role: 'qc',
       effort: 'high',
       endpoint: 'glm',
@@ -142,9 +171,9 @@ const STRICT_L5_PROVIDER_POLICY = deepFreeze([
     claim_id: STRICT_L5_CLAIM_IDS[2],
     tuple: {
       runner: 'codex',
-      model: 'gpt-5.5',
+      model: 'gpt-6.1-sol',
       role: 'qc',
-      effort: 'xhigh',
+      effort: 'max',
       endpoint: null,
       family: 'openai',
     },
@@ -153,7 +182,7 @@ const STRICT_L5_PROVIDER_POLICY = deepFreeze([
     claim_id: STRICT_L5_CLAIM_IDS[3],
     tuple: {
       runner: 'grok',
-      model: 'grok-4.5',
+      model: 'grok-4.7',
       role: 'implementer',
       effort: 'high',
       endpoint: null,
@@ -259,12 +288,97 @@ function resolvedTuple(role, runner, model, effort, rawEndpoint, family, label) 
   }, label);
 }
 
-function deriveStrictL5InvocationPolicy(resolved) {
+// Per-level roster profile (v2.36.8, project/plans/_archive/2026/09/2026-09-07-l4-host-provider-readiness-bootstrap.md
+// P1). l5/l6 keep the frozen D4 shape: the verification-author seat and a complete QC panel are
+// REQUIRED (`strict_l5_provider_roster_incomplete` otherwise). l4 is implementer + reviewer (plus
+// the configured fallback ladder); the VA seat and the QC panel are OPTIONAL — included only when
+// present and complete, skipped otherwise. This is a roster-shape rule, not a coverage gate:
+// canonical-policy coverage stays advisory at every level (Board 2026-08-16).
+const STRICT_LEVELS = Object.freeze(['l4', 'l5', 'l6']);
+const LEVEL_ROSTER_PROFILE = deepFreeze({
+  l4: { verification_author: 'optional', qc_panel: 'optional' },
+  l5: { verification_author: 'required', qc_panel: 'required' },
+  l6: { verification_author: 'required', qc_panel: 'required' },
+});
+
+// Review-only admission (`engine review-candidate`, BL-0090 P3) asks only for the seats the
+// review uses: the reviewer, its fallbacks and a complete QC panel (Q2 ruling B: every level).
+// The implementer and verification-author seats are neither required nor probed, so an exhausted
+// implementer provider cannot block a review that never spawns one. Level-independent; the
+// implement-review profiles above are unchanged.
+const REVIEW_ONLY_ROSTER_PROFILE = deepFreeze({
+  implementer: 'omitted',
+  verification_author: 'omitted',
+  qc_panel: 'required',
+});
+
+function rosterProfileFor(level, reviewOnly = false) {
+  if (reviewOnly === true) {
+    if (!STRICT_LEVELS.includes(level)) {
+      fail(
+        'strict_l5_provider_bootstrap_invalid',
+        'strict /l4|l5|l6 bootstrap accepts only a host cwd and level (l4, l5 or l6)',
+      );
+    }
+    return REVIEW_ONLY_ROSTER_PROFILE;
+  }
+  const profile = LEVEL_ROSTER_PROFILE[level];
+  if (!profile) {
+    fail(
+      'strict_l5_provider_bootstrap_invalid',
+      'strict /l4|l5|l6 bootstrap accepts only a host cwd and level (l4, l5 or l6)',
+    );
+  }
+  return profile;
+}
+
+function qcPanelResolved(resolved) {
+  return resolved.qc_panel_seats_complete === true
+    && Array.isArray(resolved.qc_panel_seats)
+    && resolved.qc_panel_seats.length > 0;
+}
+
+// The readiness collector (`buildSelectedRoster`) projects every configured seat, including
+// unresolved QC names, so a profile that SKIPS an optional seat must hand the collector a roster
+// without it — otherwise the live roster drifts from the derived invocation policy. Required
+// seats are never touched here; l5/l6 pass through byte-identical.
+function projectRosterForLevel(resolved, level, reviewOnly = false) {
+  const profile = rosterProfileFor(level, reviewOnly);
+  const omitted = [];
+  let projected = resolved;
+  if (profile.implementer === 'omitted') {
+    omitted.push('implementer');
+    projected = { ...projected, implementer_present: false };
+  }
+  if (profile.verification_author === 'omitted') {
+    omitted.push('verification_author');
+    projected = { ...projected, verification_author_present: false };
+  }
+  if (profile.verification_author === 'optional' && resolved.verification_author_present !== true) {
+    omitted.push('verification_author');
+    projected = { ...projected, verification_author_present: false };
+  }
+  if (profile.qc_panel === 'optional' && !qcPanelResolved(resolved)) {
+    omitted.push('qc_panel');
+    projected = {
+      ...projected,
+      qc_panel: [],
+      qc_panel_seats: [],
+      qc_panel_seats_complete: false,
+    };
+  }
+  return { roster: projected, omitted_seats: omitted };
+}
+
+function deriveStrictL5InvocationPolicy(resolved, level = 'l5', options = {}) {
+  const reviewOnly = isRecord(options) && options.reviewOnly === true;
+  const profile = rosterProfileFor(level, reviewOnly);
   if (!isRecord(resolved)) {
     fail('strict_l5_provider_roster_unavailable', 'strict /l5 review roster is unavailable');
   }
-  const seats = [
-    {
+  const seats = [];
+  if (profile.implementer !== 'omitted') {
+    seats.push({
       seat_id: 'implementer',
       tuple: resolvedTuple(
         'implementer',
@@ -275,7 +389,9 @@ function deriveStrictL5InvocationPolicy(resolved) {
         resolved.implementer_family,
         'strict /l5 implementer tuple',
       ),
-    },
+    });
+  }
+  seats.push(
     {
       seat_id: 'reviewer',
       tuple: resolvedTuple(
@@ -288,36 +404,42 @@ function deriveStrictL5InvocationPolicy(resolved) {
         'strict /l5 reviewer tuple',
       ),
     },
-  ];
-  if (resolved.verification_author_present !== true) {
-    fail(
-      'strict_l5_provider_roster_incomplete',
-      'strict /l5 requires the verification-author seat',
-    );
-  }
-  seats.push({
-    seat_id: 'verification_author',
-    tuple: resolvedTuple(
-      'verification_author',
-      resolved.verification_author_runner,
-      resolved.verification_author_engine,
-      resolved.verification_author_effort,
-      resolved.verification_author_endpoint,
-      resolved.verification_author_family,
-      'strict /l5 verification-author tuple',
-    ),
-  });
-
-  if (resolved.qc_panel_seats_complete !== true
-      || !Array.isArray(resolved.qc_panel_seats)
-      || resolved.qc_panel_seats.length === 0) {
-    fail('strict_l5_provider_roster_incomplete', 'strict /l5 exact QC roster is incomplete');
-  }
-  for (const [index, seat] of resolved.qc_panel_seats.entries()) {
+  );
+  if (profile.verification_author === 'omitted') {
+    // review-only: the seat is neither required nor probed, even when configured
+  } else if (resolved.verification_author_present !== true) {
+    if (profile.verification_author === 'required') {
+      fail(
+        'strict_l5_provider_roster_incomplete',
+        'strict /l5 requires the verification-author seat: set verification_author_present: true and verification_author_engine/runner/effort/endpoint in the roster (project-config-template/review-loop-config.md), or in a verification_author override block of .claude/review-loop-config.md (l4 does not require it)',
+      );
+    }
+  } else {
     seats.push({
-      seat_id: `qc:${index + 1}`,
-      tuple: normalizeStrictTuple(seat, `strict /l5 QC tuple ${index + 1}`),
+      seat_id: 'verification_author',
+      tuple: resolvedTuple(
+        'verification_author',
+        resolved.verification_author_runner,
+        resolved.verification_author_engine,
+        resolved.verification_author_effort,
+        resolved.verification_author_endpoint,
+        resolved.verification_author_family,
+        'strict /l5 verification-author tuple',
+      ),
     });
+  }
+
+  if (!qcPanelResolved(resolved)) {
+    if (profile.qc_panel === 'required') {
+      fail('strict_l5_provider_roster_incomplete', 'strict /l5 exact QC roster is incomplete');
+    }
+  } else {
+    for (const [index, seat] of resolved.qc_panel_seats.entries()) {
+      seats.push({
+        seat_id: `qc:${index + 1}`,
+        tuple: normalizeStrictTuple(seat, `strict /l5 QC tuple ${index + 1}`),
+      });
+    }
   }
 
   const fallbackRows = resolved.fallback_ladder === undefined
@@ -361,19 +483,34 @@ function deriveStrictL5InvocationPolicy(resolved) {
 
   const policy = validateStrictL5ProviderPolicy();
   const byTuple = new Map(policy.map((entry) => [canonicalDigest(entry.tuple), entry]));
-  if (sorted.length !== policy.length) {
-    fail(
-      'strict_l5_provider_roster_drift',
-      'strict /l5 invocation roster does not have byte-equal policy coverage',
-    );
-  }
+
+  // Canonical-policy coverage is ADVISORY, not a gate (Board decision 2026-08-16,
+  // project/plans/_archive/2026/08/2026-08-16-owner-kernel-retirement.md P4).
+  //
+  // History: coverage started as a hard pre-spend block (the compiled policy was
+  // the single legal roster), then grew an explicit opt-out
+  // (`strict_l5_policy_override: <reason>`, 8b443bf8) because a certification
+  // ceremony per model swap blocked ordinary operator choice. The retirement
+  // plan finishes that move: what the check is FOR is stopping an UNNOTICED run
+  // on unevidenced engines, and that property needs a warning that is loud and
+  // recorded — not a refusal. So every derivation over a non-canonical roster
+  // proceeds; each uncertified seat carries `claim_id: null` instead of
+  // borrowing a certified one; the result reports `policy_override` (reason =
+  // the operator's configured `strict_l5_policy_override` string, or
+  // `advisory_default` when none is configured) so downstream can always tell a
+  // certified bundle from an uncertified one. A byte-canonical roster derives
+  // silently with `policy_override: null` — identical to the historical strict
+  // pass. Pipeline-consistency checks (bootstrap→probe→consume digest binding,
+  // replay/substitution detection) are NOT part of this family and stay hard.
+  const overrideReason = typeof resolved.strict_l5_policy_override === 'string'
+    ? resolved.strict_l5_policy_override.trim()
+    : '';
+  const uncertified = [];
   const invocationPolicy = sorted.map((seat) => {
     const match = byTuple.get(canonicalDigest(seat.tuple));
     if (!match) {
-      fail(
-        'strict_l5_provider_unknown_tuple',
-        `strict /l5 invocation tuple ${seat.seat_id} is not in the canonical policy`,
-      );
+      uncertified.push({ seat_id: seat.seat_id, tuple: seat.tuple });
+      return { seat_id: seat.seat_id, claim_id: null, tuple: seat.tuple };
     }
     return {
       seat_id: seat.seat_id,
@@ -381,8 +518,31 @@ function deriveStrictL5InvocationPolicy(resolved) {
       tuple: seat.tuple,
     };
   });
-  if (new Set(invocationPolicy.map((entry) => entry.claim_id)).size !== policy.length) {
-    fail('strict_l5_provider_claim_set_drift', 'strict /l5 invocation claim coverage drifted');
+  const certifiedClaimIds = new Set(
+    invocationPolicy.map((entry) => entry.claim_id).filter((id) => id !== null),
+  );
+  const drifted = uncertified.length > 0
+    || sorted.length !== policy.length
+    || certifiedClaimIds.size !== policy.length;
+  const reason = overrideReason.length > 0 ? overrideReason : 'advisory_default';
+  if (drifted && uncertified.length > 0) {
+    // stderr, every derivation, never once-per-process: a warning that scrolls
+    // past on the first run and stays silent afterwards is how a deviation
+    // stops being a decision and starts being invisible.
+    const seats = uncertified.map((entry) => `${entry.seat_id}=${entry.tuple.runner}/${entry.tuple.model}`);
+    process.stderr.write(
+      `strict /l5 POLICY OVERRIDE — ${uncertified.length} seat(s) run without a capability claim: `
+      + `${seats.join(', ')} — reason: ${reason}\n`,
+    );
+  } else if (drifted) {
+    // v2.36.8: every seat is certified but the roster is not the byte-canonical policy
+    // (an l4 subset, or a short panel). Still recorded as policy_override so downstream
+    // can tell it from a canonical bundle, but it is not an OVERRIDE — say what it is
+    // instead of printing a zero-seat override line on every l4 derivation.
+    process.stderr.write(
+      `strict /l5 policy note — roster is a ${sorted.length}-of-${policy.length} subset of the frozen policy, `
+      + `every seat certified — reason: ${reason}\n`,
+    );
   }
   return deepFreeze({
     invocation_policy: invocationPolicy,
@@ -392,6 +552,9 @@ function deriveStrictL5InvocationPolicy(resolved) {
     }))),
     policy_digest: STRICT_L5_PROVIDER_POLICY_DIGEST,
     claim_ids: [...STRICT_L5_CLAIM_IDS],
+    policy_override: drifted
+      ? deepFreeze({ reason, uncertified_seats: deepFreeze(uncertified) })
+      : null,
   });
 }
 
@@ -456,10 +619,17 @@ function validateCollectedBundle(bundle, matched) {
 
 function createStrictL5ProviderBootstrap(options = {}, hostDependencies = {}) {
   if (!isRecord(options)
-      || Object.keys(options).some((key) => key !== 'cwd')
-      || (options.cwd !== undefined && typeof options.cwd !== 'string')) {
-    fail('strict_l5_provider_bootstrap_invalid', 'strict /l5 bootstrap accepts only a host cwd');
+      || Object.keys(options).some((key) => key !== 'cwd' && key !== 'level' && key !== 'reviewOnly')
+      || (options.reviewOnly !== undefined && typeof options.reviewOnly !== 'boolean')
+      || (options.cwd !== undefined && typeof options.cwd !== 'string')
+      || (options.level !== undefined && !STRICT_LEVELS.includes(options.level))) {
+    fail(
+      'strict_l5_provider_bootstrap_invalid',
+      'strict /l4|l5|l6 bootstrap accepts only a host cwd and level (l4, l5 or l6)',
+    );
   }
+  const strictLevel = options.level || 'l5';
+  const reviewOnly = options.reviewOnly === true;
   if (!isRecord(hostDependencies)
       || Object.keys(hostDependencies).some((key) => !new Set([
         'collectReadiness',
@@ -477,7 +647,9 @@ function createStrictL5ProviderBootstrap(options = {}, hostDependencies = {}) {
     }
     resolved = result.result;
   }
-  const matched = deriveStrictL5InvocationPolicy(resolved);
+  const matched = deriveStrictL5InvocationPolicy(resolved, strictLevel, { reviewOnly });
+  const projection = projectRosterForLevel(resolved, strictLevel, reviewOnly);
+  resolved = projection.roster;
   const authorizedProviderTuples = new Set(
     matched.invocation_policy.map((entry) => providerTupleKey(entry.tuple)),
   );
@@ -499,7 +671,7 @@ function createStrictL5ProviderBootstrap(options = {}, hostDependencies = {}) {
     if (!isRecord(request) || !isRecord(request.roster)) {
       fail('strict_l5_provider_roster_unavailable', 'strict /l5 invocation roster is missing');
     }
-    const requested = deriveStrictL5InvocationPolicy(request.roster);
+    const requested = deriveStrictL5InvocationPolicy(request.roster, strictLevel, { reviewOnly });
     if (requested.roster_digest !== matched.roster_digest) {
       fail('strict_l5_provider_roster_drift', 'strict /l5 invocation roster changed after bootstrap');
     }
@@ -524,7 +696,7 @@ function createStrictL5ProviderBootstrap(options = {}, hostDependencies = {}) {
     cachedBundle = deepFreeze({
       schema_version: 1,
       artifact_type: 'strict_l5_provider_readiness_bundle',
-      strict_level: 'l5',
+      strict_level: strictLevel,
       invoked_at: invokedAt,
       policy_digest: matched.policy_digest,
       claim_ids: [...matched.claim_ids],
@@ -541,6 +713,8 @@ function createStrictL5ProviderBootstrap(options = {}, hostDependencies = {}) {
     issuedBundles,
     qualificationProvider,
     matched,
+    strictLevel,
+    reviewOnly,
   });
   return deepFreeze({
     roster: resolved,
@@ -549,6 +723,12 @@ function createStrictL5ProviderBootstrap(options = {}, hostDependencies = {}) {
     policy_digest: matched.policy_digest,
     claim_ids: [...matched.claim_ids],
     roster_digest: matched.roster_digest,
+    strict_level: strictLevel,
+    roster_profile: {
+      level: strictLevel,
+      ...(reviewOnly ? { review_only: true } : {}),
+      omitted_seats: [...projection.omitted_seats],
+    },
   });
 }
 
@@ -576,7 +756,12 @@ function consumeStrictL5ProviderReadiness(authority, bundle, context = {}) {
   if (bundle.observation_digest !== bundle.receipt.observation_digest) {
     fail('strict_l5_provider_observation_drift', 'strict /l5 readiness observation digest drifted');
   }
-  const requested = deriveStrictL5InvocationPolicy(context.roster);
+  if (bundle.strict_level !== state.strictLevel || !STRICT_LEVELS.includes(bundle.strict_level)) {
+    fail('strict_l5_provider_level_drift', 'strict /l4|l5|l6 readiness bundle level drifted');
+  }
+  const requested = deriveStrictL5InvocationPolicy(context.roster, state.strictLevel, {
+    reviewOnly: state.reviewOnly === true,
+  });
   if (requested.roster_digest !== state.matched.roster_digest) {
     fail('strict_l5_provider_roster_drift', 'strict /l5 consume roster drifted');
   }
@@ -587,11 +772,15 @@ function consumeStrictL5ProviderReadiness(authority, bundle, context = {}) {
     qualificationProvider: state.qualificationProvider,
   });
   if (result.status !== 'ready') {
-    fail('strict_l5_provider_not_ready', 'strict /l5 provider readiness is not usable now');
+    fail(
+      'strict_l5_provider_not_ready',
+      'strict /l5 provider readiness is not usable now',
+      providerReadinessDiagnostics(bundle.receipt),
+    );
   }
   return deepFreeze({
     ...result,
-    strict_level: 'l5',
+    strict_level: state.strictLevel,
     invoked_at: bundle.invoked_at,
     policy_digest: bundle.policy_digest,
     claim_ids: [...bundle.claim_ids],
@@ -601,6 +790,7 @@ function consumeStrictL5ProviderReadiness(authority, bundle, context = {}) {
 }
 
 module.exports = {
+  LEVEL_ROSTER_PROFILE,
   STRICT_L5_CLAIM_IDS,
   STRICT_L5_PROVIDER_POLICY,
   STRICT_L5_PROVIDER_POLICY_DIGEST,
@@ -609,5 +799,6 @@ module.exports = {
   createStrictL5ProviderBootstrap,
   deriveStrictL5InvocationPolicy,
   isStrictL5ProviderReadinessAuthority,
+  providerReadinessDiagnostics,
   validateStrictL5ProviderPolicy,
 };

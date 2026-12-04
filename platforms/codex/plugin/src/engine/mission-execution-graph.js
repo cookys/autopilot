@@ -3,6 +3,7 @@
 const path = require('path');
 const { canonicalJson, cloneCanonical, isSha256, sha256 } = require('./owner-kernel/canonical');
 const { validateEffectiveMissionPolicy } = require('./mission-policy');
+const { validBoundedVerifyCommand, MAX_VERIFICATION_COMMANDS } = require('../../scripts/implementation-campaign-check');
 
 const MISSION_GRAPH_SCHEMA_VERSION = 1;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -117,6 +118,8 @@ function normalizeCampaign(raw, label) {
     'authorized_creates',
     'version_mirror_paths',
     'version_mirror_generator',
+    'final_panel_reserve_seconds',
+    'full_suite_reuse',
   ]);
   const keys = new Set([...requiredKeys, ...optionalKeys]);
   only(value, keys, label);
@@ -257,8 +260,22 @@ function normalizeCampaign(raw, label) {
     max_growth_ratio: value.max_growth_ratio,
     max_extra_churn: maxExtraChurn,
     max_repair_generations: maxRepairGenerations,
-    max_wall_seconds: int(value.max_wall_seconds, `${label}.max_wall_seconds`, 1, 3600),
+    max_wall_seconds: int(value.max_wall_seconds, `${label}.max_wall_seconds`, 1, 7200),
   };
+  if (Object.prototype.hasOwnProperty.call(value, 'final_panel_reserve_seconds')) {
+    result.final_panel_reserve_seconds = int(
+      value.final_panel_reserve_seconds,
+      `${label}.final_panel_reserve_seconds`,
+      0,
+      1800,
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'full_suite_reuse')) {
+    if (typeof value.full_suite_reuse !== 'boolean') {
+      fail(`${label}.full_suite_reuse must be a boolean`);
+    }
+    result.full_suite_reuse = value.full_suite_reuse;
+  }
   // Optional path-role fields: only emit when present so legacy graph digests stay stable
   // when graphs omit them.
   if (requiredChangePaths.length > 0) result.required_change_paths = requiredChangePaths;
@@ -287,6 +304,9 @@ function normalizeNode(raw, index) {
   if (!Array.isArray(value.verification_commands) || value.verification_commands.length === 0) {
     fail(`${label}.verification_commands must be non-empty`);
   }
+  if (value.verification_commands.length > MAX_VERIFICATION_COMMANDS) {
+    fail(`${label}.verification_commands must contain at most ${MAX_VERIFICATION_COMMANDS} entries`);
+  }
   const verificationCommands = value.verification_commands.map((command, commandIndex) => {
     if (typeof command !== 'string' || command.trim() !== command || command.length === 0 || command.length > 4096) {
       fail(`${label}.verification_commands[${commandIndex}] must be a bounded trimmed command`);
@@ -298,6 +318,12 @@ function normalizeNode(raw, index) {
   }
   if (verificationCommands.join(' && ').length > 4096) {
     fail(`${label}.verification_commands projection exceeds 4096 characters`);
+  }
+  // Campaign intake joins these with ' && ' into verify_cmd and admits only plain argv segments
+  // (scripts/implementation-campaign-check.js validBoundedVerifyCommand). Apply the same function
+  // here so a graph that checks READY cannot be rejected at intake after the grant is spent.
+  if (!validBoundedVerifyCommand(verificationCommands.join(' && '))) {
+    fail(`${label}.verification_commands must be bounded space-delimited argv without shell control operators`);
   }
   const acceptanceIds = tokenArray(
     value.acceptance_ids,

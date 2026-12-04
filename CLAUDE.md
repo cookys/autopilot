@@ -1,131 +1,102 @@
 # autopilot — project conventions (Claude Code)
 
-For Claude Code sessions working **on** the autopilot plugin itself. Skill-runtime conventions live in each skill's `SKILL.md`; this file covers cross-cutting things a session needs at entry.
+## Goal
 
-For **non-Claude-Code** agents (OpenCode, Codex, Antigravity, …), see [`AGENTS.md`](AGENTS.md) for the agents.md-spec readme that applies to any agent. For cross-platform portability details (what each platform actually supports vs. what's unverified), see [`references/multi-agent-portability.md`](references/multi-agent-portability.md).
+- End goal: 3.0.0 這條線（開發中版號 3.0.0-alpha.N 遞增；3.0.0 正式版即操作員說的「3.0.0.0 大版」）：開發 repo 照 10/31 定稿完整重排，再用白名單匯出成新的 public repo 發佈，開發 repo 轉為私有。同一條線上加入「角色套件」，讓弱模型也能做出好結果；評測證明有效之後，才改成預設。
+- Current milestone: 完成重排 P2–P5 和匯出工具；角色套件先做小規模試驗（pilot），由 PM 判定是否過門檻。backlog 從 146 條整理到約 82 條。
+- Not goals now: 升版到 3.1；hosted CI；改名、轉私有、建 public repo（這三件要 operator 本人動手）。
+- Source: 出處：10/31 定稿 addendum C；operator 11/5 說的「盤點完，全部 refactor」、角色套件的方向，d-c76529c3「做，撥額度」，以及 11/5 版號規則（3.0.0.0 大版、開發中 alpha 遞增）。；操作員 d-fb9989dc 定案（2026-11-05）
+
+## This repo is yours
+
+This repo is yours and you are its long-term maintainer. When you see something broken, stale, duplicated or untested, fix it within your grant without waiting to be assigned; what you cannot fix goes into the backlog with its impact stated. Do not leave problems for "whoever comes later".
+
+## Within your grant, stop only at acceptance
+
+Work inside your grant stops only at acceptance: a real user has walked the core path on the real build, with one line of evidence (screenshot, command or URL). Green tests, a passing review and a push are intermediate steps. Stop midway only for a tier-2 destructive op, something outside your grant, or a Goal/milestone change; when you stop, say so once with options and a recommendation.
+
+Acceptance also requires the change to be merged, live pinned to that SHA, and evidence of real use. For a gate-type change, perform one reverse probe on live: deliberately violate the gate and confirm it blocks the violation.
+
+## How we work
+- 工作狀態只記在 fleet task。開工、卡住、改期、交件都寫回單上，不用聊天代替。
+- 可開工的同時開工。實作交便宜席（sonnet、codex terra、grok；機械單交 kimi），每條用一個 worktree。本席判斷、審查和整合；做完立刻審。
+- XS 修正（單檔、約 20 行內、含測試）由本席直接改並在 fleet 單記一行，不派外部引擎；同一件事失敗兩次就換方法或換引擎。
+- 隨時至少保留兩件可以直接開工的工作。手上這件卡住或做完時，下一件要已經準備好（預檢已通過）。
+- 要 go 的時候，同一時間把下一件準備好，不要空等。內部換版的 go 跟 PM 要，先跑 canary，再全面換。
+- KR 和觀察期只量測，不擋上線。計畫要寫上上線日和 fleet 單號，不能一放好幾週。
+- 卡住時只回報一次，附上建議，回報對象是 PM 或你的 lead。在等別人時，寫上帶型別的 waiting_on（等哪張單、哪張卡、哪個人的哪則訊息）。
+
+## Worktree and branch hygiene
+- **先確認分支再動手**：每次開始編輯前，以及恢復 session 或切換情境之後，先跑 `git status` 和 `git branch --show-current`，確認自己在對的分支和對的 worktree。
+- **一件工作一條分支一個 worktree**：分支命名用 `feat/<slug>` 或 `fix/<slug>`，從最新的 develop（或本 repo 的主幹）開出來。hetero worktree 放在 `<repo>/.claude/worktrees/`，由 repo 的 hetero rail script 建立、由 `scripts/reap-dispatch-worktrees.sh` 清理。主 checkout 只用來整合，不在上面直接開發。同時只留 1～2 個，換單用 `git switch` 重用。
+- **平行 worktree 不共用相依目錄**：每個 worktree 各有自己的 node_modules、venv、build 輸出，不用 symlink。
+- **commit 要帶 trailer**：每個 commit 都加上 `Fleet-Task: <26 碼單號>`。不在 develop 或 main 上直接 commit 功能改動。
+- **合併方式**：用 `git merge --no-ff` 合進 develop，合併訊息寫上審查結論和 tip 測試綠燈。main 只在 PM 給 go 後合併。共用分支一律禁止 force-push 和改寫歷史。
+- **合併後當場清乾淨**（這屬於 tier 0）：刪掉本地和遠端分支（`git branch -d`、`git push origin --delete`），並 `git worktree remove` 掉對應的 worktree。最後跑一次 `git worktree prune`。
+- **不留孤兒**：
+  - 超過 3 天沒有 commit、又沒有對應活單的分支或 worktree，要嘛開單接著做，要嘛刪掉。
+  - 沒有合併過的工作在刪除前，先推到遠端或打個 tag（`archive/<branch>`），這樣才算 tier 1。
+- **不把 stash 當倉庫**：一輪結束時如果還有未提交的工作，就在分支上提交一個 WIP commit，不要留在 stash 裡。
+- **live 只跑 pin 住的 sha 或 tag**，不跑分支的最新 commit。換版走既有的換版流程：每台主機先備份並記下 sha16，寫好回滾指令。
+- **測試不碰正式環境**：worktree 和測試一律用沙箱 HOME 或暫存目錄，不能讀寫 live 的設定、狀態或憑證。
+- **主 checkout 是 live plugin**：主 checkout 由 hangar pin 住；開發在獨立 clone 進行。
+
+For Claude Code sessions working **on** the autopilot plugin itself. Other agents (Codex, OpenCode, Antigravity): [`AGENTS.md`](AGENTS.md); portability: [`references/multi-agent-portability.md`](references/multi-agent-portability.md).
+
+[Original wording](docs/dev/_archive/entry-docs/claude-md-detail.md). Directory rules load when a session reads or edits a file there: `{scripts,skills,references,platforms,mods}/CLAUDE.md`. A path assembled inside a script does not trigger the load, so every rule that causes damage when missed is also kept below.
 
 ## What this repo is
 
-Standalone lifecycle orchestration plugin: 28 skills, 3 methodology agents, 25 hooks (10 default-on,
-15 opt-in). Optional integrations and coexistence rules: [`docs/coexistence.md`](docs/coexistence.md).
+See the [project overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is).
 
-## Scripts inventory (prefer over LLM judgment)
+32 skills, 3 methodology agents, 85 hooks (67 default-on, 18 opt-in).
 
-`scripts/` ships deterministic tooling that the skills reference instead of asking the LLM to do mechanical work each run. **Before hand-coding any mechanical step, check whether a script already covers it.**
+## Scripts (prefer over LLM judgment)
 
-What each one does — purpose, when to call it, pointer to its contract — lives in [`docs/scripts-inventory.md`](docs/scripts-inventory.md). That file is the canonical index; the grouped names below exist so a session knows what to go looking for without loading 30 KB of descriptions at every startup. Most answer `<script> --help` — but 37 do not parse argv at all, and a few of those are installers that act immediately, so `--help` runs them. Check the header comment first when a script is unfamiliar. JSON emitters have stable schemas with exit codes documented in their own header.
+**Before hand-coding any mechanical step, check `scripts/` first**: group index below, full name list in `scripts/CLAUDE.md`, descriptions in [`docs/scripts-inventory.md`](docs/scripts-inventory.md).
 
-A caution learned the hard way (2026-08-06): several of these were fully built, tested and documented, yet doing nothing — an age threshold left at `0`, a hook never installed, a scanner keyed on an id the residue did not carry. **A script existing is not evidence it is running.** When one is supposed to be protecting something, check that it actually fires. That caution is one member of a family — a module with zero callers, a suite that passes when you delete the gate it tests, a shadow derived from the answer it is checking, an assertion pinned to one machine's local state. All of them, with the incident and the artifact that now prevents each, are in [`references/evidence-discipline.md`](references/evidence-discipline.md). Read it before recording anything as verified.
+- Every new or modified check (gate, hook, scan) ships a negative control: a deliberately broken case shown red before green ([evidence-discipline §58](references/evidence-discipline.md)).
 
-**Dispatch rails** — `dispatch-hetero.sh` `dispatch-review.sh` `dispatch-author.sh` `dispatch-explore.sh` `dispatch-batch.sh` `dispatch-anthropic-review.js` `dispatch-local-openai.js` `dispatch-plan-review.js` `dispatch-contract.js` `dispatch-status.js` `check-context-window.js` `lib/context-window.sh` `lib/dispatch-author-codex-transport.sh` `lib/dispatch-detach.sh` `lib/output-quiescence.sh` `lib/pi-rpc-run.js` `lib/grok-effort.sh` `lib/plan-review-findings.js` `lib/plan-review-normalize.js`
+See the [script guidance](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance).
 
-**Routing & config resolution** — `resolve-dispatch.sh` `resolve-doa.sh` `resolve-endpoint.sh` `resolve-qc-gate.sh` `resolve-review-loop.sh` `resolve-worktree-teardown.sh` `resolve-execution-profile.js` `lib/resolve-config.sh` `load-endpoints-env.sh` `lib/load-endpoints-env.js`
+**Group index**: see [`scripts/CLAUDE.md`](scripts/CLAUDE.md) and [original wording](docs/dev/_archive/entry-docs/claude-md-detail.md).
 
-**Worktree & branch lifecycle** — `reap-dispatch-branches.sh` `reap-dispatch-worktrees.sh` `pin-evidence-anchors.js` `lifecycle-residue-receipt.js` `lib/worktree-reap.sh` `lib/prune-tmp-residue.sh`
+## Skill evolution rules and severity vocabulary
 
-**Mission, campaign & session state** — `mission-routing-admission.js` `mission-execution-graph-check.js` `mission-terminal-reconcile.js` `mission-convergence-check.js` `next-touch-validation.js` `validate-next-touch-reservation.js` `validate-next-touch-terminal.js` `session-mode.js` `compaction-rehydrate.js` `run-ledger.sh` `watch-foreman.js` `divergence-monitor.js` `implementation-campaign-check.js` `check-plan-authority-ownership.js` `check-repair-scope.js`
+See [`skills/CLAUDE.md`](skills/CLAUDE.md) and the [severity vocabulary](docs/dev/_archive/entry-docs/claude-md-detail.md#severity-vocabulary).
 
-**Engine capability & qualification** — `engine-scorecard.js` `engine-capability-state.js` `engine-qualify.sh` `engine-qualify.js` `qualification-case-broker.js` `probe-engine-capability.sh` `probe-local-engine.js` `probe-harness-capabilities.sh` `probe-codex-enforcement.js` `probe-codex-postcompact-production.js` `probe-skill-frontmatter-portability.sh` `platform-capability-claims.js` `bench-engine-capability.sh` `import-aa-capabilities.js` `evaluate-profile-cutover.js`
-
-**Owner kernel & execution profiles** — `owner-kernel.js` `check-owner-kernel-release-gates.js` `build-profile-payload.js` `profile-session.js` `check-profile-isolation.js` `measure-profile-context.js`
-
-**Diff scanning & anti-gaming** — `completeness-scan.sh` `error-path-scan.sh` `secret-scan-diff.js` `check-redispatch-prompt.sh` `check-dispatch-suppression.sh` `diff-file-list.sh` `diff-scope-report.sh` `diff-since-last-round.sh` `probe-diff-domain.sh` `classify-diff-risk.sh` `check-disjointness.sh` `check-test-integrity.sh` `lib/test-integrity-l1.py`
-
-**Verification & review synthesis** — `verify-preexisting.sh` `verify-red-green.sh` `verify-strength.js` `adjudicate-findings.js` `probe-mutation.js` `review-mvp-portfolio.js` `qc-panel.js` `qc-metric-emit.js` `calibration.sh` `ladder-run.sh` `check-node-report.js` `check-loop-convergence.js` `check-escalation-coverage.js` `rubric-freeze.js` `admit-backlog-follow-ups.js`
-
-**Task tree & risk** — `tree.js` `risk-counter.js`
-
-**Sync, drift & release gates** — `sync-all.sh` `sync-version.js` `sync-agent-bodies.sh` `sync-model-routing.sh` `sync-codex-plugin-skills.sh` `sync-opencode-plugin.sh` `check-canonical-invariants.sh` `check-claude-md-inventory.js` `check-contract-schema.js` `check-hook-inventory.js` `check-l1-cache-key-parity.js` `check-optin-changelog.js` `check-readme-parity.js` `check-retirement-receipts.js` `preflight-portability.sh` `preflight-release.sh` `report-roster-field-consumers.js` `validate.sh` `validate-json-schema.js` `doc-drift-gate.js` `test-doc-drift-gate.sh`
-
-**Setup & install** — `dev-setup.sh` `dev-update.sh` `install-hooks.sh` `install-antigravity.sh` `install-opencode.sh` `setup-symlinks.sh` `setup-symlinks.ps1` `install-antigravity.ps1` `agy-shell-guard.zsh` `project-detect.js` `scaffold-config.js`
-
-**Skills tooling, evals & measurement** — `distill-scan.js` `distill-consolidate.sh` `distill-sync-setup.sh` `retro-review-loop.js` `lib/retro-loop-metrics.js` `lib/transcript-attribution.js` `measure-task-width.sh` `task-width-fleet.sh` `task-width-ingest.py` `run-eval-batch.sh` `run-skill-opt.sh` `toggle-payload-capture.js` `benchmark-hook-multiplexer.js` `validate-hook-multiplexer-benchmark.js` `run-grok-implementer-ab.sh` `validate-grok-implementer-ab.js` `test-grok-effort.sh`
-
-**Shared JSON & store primitives** — `lib/json-emit.sh` `lib/jsonl-store.js`
-
-
-## When adding a new script
-
-If you replace an LLM-judgment step with a script, **wire it in**:
-1. The reference doc (`skills/quality-pipeline/references/*.md` or equivalent) — describe what the script does and when to call it.
-2. The relevant `SKILL.md` — add a row to its "Available Scripts" table (if it has one) or reference inline.
-3. [`docs/scripts-inventory.md`](docs/scripts-inventory.md) — one row: what it does, when to call it, pointer to its contract.
-4. The grouped name list above — add the basename to whichever group it belongs to. `check-claude-md-inventory.js` enforces that every shipped script is named here, and that list is what a session actually reads at startup.
-
-Without all four, the script is dead code: future sessions won't discover it. And discovery is not the whole job — a script that is wired in but switched off (see the caution in the inventory section) is dead code that looks alive.
-
-**Row shape rule**: each row is an index entry (purpose, call condition, canonical pointer). Keep release history and incident detail in `CHANGELOG.md`, references, or script headers; `check-claude-md-inventory.js` enforces line and 40k-byte caps.
-
-### Language choice (sh vs js vs py)
-
-There is **no "everything must be JS" mandate** — the v2.25.3 `port-autopilot-to-node` ship was a *scoped* port of the 7 scripts on the **agy-sandbox runtime path** that used `jq`/`python3`, not a repo-wide migration. Pick per script:
-
-| Script touches… | Use | Why |
-|-----------------|-----|-----|
-| JSON parsing/mutation, file-locking, panel synthesis, or **runs inside a dep-minimal sandbox** (agy `-p`, headless dispatch) | **Node (`.js`)**, built-ins only, Node ≥ 20.10 | agy/restricted sandboxes don't guarantee `jq`/`python3`; Node is first-class on all four target platforms. Removes the host-environment assumption. |
-| Pure git-artifact glue (`git diff`/`grep`/`sed`), a dev/CI-time gate that **never runs in the agy sandbox** | **Bash (`.sh`)** is fine | Shell is the right tool for git-artifact work; porting it is churn with zero portability payoff. |
-| A standalone always-on service never on any agent's runtime path (e.g. `task-width-ingest.py`) | whatever fits | Not sandbox-constrained; don't rewrite for uniformity's sake. |
-
-Rule of thumb: **if it parses JSON or could run under agy, write it in Node; otherwise shell is fine.** When in doubt, prefer Node for anything new that returns structured output.
-
-## Skill evolution rules
-
-- **童子軍規則 (boy-scout)**: any touch of a skill trims it toward contract-card shape (trigger/inputs/decision-table/engine-pointers; judgment prose → references/). The north-star gate (prose↓ engine↑) watches per release.
-- **成績單前置 (scorecard-first)**: rewriting or deleting any skill requires prior eval ON/OFF evidence (evals/orchestration harness); an unevidenced rewrite = unevidenced trust.
-
-## Severity vocabulary
-
-Unified across all skills and agents:
-
-```
 🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion
-```
 
-If you see "Important" anywhere in a severity context, that's a leftover from the old vocabulary — fix it. The dialectic skills (`think-tank`, `think-tank-dialectic`) use a separate **risk** tagging vocabulary (`critical / important / minor`, lowercase) which is intentionally distinct.
+## Versioning
 
-## Versioning (semver bump rule)
+Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0 major"; during development a bump uses 3.0.0-alpha.N continuing from alpha.7 (never back to alpha.1). Bump table and collision procedure: [`docs/dev/versioning.md`](docs/dev/versioning.md).
 
-The version (canonical in `.claude-plugin/plugin.json`, mirrored by `scripts/sync-version.js`) follows a **user-facing-milestone** semver policy. The second digit advances ONLY for a new user-facing surface — not for every addition.
+## Process rules
 
-| Bump | When | Examples |
-|------|------|----------|
-| **MAJOR** (`X.0.0`) | Breaking / incompatible change to a surface consumers rely on | Removed or renamed skill; a skill `description:` change that shifts routing incompatibly; config-schema break; removed hook/script a consumer depends on |
-| **MINOR** (`x.Y.0`) | A **new user-facing milestone**: a new **skill** or a new **agent** | New `skills/<name>/` skill; new `agents/<role>.md` methodology agent |
-| **PATCH** (`x.y.Z`) | **Everything else that changes shipped code**: new **script**, new **hook**, new **reference doc**, a bug fix or hardening of existing behavior (**including fixes to release tooling like `sync-version.js`**), a regex/contract tweak | `check-dispatch-suppression.sh` (new script) → patch; re-enabling a hook → patch; a reviewer-prompt fix → patch |
-| **(no bump)** | Changes touching **only docs or tests** — no shipped code behavior changes. Fold into the next release | Adding a `hooks/tests/*.test.sh`; a `docs/BACKLOG.md` / `docs/projects/` edit; a typo/wording fix in a doc |
-
-Rationale: a new script/hook/reference is real work but it is **not** a new user-facing capability the way a skill or agent is — bundling those under PATCH keeps the second digit meaningful as a "new thing users invoke" counter. The PATCH-vs-no-bump line is **code vs not-code**: if the change alters the behavior of any shipped code, it's at least a PATCH; reserve no-bump for changes that touch only docs or tests. (Borderline: a commit that is mostly tests plus a trivial incidental code touch may ride as no-bump if the code touch isn't itself the point; when the code fix *is* the point, it's a PATCH.)
-
-Mechanics: bump via `scripts/sync-version.js --version <V> --hook-count <N> --skill-count <M>` (opt-in/disabled counts are preserved from canonical when omitted). A version bump triggers the finish-flow L-5.5 release gate (`scripts/preflight-release.sh`: CHANGELOG entry + INDEX row + mirror parity).
-
-## Coexistence with superpowers
-
-Autopilot is standalone-capable. When `superpowers` is installed, orchestrators (`ceo-agent`, `finish-flow`, `quality-pipeline`, `think-tank*`, `dev-flow`) consult `.claude/dispatch-config.md` to decide which methodology / reviewer / parallel dispatcher to delegate to. Defaults in [`project-config-template/dispatch-config.md`](project-config-template/dispatch-config.md). Per-scenario UX in [`docs/coexistence.md`](docs/coexistence.md).
+- Mission graphs: node `verification_commands` stay fast and fixed, never `bash hooks/tests/run.sh`; the whole suite runs once, alone, before a campaign merges into `develop`; red means no merge. Editing a sealed graph breaks its pinned digest.
+- Pre-merge runs `affected-suites.js --base develop --run`; the full affected run is `scripts/post-merge-suite.sh` after the merge, and the lane reverts its own merge on a NEW red.
+- The merge gate runs `check-phase-review-receipt.js` against the branch tip being merged, never the last reviewed head; any product-code delta after the reviewed head needs its own review, and at the generation cap only a PM ruling plus a post-head ledger passes ([`skills/dev-flow/references/hetero-loops.md`](skills/dev-flow/references/hetero-loops.md)).
+- No hosted CI (operator): suites and the merge gate run locally; never add a hosted workflow.
+- Never read, print or copy credentials, and give dispatch children a throwaway config dir seeded with only `.credentials.json`, never the real `~/.claude` ([`references/hetero-dispatch.md`](references/hetero-dispatch.md)); destructive ops follow the global Red lines tiers.
+- A SHIP-AS-IS reviewed branch merges to `develop` once suites are green, never batched; `check-unmerged-ship.js` flags it after 1 h.
+- CN gate follows the endpoint operator: restricted cloud needs a clean brief in a fresh non-repo sandbox; private-repo work is refused, and local names must resolve locally.
 
 ## Where context lives
 
-| Topic | File |
-|-------|------|
-| Skill execution rules | `skills/<name>/SKILL.md` |
-| Methodology agent prompts | `agents/{reviewer,debugger,planner}.md` |
-| Engine CLI / orchestration layer | `bin/autopilot.js`, `src/engine/`, `src/runners/` |
-| Cross-skill references | `references/{blind-dispatch,model-routing}.md` |
-| Project tracking | `docs/projects/` (active + `_archive/`) |
-| Backlog | `docs/BACKLOG.md` |
-| Plans | `docs/plans/` |
-| Release notes | `CHANGELOG.md` |
-| Per-session gotchas | `~/.claude/projects/-home-cookys-projects-autopilot/memory/` |
+See the [context index](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives).
 
 ## Reply preference
 
-Inherit from `~/.claude/CLAUDE.md` (Traditional Chinese, terse decisions like `go`/`A`/`1` accepted). For docs and code, English unless content is user-facing localization.
+See [reply preference](docs/dev/_archive/entry-docs/claude-md-detail.md#reply-preference).
 
 ## Don't
 
+- Don't `cat` a file or diff and retype it when the user asks to see it: call the `show` tool (`mcp__autopilot__show`, `path` or `diff`). It displays to the user only and returns one line, so the text never enters context; read the file separately if you need to analyze it.
 - Don't hardcode dispatch model/mode in skill files — use `scripts/resolve-dispatch.sh`.
 - Don't write "manually check for TODO/FIXME" in a reference doc — call `scripts/completeness-scan.sh`.
 - Don't enumerate forbidden phrases inline in code-review logic — call `scripts/check-redispatch-prompt.sh`.
 - Don't introduce new severity vocabulary — use the unified 4-tier above.
+- Don't add trust machinery (hash chains, event ledgers, witness receipts, attestation, trust roots) — verify by independent re-derivation ([ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)).
 - Don't add a second canonical statement of "what the reviewer reads" — code-review.md Invocation § is canonical; reviewer.md Workflow §1 references it.
-- Don't append per-release notes to a Scripts-inventory row — `CHANGELOG.md` owns history; the row is an index entry (see Row shape rule).
-- Don't claim cross-platform env vars or CLI subcommands without verifying — by official doc URL OR by running the real tool. Past lesson cuts both ways: `CODEX_PLUGIN_ROOT` / `AGY_PLUGIN_ROOT` / `GEMINI_PLUGIN_ROOT` env vars were fabricated and shipped to main; but the *correction* then over-corrected, labelling `agy plugin validate` + the root-`plugin.json` requirement as fabricated when installing real `agy` 1.0.1 proved both genuine. If you can't cite a URL or show a tool run, it's a Spike candidate, not a fact. See [`references/multi-agent-portability.md`](references/multi-agent-portability.md) "Corrected — previously mislabelled" §.
+- Don't append per-release notes to a Scripts-inventory row — `CHANGELOG.md` owns history (`scripts/CLAUDE.md`).
+- Don't claim cross-platform env vars or CLI subcommands without verifying ([`references/multi-agent-portability.md`](references/multi-agent-portability.md) § "Corrected — previously mislabelled").

@@ -1,10 +1,9 @@
 ---
 name: next
 description: >
-  Recommend what to work on next by scanning all projects, plans, backlog, and proposals. Use when:
-  "/next", "what should I work on", "what's the highest priority", "what to pick up now", "I have
-  N hours — what fits?", "下一步做什麼", "最高優先是什麼", "現在該做什麼", or right after archiving
-  a completed project. Not for: creating plans, starting implementation, or running quality checks.
+  Scan projects, plans, backlog, and proposals to recommend the next highest-priority task.
+  Use when: "/next", "what should I work on", "下一步做什麼".
+  Not for: planning, coding, quality checks.
 ---
 
 # Next — Work Recommender Engine
@@ -45,11 +44,13 @@ Details: [references/phase0-hygiene.md](references/phase0-hygiene.md)
 
 ### Phase 1: Scan All Sources
 
+Paths below come from `bash scripts/resolve-project-paths.sh --field <index|backlog>`.
+
 | Category | Source | Method |
 |----------|--------|--------|
-| **Dev** | `docs/projects/INDEX.md` | Find in-progress projects' next Phase |
-| | `docs/plans/INDEX.md` | Find plans in design stage |
-| | `docs/BACKLOG.md` | Check if trigger conditions are met |
+| **Dev** | `<index>` | Find in-progress projects' next Phase |
+| | `<index>` rows with Version `active` | The plan registry (`check-plan-graduation.js`'s `plan_unregistered` gate) — plans in design/implementation stage |
+| | `<backlog>` | Check if trigger conditions are met |
 | | `docs/proposals/` | List pending proposals |
 | **Maintenance** | `improvement-queue.json` | Pending items (from Phase 0) |
 | | [B] `skills/*/SKILL.md` | Skills > 200 lines |
@@ -57,7 +58,7 @@ Details: [references/phase0-hygiene.md](references/phase0-hygiene.md)
 | | [B] `~/.autopilot/distill/scan-state.json` | mtime > 14 days OR file missing (scan never ran) → list "distill frequency scan overdue" under Maintenance |
 | **Knowledge** | `session-digests/` | Phase 0 results |
 | | [B] `knowledge/*.md` | `last-verified` > 30 days |
-| **Tech Debt** | `docs/BACKLOG.md` tech-debt | List all (even unmet triggers) |
+| **Tech Debt** | `<backlog>` tech-debt | List all (even unmet triggers) |
 | | [C] `src/` | TODO/FIXME count |
 | | [C] `git log --since="30 days ago"` | Untouched src/ subdirectories |
 
@@ -65,10 +66,10 @@ Details: [references/phase0-hygiene.md](references/phase0-hygiene.md)
 
 ```
 P1: In-progress project's next Phase (interrupted work is highest priority)
-P2: Backlog S-size with met trigger conditions (quick wins)
+P2: Backlog XS/S/M-effort with met trigger conditions (quick wins)
 P3: Active plans (designed, awaiting implementation)
-P4: Maintenance — improvement-queue + stale knowledge (S-size)
-P5: Backlog L-size with met trigger conditions
+P4: Maintenance — improvement-queue + stale knowledge (XS/S effort)
+P5: Backlog L/XL-effort (human gate) with met trigger conditions
 P6: Proposals (need evaluation first)
 P7: Tech debt / unmet-trigger Backlog (list only)
 ```
@@ -114,6 +115,21 @@ If all sources empty: suggest `/next --deep` or propose new features.
 | `digest-review (absorbed)` | Absorbed into Phase 0 |
 | `improvement-queue (absorbed)` | Absorbed into Phase 0 ([references/phase0-hygiene.md](references/phase0-hygiene.md)) |
 | `memory-health (absorbed)` | B-level partially calls its checks; see `autopilot:learn` skill, Knowledge Health Audit section |
+
+## Autonomous auto-pick (CEO / l4-l6 idle transitions)
+
+When a depth-0 brain picks the next item WITHOUT the user (CEO mode idle
+transition), the pick is a proxy decision and goes through
+[`scripts/next-pick.js`](../../scripts/next-pick.js): `parse` extracts
+machine-readable candidate rows from the resolved `<backlog>`, `pick` ranks them
+deterministically from a materialized record (user class-weights outrank every
+system signal; L/XL-effort or urgent (`!`/`急`) rows, `board`-tagged, and `hard-problem` rows queue
+ask-first and are NEVER auto-picked) and appends the pick + record to the
+decision ledger for the round-end report. Interactive `/next` keeps this skill's
+judgment flow — the script is the autonomous path's deterministic subset.
+A row's `age_days` comes from its `Since` date (`parse --today YYYY-MM-DD` fixes the reference day).
+
+Backlog `Effort` values are `XS`–`XL` with an optional `!`/`急` urgent suffix; the retired values `Fix`/`H` are rejected. Migrate a backlog with `node scripts/migrate-backlog-entries.js --rename-effort --apply`.
 
 ## See Also
 

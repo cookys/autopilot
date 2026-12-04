@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * pm-backlog-stop-gate — Stop member (M1, plan pm:knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M1), class
+ * `backlog`, last member of hooks/stop-aggregator-lib.js.
+ *
+ * Failure it prevents: the PM seat ends a turn while tasks it requested sit RED (stuck, overdue, or result_reported
+ * waiting for accept/reject) with nothing done about them, so the backlog rots silently.
+ *
+ * Source: `fleet pm status --json` -> projects[].tasks[] {id, short_id, title, state, owner, overdue, stuck,
+ * waiting_on, last_progress_at_ms, next_evidence_due_ms}. There is no requester field there, so each RED task is read
+ * with `fleet task show <id> --json` and is in scope only when its requester member is this PM seat.
+ * RED = state stuck | result_reported, or the overdue / stuck boolean flag (flags co-exist with state waiting/running).
+ *
+ * Effective disposition since the task went RED (red_since): the PM extended its evidence or deadline, reassigned it
+ * (owner differs from the owner seen at red_since) or wrote a typed waiting_on (differs from the one seen at red_since).
+ * Accept / reject / cancel take the task out of RED by themselves. Nudges and comments do not count. red_since is kept
+ * per task in a state file and restarts when a waiting_on is cleared.
+ *
+ * G6 additions (plan project/plans/2026-12-04-g6-leak-gates.md, P3):
+ *  - sample 5(a) `wait_untyped`: a waiting task is RED unless waiting_on is typed AND (the type is a self-triggering event
+ *    task|card|msg|message, OR next_evidence_due is in the future). external/resource/person/operator/host/time waits need a
+ *    future due. It stays RED until the invariant holds or the task leaves waiting: extend / reassign alone do not release it.
+ *  - sample 1 ask source: an askpm.jsonl ask older than 30 min (and younger than the 14-day archive window) with no
+ *    disposition row (pm-ask close|progress|supersede) is RED, whatever the fleet status says. Read straight from the ask log.
+ *
+ * Latency: `pm status` rides fleet's own cache (--max-age 30); a RED task's `task show` result is kept in the state file and
+ * reused while its status-row signature (state/owner/waiting_on/flags/last_progress/next_evidence_due) is unchanged and < 10 min old.
+ *
+ * Blocks only the PM seat, and only a fleet wake-up turn; an operator-typed turn gets a reminder (systemMessage).
+ * Fleet unreadable / timeout / unparseable JSON -> allow + patrol notice + audit row (C1).
+ * Override: AUTOPILOT_PM_BACKLOG_GATE=off|0|false|no (audited on every skip).
+ * Node >= 20.10, built-ins only.
+ */
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
+
+const GATE = 'pm-backlog-stop-gate';
+const FLEET_TIMEOUT_MS = 12000; // AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests)
+const MAX_SHOWS = 25;
+const STATUS_MAX_AGE_S = 30; // fleet's own cache for `pm status --json`: a Stop turn burst reuses one fetch
+const SHOW_REUSE_MS = 10 * 60 * 1000; // a cached task-show result is re-read after this even when the status row is unchanged
+const TYPED_WAIT = /^(task|card|msg|message|external|resource|person|operator|host|time):\S/;
+const SELF_TRIGGER_WAIT = /^(task|card|msg|message):\S/; // an event that fires by itself; every other type needs a future next_evidence_due
+const ASK_GRACE_MS = 30 * 60 * 1000;
+const ASK_ARCHIVE_MS = 14 * 24 * 3600 * 1000;
+
+/** sample 5(a): waiting without a typed, self-triggering waiting_on or a future next_evidence_due. */
+function isWaitUntyped(t, nowMs = Date.now()) {
+  if (t.state !== 'waiting') return false;
+  const wait = typeof t.waiting_on === 'string' ? t.waiting_on : '';
+  if (!TYPED_WAIT.test(wait)) return true;
+  if (SELF_TRIGGER_WAIT.test(wait)) return false;
+  return !(Number.isFinite(t.next_evidence_due_ms) && t.next_evidence_due_ms > nowMs);
+}
+const isRed = (t, nowMs = Date.now()) => t.state === 'stuck' || t.state === 'result_reported' || t.overdue === true || t.stuck === true || isWaitUntyped(t, nowMs);
+
+/** sample 1: open asks (no disposition row) older than 30 min. asks: pm-ask loadState().asks entries; disposed: Set of ask_id. */
+function openAsks({ asks, disposed, nowMs }) {
+  return asks.filter((e) => {
+    if (disposed.has(e.row.ask_id)) return false;
+    const ts = Date.parse(e.row.at);
+    return Number.isFinite(ts) && nowMs - ts > ASK_GRACE_MS && nowMs - ts < ASK_ARCHIVE_MS;
+  });
+}
+/** Status-row fields that move when a task is touched; a cached `task show` is reused only while this signature is unchanged. */
+const rowSig = (t) => JSON.stringify([t.state, t.owner, t.waiting_on, t.overdue, t.stuck, t.last_progress_at_ms, t.next_evidence_due_ms]);
+const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
+
+function fleetJson(env, args) {
+  return new Promise((resolve) => {
+    execFile(env.FLEET_BIN || 'fleet', args, { env, timeout: Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
+      if (err) { resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: ${err.killed ? 'timeout' : (err.message || '').split('\n')[0]}` }); return; }
+      try { resolve({ ok: true, json: JSON.parse(stdout) }); } catch (e) { resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
+    });
+  });
+}
+
+/** red_since for a task seen RED for the first time: the best evidence of when it turned RED, never later than now. */
+function redSinceGuess(t, nowMs) {
+  const cands = [];
+  if (t.overdue === true && Number.isFinite(t.next_evidence_due_ms)) cands.push(t.next_evidence_due_ms);
+  if (t.state === 'result_reported' && Number.isFinite(t.last_progress_at_ms)) cands.push(t.last_progress_at_ms);
+  return Math.min(nowMs, cands.length ? Math.min(...cands) : nowMs);
+}
+
+/**
+ * Pure. tasks: status tasks; shows: { id: task-show json | null }; prev: { id: {red_since_ms, owner, waiting_on} };
+ * me: this seat's member name. Returns { next (state to save), open: [{task, why}], disposed: [{task, how}] }.
+ */
+function evaluate({ tasks, shows, prev, me, nowMs }) {
+  const next = {};
+  const open = [];
+  const disposed = [];
+  for (const t of tasks) {
+    if (!isRed(t, nowMs)) continue;
+    const show = shows[t.id];
+    if (!show || memberOf(show.requester) !== me) continue; // not this PM's task (or unreadable: patrol noted by caller)
+    const old = prev && prev[t.id];
+    const wait = typeof t.waiting_on === 'string' && t.waiting_on ? t.waiting_on : null;
+    let rec = old && Number.isFinite(old.red_since_ms) ? old : null;
+    if (rec && rec.waiting_on && !wait) rec = null; // waiting_on cleared: the clock restarts
+    if (!rec) rec = { red_since_ms: redSinceGuess(t, nowMs), owner: t.owner || null, waiting_on: wait };
+    next[t.id] = rec;
+    const since = rec.red_since_ms;
+    const ext = [...(show.evidence_extensions || []), ...(show.deadline_extensions || [])]
+      .find((x) => x && Number.isFinite(x.at_ms) && x.at_ms >= since && memberOf(x.by) === me);
+    let how = null;
+    if (isWaitUntyped(t, nowMs)) { open.push({ task: t, why: 'wait_untyped' }); continue; } // only fixing the wait itself releases it
+    if (ext) how = 'extend/reschedule';
+    else if (rec.owner && t.owner && t.owner !== rec.owner) how = 'reassign';
+    else if (wait && TYPED_WAIT.test(wait) && wait !== rec.waiting_on) how = 'typed waiting_on';
+    if (how) disposed.push({ task: t, how }); else open.push({ task: t, why: t.state === 'result_reported' ? 'result_reported' : [t.overdue === true && 'overdue', (t.stuck === true || t.state === 'stuck') && 'stuck'].filter(Boolean).join('+') });
+  }
+  return { next, open, disposed };
+}
+
+function isFleetWake(transcriptPath) {
+  let raw;
+  try {
+    const fd = fs.openSync(transcriptPath, 'r');
+    try { const size = fs.fstatSync(fd).size; const len = Math.min(size, 524288); const b = Buffer.alloc(len); fs.readSync(fd, b, 0, len, size - len); raw = b.toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch { return null; }
+  const lines = raw.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!lines[i].trim()) continue;
+    let e; try { e = JSON.parse(lines[i]); } catch { continue; }
+    const role = e && (e.type || (e.message && e.message.role));
+    if (role !== 'user') continue;
+    const c = e.message && e.message.content;
+    const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n') : '';
+    if (!text.trim()) continue;
+    return /<channel\b[^>]*\bsource="fleet"/.test(text);
+  }
+  return null;
+}
+
+function stateFile(env, seat) {
+  const { liveBase } = require('./live-session-lib.js');
+  return path.join(liveBase(), 'pm-backlog-gate', `${String(seat).replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+}
+
+function auditRow(env, payload, verdict, reason, extra = {}) {
+  try {
+    appendRow(auditPath(env), { at: new Date().toISOString(), session: typeof payload.session_id === 'string' ? payload.session_id : null, task: deriveTaskId(env, payload), gate: GATE, verdict, reason, ...extra });
+  } catch (e) { notifyPatrol(env, GATE, `audit_write_failed: ${e && e.message}`); }
+}
+
+async function main(stdinText, env) {
+  let payload = {};
+  try { const p = JSON.parse(stdinText || '{}'); if (p && typeof p === 'object' && !Array.isArray(p)) payload = p; } catch { /* treated as a non-PM payload below */ }
+  const flag = String(env.AUTOPILOT_PM_BACKLOG_GATE || '').trim();
+  if (/^(off|0|false|no)$/i.test(flag)) { auditOverride(env, GATE, `env AUTOPILOT_PM_BACKLOG_GATE=${flag}`, payload.session_id, deriveTaskId(env, payload)); return null; }
+  const addr = String(env.AUTOPILOT_FLEET_ADDRESS || env.FLEET_ADDRESS || '').trim();
+  if (memberOf(addr) !== 'pm--claude') return null; // only the PM seat is gated
+
+  const me = memberOf(addr);
+  const st = await fleetJson(env, ['pm', 'status', '--json', '--max-age', String(STATUS_MAX_AGE_S)]);
+  const statusTasks = st.ok && st.json && Array.isArray(st.json.projects) ? st.json.projects.flatMap((p) => (Array.isArray(p.tasks) ? p.tasks : [])) : null;
+  const staleAsks = readOpenAsks(env, payload);
+  if (!statusTasks && staleAsks.length === 0) { const why = st.ok ? 'status JSON has no projects[]' : st.why; notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); auditRow(env, payload, 'release', `fail_open: ${why}`); return null; }
+  if (!statusTasks) notifyPatrol(env, GATE, st.ok ? 'status JSON has no projects[]' : st.why, deriveTaskId(env, payload));
+  const tasks = statusTasks || [];
+
+  const red = tasks.filter((t) => isRed(t)).slice(0, MAX_SHOWS);
+  const file = stateFile(env, me);
+  const lib = require('./live-session-lib.js');
+  const saved = lib.readJsonFile(file) || {};
+  const prev = saved.tasks || {};
+  const cache = saved.shows && typeof saved.shows === 'object' ? saved.shows : {};
+  const nowMs = Date.now();
+  const shows = {};
+  const nextCache = {};
+  await Promise.all(red.map(async (t) => {
+    const sig = rowSig(t);
+    const c = cache[t.id];
+    if (c && c.sig === sig && c.show && Number.isFinite(c.at_ms) && nowMs - c.at_ms >= 0 && nowMs - c.at_ms < SHOW_REUSE_MS) { shows[t.id] = c.show; nextCache[t.id] = c; return; }
+    const r = await fleetJson(env, ['task', 'show', t.id, '--json']);
+    if (r.ok && r.json && typeof r.json === 'object') { shows[t.id] = r.json; nextCache[t.id] = { sig, at_ms: nowMs, show: r.json }; }
+    else { shows[t.id] = null; notifyPatrol(env, GATE, `task show ${t.short_id || t.id}: ${r.why || 'bad JSON'}`, t.id); }
+  }));
+
+  const ev = evaluate({ tasks: red, shows, prev, me, nowMs });
+  try { lib.atomicWriteJson(file, { tasks: ev.next, shows: nextCache, at: new Date().toISOString() }); } catch (e) { notifyPatrol(env, GATE, `state_write_failed: ${e && e.message}`); }
+  if (ev.open.length === 0 && staleAsks.length === 0) return null;
+
+  const taskList = ev.open.map(({ task: t, why }) => `- ${t.short_id || t.id} [${why}] ${String(t.title || '').slice(0, 80)} (owner ${memberOf(t.owner)})`);
+  const askList = staleAsks.map((e) => `- ask ${e.row.ask_id} [ask_open] ${String(e.row.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)}`);
+  const list = [...taskList, ...askList].join('\n');
+  const nOpen = ev.open.length + staleAsks.length;
+  const how = `處置方式（催促和留言不算）：fleet task accept|reject <id>、extend / evidence --due / deadline 改期、cancel、reassign 並給新 due，或寫帶型別的 waiting_on（fleet task waiting-on <id> <typed>）。${ev.open.some((o) => o.why === 'wait_untyped') ? 'wait_untyped：waiting 要帶 task:/card:/msg: 型別的 waiting_on，或 external:/resource: 等型別加未來的 next_evidence_due；改期或換手不放行。' : ''}${staleAsks.length ? 'ask_open：操作員來話超過 30 分鐘沒處置，開單後 node scripts/pm-ask.js progress <ask_id> --task <單號>（單須為本席開、晚於 ask），或 close --evidence <repo>@<sha>。' : ''}`;
+  const wake = isFleetWake(payload.transcript_path);
+  if (wake !== true) {
+    auditRow(env, payload, 'remind', `operator turn: ${nOpen} RED items`, { tasks: ev.open.map((o) => o.task.id), asks: staleAsks.map((e) => e.row.ask_id) });
+    return { systemMessage: `PM 積單提醒：${nOpen} 件自己名下的單或來話處於 RED、尚無處置。\n${list}\n${how}` };
+  }
+  return { decision: 'block', reason: `PM 名下有 ${nOpen} 件 RED 沒有處置，先處置再結束 turn：\n${list}\n${how}${acceptDrain(env, ev.open)}` };
+}
+
+/** Open asks from the askpm log (sample 1); [] when the log is absent or unreadable (fail-open + audit row on error). */
+function readOpenAsks(env, payload) {
+  try {
+    const { loadState } = require('../scripts/pm-ask.js');
+    const { asks, disposed } = loadState({ AUTOPILOT_STATE_DIR: env.AUTOPILOT_STATE_DIR, XDG_STATE_HOME: env.XDG_STATE_HOME, HOME: env.HOME });
+    return openAsks({ asks, disposed, nowMs: Date.now() });
+  } catch (e) { auditRow(env, payload, 'release', `fail_open: ask log: ${e && e.message}`); return []; }
+}
+
+/** > 5 result_reported tasks: scripts/pm-accept-drain.sh splits them into <= 8 queues and prints the Agent calls to open. '' otherwise or on any failure. */
+function acceptDrain(env, open) {
+  try {
+    const ids = open.filter((o) => o.why === 'result_reported').map((o) => o.task.id);
+    if (ids.length <= 5) return '';
+    const script = path.join(__dirname, '..', 'scripts', 'pm-accept-drain.sh');
+    const r = require('child_process').spawnSync('bash', [script, '--ids-stdin'], { input: ids.join('\n'), encoding: 'utf8', timeout: 10000, env });
+    if (r.status !== 0 || !r.stdout) return '';
+    const out = r.stdout.trim();
+    const drift = out.split('\n').filter((l) => l.startsWith('sync_drift:')).join('\n');
+    if (!/^drain:/m.test(out)) return drift ? `\n${drift}（hub 同步落差：這些單已不是 result_reported，不算積壓）` : '';
+    return `\n待驗收積壓超過 5 張，直接開下列 Agent（每份佇列一個，並行）：\n${out}`;
+  } catch { return ''; }
+}
+
+if (require.main === module) {
+  let input = '';
+  try { input = fs.readFileSync(0, 'utf8'); } catch { /* empty */ }
+  main(input, process.env).then((out) => { if (out) fs.writeSync(1, `${JSON.stringify(out)}\n`); process.exitCode = 0; }, (e) => {
+    notifyPatrol(process.env, GATE, `gate_failed: ${e && e.message}`); process.exitCode = 0;
+  });
+}
+module.exports = { evaluate, isRed, isWaitUntyped, openAsks, isFleetWake, redSinceGuess, main };

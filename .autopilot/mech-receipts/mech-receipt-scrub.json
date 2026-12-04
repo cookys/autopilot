@@ -1,0 +1,55 @@
+{
+  "plan": "autopilot:docs/plans/2026-12-03-scrub-tracked.md@a8ea546035a2f151dcc224cf574f43f8a0935f4a#scrub",
+  "plan_base_sha": "a8ea546035a2f151dcc224cf574f43f8a0935f4a",
+  "trio_artifact": "trio-scrub.json",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "scrub",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "8dc256c9774382d4332b7d68bc3b5ca4c6d7912b",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"\ud83d\udfe0 [shell-text-rewrite] MUST-FIX A shell script named evidence/setup.txt can have no shebang and no executable bit when it is intended to be sourced. The extension and shebang checks accept it, so --apply can change its shell commands. Detect shell content conservatively and count it as manual.\",\"class\":\"shell-file-rewrite\",\"class_sites\":[\"scripts/scrub-tracked.js:115\",\"platforms/codex/plugin/scripts/scrub-tracked.js:115\"]}\n{\"claim\":\"\ud83d\udfe0 [binary-archive-corruption] MUST-FIX A valid NUL-free ar archive named evidence/archive.txt can contain a personal path in a member. Its signature is not recognized, so replacing the path changes the member length without updating the archive header and corrupts the archive. Detect ar archives before decoding or rewriting them.\",\"class\":\"binary-format-corruption\",\"class_sites\":[\"scripts/scrub-tracked.js:190\",\"platforms/codex/plugin/scripts/scrub-tracked.js:190\"]}",
+      "no_finding_proof": null,
+      "raw_log": "/tmp/dispatch-review-log-7vWifd",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "7ba6ed2993bad3e103838432f69f954203cb33592da02d0e0c065e656f3751c1",
+      "head_sha": "8dc256c9774382d4332b7d68bc3b5ca4c6d7912b"
+    },
+    "verdict_basis": "PM ruling 01M8XXCACYBXVC1HCS7Z9858V9: round-6 remaining two items treated as implements; third MUST-FIX accepted per 01M8XWQX9T",
+    "pm_ruling": "01M8XXCACYBXVC1HCS7Z9858V9"
+  },
+  "accepted_risk": "scan-to-write parent-directory swap needs a same-account process writing the work tree concurrently; outside the threat model, accepted by PM (01M8XWQX9T).",
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "cd0f6a80c318501ba08ba3ecd66cd385adf2e32f",
+      "after": "278ce8838a9db00fd56f77a69026ddac49e2e89a"
+    },
+    {
+      "path": "scripts/leak-guard.js",
+      "mode": "100644",
+      "before": "3d0836743af3c619bfec6d031f20da1db3d398d7",
+      "after": "262d7ca1321961c2004853a7fb05a0b91af19a05"
+    },
+    {
+      "path": "scripts/lib/personal-data-patterns.js",
+      "mode": "100644",
+      "before": "827f70db26f363476d4376a13ea1efd92f3a0afe",
+      "after": "da7f4f681f636f9b36f88322d006d11c74825180"
+    },
+    {
+      "path": "scripts/scrub-tracked.js",
+      "mode": "100644",
+      "before": null,
+      "after": "c2e82d57aa38aff0e91e5e9deca473592317b9e2"
+    }
+  ]
+}

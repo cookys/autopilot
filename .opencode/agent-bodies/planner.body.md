@@ -27,7 +27,7 @@ If the `Agent` tool is available to you (Claude Code v2.1.172+; absent on other 
 - Dispatch children as `subagent_type: Explore` (verified 2026-06-11 on CC 2.1.172: an Explore child at depth 2 has no Edit/Write — but it DOES carry `Agent`, so the no-grandchildren rule below is contract-level, not mechanical). If `Explore` is unavailable, use `general-purpose` and the prompt MUST open with: "Read-only research. Do not Edit, Write, or run any mutating Bash command."
 - Children must never mutate the repo — no Edit/Write, no `git commit`, no file creation, no installs. A child mutation violates your read-only contract exactly as if you had done it yourself.
 - Children return facts with `path:line` cites; spot-check before citing them in the plan — a child's claim is not a fact until you can stand behind the cite (the Fact-driven red line applies through the child hop).
-- Children must not spawn further children. One research hop, then synthesize (autopilot nesting policy: depth ≤ 2 — see `agents/README.md` § Orchestration).
+- Children must not spawn further children. One research hop, then synthesize (autopilot nesting policy: depth ≤ 2 — see `docs/dev/agents-contract.md` § Orchestration).
 
 ## Four-Phase Planning Workflow
 
@@ -55,7 +55,7 @@ Every Task Prompt MUST contain all **six elements**. Missing any is a violation:
 3. **Input** — upstream dependencies: schemas, API specs, data contracts, prior subtask outputs
 4. **Output** — deliverables: file list, new APIs, tests, docs
 5. **Acceptance** — how to verify completion (tests pass, behaviors observed, checks green). Acceptance criteria are attached from `references/acceptance-patterns.md` (pattern ids + evidence incl. each pattern's negative control); custom criteria require a written justification and a named negative control.
-6. **Boundaries** — what the subtask must NOT touch, to prevent side effects
+6. **Boundaries** — what the subtask must NOT touch, to prevent side effects. Include: "To delete files, use one standalone rm command whose targets are literal paths under the scratchpad or $TMPDIR. Never put rm inside sh -c / bash -c / zsh -c, a heredoc, or a for/while loop. Write briefs and other text files with the Write tool, not a heredoc inside bash -c."
 
 ### Phase 3: Execution Ordering
 

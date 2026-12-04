@@ -22,6 +22,9 @@ const CAMPAIGN_STATES = Object.freeze({
 const CAMPAIGN_EVENTS = Object.freeze({
   IMPLEMENTATION_STARTED: 'implementation_started',
   IMPLEMENTATION_COMPLETED: 'implementation_completed',
+  // Review-only adoption of an externally produced range: PREPARED -> VERTICAL_VERIFICATION
+  // without any implementation lease. Never a replayed implementation event.
+  CANDIDATE_ADOPTED: 'candidate_adopted',
   MUTATION_FAILED: 'mutation_failed',
   BOUNDARY_REJECTED: 'boundary_rejected',
   VERTICAL_VERIFIED: 'vertical_verified',
@@ -51,9 +54,227 @@ const NON_SUCCESS_DURABLE_STATES = new Set([
   CAMPAIGN_STATES.AWAITING_DISPOSITION,
   CAMPAIGN_STATES.AWAITING_CONVERGENCE_ADJUDICATION,
 ]);
+// usage.changed_files is the CUMULATIVE DISTINCT path count vs the campaign base (SET on each
+// completion, never summed) and the reducer's ceiling is `usage > max` (FILE_BUDGET_EXCEEDED).
+// A repair confined to already-counted paths leaves usage unchanged, so a repair-type resume at
+// `usage == max` cannot exceed the ceiling: its pre-spend check blocks only at `usage > max`
+// (a repair that adds a new path is still refused at write time by the scope check + reducer).
+// The first pass (PREPARED / IMPLEMENTING) keeps `>=`: nothing is written yet, so a spent budget
+// leaves no room for a first write. ONE predicate for src/campaign/cli.js, campaign-intake.js and
+// campaignMutationBudgetStatus so the three cannot drift again.
+// AWAITING_CONVERGENCE_ADJUDICATION is deliberately NOT listed (kept on `>=`): no evidence yet shows its
+// resume can authorize another repair round, and the engine call site that would reach it
+// (campaignMutationBudgetStatus before implementation dispatch, no `repair` option) is dead for an admitted
+// campaign (a non-admitted control exits early in that function). The real `>=` decision is this set, used by
+// cli.js and campaign-intake.js. To let that phase repair, add it HERE; do not special-case a call site.
+const REPAIR_RESUME_PHASES = new Set([
+  CAMPAIGN_STATES.BOUNDARY_REJECTED,
+  CAMPAIGN_STATES.VERTICAL_VERIFICATION,
+  CAMPAIGN_STATES.ADJUDICATING,
+  CAMPAIGN_STATES.AWAITING_DISPOSITION,
+  CAMPAIGN_STATES.REPAIRING,
+]);
+// The marks every durable-wait resume (NON_SUCCESS_DURABLE_STATES) carries: adopting the wait
+// dispatches nothing, mutates nothing and spends no gate attempt. ONE definition for
+// campaign-intake.js (stamps resume_durable_wait) and src/campaign/cli.js (eligibility).
+function durableWaitNoOpMarks() {
+  return {
+    exact_replay: true,
+    dispatcher_called: false,
+    mutation_attempts: 0,
+    gate_attempts: 0,
+    no_op: true,
+  };
+}
+// A durable-wait resume is a proven exact-replay no-op only when ALL five marks hold.
+function isProvenExactReplayNoOp(wait) {
+  return Boolean(
+    wait
+    && wait.exact_replay === true
+    && wait.no_op === true
+    && wait.dispatcher_called === false
+    && wait.mutation_attempts === 0
+    && wait.gate_attempts === 0,
+  );
+}
+// Whether a spent file/churn budget is waived for this durable-wait resume. Waived only for a
+// proven exact-replay no-op, and never for a BOUNDARY_REJECTED wait that carries a git candidate:
+// the engine resumes that one into a full-diff review (model calls), so it is not a no-op.
+// ONE definition for campaign-intake.js and src/campaign/cli.js.
+function durableWaitBudgetWaived({ phase, wait, candidateReference } = {}) {
+  // The CURRENT ledger phase must itself be a durable wait; a mark that outlived the wait is ignored.
+  if (!NON_SUCCESS_DURABLE_STATES.has(phase)) return false;
+  if (!isProvenExactReplayNoOp(wait)) return false;
+  return !(phase === CAMPAIGN_STATES.BOUNDARY_REJECTED
+    && candidateReference && candidateReference.kind === 'git_candidate');
+}
+// `repair` overrides the phase-derived choice (the engine knows the dispatch kind).
+function changedFilesPreSpendBlocked({ phase, usage, limits, repair } = {}) {
+  const used = usage && usage.changed_files;
+  const max = limits && limits.max_changed_files;
+  const isRepair = typeof repair === 'boolean' ? repair : REPAIR_RESUME_PHASES.has(phase);
+  return isRepair ? used > max : used >= max;
+}
+// The durable wall clock pauses while the campaign is parked here: a resume
+// after a long real-world wait must not be refused for exceeding the budget
+// it never actively consumed.
+const WALL_CLOCK_PAUSED_STATES = new Set([
+  CAMPAIGN_STATES.AWAITING_DISPOSITION,
+]);
+// Elapsed durable wall-clock seconds as of `observedMs`. Frozen at the parked
+// usage value while `state.phase` is paused; otherwise the live delta from
+// `state.started_at`. Every producer and validator of `usage.elapsed_wall_seconds`
+// must derive it through this helper so they never disagree.
+function campaignClockElapsedSeconds(state, observedMs) {
+  if (WALL_CLOCK_PAUSED_STATES.has(state.phase)) {
+    return state.usage.elapsed_wall_seconds;
+  }
+  return Math.floor((observedMs - Date.parse(state.started_at)) / 1000);
+}
+
+function nonnegativeSeconds(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function durationSecondsBetween(start, end) {
+  const from = Date.parse(start);
+  const to = Date.parse(end);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return null;
+  return Math.floor((to - from) / 1000);
+}
+
+function unwrapCampaignLedgerRow(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  if (row.event && typeof row.event === 'object' && !Array.isArray(row.event)) {
+    return row.event;
+  }
+  if (row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+      && row.payload.event && typeof row.payload.event === 'object') {
+    return row.payload.event;
+  }
+  if (typeof row.payload === 'string') {
+    try {
+      const parsed = JSON.parse(row.payload);
+      if (parsed && parsed.event && typeof parsed.event === 'object') return parsed.event;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (_error) {
+      return row;
+    }
+  }
+  return row;
+}
+
+function isRoundOneLedgerRow(row) {
+  if (Number.isSafeInteger(row.generation)) return row.generation === 0;
+  if (Number.isSafeInteger(row.round)) return row.round === 1;
+  return true;
+}
+
+function emptyRepairRoundEstimate() {
+  return {
+    repair_round_estimate_seconds: null,
+    implement_seconds: null,
+    verify_seconds: null,
+    review_seconds: null,
+  };
+}
+
+// Round-1 implement wall + verify duration + in-loop review/panel duration.
+// Missing any of the three rows ⇒ null estimate (never a guess).
+function estimateRepairRoundSeconds(rows) {
+  if (!Array.isArray(rows)) return emptyRepairRoundEstimate();
+  const events = rows.map(unwrapCampaignLedgerRow).filter(Boolean);
+  const roundOne = events.filter(isRoundOneLedgerRow);
+  const implStarted = roundOne.find(
+    (row) => row.event_type === CAMPAIGN_EVENTS.IMPLEMENTATION_STARTED,
+  );
+  const implCompleted = roundOne.find(
+    (row) => row.event_type === CAMPAIGN_EVENTS.IMPLEMENTATION_COMPLETED
+      || row.unit === 'dispatch_implementation',
+  );
+  const vertical = roundOne.find(
+    (row) => row.event_type === CAMPAIGN_EVENTS.VERTICAL_VERIFIED,
+  );
+  const verifyRow = roundOne.find(
+    (row) => row.unit === 'verify_round' || row.unit === 'campaign_verification',
+  );
+  const reviewed = roundOne.find(
+    (row) => row.event_type === CAMPAIGN_EVENTS.REVIEW_COMPLETED,
+  );
+  const reviewRow = roundOne.find((row) => row.unit === 'dispatch_review'
+    || row.unit === 'review_panel'
+    || row.unit === 'final_panel');
+
+  let implement = null;
+  if (implCompleted) {
+    implement = nonnegativeSeconds(implCompleted.payload && implCompleted.payload.wall_secs)
+      ?? nonnegativeSeconds(implCompleted.wall_secs)
+      ?? durationSecondsBetween(
+        implStarted && implStarted.timestamp,
+        implCompleted.timestamp,
+      );
+  }
+  let verify = null;
+  if (vertical && implCompleted && implCompleted.timestamp) {
+    verify = durationSecondsBetween(implCompleted.timestamp, vertical.timestamp);
+  } else if (verifyRow) {
+    verify = nonnegativeSeconds(verifyRow.duration_seconds)
+      ?? durationSecondsBetween(verifyRow.started_at, verifyRow.ended_at);
+  }
+  let review = null;
+  if (reviewed && vertical && vertical.timestamp) {
+    review = durationSecondsBetween(vertical.timestamp, reviewed.timestamp);
+  } else if (reviewRow) {
+    review = nonnegativeSeconds(reviewRow.duration_seconds)
+      ?? durationSecondsBetween(reviewRow.started_at, reviewRow.ended_at);
+  }
+
+  if (implement == null || verify == null || review == null) {
+    return {
+      repair_round_estimate_seconds: null,
+      implement_seconds: implement,
+      verify_seconds: verify,
+      review_seconds: review,
+    };
+  }
+  return {
+    repair_round_estimate_seconds: implement + verify + review,
+    implement_seconds: implement,
+    verify_seconds: verify,
+    review_seconds: review,
+  };
+}
+
+function formatRepairRoundBudgetShortfall({ remaining, estimate }) {
+  const remainingSecs = nonnegativeSeconds(remaining);
+  const total = nonnegativeSeconds(estimate && estimate.repair_round_estimate_seconds);
+  const implement = nonnegativeSeconds(estimate && estimate.implement_seconds);
+  const verify = nonnegativeSeconds(estimate && estimate.verify_seconds);
+  const review = nonnegativeSeconds(estimate && estimate.review_seconds);
+  if (remainingSecs == null || total == null
+      || implement == null || verify == null || review == null) {
+    return null;
+  }
+  const shortfall = total - remainingSecs;
+  return `remaining ${remainingSecs} s < repair round estimate ${total} s `
+    + `(implement ${implement} + verify ${verify} + review ${review}), `
+    + `shortfall ${shortfall} s`;
+}
 const MUTATION_START_EVENTS = new Set([
   CAMPAIGN_EVENTS.IMPLEMENTATION_STARTED,
   CAMPAIGN_EVENTS.REPAIR_STARTED,
+]);
+// Events the reducer evaluates against the durable mutation lease: each one is
+// fenced by `requireLease` (or, for AWAITING_CONVERGENCE, by lease ownership)
+// and its reduction RELEASES the lease. A writer that invents its own stage
+// identity is rejected LEASE_FENCED and the journal strands mid-mutation with
+// the lease held — so every emitter must take the identity from the live lease.
+const LEASE_BOUND_EVENTS = new Set([
+  CAMPAIGN_EVENTS.IMPLEMENTATION_COMPLETED,
+  CAMPAIGN_EVENTS.REPAIR_COMPLETED,
+  CAMPAIGN_EVENTS.MUTATION_FAILED,
+  CAMPAIGN_EVENTS.BOUNDARY_REJECTED,
+  CAMPAIGN_EVENTS.AWAITING_CONVERGENCE,
 ]);
 const EVENT_KEYS = new Set([
   'schema_version',
@@ -101,6 +322,11 @@ const LIMIT_KEYS = new Set([
   'max_changed_files',
   'baseline_churn',
   'max_churn',
+  // cut 2-A: the panel pocket (seconds, 0..1800) and the full-suite reuse knob sealed as an
+  // integer flag (1 = reuse an identity-equal green receipt, 0 = always run fresh) so every
+  // limit stays a non-negative safe integer.
+  'final_panel_reserve_seconds',
+  'full_suite_reuse',
 ]);
 const CAMPAIGN_PROFILES = new Set([
   'spike',
@@ -113,6 +339,11 @@ const EVENT_PAYLOAD_KEYS = Object.freeze({
   [CAMPAIGN_EVENTS.IMPLEMENTATION_COMPLETED]: [
     'scope_check_passed',
     'scope_check_digest',
+  ],
+  [CAMPAIGN_EVENTS.CANDIDATE_ADOPTED]: [
+    'scope_check_passed',
+    'scope_check_digest',
+    'adopted_head',
   ],
   [CAMPAIGN_EVENTS.MUTATION_FAILED]: [
     'reason',
@@ -210,6 +441,42 @@ function canonicalDigest(value) {
   return sha256(JSON.stringify(canonicalize(value)));
 }
 
+// Kinds whose reducer-bound output_artifact_digest is canonicalDigest({kind, digest}).
+// Extra keys such as repair_lineage may ride on the wrapper; they must not enter the
+// digest the reducer recomputes, or MUTATION_FAILED is refused as evidence mismatch.
+const DIGEST_ARTIFACT_KINDS = new Set([
+  'adopted_candidate',
+  'verification_receipt',
+  'product_review',
+  'finding_registry',
+  'campaign_terminal',
+  'campaign_boundary_rejected',
+  'campaign_awaiting_disposition',
+  'campaign_convergence_budget',
+  'controller_progress_receipt',
+  'controller_gate_journal',
+  'controller_resource_debt',
+  'controller_repair_ticket',
+  'controller_orphan_adoption_receipt',
+  'controller_postcompact_adapter_receipt',
+]);
+
+function boundCampaignArtifactDigest(reference) {
+  if (reference
+      && DIGEST_ARTIFACT_KINDS.has(reference.kind)
+      && isSha256(reference.digest)) {
+    const bound = {
+      kind: reference.kind,
+      digest: reference.digest,
+    };
+    if (Object.prototype.hasOwnProperty.call(reference, 'repair_lineage')) {
+      bound.repair_lineage = reference.repair_lineage;
+    }
+    return canonicalDigest(bound);
+  }
+  return canonicalDigest(reference);
+}
+
 function repairLineageCleanupId({
   lineageId,
   branch,
@@ -237,21 +504,7 @@ function normalizeCampaignArtifactReference(value) {
   // Digest-bound artifact kinds emitted by the campaign reducer and controller
   // helpers. Every kind the reducer can bind as output_artifact_digest must be
   // accepted here so intake/CLI projection never rejects durable evidence.
-  const digestKinds = new Set([
-    'verification_receipt',
-    'product_review',
-    'finding_registry',
-    'campaign_terminal',
-    'campaign_boundary_rejected',
-    'campaign_awaiting_disposition',
-    'campaign_convergence_budget',
-    'controller_progress_receipt',
-    'controller_gate_journal',
-    'controller_resource_debt',
-    'controller_repair_ticket',
-    'controller_orphan_adoption_receipt',
-    'controller_postcompact_adapter_receipt',
-  ]);
+  const digestKinds = DIGEST_ARTIFACT_KINDS;
   if (digestKinds.has(value.kind)) {
     const hasRepairLineage = new Set(['product_review', 'campaign_terminal']).has(value.kind)
       && Object.prototype.hasOwnProperty.call(value, 'repair_lineage');
@@ -406,7 +659,9 @@ function validateRepairLineage(lineage, campaignId, branch) {
   if (lineage.lineage_id !== campaignId
       || lineage.branch !== branch
       || (lineage.worktree === null
-        ? lineage.terminal_worktree_disposition !== 'not_created_failed_dispatch'
+        ? !['not_created_failed_dispatch', 'not_created_adopted_range'].includes(
+          lineage.terminal_worktree_disposition,
+        )
         : (typeof lineage.worktree !== 'string' || !path.isAbsolute(lineage.worktree)))
       || (lineage.provider_session_id !== null
         && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -424,7 +679,9 @@ function validateRepairLineage(lineage, campaignId, branch) {
       || lineage.cleanup_epoch < 0
       || (lineage.cleanup_epoch === 0
         && (lineage.worktree !== null
-          || lineage.terminal_worktree_disposition !== 'not_created_failed_dispatch'))
+          || !['not_created_failed_dispatch', 'not_created_adopted_range'].includes(
+            lineage.terminal_worktree_disposition,
+          )))
       || (lineage.cleanup_receipt_id !== null
         && !isSha256(lineage.cleanup_receipt_id))
       || ((lineage.terminal_worktree_disposition === 'removed_clean')
@@ -443,6 +700,8 @@ function validateRepairLineage(lineage, campaignId, branch) {
         'active',
         'retained_failed_dispatch',
         'not_created_failed_dispatch',
+        // Review-only adopted range: no writer ran and no worktree was ever created.
+        'not_created_adopted_range',
         'blocked_cleanup_journal',
         'blocked_dirty_or_unverifiable',
         'removed_clean',
@@ -559,12 +818,26 @@ function normalizeLimits(contract) {
       fail('INVALID_LIMITS', `contract.${key} must be a non-negative safe integer`);
     }
   }
+  const reserve = Object.prototype.hasOwnProperty.call(contract, 'final_panel_reserve_seconds')
+    ? contract.final_panel_reserve_seconds
+    : 0;
+  if (!Number.isSafeInteger(reserve) || reserve < 0 || reserve > 1800) {
+    fail('INVALID_LIMITS', 'contract.final_panel_reserve_seconds must be an integer in 0..1800');
+  }
+  const reuse = Object.prototype.hasOwnProperty.call(contract, 'full_suite_reuse')
+    ? contract.full_suite_reuse
+    : true;
+  if (typeof reuse !== 'boolean') {
+    fail('INVALID_LIMITS', 'contract.full_suite_reuse must be a boolean');
+  }
   return {
     max_repair_generations: contract.max_repair_generations,
     max_wall_seconds: contract.max_wall_seconds,
     max_changed_files: contract.max_changed_files,
     baseline_churn: contract.baseline_churn,
     max_churn: contract.baseline_churn + contract.max_extra_churn,
+    final_panel_reserve_seconds: reserve,
+    full_suite_reuse: reuse ? 1 : 0,
   };
 }
 
@@ -667,10 +940,10 @@ function validateUsage(state, event, expectedGeneration, options = {}) {
     }
   }
   const eventMs = parseTimestamp(event.timestamp, 'event.timestamp');
-  const startedMs = parseTimestamp(state.started_at, 'state.started_at');
+  parseTimestamp(state.started_at, 'state.started_at');
   const lastMs = parseTimestamp(state.last_event_at, 'state.last_event_at');
   if (eventMs < lastMs) fail('TIME_RESET', 'event timestamp precedes durable campaign time');
-  const elapsed = Math.floor((eventMs - startedMs) / 1000);
+  const elapsed = campaignClockElapsedSeconds(state, eventMs);
   if (event.usage.elapsed_wall_seconds !== elapsed) {
     fail('WALL_CLOCK_RESET', 'elapsed wall time must equal the durable campaign clock');
   }
@@ -743,6 +1016,47 @@ function requireLease(state, event) {
   }
 }
 
+function isLeaseBoundCampaignEvent(eventType) {
+  return LEASE_BOUND_EVENTS.has(eventType);
+}
+
+// Single owner for "which stage identity may write this event". Emitters of a
+// lease-bound event MUST use the live lease's identity/generation; everything
+// else keeps its own stage identity. Callers: the composition-event bridge and
+// the mutation-completion / terminal-failure paths in autopilot-engine.js.
+function resolveCampaignEventLeaseIdentity(state, eventType, fallback = {}) {
+  const lease = isPlainObject(state) && isPlainObject(state.live_lease)
+    ? state.live_lease
+    : null;
+  const stateGeneration = isPlainObject(state) && Number.isSafeInteger(state.generation)
+    ? state.generation
+    : 0;
+  const leaseBound = isLeaseBoundCampaignEvent(eventType)
+    && lease !== null
+    && typeof lease.stage_identity === 'string'
+    && lease.stage_identity.length > 0
+    && Number.isSafeInteger(lease.generation);
+  if (leaseBound) {
+    return {
+      stage_identity: lease.stage_identity,
+      generation: lease.generation,
+      lease_bound: true,
+    };
+  }
+  const generation = Number.isSafeInteger(fallback.generation)
+    ? fallback.generation
+    : stateGeneration;
+  const stageIdentity = typeof fallback.stageIdentity === 'string'
+    && fallback.stageIdentity.length > 0
+    ? fallback.stageIdentity
+    : `campaign-${String(eventType).toLowerCase()}:${generation}`;
+  return {
+    stage_identity: stageIdentity,
+    generation,
+    lease_bound: false,
+  };
+}
+
 function acquireLease(state, event) {
   if (state.live_lease) fail('LIVE_LEASE_CONFLICT', 'campaign generation already has a live lease');
   if (event.payload.sealed_contract !== true) {
@@ -782,11 +1096,59 @@ function reduceCampaignState(currentState, event) {
   const common = validateCommonEvent(currentState, event);
   if (common.duplicate) return currentState;
   const payloadKeys = new Set(EVENT_PAYLOAD_KEYS[event.event_type]);
+  if (event.event_type === CAMPAIGN_EVENTS.MUTATION_FAILED
+      && event.payload
+      && Object.prototype.hasOwnProperty.call(event.payload, 'repair_lineage')) {
+    payloadKeys.add('repair_lineage');
+  }
+  if (event.event_type === CAMPAIGN_EVENTS.AWAITING_DISPOSITION && event.payload) {
+    for (const key of [
+      'wall_seconds_remaining',
+      'repair_round_estimate_seconds',
+      'repair_round_fits',
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(event.payload, key)) payloadKeys.add(key);
+    }
+  }
   const terminalEvent = new Set([
     CAMPAIGN_EVENTS.TERMINAL_READY,
     CAMPAIGN_EVENTS.TERMINAL_FOLLOW_UP,
   ]).has(event.event_type);
-  assertExactKeys(event.payload, payloadKeys, `${event.event_type}.payload`);
+  if (event.event_type === CAMPAIGN_EVENTS.RESUMED
+      && isPlainObject(event.payload)
+      && Object.prototype.hasOwnProperty.call(event.payload, 'close_only')) {
+    if (event.payload.close_only !== true) {
+      fail('INVALID_PAYLOAD', 'resumed.payload.close_only must be true when present');
+    }
+    assertExactKeys(event.payload, new Set(['close_only']), `${event.event_type}.payload`);
+  } else if (event.event_type === CAMPAIGN_EVENTS.BOUNDARY_REJECTED) {
+    const optional = new Set(['git_candidate']);
+    if (!isPlainObject(event.payload)) {
+      fail('INVALID_SHAPE', `${event.event_type}.payload must be a plain object`);
+    }
+    for (const key of Object.keys(event.payload)) {
+      if (!payloadKeys.has(key) && !optional.has(key)) {
+        fail('UNKNOWN_FIELD', `${event.event_type}.payload has unknown field "${key}"`);
+      }
+    }
+    for (const key of payloadKeys) {
+      if (!Object.prototype.hasOwnProperty.call(event.payload, key)) {
+        fail('MISSING_FIELD', `${event.event_type}.payload is missing "${key}"`);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(event.payload, 'git_candidate')
+        && event.payload.git_candidate !== null) {
+      const gitCandidate = normalizeCampaignArtifactReference(event.payload.git_candidate);
+      if (gitCandidate.kind !== 'git_candidate') {
+        fail(
+          'INVALID_ARTIFACT_REFERENCE',
+          'boundary_rejected git_candidate must be a git_candidate reference',
+        );
+      }
+    }
+  } else {
+    assertExactKeys(event.payload, payloadKeys, `${event.event_type}.payload`);
+  }
   if (terminalEvent) {
     validateLifecycleReceiptReference(event.payload.lifecycle_receipt_ref, event.campaign_id);
   }
@@ -811,7 +1173,12 @@ function reduceCampaignState(currentState, event) {
       CAMPAIGN_EVENTS.TERMINAL_STOP,
       CAMPAIGN_EVENTS.BOUNDARY_REJECTED,
       CAMPAIGN_EVENTS.AWAITING_CONVERGENCE,
-    ]).has(event.event_type),
+    ]).has(event.event_type)
+      // A review-candidate "end" resumes only to write TERMINAL_STOP, which may overrun by design; the
+      // resume marker that precedes it must not be refused for the same overrun (any other event
+      // that follows an overrun state is still refused by its own budget check).
+      || (event.event_type === CAMPAIGN_EVENTS.RESUMED
+        && event.payload && event.payload.close_only === true),
   });
   if (MUTATION_START_EVENTS.has(event.event_type)
       && event.usage.elapsed_wall_seconds >= currentState.limits.max_wall_seconds) {
@@ -849,6 +1216,36 @@ function reduceCampaignState(currentState, event) {
       && event.event_type === CAMPAIGN_EVENTS.IMPLEMENTATION_STARTED) {
     acquireLease(next, event);
     next.phase = CAMPAIGN_STATES.IMPLEMENTING;
+  } else if (currentState.phase === CAMPAIGN_STATES.PREPARED
+      && event.event_type === CAMPAIGN_EVENTS.CANDIDATE_ADOPTED) {
+    // No writer lease exists for an adopted range; the scope re-derivation is still required.
+    if (currentState.live_lease) {
+      fail('LIVE_LEASE_CONFLICT', 'candidate adoption cannot replace a live lease owner');
+    }
+    requireScopeCheck(event);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(event.payload.adopted_head || '')) {
+      fail('INVALID_PAYLOAD', 'candidate_adopted requires the adopted head sha');
+    }
+    next.phase = CAMPAIGN_STATES.VERTICAL_VERIFICATION;
+  } else if (currentState.phase === CAMPAIGN_STATES.AWAITING_DISPOSITION
+      && event.event_type === CAMPAIGN_EVENTS.CANDIDATE_ADOPTED) {
+    // review-candidate "return": the author came back with a new head, so the parked review is
+    // adopted again and re-enters verification. The head must be new (the same head would only
+    // repeat the review that parked), and no writer lease exists for an adopted range.
+    if (currentState.live_lease) {
+      fail('LIVE_LEASE_CONFLICT', 'candidate adoption cannot replace a live lease owner');
+    }
+    requireScopeCheck(event);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(event.payload.adopted_head || '')) {
+      fail('INVALID_PAYLOAD', 'candidate_adopted requires the adopted head sha');
+    }
+    const parkedRef = currentState.awaiting_disposition
+      && currentState.awaiting_disposition.candidate_ref;
+    if (parkedRef && parkedRef === event.payload.adopted_head) {
+      fail('RETURN_HEAD_UNCHANGED', 'a returned head must differ from the head the review parked on');
+    }
+    next.phase = CAMPAIGN_STATES.VERTICAL_VERIFICATION;
+    next.awaiting_disposition = null;
   } else if (currentState.phase === CAMPAIGN_STATES.IMPLEMENTING
       && event.event_type === CAMPAIGN_EVENTS.IMPLEMENTATION_COMPLETED) {
     requireLease(currentState, event);
@@ -863,9 +1260,12 @@ function reduceCampaignState(currentState, event) {
     requireLease(currentState, event);
     if (event.payload.possibly_effectful !== true
         || !isSha256(event.payload.failure_receipt_digest)
-        || event.output_artifact_digest !== canonicalDigest({
+        || event.output_artifact_digest !== boundCampaignArtifactDigest({
           kind: 'campaign_terminal',
           digest: event.payload.failure_receipt_digest,
+          ...(Object.prototype.hasOwnProperty.call(event.payload, 'repair_lineage')
+            ? { repair_lineage: event.payload.repair_lineage }
+            : {}),
         })
         || typeof event.payload.reason !== 'string'
         || event.payload.reason.trim() === '') {
@@ -910,7 +1310,8 @@ function reduceCampaignState(currentState, event) {
       candidate_ref: event.payload.candidate_ref,
       receipt_digest: event.payload.boundary_receipt_digest,
     };
-  } else if (currentState.phase === CAMPAIGN_STATES.VERTICAL_VERIFICATION
+  } else if ((currentState.phase === CAMPAIGN_STATES.VERTICAL_VERIFICATION
+      || currentState.phase === CAMPAIGN_STATES.BOUNDARY_REJECTED)
       && event.event_type === CAMPAIGN_EVENTS.VERTICAL_VERIFIED) {
     if (event.payload.passed !== true || !isSha256(event.payload.evidence_digest)) {
       fail('VERTICAL_EVIDENCE_REQUIRED', 'review requires passing digest-bound vertical evidence');
@@ -937,6 +1338,32 @@ function reduceCampaignState(currentState, event) {
       findings_digest: event.payload.findings_digest,
       candidate_ref: event.payload.candidate_ref || null,
     };
+    if (Object.prototype.hasOwnProperty.call(event.payload, 'wall_seconds_remaining')) {
+      if (nonnegativeSeconds(event.payload.wall_seconds_remaining) == null) {
+        fail('INVALID_PAYLOAD', 'awaiting_disposition wall_seconds_remaining must be a nonnegative integer');
+      }
+      next.awaiting_disposition.wall_seconds_remaining = event.payload.wall_seconds_remaining;
+    }
+    if (Object.prototype.hasOwnProperty.call(event.payload, 'repair_round_estimate_seconds')) {
+      const estimate = event.payload.repair_round_estimate_seconds;
+      if (estimate !== null && nonnegativeSeconds(estimate) == null) {
+        fail(
+          'INVALID_PAYLOAD',
+          'awaiting_disposition repair_round_estimate_seconds must be a nonnegative integer or null',
+        );
+      }
+      next.awaiting_disposition.repair_round_estimate_seconds = estimate;
+    }
+    if (Object.prototype.hasOwnProperty.call(event.payload, 'repair_round_fits')) {
+      const fits = event.payload.repair_round_fits;
+      if (fits !== null && typeof fits !== 'boolean') {
+        fail(
+          'INVALID_PAYLOAD',
+          'awaiting_disposition repair_round_fits must be a boolean or null',
+        );
+      }
+      next.awaiting_disposition.repair_round_fits = fits;
+    }
   } else if (currentState.phase === CAMPAIGN_STATES.AWAITING_DISPOSITION
       && event.event_type === CAMPAIGN_EVENTS.DISPOSITION_RESUMED) {
     if (event.payload.registry_complete !== true
@@ -997,8 +1424,12 @@ function reduceCampaignState(currentState, event) {
     }
     next.phase = CAMPAIGN_STATES.TERMINAL_FOLLOW_UP;
   } else if (event.event_type === CAMPAIGN_EVENTS.AWAITING_CONVERGENCE
-      && currentState.live_lease === null
       && !TERMINAL_STATES.has(currentState.phase)) {
+    // A convergence wait may be declared while a mutation lease is live (budget
+    // exhaustion inside a mutation round). The lease OWNER releases its own
+    // lease; any other writer is still fenced. Without a live lease the wait is
+    // declared between rounds, exactly as before.
+    if (currentState.live_lease !== null) requireLease(currentState, event);
     if (typeof event.payload.reason !== 'string' || event.payload.reason.trim() === ''
         || !Array.isArray(event.payload.exceeded_axes)
         || event.payload.exceeded_axes.length === 0
@@ -1008,6 +1439,7 @@ function reduceCampaignState(currentState, event) {
         'awaiting_convergence_adjudication requires exceeded axes and budget receipt',
       );
     }
+    next.live_lease = null;
     next.phase = CAMPAIGN_STATES.AWAITING_CONVERGENCE_ADJUDICATION;
     next.convergence_budget = {
       exceeded_axes: [...event.payload.exceeded_axes].sort(),
@@ -1040,6 +1472,13 @@ function reduceCampaignState(currentState, event) {
     }
   }
   next.usage = { ...event.usage };
+  if (WALL_CLOCK_PAUSED_STATES.has(currentState.phase)) {
+    const eventMs = parseTimestamp(event.timestamp, 'event.timestamp');
+    next.started_at = new Date(
+      Date.parse(currentState.started_at)
+        + (eventMs - Date.parse(currentState.last_event_at)),
+    ).toISOString();
+  }
   next.last_event_at = event.timestamp;
   next.last_input_artifact_digest = event.input_artifact_digest;
   next.last_output_artifact_digest = event.output_artifact_digest;
@@ -1061,10 +1500,22 @@ module.exports = {
   CAMPAIGN_SCHEMA_VERSION,
   CAMPAIGN_STATES,
   NON_SUCCESS_DURABLE_STATES,
+  WALL_CLOCK_PAUSED_STATES,
+  REPAIR_RESUME_PHASES,
   CampaignStateError,
+  changedFilesPreSpendBlocked,
+  durableWaitNoOpMarks,
+  durableWaitBudgetWaived,
+  isProvenExactReplayNoOp,
+  campaignClockElapsedSeconds,
+  estimateRepairRoundSeconds,
+  formatRepairRoundBudgetShortfall,
   campaignIdFor,
   canonicalDigest,
+  boundCampaignArtifactDigest,
   createCampaignState,
+  isLeaseBoundCampaignEvent,
+  resolveCampaignEventLeaseIdentity,
   normalizeCampaignArtifactReference,
   repairLineageCleanupId,
   reduceCampaignState,

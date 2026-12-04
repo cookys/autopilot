@@ -1,8 +1,10 @@
 #!/usr/bin/env node
+// Dormant since 2026-08-22 (board abort): no script or hook calls it; stale skill text tracked in BL-0283 still describes it. Kept, not retired: see docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const accountRail = require('./lib/account-rail');
 
 const SCOPE_RULE = "Scope rule: judge ONLY the node whose report appears in the context — the deliverables implied by its 'node'/'question' fields and the claims the report itself makes. Project-level lifecycle steps (merging branches, release/quality gates, archiving, project status updates, and work belonging to OTHER nodes) are OUT OF SCOPE: do not list them as goals, extras, or misses.";
 const Q1 = "What goals were achieved? Cite specific evidence from the report and artifacts. List each achieved goal on its own line prefixed 'ACHIEVED:'.";
@@ -24,7 +26,58 @@ const agyBin = process.env.QC_AGY_BIN || 'agy';
 
 // Model seams
 const judgeAModel = process.env.QC_JUDGE_A_MODEL || 'claude-haiku-4-5';
-const judgeBModel = process.env.QC_JUDGE_B_MODEL || 'Gemini 3.5 Flash (Medium)';
+// Judge B's default is an agy *alias*, not a literal vendor id. A literal id rots silently:
+// 'Gemini 3.5 Flash (Medium)' outlived its own model, so every default-configured judge-B seat
+// died at the vendor while the panel still reported a seat. resolveAgyAlias() re-derives the id
+// from the live `agy models` inventory at first use and fails closed when no tier matches.
+const judgeBModelRequested = process.env.QC_JUDGE_B_MODEL || 'gemini-flash-medium';
+const AGY_ALIAS_RE = /^gemini-flash(-(low|medium|high))?$/;
+const agyAliasCache = new Map();  // keyed by alias: one alias per run today, but an
+                                  // unkeyed memo would hand a second alias the first one's id
+function resolveAgyAlias(requested) {
+  if (!AGY_ALIAS_RE.test(requested)) return requested;
+  if (agyAliasCache.has(requested)) return agyAliasCache.get(requested);
+  const tier = requested.split('-')[2] || 'high';
+  const listed = spawnSync(agyBin, ['models'], { encoding: 'utf8', timeout: 20000 });
+  if (listed.status !== 0) {
+    throw new Error(`agy model inventory unavailable; alias '${requested}' fails closed`);
+  }
+  const ids = String(listed.stdout || '')
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/)[0])
+    .filter((id) => new RegExp(`^gemini-\\d+(\\.\\d+)*-flash-${tier}$`).test(id))
+    // Version-aware descending, matching `sort -Vr` in the shell rails: a plain lexicographic
+    // sort would rank gemini-3.7 above gemini-3.10.
+    .sort((a, b) => {
+      const va = a.split('-')[1].split('.').map(Number);
+      const vb = b.split('-')[1].split('.').map(Number);
+      for (let i = 0; i < Math.max(va.length, vb.length); i += 1) {
+        const d = (vb[i] || 0) - (va[i] || 0);
+        if (d !== 0) return d;
+      }
+      return 0;
+    });
+  if (!ids.length) throw new Error(`agy alias '${requested}' has no current canonical model`);
+  agyAliasCache.set(requested, ids[0]);
+  return ids[0];
+}
+// agy judge prompts travel on STDIN as stream-json through the shared helper (BL-0298), so the old
+// single-argv MAX_ARG_STRLEN wall is gone. The stdin path has its own fail-closed byte ceiling
+// (agy-stream-json.js stdinMaxBytes): past it agy can answer SUCCESS with an empty response.
+const agyStream = require('./lib/agy-stream-json');
+function assertAgyStdinFits(prompt, what) {
+  const bytes = Buffer.byteLength(agyStream.encodeUserLine(prompt), 'utf8');
+  const ceiling = agyStream.stdinMaxBytes();
+  if (bytes > ceiling) {
+    throw new Error(`${what} is ${bytes} bytes, over the ${ceiling}-byte fail-closed agy stdin ceiling (agy_stdin_ceiling, BL-0021); shrink the node report or artifact set`);
+  }
+}
+// stdout of an agy stream-json run -> the model's response text ('' when the run carries no usable result).
+function agyResponseText(raw) {
+  const parsed = agyStream.parseStream(raw);
+  return parsed.ok ? parsed.result.response : '';
+}
+
 const synthModel = process.env.QC_SYNTH_MODEL || 'claude-haiku-4-5';
 
 const scriptDir = __dirname;
@@ -36,9 +89,10 @@ function printUsage() {
   --report     <node-report.json>    required
   --artifacts  <path>[,<path>...]    required
   --diff       <diff-file>           optional
-  --out        <dir>                 required unless --proj+--node set
+  --out        <dir>                 required unless --proj+--node set (explicit --out wins)
   --proj       <project-name>        used to derive default --out path
   --node       <node-id>             used to derive default --out path
+  --run-id     <id>                 optional extra default-out path component (not a substitute for --out)
 
 ENV: QC_CLAUDE_BIN, QC_AGY_BIN,
      QC_JUDGE_A_MODEL, QC_JUDGE_B_MODEL, QC_SYNTH_MODEL,
@@ -81,6 +135,7 @@ async function main() {
   let outDir = '';
   let proj = '';
   let nodeId = '';
+  let runId = '';
 
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
@@ -97,6 +152,8 @@ async function main() {
       proj = args[++i] || '';
     } else if (arg === '--node') {
       nodeId = args[++i] || '';
+    } else if (arg === '--run-id') {
+      runId = args[++i] || '';
     } else if (arg === '--help' || arg === '-h') {
       printUsage();
       process.exit(0);
@@ -132,15 +189,19 @@ async function main() {
 
   if (proj) validatePathComponent(proj, '--proj');
   if (nodeId) validatePathComponent(nodeId, '--node');
+  if (runId) validatePathComponent(runId, '--run-id');
 
   if (!outDir) {
     if (proj && nodeId) {
-      outDir = path.join(repoRoot, 'docs', 'projects', proj, 'tree', 'panel');
+      outDir = path.join(repoRoot, ...require('./lib/repo-layout.js').path('projects_dir').split('/'), proj, 'tree', 'panel', nodeId);
+      if (runId) outDir = path.join(outDir, runId);
     } else {
       console.error("qc-panel.js: --out is required unless both --proj and --node are set");
       process.exit(2);
     }
   }
+  outDir = path.resolve(outDir);
+  console.error(`qc-panel.js: out_dir=${outDir}`);
 
   try {
     fs.mkdirSync(outDir, { recursive: true });
@@ -169,7 +230,16 @@ async function main() {
     const ts = nowIso().replace(/[^a-zA-Z0-9]/g, '-').replace(/-+$/, '');
     const nodeLabel = nodeId || 'node';
     const skipFile = path.join(outDir, `${nodeLabel}-${ts}-skipped.json`);
-    const skippedJsonStr = '{"status":"skipped","verdict":null,"dissents":[],"extras":[],"judges":null,"token_estimate":0,"skipped_reason":"null-verdict"}\n';
+    const skippedJsonStr = JSON.stringify({
+      status: 'skipped',
+      verdict: null,
+      dissents: [],
+      extras: [],
+      judges: null,
+      token_estimate: 0,
+      skipped_reason: 'null-verdict',
+      out_dir: outDir
+    }) + '\n';
     try {
       fs.writeFileSync(skipFile, skippedJsonStr);
     } catch (e) {}
@@ -187,6 +257,66 @@ async function main() {
   process.on('exit', cleanupWork);
   process.on('SIGINT', () => { cleanupWork(); process.exit(1); });
   process.on('SIGTERM', () => { cleanupWork(); process.exit(1); });
+
+  // G37 (plan W4/A6): with a registry the claude judges/synthesizer run through the account layer
+  // (claude-account.js run); a broken registry stops here before any judge is spawned.
+  const anyClaudeSeat = !((path.basename(claudeBin) === 'codex' || judgeAModel.includes('gpt-5.5'))
+    && (path.basename(claudeBin) === 'codex' || synthModel.includes('gpt-5.5')));
+  let accountActive = false;
+  if (anyClaudeSeat) {
+    const layer = accountRail.layerState({ env: process.env, purpose: 'qc-panel' });
+    if (layer.state === 'invalid') {
+      console.error(`qc-panel.js: account layer invalid, no judge spawned: ${layer.detail}`);
+      process.exit(2);
+    }
+    accountActive = layer.state === 'active';
+  }
+  // Review seats use the same operator and private-workdir gate as dispatch rails.
+  // Judge B is checked on the requested model, before resolveAgyAlias (that calls `agy models`).
+  // Required here, not at load: the null-verdict path exits above, and the sandbox copy of this
+  // file does not carry the gate module.
+  const cnGate = require('./lib/cn-model-dispatch-gate');
+  const qcSeats = [
+    {
+      runner: (path.basename(claudeBin) === 'codex' || judgeAModel.includes('gpt-5.5')) ? 'codex' : 'claude',
+      model: judgeAModel,
+    },
+    {
+      runner: (path.basename(agyBin) === 'codex' || judgeBModelRequested.includes('gpt-5.5')) ? 'codex' : 'agy',
+      model: judgeBModelRequested,
+    },
+    {
+      runner: (path.basename(claudeBin) === 'codex' || synthModel.includes('gpt-5.5')) ? 'codex' : 'claude',
+      model: synthModel,
+    },
+  ];
+  for (const seat of qcSeats) {
+    const cn = cnGate.check({
+      runner: seat.runner,
+      model: seat.model,
+      endpoint: '',
+      env: process.env,
+      files: diffFile ? [diffFile] : [],
+      cwd: process.cwd(),
+    });
+    if (!cn.allowed) {
+      console.error(cn.line);
+      process.exit(2);
+    }
+  }
+  let acctSeq = 0;
+  // Claude seat spawn. Legacy (no registry): exactly the old spawn. Active: the prompt (+ context file)
+  // goes into a 0600 file and `claude-account.js run --stdin` feeds it; the token never reaches this process.
+  function spawnClaudeSeat(bin, args, prompt, ctxFile, isCodex) {
+    if (!accountActive || isCodex) return spawn(bin, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+    const stdinFile = path.join(workDir, `acct-stdin-${++acctSeq}`);
+    fs.writeFileSync(stdinFile, ctxFile ? Buffer.concat([Buffer.from(prompt), fs.readFileSync(ctxFile)]) : prompt, { mode: 0o600 });
+    const w = accountRail.wrapClaude(bin, args, { purpose: 'qc-panel', stdinFile });
+    const c = spawn(w.command, w.args, { stdio: ['pipe', 'pipe', 'ignore'] });
+    c.acctFed = true;
+    c.stdin.end();
+    return c;
+  }
 
   // Build context.txt
   let contextContent = '=== NODE REPORT ===\n';
@@ -255,9 +385,7 @@ async function main() {
       } else {
         childArgs = ['-p', '--model', judgeAModel];
       }
-      const child = spawn(childBin, childArgs, {
-        stdio: ['pipe', 'pipe', 'ignore']
-      });
+      const child = spawnClaudeSeat(childBin, childArgs, prompt, contextFile, isA_Codex);
 
       // Buffer stdout in memory (like runJudgeB) and write it synchronously on
       // close. Piping to a createWriteStream and resolving on 'close' WITHOUT
@@ -277,7 +405,7 @@ async function main() {
         reject(err);
       });
 
-      child.stdin.write(prompt, () => {
+      if (!child.acctFed) child.stdin.write(prompt, () => {
         const ctxStream = fs.createReadStream(contextFile);
         ctxStream.pipe(child.stdin);
       });
@@ -314,7 +442,7 @@ async function main() {
       tokenTotal += promptTokens + ctxTokens;
 
       const agyBaseName = path.basename(agyBin);
-      const isCodex = (agyBaseName === 'codex') || judgeBModel.includes('gpt-5.5');
+      const isCodex = (agyBaseName === 'codex') || judgeBModelRequested.includes('gpt-5.5');
 
       let childBin = agyBin;
       let childArgs = [];
@@ -323,7 +451,7 @@ async function main() {
         childBin = agyBaseName === 'codex' ? agyBin : 'codex';
         childArgs = [
           'exec',
-          '--model', judgeBModel,
+          '--model', resolveAgyAlias(judgeBModelRequested),
           '--dangerously-bypass-approvals-and-sandbox',
           '--dangerously-bypass-hook-trust',
           '-c', 'thinking="xhigh"',
@@ -331,11 +459,12 @@ async function main() {
         ];
       } else {
         childBin = agyBin;
+        assertAgyStdinFits(prompt, 'the judge-B prompt');
         childArgs = [
-          '-p', prompt,
-          '--model', judgeBModel,
+          '--model', resolveAgyAlias(judgeBModelRequested),
           '--dangerously-skip-permissions',
-          '--print-timeout', '8m'
+          '--print-timeout', '8m',
+          ...agyStream.STREAM_FLAGS
         ];
       }
 
@@ -354,7 +483,7 @@ async function main() {
         child.stdin.write(prompt);
         child.stdin.end();
       } else {
-        child.stdin.end();
+        child.stdin.end(agyStream.encodeUserLine(prompt));
       }
 
       child.on('error', (err) => {
@@ -372,8 +501,9 @@ async function main() {
           fs.copyFileSync(verdictTarget, outfile);
           success = true;
         } else {
-          if (agyOut.trim().length > 0) {
-            fs.writeFileSync(outfile, agyOut);
+          const judgeText = isCodex ? agyOut : agyResponseText(agyOut);
+          if (judgeText.trim().length > 0) {
+            fs.writeFileSync(outfile, judgeText);
             success = true;
           }
         }
@@ -418,9 +548,7 @@ async function main() {
       } else {
         childArgs = ['-p', '--model', judgeAModel];
       }
-      const child = spawn(childBin, childArgs, {
-        stdio: ['pipe', 'pipe', 'ignore']
-      });
+      const child = spawnClaudeSeat(childBin, childArgs, prompt, contextFile, isRefute_Codex);
 
       let out = '';
       child.stdout.on('data', (data) => {
@@ -432,7 +560,7 @@ async function main() {
         resolve('');
       });
 
-      child.stdin.write(prompt, () => {
+      if (!child.acctFed) child.stdin.write(prompt, () => {
         const ctxStream = fs.createReadStream(contextFile);
         ctxStream.pipe(child.stdin);
       });
@@ -466,7 +594,7 @@ async function main() {
       tokenTotal += promptTokens + ctxTokens;
 
       const agyBaseName = path.basename(agyBin);
-      const isCodex = (agyBaseName === 'codex') || judgeBModel.includes('gpt-5.5');
+      const isCodex = (agyBaseName === 'codex') || judgeBModelRequested.includes('gpt-5.5');
 
       let childBin = agyBin;
       let childArgs = [];
@@ -475,7 +603,7 @@ async function main() {
         childBin = agyBaseName === 'codex' ? agyBin : 'codex';
         childArgs = [
           'exec',
-          '--model', judgeBModel,
+          '--model', resolveAgyAlias(judgeBModelRequested),
           '--dangerously-bypass-approvals-and-sandbox',
           '--dangerously-bypass-hook-trust',
           '-c', 'thinking="xhigh"',
@@ -483,11 +611,12 @@ async function main() {
         ];
       } else {
         childBin = agyBin;
+        assertAgyStdinFits(prompt, 'the judge-B prompt');
         childArgs = [
-          '-p', prompt,
-          '--model', judgeBModel,
+          '--model', resolveAgyAlias(judgeBModelRequested),
           '--dangerously-skip-permissions',
-          '--print-timeout', '8m'
+          '--print-timeout', '8m',
+          ...agyStream.STREAM_FLAGS
         ];
       }
 
@@ -506,7 +635,7 @@ async function main() {
         child.stdin.write(prompt);
         child.stdin.end();
       } else {
-        child.stdin.end();
+        child.stdin.end(agyStream.encodeUserLine(prompt));
       }
 
       child.on('error', () => {
@@ -521,7 +650,7 @@ async function main() {
         if (fs.existsSync(verdictTarget) && fs.statSync(verdictTarget).size > 0) {
           out = fs.readFileSync(verdictTarget, 'utf8');
         } else {
-          out = agyOut;
+          out = isCodex ? agyOut : agyResponseText(agyOut);
         }
 
         try { fs.rmSync(judgeDir, { recursive: true, force: true }); } catch (_) {}
@@ -625,9 +754,7 @@ Example: {"verdict":"pass","dissents":[],"extras":["Added error handling beyond 
       } else {
         childArgs = ['-p', '--model', synthModel];
       }
-      const child = spawn(childBin, childArgs, {
-        stdio: ['pipe', 'pipe', 'ignore']
-      });
+      const child = spawnClaudeSeat(childBin, childArgs, prompt, null, isSynth_Codex);
 
       let out = '';
       child.stdout.on('data', (data) => {
@@ -640,8 +767,10 @@ Example: {"verdict":"pass","dissents":[],"extras":["Added error handling beyond 
         resolve(null);
       });
 
-      child.stdin.write(prompt);
-      child.stdin.end();
+      if (!child.acctFed) {
+        child.stdin.write(prompt);
+        child.stdin.end();
+      }
 
       child.on('close', (code) => {
         if (code !== 0) {
@@ -824,7 +953,8 @@ Example: {"verdict":"pass","dissents":[],"extras":["Added error handling beyond 
     judges: judgesJson,
     refute_shadow: refuteShadowJson,
     token_estimate: tokenTotal,
-    skipped_reason: null
+    skipped_reason: null,
+    out_dir: outDir
   };
 
   const verdictJsonStr = JSON.stringify(verdictJsonObj) + '\n';

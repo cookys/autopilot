@@ -14,6 +14,8 @@
  * foremen/workers pass; depth-0 doesn't. Territory: realpath containment in
  * marker.repo_root, or a `.autopilot-worktree` marker above the target
  * (worktrees are WORKER territory — gated for depth-0, WHERE-not-WHO).
+ * The repo's main checkout counts as repo territory even when the marker's repo_root is a linked
+ * worktree (BL-0005). Explicit release: --solo re-entry, mode off, or hooks.orchestrator-edit-gate=false.
  * Allowlist: docs/projects/, docs/plans/, .claude/, .autopilot/.
  *
  * Modes (env AUTOPILOT_ORCH_EDIT_GATE_MODE or ~/.autopilot/config.json
@@ -25,19 +27,23 @@
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('orchestrator-edit-gate', module);
 
 const fs = require('fs');
 const os = require('os');
+const { configPath } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const { isEnabled } = require('./_shared/opt-in');
 const { decide, isAllowlisted } = require('./orchestrator-edit-gate-lib.js');
 const { readMarker } = require('../scripts/session-mode.js');
+const { gateHint } = require('./lib/gate-hint.js');
+const { mainCheckout } = require('../scripts/resolve-repo-placement.js');
 
 function gateMode() {
   const env = process.env.AUTOPILOT_ORCH_EDIT_GATE_MODE;
   if (env === 'block' || env === 'warn' || env === 'off') return env;
   try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.autopilot', 'config.json'), 'utf8'));
+    const cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
     const m = cfg && cfg.orchestrator_edit_gate && cfg.orchestrator_edit_gate.mode;
     if (m === 'block' || m === 'warn' || m === 'off') return m;
   } catch { /* defaults */ }
@@ -79,6 +85,12 @@ function hasWorktreeMarkerAbove(target) {
   return false;
 }
 
+function inMarkedNestedWorktree(repoRoot, target) {
+  const parts = path.relative(path.join(repoRoot, '.claude', 'worktrees'), target).split(path.sep);
+  if (parts.length < 2 || parts[0] === '' || parts[0] === '..' || path.isAbsolute(parts[0])) return false;
+  try { fs.accessSync(path.join(repoRoot, '.claude', 'worktrees', parts[0], '.autopilot-worktree')); return true; } catch { return false; }
+}
+
 (function main() {
   let exitCode = 0;
   try {
@@ -97,22 +109,48 @@ function hasWorktreeMarkerAbove(target) {
     if (!rawTarget) process.exit(0);
     const target = resolveReal(rawTarget);
     const repoRoot = resolveReal(marker.repo_root);
-    const inRepoRoot = contains(repoRoot, target);
+    let mainRoot = null;
+    // A marked rail worktree under <repo>/.claude/worktrees/ is a dispatch worktree, not the repo
+    // (the .claude/ allowlist would otherwise let depth-0 edit it). Unmarked ones stay repo paths.
+    const inMarkerRoot = contains(repoRoot, target) && !inMarkedNestedWorktree(repoRoot, target);
+    // BL-0005: once the marker follows the session into a linked worktree, the repo's main checkout
+    // is still product territory (owner ruling 2026-10-17). Same rules as the marker root; marked
+    // dispatch worktrees nested under it stay worker territory. Fail-open: unresolvable ⇒ not in it.
+    let inMainCheckout = false;
+    if (!inMarkerRoot) {
+      try {
+        const main = mainCheckout(repoRoot);
+        if (main) {
+          const mainReal = resolveReal(main);
+          inMainCheckout = contains(mainReal, target) && !inMarkedNestedWorktree(mainReal, target);
+          if (inMainCheckout) mainRoot = mainReal;
+        }
+      } catch { /* fail-open */ }
+    }
+    const inRepoRoot = inMarkerRoot || inMainCheckout;
 
     const d = decide({
       markerLevel: marker.level,
       isSubagent: Boolean(payload.agent_id), // SPIKE-1 identity
       inRepoRoot,
       inDispatchWorktree: !inRepoRoot && hasWorktreeMarkerAbove(target),
-      allowlisted: inRepoRoot && isAllowlisted(path.relative(repoRoot, target)),
+      allowlisted: inRepoRoot && isAllowlisted(path.relative(inMainCheckout ? mainRoot : repoRoot, target), inMainCheckout ? mainRoot : repoRoot),
     });
 
     if (d.action === 'gate') {
       if (mode === 'block') {
-        process.stderr.write(`${d.reason}\n`);
+        const text = `${d.reason}\n` + gateHint('改派 dispatch（dispatch-hetero.sh / Agent tool）去改；要 depth-0 親自動手才用 --solo 進場', 'hooks/README.md') + '\n';
+        process.stderr.write(text);
         exitCode = 2; // PreToolUse exit 2 ⇒ deny the tool call
       } else {
-        process.stderr.write(`[orchestrator-edit-gate warn] ${d.reason}\n`);
+        const text = `[orchestrator-edit-gate warn] ${d.reason}\n`;
+        process.stderr.write(text);
+        process.stdout.write(`${JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            additionalContext: `[orchestrator-edit-gate warn] ${d.reason}`,
+          },
+        })}\n`);
       }
     }
   } catch (e) {

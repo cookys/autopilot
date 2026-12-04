@@ -1,18 +1,16 @@
 ---
 name: quality-pipeline
 description: >
-  Run pre-commit or pre-merge quality checks: tests, completeness scan (no stubs/TODOs/mocks),
-  code review. Use when: "quality gate", "quality checks", "run tests before merge", "check for
-  stubs", "scan for completeness", "is this ready to commit?", "pre-merge review", "品質檢查",
-  "準備好可以 commit 了嗎", "跑一下檢查". Not for: writing new tests (→ TDD), debugging CI
-  failures, or receiving external review feedback.
+  Run pre-commit/pre-merge quality gates: tests, completeness scan, and code review.
+  Use when: "quality gate", "is this ready to commit?", "品質檢查".
+  Not for: writing tests (→ TDD), CI debugging, external review feedback.
 ---
 
 # Quality Pipeline (Unified Quality Gate)
 
 > Routing overlap? If this intent better matches a sibling skill, redirect per [references/routing-tiebreaks.md](../../references/routing-tiebreaks.md) (prefer pre-merge gate failures over manual debugging).
 
-**Pipeline is a dispatcher. Each step follows its reference doc.**
+**Pipeline is a dispatcher. Each step follows its reference doc.** It is the `qc-gate` node of the dev-flow stage graph, entered via `node scripts/stage-advance.js --to qc-gate`.
 
 ## Project Config (auto-injected)
 !`cat .claude/quality-gate-config.md 2>/dev/null || true`
@@ -32,68 +30,60 @@ Each script encodes a step the pipeline previously asked the LLM to do by hand. 
 
 | Script | Replaces LLM-judgment for | When invoked |
 |--------|---------------------------|--------------|
+| [`scripts/replay-stop-guard.js`](../../scripts/replay-stop-guard.js) | Classifies final replies with the owner Stop guard | Replaying transcript regressions; [contract](../../references/owner-question-guard.md) |
+| [`scripts/reply-precheck.js`](../../scripts/reply-precheck.js) | Same owner-question rules as the Stop hook, on a draft | Before sending a reply; shared module `hooks/lib/owner-question-rules.js` |
+| [`scripts/check-backlog-entries.js`](../../scripts/check-backlog-entries.js) | Per-entry schema/caps/pointer/reporter-field gate; `--range` is the pre-push peer-report guard | After writing a backlog row; pre-merge checklist |
+| [`scripts/affected-suites.js`](../../scripts/affected-suites.js) | "Which suites can this diff break?" — static reference graph; `mode: full` when the diff cannot be judged. The gate's test step (BL-0001) | Tests step, M/L/XL and urgent: before running any test; with --run --record when the outcome stage is on |
+| [`scripts/check-test-outcome.js`](../../scripts/check-test-outcome.js) | Opt-in pre-push outcome check that re-derives "tests ran green for this SHA" | Only when qc-gate outcome is warn or block; pointer: [test-policy.md](references/test-policy.md) selector section |
+| [`scripts/gate-verify.js`](../../scripts/gate-verify.js) | Data-only rule list (forbid/require paths and text, base-sha registered checks) re-derived from the working tree for the per-turn gate | Run by the per-turn-gate hook for worker-bound gate files; contract in `project/plans/2026-10-26-depth0-per-turn-gate.md` 3.2 |
 | [`scripts/completeness-scan.sh`](../../scripts/completeness-scan.sh) | Anti-stub regex pass + new-vs-pre-existing classification | Completeness Gate step |
 | [`scripts/error-path-scan.sh`](../../scripts/error-path-scan.sh) | L0 attention-slip scan for error paths (swallowed errors, broadened catches, untested error paths) | Completeness Gate step (advisory to review) |
 | [`scripts/secret-scan-diff.js`](../../scripts/secret-scan-diff.js) | L0 attention-slip scan for leaked secrets | Completeness Gate step (blocking) |
+| [`scripts/leak-guard.js`](../../scripts/leak-guard.js) | Blocks personal paths, hosts, private IPs, credentials and `.env` files in added lines; fix with `scripts/redact-personal.js` | pre-commit and CI (see `references/leak-guard.md`) |
+| [`scripts/scrub-tracked.js`](../../scripts/scrub-tracked.js) | Rewrites rewritable personal-data categories across every tracked working-tree file; dry-run unless `--apply` | one-shot repo scrub (see `references/leak-guard.md`) |
+| [`scripts/layout-lint.js`](../../scripts/layout-lint.js) | Tracked files vs the repo layout registry (`scripts/lib/repo-layout.js`): top-level and root-file allowlists, per-file exceptions, and the placement rules of the current relayout stage; exit 1 = violations, 2 = registry fault | CI (`checks.yml`) and before a relayout stage merges |
 | [`scripts/adjudicate-findings.js`](../../scripts/adjudicate-findings.js) | "Is this finding real / repair-eligible?" — probe-backed statuses; `gate --ids` = claim-real; `dispose` + `repair-gate --ids` = relevance (`must-fix-now`); `completeness` = all-blocking Critical/Major dispositions over the full registry | Review step: verify → classify → completeness before fix dispatch and before acceptance |
 | [`scripts/review-mvp-portfolio.js`](../../scripts/review-mvp-portfolio.js) | Bounded multi-reviewer candidate union → verified MUST-FIX/prerequisite admission + deterministic fixed-budget maximum-score MVP, cut list, and evidence-backed backlog candidates | After a panel returns a complete scored candidate matrix; canonical contract: [`references/reviewer-mvp-portfolio.md`](../../references/reviewer-mvp-portfolio.md) |
 | [`scripts/check-repair-scope.js`](../../scripts/check-repair-scope.js) | Cumulative repair stop-loss — sealed contract (`seal --out` + check `--seal`), full `base_sha..HEAD` churn/path/new-file accounting; TRIP ends automatic repair | Before fixer, after every repair mutation, and before acceptance |
 | [`scripts/check-redispatch-prompt.sh`](../../scripts/check-redispatch-prompt.sh) | Round 2+ leaky-phrase detection (per `references/blind-dispatch.md`) | Before every re-review dispatch |
+| [`scripts/check-dispatch-suppression.sh`](../../scripts/check-dispatch-suppression.sh) | Severity-coaching or "don't flag this" in any dispatch prompt (round 1 included) | Before a methodology-agent dispatch; exit 1 coaching, 0 clean |
 | [`scripts/diff-file-list.sh`](../../scripts/diff-file-list.sh) | Reviewer's "list every file I read" enumeration in Verified Clean | Reviewer prompt assembly |
 | [`scripts/diff-scope-report.sh`](../../scripts/diff-scope-report.sh) | v2 scope-creep filter: whitespace-only files, files not in message, comment-only hunks, quote-style swaps | Code Review step (Scope Creep Scan) |
 | [`scripts/resolve-dispatch.sh`](../../scripts/resolve-dispatch.sh) | Per-dispatch model/mode lookup against `model-routing-config.md` | Any subagent dispatch |
+| [`scripts/check-holdout-coverage.sh`](../../scripts/check-holdout-coverage.sh) | Holdout gate: high-risk diffs (`classify-diff-risk.sh` adversarial_review) require a SHA-bound passing mutation/strength probe receipt; absent/malformed/stale/failed fail closed | After impl, before merge, when the risk classifier reports high — `check --range <base..head> --evidence-dir <dir>` (receipts via `run`) |
+| [`scripts/check-tip-verify-default.sh`](../../scripts/check-tip-verify-default.sh) | Whether each repo has a default tip-verify command under `## Test Command`; `--update-grace` drops OK repos from the grace list and never adds | When a grace-list repo gained a default test command; see [references/test-policy.md](references/test-policy.md) |
 | [`scripts/check-test-integrity.sh`](../../scripts/check-test-integrity.sh) | "Did the implementer game the tests?" — deleted / skipped / soloed / weakened existing tests, escaped fixtures/config (see [references/test-integrity-gate.md](references/test-integrity-gate.md)) | After impl, before merge — esp. delegated / `/l5` hetero dispatch |
-| [`scripts/check-owner-kernel-release-gates.js`](../../scripts/check-owner-kernel-release-gates.js) | Owner Kernel P3.7 production-proof, permanent-hold, and alias-retirement release decision | Owner Kernel P3.7 pre-merge and post-merge release checks |
+| [`scripts/scan-fixture-literals.js`](../../scripts/scan-fixture-literals.js) | "Did hands write fixture data into production code?" — scans added lines of `base..head` in non-test files for fixture comparisons (`p7`, `test*`), `FIXTURE_*`, fake shas/paths ([evidence-discipline §23](../../references/evidence-discipline.md)). Advisory | Before integrating a hands cut (also printed by `dispatch-hetero.sh`) |
 | [`scripts/verify-preexisting.sh`](../../scripts/verify-preexisting.sh) | Stash + checkout-base + run-test classification | Test Failure Investigation step |
 | [`scripts/verify-red-green.sh`](../../scripts/verify-red-green.sh) | Red-green validation: a change's tests must be GREEN at head and RED at base+tests (else they don't exercise the change) — isolated detached worktrees, verdict from real exit codes | When judging whether new tests actually test the change (see [references/test-policy.md](references/test-policy.md)) |
 | [`scripts/reap-dispatch-worktrees.sh`](../../scripts/reap-dispatch-worktrees.sh) | Exact schema-2 worktree state classification and preserve-first dead/clean reclamation | Before closing a managed root run; `check` blocks while exact owned worktrees remain |
+| [`scripts/reap-scratch-checkouts.js`](../../scripts/reap-scratch-checkouts.js) | Dry-run list / `--apply` removal of clean, merged scratch-dir worktrees; others reported only (`scratch-closeout.sh` is the apply wrapper) | After a merge is pushed or a full-suite run ends; `.githooks/post-merge` prints the reapable count |
 | [`scripts/lifecycle-residue-receipt.js`](../../scripts/lifecycle-residue-receipt.js) | Issue or freshness-check exact worktree/branch residue evidence | Before handing lifecycle truth to LSM; a valid receipt does not itself compute `can_close` |
 | [`scripts/risk-counter.js`](../../scripts/risk-counter.js) | Cross-round WTF-Likelihood Cap state tracking | Self-Regulation section |
 | [`scripts/diff-since-last-round.sh`](../../scripts/diff-since-last-round.sh) | Round-N checkpoint + delta-since-checkpoint (dispatcher-only) | Re-review Loop short-circuit decision |
-| [`scripts/qc-panel.js`](../../scripts/qc-panel.js) | Cross-family interrogation panel (shadow mode, task-tree engine) | Shadow QC panel section below |
-| [`scripts/calibration.sh`](../../scripts/calibration.sh) | Panel verdict sample store + agreement report | Shadow QC panel section below |
+| [`scripts/review-ledger-archive.js`](../../scripts/review-ledger-archive.js) | Opt-in hetero-review ledger archive (`review_ledger_archive.dir`; unset means off) | When that dir is set, finalize archives automatically; `import --ledger <dir>` loads an old or hand-made ledger; `status` shows size and whether rotation is due; `rotate` and `prune` are manual housekeeping and `prune` is a dry run unless `--execute` |
+| [`scripts/calibration.sh`](../../scripts/calibration.sh) | Panel verdict sample store + agreement report | Dormant with the shadow QC panel (ADR-0002); do not run |
 | [`scripts/resolve-qc-gate.sh`](../../scripts/resolve-qc-gate.sh) | Per-project anti-skip gate strength (`block`/`warn`/`off`) for the `.githooks/pre-push` enforcer | On PASS, stamp the landing/merge commit with `QC-Verdict: PASS (reviewer <id>, <date>)` so the pre-push gate is satisfied |
+| [`scripts/dispatch-consult.sh`](../../scripts/dispatch-consult.sh) | Excluded from ever being called on a seat already in the resolved qc_panel roster (resolver enforces exclusion) | Consult hook |
 
 All scripts: `<script> --help` for usage; deterministic exit codes; JSON output where applicable. If a user project ships its own script with the same contract, prefer the project version.
-
 ### Shadow QC panel (task-tree engine)
 
-When `docs/projects/<proj>/tree/` exists AND the review target is a verdict-bearing node (report has non-null `verdict`), the dispatcher MUST run `scripts/qc-panel.js` in parallel with the authoritative reviewer (Amendment 4: a silently-dead shadow fails the gate). Convention: `--proj` is the active project's directory name under `docs/projects/` (no auto-detection — an omitted `--proj` means the shadow silently doesn't run, so the dispatcher owns supplying it). The existing reviewer flow REMAINS authoritative — this is shadow-only (KR5: zero behavior change for non-opted-in users; the wiring is conditional on the tree existing).
-
-```
-IF docs/projects/<proj>/tree/ exists AND node report has verdict != null:
-  Run scripts/qc-panel.js --report <node-report.json> \
-      --artifacts <artifact-paths> --out <panel-out-dir> \
-      --proj <proj> --node <node-id>
-  Panel writes verdict artifact + appends a liveness (self-report-baseline)
-  calibration sample automatically (Amendment 4 liveness).
-  After the authoritative reviewer completes, add the graduation-bearing sample:
-    scripts/calibration.sh add-sample \
-      --panel-verdict <panel_verdict> \
-      --authoritative-verdict <reviewer_verdict> \
-      --baseline reviewer \
-      [--class <severity-class>]
-  (Baseline separation: the panel's internal sample is liveness-only and
-  excluded from graduation math; only the dispatcher's reviewer-baseline
-  sample counts toward graduation criteria.)
-ELSE: shadow path is a no-op; authoritative reviewer runs unchanged.
-```
-
-See [references/code-review.md](references/code-review.md) "Shadow QC panel" subsection for full wiring details and Amendment 4 liveness requirements.
+Dormant. Do not run `scripts/qc-panel.js`. See docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md.
 
 ## Route Table
 
 | Size | Route | Steps |
 |------|-------|-------|
-| **S** | scan → completeness → review | completeness (if not skip) + review |
-| **L** | test → scan → completeness → review | all steps |
-| **hotfix** | test → review | skip scan/completeness for speed |
+| **XS / S** | scan → completeness → review | completeness (if not skip) + review |
+| **M / L / XL** | test → scan → completeness → review | all steps |
+| **urgent (`!`)** | test → review | skip scan/completeness for speed |
 
 ## Execution Steps
 
 > **Contract** — the pseudocode blocks below are the **executable dispatch contract** that quality-pipeline reads at runtime: which step runs, which script to invoke, which reference doc owns the rest. They are intentionally minimal. Each step's full spec — rationale, examples, exceptions, prohibitions — lives in the linked reference doc, which is the **canonical source of truth**. Edits to the canonical spec MUST be mirrored here if (and only if) they change the dispatch shape (script name, branching outcome, ordering). Edits to examples/rationale stay in the reference — never duplicate them here.
 
-### Tests (L-size only)
+### Tests (M/L/XL and urgent)
 
 ```
 Follow references/test-policy.md
@@ -105,6 +95,9 @@ Follow references/test-policy.md
                 systemic handling) BEFORE patching blindly
               → otherwise: fix per test-policy → re-run tests
   → pass? → continue
+  → after impl, before merge: `scripts/check-test-integrity.sh` (warn mode: it warns, it does not block)
+  → high risk (`classify-diff-risk.sh` adversarial_review): `scripts/check-holdout-coverage.sh`
+  → new tests must exercise the change: `scripts/verify-red-green.sh`
 ```
 
 > **Why route to test-strategy** (added v2.25.10): the classifier tells you *whose* failure it
@@ -167,15 +160,15 @@ After code review, each Suggestion/Minor finding must be dispatched — never ig
 
 ```
 Finding (Suggestion or Minor severity)
-├── (a) S-size fix (< 5 min, self-contained) → fix now, treat as Major
+├── (a) XS/S-size fix (< 5 min, self-contained) → fix now, treat as Major
 ├── (b) False positive / by-design → close with written rationale
 ├── (c) Independent task needing separate analysis → create task with context
-└── (d) Deferred → add to BACKLOG with trigger condition
+└── (d) Deferred → one backlog row per [`references/backlog-entry.md`](../../references/backlog-entry.md); then `node scripts/check-backlog-entries.js --backlog <resolved backlog>` (warn)
 ```
 
 **Rules:**
 - Every finding must reach exactly one of (a)-(d). "Will look at it later" is not a valid outcome.
-- Backlog entries without a trigger condition are rejected (see references/code-review.md).
+- Backlog entries without a trigger condition are rejected (see [`references/backlog-entry.md`](../../references/backlog-entry.md)).
 - If 3+ findings route to (c) in the same review, consider whether scope was underestimated.
 
 ## Self-Regulation (WTF-Likelihood Cap)
@@ -209,4 +202,4 @@ Step N fails
 **Max retries per step**: 3 (counts step failures, not fix attempts — orthogonal to the 30-fix pipeline cap and the 20-risk threshold above). After 3 step failures, escalate via [references/anti-rationalization.md](references/anti-rationalization.md) (7-point checklist + structured failure report) before declaring inability to solve.
 
 ## See Also
-- `autopilot:dev-flow` — sets session rules and dispatches pipeline
+- `autopilot:dev-flow` — sets session rules and advances the stage graph to `qc-gate`

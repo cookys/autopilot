@@ -3,8 +3,14 @@
 #
 # Activated by:  scripts/install-hooks.sh  (sets core.hooksPath=.githooks)
 #
-# Two parts:
-#   1. blind-dispatch.md issue-ref anti-rot grep (bespoke provenance guard, always).
+# Parts:
+#   1. scripts/check-tmp-residue-registry.js --staged (temp-prefix registry gate; staged shipped
+#      files + registry/reaper parity).
+#   1b. scripts/leak-guard.js --staged (personal data in added lines: paths, hosts, private IPs,
+#      credentials, .env files; per-file exemptions only, scripts/leak-guard-registry.json).
+#   1c. scripts/check-backlog-single-writer.js --staged (with a hippo store present, a change to
+#      BACKLOG.md or .hippo/ must leave the two agreeing: the reconcile of check-backlog-entries.js; the writer is
+#      scripts/project-record.js, which writes both).
 #   2. scripts/sync-all.sh --check --changed — the manifest-driven sync/check rituals
 #      (version mirrors, agent-bodies, model-routing, codex + opencode payloads, README
 #      parity, hook inventory, canonical invariants, CLAUDE.md inventory). --changed
@@ -15,15 +21,52 @@
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
+# autopilot guard stats: one row per run, never changes the exit code
+__gs_now() { local t=${EPOCHREALTIME-}; [ -n "$t" ] || t=$(node -p "Date.now()*1000" 2>/dev/null) || t=0; t=${t//[!0-9]/}; echo $(( 10#${t:-0} / 1000 )); }  # ms; not date %3N (uutils drops leading zeros)
+__gs_t0=$(__gs_now)
+trap '__gs_rc=$?; node "$REPO_ROOT/hooks/_shared/hook-log.js" stat git-pre-commit "$__gs_rc" "$(( $(__gs_now) - __gs_t0 ))" >/dev/null 2>&1 || true' EXIT
 cd "$REPO_ROOT"
 
-# --- blind-dispatch.md issue-ref anti-rot grep (always) ---
-# The "Clarifying questions survive auto-approve" subsection cites the two codex
-# issues that establish the auto-approve-vs-question distinction. If a reword
-# drops them, the claim loses its provenance. Keep this assertion in lockstep
-# with that subsection.
-if ! grep -q 'issues/10187' references/blind-dispatch.md || ! grep -q 'issues/2138' references/blind-dispatch.md; then
-  echo "pre-commit: references/blind-dispatch.md lost a required issue ref (#10187 and/or #2138)" >&2
+# --- test-identity gate (KR4 / G8); first, before slower checks ---
+__TIG_LIB="$(git rev-parse --show-toplevel)/.githooks/lib/test-identity-gate.sh"
+if [ -r "$__TIG_LIB" ]; then
+  # shellcheck disable=SC1090
+  . "$__TIG_LIB"
+  if ! test_identity_gate_bypassed; then
+    test_identity_refuse_commit_idents || exit 1
+  fi
+fi
+unset __TIG_LIB
+
+# --- tmp-residue gate: an unregistered temp reference cannot ship ---
+# Scans only the staged shipped files (src/ bin/ hooks/ scripts/, never tests) for temp-root
+# references that are neither registered in scripts/lib/tmp-residue-registry.json, cleaned by
+# construction, nor allowlisted with a reason; the registry/reaper parity check always runs.
+if ! TMP_GATE_OUT="$(node scripts/check-tmp-residue-registry.js --staged 2>&1)"; then
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "pre-commit: tmp-residue gate failed (unregistered temp reference)" >&2
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "$TMP_GATE_OUT" >&2
+  exit 1
+fi
+
+# --- leak-guard: no personal data in the lines this commit adds ---
+# Added lines only (renames detected), so history is never re-judged. A missing or broken
+# registry fails the gate. The failure text carries a runnable redaction command.
+if ! LEAK_OUT="$(node scripts/leak-guard.js --staged 2>&1)"; then
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "pre-commit: leak-guard failed (personal data in added lines)" >&2
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "$LEAK_OUT" >&2
+  exit 1
+fi
+
+# --- backlog single writer: BACKLOG.md is not hand-edited once a hippo store exists ---
+if ! SW_OUT="$(node scripts/check-backlog-single-writer.js --staged 2>&1)"; then
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "pre-commit: backlog single-writer gate failed" >&2
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "$SW_OUT" >&2
   exit 1
 fi
 

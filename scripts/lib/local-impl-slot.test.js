@@ -1,0 +1,473 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { decide, contextBytes, estimateLocalContext, acquireLocalSlot } = require('./local-impl-slot');
+
+function commonRepoRoot() {
+  const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+    { cwd: path.resolve(__dirname, '../..'), encoding: 'utf8' }).trim();
+  return path.dirname(commonDir);
+}
+
+test('f53c prompt is rejected by the token-window estimate before slot acquisition', async () => {
+  const promptFile = path.join(__dirname, 'fixtures/local-ctx/f53c-prompt.md');
+  const d = await decide({ env: readyEnv(), promptFile, cwd: commonRepoRoot() });
+  assert.equal(d.choose, false);
+  assert.equal(d.reason, 'local_ctx_over');
+  assert.ok(d.est_tokens > 230144, `estimated ${d.est_tokens}`);
+  assert.equal(d.limit, 230144);
+  assert.ok(Array.isArray(d.files));
+});
+
+test('context estimator counts a small named file and ignores missing paths', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-ctx-'));
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'src/small.ts'), 'small file');
+  const prompt = path.join(dir, 'prompt.md');
+  fs.writeFileSync(prompt, 'Inspect `src/small.ts:12` and src/missing.ts.');
+  const estimate = estimateLocalContext(prompt, dir);
+  assert.equal(estimate.files.length, 1);
+  assert.equal(estimate.files[0].path, 'src/small.ts');
+  assert.ok(estimate.est_tokens < 230144);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('raising local_context_tokens lets the f53c prompt pass the estimate', async () => {
+  const config = path.join(os.tmpdir(), `local-ctx-config-${process.pid}.json`);
+  fs.writeFileSync(config, JSON.stringify({ local_context_tokens: 1000000 }));
+  try {
+    const d = await decide({ env: readyEnv({ AUTOPILOT_CONFIG_FILE: config }),
+      promptFile: path.join(__dirname, 'fixtures/local-ctx/f53c-prompt.md'), cwd: commonRepoRoot() });
+    assert.notEqual(d.reason, 'local_ctx_over');
+  } finally { fs.unlinkSync(config); }
+});
+
+function fixtureDecision(endpoints, rrFile) {
+  const env = readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: `printf '%s\\n' '${JSON.stringify({ endpoints })}'`, ...(rrFile ? { AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile } : {}) });
+  return require('./local-impl-slot').acquireLocalSlot({ env, cfg: {} });
+}
+
+test('gateway selection chooses family with more free slots', async () => {
+  const d = await fixtureDecision([{ id: 'qwen-a', state: 'up', free: 1 }, { id: 'glm-a', models: ['GLM-4'], state: 'up', free: 3 }]);
+  assert.equal(d.family, 'glm');
+  assert.equal(d.endpoint, 'glm_local');
+  assert.equal(d.pick_reason, 'more_free');
+});
+
+test('gateway selection alternates qwen and GLM on ties', async () => {
+  const rrFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'slot-rr-')), 'state.json');
+  const endpoints = [{ id: 'qwen-a', state: 'up', free: 2 }, { id: 'glm-a', models: ['GLM-4'], state: 'up', free: 2 }];
+  const picks = [];
+  for (let i = 0; i < 3; i += 1) picks.push(await fixtureDecision(endpoints, rrFile));
+  assert.deepEqual(picks.map((d) => [d.family, d.pick_reason]), [
+    ['qwen', 'tie_round_robin'], ['glm', 'tie_round_robin'], ['qwen', 'tie_round_robin'],
+  ]);
+});
+
+test('gateway selection records only-free and fallback provenance', async () => {
+  const d = await fixtureDecision([{ id: 'qwen-a', state: 'up', free: 0 }, { id: 'glm-a', models: ['GLM-4'], state: 'up', free: 2 }]);
+  assert.equal(d.family, 'glm');
+  assert.equal(d.endpoint, 'glm_local');
+  assert.equal(d.pick_reason, 'only_free');
+  assert.deepEqual(d.local_fallback_from, { family: 'qwen', reason: 'no_free_slot' });
+});
+
+test('gateway selection uses qwen when GLM is missing', async () => {
+  const d = await fixtureDecision([{ id: 'qwen-a', state: 'up', free: 1 }]);
+  assert.equal(d.family, 'qwen');
+  assert.equal(d.pick_reason, 'only_free');
+});
+
+test('gateway selection preserves fallback object when both families are full', async () => {
+  const d = await fixtureDecision([{ id: 'qwen-a', state: 'up', free: 0 }, { id: 'glm-a', models: ['GLM-4'], state: 'up', free: 0 }]);
+  assert.deepEqual(d, {
+    local: false, family: 'qwen', backend: 'qwen-a', free: 0,
+    fallback: { reason: 'no_free_slot', detail: 'all_full' }, source: 'cmd', detail: 'all_full',
+  });
+});
+
+test('gateway selection falls back to GLM when qwen is full', async () => {
+  const d = await fixtureDecision([{ id: 'qwen-a', state: 'up', free: 0 }, { id: 'glm-a', models: ['GLM-4'], state: 'up', free: 2 }]);
+  assert.equal(d.family, 'glm');
+  assert.equal(d.endpoint, 'glm_local');
+  assert.deepEqual(d.local_fallback_from, { family: 'qwen', reason: 'no_free_slot' });
+});
+
+test('gateway selection keeps no_free_slot when both families are full', async () => {
+  const d = await fixtureDecision([{ id: 'qwen-a', state: 'up', free: 0 }, { id: 'glm-a', models: ['GLM-4'], state: 'up', free: 0 }]);
+  assert.equal(d.fallback.reason, 'no_free_slot');
+});
+
+test('gateway selection accepts a free GLM endpoint when qwen is absent', async () => {
+  const d = await fixtureDecision([{ id: 'glm-a', models: ['GLM-4'], state: 'up', free: 1 }]);
+  assert.equal(d.family, 'glm');
+  assert.equal(d.endpoint, 'glm_local');
+});
+
+test('decision reserves the GLM backend and preserves fallback provenance', async () => {
+  const { srv, requests } = await leaseServer();
+  try {
+    const env = leaseEnv(srv.address().port, { AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: `http://127.0.0.1:${srv.address().port}/v1`, AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: 'fake-test-token', AUTOPILOT_LOCAL_SLOTS_CMD: `printf '%s\\n' '${JSON.stringify({ endpoints: [{ id: 'qwen-a', state: 'up', free: 0 }, { id: 'glm-a', models: ['GLM-4'], state: 'up', free: 1 }] })}'` });
+    const d = await decide({ env, promptFile: '', cwd: os.tmpdir() });
+    assert.equal(d.choose, true);
+    assert.equal(d.family, 'glm');
+    assert.equal(d.endpoint, 'glm_local');
+    assert.deepEqual(d.local_fallback_from, { family: 'qwen', reason: 'no_free_slot' });
+    assert.equal(JSON.parse(requests[0].body).model, 'glm');
+    assert.equal(JSON.parse(requests[0].body).backend, 'glm-a');
+  } finally { srv.close(); }
+});
+
+function readyEnv(extra = {}) {
+  const env = {
+    ...process.env,
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9/v1',
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'fake-test-token',
+    AUTOPILOT_CONFIG_FILE: path.join(os.tmpdir(), 'local-impl-slot-missing-config.json'),
+  };
+  delete env.AUTOPILOT_LOCAL_SLOTS_CMD;
+  delete env.AUTOPILOT_LOCAL_SLOTS_URL;
+  delete env.AUTOPILOT_TOKEN_SEAT;
+  return { ...env, ...extra };
+}
+
+test('scope header stops at the next pipe and counts absolute and dotdot names', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slot-scope-'));
+  const big = path.join(dir, 'big.bin');
+  const dotted = path.join(dir, 'big..bin');
+  const outside = path.join(dir, 'outside.bin');
+  fs.writeFileSync(big, 'x'.repeat(50));
+  fs.writeFileSync(dotted, 'y'.repeat(40));
+  fs.writeFileSync(outside, 'z'.repeat(30));
+  const prompt = path.join(dir, 'prompt.txt');
+  fs.writeFileSync(prompt, `Scope: big.bin | Size: M\nScope: ${outside}, big..bin\n`);
+  const n = contextBytes(prompt, dir);
+  const promptBytes = fs.statSync(prompt).size;
+  assert.equal(n, promptBytes + 50 + 40 + 30);
+});
+
+async function slotDecision(opts = {}) {
+  const slot = await acquireLocalSlot({ env: opts.env });
+  return {
+    choose: slot.local,
+    reason: slot.fallback && slot.fallback.reason,
+    detail: slot.fallback ? slot.fallback.detail : slot.detail,
+    local_slots: { source: slot.source, free: slot.free, backend: slot.backend, detail: slot.detail },
+  };
+}
+
+test('slot JSON must carry an integer free and a boolean draining', async () => {
+  const env = readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: 'printf %s \'{"free":1}\'' });
+  const missing = await slotDecision({ env, promptFile: '', cwd: os.tmpdir() });
+  assert.equal(missing.choose, false);
+  assert.equal(missing.reason, 'no_free_slot');
+  assert.equal(missing.detail, 'slot_query_failed:malformed');
+  const typed = await slotDecision({
+    env: readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: 'printf %s \'{"free":1,"draining":"true"}\'' }),
+    promptFile: '',
+    cwd: os.tmpdir(),
+  });
+  assert.equal(typed.detail, 'slot_query_failed:malformed');
+  assert.equal(typed.reason, 'no_free_slot');
+});
+
+test('a failing slot command falls back to cloud', async () => {
+  const failed = await slotDecision({
+    env: readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: 'echo nope; exit 1' }),
+    promptFile: '',
+    cwd: os.tmpdir(),
+  });
+  assert.equal(failed.reason, 'no_free_slot');
+  assert.equal(failed.detail, 'slot_query_failed:unreachable');
+  assert.equal(failed.choose, false);
+  assert.equal(failed.local_slots.source, 'cmd');
+});
+
+test('an empty AUTOPILOT_LOCAL_SLOTS_CMD selects the probe, not config.local_slots_cmd', async () => {
+  const cfg = path.join(os.tmpdir(), `slot-cfg-${process.pid}.json`);
+  fs.writeFileSync(cfg, JSON.stringify({ local_slots_cmd: 'printf %s \'{"free":0,"draining":false}\'' }));
+  const decided = await slotDecision({
+    env: readyEnv({
+      AUTOPILOT_CONFIG_FILE: cfg,
+      AUTOPILOT_LOCAL_SLOTS_CMD: '',
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9/v1',
+    }),
+    promptFile: '',
+    cwd: os.tmpdir(),
+  });
+  assert.equal(decided.reason, 'no_free_slot');
+  assert.equal(decided.detail, 'slot_query_failed:unreachable');
+  assert.equal(decided.local_slots.source, 'gateway');
+  fs.unlinkSync(cfg);
+});
+
+test('a slot command that ignores SIGTERM still dies inside the deadline', { timeout: 8000 }, async () => {
+  const started = Date.now();
+  const decided = await slotDecision({
+    env: readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: "trap '' TERM; sleep 30" }),
+    promptFile: '',
+    cwd: os.tmpdir(),
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(decided.reason, 'no_free_slot');
+  assert.equal(decided.detail, 'slot_query_failed:timeout');
+  assert.ok(elapsed < 7000, `elapsed ${elapsed}`);
+});
+
+test('free 0 and draining true stay capacity fallbacks', async () => {
+  const free0 = await slotDecision({
+    env: readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: 'printf %s \'{"free":0,"draining":false}\'' }),
+    promptFile: '',
+    cwd: os.tmpdir(),
+  });
+  assert.equal(free0.reason, 'no_free_slot');
+  assert.equal(free0.detail, 'all_full');
+  assert.equal(free0.local_slots.source, 'cmd');
+  const draining = await slotDecision({
+    env: readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: 'printf %s \'{"free":2,"draining":true}\'' }),
+    promptFile: '',
+    cwd: os.tmpdir(),
+  });
+  assert.equal(draining.reason, 'draining');
+});
+
+function serve(status, body, delayMs) {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      if (delayMs) {
+        setTimeout(() => {
+          res.writeHead(status, { 'content-type': 'application/json' });
+          res.end(body);
+        }, delayMs);
+        return;
+      }
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(body);
+    });
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+}
+
+function envAt(srv, extra = {}) {
+  const port = srv.address().port;
+  return readyEnv({
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: `http://127.0.0.1:${port}/v1`,
+    ...extra,
+  });
+}
+
+test('one up backend with free_for_caller 2 chooses local', async () => {
+  const body = JSON.stringify({
+    models: [{ alias: 'qwen' }],
+    endpoints: [{
+      id: 'gpu-a', state: 'up', cap: { effective: 2 }, in_flight: 0, queued: 0,
+      free: 2, free_for_caller: 2, models: { qwen: {} },
+    }],
+  });
+  const srv = await serve(200, body);
+  try {
+    const decided = await slotDecision({ env: envAt(srv), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(decided.choose, true);
+    assert.equal(decided.local_slots.backend, 'gpu-a');
+    assert.equal(decided.local_slots.free, 2);
+    assert.equal(decided.local_slots.source, 'gateway');
+  } finally { srv.close(); }
+});
+
+test('all up backends full fall back all_full', async () => {
+  const body = JSON.stringify({
+    endpoints: [
+      { id: 'gpu-a', state: 'up', free_for_caller: 0, models: { qwen: {} } },
+      { id: 'gpu-b', state: 'up', free_for_caller: 0, models: { qwen: {} } },
+    ],
+  });
+  const srv = await serve(200, body);
+  try {
+    const decided = await slotDecision({ env: envAt(srv), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(decided.choose, false);
+    assert.equal(decided.reason, 'no_free_slot');
+    assert.equal(decided.detail, 'all_full');
+  } finally { srv.close(); }
+});
+
+test('a slow slots server falls back within 3s', async () => {
+  const srv = await serve(200, '{"endpoints":[]}', 5000);
+  try {
+    const started = Date.now();
+    const decided = await slotDecision({ env: envAt(srv), promptFile: '', cwd: os.tmpdir() });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 3000, `elapsed ${elapsed}`);
+    assert.equal(decided.reason, 'no_free_slot');
+    assert.equal(decided.detail, 'slot_query_failed:timeout');
+    assert.equal(decided.local_slots.source, 'gateway');
+  } finally { srv.close(); }
+});
+
+test('malformed body and HTTP 500 are slot query failures', async () => {
+  const bad = await serve(200, 'not-json');
+  try {
+    const decided = await slotDecision({ env: envAt(bad), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(decided.detail, 'slot_query_failed:malformed');
+  } finally { bad.close(); }
+  const err = await serve(500, '{"endpoints":[]}');
+  try {
+    const decided = await slotDecision({ env: envAt(err), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(decided.detail, 'slot_query_failed:http_500');
+    assert.equal(decided.reason, 'no_free_slot');
+  } finally { err.close(); }
+});
+
+test('only draining backends fall back draining', async () => {
+  const body = JSON.stringify({
+    endpoints: [{ id: 'gpu-a', state: 'draining', free_for_caller: 2, models: { qwen: {} } }],
+  });
+  const srv = await serve(200, body);
+  try {
+    const decided = await slotDecision({ env: envAt(srv), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(decided.reason, 'draining');
+    assert.equal(decided.choose, false);
+  } finally { srv.close(); }
+});
+
+test('a non-integer free_for_caller is not eligible or replaced by free', async () => {
+  const body = JSON.stringify({
+    endpoints: [
+      { id: 'gpu-a', state: 'up', free_for_caller: '2', models: { qwen: {} } },
+      { id: 'gpu-b', state: 'up', free_for_caller: null, free: 2, models: { qwen: {} } },
+    ],
+  });
+  const srv = await serve(200, body);
+  try {
+    const decided = await slotDecision({ env: envAt(srv), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(decided.detail, 'slot_query_failed:no_backend');
+  } finally { srv.close(); }
+});
+
+test('an explicitly empty slots URL disables the gateway query', async () => {
+  const body = JSON.stringify({
+    endpoints: [{ id: 'gpu-a', state: 'up', free_for_caller: 1, models: { qwen: {} } }],
+  });
+  const srv = await serve(200, body);
+  try {
+    const decided = await slotDecision({
+      env: envAt(srv, { AUTOPILOT_LOCAL_SLOTS_URL: '' }), promptFile: '', cwd: os.tmpdir(),
+    });
+    assert.equal(decided.choose, false);
+    assert.equal(decided.detail, 'slot_query_failed:unreachable');
+  } finally { srv.close(); }
+});
+
+test('local_slots_cmd may print the gateway JSON', async () => {
+  const payload = JSON.stringify({
+    endpoints: [{ id: 'gpu-cmd', state: 'up', free_for_caller: 1, models: { qwen: {} } }],
+  });
+  const decided = await slotDecision({
+    env: readyEnv({ AUTOPILOT_LOCAL_SLOTS_CMD: `printf %s '${payload}'` }),
+    promptFile: '',
+    cwd: os.tmpdir(),
+  });
+  assert.equal(decided.choose, true);
+  assert.equal(decided.local_slots.source, 'cmd');
+  assert.equal(decided.local_slots.backend, 'gpu-cmd');
+});
+
+function leaseServer(status = 201, body = '{"lease_id":"lease-test"}') {
+  const requests = [];
+  const srv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: Buffer.concat(chunks).toString() });
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(body);
+    });
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, requests })));
+}
+
+function leaseEnv(port, extra = {}) {
+  return readyEnv({ AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: `http://127.0.0.1:${port}/v1`, AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'fake-test-token', AUTOPILOT_FLEET_TASK: '01ARZ3NDEKTSV4RRFFQ69G5FAV', ...extra });
+}
+
+test('lease grant 201 chooses local and validates lease id without exposing token', async () => {
+  const { srv, requests } = await leaseServer();
+  try {
+    const result = await decide({ env: leaseEnv(srv.address().port), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(result.choose, true);
+    assert.equal(result.local_lease.id, 'lease-test');
+    assert.equal(result.local_lease.granted, true);
+    assert.equal(result.local_lease.status, 201);
+    assert.equal(requests[0].method, 'POST');
+    assert.equal(requests[0].url, '/v1/local/lease');
+    assert.equal(requests[0].auth, 'Bearer fake-test-token');
+    assert.equal(JSON.stringify(result).includes('fake-test-token'), false);
+  } finally { srv.close(); }
+});
+
+test('lease request requires a 26-character Crockford ULID before contacting gateway', async () => {
+  for (const [task, expectedReason, detail, hasTask] of [[undefined, 'fleet_task_missing', 'fleet_task_missing', false], ['', 'fleet_task_missing', 'fleet_task_missing', true], ['none', 'fleet_task_missing', 'fleet_task_missing', true], ['12345678', 'fleet_task_invalid', 'fleet_task=12345678', true]]) {
+    const { srv, requests } = await leaseServer();
+    try {
+      const env = leaseEnv(srv.address().port);
+      delete env.AUTOPILOT_FLEET_TASK;
+      delete env.HETERO_FLEET_TASK_ID;
+      if (hasTask) env.AUTOPILOT_FLEET_TASK = task;
+      const result = await require('./local-impl-slot').acquireLocalLease({ env, cfg: {}, endpoint: { ready: true, baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, tokenEnv: 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN' } });
+      assert.equal(result.reason, expectedReason);
+      assert.equal(result.detail, detail);
+      assert.equal(requests.length, 0);
+    } finally { srv.close(); }
+  }
+});
+
+test('lease HTTP error detail includes a bounded response message', async () => {
+  const { srv } = await leaseServer(400, '{"error":"bad fleet task"}');
+  try {
+    const result = await require('./local-impl-slot').acquireLocalLease({ env: leaseEnv(srv.address().port, { AUTOPILOT_FLEET_TASK: '01ARZ3NDEKTSV4RRFFQ69G5FAV' }), cfg: {}, endpoint: { ready: true, baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, tokenEnv: 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN' } });
+    assert.equal(result.detail, 'lease_query_failed:http_400:bad fleet task');
+  } finally { srv.close(); }
+});
+
+test('lease HTTP error detail reads nested error.message', async () => {
+  const message = 'gateway rejected lease';
+  const { srv } = await leaseServer(400, JSON.stringify({ error: { message } }));
+  try {
+    const result = await require('./local-impl-slot').acquireLocalLease({ env: leaseEnv(srv.address().port), cfg: {}, endpoint: { ready: true, baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, tokenEnv: 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN' } });
+    assert.equal(result.detail, `lease_query_failed:http_400:${message}`);
+  } finally { srv.close(); }
+});
+
+test('lease capacity statuses fall back with stable detail', async () => {
+  for (const [status, detail] of [[429, 'lease_429'], [409, 'lease_409']]) {
+    const { srv } = await leaseServer(status, '{}');
+    try {
+      const result = await decide({ env: leaseEnv(srv.address().port), promptFile: '', cwd: os.tmpdir() });
+      assert.equal(result.choose, false);
+      assert.equal(result.reason, 'no_free_slot');
+      assert.equal(result.detail, detail);
+      assert.equal(result.local_lease.status, status);
+    } finally { srv.close(); }
+  }
+});
+
+test('malformed lease response fails closed', async () => {
+  const { srv } = await leaseServer(201, '{"other":"value"}');
+  try {
+    const result = await decide({ env: leaseEnv(srv.address().port), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(result.choose, false);
+    assert.equal(result.detail, 'lease_query_failed:malformed');
+  } finally { srv.close(); }
+});
+
+test('gateway down returns quickly without blocking', async () => {
+  const started = Date.now();
+  const result = await decide({ env: leaseEnv(1), promptFile: '', cwd: os.tmpdir() });
+  assert.equal(result.choose, false);
+  assert.match(result.detail, /^lease_query_failed:/);
+  assert.ok(Date.now() - started < 5000);
+});

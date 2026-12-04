@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # worktree-reap.sh — sourced lib for dispatch-hetero worktree teardown seam.
 #
-# Provides: reap_worktree, reap_worktree_minimal, gc_stale_worktrees,
+# Provides: reap_worktree, reap_worktree_minimal,
 #           _wt_is_live, _wt_validate_path
+#           _wt_read_schema2_marker (marker grammar), _wt_record_retention (R1 keep record)
 #
-# Contract (locked by docs/plans/2026-07-09-worktree-teardown-seam.md):
-#   - reap_worktree / --gc NEVER run git branch -D (abort trap is sole site)
+# The canonical automatic reaper is `repo-residue-sweep.js reap --auto --yes`; its marker
+# grammar mirrors _wt_read_schema2_marker (parity pinned by hooks/tests/repo-residue-auto.test.sh).
+# The former rail-local `dispatch-hetero.sh --gc` / stale_reaper_age_days path was removed at 3.0.0.
+#
+# Contract (locked by project/plans/_archive/2026/07/2026-07-09-worktree-teardown-seam.md):
+#   - reap_worktree NEVER runs git branch -D (abort trap is sole site)
 #   - liveness = flock -n on $WT/.autopilot-worktree.lock (no pid checks)
 #   - fail-open on teardown_hook error/timeout
-#   - age from marker created_at (never mtime); negative age → eligible
-#   - stale_reaper_age_days <= 0 → --gc disabled (before any enumeration)
 #
 # Test seam: WT_RM — if set, invoked as `"$WT_RM" worktree remove --force "$wt"`
 # instead of `git worktree remove --force "$wt"`.
@@ -171,6 +174,7 @@ _wt_read_schema2_marker() {
   _WT_MARKER_RETENTION_OWNER=""
   _WT_MARKER_RETENTION_REASON_SHA256=""
   _WT_MARKER_RETENTION_EXPIRES_AT=""
+  _WT_MARKER_RETENTION_REASON=""
   [ -f "$marker" ] && [ ! -L "$marker" ] && [ -O "$marker" ] || return 1
   exec {fd}<"$marker" || return 1
   fd_path="/proc/$$/fd/$fd"
@@ -186,33 +190,35 @@ _wt_read_schema2_marker() {
       return 1
     fi
   done
-  local line_count
+  # Optional keys. Each may occur at most once; the line count must equal
+  # 7 required keys + the optional keys present (no stray lines). Accepted shapes:
+  #   base                          (7)
+  #   retention=inspect|""          (8)    rail/foreman keep marker, pre-R1
+  #   [retention=inspect]+reason+expires    (9 / 10)  R1 default keep record
+  #   retention=lease+owner+reason_sha256+expires (11)  explicit --keep-worktree lease
+  # A lease never carries retention_reason; the default record never carries
+  # retention_owner / retention_reason_sha256.
+  local line_count expected=7 okey present_opt=""
   line_count="$(wc -l < "$fd_path" | tr -d ' ')"
-  if [ "$line_count" -eq 11 ]; then
-    for key in retention retention_owner retention_reason_sha256 retention_expires_at; do
-      if [ "$(grep -c "^${key}=" "$fd_path" 2>/dev/null)" -ne 1 ]; then
-        exec {fd}>&-
-        return 1
-      fi
-    done
-    _WT_MARKER_RETENTION="$(sed -n 's/^retention=//p' "$fd_path")"
-    _WT_MARKER_RETENTION_OWNER="$(sed -n 's/^retention_owner=//p' "$fd_path")"
-    _WT_MARKER_RETENTION_REASON_SHA256="$(
-      sed -n 's/^retention_reason_sha256=//p' "$fd_path"
-    )"
-    _WT_MARKER_RETENTION_EXPIRES_AT="$(
-      sed -n 's/^retention_expires_at=//p' "$fd_path"
-    )"
-  elif [ "$line_count" -eq 8 ]; then
-    [ "$(grep -c '^retention=' "$fd_path" 2>/dev/null)" -eq 1 ] || {
-      exec {fd}>&-
-      return 1
-    }
-    _WT_MARKER_RETENTION="$(sed -n 's/^retention=//p' "$fd_path")"
-  elif [ "$line_count" -ne 7 ]; then
+  for okey in retention retention_owner retention_reason_sha256 retention_expires_at retention_reason; do
+    case "$(grep -c "^${okey}=" "$fd_path" 2>/dev/null)" in
+      0) ;;
+      1) expected=$((expected + 1)); present_opt="$present_opt $okey" ;;
+      *) exec {fd}>&-; return 1 ;;
+    esac
+  done
+  if [ "$line_count" -ne "$expected" ]; then
     exec {fd}>&-
     return 1
   fi
+  case " $present_opt " in *" retention "*) _WT_MARKER_RETENTION="$(sed -n 's/^retention=//p' "$fd_path")" ;; esac
+  case " $present_opt " in *" retention_owner "*) _WT_MARKER_RETENTION_OWNER="$(sed -n 's/^retention_owner=//p' "$fd_path")" ;; esac
+  case " $present_opt " in *" retention_reason_sha256 "*)
+    _WT_MARKER_RETENTION_REASON_SHA256="$(sed -n 's/^retention_reason_sha256=//p' "$fd_path")" ;; esac
+  case " $present_opt " in *" retention_expires_at "*)
+    _WT_MARKER_RETENTION_EXPIRES_AT="$(sed -n 's/^retention_expires_at=//p' "$fd_path")" ;; esac
+  case " $present_opt " in *" retention_reason "*)
+    _WT_MARKER_RETENTION_REASON="$(sed -n 's/^retention_reason=//p' "$fd_path")" ;; esac
 
   val="$(sed -n 's/^schema=//p' "$fd_path")"
   _WT_MARKER_CREATED_AT="$(sed -n 's/^created_at=//p' "$fd_path")"
@@ -237,10 +243,132 @@ _wt_read_schema2_marker() {
     [[ "$_WT_MARKER_RETENTION_OWNER" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
     [[ "$_WT_MARKER_RETENTION_REASON_SHA256" =~ ^[0-9a-f]{64}$ ]] || return 1
     [[ "$_WT_MARKER_RETENTION_EXPIRES_AT" =~ ^[0-9]+$ ]] || return 1
-  elif [ -n "$_WT_MARKER_RETENTION" ] && [ "$_WT_MARKER_RETENTION" != "inspect" ]; then
-    return 1
+    [ -z "$_WT_MARKER_RETENTION_REASON" ] || return 1
+  else
+    if [ -n "$_WT_MARKER_RETENTION" ] && [ "$_WT_MARKER_RETENTION" != "inspect" ]; then
+      return 1
+    fi
+    [ -z "$_WT_MARKER_RETENTION_OWNER" ] && [ -z "$_WT_MARKER_RETENTION_REASON_SHA256" ] || return 1
+    # reason and expires travel together or not at all
+    local has_reason=0 has_exp=0
+    case " $present_opt " in *" retention_reason "*) has_reason=1 ;; esac
+    case " $present_opt " in *" retention_expires_at "*) has_exp=1 ;; esac
+    [ "$has_reason" -eq "$has_exp" ] || return 1
+    case " $present_opt " in *" retention_owner "*|*" retention_reason_sha256 "*) return 1 ;; esac
+    if [[ " $present_opt " == *" retention_reason "* ]]; then
+      [[ "$_WT_MARKER_RETENTION_REASON" =~ ^[a-z0-9_]+$ ]] || return 1
+      [[ "$_WT_MARKER_RETENTION_EXPIRES_AT" =~ ^[0-9]+$ ]] || return 1
+    fi
   fi
   git check-ref-format --branch "$_WT_MARKER_BRANCH" >/dev/null 2>&1 || return 1
+  return 0
+}
+
+# --- R1 retention record ------------------------------------------------------
+# Lib dir captured at source time: a detached child gets these functions via
+# `declare -f` where BASH_SOURCE is gone, so it falls back to SELF_DIR.
+_WT_REAP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# _wt_residue_lease_hours — residue.lease_hours from the shared resolver
+# (scripts/lib/residue-config.js: env, then ~/.autopilot/config.json, then 72).
+# Prints a positive integer; any failure prints the default.
+_wt_residue_lease_hours() {
+  local dir="${SELF_DIR:-}" h=""
+  if [ -n "$dir" ]; then dir="$dir/lib"; else dir="$_WT_REAP_LIB_DIR"; fi
+  h="$(node "$dir/residue-config.js" --field lease_hours 2>/dev/null)" || h=""
+  [[ "$h" =~ ^[0-9]+$ ]] && [ "$h" -gt 0 ] || h=72
+  printf '%s' "$h"
+}
+
+_wt_removal_log_script() {
+  local dir="${SELF_DIR:-${self_dir:-}}"
+  if [ -n "$dir" ]; then
+    printf '%s/lib/worktree-removal-log.js' "$dir"
+  else
+    printf '%s/worktree-removal-log.js' "$_WT_REAP_LIB_DIR"
+  fi
+}
+
+# _wt_check_live_or_log_skip <remover> <path> <branch> <reason> [lock]
+# Returns 0 when no process has its cwd inside <path>; returns 1 (and appends a
+# skipped audit line with live_pids) when any live process cwd is inside <path>.
+_wt_check_live_or_log_skip() {
+  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-live_process_cwd}" lock="${5:-}"
+  local js rc=0
+  _WT_LIVE_PIDS_JSON="[]"
+  [ -n "$path" ] || return 0
+  js="$(_wt_removal_log_script)"
+  [ -f "$js" ] || return 0
+  _WT_LIVE_PIDS_JSON="$(
+    node "$js" check-live \
+      --path "$path" \
+      --log-skip \
+      --remover "$remover" \
+      --branch "$branch" \
+      --reason "$reason" \
+      ${lock:+--lock "$lock"} 2>/dev/null
+  )" || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    return 1
+  fi
+  _WT_LIVE_PIDS_JSON="[]"
+  return 0
+}
+
+# _wt_log_removal <remover> <path> <branch> <reason> [lock] <outcome> [live_pids]
+_wt_log_removal() {
+  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" outcome="${6:-failed}" live_pids="${7:-}"
+  local js
+  [ -n "$path" ] || return 0
+  js="$(_wt_removal_log_script)"
+  [ -f "$js" ] || return 0
+  node "$js" log \
+    --remover "$remover" \
+    --path "$path" \
+    --branch "$branch" \
+    --reason "$reason" \
+    ${lock:+--lock "$lock"} \
+    --outcome "$outcome" \
+    ${live_pids:+--live-pids "$live_pids"} >/dev/null 2>&1 || true
+  return 0
+}
+
+# _wt_record_retention <worktree> <reason> [hours]
+# Called by a rail at the moment it decides to KEEP a worktree, while it still holds
+# the worktree's lifetime flock. Rewrites the schema-2 marker atomically (tmp + mv)
+# with `retention_reason=<token>` and `retention_expires_at=<now + lease hours>`.
+#   - the marker must already pass _wt_read_schema2_marker (else untouched, rc 1)
+#   - retention=lease (explicit --keep-worktree) is left exactly as written: rc 0
+#   - retention=inspect is preserved; previous reason/expires are replaced
+# reason is reduced to [a-z0-9_]+ (empty → "kept").
+_wt_record_retention() {
+  local wt="${1:-}" reason="${2:-}" hours="${3:-}" marker tmp now expires line
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  marker="$wt/.autopilot-worktree"
+  _wt_read_schema2_marker "$marker" || return 1
+  [ "$_WT_MARKER_RETENTION" = "lease" ] && return 0
+  reason="$(printf '%s' "$reason" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_' '_' | sed 's/_*$//; s/^_*//' | cut -c1-48)"
+  [ -n "$reason" ] || reason="kept"
+  [[ "$hours" =~ ^[0-9]+$ ]] && [ "$hours" -gt 0 ] || hours="$(_wt_residue_lease_hours)"
+  now="$(date +%s)"
+  expires=$((now + hours * 3600))
+  tmp="$marker.tmp.$$"
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        retention_reason=*|retention_expires_at=*|schema=*) ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$marker"
+    printf 'retention_reason=%s\n' "$reason"
+    printf 'retention_expires_at=%s\n' "$expires"
+    printf 'schema=2\n'
+  } > "$tmp" 2>/dev/null || { rm -f -- "$tmp"; return 1; }
+  if ! _wt_read_schema2_marker "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  mv -f -- "$tmp" "$marker" || { rm -f -- "$tmp"; return 1; }
   return 0
 }
 
@@ -260,10 +388,24 @@ _wt_is_registered_path() {
     _WT_REGISTRATION_ERROR=1
     return 2
   }
+  # Compare after canonicalising the parent directory of each side, so a symlinked
+  # TMPDIR (macOS /tmp, /var) matches git's recorded real path. The final component
+  # is kept as-is: an entry that is itself a symlink never resolves to its target.
+  local want have
+  want="$(_wt_canon_parent "$expected")"
   while IFS= read -r line; do
-    [ "${line#worktree }" = "$expected" ] && return 0
+    have="${line#worktree }"
+    [ "$have" = "$expected" ] && return 0
+    [ "$(_wt_canon_parent "$have")" = "$want" ] && return 0
   done < <(printf '%s\n' "$list" | sed -n '/^worktree /p')
   return 1
+}
+
+_wt_canon_parent() { # <path> — physical parent dir + literal basename; raw path if the parent is unresolvable
+  local p="${1%/}" dir
+  case "$p" in /*/*) ;; *) printf '%s' "$1"; return 0 ;; esac
+  dir="$(cd -P -- "${p%/*}" 2>/dev/null && pwd -P)" || { printf '%s' "$1"; return 0; }
+  printf '%s/%s' "${dir%/}" "${p##*/}"
 }
 
 _wt_is_clean() {
@@ -312,8 +454,8 @@ _wt_is_live() {
 }
 
 # --- config cache helpers -----------------------------------------------------
-# Cache resolved teardown config in caller scope (TEARDOWN_HOOK, STALE_REAPER_AGE_DAYS,
-# REAPER_SCOPE, TEARDOWN_CONFIG_LOADED). Resolve once via resolve-worktree-teardown.sh.
+# Cache resolved teardown config in caller scope (TEARDOWN_HOOK, TEARDOWN_CONFIG_LOADED).
+# Resolve once via resolve-worktree-teardown.sh.
 _wt_ensure_config() {
   if [ "${TEARDOWN_CONFIG_LOADED:-0}" = "1" ]; then
     return 0
@@ -327,18 +469,13 @@ _wt_ensure_config() {
     resolver="$self_dir/resolve-worktree-teardown.sh"
   fi
   TEARDOWN_HOOK=""
-  STALE_REAPER_AGE_DAYS=0
-  REAPER_SCOPE="marker-only"
   if [ -r "$resolver" ]; then
-    json="$(bash "$resolver" 2>/dev/null)" || json=""
+    # stderr deliberately NOT silenced: a removed key (stale_reaper_age_days) must be loud.
+    json="$(bash "$resolver")" || json=""
     if [ -n "$json" ]; then
       TEARDOWN_HOOK="$(printf '%s' "$json" | sed -n 's/.*"teardown_hook"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-      STALE_REAPER_AGE_DAYS="$(printf '%s' "$json" | sed -n 's/.*"stale_reaper_age_days"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
-      REAPER_SCOPE="$(printf '%s' "$json" | sed -n 's/.*"reaper_scope"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
     fi
   fi
-  [[ "$STALE_REAPER_AGE_DAYS" =~ ^[0-9]+$ ]] || STALE_REAPER_AGE_DAYS=0
-  [ -n "$REAPER_SCOPE" ] || REAPER_SCOPE="marker-only"
   TEARDOWN_CONFIG_LOADED=1
 }
 
@@ -349,6 +486,7 @@ _wt_ensure_config() {
 reap_worktree() {
   local wt="${1:-}"
   local hook_abs="" repo_root hook_rc rm_status rm_stderr managed_tip=""
+  local wt_branch="" wt_lock_state=""
 
   OUTCOME_ORPHAN="${OUTCOME_ORPHAN:-}"
   if [ -z "$wt" ]; then
@@ -356,6 +494,14 @@ reap_worktree() {
   fi
   if _wt_has_control_chars "$wt"; then
     printf 'WARN: worktree path contains control characters; refusing reap: %s\n' "$wt" >&2
+    OUTCOME_ORPHAN="$wt"
+    return 0
+  fi
+
+  wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  [ -n "${WT_LOCK_FD:-}" ] && wt_lock_state="held_by_us"
+  if ! _wt_check_live_or_log_skip "worktree-reap.sh" "$wt" "$wt_branch" "live_process_cwd" "$wt_lock_state"; then
+    printf 'WARN: live process cwd inside worktree (%s); refusing reap: %s\n' "$_WT_LIVE_PIDS_JSON" "$wt" >&2
     OUTCOME_ORPHAN="$wt"
     return 0
   fi
@@ -377,6 +523,7 @@ reap_worktree() {
        || ! bash "$SELF_DIR/reap-dispatch-worktrees.sh" journal \
       --repo "$repo_root" --root-run-id "$AUTOPILOT_WORKTREE_ROOT_RUN_ID" \
       --path "$wt" >/dev/null 2>&1; then
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "managed_journal_failed" "free" "failed"
       printf 'WARN: managed worktree journal failed; preserving %s\n' "$wt" >&2
       OUTCOME_ORPHAN="$wt"
       return 0
@@ -409,12 +556,17 @@ reap_worktree() {
     # Managed leaves must enter the exact branch journal before their worktree
     # disappears. Release this leaf's lifetime proof, then let the lifecycle
     # controller perform the write-ahead inventory + compare/remove sequence.
+    local hook_removed=0
+    [ ! -d "$wt" ] && hook_removed=1
     rm_stderr="$(
       bash "$SELF_DIR/reap-dispatch-worktrees.sh" reap \
         --repo "$repo_root" --root-run-id "$AUTOPILOT_WORKTREE_ROOT_RUN_ID" \
         --path "$wt" --expected-tip "$managed_tip" --yes 2>&1
     )"
     rm_status=$?
+    if [ "$hook_removed" -eq 1 ] && [ ! -d "$wt" ]; then
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "free" "removed"
+    fi
     if [ "$rm_status" -eq 0 ] && [ -d "$wt" ]; then
       rm_status=1
       rm_stderr="lifecycle controller preserved the managed worktree"
@@ -422,6 +574,11 @@ reap_worktree() {
   else
     rm_stderr="$(_wt_git_worktree_remove "$wt")"
     rm_status=$?
+    if [ "$rm_status" -ne 0 ] && [ -d "$wt" ]; then
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed"
+    else
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "removed"
+    fi
   fi
 
   if [ "$rm_status" -ne 0 ] && [ -d "$wt" ]; then
@@ -454,163 +611,24 @@ _wt_append_orphan_path() {
 # Signal-safe path: remove worktree only; on failure append path to ORPHAN_LOG.
 # Does NOT run the project hook. Does NOT delete a branch (caller does).
 reap_worktree_minimal() {
-  local wt="${1:-}"
+  local wt="${1:-}" wt_branch="" wt_lock_state=""
   if [ -z "$wt" ]; then
+    return 0
+  fi
+  wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  [ -n "${WT_LOCK_FD:-}" ] && wt_lock_state="held_by_us"
+  if ! _wt_check_live_or_log_skip "worktree-reap.sh" "$wt" "$wt_branch" "live_process_cwd" "$wt_lock_state"; then
+    _wt_append_orphan_path "$wt" || printf 'WARN: cannot record orphan worktree: %s\n' "$wt" >&2
     return 0
   fi
   # Honor the WT_RM test seam (same as _wt_git_worktree_remove) so the failure
   # branch is testable; array-exec keeps this signal-handler-safe (no subshell).
   local _rm=(git); [ -n "${WT_RM:-}" ] && _rm=("$WT_RM")
   if ! "${_rm[@]}" worktree remove --force "$wt" >/dev/null 2>&1; then
+    _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed"
     _wt_append_orphan_path "$wt" || printf 'WARN: cannot record orphan worktree: %s\n' "$wt" >&2
+  else
+    _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "minimal_abort_reap" "$wt_lock_state" "removed"
   fi
-  return 0
-}
-
-# --- gc_stale_worktrees -------------------------------------------------------
-# Marker-scoped, flock-gated stale reaper. Emits ONE structured JSON envelope
-# on stdout. NEVER branch -D. --reap-unmarked (via REAP_UNMARKED=1) + --yes
-# (GC_YES=1) recovery path: basename hetero-* only.
-gc_stale_worktrees() {
-  local age_days reaped_json="" kept_json=""
-  local skipped_live=0 skipped_fresh=0 skipped_unmatched=0 lock_unsupported=0
-  local reaped_count=0 kept_count=0
-  local gc_lock gcfd frc now threshold age created_at
-  local wt marker base live_rc probe_fd
-  local reap_unmarked="${REAP_UNMARKED:-0}"
-  local first_reaped=1 first_kept=1
-
-  _wt_ensure_config
-  age_days="${STALE_REAPER_AGE_DAYS:-0}"
-  [[ "$age_days" =~ ^[0-9]+$ ]] || age_days=0
-
-  # Disabled guard FIRST — before any enumeration (round-3 codex Major).
-  if [ "$age_days" -le 0 ]; then
-    printf 'reaper disabled (stale_reaper_age_days=0)\n' >&2
-    # stdout contract: --gc ALWAYS emits the JSON envelope (downstream consumers
-    # parse stdout unconditionally); disabled = empty envelope, not silence.
-    printf '{ "reaped": [], "skipped_live": 0, "skipped_fresh": 0, "skipped_unmatched": 0, "lock_unsupported": 0, "kept_orphan": [] }\n'
-    exit 0
-  fi
-
-  # Global serialization.
-  gc_lock="${TMPDIR:-/tmp}/.autopilot-gc.lock"
-  # NOTE: no `2>/dev/null` here — a redirection on `exec` is PERMANENT for the
-  # whole process; it would silence every later stderr diagnostic in this run
-  # (the no-op notice, orphan WARNs). A failed open prints bash's own error,
-  # which is acceptable alongside our WARN.
-  _wt_open_lock_fd "$gc_lock" || {
-    printf 'WARN: cannot open global gc lock %s; aborting --gc\n' "$gc_lock" >&2
-    printf '{ "reaped": [], "skipped_live": 0, "skipped_fresh": 0, "skipped_unmatched": 0, "lock_unsupported": 0, "kept_orphan": [] }\n'
-    return 1
-  }
-  gcfd="$_WT_SAFE_LOCK_FD"
-  flock -n "$gcfd"
-  frc=$?
-  if [ "$frc" -ne 0 ]; then
-    printf 'reaper: another --gc is running; no-op\n' >&2
-    exec {gcfd}>&- || true
-    printf '{ "reaped": [], "skipped_live": 0, "skipped_fresh": 0, "skipped_unmatched": 0, "lock_unsupported": 0, "kept_orphan": [] }\n'
-    return 0
-  fi
-
-  now="$(date +%s)"
-  threshold=$((age_days * 86400))
-  reaped_json=""
-  kept_json=""
-
-  # Enumerate git worktrees (porcelain).
-  while IFS= read -r line; do
-    case "$line" in
-      worktree\ *)
-        wt="${line#worktree }"
-        [ -n "$wt" ] || continue
-        [ -d "$wt" ] || continue
-
-        marker="$wt/.autopilot-worktree"
-        if [ ! -f "$marker" ]; then
-          if [ "$reap_unmarked" = "1" ]; then
-            base="$(basename "$wt")"
-            case "$base" in
-              hetero-*)
-                # recovery path — still flock-gated below
-                ;;
-              *)
-                skipped_unmatched=$((skipped_unmatched + 1))
-                continue
-                ;;
-            esac
-          else
-            # marker gate: never touch unmarked without --reap-unmarked
-            continue
-          fi
-        fi
-
-        # ATOMIC ownership handoff
-        live_rc=0
-        _wt_is_live "$wt"
-        live_rc=$?
-        if [ "$live_rc" -eq 1 ]; then
-          skipped_live=$((skipped_live + 1))
-          continue
-        fi
-        if [ "$live_rc" -eq 2 ]; then
-          lock_unsupported=$((lock_unsupported + 1))
-          continue
-        fi
-        # live_rc==0: we hold _WT_PROBE_FD
-        probe_fd="${_WT_PROBE_FD:-}"
-
-        # Age from marker created_at (unmarked recovery: treat as eligible).
-        if [ -f "$marker" ]; then
-          if created_at="$(_wt_read_marker_created_at "$marker")"; then
-            age=$((now - created_at))
-            # clock skew → treat eligible
-            if [ "$age" -lt 0 ]; then
-              age=$threshold
-            fi
-            if [ "$age" -lt "$threshold" ]; then
-              skipped_fresh=$((skipped_fresh + 1))
-              [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
-              _WT_PROBE_FD=""
-              continue
-            fi
-          fi
-          # unreadable created_at → eligible (lock already proved dead)
-        fi
-
-        # Safe to reap while holding probe lock.
-        OUTCOME_ORPHAN=""
-        reap_worktree "$wt"
-        if [ -n "${OUTCOME_ORPHAN:-}" ]; then
-          if [ "$first_kept" -eq 1 ]; then
-            kept_json="\"$(_wt_json_escape "$OUTCOME_ORPHAN")\""
-            first_kept=0
-          else
-            kept_json="$kept_json, \"$(_wt_json_escape "$OUTCOME_ORPHAN")\""
-          fi
-          kept_count=$((kept_count + 1))
-        else
-          if [ "$first_reaped" -eq 1 ]; then
-            reaped_json="\"$(_wt_json_escape "$wt")\""
-            first_reaped=0
-          else
-            reaped_json="$reaped_json, \"$(_wt_json_escape "$wt")\""
-          fi
-          reaped_count=$((reaped_count + 1))
-        fi
-
-        [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
-        _WT_PROBE_FD=""
-        ;;
-    esac
-  done < <(git worktree list --porcelain 2>/dev/null || true)
-
-  git worktree prune >/dev/null 2>&1 || true
-
-  exec {gcfd}>&- || true
-
-  printf '{ "reaped": [%s], "skipped_live": %s, "skipped_fresh": %s, "skipped_unmatched": %s, "lock_unsupported": %s, "kept_orphan": [%s] }\n' \
-    "$reaped_json" "$skipped_live" "$skipped_fresh" "$skipped_unmatched" "$lock_unsupported" "$kept_json"
   return 0
 }

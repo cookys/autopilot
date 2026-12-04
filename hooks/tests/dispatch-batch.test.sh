@@ -163,7 +163,16 @@ assert_contains "$OUT" '"commit": null' "failure commit is null (non-whitespace 
 R6="$TEST_TMP/r6"; mkrepo "$R6"
 mkunit "$R6" ui  run6 "src/ui/a.ts"  "ui change"
 mkunit "$R6" api run6 "src/api/b.ts" "api change"
-OUT="$("$SCRIPT" merge-back --repo "$R6" --units "$TEST_TMP/units3.jsonl" --run-id run6 --base main)"; EXIT=$?
+# The integration worktree is transient; a post-checkout hook (run inside each new worktree)
+# records where it was placed. Run from an unrelated cwd: placement follows --repo, not the cwd.
+R6_HOOKLOG="$TEST_TMP/r6-checkouts.log"
+printf '#!/bin/sh\npwd -P >> "%s"\n' "$R6_HOOKLOG" > "$R6/.git/hooks/post-checkout"; chmod +x "$R6/.git/hooks/post-checkout"
+mkdir -p "$TEST_TMP/elsewhere"
+OUT="$(cd "$TEST_TMP/elsewhere" && "$SCRIPT" merge-back --repo "$R6" --units "$TEST_TMP/units3.jsonl" --run-id run6 --base main)"; EXIT=$?
+rm -f "$R6/.git/hooks/post-checkout"
+INTEG_PLACED="$(grep '/batch-integ-run6-' "$R6_HOOKLOG" 2>/dev/null | head -n 1)"
+case "$INTEG_PLACED" in "$(realpath "$R6")/.claude/worktrees/batch-integ-run6-"??????) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; *) fail "merge-back: integration worktree under --repo's .claude/worktrees/ (got '$INTEG_PLACED')" ;; esac
+grep -qxF '/.claude/worktrees/' "$R6/.git/info/exclude" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "merge-back: .claude/worktrees/ excluded in the repo's info/exclude"
 assert_eq "0" "$EXIT" "merge-back all-good exit 0"
 assert_contains "$OUT" '"verdict": "merged"' "merge-back verdict merged"
 assert_contains "$OUT" '"merged": ["ui", "api"]' "merge-back merged both units"
@@ -377,5 +386,18 @@ assert_contains "$OUT" '"branch": "unit-uiT-runT2"' "TSV unit parsed (id from co
 for R in "$R3" "$R4" "$R5" "$R5b" "$R6" "$R7" "$R8"; do
   [ -d "$R" ] && git -C "$R" worktree prune 2>/dev/null || true
 done
+
+# ════════════════════════════════════════════════════════════════════════
+# disk guard — a nearly full disk refuses merge-back before the integration worktree exists.
+# ════════════════════════════════════════════════════════════════════════
+RDG="$TEST_TMP/rdg"; mkrepo "$RDG"
+mkunit "$RDG" ui  rundg "src/ui/a.ts"  "ui change"
+mkunit "$RDG" api rundg "src/api/b.ts" "api change"
+printf '{"free_pct":1}\n' > "$TEST_TMP/dg-statfs.json"
+WT_BEFORE="$(git -C "$RDG" worktree list --porcelain | grep -c '^worktree ')"
+OUT="$(AUTOPILOT_DISK_GUARD_FAKE_STATFS="$TEST_TMP/dg-statfs.json" "$SCRIPT" merge-back --repo "$RDG" --units "$TEST_TMP/units3.jsonl" --run-id rundg --base main 2>/dev/null)"; EXIT=$?
+assert_eq "2" "$EXIT" "disk guard: low free space → precondition exit 2"
+assert_contains "$OUT" "disk-guard: refused" "disk guard: reason names the guard"
+assert_eq "$WT_BEFORE" "$(git -C "$RDG" worktree list --porcelain | grep -c '^worktree ')" "disk guard: no integration worktree created"
 
 finalize_test

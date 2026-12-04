@@ -1,0 +1,329 @@
+{
+  "roles": {
+    "planner": { "model": "sonnet", "mode": "plan", "agent": "autopilot:planner" },
+    "reviewer": { "model": "opus", "mode": "plan", "agent": "autopilot:reviewer" },
+    "debugger": { "model": "opus", "mode": "plan", "agent": "autopilot:debugger" },
+    "implementer": { "model": "sonnet", "mode": "default", "agent": "" },
+    "deep-reasoner": { "model": "opus", "mode": "plan", "agent": "" },
+    "fast-worker": { "model": "sonnet", "mode": "default", "agent": "" },
+    "hands": { "model": "haiku", "mode": "default", "agent": "" },
+    "test-runner": { "model": "haiku", "mode": "default", "agent": "" },
+    "researcher": { "model": "sonnet", "mode": "default", "agent": "" },
+    "think-tank-role": { "model": "sonnet", "mode": "plan", "agent": "" },
+    "ar-analyst": { "model": "haiku", "mode": "default", "agent": "" }
+  },
+  "tree_roles": {
+    "sub-orchestrator": { "model": "opus", "mode": "default", "agent": "" },
+    "planner": { "model": "sonnet", "mode": "plan", "agent": "" },
+    "researcher": { "model": "sonnet", "mode": "default", "agent": "" },
+    "implementer": { "model": "sonnet", "mode": "default", "agent": "" },
+    "judge": { "model": "haiku", "mode": "plan", "agent": "" },
+    "synthesizer": { "model": "haiku", "mode": "plan", "agent": "" }
+  },
+  "seat_preference": [
+    "glm-5.3",
+    "haiku",
+    "sonnet",
+    "grok-4.7",
+    "gemini-4-carbon-high",
+    "gemini-4-neon-high",
+    "gemini-4-hydrogen-high",
+    "gpt-6-astra"
+  ],
+  "lanes": {
+    "308": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "mple2": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "msn": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "thinksmart": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "autopilot-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for autopilot lane."
+    },
+    "codeforge-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for codeforge lane."
+    },
+    "fleet-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for fleet lane."
+    },
+    "autopilot": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "fleet": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "codeforge": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "hangar": {
+      "data_class": "infra",
+      "origin": "manual",
+      "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
+    },
+    "ops": {
+      "data_class": "infra",
+      "origin": "manual",
+      "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
+    },
+    "updater": {
+      "data_class": "infra",
+      "origin": "manual",
+      "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
+    },
+    "mnemos": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "fleet-glm2": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Public lane (operator 2026-11-25): glm and kimi allowed; transcript tasks still use the transcript allowlist."
+    },
+    "glm-canary2": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Public lane (operator 2026-11-25): glm and kimi allowed; transcript tasks still use the transcript allowlist."
+    },
+    "capacity": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM ruling 01M8W55GN4); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "llm-playground": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM ruling 01M8W55GN4); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "lab-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for lab lane (PM ruling 01M8W55GN4)."
+    },
+    "hippo-glm": {
+      "data_class": "internal",
+      "origin": "local-glm-5.3-flash",
+      "note": "Local GLM-5.3-Flash endpoint for hippo lane (PM ruling 01M8W55GN4)."
+    },
+    "hippo": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "alfred": {
+      "data_class": "private",
+      "origin": "manual",
+      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
+    },
+    "lab": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    }
+  },
+  "pace": {
+    "_why": "Follows engine-scorecard current (glm: reviewer provisional, implementer qualified 2026-11-13, scorecard event 34, 24/24, integrity 0; agyclaude: reviewer and implementer pass 2026-11-13, events 30/29; minimax: failed both 2026-11-13). Quota score (100 - used_pct) / max(hours_to_reset, 1) determines selection; fresh readings rank before stale_recent (seen_at within 24 h, future reset_at). PACE_CEILING_PCT defaults to 85. Priority is now only the final tie-break after score and slack: implementer agy -> grok -> glm -> agyclaude; reviewer and author agy -> grok -> codex -> glm -> agyclaude, with role_models giving the implementer agy key gemini-4-hydrogen-high (same agy pool and quota as carbon; reviewer and author keep carbon): hydrogen passed all four prereg bars (develop d40e9ad43). fallback.reviewer pins the automatic reviewer retreat order hydrogen -> grok -> glm -> agyclaude so endpoint-outage retreat follows headroom and never retreats to scarce codex pools (gpt-6.1-sol). 2026-11-16 (PM, capacity ref 8166ca0b): GLM 90% vs 53% linear, agyclaude 82% vs 40%; grok 56%, agy 20% -> grok second in every priority list and the reviewer fallback; GLM and agyclaude last. kimi added 2026-11-15 (PM 01M7E1H0): after grok in the implementer and author allowlists only, not in any priority list (so the automatic implementer retreat chain is unchanged); model from scripts/lib/noncq-pools.json (implementer and verification_author qualified). kimi has no usage command, so it has no pace row and reads as unknown to pace-select until capacity publishes one (unknown is never picked, never treated as 0 or as exhausted); dispatch-error observations (scripts/lib/kimi-quota-observe.js) block it after a rate-limit. minimax (MiniMax-M3.1-Flash, cc-shim, endpoint minimax) is a pool entry only: in no role list and no priority, because no implementer ladder key can carry a low-risk limit or an endpoint, and it has no reviewer row. _disabled: minimax remains disabled; kimi is eligible only with its broker socket present and no exhausted quota observation (broker migration 01M7Q4E2). Behind-pace preference (Fleet task 01M7QARGF5VS61N2JFJF4R2E77): implementer cursor and kimi (when every --prompt-file passes the CN gate) get a yes/no preference before normally-scored pools — never scaled or boosted proportionally by how many points behind a pool is — when a fresh pace row has status ALERT_behind or behind_early (any other status is not behind; for kimi, reading freshness is judged by row seen_at within 24 h, never by reset_at or file mtime), else when today's Asia/Taipei completed runs in broker_audit fall below daily_run_targets * day_elapsed_fraction (runs per day proxy, retired automatically when a fresh pace reading exists). deepseek (2026-11-15, PM 01M7EETN): restricted reviewer seat, cn_gate - only with --scope mechanical (XS/S mechanical, docs, formatting, dependency bumps), 09:00-12:45 Asia/Taipei, skipped when its /v1/models probe is not ok, never the sole reviewer (needs a non-Chinese-family key to pair with; reported as cn_gate.pair_with). Not in priority.reviewer on purpose; the recovery line's borrowed slots are excluded with --exclude deepseek. While the recovery line borrows a GPU host, deepseek is also limited to Asia/Taipei dates listed in available_dates_file (~/.config/autopilot/ds-seam-days.txt); delete that key when the recovery line ends to restore the plain 09:00-12:45 window (gpu-lead 01M7GBWM/01M7GBY5, PM 01M7GBWF). 2026-11-25 (PM 01M89NZGZZ): glm 5.3 and 5.4 are listed for verification_author only (qualification round 5, whitelist content at T0/T1, CN gate unchanged); reviewer is not listed (BL-0523). Private lanes (308 and other private repos) are never dispatched to glm. 2026-12-04 (PM 01M8Z0AECZ, Fleet task 01M8Z0DYY49F0DDHG6TQA7W326): the cursor and opencode-go brokers are stopped and disabled; their pool, role_models, unpinned_seat, priority, allowlist, daily_run_targets and broker_audit registrations are removed and both keys sit in _disabled so the picker never offers them.",
+    "_disabled": [
+      "minimax",
+      "minimax-m4",
+      "cursor",
+      "opencode"
+    ],
+    "reviewer": [
+      "agy",
+      "glm",
+      "codex",
+      "grok",
+      "agyclaude",
+      "deepseek"
+    ],
+    "implementer": [
+      "agy",
+      "glm",
+      "codex",
+      "grok",
+      "kimi"
+    ],
+    "author": [
+      "agy",
+      "glm",
+      "codex",
+      "grok",
+      "agyclaude",
+      "kimi"
+    ],
+    "priority": {
+      "implementer": [
+        "agy",
+        "grok",
+        "glm"
+      ],
+      "reviewer": [
+        "agy",
+        "grok",
+        "codex",
+        "glm",
+        "agyclaude"
+      ],
+      "author": [
+        "agy",
+        "grok",
+        "codex",
+        "glm",
+        "agyclaude"
+      ]
+    },
+    "fallback": {
+      "reviewer": [
+        {
+          "key": "hydrogen",
+          "runner": "agy",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "high",
+          "family": "google"
+        },
+        {
+          "key": "grok",
+          "runner": "grok",
+          "model": "grok-4.7",
+          "effort": "high",
+          "family": "xai"
+        },
+        {
+          "key": "glm",
+          "runner": "cc-shim",
+          "endpoint": "glm",
+          "model": "glm-5.3",
+          "effort": "high",
+          "family": "zhipu"
+        },
+        {
+          "key": "agyclaude",
+          "runner": "agy",
+          "model": "claude-opus-5-5-medium",
+          "effort": "high",
+          "family": "anthropic"
+        }
+      ]
+    },
+    "role_models": {
+      "implementer": {
+        "agy": "gemini-4-hydrogen-low",
+        "codex": "gpt-6.1-terra",
+        "grok": "grok-4.7"
+      },
+      "reviewer": {
+        "agy": "gemini-4-hydrogen-low",
+        "codex": "gpt-6.1-terra",
+        "grok": "grok-4.7"
+      },
+      "author": {
+        "agy": "gemini-4-hydrogen-low",
+        "codex": "gpt-6.1-terra",
+        "grok": "grok-4.7"
+      }
+    },
+    "unpinned_seats": {
+      "agy": { "runner": "agy", "model": "gemini-4-hydrogen-low", "effort": "low" },
+      "codex": { "runner": "codex", "model": "gpt-6.1-terra", "effort": "low" },
+      "grok": { "runner": "grok", "model": "grok-4.7", "effort": "low" }
+    },
+    "pools": {
+      "codex A": {
+        "key": "codex",
+        "runner": "codex",
+        "model": "gpt-6.1-terra",
+        "effort": "low"
+      },
+      "codex B": {
+        "key": "codex",
+        "runner": "codex",
+        "model": "gpt-6.1-terra",
+        "effort": "low"
+      },
+      "deepseek": {
+        "key": "deepseek",
+        "runner": "anthropic-compatible",
+        "endpoint": "deepseek",
+        "model": "deepseek-v4.1-flash",
+        "family": "deepseek",
+        "max_parallel": 1,
+        "schedule_only": true,
+        "cn_gate": true,
+        "probe_model": "deepseek-v4.1-flash",
+        "available_window": {
+          "tz": "Asia/Taipei",
+          "start": "09:00",
+          "end": "12:45"
+        },
+        "available_dates_file": "~/.config/autopilot/ds-seam-days.txt",
+        "available_dates_why": "Recovery line borrows xl270d; DS reviewer only on days with a GPU-line seam on xl270d (gpu-lead 01M7GBWM/01M7GBY5, PM 01M7GBWF). gpu-lead maintains log/xl270d-seam-days.txt in its repo and hangar syncs it to this path. Delete this key when the recovery line ends to restore the plain 09:00-12:45 window.",
+        "verified_by": "scorecard event 35: reviewer qualified 42/42, false_pass_critical 0, evidence b678ae36, emit-row 6d0bc54e (PM 01M7EETN)"
+      }
+    },
+    "daily_run_targets": {
+      "kimi": 12
+    },
+    "broker_audit": {
+      "kimi": "~/.local/state/kimi-broker/audit.tsv"
+    },
+    "PACE_CEILING_PCT": 85
+  },
+  "pool_mech_route": {
+    "_why": "Fleet 01M883AEHTJWZH95JSY1MSKEFX (PM ruling): seats of the singularaion account pool hit the Claude cap before reset, so their mechanical roles resolve to a non-Claude engine. Engines in order: agy first (pace-roles.json priority, carbon pool), then the scarce codex pools codex A and codex B (model/runner as in pace-roles.json pools). Judgment, merge and review roles stay on Claude. Private lanes may resolve to codex, agy, grok or Claude (PM ruling 01M8P6KWST); cloud Chinese models stay barred, local self-hosted models are allowed. Switch off: set enabled false here, or AUTOPILOT_POOL_MECH_ROUTE=0 in the environment. Pool is read from AUTOPILOT_ACCOUNT, else from CLAUDE_CONFIG_DIR=.../.claude-profiles/<name>.",
+    "enabled": true,
+    "pools": ["singularaion"],
+    "roles": ["hands", "fast-worker", "test-runner"],
+    "engines": [
+      { "engine": "agy", "pool": "agy", "runner": "agy", "model": "gemini-4-carbon-high" },
+      { "engine": "codex", "pool": "codex A", "runner": "codex", "model": "gpt-6.1-sol" },
+      { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
+    ],
+    "load_route": {
+      "_why": "Fleet 01M8S50M04MGC2515NJ8TM2BBX (PM): any pool, not only the listed ones. When the Claude 5H usage read from `fleet seats --quota --json` (seat rows, harness claude, own pool only, newest reading) is above threshold_pct; a pool with no 5H number uses its 7D reading against threshold_7d_pct (80), these roles resolve to a non-Claude engine: grok first, then agy, codex A, codex B. Low, null or unreadable usage keeps the table default. Runs after the project override row. Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else this value; 7D: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D, else threshold_7d_pct. Off: enabled false or AUTOPILOT_POOL_MECH_ROUTE=0.",
+      "enabled": true,
+      "threshold_pct": 70,
+      "threshold_7d_pct": 80,
+      "roles": ["implementer", "hands", "fast-worker", "test-runner"],
+      "engines": [
+        { "engine": "grok", "pool": "grok", "runner": "grok", "model": "grok-4.7" },
+        { "engine": "agy", "pool": "agy", "runner": "agy", "model": "gemini-4-carbon-high" },
+        { "engine": "codex", "pool": "codex A", "runner": "codex", "model": "gpt-6.1-sol" },
+        { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
+      ]
+    },
+    "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred", "mnemos"],
+    "private_allowed_engines": ["codex", "agy", "grok", "claude"],
+    "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"
+  },
+  "kimi_scratch_lanes": {
+    "_comment": "Lanes allowed on kimi-clean-dispatch.js --from-scratch (lane-name regexes, lowercase). Private lanes are refused first. The game lead may register more race lanes here.",
+    "patterns": ["^aaa-race-[a-z0-9-]+$"]
+  }
+}

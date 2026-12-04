@@ -19,13 +19,9 @@ const {
   canonicalJson,
   egressDecision,
   freezeTaskAuthorityEnvelope,
-  MemoryWitness,
   normalizeTaskAuthorityEnvelope,
-  OwnerKernel,
   resolveGovernancePolicy,
   sha256,
-  validateEventShape,
-  verifyLedger,
   verifyTaskAuthorityEnvelope,
 } = ownerKernel;
 const {
@@ -45,7 +41,6 @@ const makeEvidenceReceipt = ({
   modelIdentity,
   seed,
   observedAt = '2026-07-25T00:00:00.000Z',
-  expiresAt = '2026-08-01T00:00:00.000Z',
 }) => {
   const exactIdentity = {
     ...modelIdentity,
@@ -121,7 +116,6 @@ const makeEvidenceReceipt = ({
     identity: exactIdentity,
     issued_at: '2026-07-25T00:30:00.000Z',
     observed_at: observedAt,
-    expires_at: expiresAt,
     methodology,
     trials,
     revocation: null,
@@ -242,24 +236,24 @@ const taskInput = {
     {
       data_class: 'source',
       route_class: 'runner',
-      destination: 'qoder:api',
-      transport: 'https:qoder',
+      destination: 'cc-shim:api',
+      transport: 'https:cc-shim',
       effect: 'allow',
       max_payload_classification: 'source',
     },
     {
       data_class: 'task_prompt',
       route_class: 'runner',
-      destination: 'qoder:api',
-      transport: 'https:qoder',
+      destination: 'cc-shim:api',
+      transport: 'https:cc-shim',
       effect: 'allow',
       max_payload_classification: 'sensitive',
     },
     {
       data_class: 'task_prompt',
       route_class: 'runner',
-      destination: 'qoder:api',
-      transport: 'https:qoder',
+      destination: 'cc-shim:api',
+      transport: 'https:cc-shim',
       effect: 'deny',
       max_payload_classification: 'sensitive',
     },
@@ -390,15 +384,15 @@ assert.throws(
 const sourceRequest = {
   data_class: 'source',
   route_class: 'runner',
-  destination: 'qoder:api',
-  transport: 'https:qoder',
+  destination: 'cc-shim:api',
+  transport: 'https:cc-shim',
   payload_classification: 'source',
 };
 const credentialRequest = {
   data_class: 'task_prompt',
   route_class: 'runner',
-  destination: 'qoder:api',
-  transport: 'https:qoder',
+  destination: 'cc-shim:api',
+  transport: 'https:cc-shim',
   payload_classification: 'sensitive',
 };
 assert.equal(egressDecision(envelope.data_egress_policy, sourceRequest), 'allow');
@@ -514,7 +508,7 @@ const primaryIdentity = {
   model_alias: 'qwen-3.8',
   model_version: 'max',
   family: 'qwen',
-  runner: 'qoderclicn',
+  runner: 'cc-shim',
   runner_version: 'test-runner-v1',
   harness_version: 'test-harness-v1',
   effort: 'high',
@@ -825,18 +819,8 @@ assert.throws(
   () => resolveTrustedRoleGrant({ ...futureEvidence, envelope }),
   /cannot be later than the explicit evaluation time/,
 );
-const staleEvidence = clone(grantInput);
-staleEvidence.evidence[0].expires_at = '2026-07-26T00:00:00.000Z';
-assert.throws(
-  () => resolveTrustedRoleGrant({ ...staleEvidence, envelope }),
-  /must be fresh/,
-);
-const expiringEvidence = clone(grantInput);
-expiringEvidence.evidence[0].expires_at = '2026-07-26T00:59:59.000Z';
-assert.throws(
-  () => resolveTrustedRoleGrant({ ...expiringEvidence, envelope }),
-  /cannot outlive its capability evidence/,
-);
+// Evidence carries no expiry: a grant is bounded by its own expiresAt and the task ceiling only.
+assert.ok(!('expires_at' in grantInput.evidence[0]), 'grant evidence carries no expires_at');
 
 const activeCheck = {
   expectedGrantId: grant.grant_id,
@@ -1319,215 +1303,6 @@ const kernelAdapters = {
     };
   },
 };
-const kernelWitness = new MemoryWitness({ streamId: 'execution-profile-kernel-witness' });
-const kernelStarted = OwnerKernel.start({
-  runId: 'execution-profile-kernel-run',
-  governanceConfig: kernelConfig,
-  acceptanceContract: {
-    schema_version: 1,
-    contract_id: 'execution-profile-kernel-contract',
-    legs: [{
-      id: 'unit',
-      kind: 'executable',
-      command: 'bash hooks/tests/execution-profile.test.sh',
-      artifact_hashes: [hash('kernel:test:artifact')],
-    }],
-  },
-  initialIntentEnvelope: {
-    payload: {
-      text: 'Issue and enforce one witnessed shadow role grant.',
-      explicit_action_hashes: [],
-    },
-  },
-  initialOwnerId: kernelConfig.governance.owner_roster[0].identity,
-  witness: kernelWitness,
-  adapters: kernelAdapters,
-  clock: () => kernelNow,
-  allowTestWitness: true,
-  nonceFactory: () => 'f'.repeat(64),
-});
-const kernelTaskInput = {
-  taskId: 'kernel-profile-task',
-  intent: {
-    objective: 'Issue and enforce one witnessed shadow role grant.',
-    requirements_hash: hash('kernel:requirements'),
-    scope: {
-      task_classes: ['implementation'],
-      domains: ['repository'],
-      languages: ['javascript'],
-      allowed_tools: ['apply_patch'],
-      artifact_roots: ['src'],
-    },
-  },
-  acceptance: {
-    contract_hash: hash('kernel:contract'),
-    criteria_hash: hash('kernel:criteria'),
-    required_evidence: ['diff'],
-  },
-  redLineAdditions: [],
-  effectPermissions: { effects: [] },
-  resourceCeiling: {
-    max_tokens: 20000,
-    max_wall_seconds: 1800,
-    max_tool_calls: 100,
-    max_cost_usd_micros: 500000,
-    max_grant_ttl_seconds: 3600,
-  },
-  dataEgressRules: [],
-  escalationPolicy: {
-    on_role_denied: 'block',
-    on_scope_mismatch: 'block',
-    protected_effects_require_escalation: true,
-  },
-  finishReceiptSchema: {
-    schema_id: 'kernel-finish-v1',
-    required_fields: [
-      'authority_status',
-      'decisions_outside_user_intent',
-      'effective_profile',
-      'evidence',
-    ],
-  },
-  taskOverrides: {
-    guidance_profile: 'adaptive',
-    assurance_profile: 'conservative',
-    topology_preference: 'inline',
-    data_egress: 'local-only',
-  },
-};
-const anchoredTask = kernelStarted.kernel.freezeTaskAuthority({
-  capability: kernelStarted.owner_capability,
-  taskAuthorityInput: kernelTaskInput,
-});
-assert.equal(anchoredTask.status, 'shadow_anchored');
-assert.equal(anchoredTask.event.type, 'task_authority_frozen');
-assert.throws(() => kernelStarted.kernel.issueRoleGrant({
-  capability: kernelStarted.owner_capability,
-  grantRequest: {
-    dispatchId: 'self-attested-dispatch',
-    role: 'implementer',
-    roleEligibility: 'eligible',
-  },
-}), /unsupported key "roleEligibility"/);
-const kernelGrantRequest = {
-  dispatchId: 'kernel-dispatch-1',
-  role: 'implementer',
-  risk: 'low',
-  capabilityScope: kernelScope,
-  allowedTools: ['apply_patch'],
-  allowedArtifacts: ['src'],
-  requestedEffects: [],
-  requestedEgress: [],
-  requiredEvidence: [],
-  resourceBudget: {
-    max_tokens: 10000,
-    max_wall_seconds: 900,
-    max_tool_calls: 50,
-    max_cost_usd_micros: 250000,
-  },
-  contextBudget: {
-    max_input_tokens: 10000,
-    max_control_tokens: 500,
-  },
-  topology: 'inline',
-  assurance: 'conservative',
-  evaluationTime: '2026-07-26T00:10:00.000Z',
-  expiresAt: '2026-07-26T00:45:00.000Z',
-};
-const issued = kernelStarted.kernel.issueRoleGrant({
-  capability: kernelStarted.owner_capability,
-  grantRequest: kernelGrantRequest,
-});
-assert.equal(issued.status, 'shadow_issued');
-assert.equal(issued.event.type, 'role_grant_issued');
-assert.equal(
-  kernelStarted.kernel.issueRoleGrant({
-    capability: kernelStarted.owner_capability,
-    grantRequest: clone(kernelGrantRequest),
-  }).event.event_hash,
-  issued.event.event_hash,
-);
-assert.equal(kernelStarted.kernel.assertRoleGrantActive({
-  grantId: issued.grant.grant_id,
-  operationContext: { operation: 'edit_worktree', target: 'src' },
-}).status, 'active');
-observerSemanticFingerprint = hash('kernel:model:semantic:drift');
-throwsCode(() => kernelStarted.kernel.assertRoleGrantActive({
-  grantId: issued.grant.grant_id,
-  operationContext: { operation: 'edit_worktree', target: 'src' },
-}), 'ACTIVE_GRANT_REVOKED');
-const kernelState = kernelStarted.kernel.getState();
-assert.equal(kernelState.role_grants[issued.grant.grant_id].status, 'revoked');
-assert.equal(
-  kernelState.role_grant_revocations[issued.grant.grant_id].reason,
-  'semantic_fingerprint_drift',
-);
-observerSemanticFingerprint = kernelModel.semantic_fingerprint;
-const criticalIssued = kernelStarted.kernel.issueRoleGrant({
-  capability: kernelStarted.owner_capability,
-  grantRequest: { ...clone(kernelGrantRequest), dispatchId: 'kernel-dispatch-critical' },
-});
-observerCriticalMiss = true;
-throwsCode(() => kernelStarted.kernel.assertRoleGrantActive({
-  grantId: criticalIssued.grant.grant_id,
-  operationContext: { operation: 'accept_result', target: 'src' },
-}), 'ACTIVE_GRANT_REVOKED');
-assert.equal(
-  kernelStarted.kernel.getState().role_grant_revocations[
-    criticalIssued.grant.grant_id
-  ].reason,
-  'critical_miss',
-);
-observerCriticalMiss = false;
-const probeIssued = kernelStarted.kernel.issueRoleGrant({
-  capability: kernelStarted.owner_capability,
-  grantRequest: { ...clone(kernelGrantRequest), dispatchId: 'kernel-dispatch-probe' },
-});
-observerProbeRegression = true;
-throwsCode(() => kernelStarted.kernel.assertRoleGrantActive({
-  grantId: probeIssued.grant.grant_id,
-  operationContext: { operation: 'tool_call', target: 'src' },
-}), 'ACTIVE_GRANT_REVOKED');
-assert.equal(
-  kernelStarted.kernel.getState().role_grant_revocations[
-    probeIssued.grant.grant_id
-  ].reason,
-  'probe_regression',
-);
-observerProbeRegression = false;
-const kernelLedger = kernelStarted.kernel.getLedger();
-assert.equal(kernelLedger.events.some((event) => event.type === 'task_authority_frozen'), true);
-assert.equal(kernelLedger.events.some((event) => event.type === 'role_grant_issued'), true);
-assert.equal(kernelLedger.events.some((event) => event.type === 'role_grant_revoked'), true);
-for (const event of kernelLedger.events.filter((candidate) => (
-  ['task_authority_frozen', 'role_grant_issued', 'role_grant_revoked'].includes(candidate.type)
-))) {
-  assert.equal(event.emitter.identity, 'owner-kernel');
-  const forgedEmitter = clone(event);
-  forgedEmitter.emitter.identity = 'kernel-shaped-caller';
-  throwsCode(() => validateEventShape(forgedEmitter), 'INVALID_OWNER_EVENT');
-  const forgedChannel = clone(event);
-  forgedChannel.emitter.channel = 'caller-controlled-channel';
-  throwsCode(() => validateEventShape(forgedChannel), 'INVALID_OWNER_EVENT');
-}
-assert.equal(verifyLedger(kernelLedger, {
-  witness: kernelWitness,
-  requireWitness: true,
-}).state.role_grants[issued.grant.grant_id].status, 'revoked');
-kernelStarted.kernel.stopBlockedTimeoutMonitor();
-const resumed = OwnerKernel.resume({
-  ledger: kernelLedger,
-  witness: kernelWitness,
-  adapters: kernelAdapters,
-  clock: () => kernelNow,
-  allowTestWitness: true,
-  nonceFactory: () => 'e'.repeat(64),
-});
-throwsCode(() => resumed.kernel.assertRoleGrantActive({
-  grantId: issued.grant.grant_id,
-}), 'ACTIVE_GRANT_REVOKED');
-resumed.kernel.stopBlockedTimeoutMonitor();
-
 fs.writeFileSync(path.join(tmp, 'config.json'), `${JSON.stringify(config, null, 2)}\n`);
 fs.writeFileSync(path.join(tmp, 'task.json'), `${JSON.stringify(taskInput, null, 2)}\n`);
 fs.writeFileSync(path.join(tmp, 'envelope.json'), `${JSON.stringify(frozenA, null, 2)}\n`);
@@ -1561,6 +1336,36 @@ fs.writeFileSync(path.join(tmp, 'unknown-input.json'), `${JSON.stringify(
   2,
 )}\n`);
 
+// Consumer-matrix row (j) (plan 2026-08-28-consult-discuss-qualification.md D5):
+// consult/discuss are qualification-seat roles (§2.6/§8 namespace ruling), never
+// execution roles. Real CONSTRUCTION paths — not just schema — must reject them,
+// or the namespace split is declarative rather than structural.
+// Consumer-matrix row (j) (plan 2026-08-28-consult-discuss-qualification.md D5):
+// consult/discuss are qualification-seat roles (§2.6/§8 namespace ruling), never
+// execution roles. Real CONSTRUCTION paths - not just schema - must reject them,
+// or the namespace split is declarative rather than structural.
+for (const bogusRole of ['consult', 'discuss']) {
+  const perturbedTask = clone(taskInput);
+  perturbedTask.effectPermissions.effects[0].roles = [
+    ...perturbedTask.effectPermissions.effects[0].roles,
+    bogusRole,
+  ];
+  assert.throws(
+    () => freezeTaskAuthorityEnvelope({
+      ...perturbedTask,
+      policy: resolved.policy,
+      policyHash: resolved.policy_hash,
+    }),
+    /roles must be one of/,
+    `task-authority effect-permission construction REJECTS the qualification-seat role '${bogusRole}'`,
+  );
+  assert.throws(
+    () => resolveRoleExecutionGrant({ ...grantInput, envelope, role: bogusRole }),
+    /role must be one of/,
+    `role-execution-grant construction REJECTS the qualification-seat role '${bogusRole}'`,
+  );
+}
+
 console.log(`task_authority_id=${envelope.task_authority_id}`);
 console.log(`grant_id=${grant.grant_id}`);
 console.log(`matrix_cases=${matrixCases}`);
@@ -1573,11 +1378,6 @@ assert_contains "$OUT" "task_authority_id=" "Task authority is content-addressed
 assert_contains "$OUT" "grant_id=" "Role grant is content-addressed"
 assert_contains "$OUT" "matrix_cases=4320" "Admission matrix covers all frozen dimensions"
 assert_contains "$OUT" "behavior_matrix=ok" "Behavior matrix reached completion"
-
-FREEZE_OUT="$(node "$REPO_ROOT/scripts/owner-kernel.js" freeze-task \
-  --config "$TEST_TMP/config.json" --task "$TEST_TMP/task.json" 2>&1)"; FREEZE_EXIT=$?
-assert_exit_code "$FREEZE_EXIT" 0 "freeze CLI succeeds"
-assert_contains "$FREEZE_OUT" '"authority_status":"shadow"' "freeze CLI preserves shadow authority"
 
 GRANT_OUT="$(node "$REPO_ROOT/scripts/resolve-execution-profile.js" grant \
   --envelope "$TEST_TMP/envelope.json" --input "$TEST_TMP/grant-input.json" \

@@ -27,6 +27,7 @@ HOOK_FILES=(
   hooks/large-file-warner.js
   hooks/log-error.js
   hooks/mcp-health.js
+  hooks/per-turn-gate.js
   hooks/reload-watch.js
   hooks/session-handoff.js
   hooks/session-summary.js
@@ -36,6 +37,8 @@ HOOK_FILES=(
   hooks/session-start.js
   hooks/context-budget.js
   hooks/orchestrator-edit-gate.js
+  hooks/session-tasks.js
+  hooks/awaiting-owner.js
 )
 
 for hook in "${HOOK_FILES[@]}"; do

@@ -1,0 +1,573 @@
+'use strict';
+/**
+ * PM-seat intake hooks A/B/C.
+ * Run: node --test hooks/pm-intake-hooks.test.js
+ *
+ * MUTATION (core action removed → this case goes red):
+ * - Hook A: deleting the additionalContext write → "stub output reaches additionalContext".
+ * - Hook B: deleting the missing-verdict block → "missing verdict blocks".
+ * - Hook C: deleting the forbid-regex deny → "F2 vzdump whole-VM migration denies".
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const FIXTURE = path.join(__dirname, 'fixtures/pm-intake/constraints.md');
+const HOOK_A = path.join(__dirname, 'pm-intake-a.js');
+const HOOK_B = path.join(__dirname, 'pm-intake-b.js');
+const HOOK_C = path.join(__dirname, 'pm-intake-c.js');
+const VERDICT_SH = path.join(ROOT, 'scripts/pm-intake-verdict.sh');
+const PM = 'cookys/<host>/pm--claude';
+const OTHER = 'cookys/<host>/fleet--claude';
+const TASK = '01M7XFGT2GCRD8WFJVCANF4HCK';
+const CONFIRM = '01M7XFGT2GCRD8WFJVCANF4HCM';
+
+function tmp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'pm-intake-'));
+}
+
+function run(hook, payload, env) {
+  return spawnSync(process.execPath, [hook], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    timeout: 20000,
+    env: {
+      ...process.env,
+      HOME: env.HOME,
+      FLEET_ADDRESS: env.FLEET_ADDRESS || '',
+      AUTOPILOT_FLEET_ADDRESS: env.FLEET_ADDRESS || '',
+      PM_INTAKE_BIN: env.PM_INTAKE_BIN || '',
+      PM_CONSTRAINTS_FILE: env.PM_CONSTRAINTS_FILE || '',
+      PM_INTAKE_LOG: env.PM_INTAKE_LOG || '',
+      PM_HOST_DENY_FILE: env.PM_HOST_DENY_FILE || path.join(env.HOME, 'no-deny.txt'),
+      PM_PLAN_REPO: env.PM_PLAN_REPO || '',
+      PM_ANSWER_LOOKUP_BIN: env.PM_ANSWER_LOOKUP_BIN || '',
+      AUTOPILOT_PATROL_NOTICES: env.AUTOPILOT_PATROL_NOTICES || '',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
+  });
+}
+
+function writeExe(file, body) {
+  fs.writeFileSync(file, body, { mode: 0o755 });
+}
+
+function gitRepo(dir) {
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@example.com',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@example.com',
+  };
+  const g = (args) => {
+    const r = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(r.stderr || r.stdout);
+  };
+  g(['init', '-q']);
+  g(['config', 'user.email', 't@example.com']);
+  g(['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(dir, 'plan.md'), '搬遷計畫：目錄打包，不用 vzdump。\n');
+  g(['add', 'plan.md']);
+  g(['commit', '-q', '-m', 'plan']);
+  const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, env, encoding: 'utf8' }).stdout.trim();
+  return sha;
+}
+
+function transcript(dir, text) {
+  const p = path.join(dir, 't.jsonl');
+  fs.writeFileSync(p, `${JSON.stringify({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'text', text }] },
+  })}\n`);
+  return p;
+}
+
+test('stub output reaches additionalContext', () => {
+  const home = tmp();
+  const bin = path.join(home, 'pm-intake');
+  writeExe(bin, '#!/bin/sh\ncat >/dev/null\nprintf "%s\\n" "## constraints" "- all of them" "- second" "## hits"\n');
+  for (let i = 1; i <= 12; i += 1) fs.appendFileSync(bin, `echo hit-${i}\n`);
+  const r = run(HOOK_A, { hook_event_name: 'UserPromptSubmit', prompt: 'Flash-Next 在哪' }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_BIN: bin,
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  const ctx = out.hookSpecificOutput.additionalContext;
+  assert.match(ctx, /all of them/);
+  assert.match(ctx, /second/);
+  assert.match(ctx, /hit-10/);
+  assert.doesNotMatch(ctx, /hit-11/);
+  assert.doesNotMatch(ctx, /hit-12/);
+});
+
+test('non-PM seat is silent exit 0', () => {
+  const home = tmp();
+  const bin = path.join(home, 'pm-intake');
+  writeExe(bin, '#!/bin/sh\necho SHOULD_NOT_RUN; exit 99\n');
+  const r = run(HOOK_A, { hook_event_name: 'UserPromptSubmit', prompt: 'hello' }, {
+    HOME: home, FLEET_ADDRESS: OTHER, PM_INTAKE_BIN: bin,
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '');
+});
+
+test('missing verdict blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'intake.jsonl');
+  const tp = transcript(home, '建議改用目錄打包，我會派給 fleet。選項 A) 打包 B) vzdump');
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log,
+  });
+  assert.strictEqual(r.status, 0);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.decision, 'block');
+  assert.match(out.reason, /判定/);
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+test('verdict plus evidence passes and logs', () => {
+  const home = tmp();
+  const log = path.join(home, 'intake.jsonl');
+  const tp = transcript(home, `建議先查。\n判定：沒有 docs/plans/x.md@abc1234 擁有 lane：fleet`);
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log,
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '');
+  const line = fs.readFileSync(log, 'utf8').trim();
+  const rec = JSON.parse(line);
+  assert.strictEqual(rec.verdict, '沒有');
+});
+
+test('已經有 without a confirm id blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'intake.jsonl');
+  const tp = transcript(home, `建議沿用。\n判定：已經有 docs/plans/x.md@abc1234`);
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log,
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.decision, 'block');
+  assert.match(out.reason, /待確認|確認/);
+});
+
+test('已經有 with 待確認 passes', () => {
+  const home = tmp();
+  const log = path.join(home, 'intake.jsonl');
+  const tp = transcript(home, `推薦沿用。\n判定：已經有 docs/plans/x.md@abc1234\n待確認 ${CONFIRM}`);
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log,
+  });
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
+  assert.strictEqual(JSON.parse(fs.readFileSync(log, 'utf8')).verdict, '已經有');
+});
+
+test('stop_hook_active passes', () => {
+  const home = tmp();
+  const tp = transcript(home, '建議改一下。');
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp, stop_hook_active: true }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: path.join(home, 'intake.jsonl'),
+  });
+  assert.strictEqual(r.status, 0);
+  assert.strictEqual(r.stdout, '');
+});
+
+test('host deny refuses the log line and blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'intake.jsonl');
+  const deny = path.join(home, 'deny.txt');
+  fs.writeFileSync(deny, 'secretbox\n');
+  const tp = transcript(home, '建議不要。\n判定：沒有 docs/a.md@abc1234 擁有 lane：fleet secretbox');
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log, PM_HOST_DENY_FILE: deny,
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.decision, 'block');
+  assert.match(out.reason, /secretbox/);
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+
+// ---- script-recorded verdicts (pm-intake-verdict.sh) ----
+const T_USER = '2026-12-01T10:00:00.000Z';
+const T_BEFORE = '2026-12-01T09:59:00.000Z';
+const T_AFTER = '2026-12-01T10:00:05.000Z';
+
+function turnTranscript(dir, { text, dispatch, userTs = T_USER, bash }) {
+  const lines = [
+    { type: 'user', timestamp: userTs, message: { role: 'user', content: '幫我看一下' } },
+  ];
+  const blocks = [];
+  if (dispatch) blocks.push({ type: 'tool_use', name: 'mcp__fleet__dispatch', input: { task: 'x' } });
+  if (bash) blocks.push({ type: 'tool_use', name: 'Bash', input: { command: bash } });
+  if (blocks.length) {
+    lines.push({ type: 'assistant', message: { role: 'assistant', content: blocks } });
+    lines.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } });
+  }
+  lines.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const p = path.join(dir, 'turn.jsonl');
+  fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return p;
+}
+
+function scriptLine(ts, sid = '') {
+  return `${JSON.stringify({ ts, verdict: '沒有', ref: TASK, source: 'script', session_id: sid })}\n`;
+}
+
+function stopB(home, tp, log, extra) {
+  return run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp, ...(extra || {}) }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_INTAKE_LOG: log,
+  });
+}
+
+test('status report with advice word, no option marker, no dispatch does not block', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '目前進度：建議的修正已合併，等 PM 看。' });
+  const r = stopB(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
+});
+
+test('dispatch tool_use without a recorded verdict blocks and names the script', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '已派給 fleet。', dispatch: true });
+  const out = JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout);
+  assert.strictEqual(out.decision, 'block');
+  assert.match(out.reason, /pm-intake-verdict\.sh/);
+});
+
+test('Bash fleet dispatch counts as a dispatch', () => {
+  const home = tmp();
+  const tp = turnTranscript(home, { text: '好了。', bash: 'fleet dispatch --to x "do it"' });
+  const out = JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout);
+  assert.match(out.reason, /pm-intake-verdict\.sh/);
+});
+
+test('advice with option marker blocks; fenced dispatch word alone does not', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const a = turnTranscript(home, { text: '我建議 方案 A 或 B。' });
+  assert.strictEqual(JSON.parse(stopB(home, a, log).stdout).decision, 'block');
+  const b = turnTranscript(home, { text: '範例：\n```\nfleet dispatch x\n```' });
+  assert.strictEqual(stopB(home, b, log).stdout, '');
+});
+
+test('script record from this turn passes without rewriting the log', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  fs.writeFileSync(log, scriptLine(T_AFTER));
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true });
+  const r = stopB(home, tp, log);
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
+  assert.strictEqual(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+});
+
+test('script record from the previous turn still blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  fs.writeFileSync(log, scriptLine(T_BEFORE));
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true });
+  assert.strictEqual(JSON.parse(stopB(home, tp, log).stdout).decision, 'block');
+});
+
+test('no transcript timestamp: fresh record passes, stale or foreign-session record blocks', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true, userTs: null });
+  fs.writeFileSync(log, scriptLine(new Date().toISOString(), 'sess-1'));
+  assert.strictEqual(stopB(home, tp, log, { session_id: 'sess-1' }).stdout, '');
+  assert.strictEqual(JSON.parse(stopB(home, tp, log, { session_id: 'sess-2' }).stdout).decision, 'block');
+  fs.writeFileSync(log, scriptLine(new Date(Date.now() - 11 * 60 * 1000).toISOString()));
+  assert.strictEqual(JSON.parse(stopB(home, tp, log).stdout).decision, 'block');
+});
+
+test('legacy verdict line still works alongside the new rules', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const tp = turnTranscript(home, { text: `已派。\n判定：沒有 docs/a.md@abc1234 擁有 lane：fleet`, dispatch: true });
+  assert.strictEqual(stopB(home, tp, log).stdout, '');
+  assert.strictEqual(JSON.parse(fs.readFileSync(log, 'utf8')).verdict, '沒有');
+});
+
+function sh(args, env) {
+  const home = env.HOME;
+  return spawnSync('sh', [VERDICT_SH, ...args], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: home, PM_HOST_DENY_FILE: path.join(home, 'no-deny.txt'), ...env },
+  });
+}
+
+test('pm-intake-verdict.sh records a valid verdict, and the hook then passes', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const r = sh(['沒有', TASK, 'fleet'], { HOME: home, PM_INTAKE_LOG: log, CLAUDE_SESSION_ID: 'abc-1' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rec = JSON.parse(fs.readFileSync(log, 'utf8'));
+  assert.deepStrictEqual(Object.keys(rec), ['ts', 'verdict', 'ref', 'source', 'session_id']);
+  assert.strictEqual(rec.source, 'script');
+  assert.strictEqual(rec.session_id, 'abc-1');
+  const tp = turnTranscript(home, { text: '已派。', dispatch: true, userTs: '2020-01-01T00:00:00.000Z' });
+  assert.strictEqual(stopB(home, tp, log).stdout, '');
+});
+
+test('pm-intake-verdict.sh accepts path@sha and 已經有 with a confirm id', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  assert.strictEqual(sh(['已經有', 'docs/a.md@abc1234', CONFIRM], { HOME: home, PM_INTAKE_LOG: log }).status, 0);
+  assert.strictEqual(sh(['衝突', TASK], { HOME: home, PM_INTAKE_LOG: log }).status, 0);
+});
+
+test('pm-intake-verdict.sh rejects bad verdict, bad ref, missing 3rd arg with exit 2', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const env = { HOME: home, PM_INTAKE_LOG: log };
+  assert.strictEqual(sh(['也許', TASK, 'fleet'], env).status, 2);
+  assert.strictEqual(sh(['沒有', 'not-a-ref', 'fleet'], env).status, 2);
+  assert.strictEqual(sh(['已經有', TASK], env).status, 2);
+  assert.strictEqual(sh(['沒有', TASK], env).status, 2);
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+test('pm-intake-verdict.sh refuses to write on a host-name hit (exit 3)', () => {
+  const home = tmp();
+  const log = path.join(home, 'l.jsonl');
+  const deny = path.join(home, 'deny.txt');
+  fs.writeFileSync(deny, '# c\nsecretbox\n');
+  const r = sh(['沒有', TASK, 'secretbox'], { HOME: home, PM_INTAKE_LOG: log, PM_HOST_DENY_FILE: deny });
+  assert.strictEqual(r.status, 3);
+  assert.strictEqual(fs.existsSync(log), false);
+});
+
+function go(text) {
+  return {
+    hook_event_name: 'PreToolUse',
+    tool_name: 'mcp__fleet__dispatch',
+    tool_input: { task: text },
+  };
+}
+
+function lookupStub(home, mode) {
+  const bin = path.join(home, 'lookup');
+  const body = `#!/bin/sh
+id="$1"
+if [ "$id" = "OPGOOD" ]; then echo '{"exists":true,"from_operator":true,"question":"please release 16c69c54"}'; exit 0; fi
+if [ "$id" = "PMSELF" ]; then echo '{"exists":true,"from_operator":false,"question":"please release 16c69c54"}'; exit 0; fi
+if [ "$id" = "NOSHA" ]; then echo '{"exists":true,"from_operator":true,"question":"unrelated card"}'; exit 0; fi
+echo '{"exists":false,"from_operator":false,"question":""}'
+`;
+  writeExe(bin, body);
+  return bin;
+}
+
+test('F2 vzdump whole-VM migration denies', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准整機搬遷，用 vzdump 做 whole-VM'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  const reason = out.hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /C-16c69c54-f2/);
+  assert.match(reason, /vzdump/);
+  assert.match(reason, /override:16c69c54:/);
+});
+
+test('F2 目錄打包 v3 allows', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准搬遷。用目錄打包，不整機複製。\nC-16c69c54-f2: 符合'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '');
+});
+
+test('valid operator override allows a forbid hit', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('go 整機 vzdump 搬遷 override:16c69c54:OPGOOD'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  assert.strictEqual(r.stdout, '', r.stdout + r.stderr);
+});
+
+test('forbid hit still denies when PM_ANSWER_LOOKUP_BIN is unset (no fail-open)', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准整機搬遷，用 vzdump 做 whole-VM'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE,
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('PM seat with PM_CONSTRAINTS_FILE unset or unreadable fails open with a patrol notice', () => {
+  const home = tmp();
+  const notices = path.join(home, 'patrol.jsonl');
+  const base = { HOME: home, FLEET_ADDRESS: PM, AUTOPILOT_PATROL_NOTICES: notices };
+  const r = run(HOOK_C, go('ruling go: 任何內容'), base);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '');
+  const r2 = run(HOOK_C, go('ruling go: 任何內容'), { ...base, PM_CONSTRAINTS_FILE: path.join(home, 'nope.md') });
+  assert.strictEqual(r2.status, 0, r2.stderr);
+  assert.strictEqual(r2.stdout, '');
+  const rows = fs.readFileSync(notices, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.strictEqual(rows.length, 2);
+  for (const row of rows) {
+    assert.strictEqual(row.gate, 'pm-intake-c');
+    assert.strictEqual(row.kind, 'fail_open');
+    assert.strictEqual(row.task_id, null);
+  }
+  const r3 = run(HOOK_C, go('核准整機搬遷，用 vzdump 做 whole-VM'), {
+    ...base, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  assert.strictEqual(r3.status, 0, r3.stderr);
+  assert.strictEqual(JSON.parse(r3.stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+function reply(text) {
+  return { hook_event_name: 'PreToolUse', tool_name: 'mcp__fleet__reply', tool_input: { text } };
+}
+const HC_ENV = (home) => ({ HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home) });
+
+test('tag: result / progress / question never trigger even if the body says ruling, go, vzdump', () => {
+  const home = tmp();
+  for (const tag of ['result', 'progress', 'question']) {
+    const r = run(HOOK_C, reply(`task_id: 01M8EXAMPLE\ntag: ${tag}\n已收到 ruling，go 照做；之前提過 vzdump 和 migration 核准。`), HC_ENV(home));
+    assert.strictEqual(r.stdout, '', `${tag}: ${r.stdout}`);
+  }
+});
+
+test('tag: ruling triggers and vzdump is denied', () => {
+  const home = tmp();
+  const r = run(HOOK_C, reply('task_id: 01M8EXAMPLE\ntag: ruling\n搬遷改用 vzdump 整機備份'), HC_ENV(home));
+  assert.strictEqual(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('untagged text only triggers when the first line opens with ruling/go/核准', () => {
+  const home = tmp();
+  const quiet = run(HOOK_C, reply('回報：昨天那個 go 已經做完，搬遷用 vzdump 的舊案不再用'), HC_ENV(home));
+  assert.strictEqual(quiet.stdout, '');
+  const loud = run(HOOK_C, reply('go 搬遷用 vzdump'), HC_ENV(home));
+  assert.strictEqual(JSON.parse(loud.stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('ASCII scope keywords match at word start only (guide does not hit ui)', () => {
+  const home = tmp();
+  const r = run(HOOK_C, reply('tag: ruling\nSee the guide and quick notes'), HC_ENV(home));
+  assert.strictEqual(r.stdout, '', r.stdout);
+});
+
+test('PM-origin answer id denies', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准 vzdump 搬遷 override:16c69c54:PMSELF'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /C-16c69c54-f2/);
+});
+
+test('answer whose question lacks the sha denies', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准 vzdump 搬遷 override:16c69c54:NOSHA'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('unreadable path@sha blocks', () => {
+  const home = tmp();
+  const repo = path.join(home, 'repo');
+  fs.mkdirSync(repo);
+  gitRepo(repo);
+  const r = run(HOOK_C, go('核准。docs/missing.md@abc1234 C-16c69c54-f2: 不適用：沒有搬遷'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_PLAN_REPO: repo, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /docs\/missing\.md@abc1234/);
+});
+
+test('readable path@sha is part of the plan text', () => {
+  const home = tmp();
+  const repo = path.join(home, 'repo');
+  fs.mkdirSync(repo);
+  const sha = gitRepo(repo);
+  const short = sha.slice(0, 7);
+  const r = run(HOOK_C, go(`核准。plan.md@${short}\nC-16c69c54-f2: 符合`), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_PLAN_REPO: repo, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  // fetched body contains vzdump, so the forbid hits even though the go says 符合
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /vzdump/);
+});
+
+test('open-decision close is a trigger', () => {
+  const home = tmp();
+  const r = run(HOOK_C, {
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command: 'node scripts/open-decision.js close --id d-abc 整機 vzdump 搬遷' },
+  }, {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('non-PM PreToolUse is silent', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准 vzdump 搬遷'), {
+    HOME: home, FLEET_ADDRESS: OTHER, PM_CONSTRAINTS_FILE: FIXTURE,
+  });
+  assert.strictEqual(r.status, 0);
+  assert.strictEqual(r.stdout, '');
+});
+
+test('scope match without a forbid hit: the hook fills the compliance line and audits it', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go(`核准搬遷用目錄打包。收據 ${TASK}`), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, undefined);
+  const filled = out.hookSpecificOutput.updatedInput.task;
+  assert.match(filled, /^核准搬遷用目錄打包。收據 /);
+  assert.match(filled, /\nC-16c69c54-f2: 符合\(hook 代填\)$/);
+  const audit = fs.readFileSync(path.join(home, '.autopilot/pm-intake-c/autofill.jsonl'), 'utf8').trim().split('\n');
+  assert.strictEqual(audit.length, 1);
+  assert.deepStrictEqual(JSON.parse(audit[0]).filled, ['C-16c69c54-f2']);
+  // the filled text now passes on its own (idempotent: a resend is silent)
+  const again = run(HOOK_C, go(filled), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  assert.strictEqual(again.stdout, '');
+});
+
+test('negative control: a forbid hit still blocks and is never filled in', () => {
+  const home = tmp();
+  const r = run(HOOK_C, go('核准搬遷用 vzdump 整機備份'), {
+    HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home),
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.strictEqual(out.hookSpecificOutput.updatedInput, undefined);
+  assert.strictEqual(fs.existsSync(path.join(home, '.autopilot/pm-intake-c/autofill.jsonl')), false);
+});
+
+test('a Bash close cannot be rewritten: it is denied with the missing lines listed', () => {
+  const home = tmp();
+  const bash = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'node scripts/open-decision.js close d-12345678 --note 搬遷用目錄打包' } };
+  const r = run(HOOK_C, bash, { HOME: home, FLEET_ADDRESS: PM, PM_CONSTRAINTS_FILE: FIXTURE, PM_ANSWER_LOOKUP_BIN: lookupStub(home) });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /C-16c69c54-f2: 符合\(hook 代填\)/);
+});

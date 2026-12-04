@@ -1,0 +1,163 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const WRITER = path.join(__dirname, 'handoff-write.js');
+const ID1 = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
+
+// Sandbox: handoff root, a fake `fleet` (FLEET_BIN), and a throwaway git repo as cwd. No real fleet is touched.
+function sandbox({ resume, operator = 'ok', sleep = 0 } = {}) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-write-'));
+  const resumeFile = path.join(d, 'resume.txt');
+  fs.writeFileSync(resumeFile, resume === undefined ? `IN_FLIGHT (2)\n  ${ID1} working x\n  01M8Q7AVS0DF2PRNWNXBK7J5H9 waiting y\nUNLANDED (0)\nNEEDS_REPLY (1)\n  msg-1 hi\n` : resume);
+  const stub = path.join(d, 'fleet');
+  fs.writeFileSync(stub, `#!/bin/sh
+[ "${sleep}" != "0" ] && sleep ${sleep}
+case "$*" in
+  *--check*) echo '{"last_operator":"${operator === 'ok' ? '請先做 P1。再來 P2。' : operator}"}' ;;
+  *) cat "${resumeFile}" ;;
+esac
+`, { mode: 0o755 });
+  const repo = path.join(d, 'repo');
+  fs.mkdirSync(repo);
+  const g = (...a) => spawnSync('git', a, { cwd: repo, stdio: 'ignore' });
+  g('init', '-q'); g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
+  fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');
+  const env = { ...process.env, AUTOPILOT_HANDOFF_ROOT: path.join(d, 'root'), FLEET_BIN: stub, AUTOPILOT_SCRUB_HOSTS: 'fakebox' };
+  const run = (extra = []) => spawnSync(process.execPath, [WRITER, '--seat', 'pm--claude', '--role', 'pm', '--cwd', repo, ...extra], { env, encoding: 'utf8' });
+  const seatDir = path.join(d, 'root', 'pm--claude');
+  const read = (res) => fs.readFileSync(path.join(seatDir, JSON.parse(res.stdout).file), 'utf8');
+  return { d, env, run, seatDir, read };
+}
+const fm = (text, key) => (new RegExp(`^${key}: (.*)$`, 'm').exec(text) || [])[1];
+
+test('writes a handoff with frontmatter, bounded arrays and git state', () => {
+  const sb = sandbox();
+  const r = sb.run(['--trigger', 'manual', '--session-id', 'S1']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = sb.read(r);
+  assert.strictEqual(fm(t, 'schema_version'), '1');
+  assert.strictEqual(fm(t, 'seat'), 'pm--claude');
+  assert.strictEqual(fm(t, 'seq'), '1');
+  assert.strictEqual(fm(t, 'model_note'), 'missing');
+  assert.strictEqual(fm(t, 'hub_truncated'), 'false');
+  assert.match(t, /"IN_FLIGHT":\{"total":2,"shown":2/);
+  assert.match(t, /"dirty_files":1/);
+  assert.match(t, /"last_operator":"請先做 P1。 再來 P2。"/);
+  assert.ok(Buffer.byteLength(t) < 12288);
+});
+
+test('a source that times out degrades to unavailable and the file is still written (bad way 1)', () => {
+  const sb = sandbox({ sleep: 3 });
+  const r = sb.run(['--trigger', 'manual', '--source-timeout-ms', '300']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = sb.read(r);
+  assert.match(t, /### fleet_resume \(status: unavailable\)/);
+  assert.match(t, /timeout 300ms/);
+  assert.match(t, /### git \(status: ok\)/);
+});
+
+test('hub_truncated is set when the resume output says 已截斷 (bad way 2)', () => {
+  const sb = sandbox({ resume: 'IN_FLIGHT (500)\n  01M8Q7AVS0DF2PRNWNXBK7J5H8 x\n（已截斷，只列前 500 筆）\n' });
+  const t = sb.read(sb.run(['--trigger', 'manual']));
+  assert.strictEqual(fm(t, 'hub_truncated'), 'true');
+  assert.match(t, /"IN_FLIGHT":\{"total":500,"shown":/);
+  const clean = sandbox();
+  assert.strictEqual(fm(clean.read(clean.run(['--trigger', 'manual'])), 'hub_truncated'), 'false');
+});
+
+test('in_flight is capped at 20 rows but the total is kept', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => `  row${i} x`).join('\n');
+  const sb = sandbox({ resume: `IN_FLIGHT (30)\n${rows}\n` });
+  const t = sb.read(sb.run(['--trigger', 'manual']));
+  assert.match(t, /"IN_FLIGHT":\{"total":30,"shown":20/);
+});
+
+test('precompact carries the previous model section and makes no new one (bad way 3)', () => {
+  const sb = sandbox();
+  const note = path.join(sb.d, 'note.md');
+  fs.writeFileSync(note, '意圖：交接 P1\n下一步：P2\n');
+  const first = sb.run(['--trigger', 'stop', '--model-note-file', note]);
+  const t1 = sb.read(first);
+  assert.strictEqual(fm(t1, 'model_note'), 'present');
+  const second = sb.run(['--trigger', 'precompact']);
+  assert.strictEqual(second.status, 0, second.stderr);
+  const t2 = sb.read(second);
+  assert.strictEqual(fm(t2, 'model_note'), 'carried');
+  assert.strictEqual(fm(t2, 'carried_from'), '1');
+  assert.strictEqual(t2.split('## 模型段\n')[1].trim(), '意圖：交接 P1\n下一步：P2');
+  assert.strictEqual(t2.split('## 模型段').length, 2);
+  // a seat that never had a note: precompact marks it missing, and writes no model section
+  const bare = sandbox();
+  const t3 = bare.read(bare.run(['--trigger', 'precompact']));
+  assert.strictEqual(fm(t3, 'model_note'), 'missing');
+  assert.ok(!t3.includes('## 模型段'));
+});
+
+test('scrub rejects with the position, writes nothing, and does not mask (bad way 5)', () => {
+  const sb = sandbox({ operator: '連到 fakebox 失敗' });
+  const r = sb.run(['--trigger', 'manual']);
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /last_operator:1:\d+ hostname "fakebox"/);
+  assert.strictEqual(fs.existsSync(path.join(sb.seatDir, 'LATEST')), false);
+
+  const sb2 = sandbox();
+  const note = path.join(sb2.d, 'n.md');
+  fs.writeFileSync(note, '第一行\n見 $HOME/x 與 <private-ip>\n');
+  const r2 = sb2.run(['--trigger', 'manual', '--model-note-file', note]);
+  assert.strictEqual(r2.status, 2);
+  assert.match(r2.stderr, /model_note:2:\d+ home_path "\/home\/bob"/);
+  assert.match(r2.stderr, /model_note:2:\d+ ipv4 "192\.168\.0\.5"/);
+});
+
+test('normal paths and version numbers in a model note pass untouched (bad way 5)', () => {
+  const sb = sandbox();
+  const note = path.join(sb.d, 'n.md');
+  const body = '看 ~/.local/state/autopilot 與 settings.local.json，版本 10.2.1 / 3.0.0-alpha.7';
+  fs.writeFileSync(note, body);
+  const r = sb.run(['--trigger', 'manual', '--model-note-file', note]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(sb.read(r).includes(body));
+});
+
+test('expected_prev_seq and event_id pass through the CLI', () => {
+  const sb = sandbox();
+  assert.strictEqual(sb.run(['--trigger', 'manual', '--expected-prev-seq', '0', '--event-id', 'E1']).status, 0);
+  const dup = sb.run(['--trigger', 'manual', '--expected-prev-seq', '0', '--event-id', 'E1']);
+  assert.strictEqual(dup.status, 0);
+  assert.strictEqual(JSON.parse(dup.stdout).duplicate, true);
+  const stale = sb.run(['--trigger', 'manual', '--expected-prev-seq', '0', '--event-id', 'E2']);
+  assert.strictEqual(stale.status, 1);
+  assert.match(stale.stdout, /stale_prev_seq/);
+});
+
+test('bad seat name is a usage error', () => {
+  const r = spawnSync(process.execPath, [WRITER, '--seat', '../x', '--role', 'pm', '--trigger', 'manual'], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 3);
+});
+
+test('worker profile degrades when fleet is missing and still writes', () => {
+  const sb = sandbox();
+  const env = { ...sb.env, FLEET_BIN: path.join(sb.d, 'no-such-fleet') };
+  const r = spawnSync(process.execPath, [WRITER, '--seat', 'lane--claude', '--role', 'worker', '--trigger', 'seat-close', '--cwd', path.join(sb.d, 'repo')], { env, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = fs.readFileSync(path.join(sb.d, 'root', 'lane--claude', JSON.parse(r.stdout).file), 'utf8');
+  assert.match(t, /### tasks \(status: unavailable\)/);
+  assert.match(t, /### git \(status: ok\)/);
+});
+
+test('worker profile reads the real fleet tasks shape (task_id/state), open ones only', () => {
+  const sb = sandbox();
+  const stub = path.join(sb.d, 'fleet-tasks');
+  const rows = [{ task_id: ID1, state: 'running', title: 'open one', assignee: 'lane--claude' }, { task_id: '01M8Q7AVS0DF2PRNWNXBK7J5H9', state: 'done', title: 'closed', assignee: 'lane--claude' }];
+  fs.writeFileSync(stub, `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify(rows)}\nEOF\n`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [WRITER, '--seat', 'lane--claude', '--role', 'worker', '--trigger', 'manual', '--cwd', path.join(sb.d, 'repo')], { env: { ...sb.env, FLEET_BIN: stub }, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = fs.readFileSync(path.join(sb.d, 'root', 'lane--claude', JSON.parse(r.stdout).file), 'utf8');
+  assert.match(t, /### tasks \(status: ok\)/);
+  assert.ok(t.includes(ID1) && !t.includes('01M8Q7AVS0DF2PRNWNXBK7J5H9'), t);
+});

@@ -31,9 +31,12 @@ function familyOf(model) {
   if (/(gpt|codex|o1|o3|o4)/.test(value)) return 'openai';
   if (/(claude|opus|sonnet|haiku)/.test(value)) return 'anthropic';
   if (/(qwen|qwq)/.test(value)) return 'alibaba';
+  if (/deepseek/.test(value)) return 'deepseek';
+  if (/longcat/.test(value)) return 'meituan';
+  if (/beam/.test(value)) return 'reflection';
+  if (/(minimax|abab)/.test(value)) return 'minimax';
   if (/(gemini|flash|bison)/.test(value)) return 'google';
   if (/(grok|composer)/.test(value)) return 'xai';
-  if (/(minimax|abab)/.test(value)) return 'minimax';
   if (/(glm|zhipu)/.test(value)) return 'zhipu';
   if (/(kimi|moonshot)/.test(value)) return 'moonshot';
   return 'unknown';
@@ -44,7 +47,8 @@ function resolveConfiguredRunner(runner, model) {
   const family = familyOf(model);
   if (family === 'openai') return 'codex';
   if (family === 'xai') return 'grok';
-  if (family === 'alibaba') return 'qoderclicn';
+  // alibaba (Qwen/QwQ) has no default cloud CLI runner after qoderclicn retirement;
+  // fall through to 'agy' just like anthropic/deepseek/minimax/zhipu/moonshot.
   return 'agy';
 }
 
@@ -126,8 +130,8 @@ function reviewerFallbacks(resolved, primaryTuple, now, ttlSeconds) {
     const endpoint = candidate.endpoint === undefined ? null : candidate.endpoint;
     const complete = typeof model === 'string'
       && model.length > 0
-      && /^(?:codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn)$/.test(runner)
-      && /^(?:low|medium|high|xhigh|max)$/.test(effort)
+      && /^(?:codex|agy|grok|cc-shim|anthropic-compatible|claude-native|kimi|cursor)$/.test(runner)
+      && /^(?:default|low|medium|high|xhigh|max)$/.test(effort)
       && (endpoint === null
         || (typeof endpoint === 'string' && /^[A-Za-z0-9_]+$/.test(endpoint)));
     const boundTuple = providerTuple(
@@ -158,8 +162,10 @@ function buildSelectedRoster(
   now,
   ttlSeconds = DEFAULT_RECEIPT_TTL_SECONDS,
 ) {
-  const seats = [
-    {
+  const seats = [];
+  // Review-only admission projects the implementer seat out (implementer_present === false).
+  if (resolved.implementer_present !== false) {
+    seats.push({
       seat_id: 'implementer',
       required: true,
       family: resolved.implementer_family || familyOf(resolved.implementer_engine),
@@ -172,7 +178,9 @@ function buildSelectedRoster(
       ),
       observations: {},
       fallbacks: [],
-    },
+    });
+  }
+  seats.push(
     {
       seat_id: 'reviewer',
       required: true,
@@ -187,7 +195,7 @@ function buildSelectedRoster(
       observations: {},
       fallbacks: [],
     },
-  ];
+  );
   if (resolved.verification_author_present) {
     seats.push({
       seat_id: 'verification_author',

@@ -2,14 +2,17 @@
 . "$(dirname "$0")/lib.sh"
 
 cat > "$TEST_TMP/review-loop-config.md" <<'CFG'
+- override: reviewer | until 2099-01-01 | test fixture seat
 - reviewer_engine: MiniMax-M3
 - reviewer_effort: high
 - reviewer_runner: cc-shim
 - reviewer_endpoint: minimax
 - reviewer_limitation: minimax-false-central-claim-5-of-6
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: grok-4.5
 - implementer_effort: high
 - implementer_runner: grok
+- override: qc_panel | until 2099-01-01 | test fixture seat
 - qc_panel: gpt-5.5
 - qc_panel_runners: codex
 - qc_panel_efforts: xhigh
@@ -238,7 +241,7 @@ const primary = tuple('reviewer', 'grok', 'grok-4.5', 'high');
 const sameFamily = tuple('reviewer', 'grok', 'grok-4.5-fast', 'high');
 const unqualified = tuple('reviewer', 'kimi', 'kimi-code/k3', 'high');
 const eligible = tuple('reviewer', 'cc-shim', 'MiniMax-M3', 'high', 'minimax');
-const laterEligible = tuple('reviewer', 'qoderclicn', 'Qwen3.8-Max-Preview', 'max');
+const laterEligible = tuple('reviewer', 'cc-shim', 'Qwen3.8-Max-Preview', 'max');
 const blockedPrimary = {
   ...ready(primary),
   live: observation(primary, 'live', 'blocked', { reason: 'quota_exhausted' }),
@@ -327,7 +330,7 @@ const configuredRoster = buildSelectedRoster({
   fallback_ladder: [
     {
       engine: 'Qwen3.8-Max-Preview',
-      runner: 'qoderclicn',
+      runner: 'cc-shim',
       family: 'alibaba',
       effort: 'max',
       model: null,
@@ -558,7 +561,8 @@ assert.strictEqual(success.response_text.toString('utf8'), 'OK\n');
 assert.strictEqual(classifyLiveProbeResult(selected, success), 'success');
 assert.strictEqual(
   fs.readFileSync(path.join(tmp, 'fake-prompt'), 'utf8'),
-  'Respond only with OK.',
+  // RED at 28f9ce827b90ac2b6c9f11898989b06ce6e1db73: expected 'Respond only with OK.'
+  'This is the autopilot dispatcher\'s provider readiness probe: it only checks that this provider answers. Reply with the single word OK and nothing else.',
 );
 const args = fs.readFileSync(path.join(tmp, 'fake-args'), 'utf8');
 assert(args.includes('--endpoint\nminimax\n'));
@@ -620,12 +624,27 @@ assert_contains "$ADAPTER_OUT" "adapter_outcomes_distinct=true" \
 
 # D4 strict /l5 trust root: exact frozen policy, canonical roster projection,
 # fresh host-owned closures, and the complete pre-dispatch negative matrix.
-STRICT_BOOTSTRAP_OUT="$(node - "$REPO_ROOT" <<'NODE'
+#
+# RED at 4360c58b: 5 FAIL — strict /l5 provider policy bootstrap is available;
+# strict /l5 policy is the exact frozen six-claim contract; strict /l5 accepts a
+# fresh host-owned exact-roster readiness bundle; strict /l5 negative matrix
+# rejects before workflow dispatch; v2.36.8: l4 roster profile derives, issues
+# and consumes an l4 bundle; l5/l6 invariants pinned by isolated controls
+unset REVIEW_LOOP_CONFIG_OVERRIDE AUTOPILOT_QUALIFICATION_OVERRIDE
+write_d4_strict_roster_fixture
+export REVIEW_LOOP_CONFIG_OVERRIDE="$HERMETIC_REVIEW_LOOP_CFG"
+export ENGINE_SCORECARD_DIR="$HERMETIC_SCORECARD_DIR"
+mkdir -p "$TEST_TMP/empty-scorecard-negative"
+STRICT_BOOTSTRAP_OUT="$(node - "$REPO_ROOT" "$HERMETIC_REVIEW_LOOP_CFG" "$HERMETIC_SCORECARD_DIR" "$TEST_TMP/empty-scorecard-negative" <<'NODE'
 'use strict';
 const assert = require('assert');
 const path = require('path');
 const root = process.argv[2];
+const fixtureCfg = process.argv[3];
+const fixtureScorecard = process.argv[4];
+const emptyScorecard = process.argv[5];
 const {
+  LEVEL_ROSTER_PROFILE,
   STRICT_L5_CLAIM_IDS,
   STRICT_L5_PROVIDER_POLICY,
   STRICT_L5_PROVIDER_POLICY_DIGEST,
@@ -650,12 +669,25 @@ const {
 
 const NOW = '2026-08-04T08:00:00.000Z';
 const clone = (value) => JSON.parse(JSON.stringify(value));
+const fixtureEnv = (scorecardDir) => ({
+  ...process.env,
+  REVIEW_LOOP_CONFIG_OVERRIDE: fixtureCfg,
+  ENGINE_SCORECARD_DIR: scorecardDir,
+});
 const resolvedResult = resolveReviewLoopJson(['--check-scorecard'], {
   cwd: root,
-  env: process.env,
+  env: fixtureEnv(fixtureScorecard),
 });
 assert.strictEqual(resolvedResult.status, 0);
 assert.strictEqual(resolvedResult.error, null);
+const emptyResolved = resolveReviewLoopJson(['--check-scorecard'], {
+  cwd: root,
+  env: fixtureEnv(emptyScorecard),
+});
+assert.strictEqual(emptyResolved.status, 0);
+assert.strictEqual(emptyResolved.error, null);
+assert.strictEqual(emptyResolved.result.reviewer_engine, 'MiniMax-M3');
+assert.strictEqual(emptyResolved.result.implementer_engine, 'grok-4.7');
 const resolved = resolvedResult.result;
 
 const readyObservation = (tuple, axis, now, ttl) => ({
@@ -742,6 +774,224 @@ assert.strictEqual(consumed.status, 'ready');
 assert.strictEqual(consumed.strict_level, 'l5');
 assert.strictEqual(consumed.policy_digest, STRICT_L5_PROVIDER_POLICY_DIGEST);
 assert.deepStrictEqual(consumed.claim_ids, STRICT_L5_CLAIM_IDS);
+const emptyBootstrap = createStrictL5ProviderBootstrap({ cwd: root }, {
+  resolvedRoster: clone(emptyResolved.result),
+  collectReadiness: readyCollector,
+  now: () => NOW,
+});
+const emptyBundle = emptyBootstrap.providerReadinessAuthority({ roster: emptyBootstrap.roster });
+const emptyConsumed = consumeStrictL5ProviderReadiness(
+  emptyBootstrap.providerReadinessAuthority,
+  emptyBundle,
+  { roster: emptyBootstrap.roster, now: NOW },
+);
+assert.strictEqual(emptyConsumed.status, 'ready');
+console.log('hermetic_empty_scorecard=true');
+
+// L6 twin: the same strict provider-readiness bootstrap must compile for l6,
+// and every receipt/claim field carries the actual level instead of the l5
+// literal (BACKLOG "L6 managed campaigns can never satisfy
+// reviewer_qualification", 2026-08-30).
+const l6Bootstrap = createStrictL5ProviderBootstrap({ cwd: root, level: 'l6' }, {
+  resolvedRoster: clone(resolved),
+  collectReadiness: readyCollector,
+  now: () => NOW,
+});
+assert.strictEqual(l6Bootstrap.strict_level, 'l6');
+const l6Bundle = l6Bootstrap.providerReadinessAuthority({ roster: l6Bootstrap.roster });
+assert.strictEqual(l6Bundle.strict_level, 'l6');
+const l6Consumed = consumeStrictL5ProviderReadiness(
+  l6Bootstrap.providerReadinessAuthority,
+  l6Bundle,
+  { roster: l6Bootstrap.roster, now: NOW },
+);
+assert.strictEqual(l6Consumed.status, 'ready');
+assert.strictEqual(l6Consumed.strict_level, 'l6');
+assert.strictEqual(l6Consumed.policy_digest, STRICT_L5_PROVIDER_POLICY_DIGEST);
+assert.deepStrictEqual(l6Consumed.claim_ids, STRICT_L5_CLAIM_IDS);
+// An l5-issued bundle must never be consumable through an l6 authority (and
+// vice versa) — the level is now part of the coherence check, not decor.
+assert.throws(
+  () => consumeStrictL5ProviderReadiness(
+    l6Bootstrap.providerReadinessAuthority,
+    bundle,
+    { roster: l6Bootstrap.roster, now: NOW },
+  ),
+  (error) => error && error.code === 'strict_l5_provider_serialized_replay',
+);
+assert.throws(
+  () => createStrictL5ProviderBootstrap({ cwd: root, level: 'l7' }, {
+    resolvedRoster: clone(resolved),
+    collectReadiness: readyCollector,
+    now: () => NOW,
+  }),
+  (error) => error && error.code === 'strict_l5_provider_bootstrap_invalid',
+);
+
+// ---- v2.36.8: per-level roster profile (plan 2026-09-07 P1/P3) ------------------------
+// l4: implementer + reviewer required, VA seat and QC panel optional; l5/l6 unchanged.
+assert.deepStrictEqual(LEVEL_ROSTER_PROFILE, {
+  l4: { verification_author: 'optional', qc_panel: 'optional' },
+  l5: { verification_author: 'required', qc_panel: 'required' },
+  l6: { verification_author: 'required', qc_panel: 'required' },
+});
+assert(Object.isFrozen(LEVEL_ROSTER_PROFILE) && Object.isFrozen(LEVEL_ROSTER_PROFILE.l4));
+const l4Roster = {
+  ...clone(resolved),
+  verification_author_present: false,
+  verification_author_engine: '',
+  verification_author_runner: '',
+  verification_author_effort: '',
+  verification_author_endpoint: '',
+  verification_author_family: 'unknown',
+  qc_panel_seats: [],
+  qc_panel_seats_complete: false,
+};
+// P1 done-when: the l4 derivation lists exactly the implementer and reviewer seats.
+const l4Policy = deriveStrictL5InvocationPolicy(l4Roster, 'l4');
+assert.deepStrictEqual(
+  l4Policy.invocation_policy.map((entry) => entry.seat_id),
+  ['implementer', 'reviewer'],
+);
+assert.strictEqual(l4Policy.policy_digest, STRICT_L5_PROVIDER_POLICY_DIGEST);
+assert.deepStrictEqual(l4Policy.claim_ids, STRICT_L5_CLAIM_IDS);
+// A subset roster is not byte-canonical, so policy_override is recorded (advisory, never a
+// gate); both seats here are certified so uncertified_seats is empty.
+assert.strictEqual(l4Policy.policy_override.reason, 'advisory_default');
+assert.deepStrictEqual(l4Policy.policy_override.uncertified_seats, []);
+// The default level stays l5: the same roster without a level still fails the VA rule.
+assert.throws(
+  () => deriveStrictL5InvocationPolicy(l4Roster),
+  (error) => error && error.code === 'strict_l5_provider_roster_incomplete',
+);
+// KR2b: every uncertified seat is listed by seat_id + tuple.
+const l4Drifted = deriveStrictL5InvocationPolicy(
+  { ...l4Roster, reviewer_engine: 'unknown-reviewer-model' },
+  'l4',
+);
+assert.strictEqual(l4Drifted.policy_override.reason, 'advisory_default');
+assert.deepStrictEqual(
+  l4Drifted.policy_override.uncertified_seats.map((entry) => [entry.seat_id, entry.tuple.model]),
+  [['reviewer', 'unknown-reviewer-model']],
+);
+assert.strictEqual(
+  l4Drifted.invocation_policy.find((entry) => entry.seat_id === 'reviewer').claim_id,
+  null,
+);
+// Optional means "included when present": a full roster under l4 keeps all six seats.
+assert.deepStrictEqual(
+  deriveStrictL5InvocationPolicy(clone(resolved), 'l4').invocation_policy.map((e) => e.tuple.role),
+  ['implementer', 'qc', 'qc', 'qc', 'reviewer', 'verification_author'],
+);
+
+// The l4 bootstrap issues and consumes a real bundle stamped l4. The roster keeps the
+// operator's QC panel NAMES (the WIZHALL shape: names configured, seats unresolved) —
+// the bootstrap projects the skipped optional seats out of the collector input so the
+// live roster cannot drift from the derived policy.
+const l4Bootstrap = createStrictL5ProviderBootstrap({ cwd: root, level: 'l4' }, {
+  resolvedRoster: { ...l4Roster, qc_panel: ['gpt-6.1-sol', 'GLM-5.3', 'MiniMax-M3'] },
+  collectReadiness: readyCollector,
+  now: () => NOW,
+});
+assert.strictEqual(l4Bootstrap.strict_level, 'l4');
+assert.deepStrictEqual(l4Bootstrap.roster_profile, {
+  level: 'l4',
+  omitted_seats: ['verification_author', 'qc_panel'],
+});
+assert.deepStrictEqual(l4Bootstrap.roster.qc_panel, []);
+assert.strictEqual(l4Bootstrap.roster.verification_author_present, false);
+const l4Bundle = l4Bootstrap.providerReadinessAuthority({ roster: l4Bootstrap.roster });
+assert.strictEqual(l4Bundle.strict_level, 'l4');
+assert.deepStrictEqual(l4Bundle.roster.map((seat) => seat.seat_id), ['implementer', 'reviewer']);
+// The engine hands the authority its OWN resolved roster (names still present): same digest.
+const l4BundleAgain = l4Bootstrap.providerReadinessAuthority({
+  roster: { ...l4Roster, qc_panel: ['gpt-6.1-sol', 'GLM-5.3', 'MiniMax-M3'] },
+});
+assert.strictEqual(l4BundleAgain, l4Bundle);
+const l4Consumed = consumeStrictL5ProviderReadiness(
+  l4Bootstrap.providerReadinessAuthority,
+  l4Bundle,
+  { roster: l4Roster, now: NOW },
+);
+assert.strictEqual(l4Consumed.status, 'ready');
+assert.strictEqual(l4Consumed.strict_level, 'l4');
+assert.strictEqual(l4Consumed.selections.length, 2);
+assert.strictEqual(l4Consumed.policy_digest, STRICT_L5_PROVIDER_POLICY_DIGEST);
+// A full roster under l4 omits nothing (l5/l6 never omit by construction).
+assert.deepStrictEqual(
+  createStrictL5ProviderBootstrap({ cwd: root, level: 'l4' }, {
+    resolvedRoster: clone(resolved), collectReadiness: readyCollector, now: () => NOW,
+  }).roster_profile.omitted_seats,
+  [],
+);
+assert.deepStrictEqual(bootstrap.roster_profile, { level: 'l5', omitted_seats: [] });
+assert.deepStrictEqual(l6Bootstrap.roster_profile, { level: 'l6', omitted_seats: [] });
+// Level coherence: an l4-issued bundle is foreign to an l5 authority (and vice versa) —
+// the issued-bundle identity check fires before the level comparison, so the observable
+// code is serialized_replay, exactly as for the l5↔l6 pair above.
+assert.throws(
+  () => consumeStrictL5ProviderReadiness(
+    bootstrap.providerReadinessAuthority,
+    l4Bundle,
+    { roster: bootstrap.roster, now: NOW },
+  ),
+  (error) => error && error.code === 'strict_l5_provider_serialized_replay',
+);
+assert.throws(
+  () => consumeStrictL5ProviderReadiness(
+    l4Bootstrap.providerReadinessAuthority,
+    bundle,
+    { roster: l4Roster, now: NOW },
+  ),
+  (error) => error && error.code === 'strict_l5_provider_serialized_replay',
+);
+// An l5-shaped roster consumed through the l4 authority drifts (different derived digest).
+assert.throws(
+  () => consumeStrictL5ProviderReadiness(
+    l4Bootstrap.providerReadinessAuthority,
+    l4Bundle,
+    { roster: clone(resolved), now: NOW },
+  ),
+  (error) => error && error.code === 'strict_l5_provider_roster_drift',
+);
+
+// KR3 — three ISOLATED negative controls per strict level, each varying one thing:
+// (i) VA missing, QC complete; (ii) VA present, QC panel empty; (iii) VA present, seats
+// present but qc_panel_seats_complete:false. Removing VA and QC together would prove
+// nothing about the QC invariant (the VA check fires first).
+for (const level of ['l5', 'l6']) {
+  const expectIncomplete = (roster, needle, label) => {
+    assert.throws(
+      () => createStrictL5ProviderBootstrap({ cwd: root, level }, {
+        resolvedRoster: roster, collectReadiness: readyCollector, now: () => NOW,
+      }),
+      (error) => error && error.code === 'strict_l5_provider_roster_incomplete'
+        && error.message.includes(needle),
+      `${level} ${label}`,
+    );
+  };
+  expectIncomplete(
+    { ...clone(resolved), verification_author_present: false },
+    'verification_author_present: true',
+    '(i) VA missing', // RED at base fe225ff5: message was "strict /l5 requires the verification-author seat"
+  );
+  expectIncomplete(
+    { ...clone(resolved), verification_author_present: false },
+    '.claude/review-loop-config.md',
+    '(i) VA missing names config path',
+  );
+  expectIncomplete(
+    { ...clone(resolved), qc_panel_seats: [], qc_panel_seats_complete: false },
+    'exact QC roster is incomplete',
+    '(ii) QC panel empty',
+  );
+  expectIncomplete(
+    { ...clone(resolved), qc_panel_seats_complete: false },
+    'exact QC roster is incomplete',
+    '(iii) QC flag false',
+  );
+}
+console.log('strict_l4_profile=true');
 assert.strictEqual(consumed.selections.length, 6);
 assert.strictEqual(bundle.observation_digest, bundle.receipt.observation_digest);
 
@@ -789,12 +1039,39 @@ rejectsBeforeDispatch(
   'strict_l5_provider_claim_substitution',
 );
 
+// Advisory semantics (2026-08-16 retirement plan P4): a non-canonical roster
+// derives — it does not reject. The uncertified seat carries claim_id null and
+// the derivation reports policy_override with the advisory_default reason.
+const baseDerived = deriveStrictL5InvocationPolicy(resolved);
+const baseUncertified = baseDerived.policy_override ? baseDerived.policy_override.uncertified_seats.length : 0;
 const unknownTuple = clone(resolved);
 unknownTuple.reviewer_engine = 'unknown-reviewer-model';
-rejectsBeforeDispatch(
-  () => deriveStrictL5InvocationPolicy(unknownTuple),
-  'strict_l5_provider_unknown_tuple',
+const advisoryDerived = deriveStrictL5InvocationPolicy(unknownTuple);
+assert.ok(advisoryDerived.policy_override, 'advisory derivation must report policy_override');
+assert.equal(advisoryDerived.policy_override.reason, 'advisory_default');
+assert.equal(advisoryDerived.policy_override.uncertified_seats.length, baseUncertified + 1);
+assert.ok(
+  advisoryDerived.policy_override.uncertified_seats.some((seat) => seat.tuple.model === 'unknown-reviewer-model'),
+  'uncertified seats must include the unknown-reviewer-model seat',
 );
+assert.ok(
+  advisoryDerived.invocation_policy.some((seat) => seat.claim_id === null),
+  'uncertified seat must carry claim_id null, never a borrowed claim',
+);
+
+// An operator-configured reason is preserved verbatim in place of advisory_default.
+const explicitOverride = clone(unknownTuple);
+explicitOverride.strict_l5_policy_override = 'qualifying replacement reviewer';
+assert.equal(
+  deriveStrictL5InvocationPolicy(explicitOverride).policy_override.reason,
+  'qualifying replacement reviewer',
+);
+
+// A byte-canonical roster still derives exactly what the baseline derives: no
+// additional override beyond whatever the live roster's certification state
+// already yields (baseDerived above), independent of the live roster's
+// uncertified-seat count.
+assert.deepStrictEqual(deriveStrictL5InvocationPolicy(clone(resolved)).policy_override, baseDerived.policy_override);
 const duplicateTuple = clone(resolved);
 duplicateTuple.qc_panel_seats[1] = clone(duplicateTuple.qc_panel_seats[0]);
 rejectsBeforeDispatch(
@@ -820,11 +1097,14 @@ rejectsBeforeDispatch(
   () => deriveStrictL5InvocationPolicy(incomplete),
   'strict_l5_provider_tuple_unresolved',
 );
+// Post-bootstrap roster substitution is a pipeline-consistency violation, not a
+// canonical-policy question: it stays a hard block (roster_drift), because the
+// requested roster no longer digest-matches the roster this authority derived.
 const rosterDrift = clone(bootstrap.roster);
 rosterDrift.qc_panel_seats[0].model = 'drifted-qc';
 rejectsBeforeDispatch(
   () => bootstrap.providerReadinessAuthority({ roster: rosterDrift }),
-  'strict_l5_provider_unknown_tuple',
+  'strict_l5_provider_roster_drift',
 );
 rejectsBeforeDispatch(
   () => consumeStrictL5ProviderReadiness(
@@ -887,6 +1167,37 @@ rejectsBeforeDispatch(
   ),
   'strict_l5_provider_not_ready',
 );
+// not_ready names the failing seat and its reason; no endpoint/secret leaks.
+// RED at 53ddc02f: AssertionError: diagnostics cover every seat; FAIL ... 'not_ready_diagnostics=true' not found in output (32 passed, 5 failed)
+{
+  let caught = null;
+  try {
+    consumeStrictL5ProviderReadiness(
+      missingQualification.providerReadinessAuthority,
+      missingQualificationBundle,
+      { roster: missingQualification.roster, now: NOW },
+    );
+  } catch (error) { caught = error; }
+  assert.ok(caught && caught.code === 'strict_l5_provider_not_ready');
+  assert.strictEqual(caught.message, 'strict /l5 provider readiness is not usable now');
+  assert.ok(Array.isArray(caught.diagnostics) && caught.diagnostics.length >= 4,
+    'diagnostics cover every seat');
+  const failing = caught.diagnostics.filter((seat) => seat.status !== 'usable');
+  assert.strictEqual(failing.length, 1, 'exactly one failing seat is named');
+  const failedSeat = failing[0];
+  assert.strictEqual(failedSeat.seat_id, missingQualificationBundle.roster[0].seat_id);
+  assert.ok(failedSeat.runner && failedSeat.model && failedSeat.role);
+  assert.ok(failedSeat.reasons.some((r) => r.reason === 'missing_qualification_observation'),
+    'reason code names the missing qualification');
+  const serialized = JSON.stringify(caught.diagnostics);
+  for (const seat of missingQualificationBundle.roster) {
+    if (seat.tuple && seat.tuple.endpoint) {
+      assert.ok(!serialized.includes(String(seat.tuple.endpoint)), 'no endpoint in diagnostics');
+    }
+  }
+  assert.ok(!/sk-|https?:|api[_-]?key/i.test(serialized), 'no secret-shaped content');
+  console.log('not_ready_diagnostics=true');
+}
 
 assert.strictEqual(dispatcherCalls, 0);
 console.log('strict_policy_exact=true');
@@ -899,7 +1210,76 @@ assert_contains "$STRICT_BOOTSTRAP_OUT" "strict_policy_exact=true" \
   "strict /l5 policy is the exact frozen six-claim contract"
 assert_contains "$STRICT_BOOTSTRAP_OUT" "strict_positive_ready=true" \
   "strict /l5 accepts a fresh host-owned exact-roster readiness bundle"
+assert_contains "$STRICT_BOOTSTRAP_OUT" "not_ready_diagnostics=true" \
+  "strict_l5_provider_not_ready carries sanitized per-seat diagnostics"
 assert_contains "$STRICT_BOOTSTRAP_OUT" "strict_negative_matrix_zero_dispatch=true" \
   "strict /l5 negative matrix rejects before workflow dispatch"
+assert_contains "$STRICT_BOOTSTRAP_OUT" "strict_l4_profile=true" \
+  "v2.36.8: l4 roster profile derives, issues and consumes an l4 bundle; l5/l6 invariants pinned by isolated controls"
+assert_contains "$STRICT_BOOTSTRAP_OUT" "hermetic_empty_scorecard=true" \
+  "negative control: empty ENGINE_SCORECARD_DIR still compiles the fixture roster"
+
+# v2.36.7: an enforce-mode intake with NO compiled readiness authority is refused by name,
+# with the level and the two legal remedies (shadow, or a level that compiles the bootstrap) — never a waiver, never a hint to
+# hand-build an authority.
+L4_OUT="$(node - "$REPO_ROOT" <<'NODE'
+const path = require('path');
+const { consumeEnforcedProviderReadiness } = require(path.join(process.argv[2], 'src', 'engine', 'campaign-intake'));
+// level is THREADED by the caller, never read from process.env inside the module.
+try {
+  consumeEnforcedProviderReadiness({ adapters: {}, contract: {}, inspection: {}, roster: {}, now: '2026-09-06T00:00:00.000Z', level: 'l3' });
+  console.log('no-throw');
+} catch (error) {
+  console.log(`code=${error.code}`);
+  console.log(`message=${error.message}`);
+}
+// second cause branch: an adapter that returns an incomplete bundle
+try {
+  consumeEnforcedProviderReadiness({ adapters: { providerReadiness: () => ({}) }, contract: {}, inspection: {}, roster: {}, now: '2026-09-06T00:00:00.000Z', level: 'l5' });
+  console.log('no-throw-2');
+} catch (error) {
+  console.log(`message2=${error.message}`);
+}
+NODE
+)"
+assert_contains "$L4_OUT" "message2=enforced campaign intake requires host-owned readiness evidence — the host readiness authority returned an incomplete bundle" "incomplete bundle names its own cause"
+assert_contains "$L4_OUT" "code=provider_readiness_authority_missing" "l4 enforce intake without authority keeps the rejection code"
+assert_contains "$L4_OUT" "AUTOPILOT_LEVEL=l3; only l4/l5/l6 build the strict host bootstrap" "refusal names the level and the cause (l4 compiles the bootstrap since v2.36.8)"
+assert_contains "$L4_OUT" "enforcement_mode to shadow, or run it under /l4, /l5 or /l6" "refusal names the two legal remedies"
+assert_contains "$L4_OUT" "Do not construct a readiness authority by hand" "refusal forbids a hand-built authority"
+
+# RED at base fe225ff5: message was "strict /l5 requires the verification-author seat"
+VA_MSG_OUT="$(node - "$REPO_ROOT" <<'NODE'
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const root = process.argv[2];
+const { createStrictL5ProviderBootstrap } = require(path.join(root, 'src', 'readiness', 'provider-bootstrap'));
+const roster = {
+  implementer_runner: 'codex', implementer_engine: 'gpt-5.5', implementer_effort: 'high',
+  implementer_endpoint: null, implementer_family: 'openai',
+  reviewer_runner: 'codex', reviewer_engine: 'gpt-5.5', reviewer_effort: 'xhigh',
+  reviewer_endpoint: null, reviewer_family: 'openai',
+  verification_author_present: false,
+  qc_panel_seats_complete: true,
+  qc_panel_seats: [{
+    runner: 'codex', model: 'gpt-5.5', effort: 'xhigh', endpoint: null, family: 'openai', role: 'qc',
+  }],
+};
+assert.throws(
+  () => createStrictL5ProviderBootstrap({ cwd: root, level: 'l5' }, {
+    resolvedRoster: roster,
+    collectReadiness: () => ({ receipt: {}, roster: [], policy: {} }),
+    now: () => '2026-08-04T08:00:00.000Z',
+  }),
+  (error) => error && error.code === 'strict_l5_provider_roster_incomplete'
+    && error.message.includes('verification_author_present: true')
+    && error.message.includes('.claude/review-loop-config.md'),
+);
+console.log('va_remedy=true');
+NODE
+)"
+assert_contains "$VA_MSG_OUT" "va_remedy=true" \
+  "VA refusal names verification_author_present: true and review-loop-config.md"
 
 finalize_test

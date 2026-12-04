@@ -4,6 +4,9 @@
 # engine and parses a VERDICT, so a disjoint-family qc panel can include a vendor
 # (e.g. Gemini-via-agy) that is unreliable as an implementer but fine as a reviewer.
 # For AUTHORING tasks, use sibling dispatch-author.sh (unwrapped raw-prompt dispatch).
+# With no named runner/model, pace-select chooses a qualified cross-family seat by
+# quota. Named seats stay pinned and warn above the ceiling. pace_unknown retains
+# the existing required-seat preconditions (or configured retreat chain).
 #
 # Why a script: the agy/Gemini read path has two non-obvious rails that MUST NOT be
 # skipped — (1) the diff goes in the PROMPT as text (agy -p ignores cwd; asking it to
@@ -30,20 +33,42 @@
 # (union-on-verified-critical) stays at depth 0; this only obtains ONE panelist's verdict.
 #
 # USAGE:
-#   scripts/dispatch-review.sh --runner codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi --model <name> --diff-file <file>
+#   scripts/dispatch-review.sh --runner codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode --model <name> --diff-file <file>
+#       [--head-sha <hex>]      # optional caller-declared 40 or 64 lowercase hex; echoed, not verified
 #       [--spec-file <file>]    # trusted dispatcher-authored task spec (baseline)
 #       [--pack-file <file>]    # trusted methodology pack prepended inside the nonce protocol (additive; absent = byte-identical)
 #       [--effort xhigh]        # codex reasoning effort (low|medium|high|xhigh|max)
 #       [--timeout 5m]          # WALL-CLOCK CAP FOR EVERY RUNNER, not just agy (default 5m).
-#                               #   agy: passed as --print-timeout
-#                               #   codex / grok / qoder: enforced via an external `timeout`
+#                               #   agy: passed as --print-timeout (bare number = seconds, via lib/agy-timeout.sh)
+#                               #   codex / grok / qoder / cursor: enforced via an external `timeout`
 #                               # Exceeding it is a NON-ZERO EXIT, which is fail-closed to
 #                               # status:no_verdict — the review is lost, not merely slow. A
 #                               # large diff at a high effort routinely needs more than 5m
 #                               # (a ~166 KB diff at codex effort=max hit rc=124 on 2026-08-07),
 #                               # so raise this before blaming the model for a silent review.
+#       [--idle-timeout 10m]    # IDLE CAP (BL-0293), off by default. A seat whose capture files (stdout +
+#                               # stderr) have not grown for this long is killed (whole process group) and
+#                               # reported as status:no_verdict, error `seat_idle_timeout: ...`, so the
+#                               # caller swaps the seat instead of waiting for the wall cap. Ns / Nm / bare
+#                               # seconds; env AUTOPILOT_REVIEW_IDLE_TIMEOUT is the same knob (flag wins).
+#                               # Applies to codex(non-cleanroom) grok qoder cursor kimi opencode cc-shim
+#                               # claude-native; see references/hetero-dispatch.md for safe values.
 #       [--max-tokens <n>]      # response-token cap (1..200000): anthropic-compatible/qoderclicn only
-#       [--bin <path>]          # override the runner binary (test seam)
+#       [--role-kit <dir>]      # claude-native only (any other runner is refused): <dir>/role.md becomes the
+#                               #   child's --system-prompt, <dir>/plugin its --plugin-dir (when present) and the
+#                               #   one-line <dir>/tools its --tools (`none` = no tools, today's posture). Validated
+#                               #   before any spawn; references/hetero-dispatch.md "Role kit". Off unless given.
+#       [--bin <path>]          # override the runner binary; qoder: --qoder-bin / --qoder-config-dir
+#       [--implementer-family <family>]
+#                               # family of the engine that wrote this diff
+#                               #   (comma-separated when there are several).
+#                               #   A retreat rung onto that family is skipped.
+#                               #   When omitted, inferred from recorded dispatch
+#                               #   metadata (chain.json / runsDir / branch ledger),
+#                               #   never assuming openai; when nothing can be
+#                               #   inferred, defaults to `unknown`, and with
+#                               #   `unknown` the family guard skips nothing
+#                               #   (including GLM, which remains eligible).
 #       [--checklists <c1,c2>]  # optional adversarial checklist
 #       [--context-window off|warn|block]  # pre-dispatch context-window gate (default: block;
 #                               #   also AUTOPILOT_CONTEXT_WINDOW_GATE). Sizes diff+spec+pack
@@ -52,7 +77,29 @@
 #                               #   See references/hetero-dispatch.md § Context-window gate.
 #       [--endpoint <name>]     # anthropic-compatible/cc-shim: resolve creds via
 #                               #   resolve-endpoint.sh (AUTOPILOT_ENDPOINT_<NAME>_*);
-#                               #   raw env still used when omitted (byte-identical)
+#                               #   raw env still used when omitted (byte-identical).
+#                               #   The roster reviewer tuple pre-probes when its effective policy
+#                               #   is cloud-fallback (reviewer_on_engine_unavailable, else the
+#                               #   global on_engine_unavailable, which defaults to cloud-fallback)
+#                               #   and retreats once along routing-table.json pace.fallback.reviewer
+#                               #   (hydrogen -> grok -> glm -> agyclaude, skipping implementer_family
+#                               #   when known, never codex). A cc-shim --endpoint call that is not
+#                               #   that tuple uses the same probe and one retreat, under the same
+#                               #   effective reviewer policy and rung (reviewer_on_engine_unavailable
+#                               #   when set, else the global on_engine_unavailable). A configured
+#                               #   reviewer_cloud_fallback_rung is used whenever that policy is
+#                               #   cloud-fallback, including an inherited global policy. With no
+#                               #   reviewer rung the walk keeps cloud_fallback_rung. Same
+#                               #   family_guard_select walk. Other runners stay tuple-only.
+#                               #   AUTOPILOT_ENDPOINT_PREPROBE=off skips the probe. ask and the other
+#                               #   policies do not retreat. A healthy endpoint keeps the requested model.
+#                               #   An agy reviewer whose call matches that tuple (model + runner
+#                               #   + endpoint) and whose effective policy is cloud-fallback
+#                               #   retreats ONCE after a no_verdict classified quota_exhausted,
+#                               #   rate_limited or unavailable, onto the same cloud rung (an
+#                               #   unset gemini-4-carbon-* seat resolves to argon of the same
+#                               #   tier). That path is not a probe: AUTOPILOT_ENDPOINT_PREPROBE
+#                               #   does not gate it. A reviewed verdict is never re-run.
 #   ⏳ TIMEOUT: this call can run for MINUTES (codex xhigh especially). When invoking via
 #   Claude Code's Bash tool, pass a generous `timeout` — the 120s tool default SIGTERMs long
 #   runs (exit 143) even though this script's own inner timeouts are longer. Persist it once
@@ -66,6 +113,16 @@
 #   ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN and does NOT redirect HOME (native session
 #   credentials commonly live under the real HOME). Reuses the same canonical PROMPT_FILE
 #   every other runner reads — no second prompt-assembly source.
+#   NEVER point CLAUDE_CONFIG_DIR at the real ~/.claude for a fresh-HOME child process
+#   (headless exam/dispatch use case): a `claude -p` subprocess whose CLAUDE_CONFIG_DIR
+#   resolves to a real, already-populated ~/.claude treats it as needing initialization and
+#   RESETS .claude.json in place (verified on claude CLI 2.1.233: 88k -> 36k, every project
+#   entry / mcpServer / onboarding flag gone) — plus there is a live-session write race if a
+#   real session has that file open. If native OAuth is genuinely needed for a headless/exam
+#   dispatch, point CLAUDE_CONFIG_DIR at a DEDICATED empty directory (mode 0700) seeded with
+#   only .credentials.json (mode 0600) copied from the real one — never the real directory
+#   itself. A CLI restore backup lands at ~/.claude/backups/.claude.json.backup.<ts> if this
+#   is hit by accident.
 #   anthropic-compatible runner: direct HTTP POST to an Anthropic-compatible /v1/messages
 #   endpoint (MiniMax-M3, GLM-*, …) via dispatch-anthropic-review.js — NOT claude/cc-shim.
 #   Auth from env only: MINIMAX_API_KEY for minimax.io; ANTHROPIC_COMPATIBLE_AUTH_TOKEN
@@ -81,17 +138,73 @@
 #   documented levers: --setting-sources project + --strict-mcp-config + --tools "" (all tools off) +
 #   HOME=<scratch> + scratch cwd + no --dangerously-skip-permissions; STDIN prompt; env -u
 #   ANTHROPIC_API_KEY.
+#   cursor runner: drives the Cursor CLI (`cursor-agent`, NOT `cursor`). READ-ONLY posture via
+#   `--mode ask` (P9: refused to write in the S2a spike) from a scratch cwd, prompt on STDIN
+#   (P7), `--trust` mandatory headlessly (P3), `--output-format text` (P13: clean prose on
+#   stdout, empty stderr — feeds the SAME plain VERDICT: parser every other runner uses).
+#   `--model` MUST be a full cursor-agent model id (`cursor-agent --list-models`); there is no
+#   default and no family-alias resolution on this rail (that lives only in
+#   dispatch-hetero.sh's lib/cursor-model.sh) — a missing or bare-alias --model is a
+#   precondition failure. No --reasoning-effort/--effort: effort is encoded in the model id
+#   (P12); cursor-agent rejects both flags with "error: unknown option".
+#   opencode quota fail-fast: opencode has no retry-disable flag, so non-text NDJSON events + stderr are watched;
+#   a quota/rate-limit signal kills the child group and yields no_verdict with error `engine_quota_exhausted: ...`
+#   (not a bare rc=124). Review prose ("type":"text" events) is never scanned.
+#   opencode runner: drives the OpenCode CLI (`opencode run`). Containment is a real
+#   deny-all (live adversarial probe 2026-10-16, opencode 1.19.2, docs
+#   https://opencode.ai/docs/permissions/): inline OPENCODE_CONFIG_CONTENT sets global
+#   `permission {"*":"deny"}` AND a custom primary agent `locked` that is also deny-all,
+#   run as `--agent locked` with `--dir <EMPTY scratch dir>` (the diff is TEXT in the
+#   prompt; nothing to read). Single owner: scripts/lib/opencode-containment.js. The earlier
+#   `--agent plan` posture denied only `edit` (a `hostname` bash call ran) and is gone.
+#   opencode is packet-tier for AUTOPILOT_BLIND_DISCOVERY (BL-0204): the deny-all is applied
+#   before any tool can run, re-asserted before every spawn (a drifted config or a non-empty
+#   --dir refuses with precondition_failed) and audited after; live evidence in
+#   hooks/tests/opencode-deny-all-live.test.sh. The blind path has no separate setup.
+#   v1: `--pure` disables external plugins. v2 (opencode 2.x removed --dir/--pure/--variant):
+#   `--standalone`, `-m model#variant`, empty cwd, no --pure equivalent (see the lib header).
+#   The prompt is read from STDIN (no positional
+#   message ⇒ no ARG_MAX wall, same as qoderclicn/cursor); `--format json` streams
+#   newline-delimited JSON events — the final assistant text is the LAST
+#   `{"type":"text",...}` event's `.part.text` (probe-verified: one complete text event
+#   per assistant turn, not incremental deltas — extracted via a Node built-in
+#   scriptlet, same normalize-before-parse shape as the kimi salvage). `--variant`
+#   carries reasoning effort (autopilot's `max` clamps to `xhigh`, same mapping as the
+#   dispatch-hetero.sh implementer rail — see there for the effort-tier probe).
 #
 # OUTPUT: one JSON object on stdout:
-#   { "runner": "codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
+#   { "runner": "codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
 #     "verdict": "SHIP-AS-IS|FIX-THEN-SHIP|null", "findings": "...",
+#     "findings_list"?: ["<one finding>", ...] (reviewed only; findings string unchanged),
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
-#     "usage": { ... }|null }
+#     "usage": { ... }|null, "diff_sha256"?: "<64 hex of --diff-file after that precondition>", "head_sha"?: "<--head-sha echo>" }
+#   no_verdict emissions additionally carry "unratified_verdict":
+#   "SHIP-AS-IS"|"FIX-THEN-SHIP"|null — a transport-destroyed but content-verified
+#   verdict (full battery incl. leak scan + proof checks; locator = unique derived
+#   BEGIN + first END). HUMAN-adjudication-only: never authority, never emitted on
+#   reviewed/precondition paths (schemas/review-result.schema.json; reader set closed
+#   by check-canonical-invariants.sh reader-allowlist).
 #
 # EXIT: 0 = reviewed (a verdict was parsed) ; 1 = no_verdict (FAIL-CLOSED — caller must
 #   NOT treat as pass) ; 2 = precondition_failed.
+#
+# Seat tiers (the table lives only in review_seat_tier below):
+#   packet     anthropic-compatible cc-shim claude-native opencode (prompt-only)
+#   cleanroom  codex kimi agy (tool-capable; AUTOPILOT_BLIND_DISCOVERY=1 → scripts/lib/cleanroom-launch.sh)
+#   none       grok cursor qoderclicn (explicit-only; not restored to the packet tier)
+# Blind cleanroom env:
+#   AUTOPILOT_CLEANROOM_LAUNCHER   replace the launcher script (test seam)
+#   AUTOPILOT_CLEANROOM_BWRAP      bwrap binary (must be AppArmor-allowed to create userns)
+#   AUTOPILOT_CLEANROOM_CODEX_AUTH credential file (else $CODEX_HOME/auth.json or ~/.codex/auth.json)
+# Codex in a cleanroom seat requires the release directory (codex beside
+#   codex-code-mode-host); the npm wrapper layout is not supported in this cut.
+# --sandbox danger-full-access is used only inside the launcher (nested read-only
+#   cannot create a userns). Non-blind codex keeps --sandbox read-only.
 
 set -uo pipefail
+# BL-0197: never inherit a format-reject marker from the environment; only this run's own
+# content battery / parser rails may set it.
+FORMAT_REJECT=""
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/output-quiescence.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-detach.sh"
@@ -106,6 +219,18 @@ ORIG_ARGS=("$@")
 _REVIEW_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=/dev/null
 [ -r "$_REVIEW_SELF_DIR/load-endpoints-env.sh" ] && . "$_REVIEW_SELF_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+# shellcheck source=lib/repo-identity.sh
+# Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
+[ -r "$_REVIEW_SELF_DIR/lib/repo-identity.sh" ] && . "$_REVIEW_SELF_DIR/lib/repo-identity.sh" || true
+# Fail-open: a missing helper only leaves the manifest `lane` null. The review prompt is generated, so only $AUTOPILOT_LANE names the lane here.
+[ -r "$_REVIEW_SELF_DIR/lib/dispatch-lane.sh" ] && . "$_REVIEW_SELF_DIR/lib/dispatch-lane.sh" || true
+# shellcheck source=lib/token-seat.sh
+. "$_REVIEW_SELF_DIR/lib/token-seat.sh"
+# shellcheck source=lib/codeforge-collect.sh
+# Best-effort: a missing helper skips usage collect; it never changes the review result.
+[ -r "$_REVIEW_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_REVIEW_SELF_DIR/lib/codeforge-collect.sh" || true
+# A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
+if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt/out/err
 # temps, scratch cwds). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.
 # shellcheck source=/dev/null
@@ -118,11 +243,64 @@ _REVIEW_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # Canonical json_escape, so die_precondition can emit VALID JSON for any message.
 # shellcheck source=/dev/null
 [ -r "$_REVIEW_SELF_DIR/lib/json-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/json-emit.sh" || true
+# cursor_is_family_alias — single source of truth for the cursor family-alias
+# vocabulary (grok46|codex53), used by the --runner cursor precondition below.
+# FAIL-CLOSED (unlike the best-effort sources above): dispatch-author.sh:111-112 and
+# dispatch-hetero.sh:486-487 source this same lib unconditionally, so a missing/unreadable
+# copy already hard-fails those rails. A fail-open source here would silently disable the
+# alias-rejection guard at the `command -v cursor_is_family_alias` check below — a bare
+# family alias (e.g. "grok46") would then pass through as if it were a full cursor-agent
+# model id. Hard-error before any runner is spawned; no die_precondition available yet
+# (defined below, after arg parsing) so this exits directly. Checks BOTH failure shapes:
+# unreadable (the `-r` guard) AND sourced-but-failed (the lib itself `return`s/exits
+# nonzero, or vanishes between the `-r` check and the `.` — a TOCTOU race) — `.`'s own
+# exit status is never trusted implicitly; `set -uo pipefail` (no `-e`) means a failing
+# source would otherwise fall through silently to arg parsing with the alias predicate
+# undefined.
+_REVIEW_CURSOR_MODEL_LIB="$_REVIEW_SELF_DIR/lib/cursor-model.sh"
+_review_die_cursor_lib() {
+  echo "dispatch-review.sh: required lib unreadable: $_REVIEW_CURSOR_MODEL_LIB (cannot enforce cursor family-alias rejection)" >&2
+  exit 2
+}
+if [ -r "$_REVIEW_CURSOR_MODEL_LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$_REVIEW_CURSOR_MODEL_LIB" || _review_die_cursor_lib
+else
+  _review_die_cursor_lib
+fi
 
-RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; TIMEOUT="5m"; BIN=""; ENDPOINT=""; CHECKLISTS=""; PACK_FILE=""
+# agy_resolve_model_alias — single owner for `gemini-flash[-tier]` -> live model id (the three
+# dispatch rails used to carry three copies of the same broken matcher). FAIL-CLOSED like the two
+# libs above: without it a bare alias would be sent to the vendor as a literal model name.
+_REVIEW_AGY_ALIAS_LIB="$_REVIEW_SELF_DIR/lib/agy-model-alias.sh"
+_review_die_agy_alias_lib() {
+  echo "dispatch-review.sh: required lib unreadable: $_REVIEW_AGY_ALIAS_LIB (cannot resolve agy model aliases)" >&2
+  exit 2
+}
+if [ -r "$_REVIEW_AGY_ALIAS_LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$_REVIEW_AGY_ALIAS_LIB" || _review_die_agy_alias_lib
+else
+  _review_die_agy_alias_lib
+fi
+
+# agy_print_timeout — a bare-number --timeout must reach agy as "<n>s" (agy rejects a unitless duration).
+# shellcheck source=lib/agy-timeout.sh
+. "$_REVIEW_SELF_DIR/lib/agy-timeout.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/agy-timeout.sh" >&2; exit 2; }
+. "$_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" >&2; exit 2; }
+
+ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
+HEAD_SHA=""        # --head-sha (caller-declared; echoed only, never inferred)
+DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
+RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
+RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""
+QODER_BIN_EXPLICIT=""   # --qoder-bin; wins over --bin for the qoderclicn seat
+QODER_CONFIG_DIR=""     # --qoder-config-dir; forwarded as --config-dir only when set
 REVIEW_USAGE_JSON="null"
 MAX_TOKENS=""; MAX_TOKENS_SUPPLIED=0; MAX_TOKENS_PARSE_ERROR=""
 CONTEXT_WINDOW_GATE=""   # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
+IMPLEMENTER_FAMILY=""     # --implementer-family; empty infers from dispatch records, else unknown (never openai)
+FAMILY_GUARD_REFUSE=0     # 1 when a retreat has no cross-family rung left
 # R1 detach coords (all OPTIONAL; absent ⇒ byte-identical inline behavior). When supplied AND
 # DISPATCH_DETACH!=0 (default on), the review runs inside a kill-surviving setsid session that
 # heartbeats to the ledger and lands its JSON result atomically (lib/dispatch-detach.sh).
@@ -133,9 +311,12 @@ while [[ $# -gt 0 ]]; do
     --model)     MODEL="${2:-}"; shift 2 ;;
     --diff-file) DIFF_FILE="${2:-}"; shift 2 ;;
     --spec-file) SPEC_FILE="${2:-}"; shift 2 ;;
+    --allow-narrative) ALLOW_NARRATIVE="${2:-}"; shift 2 ;;
+    --raw-answer) RAW_ANSWER=1; shift ;;
     --pack-file) PACK_FILE="${2:-}"; shift 2 ;;
-    --effort)    EFFORT="${2:-}"; shift 2 ;;
+    --effort)    EFFORT="${2:-}"; EFFORT_EXPLICIT=1; shift 2 ;;
     --timeout)   TIMEOUT="${2:-}"; shift 2 ;;
+    --idle-timeout) IDLE_TIMEOUT="${2:-}"; shift 2 ;;
     --max-tokens)
       MAX_TOKENS_SUPPLIED=1
       if [ "$#" -lt 2 ] || [ -z "${2:-}" ] || [[ "${2:-}" = --* ]]; then
@@ -146,47 +327,499 @@ while [[ $# -gt 0 ]]; do
         shift 2
       fi
       ;;
+    --head-sha)  { [ $# -ge 2 ] && [[ "${2:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; } || { echo "--head-sha requires 40 or 64 lowercase hex" >&2; exit 2; }; HEAD_SHA="$2"; shift 2 ;;
+    --role-kit)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--role-kit requires a non-empty directory path" >&2; exit 2; }; ROLE_KIT_DIR="$2"; shift 2 ;;
     --bin)       BIN="${2:-}"; shift 2 ;;
+    --qoder-bin) QODER_BIN_EXPLICIT="${2:-}"; shift 2 ;;
+    --qoder-config-dir) { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--qoder-config-dir requires a non-empty directory" >&2; exit 2; }; QODER_CONFIG_DIR="$2"; shift 2 ;;
+    --implementer-family) { [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != --* ]]; } || { echo "--implementer-family requires a non-empty family" >&2; exit 2; }; IMPLEMENTER_FAMILY="$2"; shift 2 ;;
     --checklists) CHECKLISTS="${2:-}"; shift 2 ;;
     --context-window) CONTEXT_WINDOW_GATE="${2:-}"; shift 2 ;;
     --ledger)    LEDGER="${2:-}"; shift 2 ;;
     --run-id)    RUN_ID="${2:-}"; shift 2 ;;
     --stage)     STAGE="${2:-}"; shift 2 ;;
-    --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; shift 2 ;;
-    -h|--help)   sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; shift 2 ;;
+    -h|--help)   awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+
+# shellcheck source=lib/agent-event-emit.sh
+[ -r "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" && {
+  agent_event_emit_init "reviewer" "${RUNNER:-claude}" ""
+  agent_event_emit_accepted
+  agent_event_emit_register_exit_trap
+} || true
 
 # Every interpolated value goes through json_escape: an unescaped quote in a message
 # (e.g. a model id quoted inside a reason string) silently produced INVALID JSON, which
 # a parsing caller reads as a transport failure rather than a precondition failure.
 # Falls back to raw interpolation only if json-emit.sh could not be sourced.
 _rv_esc() { if declare -F json_escape >/dev/null 2>&1; then json_escape "$(printf '%s' "${1:-}" | tr '\n' ' ')"; else printf '%s' "${1:-}"; fi; }
-die_precondition() { printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null }\n' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "$1")"; exit 2; }
+# PROBE_JSON is set only when this invocation's reviewer-seat pre-probe ran.
+# SERVED_BY is also set when an agy post-failure retreat re-runs on the cloud rung
+# (no probe object). Absent from the JSON otherwise, so an ask-policy dispatch stays
+# byte-identical.
+PROBE_JSON=""
+SERVED_BY=""
+FALLBACK_JSON=""
+FALLBACK_LOG_ROW=""
+PACE_CHOICE_JSON=""
+# A retreated child is a fresh process and the four assignments above clear the
+# parent's values. Restore from env the parent set for this one re-run only.
+if [ "${AUTOPILOT_AGY_REVIEW_RETREATED:-}" = "1" ]; then
+  SERVED_BY="${AUTOPILOT_AGY_RETREAT_SERVED_BY:-}"
+  FALLBACK_LOG_ROW="${AUTOPILOT_AGY_RETREAT_LOG_ROW:-}"
+  if [ -n "$FALLBACK_LOG_ROW" ]; then
+    IFS=$'\t' read -r _retreat_fb _retreat_fam _retreat_pace <<< "$(node -e '
+try {
+  const j = JSON.parse(process.argv[1]);
+  const fb = j && j.fallback ? JSON.stringify(j.fallback) : "";
+  const fam = j && j.implementer_family ? String(j.implementer_family) : "";
+  const pace = j && j.pace_choice ? JSON.stringify(j.pace_choice) : "";
+  process.stdout.write(fb + "\t" + fam + "\t" + pace);
+} catch {}
+' "$FALLBACK_LOG_ROW" 2>/dev/null)" || true
+    FALLBACK_JSON="${_retreat_fb:-}"
+    PACE_CHOICE_JSON="${_retreat_pace:-}"
+    if [ -z "${IMPLEMENTER_FAMILY:-}" ] && [ -n "${_retreat_fam:-}" ]; then
+      IMPLEMENTER_FAMILY="$_retreat_fam"
+    fi
+  fi
+fi
+# implementer_family is retreat evidence: it is emitted only when this run probed,
+# retreated, or was refused by the family guard. A plain review keeps the result
+# shape unchanged (no family inference runs on that path either).
+review_probe_suffix() {
+  local _s=""
+  if [[ "${DIFF_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+    _s="${_s}, \"diff_sha256\": \"$(_rv_esc "$DIFF_SHA256")\""
+  fi
+  if [[ "${HEAD_SHA:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    _s="${_s}, \"head_sha\": \"$(_rv_esc "$HEAD_SHA")\""
+  fi
+  if [ -n "${IMPLEMENTER_FAMILY:-}" ] \
+    && { [ -n "${FALLBACK_JSON:-}" ] || [ -n "${PROBE_JSON:-}" ] || [ -n "${SERVED_BY:-}" ] \
+      || [ "${FAMILY_GUARD_REFUSE:-0}" = "1" ]; }; then
+    _s="${_s}, \"implementer_family\": \"$(_rv_esc "$IMPLEMENTER_FAMILY")\""
+  fi
+  if [ -n "${FALLBACK_JSON:-}" ]; then
+    _s="${_s}, \"fallback\": ${FALLBACK_JSON}"
+  fi
+  if [ -n "${PROBE_JSON:-}" ]; then
+    _s="${_s}, \"probe\": ${PROBE_JSON}, \"served_by\": \"$(_rv_esc "${SERVED_BY:-}")\""
+  elif [ -n "${SERVED_BY:-}" ]; then
+    _s="${_s}, \"served_by\": \"$(_rv_esc "$SERVED_BY")\""
+  fi
+  printf '%s' "$_s"
+}
+# One cloud-fallbacks.jsonl row per retreat, written when the review ends so the row carries
+# how it ended. Same writer as consult and the implementer retreat.
+review_log_fallback() {
+  local status="$1"
+  [ -n "${FALLBACK_LOG_ROW:-}" ] || return 0
+  printf '%s' "$FALLBACK_LOG_ROW" | node -e '
+let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+  const row = JSON.parse(s); row.outcome = process.argv[1]; row.ts = new Date().toISOString();
+  process.stdout.write(JSON.stringify(row));
+});' "$status" 2>/dev/null | node "$_REVIEW_SELF_DIR/engine-capability-state.js" cloud-fallback-log >/dev/null 2>&1 || true
+}
 
-D2_AGY_RESPONSE_CLAIM="cap-v1-2ed283539393bd31ecd5012719b95aecf3eb5e146cafb6393494224d0eaf52f4"
-D2_AGY_USAGE_CLAIM="cap-v1-c631dffdbdbd4d5fecc97d90510392c397a896fde25182f10371776f30006b3e"
-D2_AGY_EXPECTED_IDS="[\"$D2_AGY_RESPONSE_CLAIM\",\"$D2_AGY_USAGE_CLAIM\"]"
+# Famguard (PM 01M74FDC5Z / PM 01M7AHAM). The diff's implementer family is
+# --implementer-family when passed; otherwise inferred from recorded dispatch artifacts
+# via lib/seat-fallback.js (chain.json / runsDir / dispatch-branches.jsonl), never
+# assuming openai. When nothing can be inferred it defaults to `unknown`, and with
+# `unknown` the family guard skips nothing (GLM remains eligible). A retreat walks
+# routing-table.json pace.fallback.reviewer (hydrogen -> grok -> glm -> agyclaude), never choosing codex.
+family_guard_bind() {
+  if [ -n "${IMPLEMENTER_FAMILY:-}" ]; then
+    return 0
+  fi
+  local _br="" _wt="" _gdir="" _inf_json="" _fam=""
+  _wt="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  _br="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  _gdir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  local -a _args=(infer-family --cwd "$PWD")
+  [ -n "${DIFF_FILE:-}" ] && _args+=(--diff-file "$DIFF_FILE")
+  [ -n "$_wt" ] && _args+=(--worktree "$_wt")
+  [ -n "$_br" ] && [ "$_br" != "HEAD" ] && _args+=(--branch "$_br")
+  [ -n "$_gdir" ] && _args+=(--git-common-dir "$_gdir")
+  [ -n "${RUN_ID:-}" ] && _args+=(--run-id "$RUN_ID")
+  _inf_json="$(node "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "${_args[@]}" 2>/dev/null)" || _inf_json=""
+  _fam="$(node -e '
+try { const j = JSON.parse(process.argv[1]); process.stdout.write(String(j && j.family ? j.family : "unknown")); }
+catch { process.stdout.write("unknown"); }
+' "$_inf_json" 2>/dev/null)" || _fam="unknown"
+  IMPLEMENTER_FAMILY="${_fam:-unknown}"
+}
+
+_review_family_of() {
+  local fam
+  fam="$(node -e 'process.stdout.write(require(process.argv[1]).normalizeFamily(process.argv[2]))' \
+    "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "${1:-}" 2>/dev/null)" || fam=""
+  printf '%s' "${fam:-unknown}"
+}
+
+# return 0 when the engine's family is known and equals one known implementer family
+family_guard_same() {
+  local tfam part rest
+  tfam="$(_review_family_of "$1")"
+  [ -n "$tfam" ] && [ "$tfam" != "unknown" ] || return 1
+  [ -n "${IMPLEMENTER_FAMILY:-}" ] || return 1
+  rest="${IMPLEMENTER_FAMILY},"
+  while [[ "$rest" == *,* ]]; do
+    part="${rest%%,*}"
+    rest="${rest#*,}"
+    part="$(_review_family_of "$part")"
+    [ -z "$part" ] || [ "$part" = "unknown" ] && continue
+    [ "$part" = "$tfam" ] && return 0
+  done
+  return 1
+}
+
+# Reviewer retreat must not land on a restricted cloud operator for private repository work.
+# Exit 0 when the operator/workdir/brief gate allows this rung.
+cn_gate_reviewer_ok() {
+  local _runner="$1" _model="$2" _endpoint="${3:-}" _msg
+  _msg="$(node "$_REVIEW_SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_runner" --model "$_model" --endpoint "${_endpoint:-$_runner}" ${SPEC_FILE:+--prompt-file "$SPEC_FILE"} --cwd "$(pwd)" 2>&1 >/dev/null)" || {
+    echo "family-guard: skipping rung ${_model}@${_runner}${_endpoint:+#${_endpoint}} (${_msg:-cn_model_dispatch_barred})" >&2
+    return 1
+  }
+  return 0
+}
+
+# $1 engine  $2 effort  $3 runner  $4 resolved JSON  $5 endpoint (optional)
+# Sets _FG_ENGINE _FG_EFFORT _FG_RUNNER _FG_ENDPOINT _FG_DEMOTED_JSON. return 0 when a cross-family rung is chosen.
+family_guard_select() {
+  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" prefs item e f r ep fam dem
+  local has_override="0" custom_prefs="0" custom_rung="0"
+  _FG_ENGINE=""
+  _FG_EFFORT=""
+  _FG_RUNNER=""
+  _FG_ENDPOINT=""
+  _FG_DEMOTED_JSON="[]"
+  _FG_PACE_CHOICE_JSON=""
+  family_guard_bind "$resolved"
+
+  # Detect explicit non-template reviewer overrides (preserves custom test/repo pins without ever picking codex).
+  IFS='|' read -r has_override custom_rung custom_prefs <<< "$(node -e '
+let j = null; try { j = JSON.parse(process.argv[1]); } catch {}
+const overrides = Array.isArray(j && j.roster_overrides) ? j.roster_overrides : [];
+const hasOv = overrides.some(o => o && o.group === "reviewer") ? "1" : "0";
+const rung = j && j.reviewer_cloud_fallback_rung;
+const rungCustom = (rung && rung.runner && rung.runner !== "codex" && rung.engine !== "gemini-4-hydrogen-high") ? "1" : "0";
+const prefs = Array.isArray(j && j.reviewer_fallback_preference) ? j.reviewer_fallback_preference : [];
+const dfltNew = ["gemini-4-hydrogen-high", "grok-4.7", "GLM-5.3", "claude-opus-5-5-medium"];
+const dfltOld = ["gpt-6.1-sol", "GLM-5.3"];
+const eq = (a, b) => a.length === b.length && a.every((v, i) => String(v) === b[i]);
+const prefsCustom = (prefs.length > 0 && !eq(prefs, dfltNew) && !eq(prefs, dfltOld) && prefs.some(x => String(x).includes("@"))) ? "1" : "0";
+process.stdout.write([hasOv, rungCustom, prefsCustom].join("|"));
+' "$resolved" 2>/dev/null)" || true
+
+  if [[ "$has_override" == "1" && "$custom_rung" == "1" && "$run" != "codex" && -n "$eng" && -n "$eff" && -n "$run" ]]; then
+    if ! family_guard_same "$eng"; then
+      if cn_gate_reviewer_ok "$run" "$eng" "$rung_ep"; then
+        _FG_ENGINE="$eng"
+        _FG_EFFORT="$eff"
+        _FG_RUNNER="$run"
+        _FG_ENDPOINT="$rung_ep"
+        return 0
+      fi
+    else
+      fam="$(_review_family_of "$eng")"
+      echo "family-guard: skipping rung ${eng}/${eff}@${run} (family ${fam} equals implementer family ${IMPLEMENTER_FAMILY})" >&2
+    fi
+  fi
+
+  if [[ "$has_override" == "1" && "$custom_prefs" == "1" ]]; then
+    prefs="$(node -e '
+let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
+const a = j && j.reviewer_fallback_preference;
+if (!Array.isArray(a)) process.exit(0);
+for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
+' "$resolved" 2>/dev/null)" || prefs=""
+    while IFS= read -r item || [ -n "${item:-}" ]; do
+      [ -z "${item:-}" ] && continue
+      e=""; f=""; r=""; ep=""
+      if [[ "$item" =~ ^([^@[:space:]]+)/([^/@[:space:]]+)@([^/@#[:space:]]+)(#([^[:space:]]+))?$ ]]; then
+        e="${BASH_REMATCH[1]}"; f="${BASH_REMATCH[2]}"; r="${BASH_REMATCH[3]}"; ep="${BASH_REMATCH[5]:-}"
+      elif [[ "$item" =~ ^([^@[:space:]]+)@([^/@#[:space:]]+)(#([^[:space:]]+))?$ ]]; then
+        e="${BASH_REMATCH[1]}"; f="low"; r="${BASH_REMATCH[2]}"; ep="${BASH_REMATCH[4]:-}"
+      else
+        continue
+      fi
+      case "$f" in
+        default|low|medium|high|xhigh|max) ;;
+        *) continue ;;
+      esac
+      case "$r" in
+        agy|grok|cursor|kimi|cc-shim) ;;
+        *) continue ;;
+      esac
+      if family_guard_same "$e"; then
+        fam="$(_review_family_of "$e")"
+        echo "family-guard: skipping rung ${e}/${f}@${r} (family ${fam} equals implementer family ${IMPLEMENTER_FAMILY})" >&2
+        continue
+      fi
+      cn_gate_reviewer_ok "$r" "$e" "$ep" || continue
+      _FG_ENGINE="$e"
+      _FG_EFFORT="$f"
+      _FG_RUNNER="$r"
+      _FG_ENDPOINT="$ep"
+      return 0
+    done <<< "$prefs"
+    echo "family-guard: no cross-family reviewer for implementer family ${IMPLEMENTER_FAMILY}" >&2
+    return 1
+  fi
+
+  # An unpinned retreat uses quota among cross-family seats first. Missing pace
+  # retains the existing fallback chain; explicit roster overrides above stay pinned.
+  local _pace_args=(--dispatch --role reviewer) _pace_pick=""
+  [ -z "${IMPLEMENTER_FAMILY:-}" ] || _pace_args+=(--exclude-family "$IMPLEMENTER_FAMILY")
+  [ -z "${MODEL:-}" ] || _pace_args+=(--exclude-model "$MODEL")
+  [ -z "${SPEC_FILE:-}" ] || _pace_args+=(--prompt-file "$SPEC_FILE")
+  _pace_pick="$(node "$_REVIEW_SELF_DIR/pace-select.js" "${_pace_args[@]}")" || return 1
+  if [ -n "$_pace_pick" ]; then
+    { IFS= read -r _FG_RUNNER; IFS= read -r _FG_ENGINE; IFS= read -r _FG_ENDPOINT; IFS= read -r _ps_full; IFS= read -r _FG_PACE_CHOICE_JSON; } <<< "$_pace_pick"
+    _FG_EFFORT=high
+    if [ -n "${_ps_full:-}" ]; then
+      _ps_effort="$(node -e 'let o; try { o=JSON.parse(process.argv[1]); } catch { process.exit(0); } if (o && typeof o.effort === "string" && o.effort) process.stdout.write(o.effort);' "$_ps_full" 2>/dev/null || true)"
+      [ -n "${_ps_effort:-}" ] && _FG_EFFORT="$_ps_effort"
+      unset _ps_effort
+    fi
+    return 0
+  fi
+
+  # Legacy fallback.reviewer chain when pace is unknown.
+  local _chain_lines=""
+  _chain_lines="$(node -e '
+const sf = require(process.argv[1]);
+const plan = sf.reviewerFallbackPlan({
+  implementerFamily: process.argv[2],
+  failedRunner: process.argv[3],
+  failedModel: process.argv[4],
+  failedEndpoint: process.argv[5],
+});
+const clean = (v) => String(v || "").replace(/[|\r\n]/g, " ").trim();
+const demJson = JSON.stringify(plan.demoted || []).replace(/[\r\n]/g, " ");
+for (const r of plan.chain) {
+  process.stdout.write([clean(r.model), clean(r.effort), clean(r.runner), clean(r.endpoint), demJson].join("|") + "\n");
+}
+' "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "${IMPLEMENTER_FAMILY:-unknown}" "${RUNNER:-}" "${MODEL:-}" "${ENDPOINT:-}" 2>/dev/null)" || _chain_lines=""
+  while IFS='|' read -r e f r ep dem; do
+    [ -n "${e:-}" ] && [ -n "${r:-}" ] || continue
+    [ "$r" = "codex" ] && continue
+    cn_gate_reviewer_ok "$r" "$e" "${ep:-}" || continue
+    _FG_ENGINE="$e"
+    _FG_EFFORT="${f:-high}"
+    _FG_RUNNER="$r"
+    _FG_ENDPOINT="${ep:-}"
+    _FG_DEMOTED_JSON="${dem:-[]}"
+    return 0
+  done <<< "$_chain_lines"
+  echo "family-guard: no cross-family reviewer for implementer family ${IMPLEMENTER_FAMILY}" >&2
+  return 1
+}
+
+die_precondition() {
+  local _dp_json
+  _dp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s }' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "$1")" "$(review_probe_suffix)")"
+  printf '%s\n' "$_dp_json"
+  review_log_fallback "precondition_failed"
+  # A start row was written (the run got as far as the dispatch): close it so it does not stay "running" forever.
+  [ -n "${REVIEW_USAGE_STARTED:-}" ] && record_dispatch_usage "$_dp_json"
+  exit 2
+}
+
+D2_AGY_RESPONSE_CLAIM="cap-v1-e3b644661b8b04b75ff6402fb8465259b9fd50116f3bf0c65a2c6625aa354b3e"
+D2_AGY_USAGE_CLAIM="cap-v1-60b3c8d855d3cfb31c4ebf9cce62c4fc5c564f7b340abf2c75614e4cb269d64d"
+# The validator requires and emits the ids sorted ascending; they are content-derived, so their order
+# is not a constant. Hold them sorted once and use that for both the --claim-id arguments and the compare.
+if [[ "$D2_AGY_RESPONSE_CLAIM" < "$D2_AGY_USAGE_CLAIM" ]]; then
+  D2_AGY_CLAIM_LO="$D2_AGY_RESPONSE_CLAIM"; D2_AGY_CLAIM_HI="$D2_AGY_USAGE_CLAIM"
+else
+  D2_AGY_CLAIM_LO="$D2_AGY_USAGE_CLAIM"; D2_AGY_CLAIM_HI="$D2_AGY_RESPONSE_CLAIM"
+fi
+D2_AGY_EXPECTED_IDS="[\"$D2_AGY_CLAIM_LO\",\"$D2_AGY_CLAIM_HI\"]"
 validate_d2_agy_claims() {
   local receipt validator observed rc=0
-  receipt="${AUTOPILOT_PLATFORM_CAPABILITY_RECEIPT:-$_REVIEW_SELF_DIR/../docs/projects/_archive/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json}"
+  receipt="${AUTOPILOT_PLATFORM_CAPABILITY_RECEIPT:-$_REVIEW_SELF_DIR/../docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json}"
   validator="$_REVIEW_SELF_DIR/platform-capability-claims.js"
   [ -r "$receipt" ] && [ -r "$validator" ] && command -v node >/dev/null 2>&1 \
     || die_precondition "D2 capability claim validation failed"
   observed="$(node "$validator" validate-consumer --receipt "$receipt" --consumer D2 \
-    --claim-id "$D2_AGY_RESPONSE_CLAIM" --claim-id "$D2_AGY_USAGE_CLAIM" \
+    --claim-id "$D2_AGY_CLAIM_LO" --claim-id "$D2_AGY_CLAIM_HI" \
     --emit-claim-ids --reprobe --reprobe-binary "$AGY_BIN" 2>/dev/null)" || rc=$?
   [ "$rc" -eq 0 ] && [ "$observed" = "$D2_AGY_EXPECTED_IDS" ] \
     || die_precondition "D2 capability claim validation failed"
 }
 
-[[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi)"
-case "$RUNNER" in codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi) ;; *) die_precondition "--runner must be codex, agy, grok, cc-shim, anthropic-compatible, claude-native, qoderclicn, or kimi (got: $RUNNER)" ;; esac
-if [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ]; then
-  case "$RUNNER" in
-    qoderclicn|cc-shim|claude-native|anthropic-compatible) ;;
-    *) die_precondition "blind review requires an enforceable no-tools runner profile (got: $RUNNER)" ;;
+# Default quota choice; nonempty runner/model/endpoint (including strict roster tuples) are caller pins.
+_ps_args=(--dispatch --role reviewer)
+[ -z "${RUNNER:-}" ] || _ps_args+=(--named-runner "$RUNNER")
+[ -z "${MODEL:-}" ] || _ps_args+=(--named-model "$MODEL")
+[ -z "${ENDPOINT:-}" ] || _ps_args+=(--named-endpoint "$ENDPOINT")
+[ -z "${SPEC_FILE:-}" ] || _ps_args+=(--prompt-file "$SPEC_FILE")
+if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
+  family_guard_bind
+  [ -z "${IMPLEMENTER_FAMILY:-}" ] || _ps_args+=(--exclude-family "$IMPLEMENTER_FAMILY")
+fi
+_ps_parsed="$(node "$_REVIEW_SELF_DIR/pace-select.js" "${_ps_args[@]}")" || die_precondition "pace selection refused"
+if [ -n "$_ps_parsed" ]; then
+  _ps_ep=""
+  { IFS= read -r RUNNER; IFS= read -r MODEL; IFS= read -r _ps_ep; IFS= read -r _ps_full; IFS= read -r PACE_CHOICE_JSON; } <<< "$_ps_parsed"
+  [ -n "${ENDPOINT:-}" ] || ENDPOINT="$_ps_ep"
+fi
+
+[[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode)"
+case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/null 2>&1 && child_session_mint review-seat ;; esac
+case "$RUNNER" in codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode) ;; *) die_precondition "--runner must be codex, agy, grok, cc-shim, anthropic-compatible, claude-native, qoderclicn, kimi, cursor, or opencode (got: $RUNNER)" ;; esac
+# d-1dfcf757 / 01M7E2A1: restricted operators require a fresh sandbox and clean brief; local names must resolve locally.
+_tfg_endpoint="${ENDPOINT:-$RUNNER}"
+# cc-shim can use the raw Anthropic-compatible URL when --endpoint is omitted.
+# Give the gate that resolved URL identity so fleet-local GLM calls are classified by host.
+if [[ "$RUNNER" = "cc-shim" && -z "$ENDPOINT" && -n "${ANTHROPIC_BASE_URL:-}" ]]; then
+  _tfg_endpoint="$ANTHROPIC_BASE_URL"
+fi
+_tfg_msg="$(node "$_REVIEW_SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "$_tfg_endpoint" ${SPEC_FILE:+--prompt-file "$SPEC_FILE"} --cwd "$(pwd)" 2>&1 >/dev/null)" \
+  || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
+unset _tfg_msg _tfg_endpoint
+# --role-kit: refused on every runner but claude-native, validated now (before any spawn, and before the
+# detach supervisor below re-runs this argv inline).
+. "$_REVIEW_SELF_DIR/lib/role-kit.sh"   # defaults only: no kit leaves ROLE_KIT_TOOLS empty and ROLE_KIT_EXTRA unset-equivalent
+if [ -n "$ROLE_KIT_DIR" ]; then
+  role_kit_refuse_unless_claude_native "$RUNNER"
+  if role_kit_role_allowed "${AUTOPILOT_DISPATCH_ROLE:-reviewer}"; then role_kit_load "$ROLE_KIT_DIR"; else role_kit_skip "${AUTOPILOT_DISPATCH_ROLE:-reviewer}"; fi
+fi
+# Defense in depth: the JS/resolver copies of the capable-runner set move in 1b-B.
+# This function is the ONLY place the seat-tier table lives in this script.
+review_seat_tier() {
+  case "$1" in
+    anthropic-compatible|cc-shim|claude-native|opencode) printf '%s\n' packet ;;
+    codex|kimi|agy) printf '%s\n' cleanroom ;;
+    *) printf '%s\n' none ;;
+  esac
+}
+CLEANROOM_BIN_DIR=""
+CLEANROOM_AUTH=""
+CLEANROOM_BWRAP=""
+# Blind kimi/agy cleanroom rail (final-panel isolation phase 3). Reached ONLY when a review packet is
+# supplied (the cleanroom intake's evidence); without one the tier-table refusal below is unchanged.
+# The tier table above is not consulted here: the rail itself is fail-closed (launcher preflight,
+# then a post-run audit that decides, never the exit code).
+BLIND_RUNNER_CLEANROOM=0
+BLIND_RUNNER_DENY=()
+if [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ] && { [ "$RUNNER" = "kimi" ] || [ "$RUNNER" = "agy" ]; } \
+  && [ -n "${AUTOPILOT_REVIEW_PACKET_DIR:-}" ] \
+  && [ -d "${AUTOPILOT_REVIEW_PACKET_DIR}/tree" ] \
+  && [ -f "${AUTOPILOT_REVIEW_PACKET_DIR}/MANIFEST.json" ]; then
+  BLIND_RUNNER_CLEANROOM=1
+  if [ -n "${AUTOPILOT_CLEANROOM_BWRAP:-}" ]; then
+    [ -x "${AUTOPILOT_CLEANROOM_BWRAP}" ] || die_precondition "bwrap not found"
+    CLEANROOM_BWRAP="${AUTOPILOT_CLEANROOM_BWRAP}"
+  else
+    command -v bwrap >/dev/null 2>&1 || die_precondition "bwrap not found"
+    CLEANROOM_BWRAP="$(command -v bwrap)"
+  fi
+  BLIND_RUNNER_DENY=(--deny-path "$AUTOPILOT_REVIEW_PACKET_DIR")
+  [ -n "${HOME:-}" ] && [ -e "$HOME" ] && BLIND_RUNNER_DENY+=(--deny-path "$HOME")
+  _blind_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$_blind_top" ] && [ -e "$_blind_top" ] && BLIND_RUNNER_DENY+=(--deny-path "$_blind_top")
+  unset _blind_top
+fi
+# Model-free launcher preflight for a blind kimi/agy seat. Fail closed: any non-zero rc
+# (red, timeout, missing binary/bwrap/launcher) refuses before a model is called.
+blind_runner_preflight() { # <runner> [extra launcher args...]
+  local _runner="$1" _pf_err _pf_out _pf_rc=0 _pf_first _pf_ver
+  shift
+  _CLEANROOM_LAUNCHER="${AUTOPILOT_CLEANROOM_LAUNCHER:-$_REVIEW_SELF_DIR/lib/cleanroom-launch.sh}"
+  _pf_err="$(mktemp -t dispatch-review-cleanroom-preflight-XXXXXX)"
+  _pf_out="$(mktemp -t dispatch-review-cleanroom-preflight-out-XXXXXX)"
+  "$_CLEANROOM_LAUNCHER" --preflight --profile "$_runner" "${BLIND_RUNNER_DENY[@]}" \
+    --bwrap "$CLEANROOM_BWRAP" "$@" >"$_pf_out" 2>"$_pf_err" || _pf_rc=$?
+  if [ "$_pf_rc" -ne 0 ]; then
+    _pf_first="$(head -n 1 "$_pf_err" 2>/dev/null || true)"
+    rm -f "$_pf_err" "$_pf_out"
+    die_precondition "cleanroom runtime unusable: ${_pf_first:-$_runner preflight rc=$_pf_rc}"
+  fi
+  # Advisory only (plan §8.3): intake recorded the probed CLI version and the engine passes it in
+  # AUTOPILOT_CLEANROOM_EXPECTED_VERSION. A different version now warns; it never blocks and never
+  # touches the verdict (the post-run audit alone decides containment). Absent either side = silent.
+  if [ -n "${AUTOPILOT_CLEANROOM_EXPECTED_VERSION:-}" ]; then
+    _pf_ver="$(sed -n 's/.*"runner_version": *"\([^"]*\)".*/\1/p' "$_pf_out" 2>/dev/null | head -n 1)"
+    if [ -n "$_pf_ver" ] && [ "$_pf_ver" != "$AUTOPILOT_CLEANROOM_EXPECTED_VERSION" ]; then
+      echo "WARNING: $_runner version changed since intake (intake probed $AUTOPILOT_CLEANROOM_EXPECTED_VERSION, dispatch sees $_pf_ver); advisory only, the post-run audit still decides containment" >&2
+    fi
+  fi
+  rm -f "$_pf_err" "$_pf_out"
+}
+if [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ] && [ "$BLIND_RUNNER_CLEANROOM" -eq 0 ]; then
+  case "$(review_seat_tier "$RUNNER")" in
+    packet) ;;
+    none)
+      die_precondition "blind review requires an enforceable no-tools runner profile (got: $RUNNER)"
+      ;;
+    cleanroom)
+      if [ -z "${AUTOPILOT_REVIEW_PACKET_DIR:-}" ] \
+        || [ ! -d "${AUTOPILOT_REVIEW_PACKET_DIR}/tree" ] \
+        || [ ! -f "${AUTOPILOT_REVIEW_PACKET_DIR}/MANIFEST.json" ]; then
+        die_precondition "cleanroom seat requires a review packet"
+      fi
+      if [ -n "${AUTOPILOT_CLEANROOM_BWRAP:-}" ]; then
+        [ -x "${AUTOPILOT_CLEANROOM_BWRAP}" ] \
+          || die_precondition "bwrap not found"
+        CLEANROOM_BWRAP="${AUTOPILOT_CLEANROOM_BWRAP}"
+      else
+        command -v bwrap >/dev/null 2>&1 || die_precondition "bwrap not found"
+        CLEANROOM_BWRAP="$(command -v bwrap)"
+      fi
+      _CLEANROOM_LAUNCHER="${AUTOPILOT_CLEANROOM_LAUNCHER:-$_REVIEW_SELF_DIR/lib/cleanroom-launch.sh}"
+      # Registered for the EXIT trap: a signal between mktemp and rm must not leak.
+      # INT/TERM are not trapped. Bash defers those traps until the foreground
+      # child finishes and then exits with the child's status, so TERM would not
+      # stop the preflight promptly. An untrapped TERM exits 143 at once and the
+      # EXIT trap still removes the temp file.
+      CLEANROOM_PREFLIGHT_ERR=""
+      _reap_cleanroom_preflight_err() {
+        [ -n "${CLEANROOM_PREFLIGHT_ERR:-}" ] || return 0
+        rm -f "$CLEANROOM_PREFLIGHT_ERR"
+        CLEANROOM_PREFLIGHT_ERR=""
+      }
+      trap _reap_cleanroom_preflight_err EXIT
+      _pf_err="$(mktemp -t dispatch-review-cleanroom-preflight-XXXXXX)"
+      CLEANROOM_PREFLIGHT_ERR="$_pf_err"
+      _pf_rc=0
+      "$_CLEANROOM_LAUNCHER" --preflight --deny-path "$AUTOPILOT_REVIEW_PACKET_DIR" \
+        --bwrap "$CLEANROOM_BWRAP" >/dev/null 2>"$_pf_err" || _pf_rc=$?
+      if [ "$_pf_rc" -ne 0 ]; then
+        _pf_first="$(head -n 1 "$_pf_err" 2>/dev/null || true)"
+        rm -f "$_pf_err"
+        CLEANROOM_PREFLIGHT_ERR=""
+        die_precondition "cleanroom runtime unusable: ${_pf_first}"
+      fi
+      rm -f "$_pf_err"
+      CLEANROOM_PREFLIGHT_ERR=""
+      _codex_lookup="${BIN:-codex}"
+      command -v "$_codex_lookup" >/dev/null 2>&1 \
+        || die_precondition "codex binary not found: $_codex_lookup"
+      _codex_resolved="$(readlink -f "$(command -v "$_codex_lookup")")"
+      if [ ! -f "$_codex_resolved" ] \
+        || [ ! -f "$(dirname "$_codex_resolved")/codex-code-mode-host" ]; then
+        die_precondition "codex binary directory unresolved: ${_codex_resolved} — the codex release directory (codex beside codex-code-mode-host) is required; the npm wrapper layout is not supported in this cut"
+      fi
+      CLEANROOM_BIN_DIR="$(dirname "$_codex_resolved")"
+      if [ -n "${AUTOPILOT_CLEANROOM_CODEX_AUTH:-}" ]; then
+        # An explicit override never falls back: a typo here must not silently pick the operator's file.
+        [ -f "${AUTOPILOT_CLEANROOM_CODEX_AUTH}" ] || die_precondition "codex credential file not found: AUTOPILOT_CLEANROOM_CODEX_AUTH=${AUTOPILOT_CLEANROOM_CODEX_AUTH}"
+        CLEANROOM_AUTH="${AUTOPILOT_CLEANROOM_CODEX_AUTH}"
+      elif [ -n "${CODEX_HOME:-}" ] && [ -f "${CODEX_HOME}/auth.json" ]; then
+        CLEANROOM_AUTH="${CODEX_HOME}/auth.json"
+      elif [ -f "${HOME}/.codex/auth.json" ]; then
+        CLEANROOM_AUTH="${HOME}/.codex/auth.json"
+      else
+        die_precondition "codex credential file not found"
+      fi
+      ;;
   esac
 fi
 [[ -z "$MAX_TOKENS_PARSE_ERROR" ]] || die_precondition "$MAX_TOKENS_PARSE_ERROR"
@@ -201,7 +834,28 @@ if [ "$MAX_TOKENS_SUPPLIED" -eq 1 ]; then
   esac
 fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
+if [[ "$RUNNER" = "cursor" ]]; then
+  # No family-alias resolution on this rail (that lives only in dispatch-hetero.sh's
+  # lib/cursor-model.sh) — --model must already be a full cursor-agent model id.
+  # cursor_is_family_alias is the single source of truth for the alias vocabulary
+  # (grok46|codex53) — see lib/cursor-model.sh; do not restate the pattern here.
+  if command -v cursor_is_family_alias >/dev/null 2>&1 && cursor_is_family_alias "$MODEL"; then
+    die_precondition "--model for --runner cursor must be a full cursor-agent model id, not a family alias (got: $MODEL); see cursor-agent --list-models"
+  fi
+fi
 [[ -n "$DIFF_FILE" && -f "$DIFF_FILE" && -r "$DIFF_FILE" ]] || die_precondition "--diff-file is required and must be a readable regular file"
+# diff_sha256: one hash of the diff bytes, before any reviewer spawn. Omit if neither tool yields 64 hex.
+_diff_sum_line=""
+if command -v sha256sum >/dev/null 2>&1; then
+  _diff_sum_line="$(sha256sum -- "$DIFF_FILE" 2>/dev/null || true)"
+elif command -v shasum >/dev/null 2>&1; then
+  _diff_sum_line="$(shasum -a 256 -- "$DIFF_FILE" 2>/dev/null || true)"
+fi
+_diff_sum_hex="$(printf '%s\n' "$_diff_sum_line" | awk 'NR==1 { print $1 }')"
+if [[ "$_diff_sum_hex" =~ ^[0-9a-f]{64}$ ]]; then
+  DIFF_SHA256="$_diff_sum_hex"
+fi
+unset _diff_sum_line _diff_sum_hex
 if [[ -n "$SPEC_FILE" ]]; then
   [[ -f "$SPEC_FILE" && -r "$SPEC_FILE" ]] || die_precondition "--spec-file must be a readable regular file"
 fi
@@ -212,7 +866,126 @@ fi
 if [[ -n "$PACK_FILE" ]]; then
   [[ -f "$PACK_FILE" && -r "$PACK_FILE" ]] || die_precondition "--pack-file must be a readable regular file"
 fi
-case "$EFFORT" in low|medium|high|xhigh|max) ;; *) die_precondition "--effort must be low|medium|high|xhigh|max" ;; esac
+# Blind-evidence gate (four-layer K1, references/four-layer-design.md): the assembled
+# reviewer payload (spec + pack — the surfaces an orchestrator could launder implementer
+# narrative through) must carry obligations/receipts, never completion claims. Fail closed;
+# --allow-narrative <reason> overrides loudly (stderr + manifest field).
+if [[ -n "$SPEC_FILE" || -n "$PACK_FILE" ]]; then
+  _BE_ARGS=()
+  [[ -n "$SPEC_FILE" ]] && _BE_ARGS+=(--payload "$SPEC_FILE")
+  [[ -n "$PACK_FILE" ]] && _BE_ARGS+=(--payload "$PACK_FILE")
+  if ! bash "$_REVIEW_SELF_DIR/check-blind-evidence.sh" "${_BE_ARGS[@]}" 1>&2; then
+    if [[ -n "$ALLOW_NARRATIVE" ]]; then
+      echo "dispatch-review: BLIND-EVIDENCE OVERRIDE — implementer narrative admitted to the reviewer payload; reason: $ALLOW_NARRATIVE" >&2
+    else
+      die_precondition "reviewer payload carries implementer narrative (blind-evidence rule K1); strip it or pass --allow-narrative <reason>"
+    fi
+  fi
+fi
+# BL-0273: scan only the dispatcher-authored segments (spec, pack, checklist
+# items). The diff and the assembled PROMPT_FILE are not controller text.
+# Absent all three: run nothing, so the prompt stays byte-identical.
+if [[ -n "$SPEC_FILE" || -n "$PACK_FILE" || -n "$CHECKLISTS" ]]; then
+  _SUP_PAYLOAD="$(mktemp -t dispatch-review-suppression-XXXXXX)"
+  _SUP_ERR="$(mktemp -t dispatch-review-suppression-err-XXXXXX)"
+  {
+    if [[ -n "$SPEC_FILE" ]]; then
+      printf -- '--- spec ---\n'
+      cat "$SPEC_FILE"
+      printf '\n'
+    fi
+    if [[ -n "$PACK_FILE" ]]; then
+      printf -- '--- pack ---\n'
+      cat "$PACK_FILE"
+      printf '\n'
+    fi
+    if [[ -n "$CHECKLISTS" ]]; then
+      printf -- '--- checklists ---\n'
+      IFS=',' read -r -a _sup_items <<< "$CHECKLISTS"
+      for _item in "${_sup_items[@]}"; do
+        _item="$(printf '%s' "${_item}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [ -z "$_item" ] && continue
+        printf '%s\n' "$_item"
+      done
+    fi
+  } > "$_SUP_PAYLOAD"
+  _sup_blocked=0
+  if ! bash "$_REVIEW_SELF_DIR/check-dispatch-suppression.sh" "$_SUP_PAYLOAD" >/dev/null 2>"$_SUP_ERR"; then
+    _sup_blocked=1
+  fi
+  if [[ "$_sup_blocked" -eq 1 ]]; then
+    _sup_phrase="$(sed -n 's/^  - //p' "$_SUP_ERR" | head -n 1)"
+    _sup_which=""
+    _sup_name_one() {
+      local label="$1" file="$2"
+      [[ -n "$file" && -f "$file" ]] || return 0
+      if ! bash "$_REVIEW_SELF_DIR/check-dispatch-suppression.sh" "$file" >/dev/null 2>&1; then
+        if [[ -n "$_sup_which" ]]; then
+          _sup_which="${_sup_which}, ${label}"
+        else
+          _sup_which="$label"
+        fi
+      fi
+    }
+    _sup_name_one spec "$SPEC_FILE"
+    _sup_name_one pack "$PACK_FILE"
+    if [[ -n "$CHECKLISTS" ]]; then
+      _sup_cl_file="$(mktemp -t dispatch-review-suppression-cl-XXXXXX)"
+      IFS=',' read -r -a _sup_items <<< "$CHECKLISTS"
+      for _item in "${_sup_items[@]}"; do
+        _item="$(printf '%s' "${_item}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [ -z "$_item" ] && continue
+        printf '%s\n' "$_item"
+      done > "$_sup_cl_file"
+      _sup_name_one checklists "$_sup_cl_file"
+      rm -f "$_sup_cl_file"
+    fi
+    [[ -n "$_sup_which" ]] || _sup_which="spec, pack or checklists"
+    _sup_msg="reviewer payload (${_sup_which}) contains suppression or severity-coaching text"
+    if [[ -n "$_sup_phrase" ]]; then
+      _sup_msg="${_sup_msg}; matched phrase: \"${_sup_phrase}\""
+    fi
+    _sup_msg="${_sup_msg}; rewrite it as neutral instruction"
+    rm -f "$_SUP_PAYLOAD" "$_SUP_ERR"
+    _SUP_PAYLOAD=""
+    _SUP_ERR=""
+    die_precondition "$_sup_msg"
+  fi
+  rm -f "$_SUP_PAYLOAD" "$_SUP_ERR"
+  _SUP_PAYLOAD=""
+  _SUP_ERR=""
+fi
+case "$EFFORT" in default|low|medium|high|xhigh|max) ;; *) die_precondition "--effort must be default|low|medium|high|xhigh|max" ;; esac
+# `default` = no effort sent, the endpoint default runs. Only a runner whose effort is optional can honour that;
+# a runner that consumes --effort would be handed the literal word "default".
+if [ "$EFFORT" = "default" ]; then
+  case "$RUNNER" in
+    anthropic-compatible|cc-shim|claude-native|kimi|opencode) ;;
+    *) die_precondition "--effort default (no effort sent) is only for runners whose effort is optional (anthropic-compatible|cc-shim|claude-native|kimi|opencode); runner '$RUNNER' takes an explicit effort" ;;
+  esac
+fi
+# claude CLI (cc-shim / claude-native) takes --effort low|medium|high|xhigh|max (claude 2.1.299 --help); the enum
+# check above already rejects anything else, so no value is ever silently remapped. It is forwarded ONLY when the
+# caller (or a strict roster) explicitly set EFFORT: the literal EFFORT="xhigh" above is a script default, not a
+# seat decision, and silently raising an unspecified call (sonnet medium -> xhigh; xhigh is unprobed on GLM/M3)
+# is not this change's job. `default` sends nothing.
+CLAUDE_EFFORT_ARG=""
+if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then CLAUDE_EFFORT_ARG="$EFFORT"; fi
+# kimi has no effort flag: kimi-code reads KIMI_MODEL_THINKING_EFFORT (low|high|max), and without it runs
+# config.toml's default_effort (max) whatever tier the seat declares (peer report 2026-10-24: 21 exam requests
+# for a `high` seat all went out as max). Sent only for an EXPLICIT --effort (the xhigh script default is not a
+# seat decision); `default` sends nothing; a value kimi does not offer fails closed rather than being remapped.
+# The variable is unset first so an ambient value can never stand in for the seat's tier.
+if [ "$RUNNER" = "kimi" ]; then
+  unset KIMI_MODEL_THINKING_EFFORT
+  KIMI_EFFORT_SEND=""
+  if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then
+    case "$EFFORT" in
+      low|high|max) KIMI_EFFORT_SEND="$EFFORT"; export KIMI_MODEL_THINKING_EFFORT="$EFFORT" ;;
+      *) die_precondition "--effort $EFFORT is not offered by kimi (low|high|max only); use one of those or --effort default" ;;
+    esac
+  fi
+fi
 
 # R1 detach: when ledger coords are supplied and detach is on (default), re-run this dispatch
 # INLINE inside a kill-surviving setsid session and relay its durable result. Byte-identical
@@ -233,8 +1006,8 @@ timeout_to_ms() {
 # (→ export ANTHROPIC_BASE_URL/AUTH_TOKEN). When absent, every existing caller is
 # byte-identical. resolve-endpoint.sh emits only the token's env NAME; the value is read
 # via ${!name} (cc-shim, set +x) or by the JS from --token-env — never printed here. ---
-EP_URL=""; EP_TOKEN_ENV=""
-ANTHROPIC_BASE_URL=""; ANTHROPIC_TOKEN_ENV=""; TIMEOUT_MS=""
+EP_URL=""; EP_TOKEN_ENV=""; EP_TRANSPORT=""
+ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-}"; ANTHROPIC_TOKEN_ENV=""; TIMEOUT_MS=""
 if [[ -n "$ENDPOINT" ]]; then
   case "$RUNNER" in
     anthropic-compatible|cc-shim) ;;
@@ -246,6 +1019,7 @@ if [[ -n "$ENDPOINT" ]]; then
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
   EP_URL="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   EP_TOKEN_ENV="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
+  EP_TRANSPORT="$(printf '%s' "$_ep_json" | sed -n 's/.*"transport_security":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — a ready endpoint with an unparseable base_url
   # must NOT silently fall through to the raw-env base-url/token path below (R6).
   { [[ -n "$EP_URL" ]] && [[ -n "$EP_TOKEN_ENV" ]]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
@@ -258,6 +1032,137 @@ if [[ -n "$ENDPOINT" ]]; then
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
   fi
   unset _ep_json
+  # Reviewer-seat pre-probe (PM 01M726SXVB, BL-0449). After detach, before any request.
+  # The resolved reviewer tuple (engine + runner + endpoint), and any cc-shim
+  # --endpoint call, use the same effective policy: an explicit
+  # reviewer_on_engine_unavailable, or the global on_engine_unavailable when that
+  # field is empty. A configured reviewer_cloud_fallback_rung is the retreat target
+  # whenever the effective policy is cloud-fallback, including that inherited case.
+  # With no reviewer rung the walk keeps cloud_fallback_rung, then the same
+  # family_guard_select walk. Other runners stay tuple-only. One retreat. A failed
+  # resolve does not block the review. AUTOPILOT_ENDPOINT_PREPROBE=off skips the block.
+  if [[ "${AUTOPILOT_ENDPOINT_PREPROBE:-on}" != "off" ]]; then
+    # shellcheck source=lib/endpoint-probe.sh
+    . "$_REVIEW_SELF_DIR/lib/endpoint-probe.sh"
+    _rv_resolve_err="$(mktemp -t dispatch-review-resolve-XXXXXX)"
+    _rv_resolved="$("$_REVIEW_SELF_DIR/resolve-review-loop.sh" 2>"$_rv_resolve_err")"
+    _rv_resolve_rc=$?
+    if [[ "$_rv_resolve_rc" -ne 0 || -z "$_rv_resolved" ]]; then
+      echo "dispatch-review: reviewer cloud-fallback resolve skipped ($(tr '\n' ' ' < "$_rv_resolve_err" | head -c 240))" >&2
+    else
+      _rv_parsed="$(node -e '
+let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
+const s = (v) => (v === null || v === undefined) ? "" : String(v);
+const parts = (rung) => {
+  if (!rung || typeof rung !== "object") return ["", "", "", ""];
+  return [s(rung.engine), s(rung.effort), s(rung.runner), s(rung.endpoint)];
+};
+const clean = (v) => String(v).replace(/[|\n]/g, " ");
+const row = [s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), s(j.reviewer_on_engine_unavailable), s(j.on_engine_unavailable), ...parts(j.reviewer_cloud_fallback_rung), ...parts(j.cloud_fallback_rung)];
+process.stdout.write(row.map(clean).join("|"));
+' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
+      IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_rpol _rv_gpol _rv_rre _rv_rrf _rv_rrr _rv_rrep _rv_cre _rv_crf _rv_crr _rv_crep <<< "${_rv_parsed}"
+      _rv_pol=""
+      _rv_re=""
+      _rv_rf=""
+      _rv_rr=""
+      _rv_rep=""
+      _rv_apply=0
+      if [[ "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || [[ "$RUNNER" == "cc-shim" ]]; then
+        if [[ -n "$_rv_rpol" ]]; then
+          _rv_pol="$_rv_rpol"
+        else
+          _rv_pol="$_rv_gpol"
+        fi
+        # Empty reviewer_on_engine_unavailable still emits reviewer_cloud_fallback_rung.
+        # Use that rung whenever it is configured. Repos with no reviewer rung keep
+        # cloud_fallback_rung and the picker walk.
+        if [[ -n "$_rv_rre" ]]; then
+          _rv_re="$_rv_rre"
+          _rv_rf="$_rv_rrf"
+          _rv_rr="$_rv_rrr"
+          _rv_rep="$_rv_rrep"
+        else
+          _rv_re="$_rv_cre"
+          _rv_rf="$_rv_crf"
+          _rv_rr="$_rv_crr"
+          _rv_rep="$_rv_crep"
+        fi
+        _rv_apply=1
+      fi
+      if [[ "$_rv_apply" -eq 1 && "$_rv_pol" == "cloud-fallback" ]]; then
+        endpoint_preprobe "$ENDPOINT" "$MODEL"
+        if [[ -n "$PROBE_JSON" ]]; then
+          SERVED_BY="$ENDPOINT"
+          case "$PROBE_DECISION" in
+            unreachable|busy)
+              echo "dispatch-review: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (status ${PROBE_STATUS:-none}, ${PROBE_MS:-0} ms, ${PROBE_REASON}); nothing sent" >&2
+              # Never retreat onto the endpoint that just failed (manual cc-shim calls may name it).
+              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep" && [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]; then
+                _rv_from_seat="${MODEL}@${RUNNER}${ENDPOINT:+#${ENDPOINT}}"
+                _rv_to_rung="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
+                _rv_fb_reason="${PROBE_CLASS:-endpoint_${PROBE_DECISION}}"
+                FALLBACK_JSON="$(node -e '
+const sf = require(process.argv[1]);
+let demoted = [];
+try { demoted = JSON.parse(process.argv[5] || "[]"); } catch { demoted = []; }
+process.stdout.write(JSON.stringify(sf.buildFallbackRecord({
+  from: process.argv[2],
+  to: process.argv[3],
+  reason: process.argv[4],
+  demoted,
+})));
+' "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "$_rv_from_seat" "$_rv_to_rung" "$_rv_fb_reason" "${_FG_DEMOTED_JSON:-[]}")"
+                FALLBACK_LOG_ROW="$(node -e '
+process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] : null, from_runner: process.argv[2], from_endpoint: process.argv[3], error_class: process.argv[4], to_rung: process.argv[5], branch: null, served_by: process.argv[5], probe: JSON.parse(process.argv[6]), fallback: JSON.parse(process.argv[7]) }));
+' "${RUN_ID:-}" "$RUNNER" "$ENDPOINT" "${PROBE_CLASS:-}" "$_rv_to_rung" "$PROBE_JSON" "$FALLBACK_JSON")"
+                echo "dispatch-review: retreating once to cloud rung ${_rv_to_rung} (reviewer_on_engine_unavailable: ${_rv_pol})" >&2
+                if [[ "$_FG_RUNNER" != "$RUNNER" ]]; then
+                  BIN=""
+                fi
+                RUNNER="$_FG_RUNNER"
+                MODEL="$_FG_ENGINE"
+                PACE_CHOICE_JSON="$_FG_PACE_CHOICE_JSON"
+                EFFORT="$_FG_EFFORT"
+                EFFORT_EXPLICIT=1
+                ENDPOINT="${_FG_ENDPOINT:-}"
+                EP_URL=""
+                EP_TOKEN_ENV=""
+                EP_TRANSPORT=""
+                ANTHROPIC_BASE_URL=""
+                ANTHROPIC_TOKEN_ENV=""
+                unset ANTHROPIC_AUTH_TOKEN
+                if [[ -n "$ENDPOINT" ]]; then
+                  _ep_json="$("$_REVIEW_SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+                  [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
+                  EP_URL="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
+                  EP_TOKEN_ENV="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
+                  EP_TRANSPORT="$(printf '%s' "$_ep_json" | sed -n 's/.*"transport_security":"\([^"]*\)".*/\1/p')"
+                  { [[ -n "$EP_URL" ]] && [[ -n "$EP_TOKEN_ENV" ]]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
+                  if [[ "$RUNNER" = "cc-shim" ]]; then
+                    set +x
+                    export ANTHROPIC_BASE_URL="$EP_URL"
+                    export ANTHROPIC_AUTH_TOKEN="${!EP_TOKEN_ENV-}"
+                  else
+                    ANTHROPIC_BASE_URL="$EP_URL"
+                    ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
+                  fi
+                  unset _ep_json
+                fi
+                SERVED_BY="$_rv_to_rung"
+              else
+                FAMILY_GUARD_REFUSE=1
+              fi
+              ;;
+            ok) echo "dispatch-review: endpoint pre-probe ${ENDPOINT}: ok (status ${PROBE_STATUS}, ${PROBE_MS} ms); served by local endpoint ${ENDPOINT}" >&2 ;;
+            "") ;;
+            *) echo "dispatch-review: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (${PROBE_REASON}); dispatching to local endpoint ${ENDPOINT}" >&2 ;;
+          esac
+        fi
+      fi
+    fi
+    rm -f "$_rv_resolve_err"
+  fi
 fi
 
 if [[ "$RUNNER" = "anthropic-compatible" ]]; then
@@ -335,12 +1240,432 @@ passive_capture() {
   fi
 }
 
-# Canonical "no_verdict" emitter used by the hardened parser rails.
-emit_no_verdict() {
-  local reason="$1"
+# ── content-integrity battery + unratified salvage (verdict-bytes preservation) ──
+# validate_review_block is THE battery: the authoritative rail and salvage run the
+# exact same checks over a block file — never a re-listed subset (plan R3 §2). Only
+# the LOCATOR differs: the main rail skips leading chrome lines up to the derived
+# BEGIN, but ONLY while a leading line carries no trace of the framing vocabulary
+# (no "AUTOPILOT-REVIEW"/"AUTOPILOT-END" substring, no derived-nonce substring) —
+# a leading line that DOES carry that vocabulary and is not byte-exactly the
+# derived BEGIN is a HARD REJECT, never a skip (anti-echo anchor now on the
+# vocabulary, not on line position: a harness may print one line of chrome before
+# the frame, but a fabricated/truncated/echoed frame is still rejected, not
+# silently skipped or accepted). Salvage requires exactly one derived BEGIN in the
+# capture and takes the first derived END after it (g2-adjudication #8). Returns 0
+# and sets BATTERY_VERDICT/BATTERY_FINDINGS/BATTERY_PROOF, or returns 1 and sets
+# BATTERY_FAIL_REASON. Defined here (before the dispatch section) because the
+# no_verdict funnel below is called from the runner branches, which execute before
+# the parser section further down.
+prompt_framing_leakage() {
+  awk '
+    BEGIN { found = 0 }
+    {
+      # Models sometimes structurally echo the framing inside a Markdown quote
+      # or an indented code block. Normalize only those structural prefixes and
+      # retain the exact-line checks; ordinary lexical use of the vocabulary is
+      # still permitted as a legitimate finding.
+      line = $0
+      sub(/^[[:space:]]*>[[:space:]]?/, "", line)
+      sub(/^[[:space:]]+/, "", line)
+      if (line ~ /^<<<AUTOPILOT-(REVIEW|END)-[0-9a-f]{32}>>>$/ \
+          || line ~ /^diff --git [^[:space:]]+ [^[:space:]]+$/ \
+          || line ~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ \
+          || line ~ /^Diff under review:[[:space:]]*$/ \
+          || line ~ /^FINDINGS:[[:space:]]*one finding per line, or the single word none[[:space:]]*$/ \
+          || line ~ /^<one finding per line>[[:space:]]*$/) {
+        found = 1
+      }
+      next
+    }
+    { next }
+    END { exit(found ? 0 : 1) }' "$1"
+}
+
+# The worked NO-FINDING-PROOF example shown in the review prompt (BL-0197). A proof that
+# repeats any example field verbatim is a copy, not a review: rejected as a FORMAT error
+# (anti-copy; adds no requirement beyond the three fields already demanded).
+PROOF_EXAMPLE_CHECKED="the changed retry branch and its call sites"
+PROOF_EXAMPLE_EVIDENCE="the added test fails without the branch and passes with it"
+PROOF_EXAMPLE_CONCLUSION="the spec is met and no in-scope failure remains"
+
+validate_review_block() {
+  local block_file="$1"
+  BATTERY_VERDICT=""; BATTERY_FINDINGS=""; BATTERY_PROOF=""; BATTERY_FAIL_REASON=""
+  BATTERY_FORMAT_REJECT=""
+  local block_bytes
+  block_bytes="$(wc -c < "$block_file")"
+  if [ "$block_bytes" -gt 16384 ]; then
+    BATTERY_FAIL_REASON="response wrapped block exceeded the fail-closed size cap"; return 1
+  fi
+  if prompt_framing_leakage "$block_file"; then
+    BATTERY_FAIL_REASON="response wrapped block contained prompt-text leakage"; return 1
+  fi
+  # From here on a failure is a FORMAT reject: the seat answered but broke a stated
+  # output rule (BL-0197). The size cap and the leakage scan above are anti-gaming
+  # guards, not format rejects, and are never retried.
+  BATTERY_FORMAT_REJECT=1
+  local total_count fix_count ship_count
+  total_count="$(awk 'BEGIN { c = 0 } /^VERDICT:/ { c += 1 } END { print c + 0 }' "$block_file")"
+  fix_count="$(awk 'BEGIN { c = 0 } /^VERDICT: FIX-THEN-SHIP$/{ c += 1 } END { print c + 0 }' "$block_file")"
+  ship_count="$(awk 'BEGIN { c = 0 } /^VERDICT: SHIP-AS-IS$/{ c += 1 } END { print c + 0 }' "$block_file")"
+  if [ "${total_count:-0}" -ne 1 ] || (( fix_count + ship_count != 1 )); then
+    BATTERY_FAIL_REASON="response wrapped block has no single valid anchored VERDICT line"; return 1
+  fi
+  if [ "$fix_count" -eq 1 ]; then
+    BATTERY_VERDICT="FIX-THEN-SHIP"
+  else
+    BATTERY_VERDICT="SHIP-AS-IS"
+  fi
+  local has_findings
+  has_findings="$(awk 'BEGIN { found = 0 } /^FINDINGS:/ { found = 1; exit } END { print found }' "$block_file")"
+  if [ "$has_findings" != "1" ]; then
+    BATTERY_FAIL_REASON="response wrapped block missing a parseable FINDINGS line"; return 1
+  fi
+  BATTERY_FINDINGS="$(awk '
+    BEGIN { capture = 0; in_fence = 0 }
+    /^FINDINGS:/ {
+      capture = 1
+      sub(/^[[:space:]]*FINDINGS:[[:space:]]*/, "", $0)
+      if (length($0) > 0) {
+        print $0
+      }
+      next
+    }
+    !capture { next }
+    capture && /^```/ { in_fence = 1 - in_fence; next }
+    !in_fence && /^NO-FINDING-PROOF:/ { exit }
+    !in_fence && length($0) > 0 { print $0 }
+  ' "$block_file")"
+  if [ -z "${BATTERY_FINDINGS:-}" ]; then
+    BATTERY_FINDINGS="none"
+  fi
+  local proof_line_count
+  proof_line_count="$(awk '
+    BEGIN { c = 0; in_fence = 0 }
+    /^```/ { in_fence = 1 - in_fence; next }
+    !in_fence && /^NO-FINDING-PROOF:/ { c += 1 }
+    END { print c + 0 }
+  ' "$block_file")"
+  if [ "$BATTERY_VERDICT" = "SHIP-AS-IS" ]; then
+    if [ "${proof_line_count:-0}" -ne 1 ]; then
+      BATTERY_FAIL_REASON="SHIP-AS-IS requires exactly one anchored NO-FINDING-PROOF line"; return 1
+    fi
+    # A proof may wrap: continuation lines directly after the anchored line are
+    # folded in (single-space joined) until a blank line, a code fence, or another
+    # anchored VERDICT/FINDINGS/NO-FINDING-PROOF line. Folding only changes where
+    # the three labelled fields may sit; the shape + tautology checks below still
+    # apply to the folded text, so a missing or empty field still fails.
+    BATTERY_PROOF="$(awk '
+      BEGIN { in_fence = 0; in_proof = 0; proof = "" }
+      /^```/ { in_fence = 1 - in_fence; in_proof = 0; next }
+      !in_fence && /^NO-FINDING-PROOF:/ {
+        sub(/^NO-FINDING-PROOF:[[:space:]]*/, "", $0)
+        proof = $0; in_proof = 1; next
+      }
+      in_proof && !in_fence {
+        if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^(VERDICT|FINDINGS|NO-FINDING-PROOF):/) { in_proof = 0; next }
+        line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+        proof = proof " " line
+      }
+      END { print proof }
+    ' "$block_file")"
+    # Anchor on the FIELD LABELS, not on one hard-coded separator: kimi-code/k3
+    # (2026-08-15) separated its last field with a period and lost a substantive
+    # proof to punctuation. One-or-more separator characters from [space ; , .]
+    # are accepted (v2.36.57 + quantifier); all three labels must still appear
+    # IN ORDER. Normalized-empty captures are SHAPE failures before the
+    # unchanged tautology blacklist.
+    # Full-width/CJK separators (； ， 。 、 U+3000) are folded to ASCII first (zh-TW reviewers), by
+    # literal substitution so it does not depend on a UTF-8 locale.
+    BATTERY_PROOF="${BATTERY_PROOF//；/;}"; BATTERY_PROOF="${BATTERY_PROOF//，/,}"
+    BATTERY_PROOF="${BATTERY_PROOF//。/.}"; BATTERY_PROOF="${BATTERY_PROOF//、/,}"
+    BATTERY_PROOF="${BATTERY_PROOF//　/ }"
+    if [[ ! "$BATTERY_PROOF" =~ ^checked=(.+)[[:space:]\;,.]+evidence=(.+)[[:space:]\;,.]+conclusion=(.+)$ ]]; then
+      BATTERY_FAIL_REASON="NO-FINDING-PROOF must contain non-empty checked, evidence, and conclusion fields"; return 1
+    fi
+    local proof_checked proof_evidence proof_conclusion proof_value proof_normalized
+    proof_checked="$(printf '%s' "${BASH_REMATCH[1]}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    proof_evidence="$(printf '%s' "${BASH_REMATCH[2]}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    proof_conclusion="$(printf '%s' "${BASH_REMATCH[3]}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    # The greedy captures keep a trailing field separator, so compare with it stripped.
+    local copy_c copy_e copy_k
+    copy_c="$(printf '%s' "$proof_checked" | sed 's/[[:space:];,.]*$//')"
+    copy_e="$(printf '%s' "$proof_evidence" | sed 's/[[:space:];,.]*$//')"
+    copy_k="$(printf '%s' "$proof_conclusion" | sed 's/[[:space:];,.]*$//')"
+    # Compare case-insensitively and trimmed so changing the case or padding does not slip a copy through.
+    _norm_copy() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+    if [ "$(_norm_copy "$copy_c")" = "$(_norm_copy "$PROOF_EXAMPLE_CHECKED")" ] \
+      || [ "$(_norm_copy "$copy_e")" = "$(_norm_copy "$PROOF_EXAMPLE_EVIDENCE")" ] \
+      || [ "$(_norm_copy "$copy_k")" = "$(_norm_copy "$PROOF_EXAMPLE_CONCLUSION")" ]; then
+      BATTERY_FAIL_REASON="NO-FINDING-PROOF copies a field of the prompt example verbatim; do not copy the example, write your own checked, evidence, and conclusion"; return 1
+    fi
+    for proof_value in "$proof_checked" "$proof_evidence" "$proof_conclusion"; do
+      proof_normalized="$(printf '%s' "$proof_value" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:][:punct:]]*//; s/[[:space:][:punct:]]*$//')"
+      if [ -z "$proof_normalized" ]; then
+        BATTERY_FAIL_REASON="NO-FINDING-PROOF must contain non-empty checked, evidence, and conclusion fields"; return 1
+      fi
+      case "$proof_normalized" in
+        ""|none|"no finding"|"no findings"|"no must-fix"|"no must-fix remains"|n/a|na|checked|"all passed"|"looks good"|diff|tests|spec|code|"acceptance criteria"|"requirements satisfied")
+          BATTERY_FAIL_REASON="NO-FINDING-PROOF contains a tautological checked, evidence, or conclusion value"; return 1
+          ;;
+      esac
+    done
+  fi
+  # JSON findings (a finding object or a findings array) use the same format-reject
+  # path as the other output-rule failures. Text findings keep the line parser.
+  # class + class_sites are required on every JSON finding (scripts/lib/finding-class.js).
+  if [ -n "${BATTERY_FINDINGS:-}" ] && [ "$BATTERY_FINDINGS" != "none" ]; then
+    local _class_err _class_rc
+    _class_err="$(printf '%s' "$BATTERY_FINDINGS" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" validate-review-text 2>&1)"
+    _class_rc=$?
+    if [ "$_class_rc" -ne 0 ]; then
+      BATTERY_FAIL_REASON="${_class_err:-invalid review: finding lacks class}"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# Salvage: content-verified, transport-unratified. Runs ONLY from the no_verdict
+# funnel; a full battery pass lands in the non-authoritative unratified_verdict
+# column (status/verdict/exit unchanged — consumers may not derive authority from
+# it; guarded by check-canonical-invariants). Total no-op unless the capture is
+# readable and non-empty and both derived markers are passed explicitly
+# (g2-adjudication #3).
+SALVAGE_CAPTURE=""
+UNRATIFIED_VERDICT="null"
+SALVAGE_BLOCK="" # registered in the EXIT trap: a signal between mktemp and rm must not leak
+salvage_unratified_verdict() {
+  local capture="$1" begin="$2" end="$3"
+  UNRATIFIED_VERDICT="null"
+  [ -n "$capture" ] && [ -r "$capture" ] && [ -s "$capture" ] || return 0
+  [ -n "$begin" ] && [ -n "$end" ] || return 0
+  local begin_count
+  begin_count="$(awk -v begin="$begin" 'BEGIN { c = 0 } { sub(/\r$/, "", $0); if ($0 == begin) c += 1 } END { print c + 0 }' "$capture")"
+  [ "${begin_count:-0}" -eq 1 ] || return 0
+  local salvage_block
+  salvage_block="$(mktemp -t dispatch-review-salvage-XXXXXX)"
+  SALVAGE_BLOCK="$salvage_block"
+  if ! awk -v begin="$begin" -v end="$end" '
+      BEGIN { started = 0; ended = 0 }
+      { sub(/\r$/, "", $0) }
+      !started { if ($0 == begin) started = 1; next }
+      $0 == end { ended = 1; exit }
+      { print }
+      END { exit (started && ended) ? 0 : 1 }
+    ' "$capture" > "$salvage_block"; then
+    rm -f "$salvage_block"; SALVAGE_BLOCK=""
+    return 0
+  fi
+  if validate_review_block "$salvage_block"; then
+    UNRATIFIED_VERDICT="\"$BATTERY_VERDICT\""
+  fi
+  rm -f "$salvage_block"; SALVAGE_BLOCK=""
+  return 0
+}
+
+# Canonical "no_verdict" emitter used by the hardened parser rails AND every
+# runner-branch transport-failure exit (the funnel — g1 disposition 77d5af59).
+# Each caller sets SALVAGE_CAPTURE to its runner-specific parse target first;
+# unset falls back to PARSE_INPUT, and pre-marker calls salvage nothing.
+# BL-0246: transport-failure detail for the seat record. A caller that has a runner exit code sets
+# NV_RC, NV_STAGE ("cleanroom" | "runner") and NV_STDERR_FILE before emit_no_verdict; the emission
+# then carries exit_code, stage and a SECRET-MASKED stderr_tail (last 20 lines, 2000 bytes).
+# Absent when unset, so every other no_verdict keeps its shape.
+nv_stderr_tail() {
+  local f="$1"
+  [ -n "$f" ] && [ -r "$f" ] || return 0
+  # Mask BEFORE the final 2000-byte cut: a cut ahead of masking can strand a key fragment with
+  # no recognisable prefix. The 8000-byte work cap drops its own partial first line for the same reason.
+  local raw; raw="$(tail -n 20 -- "$f" 2>/dev/null)"
+  if [ "${#raw}" -gt 8000 ]; then
+    raw="${raw: -8000}"
+    # Drop the partial first line; with no newline the window is inside ONE long line, so keep it
+    # and strip only the leading run a cut could have left of a key (never blank the tail).
+    case "$raw" in *$'\n'*) raw="${raw#*$'\n'}" ;; *) raw="$(printf '%s' "$raw" | LC_ALL=C sed -E 's/^[A-Za-z0-9+\/_-]*//')" ;; esac
+  fi
+  printf '%s' "$raw" | LC_ALL=C sed -E \
+    -e 's/(sk-|sk_|ghp_|gho_|xox[abprs]-|AIza|AKIA)[A-Za-z0-9_-]{8,}/[REDACTED]/g' \
+    -e 's/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)?/[REDACTED]/g' \
+    -e 's/([Bb]earer|[Bb]asic)[[:space:]]+[A-Za-z0-9._~+\/=-]{8,}/\1 [REDACTED]/g' \
+    -e 's/((api[_-]?key|token|secret|password|passwd|authorization|credential|refresh_token|access_token)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?)[^[:space:]"'"'"',}]+/\1[REDACTED]/gI' \
+    -e 's/[A-Za-z0-9+\/_-]{40,}/[REDACTED]/g' | tail -c 2000 | LC_ALL=C sed -E '1s/^[\x80-\xBF]+//'
+  # The byte cuts (the 8000 window when bash counts bytes, and tail -c above) can land inside a
+  # multibyte character; the last sed drops the stranded continuation bytes so the JSON stays UTF-8.
+}
+
+# dispatch_usage/1 ledger row for this review run (never affects the result or the exit code; lib/dispatch-usage.js).
+record_dispatch_usage_start() {
+  REVIEW_USAGE_STARTED=1
+  node "$_REVIEW_SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-reviewer}" \
+    --run-id "${REVIEW_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
+    --started-at "${REVIEW_STARTED_EPOCH:-}" --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" \
+    --provider-session-id "${CHILD_SESSION_ID:-}" || true
+}
+record_dispatch_usage() {
+  printf '%s' "$1" | node "$_REVIEW_SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-reviewer}" \
+    --run-id "${REVIEW_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
+    --started-at "${REVIEW_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" \
+    --provider-session-id "${CHILD_SESSION_ID:-}" || true
+}
+
+# One-shot agy retreat after a no_verdict. Not an endpoint probe, so
+# AUTOPILOT_ENDPOINT_PREPROBE does not gate it. Returns when this failure must be
+# emitted as-is. Never returns when it re-runs: the child prints the result
+# (served_by via review_probe_suffix) and this process exits with the child's status.
+agy_post_failure_retreat() {
+  [ "$RUNNER" = "agy" ] || return 0
+  [ "${AUTOPILOT_AGY_REVIEW_RETREATED:-}" = "1" ] && return 0
+  [ -n "${RAW_LOG:-}" ] && [ -r "$RAW_LOG" ] || return 0
+  local classification
+  classification="$("$_REVIEW_SELF_DIR/engine-capability-state.js" classify-error --file "$RAW_LOG" --exit-code "${AGY_RC:-1}" 2>/dev/null)" || return 0
+  case "$classification" in
+    quota_exhausted|rate_limited|unavailable) ;;
+    *) return 0 ;;
+  esac
+  local _rv_resolve_err _rv_resolved _rv_resolve_rc _rv_parsed
+  _rv_resolve_err="$(mktemp -t dispatch-review-resolve-XXXXXX)"
+  _rv_resolved="$("$_REVIEW_SELF_DIR/resolve-review-loop.sh" 2>"$_rv_resolve_err")"
+  _rv_resolve_rc=$?
+  if [[ "$_rv_resolve_rc" -ne 0 || -z "$_rv_resolved" ]]; then
+    rm -f "$_rv_resolve_err"
+    return 0
+  fi
+  rm -f "$_rv_resolve_err"
+  # Same policy/rung/tuple rule as the reviewer-seat pre-probe.
+  _rv_parsed="$(node -e '
+let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
+const s = (v) => (v === null || v === undefined) ? "" : String(v);
+const policyField = s(j.reviewer_on_engine_unavailable);
+const policy = policyField || s(j.on_engine_unavailable);
+const reviewerRung = j.reviewer_cloud_fallback_rung;
+const reviewerSet = reviewerRung && typeof reviewerRung === "object" && s(reviewerRung.engine);
+const rung = reviewerSet ? reviewerRung : j.cloud_fallback_rung;
+let re = "", rf = "", rr = "", rep = "";
+if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort); rr = s(rung.runner); rep = s(rung.endpoint); }
+const clean = (v) => String(v).replace(/[|\n]/g, " ");
+process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), policy, re, rf, rr, rep].map(clean).join("|"));
+' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
+  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep
+  IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep <<< "${_rv_parsed}"
+  [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || return 0
+  if ! family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep"; then
+    return 0
+  fi
   passive_capture "no_verdict"
-  printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s }\n' \
-    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON"
+  local served="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
+  local _from_seat="${MODEL}@${RUNNER}${ENDPOINT:+#${ENDPOINT}}"
+  local _fb_json=""
+  _fb_json="$(node -e '
+const sf = require(process.argv[1]);
+let demoted = [];
+try { demoted = JSON.parse(process.argv[5] || "[]"); } catch { demoted = []; }
+process.stdout.write(JSON.stringify(sf.buildFallbackRecord({
+  from: process.argv[2],
+  to: process.argv[3],
+  reason: process.argv[4],
+  demoted,
+})));
+' "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "$_from_seat" "$served" "${classification:-unavailable}" "${_FG_DEMOTED_JSON:-[]}")"
+  FALLBACK_LOG_ROW="$(node -e '
+process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] : null, from_runner: process.argv[2], from_endpoint: null, error_class: process.argv[3], to_rung: process.argv[4], branch: null, served_by: process.argv[4], probe: null, fallback: JSON.parse(process.argv[5]), implementer_family: process.argv[6] || "unknown", ...(process.argv[7] ? { pace_choice: JSON.parse(process.argv[7]) } : {}) }));
+' "${RUN_ID:-}" "$RUNNER" "$classification" "$served" "$_fb_json" "${IMPLEMENTER_FAMILY:-unknown}" "${_FG_PACE_CHOICE_JSON:-}")"
+  echo "dispatch-review: retreating once to cloud rung ${served} (reviewer_on_engine_unavailable: ${_rv_pol})" >&2
+  echo "dispatch-review: agy retreat kept first-attempt raw log ${RAW_LOG}" >&2
+  local -a _agy_retreat_args=()
+  local _i=0 _saw_effort=0 _saw_endpoint=0 _a _drop_bin=0
+  [[ "$_FG_RUNNER" != "agy" ]] && _drop_bin=1
+  while [ "$_i" -lt "${#ORIG_ARGS[@]}" ]; do
+    _a="${ORIG_ARGS[$_i]}"
+    case "$_a" in
+      --model)  _agy_retreat_args+=(--model "$_FG_ENGINE"); _i=$((_i + 2)) ;;
+      --runner) _agy_retreat_args+=(--runner "$_FG_RUNNER"); _i=$((_i + 2)) ;;
+      --effort) _agy_retreat_args+=(--effort "$_FG_EFFORT"); _saw_effort=1; _i=$((_i + 2)) ;;
+      --endpoint)
+        if [ -n "${_FG_ENDPOINT:-}" ]; then
+          _agy_retreat_args+=(--endpoint "$_FG_ENDPOINT"); _saw_endpoint=1
+        fi
+        _i=$((_i + 2))
+        ;;
+      --bin)
+        if [ "$_drop_bin" -eq 1 ]; then
+          _i=$((_i + 2))
+        else
+          _agy_retreat_args+=("$_a"); _i=$((_i + 1))
+        fi
+        ;;
+      *) _agy_retreat_args+=("$_a"); _i=$((_i + 1)) ;;
+    esac
+  done
+  # Automatic initial selection has no runner/model flags in ORIG_ARGS to replace.
+  _agy_retreat_args+=(--runner "$_FG_RUNNER" --model "$_FG_ENGINE")
+  [ "$_saw_effort" -eq 1 ] || _agy_retreat_args+=(--effort "$_FG_EFFORT")
+  if [ -n "${_FG_ENDPOINT:-}" ] && [ "$_saw_endpoint" -eq 0 ]; then
+    _agy_retreat_args+=(--endpoint "$_FG_ENDPOINT")
+  fi
+  local _child_out _child_err _child_rc _child_json
+  _child_out="$(mktemp -t dispatch-review-retreat-out-XXXXXX)"
+  _child_err="$(mktemp -t dispatch-review-retreat-err-XXXXXX)"
+  AUTOPILOT_AGY_REVIEW_RETREATED=1 DISPATCH_DETACH=0 \
+    AUTOPILOT_AGY_RETREAT_SERVED_BY="$served" \
+    AUTOPILOT_AGY_RETREAT_LOG_ROW="$FALLBACK_LOG_ROW" \
+    "$0" "${_agy_retreat_args[@]}" >"$_child_out" 2>"$_child_err" < /dev/null
+  _child_rc=$?
+  cat "$_child_err" >&2
+  node -e '
+const fs = require("fs");
+const text = fs.readFileSync(process.argv[1], "utf8");
+const lines = text.split("\n");
+let idx = -1;
+for (let i = lines.length - 1; i >= 0; i--) {
+  if (lines[i].startsWith("{")) { idx = i; break; }
+}
+if (idx < 0) process.exit(0);
+let j;
+try { j = JSON.parse(lines[idx]); } catch { process.exit(0); }
+const p = j && typeof j.raw_log === "string" ? j.raw_log : "";
+if (!p) process.exit(0);
+let body = "";
+try { body = fs.readFileSync(p, "utf8"); } catch { process.exit(0); }
+const note = "[dispatch-review: agy cloud retreat; first attempt raw log " + process.argv[2] + "]\n";
+if (!body.startsWith(note)) fs.writeFileSync(p, note + body);
+' "$_child_out" "$RAW_LOG" >/dev/null 2>&1 || true
+  _child_json="$(grep '^{' "$_child_out" | tail -n 1)"
+  [ -n "$_child_json" ] && record_dispatch_usage "$_child_json"
+  cat "$_child_out"
+  rm -f "$_child_out" "$_child_err"
+  exit "$_child_rc"
+}
+
+emit_no_verdict() {
+  agy_post_failure_retreat
+  local reason="$1" format_reject_json="" nv_json="" nv_tail=""
+  if [ -n "${NV_RC:-}" ]; then
+    nv_tail="$(nv_stderr_tail "${NV_STDERR_FILE:-}")"
+    nv_json=", \"exit_code\": ${NV_RC}, \"stage\": \"$(json_escape "${NV_STAGE:-runner}")\", \"stderr_tail\": \"$(json_escape "$nv_tail")\""
+  fi
+  # BL-0197: FORMAT_REJECT=1 (set only by the content battery and the duplicate /
+  # trailing-block parser rails) tells the caller the seat answered but broke an output
+  # rule, so a single-seat re-ask is meaningful. Transport, timeout and rc failures never
+  # set it. The field is absent otherwise, keeping the no_verdict shape unchanged.
+  [ "${FORMAT_REJECT:-}" = "1" ] && format_reject_json=', "format_reject": true'
+  # BL-0293: idle-watch.sh leaves a non-empty marker when it killed the seat for silence. That
+  # beats whatever the runner's rc branch guessed ("exited non-zero (rc=125)"); the caller keys
+  # on the `seat_idle_timeout` code to swap the seat. Never a format reject.
+  if [ -n "$IDLE_MARKER" ] && [ -s "$IDLE_MARKER" ]; then
+    reason="seat_idle_timeout: $(head -n1 "$IDLE_MARKER") — seat killed, partial output not parsed"
+    format_reject_json=""; FORMAT_REJECT=""
+  fi
+  [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && nv_json="$nv_json, \"role_kit\": $ROLE_KIT_JSON"
+  [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || nv_json="$nv_json, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
+  passive_capture "no_verdict"
+  salvage_unratified_verdict "${SALVAGE_CAPTURE:-${PARSE_INPUT:-}}" "${BEGIN:-}" "${END:-}"
+  local _rv_json
+  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s%s%s%s }' \
+    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "$format_reject_json" "$nv_json" "$(review_probe_suffix)")"
+  printf '%s\n' "$_rv_json"
+  review_log_fallback "no_verdict"
+  record_dispatch_usage "$_rv_json"
   exit 1
 }
 
@@ -355,44 +1680,84 @@ emit_no_verdict() {
 PROMPT_FILE="$(mktemp -t dispatch-review-prompt-XXXXXX)"
 RAW_LOG="$(mktemp -t dispatch-review-log-XXXXXX)"
 BLOCK_FILE="$(mktemp -t dispatch-review-block-XXXXXX)"
+FRAME_CLOSE_FILE=""
 CODEX_OUT=""
 CODEX_ERR=""
 GROK_CWD=""   # set only on the grok path; cleaned by the trap so it can't leak on interrupt
-CCSHIM_CWD="" # set only on the cc-shim path; same trap-reap rationale
-CNATIVE_CWD="" # set only on the claude-native path; same trap-reap rationale
+GROK_PARSE="" # grok glued-preamble normalized parse target (v2.36.4); trap-reaped like the other rails
 QODER_CWD=""  # set only on the qoderclicn path; same trap-reap rationale
 QODER_OUT=""  # qoder reviewer stdout capture (PARSE_INPUT); reaped on EXIT after the parser runs
 QODER_ERR=""  # qoder reviewer stderr capture (chrome); reaped on EXIT
+CCSHIM_CWD="" # set only on the cc-shim path; same trap-reap rationale
+CNATIVE_CWD="" # set only on the claude-native path; same trap-reap rationale
+CNATIVE_CFG="" # seeded credentials-only CLAUDE_CONFIG_DIR for claude-native (BL-0290); reaped by the EXIT trap
 KIMI_CWD=""   # set only on the kimi path; same trap-reap rationale
 KIMI_OUT=""   # kimi reviewer stdout; reaped on EXIT after parser
 KIMI_ERR=""   # kimi stderr chrome
 KIMI_CLEAN="" # normalized kimi stdout; reaped on EXIT if interrupted
+CURSOR_CWD="" # set only on the cursor path; same trap-reap rationale
+CURSOR_OUT="" # cursor reviewer stdout capture (PARSE_INPUT); reaped on EXIT after the parser runs
+CURSOR_ERR="" # cursor reviewer stderr capture (chrome); reaped on EXIT
+OPENCODE_CWD=""   # set only on the opencode path; same trap-reap rationale
+OC_PID=""; OC_SETSID=""   # opencode child pid (= its process group id) + session launcher; cleanup kills the group on TERM/INT
+OPENCODE_HOME_ROOT=""   # clean temp HOME/XDG tree for the opencode seat (auth.json only)
+OPENCODE_OUT=""   # opencode reviewer stdout (NDJSON, then normalized in place); reaped on EXIT
+OPENCODE_ERR=""   # opencode stderr chrome
+OPENCODE_CLEAN="" # extracted final-assistant-text scratch file; reaped on EXIT if interrupted
 AGY_CWD=""
 AGY_OUT=""
 AGY_ERR=""
 AGY_PARSED=""
+AGY_SALVAGE="" # best-effort extracted response for unratified salvage on the agy rc≠0 path
 cleanup() {
   # $? at trap entry = the script's exit code — its authoritative status contract
   # (0 reviewed / 1 no_verdict / 2 precondition_failed; anything else = killed/aborted).
   # Captured FIRST, before rm/rmdir can clobber it.
   _cleanup_rc=$?
+  declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_rc"
   rm -f "$PROMPT_FILE" "$BLOCK_FILE"
+  [ -n "${_SUP_PAYLOAD:-}" ] && rm -f "$_SUP_PAYLOAD"
+  [ -n "${_SUP_ERR:-}" ] && rm -f "$_SUP_ERR"
+  [ -n "$FRAME_CLOSE_FILE" ] && rm -f "$FRAME_CLOSE_FILE"
   [ -n "$CODEX_OUT" ] && rm -f "$CODEX_OUT"
   [ -n "$CODEX_ERR" ] && rm -f "$CODEX_ERR"
+  [ -n "$IDLE_MARKER" ] && rm -f "$IDLE_MARKER"
   [ -n "$GROK_CWD" ] && rm -rf "$GROK_CWD"
+  # Collect before the trap deletes a scratch the explicit path did not reach.
+  declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && [ -n "$CCSHIM_CWD" ] && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   [ -n "$CCSHIM_CWD" ] && rm -rf "$CCSHIM_CWD"
   [ -n "$CNATIVE_CWD" ] && rm -rf "$CNATIVE_CWD"
-  [ -n "$QODER_CWD" ] && rm -rf "$QODER_CWD"
-  [ -n "$QODER_OUT" ] && rm -f "$QODER_OUT"
-  [ -n "$QODER_ERR" ] && rm -f "$QODER_ERR"
+  [ -n "$CNATIVE_CFG" ] && rm -rf "$CNATIVE_CFG"
   [ -n "$KIMI_CWD" ] && rm -rf "$KIMI_CWD"
   [ -n "$KIMI_OUT" ] && rm -f "$KIMI_OUT"
   [ -n "$KIMI_ERR" ] && rm -f "$KIMI_ERR"
   [ -n "$KIMI_CLEAN" ] && rm -f "$KIMI_CLEAN"
+  [ -n "$CURSOR_CWD" ] && rm -rf "$CURSOR_CWD"
+  [ -n "$CURSOR_OUT" ] && rm -f "$CURSOR_OUT"
+  [ -n "$CURSOR_ERR" ] && rm -f "$CURSOR_ERR"
+  # Kill the detached opencode child (own session) BEFORE its cwd/home tree is removed.
+  if [ -n "${OC_PID:-}" ]; then
+    kill -KILL -- "-$OC_PID" 2>/dev/null || kill -KILL "$OC_PID" 2>/dev/null
+  fi
+  [ -n "$OPENCODE_CWD" ] && rm -rf "$OPENCODE_CWD"
+  [ -n "$OPENCODE_HOME_ROOT" ] && rm -rf "$OPENCODE_HOME_ROOT"
+  [ -n "$OPENCODE_OUT" ] && rm -f "$OPENCODE_OUT"
+  [ -n "$OPENCODE_ERR" ] && rm -f "$OPENCODE_ERR"
+  [ -n "$OPENCODE_CLEAN" ] && rm -f "$OPENCODE_CLEAN"
   [ -n "$AGY_CWD" ] && rm -rf "$AGY_CWD"
   [ -n "$AGY_OUT" ] && rm -f "$AGY_OUT"
   [ -n "$AGY_ERR" ] && rm -f "$AGY_ERR"
   [ -n "$AGY_PARSED" ] && rm -f "$AGY_PARSED"
+  [ -n "$GROK_PARSE" ] && rm -f "$GROK_PARSE"
+  [ -n "$QODER_CWD" ] && rm -rf "$QODER_CWD"
+  [ -n "$QODER_OUT" ] && rm -f "$QODER_OUT"
+  [ -n "$QODER_ERR" ] && rm -f "$QODER_ERR"
+  [ -n "$AGY_SALVAGE" ] && rm -f "$AGY_SALVAGE"
+  [ -n "$SALVAGE_BLOCK" ] && rm -f "$SALVAGE_BLOCK"
+  if [ -n "${CLEANROOM_PREFLIGHT_ERR:-}" ]; then
+    rm -f "$CLEANROOM_PREFLIGHT_ERR"
+    CLEANROOM_PREFLIGHT_ERR=""
+  fi
   # Observability: stamp ended_at + final_status (from the exit code, the one source
   # every emit path already honors) so dispatch-status.js reports phase:"exited" with
   # the outcome on every exit path. declare -F guard: the trap is armed a few lines
@@ -406,6 +1771,25 @@ cleanup() {
   declare -F review_manifest_finalize >/dev/null 2>&1 && review_manifest_finalize
 }
 trap cleanup EXIT
+# fleet console runner count: one start here, one end in cleanup (lib/hetero-child-event.sh).
+# Past the detach supervisor, so only the run itself reports, not the waiting parent.
+# shellcheck source=lib/hetero-child-event.sh
+{ . "$_REVIEW_SELF_DIR/lib/hetero-child-event.sh" && hce_start "${RUNNER:-claude}" "review"; } 2>/dev/null || true
+
+# BL-0293 idle cap: empty / 0 = off (unchanged behaviour). Otherwise every wrapped runner is
+# started as `timeout "$TIMEOUT" <IDLE_WRAP> <cmd>` (lib/idle-watch.sh).
+if [ -n "$IDLE_TIMEOUT" ] && [ "$IDLE_TIMEOUT" != "0" ]; then
+  case "$IDLE_TIMEOUT" in *[!0-9]*) ;; *) IDLE_TIMEOUT="${IDLE_TIMEOUT}s" ;; esac   # bare number = seconds (unlike --timeout's ms)
+  _idle_ms="$(timeout_to_ms "$IDLE_TIMEOUT")" || die_precondition "--idle-timeout must be seconds or use Ns/Nm syntax (got: $IDLE_TIMEOUT)"
+  _idle_s=$(( _idle_ms / 1000 ))
+  [ "$_idle_s" -ge 1 ] || die_precondition "--idle-timeout must be at least 1s (got: $IDLE_TIMEOUT)"
+  IDLE_MARKER="$(mktemp -t dispatch-review-idle-XXXXXX)"; : > "$IDLE_MARKER"
+  IDLE_WRAP=(bash "${AUTOPILOT_IDLE_WATCH_SCRIPT:-$_REVIEW_SELF_DIR/lib/idle-watch.sh}" "$_idle_s" "$IDLE_MARKER" --)
+fi
+# INT/TERM are not trapped. Bash defers a signal trap until the foreground
+# child finishes and then exits with that child's status, so a TERM trap does
+# not stop the script promptly. An untrapped TERM exits 143 immediately and
+# this EXIT trap still runs cleanup. _cleanup_rc is set only inside cleanup.
 PARSE_INPUT="$RAW_LOG"
 
 # --- dispatch-observability Stage 1 (run manifest; ALL ADDITIVE, telemetry only) ---
@@ -414,11 +1798,16 @@ PARSE_INPUT="$RAW_LOG"
 # log_path points at the file that receives LIVE bytes per runner: codex streams stdout
 # to CODEX_OUT (merged into RAW_LOG only after completion), every other runner writes
 # RAW_LOG directly. Best-effort sidecar: a manifest failure never fails the dispatch.
-# Disable with AUTOPILOT_DISPATCH_MANIFEST=0. Final-JSON contract is UNCHANGED (strict
-# additionalProperties:false schema — v2.32.19 SSOT); correlate via raw_log, and derive
+# Disable with AUTOPILOT_DISPATCH_MANIFEST=0. The final JSON gains optional probe and
+# served_by when this run's reviewer-seat pre-probe ran (PM 01M726SXVB). An agy
+# post-failure retreat adds served_by with no probe. Every other dispatch keeps the
+# previous object. Correlate via raw_log, and derive
 # usage post-hoc with: dispatch-status.js --log <raw_log> --usage-only.
 REVIEW_MANIFEST_FILE=""
-REVIEW_STARTED_EPOCH="$(date +%s)"
+_review_start_stamp="$(date -u '+%s %Y-%m-%dT%H:%M:%SZ')"
+REVIEW_STARTED_EPOCH="${_review_start_stamp%% *}"
+REVIEW_STARTED_AT="${_review_start_stamp#* }"
+unset _review_start_stamp
 if [ -n "$RUN_ID" ]; then
   REVIEW_RUN_ID="$RUN_ID"
 else
@@ -434,8 +1823,22 @@ if [ -n "${AUTOPILOT_PARENT_RUN_ID:-}" ]; then
   case "$LINEAGE_DEPTH" in *[!0-9]*|"") LINEAGE_DEPTH=1 ;; esac
 else
   LINEAGE_ROOT="$REVIEW_RUN_ID"
+  # Job root (mods P1W W1f): no parent and no explicit ROOT env => adopt the session marker's job
+  # root so ad-hoc dispatches from one session share one root. ROOT-without-parent
+  # (campaign / rehydration re-attach) is deliberately left on the old behaviour.
+  if [ -z "${AUTOPILOT_ROOT_RUN_ID:-}" ]; then
+    _job_root="$(node "$_REVIEW_SELF_DIR/session-mode.js" root 2>/dev/null | head -n1 || true)"
+    case "$_job_root" in ""|*[!A-Za-z0-9._-]*) ;; *) LINEAGE_ROOT="$_job_root" ;; esac
+    unset _job_root
+  fi
   LINEAGE_DEPTH=0
 fi
+# The job-root lookup above was this rail's only legitimate read of the caller's explicit session
+# binding. Every runner launched below is a CHILD session: scrub the variable so it cannot make
+# session-mode.js getSessionId() resolve to the parent's id and overwrite the parent's marker.
+# 3b: resolve the parent id handed to every child BEFORE the scrub below.
+declare -F child_session_pin >/dev/null 2>&1 && child_session_pin "$_REVIEW_SELF_DIR" 2>/dev/null || true
+unset AUTOPILOT_SESSION_ID
 # Sanitize inherited lineage ids (control chars would corrupt the manifest JSON —
 # readers then skip the whole file) and force base-10 depth ("08" is octal-invalid
 # in $((...))). Mirrors dispatch-hetero.sh.
@@ -443,6 +1846,7 @@ fi
 [ -n "$LINEAGE_ROOT" ] && LINEAGE_ROOT="$(printf '%s' "$LINEAGE_ROOT" | tr -c 'A-Za-z0-9._-' '-')"
 LINEAGE_DEPTH=$((10#$LINEAGE_DEPTH))
 export AUTOPILOT_PARENT_RUN_ID="$REVIEW_RUN_ID"
+declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "" # child cost rows inherit lane + fleet task
 export AUTOPILOT_ROOT_RUN_ID="$LINEAGE_ROOT"
 export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 REVIEW_MANIFEST_ENDED=""
@@ -454,8 +1858,10 @@ if [ "$RUNNER" = "codex" ]; then
 fi
 write_review_manifest() {
   [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" = "0" ] && return 0
-  local dir="${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
-  { mkdir -p "$dir"; } 2>/dev/null || return 0
+  # BL-0336: the runs directory comes from scripts/lib/runtime-paths.js; unusable => no manifest, one stderr line, the run is unaffected
+  declare -F runs_dir_ensure >/dev/null 2>&1 || return 0
+  runs_dir_ensure || return 0
+  local dir="$RUNS_DIR_ENSURED"
   local safe_id; safe_id="$(printf '%s' "$REVIEW_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
   REVIEW_MANIFEST_FILE="$dir/${safe_id}.manifest.json"
   local tmp="$REVIEW_MANIFEST_FILE.tmp.$$"
@@ -482,13 +1888,39 @@ write_review_manifest() {
   local parent_json="null"; [ -n "${LINEAGE_PARENT:-}" ] && parent_json="\"$(json_escape "$LINEAGE_PARENT")\""
   local root_json="null"; [ -n "${LINEAGE_ROOT:-}" ] && root_json="\"$(json_escape "$LINEAGE_ROOT")\""
   local depth_json="${LINEAGE_DEPTH:-0}"; case "$depth_json" in *[!0-9]*|"") depth_json=0 ;; esac; depth_json=$((10#$depth_json))
+  # repo_identity (mods P1a R1): this rail has no --repo-root, so only the cwd's toplevel applies.
+  if declare -F repo_identity_resolve_fields >/dev/null 2>&1; then repo_identity_resolve_fields "" "" || true; fi
+  [ -n "${REPO_IDENTITY_FIELDS:-}" ] || REPO_IDENTITY_FIELDS='"repo_identity": null, "repo_identity_source": null'
+  local _rk_ident="$REPO_IDENTITY_FIELDS"
+  [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _rk_ident="$_rk_ident, \"role_kit\": $ROLE_KIT_JSON"
+  [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || _rk_ident="$_rk_ident, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
+  [ -n "${PACE_CHOICE_JSON:-}" ] && _rk_ident="$_rk_ident, \"pace_choice\": $PACE_CHOICE_JSON"
+  declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "" "$RUNNER" "${ENDPOINT:-}")"
+  # What check-unmerged-ship.js reads: the verdict of THIS run (set only on a reviewed exit), the repo HEAD sha at dispatch time
+  # (this rail has no --head: with a --diff-file the diff was cut from the cwd checkout, so its HEAD is the reviewed head) and the
+  # cwd toplevel. All null when unknown; fleet_task is already in dispatch_attr_fields above.
+  if [ -z "${REVIEW_HEAD_SHA+x}" ]; then
+    REVIEW_HEAD_SHA=""; REVIEW_REPO_ROOT=""
+    if [ -n "${DIFF_FILE:-}" ]; then
+      REVIEW_HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+      REVIEW_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    fi
+  fi
+  local _vj="null" _hj="null" _rj="null"
+  [ -n "${REVIEW_VERDICT:-}" ] && _vj="\"$(json_escape "$REVIEW_VERDICT")\""
+  [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{7,64}$ ]] && _hj="\"$REVIEW_HEAD_SHA\""
+  [ -n "$REVIEW_REPO_ROOT" ] && _rj="\"$(json_escape "$REVIEW_REPO_ROOT")\""
+  _rk_ident="$_rk_ident, \"verdict\": $_vj, \"head\": $_hj, \"repo_root\": $_rj"
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "reviewer", "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "diff_file": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s }\n' \
-      "$(json_escape "$REVIEW_RUN_ID")" "$RUNNER" "$(json_escape "$MODEL")" \
+    printf '{ "schema": 1, "run_id": "%s", "role": "reviewer", "allow_narrative": %s, "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "lane": %s, "diff_file": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, %s, "session_id": %s, "child_session_id": %s, "child_transcript": %s }\n' \
+      "$(json_escape "$REVIEW_RUN_ID")" "$( if [[ -n "$ALLOW_NARRATIVE" ]]; then json_escape "$ALLOW_NARRATIVE"; else printf null; fi )" "$RUNNER" "$(json_escape "$MODEL")" \
       "$(json_escape "$live_log")" "$log_format" "$aux_json" "$$" \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$REVIEW_STARTED_EPOCH" \
-      "$(json_escape "$PROMPT_FILE")" "$(json_escape "$DIFF_FILE")" \
-      "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$parent_json" "$root_json" "$depth_json" > "$tmp"
+      "$REVIEW_STARTED_AT" "$REVIEW_STARTED_EPOCH" \
+      "$(json_escape "$PROMPT_FILE")" "$(declare -F dispatch_lane_json >/dev/null 2>&1 && dispatch_lane_json || printf null)" "$(json_escape "$DIFF_FILE")" \
+      "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$parent_json" "$root_json" "$depth_json" "$_rk_ident" \
+      "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
+      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null)" \
+      "$(declare -F manifest_child_transcript_json >/dev/null 2>&1 && manifest_child_transcript_json || printf null)" > "$tmp"
   } 2>/dev/null && mv -f "$tmp" "$REVIEW_MANIFEST_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   return 0
 }
@@ -496,6 +1928,10 @@ review_manifest_finalize() {
   [ -n "${REVIEW_MANIFEST_FILE:-}" ] || return 0
   REVIEW_MANIFEST_ENDED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   REVIEW_MANIFEST_ENDED_EPOCH="$(date +%s)"
+  if [ -n "${REVIEW_STARTED_EPOCH:-}" ] && [ "$REVIEW_MANIFEST_ENDED_EPOCH" -le "$REVIEW_STARTED_EPOCH" ]; then
+    REVIEW_MANIFEST_ENDED_EPOCH="$((REVIEW_STARTED_EPOCH + 1))"
+    REVIEW_MANIFEST_ENDED="$(date -u -d "@$REVIEW_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+  fi
   write_review_manifest
 }
 write_review_manifest
@@ -537,6 +1973,16 @@ DERIVED="$(printf 'autopilot-review-v1:%s' "$NONCE" | sha256sum | awk '{print su
 BEGIN="<<<AUTOPILOT-REVIEW-${DERIVED}>>>"
 END="<<<AUTOPILOT-END-${DERIVED}>>>"
 {
+  if [ "$RAW_ANSWER" = 1 ]; then
+    [ -z "$SPEC_FILE" ] || cat "$SPEC_FILE"
+    cat <<'EOF'
+
+Diff under review:
+```
+EOF
+    cat "$DIFF_FILE"
+    printf '\n```\n'
+  else
   cat <<EOF
 You are a code reviewer. Review ONLY the diff for correctness, security, completeness. Do NOT edit/create files or projects, or run commands. Output ONLY a wrapped block (no other text/fences), beginning with:
 ${BEGIN}
@@ -550,7 +1996,11 @@ ${END}
 Framing nonce (do NOT use this raw value as a marker; markers above are derived):
 NONCE=${NONCE}
 
+The VERDICT line is parsed by an exact line anchor. Write it as a bare line reading exactly VERDICT: SHIP-AS-IS or exactly VERDICT: FIX-THEN-SHIP, with no bold markers, no backticks, no code fence, no leading bullet and nothing after it on the line. A decorated verdict is unparseable and the whole review is discarded as no_verdict. (Vendors differ in how much they format by default, so this is stated rather than assumed.)
 Do NOT echo the diff or instructions. Your VERY FIRST output character MUST be the start of the opening marker line above — write NOTHING before it (no preamble, no acknowledgement, no "Here is my review", no reasoning). Output ONLY the wrapped block: nothing before the opening marker, nothing after the closing marker. Any text outside the block makes your review INVALID and it is discarded.
+
+Scan the whole diff for each defect class before answering, and list every site of that class. Do not stop at the first instance.
+Each finding carries class (short kebab-case label of the defect class) and class_sites (array of "path:line" strings: every place in this diff where the same class occurs, including the finding's own). A finding line may be one JSON object with those fields. A finding that lacks class, or whose class_sites is empty, is an invalid review.
 
 Bounded convergence contract:
 - Deliver a bounded keep/cut list and a minimum shippable version, not an unbounded hunt for more defects.
@@ -559,10 +2009,38 @@ Bounded convergence contract:
   🟠 [stable-id] MUST-FIX <concrete failure, impact, smallest remediation>
   🔵 [stable-id] CUT/FOLLOW-UP <optional item and exclusion rationale>
   MUST-FIX requires a concrete in-scope failure, its impact, and the smallest concrete remediation. CUT/FOLLOW-UP names optional hardening or aspiration and why it is excluded from the current version; it never blocks. Bare MUST-FIX/CUT labels without severity and [stable-id] are invalid.
+- To withdraw a finding you raised in an earlier round, repeat its [stable-id] on a line whose claim starts exactly with REVOKED: (for example: 🔵 [retry-unbounded] REVOKED: the cap exists at retry.js:12). A withdrawal line takes no MUST-FIX or CUT/FOLLOW-UP label. Only that prefix withdraws a finding; withdrawal written as free text is not honoured, and a reused id without the prefix is a duplicate.
 - An attack or edge case without a concrete failure and smallest concrete remediation is not a valid finding.
 - When the MUST-FIX list is empty and the supplied acceptance evidence passes, return SHIP-AS-IS. Do not prolong the loop with new wish-list items or renamed versions of requirements the current artifact already satisfies.
 - SHIP-AS-IS requires the exact anchored NO-FINDING-PROOF line shown above. Name the acceptance surfaces actually checked, concrete evidence observed, and the reason no MUST-FIX remains. Bare claims such as "none", "no findings", "looks good", or "all passed" are invalid. FIX-THEN-SHIP must omit this line.
+
+Two complete, correct answers, shown only to illustrate the rules above (they add no requirement; replace every detail with your own review, and write the real opening and closing marker lines where the placeholders stand). Answer with exactly ONE block, never repeated:
+
+Nothing to fix:
+    (opening marker line)
+    VERDICT: SHIP-AS-IS
+    FINDINGS: none
+    NO-FINDING-PROOF: checked=${PROOF_EXAMPLE_CHECKED}; evidence=${PROOF_EXAMPLE_EVIDENCE}; conclusion=${PROOF_EXAMPLE_CONCLUSION}
+    (closing marker line)
+
+Something to fix:
+    (opening marker line)
+    VERDICT: FIX-THEN-SHIP
+    FINDINGS:
+    🟠 [retry-unbounded] MUST-FIX the retry loop has no cap, so a persistent failure spins forever; cap it at one retry
+    class: unbounded-retry
+    class_sites: ["retry.js:12"]
+    🔵 [rename-helper] CUT/FOLLOW-UP renaming the helper is optional polish, excluded from this version
+    class: optional-rename
+    class_sites: ["retry.js:3"]
+    (closing marker line)
 EOF
+  # BL-0197: the caller's single format re-ask names what the previous answer got wrong.
+  # One line, fixed vocabulary from validate_review_block; the output rules above are unchanged.
+  if [ -n "${AUTOPILOT_REVIEW_RETRY_NOTE:-}" ]; then
+    printf '\nRetry notice: your previous answer to this same review was discarded because: %s. Answer again following the output rules above exactly.\n' \
+      "$(printf '%s' "$AUTOPILOT_REVIEW_RETRY_NOTE" | tr -d '\n\r' | cut -c1-300)"
+  fi
   if [[ -n "$PACK_FILE" ]]; then
     cat <<'EOF'
 
@@ -605,6 +2083,7 @@ Diff under review:
 EOF
   cat "$DIFF_FILE"
   printf '\n```\n%s\n' "$END"
+  fi
 } > "$PROMPT_FILE"
 
 # Heads-up on stderr ONLY (never stdout — that carries the JSON contract): the review call
@@ -613,9 +2092,28 @@ EOF
 # /settings.json env) or pass a high per-call timeout. Silenced with DISPATCH_QUIET=1.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-review: ${RUNNER}/${MODEL} (effort=${EFFORT}) may run for MINUTES — ensure a high Bash-tool timeout (BASH_DEFAULT_TIMEOUT_MS); the 120s default SIGTERMs long runs." >&2
 
+# Forward a TERM/INT/HUP aimed at this script to the runner child ($_ACCT_CHILD), then end 143.
+_acct_forward() { kill -TERM "$_ACCT_CHILD" 2>/dev/null; wait "$_ACCT_CHILD" 2>/dev/null; exit 143; }
 # --- dispatch (read-only) ---
+declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_REVIEW_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
+if [ "${FAMILY_GUARD_REFUSE:-0}" -eq 1 ]; then
+  emit_no_verdict "family-guard: no cross-family reviewer for implementer family ${IMPLEMENTER_FAMILY}"
+fi
+# vision-guard (scripts/lib/vision-guard.js): image magic bytes to a
+# non-supported engine refuse here, before any runner is invoked.
+_vg_args=(--runner "$RUNNER" --model "$MODEL")
+[ -n "${DIFF_FILE:-}" ] && _vg_args+=(--file "$DIFF_FILE")
+[ -n "${SPEC_FILE:-}" ] && _vg_args+=(--file "$SPEC_FILE")
+_vg_msg="$(node "$_REVIEW_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
+  || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${RUNNER}/${MODEL} file ${DIFF_FILE}${SPEC_FILE:+ ${SPEC_FILE}}}"
+# Outbound scan (alfred audit 01M7QZ9T): the fully assembled prompt (diff + spec + pack + checklists) is
+# scanned right before any runner spawns, for every runner. Output is categories only, never matched text.
+_os_cats="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
+[ "$_os_rc" -eq 0 ] || die_precondition "outbound_secret: ${_os_cats:-unreadable}"
+unset _os_cats _os_rc
+record_dispatch_usage_start   # dispatch_usage/1 start row; the finished row replaces it for the reader
 if [[ "$RUNNER" = "codex" ]]; then
-  CODEX_BIN="${BIN:-codex}"
+  CODEX_BIN="$(runner_bin_fallback "${BIN:-codex}")"
   command -v "$CODEX_BIN" >/dev/null 2>&1 || die_precondition "codex binary not found: $CODEX_BIN"
   # READ-ONLY sandbox: a reviewer never writes/execs, and the diff is untrusted (injection).
   # codex stdout is delivered normally under a pipe. Capture files are normally created
@@ -623,32 +2121,58 @@ if [[ "$RUNNER" = "codex" ]]; then
   # mktemp here is the fallback when that block was skipped.
   [ -n "$CODEX_OUT" ] || CODEX_OUT="$(mktemp -t dispatch-review-codex-out-XXXXXX)"
   [ -n "$CODEX_ERR" ] || CODEX_ERR="$(mktemp -t dispatch-review-codex-err-XXXXXX)"
-  timeout "$TIMEOUT" "$CODEX_BIN" exec --model "$MODEL" \
+  if [[ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ]]; then
+    # Cleanroom path: the launcher owns the wall-clock cap (no outer timeout).
+    _CLEANROOM_LAUNCHER="${AUTOPILOT_CLEANROOM_LAUNCHER:-$_REVIEW_SELF_DIR/lib/cleanroom-launch.sh}"
+    _launch_json="$(mktemp -t dispatch-review-cleanroom-json-XXXXXX)"
+    "$_CLEANROOM_LAUNCHER" --profile codex \
+      --packet-dir "$AUTOPILOT_REVIEW_PACKET_DIR" \
+      --prompt-file "$PROMPT_FILE" \
+      --out "$CODEX_OUT" --err "$CODEX_ERR" \
+      --timeout "$TIMEOUT" --model "$MODEL" --effort "$EFFORT" \
+      --bin-dir "$CLEANROOM_BIN_DIR" --auth-file "$CLEANROOM_AUTH" \
+      --bwrap "$CLEANROOM_BWRAP" \
+      --seat-root "$AUTOPILOT_REVIEW_PACKET_DIR/../seat" \
+      > "$_launch_json"
+    CODEX_RC=$?
+  else
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
       --sandbox read-only \
       -c "model_reasoning_effort=\"$EFFORT\"" < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR"
   CODEX_RC=$?
+  fi
   wait_output_quiescent "$CODEX_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   # JSON-exposed raw_log path must contain the full picture for humans and passive_capture:
   # stdout content, then the separator, then the stderr content.
   cat "$CODEX_OUT" > "$RAW_LOG"
   printf '\n--- codex stderr (chrome, not parsed) ---\n' >> "$RAW_LOG"
   cat "$CODEX_ERR" >> "$RAW_LOG"
+  if [[ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ]]; then
+    printf '\n--- cleanroom launch ---\n' >> "$RAW_LOG"
+    cat "$_launch_json" >> "$RAW_LOG"
+  fi
   # FAIL-CLOSED on any non-zero codex exit (quota/usage-limit, auth, timeout, bad flag):
   # emit no_verdict and EXIT BEFORE the shared VERDICT parser — same rail as grok/cc-shim.
   # Critical: codex can print a partial `VERDICT: SHIP-AS-IS` then hit a usage limit; letting
   # that partial output reach the parser would accept a failed/quota-limited review as a real
   # verdict (gpt-5.5 R6). Partial output stays in raw_log for debugging, never trusted.
   if [ "$CODEX_RC" -ne 0 ]; then
+    if [[ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ]]; then
+      printf '\n[dispatch-review: cleanroom codex exited non-zero (rc=%s)]\n' \
+        "$CODEX_RC" >> "$RAW_LOG"
+      SALVAGE_CAPTURE="$CODEX_OUT"
+      NV_RC="$CODEX_RC"; NV_STAGE="cleanroom"; NV_STDERR_FILE="$CODEX_ERR"
+      emit_no_verdict "cleanroom codex exited non-zero (rc=$CODEX_RC)"
+    fi
     printf '\n[dispatch-review: codex exited non-zero (rc=%s) — partial output NOT parsed]\n' \
       "$CODEX_RC" >> "$RAW_LOG"
-    passive_capture "no_verdict"
-    printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "codex exited non-zero (rc=%s) — fail-closed, partial output not parsed", "usage": null }\n' \
-      "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$CODEX_RC"
-    exit 1
+    SALVAGE_CAPTURE="$CODEX_OUT"
+    NV_RC="$CODEX_RC"; NV_STAGE="runner"; NV_STDERR_FILE="$CODEX_ERR"
+    emit_no_verdict "codex exited non-zero (rc=$CODEX_RC) — fail-closed, partial output not parsed"
   fi
   PARSE_INPUT="$CODEX_OUT"
 elif [[ "$RUNNER" = "grok" ]]; then
-  GROK_BIN="${BIN:-grok}"
+  GROK_BIN="$(runner_bin_fallback "${BIN:-grok}")"
   command -v "$GROK_BIN" >/dev/null 2>&1 || die_precondition "grok binary not found: $GROK_BIN"
   # READ-ONLY by construction (the diff is untrusted): run in a SCRATCH cwd (never the
   # repo), NO --always-approve (so it cannot auto-run/edit — Spike-verified that a pure
@@ -666,9 +2190,11 @@ elif [[ "$RUNNER" = "grok" ]]; then
   # arg can hit ARG_MAX before grok runs → avoidable no_verdict. PROMPT_FILE is an
   # absolute mktemp path (grok resolves --prompt-file relative to --cwd, so it MUST be
   # absolute — Spike-verified 2026-06-29: a relative path errored, absolute worked).
-  grok_effort_note "$EFFORT" "dispatch-review"
-  timeout "$TIMEOUT" "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
-      --reasoning-effort "$(grok_effort_clamp "$EFFORT")" \
+  # effort enum is per-MODEL (grok-4.5 rejects xhigh; 4.6+ accept) ⇒ clamp against THIS model's live enum.
+  GROK_EFFORT="$(grok_effort_clamp "$EFFORT" "$MODEL" "$GROK_BIN")"
+  grok_effort_note "$EFFORT" "dispatch-review" "$MODEL" "$GROK_BIN" "$GROK_EFFORT"
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
+      --reasoning-effort "$GROK_EFFORT" \
       --no-alt-screen --output-format plain --disable-web-search > "$RAW_LOG" 2>&1
   GROK_RC=$?   # do NOT swallow with `|| true`: no `set -e` here, so capturing is safe
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" || true
@@ -678,64 +2204,124 @@ elif [[ "$RUNNER" = "grok" ]]; then
   # print a partial `VERDICT: SHIP-AS-IS` line and THEN stall/fail; letting that partial
   # output reach the parser would mark a failed/timed-out run as a SHIP (gpt-5.5 review).
   # The partial output stays in raw_log for debugging; it is never trusted as a verdict.
+  # GLUED-PREAMBLE NORMALIZATION (v2.36.4, cuda R21 qc report 2026-09-05): with
+  # --output-format plain, grok sometimes prints one sentence of preamble ("I'll read the
+  # full review prompt…") and then, on the SAME line with no newline, the derived BEGIN
+  # frame. The shared locator saw a leading line carrying framing vocabulary that was not
+  # byte-exactly the frame → rule 7 hard reject → a complete, correct review recorded as
+  # no_verdict (5 of 8 collects). Split ONCE, at the FIRST line whose `<<<AUTOPILOT-REVIEW-`
+  # sits past column 1 and BEFORE any exact BEGIN line: the preamble becomes its own chrome
+  # line — still subject to rules 7 (any residual vocabulary), 8 (budget) and 9 (leak) —
+  # and the frame becomes the exact line. Nothing after a frame is touched (an echo inside
+  # the block stays for the leak scan / duplicate-BEGIN rule). RAW_LOG keeps the raw bytes.
+  GROK_PARSE="$(mktemp -t dispatch-review-grok-parse-XXXXXX)"
+  awk -v begin="$BEGIN" '
+    { line = $0; sub(/\r$/, "", line) }   # CR-tolerant like the locator, so a CRLF exact BEGIN still closes the window
+    !done && line == begin { done = 1 }
+    !done {
+      i = index($0, "<<<AUTOPILOT-REVIEW-")
+      if (i > 1) { print substr($0, 1, i - 1); print substr($0, i); done = 1; next }
+    }
+    { print }
+  ' "$RAW_LOG" > "$GROK_PARSE"
   if [ "$GROK_RC" -ne 0 ]; then
     printf '\n[dispatch-review: grok exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
       "$GROK_RC" "$([ "$GROK_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
-    passive_capture "no_verdict"
-    printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "grok exited non-zero (rc=%s) — fail-closed, partial output not parsed", "usage": null }\n' \
-      "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$GROK_RC"
-    exit 1
+    SALVAGE_CAPTURE="$GROK_PARSE"
+    emit_no_verdict "grok exited non-zero (rc=$GROK_RC) — fail-closed, partial output not parsed"
   fi
+  PARSE_INPUT="$GROK_PARSE"
 
 elif [[ "$RUNNER" = "qoderclicn" ]]; then
-  QODER_BIN="${BIN:-qoderclicn}"
+  QODER_BIN="${QODER_BIN_EXPLICIT:-${BIN:-qoderclicn}}"
   command -v "$QODER_BIN" >/dev/null 2>&1 || die_precondition "qoder binary not found: $QODER_BIN (Qoder CLI CN)"
-  # READ-ONLY review of an UNTRUSTED diff, same posture as grok/cc-shim: scratch cwd (-w,
+  # READ-ONLY review of an UNTRUSTED diff, same posture as grok: scratch cwd (-w,
   # NEVER the repo); --tools "" DISABLES all built-in tools (empty allow-list — the diff is
   # in the prompt, so the reviewer only reads + answers, never runs/edits on the untrusted
   # diff); --no-session-persistence; enforced `timeout` (qoder has no --print-timeout) as the
   # ultimate hang backstop; FAIL-CLOSED before the shared parser on any non-zero exit.
-  # Prompt via STDIN (qoder -p reads stdin — Spike-verified 2026-07-24), NOT a positional argv
-  # arg: a large diff as one arg can hit ARG_MAX → avoidable no_verdict. A direct redirect
-  # captures qoder stdout.
-  # Default output is plain text so VERDICT/FINDINGS land line-start for the parser. Headless
-  # -p has no TTY → a denied tool auto-denies (never an interactive hang); --tools "" plus
-  # --dangerously-skip-permissions keep it tool-free and non-interactive.
+  # Prompt via STDIN (qoder -p reads stdin), NOT a positional argv arg.
+  # --config-dir only when --qoder-config-dir was given. Plain text, never -o json.
   # SPLIT STREAMS (same rail as codex): parse STDOUT only, keep STDERR as chrome. qoder
   # prints a benign `fatal: not a git repository` to STDERR at startup from the non-git
   # scratch cwd; merging it (2>&1) would put it AHEAD of the wrapped block and the parser
   # (which requires the response to START with the block) would reject a real verdict as
-  # no_verdict. Spike-verified 2026-07-24: the git line is on stderr, stdout is clean.
+  # no_verdict.
   QODER_OUT="$(mktemp -t dispatch-review-qoder-out-XXXXXX)"
   QODER_ERR="$(mktemp -t dispatch-review-qoder-err-XXXXXX)"
   QODER_CWD="$(mktemp -d -t dispatch-review-qodercwd-XXXXXX)"
-  QODER_TOKEN_ARGS=()
-  if [ "$MAX_TOKENS_SUPPLIED" -eq 1 ]; then
-    QODER_TOKEN_ARGS+=(--max-output-tokens "$MAX_TOKENS")
-  fi
-  timeout "$TIMEOUT" bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
+  QODER_EXTRA=()
+  [ -n "${QODER_CONFIG_DIR:-}" ] && QODER_EXTRA+=(--config-dir "$QODER_CONFIG_DIR")
+  [ "$MAX_TOKENS_SUPPLIED" -eq 1 ] && QODER_EXTRA+=(--max-output-tokens "$MAX_TOKENS")
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
       --reasoning-effort "$4" --tools "" --dangerously-skip-permissions --no-session-persistence \
       "${@:6}" < "$5"' \
       _ "$QODER_CWD" "$QODER_BIN" "$MODEL" "$EFFORT" "$PROMPT_FILE" \
-      "${QODER_TOKEN_ARGS[@]}" > "$QODER_OUT" 2> "$QODER_ERR"
+      ${QODER_EXTRA[@]+"${QODER_EXTRA[@]}"} > "$QODER_OUT" 2> "$QODER_ERR"
   QODER_RC=$?   # no set -e in this script (top is `set -uo pipefail`, see grok branch) — capturing $? is safe
   wait_output_quiescent "$QODER_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   rm -rf "$QODER_CWD"; QODER_CWD=""   # clear so the EXIT trap doesn't rm the path a 2nd time
-  # raw_log carries the full picture for humans/passive_capture: parsed stdout, separator, stderr chrome.
   cat "$QODER_OUT" > "$RAW_LOG"
   printf '\n--- qoder stderr (chrome, not parsed) ---\n' >> "$RAW_LOG"
   cat "$QODER_ERR" >> "$RAW_LOG"
   if [ "$QODER_RC" -ne 0 ]; then
     printf '\n[dispatch-review: qoder exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
       "$QODER_RC" "$([ "$QODER_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
-    passive_capture "no_verdict"
-    printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "qoder exited non-zero (rc=%s) — fail-closed, partial output not parsed", "usage": null }\n' \
-      "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$QODER_RC"
-    exit 1
+    SALVAGE_CAPTURE="$QODER_OUT"
+    NV_RC="$QODER_RC"; NV_STAGE="runner"; NV_STDERR_FILE="$QODER_ERR"
+    printf 'dispatch-review: qoder stderr (rc=%s): %s\n' "$QODER_RC" "$(nv_stderr_tail "$QODER_ERR")" >&2
+    emit_no_verdict "qoder exited non-zero (rc=$QODER_RC) — fail-closed, partial output not parsed"
+  fi
+  # MODEL SUBSTITUTION guard: qoder prints `Model "X" is not available right now; using
+  # "auto" instead` on stderr and still answers. The verdict then comes from a model the
+  # caller did not request, so it is rejected (fail-closed) with a named reason.
+  if grep -qE 'is not available right now; using .* instead' "$QODER_ERR" 2>/dev/null; then
+    QODER_SUBST_LINE="$(grep -E 'is not available right now; using .* instead' "$QODER_ERR" | head -n 1 | cut -c1-200)"
+    SALVAGE_CAPTURE="$QODER_OUT"
+    emit_no_verdict "model substituted: requested model unavailable, qoder answered with another model ($QODER_SUBST_LINE) — fail-closed, verdict not accepted"
   fi
   PARSE_INPUT="$QODER_OUT"
+elif [[ "$RUNNER" = "cursor" ]]; then
+  BIN="${BIN:-cursor-agent}"
+  command -v "$BIN" >/dev/null 2>&1 || die_precondition "cursor binary not found: $BIN (Cursor CLI — cursor-agent, not cursor)"
+  # READ-ONLY review of an UNTRUSTED diff, same posture as grok: scratch cwd (never the
+  # repo); `--mode ask` (P9: refused to write in the S2a spike — this plan does not rely on it
+  # against an adversarial prompt, only against a cooperative one, so cursor stays OUT of the
+  # blind-review allowlist above); enforced `timeout` (cursor has no print-timeout flag) as the
+  # hang backstop; FAIL-CLOSED before the shared parser on any non-zero exit; no --force.
+  # P3: --trust is MANDATORY headlessly — without it the run aborts on workspace trust.
+  # P7: -p reads the prompt from STDIN (a large diff as one argv arg can
+  # hit ARG_MAX).
+  # P13: --output-format text returns clean assistant prose on stdout with EMPTY stderr, so the
+  # SAME plain VERDICT: parser every other runner uses consumes stdout unchanged (never
+  # stream-json).
+  # P12: effort is encoded in the MODEL ID (…-low/-low-fast/-high-fast), NOT a flag —
+  # cursor-agent rejects --reasoning-effort/--effort with "error: unknown option". Do NOT add
+  # either here.
+  # SPLIT STREAMS (same rail as codex): parse STDOUT only, keep STDERR as chrome; never
+  # salvage from stderr.
+  CURSOR_OUT="$(mktemp -t dispatch-review-cursor-out-XXXXXX)"
+  CURSOR_ERR="$(mktemp -t dispatch-review-cursor-err-XXXXXX)"
+  CURSOR_CWD="$(mktemp -d -t dispatch-review-cursorcwd-XXXXXX)"
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
+      --output-format text < "$4"' \
+      _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$CURSOR_OUT" 2> "$CURSOR_ERR"
+  CURSOR_RC=$?   # no set -e in this script (top is `set -uo pipefail`) — capturing $? is safe
+  wait_output_quiescent "$CURSOR_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
+  rm -rf "$CURSOR_CWD"; CURSOR_CWD=""   # clear so the EXIT trap doesn't rm the path a 2nd time
+  cat "$CURSOR_OUT" > "$RAW_LOG"
+  printf '\n--- cursor stderr (chrome, not parsed) ---\n' >> "$RAW_LOG"
+  cat "$CURSOR_ERR" >> "$RAW_LOG"
+  if [ "$CURSOR_RC" -ne 0 ]; then
+    printf '\n[dispatch-review: cursor exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
+      "$CURSOR_RC" "$([ "$CURSOR_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
+    SALVAGE_CAPTURE="$CURSOR_OUT"
+    emit_no_verdict "cursor exited non-zero (rc=$CURSOR_RC) — fail-closed, partial output not parsed"
+  fi
+  PARSE_INPUT="$CURSOR_OUT"
 elif [[ "$RUNNER" = "kimi" ]]; then
-  # Kimi Code CLI (Moonshot) — Revival review seat for kimi-code/k3 (user 2026-07-28).
+  _kimi_stop="$(node "$_REVIEW_SELF_DIR/lib/kimi-local-stop.js" check 2>&1)" || die_precondition "$_kimi_stop"
+  # Kimi Code CLI (Moonshot) — review seat for kimi-code/k3 (user 2026-07-28).
   # Binary: `kimi` from PATH (typical: ~/.kimi-code/bin/kimi). Model alias e.g. kimi-code/k3.
   # READ-ONLY posture (best-effort): scratch cwd; prompt via -p from PROMPT_FILE; no --auto/--plan
   # (those cannot combine with -p). Enforced timeout; FAIL-CLOSED before parser on non-zero.
@@ -761,27 +2347,91 @@ elif [[ "$RUNNER" = "kimi" ]]; then
         case "$KIMI_BIN" in /*) ;; *) die_precondition "could not resolve kimi --bin to absolute path: ${BIN:-kimi}" ;; esac ;;
   esac
   [[ -x "$KIMI_BIN" ]] || die_precondition "kimi binary not executable: $KIMI_BIN"
+  # kimi takes the prompt only as the -p argv string (2.2.0 still has no --prompt-file; `-p -` is taken
+  # literally). Linux caps ONE argv string at MAX_ARG_STRLEN (128 KiB, independent of ARG_MAX), so a prompt
+  # over that makes execve fail with rc=126 "Argument list too long" AFTER the context-window gate passed
+  # (308 report 2026-09-07: 145 KB prompt => no_verdict with an opaque rc). Above KIMI_ARGV_LIMIT (headroom
+  # below the kernel limit for the rest of the argv/env block; test seam AUTOPILOT_KIMI_ARGV_LIMIT) the
+  # NON-blind rail writes the prompt into the scratch cwd as ordered parts and passes a short -p telling kimi to read them
+  # (BL-0025; live probes 2026-10-18, kimi 2.2.0: nonces at 25%, 60% and the end of a 140 KB file came back,
+  # but ONE 154 KB file made kimi lose its Read offset and stop without a verdict, while ~60 KB parts gave a full review). The blind cleanroom seat runs a tool-less agent that cannot read a file, so it
+  # still fails closed here, before spend, with the real cause. Small prompts keep the plain argv path.
+  KIMI_PROMPT_BYTES="$(wc -c < "$PROMPT_FILE" | tr -d ' ')"
+  KIMI_ARGV_LIMIT="${AUTOPILOT_KIMI_ARGV_LIMIT:-120000}"
+  KIMI_INDIRECT=0
+  if [ "$KIMI_PROMPT_BYTES" -gt "$KIMI_ARGV_LIMIT" ]; then
+    if [ "$BLIND_RUNNER_CLEANROOM" -eq 1 ]; then
+      die_precondition "kimi prompt is ${KIMI_PROMPT_BYTES} bytes but the blind kimi seat is tool-less and takes the prompt only as one -p argv string (Linux MAX_ARG_STRLEN 131072; limit ${KIMI_ARGV_LIMIT}) — shrink the review (review_diff_scope / split the diff) or seat a runner that reads a prompt file (codex, grok, qoderclicn, cursor, opencode)"
+    fi
+    KIMI_INDIRECT=1
+  fi
   KIMI_OUT="$(mktemp -t dispatch-review-kimi-out-XXXXXX)"
   KIMI_ERR="$(mktemp -t dispatch-review-kimi-err-XXXXXX)"
   KIMI_CWD="$(mktemp -d -t dispatch-review-kimicwd-XXXXXX)"
-  # -p requires the prompt as an argument (no --prompt-file). Large diffs: cat into -p;
-  # ARG_MAX risk accepted with context-window gate upstream.
-  timeout "$TIMEOUT" bash -c 'cd "$1" && exec "$2" -p "$(cat "$3")" -m "$4" --output-format text' \
-      _ "$KIMI_CWD" "$KIMI_BIN" "$PROMPT_FILE" "$MODEL" > "$KIMI_OUT" 2> "$KIMI_ERR"
+  KIMI_BREACH=""
+  if [ "$BLIND_RUNNER_CLEANROOM" -eq 1 ]; then
+    # BLIND cleanroom rail (final-panel isolation phase 3): the seat runs inside the launcher's
+    # bwrap seat (no repo, no real HOME, --clearenv) under the tool-less agent from
+    # lib/kimi-containment.js (one source of truth). The seat is KEPT, audited, then deleted with
+    # KIMI_CWD. The audit decides — kimi exiting 0 is never proof of containment.
+    KIMI_CONTAIN_JS="$_REVIEW_SELF_DIR/lib/kimi-containment.js"
+    KIMI_AGENT_FILE="$(node "$KIMI_CONTAIN_JS" write "$KIMI_CWD/agent-src")" \
+      || die_precondition "could not write the tool-less kimi agent"
+    KIMI_CR_ARGS=(--bin "$KIMI_BIN" --agent-file "$KIMI_AGENT_FILE")
+    [ -z "${AUTOPILOT_CLEANROOM_KIMI_NODE_DIR:-}" ] || KIMI_CR_ARGS+=(--node-dir "$AUTOPILOT_CLEANROOM_KIMI_NODE_DIR")
+    blind_runner_preflight kimi "${KIMI_CR_ARGS[@]}"
+    [ -z "${AUTOPILOT_CLEANROOM_KIMI_CRED_DIR:-}" ] || KIMI_CR_ARGS+=(--cred-dir "$AUTOPILOT_CLEANROOM_KIMI_CRED_DIR")
+    # the seat runs under --clearenv, so the exported variable cannot reach it: the launcher re-sets it inside
+    [ -z "$KIMI_EFFORT_SEND" ] || KIMI_CR_ARGS+=(--kimi-effort "$KIMI_EFFORT_SEND")
+    "$_CLEANROOM_LAUNCHER" --profile kimi \
+      --prompt-file "$PROMPT_FILE" --out "$KIMI_OUT" --err "$KIMI_ERR" \
+      --timeout "$TIMEOUT" --model "$MODEL" \
+      "${KIMI_CR_ARGS[@]}" --bwrap "$CLEANROOM_BWRAP" \
+      --seat-root "$KIMI_CWD/seat" --keep-seat > "$KIMI_CWD/launch.json"
+    KIMI_RC=$?
+    KIMI_AUDIT_RC=0
+    KIMI_BREACH="$(node "$KIMI_CONTAIN_JS" audit "$KIMI_CWD/seat/home" 2>&1)" || KIMI_AUDIT_RC=$?
+    if [ "$KIMI_AUDIT_RC" -ne 0 ] && [ -z "$KIMI_BREACH" ]; then
+      KIMI_BREACH="kimi containment audit failed (rc=$KIMI_AUDIT_RC) — containment unverified"
+    fi
+  else
+  if [ "$KIMI_INDIRECT" -eq 1 ]; then
+    # File indirection (BL-0025). One kimi Read call returns only about 94 KB / 1470 lines; a single big file
+    # made kimi paginate, lose its offset, and stop with no verdict (live e2e 2026-10-18). So the prompt rides
+    # in ordered parts of at most KIMI_PART_BYTES (line-preserving), each of which fits one Read call, and
+    # argv carries only the pointer. Concatenating the parts in order gives back $PROMPT_FILE byte for byte.
+    KIMI_PART_BYTES="${AUTOPILOT_KIMI_PART_BYTES:-60000}"
+    split -C "$KIMI_PART_BYTES" -d -a 3 "$PROMPT_FILE" "$KIMI_CWD/autopilot-review-prompt.part-" \
+      || die_precondition "could not stage the kimi prompt parts"
+    KIMI_PARTS=""
+    for _kp in "$KIMI_CWD"/autopilot-review-prompt.part-*; do KIMI_PARTS="${KIMI_PARTS:+$KIMI_PARTS, }./$(basename "$_kp")"; done
+    KIMI_ARGV_PROMPT="Your complete task is split, in order, across these files in the current directory: ${KIMI_PARTS}. Each file fits in one Read call: read EVERY file completely, in that order, before answering. Together they form one prompt; then do exactly what it says, including the exact output format it requires."
+  else
+    KIMI_ARGV_PROMPT="$(cat "$PROMPT_FILE")"
+  fi
+  # -p requires the prompt as an argument (no --prompt-file); big prompts use the file pointer above.
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p "$3" -m "$4" --output-format text' \
+      _ "$KIMI_CWD" "$KIMI_BIN" "$KIMI_ARGV_PROMPT" "$MODEL" > "$KIMI_OUT" 2> "$KIMI_ERR"
   KIMI_RC=$?
+  fi
   wait_output_quiescent "$KIMI_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   rm -rf "$KIMI_CWD"; KIMI_CWD=""
   cat "$KIMI_OUT" > "$RAW_LOG"
+  [ "$KIMI_INDIRECT" -eq 1 ] && printf '\n[dispatch-review: kimi prompt %s bytes > %s — delivered by file indirection (ordered parts ./autopilot-review-prompt.part-NNN)]\n' "$KIMI_PROMPT_BYTES" "$KIMI_ARGV_LIMIT" >> "$RAW_LOG"
   printf '\n--- kimi stderr (chrome, not parsed) ---\n' >> "$RAW_LOG"
   cat "$KIMI_ERR" >> "$RAW_LOG"
-  if [ "$KIMI_RC" -ne 0 ]; then
-    printf '\n[dispatch-review: kimi exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
-      "$KIMI_RC" "$([ "$KIMI_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
-    emit_no_verdict "kimi exited non-zero (rc=$KIMI_RC) — fail-closed, partial output not parsed"
+  if [ -n "$KIMI_BREACH" ]; then
+    printf '\n[dispatch-review: %s — kimi response NOT parsed]\n' "$KIMI_BREACH" >> "$RAW_LOG"
+    emit_no_verdict "$KIMI_BREACH — fail-closed"
   fi
   # kimi-code often prefixes a thinking bullet ("• ") before the nonce block; extract
   # the first AUTOPILOT-REVIEW…END span so the shared parser sees a clean start.
-  if ! awk 'NR==1 && $0 ~ /^<<<AUTOPILOT-REVIEW-/' "$KIMI_OUT" | grep -q .; then
+  # Runs BEFORE the rc check (pre-merge review round-1 MUST-FIX, 2026-08-21): the
+  # salvage funnel matches the derived BEGIN by exact line, so pointing it at the
+  # pre-normalization bytes made the kimi rail's salvage inert for exactly the
+  # bullet-prefixed shape this comment documents as common. RAW_LOG keeps the raw
+  # pre-normalization bytes (written above) for humans.
+  if ! grep -q . < <(awk 'NR==1 && $0 ~ /^<<<AUTOPILOT-REVIEW-/' "$KIMI_OUT"); then
     KIMI_CLEAN="$(mktemp -t dispatch-review-kimi-clean-XXXXXX)"
     awk '
       /<<<AUTOPILOT-REVIEW-/ {
@@ -800,8 +2450,166 @@ elif [[ "$RUNNER" = "kimi" ]]; then
     rm -f "$KIMI_CLEAN"
     KIMI_CLEAN=""
   fi
+  if [ "$KIMI_RC" -ne 0 ]; then
+    printf '\n[dispatch-review: kimi exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
+      "$KIMI_RC" "$([ "$KIMI_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
+    SALVAGE_CAPTURE="$KIMI_OUT"
+    emit_no_verdict "kimi exited non-zero (rc=$KIMI_RC) — fail-closed, partial output not parsed"
+  fi
   PARSE_INPUT="$KIMI_OUT"
+elif [[ "$RUNNER" = "opencode" ]]; then
+  # OpenCode CLI reviewer rail — see header comment for the probe evidence (2026-09-07,
+  # opencode 1.18.27). Prefer explicit --bin, else PATH (well-known install paths for
+  # opencode vary too much across platforms to hardcode one, unlike kimi's single
+  # ~/.kimi-code/bin/kimi convention).
+  if [[ -n "${BIN:-}" ]]; then
+    OPENCODE_BIN="$BIN"
+  elif command -v opencode >/dev/null 2>&1; then
+    OPENCODE_BIN="$(command -v opencode)"
+  else
+    die_precondition "opencode binary not found (install OpenCode CLI; PATH or --bin)"
+  fi
+  case "$OPENCODE_BIN" in
+    /*) ;;
+    *)  # only resolve relative *paths* (./opencode), never bare name "opencode" → $PWD/opencode
+        if [[ -f "$OPENCODE_BIN" || -f "./$OPENCODE_BIN" ]]; then
+          OPENCODE_BIN="$(cd "$(dirname "$OPENCODE_BIN")" 2>/dev/null && pwd)/$(basename "$OPENCODE_BIN")" || true
+        else
+          die_precondition "opencode --bin must be absolute or on PATH (got: $OPENCODE_BIN)"
+        fi
+        case "$OPENCODE_BIN" in /*) ;; *) die_precondition "could not resolve opencode --bin to absolute path: ${BIN:-opencode}" ;; esac ;;
+  esac
+  [[ -x "$OPENCODE_BIN" ]] || die_precondition "opencode binary not executable: $OPENCODE_BIN"
+  OPENCODE_OUT="$(mktemp -t dispatch-review-opencode-out-XXXXXX)"
+  OPENCODE_ERR="$(mktemp -t dispatch-review-opencode-err-XXXXXX)"
+  # Containment (lib/opencode-containment.js is the ONE owner of argv/env/cwd for BOTH opencode
+  # adaptors: v1 = `run --dir --pure ... --agent locked`, v2 = `run --standalone ... --agent
+  # locked` in an empty cwd with OPENCODE_DISABLE_PROJECT_CONFIG=1; chosen from `--version`,
+  # run exactly once here; an unknown major refuses). Both are deny-all: a global deny plus a
+  # custom primary agent `locked` that is also deny-all, a clean HOME/XDG tree, and an EMPTY cwd
+  # (the diff is TEXT in the prompt; nothing to read). --agent plan was NOT enough: it only
+  # denies `edit`. Prompt via STDIN (no ARG_MAX wall). --format json for parseable events.
+  OC_LIB="$_REVIEW_SELF_DIR/lib/opencode-containment.js"
+  OPENCODE_HOME_ROOT="$(mktemp -d -t dispatch-review-opencoderoot-XXXXXX)"
+  OC_PLAN_DIR="$OPENCODE_HOME_ROOT/plan"
+  OC_PLAN_ERR="$(node "$OC_LIB" plan --bin "$OPENCODE_BIN" --model "$MODEL" --effort "$EFFORT" --profile review \
+      --root "$OPENCODE_HOME_ROOT" --out "$OC_PLAN_DIR" 2>&1)" \
+    || die_precondition "opencode containment plan failed: ${OC_PLAN_ERR} — refusing to spawn opencode"
+  # Verify the plan files right before spawn: they are EXACTLY what is spawned below (same argv.nul /
+  # env.nul / cwd), so a drifted adaptor (no --standalone, no DISABLE_PROJECT_CONFIG, allow config,
+  # non-empty cwd, cwd under a git worktree, real HOME) refuses with precondition_failed.
+  OC_BREACH="$(node "$OC_LIB" assert-plan "$OC_PLAN_DIR" 2>&1)" \
+    || die_precondition "opencode containment verification failed: ${OC_BREACH} — refusing to spawn opencode uncontained"
+  mapfile -d '' -t OC_ARGV < "$OC_PLAN_DIR/argv.nul"
+  mapfile -d '' -t OC_ENV < "$OC_PLAN_DIR/env.nul"
+  OC_ADAPTOR="$(cat "$OC_PLAN_DIR/adaptor")"
+  OPENCODE_CWD="$(cat "$OC_PLAN_DIR/cwd")"
+  # Quota fail-fast: opencode has NO flag to disable provider retries (`opencode run --help`,
+  # 1.19.x), so on a quota / rate-limit error it retries until the wall cap (rc=124, empty
+  # output). Run the child in its own process group and watch its NON-text events + stderr;
+  # on a quota signal kill the group and report engine_quota_exhausted. Review prose
+  # (`"type":"text"` events) is never scanned, so the word "quota" in a review is inert.
+  OPENCODE_QUOTA=0
+  # The child always leads its own process group (PGID == OC_PID), so every kill is a group kill:
+  # with a session launcher that comes from the new session; without one, bash job control
+  # (`set -m`) makes the background job its own group leader. Members that outlive the root stay
+  # in the group, so they are reaped too and no pid list is ever kept.
+  OC_SETSID=""; [ -n "$(type -P setsid)" ] && OC_SETSID="$(type -P setsid)"
+  # Job control only without the launcher: as a group leader the launcher would fork and detach from `wait`.
+  # INT and TERM take one path while the child runs: kill its whole group at once, exit 130. A
+  # background bash job ignores SIGINT, so this must be our own trap, not signal propagation.
+  # Armed only for this window, where the only foreground command is a 0.2 s sleep, so the
+  # deferred trap runs promptly; the EXIT trap (cleanup) still follows.
+  trap 'if [ -n "${OC_PID:-}" ]; then kill -KILL -- "-$OC_PID" 2>/dev/null || kill -KILL "$OC_PID" 2>/dev/null; fi; exit 130' INT TERM
+  if [ -z "$OC_SETSID" ]; then set -m; fi
+  # shellcheck disable=SC2086
+  $OC_SETSID timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
+      _ "$OPENCODE_CWD" "$PROMPT_FILE" \
+      env "${OC_ENV[@]}" "$OPENCODE_BIN" "${OC_ARGV[@]}" > "$OPENCODE_OUT" 2> "$OPENCODE_ERR" &
+  OC_PID=$!
+  set +m
+  # Deterministic detection: no pipelines (no SIGPIPE/pipefail dependence). Only structured error
+  # signals count: stdout NDJSON lines with "type":"error" (opencode: error.data.message), and
+  # stderr lines of the unambiguous shape `Error: ...` / `error: ...` / `{"type":"error"...}`.
+  # Free text (review prose, "reviewing quota handling in src/429.ts") is inert.
+  OC_QUOTA_RE='insufficient_quota|quota exceeded|exceeded your (current )?quota|rate.?limit|usage limit|too many requests|status"? *:? *429|"(status_code|code)" *: *"?429([^0-9]|$)|HTTP 429'
+  oc_quota_hit() {
+    local errs
+    errs="$(grep -iE '"type" *: *"error"' "$OPENCODE_OUT" 2>/dev/null; grep -iE '^[[:space:]]*(error|fatal)[:[:space:]]|"type" *: *"error"' "$OPENCODE_ERR" 2>/dev/null)" || true
+    [ -n "$errs" ] || return 1
+    grep -qiE "$OC_QUOTA_RE" <<<"$errs"
+  }
+  while kill -0 "$OC_PID" 2>/dev/null; do
+    if oc_quota_hit; then
+      OPENCODE_QUOTA=1
+      kill -KILL -- "-$OC_PID" 2>/dev/null || kill -KILL "$OC_PID" 2>/dev/null
+      break
+    fi
+    sleep 0.2
+  done
+  wait "$OC_PID" 2>/dev/null
+  OPENCODE_RC=$?
+  # Final scan: a child that wrote a structured quota event and exited before the poll saw it.
+  if [ "$OPENCODE_QUOTA" -eq 0 ] && oc_quota_hit; then OPENCODE_QUOTA=1; fi
+  # The root is gone but a descendant may have been reparented and survived: it is still in the group.
+  kill -KILL -- "-$OC_PID" 2>/dev/null || true
+  OC_PID=""
+  trap - INT TERM
+  if [ "$OPENCODE_QUOTA" -eq 0 ]; then
+    wait_output_quiescent "$OPENCODE_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
+  fi
+  rm -rf "$OPENCODE_HOME_ROOT"; OPENCODE_CWD=""; OPENCODE_HOME_ROOT=""   # one root holds work/ + home/ + plan/; clear so the EXIT trap doesn't rm it a 2nd time
+  cat "$OPENCODE_OUT" > "$RAW_LOG"
+  printf '\n--- opencode stderr (chrome, not parsed) ---\n' >> "$RAW_LOG"
+  cat "$OPENCODE_ERR" >> "$RAW_LOG"
+  if [ "$OPENCODE_QUOTA" -eq 1 ]; then
+    printf '\n[dispatch-review: opencode quota/rate-limit error detected — child killed, engine_quota_exhausted]\n' >> "$RAW_LOG"
+    SALVAGE_CAPTURE=/dev/null
+    emit_no_verdict "engine_quota_exhausted: opencode hit a provider quota / rate-limit error — child killed early (not a timeout); see raw_log"
+  fi
+  # Containment audit BEFORE normalising: a clean exit proves nothing, so ANY tool event in the
+  # NDJSON voids the seat (never salvage an answer from a run that touched a tool).
+  if ! OC_AUDIT="$(node "$OC_LIB" audit "$OPENCODE_OUT" "$OC_ADAPTOR" 2>&1)"; then
+    printf '\n[dispatch-review: opencode containment breach: %s]\n' "$OC_AUDIT" >> "$RAW_LOG"
+    SALVAGE_CAPTURE=/dev/null
+    emit_no_verdict "opencode containment breach: ${OC_AUDIT} — answer discarded"
+  fi
+  # --format json is newline-delimited JSON events, not the plain VERDICT text every other
+  # rail's parser expects — extract the LAST {"type":"text",...} event's .part.text (the
+  # final assistant message; probe-verified one complete event per turn, no incremental
+  # deltas, so "last" is correct and concatenation would duplicate). Runs BEFORE the rc
+  # check, same ordering rationale as the kimi salvage (a non-zero rc still gets a fair
+  # shot at the fail-closed no_verdict salvage path below on whatever text did land).
+  OPENCODE_CLEAN="$(mktemp -t dispatch-review-opencode-clean-XXXXXX)"
+  node -e '
+    const fs = require("fs");
+    let raw;
+    try { raw = fs.readFileSync(process.argv[1], "utf8"); } catch { process.exit(0); }
+    let last = "";
+    for (const line of raw.split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      let ev;
+      try { ev = JSON.parse(t); } catch { continue; }
+      if (ev && ev.type === "text" && ev.part && typeof ev.part.text === "string") {
+        last = ev.part.text;
+      }
+    }
+    process.stdout.write(last);
+  ' "$OPENCODE_OUT" > "$OPENCODE_CLEAN" 2>/dev/null
+  if [ -s "$OPENCODE_CLEAN" ]; then
+    cat "$OPENCODE_CLEAN" > "$OPENCODE_OUT"
+  fi
+  rm -f "$OPENCODE_CLEAN"; OPENCODE_CLEAN=""
+  if [ "$OPENCODE_RC" -ne 0 ]; then
+    printf '\n[dispatch-review: opencode exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
+      "$OPENCODE_RC" "$([ "$OPENCODE_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
+    SALVAGE_CAPTURE="$OPENCODE_OUT"
+    emit_no_verdict "opencode exited non-zero (rc=$OPENCODE_RC) — fail-closed, partial output not parsed"
+  fi
+  PARSE_INPUT="$OPENCODE_OUT"
 elif [[ "$RUNNER" = "cc-shim" ]]; then
+  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
   CC_BIN="$(command -v "${BIN:-claude}" 2>/dev/null || true)"
   [ -n "$CC_BIN" ] || die_precondition "claude binary not found: ${BIN:-claude} (cc-shim drives the Claude Code CLI)"
   # Make CC_BIN ABSOLUTE before the inner shell cd's to the scratch dir (a relative --bin would
@@ -848,23 +2656,41 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # a real `VERDICT: SHIP-AS-IS` inside an intact nonce block, discarded. Suppressing
   # the notice fixes it at the source; relaxing the parser would have reopened the
   # prompt-echo hole that hooks/tests/dispatch-review.test.sh pins.
+  # generate_session_title chrome is a DIFFERENT prepend (2026-08-18): an internal
+  # sub-call writes `[claude-code:unrecognized_model] {"query_source":"generate_session_title"}`
+  # ahead of an intact wrapped block. `claude --help` (checked this change) mentions
+  # only picker/terminal title — no `-p` flag or env var disables session-title
+  # generation, so the launch-env route used above is unavailable. The locator
+  # skips that one line by exact string match; every other leading line still hits
+  # the first-non-blank / vocabulary / prompt-echo guards.
   CCSHIM_CWD="$(mktemp -d -t dispatch-review-ccshimcwd-XXXXXX)"
-  timeout "$TIMEOUT" env -u ANTHROPIC_API_KEY HOME="$CCSHIM_CWD" \
-      CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 \
-      bash -c 'cd "$1" && exec "$2" -p --model "$3" --setting-sources project --strict-mcp-config --tools "" < "$4"' \
-      _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" > "$RAW_LOG" 2>&1
-  CCSHIM_RC=$?
+  child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
+  # S2 gateway join (2026-11-14): cc-shim carries X-Fleet-Task only when --endpoint is in the
+  # fleet-gateway allowlist and AUTOPILOT_UPSTREAM_TASK_ID is a ULID (lib/fleet-task-header.js owns
+  # both checks; never inline them). An inherited ANTHROPIC_CUSTOM_HEADERS never reaches the child:
+  # env -u drops it first and the validated line is the only value set back. claude-native keeps no such header.
+  _FT_HEADER="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-review ${ENDPOINT:+--endpoint "$ENDPOINT"})"
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
+      CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+      bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
+      _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>&1 &
+  # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
+  _ACCT_CHILD=$!
+  trap _acct_forward TERM INT HUP
+  wait "$_ACCT_CHILD"; CCSHIM_RC=$?
+  trap - TERM INT HUP
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
-  rm -rf "$CCSHIM_CWD"; CCSHIM_CWD=""   # clear so the EXIT trap doesn't rm the path a 2nd time
+  declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$REVIEW_RUN_ID" || true; }
+  declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
+  rm -rf "$CCSHIM_CWD"; CCSHIM_CWD=""   # clear so the EXIT trap doesn't collect or rm the path a 2nd time
   if [ "$CCSHIM_RC" -ne 0 ]; then
     printf '\n[dispatch-review: cc-shim (claude) exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
       "$CCSHIM_RC" "$([ "$CCSHIM_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
-    passive_capture "no_verdict"
-    printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "cc-shim exited non-zero (rc=%s) — fail-closed, partial output not parsed", "usage": null }\n' \
-      "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$CCSHIM_RC"
-    exit 1
+    SALVAGE_CAPTURE="$RAW_LOG"
+    emit_no_verdict "cc-shim exited non-zero (rc=$CCSHIM_RC) — fail-closed, partial output not parsed"
   fi
 elif [[ "$RUNNER" = "claude-native" ]]; then
+  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
   CC_BIN="$(command -v "${BIN:-claude}" 2>/dev/null || true)"
   [ -n "$CC_BIN" ] || die_precondition "claude binary not found: ${BIN:-claude} (claude-native drives the local Claude Code CLI with its own ambient/native auth)"
   case "$CC_BIN" in
@@ -878,19 +2704,54 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # ANTHROPIC_AUTH_TOKEN precondition, no `env -u ANTHROPIC_API_KEY`, no HOME redirection
   # (native OAuth-session / subscription credentials commonly live under the real HOME; unlike
   # cc-shim's explicit bearer token, there is no HOME-independent credential to pass instead).
+  # BL-0290: the child gets CLAUDE_CONFIG_DIR = a seeded 0700 dir holding ONLY a copy of
+  # .credentials.json (never the real config dir, which a child can reset); removed on every exit path.
+  # BL-0364: `claude --model` rejects a bare family name (claude-opus -> unrecognized_model); refuse it
+  # here, before the credentials seed and before claude is ever started.
+  _CNATIVE_MODEL_ERR="$(node "$_REVIEW_SELF_DIR/lib/seat-model-id.js" check "$MODEL" 2>&1)" \
+    || die_precondition "claude-native refused: $_CNATIVE_MODEL_ERR"
+  # G37 (plan 8 W1): when the account registry exists the arm goes through claude-account.js run (alias pick,
+  # 429 fallback, fail closed); the seeded-.credentials.json path below is then not consulted at all.
+  # bash never sees a token: claude-account.js reads the token file and puts it only in the child env.
+  . "$_REVIEW_SELF_DIR/lib/account-state.sh"
+  case "$(account_layer_state "$_REVIEW_SELF_DIR/claude-account.js" review)" in
+    legacy) _ACCT_ACTIVE=0 ;;
+    active) _ACCT_ACTIVE=1 ;;
+    *) die_precondition "claude-native refused: the account registry is present but invalid or its env-check output is unrecognised (claude-account.js env-check --any); nothing was spawned, not falling back to ambient or seeded credentials" ;;
+  esac
+  if [ "$_ACCT_ACTIVE" -eq 0 ]; then
+    node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --check \
+      || die_precondition "claude-native refused: could not seed a credentials-only config dir (source .credentials.json missing/unreadable); the child is never given the real claude config dir"
+  fi
   CNATIVE_CWD="$(mktemp -d -t dispatch-review-cnativecwd-XXXXXX)"
-  timeout "$TIMEOUT" bash -c 'cd "$1" && exec "$2" -p --model "$3" --setting-sources project --strict-mcp-config --tools "" < "$4"' \
-      _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" > "$RAW_LOG" 2>&1
+  child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
+  if [ "$_ACCT_ACTIVE" -eq 1 ]; then
+    timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+      node "$_REVIEW_SELF_DIR/claude-account.js" run --pin-default --purpose review --stdin "$PROMPT_FILE" --cwd "$CNATIVE_CWD" -- \
+      "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} > "$RAW_LOG" 2>&1 &
+    # The account path is backgrounded so a TERM/INT/HUP aimed at this script reaches the claude child: bash defers a
+    # trap until a foreground child ends, but `wait` returns at once on a trapped signal. The legacy path gets the same
+    # forwarding from seed-claude-config.js --exec; without this, the quota-holding claude outlived a killed review.
+    _ACCT_CHILD=$!
+    trap _acct_forward TERM INT HUP
+    wait "$_ACCT_CHILD"; _ACCT_RC=$?
+    trap - TERM INT HUP
+    (exit "$_ACCT_RC")   # leaves the child's status in $? for the CNATIVE_RC line after the fi
+  else
+  # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
+  # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
+  node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --exec --collect-err-fd 3 -- \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
+      _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>&1
+  fi
   CNATIVE_RC=$?
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
-  rm -rf "$CNATIVE_CWD"; CNATIVE_CWD=""   # clear so the EXIT trap doesn't rm the path a 2nd time
+  rm -rf "$CNATIVE_CWD"; CNATIVE_CWD=""; CNATIVE_CFG=""   # clear so the EXIT trap doesn't rm the path a 2nd time
   if [ "$CNATIVE_RC" -ne 0 ]; then
     printf '\n[dispatch-review: claude-native (claude) exited non-zero (rc=%s%s) — partial output NOT parsed]\n' \
       "$CNATIVE_RC" "$([ "$CNATIVE_RC" -eq 124 ] && printf ' TIMEOUT after %s' "$TIMEOUT")" >> "$RAW_LOG"
-    passive_capture "no_verdict"
-    printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "claude-native exited non-zero (rc=%s) — fail-closed, partial output not parsed", "usage": null }\n' \
-      "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$CNATIVE_RC"
-    exit 1
+    SALVAGE_CAPTURE="$RAW_LOG"
+    emit_no_verdict "claude-native exited non-zero (rc=$CNATIVE_RC) — fail-closed, partial output not parsed"
   fi
 elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
   ANTHROPIC_ARGS=(
@@ -906,58 +2767,157 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
   if [ "$MAX_TOKENS_SUPPLIED" -eq 1 ]; then
     ANTHROPIC_ARGS+=(--max-tokens "$MAX_TOKENS")
   fi
-  node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
+  # Same explicit-only effort the cc-shim path forwards: qualification sends output_config.effort, so the
+  # daily review must too. Unspecified / `default` sends nothing (endpoint default runs).
+  if [ -n "$CLAUDE_EFFORT_ARG" ]; then
+    ANTHROPIC_ARGS+=(--effort "$CLAUDE_EFFORT_ARG")
+  fi
+  # Resolved class is the fail-closed stand-in when AUTOPILOT_ENDPOINT_<NAME>_URL is not
+  # in this process (the resolver loaded it from the endpoints file and did not export it).
+  # Only plaintext_private is forwarded; the JS still re-checks the private-range literal.
+  _REVIEW_RESOLVED_TRANSPORT=""
+  [ "${EP_TRANSPORT:-}" = "plaintext_private" ] && _REVIEW_RESOLVED_TRANSPORT="plaintext_private"
+  AUTOPILOT_FLEET_TASK_ENDPOINT="${ENDPOINT:-}" \
+    AUTOPILOT_REVIEW_RESOLVED_BASE_URL="${EP_URL:-}" \
+    AUTOPILOT_REVIEW_RESOLVED_TRANSPORT="$_REVIEW_RESOLVED_TRANSPORT" \
+    node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
   ANTHROPIC_RC=$?
   if [ "$ANTHROPIC_RC" -ne 0 ]; then
     printf '\n[dispatch-review: anthropic-compatible transport exited non-zero (rc=%s) — partial output NOT parsed]\n' \
       "$ANTHROPIC_RC" >> "$RAW_LOG"
-    passive_capture "no_verdict"
-    printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "anthropic-compatible transport exited non-zero (rc=%s) — fail-closed, raw output not parsed", "usage": null }\n' \
-      "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$ANTHROPIC_RC"
-    exit 1
+    SALVAGE_CAPTURE="$RAW_LOG"
+    # Match the bracketed raw-log line the JS appends (`[dispatch-anthropic-review: output_budget_exhausted: …]`)
+    # as well as the bare stderr line: stdout and stderr share RAW_LOG, so the stderr line is not
+    # guaranteed to land at the start of a line.
+    if grep -qE '^(\[dispatch-anthropic-review: )?output_budget_exhausted:' "$RAW_LOG" 2>/dev/null; then
+      emit_no_verdict "output_budget_exhausted: reviewer spent the whole output budget on thinking (stop_reason=max_tokens, no text) — fail-closed; raise --max-tokens"
+    fi
+    emit_no_verdict "anthropic-compatible transport exited non-zero (rc=$ANTHROPIC_RC) — fail-closed, raw output not parsed"
   fi
 else
-  AGY_BIN="${BIN:-agy}"
+  AGY_BIN="$(runner_bin_fallback "${BIN:-agy}")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN"
-  command -v bwrap >/dev/null 2>&1 \
+  [ "$BLIND_RUNNER_CLEANROOM" -eq 1 ] || command -v bwrap >/dev/null 2>&1 \
     || die_precondition "agy reviewer requires bwrap filesystem/process isolation"
   validate_d2_agy_claims
-  case "$MODEL" in
-    gemini-flash|gemini-flash-low|gemini-flash-medium|gemini-flash-high)
-      AGY_MODELS="$(timeout 20 "$AGY_BIN" models 2>/dev/null)" \
-        || die_precondition "agy model inventory unavailable; alias resolution fails closed"
-      AGY_TIER=high
-      case "$MODEL" in *-low) AGY_TIER=low ;; *-medium) AGY_TIER=medium ;; esac
-      MODEL="$(printf '%s\n' "$AGY_MODELS" | grep -E "^gemini-[0-9]+([.][0-9]+)*-flash-${AGY_TIER}$" | sort -Vr | head -n 1)"
-      [ -n "$MODEL" ] || die_precondition "agy alias has no current canonical model" ;;
-  esac
+  # `|| die` in the PARENT — the resolver never dies inside `$( )`, where die_precondition's JSON
+  # would be captured into MODEL instead of exiting the script.
+  MODEL="$(agy_resolve_model_alias "$MODEL" "$AGY_BIN" "$EFFORT")" \
+    || die_precondition "$MODEL"
   # Capture the native JSON envelope privately. It is never the verdict parser's
   # input and never becomes raw_log: dispatch-status validates it once, then the
   # derived response and usage become separate typed channels.
+  AGY_PRINT_TIMEOUT="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$AGY_PRINT_TIMEOUT"
+  _AGY_HOME_CHECK="$(agy_assert_disposable_home)" || die_precondition "$_AGY_HOME_CHECK"
   AGY_CWD="$(mktemp -d -t dispatch-review-agycwd-XXXXXX)"  # scratch cwd, NEVER the repo
   AGY_OUT="$(mktemp -t dispatch-review-agy-out-XXXXXX)"
   AGY_ERR="$(mktemp -t dispatch-review-agy-err-XXXXXX)"
   AGY_PARSED="$(mktemp -t dispatch-review-agy-parsed-XXXXXX)"
+  AGY_BREACH=""
+  if [ "$BLIND_RUNNER_CLEANROOM" -eq 1 ]; then
+    # BLIND cleanroom rail (final-panel isolation phase 3): bwrap seat with no repo, no real HOME
+    # and no --ro-bind / /; tool-less agent written by the launcher from lib/agy-containment.js.
+    # The seat is KEPT, audited in --cleanroom mode (positive agent marker), then deleted with
+    # AGY_CWD. The audit decides — agy exiting 0 is never proof of containment.
+    AGY_CONTAIN_JS="$_REVIEW_SELF_DIR/lib/agy-containment.js"
+    AGY_EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
+    AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
+    if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ]; then
+      printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
+        "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
+    fi
+    AGY_CR_ARGS=(--bin "$(command -v "$AGY_BIN")")
+    blind_runner_preflight agy "${AGY_CR_ARGS[@]}"
+    [ -z "${AUTOPILOT_CLEANROOM_AGY_CRED_DIR:-}" ] || AGY_CR_ARGS+=(--cred-dir "$AUTOPILOT_CLEANROOM_AGY_CRED_DIR")
+    "$_CLEANROOM_LAUNCHER" --profile agy \
+      --prompt-file "$PROMPT_FILE" --out "$AGY_OUT" --err "$AGY_ERR" \
+      --timeout "$TIMEOUT" --model "$MODEL" --effort "$AGY_EFFORT" \
+      "${AGY_CR_ARGS[@]}" --bwrap "$CLEANROOM_BWRAP" \
+      --seat-root "$AGY_CWD/seat" --keep-seat > "$AGY_CWD/launch.json"
+    AGY_RC=$?
+    AGY_SEAT_APP="$AGY_CWD/seat/home/.gemini/antigravity-cli"
+    AGY_AUDIT_RC=0
+    AGY_BREACH="$(node "$AGY_CONTAIN_JS" audit "$AGY_SEAT_APP/log" "$AGY_SEAT_APP/brain" \
+      --cleanroom "${AGY_SEAT_APP%/antigravity-cli}/config/agents" "$AGY_SEAT_APP/agents" 2>&1)" || AGY_AUDIT_RC=$?
+    if [ "$AGY_AUDIT_RC" -ne 0 ] && [ -z "$AGY_BREACH" ]; then
+      AGY_BREACH="agy containment audit failed (rc=$AGY_AUDIT_RC) — containment unverified"
+    fi
+  else
+  # NON-BLIND (unchanged from base): bwrap --ro-bind / / with scratch brain/log/agents.
   AGY_BWRAP_ARGS=(--ro-bind / / --dev /dev --proc /proc)
-  for AGY_APP_SUBDIR in log crashes; do
+  for AGY_APP_SUBDIR in crashes; do
     AGY_APP_TARGET="${HOME:-}/.gemini/antigravity-cli/$AGY_APP_SUBDIR"
     if [ -d "$AGY_APP_TARGET" ]; then
+      AGY_APP_TARGET="$(agy_bind_target "$AGY_APP_TARGET")" || die_precondition "$AGY_APP_TARGET"
       mkdir -p "$AGY_CWD/$AGY_APP_SUBDIR"
       AGY_BWRAP_ARGS+=(--bind "$AGY_CWD/$AGY_APP_SUBDIR" "$AGY_APP_TARGET")
     fi
   done
-  bwrap "${AGY_BWRAP_ARGS[@]}" --bind "$AGY_CWD" "$AGY_CWD" \
+  # TOOL CONTAINMENT (2026-09-24, agy 1.2.9): bwrap confines the filesystem, but
+  # --dangerously-skip-permissions left every network tool live — `search_web`
+  # (not a permission action, no deny entry can block it) and `read_url` — so a
+  # private diff could leave as search queries. The review now runs under the
+  # tool-less agent owned by lib/agy-containment.js, bound over agents/, and
+  # brain/ + log/ are bound to scratch so the post-run audit reads THIS run's
+  # transcript and log alone. The audit, not the exit code, decides: agy exits 0
+  # even when it silently falls back to its fully tooled default agent.
+  AGY_CONTAIN_JS="$_REVIEW_SELF_DIR/lib/agy-containment.js"
+  AGY_AGENT_NAME="$(node "$AGY_CONTAIN_JS" name)" \
+    || die_precondition "agy containment lib unusable: $AGY_CONTAIN_JS"
+  for AGY_APP_SUBDIR in agents brain log; do
+    AGY_APP_TARGET="${HOME:-}/.gemini/antigravity-cli/$AGY_APP_SUBDIR"
+    # Mount point only: an empty dir in agy's own app dir (the root bind is read-only,
+    # so bwrap cannot create it). Every write inside it lands in scratch.
+    # agy 1.5.2 turns agents/ into a symlink; bwrap cannot bind onto a symlink, so resolve first.
+    AGY_APP_TARGET="$(agy_bind_target "$AGY_APP_TARGET")" || die_precondition "$AGY_APP_TARGET"
+    mkdir -p "$AGY_APP_TARGET" "$AGY_CWD/$AGY_APP_SUBDIR" \
+      || die_precondition "cannot prepare agy containment mount point: $AGY_APP_TARGET"
+    AGY_BWRAP_ARGS+=(--bind "$AGY_CWD/$AGY_APP_SUBDIR" "$AGY_APP_TARGET")
+  done
+  node "$AGY_CONTAIN_JS" write "$AGY_CWD/agents" \
+    || die_precondition "could not write the tool-less agy agent"
+  AGY_EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
+  AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
+  if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ]; then
+    printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
+      "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
+  fi
+  # The reviewer agent is tool-less: the file-pointer fallback (prompt over the stdin ceiling) would hand it a
+  # path it cannot read, so it would review nothing. Fail closed (agy_stdin_ceiling) instead.
+  # The prompt goes on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
+  # re-emits agy's `result` object as the legacy json envelope), so there is no argv-size ceiling.
+  AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
+    bwrap "${AGY_BWRAP_ARGS[@]}" --bind "$AGY_CWD" "$AGY_CWD" \
     --unshare-pid --die-with-parent --chdir "$AGY_CWD" \
-    "$AGY_BIN" -p "$(cat "$PROMPT_FILE")" --model "$MODEL" \
-    --dangerously-skip-permissions --output-format json --print-timeout "$TIMEOUT" \
+    "$AGY_BIN" --model "$MODEL" --effort "$AGY_EFFORT" \
+    --dangerously-skip-permissions --agent "$AGY_AGENT_NAME" \
+    --print-timeout "$AGY_PRINT_TIMEOUT" \
     > "$AGY_OUT" 2> "$AGY_ERR"
   AGY_RC=$?
+  AGY_BREACH=""
+  if [ "$AGY_RC" -eq 0 ]; then
+    AGY_BREACH="$(node "$AGY_CONTAIN_JS" audit "$AGY_CWD/log" "$AGY_CWD/brain" 2>&1)" || true
+  fi
+  fi
   rm -rf "$AGY_CWD"; AGY_CWD=""
+  if [ -n "$AGY_BREACH" ]; then
+    printf '\n[dispatch-review: %s — agy response NOT parsed]\n' "$AGY_BREACH" >> "$RAW_LOG"
+    REVIEW_USAGE_JSON="null"
+    emit_no_verdict "$AGY_BREACH — fail-closed"
+  fi
   if [ "$AGY_RC" -ne 0 ]; then
     cat "$AGY_ERR" >> "$RAW_LOG"
     printf '\n[dispatch-review: agy exited non-zero (rc=%s) — native envelope and partial response NOT parsed]\n' \
       "$AGY_RC" >> "$RAW_LOG"
     REVIEW_USAGE_JSON="null"
+    # Best-effort salvage capture: if the native envelope is still intact despite the
+    # non-zero exit, extract the response text for the funnel; extraction failure
+    # simply leaves SALVAGE_CAPTURE unset (salvage no-ops).
+    AGY_SALVAGE="$(mktemp -t dispatch-review-agy-salvage-XXXXXX)"
+    if node "$_REVIEW_SELF_DIR/dispatch-status.js" --log "$AGY_OUT" --agy-envelope 2>/dev/null \
+        | node -e 'const fs=require("fs");let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{try{fs.writeFileSync(process.argv[1],JSON.parse(d).response);}catch(e){process.exit(1);}})' "$AGY_SALVAGE"; then
+      SALVAGE_CAPTURE="$AGY_SALVAGE"
+    fi
     emit_no_verdict "agy exited non-zero (rc=$AGY_RC) — fail-closed, native envelope not parsed"
   fi
   if ! node "$_REVIEW_SELF_DIR/dispatch-status.js" --log "$AGY_OUT" --agy-envelope \
@@ -983,24 +2943,91 @@ fi
 
 
 # --- parse verdict (fail-closed and fail-toward-block) ---
-awk -v begin="$BEGIN" -v end="$END" '
-  BEGIN { started=0; ended=0; leading=1 }
+# Recheck callers own a narrower answer schema (fixed/not_fixed by blocker id). Keep
+# the dispatcher responsible for runner setup and transport, but do not route that
+# JSON through the ordinary findings/verdict format parser.
+if [ "$RAW_ANSWER" -eq 1 ]; then
+  [ -s "$PARSE_INPUT" ] || emit_no_verdict "raw answer is empty"
+  _raw_answer="$(cat "$PARSE_INPUT")"
+  _raw_json="$(node -e 'process.stdout.write(JSON.stringify({runner:process.argv[1],model:process.argv[2],status:"reviewed",answer:process.argv[3],raw_log:process.argv[4],usage:JSON.parse(process.argv[5])}))' "$RUNNER" "$MODEL" "$_raw_answer" "$RAW_LOG" "$REVIEW_USAGE_JSON")"
+  printf '%s\n' "$_raw_json"
+  review_log_fallback "reviewed"
+  record_dispatch_usage "$_raw_json"
+  exit 0
+fi
+
+# CHROME BUDGET (first-pass qc 🟠 chrome-battery-bypass): the skipped prefix is
+# bounded. The old locator required the frame at line 1, so the block size cap
+# also bounded the whole response; allowing an UNBOUNDED prefix quietly removed
+# that. A 10MB preamble followed by a small valid block would have been accepted
+# with none of the preamble ever inspected. Real harness chrome is one or two
+# lines (cc-shim prints a single unrecognized-model notice), so this budget is
+# orders of magnitude above any legitimate case and only catches the pathological
+# one. It cannot open a hole: bounding a prefix is strictly more conservative
+# than not bounding it.
+CHROME_MAX_LINES="${AUTOPILOT_REVIEW_CHROME_MAX_LINES:-200}"
+CHROME_MAX_BYTES="${AUTOPILOT_REVIEW_CHROME_MAX_BYTES:-65536}"
+FRAME_CLOSE_FILE="$(mktemp -t dispatch-review-frame-close-XXXXXX)"
+awk -v begin="$BEGIN" -v end="$END" -v derived="$DERIVED" \
+    -v chrome_max_lines="$CHROME_MAX_LINES" -v chrome_max_bytes="$CHROME_MAX_BYTES" \
+    -v close_file="$FRAME_CLOSE_FILE" '
+  BEGIN { started=0; ended=0; leading=1; chrome_lines=0; chrome_bytes=0; bail=0; pending_close=0 }
   {
     sub(/\r$/, "", $0)
-    if (leading && $0 ~ /^[[:space:]]*$/) {
-      next
-    }
     if (leading) {
-      leading=0
-      if ($0 != begin) { exit 2 }
-      started=1
+      # 2026-08-18 generate_session_title chrome: exact-match skip only (not a
+      # general first-non-blank relaxation). claude --help has no session-title
+      # disable for -p; launch-env cannot suppress this sub-call.
+      if ($0 == "[claude-code:unrecognized_model] {\"query_source\":\"generate_session_title\"}") { next }
+      if ($0 ~ /^[[:space:]]*$/) { next }
+      if ($0 == begin) { leading=0; started=1; next }
+      # Chrome-skip guard: a leading line may be skipped ONLY if it carries no
+      # trace of the framing vocabulary. If it does — but is not byte-exactly the
+      # derived BEGIN line — that is a HARD REJECT, never a skip (see comment at
+      # ~1290: this rejects a truncated/echoed frame instead of silently passing
+      # it or accepting a fabricated verdict planted further down).
+      if (index($0, "AUTOPILOT-REVIEW") || index($0, "AUTOPILOT-END") || index($0, derived)) {
+        bail=7; exit 7
+      }
+      # PROMPT-ECHO guard. validate_review_block runs prompt_framing_leakage over
+      # the extracted BLOCK, so before the chrome skip existed a model echoing the
+      # prompt was caught there (or by the positional anchor). A skipped prefix
+      # escapes that scan entirely, so the SAME anchored patterns are rejected
+      # here — the prefix is held to the leak rule too, not just to a size budget.
+      # Same structural normalization the leak scan uses (a Markdown quote marker
+      # or indentation must not launder an echoed line). Real harness chrome — a
+      # bracketed notice line, a JSON blob — matches none of these.
+      echo_line = $0
+      sub(/^[[:space:]]*>[[:space:]]?/, "", echo_line)
+      sub(/^[[:space:]]+/, "", echo_line)
+      if (echo_line ~ /^diff --git [^[:space:]]+ [^[:space:]]+$/ \
+          || echo_line ~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ \
+          || echo_line ~ /^Diff under review:[[:space:]]*$/ \
+          || echo_line ~ /^FINDINGS:[[:space:]]*one finding per line, or the single word none[[:space:]]*$/ \
+          || echo_line ~ /^<one finding per line>[[:space:]]*$/) {
+        bail=9; exit 9
+      }
+      chrome_lines += 1
+      chrome_bytes += length($0) + 1
+      if (chrome_lines > chrome_max_lines || chrome_bytes > chrome_max_bytes) { bail=8; exit 8 }
       next
     }
     if (!started) { next }
-    if ($0 == begin) { exit 3 }
+    if ($0 == begin) {
+      # Second derived BEGIN: buffer as a possible BEGIN-closed frame. A later
+      # non-blank line is still the anti-fabrication guard (exit 3). After END
+      # has already been seen, a second BEGIN stays exit 3 (unchanged).
+      if (ended || pending_close) { bail=3; exit 3 }
+      pending_close=1
+      next
+    }
+    if (pending_close) {
+      if ($0 !~ /^[[:space:]]*$/) { bail=3; exit 3 }
+      next
+    }
     if (ended) {
       if ($0 !~ /^[[:space:]]*$/) {
-        exit 6
+        bail=6; exit 6
       }
       next
     }
@@ -1011,128 +3038,65 @@ awk -v begin="$BEGIN" -v end="$END" '
     print $0
   }
   END {
-    if (!started) { exit 4 }
+    # A rule-level bail is AUTHORITATIVE: without this guard END rewrites it
+    # (exit 3 -> 5, exit 7/8 -> 2), so the emitted reason names the wrong failure.
+    if (bail) { exit bail }
+    if (!started) { exit 2 }
+    if (pending_close) { ended=1 }
     if (!ended) { exit 5 }
+    if (close_file != "") {
+      print (pending_close ? "begin-marker" : "end-marker") > close_file
+    }
   }
 ' "$PARSE_INPUT" > "$BLOCK_FILE"
 PARSE_RC=$?
+FRAME_CLOSED_BY="end-marker"
+if [ -s "$FRAME_CLOSE_FILE" ]; then
+  FRAME_CLOSED_BY="$(cat "$FRAME_CLOSE_FILE")"
+fi
+rm -f "$FRAME_CLOSE_FILE"
 if [ "$PARSE_RC" -ne 0 ]; then
-  emit_no_verdict "response did not start with the expected wrapped block"
+  case "$PARSE_RC" in
+    2) emit_no_verdict "no derived BEGIN frame found in response" ;;
+    3) FORMAT_REJECT=1; emit_no_verdict "duplicate derived BEGIN marker found inside capture" ;;
+    5) emit_no_verdict "frame began but derived END marker was never found" ;;
+    6) FORMAT_REJECT=1; emit_no_verdict "trailing non-blank content after the derived END marker" ;;
+    7) FORMAT_REJECT=1; emit_no_verdict "leading chrome contained framing vocabulary without being the exact frame line — rejected, not skipped" ;;
+    8) emit_no_verdict "leading chrome exceeded the budget (${CHROME_MAX_LINES} lines / ${CHROME_MAX_BYTES} bytes) before any derived BEGIN frame" ;;
+    9) emit_no_verdict "leading chrome echoed prompt/diff structure — the skipped prefix is held to the same leak rule as the block" ;;
+    *) emit_no_verdict "response did not start with the expected wrapped block" ;;
+  esac
 fi
 
-BLOCK_BYTES="$(wc -c < "$BLOCK_FILE")"
-if [ "$BLOCK_BYTES" -gt 16384 ]; then
-  emit_no_verdict "response wrapped block exceeded the fail-closed size cap"
+# The content battery (size cap, leak scan, VERDICT exactness, FINDINGS,
+# NO-FINDING-PROOF structure + tautology blacklist) lives in validate_review_block
+# — defined next to emit_no_verdict, shared VERBATIM with salvage. Only the locator
+# above (vocabulary-guarded chrome skip to the derived BEGIN) is main-rail-specific.
+if ! validate_review_block "$BLOCK_FILE"; then
+  FORMAT_REJECT="${BATTERY_FORMAT_REJECT:-}"
+  emit_no_verdict "$BATTERY_FAIL_REASON"
 fi
-
-prompt_framing_leakage() {
-  awk '
-    BEGIN { found = 0 }
-    {
-      # Models sometimes structurally echo the framing inside a Markdown quote
-      # or an indented code block. Normalize only those structural prefixes and
-      # retain the exact-line checks; ordinary lexical use of the vocabulary is
-      # still permitted as a legitimate finding.
-      line = $0
-      sub(/^[[:space:]]*>[[:space:]]?/, "", line)
-      sub(/^[[:space:]]+/, "", line)
-      if (line ~ /^<<<AUTOPILOT-(REVIEW|END)-[0-9a-f]{32}>>>$/ \
-          || line ~ /^diff --git [^[:space:]]+ [^[:space:]]+$/ \
-          || line ~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ \
-          || line ~ /^Diff under review:[[:space:]]*$/ \
-          || line ~ /^FINDINGS:[[:space:]]*one finding per line, or the single word none[[:space:]]*$/ \
-          || line ~ /^<one finding per line>[[:space:]]*$/) {
-        found = 1
-      }
-      next
-    }
-    { next }
-    END { exit(found ? 0 : 1) }' "$BLOCK_FILE"
-}
-
-if prompt_framing_leakage; then
-  emit_no_verdict "response wrapped block contained prompt-text leakage"
-fi
-
-TOTAL_VERDICT_COUNT="$(awk 'BEGIN { c = 0 } /^VERDICT:/ { c += 1 } END { print c + 0 }' "$BLOCK_FILE")"
-FIX_VERDICT_COUNT="$(awk 'BEGIN { c = 0 } /^VERDICT: FIX-THEN-SHIP$/{ c += 1 } END { print c + 0 }' "$BLOCK_FILE")"
-SHIP_VERDICT_COUNT="$(awk 'BEGIN { c = 0 } /^VERDICT: SHIP-AS-IS$/{ c += 1 } END { print c + 0 }' "$BLOCK_FILE")"
-if [ "${TOTAL_VERDICT_COUNT:-0}" -ne 1 ] || (( FIX_VERDICT_COUNT + SHIP_VERDICT_COUNT != 1 )); then
-  emit_no_verdict "response wrapped block has no single valid anchored VERDICT line"
-fi
-
-if [ "$FIX_VERDICT_COUNT" -eq 1 ]; then
-  VERDICT="FIX-THEN-SHIP"
-elif [ "$SHIP_VERDICT_COUNT" -eq 1 ]; then
-  VERDICT="SHIP-AS-IS"
-else
-  emit_no_verdict "response wrapped block has no single valid anchored VERDICT line"
-fi
-
-HAS_FINDINGS="$(awk 'BEGIN { found = 0 } /^FINDINGS:/ { found = 1; exit } END { print found }' "$BLOCK_FILE")"
-if [ "$HAS_FINDINGS" != "1" ]; then
-  emit_no_verdict "response wrapped block missing a parseable FINDINGS line"
-fi
-FINDINGS="$(awk '
-  BEGIN { capture = 0; in_fence = 0 }
-  /^FINDINGS:/ {
-    capture = 1
-    sub(/^[[:space:]]*FINDINGS:[[:space:]]*/, "", $0)
-    if (length($0) > 0) {
-      print $0
-    }
-    next
-  }
-  !capture { next }
-  capture && /^```/ { in_fence = 1 - in_fence; next }
-  !in_fence && /^NO-FINDING-PROOF:/ { exit }
-  !in_fence && length($0) > 0 { print $0 }
-' "$BLOCK_FILE")"
-if [ -z "${FINDINGS:-}" ]; then
-  FINDINGS="none"
-fi
-
-PROOF_LINE_COUNT="$(awk '
-  BEGIN { c = 0; in_fence = 0 }
-  /^```/ { in_fence = 1 - in_fence; next }
-  !in_fence && /^NO-FINDING-PROOF:/ { c += 1 }
-  END { print c + 0 }
-' "$BLOCK_FILE")"
+VERDICT="$BATTERY_VERDICT"
+FINDINGS="$BATTERY_FINDINGS"
+# Proof handling notes (both battery-enforced; history preserved with the checks in
+# validate_review_block): SHIP proofs anchor on FIELD LABELS, not one separator
+# (2026-08-15 kimi period-separator lesson); a stray NO-FINDING-PROOF on a non-SHIP
+# verdict is IGNORED, never fatal (2026-08-15 MiniMax lesson — discarding a review
+# with real findings fails closed in the WRONG direction).
 NO_FINDING_PROOF=""
 if [ "$VERDICT" = "SHIP-AS-IS" ]; then
-  if [ "${PROOF_LINE_COUNT:-0}" -ne 1 ]; then
-    emit_no_verdict "SHIP-AS-IS requires exactly one anchored NO-FINDING-PROOF line"
-  fi
-  NO_FINDING_PROOF="$(awk '
-    BEGIN { in_fence = 0 }
-    /^```/ { in_fence = 1 - in_fence; next }
-    !in_fence && /^NO-FINDING-PROOF:/ {
-      sub(/^NO-FINDING-PROOF:[[:space:]]*/, "", $0)
-      print
-    }
-  ' "$BLOCK_FILE")"
-  if [[ ! "$NO_FINDING_PROOF" =~ ^checked=(.+)\;[[:space:]]*evidence=(.+)\;[[:space:]]*conclusion=(.+)$ ]]; then
-    emit_no_verdict "NO-FINDING-PROOF must contain non-empty checked, evidence, and conclusion fields"
-  fi
-  PROOF_CHECKED="$(printf '%s' "${BASH_REMATCH[1]}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  PROOF_EVIDENCE="$(printf '%s' "${BASH_REMATCH[2]}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  PROOF_CONCLUSION="$(printf '%s' "${BASH_REMATCH[3]}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  for PROOF_VALUE in "$PROOF_CHECKED" "$PROOF_EVIDENCE" "$PROOF_CONCLUSION"; do
-    PROOF_NORMALIZED="$(printf '%s' "$PROOF_VALUE" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:][:punct:]]*//; s/[[:space:][:punct:]]*$//')"
-    case "$PROOF_NORMALIZED" in
-      ""|none|"no finding"|"no findings"|"no must-fix"|"no must-fix remains"|n/a|na|checked|"all passed"|"looks good"|diff|tests|spec|code|"acceptance criteria"|"requirements satisfied")
-        emit_no_verdict "NO-FINDING-PROOF contains a tautological checked, evidence, or conclusion value"
-        ;;
-    esac
-  done
-else
-  if [ "${PROOF_LINE_COUNT:-0}" -ne 0 ]; then
-    emit_no_verdict "FIX-THEN-SHIP must omit NO-FINDING-PROOF"
-  fi
+  NO_FINDING_PROOF="$BATTERY_PROOF"
 fi
 
-printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s }\n' \
-  "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" \
+_FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
+_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s"%s%s }' \
+  "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \
   "$([ -n "$NO_FINDING_PROOF" ] && printf '"%s"' "$(json_escape "$NO_FINDING_PROOF")" || printf 'null')" \
-  "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON"
+  "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" \
+  "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON"; [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || printf ', "role_kit": null, "role_kit_skipped": %s' "$ROLE_KIT_SKIPPED_JSON")" \
+  "$(review_probe_suffix)")"
+REVIEW_VERDICT="$VERDICT"   # the exit trap rewrites the manifest with it
+printf '%s\n' "$_rv_json"
+review_log_fallback "reviewed"
+record_dispatch_usage "$_rv_json"
 exit 0

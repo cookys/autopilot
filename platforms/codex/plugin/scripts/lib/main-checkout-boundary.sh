@@ -1,0 +1,375 @@
+#!/usr/bin/env bash
+# main-checkout-boundary.sh — sourceable, the ONE implementation of the hands boundary shared by
+# every write-capable rail (dispatch-hetero.sh, dispatch-foreman.sh).
+#
+# Two layers, neither trusting the prompt's "do not push" (measured 2026-09-13, see the
+# narrative in dispatch-hetero.sh above its `git worktree add`):
+#   prevention — build_hands_git_env fills HANDS_GIT_ENV with `GIT_ALLOW_PROTOCOL=` (empty:
+#     allows nothing, and consulted BEFORE protocol.* config) plus `protocol.<name>.allow=never`
+#     for every protocol git knows by name, every protocol the effective config has given its
+#     OWN allow key, and the `protocol.allow` fallback — as GIT_CONFIG_COUNT env config, which is
+#     command-line scope and beats repo config. Prefix the worker argv with
+#     `env "${HANDS_GIT_ENV[@]}"`. Accident guard, not a sandbox.
+#   detection — main_checkout_fingerprint digests HEAD, the symbolic-ref target, the ref set
+#     described below, the staged and unstaged diff text, a typed stat walk of everything
+#     outside .git, the effective git config with origins, the (symlink-followed) hooks dir,
+#     index state, and refuses to answer (UNVERIFIABLE-<nonce>, never equal to anything) when
+#     any measurement fails or a mount sits below the checkout. Compare before/after; any delta
+#     is `main_checkout_mutated`.
+#   Ref set: the default (foreman, scope unset) is EVERY ref — refs/replace included, since a
+#     replacement object can make a later content check inspect a benign substitute (round 6,
+#     2026-09-13) — except this dispatch's own branch and MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES.
+#     MAIN_CHECKOUT_FP_REF_SCOPE=round (dispatch-hetero, fleet 01M788GD) keeps that same
+#     working-tree / index / hooks measurement and, of the refs, only: non-branch refs
+#     (tags, remotes, replace, notes), the branch HEAD is attached to, and the ref --base names
+#     when --base is a ref. Of the config, round scope drops per-branch branch.<name>.<var>
+#     entries unless <name> is that checkout branch or the --base branch (a refs/heads name);
+#     two-level branch.<var> and every other section stay. This round's own --branch stays
+#     exempt (the round creates and moves it) unless that ref IS the checkout branch or the
+#     --base ref. Creation, move or deletion of any other refs/heads/* is not a mutation, and
+#     neither is git writing or deleting that other branch's tracking keys (branch.autoSetupMerge
+#     does this for a remote-tracking start point). Another worktree is not a mutation either:
+#     its files live under .git/worktrees or under the already-pruned .claude/worktrees, and
+#     its branch is one of those other refs/heads/*.
+#
+# Inputs (globals, set by the caller before calling):
+#   MAIN_CHECKOUT   absolute path of the checkout being guarded
+#   BRANCH          this dispatch's own branch (its refs/heads entry is expected to move)
+#   BASE            optional; with MAIN_CHECKOUT_FP_REF_SCOPE=round, a symbolic --base is measured
+#   MAIN_CHECKOUT_FP_REF_SCOPE  unset = every ref (foreman). `round` = dispatch-hetero's narrow set
+#   MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES  optional bash array of additional `refs/...` PREFIXES the
+#                   caller owns (a foreman's hands branches); every other ref delta is a mutation
+#   MAIN_CHECKOUT_FP_EXCLUDE_PATHS  optional bash array of checkout-relative DIRECTORY prefixes
+#                   (`dir/` form, no leading slash, never `.git/` or `..`) the caller owns as its
+#                   own rail I/O (a foreman writing hand stderr/result under the checkout, 308-8f
+#                   2026-09-14). They are pruned from the stat walk only; tracked-content diffs,
+#                   refs, config, hooks and index are still measured there. Rail I/O should
+#                   still land OUTSIDE the checkout; this is the declared exception, not the rule.
+# Outputs:
+#   main_checkout_fingerprint → 64-hex digest or UNVERIFIABLE-… on stdout
+#   build_hands_git_env       → HANDS_GIT_ENV array (prepends to any inherited GIT_CONFIG_COUNT)
+#   main_checkout_validate_sibling_ref_prefix / _path_prefix → shared validators for the two
+#     --sibling-* flags (308 BACKLOG #46); print an error on stdout and return 1, or return 0.
+#   main_checkout_seed_sibling_env_defaults → appends AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX /
+#     AUTOPILOT_DISPATCH_SIBLING_PATH_PREFIX (colon-separated) into the two exclude arrays, so a
+#     parent rail can pre-set a child's sibling exclusions via environment instead of an argv
+#     flag it has to remember to pass every time (dispatch-foreman.sh does this for every hand
+#     it spawns — see its own header). Requires the caller's die_precondition to already exist.
+#
+# Every function here must stay in dispatch-hetero.sh's `declare -f` list for its detached child.
+
+_fp_unverifiable() { printf 'UNVERIFIABLE-%s-%s-%s' "$1" "$$" "$(date +%s%N)"; }
+main_checkout_fingerprint() {
+  local head sym refs dirty
+  [ -n "$MAIN_CHECKOUT" ] || { _fp_unverifiable no-main-checkout; return 0; }
+  head="$(git -C "$MAIN_CHECKOUT" rev-parse HEAD 2>/dev/null)" || { _fp_unverifiable head; return 0; }
+  # rev-parse --symbolic-full-name prints "HEAD" when detached and the refname otherwise,
+  # rc 0 in both; a non-zero rc is a measurement failure, not "detached".
+  sym="$(git -C "$MAIN_CHECKOUT" rev-parse --symbolic-full-name HEAD 2>/dev/null)" || { _fp_unverifiable symref; return 0; }
+  # EVERY ref — refs/replace/* included, since a replacement object can make a later content
+  # check inspect a benign substitute (round 6, 2026-09-13) — except this dispatch's branch.
+  # Round scope (below) then drops every other refs/heads/*; worktrees share this ref store.
+  refs="$(git -C "$MAIN_CHECKOUT" for-each-ref --format='%(refname)=%(objectname)=%(symref)' 2>/dev/null)" \
+    || { _fp_unverifiable refs; return 0; }
+  # FP_ROUND_SCOPE_BEGIN — each ` = round` comparison is the narrow fingerprint (the ref
+  # filters here, and the config filter below). Negative control: sed 's/ = round/ = allrefs/g'
+  # makes every one fail and restores the all-refs fingerprint (this dispatch's own branch still
+  # exempt; every other ref is measured) and the full config hash. Creating another branch or
+  # adding another worktree then changes the digest, which is main_checkout_mutated. Deleting
+  # this whole region is not that control: it would also drop the own-branch exemption.
+  local _head_ref="" _base_ref="" _head_branch="" _base_branch=""
+  if [ "${MAIN_CHECKOUT_FP_REF_SCOPE:-}" = round ]; then
+    case "$sym" in
+      refs/*) _head_ref="$sym" ;;
+    esac
+    case "$_head_ref" in
+      refs/heads/*) _head_branch="${_head_ref#refs/heads/}" ;;
+    esac
+    if [ -n "${BASE:-}" ]; then
+      _base_ref="$(git -C "$MAIN_CHECKOUT" rev-parse --verify --symbolic-full-name "$BASE" 2>/dev/null || true)"
+      case "$_base_ref" in
+        refs/heads/*) _base_branch="${_base_ref#refs/heads/}" ;;
+        refs/*) ;;
+        *) _base_ref="" ;;
+      esac
+    fi
+  fi
+  # This dispatch's own branch is expected to move (the wrapper commits on it). Round scope
+  # still measures it when it IS the checkout's branch or the --base ref: moving those is the
+  # main checkout changing, not this round's own commit.
+  if [ "${MAIN_CHECKOUT_FP_REF_SCOPE:-}" = round ]; then
+    refs="$(printf '%s\n' "$refs" | awk -v own="refs/heads/${BRANCH}=" -v headref="${_head_ref}=" -v baseref="${_base_ref}=" 'index($0, own) != 1 || (headref != "=" && index($0, headref) == 1) || (baseref != "=" && index($0, baseref) == 1)')"
+  else
+    refs="$(printf '%s\n' "$refs" | awk -v own="refs/heads/${BRANCH}=" 'index($0, own) != 1')"
+  fi
+  # A caller that owns a whole ref NAMESPACE (a foreman's hands branches) declares its prefixes;
+  # an exact own-branch match above never becomes a prefix match here.
+  if [ "${MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES[*]+set}" = set ]; then
+    local _pfx
+    for _pfx in "${MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES[@]}"; do
+      [ -n "$_pfx" ] || continue
+      refs="$(printf '%s\n' "$refs" | awk -v pfx="$_pfx" 'index($0, pfx) != 1')"
+    done
+  fi
+  if [ "${MAIN_CHECKOUT_FP_REF_SCOPE:-}" = round ]; then
+    refs="$(printf '%s\n' "$refs" | awk -v headref="$_head_ref" -v baseref="$_base_ref" '
+      {
+        name = $0
+        sub(/=.*/, "", name)
+        if (index(name, "refs/heads/") != 1) { print; next }
+        if (headref != "" && name == headref) { print; next }
+        if (baseref != "" && name == baseref) print
+      }
+    ')" || { _fp_unverifiable refs-scope; return 0; }
+  fi
+  # FP_ROUND_SCOPE_END
+  # A concurrent fetch in this clone adds refs/remotes/** and FETCH_HEAD only.
+  # Those are not this worker's mutation (operator, hetero idle-timeout). Any
+  # other ref, and every working-tree change, still changes the digest.
+  refs="$(printf '%s\n' "$refs" | awk '
+    {
+      name = $0
+      sub(/=.*/, "", name)
+      if (index(name, "refs/remotes/") == 1) next
+      if (name == "FETCH_HEAD") next
+      print
+    }
+  ')" || { _fp_unverifiable refs-remote; return 0; }
+  # Content, not labels: `status --porcelain` shows a path's state, so a second edit to an
+  # already-dirty file, or an overwrite of an IGNORED file (.venv/bin/python), is invisible
+  # to it (review, 2026-09-13). Tracked content: the unstaged and staged diffs. Everything
+  # else on disk, including ignored and untracked: a stat walk — size + mtime of every
+  # regular file under the checkout except .git — so an overwrite, create or delete of any
+  # file changes the digest without hashing node_modules.
+  dirty="$( { git -C "$MAIN_CHECKOUT" diff --no-color 2>/dev/null && git -C "$MAIN_CHECKOUT" diff --no-color --cached 2>/dev/null; } )" \
+    || { _fp_unverifiable dirty; return 0; }
+  # Every entry type, with type, mode and link target: a symlink planted over an empty
+  # ignored directory has no regular file to change (round 5, 2026-09-13).
+  # .claude/worktrees holds linked worktrees (this rail's own, sibling rails', sessions'): each is
+  # another checkout with its own HEAD and index, so its writes are not this checkout's mutation.
+  # Its refs, config and hooks are shared and still measured below.
+  local -a _walk_prune=(-path "$MAIN_CHECKOUT/.git" -prune -o -path "$MAIN_CHECKOUT/.claude/worktrees" -prune)
+  # `[*]+set` is empty for a declared-but-empty array too; tolerated here (and for the ref
+  # prefixes above) because the guarded body is loop-only — never key an else-branch on it.
+  if [ "${MAIN_CHECKOUT_FP_EXCLUDE_PATHS[*]+set}" = set ]; then
+    local _xp
+    for _xp in "${MAIN_CHECKOUT_FP_EXCLUDE_PATHS[@]}"; do
+      [ -n "$_xp" ] || continue
+      _walk_prune+=(-o -path "$MAIN_CHECKOUT/${_xp%/}" -prune)
+    done
+  fi
+  walk="$(find "$MAIN_CHECKOUT" -xdev '(' "${_walk_prune[@]}" ')' -o -printf '%P\t%y\t%m\t%s\t%T@\t%l\n' 2>/dev/null | LC_ALL=C sort)" \
+    || { _fp_unverifiable walk; return 0; }
+  # Administrative surfaces the walk prunes (round 7, 2026-09-13): the shared config at every
+  # scope (a brief saying "configure the remote" lands here) and the hooks directory.
+  cfg="$(git -C "$MAIN_CHECKOUT" config --list --show-origin --show-scope 2>/dev/null)" || { _fp_unverifiable config; return 0; }
+  # Round scope drops per-branch branch.<name>.<var> unless <name> is the checkout branch or
+  # the --base branch. branch.autoSetupMerge (default true) writes and deletes those keys for
+  # any other branch started at a remote-tracking ref (`git branch -f`, `git branch`,
+  # `git worktree add -b`, `git branch -D`). Two-level branch.<var> and every other section stay.
+  # cfgfilter=round
+  # Negative control: sed 's/cfgfilter=round/cfgfilter=fullcfg/' restores the full config hash
+  # while ref scope stays round. With origin/develop present, `git branch -f other origin/develop`
+  # then changes the digest, which is main_checkout_mutated.
+  local cfgfilter=round
+  if [ "${MAIN_CHECKOUT_FP_REF_SCOPE:-}" = round ] && [ "$cfgfilter" = round ]; then
+    cfg="$(printf '%s\n' "$cfg" | awk -v headbranch="$_head_branch" -v basebranch="$_base_branch" '
+      {
+        line = $0
+        keypart = line
+        sub(/^[^\t]*\t/, "", keypart)
+        sub(/^[^\t]*\t/, "", keypart)
+        key = keypart
+        sub(/=.*/, "", key)
+        if (key !~ /^branch\./) { print line; next }
+        rest = substr(key, 8)
+        if (index(rest, ".") == 0) { print line; next }
+        subname = rest
+        sub(/\.[^.]*$/, "", subname)
+        if (headbranch != "" && subname == headbranch) { print line; next }
+        if (basebranch != "" && subname == basebranch) print line
+      }
+    ')" || { _fp_unverifiable config-scope; return 0; }
+  fi
+  gitdir="$(git -C "$MAIN_CHECKOUT" rev-parse --git-common-dir 2>/dev/null)" || { _fp_unverifiable gitdir; return 0; }
+  case "$gitdir" in /*) ;; *) gitdir="$MAIN_CHECKOUT/$gitdir" ;; esac
+  # -H/-L: follow a symlinked hooks dir to the live targets and record link targets (round 8).
+  if [ -e "$gitdir/hooks" ]; then
+    hooks="$(find -L "$gitdir/hooks" -printf '%P\t%y\t%m\t%s\t%T@\t%l\n' 2>/dev/null | LC_ALL=C sort)" || { _fp_unverifiable hooks; return 0; }
+    hooks="$(readlink -f "$gitdir/hooks" 2>/dev/null || printf '?')
+$hooks"
+  else
+    hooks="(no hooks dir)"
+  fi
+  # Index STATE, not just patch text: assume-unchanged / skip-worktree flags and stages change
+  # behaviour without changing any diff (round 8). `ls-files -v` prefixes flagged entries.
+  idx="$(git -C "$MAIN_CHECKOUT" ls-files -s -v 2>/dev/null)" || { _fp_unverifiable index; return 0; }
+  # A mount below the checkout is outside -xdev's reach. Enumerate mounts from
+  # /proc/self/mountinfo (findmnt if present); no enumeration at all is UNVERIFIABLE, not
+  # "no mounts" (round 8).
+  local mounts=""
+  if [ -r /proc/self/mountinfo ]; then
+    mounts="$(awk '{print $5}' /proc/self/mountinfo 2>/dev/null)" || { _fp_unverifiable mounts; return 0; }
+  elif command -v findmnt >/dev/null 2>&1; then
+    mounts="$(findmnt -rn -o TARGET 2>/dev/null)" || { _fp_unverifiable mounts; return 0; }
+  else
+    _fp_unverifiable mounts-unenumerable; return 0
+  fi
+  if printf '%s\n' "$mounts" | grep -q -F -- "$MAIN_CHECKOUT/"; then
+    _fp_unverifiable mount-below-checkout; return 0
+  fi
+  local digest
+  digest="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$head" "$sym" "$refs" "$dirty" "$walk" "$cfg" "$hooks" "$idx" | sha256sum 2>/dev/null | cut -c1-64 | grep -E '^[0-9a-f]{64}$')" \
+    || { _fp_unverifiable digest; return 0; }
+  # MAIN_CHECKOUT_FP_MODE=parts (BL-0416): the same single measurement, but also print what it was
+  # made of — one `P <part> <sha256>` line per component and one `R <refname>=<sha>=<symref>` line
+  # per measured ref — so a rejection can say WHAT moved instead of two opaque digests. `D <digest>`
+  # is the very digest the default mode prints, from the same read (no second, racing measurement).
+  if [ "${MAIN_CHECKOUT_FP_MODE:-}" = parts ]; then
+    local _pn _pv
+    for _pn in head sym dirty walk cfg hooks idx; do
+      case "$_pn" in head) _pv="$head" ;; sym) _pv="$sym" ;; dirty) _pv="$dirty" ;; walk) _pv="$walk" ;; cfg) _pv="$cfg" ;; hooks) _pv="$hooks" ;; idx) _pv="$idx" ;; esac
+      printf 'P %s %s\n' "$_pn" "$(printf '%s' "$_pv" | sha256sum | cut -c1-64)"
+    done
+    printf 'H %s\n' "$head"
+    printf '%s\n' "$refs" | sed -n 's/^\(.\)/R \1/p'
+    printf 'D %s\n' "$digest"
+    return 0
+  fi
+  printf '%s\n' "$digest"
+}
+
+# main_checkout_parts_digest <parts-text> → the `D` digest of a parts-mode measurement (an
+# UNVERIFIABLE-… answer has no D line and passes through whole).
+main_checkout_parts_digest() {
+  local d
+  d="$(printf '%s\n' "$1" | sed -n 's/^D //p')"
+  if [ -n "$d" ]; then printf '%s' "$d"; else printf '%s' "$1"; fi
+}
+
+# main_checkout_describe_delta <before-parts> <after-parts> → one line naming what differs:
+# the components that changed, HEAD before→after, and every ref that was added, removed or moved
+# with its before and after sha. Used only to explain a rejection; the verdict is the digest compare.
+main_checkout_describe_delta() {
+  local b="$1" a="$2" out="" n bv av
+  for n in sym dirty walk cfg hooks idx; do
+    bv="$(printf '%s\n' "$b" | sed -n "s/^P $n //p")"; av="$(printf '%s\n' "$a" | sed -n "s/^P $n //p")"
+    [ "$bv" = "$av" ] || out="${out:+$out, }component ${n/#sym/HEAD-symref} changed"
+  done
+  bv="$(printf '%s\n' "$b" | sed -n 's/^H //p')"; av="$(printf '%s\n' "$a" | sed -n 's/^H //p')"
+  [ "$bv" = "$av" ] || out="${out:+$out, }HEAD ${bv:0:12} -> ${av:0:12}"
+  # refs: join on refname; a line is refname=sha=symref.
+  local d
+  d="$(awk -F= '
+    FNR==NR { if ($0 ~ /^R /) { l=substr($0,3); split(l,f,"="); B[f[1]]=f[2]; S[f[1]]=l } next }
+    { if ($0 ~ /^R /) { l=substr($0,3); split(l,f,"="); A[f[1]]=f[2]; if (!(f[1] in B)) printf "%s added (-> %s); ", f[1], substr(f[2],1,12); else if (B[f[1]]!=f[2]) printf "%s %s -> %s; ", f[1], substr(B[f[1]],1,12), substr(f[2],1,12) } }
+    END { for (k in B) if (!(k in A)) printf "%s removed (was %s); ", k, substr(B[k],1,12) }
+  ' <(printf '%s\n' "$b") <(printf '%s\n' "$a"))"
+  [ -z "$d" ] || out="${out:+$out, }refs: ${d%; }"
+  printf '%s' "${out:-no component differs (digest differs only through an unmeasured race)}"
+}
+
+# main_checkout_wt_symlink_leaks <worktree> → one `path -> target` per symlink inside the worktree
+# whose resolved target lies inside the guarded main checkout (BL-0416: a worktree's
+# client/node_modules linked to the main checkout's node_modules lets any tool write through it,
+# vite's node_modules/.vite-temp for one). The main checkout's own linked worktrees
+# (.claude/worktrees) and the worktree itself are not leaks. Used only to explain a rejection
+# (never to excuse one): the verdict stays the digest compare.
+main_checkout_wt_symlink_leaks() {
+  local wt="$1" main="$MAIN_CHECKOUT" lnk tgt out="" n=0
+  [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$main" ] || return 0
+  # readlink -m resolves symlink components and drops a trailing slash, so "$wt"/* and
+  # "$main"/* compare against the same form the symlink targets are resolved to.
+  wt="$(readlink -m -- "$wt")"; wt="${wt%/}"
+  main="$(readlink -m -- "$main")"; main="${main%/}"
+  while IFS= read -r -d '' lnk; do
+    tgt="$(readlink -m -- "$lnk" 2>/dev/null)" || continue
+    case "$tgt" in
+      "$wt"/*|"$wt"|"$main/.claude/worktrees"/*) continue ;;
+      "$main"/*|"$main") ;;
+      *) continue ;;
+    esac
+    n=$((n+1))
+    [ "$n" -le 5 ] && out="${out:+$out; }${lnk#"$wt"/} -> $tgt"
+  done < <(find "$wt" -xdev -path "$wt/.git" -prune -o -type l '(' -lname '/*' -o -lname '*..*' ')' -print0 2>/dev/null)
+  [ "$n" -gt 5 ] && out="$out; (+$((n-5)) more)"
+  printf '%s' "$out"
+}
+
+# --- sibling-namespace validators (308 BACKLOG #46) -------------------------------------
+# Shared so dispatch-foreman.sh's own --sibling-ref-prefix / --sibling-path-prefix (added for
+# two concurrent foremen on one repo) validate identically to dispatch-hetero.sh's long-standing
+# flags of the same name, instead of a second hand-copied rule set drifting from the first.
+# Each prints its error text on stdout (rc 1) or nothing (rc 0); the caller's own
+# die_precondition decides how to fail — every rail here already defines one.
+main_checkout_validate_sibling_ref_prefix() {
+  case "$1" in
+    refs/heads/) printf '%s' "--sibling-ref-prefix refs/heads/ would exempt every branch; name the namespace"; return 1 ;;
+    *//*) printf '%s' "--sibling-ref-prefix has an empty path segment (got '$1')"; return 1 ;;
+    refs/heads/*/) return 0 ;;
+    *) printf '%s' "--sibling-ref-prefix must look like refs/heads/<namespace>/ (got '$1')"; return 1 ;;
+  esac
+}
+main_checkout_validate_sibling_path_prefix() {
+  case "$1" in
+    ""|/|./|.) printf '%s' "--sibling-path-prefix would exempt the whole checkout; name the directory"; return 1 ;;
+    /*) printf '%s' "--sibling-path-prefix must be checkout-relative (got '$1')"; return 1 ;;
+    .git|.git/|.git/*) printf '%s' "--sibling-path-prefix may not name .git"; return 1 ;;
+    ..|../*|*/..|*/../*) printf '%s' "--sibling-path-prefix may not contain .. (got '$1')"; return 1 ;;
+    ./*|*/./*) printf '%s' "--sibling-path-prefix may not contain a ./ segment (got '$1')"; return 1 ;;
+    *//*) printf '%s' "--sibling-path-prefix has an empty path segment (got '$1')"; return 1 ;;
+    */) return 0 ;;
+    *) printf '%s' "--sibling-path-prefix must look like <dir>/ (got '$1')"; return 1 ;;
+  esac
+}
+
+# main_checkout_seed_sibling_env_defaults — optional env-var defaults for the two flags above,
+# read once by any caller that sources this file AFTER declaring MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES
+# / MAIN_CHECKOUT_FP_EXCLUDE_PATHS and its own die_precondition (308 BACKLOG #46, gap 1): a rail
+# that spawns children (dispatch-foreman.sh spawning dispatch-hetero.sh hands) can pre-set these
+# in the child's environment so the child gets the right exclusion WITHOUT the foreman's own
+# prompt/protocol having to remember the flag by name. CLI flags always ADD to these; the env
+# vars never replace an explicit flag, they only widen the same array. Colon-separated (":"
+# cannot appear in a ref name or a path component here, so it is an unambiguous delimiter).
+main_checkout_seed_sibling_env_defaults() {
+  local _v _list
+  if [ -n "${AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX:-}" ]; then
+    IFS=':' read -r -a _list <<<"$AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX"
+    for _v in "${_list[@]}"; do
+      [ -n "$_v" ] || continue
+      _err="$(main_checkout_validate_sibling_ref_prefix "$_v")" || die_precondition "AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX: $_err"
+      MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES+=("$_v")
+    done
+  fi
+  if [ -n "${AUTOPILOT_DISPATCH_SIBLING_PATH_PREFIX:-}" ]; then
+    IFS=':' read -r -a _list <<<"$AUTOPILOT_DISPATCH_SIBLING_PATH_PREFIX"
+    for _v in "${_list[@]}"; do
+      [ -n "$_v" ] || continue
+      _err="$(main_checkout_validate_sibling_path_prefix "$_v")" || die_precondition "AUTOPILOT_DISPATCH_SIBLING_PATH_PREFIX: $_err"
+      MAIN_CHECKOUT_FP_EXCLUDE_PATHS+=("$_v")
+    done
+  fi
+}
+
+build_hands_git_env() {
+  _hands_env_i="${GIT_CONFIG_COUNT:-0}"
+  case "$_hands_env_i" in ''|*[!0-9]*) _hands_env_i=0 ;; esac
+  # `protocol.allow` is only the FALLBACK for protocols without their own `protocol.<name>.allow`;
+  # a repo-level `protocol.file.allow=always` (common in repos that test submodules) beats it
+  # (measured 2026-09-13: the tag push landed). Env config is command-line scope and wins over
+  # repo config, so deny every protocol git knows by name, plus the fallback for any other.
+  HANDS_GIT_ENV=()
+  # …and every protocol the repo (or the user/system config) has given its OWN allow key —
+  # a custom remote helper with `protocol.<helper>.allow=always` would otherwise beat the
+  # fallback exactly as protocol.file.allow did (round 5, 2026-09-13).
+  _configured_protos="$(git -C "${MAIN_CHECKOUT:-.}" config --get-regexp '^protocol\..*\.allow$' 2>/dev/null | awk '{print $1}' | sed 's/^protocol\.//' | LC_ALL=C sort -u)"
+  for _proto in allow file.allow ssh.allow git.allow http.allow https.allow ftp.allow ftps.allow ext.allow $_configured_protos; do
+    HANDS_GIT_ENV+=("GIT_CONFIG_KEY_${_hands_env_i}=protocol.${_proto}" "GIT_CONFIG_VALUE_${_hands_env_i}=never")
+    _hands_env_i=$((_hands_env_i+1))
+  done
+  # GIT_ALLOW_PROTOCOL is consulted BEFORE protocol.* config: an inherited value would beat every
+  # deny above, and an EMPTY value allows nothing — measured 2026-09-13 to block a push even after
+  # the repo config gained a fresh `protocol.file.allow=always`. It is set here explicitly so an
+  # inherited allowlist cannot leak through and so a worker-added allow key changes nothing.
+  HANDS_GIT_ENV=("GIT_ALLOW_PROTOCOL=" "GIT_CONFIG_COUNT=${_hands_env_i}" "${HANDS_GIT_ENV[@]}")
+}

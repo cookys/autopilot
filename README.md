@@ -10,10 +10,10 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Claude_Code-plugin-5A67D8?style=flat-square&logo=anthropic&logoColor=white" alt="Claude Code Plugin">
-  <img src="https://img.shields.io/badge/version-2.34.9-E8A838?style=flat-square" alt="v2.34.9">
-  <img src="https://img.shields.io/badge/skills-28-4A90D9?style=flat-square" alt="28 Skills">
+  <img src="https://img.shields.io/badge/version-3.0.0--alpha.14-E8A838?style=flat-square" alt="v3.0.0-alpha.14">
+  <img src="https://img.shields.io/badge/skills-32-4A90D9?style=flat-square" alt="32 Skills">
   <img src="https://img.shields.io/badge/agents-3-7C9E8C?style=flat-square" alt="3 Methodology Agents">
-  <img src="https://img.shields.io/badge/hooks-25-6B8E6B?style=flat-square" alt="25 Hooks">
+  <img src="https://img.shields.io/badge/hooks-85-6B8E6B?style=flat-square" alt="85 Hooks">
   <img src="https://img.shields.io/badge/dependencies-zero-A8B5A0?style=flat-square" alt="Zero Dependencies">
   <img src="https://img.shields.io/badge/license-MIT-D4A5A5?style=flat-square" alt="MIT License">
 </p>
@@ -51,7 +51,7 @@ Claude Code is still the most complete host. Autopilot makes AI coding agents **
 - **Catches the "done" that isn't** — a no-stub/no-TODO scan, your tests, and a real code review, run in the quality gate before you merge (and in the optional pre-push hook above).
 - **Remembers, so your repo doesn't rot** — captures the lessons, tracks the project, tells you what to do next, and adapts to your repo from a single markdown file in `.claude/`.
 
-It ships first as a Claude Code plugin — **28 skills, 3 methodology agents, 25 hooks, zero dependencies** — and keeps the same methodology portable where other harnesses expose compatible skill, agent, or plugin surfaces. It works fully on its own, and also plays nicely with the [`superpowers`](docs/coexistence.md) plugin if you have it.
+It ships first as a Claude Code plugin — **32 skills, 3 methodology agents, 85 hooks (67 default-on, 18 opt-in), zero dependencies** — and keeps the same methodology portable where other harnesses expose compatible skill, agent, or plugin surfaces. It works fully on its own, and also plays nicely with the [`superpowers`](docs/guide/coexistence.md) plugin if you have it.
 
 > This README was written by Claude and adversarially reviewed by GPT-5.5 and Gemini through Autopilot's own second-engine review flow.
 
@@ -114,7 +114,7 @@ The course-sized idea is simple: teach the agent the collaboration discipline on
 
 ## What It Does
 
-28 skills, grouped by what you're trying to do. Each one triggers from natural language — the **Try saying** lines are real triggers.
+32 skills, grouped by what you're trying to do. Each one triggers from natural language — the **Try saying** lines are real triggers.
 
 ### ✍️ Build code
 
@@ -153,7 +153,7 @@ flows remain explicitly non-strict.
 
 > **Try saying:** *"CEO mode, handle it"* · *"全權處理"* · *"/l4 ship the reconnect system"*
 
-**→ Per-level behaviour, presets, override flags (`--expand` / `-x` / `--solo`), and full examples: [docs/skills.md](docs/skills.md).**
+**→ Per-level behaviour, presets, override flags (`--expand` / `-x` / `--solo`), and full examples: [docs/guide/skills.md](docs/guide/skills.md).**
 
 ### Trust Model
 
@@ -177,11 +177,11 @@ local runtime or agentic local runner is claimed.
 
 ### 🔌 Add another engine (optional)
 
-Claude alone is enough. But point autopilot at a **second engine family** and its review/implement pipeline gets stronger — a cross-family qc panel catches what one vendor and its same-family reviewer jointly miss, and you get a heterogeneous implementer for cost-arbitrage. **Recommended order: a subscription you already pay for ≻ a metered API key** — OAuth-login runners (`codex` / `agy` / `grok` / explicit-only `qoderclicn`) need no token at all; GLM / MiniMax go in one canonical mode-600 file (`~/.autopilot/endpoints.env`) and are wired declaratively in `.claude/review-loop-config.md`.
+Claude alone is enough. But point autopilot at a **second engine family** and its review/implement pipeline gets stronger — a cross-family qc panel catches what one vendor and its same-family reviewer jointly miss, and you get a heterogeneous implementer for cost-arbitrage. **Recommended order: a subscription you already pay for ≻ a metered API key** — OAuth-login runners (`codex` / `agy` / `grok`) need no token at all; GLM / MiniMax go in one canonical mode-600 file (`~/.autopilot/endpoints.env`) and are wired declaratively in `.claude/review-loop-config.md`.
 
 > **Try saying:** *"set up a GLM reviewer"* · *"use MiniMax as the /l5 implementer"*
 
-**→ Credential placement, the subscription-≻-API-key ladder, and the copy-paste setup: [docs/installation.md](docs/installation.md#heterogeneous-engine-credentials-optional--unlocks-the-strong-reviewimpl-roster).**
+**→ Credential placement, the subscription-≻-API-key ladder, and the copy-paste setup: [docs/guide/installation.md](docs/guide/installation.md#heterogeneous-engine-credentials-optional--unlocks-the-strong-reviewimpl-roster).**
 
 ### 📈 Improve over time
 
@@ -189,22 +189,34 @@ Claude alone is enough. But point autopilot at a **second engine family** and it
 
 > **Try saying:** *"record this for next time"* · *"回顧這週"* · *"what's the highest priority?"*
 
-**→ Full catalog of all 28 skills, the three cognitive modes, and how they compose: [docs/skills.md](docs/skills.md).**
+**→ Full catalog of all 32 skills, the three cognitive modes, and how they compose: [docs/guide/skills.md](docs/guide/skills.md).**
+
+### 🔗 Contact a persistent peer
+
+`agent-call` contacts an already-running named session. Claude↔Claude uses native `ListAgents` / `SendMessage` when the target is exact; other targets go through fleet messaging v2 (the `fleet` CLI, or the `fleet` MCP tools). An offline target fails explicitly and never turns into a worker spawn.
+
+> **Try saying:** *"ask the running codex session for its status"* · *"send this to the persistent reviewer"*
 
 ## Install
 
-**Claude Code** (primary) — the two commands above. All 28 skills are available immediately as `autopilot:dev-flow`, `autopilot:survey`, etc.
+**Claude Code** (primary) — the two commands above. All 32 skills are available immediately as `autopilot:dev-flow`, `autopilot:survey`, etc.
+
+> **⚠️ Claude Code ≥ 2.1.233 + Claude 5-era models**: the task tools (`TaskCreate` family)
+> are gated **off** by default on Opus ≥ 4.8 / Sonnet ≥ 5 / Fable ≥ 5 — which silently
+> disables every dev-flow forcing function. Fix: keep `{"env": {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"}}`
+> in your project's `.claude/settings.json` (tracked, so worktrees inherit it). `autopilot:onboard`
+> scaffolds this pin automatically; dev-flow warns once if the tools are still missing.
 
 ### Harness Support
 
 | Harness | How to start | Supported today | Known limits |
 |---|---|---|---|
-| **Claude Code** | `/plugin marketplace add cookys/autopilot` then `/plugin install autopilot@autopilot` | Full plugin path: 28 skills, 3 methodology agents, 25 hooks | Primary host; Claude-specific hooks and slash behavior do not automatically transfer to other harnesses |
+| **Claude Code** | `/plugin marketplace add cookys/autopilot` then `/plugin install autopilot@autopilot` | Full plugin path: 32 skills, 3 methodology agents, 85 hooks | Primary host; Claude-specific hooks and slash behavior do not automatically transfer to other harnesses |
 | **Codex** | `.agents/skills/`, or `codex plugin add autopilot@autopilot-local` after adding `platforms/codex` as a marketplace | Skills, generated support payload, and one production `PostCompact` recovery hook (`manual\|auto`) | This is a Codex-native recovery boundary, not Claude hook parity; no Claude hook bundle, apps, or MCP servers are loaded. Subagent model routing via `spawn_agent` needs a user opt-in — see `platforms/codex/README.md` |
 | **OpenCode** | Open this repo with `.agents/skills/`; use `.opencode/opencode.json` for agents | Shared skills, methodology agent bodies, and an OpenCode plugin wrapper | Optional TypeScript deps are only needed when editing the wrapper; hook parity is platform-specific |
 | **Antigravity (`agy`)** | `./scripts/install-antigravity.sh` | Guarded `agy plugin validate` / install / list flow with export-then-install | Runtime hook firing is still unverified; install does not imply hook behavior parity |
 
-Full per-platform instructions, Windows notes, and the contributor **dev-mode** workflow are in **[docs/installation.md](docs/installation.md)**. Verified capability boundaries live in **[references/multi-agent-portability.md](references/multi-agent-portability.md)**.
+Full per-platform instructions, Windows notes, and the contributor **dev-mode** workflow are in **[docs/guide/installation.md](docs/guide/installation.md)**. Verified capability boundaries live in **[references/multi-agent-portability.md](references/multi-agent-portability.md)**.
 
 ## Learn More
 
@@ -212,12 +224,16 @@ The deep material, moved out of this page so it stays an onboarding tour:
 
 | Topic | Doc |
 |-------|-----|
-| **All 28 skills** + three modes + how they compose | [docs/skills.md](docs/skills.md) |
-| **Superpowers coexistence** — three scenarios, migration | [docs/coexistence.md](docs/coexistence.md) |
-| **Per-project configuration** — the `.claude/` injection model | [docs/configuration.md](docs/configuration.md) |
-| **Installation & development** — every platform, dev mode | [docs/installation.md](docs/installation.md) |
-| **Architecture & design** — philosophy, methodology agents, credits | [docs/architecture.md](docs/architecture.md) |
-| **Hooks** — 25 runtime-enforcement hooks (tiers in the doc) | [hooks/README.md](hooks/README.md) |
+| **All 32 skills** + three modes + how they compose | [docs/guide/skills.md](docs/guide/skills.md) |
+| **Superpowers coexistence** — three scenarios, migration | [docs/guide/coexistence.md](docs/guide/coexistence.md) |
+| **Per-project configuration** — the `.claude/` injection model | [docs/guide/configuration.md](docs/guide/configuration.md) |
+| **Installation & development** — every platform, dev mode | [docs/guide/installation.md](docs/guide/installation.md) |
+| **Claude accounts** — aliases and automatic switching between subscriptions | [docs/guide/accounts.md](docs/guide/accounts.md) |
+| **Architecture & design** — philosophy, methodology agents, credits | [docs/dev/architecture.md](docs/dev/architecture.md) |
+| **Review-only candidate review** — managed review of a range someone else wrote | [docs/guide/review-candidate.md](docs/guide/review-candidate.md) |
+| **fleet and autopilot** — who owns what: work orders, patrol (`fleet pm status`), watch vs in-session gates, skills, decision cards, dispatch rails | [docs/guide/fleet-and-autopilot.md](docs/guide/fleet-and-autopilot.md) |
+| **fleet usage by harness** — where each harness learns watch / upload / task_result after updates | [docs/guide/fleet-usage-by-harness.md](docs/guide/fleet-usage-by-harness.md) |
+| **Hooks** — 85 runtime-enforcement hooks (tiers in the doc) | [hooks/README.md](hooks/README.md) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 
 ## License

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
+export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
 # Durable heterogeneous plan-review session controller: P1-P4 contract.
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: seam suites with Chinese-family fixture seats
+export AUTOPILOT_FLEET_TASK=01M8F07CXPHRPDVC4JMFJDB8GM  # plan-review dispatches require a Fleet-Task id; fixture value
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-plan-review.js"
@@ -47,7 +50,7 @@ cat >"$MANIFEST" <<'JSON'
       }]
     },
     {
-      "id": "skeptic", "runner": "qoderclicn", "model": "qwen-fixture",
+      "id": "skeptic", "runner": "cc-shim", "model": "qwen-fixture",
       "effort": "high", "endpoint": "default", "role": "skeptic",
       "family": "qwen", "readiness_status": "ready",
       "qualification_status": "qualified", "required": true,
@@ -197,6 +200,7 @@ childProcess.spawnSync = function authorProbe(command, args, options) {
     cwd,
     repo_root: argValue(args, '--repo-root'),
     runner: argValue(args, '--runner'),
+    timeout: argValue(args, '--timeout'),
     prompt_dir: fs.realpathSync(path.dirname(prompt)),
     prompt_dir_mode: (fs.statSync(path.dirname(prompt)).mode & 0o777).toString(8),
     prompt_mode: (fs.statSync(prompt).mode & 0o777).toString(8),
@@ -338,6 +342,27 @@ assert_neq "$(json_field "$AUTHOR_RECORD" cwd)" "$CANONICAL_PLAN_REPO" \
 assert_eq "$(json_field "$AUTHOR_RECORD" cwd)" "$(json_field "$AUTHOR_RECORD" prompt_dir)" \
   "non-Codex author child cwd remains its private prompt directory"
 
+# RUNNERS accepts kimi (308 request 2026-09-07): dispatch-review.sh already supports
+# --runner kimi and dispatch-author.sh fully wires it (dispatch-author-kimi.js ->
+# src/runners/kimi.js), but the plan-review manifest's RUNNERS allowlist omitted it,
+# so any manifest seat pinned to kimi failed manifest normalization ("invalid exact
+# tuple") before ever reaching a runner. A seat that clears normalization and reaches
+# the intercepted author probe proves RUNNERS.has('kimi') now passes.
+KIMI_PROBE_MANIFEST="$TEST_TMP/kimi-probe-manifest.json"
+node - "$MANIFEST" "$KIMI_PROBE_MANIFEST" <<'NODE'
+const fs = require('fs');
+const source = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const kimiSeat = { ...source.seats[0], id: 'kimi-probe', runner: 'kimi', model: 'kimi-code/k3', family: 'moonshot', fallbacks: [] };
+const kimi = { ...source, logical_plan_id: 'kimi-cwd-probe', seats: [kimiSeat], minimum_distinct_families: 1 };
+fs.writeFileSync(process.argv[3], `${JSON.stringify(kimi, null, 2)}\n`);
+NODE
+
+rm -f "$AUTHOR_PROBE_LOG"
+OUT="$(run_author_probe "$PLAN_REPO_ALIAS" kimi-probe "$KIMI_PROBE_MANIFEST")"; EXIT=$?
+assert_exit_code "$EXIT" "0" "kimi-runner seat clears manifest normalization and dispatches"
+AUTHOR_RECORD="$(tail -n 1 "$AUTHOR_PROBE_LOG")"
+assert_eq "$(json_field "$AUTHOR_RECORD" runner)" "kimi" "kimi-runner probe selects kimi"
+
 # P1: the closed manifest schema and runtime accept 1/2/4 seats, reject five and duplicate IDs.
 node "$SCHEMA_CHECK" --schema "$REPO_ROOT/schemas/plan-review-manifest.schema.json" \
   --document "$MANIFEST" >/dev/null
@@ -406,6 +431,66 @@ assert_eq "$(json_field "$OUT" semantic_verdict)" "null" "transport failure is n
 assert_eq "$(json_field "$OUT" attempts.1.attempt)" "2" "retry remains generation-1 attempt 2"
 assert_artifact_schema "$OUT" "transport-exhausted artifact matches schema"
 
+# RED at 15ae809f898104212d14dfb4cce1869c0dc17ed1: a dispatch-author exit-2
+# precondition_failed envelope with empty raw_log classified as exit_failure,
+# retried, and the artifact was transport_exhausted with policy_reason
+# required_seat_transport_exhausted and no trace of
+# "active session-mode=l5 blocks non-strict dispatch". Observed at base:
+# attempts.0.transport_status=exit_failure attempts.length=2
+# policy_reason=required_seat_transport_exhausted
+# (reason absent from artifact JSON).
+PREC_PRELOAD="$TEST_TMP/precondition-author.cjs"
+cat >"$PREC_PRELOAD" <<'NODE'
+'use strict';
+const path = require('path');
+const childProcess = require('child_process');
+const originalSpawnSync = childProcess.spawnSync;
+childProcess.spawnSync = function preconditionAuthor(command, args, options) {
+  if (path.resolve(String(command)) !== path.resolve(process.env.PLAN_REVIEW_PROBE_AUTHOR)) {
+    return originalSpawnSync.call(this, command, args, options);
+  }
+  const error = 'active session-mode=l5 blocks non-strict dispatch (repo=fixture)';
+  return {
+    status: 2,
+    signal: null,
+    error: null,
+    stdout: `${JSON.stringify({
+      runner: args[args.indexOf('--runner') + 1],
+      model: args[args.indexOf('--model') + 1],
+      status: 'precondition_failed',
+      error,
+      raw_log: null,
+    })}\n`,
+    stderr: '',
+  };
+};
+NODE
+PREC_MANIFEST="$TEST_TMP/precondition-manifest.json"
+copy_manifest precondition-l5-plan "$PREC_MANIFEST"
+PREC_SEQUENCE="$(sequence "operations=$READY" "skeptic=$READY" "product=$READY")"
+OUT="$(PLAN_REVIEW_PROBE_AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh" \
+  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$PREC_PRELOAD" \
+  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+  AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$PREC_SEQUENCE" \
+  node "$SCRIPT" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+    --ticket precondition-l5 --session-id session-precondition-l5 --generation 1 \
+    --manifest-file "$PREC_MANIFEST" --state-dir "$STATE_DIR")"; EXIT=$?
+assert_exit_code "$EXIT" "4" "precondition_failed required seat still exits 4"
+assert_eq "$(json_field "$OUT" transport_status)" "transport_exhausted" \
+  "precondition_failed does not widen transport_status"
+assert_eq "$(json_field "$OUT" attempts.0.transport_status)" "precondition_failed" \
+  "seat outcome is precondition_failed not exit_failure"
+assert_eq "$(json_length "$OUT" attempts)" "4" \
+  "precondition_failed is not retried (one architect attempt + three READY seats)"
+assert_contains "$(json_field "$OUT" attempts.0.error)" \
+  "active session-mode=l5 blocks non-strict dispatch" \
+  "seat record carries the author envelope error"
+assert_contains "$(json_field "$OUT" policy_reason)" \
+  "seat architect precondition_failed: active session-mode=l5 blocks non-strict dispatch" \
+  "artifact policy_reason names the precondition"
+assert_artifact_schema "$OUT" "precondition_failed artifact matches schema"
+
 # Fallback is allowed only from the frozen manifest and preserves family count.
 FALLBACK_SEQUENCE="$(sequence \
   "architect=$READY" "operations=$AMBIGUOUS" \
@@ -461,6 +546,9 @@ assert_artifact_schema "$OUT" "generation-2 artifact matches schema"
 OUT="$(run_manifest panel 2 "$PANEL_MANIFEST" "$GEN2_SEQUENCE" "$DISPOSITION" 2>&1)"; EXIT=$?
 assert_exit_code "$EXIT" "3" "terminal logical plan cannot reacquire"
 assert_contains "$OUT" "already terminal" "terminal cap is durable"
+assert_contains "$OUT" "ticket_session_already_terminal: prs-fixture-plan READY" \
+  "terminal reuse names the condition, logical id and old verdict (BL-0102)"
+assert_contains "$OUT" "0 seat calls" "terminal reuse states that no seat was called (BL-0102)"
 
 # Same logical plan under a new ticket returns the canonical ticket; no reset.
 ALT="$TEST_TMP/alt-ticket.json"
@@ -504,7 +592,7 @@ OUT="$(
     node "$SCRIPT" \
       --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
       --ticket legacy --session-id legacy --generation 1 \
-      --runner claude-native --model claude-fixture --effort high \
+      --runner claude-native --model claude-fixture-1 --effort high \
       --deep-runner codex --deep-model gpt-fixture --deep-effort max \
       --state-dir "$STATE_DIR"
 )"
@@ -1105,8 +1193,12 @@ cat >"$GEN2_AUTH_DISPOSITION" <<JSON
 JSON
 cp "$PLAN_FILE" "$TEST_TMP/plan-before-gen2.md"
 printf '%s\n' 'Small repair.' >>"$PLAN_FILE"
+# A generation-2 blocker stays a blocker only when it names a reachable scenario (otherwise it is demoted
+# to a note: hooks/tests/repair-recheck.test.sh covers the demotion).
+GEN2_AUTH_BLOCKER="$TEST_TMP/gen2-authority-blocker.json"
+node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));v.findings[0].failure_scenario="a second ticket resets the review budget, so the cap never binds";fs.writeFileSync(process.argv[2],JSON.stringify(v));' "$BLOCKER" "$GEN2_AUTH_BLOCKER"
 OUT="$(run_manifest gen2-authority 2 "$GEN2_AUTH_MANIFEST" \
-  "$CAP_BLOCKER_SEQUENCE" "$GEN2_AUTH_DISPOSITION")"; EXIT=$?
+  "$(sequence "architect=$GEN2_AUTH_BLOCKER")" "$GEN2_AUTH_DISPOSITION")"; EXIT=$?
 cp "$TEST_TMP/plan-before-gen2.md" "$PLAN_FILE"
 assert_exit_code "$EXIT" "0" "raw generation-2 blocker is terminal conditional"
 assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" \
@@ -1344,5 +1436,957 @@ assert_eq "$(json_field "$OUT" next_generation)" "null" \
 assert_eq "$(json_length "$OUT" attempts)" "0" \
   "generation-2 zero-accept does not dispatch reviewer attempts"
 assert_artifact_schema "$OUT" "generation-2 zero-accept gate artifact matches schema"
+
+# ── verdict-bytes preservation (v2.34.33): unratified salvage carry + aggregation
+# retention. Frozen rules: plan R3 §3 + g2-adjudication #0/#4 — authority surfaces
+# (semantic_verdict, exit 4, verdict CONDITIONAL) byte-identical; salvage lands only
+# in attempts records and the non-semantic unratified_observations field. ──
+VBP_STOP="$TEST_TMP/vbp-stop.json";   printf '{"verdict":"STOP","findings":[]}'  > "$VBP_STOP"
+VBP_READY="$TEST_TMP/vbp-ready.json"; printf '{"verdict":"READY","findings":[]}' > "$VBP_READY"
+VBP_EMPTY="$TEST_TMP/vbp-empty.raw";  : > "$VBP_EMPTY"
+
+vbp_sequence() {
+  node -e '
+const [stopF, secondF, ready, secondClass] = process.argv.slice(1);
+process.stdout.write(JSON.stringify({
+  architect: [
+    { file: stopF, classification: "timeout" },
+    { file: secondF, classification: secondClass || "timeout" },
+  ],
+  operations: [ready], skeptic: [ready], product: [ready],
+}));' "$@"
+}
+
+# Fixtures H+J: attempt-1 salvages STOP, attempt-2 empty (no salvage) → seat summary
+# carries the single distinct payload; completed seats retained in the artifact.
+VBP_MANIFEST="$TEST_TMP/vbp-manifest.json"
+copy_manifest vbp-carry-plan "$VBP_MANIFEST"
+OUT="$(run_manifest vbp-carry 1 "$VBP_MANIFEST" "$(vbp_sequence "$VBP_STOP" "$VBP_EMPTY" "$READY")")"; EXIT=$?
+assert_exit_code "$EXIT" "4" "H/J: required-seat exhaustion still exits 4"
+assert_eq "$(json_field "$OUT" transport_status)" "transport_exhausted" "H/J: transport exhaustion unchanged"
+assert_eq "$(json_field "$OUT" semantic_verdict)" "null" "H/J: salvage never creates a semantic verdict"
+assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" "H/J: public verdict unchanged"
+assert_eq "$(json_field "$OUT" attempts.0.unratified_semantic_status)" "available" \
+  "H/J: attempt-1 salvage recorded available"
+assert_eq "$(json_field "$OUT" attempts.0.unratified.payload.verdict)" "STOP" \
+  "H/J: attempt-1 salvaged payload is the STOP"
+assert_eq "$(json_field "$OUT" attempts.1.unratified_semantic_status)" "unavailable" \
+  "H/J: empty attempt-2 capture salvages nothing"
+VBP_OBS="$(json_field "$OUT" unratified_observations)"
+assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]);console.log(o.filter(x=>x.kind==="completed_seat_review").length)' "$VBP_OBS")" "3" \
+  "H: three completed seats retained in unratified_observations"
+assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]);const s=o.find(x=>x.kind==="salvaged_payload");console.log(s?`${s.payload.verdict}:${s.attempt}:${s.parser_status}`:"none")' "$VBP_OBS")" "STOP:1:strict" \
+  "J: seat summary carries the single distinct salvage with attempt-1 provenance"
+assert_artifact_schema "$OUT" "H/J: exhaustion artifact with observations matches schema"
+
+# Fixture I: two DISTINCT valid salvages → explicit conflict, no salvaged summary.
+VBP_MANIFEST_I="$TEST_TMP/vbp-manifest-i.json"
+copy_manifest vbp-conflict-plan "$VBP_MANIFEST_I"
+OUT="$(run_manifest vbp-conflict 1 "$VBP_MANIFEST_I" "$(vbp_sequence "$VBP_STOP" "$VBP_READY" "$READY")")"; EXIT=$?
+assert_exit_code "$EXIT" "4" "I: conflict still exits 4"
+VBP_OBS="$(json_field "$OUT" unratified_observations)"
+assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]);console.log(o.some(x=>x.kind==="salvaged_payload"))' "$VBP_OBS")" "false" \
+  "I: conflicting distinct payloads never produce a seat summary"
+assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]);const c=o.find(x=>x.kind==="salvage_conflict");console.log(c?c.distinct_count:"none")' "$VBP_OBS")" "2" \
+  "I: conflict is explicit with the distinct count"
+assert_artifact_schema "$OUT" "I: conflict artifact matches schema"
+
+# Fixture L: attempt-2 reuses attempt-1's capture locator → stale bytes never salvage
+# for attempt-2 (fresh-exclusive capture rule), while attempt-1's salvage still carries.
+VBP_MANIFEST_L="$TEST_TMP/vbp-manifest-l.json"
+copy_manifest vbp-stale-plan "$VBP_MANIFEST_L"
+OUT="$(run_manifest vbp-stale 1 "$VBP_MANIFEST_L" "$(vbp_sequence "$VBP_STOP" "$VBP_STOP" "$READY")")"; EXIT=$?
+assert_exit_code "$EXIT" "4" "L: stale-capture run still exits 4"
+assert_eq "$(json_field "$OUT" attempts.0.unratified_semantic_status)" "available" \
+  "L: attempt-1 fresh capture salvages"
+assert_eq "$(json_field "$OUT" attempts.1.unratified_semantic_status)" "unavailable" \
+  "L: attempt-2 reused locator is refused despite valid bytes"
+VBP_OBS="$(json_field "$OUT" unratified_observations)"
+assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]);const s=o.find(x=>x.kind==="salvaged_payload");console.log(s?s.attempt:"none")' "$VBP_OBS")" "1" \
+  "L: carry provenance is the fresh attempt"
+assert_artifact_schema "$OUT" "L: stale-capture artifact matches schema"
+
+# Panel manifest marker: the exhausted seat row records unratified availability;
+# dispatch-status --panel surfaces it (display-only).
+VBP_PANEL_DIR="$TEST_TMP/vbp-panels"
+mkdir -p "$VBP_PANEL_DIR"
+VBP_MANIFEST_P="$TEST_TMP/vbp-manifest-p.json"
+copy_manifest vbp-panel-plan "$VBP_MANIFEST_P"
+AUTOPILOT_DISPATCH_RUNS_DIR="$VBP_PANEL_DIR" \
+OUT="$(AUTOPILOT_DISPATCH_RUNS_DIR="$VBP_PANEL_DIR" run_manifest vbp-panel 1 "$VBP_MANIFEST_P" "$(vbp_sequence "$VBP_STOP" "$VBP_EMPTY" "$READY")")" || true
+VBP_PANEL_FILE="$(ls "$VBP_PANEL_DIR"/panel-*.manifest.json 2>/dev/null | head -1)"
+assert_neq "$VBP_PANEL_FILE" "" "panel manifest was written to the overridden runs dir"
+assert_eq "$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=m.seats.find(x=>x.seat_id==="architect");console.log(s.unratified_available)' "$VBP_PANEL_FILE")" "true" \
+  "panel manifest marks the exhausted seat's salvage availability"
+STATUS_OUT="$(AUTOPILOT_DISPATCH_RUNS_DIR="$VBP_PANEL_DIR" node "$REPO_ROOT/scripts/dispatch-status.js" --panel "$VBP_PANEL_FILE")"
+assert_contains "$STATUS_OUT" '"unratified_available":true' \
+  "dispatch-status --panel surfaces the salvage marker"
+assert_contains "$STATUS_OUT" '"seats_unratified":1' \
+  "dispatch-status --panel counts salvage-bearing seats"
+
+# Production-path fixture (C-complete-timeout, g2-adjudication #1): a REAL
+# dispatch-author spawn whose PATH-stubbed runner flushes one complete payload then
+# hangs; the author's own timeout kills it (runner exited 124 → author rc 3,
+# status runner_failed WITH raw_log). Frozen truth: this classifies exit_failure —
+# the salvageable production class is author-survives/runner-killed. Provenance:
+# evidence/2026-08-21-verdict-bytes-preservation/fixtures/.
+VBP_STUB_DIR="$TEST_TMP/vbp-stub-bin"
+mkdir -p "$VBP_STUB_DIR"
+cat > "$VBP_STUB_DIR/grok" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' '{"verdict":"STOP","findings":[]}'
+sleep 300
+STUB
+chmod +x "$VBP_STUB_DIR/grok"
+VBP_MANIFEST_PROD="$TEST_TMP/vbp-manifest-prod.json"
+copy_manifest vbp-prod-plan "$VBP_MANIFEST_PROD"
+node - "$VBP_MANIFEST_PROD" <<'NODE'
+const fs = require('fs');
+const m = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+m.seats[0].runner = 'grok';
+m.seats[0].model = 'grok-fixture';
+// The family follows the runner now, so architect is xai; move operations off xai to keep the vote distinct.
+m.seats[0].family = 'xai';
+Object.assign(m.seats[1], { runner: 'claude-native', model: 'claude-fixture', family: 'anthropic', excluded_families: [], fallbacks: [] });
+fs.writeFileSync(process.argv[2], `${JSON.stringify(m, null, 2)}\n`);
+NODE
+VBP_PROD_SEQ="$(node -e '
+const ready = process.argv[1];
+process.stdout.write(JSON.stringify({ operations: [ready], skeptic: [ready], product: [ready] }));' "$READY")"
+OUT="$(PATH="$VBP_STUB_DIR:$PATH" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+  AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$VBP_PROD_SEQ" \
+  node "$SCRIPT" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+    --ticket vbp-prod --session-id session-prod --generation 1 \
+    --manifest-file "$VBP_MANIFEST_PROD" --state-dir "$STATE_DIR" --timeout 3s)"; EXIT=$?
+assert_exit_code "$EXIT" "4" "prod: killed-runner seat exhausts, exit 4 unchanged"
+assert_eq "$(json_field "$OUT" attempts.0.transport_status)" "exit_failure" \
+  "prod: author-survives/runner-killed classifies exit_failure (frozen truth)"
+assert_eq "$(json_field "$OUT" attempts.0.unratified_semantic_status)" "available" \
+  "prod: flushed payload salvages through the REAL author path"
+VBP_OBS="$(json_field "$OUT" unratified_observations)"
+assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]);const s=o.find(x=>x.kind==="salvaged_payload");console.log(s?s.payload.verdict:"none")' "$VBP_OBS")" "STOP" \
+  "prod: production-path salvage carries the STOP payload"
+assert_artifact_schema "$OUT" "prod: production-path artifact matches schema"
+
+# --- legacy CLI path applies the same-runner-dual-seat guard (<host> item 4, 2026-09-13) ---
+# The resolver refuses a reviewer-class seat written into config on the implementer's
+# runner. The legacy --runner/--deep-runner path built its manifest without asking, so the
+# guard had two implementations and only one fired. Fixture config pins the implementer
+# runner so the assertion does not depend on this host's roster.
+DUAL_CFG="$TEST_TMP/dual-seat-config.md"
+cp "$REPO_ROOT/.claude/review-loop-config.md" "$DUAL_CFG"
+python3 - "$DUAL_CFG" <<'PY2'
+import sys,re
+p=sys.argv[1]; s=open(p).read()
+# the repo config may or may not carry an implementer override (dated blocks come and go): drop any, then add the pins as
+# a dated override block (the resolver refuses seat fields outside one)
+s=re.sub(r'^- override: implementer\b.*\n?','',s,flags=re.M)
+s=re.sub(r'^- implementer_(engine|effort|runner|ladder):.*\n?','',s,flags=re.M)
+pin='''## Settings
+
+- override: implementer | until 2099-12-31 | test fixture pin
+- implementer_engine: gpt-5.6-sol
+- implementer_effort: high
+- implementer_runner: codex
+- implementer_ladder:
+
+'''
+s,n=re.subn(r'^## Settings\n',lambda m:pin,s,count=1,flags=re.M)
+assert n==1,'no Settings section to pin the implementer in'
+s=re.sub(r'^- allow_same_runner_dual_seat:.*\n?','',s,flags=re.M)
+open(p,'w').write(s)
+PY2
+DUAL_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+  node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+  --ticket dual-1 --session-id s-dual --generation 1 --state-dir "$STATE_DIR" \
+  --runner cc-shim --model MiniMax-M3 --effort high \
+  --deep-runner codex --deep-model gpt-5.5 --deep-effort high 2>&1)"; DUAL_RC=$?
+assert_neq "0" "$DUAL_RC" "legacy CLI: --deep-runner on the implementer's runner is refused"
+assert_contains "$DUAL_OUT" "runs on the implementer's own runner 'codex'" "legacy CLI: refusal names the runner"
+assert_contains "$DUAL_OUT" "same rule resolve-review-loop.sh applies" "legacy CLI: refusal says it is the resolver's rule"
+DUAL_OUT2="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+  node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+  --ticket dual-2 --session-id s-dual2 --generation 1 --state-dir "$STATE_DIR" \
+  --runner cc-shim --model MiniMax-M3 --effort high \
+  --deep-runner agy --deep-model gemini-3.8-flash-medium --deep-effort high 2>&1)"
+assert_not_contains "$DUAL_OUT2" "implementer's own runner" "legacy CLI: a different runner is not refused by the guard"
+# the copy above has the key removed (the repo config may set it on); append it for the lift cases
+# (DUAL_OUT3 below is the negative control: with the key on, the refusal must disappear)
+printf '\n- allow_same_runner_dual_seat: on\n' >> "$DUAL_CFG"
+DUAL_OUT3="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+  node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+  --ticket dual-3 --session-id s-dual3 --generation 1 --state-dir "$STATE_DIR" \
+  --runner cc-shim --model MiniMax-M3 --effort high \
+  --deep-runner codex --deep-model gpt-5.5 --deep-effort high 2>&1)"
+assert_not_contains "$DUAL_OUT3" "implementer's own runner 'codex':" "legacy CLI: allow_same_runner_dual_seat: on lifts the refusal"
+assert_contains "$DUAL_OUT3" "allow_same_runner_dual_seat is ON" "legacy CLI: …but says so"
+
+# --- plan_unregistered refusal (shares docs/projects/INDEX.md registry with
+#     scripts/check-plan-graduation.js's own plan_unregistered gate) ---
+REG_REPO="$TEST_TMP/reg-repo"
+# the fixture is a scratch repo, NOT this project: plans and the projects index sit under the docs/ convention (fixture_path), whatever the live registry says
+REG_PLANS="$(fixture_path plans_dir)"; REG_INDEX="$(fixture_path projects_index)"
+mkdir -p "$REG_REPO/$REG_PLANS" "$REG_REPO/$(dirname "$REG_INDEX")"
+git -C "$REG_REPO" init -q
+REG_PLAN="$REG_REPO/$REG_PLANS/2026-01-01-widget.md"
+printf '%s\n' '# Plan' 'Build the next vertical slice.' >"$REG_PLAN"
+
+# No docs/projects/INDEX.md at all -> auto-allowed, no refusal.
+NOIDX_OUT="$(AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
+  --plan-file "$REG_PLAN" --rubric-file "$RUBRIC_FILE" --ticket reg-noidx --session-id s-reg-noidx \
+  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high 2>&1)"
+assert_not_contains "$NOIDX_OUT" "plan_unregistered" \
+  "no docs/projects/INDEX.md at all auto-allows (no plan_unregistered refusal)"
+
+cat >"$REG_REPO/$REG_INDEX" <<'MD'
+# Index
+
+## 進行中 (In Progress)
+
+| Date | Project | Version | Merge | Plan |
+|------|---------|---------|-------|------|
+
+## 已完成 (Completed)
+
+| Date | Project | Version | Merge | Plan |
+|------|---------|---------|-------|------|
+MD
+
+# INDEX.md exists, plan has no row at all -> refused, exit 2, row-to-paste in the message.
+UNREG_OUT="$(AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
+  --plan-file "$REG_PLAN" --rubric-file "$RUBRIC_FILE" --ticket reg-unreg --session-id s-reg-unreg \
+  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high 2>&1)"; UNREG_RC=$?
+assert_eq "$UNREG_RC" "2" "an unregistered plan under docs/plans/ is refused (exit 2)"
+assert_contains "$UNREG_OUT" "plan_unregistered" "the refusal names plan_unregistered"
+assert_contains "$UNREG_OUT" "| 2026-01-01 |" "the refusal shows the exact row to paste"
+
+# --allow-unregistered lifts the refusal even with INDEX.md present and no row.
+ALLOW_OUT="$(AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
+  --plan-file "$REG_PLAN" --rubric-file "$RUBRIC_FILE" --ticket reg-allow --session-id s-reg-allow \
+  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high \
+  --allow-unregistered 2>&1)"
+assert_not_contains "$ALLOW_OUT" "plan_unregistered" "--allow-unregistered lifts the refusal"
+
+# An active-registered plan passes without the flag.
+python3 - "$REG_REPO/$REG_INDEX" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace(
+  "## 進行中 (In Progress)\n\n| Date | Project | Version | Merge | Plan |\n|------|---------|---------|-------|------|\n",
+  "## 進行中 (In Progress)\n\n| Date | Project | Version | Merge | Plan |\n|------|---------|---------|-------|------|\n"
+  "| 2026-01-01 | [widget](../plans/2026-01-01-widget.md) | active | — | [plan](../plans/2026-01-01-widget.md) |\n"
+)
+open(p, "w").write(s)
+PY
+REG_OUT="$(AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 node "$SCRIPT" --repo-root "$REG_REPO" \
+  --plan-file "$REG_PLAN" --rubric-file "$RUBRIC_FILE" --ticket reg-ok --session-id s-reg-ok \
+  --generation 1 --state-dir "$STATE_DIR" --runner cc-shim --model MiniMax-M3 --effort high 2>&1)"
+assert_not_contains "$REG_OUT" "plan_unregistered" "a plan with an active INDEX row is never refused"
+
+# --- payload-scaled seat timeout, --timeout usage, and --rubric-file from --repo-root (2026-11-12) ---
+TIMEOUT_UNIT="$(node - "$REPO_ROOT" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const mod = require(path.join(root, 'scripts/lib/plan-review-timeout.js'));
+const { effortSeatTimeoutSeconds, EFFORT_DEFAULT_SECONDS } = mod;
+const checks = [
+  ['exports', Object.keys(mod).sort().join(','), 'EFFORT_DEFAULT_SECONDS,effortSeatTimeoutSeconds'],
+  ['defaults', `${EFFORT_DEFAULT_SECONDS.max}:${EFFORT_DEFAULT_SECONDS.xhigh}:${EFFORT_DEFAULT_SECONDS.high}:${EFFORT_DEFAULT_SECONDS.default}`, '1200:1200:600:1200'],
+  ['high_omitted', String(effortSeatTimeoutSeconds('high', null)), '600'],
+  ['high_0', String(effortSeatTimeoutSeconds('high', null, 0)), '600'],
+  ['max_0', String(effortSeatTimeoutSeconds('max', null, 0)), '1200'],
+  ['low_0', String(effortSeatTimeoutSeconds('low', null, 0)), '300'],
+  ['high_32k', String(effortSeatTimeoutSeconds('high', null, 32768)), '1200'],
+  ['max_32k', String(effortSeatTimeoutSeconds('max', null, 32768)), '2400'],
+  ['low_32k', String(effortSeatTimeoutSeconds('low', null, 32768)), '600'],
+  ['high_64k', String(effortSeatTimeoutSeconds('high', null, 65536)), '1800'],
+  ['max_64k', String(effortSeatTimeoutSeconds('max', null, 65536)), '3600'],
+  ['low_64k', String(effortSeatTimeoutSeconds('low', null, 65536)), '900'],
+  ['explicit_wins', String(effortSeatTimeoutSeconds('high', 120, 65536)), '120'],
+  ['mirror_timeout', String(
+    fs.readFileSync(path.join(root, 'scripts/lib/plan-review-timeout.js'))
+      .equals(fs.readFileSync(path.join(root, 'platforms/codex/plugin/scripts/lib/plan-review-timeout.js'))),
+  ), 'true'],
+  ['mirror_dispatch', String(
+    fs.readFileSync(path.join(root, 'scripts/dispatch-plan-review.js'))
+      .equals(fs.readFileSync(path.join(root, 'platforms/codex/plugin/scripts/dispatch-plan-review.js'))),
+  ), 'true'],
+];
+const bad = checks.filter(([, got, want]) => got !== want);
+if (bad.length > 0) {
+  process.stderr.write(`${JSON.stringify(bad)}\n`);
+  process.exit(1);
+}
+process.stdout.write('ok');
+NODE
+)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "plan-review-timeout scales 0B / 32KiB / 64KiB payloads and preserves explicit timeout + codex mirrors"
+assert_eq "$TIMEOUT_UNIT" "ok" "plan-review-timeout unit checks all pass"
+
+HELP_OUT="$(node "$SCRIPT" --help 2>&1)"; HELP_RC=$?
+assert_exit_code "$HELP_RC" "0" "dispatch-plan-review --help exits 0"
+assert_contains "$HELP_OUT" "--timeout <Ns|Nm>" "usage lists --timeout <Ns|Nm>"
+assert_contains "$HELP_OUT" "effort tier scaled by payload size" \
+  "usage documents effort-tier timeout scaled by payload size"
+
+SCALE_REPO="$TEST_TMP/scale-repo"
+mkdir -p "$SCALE_REPO/src" "$SCALE_REPO/nested"
+git -C "$SCALE_REPO" init -q
+node - "$SCALE_REPO" "$MANIFEST" "$TEST_TMP" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [repo, manifestPath, tmp] = process.argv.slice(2);
+const rubric = '# Rubric\n- R1: readiness\n'; // 25 bytes
+const ctxHeader = 'const ready = true;\n';
+const ctx = ctxHeader + '//'.padEnd(4096 - Buffer.byteLength(ctxHeader) - 1, 'x') + '\n'; // 4096 bytes
+if (Buffer.byteLength(rubric) !== 25 || Buffer.byteLength(ctx) !== 4096) process.exit(2);
+fs.writeFileSync(path.join(repo, 'rubric.md'), rubric);
+fs.writeFileSync(path.join(repo, 'src/ctx.js'), ctx);
+const makePlan = (totalBytes) => {
+  const need = totalBytes - 25 - 4096;
+  const head = '# Plan\n';
+  const body = head + 'p'.repeat(need - Buffer.byteLength(head) - 1) + '\n';
+  if (Buffer.byteLength(body) !== need) process.exit(2);
+  return body;
+};
+fs.writeFileSync(path.join(repo, 'plan-32k.md'), makePlan(32768));
+fs.writeFileSync(path.join(repo, 'plan-64k.md'), makePlan(65536));
+fs.writeFileSync(path.join(repo, 'plan-small.md'), '# Plan\nVerify relative rubric resolution.\n');
+
+const base = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+const writeSingle = (id, outName) => {
+  const m = {
+    ...base,
+    logical_plan_id: id,
+    minimum_distinct_families: 1,
+    seats: [{ ...base.seats[0], effort: 'high', fallbacks: [] }],
+  };
+  fs.writeFileSync(path.join(tmp, outName), `${JSON.stringify(m, null, 2)}\n`);
+};
+writeSingle('scale-32k-plan', 'scale-32k-manifest.json');
+writeSingle('scale-64k-plan', 'scale-64k-manifest.json');
+writeSingle('scale-cap-plan', 'scale-cap-manifest.json');
+writeSingle('scale-explicit-low-plan', 'scale-explicit-low-manifest.json');
+writeSingle('scale-explicit-eq-plan', 'scale-explicit-eq-manifest.json');
+writeSingle('rubric-rel-plan', 'rubric-rel-manifest.json');
+writeSingle('rubric-twin-plan', 'rubric-twin-manifest.json');
+writeSingle('rubric-outside-plan', 'rubric-outside-manifest.json');
+writeSingle('rubric-abs-plan', 'rubric-abs-manifest.json');
+NODE
+assert_exit_code "$?" "0" "scale/rubric fixture files constructed with exact byte counts"
+
+run_scale_probe() {
+  local ticket="$1" plan_arg="$2" rubric_arg="$3" manifest_file="$4" stderr_file="$5"
+  shift 5
+  PLAN_REVIEW_PROBE_AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh" \
+  PLAN_REVIEW_PROBE_LOG="$AUTHOR_PROBE_LOG" \
+  PLAN_REVIEW_PROBE_RAW="$AUTHOR_PROBE_RAW" \
+  PLAN_REVIEW_PROBE_RESPONSE="$READY" \
+  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$AUTHOR_PROBE_PRELOAD" \
+    node "$SCRIPT" \
+      --repo-root "$SCALE_REPO" --plan-file "$plan_arg" --rubric-file "$rubric_arg" \
+      --ticket "$ticket" --session-id "$ticket" --generation 1 \
+      --manifest-file "$manifest_file" --state-dir "$TEST_TMP/scale-state" "$@" 2>"$stderr_file"
+}
+
+# 32 KiB total payload (plan + rubric + context = 32768 bytes) on effort=high (600s) -> 1200s.
+rm -f "$AUTHOR_PROBE_LOG"
+SCALE_ERR="$TEST_TMP/scale-32k.err"
+OUT="$(run_scale_probe scale-32k plan-32k.md rubric.md "$TEST_TMP/scale-32k-manifest.json" "$SCALE_ERR" \
+  --context-file src/ctx.js)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "32 KiB payload review succeeds"
+AUTHOR_RECORD="$(tail -n 1 "$AUTHOR_PROBE_LOG")"
+assert_eq "$(json_field "$AUTHOR_RECORD" timeout)" "1200s" \
+  "32 KiB payload (plan + rubric + context) scales high-effort seat timeout from 600s to 1200s"
+assert_not_contains "$(cat "$SCALE_ERR")" "below the payload-scaled default" \
+  "omitted --timeout emits no low-timeout warning"
+
+# 64 KiB total payload (plan + rubric + context = 65536 bytes) on effort=high (600s) -> 1800s.
+rm -f "$AUTHOR_PROBE_LOG"
+SCALE_ERR="$TEST_TMP/scale-64k.err"
+OUT="$(run_scale_probe scale-64k plan-64k.md rubric.md "$TEST_TMP/scale-64k-manifest.json" "$SCALE_ERR" \
+  --context-file src/ctx.js)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "64 KiB payload review succeeds"
+AUTHOR_RECORD="$(tail -n 1 "$AUTHOR_PROBE_LOG")"
+assert_eq "$(json_field "$AUTHOR_RECORD" timeout)" "1800s" \
+  "64 KiB payload (plan + rubric + context) scales high-effort seat timeout from 600s to 1800s"
+
+# Wall-clock cap still bounds the payload-scaled default.
+rm -f "$AUTHOR_PROBE_LOG"
+SCALE_ERR="$TEST_TMP/scale-cap.err"
+OUT="$(run_scale_probe scale-cap plan-32k.md rubric.md "$TEST_TMP/scale-cap-manifest.json" "$SCALE_ERR" \
+  --context-file src/ctx.js --max-wall-seconds 900)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "wall-capped scaled payload review succeeds"
+AUTHOR_RECORD="$(tail -n 1 "$AUTHOR_PROBE_LOG")"
+CAP_OK="$(node -e '
+const raw = process.argv[1];
+const m = /^(\d+)s$/.exec(raw);
+const secs = m ? Number(m[1]) : -1;
+process.stdout.write(secs >= 895 && secs <= 900 ? "capped" : `bad:${raw}`);
+' "$(json_field "$AUTHOR_RECORD" timeout)")"
+assert_eq "$CAP_OK" "capped" "payload-scaled default is still capped by remaining wall-clock budget"
+
+# Explicit --timeout below scaled default keeps explicit value and prints one stderr warning.
+rm -f "$AUTHOR_PROBE_LOG"
+SCALE_ERR="$TEST_TMP/scale-explicit-low.err"
+OUT="$(run_scale_probe scale-explicit-low plan-32k.md rubric.md "$TEST_TMP/scale-explicit-low-manifest.json" "$SCALE_ERR" \
+  --context-file src/ctx.js --timeout 120s)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "explicit --timeout below scaled default still executes"
+AUTHOR_RECORD="$(tail -n 1 "$AUTHOR_PROBE_LOG")"
+assert_eq "$(json_field "$AUTHOR_RECORD" timeout)" "120s" \
+  "explicit --timeout is kept unchanged when below payload-scaled default"
+assert_contains "$(cat "$SCALE_ERR")" \
+  "dispatch-plan-review: warning: --timeout 120s is below the payload-scaled default 1200s for effort high (32768 bytes)" \
+  "explicit --timeout below scaled default prints the exact stderr warning"
+
+# Explicit --timeout at or above scaled default prints no warning.
+rm -f "$AUTHOR_PROBE_LOG"
+SCALE_ERR="$TEST_TMP/scale-explicit-eq.err"
+OUT="$(run_scale_probe scale-explicit-eq plan-32k.md rubric.md "$TEST_TMP/scale-explicit-eq-manifest.json" "$SCALE_ERR" \
+  --context-file src/ctx.js --timeout 1200s)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "explicit --timeout equal to scaled default succeeds"
+assert_not_contains "$(cat "$SCALE_ERR")" "below the payload-scaled default" \
+  "explicit --timeout equal to scaled default prints no warning"
+
+# Relative --rubric-file resolves against --repo-root while cwd is elsewhere.
+ELSEWHERE_CWD="$TEST_TMP/elsewhere-cwd"
+mkdir -p "$ELSEWHERE_CWD/nested"
+printf '%s\n' '# Repo Rubric' '- R1: repo-root-criterion' '- R2: repo-root-integrity' \
+  >"$SCALE_REPO/nested/rubric.md"
+EXPECTED_REPO_RUBRIC_SHA="$(node -e '
+const crypto = require("crypto"), fs = require("fs");
+process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));
+' "$SCALE_REPO/nested/rubric.md")"
+
+rm -f "$AUTHOR_PROBE_LOG"
+RUBRIC_REL_ERR="$TEST_TMP/rubric-rel.err"
+OUT="$(
+  cd "$ELSEWHERE_CWD" && run_scale_probe rubric-rel plan-small.md nested/rubric.md \
+    "$TEST_TMP/rubric-rel-manifest.json" "$RUBRIC_REL_ERR"
+)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "relative --rubric-file resolves from --repo-root when cwd is elsewhere"
+assert_eq "$(json_field "$OUT" rubric_sha256)" "$EXPECTED_REPO_RUBRIC_SHA" \
+  "artifact binds the --repo-root rubric sha256"
+AUTHOR_RECORD="$(tail -n 1 "$AUTHOR_PROBE_LOG")"
+assert_contains "$(json_field "$AUTHOR_RECORD" prompt_text)" "- R1: repo-root-criterion" \
+  "seat prompt receives the --repo-root rubric content"
+
+# Cwd-twin warning for relative --rubric-file when cwd holds different bytes.
+printf '%s\n' '# Stale CWD Rubric' '- R1: stale-cwd-copy' >"$ELSEWHERE_CWD/nested/rubric.md"
+rm -f "$AUTHOR_PROBE_LOG"
+RUBRIC_TWIN_ERR="$TEST_TMP/rubric-twin.err"
+OUT="$(
+  cd "$ELSEWHERE_CWD" && run_scale_probe rubric-twin plan-small.md nested/rubric.md \
+    "$TEST_TMP/rubric-twin-manifest.json" "$RUBRIC_TWIN_ERR"
+)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "relative --rubric-file with differing cwd twin still reviews --repo-root copy"
+assert_eq "$(json_field "$OUT" rubric_sha256)" "$EXPECTED_REPO_RUBRIC_SHA" \
+  "cwd twin never overrides --repo-root rubric bytes"
+assert_contains "$(cat "$RUBRIC_TWIN_ERR")" \
+  "dispatch-plan-review: warning: nested/rubric.md also exists under the cwd with different content; reviewing the --repo-root copy" \
+  "differing cwd twin for relative --rubric-file prints warning"
+
+# Containment: relative --rubric-file escaping --repo-root is refused; explicit absolute path is allowed.
+OUTSIDE_RUBRIC="$TEST_TMP/outside-rubric.md"
+printf '%s\n' '# Outside Rubric' '- R1: explicit-absolute-allowed' >"$OUTSIDE_RUBRIC"
+rm -f "$AUTHOR_PROBE_LOG"
+RUBRIC_OUT_ERR="$TEST_TMP/rubric-outside.err"
+OUT="$(
+  cd "$ELSEWHERE_CWD" && run_scale_probe rubric-outside plan-small.md ../outside-rubric.md \
+    "$TEST_TMP/rubric-outside-manifest.json" "$RUBRIC_OUT_ERR"
+)"; EXIT=$?
+assert_exit_code "$EXIT" "2" "relative --rubric-file outside --repo-root is refused"
+assert_contains "$(cat "$RUBRIC_OUT_ERR")" "--rubric-file must be inside --repo-root:" \
+  "relative --rubric-file containment refusal names --rubric-file"
+assert_file_absent "$AUTHOR_PROBE_LOG" "refused relative --rubric-file dispatches no seat"
+
+RUBRIC_ABS_ERR="$TEST_TMP/rubric-abs.err"
+OUT="$(
+  cd "$ELSEWHERE_CWD" && run_scale_probe rubric-abs plan-small.md "$OUTSIDE_RUBRIC" \
+    "$TEST_TMP/rubric-abs-manifest.json" "$RUBRIC_ABS_ERR"
+)"; EXIT=$?
+assert_exit_code "$EXIT" "0" "explicit absolute --rubric-file outside --repo-root remains allowed"
+
+# --- Locator and absolute-path redaction (01M7K1NC) ---
+# Unit check: redactLocators does not mutate the in-memory envelope, so readBoundRaw keeps reading raw bytes.
+LOCATOR_UNIT_DIR="$TEST_TMP/locator-unit"
+mkdir -p "$LOCATOR_UNIT_DIR"
+LOCATOR_RAW_FILE="$LOCATOR_UNIT_DIR/stdout.raw"
+printf '%s\n' '{"verdict":"READY","findings":[]}' >"$LOCATOR_RAW_FILE"
+node - "$REPO_ROOT" "$LOCATOR_RAW_FILE" <<'NODE'
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const normalize = require(path.join(process.argv[2], 'scripts/lib/plan-review-normalize'));
+const { createRunnerTransportEnvelope } = require(path.join(process.argv[2], 'src/transport/runner-envelope'));
+
+const fictionalHome = path.posix.join('/', 'home', 'alice');
+const fictionalTmp = `${fictionalHome}/my-tmp`;
+const fictionalRuntime = path.posix.join('/', 'run', 'user', '1000');
+const fictionalRawPath = `${fictionalTmp}/locator-unit/stdout.raw`;
+const unitOpts = {
+  tmpDirs: [path.posix.join('/', 'tmp'), fictionalTmp],
+  runtimeDirs: [fictionalRuntime],
+  homeDirs: [fictionalHome],
+};
+
+const rawPath = process.argv[3];
+const rawBytes = fs.readFileSync(rawPath);
+const rawDigest = crypto.createHash('sha256').update(rawBytes).digest('hex');
+
+const boundEnvelope = createRunnerTransportEnvelope({
+  runner: 'codex',
+  model: 'gpt-fixture',
+  operation: 'plan-review',
+  argv: ['codex', '--prompt-file', `${fictionalTmp}/prompt.txt`],
+  cwd: fictionalHome,
+  child: { status: 0, signal: null, error: null, stdout: rawBytes, stderr: '' },
+  privateRawReference: {
+    kind: 'private-file',
+    locator: rawPath,
+    digest: rawDigest,
+  },
+});
+normalize.redactLocators({ transport_envelope: boundEnvelope }, unitOpts);
+assert.strictEqual(boundEnvelope.private_raw_reference.locator, rawPath);
+assert.strictEqual(normalize.readBoundRaw(boundEnvelope).toString('utf8'), rawBytes.toString('utf8'));
+
+const fictionalEnvelope = createRunnerTransportEnvelope({
+  runner: 'codex',
+  model: 'gpt-fixture',
+  operation: 'plan-review',
+  argv: ['codex', '--prompt-file', `${fictionalTmp}/prompt.txt`],
+  cwd: fictionalHome,
+  child: { status: 0, signal: null, error: null, stdout: rawBytes, stderr: '' },
+  privateRawReference: {
+    kind: 'private-file',
+    locator: fictionalRawPath,
+    digest: rawDigest,
+  },
+});
+
+const redacted = normalize.redactLocators({
+  transport_envelope: fictionalEnvelope,
+  error: `failed reading ${fictionalRawPath} under ${fictionalHome}/work`,
+  nested: ['/var/tmp/keep', `${fictionalHome}2/keep`],
+}, unitOpts);
+
+// In-memory envelope stays unmutated even when the redacted copy rewrites its locator.
+assert.strictEqual(fictionalEnvelope.private_raw_reference.locator, fictionalRawPath);
+
+// Redacted copy carries placeholders instead of temp, runtime, or home prefixes.
+assert.strictEqual(redacted.transport_envelope.private_raw_reference.locator, '<tmp>/locator-unit/stdout.raw');
+assert.strictEqual(redacted.error, 'failed reading <tmp>/locator-unit/stdout.raw under ~/work');
+assert.deepStrictEqual(redacted.nested, ['/var/tmp/keep', `${fictionalHome}2/keep`]);
+
+const runtimeRedacted = normalize.redactLocatorString(`${fictionalRuntime}/socket and /tmp/dispatch-author-x/stdout.raw`, {
+  tmpDirs: [path.posix.join('/', 'tmp')],
+  runtimeDirs: [fictionalRuntime],
+  homeDirs: [fictionalHome],
+});
+assert.strictEqual(runtimeRedacted, '<runtime>/socket and <tmp>/dispatch-author-x/stdout.raw');
+
+// Longest prefix wins when TMPDIR is nested under HOME.
+const nestedTmpRedacted = normalize.redactLocatorString(`${fictionalTmp}/dispatch-author-AbC/stdout.raw`, {
+  tmpDirs: [fictionalTmp],
+  runtimeDirs: [],
+  homeDirs: [fictionalHome],
+});
+assert.strictEqual(nestedTmpRedacted, '<tmp>/dispatch-author-AbC/stdout.raw');
+
+// Path-boundary regression: punctuation (including comma, colon, semicolon, plus),
+// Unicode, and alphanumeric suffixes must not redact, while "/", end-of-string,
+// whitespace, quotes, and closing brackets still redact.
+const boundaryOpts = {
+  tmpDirs: [path.posix.join('/', 'tmp')],
+  runtimeDirs: [],
+  homeDirs: [],
+};
+for (const unchanged of [
+  '/tmp+cache/report.json',
+  '/tmp,cache/report.json',
+  '/tmp:cache/x',
+  '/tmp;x',
+  '/tmp,',
+  '/tmp:',
+  '/tmp資料/x',
+  '/tmpfoo/x',
+  '/資料/tmp/x',
+  '/foo+/tmp/x',
+]) {
+  assert.strictEqual(normalize.redactLocatorString(unchanged, boundaryOpts), unchanged);
+}
+assert.strictEqual(normalize.redactLocatorString('/tmp/x', boundaryOpts), '<tmp>/x');
+assert.strictEqual(normalize.redactLocatorString('/tmp/x,y', boundaryOpts), '<tmp>/x,y');
+assert.strictEqual(normalize.redactLocatorString('/tmp', boundaryOpts), '<tmp>');
+assert.strictEqual(normalize.redactLocatorString('"/tmp"', boundaryOpts), '"<tmp>"');
+assert.strictEqual(normalize.redactLocatorString('(/tmp)', boundaryOpts), '(<tmp>)');
+assert.strictEqual(normalize.redactLocatorString('/tmp x', boundaryOpts), '<tmp> x');
+assert.deepStrictEqual(
+  normalize.redactLocators({ dir: '/tmp', sibling: '/tmp+cache/report.json' }, boundaryOpts),
+  { dir: '<tmp>', sibling: '/tmp+cache/report.json' },
+);
+NODE
+assert_exit_code "$?" "0" "redactLocators unit checks and in-memory readBoundRaw contract pass"
+
+# End-to-end sentinel setup: place the sentinel raw file inside a dispatch-author-* subdir of TEST_TMP
+# and invoke dispatch-plan-review with TMPDIR="$TEST_TMP" so redaction covers all TEST_TMP paths on any host.
+LOCATOR_SENTINEL_DIR="$TEST_TMP/dispatch-author-sentinel-AbC123"
+mkdir -p "$LOCATOR_SENTINEL_DIR"
+LOCATOR_SENTINEL_RAW="$LOCATOR_SENTINEL_DIR/stdout.raw"
+cp "$READY" "$LOCATOR_SENTINEL_RAW"
+LOCATOR_ALL_READY="$(sequence \
+  "architect=$LOCATOR_SENTINEL_RAW" "operations=$LOCATOR_SENTINEL_RAW" \
+  "skeptic=$LOCATOR_SENTINEL_RAW" "product=$LOCATOR_SENTINEL_RAW")"
+LOCATOR_MANIFEST="$TEST_TMP/locator-manifest.json"
+copy_manifest "locator-redaction-plan" "$LOCATOR_MANIFEST"
+
+check_no_abs_leak() {
+  local json_file="$1"
+  node - "$json_file" "$TMPDIR" "$TEST_TMP" "$HOME" "${XDG_RUNTIME_DIR:-}" <<'NODE'
+const fs = require('fs');
+const raw = fs.readFileSync(process.argv[2], 'utf8');
+const needles = [process.argv[3], process.argv[4], process.argv[5], process.argv[6], '/tmp/'].filter(Boolean);
+for (const needle of needles) {
+  if (raw.includes(needle)) {
+    process.stderr.write(`FOUND LEAK (${needle}) in ${process.argv[2]}\n`);
+    process.exit(1);
+  }
+}
+NODE
+}
+
+# Negative control: on pre-fix unredacted code (redactLocators turned into a no-op), the leak check goes RED.
+LOCATOR_MUTANT_ROOT="$TEST_TMP/locator-mutant-root"
+mkdir -p "$LOCATOR_MUTANT_ROOT"
+cp -R "$REPO_ROOT/scripts" "$LOCATOR_MUTANT_ROOT/scripts"
+ln -s "$REPO_ROOT/src" "$LOCATOR_MUTANT_ROOT/src"
+ln -s "$REPO_ROOT/hooks" "$LOCATOR_MUTANT_ROOT/hooks"
+ln -s "$REPO_ROOT/schemas" "$LOCATOR_MUTANT_ROOT/schemas"
+node - "$LOCATOR_MUTANT_ROOT/scripts/lib/plan-review-normalize.js" <<'NODE'
+const fs = require('fs');
+const file = process.argv[2];
+const src = fs.readFileSync(file, 'utf8');
+const patched = src.replace('return walk(value);', 'return value;');
+if (patched === src) throw new Error('negative control patch did not match');
+fs.writeFileSync(file, patched);
+NODE
+LOCATOR_MUTANT_G1="$TEST_TMP/locator-mutant.g1.json"
+TMPDIR="$TEST_TMP" \
+AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$LOCATOR_ALL_READY" \
+  node "$LOCATOR_MUTANT_ROOT/scripts/dispatch-plan-review.js" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$OUTSIDE_RUBRIC" \
+    --ticket "locator-mutant-1" --session-id "locator-mutant-s1" --generation 1 \
+    --manifest-file "$LOCATOR_MANIFEST" --state-dir "$TEST_TMP/locator-mutant-state" \
+  >"$LOCATOR_MUTANT_G1"; EXIT=$?
+assert_exit_code "$EXIT" "0" "negative-control mutant run finishes"
+check_no_abs_leak "$LOCATOR_MUTANT_G1" >/dev/null 2>&1; MUTANT_LEAK_EXIT=$?
+assert_exit_code "$MUTANT_LEAK_EXIT" "1" "negative control: pre-fix unredacted artifact fails leak check"
+
+# Positive test: real dispatch-plan-review redacts stdout artifact and every persisted JSON in state-dir.
+LOCATOR_STATE="$TEST_TMP/locator-state"
+LOCATOR_G1="$TEST_TMP/locator.g1-artifact.json"
+TMPDIR="$TEST_TMP" \
+AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$LOCATOR_ALL_READY" \
+  node "$SCRIPT" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$OUTSIDE_RUBRIC" \
+    --ticket "locator-redaction-1" --session-id "locator-session-1" --generation 1 \
+    --manifest-file "$LOCATOR_MANIFEST" --state-dir "$LOCATOR_STATE" \
+  >"$LOCATOR_G1"; EXIT=$?
+assert_exit_code "$EXIT" "0" "sentinel plan-review g1 succeeds with redaction enabled"
+assert_artifact_schema "$(cat "$LOCATOR_G1")" "redacted g1 artifact satisfies schema"
+
+check_no_abs_leak "$LOCATOR_G1"
+assert_exit_code "$?" "0" "persisted g1 artifact contains no TMPDIR, TEST_TMP, /tmp/, HOME, or XDG_RUNTIME_DIR paths"
+
+G1_LOCATOR="$(node -e '
+const a = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+process.stdout.write(a.attempts[0].transport_envelope.private_raw_reference.locator);
+' "$LOCATOR_G1")"
+assert_eq "$G1_LOCATOR" "<tmp>/dispatch-author-sentinel-AbC123/stdout.raw" \
+  "g1 artifact locator starts with <tmp>/ placeholder"
+
+LOCATOR_SESSION_KEY="$(json_field "$(cat "$LOCATOR_G1")" session_key)"
+check_no_abs_leak "$LOCATOR_STATE/$LOCATOR_SESSION_KEY/generation-01.json"
+assert_exit_code "$?" "0" "state generation-01.json contains no raw temp or home paths"
+check_no_abs_leak "$LOCATOR_STATE/$LOCATOR_SESSION_KEY/rubric-seal.json"
+assert_exit_code "$?" "0" "state rubric-seal.json redacts spec_path"
+check_no_abs_leak "$LOCATOR_STATE/$LOCATOR_SESSION_KEY/manifest-seal.json"
+assert_exit_code "$?" "0" "state manifest-seal.json redacts spec_path"
+
+node - "$LOCATOR_STATE/$LOCATOR_SESSION_KEY/state.json" "$TMPDIR" "$TEST_TMP" "$HOME" <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const needles = [process.argv[3], process.argv[4], process.argv[5], '/tmp/'].filter(Boolean);
+const joined = JSON.stringify({ artifacts: state.artifacts, claims: state.claims });
+for (const n of needles) {
+  assert(!joined.includes(n), `state.json leaked ${n}: ${joined}`);
+}
+assert(Array.isArray(state.artifacts) && state.artifacts.length === 1);
+assert(!state.artifacts[0].startsWith('/'), `expected redacted artifact path, got ${state.artifacts[0]}`);
+NODE
+assert_exit_code "$?" "0" "state.json redacts artifacts and claims paths without breaking repo_identity"
+
+# Mode B receipt validation and generation-2 resume keep working on redacted persisted artifacts.
+LOCATOR_DISP="$TEST_TMP/locator-mode-b-disp.json"
+node - "$LOCATOR_G1" "$LOCATOR_DISP" <<'NODE'
+const fs = require('fs');
+const art = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+fs.writeFileSync(process.argv[3], `${JSON.stringify({
+  schema_version: 1,
+  logical_plan_id: art.logical_plan_id,
+  generation: art.generation,
+  findings: [],
+}, null, 2)}\n`);
+NODE
+node "$REPO_ROOT/scripts/check-phase-review-receipt.js" \
+  --plan-artifact "$LOCATOR_G1" \
+  --dispositions "$LOCATOR_DISP" \
+  --plan "$PLAN_FILE" \
+  --rubric "$OUTSIDE_RUBRIC" \
+  --repo-root "$PLAN_REPO"
+assert_exit_code "$?" "0" "Mode B check-phase-review-receipt accepts redacted g1 artifact"
+
+# Generation 1 blocker -> Generation 2 resume verifies redacted generation-01.json + seals do not break resume.
+LOCATOR_RESUME_MANIFEST="$TEST_TMP/locator-resume-manifest.json"
+copy_manifest "locator-resume-plan" "$LOCATOR_RESUME_MANIFEST"
+LOCATOR_BLOCKER_SEQ="$(sequence \
+  "architect=$BLOCKER" "operations=$READY" "skeptic=$READY" "product=$READY")"
+LOCATOR_RESUME_G1="$TEST_TMP/locator-resume.g1.json"
+TMPDIR="$TEST_TMP" \
+AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$LOCATOR_BLOCKER_SEQ" \
+  node "$SCRIPT" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$OUTSIDE_RUBRIC" \
+    --ticket "locator-resume-1" --session-id "locator-resume-s1" --generation 1 \
+    --manifest-file "$LOCATOR_RESUME_MANIFEST" --state-dir "$LOCATOR_STATE" \
+  >"$LOCATOR_RESUME_G1"; EXIT=$?
+assert_exit_code "$EXIT" "0" "blocker generation-1 run succeeds for resume check"
+LOCATOR_RESUME_DISP="$TEST_TMP/locator-resume-disp.json"
+node - "$LOCATOR_RESUME_G1" "$LOCATOR_RESUME_DISP" <<'NODE'
+const fs = require('fs');
+const g1 = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const findings = g1.findings
+  .filter((f) => f.candidate_blocker)
+  .map((f) => ({ fingerprint: f.fingerprint, disposition: 'accepted_blocker', rationale: 'fix in g2' }));
+fs.writeFileSync(process.argv[3], `${JSON.stringify({
+  schema_version: 1,
+  logical_plan_id: g1.logical_plan_id,
+  generation: 1,
+  findings,
+}, null, 2)}\n`);
+NODE
+LOCATOR_RESUME_G2="$TEST_TMP/locator-resume.g2.json"
+TMPDIR="$TEST_TMP" \
+AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$LOCATOR_ALL_READY" \
+  node "$SCRIPT" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$OUTSIDE_RUBRIC" \
+    --ticket "locator-resume-1" --session-id "locator-resume-s2" --generation 2 \
+    --disposition-file "$LOCATOR_RESUME_DISP" \
+    --manifest-file "$LOCATOR_RESUME_MANIFEST" --state-dir "$LOCATOR_STATE" \
+  >"$LOCATOR_RESUME_G2"; EXIT=$?
+assert_exit_code "$EXIT" "0" "generation-2 resume succeeds after reading redacted generation-01.json and rubric-seal.json"
+check_no_abs_leak "$LOCATOR_RESUME_G2"
+assert_exit_code "$?" "0" "persisted g2 artifact contains no raw temp or home paths"
+
+# --- Codex plan-review seat records output_digests.stderr_sha256 of actual codex stderr file (01M7QW3FG7KTM0X1GB1HRDE43B) ---
+CODEX_SHA_DIR="$TEST_TMP/codex-stderr-digest"
+CODEX_SHA_BIN="$CODEX_SHA_DIR/bin"
+CODEX_SHA_TMP="$CODEX_SHA_DIR/tmp"
+CODEX_SHA_STDERR_PATH_FILE="$CODEX_SHA_DIR/stderr-path"
+mkdir -p "$CODEX_SHA_BIN" "$CODEX_SHA_TMP"
+cat > "$CODEX_SHA_BIN/codex" <<'CODEX_SHA_FAKE'
+#!/usr/bin/env bash
+set -uo pipefail
+dir="${0%/*}/.."
+if [ "${1:-}" = "--version" ]; then
+  printf '%s\n' "OpenAI Codex v0.166.0"
+  exit 0
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    printf '%s\n' "Usage: codex exec [--output-last-message PATH]"
+    exit 0
+  fi
+done
+stderr_record="${CODEX_SHA_STDERR_PATH_FILE:-$dir/stderr-path}"
+readlink "/proc/$$/fd/2" > "$stderr_record" 2>/dev/null || : > "$stderr_record"
+sidecar=""
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  if [ "${args[$i]}" = "--output-last-message" ]; then
+    i=$((i + 1))
+    [ "$i" -lt "${#args[@]}" ] && sidecar="${args[$i]}"
+  fi
+  i=$((i + 1))
+done
+cat > /dev/null
+printf '%s\n' \
+  "Reading prompt from stdin..." \
+  "OpenAI Codex v0.166.0" \
+  "--------" \
+  "model: gpt-5.5" \
+  "session id: 11111111-1111-4111-8111-111111111111" \
+  "--------" \
+  "codex stderr body bytes" >&2
+payload='{"verdict":"READY","findings":[]}'
+[ -n "$sidecar" ] && printf '%s' "$payload" > "$sidecar"
+printf '%s\n' "$payload"
+exit 0
+CODEX_SHA_FAKE
+chmod +x "$CODEX_SHA_BIN/codex"
+CODEX_SHA_MANIFEST="$CODEX_SHA_DIR/manifest.json"
+cat > "$CODEX_SHA_MANIFEST" <<'JSON'
+{
+  "schema_version": 1,
+  "artifact_type": "plan_review_manifest",
+  "logical_plan_id": "codex-stderr-digest-plan",
+  "minimum_distinct_families": 1,
+  "max_attempts_per_seat": 2,
+  "seats": [
+    {
+      "id": "architect",
+      "runner": "codex",
+      "model": "gpt-5.5",
+      "effort": "high",
+      "endpoint": "default",
+      "role": "architecture",
+      "family": "openai",
+      "readiness_status": "ready",
+      "qualification_status": "qualified",
+      "required": true,
+      "excluded_families": [],
+      "fallbacks": []
+    }
+  ]
+}
+JSON
+node "$SCHEMA_CHECK" --schema "$REPO_ROOT/schemas/plan-review-manifest.schema.json" \
+  --document "$CODEX_SHA_MANIFEST" >/dev/null
+assert_exit_code "$?" "0" "codex stderr_sha256 fixture manifest matches closed schema"
+CODEX_SHA_OUT="$CODEX_SHA_DIR/out.json"
+CODEX_SHA_EMPTY_DIGEST="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+CODEX_SHA_STDERR_PATH_FILE="$CODEX_SHA_STDERR_PATH_FILE" \
+TMPDIR="$CODEX_SHA_TMP" PATH="$CODEX_SHA_BIN:$PATH" WORKER_MOUNT_FORCE_MODE=no_root \
+AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_MS=0 AUTOPILOT_STABLE_POLLS=1 \
+  node "$SCRIPT" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+    --ticket "codex-stderr-digest-1" --session-id "codex-stderr-digest-s1" --generation 1 \
+    --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$CODEX_SHA_DIR/state" --timeout 30s \
+    --no-topology-fallbacks --allow-unregistered \
+  > "$CODEX_SHA_OUT"; EXIT=$?
+assert_exit_code "$EXIT" "0" "codex seat review succeeds for stderr_sha256 check"
+assert_artifact_schema "$(cat "$CODEX_SHA_OUT")" "codex stderr_sha256 artifact matches schema"
+CODEX_SHA_STDERR_FILE="$(cat "$CODEX_SHA_STDERR_PATH_FILE" 2>/dev/null || true)"
+assert_neq "$CODEX_SHA_STDERR_FILE" "" "codex stderr path recorded by fake binary"
+assert_file_exists "$CODEX_SHA_STDERR_FILE" "codex private stderr file captured"
+CODEX_SHA_EXPECTED="$(
+  [ -f "$CODEX_SHA_STDERR_FILE" ] && node -e '
+const crypto = require("crypto"), fs = require("fs");
+process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));
+' "$CODEX_SHA_STDERR_FILE" || printf 'missing-expected-stderr-file'
+)"
+CODEX_SHA_ACTUAL="$(json_field "$(cat "$CODEX_SHA_OUT")" attempts.0.transport_envelope.output_digests.stderr_sha256 2>/dev/null || printf 'missing-actual-stderr-sha256')"
+assert_neq "$CODEX_SHA_EXPECTED" "$CODEX_SHA_EMPTY_DIGEST" \
+  "captured codex stderr bytes are non-empty"
+assert_neq "$CODEX_SHA_ACTUAL" "$CODEX_SHA_EMPTY_DIGEST" \
+  "codex attempt envelope stderr_sha256 is not the empty-string sha256"
+assert_eq "$CODEX_SHA_ACTUAL" "$CODEX_SHA_EXPECTED" \
+  "codex attempt envelope stderr_sha256 equals sha256 of actual codex stderr file bytes"
+
+# Negative control: reverting the codex stderr read falls back to empty wrapper stderr_sha256 and mismatches actual codex stderr.
+CODEX_SHA_MUTANT_TREE="$CODEX_SHA_DIR/mutant-tree"
+node - "$REPO_ROOT" "$CODEX_SHA_MUTANT_TREE" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [repoRoot, mutantRoot] = process.argv.slice(2);
+fs.mkdirSync(path.join(mutantRoot, 'scripts'), { recursive: true });
+for (const name of fs.readdirSync(repoRoot)) {
+  if (name === 'scripts' || name === '.git') continue;
+  fs.symlinkSync(path.join(repoRoot, name), path.join(mutantRoot, name));
+}
+for (const name of fs.readdirSync(path.join(repoRoot, 'scripts'))) {
+  if (name === 'dispatch-plan-review.js') continue;
+  fs.symlinkSync(path.join(repoRoot, 'scripts', name), path.join(mutantRoot, 'scripts', name));
+}
+NODE
+sed_mutant "$SCRIPT" "$CODEX_SHA_MUTANT_TREE/scripts/dispatch-plan-review.js" \
+  's/stderr = fs\.readFileSync(codexStderrPath);/void codexStderrPath;/'
+CODEX_SHA_MUTANT_MANIFEST="$CODEX_SHA_DIR/mutant-manifest.json"
+node - "$CODEX_SHA_MANIFEST" "$CODEX_SHA_MUTANT_MANIFEST" <<'NODE'
+const fs = require('fs');
+const m = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+m.logical_plan_id = 'codex-stderr-digest-mutant-plan';
+fs.writeFileSync(process.argv[3], `${JSON.stringify(m, null, 2)}\n`);
+NODE
+CODEX_SHA_MUTANT_OUT="$CODEX_SHA_DIR/mutant-out.json"
+CODEX_SHA_MUTANT_STDERR_PATH_FILE="$CODEX_SHA_DIR/mutant-stderr-path"
+CODEX_SHA_STDERR_PATH_FILE="$CODEX_SHA_MUTANT_STDERR_PATH_FILE" \
+TMPDIR="$CODEX_SHA_TMP" PATH="$CODEX_SHA_BIN:$PATH" WORKER_MOUNT_FORCE_MODE=no_root \
+AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_MS=0 AUTOPILOT_STABLE_POLLS=1 \
+  node "$CODEX_SHA_MUTANT_TREE/scripts/dispatch-plan-review.js" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+    --ticket "codex-stderr-digest-mutant-1" --session-id "codex-stderr-digest-mutant-s1" --generation 1 \
+    --manifest-file "$CODEX_SHA_MUTANT_MANIFEST" --state-dir "$CODEX_SHA_DIR/mutant-state" --timeout 30s \
+    --no-topology-fallbacks --allow-unregistered \
+  > "$CODEX_SHA_MUTANT_OUT"; EXIT=$?
+assert_exit_code "$EXIT" "0" "negative-control mutant codex seat review finishes"
+CODEX_SHA_MUTANT_ACTUAL="$(json_field "$(cat "$CODEX_SHA_MUTANT_OUT")" attempts.0.transport_envelope.output_digests.stderr_sha256 2>/dev/null || printf 'missing-mutant-stderr-sha256')"
+assert_eq "$CODEX_SHA_MUTANT_ACTUAL" "$CODEX_SHA_EMPTY_DIGEST" \
+  "negative control: without codex stderr read, stderr_sha256 collapses to empty-string sha256"
+assert_neq "$CODEX_SHA_MUTANT_ACTUAL" "$CODEX_SHA_EXPECTED" \
+  "negative control: empty-string stderr_sha256 fails the actual-stderr digest equality check"
+
+# ─── PM Console Fleet-Task gate (Commit 1) ───
+PR_PM_DIR="$TEST_TMP/pr-pm-console"
+PR_PM_REPO="$PR_PM_DIR/repo"
+PR_PM_TASK="01M7R609WK44HJP629E6C93Q9N"
+mkdir -p "$PR_PM_REPO"
+git -C "$PR_PM_REPO" init -q
+git -C "$PR_PM_REPO" config user.email "t@t"; git -C "$PR_PM_REPO" config user.name "t"
+cp "$PLAN_FILE" "$PR_PM_REPO/plan.md"
+cp "$RUBRIC_FILE" "$PR_PM_REPO/rubric.md"
+git -C "$PR_PM_REPO" add plan.md rubric.md
+git -C "$PR_PM_REPO" commit -q -m "seed plan"
+mkdir -p "$PR_PM_REPO/.claude"
+printf '{"schema":"autopilot.console/1","mode":"program"}\n' > "$PR_PM_REPO/.claude/console.json"
+
+PR_FLEET_OPEN="$PR_PM_DIR/fleet-open"
+PR_FLEET_DONE="$PR_PM_DIR/fleet-done"
+PR_FLEET_NF="$PR_PM_DIR/fleet-nf"
+printf '#!/usr/bin/env bash\nprintf '\''{"status":"open"}\\n'\''\n' > "$PR_FLEET_OPEN"
+printf '#!/usr/bin/env bash\nprintf '\''{"status":"done"}\\n'\''\n' > "$PR_FLEET_DONE"
+printf '#!/usr/bin/env bash\nprintf '\''{"error":"not_found"}\\n'\'' ; exit 1\n' > "$PR_FLEET_NF"
+chmod +x "$PR_FLEET_OPEN" "$PR_FLEET_DONE" "$PR_FLEET_NF"
+
+PR_OUT="$(env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$PR_FLEET_OPEN" node "$SCRIPT" --repo-root "$PR_PM_REPO" --plan-file "$PR_PM_REPO/plan.md" --rubric-file "$PR_PM_REPO/rubric.md" --ticket "pm-miss-1" --session-id "pm-s1" --generation 1 --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$PR_PM_DIR/state1" --allow-unregistered 2>&1)"; PR_RC=$?
+assert_exit_code "$PR_RC" "2" "plan-review PM missing Fleet-Task exits 2"
+assert_contains "$PR_OUT" "Fleet-Task" "plan-review PM missing names Fleet-Task"
+
+PR_OUT="$(FLEET_BIN="$PR_FLEET_DONE" node "$SCRIPT" --repo-root "$PR_PM_REPO" --plan-file "$PR_PM_REPO/plan.md" --rubric-file "$PR_PM_REPO/rubric.md" --ticket "pm-done-1" --session-id "pm-s2" --generation 1 --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$PR_PM_DIR/state2" --fleet-task "$PR_PM_TASK" --allow-unregistered 2>&1)"; PR_RC=$?
+assert_exit_code "$PR_RC" "2" "plan-review PM closed Fleet-Task exits 2"
+
+PR_OUT="$(FLEET_BIN="$PR_FLEET_NF" AUTOPILOT_FLEET_TASK="$PR_PM_TASK" node "$SCRIPT" --repo-root "$PR_PM_REPO" --plan-file "$PR_PM_REPO/plan.md" --rubric-file "$PR_PM_REPO/rubric.md" --ticket "pm-nf-1" --session-id "pm-s3" --generation 1 --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$PR_PM_DIR/state3" --allow-unregistered 2>&1)"; PR_RC=$?
+assert_exit_code "$PR_RC" "2" "plan-review PM not_found Fleet-Task exits 2"
+
+TMPDIR="$CODEX_SHA_TMP" PATH="$CODEX_SHA_BIN:$PATH" WORKER_MOUNT_FORCE_MODE=no_root \
+AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_MS=0 AUTOPILOT_STABLE_POLLS=1 \
+FLEET_BIN="$PR_FLEET_OPEN" \
+  node "$SCRIPT" \
+    --repo-root "$PR_PM_REPO" --plan-file "$PR_PM_REPO/plan.md" --rubric-file "$PR_PM_REPO/rubric.md" \
+    --ticket "pm-open-1" --session-id "pm-s4" --generation 1 \
+    --manifest-file "$CODEX_SHA_MANIFEST" --state-dir "$PR_PM_DIR/state4" --timeout 30s \
+    --fleet-task "$PR_PM_TASK" --no-topology-fallbacks --allow-unregistered \
+  > "$PR_PM_DIR/open-out.json" 2> "$PR_PM_DIR/open.err"; PR_RC=$?
+assert_exit_code "$PR_RC" "0" "plan-review PM open Fleet-Task allows and succeeds (exits 0)"
 
 finalize_test

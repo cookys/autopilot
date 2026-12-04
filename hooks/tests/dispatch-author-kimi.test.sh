@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # PRO P3 U1: hermetic native Kimi transport adapter.
 . "$(dirname "$0")/lib.sh"
 
@@ -26,6 +28,7 @@ if [ "${1:-}" = "--help" ]; then
   exit 0
 fi
 printf '%s\n' "$PWD" >"$KIMI_CAPTURE_DIR/cwd"
+printf '%s' "${KIMI_MODEL_THINKING_EFFORT-UNSET}" >"$KIMI_CAPTURE_DIR/effort"
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)))' \
   "$KIMI_CAPTURE_DIR/argv.json" "$@"
 has_prompt=0
@@ -186,6 +189,21 @@ const wrongModel = runKimiAuthor({ ...base, model: 'k3' }, {
 });
 assert.strictEqual(wrongModel.status, 'precondition_failed');
 assert.strictEqual(wrongModel.error, 'kimi_model_must_be_kimi-code_k3');
+const unlistedModel = runKimiAuthor({ ...base, model: 'kimi-code/k9' }, {
+  scratchRoot: tmp,
+  rawRoot: tmp,
+});
+assert.strictEqual(unlistedModel.status, 'precondition_failed');
+assert.strictEqual(unlistedModel.error, 'kimi_model_must_be_kimi-code_k3');
+const k31 = runKimiAuthor({ ...base, model: 'kimi-code/k3.1-pro' }, {
+  scratchRoot: tmp,
+  rawRoot: tmp,
+});
+assert.strictEqual(k31.status, 'authored');
+assert.strictEqual(k31.model, 'kimi-code/k3.1-pro');
+assert.strictEqual(k31.transport_envelope.request_binding.model, 'kimi-code/k3.1-pro');
+const k31argv = JSON.parse(fs.readFileSync(path.join(capture, 'argv.json'), 'utf8'));
+assert.deepStrictEqual(k31argv.slice(0, 2), ['--model', 'kimi-code/k3.1-pro']);
 
 console.log('surface_detection=true');
 console.log('argv_vector_and_isolation=true');
@@ -237,5 +255,88 @@ NODE
   assert_contains "$LIVE_OUT" '"repository_unexposed":true' \
     "opt-in live Kimi smoke executes outside the repository"
 fi
+
+# --- timeout forwarding (backlog: dispatch-author-kimi-timeout-not-forwarded) ---
+# dispatch-author.sh wraps dispatch-author-kimi.js in shell `timeout "$TIMEOUT"`, but the
+# adapter used to be called without timeoutMs and so capped every run at 300000 ms. A
+# sleeping stub past 300 s is too slow, so a --require preload records the `timeout`
+# option the adapter hands to spawnSync for the real (--prompt) kimi invocation.
+# Margin contract: effective = max(1000, N*1000 - 5000) ms, i.e. the adapter reports
+# kimi_timeout 5 s before the shell kill. No flag = adapter default 300000.
+# RED at 53ddc02f: 4 FAIL (8 passed) --
+#   kimi shim --timeout-seconds 600 forwards 595000 ms: expected '595000', got ''
+#   kimi shim tiny --timeout-seconds floors at 1000 ms: expected '1000', got ''
+#   dispatch-author.sh --timeout 10m ... 595000 ms: expected '595000', got '300000'
+#   dispatch-author.sh default 5m timeout ... 295000 ms: expected '295000', got '300000'
+TF_PRELOAD="$TEST_TMP/record-timeout.js"
+cat >"$TF_PRELOAD" <<'PRELOAD'
+'use strict';
+const cp = require('child_process');
+const fs = require('fs');
+const orig = cp.spawnSync;
+cp.spawnSync = function (bin, argv, options) {
+  if (Array.isArray(argv) && argv.includes('--prompt')) {
+    fs.appendFileSync(process.env.TF_RECORD, `${options && options.timeout}\n`);
+  }
+  return orig.apply(this, arguments);
+};
+PRELOAD
+TF_PROMPT="$TEST_TMP/tf-prompt.txt"
+printf 'say hi\n' >"$TF_PROMPT"
+TF_BINDIR="$TEST_TMP/tf-bin"
+mkdir -p "$TF_BINDIR"
+cp "$FAKE_KIMI" "$TF_BINDIR/kimi"
+
+tf_recorded() { # args: label, then command via env; prints recorded timeout
+  rm -f "$TEST_TMP/tf-record"
+  "$@" >/dev/null 2>&1
+  tr -d '\n' <"$TEST_TMP/tf-record" 2>/dev/null
+}
+tf_env() {
+  env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID \
+    PATH="$TF_BINDIR:$PATH" KIMI_CAPTURE_DIR="$CAPTURE_DIR" TF_RECORD="$TEST_TMP/tf-record" \
+    NODE_OPTIONS="--require $TF_PRELOAD" "$@" </dev/null
+}
+JS="$REPO_ROOT/scripts/dispatch-author-kimi.js"
+assert_eq "$(tf_recorded tf_env node "$JS" --model kimi-code/k3 --prompt-file "$TF_PROMPT")" "300000" \
+  "kimi shim without --timeout-seconds keeps the adapter default 300000 ms"
+assert_eq "$(tf_recorded tf_env node "$JS" --model kimi-code/k3 --prompt-file "$TF_PROMPT" --timeout-seconds 600)" "595000" \
+  "kimi shim --timeout-seconds 600 forwards 595000 ms (5 s margin)"
+assert_eq "$(tf_recorded tf_env node "$JS" --model kimi-code/k3 --prompt-file "$TF_PROMPT" --timeout-seconds 3)" "1000" \
+  "kimi shim tiny --timeout-seconds floors at 1000 ms"
+tf_env node "$JS" --model kimi-code/k3 --prompt-file "$TF_PROMPT" --timeout-seconds abc >/dev/null 2>&1
+assert_exit_code "$?" "2" "kimi shim rejects a non-numeric --timeout-seconds"
+
+AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh"
+# --timeout is the idle limit and is not forwarded. The adapter timeoutMs is the
+# hard cap (default 4h → 14395000). --hard-timeout 10m → 595000.
+assert_eq "$(tf_recorded tf_env env DISPATCH_DETACH=0 DISPATCH_QUIET=1 bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$TF_PROMPT" --timeout 10m)" "14395000" \
+  "dispatch-author.sh --timeout 10m keeps the kimi adapter on the 4h hard cap (14395000 ms)"
+assert_eq "$(tf_recorded tf_env env DISPATCH_DETACH=0 DISPATCH_QUIET=1 bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$TF_PROMPT")" "14395000" \
+  "dispatch-author.sh default idle 5m keeps the kimi adapter on the 4h hard cap (14395000 ms)"
+assert_eq "$(tf_recorded tf_env env DISPATCH_DETACH=0 DISPATCH_QUIET=1 bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$TF_PROMPT" --hard-timeout 10m)" "595000" \
+  "dispatch-author.sh --hard-timeout 10m reaches the kimi adapter as 595000 ms"
+
+# effort: dispatch-author.sh forwards an explicit low|high|max as KIMI_MODEL_THINKING_EFFORT (kimi has no
+# effort flag; unset, the CLI runs config.toml's default_effort), sends nothing for default/unspecified,
+# and fails closed on a value kimi does not offer.
+kimi_effort_seen() { # args: dispatch-author args; prints the effort env the fake kimi saw, or NONE
+  rm -f "$CAPTURE_DIR/effort"
+  tf_env env DISPATCH_DETACH=0 DISPATCH_QUIET=1 KIMI_MODEL_THINKING_EFFORT=ambient bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$TF_PROMPT" "$@" >/dev/null 2>&1
+  cat "$CAPTURE_DIR/effort" 2>/dev/null || printf NONE
+}
+for E in low high max; do
+  assert_eq "$(kimi_effort_seen --effort "$E")" "$E" "dispatch-author.sh kimi --effort $E reaches the CLI as KIMI_MODEL_THINKING_EFFORT"
+done
+assert_eq "$(kimi_effort_seen --effort default)" "UNSET" "dispatch-author.sh kimi --effort default sends no effort variable (ambient one scrubbed)"
+assert_eq "$(kimi_effort_seen)" "UNSET" "dispatch-author.sh kimi without --effort sends no effort variable"
+assert_eq "$(kimi_effort_seen --effort medium)" "NONE" "dispatch-author.sh kimi --effort medium fails closed before spawning the CLI"
+OUT="$(tf_env env DISPATCH_DETACH=0 DISPATCH_QUIET=1 bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$TF_PROMPT" --effort xhigh 2>&1)"
+assert_contains "$OUT" 'low|high|max' "dispatch-author.sh kimi --effort xhigh refusal names the accepted values"
+
+# kimi branch routes through kimi-broker without calling kimi-local-stop.js check:
+# even with AUTOPILOT_KIMI_LOCAL_ALLOW unset, it must not fail with kimi_local_stopped.
+BROKER_NO_ALLOW_OUT="$(env -u AUTOPILOT_KIMI_LOCAL_ALLOW DISPATCH_DETACH=0 DISPATCH_QUIET=1 bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$TF_PROMPT" 2>/dev/null || true)"
+assert_not_contains "$BROKER_NO_ALLOW_OUT" "kimi_local_stopped" "dispatch-author.sh kimi does not call kimi-local-stop.js when AUTOPILOT_KIMI_LOCAL_ALLOW is unset"
 
 finalize_test

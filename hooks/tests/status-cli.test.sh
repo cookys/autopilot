@@ -5,6 +5,12 @@
 . "$(dirname "$0")/lib.sh"
 
 CLI="$REPO_ROOT/bin/autopilot.js"
+
+# Isolate the status-runs enrich cursor (src/status/runs-fields.js) from the real live dir.
+LIVE_FIX="$(mktemp -d -p /dev/shm autopilot-test-statuscli-XXXXXX)"
+chmod 700 "$LIVE_FIX"
+export AUTOPILOT_LIVE_DIR="$LIVE_FIX"
+trap 'rm -rf "$LIVE_FIX"; cleanup_test_tmp' EXIT
 SB="$TEST_TMP/status"
 mkdir -p "$SB/cap" "$SB/runs"
 CFG="$SB/rl.md"; : > "$CFG"
@@ -84,5 +90,87 @@ assert_eq "0" "$__RUN_EXIT" "overview exit 0"
 assert_contains "$__RUN_STDOUT" "QUOTA" "overview quota section"
 assert_contains "$__RUN_STDOUT" "RUNS" "overview runs section"
 assert_contains "$__RUN_STDOUT" "ROSTER" "overview roster section"
+
+# --- 6. readiness: loud fallback when strict bootstrap throws (v2.36.55) ---
+# RED at base fe225ff5: zero stderr lines on a bootstrap that throws
+# strict_l5_provider_roster_unavailable (silent provider-less fallback).
+BOOTSTRAP_THROW="$TEST_TMP/strict-bootstrap-throw.cjs"
+cat > "$BOOTSTRAP_THROW" <<'NODE'
+'use strict';
+const path = require('path');
+const root = process.env.STATUS_TEST_REPO_ROOT;
+const mod = require(path.join(root, 'src', 'readiness', 'provider-bootstrap.js'));
+mod.createStrictL5ProviderBootstrap = () => {
+  const err = new Error('strict /l5 review roster is unavailable');
+  err.code = 'strict_l5_provider_roster_unavailable';
+  throw err;
+};
+NODE
+run_status_throw() {
+  __RUN_STDOUT=$(STATUS_TEST_REPO_ROOT="$REPO_ROOT" \
+    ENGINE_CAPABILITY_DIR="$SB/cap" AUTOPILOT_DISPATCH_RUNS_DIR="$SB/runs" \
+    REVIEW_LOOP_CONFIG_OVERRIDE="$CFG" ENGINE_SCORECARD_DIR="$SB/sc" \
+    node --require="$BOOTSTRAP_THROW" "$CLI" status "$@" 2>"$SB/err")
+  __RUN_EXIT=$?
+  __RUN_STDERR=$(cat "$SB/err")
+}
+run_status_throw readiness --json
+assert_eq "0" "$__RUN_EXIT" "readiness bootstrap-unavailable still exits 0"
+assert_eq "1" "$(printf '%s\n' "$__RUN_STDERR" | grep -c '^readiness: strict bootstrap unavailable' || true)" \
+  "exactly one readiness fallback stderr line"
+printf '%s\n' "$__RUN_STDERR" | grep -E '^readiness: strict bootstrap unavailable \(strict_l5_provider_roster_unavailable' >/dev/null \
+  || fail "stderr must include thrown code strict_l5_provider_roster_unavailable"
+node - "$SB/err" <<'NODE'
+const fs = require('fs');
+const lines = fs.readFileSync(process.argv[2], 'utf8').split(/\n/).filter((l) => l.length > 0);
+if (lines.length !== 1) process.exit(2);
+NODE
+assert_eq "0" "$?" "readiness fallback is exactly one stderr line"
+EXPECTED_READY="$TEST_TMP/providerless-expected.json"
+ACTUAL_READY="$TEST_TMP/providerless-actual.json"
+printf '%s\n' "$__RUN_STDOUT" > "$ACTUAL_READY"
+# Frozen literal: the provider-less receipt the BASE (fe225ff5) CLI emits for this empty
+# config fixture, with issued_at/expires_at/observed_at and every *_digest / brain_seat
+# stripped. Not derived from the implementation under test (codex r1 MUST-FIX, 2026-09-16).
+# Seat tuples re-frozen 2026-10-16: the shipped defaults in scripts/resolve-review-loop.sh changed models (gpt-6.1-sol, gemini-4-argon-high) and the reviewer/qc:1 effort xhigh -> low (b6c69f6cf, the exam tier gpt-6.1-sol passed).
+# Seat tuples re-frozen 2026-11-06 (rosterp1): an empty repo config now follows the roster (project-config-template/review-loop-config.md), so the seats are the roster's: implementer gpt-6.1-sol/codex/high, reviewer Qwen3.8-27B-QUASAR-NVFP4/anthropic-compatible/qwen_local/default (re-frozen 2026-11-09, reviewerseat), verification_author GLM-5.3/cc-shim/high/glm, qc astra low, sol medium, GLM-5.3 high (endpoint glm, runner anthropic-compatible; glmback 2026-11-09, after sol), carbon high (2026-11-11, was argon high). Checked against the roster text, not only the run.
+cat > "$EXPECTED_READY" <<'JSON'
+{"schema_version":1,"artifact_type":"provider_readiness_receipt","overall_status":"probe-needed","seats":[{"seat_id":"implementer","required":true,"family":"openai","decision":{"schema_version":1,"artifact_type":"provider_readiness_decision","tuple":{"role":"implementer","runner":"codex","model":"gpt-6.1-sol","effort":"high","endpoint":null},"tuple_digest":"ecdd5d07719fa69b171076d541f708d289325333faac855cc59e8906d3380fc1","axes":{"transport":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_transport_observation"},"live":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_live_observation"},"qualification":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_qualification_observation"}},"usable_now":false,"probe_required":true,"blocking_reasons":[],"fallbacks":[]},"fallbacks":[],"selected":null,"status":"probe-needed","failing_axes":[{"axis":"transport","status":"unknown","reason":"missing_transport_observation"},{"axis":"live","status":"unknown","reason":"missing_live_observation"},{"axis":"qualification","status":"unknown","reason":"missing_qualification_observation"}]},{"seat_id":"reviewer","required":true,"family":"alibaba","decision":{"schema_version":1,"artifact_type":"provider_readiness_decision","tuple":{"role":"reviewer","runner":"anthropic-compatible","model":"Qwen3.8-27B-QUASAR-NVFP4","effort":"default","endpoint":"qwen_local"},"tuple_digest":"42bb760bc94ce0f0d23d4afce4ce2f337ca4503fa4585162f79a0b71c350ea9d","axes":{"transport":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_transport_observation"},"live":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_live_observation"},"qualification":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_qualification_observation"}},"usable_now":false,"probe_required":true,"blocking_reasons":[],"fallbacks":[]},"fallbacks":[],"selected":null,"status":"probe-needed","failing_axes":[{"axis":"transport","status":"unknown","reason":"missing_transport_observation"},{"axis":"live","status":"unknown","reason":"missing_live_observation"},{"axis":"qualification","status":"unknown","reason":"missing_qualification_observation"}]},{"seat_id":"verification_author","required":true,"family":"zhipu","decision":{"schema_version":1,"artifact_type":"provider_readiness_decision","tuple":{"role":"verification_author","runner":"cc-shim","model":"GLM-5.3","effort":"high","endpoint":"glm"},"tuple_digest":"55f4775715d13b0d5f6cf6a81d1c55b374efd9001135626d23a28459d88f52a9","axes":{"transport":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_transport_observation"},"live":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_live_observation"},"qualification":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_qualification_observation"}},"usable_now":false,"probe_required":true,"blocking_reasons":[],"fallbacks":[]},"fallbacks":[],"selected":null,"status":"probe-needed","failing_axes":[{"axis":"transport","status":"unknown","reason":"missing_transport_observation"},{"axis":"live","status":"unknown","reason":"missing_live_observation"},{"axis":"qualification","status":"unknown","reason":"missing_qualification_observation"}]},{"seat_id":"qc:1","required":true,"family":"openai","decision":{"schema_version":1,"artifact_type":"provider_readiness_decision","tuple":{"role":"qc","runner":"codex","model":"gpt-6-astra","effort":"low","endpoint":null},"tuple_digest":"1e444aa53653c989083adbf4e273a33faf3bea3903d26d4212865e9cf2a31b7f","axes":{"transport":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_transport_observation"},"live":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_live_observation"},"qualification":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_qualification_observation"}},"usable_now":false,"probe_required":true,"blocking_reasons":[],"fallbacks":[]},"fallbacks":[],"selected":null,"status":"probe-needed","failing_axes":[{"axis":"transport","status":"unknown","reason":"missing_transport_observation"},{"axis":"live","status":"unknown","reason":"missing_live_observation"},{"axis":"qualification","status":"unknown","reason":"missing_qualification_observation"}]},{"seat_id":"qc:2","required":true,"family":"openai","decision":{"schema_version":1,"artifact_type":"provider_readiness_decision","tuple":{"role":"qc","runner":"codex","model":"gpt-6.1-sol","effort":"medium","endpoint":null},"tuple_digest":"d92daf0553347e22f637fa838b725f1f79dbb0d7951bad9310db7f691a0d19c9","axes":{"transport":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_transport_observation"},"live":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_live_observation"},"qualification":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_qualification_observation"}},"usable_now":false,"probe_required":true,"blocking_reasons":[],"fallbacks":[]},"fallbacks":[],"selected":null,"status":"probe-needed","failing_axes":[{"axis":"transport","status":"unknown","reason":"missing_transport_observation"},{"axis":"live","status":"unknown","reason":"missing_live_observation"},{"axis":"qualification","status":"unknown","reason":"missing_qualification_observation"}]},{"seat_id":"qc:3","required":true,"family":"zhipu","decision":{"schema_version":1,"artifact_type":"provider_readiness_decision","tuple":{"role":"qc","runner":"anthropic-compatible","model":"GLM-5.3","effort":"high","endpoint":"glm"},"tuple_digest":"91a16ff6b2291be4310e460591122344ba92589d0de23430434d1188c14ea26a","axes":{"transport":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_transport_observation"},"live":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_live_observation"},"qualification":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_qualification_observation"}},"usable_now":false,"probe_required":true,"blocking_reasons":[],"fallbacks":[]},"fallbacks":[],"selected":null,"status":"probe-needed","failing_axes":[{"axis":"transport","status":"unknown","reason":"missing_transport_observation"},{"axis":"live","status":"unknown","reason":"missing_live_observation"},{"axis":"qualification","status":"unknown","reason":"missing_qualification_observation"}]},{"seat_id":"qc:4","required":true,"family":"google","decision":{"schema_version":1,"artifact_type":"provider_readiness_decision","tuple":{"role":"qc","runner":"agy","model":"gemini-4-carbon-high","effort":"high","endpoint":null},"tuple_digest":"e381794033ee22109c4718bd7876f407c53a004b50400e21f62fc5d0805b737c","axes":{"transport":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_transport_observation"},"live":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_live_observation"},"qualification":{"status":"unknown","observed_status":null,"ttl_seconds":0,"evidence_class":"none","freshness":"missing","reason":"missing_qualification_observation"}},"usable_now":false,"probe_required":true,"blocking_reasons":[],"fallbacks":[]},"fallbacks":[],"selected":null,"status":"probe-needed","failing_axes":[{"axis":"transport","status":"unknown","reason":"missing_transport_observation"},{"axis":"live","status":"unknown","reason":"missing_live_observation"},{"axis":"qualification","status":"unknown","reason":"missing_qualification_observation"}]}]}
+JSON
+node - "$EXPECTED_READY" "$ACTUAL_READY" <<'NODE'
+const fs = require('fs');
+const assert = require('assert');
+const expected = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const actual = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const scrub = (value) => {
+  if (Array.isArray(value)) return value.map(scrub);
+  if (!value || typeof value !== 'object') return value;
+  const copy = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === 'issued_at' || k === 'expires_at' || k === 'observed_at'
+        || k === 'roster_digest' || k === 'policy_digest'
+        || k === 'observation_digest' || k === 'receipt_digest'
+        || k === 'decision_digest' || k === 'brain_seat') continue;
+    copy[k] = scrub(v);
+  }
+  return copy;
+};
+assert.deepStrictEqual(scrub(actual), expected);
+NODE
+assert_eq "0" "$?" "stdout JSON deep-equals provider-less receipt (digest/timestamp normalized)"
+
+# (preservation, green at base) successful bootstrap writes no such stderr line
+run_status_ok() {
+  __RUN_STDOUT=$(ENGINE_CAPABILITY_DIR="$SB/cap" AUTOPILOT_DISPATCH_RUNS_DIR="$SB/runs" \
+    REVIEW_LOOP_CONFIG_OVERRIDE="$CFG" ENGINE_SCORECARD_DIR="$SB/sc" \
+    AUTOPILOT_LEVEL=l4 \
+    node "$CLI" status "$@" 2>"$SB/err-ok")
+  __RUN_EXIT=$?
+  __RUN_STDERR=$(cat "$SB/err-ok")
+}
+run_status_ok readiness --json
+assert_eq "0" "$__RUN_EXIT" "successful readiness bootstrap exit 0"
+assert_not_contains "$__RUN_STDERR" "readiness: strict bootstrap unavailable" \
+  "successful bootstrap prints no fallback stderr line"
 
 finalize_test

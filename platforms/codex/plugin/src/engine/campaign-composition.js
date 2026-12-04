@@ -1,6 +1,13 @@
 'use strict';
 
-const { canonicalDigest } = require('./campaign-verification');
+const { canonicalDigest, createWriterFence } = require('./campaign-verification');
+// The durable reducer recomputes output_artifact_digest with ITS canonicalDigest.
+// Any digest this module hands the journal as an artifact reference must be built
+// with the same helper — never a second implementation that merely looks alike.
+const {
+  canonicalDigest: reducerCanonicalDigest,
+  normalizeCampaignArtifactReference,
+} = require('./implementation-campaign');
 const {
   AWAITING_DISPOSITION,
   AWAITING_CONVERGENCE,
@@ -25,6 +32,21 @@ const {
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v) => typeof v === 'string' && v.length > 0;
+// review.findings is the normalized JSON string ('[]' when clean). Return the raw
+// finding objects (exact 4-key grammar the adjudicator re-normalizes on resume);
+// fail closed to []. On the AUTHORITY_REQUIRED path the string has already been
+// normalized successfully. Other normalizeFindings error codes are blocked
+// below (closed enum) and never park an empty findings snapshot.
+const rawFindingsList = (raw) => {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string' || raw.trim().length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_error) {
+    return [];
+  }
+};
 const isCanonicalSha256 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const REVIEW_AUTHORITY_KEYS = [
   'schema_version',
@@ -65,6 +87,26 @@ function validateReviewAuthority(authority, reviewPayload) {
     );
   }
   return authority;
+}
+
+// BL-0146 D2: gate-journal key parts for an incremental return round. Empty on the default
+// (full-diff) path so that key is byte-identical to before; otherwise it names the mode and the
+// seat-store incremental binding, so an incremental gate can never collide with a full one.
+function incrementalGateKeyParts(preparedReview) {
+  if (!isObj(preparedReview) || preparedReview.review_input_mode !== 'incremental_return') return {};
+  // BL-0146 D4: no shared sentinel. A round that claims incremental_return without a canonical
+  // binding is refused outright (a shared placeholder would let two unbound rounds collide on one
+  // gate entry). The engine falls back to the full path before it ever reports this mode unbound.
+  if (!isCanonicalSha256(preparedReview.incremental_binding)) { // guard:unbound_incremental
+    throw new CampaignCompositionError(
+      'INCREMENTAL_BINDING_MISSING',
+      'incremental_return review requires a canonical incremental_binding',
+    );
+  }
+  return {
+    review_input_mode: 'incremental_return',
+    incremental_binding: preparedReview.incremental_binding,
+  };
 }
 
 function stableCandidateGatePayload(candidate) {
@@ -208,6 +250,46 @@ function noDispatchContradictions(mutation) {
   return [...new Set(contradictions)].sort();
 }
 
+// Classify a non-reviewed full-diff review outcome. `fullDiff.raw` is the
+// engine's reviewDiff() return: the dispatcher's parsed status is NOT on
+// raw.status (reviewDiff collapses every non-reviewed outcome to
+// status:'blocked') — it survives only at raw.reviewResult.result.status, and
+// a transport/parse fault leaves raw.reviewResult.result null or sets
+// error/signal. Only those, plus a findings-normalization fault, are gate
+// faults worth a resumable retry; a parsed precondition_failed stays terminal.
+function classifyFullDiffReviewFault(fullDiff) {
+  if (!isObj(fullDiff)) return 'terminal';
+  if (fullDiff.phase === 'product_review_normalization') return 'gate_transient';
+  // A seat that spent its attempt budget is terminal even when a sibling seat's reason is
+  // transient: checked first so a retry loop cannot outlive the budget.
+  if (Array.isArray(fullDiff.final_panel_seat_receipts)
+      && fullDiff.final_panel_seat_receipts.some((seat) => (
+        seat && seat.status === 'attempt_budget_exhausted'))) {
+    return 'terminal';
+  }
+  if (typeof fullDiff.reason === 'string'
+      && /^final_panel_seat_(no_verdict|transport_failed|parser_failed)$/.test(fullDiff.reason)) {
+    return 'gate_transient';
+  }
+  if (Array.isArray(fullDiff.final_panel_seat_receipts)) {
+    const seatFault = fullDiff.final_panel_seat_receipts.some((seat) => seat && (
+      seat.status === 'no_verdict'
+      || seat.status === 'transport_failed'
+      || seat.status === 'parser_failed'
+    ));
+    if (seatFault) return 'gate_transient';
+  }
+  const raw = isObj(fullDiff.raw) ? fullDiff.raw : null;
+  // Pre-dispatch blocks (qualification, resolver, wall budget) never carry a
+  // reviewResult; a reviewed-but-rejected replay carries a parsed 'reviewed'.
+  const dispatch = raw && isObj(raw.reviewResult) ? raw.reviewResult : null;
+  if (!dispatch) return 'terminal';
+  if (dispatch.error || dispatch.signal) return 'gate_transient';
+  const parsed = isObj(dispatch.result) ? dispatch.result : null;
+  if (!parsed) return 'gate_transient';
+  return parsed.status === 'no_verdict' ? 'gate_transient' : 'terminal';
+}
+
 function blocked(phase, reason, trace, detail = {}) {
   return {
     status: 'blocked',
@@ -234,6 +316,131 @@ function awaitingDisposition(reason, trace, detail = {}) {
   };
 }
 
+// The dispatch rail reports the offending path INSIDE the boundary sentence —
+// `boundary_rejected: changed path 'docs/x.md' is outside sealed output surface`
+// (scripts/dispatch-hetero.sh emit_outcome). There is no separate array field on
+// the result JSON, so the exact paths are quarried from the single-quoted spans
+// of the rail's own sentence. Unquoted (aggregate) sentences yield [], which is
+// honest: the receipt then binds the code and the dispatcher result, not a path
+// the rail never named.
+function boundaryOffendingPaths(reason) {
+  if (!isStr(reason)) return [];
+  const found = [];
+  const pattern = /'([^']+)'/g;
+  let match = pattern.exec(reason);
+  while (match !== null) {
+    if (!found.includes(match[1])) found.push(match[1]);
+    match = pattern.exec(reason);
+  }
+  return found;
+}
+
+function boundaryGitCandidate({ mutation, input, campaignId }) {
+  const commit = (isStr(mutation.commit)
+      && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(mutation.commit))
+    ? mutation.commit
+    : (isStr(mutation.candidate_ref)
+      && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(mutation.candidate_ref)
+      ? mutation.candidate_ref
+      : null);
+  const lineage = isObj(mutation.repair_lineage) ? mutation.repair_lineage : null;
+  const branch = isStr(mutation.branch)
+    ? mutation.branch
+    : (lineage && isStr(lineage.branch) ? lineage.branch : null);
+  const base = isStr(mutation.base)
+    ? mutation.base
+    : (isStr(input.baseSha) ? input.baseSha : null);
+  if (!commit || !lineage || !isStr(branch) || !isStr(base) || !isStr(campaignId)) {
+    return null;
+  }
+  let treeSha = isStr(mutation.tree_sha) && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(mutation.tree_sha)
+    ? mutation.tree_sha
+    : null;
+  const gitCwd = (lineage && typeof lineage.worktree === 'string' && lineage.worktree)
+    ? lineage.worktree
+    : (isStr(input.gitCwd) ? input.gitCwd : input.repo);
+  if (!treeSha && isStr(gitCwd)) {
+    try {
+      treeSha = require('child_process').execFileSync(
+        'git',
+        ['-C', gitCwd, 'rev-parse', '--verify', `${commit}^{tree}`],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      ).trim();
+    } catch (_error) {
+      return null;
+    }
+  }
+  if (!treeSha || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(treeSha)) return null;
+  let fence = isObj(mutation.writer_fence) ? mutation.writer_fence : null;
+  if (!fence) {
+    const raw = isObj(mutation.raw) ? mutation.raw : mutation;
+    const fenceInput = {
+      campaignId,
+      stageIdentity: 'campaign-implementation',
+      candidateCommit: commit,
+      candidateTreeSha: treeSha,
+      implementationResult: raw,
+    };
+    try {
+      fence = createWriterFence(fenceInput);
+    } catch (_direct) {
+      const impl = isObj(raw.implementation) ? raw.implementation : null;
+      const transport = isObj(raw.implementationResult) ? raw.implementationResult : null;
+      if (!impl || !transport
+          || transport.error
+          || transport.signal
+          || transport.status !== 0) {
+        return null;
+      }
+      try {
+        fence = createWriterFence({
+          ...fenceInput,
+          implementationResult: {
+            status: 'committed',
+            implementation: { ...impl, commit },
+            implementationResult: transport,
+          },
+        });
+      } catch (_closed) {
+        return null;
+      }
+    }
+  }
+  try {
+    return normalizeCampaignArtifactReference({
+      kind: 'git_candidate',
+      commit,
+      tree_sha: treeSha,
+      branch,
+      base,
+      writer_fence: fence,
+      repair_lineage: lineage,
+    });
+  } catch (_error) {
+    return null;
+  }
+}
+
+// The stable projection of a boundary_rejected dispatcher outcome. Its digest
+// is both the boundary receipt's dispatch_result_digest and the dispatch
+// record's result_receipt_digest (the dispatch record is written before the
+// boundary classification, so the digest is derived from the same fields in
+// both places).
+function boundaryDispatchResultDigest(mutation, boundary) {
+  return reducerCanonicalDigest({
+    status: isStr(mutation.status) ? mutation.status : null,
+    phase: isStr(mutation.phase) ? mutation.phase : null,
+    reason: isStr(mutation.reason) ? mutation.reason : null,
+    boundary_code: boundary.boundary_code,
+    boundary_reason: boundary.boundary_reason,
+    candidate_ref: boundary.candidate_ref,
+    possibly_effectful: boundary.possibly_effectful === true,
+    dispatcher_called: mutation.dispatcher_called === true,
+    model_calls: Number.isSafeInteger(mutation.model_calls)
+      ? mutation.model_calls : null,
+  });
+}
+
 function boundaryRejected(boundary, trace, detail = {}) {
   return {
     status: BOUNDARY_REJECTED,
@@ -243,8 +450,9 @@ function boundaryRejected(boundary, trace, detail = {}) {
     boundary_code: boundary.boundary_code,
     candidate_ref: boundary.candidate_ref,
     possibly_effectful: boundary.possibly_effectful,
-    mutation_failed: false,
-    unknown_status: false,
+    // Derived by classifyBoundaryRejected (a non-clean outcome never reaches here).
+    mutation_failed: boundary.mutation_failed === true,
+    unknown_status: boundary.unknown_status === true,
     durable_wait: true,
     terminalize: false,
     campaign_event: 'BOUNDARY_REJECTED',
@@ -269,19 +477,43 @@ const FINAL_PANEL_SEAT_KEYS = [
   'reason',
   'receipt_digest',
 ];
+const FINAL_PANEL_SEAT_OPTIONAL_KEYS = Object.freeze(['raw_log', 'packet_hash', 'load_bearing', 'failure']);
 const FINAL_PANEL_FAILURE_STATUSES = new Set([
   'no_verdict',
   'transport_failed',
   'parser_failed',
   'precondition_failed',
+  'attempt_budget_exhausted',
 ]);
 
-function hasExactKeys(value, keys) {
-  return value
-    && typeof value === 'object'
-    && !Array.isArray(value)
-    && Object.keys(value).length === keys.length
-    && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+function hasFinalPanelSeatKeys(seat) {
+  if (!seat || typeof seat !== 'object' || Array.isArray(seat)) return false;
+  if (!FINAL_PANEL_SEAT_KEYS.every((key) => Object.prototype.hasOwnProperty.call(seat, key))) {
+    return false;
+  }
+  const allowed = new Set([...FINAL_PANEL_SEAT_KEYS, ...FINAL_PANEL_SEAT_OPTIONAL_KEYS]);
+  for (const key of Object.keys(seat)) {
+    if (!allowed.has(key)) return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(seat, 'raw_log')
+      && (typeof seat.raw_log !== 'string' || seat.raw_log.length < 1)) {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(seat, 'failure')) {
+    const f = seat.failure;
+    if (!f || typeof f !== 'object' || Array.isArray(f)
+        || Object.keys(f).some((k) => !['exit_code', 'stage', 'stderr_tail'].includes(k))
+        || ('exit_code' in f && !Number.isSafeInteger(f.exit_code))
+        || ('stage' in f && typeof f.stage !== 'string')
+        || ('stderr_tail' in f && typeof f.stderr_tail !== 'string')) {
+      return false;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(seat, 'load_bearing')
+      && typeof seat.load_bearing !== 'boolean') {
+    return false;
+  }
+  return true;
 }
 
 function validateFinalPanelReceipt(receipt, expectedMinimum) {
@@ -299,8 +531,9 @@ function validateFinalPanelReceipt(receipt, expectedMinimum) {
   }
   const tuples = new Set();
   let firstFailure = null;
+  let budgetFailure = null;
   for (const seat of receipt.final_panel_seat_receipts) {
-    if (!hasExactKeys(seat, FINAL_PANEL_SEAT_KEYS)
+    if (!hasFinalPanelSeatKeys(seat)
         || seat.schema_version !== 1
         || seat.artifact_type !== 'implementation_campaign_final_panel_seat'
         || !Number.isSafeInteger(seat.seat_index)
@@ -339,16 +572,92 @@ function validateFinalPanelReceipt(receipt, expectedMinimum) {
         && seat.review_digest === null
         && seat.reason === `final_panel_seat_${seat.status}`) {
       firstFailure ||= seat.reason;
+      if (seat.status === 'attempt_budget_exhausted') budgetFailure ||= seat.reason;
     } else {
       return { passed: false, reason: 'final_panel_metadata_incomplete', ...detail };
     }
   }
+  // A seat that spent its attempt budget is the named terminal reason; it outranks the
+  // transient faults of its siblings so the campaign does not retry forever.
+  if (budgetFailure) firstFailure = budgetFailure;
+  for (const seat of receipt.final_panel_seat_receipts) {
+    if (Object.prototype.hasOwnProperty.call(seat, 'packet_hash')) {
+      if (typeof seat.packet_hash !== 'string' || !/^[0-9a-f]{64}$/u.test(seat.packet_hash)
+          || seat.status !== 'reviewed') {
+        return { passed: false, reason: 'final_panel_metadata_incomplete', ...detail };
+      }
+    }
+  }
+  const reviewedSeats = receipt.final_panel_seat_receipts
+    .filter((seat) => seat.status === 'reviewed');
+  const hashedSeats = reviewedSeats
+    .filter((seat) => Object.prototype.hasOwnProperty.call(seat, 'packet_hash'));
+  if (hashedSeats.length > 0 && hashedSeats.length < reviewedSeats.length) {
+    return { passed: false, reason: 'final_panel_packet_hash_mixed', ...detail };
+  }
+  if (new Set(hashedSeats.map((seat) => seat.packet_hash)).size >= 2) {
+    return { passed: false, reason: 'final_panel_packet_hash_mismatch', ...detail };
+  }
   if (receipt.final_panel_count !== detail.final_panel_count) {
     return { passed: false, reason: 'final_panel_count_mismatch', ...detail };
   }
-  if (firstFailure) return { passed: false, reason: firstFailure, ...detail };
-  if (detail.final_panel_count < expectedMinimum) {
-    return { passed: false, reason: 'final_panel_below_minimum', ...detail };
+  const hasQuorumFlag = Object.prototype.hasOwnProperty.call(receipt, 'final_panel_quorum_met');
+  if (!hasQuorumFlag) {
+    if (firstFailure) return { passed: false, reason: firstFailure, ...detail };
+    if (detail.final_panel_count < expectedMinimum) {
+      return { passed: false, reason: 'final_panel_below_minimum', ...detail };
+    }
+    if (receipt.reviewed !== true) {
+      return { passed: false, reason: 'final_panel_not_reviewed', ...detail };
+    }
+    return { passed: true, ...detail };
+  }
+  if (typeof receipt.final_panel_quorum_met !== 'boolean'
+      || !Number.isSafeInteger(receipt.sealed_required_review_families)
+      || receipt.sealed_required_review_families < 1
+      || typeof receipt.implementer_family !== 'string'
+      || receipt.implementer_family.length === 0) {
+    return { passed: false, reason: 'final_panel_metadata_incomplete', ...detail };
+  }
+  const panelRequiresDiversity = reviewedSeats.length > 1
+    || expectedMinimum > 1;
+  const requiredFamilies = panelRequiresDiversity
+    ? Math.max(2, receipt.sealed_required_review_families)
+    : receipt.sealed_required_review_families;
+  const families = new Set();
+  for (const seat of reviewedSeats) {
+    if (typeof seat.family === 'string' && seat.family.length > 0) {
+      families.add(seat.family);
+    }
+  }
+  let familiesOk = families.size >= requiredFamilies;
+  if (receipt.implementer_family === 'unknown') {
+    familiesOk = requiredFamilies < 2 || families.size >= requiredFamilies;
+  } else if (receipt.author_family_excluded === true) {
+    // review-candidate (RO7): the author family is subtracted before the remaining families are counted.
+    familiesOk = familiesOk
+      && [...families].filter((family) => family !== receipt.implementer_family).length >= requiredFamilies;
+  } else {
+    familiesOk = familiesOk && [...families].some((family) => family !== receipt.implementer_family);
+  }
+  const quorumMetDerived = detail.final_panel_count >= expectedMinimum && familiesOk;
+  if (receipt.final_panel_quorum_met !== quorumMetDerived) {
+    return { passed: false, reason: 'final_panel_quorum_flag_mismatch', ...detail };
+  }
+  for (const seat of receipt.final_panel_seat_receipts) {
+    const expectedBearing = quorumMetDerived ? seat.status === 'reviewed' : true;
+    if (seat.load_bearing !== expectedBearing) {
+      return { passed: false, reason: 'final_panel_metadata_incomplete', ...detail };
+    }
+  }
+  if (!quorumMetDerived) {
+    if (!familiesOk && receipt.final_panel_seat_receipts.length > 1) {
+      return { passed: false, reason: 'final_panel_families_below_minimum', ...detail };
+    }
+    if (firstFailure) return { passed: false, reason: firstFailure, ...detail };
+    if (detail.final_panel_count < expectedMinimum) {
+      return { passed: false, reason: 'final_panel_below_minimum', ...detail };
+    }
   }
   if (receipt.reviewed !== true) {
     return { passed: false, reason: 'final_panel_not_reviewed', ...detail };
@@ -440,6 +749,10 @@ function runCampaignComposition(input = {}, adapters = {}) {
   const scopeCheck = requireAdapter(adapters, 'scopeCheck');
   const verify = requireAdapter(adapters, 'verify');
   const review = requireAdapter(adapters, 'review');
+  const reviewStation = input.reviewStation === 'panel' ? 'panel' : 'single';
+  const reviewPanel = reviewStation === 'panel'
+    ? requireAdapter(adapters, 'reviewPanel')
+    : (typeof adapters.reviewPanel === 'function' ? adapters.reviewPanel : null);
   const prepareReview = typeof adapters.prepareReview === 'function'
     ? adapters.prepareReview : null;
   const adjudicate = requireAdapter(adapters, 'adjudicate');
@@ -463,6 +776,14 @@ function runCampaignComposition(input = {}, adapters = {}) {
     BOUNDARY_REJECTED,
     'DISPOSITION_RESUMED',
   ]);
+  // A boundary stop or a budget stop before the first implementation has no
+  // candidate; that is stated as an explicit `candidate: null`, never by omission.
+  const candidateOptionalPhases = new Set([
+    BOUNDARY_REJECTED,
+    'BOUNDARY_REJECTED',
+    AWAITING_CONVERGENCE,
+    'AWAITING_CONVERGENCE_ADJUDICATION',
+  ]);
   // Awaiting-disposition resume may reuse bound candidate without re-implementation.
   // Awaiting-convergence requires explicit adjudication authority (not auto no-op).
   // Boundary-rejected is durable non-success (not labeled exact no-op unless bound).
@@ -471,11 +792,13 @@ function runCampaignComposition(input = {}, adapters = {}) {
         || !resumablePhases.has(resume.phase)
         || !Number.isSafeInteger(resume.repair_generation)
         || resume.repair_generation < 0
-        || !resume.candidate
-        || typeof resume.candidate !== 'object'
-        || (resume.candidate.committed !== true
-          && resume.phase !== BOUNDARY_REJECTED
-          && resume.phase !== 'BOUNDARY_REJECTED'))) {
+        || !Object.prototype.hasOwnProperty.call(resume, 'candidate')
+        || (resume.candidate === null
+          ? !candidateOptionalPhases.has(resume.phase)
+          : (typeof resume.candidate !== 'object'
+            || (resume.candidate.committed !== true
+              && resume.phase !== BOUNDARY_REJECTED
+              && resume.phase !== 'BOUNDARY_REJECTED'))))) {
     throw new CampaignCompositionError(
       'INVALID_RESUME_CHECKPOINT',
       'campaign resume requires a bound durable checkpoint with sealed candidate state',
@@ -525,6 +848,35 @@ function runCampaignComposition(input = {}, adapters = {}) {
       // Propagation: persistence callback errors must stop external effects.
       adapters.onControllerUpdate(controller);
     }
+  };
+
+  // Shared by the in-loop and the final adjudication paths: why is the finding
+  // registry incomplete? Closed enums only (free-text matching is forbidden —
+  // false wait escape). Returns { kind: 'identity' | 'malformed' | 'wait' |
+  // 'blocked', missing } where only 'wait' is a durable disposition wait.
+  const classifyIncompleteRegistry = (adjudication, review) => {
+    const identityInvalid = adjudication.error_code === 'FINDING_IDENTITY_INVALID'
+      || adjudication.error_code === 'INVALID_FINDING_IDENTITY';
+    if (identityInvalid) return { kind: 'identity', missing: null };
+    const malformedFindings = adjudication.error_code === 'UNSTRUCTURED_FINDINGS'
+      || adjudication.error_code === 'INVALID_FINDINGS'
+      || adjudication.error_code === 'INVALID_FINDING'
+      || adjudication.error_code === 'DUPLICATE_FINDING';
+    if (malformedFindings) return { kind: 'malformed', missing: null };
+    // AUTHORITY_REQUIRED adjudications carry no `findings`; the fallback is
+    // review.findings, the normalized JSON STRING. classifyMissingDisposition
+    // only reads arrays, so hand it the parsed raw objects.
+    const missing = classifyMissingDisposition({
+      findings: adjudication.findings
+        || rawFindingsList(review && review.findings),
+      dispositionAuthority: adjudication.disposition_authority || null,
+      findingsIdentityOk: true,
+    });
+    const durable = missing.status === AWAITING_DISPOSITION
+      || adjudication.error_code === 'AUTHORITY_REQUIRED'
+      || (missing.status !== 'hard_fail'
+        && adjudication.disposition_authority == null);
+    return { kind: durable ? 'wait' : 'blocked', missing };
   };
 
   if (resume && (resume.phase === AWAITING_CONVERGENCE
@@ -581,17 +933,31 @@ function runCampaignComposition(input = {}, adapters = {}) {
   }
 
   // Durable campaign reducer events (production emission site).
-  const emitCampaignEvent = (eventType, payload = {}) => {
+  // `artifactReference` is the durable reducer's output-artifact binding. Events
+  // whose reducer branch compares output_artifact_digest against a digest carried
+  // in their own payload (BOUNDARY_REJECTED, MUTATION_FAILED) are unjournalable
+  // without it; the bridge forwards it verbatim to appendCampaignEvent.
+  const emitCampaignEvent = (eventType, payload = {}, artifactReference = null) => {
     if (typeof adapters.onCampaignEvent === 'function') {
       adapters.onCampaignEvent({
         event_type: eventType,
         generation: repairGeneration,
         payload,
+        artifact_reference: artifactReference,
         controller,
         candidate,
       });
     }
   };
+
+  // BL-0080: a budget stop is a durable, resumable wait, so its payload carries
+  // the resume-checkpoint fields (repair_generation, candidate) the validator
+  // demands. `candidate: null` states "no candidate yet" explicitly.
+  const budgetStopBinding = (admission, generation = repairGeneration) => (
+    admission && admission.budget
+      ? { repair_generation: generation, candidate: candidate || null }
+      : {}
+  );
 
   const preEffectAdmit = (wouldCreateWorktree = false) => {
     if (typeof adapters.preEffectAdmit === 'function') {
@@ -602,8 +968,13 @@ function runCampaignComposition(input = {}, adapters = {}) {
       });
     }
     // Default: mechanical debt/high-water/transcript when gitCwd is available.
+    // BL-0077: no repository authority means no admission, never a free pass.
     if (!isStr(input.gitCwd) && !isStr(input.repo)) {
-      return { ok: true };
+      return {
+        ok: false,
+        code: 'EFFECT_REPOSITORY_AUTHORITY_REQUIRED',
+        reason: 'effect admission requires gitCwd/repo or an explicit preEffectAdmit adapter',
+      };
     }
     return admitControllerEffects({
       gitCwd: input.gitCwd || input.repo,
@@ -1116,10 +1487,19 @@ function runCampaignComposition(input = {}, adapters = {}) {
         projected: projectedDelta,
         generation: repairGeneration,
       };
-      const next = {
+      const budgetReceiptDigest = canonicalDigest({
+        usage: controller.repair_budget_usage,
+        limits: controller.repair_budget_limits,
+        exceeded: budgetCheck.exceeded,
+        projected: projectedDelta,
+      });
+      // Persist the wait-audit event BEFORE journaling: budget_receipt_digest
+      // below is derived from `exceeded`/`projected`, which live only in this
+      // audit event. Touches only audit_events, not phase/next_action, so the
+      // rail-fix ordering rule (phase must not advance before the reducer
+      // accepts) still holds below.
+      persistController({
         ...controller,
-        phase: AWAITING_CONVERGENCE,
-        next_action: 'await_convergence_adjudication',
         audit_events: [
           ...(controller.audit_events || []),
           {
@@ -1128,19 +1508,21 @@ function runCampaignComposition(input = {}, adapters = {}) {
             digest: canonicalDigest(waitAuditBody),
           },
         ],
-      };
-      persistController(next);
-      appendRoundProgress(AWAITING_CONVERGENCE, budgetCheck.reason);
-      const budgetReceiptDigest = canonicalDigest({
-        usage: controller.repair_budget_usage,
-        limits: controller.repair_budget_limits,
-        exceeded: budgetCheck.exceeded,
-        projected: projectedDelta,
       });
+      // Journal: the durable reducer is the authority on the phase. If it
+      // rejects, emitCampaignEvent throws and the controller keeps its prior
+      // phase, so controller-durable.json can never claim a phase the campaign
+      // journal refused. (Same ordering as AWAITING_DISPOSITION below.)
       emitCampaignEvent('AWAITING_CONVERGENCE', {
         reason: budgetCheck.reason,
         exceeded_axes: budgetCheck.exceeded,
         budget_receipt_digest: budgetReceiptDigest,
+      });
+      appendRoundProgress(AWAITING_CONVERGENCE, budgetCheck.reason);
+      persistController({
+        ...controller,
+        phase: AWAITING_CONVERGENCE,
+        next_action: 'await_convergence_adjudication',
       });
       return {
         stop: {
@@ -1148,6 +1530,12 @@ function runCampaignComposition(input = {}, adapters = {}) {
           phase: AWAITING_CONVERGENCE,
           reason: budgetCheck.reason,
           exceeded: budgetCheck.exceeded,
+          // Resume-checkpoint fields, so this payload validates verbatim. The
+          // repair generation is that of the candidate being repaired (the counter
+          // was advanced before this check), and the candidate is null before the
+          // first implementation.
+          repair_generation: kind === 'initial' ? repairGeneration : Math.max(0, repairGeneration - 1),
+          candidate: candidate || null,
           controller,
           trace,
           final_panel_count: 0,
@@ -1170,6 +1558,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
           && !(fullDiffBarriers[String(barrierGeneration)]
             && fullDiffBarriers[String(barrierGeneration)].success === true),
         verticalFailed: kind === 'vertical_repair',
+        candidateRef: candidate && (candidate.commit || candidate.tree_sha) || null,
       });
       if (!barrier.allow_repair) {
         return {
@@ -1223,6 +1612,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
           trace,
           {
             code: mutationAdmission.code,
+            ...budgetStopBinding(mutationAdmission, kind === 'initial' ? repairGeneration : Math.max(0, repairGeneration - 1)),
             durable_wait: true,
             terminalize: false,
             controller,
@@ -1343,6 +1733,13 @@ function runCampaignComposition(input = {}, adapters = {}) {
         resource_inventory: [...resources.values()].filter(Boolean),
       });
     }
+    // ONE classification and ONE digest for a boundary_rejected outcome, derived
+    // before the dispatch record is written: the dispatch record's
+    // result_receipt_digest and the boundary receipt's dispatch_result_digest are
+    // this same value, so a later candidate resolution cannot make them diverge.
+    const boundary = classifyBoundaryRejected(mutation);
+    const boundaryResultDigest = boundary
+      ? boundaryDispatchResultDigest(mutation, boundary) : null;
     // Count spend only when the effect was actually invoked.
     // dispatcher_called === false (precondition / zero-effect) consumes zero.
     if (mutation.dispatcher_called !== false
@@ -1391,8 +1788,13 @@ function runCampaignComposition(input = {}, adapters = {}) {
           rawImplementation && rawImplementation.provider_session_id || null,
         resource_id: rawImplementation
           && (rawImplementation.resource_id || rawImplementation.worktree) || null,
+        // A committed mutation is receipted by its writer fence; a
+        // boundary_rejected one carries no fence, so its receipt is the digest of
+        // the dispatcher outcome the rejection is derived from -- the same
+        // digest the boundary receipt journals as dispatch_result_digest.
         result_receipt_digest: mutation.writer_fence
-          && mutation.writer_fence.receipt_digest || null,
+          && mutation.writer_fence.receipt_digest
+          || boundaryResultDigest,
       };
       const dispatchAuditBody = {
         event: 'controller_effect_invoked',
@@ -1479,38 +1881,111 @@ function runCampaignComposition(input = {}, adapters = {}) {
       };
     }
     trace.push(kind === 'initial' ? 'implement' : 'repair');
-    const boundary = classifyBoundaryRejected(mutation);
     if (boundary) {
       if (mutation.committed === true || boundary.candidate_ref) {
         candidate = mutation.committed === true ? mutation : {
           ...mutation,
           committed: Boolean(boundary.candidate_ref),
-          commit: boundary.candidate_ref,
+          commit: boundary.candidate_ref || mutation.commit || null,
+          branch: mutation.branch
+            || (mutation.repair_lineage && mutation.repair_lineage.branch)
+            || null,
+          base: mutation.base || input.baseSha || null,
         };
       }
       const bound = boundaryRejected(boundary, trace, {
-        candidate,
+        candidate: candidate || null,
+        repair_generation: repairGeneration,
         controller,
         durable_wait: true,
         terminalize: false,
       });
-      appendRoundProgress(BOUNDARY_REJECTED, bound.reason);
+      const gitCandidate = boundaryGitCandidate({
+        mutation: candidate && isObj(candidate) ? candidate : mutation,
+        input,
+        campaignId: input.rootRunId || null,
+      });
+      // The reducer demands digest-bound boundary evidence: a non-empty
+      // boundary_reason, a sha256 boundary_receipt_digest, and an
+      // output_artifact_digest equal to canonicalDigest({kind:
+      // 'campaign_boundary_rejected', digest}). Build the receipt the digest
+      // stands for — otherwise the digest binds nothing an auditor can re-derive.
+      const offendingPaths = boundaryOffendingPaths(bound.boundary_reason);
+      const boundaryReceiptBody = {
+        schema_version: 1,
+        artifact_type: 'campaign_boundary_receipt',
+        campaign_id: input.rootRunId || null,
+        // The controller tuple the transcript audit requires of every persisted
+        // audit_events row. It sits INSIDE the digest body on purpose: the persisted
+        // row is `{...body, at, digest}` and is re-derivable by dropping at/digest
+        // (campaign-boundary-receipt-e2e), so a stamp outside the body would make the
+        // stored row unverifiable. boundary_receipt_digest and the reducer's
+        // output_artifact_digest are both derived from this body at write time.
+        root_run_id: input.rootRunId || null,
+        work_order_id: input.workOrderId || null,
+        base: input.baseSha || null,
+        candidate_ref: bound.candidate_ref,
+        boundary_code: bound.boundary_code,
+        offending_paths: offendingPaths,
+        // The dispatcher outcome this rejection was derived from, projected onto
+        // its stable decision fields (the raw result carries clocks and paths).
+        dispatch_result_digest: boundaryResultDigest,
+      };
+      const boundaryReceiptDigest = reducerCanonicalDigest(boundaryReceiptBody);
+      // Exact code + first offending path; the raw rail sentence stays on `reason`.
+      const boundaryReasonText = offendingPaths.length > 0
+        ? `${bound.boundary_code}: ${offendingPaths[0]}`
+        : `${bound.boundary_code}: ${bound.boundary_reason}`;
+      const boundaryReceipt = {
+        ...boundaryReceiptBody,
+        at: new Date().toISOString(),
+        digest: boundaryReceiptDigest,
+      };
+      // Persist the receipt BEFORE journaling: the journal event below carries
+      // boundary_receipt_digest, and a digest is only auditable if the body it
+      // was derived from is durable somewhere. This call touches only
+      // audit_events -- not phase/next_action -- so the rail-fix ordering rule
+      // (phase must not advance before the reducer accepts) still holds below.
+      persistController({
+        ...controller,
+        audit_events: [
+          ...(controller.audit_events || []),
+          boundaryReceipt,
+        ],
+      });
+      // Journal: the durable reducer is the authority on the phase. If it
+      // rejects, emitCampaignEvent throws and neither the progress receipt nor
+      // the controller phase advances, so controller-durable.json can never
+      // claim BOUNDARY_REJECTED while the journal is still IMPLEMENTING. The
+      // receipt persisted above then simply references no accepted event --
+      // an orphaned audit record, acceptable and left in place, not deleted.
       emitCampaignEvent('BOUNDARY_REJECTED', {
         reason: bound.reason,
-        boundary_reason: bound.boundary_reason,
+        boundary_reason: boundaryReasonText,
         candidate_ref: bound.candidate_ref,
-        boundary_receipt_digest: canonicalDigest({
-          candidate_ref: bound.candidate_ref,
-          boundary_reason: bound.boundary_reason,
-          boundary_code: bound.boundary_code,
-        }),
+        boundary_receipt_digest: boundaryReceiptDigest,
+        ...(gitCandidate ? { git_candidate: gitCandidate } : {}),
+      }, {
+        kind: 'campaign_boundary_rejected',
+        digest: boundaryReceiptDigest,
       });
+      appendRoundProgress(BOUNDARY_REJECTED, bound.reason);
       persistController({
         ...controller,
         phase: BOUNDARY_REJECTED,
-        next_action: 'await_boundary_disposition',
+        next_action: gitCandidate
+          ? 'await_boundary_disposition'
+          : 'no candidate — re-dispatch is a new attempt',
+        ...(gitCandidate ? { candidate: gitCandidate } : {}),
       });
-      return { stop: { ...bound, controller } };
+      return {
+        stop: {
+          ...bound,
+          boundary_reason: boundaryReasonText,
+          boundary_receipt: boundaryReceipt,
+          controller,
+        },
+      };
     }
     if (mutation.committed !== true) {
       return {
@@ -1542,6 +2017,11 @@ function runCampaignComposition(input = {}, adapters = {}) {
       || resume.phase === 'AWAITING_DISPOSITION'),
   );
   let dispositionResumedEmitted = false;
+  // A final-panel park resumes through the same one-shot path, so the in-loop
+  // review is adjudicated again before the stored panel is. Captured before any
+  // persist so the in-loop failure below can tell the two parks apart.
+  const resumedFromFinalPark = dispositionOnlyResume
+    && controller.next_action === 'await_final_disposition_authority';
   if (dispositionOnlyResume) {
     trace.push('resume_disposition_only');
     candidate = resume.candidate;
@@ -1594,7 +2074,10 @@ function runCampaignComposition(input = {}, adapters = {}) {
     // diff/spec bytes or reviewer tuple invalidate the old gate without a
     // provider/model call.
     const preparedReview = prepareReview
-      ? requireReceipt(prepareReview(reviewPayload), 'prepareReview')
+      ? requireReceipt(
+        prepareReview(reviewPayload, { composition: true }),
+        'prepareReview',
+      )
       : {
         authority: {
           schema_version: 1,
@@ -1649,6 +2132,20 @@ function runCampaignComposition(input = {}, adapters = {}) {
       reviewer_digest: canonicalDigest(reviewAuthority.reviewer),
       review_authority_digest: reviewAuthorityDigest,
       vertical_failed: verticalFailed === true,
+      // BL-0146 D2: an incremental return round never shares a gate entry with a full-diff
+      // round. The binding is the seat-store incremental_binding (plan 2.4); absent on the
+      // default path, so the full-diff key is byte-identical to before.
+      ...incrementalGateKeyParts(preparedReview),
+      // BL-0080: at the panel station the full-diff verdict IS the sealed roster's,
+      // so a different roster / seat set must not reuse it. A single-reviewer
+      // station is already keyed by its own reviewer tuple above; the roster there
+      // belongs to the joint review, which carries its own roster key.
+      ...(reviewStation === 'panel'
+        ? {
+          station: reviewStation,
+          reviewer_roster_digest: input.jointReviewRosterDigest || null,
+        }
+        : {}),
     };
     const reusable = findReusableGate(controller.gate_journal, 'full_diff_review', gateInput);
     if (reusable
@@ -1657,6 +2154,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
         && reusable.result.review_authority_digest === reviewAuthorityDigest) {
       trace.push('full_diff_gate_reused');
       fullDiffBarriers = recordFullDiffBarrier(fullDiffBarriers, repairGeneration, {
+        kind: 'full_diff_review',
         success: true,
         review_digest: reusable.result.review_digest || null,
         candidate_ref: candidateRef,
@@ -1689,6 +2187,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
           trace,
           {
             code: reviewAdmission.code,
+            ...budgetStopBinding(reviewAdmission, repairGeneration),
             candidate,
             durable_wait: true,
             terminalize: false,
@@ -1729,11 +2228,16 @@ function runCampaignComposition(input = {}, adapters = {}) {
         ),
       };
     }
-    const fullDiff = requireReceipt(review({
-      ...reviewPayload,
-      prepared_review: preparedReview,
-      reservation_identity: reviewReservation.reservation_identity,
-    }), 'review');
+    const fullDiff = requireReceipt(reviewStation === 'panel'
+      ? reviewPanel({
+        ...reviewPayload,
+        reservation_identity: reviewReservation.reservation_identity,
+      })
+      : review({
+        ...reviewPayload,
+        prepared_review: preparedReview,
+        reservation_identity: reviewReservation.reservation_identity,
+      }), reviewStation === 'panel' ? 'reviewPanel' : 'review');
     const fullDiffResultIdentity = canonicalDigest(fullDiff);
     const fullDiffInvocationIdentity = chargeEffect({
       stage: 'full_diff_review',
@@ -1788,6 +2292,45 @@ function runCampaignComposition(input = {}, adapters = {}) {
           ),
         };
       }
+      // A reviewer that returned no verdict (format fault, transport fault) or
+      // whose findings failed normalization is a GATE fault, not a candidate
+      // fault: the candidate is sealed, committed and verified. Terminalizing
+      // here released the Mission claim and made `--resume` meet "claim is
+      // released or terminal" (2026-09-14 dogfood, MiniMax no_verdict). Persist
+      // a resumable checkpoint at VERTICAL_VERIFICATION instead, so the caller
+      // re-runs the review seat via `--resume` (optionally `--prior-status
+      // no_verdict` to elevate or swap the seat) without re-dispatching the
+      // implementer. Qualification/budget/journal faults keep the terminal stop.
+      const reviewGateTransient = classifyFullDiffReviewFault(fullDiff) === 'gate_transient';
+      const candidateSealed = isObj(candidate)
+        && (candidate.committed === true
+          || isStr(candidate.commit)
+          || isStr(candidate.tree_sha));
+      if (reviewGateTransient && candidateSealed) {
+        persistController({
+          ...controller,
+          phase: 'VERTICAL_VERIFICATION',
+          next_action: 'retry_full_diff_review',
+          candidate: { ...candidate, committed: true },
+          verification_receipt: verification || null,
+          full_diff_barriers: fullDiffBarriers,
+        });
+        return {
+          stop: blocked(
+            fullDiff.phase || 'full_diff_review',
+            fullDiff.reason || 'authoritative full-diff review unavailable',
+            trace,
+            {
+              code: 'review_no_verdict',
+              candidate,
+              resumable: true,
+              durable_wait: true,
+              terminalize: false,
+              controller,
+            },
+          ),
+        };
+      }
       return {
         stop: blocked(
           fullDiff.phase || 'full_diff_review',
@@ -1808,6 +2351,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
       };
     }
     fullDiffBarriers = recordFullDiffBarrier(fullDiffBarriers, repairGeneration, {
+        kind: 'full_diff_review',
       success: true,
       review_digest: fullDiff.review_digest || fullDiff.receipt_digest || null,
       candidate_ref: candidateRef,
@@ -1820,6 +2364,13 @@ function runCampaignComposition(input = {}, adapters = {}) {
     lastReview = {
       ...fullDiff,
       review_authority_digest: reviewAuthorityDigest,
+      ...(reviewStation === 'panel' ? {
+        success: fullDiff.reviewed === true || fullDiff.success === true,
+        station: reviewStation,
+        candidate_tree_sha: candidate && candidate.tree_sha || null,
+        reviewer_roster_digest: input.jointReviewRosterDigest || null,
+        packet_hash: fullDiff.packet_hash || null,
+      } : {}),
     };
     return { stop: null, review: lastReview };
   };
@@ -1865,20 +2416,33 @@ function runCampaignComposition(input = {}, adapters = {}) {
         && reusableV.result.argv_hash === verificationArgvHash
         && reusableV.result.env_fingerprint === verificationEnvFingerprint
         && reusableV.result.request_digest === verificationRequestDigest;
-      if (reusableV
-          && reusableV.result
-          && reusableV.result.success === true
-          && reusableVerificationBound) {
+      // The gate journal records only digests. A reuse must hand the same wrapper shape as a fresh
+      // verify ({passed, cached, receipt_digest, receipt}) so the work order and `status task` get a
+      // receipt body. Recover it from persisted controller state or the previous iteration, accept it
+      // only after recomputing its digest and re-binding tree/argv/env/request; otherwise do not
+      // reuse and fall through to a real verification.
+      const reusedReceiptBody = reusableV && reusableV.result
+        && reusableV.result.success === true && reusableVerificationBound
+        ? [controller.verification_receipt, verification]
+          .map((wrapper) => (isObj(wrapper) && isObj(wrapper.receipt) ? wrapper.receipt : null))
+          .find((body) => {
+            if (!body || body.artifact_type !== 'implementation_campaign_verification'
+                || !isStr(reusableV.result.receipt_digest)
+                || body.receipt_digest !== reusableV.result.receipt_digest
+                || body.tree_sha !== candidateTreeSha
+                || body.argv_hash !== verificationArgvHash
+                || body.env_fingerprint !== verificationEnvFingerprint
+                || body.request_digest !== verificationRequestDigest) return false;
+            const { receipt_digest: ignored, ...unsealed } = body;
+            return canonicalDigest(unsealed) === body.receipt_digest;
+          })
+        : null;
+      if (reusedReceiptBody) {
         verification = {
           passed: true,
-          receipt_digest: reusableV.result.receipt_digest || null,
-          tree_sha: reusableV.result.candidate_tree_sha,
-          argv_hash: reusableV.result.argv_hash,
-          env_fingerprint: reusableV.result.env_fingerprint,
-          request_digest: reusableV.result.request_digest,
-          gate_reused: true,
-          started_at: reusableV.started_at,
-          finished_at: reusableV.finished_at,
+          cached: true,
+          receipt_digest: reusedReceiptBody.receipt_digest,
+          receipt: reusedReceiptBody,
         };
         trace.push('focused_verification_gate_reused');
       } else {
@@ -1900,6 +2464,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
             trace,
             {
               code: verifyAdmission.code,
+              ...budgetStopBinding(verifyAdmission, repairGeneration),
               candidate,
               durable_wait: true,
               terminalize: false,
@@ -2056,6 +2621,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
           trace,
           {
             code: focusedAdmission.code,
+            ...budgetStopBinding(focusedAdmission, repairGeneration),
             candidate,
             durable_wait: true,
             terminalize: false,
@@ -2178,6 +2744,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
             trace,
             {
               code: suiteAdmission.code,
+              ...budgetStopBinding(suiteAdmission, repairGeneration),
               candidate,
               durable_wait: true,
               terminalize: false,
@@ -2253,12 +2820,18 @@ function runCampaignComposition(input = {}, adapters = {}) {
 
     } // end !dispositionOnlyResume (verify + full-diff + focused)
 
-    // Resume path may re-bind prior findings awaiting disposition.
-    const reviewForAdjudication = resumeFindings
+    // Resume path may re-bind prior findings awaiting disposition. The
+    // snapshot is a raw finding-object array; every consumer downstream
+    // (disposition provider, adjudicator) reads review.findings as the
+    // normalized JSON string, so bind the canonical string — never the array.
+    // An empty snapshot (pre-fix controllers persisted `[]`) must not erase the
+    // persisted review_payload findings, which remain the authoritative copy.
+    const reviewForAdjudication = Array.isArray(resumeFindings)
+      && resumeFindings.length > 0
       && (resume.phase === AWAITING_DISPOSITION
         || resume.phase === 'AWAITING_DISPOSITION'
         || dispositionOnlyResume)
-      ? { ...lastReview, findings: resumeFindings }
+      ? { ...lastReview, findings: JSON.stringify(resumeFindings) }
       : lastReview;
 
     const adjudication = requireReceipt(adjudicate({
@@ -2268,8 +2841,50 @@ function runCampaignComposition(input = {}, adapters = {}) {
       disposition_only: dispositionOnlyResume === true,
     }), 'adjudicate');
     if (dispositionOnlyResume && !dispositionResumedEmitted) {
+      // isStr is weaker than the reducer's isSha256: a non-canonical digest would
+      // pass here and then be refused by the journal, stranding the campaign in
+      // AWAITING_DISPOSITION with no readable cause. Match the consumer exactly.
       if (adjudication.registry_complete !== true
-          || !isStr(adjudication.registry_digest)) {
+          || !isCanonicalSha256(adjudication.registry_digest)) {
+        // Resumed from a final-panel park: the authority must cover the in-loop
+        // review digest as well as the panel digest (one authority file, two
+        // reviews[] entries). A missing in-loop entry is the same durable wait
+        // as the panel's, so park again instead of terminal-stopping. No ledger
+        // event: DISPOSITION_RESUMED was not emitted, so the journal is still in
+        // AWAITING_DISPOSITION and a second AWAITING_DISPOSITION is not a legal
+        // transition. Identity/malformed findings still fail closed below.
+        const reparkClass = resumedFromFinalPark && adjudication.registry_complete !== true
+          ? classifyIncompleteRegistry(adjudication, reviewForAdjudication)
+          : null;
+        if (reparkClass && reparkClass.kind === 'wait') {
+          const repark = awaitingDisposition(
+            'final-panel disposition resume re-adjudicates the in-loop review: '
+              + 'the authority must bind the in-loop review digest and the final panel '
+              + `review digest (${adjudication.reason
+                || (reparkClass.missing && reparkClass.missing.reason)
+                || 'in-loop authority missing'})`,
+            trace,
+            {
+              candidate,
+              verification,
+              review: lastReview,
+              findings: (reparkClass.missing && reparkClass.missing.findings) || [],
+              repair_generations: repairGeneration,
+              repair_generation: repairGeneration,
+              full_diff_barriers: fullDiffBarriers,
+              work_order_resumable: true,
+              controller,
+            },
+          );
+          appendRoundProgress(AWAITING_DISPOSITION, repark.reason);
+          persistController({
+            ...controller,
+            phase: AWAITING_DISPOSITION,
+            next_action: 'await_final_disposition_authority',
+          });
+          repark.controller = controller;
+          return repark;
+        }
         return blocked(
           'disposition_resume',
           'DISPOSITION_RESUMED requires a complete registry and real registry_digest',
@@ -2287,11 +2902,10 @@ function runCampaignComposition(input = {}, adapters = {}) {
     }
     trace.push('adjudicate');
     if (adjudication.registry_complete !== true) {
-      // Closed enum only: identity-invalid findings never enter resumable wait.
-      // Free-text /authority|disposition/ matching is forbidden (false wait escape).
-      const identityInvalid = adjudication.error_code === 'FINDING_IDENTITY_INVALID'
-        || adjudication.error_code === 'INVALID_FINDING_IDENTITY';
-      if (identityInvalid) {
+      // Closed enums only (see classifyIncompleteRegistry): identity-invalid and
+      // malformed findings never enter resumable wait.
+      const incompleteClass = classifyIncompleteRegistry(adjudication, reviewForAdjudication);
+      if (incompleteClass.kind === 'identity') {
         return blocked(
           'adjudication',
           adjudication.reason || 'malformed or identity-mismatched findings remain fail-closed',
@@ -2304,24 +2918,23 @@ function runCampaignComposition(input = {}, adapters = {}) {
           },
         );
       }
-      // Reach here only after identity-invalid error codes were rejected above.
-      // Pass an explicit identity verdict — never rely on the removed fail-open default.
-      const missing = classifyMissingDisposition({
-        findings: adjudication.findings
-          || (reviewForAdjudication && reviewForAdjudication.findings)
-          || [],
-        dispositionAuthority: adjudication.disposition_authority || null,
-        findingsIdentityOk: true,
-      });
-      // Incomplete registry without identity failure is a durable disposition wait:
-      // - exact AWAITING_DISPOSITION from classifyMissingDisposition
-      // - closed AUTHORITY_REQUIRED enum
-      // - missing disposition_authority on an incomplete registry (no free-text match)
+      if (incompleteClass.kind === 'malformed') {
+        return blocked(
+          'adjudication',
+          adjudication.reason || 'malformed findings remain fail-closed',
+          trace,
+          {
+            candidate,
+            adjudication,
+            code: adjudication.error_code,
+            resumable: false,
+          },
+        );
+      }
+      const missing = incompleteClass.missing;
+      // Incomplete registry without identity failure is a durable disposition wait.
       // Hard-fail classifications remain blocked. Never invent terminal success.
-      const incompleteIsDurableWait = missing.status === AWAITING_DISPOSITION
-        || adjudication.error_code === 'AUTHORITY_REQUIRED'
-        || (missing.status !== 'hard_fail'
-          && adjudication.disposition_authority == null);
+      const incompleteIsDurableWait = incompleteClass.kind === 'wait';
       if (incompleteIsDurableWait) {
         const wait = awaitingDisposition(
           adjudication.reason || missing.reason || 'awaiting disposition authority',
@@ -2332,11 +2945,29 @@ function runCampaignComposition(input = {}, adapters = {}) {
             review: lastReview,
             findings: missing.findings || adjudication.must_fix_now || [],
             repair_generations: repairGeneration,
+            repair_generation: repairGeneration,
             full_diff_barriers: fullDiffBarriers,
             work_order_resumable: true,
             controller,
           },
         );
+        // Persist the findings/verification/review content BEFORE journaling:
+        // findings_digest below is derived from wait.findings, which otherwise
+        // lives only in this call's unresolved_findings/findings_snapshot.
+        // Touches only content fields, not phase/next_action, so the rail-fix
+        // ordering rule (phase must not advance before the reducer accepts)
+        // still holds below.
+        persistController({
+          ...controller,
+          unresolved_findings: wait.findings || [],
+          verification_receipt: verification || null,
+          review_payload: lastReview || null,
+          findings_snapshot: wait.findings || [],
+          full_diff_barriers: fullDiffBarriers,
+          // Exact candidate lineage for production one-shot disposition resume.
+          candidate: candidate || null,
+          accepted_commit: candidate && (candidate.commit || null),
+        });
         emitCampaignEvent('AWAITING_DISPOSITION', {
           reason: wait.reason,
           findings_digest: canonicalDigest(wait.findings || []),
@@ -2347,14 +2978,6 @@ function runCampaignComposition(input = {}, adapters = {}) {
           ...controller,
           phase: AWAITING_DISPOSITION,
           next_action: 'await_disposition_authority',
-          unresolved_findings: wait.findings || [],
-          verification_receipt: verification || null,
-          review_payload: lastReview || null,
-          findings_snapshot: wait.findings || [],
-          full_diff_barriers: fullDiffBarriers,
-          // Exact candidate lineage for production one-shot disposition resume.
-          candidate: candidate || null,
-          accepted_commit: candidate && (candidate.commit || null),
         });
         return wait;
       }
@@ -2487,6 +3110,19 @@ function runCampaignComposition(input = {}, adapters = {}) {
     const reusableJ = isCanonicalSha256(reviewerRosterDigest)
       ? findReusableGate(controller.gate_journal, 'joint_review', jInput)
       : null;
+    const stationPanelReuse = reviewStation === 'panel'
+      && lastReview
+      && lastReview.station === 'panel'
+      && (lastReview.reviewed === true || lastReview.success === true)
+      && Array.isArray(lastReview.final_panel_seat_receipts)
+      && lastReview.final_panel_seat_receipts.length >= 1
+      && lastReview.candidate_tree_sha === (candidate && candidate.tree_sha || null)
+      && lastReview.reviewer_roster_digest === reviewerRosterDigest
+      && typeof lastReview.packet_hash === 'string'
+      && isCanonicalSha256(lastReview.packet_hash)
+      && lastReview.packet_hash === (fullDiffReview && Object.prototype.hasOwnProperty.call(fullDiffReview, 'packet_hash')
+        ? fullDiffReview.packet_hash
+        : lastReview.packet_hash);
     const reusablePanelBound = reusableJ
       && reusableJ.result
       && reusableJ.result.panel_payload_digest === jInput.panel_payload_digest
@@ -2504,7 +3140,24 @@ function runCampaignComposition(input = {}, adapters = {}) {
       && (reusableJ.result.findings === null
         || typeof reusableJ.result.findings === 'string'
         || Array.isArray(reusableJ.result.findings));
-    if (reusableJ && reusableJ.result && reusableJ.result.success === true
+    if (stationPanelReuse) {
+      const reusedSeats = lastReview.final_panel_seat_receipts;
+      const reusedPanelCount = Number.isSafeInteger(lastReview.final_panel_count)
+        ? lastReview.final_panel_count
+        : reusedSeats.filter((seat) => seat && seat.status === 'reviewed').length;
+      terminalReview = {
+        ...lastReview,
+        reviewed: true,
+        success: true,
+        gate_reused: true,
+        sealed_min_panel_size: Number.isSafeInteger(lastReview.sealed_min_panel_size)
+          ? lastReview.sealed_min_panel_size
+          : minPanelSize,
+        final_panel_count: reusedPanelCount,
+        final_panel_seat_receipts: reusedSeats,
+      };
+      trace.push('final_panel_gate_reused');
+    } else if (reusableJ && reusableJ.result && reusableJ.result.success === true
         && reusablePanelBound
         && reusableAdjudicationStateComplete
         && Array.isArray(reusableJ.result.seat_receipts)
@@ -2525,6 +3178,13 @@ function runCampaignComposition(input = {}, adapters = {}) {
           ? reusableJ.result.final_panel_count
           : reusablePanelCount,
         final_panel_seat_receipts: reusableJ.result.seat_receipts,
+        ...(Object.prototype.hasOwnProperty.call(reusableJ.result, 'final_panel_quorum_met')
+          ? { final_panel_quorum_met: reusableJ.result.final_panel_quorum_met } : {}),
+        ...(Object.prototype.hasOwnProperty.call(reusableJ.result, 'sealed_required_review_families')
+          ? { sealed_required_review_families: reusableJ.result.sealed_required_review_families } : {}),
+        ...(Object.prototype.hasOwnProperty.call(reusableJ.result, 'implementer_family')
+          ? { implementer_family: reusableJ.result.implementer_family } : {}),
+        ...(reusableJ.result.author_family_excluded === true ? { author_family_excluded: true } : {}),
       };
       trace.push('final_panel_gate_reused');
     } else {
@@ -2542,6 +3202,7 @@ function runCampaignComposition(input = {}, adapters = {}) {
           trace,
           {
             code: panelAdmission.code,
+            ...budgetStopBinding(panelAdmission, repairGeneration),
             candidate,
             durable_wait: true,
             terminalize: false,
@@ -2589,6 +3250,18 @@ function runCampaignComposition(input = {}, adapters = {}) {
             && panelAdjudicationStateComplete,
           sealed_min_panel_size: panelValidationEarly.sealed_min_panel_size,
           final_panel_count: panelValidationEarly.final_panel_count,
+          // Record the quorum fields only when the panel receipt carries them. An
+          // own-property holding `undefined` would be copied verbatim by the
+          // final_panel_gate_reused branch (hasOwnProperty guard) and turn a
+          // unanimity-rule receipt into final_panel_metadata_incomplete on an
+          // in-memory resume; JSON persistence drops it, so the two disagreed.
+          ...(terminalReview.final_panel_quorum_met !== undefined
+            ? { final_panel_quorum_met: terminalReview.final_panel_quorum_met } : {}),
+          ...(terminalReview.sealed_required_review_families !== undefined
+            ? { sealed_required_review_families: terminalReview.sealed_required_review_families } : {}),
+          ...(terminalReview.implementer_family !== undefined
+            ? { implementer_family: terminalReview.implementer_family } : {}),
+          ...(terminalReview.author_family_excluded === true ? { author_family_excluded: true } : {}),
           seat_receipts: panelValidationEarly.final_panel_seat_receipts || [],
           review_digest: terminalReview.review_digest || terminalReview.receipt_digest || null,
           verdict: terminalReview.verdict || null,
@@ -2610,6 +3283,11 @@ function runCampaignComposition(input = {}, adapters = {}) {
           : null,
       });
       persistGateResult(jGate, panelInvocationIdentity, panelResultIdentity);
+      if (Array.isArray(terminalReview.trace)) {
+        for (const entry of terminalReview.trace) {
+          if (typeof entry === 'string' && entry.length > 0) trace.push(entry);
+        }
+      }
       if (panelValidationEarly.passed === true && !panelAdjudicationStateComplete) {
         return blocked(
           'final_panel',
@@ -2640,7 +3318,60 @@ function runCampaignComposition(input = {}, adapters = {}) {
   }), 'adjudicate');
   trace.push('final_adjudicate');
   if (finalAdjudication.registry_complete !== true) {
-    return blocked('final_adjudication', 'final finding registry is incomplete', trace);
+    // Only a missing disposition authority parks; it binds the stored panel
+    // review_digest, which does not exist until this panel has run. The panel
+    // result stays in the joint_review gate journal, so the resume reuses it
+    // (no model call) and calls adjudicate({final: true}) again. Hard-fail
+    // classifications (identity/malformed/other) still terminalize.
+    const finalClass = classifyIncompleteRegistry(finalAdjudication, terminalReview);
+    if (finalClass.kind !== 'wait') {
+      return blocked('final_adjudication', 'final finding registry is incomplete', trace);
+    }
+    const finalWait = awaitingDisposition(
+      finalAdjudication.reason
+        || (finalClass.missing && finalClass.missing.reason)
+        || 'awaiting final disposition authority',
+      trace,
+      {
+        candidate,
+        verification,
+        // The receipt's review is the one the findings and the authority bind:
+        // the panel. review_payload below stays the in-loop review (resume input).
+        review: terminalReview,
+        findings: (finalClass.missing && finalClass.missing.findings) || [],
+        repair_generations: repairGeneration,
+        repair_generation: repairGeneration,
+        full_diff_barriers: fullDiffBarriers,
+        work_order_resumable: true,
+        controller,
+      },
+    );
+    // findings_snapshot/unresolved_findings stay EMPTY on purpose: the resume
+    // rebinds a non-empty snapshot onto the in-loop full-diff review, and these
+    // findings belong to the final panel (read back from the gate journal).
+    persistController({
+      ...controller,
+      unresolved_findings: [],
+      verification_receipt: verification || null,
+      review_payload: lastReview || null,
+      findings_snapshot: [],
+      full_diff_barriers: fullDiffBarriers,
+      candidate: candidate || null,
+      accepted_commit: candidate && (candidate.commit || null),
+    });
+    emitCampaignEvent('AWAITING_DISPOSITION', {
+      reason: finalWait.reason,
+      findings_digest: canonicalDigest(finalWait.findings),
+      candidate_ref: candidate && (candidate.commit || candidate.tree_sha) || null,
+    });
+    appendRoundProgress(AWAITING_DISPOSITION, finalWait.reason);
+    persistController({
+      ...controller,
+      phase: AWAITING_DISPOSITION,
+      next_action: 'await_final_disposition_authority',
+    });
+    finalWait.controller = controller;
+    return finalWait;
   }
   const finalRetention = retainAdjudication(finalAdjudication);
   if (finalRetention.passed !== true) {
@@ -2662,6 +3393,18 @@ function runCampaignComposition(input = {}, adapters = {}) {
     sealed_min_panel_size: minPanelSize,
     final_panel_count: finalPanelValidation.final_panel_count,
     final_panel_seat_receipts: finalPanelValidation.final_panel_seat_receipts,
+    ...(Object.prototype.hasOwnProperty.call(terminalReview, 'final_panel_quorum_met')
+      ? { final_panel_quorum_met: terminalReview.final_panel_quorum_met } : {}),
+    ...(Object.prototype.hasOwnProperty.call(terminalReview, 'sealed_required_review_families')
+      ? { sealed_required_review_families: terminalReview.sealed_required_review_families } : {}),
+    ...(Object.prototype.hasOwnProperty.call(terminalReview, 'implementer_family')
+      ? { implementer_family: terminalReview.implementer_family } : {}),
+    ...(terminalReview.author_family_excluded === true ? { author_family_excluded: true } : {}),
+    // BL-0146 D4: only an opted-in return review carries these; the default receipt is unchanged.
+    ...(isStr(terminalReview.review_scope) ? { review_scope: terminalReview.review_scope } : {}),
+    ...(isObj(terminalReview.incremental) ? { incremental: terminalReview.incremental } : {}),
+    ...(isStr(terminalReview.incremental_fallback_reason)
+      ? { incremental_fallback_reason: terminalReview.incremental_fallback_reason } : {}),
     follow_up: followUps,
     rejected_findings: rejectedFindings,
     unresolved_final_findings: finalMustFix,
@@ -2801,8 +3544,11 @@ function runCampaignComposition(input = {}, adapters = {}) {
 
 module.exports = {
   CampaignCompositionError,
+  classifyFullDiffReviewFault,
+  incrementalGateKeyParts,
   runCampaignComposition,
   validateFinalPanelReceipt,
+  FINAL_PANEL_SEAT_OPTIONAL_KEYS,
   AWAITING_DISPOSITION,
   AWAITING_CONVERGENCE,
   BOUNDARY_REJECTED,

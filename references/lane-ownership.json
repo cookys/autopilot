@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "purpose": "Who owns which topic/path. Read by the receiving seat (scripts/lane-ownership.js check) and by the PM's dispatch hook (pm-send-needs-dispatch.py). One authoritative table; edit here only.",
+  "source": "PM 2026-11-29 (msg 01M8KAPWYZ5ASVK7Q8RDVZ5EST), operator 11-23 split: UI the operator sees belongs to codeforge, autopilot only reviews the mechanism.",
+  "merge_review": {
+    "rule": "Who reviews and merges follows the repo, not the topic; codeforge only implements UI (PM ruling, fleet 01M8WMK57CQM803VN64XNXQ9PP). Repo = --repo, else '<lane> repo' or '<lane> 本地分支' in the text, else paths_repo when a listed path is named.",
+    "markers": ["(?:^|[\\n。；;：:>\\[]|\\(\\d+\\)|請)\\s*(?:審併|審查|審|併入|合併|[Rr]eview|[Mm]erge)[^\\n。；;]{0,40}?(?:origin/)?(?:feat|fix|chore|docs)/[\\w.-]+", "(?:^|[\\n。；;：:>\\[]|\\(\\d+\\)|請)\\s*(?:審併|審查\\s*\\+\\s*併|審查併入)"],
+    "paths_repo": "autopilot"
+  },
+  "lanes": [
+    {
+      "lane": "codeforge",
+      "member": "codeforge--claude",
+      "paths": ["mods/", "platforms/tui/", "plugins/forge-stats/", "scripts/trinity-import/", "scripts/g40-real-data/", "src/", ".hippo/"],
+      "topics": ["pane", "statusline", "status line", "console", "待決", "我問", "console 畫面", "TUI", "band", "實拍", "截圖", "畫面", "版面", "mods UI", "codeforge", "trinity", "cargo", "forge-stats"]
+    },
+    {
+      "lane": "autopilot",
+      "member": "autopilot--claude",
+      "paths": ["hooks/", "scripts/", "skills/", "references/", "docs/dev/"],
+      "topics": ["hook", "dispatch", "handoff", "check script", "檢查腳本", "gate", "閘", "backlog", "dev-flow", "release", "版號", "fleet task", "判定規則", "open-decision", "open-decision.js", "ledger", "帳本", "panegap"]
+    }
+  ]
+}

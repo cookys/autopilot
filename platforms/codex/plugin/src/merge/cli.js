@@ -10,7 +10,12 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { canonicalDigest } = require('../engine/implementation-campaign');
-const { verifyMergeIntentSeal } = require('../status/merge-intent');
+const {
+  SCHEMA_VERSION: INTENT_SCHEMA_VERSION,
+  dirtyProof,
+  snapshotPath,
+  verifyMergeIntentSeal,
+} = require('../status/merge-intent');
 
 const SCHEMA_VERSION = 1;
 const ARTIFACT_TYPE = 'merge_execution_receipt';
@@ -162,59 +167,6 @@ function isAncestor(repo, ancestor, descendant) {
   ], { allowFailure: true }).status === 0;
 }
 
-function digestBuffer(value) {
-  return crypto.createHash('sha256').update(value).digest('hex');
-}
-
-function snapshotPath(worktree, relativePath) {
-  const absolute = path.resolve(worktree, relativePath);
-  if (absolute !== worktree && !absolute.startsWith(`${worktree}${path.sep}`)) {
-    throw new Error(`unsafe preservation path: ${relativePath}`);
-  }
-  const indexRaw = git(worktree, [
-    'ls-files', '--stage', '-z', '--', relativePath,
-  ]).stdout;
-  const indexLine = indexRaw.split('\0').find(Boolean) || null;
-  let index = null;
-  if (indexLine) {
-    const match = /^([0-7]{6}) ([0-9a-f]+) ([0-3])\t/.exec(indexLine);
-    if (!match || match[3] !== '0') {
-      throw new Error(`cannot preserve non-stage-0 index entry: ${relativePath}`);
-    }
-    const content = git(worktree, ['show', `:${relativePath}`], {
-      encoding: null,
-    }).stdout;
-    index = {
-      mode: match[1],
-      content,
-      digest: digestBuffer(content),
-    };
-  }
-  let worktreeEntry = null;
-  try {
-    const stat = fs.lstatSync(absolute);
-    if (stat.isSymbolicLink()) {
-      worktreeEntry = {
-        type: 'symlink',
-        content: Buffer.from(fs.readlinkSync(absolute)),
-        mode: stat.mode,
-      };
-    } else if (stat.isFile()) {
-      worktreeEntry = {
-        type: 'file',
-        content: fs.readFileSync(absolute),
-        mode: stat.mode,
-      };
-    } else {
-      throw new Error(`preservation path is not a file or symlink: ${relativePath}`);
-    }
-    worktreeEntry.digest = digestBuffer(worktreeEntry.content);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  return { path: relativePath, absolute, index, worktree: worktreeEntry };
-}
-
 function removeExactPath(absolute) {
   try {
     const stat = fs.lstatSync(absolute);
@@ -293,33 +245,127 @@ function verifySnapshot(worktree, snapshot) {
   return Boolean(indexMatches && worktreeMatches);
 }
 
-function dirtyProof(worktree, dirty) {
-  const paths = [...new Set([
-    ...dirty.staged,
-    ...dirty.unstaged,
-    ...dirty.untracked,
-    ...dirty.ambiguous,
-  ])].sort();
-  return paths.map((relativePath) => {
-    const snapshot = snapshotPath(worktree, relativePath);
-    return {
-      path: relativePath,
-      index: snapshot.index
-        ? { mode: snapshot.index.mode, digest: snapshot.index.digest }
-        : null,
-      worktree: snapshot.worktree
-        ? {
-          type: snapshot.worktree.type,
-          mode: snapshot.worktree.mode,
-          digest: snapshot.worktree.digest,
-        }
-        : null,
-    };
+function sealReceipt(body) {
+  return { ...body, receipt_digest: canonicalDigest(body) };
+}
+
+// Armed only while a caller asked for a write-ahead receipt. Unset means the
+// in-memory receipt is the whole story and halted() stays a pure function.
+let durableSink = null;
+let writeProgress = null;
+
+function receiptDirProblem(dir) {
+  if (typeof dir !== 'string' || dir.trim() === '') {
+    return 'receipt_dir must be a non-empty path';
+  }
+  let stat;
+  try {
+    stat = fs.statSync(dir);
+  } catch (_error) {
+    return `receipt_dir is missing or not writable: ${dir}`;
+  }
+  if (!stat.isDirectory()) {
+    return `receipt_dir is missing or not writable: ${dir}`;
+  }
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+  } catch (_error) {
+    return `receipt_dir is missing or not writable: ${dir}`;
+  }
+  // access(W_OK) is true for root even when the mode has no write bit.
+  if ((stat.mode & 0o222) === 0) {
+    return `receipt_dir is missing or not writable: ${dir}`;
+  }
+  const probe = path.join(
+    dir,
+    `.receipt-write-probe.${process.pid}.${crypto.randomBytes(6).toString('hex')}`,
+  );
+  let probeFd = null;
+  try {
+    probeFd = fs.openSync(probe, 'wx', 0o600);
+    fs.closeSync(probeFd);
+    probeFd = null;
+    fs.unlinkSync(probe);
+  } catch (_error) {
+    if (probeFd !== null) {
+      try { fs.closeSync(probeFd); } catch (_closeError) { /* ignore */ }
+    }
+    try { fs.unlinkSync(probe); } catch (_unlinkError) { /* ignore */ }
+    return `receipt_dir is missing or not writable: ${dir}`;
+  }
+  return null;
+}
+
+function atomicWriteJson(file, value) {
+  const target = path.resolve(file);
+  const dir = path.dirname(target);
+  const temp = path.join(
+    dir,
+    `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  const bytes = `${JSON.stringify(value, null, 2)}\n`;
+  let fd = null;
+  try {
+    fd = fs.openSync(temp, 'wx', 0o644);
+    fs.writeFileSync(fd, bytes, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(temp, target);
+    try {
+      const parent = fs.openSync(dir, 'r');
+      try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+    } catch (_error) {
+      // Some filesystems do not permit directory fsync.
+    }
+  } catch (error) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_closeError) { /* ignore */ }
+    }
+    try { fs.unlinkSync(temp); } catch (_unlinkError) { /* ignore */ }
+    throw error;
+  }
+}
+
+function intentEdgesFromManifest(manifest) {
+  return manifest.edges.map((edge) => ({
+    sequence: edge.sequence,
+    source_ref: edge.source_ref,
+    source_worktree: edge.source_worktree,
+    source_sha: edge.source_sha,
+    target_ref: edge.target_ref,
+    target_worktree: edge.target_worktree,
+    target_sha: edge.target_sha,
+    target_from_edge: edge.target_from_edge,
+    mode: edge.mode,
+  }));
+}
+
+function durableFromReceipt(receipt, intentEdges, override = null) {
+  const status = override ? override.status : receipt.status;
+  const state = override
+    ? override.state
+    : (receipt.status === 'complete' ? 'completed' : 'halted');
+  return sealReceipt({
+    schema_version: SCHEMA_VERSION,
+    artifact_type: ARTIFACT_TYPE,
+    manifest_seal: receipt.manifest_seal,
+    root_run_id: receipt.root_run_id,
+    status,
+    state,
+    halt_reason: override ? override.haltReason : receipt.halt_reason,
+    halt_edge: override ? override.haltEdge : receipt.halt_edge,
+    edges: override ? override.edges : receipt.edges,
+    intent_edges: intentEdges,
   });
 }
 
-function sealReceipt(body) {
-  return { ...body, receipt_digest: canonicalDigest(body) };
+function maybeCrashAfterEdge(sequence) {
+  if (process.env.AUTOPILOT_TEST_SEAMS !== '1') return;
+  const raw = process.env.AUTOPILOT_MERGE_CRASH_AFTER_EDGE;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) return;
+  if (Number(raw) !== sequence) return;
+  process.kill(process.pid, 'SIGKILL');
 }
 
 function verifyMergeExecutionReceipt(receipt) {
@@ -334,7 +380,7 @@ function verifyMergeExecutionReceipt(receipt) {
 }
 
 function halted(manifestSeal, rootRunId, edges, reason, haltEdge = null) {
-  return sealReceipt({
+  const receipt = sealReceipt({
     schema_version: SCHEMA_VERSION,
     artifact_type: ARTIFACT_TYPE,
     manifest_seal: typeof manifestSeal === 'string' ? manifestSeal : null,
@@ -344,11 +390,19 @@ function halted(manifestSeal, rootRunId, edges, reason, haltEdge = null) {
     halt_edge: haltEdge,
     edges,
   });
+  if (durableSink) durableSink(receipt);
+  return receipt;
 }
 
 function validatePreflight(preflight, manifestSeal, manifest) {
   if (!isPlainObject(preflight) || typeof preflight.receipt_digest !== 'string') {
     return 'preflight_missing';
+  }
+  if (preflight.schema_version !== INTENT_SCHEMA_VERSION) {
+    return 'preflight_schema_version_unsupported';
+  }
+  if (preflight.artifact_type !== 'merge_intent_preflight') {
+    return 'preflight_artifact_type_invalid';
   }
   const { receipt_digest: digest, ...body } = preflight;
   if (canonicalDigest(body) !== digest) return 'preflight_receipt_drift';
@@ -417,10 +471,28 @@ function sealEdgeReceipt(receipt) {
   return { ...receipt, edge_receipt_digest: canonicalDigest(receipt) };
 }
 
+function integrationLedgerFields(rootRunId, edge, sourceValidation, afterSha, mergeCommit) {
+  return {
+    source_sha: sourceValidation.actual_sha,
+    accepted_sha: edge.mode === 'no-ff' ? mergeCommit : afterSha,
+    integration_method: edge.mode === 'no-ff' ? 'merge' : 'ff',
+    unit_id: `${rootRunId}:edge-${edge.sequence}`,
+  };
+}
+
 function verifyEdgeReceipt(receipt) {
   return isPlainObject(receipt)
     && typeof receipt.edge_receipt_digest === 'string'
     && edgeReceiptDigest(receipt) === receipt.edge_receipt_digest;
+}
+
+function checkHandsContent(repo, baseSha, headSha) {
+  const script = path.join(__dirname, '..', '..', 'scripts', 'check-hands-commit.js');
+  const r = spawnSync(process.execPath, [script, '--repo', repo, '--base', baseSha, '--head', headSha], {
+    encoding: 'utf8',
+  });
+  const rc = r.status == null ? 3 : r.status;
+  return { ok: rc === 0, rc, stdout: r.stdout || '', stderr: r.stderr || '' };
 }
 
 function validateEndpoint(edge, side, receipts) {
@@ -469,6 +541,13 @@ function validateInitialState(manifest, preflight) {
     if (!report || !sameInventory(inventoryDirty(edge.target_worktree), report.dirty)) {
       return { reason: 'initial_dirty_inventory_drift', edge: edge.sequence };
     }
+    if (!Array.isArray(report.dirty_proof)) {
+      return { reason: 'preflight_dirty_proof_missing', edge: edge.sequence };
+    }
+    const freshProof = dirtyProof(edge.target_worktree, inventoryDirty(edge.target_worktree));
+    if (canonicalDigest(freshProof) !== canonicalDigest(report.dirty_proof)) {
+      return { reason: 'dirty_content_or_index_drift', edge: edge.sequence };
+    }
   }
   return null;
 }
@@ -488,6 +567,14 @@ function collidingPaths(incoming, dirty, ignored) {
 }
 
 function executeMergeIntent(request) {
+  if (isPlainObject(request) && Object.prototype.hasOwnProperty.call(request, 'receipt_dir')) {
+    const problem = receiptDirProblem(request.receipt_dir);
+    if (problem) {
+      const error = new Error(problem);
+      error.code = 'RECEIPT_DIR';
+      throw error;
+    }
+  }
   if (isPlainObject(request)
       && isPlainObject(request.sealed)
       && !Object.prototype.hasOwnProperty.call(request, 'sealed_manifest')) {
@@ -506,6 +593,43 @@ function executeMergeIntent(request) {
         : [],
     };
   }
+  const receiptDir = isPlainObject(request)
+    && Object.prototype.hasOwnProperty.call(request, 'receipt_dir')
+    ? request.receipt_dir
+    : null;
+  let intentEdges = [];
+  let progressSeal = null;
+  let progressRun = null;
+  if (receiptDir !== null) {
+    const receiptFile = path.join(path.resolve(receiptDir), 'merge-execution-receipt.json');
+    const writeDurable = (receipt, override = null) => {
+      try {
+        atomicWriteJson(receiptFile, durableFromReceipt(receipt, intentEdges, override));
+      } catch (error) {
+        const wrapped = new Error(
+          `receipt_dir is missing or not writable: ${receiptDir} (${error.message})`,
+        );
+        wrapped.code = 'RECEIPT_DIR';
+        throw wrapped;
+      }
+    };
+    durableSink = (receipt) => writeDurable(receipt);
+    writeProgress = (edges) => writeDurable({
+      manifest_seal: progressSeal,
+      root_run_id: progressRun,
+      status: 'in_progress',
+      halt_reason: null,
+      halt_edge: null,
+      edges,
+    }, {
+      status: 'in_progress',
+      state: 'in_progress',
+      haltReason: null,
+      haltEdge: null,
+      edges,
+    });
+  }
+  try {
   if (!isPlainObject(request)
       || !isPlainObject(request.sealed_manifest)
       || !isPlainObject(request.sealed_manifest.manifest)) {
@@ -513,11 +637,19 @@ function executeMergeIntent(request) {
   }
   const sealed = request.sealed_manifest;
   const manifest = sealed.manifest;
+  if (!isPlainObject(manifest) || manifest.schema_version !== INTENT_SCHEMA_VERSION) {
+    return halted(sealed.seal, manifest && manifest.root_run_id, [], 'manifest_schema_version_unsupported');
+  }
   if (!verifyMergeIntentSeal(sealed)) {
     return halted(sealed.seal, manifest.root_run_id, [], 'manifest_seal_invalid');
   }
   if (request.manifest_seal !== sealed.seal) {
     return halted(sealed.seal, manifest.root_run_id, [], 'manifest_seal_mismatch');
+  }
+  if (receiptDir !== null
+      && Array.isArray(manifest.edges)
+      && manifest.edges.every((edge) => isPlainObject(edge))) {
+    intentEdges = intentEdgesFromManifest(manifest);
   }
   const preflightError = validatePreflight(request.preflight, sealed.seal, manifest);
   if (preflightError) {
@@ -549,6 +681,11 @@ function executeMergeIntent(request) {
   }
 
   const receipts = [];
+  if (writeProgress) {
+    progressSeal = sealed.seal;
+    progressRun = manifest.root_run_id;
+    writeProgress([]);
+  }
   for (const edge of manifest.edges) {
     for (const side of ['source', 'target']) {
       if (!validateWorktreeBinding(manifest.repo, edge[`${side}_worktree`])) {
@@ -632,6 +769,25 @@ function executeMergeIntent(request) {
         'untracked_overlap_not_exactly_restorable', edge.sequence,
       );
     }
+    // Content gate (2026-09-13): what the source ADDS relative to the target must carry no
+    // symlink, gitlink, or force-added ignored path. The scope gates upstream check WHERE a
+    // change lands, never its mode — a symlink named for an ignored directory is in scope
+    // and, once integrated, replaces the real directory (308-db 2026-09-07, P6D 2026-08-21).
+    // dispatch-hetero runs the same script on every round; this is the last line, for
+    // sources that did not come through that rail. rc 3 (could not run) halts too.
+    // Ignore rules are the TARGET worktree's: the question is whether the path would be
+    // ignored where it lands, and manifest.repo may be a different checkout from the
+    // edge's target (review finding, 2026-09-13).
+    const content = checkHandsContent(
+      edge.target_worktree, targetValidation.expected_sha, sourceValidation.expected_sha,
+    );
+    if (!content.ok) {
+      return halted(
+        sealed.seal, manifest.root_run_id, receipts,
+        content.rc === 1 ? 'source_unsafe_content' : 'source_content_unverified',
+        edge.sequence,
+      );
+    }
     if (edge.mode === 'ff-only'
         && !isAncestor(manifest.repo, targetValidation.expected_sha, sourceValidation.expected_sha)) {
       return halted(
@@ -687,6 +843,13 @@ function executeMergeIntent(request) {
         before_sha: beforeSha,
         after_sha: resolveRef(edge.target_worktree, edge.target_ref),
         merge_commit: null,
+        ...integrationLedgerFields(
+          manifest.root_run_id,
+          edge,
+          sourceValidation,
+          resolveRef(edge.target_worktree, edge.target_ref),
+          null,
+        ),
         conflicts,
         error: String(merge.stderr || merge.error || merge.signal || '').trim() || null,
         preservation: {
@@ -719,6 +882,13 @@ function executeMergeIntent(request) {
         before_sha: beforeSha,
         after_sha: resolveRef(edge.target_worktree, edge.target_ref),
         merge_commit: null,
+        ...integrationLedgerFields(
+          manifest.root_run_id,
+          edge,
+          sourceValidation,
+          resolveRef(edge.target_worktree, edge.target_ref),
+          null,
+        ),
         conflicts,
         error: 'preservation restore failed',
         preservation: {
@@ -758,6 +928,9 @@ function executeMergeIntent(request) {
       before_sha: beforeSha,
       after_sha: afterSha,
       merge_commit: mergeCommit,
+      ...integrationLedgerFields(
+        manifest.root_run_id, edge, sourceValidation, afterSha, mergeCommit,
+      ),
       conflicts,
       error: null,
       preservation: {
@@ -777,8 +950,12 @@ function executeMergeIntent(request) {
           : 'merge_result_verification_failed');
       return halted(sealed.seal, manifest.root_run_id, receipts, reason, edge.sequence);
     }
+    if (writeProgress) {
+      writeProgress(receipts);
+      maybeCrashAfterEdge(edge.sequence);
+    }
   }
-  return sealReceipt({
+  const done = sealReceipt({
     schema_version: SCHEMA_VERSION,
     artifact_type: ARTIFACT_TYPE,
     manifest_seal: request.manifest_seal,
@@ -788,24 +965,106 @@ function executeMergeIntent(request) {
     halt_edge: null,
     edges: receipts,
   });
+  if (durableSink) durableSink(done);
+  return done;
+  } finally {
+    durableSink = null;
+    writeProgress = null;
+  }
+}
+
+function classifyReceiptEdge(edge, recorded, done) {
+  let actual = null;
+  try {
+    actual = resolveRef(edge.target_worktree, edge.target_ref);
+  } catch (_error) {
+    actual = null;
+  }
+  if (!actual) return 'uncertain';
+  if (recorded && recorded.status === 'executed'
+      && (actual === recorded.after_sha
+        || isAncestor(edge.target_worktree, recorded.after_sha, actual))) {
+    return 'merged';
+  }
+  if (recorded && recorded.status === 'halted'
+      && (actual === recorded.before_sha || actual === edge.target_sha)) {
+    return 'not_merged';
+  }
+  if (!recorded) {
+    const producer = edge.target_from_edge == null ? null : done.get(edge.target_from_edge);
+    if (producer && producer.status !== 'executed') return 'uncertain';
+    const expected = producer && producer.status === 'executed'
+      ? producer.after_sha
+      : edge.target_sha;
+    if (actual === expected) return 'not_merged';
+  }
+  return 'uncertain';
+}
+
+function inspectMergeReceipt(file) {
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
+  } catch (error) {
+    return { code: 2, error: `cannot read merge receipt: ${error.message}` };
+  }
+  if (!verifyMergeExecutionReceipt(receipt)
+      || !['in_progress', 'completed', 'halted'].includes(receipt.state)
+      || !Array.isArray(receipt.intent_edges)) {
+    return { code: 2, error: 'merge receipt is not an execution receipt' };
+  }
+  const done = new Map();
+  for (const edge of receipt.edges) {
+    if (isPlainObject(edge)) done.set(edge.sequence, edge);
+  }
+  const lines = receipt.intent_edges.map((edge) => {
+    const verdict = classifyReceiptEdge(edge, done.get(edge.sequence), done);
+    return `edge ${edge.sequence} ${verdict}`;
+  });
+  return { code: 0, text: `${lines.join('\n')}\n` };
 }
 
 function runMergeCli(args, io = {}) {
   const stdout = io.stdout || process.stdout;
   const stderr = io.stderr || process.stderr;
+  const usage = 'Usage: autopilot merge execute --request <file> [--json] [--receipt-dir <dir>]\n'
+    + '       autopilot merge execute --inspect-receipt <file>\n';
   if (args[0] !== 'execute') {
-    stderr.write('Usage: autopilot merge execute --request <file> [--json]\n');
+    stderr.write(usage);
     return 2;
   }
   let requestFile = null;
+  let receiptDir = null;
+  let inspectFile = null;
+  let sawReceiptDir = false;
   for (let index = 1; index < args.length; index += 1) {
     if (args[index] === '--request' && args[index + 1]) {
       requestFile = args[index + 1];
+      index += 1;
+    } else if (args[index] === '--receipt-dir' && args[index + 1]) {
+      receiptDir = args[index + 1];
+      sawReceiptDir = true;
+      index += 1;
+    } else if (args[index] === '--inspect-receipt' && args[index + 1]) {
+      inspectFile = args[index + 1];
       index += 1;
     } else if (args[index] !== '--json') {
       stderr.write(`ERROR: unknown merge execute option: ${args[index]}\n`);
       return 2;
     }
+  }
+  if (inspectFile) {
+    if (requestFile || sawReceiptDir) {
+      stderr.write('ERROR: --inspect-receipt reads one receipt and takes no other options\n');
+      return 2;
+    }
+    const inspected = inspectMergeReceipt(inspectFile);
+    if (inspected.error) {
+      stderr.write(`ERROR: ${inspected.error}\n`);
+      return inspected.code;
+    }
+    stdout.write(inspected.text);
+    return 0;
   }
   if (!requestFile) {
     stderr.write('ERROR: merge execute requires --request <file>\n');
@@ -818,7 +1077,23 @@ function runMergeCli(args, io = {}) {
     stderr.write(`ERROR: cannot read merge execution request: ${error.message}\n`);
     return 2;
   }
-  const receipt = executeMergeIntent(request);
+  if (sawReceiptDir) {
+    if (!isPlainObject(request)) {
+      stderr.write('ERROR: merge execution request must be a JSON object\n');
+      return 2;
+    }
+    request.receipt_dir = receiptDir;
+  }
+  let receipt;
+  try {
+    receipt = executeMergeIntent(request);
+  } catch (error) {
+    if (error && error.code === 'RECEIPT_DIR') {
+      stderr.write(`ERROR: ${error.message}\n`);
+      return 1;
+    }
+    throw error;
+  }
   stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
   return receipt.status === 'complete' ? 0 : 1;
 }

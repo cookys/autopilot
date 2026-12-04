@@ -1,15 +1,9 @@
 ---
 name: onboard
 description: >
-  Scaffold a consuming project's autopilot config (`.claude/*-config.md` DI) from its detected reality —
-  the bridge from "fresh repo" to "autopilot-calibrated repo". Use when: "onboard this repo to autopilot",
-  "set up the .claude config", "scaffold autopilot for this project", "calibrate autopilot to this codebase",
-  "把這個專案接上 autopilot", "建立 .claude 設定", "幫這個 repo 接 autopilot". Detects package manager /
-  commands / coverage thresholds / doc convention / workspace layout, scaffolds the config set with
-  autopilot-only (ecosystem-standalone) chains, then enriches the judgment-heavy configs (skill-routing,
-  doc-drift domains, security surfaces) by reading the repo. Not for: bootstrapping project-tracking docs
-  from a plan (→ project-lifecycle), authoring a plan (→ references/plan-template.md), or running quality
-  gates (→ quality-pipeline).
+  Detect repo reality and scaffold `.claude/*-config.md` DI configs with standalone autopilot chains.
+  Use when: "onboard this repo to autopilot", "建立 .claude 設定", "set up the .claude config".
+  Not for: project tracking (→ project-lifecycle), plans (→ plan-template), quality gates (→ quality-pipeline).
 ---
 
 # Onboard — calibrate autopilot to a consuming project
@@ -29,7 +23,7 @@ domains, name security surfaces). The golden reference output is the hand-built 
 | Script | Role |
 |--------|------|
 | [`scripts/project-detect.js`](../../scripts/project-detect.js) | **Detect** (pure read → JSON): package manager, commands (+`lint_is_noop`), per-package coverage thresholds, doc convention (`doc/` vs `docs/`), workspace/packages, `default_branch`, protected-path candidates, project paths, installed plugins. Run it FIRST; it owns every mechanical fact. |
-| [`scripts/scaffold-config.js`](../../scripts/scaffold-config.js) | **Scaffold** (mechanical write): copies+fills the 9-file config set into `<target>/.claude/`, fills detected values, writes autopilot-only chains when `superpowers=false`, and updates `.gitignore` to exclude runtime state while KEEPING `*-config.md` tracked. Idempotent; `--force` to clobber a hand-edit; `--dry-run` to preview. |
+| [`scripts/scaffold-config.js`](../../scripts/scaffold-config.js) | **Scaffold** (mechanical write): copies+fills the config set into `<target>/.claude/` (including `backlog-config.md`), fills detected values, writes autopilot-only chains when `superpowers=false`, merge-safely pins `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` into `.claude/settings.json` (task tools are gated off on 5-era models since CC 2.1.233 — without the pin every dev-flow forcing function silently no-ops; an explicit existing value is respected), and updates `.gitignore` to exclude runtime state while KEEPING `*-config.md` tracked. Idempotent; `--force` to clobber a hand-edit; `--dry-run` to preview. |
 
 ## Workflow
 
@@ -87,8 +81,24 @@ credential home instead of scattering shell exports: run `load-endpoints-env.sh 
 a mode-600 `~/.autopilot/endpoints.env` stub, fill in `AUTOPILOT_ENDPOINT_<NAME>_{URL,TOKEN}`, then
 set `reviewer_endpoint` / `implementer_endpoint` in `.claude/review-loop-config.md` so `/l5`/`/l6`
 pick it up declaratively. Prefer a subscription/coding-plan token over a metered API key; OAuth-login
-runners (codex/agy/grok/qoderclicn) need no token. Full guide: `docs/installation.md` §
+runners (codex/agy/grok) need no token. Full guide: `docs/guide/installation.md` §
 "Heterogeneous engine credentials".
+
+### 5.6 Qualification defaults — ask ONCE (only if a hetero role was enabled in 5.5)
+Skip entirely if no hetero role is configured. Otherwise ask the user exactly once, per role:
+
+> Autopilot ships the officially-administered scorecards for this role as defaults. Adopt them, or
+> self-qualify in this environment?
+
+Show them the evidence first — `node scripts/adopt-qualification-defaults.js list --role <role>`
+prints each administration WITH the environment it was measured in (runner CLI version, harness
+commit, corpus, prompt-config hash, effort, date). Official environment ≠ theirs; that block is the
+decision, not decoration.
+- **Adopt** → `node scripts/adopt-qualification-defaults.js adopt --role <role>` (or `--seat
+  <engine>:<runner>`). Copies the rows into their stores as ordinary, strike-able rows.
+- **Self-qualify** → the existing `engine-qualify` flow; it overrides a default on the same seat
+  identity, and adoption refuses to shadow a local row.
+Contract, ADR-0001 posture, and strike interplay: [`references/qualification-defaults.md`](../../references/qualification-defaults.md).
 
 ### 6. Verify
 - `ls <target>/.claude/` shows the 9 configs; `<target>/.gitignore` excludes runtime state but NOT

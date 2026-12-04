@@ -1,0 +1,197 @@
+'use strict';
+// M0 Stop aggregator (plan pm:knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M0).
+// The e2e cases enter through the REAL registration: the Stop command in hooks/hooks.json, run as a shell command
+// with the Stop payload on stdin, in a sandbox (HOME, live dir, audit, config are all temp). Verdicts are read back
+// from stdout, the counter state file and the audit rows. Every check has a negative control: the same scenario run
+// against a deliberately broken copy of the aggregator must FAIL the assertion.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const REPO = path.resolve(__dirname, '..');
+const HOOKS = __dirname;
+const LIB_SRC = fs.readFileSync(path.join(HOOKS, 'stop-aggregator-lib.js'), 'utf8');
+const BIN_SRC = fs.readFileSync(path.join(HOOKS, 'stop-aggregator.js'), 'utf8');
+const { MEMBERS } = require('./stop-aggregator-lib.js');
+
+const SB = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-agg-'));
+process.on('exit', () => fs.rmSync(SB, { recursive: true, force: true }));
+
+const LIVE = path.join(SB, 'live'); fs.mkdirSync(LIVE, { mode: 0o700 });
+const AUDIT = path.join(SB, 'audit.jsonl');
+const PATROL = path.join(SB, 'patrol.jsonl');
+const CONFIG = path.join(SB, 'config.json');
+const VERIFIER = path.join(SB, 'verifier.sh');
+fs.writeFileSync(VERIFIER, '#!/bin/sh\necho \'{"violations":[{"constraint":"c","rule":"r","evidence":"e"}]}\'\nexit 1\n', { mode: 0o755 });
+// per-turn-gate is the member that keeps blocking on every Stop (max_blocks 10 > the aggregator cap), so it exposes the aggregator cap itself.
+const CONFIG_TURN = { hooks: { 'per-turn-gate': true }, per_turn_gate: { verifier: VERIFIER, max_blocks: 10 } };
+
+const PM = path.join(SB, 'pm');
+fs.mkdirSync(path.join(PM, '.git'), { recursive: true });
+fs.writeFileSync(path.join(PM, '.git', 'HEAD'), 'ref: x\n');
+fs.mkdirSync(path.join(PM, '.claude'));
+fs.writeFileSync(path.join(PM, '.claude', 'console.json'), JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
+
+const line = (t) => `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: t }] } })}\n`;
+const transcript = (name, text) => { const p = path.join(SB, `${name}.jsonl`); fs.writeFileSync(p, line(text)); return p; };
+const QUOTE = '操作員說已對調好了';                       // unsourced operator quote -> operator-quote-source-guard (safety)
+const QUOTE_OK = '操作員說已對調好了（來源 01M8KB7G0MMC0XTT4RHY2TM69Y）'; // sourced with a message id -> passes
+const SIMPLIFIED = '这个设置现在应该已经可以使用了，请你确认一下这个结果是否正确，谢谢。'; // simplified reply -> owner-question-guard language check
+const CLEAN = '已完成，沒有需要操作員決定的事。';
+
+let seq = 0;
+const sid = (tag) => `agg-${tag}-${process.pid}-${++seq}`;
+
+function envFor(extra = {}) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(FLEET|AUTOPILOT_|CLAUDE_CODE_SESSION)/.test(k)) delete env[k];
+  return {
+    ...env, HOME: SB, XDG_STATE_HOME: path.join(SB, 'xdg'), AUTOPILOT_LIVE_DIR: LIVE, AUTOPILOT_STOP_AUDIT: AUDIT,
+    AUTOPILOT_PATROL_NOTICES: PATROL, AUTOPILOT_CONFIG_FILE: CONFIG, AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_REPLY_LANGUAGE: 'off',
+    AUTOPILOT_SESSION_MODE_DIR: path.join(SB, 'modes'), FLEET_BIN: '/bin/false', PM_HOST_DENY_FILE: path.join(SB, 'none'), ...extra,
+  };
+}
+
+// The registered command, exactly as hooks.json writes it.
+function registeredCommand() {
+  const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
+  const cmds = stop.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => /stop-aggregator\.js/.test(c));
+  assert.equal(cmds.length, 1, 'exactly one aggregator registration in the Stop event');
+  return cmds[0].replace('${CLAUDE_PLUGIN_ROOT}', REPO);
+}
+
+// A deliberately broken copy of the aggregator, runnable by the same registration command.
+function mutant(name, from, to) {
+  assert.ok(LIB_SRC.includes(from), `mutation anchor present for ${name}`);
+  const dir = path.join(SB, `mut-${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const lib = LIB_SRC.replace(from, to)
+    .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
+    .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
+    .replace("const dir = opts.dir || __dirname;", `const dir = opts.dir || ${JSON.stringify(HOOKS)};`);
+  fs.writeFileSync(path.join(dir, 'stop-aggregator-lib.js'), lib);
+  fs.writeFileSync(path.join(dir, 'stop-aggregator.js'), BIN_SRC);
+  return `node ${path.join(dir, 'stop-aggregator.js')} ${MEMBERS.join(' ')}`;
+}
+
+function stop(command, payload, env) {
+  const r = spawnSync('sh', ['-c', command], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: SB, timeout: 90000 });
+  assert.equal(r.status, 0, `aggregator exit 0 (stderr: ${r.stderr})`);
+  const out = r.stdout.trim();
+  return { out, json: out ? JSON.parse(out) : null, stderr: r.stderr };
+}
+const readRows = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const rowsOf = (session) => readRows(AUDIT).filter((r) => r.session === session);
+const counter = (session) => JSON.parse(fs.readFileSync(path.join(LIVE, 'stop-aggregator', `${session}.json`), 'utf8')).blocks;
+const payloadOf = (session, tp, active, cwd = PM) => ({ hook_event_name: 'Stop', session_id: session, transcript_path: tp, cwd, stop_hook_active: active });
+
+test('registration: hooks.json routes the blocking Stop hooks through ONE aggregator, none directly', () => {
+  const cmd = registeredCommand();
+  assert.equal(cmd.split(' ').slice(2).join(' '), MEMBERS.join(' '));
+  const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
+  const direct = stop.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => MEMBERS.some((m) => new RegExp(`/${m}\\.js`).test(c)));
+  assert.deepEqual(direct.filter((c) => !/stop-aggregator\.js/.test(c)), [], 'no member is registered a second way');
+});
+
+// ---- scenario functions: each returns true when the observed behaviour is the specified one ----
+
+function scenarioBlockOnce(cmd) { // E1 positive: a hit blocks, charged once, audited
+  const s = sid('e1'); const tp = transcript(s, QUOTE);
+  const r = stop(cmd, payloadOf(s, tp, false), envFor());
+  return r.json && r.json.decision === 'block' && /operator-quote-source-guard/.test(r.json.reason)
+    && counter(s) === 1 && rowsOf(s).some((x) => x.gate === 'operator-quote-source-guard' && x.verdict === 'block' && x.counter === 1);
+}
+function scenarioCleanAllow(cmd) { // E2 correct release: nothing hit -> no output, nothing charged, one allow row
+  const s = sid('e2'); const tp = transcript(s, QUOTE_OK);
+  const r = stop(cmd, payloadOf(s, tp, false), envFor());
+  return r.out === '' && counter(s) === 0 && rowsOf(s).length === 1 && rowsOf(s)[0].verdict === 'allow';
+}
+function scenarioTwoHitsOneCharge(cmd) { // E3: two hooks hit the same Stop -> one merged block, charged once, safety first
+  const s = sid('e3'); const tp = transcript(s, QUOTE + SIMPLIFIED);
+  const r = stop(cmd, payloadOf(s, tp, false), envFor({ AUTOPILOT_REPLY_LANGUAGE: 'zh-Hant' }));
+  const reason = r.json && r.json.reason;
+  const rows = rowsOf(s).filter((x) => x.verdict === 'block');
+  return Boolean(r.json && r.json.decision === 'block' && /operator-quote-source-guard/.test(reason) && /owner-question-guard/.test(reason)
+    && reason.indexOf('operator-quote-source-guard') < reason.indexOf('owner-question-guard')
+    && counter(s) === 1 && rows.length === 2 && rows.every((x) => x.counter === 1 && x.hits_in_stop === 2));
+}
+function scenarioThirdReleases(cmd) { // E4: block, block, then release on the 3rd Stop of the same input
+  const s = sid('e4'); const tp = transcript(s, CLEAN);
+  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
+  const a = stop(cmd, payloadOf(s, tp, false), envFor());
+  const b = stop(cmd, payloadOf(s, tp, true), envFor());
+  const c = stop(cmd, payloadOf(s, tp, true), envFor());
+  const rel = rowsOf(s).filter((x) => x.verdict === 'release');
+  return Boolean(a.json && b.json && c.out === '' && counter(s) === 2 && rel.length === 1 && rel[0].gate === 'per-turn-gate' && /^cap\(2\)/.test(rel[0].reason));
+}
+function scenarioWakeupRecount(cmd) { // E5: operator offline, fleet wake-ups: each new input starts a fresh budget of 2
+  const s = sid('e5'); const tp = transcript(s, CLEAN);
+  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
+  const seqs = [false, true, true, false, true, true, false].map((active) => (stop(cmd, payloadOf(s, tp, active), envFor()).out ? 'B' : 'A'));
+  return seqs.join('') === 'BBABBAB' && counter(s) === 1;
+}
+function scenarioFirstStopActiveTrue(cmd) { // E6 boundary: no state yet but the payload says re-entry -> counts from 0, so it still blocks once
+  const s = sid('e6'); const tp = transcript(s, CLEAN);
+  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
+  const a = stop(cmd, payloadOf(s, tp, true), envFor());
+  return Boolean(a.json) && counter(s) === 1;
+}
+function scenarioFailOpen(cmd) { // C1: the aggregator itself breaks (live dir is a file) -> release + patrol notice, never a block
+  const s = sid('c1'); const tp = transcript(s, QUOTE);
+  const bad = path.join(SB, 'not-a-dir'); fs.writeFileSync(bad, 'x');
+  fs.rmSync(PATROL, { force: true });
+  const r = stop(cmd, payloadOf(s, tp, false), envFor({ AUTOPILOT_LIVE_DIR: bad }));
+  return r.out === '' && readRows(PATROL).some((x) => x.kind === 'fail_open' && x.gate === 'stop-aggregator' && /^aggregator_failed/.test(x.reason) && typeof x.ts === 'string' && Number.isFinite(Date.parse(x.ts)));
+}
+
+const real = () => registeredCommand();
+
+test('e2e positive block: one hit blocks, is charged once and audited', () => assert.ok(scenarioBlockOnce(real())));
+test('e2e correct release: no hit -> silent, counter 0, one allow row', () => assert.ok(scenarioCleanAllow(real())));
+test('e2e two hooks hit the same Stop -> ONE merged block, charged once, safety listed before consistency', () => assert.ok(scenarioTwoHitsOneCharge(real())));
+test('e2e the 3rd Stop of one input is released (cap 2), audited as release/cap', () => assert.ok(scenarioThirdReleases(real())));
+test('e2e operator offline: every fleet wake-up (new input) recounts from zero', () => assert.ok(scenarioWakeupRecount(real())));
+test('e2e boundary: first Stop seen with stop_hook_active=true still counts from 0', () => assert.ok(scenarioFirstStopActiveTrue(real())));
+test('e2e C1: aggregator failure releases and writes a patrol notice', () => assert.ok(scenarioFailOpen(real())));
+
+// ---- negative controls: the same scenario against a broken copy must be RED ----
+test('negative control: charging once per hook (not per block) is caught by the two-hits case', () => {
+  assert.ok(!scenarioTwoHitsOneCharge(mutant('perhit', 'const blocks = before + 1;', 'const blocks = before + hits.length;')));
+});
+test('negative control: no cap is caught by the 3rd-Stop case', () => {
+  assert.ok(!scenarioThirdReleases(mutant('nocap', 'if (before >= MAX_BLOCKS)', 'if (false)')));
+});
+test('negative control: never resetting on a new input is caught by the wake-up case', () => {
+  assert.ok(!scenarioWakeupRecount(mutant('noreset', 'const newTurn = !payload || payload.stop_hook_active !== true;', 'const newTurn = false;')));
+});
+test('negative control: class order ignored (reverse member order) is caught by the ordering assertion', () => {
+  assert.ok(!scenarioTwoHitsOneCharge(mutant('order', '(clsRank(a.stem) - clsRank(b.stem)) || (MEMBERS.indexOf(a.stem) - MEMBERS.indexOf(b.stem))', '(MEMBERS.indexOf(b.stem) - MEMBERS.indexOf(a.stem))')));
+});
+test('negative control: failing closed on an aggregator fault is caught by the C1 case', () => {
+  assert.ok(!scenarioFailOpen(mutant('closed', "notifyPatrol(env, 'stop-aggregator', `aggregator_failed: ${e && e.message ? e.message : String(e)}`);\n    return { stdout: '', exit: 0 };", "notifyPatrol(env, 'stop-aggregator', `aggregator_failed: ${e && e.message ? e.message : String(e)}`);\n    return { stdout: '{\"decision\":\"block\",\"reason\":\"x\"}\\n', exit: 0 };")));
+});
+test('negative control: auditing a capped release as a block is caught by the 3rd-Stop case', () => {
+  assert.ok(!scenarioThirdReleases(mutant('norelease', "verdict: d.verdict === 'block' ? 'block' : 'release'", "verdict: 'block'")));
+});
+
+// ---- member-failure handling (C1 at member level) through the same spawn path, with fake members ----
+test('a member that crashes or times out is released with a patrol notice; exit 2 counts as a block; others still decide', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const dir = path.join(SB, 'fake-members'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'native-msg-record.js'), 'process.exit(3)\n');
+  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), 'process.stderr.write("fix the thing");process.exit(2)\n');
+  fs.writeFileSync(path.join(dir, 'pm-intake-b.js'), 'process.stdout.write(JSON.stringify({decision:"block",reason:"intake missing"})+"\\n")\n');
+  const s = sid('mf'); fs.rmSync(PATROL, { force: true });
+  const env = envFor(); Object.assign(process.env, env);
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record', 'operator-quote-source-guard', 'pm-intake-b'] });
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.decision, 'block');
+  assert.match(j.reason, /1\. \[operator-quote-source-guard\] fix the thing/);
+  assert.match(j.reason, /2\. \[pm-intake-b\] intake missing/);
+  assert.ok(readRows(PATROL).some((x) => x.kind === 'fail_open' && x.gate === 'native-msg-record' && /^member_failed/.test(x.reason)));
+  assert.ok(rowsOf(s).some((x) => x.gate === 'native-msg-record' && x.verdict === 'release' && /member_error/.test(x.reason)));
+});

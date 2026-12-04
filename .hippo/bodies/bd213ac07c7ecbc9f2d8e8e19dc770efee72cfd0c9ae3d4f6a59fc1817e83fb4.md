@@ -1,0 +1,7 @@
+- **Since**: 2026-12-03
+- **Problem**: 檢視器與圓桌兩支模組的測試腳本，只清掉第一層的即時面板測試，子目錄裡的測試會跟著一起跑。
+- **Impact**: 兩支腳本混跑 live 套件：耗時變長、通過數失真，live 的紅燈會被算成 viewer 或 roundtable 的紅燈。
+- **Trigger**: ready
+- **Source**: autopilot lane 2026-12-03
+- **Pointer**: none
+- **Context**: 修法方向：改成遞迴刪除複製目錄裡的測試檔，並加一支子目錄測試檔的負向對照。live 自己的 run-tests.sh 刪 viewer 套件的寫法一併檢查。 清除目標是 mods/viewer 與 mods/roundtable 的 run-tests.sh 裡 mods/live/*.test.ts 那一段，漏掉 mods/live/pages/ 與 mods/live/wide/。

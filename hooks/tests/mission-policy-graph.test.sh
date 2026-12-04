@@ -14,6 +14,8 @@ const fs = require('fs');
 const path = require('path');
 const root = process.argv[2];
 const tmp = process.argv[3];
+// The fixtures below mimic THIS repo: work-record locations come from the live layout registry (docs/ at bootstrap, project/ from P1).
+const layout = require(path.join(root, 'scripts/lib/repo-layout.js'));
 const owner = require(path.join(root, 'src/engine/owner-kernel'));
 const missionPolicy = require(path.join(root, 'src/engine/mission-policy'));
 const graphApi = require(path.join(root, 'src/engine/mission-execution-graph'));
@@ -27,7 +29,7 @@ function policySection(overrides = {}) {
     schema_version: 1,
     enforcement_mode: 'enforce',
     max_campaigns: 8,
-    max_wall_seconds: 10000,
+    max_wall_seconds: 20000,
     max_tool_calls: 1000,
     max_engine_attempts: 100,
     max_external_wait_seconds: 500,
@@ -303,6 +305,38 @@ assert.throws(
   () => graphApi.freezeMissionExecutionGraph(escapedDispatchGraph, resolvedMission),
   /inside an allowed path prefix/,
 );
+// Campaign intake joins verification_commands with ' && ' into verify_cmd and admits only plain
+// argv segments; the graph check must use the same function so READY never precedes an intake reject.
+for (const bad of ['npm test | tee out', 'node -e "1"', "echo 'x'", 'a; b', 'cat $(x)']) {
+  const verifyShapeGraph = clone(graph);
+  verifyShapeGraph.nodes[0].verification_commands = [bad];
+  assert.equal(
+    campaignChecker.validBoundedVerifyCommand(verifyShapeGraph.nodes[0].verification_commands.join(' && ')),
+    false,
+  );
+  assert.throws(
+    () => graphApi.freezeMissionExecutionGraph(verifyShapeGraph, resolvedMission),
+    /verification_commands must be bounded space-delimited argv/,
+  );
+}
+const multiVerifyGraph = clone(graph);
+multiVerifyGraph.nodes[0].verification_commands = ['node --test hooks/x.test.js', 'bash hooks/tests/a.test.sh'];
+assert.equal(
+  campaignChecker.validBoundedVerifyCommand(multiVerifyGraph.nodes[0].verification_commands.join(' && ')),
+  true,
+);
+graphApi.freezeMissionExecutionGraph(multiVerifyGraph, resolvedMission);
+
+// Same command-count ceiling as campaign intake (shared constant).
+const tooManyVerifyGraph = clone(graph);
+tooManyVerifyGraph.nodes[0].verification_commands = Array.from(
+  { length: campaignChecker.MAX_VERIFICATION_COMMANDS + 1 },
+  (_, i) => `verify-${i}`,
+);
+assert.throws(
+  () => graphApi.freezeMissionExecutionGraph(tooManyVerifyGraph, resolvedMission),
+  /verification_commands must contain at most/,
+);
 
 let effects = 0;
 let incompletePolicyEffects = 0;
@@ -342,6 +376,13 @@ function projectionReject(mutate, pattern) {
   assert.throws(
     () => graphApi.freezeMissionExecutionGraph(candidate, resolvedMission),
     pattern,
+  );
+}
+function projectionAccept(mutate) {
+  const candidate = clone(graph);
+  mutate(candidate.nodes[0]);
+  assert.doesNotThrow(
+    () => graphApi.freezeMissionExecutionGraph(candidate, resolvedMission),
   );
 }
 projectionReject(
@@ -398,8 +439,36 @@ projectionReject(
   /0\.\.2/,
 );
 projectionReject(
-  (selected) => { selected.campaign.max_wall_seconds = 3601; },
-  /1\.\.3600/,
+  (selected) => { selected.campaign.max_wall_seconds = 7201; },
+  /1\.\.7200/,
+);
+// BL-0224: the graph ceiling equals the campaign contract schema ceiling (7200), so
+// an over-limit wall is rejected at graph time instead of burning a grant at intake.
+// RED at f5935a1b6: 7201 and 14400 were accepted by freezeMissionExecutionGraph.
+projectionReject(
+  (selected) => {
+    selected.reservation = { ...selected.reservation, wall_seconds: 14400 };
+    selected.campaign.max_wall_seconds = 14400;
+  },
+  /1\.\.7200/,
+);
+projectionAccept(
+  (selected) => {
+    selected.reservation = { ...selected.reservation, wall_seconds: 7200 };
+    selected.campaign.max_wall_seconds = 7200;
+  },
+);
+projectionAccept(
+  (selected) => {
+    selected.reservation = { ...selected.reservation, wall_seconds: 3600 };
+    selected.campaign.max_wall_seconds = 3600;
+  },
+);
+// The per-node reservation ceiling (the aggregate governance bound) still rejects
+// a campaign wall request above what was reserved, even though the schema max rose.
+projectionReject(
+  (selected) => { selected.campaign.max_wall_seconds = 7200; },
+  /campaign wall ceiling exceeds its reservation/,
 );
 projectionReject(
   (selected) => {
@@ -467,10 +536,12 @@ assert.throws(
 
 const governancePath = path.join(tmp, 'governance.json');
 const graphPath = path.join(tmp, 'graph.json');
-const sourceRoot = path.join(tmp, 'source-root');
-fs.mkdirSync(sourceRoot);
-const sourcesPath = path.join(sourceRoot, 'sources.json');
+// The sources fixture lives inside a repo root (repoPath/<manifest_plan_base> is the registry plan base): a manifest outside
+// the caller's repo is refused, so the fixture is placed, not the assertions changed.
 const repoPath = path.join(tmp, 'repo');
+const sourceRoot = path.join(repoPath, layout.path('manifest_plan_base'));
+fs.mkdirSync(sourceRoot, { recursive: true });
+const sourcesPath = path.join(sourceRoot, 'sources.json');
 fs.mkdirSync(path.join(repoPath, '.claude'), { recursive: true });
 fs.writeFileSync(governancePath, JSON.stringify(governance));
 fs.writeFileSync(
@@ -495,7 +566,7 @@ const sourceManifest = {
   })),
 };
 fs.writeFileSync(sourcesPath, JSON.stringify(sourceManifest));
-const derivedCoverage = graphChecker.loadSourceCoverageManifest(sourcesPath);
+const derivedCoverage = graphChecker.loadSourceCoverageManifest(sourcesPath, { repoRoot: repoPath });
 const checkerGraph = {
   schema_version: 1,
   artifact_type: 'mission_execution_graph',
@@ -505,24 +576,110 @@ const checkerGraph = {
   ],
 };
 fs.writeFileSync(graphPath, JSON.stringify(checkerGraph));
-const checked = graphChecker.inspect({
+const checked = graphChecker.inspect({ layoutRoot: repoPath,
   governance: governancePath,
   graph: graphPath,
   sources: sourcesPath,
 });
 assert.equal(checked.status, 'READY');
+assert.equal(checked.mirror_rule, null);
+// --mirror-roots: a node writing under a mirrored dir must own the mirror path too, refused
+// at graph-check time (free) instead of at the boundary after a paid round (BACKLOG 2026-09-12).
+const mirrorRootsPath = path.join(tmp, 'mirror-roots.json');
+fs.writeFileSync(mirrorRootsPath, JSON.stringify({ root: 'platforms/codex/plugin', dirs: ['src', 'scripts'] }));
+assert.throws(
+  () => graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath, mirrorRoots: mirrorRootsPath }),
+  /output_paths must enumerate every codex mirror: graph\.nodes\[0\]\(source-a\)\.campaign\.output_paths lacks the codex mirror of src\/output\.js \(platforms\/codex\/plugin\/src\/output\.js\)/,
+);
+const mirroredGraph = clone(checkerGraph);
+for (const { campaign: c } of mirroredGraph.nodes) {
+  c.output_paths = [...c.output_paths, ...c.output_paths.map((p) => `platforms/codex/plugin/${p}`)];
+  c.allowed_path_prefixes = [...c.allowed_path_prefixes, 'platforms/codex/plugin/'];
+  c.max_changed_files = Math.max(c.max_changed_files, c.output_paths.length);
+}
+fs.writeFileSync(graphPath, JSON.stringify(mirroredGraph));
+const mirrored = graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath, mirrorRoots: mirrorRootsPath });
+assert.equal(mirrored.status, 'READY');
+assert.deepEqual(mirrored.mirror_rule, { root: 'platforms/codex/plugin', dirs: ['src', 'scripts'], status: 'satisfied' });
+// a path outside every mirrored dir needs no mirror; a mirror path itself is never re-mirrored
+const unmirroredDirGraph = clone(mirroredGraph);
+unmirroredDirGraph.nodes[0].campaign.output_paths = ['docs/x.md'];
+unmirroredDirGraph.nodes[0].campaign.allowed_path_prefixes = ['docs/', 'src/'];
+fs.writeFileSync(graphPath, JSON.stringify(unmirroredDirGraph));
+assert.equal(graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath, mirrorRoots: mirrorRootsPath }).status, 'READY');
+// prefix-only membership (srcfoo/…) is not under src/
+const prefixTrapGraph = clone(mirroredGraph);
+prefixTrapGraph.nodes[0].campaign.output_paths = ['srcfoo/x.js'];
+prefixTrapGraph.nodes[0].campaign.allowed_path_prefixes = ['srcfoo/', 'src/'];
+fs.writeFileSync(graphPath, JSON.stringify(prefixTrapGraph));
+assert.equal(graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath, mirrorRoots: mirrorRootsPath }).status, 'READY');
+// malformed mirror roots refuse
+fs.writeFileSync(mirrorRootsPath, JSON.stringify({ root: '/abs', dirs: ['src'] }));
+assert.throws(() => graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath, mirrorRoots: mirrorRootsPath }), /mirror roots must be/);
+fs.writeFileSync(mirrorRootsPath, JSON.stringify({ root: 'platforms/codex/plugin', dirs: ['platforms/codex/plugin/src'] }));
+assert.throws(() => graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath, mirrorRoots: mirrorRootsPath }), /must not nest/);
+fs.writeFileSync(graphPath, JSON.stringify(checkerGraph));
+
+// --- spec_plan_unregistered: a node's campaign.spec.path under docs/plans/ must have a
+//     docs/projects/INDEX.md row with Version "active" (shares the lookup with
+//     scripts/check-plan-graduation.js's own plan_unregistered gate). ---
+const specRepo = path.join(tmp, 'spec-repo');
+const specPlansRel = layout.path('plans_dir');
+const specIndexRel = layout.path('projects_index');
+fs.mkdirSync(path.join(specRepo, specPlansRel), { recursive: true });
+fs.mkdirSync(path.dirname(path.join(specRepo, specIndexRel)), { recursive: true });
+fs.writeFileSync(path.join(specRepo, specPlansRel, '2026-01-01-widget.md'), '# Plan\n');
+const specGraph = clone(checkerGraph);
+specGraph.nodes[0].campaign.spec.path = `${specPlansRel}/2026-01-01-widget.md`;
+specGraph.nodes[0].campaign.allowed_path_prefixes = ['src/', specPlansRel];
+fs.writeFileSync(graphPath, JSON.stringify(specGraph));
+
+// No docs/projects/INDEX.md at all -> auto-allowed, READY.
+const specNoIndex = graphChecker.inspect({ layoutRoot: repoPath,
+  governance: governancePath, graph: graphPath, sources: sourcesPath, repoRoot: specRepo,
+});
+assert.equal(specNoIndex.status, 'READY');
+
+// INDEX.md exists, no row for the plan -> spec_plan_unregistered.
+fs.writeFileSync(path.join(specRepo, specIndexRel), [
+  '# Index', '',
+  '## 進行中 (In Progress)', '',
+  '| Date | Project | Version | Merge | Plan |',
+  '|------|---------|---------|-------|------|',
+  '',
+].join('\n'));
+assert.throws(
+  () => graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath, repoRoot: specRepo }),
+  /spec_plan_unregistered/,
+);
+
+// A row with Version "active" registers the plan -> READY again.
+fs.writeFileSync(path.join(specRepo, specIndexRel), [
+  '# Index', '',
+  '## 進行中 (In Progress)', '',
+  '| Date | Project | Version | Merge | Plan |',
+  '|------|---------|---------|-------|------|',
+  '| 2026-01-01 | [widget](../plans/2026-01-01-widget.md) | active | — | [plan](../plans/2026-01-01-widget.md) |',
+  '',
+].join('\n'));
+const specRegistered = graphChecker.inspect({ layoutRoot: repoPath,
+  governance: governancePath, graph: graphPath, sources: sourcesPath, repoRoot: specRepo,
+});
+assert.equal(specRegistered.status, 'READY');
+fs.writeFileSync(graphPath, JSON.stringify(checkerGraph));
+
 const omittedSourceGraph = clone(checkerGraph);
 omittedSourceGraph.nodes.pop();
 fs.writeFileSync(graphPath, JSON.stringify(omittedSourceGraph));
 assert.throws(
-  () => graphChecker.inspect({ governance: governancePath, graph: graphPath, sources: sourcesPath }),
+  () => graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath }),
   /coverage is not exact/,
 );
 const inventedGraph = clone(checkerGraph);
 inventedGraph.nodes[0].source_plan_ids = [`plan-${hash('invented')}`];
 fs.writeFileSync(graphPath, JSON.stringify(inventedGraph));
 assert.throws(
-  () => graphChecker.inspect({ governance: governancePath, graph: graphPath, sources: sourcesPath }),
+  () => graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath }),
   /coverage is not exact/,
 );
 const changedRubric = '## R1 Ready with changed semantics\n';
@@ -530,11 +687,11 @@ fs.writeFileSync(path.join(sourceRoot, sourceFiles[0].rubric), changedRubric);
 const changedRubricManifest = clone(sourceManifest);
 changedRubricManifest.sources[0].rubric_sha256 = hash(changedRubric);
 fs.writeFileSync(sourcesPath, JSON.stringify(changedRubricManifest));
-const changedRubricCoverage = graphChecker.loadSourceCoverageManifest(sourcesPath);
+const changedRubricCoverage = graphChecker.loadSourceCoverageManifest(sourcesPath, { repoRoot: repoPath });
 assert.notDeepEqual(changedRubricCoverage.rubricIds, derivedCoverage.rubricIds);
 fs.writeFileSync(graphPath, JSON.stringify(checkerGraph));
 assert.throws(
-  () => graphChecker.inspect({ governance: governancePath, graph: graphPath, sources: sourcesPath }),
+  () => graphChecker.inspect({ layoutRoot: repoPath, governance: governancePath, graph: graphPath, sources: sourcesPath }),
   /coverage is not exact/,
 );
 fs.writeFileSync(
@@ -544,11 +701,11 @@ fs.writeFileSync(
 const duplicateManifest = clone(sourceManifest);
 duplicateManifest.sources[0].rubric_sha256 = hash('## R1 Ready\n- R1: Duplicate\n');
 fs.writeFileSync(sourcesPath, JSON.stringify(duplicateManifest));
-assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath), /duplicate rubric IDs/);
+assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath, { repoRoot: repoPath }), /duplicate rubric IDs/);
 fs.writeFileSync(path.join(sourceRoot, sourceFiles[0].rubric), sourceFiles[0].rubricBytes);
 fs.writeFileSync(sourcesPath, JSON.stringify(sourceManifest));
 fs.appendFileSync(path.join(sourceRoot, sourceFiles[0].plan), 'drift\n');
-assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath), /content digest drifted/);
+assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath, { repoRoot: repoPath }), /content digest drifted/);
 fs.writeFileSync(path.join(sourceRoot, sourceFiles[0].plan), sourceFiles[0].planBytes);
 const outsideRubric = path.join(tmp, 'outside-rubric.md');
 fs.writeFileSync(outsideRubric, '## R9 Outside\n');
@@ -562,7 +719,7 @@ fs.writeFileSync(sourcesPath, JSON.stringify({
     rubric_sha256: hash('## R9 Outside\n'),
   }],
 }));
-assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath), /escapes the source manifest root/);
+assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath, { repoRoot: repoPath }), /escapes the source manifest root/);
 fs.symlinkSync(path.join(sourceRoot, sourceFiles[0].plan), path.join(sourceRoot, 'alias-plan.md'));
 fs.writeFileSync(sourcesPath, JSON.stringify({
   schema_version: 1,
@@ -575,7 +732,7 @@ fs.writeFileSync(sourcesPath, JSON.stringify({
     },
   ],
 }));
-assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath), /real targets must be unique/);
+assert.throws(() => graphChecker.loadSourceCoverageManifest(sourcesPath, { repoRoot: repoPath }), /real targets must be unique/);
 assert.equal(
   campaignChecker.projectMissionPolicy(repoPath).policy_digest,
   resolvedMission.policy_digest,
@@ -605,7 +762,7 @@ assert.equal(graphSchema.$defs.campaign.properties.max_changed_files.maximum, 40
 assert.equal(graphSchema.$defs.campaign.properties.baseline_churn.minimum, 1);
 assert.equal(graphSchema.$defs.campaign.properties.max_growth_ratio.maximum, 1.5);
 assert.equal(graphSchema.$defs.campaign.properties.max_extra_churn.maximum, 5000000);
-assert.equal(graphSchema.$defs.campaign.properties.max_wall_seconds.maximum, 3600);
+assert.equal(graphSchema.$defs.campaign.properties.max_wall_seconds.maximum, 7200);
 assert.equal(graphSchema.$defs.reservation.properties.engine_attempts.maximum, 3);
 const authoritySchema = JSON.parse(fs.readFileSync(
   path.join(root, 'schemas/task-authority-envelope.schema.json'),

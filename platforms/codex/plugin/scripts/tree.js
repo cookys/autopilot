@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Dormant since 2026-08-22 (board abort): no script or hook calls it; stale skill text tracked in BL-0283 still describes it. Kept, not retired: see docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md
 
 const fs = require('fs');
 const path = require('path');
@@ -90,7 +91,7 @@ function validateProjName(projName) {
 }
 
 const repoRoot = path.resolve(__dirname, '..');
-const defaultProjectsDir = path.join(repoRoot, 'docs/projects');
+const defaultProjectsDir = path.join(repoRoot, require('./lib/repo-layout.js').path('projects_dir'));
 const treeProjectsDir = process.env.TREE_PROJECTS_DIR || defaultProjectsDir;
 
 function getProjTreeDir(projName) {

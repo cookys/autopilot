@@ -1156,12 +1156,27 @@ for path in "${snapshot_paths[@]}"; do
       raced_reason="marker_identity_changed"
     fi
   fi
+  if [ -z "$raced_reason" ] \
+     && ! _wt_check_live_or_log_skip "reap-dispatch-worktrees.sh" "$path" "$branch" "live_process_cwd" "held_by_us"; then
+    item="$(worktree_object "$path" "$branch" "$tip" "live" "live_process_cwd")"
+    append_item owned_items "$item"
+    append_item live_items "$item"
+    remaining_owned_count=$((remaining_owned_count + 1))
+    [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
+    _WT_PROBE_FD=""
+    continue
+  fi
   if [ -z "$raced_reason" ]; then
     persist_branch_inventory "$path" "$branch" "$tip" "$marker_digest" \
       || raced_reason="inventory_persist_failed"
   fi
 
+  # Build output the repo declares (.autopilot/build-artifacts.json) goes first, whatever the merge
+  # status; best-effort, a failure here never blocks the removal.
+  [ -n "$raced_reason" ] \
+    || node "$(dirname "${BASH_SOURCE[0]}")/reap-build-artifacts.js" reap --worktree "$path" >/dev/null 2>&1 || true
   if [ -z "$raced_reason" ] && git_common worktree remove "$path" >/dev/null 2>&1; then
+    _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "dead_clean_exact" "held_by_us" "removed"
     reaped_item="$(worktree_object "$path" "$branch" "$tip" "reaped" "dead_clean_exact")"
     append_item reaped_items "$reaped_item"
     append_item inventory_record_items "$(printf \
@@ -1170,6 +1185,11 @@ for path in "${snapshot_paths[@]}"; do
       "$(json_escape "$_INVENTORY_RECORD_PATH")")"
   else
     [ -n "$raced_reason" ] || raced_reason="remove_failed"
+    if [ "$raced_reason" = "remove_failed" ]; then
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$raced_reason" "held_by_us" "failed"
+    else
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$raced_reason" "held_by_us" "skipped"
+    fi
     item="$(worktree_object "$path" "$branch" "$tip" "raced" "$raced_reason")"
     append_item owned_items "$item"
     append_item raced_items "$item"
@@ -1200,6 +1220,21 @@ printf ',"reaped":'; emit_array reaped_items
 printf ',"branch_inventory":'; emit_array reaped_items
 printf ',"branch_inventory_records":'; emit_array inventory_record_items
 printf ',"journal_branch_inventory":%s' "$_JOURNAL_BRANCH_INVENTORY"
+lease_gc_json='{"scanned":0,"dead":0,"skipped":[],"appended":0,"failed":0}'
+if [ "$command_name" = "reap" ]; then
+  # Same git-common-dir join as mission-terminal-reconcile / campaign CLI:
+  # host leases live at <common>/autopilot/implementation-campaign.jsonl, not
+  # $repo/.autopilot/run-ledger.jsonl (that path is not what dispatchers pass).
+  _lease_git="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  _lease_path="${_lease_git:+$_lease_git/autopilot/implementation-campaign.jsonl}"
+  if [ -n "$_lease_path" ] && [ -f "$_lease_path" ]; then
+    _lease_out="$(bash "$self_dir/run-ledger.sh" lease-gc --ledger "$_lease_path" --json 2>/dev/null || true)"
+    if printf '%s' "$_lease_out" | jq -e '.scanned != null and .dead != null and .appended != null and .failed != null and .skipped' >/dev/null 2>&1; then
+      lease_gc_json="$_lease_out"
+    fi
+  fi
+fi
+printf ',"lease_gc":%s' "$lease_gc_json"
 printf '}\n'
 
 exec {lifecycle_fd}>&-

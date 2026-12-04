@@ -101,7 +101,7 @@ const repo = path.join(temp, 'repo');
 fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 execFileSync('git', ['init', '-q', repo]);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'bridge@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'Mission Bridge Oracle']);
 fs.writeFileSync(path.join(repo, 'src', 'value.txt'), [
   '## Runtime control',
@@ -110,10 +110,13 @@ fs.writeFileSync(path.join(repo, 'src', 'value.txt'), [
   '',
 ].join('\n'));
 fs.writeFileSync(path.join(repo, '.claude', 'review-loop-config.md'), [
+  '- override: implementer | until 2099-01-01 | test fixture seat',
   '- implementer_engine: gpt-5.3-codex-spark',
   '- implementer_runner: codex',
-  '- reviewer_engine: gpt-5.5',
-  '- reviewer_runner: codex',
+  '- implementer_effort: high',
+  '- override: reviewer | until 2099-01-01 | test fixture seat',
+  '- reviewer_engine: claude-opus',
+  '- reviewer_runner: claude-native',
   '- reviewer_effort: xhigh',
 ].join('\n') + '\n');
 
@@ -491,7 +494,7 @@ fs.writeFileSync(stub, [
   'mkdir -p src',
   "printf '## Runtime control\\nimplemented\\n' > src/value.txt",
   'git add -A',
-  'git -c user.email=bridge@example.invalid -c user.name=Bridge commit -qm bridge',
+  'git -c user.email=<email> -c user.name=Bridge commit -qm bridge',
 ].join('\n') + '\n');
 fs.chmodSync(stub, 0o755);
 
@@ -521,7 +524,6 @@ const engineRow = {
   latency: { sample_wall_time_s: 0 },
   status: 'qualified',
   qualified_at: '2026-06-30',
-  expires: '2099-01-01',
 };
 const engineEvent = {
   schema_version: 1,
@@ -641,24 +643,34 @@ function dispatch(extraEnv = {}) {
   ], {
     cwd: repo,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      ENGINE_SCORECARD_DIR: scores,
-      ENGINE_CAPABILITY_DIR: caps,
-      AUTOPILOT_SESSION_MODE_DIR: markerDir,
-      // Managed admission runs ahead of the bridge and needs a live level to
-      // compare the sealed marker against; the session id decides which single
-      // marker file it resolves.
-      AUTOPILOT_LEVEL: 'l6',
-      CLAUDE_CODE_SESSION_ID: BRIDGE_SESSION_ID,
-      AUTOPILOT_DISPATCH_MANIFEST: '0',
-      DISPATCH_QUIET: '1',
-      AUTOPILOT_ROOT_RUN_ID: contract.mission_runtime.root_run_id,
-      AUTOPILOT_PARENT_RUN_ID: 'foreman-bridge',
-      AUTOPILOT_DISPATCH_DEPTH: '1',
-      TMPDIR: tmpDir,
-      ...extraEnv,
-    },
+    env: (() => {
+      // Host/canary shells often export AUTOPILOT_PARENT_SESSION_ID. Under that
+      // flag an inherited AUTOPILOT_SESSION_ID is read-only (session-mode.js),
+      // so no_session_id_* cases die at dev_flow_admission before the marker
+      // bridge under test. Scrub parent/child session leaks; keep explicit
+      // extraEnv overrides.
+      const env = {
+        ...process.env,
+        ENGINE_SCORECARD_DIR: scores,
+        ENGINE_CAPABILITY_DIR: caps,
+        AUTOPILOT_SESSION_MODE_DIR: markerDir,
+        // Managed admission runs ahead of the bridge and needs a live level to
+        // compare the sealed marker against; the session id decides which single
+        // marker file it resolves.
+        AUTOPILOT_LEVEL: 'l6',
+        CLAUDE_CODE_SESSION_ID: BRIDGE_SESSION_ID,
+        AUTOPILOT_DISPATCH_MANIFEST: '0',
+        DISPATCH_QUIET: '1',
+        AUTOPILOT_ROOT_RUN_ID: contract.mission_runtime.root_run_id,
+        AUTOPILOT_PARENT_RUN_ID: 'foreman-bridge',
+        AUTOPILOT_DISPATCH_DEPTH: '1',
+        TMPDIR: tmpDir,
+        ...extraEnv,
+      };
+      delete env.AUTOPILOT_PARENT_SESSION_ID;
+      delete env.AUTOPILOT_CHILD_SESSION_ID;
+      return env;
+    })(),
   });
   return {
     status: result.status,
@@ -670,11 +682,11 @@ function dispatch(extraEnv = {}) {
 
 const repoRootAbs = fs.realpathSync(repo);
 
-// Two gates guard this path and they do not see the same thing. Managed
-// admission runs first and resolves exactly one marker — <session id>.json —
-// while the bridge that runs after it scans every marker in the directory.
-// So a foreign stale marker is the bridge's alone to catch, and the negatives
-// below have to clear admission before the bridge is even reached.
+// Two gates guard this path. Managed admission resolves exactly one marker —
+// <session id>.json. The bridge that runs after it checks the CALLER'S OWN
+// marker too (session_id == CLAUDE_CODE_SESSION_ID) and, since BL-0009, skips
+// every other session's marker: a dead session's leftover must not fence this
+// dispatch. With no CLAUDE_CODE_SESSION_ID it still scans the whole directory.
 const BRIDGE_SESSION_ID = 'bridge-admission-sess';
 const validSessionMarker = () => ({
   level: 'l6',
@@ -693,19 +705,52 @@ const validSessionMarker = () => ({
   },
 });
 
-// Negatives under enforce first (before positive creates a durable branch).
-// Each must be precondition_failed with zero runner effects.
+// BL-0009: a FOREIGN session's marker (any of the shapes the bridge used to refuse) must not
+// fence this session's dispatch. Mutation check: with the session filter removed in
+// check_marker_campaign_admission_bridge the first case below goes red (bridge failed, 0 effects).
 function negative(name, marker) {
   clearMarkers();
   writeMarker(BRIDGE_SESSION_ID, validSessionMarker());
   writeMarker(name, marker);
   const result = dispatch();
+  const ok = result.status === 0
+    && result.effects === 1
+    && !/admission bridge failed/.test(result.stdout);
+  check(`foreign_${name}_does_not_block`, ok);
+}
+
+// The old behaviour is still what happens with no session id: scan everything. The session
+// id is withheld from CLAUDE_CODE_SESSION_ID only; AUTOPILOT_SESSION_ID lets admission find
+// the caller's marker. A foreign marker with no mission_routing must still stop the dispatch.
+function noSessionIdScansAll(name, marker) {
+  clearMarkers();
+  writeMarker(BRIDGE_SESSION_ID, validSessionMarker());
+  writeMarker(name, marker);
+  const result = dispatch({ CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: BRIDGE_SESSION_ID });
   const ok = result.status === 2
     && result.effects === 0
     && /precondition_failed/.test(result.stdout)
     && /marker-to-campaign admission bridge failed/.test(result.stdout);
-  check(`negative_${name}_zero_runner`, ok);
+  check(`no_session_id_${name}_still_blocks`, ok);
 }
+
+// An aborted /l5 session's marker with no mission_routing at all (the l5e fence).
+const abortedL5 = {
+  level: 'l5',
+  session_id: 'aborted-l5-session',
+  repo_root: repoRootAbs,
+  started_at: '2026-07-28T00:00:00.000Z',
+  expires_at: '2099-01-01T00:00:00.000Z',
+};
+negative('aborted_l5_no_routing', abortedL5);
+noSessionIdScansAll('aborted_l5_no_routing', abortedL5);
+
+// The caller's OWN marker without mission_routing still stops the dispatch (zero runner).
+clearMarkers();
+writeMarker(BRIDGE_SESSION_ID, { ...abortedL5, level: 'l6', session_id: BRIDGE_SESSION_ID });
+const ownNoRouting = dispatch();
+check('own_marker_no_routing_still_blocks_zero_runner',
+  ownNoRouting.status === 2 && ownNoRouting.effects === 0 && /dev_flow_admission|precondition_failed/.test(ownNoRouting.stdout));
 
 // Graph mismatch: marker graph A, campaign graph B.
 negative('graph_mismatch', {
@@ -830,23 +875,41 @@ const positive = dispatch();
 check('positive_l6_marker_reaches_runner_once',
   positive.status === 0 && positive.effects === 1);
 
+// mods P1W SCOPE: `bind-campaign-root` adds a top-level campaign_roots to the session's own marker (and the §2.9 init / stage writers add size /
+// stage / stage_set_at). Neither the session's own admission nor the bridge (own marker; every marker when no session id) may treat those additive fields as a
+// malformed marker: the second dispatch of a campaign (repair round, resume) runs against the bound marker.
+clearMarkers();
+writeMarker(BRIDGE_SESSION_ID, {
+  ...validSessionMarker(),
+  campaign_roots: ['mission-bound-1', 'mission-bound-2'],
+  size: 'M',
+  stage: 'implement',
+  stage_set_at: '2026-07-28T00:00:01.000Z',
+});
+const boundMarker = dispatch();
+check('bound_marker_with_campaign_roots_reaches_runner_once',
+  boundMarker.status === 0 && boundMarker.effects === 1);
+
 // Off/shadow compatibility: with no managed marker, a sealed non-strict
 // campaign remains dispatchable when authoritative policy is off.
 const offRepo = path.join(temp, 'off-repo');
 fs.mkdirSync(path.join(offRepo, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(offRepo, 'src'), { recursive: true });
 execFileSync('git', ['init', '-q', '-b', 'main', offRepo]);
-execFileSync('git', ['-C', offRepo, 'config', 'user.email', 'off@example.invalid']);
+execFileSync('git', ['-C', offRepo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', offRepo, 'config', 'user.name', 'Off Mode']);
 fs.writeFileSync(path.join(offRepo, 'src', 'value.txt'), 'base\n');
 const offGov = JSON.parse(JSON.stringify(projectGovernance));
 delete offGov.mission_convergence;
 writeJson(path.join(offRepo, '.claude', 'owner-kernel-governance.json'), offGov);
 fs.writeFileSync(path.join(offRepo, '.claude', 'review-loop-config.md'), [
+  '- override: implementer | until 2099-01-01 | test fixture seat',
   '- implementer_engine: gpt-5.3-codex-spark',
   '- implementer_runner: codex',
-  '- reviewer_engine: gpt-5.5',
-  '- reviewer_runner: codex',
+  '- implementer_effort: high',
+  '- override: reviewer | until 2099-01-01 | test fixture seat',
+  '- reviewer_engine: claude-opus',
+  '- reviewer_runner: claude-native',
   '- reviewer_effort: xhigh',
 ].join('\n') + '\n');
 execFileSync('git', ['-C', offRepo, 'add', '.']);
@@ -898,6 +961,7 @@ fs.mkdirSync(path.join(temp, 'off-tmp'), { recursive: true });
 resetRunner();
 const offNoMarker = spawnSync('bash', [
   path.join(root, 'scripts', 'dispatch-hetero.sh'),
+  '--no-verify-tip',
   '--branch', 'feat/off-compat',
   '--base', offBase,
   '--prompt-file', promptFile,
@@ -910,15 +974,20 @@ const offNoMarker = spawnSync('bash', [
 ], {
   cwd: offRepo,
   encoding: 'utf8',
-  env: {
-    ...process.env,
-    ENGINE_SCORECARD_DIR: scores,
-    ENGINE_CAPABILITY_DIR: caps,
-    AUTOPILOT_SESSION_MODE_DIR: path.join(temp, 'empty-session'),
-    AUTOPILOT_DISPATCH_MANIFEST: '0',
-    DISPATCH_QUIET: '1',
-    TMPDIR: path.join(temp, 'off-tmp'),
-  },
+  env: (() => {
+    const env = {
+      ...process.env,
+      ENGINE_SCORECARD_DIR: scores,
+      ENGINE_CAPABILITY_DIR: caps,
+      AUTOPILOT_SESSION_MODE_DIR: path.join(temp, 'empty-session'),
+      AUTOPILOT_DISPATCH_MANIFEST: '0',
+      DISPATCH_QUIET: '1',
+      TMPDIR: path.join(temp, 'off-tmp'),
+    };
+    delete env.AUTOPILOT_PARENT_SESSION_ID;
+    delete env.AUTOPILOT_CHILD_SESSION_ID;
+    return env;
+  })(),
 });
 check('off_mode_without_managed_marker_compatible',
   offNoMarker.status === 0 && runnerCount() === 1);
@@ -976,10 +1045,12 @@ assert_eq "$FAIL_COUNT" "0" "bridge oracle has zero failures (pass=$PASS_COUNT)"
 for key in \
   prepare_created mission_seal_is_v2 icc_id_is_v1_distinct intake_admitted_dual_identity \
   strict_projection_uses_icc_v1 engine_rejects_mission_v2_as_run_id terminal_binds_both_identities \
-  positive_l6_marker_reaches_runner_once \
-  negative_graph_mismatch_zero_runner negative_policy_mismatch_zero_runner \
-  negative_repo_mismatch_zero_runner negative_missing_admission_zero_runner \
-  negative_malformed_admission_zero_runner negative_legacy_l3_fallback_zero_runner \
+  positive_l6_marker_reaches_runner_once bound_marker_with_campaign_roots_reaches_runner_once \
+  foreign_graph_mismatch_does_not_block foreign_policy_mismatch_does_not_block \
+  foreign_repo_mismatch_does_not_block foreign_missing_admission_does_not_block \
+  foreign_malformed_admission_does_not_block foreign_legacy_l3_fallback_does_not_block \
+  foreign_aborted_l5_no_routing_does_not_block no_session_id_aborted_l5_no_routing_still_blocks \
+  own_marker_no_routing_still_blocks_zero_runner \
   negative_session_marker_mismatch_zero_runner \
   off_mode_without_managed_marker_compatible; do
   assert_contains "$OUT" "${key}	PASS" "oracle proves $key"

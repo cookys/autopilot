@@ -73,16 +73,37 @@ CLAUDE_HELP="$PROBE_TMP/claude-help.txt"
 "$OPENCODE_BIN" --help >"$OPENCODE_HELP" 2>&1
 "$CLAUDE_BIN" --help >"$CLAUDE_HELP" 2>&1
 
+# shellcheck source=lib/agy-model-alias.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/agy-model-alias.sh"
+# Resolve before any paid agy -p. A tier-encoded id must not be paired with --effort.
+AGY_MODEL="$(agy_resolve_model_alias gemini-flash-high "$AGY_BIN")" || {
+  printf 'error: %s\n' "$AGY_MODEL" >&2
+  exit 1
+}
+AGY_MODEL_DISPLAY="$(timeout 20 "$AGY_BIN" models 2>/dev/null | awk -F '\t' -v id="$AGY_MODEL" '$1 == id { print $2; exit }')"
+if [ -z "$AGY_MODEL_DISPLAY" ]; then
+  agy_ver="${AGY_MODEL#gemini-}"
+  agy_ver="${agy_ver%-flash-*}"
+  case "${AGY_MODEL##*-}" in
+    low) agy_tier="Low" ;;
+    medium) agy_tier="Medium" ;;
+    high) agy_tier="High" ;;
+    *) agy_tier="${AGY_MODEL##*-}" ;;
+  esac
+  AGY_MODEL_DISPLAY="Gemini ${agy_ver} Flash (${agy_tier})"
+fi
+
 # D2 is the only fresh paid behavior probe in this rerunnable driver. The exact
 # production agy transport passes the normalized model slug and no effort flag;
 # effort remains validated tuple metadata in the generated claim.
 AGY_JSON="$PROBE_TMP/agy-structured.json"
 AGY_STDERR="$PROBE_TMP/agy-structured.stderr"
 set +e
-timeout 120 "$AGY_BIN" -p 'Return exactly AGY_CAPABILITY_OK and do not use tools.' \
-  --model gemini-3.6-flash-high \
-  --dangerously-skip-permissions \
-  --output-format json \
+# Prompt travels on stdin as stream-json (BL-0298); --emit envelope prints the `result` object, the same
+# response+usage shape the old `--output-format json` envelope carried.
+timeout 120 node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/agy-stream-json.js" run \
+  --prefix 'Return exactly AGY_CAPABILITY_OK and do not use tools.' --emit envelope -- \
+  "$AGY_BIN" --model "$AGY_MODEL" --dangerously-skip-permissions \
   --print-timeout 90s >"$AGY_JSON" 2>"$AGY_STDERR"
 AGY_RC=$?
 set -e
@@ -106,13 +127,14 @@ CODEX_HELP_SHA="$(sha256sum "$CODEX_HELP" | cut -d' ' -f1)"
 GROK_HELP_SHA="$(sha256sum "$GROK_HELP" | cut -d' ' -f1)"
 OPENCODE_HELP_SHA="$(sha256sum "$OPENCODE_HELP" | cut -d' ' -f1)"
 CLAUDE_HELP_SHA="$(sha256sum "$CLAUDE_HELP" | cut -d' ' -f1)"
-ROSTER_SHA="$(sha256sum "$REPO/.claude/review-loop-config.md" | cut -d' ' -f1)"
+D4_ROSTER_SHA="$(sha256sum "$REPO/evidence/2026-10-16-strict-l5-policy-refresh/canonical-roster.json" | cut -d' ' -f1)"
 CLAUDE_HOOKS_SHA="$(sha256sum "$REPO/hooks/hooks.json" | cut -d' ' -f1)"
 
 export REPO AGY_BIN CODEX_BIN GROK_BIN OPENCODE_BIN CLAUDE_BIN
+export AGY_MODEL AGY_MODEL_DISPLAY
 export AGY_VERSION CODEX_VERSION GROK_VERSION OPENCODE_VERSION CLAUDE_VERSION
 export OBSERVED_AT AGY_HELP_SHA AGY_JSON_SHA CODEX_HELP_SHA GROK_HELP_SHA OPENCODE_HELP_SHA CLAUDE_HELP_SHA
-export ROSTER_SHA CLAUDE_HOOKS_SHA
+export D4_ROSTER_SHA CLAUDE_HOOKS_SHA
 
 INPUT="$PROBE_TMP/probe-input.json"
 node - "$INPUT" <<'NODE'
@@ -168,9 +190,10 @@ function claim(capabilityId, consumerId, targetIdentity, locator, documentSha, a
   };
 }
 
-const agyD2 = target('agy', 'Gemini 3.6 Flash (High)', 'telemetry', 'high', null, 'google', env.AGY_BIN, env.AGY_VERSION);
+const agyD2 = target('agy', env.AGY_MODEL_DISPLAY, 'telemetry', 'high', null, 'google', env.AGY_BIN, env.AGY_VERSION);
 const codexHook = target('codex', null, 'compaction_hook', null, null, 'openai', env.CODEX_BIN, env.CODEX_VERSION);
-const rosterLocator = 'repo:.claude/review-loop-config.md#review-roster';
+// D4 provider rows bind to the canonical strict /l5 roster; the D2 agy telemetry claims bind to the agy CLI help (AGY_HELP_SHA), never to this document.
+const d4RosterLocator = 'repo:evidence/2026-10-16-strict-l5-policy-refresh/canonical-roster.json#tuples';
 const claims = [];
 
 for (const [suffix, assertion] of [
@@ -180,9 +203,9 @@ for (const [suffix, assertion] of [
   claims.push(claim(
     `agy-structured-envelope-${suffix}`, 'D2', agyD2,
     `agy://cli-help/${env.AGY_VERSION}#output-format-json`, env.AGY_HELP_SHA, assertion,
-    [env.AGY_BIN, '-p', '<redacted>', '--model', 'gemini-3.6-flash-high', '--dangerously-skip-permissions', '--output-format', 'json', '--print-timeout', '90s'],
+    [env.AGY_BIN, '--model', env.AGY_MODEL, '--dangerously-skip-permissions', '--print-timeout', '90s', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print='],
     env.AGY_JSON_SHA, `structured-envelope-${suffix}`, env.OBSERVED_AT,
-    binding('gemini-3.6-flash-high', 'gemini-3.6-flash-high', 'high'),
+    binding(env.AGY_MODEL, env.AGY_MODEL, 'high'),
   ));
 }
 
@@ -202,43 +225,43 @@ for (const [suffix, assertion, behavior] of [
 }
 
 const providerRows = [
+  // The six strict /l5 canonical tuples (src/readiness/provider-bootstrap.js STRICT_L5_PROVIDER_POLICY,
+  // BL-0198). hooks/tests/strict-l5-policy-shipped-defaults.test.sh keeps their models equal to the shipped defaults.
   {
-    id: 'reviewer-cc-shim-minimax-m3-high-minimax',
-    identity: target('cc-shim', 'MiniMax-M3', 'reviewer', 'high', 'minimax', 'minimax', env.CLAUDE_BIN, env.CLAUDE_VERSION),
+    id: 'verification-author-cc-shim-glm-5-3-high',
+    identity: target('cc-shim', 'GLM-5.3', 'verification_author', 'high', 'glm', 'zhipu', env.CLAUDE_BIN, env.CLAUDE_VERSION),
+    helpSha: env.CLAUDE_HELP_SHA,
+    executionModel: 'GLM-5.3', effortArgument: 'high',
+  },
+  {
+    id: 'qc-cc-shim-glm-5-3-high',
+    identity: target('cc-shim', 'GLM-5.3', 'qc', 'high', 'glm', 'zhipu', env.CLAUDE_BIN, env.CLAUDE_VERSION),
+    helpSha: env.CLAUDE_HELP_SHA,
+    executionModel: 'GLM-5.3', effortArgument: 'high',
+  },
+  {
+    id: 'qc-codex-gpt-6-1-sol-max',
+    identity: target('codex', 'gpt-6.1-sol', 'qc', 'max', null, 'openai', env.CODEX_BIN, env.CODEX_VERSION),
+    helpSha: env.CODEX_HELP_SHA,
+    executionModel: 'gpt-6.1-sol', effortArgument: 'max',
+  },
+  {
+    id: 'implementer-grok-grok-4-7-high',
+    identity: target('grok', 'grok-4.7', 'implementer', 'high', null, 'xai', env.GROK_BIN, env.GROK_VERSION),
+    helpSha: env.GROK_HELP_SHA,
+    executionModel: 'grok-4.7', effortArgument: 'high',
+  },
+  {
+    id: 'qc-cc-shim-minimax-m3-high',
+    identity: target('cc-shim', 'MiniMax-M3', 'qc', 'high', 'minimax', 'minimax', env.CLAUDE_BIN, env.CLAUDE_VERSION),
     helpSha: env.CLAUDE_HELP_SHA,
     executionModel: 'MiniMax-M3', effortArgument: 'high',
   },
   {
-    id: 'implementer-grok-grok-4-5-high',
-    identity: target('grok', 'grok-4.5', 'implementer', 'high', null, 'xai', env.GROK_BIN, env.GROK_VERSION),
-    helpSha: env.GROK_HELP_SHA,
-    executionModel: 'grok-4.5', effortArgument: 'high',
-  },
-  {
-    id: 'verification-author-agy-gemini-3-5-flash-high',
-    identity: target('agy', 'Gemini 3.5 Flash (High)', 'verification_author', 'high', null, 'google', env.AGY_BIN, env.AGY_VERSION),
-    helpSha: env.AGY_HELP_SHA,
-    executionModel: 'gemini-3.5-flash-high', effortArgument: null,
-    normalizedModel: 'gemini-3.5-flash-high',
-  },
-  {
-    id: 'qc-codex-gpt-5-5-xhigh',
-    identity: target('codex', 'gpt-5.5', 'qc', 'xhigh', null, 'openai', env.CODEX_BIN, env.CODEX_VERSION),
-    helpSha: env.CODEX_HELP_SHA,
-    executionModel: 'gpt-5.5', effortArgument: 'xhigh',
-  },
-  {
-    id: 'qc-claude-native-opus-high',
-    identity: target('claude-native', 'claude-opus', 'qc', 'high', null, 'anthropic', env.CLAUDE_BIN, env.CLAUDE_VERSION),
+    id: 'reviewer-cc-shim-minimax-m3-high',
+    identity: target('cc-shim', 'MiniMax-M3', 'reviewer', 'high', 'minimax', 'minimax', env.CLAUDE_BIN, env.CLAUDE_VERSION),
     helpSha: env.CLAUDE_HELP_SHA,
-    executionModel: 'opus', effortArgument: 'high',
-  },
-  {
-    id: 'qc-agy-gemini-3-6-flash-high',
-    identity: target('agy', 'Gemini 3.6 Flash (High)', 'qc', 'high', null, 'google', env.AGY_BIN, env.AGY_VERSION),
-    helpSha: env.AGY_HELP_SHA,
-    executionModel: 'gemini-3.6-flash-high', effortArgument: null,
-    normalizedModel: 'gemini-3.6-flash-high',
+    executionModel: 'MiniMax-M3', effortArgument: 'high',
   },
 ];
 
@@ -247,7 +270,7 @@ for (const row of providerRows) {
   const normalizedModel = row.normalizedModel || row.identity.model;
   claims.push(claim(
     `provider-transport-${row.id}`, 'D4', row.identity,
-    rosterLocator, env.ROSTER_SHA, assertion,
+    d4RosterLocator, env.D4_ROSTER_SHA, assertion,
     [row.identity.binary_realpath, '--version', '--help', row.executionModel, row.effortArgument],
     row.helpSha, 'installed-transport-surface', env.OBSERVED_AT,
     binding(row.executionModel, normalizedModel, row.identity.effort, row.effortArgument),

@@ -1,20 +1,19 @@
 #!/usr/bin/env node
 'use strict';
 // qc-metric-emit — ADDITIVE emitter that appends one QC review event to the P2.1
-// measurement store (an append-only JSONL owned by llm-playground/qc-metrics/).
+// measurement store (an append-only JSONL owned by <qc-metrics repo>/).
 //
 // WHY (ROADMAP P2.1): the acceptance-delegation ladder (T0→T1→T2) can only promote a
 // task class when we MEASURE the QC panel's escape rate + endorsement rate. This helper
-// is the write-side seam so the depth-0 QC panel run and the publish hetero-review run
-// CAN record what they saw. It is STRICTLY ADDITIVE — it never gates, blocks, or alters
+// is the write-side seam for that measurement. It is STRICTLY ADDITIVE — it never gates, blocks, or alters
 // any existing review verdict. If no store is configured it is a non-breaking no-op — it
 // exits 0 (writing only a one-line diagnostic notice to stderr, never stdout), so wiring
 // it into a review flow can never break that flow.
 //
-// The AUTHORITATIVE validator + calculator live in llm-playground/qc-metrics/qc_metric.py.
+// The AUTHORITATIVE validator + calculator live in <qc-metrics repo>/qc_metric.py.
 // This emitter does a thin fail-closed schema check (enums + required fields) so a
 // malformed event never lands in the store, then appends one JSONL line. Schema:
-// llm-playground/qc-metrics/schema.md.
+// <qc-metrics repo>/schema.md.
 //
 // APPEND-ONLY, UNION-MERGE: the store is a log. A change reviewed across stages may be
 // re-emitted under the SAME change_id (e.g. depth0 panel, then publish hetero-review with
@@ -34,6 +33,7 @@
 //   Store resolution order: --store  >  $QC_METRIC_STORE  >  (no-op).
 //
 // EXIT: 0 = appended OR no-op (no store configured); 2 = usage / schema error.
+// Callers: scripts/ladder-run.sh only (run and audit), plus manual runs. scripts/qc-panel.js does not call it.
 
 const fs = require('fs');
 const path = require('path');

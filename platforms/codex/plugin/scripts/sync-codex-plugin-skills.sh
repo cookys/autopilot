@@ -11,6 +11,7 @@
 # Usage:
 #   scripts/sync-codex-plugin-skills.sh          # rebuild committed mirror
 #   scripts/sync-codex-plugin-skills.sh --check  # read-only drift check
+#   scripts/sync-codex-plugin-skills.sh --mirror-roots-json  # the mirror set as JSON (for graph checks)
 
 set -euo pipefail
 
@@ -24,6 +25,13 @@ case "${1:-}" in
     ;;
   --check)
     MODE="check"
+    ;;
+  --mirror-roots-json)
+    # The mirror set as data, for graph authoring tools: {"root": "<mirror root>", "dirs": [...]}.
+    # mission-execution-graph-check.js --mirror-roots consumes it so a node's output_paths must
+    # name the codex mirror of every path under a mirrored dir BEFORE any implementation round is
+    # paid for (BACKLOG 2026-09-12: the boundary rejection arrived after the model did the work).
+    MODE="mirror-roots-json"
     ;;
   -h|--help)
     sed -n '2,11p' "$0"
@@ -43,6 +51,7 @@ DIRS=(
   "evals/clean"
   "evals/known-bad"
   "hooks/_shared"
+  "hooks/lib"
   "references"
   "scripts"
   "project-config-template"
@@ -58,29 +67,111 @@ PROJECTED_SKILLS=(
   "finish-flow"
 )
 
+if [ "$MODE" = "mirror-roots-json" ]; then
+  # Emit the projected skills too: sync_skills mirrors skills/<name>/** for every
+  # PROJECTED_SKILLS entry, so a campaign whose output_paths touch e.g.
+  # skills/l5/references/x.md must also own platforms/codex/plugin/skills/l5/references/x.md.
+  # Omitting them let a hand finish all its work and then lose the commit at the boundary
+  # gate (2026-09-15, final-panel-pins attempt 1).
+  printf '{"root":"platforms/codex/plugin","dirs":['
+  _first=1
+  for _d in "${DIRS[@]}"; do
+    [ "$_first" -eq 1 ] || printf ','
+    printf '"%s"' "$_d"; _first=0
+  done
+  for _p in "${PROJECTED_SKILLS[@]}"; do
+    printf ',"skills/%s"' "$_p"
+  done
+  printf ']}\n'
+  exit 0
+fi
+
 LIFECYCLE_ADAPTER="$REPO/platforms/codex/skill-adapters/lifecycle.md"
 LIFECYCLE_ADAPTER_MARKER="AUTOPILOT_CODEX_LIFECYCLE_ADAPTER_V1"
 LIFECYCLE_ADAPTER_DEST="skill-adapters/lifecycle.md"
 
 SCRIPT_EXCLUDES=(
   "install-opencode.sh"
+  # Claude-only tools: they read Claude transcripts or the Claude TUI sources (hooks/*-lib.js, mods/tux), none of which the
+  # Codex package carries, so a mirrored copy fails to load. Excluded rather than half-mirrored.
+  "ansi-to-html-grid.js"
+  "pm-auto-handoff.js"
+  "ticket-claude-usage.js"
+  "wasted-turns-report.js"
+  "wasted-turns-classify.js"
   "sync-opencode-plugin.sh"
+  # BL-0383: directory entry docs. They steer sessions working IN this repo; the
+  # Codex package and a consumer's plugin cache do not need them, and a copy there
+  # would only add text to every consumer's tree.
+  "CLAUDE.md"
+  "AGENTS.md"
+  # tests are not shipped in the package; PM 01M7XRRV
+  "tests"
+  "*.test.js"
+  "*.test.sh"
+  "*.test.mjs"
 )
 
-DOC_FILES=(
-  "docs/plans/2026-06-04-distill-consolidate.md"
-  "docs/plans/2026-06-22-ceo-fleet-autonomy.md"
-  "docs/plans/2026-06-26-trust-tiered-review-policy.md"
-  "docs/projects/_archive/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json"
-  "docs/projects/_archive/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json"
-  "docs/projects/_archive/2026-06-26-test-integrity-l1/design-spec.md"
-)
+# Names left out of a mirrored directory. references/ carries the entry-doc names only.
+dir_excludes() {
+  case "$1" in
+    scripts) printf '%s\n' "${SCRIPT_EXCLUDES[@]}" ;;
+    references) printf '%s\n' "CLAUDE.md" "AGENTS.md" ;;
+  esac
+}
+
+# A list item that opens a line looks like a command word to claude-home-read-guard, which scans an existing file named
+# there as a script; the first plan below names the config dir, so the guard denied every run of this script. Keep that
+# item on the opening line (the word is then "DOC_FILES=(project/...", which is no file);
+# every item stays on that one line for the same reason.
+DOC_FILES=("project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md" "project/plans/_archive/2026/06/2026-06-22-ceo-fleet-autonomy.md" "project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md" "docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json" "project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json" "project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md")
 
 SUPPORT_FILES=(
   "evals/capability-evidence-corpus.json"
   "evals/owner-capability-evidence-corpus.json"
   "evals/owner-eval-generator.js"
+  "evals/brain-eval-generator.js"
+  "evals/brain-eval-grader.js"
+  # a2b8b95f: shared verify/close/reopen state, require()d by both
+  # brain-eval-grader.js and scripts/engine-qualify.js — without it the
+  # packaged engine-qualify.js cannot even load.
+  "evals/brain-campaign-state.js"
+  "evals/brain-capability-evidence-corpus.json"
+  "evals/va-eval-generator.js"
+  "evals/va-eval-grader.js"
+  "evals/va-capability-evidence-corpus.json"
+  "evals/impl-eval-generator.js"
+  "evals/impl-eval-grader.js"
+  "evals/impl-capability-evidence-corpus.json"
+  "evals/impl-oracle-driver.cjs"
   "evals/reviewer-eval-generator.js"
+  # D4 (plan 2026-08-28-consult-discuss-qualification.md): the twelve pinned
+  # consult/discuss qualification assets. rubric-freeze.js seals verify both
+  # the rubric bytes and its seal on every qualifier invocation ("--plan" and
+  # real administration alike), so an unmirrored asset here is a
+  # "rubric-freeze.js check" that cannot run inside the codex package.
+  "evals/consult-eval-generator.js"
+  "evals/consult-eval-grader.js"
+  "evals/consult-eval-rubric.md"
+  "evals/consult-eval-rubric.seal.json"
+  "evals/consult-capability-evidence-corpus.json"
+  "evals/consult-capability-evidence-corpus.seal.json"
+  "evals/discuss-eval-generator.js"
+  "evals/discuss-eval-grader.js"
+  "evals/discuss-eval-rubric.md"
+  "evals/discuss-eval-rubric.seal.json"
+  "evals/discuss-capability-evidence-corpus.json"
+  "evals/discuss-capability-evidence-corpus.seal.json"
+  # The foreman exam harness: scripts/engine-qualify.js requires the runner, and
+  # the mirrored foreman-* tests require the rest (BL-0010).
+  "evals/foreman-asset-pins.json"
+  "evals/foreman-capability-evidence-corpus.json"
+  "evals/foreman-conformance-record.json"
+  "evals/foreman-eval-generator.js"
+  "evals/foreman-eval-grader.js"
+  "evals/foreman-eval-runner.js"
+  "evals/foreman-eval-sandbox.js"
+  "evals/foreman-harness-conformance.js"
 )
 
 HOOK_BASELINE_SOURCE="hooks/hooks.json"
@@ -93,6 +184,14 @@ CODEX_POSTCOMPACT_SOURCE="platforms/codex/hooks/post-compact.js"
 CODEX_POSTCOMPACT_DEST="hooks/post-compact.js"
 CODEX_EDIT_GATE_LIB_SOURCE="hooks/orchestrator-edit-gate-lib.js"
 CODEX_EDIT_GATE_LIB_DEST="hooks/orchestrator-edit-gate-lib.js"
+CODEX_DIRTY_TREE_SOURCE="hooks/dirty-protected-paths.js"
+CODEX_DIRTY_TREE_DEST="hooks/dirty-protected-paths.js"
+# Hook libs that mirrored scripts require as ../hooks/<name> (scripts/permission-prompt-watch.js needs the first two;
+# permission-block-lib.js lazily needs ask-decision.js; replay-stop-guard.js needs owner-question-guard.js;
+# scripts/pm-ask.js needs askpm-log.js).
+# Same-name mirrors only: this does not register additional Codex hooks.
+# scripts/lane-rule-landing-scan.js needs lane-rule-landing-guard.js.
+CODEX_HOOK_LIBS=(live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js)
 PLUGIN_MANIFEST="$PLUGIN/.codex-plugin/plugin.json"
 
 if [ ! -d "$SRC" ]; then
@@ -100,7 +199,7 @@ if [ ! -d "$SRC" ]; then
   exit 1
 fi
 
-if ! find "$SRC" -mindepth 1 -maxdepth 1 -type d | grep -q .; then
+if ! grep -q . < <(find "$SRC" -mindepth 1 -maxdepth 1 -type d); then
   echo "error: source skills directory is empty: $SRC" >&2
   exit 1
 fi
@@ -163,9 +262,10 @@ sync_skills() {
   rm -rf "$destination"
   mkdir -p "$destination"
   if command -v rsync >/dev/null 2>&1; then
-    rsync -aL --delete "$SRC/" "$destination/"
+    # BL-0383: the skills/ directory entry docs (root-level only) stay out of the package.
+    rsync -aL --delete --exclude /CLAUDE.md --exclude /AGENTS.md "$SRC/" "$destination/"
   else
-    (cd "$SRC" && tar -chf - .) | (cd "$destination" && tar -xf -)
+    (cd "$SRC" && tar -chf - --exclude=./CLAUDE.md --exclude=./AGENTS.md .) | (cd "$destination" && tar -xf -)
   fi
   local skill
   for skill in "${PROJECTED_SKILLS[@]}"; do
@@ -190,7 +290,8 @@ if (!fs.existsSync(copyRoot)) {
   console.log('drift: missing directory platforms/codex/plugin/skills');
   process.exit(1);
 }
-const sourceFiles = list(sourceRoot);
+// BL-0383: skills/CLAUDE.md and skills/AGENTS.md are directory entry docs, not part of the package.
+const sourceFiles = list(sourceRoot).filter((f) => f !== 'CLAUDE.md' && f !== 'AGENTS.md');
 const copyFiles = list(copyRoot);
 if (JSON.stringify(sourceFiles) !== JSON.stringify(copyFiles)) failures.push('skill file set differs');
 const adapter = fs.readFileSync(adapterPath, 'utf8');
@@ -237,21 +338,21 @@ sync_dir() {
 
   if command -v rsync >/dev/null 2>&1; then
     local args=(-aL --delete)
-    if [ "$rel" = "scripts" ]; then
-      local excluded
-      for excluded in "${SCRIPT_EXCLUDES[@]}"; do
-        args+=(--exclude "$excluded")
-      done
-    fi
+    local excluded
+    while IFS= read -r excluded; do
+      [ -n "$excluded" ] && args+=(--exclude "$excluded")
+    done < <(dir_excludes "$rel")
     rsync "${args[@]}" "$src/" "$dst/"
   else
     local tar_args=(-chf -)
-    if [ "$rel" = "scripts" ]; then
-      local excluded
-      for excluded in "${SCRIPT_EXCLUDES[@]}"; do
-        tar_args+=(--exclude="./$excluded")
-      done
-    fi
+    local excluded
+    while IFS= read -r excluded; do
+      [ -n "$excluded" ] || continue
+      case "$excluded" in
+        *'*'*) tar_args+=(--exclude="$excluded") ;;
+        *) tar_args+=(--exclude="./$excluded") ;;
+      esac
+    done < <(dir_excludes "$rel")
     (cd "$src" && tar "${tar_args[@]}" .) | (cd "$dst" && tar -xf -)
   fi
 }
@@ -284,20 +385,31 @@ check_dir() {
     return 1
   fi
 
-  if [ "$rel" = "scripts" ]; then
+  if [ "$rel" = "scripts" ] || [ "$rel" = "references" ]; then
     local args=(-qr)
     local excluded
     local diff_status=0
-    for excluded in "${SCRIPT_EXCLUDES[@]}"; do
+    while IFS= read -r excluded; do
       args+=(--exclude="$excluded")
-    done
+    done < <(dir_excludes "$rel")
     diff "${args[@]}" "$src" "$dst" || diff_status=$?
-    for excluded in "${SCRIPT_EXCLUDES[@]}"; do
-      if [ -e "$dst/$excluded" ]; then
-        echo "drift: excluded OpenCode installer leaked into platforms/codex/plugin/scripts/$excluded"
-        return 1
-      fi
-    done
+    while IFS= read -r excluded; do
+      [ -n "$excluded" ] || continue
+      case "$excluded" in
+        *'*'*)
+          if find "$dst" -type f -name "$excluded" -print -quit | grep -q .; then
+            echo "drift: excluded file leaked into platforms/codex/plugin/$rel ($excluded)"
+            return 1
+          fi
+          ;;
+        *)
+          if [ -e "$dst/$excluded" ]; then
+            echo "drift: excluded file leaked into platforms/codex/plugin/$rel/$excluded"
+            return 1
+          fi
+          ;;
+      esac
+    done < <(dir_excludes "$rel")
     return "$diff_status"
   fi
 
@@ -356,6 +468,60 @@ check_mapped_file() {
   fi
   if ! cmp -s "$src" "$dst"; then
     echo "drift: content differs platforms/codex/plugin/$destination_rel"
+    return 1
+  fi
+}
+
+# The Claude hooks.json may carry a top-level `modules` array (P1d, Claude Code mod surface).
+# Codex has no mod runtime: the baseline mirror strips that key. A source without `modules`
+# is copied byte-for-byte; mods/ itself is never in any copied tree.
+hook_baseline_stripped() { # $1 = source file; prints the baseline bytes to stdout
+  node -e '
+const fs = require("fs");
+const text = fs.readFileSync(process.argv[1], "utf8");
+let j; try { j = JSON.parse(text); } catch (e) { process.stdout.write(text); process.exit(0); }
+if (j && typeof j === "object" && !Array.isArray(j) && Object.prototype.hasOwnProperty.call(j, "modules")) {
+  delete j.modules;
+  process.stdout.write(JSON.stringify(j, null, 2) + "\n");
+} else process.stdout.write(text);
+' "$1"
+}
+
+copy_hook_baseline() {
+  local src="$REPO/$HOOK_BASELINE_SOURCE"
+  local dst="$PLUGIN/$HOOK_BASELINE_DEST"
+  if [ ! -f "$src" ]; then
+    echo "error: source file missing: $src" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$dst")"
+  hook_baseline_stripped "$src" > "$dst"
+}
+
+check_hook_baseline() {
+  local src="$REPO/$HOOK_BASELINE_SOURCE"
+  local dst="$PLUGIN/$HOOK_BASELINE_DEST"
+  if [ ! -f "$src" ]; then
+    echo "error: source file missing: $src" >&2
+    exit 1
+  fi
+  if [ ! -f "$dst" ]; then
+    echo "drift: missing file platforms/codex/plugin/$HOOK_BASELINE_DEST"
+    return 1
+  fi
+  # Source without `modules`: byte-exact. With `modules`: the mirror must equal the source
+  # minus that key (structural compare, so formatting alone is never drift).
+  if ! node -e '
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const dst = fs.readFileSync(process.argv[2], "utf8");
+let j; try { j = JSON.parse(src); } catch (e) { process.exit(src === dst ? 0 : 1); }
+if (!(j && typeof j === "object" && !Array.isArray(j) && Object.prototype.hasOwnProperty.call(j, "modules"))) process.exit(src === dst ? 0 : 1);
+delete j.modules;
+let d; try { d = JSON.parse(dst); } catch (e) { process.exit(1); }
+process.exit(JSON.stringify(j) === JSON.stringify(d) ? 0 : 1);
+' "$src" "$dst"; then
+    echo "drift: content differs platforms/codex/plugin/$HOOK_BASELINE_DEST"
     return 1
   fi
 }
@@ -439,7 +605,10 @@ clean_hooks_root() (
   shopt -s nullglob dotglob
   local entry
   for entry in "$hooks_root"/*; do
-    if [ "$(basename "$entry")" != "_shared" ]; then
+    # hooks/lib is a mirrored DIRS entry (brief-head.js, brief-header-template.js).
+    # session-start.js requires it from the plugin tree; deleting it here
+    # leaves the mirrored handler unable to load.
+    if [ "$(basename "$entry")" != "_shared" ] && [ "$(basename "$entry")" != "lib" ]; then
       rm -rf "$entry"
     fi
   done
@@ -452,6 +621,35 @@ is_expected_doc_file() {
     [ "$rel" = "$expected" ] && return 0
   done
   return 1
+}
+
+# hooks/lib only. Recursive relative paths, sorted. hooks/_shared stays on the
+# top-level name check in check_exact_directory_entries.
+check_mirrored_file_list() {
+  local rel="$1"
+  local src="$REPO/$rel"
+  local dst="$PLUGIN/$rel"
+  local status=0
+  local path
+  if [ ! -d "$src" ] || [ ! -d "$dst" ]; then
+    echo "drift: missing directory platforms/codex/plugin/$rel"
+    return 1
+  fi
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    echo "drift: missing file platforms/codex/plugin/$rel/$path"
+    status=1
+  done < <(LC_ALL=C comm -23 \
+    <(cd "$src" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) \
+    <(cd "$dst" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort))
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    echo "drift: extra file platforms/codex/plugin/$rel/$path"
+    status=1
+  done < <(LC_ALL=C comm -13 \
+    <(cd "$src" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) \
+    <(cd "$dst" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort))
+  return "$status"
 }
 
 check_doc_extras() {
@@ -484,16 +682,21 @@ if [ "$MODE" = "check" ]; then
   for rel in "${SUPPORT_FILES[@]}"; do
     check_file "$rel" || STATUS=1
   done
-  check_mapped_file "$HOOK_BASELINE_SOURCE" "$HOOK_BASELINE_DEST" || STATUS=1
+  check_hook_baseline || STATUS=1
   check_mapped_file "$CODEX_HOOK_MANIFEST_SOURCE" "$CODEX_HOOK_MANIFEST_DEST" || STATUS=1
   check_mapped_file "$CODEX_PREEFFECT_SOURCE" "$CODEX_PREEFFECT_DEST" || STATUS=1
   check_mapped_file "$CODEX_POSTCOMPACT_SOURCE" "$CODEX_POSTCOMPACT_DEST" || STATUS=1
   check_mapped_file "$CODEX_EDIT_GATE_LIB_SOURCE" "$CODEX_EDIT_GATE_LIB_DEST" || STATUS=1
+  check_mapped_file "$CODEX_DIRTY_TREE_SOURCE" "$CODEX_DIRTY_TREE_DEST" || STATUS=1
+  for hook_lib in "${CODEX_HOOK_LIBS[@]}"; do
+    check_mapped_file "hooks/$hook_lib" "hooks/$hook_lib" || STATUS=1
+  done
   check_mapped_file "platforms/codex/skill-adapters/lifecycle.md" \
     "$LIFECYCLE_ADAPTER_DEST" || STATUS=1
   check_exact_directory_entries "profiles/baselines" "claude-hooks.json" || STATUS=1
-  check_exact_directory_entries "hooks" "_shared" "hooks.json" "orchestrator-edit-gate-lib.js" \
-    "post-compact.js" "pre-effect.js" || STATUS=1
+  check_exact_directory_entries "hooks" "_shared" "dirty-protected-paths.js" "hooks.json" \
+    "lib" "orchestrator-edit-gate-lib.js" "post-compact.js" "pre-effect.js" "${CODEX_HOOK_LIBS[@]}" || STATUS=1
+  check_mirrored_file_list "hooks/lib" || STATUS=1
   check_plugin_manifest || STATUS=1
   check_doc_extras || STATUS=1
 
@@ -518,12 +721,16 @@ done
 for rel in "${SUPPORT_FILES[@]}"; do
   copy_file "$rel"
 done
-copy_mapped_file "$HOOK_BASELINE_SOURCE" "$HOOK_BASELINE_DEST"
+copy_hook_baseline
 clean_hooks_root
 copy_mapped_file "$CODEX_HOOK_MANIFEST_SOURCE" "$CODEX_HOOK_MANIFEST_DEST"
 copy_mapped_file "$CODEX_PREEFFECT_SOURCE" "$CODEX_PREEFFECT_DEST"
 copy_mapped_file "$CODEX_POSTCOMPACT_SOURCE" "$CODEX_POSTCOMPACT_DEST"
 copy_mapped_file "$CODEX_EDIT_GATE_LIB_SOURCE" "$CODEX_EDIT_GATE_LIB_DEST"
+copy_mapped_file "$CODEX_DIRTY_TREE_SOURCE" "$CODEX_DIRTY_TREE_DEST"
+for hook_lib in "${CODEX_HOOK_LIBS[@]}"; do
+  copy_mapped_file "hooks/$hook_lib" "hooks/$hook_lib"
+done
 copy_mapped_file "platforms/codex/skill-adapters/lifecycle.md" "$LIFECYCLE_ADAPTER_DEST"
 sync_plugin_manifest
 

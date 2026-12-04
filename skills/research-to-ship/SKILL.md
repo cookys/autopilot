@@ -1,13 +1,9 @@
 ---
 name: research-to-ship
 description: >
-  Pinned participatory pipeline — research industry best-practice → write a plan → bounded,
-  rubric-frozen plan review (maximum two generations) → expand into a tracked project → execute per
-  dev-flow. Each phase ends at a human approval gate. Use when: "research best practice on X then
-  build it properly", "查業界 best practice 寫成 plan、有限 review 後展開成 project 照 dev-flow 跑",
-  "把這個主題做成正式專案", "spec it out then ship it the rigorous way". Not for: full hands-off
-  autonomy (→ ceo-agent), a quick fix / already-known implementation (→ dev-flow), research with no
-  build (→ survey / deep-research), or a single irreversible decision (→ think-tank-dialectic).
+  Human-gated pipeline: industry research → plan → bounded rubric review → project → dev-flow.
+  Use when: "research best practice on X then build it", "把這個主題做成正式專案", "spec it out then ship it".
+  Not for: hands-off (→ ceo-agent), quick fix (→ dev-flow), research only (→ survey), stalemate (→ think-tank-dialectic).
 ---
 
 # research-to-ship — a topic → researched, reviewed, shipped
@@ -44,23 +40,29 @@ topic needs deep, multi-source, fact-checked synthesis, use `deep-research` inst
 **Gate**: present the synthesized findings → "research enough to plan, or dig deeper / redirect?"
 
 ### Phase 2 — Write the plan  · follow [`references/plan-template.md`](../../references/plan-template.md)
-Author a concrete plan to `docs/plans/<YYYY-MM-DD>-<slug>.md` using the **plan-authoring template** —
-file-structure map, bite-sized phases with dev-flow sizes (S/L/H/Fix) + acceptance, every step concrete
+Author a concrete plan to `<plans_dir>/<YYYY-MM-DD>-<slug>.md` — `plans_dir` from
+`scripts/resolve-project-paths.sh --target "$(git rev-parse --show-toplevel)"`, never a literal
+`docs/plans/`; `none` ⇒ ask where plans live before writing one using the **plan-authoring template** —
+file-structure map, bite-sized phases with dev-flow sizes (XS–XL, `!` for urgent, `bug` for a bug) + acceptance, every step concrete
 (actual command/code/expected output, never "improve X"), scope cut, test plan, risks + inversion, and
 open questions only the user can answer. Run the template's self-review (scope coverage / placeholder
 scan / dependency map) before the gate. Use the **real current date** from the environment — never invent.
+Register it (plan-template.md Step 0: paste `check-plan-graduation.js --register-template <stem>`'s row
+into the INDEX from `bash scripts/resolve-project-paths.sh --field index`) — Phase 3's plan review refuses an unregistered plan.
 **Gate**: "plan good to send to review, or revise first?"
 
-### Phase 3 — Bounded plan readiness  · run `scripts/dispatch-plan-review.js`  (PINNED)
+### Phase 3 — Bounded plan readiness  · delegate → `autopilot:hetero-review` (PINNED)
 
-Before dispatch, write a small rubric file and a `plan-review-manifest` beside the plan. Give every
-user requirement and next-slice readiness criterion a stable ID (`R1`, `R2`, ...). The manifest
-declares the `logical_plan_id`, 1–4 qualified seats, per-seat budgets, and any attempt-2 fallback.
-The Phase 2 human approval freezes both files; do not add criteria or silently substitute seats.
+Invoke `autopilot:hetero-review` with the plan file path (this is the plan loop), which internally
+runs `scripts/dispatch-plan-review.js`. Before dispatch, write a small rubric file and a
+`plan-review-manifest` beside the plan. Give every user requirement and next-slice readiness
+criterion a stable ID (`R1`, `R2`, ...). The manifest declares the `logical_plan_id`, 1–4 qualified
+seats, per-seat budgets, and any attempt-2 fallback. The Phase 2 human approval freezes both files;
+do not add criteria or silently substitute seats.
 
 Resolve the plan chair/deep seats and budgets from `.claude/review-loop-config.md` through
 `scripts/resolve-review-loop.sh`. Require `plan_review:on`; never reuse `spec_review` or the
-implementation reviewer tuple. Invoke `dispatch-plan-review.js` with repo, ticket, plan, rubric,
+implementation reviewer tuple. The review runs `dispatch-plan-review.js` with repo, ticket, plan, rubric,
 session, generation, and `--manifest-file`. Reuse the same `logical_plan_id` across retries; changing
 the repo/ticket/session tuple does not reset the review.
 
@@ -81,12 +83,15 @@ the repo/ticket/session tuple does not reset the review.
 instead asks the user to choose split/spike/risk/scope reset.
 
 ### Phase 4 — Expand into a tracked project  · delegate → `autopilot:project-lifecycle`
-Bootstrap the project the dev-flow way: `docs/projects/<YYYY-MM-DD>-<slug>/README.md` (OKR, phases,
-success criteria) + a row in `docs/projects/INDEX.md` + a feature branch off the default branch.
+Bootstrap the project the dev-flow way, using the resolved `projects_dir` and `index` (same
+resolver call as above): `<projects_dir>/<YYYY-MM-DD>-<slug>/README.md` (OKR, phases,
+success criteria) + a row in `<index>` + a feature branch off the default branch. Either
+field `none` ⇒ ask where the project record should live before writing; never compose a
+`none/…` path and never create the directory the reference doc happens to name.
 
 ### Phase 5 — Execute per dev-flow  · delegate → `autopilot:dev-flow`
-Run `autopilot:dev-flow` on the project, phase by phase: scope audit → phase tasks → implement →
-`autopilot:quality-pipeline` before each merge → `autopilot:finish-flow` at the end. For a phase with
+Run `autopilot:dev-flow` on the project, phase by phase through the stage graph (`node scripts/stage-graph.js nodes --size <size>`; each plan phase is a `unit`),
+ending at `autopilot:finish-flow`. For a phase with
 a **transcript-checkable** finish line (e.g. "all tests in X pass"), you MAY offer the user a `/goal`
 condition to drive it to green hands-off (Claude Code only — see `ceo-agent` "Harness primitives";
 degrades to manual re-prompting elsewhere).

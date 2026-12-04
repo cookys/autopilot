@@ -1,0 +1,76 @@
+{
+  "schema": "autopilot.runner-pins/2",
+  "runners": {
+    "codex": {
+      "bin": "codex",
+      "vetted": [
+        "codex-cli 0.166.0"
+      ],
+      "version_cmd": ["codex", "--version"],
+      "autoupdate": "none-known",
+      "source": "in-service 2026-11-19"
+    },
+    "agy": {
+      "bin": "agy",
+      "vetted": [
+        "1.5.11"
+      ],
+      "version_cmd": ["agy", "--version"],
+      "autoupdate": "none-known",
+      "source": "in-service 2026-11-19"
+    },
+    "claude": {
+      "bin": "claude",
+      "vetted": [
+        "2.1.327 (Claude Code)"
+      ],
+      "version_cmd": ["claude", "--version"],
+      "autoupdate": {
+        "kind": "env",
+        "env": "DISABLE_AUTOUPDATER",
+        "value": "1",
+        "source": "readlink -f \"$(command -v claude)\" -> $HOME/.local/share/claude/versions/2.1.327 package binary strings: process.env.DISABLE_AUTOUPDATER, {type:\"env\",envVar:\"DISABLE_AUTOUPDATER\"}, DISABLE_AUTOUPDATER:\"1\""
+      },
+      "source": "in-service 2026-11-19"
+    },
+    "grok": {
+      "bin": "grok",
+      "vetted": [
+        "grok 1.0.77 (50ca579fa996) [stable]"
+      ],
+      "version_cmd": ["grok", "--version"],
+      "autoupdate": "none-known",
+      "source": "in-service 2026-11-19"
+    },
+    "cursor": {
+      "bin": "cursor-agent",
+      "vetted": [
+        "2026.11.17-f532c45"
+      ],
+      "version_cmd": ["cursor-agent", "--version"],
+      "autoupdate": "none-known",
+      "source": "in-service 2026-11-19"
+    },
+    "kimi": {
+      "bin": "kimi",
+      "vetted": [],
+      "version_cmd": ["kimi", "--version"],
+      "autoupdate": "none-known",
+      "source": "in-service 2026-11-19"
+    },
+    "qwen": {
+      "bin": "qwen",
+      "vetted": [],
+      "version_cmd": ["qwen", "--version"],
+      "autoupdate": "none-known",
+      "source": "in-service 2026-11-19"
+    },
+    "opencode": {
+      "bin": "opencode",
+      "vetted": [],
+      "version_cmd": ["opencode", "--version"],
+      "autoupdate": "none-known",
+      "source": "in-service 2026-11-19"
+    }
+  }
+}

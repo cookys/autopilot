@@ -8,9 +8,12 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
 SOURCE_ROOT="$REPO_ROOT"
-git clone -q --no-local "$SOURCE_ROOT" "$TEST_TMP/hermetic-repo"
+git clone -q --shared "$SOURCE_ROOT" "$TEST_TMP/hermetic-repo"
 git -C "$SOURCE_ROOT" diff --binary HEAD | git -C "$TEST_TMP/hermetic-repo" apply
+materialise_graph_named_paths "$TEST_TMP/hermetic-repo"
 REPO_ROOT="$TEST_TMP/hermetic-repo"
+# D10.27: the sealed active mission graph still names docs/BACKLOG.md as an output; the copy seeds the old name
+mkdir -p "$REPO_ROOT/docs" && cp "$REPO_ROOT/project/backlog/BACKLOG.md" "$REPO_ROOT/docs/BACKLOG.md"
 
 OUT="$(node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'
 const assert = require('assert/strict');
@@ -97,6 +100,7 @@ const currentGraph = inspectMissionGraph({
   graph: path.join(root, routingConfig.graph_path),
   governance: path.join(root, '.claude', 'owner-kernel-governance.json'),
   sources: path.join(root, routingConfig.sources_path),
+  layoutRoot: root, // the manifest sits inside this repo root (caller names the repo)
 });
 assert.equal(dogfood.deliverable_count, currentGraph.deliverables);
 assert.equal(dogfood.source_authoring_unit_count, currentGraph.coverage.authoring_unit_count);
@@ -174,9 +178,12 @@ assert.equal(
   dogfood.admission_digest,
 );
 
+// The synthetic repo mimics THIS repo: manifest plans sit under the live registry's plan base (docs/ at bootstrap, project/ from P1).
+const planBase = require(path.join(root, 'scripts/lib/repo-layout.js')).path('manifest_plan_base');
 const repo = path.join(tmp, 'synthetic-repo');
 fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
-fs.mkdirSync(path.join(repo, 'docs', 'sources'), { recursive: true });
+fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+fs.mkdirSync(path.join(repo, planBase, 'sources'), { recursive: true });
 execFileSync('git', ['init', '-q', repo]);
 const governance = JSON.parse(fs.readFileSync(
   path.join(root, '.claude', 'owner-kernel-governance.json'),
@@ -217,8 +224,8 @@ for (let sourceIndex = 0; sourceIndex < 4; sourceIndex += 1) {
   const rubric = '- R1: bounded deliverable acceptance\n';
   const planName = `sources/plan-${sourceIndex}.md`;
   const rubricName = `sources/rubric-${sourceIndex}.md`;
-  fs.writeFileSync(path.join(repo, 'docs', planName), plan);
-  fs.writeFileSync(path.join(repo, 'docs', rubricName), rubric);
+  fs.writeFileSync(path.join(repo, planBase, planName), plan);
+  fs.writeFileSync(path.join(repo, planBase, rubricName), rubric);
   const planHash = hash(plan);
   const rubricHash = hash(rubric);
   manifest.sources.push({
@@ -254,15 +261,15 @@ function graphNode(index) {
     },
     campaign: {
       profile: 'poc',
-      allowed_path_prefixes: ['docs'],
+      allowed_path_prefixes: [...new Set(['docs', planBase])],
       max_changed_files: 1,
       baseline_churn: 10,
       max_growth_ratio: 1.5,
       max_extra_churn: 5,
       max_repair_generations: 0,
       max_wall_seconds: 100,
-      spec: { path: `docs/sources/plan-${index}.md`, section: `Phase ${index}-0: coverage only` },
-      required_paths: [`docs/sources/plan-${index}.md`],
+      spec: { path: `${planBase}/sources/plan-${index}.md`, section: `Phase ${index}-0: coverage only` },
+      required_paths: [`${planBase}/sources/plan-${index}.md`],
       output_paths: [`docs/output-${index}.txt`],
       // Absent outputs require explicit create authority under Mission admission.
       authorized_creates: [`docs/output-${index}.txt`],
@@ -276,13 +283,57 @@ const boundedGraph = {
   nodes: [0, 1, 2, 3].map(graphNode),
 };
 fs.writeFileSync(graphPath, `${JSON.stringify(boundedGraph, null, 2)}\n`);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'mission-routing@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'Mission Routing Oracle']);
 execFileSync('git', ['-C', repo, 'add', '.']);
 execFileSync('git', ['-C', repo, 'commit', '-qm', 'synthetic mission sources']);
 const compressed = admitMissionRouting({ repoRoot: repo, entryLevel: 'l6' });
 assert.equal(compressed.admission.source_authoring_unit_count, 34);
 assert.equal(compressed.admission.deliverable_count, 4);
+
+// BL-0081: the graph file is read once per admission, so the digest sealed by the
+// inspection and the per-node delta validation consume the same parse.
+{
+  const realRead = fs.readFileSync;
+  let graphReads = 0;
+  fs.readFileSync = function patchedRead(file, ...rest) {
+    if (typeof file === 'string' && file.endsWith(path.join('docs', 'graph.json'))) graphReads += 1;
+    return realRead.call(this, file, ...rest);
+  };
+  try {
+    admitMissionRouting({ repoRoot: repo, entryLevel: 'l6' });
+  } finally {
+    fs.readFileSync = realRead;
+  }
+  assert.equal(graphReads, 1, `graph.json must be read once per admission, read ${graphReads} times`);
+}
+// An inspected graph object wins over the path: a file swapped after the read cannot
+// change what was inspected. (Positive control: the unchanged object digests the same.)
+{
+  const routingCfg = JSON.parse(fs.readFileSync(path.join(repo, '.claude', 'mission-routing-config.json'), 'utf8'));
+  const opts = {
+    governance: path.join(repo, '.claude', 'owner-kernel-governance.json'),
+    sources: path.join(repo, routingCfg.sources_path),
+    layoutRoot: repo, // the manifest sits inside this repo root (caller names the repo)
+  };
+  const fromPath = inspectMissionGraph({ ...opts, graph: graphPath });
+  const original = fs.readFileSync(graphPath, 'utf8');
+  const parsed = JSON.parse(original);
+  const smaller = { ...parsed, nodes: parsed.nodes.slice(0, 3) };
+  fs.writeFileSync(graphPath, `${JSON.stringify(smaller, null, 2)}\n`);
+  try {
+    const fromObject = inspectMissionGraph({ ...opts, graph: graphPath, graphObject: parsed });
+    assert.equal(fromObject.graph_digest, fromPath.graph_digest, 'object digest equals the original file digest');
+    assert.equal(fromObject.deliverables, 4, 'inspection consumed the object, not the swapped file');
+    assert.throws(
+      () => inspectMissionGraph({ ...opts, graph: graphPath }),
+      (error) => error.code === 'MISSION_GRAPH_PLAN_COVERAGE',
+      'premise: the swapped file is a different (non-covering) graph',
+    );
+  } finally {
+    fs.writeFileSync(graphPath, original);
+  }
+}
 
 const checkerModulePath = require.resolve(path.join(root, 'scripts/mission-execution-graph-check'));
 const routingModulePath = require.resolve(path.join(root, 'scripts/mission-routing-admission'));
@@ -698,6 +749,22 @@ assert.throws(() => {
 
 // Bound no-op with sealed receipt spends zero attempts.
 const noopBody = {
+  // BL-0077: the test seam carries the same binding keys the production loader checks.
+  artifact_type: 'noop_receipt',
+  dispatcher_called: false,
+  mutation_attempts: 0,
+  gate_attempts: 0,
+  repo_identity: 'git-common-dir:/fixture',
+  mission_lineage_id: 'lineage-fixture',
+  mission_policy_digest: 'c'.repeat(64),
+  mission_graph_digest: 'd'.repeat(64),
+  graph_node_id: 'n1',
+  graph_attempt: 1,
+  mission_claim_id: 'claim-fixture',
+  mission_campaign_id: 'campaign-fixture',
+  icc_campaign_id: 'icc-fixture',
+  campaign_contract_digest: 'e'.repeat(64),
+  strict_contract_digest: 'f'.repeat(64),
   base_sha: 'a'.repeat(40),
   acceptance_digest: 'b'.repeat(64),
   current_bytes: { 'docs/sources/plan-0.md': '# Phase 0-0: coverage only\n' },
@@ -771,14 +838,18 @@ const {
   deriveCampaignDispatchUnit,
 } = require(path.join(root, 'src/engine/campaign-dispatch-projection'));
 
+// The fixture mimics THIS repo: manifest plans sit under the live registry's plan base (docs/ at bootstrap, project/ from P1).
+const planBase = require(path.join(root, 'scripts/lib/repo-layout.js')).path('manifest_plan_base');
 const repo = path.join(tmp, 'ordinary-noop-repo');
 const dispatchModel = 'Gemini 3.5 Flash (High)';
-fs.mkdirSync(path.join(repo, 'docs', 'sources'), { recursive: true });
+fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+fs.mkdirSync(path.join(repo, planBase, 'sources'), { recursive: true });
 fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
 execFileSync('git', ['-C', repo, 'init', '-q']);
 execFileSync('git', ['-C', repo, 'config', 'user.email', 't@t']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 't']);
 fs.writeFileSync(path.join(repo, '.claude', 'review-loop-config.md'), [
+  '- override: implementer | until 2099-01-01 | test fixture seat',
   `- implementer_engine: ${dispatchModel}`,
   '- implementer_effort: high',
   '- implementer_runner: agy',
@@ -813,7 +884,6 @@ fs.writeFileSync(engineScorePath, `${JSON.stringify({
   latency: { sample_wall_time_s: 0 },
   status: 'qualified',
   qualified_at: '2026-07-30',
-  expires: '2099-01-01',
 }, null, 2)}\n`);
 fs.writeFileSync(engineCapabilityPath, `${JSON.stringify({
   schema_version: 1,
@@ -852,10 +922,10 @@ const planBody = '# Phase 0-0: ordinary noop coverage\n';
 const rubricBody = '- R1: exact ordinary no-op authority\n';
 const planBodyN2 = '# Phase 0-1: ordinary remaining coverage\n';
 const rubricBodyN2 = '- R2: exact one-of-many authority\n';
-fs.writeFileSync(path.join(repo, 'docs', 'sources', 'plan-0.md'), planBody);
-fs.writeFileSync(path.join(repo, 'docs', 'sources', 'rubric-0.md'), rubricBody);
-fs.writeFileSync(path.join(repo, 'docs', 'sources', 'plan-1.md'), planBodyN2);
-fs.writeFileSync(path.join(repo, 'docs', 'sources', 'rubric-1.md'), rubricBodyN2);
+fs.writeFileSync(path.join(repo, planBase, 'sources', 'plan-0.md'), planBody);
+fs.writeFileSync(path.join(repo, planBase, 'sources', 'rubric-0.md'), rubricBody);
+fs.writeFileSync(path.join(repo, planBase, 'sources', 'plan-1.md'), planBodyN2);
+fs.writeFileSync(path.join(repo, planBase, 'sources', 'rubric-1.md'), rubricBodyN2);
 const planDigest = sha256(planBody);
 const rubricDigest = sha256(rubricBody);
 const planId = `plan-${planDigest}`;
@@ -890,7 +960,7 @@ const graph = {
     },
     campaign: {
       profile: 'poc',
-      allowed_path_prefixes: ['docs'],
+      allowed_path_prefixes: [...new Set(['docs', planBase])],
       max_changed_files: 1,
       baseline_churn: 10,
       max_growth_ratio: 1.5,
@@ -898,13 +968,13 @@ const graph = {
       max_repair_generations: 1,
       max_wall_seconds: 100,
       spec: {
-        path: `docs/sources/plan-${index}.md`,
+        path: `${planBase}/sources/plan-${index}.md`,
         section: index === 0
           ? 'Phase 0-0: ordinary noop coverage'
           : 'Phase 0-1: ordinary remaining coverage',
       },
-      required_paths: [`docs/sources/plan-${index}.md`],
-      output_paths: [`docs/sources/plan-${index}.md`],
+      required_paths: [`${planBase}/sources/plan-${index}.md`],
+      output_paths: [`${planBase}/sources/plan-${index}.md`],
     },
   })),
 };
@@ -978,7 +1048,7 @@ const intent = {
     domains: ['autopilot'],
     languages: ['javascript'],
     allowed_tools: ['git'],
-    artifact_roots: ['docs'],
+    artifact_roots: [...new Set(['docs', planBase])],
   },
 };
 const acceptance = {
@@ -1087,12 +1157,12 @@ const evidenceBinding = {
 const historical = ctrl.buildHistoricalOutputsAtCommit({
   gitCwd: repo,
   acceptedCommit: baseSha,
-  paths: ['docs/sources/plan-0.md'],
+  paths: [`${planBase}/sources/plan-0.md`],
   binding: evidenceBinding,
 });
 const histRecord = historical.record;
 const histDigest = historical.digest;
-const pathDig = historical.outputs['docs/sources/plan-0.md'];
+const pathDig = historical.outputs[`${planBase}/sources/plan-0.md`];
 const noop = ctrl.buildNoOpReceipt({
   baseSha,
   acceptanceDigest,
@@ -1212,12 +1282,12 @@ assert.strictEqual(loaded.noOpReceipt.dispatcher_called, false);
 const { admitExecutableMissionDelta } = ctrl;
 const delta = admitExecutableMissionDelta({
   repoRoot: repo,
-  allowedPathPrefixes: ['docs'],
-  requiredPaths: ['docs/sources/plan-0.md'],
-  outputPaths: ['docs/sources/plan-0.md'],
+  allowedPathPrefixes: [...new Set(['docs', planBase])],
+  requiredPaths: [`${planBase}/sources/plan-0.md`],
+  outputPaths: [`${planBase}/sources/plan-0.md`],
   authorizedCreates: [],
   historicalOutputs: loaded.historicalOutputs,
-  currentBytesByPath: { 'docs/sources/plan-0.md': pathDig },
+  currentBytesByPath: { [`${planBase}/sources/plan-0.md`]: pathDig },
   noOpReceipt: loaded.noOpReceipt,
   baseSha,
   strictOutputCreates: true,
@@ -1452,7 +1522,7 @@ const evidenceBindingN2 = {
 const historicalN2 = ctrl.buildHistoricalOutputsAtCommit({
   gitCwd: repo,
   acceptedCommit: baseSha,
-  paths: ['docs/sources/plan-1.md'],
+  paths: [`${planBase}/sources/plan-1.md`],
   binding: evidenceBindingN2,
 });
 const noopN2 = ctrl.buildNoOpReceipt({

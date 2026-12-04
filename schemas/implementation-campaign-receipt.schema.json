@@ -77,6 +77,10 @@
         "repair_generations": { "type": "integer", "minimum": 0 },
         "sealed_min_panel_size": { "type": "integer", "minimum": 1 },
         "final_panel_count": { "type": "integer", "minimum": 0 },
+        "final_panel_quorum_met": { "type": "boolean" },
+        "sealed_required_review_families": { "type": "integer", "minimum": 1 },
+        "implementer_family": { "type": "string", "minLength": 1 },
+        "author_family_excluded": { "const": true },
         "final_panel_seat_receipts": {
           "type": "array",
           "items": { "$ref": "#/$defs/finalPanelSeat" }
@@ -112,6 +116,11 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
         },
+        "budget_source": { "type": "string", "enum": ["wall", "pocket"] },
+        "seat_timeout_seconds": { "type": "integer", "minimum": 1 },
+        "station": { "type": "string", "enum": ["panel", "single"] },
+        "seat_count": { "type": "integer", "minimum": 0 },
+        "reused_from": { "type": "string", "const": "campaign_verification" },
         "receipt_digest": { "$ref": "#/$defs/sha256" }
       },
       "additionalProperties": false
@@ -199,6 +208,61 @@
         "receipt_digest": { "$ref": "#/$defs/sha256" }
       },
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "artifact_type",
+        "campaign_id",
+        "contract_digest",
+        "generation",
+        "phase",
+        "reason",
+        "possibly_effectful",
+        "observed_at",
+        "receipt_digest"
+      ],
+      "properties": {
+        "schema_version": { "type": "integer", "const": 1 },
+        "artifact_type": {
+          "type": "string",
+          "const": "implementation_campaign_failure"
+        },
+        "campaign_id": { "type": "string", "minLength": 1 },
+        "contract_digest": { "$ref": "#/$defs/sha256" },
+        "generation": { "type": "integer", "minimum": 0 },
+        "phase": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "possibly_effectful": { "type": "boolean" },
+        "observed_at": { "type": "string", "minLength": 1 },
+        "repair_lineage_disposition": { "type": ["string", "null"] },
+        "wall": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_wall_seconds", "elapsed_wall_seconds", "stage"],
+          "properties": {
+            "max_wall_seconds": { "type": "integer", "minimum": 0 },
+            "elapsed_wall_seconds": { "type": ["integer", "null"] },
+            "stage": { "type": "string", "minLength": 1 }
+          }
+        },
+        "candidate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "commit": {
+              "oneOf": [
+                { "type": "null" },
+                { "$ref": "#/$defs/gitObject" }
+              ]
+            },
+            "branch": { "type": ["string", "null"] }
+          }
+        },
+        "receipt_digest": { "$ref": "#/$defs/sha256" }
+      },
+      "additionalProperties": false
     }
   ],
   "$defs": {
@@ -224,12 +288,15 @@
         "family": { "type": "string", "minLength": 1 },
         "status": {
           "type": "string",
-          "enum": ["reviewed", "no_verdict", "transport_failed", "parser_failed", "precondition_failed"]
+          "enum": ["reviewed", "no_verdict", "transport_failed", "parser_failed", "precondition_failed", "attempt_budget_exhausted"]
         },
         "verdict": { "type": ["string", "null"] },
         "review_digest": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
         "reason": { "type": ["string", "null"] },
-        "receipt_digest": { "$ref": "#/$defs/sha256" }
+        "receipt_digest": { "$ref": "#/$defs/sha256" },
+        "raw_log": { "type": "string", "minLength": 1 },
+        "packet_hash": { "$ref": "#/$defs/sha256" },
+        "load_bearing": { "type": "boolean" }
       },
       "additionalProperties": false
     },

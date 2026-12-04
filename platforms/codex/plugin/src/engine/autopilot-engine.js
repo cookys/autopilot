@@ -10,21 +10,40 @@ const {
   contractDigest: repairScopeContractDigest,
   evaluate: evaluateRepairScope,
 } = require('../../scripts/check-repair-scope');
+const { portableRawLog, resolveRawLog } = require('../../scripts/lib/raw-log-path');
+const codexFallback = require('../../scripts/lib/qc-panel-codex-fallback');
+const seatFallback = require('../../scripts/lib/seat-fallback');
 
 const { resolveReviewLoopJson } = require('./resolve-review-loop');
-const { dispatchReviewJson } = require('../runners/review');
+const {
+  applyImplementerLadder,
+  repairRoundFromImplementationRound,
+  unitClassFromContract,
+} = require('./implementer-ladder');
+const { dispatchReviewJson, dispatchReviewJsonBatch, buildPacketOnce } = require('../runners/review');
 const { dispatchImplementJson } = require('../runners/implementer');
 const { createEngineLifecycleObservationSession } = require('./engine-lifecycle-observation');
+const { finalPanelSeatQualified } = require('./final-panel-qualification');
+const finalPanelSeatStore = require('./final-panel-seat-store');
+const incrementWiring = require('./review-increment-wiring');
+const { evaluateClosure } = require('./review-resolution');
+const reviewCandidateRepairSeed = require('./review-candidate-repair-seed');
 const {
   consumeStrictL5ProviderReadiness,
   isStrictL5ProviderReadinessAuthority,
 } = require('../readiness/provider-bootstrap');
-const { AUTOPILOT_ENGINE_CONTROL_SINKS } = require('./supervised-engine-bridge-contract');
 const {
   appendCampaignEvent,
   completeCampaignAdmission,
+  defaultAdoptionAdmission,
   releaseCampaignAdmission,
   runCampaignIntake,
+  buildQcPanelSnapshot,
+  modelFamilyOfEngine,
+  resolveReviewStation,
+  strandedClaimForSealedGrant,
+  withStrandedClaim,
+  requireCampaignCurrentState,
 } = require('./campaign-intake');
 const {
   projectMissionMode,
@@ -39,7 +58,7 @@ const {
   openPreparedMissionStateStore,
   reconcileMissionCampaignTerminal,
 } = require('../mission/runtime');
-const { runCampaignComposition } = require('./campaign-composition');
+const { runCampaignComposition, validateFinalPanelReceipt } = require('./campaign-composition');
 const {
   emptyControllerState,
   buildFrozenDenominator,
@@ -50,20 +69,82 @@ const {
   rebuildTranscriptAudit,
   reconstructOwnedInventory,
   buildResourceDebtState,
+  deriveBoundaryOutcomeFlags,
 } = require('./controller-execution');
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v) => typeof v === 'string' && v.length > 0;
+// Advisory (final-panel isolation plan §8.3): the kimi/agy CLI version each intake cleanroom probe
+// observed, keyed by runner. dispatch-review.sh warns (never blocks) when the dispatch-time version
+// differs. An absent map or a runner without a recorded version means no warning.
+function cleanroomExpectedVersions(campaignControl) {
+  const out = {};
+  const steps = campaignControl && Array.isArray(campaignControl.steps) ? campaignControl.steps : [];
+  for (const step of steps) {
+    if (!step || step.owner !== 'cleanroom_probe' || step.status !== 'ready') continue;
+    const lj = step.launcher_json;
+    const runner = lj && typeof lj.runner === 'string' ? lj.runner : null;
+    if (runner && typeof step.runner_version === 'string' && step.runner_version !== '') {
+      out[runner] = step.runner_version;
+    }
+  }
+  return out;
+}
+
+function packetHashOf(value) {
+  if (!isObj(value) || typeof value.packet_hash !== 'string') return null;
+  return /^[0-9a-f]{64}$/.test(value.packet_hash) ? value.packet_hash : null;
+}
+function reviewPacketIdentity(value) {
+  if (!isObj(value) || !isStr(value.repo) || !isStr(value.baseSha) || !isStr(value.candidateSha)) {
+    return null;
+  }
+  const extra = value.denyExtra;
+  let denyExtra;
+  if (extra === undefined) {
+    denyExtra = [];
+  } else if (!Array.isArray(extra) || extra.some((el) => typeof el !== 'string')) {
+    throw new Error('packet deny extra malformed');
+  } else {
+    const { normalizeDenyList } = require('../runners/review-packet');
+    for (const pattern of extra) {
+      try {
+        normalizeDenyList([pattern]);
+      } catch (_err) {
+        throw new Error(`packet deny extra invalid pattern: ${pattern}`);
+      }
+    }
+    denyExtra = extra;
+  }
+  const identity = {
+    repo: value.repo, baseSha: value.baseSha, candidateSha: value.candidateSha, denyExtra,
+  };
+  if (value.incremental !== undefined && value.incremental !== null) {
+    const inc = value.incremental;
+    if (!isObj(inc) || !Array.isArray(inc.diff_paths) || !Array.isArray(inc.tree_paths)
+        || ![...inc.diff_paths, ...inc.tree_paths].every((p) => typeof p === 'string' && p.length > 0)
+        || !Buffer.isBuffer(inc.delta_diff)) {
+      throw new Error('packet incremental descriptor malformed');
+    }
+    identity.incremental = inc;
+  }
+  return identity;
+}
 const {
   CAMPAIGN_EVENTS,
   CAMPAIGN_STATES,
+  campaignClockElapsedSeconds,
   campaignIdFor,
+  changedFilesPreSpendBlocked,
+  estimateRepairRoundSeconds,
   repairLineageCleanupId,
+  resolveCampaignEventLeaseIdentity,
 } = require('./implementation-campaign');
+const repairLadder = require('./repair-ladder');
 const {
   missionCampaignIdFor,
   missionSubjectDigest,
 } = require('./mission-campaign-identity');
-const { normalizeProductReviewFindings } = require('./product-review-normalizer');
+const { normalizeProductReviewFindings, normalizeSeatReview } = require('./product-review-normalizer');
 const {
   worktreeInstanceId: repairWorktreeInstanceId,
 } = require('./repair-lineage-cleanup');
@@ -72,12 +153,22 @@ const {
   createDetachedCheckoutAttestation,
   createLedgerReconciliationReceipt,
   createVerificationReceipt,
+  redVerificationDetail,
   createVerificationRequest,
+  createAdoptedWriterFence,
   createWriterFence,
   environmentFingerprint,
   reusableGreenReceipt,
   verificationArgv,
 } = require('./campaign-verification');
+
+function copyVerificationEnvironment(input) {
+  const verificationEnvironment = { ...(input.verificationEnv || process.env) };
+  // 2026-09-18: dispatcher AUTOPILOT_SESSION_ID made mission-runtime-v2 red in-rail.
+  delete verificationEnvironment.AUTOPILOT_SESSION_ID;
+  return verificationEnvironment;
+}
+
 const { adjudicateCampaignReview } = require('./campaign-adjudication');
 const { evaluateLoopConvergence } = require('../../scripts/check-loop-convergence');
 const {
@@ -85,6 +176,7 @@ const {
 } = require('../../scripts/lifecycle-residue-receipt');
 const {
   buildMissionZeroDiffReceipt,
+  expectedBranch,
   hasCampaignDispatchAuthority,
   normalizeCampaignAuthority,
   writeCampaignDispatchUnit,
@@ -94,10 +186,14 @@ const {
   devFlowAdmissionRejection,
   validateManagedDevFlowAdmission,
   campaignCarriesMissionProjection,
+  campaignRootRunId,
+  bindCampaignRoot,
+  hasExplicitSessionId,
 } = require('../../scripts/session-mode');
 const {
   admitContinuation,
   loadMatchingRunsFromManifestDir,
+  loadMatchingRunsFromDefaultRunsDir,
   workOrder,
 } = require('./continuation-admission');
 
@@ -351,19 +447,6 @@ function resolveScriptPath(relativePath) {
   return path.resolve(__dirname, '..', '..', relativePath);
 }
 
-function modelFamilyOfEngine(engine) {
-  const normalized = String(engine || '').toLowerCase();
-  if (/(gpt|codex|o1|o3|o4)/.test(normalized)) return 'openai';
-  if (/(claude|opus|sonnet|haiku)/.test(normalized)) return 'anthropic';
-  if (/(qwen|qwq)/.test(normalized)) return 'alibaba';
-  if (/(gemini|flash|bison)/.test(normalized)) return 'google';
-  if (/(grok|composer)/.test(normalized)) return 'xai';
-  if (/(qwen|qoder)/.test(normalized)) return 'alibaba';
-  if (/(minimax|abab)/.test(normalized)) return 'minimax';
-  if (/(glm|zhipu)/.test(normalized)) return 'zhipu';
-  return 'unknown';
-}
-
 function sourceTrustForEngine(engine) {
   return ['openai', 'anthropic', 'google'].includes(modelFamilyOfEngine(engine)) ? 'high' : 'low';
 }
@@ -379,7 +462,7 @@ const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 // Endpoint wiring (v2.32.45): the only reviewer runners that consume a named
 // endpoint credential (dispatch-review.sh --endpoint <name> → resolve-endpoint.sh
 // → AUTOPILOT_ENDPOINT_<NAME>_{URL,TOKEN} from ~/.autopilot/endpoints.env). Every
-// other runner (codex/agy/grok/qoderclicn/claude-native) authenticates natively and gets NO
+// other runner (codex/agy/grok/claude-native) authenticates natively and gets NO
 // --endpoint. The name must be env-var-compatible ([A-Za-z0-9_]+, matching the
 // resolve-endpoint.sh contract); anything else (a URL, empty string) is ignored.
 const ENDPOINT_CAPABLE_REVIEW_RUNNERS = new Set(['cc-shim', 'anthropic-compatible']);
@@ -630,13 +713,45 @@ function resolveEngineUnavailableDirective(roster, dispatchStatus, errorText) {
   if (dispatchStatus !== 'engine_unavailable' && dispatchStatus !== 'precondition_failed') {
     return null;
   }
-  const raw = roster && typeof roster.on_engine_unavailable === 'string'
-    ? roster.on_engine_unavailable
+  const raw = roster && typeof roster.on_engine_unavailable === 'string' && roster.on_engine_unavailable.trim() !== ''
+    ? roster.on_engine_unavailable.trim()
     : null;
-  const policy = (raw === 'ask' || raw === 'solo-fallback' || raw === 'wait-reset') ? raw : 'ask';
+  // Default policy (PM 01M7AHAM): automatic retreat along routing-table.json pace.priority.implementer
+  // (never codex). Explicit roster.on_engine_unavailable values keep their meaning.
+  const policy = (raw === 'ask' || raw === 'solo-fallback' || raw === 'wait-reset' || raw === 'cloud-fallback')
+    ? raw : 'cloud-fallback';
   let action = 'escalate';
   if (dispatchStatus === 'engine_unavailable') {
     const errorClass = parseEngineUnavailableClass(errorText);
+    // cloud-fallback: an endpoint that is busy (429/503) or unreachable is retried ONCE.
+    // Unset policy (default), empty cloud_fallback_rung, or any codex runner rung walks
+    // routing-table.json pace.priority.implementer (never codex); non-codex roster.cloud_fallback_rung
+    // under explicit cloud-fallback keeps its meaning. Auth/quota/exhausted retry escalates cleanly.
+    if (policy === 'cloud-fallback') {
+      const candidateRung = raw === 'cloud-fallback' && roster && roster.cloud_fallback_rung && typeof roster.cloud_fallback_rung === 'object'
+        ? roster.cloud_fallback_rung
+        : null;
+      const explicitRung = candidateRung && String(candidateRung.runner || '').trim().toLowerCase() !== 'codex'
+        ? candidateRung
+        : null;
+      const rung = explicitRung || seatFallback.toContractRung(seatFallback.selectImplementerFallback({
+        failedRunner: roster && roster.implementer_runner ? String(roster.implementer_runner) : '',
+        failedModel: roster && roster.implementer_engine ? String(roster.implementer_engine) : '',
+        failedEndpoint: roster && roster.implementer_endpoint ? String(roster.implementer_endpoint) : '',
+      }));
+      const endpointClass = errorClass === 'endpoint_busy' || errorClass === 'endpoint_unreachable';
+      const attempted = Boolean(roster && roster.cloud_fallback_attempted);
+      if (endpointClass && !attempted && rung && typeof rung === 'object') {
+        return {
+          policy, action: 'cloud-fallback', error_class: errorClass, dispatch_status: dispatchStatus,
+          cloud_fallback_rung: rung,
+        };
+      }
+      return {
+        policy, action: 'escalate', error_class: errorClass, dispatch_status: dispatchStatus,
+        ...(attempted ? { cloud_fallback_exhausted: true } : {}),
+      };
+    }
     // Waiting only helps capacity-shaped deaths; auth (and unparseable classes) cannot
     // recover on a timer — escalate regardless of policy.
     const waitable = errorClass === 'quota_exhausted' || errorClass === 'rate_limited' || errorClass === 'overloaded';
@@ -654,6 +769,125 @@ function resolveEngineUnavailableDirective(roster, dispatchStatus, errorText) {
   return { policy, action, error_class: null, dispatch_status: dispatchStatus };
 }
 
+// --endpoint on an implementer dispatch: the last extraImplementationArgs value wins
+// (`--endpoint v` or `--endpoint=v`). The flag is not reserved; the cloud fallback
+// strips it and clears roster.implementer_endpoint, or the next rung would be sent
+// to the local endpoint again. The roster name is emitted only when extra args
+// carry no --endpoint at all, for a cc-shim runner, and for implementer_runner
+// auto or empty when the seat endpoint is listed. An empty extra value does not
+// fall back to the roster. A name in scripts/lib/local-sandbox-endpoints.json, compared
+// case-insensitively (resolve-endpoint.sh uppercases the env suffix, so QWEN_LOCAL is
+// the same seat as qwen_local), also forces --sandbox bwrap and
+// --worktree-parent on those same runners; those two are reserved so extra args cannot strip
+// them (PM 01M748P8G8). The shell re-resolves auto plus a listed endpoint onto cc-shim. The
+// worktree parent is one per-uid directory (mode 0700, one lstat after mkdir), created by
+// scripts/lib/local-sandbox-parent.js because every implementer argv (engine, l5/l6, the
+// ladder) is built by this function. This passes os.tmpdir(); the helper realpaths it
+// before the .git walk. A relative path, a realpath error, or a .git ancestor uses /tmp.
+// dispatch-hetero removes the child worktree. This function does not.
+const LOCAL_SANDBOX_ENDPOINTS = path.join(
+  __dirname, '..', '..', 'scripts', 'lib', 'local-sandbox-endpoints.json',
+);
+
+function localSandboxEndpointNames() {
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(LOCAL_SANDBOX_ENDPOINTS, 'utf8'));
+  } catch (error) {
+    throw new Error(`local implementer sandbox registry unreadable: ${LOCAL_SANDBOX_ENDPOINTS}`);
+  }
+  const list = doc && doc.local_sandbox_endpoints;
+  if (!Array.isArray(list) || list.some((name) => typeof name !== 'string' || name.length === 0)) {
+    throw new Error(`local implementer sandbox registry is malformed: ${LOCAL_SANDBOX_ENDPOINTS}`);
+  }
+  return list;
+}
+
+function localSandboxEndpointListed(name) {
+  if (typeof name !== 'string' || name.length === 0) return false;
+  const needle = name.toLowerCase();
+  return localSandboxEndpointNames().some((entry) => entry.toLowerCase() === needle);
+}
+
+const {
+  localSandboxWorktreeParent: sharedLocalSandboxWorktreeParent,
+} = require('../../scripts/lib/local-sandbox-parent');
+
+// One shared parent per uid. Not a per-call mkdtemp: two builds reuse this path.
+// The joined name keeps the registered residue prefix on this os.tmpdir() call.
+// The helper realpaths the directory before it walks for .git.
+function localSandboxWorktreeParent() {
+  if (typeof process.getuid !== 'function') {
+    throw new Error('local sandbox worktree parent requires process.getuid()');
+  }
+  const named = path.join(os.tmpdir(), 'autopilot-local-sbx-' + process.getuid());
+  return sharedLocalSandboxWorktreeParent(path.dirname(named));
+}
+
+function implementerSeatEndpoint(extraImplementationArgs, roster) {
+  const fromExtra = endpointFromImplementationArgs(extraImplementationArgs);
+  // null means the caller passed no --endpoint. An empty value is explicit:
+  // do not substitute the roster name.
+  if (fromExtra !== null) return fromExtra;
+  if (roster && typeof roster.implementer_endpoint === 'string'
+      && VALID_ENDPOINT_NAME.test(roster.implementer_endpoint)) {
+    return roster.implementer_endpoint;
+  }
+  return '';
+}
+// Last occurrence wins, matching dispatch-hetero.sh: both `--endpoint v` and
+// `--endpoint=v`. Returns null only when the flag is absent. An empty value
+// is returned as ''.
+function endpointFromImplementationArgs(args) {
+  if (!Array.isArray(args)) return null;
+  let found = null;
+  let seen = false;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--endpoint') {
+      if (typeof args[i + 1] === 'string') {
+        seen = true;
+        found = args[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (typeof args[i] === 'string' && args[i].startsWith('--endpoint=')) {
+      seen = true;
+      found = args[i].slice('--endpoint='.length);
+    }
+  }
+  return seen ? found : null;
+}
+
+function stripEndpointImplementationArgs(args) {
+  if (!Array.isArray(args)) return args;
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--endpoint') { i += 1; continue; }
+    if (typeof args[i] === 'string' && args[i].startsWith('--endpoint=')) continue;
+    out.push(args[i]);
+  }
+  return out;
+}
+
+function implementationArgsRunner(args) {
+  const i = Array.isArray(args) ? args.indexOf('--runner') : -1;
+  return i >= 0 ? args[i + 1] : 'unknown';
+}
+
+// One JSONL row per cloud fallback, via the capability-store CLI (same dir/lock as strikes.jsonl).
+// A log write failure never changes the dispatch outcome.
+function recordCloudFallback(row) {
+  try {
+    spawnSync(process.execPath, [
+      path.join(__dirname, '..', '..', 'scripts', 'engine-capability-state.js'),
+      'cloud-fallback-log',
+    ], { input: JSON.stringify(row), encoding: 'utf8', timeout: 30000 });
+  } catch (_error) {
+    // log only
+  }
+}
+
 function validateReviewRoster(roster, options = {}) {
   if (!roster || typeof roster !== 'object') {
     throw new TypeError('review roster is required');
@@ -667,8 +901,11 @@ function validateReviewRoster(roster, options = {}) {
   if (!Number.isSafeInteger(roster.min_panel_size) || roster.min_panel_size < 1) {
     throw new TypeError('managed review roster min_panel_size must be an integer >= 1');
   }
-  if (roster.qc_panel_seats_complete !== true) {
+  if (roster.qc_panel_seats_complete !== true && options.allowIncompleteQcSeats !== true) {
     throw new TypeError('managed review roster requires complete exact QC seat metadata');
+  }
+  if (roster.qc_panel_seats_complete !== true && options.allowIncompleteQcSeats === true) {
+    return roster;
   }
   if (!Array.isArray(roster.qc_panel_seats)
       || roster.qc_panel_seats.length < roster.min_panel_size) {
@@ -691,6 +928,12 @@ function validateReviewRoster(roster, options = {}) {
         || (typeof seat.endpoint === 'string' && /^[A-Za-z0-9_]+$/.test(seat.endpoint)));
     if (!valid) {
       throw new TypeError(`managed review roster qc_panel_seats[${index}] is invalid`);
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(roster, 'override_admitted_seats')) {
+    if (!Array.isArray(roster.override_admitted_seats)
+        || roster.override_admitted_seats.some((value) => typeof value !== 'string')) {
+      throw new TypeError('override_admitted_seats must be an array of strings');
     }
   }
   return roster;
@@ -755,6 +998,12 @@ function appendDispatchIdentity(args, identity) {
   );
 }
 
+// Nonadaptive seal: callers provide positive integer seconds and the managed rail renders
+// them as `--timeout <N>s`, so 1 is the lowest representable usable timeout. This is a
+// validity boundary, not an observed dispatch-latency estimate. Remaining wall below it
+// refuses implement dispatch before spend; null remaining is unbounded, not expired.
+const MANAGED_DISPATCH_MIN_TIMEOUT_SECONDS = 1;
+
 function buildReviewArgs({
   roster,
   diffFile,
@@ -762,10 +1011,17 @@ function buildReviewArgs({
   extraReviewArgs = [],
   checklists = [],
   dispatchIdentity = null,
+  timeoutSeconds = null,
+  implementerFamily = null,
 }) {
   validateReviewRoster(roster);
   if (!diffFile || typeof diffFile !== 'string') {
     throw new TypeError('diffFile is required');
+  }
+  if (timeoutSeconds !== null
+      && (!Number.isSafeInteger(timeoutSeconds)
+        || timeoutSeconds < MANAGED_DISPATCH_MIN_TIMEOUT_SECONDS)) {
+    throw new TypeError('timeoutSeconds must be a positive safe integer when set');
   }
   validateExtraArgs(extraReviewArgs, new Set([
     '--runner',
@@ -775,6 +1031,8 @@ function buildReviewArgs({
     '--spec-file',
     '--checklists',
     '--endpoint',
+    '--timeout',
+    '--implementer-family',
     ...DISPATCH_IDENTITY_FLAGS,
   ]), 'extraReviewArgs');
   if (extraReviewArgs.some(arg => arg === '--spec-file' || arg.startsWith('--spec-file='))) {
@@ -817,6 +1075,17 @@ function buildReviewArgs({
   if (specFile && typeof specFile === 'string') {
     args.push('--spec-file', specFile);
   }
+  // `--timeout` is BUILDER-MANAGED (reserved above like `--endpoint`): the only source is
+  // a caller-derived wall budget in whole seconds. Absent → nothing is emitted and
+  // dispatch-review.sh keeps its own default, so every non-campaign caller is byte-identical.
+  // Seconds (`Ns`) are accepted by dispatch-review.sh timeout_to_ms, GNU timeout, and agy's
+  // Go-duration `--print-timeout` (default prints as `5m0s`).
+  if (timeoutSeconds !== null) {
+    args.push('--timeout', `${timeoutSeconds}s`);
+  }
+  if (typeof implementerFamily === 'string' && implementerFamily && implementerFamily !== 'unknown') {
+    args.push('--implementer-family', implementerFamily);
+  }
   appendDispatchIdentity(args, identity);
   args.push(...extraReviewArgs);
   return args;
@@ -831,6 +1100,8 @@ function validateExtraReviewArgs(extraReviewArgs) {
     '--spec-file',
     '--checklists',
     '--endpoint',
+    '--timeout',
+    '--implementer-family',
     ...DISPATCH_IDENTITY_FLAGS,
   ]), 'extraReviewArgs');
   if (extraReviewArgs.some(arg => arg === '--spec-file' || arg.startsWith('--spec-file='))) {
@@ -859,7 +1130,18 @@ function buildImplementationArgs({
   retentionOwner = null,
   retentionReason = null,
   retentionExpiresAt = null,
+  timeoutSeconds = null,
 }) {
+  // An empty runner is invalid in general. A listed local endpoint is the same
+  // seat as auto: coerce a copy so validation and the argv see auto. Do not
+  // mutate the caller's roster, and do not invent a runner when the field is
+  // missing.
+  if (roster && roster.implementer_runner === '') {
+    const earlySeat = implementerSeatEndpoint(extraImplementationArgs, roster);
+    if (localSandboxEndpointListed(earlySeat)) {
+      roster = { ...roster, implementer_runner: 'auto' };
+    }
+  }
   validateImplementerRoster(roster);
   if (!promptFile || typeof promptFile !== 'string') {
     throw new TypeError('promptFile is required');
@@ -869,6 +1151,11 @@ function buildImplementationArgs({
   }
   if (!base || typeof base !== 'string') {
     throw new TypeError('base is required');
+  }
+  if (timeoutSeconds !== null
+      && (!Number.isSafeInteger(timeoutSeconds)
+        || timeoutSeconds < MANAGED_DISPATCH_MIN_TIMEOUT_SECONDS)) {
+    throw new TypeError('timeoutSeconds must be a positive safe integer when set');
   }
   validateExtraArgs(extraImplementationArgs, new Set([
     '--runner',
@@ -889,6 +1176,9 @@ function buildImplementationArgs({
     '--retain-owner',
     '--retain-reason',
     '--retain-until',
+    '--timeout',
+    '--sandbox',
+    '--worktree-parent',
     ...DISPATCH_IDENTITY_FLAGS,
   ]), 'extraImplementationArgs');
   if (campaignContractFile !== null
@@ -1008,6 +1298,23 @@ function buildImplementationArgs({
       String(retentionExpiresAt),
     );
   }
+  if (timeoutSeconds !== null) {
+    args.push('--timeout', `${timeoutSeconds}s`);
+  }
+  const seatEndpoint = implementerSeatEndpoint(extraImplementationArgs, roster);
+  const extraEndpoint = endpointFromImplementationArgs(extraImplementationArgs);
+  const runner = roster.implementer_runner;
+  const listed = localSandboxEndpointListed(seatEndpoint);
+  const localSeat = runner === 'cc-shim' || ((runner === 'auto' || runner === '') && listed);
+  if (localSeat
+      && extraEndpoint === null
+      && typeof roster.implementer_endpoint === 'string'
+      && VALID_ENDPOINT_NAME.test(roster.implementer_endpoint)) {
+    args.push('--endpoint', roster.implementer_endpoint);
+  }
+  if ((runner === 'cc-shim' || runner === 'auto' || runner === '') && listed) {
+    args.push('--sandbox', 'bwrap', '--worktree-parent', localSandboxWorktreeParent());
+  }
   args.push(...extraImplementationArgs);
   return args;
 }
@@ -1103,8 +1410,11 @@ function deriveCampaignLifecycleRoot({
 }
 
 function buildRepairBranchName({ branch, round, previousCommit }) {
-  const short = previousCommit ? previousCommit.slice(0, 7) : 'base';
-  return `${branch}-repair-r${round}-${short}`;
+  return expectedBranch({
+    campaignBranch: branch,
+    base: previousCommit,
+    generation: round - 1,
+  });
 }
 
 function reviewerQualificationViable(roster) {
@@ -1121,34 +1431,6 @@ function reviewerQualificationViable(roster) {
     }) !== null;
 }
 
-// Terminal QC seats are independently selected tuples, not aliases for the
-// focused reviewer. A roster-level qualification bit therefore cannot certify
-// a different runner/model/effort. The incumbent remains compatible only when
-// the sealed seat is exactly that qualified tuple; every other terminal seat
-// needs an exact qualified scorecard-ladder row.
-function finalPanelSeatQualified(roster, seat) {
-  if (!roster || !seat) return false;
-  const endpoint = (value) => typeof value === 'string' && value.length > 0 ? value : null;
-  const incumbent = roster.reviewer_qualified === true
-    && roster.reviewer_runner === seat.runner
-    && roster.reviewer_engine === seat.model
-    && roster.reviewer_effort === seat.effort
-    && endpoint(roster.reviewer_endpoint) === endpoint(seat.endpoint);
-  if (incumbent) return true;
-  if (!Array.isArray(roster.fallback_ladder)) return false;
-  return roster.fallback_ladder.some((row) => {
-    if (!row || typeof row !== 'object') return false;
-    const rowModel = typeof row.model === 'string' && row.model.length > 0
-      ? row.model
-      : row.engine;
-    return row.runner === seat.runner
-      && rowModel === seat.model
-      && row.effort === seat.effort
-      && endpoint(row.endpoint) === endpoint(seat.endpoint)
-      && (typeof row.family !== 'string' || row.family === seat.family);
-  });
-}
-
 // Terminal panel decorrelation is a roster-level invariant. A pinned seat is an
 // immutable invocation tuple, so sharing the implementer's family is permitted
 // for that individual seat; the sealed panel as a whole must still contain the
@@ -1157,7 +1439,11 @@ function finalPanelSeatQualified(roster, seat) {
 // least two reviewer families even when a low-risk roster's configured family
 // floor is one; explicit single-seat/min=1 operation remains compatible.
 // Unknown implementers preserve the resolver's pigeonhole rule.
-function terminalPanelCrossFamilySatisfied(roster, seats) {
+//
+// authorFamilyExcluded (review-candidate only): the declared author family is removed first and the
+// REMAINING families must still reach the required count (plan RO7) - the same reading campaign
+// intake applies to the sealed panel. Implement-review never sets it and keeps the reading above.
+function terminalPanelCrossFamilySatisfied(roster, seats, { authorFamilyExcluded = false } = {}) {
   if (!roster || !Array.isArray(seats)) return false;
   if (roster.cross_family_required === false) return true;
   const configuredRequired = Number.isSafeInteger(roster.required_review_families)
@@ -1174,8 +1460,14 @@ function terminalPanelCrossFamilySatisfied(roster, seats) {
     families.add(derived === 'unknown' ? seat.family : derived);
   }
   if (families.size < required) return false;
-  const implementerFamily = modelFamilyOfEngine(roster.implementer_engine);
+  const implementerFamily = typeof roster.implementer_family === 'string'
+    && roster.implementer_family.length > 0
+    ? roster.implementer_family
+    : modelFamilyOfEngine(roster.implementer_engine);
   if (implementerFamily === 'unknown') return required < 2 || families.size >= required;
+  if (authorFamilyExcluded === true) {
+    return [...families].filter((family) => family !== implementerFamily).length >= required;
+  }
   return [...families].some((family) => family !== implementerFamily);
 }
 
@@ -1430,14 +1722,22 @@ function buildCampaignPreSpendRejection({
   return rejection;
 }
 
-function campaignWallBudgetStatus(control, observedAt) {
+function campaignWallBudgetStatus(control, observedAt, options = {}) {
   if (!control || control.status !== 'admitted') {
     return { exhausted: false, elapsed_seconds: null };
   }
-  const state = control.initial_state;
+  const state = requireCampaignCurrentState(control);
   const startedAt = state && Date.parse(state.started_at);
   const observed = Date.parse(observedAt);
-  const limit = state && state.limits && state.limits.max_wall_seconds;
+  let limit = state && state.limits && state.limits.max_wall_seconds;
+  const consumer = options && options.consumer === 'panel' ? 'panel' : 'review';
+  if (consumer === 'panel' && Number.isSafeInteger(limit)) {
+    // The pocket is read ONLY from the sealed limits (implementation-campaign.js seals it at
+    // intake from the contract; a control rebuilt from its durable state carries it too).
+    const fromLimits = state.limits && state.limits.final_panel_reserve_seconds;
+    const reserve = Number.isSafeInteger(fromLimits) ? fromLimits : 0;
+    limit += reserve;
+  }
   if (!Number.isFinite(startedAt)
       || !Number.isFinite(observed)
       || observed < startedAt
@@ -1445,23 +1745,54 @@ function campaignWallBudgetStatus(control, observedAt) {
       || limit < 0) {
     return { exhausted: true, elapsed_seconds: null };
   }
-  const elapsed = Math.floor((observed - startedAt) / 1000);
+  const elapsed = campaignClockElapsedSeconds(state, observed);
   return {
     exhausted: elapsed >= limit,
     elapsed_seconds: elapsed,
   };
 }
 
-function campaignMutationBudgetStatus(control, observedAt) {
+// Whole seconds left on the campaign's sealed wall budget at `observedAt`, from the SAME
+// limit source campaignWallBudgetStatus reads (current_state.limits.max_wall_seconds), so
+// a review seat's `--timeout` can never disagree with the budget check that precedes it.
+// `{ exhausted: true }` when the budget is spent (callers block); `seconds: null` with
+// `exhausted: false` when there is no sealed budget at all (legacy unmanaged loop) — then no
+// `--timeout` is emitted and dispatch-review.sh keeps its own default, byte-identical to before.
+function campaignWallRemainingSeconds(control, observedAt, options = {}) {
+  const budget = campaignWallBudgetStatus(control, observedAt, options);
+  if (budget.exhausted) return { exhausted: true, seconds: null };
+  if (!Number.isSafeInteger(budget.elapsed_seconds)) return { exhausted: false, seconds: null };
+  let limit = control.current_state.limits.max_wall_seconds;
+  const consumer = options && options.consumer === 'panel' ? 'panel' : 'review';
+  if (consumer === 'panel') {
+    const fromLimits = control.current_state.limits
+      && control.current_state.limits.final_panel_reserve_seconds;
+    limit += Number.isSafeInteger(fromLimits) ? fromLimits : 0;
+  }
+  const remaining = limit - budget.elapsed_seconds;
+  return remaining >= 1
+    ? { exhausted: false, seconds: remaining }
+    : { exhausted: true, seconds: null };
+}
+
+// `options.repair` (the dispatch kind is known to the caller) selects the repair-type changed-file
+// predicate (block only above the cap); otherwise the first-pass `>=` applies. Same predicate as
+// the pre-spend resume checks (changedFilesPreSpendBlocked).
+function campaignMutationBudgetStatus(control, observedAt, options = {}) {
   const wall = campaignWallBudgetStatus(control, observedAt);
   if (wall.exhausted || !control || control.status !== 'admitted') return wall;
-  const state = control.initial_state;
+  const state = control.current_state;
   const usage = state && state.usage;
   const limits = state && state.limits;
   if (!usage || !limits) {
     return { exhausted: true, elapsed_seconds: wall.elapsed_seconds, axis: 'state' };
   }
-  if (usage.changed_files >= limits.max_changed_files) {
+  if (changedFilesPreSpendBlocked({
+    phase: state.phase,
+    usage,
+    limits,
+    repair: options.repair === true,
+  })) {
     return { exhausted: true, elapsed_seconds: wall.elapsed_seconds, axis: 'changed_files' };
   }
   if (usage.churn >= limits.max_churn) {
@@ -1526,29 +1857,70 @@ function repairScopeSealValid(seal) {
     && campaignCanonicalDigest(body) === sealDigest;
 }
 
-function findingBoundRepairPaths(findings, allowedPrefixes) {
-  const prefixes = allowedPrefixes.map((prefix) => (
+function isAllowedRepairPath(candidate, prefixes) {
+  return typeof candidate === 'string'
+    && candidate.length > 0
+    && !path.isAbsolute(candidate)
+    && !candidate.split('/').includes('..')
+    && prefixes.some((prefix) => (
+      candidate === prefix.slice(0, -1) || candidate.startsWith(prefix)
+    ));
+}
+
+function collectFindingBoundPathsFromText(text, prefixes) {
+  const found = new Set();
+  if (typeof text !== 'string' || text.length === 0) return found;
+  for (const match of text.matchAll(
+    /(?:^|[\s`'"(])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)(?=[:#]?\d*(?:[\s`'",)]|$))/gu,
+  )) {
+    const candidate = match[1];
+    if (isAllowedRepairPath(candidate, prefixes)) found.add(candidate);
+  }
+  return found;
+}
+
+function findingTaskSurface(finding) {
+  const surface = finding
+    && finding.disposition
+    && finding.disposition.task_surface;
+  return typeof surface === 'string' && surface.length > 0 ? surface : null;
+}
+
+function findingBoundRepairPaths(findings, allowedPrefixes, options = {}) {
+  const prefixes = (allowedPrefixes || []).map((prefix) => (
     prefix.endsWith('/') ? prefix : `${prefix}/`
   ));
+  const roundChangedPaths = Array.isArray(options.roundChangedPaths)
+    ? options.roundChangedPaths.filter((item) => isAllowedRepairPath(item, prefixes))
+    : [];
   const allPaths = new Set();
   for (const finding of findings) {
-    const findingPaths = new Set();
-    const evidence = `${finding.claim || ''}\n${finding.source || ''}`;
-    for (const match of evidence.matchAll(
-      /(?:^|[\s`'"(])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)(?=[:#]?\d*(?:[\s`'",)]|$))/gu,
-    )) {
-      const candidate = match[1];
-      if (candidate.split('/').includes('..')
-          || path.isAbsolute(candidate)
-          || !prefixes.some((prefix) => candidate.startsWith(prefix))) continue;
-      findingPaths.add(candidate);
-      allPaths.add(candidate);
+    const findingPaths = collectFindingBoundPathsFromText(
+      `${finding.claim || ''}\n${finding.source || ''}`,
+      prefixes,
+    );
+    if (findingPaths.size === 0) {
+      const surface = findingTaskSurface(finding);
+      if (surface) {
+        for (const candidate of collectFindingBoundPathsFromText(surface, prefixes)) {
+          findingPaths.add(candidate);
+        }
+        const trimmed = surface.replace(/\/+$/u, '');
+        if (!surface.endsWith('/') && isAllowedRepairPath(trimmed, prefixes)) {
+          findingPaths.add(trimmed);
+        }
+        if (findingPaths.size === 0) {
+          const prefix = `${trimmed}/`;
+          for (const file of roundChangedPaths) {
+            if (file === trimmed || file.startsWith(prefix)) findingPaths.add(file);
+          }
+        }
+      }
     }
     if (findingPaths.size === 0) {
-      throw new Error(
-        `finding ${finding.finding_id || finding.id} has no explicit allowed repair path`,
-      );
+      for (const file of roundChangedPaths) findingPaths.add(file);
     }
+    for (const candidate of findingPaths) allPaths.add(candidate);
   }
   return [...allPaths].sort();
 }
@@ -1757,6 +2129,69 @@ function bindCampaignScopeReceipt({
   };
 }
 
+// Mods P1W W1h: every finding the engine adjudicates on the owner's behalf (depth-0 disposition
+// authority or deterministic policy) is a proxy decision — append exactly one `decision` row per
+// finding to the per-repo ledger so the owner can see and veto it. Plain telemetry (ADR-0001): a
+// failed append never blocks adjudication; replay-safe via decision-ledger.js `--dedupe`.
+// Opt-out: AUTOPILOT_PROXY_DECISION_LEDGER=0. Returns the number of rows newly appended.
+const DECISION_LEDGER_SCRIPT = path.resolve(__dirname, '..', '..', 'scripts', 'decision-ledger.js');
+
+function recordAdjudicationProxyDecisions({
+  adjudication,
+  repairGeneration = null,
+  cwd,
+  env = process.env,
+  rootRunId = null,
+}) {
+  if (env.AUTOPILOT_PROXY_DECISION_LEDGER === '0') return 0;
+  if (!adjudication || adjudication.registry_complete !== true) return 0;
+  const digest = typeof adjudication.registry_digest === 'string'
+    ? adjudication.registry_digest.slice(0, 12) : 'nodigest';
+  const round = Number.isSafeInteger(repairGeneration) ? repairGeneration : 0;
+  const groups = [
+    adjudication.must_fix_now,
+    adjudication.follow_up,
+    adjudication.rejected,
+  ];
+  let appended = 0;
+  for (const group of groups) {
+    for (const finding of Array.isArray(group) ? group : []) {
+      if (!finding || typeof finding.id !== 'string') continue;
+      const disposition = finding.disposition && finding.disposition.disposition;
+      const detail = finding.disposition
+        && (finding.disposition.deferral_harm || finding.disposition.rationale
+          || finding.disposition.context);
+      const authority = finding.adjudication_authority || {};
+      const outcome = disposition
+        || (finding.evidence && finding.evidence.classification === 'refuted' ? 'refuted-by-evidence' : 'adjudicated');
+      const rationale = `${authority.authority || 'engine'} adjudicated finding ${finding.id} `
+        + `(${finding.severity || '?'}) as ${outcome}: ${detail || finding.claim || '(no claim recorded)'}`
+          .slice(0, 400);
+      const row = {
+        decision_id: `adj-${digest}-${finding.id}`,
+        round,
+        class: 'adjudication',
+        rationale,
+        reversibility: 'two-way',
+        refs: [finding.id, authority.review_digest].filter((ref) => typeof ref === 'string'),
+        // The campaign/mission root wins over the session marker's root (a plain session carries a
+        // minted job-<ts>-<rand>); the decisions sidecar filters by exact root. Caller value wins in
+        // decision-ledger.js, so only an unknown root falls back to the stamp.
+        ...(typeof rootRunId === 'string' && rootRunId ? { root_run_id: rootRunId } : {}),
+      };
+      try {
+        const child = spawnSync(process.execPath, [
+          DECISION_LEDGER_SCRIPT, 'append', '--dedupe', '--kind', 'decision', '--json', JSON.stringify(row),
+        ], { cwd, env, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (child.status === 0 && !/duplicate decision_id/.test(child.stderr || '')) appended += 1;
+      } catch (_error) {
+        // telemetry only
+      }
+    }
+  }
+  return appended;
+}
+
 function defaultCampaignAdjudicator({
   review,
   convergenceVerdict,
@@ -1790,29 +2225,89 @@ function tempNameSegment(value) {
 }
 
 
-function defaultDiffProvider({ base, commit, branch, round, cwd }) {
-  const diffDir = fs.mkdtempSync(path.join(os.tmpdir(), `autopilot-review-loop-${tempNameSegment(branch)}-${round || 0}-`));
-  const file = path.join(diffDir, 'range.diff');
-  const outFd = fs.openSync(file, 'w');
-  let child;
+// Start time of a pid in clock ticks since boot (/proc/<pid>/stat field 22), or null.
+// The comm field may contain spaces and parens, so split after the LAST ")".
+function procStartTime(pid) {
   try {
-    child = spawnSync('git', ['diff', '--no-ext-diff', '--no-textconv', `${base}..${commit}`], {
-      cwd: cwd || process.cwd(),
-      encoding: 'utf8',
-      shell: false,
-      stdio: ['ignore', outFd, 'pipe'],
-    });
-  } finally {
-    fs.closeSync(outFd);
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    const ticks = Number(rest[19]);
+    return Number.isFinite(ticks) ? ticks : null;
+  } catch (_error) {
+    return null;
   }
-  if (child.error) {
-    throw child.error;
+}
+
+// Allocate a runtime scratch dir this process owns. `.autopilot-owner` {pid,start_time} lets
+// the age-based tmp prune keep a dir whose owner is still alive. The dir is recorded in
+// `owned` (per engine instance) so only this instance ever deletes it.
+function createOwnedTempDir(prefix, owned) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  if (owned) owned.add(dir);
+  try {
+    fs.writeFileSync(
+      path.join(dir, '.autopilot-owner'),
+      `${JSON.stringify({ pid: process.pid, start_time: procStartTime(process.pid) })}\n`,
+    );
+  } catch (error) {
+    removeOwnedTempDir(dir, owned);
+    throw error;
   }
-  if (child.status !== 0) {
-    const stderr = child.stderr ? `: ${String(child.stderr).trim()}` : '';
-    throw new Error(`git diff failed with status ${child.status}${stderr}`);
+  return dir;
+}
+
+function removeOwnedTempDir(dir, owned) {
+  if (!owned || !owned.has(dir)) return false;
+  owned.delete(dir);
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (_error) { /* best effort: the age-based prune is the backstop */ }
+  return true;
+}
+
+function defaultDiffProvider({ base, commit, branch, round, cwd }, owned = null) {
+  const diffDir = createOwnedTempDir(
+    `autopilot-review-loop-${tempNameSegment(branch)}-${round || 0}-`,
+    owned,
+  );
+  try {
+    const file = path.join(diffDir, 'range.diff');
+    const outFd = fs.openSync(file, 'w');
+    let child;
+    try {
+      child = spawnSync('git', ['diff', '--no-ext-diff', '--no-textconv', `${base}..${commit}`], {
+        cwd: cwd || process.cwd(),
+        encoding: 'utf8',
+        shell: false,
+        stdio: ['ignore', outFd, 'pipe'],
+      });
+    } finally {
+      fs.closeSync(outFd);
+    }
+    if (child.error) {
+      throw child.error;
+    }
+    if (child.status !== 0) {
+      const stderr = child.stderr ? `: ${String(child.stderr).trim()}` : '';
+      throw new Error(`git diff failed with status ${child.status}${stderr}`);
+    }
+    return file;
+  } catch (error) {
+    // The caller never receives a path on failure, so nothing else can delete this dir.
+    if (owned) removeOwnedTempDir(diffDir, owned);
+    else fs.rmSync(diffDir, { recursive: true, force: true });
+    throw error;
   }
-  return file;
+}
+
+const VERIFY_LEDGER_TAIL_BYTES = 4 * 1024;
+
+function boundedVerifyOutputTail(text) {
+  const buf = Buffer.from(String(text || ''), 'utf8');
+  if (buf.length <= VERIFY_LEDGER_TAIL_BYTES) {
+    return buf.toString('utf8');
+  }
+  return buf.subarray(buf.length - VERIFY_LEDGER_TAIL_BYTES).toString('utf8');
 }
 
 function defaultVerifyCommandRunner({ verifyCmd, cwd, env = process.env }) {
@@ -1850,6 +2345,8 @@ function defaultGitWorktreeAdd({ commit, cwd }) {
       detached: false,
     };
   }
+  // Detached verify worktree: no shared node_modules/dist from the parent
+  // checkout. verify_cmd must self-bootstrap its own dependencies.
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-verify-wt-'));
   const worktree = path.join(parent, 'wt');
   let child;
@@ -2327,6 +2824,45 @@ function verificationRank(verifyPass) {
   return verifyPass === true ? 1 : 0;
 }
 
+// A controller/journal block after a real dispatch must not report the summary of
+// a run that never happened. The ledger's dispatch_implementation entries and the
+// durable controller's own budget accounting are the record of what was actually
+// spent; the top-level summary reads them rather than defaulting to zero.
+function observedDispatchTruth(ledger, controller) {
+  const entries = Array.isArray(ledger)
+    ? ledger.filter((entry) => entry && entry.unit === 'dispatch_implementation')
+    : [];
+  const budget = controller && typeof controller === 'object'
+    && controller.repair_budget_usage && typeof controller.repair_budget_usage === 'object'
+    ? controller.repair_budget_usage
+    : null;
+  const modelCalls = budget && Number.isSafeInteger(budget.model_calls)
+    ? budget.model_calls
+    : 0;
+  let commit = null;
+  for (let index = entries.length - 1; index >= 0 && commit === null; index -= 1) {
+    if (typeof entries[index].commit === 'string' && entries[index].commit.length >= 7) {
+      commit = entries[index].commit;
+    }
+  }
+  if (commit === null && controller && typeof controller === 'object') {
+    if (typeof controller.accepted_commit === 'string'
+        && controller.accepted_commit.length >= 7) {
+      commit = controller.accepted_commit;
+    } else if (controller.candidate && typeof controller.candidate === 'object'
+        && typeof controller.candidate.commit === 'string'
+        && controller.candidate.commit.length >= 7) {
+      commit = controller.candidate.commit;
+    }
+  }
+  return {
+    dispatcher_called: entries.length > 0 || modelCalls > 0,
+    model_calls: modelCalls,
+    dispatch_attempts: entries.length,
+    commit,
+  };
+}
+
 function resultWithVerificationFields(result, state) {
   let output = result;
   if (state && state.verifyCmdProvided) {
@@ -2336,9 +2872,12 @@ function resultWithVerificationFields(result, state) {
       convergence_reason: state.convergenceReason || null,
       ratchet_reverted_rounds: state.ratchetRevertedRounds,
       advisory_findings: state.advisoryFindings,
+      // An honest commit already carried on the result (a controller/journal
+      // block that read it back off the ledger) outranks a null default.
       commit: state.bestCommit || (result.implementation && result.implementation.implementation
         ? result.implementation.implementation.commit
-        : null),
+        : null)
+        || (typeof result.commit === 'string' ? result.commit : null),
     };
   }
   if (state && state.verifyFirstSignalUnused) {
@@ -2348,6 +2887,14 @@ function resultWithVerificationFields(result, state) {
     };
   }
   return output;
+}
+
+// Last bytes of a verify run's combined output, so a red-verify rework prompt can
+// show the implementer what failed (BL-0238).
+function verifyOutputTail(verifyResult, maxChars = 4000) {
+  if (!verifyResult) return '';
+  const text = `${verifyResult.stdout || ''}${verifyResult.stderr || ''}`;
+  return text.length > maxChars ? text.slice(text.length - maxChars) : text;
 }
 
 function defaultRepairPromptWriter({
@@ -2364,7 +2911,8 @@ function defaultRepairPromptWriter({
       acceptedInvariantsSourceCommit = null,
       acceptedInvariantsDigest = null,
       repairScopeSeal = null,
-}) {
+      verify = null,
+}, owned = null) {
   const original = fs.readFileSync(promptFile, 'utf8');
   const findings = review && review.review && typeof review.review.findings === 'string'
     ? review.review.findings
@@ -2386,15 +2934,28 @@ function defaultRepairPromptWriter({
     `repair_scope_seal: ${JSON.stringify(repairScopeSeal)}`,
     '---',
     '',
+    ...(verify && verify.verify_pass === false ? [
+      'Verification failed (verify_pass=false) for the failed commit; fix it before the reviewer verdict matters.',
+      `verify_exit_status: ${verify.exit_status === undefined || verify.exit_status === null ? 'unknown' : verify.exit_status}`,
+      'verify_output_tail:',
+      verify.output_tail || '(no verify output captured)',
+      '',
+    ] : []),
     'Reviewer findings:',
     findings || '(no findings text provided)',
     '',
     original,
   ].join('\n');
 
-  const repairDir = fs.mkdtempSync(path.join(os.tmpdir(), `autopilot-repair-prompt-${round || 0}-`));
+  const repairDir = createOwnedTempDir(`autopilot-repair-prompt-${round || 0}-`, owned);
   const repairFile = path.join(repairDir, 'prompt.txt');
-  fs.writeFileSync(repairFile, repairPrompt, 'utf8');
+  try {
+    fs.writeFileSync(repairFile, repairPrompt, 'utf8');
+  } catch (error) {
+    if (owned) removeOwnedTempDir(repairDir, owned);
+    else fs.rmSync(repairDir, { recursive: true, force: true });
+    throw error;
+  }
   return repairFile;
 }
 
@@ -2405,8 +2966,13 @@ class AutopilotEngine {
     this.reviewPostProviderHook = typeof options.reviewPostProviderHook === 'function'
       ? options.reviewPostProviderHook : null;
     this.implementationDispatcher = options.implementationDispatcher || dispatchImplementJson;
-    this.diffProvider = options.diffProvider || defaultDiffProvider;
-    this.repairPromptWriter = options.repairPromptWriter || defaultRepairPromptWriter;
+    // Scratch dirs created by this instance's DEFAULT providers. Only dirs in this set are
+    // ever deleted by this instance (an injected provider's paths never enter it).
+    this.ownedTempDirs = new Set();
+    this.diffProvider = options.diffProvider
+      || ((args) => defaultDiffProvider(args, this.ownedTempDirs));
+    this.repairPromptWriter = options.repairPromptWriter
+      || ((args) => defaultRepairPromptWriter(args, this.ownedTempDirs));
     this.remediationChecker = options.remediationChecker || defaultRemediationChecker;
     this.verifyCommandRunner = options.verifyCommandRunner || defaultVerifyCommandRunner;
     this.gitWorktreeAdd = options.gitWorktreeAdd || defaultGitWorktreeAdd;
@@ -2421,6 +2987,10 @@ class AutopilotEngine {
     this.classifyDiffRisk = options.classifyDiffRisk || defaultClassifyDiffRisk;
     this.lifecycleObserver = options.lifecycleObserver || null;
     this.campaignIntake = options.campaignIntake || runCampaignIntake;
+    // Review-only adoption: the one re-derivation of the externally produced range
+    // (intake admission AND the pre-review recheck). Injectable only so a test can
+    // remove it and prove the suite goes red.
+    this.adoptionAdmission = options.adoptionAdmission || defaultAdoptionAdmission;
     this.campaignAdmissionReleaser = options.campaignAdmissionReleaser
       || releaseCampaignAdmission;
     this.campaignEventAppender = options.campaignEventAppender || appendCampaignEvent;
@@ -2669,17 +3239,67 @@ class AutopilotEngine {
     cwd,
     observedAt = null,
     repairLineage = null,
+    wall = null,
+    candidate = null,
+    forceTerminal = false,
   }) {
-    const state = campaignControl && campaignControl.initial_state;
+    const state = campaignControl && campaignControl.current_state;
     if (!campaignControl || campaignControl.status !== 'admitted'
         || !state || !campaignControl.generation_claim
         || campaignControl.generation_claim.durable_journal !== true) {
       return { status: 'not_applicable' };
     }
+    if (state.phase === CAMPAIGN_STATES.TERMINAL_STOP
+        && campaignControl.terminal_failure
+        && campaignControl.terminal_failure.status === 'terminalized') {
+      return {
+        ...campaignControl.terminal_failure,
+        status: 'terminalized',
+        event: campaignControl.terminal_event,
+      };
+    }
     const possiblyEffectful = state.event_count > 0
       || state.phase !== CAMPAIGN_STATES.PREPARED
       || state.live_lease !== null;
-    if (!possiblyEffectful) return { status: 'no_effect' };
+    if (!possiblyEffectful && forceTerminal !== true) return { status: 'no_effect' };
+    // Repair ladder (KR3, plan R2' 2026-08-21; STATELESS form after the
+    // 2026-08-21 pre-merge review killed the durable-lock variant — a lock
+    // with no reachable release is a worse failure mode than the expansion it
+    // prevents). A campaign ADMITTED in BOUNDARY_REJECTED whose candidate is
+    // GIT-VERIFIABLE (intake bound resume_candidate) is repairable in place;
+    // converting it to a terminal without a repair attempt is the P6D failure
+    // class and is refused, explanation-first. When intake could NOT bind a
+    // verifiable candidate (e.g. a scope rejection that journaled no git
+    // artifact), local repair is structurally impossible and terminalization
+    // proceeds — refusing would deadlock a legitimately dead campaign.
+    // First observations are untouched (fresh failures arrive here with
+    // current_state.phase != BOUNDARY_REJECTED).
+    const ladderBoundary = repairLadder.extractBoundaryEvidence(state);
+    // Production shape: intake attaches resume bindings to the GENERATION-CLAIM
+    // object (campaign-intake.js — surfaced as campaignControl.generation_claim),
+    // the same path every other engine reader uses. Only the GIT-BOUND
+    // resume_candidate counts: resume_durable_wait.candidate_ref is a recorded
+    // reducer string (boundary.candidate_ref first, git commit only third) and
+    // admitting it would reinstate the no-git-object livelock the R2 review
+    // traced. Recorded-ref-without-git-object therefore terminalizes freely.
+    const ladderRepairable = Boolean(campaignControl.generation_claim
+      && campaignControl.generation_claim.resume_candidate);
+    if (ladderBoundary && ladderRepairable) {
+      const ladder = repairLadder.evaluateRepairLadder({
+        boundary: ladderBoundary,
+        rerun: campaignControl.repair_rerun || null,
+        terminalEvidence: campaignControl.engine_terminal_evidence || null,
+        context: 'campaign failure terminalization',
+      });
+      if (!ladder.ok) {
+        return {
+          status: 'rejected',
+          code: ladder.code,
+          reason: ladder.reason,
+          remedy: ladder.remedy,
+        };
+      }
+    }
     const terminalAt = observedAt || this.now();
     const terminalReason = typeof reason === 'string' && reason.trim().length > 0
       ? reason
@@ -2697,27 +3317,37 @@ class AutopilotEngine {
       repair_lineage_disposition: repairLineage
         ? repairLineage.terminal_worktree_disposition
         : null,
+      ...(wall && typeof wall === 'object' ? { wall: { ...wall } } : {}),
+      ...(candidate && typeof candidate === 'object' ? { candidate: { ...candidate } } : {}),
     };
     const receiptDigest = campaignCanonicalDigest(receiptBody);
     const hasLiveLease = state.live_lease !== null;
+    const terminalEventType = hasLiveLease
+      ? CAMPAIGN_EVENTS.MUTATION_FAILED
+      : CAMPAIGN_EVENTS.TERMINAL_STOP;
+    const terminalIdentity = resolveCampaignEventLeaseIdentity(
+      state,
+      terminalEventType,
+      {
+        generation: state.generation,
+        stageIdentity: `campaign-terminal-stop:${state.generation}`,
+      },
+    );
     let appended;
     try {
       appended = this.campaignEventAppender({
         repo: cwd,
         campaignControl,
         observedAt: terminalAt,
-        eventType: hasLiveLease
-          ? CAMPAIGN_EVENTS.MUTATION_FAILED
-          : CAMPAIGN_EVENTS.TERMINAL_STOP,
-        generation: state.generation,
-        stageIdentity: hasLiveLease
-          ? state.live_lease.stage_identity
-          : `campaign-terminal-stop:${state.generation}`,
+        eventType: terminalEventType,
+        generation: terminalIdentity.generation,
+        stageIdentity: terminalIdentity.stage_identity,
         payload: hasLiveLease
           ? {
             reason: terminalReason,
             failure_receipt_digest: receiptDigest,
             possibly_effectful: true,
+            ...(repairLineage ? { repair_lineage: { ...repairLineage } } : {}),
           }
           : {
             reason: terminalReason,
@@ -2745,7 +3375,7 @@ class AutopilotEngine {
         reason: 'campaign event appender did not return durable terminal state',
       };
     }
-    campaignControl.initial_state = appended.state;
+    campaignControl.current_state = appended.state;
     campaignControl.terminal_event = appended.event;
     campaignControl.failure_receipt = {
       ...receiptBody,
@@ -2760,6 +3390,18 @@ class AutopilotEngine {
     return completed.status === 'completed'
       ? { ...completed, status: 'terminalized', event: appended.event }
       : completed;
+  }
+
+  // Delete the scratch dir holding `file` iff this instance's default provider created it.
+  disposeOwnedDiffFile(file) {
+    if (typeof file !== 'string') return false;
+    return removeOwnedTempDir(path.dirname(file), this.ownedTempDirs);
+  }
+
+  // Terminal backstop: remove whatever this instance still owns (prepared-but-never-reviewed
+  // diffs, repair prompts). Never throws.
+  disposeOwnedTempDirs() {
+    for (const dir of Array.from(this.ownedTempDirs)) removeOwnedTempDir(dir, this.ownedTempDirs);
   }
 
   ledgerEntry(unit, status, startedAt, detail = {}) {
@@ -2868,9 +3510,19 @@ class AutopilotEngine {
       };
     }
 
-    const rosterArgs = Object.prototype.hasOwnProperty.call(input, 'rosterArgs')
+    let rosterArgs = Object.prototype.hasOwnProperty.call(input, 'rosterArgs')
       ? input.rosterArgs
       : ['--check-scorecard'];
+    // Cascade producer (four-layer P2): a caller re-dispatching review after a round that
+    // ended no_verdict/ambiguous passes that status; the resolver elevates computed risk to
+    // high so the SAME families/cross-family escalation path seats a fresh disjoint-family
+    // reviewer instead of retrying the identical seat. Absent/none = byte-identical resolution.
+    if (input.priorStatus !== undefined && input.priorStatus !== null && input.priorStatus !== 'none') {
+      if (input.priorStatus !== 'no_verdict' && input.priorStatus !== 'ambiguous') {
+        throw new TypeError('priorStatus must be none|no_verdict|ambiguous');
+      }
+      rosterArgs = [...rosterArgs, '--prior-status', input.priorStatus];
+    }
     const resolverOptions = {
       ...(input.resolverOptions || {}),
       cwd: Object.prototype.hasOwnProperty.call(input.resolverOptions || {}, 'cwd')
@@ -3137,7 +3789,7 @@ class AutopilotEngine {
           ...roster,
           reviewer_engine: fallbackModel,
           reviewer_runner: fallbackRow.runner,
-          ...(typeof fallbackRow.effort === 'string' && VALID_EFFORTS.has(fallbackRow.effort)
+          ...(typeof fallbackRow.effort === 'string' && (VALID_EFFORTS.has(fallbackRow.effort) || fallbackRow.effort === 'default')
             ? { reviewer_effort: fallbackRow.effort }
             : {}),
           // The fallback row comes from the QUALIFIED ladder (post-R5 a retired
@@ -3174,6 +3826,15 @@ class AutopilotEngine {
       }
     }
 
+    if (!requireQualifiedReviewer && typeof input.reviewerQualificationWaived === 'string'
+        && roster.reviewer_qualified !== true) {
+      // v2.36.7: the requirement was waived by the caller (l4 default); record it where the
+      // block would have been so the ledger shows the decision, not silence.
+      ledger.push(this.ledgerEntry('reviewer_qualification', 'waived', this.now(), {
+        reviewer_qualified: false,
+        reason: input.reviewerQualificationWaived,
+      }));
+    }
     if (requireQualifiedReviewer && roster.reviewer_qualified !== true) {
       const startedAt = this.now();
       ledger.push(
@@ -3206,7 +3867,18 @@ class AutopilotEngine {
       }
       : null;
 
-    try {
+    const startedAt = this.now();
+    let reviewResult;
+    let reviewOptions;
+    if (input.preparedLaunch) {
+      reviewArgs = input.preparedLaunch.reviewArgs;
+      reviewOptions = input.preparedLaunch.reviewOptions;
+      roster = input.preparedLaunch.roster || roster;
+      resolveResult = input.preparedLaunch.resolveResult;
+      riskClassification = input.preparedLaunch.riskClassification;
+      reviewRisk = input.preparedLaunch.reviewRisk;
+      reviewResult = input.providedReviewResult;
+    } else try {
       reviewArgs = buildReviewArgs({
         roster,
         diffFile: input.diffFile,
@@ -3218,9 +3890,12 @@ class AutopilotEngine {
           : [],
         checklists: injectedChecklists,
         dispatchIdentity,
+        timeoutSeconds: Object.prototype.hasOwnProperty.call(input, 'timeoutSeconds')
+          ? input.timeoutSeconds
+          : null,
+        implementerFamily: modelFamilyOfEngine(implementerEngine),
       });
     } catch (error) {
-      const startedAt = this.now();
       ledger.push(this.ledgerEntry('prepare_review', 'blocked', startedAt));
       return {
         status: 'blocked',
@@ -3235,13 +3910,11 @@ class AutopilotEngine {
         ledger,
       };
     }
-    const startedAt = this.now();
-    let reviewResult;
-    let reviewOptions;
-    try {
+    if (!input.preparedLaunch) try {
       reviewOptions = {
         ...(input.reviewOptions || {}),
       };
+      delete reviewOptions.packet;
       if (reservationIdentity !== null) {
         reviewOptions.env = {
           ...((isObj(reviewOptions.env) && reviewOptions.env) || process.env),
@@ -3249,7 +3922,72 @@ class AutopilotEngine {
         };
         reviewOptions.idempotencyKey = reservationIdentity;
       }
-      reviewResult = this.reviewDispatcher(reviewArgs, reviewOptions);
+      if (Object.prototype.hasOwnProperty.call(input, 'packet')) {
+        let identity;
+        try {
+          identity = reviewPacketIdentity(input.packet);
+        } catch (error) {
+          const msg = error && error.message ? String(error.message) : String(error);
+          if (msg.startsWith('packet deny extra')) {
+            ledger.push(this.ledgerEntry('prepare_review', 'blocked', startedAt));
+            return {
+              status: 'blocked',
+              phase: 'prepare_review',
+              reason: msg,
+              verdict: null,
+              roster,
+              resolveResult,
+              reviewResult: null,
+              review: null,
+              reviewArgs,
+              ledger,
+            };
+          }
+          throw error;
+        }
+        if (!identity) {
+          ledger.push(this.ledgerEntry('prepare_review', 'blocked', startedAt));
+          return {
+            status: 'blocked',
+            phase: 'prepare_review',
+            reason: 'packet must be { repo, baseSha, candidateSha }',
+            verdict: null,
+            roster,
+            resolveResult,
+            reviewResult: null,
+            review: null,
+            reviewArgs,
+            ledger,
+          };
+        }
+        if (reviewOptions.blindDiscovery === true) {
+          reviewOptions.packet = identity;
+        }
+      }
+      if (input.sharedPacket) {
+        reviewOptions.sharedPacket = input.sharedPacket;
+      }
+      if (input.deferDispatch === true) {
+        return {
+          status: 'prepared',
+          phase: 'prepare_review',
+          reason: null,
+          verdict: null,
+          roster,
+          resolveResult,
+          reviewResult: null,
+          review: null,
+          reviewArgs,
+          reviewOptions,
+          riskClassification,
+          reviewRisk,
+          ledger,
+          reservationIdentity,
+        };
+      }
+      reviewResult = input.providedReviewResult !== undefined
+        ? input.providedReviewResult
+        : this.reviewDispatcher(reviewArgs, reviewOptions);
     } catch (error) {
       reviewResult = {
         error,
@@ -3271,11 +4009,32 @@ class AutopilotEngine {
     }
     const blockedReason = reviewResultBlocked(reviewResult);
     const parsed = reviewResult && reviewResult.result ? reviewResult.result : null;
+    const salvagedRawLog = reviewResult && reviewResult.salvaged
+      ? reviewResult.salvaged.raw_log
+      : null;
+    if (reviewResult && reviewResult.skipLaunch === true
+        && reviewResult.phase === 'precondition_failed') {
+      return {
+        status: 'blocked',
+        phase: 'precondition_failed',
+        reason: reviewResult.reason
+          || (reviewResult.error && reviewResult.error.message)
+          || 'packet materialisation hash mismatch',
+        verdict: null,
+        roster,
+        resolveResult,
+        reviewResult,
+        review: null,
+        reviewArgs,
+        ledger,
+      };
+    }
     ledger.push(
       this.ledgerEntry('dispatch_review', blockedReason ? 'blocked' : reviewResult.result.status, startedAt, {
         runner: roster.reviewer_runner,
         model: roster.reviewer_engine,
         exit_status: reviewResult ? reviewResult.status : null,
+        ...(blockedReason ? { raw_log: portableRawLog(salvagedRawLog) } : {}),
       }),
     );
 
@@ -3292,10 +4051,11 @@ class AutopilotEngine {
         review: null,
         reviewArgs,
         ledger,
+        raw_log: salvagedRawLog,
       };
     }
 
-    return {
+    const success = {
       status: reviewResult.result.status,
       verdict: parsed.verdict,
       riskClassification,
@@ -3308,6 +4068,10 @@ class AutopilotEngine {
       reviewArgs,
       ledger,
     };
+    if (packetHashOf(reviewResult.packet)) {
+      success.packet = reviewResult.packet;
+    }
+    return success;
   }
 
   implementTask(input = {}) {
@@ -3480,6 +4244,13 @@ class AutopilotEngine {
           cwd: resolvedTaskCwd,
         });
         campaignLifecycleRoot = campaignAuthority.campaign_id;
+        {
+          const ladderSelection = applyImplementerLadder(roster, {
+            unitClass: unitClassFromContract(campaignAuthority.contract),
+            repairRound: repairRoundFromImplementationRound(input.implementationRound),
+          });
+          roster = ladderSelection.roster;
+        }
         if (!implementationBaseEnv || typeof implementationBaseEnv !== 'object'
             || Array.isArray(implementationBaseEnv)) {
           throw new TypeError('managed implementation env must be an object');
@@ -3565,6 +4336,17 @@ class AutopilotEngine {
           });
         }
       }
+      {
+        const ladderSelection = applyImplementerLadder(roster, {
+          unitClass: unitClassFromContract(
+            campaignAuthority && campaignAuthority.contract
+              ? campaignAuthority.contract
+              : null,
+          ),
+          repairRound: repairRoundFromImplementationRound(input.implementationRound),
+        });
+        roster = ladderSelection.roster;
+      }
       implementationArgs = buildImplementationArgs({
         roster,
         promptFile: input.promptFile,
@@ -3594,6 +4376,9 @@ class AutopilotEngine {
         retentionReason: input.retentionReason || null,
         retentionExpiresAt: input.retentionExpiresAt || null,
         expectedWorktreeInstanceId: input.expectedWorktreeInstanceId || null,
+        timeoutSeconds: Object.prototype.hasOwnProperty.call(input, 'timeoutSeconds')
+          ? input.timeoutSeconds
+          : null,
       });
     } catch (error) {
       if (campaignUnit) {
@@ -3681,16 +4466,22 @@ class AutopilotEngine {
         || hasActiveRootWorkOrders
         || input.missionActive === true);
       if (hasCont) {
-        const manifestDir = input.continuationManifestDir || process.env.AUTOPILOT_DISPATCH_RUNS_DIR
-          || path.join(process.env.TMPDIR || '/tmp', 'autopilot-dispatch-runs');
+        const manifestDir = input.continuationManifestDir;
+        const runsIdentity = {
+          root_run_id: identityRoot, branch: input.branch,
+          stage: resolvedImplementationStage, base_sha: input.base,
+        };
         const matchingRuns = Array.isArray(input.continuationMatchingRuns)
           ? input.continuationMatchingRuns
           : Array.isArray(input.continuation_matching_runs)
             ? input.continuation_matching_runs
-            : loadMatchingRunsFromManifestDir(manifestDir, {
-              root_run_id: identityRoot, branch: input.branch,
-              stage: resolvedImplementationStage, base_sha: input.base,
-            });
+            : manifestDir ? loadMatchingRunsFromManifestDir(manifestDir, runsIdentity)
+              : (() => {
+                // BL-0336: the default runs directory is made if absent; a refused one is never read, its reason is said.
+                const scan = loadMatchingRunsFromDefaultRunsDir(runsIdentity, process.env);
+                if (scan.unusable !== null) process.stderr.write(`engine: continuation runs directory unusable: ${scan.unusable}\n`);
+                return scan.runs;
+              })();
         let narrative = input.continuationNarrative || input.continuation_narrative || null;
         if (!narrative && process.env.AUTOPILOT_CONTINUATION_NARRATIVE) {
           try { narrative = JSON.parse(process.env.AUTOPILOT_CONTINUATION_NARRATIVE); }
@@ -4024,8 +4815,12 @@ class AutopilotEngine {
 
     ledger.push(
       this.ledgerEntry('dispatch_implementation', dispatchStatus || 'blocked', startedAt, {
-        runner: parsed ? parsed.runner : null,
-        model: parsed ? parsed.model : null,
+        runner: parsed ? parsed.runner : roster.implementer_runner,
+        model: parsed ? parsed.model : roster.implementer_engine,
+        implementer_ladder_rung: Number.isInteger(roster.implementer_ladder_rung)
+          ? roster.implementer_ladder_rung
+          : null,
+        implementer_effort: roster.implementer_effort,
         base: input.base,
         branch: input.branch,
         commit: parsed ? parsed.commit : null,
@@ -4150,7 +4945,9 @@ class AutopilotEngine {
       // Preserve boundary_rejected as a first-class non-success outcome with
       // candidate reference and exact boundary reason — never collapse to
       // unknown status or fabricated mutation-failure evidence.
-      if (parsed && parsed.status === 'boundary_rejected') {
+      if (parsed && parsed.status === 'boundary_rejected'
+          && deriveBoundaryOutcomeFlags(parsed).clean) {
+        const boundaryFlags = deriveBoundaryOutcomeFlags(parsed);
         return {
           status: 'boundary_rejected',
           phase: 'boundary_rejected',
@@ -4159,8 +4956,8 @@ class AutopilotEngine {
           boundary_code: parsed.boundary_code || 'scope_or_budget_boundary',
           candidate_ref: parsed.commit || parsed.candidate_ref || parsed.tip || null,
           possibly_effectful: Boolean(parsed.commit || parsed.candidate_ref || parsed.tip),
-          mutation_failed: false,
-          unknown_status: false,
+          mutation_failed: boundaryFlags.mutation_failed,
+          unknown_status: boundaryFlags.unknown_status,
           roster,
           resolveResult,
           implementationResult,
@@ -4172,15 +4969,174 @@ class AutopilotEngine {
           ledger,
         };
       }
-      const engineUnavailable = parsed
+      if (parsed && parsed.status === 'acceptance_failed') {
+        return {
+          status: 'acceptance_failed',
+          phase: 'dispatch_implementation',
+          reason: parsed.error || parsed.reason || 'acceptance_failed',
+          roster,
+          resolveResult,
+          implementationResult,
+          implementationArgs,
+          implementation: parsed,
+          dispatcher_called: true,
+          model_calls: Number.isSafeInteger(parsed.model_calls)
+            && parsed.model_calls >= 0 ? parsed.model_calls : 1,
+          ledger,
+        };
+      }
+      let engineUnavailable = parsed
         ? resolveEngineUnavailableDirective(roster, parsed.status, parsed.error)
         : null;
+      // PM ruling 2026-11-08: inside an admitted campaign cloud-fallback behaves as ask. The sealed
+      // contract binds contract.branch, so a retreat branch would block fail-closed anyway.
+      const campaignSkip = Boolean(campaignAuthority)
+        && engineUnavailable && engineUnavailable.action === 'cloud-fallback';
+      if (campaignSkip) {
+        recordCloudFallback({
+          ts: String(this.now()),
+          run_id: input.runId || null,
+          fallback_run_id: null,
+          from_runner: parsed && parsed.runner ? parsed.runner : implementationArgsRunner(implementationArgs),
+          from_endpoint: endpointFromImplementationArgs(input.extraImplementationArgs)
+            || (typeof roster.implementer_endpoint === 'string' && roster.implementer_endpoint) || null,
+          error_class: engineUnavailable.error_class,
+          to_rung: `${engineUnavailable.cloud_fallback_rung.engine}/${engineUnavailable.cloud_fallback_rung.effort}@${engineUnavailable.cloud_fallback_rung.runner}`,
+          branch: null,
+          outcome: 'skipped_campaign',
+          probe: parsed && parsed.probe ? parsed.probe : null,
+          served_by: null,
+        });
+        const { cloud_fallback_rung: _skippedRung, ...skippedDirective } = engineUnavailable;
+        engineUnavailable = {
+          ...skippedDirective,
+          action: 'escalate',
+          cloud_fallback_skipped: 'campaign',
+          reason: 'cloud-fallback is not used inside a campaign (PM ruling 2026-11-08); escalating',
+        };
+      }
+      // BL-0435: dispatch-hetero already recorded fell_back, so this retreat already happened.
+      if (parsed && parsed.fell_back && typeof parsed.fell_back === 'object' && !Array.isArray(parsed.fell_back)
+          && engineUnavailable && engineUnavailable.action === 'cloud-fallback') {
+        const { cloud_fallback_rung: _alreadyRung, ...alreadyDirective } = engineUnavailable;
+        engineUnavailable = {
+          ...alreadyDirective,
+          action: 'escalate',
+          cloud_fallback_exhausted: true,
+          reason: 'dispatch-hetero already fell back once',
+        };
+      }
       if (engineUnavailable) {
         ledger.push(this.ledgerEntry('engine_unavailable_policy', engineUnavailable.action, this.now(), {
           policy: engineUnavailable.policy,
           error_class: engineUnavailable.error_class,
           dispatch_status: engineUnavailable.dispatch_status,
+          ...(campaignSkip ? { cloud_fallback_skipped: 'campaign' } : {}),
         }));
+      }
+      if (engineUnavailable && engineUnavailable.action === 'cloud-fallback') {
+        const rung = engineUnavailable.cloud_fallback_rung;
+        const fromEndpoint = endpointFromImplementationArgs(input.extraImplementationArgs)
+          || (typeof roster.implementer_endpoint === 'string' && roster.implementer_endpoint) || null;
+        const rungEndpoint = rung && typeof rung.endpoint === 'string' && rung.endpoint ? rung.endpoint : null;
+        const toRung = `${rung.engine}/${rung.effort}@${rung.runner}${rungEndpoint ? `#${rungEndpoint}` : ''}`;
+        const fromSeat = (roster && roster.implementer_engine
+          ? `${roster.implementer_engine}${fromEndpoint ? `@${fromEndpoint}` : ''}`
+          : (fromEndpoint || 'unknown'));
+        const fallbackInfo = {
+          from: fromSeat,
+          to: toRung,
+          reason: engineUnavailable.error_class || 'engine_unavailable',
+        };
+        const rungFamily = modelFamilyOfEngine(rung.engine);
+        const fallbackRoster = {
+          ...roster,
+          implementer_engine: rung.engine,
+          implementer_effort: rung.effort,
+          implementer_runner: rung.runner,
+          // Keep target endpoint (e.g. glm) when retreating to a named endpoint pool;
+          // otherwise null drops the failed local endpoint and its --sandbox bwrap flag.
+          implementer_endpoint: rungEndpoint,
+          implementer_family: rungFamily,
+          implementer_ladder: [],
+          cloud_fallback_attempted: true,
+        };
+        delete fallbackRoster.implementer_ladder_rung;
+        if (typeof roster.fallback_ladder_implementer_family === 'string') {
+          fallbackRoster.fallback_ladder_implementer_family = rungFamily;
+        }
+        if (typeof roster.cross_family_satisfied === 'boolean') {
+          fallbackRoster.cross_family_satisfied = terminalPanelCrossFamilySatisfied(
+            fallbackRoster,
+            Array.isArray(roster.qc_panel) ? roster.qc_panel : [],
+          );
+        }
+        // The held worktree of the dead first attempt still has `input.branch` checked out, so the
+        // retreat gets its own branch cut from the original base, and its own ledger identity
+        // (stage suffix, plus a run id bound to the original in the log row) outside campaigns.
+        // Each repair round that retreats gets its own names (`-cloudfb-r<round>`): the earlier
+        // round's fallback worktree is kept for review, so reusing its branch would be refused by git.
+        const fbRound = Number.isSafeInteger(input.implementationRound) && input.implementationRound > 1
+          ? input.implementationRound : 1;
+        const fbSuffix = fbRound > 1 ? `-cloudfb-r${fbRound}` : '-cloudfb';
+        const fallbackBranch = `${String(input.branch).replace(/-cloudfb(-r\d+)?$/, '')}${fbSuffix}`;
+        const fallbackStage = `${normalizeImplementationStage(input.implementationStage)}${fbSuffix}`;
+        const fallbackRunId = input.runId && input.ledger && !input.campaignContractFile
+          ? `${input.runId}${fbSuffix}` : input.runId;
+        ledger.push(this.ledgerEntry('engine_unavailable_policy', 'cloud-fallback', this.now(), {
+          policy: engineUnavailable.policy,
+          error_class: engineUnavailable.error_class,
+          dispatch_status: engineUnavailable.dispatch_status,
+          to_rung: toRung,
+          fallback: fallbackInfo,
+          branch: fallbackBranch,
+          stage: fallbackStage,
+        }));
+        const fallback = this.implementTask({
+          ...input,
+          branch: fallbackBranch,
+          base: input.base,
+          runId: fallbackRunId,
+          implementationStage: fallbackStage,
+          reuseWorktree: null,
+          resumeSessionId: null,
+          expectedWorktreeInstanceId: null,
+          roster: fallbackRoster,
+          extraImplementationArgs: stripEndpointImplementationArgs(input.extraImplementationArgs),
+        });
+        const fallbackImpl = fallback && fallback.implementation ? fallback.implementation : null;
+        const fallbackBranchUsed = (fallbackImpl && fallbackImpl.branch) || fallbackBranch;
+        const fallbackWorktree = fallbackImpl && fallbackImpl.worktree ? fallbackImpl.worktree : null;
+        recordCloudFallback({
+          ts: String(this.now()),
+          run_id: input.runId || null,
+          fallback_run_id: fallbackRunId || null,
+          from_runner: parsed && parsed.runner ? parsed.runner : implementationArgsRunner(implementationArgs),
+          from_endpoint: fromEndpoint,
+          error_class: engineUnavailable.error_class,
+          to_rung: toRung,
+          fallback: fallbackInfo,
+          branch: fallbackBranchUsed,
+          outcome: fallback && fallback.status ? String(fallback.status) : 'unknown',
+          probe: parsed && parsed.probe ? parsed.probe : null,
+          served_by: toRung,
+        });
+        return {
+          ...fallback,
+          fallback: fallbackInfo,
+          cloud_fallback: {
+            from_endpoint: fromEndpoint,
+            error_class: engineUnavailable.error_class,
+            to_rung: toRung,
+            fallback: fallbackInfo,
+            branch: fallbackBranchUsed,
+            worktree: fallbackWorktree,
+            run_id: fallbackRunId || null,
+            parent_run_id: input.runId || null,
+            first_attempt: parsed,
+          },
+          ledger: [...ledger, ...(fallback.ledger || [])],
+        };
       }
       return {
         status: 'blocked',
@@ -4256,6 +5212,13 @@ class AutopilotEngine {
     });
   }
 
+  // Stage graph (plan §2.7 writers, P3): the engine's per-deliverable review IS that unit's `verify`.
+  // Written only when entry recorded a unit (this.stageUnit) and the campaign converged. Fail-open.
+  stageVerifyOnConverge(result) {
+    if (!result || result.status !== 'converged' || !this.stageUnit) return;
+    require('../../scripts/lib/stage-write').stageWrite({ to: 'verify', unit: this.stageUnit });
+  }
+
   runLegacyImplementationReviewLoop(input = {}) {
     const level = String(process.env.AUTOPILOT_LEVEL || '').toLowerCase();
     if (level === 'l5' || level === 'l6') {
@@ -4320,7 +5283,7 @@ class AutopilotEngine {
       ? [...campaignControl.contract.vertical_acceptance]
       : [];
     const campaignStartedAtEpoch = Math.floor(
-      Date.parse(campaignControl.initial_state.started_at) / 1000,
+      Date.parse(campaignControl.current_state.started_at) / 1000,
     );
     const retentionExpiresAt = campaignStartedAtEpoch
       + campaignControl.contract.max_wall_seconds;
@@ -4335,8 +5298,8 @@ class AutopilotEngine {
       worktree_instance_id: null,
       cleanup_epoch: 0,
       cleanup_receipt_id: null,
-      generation: campaignControl.initial_state.generation,
-      inherited_churn: campaignControl.initial_state.usage.churn,
+      generation: campaignControl.current_state.generation,
+      inherited_churn: campaignControl.current_state.usage.churn,
       delta_churn: 0,
       retention_owner: campaignControl.campaign_id,
       retention_reason: 'implementation-campaign-repair-lineage',
@@ -4396,6 +5359,16 @@ class AutopilotEngine {
         phase: 'campaign_repair_lineage',
         reason,
         repair_lineage: { ...repairLineage },
+      };
+    };
+    const campaignRawLogLocation = (campaignId) => {
+      let common = null;
+      try { common = workOrder.resolveGitCommonDir(loopCwd); } catch (_error) { common = null; }
+      if (!common) return { rawLogRoot: null };
+      const autopilotDir = path.join(common, 'autopilot');
+      return {
+        rawLogRoot: path.join(autopilotDir, 'campaign-verify-logs', String(campaignId)),
+        relativeTo: autopilotDir,
       };
     };
     const recordAcceptedVerificationInvariants = (sourceCommit) => {
@@ -4471,14 +5444,49 @@ class AutopilotEngine {
       if (!appended || appended.status !== 'appended' || !appended.state) {
         throw new Error('campaign event appender did not return durable state');
       }
-      campaignControl.initial_state = appended.state;
+      campaignControl.current_state = appended.state;
       return appended;
+    };
+    const isWallBudgetJournalError = (error) => (
+      Boolean(error)
+      && (error.code === 'WALL_BUDGET_EXCEEDED' || error.code === 'WALL_BUDGET_EXHAUSTED')
+    );
+    const terminalizeWallExpiry = ({ stage, candidate = null }) => {
+      const observedAt = this.now();
+      const budget = campaignWallBudgetStatus(campaignControl, observedAt);
+      const limits = campaignControl.current_state && campaignControl.current_state.limits;
+      const named = candidate && (candidate.commit || candidate.branch)
+        ? {
+          commit: candidate.commit || null,
+          branch: candidate.branch || null,
+        }
+        : null;
+      const failure = this.terminalizeManagedCampaignFailure({
+        campaignControl,
+        reason: `campaign wall budget exhausted before ${stage}`,
+        phase: 'campaign_wall_budget',
+        cwd: loopCwd,
+        observedAt,
+        repairLineage,
+        wall: {
+          max_wall_seconds: limits && limits.max_wall_seconds,
+          elapsed_wall_seconds: budget.elapsed_seconds,
+          stage,
+        },
+        candidate: named,
+        forceTerminal: true,
+      });
+      campaignControl.terminal_failure = failure;
+      return failure;
     };
     const recordGreenVerification = (receipt, repairGeneration) => {
       if (resumeReviewDigest
-          && campaignControl.initial_state.phase === CAMPAIGN_STATES.ADJUDICATING) {
+          && campaignControl.current_state.phase === CAMPAIGN_STATES.ADJUDICATING) {
         return;
       }
+      // Resume from REVIEWING: vertical_verified is already journaled and the reducer
+      // admits it only from VERTICAL_VERIFICATION / BOUNDARY_REJECTED.
+      if (campaignControl.current_state.phase === CAMPAIGN_STATES.REVIEWING) return;
       recordCampaignEvent({
         eventType: CAMPAIGN_EVENTS.VERTICAL_VERIFIED,
         generation: repairGeneration,
@@ -4502,7 +5510,7 @@ class AutopilotEngine {
           implementationSha: resumeCandidate.scope_implementation_sha,
         });
         currentBase = resumeCandidate.commit;
-        implementationRound = campaignControl.initial_state.generation + 1;
+        implementationRound = campaignControl.current_state.generation + 1;
         if (!resumeCandidate.repair_lineage
             || resumeCandidate.repair_lineage.lineage_id !== campaignControl.campaign_id
             || resumeCandidate.repair_lineage.branch !== branch
@@ -4515,7 +5523,7 @@ class AutopilotEngine {
           JSON.parse(JSON.stringify(resumeCandidate.repair_lineage)),
           {
             worktree_reused: true,
-            generation: campaignControl.initial_state.generation,
+            generation: campaignControl.current_state.generation,
           },
         );
         if (!Number.isSafeInteger(repairLineage.cleanup_epoch)
@@ -4545,6 +5553,88 @@ class AutopilotEngine {
       }
     }
 
+    // BL-0146 D4: set at the returned-head branch when the sealed contract opts in to an
+    // incremental return review; null everywhere else, which leaves every path below unchanged.
+    let returnReviewState = null;
+    const incrementDecisions = new Map();
+    const panelSeatsForRound = () => {
+      const snapshot = campaignControl && campaignControl.qc_panel_snapshot
+        && typeof campaignControl.qc_panel_snapshot === 'object'
+        && !Array.isArray(campaignControl.qc_panel_snapshot)
+        ? campaignControl.qc_panel_snapshot : null;
+      if (snapshot && snapshot.seats_complete === true && Array.isArray(snapshot.seats)) return snapshot.seats;
+      if (roster.qc_panel_seats_complete === true && Array.isArray(roster.qc_panel_seats)) {
+        return roster.qc_panel_seats;
+      }
+      return null;
+    };
+    const seatStoreRootFor = () => {
+      const common = workOrder.resolveGitCommonDir(loopCwd);
+      return common ? path.join(common, 'autopilot', 'final-panel-seats') : null;
+    };
+    const incrementalPacketDescriptor = (decision) => {
+      const inc = decision.increment;
+      return {
+        // The same list recheck_diff was cut from (review-increment.js), not a re-filter of it.
+        diff_paths: inc.recheck_diff_paths,
+        tree_paths: inc.recheck.map((e) => e.path),
+        delta_diff: inc.delta.diff,
+      };
+    };
+    // Decided once per returned head, from the composition's prepareReview call (the only call that
+    // carries the gate journal). Every other call reads the memo and never computes.
+    // What Git (and the injectable diff provider) say about the prior reviewed head, re-derived at
+    // use time: its tree and the digest of its base..head diff, as the review authority computes it.
+    const derivePriorRange = (priorHead) => {
+      if (!isStr(priorHead)) return null;
+      const tree = execFileSync('git', ['-C', loopCwd, 'rev-parse', `${priorHead}^{tree}`], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+      const priorDiff = this.diffProvider({
+        base, commit: priorHead, branch, round: 1, currentBase, cwd: loopCwd,
+      });
+      try {
+        return {
+          tree_sha: tree,
+          diff_digest: crypto.createHash('sha256').update(fs.readFileSync(priorDiff)).digest('hex'),
+        };
+      } finally {
+        this.disposeOwnedDiffFile(priorDiff);
+      }
+    };
+    const decideIncrement = ({
+      candidate, verification, reviewPayload, specDigest,
+    }) => {
+      let decision;
+      try {
+        decision = incrementWiring.decideReturnIncrement({
+          repo: loopCwd,
+          baseSha: campaignControl.contract.base_sha,
+          priorHead: returnReviewState.priorHead,
+          newHead: candidate.commit,
+          newTreeSha: candidate.tree_sha,
+          returnReview: returnReviewState.returnReview,
+          stationIsPanel: snapshotStation === 'panel',
+          priorDerived: derivePriorRange(returnReviewState.priorHead),
+          currentArgvHash: verification ? verification.argv_hash : null,
+          rosterDigest: jointReviewRosterDigest,
+          specDigest,
+          reviewInputDigest: campaignCanonicalDigest(reviewPayload),
+          verificationGreen: Boolean(verification) && verification.passed === true,
+          verifyCmd: Boolean(verification) && verification.argv_hash === verificationArgvHash
+            ? verifyCmd : '',
+          seats: panelSeatsForRound(),
+          storeRoot: seatStoreRootFor(),
+          campaignId: campaignControl.campaign_id,
+          canonicalDigest: campaignCanonicalDigest,
+        });
+      } catch (error) {
+        decision = { mode: 'full', reason: 'evaluation_failed' };
+      }
+      incrementDecisions.set(candidate.commit, decision);
+      return decision;
+    };
+
     const prepareReview = ({
       candidate,
       scope,
@@ -4553,30 +5643,40 @@ class AutopilotEngine {
       review_input_mode: reviewInputMode = null,
       vertical_failed: verticalFailed = false,
       verification = null,
-    }) => {
-      let diffFile;
-      try {
-        diffFile = this.diffProvider({
-          base,
-          commit: candidate.commit,
-          branch: candidate.branch,
-          round: repairGeneration + 1,
-          currentBase,
-          cwd: loopCwd,
+      seat_packet: seatPacket = 'full',
+    }, extra = null) => {
+      if (input.reviewCandidate === true) {
+        // RO3: the branch may have moved since admission. Re-derive before any reviewer
+        // sees a byte; a moved or rewritten range is a named refusal with 0 review calls.
+        const recheck = this.adoptionAdmission({
+          contract: campaignControl.contract,
+          repo: loopCwd,
+          phase: 'pre_review',
+          // The head the review holds (a returned head moves it past the sealed one).
+          reviewedHead: candidate && candidate.commit ? candidate.commit : null,
         });
-      } catch (error) {
-        return { prepared: false, reason: error.message || String(error) };
-      }
-      const specFile = promptFile;
-      let diffDigest;
-      let specDigest;
-      try {
-        diffDigest = crypto.createHash('sha256')
-          .update(fs.readFileSync(diffFile)).digest('hex');
-        specDigest = crypto.createHash('sha256')
-          .update(fs.readFileSync(specFile)).digest('hex');
-      } catch (error) {
-        return { prepared: false, reason: error.message || String(error) };
+        if (!recheck || recheck.status !== 'ready') {
+          const recheckCode = (recheck && recheck.code) || 'review_candidate_recheck_failed';
+          const recheckReason = (recheck && recheck.reason)
+            || 'adopted range could not be re-derived before review';
+          ledger.push(this.ledgerEntry('adoption_admission', 'blocked', this.now(), {
+            rejection_code: recheckCode,
+            moment: 'pre_review',
+          }));
+          // A drifted branch has no exit: a resume would re-derive the same drift and refuse
+          // again. Terminalize now (not-ready, named code); no reviewer has been called.
+          campaignControl.terminal_failure = this.terminalizeManagedCampaignFailure({
+            campaignControl,
+            reason: `${recheckCode}: ${recheckReason}`,
+            phase: 'review_candidate_pre_review',
+            cwd: loopCwd,
+            repairLineage,
+            forceTerminal: true,
+          });
+          // Named refusal: thrown so the composition surfaces the code, not a generic
+          // review-authority error. No reviewer has been called at this point.
+          throw Object.assign(new Error(`${recheckCode}: ${recheckReason}`), { code: recheckCode });
+        }
       }
       const reviewPayload = {
         candidate,
@@ -4586,7 +5686,80 @@ class AutopilotEngine {
         review_input_mode: reviewInputMode,
         vertical_failed: verticalFailed === true,
       };
-      return {
+      let decision = null;
+      if (returnReviewState && candidate && isStr(candidate.commit)) {
+        if (extra && extra.composition === true) {
+          let specDigestForDecision;
+          try {
+            specDigestForDecision = crypto.createHash('sha256')
+              .update(fs.readFileSync(promptFile)).digest('hex');
+          } catch (_error) {
+            specDigestForDecision = null;
+          }
+          decision = decideIncrement({
+            candidate, verification, reviewPayload, specDigest: specDigestForDecision,
+          });
+        } else {
+          decision = incrementDecisions.get(candidate.commit) || null;
+        }
+      }
+      const incrementalSeat = decision && decision.mode === 'incremental' && seatPacket === 'incremental';
+      let diffFile;
+      let ownedIncrementalDir = null;
+      try {
+        if (incrementalSeat) {
+          // The seat reads the cumulative diff of the re-check set (the files it must judge in
+          // full); delta.diff rides in the packet. Never the whole-range diff.
+          ownedIncrementalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-incremental-'));
+          diffFile = path.join(ownedIncrementalDir, 'recheck.diff');
+          fs.writeFileSync(diffFile, decision.increment.recheck_diff);
+        } else {
+          diffFile = this.diffProvider({
+            base,
+            commit: candidate.commit,
+            branch: candidate.branch,
+            round: repairGeneration + 1,
+            currentBase,
+            cwd: loopCwd,
+          });
+        }
+      } catch (error) {
+        if (ownedIncrementalDir) fs.rmSync(ownedIncrementalDir, { recursive: true, force: true });
+        return { prepared: false, reason: error.message || String(error) };
+      }
+      const disposeDiff = () => {
+        if (ownedIncrementalDir) fs.rmSync(ownedIncrementalDir, { recursive: true, force: true });
+        else this.disposeOwnedDiffFile(diffFile);
+      };
+      // An incremental seat's spec is the campaign spec plus the prior-round addendum (owner ruling
+      // d-3cf4dc4c); every other seat, and every full round, reads the spec file untouched.
+      let specFile = promptFile;
+      let addendumIncluded = false;
+      if (incrementalSeat && isStr(decision.addendum) && decision.addendum.length > 0) {
+        try {
+          const composed = path.join(ownedIncrementalDir, 'spec.md');
+          fs.writeFileSync(composed, Buffer.concat([
+            fs.readFileSync(promptFile), Buffer.from(decision.addendum, 'utf8'),
+          ]));
+          specFile = composed;
+          addendumIncluded = fs.readFileSync(composed, 'utf8').endsWith(decision.addendum);
+        } catch (error) {
+          disposeDiff();
+          return { prepared: false, reason: error.message || String(error) };
+        }
+      }
+      let diffDigest;
+      let specDigest;
+      try {
+        diffDigest = crypto.createHash('sha256')
+          .update(fs.readFileSync(diffFile)).digest('hex');
+        specDigest = crypto.createHash('sha256')
+          .update(fs.readFileSync(specFile)).digest('hex');
+      } catch (error) {
+        disposeDiff();
+        return { prepared: false, reason: error.message || String(error) };
+      }
+      const preparedReceipt = {
         prepared: true,
         authority: {
           schema_version: 1,
@@ -4607,12 +5780,49 @@ class AutopilotEngine {
         diff_file: path.resolve(diffFile),
         spec_file: path.resolve(specFile),
         blind_discovery: true,
-        prior_findings_included: false,
+        // True only when the spec bytes this seat reads really end with the addendum.
+        prior_findings_included: addendumIncluded,
         full_diff_required: true,
       };
+      if (decision && decision.mode === 'incremental') {
+        // Item 5: the mode and the binding sit at the top level, beside `authority`. The authority
+        // keeps its full_diff_generation review_input_digest, so its bytes are the full path's.
+        preparedReceipt.review_input_mode = 'incremental_return';
+        preparedReceipt.incremental_binding = decision.binding;
+        if (incrementalSeat) preparedReceipt.full_diff_required = false;
+      }
+      // Non-enumerable so the receipt's serialised / digested shape is unchanged.
+      Object.defineProperty(preparedReceipt, 'dispose', {
+        value: () => disposeDiff(),
+        enumerable: false,
+      });
+      if (incrementalSeat) {
+        const descriptor = incrementalPacketDescriptor(decision);
+        Object.defineProperty(preparedReceipt, 'packet_incremental', {
+          value: descriptor,
+          enumerable: false,
+        });
+        // What the seat may answer: the prior ids it was shown and the files it was given. Kept off
+        // the serialised receipt, like the packet descriptor.
+        Object.defineProperty(preparedReceipt, 'resolution_context', {
+          value: {
+            priorFindingIds: addendumIncluded
+              ? incrementWiring.carriedOpenFindings(decision).map((row) => row.finding_id) : null,
+            packetPaths: [...new Set([...descriptor.diff_paths, ...descriptor.tree_paths])],
+          },
+          enumerable: false,
+        });
+      }
+      return preparedReceipt;
     };
 
-    const performReview = ({
+    // Deletes the prepared review's diff dir when this instance's default provider made it.
+    // Never throws. Called only AFTER every synchronous reader of the diff has returned.
+    const disposePrepared = (prepared) => {
+      if (prepared && typeof prepared.dispose === 'function') prepared.dispose();
+    };
+
+    const performReviewCore = ({
       candidate,
       verification = null,
       scope,
@@ -4624,6 +5834,14 @@ class AutopilotEngine {
       pinReviewerTuple = false,
       prepared_review: preparedReview = null,
       reservation_identity: reservationIdentity = null,
+      review_timeout_seconds: requestedTimeoutSeconds = null,
+      budget_consumer: budgetConsumer = 'review',
+      deferDispatch = false,
+      providedReviewResult = undefined,
+      preparedLaunch = null,
+      sharedPacket = null,
+      seat_packet: seatPacket = 'full',
+      _track = null,
     }) => {
       const prepared = preparedReview || prepareReview({
         candidate,
@@ -4633,7 +5851,9 @@ class AutopilotEngine {
         review_input_mode: reviewInputMode,
         vertical_failed: verticalFailed,
         reviewRoster,
+        seat_packet: seatPacket,
       });
+      if (_track) _track(prepared);
       if (!isObj(prepared)
           || prepared.prepared !== true
           || !isObj(prepared.authority)
@@ -4681,20 +5901,69 @@ class AutopilotEngine {
         };
       }
       const diffFile = prepared.diff_file;
+      // Finish phase of a batched (parallel) seat: the budget was checked and the timeout
+      // clamped when the launch was PREPARED; re-checking after the batch ran would discard a
+      // seat that already returned a verdict merely because the slowest sibling used the
+      // remainder (second review 🟠 panel-finish-rebudget). The carried timeout is the one the
+      // seat was actually handed.
       const budgetAt = this.now();
-      const budget = campaignWallBudgetStatus(campaignControl, budgetAt);
+      const budgetOpts = { consumer: budgetConsumer === 'panel' ? 'panel' : 'review' };
+      const budget = preparedLaunch
+        ? { exhausted: false, elapsed_seconds: null }
+        : campaignWallBudgetStatus(campaignControl, budgetAt, budgetOpts);
       if (budget.exhausted) {
+        terminalizeWallExpiry({ stage: 'review', candidate });
         return {
           reviewed: false,
           phase: 'campaign_wall_budget',
           reason: 'campaign wall budget exhausted before review',
         };
       }
+      // Every managed review dispatch carries an explicit `--timeout` derived from the sealed
+      // wall budget — never dispatch-review.sh's 5m default, which killed all three final-panel
+      // seats on a 90 KB diff (dogfood 2026-09-17) after the campaign had already paid for
+      // implement/verify/review. Invariant: a seat is never handed more than the campaign's
+      // remaining wall seconds; a caller (performFinalPanel) may only tighten it.
+      const remainingWall = preparedLaunch
+        ? { exhausted: false, seconds: null }
+        : campaignWallRemainingSeconds(campaignControl, budgetAt, budgetOpts);
+      if (remainingWall.exhausted) {
+        terminalizeWallExpiry({ stage: 'review', candidate });
+        return {
+          reviewed: false,
+          phase: 'campaign_wall_budget',
+          reason: 'campaign wall budget exhausted before review',
+        };
+      }
+      const requestedValid = Number.isSafeInteger(requestedTimeoutSeconds) && requestedTimeoutSeconds >= 1;
+      let reviewTimeoutSeconds = null;
+      if (remainingWall.seconds !== null) {
+        reviewTimeoutSeconds = requestedValid
+          ? Math.min(requestedTimeoutSeconds, remainingWall.seconds)
+          : remainingWall.seconds;
+      } else if (requestedValid) {
+        reviewTimeoutSeconds = requestedTimeoutSeconds;
+      }
       const previousReviewForRemediation = repairGeneration > 0 ? latestReview : null;
+      if (!isStr(loopCwd) || !isStr(base) || !isStr(candidate && candidate.commit)) {
+        return {
+          reviewed: false,
+          phase: 'prepare_review',
+          reason: 'review packet identity unavailable',
+        };
+      }
       let reviewed = this.reviewDiff({
+        packet: {
+          repo: loopCwd,
+          baseSha: base,
+          candidateSha: candidate.commit,
+          denyExtra: reviewRoster.review_packet_deny_extra,
+          ...(prepared.packet_incremental ? { incremental: prepared.packet_incremental } : {}),
+        },
         diffFile,
-        specFile: promptFile,
+        specFile: prepared.spec_file,
         roster: reviewRoster,
+        timeoutSeconds: reviewTimeoutSeconds,
         rosterArgs: Object.prototype.hasOwnProperty.call(input, 'rosterArgs')
           ? input.rosterArgs
           : ['--check-scorecard'],
@@ -4717,15 +5986,45 @@ class AutopilotEngine {
           ? 'campaign-final-review'
           : `campaign-review#r${repairGeneration + 1}`
         ),
+        // v2.36.7: a caller-declared waiver rides into every review stage, including
+        // the final one (which otherwise re-imposes the requirement).
+        reviewerQualificationWaived: input.reviewerQualificationWaived,
         reviewOptions: {
           ...(input.reviewOptions || {}),
           cwd: loopCwd,
           blindDiscovery: true,
+          cleanroomExpectedVersions: cleanroomExpectedVersions(campaignControl),
         },
-        requireQualifiedReviewer: scope === 'final' ? true : requireQualifiedReviewer,
+        requireQualifiedReviewer: scope === 'final' && typeof input.reviewerQualificationWaived !== 'string'
+          ? true : requireQualifiedReviewer,
         pinReviewerTuple,
         reservationIdentity,
+        deferDispatch,
+        providedReviewResult,
+        preparedLaunch,
+        sharedPacket,
       });
+      if (deferDispatch === true && reviewed && reviewed.status === 'prepared') {
+        return {
+          deferred: true,
+          reviewTimeoutSeconds,
+          prepared,
+          preparedLaunch: reviewed,
+          candidate,
+          verification,
+          scope,
+          repairGeneration,
+          reviewInputMode,
+          verticalFailed,
+          reviewRoster,
+          reviewStage,
+          pinReviewerTuple,
+          preparedReview,
+          reservationIdentity,
+          requestedTimeoutSeconds,
+          budgetConsumer,
+        };
+      }
       ledger.push(...reviewed.ledger);
       reviewChain.push(reviewed);
       latestReview = reviewed;
@@ -4734,6 +6033,9 @@ class AutopilotEngine {
           reviewed: false,
           reason: reviewed.reason || `review status ${reviewed.status}`,
           raw: reviewed,
+          raw_log: Object.prototype.hasOwnProperty.call(reviewed, 'raw_log')
+            ? resolveRawLog(reviewed.raw_log)
+            : null,
         };
       }
       if (repairGeneration > 0 && previousReviewForRemediation) {
@@ -4790,11 +6092,18 @@ class AutopilotEngine {
             },
         };
       }
+      let seatResolutions = [];
       let findings = reviewed.review && typeof reviewed.review.findings === 'string'
         ? reviewed.review.findings
         : '';
       if (findings.trim().length > 0) {
-        const normalized = normalizeProductReviewFindings(findings);
+        // An incremental seat that was shown the prior findings answers {findings, resolutions}; any
+        // other seat (and every full round) goes through the legacy normalizer, which has no
+        // resolutions and rejects the object form.
+        const resolutionContext = prepared.resolution_context;
+        const normalized = resolutionContext && resolutionContext.priorFindingIds
+          ? normalizeSeatReview(findings, resolutionContext)
+          : normalizeProductReviewFindings(findings);
         if (normalized.status !== 'normalized') {
           return {
             reviewed: false,
@@ -4804,6 +6113,7 @@ class AutopilotEngine {
           };
         }
         findings = normalized.canonical;
+        if (Array.isArray(normalized.resolutions)) seatResolutions = normalized.resolutions;
         priorReviewFindingIds = new Set(
           normalized.findings.map((finding) => finding.finding_id),
         );
@@ -4815,53 +6125,90 @@ class AutopilotEngine {
         scope,
         tree_sha: candidate.tree_sha,
       });
-      if (scope !== 'final'
-          && resumeReviewDigest
-          && campaignControl.initial_state.phase === CAMPAIGN_STATES.ADJUDICATING) {
-        if (reviewDigest !== resumeReviewDigest) {
-          return {
-            reviewed: false,
-            phase: 'campaign_resume_review',
-            reason: 'replayed focused review does not match the durable review digest',
-            raw: reviewed,
-          };
-        }
-      } else if (scope !== 'final') {
-        try {
-          recordCampaignEvent({
-            eventType: CAMPAIGN_EVENTS.REVIEW_COMPLETED,
-            generation: repairGeneration,
-            stageIdentity: `campaign-review:${repairGeneration}`,
-            payload: { review_digest: reviewDigest },
-            artifactReference: {
-              kind: 'product_review',
-              digest: reviewDigest,
-              repair_lineage: { ...repairLineage },
-            },
-          });
-        } catch (error) {
-          return {
-            reviewed: false,
-            phase: 'campaign_event_journal',
-            reason: error.message || String(error),
-            raw: reviewed,
-          };
+      // Under vertical_failed the campaign is still VERTICAL_VERIFICATION and
+      // advances on REPAIR_AUTHORIZED from that reducer edge; skip resume-digest
+      // replay and REVIEW_COMPLETED. The review stays in the controller
+      // full-diff gate journal and the repair ticket.
+      if (scope !== 'final' && verticalFailed !== true) {
+        if (resumeReviewDigest
+            && campaignControl.current_state.phase === CAMPAIGN_STATES.ADJUDICATING) {
+          if (reviewDigest !== resumeReviewDigest) {
+            return {
+              reviewed: false,
+              phase: 'campaign_resume_review',
+              reason: 'replayed focused review does not match the durable review digest',
+              raw: reviewed,
+            };
+          }
+        } else {
+          try {
+            recordCampaignEvent({
+              eventType: CAMPAIGN_EVENTS.REVIEW_COMPLETED,
+              generation: repairGeneration,
+              stageIdentity: `campaign-review:${repairGeneration}`,
+              payload: { review_digest: reviewDigest },
+              artifactReference: {
+                kind: 'product_review',
+                digest: reviewDigest,
+                repair_lineage: { ...repairLineage },
+              },
+            });
+          } catch (error) {
+            if (isWallBudgetJournalError(error)) {
+              terminalizeWallExpiry({ stage: 'review', candidate });
+              return {
+                reviewed: false,
+                phase: 'campaign_wall_budget',
+                reason: 'campaign wall budget exhausted before review',
+                raw: reviewed,
+              };
+            }
+            return {
+              reviewed: false,
+              phase: 'campaign_event_journal',
+              reason: error.message || String(error),
+              raw: reviewed,
+            };
+          }
         }
       }
-      return {
+      const success = {
         reviewed: true,
         verdict: reviewed.verdict,
         findings,
         review_digest: reviewDigest,
-        review_input_mode: 'full_diff_generation',
+        review_input_mode: prepared.packet_incremental ? 'incremental_return' : 'full_diff_generation',
         blind_discovery: true,
-        prior_findings_included: false,
-        full_diff_required: true,
+        prior_findings_included: prepared.prior_findings_included === true,
+        full_diff_required: !prepared.packet_incremental,
+        ...(prepared.packet_incremental ? { resolutions: seatResolutions } : {}),
         raw: reviewed,
       };
+      if (reviewed.packet) {
+        success.packet_hash = reviewed.packet.packet_hash;
+      }
+      return success;
     };
 
-    const finalPanelSeatReceipt = (seat, seatIndex, outcome) => {
+    // The prepared diff is consumed synchronously inside performReviewCore (digest re-read +
+    // reviewDiff), so it is deleted here in `finally` — on success, on a thrown reviewer, and
+    // on every early return. A deferred (batched) seat keeps it for its finish call, which
+    // arrives here again carrying the same prepared_review.
+    const performReview = (reviewArgs) => {
+      let trackedPrepared = null;
+      let result;
+      try {
+        result = performReviewCore({
+          ...reviewArgs,
+          _track: (prepared) => { trackedPrepared = prepared; },
+        });
+        return result;
+      } finally {
+        if (!(result && result.deferred === true)) disposePrepared(trackedPrepared);
+      }
+    };
+
+    const finalPanelSeatReceipt = (seat, seatIndex, outcome, loadBearing) => {
       const isReviewed = outcome && outcome.reviewed === true;
       let status = 'no_verdict';
       if (!isReviewed && outcome && outcome.phase === 'product_review_normalization') {
@@ -4870,8 +6217,13 @@ class AutopilotEngine {
           && (outcome.raw.reviewResult.error || outcome.raw.reviewResult.signal
             || outcome.raw.reviewResult.status !== 0)) {
         status = 'transport_failed';
-      } else if (!isReviewed && outcome && outcome.phase === 'reviewer_qualification') {
+      } else if (!isReviewed && outcome && (
+        outcome.phase === 'reviewer_qualification' || outcome.phase === 'precondition_failed'
+      )) {
         status = 'precondition_failed';
+      } else if (!isReviewed && outcome
+          && outcome.phase === finalPanelSeatStore.FINAL_PANEL_SEAT_BUDGET_PHASE) {
+        status = finalPanelSeatStore.FINAL_PANEL_SEAT_BUDGET_STATUS;
       }
       const body = {
         schema_version: 1,
@@ -4886,63 +6238,516 @@ class AutopilotEngine {
         verdict: isReviewed ? outcome.verdict : null,
         review_digest: isReviewed ? outcome.review_digest : null,
         reason: isReviewed ? null : `final_panel_seat_${status}`,
+        load_bearing: loadBearing === true,
       };
+      if (!isReviewed && outcome && typeof outcome.raw_log === 'string'
+          && outcome.raw_log.length > 0) {
+        body.raw_log = portableRawLog(outcome.raw_log);
+      }
+      const seatFailure = isReviewed ? null : finalPanelSeatStore.failureFromOutcome(outcome);
+      if (seatFailure) body.failure = seatFailure;
+      if (isReviewed && typeof outcome.packet_hash === 'string'
+          && /^[0-9a-f]{64}$/.test(outcome.packet_hash)) {
+        body.packet_hash = outcome.packet_hash;
+      }
       return { ...body, receipt_digest: campaignCanonicalDigest(body) };
     };
 
-    const performFinalPanel = (reviewInput) => {
-      const minPanelSize = roster.min_panel_size;
-      const seats = roster.qc_panel_seats_complete === true
-        && Array.isArray(roster.qc_panel_seats)
-        ? roster.qc_panel_seats
+    const runPanel = (reviewInput, panelOpts = {}) => {
+      const stationKind = panelOpts.station === 'panel' ? 'panel' : 'terminal';
+      const ledgerUnit = stationKind === 'panel' ? 'full_diff_review' : 'final_panel';
+      const snapshot = campaignControl && campaignControl.qc_panel_snapshot
+        && typeof campaignControl.qc_panel_snapshot === 'object'
+        && !Array.isArray(campaignControl.qc_panel_snapshot)
+        ? campaignControl.qc_panel_snapshot
         : null;
+      const minPanelSize = snapshot && Number.isSafeInteger(snapshot.min_panel_size)
+        ? snapshot.min_panel_size
+        : roster.min_panel_size;
+      const seats = snapshot && snapshot.seats_complete === true && Array.isArray(snapshot.seats)
+        ? snapshot.seats
+        : (roster.qc_panel_seats_complete === true && Array.isArray(roster.qc_panel_seats)
+          ? roster.qc_panel_seats
+          : null);
+      const panelRoster = snapshot ? {
+        ...roster,
+        min_panel_size: minPanelSize,
+        required_review_families: Number.isSafeInteger(snapshot.required_review_families)
+          ? snapshot.required_review_families
+          : roster.required_review_families,
+        implementer_family: snapshot.implementer_family,
+        qc_panel_seats: seats,
+        qc_panel_seats_complete: snapshot.seats_complete === true,
+      } : roster;
+      const sealedRequired = Number.isSafeInteger(panelRoster.required_review_families)
+        && panelRoster.required_review_families >= 1
+        ? panelRoster.required_review_families
+        : 1;
+      const implementerFamily = typeof panelRoster.implementer_family === 'string'
+        && panelRoster.implementer_family.length > 0
+        ? panelRoster.implementer_family
+        : modelFamilyOfEngine(roster.implementer_engine);
+      // review-candidate counts the RO7 reading (author family removed, then the remaining families).
+      const authorFamilyExcluded = input.reviewCandidate === true;
+      const quorumFields = {
+        final_panel_quorum_met: false,
+        sealed_required_review_families: sealedRequired,
+        implementer_family: implementerFamily,
+        ...(authorFamilyExcluded ? { author_family_excluded: true } : {}),
+      };
+      let rosterDrift = false;
+      let liveDigest = null;
+      if (snapshot && Array.isArray(roster.qc_panel_seats)) {
+        const liveSnap = buildQcPanelSnapshot({
+          campaignId: snapshot.campaign_id,
+          contractDigest: snapshot.contract_digest,
+          seats: roster.qc_panel_seats,
+          minPanelSize: roster.min_panel_size,
+          requiredReviewFamilies: Number.isSafeInteger(roster.required_review_families)
+            ? roster.required_review_families
+            : 1,
+          implementerFamily: typeof roster.implementer_family === 'string'
+            && roster.implementer_family.length > 0
+            ? roster.implementer_family
+            : modelFamilyOfEngine(roster.implementer_engine),
+          ...(Object.prototype.hasOwnProperty.call(snapshot, 'review_station')
+            ? { reviewStation: resolveReviewStation(roster) }
+            : {}),
+        });
+        liveDigest = liveSnap.digest;
+        if (liveDigest !== snapshot.digest) rosterDrift = true;
+      }
+      const driftTrace = rosterDrift
+        ? [`final_panel_roster_drift:${snapshot.digest}:${liveDigest}`]
+        : [];
       if (!Number.isSafeInteger(minPanelSize) || minPanelSize < 1 || !seats) {
         return {
           reviewed: false,
           sealed_min_panel_size: minPanelSize,
           final_panel_count: 0,
           final_panel_seat_receipts: [],
+          ...quorumFields,
         };
       }
-      if (!terminalPanelCrossFamilySatisfied(roster, seats)) {
+      if (!terminalPanelCrossFamilySatisfied(panelRoster, seats, { authorFamilyExcluded })) {
         return {
           reviewed: false,
           sealed_min_panel_size: minPanelSize,
           final_panel_count: 0,
           final_panel_seat_receipts: [],
+          ...quorumFields,
         };
       }
+      const panelObservedAt = this.now();
+      const panelRemain = campaignWallRemainingSeconds(
+        campaignControl,
+        panelObservedAt,
+        { consumer: 'panel' },
+      );
+      if (panelRemain.exhausted) {
+        terminalizeWallExpiry({
+          stage: 'review',
+          candidate: reviewInput && reviewInput.candidate,
+        });
+        ledger.push(this.ledgerEntry(ledgerUnit, 'failed', panelObservedAt, {
+          reason: 'final_panel_budget_exhausted',
+          budget_source: 'pocket',
+          seat_timeout_seconds: null,
+          ...(stationKind === 'panel' ? { station: 'panel', seat_count: seats.length } : {}),
+        }));
+        return {
+          reviewed: false,
+          phase: 'campaign_wall_budget',
+          reason: 'final_panel_budget_exhausted',
+          sealed_min_panel_size: minPanelSize,
+          final_panel_count: 0,
+          final_panel_seat_receipts: [],
+          ...quorumFields,
+          started_at: panelObservedAt,
+          ended_at: panelObservedAt,
+          budget_source: 'pocket',
+          seat_timeout_seconds: null,
+        };
+      }
+      const wallRemain = campaignWallRemainingSeconds(
+        campaignControl,
+        panelObservedAt,
+        { consumer: 'review' },
+      );
+      const budgetSource = wallRemain.exhausted ? 'pocket' : 'wall';
+      const seatTimeoutSeconds = panelRemain.seconds;
+      const injectedDispatcher = this.reviewDispatcher !== dispatchReviewJson;
+      // BL-0146 D4: the memoised decision for this returned head (panel station only). `full`
+      // decisions carry their reason into the receipt of an opted-in campaign.
+      const incrementDecision = stationKind === 'panel' && returnReviewState
+        && reviewInput && reviewInput.candidate && isStr(reviewInput.candidate.commit)
+        ? (incrementDecisions.get(reviewInput.candidate.commit) || null) : null;
+      const incrementalRound = Boolean(incrementDecision && incrementDecision.mode === 'incremental');
+      let sharedPacket = null;
+      if (!injectedDispatcher && isStr(loopCwd) && isStr(base)
+          && reviewInput && reviewInput.candidate && isStr(reviewInput.candidate.commit)) {
+        const identityPrepared = prepareReview({
+          candidate: reviewInput.candidate,
+          verification: reviewInput.verification,
+          scope: 'final',
+          repair_generation: reviewInput.repair_generation,
+          review_input_mode: reviewInput.review_input_mode,
+          vertical_failed: reviewInput.vertical_failed,
+          seat_packet: incrementalRound ? 'incremental' : 'full',
+        });
+        try {
+          if (identityPrepared && identityPrepared.prepared === true
+              && isStr(identityPrepared.diff_file)) {
+            try {
+              sharedPacket = buildPacketOnce({
+                repo: loopCwd,
+                baseSha: base,
+                candidateSha: reviewInput.candidate.commit,
+                diffFile: identityPrepared.diff_file,
+                specFile: identityPrepared.spec_file,
+                denyExtra: roster.review_packet_deny_extra,
+                ...(identityPrepared.packet_incremental
+                  ? { incremental: identityPrepared.packet_incremental } : {}),
+              });
+            } catch (_sharedBuildError) {
+              sharedPacket = null;
+            }
+          }
+        } finally {
+          disposePrepared(identityPrepared);
+        }
+      }
+      try {
+      // Per-seat resume reuse (ADR-0001: re-derived from the stored seat artifact bound to
+      // this exact packet, never from a flag). Fail-open: any error leaves the store off.
+      const seatStoreCtx = (() => {
+        try {
+          if (!reviewInput || !reviewInput.candidate || !isStr(reviewInput.candidate.commit)
+              || !isStr(loopCwd) || !isStr(base)) return null;
+          const commonForStore = workOrder.resolveGitCommonDir(loopCwd);
+          if (!commonForStore) return null;
+          const seatRoot = path.join(commonForStore, 'autopilot', 'final-panel-seats');
+          const optedIn = stationKind === 'panel'
+            && campaignControl.contract.adoption
+            && campaignControl.contract.adoption.return_review === 'incremental';
+          const indexRound = (fields) => {
+            // Pointer for a later return (see review-increment-wiring.js); opted-in campaigns only.
+            if (!optedIn) return;
+            incrementWiring.writeRoundRecord({
+              root: seatRoot,
+              campaignId: campaignControl.campaign_id,
+              record: {
+                head: reviewInput.candidate.commit,
+                tree_sha: reviewInput.candidate.tree_sha,
+                roster_digest: jointReviewRosterDigest,
+                verify_argv_hash: reviewInput.verification ? reviewInput.verification.argv_hash : null,
+                ...fields,
+              },
+            });
+          };
+          if (incrementalRound) {
+            indexRound({
+              mode: 'incremental',
+              base_sha: campaignControl.contract.base_sha,
+              binding: incrementDecision.binding,
+            });
+            // The incremental station: its own name and binding, and the file digests recomputed
+            // from Git right now (never the decision's, never the caller's).
+            return incrementWiring.incrementalSeatContext(incrementDecision, {
+              repo: loopCwd,
+              baseSha: campaignControl.contract.base_sha,
+              root: path.join(commonForStore, 'autopilot', 'final-panel-seats'),
+              campaignId: campaignControl.campaign_id,
+              treeSha: reviewInput.candidate.tree_sha,
+              packetHash: sharedPacket && isStr(sharedPacket.packet_hash)
+                ? sharedPacket.packet_hash : null,
+              // seat and seatIndex come from the seat loop; a context without them has no file.
+            });
+          }
+          const bindingPrepared = prepareReview({
+            candidate: reviewInput.candidate,
+            verification: reviewInput.verification,
+            scope: 'final',
+            repair_generation: reviewInput.repair_generation,
+            review_input_mode: reviewInput.review_input_mode,
+            vertical_failed: reviewInput.vertical_failed,
+          });
+          try {
+            if (!bindingPrepared || bindingPrepared.prepared !== true) return null;
+            const a = bindingPrepared.authority;
+            // The payload review_input_digest was taken over, kept so a later return can re-derive
+            // it (and the verification argv hash inside it) instead of trusting the index. Only
+            // kept when it really does hash to the digest; the roster likewise for its digest.
+            const indexedPayload = {
+              candidate: reviewInput.candidate,
+              verification: reviewInput.verification || null,
+              repair_generation: reviewInput.repair_generation,
+              scope: 'final',
+              review_input_mode: reviewInput.review_input_mode || null,
+              vertical_failed: reviewInput.vertical_failed === true,
+            };
+            indexRound({
+              ...(campaignCanonicalDigest(indexedPayload) === a.review_input_digest
+                ? { review_payload: indexedPayload } : {}),
+              ...(campaignCanonicalDigest(roster) === jointReviewRosterDigest ? { roster } : {}),
+              mode: 'full',
+              base_sha: a.base_sha,
+              diff_digest: a.diff_digest,
+              spec_digest: a.spec_digest,
+              review_input_digest: a.review_input_digest,
+              binding: campaignCanonicalDigest({
+                candidate_tree_sha: a.candidate_tree_sha,
+                base_sha: a.base_sha,
+                diff_digest: a.diff_digest,
+                spec_digest: a.spec_digest,
+                review_input_digest: a.review_input_digest,
+              }),
+            });
+            return {
+              root: seatRoot,
+              campaignId: campaignControl.campaign_id,
+              station: stationKind,
+              treeSha: reviewInput.candidate.tree_sha,
+              packetHash: sharedPacket && isStr(sharedPacket.packet_hash)
+                ? sharedPacket.packet_hash : null,
+              inputBinding: campaignCanonicalDigest({
+                candidate_tree_sha: a.candidate_tree_sha,
+                base_sha: a.base_sha,
+                diff_digest: a.diff_digest,
+                spec_digest: a.spec_digest,
+                review_input_digest: a.review_input_digest,
+              }),
+            };
+          } finally {
+            disposePrepared(bindingPrepared);
+          }
+        } catch (_error) {
+          return null;
+        }
+      })();
+      const seatTrace = [];
+      const seatAttempts = new Map();
+      const preparedSeats = [];
       const outcomes = seats.map((seat, index) => {
+        // Qualification is re-checked on every run BEFORE a stored verdict is consulted: a
+        // seat that lost qualification since the first run (e.g. an immediately enforced
+        // critical strike) must not contribute its old verdict.
+        if (!snapshot && !finalPanelSeatQualified(roster, seat, index)) {
+          return {
+            seat,
+            outcome: {
+              reviewed: false,
+              phase: 'reviewer_qualification',
+              reason: 'final panel seat is not an exact qualified reviewer tuple',
+            },
+          };
+        }
+        let storeCtx = null;
+        if (seatStoreCtx) {
+          storeCtx = { ...seatStoreCtx, seat, seatIndex: index };
+          const looked = finalPanelSeatStore.lookupSeat(storeCtx, campaignCanonicalDigest);
+          if (looked.action === 'reuse') {
+            seatTrace.push(`final_panel_seat_reused:${index + 1}`);
+            return { seat, outcome: looked.outcome };
+          }
+          if (looked.action === 'exhausted') {
+            seatTrace.push(`final_panel_seat_attempt_budget_exhausted:${index + 1}`);
+            return {
+              seat,
+              outcome: {
+                reviewed: false,
+                phase: finalPanelSeatStore.FINAL_PANEL_SEAT_BUDGET_PHASE,
+                reason: finalPanelSeatStore.FINAL_PANEL_SEAT_BUDGET_REASON,
+              },
+            };
+          }
+          seatAttempts.set(index, looked.attempts + 1);
+        }
         const reviewRoster = {
           ...roster,
           reviewer_runner: seat.runner,
           reviewer_engine: seat.model,
           reviewer_effort: seat.effort,
           reviewer_endpoint: seat.endpoint || '',
-          reviewer_qualified: finalPanelSeatQualified(roster, seat),
+          reviewer_qualified: snapshot
+            ? true
+            : finalPanelSeatQualified(roster, seat, index),
         };
-        const outcome = finalPanelSeatQualified(roster, seat)
-          ? performReview({
-            ...reviewInput,
-            scope: 'final',
-            reviewRoster,
-            reviewStage: `campaign-final-review#seat-${index + 1}`,
-            pinReviewerTuple: true,
-          })
-          : {
-            reviewed: false,
-            phase: 'reviewer_qualification',
-            reason: 'final panel seat is not an exact qualified reviewer tuple',
-          };
+        if (storeCtx) finalPanelSeatStore.recordAttempt(storeCtx, seatAttempts.get(index) - 1);
+        const outcome = performReview({
+          ...reviewInput,
+          scope: 'final',
+          reviewRoster,
+          reviewStage: `campaign-final-review#seat-${index + 1}`,
+          pinReviewerTuple: true,
+          review_timeout_seconds: seatTimeoutSeconds,
+          budget_consumer: 'panel',
+          deferDispatch: !injectedDispatcher,
+          sharedPacket,
+          seat_packet: incrementalRound ? 'incremental' : 'full',
+        });
+        if (outcome && outcome.deferred === true) {
+          preparedSeats.push({ seat, index, deferred: outcome });
+          return { seat, outcome: null, deferred: true, index };
+        }
+        if (storeCtx && outcome && outcome.reviewed === true) {
+          finalPanelSeatStore.recordVerdict(storeCtx, seatAttempts.get(index), outcome);
+        }
+        if (storeCtx && outcome && outcome.reviewed !== true) {
+          finalPanelSeatStore.recordFailure(storeCtx, seatAttempts.get(index), outcome);
+        }
         return { seat, outcome };
       });
-      const seatReceipts = outcomes.map(({ seat, outcome }, index) =>
-        finalPanelSeatReceipt(seat, index, outcome));
-      const reviewedOutcomes = outcomes.filter(({ outcome }) => outcome.reviewed === true);
+      if (preparedSeats.length > 0) {
+        const batchRows = dispatchReviewJsonBatch(preparedSeats.map((entry) => ({
+          args: entry.deferred.preparedLaunch.reviewArgs,
+          ...(entry.deferred.preparedLaunch.reviewOptions || {}),
+        })), { sharedPacket });
+        for (let i = 0; i < preparedSeats.length; i += 1) {
+          const entry = preparedSeats[i];
+          const finished = performReview({
+            ...reviewInput,
+            scope: 'final',
+            reviewRoster: {
+              ...roster,
+              reviewer_runner: entry.seat.runner,
+              reviewer_engine: entry.seat.model,
+              reviewer_effort: entry.seat.effort,
+              reviewer_endpoint: entry.seat.endpoint || '',
+              reviewer_qualified: true,
+            },
+            reviewStage: `campaign-final-review#seat-${entry.index + 1}`,
+            pinReviewerTuple: true,
+            review_timeout_seconds: entry.deferred.reviewTimeoutSeconds,
+            budget_consumer: 'panel',
+            prepared_review: entry.deferred.prepared,
+            preparedLaunch: entry.deferred.preparedLaunch,
+            providedReviewResult: batchRows[i],
+            sharedPacket,
+          });
+            outcomes[entry.index] = { seat: entry.seat, outcome: finished };
+          if (seatStoreCtx && finished && finished.reviewed === true) {
+            finalPanelSeatStore.recordVerdict(
+              { ...seatStoreCtx, seat: entry.seat, seatIndex: entry.index },
+              seatAttempts.get(entry.index),
+              finished,
+            );
+          }
+          if (seatStoreCtx && finished && finished.reviewed !== true) {
+            finalPanelSeatStore.recordFailure(
+              { ...seatStoreCtx, seat: entry.seat, seatIndex: entry.index },
+              seatAttempts.get(entry.index),
+              finished,
+            );
+          }
+        }
+      }
+      const seatSubstitutions = [];
+      for (let i = 0; i < outcomes.length; i += 1) {
+        const row = outcomes[i];
+        if (!row || !row.seat || row.seat.runner !== 'codex' || (row.outcome && row.outcome.reviewed === true)) {
+          continue;
+        }
+        const out = row.outcome && typeof row.outcome === 'object' ? row.outcome : {};
+        const outRaw = out.raw && typeof out.raw === 'object' ? out.raw : {};
+        const revJson = outRaw.review && typeof outRaw.review === 'object' ? outRaw.review : {};
+        const revChild = outRaw.reviewResult && typeof outRaw.reviewResult === 'object' ? outRaw.reviewResult : {};
+        const quotaFailure = codexFallback.classifyCodexQuotaFailure({
+          runner: row.seat.runner,
+          exitCode: Number.isInteger(revJson.exit_code)
+            ? revJson.exit_code
+            : (Number.isInteger(revChild.status) ? revChild.status : null),
+          texts: [
+            out.reason,
+            outRaw.reason,
+            revJson.error,
+            revJson.stderr_tail,
+            revChild.stderr,
+            revChild.error && revChild.error.message,
+          ],
+          rawLogPath: out.raw_log || outRaw.raw_log || revJson.raw_log || null,
+          cwd: loopCwd,
+        });
+        if (!quotaFailure) continue;
+
+        const activePanelSeats = outcomes.map((r) => r.seat);
+        const sub = codexFallback.selectCodexQuotaSubstitute({
+          failedSeat: row.seat,
+          failedIndex: i,
+          panelSeats: activePanelSeats,
+          implementerEngine: roster.implementer_engine,
+          implementerFamily,
+          crossFamilyRequired: panelRoster.cross_family_required !== false,
+          requiredReviewFamilies: sealedRequired,
+          minPanelSize,
+          authorFamilyExcluded,
+        });
+        if (!sub) continue;
+
+        const subSeat = {
+          role: row.seat.role || 'qc',
+          runner: sub.runner,
+          model: sub.engine,
+          effort: sub.effort,
+          endpoint: sub.endpoint || null,
+          family: sub.family,
+        };
+        const subRecord = codexFallback.buildSubstitutionRecord({
+          originalSeat: {
+            id: `s${i}`,
+            engine: row.seat.model,
+            runner: row.seat.runner,
+            effort: row.seat.effort,
+            endpoint: row.seat.endpoint || undefined,
+          },
+          substitute: sub,
+          reason: quotaFailure.reason,
+        });
+        const subOutcome = performReview({
+          ...reviewInput,
+          scope: 'final',
+          reviewRoster: {
+            ...roster,
+            reviewer_runner: subSeat.runner,
+            reviewer_engine: subSeat.model,
+            reviewer_effort: subSeat.effort,
+            reviewer_endpoint: subSeat.endpoint || '',
+            reviewer_qualified: true,
+          },
+          reviewStage: `campaign-final-review#seat-${i + 1}`,
+          pinReviewerTuple: true,
+          review_timeout_seconds: seatTimeoutSeconds,
+          budget_consumer: 'panel',
+          deferDispatch: false,
+          sharedPacket,
+          seat_packet: incrementalRound ? 'incremental' : 'full',
+        });
+        outcomes[i] = { seat: subSeat, outcome: subOutcome };
+        seatSubstitutions.push(subRecord);
+        seatTrace.push(`final_panel_seat_codex_quota_substituted:${i + 1}:${sub.engine}@${sub.runner}`);
+      }
+      const panelEndedAt = this.now();
+      for (const row of outcomes) {
+        if (row && row.outcome && row.outcome.raw && Array.isArray(row.outcome.raw.ledger)) {
+          for (const entry of row.outcome.raw.ledger) {
+            if (entry && entry.unit === 'dispatch_review') {
+              entry.started_at = panelObservedAt;
+              entry.ended_at = panelEndedAt;
+            }
+          }
+        }
+      }
+      const reviewedOutcomes = outcomes.filter(({ outcome }) => outcome && outcome.reviewed === true);
       const mergedFindings = [];
-      const findingIds = new Map();
+      // finding_id -> array of { digest, seatIndex, slot, qualified }, one entry per
+      // DISTINCT digest seen for that id (not one entry per occurrence). An occurrence
+      // whose digest matches an already-known group — bare or already qualified — folds
+      // into that group (no new merged row); only a genuinely new digest for an id that
+      // already has one qualifies both the original and the new occurrence.
+      const findingGroups = new Map();
       let findingsConsistent = true;
-      for (const { outcome } of reviewedOutcomes) {
+      outcomes.forEach(({ outcome }, seatIndex) => {
+        if (!outcome || outcome.reviewed !== true) return;
         let items;
         try {
           items = outcome.findings && outcome.findings.trim().length > 0
@@ -4950,28 +6755,124 @@ class AutopilotEngine {
             : [];
         } catch (_error) {
           findingsConsistent = false;
-          break;
+          return;
+        }
+        if (!Array.isArray(items)) {
+          findingsConsistent = false;
+          return;
         }
         for (const item of items) {
-          const prior = findingIds.get(item.finding_id);
+          if (!item || typeof item.finding_id !== 'string') continue;
           const digest = campaignCanonicalDigest(item);
-          if (prior && prior !== digest) {
-            findingsConsistent = false;
+          let groups = findingGroups.get(item.finding_id);
+          if (!groups) {
+            groups = [];
+            findingGroups.set(item.finding_id, groups);
+          }
+          if (groups.some((g) => g.digest === digest)) {
+            // Identical to an already-known occurrence (whichever seat first reported
+            // it) — fold in, never a new merged row and never re-derived against a
+            // stale/unqualified key.
+            continue;
+          }
+          if (groups.length === 0) {
+            groups.push({
+              digest, seatIndex, slot: mergedFindings.length, qualified: false,
+            });
+            mergedFindings.push({ ...item });
+            continue;
+          }
+          if (groups.length === 1 && !groups[0].qualified) {
+            const first = groups[0];
+            mergedFindings[first.slot] = {
+              ...mergedFindings[first.slot],
+              finding_id: `s${first.seatIndex}.${item.finding_id}`,
+            };
+            first.qualified = true;
+          }
+          groups.push({
+            digest, seatIndex, slot: mergedFindings.length, qualified: true,
+          });
+          mergedFindings.push({
+            ...item,
+            finding_id: `s${seatIndex}.${item.finding_id}`,
+          });
+        }
+      });
+      if (incrementalRound) {
+        // Silence never closes (plan 2.5): the earlier round's findings stay open unless every
+        // sealed seat explicitly closes them. Each seat was shown them in the spec addendum (owner
+        // ruling d-3cf4dc4c) and answers with resolutions[]; a seat that is absent, silent or has no
+        // resolution for an id keeps it open, and an open one parks the round again.
+        const carriedRows = incrementWiring.carriedOpenFindings(incrementDecision);
+        const sealedSeatIds = seats.map((_seat, index) => String(index + 1));
+        const seatMap = {};
+        outcomes.forEach(({ outcome }, index) => {
+          seatMap[String(index + 1)] = outcome && outcome.reviewed === true
+            ? { status: 'normalized', resolutions: Array.isArray(outcome.resolutions) ? outcome.resolutions : [] }
+            : null;
+        });
+        const closure = evaluateClosure(
+          carriedRows.map((row) => row.finding_id), seatMap, minPanelSize, sealedSeatIds,
+        );
+        const closedIds = new Set(closure.filter((c) => c.state !== 'open').map((c) => c.finding_id));
+        for (const row of carriedRows) {
+          if (!closedIds.has(row.finding_id)) mergedFindings.push(row);
+        }
+      }
+      const packetHashes = [];
+      let packetHashPresent = 0;
+      for (const { outcome } of reviewedOutcomes) {
+        if (outcome && Object.prototype.hasOwnProperty.call(outcome, 'packet_hash')) {
+          packetHashPresent += 1;
+          packetHashes.push(outcome.packet_hash);
+        }
+      }
+      const packetHashesConsistent = (
+        packetHashPresent === 0 || packetHashPresent === reviewedOutcomes.length
+      ) && new Set(packetHashes).size <= 1;
+      const reviewedSeats = reviewedOutcomes.map(({ seat }) => seat);
+      const familiesSatisfied = terminalPanelCrossFamilySatisfied(panelRoster, reviewedSeats, { authorFamilyExcluded });
+      const quorumMet = reviewedOutcomes.length >= minPanelSize && familiesSatisfied;
+      const panelReviewed = quorumMet && findingsConsistent && packetHashesConsistent;
+      const seatReceipts = outcomes.map(({ seat, outcome }, index) =>
+        finalPanelSeatReceipt(
+          seat,
+          index,
+          outcome,
+          quorumMet ? !!(outcome && outcome.reviewed === true) : true,
+        ));
+      ledger.push(this.ledgerEntry(ledgerUnit, panelReviewed ? 'passed' : 'failed', panelObservedAt, {
+        budget_source: budgetSource,
+        seat_timeout_seconds: seatTimeoutSeconds,
+        ...(stationKind === 'panel'
+          ? { station: 'panel', seat_count: seats.length }
+          : {}),
+        ...(rosterDrift ? { roster_drift: true } : {}),
+      }));
+      const last = ledger[ledger.length - 1];
+      if (last) last.ended_at = panelEndedAt;
+      // Aggregation (union-on-verified-critical) is a station-panel concept (plan
+      // §1.1.1); the terminal branch keeps base's hardcoded 'SHIP-AS-IS', matching
+      // performFinalPanel at base ae7ea5ce byte-for-byte when reviewed.
+      let aggregatedVerdict = 'SHIP-AS-IS';
+      if (stationKind === 'panel') {
+        for (const { outcome } of reviewedOutcomes) {
+          if (outcome && outcome.verdict && outcome.verdict !== 'SHIP-AS-IS') {
+            aggregatedVerdict = outcome.verdict;
             break;
           }
-          if (!prior) {
-            findingIds.set(item.finding_id, digest);
-            mergedFindings.push(item);
-          }
         }
-        if (!findingsConsistent) break;
       }
-      const allReviewed = reviewedOutcomes.length === outcomes.length;
-      return {
-        reviewed: allReviewed && findingsConsistent,
-        verdict: allReviewed && findingsConsistent ? 'SHIP-AS-IS' : null,
+      const packetHash = packetHashesConsistent && packetHashes.length > 0
+        ? packetHashes[0]
+        : undefined;
+      const receipt = {
+        reviewed: panelReviewed,
+        ...(stationKind === 'panel' ? { success: panelReviewed } : {}),
+        verdict: panelReviewed ? aggregatedVerdict : null,
         findings: JSON.stringify(mergedFindings),
-        review_digest: allReviewed && findingsConsistent
+        review_digest: panelReviewed
           ? (reviewedOutcomes.length === 1
             ? reviewedOutcomes[0].outcome.review_digest
             : campaignCanonicalDigest(seatReceipts.map((seat) => seat.review_digest)))
@@ -4979,8 +6880,76 @@ class AutopilotEngine {
         sealed_min_panel_size: minPanelSize,
         final_panel_count: reviewedOutcomes.length,
         final_panel_seat_receipts: seatReceipts,
+        final_panel_quorum_met: quorumMet,
+        sealed_required_review_families: sealedRequired,
+        implementer_family: implementerFamily,
+        ...(authorFamilyExcluded ? { author_family_excluded: true } : {}),
+        started_at: panelObservedAt,
+        ended_at: panelEndedAt,
+        budget_source: budgetSource,
+        seat_timeout_seconds: seatTimeoutSeconds,
+        ...(stationKind === 'panel' && packetHash ? { packet_hash: packetHash } : {}),
+        ...(driftTrace.length + seatTrace.length > 0
+          ? { trace: [...driftTrace, ...seatTrace] } : {}),
+        ...(seatSubstitutions.length > 0 ? {
+          substituted_seats: seatSubstitutions,
+          panel_report: seatSubstitutions.map((s) => s.notice),
+        } : {}),
+        ...(incrementDecision ? incrementWiring.disclosureFor(incrementDecision) : {}),
       };
+      if (!panelReviewed && stationKind === 'panel') {
+        const validation = validateFinalPanelReceipt(receipt, minPanelSize);
+        receipt.reason = validation.reason || 'final_panel_not_reviewed';
+        receipt.phase = receipt.reason === 'final_panel_budget_exhausted'
+          ? 'campaign_wall_budget'
+          : 'full_diff_review';
+      } else if (stationKind === 'panel' && panelReviewed && reviewInput && reviewInput.vertical_failed !== true) {
+        try {
+          recordCampaignEvent({
+            eventType: CAMPAIGN_EVENTS.REVIEW_COMPLETED,
+            generation: Number.isSafeInteger(reviewInput && reviewInput.repair_generation)
+              ? reviewInput.repair_generation
+              : undefined,
+            stageIdentity: `campaign-review-panel:${Number.isSafeInteger(reviewInput && reviewInput.repair_generation) ? reviewInput.repair_generation : 'n'}`,
+            payload: { review_digest: receipt.review_digest },
+            artifactReference: {
+              kind: 'product_review',
+              digest: receipt.review_digest,
+            },
+          });
+        } catch (error) {
+          if (isWallBudgetJournalError(error)) {
+            terminalizeWallExpiry({
+              stage: 'review',
+              candidate: reviewInput && reviewInput.candidate,
+            });
+            return {
+              ...receipt,
+              reviewed: false,
+              success: false,
+              phase: 'campaign_wall_budget',
+              reason: 'campaign wall budget exhausted before review',
+            };
+          }
+          return {
+            ...receipt,
+            reviewed: false,
+            success: false,
+            phase: 'campaign_event_journal',
+            reason: error.message || String(error),
+          };
+        }
+      }
+      return receipt;
+      } finally {
+        if (sharedPacket && typeof sharedPacket.dispose === 'function') {
+          sharedPacket.dispose();
+        }
+      }
     };
+
+    const performFinalPanel = (reviewInput) => runPanel(reviewInput, { station: 'terminal' });
+    const performReviewPanel = (reviewInput) => runPanel(reviewInput, { station: 'panel' });
 
     const maxRepairGenerations = Math.min(
       campaignControl.contract.max_repair_generations,
@@ -5247,6 +7216,22 @@ class AutopilotEngine {
       && exactMissionClaim.graph_attempt > 0
       ? exactMissionClaim.graph_attempt : 1;
     const controllerWorkOrderId = `wo-${controllerRootRunId}-${controllerGraphNode}-a${controllerAttempt}`;
+    // Stage graph (plan §2.7 writers, P3): this campaign IS one deliverable of the frozen denominator. Entry
+    // writes `implement` with the unit; bin/autopilot.js writes `verify` (the per-deliverable review) when the
+    // campaign converges, from this.stageUnit. Fail-open: a failed write prints one stderr line, nothing else.
+    {
+      const { stageWrite, unitArg } = require('../../scripts/lib/stage-write');
+      const unitIdx = frozenDeliverableIds.indexOf(controllerGraphNode);
+      const unit = unitIdx >= 0
+        ? unitArg(unitIdx + 1, frozenDeliverableIds.length, controllerGraphNode) : null;
+      if (input.reviewCandidate === true) {
+        // Review-only: nothing was implemented, so neither stage is this session's to write.
+        this.stageUnit = null;
+      } else {
+        this.stageUnit = unit;
+        stageWrite({ to: 'implement', unit });
+      }
+    }
     const controllerFrozenBase = base || currentBase || null;
     const controllerSealedScope = {
       allow_paths: [...campaignControl.contract.allowed_path_prefixes],
@@ -5556,8 +7541,8 @@ class AutopilotEngine {
         frozenDenominator: campaignController.frozen_denominator,
         deliverableId: controllerGraphNode,
         completedDeliverables: campaignController.completed_deliverables || [],
-        generation: Number.isSafeInteger(campaignControl.initial_state.generation)
-          ? campaignControl.initial_state.generation : 0,
+        generation: Number.isSafeInteger(campaignControl.current_state.generation)
+          ? campaignControl.current_state.generation : 0,
         activeProcess: { pid: process.pid },
         gateState: campaignController.gate_journal || null,
         resourceDebtState: campaignController.resource_debt || null,
@@ -5654,6 +7639,9 @@ class AutopilotEngine {
       exactMissionClaim = refreshed.claims[priorClaim.claim_id];
       return exactMissionState;
     };
+    // Sticky across persists: a re-adoption at the first persistence is part of this
+    // controller's history, and every later persist rewrites the durable body.
+    let missionStateReadopted = null;
     const persistControllerWorkOrder = (nextController, lifecyclePatch = null) => {
       const commonDir = resolveGitCommonDir(loopCwd);
       if (!commonDir) {
@@ -5734,13 +7722,55 @@ class AutopilotEngine {
             err.code = 'controller_mission_state_reobserve_failed';
             throw err;
           }
-          if (missionStateHash(reobservedMissionState)
+          // The canonical Mission state is one document every campaign intake reads and
+          // rewrites, so a SIBLING campaign persisting its claim between this one's intake
+          // and this point changes the hash without touching anything this campaign depends
+          // on. Measured 2026-09-12: three independent batch-1 nodes granted, one survived,
+          // two rejected here with rounds 0, and a serial re-run of a rejected node passed at
+          // once. Re-adopt through the same authority refresh the controller uses
+          // mid-execution: it adopts the live state only when the Mission identity and THIS
+          // campaign's claim are unchanged and throws controller_mission_identity_drift /
+          // controller_mission_claim_* otherwise — so the guard still refuses everything it
+          // refused before, minus the sibling. Bounded: a document that keeps moving is
+          // refused as before.
+          let readoptAttempts = 0;
+          while (missionStateHash(reobservedMissionState)
               !== missionStateHash(exactMissionState)) {
-            const err = new Error(
-              'canonical Mission state changed between intake and controller persistence',
-            );
-            err.code = 'controller_mission_state_cas_drift';
-            throw err;
+            readoptAttempts += 1;
+            if (readoptAttempts > 3) {
+              const err = new Error(
+                'canonical Mission state changed between intake and controller persistence',
+              );
+              err.code = 'controller_mission_state_cas_drift';
+              throw err;
+            }
+            const intakeStateDigest = missionStateHash(exactMissionState);
+            let refreshed;
+            try {
+              refreshed = refreshExactMissionAuthority();
+            } catch (error) {
+              const err = new Error(
+                `canonical Mission state changed between intake and controller persistence and could not be re-adopted: ${error.message || String(error)}`,
+              );
+              err.code = error.code || 'controller_mission_state_cas_drift';
+              throw err;
+            }
+            missionStateReadopted = {
+              reason: 'sibling_campaign_persisted_between_intake_and_persistence',
+              intake_state_digest: missionStateReadopted
+                ? missionStateReadopted.intake_state_digest : intakeStateDigest,
+              readopted_state_digest: missionStateHash(refreshed),
+              attempts: readoptAttempts,
+            };
+            try {
+              reobservedMissionState = this.missionCampaignStore.load();
+            } catch (error) {
+              const err = new Error(
+                `canonical Mission state reobservation failed: ${error.message || String(error)}`,
+              );
+              err.code = 'controller_mission_state_reobserve_failed';
+              throw err;
+            }
           }
           missionPath = fs.realpathSync(storeStatePath);
           missionStateAuthority = 'canonical_file_store';
@@ -5768,6 +7798,7 @@ class AutopilotEngine {
           ? exactMissionState.mission_graph_digest : null,
         mission_state_digest: exactMissionState
           ? missionStateHash(exactMissionState) : null,
+        mission_state_readopted: missionStateReadopted,
         mission_state_authority: missionStateAuthority,
         mission_claim_id: exactMissionClaim ? exactMissionClaim.claim_id : null,
         mission_campaign_id: exactMissionClaim ? exactMissionClaim.campaign_id : null,
@@ -5834,10 +7865,7 @@ class AutopilotEngine {
         && controllerWorkOrder.paths
         && controllerWorkOrder.paths.ledger;
       if (isStr(priorLedgerPath)) {
-        let maxRotations = Number(process.env.RUN_LEDGER_MAX_ROTATIONS || 4);
-        if (!Number.isSafeInteger(maxRotations) || maxRotations < 1 || maxRotations > 64) {
-          maxRotations = 4;
-        }
+        const maxRotations = require('../../scripts/lib/run-ledger-config').maxRotations();
         for (let index = maxRotations; index >= 1; index -= 1) {
           const segment = `${priorLedgerPath}.${index}`;
           if (fs.existsSync(segment)) priorLedgerBytes += fs.readFileSync(segment, 'utf8');
@@ -6227,7 +8255,7 @@ class AutopilotEngine {
     // Freeze the exact verification command/environment and terminal reviewer
     // roster before composition. Gate keys and the effects they authorize must
     // observe the same material inputs even if ambient process state changes.
-    const verificationEnvironment = { ...(input.verificationEnv || process.env) };
+    const verificationEnvironment = copyVerificationEnvironment(input);
     const verificationEnvAllowlist = Array.isArray(input.verificationEnvAllowlist)
       ? [...input.verificationEnvAllowlist] : undefined;
     const verificationArgvHash = campaignCanonicalDigest(verificationArgv(verifyCmd));
@@ -6236,9 +8264,358 @@ class AutopilotEngine {
       verificationEnvAllowlist,
     );
     const jointReviewRosterDigest = campaignCanonicalDigest(roster);
+    const sealedSnapshot = campaignControl && campaignControl.qc_panel_snapshot
+      && typeof campaignControl.qc_panel_snapshot === 'object'
+      && !Array.isArray(campaignControl.qc_panel_snapshot)
+      ? campaignControl.qc_panel_snapshot
+      : null;
+    const snapshotStation = sealedSnapshot && sealedSnapshot.review_station === 'panel'
+      ? 'panel'
+      : 'single';
+    // Live station uses the same seats-complete-AND-in_rail_review signal as
+    // resolveReviewStation() in campaign-intake.js: panel only when the roster both asks
+    // for the panel knob and currently reports complete seats; anything else (including a
+    // managed roster that always reports qc_panel_seats_complete === true) is single-station.
+    // Requiring both keeps a static 'panel' knob from masking a real seat-completeness change
+    // (case (c) below) while a plain seats-complete flag can no longer, by itself, flip a
+    // single-station campaign that was never asking for a panel (the pre-fix bug).
+    const liveStation = roster
+      && roster.in_rail_review === 'panel'
+      && roster.qc_panel_seats_complete === true
+      ? 'panel'
+      : 'single';
+    if (sealedSnapshot
+        && Object.prototype.hasOwnProperty.call(sealedSnapshot, 'review_station')
+        && liveStation !== snapshotStation) {
+      ledger.push(this.ledgerEntry('qc_panel_snapshot_live_flip', 'noted', this.now(), {
+        sealed_station: snapshotStation,
+        live_station: liveStation,
+        live_seats_complete: roster.qc_panel_seats_complete === true,
+      }));
+    }
+    let adoptedCandidate = null;
+    // review-candidate "end": the parked review is closed as terminal not-ready with its findings
+    // listed. No model call and no range re-derivation: the answer is "stop" whatever the branch
+    // looks like now. Used on a resume (--campaign-continuation end / adoption.disposition_preset)
+    // and when a first run parks on findings under a preset of end.
+    // disposition 'repair' (P5) is the same close plus a hand-off: a seeded implement-review contract
+    // the caller seals and runs. The review-only campaign itself still spends no writer call (RO1).
+    const closeParkedReviewAsEnd = (parkedControllerState, directFindings = null, disposition = 'end') => {
+      const isRepair = disposition === 'repair';
+      const parkedFindings = (() => {
+        const nonEmpty = (value) => (Array.isArray(value) && value.length > 0 ? value : null);
+        const fromController = parkedControllerState
+          ? (nonEmpty(parkedControllerState.unresolved_findings)
+            || nonEmpty(parkedControllerState.findings_snapshot))
+          : null;
+        if (nonEmpty(directFindings) || fromController) return nonEmpty(directFindings) || fromController;
+        // A final-panel park keeps its findings only in the stored review text.
+        const stored = parkedControllerState && parkedControllerState.review_payload
+          && parkedControllerState.review_payload.findings;
+        if (typeof stored === 'string') {
+          try {
+            const parsed = JSON.parse(stored);
+            if (Array.isArray(parsed)) return parsed;
+          } catch (_error) { /* not structured: list nothing rather than guess */ }
+        }
+        return [];
+      })();
+      const findingLines = parkedFindings.map((item) => (
+        `${item && item.finding_id ? `[${item.finding_id}] ` : ''}${item && item.claim ? item.claim : JSON.stringify(item)}`
+      ));
+      const phaseName = isRepair ? 'review_candidate_repair' : 'review_candidate_end';
+      const dispositionCode = isRepair ? 'review_candidate_disposition_repair' : 'review_candidate_disposition_end';
+      const endReason = `${dispositionCode}: the review was closed by the caller${isRepair ? ' and handed to a repair campaign' : ''}; `
+        + `${parkedFindings.length} finding(s) left unresolved${findingLines.length ? `: ${findingLines.join(' | ')}` : ''}`;
+      // Build and verify the seed BEFORE terminalizing: a seed that is not a faithful repair of the
+      // reviewed head leaves the campaign parked, so the caller can still end or return.
+      let repairSeed = null;
+      if (isRepair) {
+        const continuation = campaignControl.review_candidate_continuation || null;
+        const admitted = (campaignControl.steps || []).find((item) => (
+          item && item.owner === 'adoption_admission' && item.status === 'ready' && isStr(item.head)
+        )) || null;
+        // A resume reads the reviewed head from the ledger facts and has no fallback: a missing one is
+        // refused, never replaced by the sealed head (which is stale after a return). Only the first-run
+        // preset park reads the head from the ready admission step.
+        const resumePath = Boolean(continuation && continuation.continuation === 'repair');
+        const reviewedHead = resumePath
+          ? ((continuation && continuation.reviewed_head) || null)
+          : ((admitted && admitted.head) || null);
+        try {
+          if (!reviewedHead) {
+            throw new reviewCandidateRepairSeed.RepairSeedError(
+              'review_candidate_repair_reviewed_head_missing',
+              'the reviewed head of the parked review could not be determined; close the review with end or return',
+            );
+          }
+          // Independent cross-check: the candidate the park itself stored must be the head the seed will use.
+          const parkedCandidate = parkedControllerState && parkedControllerState.candidate;
+          const parkedCommit = parkedCandidate && parkedCandidate.commit;
+          if (parkedCommit !== reviewedHead) {
+            throw new reviewCandidateRepairSeed.RepairSeedError(
+              'review_candidate_repair_head_mismatch',
+              `the reviewed head ${reviewedHead} is not the candidate stored at the park (${parkedCommit || 'none'})`,
+            );
+          }
+          repairSeed = reviewCandidateRepairSeed.buildRepairSeed({
+            adoptionContract: campaignControl.contract,
+            reviewedHead,
+            findings: parkedFindings,
+            campaignId: campaignControl.campaign_id,
+            existingBranches: reviewCandidateRepairSeed.listRepairBranches(loopCwd),
+          });
+        } catch (error) {
+          return {
+            status: 'blocked',
+            phase: 'review_candidate_repair',
+            code: error.code || 'review_candidate_repair_seed_invalid',
+            reason: error.message || String(error),
+            findings: parkedFindings,
+            rounds: 0,
+            verdict: null,
+            roster,
+            resolveResult,
+            implementation: null,
+            review: null,
+            implementationChain: [],
+            reviewChain: [],
+            dispatcher_called: false,
+            model_calls: 0,
+            ledger,
+          };
+        }
+      }
+      // The seed is written to disk BEFORE terminalizing, so a terminalization failure cannot lose it;
+      // it is attached to every return after the campaign is terminal (not to a still-parked one).
+      let repairHandoff = null;
+      if (isRepair && repairSeed) {
+        const written = reviewCandidateRepairSeed.writeRepairSeed({
+          commonDir: workOrder.resolveGitCommonDir(loopCwd),
+          campaignId: campaignControl.campaign_id,
+          seed: repairSeed,
+        });
+        repairHandoff = {
+          kind: 'implement_review_seed',
+          review_campaign_id: campaignControl.campaign_id,
+          base_sha: repairSeed.contract.base_sha,
+          branch: repairSeed.contract.branch,
+          contract: repairSeed.contract,
+          task_prompt: repairSeed.task_prompt,
+          ...written,
+          next_step: 'seal contract with scripts/implementation-campaign-check.js seal, then run '
+            + 'autopilot engine implement-review with the task file as the prompt',
+        };
+      }
+      repairLineage.terminal_worktree_disposition = 'not_created_adopted_range';
+      campaignControl.terminal_failure = this.terminalizeManagedCampaignFailure({
+        campaignControl,
+        reason: endReason,
+        phase: phaseName,
+        cwd: loopCwd,
+        repairLineage,
+        forceTerminal: true,
+      });
+      ledger.push(this.ledgerEntry('review_candidate_disposition', disposition, this.now(), {
+        findings: parkedFindings.length,
+      }));
+      const blockedEnd = {
+        status: 'blocked',
+        phase: phaseName,
+        code: dispositionCode,
+        reason: endReason,
+        findings: parkedFindings,
+        rounds: 0,
+        verdict: null,
+        roster,
+        resolveResult,
+        implementation: null,
+        review: null,
+        implementationChain: [],
+        reviewChain: [],
+        dispatcher_called: false,
+        model_calls: 0,
+        ledger,
+      };
+      if (!campaignControl.terminal_failure
+          || campaignControl.terminal_failure.status !== 'terminalized') {
+        return {
+          ...blockedEnd,
+          phase: (campaignControl.terminal_failure && campaignControl.terminal_failure.phase)
+            || 'campaign_terminal_reconciliation',
+          code: (campaignControl.terminal_failure && campaignControl.terminal_failure.code)
+            || 'review_candidate_end_not_terminalized',
+          reason: (campaignControl.terminal_failure && campaignControl.terminal_failure.reason)
+            || 'the parked review could not be terminalized',
+        };
+      }
+      if (repairHandoff) blockedEnd.repair_handoff = repairHandoff;
+      try {
+        terminalizeControllerWorkOrder({
+          terminalStatus: 'failed',
+          phase: phaseName,
+          reason: endReason,
+          controller: campaignController,
+        });
+      } catch (error) {
+        return {
+          ...blockedEnd,
+          phase: 'controller_work_order_terminalize',
+          code: error.code || 'controller_work_order_terminalize',
+          reason: error.message || String(error),
+        };
+      }
+      return blockedEnd;
+    };
+    if (input.reviewCandidate === true) {
+      const adoptionBlocked = (code, reason) => {
+        const rejection = {
+          owner: 'adoption_admission', status: 'rejected', code, reason,
+        };
+        const release = releaseCampaignNoEffect(rejection);
+        ledger.push(this.ledgerEntry('adoption_admission', 'blocked', this.now(), {
+          rejection_code: code,
+        }));
+        return {
+          status: 'blocked',
+          phase: 'review_candidate_adoption',
+          code,
+          reason: `${code}: ${reason}`,
+          rounds: 0,
+          verdict: null,
+          roster,
+          resolveResult,
+          implementation: null,
+          review: null,
+          implementationChain: [],
+          reviewChain: [],
+          dispatcher_called: false,
+          model_calls: 0,
+          admission_release: release,
+          ledger,
+        };
+      };
+      const continuationState = campaignControl.review_candidate_continuation || null;
+      if (continuationState
+          && (continuationState.continuation === 'end' || continuationState.continuation === 'repair')) {
+        return closeParkedReviewAsEnd(priorController, null, continuationState.continuation);
+      }
+      const sealedAdoption = campaignControl.contract && campaignControl.contract.adoption;
+      const admissionStep = (campaignControl.steps || []).find((item) => (
+        item && item.owner === 'adoption_admission' && item.status === 'ready'
+      )) || null;
+      if (!sealedAdoption
+          || !admissionStep
+          || !isStr(admissionStep.head)
+          || !/^[0-9a-f]{64}$/.test(admissionStep.scope_receipt_digest || '')
+          || !isStr(admissionStep.tree_sha)) {
+        return adoptionBlocked(
+          'review_candidate_admission_missing',
+          'no admitted adoption receipt for the reviewed head',
+        );
+      }
+      // The head under review: the sealed head on a first run, the latest adopted head on a
+      // resume, or the new branch tip when the author returned a descendant.
+      const adoptedHead = admissionStep.head;
+      const returnedHead = Boolean(continuationState && continuationState.continuation === 'return');
+      // BL-0146 D4: the sealed opt-in. The decision itself is made later, per returned head, in
+      // prepareReview (it needs the verification receipt and the gate journal, which exist only
+      // once composition has verified the adopted head).
+      if (returnedHead && sealedAdoption.return_review === 'incremental') {
+        returnReviewState = {
+          priorHead: isStr(continuationState.reviewed_head) ? continuationState.reviewed_head : null,
+          returnReview: 'incremental',
+        };
+      }
+      // An interrupted review resumes at the phase the ledger already holds: its adoption event
+      // is journaled, so it is not recorded twice. Only a first run and a returned head adopt.
+      const adoptionAlreadyJournaled = campaignControl.current_state.phase
+        !== CAMPAIGN_STATES.PREPARED && !returnedHead;
+      adoptedCandidate = {
+        committed: true,
+        commit: adoptedHead,
+        tree_sha: admissionStep.tree_sha,
+        branch,
+        owned_worktrees_current: 0,
+        resource_inventory_delta: [],
+        dispatcher_called: false,
+        model_calls: 0,
+        mutation_attempts: 0,
+        gate_attempts: 0,
+        resources_created: 0,
+        writer_fence: createAdoptedWriterFence({
+          campaignId: campaignControl.campaign_id,
+          stageIdentity: `campaign-adoption:${campaignControl.current_state.generation}`,
+          candidateCommit: adoptedHead,
+          candidateTreeSha: admissionStep.tree_sha,
+        }),
+      };
+      try {
+        if (!adoptionAlreadyJournaled) recordCampaignEvent({
+          eventType: CAMPAIGN_EVENTS.CANDIDATE_ADOPTED,
+          generation: campaignControl.current_state.generation,
+          stageIdentity: `campaign-adoption:${campaignControl.current_state.generation}`,
+          usage: {
+            // BL-0154: the campaign requires usage to be monotonic, but the cumulative base..head
+            // count shrinks when a returned fix fully reverts a file. Book the larger of the prior
+            // durable value and this round's count (a high-water mark of files touched).
+            changed_files: Math.max(
+              Number.isSafeInteger(campaignControl.current_state.usage.changed_files)
+                ? campaignControl.current_state.usage.changed_files : 0,
+              Array.isArray(admissionStep.changed_files)
+                ? admissionStep.changed_files.length : 0,
+            ),
+            // Churn limits are warn-only for an adopted range (plan RO4): a breach is a named
+            // warning in the admission receipt, so the budget meter is not charged for it.
+            churn: 0,
+          },
+          payload: {
+            scope_check_passed: true,
+            scope_check_digest: admissionStep.scope_receipt_digest,
+            adopted_head: adoptedHead,
+          },
+          artifactReference: {
+            kind: 'adopted_candidate',
+            digest: campaignCanonicalDigest({
+              commit: adoptedCandidate.commit,
+              tree_sha: adoptedCandidate.tree_sha,
+              branch,
+              base,
+              authored_by_campaign: false,
+            }),
+          },
+        });
+      } catch (error) {
+        return adoptionBlocked(
+          error && error.code ? error.code : 'review_candidate_adoption_journal',
+          error && error.message ? error.message : String(error),
+        );
+      }
+      // No worktree is ever created for an adopted range and no dispatch ever failed: say so.
+      repairLineage.terminal_worktree_disposition = 'not_created_adopted_range';
+      // The scope checker reads this session at every scope checkpoint; an adopted range has no
+      // implementation round that would build it, so seal it here against the adopted head.
+      try {
+        scopeSession = createCampaignScopeSession({
+          contract: campaignControl.contract,
+          base,
+          implementationSha: adoptedHead,
+        });
+      } catch (error) {
+        return adoptionBlocked(
+          'review_candidate_scope_session',
+          error && error.message ? error.message : String(error),
+        );
+      }
+      ledger.push(this.ledgerEntry('adoption_admission', 'admitted', this.now(), {
+        head: adoptedHead,
+        warnings: Array.isArray(admissionStep.warnings) ? admissionStep.warnings : [],
+      }));
+    }
     const composition = this.campaignComposer({
       maxRepairGenerations,
       minPanelSize: roster.min_panel_size,
+      reviewStation: snapshotStation,
       lifecycleReceiptRef,
       controller: campaignController,
       frozenDenominator,
@@ -6248,15 +8625,30 @@ class AutopilotEngine {
       gitCwd: loopCwd,
       promptFile,
       resume: (() => {
+        if (adoptedCandidate) {
+          // D4: an adopted range enters composition as an already-committed candidate waiting
+          // for verification, so no mutation is attempted.
+          return {
+            phase: 'VERTICAL_VERIFICATION',
+            repair_generation: campaignControl.current_state.generation,
+            candidate: adoptedCandidate,
+            controller: campaignController,
+            verification: null,
+            review: null,
+            findings: null,
+            full_diff_barriers: null,
+            convergence_adjudication_receipt: null,
+          };
+        }
         // Production resume authority is the controller Work Order — not
         // optional generation_claim resume_* fields that intake never produces.
         const claim = campaignControl.generation_claim || {};
         const fromController = attachingExistingController && priorController
           ? {
-            phase: priorController.phase || campaignControl.initial_state.phase,
+            phase: priorController.phase || campaignControl.current_state.phase,
             repair_generation: Number.isSafeInteger(priorController.repair_generation)
               ? priorController.repair_generation
-              : campaignControl.initial_state.generation,
+              : campaignControl.current_state.generation,
             candidate: resumeCandidate
               || priorController.candidate
               || null,
@@ -6298,7 +8690,7 @@ class AutopilotEngine {
           ]);
           const rawPhase = (fromController && fromController.phase)
             || claim.resume_phase
-            || campaignControl.initial_state.phase
+            || campaignControl.current_state.phase
             || null;
           const phase = resumable.has(rawPhase) ? rawPhase : 'ADJUDICATING';
           return {
@@ -6306,8 +8698,8 @@ class AutopilotEngine {
             repair_generation: Number.isSafeInteger(
               fromController && fromController.repair_generation,
             ) ? fromController.repair_generation
-              : (Number.isSafeInteger(campaignControl.initial_state.generation)
-                ? campaignControl.initial_state.generation : 0),
+              : (Number.isSafeInteger(campaignControl.current_state.generation)
+                ? campaignControl.current_state.generation : 0),
             candidate: sealedCandidate,
             controller: campaignController,
             verification: (fromController && fromController.verification)
@@ -6386,7 +8778,12 @@ class AutopilotEngine {
       onControllerUpdate: (nextController) => {
         persistControllerWorkOrder(nextController);
       },
-      onCampaignEvent: ({ event_type: eventType, generation, payload }) => {
+      onCampaignEvent: ({
+        event_type: eventType,
+        generation,
+        payload,
+        artifact_reference: artifactReference,
+      }) => {
         // Map composition event names onto the durable campaign reducer.
         const typeMap = {
           BOUNDARY_REJECTED: CAMPAIGN_EVENTS.BOUNDARY_REJECTED,
@@ -6395,14 +8792,76 @@ class AutopilotEngine {
           AWAITING_CONVERGENCE: CAMPAIGN_EVENTS.AWAITING_CONVERGENCE,
         };
         const mapped = typeMap[eventType] || eventType;
+        let eventPayload = payload || {};
+        if (mapped === CAMPAIGN_EVENTS.AWAITING_DISPOSITION && campaignControl
+            && campaignControl.current_state) {
+          const estimate = estimateRepairRoundSeconds(ledger);
+          const remaining = Math.max(
+            0,
+            campaignControl.current_state.limits.max_wall_seconds
+              - campaignClockElapsedSeconds(
+                campaignControl.current_state,
+                Date.parse(this.now()),
+              ),
+          );
+          eventPayload = {
+            ...eventPayload,
+            wall_seconds_remaining: remaining,
+            repair_round_estimate_seconds: estimate.repair_round_estimate_seconds,
+            repair_round_fits: estimate.repair_round_estimate_seconds == null
+              ? null
+              : remaining >= estimate.repair_round_estimate_seconds,
+          };
+        }
+        // Lease-bound events (BOUNDARY_REJECTED, AWAITING_CONVERGENCE, …) are
+        // fenced against the live mutation lease and RELEASE it on reduction. A
+        // synthesized `controller-<event>:<gen>` identity is not the lease owner,
+        // so the reducer answers LEASE_FENCED and the journal strands mid-mutation
+        // with the lease held. Re-derive live state from the durable journal at
+        // call time rather than trusting campaignControl.current_state, which a
+        // bypass appender can leave stale. Re-seat the field so the subsequent
+        // append reduces against the same live snapshot.
+        const claim = campaignControl && campaignControl.generation_claim;
+        const ledgerPath = claim && claim.durable_journal === true && claim.ledger;
+        if (typeof ledgerPath === 'string' && ledgerPath.length > 0) {
+          const { loadRows, projectCampaign } = require('../campaign/cli');
+          const projection = projectCampaign(
+            loadRows(ledgerPath),
+            campaignControl.campaign_id,
+          );
+          if (projection && projection.state) {
+            campaignControl.current_state = projection.state;
+          }
+        }
+        const identity = resolveCampaignEventLeaseIdentity(
+          campaignControl.current_state,
+          mapped,
+          {
+            generation: Number.isSafeInteger(generation) ? generation : 0,
+            stageIdentity: `controller-${String(mapped).toLowerCase()}:${generation || 0}`,
+          },
+        );
         try {
           recordCampaignEvent({
             eventType: mapped,
-            generation: Number.isSafeInteger(generation) ? generation : 0,
-            stageIdentity: `controller-${String(mapped).toLowerCase()}:${generation || 0}`,
-            payload: payload || {},
+            generation: identity.generation,
+            stageIdentity: identity.stage_identity,
+            payload: eventPayload,
+            // Without this the appender derives output_artifact_digest from the
+            // stage identity instead, and BOUNDARY_REJECTED — whose reducer
+            // branch compares it against canonicalDigest({kind:
+            // 'campaign_boundary_rejected', digest: boundary_receipt_digest}) —
+            // is refused with BOUNDARY_EVIDENCE_REQUIRED, leaving the campaign
+            // in IMPLEMENTING with the mutation lease still held.
+            artifactReference: artifactReference || null,
           });
         } catch (error) {
+          if (isWallBudgetJournalError(error)) {
+            terminalizeWallExpiry({ stage: 'implement' });
+            const err = new Error('campaign wall budget exhausted before implement');
+            err.code = error.code;
+            throw err;
+          }
           // Event journal failure must stop effects.
           const err = new Error(error.message || String(error));
           err.code = error.code || 'campaign_event_journal';
@@ -6443,6 +8902,17 @@ class AutopilotEngine {
         review_input_mode: reviewInputMode = 'full_diff_generation',
         controller: implementController,
       }) => {
+        if (input.reviewCandidate === true) {
+          // Review-only has no writer. Reaching this adapter is a bug: fail closed with no
+          // dispatch, no model call and no checkout.
+          return {
+            committed: false,
+            phase: 'review_candidate_no_writer',
+            reason: 'review-candidate has no writer: the implement adapter is unreachable by design',
+            dispatcher_called: false,
+            model_calls: 0,
+          };
+        }
         // Joint repair budget (durable controller) before any model/checkout spend.
         const joint = checkJointRepairBudget(
           (implementController || campaignController).repair_budget_usage,
@@ -6460,16 +8930,45 @@ class AutopilotEngine {
           };
         }
         const budgetAt = this.now();
-        const budget = campaignMutationBudgetStatus(campaignControl, budgetAt);
-        if (budget.exhausted) {
+        const budget = campaignMutationBudgetStatus(campaignControl, budgetAt, {
+          repair: kind !== 'initial',
+        });
+        const remain = campaignWallRemainingSeconds(campaignControl, budgetAt);
+        if (budget.exhausted && budget.axis && budget.axis !== 'wall') {
           return {
             committed: false,
             phase: 'campaign_wall_budget',
             reason: 'campaign mutation budget exhausted',
           };
         }
+        const remainingBelowFloor = Number.isSafeInteger(remain.seconds)
+          && remain.seconds < MANAGED_DISPATCH_MIN_TIMEOUT_SECONDS;
+        if (budget.exhausted || remain.exhausted || remainingBelowFloor) {
+          terminalizeWallExpiry({ stage: 'implement' });
+          return {
+            committed: false,
+            phase: 'campaign_wall_budget',
+            reason: 'campaign wall budget exhausted before implement',
+          };
+        }
         const candidateImplementationRound = implementationRound + 1;
-        const currentBranch = branch;
+        let sealedContract = campaignControl.contract;
+        if (typeof campaignControl.contract_path === 'string'
+            && campaignControl.contract_path.length > 0) {
+          try {
+            sealedContract = JSON.parse(fs.readFileSync(campaignControl.contract_path, 'utf8'));
+          } catch (_error) {
+            sealedContract = campaignControl.contract;
+          }
+        }
+        let currentBranch = candidateImplementationRound === 1
+          || !hasCampaignDispatchAuthority(sealedContract)
+          ? branch
+          : buildRepairBranchName({
+            branch,
+            round: candidateImplementationRound,
+            previousCommit: currentBase,
+          });
         let authorizedFindingState = null;
         if (kind !== 'initial') {
           if (!new Set(['full_diff_generation', 'focused_delta_round']).has(
@@ -6508,8 +9007,9 @@ class AutopilotEngine {
               non_reduction_rounds: nextNonReductionRounds,
             };
           }
-          if (!Array.isArray(repairLineage.repair_scope_paths)
-              || repairLineage.repair_scope_paths.length === 0) {
+          if (kind === 'vertical_repair'
+              && (!Array.isArray(repairLineage.repair_scope_paths)
+                || repairLineage.repair_scope_paths.length === 0)) {
             return {
               committed: false,
               phase: 'campaign_repair_scope_seal',
@@ -6517,16 +9017,47 @@ class AutopilotEngine {
             };
           }
           let findingPaths;
-          try {
+          if (kind === 'vertical_repair'
+              && Array.isArray(repairFindings)
+              && repairFindings.length === 1
+              && repairFindings[0].id === 'vertical-acceptance') {
+            findingPaths = [...repairLineage.repair_scope_paths].sort();
+          } else {
+            const boundFindings = (Array.isArray(repairFindings) ? repairFindings : [])
+              .map((finding) => {
+                if (findingTaskSurface(finding)) return finding;
+                const findingId = finding.finding_id || finding.id;
+                const adjudicated = latestAdjudication
+                  && Array.isArray(latestAdjudication.must_fix_now)
+                  ? latestAdjudication.must_fix_now.find((row) => (
+                    (row.finding_id || row.id) === findingId
+                  ))
+                  : null;
+                const surface = findingTaskSurface(adjudicated);
+                if (!surface) return finding;
+                return {
+                  ...finding,
+                  disposition: {
+                    ...(finding.disposition && typeof finding.disposition === 'object'
+                      ? finding.disposition : {}),
+                    task_surface: surface,
+                  },
+                };
+              });
             findingPaths = findingBoundRepairPaths(
-              repairFindings,
+              boundFindings,
               campaignControl.contract.allowed_path_prefixes,
+              { roundChangedPaths: repairLineage.repair_scope_paths },
             );
-          } catch (error) {
+          }
+          if (!Array.isArray(findingPaths) || findingPaths.length === 0) {
             return {
               committed: false,
-              phase: 'campaign_repair_scope_seal',
-              reason: error.message || String(error),
+              phase: 'awaiting_disposition',
+              reason: 'repair scope cannot be sealed without a task_surface or changed paths',
+              durable_wait: true,
+              terminalize: false,
+              awaiting_disposition: true,
             };
           }
           repairLineage.repair_scope_seal = createRepairScopeSeal({
@@ -6583,6 +9114,14 @@ class AutopilotEngine {
             artifactReference: null,
           });
         } catch (error) {
+          if (isWallBudgetJournalError(error)) {
+            terminalizeWallExpiry({ stage: 'implement' });
+            return {
+              committed: false,
+              phase: 'campaign_wall_budget',
+              reason: 'campaign wall budget exhausted before implement',
+            };
+          }
           return {
             committed: false,
             phase: 'campaign_event_journal',
@@ -6620,12 +9159,14 @@ class AutopilotEngine {
           retentionOwner: campaignControl.campaign_id,
           retentionReason: 'implementation-campaign-repair-lineage',
           retentionExpiresAt,
+          timeoutSeconds: remain.seconds,
           implementationOptions: {
             ...(input.implementationOptions || {}),
             cwd: loopCwd,
           },
         });
         ledger.push(...implementation.ledger);
+        if (implementation.cloud_fallback && implementation.cloud_fallback.branch) currentBranch = implementation.cloud_fallback.branch;
         implementationChain.push(implementation);
         if (implementation.status === 'no_op'
             && implementation.dispatcher_called === false
@@ -6743,7 +9284,9 @@ class AutopilotEngine {
           repairLineage.terminal_worktree_disposition = repairLineage.worktree === null
             ? 'not_created_failed_dispatch'
             : 'retained_failed_dispatch';
-          if (implementation.status === 'boundary_rejected') {
+          if (implementation.status === 'boundary_rejected'
+              && deriveBoundaryOutcomeFlags(implementation).clean) {
+            const boundaryFlags = deriveBoundaryOutcomeFlags(implementation);
             const boundaryCandidate = implementation.candidate_ref
               || (dispatched && (
                 dispatched.commit || dispatched.candidate_ref || dispatched.tip
@@ -6764,8 +9307,8 @@ class AutopilotEngine {
               candidate_ref: boundaryCandidate,
               possibly_effectful: implementation.possibly_effectful === true
                 || boundaryCandidate !== null,
-              mutation_failed: false,
-              unknown_status: false,
+              mutation_failed: boundaryFlags.mutation_failed,
+              unknown_status: boundaryFlags.unknown_status,
               dispatcher_called: implementation.dispatcher_called === true,
               model_calls: implementation.model_calls,
               repair_lineage: { ...repairLineage },
@@ -6774,6 +9317,7 @@ class AutopilotEngine {
           }
           return {
             committed: false,
+            status: implementation.status,
             phase: implementation.phase || 'dispatch_implementation',
             reason: implementation.reason || `implementation status ${implementation.status}`,
             dispatcher_called: implementation.dispatcher_called === true,
@@ -6980,21 +9524,35 @@ class AutopilotEngine {
             && receipt.passed === true
             && new Set(['after_initial_mutation', 'after_repair_mutation']).has(checkpoint)) {
           try {
-            const state = campaignControl.initial_state;
+            const state = campaignControl.current_state;
             const eventType = state.phase === CAMPAIGN_STATES.IMPLEMENTING
               ? CAMPAIGN_EVENTS.IMPLEMENTATION_COMPLETED
               : CAMPAIGN_EVENTS.REPAIR_COMPLETED;
+            const completionIdentity = resolveCampaignEventLeaseIdentity(
+              state,
+              eventType,
+              { generation: state.generation },
+            );
             recordCampaignEvent({
               eventType,
-              generation: state.generation,
-              stageIdentity: state.live_lease.stage_identity,
+              generation: completionIdentity.generation,
+              stageIdentity: completionIdentity.stage_identity,
               usage: {
-                changed_files: Array.isArray(receipt.changed_files)
-                  ? receipt.changed_files.length
-                  : state.usage.changed_files,
-                churn: Number.isSafeInteger(receipt.total_churn)
-                  ? receipt.total_churn
-                  : state.usage.churn,
+                // BL-0173: the campaign requires usage to be monotonic, but the cumulative
+                // base..head count/churn shrinks when a repair fully reverts a file. Book the
+                // larger of the prior durable value and this round's value (BL-0154 parity).
+                changed_files: Math.max(
+                  Number.isSafeInteger(state.usage.changed_files) ? state.usage.changed_files : 0,
+                  Array.isArray(receipt.changed_files)
+                    ? receipt.changed_files.length
+                    : state.usage.changed_files,
+                ),
+                churn: Math.max(
+                  Number.isSafeInteger(state.usage.churn) ? state.usage.churn : 0,
+                  Number.isSafeInteger(receipt.total_churn)
+                    ? receipt.total_churn
+                    : state.usage.churn,
+                ),
               },
               payload: {
                 scope_check_passed: true,
@@ -7019,17 +9577,28 @@ class AutopilotEngine {
                 campaign_id: campaignControl.campaign_id,
                 candidate: { ...candidate },
                 checkpoint,
-                generation: campaignControl.initial_state.generation,
-                phase: campaignControl.initial_state.phase,
+                generation: campaignControl.current_state.generation,
+                phase: campaignControl.current_state.phase,
               });
             }
           } catch (error) {
-            receipt = {
-              ...receipt,
-              passed: false,
-              reason: error.message || String(error),
-              phase: 'campaign_event_journal',
-            };
+            if (isWallBudgetJournalError(error)) {
+              terminalizeWallExpiry({ stage: 'verify', candidate });
+              receipt = {
+                ...receipt,
+                passed: false,
+                retriable: false,
+                reason: 'campaign wall budget exhausted before verify',
+                phase: 'campaign_wall_budget',
+              };
+            } else {
+              receipt = {
+                ...receipt,
+                passed: false,
+                reason: error.message || String(error),
+                phase: 'campaign_event_journal',
+              };
+            }
           }
         }
         return receipt;
@@ -7037,11 +9606,12 @@ class AutopilotEngine {
       verify: ({ candidate, repair_generation: repairGeneration }) => {
         const budget = campaignWallBudgetStatus(campaignControl, this.now());
         if (budget.exhausted) {
+          terminalizeWallExpiry({ stage: 'verify', candidate });
           return {
             passed: false,
             retriable: false,
             phase: 'campaign_wall_budget',
-            reason: 'campaign wall budget exhausted before verification',
+            reason: 'campaign wall budget exhausted before verify',
             receipt_digest: campaignCanonicalDigest({
               tree_sha: candidate.tree_sha,
               elapsed_seconds: budget.elapsed_seconds,
@@ -7060,6 +9630,16 @@ class AutopilotEngine {
           try {
             recordGreenVerification(cached, repairGeneration);
           } catch (error) {
+            if (isWallBudgetJournalError(error)) {
+              terminalizeWallExpiry({ stage: 'verify', candidate });
+              return {
+                passed: false,
+                retriable: false,
+                phase: 'campaign_wall_budget',
+                reason: 'campaign wall budget exhausted before verify',
+                receipt_digest: cached.receipt_digest,
+              };
+            }
             return {
               passed: false,
               retriable: false,
@@ -7209,12 +9789,32 @@ class AutopilotEngine {
             receipt_digest: receipt.receipt_digest,
             cached: false,
             cleanup_warning: cleanupReason,
+            verify_stdout_tail: boundedVerifyOutputTail(verifyResult.stdout),
+            verify_stderr_tail: boundedVerifyOutputTail(verifyResult.stderr),
+            ...redVerificationDetail({
+              receipt,
+              executedArgv: verifyResult.executed_argv,
+              stdout: verifyResult.stdout,
+              stderr: verifyResult.stderr,
+              ...campaignRawLogLocation(campaignControl.campaign_id),
+            }),
           },
         ));
         if (receipt.verdict === 'GREEN') {
           try {
             recordGreenVerification(receipt, repairGeneration);
           } catch (error) {
+            if (isWallBudgetJournalError(error)) {
+              terminalizeWallExpiry({ stage: 'verify', candidate });
+              return {
+                passed: false,
+                retriable: false,
+                phase: 'campaign_wall_budget',
+                reason: 'campaign wall budget exhausted before verify',
+                receipt_digest: receipt.receipt_digest,
+                receipt,
+              };
+            }
             return {
               passed: false,
               retriable: false,
@@ -7233,13 +9833,9 @@ class AutopilotEngine {
         };
       },
       fullSuite: ({ candidate, repair_generation: repairGeneration }) => {
-        // The sealed verify command is the campaign's complete declared
-        // command set.  Run it again as the authoritative full-suite gate on
-        // a fresh detached checkout; a focused/cached verification receipt
-        // cannot impersonate this execution.
-        // The full-suite command is the exact command admitted from the sealed
-        // campaign contract. An ambient/caller fullSuiteCommand is never
-        // executable authority (including a trivially successful "true").
+        // Identity, not timeline: a cached GREEN receipt whose request_digest
+        // equals this suite's (tree + full sealed argv + env fingerprint) is
+        // the same execution. A focused receipt cannot match argv_hash.
         const fullSuiteCmd = verifyCmd;
         const suiteRequest = createVerificationRequest({
           treeSha: candidate.tree_sha,
@@ -7247,6 +9843,48 @@ class AutopilotEngine {
           env: verificationEnvironment,
           envAllowlist: verificationEnvAllowlist,
         });
+        // Sealed knob only (limits are integers: 1 = reuse allowed, 0 = always run fresh).
+        const reuseAllowed = !(campaignControl.current_state
+          && campaignControl.current_state.limits
+          && campaignControl.current_state.limits.full_suite_reuse === 0);
+        const cached = verificationCache.get(suiteRequest.request_digest);
+        if (reuseAllowed && reusableGreenReceipt(cached, suiteRequest)) {
+          const reusedAt = this.now();
+          ledger.push(this.ledgerEntry(
+            'full_suite',
+            'passed',
+            reusedAt,
+            {
+              reused_from: 'campaign_verification',
+              receipt_digest: cached.receipt_digest,
+              tree_sha: candidate.tree_sha,
+            },
+          ));
+          return {
+            schema_version: 1,
+            artifact_type: 'campaign_full_suite_receipt',
+            campaign_id: campaignControl.campaign_id,
+            candidate_commit: candidate.commit,
+            candidate_tree_sha: candidate.tree_sha,
+            command_digest: campaignCanonicalDigest(fullSuiteCmd),
+            argv_hash: suiteRequest.argv_hash,
+            env_fingerprint: suiteRequest.env_fingerprint,
+            request_digest: suiteRequest.request_digest,
+            runner_argv_attested: true,
+            checkout_attestation_digest: cached.checkout_attestation_digest,
+            executed: true,
+            exit_status: 0,
+            passed: true,
+            setup_reason: null,
+            cleanup_reason: null,
+            reason: null,
+            reused_from: 'campaign_verification',
+            receipt_digest: cached.receipt_digest,
+            started_at: reusedAt,
+            finished_at: this.now(),
+            trace: ['full_suite_reused_verification'],
+          };
+        }
         const startedAt = this.now();
         let addResult = null;
         let worktree = null;
@@ -7361,7 +9999,8 @@ class AutopilotEngine {
         };
       },
       review: (reviewInput) => performReview(reviewInput),
-      prepareReview: (reviewInput) => prepareReview(reviewInput),
+      reviewPanel: (reviewInput) => performReviewPanel(reviewInput),
+      prepareReview: (reviewInput, extra) => prepareReview(reviewInput, extra),
       adjudicate: ({ review, repair_generation: repairGeneration, final }) => {
         let dispositionAuthority = null;
         if (typeof this.campaignDispositionProvider === 'function') {
@@ -7397,14 +10036,31 @@ class AutopilotEngine {
           now: this.now(),
         });
         latestAdjudication = adjudication;
+        try {
+          recordAdjudicationProxyDecisions({
+            adjudication,
+            repairGeneration,
+            cwd: loopCwd,
+            env: process.env,
+            rootRunId: campaignControl.root_run_id || campaignControl.campaign_id,
+          });
+        } catch (error) {
+          // Telemetry only: a failed proxy-decision append never blocks adjudication.
+          process.stderr.write(`autopilot-engine: proxy-decision ledger append failed: ${error && error.message ? error.message : error}\n`);
+        }
         return adjudication;
       },
       convergence: ({
         repair_generation: repairGeneration,
         next_repair_generation: nextGeneration,
         reason,
+        candidate: repairCandidate,
       }) => {
-        const budget = campaignWallBudgetStatus(campaignControl, this.now());
+        const budget = campaignWallBudgetStatus(
+          campaignControl,
+          this.now(),
+          { consumer: reason === 'acceptance' ? 'panel' : 'review' },
+        );
         convergenceArtifacts.push({
           artifact_generation: repairGeneration + 1,
           tests_executed: true,
@@ -7416,7 +10072,12 @@ class AutopilotEngine {
           // counts repairs after that candidate.
           generationCap: maxRepairGenerations + 1,
         });
-        let passed = !budget.exhausted && gate.verdict === 'PASS';
+        // The acceptance path's budget check is the final panel's single pre-prepare check
+        // (same 'panel' consumer, same clock) which refuses with the specific
+        // `final_panel_budget_exhausted`; tripping the generic convergence gate here would
+        // make that reason unreachable. Repair generations keep the gate's own check.
+        let passed = gate.verdict === 'PASS';
+        if (reason !== 'acceptance' && budget.exhausted) passed = false;
         let journalReason = null;
         if (passed && reason !== 'acceptance' && Number.isSafeInteger(nextGeneration)) {
           const registryDigest = reason === 'review_findings'
@@ -7451,8 +10112,19 @@ class AutopilotEngine {
               },
             });
           } catch (error) {
-            passed = false;
-            journalReason = error.message || String(error);
+            if (isWallBudgetJournalError(error)) {
+              terminalizeWallExpiry({
+                stage: 'repair',
+                candidate: repairCandidate
+                  || (campaignController && campaignController.candidate)
+                  || resumeCandidate,
+              });
+              passed = false;
+              journalReason = 'campaign wall budget exhausted before repair';
+            } else {
+              passed = false;
+              journalReason = error.message || String(error);
+            }
           }
         }
         return {
@@ -7558,7 +10230,7 @@ class AutopilotEngine {
       durableAwaitConvergence,
       durableBoundaryRejected,
     ]);
-    if (durableWaitStatuses.has(composition.status)
+      if (durableWaitStatuses.has(composition.status)
         || composition.durable_wait === true
         || composition.terminalize === false
         || composition.awaiting_convergence_adjudication === true) {
@@ -7569,6 +10241,37 @@ class AutopilotEngine {
           campaignControl.controller = composition.controller;
         } catch (_e) { /* already persisted or not */ }
       }
+      // A review that parks on findings under a sealed preset of end or repair closes itself: the caller
+      // decided in advance, so no second invocation is needed.
+      if (input.reviewCandidate === true
+          && (composition.status === 'awaiting_disposition'
+            || composition.status === durableAwaitDisposition)
+          && campaignControl.contract
+          && campaignControl.contract.adoption
+          && ['end', 'repair'].includes(campaignControl.contract.adoption.disposition_preset)) {
+        // composition.controller is the snapshot taken when the wait was built, before the park persisted the
+        // candidate; the latest persisted controller (campaignController) is the one that stores it.
+        return closeParkedReviewAsEnd(
+          (campaignControl.contract.adoption.disposition_preset === 'repair' && campaignController)
+            || composition.controller || campaignController,
+          composition.findings,
+          campaignControl.contract.adoption.disposition_preset,
+        );
+      }
+      const parkEstimate = estimateRepairRoundSeconds(ledger);
+      const parkState = campaignControl && campaignControl.current_state;
+      const parkRemaining = parkState
+        ? Math.max(
+          0,
+          parkState.limits.max_wall_seconds
+            - campaignClockElapsedSeconds(parkState, Date.parse(this.now())),
+        )
+        : null;
+      const parkFits = parkEstimate.repair_round_estimate_seconds == null
+        ? null
+        : (Number.isSafeInteger(parkRemaining)
+          ? parkRemaining >= parkEstimate.repair_round_estimate_seconds
+          : null);
       return {
         status: composition.status === 'boundary_rejected' ? 'blocked' : composition.status,
         phase: composition.phase || composition.status,
@@ -7587,6 +10290,9 @@ class AutopilotEngine {
         durable_wait: true,
         resumable: true,
         ledger,
+        wall_seconds_remaining: parkRemaining,
+        repair_round_estimate_seconds: parkEstimate.repair_round_estimate_seconds,
+        repair_round_fits: parkFits,
       };
     }
 
@@ -7603,14 +10309,17 @@ class AutopilotEngine {
       // prepare failures remain fail-closed possibly effectful.
       const soleInitialExactZeroEffectLeaf = implementationChain.length === 1
         && isExactZeroEffectLeafProof(finalImplementation);
-      if (!durableJournal && soleInitialPreSpend) {
+      const alreadyWallExpired = Boolean(
+        campaignControl.failure_receipt && campaignControl.failure_receipt.wall,
+      );
+      if (!alreadyWallExpired && !durableJournal && soleInitialPreSpend) {
         releaseCampaignNoEffect(buildCampaignPreSpendRejection({
           owner: 'campaign_composition',
           code: 'campaign_pre_effect_blocked',
           reason: composition.reason || 'campaign composition blocked before mutation',
           result: finalImplementation,
         }), { leafProof: finalImplementation });
-      } else if (durableJournal && soleInitialExactZeroEffectLeaf) {
+      } else if (!alreadyWallExpired && durableJournal && soleInitialExactZeroEffectLeaf) {
         // Durable journals record IMPLEMENTATION_STARTED before dispatch. When
         // the sole initial leaf is the exact fail-closed zero-effect shape,
         // release Mission/ICC admission instead of terminalizing as effectful.
@@ -7656,8 +10365,50 @@ class AutopilotEngine {
           phase: composition.phase,
           cwd: loopCwd,
           repairLineage,
+          ...(composition.phase === 'campaign_wall_budget' || (
+            typeof composition.reason === 'string'
+            && /wall/.test(composition.reason)
+          ) ? {
+            forceTerminal: true,
+            wall: (
+              campaignControl.failure_receipt
+              && campaignControl.failure_receipt.wall
+            ) || {
+              max_wall_seconds: campaignControl.current_state
+                && campaignControl.current_state.limits
+                && campaignControl.current_state.limits.max_wall_seconds,
+              elapsed_wall_seconds: campaignWallBudgetStatus(
+                campaignControl,
+                this.now(),
+              ).elapsed_seconds,
+              stage: composition.phase === 'campaign_wall_budget'
+                ? 'implement'
+                : 'verify',
+            },
+            candidate: composition.candidate && (
+              composition.candidate.commit || composition.candidate.branch
+            ) ? {
+              commit: composition.candidate.commit || null,
+              branch: composition.candidate.branch || null,
+            } : null,
+          } : {}),
         });
         campaignControl.terminal_failure = failure;
+        if (failure.status === 'rejected') {
+          return {
+            status: 'blocked',
+            phase: 'campaign_repair_required',
+            reason: failure.reason,
+            remedy: failure.remedy || null,
+            rounds: implementationChain.length,
+            roster,
+            resolveResult,
+            implementationChain,
+            reviewChain,
+            campaign_receipt: composition,
+            ledger,
+          };
+        }
         if (failure.status === 'no_effect') {
           const release = releaseCampaignNoEffect(buildCampaignPreSpendRejection({
             owner: 'campaign_composition',
@@ -7887,8 +10638,8 @@ class AutopilotEngine {
         const terminalObservedAt = this.now();
         const appended = recordCampaignEvent({
           eventType: terminalEvent,
-          generation: campaignControl.initial_state.generation,
-          stageIdentity: `campaign-terminal:${campaignControl.initial_state.generation}`,
+          generation: campaignControl.current_state.generation,
+          stageIdentity: `campaign-terminal:${campaignControl.current_state.generation}`,
           payload,
           artifactReference: {
             kind: 'campaign_terminal',
@@ -7923,6 +10674,25 @@ class AutopilotEngine {
           };
         }
         refreshExactMissionAuthority();
+        // Mods P1W W1b: the only moment the exact terminal receipt body exists is here (the ledger
+        // keeps its digest). Persist the `status task` input bundle from real state so the acceptance
+        // verdict is computable without a skill step. Telemetry-grade: a failed write leaves
+        // `status task` at TASK_STATUS_INPUT_UNAVAILABLE, never blocks the campaign.
+        // Opt-out: AUTOPILOT_TASK_STATUS_INPUT=0.
+        if (process.env.AUTOPILOT_TASK_STATUS_INPUT !== '0') {
+          const taskRuntime = campaignControl.contract && campaignControl.contract.mission_runtime;
+          if (taskRuntime && typeof taskRuntime.root_run_id === 'string') {
+            require('../status/task-status-input').refreshTaskStatusInputBestEffort({
+              repo: loopCwd,
+              rootRunId: taskRuntime.root_run_id,
+              terminalReceipts: { [campaignControl.campaign_id]: composition },
+              contractFiles: typeof campaignControl.contract_path === 'string'
+                ? [path.resolve(loopCwd, campaignControl.contract_path)] : [],
+              ledgerPath: campaignControl.generation_claim
+                ? campaignControl.generation_claim.ledger : null,
+            });
+          }
+        }
         missionTerminalOutcomeCompleted = completed.status === 'completed';
         missionTerminalCompleted = composition.status === 'ready'
           && completed.status === 'completed';
@@ -7951,8 +10721,8 @@ class AutopilotEngine {
               frozenDenominator: progressed.frozen_denominator,
               deliverableId: nodeId,
               completedDeliverables: nextCompleted,
-              generation: Number.isSafeInteger(campaignControl.initial_state.generation)
-                ? campaignControl.initial_state.generation : 0,
+              generation: Number.isSafeInteger(campaignControl.current_state.generation)
+                ? campaignControl.current_state.generation : 0,
               activeProcess: isObj(progressed.process_parentage)
                 ? progressed.process_parentage : { pid: process.pid },
               gateState: progressed.gate_journal || null,
@@ -8005,6 +10775,12 @@ class AutopilotEngine {
               ? 'controller_mission_authority_refresh'
               : 'campaign_terminal_journal'),
           reason: error.message || String(error),
+          // BL-4: a journal/persistence block after a real dispatch must surface
+          // what actually ran, never a zeroed summary.
+          ...observedDispatchTruth(
+            ledger,
+            campaignController || (campaignControl && campaignControl.controller) || null,
+          ),
           rounds: implementationChain.length,
           verdict: latestReview ? latestReview.verdict : null,
           roster,
@@ -8063,12 +10839,46 @@ class AutopilotEngine {
 
     const lastImplementation = implementationChain.at(-1) || null;
     const converged = composition.status === 'ready';
+    const journaledAcceptanceFailure = Boolean(
+      campaignControl
+      && campaignControl.terminal_failure
+      && campaignControl.terminal_failure.status === 'terminalized'
+      && campaignControl.current_state
+      && campaignControl.current_state.phase === CAMPAIGN_STATES.TERMINAL_STOP
+      && lastImplementation
+      && lastImplementation.status === 'acceptance_failed',
+    );
+    const journaledWallExpiry = Boolean(
+      campaignControl
+      && campaignControl.terminal_failure
+      && campaignControl.terminal_failure.status === 'terminalized'
+      && campaignControl.current_state
+      && campaignControl.current_state.phase === CAMPAIGN_STATES.TERMINAL_STOP
+      && campaignControl.failure_receipt
+      && campaignControl.failure_receipt.wall,
+    );
     return {
       status: converged ? 'converged' : (
-        composition.status === 'follow_up' ? 'follow_up' : 'blocked'
+        composition.status === 'follow_up' ? 'follow_up' : (
+          journaledAcceptanceFailure ? 'acceptance_failed' : (
+            journaledWallExpiry ? 'wall_expired' : 'blocked'
+          )
+        )
       ),
-      phase: converged ? 'campaign_terminal_ready' : composition.phase || 'campaign_terminal',
+      phase: converged ? 'campaign_terminal_ready' : (
+        journaledAcceptanceFailure || journaledWallExpiry
+          ? campaignControl.current_state.phase
+          : (composition.phase || 'campaign_terminal')
+      ),
       reason: converged ? null : composition.reason || 'campaign requires follow-up',
+      // review-candidate (b): a seat lost at run time that leaves the sealed panel short ends the
+      // campaign terminal (attempt budget spent); name it so the caller does not read it as a park.
+      ...(input.reviewCandidate === true && !converged && composition.status !== 'follow_up'
+        && campaignControl && campaignControl.terminal_failure
+        && campaignControl.terminal_failure.status === 'terminalized'
+        && /^final_panel_(families_below_minimum|below_minimum|seat_attempt_budget_exhausted)$/
+          .test(composition.reason || '')
+        ? { code: 'review_candidate_panel_short' } : {}),
       rounds: implementationChain.length,
       verdict: latestReview ? latestReview.verdict : null,
       roster,
@@ -8084,7 +10894,55 @@ class AutopilotEngine {
     };
   }
 
+  // The campaign's ICC id (campaign-v1-...: names its work-order dir, runs and receipts), derived the way
+  // deriveCampaignLifecycleRoot / campaign-intake derive it: repo identity + ticket + sha256 of the RAW contract bytes.
+  // It is knowable as soon as admission passes (the contract file is on disk), long before campaign intake returns it.
+  // Only a contract file path carries those bytes; anything else -> null.
+  _campaignIccIdFor(campaignContract, repoRoot, repoIdentity) {
+    if (typeof campaignContract !== 'string' || !campaignContract) return null;
+    try {
+      const bytes = fs.readFileSync(path.resolve(repoRoot || process.cwd(), campaignContract));
+      const contract = JSON.parse(bytes.toString('utf8'));
+      if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return null;
+      return campaignIdFor(repoIdentity, contract.ticket, crypto.createHash('sha256').update(bytes).digest('hex'));
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  // Fail-open: never throws, never blocks, never alters the campaign. No session id in the environment, no sealed
+  // root, or a refusal from bindCampaignRoot (marker below l5, other repository, ...) -> nothing is bound.
+  // Binds the sealed Mission root, then the ICC campaign id (newest last): the Mission root carries the live runs, the
+  // ICC id carries the frozen work-order progress that makes the band read 完成待驗收 (mods P1W SCOPE2). A refusal on
+  // the first bind stops the second (one logged line, same marker, same verdict).
+  _bindCampaignRootFailOpen(campaignContract, repoRoot, repoIdentity) {
+    try {
+      if (!hasExplicitSessionId()) return;
+      const roots = [campaignRootRunId(campaignContract, repoRoot), this._campaignIccIdFor(campaignContract, repoRoot, repoIdentity)];
+      for (const root of roots) {
+        if (!root) continue;
+        const bound = bindCampaignRoot({ root, repoIdentity });
+        if (!bound.ok) {
+          process.stderr.write(`engine: campaign root not bound to the session marker: ${bound.reason}\n`);
+          return;
+        }
+      }
+    } catch (error) {
+      try { process.stderr.write(`engine: campaign root not bound to the session marker: ${error && error.message ? error.message : String(error)}\n`); } catch (_e) { /* fail-open */ }
+    }
+  }
+
+  // Throw-path backstop: `finish()` covers every returned outcome; this covers an exception
+  // escaping the loop (e.g. a reviewer that throws) with a repair prompt still owned.
   _runImplementationReviewLoop(input = {}) {
+    try {
+      return this._runImplementationReviewLoopBody(input);
+    } finally {
+      this.disposeOwnedTempDirs();
+    }
+  }
+
+  _runImplementationReviewLoopBody(input = {}) {
     // Risk-triggered dynamic review is OPT-IN in the loop (default off): the review step
     // reuses the already-resolved roster and stays byte-compatible with the pre-R5 contract
     // unless the caller explicitly passes dynamicReviewRisk: true.
@@ -8122,6 +10980,40 @@ class AutopilotEngine {
       bestCommit: null,
     };
     const finish = (result) => {
+      this.disposeOwnedTempDirs();
+      // Terminal campaign: reap its final-panel seat artifacts (a resume is the only reader).
+      // Fail-open, but the outcome is recorded in the ledger with a named reason.
+      if (campaignControl && isStr(campaignControl.campaign_id)) {
+        try {
+          const reapStartedAt = this.now();
+          const common = workOrder.resolveGitCommonDir(loopCwd);
+          const reaped = common
+            ? finalPanelSeatStore.reapIfCampaignTerminal({
+              root: path.join(common, 'autopilot', 'final-panel-seats'),
+              campaignId: campaignControl.campaign_id,
+              ledgerPath: isStr(input.campaignLedger)
+                ? input.campaignLedger
+                : path.join(common, 'autopilot', 'implementation-campaign.jsonl'),
+            })
+            : { status: 'kept', reason: 'git_common_dir_unresolved', path: null };
+          if (reaped.status !== 'absent'
+              && !(reaped.status === 'kept' && /^campaign_not_terminal:/.test(reaped.reason || ''))) {
+            ledger.push(this.ledgerEntry(
+              'final_panel_seat_reap',
+              reaped.status === 'removed' ? 'removed' : 'blocked',
+              reapStartedAt,
+              { campaign_id: campaignControl.campaign_id, reason: reaped.reason, path: reaped.path },
+            ));
+          }
+        } catch (reapError) {
+          try {
+            ledger.push(this.ledgerEntry('final_panel_seat_reap', 'blocked', this.now(), {
+              campaign_id: campaignControl.campaign_id,
+              reason: `reap_failed: ${reapError && reapError.message ? reapError.message : String(reapError)}`,
+            }));
+          } catch (_ledgerError) { /* fail-open */ }
+        }
+      }
       const withStrictReadiness = strictL5ProviderReadiness
         ? { ...result, strict_l5_provider_readiness: strictL5ProviderReadiness }
         : result;
@@ -8131,6 +11023,45 @@ class AutopilotEngine {
       const output = resultWithVerificationFields(controlled, verifyState);
       return lifecycleObservation ? lifecycleObservation.finalize(output) : output;
     };
+
+    if (input.reviewCandidate === true) {
+      const continuationFlag = input.campaignContinuation == null ? null : input.campaignContinuation;
+      let refusal = !input.campaignContract
+        ? ['review_candidate_contract_required', 'review-candidate requires a sealed adoption contract']
+        : null;
+      if (!refusal && continuationFlag !== null) {
+        if (!['end', 'return', 'repair'].includes(continuationFlag)) {
+          refusal = ['review_candidate_continuation_unknown',
+            `unknown --campaign-continuation ${JSON.stringify(continuationFlag)}: choose end, return or repair`];
+        } else if (input.resume !== true) {
+          refusal = ['review_candidate_continuation_requires_resume',
+            '--campaign-continuation closes a parked review and needs --resume'];
+        }
+      }
+      if (refusal) {
+        const startedAt = this.now();
+        ledger.push(this.ledgerEntry('review_candidate', 'blocked', startedAt, {
+          rejection_code: refusal[0],
+        }));
+        return finish({
+          status: 'blocked',
+          phase: 'review_candidate',
+          code: refusal[0],
+          reason: refusal[1],
+          rounds: 0,
+          verdict: null,
+          roster: input.roster || null,
+          resolveResult: null,
+          implementation: null,
+          review: null,
+          implementationChain: [],
+          reviewChain: [],
+          dispatcher_called: false,
+          model_calls: 0,
+          ledger,
+        });
+      }
+    }
 
     if (!promptFile || typeof promptFile !== 'string') {
       const startedAt = this.now();
@@ -8244,6 +11175,9 @@ class AutopilotEngine {
           ledger,
         });
       }
+      // Admission passed: record the sealed Mission root on THIS session's marker so the band can follow the campaign
+      // (mods P1W SCOPE). Display only: a bind that fails or is refused logs one line and changes nothing.
+      this._bindCampaignRootFailOpen(input.campaignContract, loopCwd, admission.repo_identity);
     }
     if (verifyCmdProvided && (typeof verifyCmd !== 'string' || verifyCmd.length === 0)) {
       const startedAt = this.now();
@@ -8311,7 +11245,15 @@ class AutopilotEngine {
     }
 
     try {
-      validateReviewRoster(roster, { requireTerminalPanel: campaignRequested });
+      const rosterOpts = { requireTerminalPanel: campaignRequested };
+      if (campaignRequested && typeof input.campaignContract === 'string') {
+        const contractAbs = path.isAbsolute(input.campaignContract)
+          ? input.campaignContract
+          : path.resolve(loopCwd, input.campaignContract);
+        const sealedSnap = path.join(path.dirname(contractAbs), 'qc_panel_snapshot.json');
+        if (fs.existsSync(sealedSnap)) rosterOpts.allowIncompleteQcSeats = true;
+      }
+      validateReviewRoster(roster, rosterOpts);
       validateImplementerRoster(roster);
     } catch (error) {
       const startedAt = this.now();
@@ -8357,11 +11299,13 @@ class AutopilotEngine {
       } catch (error) {
         ledger.push(this.ledgerEntry('strict_l5_provider_readiness', 'blocked', startedAt, {
           rejection_code: error.code || 'strict_l5_provider_readiness_invalid',
+          ...(error.diagnostics ? { provider_readiness_diagnostics: error.diagnostics } : {}),
         }));
         return finish({
           status: 'blocked',
           phase: 'provider_readiness',
           reason: error.message || String(error),
+          ...(error.diagnostics ? { provider_readiness_diagnostics: error.diagnostics } : {}),
           rounds: 0,
           verdict: null,
           roster,
@@ -8375,6 +11319,19 @@ class AutopilotEngine {
           ledger,
         });
       }
+    }
+
+    if (input.reviewCandidate === true) {
+      // No implementer ran. The author family is the sealed declaration (an added
+      // exclusion only) or unknown, never the roster's unused implementer engine.
+      // Applied AFTER the strict provider-readiness check: that check digests the roster
+      // as the host bootstrap resolved it, so changing it earlier reads as roster drift.
+      roster = {
+        ...roster,
+        implementer_family: typeof input.authorFamily === 'string' && input.authorFamily.length > 0
+          ? input.authorFamily
+          : 'unknown',
+      };
     }
 
     const requireQualifiedReviewer = input.requireQualifiedReviewer === true;
@@ -8433,6 +11390,13 @@ class AutopilotEngine {
     // A consumed strict-L5 host qualification supersedes the legacy disk
     // scorecard projection. Non-strict flows retain the existing fail-closed
     // reviewer_qualified/fallback-ladder preflight unchanged.
+    if (!requireQualifiedReviewer && typeof input.reviewerQualificationWaived === 'string'
+        && !strictL5ProviderReadiness && !reviewerQualificationViable(roster)) {
+      ledger.push(this.ledgerEntry('reviewer_qualification', 'waived', this.now(), {
+        reviewer_qualified: roster.reviewer_qualified === true,
+        reason: input.reviewerQualificationWaived,
+      }));
+    }
     if (requireQualifiedReviewer
         && !strictL5ProviderReadiness
         && !reviewerQualificationViable(roster)) {
@@ -8628,8 +11592,20 @@ class AutopilotEngine {
             roster,
             resume: input.resume === true,
             observedAt: intakeStartedAt,
-          }, trustedMissionAdapters || undefined);
+            level: String(process.env.AUTOPILOT_LEVEL || '').toLowerCase(),
+            campaignDispositionAuthority: input.campaignDispositionAuthority,
+            ...(input.reviewCandidate === true ? {
+              reviewCandidate: true,
+              authorFamily: typeof input.authorFamily === 'string' ? input.authorFamily : null,
+              campaignContinuation: input.campaignContinuation || null,
+            } : {}),
+          }, input.reviewCandidate === true
+            ? { ...(trustedMissionAdapters || {}), adoptionAdmission: this.adoptionAdmission }
+            : (trustedMissionAdapters || undefined));
         }
+        // BL-0255: a control object that still carries only the removed `initial_state`
+        // field fails loudly here (campaign intake failed closed) instead of reading as no state.
+        if (intake && intake.status === 'admitted') requireCampaignCurrentState(intake);
       } catch (error) {
         intake = {
           status: 'blocked',
@@ -8659,7 +11635,12 @@ class AutopilotEngine {
         return finish({
           status: 'blocked',
           phase: 'campaign_intake',
-          reason: intake.reason || 'campaign intake rejected',
+          reason: (input.reviewCandidate === true && intake.rejection
+            && ['campaign_resume_required', 'campaign_already_terminal'].includes(intake.rejection.code))
+            ? `${intake.reason}; to review this range again, make a new contract with a new ticket, `
+              + 'seal it again, and put it in a new directory (resume it with --resume only while it is interrupted or parked)'
+            : (intake.reason || 'campaign intake rejected'),
+          code: (intake.rejection && intake.rejection.code) || null,
           rounds: 0,
           verdict: null,
           roster,
@@ -8673,6 +11654,7 @@ class AutopilotEngine {
       }
       // Fail closed when the admitted control's grant ref differs from the
       // sealed binding used to construct trusted adapters. Do not release.
+      // See strandedClaimForSealedGrant — name the live unused claim and its recovery.
       const admittedGrantRef = intake.contract
         && typeof intake.contract.mission_grant_ref === 'string'
         && /^[0-9a-f]{64}$/.test(intake.contract.mission_grant_ref)
@@ -8683,7 +11665,10 @@ class AutopilotEngine {
             || admittedGrantRef === null
             || admittedGrantRef !== trustedMissionGrantRef) {
           const mismatchReason = 'admitted campaign mission_grant_ref does not match sealed Mission grant binding';
-          campaignControl = {
+          const stranded = strandedClaimForSealedGrant(loopCwd, input.campaignContract, {
+            campaignLedgerPath: input.campaignLedger,
+          });
+          campaignControl = withStrandedClaim({
             ...intake,
             status: 'blocked',
             reason: mismatchReason,
@@ -8692,7 +11677,7 @@ class AutopilotEngine {
               code: 'mission_grant_ref_mismatch',
               reason: mismatchReason,
             },
-          };
+          }, stranded);
           ledger.push(this.ledgerEntry(
             'campaign_intake',
             'blocked',
@@ -8701,6 +11686,7 @@ class AutopilotEngine {
               campaign_id: intake.campaign_id || null,
               rejection_owner: 'mission',
               rejection_code: 'mission_grant_ref_mismatch',
+              stranded_claim: stranded,
             },
           ));
           return finish({
@@ -8765,7 +11751,7 @@ class AutopilotEngine {
       verifyState.verifyCmdProvided = true;
       campaignMaxRounds = (
         intake.contract.max_repair_generations
-        - intake.initial_state.generation
+        - intake.current_state.generation
         + 1
       );
       campaignDispatchIdentity = {
@@ -8800,7 +11786,7 @@ class AutopilotEngine {
 
     const releaseCampaignNoEffect = (rejection, options = {}) => {
       if (!campaignControl || campaignControl.status !== 'admitted') return null;
-      const state = campaignControl.initial_state;
+      const state = campaignControl.current_state;
       const claim = campaignControl.generation_claim || null;
       const leafProof = options && options.leafProof ? options.leafProof : null;
       if (!isCampaignAdmissionReleasable(state, claim, leafProof)) {
@@ -8814,6 +11800,7 @@ class AutopilotEngine {
       try {
         // Thread the exact constructor-owned adapter object from intake.
         // Never rebuild; never fall back to runtime contract/adapters.
+        // Do not release. See strandedClaimForSealedGrant.
         const liveGrantRef = campaignControl.contract
           && typeof campaignControl.contract.mission_grant_ref === 'string'
           && /^[0-9a-f]{64}$/.test(campaignControl.contract.mission_grant_ref)
@@ -8823,11 +11810,19 @@ class AutopilotEngine {
           if (trustedMissionGrantRef === null
               || liveGrantRef === null
               || liveGrantRef !== trustedMissionGrantRef) {
+            const stranded = strandedClaimForSealedGrant(loopCwd, input.campaignContract, {
+              campaignLedgerPath: input.campaignLedger,
+            });
             release = {
               status: 'blocked',
               error: 'mission_grant_ref_mismatch',
               reason: 'campaign mission_grant_ref does not match sealed Mission grant binding',
+              stranded_claim: stranded,
             };
+            campaignControl = withStrandedClaim({
+              ...campaignControl,
+              stranded_claim: stranded,
+            }, stranded);
           }
         }
         if (!release) {
@@ -8862,6 +11857,7 @@ class AutopilotEngine {
     // Durable controller wait phases are resumable without re-implementation.
     const durableResumablePhases = new Set([
       CAMPAIGN_STATES.VERTICAL_VERIFICATION,
+      CAMPAIGN_STATES.REVIEWING,
       CAMPAIGN_STATES.ADJUDICATING,
       CAMPAIGN_STATES.AWAITING_DISPOSITION,
       CAMPAIGN_STATES.AWAITING_CONVERGENCE_ADJUDICATION,
@@ -8871,16 +11867,42 @@ class AutopilotEngine {
       'boundary_rejected',
       'DISPOSITION_RESUMED',
     ]);
+    const boundaryRejectedNoCandidate = campaignControl
+      && campaignControl.status === 'admitted'
+      && input.resume === true
+      && (campaignControl.current_state.phase === CAMPAIGN_STATES.BOUNDARY_REJECTED
+        || campaignControl.current_state.phase === 'boundary_rejected')
+      && !durableResumeCandidate;
+    if (boundaryRejectedNoCandidate) {
+      const reason = 'no candidate — re-dispatch is a new attempt';
+      return finish({
+        status: 'blocked',
+        phase: 'campaign_resume',
+        reason,
+        remedy: null,
+        rounds: 0,
+        verdict: null,
+        roster,
+        resolveResult,
+        implementation: null,
+        review: null,
+        implementationChain: [],
+        reviewChain: [],
+        ledger,
+      });
+    }
     if (campaignControl
         && campaignControl.status === 'admitted'
-        && campaignControl.initial_state.phase !== CAMPAIGN_STATES.PREPARED
-        && (!durableResumablePhases.has(campaignControl.initial_state.phase)
-          || !durableResumeCandidate)) {
+        && campaignControl.current_state.phase !== CAMPAIGN_STATES.PREPARED
+        && (!durableResumablePhases.has(campaignControl.current_state.phase)
+          // An adopted range carries no writer-fenced git candidate; its head is re-derived by
+          // the adoption admission instead.
+          || (!durableResumeCandidate && input.reviewCandidate !== true))) {
       const rejection = {
         owner: 'campaign_generation',
         status: 'rejected',
         code: 'campaign_resume_phase_unsupported',
-        reason: `campaign resume from ${campaignControl.initial_state.phase} cannot dispatch implementation`,
+        reason: `campaign resume from ${campaignControl.current_state.phase} cannot dispatch implementation`,
       };
       const terminalFailure = this.terminalizeManagedCampaignFailure({
         campaignControl,
@@ -8889,15 +11911,23 @@ class AutopilotEngine {
         cwd: loopCwd,
       });
       campaignControl.terminal_failure = terminalFailure;
+      if (terminalFailure.status === 'rejected') {
+        rejection.code = terminalFailure.code || rejection.code;
+        rejection.reason = terminalFailure.reason;
+        rejection.remedy = terminalFailure.remedy || null;
+      }
       if (new Set(['no_effect', 'not_applicable']).has(terminalFailure.status)) {
         releaseCampaignNoEffect(rejection);
       }
       return finish({
         status: 'blocked',
-        phase: terminalFailure.status === 'blocked'
-          ? terminalFailure.phase : 'campaign_resume',
+        phase: terminalFailure.status === 'rejected'
+          ? 'campaign_repair_required'
+          : (terminalFailure.status === 'blocked'
+            ? terminalFailure.phase : 'campaign_resume'),
         reason: terminalFailure.status === 'blocked'
           ? terminalFailure.reason : rejection.reason,
+        remedy: rejection.remedy || null,
         rounds: 0,
         verdict: null,
         roster,
@@ -8931,18 +11961,29 @@ class AutopilotEngine {
         const failureAt = this.now();
         const code = error && error.code
           ? error.code : 'controller_execution_authority_failed';
+        // BL-4: the block is about the CONTROLLER, not about the dispatcher. If a
+        // real dispatch already ran, saying dispatcher_called:false / commit:null
+        // / model_calls:0 tells a foreman reading only the summary that nothing
+        // ran — the exact wrong conclusion. Read the ledger and the controller.
+        const observed = observedDispatchTruth(
+          ledger,
+          (campaignControl && campaignControl.controller) || null,
+        );
         ledger.push(this.ledgerEntry(
           'controller_execution_authority',
           'blocked',
           failureAt,
-          { rejection_code: code, dispatcher_called: false },
+          { rejection_code: code, dispatcher_called: observed.dispatcher_called },
         ));
         return finish({
           status: 'blocked',
           phase: 'controller_execution_authority',
           code,
           reason: error && error.message ? error.message : String(error),
-          dispatcher_called: false,
+          dispatcher_called: observed.dispatcher_called,
+          model_calls: observed.model_calls,
+          dispatch_attempts: observed.dispatch_attempts,
+          commit: observed.commit,
           rounds: 0,
           verdict: null,
           roster,
@@ -8968,6 +12009,7 @@ class AutopilotEngine {
 
     for (let round = 1; round <= maxRounds; round += 1) {
       const implementationBudgetAt = this.now();
+      // First-pass call (no `repair` option). See the AWAITING_CONVERGENCE_ADJUDICATION note at REPAIR_RESUME_PHASES.
       const implementationBudget = campaignMutationBudgetStatus(
         campaignControl,
         implementationBudgetAt,
@@ -9006,7 +12048,7 @@ class AutopilotEngine {
           ledger,
         });
       }
-      const currentBranch = round === 1
+      let currentBranch = round === 1
         ? branch
         : buildRepairBranchName({
           branch,
@@ -9088,9 +12130,10 @@ class AutopilotEngine {
         });
       }
       ledger.push(...implementation.ledger);
+      if (implementation.cloud_fallback && implementation.cloud_fallback.branch) currentBranch = implementation.cloud_fallback.branch;
       implementationChain.push(implementation);
       if (lifecycleObservation) lifecycleObservation.observeImplementationResult(implementation, round);
-      if (implementation.status !== 'committed') {
+      if (implementation.status !== 'committed') { // BL-0435 a fell_back commit is still reviewed
         const implementationPhase = implementation.phase || 'dispatch_implementation';
         if (campaignControl
             && campaignControl.status === 'admitted'
@@ -9125,6 +12168,7 @@ class AutopilotEngine {
 
       const commit = implementation.implementation.commit;
       let currentVerifyPass = null;
+      let currentVerifyTail = '';
       let currentRatchetReverted = false;
       let nextBaseAfterRound = commit;
       if (verifyCmdProvided) {
@@ -9161,6 +12205,7 @@ class AutopilotEngine {
             verifyResult = this.verifyCommandRunner({
               verifyCmd,
               cwd: verifyWorktree,
+              env: copyVerificationEnvironment(input),
               round,
               commit,
               branch: currentBranch,
@@ -9268,6 +12313,7 @@ class AutopilotEngine {
         currentVerifyPass = verifyResult.status === 0;
         implementation.verify_pass = currentVerifyPass;
         implementation.verify_exit_status = verifyResult.status;
+        currentVerifyTail = verifyOutputTail(verifyResult);
         const isWorseThanBest = bestRound > 0
           && verificationRank(currentVerifyPass) < verificationRank(bestVerifyPass);
         if (!isWorseThanBest) {
@@ -9392,43 +12438,100 @@ class AutopilotEngine {
         });
       }
 
+      // Same rule as the campaign path: the in-loop review dispatch carries the sealed wall
+      // budget's remainder as `--timeout`, never dispatch-review.sh's 5m default.
+      const reviewRemaining = campaignWallRemainingSeconds(campaignControl, reviewBudgetAt);
+      if (reviewRemaining.exhausted) {
+        ledger.push(this.ledgerEntry(
+          'campaign_wall_budget',
+          'blocked',
+          reviewBudgetAt,
+          { elapsed_seconds: reviewBudget.elapsed_seconds },
+        ));
+        return finish({
+          status: 'blocked',
+          phase: 'campaign_wall_budget',
+          reason: 'campaign has no wall-clock budget remaining before review dispatch',
+          rounds: round,
+          verdict: null,
+          roster,
+          resolveResult,
+          implementation,
+          review: null,
+          implementationChain,
+          reviewChain,
+          ledger,
+        });
+      }
+
       const previousReviewForRemediation = round > 1 ? review : null;
-      review = this.reviewDiff({
-        diffFile,
-        specFile: input.noReviewSpec !== true ? promptFile : undefined,
-        roster: dynamicReviewRisk ? null : roster,
-        rosterArgs: Object.prototype.hasOwnProperty.call(input, 'rosterArgs')
-          ? input.rosterArgs
-          : ['--check-scorecard'],
-        resolverOptions: {
-          ...(input.resolverOptions || {}),
-          cwd: loopCwd,
-        },
-        dynamicReviewRisk,
-        extraReviewArgs: input.extraReviewArgs || [],
-        sourceTrust: input.sourceTrust,
-        oracleAvailable: input.oracleAvailable,
-        securitySurface: input.securitySurface,
-        samplingRatio: input.samplingRatio,
-        samplingSeed: input.samplingSeed,
-        classifyRulesFile: input.classifyRulesFile,
-        implementerEngine: roster && roster.implementer_engine,
-        runId: campaignDispatchIdentity
-          ? campaignDispatchIdentity.runId
-          : input.runId,
-        ledger: campaignDispatchIdentity
-          ? campaignDispatchIdentity.ledger
-          : input.ledger,
-        reviewStage: campaignDispatchIdentity
-          ? `campaign-review#r${round}`
-          : input.reviewStage,
-        reviewOptions: {
-          ...(input.reviewOptions || {}),
-          cwd: loopCwd,
-          blindDiscovery: true,
-        },
-        requireQualifiedReviewer,
-      });
+      if (!isStr(loopCwd) || !isStr(immutableBase) || !isStr(commit)) {
+        return finish({
+          status: 'blocked',
+          phase: 'prepare_review',
+          reason: 'review packet identity unavailable',
+          rounds: round,
+          verdict: null,
+          roster,
+          resolveResult,
+          implementation,
+          review: null,
+          implementationChain,
+          reviewChain,
+          ledger,
+        });
+      }
+      try {
+        review = this.reviewDiff({
+          packet: {
+            repo: loopCwd,
+            baseSha: immutableBase,
+            candidateSha: commit,
+            denyExtra: roster.review_packet_deny_extra,
+          },
+          priorStatus: round === 1 ? input.priorStatus : undefined,
+          diffFile,
+          specFile: input.noReviewSpec !== true ? promptFile : undefined,
+          roster: dynamicReviewRisk ? null : roster,
+          timeoutSeconds: reviewRemaining.seconds,
+          rosterArgs: Object.prototype.hasOwnProperty.call(input, 'rosterArgs')
+            ? input.rosterArgs
+            : ['--check-scorecard'],
+          resolverOptions: {
+            ...(input.resolverOptions || {}),
+            cwd: loopCwd,
+          },
+          dynamicReviewRisk,
+          extraReviewArgs: input.extraReviewArgs || [],
+          sourceTrust: input.sourceTrust,
+          oracleAvailable: input.oracleAvailable,
+          securitySurface: input.securitySurface,
+          samplingRatio: input.samplingRatio,
+          samplingSeed: input.samplingSeed,
+          classifyRulesFile: input.classifyRulesFile,
+          implementerEngine: roster && roster.implementer_engine,
+          runId: campaignDispatchIdentity
+            ? campaignDispatchIdentity.runId
+            : input.runId,
+          ledger: campaignDispatchIdentity
+            ? campaignDispatchIdentity.ledger
+            : input.ledger,
+          reviewStage: campaignDispatchIdentity
+            ? `campaign-review#r${round}`
+            : input.reviewStage,
+          reviewOptions: {
+            ...(input.reviewOptions || {}),
+            cwd: loopCwd,
+            blindDiscovery: true,
+            cleanroomExpectedVersions: cleanroomExpectedVersions(campaignControl),
+          },
+          requireQualifiedReviewer,
+          reviewerQualificationWaived: input.reviewerQualificationWaived,
+        });
+      } finally {
+        // reviewDiff reads the diff synchronously; delete it on success AND on a throw.
+        this.disposeOwnedDiffFile(diffFile);
+      }
       if (round > 1 && previousReviewForRemediation) {
         const priorFindings = namedReviewFindings(previousReviewForRemediation);
         const currentFindings = namedReviewFindings(review);
@@ -9544,6 +12647,10 @@ class AutopilotEngine {
       }
 
       if (review.verdict === convergenceVerdict) {
+        // BL-0238: a red verify round outranks the reviewer verdict. The
+        // reviewer SHIP does not converge; fall through to rework / max rounds,
+        // and must not leave a reviewer convergence_reason behind.
+        if (!(verifyCmdProvided && currentVerifyPass === false)) {
         if (verifyCmdProvided) verifyState.convergenceReason = 'reviewer';
         return finish({
           status: 'converged',
@@ -9560,13 +12667,16 @@ class AutopilotEngine {
           reviewChain,
           ledger,
         });
+        }
       }
 
       if (round >= maxRounds) {
         return finish({
           status: 'non_converged',
           phase: 'max_rounds',
-          reason: `reached max rounds (${maxRounds}) without convergence`,
+          reason: verifyCmdProvided && currentVerifyPass === false
+            ? `verify_red: verification failed (verify_pass=false, exit ${implementation && implementation.verify_exit_status !== undefined ? implementation.verify_exit_status : 'unknown'}) at round ${round}; reached max rounds (${maxRounds}) without a green verification (reviewer verdict ${review.verdict})`
+            : `reached max rounds (${maxRounds}) without convergence`,
           rounds: round,
           verdict: review.verdict,
           roster,
@@ -9588,6 +12698,9 @@ class AutopilotEngine {
           previousCommit: nextBaseAfterRound,
           commit,
           review,
+          ...(verifyCmdProvided && currentVerifyPass === false
+            ? { verify: { verify_pass: false, exit_status: implementation.verify_exit_status, output_tail: currentVerifyTail } }
+            : {}),
         });
       } catch (error) {
         return finish({
@@ -9628,13 +12741,17 @@ class AutopilotEngine {
 }
 
 module.exports = {
-  AUTOPILOT_ENGINE_CONTROL_SINKS,
   AutopilotEngine,
   _defaultRemediationChecker: defaultRemediationChecker,
   _runRemediationCheckerBoundary: runRemediationCheckerBoundary,
   bindCampaignScopeReceipt,
+  recordAdjudicationProxyDecisions,
   buildImplementationArgs,
   buildReviewArgs,
+  campaignMutationBudgetStatus,
+  campaignWallBudgetStatus,
+  campaignWallRemainingSeconds,
+  cleanroomExpectedVersions,
   implementationResultBlocked,
   reviewLoopResultBlocked,
   reviewResultBlocked,

@@ -47,6 +47,12 @@ MOCK_REPO="$TEST_TMP/mock_repo"
 mkdir -p "$MOCK_REPO/evals/pipeline-bench"
 mkdir -p "$MOCK_REPO/evals/orchestration/tasks/t1/repo"
 mkdir -p "$MOCK_REPO/scripts"
+mkdir -p "$MOCK_REPO/scripts/lib"
+cp "$REPO_ROOT/scripts/lib/auth-stop.sh" "$REPO_ROOT/scripts/lib/auth-stop.js" "$MOCK_REPO/scripts/lib/"
+# G37 W5: the eval runners fail closed without their account-layer helper (exit 2), so a minimal layout carries it and the
+# account CLI with its libs; the registry location points at an empty dir (no registry = the legacy path).
+. "$(dirname "$0")/lib/account-layer.sh"
+cp_account_layer "$MOCK_REPO/scripts"; mkdir -p "$TEST_TMP/no-accounts"; export AUTOPILOT_ACCOUNTS_DIR="$TEST_TMP/no-accounts"
 
 # Copy the real script to the mock repo so its REPO_ROOT resolves to MOCK_REPO
 cp "$(cd "$(dirname "$0")/../../evals/pipeline-bench" && pwd)/run-pipeline-bench.sh" "$MOCK_REPO/evals/pipeline-bench/run-pipeline-bench.sh"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
+install_cli_sentinels
 enable_legacy_scorecard_test_projection
 
 echo "--- Setting up contract dispatch test environment ---"
@@ -45,7 +46,7 @@ DEP_SHA=$(git -C "$MINI_REPO" rev-parse HEAD)
 
 printf '## Unit spec\n' > "$MINI_REPO/docs/plans/spec.md"
 printf 'Stable body\n' >> "$MINI_REPO/docs/plans/spec.md"
-printf '# Review Loop Config\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n' > "$MINI_REPO/.claude/review-loop-config.md"
+printf '# Review Loop Config\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n- override: reviewer | until 2099-01-01 | test fixture seat\n- reviewer_engine: claude-opus\n- reviewer_runner: claude-native\n- implementer_effort: high\n- reviewer_effort: low\n' > "$MINI_REPO/.claude/review-loop-config.md"
 printf 'Secret\n' > "$MINI_REPO/secret.txt"
 git -C "$MINI_REPO" add -A
 git -C "$MINI_REPO" commit -q -m "B"
@@ -89,7 +90,7 @@ cat > "$INVALID_CONTRACT" <<EOF_BAD_CONTRACT
 }
 EOF_BAD_CONTRACT
 
-ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}'
+ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}'
 RUNTIME_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Exact resolver tuple: implementer_effort defaults to high; endpoint "" → null/@none.
 ENGINE_EVENT="{\"schema_version\":1,\"observed_at\":\"$RUNTIME_UTC\",\"runner\":\"codex\",\"model\":\"gpt-5.3-codex-spark\",\"role\":\"implementer\",\"effort\":\"high\",\"endpoint\":null,\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"reset_at\":null,\"evidence\":\"test\"}}}"
@@ -131,11 +132,11 @@ run_dispatch() {
         AUTOPILOT_SESSION_MODE_DIR="$SESSION_MODE_DIR" \
         RUN_MARKER_PATH="$RUN_MARKER_PATH" \
         TMPDIR="$CASE_TMP" \
-        "$REPO_ROOT/scripts/dispatch-hetero.sh" \
+        "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip \
             --branch "$branch_name" \
             --prompt-file "$TEST_TMP/prompt-$branch_name.txt" \
-            --runner codex \
-            --model gpt-5.3-codex-spark \
+            --runner codex --pin-reason "test fixture" \
+            --model gpt-5.3-codex-spark --pin-reason "test fixture" \
             --codex-bin "$STUB" \
             "$@" 2>&1
     )
@@ -145,10 +146,11 @@ get_last_json() {
     echo "$1" | grep '^{' | tail -n 1
 }
 
+# The registry, not a directory listing: the rail places worktrees under the consuming repo's
+# .claude/worktrees/ (or the temp dir on fallback), so a find in one directory can miss them.
 assert_no_hetero_worktrees() {
-    local dir="$CASE_TMP"
     local count
-    count=$(find "$dir" -maxdepth 1 -name 'hetero-*' 2>/dev/null | grep -c . || true)
+    count=$(git -C "$MINI_REPO" worktree list --porcelain 2>/dev/null | grep -c '^worktree .*/hetero-' || true)
     assert_eq "0" "$count"
 }
 
@@ -259,6 +261,10 @@ json=$(get_last_json "$out")
 assert_contains "$json" '"status": "committed"'
 assert_contains "$json" '"unit_id": "c2-fixture-unit"'
 assert_contains "$json" '"go": "GO"'
+# RED at 8dc1814e1aec46e0f125bba1101f15edff004f95: omitted --timeout already dispatched,
+# but result JSON had no timeout_seconds / timeout_source (defaults to contract wall 120).
+assert_eq "$(json_get "$json" "timeout_seconds")" "120"
+assert_eq "$(json_get "$json" "timeout_source")" "contract_wall"
 
 CONTRACT_SHA=$(json_get "$json" "contract_sha256")
 assert_eq "$CONTRACT_SHA" "$EXPECTED_CONTRACT_SHA"
@@ -268,6 +274,98 @@ assert_eq "$SPEC_SHA" "$EXPECTED_SPEC_SHA"
 
 assert_file_exists "$RUN_MARKER_PATH"
 
+echo "--- R3b: Strict GO forwards an explicit qualification override ---"
+EMPTY_ENGINE_SCORES_DIR="$TEST_TMP/empty-engine-scores"
+QUALIFICATION_OVERRIDE="$TEST_TMP/qualification-override.json"
+mkdir -p "$EMPTY_ENGINE_SCORES_DIR"
+cat > "$QUALIFICATION_OVERRIDE" <<'EOF_OVERRIDE'
+{
+  "schema": 1,
+  "overrides": [
+    {
+      "engine": "gpt-5.3-codex-spark",
+      "runner": "codex",
+      "role": "implementer",
+      "reason": "bounded operator-authorized first use",
+      "operator": "dispatch-hetero-contract-test",
+      "expires": "2099-01-01"
+    }
+  ]
+}
+EOF_OVERRIDE
+CASE_TMP="$TEST_TMP/case-r3b"
+mkdir -p "$CASE_TMP"
+rm -f "$RUN_MARKER_PATH"
+out=$(ENGINE_SCORES_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  ENGINE_SCORECARD_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  AUTOPILOT_QUALIFICATION_OVERRIDE="$QUALIFICATION_OVERRIDE" \
+  run_dispatch "t4b" --strict-contract --contract-file "$VALID_CONTRACT")
+rc=$?
+assert_eq "$rc" 0
+json=$(get_last_json "$out")
+assert_contains "$json" '"status": "committed"'
+assert_contains "$json" '"engine_assurance": "operator-override"'
+assert_file_exists "$RUN_MARKER_PATH"
+
+
+echo "--- R3c: standing operator pin, empty scorecard, NO override → admitted via --resolved-live (the managed path now produces it) ---"
+PIN_CAPS_DIR="$TEST_TMP/pin-caps"
+mkdir -p "$PIN_CAPS_DIR"
+cp -r "$ENGINE_CAPS_DIR"/. "$PIN_CAPS_DIR"/   # same quota evidence as the other cases; only the pin is new
+ENGINE_CAPABILITY_DIR="$PIN_CAPS_DIR" node "$REPO_ROOT/scripts/engine-capability-state.js" pin-seat \
+  --engine gpt-5.3-codex-spark --runner codex --role implementer --effort high --endpoint @none \
+  --reason 'R3c standing pin' --operator cookys --store "$PIN_CAPS_DIR" >/dev/null 2>&1 \
+  || fail "R3c: pin-seat failed"
+CASE_TMP="$TEST_TMP/case-r3c"
+mkdir -p "$CASE_TMP"
+rm -f "$RUN_MARKER_PATH"
+out=$(ENGINE_SCORES_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  ENGINE_SCORECARD_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  ENGINE_CAPS_DIR="$PIN_CAPS_DIR" \
+  AUTOPILOT_TOPOLOGY_FILE="$TEST_TMP/topology-r3c.json" \
+  run_dispatch "t4c" --strict-contract --contract-file "$VALID_CONTRACT")
+rc=$?
+assert_eq "$rc" 0 "R3c: pinned seat admitted without an override file (out tail: $(printf '%s' "$out" | tail -c 400))"
+json=$(get_last_json "$out")
+assert_contains "$json" '"status": "committed"' "R3c: committed"
+assert_contains "$json" '"engine_assurance": "operator-pin"' "R3c: assurance is the pin, not an override"
+assert_contains "$out" 'resolved-live: implementer via resolve-dispatch-topology.js (standing pin present)' "R3c: the rail says it produced the document"
+assert_file_exists "$RUN_MARKER_PATH"
+# and removing the pin refuses again — the admission is the pin's, not the wiring's
+rm -f "$PIN_CAPS_DIR/pins.jsonl"
+CASE_TMP="$TEST_TMP/case-r3d"
+mkdir -p "$CASE_TMP"
+rm -f "$RUN_MARKER_PATH"
+out=$(ENGINE_SCORES_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  ENGINE_SCORECARD_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  ENGINE_CAPS_DIR="$PIN_CAPS_DIR" \
+  AUTOPILOT_TOPOLOGY_FILE="$TEST_TMP/topology-r3d.json" \
+  run_dispatch "t4d" --strict-contract --contract-file "$VALID_CONTRACT")
+rc=$?
+assert_eq "$rc" 2 "R3d: pin removed → precondition_failed"
+assert_contains "$out" 'resolved-live: no standing pin for implementer' "R3d: without a pin the document is not handed over"
+assert_contains "$out" 'no qualified scorecard row' "R3d: refusal names the missing evidence (tail: $(printf '%s' "$out" | grep -o '"error": .*' | cut -c1-300 | head -1))"
+assert_file_absent "$RUN_MARKER_PATH"
+# BL-0249: the refusal names the actual seat and host and the next step.
+# RED at 021c9bba6: R3d-seat/R3d-host/R3d-next FAIL -- message was the generic
+# "for configured role/engine/runner (...)" with no role=/engine=/runner=/host.
+assert_contains "$out" 'no qualified scorecard row for role=implementer engine=gpt-5.3-codex-spark runner=codex' "R3d-seat: refusal names the actual role/engine/runner"
+assert_contains "$out" "on host $(hostname)" "R3d-host: refusal names this host"
+assert_contains "$out" 'run engine-qualify for this seat on this host' "R3d-next: refusal says what to do next"
+# AUTOPILOT_RESOLVED_LIVE=off restores the pre-wiring bytes: the pin exists but is not consulted
+ENGINE_CAPABILITY_DIR="$PIN_CAPS_DIR" node "$REPO_ROOT/scripts/engine-capability-state.js" pin-seat \
+  --engine gpt-5.3-codex-spark --runner codex --role implementer --effort high --endpoint @none \
+  --reason 'R3e standing pin' --operator cookys --store "$PIN_CAPS_DIR" >/dev/null 2>&1
+CASE_TMP="$TEST_TMP/case-r3e"
+mkdir -p "$CASE_TMP"
+rm -f "$RUN_MARKER_PATH"
+out=$(ENGINE_SCORES_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  ENGINE_SCORECARD_DIR="$EMPTY_ENGINE_SCORES_DIR" \
+  ENGINE_CAPS_DIR="$PIN_CAPS_DIR" \
+  AUTOPILOT_RESOLVED_LIVE=off \
+  run_dispatch "t4e" --strict-contract --contract-file "$VALID_CONTRACT")
+rc=$?
+assert_eq "$rc" 2 "R3e: resolved-live off → the pin is unreachable again (documented knob)"
 
 echo "--- R4: Disagreement on --base ---"
 CASE_TMP="$TEST_TMP/case-r4a"
@@ -281,11 +379,40 @@ assert_file_absent "$RUN_MARKER_PATH"
 echo "--- R4: Disagreement on --model ---"
 CASE_TMP="$TEST_TMP/case-r4b"
 mkdir -p "$CASE_TMP"
-out=$(run_dispatch "t5b" --strict-contract --contract-file "$VALID_CONTRACT" --model gpt-5.5)
+out=$(run_dispatch "t5b" --strict-contract --contract-file "$VALID_CONTRACT" --model gpt-5.5 --pin-reason "test fixture")
 rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
 assert_file_absent "$RUN_MARKER_PATH"
+
+echo "--- R4: Caller --timeout shorter than contract wall is accepted ---"
+CASE_TMP="$TEST_TMP/case-r4c-short"
+mkdir -p "$CASE_TMP"
+# RED at 8dc1814e1aec46e0f125bba1101f15edff004f95: wall 120 + --timeout 60s → rc 2
+# precondition_failed error:
+# caller --timeout (60s) disagrees with contract budget.wall_seconds (120s)
+out=$(run_dispatch "t5c-short" --strict-contract --contract-file "$VALID_CONTRACT" --timeout 60s)
+rc=$?
+assert_eq "$rc" 0
+json=$(get_last_json "$out")
+assert_contains "$json" '"status": "committed"'
+assert_eq "$(json_get "$json" "timeout_seconds")" "60"
+assert_eq "$(json_get "$json" "timeout_source")" "caller_within_wall"
+assert_file_exists "$RUN_MARKER_PATH"
+
+echo "--- R4: Caller --timeout equal to contract wall is accepted ---"
+CASE_TMP="$TEST_TMP/case-r4c-eq"
+mkdir -p "$CASE_TMP"
+# RED at 8dc1814e1aec46e0f125bba1101f15edff004f95: equal --timeout 120s already GO,
+# but result JSON omitted timeout_source (now caller_within_wall).
+out=$(run_dispatch "t5c-eq" --strict-contract --contract-file "$VALID_CONTRACT" --timeout 120s)
+rc=$?
+assert_eq "$rc" 0
+json=$(get_last_json "$out")
+assert_contains "$json" '"status": "committed"'
+assert_eq "$(json_get "$json" "timeout_seconds")" "120"
+assert_eq "$(json_get "$json" "timeout_source")" "caller_within_wall"
+assert_file_exists "$RUN_MARKER_PATH"
 
 echo "--- R4: Disagreement on --timeout ---"
 CASE_TMP="$TEST_TMP/case-r4c"
@@ -294,6 +421,9 @@ out=$(run_dispatch "t5c" --strict-contract --contract-file "$VALID_CONTRACT" --t
 rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
+# RED at 8dc1814e1aec46e0f125bba1101f15edff004f95: same 9m>120 refusal, message was
+# "disagrees with" rather than "exceeds".
+assert_contains "$out" "exceeds contract budget.wall_seconds"
 assert_file_absent "$RUN_MARKER_PATH"
 
 

@@ -1,5 +1,7 @@
 'use strict';
 
+const { campaignClockElapsedSeconds } = require('../engine/implementation-campaign');
+
 const TERMINAL = new Set([
   'TERMINAL_READY',
   'TERMINAL_FOLLOW_UP',
@@ -65,6 +67,7 @@ function projectCampaignStatus(projection, rows = [], observedAt, options = {}) 
     && COMPLETED.has(projection.latest_lease.state);
   if (campaignLiveness === 'alive' || liveLeaves.length > 0) activity = 'active';
   else if (terminal && campaignLeaseCompleted) activity = 'completed';
+  else if (terminal && state.live_lease === null) activity = 'terminal';
   else if (terminal) activity = 'dead';
   else if (durableWait) activity = 'awaiting';
   else if (state.phase === 'PREPARED' && state.event_count === 0) activity = 'idle';
@@ -73,7 +76,7 @@ function projectCampaignStatus(projection, rows = [], observedAt, options = {}) 
   const observed = Date.parse(observedAt);
   const started = Date.parse(state.started_at);
   const elapsed = Number.isFinite(observed) && Number.isFinite(started) && observed >= started
-    ? Math.floor((observed - started) / 1000)
+    ? campaignClockElapsedSeconds(state, observed)
     : state.limits.max_wall_seconds;
   const baseline = state.limits.baseline_churn;
   const ratio = Number.isFinite(baseline) && baseline > 0

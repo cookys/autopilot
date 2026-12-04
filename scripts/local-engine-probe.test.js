@@ -7,6 +7,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+require('./lib/test-reaper.js').installReaper(); // no child outlives this file: reaped on exit and on TERM/INT/HUP
 const {
   LocalDeploymentError,
   acquireEndpointLease,
@@ -458,6 +459,7 @@ async function main() {
     'generic CLI result does not fabricate a reusable identity',
   );
 
+  if (assertions !== 50) throw new Error(`local-engine-probe: expected exactly 50 assertions (count pin moved here from hooks/tests/local-engine-probe.test.sh so the L1 run enforces it), got ${assertions}`);
   process.stdout.write(`local engine probe: ${assertions} assertions passed\n`);
 }
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # hooks/tests/dispatch-author-result-provenance.test.sh
 # Unit 2c.i verification oracle: result envelope and authored paths test.
 . "$(dirname "$0")/lib.sh"
@@ -14,33 +15,45 @@ printf '%s' "Write a verification plan." > "$PROMPT"
 # Deterministic fake runner
 FAKE_RUNNER="$TEST_TMP/fake-runner"
 export SENTINEL="$TEST_TMP/sentinel_touched"
+export AUTOPILOT_TEST_LIB="$REPO_ROOT/hooks/tests/lib.sh"
 
-cat <<'EOF' > "$FAKE_RUNNER"
+cat <<EOF > "$FAKE_RUNNER"
 #!/usr/bin/env bash
+$(declare -f read_fake_runner_prompt extract_autopilot_frame_markers print_autopilot_frame_markers)
 echo "OpenAI Codex v0.test.0" >&2
 echo "--------" >&2
 echo "session id: 00000000-0000-4000-8000-000000000000" >&2
 echo "--------" >&2
 
 sidecar=""
-args=("$@")
+args=("\$@")
 i=0
-while [ "$i" -lt "${#args[@]}" ]; do
-  if [ "${args[$i]}" = "--output-last-message" ]; then
-    i=$((i + 1))
-    if [ "$i" -lt "${#args[@]}" ]; then
-      sidecar="${args[$i]}"
+while [ "\$i" -lt "\${#args[@]}" ]; do
+  if [ "\${args[\$i]}" = "--output-last-message" ]; then
+    i=\$((i + 1))
+    if [ "\$i" -lt "\${#args[@]}" ]; then
+      sidecar="\${args[\$i]}"
     fi
   fi
-  i=$((i + 1))
+  i=\$((i + 1))
 done
 
-touch "$SENTINEL"
+touch "\$SENTINEL"
 msg="Success from stub runner"
-if [ -n "$sidecar" ]; then
-  printf '%s\n' "$msg" > "$sidecar"
+if MARKERS="\$(print_autopilot_frame_markers AUTOPILOT-AUTHOR "\$@")"; then
+  BEGIN="\$(printf '%s\\n' "\$MARKERS" | sed -n '1p')"
+  END="\$(printf '%s\\n' "\$MARKERS" | sed -n '2p')"
+  framed=\$(printf '%s\\n%s\\n%s\\n' "\$BEGIN" "\$msg" "\$END")
+  if [ -n "\$sidecar" ]; then
+    printf '%s' "\$framed" > "\$sidecar"
+  fi
+  printf '%s' "\$framed"
+else
+  if [ -n "\$sidecar" ]; then
+    printf '%s\\n' "\$msg" > "\$sidecar"
+  fi
+  printf '%s\\n' "\$msg"
 fi
-printf '%s\n' "$msg"
 exit 0
 EOF
 chmod +x "$FAKE_RUNNER"
@@ -50,7 +63,7 @@ chmod +x "$FAKE_RUNNER"
 # Assert exit/status/runner/model remain correct.
 # Assert selection_source=explicit_cli, selection_path=null, verification_author=null.
 rm -f "$SENTINEL"
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>"$TEST_TMP/dispatch.stderr")"; EXIT=$?; ERR="$(cat "$TEST_TMP/dispatch.stderr")"
 
 assert_eq "0" "$EXIT" "Case 1: exit code 0"
 assert_file_exists "$SENTINEL" "Case 1: fake runner executed"
@@ -93,7 +106,7 @@ assert_eq "0" "$PY_EXIT_1" "Case 1 schema: $PY_OUT_1"
 # Assert selection_source=strict_roster, selection_path=null, verification_author=null.
 # Assert fake runner absent.
 rm -f "$SENTINEL"
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --strict-roster --model "GPT-OSS 120B (Medium)" --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --strict-roster --model "GPT-OSS 120B (Medium)" --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>"$TEST_TMP/dispatch.stderr")"; EXIT=$?; ERR="$(cat "$TEST_TMP/dispatch.stderr")"
 
 assert_eq "2" "$EXIT" "Case 2: exit code 2"
 assert_file_absent "$SENTINEL" "Case 2: fake runner not executed"
@@ -142,12 +155,16 @@ mkdir -p "$CASE3_DIR/.claude"
 EXPECTED_PATH="$CASE3_DIR/.claude/review-loop-config.md"
 
 cat <<EOF > "$EXPECTED_PATH"
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: cc-shim
 - verification_author_effort: high
 - verification_author_endpoint: MY_UNIQUE_EP
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
+- implementer_runner: codex
+- implementer_effort: high
 EOF
 
 ENDPOINT_URL_FIXTURE="https://api.unique-endpoint-fixture.xyz/v1"
@@ -160,7 +177,7 @@ export AUTOPILOT_ENDPOINT_MY_UNIQUE_EP_TOKEN="$ENDPOINT_TOKEN_FIXTURE"
 unset ANTHROPIC_BASE_URL
 unset ANTHROPIC_AUTH_TOKEN
 
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --strict-roster --repo-root "$CASE3_DIR" --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>&1)"; EXIT=$?
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --strict-roster --repo-root "$CASE3_DIR" --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>"$TEST_TMP/dispatch.stderr")"; EXIT=$?; ERR="$(cat "$TEST_TMP/dispatch.stderr")"
 
 # Cleanup env immediately
 unset AUTOPILOT_ENDPOINT_MY_UNIQUE_EP_URL

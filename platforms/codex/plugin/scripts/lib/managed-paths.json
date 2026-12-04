@@ -1,0 +1,10 @@
+{
+  "gate": "m6-merge-gate",
+  "repo": "autopilot",
+  "plan_registered_repos": ["autopilot"],
+  "config_file": "scripts/lib/managed-paths.json",
+  "managed": ["hooks/", "scripts/"],
+  "non_managed_patterns": ["(^|/)tests?/", "\\.test\\.(js|sh)$", "(^|/)fixtures/"],
+  "block_branch_patterns": ["process\\.exit\\(\\s*[1-9]", "decision['\"]?\\s*:\\s*['\"]block", "refuse_", "^\\s*exit\\s+[1-9]"],
+  "auto_action_patterns": ["\\bdispatch\\s*\\(", "\\bfleet\\s+(dispatch|task\\s+open|task\\s+cancel|admin-cancel)", "['\"]task['\"]\\s*,\\s*['\"](open|cancel)['\"]", "admin-cancel", "send\\b.*\\burgent\\b"]
+}

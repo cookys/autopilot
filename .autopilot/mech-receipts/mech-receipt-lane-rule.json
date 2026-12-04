@@ -1,0 +1,48 @@
+{
+  "plan": "autopilot:project/plans/2026-12-04-g6-leak-gates.md@2c1aec72c36a40d6a513be0b428e4336eb94ad74#lane-rule",
+  "plan_base_sha": "2c1aec72c36a40d6a513be0b428e4336eb94ad74",
+  "trio_artifact": "trio-lane-rule.json",
+  "pm_ruling": "01M8YDYR81HXA9XJ57Y0DCZ7M6",
+  "note": "PM ruling 01M8YDYR81HXA9XJ57Y0DCZ7M6: one single-seat PASS review (of d2996609b10cb028fbb011418273ddf3985da891) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude-subagent/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "lane-rule",
+    "source_verdict": "PASS",
+    "source_head_sha": "d2996609b10cb028fbb011418273ddf3985da891",
+    "review_verbatim": {
+      "runner": "claude-subagent",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "PASS",
+      "findings": "none blocking",
+      "head_sha": "d2996609b10cb028fbb011418273ddf3985da891"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/lane-rule-landing-guard.js",
+      "mode": "100755",
+      "before": null,
+      "after": "99e24d20d556f068705fee63447a5ddd5578dbe4"
+    },
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "c325766e17a418b6485b6bfec742eb67c8be0fe2",
+      "after": "cb65f758714b8ad5e67c56bf85eec66333ef9e25"
+    },
+    {
+      "path": "scripts/lane-rule-landing-scan.js",
+      "mode": "100755",
+      "before": null,
+      "after": "27362d60932ecb81511eb6a08faa72f88533d4a9"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "1961d0b3cd50df467d53f66d9d9804f56f9f4991",
+      "after": "6baf13171e7b700be881a3ec2b92ae113b694c54"
+    }
+  ]
+}

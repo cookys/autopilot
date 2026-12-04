@@ -1,0 +1,92 @@
+{
+  "acceptance": {
+    "contract_hash": "67379749c97d66d92174d4f51f7d580441e1b30ccf824df8d33bcf4a43b9c9c4",
+    "criteria_hash": "78910525f2a6d2e623eb44c856b7a4daec1c04d6241e2ead9ec5e143e758fae5",
+    "required_evidence": [
+      "mirror-parity",
+      "review",
+      "tests"
+    ]
+  },
+  "authority_status": "shadow",
+  "data_egress_policy": {
+    "mode": "local-only",
+    "rules": []
+  },
+  "effect_permissions": {
+    "effects": []
+  },
+  "escalation_policy": {
+    "on_role_denied": "block",
+    "on_scope_mismatch": "block",
+    "protected_effects_require_escalation": true
+  },
+  "execution_preferences": {
+    "assurance_profile": "conservative",
+    "assurance_source": "project-default",
+    "data_egress": "local-only",
+    "data_egress_source": "project-default",
+    "guidance_profile": "guided",
+    "guidance_source": "project-default",
+    "topology_preference": "auto",
+    "topology_source": "project-default"
+  },
+  "finish_receipt_schema": {
+    "required_fields": [
+      "authority_status",
+      "decisions_outside_user_intent",
+      "effective_profile",
+      "evidence"
+    ],
+    "schema_id": "mission-finish-v1"
+  },
+  "intent": {
+    "objective": "Ship docs/plans/_archive/2026/09/2026-09-16-ledger-rotation-order.md: the run-ledger rotation carry keeps journal rows in append order (keep-first dedupe by _rotation_root, no sorting primitive), so a campaign whose original segment was GC'd still projects; writer-only, reader untouched.",
+    "requirements_hash": "67379749c97d66d92174d4f51f7d580441e1b30ccf824df8d33bcf4a43b9c9c4",
+    "scope": {
+      "allowed_tools": [
+        "bash",
+        "git",
+        "node"
+      ],
+      "artifact_roots": [
+        "docs",
+        "hooks",
+        "platforms",
+        "scripts",
+        "skills"
+      ],
+      "domains": [
+        "autopilot",
+        "integration"
+      ],
+      "languages": [
+        "javascript",
+        "shell"
+      ],
+      "task_classes": [
+        "implementation",
+        "verification"
+      ]
+    }
+  },
+  "mission_graph_digest": "12915f9bb75c20cb17844215f3d3be79622cce9a17775c3324c14f44b44c325b",
+  "mission_lineage_id": "lineage-v1-1d2dc35a5dc677cb911e81b5791d70a5d1a09768763858cc1a26cdd639c1dc83",
+  "mission_policy_digest": "23373ee72afbff25f8be9b16f3bcd18e3e07a4b88e9f7071d282e54b8e84bdb9",
+  "policy_hash": "78809e3845f5ebf1426050316ea8bede55edbf2364008dbad65bfca3b2645964",
+  "red_lines": [
+    "no-external-publish",
+    "no-production-push",
+    "no-secret-disclosure"
+  ],
+  "resource_ceiling": {
+    "max_cost_usd_micros": 50000000,
+    "max_grant_ttl_seconds": 3600,
+    "max_tokens": 1000000,
+    "max_tool_calls": 1500,
+    "max_wall_seconds": 36000
+  },
+  "schema_version": 1,
+  "task_authority_id": "ce714f1cf625e52e8c7741faeb398e348bdaf531519d636073529a9057b5ff6d",
+  "task_id": "ledger-rotation-order-2026-09-16"
+}

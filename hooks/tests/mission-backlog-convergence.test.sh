@@ -18,7 +18,7 @@ assert.deepStrictEqual(taskRuntime.MERGE_PRODUCT_PATH_PREFIXES, [
 ]);
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'e1-git-'));
 execFileSync('git', ['init', '-q', repo]);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'e1@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'E1']);
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 fs.writeFileSync(path.join(repo, 'src', 'product.js'), 'base\n');
@@ -40,13 +40,16 @@ const record = {
 };
 const common = wo.resolveGitCommonDir(repo);
 const manifestPath = path.join(common, 'e1-manifest.json');
-const persist = (nextRecord) => {
+const durablePath = path.join(common, 'e1-durable.json');
+const persist = (nextRecord, { recovered = false, resourceTip = commit } = {}) => {
   const controller = ctrl.emptyControllerState({
     frozen_denominator: ctrl.buildFrozenDenominator({ projectId: rootId, graphDigest: 'b'.repeat(64), deliverableIds: ['node'], nodeId: 'node' }),
     dispatch_records: [nextRecord],
+    resource_inventory: recovered ? [{ resource_id: nextRecord.resource_id, root_run_id: rootId, work_order_id: workOrderId, tip: resourceTip }] : [],
   });
   fs.writeFileSync(manifestPath, JSON.stringify({ root_run_id: rootId, work_order_id: workOrderId, controller_digest: controller.controller_digest, entries: [nextRecord] }));
-  const workOrder = wo.buildWorkOrder({ root_run_id: rootId, work_order_id: workOrderId, graph_node: 'node', role: 'controller', next_action: 'merge', branch: 'feat/e1', base_sha: baseSha, controller, paths: { manifest: manifestPath } }, { bindArtifacts: true });
+  if (recovered) fs.writeFileSync(durablePath, JSON.stringify({ artifact_type: 'controller_durable_state', root_run_id: rootId, work_order_id: workOrderId, controller_digest: controller.controller_digest, accepted_commit: commit }));
+  const workOrder = wo.buildWorkOrder({ accepted_commit: recovered ? commit : null, root_run_id: rootId, work_order_id: workOrderId, graph_node: 'node', role: 'controller', next_action: 'merge', branch: 'feat/e1', base_sha: baseSha, controller, paths: { manifest: manifestPath, durable: recovered ? durablePath : null } }, { bindArtifacts: true });
   const workOrderFile = wo.workOrderPath(common, rootId, 'node', 1);
   fs.mkdirSync(path.dirname(workOrderFile), { recursive: true });
   wo.writeAtomicJson(workOrderFile, workOrder);
@@ -59,7 +62,106 @@ persist({ ...record, dispatch_depth: 0 });
 assert.ok(ctrl.validateDispatchMergeProvenance(request).problems.some((item) => item.code === 'PROVENANCE_DEPTH0_PRODUCT_EDIT'));
 persist({ ...record, changed_paths: [] });
 assert.ok(ctrl.validateDispatchMergeProvenance(request).problems.some((item) => item.code === 'PROVENANCE_PATH_UNBOUND'));
-console.log('PASS [backlog-convergence-e1] 5 assertions');
+// Malformed modern scope/depth cannot inherit the complete accepted commit.
+for (const changedPaths of [undefined, null, 'src/product.js', {}]) {
+  persist({ ...record, changed_paths: changedPaths, recovered: true });
+  assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+    `modern changed_paths ${JSON.stringify(changedPaths)} must fail closed`);
+}
+for (const depth of [undefined, null, -1, 0.5, '2']) {
+  persist({ ...record, dispatch_depth: depth });
+  assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+    `modern dispatch_depth ${JSON.stringify(depth)} must fail closed`);
+}
+const recoveredRecord = {
+  schema_version: 1, kind: 'implementation', dispatcher_called: true,
+  root_run_id: rootId, work_order_id: workOrderId,
+  dispatch_depth: 2, resource_id: 'sealed-hand',
+};
+persist(recoveredRecord, { recovered: true });
+assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, true,
+  'sealed pre-dispatch record binds the accepted commit');
+for (const depth of [undefined, null, 0, -1, 0.5, '2']) {
+  persist({ ...recoveredRecord, dispatch_depth: depth }, { recovered: true });
+  assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+    `recovered dispatch_depth ${JSON.stringify(depth)} must fail closed`);
+}
+persist(recoveredRecord, { recovered: true, resourceTip: baseSha });
+assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+  'foreign resource tip cannot bind the accepted commit');
+persist(recoveredRecord, { recovered: true });
+fs.appendFileSync(durablePath, ' ');
+assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+  'tampered durable bytes cannot recover provenance');
+for (const fields of [{ accepted_commit: baseSha }, { changed_paths: null }]) {
+  persist({ ...recoveredRecord, ...fields }, { recovered: true });
+  assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+    'explicit modern commit/scope fields cannot masquerade as legacy');
+}
+// Exercise the real campaign-composition producer: its persisted implementation
+// record has no dispatch_depth (the actual Wave 1 sealed authority format).
+const { runCampaignComposition } = require(path.join(root, 'src/engine/campaign-composition'));
+const { canonicalDigest } = require(path.join(root, 'src/engine/campaign-verification'));
+let producedRecord;
+runCampaignComposition({ rootRunId: rootId, workOrderId, promptBytes: 7,
+  maxRepairGenerations: 0, minPanelSize: 1 }, {
+  preflight: () => ({ passed: true }),
+  preEffectAdmit: () => ({ ok: true }),
+  implement: () => ({
+    committed: false, dispatcher_called: true, model_calls: 1,
+    writer_fence: { receipt_digest: 'a'.repeat(64) },
+    raw: { implementation: {
+      run_id: rootId, runner: 'codex', provider: 'codex', model: 'fixture-model',
+      resource_id: 'sealed-hand',
+    } },
+  }),
+  scopeCheck: () => ({ passed: false }), verify: () => ({ passed: false }),
+  review: () => ({ reviewed: false }), adjudicate: () => ({ passed: false }),
+  convergence: () => ({ passed: false }), finalPanel: () => ({ reviewed: false }),
+  onControllerUpdate: (state) => {
+    if (state.dispatch_records.length) producedRecord = state.dispatch_records[0];
+  },
+});
+assert.ok(producedRecord, 'real composition produced the dispatch record');
+assert.strictEqual(Object.hasOwn(producedRecord, 'dispatch_depth'), false);
+persist(producedRecord, { recovered: true });
+assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, true,
+  'authentic producer record recovers only through sealed commit/resource binding');
+for (const fields of [
+  { dispatch_depth: null }, { dispatch_depth: 0 }, { dispatch_depth: -1 },
+  { dispatch_depth: '2' }, { dispatch_depth: 0.5 }, { changed_paths: null },
+  { accepted_commit: baseSha }, { extra_authority: true }, { dispatcher_called: false },
+  { model_calls: 0 }, { generation: 1 }, { run_id: 'foreign-run' },
+]) {
+  const altered = { ...producedRecord, ...fields };
+  const { at, digest, ...body } = altered;
+  altered.digest = canonicalDigest(body); // even a re-sealed malformed producer fails
+  persist(altered, { recovered: true });
+  assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+    `legacy producer rejects ${JSON.stringify(fields)}`);
+}
+persist({ ...producedRecord, model: 'tampered-model' }, { recovered: true });
+assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+  'producer digest mismatch is rejected even with re-sealed Work Order');
+persist(producedRecord, { recovered: true, resourceTip: baseSha });
+assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false,
+  'authentic producer still requires exact resource tip');
+persist(producedRecord); // missing sealed durable and accepted commit
+assert.strictEqual(ctrl.validateDispatchMergeProvenance(request).ok, false);
+
+// IO/parse failures remain structured rejections through the outer boundary.
+for (const corruptDurable of [
+  () => fs.unlinkSync(durablePath),
+  () => fs.writeFileSync(durablePath, '{not-json'),
+]) {
+  persist(recoveredRecord, { recovered: true });
+  corruptDurable();
+  const result = ctrl.validateDispatchMergeProvenance(request);
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(result.admitted, false);
+  assert.ok(result.problems.some((item) => item.code === 'PROVENANCE_WORK_ORDER_INVALID'));
+}
+console.log('PASS [backlog-convergence-e1] 49 assertions');
 
 const qp = require(path.join(root, 'src/readiness/qualification-provider'));
 const now = '2026-08-02T00:00:00.000Z';
@@ -76,12 +178,14 @@ const wrongTuple = { role: 'reviewer', runner: 'codex', model: 'gpt-5.6-sol', ef
 assert.strictEqual(qp.issueExactRoleQualification(provider, { tuple: wrongTuple, now }), null);
 console.log('PASS [backlog-convergence-qualification] 10 assertions');
 NODE
+assert_exit_code "$?" "0" "provenance and qualification assertions"
 
 # Build the exact historical B/C authority inside an isolated Git common-dir.
 # The production selector remains repo-bound: no caller-selected authority path
 # or process override is introduced for this fixture.
 MISSION_FIXTURE_REPO="$TEST_TMP/legacy-mission-repo"
-git clone -q --no-local "$REPO_ROOT" "$MISSION_FIXTURE_REPO"
+git clone -q --shared "$REPO_ROOT" "$MISSION_FIXTURE_REPO"
+materialise_graph_named_paths "$MISSION_FIXTURE_REPO"
 
 # Resolve the current graph through the ordinary production admission path
 # before the isolated repository has any historical Mission authority.
@@ -101,8 +205,9 @@ const { execFileSync } = require('child_process');
 const [root, repo] = process.argv.slice(2);
 const mission = require(path.join(root, 'src', 'engine', 'mission-convergence'));
 const { LEGACY } = require(path.join(root, 'scripts', 'mission-terminal-reconcile'));
+const missionsDir = require(path.join(root, 'scripts', 'lib', 'repo-layout.js')).path('missions_dir');
 const executionGraph = JSON.parse(fs.readFileSync(
-  path.join(root, 'docs', 'mission-backlog-bc-execution-graph.json'),
+  path.join(root, missionsDir, 'mission-backlog-bc-execution-graph.json'),
   'utf8',
 ));
 assert.strictEqual(executionGraph.graph_digest, LEGACY.graph_digest);

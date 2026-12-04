@@ -32,12 +32,12 @@ for skill_dir in "$SKILLS_DIR"/*/; do
       frontmatter="$(awk 'NR==1{next} /^---$/{exit} {print}' "$skill_file")"
 
       # Check name: field
-      if ! echo "$frontmatter" | grep -q '^name:'; then
+      if ! grep -q '^name:' < <(echo "$frontmatter"); then
         errors+=("missing 'name:' field in frontmatter")
       fi
 
       # Check description: field
-      if ! echo "$frontmatter" | grep -q '^description:'; then
+      if ! grep -q '^description:' < <(echo "$frontmatter"); then
         errors+=("missing 'description:' field in frontmatter")
       fi
     fi
@@ -78,6 +78,30 @@ for skill_dir in "$SKILLS_DIR"/*/; do
     failures+=("$skill_name")
   fi
 done
+
+# G37 spawn-site gate (plan 5.9): every file that can start a claude process is registered in
+# scripts/lib/claude-spawn-sites.json (wired / out_of_scope / frozen_legacy); a wired file must reach the account layer.
+echo ""
+echo "Claude spawn sites:"
+if node "$SCRIPT_DIR/check-claude-spawn-sites.js"; then
+  echo "  PASS  claude spawn sites"
+else
+  echo "  FAIL  claude spawn sites"
+  failed=$((failed + 1))
+  failures+=("claude-spawn-sites")
+fi
+
+# Retirement lint: a runner in scripts/lib/retired-runners.json must be gone from the known-runner map,
+# so "retire a runner" and its registry entry ship in the same push.
+echo ""
+echo "Retired runners:"
+if node "$SCRIPT_DIR/topology-prune.js" --lint; then
+  echo "  PASS  retired runners"
+else
+  echo "  FAIL  retired runners"
+  failed=$((failed + 1))
+  failures+=("retired-runners")
+fi
 
 echo ""
 echo "Summary: $total skills found, $passed passed, $failed failed"

@@ -1,0 +1,128 @@
+'use strict';
+
+/**
+ * pm-readback — compaction epoch and read-back credentials for the PM tracking-loss plan v3, M2 (C1).
+ * Fleet-Task 01M8NBBPZ1E5H01C4AD0X41TD6.
+ *
+ * Failure it prevents: after a context compaction a seat cancels/accepts/rejects a task from a stale summary,
+ * without having read its current state (next_step, waiting_on, unchecked items, latest comments), so open
+ * conditions are lost. A credential is `(epoch, task id, version)`; it is recorded only by scripts/pm-task-readback.js
+ * after `fleet task show --json` succeeded and its text was printed into the session.
+ *
+ * State lives in the live (tmpfs) dir under pm-readback/, keyed by session id: <sid>.json = { epoch, creds }.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+const { resolveLiveDir, sanitizeSessionId } = require('./live-state-dir.js');
+
+const MAX_BATCH = 8;
+
+// An empty id has no key: callers must treat it as "cannot bind a credential", never fold it into a shared bucket.
+function sessionKey(sid) {
+  const raw = sid || process.env.CLAUDE_CODE_SESSION_ID || '';
+  return raw ? sanitizeSessionId(raw) : '';
+}
+
+function stateFile(sid, env = process.env) {
+  const base = resolveLiveDir({ env });
+  const dir = path.join(typeof base === 'string' ? base : base.base, 'pm-readback');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return path.join(dir, `${sessionKey(sid)}.json`);
+}
+
+function load(sid, env) {
+  try { return JSON.parse(fs.readFileSync(stateFile(sid, env), 'utf8')); } catch { return { epoch: 0, creds: {} }; }
+}
+
+function save(sid, state, env) {
+  const file = stateFile(sid, env);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+// SessionStart(compact): a new epoch invalidates every earlier credential.
+function bumpEpoch(sid, env) {
+  const s = load(sid, env);
+  save(sid, { epoch: (s.epoch || 0) + 1, creds: {} }, env);
+}
+
+function recordCred(sid, id, version, env) {
+  const s = load(sid, env);
+  s.creds[id] = { epoch: s.epoch || 0, version };
+  save(sid, s, env);
+}
+
+function hasCred(sid, id, env) {
+  const s = load(sid, env);
+  const c = s.creds[id];
+  return c && c.epoch === (s.epoch || 0) ? c.version : null;
+}
+
+const isSystem = (c) => !c || !c.author || c.author.member === 'courier' || c.author.courier === 'courier' || c.author.member === 'fleet';
+
+// Fingerprint of what a decision on the task depends on. A change in any of these is a new version.
+function version(task) {
+  const open = (task.done_when_items || []).filter((i) => !i.checked).map((i) => i.id || i.text || i);
+  const pick = {
+    state: task.state, next_step: task.next_step, progress: task.progress, waiting_on: task.waiting_on,
+    due: task.next_evidence_due, done_when: task.done_when, open,
+    comments: (task.comments || []).map((c) => c.id),
+  };
+  // A non-null degraded_reason is a new version, so a credential taken before the degradation no longer matches.
+  if (task.degraded_reason != null) pick.degraded_reason = task.degraded_reason;
+  return crypto.createHash('sha256').update(JSON.stringify(pick)).digest('hex').slice(0, 16);
+}
+
+// Non-null degraded_reason: the show payload is not a read. Empty string is still non-null.
+function degradedWhy(task) {
+  if (!task || task.degraded_reason == null) return '';
+  return `降級未讀：${task.degraded_reason}`;
+}
+
+// Every comment whose text starts with one of these, system authors included. Full text, no length cap.
+function extendTexts(comments) {
+  return (comments || [])
+    .filter((c) => /^\[extend:(?:ask|scope-add)\]/.test(String(c && c.text || '')))
+    .map((c) => String(c.text));
+}
+
+function summarize(task) {
+  const human = (task.comments || []).filter((c) => !isSystem(c));
+  const last3 = human.slice(-3);
+  const open = (task.done_when_items || []).filter((i) => !i.checked);
+  const lines = [
+    `## ${task.task_id} [${task.state}] ${task.title || ''}`,
+    `next_step: ${task.next_step || '（無）'}`,
+    `progress: ${task.progress || '（無）'}`,
+    `waiting_on: ${typeof task.waiting_on === 'string' ? task.waiting_on : JSON.stringify(task.waiting_on || null)}`,
+    `evidence_due: ${task.next_evidence_due || '（無）'}`,
+    `done_when: ${task.done_when ? `${task.done_when.checked}/${task.done_when.total}` : '（無）'}${open.length ? ` 未勾：${open.map((i) => i.text || i.id || JSON.stringify(i)).join('；')}` : ''}`,
+    `最近 ${last3.length} 則非系統留言（全 ${human.length} 則）：`,
+    ...last3.map((c) => `- ${c.id}：${String(c.text || '').replace(/\n/g, ' ')}`),
+  ];
+  const extend = extendTexts(task.comments);
+  if (extend.length) {
+    lines.push(`延長請求全文（${extend.length} 則，不截斷）：`);
+    lines.push(...extend);
+  }
+  lines.push(`version: ${version(task)}`);
+  return lines.join('\n');
+}
+
+// Default 20s for the CLI. The terminal-call guard passes about 3.5s so this returns before the hook's 5s cap.
+// 16 MiB: Node's 1 MiB spawn default truncates a task whose extend comments exceed it.
+function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = {}) {
+  const r = run('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0) return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}` };
+  try {
+    const task = JSON.parse(r.stdout);
+    if (!task || task.task_id !== id) return { ok: false, why: 'task_id mismatch' };
+    return { ok: true, task };
+  } catch (e) { return { ok: false, why: `bad json: ${e.message}` }; }
+}
+
+module.exports = { MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, sessionKey, degradedWhy };

@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { TextDecoder } = require('util');
+const { parseChainCommand } = require('../../scripts/lib/chain-command.js');
 const {
   canonicalJson,
   cloneCanonical,
@@ -142,6 +143,7 @@ function validateCatalog(raw, repoRoot = DEFAULT_REPO_ROOT) {
     'hook_classes_sha256',
     'rule_migration_sha256',
     'guided_compatibility_sha256',
+    'guided_dispositions_sha256',
     'category_totals',
     'core',
     'profiles',
@@ -156,6 +158,7 @@ function validateCatalog(raw, repoRoot = DEFAULT_REPO_ROOT) {
     'hook_classes_sha256',
     'rule_migration_sha256',
     'guided_compatibility_sha256',
+    'guided_dispositions_sha256',
   ]) {
     assertSha(catalog[field], `profile catalog.${field}`);
   }
@@ -206,6 +209,11 @@ function validateCatalog(raw, repoRoot = DEFAULT_REPO_ROOT) {
       'profiles/guided-compatibility.json',
       catalog.guided_compatibility_sha256,
       'guided compatibility record',
+    ],
+    [
+      'profiles/guided-baseline-dispositions.json',
+      catalog.guided_dispositions_sha256,
+      'guided baseline dispositions',
     ],
   ];
   for (const [relative, expectedHash, label] of bindingFiles) {
@@ -303,18 +311,27 @@ function loadHookClasses(repoRoot = DEFAULT_REPO_ROOT) {
       'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
     ],
     PostToolUse: [
-      'context-budget', 'accumulator', 'test-runner', 'design-quality',
+      'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
     ],
     PostToolUseFailure: ['mcp-health'],
     Stop: [
-      'cost-tracker', 'session-summary', 'check-console', 'batch-format',
+      'cost-tracker', 'session-summary', 'check-console', 'batch-format', 'askpm-log',
     ],
   };
   const wired = [];
   for (const [eventName, groups] of Object.entries(hookManifest.hooks || {})) {
     for (const group of groups) {
       for (const hook of group.hooks || []) {
-        const match = /\/hooks\/([A-Za-z0-9._-]+)\.js(?:\s|$)/u.exec(hook.command || '');
+        let chain = null;
+        try { chain = parseChainCommand(hook.command || ''); } catch (e) {
+          payloadError(`unreadable post-tool-chain registration: ${e.message}`, 'PROFILE_HOOK_DRIFT');
+        }
+        if (chain) {
+          // guard port (BL-0241): the chain hosts exactly the stems its command names, in that order
+          for (const stem of chain.members) wired.push(stem);
+          continue;
+        }
+        const match =/\/hooks\/([A-Za-z0-9._-]+)\.js(?:\s|$)/u.exec(hook.command || '');
         if (!match) continue;
         if (match[1] === 'opt-in-multiplexer') {
           for (const stem of (MULTIPLEXER_EVENT_TABLE[eventName] || [])) {

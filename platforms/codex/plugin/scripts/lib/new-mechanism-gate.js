@@ -1,0 +1,378 @@
+'use strict';
+/**
+ * new-mechanism-gate.js — M6 merge gate: a NEW MECHANISM in a managed path needs a plan first, then a review.
+ * Mode E of scripts/check-phase-review-receipt.js (`--mech-gate`). Plan: pm knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M6.
+ *
+ * Managed paths come from the gate's own fixed config (scripts/lib/managed-paths.json, read from the BASE side so a
+ * change cannot widen its own exemption). New mechanism = in a managed non-test file: (a) a new file, (b) a net-new
+ * blocking branch, (c) a net-new automatic action call, (d) any change to the config file itself (even one deleted line).
+ * Then the merge needs `Plan: <repo>:<path>@<sha>#<id>` and a receipt (lineage + per-file path/mode/before/after blob),
+ * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
+ * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
+ * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
+ * The plan repo comes from the Plan trailer's <repo> prefix. When the prefix equals gateCfg.repo, that repo
+ * is the gated repo root (--repo-root), whatever the configured path says. Any other prefix uses the
+ * configured path only when its directory name matches: basename with a trailing ".git" removed, and for
+ * a path ending in /.git the parent name, same rule. Prefix "pm" also matches "pm-fleet"
+ * (PLAN_REPO_NAME_ALIASES). The configured path is, in order, --plan-repo-root, then AUTOPILOT_PLAN_REPO,
+ * then the string m6.plan_repo in the operator config (configPath({ env, home })). No match, or no
+ * configured path, is plan_repo_unreadable; the detail names the prefix and the configured path, then
+ * says how to set AUTOPILOT_PLAN_REPO or m6.plan_repo. A missing config file, invalid JSON, or a
+ * non-string or empty m6.plan_repo is "not configured", never a gate_error.
+ * PM ruling M6-1 stays for a repo that is not in this file's plan_registered_repos: plan_repo_unreadable
+ * fails open and the audit row records repo and sha. A registered repo (config `repo` listed in
+ * DEFAULT_CONFIG.plan_registered_repos, not in the pushed copy) blocks on plan_repo_unreadable in every
+ * mode, not only --push. A receipt that is not a plain object with an array `files` is receipt_invalid
+ * in every mode.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+const stopLib = require('../../hooks/stop-aggregator-lib');
+const { configPath } = require('./config-path');
+
+// Appended to every plan_repo_unreadable detail. Placeholders only; never a real local path.
+const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO="<path-to-plan-repo-clone>", or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
+
+const GATE = 'm6-merge-gate';
+const ZERO = /^0+$/;
+// Directory-name alias for a Plan trailer prefix. Not managed-paths.json: that file is itself a gated mechanism.
+const PLAN_REPO_NAME_ALIASES = { pm: 'pm-fleet' };
+const DEFAULT_CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'managed-paths.json'), 'utf8'));
+
+class Block extends Error { constructor(reason, detail) { super(detail || reason); this.reason = reason; this.detail = detail || ''; } }
+
+// A git hook runs with GIT_DIR (and friends) pointing at the pushing repo; `git -C <other>` would still use it.
+// Every variable that picks the repository location or its object/ref sources (incl. the push quarantine).
+const GIT_REPO_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX',
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_QUARANTINE_PATH', 'GIT_NAMESPACE',
+  'GIT_CEILING_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE', 'GIT_REPLACE_REF_BASE', 'GIT_NO_REPLACE_OBJECTS'];
+function cleanGitEnv(env) {
+  const e = { ...env };
+  for (const k of GIT_REPO_ENV) delete e[k];
+  return e;
+}
+function git(root, args, opts = {}) {
+  const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts, env: cleanGitEnv(opts.env || process.env) });
+  if (r.error) throw r.error;
+  return r;
+}
+function gitOk(root, args) {
+  const r = git(root, args);
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim().slice(0, 200)}`);
+  return r.stdout;
+}
+
+function loadConfig(root, base) {
+  const r = git(root, ['show', `${base}:${DEFAULT_CONFIG.config_file}`]);
+  if (r.status !== 0) return DEFAULT_CONFIG; // bootstrap: the change that introduces the config
+  return JSON.parse(r.stdout);
+}
+
+const isManaged = (gateCfg, f) => gateCfg.managed.some((p) => f.startsWith(p)) && !gateCfg.non_managed_patterns.some((re) => new RegExp(re).test(f));
+
+// Changed files base..tip: [{path, status, mode, before, after}] (before/after null when absent).
+function changedFiles(root, base, tip) {
+  const out = gitOk(root, ['diff', '--raw', '--no-abbrev', '-z', '-M', base, tip]);
+  const parts = out.split('\0');
+  const files = [];
+  for (let i = 0; i < parts.length && parts[i]; i++) {
+    const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])(\d*)$/.exec(parts[i]);
+    if (!m) throw new Error(`unparseable git diff --raw row: ${parts[i]}`);
+    const status = m[5];
+    const p1 = parts[++i];
+    const p2 = (status === 'R' || status === 'C') ? parts[++i] : p1;
+    files.push({ path: p2, oldPath: p1, status, mode: ZERO.test(m[4]) ? m[1] : m[2], before: ZERO.test(m[3]) ? null : m[3], after: ZERO.test(m[4]) ? null : m[4], similar100: m[6] === '100' });
+  }
+  return files;
+}
+
+const COMMENT = /^\s*(\/\/|#|\*|\/\*)/;
+function matchCount(lines, res) {
+  return lines.filter((l) => !COMMENT.test(l) && res.some((re) => re.test(l))).length;
+}
+// Net-new count of lines matching the patterns in one file's patch (added minus removed).
+function netNew(root, base, tip, f, patterns) {
+  const res = patterns.map((p) => new RegExp(p));
+  const diff = gitOk(root, ['diff', '-U0', '--no-color', base, tip, '--', f.oldPath, f.path]);
+  const added = []; const removed = [];
+  for (const l of diff.split('\n')) {
+    if (l.startsWith('+++') || l.startsWith('---')) continue;
+    if (l.startsWith('+')) added.push(l.slice(1)); else if (l.startsWith('-')) removed.push(l.slice(1));
+  }
+  return matchCount(added, res) - matchCount(removed, res);
+}
+
+// Pure-ish detector: which new-mechanism forms appear in this change. Returns {kinds:{a,b,c,d}, files, managed}.
+function detect(root, base, tip, gateCfg) {
+  const all = changedFiles(root, base, tip);
+  const files = all.filter((f) => isManaged(gateCfg, f.path) || f.path === gateCfg.config_file);
+  const kinds = { a: [], b: [], c: [], d: [] };
+  for (const f of files) {
+    if (f.path === gateCfg.config_file || f.oldPath === gateCfg.config_file) { kinds.d.push(f.path); continue; }
+    if (f.status === 'A' || f.status === 'C') kinds.a.push(f.path); // a new file is also scanned for (b)/(c): they decide urgency
+    if (f.status === 'R' && f.similar100) continue;
+    if (f.status === 'D') continue;
+    if (netNew(root, base, tip, f, gateCfg.block_branch_patterns) > 0) kinds.b.push(f.path);
+    if (netNew(root, base, tip, f, gateCfg.auto_action_patterns) > 0) kinds.c.push(f.path);
+  }
+  const isNew = Object.values(kinds).some((v) => v.length);
+  return { kinds, files, isNew };
+}
+
+// ---- trailers ----
+function trailer(msg, key) {
+  const m = new RegExp(`^${key}:[ \\t]*(.+?)[ \\t]*$`, 'mi').exec(msg || '');
+  return m ? m[1] : null;
+}
+const PLAN_RE = /^([A-Za-z0-9._-]+):([^@\s#]+)@([0-9a-f]{7,40})#([A-Za-z0-9_-]+)$/;
+
+// ---- plan scope block ----
+function scopeBlock(text) {
+  const re = /```ya?ml\n([\s\S]*?)```/g; let m;
+  while ((m = re.exec(text))) if (/^scope:/m.test(m[1])) return { start: m.index, end: m.index + m[0].length, body: m[1] };
+  return null;
+}
+function parseScope(text) {
+  const b = scopeBlock(text); const items = [];
+  if (!b) return items;
+  for (const l of b.body.split('\n')) {
+    const m = /^\s*-\s*\{\s*id:\s*([\w-]+)\s*,\s*repo:\s*([\w-]+)\s*,\s*paths:\s*\[([^\]]*)\]\s*\}/.exec(l);
+    if (m) items.push({ id: m[1], repo: m[2], paths: m[3].split(',').map((s) => s.trim()).filter(Boolean) });
+  }
+  return items;
+}
+const withoutScope = (text) => { const b = scopeBlock(text); return b ? text.slice(0, b.start) + text.slice(b.end) : text; };
+
+function readReceipt(file) {
+  let receipt;
+  try { receipt = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Block('receipt_missing', `${file}: ${e.code || e.message}`); }
+  if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt) || !Array.isArray(receipt.files)) {
+    throw new Block('receipt_invalid', 'receipt must be a plain object with an array files');
+  }
+  return receipt;
+}
+
+function planRepoBasename(p) {
+  const resolved = path.resolve(p);
+  const base = path.basename(resolved);
+  const named = base === '.git' ? path.basename(path.dirname(resolved)) : base;
+  return named.replace(/\.git$/, '');
+}
+
+// Trailer prefix picks the plan repo. gateCfg.repo (autopilot) is always the gated root.
+// Seat default after the flag and AUTOPILOT_PLAN_REPO. Missing file, bad JSON, or a non-string/empty
+// m6.plan_repo means not configured. Never throws: a throw here would become gate_error (fail-open).
+function planRepoFromConfig(env) {
+  try {
+    const opts = { env };
+    if (env.HOME) opts.home = env.HOME;
+    const parsed = JSON.parse(fs.readFileSync(configPath(opts), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const c = parsed.m6;
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+    if (typeof c.plan_repo !== 'string' || c.plan_repo === '') return null;
+    return c.plan_repo;
+  } catch {
+    return null;
+  }
+}
+
+function configuredPlanRepo(flags, env) {
+  if (flags['plan-repo-root']) return flags['plan-repo-root'];
+  if (env.AUTOPILOT_PLAN_REPO) return env.AUTOPILOT_PLAN_REPO;
+  return planRepoFromConfig(env);
+}
+
+function resolvePlanRepo(prefix, gateCfg, root, configured) {
+  if (prefix === gateCfg.repo) return root;
+  const name = configured ? planRepoBasename(configured) : '';
+  const alias = PLAN_REPO_NAME_ALIASES[prefix];
+  if (configured && (name === prefix || (alias !== undefined && name === alias))) return configured;
+  throw new Block('plan_repo_unreadable', `plan repo prefix ${prefix} does not match configured path ${configured == null ? '' : configured}`);
+}
+
+function checkLineage({ plan, planRepo, receipt, ledger }) {
+  if (!planRepo) throw new Block('plan_repo_unreadable', 'no --plan-repo-root / AUTOPILOT_PLAN_REPO given; plan lineage cannot be re-derived');
+  const B = git(planRepo, ['rev-parse', '--verify', `${plan.sha}^{commit}`]);
+  if (B.status !== 0) throw new Block('plan_repo_unreadable', `plan sha ${plan.sha} not found in ${planRepo}`);
+  const Bsha = B.stdout.trim();
+  if (!receipt.plan_base_sha) throw new Block('lineage_no_base', 'receipt has no plan_base_sha (trio-converged base A)');
+  const Ar = git(planRepo, ['rev-parse', '--verify', `${receipt.plan_base_sha}^{commit}`]);
+  if (Ar.status !== 0) throw new Block('lineage_base_unknown', `plan_base_sha ${receipt.plan_base_sha} not in plan repo`);
+  const Asha = Ar.stdout.trim();
+  if (git(planRepo, ['merge-base', '--is-ancestor', Asha, Bsha]).status !== 0) throw new Block('lineage_not_descendant', 'plan sha B does not descend from trio base A');
+  const show = (sha) => { const r = git(planRepo, ['show', `${sha}:${plan.path}`]); if (r.status !== 0) throw new Block('plan_repo_unreadable', `${plan.path} missing at ${sha}`); return r.stdout; };
+  const textA = show(Asha); const textB = show(Bsha);
+  // trio record: the converged plan-artifact for A must hash-match the plan at A
+  if (!receipt.trio_artifact) throw new Block('lineage_no_trio', 'receipt has no trio_artifact');
+  let art; try { art = JSON.parse(fs.readFileSync(path.resolve(ledger, receipt.trio_artifact), 'utf8')); } catch (e) { throw new Block('lineage_no_trio', `trio_artifact unreadable: ${e.code || e.message}`); }
+  if (art.plan_sha256 !== crypto.createHash('sha256').update(textA).digest('hex')) throw new Block('lineage_trio_mismatch', 'trio artifact plan_sha256 is not the plan at base A');
+  if (Asha !== Bsha) {
+    if (withoutScope(textA) !== withoutScope(textB)) throw new Block('lineage_outside_scope', 'A..B changes the plan outside its scope block');
+    const sa = parseScope(textA); const sb = parseScope(textB);
+    const idsA = new Set(sa.map((i) => i.id));
+    for (const it of sb) if (!idsA.has(it.id)) throw new Block('lineage_new_id', `B adds mechanism id ${it.id}`);
+    for (const it of sa) {
+      const now = sb.filter((j) => j.id === it.id && j.repo === it.repo).flatMap((j) => j.paths);
+      const lost = it.paths.filter((p) => !now.includes(p));
+      if (lost.length) throw new Block('lineage_paths_removed', `B drops ${it.id}/${it.repo} paths ${lost.join(',')}`);
+    }
+    const r = receipt.single_review;
+    if (!r || !r.reviewer || !/^(SHIP|SHIP-AS-IS|pass)$/.test(r.verdict || '') || !r.sha || !Bsha.startsWith(r.sha)) throw new Block('lineage_no_single_review', 'plan B has no single-family review receipt for exactly that sha');
+  }
+  return parseScope(textB);
+}
+
+function checkReceipt({ receipt, planRaw, plan, gateCfg, files }) {
+  if (receipt.plan !== planRaw) throw new Block('receipt_plan_mismatch', `receipt plan ${receipt.plan} != trailer ${planRaw}`);
+  const ir = receipt.impl_review;
+  if (!ir || !ir.reviewer || ir.verdict !== 'implements' || ir.mechanism_id !== plan.id) throw new Block('receipt_no_impl_review', 'impl_review must name a reviewer, verdict "implements" and this mechanism id');
+  const want = new Map(files.map((f) => [f.path, f]));
+  const have = new Map((receipt.files || []).map((f) => [f.path, f]));
+  for (const p of want.keys()) if (!have.has(p)) throw new Block('receipt_files_mismatch', `changed managed file ${p} is not in the receipt`);
+  for (const p of have.keys()) if (!want.has(p)) throw new Block('receipt_files_mismatch', `receipt lists ${p}, which this change does not touch`);
+  for (const [p, f] of want) {
+    const h = have.get(p);
+    if (h.mode !== f.mode) throw new Block('receipt_mode_mismatch', `${p}: mode ${h.mode} != ${f.mode}`);
+    if ((h.before || null) !== f.before) throw new Block('receipt_blob_mismatch', `${p}: before blob differs`);
+    if ((h.after || null) !== f.after) throw new Block('receipt_blob_mismatch', `${p}: after blob differs`);
+  }
+}
+
+function fleetRun(env, args) {
+  const r = spawnSync(env.FLEET_BIN || 'fleet', args, { env, encoding: 'utf8', timeout: 30000 });
+  return { ok: !r.error && r.status === 0, out: `${r.stdout || ''}`, err: `${r.stderr || ''}` };
+}
+
+function checkFixOf(value, root, env) {
+  if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value)) {
+    if (!fleetRun(env, ['task', 'show', value, '--json']).ok) throw new Block('fix_of_unknown', `Fix-of task ${value} does not exist`);
+  } else if (/^[0-9a-f]{7,40}$/.test(value)) {
+    if (git(root, ['cat-file', '-e', `${value}^{commit}`]).status !== 0) throw new Block('fix_of_unknown', `Fix-of commit ${value} does not exist`);
+  } else throw new Block('fix_of_unknown', 'Fix-of must be a 26-char task id or a commit sha');
+}
+
+// C5: open the follow-up review ticket (24 h; urgent when (b)/(c)/(d)). Idempotent per Fix-of + tip via the audit log.
+function openReviewTicket({ env, urgent, files, key }) {
+  try {
+    const af = stopLib.auditPath(env);
+    if (fs.existsSync(af) && fs.readFileSync(af, 'utf8').split('\n').some((l) => l.includes('"fix_review_ticket"') && l.includes(`"key":"${key}"`))) return 'exists';
+    const title = `[補審] 緊急修正未先過計畫，24 小時內補審 ${files.slice(0, 3).join(' ')}`;
+    const o = fleetRun(env, ['task', 'open', title, '--kind', 'review']);
+    const id = (/\b[0-9A-HJKMNP-TV-Z]{26}\b/.exec(o.out) || [])[0];
+    if (!o.ok || !id) throw new Error(`task open failed: ${o.err.trim().slice(0, 150)}`);
+    fleetRun(env, ['task', 'evidence', id, '--due', '24h']);
+    if (urgent) fleetRun(env, ['task', 'priority', id, 'P0', '--reason', 'urgent: Fix-of adds a blocking branch, auto action or gate config change']);
+    stopLib.appendRow(stopLib.auditPath(env), { at: new Date().toISOString(), gate: GATE, verdict: 'pass', reason: 'fix_review_ticket', kind: 'fix_review_ticket', key, task: id, urgent });
+    return id;
+  } catch (e) { stopLib.notifyPatrol(env, GATE, `review_ticket_failed: ${e.message}`); return null; }
+}
+
+function evaluate(opts, env) {
+  const { root, base, tip } = opts;
+  const gateCfg = loadConfig(root, base);
+  const det = detect(root, base, tip, gateCfg);
+  const files = det.files.filter((f) => f.path !== undefined);
+  const result = { gate: GATE, kinds: Object.fromEntries(Object.entries(det.kinds).filter(([, v]) => v.length)), files: files.map((f) => f.path) };
+  if (!det.isNew) return { ...result, result: 'pass', reason: 'no_new_mechanism' };
+  try { return judge({ ...opts, gateCfg, det, files, result }, env); } catch (e) {
+    if (e instanceof Block) e.result = result;
+    e.repoName = gateCfg.repo;
+    throw e;
+  }
+}
+
+function registeredRepo(name) {
+  return Array.isArray(DEFAULT_CONFIG.plan_registered_repos) && DEFAULT_CONFIG.plan_registered_repos.includes(name);
+}
+
+function tipSha(root, tip) {
+  const r = git(root, ['rev-parse', '--verify', `${tip}^{commit}`]);
+  return r.status === 0 ? r.stdout.trim() : String(tip);
+}
+
+function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
+  const msg = opts.message || '';
+  const subjects = isCommit(root, tip) && isAncestor(root, base, tip) ? gitOk(root, ['log', '--format=%s', `${base}..${tip}`]).split('\n').filter(Boolean) : [msg.split('\n')[0]];
+  if (subjects.length && subjects.every((s) => /^Revert\b/.test(s))) return { ...result, result: 'pass', reason: 'revert' };
+  const fixOf = trailer(msg, 'Fix-of');
+  const planRaw = trailer(msg, 'Plan');
+  if (fixOf && !planRaw) {
+    checkFixOf(fixOf, root, env);
+    const urgent = det.kinds.b.length + det.kinds.c.length + det.kinds.d.length > 0;
+    const ruling = trailer(msg, 'PM-Cap-Ruling');
+    const base = { ...result, result: 'pass', reason: 'fix_of', fix_of: fixOf, urgent };
+    if (ruling && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ruling)) {
+      return { ...base, review_ticket: 'skipped_pm_cap_ruling', pm_cap_ruling: ruling };
+    }
+    const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${git(root, ['rev-parse', `${tip}^{tree}`]).stdout.trim()}` });
+    return { ...base, review_ticket: ticket };
+  }
+  if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
+  if (/^plan-first$/i.test(planRaw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');
+  const m = PLAN_RE.exec(planRaw);
+  if (!m) throw new Block('plan_malformed', `Plan must be <repo>:<path>@<sha>#<id>, got ${planRaw}`);
+  const plan = { repo: m[1], path: m[2], sha: m[3], id: m[4] };
+  const receiptFile = opts.receipt || path.join(opts.ledger, `mech-receipt-${plan.id}.json`);
+  const receipt = readReceipt(receiptFile);
+  const planRepo = resolvePlanRepo(plan.repo, gateCfg, root, opts.planRepo);
+  const scopeB = checkLineage({ plan, planRepo, receipt, ledger: path.dirname(receiptFile) });
+  if (!scopeB.some((i) => i.id === plan.id)) throw new Block('plan_id_unknown', `mechanism id ${plan.id} is not in the plan scope block`);
+  for (const f of files) {
+    const ok = scopeB.some((i) => i.id === plan.id && i.repo === gateCfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
+    if (!ok) throw new Block('scope_not_covered', `${f.path} is not covered by scope ${plan.id}/${gateCfg.repo}`);
+  }
+  checkReceipt({ receipt, planRaw, plan, gateCfg, files });
+  return { ...result, result: 'pass', reason: 'plan_receipt_ok', plan: planRaw };
+}
+
+const isCommit = (root, rev) => git(root, ['cat-file', '-t', rev]).stdout.trim() === 'commit';
+const isAncestor = (root, a, b) => git(root, ['merge-base', '--is-ancestor', a, b]).status === 0;
+
+// Entry used by check-phase-review-receipt.js. Returns the exit code; prints one JSON line.
+function run(flags, env = process.env) {
+  const root = path.resolve(flags['repo-root'] || process.cwd());
+  const opts = {
+    root, base: flags.base, tip: flags.tip || 'HEAD',
+    receipt: flags.receipt, ledger: flags.ledger || path.join(root, '.autopilot', 'mech-receipts'),
+    planRepo: configuredPlanRepo(flags, env),
+    message: '', noTicket: flags['no-ticket'] === true,
+  };
+  let res;
+  try {
+    if (!opts.base) throw new Error('--base is required');
+    if (flags['message-file']) {
+      try { opts.message = fs.readFileSync(flags['message-file'], 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; opts.message = ''; }
+    }
+    else if (isCommit(root, opts.tip)) opts.message = gitOk(root, ['log', '-1', '--format=%B', opts.tip]);
+    res = evaluate(opts, env);
+  } catch (e) {
+    // Registered repos block on plan_repo_unreadable in every mode. Unregistered repos stay fail-open (M6-1).
+    if (e instanceof Block && e.reason === 'plan_repo_unreadable') {
+      const repo = e.repoName || DEFAULT_CONFIG.repo;
+      const sha = tipSha(root, opts.tip);
+      const closed = registeredRepo(repo);
+      if (!closed) stopLib.notifyPatrol(env, GATE, `plan_repo_unreadable: ${e.detail}`);
+      const cause = (e.detail || '').trim();
+      const detail = cause ? `${cause} ${PLAN_REPO_HINT}` : PLAN_REPO_HINT;
+      res = { ...(e.result || {}), gate: GATE, result: closed ? 'block' : 'fail_open', reason: 'plan_repo_unreadable', detail, repo, sha };
+    } else if (e instanceof Block) res = { ...(e.result || {}), gate: GATE, result: 'block', reason: e.reason, detail: e.detail };
+    else { // C1: the gate itself broke -> pass and tell patrol
+      stopLib.notifyPatrol(env, GATE, `gate_error: ${e && e.message}`);
+      res = { gate: GATE, result: 'fail_open', reason: 'gate_error', detail: String(e && e.message).slice(0, 300) };
+    }
+  }
+  try {
+    const row = { at: new Date().toISOString(), gate: GATE, verdict: res.result === 'block' ? 'block' : 'pass', reason: res.reason, result: res.result, files: res.files || [], kinds: res.kinds || {}, tip: opts.tip };
+    if (res.reason === 'plan_repo_unreadable' && !registeredRepo(res.repo)) { row.repo = res.repo; row.sha = res.sha; }
+    if (res.pm_cap_ruling) row.pm_cap_ruling = res.pm_cap_ruling;
+    stopLib.appendRow(stopLib.auditPath(env), row);
+  } catch (e) { stopLib.notifyPatrol(env, GATE, `audit_write_failed: ${e.message}`); }
+  process.stdout.write(`${JSON.stringify(res)}\n`);
+  if (res.result === 'block') process.stderr.write(`${GATE}: blocked (${res.reason}) ${res.detail || ''}\n`);
+  return res.result === 'block' ? 1 : 0;
+}
+
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES };

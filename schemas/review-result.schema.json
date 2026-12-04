@@ -22,6 +22,10 @@
     "findings": {
       "type": "string"
     },
+    "findings_list": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "no_finding_proof": {
       "type": ["string", "null"]
     },
@@ -42,6 +46,54 @@
         "cache_read_tokens": { "type": ["integer", "null"], "minimum": 0 },
         "source": { "type": "string", "minLength": 1 }
       }
+    },
+    "unratified_verdict": {
+      "type": ["string", "null"],
+      "enum": ["SHIP-AS-IS", "FIX-THEN-SHIP", null]
+    },
+    "exit_code": {
+      "type": "integer"
+    },
+    "stage": {
+      "type": "string",
+      "enum": ["cleanroom", "runner"]
+    },
+    "stderr_tail": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "diff_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "head_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$|^[0-9a-f]{64}$"
+    },
+    "frame_closed_by": {
+      "type": "string",
+      "enum": ["end-marker", "begin-marker"]
+    },
+    "probe": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "served_by": {
+      "type": "string"
+    },
+    "implementer_family": {
+      "type": "string",
+      "minLength": 1
+    },
+    "fallback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "reason"],
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "reason": { "type": "string" }
+      }
     }
   },
   "oneOf": [
@@ -52,12 +104,20 @@
           "type": "string",
           "minLength": 1,
           "pattern": "^checked=.+;\\s*evidence=.+;\\s*conclusion=.+$"
-        }
+        },
+        "unratified_verdict": { "type": "null" }
       }
     },
     {
       "properties": {
-        "verdict": { "enum": ["FIX-THEN-SHIP", null] },
+        "verdict": { "const": "FIX-THEN-SHIP" },
+        "no_finding_proof": { "type": "null" },
+        "unratified_verdict": { "type": "null" }
+      }
+    },
+    {
+      "properties": {
+        "verdict": { "type": "null" },
         "no_finding_proof": { "type": "null" }
       }
     }

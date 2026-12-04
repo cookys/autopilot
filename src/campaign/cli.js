@@ -5,8 +5,14 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const {
   CAMPAIGN_STATES,
+  CAMPAIGN_EVENTS,
   NON_SUCCESS_DURABLE_STATES,
+  campaignClockElapsedSeconds,
   canonicalDigest,
+  changedFilesPreSpendBlocked,
+  durableWaitNoOpMarks,
+  durableWaitBudgetWaived,
+  resolveCampaignEventLeaseIdentity,
   normalizeCampaignArtifactReference,
   reduceCampaignState,
   validateInitialCampaignState,
@@ -104,13 +110,15 @@ function defaultCampaignLedgerPath(cwd) {
 
 function parseArgs(argv, cwd) {
   const command = argv[0];
-  if (!new Set(['inspect', 'resume', 'status']).has(command)) {
+  if (!new Set(['inspect', 'resume', 'status', 'terminalize']).has(command)) {
     return { error: `unknown campaign subcommand: ${command || '<missing>'}` };
   }
   const output = {
     command,
     campaignId: null,
     ledger: null,
+    leafManifest: null,
+    now: null,
   };
   for (let index = 1; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -122,7 +130,22 @@ function parseArgs(argv, cwd) {
       index += 1;
       continue;
     }
+    if (flag === '--leaf-manifest') {
+      if (!value) return { error: `${flag} requires a value` };
+      output.leafManifest = path.resolve(cwd, value);
+      index += 1;
+      continue;
+    }
+    if (flag === '--now') {
+      if (!value) return { error: `${flag} requires a value` };
+      output.now = value;
+      index += 1;
+      continue;
+    }
     return { error: `unknown campaign option: ${flag}` };
+  }
+  if (output.command === 'terminalize' && !output.leafManifest) {
+    return { error: '--leaf-manifest is required' };
   }
   if (!output.campaignId) return { error: '--campaign-id is required' };
   if (!output.ledger) {
@@ -144,10 +167,9 @@ function ledgerScanFiles(ledger) {
   if (typeof ledger !== 'string' || ledger.length === 0) {
     throw new Error('campaign ledger path is required');
   }
-  const maxRotRaw = process.env.RUN_LEDGER_MAX_ROTATIONS;
-  const maxRot = maxRotRaw === undefined || maxRotRaw === ''
-    ? 4
-    : Number(maxRotRaw);
+  // Read window: any finite config number >= 0 (0 = live ledger only), floored; else 4 (as before BL-0256).
+  const maxRotRaw = require('../../scripts/lib/run-ledger-config').configuredValue();
+  const maxRot = maxRotRaw === undefined || maxRotRaw === '' ? 4 : Number(maxRotRaw);
   const limit = Number.isFinite(maxRot) && maxRot >= 0 ? Math.floor(maxRot) : 4;
   const files = [];
   for (let idx = limit; idx >= 1; idx -= 1) {
@@ -280,6 +302,87 @@ function validateCampaignJournalLease(row, currentLease) {
   }
 }
 
+// v2.36.6 (a game project QUIET-a). Resolve what a Mission claim's campaign looks like in
+// THIS ledger, for `mission withdraw`:
+//   { kind: 'direct', campaign_id }              — intake rows keyed by the claim's own id
+//                                                  (legacy/v1 claims: the ledger id IS the claim id)
+//   { kind: 'ticket_present', roots: [{campaign_id, phase}], ticket }
+//                                                — no direct rows, but the claim is
+//                                                  mission-subject-v2 and this ledger holds an
+//                                                  intake root for the SAME contract ticket.
+//                                                  The v2 claim id (`campaign-v2-…`, subject digest)
+//                                                  never keys the ICC intake row (`campaign-v1-…`,
+//                                                  raw byte digest), and the intake journals no
+//                                                  claim binding (createCampaignState keeps only
+//                                                  ticket/profile/limits) — so the ticket is the
+//                                                  strongest journaled fact. It is enough to REFUSE
+//                                                  a never-started release (the campaign may well
+//                                                  have run), never enough to bind the claim to it.
+//   { kind: 'binding_ambiguous', campaign_ids } — the claim id is bound to more than one campaign.
+//   { kind: 'absent' }                           — nothing under the id and (for v2) nothing
+//                                                  under the ticket: never started in this ledger.
+//   { kind: 'unknown_v2' }                       — a v2 claim carrying no contract draft ticket:
+//                                                  cannot be guarded, so never releasable as absent.
+// Throws when an intake payload is unreadable (the caller reports unreadable, never absent —
+// review 🟠: a corrupt row must not read as "never started"). Rotation-carry rows are scanned
+// like any other row: after segment GC they can be the ONLY surviving copy of a live campaign
+// (review 🔴). Duplicates collapse on run_id.
+const CAMPAIGN_ID_SHAPE_RE = /^campaign-v[12]-[0-9a-f]{64}$/;
+function resolveCampaignForClaim(rows, claim, missionClaimId) {
+  const claimId = claim && typeof claim.campaign_id === 'string' ? claim.campaign_id : null;
+  if (claimId && projectCampaign(rows, claimId)) return { kind: 'direct', campaign_id: claimId };
+  // The intake journals a `campaign_mission_binding` row (same run, same lease, written right
+  // after the intake root) naming the Mission claim it was admitted for. An exact claim-id match
+  // against a campaign that has an intake root IS the binding. A ledger without such a row
+  // (campaign admitted before the binding existed) falls through to the ticket guard below.
+  const mismatched = [];
+  if (typeof missionClaimId === 'string' && missionClaimId.length > 0) {
+    const bound = new Set();
+    for (const row of rows) {
+      if (!row || row.kind !== 'journal' || row.op !== 'campaign_mission_binding'
+          || typeof row.run_id !== 'string') continue;
+      const payload = parsePayload(row); // throws on a corrupt payload — propagate
+      if (payload && payload.artifact_type === 'campaign_mission_binding'
+          && payload.mission_claim_id === missionClaimId
+          && payload.campaign_id === row.run_id) {
+        if (claimId === null || payload.mission_campaign_id === claimId) bound.add(row.run_id);
+        else mismatched.push({ campaign_id: row.run_id, mission_campaign_id: payload.mission_campaign_id });
+      }
+    }
+    if (bound.size > 1) {
+      return { kind: 'binding_ambiguous', campaign_ids: [...bound].sort() };
+    }
+    if (bound.size === 1) {
+      const [boundId] = bound;
+      if (projectCampaign(rows, boundId)) return { kind: 'direct', campaign_id: boundId, via: 'mission_binding' };
+    }
+  }
+  const draft = claim && claim.campaign_contract_draft && typeof claim.campaign_contract_draft === 'object'
+    ? claim.campaign_contract_draft : null;
+  const ticket = draft && typeof draft.ticket === 'string' && draft.ticket.length > 0 ? draft.ticket : null;
+  const isV2 = claim && (claim.identity_scheme === 'mission-subject-v2' || ticket !== null);
+  if (!isV2) return { kind: 'absent' };
+  // A v2 claim with no draft ticket cannot be guarded — refuse rather than read as absent
+  // (review 🟡; unreachable from shipped mint paths, which always set the draft).
+  if (ticket === null) return { kind: 'unknown_v2' };
+  const byRun = new Map();
+  for (const row of rows) {
+    if (!row || row.kind !== 'journal' || row.op !== 'campaign_intake' || typeof row.run_id !== 'string') continue;
+    const payload = parsePayload(row); // throws on a corrupt payload — propagate
+    const state = payload && payload.initial_state && typeof payload.initial_state === 'object'
+      ? payload.initial_state : null;
+    if (state && state.ticket === ticket) byRun.set(row.run_id, true);
+  }
+  if (byRun.size === 0) return { kind: 'absent' };
+  const roots = [];
+  for (const runId of byRun.keys()) {
+    let phase = null;
+    try { const proj = projectCampaign(rows, runId); phase = proj ? proj.state.phase : null; } catch (_error) { phase = null; }
+    roots.push({ campaign_id: runId, phase });
+  }
+  return { kind: 'ticket_present', roots, ticket, binding_mismatch: mismatched };
+}
+
 function projectCampaign(rows, campaignId) {
   const rotationRootFor = (row) => Buffer.from(JSON.stringify(
     Object.fromEntries(Object.entries(row).filter(
@@ -410,11 +513,11 @@ function projectCampaign(rows, campaignId) {
       }
       lifecycleReceiptRef = reference;
     }
-    if (Object.prototype.hasOwnProperty.call(payload, 'artifact_reference')) {
-      const reference = payload.artifact_reference;
-      if (reference !== null) {
-        try {
-          normalizeCampaignArtifactReference(reference);
+      if (Object.prototype.hasOwnProperty.call(payload, 'artifact_reference')) {
+        const reference = payload.artifact_reference;
+        if (reference !== null) {
+          try {
+            normalizeCampaignArtifactReference(reference);
         } catch (error) {
           throw new Error(`campaign ledger event artifact reference is invalid: ${error.message}`);
         }
@@ -432,6 +535,15 @@ function projectCampaign(rows, campaignId) {
       if (reference && reference.kind === 'git_candidate') {
         candidateReference = reference;
         if (!initialCandidateReference) initialCandidateReference = reference;
+      }
+      const eventPayload = payload.event && payload.event.payload;
+      if (payload.event
+          && payload.event.event_type === CAMPAIGN_EVENTS.BOUNDARY_REJECTED
+          && eventPayload
+          && eventPayload.git_candidate) {
+        const gitCandidate = normalizeCampaignArtifactReference(eventPayload.git_candidate);
+        candidateReference = gitCandidate;
+        if (!initialCandidateReference) initialCandidateReference = gitCandidate;
       }
     }
   }
@@ -500,6 +612,274 @@ function processLiveness(lease) {
   return currentStart === lease.start_time ? 'alive' : 'dead';
 }
 
+function campaignTerminalizeEligibility(projection, evidence, _now) {
+  const manifest = evidence && evidence.manifest;
+  const phase = projection && projection.state ? projection.state.phase : null;
+  if (TERMINAL.has(phase)) {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_already_terminal',
+      reason: 'campaign is already terminal',
+    };
+  }
+  const liveness = processLiveness(projection && projection.latest_lease);
+  if (liveness === 'alive') {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_lease_live',
+      reason: 'campaign lease is still alive',
+    };
+  }
+  if (liveness === 'unknown') {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_lease_unknown',
+      reason: 'campaign lease liveness is unknown',
+    };
+  }
+  const manifestEnds = manifest
+    && typeof manifest === 'object'
+    && !Array.isArray(manifest)
+    && typeof manifest.ended_at === 'string'
+    && manifest.ended_at.length > 0;
+  if (!manifestEnds) {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_leaf_manifest_open',
+      reason: 'leaf manifest missing or malformed',
+    };
+  }
+  // qc 2026-08-31 (gpt-5.6-sol 🟠 verified): the manifest is caller-selected,
+  // so it must name THIS campaign and carry the authoritative worktree path —
+  // otherwise any ended manifest could terminalize an unrelated campaign whose
+  // (unrecorded) worktree still exists.
+  const manifestIdentities = [manifest.root_run_id, manifest.run_id]
+    .filter((value) => typeof value === 'string' && value.length > 0);
+  if (!manifestIdentities.includes(projection && projection.campaign_id)) {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_leaf_manifest_mismatch',
+      reason: 'leaf manifest does not name this campaign (root_run_id / run_id)',
+    };
+  }
+  const manifestWorktree = manifest.worktree;
+  if (typeof manifestWorktree !== 'string' || manifestWorktree.length === 0) {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_leaf_manifest_open',
+      reason: 'leaf manifest lacks an authoritative worktree path',
+    };
+  }
+  if (fs.existsSync(manifestWorktree)) {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_worktree_present',
+      reason: 'leaf manifest worktree is still present',
+    };
+  }
+  const repairLineage = projection && projection.candidate_reference && projection.candidate_reference.repair_lineage;
+  const worktree = repairLineage && repairLineage.worktree;
+  if (typeof worktree === 'string' && worktree.length > 0 && fs.existsSync(worktree)) {
+    return {
+      status: 'blocked',
+      reason_code: 'campaign_worktree_present',
+      reason: 'campaign candidate worktree is still present',
+    };
+  }
+  return {
+    status: 'eligible',
+    reason_code: null,
+    reason: null,
+  };
+}
+
+function buildTerminalizeMutationFailedEvent(projection, now, reason) {
+  const state = projection.state;
+  const observedAt = typeof now === 'string' && now.length > 0 ? now : new Date().toISOString();
+  const reasonText = typeof reason === 'string' && reason.length > 0 ? reason : 'campaign dead leaf terminalization';
+  const leaseIdentity = resolveCampaignEventLeaseIdentity(state, CAMPAIGN_EVENTS.MUTATION_FAILED);
+  const elapsedWallSeconds = Number.isFinite(Date.parse(state.started_at))
+    && Number.isFinite(Date.parse(observedAt))
+      ? campaignClockElapsedSeconds(state, Date.parse(observedAt))
+      : 0;
+  const base = {
+    schema_version: 1,
+    artifact_type: 'implementation_campaign_failure',
+    campaign_id: projection.campaign_id,
+    contract_digest: state.contract_digest,
+    generation: state.generation,
+    phase: state.phase,
+    reason: reasonText,
+      possibly_effectful: true,
+      observed_at: observedAt,
+  };
+  const receiptDigest = canonicalDigest(base);
+  const generationCandidates = Array.from(new Set([
+    leaseIdentity.generation,
+    state.generation,
+  ].filter((value) => Number.isSafeInteger(value))));
+  let candidateNextState = null;
+  let event = null;
+  let lastError = null;
+  for (const generation of generationCandidates) {
+    const candidate = {
+      schema_version: 1,
+      event_type: CAMPAIGN_EVENTS.MUTATION_FAILED,
+      campaign_id: projection.campaign_id,
+      contract_digest: state.contract_digest,
+      generation,
+      stage_identity: leaseIdentity.stage_identity,
+      idempotency_key: `terminalize:${projection.campaign_id}`,
+      input_artifact_digest: state.last_output_artifact_digest,
+      output_artifact_digest: canonicalDigest({
+        kind: 'campaign_terminal',
+        digest: receiptDigest,
+      }),
+      timestamp: observedAt,
+      payload: {
+        reason: reasonText,
+        failure_receipt_digest: receiptDigest,
+        possibly_effectful: true,
+      },
+      usage: {
+        repair_generations: generation,
+        elapsed_wall_seconds: elapsedWallSeconds > 0 ? elapsedWallSeconds : 0,
+        changed_files: state.usage && Number.isFinite(state.usage.changed_files)
+          ? state.usage.changed_files
+          : 0,
+        churn: state.usage && Number.isFinite(state.usage.churn)
+          ? state.usage.churn
+          : 0,
+      },
+    };
+    try {
+      candidateNextState = reduceCampaignState(state, candidate);
+      event = candidate;
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+      if (!(error && error.code === 'GENERATION_MISMATCH')) {
+        throw error;
+      }
+    }
+  }
+  if (!event || !candidateNextState) {
+    throw lastError || new Error('terminalize event was rejected by campaign reducer');
+  }
+  const nextState = candidateNextState;
+  if (nextState.phase !== CAMPAIGN_STATES.TERMINAL_STOP || nextState.live_lease !== null) {
+    throw new Error('terminalize event did not reduce to terminal stop with lease released');
+  }
+  return {
+    event,
+    nextState,
+    receiptBody: base,
+    receiptDigest,
+  };
+}
+
+function writeCampaignTerminalizeSummary(ledgerPath, projection, built) {
+  const summaryPath = path.join(
+    path.dirname(path.resolve(ledgerPath)),
+    `${projection.campaign_id}.terminalize-summary.json`,
+  );
+  if (fs.existsSync(summaryPath)) {
+    return { path: summaryPath, written: false };
+  }
+  const summary = {
+    artifact_type: 'campaign_terminalize_summary',
+    campaign_id: projection.campaign_id,
+    receipt: built.receiptBody,
+    event: built.event,
+    phase: built.nextState.phase,
+    generation: built.nextState.generation,
+  };
+  fs.mkdirSync(path.dirname(summaryPath), { recursive: true });
+  fs.writeFileSync(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, { mode: 0o600 });
+  return { path: summaryPath, written: true };
+}
+
+// qc 2026-08-31 (gpt-5.6-sol 🟠 verified): the terminal event is journaled
+// BEFORE the summary is written, so a crash between the two leaves a terminal
+// campaign with no summary and every retry answers campaign_already_terminal.
+// Retry therefore backfills an absent summary from the durable journal.
+function backfillCampaignTerminalizeSummary(ledgerPath, projection, rows) {
+  const summaryPath = path.join(
+    path.dirname(path.resolve(ledgerPath)),
+    `${projection.campaign_id}.terminalize-summary.json`,
+  );
+  if (fs.existsSync(summaryPath)) {
+    return { path: summaryPath, written: false };
+  }
+  let lastEvent = null;
+  for (const row of (rows || []).filter((entry) => entry && entry.run_id === projection.campaign_id)) {
+    let payload = null;
+    try { payload = parsePayload(row); } catch (_error) { payload = null; }
+    if (payload && payload.event) lastEvent = payload.event;
+  }
+  const summary = {
+    artifact_type: 'campaign_terminalize_summary',
+    campaign_id: projection.campaign_id,
+    receipt: null,
+    event: lastEvent,
+    phase: projection.state.phase,
+    generation: projection.state.generation,
+    backfilled: true,
+  };
+  fs.mkdirSync(path.dirname(summaryPath), { recursive: true });
+  fs.writeFileSync(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, { mode: 0o600 });
+  return { path: summaryPath, written: true };
+}
+
+function persistTerminalizeMutationFailedEvent(ledger, projection, built, commandNow) {
+  const generation = projection.latest_lease && projection.latest_lease.generation;
+  const nonce = projection.latest_lease && projection.latest_lease.nonce;
+  if (!Number.isSafeInteger(generation) || typeof nonce !== 'string') {
+    throw new Error('campaign terminalize requires a live lease generation identity');
+  }
+  const payload = {
+    schema_version: 1,
+    artifact_type: 'implementation_campaign_event',
+    campaign_id: projection.campaign_id,
+    contract_digest: projection.state.contract_digest,
+    event: built.event,
+    artifact_reference: null,
+  };
+  if (!hasExactKeys(payload, DURABLE_EVENT_ARTIFACT_KEYS) && !hasExactKeys(payload, EVENT_ARTIFACT_KEYS)) {
+    throw new Error('internal terminalize event wrapper validation failed');
+  }
+  const result = spawnSync('bash', [
+    RUN_LEDGER,
+    'journal-add',
+    '--ledger', path.resolve(ledger),
+    '--run-id', projection.campaign_id,
+    '--stage', 'campaign',
+    '--generation', String(generation),
+    '--nonce', nonce,
+    '--idempotency-key', `terminalize:${projection.campaign_id}:${commandNow}`,
+    '--op', 'campaign_event',
+    '--payload', JSON.stringify(payload),
+  ], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: (64 * 1024 * 1024) + (1024 * 1024),
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(`campaign terminalize journal append failed: ${
+      result.error
+        ? result.error.message
+        : Buffer.from(result.stderr || '').toString('utf8').trim()
+    }`);
+  }
+  return {
+    id: built.event.idempotency_key,
+    generation,
+    nonce,
+    status: 'applied',
+  };
+}
+
 function campaignResumeEligibility(projection, observedAt) {
   const liveness = processLiveness(projection.latest_lease);
   if (TERMINAL.has(projection.state.phase)) {
@@ -535,8 +915,13 @@ function campaignResumeEligibility(projection, observedAt) {
   const dispositionResumable = projection.state.phase === CAMPAIGN_STATES.AWAITING_DISPOSITION
     && Boolean(projection.state.awaiting_disposition
       && projection.state.awaiting_disposition.findings_digest);
+  const reviewingResumable = projection.state.phase === CAMPAIGN_STATES.REVIEWING
+    && Boolean(hasCandidate);
   const resumePhaseSupported = projection.state.phase === CAMPAIGN_STATES.PREPARED
     || (projection.state.phase === CAMPAIGN_STATES.VERTICAL_VERIFICATION && hasCandidate)
+    // A transient final-panel review failure leaves vertical_verified journaled and
+    // review_completed not: REVIEWING with the bound candidate resumes the review.
+    || reviewingResumable
     || (projection.state.phase === CAMPAIGN_STATES.ADJUDICATING
       && hasCandidate
       && hasBoundReview)
@@ -551,14 +936,34 @@ function campaignResumeEligibility(projection, observedAt) {
       reason_code: 'campaign_resume_phase_unsupported',
     };
   }
-  if (projection.state.usage.changed_files >= projection.state.limits.max_changed_files) {
+  // A REVIEWING resume only re-runs review and cannot write; every mutation re-checks the
+  // changed-file cap itself (campaignMutationBudgetStatus), so the cap gates writing
+  // resumes only. Repair-type phases block only above the cap (changedFilesPreSpendBlocked,
+  // the same predicate campaign-intake.js and campaignMutationBudgetStatus use).
+  // BL-0360: same predicate as campaign-intake.js. A durable wait adopts as an exact-replay
+  // no-op (no dispatch, no mutation, no gate attempt), so a spent file/churn budget must not
+  // refuse it; the file predicate is still evaluated, only its rejection is waived.
+  const exactReplayNoOp = durableWaitBudgetWaived({
+    phase: projection.state.phase,
+    wait: durableWaitNoOpMarks(),
+    candidateReference: projection.candidate_reference,
+  });
+  const fileBudgetBlocked = !reviewingResumable && changedFilesPreSpendBlocked({
+    phase: projection.state.phase,
+    usage: projection.state.usage,
+    limits: projection.state.limits,
+  });
+  // Usage above the hard ceiling is an invariant breach, not exhaustion: never waived.
+  const overFileCeiling = projection.state.usage.changed_files
+    > projection.state.limits.max_changed_files;
+  if (fileBudgetBlocked && !(exactReplayNoOp && !overFileCeiling)) {
     return {
       status: 'blocked',
       reason: 'campaign changed-file budget is exhausted',
       reason_code: 'campaign_file_budget_exhausted',
     };
   }
-  if (projection.state.usage.churn >= projection.state.limits.max_churn) {
+  if (!exactReplayNoOp && projection.state.usage.churn >= projection.state.limits.max_churn) {
     return {
       status: 'blocked',
       reason: 'campaign churn budget is exhausted',
@@ -595,7 +1000,18 @@ function runCampaignCli(argv, options = {}) {
     return 1;
   }
   if (!projection) {
-    process.stdout.write(`${JSON.stringify({
+    // v2.36.6: a well-formed id with no rows in a READABLE ledger is `not_started`, not
+    // `not_found` — the id was minted (a Mission grant does that deterministically before
+    // any engine run) but nothing ever journaled under it here. `not_found` is kept for a
+    // malformed id. Either way exit 1: the campaign cannot be inspected/resumed.
+    const wellFormed = CAMPAIGN_ID_SHAPE_RE.test(String(parsed.campaignId || ''))
+      && fs.existsSync(parsed.ledger); // an absent ledger says nothing about the campaign
+    process.stdout.write(`${JSON.stringify(wellFormed ? {
+      status: 'not_started',
+      campaign_id: parsed.campaignId,
+      ledger: parsed.ledger,
+      reason: 'no intake row for this campaign id in the ledger — minted but never started here, or a different ledger, or (for a campaign-v2 id) the ICC intake is keyed by its campaign-v1 id; see `mission withdraw` for a Mission claim bound to it',
+    } : {
       status: 'not_found',
       campaign_id: parsed.campaignId,
     })}\n`);
@@ -608,15 +1024,65 @@ function runCampaignCli(argv, options = {}) {
     })}\n`);
     return EXIT_SUCCESS;
   }
-  const now = typeof options.now === 'function'
-    ? options.now()
-    : new Date().toISOString();
+  // qc 2026-08-31 (GLM-5.2 🟡 verified): `--now` was parsed but never read.
+  const now = parsed.now
+    || (typeof options.now === 'function' ? options.now() : new Date().toISOString());
   if (parsed.command === 'status') {
     process.stdout.write(`${JSON.stringify({
       status: 'found',
       ...projectCampaignStatus(projection, rows, now, { processLiveness }),
     })}\n`);
     return EXIT_SUCCESS;
+  }
+  if (parsed.command === 'terminalize') {
+    let manifest = null;
+    try {
+      const rawManifest = fs.readFileSync(parsed.leafManifest, 'utf8');
+      manifest = JSON.parse(rawManifest);
+    } catch (_error) {
+      manifest = null;
+    }
+    const evidence = { manifest };
+    const eligibility = campaignTerminalizeEligibility(projection, evidence, now);
+    if (eligibility.status === 'blocked') {
+      const rejection = {
+        status: 'rejected',
+        reason_code: eligibility.reason_code,
+        reason: eligibility.reason,
+        campaign_id: parsed.campaignId,
+        phase: projection.state.phase,
+      };
+      if (eligibility.reason_code === 'campaign_already_terminal') {
+        try {
+          const backfill = backfillCampaignTerminalizeSummary(parsed.ledger, projection, rows);
+          rejection.summary_path = backfill.path;
+          rejection.summary_backfilled = backfill.written;
+        } catch (error) {
+          rejection.summary_backfill_error = error.message;
+        }
+      }
+      process.stdout.write(`${JSON.stringify(rejection)}\n`);
+      return 1;
+    }
+    try {
+      const built = buildTerminalizeMutationFailedEvent(projection, now, 'campaign dead leaf terminalization');
+      const journal = persistTerminalizeMutationFailedEvent(parsed.ledger, projection, built, now);
+      const summary = writeCampaignTerminalizeSummary(parsed.ledger, projection, built);
+      process.stdout.write(`${JSON.stringify({
+        status: 'terminalized',
+        campaign_id: parsed.campaignId,
+        phase: built.nextState.phase,
+        generation: built.nextState.generation,
+        lease_released: built.nextState.live_lease === null,
+        journal,
+        summary_path: summary.path,
+        summary_written: summary.written,
+      })}\n`);
+      return EXIT_SUCCESS;
+    } catch (error) {
+      process.stderr.write(`campaign: ${error.message}\n`);
+      return 1;
+    }
   }
   const eligibility = campaignResumeEligibility(projection, now);
   process.stdout.write(`${JSON.stringify({
@@ -644,11 +1110,18 @@ function runCampaignCli(argv, options = {}) {
 
 module.exports = {
   campaignResumeEligibility,
+  campaignTerminalizeEligibility,
+  backfillCampaignTerminalizeSummary,
+  buildTerminalizeMutationFailedEvent,
+  writeCampaignTerminalizeSummary,
   DURABLE_WAIT,
   defaultCampaignLedgerPath,
   ledgerScanFiles,
   loadRows,
   parseArgs,
+  resolveCampaignForClaim,
+  CAMPAIGN_ID_SHAPE_RE,
+  TERMINAL,
   processLiveness,
   projectCampaign,
   runCampaignCli,

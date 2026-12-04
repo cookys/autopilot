@@ -4,6 +4,9 @@
 # prompt file and forwards it as raw prompt bytes to a writer-capable runner for
 # AUTHORING tasks (test plans, verification docs, spec/risk writeups), with no
 # local template wrapper.
+# With no named runner/model, pace-select chooses by eligible remaining quota.
+# Named seats stay pinned; a fresh over-ceiling reading emits a warning only.
+# pace_unknown retains the existing required-seat preconditions.
 #
 # Why separate from dispatch-review.sh:
 # - dispatch-review feeds a REVIEW template + embedded DIFF BLOCK for verifier
@@ -35,12 +38,33 @@
 #   (default `https://api.minimax.io/anthropic`). (`--effort` is accepted but unused.)
 #   Response cap: `--max-tokens ${AUTOPILOT_AUTHOR_MAX_TOKENS:-30000}` (authoring payloads
 #   exceed the JS's 4096 review default; a truncated response fail-closes in the JS).
+#   cursor runner: drives the Cursor CLI (`cursor-agent`, NOT `cursor`). EDIT-ONLY posture via
+#   `--mode ask` from a scratch cwd, prompt on STDIN (P7), `--trust` mandatory headlessly (P3),
+#   `--output-format text` (P13: clean prose on stdout, empty stderr). `--model` MUST be a full
+#   cursor-agent model id (`cursor-agent --list-models`); there is no default and no
+#   family-alias resolution on this rail (that lives only in dispatch-hetero.sh's
+#   lib/cursor-model.sh) — a missing or bare-alias --model is a precondition failure. No
+#   --reasoning-effort/--effort: effort is encoded in the model id (P12); cursor-agent rejects
+#   both flags with "error: unknown option". A non-zero exit FROM the invoked cursor-agent
+#   process is runner_failed here (parity with every other runner — codex/grok/agy/kimi/etc.
+#   all map a non-zero engine exit to runner_failed), never a coerced authored result, and
+#   NEVER salvaged from stderr. Only failures BEFORE cursor-agent is invoked (binary missing,
+#   bad/bare-alias --model) are precondition_failed.
 #
 # USAGE:
-#   scripts/dispatch-author.sh --runner codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn --model <name> --prompt-file <file>
+#   scripts/dispatch-author.sh --runner codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor --model <name> --prompt-file <file>
+#       # local: shorthand for cc-shim + --endpoint qwen_local + --sandbox bwrap.
+#       #   --endpoint or --sandbox with any other value is a precondition conflict
+#       #   (the same default value is allowed). Result and manifest record runner
+#       #   local, resolved_runner cc-shim, endpoint qwen_local. Child env sets
+#       #   ENABLE_TOOL_SEARCH=false and does not set
+#       #   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC.
 #       # explicit mode (non-strict roster path)
 #   scripts/dispatch-author.sh --strict-roster --repo-root <consuming-repo> --prompt-file <file>
 #       # active `/l6` contract: strict roster selection only.
+#   --role-kit <dir> (claude-native and kimi; any other runner is refused; kimi: role.md + tools become an --agent-file, plugin/ refused): <dir>/role.md is the child's --system-prompt,
+#   <dir>/plugin its --plugin-dir (when present), the one-line <dir>/tools its --tools (`none` = today's no-tools
+#   posture). Validated before any spawn; references/hetero-dispatch.md "Role kit". Off unless given.
 #   scripts/dispatch-author.sh --strict-roster --repo-root <consuming-repo> --prompt-file <file> --bin <path>
 #       # test seam only: override the runner binary for seam/fake tests.
 #   [--context-window off|warn|block] on any mode: pre-dispatch context-window gate (default:
@@ -61,16 +85,25 @@
 #   Known behavior: the agy path passes prompt bytes via "$(cat ...)" (via a helper
 #   shell script), which drops trailing prompt newlines. This mirrors dispatch-review
 #   and is safe for prompt semantics.
-#   ⏳ TIMEOUT: this call can run for MINUTES.
+#   ⏳ TIMEOUT: --timeout is the idle limit (default 5m), not a fixed wall clock.
+#   While the runner process tree is alive, progress (stdout/stderr/raw-log bytes,
+#   or utime+stime summed over that tree) resets the idle clock and appends
+#   "dispatch-author: extend: progress seen (<signal>), idle reset" to the raw log.
+#   No progress for the whole idle limit kills the tree (runner exit 124,
+#   transport_status idle_timeout). --hard-timeout (default 4h, or
+#   AUTOPILOT_AUTHOR_HARD_TIMEOUT) is the total wall cap (transport_status
+#   hard_timeout). AUTOPILOT_AUTHOR_SAMPLE_S is the sample interval (default 15).
+#   A kill adds "killed_at": {"elapsed_s": N, "last_progress_s_ago": N, "signal": "idle"|"hard"}.
 #   DISPATCH_QUIET=1 suppresses progress notes on stderr.
 #   AUTOPILOT_SETTLE_MS         # override the late-flush settle wait bounds in milliseconds
 #                               #   (default: 3000ms; cc-shim: 10000ms)
 #
 # OUTPUT: one JSON object on stdout:
 #   {
-#     "runner": "codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn",
+#     "runner": "codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|cursor",
+#     "resolved_runner": "cc-shim", "endpoint": "qwen_local",   # only when --runner local
 #     "model": "...",
-#     "status": "authored|empty_output|precondition_failed|runner_failed",
+#     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted",
 #     "raw_log": "<path>",
 #     "error": "...",
 #     "selection_source": "explicit_cli|strict_roster",
@@ -87,15 +120,35 @@
 #
 #   On strict-contract containment violations (repo-state changed), status becomes
 #   containment_breach with exit code 4.
-# EXIT: 0 = authored (non-empty raw output), 1 = empty_output, 2 = precondition_failed, 3 = runner_failed, 4 = containment_breach.
+# EXIT: 0 = authored (non-empty raw output), 1 = empty_output, 2 = precondition_failed, 3 = runner_failed, 4 = containment_breach, 5 = truncated, 6 = quota_exhausted
+#   (non-codex: missing/incomplete AUTHOR/END frame or tool-narration inside the frame;
+#   error is one of frame_missing / frame_format / end_missing / tool_narration;
+#   frame_format = both derived markers present but not on separate lines, result adds frame_derived). Codex transport is
+#   unchanged and never emits truncated.
+# Follow-up: AUTHOR/END locator awk is duplicated from dispatch-review.sh (v2.36.4
+# grok glued-preamble split + v2.36.70 duplicate-BEGIN handling). Extract a shared
+# lib rather than a third hand-rolled parser.
+# dispatch-plan-review.js is not touched; its generic non-authored+error handling
+# carries truncated.
 
 set -uo pipefail
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/output-quiescence.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-detach.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-author-codex-transport.sh"
+# shellcheck source=lib/worker-containment.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/worker-containment.sh"
+# Mount isolation (01M7E4JC): detect once; the codex branch (the only author path that spawns a worker process) refuses on mode=refuse.
+worker_mount_isolation_detect
 # shellcheck source=lib/grok-effort.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/grok-effort.sh"
+# shellcheck source=lib/cursor-model.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/cursor-model.sh"
+# shellcheck source=lib/agy-model-alias.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/agy-model-alias.sh"
+# shellcheck source=lib/agy-timeout.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/agy-timeout.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/runner-fallback-bin.sh"
 
 # Preserve original argv so the R1 detach supervisor can re-run this EXACT dispatch inline
 # inside a kill-surviving setsid session (lib/dispatch-detach.sh). Captured before parsing.
@@ -105,6 +158,18 @@ ORIG_ARGS=("$@")
 # absent/rejected file = no-op → the cc-shim precondition fires normally). Loaded BEFORE any
 # env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# shellcheck source=lib/repo-identity.sh
+# Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
+[ -r "$_AUTHOR_SELF_DIR/lib/repo-identity.sh" ] && . "$_AUTHOR_SELF_DIR/lib/repo-identity.sh" || true
+# Fail-open: a missing helper only leaves the manifest `lane` null.
+[ -r "$_AUTHOR_SELF_DIR/lib/dispatch-lane.sh" ] && . "$_AUTHOR_SELF_DIR/lib/dispatch-lane.sh" || true
+# shellcheck source=lib/token-seat.sh
+. "$_AUTHOR_SELF_DIR/lib/token-seat.sh"
+# shellcheck source=lib/codeforge-collect.sh
+# Best-effort: a missing helper skips usage collect; it never changes the author result.
+[ -r "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" || true
+# A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
+if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # shellcheck source=/dev/null
 [ -r "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" ] && . "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt temps,
@@ -118,7 +183,13 @@ _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 [ -r "$_AUTHOR_SELF_DIR/lib/context-window.sh" ] && . "$_AUTHOR_SELF_DIR/lib/context-window.sh" || true
 
 CONTEXT_WINDOW_GATE=""   # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
-RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; TIMEOUT="5m"; BIN=""; ENDPOINT=""
+ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
+RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; BIN=""; BIN_SUPPLIED=0; ENDPOINT=""
+SANDBOX="off"; SANDBOX_SUPPLIED=0; LOCAL_RUNNER=0; AUTHOR_PUBLIC_RUNNER=""
+HARD_TIMEOUT=""; HARD_TIMEOUT_SUPPLIED=0
+AUTHOR_TRANSPORT_STATUS=""; AUTHOR_WATCH_KIND=""; AUTHOR_WATCH_STATUS=""
+AUTHOR_HARD_SPEC=""; AUTHOR_IDLE_S=""; AUTHOR_HARD_S=""; AUTHOR_SAMPLE_S=""
+FLEET_TASK_ARG=""; AUTHOR_FLEET_TASK_ID=""
 REPO_ROOT=""; STRICT_ROSTER=0; STRICT_CONTRACT=0; CONTRACT_FILE=""; CONTRACT_FILE_SUPPLIED=0
 TIMEOUT_SUPPLIED=0
 POLARITY_RECEIPT=""; REQUIRE_POLARITY_RECEIPT=0; POLARITY_RECEIPT_DIGEST=""
@@ -135,14 +206,19 @@ while [[ $# -gt 0 ]]; do
     --runner)      RUNNER="${2:-}"; RUNNER_SUPPLIED=1; shift 2 ;;
     --model)       MODEL="${2:-}"; MODEL_SUPPLIED=1; shift 2 ;;
     --prompt-file)  PROMPT_FILE="${2:-}"; shift 2 ;;
-    --effort)      EFFORT="${2:-}"; EFFORT_SUPPLIED=1; shift 2 ;;
+    --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
+    --effort)      EFFORT="${2:-}"; EFFORT_SUPPLIED=1; EFFORT_EXPLICIT=1; shift 2 ;;
     --timeout)     TIMEOUT="${2:-}"; TIMEOUT_SUPPLIED=1; shift 2 ;;
-    --bin)         BIN="${2:-}"; shift 2 ;;
+    --hard-timeout) { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--hard-timeout requires a duration" >&2; exit 2; }; HARD_TIMEOUT="$2"; HARD_TIMEOUT_SUPPLIED=1; shift 2 ;;
+    --role-kit)    { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--role-kit requires a non-empty directory path" >&2; exit 2; }; ROLE_KIT_DIR="$2"; shift 2 ;;
+    --bin)         BIN="${2:-}"; BIN_SUPPLIED=1; shift 2 ;;
+    --fleet-task)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--fleet-task requires a non-empty value" >&2; exit 2; }; FLEET_TASK_ARG="$2"; shift 2 ;;
     --context-window) CONTEXT_WINDOW_GATE="${2:-}"; shift 2 ;;
     --ledger)      LEDGER="${2:-}"; shift 2 ;;
     --run-id)      RUN_ID="${2:-}"; shift 2 ;;
     --stage)       STAGE="${2:-}"; shift 2 ;;
-    --endpoint)    { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; ENDPOINT_SUPPLIED=1; shift 2 ;;
+    --endpoint)    { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift 2 ;;
+    --sandbox)     { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--sandbox requires off|bwrap" >&2; exit 2; }; SANDBOX="$2"; SANDBOX_SUPPLIED=1; shift 2 ;;
     --strict-roster) STRICT_ROSTER=1; shift ;;
     --strict-contract) STRICT_CONTRACT=1; shift ;;
     --contract-file) CONTRACT_FILE="${2:-}"; CONTRACT_FILE_SUPPLIED=1; shift 2 ;;
@@ -153,10 +229,17 @@ while [[ $# -gt 0 ]]; do
     --polarity-verify-cmd) { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--polarity-verify-cmd requires a non-empty value" >&2; exit 2; }; POLARITY_VERIFY_CMD="$2"; shift 2 ;;
     --polarity-assertion-artifact) { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--polarity-assertion-artifact requires a non-empty value" >&2; exit 2; }; POLARITY_ASSERTION_ARTIFACTS+=("$2"); shift 2 ;;
     --repo-root)    { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--repo-root requires a non-empty value" >&2; exit 2; }; REPO_ROOT="$2"; shift 2 ;;
-    -h|--help)     sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)     awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)             echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+
+# shellcheck source=lib/agent-event-emit.sh
+[ -r "$_AUTHOR_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_AUTHOR_SELF_DIR/lib/agent-event-emit.sh" && {
+  agent_event_emit_init "author" "${RUNNER:-claude}" ""
+  agent_event_emit_accepted
+  agent_event_emit_register_exit_trap
+} || true
 
 SELECTION_SOURCE="explicit_cli"
 if [[ "$STRICT_ROSTER" -eq 1 ]]; then
@@ -172,6 +255,8 @@ VERIFICATION_AUTHOR_FAMILY=""
 
 # shellcheck source=lib/json-emit.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/json-emit.sh"
+# shellcheck source=lib/gitconfig-containment.sh
+. "$_AUTHOR_SELF_DIR/lib/gitconfig-containment.sh"
 
 read_review_loop_field() {
   local key="$1"
@@ -348,6 +433,94 @@ process.exit(2);
 ' "$1"
 }
 
+# Positive-integer kill-after grace. `timeout -k 0` does not send KILL, so a
+# non-positive or non-numeric AUTOPILOT_AUTHOR_KILL_GRACE_SECS falls back to 30.
+author_kill_grace() {
+  AUTHOR_KILL_GRACE_SECS="${AUTOPILOT_AUTHOR_KILL_GRACE_SECS:-30}"
+  [[ "$AUTHOR_KILL_GRACE_SECS" =~ ^[1-9][0-9]*$ ]] || AUTHOR_KILL_GRACE_SECS=30
+}
+
+# timeout exits 124 when the child dies from TERM, and 137 when the kill-after
+# grace has to send KILL. Map 137 back to 124 only after the deadline has
+# elapsed, so an early SIGKILL (OOM or an external kill) is not reported as
+# transport_status timeout. $1 is $SECONDS taken immediately before timeout.
+author_remap_kill_exit() {
+  local start_secs="$1" elapsed limit
+  if [[ "$RUNNER_EXIT" -eq 137 ]]; then
+    elapsed=$((SECONDS - start_secs))
+    if limit="$(normalize_timeout_seconds "$TIMEOUT" 2>/dev/null)" \
+      && [[ "$elapsed" -ge "$limit" ]]; then
+      RUNNER_EXIT=124
+    fi
+  fi
+}
+
+# Idle limit (--timeout) and hard wall cap (--hard-timeout / AUTOPILOT_AUTHOR_HARD_TIMEOUT,
+# default 4h). Parsed after a strict contract may rewrite TIMEOUT, before any runner.
+author_resolve_watch_limits() {
+  if [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 1 ]; then
+    AUTHOR_HARD_SPEC="$HARD_TIMEOUT"
+  elif [ -n "${AUTOPILOT_AUTHOR_HARD_TIMEOUT:-}" ]; then
+    AUTHOR_HARD_SPEC="$AUTOPILOT_AUTHOR_HARD_TIMEOUT"
+  else
+    AUTHOR_HARD_SPEC="4h"
+  fi
+  local sample="${AUTOPILOT_AUTHOR_SAMPLE_S:-15}" parsed
+  if ! parsed="$(node "$_AUTHOR_SELF_DIR/lib/idle-watch.js" parse --idle "$TIMEOUT" --hard "$AUTHOR_HARD_SPEC" --sample "$sample" 2>&1)"; then
+    die_precondition "invalid idle/hard timeout: ${parsed:-idle=$TIMEOUT hard=$AUTHOR_HARD_SPEC sample=$sample}"
+  fi
+  read -r AUTHOR_IDLE_S AUTHOR_HARD_S AUTHOR_SAMPLE_S <<<"$parsed"
+  [[ "$AUTHOR_IDLE_S" =~ ^[1-9][0-9]*$ ]] || die_precondition "invalid --timeout value: $TIMEOUT"
+  [[ "$AUTHOR_HARD_S" =~ ^[1-9][0-9]*$ ]] || die_precondition "invalid --hard-timeout value: $AUTHOR_HARD_SPEC"
+  export AUTOPILOT_AUTHOR_IDLE_S="$AUTHOR_IDLE_S"
+  export AUTOPILOT_AUTHOR_HARD_S="$AUTHOR_HARD_S"
+  export AUTOPILOT_AUTHOR_SAMPLE_S="$AUTHOR_SAMPLE_S"
+}
+
+# Rebuild per launch: extra --watch paths differ, and RAW_LOG may have been retargeted.
+author_watch_prepare() {
+  AUTHOR_WATCH_STATUS="$(mktemp -t dispatch-author-watch-XXXXXX)"
+  AUTHOR_WATCH_CMD=(
+    node "$_AUTHOR_SELF_DIR/lib/idle-watch.js" run
+    --idle-s "$AUTHOR_IDLE_S"
+    --hard-s "$AUTHOR_HARD_S"
+    --sample-s "$AUTHOR_SAMPLE_S"
+    --grace-s "$AUTHOR_KILL_GRACE_SECS"
+    --raw-log "$RAW_LOG"
+    --status-file "$AUTHOR_WATCH_STATUS"
+  )
+  local w
+  for w in "$@"; do
+    [ -n "$w" ] || continue
+    AUTHOR_WATCH_CMD+=(--watch "$w")
+  done
+  AUTHOR_WATCH_CMD+=(--)
+}
+
+# The watcher's stderr is the runner capture. The user-facing line is printed here,
+# outside that redirection. <T> and the hard cap are the configured specs.
+author_note_watch() {
+  if [ -z "${AUTHOR_WATCH_KIND:-}" ] && [ -n "${AUTHOR_WATCH_STATUS:-}" ] && [ -s "$AUTHOR_WATCH_STATUS" ]; then
+    local _aw_kind="" _aw_el="" _aw_ago=""
+    read -r _aw_kind _aw_el _aw_ago < "$AUTHOR_WATCH_STATUS" || true
+    AUTHOR_WATCH_KIND="$_aw_kind"
+    [[ "${_aw_el:-}" =~ ^[0-9]+$ ]] && AUTHOR_KILLED_ELAPSED="$_aw_el"
+    [[ "${_aw_ago:-}" =~ ^[0-9]+$ ]] && AUTHOR_KILLED_AGO="$_aw_ago"
+  fi
+  case "${AUTHOR_WATCH_KIND:-}" in
+    idle_timeout)
+      AUTHOR_KILLED_SIGNAL="idle"
+      printf 'dispatch-author: idle for %s with no output or CPU; killed (raise --timeout to allow longer idle)\n' "$TIMEOUT" >&2
+      RUNNER_EXIT=124
+      ;;
+    hard_timeout)
+      AUTHOR_KILLED_SIGNAL="hard"
+      printf 'dispatch-author: hard cap %s reached; killed\n' "$AUTHOR_HARD_SPEC" >&2
+      RUNNER_EXIT=124
+      ;;
+  esac
+}
+
 strict_result_fields() {
   local containment="$1"
   local fields=""
@@ -371,6 +544,7 @@ emit_result() {
   local error_message="$3"
   local exit_code="$4"
   local extra_fields="${5-}"
+  AUTHOR_FINAL_STATUS="$status"
 
   # Identity containment rail: compare + restore consuming-repo identity when a
   # pre-run snapshot was taken. Drift FLAGS only (additive JSON field + warning);
@@ -397,12 +571,46 @@ emit_result() {
       fi
       echo "WARNING: identity drift detected — worker changed the consuming repo's git identity; restored the original values" >&2
     fi
+    if [ -n "${GITCONFIG_SNAPSHOT_FILE:-}" ] && [ -f "${GITCONFIG_SNAPSHOT_FILE:-}" ]; then
+      local gc_keys="" gc_oneline="" gc_rc=0
+      gc_keys="$(gitconfig_containment_restore "$REPO_ROOT" "$GITCONFIG_SNAPSHOT_FILE")" || gc_rc=$?
+      rm -f -- "$GITCONFIG_SNAPSHOT_FILE"
+      GITCONFIG_SNAPSHOT_FILE=""
+      if [ "$gc_rc" -ne 0 ]; then
+        GITCONFIG_RESTORE_FAILED=1
+      fi
+      if [ -n "$gc_keys" ]; then
+        GITCONFIG_DRIFT_KEYS="$gc_keys"
+        if [ "$gc_rc" -eq 0 ]; then
+          gc_oneline="${gc_keys//$'\n'/ }"
+          echo "WARNING: git config drift detected — worker changed: ${gc_oneline}; restored the original values except keys kept by the allowlist (see AUDIT lines)" >&2
+        fi
+      fi
+    fi
   fi
   if [ "${IDENTITY_DRIFT:-0}" -eq 1 ]; then
     extra_fields="${extra_fields}, \"identity_drift\": true"
   fi
+  if [ -n "${GITCONFIG_DRIFT_KEYS:-}" ]; then
+    local gc_json="" gc_line="" gc_first=1
+    while IFS= read -r gc_line; do
+      [ -n "$gc_line" ] || continue
+      if [ "$gc_first" -eq 1 ]; then gc_first=0; else gc_json="$gc_json, "; fi
+      gc_json="$gc_json\"$(json_escape "$gc_line")\""
+    done <<< "${GITCONFIG_DRIFT_KEYS}"
+    extra_fields="${extra_fields}, \"gitconfig_drift\": [${gc_json}]"
+  fi
+  if [ "${GITCONFIG_RESTORE_FAILED:-0}" -eq 1 ]; then
+    extra_fields="${extra_fields}, \"gitconfig_restore_failed\": true"
+  fi
   if [ -n "${POLARITY_RECEIPT_DIGEST:-}" ]; then
     extra_fields="${extra_fields}, \"polarity_receipt_digest\": \"$(json_escape "$POLARITY_RECEIPT_DIGEST")\""
+  fi
+  if [ -n "${AUTHOR_KILLED_SIGNAL:-}" ]; then
+    local _ak_el="${AUTHOR_KILLED_ELAPSED:-0}" _ak_ago="${AUTHOR_KILLED_AGO:-0}"
+    [[ "$_ak_el" =~ ^[0-9]+$ ]] || _ak_el=0
+    [[ "$_ak_ago" =~ ^[0-9]+$ ]] || _ak_ago=0
+    extra_fields="${extra_fields}, \"killed_at\": {\"elapsed_s\": ${_ak_el}, \"last_progress_s_ago\": ${_ak_ago}, \"signal\": \"${AUTHOR_KILLED_SIGNAL}\"}"
   fi
 
   local raw_log_json="null"
@@ -422,10 +630,40 @@ emit_result() {
 
   local verification_author_json
   verification_author_json="$(emit_verification_author)"
-  printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s }\n' \
-    "$(json_escape "$RUNNER")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
+  [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && extra_fields="${extra_fields:-}, \"role_kit\": $ROLE_KIT_JSON"
+  [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || extra_fields="$extra_fields, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
+  local _au_json
+  local _pub_runner="${AUTHOR_PUBLIC_RUNNER:-$RUNNER}"
+  if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
+    extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"qwen_local\""
+  fi
+  _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s }' \
+    "$(json_escape "$_pub_runner")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
     "$raw_log_json" "$error_json" "$(json_escape "$SELECTION_SOURCE")" "$selection_path_json" \
-    "$verification_author_json" "$extra_fields"
+    "$verification_author_json" "$extra_fields")"
+  printf '%s\n' "$_au_json"
+  # dispatch_usage/1 ledger row (never affects the result or the exit code; lib/dispatch-usage.js). A run that was
+  # refused before any model call (precondition_failed) has no run and writes no row.
+  if [ -n "${AUTHOR_STARTED_EPOCH:-}" ] && { [ "$status" != "precondition_failed" ] || [ -n "${AUTHOR_USAGE_STARTED:-}" ]; }; then
+    local _au_role="${AUTOPILOT_DISPATCH_ROLE:-author}"
+    printf '%s' "$_au_json" | node "$_AUTHOR_SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "$_au_role" \
+      --run-id "${AUTHOR_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
+      --started-at "${AUTHOR_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" \
+      --provider-session-id "${CHILD_SESSION_ID:-}" || true
+    if [ -n "${AUTHOR_FLEET_TASK_ID:-}" ]; then
+      local _ft_log="-"
+      [ -n "$raw_log" ] && [ "$raw_log" != "null" ] && _ft_log="$raw_log"
+      node "$_AUTHOR_SELF_DIR/lib/fleet-task-ref.js" progress "$AUTHOR_FLEET_TASK_ID" \
+        "[dispatch:${_au_role}] ${AUTHOR_RUN_ID:-unknown} ${status} sha=- log=${_ft_log}" >/dev/null 2>&1 || true
+    fi
+  fi
+  # BL-0545: any status other than authored exits non-zero and says why on stderr, so a caller that reads only
+  # the exit code or stderr never mistakes a refused or failed run for a finished one.
+  # DISPATCH_QUIET (callers that parse stdout+stderr together as JSON) mutes the line, never the exit code.
+  if [ "$status" != "authored" ]; then
+    [ -n "${DISPATCH_QUIET:-}" ] || printf 'dispatch-author: %s: %s\n' "$status" "${error_message//$'\n'/ }" >&2
+    [ "$exit_code" -ne 0 ] || exit_code=1
+  fi
   exit "$exit_code"
 }
 
@@ -433,9 +671,143 @@ die_precondition() {
   emit_result "precondition_failed" "null" "$1" "2"
 }
 
+# --runner local maps onto the cc-shim path with qwen_local + bwrap. A supplied
+# endpoint or sandbox equal to that default is allowed; any other value conflicts.
+if [[ "$RUNNER" == "local" ]]; then
+  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "qwen_local" ]]; then
+    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint qwen_local; omit --endpoint or pass qwen_local)"
+  fi
+  if [[ "$SANDBOX_SUPPLIED" -eq 1 && "$SANDBOX" != "bwrap" ]]; then
+    die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
+  fi
+  ENDPOINT="qwen_local"
+  SANDBOX="bwrap"
+  LOCAL_RUNNER=1
+  RUNNER="cc-shim"
+elif [[ "$SANDBOX_SUPPLIED" -eq 1 ]]; then
+  die_precondition "--sandbox applies only to --runner local (got runner: ${AUTHOR_PUBLIC_RUNNER:-$RUNNER})"
+fi
+AUTHOR_PUBLIC_RUNNER="$RUNNER"
+[[ "$LOCAL_RUNNER" -eq 1 ]] && AUTHOR_PUBLIC_RUNNER="local"
+
+# Bounded, secret-redacted tail of the runner's captured stderr (BL-0136). Prints
+# nothing when there is no stderr file. Redaction reuses hooks/_shared/secret-patterns.
+runner_stderr_excerpt() {
+  local err_file="${RUNNER_ERR_FILE:-}"
+  # The codex transport keeps stderr in its own private artifact, never in RUNNER_ERR_FILE; without
+  # this fallback a refused codex model ("... not supported with ChatGPT account") was a bare exit 3.
+  # Only this failure path reads it, so the success-path result still never carries a stderr body.
+  # That artifact also holds the chrome frame (session id) and the echoed prompt, which the result must
+  # not carry, so only the runner's own error lines are quoted from it.
+  local only_errors=0
+  if [[ "${CODEX_TRANSPORT:-0}" -eq 1 && -n "${CODEX_STDERR:-}" ]]; then err_file="$CODEX_STDERR"; only_errors=1; fi
+  [[ -n "$err_file" && -s "$err_file" ]] || return 0
+  node -e '
+    const fs = require("fs"), path = require("path");
+    let redact = (t) => String(t);
+    try { redact = require(path.join(process.argv[2], "..", "hooks", "_shared", "secret-patterns")).redact; } catch (_e) {}
+    // Redact BEFORE the 2048-byte cut: cutting first can strand a key fragment with no
+    // recognisable prefix. Work on an 8000-byte tail window, drop continuation bytes a byte-cut may
+    // leave at its start, and strip a leading run of key-like characters the window start may have
+    // sliced off a token; then redact, collapse whitespace, and cut to <=2048 bytes on a UTF-8 boundary.
+    let b = fs.readFileSync(process.argv[1]);
+    if (process.argv[3] === "1") {
+      const keep = b.toString("utf8").split(/\r?\n/).filter((l) => /^(\x1b\[[0-9;]*m)*\s*(ERROR|Error|error|fatal|stream error|warning)\b/.test(l));
+      b = Buffer.from(keep.slice(-20).join("\n"), "utf8");
+    }
+    const start = Math.max(0, b.length - 8000);
+    let s = 0;
+    while (start > 0 && start + s < b.length && (b[start + s] & 0xC0) === 0x80) s++;
+    let win = b.subarray(start + s).toString("utf8");
+    if (start > 0) win = win.replace(/^[A-Za-z0-9+\/_-]*/, "");
+    const red = redact(win).replace(/\s+/g, " ").trim();
+    let o = Buffer.from(red, "utf8");
+    if (o.length > 2048) {
+      o = o.subarray(o.length - 2048);
+      let k = 0;
+      while (k < o.length && (o[k] & 0xC0) === 0x80) k++;
+      o = o.subarray(k);
+    }
+    process.stdout.write(o.toString("utf8"));
+  ' "$err_file" "$_AUTHOR_SELF_DIR" "$only_errors" 2>/dev/null || true
+}
+
+# transport_status: quota | idle_timeout | hard_timeout | exit_failure.
+# A watcher kill names its kind. A bare 124 (no kind) is idle_timeout.
+# Quota detection reuses engine-capability-state.js classify-error (402/balance/credits shapes)
+# and still wins over a bare 124; it does not override a watcher kind.
+runner_transport_status() {
+  local exit_code="$1" scan cls
+  scan="$(mktemp -t dispatch-author-classify-XXXXXX)"
+  { [[ -s "${RUNNER_ERR_FILE:-}" ]] && cat "$RUNNER_ERR_FILE"; tail -c 4096 "$RAW_LOG" 2>/dev/null; } > "$scan" 2>/dev/null || true
+  cls="$(node "$_AUTHOR_SELF_DIR/engine-capability-state.js" classify-error --file "$scan" 2>/dev/null || true)"
+  rm -f "$scan"
+  case "${AUTHOR_WATCH_KIND:-}" in
+    idle_timeout|hard_timeout) echo "$AUTHOR_WATCH_KIND"; return ;;
+  esac
+  if [[ "$cls" = "quota_exhausted" ]]; then echo quota
+  elif [[ "$exit_code" = "124" ]]; then echo idle_timeout
+  else echo exit_failure; fi
+}
+
 die_runner_failed() {
   local -r runner_exit_code="$1"
-  emit_result "runner_failed" "$RAW_LOG" "runner exited $runner_exit_code" 3
+  local excerpt status msg final_status final_exit extra_json cli_last_line_json
+  excerpt="$(runner_stderr_excerpt)"
+  status="$(runner_transport_status "$runner_exit_code")"
+  AUTHOR_TRANSPORT_STATUS="$status"
+  msg="runner exited $runner_exit_code"
+  if [[ -n "$excerpt" ]]; then
+    msg="$msg: $excerpt"
+    # Keep the same redacted excerpt in the raw log so the cause survives the JSON.
+    printf '\n--- runner stderr (redacted, last 2048 bytes) ---\n%s\n' "$excerpt" >> "$RAW_LOG" 2>/dev/null || true
+    # BL-0229: also surface it on the wrapper's own stderr (masked above, re-cut to <=2000 bytes on a
+    # UTF-8 boundary), so a caller that reads only stderr sees why the runner failed, not a silent exit 3.
+    printf 'dispatch-author: runner stderr (%s/%s, rc=%s): %s\n' "$RUNNER" "$MODEL" "$runner_exit_code" \
+      "$(printf '%s' "$excerpt" | LC_ALL=C tail -c 2000 | LC_ALL=C sed -E '1s/^[\x80-\xBF]+//')" >&2 || true
+  fi
+  local err_file="${RUNNER_ERR_FILE:-}"
+  if [[ "${CODEX_TRANSPORT:-0}" -eq 1 && -n "${CODEX_STDERR:-}" ]]; then err_file="$CODEX_STDERR"; fi
+  local is_quota=0
+  if [[ "$status" = "quota" ]]; then
+    is_quota=1
+  elif node -e '
+    const fs = require("fs");
+    const re = /weekly limit|out of usage|usage limit|quota exceeded|quota exhausted/i;
+    for (const p of process.argv.slice(1)) {
+      if (!p) continue;
+      try {
+        if (fs.existsSync(p) && re.test(fs.readFileSync(p, "utf8"))) process.exit(0);
+      } catch (_) {}
+    }
+    process.exit(1);
+  ' "$RAW_LOG" "$err_file" 2>/dev/null; then
+    is_quota=1
+  fi
+  if [[ "$is_quota" -eq 1 ]]; then
+    final_status="quota_exhausted"
+    final_exit=6
+  else
+    final_status="runner_failed"
+    final_exit=3
+  fi
+  cli_last_line_json="$(node -e '
+    const fs = require("fs"), path = require("path");
+    let redact = (t) => String(t).replace(/\b[a-z]{2}-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]").replace(/\b[A-Za-z0-9+\/_-]{24,}\b/g, "[REDACTED]");
+    try { redact = require(path.join(process.argv[1], "..", "hooks", "_shared", "secret-patterns")).redact; } catch (_e) {}
+    const chunks = [];
+    for (const p of process.argv.slice(2)) {
+      if (!p) continue;
+      try { if (fs.existsSync(p)) chunks.push(fs.readFileSync(p, "utf8")); } catch (_) {}
+    }
+    const lines = chunks.join("\n").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const last = lines.length ? lines[lines.length - 1] : "";
+    const red = redact(last).slice(0, 200);
+    process.stdout.write(JSON.stringify(red));
+  ' "$_AUTHOR_SELF_DIR" "$RAW_LOG" "$err_file" 2>/dev/null || echo '""')"
+  rm -f "${RUNNER_ERR_FILE:-}" 2>/dev/null || true
+  extra_json=", \"transport_status\": \"$status\", \"cli_last_line\": $cli_last_line_json"
+  emit_result "$final_status" "$RAW_LOG" "$msg" "$final_exit" "$extra_json"
 }
 
 check_session_mode_gate() {
@@ -450,21 +822,64 @@ check_session_mode_gate() {
   [ -d "$marker_dir" ] || return 0
   [ -n "$consumed_repo" ] || return 0
   normalized_repo="$(cd "$consumed_repo" && pwd -P 2>/dev/null || echo "$consumed_repo")"
-  for marker in "$marker_dir"/*.json; do
-    [ -f "$marker" ] || continue
-    if level="$(node -e 'const fs = require("fs"); const path = require("path"); const file = process.argv[1]; const root = path.resolve(process.argv[2] || ""); const now = Date.now(); try { const data = JSON.parse(fs.readFileSync(file, "utf8")); if (!data || typeof data !== "object") process.exit(1); if (data.level !== "l5" && data.level !== "l6") process.exit(1); if (!data.expires_at) process.exit(1); const exp = Date.parse(data.expires_at); if (!Number.isFinite(exp) || exp <= now) process.exit(1); if (path.resolve(String(data.repo_root || "")) !== root) process.exit(1); process.stdout.write(String(data.level || "")); process.exit(0); } catch (e) { process.exit(1); }' "$marker" "$normalized_repo")"; then
-      die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo)"
-    fi
-  done
+  level="$(node - "$_AUTHOR_SELF_DIR/session-mode.js" "$marker_dir" "$normalized_repo" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [modulePath, dir, root] = process.argv.slice(2);
+const { unlinkIfStillExpired } = require(modulePath);
+let removed = 0, level = '';
+try {
+  for (const name of fs.readdirSync(dir).filter(n => n.endsWith('.json')).sort()) {
+    const file = path.join(dir, name);
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const exp = Date.parse(data.expires_at);
+      if (Number.isFinite(exp) && exp <= Date.now()) {
+        if (removed < 5000 && unlinkIfStillExpired(file, Date.now(), 0)) removed++;
+      } else if (!level && Number.isFinite(exp) && (data.level === 'l5' || data.level === 'l6') && path.resolve(String(data.repo_root || '')) === root) level = data.level;
+    } catch (_) { /* malformed marker is ignored by this fail-open gate */ }
+  }
+} catch (_) { /* unreadable directory is fail-open */ }
+process.stdout.write(level);
+NODE
+)" || level=''
+  if [ -n "$level" ]; then
+    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d)"
+  fi
+}
+
+# run_review_loop_resolver — sets REVIEW_LOOP_JSON / REVIEW_LOOP_JSON_RC from the resolver.
+# The resolver prints one "qc_panel[N] seat ... has no recorded operator admission" stderr note
+# per unpinned final-panel seat. Those describe the managed review rail's final panel, which
+# the author role never touches (BL-0097), so a SUCCESSFUL resolve drops exactly those lines
+# and forwards everything else; a FAILED resolve forwards its whole stderr (the notes can be
+# part of the diagnosis). The resolver itself still prints them for its other callers.
+run_review_loop_resolver() {
+  local _rl_err
+  _rl_err="$(mktemp -t dispatch-author-resolver-err-XXXXXX)" || _rl_err=""
+  if [[ -z "$_rl_err" ]]; then
+    REVIEW_LOOP_JSON="$(
+      cd "$REPO_ROOT" && REVIEW_LOOP_CONFIG_OVERRIDE="$REVIEW_LOOP_CONFIG" "$_AUTHOR_SELF_DIR/resolve-review-loop.sh"
+    )"
+    REVIEW_LOOP_JSON_RC=$?
+    return 0
+  fi
+  REVIEW_LOOP_JSON="$(
+    cd "$REPO_ROOT" && REVIEW_LOOP_CONFIG_OVERRIDE="$REVIEW_LOOP_CONFIG" "$_AUTHOR_SELF_DIR/resolve-review-loop.sh" 2>"$_rl_err"
+  )"
+  REVIEW_LOOP_JSON_RC=$?
+  if [[ "$REVIEW_LOOP_JSON_RC" -eq 0 ]]; then
+    grep -v -E '^resolve-review-loop: ⚠ qc_panel\[[0-9]+\] seat \(.*\) has no recorded operator admission' "$_rl_err" >&2 || true
+  else
+    cat "$_rl_err" >&2
+  fi
+  rm -f "$_rl_err"
 }
 
 load_verification_author_from_review_loop() {
   REVIEW_LOOP_CONFIG="$REPO_ROOT/.claude/review-loop-config.md"
   [[ -r "$REVIEW_LOOP_CONFIG" ]] || die_precondition "config missing at --repo-root/.claude/review-loop-config.md"
-  REVIEW_LOOP_JSON="$(
-    cd "$REPO_ROOT" && REVIEW_LOOP_CONFIG_OVERRIDE="$REVIEW_LOOP_CONFIG" "$_AUTHOR_SELF_DIR/resolve-review-loop.sh"
-  )"
-  REVIEW_LOOP_JSON_RC=$?
+  run_review_loop_resolver
   if [[ "$REVIEW_LOOP_JSON_RC" -ne 0 ]]; then
     die_precondition "resolve-review-loop failed"
   fi
@@ -516,8 +931,32 @@ run_strict_contract_preflight() {
   [ -d "$REPO_ROOT" ] || die_precondition "--repo-root must point to an existing directory"
   REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
 
-  contract_check_out="$(node "$_AUTHOR_SELF_DIR/dispatch-contract.js" check --contract "$CONTRACT_FILE" --repo "$REPO_ROOT" --json 2>&1)"
+  local contract_check_args=(check --contract "$CONTRACT_FILE" --repo "$REPO_ROOT" --json)
+  # A standing operator pin reaches the checker ONLY through a --resolved-live document
+  # (dispatch-contract.js never opens the pin store). Same shape as dispatch-hetero.sh: the
+  # document is handed over only when it carries a pin; any resolver failure proceeds
+  # without it, byte-identical to the pre-pin behaviour.
+  local live_file="" live_note=""
+  if [ "${AUTOPILOT_RESOLVED_LIVE:-auto}" != "off" ]; then
+    live_file="$(mktemp -t 'dispatch-author-resolved-live-XX''XX''XX')" || live_file=""
+    if [ -n "$live_file" ] \
+      && node "$_AUTHOR_SELF_DIR/resolve-dispatch-topology.js" --resolve-live --role verification_author >"$live_file" 2>"$live_file.err"; then
+      if node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(j&&j.operator_pin&&typeof j.operator_pin==="object"?0:1)' "$live_file" 2>/dev/null; then
+        contract_check_args+=(--resolved-live "$live_file")
+        live_note="resolved-live: verification_author via resolve-dispatch-topology.js (standing pin present)"
+      else
+        live_note="resolved-live: no standing pin for verification_author; contract checked without the document"
+        rm -f "$live_file" "$live_file.err"; live_file=""
+      fi
+    else
+      live_note="resolved-live unavailable ($(tr '\n' ' ' < "${live_file:-/dev/null}.err" 2>/dev/null | cut -c1-200)); contract checked without it"
+      rm -f "${live_file:+$live_file}" "${live_file:+$live_file.err}" 2>/dev/null; live_file=""
+    fi
+  fi
+  [ -n "$live_note" ] && printf 'dispatch-author: %s\n' "$live_note" >&2
+  contract_check_out="$(node "$_AUTHOR_SELF_DIR/dispatch-contract.js" "${contract_check_args[@]}" 2>&1)"
   contract_check_rc=$?
+  rm -f "${live_file:+$live_file}" "${live_file:+$live_file.err}" 2>/dev/null
 
   contract_check_json="$(printf '%s' "$contract_check_out" | extract_last_json)"
   if [ "$contract_check_rc" -ne 0 ] || [ -z "$contract_check_json" ]; then
@@ -553,6 +992,7 @@ run_strict_contract_preflight() {
   else
     RUNNER="$contract_runner"
   fi
+  AUTHOR_PUBLIC_RUNNER="$RUNNER"
   if [ "$MODEL_SUPPLIED" -eq 1 ]; then
     [[ "$MODEL" == "$contract_model" ]] || die_precondition "caller --model ($MODEL) disagrees with checker resolved_engine.model ($contract_model)"
   else
@@ -570,7 +1010,7 @@ run_strict_contract_preflight() {
   fi
 
   load_verification_author_contract_config
-  EFFORT="$VERIFICATION_AUTHOR_EFFORT"
+  EFFORT="$VERIFICATION_AUTHOR_EFFORT"; EFFORT_EXPLICIT=1
   if [ "$ENDPOINT_SUPPLIED" -eq 1 ]; then
     [[ "$ENDPOINT" == "$VERIFICATION_AUTHOR_ENDPOINT" ]] || die_precondition "caller --endpoint ($ENDPOINT) disagrees with verification_author_endpoint ($VERIFICATION_AUTHOR_ENDPOINT)"
   fi
@@ -582,10 +1022,7 @@ run_strict_contract_preflight() {
 load_verification_author_contract_config() {
   REVIEW_LOOP_CONFIG="$REPO_ROOT/.claude/review-loop-config.md"
   [[ -r "$REVIEW_LOOP_CONFIG" ]] || die_precondition "config missing at --repo-root/.claude/review-loop-config.md"
-  REVIEW_LOOP_JSON="$(
-    cd "$REPO_ROOT" && REVIEW_LOOP_CONFIG_OVERRIDE="$REVIEW_LOOP_CONFIG" "$_AUTHOR_SELF_DIR/resolve-review-loop.sh"
-  )"
-  REVIEW_LOOP_JSON_RC=$?
+  run_review_loop_resolver
   if [[ "$REVIEW_LOOP_JSON_RC" -ne 0 ]]; then
     die_precondition "resolve-review-loop failed"
   fi
@@ -630,10 +1067,7 @@ if [[ "$STRICT_ROSTER" -eq 1 ]]; then
   REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
   REVIEW_LOOP_CONFIG="$REPO_ROOT/.claude/review-loop-config.md"
   [[ -r "$REVIEW_LOOP_CONFIG" ]] || die_precondition "config missing at --repo-root/.claude/review-loop-config.md"
-  REVIEW_LOOP_JSON="$(
-    cd "$REPO_ROOT" && REVIEW_LOOP_CONFIG_OVERRIDE="$REVIEW_LOOP_CONFIG" "$_AUTHOR_SELF_DIR/resolve-review-loop.sh"
-  )"
-  REVIEW_LOOP_JSON_RC=$?
+  run_review_loop_resolver
   if [[ "$REVIEW_LOOP_JSON_RC" -ne 0 ]]; then
     die_precondition "resolve-review-loop failed"
   fi
@@ -666,7 +1100,9 @@ if [[ "$STRICT_ROSTER" -eq 1 ]]; then
   [[ "$verification_author_family" != "$implementer_family" ]] || die_precondition "strict roster requires distinct verification_author_family and implementer_family"
   [[ "$config_path" == "$REVIEW_LOOP_CONFIG" ]] || die_precondition "strict roster requires config_path to equal --repo-root/.claude/review-loop-config.md"
   RUNNER="$verification_author_runner"; status=$?; [[ "$status" -eq 0 ]] || die_precondition "internal failure assigning strict roster runner"
+  AUTHOR_PUBLIC_RUNNER="$RUNNER"
   MODEL="$verification_author_engine"; status=$?; [[ "$status" -eq 0 ]] || die_precondition "internal failure assigning strict roster model"
+  EFFORT_EXPLICIT=1
   EFFORT="$verification_author_effort"; status=$?; [[ "$status" -eq 0 ]] || die_precondition "internal failure assigning strict roster effort"
   ENDPOINT="$verification_author_endpoint"; status=$?; [[ "$status" -eq 0 ]] || die_precondition "internal failure assigning strict roster endpoint"
   SELECTION_PATH="$REVIEW_LOOP_CONFIG"
@@ -678,33 +1114,158 @@ if [[ "$STRICT_ROSTER" -eq 1 ]]; then
   VERIFICATION_AUTHOR_FAMILY="$verification_author_family"
 fi
 
-[[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn)"
-case "$RUNNER" in codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn) ;; *) die_precondition "--runner must be codex, agy, grok, cc-shim, anthropic-compatible, claude-native, or qoderclicn (got: $RUNNER)" ;; esac
-[[ -n "$MODEL" ]] || die_precondition "--model is required"
-[[ -n "$PROMPT_FILE" && -r "$PROMPT_FILE" ]] || die_precondition "--prompt-file is required and must be readable"
-case "$EFFORT" in low|medium|high|xhigh|max) ;; *) die_precondition "--effort must be low|medium|high|xhigh|max" ;; esac
+# Default quota choice; nonempty runner/model/endpoint (including strict roster tuples) are caller pins.
+PACE_CHOICE_JSON=""
+_ps_args=(--dispatch --role author)
+[ -z "${RUNNER:-}" ] || _ps_args+=(--named-runner "$RUNNER")
+[ -z "${MODEL:-}" ] || _ps_args+=(--named-model "$MODEL")
+[ -z "${ENDPOINT:-}" ] || _ps_args+=(--named-endpoint "$ENDPOINT")
+[ -z "${PROMPT_FILE:-}" ] || _ps_args+=(--prompt-file "$PROMPT_FILE")
+_ps_parsed="$(node "$_AUTHOR_SELF_DIR/pace-select.js" "${_ps_args[@]}")" || die_precondition "pace selection refused"
+if [ -n "$_ps_parsed" ]; then
+  _ps_ep=""
+  { IFS= read -r RUNNER; IFS= read -r MODEL; IFS= read -r _ps_ep; IFS= read -r _ps_full; IFS= read -r PACE_CHOICE_JSON; } <<< "$_ps_parsed"
+  [ -n "${ENDPOINT:-}" ] || ENDPOINT="$_ps_ep"
+fi
 
-normalize_agy_model() {
-  local requested="$1" agy_bin="$2" tier="high" models resolved
-  case "$EFFORT" in low) tier="low" ;; medium) tier="medium" ;; esac
-  case "$requested" in
-    gemini-flash|gemini-flash-low|gemini-flash-medium|gemini-flash-high)
-      models="$(timeout 20 "$agy_bin" models 2>/dev/null)" \
-        || die_precondition "agy model inventory unavailable; alias resolution fails closed"
-      case "$requested" in *-low) tier=low ;; *-medium) tier=medium ;; *-high) tier=high ;; esac
-      resolved="$(printf '%s\n' "$models" | grep -E "^gemini-[0-9]+([.][0-9]+)*-flash-${tier}$" | sort -Vr | head -n 1)"
-      [ -n "$resolved" ] || die_precondition "agy alias '$requested' has no current canonical model"
-      printf '%s' "$resolved" ;;
-    *) printf '%s' "$requested" ;;
+[[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|kimi|cc-shim|anthropic-compatible|claude-native|cursor)"
+# --role-kit: refused on every runner but claude-native, validated now (before any spawn).
+. "$_AUTHOR_SELF_DIR/lib/role-kit.sh"   # defaults only: no kit leaves ROLE_KIT_TOOLS empty and ROLE_KIT_EXTRA unset-equivalent
+if [ -n "$ROLE_KIT_DIR" ]; then
+  if [ "$RUNNER" != "kimi" ]; then role_kit_refuse_unless_claude_native "$RUNNER"; fi
+  if ! role_kit_role_allowed "${AUTOPILOT_DISPATCH_ROLE:-author}"; then
+    role_kit_skip "${AUTOPILOT_DISPATCH_ROLE:-author}"
+  elif [ "$RUNNER" = "kimi" ]; then
+    role_kit_load_kimi "$ROLE_KIT_DIR"
+  else
+    role_kit_load "$ROLE_KIT_DIR"
+  fi
+fi
+case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/null 2>&1 && child_session_mint hand ;; esac
+# Runner support is enforced after the manifest exists, so the refusal can record
+# final_status runner_unsupported. An early die here would be precondition_failed
+# and would leave no manifest.
+# No --model: take the roster default for this runner (routing-table pace.role_models.author.<runner>,
+# else pace.unpinned_seats.<runner>.model) — the same table pace-select emits for an unpinned dispatch.
+# A runner with no roster entry (cursor, cc-shim, ...) still fails closed below.
+if [[ -z "$MODEL" && -n "$RUNNER" ]]; then
+  MODEL="$(node -e 'const p=require(process.argv[1]).pace()||{};const r=process.argv[2];const m=((p.role_models||{}).author||{})[r]||((p.unpinned_seats||{})[r]||{}).model||"";process.stdout.write(m)' "$_AUTHOR_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
+  [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
+fi
+[[ -n "$MODEL" ]] || die_precondition "--model is required"
+if [[ "$RUNNER" = "cursor" ]]; then
+  # No family-alias resolution on this rail (that lives only in dispatch-hetero.sh's
+  # lib/cursor-model.sh) — --model must already be a full cursor-agent model id. The
+  # alias set is a single source of truth (lib/cursor-model.sh's _CURSOR_FAMILIES,
+  # via cursor_is_family_alias) rather than restated here as a literal case pattern.
+  cursor_is_family_alias "$MODEL" && die_precondition "--model for --runner cursor must be a full cursor-agent model id, not a family alias (got: $MODEL); see cursor-agent --list-models"
+fi
+[[ -n "$PROMPT_FILE" && -r "$PROMPT_FILE" ]] || die_precondition "--prompt-file is required and must be readable"
+# PM Console hard block: before any runner probe/launch, require open Fleet-Task unless exempt.
+_pm_repo="${REPO_ROOT:-}"
+if [ -z "$_pm_repo" ]; then
+  _pm_repo="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P 2>/dev/null || true)"
+fi
+_pm_out_err="$(mktemp -t dispatch-author-pm-XXXXXX)"
+if _pm_resolved="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-ref.js" pm-check \
+    --repo-root "${_pm_repo:-$PWD}" \
+    ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
+    --prompt-file "$PROMPT_FILE" \
+    --bin-stub "${BIN_SUPPLIED:-0}" 2>"$_pm_out_err")"; then
+  if [ -s "$_pm_out_err" ]; then cat "$_pm_out_err" >&2 || true; fi
+  [ -n "$_pm_resolved" ] && [ -z "${FLEET_TASK_ARG:-}" ] && FLEET_TASK_ARG="$_pm_resolved"
+  rm -f "$_pm_out_err" 2>/dev/null || true
+else
+  _pm_msg="$(tr '\n' ' ' < "$_pm_out_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
+  rm -f "$_pm_out_err" 2>/dev/null || true
+  die_precondition "${_pm_msg:-PM Console requires an open Fleet-Task}"
+fi
+unset _pm_repo _pm_out_err _pm_resolved _pm_msg
+# d-1dfcf757 / 01M7E2A1: operator-based cloud gate checks endpoint, workdir and brief before spawn.
+_tfg_msg="$(node "$_AUTHOR_SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" \
+  || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
+unset _tfg_msg
+case "$EFFORT" in default|low|medium|high|xhigh|max) ;; *) die_precondition "--effort must be default|low|medium|high|xhigh|max" ;; esac
+# `default` = no effort sent, the endpoint default runs. Only a runner whose effort is optional can honour that;
+# a runner that consumes --effort would be handed the literal word "default".
+if [ "$EFFORT" = "default" ]; then
+  case "$RUNNER" in
+    anthropic-compatible|cc-shim|claude-native|kimi|opencode) ;;
+    *) die_precondition "--effort default (no effort sent) is only for runners whose effort is optional (anthropic-compatible|cc-shim|claude-native|kimi|opencode); runner '$RUNNER' takes an explicit effort" ;;
   esac
-}
+fi
+# claude CLI (cc-shim / claude-native) takes --effort low|medium|high|xhigh|max (claude 2.1.299 --help); the enum
+# check above already rejects anything else, so no value is ever silently remapped. It is forwarded ONLY when the
+# caller (or a strict roster) explicitly set EFFORT: the literal EFFORT="xhigh" above is a script default, not a
+# seat decision, and silently raising an unspecified call (sonnet medium -> xhigh; xhigh is unprobed on GLM/M3)
+# is not this change's job. `default` sends nothing.
+CLAUDE_EFFORT_ARG=""
+if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then CLAUDE_EFFORT_ARG="$EFFORT"; fi
+# kimi has no effort flag: kimi-code reads KIMI_MODEL_THINKING_EFFORT (low|high|max), and without it runs
+# config.toml's default_effort (max) whatever tier the seat declares (peer report 2026-10-24: 21 exam requests
+# for a `high` seat all went out as max). Sent only for an EXPLICIT --effort (the xhigh script default is not a
+# seat decision); `default` sends nothing; a value kimi does not offer fails closed rather than being remapped.
+# The variable is unset first so an ambient value can never stand in for the seat's tier.
+if [ "$RUNNER" = "kimi" ]; then
+  unset KIMI_MODEL_THINKING_EFFORT
+  KIMI_EFFORT_SEND=""
+  if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then
+    case "$EFFORT" in
+      low|high|max) KIMI_EFFORT_SEND="$EFFORT"; export KIMI_MODEL_THINKING_EFFORT="$EFFORT" ;;
+      *) die_precondition "--effort $EFFORT is not offered by kimi (low|high|max only); use one of those or --effort default" ;;
+    esac
+  fi
+fi
+
+
+# Interim brief gate (01M7F2KZ): off under private_ns / sudo_private_ns. Scans the caller
+# prompt before any runner process, including agy's alias probe. sudo_private_ns is not refuse.
+if ! worker_mount_brief_gate "$PROMPT_FILE"; then
+  die_precondition "$WORKER_MOUNT_REFUSE_LINE"
+fi
+# Mount isolation (01M7E4JC): refuse BEFORE any runner process spawns. anthropic-compatible is exempt: it is an in-process
+# HTTPS client (scripts/dispatch-anthropic-review.js has no child_process), so no model-driven process exists to wrap.
+if [[ "$RUNNER" = "agy" && "$WORKER_MOUNT_MODE" = "refuse" ]]; then
+  worker_mount_isolation_require || true   # prints the stderr line
+  die_precondition "$WORKER_MOUNT_REFUSE_LINE"
+fi
 
 if [ "$RUNNER" = "agy" ]; then
-  AGY_BIN="${BIN:-agy}"
+  AGY_BIN="$(runner_bin_fallback "${BIN:-agy}")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN"
-  MODEL="$(normalize_agy_model "$MODEL" "$AGY_BIN")"
+  # `|| die` in the PARENT — the resolver never dies inside `$( )` (a die there would be
+  # captured into MODEL instead of exiting).
+  MODEL="$(agy_resolve_model_alias "$MODEL" "$AGY_BIN" "$EFFORT")" \
+    || die_precondition "$MODEL"
   command -v bwrap >/dev/null 2>&1 \
     || die_precondition "agy verification-author requires bwrap filesystem/process isolation"
+fi
+
+KIMI_VIA_BROKER=0
+if [ "$RUNNER" = "kimi" ] && [ "${AUTOPILOT_KIMI_LOCAL_ALLOW:-}" != "1" ]; then
+  # Default kimi seat is the shared broker (the local CLI is stopped, see kimi-local-stop.js,
+  # which stays untouched). AUTOPILOT_KIMI_LOCAL_ALLOW=1 is the fixture seam for the local CLI.
+  KIMI_VIA_BROKER=1
+  command -v node >/dev/null 2>&1 || die_precondition "node binary not found (required for kimi broker)"
+  command -v git >/dev/null 2>&1 || die_precondition "git binary not found (required for kimi broker)"
+  # Refuse before cursor-broker-run.js mkdir's the shared work root. A missing socket must
+  # not touch /srv/kimi-work and must not fall through to the local CLI.
+  _kimi_avail_rc=0
+  node "$_AUTHOR_SELF_DIR/lib/cursor-broker-client.js" available kimi >/dev/null 2>&1 || _kimi_avail_rc=$?
+  if [ "$_kimi_avail_rc" -ne 0 ]; then
+    die_precondition "kimi broker unavailable (local kimi CLI remains stopped)"
+  fi
+  KIMI_BROKER_JS="$_AUTHOR_SELF_DIR/lib/cursor-broker-run.js"
+  [[ -r "$KIMI_BROKER_JS" ]] || die_precondition "cursor-broker-run.js not found beside dispatch-author.sh"
+elif [ "$RUNNER" = "kimi" ]; then
+  _kimi_stop="$(node "$_AUTHOR_SELF_DIR/lib/kimi-local-stop.js" check 2>&1)" || die_precondition "$_kimi_stop"
+  KIMI_BIN="$(runner_bin_fallback "${BIN:-kimi}")"
+  command -v "$KIMI_BIN" >/dev/null 2>&1 || die_precondition "kimi binary not found: $KIMI_BIN"
+  # The adapter (src/runners/kimi.js) spawns `kimi` by name. When the fallback found it off PATH
+  # (~/.kimi-code/bin), append that one directory so the adapter finds the same binary this check did.
+  case "$KIMI_BIN" in /*) PATH="$PATH:$(dirname "$KIMI_BIN")" ;; esac
+  KIMI_JS="$(cd "$(dirname "$0")" && pwd)/dispatch-author-kimi.js"
+  [[ -r "$KIMI_JS" ]] || die_precondition "dispatch-author-kimi.js not found beside dispatch-author.sh"
 fi
 
 if [[ -n "${AUTOPILOT_SETTLE_MS:-}" && ! "$AUTOPILOT_SETTLE_MS" =~ ^[0-9]+$ ]]; then
@@ -719,6 +1280,7 @@ dispatch_detach_supervise "$0" "$LEDGER" "$RUN_ID" "$STAGE" "$_AUTHOR_SELF_DIR" 
 # The explicit non-strict path historically left REPO_ROOT empty and therefore
 # skipped identity containment. Resolve it mechanically from the caller's Git
 # context; scratch/non-repository callers remain read-only and uncontained.
+AUTHOR_REPO_ROOT_EXPLICIT="$REPO_ROOT" # the operator's --repo-root (before the cwd fallback below); manifest repo_identity_source
 if [ -z "$REPO_ROOT" ]; then
   REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$REPO_ROOT" ]; then
@@ -767,6 +1329,146 @@ timeout_to_ms() {
 
 RAW_LOG="$(mktemp -t dispatch-author-log-XXXXXX)"
 
+# ── mid-run observability ────────────────────────────────────────────────────
+# Until v2.34.21 this rail was fire-and-forget: the run's identity surfaced only in
+# the FINAL JSON, so nothing could locate, watch or liveness-probe an author run
+# in flight. dispatch-hetero.sh and dispatch-review.sh already emit a START-time
+# manifest that scripts/dispatch-status.js consumes (--run / --list / --stall-secs);
+# this mirrors it. It matters twice over, because dispatch-plan-review.js spawns THIS
+# script once per seat — so plan review was unobservable for the same reason.
+# Trust boundary is unchanged: scheduling telemetry only, never a verdict input,
+# never worker self-report.
+AUTHOR_RUN_ID="${RUN_ID:-}"
+[ -n "$AUTHOR_RUN_ID" ] || AUTHOR_RUN_ID="author-$(date +%s)-$$"
+PROMPT_FILE_ORIG="${PROMPT_FILE_ORIG:-$PROMPT_FILE}"
+AUTHOR_FLEET_TASK_ID="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-ref.js" resolve-parent ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} --prompt-file "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" 2>/dev/null || true)"
+declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" # child cost rows inherit lane + fleet task
+[ -z "${AUTHOR_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$AUTHOR_FLEET_TASK_ID"
+# Lineage — same env names as dispatch-hetero.sh. parent/root JSON null and depth 0
+# when the corresponding env is unexported; with a parent, root falls back to parent.
+LINEAGE_PARENT="${AUTOPILOT_PARENT_RUN_ID:-}"
+LINEAGE_ROOT=""
+LINEAGE_DEPTH=0
+if [ -n "${AUTOPILOT_PARENT_RUN_ID:-}" ]; then
+  LINEAGE_PARENT="${AUTOPILOT_PARENT_RUN_ID}"
+  LINEAGE_ROOT="${AUTOPILOT_ROOT_RUN_ID:-$LINEAGE_PARENT}"
+  LINEAGE_DEPTH="${AUTOPILOT_DISPATCH_DEPTH:-1}"
+  case "$LINEAGE_DEPTH" in *[!0-9]*|"") LINEAGE_DEPTH=1 ;; esac
+  if [ "${#LINEAGE_DEPTH}" -gt 7 ]; then
+    LINEAGE_DEPTH=1
+  elif [ "$((10#$LINEAGE_DEPTH))" -eq 0 ] \
+      || [ "$((10#$LINEAGE_DEPTH))" -gt 1000000 ]; then
+    LINEAGE_DEPTH=1
+  fi
+else
+  LINEAGE_ROOT="$AUTHOR_RUN_ID"
+  # Job root (mods P1W W1f): no parent and no explicit ROOT env => adopt the session marker's job
+  # root so ad-hoc dispatches from one session share one root. ROOT-without-parent
+  # (campaign / rehydration re-attach) is deliberately left on the old behaviour.
+  if [ -z "${AUTOPILOT_ROOT_RUN_ID:-}" ]; then
+    _job_root="$(node "$_AUTHOR_SELF_DIR/session-mode.js" root 2>/dev/null | head -n1 || true)"
+    case "$_job_root" in ""|*[!A-Za-z0-9._-]*) ;; *) LINEAGE_ROOT="$_job_root" ;; esac
+    unset _job_root
+  fi
+  LINEAGE_DEPTH=0
+fi
+# The job-root lookup above was this rail's only legitimate read of the caller's explicit session
+# binding. Every runner launched below is a CHILD session: scrub the variable so it cannot make
+# session-mode.js getSessionId() resolve to the parent's id and overwrite the parent's marker.
+# 3b: resolve the parent id handed to every child BEFORE the scrub below.
+declare -F child_session_pin >/dev/null 2>&1 && child_session_pin "$_AUTHOR_SELF_DIR" 2>/dev/null || true
+unset AUTOPILOT_SESSION_ID
+[ -n "$LINEAGE_PARENT" ] && LINEAGE_PARENT="$(printf '%s' "$LINEAGE_PARENT" | tr -c 'A-Za-z0-9._-' '-')"
+[ -n "$LINEAGE_ROOT" ] && LINEAGE_ROOT="$(printf '%s' "$LINEAGE_ROOT" | tr -c 'A-Za-z0-9._-' '-')"
+LINEAGE_DEPTH=$((10#$LINEAGE_DEPTH))
+AUTHOR_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+AUTHOR_STARTED_EPOCH="$(date +%s)"
+AUTHOR_MANIFEST_FILE=""
+AUTHOR_MANIFEST_ENDED=""
+AUTHOR_MANIFEST_ENDED_EPOCH=""
+AUTHOR_FINAL_STATUS=""
+write_author_manifest() {
+  [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" = "0" ] && return 0
+  # BL-0336: the runs directory comes from scripts/lib/runtime-paths.js; unusable => no manifest, one stderr line, the run is unaffected
+  declare -F runs_dir_ensure >/dev/null 2>&1 || return 0
+  runs_dir_ensure || return 0
+  local dir="$RUNS_DIR_ENSURED"
+  local safe_id; safe_id="$(printf '%s' "$AUTHOR_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+  AUTHOR_MANIFEST_FILE="$dir/${safe_id}.manifest.json"
+  local tmp="$AUTHOR_MANIFEST_FILE.tmp.$$"
+  # log_format is dispatcher-DECLARED, never content-sniffed, so an authored payload
+  # containing JSON lines can never self-report telemetry (same rule as dispatch-review).
+  local log_format="plain" aux_json="null"
+  if [ "${CODEX_TRANSPORT:-0}" = "1" ]; then
+    log_format="codex-chrome"
+    [ -n "${CODEX_STDERR:-}" ] && aux_json="\"$(json_escape "$CODEX_STDERR")\""
+  fi
+  local ledger_json="null"; [ -n "${LEDGER:-}" ] && ledger_json="\"$(json_escape "$LEDGER")\""
+  local stage_json="null"; [ -n "${STAGE:-}" ] && stage_json="\"$(json_escape "$STAGE")\""
+  local ended_json="null" endep_json="null"
+  if [ -n "$AUTHOR_MANIFEST_ENDED" ]; then
+    ended_json="\"$AUTHOR_MANIFEST_ENDED\""
+    endep_json="${AUTHOR_MANIFEST_ENDED_EPOCH:-null}"
+  fi
+  local final_json="null"
+  [ -n "$AUTHOR_FINAL_STATUS" ] && final_json="\"$(json_escape "$AUTHOR_FINAL_STATUS")\""
+  local parent_json="null"; [ -n "${LINEAGE_PARENT:-}" ] && parent_json="\"$(json_escape "$LINEAGE_PARENT")\""
+  local root_json="null"; [ -n "${LINEAGE_ROOT:-}" ] && root_json="\"$(json_escape "$LINEAGE_ROOT")\""
+  # Caller-stamped role (BL-0149): plan review drives this script for its reviewer seats, which are not authors. Token-only, else "author".
+  local role_tok="author"
+  case "${AUTOPILOT_DISPATCH_ROLE:-}" in ""|[!a-z]*|*[!a-z0-9-]*) ;; *) role_tok="$AUTOPILOT_DISPATCH_ROLE" ;; esac
+  local depth_json="${LINEAGE_DEPTH:-0}"; case "$depth_json" in *[!0-9]*|"") depth_json=0 ;; esac; depth_json=$((10#$depth_json))
+  # repo_identity (mods P1a R1): explicit --repo-root wins, else the cwd's toplevel.
+  if declare -F repo_identity_resolve_fields >/dev/null 2>&1; then repo_identity_resolve_fields "${AUTHOR_REPO_ROOT_EXPLICIT:-}" "" || true; fi
+  [ -n "${REPO_IDENTITY_FIELDS:-}" ] || REPO_IDENTITY_FIELDS='"repo_identity": null, "repo_identity_source": null'
+  local _rk_ident="$REPO_IDENTITY_FIELDS, \"mount_containment\": \"$(worker_mount_manifest_value)\""
+  [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _rk_ident="$_rk_ident, \"role_kit\": $ROLE_KIT_JSON"
+  [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || _rk_ident="$_rk_ident, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
+  [ -n "${PACE_CHOICE_JSON:-}" ] && _rk_ident="$_rk_ident, \"pace_choice\": $PACE_CHOICE_JSON"
+  declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}")"
+  [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && _rk_ident="$_rk_ident, \"resolved_runner\": \"cc-shim\""
+  local transport_json="null"
+  case "${AUTHOR_TRANSPORT_STATUS:-}" in
+    quota|idle_timeout|hard_timeout|exit_failure|timeout|outbound_secret)
+      transport_json="\"$(json_escape "$AUTHOR_TRANSPORT_STATUS")\"" ;;
+  esac
+  {
+    printf '{ "schema": 1, "run_id": "%s", "role": "%s", "allow_narrative": null, "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "lane": %s, "diff_file": null, "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, %s, "session_id": %s, "child_session_id": %s, "child_transcript": %s, "transport_status": %s }\n' \
+      "$(json_escape "$AUTHOR_RUN_ID")" "$role_tok" "$(json_escape "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}")" "$(json_escape "$MODEL")" \
+      "$(json_escape "$RAW_LOG")" "$log_format" "$aux_json" "$$" \
+      "$AUTHOR_STARTED_AT" "$AUTHOR_STARTED_EPOCH" \
+      "$(json_escape "${PROMPT_FILE_ORIG:-$PROMPT_FILE}")" \
+      "$(declare -F dispatch_lane_json >/dev/null 2>&1 && dispatch_lane_json "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" || printf null)" \
+      "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" \
+      "$parent_json" "$root_json" "$depth_json" "$_rk_ident" \
+      "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
+      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null)" \
+      "$(declare -F manifest_child_transcript_json >/dev/null 2>&1 && manifest_child_transcript_json || printf null)" \
+      "$transport_json" > "$tmp"
+  } 2>/dev/null && mv -f "$tmp" "$AUTHOR_MANIFEST_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+  return 0
+}
+author_manifest_finalize() {
+  [ -n "$AUTHOR_MANIFEST_FILE" ] || return 0
+  AUTHOR_MANIFEST_ENDED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  AUTHOR_MANIFEST_ENDED_EPOCH="$(date +%s)"
+  if [ -n "${AUTHOR_STARTED_EPOCH:-}" ] && [ "$AUTHOR_MANIFEST_ENDED_EPOCH" -le "$AUTHOR_STARTED_EPOCH" ]; then
+    AUTHOR_MANIFEST_ENDED_EPOCH="$((AUTHOR_STARTED_EPOCH + 1))"
+    AUTHOR_MANIFEST_ENDED="$(date -u -d "@$AUTHOR_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+  fi
+  write_author_manifest
+}
+write_author_manifest
+[ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-author: run_id=${AUTHOR_RUN_ID} manifest=${AUTHOR_MANIFEST_FILE:-none} (watch: scripts/dispatch-status.js --run ${AUTHOR_RUN_ID})" >&2
+
+# vision-guard (scripts/lib/vision-guard.js): an image prompt to an engine that is
+# not vision-supported never reaches the runner. MODEL is already alias-resolved.
+# --file is added only when the path is non-empty; an empty path is not an input.
+_vg_args=(--runner "$RUNNER" --model "$MODEL")
+[ -n "${PROMPT_FILE:-}" ] && _vg_args+=(--file "$PROMPT_FILE")
+_vg_msg="$(node "$_AUTHOR_SELF_DIR/lib/vision-guard.js" "${_vg_args[@]}" 2>&1 >/dev/null)" \
+  || die_precondition "${_vg_msg:-vision-guard refused an image for engine ${RUNNER}/${MODEL} file ${PROMPT_FILE}}"
+
 # Context-window gate — runs BEFORE any runner spawns, so an over-budget authoring
 # payload costs nothing. Authoring prompts are the largest single-file payloads on
 # any rail (see the header note about the 4096 review default truncating them), which
@@ -782,6 +1484,8 @@ if declare -F context_window_gate > /dev/null 2>&1; then
       "${CONTEXT_WINDOW_VERDICT:-}" "${CONTEXT_WINDOW_JSON:-}" >> "$RAW_LOG"
 fi
 
+# Forward a TERM/INT/HUP aimed at this script to the runner child ($_ACCT_CHILD), then end 143.
+_acct_forward() { kill -TERM "$_ACCT_CHILD" 2>/dev/null; wait "$_ACCT_CHILD" 2>/dev/null; exit 143; }
 RUNNER_EXIT=0
 CODEX_TRANSPORT=0
 CODEX_DEADLINE_HIT=0
@@ -799,20 +1503,60 @@ IDENTITY_DRIFT=0
 IDENTITY_PRE_NAME=""
 IDENTITY_PRE_EMAIL=""
 IDENTITY_SNAPSHOT_TAKEN=0
+GITCONFIG_SNAPSHOT_FILE=""
+GITCONFIG_DRIFT_KEYS=""
 GROK_CWD=""
 CCSHIM_CWD=""
 AGY_CWD=""
-QODER_CWD=""
 CNATIVE_CWD=""
+CNATIVE_ACCOUNT=0
+CNATIVE_CFG=""   # seeded credentials-only CLAUDE_CONFIG_DIR for claude-native (BL-0290)
+CURSOR_CWD=""
+CURSOR_ERR=""
+KIMI_KIT_DIR=""   # --role-kit on kimi: rail-owned dir holding the generated agent file
+KIMI_TMP_REPO=""
+KIMI_BROKER_OUT=""
+RUNNER_ERR_FILE=""
+AUTHOR_WRAP_FILE=""
+AUTHOR_PARSE_FILE=""
+AUTHOR_BLOCK_FILE=""
+BEGIN=""
+END=""
+DERIVED=""
 cleanup() {
   [ -n "$GROK_CWD" ] && rm -rf "$GROK_CWD" || true
+  declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && [ -n "$CCSHIM_CWD" ] && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   [ -n "$CCSHIM_CWD" ] && rm -rf "$CCSHIM_CWD" || true
   [ -n "$AGY_CWD" ] && rm -rf "$AGY_CWD" || true
-  [ -n "$QODER_CWD" ] && rm -rf "$QODER_CWD" || true
   [ -n "$CNATIVE_CWD" ] && rm -rf "$CNATIVE_CWD" || true
+  [ -n "$CNATIVE_CFG" ] && rm -rf "$CNATIVE_CFG" || true
+  [ -n "$CURSOR_CWD" ] && rm -rf "$CURSOR_CWD" || true
+  [ -n "$CURSOR_ERR" ] && rm -f "$CURSOR_ERR" || true
+  [ -n "$KIMI_KIT_DIR" ] && rm -rf "$KIMI_KIT_DIR" || true
+  [ -n "$KIMI_TMP_REPO" ] && rm -rf "$KIMI_TMP_REPO" || true
+  [ -n "$KIMI_BROKER_OUT" ] && rm -f "$KIMI_BROKER_OUT" || true
+  [ -n "$RUNNER_ERR_FILE" ] && rm -f "$RUNNER_ERR_FILE" || true
+  [ -n "$AUTHOR_WRAP_FILE" ] && rm -f "$AUTHOR_WRAP_FILE" || true
+  [ -n "$AUTHOR_PARSE_FILE" ] && rm -f "$AUTHOR_PARSE_FILE" || true
+  [ -n "$AUTHOR_BLOCK_FILE" ] && rm -f "$AUTHOR_BLOCK_FILE" || true
+  [ -n "$AUTHOR_WATCH_STATUS" ] && rm -f "$AUTHOR_WATCH_STATUS" || true
   # Codex private run artifacts are retained for raw_log consumers (not deleted).
+  # Stamp the manifest terminal so a watcher can tell "finished" from "hung" — the
+  # whole point of emitting it. Runs last so it records the real end of the process.
+  author_manifest_finalize
 }
 trap cleanup EXIT
+
+# No spawn branch for this runner. Refuse before the child, with one stderr line, and let the
+# EXIT trap stamp the manifest. anthropic-compatible stays in the list: it is the in-process
+# verification-author transport (no worker process), not an unsupported name.
+case "$RUNNER" in
+  codex|agy|grok|kimi|cc-shim|anthropic-compatible|claude-native|cursor) ;;
+  *)
+    echo "dispatch-author: runner '$RUNNER' is not supported for authoring (supported: codex, agy, grok, kimi, cc-shim, anthropic-compatible, claude-native, cursor)" >&2
+    emit_result "runner_unsupported" "null" "runner '$RUNNER' is not supported for authoring" 2
+    ;;
+esac
 
 if [[ "$STRICT_CONTRACT" -eq 1 ]]; then
   CONTAINMENT_PRE_STATUS="$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)"
@@ -828,12 +1572,89 @@ if [ -n "$REPO_ROOT" ]; then
   IDENTITY_PRE_NAME="$(git -C "$REPO_ROOT" config --local user.name 2>/dev/null || true)"
   IDENTITY_PRE_EMAIL="$(git -C "$REPO_ROOT" config --local user.email 2>/dev/null || true)"
   IDENTITY_SNAPSHOT_TAKEN=1
+  gitconfig_containment_snapshot "$REPO_ROOT" || true
+fi
+
+# Non-codex: wrap the prompt with a derived nonce-keyed AUTHOR/END frame (same
+# family as dispatch-review). Codex keeps exact prompt bytes.
+PROMPT_FILE_ORIG="$PROMPT_FILE"
+if [[ "$RUNNER" != "codex" ]]; then
+  NONCE=""
+  NONCE_TRIES=0
+  while :; do
+    NONCE="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    if ! grep -qF "$NONCE" "$PROMPT_FILE_ORIG"; then
+      break
+    fi
+    NONCE_TRIES=$((NONCE_TRIES + 1))
+    if [ "$NONCE_TRIES" -ge 4 ]; then
+      die_precondition "failed to generate a non-colliding author nonce (4 attempts)"
+    fi
+  done
+  DERIVED="$(printf 'autopilot-author-v1:%s' "$NONCE" | sha256sum | awk '{print substr($1,1,32)}')"
+  BEGIN="<<<AUTOPILOT-AUTHOR-${DERIVED}>>>"
+  END="<<<AUTOPILOT-END-${DERIVED}>>>"
+  AUTHOR_WRAP_FILE="$(mktemp -t dispatch-author-wrap-XXXXXX)"
+  {
+    cat <<EOF
+Output format contract set by the autopilot dispatcher that is calling you: write your whole answer as ONE wrapped block (no other text, no code fences), beginning with the line:
+${BEGIN}
+
+and ending with:
+${END}
+
+Framing nonce (do NOT use this raw value as a marker; markers above are derived):
+NONCE=${NONCE}
+
+Your VERY FIRST output character MUST be the start of the opening marker line above. Output ONLY the wrapped block. Do not emit a Markdown fence whose info string is tool, tool_call, or function_call, and do not emit a <tool_call> tag.
+
+AUTHORING TASK:
+EOF
+    cat "$PROMPT_FILE_ORIG"
+  } > "$AUTHOR_WRAP_FILE"
+  PROMPT_FILE="$AUTHOR_WRAP_FILE"
 fi
 
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-author: ${RUNNER}/${MODEL} (effort=${EFFORT}, timeout=${TIMEOUT})" >&2
 
+# Runner stderr capture (BL-0136): grok / cc-shim / claude-native write here
+# instead of /dev/null; read only on failure, bounded + redacted, never salvaged as output.
+RUNNER_ERR_FILE="$(mktemp -t dispatch-author-runner-err-XXXXXX)"
+# Outbound scan (alfred audit 01M7QZ9T): the final prompt file is scanned right before any runner spawns.
+# Output is categories only, never matched text; a hit is runner_failed and nothing is sent.
+_os_cats="$(node "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
+if [ "$_os_rc" -ne 0 ]; then
+  emit_result "runner_failed" "$RAW_LOG" "outbound_secret: ${_os_cats:-unreadable}" 3 ", \"transport_status\": \"outbound_secret\""
+fi
+unset _os_cats _os_rc
+declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_AUTHOR_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
+
+# dispatch_usage/1 start row (status running; the finished row from emit_result replaces it for the reader). A
+# precondition_failed after this point still writes its finished row (emit_result checks AUTHOR_USAGE_STARTED).
+if [ "${AUTOPILOT_DISPATCH_USAGE:-}" != "off" ]; then
+  AUTHOR_USAGE_STARTED=1
+  node "$_AUTHOR_SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-author}" \
+    --run-id "${AUTHOR_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
+    --started-at "${AUTHOR_STARTED_EPOCH:-}" --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" \
+    --provider-session-id "${CHILD_SESSION_ID:-}" || true
+fi
+if [ -n "${AUTHOR_FLEET_TASK_ID:-}" ]; then
+  node "$_AUTHOR_SELF_DIR/lib/fleet-task-ref.js" progress "$AUTHOR_FLEET_TASK_ID" \
+    "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-author}] ${AUTHOR_RUN_ID:-unknown} start" >/dev/null 2>&1 || true
+fi
+
+# Mount isolation (01M7E4JC): refuse before any other runner process spawns (after the manifest exists, so it records
+# refused). anthropic-compatible is exempt: in-process HTTPS client (scripts/dispatch-anthropic-review.js has no
+# child_process), so no model-driven process exists to wrap. agy was refused earlier, before its alias probe.
+if [[ "$RUNNER" != "anthropic-compatible" && "$RUNNER" != "agy" && "$WORKER_MOUNT_MODE" = "refuse" ]]; then
+  worker_mount_isolation_require || true   # prints the stderr line
+  die_precondition "$WORKER_MOUNT_REFUSE_LINE"
+fi
+
+author_resolve_watch_limits
+
 if [[ "$RUNNER" = "codex" ]]; then
-  CODEX_BIN="${BIN:-codex}"
+  CODEX_BIN="$(runner_bin_fallback "${BIN:-codex}")"
   command -v "$CODEX_BIN" >/dev/null 2>&1 || die_precondition "codex binary not found: $CODEX_BIN"
   # Honest timeout parse BEFORE any runner start: unparseable → precondition,
   # never a silent 300s default inside the transport.
@@ -856,6 +1677,9 @@ if [[ "$RUNNER" = "codex" ]]; then
   rm -f "$RAW_LOG" 2>/dev/null || true
   RAW_LOG="$CODEX_STDOUT"
   CODEX_TRANSPORT=1
+  # The codex branch retargets the live log after the manifest was first written;
+  # re-emit so a watcher follows the file that is actually being appended to.
+  write_author_manifest
   set +e
   # 9th arg: trusted cwd for repository-trust preflight (D3). Prefer explicit
   # --repo-root; empty keeps ambient cwd (legacy callers / non-repo authoring).
@@ -865,35 +1689,149 @@ if [[ "$RUNNER" = "codex" ]]; then
     "${REPO_ROOT:-}"
   set -e
 elif [[ "$RUNNER" = "grok" ]]; then
-  GROK_BIN="${BIN:-grok}"
+  GROK_BIN="$(runner_bin_fallback "${BIN:-grok}")"
   command -v "$GROK_BIN" >/dev/null 2>&1 || die_precondition "grok binary not found: $GROK_BIN"
   # Read-only by construction: scratch cwd, no --always-approve, no web, no editor.
   GROK_CWD="$(mktemp -d -t dispatch-author-grokcwd-XXXXXX)"
+  author_kill_grace
   set +e
-  grok_effort_note "$EFFORT" "dispatch-author"
-  timeout "$TIMEOUT" "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
-    --reasoning-effort "$(grok_effort_clamp "$EFFORT")" \
-    --no-alt-screen --output-format plain --disable-web-search > "$RAW_LOG" 2>/dev/null
+  # effort enum is per-MODEL (grok-4.5 rejects xhigh; 4.6+ accept) ⇒ clamp against THIS model's live enum.
+  GROK_EFFORT="$(grok_effort_clamp "$EFFORT" "$MODEL" "$GROK_BIN")"
+  grok_effort_note "$EFFORT" "dispatch-author" "$MODEL" "$GROK_BIN" "$GROK_EFFORT"
+  AUTHOR_TIMEOUT_START=$SECONDS
+  # grok reads --prompt-file, so stdin is /dev/null (avoids SIGTTOU on a tty).
+  author_watch_prepare "$RUNNER_ERR_FILE"
+  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
+    --reasoning-effort "$GROK_EFFORT" \
+    --no-alt-screen --output-format plain --disable-web-search </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
   RUNNER_EXIT=$?
+  author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
   set -e
   rm -rf "$GROK_CWD"; GROK_CWD=""
-elif [[ "$RUNNER" = "qoderclicn" ]]; then
-  QODER_BIN="${BIN:-qoderclicn}"
-  command -v "$QODER_BIN" >/dev/null 2>&1 || die_precondition "qoder binary not found: $QODER_BIN (Qoder CLI CN)"
-  # Read-only authoring, grok-shaped: scratch cwd (-w), --tools "" (no editor/tools — the
-  # authored content is produced as STDOUT text, not repo edits), prompt via STDIN. STDERR is
-  # discarded (2>/dev/null) so qoder's benign non-git-cwd 'fatal: not a git repository' never
-  # lands in the captured authored text. Enforced timeout is the hang backstop.
-  QODER_CWD="$(mktemp -d -t dispatch-author-qodercwd-XXXXXX)"
+elif [[ "$RUNNER" = "cursor" ]]; then
+  BIN="${BIN:-cursor-agent}"
+  command -v "$BIN" >/dev/null 2>&1 || die_precondition "cursor binary not found: $BIN (Cursor CLI — cursor-agent, not cursor)"
+  # EDIT-ONLY authoring, grok-shaped: scratch cwd, `--mode ask` (P9), prompt via STDIN
+  # (P7); `--trust` is MANDATORY headlessly (P3) or the run aborts on workspace trust; the
+  # agent never commits/pushes/opens a PR here — the wrapper commits and a separate review
+  # verifies (same contract as grok). Enforced `timeout` is the hang backstop
+  # (cursor has no print-timeout flag). `--output-format text` (P13) is bound so the authored
+  # text lands as clean prose on stdout with empty stderr. STDOUT and STDERR are captured to
+  # SEPARATE temp files — STDOUT is the sole authored-text source ($RAW_LOG); STDERR is chrome
+  # only, never salvaged into an authored result. No --reasoning-effort/--effort: effort is
+  # encoded in the model id (P12) — cursor-agent rejects both with "error: unknown option".
+  # A non-zero exit FROM THE INVOKED cursor-agent process is runner_failed (parity with every
+  # other runner: codex/grok/agy/kimi/etc. all map a non-zero engine exit to runner_failed via
+  # the shared RUNNER_EXIT check below) — the engine ran and failed, which is a different fact
+  # from "we never dispatched". Preconditions (binary missing, bad --model) are checked BEFORE
+  # this point and still die_precondition. RUNNER_EXIT is left to the shared classification
+  # below (including the timeout case, rc=124, which the codex/grok branches also leave to the
+  # generic RUNNER_EXIT != 0 check rather than special-casing) — CURSOR_ERR is never read into
+  # the result either way, preserving "fail-closed, no salvage from stderr".
+  CURSOR_CWD="$(mktemp -d -t dispatch-author-cursorcwd-XXXXXX)"
+  CURSOR_ERR="$(mktemp -t dispatch-author-cursor-err-XXXXXX)"
+  author_kill_grace
   set +e
-  timeout "$TIMEOUT" bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
-    --reasoning-effort "$4" --tools "" --dangerously-skip-permissions --no-session-persistence < "$5"' \
-    _ "$QODER_CWD" "$QODER_BIN" "$MODEL" "$EFFORT" "$PROMPT_FILE" > "$RAW_LOG" 2>/dev/null
+  AUTHOR_TIMEOUT_START=$SECONDS
+  # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
+  author_watch_prepare "$CURSOR_ERR"
+  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
+    --output-format text < "$4"' \
+    _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$RAW_LOG" 2> "$CURSOR_ERR"
   RUNNER_EXIT=$?
+  author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
   set -e
-  rm -rf "$QODER_CWD"; QODER_CWD=""
+  rm -rf "$CURSOR_CWD"; CURSOR_CWD=""
+elif [[ "$RUNNER" = "kimi" && "$KIMI_VIA_BROKER" -eq 1 ]]; then
+  # The CN gate requires a non-git sandbox cwd, while cursor-broker-run.js clones a git
+  # worktree: seed a disposable git repo (group-shared, 2770) from the sandbox, run the
+  # broker there, then copy added/modified files back. Effort is not carried by the broker.
+  KIMI_TMP_REPO="$(mktemp -d -t dispatch-author-kimirepo-XXXXXX)"
+  KIMI_BROKER_OUT="$(mktemp -t dispatch-author-kimiout-XXXXXX)"
+  cp -a "$PWD/." "$KIMI_TMP_REPO/" 2>/dev/null || true
+  # A linked worktree stores a gitdir pointer in .git. Leaving that copy makes
+  # init/add/commit write the caller's repository (an empty "sandbox snapshot").
+  rm -rf "$KIMI_TMP_REPO/.git"
+  # GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE / GIT_COMMON_DIR override -C.
+  kimi_broker_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+      git -C "$KIMI_TMP_REPO" "$@"
+  }
+  kimi_broker_git init -q --shared=group
+  chmod -R g+rwX "$KIMI_TMP_REPO"
+  chmod 2770 "$KIMI_TMP_REPO" "$KIMI_TMP_REPO/.git"
+  kimi_broker_git add -A
+  kimi_broker_git -c user.name=autopilot-dispatch -c user.email=autopilot@localhost commit -q --allow-empty -m "sandbox snapshot"
+  # The broker accepts timeout_s only in 60..3600; clamp the hard cap into that window.
+  KIMI_BROKER_TIMEOUT_S="$AUTHOR_HARD_S"
+  [ "$KIMI_BROKER_TIMEOUT_S" -gt 3600 ] && KIMI_BROKER_TIMEOUT_S=3600
+  [ "$KIMI_BROKER_TIMEOUT_S" -lt 60 ] && KIMI_BROKER_TIMEOUT_S=60
+  author_kill_grace
+  set +e
+  AUTHOR_TIMEOUT_START=$SECONDS
+  author_watch_prepare "$RUNNER_ERR_FILE"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$KIMI_BROKER_JS" \
+    "$KIMI_TMP_REPO" "$PROMPT_FILE" "$MODEL" "$KIMI_BROKER_TIMEOUT_S" "${AUTHOR_RUN_ID:-author-$$-$RANDOM}" "$KIMI_BROKER_OUT" kimi \
+    </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
+  RUNNER_EXIT=$?
+  author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
+  set -e
+  # The kimi CLI log prefixes the first line with a bullet and indents body lines by two spaces; the frame markers must start a line.
+  [ "$RUNNER_EXIT" -eq 0 ] && sed -i -e 's/^  //' -e 's/^• //' "$RAW_LOG"
+  if [ "$RUNNER_EXIT" -eq 0 ]; then
+    while IFS= read -r -d '' _kimi_rel; do
+      [ -n "$_kimi_rel" ] || continue
+      case "$_kimi_rel" in
+        .git|.git/*) continue ;;
+      esac
+      [ -e "$KIMI_TMP_REPO/$_kimi_rel" ] || continue
+      mkdir -p "$(dirname "$PWD/$_kimi_rel")"
+      cp -a "$KIMI_TMP_REPO/$_kimi_rel" "$PWD/$_kimi_rel"
+    done < <(kimi_broker_git status --porcelain -z | node -e '
+      const e = require("fs").readFileSync(0).toString("utf8").split("\0").filter(Boolean);
+      for (const x of e) { if (!x.slice(0, 2).includes("D")) process.stdout.write(x.slice(3) + "\0"); }')
+  fi
+elif [[ "$RUNNER" = "kimi" ]]; then
+  # The transport lives in `src/runners/kimi.js` (contract-pinned by
+  # hooks/tests/dispatch-author-kimi.test.sh); this branch only supplies the
+  # shell-side contract — authored text on stdout into $RAW_LOG, non-zero exit
+  # otherwise — via scripts/dispatch-author-kimi.js. The adapter owns the
+  # scratch cwd, the required-CLI-surface probe, argv shape, and the UTF-8 /
+  # empty-output rejections, so none of that is duplicated here.
+  #
+  # `timeout` wraps it the same way the grok branch wraps its own:
+  # the enforced deadline is the hang backstop and stays a shell concern.
+  # STDERR is appended to $RAW_LOG rather than discarded — there is
+  # no known benign chatter to filter, and a swallowed adapter error would
+  # surface downstream as the unfalsifiable `empty_output`.
+  #
+  # Forward the hard cap, not the idle limit. The shim dies 5 s before
+  # --timeout-seconds; an idle-sized value would kill a working kimi before the
+  # outer watcher can extend. The shim still reports kimi_timeout 5 s early.
+  KIMI_TIMEOUT_ARGS=(--timeout-seconds "$AUTHOR_HARD_S")
+  KIMI_AGENT_ARGS=()
+  if [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ]; then
+    KIMI_KIT_DIR="$(mktemp -d -t dispatch-author-kimikit-XXXXXX)" || die_precondition "could not create the kimi role-kit dir"
+    role_kit_write_kimi_agent "$ROLE_KIT_DIR" "$KIMI_KIT_DIR/agent.md"
+    KIMI_AGENT_ARGS=(--agent-file "$KIMI_KIT_DIR/agent.md")
+  fi
+  author_kill_grace
+  set +e
+  AUTHOR_TIMEOUT_START=$SECONDS
+  # kimi.js reads --prompt-file, so stdin is /dev/null (avoids SIGTTOU on a tty).
+  author_watch_prepare
+  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$KIMI_JS" --model "$MODEL" --prompt-file "$PROMPT_FILE" \
+    ${KIMI_TIMEOUT_ARGS[@]+"${KIMI_TIMEOUT_ARGS[@]}"} ${KIMI_AGENT_ARGS[@]+"${KIMI_AGENT_ARGS[@]}"} </dev/null > "$RAW_LOG" 2>>"$RAW_LOG"
+  RUNNER_EXIT=$?
+  author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
+  set -e
 elif [[ "$RUNNER" = "cc-shim" ]]; then
+  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
   CC_BIN="$(command -v "${BIN:-claude}" 2>/dev/null || true)"
+  if [ -z "$CC_BIN" ] && [ -x "${HOME:-}/.local/bin/${BIN:-claude}" ]; then
+    CC_BIN="$HOME/.local/bin/${BIN:-claude}"
+  fi
   [ -n "$CC_BIN" ] || die_precondition "claude binary not found: ${BIN:-claude} (cc-shim drives the Claude Code CLI)"
   # Make CC_BIN absolute before running from a scratch cwd (`cd` changes CWD).
   case "$CC_BIN" in
@@ -907,13 +1845,38 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # blast-radius controls and keeps request context constrained to prompt + auth + model.
   CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
   set +e
-  timeout "$TIMEOUT" env -u ANTHROPIC_API_KEY HOME="$CCSHIM_CWD" \
-    bash -c 'cd "$1" && exec "$2" -p --model "$3" --setting-sources project --strict-mcp-config --tools "" < "$4"' \
-    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" > "$RAW_LOG" 2>/dev/null
-  RUNNER_EXIT=$?
+  child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
+  author_kill_grace
+  AUTHOR_TIMEOUT_START=$SECONDS
+  # S2 gateway join (2026-11-14): cc-shim carries X-Fleet-Task only when --endpoint is in the
+  # fleet-gateway allowlist and AUTOPILOT_UPSTREAM_TASK_ID is a ULID (lib/fleet-task-header.js owns
+  # both checks; never inline them). An inherited ANTHROPIC_CUSTOM_HEADERS never reaches the child:
+  # env -u drops it first and the validated line is the only value set back. claude-native keeps no such header.
+  _FT_HEADER="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-author --endpoint "${ENDPOINT:-$RUNNER}")"
+  # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
+  _LOCAL_ENV=()
+  _LOCAL_WRAP=()
+  if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
+    command -v bwrap >/dev/null 2>&1 || die_precondition "--runner local sets --sandbox bwrap but bwrap is not on PATH; refusing to run without the sandbox"
+    _LOCAL_ENV=(ENABLE_TOOL_SEARCH=false)
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
+  fi
+  author_watch_prepare "$RUNNER_ERR_FILE"
+  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
+    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
+  # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
+  _ACCT_CHILD=$!
+  trap _acct_forward TERM INT HUP
+  wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
+  trap - TERM INT HUP
+  author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
   set -e
+  declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$AUTHOR_RUN_ID" || true; }
+  declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   rm -rf "$CCSHIM_CWD"; CCSHIM_CWD=""
 elif [[ "$RUNNER" = "claude-native" ]]; then
+  _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
   CC_BIN="$(command -v "${BIN:-claude}" 2>/dev/null || true)"
   [ -n "$CC_BIN" ] || die_precondition "claude binary not found: ${BIN:-claude} (claude-native drives the local Claude Code CLI with ambient/native auth)"
   case "$CC_BIN" in
@@ -923,18 +1886,66 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   esac
   # First-party Claude authoring transport. It keeps ambient native auth but
   # otherwise uses the same scratch-cwd/no-tools posture as the reviewer rail.
+  # BL-0290: seeded 0700 dir holding ONLY a copy of .credentials.json; never the real config dir.
+  # BL-0364: `claude --model` rejects a bare family name (claude-opus -> unrecognized_model); refuse it
+  # here, before the credentials seed and before claude is ever started.
+  _CNATIVE_MODEL_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seat-model-id.js" check "$MODEL" 2>&1)" \
+    || die_precondition "claude-native refused: $_CNATIVE_MODEL_ERR"
+  # G37 W2 (plan 2.6, 5.5 item 6): once an account registry exists the rail goes through
+  # claude-account.js run; the seeded credentials path below is then never touched. Only the
+  # words "unconfigured" / "mode_off" select the legacy path; any env-check failure is fatal.
+  _CNATIVE_ACCT_JS="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/claude-account.js"
+  . "$_AUTHOR_SELF_DIR/lib/account-state.sh"
+  CNATIVE_ACCOUNT=0
+  case "$(account_layer_state "$_CNATIVE_ACCT_JS" author)" in
+    legacy) ;;
+    active) CNATIVE_ACCOUNT=1 ;;
+    *) die_precondition "claude-native refused: account registry check failed or its env-check output is unrecognised (claude-account.js env-check --any); no spawn, no fallback to the seeded credentials path" ;;
+  esac
+  if [ "$CNATIVE_ACCOUNT" = "0" ]; then
+  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check \
+    || die_precondition "claude-native refused: could not seed a credentials-only config dir (source .credentials.json missing/unreadable); the child is never given the real claude config dir"
+  fi
   CNATIVE_CWD="$(mktemp -d)"
   set +e
-  timeout "$TIMEOUT" bash -c 'cd "$1" && exec "$2" -p --model "$3" --setting-sources project --strict-mcp-config --tools "" < "$4"' \
-    _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" > "$RAW_LOG" 2>/dev/null
-  RUNNER_EXIT=$?
+  child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
+  author_kill_grace
+  AUTHOR_TIMEOUT_START=$SECONDS
+  # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this watcher's stdin.
+  author_watch_prepare "$RUNNER_ERR_FILE"
+  if [ "$CNATIVE_ACCOUNT" = "1" ]; then
+    # Token never appears in bash or argv: claude-account.js reads it and sets it in the child env only.
+    CNATIVE_WRAP_ERR="${RUNNER_ERR_FILE}.wrap"
+    "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+      ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$_CNATIVE_ACCT_JS" run --pin-default --purpose author --stdin "$PROMPT_FILE" --stdout "$RAW_LOG" --stderr "$RUNNER_ERR_FILE" --cwd "$CNATIVE_CWD" -- \
+      "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} \
+      2>"$CNATIVE_WRAP_ERR" &
+    # Backgrounded so a TERM/INT/HUP aimed at this script reaches the claude child: bash defers a trap until a foreground
+    # child ends, but `wait` returns at once on a trapped signal. Same forwarding as dispatch-review.sh's account path; the
+    # legacy path gets it from seed-claude-config.js --exec.
+    _ACCT_CHILD=$!
+    trap _acct_forward TERM INT HUP
+    wait "$_ACCT_CHILD"; RUNNER_EXIT=$?
+    trap - TERM INT HUP
+    cat "$CNATIVE_WRAP_ERR" >> "$RUNNER_ERR_FILE" 2>/dev/null || true
+    rm -f "$CNATIVE_WRAP_ERR"
+  else
+  # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
+  # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
+  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --exec --collect-err-fd 3 -- \
+  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
+    _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
+    RUNNER_EXIT=$?
+  fi
+  author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
   set -e
-  rm -rf "$CNATIVE_CWD"; CNATIVE_CWD=""
+  rm -rf "$CNATIVE_CWD"; CNATIVE_CWD=""; CNATIVE_CFG=""
 elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
   ANTHROPIC_JS="${BIN:-$(cd "$(dirname "$0")" && pwd)/dispatch-anthropic-review.js}"
   [[ -r "$ANTHROPIC_JS" ]] || die_precondition "dispatch-anthropic-review.js not found beside dispatch-author.sh"
   command -v node >/dev/null 2>&1 || die_precondition "node binary not found: node (required for anthropic-compatible author)"
-  TIMEOUT_MS="$(timeout_to_ms "$TIMEOUT")" || die_precondition "--timeout must be an integer millisecond value or use Ns/Nm syntax (got: $TIMEOUT)"
+  # Inner HTTP deadline is the hard cap. The outer watcher still kills a silent wait at the idle limit.
+  TIMEOUT_MS="$((AUTHOR_HARD_S * 1000))"
   if [[ -n "$EP_URL" ]]; then
     ANTHROPIC_BASE_URL="$EP_URL"
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
@@ -944,6 +1955,25 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
     ANTHROPIC_BASE_URL="$AUTOPILOT_MINIMAX_BASE_URL"
   else
     ANTHROPIC_BASE_URL="https://api.minimax.io/anthropic"
+  fi
+  # Preflight the resolved base URL before spawning the runner so a non-loopback http://
+  # endpoint fails fast with precondition_failed (exit 2) and prints the reason to stderr
+  # instead of spawning the transport and failing exit 3 runner_failed in the raw log.
+  _anthropic_url_err="$(node -e '
+const baseUrl = String(process.argv[1] || "").replace(/\/+$/, "");
+let parsed;
+try { parsed = new URL(baseUrl); } catch (err) {
+  process.stdout.write("invalid base URL: " + err.message);
+  process.exit(0);
+}
+const h = parsed.hostname;
+const loopback = h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+if (parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback)) process.exit(0);
+process.stdout.write("base URL must use https:// unless it is an http:// loopback test endpoint; a non-loopback http:// endpoint is the cc-shim rail (--runner cc-shim), not this anthropic-compatible transport");
+' "$ANTHROPIC_BASE_URL")"
+  if [[ -n "$_anthropic_url_err" ]]; then
+    printf '%s\n' "$_anthropic_url_err" >&2
+    die_precondition "$_anthropic_url_err"
   fi
   # Authoring payloads are large single files; the JS's 4096 review default truncates them
   # and the truncated response fail-closes (verified live: GLM r6 oracle stopped at
@@ -961,8 +1991,10 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
   if [[ -n "$ANTHROPIC_TOKEN_ENV" ]]; then
     ANTHROPIC_ARGS+=(--token-env "$ANTHROPIC_TOKEN_ENV")
   fi
+  author_kill_grace
+  author_watch_prepare
   set +e
-  node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
+  AUTOPILOT_FLEET_TASK_ENDPOINT="${ENDPOINT:-}" "${AUTHOR_WATCH_CMD[@]}" node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
   RUNNER_EXIT=$?
   set -e
 else
@@ -971,19 +2003,80 @@ else
   # so capture through pseudo-TTY and strip CR to preserve exactness.
   RUN_SH="$(mktemp -t dispatch-author-agy-XXXXXX)"
   AGY_CWD="$(mktemp -d -t dispatch-author-agycwd-XXXXXX)"
+  # bwrap cannot create a bind destination that traverses a symlink ("Can't mkdir ...: No such file
+  # or directory"), so a symlinked TMPDIR made every agy dispatch runner_failed. Bind the real path.
+  AGY_CWD="$(cd "$AGY_CWD" && pwd -P)"
+  # agy opens its own log + crash files under ~/.gemini/antigravity-cli. Under
+  # `--ro-bind / /` those opens fail, and agy does NOT degrade quietly: it
+  # redirects the whole language-server diagnostic stream to stdout instead
+  # ("ERROR: logging before google.Init: ... read-only file system"). Measured
+  # 2026-08-14: a 2-token probe came back as a 30,413-byte raw log, which the
+  # provider-readiness live probe classifies as `malformed_response`
+  # (`src/readiness/probe.js` LIVE_PROBE_MAX_RESPONSE_BYTES) — so the agy seat
+  # could never reach `ready` no matter which model was configured.
+  #
+  # tmpfs rather than a host bind: the writes are pure diagnostics, must not
+  # reach the host, and must not survive the run. `--ro-bind / /` containment is
+  # unchanged; only these three leaf paths (log, crashes, bin) become writable, and the credential
+  # material one level up at ~/.gemini stays read-only and readable.
+  AGY_STATE_DIR="${HOME:-/root}/.gemini/antigravity-cli"
+  _AGY_HOME_CHECK="$(agy_assert_disposable_home)" || die_precondition "$_AGY_HOME_CHECK"
+  # Mount points must exist before the read-only root bind. These are empty
+  # directories agy itself also creates; credential material in the parent
+  # .gemini directory stays read-only. Fail open: a mkdir error is bwrap's to report.
+  # bwrap cannot --tmpfs onto a symlink (agy 1.5.2 symlinks parts of this dir): resolve, fail closed outside ~/.gemini.
+  AGY_STATE_LOG="$(agy_bind_target "$AGY_STATE_DIR/log")" || die_precondition "$AGY_STATE_LOG"
+  AGY_STATE_CRASHES="$(agy_bind_target "$AGY_STATE_DIR/crashes")" || die_precondition "$AGY_STATE_CRASHES"
+  # bin/ too: agy rewrites bin/agentapi on every run, so a read-only bin/ makes any run_command fail with EROFS.
+  AGY_STATE_BIN="$(agy_bind_target "$AGY_STATE_DIR/bin")" || die_precondition "$AGY_STATE_BIN"
+  mkdir -p "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" || true
+  # live agy (probed 2026-12-02): an id that ends in -low|-medium|-high|-xhigh takes its tier from the id and
+  # accepts only the SAME --effort (or none); any other id (gemini-pro-orchestrator, an unknown short name) is
+  # `--effort is not supported for model`. So effort is sent only for a tier-suffixed id, and then it is the suffix.
+  case "$MODEL" in
+    *-low|*-medium|*-high|*-xhigh)
+      AGY_EFFORT="${MODEL##*-}"
+      AGY_CLAMPED="$(agy_effort_clamp "$EFFORT")"
+      if [ "$AGY_EFFORT" != "$AGY_CLAMPED" ] && [ "$AGY_EFFORT" != "$EFFORT" ]; then
+        printf 'agy effort %s (clamped %s) folded to %s: model id encodes the tier\n' \
+          "$EFFORT" "$AGY_CLAMPED" "$AGY_EFFORT" >&2
+      fi ;;
+    *)
+      # No tier suffix: effort is sent only when the caller or the strict roster asked for one (their pin wins);
+      # the script's own xhigh default is never forced onto an id that may reject it.
+      if [ "$EFFORT_EXPLICIT" -eq 1 ] || [ "$STRICT_ROSTER" -eq 1 ] || [ "$STRICT_CONTRACT" -eq 1 ]; then
+        AGY_EFFORT="$(agy_effort_clamp "$EFFORT")"
+      else
+        AGY_EFFORT=""
+      fi ;;
+  esac
+  AGY_PRINT_TIMEOUT="$(agy_print_timeout "$AUTHOR_HARD_SPEC")" || die_precondition "$AGY_PRINT_TIMEOUT"
   {
     printf '#!/usr/bin/env bash\n'
     printf 'cd %q || exit 9\n' "$AGY_CWD"
-    printf 'exec bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --unshare-pid --die-with-parent --chdir %q %q -p "$(cat %q)" --model %q --dangerously-skip-permissions --print-timeout %q\n' \
-      "$AGY_CWD" "$AGY_CWD" "$AGY_CWD" "$AGY_BIN" "$PROMPT_FILE" "$MODEL" "$TIMEOUT"
+    # The prompt travels on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
+    # unwraps the `result` event), so there is no argv-size ceiling; the helper prints result.response.
+    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
+      "$_AUTHOR_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_FILE" \
+      "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" \
+      "$AGY_CWD" "$AGY_BIN" "$MODEL" "${AGY_EFFORT:+--effort $AGY_EFFORT}" "$AGY_PRINT_TIMEOUT"
   } > "$RUN_SH"
   chmod +x "$RUN_SH"
+  # agy ignores SIGTERM. The shared kill-after (author_kill_grace /
+  # author_remap_kill_exit) escalates to KILL and maps 137 back to 124 only
+  # after the deadline has elapsed, so an early SIGKILL is not a timeout.
+  author_kill_grace
   set +e
-  script -qec "$RUN_SH" "$RAW_LOG" >/dev/null 2>&1
+  AGY_TIMEOUT_START=$SECONDS
+  author_watch_prepare
+  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} script -qec "$RUN_SH" "$RAW_LOG" >/dev/null 2>&1
   RUNNER_EXIT=$?
+  author_remap_kill_exit "$AGY_TIMEOUT_START"
   set -e
   rm -rf "$RUN_SH"
 fi
+
+author_note_watch
 
 # Exit-first classification: deadline / incomplete tree / any nonzero precede
 # ALL content reads (witness, session, empty check). Bytes written during
@@ -1000,6 +2093,7 @@ fi
 if [[ "$RUNNER_EXIT" -ne 0 ]]; then
   die_runner_failed "$RUNNER_EXIT"
 fi
+rm -f "$RUNNER_ERR_FILE" 2>/dev/null || true
 
 # Codex transport gates (only after exit 0 + fully reaped tree).
 # Artifact integrity precedes settle; hardened content checks run after settle on
@@ -1007,7 +2101,7 @@ fi
 # stdout, while any non-empty result must still clear chrome+witness+session.
 if [[ "$CODEX_TRANSPORT" -eq 1 ]]; then
   if ! codex_transport_check_all_artifacts "$CODEX_RUN_DIR"; then
-    emit_result "runner_failed" "$RAW_LOG" "codex transport artifact integrity failed" 3
+    emit_result "runner_failed" "$RAW_LOG" "codex transport artifact integrity failed" 3 ", \"transport_status\": \"exit_failure\""
   fi
 fi
 
@@ -1040,24 +2134,156 @@ if ! tr -d '\r' < "$RAW_LOG" \
   emit_result "empty_output" "$RAW_LOG" "no non-whitespace output from runner — fail-closed" 1
 fi
 
+# Positive completion predicate for non-codex runners: exactly one derived BEGIN
+# and one END (dispatch-review locator family, including grok glued-preamble split
+# and duplicate-BEGIN handling). Missing/incomplete frame or tool-narration inside
+# the frame ⇒ truncated/5. Gated on the same RUNNER != codex condition as wrap
+# so --runner codex without CODEX_TRANSPORT is not classified truncated, and a
+# non-codex runner with CODEX_TRANSPORT=1 still strips the frame.
+if [[ "$RUNNER" != "codex" ]]; then
+  PARSE_INPUT="$RAW_LOG"
+  AUTHOR_PARSE_FILE="$(mktemp -t dispatch-author-parse-XXXXXX)"
+  tr -d '\r' < "$RAW_LOG" | sed '/^Script started on /d; /^Script done on /d' > "$AUTHOR_PARSE_FILE"
+  PARSE_INPUT="$AUTHOR_PARSE_FILE"
+  if [[ "$RUNNER" = "grok" ]]; then
+    GROK_SPLIT="$(mktemp -t dispatch-author-grok-parse-XXXXXX)"
+    awk -v begin="$BEGIN" '
+      { line = $0; sub(/\r$/, "", line) }
+      !done && line == begin { done = 1 }
+      !done {
+        i = index($0, "<<<AUTOPILOT-AUTHOR-")
+        if (i > 1) { print substr($0, 1, i - 1); print substr($0, i); done = 1; next }
+      }
+      { print }
+    ' "$PARSE_INPUT" > "$GROK_SPLIT"
+    rm -f "$AUTHOR_PARSE_FILE"
+    AUTHOR_PARSE_FILE="$GROK_SPLIT"
+    PARSE_INPUT="$AUTHOR_PARSE_FILE"
+  fi
+  AUTHOR_BLOCK_FILE="$(mktemp -t dispatch-author-block-XXXXXX)"
+  FRAME_CLOSE_FILE="$(mktemp -t dispatch-author-frame-close-XXXXXX)"
+  CHROME_MAX_LINES="${AUTOPILOT_AUTHOR_CHROME_MAX_LINES:-200}"
+  CHROME_MAX_BYTES="${AUTOPILOT_AUTHOR_CHROME_MAX_BYTES:-65536}"
+  PARSE_RC=0
+  awk -v begin="$BEGIN" -v end="$END" -v derived="$DERIVED" \
+      -v chrome_max_lines="$CHROME_MAX_LINES" -v chrome_max_bytes="$CHROME_MAX_BYTES" \
+      -v close_file="$FRAME_CLOSE_FILE" '
+    BEGIN { started=0; ended=0; leading=1; chrome_lines=0; chrome_bytes=0; bail=0; pending_close=0 }
+    {
+      sub(/\r$/, "", $0)
+      if (leading) {
+        if ($0 ~ /^[[:space:]]*$/) { next }
+        if ($0 == begin) { leading=0; started=1; next }
+        if (index($0, "AUTOPILOT-AUTHOR") || index($0, "AUTOPILOT-END") || index($0, derived)) {
+          bail=7; exit 7
+        }
+        echo_line = $0
+        sub(/^[[:space:]]*>[[:space:]]?/, "", echo_line)
+        sub(/^[[:space:]]+/, "", echo_line)
+        if (echo_line ~ /^diff --git [^[:space:]]+ [^[:space:]]+$/ \
+            || echo_line ~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ \
+            || echo_line ~ /^Diff under review:[[:space:]]*$/ \
+            || echo_line ~ /^FINDINGS:[[:space:]]*one finding per line, or the single word none[[:space:]]*$/ \
+            || echo_line ~ /^<one finding per line>[[:space:]]*$/) {
+          bail=9; exit 9
+        }
+        chrome_lines += 1
+        chrome_bytes += length($0) + 1
+        if (chrome_lines > chrome_max_lines || chrome_bytes > chrome_max_bytes) { bail=8; exit 8 }
+        next
+      }
+      if (!started) { next }
+      if ($0 == begin) {
+        if (ended || pending_close) { bail=3; exit 3 }
+        pending_close=1
+        next
+      }
+      if (pending_close) {
+        if ($0 !~ /^[[:space:]]*$/) { bail=3; exit 3 }
+        next
+      }
+      if (ended) {
+        if ($0 !~ /^[[:space:]]*$/) {
+          bail=6; exit 6
+        }
+        next
+      }
+      if ($0 == end) {
+        ended=1
+        next
+      }
+      print $0
+    }
+    END {
+      if (bail) { exit bail }
+      if (!started) { exit 2 }
+      if (pending_close) { ended=1 }
+      if (!ended) { exit 5 }
+      if (close_file != "") {
+        print (pending_close ? "begin-marker" : "end-marker") > close_file
+      }
+    }
+  ' "$PARSE_INPUT" > "$AUTHOR_BLOCK_FILE" || PARSE_RC=$?
+  rm -f "$FRAME_CLOSE_FILE"
+  if [ "$PARSE_RC" -ne 0 ]; then
+    case "$PARSE_RC" in
+      5) emit_result "truncated" "$RAW_LOG" "end_missing" 5 ;;
+      2|7)
+        # Both derived markers are present in the model output but no line IS the opening
+        # marker: the model emitted the frame, just not on separate lines (e.g. the whole
+        # `BEGIN<payload>END` on one line). Name it instead of folding it into frame_missing.
+        # Still truncated/5 — the author path never accepts it. frame_derived is the run's
+        # marker id (visible in the model's own output; not a secret) so a caller with a
+        # stricter, caller-specific contract (the readiness probe) can verify the nonce.
+        if grep -qF -- "$BEGIN" "$AUTHOR_PARSE_FILE" && grep -qF -- "$END" "$AUTHOR_PARSE_FILE"; then
+          emit_result "truncated" "$RAW_LOG" "frame_format" 5 ", \"frame_derived\": \"${DERIVED}\""
+        fi
+        emit_result "truncated" "$RAW_LOG" "frame_missing" 5 ;;
+      *) emit_result "truncated" "$RAW_LOG" "frame_missing" 5 ;;
+    esac
+  fi
+  if awk '
+    BEGIN { found = 0 }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (line ~ /^```[[:space:]]*(tool|tool_call|function_call)([[:space:]]|$)/) found = 1
+      if (index(line, "<tool_call>")) found = 1
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$AUTHOR_BLOCK_FILE"; then
+    emit_result "truncated" "$RAW_LOG" "tool_narration" 5
+  fi
+  cat "$AUTHOR_BLOCK_FILE" > "$RAW_LOG"
+fi
+
 # Codex hardened content checks — unconditional once stdout is non-empty.
 # Remove the has-chrome-frame bypass: missing chrome is runner_failed, same as
 # witness or session-id failure. No normalization / fallback / recovery path.
 if [[ "$CODEX_TRANSPORT" -eq 1 ]]; then
   if ! codex_transport_has_chrome_frame "$CODEX_STDERR"; then
-    emit_result "runner_failed" "$RAW_LOG" "codex transport chrome frame missing" 3
+    emit_result "runner_failed" "$RAW_LOG" "codex transport chrome frame missing" 3 ", \"transport_status\": \"exit_failure\""
   fi
   if ! codex_transport_verify_witness "$CODEX_STDOUT" "$CODEX_SIDECAR"; then
-    emit_result "runner_failed" "$RAW_LOG" "codex transport witness verification failed" 3
+    emit_result "runner_failed" "$RAW_LOG" "codex transport witness verification failed" 3 ", \"transport_status\": \"exit_failure\""
   fi
   if ! CODEX_SESSION_ID="$(codex_transport_extract_session_id "$CODEX_STDERR")"; then
     CODEX_SESSION_ID=""
-    emit_result "runner_failed" "$RAW_LOG" "codex transport session id extraction failed" 3
+    emit_result "runner_failed" "$RAW_LOG" "codex transport session id extraction failed" 3 ", \"transport_status\": \"exit_failure\""
   fi
 fi
 
 AUTHOR_EXTRA="$(strict_result_fields "clean")"
 if [[ "$CODEX_TRANSPORT" -eq 1 && -n "$CODEX_SESSION_ID" ]]; then
   AUTHOR_EXTRA="${AUTHOR_EXTRA}, \"session_id\": \"$(json_escape "$CODEX_SESSION_ID")\""
+fi
+if [[ "$RUNNER" = "kimi" && -n "${KIMI_BROKER_OUT:-}" && -s "${KIMI_BROKER_OUT:-}" ]]; then
+  _kimi_usage_json="$(node -e '
+    try {
+      const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      if (d && d.usage && typeof d.usage === "object") process.stdout.write(JSON.stringify(d.usage));
+    } catch (_) {}
+  ' "$KIMI_BROKER_OUT" 2>/dev/null || true)"
+  [ -n "$_kimi_usage_json" ] && AUTHOR_EXTRA="${AUTHOR_EXTRA}, \"usage\": ${_kimi_usage_json}"
 fi
 emit_result "authored" "$RAW_LOG" "null" 0 "$AUTHOR_EXTRA"

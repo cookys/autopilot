@@ -8,7 +8,7 @@
 // depth-0 could not locate, watch, or liveness-probe a run mid-flight. The worker
 // event stream is ALREADY streamed to a log file live (run_worker `> "$LOG" 2>&1`);
 // this tool parses that stream + probes liveness, and the dispatchers now emit a
-// START-time run manifest under ${TMPDIR}/autopilot-dispatch-runs/ that names it.
+// START-time run manifest under the dispatch-runs directory (scripts/lib/runtime-paths.js) that names it.
 //
 // TRUST BOUNDARY (unchanged): everything here is SCHEDULING telemetry, derived from
 // the harness event stream / kernel lock / cgroup / git — NEVER from worker
@@ -22,12 +22,22 @@
 //   dispatch-status.js --log <path> --usage-only [--format F] # ONE line: usage object or `null`
 //   dispatch-status.js --log <path> --agy-envelope             # strict {response,usage}
 //   dispatch-status.js --list [--dir <manifest-dir>]
+//   dispatch-status.js --reconcile [--dir <manifest-dir>]
+//   --reconcile: {ordinary, fell_back, unreadable}. A non-array object fell_back counts only
+//   as fell_back. JSON that does not parse counts unreadable. A plan_review_panel_manifest
+//   is skipped. --list row keys are unchanged.
+//   dispatch-status.js --panels [--dir <manifest-dir>]        # plan-review PANEL progress (newest 10; --limit <n|all>)
+//   dispatch-status.js --panel <file|prefix> [--dir <dir>]    # one panel's seat table
+//   --panels/--panel: renders panel-<key>-gN manifests written by dispatch-plan-review
+//   (v2.34.31): per-seat status/attempt, in-flight elapsed, deadline remaining, plus
+//   owner_alive (three-state: true/false/null=unknowable) — a dead owner downgrades
+//   in_flight seats to in_flight_stale. Read-only.
 //   dispatch-status.js --reap [--days N] [--dir <manifest-dir>] [--dry-run]
 //   --reap: retention reaper for the runs dir — deletes not-live manifests older than
 //   --days (default 7) and, ONLY on a definitive dead lock verdict + .autopilot-worktree
 //   marker + free worktree lock, the failure-kept worktree (then `git worktree prune`s
 //   the owner repo). A live run is never touched. See the reapRuns() header for policy.
-//   --format codex-chrome|jsonl|pi-rpc|agy-json|plain|auto — the DISPATCHER-declared stream format
+//   --format codex-chrome|jsonl|jsonl-opencode|pi-rpc|agy-json|plain|auto — the DISPATCHER-declared stream format
 //   (manifest `log_format` when reading via --run). Telemetry parsing trusts the
 //   declaration, never content sniffing: a worker's own output can contain JSON
 //   lines, and sniffing would promote that self-report into telemetry. 'auto'
@@ -37,7 +47,12 @@
 //   { schema, run_id, role, runner, model, phase: "running"|"exited"|"unknown",
 //     alive: bool|null, liveness: {lock, pid, scope}, log: {path, exists, bytes,
 //     mtime_age_s}, last_event_age_s, events, tool_calls, last_action,
-//     files_touched, tokens, usage_source, stall, manifest }
+//     files_touched, tokens, usage_source, final_status, tip_verify, tip_verify_source,
+//     stall, manifest }
+//   tip_verify is pass|fail|timeout|no_source|skipped_by_flag or null.
+//   tip_verify_source is flag|brief|repo_config or null, and only when tip_verify
+//   is pass, fail, or timeout. A missing or unknown token is null.
+//   --list row keys are unchanged.
 //   Telemetry fields are null when the log format carries no such signal — the
 //   parser NEVER fabricates a value ("telemetry unavailable" is an honest answer).
 //   files_touched is git-artifact-derived (worktree status/diff), not log-derived.
@@ -63,14 +78,49 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const runtimePaths = require('./lib/runtime-paths');
+const { findLivePids, logWorktreeRemoval } = require('./lib/worktree-removal-log');
 
 const DEFAULT_STALL_SECS = 180;
+const TIP_VERIFY_VALUES = new Set(['pass', 'fail', 'timeout', 'no_source', 'skipped_by_flag']);
+const TIP_VERIFY_OBJECT = new Set(['pass', 'fail', 'timeout']);
+const TIP_VERIFY_SOURCES = new Set(['flag', 'brief', 'repo_config']);
 const FILES_TOUCHED_CAP = 50;
+// Runners whose CLI prints nothing until it finishes (`claude -p`, kimi `-p --output-format text`, anthropic-compatible / claude-native review calls): a quiet log is normal for them, so "quiet for stallSecs" proves nothing.
+// A review-role dispatch on any runner but codex also writes its plain log at the end (dispatch-review.sh declares log_format plain
+// for every non-codex runner). opencode / grok / cursor implementers stream events and keep the quiet-log rule.
+const ONE_SHOT_RUNNERS = new Set(['cc-shim', 'claude-native', 'anthropic-compatible', 'kimi']);
+// Wall used when the manifest records no timeout_seconds (dispatch-review manifests carry none): the observed 5-15 minute range.
+const ONE_SHOT_DEFAULT_WALL_SECS = 900;
+function isOneShotRunner(manifest) {
+  if (!manifest) return false;
+  if (ONE_SHOT_RUNNERS.has(manifest.runner)) return true;
+  return manifest.role === 'reviewer' && manifest.log_format === 'plain' && manifest.runner !== 'codex' && manifest.runner !== 'pi';
+}
+// Seconds of log silence after which a live run counts as stalled. Streaming runners: the caller's stallSecs. One-shot runners: the
+// dispatch's own timeout (never lower than stallSecs): alive and inside its timeout is not a stall; past it, it is.
+function stallLimitSecs(manifest, stallSecs) {
+  if (!isOneShotRunner(manifest)) return stallSecs;
+  const t = Number(manifest.timeout_seconds);
+  const wall = Number.isFinite(t) && t > 0 ? t : ONE_SHOT_DEFAULT_WALL_SECS;
+  return Math.max(wall, stallSecs);
+}
 
 function manifestDir(explicit) {
   if (explicit) return explicit;
-  if (process.env.AUTOPILOT_DISPATCH_RUNS_DIR) return process.env.AUTOPILOT_DISPATCH_RUNS_DIR;
-  return path.join(process.env.TMPDIR || '/tmp', 'autopilot-dispatch-runs');
+  return runtimePaths.runsDir(process.env);
+}
+
+// manifestDir plus the BL-0336 ensure: a runs dir that does not exist yet is made (an empty one means "no
+// dispatches"); one that cannot be used says why instead of reading as empty. An explicit --dir is the caller's.
+function ensuredManifestDir(explicit) {
+  if (explicit) return { dir: explicit, error: null };
+  const r = runtimePaths.ensureRunsDir(process.env);
+  return { dir: r.path, error: r.ok ? null : r.reason };
+}
+function unusableRunsDir(reason) {
+  process.stderr.write(`dispatch-status: runs directory unusable: ${reason}\n`);
+  return 4;
 }
 
 function sanitizeRunId(id) {
@@ -165,7 +215,7 @@ function scanTokenKeys(obj, acc) {
     if (typeof v !== 'number') continue;
     if (k === 'input_tokens' || k === 'prompt_tokens' || k === 'inputTokens') acc.input = v;
     else if (k === 'output_tokens' || k === 'completion_tokens' || k === 'outputTokens') acc.output = v;
-    else if (k === 'cache_read_input_tokens' || k === 'cached_tokens' || k === 'cacheReadInputTokens') acc.cache = v;
+    else if (k === 'cache_read_input_tokens' || k === 'cached_tokens' || k === 'cacheReadInputTokens' || k === 'cacheReadTokens') acc.cache = v;
     else if (k === 'total_tokens' || k === 'totalTokens') acc.total = v;
   }
 }
@@ -200,6 +250,64 @@ function parseJsonl(text) {
   return { events: events || null, tool_calls: toolCalls || (events ? 0 : null), last_action: lastAction, tokens: hasTokens ? tokens : null, usage_source: hasTokens ? 'jsonl' : 'none' };
 }
 
+function parseJsonlOpencode(text) {
+  // OpenCode `--format json` event stream: per-step usage lives on
+  // {"type":"step_finish","part":{"tokens":{total,input,output,reasoning,cache:{read,write}}}}.
+  // Sum across every step_finish; other event types are ignored for tokens.
+  const lines = text.split(/\r?\n/);
+  let events = 0;
+  let toolCalls = 0;
+  let lastAction = null;
+  let total = 0;
+  let input = 0;
+  let output = 0;
+  let reasoning = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let hadTokens = false;
+  const seen = {}; // a key never reported by any step stays null (unknown is null, never 0)
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t.startsWith('{') || !t.endsWith('}')) continue;
+    let obj;
+    try { obj = JSON.parse(t); } catch (_e) { continue; }
+    if (!obj || typeof obj !== 'object') continue;
+    events += 1;
+    const type = typeof obj.type === 'string' ? obj.type : (typeof obj.event === 'string' ? obj.event : null);
+    if (type) lastAction = type;
+    if ((type && /tool/i.test(type)) || obj.tool_name || obj.toolName) toolCalls += 1;
+    if (type !== 'step_finish') continue;
+    const part = obj.part && typeof obj.part === 'object' ? obj.part : null;
+    const tok = part && part.tokens && typeof part.tokens === 'object' ? part.tokens : null;
+    if (!tok) continue;
+    const cache = tok.cache && typeof tok.cache === 'object' ? tok.cache : {};
+    const add = (key, v) => { if (Number.isFinite(v) && v >= 0) { seen[key] = true; return v; } return 0; };
+    total += add('total', tok.total);
+    input += add('input', tok.input);
+    output += add('output', tok.output);
+    reasoning += add('reasoning', tok.reasoning);
+    cacheRead += add('cacheRead', cache.read);
+    cacheWrite += add('cacheWrite', cache.write);
+    hadTokens = true;
+  }
+  const tokens = emptyTokens();
+  if (hadTokens) {
+    tokens.total_tokens = seen.total ? total : null;
+    tokens.input_tokens = seen.input ? input : null;
+    tokens.output_tokens = seen.output ? output : null;
+    tokens.cache_read_tokens = seen.cacheRead ? cacheRead : null;
+    tokens.reasoning_tokens = seen.reasoning ? reasoning : null;
+    tokens.cache_write_tokens = seen.cacheWrite ? cacheWrite : null;
+  }
+  return {
+    events: events || null,
+    tool_calls: toolCalls || (events ? 0 : null),
+    last_action: lastAction,
+    tokens: hadTokens ? tokens : null,
+    usage_source: hadTokens ? 'jsonl-opencode' : 'none',
+  };
+}
+
 function parsePiRpc(text) {
   // pi-rpc parser is separate because `message.usage` includes a nested `cost`
   // object. The generic recursive JSONL scan would recurse into cost and can
@@ -212,6 +320,7 @@ function parsePiRpc(text) {
   let output = 0;
   let cacheRead = 0;
   let hadUsage = false;
+  let seenIn = false; let seenOut = false; let seenCache = false;
   for (const line of lines) {
     const t = line.trim();
     if (!t.startsWith('{') || !t.endsWith('}')) continue;
@@ -227,18 +336,18 @@ function parsePiRpc(text) {
       const iu = Number(usage.input);
       const ou = Number(usage.output);
       const cr = Number(usage.cacheRead);
-      if (Number.isFinite(iu)) input += iu;
-      if (Number.isFinite(ou)) output += ou;
-      if (Number.isFinite(cr)) cacheRead += cr;
+      if (usage.input != null && Number.isFinite(iu)) { input += iu; seenIn = true; }
+      if (usage.output != null && Number.isFinite(ou)) { output += ou; seenOut = true; }
+      if (usage.cacheRead != null && Number.isFinite(cr)) { cacheRead += cr; seenCache = true; }
       hadUsage = true;
     }
   }
   const tokens = emptyTokens();
   if (hadUsage) {
-    tokens.input_tokens = input;
-    tokens.output_tokens = output;
-    tokens.cache_read_tokens = cacheRead;
-    tokens.total_tokens = input + output;
+    tokens.input_tokens = seenIn ? input : null;
+    tokens.output_tokens = seenOut ? output : null;
+    tokens.cache_read_tokens = seenCache ? cacheRead : null;
+    tokens.total_tokens = seenIn && seenOut ? input + output : null;
   }
   return {
     events: events || null,
@@ -407,6 +516,7 @@ function parseLog(logPath, declaredFormat) {
   base.format = format;
   if (format === 'codex-chrome') return { ...base, ...parseCodexChrome(text) };
   if (format === 'jsonl') return { ...base, ...parseJsonl(text) };
+  if (format === 'jsonl-opencode') return { ...base, ...parseJsonlOpencode(text) };
   if (format === 'pi-rpc') return { ...base, ...parsePiRpc(text) };
   if (format === 'agy-json') {
     const derived = parseAgyEnvelopeText(text);
@@ -515,7 +625,8 @@ function buildStatus(manifest, manifestPath, logOverride, stallSecs, formatOverr
   if (manifest && manifest.ended_at) { alive = false; phase = 'exited'; }
 
   const lastEventAge = logStat.mtime_age_s;
-  const stall = alive === true && lastEventAge !== null ? lastEventAge > stallSecs : (alive === true ? null : false);
+  const stallLimit = stallLimitSecs(manifest, stallSecs);
+  const stall = alive === true && lastEventAge !== null ? lastEventAge > stallLimit : (alive === true ? null : false);
   const status = {
     schema: 1,
     run_id: manifest ? manifest.run_id || null : null,
@@ -534,7 +645,11 @@ function buildStatus(manifest, manifestPath, logOverride, stallSecs, formatOverr
     tokens: parsed.tokens,
     usage_source: parsed.usage_source,
     final_status: manifest ? manifest.final_status || null : null,
+    tip_verify: manifest && TIP_VERIFY_VALUES.has(manifest.tip_verify) ? manifest.tip_verify : null,
+    tip_verify_source: manifest && TIP_VERIFY_OBJECT.has(manifest.tip_verify) && TIP_VERIFY_SOURCES.has(manifest.tip_verify_source)
+      ? manifest.tip_verify_source : null,
     stall,
+    stall_limit_s: stallLimit,
     manifest: manifestPath || null,
   };
   if (manifest && Object.prototype.hasOwnProperty.call(manifest, 'unit_id')) {
@@ -571,7 +686,7 @@ function usageOnly(logPath, declaredFormat) {
 //   - worktree removed ONLY on DEFINITIVE dead (alive === false, i.e. a lock verdict —
 //     never null/no-signal) AND the dir carries the .autopilot-worktree marker AND its
 //     own lifetime lock is free — the same eligibility contract as
-//     lib/worktree-reap.sh gc_stale_worktrees; unmarked dirs are never deleted;
+//     the marker + dead-lock contract of lib/worktree-reap.sh; unmarked dirs are never deleted;
 //   - unparseable manifests are reported in errors[], never deleted;
 //   - after a worktree removal the owner repo (from the linked worktree's .git file)
 //     gets a best-effort `git worktree prune` so no stale registration lingers.
@@ -641,7 +756,28 @@ function reapRuns(dir, days, dryRun) {
       // never authorize deletion (gpt-5.5 R1 Major). Such dirs stay — the
       // pre-reaper status quo — rather than being reaped on a guess.
       if (fs.existsSync(marker) && probeLock(wtLock) === 'free') {
-        if (dryRun) {
+        let wtBranch = typeof m.branch === 'string' && m.branch ? m.branch : null;
+        if (!wtBranch) {
+          try {
+            const mb = fs.readFileSync(marker, 'utf8').match(/^branch=(.+)$/m);
+            if (mb) wtBranch = mb[1].trim();
+          } catch { /* best-effort branch read */ }
+        }
+        const livePids = findLivePids(wt);
+        if (livePids.length > 0) {
+          wtRemovalFailed = true;
+          if (!dryRun) {
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: wtBranch,
+              reason: 'live_process_cwd',
+              lock: 'free',
+              live_pids: livePids,
+              outcome: 'skipped',
+            });
+          }
+        } else if (dryRun) {
           out.reaped_worktrees.push(wt);
         } else {
           try {
@@ -651,12 +787,30 @@ function reapRuns(dir, days, dryRun) {
               spawnSync('git', ['-C', repoRoot, 'worktree', 'prune'], { stdio: 'ignore', timeout: 10000 });
             }
             out.reaped_worktrees.push(wt);
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: wtBranch,
+              reason: 'aged_dead_manifest_reap',
+              lock: 'free',
+              live_pids: [],
+              outcome: 'removed',
+            });
           } catch (e) {
             // Keep the manifest when the paired worktree delete errored (gpt-5.5
             // R2 Minor): deleting it would orphan a large failure-kept worktree
             // where a later --reap retry could no longer find it.
             wtRemovalFailed = true;
             out.errors.push({ file, error: `worktree: ${e.message}` });
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: wtBranch,
+              reason: `worktree: ${e.message}`,
+              lock: 'free',
+              live_pids: [],
+              outcome: 'failed',
+            });
           }
         }
       }
@@ -677,6 +831,37 @@ function reapRuns(dir, days, dryRun) {
   return out;
 }
 
+// BL-0435: fell_back is a dispatch that already retreated. It is not an ordinary dispatch.
+function reconcileManifests(dir) {
+  const out = { ordinary: 0, fell_back: 0, unreadable: 0 };
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir).filter((f) => f.endsWith('.manifest.json'));
+  } catch (_e) {
+    return out;
+  }
+  for (const f of entries) {
+    let m;
+    try {
+      m = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+    } catch (_e) {
+      out.unreadable += 1;
+      continue;
+    }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) {
+      out.unreadable += 1;
+      continue;
+    }
+    if (m.artifact_type === 'plan_review_panel_manifest') continue;
+    if (m.fell_back && typeof m.fell_back === 'object' && !Array.isArray(m.fell_back)) {
+      out.fell_back += 1;
+    } else {
+      out.ordinary += 1;
+    }
+  }
+  return out;
+}
+
 function main(argv) {
   const args = { stallSecs: DEFAULT_STALL_SECS, days: 7 };
   for (let i = 0; i < argv.length; i += 1) {
@@ -692,6 +877,16 @@ function main(argv) {
     else if (a === '--usage-only') { args.usageOnly = true; }
     else if (a === '--agy-envelope') { args.agyEnvelope = true; }
     else if (a === '--list') { args.list = true; }
+    else if (a === '--reconcile') { args.reconcile = true; }
+    else if (a === '--panels') { args.panels = true; }
+    else if (a === '--panel') {
+      args.panel = argv[++i];
+      if (!args.panel || args.panel.startsWith('--')) {
+        process.stderr.write('--panel requires a value: a manifest file path or a panel-<key> prefix (list them with --panels)\n');
+        return 2;
+      }
+    }
+    else if (a === '--limit') { args.limit = argv[++i]; }
     else if (a === '--reap') { args.reap = true; }
     else if (a === '--days') { args.days = Number(argv[++i]); }
     else if (a === '--dry-run') { args.dryRun = true; }
@@ -710,10 +905,10 @@ function main(argv) {
     process.stderr.write('--stall-secs must be a positive number\n');
     return 2;
   }
-  if (args.format && !['codex-chrome', 'jsonl', 'pi-rpc', 'agy-json', 'plain', 'auto'].includes(args.format)) {
+  if (args.format && !['codex-chrome', 'jsonl', 'jsonl-opencode', 'pi-rpc', 'agy-json', 'plain', 'auto'].includes(args.format)) {
     // usage-only must still honor its never-fail discipline
     if (args.usageOnly) { process.stdout.write('null\n'); return 0; }
-    process.stderr.write('--format must be codex-chrome|jsonl|pi-rpc|agy-json|plain|auto\n');
+    process.stderr.write('--format must be codex-chrome|jsonl|jsonl-opencode|pi-rpc|agy-json|plain|auto\n');
     return 2;
   }
 
@@ -742,13 +937,114 @@ function main(argv) {
       process.stderr.write('--days must be a positive integer\n');
       return 2;
     }
-    const out = reapRuns(manifestDir(args.dir), args.days, args.dryRun);
+    const ens = ensuredManifestDir(args.dir);
+    if (ens.error) return unusableRunsDir(ens.error);
+    const out = reapRuns(ens.dir, args.days, args.dryRun);
     process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
     return 0;
   }
 
+  if (args.panels || args.panel) {
+    const ens = ensuredManifestDir(args.dir);
+    if (ens.error) return unusableRunsDir(ens.error);
+    const dir = ens.dir;
+    const nowMs = Date.now();
+    const summarize = (m, file) => {
+      const seats = (Array.isArray(m.seats) ? m.seats : []).map((s) => {
+        const seat = { ...s };
+        if (s.status === 'in_flight' && s.started_at) {
+          seat.elapsed_seconds = Math.max(0, Math.floor((nowMs - Date.parse(s.started_at)) / 1000));
+        }
+        return seat;
+      });
+      // A dead owner must not report a live seat: Ctrl-C / SIGKILL skips end(), and
+      // "seat in flight" about a process that died hours ago is exactly the false
+      // claim this feature exists to remove (review 2026-08-21, MUST-FIX 3).
+      const ownerProbe = Number.isInteger(m.pid) ? probePid(m.pid) : 'n/a';
+      const ownerAlive = m.ended_at || ownerProbe === 'n/a' ? null : ownerProbe === 'alive';
+      if (ownerAlive === false) {
+        for (const s of seats) { if (s.status === 'in_flight') s.status = 'in_flight_stale'; }
+      }
+      const inFlight = seats.find((s) => s.status === 'in_flight' || s.status === 'in_flight_stale') || null;
+      return {
+        file,
+        owner_alive: ownerAlive,
+        ticket: m.ticket,
+        logical_plan_id: m.logical_plan_id,
+        generation: m.generation,
+        verdict: m.verdict,
+        started_at: m.started_at,
+        updated_at: m.updated_at,
+        ended_at: m.ended_at,
+        deadline_remaining_seconds: m.ended_at || !m.deadline_at
+          ? null
+          : Math.floor((Date.parse(m.deadline_at) - nowMs) / 1000),
+        seats_done: seats.filter((s) => s.status === 'done').length,
+        seats_failed: seats.filter((s) => s.status === 'failed').length,
+        seats_pending: seats.filter((s) => s.status === 'pending').length,
+        seats_unratified: seats.filter((s) => s.unratified_available === true).length,
+        in_flight: inFlight,
+        seats,
+      };
+    };
+    let files = [];
+    try {
+      files = fs.readdirSync(dir).filter((f) => f.startsWith('panel-') && f.endsWith('.manifest.json'));
+    } catch (_e) { /* empty runs dir */ }
+    if (args.panel) {
+      let target = null;
+      if (fs.existsSync(args.panel)) target = args.panel;
+      else {
+        const hits = files.filter((f) => f.startsWith(`panel-${args.panel}`) || f.startsWith(args.panel));
+        if (hits.length === 1) target = path.join(dir, hits[0]);
+        else {
+          process.stderr.write(`panel not found or ambiguous (${hits.length} matches) for: ${args.panel}\n`);
+          return 3;
+        }
+      }
+      let m;
+      try { m = readManifest(target); } catch (_e) {
+        process.stdout.write(`${JSON.stringify({ error: 'panel manifest unreadable', file: target })}\n`);
+        return 3;
+      }
+      process.stdout.write(`${JSON.stringify(summarize(m, target))}\n`);
+      return 0;
+    }
+    const out = [];
+    for (const f of files) {
+      try {
+        const m = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        if (!m || m.artifact_type !== 'plan_review_panel_manifest') continue;
+        out.push(summarize(m, path.join(dir, f)));
+      } catch (_e) { /* skip */ }
+    }
+    out.sort((a2v, b2v) => String(b2v.started_at || '').localeCompare(String(a2v.started_at || '')));
+    // The array shape is the stable contract; truncation is reported on stderr so a panel
+    // hidden by the default newest-10 cut is never silent. --limit <n|all> widens it.
+    const limit = args.limit === 'all' ? out.length : (Number.isSafeInteger(Number(args.limit)) && Number(args.limit) >= 1 ? Number(args.limit) : 10);
+    const truncated = out.length > limit;
+    if (truncated) {
+      process.stderr.write(`${JSON.stringify({ total: out.length, shown: limit, truncated: true, hint: 'use --limit <n|all> to list more' })}\n`);
+    }
+    process.stdout.write(`${JSON.stringify(out.slice(0, limit))}\n`);
+    return 0;
+  }
+
+  if (args.reconcile) {
+    if (args.list || args.reap || args.panels || args.panel || args.run || args.log || args.summary || args.usageOnly || args.agyEnvelope) {
+      process.stderr.write('--reconcile counts manifests only; do not combine it with another mode\n');
+      return 2;
+    }
+    const ens = ensuredManifestDir(args.dir);
+    if (ens.error) return unusableRunsDir(ens.error);
+    process.stdout.write(`${JSON.stringify(reconcileManifests(ens.dir))}\n`);
+    return 0;
+  }
+
   if (args.list) {
-    const dir = manifestDir(args.dir);
+    const ens = ensuredManifestDir(args.dir);
+    if (ens.error) return unusableRunsDir(ens.error);
+    const dir = ens.dir;
     let entries = [];
     try {
       entries = fs.readdirSync(dir).filter((f) => f.endsWith('.manifest.json'));
@@ -757,6 +1053,8 @@ function main(argv) {
     for (const f of entries) {
       try {
         const m = readManifest(path.join(dir, f));
+        // Panel manifests share the dir; tell them apart by type, not by file-name prefix.
+        if (m && m.artifact_type === 'plan_review_panel_manifest') continue;
         out.push({
           run_id: m.run_id || null,
           role: m.role || null,
@@ -766,6 +1064,7 @@ function main(argv) {
           ended_at: m.ended_at || null,
           parent_run_id: m.parent_run_id || null,
           root_run_id: m.root_run_id || null,
+          session_id: typeof m.session_id === 'string' && m.session_id ? m.session_id : null,
           depth: typeof m.depth === 'number' ? m.depth : (m.depth != null ? Number(m.depth) : null),
           manifest: path.join(dir, f),
         });
@@ -786,7 +1085,12 @@ function main(argv) {
   let manifest = null;
   let manifestPath = null;
   if (args.run) {
-    const dir = manifestDir(args.dir);
+    const ens = ensuredManifestDir(args.dir);
+    if (ens.error) {
+      process.stdout.write(`${JSON.stringify({ error: 'runs directory unusable', reason: ens.error, run_id: args.run })}\n`);
+      return 4;
+    }
+    const dir = ens.dir;
     manifestPath = path.join(dir, `${sanitizeRunId(args.run)}.manifest.json`);
     try {
       manifest = readManifest(manifestPath);
@@ -812,4 +1116,8 @@ function main(argv) {
   return 0;
 }
 
-process.exit(main(process.argv.slice(2)));
+// exitCode, not process.exit(): exiting right after a large stdout write to a pipe truncates the output (the --list JSON of a
+// few hundred manifests lost its tail, so every consumer parsed null and saw zero runs).
+if (require.main === module) process.exitCode = main(process.argv.slice(2));
+
+module.exports = { manifestDir, ensuredManifestDir };

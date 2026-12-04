@@ -1,0 +1,1003 @@
+{
+ "_comment": "Single statement of which temp prefixes exist and who cleans them. kinds: scratch|evidence|test-lockgated|live|lock|worktree. First matching entry wins; patterns are globs (* and ?). _SRR_PATTERNS in hooks/tests/lib/suite-residue-reap.sh must equal the test-lockgated entries (hooks/tests/tmp-residue-registry.test.sh). Age-only deletion acts on scratch/evidence only. Optional `source` labels who writes an entry at runtime (session-hook = the live Claude session's hooks); new-since --exclude-source drops it.",
+ "version": 1,
+ "entries": [
+  {
+   "pattern": "kimi-clean-*",
+   "kind": "scratch",
+   "owner": "scripts/kimi-clean-dispatch.js",
+   "retention_days": 1,
+   "reason": "Gate sandbox and send repo for one clean-room dispatch; removed in a finally block."
+  },
+  {
+   "pattern": "grok-live-probe-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/grok-live-probe.js",
+   "retention_days": 1,
+   "reason": "Empty cwd for one grok availability probe; removed in a finally block."
+  },
+  {
+   "pattern": "qrp-agy-prompt-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": 1,
+   "reason": "Private dir holding the agy file-pointer prompt for one review call; removed when the call finishes."
+  },
+  {
+   "pattern": "qrp-cn-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": 1,
+   "reason": "Fresh empty sandbox dir for one CN-gate review call; removed when the call finishes."
+  },
+  {
+   "pattern": "autopilot-target-precommit-*",
+   "kind": "worktree",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "Disposable target pre-commit worktree and sibling output/config files; removed after the check; worktrees require marker-aware cleanup."
+  },
+  {
+   "pattern": "autopilot-local-lease-heartbeats-*",
+   "kind": "live",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "Active local lease heartbeat counter; removed when the lease is released."
+  },
+  {
+   "pattern": "autopilot-local-lease-heartbeat-sleep-*",
+   "kind": "live",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "Active local lease heartbeat sleep PID file; removed when the lease is released."
+  },
+  {
+   "pattern": "post-merge-suite.*",
+   "kind": "worktree",
+   "owner": "scripts/post-merge-suite.sh",
+   "retention_days": null,
+   "reason": "Temporary parent of detached worktrees and logs; cleanup trap removes worktrees and parent on exit."
+  },
+  {
+   "pattern": "dispatch-panel-res-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-panel.js",
+   "retention_days": null,
+   "reason": "dispatch-panel results scratch directory; removed in finally"
+  },
+  {
+   "pattern": "dispatch-panel-cwd-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-panel.js",
+   "retention_days": null,
+   "reason": "dispatch-panel per-seat isolated cwd scratch directory; removed in finally"
+  },
+  {
+   "pattern": "post-merge-suite-*",
+   "kind": "scratch",
+   "owner": "scripts/post-merge-suite.sh",
+   "retention_days": null,
+   "reason": "post-merge-suite detached worktree and log scratch directory; removed by cleanup trap on EXIT"
+  },
+  {
+   "pattern": "asj.*",
+   "kind": "scratch",
+   "owner": "scripts/affected-suites.js",
+   "retention_days": null,
+   "reason": "affected-suites --jobs per-run TMPDIR base (and the private XDG_RUNTIME_DIR base); removed in runPool's finally and on TERM/INT"
+  },
+  {
+   "pattern": "land-branch-*",
+   "kind": "scratch",
+   "owner": "scripts/land-branch.js",
+   "retention_days": null,
+   "reason": "land-branch full command log directory; the JSON line carries the path; age-pruned with other scratch logs"
+  },
+  {
+   "pattern": "hetero-*-log-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "raw dispatch logs"
+  },
+  {
+   "pattern": "hce-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/hetero-child-event.sh",
+   "retention_days": 1,
+   "reason": "child-event watcher state; the watcher removes it when it sends the end event"
+  },
+  {
+   "pattern": "hetero-detach-state-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/dispatch-detach.sh",
+   "retention_days": null,
+   "reason": "detach state scratch"
+  },
+  {
+   "pattern": "repo-identity-err-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/repo-identity.sh",
+   "retention_days": null,
+   "reason": "rev-parse stderr capture for repo_identity_of; removed before the function returns"
+  },
+  {
+   "pattern": "dispatch-author-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-author.sh",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "dispatch-explore-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-explore.sh",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "dispatch-review-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-review.sh",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "dispatch-hetero-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "dispatch-wdog-tok-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "live wall-timeout watchdog token (plus .sleeppid/.fired/.cancel siblings). The .cancel sibling is the explicit cancel marker; a missing token alone must not disarm the wall timeout. Must not look like a hetero-* name: a lockless hetero-* file is reaped by suite_residue_reap and that would silently disarm the wall timeout"
+  },
+  {
+   "pattern": "pi-rpc-session-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/pi-rpc-run.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "dispatch-anthropic-review-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-anthropic-review.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "dispatch-contract-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-contract.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "dispatch-plan-review-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-plan-review.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "qc-panel-*",
+   "kind": "scratch",
+   "owner": "scripts/qc-panel.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "qc-refute-b-*",
+   "kind": "scratch",
+   "owner": "scripts/qc-panel.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "qc-emit-*",
+   "kind": "scratch",
+   "owner": "scripts/qc-metric-emit.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "next-touch-evidence-*",
+   "kind": "scratch",
+   "owner": "scripts/next-touch-validation.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "hook-multiplexer-benchmark-*",
+   "kind": "scratch",
+   "owner": "scripts/benchmark-hook-multiplexer.js",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "verify-red-green-*",
+   "kind": "scratch",
+   "owner": "scripts/verify-red-green.sh",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "eval-selftest-*",
+   "kind": "scratch",
+   "owner": "scripts/run-eval-batch.sh",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "run-ledger-*-test-*",
+   "kind": "scratch",
+   "owner": "scripts/run-ledger.sh",
+   "retention_days": null,
+   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+  },
+  {
+   "pattern": "replay-test-integrity-*",
+   "kind": "scratch",
+   "owner": "scripts/replay-test-integrity.js",
+   "retention_days": null,
+   "reason": "temporary detached worktree for the replay, removed in finally and on SIGINT/SIGTERM"
+  },
+  {
+   "pattern": "qual-scope.*",
+   "kind": "scratch",
+   "owner": "scripts/resolve-review-loop.sh",
+   "retention_days": null,
+   "reason": "qualification scope file"
+  },
+  {
+   "pattern": "dispatch-consult-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-consult.sh",
+   "retention_days": 1,
+   "reason": "consult temp files; owner deletes on exit (phase 2)"
+  },
+  {
+   "pattern": "autopilot-review-loop-*",
+   "kind": "scratch",
+   "owner": "src/engine/autopilot-engine.js",
+   "retention_days": 1,
+   "reason": "engine review-loop range.diff; owner deletes (phase 2)"
+  },
+  {
+   "pattern": "autopilot-repair-prompt-*",
+   "kind": "scratch",
+   "owner": "src/engine/autopilot-engine.js",
+   "retention_days": 1,
+   "reason": "engine repair prompt; owner deletes (phase 2)"
+  },
+  {
+   "pattern": "claude-tool-count-*",
+   "kind": "scratch",
+   "owner": "hooks/suggest-compact.js",
+   "retention_days": 3,
+   "reason": "per-session tool counter (tiny)",
+   "source": "session-hook"
+  },
+  {
+   "pattern": "claude-intent-tool-count-*",
+   "kind": "scratch",
+   "owner": "hooks/intent-capture.js",
+   "retention_days": 3,
+   "reason": "per-session intent tool counter (tiny)",
+   "source": "session-hook"
+  },
+  {
+   "pattern": "claude-edited-*",
+   "kind": "scratch",
+   "owner": "hooks/accumulator.js",
+   "retention_days": 3,
+   "source": "session-hook",
+   "reason": "per-session edited-file list (tiny)"
+  },
+  {
+   "pattern": "autopilot-kimi-raw-*",
+   "kind": "evidence",
+   "owner": "scripts/dispatch-author-kimi.js",
+   "retention_days": 14,
+   "reason": "retained kimi raw output for diagnosis"
+  },
+  {
+   "pattern": "autopilot-frontmatter-evidence-*",
+   "kind": "evidence",
+   "owner": "scripts/probe-skill-frontmatter-portability.sh",
+   "retention_days": 14,
+   "reason": "retained frontmatter probe evidence"
+  },
+  {
+   "pattern": "autopilot-foreman-runs",
+   "kind": "live",
+   "owner": "scripts/dispatch-foreman.sh",
+   "retention_days": null,
+   "reason": "live foreman run dir; never mtime-pruned"
+  },
+  {
+   "pattern": "autopilot-dispatch-runs",
+   "kind": "live",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "live dispatch manifest dir; never mtime-pruned"
+  },
+  {
+   "pattern": "autopilot-[0-9]*",
+   "kind": "live",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "orphan-state dir autopilot-<uid>; never mtime-pruned"
+  },
+  {
+   "pattern": "sessions",
+   "kind": "live",
+   "owner": "external",
+   "retention_days": null,
+   "reason": "external: not created by autopilot; never pruned"
+  },
+  {
+   "pattern": "autopilot-verify-wt-*",
+   "kind": "worktree",
+   "owner": "src/engine/autopilot-engine.js",
+   "retention_days": null,
+   "reason": "verification worktree parent; marker/lock reapers only"
+  },
+  {
+   "pattern": "autopilot-local-sbx-*",
+   "kind": "worktree",
+   "owner": "src/engine/autopilot-engine.js",
+   "retention_days": null,
+   "reason": "shared per-uid local-implementer worktree parent autopilot-local-sbx-<uid>, mode 0700 (src/engine/autopilot-engine.js buildImplementationArgs and scripts/qualification-sweep.sh). Child worktrees are removed by dispatch-hetero; the parent stays bounded and is never age-pruned. Not a per-dispatch mkdtemp."
+  },
+  {
+   "pattern": "qc-outcome-wt-*",
+   "kind": "worktree",
+   "owner": "scripts/check-test-outcome.js",
+   "retention_days": null,
+   "reason": "detached worktree for the outcome-gate re-run; removed before the checker returns"
+  },
+  {
+   "pattern": ".autopilot-suite-run.*.lock",
+   "kind": "lock",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "shared cross-run lock/registration file; stays in the shared temp root"
+  },
+  {
+   "pattern": ".autopilot-suite-oracle.lock",
+   "kind": "lock",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "shared cross-run lock/registration file; stays in the shared temp root"
+  },
+  {
+   "pattern": ".autopilot-suite-oracle.owner",
+   "kind": "lock",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "shared cross-run lock/registration file; stays in the shared temp root"
+  },
+  {
+   "pattern": ".autopilot-gc.lock",
+   "kind": "lock",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "shared cross-run lock/registration file; stays in the shared temp root"
+  },
+  {
+   "pattern": "autopilot-test-snapshot.*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "test scratch reaped only under lock/min-age gates"
+  },
+  {
+   "pattern": "hetero-*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "also dispatch worktrees (hetero-<branch>-XXXXXX) when resolve-repo-placement.js has no main checkout (else under <main>/.claude/worktrees); lock/marker-gated reaper only"
+  },
+  {
+   "pattern": "autopilot-test-*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "test scratch reaped only under lock/min-age gates"
+  },
+  {
+   "pattern": "hooks-run-parallel.*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "test scratch reaped only under lock/min-age gates"
+  },
+  {
+   "pattern": "autopilot-l1-unit.*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "test scratch reaped only under lock/min-age gates"
+  },
+  {
+   "pattern": "autopilot-managed-codex-home-*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "test scratch reaped only under lock/min-age gates"
+  },
+  {
+   "pattern": "apl1.*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "test scratch reaped only under lock/min-age gates"
+  },
+  {
+   "pattern": "apt.*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib/suite-residue-reap.sh",
+   "retention_days": null,
+   "reason": "test scratch reaped only under lock/min-age gates"
+  },
+  {
+   "pattern": "adopt-qd-*",
+   "kind": "scratch",
+   "owner": "scripts/adopt-qualification-defaults.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "hook-mux-trace-*",
+   "kind": "scratch",
+   "owner": "scripts/benchmark-hook-multiplexer.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qualification-defaults-schemacheck-*",
+   "kind": "scratch",
+   "owner": "scripts/build-qualification-defaults.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "backlog-gate-*",
+   "kind": "scratch",
+   "owner": "scripts/check-backlog-entries.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "foreman-poll-*",
+   "kind": "scratch",
+   "owner": "scripts/check-foreman-polling.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-dev-setup.*",
+   "kind": "scratch",
+   "owner": "scripts/dev-setup.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "dispatch-discuss-prompt-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-discuss.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "experience-critic-spec-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-experience-critic.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-review-witness-*",
+   "kind": "scratch",
+   "owner": "scripts/engine-qualify.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-va-case-*",
+   "kind": "scratch",
+   "owner": "scripts/engine-qualify.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "impl-qualify-live-*",
+   "kind": "scratch",
+   "owner": "scripts/engine-qualify.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "impl-live-tree-*",
+   "kind": "scratch",
+   "owner": "scripts/engine-qualify.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qualification-sweep-raw-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-sweep.sh",
+   "retention_days": null,
+   "reason": "one administration's raw output, judged for authentication failure then copied into the evidence bundle; removed by the sweep right after"
+  },
+  {
+   "pattern": "autopilot-engine-qualify-*",
+   "kind": "scratch",
+   "owner": "scripts/engine-qualify.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-agy-export-*",
+   "kind": "scratch",
+   "owner": "scripts/install-antigravity.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "cleanroom-seat.*",
+   "kind": "scratch",
+   "owner": "scripts/lib/cleanroom-launch.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "dispatch-detach-args-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/dispatch-detach.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-bundle-verify-*",
+   "kind": "scratch",
+   "owner": "scripts/lifecycle-residue-receipt.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "backlog-mig-diff-*",
+   "kind": "scratch",
+   "owner": "scripts/migrate-backlog-entries.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "preflight-symlinked-intent.js",
+   "kind": "scratch",
+   "owner": "scripts/preflight-portability.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-codex-enforcement-*",
+   "kind": "scratch",
+   "owner": "scripts/probe-codex-enforcement.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-platform-capabilities-*",
+   "kind": "scratch",
+   "owner": "scripts/probe-harness-capabilities.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-frontmatter-probe-*",
+   "kind": "scratch",
+   "owner": "scripts/probe-skill-frontmatter-portability.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qc-judge-b-q*",
+   "kind": "scratch",
+   "owner": "scripts/qc-panel.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-case-broker-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-case-broker.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qrp-grok-prompt-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qrp-codex-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qrp-kimi-agent-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qrp-opencode-empty-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "qrp-clihome-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-bundle-recovery.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-reap-refs-err.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-branch-inventory.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-reap-config.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-reap-config-err.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-reap-worktrees.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-reap-worktrees-err.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-reap-restore.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-reap-delete-err.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-branches.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-worktree-list.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-worktrees.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-worktree-current.*",
+   "kind": "scratch",
+   "owner": "scripts/reap-dispatch-worktrees.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "residue-sweep-index-*",
+   "kind": "scratch",
+   "owner": "scripts/repo-residue-sweep.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-eval-wrapper-*",
+   "kind": "scratch",
+   "owner": "scripts/run-eval-batch.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-selftest-fixtures-*",
+   "kind": "scratch",
+   "owner": "scripts/run-eval-batch.sh",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "stage-advance-diff-*",
+   "kind": "scratch",
+   "owner": "scripts/stage-advance.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-remediation-check-*",
+   "kind": "scratch",
+   "owner": "src/engine/autopilot-engine.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-campaign-findings-*",
+   "kind": "scratch",
+   "owner": "src/engine/campaign-adjudication.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-campaign-unit-*",
+   "kind": "scratch",
+   "owner": "src/engine/campaign-dispatch-projection.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-readiness-*",
+   "kind": "scratch",
+   "owner": "src/readiness/live-probe.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-kimi-cwd-*",
+   "kind": "scratch",
+   "owner": "src/runners/kimi.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-review-shared-*",
+   "kind": "scratch",
+   "owner": "src/runners/review.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-incremental-*",
+   "kind": "scratch",
+   "owner": "src/engine/autopilot-engine.js",
+   "retention_days": null,
+   "reason": "BL-0146 D4 recheck.diff for one incremental seat; removed by the prepared review's dispose, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "autopilot-review-blind-*",
+   "kind": "scratch",
+   "owner": "src/runners/review.js",
+   "retention_days": null,
+   "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
+  },
+  {
+   "pattern": "batch-integ-*",
+   "kind": "worktree",
+   "owner": "scripts/dispatch-batch.sh",
+   "retention_days": null,
+   "reason": "dispatch worktree path when resolve-repo-placement.js has no main checkout (else under <main>/.claude/worktrees); reaped by the marker/lock reapers, never age-pruned"
+  },
+  {
+   "pattern": "foreman-*",
+   "kind": "worktree",
+   "owner": "scripts/dispatch-foreman.sh",
+   "retention_days": null,
+   "reason": "dispatch worktree path when resolve-repo-placement.js has no main checkout (else under <main>/.claude/worktrees); reaped by the marker/lock reapers, never age-pruned"
+  },
+  {
+   "pattern": "probe-mutation-*",
+   "kind": "worktree",
+   "owner": "scripts/probe-mutation.js",
+   "retention_days": null,
+   "reason": "dispatch worktree path; reaped by the marker/lock reapers, never age-pruned"
+  },
+  {
+   "pattern": "autopilot-run-eval-batch.lock",
+   "kind": "lock",
+   "owner": "scripts/run-eval-batch.sh",
+   "retention_days": null,
+   "reason": "flock file kept in the shared temp root"
+  },
+  {
+   "pattern": "org.chromium.Chromium.*",
+   "kind": "live",
+   "owner": "external",
+   "retention_days": null,
+   "reason": "external: Chromium singleton dirs from headless browsers run by other tools; not created by autopilot; never pruned"
+  },
+  {
+   "pattern": "plan-graduation-fix-receipt-*",
+   "kind": "scratch",
+   "owner": "scripts/check-plan-graduation.js",
+   "retention_days": 1,
+   "reason": "--fix default receipt when --receipt is omitted and at least one BACKLOG row was deleted; same one-day scratch retention as other owner-cleaned temp files"
+  },
+  {
+   "pattern": "gitconfig-containment.*",
+   "kind": "scratch",
+   "owner": "scripts/lib/gitconfig-containment.sh",
+   "retention_days": null,
+   "reason": "denylist projection scratch from mktemp -t gitconfig-containment.XXXXXX; helper rm -f on every return path; the snapshot file is removed by the dispatch caller after restore; registry backstop prunes after retention"
+  },
+  {
+   "pattern": "claude-config-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/seed-claude-config.js",
+   "retention_days": null,
+   "reason": "seeded CLAUDE_CONFIG_DIR (only .credentials.json) for the claude-native child; --exec removes it when the child exits, including SIGKILL of the child; dispatch-hetero.sh still removes its single-shot dir after the worker and in cleanup/abort_dispatch"
+  },
+  {
+   "pattern": "hetero-*.evidence-pack.json",
+   "kind": "evidence",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "Inline dispatch evidence with an automatically generated hetero- run ID; retained as evidence and pruned after retention."
+  },
+  {
+   "pattern": "hetero-*.evidence-notes.md",
+   "kind": "evidence",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "Inline dispatch evidence with an automatically generated hetero- run ID; retained as evidence and pruned after retention."
+  },
+  {
+   "pattern": "dep-cache-*",
+   "kind": "scratch",
+   "owner": "scripts/build-dep-cache.js",
+   "retention_days": null,
+   "reason": "Per-suite trace directory removed in finally."
+  },
+  {
+   "pattern": "eval-skill-triggers-*",
+   "kind": "scratch",
+   "owner": "scripts/eval-skill-triggers.js",
+   "retention_days": null,
+   "reason": "Evaluation fixture directory removed in finally."
+  },
+  {
+   "pattern": "fleet-tools-regress-*",
+   "kind": "scratch",
+   "owner": "scripts/fleet-tools-regress.js",
+   "retention_days": null,
+   "reason": "Regression fixture directory removed in finally."
+  },
+  {
+   "pattern": "replay-negctrl-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/replay-sandbox.js",
+   "retention_days": null,
+   "reason": "Negative control fixture directory removed in finally."
+  },
+  {
+   "pattern": "cn-shingle-measure-*",
+   "kind": "scratch",
+   "owner": "scripts/measure-cn-shingle-build.js",
+   "retention_days": null,
+   "reason": "Measurement sandbox removed in finally."
+  },
+  {
+   "pattern": "dispatch-usage-push.*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-usage-push.sh",
+   "retention_days": null,
+   "reason": "Usage upload scratch removed by EXIT trap."
+  },
+  {
+   "pattern": "hetero-panel.*",
+   "kind": "scratch",
+   "owner": "scripts/hetero-panel.sh",
+   "retention_days": null,
+   "reason": "Panel working directory removed by EXIT trap."
+  },
+  {
+   "pattern": "acp-usage-probe-*",
+   "kind": "evidence",
+   "owner": "scripts/acp-usage-probe.js",
+   "retention_days": 14,
+   "reason": "Default JSON result path of the probe is the retained deliverable; the working dir of the same prefix is removed in finally."
+  },
+  {
+   "pattern": "hetero-panel-out.*",
+   "kind": "evidence",
+   "owner": "scripts/hetero-panel.sh",
+   "retention_days": 14,
+   "reason": "Panel receipts directory, the retained output of a run when no --out-dir is given."
+  },
+  {
+   "pattern": "autopilot-fleet-seat-*",
+   "kind": "live",
+   "owner": "scripts/lib/agent-event-emit.js",
+   "retention_days": null,
+   "reason": "Per-user cache of the fleet seat address, rewritten in place; one tiny file per user and session."
+  },
+  {
+   "pattern": "replay-runner-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/replay-model-runner.js",
+   "retention_days": 1,
+   "reason": "Host work dir of one sandboxed model call; removed on the normal path, age sweep covers a throw before removal."
+  },
+  {
+   "pattern": "replay-fake-home-*",
+   "kind": "scratch",
+   "owner": "scripts/pm-replay-fake-run.js",
+   "retention_days": 1,
+   "reason": "Fake HOME of one replay self-check; removed on the normal path, age sweep covers an early exit."
+  },
+  {
+   "pattern": "decision-recall-embed.json*",
+   "kind": "scratch",
+   "owner": "scripts/lib/decision-recall-embed.js",
+   "retention_days": 14,
+   "reason": "embedding 向量快取(sha256(text)[0:16]→1024 維),0600+tmp+rename,3000 條上限;可完全再生,刪除只損快取命中。"
+  },
+  {
+   "pattern": "subagent-refill-*",
+   "kind": "scratch",
+   "owner": "hooks/subagent-refill.test.js",
+   "retention_days": 1,
+   "reason": "Sandbox root for one subagent-refill hook test; the test removes it when the case ends."
+  },
+  {
+   "pattern": "qcn-placeholder-src-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/qualification-cn-precheck.js",
+   "retention_days": 1,
+   "reason": "Placeholder source repo for one engine-qualify exam administration; created under its work root, removed with it."
+  },
+  {
+   "pattern": "qcn-precheck-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/qualification-cn-precheck.js",
+   "retention_days": 1,
+   "reason": "Empty non-git gate dir for one implementer CN pre-check; removed in a finally block."
+  }
+ ]
+}

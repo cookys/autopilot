@@ -6,6 +6,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const repoPreconditions = require('../src/engine/repo-preconditions');
 const {
   validateZeroDiffReceiptForContract,
 } = require(path.resolve(__dirname, '..', 'src', 'engine', 'sealed-zero-diff-validator'));
@@ -39,7 +40,7 @@ function usage(code, message = '') {
   }
 
   console.log('Usage:');
-  console.log('  node scripts/dispatch-contract.js check --contract <file> --repo <dir> --json');
+  console.log('  node scripts/dispatch-contract.js check --contract <file> --repo <dir> --json [--resolved-live <file>] [--qualification-override <file>]');
   process.exit(code);
 }
 
@@ -80,6 +81,29 @@ function exitGo(unitId, contractSha, specSha, resolvedEngine, options = {}) {
   if (options.assurance === 'provisional') {
     payload.assurance = 'provisional';
   }
+  // P7/KR6: an evidence-free operator override is never silent — the GO output
+  // names the reason, the operator, and the expiry.
+  if (options.assurance === 'operator-override') {
+    payload.assurance = 'operator-override';
+  }
+  // Operator pin (plan 2026-09-11 P2b / KR1): standing preference recorded, never silent.
+  if (options.assurance === 'operator-pin') {
+    payload.assurance = 'operator-pin';
+  }
+  if (options.qualification_override) {
+    payload.qualification_override = options.qualification_override;
+  }
+  if (options.operator_pin) {
+    payload.operator_pin = options.operator_pin;
+  }
+  // P3 / KR3+KR4: pending_revocation is a projection of the resolver fold.
+  // Present whenever the resolver supplied it (including the empty array).
+  if (Object.prototype.hasOwnProperty.call(options, 'pending_revocation')) {
+    payload.pending_revocation = options.pending_revocation;
+  }
+  if (typeof options.substitution_reason === 'string' && options.substitution_reason.trim()) {
+    payload.substitution_reason = options.substitution_reason;
+  }
 
   console.log(JSON.stringify(payload));
   process.exit(0);
@@ -105,6 +129,10 @@ function scorecardRowMatchesEngine(row, storeRole, resolvedEngine) {
 // - never promotes untrusted telemetry to qualified
 function isAdmissibleScorecardRow(row, storeRole, resolvedEngine, options = {}) {
   if (!scorecardRowMatchesEngine(row, storeRole, resolvedEngine)) return false;
+  // Calendar tooth (c) pulled 2026-08-22 (no-confidence-decay P2): a strike-decay
+  // requalify_required seat is NOT admissible regardless of `status` — this is
+  // the mechanical-evidence downgrade path (ADR-0001), never a date comparison.
+  if (row.admission_status === 'requalify_required') return false;
   if (row.status === 'qualified') return true;
   if (row.status !== 'provisional') return false;
   // Disk-backed projection maps evidence-backed qualified → provisional while
@@ -116,6 +144,192 @@ function isAdmissibleScorecardRow(row, storeRole, resolvedEngine, options = {}) 
     return true;
   }
   return false;
+}
+
+// An operator must be able to tell a strike NO-GO (mechanical evidence
+// accumulated against the seat) apart from a "no qualified row at all" NO-GO.
+// critical_trigger names the registry class (the projection does not carry
+// the specific predicate_id — only engine-capability-state.js's write path
+// does); the ordinary case names the strike count against the shared threshold.
+function strikeReasonMessage(row) {
+  if (row.critical_trigger) {
+    return 'engine: seat requires requalification (critical_reexam_trigger)';
+  }
+  return `engine: seat requires requalification (${row.strikes_since_pass} ordinary strikes since last pass)`;
+}
+
+// Consumer of resolve-dispatch-topology.js --resolve-live JSON.
+// The contract never opens the pin store; pin knowledge enters only via this file.
+// A tuple must carry non-empty engine/runner strings. effort/endpoint are
+// optional (absent is valid — some resolvers never populate them), but if
+// present must be strings; endpoint is additionally permitted to be the
+// empty string (the explicit "@none" wallet), never any other falsy value.
+function isCompleteTuple(tuple, reasons, label) {
+  if (!tuple || typeof tuple !== 'object' || Array.isArray(tuple)) {
+    reasons.push(`resolved-live: missing ${label}`);
+    return false;
+  }
+  if (typeof tuple.engine !== 'string' || !tuple.engine.trim()) {
+    reasons.push(`resolved-live: ${label} requires a non-empty engine string`);
+    return false;
+  }
+  if (typeof tuple.runner !== 'string' || !tuple.runner.trim()) {
+    reasons.push(`resolved-live: ${label} requires a non-empty runner string`);
+    return false;
+  }
+  if (hasKey(tuple, 'effort') && typeof tuple.effort !== 'string') {
+    reasons.push(`resolved-live: ${label}.effort must be a string when present`);
+    return false;
+  }
+  if (hasKey(tuple, 'endpoint') && typeof tuple.endpoint !== 'string') {
+    reasons.push(`resolved-live: ${label}.endpoint must be a string when present`);
+    return false;
+  }
+  return true;
+}
+
+function loadResolvedLive(resolvedLivePath, reasons) {
+  if (!resolvedLivePath) return null;
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(resolvedLivePath, 'utf8'));
+  } catch (err) {
+    reasons.push('resolved-live: file unreadable or invalid JSON');
+    return null;
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    reasons.push('resolved-live: must be a JSON object');
+    return null;
+  }
+  if (typeof doc.role !== 'string' || !doc.role.trim()) {
+    reasons.push('resolved-live: missing role');
+    return null;
+  }
+  if (!isCompleteTuple(doc.preferred_tuple, reasons, 'preferred_tuple')) {
+    return null;
+  }
+  if (!isCompleteTuple(doc.effective_tuple, reasons, 'effective_tuple')) {
+    return null;
+  }
+  // substitution_reason is required (KR1's own zero-pin fixture sets it to
+  // null explicitly) and, when not null, must be a non-empty string — never
+  // another falsy value such as false or 0, which resolvedLiveHasSubstitution
+  // used to treat as "no substitution" via bare truthiness.
+  if (!hasKey(doc, 'substitution_reason')) {
+    reasons.push('resolved-live: missing substitution_reason');
+    return null;
+  }
+  if (doc.substitution_reason !== null
+      && (typeof doc.substitution_reason !== 'string' || !doc.substitution_reason.trim())) {
+    reasons.push('resolved-live: substitution_reason must be null or a non-empty string');
+    return null;
+  }
+  if (!hasKey(doc, 'pending_revocation') || !Array.isArray(doc.pending_revocation)) {
+    reasons.push('resolved-live: pending_revocation must be an array');
+    return null;
+  }
+  // operator_pin is the ONLY evidence that a pin exists. It is required (absent
+  // is a refusal, never "assume unpinned") and is either null or the pin row as
+  // the store holds it. A tuple can never stand in for it: the resolver emits a
+  // preferred_tuple whether or not a pin exists, so tuple equality proves only
+  // that the contract resolved the same seat the ladder would have picked.
+  if (!hasKey(doc, 'operator_pin')) {
+    reasons.push('resolved-live: missing operator_pin');
+    return null;
+  }
+  if (doc.operator_pin !== null && !isPinRow(doc.operator_pin, doc.role, reasons)) {
+    return null;
+  }
+  return doc;
+}
+
+// The frozen seven-key pin row (KR6). A pin has no expiry and carries no `expires` key; a row
+// that still has one (pre-2026-10-26) is not a pin until `engine-scorecard.js strip-expiry` runs.
+const PIN_ROW_KEYS = Object.freeze([
+  'engine', 'runner', 'role', 'effort', 'endpoint', 'reason', 'operator',
+]);
+
+function isPinRow(pin, docRole, reasons) {
+  if (typeof pin !== 'object' || Array.isArray(pin)) {
+    reasons.push('resolved-live: operator_pin must be null or an object');
+    return false;
+  }
+  const keys = Object.keys(pin).sort();
+  const want = [...PIN_ROW_KEYS].sort();
+  if (keys.length !== want.length || keys.some((k, i) => k !== want[i])) {
+    reasons.push(`resolved-live: operator_pin must carry exactly ${want.join(',')}`);
+    return false;
+  }
+  for (const key of ['engine', 'runner', 'role', 'effort', 'reason', 'operator']) {
+    if (typeof pin[key] !== 'string' || !pin[key].trim()) {
+      reasons.push(`resolved-live: operator_pin.${key} must be a non-empty string`);
+      return false;
+    }
+  }
+  // The pin store writes `endpoint: null` for the explicit "@none" wallet (engine-capability-
+  // state.js normalises the "@none" argument to null). Refusing null here
+  // meant a pin recorded through the shipped CLI could never be admitted through the shipped
+  // checker (2026-09-13, sixth vacuity in this family — the test fixtures all wrote ""). A
+  // string (including "") or null is a pin row; anything else is not.
+  if (pin.endpoint !== null && typeof pin.endpoint !== 'string') {
+    reasons.push('resolved-live: operator_pin.endpoint must be a string or null (@none)');
+    return false;
+  }
+  if (normalizeStoreRole(pin.role) !== normalizeStoreRole(docRole)) {
+    reasons.push('resolved-live: operator_pin.role must match the resolved role');
+    return false;
+  }
+  return true;
+}
+
+function resolvedLiveHasSubstitution(live) {
+  if (!live) return false;
+  if (typeof live.substitution_reason === 'string' && live.substitution_reason.trim()) return true;
+  const preferred = live.preferred_tuple || {};
+  const effective = live.effective_tuple || {};
+  return preferred.engine !== effective.engine
+    || preferred.runner !== effective.runner
+    || preferred.effort !== effective.effort
+    || preferred.endpoint !== effective.endpoint;
+}
+
+function preferredTupleMatchesResolved(live, storeRole, resolvedEngine) {
+  if (!live || !live.preferred_tuple) return false;
+  if (normalizeStoreRole(live.role) !== storeRole) return false;
+  return live.preferred_tuple.engine === resolvedEngine.model
+    && live.preferred_tuple.runner === resolvedEngine.runner;
+}
+
+// The operator-pin admission predicate. Pin presence is a FACT read from the
+// document, never inferred from the tuple, and the pinned seat must be the seat
+// the contract actually resolved -- otherwise a pin on one role/seat would admit
+// a different one. Both the KR1 (no scorecard row) and KR3 (strike-blocked)
+// branches go through here; a guard on only one of them is a guard on neither,
+// because the weaker branch is still reachable.
+function pinAdmitsResolvedSeat(live, storeRole, resolvedEngine) {
+  if (!live || !live.operator_pin) return false;
+  if (!preferredTupleMatchesResolved(live, storeRole, resolvedEngine)) return false;
+  const pin = live.operator_pin;
+  return pin.engine === live.preferred_tuple.engine
+    && pin.runner === live.preferred_tuple.runner;
+}
+
+function tuplesEqual(a, b) {
+  if (!a || !b) return false;
+  return a.engine === b.engine
+    && a.runner === b.runner
+    && a.effort === b.effort
+    && a.endpoint === b.endpoint;
+}
+
+// Echo the PIN, not the tuple. Reading preferred_tuple here is what let an
+// unpinned run report an operator_pin the operator never made.
+function operatorPinFromLive(live) {
+  return {
+    engine: live.operator_pin.engine,
+    runner: live.operator_pin.runner,
+    role: live.operator_pin.role,
+  };
 }
 
 function usageError(message) {
@@ -216,51 +430,46 @@ function capabilityEndpointSelector(resolvedEndpoint) {
   return resolvedEndpoint === '' ? '@none' : resolvedEndpoint;
 }
 
-// Build fail-closed exact capability `current` argv from the resolver tuple.
-// Always includes --effort and --endpoint so admission never silently falls
-// back to the legacy ambiguous (runner, model, role)-only partition.
-function capabilityCurrentArgs(resolvedEngine, storeRole) {
-  const effort = String(resolvedEngine.effort || '').trim();
-  if (!effort) {
-    throw new Error('resolver tuple missing exact effort partition');
+// Mirror probe-engine-capability.sh `_EFFORT_CONSUMER` PLUS the agy exemption
+// (`[ "$RUNNER" != "agy" ]` on the non-consumer rejection). agy CLI never
+// takes --effort, but folds effort into the model id, so exact-effort
+// capability rows ARE authorizing observations. Do not re-derive.
+function runnerConsumesEffort(runner) {
+  switch (String(runner || '')) {
+    case 'codex':
+    case 'grok':
+    case 'opencode':
+    case 'agy':
+      return true;
+    default:
+      return false;
   }
-  return [
+}
+
+// Build fail-closed exact capability `current` argv from the resolver tuple.
+// Always includes --endpoint. Include --effort only when the runner consumes it
+// (codex/grok/opencode/agy); otherwise omit so admission hits the
+// effort-less partition the probe actually stamps.
+function capabilityCurrentArgs(resolvedEngine, storeRole) {
+  const args = [
     'current',
     '--runner', resolvedEngine.runner,
     '--model', resolvedEngine.model,
     '--role', storeRole,
-    '--effort', effort,
-    '--endpoint', capabilityEndpointSelector(resolvedEngine.endpoint),
   ];
+  if (runnerConsumesEffort(resolvedEngine.runner)) {
+    const effort = String(resolvedEngine.effort || '').trim();
+    if (!effort) {
+      throw new Error('resolver tuple missing exact effort partition');
+    }
+    args.push('--effort', effort);
+  }
+  args.push('--endpoint', capabilityEndpointSelector(resolvedEngine.endpoint));
+  return args;
 }
 
 function hasKey(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
-}
-
-function withResolverConfig(configPath, requiredEngineRole) {
-  let raw;
-  try {
-    raw = fs.readFileSync(configPath, 'utf8');
-  } catch (err) {
-    return { path: configPath };
-  }
-
-  if (requiredEngineRole !== 'verification-author') {
-    return { path: configPath };
-  }
-
-  const hasPresent = /^\s*-\s*verification_author_present\s*:\s*true\s*$/im.test(raw);
-  const hasEffort = /^\s*-\s*verification_author_effort\s*:/im.test(raw);
-  if (!hasPresent || hasEffort) {
-    return { path: configPath };
-  }
-
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-contract-'));
-  const tempFile = path.join(tempDir, `review-loop-config-${Date.now()}.md`);
-  const updated = `${raw.trimEnd()}\n- verification_author_effort: high\n`;
-  fs.writeFileSync(tempFile, `${updated}\n`, 'utf8');
-  return { path: tempFile, isTemp: true };
 }
 
 function assertNoExtra(pathName, obj, allowedKeys, errors) {
@@ -306,6 +515,7 @@ function validateSchema(contract, errors, repoPath = '') {
     'acceptance',
     'budget',
     'campaign_projection',
+    'frozen_four_tuple',
   ]);
   assertNoExtra('contract', contract, rootAllowed, errors);
 
@@ -645,8 +855,8 @@ function validateSchema(contract, errors, repoPath = '') {
     if (!hasKey(contract.budget, 'max_attempts')) errors.push('budget: missing max_attempts');
     if (!hasKey(contract.budget, 'max_context_files')) errors.push('budget: missing max_context_files');
 
-    if (!Number.isInteger(contract.budget.wall_seconds) || contract.budget.wall_seconds < 10 || contract.budget.wall_seconds > 3600) {
-      errors.push('budget.wall_seconds: must be integer 10..3600');
+    if (!Number.isInteger(contract.budget.wall_seconds) || contract.budget.wall_seconds < 10 || contract.budget.wall_seconds > 14400) {
+      errors.push('budget.wall_seconds: must be integer 10..14400');
     }
     if (!Number.isInteger(contract.budget.max_attempts) || contract.budget.max_attempts < 1 || contract.budget.max_attempts > 3) {
       errors.push('budget.max_attempts: must be integer 1..3');
@@ -742,6 +952,80 @@ function validateSchema(contract, errors, repoPath = '') {
       }
     }
   }
+
+  // frozen_four_tuple (optional, additive — autonomous-brain-integration P1).
+  // The four surfaces a mid-run brain must not mutate (granularity DAG, gate set,
+  // acceptance rubric, control plane). Granularity/rubric are CONTENT-pinned: the
+  // path locates the file, the digest is the authority — `check` recomputes and
+  // refuses on mismatch. control_plane_pins maps repo-relative paths (configs AND
+  // the governance scripts themselves) to sha256 digests so the brain cannot
+  // neuter a gate by editing it. Digest pins are configuration identity, not
+  // trust machinery: nothing chains or attests; a mismatch simply refuses.
+  if (hasKey(contract, 'frozen_four_tuple')) {
+    const fft = contract.frozen_four_tuple;
+    if (!fft || typeof fft !== 'object' || Array.isArray(fft)) {
+      errors.push('frozen_four_tuple: expected object');
+    } else {
+      const allowed = new Set([
+        'granularity_path',
+        'granularity_digest',
+        'gate_set',
+        'rubric_path',
+        'rubric_digest',
+        'control_plane_pins',
+      ]);
+      assertNoExtra('frozen_four_tuple', fft, allowed, errors);
+      for (const key of allowed) {
+        if (!hasKey(fft, key)) {
+          errors.push(`frozen_four_tuple: missing required key '${key}'`);
+        }
+      }
+      for (const key of ['granularity_path', 'rubric_path']) {
+        if (hasKey(fft, key) && !isNonEmptyString(fft[key])) {
+          errors.push(`frozen_four_tuple.${key}: must be non-empty string`);
+        }
+      }
+      for (const key of ['granularity_digest', 'rubric_digest']) {
+        if (hasKey(fft, key)
+            && (typeof fft[key] !== 'string' || !/^[0-9a-f]{64}$/.test(fft[key]))) {
+          errors.push(`frozen_four_tuple.${key}: must be lowercase SHA-256`);
+        }
+      }
+      if (hasKey(fft, 'gate_set')) {
+        if (!Array.isArray(fft.gate_set) || fft.gate_set.length === 0) {
+          errors.push('frozen_four_tuple.gate_set: must be a non-empty array');
+        } else {
+          const seen = new Set();
+          fft.gate_set.forEach((gate, idx) => {
+            if (!isNonEmptyString(gate)) {
+              errors.push(`frozen_four_tuple.gate_set[${idx}]: must be non-empty string`);
+              return;
+            }
+            if (seen.has(gate)) {
+              errors.push(`frozen_four_tuple.gate_set[${idx}]: duplicate gate '${gate}'`);
+            }
+            seen.add(gate);
+          });
+        }
+      }
+      if (hasKey(fft, 'control_plane_pins')) {
+        const pins = fft.control_plane_pins;
+        if (!pins || typeof pins !== 'object' || Array.isArray(pins)
+            || Object.keys(pins).length === 0) {
+          errors.push('frozen_four_tuple.control_plane_pins: must be a non-empty object');
+        } else {
+          for (const [pinPath, digest] of Object.entries(pins)) {
+            if (!isNonEmptyString(pinPath) || pinPath.startsWith('/') || pinPath.includes('..')) {
+              errors.push(`frozen_four_tuple.control_plane_pins: invalid path '${pinPath}'`);
+            }
+            if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+              errors.push(`frozen_four_tuple.control_plane_pins['${pinPath}']: must be lowercase SHA-256`);
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 function escapeRegExp(raw) {
@@ -830,30 +1114,10 @@ function loadContract(pathStr, errors) {
 }
 
 function validatePolicyFilePathsAtBase(repo, commitSha, paths, reasons) {
-  for (const p of paths) {
-    if (!hasPathAtCommit(repo, commitSha, p)) {
-      reasons.push(`path: required path ${p} not present at base`);
-      return;
-    }
-  }
+  reasons.push(...repoPreconditions.requiredPathReasons(repo, commitSha, paths));
 }
 
-function hasPathAtCommit(repo, commitSha, targetPath) {
-  let out;
-  try {
-    out = runGit(repo, ['ls-tree', '-r', '--name-only', commitSha, '--', targetPath]);
-  } catch (err) {
-    return false;
-  }
-
-  if (out.trim().length === 0) {
-    return false;
-  }
-
-  const exact = targetPath.replace(/\/+$/, '');
-  const lines = out.split('\n').filter((v) => v.length > 0);
-  return lines.some((line) => line === exact || line.startsWith(`${exact}/`) || line.endsWith(`/${exact}`));
-}
+const hasPathAtCommit = repoPreconditions.hasPathAtCommit;
 
 function resolveEngine(repo, reasons, resolvedEngine, requiredEngineRole = 'implementer') {
   const configPath = path.join(repo, '.claude', 'review-loop-config.md');
@@ -862,31 +1126,16 @@ function resolveEngine(repo, reasons, resolvedEngine, requiredEngineRole = 'impl
     return;
   }
 
+  // The resolver returns the effective view (roster overlaid by this repo file), so the
+  // seat tuple here is what a run would use; no per-role patching of the repo file.
   let resolvedConfig;
-  const resolverConfig = withResolverConfig(configPath, requiredEngineRole);
   try {
     resolvedConfig = runResolverJson(repo, path.join(SCRIPT_DIR, 'resolve-review-loop.sh'), [], {
-      REVIEW_LOOP_CONFIG_OVERRIDE: resolverConfig.path,
+      REVIEW_LOOP_CONFIG_OVERRIDE: configPath,
     });
   } catch (err) {
-    if (resolverConfig.isTemp) {
-      try {
-        fs.unlinkSync(resolverConfig.path);
-        fs.rmdirSync(path.dirname(resolverConfig.path), { recursive: false });
-      } catch (cleanupErr) {
-        // Ignore cleanup failure; keep original error path for deterministic diagnostics.
-      }
-    }
     reasons.push('engine: failed to resolve engine tuple via canonical resolver');
     return;
-  }
-  if (resolverConfig.isTemp) {
-    try {
-      fs.unlinkSync(resolverConfig.path);
-      fs.rmdirSync(path.dirname(resolverConfig.path), { recursive: false });
-    } catch (cleanupErr) {
-      // Ignore cleanup failure; temporary files are under /tmp and best-effort.
-    }
   }
 
   const prefix = getResolverFieldPrefix(requiredEngineRole);
@@ -961,7 +1210,7 @@ function getBaseSpecSection(baseSha, contract, repo) {
   return { ok: true, specText };
 }
 
-function checkPolicy(contract, repo, contractSha, resolvedEngine) {
+function checkPolicy(contract, repo, contractSha, resolvedEngine, options = {}) {
   const reasons = [];
   const baseSha = contract.base_sha;
   const requiredEngineRole = contract.go.required_engine_role;
@@ -971,37 +1220,13 @@ function checkPolicy(contract, repo, contractSha, resolvedEngine) {
   let headSha = '';
   let baseAtHead = false;
 
-  try {
-    headSha = runGit(repo, ['rev-parse', 'HEAD']).trim();
-    if (!isHex40(headSha)) {
-      reasons.push('base: HEAD must be a commit');
-    }
-  } catch (err) {
-    reasons.push('base: repository has no HEAD');
-  }
-
-  try {
-    runGit(repo, ['rev-parse', '--is-inside-work-tree']);
-  } catch (err) {
-    reasons.push('base: repository is not a git work tree');
-  }
-
+  // HEAD / work tree / dirty / base are stated once in src/engine/repo-preconditions.js
+  // so campaign intake can re-derive them before the Mission claim.
+  reasons.push(...repoPreconditions.repoBaseReasons(repo, baseSha));
   if (reasons.length > 0) {
     return { reasons, specSha: '' };
   }
-
-  const status = runGit(repo, ['status', '--porcelain']);
-  if (status.trim().length > 0) {
-    reasons.push('dirty: repository has uncommitted changes');
-    return { reasons, specSha: '' };
-  }
-
-  try {
-    runGit(repo, ['cat-file', '-e', `${baseSha}^{commit}`]);
-  } catch (err) {
-    reasons.push('base: pinned base commit does not resolve');
-    return { reasons, specSha: '' };
-  }
+  headSha = runGit(repo, ['rev-parse', 'HEAD']).trim();
 
   for (const dep of contract.depends_on) {
     try {
@@ -1015,6 +1240,38 @@ function checkPolicy(contract, repo, contractSha, resolvedEngine) {
       runGit(repo, ['merge-base', '--is-ancestor', dep, baseSha]);
     } catch (err) {
       reasons.push(`dependency: ${dep} is not ancestor of base`);
+    }
+  }
+
+  // frozen_four_tuple immutability: recompute every pinned digest from the repo's
+  // CURRENT files. A mismatch means a frozen surface (DAG, rubric, config, or a
+  // governance script itself) was edited mid-campaign — refuse, do not re-freeze.
+  if (contract.frozen_four_tuple) {
+    const fft = contract.frozen_four_tuple;
+    const pinned = [
+      ['frozen_four_tuple.granularity', fft.granularity_path, fft.granularity_digest],
+      ['frozen_four_tuple.rubric', fft.rubric_path, fft.rubric_digest],
+      ...Object.entries(fft.control_plane_pins || {}).map(
+        ([pinPath, digest]) => [`frozen_four_tuple.control_plane_pins['${pinPath}']`, pinPath, digest],
+      ),
+    ];
+    for (const [label, pinPath, digest] of pinned) {
+      const absolute = path.resolve(repo, pinPath);
+      if (!absolute.startsWith(path.resolve(repo) + path.sep)) {
+        reasons.push(`${label}: pinned path escapes the repository`);
+        continue;
+      }
+      let content;
+      try {
+        content = fs.readFileSync(absolute);
+      } catch (err) {
+        reasons.push(`${label}: pinned file is missing (${pinPath})`);
+        continue;
+      }
+      const actual = crypto.createHash('sha256').update(content).digest('hex');
+      if (actual !== digest) {
+        reasons.push(`${label}: frozen surface was modified (digest mismatch for ${pinPath})`);
+      }
     }
   }
 
@@ -1093,7 +1350,84 @@ function checkPolicy(contract, repo, contractSha, resolvedEngine) {
   }
 
   let engineAssurance = null;
-  if (reasons.length === 0) {
+  let qualificationOverride = null;
+  let operatorPin = null;
+  let pendingRevocation = undefined;
+  let substitutionReasonOut = undefined;
+  // Fail-closed on a malformed --resolved-live before any admission shortcut.
+  // Absent the flag, every path below is byte-identical to the pre-pin build.
+  const resolvedLive = options.resolvedLivePath
+    ? loadResolvedLive(options.resolvedLivePath, reasons)
+    : null;
+  // KR11 fix: substitution must be decided BEFORE the matched shortcut and
+  // BEFORE the override is consulted. Otherwise a preferred seat with a
+  // qualified scorecard row lets a substituted (and possibly unqualified)
+  // effective_tuple ride through on the PREFERRED seat's evidence, or an
+  // operator's per-invocation override for the preferred seat launders an
+  // unqualified substitute. A substituted dispatch is decided on the
+  // substitute's OWN scorecard evidence, full stop — no operator-pin (pins
+  // admit preferred_tuple only) and no --qualification-override (that
+  // override is per-invocation evidence for the seat the operator named,
+  // not a blank check for whatever the resolver substituted in).
+  const hasSubstitution = Boolean(resolvedLive && resolvedLiveHasSubstitution(resolvedLive));
+
+  if (reasons.length === 0 && hasSubstitution) {
+    const eff = resolvedLive.effective_tuple;
+    const preferred = resolvedLive.preferred_tuple;
+    const effectiveEngine = { model: eff.engine, runner: eff.runner };
+    const substituteMatched = Array.isArray(scoreRows)
+      ? scoreRows.find((row) => isAdmissibleScorecardRow(row, storeRole, effectiveEngine, {
+        outputKind: contract.output && contract.output.kind,
+      }))
+      : null;
+
+    if (substituteMatched) {
+      if (substituteMatched.status === 'provisional') {
+        engineAssurance = 'provisional';
+      }
+      // Carry fold projection through when the resolver named a reason (KR4/KR5).
+      if (Array.isArray(resolvedLive.pending_revocation)) {
+        pendingRevocation = resolvedLive.pending_revocation;
+      }
+      if (typeof resolvedLive.substitution_reason === 'string'
+          && resolvedLive.substitution_reason.trim()) {
+        substitutionReasonOut = resolvedLive.substitution_reason;
+      }
+    } else {
+      const strikeRow = Array.isArray(scoreRows)
+        ? scoreRows.find((row) => scorecardRowMatchesEngine(row, storeRole, effectiveEngine)
+          && row.admission_status === 'requalify_required')
+        : null;
+
+      // P3 / KR4: critical_strike on a PINNED seat with effective still equal to
+      // preferred (substitute rung is P4 — out of scope). Admit preferred in
+      // place; do not refuse. A real different-rung substitute that is itself
+      // strike-blocked still refuses (KR11: pin admits preferred only).
+      // Third guard site. This branch was only TRANSITIVELY pin-gated -- the
+      // resolver sets substitution_reason 'critical_strike' solely when a pin is
+      // present -- but --resolved-live is operator-supplied input, so a crafted
+      // document naming the reason without a pin reached it. Require the same
+      // explicit evidence the other two branches now require.
+      const pinAdmitsPreferred = pinAdmitsResolvedSeat(
+        resolvedLive, storeRole, resolvedEngine,
+      );
+      if (strikeRow
+          && pinAdmitsPreferred
+          && resolvedLive.substitution_reason === 'critical_strike'
+          && tuplesEqual(preferred, eff)) {
+        engineAssurance = 'operator-pin';
+        operatorPin = operatorPinFromLive(resolvedLive);
+        pendingRevocation = resolvedLive.pending_revocation;
+        substitutionReasonOut = 'critical_strike';
+      } else if (strikeRow) {
+        reasons.push(strikeReasonMessage(strikeRow));
+      } else {
+        reasons.push(
+          `engine: substitute seat ${eff.engine}/${eff.runner} is not ordinarily admissible (operator-pin admits preferred_tuple only)`,
+        );
+      }
+    }
+  } else if (reasons.length === 0) {
     const matched = Array.isArray(scoreRows)
       ? scoreRows.find((row) => isAdmissibleScorecardRow(row, storeRole, resolvedEngine, {
         outputKind: contract.output && contract.output.kind,
@@ -1101,7 +1435,84 @@ function checkPolicy(contract, repo, contractSha, resolvedEngine) {
       : null;
 
     if (!matched) {
-      reasons.push('engine: no qualified scorecard row for configured role/engine/runner');
+      // A matching-seat row that failed admission specifically because of
+      // strike-decay (§2.7) gets a reason that NAMES the strike cause, so a
+      // strike NO-GO reads differently from a "no qualified row at all" one.
+      const strikeRow = Array.isArray(scoreRows)
+        ? scoreRows.find((row) => scorecardRowMatchesEngine(row, storeRole, resolvedEngine)
+          && row.admission_status === 'requalify_required')
+        : null;
+
+      if (strikeRow) {
+        // SUPERSEDED IN PART — superseded by owner ruling 2026-09-11 (plan
+        // project/plans/_archive/2026/09/2026-09-11-operator-pin-supersedes-qualification.md): the rule
+        // below still governs an AUTONOMOUSLY chosen seat, but an operator-pinned seat
+        // with ordinary strikes is admitted with pending_revocation, and one with a
+        // critical strike is SUBSTITUTED rather than refused. The ruling's target was a
+        // brain choosing silently, not an operator naming a seat.
+        // FINDING 5 fix (2026-08-22 review repair, Board ruling): strike-blocked
+        // MUST be detected before the operator override is even consulted. An
+        // evidence-free override bypassing a `requalify_required` seat is exactly
+        // the rerun-until-green / talk-your-way-out escape strike-decay forbids
+        // (references/strike-decay.md) — the only exit from a strike block is a
+        // fresh PASSING administration that re-baselines admission_status back to
+        // 'qualified', never an override. loadQualificationOverride is
+        // deliberately never called on this branch, so a strike-blocked seat can
+        // never reach engineAssurance = 'operator-override'.
+        //
+        // P3 / KR3: PINNED + ordinary strikes at/over threshold → admit in place
+        // with pending_revocation from the resolver fold. Critical on a pin is
+        // handled via substitution_reason (hasSubstitution branch above).
+        const pinAdmitsPreferred = pinAdmitsResolvedSeat(
+          resolvedLive, storeRole, resolvedEngine,
+        );
+        if (pinAdmitsPreferred && !strikeRow.critical_trigger) {
+          engineAssurance = 'operator-pin';
+          operatorPin = operatorPinFromLive(resolvedLive);
+          pendingRevocation = resolvedLive.pending_revocation;
+        } else {
+          reasons.push(strikeReasonMessage(strikeRow));
+        }
+      } else {
+        // P2b/KR1: pin knowledge enters ONLY here, from --resolved-live (never by
+        // reading the pin store). KR11: operator-pin applies to preferred_tuple
+        // only — a substituted effective_tuple is handled above, before this
+        // branch is ever reached, so hasSubstitution is guaranteed false here.
+        //
+        // SUPERSEDED IN PART — superseded by owner ruling 2026-09-11: a standing
+        // operator pin is a third admission path, and is recorded rather than silent.
+        // The per-invocation clause still binds every seat that is NOT operator-pinned.
+        // P7/KR6: the operator's explicit per-invocation override is the only
+        // evidence-free admission; absent both evidence and override → refusal.
+        // Reaches here only for a seat with NO matching scorecard row at all, or
+        // one whose row is `provisional`-but-inadmissible-for-this-output-kind —
+        // never a strike-blocked seat (excluded above) — so the override's
+        // legitimate uses are unaffected.
+        const pinAdmitsPreferred = pinAdmitsResolvedSeat(
+          resolvedLive, storeRole, resolvedEngine,
+        );
+        if (pinAdmitsPreferred) {
+          engineAssurance = 'operator-pin';
+          operatorPin = operatorPinFromLive(resolvedLive);
+          if (Array.isArray(resolvedLive.pending_revocation)) {
+            pendingRevocation = resolvedLive.pending_revocation;
+          }
+        } else {
+          const override = loadQualificationOverride(
+            options.overridePath, storeRole, resolvedEngine, reasons,
+          );
+          if (override) {
+            engineAssurance = 'operator-override';
+            qualificationOverride = {
+              reason: override.reason,
+              operator: override.operator,
+              expires: override.expires,
+            };
+          } else {
+            reasons.push(`engine: no qualified scorecard row for role=${storeRole} engine=${resolvedEngine.model} runner=${resolvedEngine.runner} on host ${os.hostname()} (run engine-qualify for this seat on this host, or pass a per-invocation --qualification-override, the only evidence-free path)`);
+          }
+        }
+      }
     } else if (matched.status === 'provisional') {
       // Explicit provisional assurance for bounded labor only (implementer commit
       // or verification-author raw-artifact). Never review/verify/merge authority.
@@ -1118,7 +1529,7 @@ function checkPolicy(contract, repo, contractSha, resolvedEngine) {
       const capScript = path.join(REPO_ROOT, 'scripts', 'engine-capability-state.js');
       let cap;
       try {
-        // Exact tuple only — never omit effort/endpoint (legacy ambiguous partition).
+        // Exact tuple: always bind endpoint; bind effort only for consuming runners.
         cap = runNodeJson(
           repo,
           capScript,
@@ -1140,7 +1551,17 @@ function checkPolicy(contract, repo, contractSha, resolvedEngine) {
     reasons.push('engine: campaign projection disagrees with resolved runner/model');
   }
 
-  return { reasons, specSha, headSha, baseAtHead, engineAssurance };
+  return {
+    reasons,
+    specSha,
+    headSha,
+    baseAtHead,
+    engineAssurance,
+    qualificationOverride,
+    operatorPin,
+    pendingRevocation,
+    substitutionReasonOut,
+  };
 }
 
 function parseArgs(argv) {
@@ -1151,15 +1572,35 @@ function parseArgs(argv) {
   let contractPath = '';
   let repoPath = '';
   let wantJson = false;
+  let overridePath = '';
+  let resolvedLivePath = '';
+
+  // A recognized flag that takes a value must actually get one. Collapsing a
+  // missing operand to '' (via `argv[i + 1] || ''`) is indistinguishable from
+  // the flag being entirely absent, so a typo (e.g. `--resolved-live` as the
+  // last argv token) silently drops pin evidence instead of failing loudly.
+  function requireOperand(flag) {
+    const next = argv[i + 1];
+    if (next === undefined) {
+      usage(2, `${flag} requires a value`);
+    }
+    return next;
+  }
 
   let i = 1;
   while (i < argv.length) {
     const arg = argv[i];
     if (arg === '--contract') {
-      contractPath = argv[i + 1] || '';
+      contractPath = requireOperand('--contract');
       i += 2;
     } else if (arg === '--repo') {
-      repoPath = argv[i + 1] || '';
+      repoPath = requireOperand('--repo');
+      i += 2;
+    } else if (arg === '--qualification-override') {
+      overridePath = requireOperand('--qualification-override');
+      i += 2;
+    } else if (arg === '--resolved-live') {
+      resolvedLivePath = requireOperand('--resolved-live');
       i += 2;
     } else if (arg === '--json') {
       wantJson = true;
@@ -1181,7 +1622,51 @@ function parseArgs(argv) {
     usage(2, '--json is required');
   }
 
-  return { contractPath, repoPath: path.resolve(repoPath) };
+  return {
+    contractPath,
+    repoPath: path.resolve(repoPath),
+    overridePath,
+    resolvedLivePath,
+  };
+}
+
+// SUPERSEDED IN PART — superseded by owner ruling 2026-09-11: "never a silent third
+// path" is preserved (a pin is recorded and surfaced), but "per-invocation" is not —
+// an operator pin stands until the operator removes it. This loader still serves the
+// per-invocation override, which is unchanged.
+// First-use qualification override (autonomous-brain P7, KR6): the operator's
+// explicit per-invocation artifact is the ONLY evidence-free path — Board
+// ruling: standing exam pass OR per-invocation override, never a silent third
+// path. A valid row must match the resolved tuple's engine+runner+role, carry a
+// non-empty reason and operator, and be unexpired. The override is recorded in
+// the check output so downstream always sees an evidence-free admission for
+// what it is.
+function loadQualificationOverride(overridePath, storeRole, resolvedEngine, reasons) {
+  if (!overridePath) return null;
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(overridePath, 'utf8'));
+  } catch (err) {
+    reasons.push('override: qualification override file unreadable or invalid JSON');
+    return null;
+  }
+  if (!doc || doc.schema !== 1 || !Array.isArray(doc.overrides)) {
+    reasons.push('override: qualification override must be {schema:1, overrides:[...]}');
+    return null;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const isCalendarDate = (value) => typeof value === 'string'
+    && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`))
+    && new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value;
+  const match = doc.overrides.find((row) => row
+    && row.engine === resolvedEngine.model
+    && row.runner === resolvedEngine.runner
+    && normalizeStoreRole(row.role) === storeRole
+    && typeof row.reason === 'string' && row.reason.trim().length > 0
+    && typeof row.operator === 'string' && row.operator.trim().length > 0
+    && isCalendarDate(row.expires) && row.expires >= today);
+  return match || null;
 }
 
 (function main() {
@@ -1191,7 +1676,9 @@ function parseArgs(argv) {
     usage(2, 'Invalid local schema payload');
   }
 
-  const { contractPath, repoPath } = parseArgs(process.argv.slice(2));
+  const {
+    contractPath, repoPath, overridePath, resolvedLivePath,
+  } = parseArgs(process.argv.slice(2));
   const parsed = checkSchemaCompliance(contractPath, repoPath);
 
   if (!parsed.loaded) {
@@ -1209,7 +1696,10 @@ function parseArgs(argv) {
   const reasons = [];
 
   resolveEngine(repoPath, reasons, resolvedEngine, contract.go.required_engine_role);
-  const policy = checkPolicy(contract, repoPath, contractSha, resolvedEngine);
+  const policy = checkPolicy(contract, repoPath, contractSha, resolvedEngine, {
+    overridePath,
+    resolvedLivePath,
+  });
 
   reasons.push(...policy.reasons);
 
@@ -1229,5 +1719,17 @@ function parseArgs(argv) {
     family: resolvedEngine.family,
   }, {
     assurance: policy.engineAssurance || null,
+    ...(policy.qualificationOverride
+      ? { qualification_override: policy.qualificationOverride }
+      : {}),
+    ...(policy.operatorPin
+      ? { operator_pin: policy.operatorPin }
+      : {}),
+    ...(policy.pendingRevocation !== undefined
+      ? { pending_revocation: policy.pendingRevocation }
+      : {}),
+    ...(policy.substitutionReasonOut
+      ? { substitution_reason: policy.substitutionReasonOut }
+      : {}),
   });
 })();

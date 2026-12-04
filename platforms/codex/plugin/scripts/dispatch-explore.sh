@@ -63,6 +63,12 @@
 set -uo pipefail
 
 _EXPLORE_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# The explore engines are child sessions; this rail never reads the caller's explicit session
+# binding, so scrub it before anything is launched (see session-mode.js getSessionId()).
+# shellcheck source=/dev/null
+[ -r "$_EXPLORE_SELF_DIR/lib/repo-identity.sh" ] && . "$_EXPLORE_SELF_DIR/lib/repo-identity.sh" || true
+declare -F child_session_pin >/dev/null 2>&1 && child_session_pin "$_EXPLORE_SELF_DIR" 2>/dev/null || true   # 3b: resolve P before the scrub
+unset AUTOPILOT_SESSION_ID
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt temps,
 # agy run scripts). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.
 # shellcheck source=/dev/null
@@ -90,6 +96,16 @@ done
 # would emit invalid JSON a caller's parser chokes on — decorrelated review, gpt-5.5).
 # shellcheck source=lib/json-emit.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/json-emit.sh"
+# shellcheck source=lib/runner-fallback-bin.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/runner-fallback-bin.sh"
+# shellcheck source=lib/agy-timeout.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/agy-timeout.sh"
+# shellcheck source=lib/agent-event-emit.sh
+[ -r "$_EXPLORE_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_EXPLORE_SELF_DIR/lib/agent-event-emit.sh" && {
+  agent_event_emit_init "explore" "${RUNNER:-codex}" ""
+  agent_event_emit_accepted
+  agent_event_emit_register_exit_trap
+} || true
 
 die_precondition() { printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "read_probe": "skipped", "sandbox": "n/a", "raw_log": null, "error": "%s" }\n' "$(json_escape "$RUNNER")" "$(json_escape "$MODEL")" "$(json_escape "$1")"; exit 2; }
 
@@ -97,7 +113,15 @@ die_precondition() { printf '{ "runner": "%s", "model": "%s", "status": "precond
 case "$RUNNER" in codex|agy) ;; *) die_precondition "--runner must be codex or agy (got: $RUNNER)" ;; esac
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
 [[ -n "$PROMPT_FILE" && -r "$PROMPT_FILE" ]] || die_precondition "--prompt-file is required and must be readable"
-case "$EFFORT" in low|medium|high|xhigh|max) ;; *) die_precondition "--effort must be low|medium|high|xhigh|max" ;; esac
+case "$EFFORT" in default|low|medium|high|xhigh|max) ;; *) die_precondition "--effort must be default|low|medium|high|xhigh|max" ;; esac
+# `default` = no effort sent, the endpoint default runs. Only a runner with no effort control can honour that;
+# a runner that consumes --effort would be handed the literal word "default".
+if [ "$EFFORT" = "default" ]; then
+  case "$RUNNER" in
+    anthropic-compatible|cc-shim|claude-native|kimi) ;;
+    *) die_precondition "--effort default (no effort sent) is only for runners with no effort control (anthropic-compatible|cc-shim|claude-native|kimi); runner '$RUNNER' takes an explicit effort" ;;
+  esac
+fi
 
 # Resolve the repo the engine is allowed to read.
 if [[ -z "$REPO" ]]; then
@@ -158,7 +182,7 @@ STATE_PRE="$(repo_state)"
 # --- dispatch ---
 SANDBOX_MODE="n/a"
 if [[ "$RUNNER" = "codex" ]]; then
-  CODEX_BIN="${BIN:-codex}"
+  CODEX_BIN="$(runner_bin_fallback "${BIN:-codex}")"
   command -v "$CODEX_BIN" >/dev/null 2>&1 || die_precondition "codex binary not found: $CODEX_BIN"
   # codex must shell-read files. The read-only sandbox needs bubblewrap; without it the
   # sandbox fails before file access and codex silently guesses. Detect and adapt.
@@ -168,23 +192,32 @@ if [[ "$RUNNER" = "codex" ]]; then
     SANDBOX_ARGS=(--dangerously-bypass-approvals-and-sandbox); SANDBOX_MODE="bypass"
     echo "dispatch-explore: NOTE — bubblewrap (bwrap) not on PATH; codex read-only sandbox cannot exec file reads, so using --dangerously-bypass-approvals-and-sandbox (repo is trusted, task is read-only). Install bubblewrap to keep codex sandboxed: e.g. 'sudo apt install bubblewrap'." >&2
   fi
-  "$CODEX_BIN" exec --model "$MODEL" "${SANDBOX_ARGS[@]}" --skip-git-repo-check -C "$REPO" \
+  child_session_env_setup "$_EXPLORE_SELF_DIR" 2>/dev/null || true   # dispatch-tree 3b rule 3
+  env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} \
+      "$CODEX_BIN" exec --model "$MODEL" "${SANDBOX_ARGS[@]}" --skip-git-repo-check -C "$REPO" \
       -c "model_reasoning_effort=\"$EFFORT\"" < "$PROMPT_BUILT" > "$RAW_LOG" 2>/dev/null
 else
-  AGY_BIN="${BIN:-agy}"
+  AGY_BIN="$(runner_bin_fallback "${BIN:-agy}")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN"
   # agy -p drops stdout under a non-TTY pipe (#76/#408) → capture through a pseudo-TTY.
   # Correct arg order: prompt RIGHT AFTER -p, --model LAST (a --model wedged before the
   # prompt makes agy treat the model-name string as the prompt and answer "I am running
   # on <model>" instead of the task).
+  AGY_PRINT_TIMEOUT="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$AGY_PRINT_TIMEOUT"
+  _AGY_HOME_CHECK="$(agy_assert_disposable_home)" || die_precondition "$_AGY_HOME_CHECK"
   RUN_SH="$(mktemp -t dispatch-explore-agy-XXXXXX)"
   {
     printf '#!/usr/bin/env bash\n'
-    printf 'exec %q -p "$(cat %q)" --model %q --dangerously-skip-permissions --print-timeout %q\n' \
-      "$AGY_BIN" "$PROMPT_BUILT" "$MODEL" "$TIMEOUT"
+    # --new-project: without it agy resumes a conversation keyed by an ancestor path and reads
+    # THAT conversation's repository, not this one (measured 2026-09-13; see dispatch-hetero.sh).
+    # Prompt on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags, unwraps `result`).
+    printf 'exec node %q run --prompt-file %q -- %q --new-project --model %q --dangerously-skip-permissions --print-timeout %q\n' \
+      "$_EXPLORE_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_BUILT" "$AGY_BIN" "$MODEL" "$AGY_PRINT_TIMEOUT"
   } > "$RUN_SH"
   chmod +x "$RUN_SH"
-  script -qec "$RUN_SH" "$RAW_LOG" >/dev/null 2>&1 || true
+  child_session_env_setup "$_EXPLORE_SELF_DIR" 2>/dev/null || true   # dispatch-tree 3b rule 3
+  env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} \
+    script -qec "$RUN_SH" "$RAW_LOG" >/dev/null 2>&1 || true
   rm -rf "$RUN_SH"
   tr -d '\r' < "$RAW_LOG" > "$RAW_LOG.clean" && mv "$RAW_LOG.clean" "$RAW_LOG"
 fi

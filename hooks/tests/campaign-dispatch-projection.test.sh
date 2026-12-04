@@ -13,13 +13,19 @@ SESSION_DIR="$TEST_TMP/session-empty"
 mkdir -p "$REPO/docs/plans" "$REPO/.claude" "$SCORES" "$CAPS" "$SESSION_DIR"
 
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email "projection@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Campaign Projection Test"
 printf '## Strict bridge\nFrozen authority.\n' > "$REPO/docs/plans/spec.md"
 printf 'required\n' > "$REPO/required.txt"
 printf '%s\n' \
+  '- override: implementer | until 2099-01-01 | test fixture seat' \
   '- implementer_engine: gpt-5.3-codex-spark' \
-  '- implementer_runner: codex' > "$REPO/.claude/review-loop-config.md"
+  '- implementer_runner: codex' \
+  '- implementer_effort: high' \
+  '- override: reviewer | until 2099-01-01 | test fixture seat' \
+  '- reviewer_engine: claude-opus' \
+  '- reviewer_runner: claude-native' \
+  '- reviewer_effort: high' > "$REPO/.claude/review-loop-config.md"
 git -C "$REPO" add .
 git -C "$REPO" commit -qm "base"
 BASE="$(git -C "$REPO" rev-parse HEAD)"
@@ -509,7 +515,7 @@ for key in \
   assert_contains "$UNIT_OUT" "$key=true" "projection proves $key"
 done
 
-ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}'
+ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}'
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # Exact resolver tuple: implementer_effort defaults to high; endpoint "" → null/@none.
 ENGINE_EVENT="{\"schema_version\":1,\"observed_at\":\"$NOW\",\"runner\":\"codex\",\"model\":\"gpt-5.3-codex-spark\",\"role\":\"implementer\",\"effort\":\"high\",\"endpoint\":null,\"runner_version\":\"v1\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"reset_at\":null,\"evidence\":\"test\"}}}"
@@ -541,7 +547,7 @@ case "${PROJECTION_ACTION:-ok}" in
   *) printf 'ok\n' > src/out.txt ;;
 esac
 git add -A
-git -c user.email=projection@example.invalid -c user.name=Projection \
+git -c user.email=<email> -c user.name=Projection \
   commit -qm projection
 STUB
 chmod +x "$STUB"
@@ -617,5 +623,160 @@ STRICT_FALSE="$(run_strict_case strict-false ok "$CAMPAIGN_FALSE")"; STRICT_FALS
 assert_eq "1" "$STRICT_FALSE_RC" "projected strict unit rejects false verification"
 assert_contains "$STRICT_FALSE" '"status": "acceptance_failed"' \
   "false verification fails strict acceptance"
+
+RESERVE_OUT="$(node - "$REPO_ROOT" "$CAMPAIGN" "$CAMPAIGN_ID" "$ROOT_RUN_ID" "$BASE" <<'NODE'
+'use strict';
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const [root, campaignPath, campaignId, rootRunId, base] = process.argv.slice(2);
+const projection = require(path.join(root, 'src', 'engine', 'campaign-dispatch-projection'));
+const graph = require(path.join(root, 'src', 'engine', 'mission-execution-graph'));
+const bytes = fs.readFileSync(campaignPath);
+const campaign = JSON.parse(bytes);
+const campaignDigest = crypto.createHash('sha256').update(bytes).digest('hex');
+const derive = (contract) => projection.deriveCampaignDispatchUnit({
+  campaignContract: contract,
+  campaignContractSha256: campaignDigest,
+  campaignId,
+  branch: campaign.branch,
+  base,
+  runner: 'fixture',
+  model: 'fixture-model',
+  stage: 'campaign-implementation',
+  rootRunId,
+});
+const absent = derive(campaign);
+console.log(`absent_ok=${absent.budget.wall_seconds === 120}`);
+campaign.final_panel_reserve_seconds = 0;
+console.log(`zero_ok=${derive(campaign).budget.wall_seconds === 120}`);
+campaign.final_panel_reserve_seconds = 900;
+console.log(`nine_ok=${derive(campaign).budget.wall_seconds === 120}`);
+campaign.final_panel_reserve_seconds = 1801;
+let refused = false;
+try { derive(campaign); } catch (_err) { refused = true; }
+console.log(`over_refused=${refused}`);
+campaign.final_panel_reserve_seconds = 0;
+delete campaign.full_suite_reuse;
+console.log(`reuse_default_ok=${derive(JSON.parse(bytes)).budget.wall_seconds === 120}`);
+// cap14400: the campaign contract schema caps max_wall_seconds at 7200; the projection must not admit more.
+const wallCase = (n) => { const c = JSON.parse(bytes); c.max_wall_seconds = n; c.strict_dispatch.budget.max_wall_seconds = n; return c; };
+let wall7200 = false; try { wall7200 = derive(wallCase(7200)).budget.wall_seconds === 7200; } catch (_err) { wall7200 = false; }
+console.log(`wall7200_ok=${wall7200}`);
+let wall7201 = false; try { derive(wallCase(7201)); } catch (_err) { wall7201 = true; }
+console.log(`wall7201_refused=${wall7201}`);
+NODE
+)"
+assert_contains "$RESERVE_OUT" "absent_ok=true" "absent reserve defaults to 0"
+assert_contains "$RESERVE_OUT" "reuse_default_ok=true" "absent full_suite_reuse defaults to true"
+assert_contains "$RESERVE_OUT" "zero_ok=true" "reserve 0 is admitted"
+assert_contains "$RESERVE_OUT" "nine_ok=true" "reserve 900 is admitted"
+assert_contains "$RESERVE_OUT" "over_refused=true" "reserve 1801 is refused"
+# RED at d46a3e5a4: wall7201_refused=false (14400 ceiling admitted 7201 seconds)
+assert_contains "$RESERVE_OUT" "wall7200_ok=true" "cap14400: 7200 wall seconds is admitted"
+assert_contains "$RESERVE_OUT" "wall7201_refused=true" "cap14400: 7201 wall seconds is refused"
+
+# BL-0223 (RED at 801ab74e2: 7 of 7 new asserts failed, redVerificationDetail undefined): a RED campaign_verification must keep the failing command and its output.
+# RED at 801ab74e2: redVerificationDetail was not exported (TypeError) and the engine ledger
+# entry carried no verify_argv / verify_exit_status.
+RED_OUT="$(node - "$REPO_ROOT" <<'NODE'
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const cv = require(path.join(root, 'src', 'engine', 'campaign-verification'));
+const verifyCmd = 'echo boom >&2; exit 3';
+const argv = cv.verificationArgv(verifyCmd);
+const tree = 'a'.repeat(40);
+const request = cv.createVerificationRequest({ treeSha: tree, verifyCmd, env: { PATH: '/usr/bin:/bin' } });
+const fence = { schema_version: 1, artifact_type: 'implementation_campaign_writer_fence',
+  campaign_id: 'c1', status: 'closed', candidate_tree_sha: tree, candidate_commit: 'b'.repeat(40) };
+fence.receipt_digest = cv.canonicalDigest({ ...fence });
+const co = { schema_version: 1, artifact_type: 'implementation_campaign_checkout_attestation',
+  candidate_commit: 'b'.repeat(40), candidate_tree_sha: tree, mode: 'detached',
+  worktree_path_digest: 'c'.repeat(64) };
+co.receipt_digest = cv.canonicalDigest({ ...co });
+const mk = (status, stdout, stderr) => cv.createVerificationReceipt({
+  campaignId: 'c1', request, exitStatus: status,
+  startedAt: '2026-01-01T00:00:00Z', endedAt: '2026-01-01T00:00:01Z',
+  writerFence: fence, checkoutAttestation: co, executedArgv: argv, stdout, stderr });
+const red = mk(3, 'OUT_MARK', 'boom');
+const d = cv.redVerificationDetail({ receipt: red, executedArgv: argv });
+console.log(`argv_kept=${JSON.stringify(d.verify_argv) === JSON.stringify(argv)}`);
+console.log(`exit_kept=${d.verify_exit_status === 3}`);
+console.log(`green_empty=${Object.keys(cv.redVerificationDetail({ receipt: mk(0, '', ''), executedArgv: argv })).length === 0}`);
+console.log(`digest_unchanged=${!('verify_argv' in red) && !('verify_exit_status' in red)}`);
+const eng = fs.readFileSync(path.join(root, 'src', 'engine', 'autopilot-engine.js'), 'utf8');
+console.log(`engine_wired=${/\.\.\.redVerificationDetail\(/.test(eng)}`);
+NODE
+)"
+for k in argv_kept exit_kept green_empty digest_unchanged engine_wired; do
+  assert_contains "$RED_OUT" "$k=true" "BL-0223 red verification detail: $k"
+done
+
+# BL-0223 follow-up (rawlog): a RED verification writes its complete output beside the ledger.
+# RED at 3d09a7d61: 54 passed, 7 failed (file_exists, has_head_beyond_tail, relative_path, size_sha, write_failure_fail_open, truncated_flagged, engine_wired); redVerificationDetail ignored stdout/stderr/rawLogRoot.
+RAWLOG_TMP="$(mktemp -d)"
+RAWLOG_OUT="$(node - "$REPO_ROOT" "$RAWLOG_TMP" <<'NODE'
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const tmp = process.argv[3];
+const cv = require(path.join(root, 'src', 'engine', 'campaign-verification'));
+const verifyCmd = 'echo boom >&2; exit 3';
+const argv = cv.verificationArgv(verifyCmd);
+const tree = 'a'.repeat(40);
+const request = cv.createVerificationRequest({ treeSha: tree, verifyCmd, env: { PATH: '/usr/bin:/bin' } });
+const fence = { schema_version: 1, artifact_type: 'implementation_campaign_writer_fence',
+  campaign_id: 'c1', status: 'closed', candidate_tree_sha: tree, candidate_commit: 'b'.repeat(40) };
+fence.receipt_digest = cv.canonicalDigest({ ...fence });
+const co = { schema_version: 1, artifact_type: 'implementation_campaign_checkout_attestation',
+  candidate_commit: 'b'.repeat(40), candidate_tree_sha: tree, mode: 'detached',
+  worktree_path_digest: 'c'.repeat(64) };
+co.receipt_digest = cv.canonicalDigest({ ...co });
+const mk = (status, stdout, stderr) => cv.createVerificationReceipt({
+  campaignId: 'c1', request, exitStatus: status,
+  startedAt: '2026-01-01T00:00:00Z', endedAt: '2026-01-01T00:00:01Z',
+  writerFence: fence, checkoutAttestation: co, executedArgv: argv, stdout, stderr });
+const bigOut = `HEAD_RAW\n${'x'.repeat(10000)}\nTAIL_RAW`;
+const bigErr = `ERR_HEAD\n${'e'.repeat(6000)}\nERR_TAIL`;
+const red = mk(3, bigOut, bigErr);
+const digestBefore = red.receipt_digest;
+const logRoot = path.join(tmp, 'autopilot', 'campaign-verify-logs', 'c1');
+const d = cv.redVerificationDetail({ receipt: red, executedArgv: argv, stdout: bigOut, stderr: bigErr,
+  rawLogRoot: logRoot, relativeTo: path.join(tmp, 'autopilot') });
+const rl = d.verify_raw_log || {};
+const file = rl.path ? path.join(tmp, 'autopilot', rl.path) : '';
+const text = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+console.log(`file_exists=${Boolean(text)}`);
+console.log(`has_head_beyond_tail=${text.includes('HEAD_RAW') && text.includes('ERR_HEAD') && text.length > 4096}`);
+console.log(`relative_path=${rl.path && !path.isAbsolute(rl.path)}`);
+console.log(`size_sha=${rl.bytes === Buffer.byteLength(text) && rl.sha256 === require('crypto').createHash('sha256').update(text).digest('hex')}`);
+console.log(`ledger_small=${JSON.stringify(d).length < 2000 && !JSON.stringify(d).includes('HEAD_RAW')}`);
+console.log(`digest_unchanged=${red.receipt_digest === digestBefore && !('verify_raw_log' in red)}`);
+const g = cv.redVerificationDetail({ receipt: mk(0, 'ok', ''), executedArgv: argv, stdout: 'ok', stderr: '',
+  rawLogRoot: path.join(tmp, 'green-logs'), relativeTo: tmp });
+console.log(`green_no_file=${Object.keys(g).length === 0 && !fs.existsSync(path.join(tmp, 'green-logs'))}`);
+const blocker = path.join(tmp, 'blocker');
+fs.writeFileSync(blocker, 'file');
+let failOpen = false;
+try {
+  const f = cv.redVerificationDetail({ receipt: red, executedArgv: argv, stdout: bigOut, stderr: bigErr,
+    rawLogRoot: path.join(blocker, 'sub'), relativeTo: tmp });
+  failOpen = typeof f.verify_raw_log_warning === 'string' && !f.verify_raw_log && f.verify_exit_status === 3;
+} catch (_err) { failOpen = false; }
+console.log(`write_failure_fail_open=${failOpen}`);
+const big = cv.redVerificationDetail({ receipt: red, executedArgv: argv, stdout: 'y'.repeat(1024 * 1024 + 50) + 'END', stderr: '',
+  rawLogRoot: path.join(tmp, 'cap'), relativeTo: tmp });
+console.log(`truncated_flagged=${Boolean(big.verify_raw_log) && big.verify_raw_log.truncated === true && big.verify_raw_log.bytes < 1024 * 1024 + 500}`);
+const eng = fs.readFileSync(path.join(root, 'src', 'engine', 'autopilot-engine.js'), 'utf8');
+console.log(`engine_wired=${/rawLogRoot|campaignRawLogLocation/.test(eng)}`);
+NODE
+)"
+rm -rf "$RAWLOG_TMP"
+for k in file_exists has_head_beyond_tail relative_path size_sha ledger_small digest_unchanged green_no_file write_failure_fail_open truncated_flagged engine_wired; do
+  assert_contains "$RAWLOG_OUT" "$k=true" "rawlog: $k"
+done
 
 finalize_test

@@ -14,6 +14,7 @@
 
 'use strict';
 
+require('../scripts/lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -66,10 +67,15 @@ test('decide: l5 + depth-0 + outside repo & worktrees ⇒ allow (scratchpad etc.
 });
 
 test('isAllowlisted: tracking/config/plans paths pass, product paths fail', () => {
-  assert.strictEqual(isAllowlisted('docs/projects/2026-07-14-x/README.md'), true);
+  // This repo (no root given) keeps its work records where the layout registry says (project/ since relayout P1);
+  // a consuming project (any other root) always gets the docs/ convention.
+  assert.strictEqual(isAllowlisted('project/projects/2026-07-14-x/README.md'), true);
+  assert.strictEqual(isAllowlisted('project/plans/2026-07-14-x.md'), true);
+  assert.strictEqual(isAllowlisted('docs/projects/2026-07-14-x/README.md', os.tmpdir()), true);
+  assert.strictEqual(isAllowlisted('docs/plans/2026-07-14-x.md', os.tmpdir()), true);
+  assert.strictEqual(isAllowlisted('docs/projects/2026-07-14-x/README.md'), false);
   assert.strictEqual(isAllowlisted('.claude/settings.json'), true);
   assert.strictEqual(isAllowlisted('.autopilot/state.json'), true);
-  assert.strictEqual(isAllowlisted('docs/plans/2026-07-14-x.md'), true);
   assert.strictEqual(isAllowlisted('src/engine/autopilot-engine.js'), false);
   assert.strictEqual(isAllowlisted('docs/README.md'), false);
   // GPT-OSS finding: a handoff-named file in product territory is NOT allowlisted
@@ -185,6 +191,7 @@ function setupCodexGate() {
       USERPROFILE: home,
       PLUGIN_ROOT: CODEX_PLUGIN_ROOT,
       AUTOPILOT_SESSION_MODE_DIR: markers,
+      AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', // `session-mode.js set` must not start a detached watcher
       AUTOPILOT_SESSION_ID: 'codex-live-session',
       CODEX_THREAD_ID: 'codex-live-session',
     },
@@ -354,6 +361,7 @@ function setup() {
     USERPROFILE: home,
     AUTOPILOT_HOOK_ORCHESTRATOR_EDIT_GATE: '1',
     AUTOPILOT_SESSION_MODE_DIR: markers,
+    AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', // `session-mode.js set` must not start a detached watcher
     AUTOPILOT_ORCH_EDIT_GATE_MODE: 'block',
     CLAUDE_CODE_SESSION_ID: sid,
   };
@@ -410,6 +418,7 @@ test('wrapper: l5 marker + depth-0 + product file + block ⇒ exit 2 deny', () =
   const r = runHook(payload(path.join(repo, 'src', 'a.js')), env);
   assert.strictEqual(r.status, 2);
   assert.match(r.stderr, /dispatch/i);
+  assert.strictEqual(r.stdout, '');
 });
 
 test('wrapper: l5 marker + SUBAGENT payload ⇒ exit 0 (foreman passes)', () => {
@@ -448,6 +457,7 @@ test('wrapper: depth-0 editing inside a dispatch worktree ⇒ exit 2 (WHERE-not-
   setMarker(env, repo, 'l5');
   const r = runHook(payload(path.join(wt, 'src.js')), env);
   assert.strictEqual(r.status, 2);
+  assert.strictEqual(r.stdout, '');
 });
 
 test('wrapper: file outside repo/worktrees (scratch) ⇒ exit 0', () => {
@@ -463,6 +473,10 @@ test('wrapper: warn mode ⇒ exit 0 with stderr warning', () => {
   const r = runHook(payload(path.join(repo, 'src', 'a.js')), { ...env, AUTOPILOT_ORCH_EDIT_GATE_MODE: 'warn' });
   assert.strictEqual(r.status, 0);
   assert.match(r.stderr, /orchestrator/i);
+  const obj = JSON.parse(r.stdout);
+  assert.strictEqual(obj.hookSpecificOutput.hookEventName, 'PreToolUse');
+  assert.strictEqual(obj.hookSpecificOutput.additionalContext, r.stderr.replace(/\n$/, ''));
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(obj.hookSpecificOutput, 'permissionDecision'), false);
 });
 
 test('wrapper: garbage stdin ⇒ fail-open exit 0', () => {
@@ -482,4 +496,28 @@ test('wrapper: Write and NotebookEdit paths are gated too', () => {
   n.tool_name = 'NotebookEdit';
   n.tool_input = { notebook_path: path.join(repo, 'src', 'c.ipynb'), new_source: 'x' };
   assert.strictEqual(runHook(n, env).status, 2);
+});
+
+// D7 (worktree-placement plan): rail worktrees now sit under <repo>/.claude/worktrees/, and '.claude/'
+// is allowlisted. A target with an .autopilot-worktree marker above it is a dispatch worktree, not an
+// allowlisted repo path — depth-0 stays gated there. Without a marker (a native or another session's
+// worktree) it is an ordinary allowlisted .claude/ path, as before this change.
+test('wrapper: l5 + depth-0 + marked rail worktree under .claude/worktrees ⇒ gated as a dispatch worktree', () => {
+  const { repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const wt = path.join(repo, '.claude', 'worktrees', 'hetero-feat-x-abc123');
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree'), '{}');
+  const r = runHook(payload(path.join(wt, 'src', 'a.js')), env);
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /a dispatch worktree/);
+});
+
+test('wrapper: l5 + depth-0 + unmarked worktree under .claude/worktrees ⇒ allowlisted .claude/ path as before', () => {
+  const { repo, env } = setup();
+  setMarker(env, repo, 'l5');
+  const wt = path.join(repo, '.claude', 'worktrees', 'session-x');
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
+  const r = runHook(payload(path.join(wt, 'src', 'a.js')), env);
+  assert.strictEqual(r.status, 0);
 });

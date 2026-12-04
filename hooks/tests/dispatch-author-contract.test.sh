@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 . "$(dirname "$0")/lib.sh"
 enable_legacy_scorecard_test_projection
 
 json_get() { echo "$1" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const o=JSON.parse(d);const p=process.argv[1].split('.');let v=o;for(const k of p){v=v?.[k];}console.log(v===undefined?'':typeof v==='object'?JSON.stringify(v):String(v))}catch(e){console.log('')}})" "$2"; }
 
 run_dispatch() {
-  local out
+  # stdout is dispatch-author's JSON contract; stderr carries advisory notes
+  # (e.g. resolve-review-loop's per-seat qc_panel admission warnings, fa2a0c50)
+  # that are not gated on DISPATCH_QUIET. JSON fields are read from stdout only;
+  # LAST_OUT keeps both streams for text assertions.
+  local out err_file
   local rc
-  out=$("$@" 2>&1)
+  err_file="$(mktemp "$TEST_TMP/run-dispatch-stderr.XXXXXX")"
+  out=$("$@" 2>"$err_file")
   rc=$?
-  LAST_OUT="$out"
+  LAST_STDOUT="$out"
+  LAST_OUT="$out
+$(cat "$err_file")"
   LAST_RC="$rc"
 }
 
@@ -28,29 +36,48 @@ cat > "$PROMPT_FILE" <<EOF
 Prompt body for tests.
 EOF
 
-cat > "$FAKE_JS" <<'EOF'
+cat > "$FAKE_JS" <<EOF
 #!/usr/bin/env node
 const fs = require('fs');
+const {execFileSync} = require('child_process');
 if (process.env.RUN_MARKER_PATH) {
-  try { fs.writeFileSync(process.env.RUN_MARKER_PATH, 'RAN\n'); } catch (e) {}
+  try { fs.writeFileSync(process.env.RUN_MARKER_PATH, 'RAN\\n'); } catch (e) {}
 }
 if (process.env.BREACH_TARGET) {
-  try { fs.appendFileSync(process.env.BREACH_TARGET, 'BREACH\n'); } catch (e) {}
+  try { fs.appendFileSync(process.env.BREACH_TARGET, 'BREACH\\n'); } catch (e) {}
 }
-process.stdout.write('Fake deterministic author output.\n');
+const body = 'Fake deterministic author output.';
+let markers = '';
+try {
+  markers = execFileSync('bash', ['-c',
+    'AUTOPILOT_TEST_LIB_HELPERS_ONLY=1; . "\$1"; shift; print_autopilot_frame_markers "\$@"',
+    'print_autopilot_frame_markers',
+    '$REPO_ROOT/hooks/tests/lib.sh',
+    'AUTOPILOT-AUTHOR',
+    ...process.argv.slice(2),
+  ], {encoding: 'utf8'});
+} catch (e) {
+  markers = '';
+}
+const parts = String(markers || '').trim().split('\\n').filter(Boolean);
+if (parts.length >= 2) {
+  process.stdout.write(parts[0] + '\\n' + body + '\\n' + parts[1] + '\\n');
+} else {
+  process.stdout.write(body + '\\n');
+}
 EOF
 
-IMPL_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}'
+IMPL_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}'
 # Exact resolver tuples: implementer effort defaults to high / endpoint null;
 # VA config pins verification_author_effort=high / endpoint "".
 IMPL_EVENT='{"schema_version":1,"observed_at":"OLD","runner":"codex","model":"gpt-5.3-codex-spark","role":"implementer","effort":"high","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}'
 
-VA_ROW='{"engine":"glm-5.2","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}'
-VA_EVENT='{"schema_version":1,"observed_at":"OLD","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","effort":"high","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}'
+VA_ROW='{"engine":"glm-5.2","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}'
+VA_EVENT='{"schema_version":1,"observed_at":"OLD","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}'
 
 OBSERVED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 IMPL_EVENT='{"schema_version":1,"observed_at":"'"$OBSERVED_AT"'","runner":"codex","model":"gpt-5.3-codex-spark","role":"implementer","effort":"high","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}'
-VA_EVENT='{"schema_version":1,"observed_at":"'"$OBSERVED_AT"'","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","effort":"high","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}'
+VA_EVENT='{"schema_version":1,"observed_at":"'"$OBSERVED_AT"'","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}'
 printf '%s\n' "$IMPL_ROW"  > "$TEST_TMP/impl-row.json"
 printf '%s\n' "$IMPL_EVENT" > "$TEST_TMP/impl-event.json"
 printf '%s\n' "$VA_ROW"    > "$TEST_TMP/va-row.json"
@@ -72,7 +99,7 @@ mkdir -p "$MINI_REPO"
 cd "$MINI_REPO"
 git init -qb main >/dev/null 2>&1
 git config user.name "Test" >/dev/null 2>&1
-git config user.email "test@test.com" >/dev/null 2>&1
+git config user.email "<email>" >/dev/null 2>&1
 echo "dep" > dep.txt
 git add dep.txt >/dev/null 2>&1
 git commit -m "A" >/dev/null 2>&1
@@ -81,12 +108,23 @@ mkdir -p docs/plans .claude
 printf "## Unit spec\nBody line.\n" > docs/plans/spec.md
 cat > .claude/review-loop-config.md <<EOF
 # Review Loop Config
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
 - implementer_runner: codex
+- override: reviewer | until 2099-01-01 | test fixture seat
+- reviewer_engine: claude-opus
+- reviewer_runner: claude-native
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: anthropic-compatible
 - verification_author_effort: high
+- plan_review: off
+- hetero_review: off
+- consult_dispatch: off
+- discuss_dispatch: off
+- implementer_effort: high
+- reviewer_effort: low
 EOF
 git add . >/dev/null 2>&1
 git commit -m "B" >/dev/null 2>&1
@@ -191,14 +229,14 @@ A4_RUN_MARKER="$TEST_TMP/a4_run_marker"
 run_dispatch env DISPATCH_QUIET=1 AUTOPILOT_SESSION_MODE_DIR="$CASE_DIR/A4" RUN_MARKER_PATH="$A4_RUN_MARKER" ENGINE_SCORECARD_DIR="$STORE" ENGINE_CAPABILITY_DIR="$STORE" "$REPO_ROOT/scripts/dispatch-author.sh" --strict-contract --contract-file "$CONTRACT" --repo-root "$MINI_REPO" --prompt-file "$PROMPT_FILE" --bin "$FAKE_JS"
 assert_eq "$LAST_RC" 0 "A4 valid GO should rc=0"
 assert_file_exists "$A4_RUN_MARKER" "A4 runner must execute"
-A4_STATUS=$(json_get "$LAST_OUT" status)
-A4_UNIT=$(json_get "$LAST_OUT" unit_id)
-A4_GO=$(json_get "$LAST_OUT" go)
-A4_CONT=$(json_get "$LAST_OUT" containment)
-A4_CSHA=$(json_get "$LAST_OUT" contract_sha256)
-A4_SSHA=$(json_get "$LAST_OUT" spec_sha256)
-A4_RUNNER=$(json_get "$LAST_OUT" runner)
-A4_MODEL=$(json_get "$LAST_OUT" model)
+A4_STATUS=$(json_get "$LAST_STDOUT" status)
+A4_UNIT=$(json_get "$LAST_STDOUT" unit_id)
+A4_GO=$(json_get "$LAST_STDOUT" go)
+A4_CONT=$(json_get "$LAST_STDOUT" containment)
+A4_CSHA=$(json_get "$LAST_STDOUT" contract_sha256)
+A4_SSHA=$(json_get "$LAST_STDOUT" spec_sha256)
+A4_RUNNER=$(json_get "$LAST_STDOUT" runner)
+A4_MODEL=$(json_get "$LAST_STDOUT" model)
 assert_eq "$A4_STATUS" "authored" "A4 status authored"
 assert_eq "$A4_UNIT" "c4b-fixture-unit" "A4 unit_id matches"
 assert_eq "$A4_GO" "GO" "A4 go matches"
@@ -228,7 +266,7 @@ mkdir -p "$CASE_DIR/A6"
 rm -f "$RUN_MARKER"
 run_dispatch env DISPATCH_QUIET=1 AUTOPILOT_SESSION_MODE_DIR="$CASE_DIR/A6" RUN_MARKER_PATH="$RUN_MARKER" BREACH_TARGET="$BREACH_TARGET" ENGINE_SCORECARD_DIR="$STORE" ENGINE_CAPABILITY_DIR="$STORE" "$REPO_ROOT/scripts/dispatch-author.sh" --strict-contract --contract-file "$CONTRACT" --repo-root "$MINI_REPO" --prompt-file "$PROMPT_FILE" --bin "$FAKE_JS"
 if [ "$LAST_RC" -eq 0 ]; then fail "A6 breach should have nonzero exit"; fi
-A6_STATUS=$(json_get "$LAST_OUT" status)
+A6_STATUS=$(json_get "$LAST_STDOUT" status)
 assert_eq "$A6_STATUS" "containment_breach" "A6 status breach"
 assert_not_contains "$LAST_OUT" "authored" "A6 must not be authored"
 cd "$MINI_REPO" && git checkout -- . >/dev/null 2>&1 && cd "$TEST_TMP"
@@ -237,7 +275,7 @@ mkdir -p "$CASE_DIR/A7"
 rm -f "$RUN_MARKER"
 run_dispatch env DISPATCH_QUIET=1 AUTOPILOT_SESSION_MODE_DIR="$CASE_DIR/A7" ANTHROPIC_COMPATIBLE_BASE_URL=http://127.0.0.1:9 RUN_MARKER_PATH="$RUN_MARKER" ENGINE_SCORECARD_DIR="$STORE" ENGINE_CAPABILITY_DIR="$STORE" "$REPO_ROOT/scripts/dispatch-author.sh" --runner anthropic-compatible --model glm-5.2 --prompt-file "$PROMPT_FILE" --bin "$FAKE_JS" --repo-root "$MINI_REPO"
 assert_eq "$LAST_RC" 0 "A7 legacy should rc=0"
-A7_STATUS=$(json_get "$LAST_OUT" status)
+A7_STATUS=$(json_get "$LAST_STDOUT" status)
 assert_eq "$A7_STATUS" "authored" "A7 legacy status authored"
 assert_not_contains "$LAST_OUT" "unit_id" "A7 no unit_id"
 assert_not_contains "$LAST_OUT" "go" "A7 no go"
@@ -255,10 +293,10 @@ run_dispatch env NODE_OPTIONS="" DISPATCH_QUIET=1 AUTOPILOT_SESSION_MODE_DIR="$C
   --repo-root "$MINI_REPO" --prompt-file "$PROMPT_FILE" --bin "$FAKE_JS"
 assert_eq "$LAST_RC" 0 "A8 provisional VA strict GO should rc=0"
 assert_file_exists "$A8_RUN_MARKER" "A8 provisional VA runner must execute"
-A8_STATUS=$(json_get "$LAST_OUT" status)
-A8_GO=$(json_get "$LAST_OUT" go)
-A8_RUNNER=$(json_get "$LAST_OUT" runner)
-A8_MODEL=$(json_get "$LAST_OUT" model)
+A8_STATUS=$(json_get "$LAST_STDOUT" status)
+A8_GO=$(json_get "$LAST_STDOUT" go)
+A8_RUNNER=$(json_get "$LAST_STDOUT" runner)
+A8_MODEL=$(json_get "$LAST_STDOUT" model)
 assert_eq "$A8_STATUS" "authored" "A8 status authored"
 assert_eq "$A8_GO" "GO" "A8 go matches"
 assert_eq "$A8_RUNNER" "anthropic-compatible" "A8 runner matches"

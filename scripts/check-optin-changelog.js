@@ -2,7 +2,7 @@
 // check-optin-changelog.js — deterministic release-hygiene gate for opt-in hook CHANGELOG naming.
 //
 // Ensures that when the opt-in hook set changes, the current version's CHANGELOG entry
-// (## v<version>) contains `opt-in` and names every changed opt-in stem in a paragraph
+// (## v<version>, or the ## Unreleased section where pre-release changes are written) contains `opt-in` and names every changed opt-in stem in a paragraph
 // that also mentions `opt-in`.
 
 'use strict';
@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const semver = require('./lib/semver');
 
 const REPO = path.resolve(__dirname, '..');
 const FIRST_MANIFEST_VERSION = '2.26.2';
@@ -50,19 +51,9 @@ function normalizeStem(stem) {
   return String(stem).trim().toLowerCase();
 }
 
-function compareSemver(a, b) {
-  const pa = a.split('.').map((n) => Number(n));
-  const pb = b.split('.').map((n) => Number(n));
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] > pb[i]) return 1;
-    if (pa[i] < pb[i]) return -1;
-  }
-  return 0;
-}
-
-function isValidSemver(v) {
-  return /^\d+\.\d+\.\d+$/.test(v);
-}
+// Version parse/order lives in the shared lib (pre-release aware, semver §11).
+const compareSemver = semver.compare;
+const isValidSemver = semver.isValid;
 
 function readText(absPath) {
   return fs.readFileSync(absPath, 'utf8');
@@ -337,7 +328,16 @@ function extractSection(changelogText, version) {
   const escaped = escapeRegex(version);
   // Require whitespace or end-of-line right after the version so `v2.26.3` does
   // NOT match `v2.26.30` (digit) or `v2.26.3-alpha` (prerelease) headings.
-  const heading = new RegExp(`${HEADING_PREFIX}\\s+v${escaped}(?=\\s|$)`);
+  return extractByHeading(changelogText, new RegExp(`${HEADING_PREFIX}\\s+v${escaped}(?=\\s|$)`));
+}
+
+// Pre-release changes are written under `## Unreleased` until the release folds them into a version
+// section, so an opt-in mention there counts as well (the same co-location rules apply).
+function extractUnreleased(changelogText) {
+  return extractByHeading(changelogText, new RegExp(`${HEADING_PREFIX}\\s+unreleased(?=\\s|$)`, 'i'));
+}
+
+function extractByHeading(changelogText, heading) {
   const terminator = new RegExp(`${HEADING_PREFIX}\\s+`);
   const lines = cleanChangelogLines(changelogText.split(/\r?\n/));
 
@@ -493,10 +493,13 @@ function main() {
     return fail(`cannot read CHANGELOG at ${opts.changelog}: ${err.message}`, 1);
   }
 
-  const section = extractSection(changelogText, version);
-  if (section === null) {
+  const versionSection = extractSection(changelogText, version);
+  const unreleasedSection = extractUnreleased(changelogText);
+  if (versionSection === null && unreleasedSection === null) {
     return fail(`no CHANGELOG section for v${version} to verify the opt-in change`, 1);
   }
+  // Either section may carry the mention; blocks never span the two (blank-line join).
+  const section = [versionSection, unreleasedSection].filter((x) => x !== null).join('\n\n');
 
   const sectionText = section.toLowerCase();
   if (!paragraphHasOptIn(sectionText)) {

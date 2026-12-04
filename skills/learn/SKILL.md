@@ -1,13 +1,9 @@
 ---
 name: learn
 description: >
-  Save a hard-won lesson or surprising fix so future sessions benefit. Boundary: learn records
-  facts/gotchas; distill produces reusable multi-step procedures from conversation history. Use
-  when: "save this to knowledge", "record this", "remember for next time", "/learn", "記下來",
-  "存到 knowledge", "記住這個", user shares a gotcha or non-obvious fix, solution took 2+ attempts,
-  environment-specific workaround discovered. Also handles: "knowledge health audit",
-  "check MEMORY.md size", stale knowledge cleanup. Not for: active debugging, writing tests,
-  project status updates, or extracting recurring procedures from history (→ distill).
+  Record a hard-won fact/gotcha to knowledge or audit MEMORY.md health.
+  Use when: "/learn", "記下來", "knowledge health audit".
+  Not for: debugging, writing tests, status updates, recurring procedures (→ distill).
 ---
 
 # learn
@@ -25,6 +21,69 @@ Record reusable knowledge so future sessions avoid the same mistakes.
 | Architecture decision required iteration | `arch` |
 
 ## Flow
+
+0. **Decide the destination** — before writing anything, apply the one question from
+   [`references/knowledge-routing.md`](../../references/knowledge-routing.md) §2:
+   **「把所有 fleet-specific token 刪掉後,這段還能教人嗎?」**
+
+   | Answer | Destination | Write contract |
+   |---|---|---|
+   | **No** — the identifiers were the content | the resolved `memory_dir` | Default sink. Write directly; done. |
+   | **Yes** — a publishable fact or gotcha | the resolved `knowledge_dir` | **Promotion** (below) **only when `knowledge_gitignored` is true**; otherwise the ordinary commit path and `-f` is wrong. |
+   | **Yes**, and it binds future sessions rather than being looked up | the resolved `discipline_target` | Normal review path — see the Categories table. |
+
+   Resolve those three for **this** project before writing anything — the defaults below are
+   autopilot's own and a consuming project's differ:
+
+   ```bash
+   <plugin>/scripts/resolve-knowledge-routing.sh --target "$(git rev-parse --show-toplevel)"
+   ```
+
+   `.claude/knowledge/` is **deliberately gitignored** (the `.claude/knowledge/` entry in
+   `.gitignore` — the `.claude` dir is local state, fail-closed so scratch never leaks into this
+   public repo). A write there is therefore not a save. Completing it means finishing the promotion
+   contract in **three steps, with a mandatory stop between step 2 and step 3** — not one motion.
+   `git diff` only displays; it does not ask, block, or wait, and `learn` is routinely invoked from
+   the low-context `handoff` step 3.5 path, which is exactly the path most likely to run everything
+   in one shot with no human decision point.
+
+   **Step 1 — write, mechanically pre-filter, and show the diff:**
+
+   ```bash
+   git add -f .claude/knowledge/<file>.md .claude/knowledge/INDEX.md
+   # Layer 1 — mechanical pre-filter for structured shapes. exit 1 means "classify
+   # these", not "abort" — do not skip the human gate below because of it.
+   node scripts/identifier-scan.js .claude/knowledge/<file>.md
+   git diff --cached .claude/knowledge/
+   ```
+
+   **Step 2 — the human disclosure gate (mandatory, blocking):** ask via `AskUserQuestion` — approve
+   / edit / cancel — showing the diff above. **STOP on anything but approve.** This is the Layer 2
+   gate: the scanner in step 1 catches structured shapes so the person reviewing can spend their
+   attention on the unstructured class it cannot see at all (bare hostnames, client names, pane
+   addresses, endpoint aliases — routing doc §5). Match the gating style of
+   `skills/distill/SKILL.md` Step 3, which names `AskUserQuestion` and gates per-candidate the same
+   way.
+
+   **Step 3 — only after explicit approval, in a separate tool call:**
+
+   ```bash
+   git commit -m "docs(knowledge): <one-line summary>" -- .claude/knowledge/
+   ```
+
+   The trailing pathspec is required: `learn` is often invoked mid-task with unrelated files already
+   staged, and an unscoped commit would sweep them in under a `docs(knowledge):` message — leaving
+   the user having approved a strict subset of what actually landed.
+
+   > **不 commit 就等於沒寫.** An uncommitted file there is invisible to `git status` (ignored), to
+   > every other clone, and to CI — one `git clean -xdf` or worktree teardown from gone. Precedent:
+   > the ⚠️ row for `claude-code-plugin-dogfood-lessons.md` in `.claude/knowledge/INDEX.md` records it
+   > (2026-05-14) as 從未 commit 進本 repo, found missing by a doc-sync sweep 2026-07-16 and never
+   > recovered. It was written; it was indexed; it is gone.
+
+   The `git diff --cached` in step 1 only displays. The **`AskUserQuestion` blocking step in step 2 is
+   the human disclosure gate**, not ceremony: `scripts/identifier-scan.js` sees structured tokens only
+   and is blind to bare hostnames, client names, pane addresses and endpoint aliases (routing doc §5).
 
 1. **Dedup check** — search existing knowledge before writing:
    ```bash
@@ -64,6 +123,10 @@ Record reusable knowledge so future sessions avoid the same mistakes.
 | `arch` | `architecture.md` | Design decisions, pitfalls |
 | `env` | `environment.md` | Paths, Docker, config |
 | `api` | (in relevant file) | API misuse patterns |
+| `discipline` | `references/` (typically the `evidence-discipline.md` family) | Repo-level rule binding **other** skills — not a fact to look up but a rule to follow. Normal review path, never `git add -f`. |
+
+Destination for every category above is decided by step 0, not by this table: a `debug` lesson that
+only makes sense on one machine still goes to `memory/`.
 
 ## Invocation
 
@@ -77,11 +140,13 @@ Examples:
 /learn env Script path wrong — use relative path from project root
 ```
 
+**From a ladder climb** (unknown-escalation ladder, plan `project/plans/_archive/2026/09/2026-09-07-unknown-escalation-ladder.md` P5): when the `finish` node finds a `learn_required` entry in `node scripts/probe-unknown.js report --ledger <ledger>`, the entry is pre-filled from that row — `terms` become the knowledge entry's title keywords (verbatim, so the next `probe-unknown.js classify --terms …` lookup hits), `unknown_type` picks the category (`how` → the approach and its source; `why` → the root cause and the refuted hypotheses from the ledger; `whether` → the decision and the consensus map), and the row's `dispatch_run_id` / rung is cited as provenance. One climb = one entry; the same terms climbing again in a later session is the KR4 repeat signal that says the entry was not findable.
+
 ---
 
-## Session Learning Summary (L-size)
+## Session Learning Summary (L/XL)
 
-At the end of L-size tasks, produce a structured summary before the dev-flow session-end phase:
+At the end of L/XL tasks, produce a structured summary before the dev-flow session-end phase:
 
 ```markdown
 ### Errors Encountered
@@ -99,7 +164,7 @@ At the end of L-size tasks, produce a structured summary before the dev-flow ses
 - [ ] Refresh MEMORY.md (if applicable)
 ```
 
-For S-size tasks: skip the full summary. Instead ask: "Did I retry any operation 2+ times?" If yes, record via standard flow above.
+For XS/S tasks: skip the full summary. Instead ask: "Did I retry any operation 2+ times?" If yes, record via standard flow above.
 
 ## Knowledge Health Audit
 

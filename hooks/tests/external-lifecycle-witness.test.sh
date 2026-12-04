@@ -1,12 +1,32 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
 
+# A session can leave XDG_RUNTIME_DIR unset while the per-user runtime dir
+# still exists. /tmp is not a substitute: mode 1777 makes every journal
+# ancestor unsafe and the daemon refuses. Use the per-user dir when it is a
+# real directory. Shown red with the variable unset and no fallback: the node
+# program exits 1 and every receipt assert fails.
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  _elw_run="/run/user/$(id -u)"
+  if [ -d "$_elw_run" ] && [ ! -L "$_elw_run" ]; then
+    export XDG_RUNTIME_DIR="$_elw_run"
+  else
+    echo "SKIP [$TEST_NAME] XDG_RUNTIME_DIR is unset and the per-user runtime directory is not a real directory. The witness refuses a /tmp fallback (mode 1777). Host environment."
+    finalize_test
+  fi
+fi
+case "$XDG_RUNTIME_DIR" in
+  /tmp|/tmp/*)
+    fail "XDG_RUNTIME_DIR must not be under /tmp"
+    ;;
+esac
+assert_neq "$XDG_RUNTIME_DIR" /tmp "XDG_RUNTIME_DIR is not /tmp"
+
 OUT="$(node - "$REPO_ROOT" <<'NODE'
 const childProcess = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
-const os = require('os');
 const path = require('path');
 
 const root = process.argv[2];
@@ -18,10 +38,60 @@ const {
 } = require(path.join(root, 'src', 'engine'));
 const { canonicalJson, sha256 } = require(path.join(root, 'src', 'engine', 'owner-kernel', 'canonical'));
 
-// Keep the Unix-domain socket path well below Linux's 108-byte limit even when
-// a test runner supplies an unusually long TMPDIR.
-const runtime = fs.mkdtempSync(path.join(os.homedir(), '.aew-'));
+// RED at c9c3fd66e: 0 passed 53 failed, first error daemon_exited_1_EXTERNAL_WITNESS_FILESYSTEM_UNSAFE under a /tmp HOME.
+// The runtime base is not os.homedir(): when HOME is under /tmp, every journal
+// ancestor walk hits mode 1777 /tmp and the daemon refuses (no sticky-bit
+// exemption). Use only a new subdirectory of XDG_RUNTIME_DIR. Never touch any
+// other entry there, and never fall back to /tmp.
+function ancestorUnsafeReason(directoryPath) {
+  const rootPath = path.parse(directoryPath).root;
+  let current = path.resolve(directoryPath);
+  for (;;) {
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch (error) {
+      return `cannot stat ${current}: ${error.message}`;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return `${current} is not a real directory`;
+    }
+    if ((stat.mode & 0o022) !== 0) {
+      return `${current} is group/world writable (mode ${(stat.mode & 0o777).toString(8)})`;
+    }
+    if (current === rootPath) return null;
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+const xdgRuntime = process.env.XDG_RUNTIME_DIR;
+if (!xdgRuntime) {
+  process.stderr.write('XDG_RUNTIME_DIR is unset; refusing to fall back to /tmp or HOME\n');
+  process.exit(1);
+}
+if (!fs.existsSync(xdgRuntime)) {
+  process.stderr.write(`XDG_RUNTIME_DIR does not exist: ${xdgRuntime}\n`);
+  process.exit(1);
+}
+const xdgUnsafe = ancestorUnsafeReason(xdgRuntime);
+if (xdgUnsafe) {
+  process.stderr.write(`XDG_RUNTIME_DIR is unsafe: ${xdgUnsafe}\n`);
+  process.exit(1);
+}
+// Short prefix keeps the Unix socket path under Linux's 108-byte sun_path cap.
+const runtime = fs.mkdtempSync(path.join(xdgRuntime, 'elw-test.'));
 fs.chmodSync(runtime, 0o700);
+let runtimeRemoved = false;
+function removeRuntime() {
+  if (runtimeRemoved) return;
+  runtimeRemoved = true;
+  fs.rmSync(runtime, { recursive: true, force: true });
+}
+process.on('exit', removeRuntime);
+process.on('SIGINT', () => { removeRuntime(); process.exit(130); });
+process.on('SIGTERM', () => { removeRuntime(); process.exit(143); });
 const daemonModule = path.join(root, 'src', 'engine', 'external-lifecycle-witness.js');
 const CLIENT_KEY = 'b'.repeat(64);
 const ATTESTATION_HASH = 'c'.repeat(64);
@@ -108,6 +178,67 @@ function killProcess(child) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Bounded-shutdown probe with a LOAD-RELATIVE ceiling.
+//
+// The two `*_stop_bounded` assertions used to read
+//     stopped && Date.now() - startedAt < 500
+// where `stopped` came from `Promise.race([stop(), sleep(500) => false])`. The
+// literal 500 ms is an ABSOLUTE wall-clock bound on a machine whose event loop
+// this suite does not own: under `--parallel 8` (and worse, a loaded host) the
+// shutdown can win its race and still measure >500 ms of wall time, because the
+// loop was starved between the resolution and the timestamp. That made
+// `lease_epipe_stop_bounded` an intermittent red — disclosed in full at v2.34.33
+// pre-merge R2 (clean branch: FAIL/FAIL/PASS; solo PASS x4; develop baseline
+// PASS; both sides' test files byte-identical => pre-existing load-sensitive
+// flake, not a regression) and filed in docs/BACKLOG.md. Reproduced here before
+// the change with 64 background CPU burners: 3 of 5 suite runs RED, every red on
+// exactly this assertion.
+//
+// The assertion is NOT deleted — bounded shutdown is a real guarantee and a hang
+// must still fail. It is re-expressed against a baseline measured on the SAME
+// starved event loop: a nominal `sleep(boundMs)` armed at the same instant as
+// the shutdown. `stop()` beating that concurrent timer is exactly the property
+// "shutdown is bounded, it does not wait out the request timeout", and it stays
+// true no matter how far the whole loop slips. If `stop()` hangs, the timer wins
+// and `stopped` is false, so the guard still fires.
+//
+// Returns the measurements too, so a failure reports numbers rather than a bare
+// `false`.
+async function measureBoundedStop(stopFn, boundMs) {
+  const startedAt = Date.now();
+  let baselineMs = null;
+  const baseline = sleep(boundMs).then(() => {
+    baselineMs = Date.now() - startedAt;
+    return false;
+  });
+  const stopped = await Promise.race([stopFn().then(() => true), baseline]);
+  const elapsedMs = Date.now() - startedAt;
+  // Always settle the baseline timer so `baselineMs` is a real measurement of
+  // this run's timer slip, never null.
+  await baseline;
+  return {
+    stopped,
+    elapsedMs,
+    baselineMs,
+    // `stopped` IS the ceiling: it is true only when the shutdown settled the
+    // race BEFORE the concurrent nominal-`boundMs` timer callback ran.
+    //
+    // The first cut of this helper also wrote `&& elapsedMs <= baselineMs`. That
+    // conjunct is DEAD, and a clause that can never fail is decoration, not a
+    // guard: `elapsedMs` is sampled in the microtask that resumes this function
+    // right after the race settles, and microtasks drain before any timer
+    // callback — so whenever `stopped` is true, `baselineMs` is necessarily
+    // sampled later and the comparison holds by construction. (Confirmed by the
+    // first-pass reviewer probing this helper directly across fast / hung /
+    // 2 s-starved / 499 ms-near-race scenarios: every `stopped:true` case was
+    // also `bounded:true`; the only `bounded:false` case was the hung one, where
+    // `stopped` was already false.) The measurements stay in the return value —
+    // they are reported on every run — but the verdict rests on the one
+    // comparison that can actually fail.
+    bounded: stopped,
+  };
 }
 
 async function startDaemonEventually(config, label) {
@@ -358,23 +489,38 @@ async function exerciseConnectionBoundaries() {
     await stopDaemon.start();
     stopSocket = await connectRaw(stopConfig.socketPath);
     stopSocket.on('error', () => {});
+    // The slow peer must actually be gone, not merely stop() resolved.
+    const peerClosed = new Promise((resolve) => stopSocket.once('close', () => resolve(true)));
     const stopChatter = setInterval(() => {
       if (!stopSocket.destroyed && stopSocket.writable) stopSocket.write('x');
     }, 15);
-    const stopStartedAt = Date.now();
-    const firstStop = stopDaemon.stop();
-    const secondStop = stopDaemon.stop();
-    const stopCompleted = await Promise.race([
-      Promise.all([firstStop, secondStop]).then(() => true),
-      sleep(500).then(() => false),
-    ]);
+    // Same load-relative ceiling as lease_epipe_stop_bounded below — the two
+    // assertions are the identical construct and would flake identically.
+    let firstStop = null;
+    let secondStop = null;
+    const stopProbe = await measureBoundedStop(() => {
+      firstStop = stopDaemon.stop();
+      secondStop = stopDaemon.stop();
+      return Promise.all([firstStop, secondStop]);
+    }, 500);
     clearInterval(stopChatter);
+    // (the client socket is destroyed only AFTER we observe whether the daemon closed it)
+    // Never an unbounded await: a hung stop must print stop_bounded=false, not
+    // stall the whole suite.
+    const settle = await Promise.race([
+      Promise.allSettled([firstStop, secondStop]),
+      sleep(5_000).then(() => null),
+    ]);
+    const bothFulfilled = Array.isArray(settle) && settle.every((r) => r.status === 'fulfilled');
+    const peerGone = await Promise.race([peerClosed, sleep(1_000).then(() => false)]);
     if (!stopSocket.destroyed) stopSocket.destroy();
-    if (!stopCompleted) await Promise.all([firstStop, secondStop]);
     return {
       absolute_deadline_bounded: deadlineBounded,
-      stop_bounded: stopCompleted && Date.now() - stopStartedAt < 500,
-      concurrent_stop_resolved: stopCompleted,
+      // bounded AND the slow peer was really destroyed (was: the same boolean as below).
+      stop_bounded: stopProbe.bounded && peerGone === true,
+      stop_bound_measurement: `${stopProbe.elapsedMs}/${stopProbe.baselineMs}`,
+      // both concurrent callers settled successfully (shared shutdown), a different fact from boundedness.
+      concurrent_stop_resolved: bothFulfilled,
     };
   } finally {
     if (deadlineSocket && !deadlineSocket.destroyed) deadlineSocket.destroy();
@@ -422,11 +568,7 @@ async function exerciseLeaseAndReuse() {
         epipeLease.child.stdin.emit('error', error);
       });
     };
-    const epipeStartedAt = Date.now();
-    const epipeStopped = await Promise.race([
-      epipeDaemon.stop().then(() => true),
-      sleep(500).then(() => false),
-    ]);
+    const epipeProbe = await measureBoundedStop(() => epipeDaemon.stop(), 500);
     epipeLease.child.stdin.end = originalEnd;
 
     const reusable = new ExternalLifecycleWitnessDaemon({
@@ -443,7 +585,8 @@ async function exerciseLeaseAndReuse() {
     await reusable.stop();
     return {
       unexpected_lease_fail_stop: unhealthy && rejected,
-      lease_epipe_stop_bounded: epipeStopped && Date.now() - epipeStartedAt < 500,
+      lease_epipe_stop_bounded: epipeProbe.bounded,
+      lease_epipe_bound_measurement: `${epipeProbe.elapsedMs}/${epipeProbe.baselineMs}`,
       same_instance_restart: true,
     };
   } finally {
@@ -873,6 +1016,12 @@ assert_contains "$OUT" "stop_bounded=true" "daemon stop destroys an active slow 
 assert_contains "$OUT" "concurrent_stop_resolved=true" "concurrent stop callers share one bounded shutdown"
 assert_contains "$OUT" "unexpected_lease_fail_stop=true" "unexpected flock holder exit fail-stops requests"
 assert_contains "$OUT" "lease_epipe_stop_bounded=true" "lease pipe EPIPE falls back to a bounded shutdown"
+# Both bounded-shutdown ceilings are load-relative (see measureBoundedStop):
+# `<shutdown elapsed>/<concurrent 500 ms timer's actual elapsed>`. Echoed on
+# every run, green or red, so a future red carries its own numbers instead of a
+# bare "not found in output".
+printf '%s\n' "$OUT" | grep -E '^(stop|lease_epipe)_bound_measurement=' \
+  | sed 's/^/  bound measurement (elapsed\/baseline ms): /'
 assert_contains "$OUT" "same_instance_restart=true" "same daemon instance can stop and replay on restart"
 assert_contains "$OUT" "unavailable_rejected=true" "missing private socket is rejected before request delivery"
 assert_contains "$OUT" "unavailable_fd_bounded=true" "unavailable direct requests do not leak directory descriptors"

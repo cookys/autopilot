@@ -46,7 +46,8 @@ run_probe() {
     printf '%s\n' "$PROBE_OUT"
     printf 'rc=%s\n' "$PROBE_RC"
   else
-    PROBE_OUT=$( ENGINE_CAPABILITY_DIR="$store" SLASH_PROBE_MODEL="$MODEL" SLASH_PROBE_CLAUDE_BIN="$bin" AUTOPILOT_DISPATCH_MANIFEST=0 SPAWN_MARKER="$marker" bash "$REPO_ROOT/scripts/preflight-release.sh" --only-slash-probe 2>&1 )
+    # The probe is opt-in (BL-0316): --with-slash-probe is what makes these runs real.
+    PROBE_OUT=$( ENGINE_CAPABILITY_DIR="$store" SLASH_PROBE_MODEL="$MODEL" SLASH_PROBE_CLAUDE_BIN="$bin" AUTOPILOT_DISPATCH_MANIFEST=0 SPAWN_MARKER="$marker" bash "$REPO_ROOT/scripts/preflight-release.sh" --only-slash-probe --with-slash-probe 2>&1 )
     PROBE_RC=$?
     printf '%s\n' "$PROBE_OUT"
     printf 'rc=%s\n' "$PROBE_RC"
@@ -99,7 +100,7 @@ assert_eq_zero() {
 
 assert_ne_zero "P2 exhausted refusal" "$RC_EXH"
 assert_contains "$OUT_EXH" "probe-model-x" "P2 output names model"
-if ! echo "$OUT_EXH" | grep -qiE "unavailable|exhausted"; then
+if ! grep -qiE "unavailable|exhausted" < <(echo "$OUT_EXH"); then
   fail "P2 output missing unavailable/exhausted: $OUT_EXH"
 fi
 assert_file_absent "$MARKER_EXH" "P2 no spawn marker"
@@ -108,7 +109,7 @@ assert_not_contains "$OUT_EXH" "fallback" "P4 no fallback keyword"
 
 assert_file_exists "$MARKER_AVAIL" "P3 spawn marker exists"
 
-if ! echo "$OUT_SKIP" | grep -qiE "SKIPPED|SKIP"; then
+if ! grep -qiE "SKIPPED|SKIP" < <(echo "$OUT_SKIP"); then
   fail "P1 output missing SKIP/SKIPPED: $OUT_SKIP"
 fi
 assert_file_absent "$MARKER_SKIP" "P1 no spawn marker"
@@ -119,6 +120,10 @@ PREFLIGHT_SCRIPT="$REPO_ROOT/scripts/preflight-release.sh"
 eval "$(sed -n '/^changelog_version_section()/,/^}$/p' "$PREFLIGHT_SCRIPT")"
 eval "$(sed -n '/^current_changelog_has_justification()/,/^}$/p' "$PREFLIGHT_SCRIPT")"
 eval "$(sed -n '/^check_north_star()/,/^}$/p' "$PREFLIGHT_SCRIPT")"
+# check_north_star tail-calls this (added by 435cdc27, v2.34.18). Extracting the REAL
+# function rather than stubbing it keeps the coupling visible — stubbing is what would
+# have let this break silently in the first place.
+eval "$(sed -n '/^check_per_skill_ratchet()/,/^}$/p' "$PREFLIGHT_SCRIPT")"
 
 NORTH_STAR_FIXTURE="$TEST_TMP/north-star"
 mkdir -p "$NORTH_STAR_FIXTURE"

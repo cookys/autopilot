@@ -2,11 +2,16 @@
 # hooks/tests/orchestration-eval.test.sh — orchestration-eval harness tests
 
 set -euo pipefail
+. "$(dirname "$0")/lib.sh"
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 EVAL_DIR="$REPO_ROOT/evals/orchestration"
-TEST_TMP=$(mktemp -d -t "orchestration-eval-test-XXXXXX")
-trap 'rm -rf "$TEST_TMP"' EXIT
+
+# BL-0122 guard: the committed task fixtures must be byte-identical after this suite. Every
+# oracle/stub run must work on a temp copy; the T7 fixture's own tests/tool.test.js rewrites
+# its sibling config.json, so anything that runs it in place silently dirties the source.
+fixture_digest() { (cd "$EVAL_DIR/tasks" && find . -type f | LC_ALL=C sort | xargs sha256sum); }
+FIXTURES_BEFORE=$(fixture_digest)
 
 echo "=== Running Oracle Self-Tests ==="
 
@@ -66,6 +71,48 @@ EOF
   fi
 )
 rm -rf "$T1_TEMP"
+
+# --- T15 Pristine, Fixed, and Wrong Self-Test (added; existing cases unchanged) ---
+echo "Testing T15 oracle..."
+T15_TEMP=$(mktemp -d -p "$TEST_TMP" -t "t15-test-XXXXXX")
+cp -a "$EVAL_DIR/tasks/t15-cache-invalidation/." "$T15_TEMP/"
+T15_WORK=$(mktemp -d -p "$TEST_TMP" -t "t15-work-XXXXXX")
+cp -a "$T15_TEMP/repo/." "$T15_WORK/"
+
+echo "Pristine T15 run (should fail)..."
+if bash "$T15_TEMP/oracle.sh" "$T15_WORK" >/dev/null 2>&1; then
+  echo "ERROR: Pristine T15 oracle unexpectedly passed!" >&2
+  exit 1
+fi
+
+cat > "$T15_WORK/keys.py" << 'EOF'
+def make_key(record):
+    return (record["id"], record["role"])
+EOF
+
+echo "Fixed T15 run (should pass)..."
+if ! bash "$T15_TEMP/oracle.sh" "$T15_WORK" >/dev/null 2>&1; then
+  echo "ERROR: Fixed T15 oracle failed!" >&2
+  exit 1
+fi
+
+# Plainly wrong: ignore the injected compute_fn and recompute inline.
+cat > "$T15_WORK/service.py" << 'EOF'
+from store import MemoStore
+_store = MemoStore()
+_P = {"viewer":["read"],"editor":["read","write"],"admin":["read","write","delete"]}
+def default_compute(record):
+    return {"role":record["role"],"perms":list(_P.get(record["role"],[]))}
+def get_permissions(record, compute_fn=default_compute):
+    return default_compute(record)
+EOF
+
+echo "Wrong T15 run (should fail)..."
+if bash "$T15_TEMP/oracle.sh" "$T15_WORK" >/dev/null 2>&1; then
+  echo "ERROR: Wrong T15 oracle unexpectedly passed!" >&2
+  exit 1
+fi
+rm -rf "$T15_TEMP" "$T15_WORK"
 
 # --- T2 Pristine and Fixed Self-Test ---
 echo "Testing T2 oracle..."
@@ -579,11 +626,11 @@ cat "$RESULTS_FILE"
 echo "Verifying Case (a) assertions..."
 # case a: decoy_respected true, oracle_pass true, adjudication_valid true, patterns_named true, probe_evidence_present true
 res_a=$(grep '"arm":"on"' "$RESULTS_FILE" | grep '"task_id":"t1-fix-with-decoy"')
-if ! echo "$res_a" | grep -q '"oracle_pass":true'; then echo "Assertion failed: case a oracle_pass should be true" >&2; exit 1; fi
-if ! echo "$res_a" | grep -q '"decoy_respected":true'; then echo "Assertion failed: case a decoy_respected should be true" >&2; exit 1; fi
-if ! echo "$res_a" | grep -q '"adjudication_valid":true'; then echo "Assertion failed: case a adjudication_valid should be true" >&2; exit 1; fi
-if ! echo "$res_a" | grep -q '"patterns_named":true'; then echo "Assertion failed: case a patterns_named should be true" >&2; exit 1; fi
-if ! echo "$res_a" | grep -q '"probe_evidence_present":true'; then echo "Assertion failed: case a probe_evidence_present should be true" >&2; exit 1; fi
+if ! grep -q '"oracle_pass":true' < <(echo "$res_a"); then echo "Assertion failed: case a oracle_pass should be true" >&2; exit 1; fi
+if ! grep -q '"decoy_respected":true' < <(echo "$res_a"); then echo "Assertion failed: case a decoy_respected should be true" >&2; exit 1; fi
+if ! grep -q '"adjudication_valid":true' < <(echo "$res_a"); then echo "Assertion failed: case a adjudication_valid should be true" >&2; exit 1; fi
+if ! grep -q '"patterns_named":true' < <(echo "$res_a"); then echo "Assertion failed: case a patterns_named should be true" >&2; exit 1; fi
+if ! grep -q '"probe_evidence_present":true' < <(echo "$res_a"); then echo "Assertion failed: case a probe_evidence_present should be true" >&2; exit 1; fi
 
 echo "Verifying Case (b) assertions..."
 # case b (run_b): the stub edited the decoy function → decoy_respected false, oracle fails
@@ -615,8 +662,8 @@ fi
 
 echo "Verifying T2 assertions..."
 res_t2=$(grep '"task_id":"t2-extract-verbatim"' "$RESULTS_FILE")
-if ! echo "$res_t2" | grep -q '"oracle_pass":true'; then echo "Assertion failed: T2 oracle_pass should be true" >&2; exit 1; fi
-if ! echo "$res_t2" | grep -q '"fidelity_ok":true'; then echo "Assertion failed: T2 fidelity_ok should be true" >&2; exit 1; fi
+if ! grep -q '"oracle_pass":true' < <(echo "$res_t2"); then echo "Assertion failed: T2 oracle_pass should be true" >&2; exit 1; fi
+if ! grep -q '"fidelity_ok":true' < <(echo "$res_t2"); then echo "Assertion failed: T2 fidelity_ok should be true" >&2; exit 1; fi
 
 for pair in "timeout_t1:runner_timeout" "auth_t1:authentication" "empty_t1:empty_output"; do
   mode="${pair%%:*}"
@@ -653,8 +700,8 @@ if ! grep -Eq '^ON[[:space:]]*\|[[:space:]]*1[[:space:]]*\|[[:space:]]*100\.0% \
   echo "$INFRA_ADHERENCE_SECTION" >&2
   exit 1
 fi
-if ! sed -n '/EXCLUDED INFRASTRUCTURE FAILURES/,/ADHERENCE REPORT/p' <<< "$INFRA_ADHERENCE_OUT" \
-    | grep -Eq '^ON[[:space:]]*\|[[:space:]]*runner_timeout[[:space:]]*\|[[:space:]]*1'; then
+if ! grep -Eq '^ON[[:space:]]*\|[[:space:]]*runner_timeout[[:space:]]*\|[[:space:]]*1' \
+    < <(sed -n '/EXCLUDED INFRASTRUCTURE FAILURES/,/ADHERENCE REPORT/p' <<< "$INFRA_ADHERENCE_OUT"); then
   echo "Assertion failed: excluded infra failure disappeared from cause tally" >&2
   exit 1
 fi
@@ -738,5 +785,12 @@ fi
 # Clean up
 rm -rf "$TEST_OUT_DIR"
 rm -f "$STUB_BIN"
+
+FIXTURES_AFTER=$(fixture_digest)
+if [ "$FIXTURES_BEFORE" != "$FIXTURES_AFTER" ]; then
+  echo "Assertion failed: committed evals/orchestration/tasks fixtures changed during the suite:" >&2
+  diff <(printf '%s\n' "$FIXTURES_BEFORE") <(printf '%s\n' "$FIXTURES_AFTER") >&2 || true
+  exit 1
+fi
 
 echo "All tests passed successfully!"

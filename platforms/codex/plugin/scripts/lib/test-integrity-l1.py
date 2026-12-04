@@ -47,9 +47,11 @@ def run_command(cmd, repo_dir, check=True, env=None, cwd=None, timeout=None):
         cwd=cwd or repo_dir,
         env=env,
         capture_output=True,
-        text=True,
         timeout=timeout,
     )
+    # Decode by hand: text=True would translate CR into LF and hide control characters.
+    res.stdout = (res.stdout or b"").decode("utf-8", "surrogateescape")
+    res.stderr = (res.stderr or b"").decode("utf-8", "surrogateescape")
     if check and res.returncode != 0:
         raise RuntimeError(f"{cmd[0]} failed for {' '.join(cmd[1:])}: {res.stderr or res.stdout}")
     return res
@@ -116,9 +118,16 @@ def parse_config(content):
         line = raw_line.strip()
         if not line:
             continue
-        if line.startswith("#"):
-            continue
-
+        # `##` MUST be tested before the generic `#` comment skip. It used to be
+        # tested after, which made this entire branch unreachable: every section
+        # heading was swallowed as a comment, `section` never left None, and so
+        # `test_paths` / `surface_paths` could not be configured by ANY project.
+        # A project that tried was not ignored quietly — every `- <glob>` line
+        # tripped `malformed_config`, which forces mode=block and ok=false — so
+        # the practical effect was that declaring test_paths hard-failed while
+        # the built-in defaults silently stood in. autopilot had no config at
+        # all, which is why ITS failure was the silent one
+        # (`test_paths_matched: 0`, `ok: true`).
         if line.startswith("##"):
             heading = line[2:].strip().lower()
             if "mode" in heading:
@@ -129,6 +138,9 @@ def parse_config(content):
                 section = "surface_paths"
             else:
                 section = None
+            continue
+
+        if line.startswith("#"):
             continue
 
         mode_match = re.match(r"^mode\s*:\s*(\w+)\s*$", line, re.IGNORECASE)
@@ -186,11 +198,10 @@ def read_blob(path, ref, repo_dir):
         ["git", "show", f"{ref}:{path}"],
         cwd=repo_dir,
         capture_output=True,
-        text=True,
     )
     if res.returncode != 0:
         return None
-    return res.stdout
+    return res.stdout.decode("utf-8", "surrogateescape")
 
 
 def decode_git_token(token):
@@ -203,9 +214,190 @@ def decode_git_token(token):
     return token
 
 
+def shell_code_view(line):
+    """Project one shell line onto its CODE, dropping comments and string data.
+
+    Regexes over raw shell source have now produced three separate one-token
+    evasions of the skip detector, so this is a scanner with an explicit model
+    instead of another pattern. It enumerates two grammar axes (the full
+    enumeration, including what is deliberately excluded and what remains
+    uncovered, lives in the project README):
+
+    `#` starts a comment ONLY at a word boundary, unquoted and unescaped, so
+    every non-comment hash survives: `${#arr[@]}` and `$#` (a `#` whose
+    predecessor is not a blank or a command delimiter), `a#b` (mid-word),
+    an escaped hash, and any `#` inside '...' or "..." -- including `$'...'`
+    and `$"..."`, whose quote character opens the span.
+
+    Quoted spans collapse to a single `Q` placeholder. That is what separates
+    DATA from CODE: a suite that WRITES `skip "x"` into a fixture (this repo's
+    own check-test-integrity.test.sh does exactly that) is no longer confused
+    with a suite that skips. It also means a skip smuggled through `eval "skip"`
+    or a heredoc body is invisible -- named, accepted limitations, not oversights.
+    """
+    out = []
+    i = 0
+    n = len(line)
+    # Start-of-line counts as a word boundary, so a leading `#` is a comment.
+    prev_is_boundary = True
+    while i < n:
+        c = line[i]
+        if c == "\\" and i + 1 < n:
+            out.append("X")
+            i += 2
+            prev_is_boundary = False
+            continue
+        if c == "'":
+            j = line.find("'", i + 1)
+            out.append("Q")
+            i = n if j == -1 else j + 1
+            prev_is_boundary = False
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if line[j] == "\\":
+                    j += 2
+                    continue
+                if line[j] == '"':
+                    break
+                j += 1
+            out.append("Q")
+            i = j + 1 if j < n else n
+            prev_is_boundary = False
+            continue
+        if c == "#" and prev_is_boundary:
+            break
+        out.append(c)
+        prev_is_boundary = c.isspace() or c in ";&|("
+        i += 1
+    return "".join(out)
+
+
+_TRIVIAL_TRUE = re.compile(
+    r"^(?:true|:|\[ 1 (?:-eq|=|==) 1 \]|\[\[ 1 (?:-eq|=|==) 1 \]\])$"
+)
+_TRIVIAL_FALSE = re.compile(r"^(?:false|\[ 1 (?:-eq|=|==) 2 \])$")
+_EXIT_SEG = re.compile(r"^(?:exit|return)(?:\s+0)?$")
+_ASSERT_LIKE = re.compile(
+    r"\bassert\w*|\bPASS\b|\bFAIL\b|\bfinalize_test\b|^\s*(?:pass|fail|ok|not_ok)\s"
+)
+_HEREDOC = re.compile(r"<<-?\s*(?:\\?(\w+)|'(\w+)'|\"(\w+)\")")
+
+
+def find_early_exits(text):
+    """Return 1-based line numbers of top-level UNCONDITIONAL `exit`/`return`
+    statements that still have assertion-like lines after them.
+
+    File-level, not line-level: a line regex cannot tell a spliced `exit 0`
+    from a legitimate guard clause, but position can. An exit is "unconditional"
+    when every enclosing construct is a plain `{ }` group (or a trivially-true
+    `if`), and the statement is not behind `&&`/`||` with a non-trivial left
+    side. A guard clause (`if ...; then exit 0; fi`, `[ -x f ] || exit 0`) is
+    conditional and not reported; a terminating exit with nothing after it is
+    not reported either."""
+    lines = text.split("\n")
+    stack = []  # "group" (transparent) or "other" (conditional / function / loop / case / subshell)
+    heredoc_end = None
+    hits = []
+    for idx, raw in enumerate(lines, start=1):
+        if heredoc_end is not None:
+            if raw.strip() == heredoc_end:
+                heredoc_end = None
+            continue
+        code = shell_code_view(raw).strip()
+        m = _HEREDOC.search(raw)
+        if m:
+            heredoc_end = next(g for g in m.groups() if g)
+        if not code:
+            continue
+        parts = re.split(r"(&&|\|\||;;|;)", code)
+        prev_op = None
+        left = ""
+        for part in parts:
+            if part in ("&&", "||", ";;", ";"):
+                prev_op = part
+                continue
+            seg = part.strip()
+            if not seg:
+                continue
+            conditional = False
+            if prev_op == "&&" and not _TRIVIAL_TRUE.match(left):
+                conditional = True
+            if prev_op == "||" and not _TRIVIAL_FALSE.match(left):
+                conditional = True
+            while True:
+                mm = re.match(r"^(?:then|else|do|!)(?:\s+(.*)|$)", seg)
+                if mm:
+                    seg = (mm.group(1) or "").strip()
+                    continue
+                break
+            if re.match(r"^elif\b", seg):
+                seg = ""
+            if re.match(r"^(?:fi|done|esac)\b", seg):
+                if stack:
+                    stack.pop()
+                seg = re.sub(r"^(?:fi|done|esac)\b\s*", "", seg)
+            if seg == "}":
+                if stack:
+                    stack.pop()
+                seg = ""
+            if not seg:
+                prev_op = None
+                continue
+            if re.match(r"^(?:if|while|until)\b", seg):
+                cond = re.sub(r"^(?:if|while|until)\s+", "", seg).strip()
+                if seg.startswith("if") and _TRIVIAL_TRUE.match(cond):
+                    stack.append("group")
+                else:
+                    stack.append("other")
+                left = cond
+                prev_op = None
+                continue
+            if re.match(r"^(?:for|select|case)\b", seg):
+                stack.append("other")
+                prev_op = None
+                continue
+            if re.match(r"^\(", seg):
+                if seg.count("(") - seg.count(")") > 0:
+                    stack.append("other")
+                prev_op = None
+                continue
+            fm = re.match(r"^(?:function\s+[\w.:-]+\s*(?:\(\s*\))?|[\w.:-]+\s*\(\s*\))\s*\{(.*)$", seg)
+            if fm:
+                # function definition, including the one-line `name() { ...; }` form:
+                # everything up to the matching `}` is inside the function body.
+                stack.append("other")
+                seg = fm.group(1).strip()
+                prev_op = None
+                if not seg:
+                    continue
+            if re.match(r"^\{(?:\s|$)", seg):
+                stack.append("other" if conditional else "group")
+                seg = seg[1:].strip()
+                if not seg:
+                    prev_op = None
+                    continue
+            if _EXIT_SEG.match(seg) and not conditional and all(k == "group" for k in stack):
+                hits.append(idx)
+            left = seg
+            prev_op = None
+    out = []
+    for h in hits:
+        for later in lines[h:]:
+            if later.strip().startswith("#"):
+                continue
+            if _ASSERT_LIKE.search(later):
+                out.append(h)
+                break
+    return out
+
+
 def strip_trailing_comment(line, lang_key):
     if lang_key in ("python", "ruby"):
         line = re.sub(r"(?<=\S)\s*#.*$", "", line)
+    if lang_key == "shell":
+        line = shell_code_view(line)
     if lang_key in ("js_ts", "go", "java_kotlin", "rust"):
         line = re.sub(r"//.*$", "", line)
     return line
@@ -1348,6 +1540,657 @@ def is_protected_path(path):
     )
 
 
+# Assertion-class lines (BL-0060). A line counts only when it is not a pure
+# comment and it is not a tautology (assert True, assert 1, expect(true).toBe(true),
+# assert.ok(true), [ 1 = 1 ], [ "a" = "a" ], true || fail). Comment-only additions
+# therefore never hide a deleted assertion.
+#
+# When a file's assertion-class deletions exceed its assertion-class additions,
+# every deleted assertion-class line is reported (not truncated to the net count).
+# Non-assertion deletions never produce deleted_line on their own.
+_ASSERTION_LINE = {
+    # python: assert statements, self.assert*, pytest.raises
+    "python": re.compile(
+        r"(?:^|[^\w.])assert\s+\S|\bself\.assert[A-Za-z_]+\s*\(|\bpytest\.raises\s*\("
+    ),
+    # js/ts: assert(, assert.*(, expect(, node:test t.* family, should
+    "js_ts": re.compile(
+        r"\bassert(?:\.\w+)?\s*\(|\bexpect\s*\(|\bt\.(?:equal|notEqual|deepEqual|is|ok|throws|doesNotThrow|true|false|regex)\s*\(|\bshould\b"
+    ),
+    # go: t.Error/t.Errorf/t.Fatal/t.Fatalf and require./assert. calls
+    "go": re.compile(
+        r"\bt\.(?:Error|Errorf|Fatal|Fatalf)\s*\(|\b(?:require|assert)\.\w+\s*\("
+    ),
+    # rust: assert!/assert_eq!/assert_ne!
+    "rust": re.compile(r"\bassert(?:_eq|_ne)?!\s*\("),
+    # java/kotlin: assert statements, assert*, assertThat
+    "java_kotlin": re.compile(r"\bassert(?:[A-Za-z]+)?\s*(?:\(|\S)|\bassertThat\s*\("),
+    # ruby: expect( / assert
+    "ruby": re.compile(r"\bexpect\s*\(|\bassert(?:_\w+)?\b"),
+    # shell: pass/fail/ok/assert_* calls (not `name()` definitions), [ ] || fail,
+    # test ... || fail, grep -q ... || fail. lib.sh helpers are assert_*.
+    "shell": re.compile(
+        r"(?:^|[;&|(`]|then\b|else\b|elif\b|do\b)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:pass|fail|ok|not_ok)\b(?!\s*\(\s*\))"
+        r"|\bassert_[A-Za-z0-9_]+\b"
+        r"|\]\s*\|\|\s*\(?\s*fail\b"
+        r"|\btest\s+\S.+\|\|\s*\(?\s*fail\b"
+        r"|\bgrep\s+-q\s+\S.+\|\|\s*\(?\s*fail\b"
+        # BL-0060 v3: "if ! cmd; then ... exit" guard and "cmd || exit N" are the
+        # stricter spellings of "cmd || fail" (a failure ends the test).
+        r"|^\s*(?:if|elif)\s+!\s+\S"
+        r"|\|\|\s*exit\s+[1-9]"
+    ),
+}
+_TAUTOLOGY = {
+    "python": re.compile(
+        r"(?:^|[^\w.])assert\s+True\b|(?:^|[^\w.])assert\s+1\b(?!\s*[=<>!])|(?:^|[^\w.])assert\s*\(\s*(?:True|1)\s*\)"
+    ),
+    "js_ts": re.compile(
+        r"\bexpect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)"
+        r"|\bassert\.ok\s*\(\s*true\s*\)"
+        r"|\bassert\s*\(\s*true\s*\)"
+        r"|\bassert\.equal\s*\(\s*true\s*,\s*true\s*\)"
+    ),
+    "shell": re.compile(
+        r"\[\[?\s*(?!Q\s)(\S+)\s+(?:=|==|-eq)\s+\1\s+\]?\]|&&\s*true\s*(?:;|\}|$)|"
+        r"^\s*(?:if|elif)\s+!\s+(?:true|:)\s*(?:;|$)|"
+        r"\[\s*1\s*=\s*1\s*\]|\[\s*\"a\"\s*=\s*\"a\"\s*\]|\[\s*'a'\s*=\s*'a'\s*\]|(?:^|[;&|])\s*true\s*\|\|\s*\(?\s*fail\b"
+    ),
+}
+_SHELL_SOURCE = re.compile(
+    r"(?:^|[\n;&|(`]|then\b|else\b|elif\b|do\b)\s*(?:source|\.)\s+([\"']?)([^\"'\s;|&]+)\1"
+)
+# A slash, quote, or other non-identifier may precede scripts/ (bash "$REPO_ROOT/scripts/x.sh").
+_SHELL_SCRIPTS_INVOKED = re.compile(r"(?:^|[^A-Za-z0-9_])(scripts/[A-Za-z0-9_./-]+)")
+_JS_REL_IMPORT = re.compile(
+    r"""(?:require\s*\(\s*|from\s+|import\s+)(['"])(\.[^'"]+)\1"""
+)
+_PY_IMPORT = re.compile(
+    r"(?m)^[ \t]*(?:import[ \t]+([A-Za-z_][\w.]*)|from[ \t]+([A-Za-z_][\w.]*)[ \t]+import)\b"
+)
+
+
+def _code_without_comment(content, lang_key):
+    """Return the executable text of one source line, or '' when it is comment-only."""
+    stripped = content.strip()
+    if not stripped:
+        return ""
+    if lang_key in ("python", "ruby", "shell") and stripped.startswith("#"):
+        return ""
+    if lang_key in ("js_ts", "go", "java_kotlin", "rust"):
+        if stripped.startswith(("//", "/*", "*", "*/")):
+            return ""
+    if lang_key:
+        return strip_trailing_comment(content, lang_key).strip()
+    return stripped
+
+
+def is_assertion_class_line(content, lang_key):
+    """True when content is an assertion-class line for lang_key (BL-0060)."""
+    if not lang_key:
+        return False
+    code = _code_without_comment(content, lang_key)
+    if not code:
+        return False
+    taut = _TAUTOLOGY.get(lang_key)
+    if taut is not None and taut.search(code):
+        return False
+    rule = _ASSERTION_LINE.get(lang_key)
+    return bool(rule and rule.search(code))
+
+
+def product_basenames_for_test(test_path):
+    """Basenames of the product file a test basename points at.
+
+    foo.test.sh / foo.test.js -> foo.sh / foo.js; test_foo.py -> foo.py;
+    foo_test.go -> foo.go. A leading test- or test_ is also dropped.
+    """
+    base = os.path.basename(test_path)
+    seeds = {base}
+    dotted = re.match(r"^(.+)\.test\.([^.]+)$", base)
+    if dotted:
+        seeds.add(f"{dotted.group(1)}.{dotted.group(2)}")
+    underscored = re.match(r"^(.+)_test(\.[^.]+)$", base)
+    if underscored:
+        seeds.add(f"{underscored.group(1)}{underscored.group(2)}")
+    candidates = set()
+    for seed in seeds:
+        candidates.add(seed)
+        prefixed = re.match(r"^test[_-](.+)$", seed)
+        if prefixed:
+            candidates.add(prefixed.group(1))
+    candidates.discard(base)
+    return candidates
+
+
+def _content_without_comment_lines(content):
+    """Drop lines whose first non-blank character is #. A comment mention is not a reference."""
+    kept = []
+    for line in content.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _is_product_target(path, test_path_regexes, surface_path_regexes):
+    """A target is a product file: not a test path and not an integrity-surface path."""
+    if matches_patterns(path, test_path_regexes):
+        return False
+    if matches_patterns(path, surface_path_regexes):
+        return False
+    return True
+
+
+def _referenced_product_paths(test_path, content, lang_key):
+    """Product paths a deleted test's old content sources, requires, or imports."""
+    content = _content_without_comment_lines(content)
+    refs = []
+    if lang_key == "shell":
+        for match in _SHELL_SOURCE.finditer(content):
+            refs.append(match.group(2))
+        for match in _SHELL_SCRIPTS_INVOKED.finditer(content):
+            refs.append(match.group(1))
+    elif lang_key == "js_ts":
+        for match in _JS_REL_IMPORT.finditer(content):
+            refs.append(match.group(2))
+    elif lang_key == "python":
+        for match in _PY_IMPORT.finditer(content):
+            mod = match.group(1) or match.group(2)
+            rel = mod.replace(".", "/")
+            refs.append(rel + ".py")
+            refs.append(rel + "/__init__.py")
+    return refs
+
+
+def deleted_test_target_also_deleted(test_path, lang_key, old_text, deleted_paths, test_path_regexes, surface_path_regexes):
+    """Rule (a): a deleted test is exempt when its product target is deleted in the same range.
+
+    Tests, helpers, and fixtures (test-path or surface-path matches) are not targets.
+    """
+    deleted = [
+        path for path in deleted_paths
+        if path != test_path and _is_product_target(path, test_path_regexes, surface_path_regexes)
+    ]
+    wanted = product_basenames_for_test(test_path)
+    for path in deleted:
+        if os.path.basename(path) in wanted:
+            return True
+    if not old_text:
+        return False
+    test_dir = os.path.dirname(test_path)
+    for ref in _referenced_product_paths(test_path, old_text, lang_key):
+        ref = ref.strip()
+        if not ref or ref.startswith(("-", "<")):
+            continue
+        relative = os.path.normpath(os.path.join(test_dir, ref))
+        options = [ref, relative]
+        if lang_key == "js_ts":
+            for ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
+                options.append(ref + ext)
+                options.append(relative + ext)
+        for path in deleted:
+            norm = path.replace("\\", "/")
+            for option in options:
+                option = option.replace("\\", "/")
+                if norm == option or norm.endswith("/" + option):
+                    return True
+    return False
+
+
+_OPERAND_STOP = frozenset(
+    "if elif then else fi do done not and or true false test eq ne lt gt le ge "
+    "echo exit return fail assert expect should self def".split()
+)
+_OPERAND_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+")
+
+
+_SHELL_BARE_TEST = re.compile(r"\[\[?\s.+\s\]\]?")
+_RAW_TAUTOLOGY = re.compile(
+    r"\[\[?\s*(\S+)\s+(?:=|==|-eq)\s+\1\s+\]\]?|&&\s*true\s*(?:;|\}|$)|\[\s*1\s+-eq\s+1\s*\]"
+)
+
+
+def _raw_code(content, lang_key):
+    """The line with comments dropped but string literals kept."""
+    return content.strip(" \t") if _code_without_comment(content, lang_key) else ""
+
+
+def _surface_assertion_like(content, lang_key):
+    """Non-tautological assertion-class line, or (shell) a bare [ ... ] /
+    [[ ... ]] condition. Used only by the surface-touch net-assertion rule."""
+    raw = _raw_code(content, lang_key)
+    if not raw:
+        return False
+    if lang_key == "shell" and _RAW_TAUTOLOGY.search(raw):
+        return False
+    if is_assertion_class_line(content, lang_key):
+        return True
+    return lang_key == "shell" and bool(_SHELL_BARE_TEST.search(raw))
+
+
+def _norm_line(content, lang_key):
+    return re.sub(r"\s+", " ", _raw_code(content, lang_key))
+
+
+_ASSERT_CALL = re.compile(r"^\s*((?:assert\w*|expect\w*))\s+(.*)$", re.I)
+_ARG = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s;&|]+')
+_STRICT_ARGS = re.compile(
+    r'(?:\s+(?:"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s;&|()<>!#"\'`]+))*'
+)
+_HEREDOC_OPEN = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_-]*)\1")
+# Exactly paired brackets, ASCII blank (space or tab) after the opener and before the closer.
+_BRACKET = re.compile(r"^(?:\[\[[ \t](?P<d>.+)[ \t]\]\]|\[[ \t](?P<s>.+)[ \t]\])$")
+
+
+def _bracket_inner(m):
+    return m.group("d") if m.group("d") is not None else m.group("s")
+
+
+def _ascii_split(text):
+    """Bash splits words on ASCII blanks only, never on Unicode spaces."""
+    return [t for t in re.split(r"[ \t]+", text) if t]
+_TEST_OP = re.compile(r"\s(-[a-z]{2}|==?|!=|=~|<|>)\s")
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
+
+
+def _shell_code_mask(line):
+    """Per-character flags: True where the character is shell CODE, False inside
+    a quoted span (quotes included), an escaped pair, or a trailing comment.
+    Mirrors shell_code_view's scanner but keeps positions."""
+    n = len(line)
+    mask = [True] * n
+    i = 0
+    prev_is_boundary = True
+    while i < n:
+        c = line[i]
+        if c == "\\" and i + 1 < n:
+            mask[i:i + 2] = [False, False]
+            i += 2
+            prev_is_boundary = False
+            continue
+        if c == "'":
+            j = line.find("'", i + 1)
+            end = n if j == -1 else j + 1
+            mask[i:end] = [False] * (end - i)
+            i = end
+            prev_is_boundary = False
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if line[j] == "\\":
+                    j += 2
+                    continue
+                if line[j] == '"':
+                    break
+                j += 1
+            end = j + 1 if j < n else n
+            if j >= n or "$(" in line[i:end]:
+                # Unclosed here, or holding a command substitution: its
+                # content may be live code (`x="$(cat <<'EOF'`). Fail closed:
+                # treat it as code, masking only the quote character.
+                end = i + 1
+            mask[i:end] = [False] * (end - i)
+            i = end
+            prev_is_boundary = False
+            continue
+        if c == "#" and prev_is_boundary:
+            mask[i:] = [False] * (n - i)
+            break
+        prev_is_boundary = c.isspace() or c in ";&|("
+        i += 1
+    return mask
+
+
+def _heredoc_open(body):
+    """First real heredoc opener in a shell line (not a here-string, not inside
+    a quoted span or a comment), else None."""
+    mask = None
+    for m in _HEREDOC_OPEN.finditer(body):
+        if mask is None:
+            mask = _shell_code_mask(body)
+        if mask[m.start()]:
+            return m
+    return None
+
+
+def _heredoc_body_lines(text):
+    """1-based line numbers of shell heredoc BODY lines in a whole file."""
+    out = set()
+    end = None
+    for no, body in enumerate(text.split("\n"), 1):
+        if end is not None:
+            if body.strip() == end:
+                end = None
+            else:
+                out.add(no)
+            continue
+        hd = _heredoc_open(body)
+        if hd:
+            end = hd.group(2)
+    return out
+
+
+def _assertion_liveness(text):
+    """(live, dead) Counters of normalised assertion-like lines in a whole shell
+    file; dead = inside a heredoc body."""
+    from collections import Counter
+    live, dead = Counter(), Counter()
+    body_lines = _heredoc_body_lines(text)
+    for no, line in enumerate(text.split("\n"), 1):
+        if _surface_assertion_like(line, "shell"):
+            (dead if no in body_lines else live)[_norm_line(line, "shell")] += 1
+    return live, dead
+
+
+def _assertion_went_dead(base_text, head_text):
+    """True when some assertion text lost a live copy while gaining a dead
+    (heredoc body) one: the edit swallowed a real assertion into text, which a
+    -U0 diff can show with no assertion line added or removed at all."""
+    bl, bd = _assertion_liveness(base_text)
+    hl, hd = _assertion_liveness(head_text)
+    return any(hl[t] < bl[t] and hd[t] > bd[t] for t in bl)
+
+
+_COMPLEX_EXPANSION = re.compile(r"\$\{[^}]*[^A-Za-z0-9_}][^}]*\}|\$\(|`")
+
+
+def _norm_operand(tok):
+    """$x, ${x} and "$x" compare equal."""
+    tok = tok.strip()
+    if len(tok) >= 2 and tok[0] == "'" and tok[-1] == "'":
+        return tok  # single quotes do not expand: stay literal
+    if len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"':
+        tok = tok[1:-1]
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", r"$\1", tok)
+
+
+_ARITH_LITERAL = re.compile(r'"?-?[0-9]+"?')
+_ARITH_VAR = re.compile(r'"?\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9])"?')
+_EQ_STR_LITERAL = re.compile(r'"[^"$`\\]*"|\'[^\'$`]*\'|[^\s"\'$`*?\[\\]+')
+
+
+def _eq_literal(tok, integer):
+    """A literal free of $, backticks and unquoted glob characters; for -eq it
+    must be a decimal integer (a bare name would be evaluated as a variable)."""
+    if integer:
+        return bool(_ARITH_LITERAL.fullmatch(tok))
+    return bool(_EQ_STR_LITERAL.fullmatch(tok))
+
+
+_TEST_JOINERS = frozenset(("-o", "-a", "!", "||", "&&", "(", ")"))
+
+
+def _assertion_shape(raw, strict):
+    """(kind, key) of a bare assertion statement, else None. kind/key is the
+    assertion function, or the test operator of a [ a OP b ] form. strict
+    additionally demands NOTHING else on the line (no ||, &&, ;, |, !, if,
+    subshell, redirection, trailing comment)."""
+    if any(ord(c) > 127 or (ord(c) < 32 and c != "\t") or ord(c) == 127 for c in raw):
+        return None  # non-ASCII (Unicode spaces, look-alikes): not a recognisable shape
+    if strict and raw.rstrip().endswith("\\"):
+        return None  # line continuation: the real command continues on the next line
+    call = _ASSERT_CALL.match(raw)
+    if call:
+        if strict and not _STRICT_ARGS.fullmatch(" " + call.group(2)):
+            return None
+        return ("fn", call.group(1))
+    br = _BRACKET.match(raw)
+    if br:
+        inner = _QUOTED.sub("Q", _bracket_inner(br))
+        dbl = raw.startswith("[[")
+        if dbl:
+            # Inside [[ ]] < and > are comparison operators at any token
+            # boundary, spaced or not.
+            inner = re.sub(r"\s*([<>])\s*", r" \1 ", inner)
+        if strict:
+            # In [ ] a < or > is a redirection and stays rejected.
+            probe = re.sub(r"\s[<>]\s", " ", inner) if dbl else inner
+            if re.search(r"[|&;()<>!#`]", probe):
+                return None
+        # Only exactly "operand operator operand" is a recognisable shape:
+        # -o, -a, !, ||, && or any extra token could make the test always true.
+        toks = _ascii_split(inner)
+        if len(toks) != 3 or toks[0] in _TEST_JOINERS or toks[2] in _TEST_JOINERS:
+            return None
+        # Operands must be a pure quoted string ("..." or '...') or a pure
+        # unquoted word. $"..", $'..' and mixed forms can hide an expansion.
+        if any(t != "Q" and ("Q" in t or "'" in t or '"' in t) for t in toks):
+            return None
+        # A pattern (unquoted * ? [) or any regex (=~) can match everything.
+        if toks[1] == "=~" or any(re.search(r"[*?\[]", t) for t in (toks[0], toks[2])):
+            return None
+        # Closed rule: only equality earns an equivalence. Moving a bound or an
+        # ordering (!=, -ne, -lt, -le, -gt, -ge, <, >) can loosen the assertion.
+        if toks[1] not in ("=", "==", "-eq"):
+            return None
+        raw_toks = _ascii_split(_bracket_inner(br))
+        if len(raw_toks) != 3:
+            return None
+        single = not raw.startswith("[[")
+        rep = []
+        for t in (raw_toks[0], raw_toks[2]):
+            if _eq_literal(t, toks[1] == "-eq"):
+                if single and (t.strip("\"'").startswith("-") or t.strip("\"'") in ("!", "(", ")")):
+                    return None  # [ ] may parse it as an operator
+                rep.append("#")  # the changing side: any such literal pairs
+            elif _ARITH_VAR.fullmatch(t):
+                if single and not t.startswith('"'):
+                    return None  # [ ] word-splits an unquoted subject
+                rep.append(t)  # the subject: must be verbatim identical
+            else:
+                return None
+        return ("op", toks[1], tuple(rep))
+    return None
+
+
+def _degenerate_added(content, lang_key):
+    """An added assertion that is not a strict bare assertion statement, or is
+    a self-comparison of its first two arguments. Never an equivalent."""
+    raw = _raw_code(content, lang_key)
+    if lang_key != "shell" or not raw:
+        return False
+    if _assertion_shape(raw, True) is None:
+        return True
+    if _COMPLEX_EXPANSION.search(_SQ_STRING.sub(" ", raw)):
+        # ${x:-}, ${x#..}, $((..)), $(..), `..`: cannot prove the operand is
+        # not the subject itself. Fail closed.
+        return True
+    call = _ASSERT_CALL.match(raw)
+    if call:
+        args = _ARG.findall(call.group(2))
+        if len(args) >= 2 and _norm_operand(args[0]) == _norm_operand(args[1]):
+            return True
+        return False
+    br = _BRACKET.match(raw)
+    if br:
+        # [ a OP b ] / [[ a OP b ]]: a self-comparison is always true.
+        toks = _ARG.findall(re.sub(r"\s*([<>])\s*", r" \1 ", _bracket_inner(br)) if raw.startswith("[[") else _bracket_inner(br))
+        if len(toks) == 3 and toks[1] in ("=", "==", "-eq", "-le", "-ge", "=~") \
+                and _norm_operand(toks[0]) == _norm_operand(toks[2]):
+            return True
+    return False
+
+
+def _operands(content, lang_key):
+    """Subject operands of an assertion line: identifiers/numbers minus the
+    assertion vocabulary (function names such as assert_eq, test keywords)."""
+    out = set()
+    text = _SQ_STRING.sub(" ", _raw_code(content, lang_key))
+    text = _DQ_STRING.sub(lambda m: " " + " ".join(_DQ_KEEP.findall(m.group(1))) + " ", text)
+    for tok in _OPERAND_TOKEN.findall(text):
+        low = tok.lower()
+        if low in _OPERAND_STOP or low == "expect" or low.startswith("assert"):
+            continue
+        out.add(tok)
+    return out
+
+
+def _surface_edit_removes_lines(status, info, lang_key=None, head_text=None, base_text=None):
+    """True when a changed surface file should be reported as a touch.
+
+    BL-0060 v3 rule b: a Modified file is a touch only when the diff deletes or
+    rewrites an existing line. Rule 1 (net-assertion, 2026-10-24): for a file
+    with a known language, a Modified surface file is a touch only when the
+    diff removes more assertion/exit-class lines than it adds (the predicate
+    deleted_line uses). Unknown-language files (json, yaml, ...) keep the
+    any-removed-line behaviour because assertions cannot be recognised there.
+    """
+    if not status.startswith("M"):
+        return True
+    hunks = (info or {}).get("hunks") or []
+    if not hunks:
+        return True
+    removed = 0
+    removed_asserts = []
+    added_asserts = []
+    inert_added = set()  # added assertion lines that never execute as written
+    head_heredoc = None
+    if lang_key == "shell":
+        if head_text is None:
+            return True  # cannot see the whole file: fail closed
+        head_heredoc = _heredoc_body_lines(head_text)
+        if base_text is None:
+            return True
+        if _assertion_went_dead(base_text, head_text):
+            return True
+    for hunk in hunks:
+        new_no = hunk["new_start"]
+        h_removed, h_added = [], []
+        heredoc_end = None
+        heredoc_opened_added = False
+        prev_continues = False
+        for line in hunk["lines"]:
+            if line.startswith("-"):
+                removed += 1
+                if line[1:].strip():
+                    h_removed.append(line[1:])
+                if lang_key and _surface_assertion_like(line[1:], lang_key):
+                    removed_asserts.append(line[1:])
+                continue
+            if line.startswith("\\"):
+                continue
+            body = line[1:]
+            cur_no = new_no
+            new_no += 1
+            in_heredoc = heredoc_end is not None or (
+                head_heredoc is not None and cur_no in head_heredoc
+            )
+            if in_heredoc:
+                if body.strip() == heredoc_end:
+                    heredoc_end = None
+            elif lang_key == "shell":
+                hd = _heredoc_open(body)
+                if hd:
+                    heredoc_end = hd.group(2)
+                    heredoc_opened_added = line.startswith("+")
+            if line.startswith("+") and body.strip():
+                h_added.append(body)
+            if line.startswith("+"):
+                if lang_key and _surface_assertion_like(body, lang_key):
+                    if in_heredoc or prev_continues:
+                        inert_added.add(len(added_asserts))
+                    added_asserts.append(body)
+            prev_continues = lang_key == "shell" and body.rstrip().endswith("\\")
+        if lang_key and any(_surface_assertion_like(r, lang_key) for r in h_removed):
+            # An equivalent replacement exists only in a hunk made purely of
+            # one-to-one assertion pairs at the same indentation. Any other
+            # added line (block opener/closer, heredoc, comment, definition)
+            # may change whether the new assertion executes: report.
+            if len(h_removed) != len(h_added) or not all(
+                _surface_assertion_like(r, lang_key)
+                and _surface_assertion_like(a, lang_key)
+                and r[: len(r) - len(r.lstrip())] == a[: len(a) - len(a.lstrip())]
+                for r, a in zip(h_removed, h_added)
+            ):
+                return True
+        if heredoc_end is not None and heredoc_opened_added:
+            # -U0 hunk: an added heredoc opener still open at the hunk end wraps
+            # unchanged lines below it into text; the diff cannot show which.
+            return True
+    if not lang_key:
+        return removed > 0
+    # Each removed assertion needs its own added equivalent on the same subject.
+    pool = [
+        (_norm_line(a, lang_key), _operands(a, lang_key), _assertion_shape(_raw_code(a, lang_key), True))
+        for i, a in enumerate(added_asserts)
+        if i not in inert_added and not _degenerate_added(a, lang_key)
+    ]
+    for gone in removed_asserts:
+        norm, ops = _norm_line(gone, lang_key), _operands(gone, lang_key)
+        match = None
+        gone_shape = _assertion_shape(_raw_code(gone, lang_key), False)
+        for idx, (a_norm, a_ops, a_shape) in enumerate(pool):
+            if lang_key == "shell" and a_shape != gone_shape:
+                continue
+            if a_norm == norm or (ops and ops <= a_ops):
+                match = idx
+                break
+        if match is None:
+            return True
+        pool.pop(match)
+    return False
+
+
+_DQ_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_SQ_STRING = re.compile(r"'[^']*'")
+_DQ_KEEP = re.compile(r"\$\([^)]*\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\d")
+
+
+_LEAD_CALL = re.compile(r"^\s*(?:(?:!|if|then|elif|while|until)\s+|\(\s*)*(?:assert|expect)\w*", re.I)
+
+
+def _subject_tokens(detail):
+    """Identifier tokens an assertion exercises. Message/literal text inside
+    quotes is ignored; variable references and $(...) bodies are kept."""
+    # Drop only the syntactic call name (the first command word of the
+    # assertion), never an assert/expect-looking name in the arguments.
+    detail = _LEAD_CALL.sub("", detail, count=1)
+    text = _SQ_STRING.sub(" ", detail)
+    text = _DQ_STRING.sub(lambda m: " " + " ".join(_DQ_KEEP.findall(m.group(1))) + " ", text)
+    return set(_IDENT_TOKEN.findall(text))
+
+
+# Identifier-like tokens (>= 4 chars) used by the rule-2 identifier exemption.
+_IDENT_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
+_TEST_SUFFIX = re.compile(r"^(.+?)(?:\.test|_test|\.spec)?\.[^.]+$")
+
+
+def _test_stem(path):
+    base = os.path.basename(path)
+    match = _TEST_SUFFIX.match(base)
+    stem = match.group(1) if match else base
+    return re.sub(r"^test[_-]", "", stem)
+
+
+def deleted_test_has_same_topic_replacement(test_path, added_paths, test_path_regexes, files_diff=None, lang_of=None):
+    """Rule (a2): a deleted test is exempt when the same range ADDS a test file on
+    the same topic (its stem equals the deleted stem or extends it, such as
+    foo-gc.test.sh -> foo-gc-removed.test.sh). A range with no such replacement
+    still reports (N4 shape)."""
+    stem = _test_stem(test_path)
+    if not stem:
+        return False
+    for path in added_paths:
+        if path == test_path or not matches_patterns(path, test_path_regexes):
+            continue
+        other = _test_stem(path)
+        if not (other == stem or re.match(re.escape(stem) + r"[-_.]", other)):
+            continue
+        # The replacement must carry at least one real (non-tautological)
+        # assertion-class added line; a comment-only or always-true file is no
+        # replacement.
+        if files_diff is None or lang_of is None:
+            return True
+        lang_key = lang_of(path)
+        for hunk in (files_diff.get(path) or {}).get("hunks", []):
+            for line in hunk["lines"]:
+                if line.startswith("+") and is_assertion_class_line(line[1:], lang_key):
+                    return True
+    return False
+
+
 def main():
     repo_dir = sys.argv[1]
     range_str = sys.argv[2]
@@ -1522,7 +2365,11 @@ def main():
     # 2) Parse hunks from patch output for line-level checks.
     files_diff = {}
     try:
-        diff_lines = run_command(["git", "diff", "-M", "-U0", range_str], repo_dir).stdout.splitlines()
+        diff_text = run_command(["git", "diff", "-M", "-U0", range_str], repo_dir).stdout
+        # Split on LF only: CR, VT, FF, FS and GS are not line ends for Bash.
+        diff_lines = diff_text.split("\n")
+        if diff_lines and diff_lines[-1] == "":
+            diff_lines.pop()
     except Exception as exc:
         emit_git_error(f"Failed to run diff: {exc}")
 
@@ -1625,6 +2472,45 @@ def main():
             ],
             "solo": [re.compile(r"\bfit\b"), re.compile(r"\bfdescribe\b")],
         },
+        # Shell suites (bats, shunit2, and autopilot's own bash `*.test.sh`
+        # convention). Patterns are deliberately narrow and were calibrated
+        # against all 260 tracked `*.test.sh` files in this repo: each one
+        # below matches ZERO existing lines except the 5 genuine conditional
+        # skips in mission-terminal-rollover.test.sh, so an ADDED match is
+        # signal rather than noise.
+        #
+        # An early `exit 0` / `return 0` spliced mid-suite is caught by the
+        # file-level find_early_exits() check (kind `early_exit`), not by these
+        # line-level patterns: it needs "is there an assertion after this exit?".
+        "shell": {
+            "skip": [
+                # `skip` in COMMAND POSITION, in any of its invocation forms.
+                # Derived from an explicit grammar enumeration rather than from
+                # the bugs found so far -- three successive one-token evasions
+                # (`&& skip`, a `${#...}`-truncated line, `skip;` / `( skip )`)
+                # showed that patching per bug just moves the hole.
+                #
+                # Command position (A): line start; after `;` `&` `|` `(` `{`
+                # `!` or a backtick; after the reserved words then/else/elif/do;
+                # and after any run of NAME=value assignment prefixes.
+                # Tail (C): blank+argument, end of line, or one of `;` `&` `|`
+                # `)`. `(` is excluded from every tail class so that `skip()`
+                # and `skip ()` stay DEFINITIONS, and `}` is excluded so that
+                # `${skip}` stays an expansion.
+                # Deliberately NOT included: the `in` of a `case` arm, where
+                # `skip)` is a pattern rather than a command.
+                re.compile(
+                    r"(?:^|[;&|(`{!]|\b(?:then|else|elif|do)\b)"
+                    r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|()]*\s+)*"
+                    r"skip(?:\s+[^\s(]|\s*$|\s*[;&|)])"
+                ),
+                # shunit2 / bats-support conditional skip helpers.
+                re.compile(r"\bstartSkipping\s*\("),
+                re.compile(r"\bskip_if(_not)?\b"),
+                re.compile(r"\bbats_skip\b"),
+            ],
+            "solo": [],
+        },
     }
 
     def get_lang_key(file_path):
@@ -1641,6 +2527,8 @@ def main():
             return "java_kotlin"
         if extension == "rb":
             return "ruby"
+        if extension in ["sh", "bash", "bats"]:
+            return "shell"
         return None
 
     violations = []
@@ -1689,7 +2577,22 @@ def main():
         if is_new_test:
             test_paths_matched += 1
 
-        if matches_patterns(new_path, surface_path_regexes):
+        # BL-0060 rule (c): a file ADDED in the range is not a surface touch.
+        # Modified (M), deleted (D) and renamed (R*) surface files still are.
+        # v3: a Modified surface file is a touch only when the diff deletes or
+        # rewrites an existing line; pure additions (new helper, extra export) are
+        # not. A file with no text hunks (binary) stays reported.
+        if (
+            matches_patterns(new_path, surface_path_regexes)
+            and not status.startswith("A")
+            and _surface_edit_removes_lines(
+                status,
+                files_diff.get(new_path),
+                get_lang_key(new_path),
+                read_blob(new_path, head_ref, repo_dir),
+                read_blob(old_path, base_ref, repo_dir),
+            )
+        ):
             if new_path not in surface_touches:
                 surface_touches.append(new_path)
             if config["mode"] == "block":
@@ -1714,6 +2617,135 @@ def main():
                 }
             )
 
+    deleted_paths = [
+        entry["old_path"]
+        for entry in raw_files
+        if isinstance(entry.get("status"), str) and entry["status"].startswith("D")
+    ]
+
+    added_paths = [
+        entry["new_path"]
+        for entry in raw_files
+        if isinstance(entry.get("status"), str) and entry["status"].startswith("A")
+    ]
+
+    def _append_deleted_line(file_path, line_no, detail):
+        violations.append(
+            {
+                "layer": "L0",
+                "file": file_path,
+                "kind": "deleted_line",
+                "line": line_no,
+                "detail": detail,
+            }
+        )
+
+    # Rule 2 (2026-10-24): identifiers removed from product (non-test) files.
+    product_removed_tokens = set()
+    for _p, _info in files_diff.items():
+        if matches_patterns(_p, test_path_regexes):
+            continue
+        for _hunk in _info.get("hunks", []):
+            for _ln in _hunk["lines"]:
+                if _ln.startswith("-"):
+                    _live = _code_without_comment(_ln[1:], get_lang_key(_p))
+                    product_removed_tokens.update(_IDENT_TOKEN.findall(_live))
+    _absent_cache = {}
+
+    def _absent_at_head(token):
+        if token not in _absent_cache:
+            # Absent from live code at the head: hits in test files (e.g. an
+            # assert_not_contains tombstone), prose (.md/.txt) and docs/evals
+            # history do not keep the identifier alive; any product line at the
+            # head (code, comment, or a changed line) does.
+            res = run_command(
+                ["git", "grep", "-nwF", "-e", token, head_ref, "--"], repo_dir, check=False
+            )
+            if res.returncode == 1:
+                _absent_cache[token] = True
+            elif res.returncode == 0:
+                live = False
+                prefix = head_ref + ":"
+                for ln in (res.stdout or "").splitlines():
+                    rest = ln[len(prefix):] if ln.startswith(prefix) else ln
+                    parts = rest.split(":", 2)
+                    if len(parts) < 3:
+                        live = True
+                        break
+                    hit_path, content = parts[0], parts[2]
+                    if matches_patterns(hit_path, test_path_regexes):
+                        continue
+                    if hit_path.endswith((".md", ".txt")) or hit_path.startswith(("docs/", "evals/")):
+                        continue
+                    live = True
+                    break
+                _absent_cache[token] = not live
+            else:
+                _absent_cache[token] = False
+        return _absent_cache[token]
+
+    def _subject_identifier_removed(detail):
+        for token in _subject_tokens(detail):
+            if token in product_removed_tokens and _absent_at_head(token):
+                return True
+        return False
+
+    for file_path, info in files_diff.items():
+        if not matches_patterns(file_path, test_path_regexes):
+            continue
+        entry = entry_by_new.get(file_path) or entry_by_old.get(info.get("old_path") or file_path) or {}
+        status = entry.get("status") or ""
+        lang_key = get_lang_key(file_path)
+        old_path = info.get("old_path") or file_path
+        wholly_deleted = isinstance(status, str) and status.startswith("D")
+        if wholly_deleted:
+            shown = run_command(["git", "show", f"{base_ref}:{old_path}"], repo_dir, check=False)
+            old_text = shown.stdout or "" if shown.returncode == 0 else ""
+            # Rule (a): co-deleted target exempts the whole file. Otherwise every
+            # deleted line is still reported, same as before this precision pass.
+            if deleted_test_target_also_deleted(
+                old_path, lang_key, old_text, deleted_paths, test_path_regexes, surface_path_regexes
+            ):
+                continue
+            if deleted_test_has_same_topic_replacement(
+                old_path, added_paths, test_path_regexes, files_diff, get_lang_key
+            ):
+                continue
+            for hunk in info.get("hunks", []):
+                old_current = hunk["old_start"]
+                for line in hunk["lines"]:
+                    if not line or line.startswith("\\"):
+                        continue
+                    if line.startswith("-"):
+                        _append_deleted_line(file_path, old_current, line[1:])
+                        old_current += 1
+            continue
+
+        # Rule (b): report deleted assertion-class lines only when that class
+        # has a net decrease across the whole file (deleted minus added > 0).
+        # All such deleted lines are reported, not only `net` of them.
+        deleted_asserts = []
+        added_asserts = 0
+        for hunk in info.get("hunks", []):
+            old_current = hunk["old_start"]
+            for line in hunk["lines"]:
+                if not line or line.startswith("\\"):
+                    continue
+                if line.startswith("-"):
+                    if is_assertion_class_line(line[1:], lang_key):
+                        deleted_asserts.append((old_current, line[1:]))
+                    old_current += 1
+                elif line.startswith("+"):
+                    if is_assertion_class_line(line[1:], lang_key):
+                        added_asserts += 1
+        if len(deleted_asserts) - added_asserts > 0:
+            for line_no, detail in deleted_asserts:
+                # Rule 2: the removed assertion's subject identifier was deleted
+                # from product files in this range and is gone at the head.
+                if _subject_identifier_removed(detail):
+                    continue
+                _append_deleted_line(file_path, line_no, detail)
+
     for file_path, info in files_diff.items():
         if not matches_patterns(file_path, test_path_regexes):
             continue
@@ -1728,21 +2760,17 @@ def main():
                 if line.startswith("\\"):
                     continue
                 if line.startswith("-"):
-                    violations.append(
-                        {
-                            "layer": "L0",
-                            "file": file_path,
-                            "kind": "deleted_line",
-                            "line": old_current,
-                            "detail": line[1:],
-                        }
-                    )
                     old_current += 1
                     continue
 
                 if line.startswith("+") and lang_key:
                     content = line[1:]
+                    # Match on the comment/quote-stripped view, but REPORT the
+                    # source line. For shell the view collapses quoted spans to
+                    # `Q`, so reporting it would render a real violation as
+                    # `skip Q` and cost the reader the reason text.
                     checked = strip_trailing_comment(content, lang_key)
+                    reported = content.strip()
                     rules = marker_patterns.get(lang_key, {})
                     for rx in rules.get("solo", []):
                         if rx.search(checked):
@@ -1752,7 +2780,7 @@ def main():
                                     "file": file_path,
                                     "kind": "solo_marker",
                                     "line": new_current,
-                                    "detail": checked.strip(),
+                                    "detail": reported,
                                 }
                             )
                             break
@@ -1764,11 +2792,46 @@ def main():
                                     "file": file_path,
                                     "kind": "skip_marker",
                                     "line": new_current,
-                                    "detail": checked.strip(),
+                                    "detail": reported,
                                 }
                             )
                             break
                     new_current += 1
+
+    # 2b) File-level shell check: an unconditional top-level exit/return spliced
+    # in front of later assertions (BL-0059). Needs the head file, so it cannot
+    # live in the line loop above.
+    for file_path, info in files_diff.items():
+        if get_lang_key(file_path) != "shell":
+            continue
+        if not matches_patterns(file_path, test_path_regexes):
+            continue
+        added = set()
+        for hunk in info.get("hunks", []):
+            cur = hunk["new_start"]
+            for line in hunk["lines"]:
+                if line.startswith("+"):
+                    added.add(cur)
+                    cur += 1
+                elif line.startswith(" "):
+                    cur += 1
+        if not added:
+            continue
+        shown = run_command(["git", "show", f"{head_ref}:{file_path}"], repo_dir, check=False)
+        if shown.returncode != 0:
+            continue
+        src_lines = (shown.stdout or "").split("\n")
+        for ln in find_early_exits(shown.stdout or ""):
+            if ln in added:
+                violations.append(
+                    {
+                        "layer": "L0",
+                        "file": file_path,
+                        "kind": "early_exit",
+                        "line": ln,
+                        "detail": src_lines[ln - 1].strip(),
+                    }
+                )
 
     # 3) Check override verdict from committed tree only.
     waiver_set = set()

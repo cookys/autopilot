@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# RED at 234f40763: case 26 legacy qualified_at 2026-02-30 and expires 2026-02-30 both exit 0 with an empty error and a written store (2 fail). valid date-only row passed. exit 1.
+# RED at 8b89f4d5e: case 25 impossible dates exit 1 with "missing schema_version..." and do not name 2026-02-30 / evidence.issued_at / evidence.expires_at / evidence.trials[0].observed_at (4 fail). toISOString case passed. exit 1.
 # Independent depth-0 adversarial harness for scripts/engine-scorecard.js
 # (NOT the implementer's self-test — that one was discarded as broken/false-green.
 #  Written fresh by the dispatching session per the delegate-self-test rule.)
@@ -20,16 +22,16 @@ jq_get(){ node -e "let d=JSON.parse(require('fs').readFileSync(0,'utf8'));let v=
 row() { # engine runner family role corpus cap costsrc costin status expires [model_version]
   local engine="$1" runner="$2" family="$3" role="$4" corpus="$5" cap="$6" csrc="$7" cin="$8" status="$9" expires="${10}" mv="${11:-v1}"
   cat <<JSON
-{"engine":"$engine","runner":"$runner","family":"$family","role":"$role","model_version":"$mv","version_source":"manual","corpus_version":"$corpus","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":$cap,"cost":{"source":"$csrc","usd_per_mtok_input":$cin,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"$status","qualified_at":"2026-06-30","expires":"$expires"}
+{"engine":"$engine","runner":"$runner","family":"$family","role":"$role","model_version":"$mv","version_source":"manual","corpus_version":"$corpus","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":$cap,"cost":{"source":"$csrc","usd_per_mtok_input":$cin,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"$status","qualified_at":"2026-06-30"}
 JSON
 }
 
 # 1: monotonic event_id, caller value ignored
 reset
-echo "$(row e r f reviewer c@1 0.5 manual 0 qualified 2099-01-01)" | sed 's/^{/{"event_id":999,/' | node "$CLI" record >/tmp/o1 2>/dev/null
-id1=$(jq_get event_id </tmp/o1)
-echo "$(row e2 r f reviewer c@1 0.5 manual 0 qualified 2099-01-01)" | node "$CLI" record >/tmp/o2 2>/dev/null
-id2=$(jq_get event_id </tmp/o2)
+echo "$(row e r f reviewer c@1 0.5 manual 0 qualified 2099-01-01)" | sed 's/^{/{"event_id":999,/' | node "$CLI" record >"$TESTDIR/o1" 2>/dev/null
+id1=$(jq_get event_id <"$TESTDIR/o1")
+echo "$(row e2 r f reviewer c@1 0.5 manual 0 qualified 2099-01-01)" | node "$CLI" record >"$TESTDIR/o2" 2>/dev/null
+id2=$(jq_get event_id <"$TESTDIR/o2")
 [ "$id1" = "1" ] && [ "$id2" = "2" ] && ok "1: monotonic event_id, caller 999 ignored" || bad "1: got '$id1','$id2' want 1,2"
 
 # 2: same identity, failed supersedes earlier qualified
@@ -55,12 +57,21 @@ echo "$(row A r2 f reviewer c@1 0.9 manual 0 qualified 2099-01-01)" | node "$CLI
 cnt=$(node "$CLI" current --role reviewer --now 2026-06-30 | arrlen)
 [ "$cnt" = "2" ] && ok "4: differing runner => 2 identities" || bad "4: cnt=$cnt want 2"
 
-# 5: TTL expiry derived at read time, no store mutation
+# 5: qualification has no expiry (owner, 2026-10-26): an old row stays qualified, the projection
+# carries no expiry field at all, and the store is not mutated by a read.
 reset
 echo "$(row A r f reviewer c@1 0.9 manual 0 qualified 2026-01-01)" | node "$CLI" record >/dev/null 2>&1
-st=$(node "$CLI" current --role reviewer --now 2026-06-30 | jq_get 0.status)
+out=$(node "$CLI" current --role reviewer --now 2030-06-30)
+st=$(echo "$out" | jq_get 0.status)
+obs=$(echo "$out" | jq_get 0.observed_status)
+adm=$(echo "$out" | jq_get 0.admission_status)
 stored=$(grep -o '"status":"[a-z]*"' "$TESTDIR/scorecard.jsonl" | head -1)
-[ "$st" = "expired" ] && [ "$stored" = '"status":"qualified"' ] && ok "5: past-expires => expired at read, store unmutated" || bad "5: derived=$st stored=$stored"
+if [ "$st" = "provisional" ] && [ "$obs" = "qualified" ] && [ "$adm" = "qualified" ] && [ "$stored" = '"status":"qualified"' ] \
+  && ! echo "$out" | grep -q -i 'expir'; then
+  ok "5: years later => still qualified, no expiry field in the projection, store unmutated"
+else
+  bad "5: status=$st observed_status=$obs admission_status=$adm stored=$stored out=$out"
+fi
 
 # 6: disk-only report cannot surface a qualified candidate, regardless of cost.
 reset
@@ -73,7 +84,7 @@ len=$(node "$CLI" report --role reviewer --key cost | arrlen)
 reset
 echo "$(row PRICED r f reviewer c@1 0.5 manual 2 qualified 2099-01-01)" | node "$CLI" record >/dev/null 2>&1
 # manual row with price fields stripped out (source=manual but no usd_per_mtok_*):
-printf '{"engine":"NOPRICE","runner":"r","family":"f","role":"reviewer","model_version":"v","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"1/1","false_pass_critical":0,"specificity":"ok"},"capability_score":0.5,"cost":{"source":"manual"},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}\n' | node "$CLI" record >/dev/null 2>&1
+printf '{"engine":"NOPRICE","runner":"r","family":"f","role":"reviewer","model_version":"v","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"1/1","false_pass_critical":0,"specificity":"ok"},"capability_score":0.5,"cost":{"source":"manual"},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}\n' | node "$CLI" record >/dev/null 2>&1
 len=$(node "$CLI" report --role reviewer --key cost | arrlen)
 [ "$len" = "0" ] && ok "6b: unpriced disk telemetry cannot rank as free" || bad "6b: report len=$len want 0"
 
@@ -302,7 +313,7 @@ alias_existing_after="$(cat "$ALIAS_OUTPUT")"
   && [ "$alias_missing_created" = "false" ] \
   && [ "$alias_existing_after" = "$alias_existing_before" ] \
   && [ "$alias_missing_err" = "$alias_existing_err" ] \
-  && printf '%s' "$alias_missing_err" | grep -q -- '--output must be outside transcript roots' \
+  && grep -q -- '--output must be outside transcript roots' < <(printf '%s' "$alias_missing_err") \
   && ok "18: realpath containment rejects ancestor-alias output deterministically" \
   || bad "18: missing=$alias_missing_ec/$alias_missing_created existing=$alias_existing_ec preserved=$([ "$alias_existing_after" = "$alias_existing_before" ] && echo true || echo false) err-stable=$([ "$alias_missing_err" = "$alias_existing_err" ] && echo true || echo false)"
 
@@ -899,6 +910,209 @@ NODE
 [ "$agy_evidence_check" = "true:true:true" ] \
   && ok "24: agy dispatch usage is measured without merging historical transcripts" \
   || bad "24: agy evidence-class check=$agy_evidence_check"
+
+# 25: impossible calendar timestamps are rejected by name; store and outbox stay empty.
+# A toISOString stamp is not rejected as a bad timestamp.
+reset
+OUT25="$(mktemp -d)"
+HOME25="$(mktemp -d)"
+ISO_OK="$(node -e "process.stdout.write(new Date('2026-03-01T12:34:56.789Z').toISOString())")"
+score_ev() {
+  local errfile="$1"
+  HOME="$HOME25" AUTOPILOT_OUTBOX_DIR="$OUT25" ENGINE_SCORECARD_DIR="$TESTDIR" \
+    AUTOPILOT_STRIKE_WRITER=off \
+    node "$CLI" record --file "$2" >/dev/null 2>"$errfile"
+}
+write_ev() {
+  local evidence_json="$1"
+  local dest="$2"
+  node -e 'const fs=require("fs"); const ev=JSON.parse(process.argv[1]); fs.writeFileSync(process.argv[2], JSON.stringify({engine:"e",runner:"r",family:"f",role:"reviewer",model_version:"v1",version_source:"manual",corpus_version:"c",harness_version:"h",runner_version:"rv",prompt_config_hash:"sha256:x",date:"2026-06-30",quality:{corpus_pass:"10/10"},capability_score:0.1,cost:{source:"manual"},latency:{sample_wall_time_s:0},status:"failed",qualified_at:"2026-03-02",evidence:ev}));' "$evidence_json" "$dest"
+}
+ev25_bad() {
+  local name="$1"
+  local evidence_json="$2"
+  local needle="$3"
+  local rowf="$TESTDIR/row25.json"
+  local errf="$TESTDIR/err25.txt"
+  write_ev "$evidence_json" "$rowf"
+  score_ev "$errf" "$rowf"; ec=$?
+  if [ "$ec" != "0" ] && grep -F -q "$needle" "$errf" && [ ! -f "$TESTDIR/scorecard.jsonl" ] && [ ! -f "$OUT25/outbox.jsonl" ]; then
+    ok "25: $name rejected, store and outbox unchanged"
+  else
+    bad "25: $name exit=$ec err=$(tr '\n' ' ' < "$errf") store=$([ -f "$TESTDIR/scorecard.jsonl" ] && echo yes || echo no)"
+  fi
+  rm -f "$TESTDIR/scorecard.jsonl" "$TESTDIR/.lock" "$errf"
+}
+ev25_bad "observed_at" '{"observed_at":"2026-02-30T00:00:00Z"}' "2026-02-30T00:00:00Z"
+ev25_bad "issued_at" '{"issued_at":"2026-02-30T00:00:00.000Z"}' "evidence.issued_at"
+ev25_bad "expires_at (no longer a field)" '{"expires_at":"2026-04-30T00:00:00Z"}' "no expires_at"
+ev25_bad "trial observed_at" '{"issued_at":"2026-03-02T00:00:00.000Z","observed_at":"2026-03-02T00:00:00.000Z","trials":[{"observed_at":"2026-02-30T00:00:00Z"}]}' "evidence.trials[0].observed_at"
+row_ok="$TESTDIR/row25-ok.json"
+err_ok="$TESTDIR/err25-ok.txt"
+write_ev "{\"observed_at\":\"$ISO_OK\"}" "$row_ok"
+score_ev "$err_ok" "$row_ok"; ec_ok=$?
+if ! grep -F -q "invalid evidence.observed_at" "$err_ok"; then
+  ok "25: toISOString observed_at is not rejected by the calendar gate (exit=$ec_ok)"
+else
+  bad "25: toISOString observed_at rejected: $(tr '\n' ' ' < "$err_ok")"
+fi
+rm -rf "$OUT25" "$HOME25"
+
+# 26: legacy rows (no evidence) reject calendar-impossible qualified_at, and any row that still
+# carries an `expires` field (qualification has no expiry).
+# A valid date-only pair is still recorded. Temp HOME and ENGINE_SCORECARD_DIR only.
+reset
+OUT26="$(mktemp -d)"
+HOME26="$(mktemp -d)"
+legacy26() {
+  local qat="$1" exp="$2" dest="$3"  # exp: "" omits the field, anything else plants it
+  node -e 'const fs=require("fs"); fs.writeFileSync(process.argv[3], JSON.stringify({engine:"e",runner:"r",family:"f",role:"reviewer",model_version:"v1",version_source:"manual",corpus_version:"c",harness_version:"h",runner_version:"rv",prompt_config_hash:"sha256:x",date:"2026-06-30",quality:{corpus_pass:"10/10"},capability_score:0.1,cost:{source:"manual"},latency:{sample_wall_time_s:0},status:"qualified",qualified_at:process.argv[1],...(process.argv[2]===""?{}:{expires:process.argv[2]})}));' "$qat" "$exp" "$dest"
+}
+run26() {
+  HOME="$HOME26" AUTOPILOT_OUTBOX_DIR="$OUT26" ENGINE_SCORECARD_DIR="$TESTDIR" \
+    AUTOPILOT_STRIKE_WRITER=off \
+    node "$CLI" record --file "$1" >/dev/null 2>"$2"
+}
+leg26_bad() {
+  local name="$1" qat="$2" exp="$3" needle="$4"
+  local rowf="$TESTDIR/row26.json" errf="$TESTDIR/err26.txt"
+  rm -f "$TESTDIR/scorecard.jsonl"
+  legacy26 "$qat" "$exp" "$rowf"
+  run26 "$rowf" "$errf"; ec=$?
+  if [ "$ec" != "0" ] && grep -F -q "$needle" "$errf" && [ ! -f "$TESTDIR/scorecard.jsonl" ] && [ ! -f "$OUT26/outbox.jsonl" ]; then
+    ok "26: $name rejected, store unchanged"
+  else
+    bad "26: $name exit=$ec err=$(tr '\n' ' ' < "$errf") store=$([ -f "$TESTDIR/scorecard.jsonl" ] && echo yes || echo no)"
+  fi
+  rm -f "$errf"
+}
+leg26_bad "qualified_at" "2026-02-30" "" "invalid qualified_at '2026-02-30'"
+leg26_bad "expires field" "2026-06-30" "2099-01-01" "no expiry"
+row26ok="$TESTDIR/row26-ok.json"
+err26ok="$TESTDIR/err26-ok.txt"
+rm -f "$TESTDIR/scorecard.jsonl"
+legacy26 "2026-06-30" "" "$row26ok"
+run26 "$row26ok" "$err26ok"; ec26=$?
+if [ "$ec26" = "0" ] && [ -f "$TESTDIR/scorecard.jsonl" ] && grep -F -q '"qualified_at":"2026-06-30"' "$TESTDIR/scorecard.jsonl"; then
+  ok "26: valid date-only legacy row accepted"
+else
+  bad "26: valid row exit=$ec26 err=$(tr '\n' ' ' < "$err26ok") store=$([ -f "$TESTDIR/scorecard.jsonl" ] && echo yes || echo no)"
+fi
+rm -rf "$OUT26" "$HOME26"
+
+# 27: export-qualified writes autopilot.qualified/1 atomically (mode 0644, no expiry field)
+# across all current --role roles, mapping pass/fail/provisional verdicts with YYYY-MM-DD dates,
+# and honoring --out > $AUTOPILOT_QUALIFIED_FILE > $HOME/.autopilot/qualified.v1.json.
+SC27="$TESTDIR/export27-scorecard"
+CAP27="$TESTDIR/export27-cap"
+HOME27="$TESTDIR/export27-home"
+OUT27="$TESTDIR/export27-outbox"
+mkdir -p "$SC27" "$CAP27" "$HOME27" "$OUT27"
+row27() {
+  local engine="$1" runner="$2" family="$3" role="$4" status="$5" dt="$6"
+  printf '{"engine":"%s","runner":"%s","family":"%s","role":"%s","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"%s","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.8,"cost":{"source":"manual","usd_per_mtok_input":1,"usd_per_mtok_output":1,"sample_tokens":100},"latency":{"sample_wall_time_s":1},"status":"%s","qualified_at":"%s"}\n' \
+    "$engine" "$runner" "$family" "$role" "$dt" "$status" "$dt"
+}
+rec27_ok=1
+rec27() {
+  HOME="$HOME27" AUTOPILOT_OUTBOX_DIR="$OUT27" ENGINE_SCORECARD_DIR="$SC27" \
+    ENGINE_CAPABILITY_DIR="$CAP27" AUTOPILOT_STRIKE_WRITER=off \
+    node "$CLI" record >/dev/null 2>&1 || rec27_ok=0
+}
+# Event 1 (superseded by event 2 on same configured identity)
+row27 "claude-opus-5-5-medium" "agy" "anthropic" "reviewer" "failed" "2026-11-01" | rec27
+# Event 2: pass (reviewer)
+row27 "claude-opus-5-5-medium" "agy" "anthropic" "reviewer" "qualified" "2026-11-13" | rec27
+# Event 3: pass (implementer)
+row27 "gpt-6.1-sol" "codex" "openai" "implementer" "qualified" "2026-11-10" | rec27
+# Event 4: pass (verification_author)
+row27 "gemini-4-carbon-high" "agy" "google" "verification_author" "qualified" "2026-11-11" | rec27
+# Event 5: fail (reviewer)
+row27 "MiniMax-M3" "cc-shim" "minimax" "reviewer" "failed" "2026-11-12" | rec27
+# Event 6: provisional (pre-narrowing disk row, like 8c)
+row27 "glm-5.3" "cc-shim" "zhipu" "reviewer" "failed" "2026-11-09" | rec27
+node - "$SC27/scorecard.jsonl" <<'NODE'
+const fs = require('fs');
+const file = process.argv[2];
+const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const glm = lines.find((r) => r.engine === 'glm-5.3');
+glm.status = 'provisional';
+fs.writeFileSync(file, `${lines.map((r) => JSON.stringify(r)).join('\n')}\n`);
+NODE
+# Event 7: pass (owner)
+row27 "grok-4.7" "grok" "xai" "owner" "qualified" "2026-11-07" | rec27
+
+EXP27_OUT="$TESTDIR/export27-out/explicit.json"
+EXP27_ENV="$TESTDIR/export27-env/env.json"
+EXP27_DEF="$HOME27/.autopilot/qualified.v1.json"
+
+(
+  umask 0077
+  env -u AUTOPILOT_QUALIFIED_FILE HOME="$HOME27" ENGINE_SCORECARD_DIR="$SC27" ENGINE_CAPABILITY_DIR="$CAP27" \
+    node "$CLI" export-qualified --out "$EXP27_OUT" --now 2026-11-13T12:00:00Z >"$TESTDIR/export27-stdout.json"
+)
+ec27_out=$?
+(
+  umask 0077
+  HOME="$HOME27" AUTOPILOT_QUALIFIED_FILE="$EXP27_ENV" ENGINE_SCORECARD_DIR="$SC27" ENGINE_CAPABILITY_DIR="$CAP27" \
+    node "$CLI" export-qualified --now 2026-11-13T12:00:00Z >/dev/null
+)
+ec27_env=$?
+(
+  umask 0077
+  env -u AUTOPILOT_QUALIFIED_FILE HOME="$HOME27" ENGINE_SCORECARD_DIR="$SC27" ENGINE_CAPABILITY_DIR="$CAP27" \
+    node "$CLI" export-qualified >/dev/null
+)
+ec27_def=$?
+node "$CLI" export-qualified --bogus >/dev/null 2>&1; ec27_bad=$?
+
+check27="$(node - "$EXP27_OUT" "$EXP27_ENV" "$EXP27_DEF" "$TESTDIR/export27-stdout.json" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [outFile, envFile, defFile, stdoutFile] = process.argv.slice(2);
+const rawOut = fs.readFileSync(outFile, 'utf8');
+const rawEnv = fs.readFileSync(envFile, 'utf8');
+const rawDef = fs.readFileSync(defFile, 'utf8');
+const rawStdout = fs.readFileSync(stdoutFile, 'utf8');
+const doc = JSON.parse(rawOut);
+const envDoc = JSON.parse(rawEnv);
+const defDoc = JSON.parse(rawDef);
+
+const modeOk = [outFile, envFile, defFile].every((f) => (fs.statSync(f).mode & 0o777) === 0o644);
+const noTmpLeft = [outFile, envFile, defFile].every((f) => (
+  !fs.readdirSync(path.dirname(f)).some((n) => n.includes('.tmp-'))
+));
+const noExpiry = ![rawOut, rawEnv, rawDef].some((s) => /expir/i.test(s));
+const schemaOk = doc.schema === 'autopilot.qualified/1'
+  && doc.generated_at === '2026-11-13T12:00:00.000Z'
+  && Number.isFinite(Date.parse(defDoc.generated_at))
+  && rawOut === rawStdout
+  && rawOut === rawEnv
+  && JSON.stringify(doc.rows) === JSON.stringify(defDoc.rows);
+
+const expectedKeys = 'date,engine,event_id,result,role,runner';
+const shapeOk = Array.isArray(doc.rows)
+  && doc.rows.length === 6
+  && doc.rows.every((r) => Object.keys(r).sort().join(',') === expectedKeys);
+
+const expected = [
+  { engine: 'grok-4.7', runner: 'grok', role: 'owner', result: 'pass', date: '2026-11-07', event_id: 7 },
+  { engine: 'gpt-6.1-sol', runner: 'codex', role: 'implementer', result: 'pass', date: '2026-11-10', event_id: 3 },
+  { engine: 'MiniMax-M3', runner: 'cc-shim', role: 'reviewer', result: 'fail', date: '2026-11-12', event_id: 5 },
+  { engine: 'claude-opus-5-5-medium', runner: 'agy', role: 'reviewer', result: 'pass', date: '2026-11-13', event_id: 2 },
+  { engine: 'glm-5.3', runner: 'cc-shim', role: 'reviewer', result: 'provisional', date: '2026-11-09', event_id: 6 },
+  { engine: 'gemini-4-carbon-high', runner: 'agy', role: 'verification_author', result: 'pass', date: '2026-11-11', event_id: 4 },
+];
+const rowsOk = JSON.stringify(doc.rows) === JSON.stringify(expected);
+process.stdout.write([modeOk, noTmpLeft, noExpiry, schemaOk, shapeOk, rowsOk].join(':'));
+NODE
+)"
+if [ "$rec27_ok" = "1" ] && [ "$ec27_out" = "0" ] && [ "$ec27_env" = "0" ] && [ "$ec27_def" = "0" ] && [ "$ec27_bad" = "2" ] \
+  && [ "$check27" = "true:true:true:true:true:true" ]; then
+  ok "27: export-qualified emits pass/fail/provisional rows with dates, mode 0644, atomic write, and no expiry"
+else
+  bad "27: rec=$rec27_ok ec=$ec27_out/$ec27_env/$ec27_def/$ec27_bad check=$check27"
+fi
 
 echo "----"
 echo "engine-scorecard harness: $PASS passed, $FAIL failed"

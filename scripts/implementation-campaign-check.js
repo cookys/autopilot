@@ -295,6 +295,8 @@ function normalizeAllowedPrefix(value) {
   return parts.join('/');
 }
 
+const MAX_VERIFICATION_COMMANDS = 128;
+
 function validBoundedVerifyCommand(value) {
   if (!nonEmptyString(value) || value.length > 4096) return false;
   const segments = value.split(' && ');
@@ -539,7 +541,7 @@ function validateMissionProjection(contract, required = false) {
   }
   validateUniqueStrings(dispatch.verification_commands, 'strict_dispatch.verification_commands', {
     minimum: 1,
-    maximum: 128,
+    maximum: MAX_VERIFICATION_COMMANDS,
     maxLength: 4096,
   }, errors);
   if (Array.isArray(dispatch.verification_commands)
@@ -554,6 +556,17 @@ function validateContract(contract, context) {
   if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
     return ['contract: expected object'];
   }
+  // Review-only adoption cannot be sealed under owner-kernel governance `enforce`: enforce wants
+  // mission_grant_ref and (for a v2 seal) mission_runtime, and an adoption contract forbids
+  // mission_runtime. Name the refusal up front instead of surfacing the generic missing-field
+  // errors that follow from it (BL-0090 P3).
+  if (hasOwn(contract, 'adoption') && context && context.missionMode === 'enforce') {
+    return [
+      'review_candidate_governance_enforce: a review-only (adoption) contract cannot be sealed '
+        + 'while owner-kernel governance enforcement_mode is enforce; review-only needs '
+        + 'governance off or shadow',
+    ];
+  }
   for (const key of Object.keys(contract)) {
     if (!CONTRACT_FIELDS.has(key)) errors.push(`contract: unknown field '${key}'`);
   }
@@ -561,6 +574,11 @@ function validateContract(contract, context) {
     if (!hasOwn(contract, key)) errors.push(`contract: missing required field '${key}'`);
   }
   if (contract.schema_version !== 1) errors.push('schema_version: must be 1');
+  if (hasOwn(contract, 'unit_class')
+      && contract.unit_class !== 'mechanical'
+      && contract.unit_class !== 'judgment') {
+    errors.push('unit_class: must be mechanical or judgment when present');
+  }
   if (!nonEmptyString(contract.ticket)
       || contract.ticket.length > 128
       || !/^[A-Za-z0-9._-]+$/.test(contract.ticket)) {
@@ -634,6 +652,25 @@ function validateContract(contract, context) {
     CONTRACT_SCHEMA.properties.max_changed_files.maximum,
     errors,
   );
+  // BL-0081: the optional joint-capacity caps are bounded by the schema; the hand
+  // rolled validator must hold the same bounds or a sealed contract can carry
+  // 999999999 into the controller's admission ceiling. Absent stays absent.
+  for (const capacityKey of [
+    'max_owned_worktrees',
+    'temp_capacity_limit',
+    'max_prompt_bytes',
+    'max_finding_recurrence',
+  ]) {
+    if (hasOwn(contract, capacityKey)) {
+      requireInteger(
+        contract[capacityKey],
+        capacityKey,
+        CONTRACT_SCHEMA.properties[capacityKey].minimum,
+        CONTRACT_SCHEMA.properties[capacityKey].maximum,
+        errors,
+      );
+    }
+  }
   requireInteger(
     contract.baseline_churn,
     'baseline_churn',
@@ -706,6 +743,55 @@ function validateContract(contract, context) {
     contract,
     context && context.requireMissionProjection === true,
   ));
+  if (hasOwn(contract, 'adoption')) errors.push(...validateAdoption(contract, context));
+  return errors;
+}
+
+// Review-only adoption section (autopilot engine review-candidate): the sealed
+// head of an externally produced range. It carries no repair budget and no
+// mission/strict-dispatch projection; the range itself is re-derived from the
+// repository at admission, never trusted from this record.
+function validateAdoption(contract, context) {
+  const errors = [];
+  const adoption = contract.adoption;
+  if (!adoption || typeof adoption !== 'object' || Array.isArray(adoption)) {
+    return ['adoption: expected object'];
+  }
+  if (!hasOwn(adoption, 'head_sha')) errors.push("adoption: missing required field 'head_sha'");
+  for (const key of Object.keys(adoption)) {
+    if (key !== 'head_sha' && key !== 'author_family' && key !== 'disposition_preset' && key !== 'return_review') {
+      errors.push(`adoption: unknown field '${key}'`);
+    }
+  }
+  const expectedObjectLength = context.objectFormat === 'sha256' ? 64 : 40;
+  if (typeof adoption.head_sha !== 'string'
+      || !new RegExp(`^[0-9a-f]{${expectedObjectLength}}$`).test(adoption.head_sha)) {
+    errors.push(`adoption.head_sha: expected ${expectedObjectLength}-hex object ID`);
+  } else if (adoption.head_sha === contract.base_sha) {
+    errors.push('adoption.head_sha: must differ from base_sha');
+  } else if (runGit(context.repo, ['cat-file', '-e', `${adoption.head_sha}^{commit}`]).status !== 0) {
+    errors.push('adoption.head_sha: commit does not exist in repository');
+  }
+  if (hasOwn(adoption, 'author_family')
+      && (!nonEmptyString(adoption.author_family) || adoption.author_family.length > 64)) {
+    errors.push('adoption.author_family: expected bounded non-empty string');
+  }
+  if (hasOwn(adoption, 'disposition_preset')
+      && !['end', 'return', 'repair'].includes(adoption.disposition_preset)) {
+    errors.push("adoption.disposition_preset: expected one of 'end', 'return', 'repair'");
+  }
+  if (hasOwn(adoption, 'return_review')
+      && !['full', 'incremental'].includes(adoption.return_review)) {
+    errors.push("adoption.return_review: expected one of 'full', 'incremental'");
+  }
+  if (contract.max_repair_generations !== 0) {
+    errors.push('adoption: max_repair_generations must be 0 for a review-only contract');
+  }
+  for (const forbidden of ['mission_runtime', 'strict_dispatch', 'unit_class']) {
+    if (hasOwn(contract, forbidden)) {
+      errors.push(`adoption: ${forbidden} must be absent for a review-only contract`);
+    }
+  }
   return errors;
 }
 
@@ -1421,6 +1507,7 @@ module.exports = {
   projectMissionMode,
   repoObjectFormat,
   validateContract,
+  MAX_VERIFICATION_COMMANDS,
   validBoundedVerifyCommand,
   verifyEnforcedMissionGrant,
 };

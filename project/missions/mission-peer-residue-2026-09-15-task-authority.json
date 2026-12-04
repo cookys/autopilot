@@ -1,0 +1,93 @@
+{
+  "acceptance": {
+    "contract_hash": "842aff3743e9064f1ebf3771a779ed4e797ccd9bdcdbbe7aad2fff3dad99c218",
+    "criteria_hash": "6788b3d559f508fb019f06a75d7dc19970d5730bbbbf1cd5b565c01a7e49470c",
+    "required_evidence": [
+      "mirror-parity",
+      "review",
+      "tests"
+    ]
+  },
+  "authority_status": "shadow",
+  "data_egress_policy": {
+    "mode": "local-only",
+    "rules": []
+  },
+  "effect_permissions": {
+    "effects": []
+  },
+  "escalation_policy": {
+    "on_role_denied": "block",
+    "on_scope_mismatch": "block",
+    "protected_effects_require_escalation": true
+  },
+  "execution_preferences": {
+    "assurance_profile": "conservative",
+    "assurance_source": "project-default",
+    "data_egress": "local-only",
+    "data_egress_source": "project-default",
+    "guidance_profile": "guided",
+    "guidance_source": "project-default",
+    "topology_preference": "auto",
+    "topology_source": "project-default"
+  },
+  "finish_receipt_schema": {
+    "required_fields": [
+      "authority_status",
+      "decisions_outside_user_intent",
+      "effective_profile",
+      "evidence"
+    ],
+    "schema_id": "mission-finish-v1"
+  },
+  "intent": {
+    "objective": "Ship the three peer-reported residue fixes in docs/plans/_archive/2026/09/2026-09-15-peer-residue-config-ladder-qc-namespace.md: gate resolve-config.sh tier 3 to the plugin repo itself (and resolve-doa.sh parity), namespace qc-panel.js default output by node/run-id and instruct dispatch-foreman.sh briefs accordingly, freeze the dispatch-hetero wrapper commit-subject contract in references/hetero-dispatch.md with an opt-in check in check-hands-commit.js; tests red-then-green; codex mirrors in parity.",
+    "requirements_hash": "842aff3743e9064f1ebf3771a779ed4e797ccd9bdcdbbe7aad2fff3dad99c218",
+    "scope": {
+      "allowed_tools": [
+        "bash",
+        "git",
+        "node"
+      ],
+      "artifact_roots": [
+        "docs",
+        "hooks",
+        "platforms",
+        "schemas",
+        "scripts",
+        "src"
+      ],
+      "domains": [
+        "autopilot",
+        "integration"
+      ],
+      "languages": [
+        "javascript",
+        "shell"
+      ],
+      "task_classes": [
+        "implementation",
+        "verification"
+      ]
+    }
+  },
+  "mission_graph_digest": "70ea44befdf928efed66846f65b872f102b2ef9a4d021a3eaff0cabd00269722",
+  "mission_lineage_id": "lineage-v1-0df02cb6aaf36a5e051a3eaacd18640952dec5a49cd7d58503b29ad2d2d836cf",
+  "mission_policy_digest": "23373ee72afbff25f8be9b16f3bcd18e3e07a4b88e9f7071d282e54b8e84bdb9",
+  "policy_hash": "78809e3845f5ebf1426050316ea8bede55edbf2364008dbad65bfca3b2645964",
+  "red_lines": [
+    "no-external-publish",
+    "no-production-push",
+    "no-secret-disclosure"
+  ],
+  "resource_ceiling": {
+    "max_cost_usd_micros": 50000000,
+    "max_grant_ttl_seconds": 3600,
+    "max_tokens": 1000000,
+    "max_tool_calls": 1500,
+    "max_wall_seconds": 36000
+  },
+  "schema_version": 1,
+  "task_authority_id": "a62f3220d586a78ce4e11a02197f21dde38b1cac018af0f6a7cf7b9e89525771",
+  "task_id": "peer-residue-2026-09-15"
+}

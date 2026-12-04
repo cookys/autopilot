@@ -32,6 +32,14 @@ const {
   ensureDir,
   withWriteLock,
 } = require('./lib/jsonl-store');
+// S2 gateway join (2026-11-14): the model gateway joins request speed to fleet tasks by the
+// X-Fleet-Task header; the ULID check lives only in lib/fleet-task-header.js.
+const {
+  HEADER_NAME: FLEET_TASK_HEADER_NAME,
+  SOURCE_ENV: FLEET_TASK_SOURCE_ENV,
+  resolveFleetTask,
+  warnLine: fleetTaskWarnLine,
+} = require('./lib/fleet-task-header');
 
 const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -239,6 +247,18 @@ function parseChatResponse(raw, endpoint, requestId) {
     );
   }
   const message = raw.choices[0] && raw.choices[0].message;
+  // The response spent the whole output cap (endpoint.max_tokens) and produced no content
+  // (empty or reasoning-only): the named failure, never a pass. The parser is not relaxed.
+  // Whitespace-only counts as no content here: a model that burns the whole cap on blank output
+  // (e.g. a reasoning channel that leaks newlines) produced nothing usable.
+  if (message && (typeof message.content !== 'string' || message.content.trim().length === 0)
+      && raw.choices[0].finish_reason === 'length') {
+    throw new LocalDeploymentError(
+      'output_budget_exhausted: finish_reason=length with no content '
+        + `(output budget ${endpoint.max_tokens} consumed) — fail-closed, NOT a pass; raise the endpoint max_tokens`,
+      'output_budget_exhausted',
+    );
+  }
   const toolCalls = message && message.tool_calls;
   const functionCall = message && message.function_call;
   if (!message || typeof message.content !== 'string' || message.content.length === 0
@@ -413,6 +433,10 @@ async function runLocalDispatch(options) {
     leaseDir: options.leaseDir,
   });
   const requestId = crypto.randomBytes(24).toString('hex');
+  // S2: resolve once per dispatch against endpoint.id allowlist + ULID; a gateway endpoint with a
+  // set-but-invalid id sends nothing and says so on stderr.
+  const fleetTaskHeader = resolveFleetTask(process.env[FLEET_TASK_SOURCE_ENV], endpoint.id);
+  if (!fleetTaskHeader.ok) process.stderr.write(`${fleetTaskWarnLine('dispatch-local-openai')}\n`);
   const request = chatRequest(endpoint, options.role, prompt, requestId);
   const requestHash = sha256(canonicalJson(request));
   let baseline;
@@ -436,7 +460,13 @@ async function runLocalDispatch(options) {
         token: credential.token,
         timeoutMs: endpoint.request_timeout_ms,
         maxBytes: MAX_RESPONSE_BYTES,
-        headers: { 'x-autopilot-request-id': requestId },
+        headers: {
+          'x-autopilot-request-id': requestId,
+          // S2 gateway join (2026-11-14): X-Fleet-Task only when AUTOPILOT_UPSTREAM_TASK_ID is a
+          // ULID (lib/fleet-task-header.js owns the check). Control calls (identity/capacity/cancel)
+          // stay untagged; only the model chat request joins the fleet task.
+          ...(fleetTaskHeader.id ? { [FLEET_TASK_HEADER_NAME]: fleetTaskHeader.id } : {}),
+        },
       });
     } catch (error) {
       try {

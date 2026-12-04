@@ -5,7 +5,7 @@ TEST_NAME="profile-context-isolation"
 . "$(dirname "$0")/lib.sh"
 
 CLI="$REPO_ROOT/scripts/measure-profile-context.js"
-BASELINE="$REPO_ROOT/docs/projects/_archive/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json"
+BASELINE="$REPO_ROOT/project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json"
 
 json_get() {
   node -e '
@@ -198,8 +198,16 @@ const baselineInventoryValid = Object.values(baseline.rule_inventory.category_to
   .reduce((sum, value) => sum + value, 0) === baseline.rule_inventory.canonical_rules
   && baseline.rule_inventory.rule_candidate_occurrences
     - baseline.rule_inventory.alias_occurrences === baseline.rule_inventory.canonical_rules;
-const currentInventoryValid = inventory.canonical_rules >= baseline.rule_inventory.canonical_rules
-  && inventory.rule_candidate_occurrences >= baseline.rule_inventory.rule_candidate_occurrences
+// The inventory is no longer monotonic: the 3.0.0 stage-graph rewrite removed baseline rules, each one accounted by
+// hash in guided-baseline-dispositions.json (the guided compatibility check enforces the exact relation). Every
+// baseline rule the current sources lack must be a disposition entry, so the shortfall is bounded by their count.
+const dispositionCount = JSON.parse(fs.readFileSync(
+  path.join(root, 'profiles', 'guided-baseline-dispositions.json'),
+  'utf8',
+)).dispositions.length;
+const currentInventoryValid = inventory.canonical_rules + dispositionCount >= baseline.rule_inventory.canonical_rules
+  && inventory.rule_candidate_occurrences + dispositionCount
+    >= baseline.rule_inventory.rule_candidate_occurrences
   && inventory.category_totals.obsolete === 0;
 const codex = baseline.hosts.find((host) => host.host === 'codex');
 const traces = codex && codex.evidence && codex.evidence.traces;
@@ -273,11 +281,11 @@ assert_contains "$AUTONOMOUS_BUILD_OUT" '"effective_profile": "autonomous"' "aut
 
 CATALOG_OUT="$(node "$BUILD_CLI" catalog --check --repo "$REPO_ROOT" 2>&1)"; CATALOG_EXIT=$?
 assert_exit_code "$CATALOG_EXIT" 0 "current inventory derives from the immutable P0 baseline"
-assert_contains "$CATALOG_OUT" '"canonical_rules": 798' "profile catalog accounts for every canonical rule"
-assert_eq "$(jq '.mappings | length' "$REPO_ROOT/profiles/rule-migration.json")" "798" \
+assert_contains "$CATALOG_OUT" '"canonical_rules": 619' "profile catalog accounts for every canonical rule"
+assert_eq "$(jq '.mappings | length' "$REPO_ROOT/profiles/rule-migration.json")" "619" \
   "every canonical rule has one content-addressed migration row"
 assert_eq "$(jq '[.mappings[].rule_id] | unique | length' \
-  "$REPO_ROOT/profiles/rule-migration.json")" "798" \
+  "$REPO_ROOT/profiles/rule-migration.json")" "619" \
   "rule migration identifiers are unique"
 
 P2_OUT="$(node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'
@@ -369,7 +377,6 @@ function evidenceReceipt(role, selectedScope, selectedIdentity, seed) {
     identity: exactIdentity,
     issued_at: '2026-07-25T00:30:00.000Z',
     observed_at: '2026-07-25T00:00:00.000Z',
-    expires_at: '2026-08-01T00:00:00.000Z',
     methodology: {
       kind: 'role_eval',
       name: `${role}-qualification`,
@@ -544,11 +551,13 @@ assert.equal(
 assert.deepEqual(
   guidedBundle.hooks.guidance_hooks,
   [
+    'bash-workdir-prefix',
+    'bg-quiet-sweep',
     'design-quality',
     'suggest-compact',
   ],
 );
-assert.deepEqual(autonomousBundle.hooks.guidance_hooks, []);
+assert.deepEqual(autonomousBundle.hooks.guidance_hooks, ['bash-workdir-prefix', 'bg-quiet-sweep']);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('large-file-warner'), true);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('session-start'), false);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('version-drift-check'), false);
@@ -881,6 +890,10 @@ if (args.includes('--version')) {
   process.stdout.write('2.1.220-test\\n');
   process.exit(0);
 }
+if (process.env.FAKE_CLAUDE_ENV_DUMP) {
+  fs.appendFileSync(process.env.FAKE_CLAUDE_ENV_DUMP, JSON.stringify(process.env) + '\\n');
+  fs.appendFileSync(process.env.FAKE_CLAUDE_ENV_DUMP, 'ARGV ' + JSON.stringify(args) + '\\n');
+}
 const value = (flag) => {
   const index = args.indexOf(flag);
   return index < 0 ? undefined : args[index + 1];
@@ -999,14 +1012,26 @@ assert_exit_code "$MEASURE_CWD_EXIT" 2 "measurement cannot replace the prepared 
 assert_contains "$MEASURE_CWD_OUT" "unsupported option --cwd" \
   "workspace override rejection is explicit"
 
-MEASURE_OUT="$(AUTOPILOT_PROFILE_TEST_RUNNER=1 node "$PROFILE_SESSION_CLI" measure \
+MEASURE_ENV_DUMP="$TEST_TMP/measure-child-env.jsonl"
+MEASURE_OUT="$(AUTOPILOT_SESSION_ID=parent-x CLAUDE_CODE_SESSION_ID=profile-parent-1 FAKE_CLAUDE_ENV_DUMP="$MEASURE_ENV_DUMP" AUTOPILOT_PROFILE_TEST_RUNNER=1 node "$PROFILE_SESSION_CLI" measure \
   --runtime "$GUIDED_RUNTIME" \
   --binary "$FAKE_CLAUDE" \
   --model p2-runtime-model \
   --destination fixture:claude \
   --transport test-fixture \
   --repo "$REPO_ROOT" 2>&1)"; MEASURE_EXIT=$?
+assert_file_exists "$MEASURE_ENV_DUMP" "measure: the fake child claude ran and dumped its env"
+assert_contains "$(cat "$MEASURE_ENV_DUMP" 2>/dev/null)" "AUTOPILOT_PROFILE_RUNTIME" "measure: child env dump is the runner's env"
+assert_not_contains "$(cat "$MEASURE_ENV_DUMP" 2>/dev/null)" "AUTOPILOT_SESSION_ID" \
+  "measure: child claude does NOT inherit the parent's AUTOPILOT_SESSION_ID"
 assert_exit_code "$MEASURE_EXIT" 0 "guided runtime obtains harness-reported token delta"
+# BL-0251 fleet contract for the profile runner child (RED at 3b7d283b0: the child env carried no FLEET_*)
+MEASURE_FLEET="$(node -e 'const e=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8").split("\n")[0]);process.stdout.write([e.FLEET_LIFETIME,e.FLEET_PARENT,e.FLEET_ROLE].join("|"))' "$MEASURE_ENV_DUMP" 2>/dev/null)"
+assert_eq "$MEASURE_FLEET" "ephemeral|profile-parent-1|profile-run" "measure: child claude declares FLEET_LIFETIME/FLEET_PARENT/FLEET_ROLE to fleet"
+
+# coverage (green at base too): the profile runner's claude argv carries --strict-mcp-config (src/engine/profile-runtime.js claudeArgs)
+assert_contains "$(grep '^ARGV ' "$MEASURE_ENV_DUMP" 2>/dev/null | head -1)" "--strict-mcp-config" "measure: profile runner claude argv carries --strict-mcp-config"
+
 assert_contains "$MEASURE_OUT" '"control_tokens": 180' "measured delta binds the declared token count"
 
 ARBITRARY_PROMPT_OUT="$(AUTOPILOT_PROFILE_TEST_RUNNER=1 node "$PROFILE_SESSION_CLI" run \

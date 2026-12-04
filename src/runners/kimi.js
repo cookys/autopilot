@@ -10,6 +10,9 @@ const { createRunnerTransportEnvelope } = require('../transport/runner-envelope'
 
 const RUNNER = 'kimi';
 const MODEL = 'kimi-code/k3';
+// 2026-08-19 使用者改派：kimi 席擴充到 kimi-code/k3-256k（probe PONG-K3-256K 通過）。
+// 2026-10-31 Owner 指定討論席 kimi-code/k3.1-pro（已在 official-qualification-defaults 取得資格）；author rail 同步收。
+const ALLOWED_MODELS = new Set([MODEL, 'kimi-code/k3-256k', 'kimi-code/k3.1-pro']);
 const REQUIRED_HELP_TOKENS = Object.freeze([
   '--model',
   '--prompt',
@@ -45,6 +48,9 @@ function publicFailure(status, error, transportEnvelope = null, privateRawRefere
 }
 
 function inspectKimiSurface(options = {}) {
+  if (require('../../scripts/lib/kimi-local-stop').isStopped(options.env || process.env)) {
+    return { ready: false, version: null, reason: require('../../scripts/lib/kimi-local-stop').REASON };
+  }
   const bin = typeof options.bin === 'string' && options.bin.length > 0 ? options.bin : RUNNER;
   const execute = typeof options.spawnSync === 'function' ? options.spawnSync : spawnSync;
   const timeout = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0
@@ -76,7 +82,10 @@ function inspectKimiSurface(options = {}) {
   const helpOptions = new Set(
     [...helpText.matchAll(LONG_OPTION_PATTERN)].map((match) => match[2]),
   );
-  const missing = REQUIRED_HELP_TOKENS.filter((token) => !helpOptions.has(token));
+  const required = Array.isArray(options.extraRequiredTokens)
+    ? [...REQUIRED_HELP_TOKENS, ...options.extraRequiredTokens]
+    : REQUIRED_HELP_TOKENS;
+  const missing = required.filter((token) => !helpOptions.has(token));
   if (missing.length > 0) {
     return {
       ready: false,
@@ -111,9 +120,13 @@ function writePrivateRawArtifact(rawRoot, stdout, stderr) {
 }
 
 function runKimiAuthor(input = {}, options = {}) {
-  if (input.model !== MODEL) {
+  if (require('../../scripts/lib/kimi-local-stop').isStopped(input.env || options.env || process.env)) {
+    return publicFailure('precondition_failed', require('../../scripts/lib/kimi-local-stop').REASON);
+  }
+  if (!ALLOWED_MODELS.has(input.model)) {
     return publicFailure('precondition_failed', 'kimi_model_must_be_kimi-code_k3');
   }
+  const model = input.model;
   if (typeof input.prompt !== 'string' || input.prompt.length === 0) {
     return publicFailure('precondition_failed', 'kimi_prompt_required');
   }
@@ -122,8 +135,15 @@ function runKimiAuthor(input = {}, options = {}) {
     : 300000;
   const execute = typeof options.spawnSync === 'function' ? options.spawnSync : spawnSync;
   const bin = typeof input.bin === 'string' && input.bin.length > 0 ? input.bin : RUNNER;
+  // Optional role-kit agent file (dispatch-author --role-kit): absolute path of a rail-written agent file. Absent = the argv
+  // below is exactly what it always was.
+  const agentFile = input.agentFile === undefined ? null : input.agentFile;
+  if (agentFile !== null && (typeof agentFile !== 'string' || !path.isAbsolute(agentFile))) {
+    return publicFailure('precondition_failed', 'kimi_agent_file_must_be_absolute_path');
+  }
   const surface = inspectKimiSurface({
     bin,
+    ...(agentFile === null ? {} : { extraRequiredTokens: ['--agent-file'] }),
     spawnSync: execute,
     timeoutMs: Math.min(timeoutMs, 5000),
     cwd: options.probeCwd || os.tmpdir(),
@@ -136,9 +156,10 @@ function runKimiAuthor(input = {}, options = {}) {
   const scratch = fs.mkdtempSync(path.join(options.scratchRoot || os.tmpdir(), 'autopilot-kimi-cwd-'));
   fs.chmodSync(scratch, 0o700);
   const argv = [
-    '--model', MODEL,
+    '--model', model,
     '--prompt', input.prompt,
     '--output-format', 'text',
+    ...(agentFile === null ? [] : ['--agent-file', agentFile]),
   ];
   let child;
   try {
@@ -164,7 +185,7 @@ function runKimiAuthor(input = {}, options = {}) {
   const privateRawReference = writePrivateRawArtifact(options.rawRoot, stdout, stderr);
   const transportEnvelope = createRunnerTransportEnvelope({
     runner: RUNNER,
-    model: MODEL,
+    model,
     operation: 'author',
     argv,
     cwd: scratch,
@@ -200,7 +221,7 @@ function runKimiAuthor(input = {}, options = {}) {
   }
   return {
     runner: RUNNER,
-    model: MODEL,
+    model,
     status: 'authored',
     output_digest: sha256(stdout),
     private_raw_reference: privateRawReference,

@@ -1,0 +1,150 @@
+'use strict';
+// PM ruling 01M8JPXD5Y: a Bash command that starts a cloud Chinese-provider CLI must not carry host facts to it.
+require('../scripts/lib/test-git-env');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const HOOK = path.join(__dirname, 'cn-cli-outbound-guard.js');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-cli-guard-'));
+const home = path.join(dir, 'home');
+fs.mkdirSync(home);
+// Fake host facts, assembled at run time so this file itself holds no address, key path or serial.
+const IP = ['10', '20', '30', '40'].join('.');
+const KEY = ['', 'home', 'seat', '.ssh', 'id_ed25519'].join('/');
+const SERIAL = 'Serial Number: ' + 'ABC' + '1234567';
+const CLEAN = 'Review this plan: split the module in two and add a retry with backoff.';
+
+function run(command, extra = {}) {
+  const r = spawnSync('node', [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: dir }),
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: home, ...extra },
+  });
+  return { status: r.status, stderr: r.stderr };
+}
+const blocked = (r) => { assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /BLOCKED/); };
+const allowed = (r) => assert.equal(r.status, 0, r.stderr);
+
+test('positive: a clean draft to kimi passes', () => allowed(run(`kimi -p "${CLEAN}"`)));
+
+test('negative: an internal address to kimi is blocked and not echoed', () => {
+  const r = run(`kimi -p "ssh to ${IP} and check the disk"`);
+  blocked(r);
+  assert.match(r.stderr, /internal_address/);
+  assert.ok(!r.stderr.includes(IP), 'the refusal must not echo the match');
+});
+
+test('negative: a key path to kimi is blocked', () => {
+  const r = run(`kimi -p "the key is at ${KEY}"`);
+  blocked(r);
+  assert.match(r.stderr, /key_path/);
+});
+
+test('negative: a host serial number to kimi is blocked', () => {
+  const r = run(`kimi -p "host facts: ${SERIAL}"`);
+  blocked(r);
+  assert.match(r.stderr, /host_serial/);
+});
+
+test('negative: a host short name from the host list is blocked; without the list it only warns', () => {
+  const list = path.join(dir, 'hosts.json');
+  fs.writeFileSync(list, JSON.stringify({ strong: ['zz-testhost-01'], contextual: [] }));
+  const r = run('kimi -p "check disk on zz-testhost-01"', { AUTOPILOT_LEAK_GUARD_HOSTS: list });
+  blocked(r);
+  assert.match(r.stderr, /host_name/);
+  assert.ok(!r.stderr.includes('zz-testhost-01'), 'the refusal must not echo the host');
+  allowed(run('kimi -p "check disk on zz-testhost-01"', { AUTOPILOT_LEAK_GUARD_HOSTS: path.join(dir, 'missing.json') }));
+  allowed(run('grok -p "check disk on zz-testhost-01"', { AUTOPILOT_LEAK_GUARD_HOSTS: list }));
+});
+
+test('control: the same dirty drafts to codex or grok pass', () => {
+  for (const cli of ['codex', 'grok', 'claude']) {
+    allowed(run(`${cli} -p "ssh to ${IP}; key ${KEY}; ${SERIAL}"`));
+  }
+});
+
+test('the content can arrive by file, redirect, heredoc, pipe or a shell -c wrapper', () => {
+  const plan = path.join(dir, 'plan.md');
+  fs.writeFileSync(plan, `plan\nhost ${IP}\n`);
+  blocked(run('kimi -p < plan.md'));
+  blocked(run('cat plan.md | kimi -p'));
+  blocked(run('kimi --prompt-file plan.md'));
+  blocked(run(`kimi -p <<'EOF'\nuse ${KEY}\nEOF`));
+  blocked(run(`bash -c 'kimi -p "${SERIAL}"'`));
+  blocked(run(`timeout 60 env X=1 kimi -p "host ${IP}"`));
+  fs.writeFileSync(plan, `${CLEAN}\n`);
+  allowed(run('kimi -p < plan.md'));
+});
+
+test('other barred families are covered, and a word that merely mentions kimi is not a CLI', () => {
+  blocked(run(`qwen -p "host ${IP}"`));
+  blocked(run(`qodercli -p "host ${IP}"`));
+  allowed(run(`echo "kimi is at ${IP}"`));
+  allowed(run(`grep kimi notes-${IP}.txt`));
+});
+
+// Read-only look at a CN CLI's own work directory is not a call to the CLI (hangar 01M8QYRT64, PM ruling 01M8QYQ4CG).
+test('read-only reads of a CN work directory pass, even when the file holds host facts', () => {
+  const wire = path.join(dir, '.kimi-code', 'sessions', 'a');
+  fs.mkdirSync(wire, { recursive: true });
+  fs.writeFileSync(path.join(wire, 'wire.jsonl'), `{"host":"${IP}","key":"${KEY}"}\n`);
+  allowed(run(`grep -c host ${path.join(wire, 'wire.jsonl')}`));
+  allowed(run(`cat ${path.join(wire, 'wire.jsonl')} | grep host`));
+  allowed(run(`cd ${dir}/.kimi-code && ls sessions`));
+  allowed(run(`python3 - <<'EOF'\nimport json\n.kimi-code/sessions/a/wire.jsonl\nkimi-wire.jsonl\nEOF`));
+  allowed(run(`python3 - <<EOF\nkimi\nqwen -p "host ${IP}"\nEOF`));
+  allowed(run(`./kimi_wire_dump.py ${path.join(wire, 'wire.jsonl')}`));
+  allowed(run(`.kimi-code/ ${path.join(wire, 'wire.jsonl')}`));
+});
+
+test('calling the CLI is still blocked: by name, by path into its work directory, in a pipe or in a heredoc', () => {
+  const wire = path.join(dir, '.kimi-code', 'sessions', 'a', 'wire.jsonl');
+  blocked(run(`kimi -p "host ${IP}"`));
+  blocked(run(`${path.join(dir, '.kimi-code', 'bin', 'kimi')} -p "host ${IP}"`));
+  blocked(run(`cat ${wire} | kimi -p`));
+  blocked(run(`kimi -p <<'EOF'\nhost ${IP}\nEOF`));
+  blocked(run(`python3 - <<EOF\nEOF\nkimi -p "host ${IP}"`));
+  // a heredoc fed to a shell is commands, not data
+  blocked(run(`bash <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  blocked(run(`cat <<EOF | sh\nkimi -p "host ${IP}"\nEOF`));
+});
+
+test('the test-only switch turns the guard off', () => {
+  allowed(run(`kimi -p "host ${IP}"`, { AUTOPILOT_TEST_CN_GATE_OFF: '1' }));
+});
+
+test('non-Bash tools, empty input and garbage input pass silently', () => {
+  const r = spawnSync('node', [HOOK], { input: JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/x' } }), encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.equal(spawnSync('node', [HOOK], { input: '', encoding: 'utf8' }).status, 0);
+  assert.equal(spawnSync('node', [HOOK], { input: '{nope', encoding: 'utf8' }).status, 0);
+});
+
+// BL-0542 (tightening only): a call inside a double-quoted substitution runs, so it is blocked.
+test('a real call inside a double-quoted substitution is blocked, also when its end is uncertain', () => {
+  blocked(run(`echo "$(kimi -p ${IP})"`));
+  blocked(run(`echo "\`kimi -p ${IP}\`"`));
+  blocked(run(`echo "$(echo "$(kimi -p ${IP})")"`));
+  blocked(run(`echo "$((kimi -p ${IP}); true)"`));
+  blocked(run(`echo "$(date # )\nkimi -p ${IP})"`));
+  blocked(run(`echo "$(date # don't\nkimi -p ${IP})"`));
+  blocked(run(`echo "\`date # don't\nkimi -p ${IP}\`"`));
+  blocked(run(`echo "$(case x in x) kimi -p ${IP};; esac)"`));
+  blocked(run(`echo "\`echo \\\`kimi -p ${IP}\\\`\`"`));
+});
+
+// A `#` is never treated as a comment: guessing wrong would drop a command that runs.
+test('a call is not lost behind a # or a substitution', () => {
+  blocked(run(`echo $(printf x)#; kimi -p ${IP}`));
+  blocked(run(`echo x #; kimi -p ${IP}`));
+  blocked(run(`echo "\`date # don't\n\`"; kimi -p ${IP}`));
+  blocked(run(`X=$(date +%s) kimi -p ${IP}`));
+});
+
+test('a single-quoted substitution is literal text', () => {
+  allowed(run(`echo '$(kimi -p ${IP})'`));
+});

@@ -8,12 +8,15 @@
 #   scripts/completeness-scan.sh --all           # scan all tracked files
 #   scripts/completeness-scan.sh --range A..B    # scan files changed in commit range
 #   scripts/completeness-scan.sh --files f1 f2   # explicit file list
+#     A single joined argument is split automatically; if it holds a newline it
+#     splits on newlines only (names with spaces survive), CRLF loses the \r;
+#     warnings go to stderr; directories give no warning.
 #
 # Exit codes:
 #   0  clean (no new findings; pre-existing findings still allowed)
 #   1  has new findings — gate fails. "New" = uncommitted (staged/working-tree)
 #      OR, in --range mode, committed WITHIN the range (introduced after the base).
-#   2  usage / internal error
+#   2  usage / internal error (incl. --files naming no existing regular file)
 #
 # Output: JSON to stdout. Use `jq` to consume.
 
@@ -21,14 +24,42 @@ set -euo pipefail
 
 MODE="staged"
 FILES=()
+declare -A SPLIT_FROM=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --all)    MODE="all"; shift ;;
     --range)  MODE="range"; RANGE="$2"; shift 2 ;;
-    --files)  MODE="files"; shift; while [[ $# -gt 0 && "$1" != --* ]]; do FILES+=("$1"); shift; done ;;
+    --files)  MODE="files"; shift
+              while [[ $# -gt 0 && "$1" != --* ]]; do
+                # One argument holding a joined list ("f1 f2", or one file per line) is
+                # not a file; split it instead of silently scanning 0 files (clean:true).
+                # A newline-bearing argument splits on newlines only, so names with
+                # spaces survive; otherwise it splits on whitespace.
+                if [[ ! -f "$1" && "$1" =~ [[:space:]] ]]; then
+                  if [[ "$1" == *$'\n'* ]]; then
+                    IFS=$'\n' read -r -d '' -a _split <<< "$1" || true
+                  else
+                    read -r -d '' -a _split <<< "$1" || true
+                  fi
+                  for _p in "${_split[@]}"; do
+                    _p="${_p%$'\r'}"
+                    # Trim blanks around the piece unless the untrimmed name is a real file.
+                    if [[ ! -e "$_p" ]]; then
+                      _p="${_p#"${_p%%[![:space:]]*}"}"
+                      _p="${_p%"${_p##*[![:space:]]}"}"
+                    fi
+                    [[ -n "$_p" ]] || continue
+                    SPLIT_FROM["$_p"]="$1"
+                    FILES+=("$_p")
+                  done
+                else
+                  FILES+=("$1")
+                fi
+                shift
+              done ;;
     -h|--help)
-      sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -65,11 +96,12 @@ is_scannable() {
   case "$f" in
     *.png|*.jpg|*.jpeg|*.gif|*.ico|*.pdf|*.zip|*.tar*|*.gz|*.so|*.dylib|*.dll|*.exe|*.bin|*.wasm) return 1 ;;
     *.lock|*lockb|package-lock.json|yarn.lock|Cargo.lock|go.sum|Pipfile.lock|poetry.lock) return 1 ;;
+    */references/completeness-gate.md) return 1 ;;  # documents the markers literally
     */node_modules/*|*/dist/*|*/build/*|*/.git/*|*/vendor/*|*/target/*) return 1 ;;
   esac
   # heuristic: if file(1) says binary, skip
   if command -v file >/dev/null 2>&1; then
-    case "$(file -b --mime-encoding "$f" 2>/dev/null)" in
+    case "$(file -L -b --mime-encoding "$f" 2>/dev/null)" in
       binary) return 1 ;;
     esac
   fi
@@ -77,11 +109,13 @@ is_scannable() {
 }
 
 # Pattern definitions (POSIX ERE)
-PAT_MARKER='(TODO|FIXME|HACK|XXX|TEMP)\b'
+# Three to five X in a row is a marker; six or more is a mktemp template, not a marker.
+# Built from pieces so this definition line never matches its own scan.
+PAT_MARKER='(TO''DO|FIX''ME|HA''CK|TE''MP)\b|(^|[^X])X{3,5}\b'
 PAT_EMPTY_IMPL='^[[:space:]]*return[[:space:]]+(\{\}|0)[[:space:]]*;[[:space:]]*$'
 PAT_DISABLED_TEST='(\bDISABLED_[A-Za-z0-9_]+|GTEST_SKIP\(\)|^[[:space:]]*//[[:space:]]*TEST[[:space:]]*\()'
 PAT_PLACEHOLDER_ASSERT='EXPECT_TRUE\([[:space:]]*true[[:space:]]*\)|assert\([[:space:]]*True[[:space:]]*\)'
-PAT_PROTO_TODO='message[[:space:]]+[A-Za-z0-9_]+[[:space:]]*\{[[:space:]]*\}'
+PAT_PROTO_EMPTY='message[[:space:]]+[A-Za-z0-9_]+[[:space:]]*\{[[:space:]]*\}'
 
 # classify_new(file, line) → "true" | "false"
 # A finding is "new" if HEAD's git blame for that line doesn't exist OR points
@@ -148,7 +182,7 @@ scan_file() {
   # proto_empty_message (only .proto files)
   case "$file" in
     *.proto)
-      grep -nE "$PAT_PROTO_TODO" -- "$file" 2>/dev/null | while IFS=: read -r ln rest; do
+      grep -nE "$PAT_PROTO_EMPTY" -- "$file" 2>/dev/null | while IFS=: read -r ln rest; do
         emit_finding "$file" "$ln" "proto_empty" "${rest#"${rest%%[![:space:]]*}"}"
       done
       ;;
@@ -160,12 +194,28 @@ TMPF="$(mktemp)"
 trap 'rm -f "$TMPF"' EXIT
 
 scanned=0
+existing=0
 for f in "${FILES[@]:-}"; do
   [[ -n "$f" ]] || continue
+  if [[ ! -e "$f" || ( ! -d "$f" && ! -f "$f" ) ]]; then
+    if [[ -n "${SPLIT_FROM[$f]:-}" ]]; then
+      echo "completeness-scan: argument '${SPLIT_FROM[$f]}' was split; piece '$f' is not a regular file" >&2
+    else
+      echo "completeness-scan: skipping '$f' (not a regular file)" >&2
+    fi
+  fi
+  [[ -f "$f" ]] && existing=$((existing + 1))
   if ! is_scannable "$f"; then continue; fi
   scanned=$((scanned + 1))
   scan_file "$f" >> "$TMPF" || true
 done
+
+# An explicit --files list with no existing regular file is a usage error (a typo must
+# not pass the gate as clean with zero files scanned).
+if [[ "$MODE" == "files" && "$existing" -eq 0 ]]; then
+  echo "completeness-scan: --files named no existing regular file; nothing to scan" >&2
+  exit 2
+fi
 
 # Build JSON
 total="$(wc -l < "$TMPF" | tr -d ' ')"

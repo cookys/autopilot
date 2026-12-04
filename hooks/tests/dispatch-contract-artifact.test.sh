@@ -12,6 +12,10 @@ STUBS_DIR="$TEST_TMP/stubs"
 CONTRACTS_DIR="$TEST_TMP/contracts"
 PROMPT_FILE="$TEST_TMP/prompt.txt"
 
+# None of these cases is about strikes. Each failing dispatch would otherwise append an ordinary_strike
+# to $CAPS/strikes.jsonl; at 3 strikes dispatch-contract.js refuses later cases with precondition_failed.
+# Suppress the writer (the documented debug hatch) so every case sees a clean strike store.
+export AUTOPILOT_STRIKE_WRITER=off
 mkdir -p "$MINI_REPO" "$SCORES" "$CAPS" "$SESSION_DIR_EMPTY" "$STUBS_DIR" "$CONTRACTS_DIR"
 printf 'Do the task.\n' > "$PROMPT_FILE"
 
@@ -27,7 +31,7 @@ git init -q -b main "$MINI_REPO"
   mkdir -p docs/plans
   printf '## Unit spec\nBody.\n' > docs/plans/spec.md
   mkdir -p .claude
-  printf '# Review Loop Config\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n' > .claude/review-loop-config.md
+  printf '# Review Loop Config\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_engine: gpt-5.3-codex-spark\n- implementer_runner: codex\n- implementer_effort: high\n- override: reviewer | until 2099-01-01 | test fixture seat\n- reviewer_engine: claude-opus\n- reviewer_runner: claude-native\n- reviewer_effort: high\n' > .claude/review-loop-config.md
   printf 'keep\n' > keep.txt
   git add .
   git commit -qm "B"
@@ -38,7 +42,7 @@ git init -q -b main "$MINI_REPO"
 DEP_SHA=$(cat "$TEST_TMP/dep.sha")
 BASE_SHA=$(cat "$TEST_TMP/base.sha")
 
-ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}'
+ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}'
 printf '%s\n' "$ENGINE_ROW" > "$TEST_TMP/engine-row.json"
 if ! ENGINE_SCORECARD_DIR="$SCORES" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$TEST_TMP/engine-row.json" > /dev/null; then
   fail "Infrastructure error: scorecard seeding failed"
@@ -246,5 +250,57 @@ STATUS8=$(json_get "$LAST_JSON" "status")
 assert_eq "$STATUS8" "committed"
 assert_contains "$LAST_JSON" '"boundary": "ok"'
 assert_not_contains "$LAST_JSON" "boundary_rejected"
+
+# Case 9: frozen_four_tuple digest immutability (autonomous-brain P1 / KR1 wiring).
+# check must name a modified frozen surface; a fresh digest must not raise it.
+FFT_BASE_SHA=$(git -C "$MINI_REPO" rev-parse HEAD)
+SPEC_SHA=$(sha256sum "$MINI_REPO/docs/plans/spec.md" | cut -d' ' -f1)
+DAG_JSON='{"schema":1,"deliverables":[{"id":"c3-fixture-unit","paths":["done.txt"],"churn_budget":{"max_files":1,"max_lines":10}}]}'
+printf '%s\n' "$DAG_JSON" > "$MINI_REPO/dag.json"
+( cd "$MINI_REPO" && git add dag.json && git commit -qm dag )
+FFT_BASE_SHA=$(git -C "$MINI_REPO" rev-parse HEAD)
+DAG_SHA=$(sha256sum "$MINI_REPO/dag.json" | cut -d' ' -f1)
+fft_contract() { # $1 out, $2 dag digest
+  node -e "
+const fs=require('fs');
+const c=JSON.parse(fs.readFileSync('$CONTRACTS_DIR/base.json','utf8'));
+c.base_sha='$FFT_BASE_SHA';
+c.frozen_four_tuple={granularity_path:'dag.json',granularity_digest:'$2',
+  gate_set:['defect-review'],rubric_path:'docs/plans/spec.md',rubric_digest:'$SPEC_SHA',
+  control_plane_pins:{'docs/plans/spec.md':'$SPEC_SHA'}};
+fs.writeFileSync('$1',JSON.stringify(c));"
+}
+fft_contract "$CONTRACTS_DIR/fft-bad.json" "0000000000000000000000000000000000000000000000000000000000000000"
+FFT_OUT=$(ENGINE_SCORECARD_DIR="$SCORES" ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACTS_DIR/fft-bad.json" --repo "$MINI_REPO" --json 2>&1 || true)
+assert_contains "$FFT_OUT" "frozen surface was modified" "stale granularity digest is named by check"
+fft_contract "$CONTRACTS_DIR/fft-ok.json" "$DAG_SHA"
+FFT_OUT=$(ENGINE_SCORECARD_DIR="$SCORES" ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACTS_DIR/fft-ok.json" --repo "$MINI_REPO" --json 2>&1 || true)
+assert_not_contains "$FFT_OUT" "frozen surface was modified" "fresh digests raise no frozen-surface reason"
+
+# Case 10: first-use qualification override (autonomous-brain P7, KR6).
+# No evidence + no override → refusal; valid override → GO with the reason
+# recorded (never silent); expired override → refusal. Empty scorecard dir
+# simulates an engine with no evidence at all.
+EMPTY_SCORES="$TEST_TMP/scores-empty"; mkdir -p "$EMPTY_SCORES"
+KR6_OUT=$(ENGINE_SCORECARD_DIR="$EMPTY_SCORES" ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACTS_DIR/base.json" --repo "$MINI_REPO" --json 2>&1 || true)
+assert_contains "$KR6_OUT" "no qualified scorecard row" "no evidence + no override refused"
+assert_contains "$KR6_OUT" "--qualification-override, the only evidence-free path" "the only bypass is named"
+cat > "$TEST_TMP/override.json" <<'JSON'
+{"schema":1,"overrides":[{"engine":"gpt-5.3-codex-spark","runner":"codex","role":"implementer","reason":"first-use audition, operator accepts risk","operator":"cookys","expires":"2099-01-01"}]}
+JSON
+KR6_OUT=$(ENGINE_SCORECARD_DIR="$EMPTY_SCORES" ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACTS_DIR/base.json" --repo "$MINI_REPO" --qualification-override "$TEST_TMP/override.json" --json 2>&1 || true)
+assert_contains "$KR6_OUT" '"verdict":"GO"' "valid override admits"
+assert_contains "$KR6_OUT" '"assurance":"operator-override"' "evidence-free admission named"
+assert_contains "$KR6_OUT" "first-use audition" "override reason recorded in the GO output"
+cat > "$TEST_TMP/override-expired.json" <<'JSON'
+{"schema":1,"overrides":[{"engine":"gpt-5.3-codex-spark","runner":"codex","role":"implementer","reason":"stale","operator":"cookys","expires":"2020-01-01"}]}
+JSON
+KR6_OUT=$(ENGINE_SCORECARD_DIR="$EMPTY_SCORES" ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACTS_DIR/base.json" --repo "$MINI_REPO" --qualification-override "$TEST_TMP/override-expired.json" --json 2>&1 || true)
+assert_contains "$KR6_OUT" "no qualified scorecard row" "expired override refused"
+cat > "$TEST_TMP/override-malformed-expiry.json" <<'JSON'
+{"schema":1,"overrides":[{"engine":"gpt-5.3-codex-spark","runner":"codex","role":"implementer","reason":"malformed expiry","operator":"cookys","expires":"forever"}]}
+JSON
+KR6_OUT=$(ENGINE_SCORECARD_DIR="$EMPTY_SCORES" ENGINE_CAPABILITY_DIR="$CAPS" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACTS_DIR/base.json" --repo "$MINI_REPO" --qualification-override "$TEST_TMP/override-malformed-expiry.json" --json 2>&1 || true)
+assert_contains "$KR6_OUT" "no qualified scorecard row" "malformed override expiry refused"
 
 finalize_test

@@ -1,0 +1,403 @@
+'use strict';
+// data-class-policy.js — allowlist for transcript content (AR layer 2, fleet task 01M7DJQ5SMD4FETKXVYW38P1HD).
+//
+// scripts/lib/data-class-policy.json is the only policy. transcript.mode is "allow";
+// families outside that list are refused, including unknown and any new vendor.
+// deny_families is the second lock (zhipu, moonshot, minimax, alibaba, deepseek, meituan, qoder).
+// It must cover cn-model-dispatch-gate BARRED_FAMILIES — that array stays the cloud-dispatch
+// list; this file is the transcript list, and loadPolicy() refuses a policy that drops a barred id.
+// deny_names arms a deny family: the family stays denied while any deny_name classifies as that
+// family via familyOfEngine. Removing the qwen token disarms alibaba; the allowlist still blocks
+// it until alibaba is added there.
+//
+// No environment variable and no CLI flag overrides a denial. Change the policy file.
+//
+// Endpoint labels come from scripts/endpoints.env.example (AUTOPILOT_ENDPOINT_<NAME>_URL).
+// A fleet-local name in local-sandbox-endpoints.json (qwen_local) maps to model qwen and is
+// classified the same way — local qwen is not exempt for transcript content.
+//
+// CLI: node scripts/lib/data-class-policy.js check --engine E [--model M] [--endpoint EP] --data-class transcript
+//   exit 0 allowed; exit 3 refused (one stderr line); exit 2 usage.
+//
+// assertDataClass(engine, endpoint, cls) is what a later AR runner calls at startup.
+// No AR_ pipeline runner exists yet, so a test that "skipping the call fails" waits for that runner.
+//
+// Node >= 20.10, built-ins only.
+
+const fs = require('fs');
+const path = require('path');
+const { familyOfEngine } = require('./stage-write');
+const { BARRED_FAMILIES, localEndpoints } = require('./cn-model-dispatch-gate');
+const routingTable = require('./routing-table');
+
+const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
+const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || routingTable.ROUTING_TABLE_PATH;
+const ENDPOINTS_EXAMPLE = path.join(__dirname, '..', 'endpoints.env.example');
+
+function loadPolicy() {
+  let policy;
+  try {
+    policy = JSON.parse(fs.readFileSync(POLICY_PATH, 'utf8'));
+  } catch (e) {
+    const err = new Error(`data-class-policy: unreadable policy (${e.message})`);
+    err.code = 3;
+    throw err;
+  }
+  if (!Array.isArray(policy.deny_families)) {
+    const err = new Error('data-class-policy: deny_families missing');
+    err.code = 3;
+    throw err;
+  }
+  for (const f of BARRED_FAMILIES) {
+    if (!policy.deny_families.includes(f)) {
+      const err = new Error(`data-class-policy: deny_families missing barred family ${f}`);
+      err.code = 3;
+      throw err;
+    }
+  }
+  return policy;
+}
+
+function exampleEndpointLabels() {
+  let text = '';
+  try { text = fs.readFileSync(ENDPOINTS_EXAMPLE, 'utf8'); } catch { text = ''; }
+  const set = new Set();
+  for (const m of text.matchAll(/AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_URL/g)) set.add(m[1].toLowerCase());
+  return set;
+}
+
+// Endpoint label → model name, then familyOfEngine. Example-file labels use the label
+// itself (GLM → glm, QWEN38 → qwen38). qwen_local is not in the example file; its model is qwen.
+function endpointModelName(endpoint) {
+  const key = String(endpoint || '').trim().toLowerCase();
+  if (!key) return '';
+  if (exampleEndpointLabels().has(key)) return key;
+  if (localEndpoints().some((n) => String(n).toLowerCase() === key)) {
+    if (key.includes('qwen') || key.includes('qwq')) return 'qwen';
+    return key;
+  }
+  return key;
+}
+
+function nameDenied(name, policy) {
+  const n = String(name || '').toLowerCase();
+  return (policy.deny_names || []).some((t) => t && n.includes(String(t).toLowerCase()));
+}
+
+function familyArmed(family, policy) {
+  if (!(policy.deny_families || []).includes(family)) return false;
+  return (policy.deny_names || []).some((t) => familyOfEngine(t) === family);
+}
+
+function classify(name, policy, cls) {
+  const family = familyOfEngine(name);
+  const rule = policy[cls];
+  if (!rule || rule.mode !== 'allow' || !Array.isArray(rule.families)) {
+    return { ok: false, family, name, why: 'policy is not an allowlist' };
+  }
+  const allowOk = rule.families.includes(family);
+  const denied = nameDenied(name, policy) || familyArmed(family, policy);
+  if (allowOk && !denied) return { ok: true, family, name };
+  const why = [];
+  if (!allowOk) why.push('not in allowlist');
+  if (denied) why.push('deny list');
+  return { ok: false, family, name, why: why.join('; ') || 'refused' };
+}
+
+function verdict(engine, endpoint, cls, policy) {
+  const c = String(cls || '');
+  if (!policy || !c || !policy[c]) {
+    return { ok: false, family: 'unknown', reason: `data-class ${c || '(missing)'}: refused (unknown data class)` };
+  }
+  const probes = [];
+  if (engine) probes.push({ kind: 'engine', name: String(engine), model: String(engine) });
+  if (endpoint) {
+    const ep = String(endpoint);
+    probes.push({ kind: 'endpoint', name: ep, model: endpointModelName(ep) });
+  }
+  if (!probes.length) {
+    return { ok: false, family: 'unknown', reason: `data-class ${c}: refused (no engine) family=unknown (not in allowlist)` };
+  }
+  let last = null;
+  for (const p of probes) {
+    const r = classify(p.model, policy, c);
+    last = r;
+    if (!r.ok) {
+      const who = p.kind === 'endpoint' ? `endpoint ${p.name} model=${p.model}` : p.model;
+      return { ok: false, family: r.family, name: p.model, reason: `data-class ${c}: refused ${who} family=${r.family} (${r.why})` };
+    }
+  }
+  return { ok: true, family: last.family, name: last.name, reason: '' };
+}
+
+function checkNames(names, endpoint, cls, policy) {
+  const list = [];
+  for (const n of names) {
+    if (n && !list.includes(n)) list.push(n);
+  }
+  if (!list.length && !endpoint) {
+    return { ok: false, family: 'unknown', reason: `data-class ${cls}: refused (no engine) family=unknown (not in allowlist)` };
+  }
+  let last = null;
+  for (const n of list) {
+    last = verdict(n, '', cls, policy);
+    if (!last.ok) return last;
+  }
+  if (endpoint) return verdict('', endpoint, cls, policy);
+  return last;
+}
+
+function loadLanes() {
+  const overridePath = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH;
+  if (!overridePath) {
+    try {
+      return routingTable.lanes();
+    } catch (e) {
+      const err = new Error(`data-class-policy: unreadable lanes registry (${e.message})`);
+      err.code = 3;
+      throw err;
+    }
+  }
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(overridePath, 'utf8'));
+  } catch (e) {
+    const err = new Error(`data-class-policy: unreadable lanes registry (${e.message})`);
+    err.code = 3;
+    throw err;
+  }
+  if (!data || typeof data.lanes !== 'object' || Array.isArray(data.lanes) || data.lanes === null) {
+    const err = new Error('data-class-policy: lanes registry missing lanes map');
+    err.code = 3;
+    throw err;
+  }
+  return data.lanes;
+}
+
+function laneEntry(lane, lanesMap) {
+  const key = String(lane || '').trim().toLowerCase();
+  if (!key || !lanesMap || !Object.prototype.hasOwnProperty.call(lanesMap, key)) {
+    return { data_class: 'private', origin: 'unregistered', registered: false };
+  }
+  const entry = lanesMap[key];
+  const dc = entry && (entry.data_class === 'internal' || entry.data_class === 'private' || entry.data_class === 'infra')
+    ? entry.data_class
+    : 'private';
+  return {
+    data_class: dc,
+    origin: (entry && entry.origin) || '',
+    registered: true,
+  };
+}
+
+const PRIVATE_ALLOWED_FAMILIES = ['anthropic', 'openai', 'google', 'xai'];
+
+function isLocalEndpointName(endpoint) {
+  const k = String(endpoint || '').trim().toLowerCase();
+  return !!k && localEndpoints().some((n) => String(n).toLowerCase() === k);
+}
+
+// Private lanes accept a GLM name as local only when it says so (local-glm, glm-5.3-flash); a bare "glm-5.3"
+// could be the cloud z.ai model, so it stays refused (fail-closed on ambiguity).
+function isLocalGlmExplicit(name) {
+  const s = String(name || '').trim().toLowerCase();
+  return !!s && !/z\.ai|glm-5\.4/.test(s) && /local-glm|glm-5\.3-flash/.test(s);
+}
+
+// True when a private lane may use this model/endpoint name: allowed vendor family or local self-hosted.
+function privateNameOk(name) {
+  return PRIVATE_ALLOWED_FAMILIES.includes(familyOfEngine(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name);
+}
+
+function isLocalGlm53(name) {
+  const s = String(name || '').trim().toLowerCase();
+  if (!s) return false;
+  if (/z\.ai|glm-5\.4/.test(s)) return false;
+  return /glm-5\.3(?:-flash)?|local-glm/.test(s);
+}
+
+// Rollout knob: enforce (default) refuses; shadow reports the would-be refusal on stderr and allows;
+// off allows silently (sandboxes and unit tests of unrelated hooks).
+function checkLane(args, policy, lanesMap) {
+  const v = checkLaneStrict(args, policy, lanesMap);
+  if (v.ok) return v;
+  const mode = String(process.env.AUTOPILOT_DATA_CLASS_LANE_MODE || 'enforce').toLowerCase();
+  if (mode === 'off') return { ...v, ok: true, mode };
+  if (mode === 'shadow') {
+    process.stderr.write(`[data-class-lane shadow] would refuse: ${v.reason}\n`);
+    return { ...v, ok: true, mode };
+  }
+  return v;
+}
+
+function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, lanesMap) {
+  const info = laneEntry(lane, lanesMap);
+  const names = [];
+  // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
+  if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
+  if (model && !names.includes(String(model))) names.push(String(model));
+
+  // Restricted = private lanes plus infrastructure lanes (PM ledger a2c3593e: host facts stay off cloud Chinese models).
+  if (info.data_class === 'private' || info.data_class === 'infra') {
+    // PM ruling 01M8P6KWST: a private lane may use Claude, OpenAI, Google, xAI and local self-hosted models;
+    // only cloud Chinese-operator models are barred. Unknown families stay refused (fail-closed).
+    if (!names.length) {
+      return {
+        ok: false,
+        data_class: info.data_class,
+        family: 'unknown',
+        reason: `data-class-lane: restricted lane "${lane || '(missing)'}" refused (no engine)`,
+      };
+    }
+    const localEp = isLocalEndpointName(endpoint);
+    // The endpoint receives the prompt whatever the model is called, so it is judged too.
+    if (endpoint && !localEp) {
+      const epName = endpointModelName(endpoint);
+      const epFam = familyOfEngine(epName);
+      if (!PRIVATE_ALLOWED_FAMILIES.includes(epFam) && !isLocalGlmExplicit(epName)) {
+        return {
+          ok: false,
+          data_class: 'private',
+          family: epFam,
+          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused endpoint ${endpoint} family=${epFam} (cloud Chinese or unknown)`,
+        };
+      }
+    }
+    for (const n of names) {
+      const fam = familyOfEngine(n);
+      if (PRIVATE_ALLOWED_FAMILIES.includes(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
+      return {
+        ok: false,
+        data_class: 'private',
+        family: fam,
+        reason: `data-class-lane: private lane "${lane || '(missing)'}" refused ${n} family=${fam} (cloud Chinese or unknown)`,
+      };
+    }
+    return { ok: true, data_class: 'private', family: familyOfEngine(names[0]), reason: '' };
+  }
+
+  // internal (public) lane: operator 2026-11-25 "private data stays off Chinese models, nothing else is restricted".
+  // The transcript allowlist applies only when the task reads transcripts (dataClass === 'transcript').
+  if (dataClass !== 'transcript') {
+    // Known families (incl. glm, kimi, minimax) pass; an unknown name (a bare runner, a typo) stays refused.
+    const bad = names.find((n) => familyOfEngine(n) === 'unknown' && !isLocalGlm53(n));
+    if (!names.length || bad !== undefined) {
+      return {
+        ok: false,
+        data_class: 'internal',
+        family: 'unknown',
+        reason: `data-class-lane: lane "${lane || '(missing)'}" refused ${bad === undefined ? '(no engine)' : bad + ' family=unknown'} (unknown engine)`,
+      };
+    }
+    return { ok: true, data_class: 'internal', family: familyOfEngine(names[0]), reason: '' };
+  }
+  if (info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
+    return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
+  }
+  const v = checkNames(names, endpoint || '', 'transcript', policy);
+  return { ok: v.ok, data_class: 'internal', family: v.family, reason: v.reason };
+}
+
+// Lane header of a brief: first `Lane: <name>` within the head 20 lines; '' when absent or unreadable
+// (an empty lane is unregistered, hence private: fail-closed).
+function laneFromPromptFile(file) {
+  try {
+    const head = fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(0, 20);
+    for (const line of head) {
+      const m = line.match(/^\s*(?:[-*]\s+)?(?:\*\*)?lane(?:\*\*)?\s*:\s*(\S+)/i);
+      if (m) return m[1].replace(/^[`"'*]+|[`"'*]+$/g, '');
+    }
+  } catch { /* unreadable -> '' */ }
+  return '';
+}
+
+function assertDataClass(engine, endpoint, cls, lane) {
+  const v = (lane !== undefined && lane !== null && lane !== '')
+    ? checkLane({ lane, engine, endpoint, dataClass: cls }, loadPolicy(), loadLanes())
+    : verdict(engine, endpoint, cls, loadPolicy());
+  if (!v.ok) {
+    const err = new Error(v.reason);
+    err.code = 3;
+    err.family = v.family;
+    throw err;
+  }
+  return v;
+}
+
+function take(argv, i) {
+  const next = argv[i + 1];
+  if (next === undefined || String(next).startsWith('--')) return null;
+  return next;
+}
+
+function main(argv) {
+  if (argv.length === 0 || argv[0] === '-h' || argv[0] === '--help') {
+    process.stdout.write('usage: data-class-policy.js check --engine E [--model M] [--endpoint EP] --data-class NAME\n');
+    process.stdout.write('       data-class-policy.js check-lane (--lane L | --prompt-file F) --engine E [--model M] [--endpoint EP]\n');
+    return argv.length === 0 ? 2 : 0;
+  }
+  const cmd = argv[0];
+  if (cmd !== 'check' && cmd !== 'check-lane') {
+    process.stderr.write(`data-class-policy: unknown command ${cmd}\n`);
+    return 2;
+  }
+  let lane = '';
+  let promptFile = '';
+  let engine = '';
+  let model = '';
+  let endpoint = '';
+  let cls = '';
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--lane' || a === '--prompt-file' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
+      const v = take(argv, i);
+      if (v === null) {
+        process.stderr.write(`data-class-policy: missing ${a} value\n`);
+        return 2;
+      }
+      i += 1;
+      if (a === '--lane') lane = v;
+      else if (a === '--prompt-file') promptFile = v;
+      else if (a === '--engine') engine = v;
+      else if (a === '--model') model = v;
+      else if (a === '--endpoint') endpoint = v;
+      else cls = v;
+    } else {
+      process.stderr.write(`data-class-policy: unknown arg ${a}\n`);
+      return 2;
+    }
+  }
+  if (cmd === 'check-lane') {
+    if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
+    const v = checkLane({ lane, engine, model, endpoint, dataClass: cls }, loadPolicy(), loadLanes());
+    if (!v.ok) {
+      process.stderr.write(`${v.reason}\n`);
+      return 3;
+    }
+    return 0;
+  }
+  if (!cls) {
+    process.stderr.write('data-class-policy: missing --data-class\n');
+    return 2;
+  }
+  const names = [];
+  if (engine) names.push(engine);
+  if (model) names.push(model);
+  const v = checkNames(names, endpoint, cls, loadPolicy());
+  if (!v.ok) {
+    process.stderr.write(`${v.reason}\n`);
+    return 3;
+  }
+  return 0;
+}
+
+module.exports = { privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+
+if (require.main === module) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (e) {
+    process.stderr.write(`${e.message}\n`);
+    process.exitCode = e.code || 3;
+  }
+}

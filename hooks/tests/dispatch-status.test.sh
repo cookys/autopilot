@@ -280,7 +280,7 @@ EOF
 chmod +x "$STUB_OK"
 make_agy_stub_versioned "$STUB_OK"
 
-OUT="$(cd "$SBX" && "$HETERO" --branch t/obs-e2e --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>/dev/null)"; RC=$?
+OUT="$(cd "$SBX" && "$HETERO" --no-verify-tip --branch t/obs-e2e --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "0" "e2e: committed exit 0"
 assert_contains "$OUT" '"status": "committed"' "e2e: committed status"
 assert_contains "$OUT" '"run_id": "hetero-' "e2e: final JSON carries generated run_id"
@@ -311,7 +311,7 @@ chmod +x "$STUB_SLOW"
 make_agy_stub_versioned "$STUB_SLOW"
 
 MIDOUT_FILE="$TEST_TMP/mid.json"
-( cd "$SBX" && "$HETERO" --branch t/obs-mid --prompt-file "$PROMPT" --agy-bin "$STUB_SLOW" > "$MIDOUT_FILE" 2>/dev/null ) &
+( cd "$SBX" && "$HETERO" --no-verify-tip --branch t/obs-mid --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_SLOW" > "$MIDOUT_FILE" 2>/dev/null ) &
 DISPATCH_PID=$!
 # Poll for a mid-run observation (manifest present AND alive:true) rather than
 # assuming a fixed offset into the stub's sleep window (load can consume the
@@ -365,9 +365,20 @@ fi
 
 # ---------- 8. AUTOPILOT_DISPATCH_MANIFEST=0 escape hatch ----------
 RUNS_DIR2="$TEST_TMP/runs2"; mkdir -p "$RUNS_DIR2"
-OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR2" AUTOPILOT_DISPATCH_MANIFEST=0 "$HETERO" --branch t/obs-off --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>/dev/null)"
+OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR2" AUTOPILOT_DISPATCH_MANIFEST=0 "$HETERO" --no-verify-tip --branch t/obs-off --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"
 assert_contains "$OUT" '"status": "committed"' "manifest-off: dispatch unaffected"
-assert_eq "$(ls "$RUNS_DIR2" 2>/dev/null | wc -l | tr -d ' ')" "0" "manifest-off: no manifest written"
+assert_eq "$(find "$RUNS_DIR2" -name "*.manifest.json" 2>/dev/null | wc -l | tr -d ' ')" "0" "manifest-off: no manifest written"
 git -C "$SBX" branch -D t/obs-off >/dev/null 2>&1
+
+# unknown is null, never 0: opencode / pi-rpc steps that omit a key leave that key null in the usage line
+NZ="$TEST_TMP/nullzero"; mkdir -p "$NZ"
+printf '%s\n' '{"type":"step_finish","part":{"tokens":{"total":9,"input":5,"output":4}}}' > "$NZ/oc.jsonl"
+OUT="$(node "$STATUS_JS" --log "$NZ/oc.jsonl" --usage-only --format jsonl-opencode)"
+assert_contains "$OUT" '"cache_read_tokens":null' "usage-only opencode: absent cache.read is null, not 0"
+assert_contains "$OUT" '"input_tokens":5' "usage-only opencode: reported input kept"
+printf '%s\n' '{"type":"message_end","message":{"usage":{"input":5,"output":4}}}' > "$NZ/pi.jsonl"
+OUT="$(node "$STATUS_JS" --log "$NZ/pi.jsonl" --usage-only --format pi-rpc)"
+assert_contains "$OUT" '"cache_read_tokens":null' "usage-only pi-rpc: absent cacheRead is null, not 0"
+assert_contains "$OUT" '"total_tokens":9' "usage-only pi-rpc: total from reported input+output"
 
 finalize_test

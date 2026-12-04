@@ -236,7 +236,7 @@ assert_eq "$?" "2" "bad --version exits 2"
 OUT=$(node "$SCRIPT" 2>&1)
 EC=$?
 assert_exit_in_0_or_1 "$EC" "real-repo smoke exits 0 or 1 (not usage/crash)"
-if printf '%s' "$OUT" | grep -qiE 'gate inert|opt-in set unchanged|CHANGELOG names the opt-in change|not named alongside|not yet committed to first-parent|no CHANGELOG section'; then
+if grep -qiE 'gate inert|opt-in set unchanged|CHANGELOG names the opt-in change|not named alongside|not yet committed to first-parent|no CHANGELOG section' < <(printf '%s' "$OUT"); then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail "real-repo smoke produced a recognizable gate message (got: $OUT)"
@@ -246,6 +246,7 @@ fi
 AMBI="$FIX/ambig-repo"
 mkdir -p "$AMBI/.claude-plugin" "$AMBI/hooks" "$AMBI/scripts"
 cp "$SCRIPT" "$AMBI/scripts/check-optin-changelog.js"
+mkdir -p "$AMBI/scripts/lib" && cp "$REPO_ROOT/scripts/lib/semver.js" "$AMBI/scripts/lib/semver.js"
 
 (cd "$AMBI" && git init -q && \
   git config user.email t@t && \
@@ -423,6 +424,7 @@ assert_eq "$?" "0" "fence info-string <!-- does not swallow real prose after the
 NYC="$FIX/not-yet-committed"
 mkdir -p "$NYC/.claude-plugin" "$NYC/hooks" "$NYC/scripts"
 cp "$SCRIPT" "$NYC/scripts/check-optin-changelog.js"
+mkdir -p "$NYC/scripts/lib" && cp "$REPO_ROOT/scripts/lib/semver.js" "$NYC/scripts/lib/semver.js"
 (cd "$NYC" && git -c user.email=t@t -c user.name=t init -q && \
   printf '{ "name": "x", "version": "9.9.8" }\n' > .claude-plugin/plugin.json && \
   printf '{ "opt_in": ["alpha"] }\n' > hooks/opt-in-manifest.json && \
@@ -443,5 +445,53 @@ assert_eq "$?" "1" "committed bump with unnamed added stem is a violation"
   git add -A && git -c user.email=t@t -c user.name=t commit -q -m fix)
 OUT=$(node "$NYC/scripts/check-optin-changelog.js" 2>&1)
 assert_eq "$?" "0" "committed bump with the added stem named passes"
+
+# 16) pre-release convention: the opt-in mention may sit under `## Unreleased` instead of `## v<version>`.
+cat > "$FIX/base.json" <<'EOF'
+{ "opt_in": ["accumulator"] }
+EOF
+cat > "$FIX/current.json" <<'EOF'
+{ "opt_in": ["accumulator", "session-summary"] }
+EOF
+# only in Unreleased => green
+cat > "$FIX/changelog.md" <<'EOF'
+# Changelog
+
+## Unreleased
+
+- new opt-in Stop hook session-summary, default off.
+
+## v2.26.3
+- nothing about hooks here
+EOF
+node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/changelog.md" --version 2.26.3 >/dev/null 2>&1
+assert_eq "$?" "0" "opt-in change named only under Unreleased passes"
+# negative control: neither section mentions it => red
+cat > "$FIX/changelog.md" <<'EOF'
+## Unreleased
+
+- something unrelated
+
+## v2.26.3
+- nothing about hooks here
+EOF
+node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/changelog.md" --version 2.26.3 >/dev/null 2>&1
+assert_eq "$?" "1" "opt-in change named in neither section stays red"
+# co-location still applies in Unreleased: the stem and 'opt-in' in different bullets => red
+cat > "$FIX/changelog.md" <<'EOF'
+## Unreleased
+
+- session-summary now writes less.
+- a different opt-in note about nothing in particular.
+
+## v2.26.3
+- nothing
+EOF
+node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/changelog.md" --version 2.26.3 >/dev/null 2>&1
+assert_eq "$?" "1" "Unreleased: stem and opt-in in different bullets stays red"
+# no version section at all, only Unreleased => green
+printf '## Unreleased\n\n- opt-in hook session-summary added.\n' > "$FIX/changelog.md"
+node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/changelog.md" --version 2.26.3 >/dev/null 2>&1
+assert_eq "$?" "0" "Unreleased alone (no version section) passes"
 
 finalize_test

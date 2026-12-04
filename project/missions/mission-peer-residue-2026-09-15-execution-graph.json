@@ -1,0 +1,105 @@
+{
+ "artifact_type": "mission_execution_graph",
+ "schema_version": 1,
+ "nodes": [
+  {
+   "id": "peer-residue-2026-09-15",
+   "acceptance_ids": [
+    "ladder-tier3-gated",
+    "qc-panel-out-namespaced",
+    "wrapper-subject-frozen"
+   ],
+   "campaign": {
+    "allowed_path_prefixes": [
+     "docs",
+     "hooks/tests",
+     "platforms/codex/plugin/references",
+     "platforms/codex/plugin/scripts",
+     "references",
+     "scripts"
+    ],
+    "authorized_creates": [],
+    "baseline_churn": 3000,
+    "max_changed_files": 24,
+    "max_extra_churn": 1500,
+    "max_growth_ratio": 1.5,
+    "max_repair_generations": 2,
+    "max_wall_seconds": 3600,
+    "output_paths": [
+     "scripts/lib/resolve-config.sh",
+     "platforms/codex/plugin/scripts/lib/resolve-config.sh",
+     "scripts/resolve-doa.sh",
+     "platforms/codex/plugin/scripts/resolve-doa.sh",
+     "scripts/resolve-review-loop.sh",
+     "platforms/codex/plugin/scripts/resolve-review-loop.sh",
+     "scripts/qc-panel.js",
+     "platforms/codex/plugin/scripts/qc-panel.js",
+     "scripts/dispatch-foreman.sh",
+     "platforms/codex/plugin/scripts/dispatch-foreman.sh",
+     "scripts/dispatch-hetero.sh",
+     "platforms/codex/plugin/scripts/dispatch-hetero.sh",
+     "scripts/check-hands-commit.js",
+     "platforms/codex/plugin/scripts/check-hands-commit.js",
+     "references/hetero-dispatch.md",
+     "platforms/codex/plugin/references/hetero-dispatch.md",
+     "hooks/tests/resolve-config.test.sh",
+     "hooks/tests/resolve-doa.test.sh",
+     "hooks/tests/qc-panel.test.sh",
+     "hooks/tests/dispatch-foreman.test.sh",
+     "hooks/tests/check-hands-commit.test.sh"
+    ],
+    "profile": "high",
+    "required_paths": [
+     "scripts/lib/resolve-config.sh",
+     "scripts/qc-panel.js",
+     "references/hetero-dispatch.md",
+     "scripts/check-hands-commit.js"
+    ],
+    "spec": {
+     "path": "docs/plans/_archive/2026/09/2026-09-15-peer-residue-config-ladder-qc-namespace.md",
+     "section": "1. Config ladder tier 3 — `scripts/lib/resolve-config.sh`"
+    }
+   },
+   "dependencies": [],
+   "gate_attempt_budget": 12,
+   "reservation": {
+    "campaigns": 1,
+    "canonical_changed_files": 24,
+    "engine_attempts": 3,
+    "external_wait_seconds": 1800,
+    "output_bytes": 4000000,
+    "tool_calls": 150,
+    "wall_seconds": 4500
+   },
+   "source_plan_ids": [
+    "plan-842aff3743e9064f1ebf3771a779ed4e797ccd9bdcdbbe7aad2fff3dad99c218"
+   ],
+   "source_rubric_ids": [
+    "R108966426175530834131026044563690926621723336571799877400142133058413670507488",
+    "R114500268627088233019652785588348259393115150074652263295396614016634877153474",
+    "R11461232057651233664684510953008449257933846004391032039627335024936239656399",
+    "R16674373133056184702008669157326016703514648850904658390626453386706255911121",
+    "R19964009494542808506081002788705803225200348933238196737957244171128975844911",
+    "R3997829694343077077785778264361497558311264085847508036315188774805265971769",
+    "R41823941601055045608270018624829561303890611702187381116814748008485649253044",
+    "R60363777648364586066972386634005778347134957346822547708381324227839657007584",
+    "R74280535702701173655064093239523750731611150348131829464417297520137988670835",
+    "R81422813677041222013871994916140196958524945115906531481765239366520636740345",
+    "R87967732858724878488143440964688270005725484406979687388622670917352428298392",
+    "R92579631753844948272639702431270607700486062268033199098398490201037493596212"
+   ],
+   "verification_commands": [
+    "bash hooks/tests/resolve-config.test.sh",
+    "bash hooks/tests/resolve-doa.test.sh",
+    "bash hooks/tests/resolve-review-loop.test.sh",
+    "bash hooks/tests/resolve-worktree-teardown.test.sh",
+    "bash hooks/tests/qc-gate.test.sh",
+    "bash hooks/tests/qc-panel.test.sh",
+    "bash hooks/tests/check-hands-commit.test.sh",
+    "node scripts/check-js-syntax.js",
+    "bash scripts/sync-codex-plugin-skills.sh --check",
+    "node scripts/check-reference-sizes.js"
+   ]
+  }
+ ]
+}

@@ -239,7 +239,7 @@ console.log("Starting independent verification tests for Controller Execution...
   let barriers = {};
 
   // Positive: recordFullDiffBarrier creates barrier record
-  barriers = ctrl.recordFullDiffBarrier(barriers, 0, { success: true, review_digest: 'd1', candidate_ref: 'c1' });
+  barriers = ctrl.recordFullDiffBarrier(barriers, 0, { kind: 'full_diff_review', success: true, review_digest: 'd1', candidate_ref: 'c1' });
   assert.ok(barriers['0']);
   assert.strictEqual(barriers['0'].kind, 'full_diff_review');
   assert.strictEqual(barriers['0'].success, true);
@@ -251,6 +251,7 @@ console.log("Starting independent verification tests for Controller Execution...
     fullDiffBarriers: barriers,
     focusedOnly: false,
     verticalFailed: false,
+    candidateRef: 'c1',
   });
   assert.strictEqual(check1.ok, true);
   assert.strictEqual(check1.allow_repair, true);
@@ -345,7 +346,7 @@ console.log("Starting independent verification tests for Controller Execution...
 
   // Positive: checkJointRepairBudget is within budget
   const limits = ctrl.defaultBudgetLimits({ model_calls: 5 });
-  const check1 = ctrl.checkJointRepairBudget(usage, limits);
+  const check1 = ctrl.checkJointRepairBudget(usage, limits, { projectedDelta: {} });
   assert.strictEqual(check1.ok, true);
   assert.strictEqual(check1.status, 'within_budget');
   assert.strictEqual(check1.allow_spend, true);
@@ -356,7 +357,7 @@ console.log("Starting independent verification tests for Controller Execution...
   assert.strictEqual(nextUsage.fresh_input_tokens, 100);
 
   // Negative: checkJointRepairBudget denies overage
-  const check2 = ctrl.checkJointRepairBudget(nextUsage, { model_calls: 2 });
+  const check2 = ctrl.checkJointRepairBudget(nextUsage, { model_calls: 2 }, { projectedDelta: {} });
   assert.strictEqual(check2.ok, false);
   assert.strictEqual(check2.status, 'awaiting_convergence_adjudication');
   assert.strictEqual(check2.allow_spend, false);
@@ -371,7 +372,7 @@ console.log("Starting independent verification tests for Controller Execution...
   const os = require('os');
   const recDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctrl-rec-'));
   execFileSync('git', ['init', '-q', recDir]);
-  execFileSync('git', ['-C', recDir, 'config', 'user.email', 'rec@example.invalid']);
+  execFileSync('git', ['-C', recDir, 'config', 'user.email', '<email>']);
   execFileSync('git', ['-C', recDir, 'config', 'user.name', 'Rec']);
   fs.writeFileSync(path.join(recDir, 'a.txt'), 'a\n');
   execFileSync('git', ['-C', recDir, 'add', '.']);
@@ -1737,6 +1738,21 @@ console.log("Starting independent verification tests for Controller Execution...
     s.receipt_digest = canonicalDigest(s);
     return s;
   };
+  // Real engine shape: wrapper + a self-digested receipt body (gate reuse needs the body).
+  const fakeVerification = () => {
+    const body = {
+      schema_version: 1,
+      artifact_type: 'implementation_campaign_verification',
+      tree_sha: tree,
+      argv_hash: verificationArgvHash,
+      env_fingerprint: verificationEnvFingerprint,
+      request_digest: verificationRequestDigest(),
+      verdict: 'GREEN',
+      exit_status: 0,
+    };
+    const receipt = { ...body, receipt_digest: canonicalDigest(body) };
+    return { passed: true, cached: false, receipt_digest: receipt.receipt_digest, receipt };
+  };
   const adapters = {
     preflight: () => ({ passed: true }),
     preEffectAdmit: ({ wouldCreateWorktree }) => {
@@ -1760,14 +1776,7 @@ console.log("Starting independent verification tests for Controller Execution...
     scopeCheck: () => ({ passed: true }),
     verify: () => {
       verifyCalls += 1;
-      return {
-        passed: true,
-        receipt_digest: 'c'.repeat(64),
-        tree_sha: tree,
-        argv_hash: verificationArgvHash,
-        env_fingerprint: verificationEnvFingerprint,
-        request_digest: verificationRequestDigest(),
-      };
+      return fakeVerification();
     },
     prepareReview: (reviewPayload) => ({
       prepared: true,
@@ -2090,6 +2099,71 @@ console.log("Starting independent verification tests for Controller Execution...
     firstEffectStages.length + 1,
     'resume adds exactly one explained non-gate effect',
   );
+  // Gate reuse stores the SAME wrapper shape as a fresh verify, receipt body included (status task
+  // needs it). Digest is re-derived from the body, never trusted from the journal.
+  const reusedWrapper = r2.controller.verification_receipt;
+  assert.deepStrictEqual(Object.keys(reusedWrapper).sort(), ['cached', 'passed', 'receipt', 'receipt_digest'],
+    'reused verification has the fresh-verify wrapper shape');
+  assert.strictEqual(reusedWrapper.cached, true);
+  assert.strictEqual(reusedWrapper.passed, true);
+  {
+    const { receipt_digest: ignored, ...unsealed } = reusedWrapper.receipt;
+    assert.strictEqual(canonicalDigest(unsealed), reusedWrapper.receipt.receipt_digest);
+    assert.strictEqual(reusedWrapper.receipt_digest, reusedWrapper.receipt.receipt_digest);
+  }
+  // No recoverable / trustworthy body: the journal hit is NOT used, a real verification runs.
+  const resumeFor = (controllerState) => ({
+    maxRepairGenerations: 1,
+    minPanelSize: 1,
+    promptFile: promptPath,
+    controller: controllerState,
+    frozenDenominator: frozen,
+    includeControllerMeta: true,
+    gitCwd: dir,
+    baseSha: base,
+    ...gateMaterialInput(),
+    resume: {
+      phase: 'ADJUDICATING',
+      repair_generation: 0,
+      candidate: { committed: true, commit: base, tree_sha: tree, base_sha: base },
+      verification: { passed: true, receipt_digest: 'c'.repeat(64) },
+      review: {
+        reviewed: true, success: true, review_input_mode: 'full_diff_generation',
+        review_digest: 'd'.repeat(64), findings: '[]',
+      },
+      full_diff_barriers: r1.full_diff_barriers || {
+        0: { success: true, review_digest: 'd'.repeat(64), candidate_ref: base, base_sha: base },
+      },
+    },
+  });
+  for (const [label, mutate] of [
+    ['body missing', (c) => { c.verification_receipt = null; }],
+    ['digest mismatch', (c) => {
+      c.verification_receipt = {
+        ...c.verification_receipt,
+        receipt: { ...c.verification_receipt.receipt, exit_status: 1 },
+      };
+    }],
+    // Self-consistent but NOT the receipt the journal recorded: re-sealed RED body. Only the
+    // "body digest equals the journal's receipt_digest" check refuses it.
+    ['resealed RED body, journal digest differs', (c) => {
+      const { receipt_digest: ignored, ...unsealed } = c.verification_receipt.receipt;
+      const red = { ...unsealed, verdict: 'RED', exit_status: 1 };
+      const resealed = { ...red, receipt_digest: canonicalDigest(red) };
+      c.verification_receipt = {
+        passed: true, cached: false, receipt_digest: resealed.receipt_digest, receipt: resealed,
+      };
+    }],
+  ]) {
+    const mutated = JSON.parse(JSON.stringify(r1.controller));
+    mutate(mutated);
+    const beforeMutatedVerify = verifyCalls;
+    const rm = runCampaignComposition(resumeFor(mutated), adapters);
+    assert.strictEqual(verifyCalls, beforeMutatedVerify + 1,
+      `reuse refused (${label}): real verification runs instead of a malformed wrapper`);
+    assert.strictEqual(rm.controller.verification_receipt.receipt.artifact_type,
+      'implementation_campaign_verification', `(${label}) stored wrapper is complete`);
+  }
 
   const exactResumeState = {
     phase: 'ADJUDICATING',
@@ -2448,7 +2522,7 @@ console.log("Starting independent verification tests for Controller Execution...
       candidate: { ...pendingCandidate, branch: null },
       verification: {
         passed: true,
-        receipt_digest: 'c'.repeat(64),
+        receipt_digest: fakeVerification().receipt_digest,
         tree_sha: tree,
         argv_hash: verificationArgvHash,
         env_fingerprint: verificationEnvFingerprint,
@@ -2993,6 +3067,7 @@ console.log("Starting independent verification tests for Controller Execution...
     base_sha: base,
     worktree: dir,
     owner: deadOwner,
+    runner: deadOwner, // BL-0082: persisted leaf/runner identity, re-observed dead at adoption
     paths: { checkpoint: path.join(dir, 'acp.json') },
     controller: adoptState,
     sealed_scope: { allow_paths: ['orphan.txt'], max_files: 10, max_diff_lines: 1000 },
@@ -3016,6 +3091,7 @@ console.log("Starting independent verification tests for Controller Execution...
     branch = 'orphan-leaf',
     baseSha = base,
     omitSealedScope = false,
+    runner = deadOwner,
   }) => {
     const fields = {
       root_run_id: rootRunId,
@@ -3027,6 +3103,7 @@ console.log("Starting independent verification tests for Controller Execution...
       base_sha: baseSha,
       worktree: dir,
       owner,
+      runner,
       paths: { checkpoint: path.join(dir, `${rootRunId}.json`) },
       controller,
     };
@@ -3162,6 +3239,41 @@ console.log("Starting independent verification tests for Controller Execution...
   });
   assert.strictEqual(liveAdopt.ok, false);
   assert.ok(['CONTROLLER_NOT_PROVEN_DEAD', 'CONTROLLER_DEATH_UNKNOWN'].includes(liveAdopt.code));
+  // BL-0082: a dead controller is not a dead leaf. The persisted runner identity is
+  // re-observed; absent, partial, live and unknowable identities all refuse adoption
+  // (the dead-runner adopt1 above is the positive control).
+  {
+    const adoptWith = (rootRunId, runner, written = writeAdoptionAuthority({ rootRunId, runner })) => ctrl.adoptOrphanLeaf({
+      gitCwd: dir,
+      workOrder: written,
+      leafResult: leaf,
+      branch: 'orphan-leaf',
+      baseSha: base,
+      sealedScope: live.sealed_scope,
+      leafWorktree: dir,
+    });
+    const nullRunner = { pid: null, process_start_time: null, pgid: null, sid: null };
+    assert.strictEqual(adoptWith('adopt-leaf-absent', nullRunner).code, 'ADOPTION_LEAF_IDENTITY_MISSING');
+    assert.strictEqual(
+      adoptWith('adopt-leaf-partial', { ...nullRunner, pid: deadOwner.pid }).code,
+      'ADOPTION_LEAF_IDENTITY_INCOMPLETE',
+    );
+    const liveRunner = woMod.captureProcessParentage(process.pid).owner;
+    assert.strictEqual(adoptWith('adopt-leaf-live', liveRunner).code, 'LEAF_STILL_LIVE');
+    const unknownWo = writeAdoptionAuthority({ rootRunId: 'adopt-leaf-unknown', runner: deadOwner });
+    const realAccess = fs.accessSync;
+    fs.accessSync = function patched(p, ...rest) {
+      if (p === '/proc') { const e = new Error('EACCES: simulated'); e.code = 'EACCES'; throw e; }
+      return realAccess.call(this, p, ...rest);
+    };
+    let unknown;
+    try {
+      unknown = adoptWith('adopt-leaf-unknown', deadOwner, unknownWo);
+    } finally {
+      fs.accessSync = realAccess;
+    }
+    assert.ok(['LEAF_DEATH_UNKNOWN', 'CONTROLLER_DEATH_UNKNOWN'].includes(unknown.code), unknown.code);
+  }
   const legacyUnscoped = writeAdoptionAuthority({
     rootRunId: 'adopt-unscoped',
     omitSealedScope: true,

@@ -36,7 +36,28 @@
       "check": "bash scripts/sync-model-routing.sh --check",
       "fix": "bash scripts/sync-model-routing.sh && git add references/model-routing.md skills/*/references/model-routing.md",
       "tier": "both",
-      "trigger": ["*model-routing.md"]
+      "trigger": [
+        "*model-routing.md"
+      ]
+    },
+    {
+      "id": "export-fleet-flow",
+      "title": "references/fleet-flow-graph.json (autopilot.fleet-flow/1) vs references/stage-graph.json, references/fleet-flow-evidence.json, COARSE_OF_NODE, exporter and plugin version",
+      "generator": "node scripts/export-fleet-flow.js",
+      "check": "node scripts/export-fleet-flow.js --check",
+      "fix": "node scripts/export-fleet-flow.js && bash scripts/sync-codex-plugin-skills.sh && git add references/fleet-flow-graph.json platforms/codex/plugin",
+      "tier": "both",
+      "trigger": [
+        "references/stage-graph.json",
+        "references/fleet-flow-evidence.json",
+        "references/fleet-flow-graph.json",
+        "schemas/fleet-flow.schema.json",
+        "scripts/export-fleet-flow.js",
+        "scripts/stage-graph.js",
+        "scripts/stage-advance.js",
+        ".claude-plugin/plugin.json",
+        "*plugin.json"
+      ]
     },
     {
       "id": "sync-codex-plugin-skills",
@@ -56,16 +77,17 @@
         "evals/capability-evidence-corpus.json",
         "evals/reviewer-eval-generator.js",
         "hooks/_shared/",
+        "hooks/lib/",
         "hooks/hooks.json",
         "references/",
         "scripts/",
         "project-config-template/",
         "platforms/codex/",
-        "docs/plans/2026-06-04-distill-consolidate.md",
-        "docs/plans/2026-06-22-ceo-fleet-autonomy.md",
-        "docs/plans/2026-06-26-trust-tiered-review-policy.md",
-        "docs/projects/_archive/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json",
-        "docs/projects/_archive/2026-06-26-test-integrity-l1/design-spec.md"
+        "project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md",
+        "project/plans/_archive/2026/06/2026-06-22-ceo-fleet-autonomy.md",
+        "project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md",
+        "project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json",
+        "project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md"
       ]
     },
     {
@@ -89,7 +111,10 @@
       "check": "node scripts/check-readme-parity.js",
       "fix": "align README.md and README.zh-TW.md badge values + section headers by hand",
       "tier": "both",
-      "trigger": ["README.md", "README.zh-TW.md"]
+      "trigger": [
+        "README.md",
+        "README.zh-TW.md"
+      ]
     },
     {
       "id": "check-hook-inventory",
@@ -98,25 +123,161 @@
       "check": "node scripts/check-hook-inventory.js --check",
       "fix": "node scripts/check-hook-inventory.js (no flag prints the oracle); reconcile the docs with it",
       "tier": "both",
-      "trigger": ["hooks/", ".claude-plugin/", "README.md", "README.zh-TW.md", "*plugin.json"]
+      "trigger": [
+        "hooks/",
+        ".claude-plugin/",
+        "README.md",
+        "README.zh-TW.md",
+        "*plugin.json"
+      ]
+    },
+    {
+      "id": "hook-harness-matrix",
+      "title": "hook x harness support matrix doc vs wiring + evidence rows",
+      "generator": "node scripts/hook-harness-matrix.js --write",
+      "check": "node scripts/hook-harness-matrix.js --check",
+      "fix": "node scripts/hook-harness-matrix.js --write (evidence rows live in hooks/harness-support-evidence.json)",
+      "tier": "both",
+      "trigger": [
+        "hooks/hooks.json",
+        "platforms/codex/hooks/",
+        "hooks/harness-support-evidence.json",
+        "docs/dev/hook-harness-matrix.md"
+      ]
+    },
+    {
+      "id": "check-config-docs",
+      "title": "settings registry: AUTOPILOT_* env vars / config.json keys the code reads <-> scripts/lib/config-keys.json <-> docs/guide/settings-reference.md",
+      "generator": null,
+      "check": "node scripts/check-config-docs.js",
+      "fix": "register the new knob in scripts/lib/config-keys.json (audience user + summary, or internal + class) and, for a user knob, add it to docs/guide/settings-reference.md",
+      "tier": "both",
+      "trigger": [
+        "bin/",
+        "hooks/",
+        "scripts/",
+        "src/",
+        "mods/",
+        "project-config-template/",
+        "docs/guide/settings-reference.md"
+      ]
+    },
+    {
+      "id": "check-quota-adapters",
+      "title": "G40 quota adapter manifests (scripts/quota-adapters/*.json, fleet.quota-adapter/1) vs the capability matrix evidence",
+      "generator": null,
+      "check": "node scripts/check-quota-adapters.js",
+      "fix": "open the manifest the finding names: add the evidence path, correct the tinyprobe argv_template to the matrix row's command, list a required window, or make credential_ref a <accounts-dir>/<alias>/ template",
+      "tier": "both",
+      "trigger": [
+        "scripts/quota-adapters/",
+        "scripts/check-quota-adapters.js",
+        "scripts/lib/account-observation.js",
+        "evidence/2026-11-03-g40-agent-lane-quota/capability-matrix.md"
+      ]
     },
     {
       "id": "check-claude-md-inventory",
-      "title": "CLAUDE.md inventory: every scripts/*.{sh,js} + scripts/lib/* named + file/line size caps",
+      "title": "CLAUDE.md inventory: every scripts/*.{sh,js} + scripts/lib/* named in scripts/CLAUDE.md + entry-doc size caps",
       "generator": null,
       "check": "node scripts/check-claude-md-inventory.js",
-      "fix": "add an index row per unlisted script; for size violations trim the row and move detail to CHANGELOG.md / references/ (see CLAUDE.md Row shape rule)",
+      "fix": "add an index row per unlisted script; for size violations trim the row and move detail to CHANGELOG.md / references/ (see scripts/CLAUDE.md Row shape rule)",
       "tier": "both",
-      "trigger": ["scripts/", "CLAUDE.md"]
+      "trigger": [
+        "scripts/",
+        "CLAUDE.md",
+        "AGENTS.md"
+      ]
     },
     {
-      "id": "l1-cache-key-parity",
-      "title": "L1 JS-runtime cache key jest/vitest versions vs test pins",
+      "id": "check-js-syntax",
+      "title": "syntax-check every tracked .js/.cjs/.mjs file (node --check)",
       "generator": null,
-      "check": "node scripts/check-l1-cache-key-parity.js",
-      "fix": "align jest/vitest versions in .github/workflows/test.yml cache key and hooks/tests/check-test-integrity-l1.test.sh (jest_ver/vitest_ver)",
+      "check": "node scripts/check-js-syntax.js",
+      "fix": "open the file Node names and fix the reported syntax error (see its stderr message in the ritual output)",
       "tier": "both",
-      "trigger": [".github/workflows/test.yml", "hooks/tests/check-test-integrity-l1.test.sh"]
+      "trigger": [
+        "*.js",
+        "*.cjs",
+        "*.mjs"
+      ]
+    },
+    {
+      "id": "check-test-exec-bits",
+      "title": "every tracked hooks/tests/*.test.sh has index mode 100755",
+      "generator": null,
+      "check": "node scripts/check-test-exec-bits.js",
+      "fix": "git update-index --chmod=+x <path> && chmod +x <path>",
+      "tier": "both",
+      "trigger": [
+        "hooks/tests/",
+        "scripts/check-test-exec-bits.js"
+      ]
+    },
+    {
+      "id": "gen-tux",
+      "title": "mods/tux/palette.ts from tokens.json roles and thresholds",
+      "generator": "node scripts/gen-tux.js",
+      "check": "node scripts/gen-tux.js --check",
+      "fix": "node scripts/gen-tux.js",
+      "tier": "both",
+      "trigger": [
+        "mods/tux/tokens.json",
+        "mods/tux/palette.ts",
+        "scripts/gen-tux.js"
+      ]
+    },
+    {
+      "id": "tux-manifest",
+      "title": "mods/tux VERSION.manifest hashes every tux file except VERSION and the manifest",
+      "generator": "node scripts/tux-manifest.js",
+      "check": "node scripts/tux-manifest.js --check",
+      "fix": "node scripts/tux-manifest.js",
+      "tier": "both",
+      "trigger": [
+        "mods/tux/",
+        "scripts/tux-manifest.js"
+      ]
+    },
+    {
+      "id": "check-backlog-entries",
+      "title": "project/backlog/BACKLOG.md rows vs references/backlog-entry.md (mode from .claude/backlog-config.md; ratchet allowlist)",
+      "generator": null,
+      "check": "node scripts/check-backlog-entries.js --backlog project/backlog/BACKLOG.md",
+      "fix": "shorten the row to its caps and move the evidence to its Pointer: preview with node scripts/migrate-backlog-entries.js --backlog project/backlog/BACKLOG.md (dry-run diff, writes nothing), then rerun with --apply; reporter-field codes (bad_id, bad_reply, peer_field_missing, an over-cap Problem/Impact, ...) are fixed by editing that field, see references/backlog-entry.md; never widen .claude/backlog-debt.json",
+      "tier": "both",
+      "trigger": [
+        "project/backlog/BACKLOG.md",
+        ".claude/backlog-config.md",
+        ".claude/backlog-debt.json",
+        "scripts/check-backlog-entries.js"
+      ]
+    },
+    {
+      "id": "check-contract-schema",
+      "title": "resolve-review-loop.sh output fields vs schemas/review-loop-contract.schema.json (three-way equality + enum parity)",
+      "generator": null,
+      "check": "node scripts/check-contract-schema.js",
+      "fix": "add the new field to x-field-order + required + properties in schemas/review-loop-contract.schema.json (and the validPayload fixture in hooks/tests/autopilot-engine.test.sh)",
+      "tier": "both",
+      "trigger": [
+        "scripts/resolve-review-loop.sh",
+        "schemas/review-loop-contract.schema.json",
+        "src/engine/resolve-review-loop.js"
+      ]
+    },
+    {
+      "id": "check-profile-catalog",
+      "title": "profiles/ hash chain (rule-inventory source sha, migration, catalog, guided dispositions) vs skills/ceo-agent + skills/dev-flow",
+      "generator": null,
+      "check": "node scripts/build-profile-payload.js catalog --check --repo .",
+      "fix": "re-pin: source sha + segment lines in profiles/rule-inventory.json, `build-profile-payload.js migration --out`, catalog digests/totals, rewritten dispositions (v2.36.49 CHANGELOG has the recipe)",
+      "tier": "both",
+      "trigger": [
+        "skills/ceo-agent/SKILL.md",
+        "skills/dev-flow/SKILL.md",
+        "profiles/"
+      ]
     }
   ]
 }

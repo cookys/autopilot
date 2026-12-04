@@ -3,6 +3,8 @@
 # the canonical reducer/builders; WLB evidence uses the canonical inspector's
 # exact return shape.
 . "$(dirname "$0")/lib.sh"
+# BL-0077: composition fixtures make effect admission an explicit adapter.
+export NODE_OPTIONS="${NODE_OPTIONS:-} --require $REPO_ROOT/hooks/tests/lib/explicit-admission-preload.js"
 
 OUT_FILE="$TEST_TMP/status-task.out"
 node - "$REPO_ROOT" >"$OUT_FILE" <<'NODE'
@@ -14,6 +16,8 @@ const mission = require(path.join(root, 'src/engine/mission-convergence'));
 const icc = require(path.join(root, 'src/engine/implementation-campaign'));
 const campaignVerification = require(path.join(root, 'src/engine/campaign-verification'));
 const { runCampaignComposition } = require(path.join(root, 'src/engine/campaign-composition'));
+const campaignIdentity = require(path.join(root, 'src/engine/mission-campaign-identity'));
+const { resolveCampaignBinding } = require(path.join(root, 'src/status/task-runtime'));
 const { buildTaskStatus } = require(path.join(root, 'src/status/task-status'));
 
 const results = [];
@@ -33,6 +37,9 @@ function clone(value) {
 function redigest(body) {
   const { receipt_digest: ignored, ...material } = body;
   return { ...material, receipt_digest: icc.canonicalDigest(material) };
+}
+function publishedContractDigest(contract) {
+  return mission.sha256(`${JSON.stringify(contract, null, 2)}\n`);
 }
 function finalPanelReceipt(review = {}) {
   const seat = {
@@ -129,7 +136,7 @@ function reservation(state, toolCalls) {
   };
 }
 
-function buildMissionBundle({ campaignCount = 1 } = {}) {
+function buildMissionBundle({ campaignCount = 1, campaignContractDigests = [] } = {}) {
   let state = mission.createMissionState(missionContract());
   const claims = [];
   for (let index = 0; index < campaignCount; index += 1) {
@@ -142,7 +149,8 @@ function buildMissionBundle({ campaignCount = 1 } = {}) {
         mission_lineage_id: state.mission_lineage_id,
         task_authority_id: state.task_authority_id,
         campaign_id: `mission-campaign-v2-${index}`,
-        campaign_contract_digest: icc.canonicalDigest(campaignContract()),
+        campaign_contract_digest: campaignContractDigests[index]
+          || icc.canonicalDigest(campaignContract()),
         base_sha: '0'.repeat(40),
         acceptance_ids: [`acceptance-${index}`],
         reservation: reservation(state, 5),
@@ -250,9 +258,12 @@ function buildCampaignBundle({
   followUp = [],
   unresolved = [],
   ticket = 'lsm-p1',
+  publishedContract = false,
 } = {}) {
   const contract = campaignContract(ticket);
-  const contractDigest = icc.canonicalDigest(contract);
+  const contractDigest = publishedContract
+    ? publishedContractDigest(contract)
+    : icc.canonicalDigest(contract);
   let state = icc.createCampaignState({
     contract,
     contractDigest,
@@ -260,6 +271,7 @@ function buildCampaignBundle({
     startedAt: '2026-07-27T00:00:00.000Z',
   });
   const events = [];
+  const unitContractDigest = mission.sha256('published-unit-contract');
   const writerFence = campaignVerification.createWriterFence({
     campaignId: state.campaign_id,
     stageIdentity: 'lsm-implementer',
@@ -267,7 +279,16 @@ function buildCampaignBundle({
     candidateTreeSha: CANDIDATE_TREE,
     implementationResult: {
       status: 'committed',
-      implementation: { commit: CANDIDATE_COMMIT },
+      implementation: {
+        commit: CANDIDATE_COMMIT,
+        ...(publishedContract ? {
+          campaign_contract_sha256: contractDigest,
+          unit_contract_sha256: unitContractDigest,
+          contract_sha256: unitContractDigest,
+          boundary: 'ok',
+          acceptance: 'ok',
+        } : {}),
+      },
       implementationResult: { status: 0, signal: null, error: null },
     },
   });
@@ -278,6 +299,10 @@ function buildCampaignBundle({
     branch: 'feat/lsm-p1',
     base: '0'.repeat(40),
     writer_fence: writerFence,
+    ...(publishedContract ? {
+      campaign_contract_sha256: contractDigest,
+      unit_contract_sha256: unitContractDigest,
+    } : {}),
     repair_lineage: {
       lineage_id: state.campaign_id,
       branch: 'feat/lsm-p1',
@@ -423,7 +448,12 @@ function buildCampaignBundle({
   );
   applyEvent(
     icc.CAMPAIGN_EVENTS.VERTICAL_VERIFIED,
-    verification.receipt_digest,
+    publishedContract
+      ? icc.boundCampaignArtifactDigest({
+        kind: 'verification_receipt',
+        digest: verification.receipt_digest,
+      })
+      : verification.receipt_digest,
     { passed: true, evidence_digest: verification.receipt_digest },
     3,
   );
@@ -446,7 +476,9 @@ function buildCampaignBundle({
     : {
       registry_complete: true,
       registry_digest: mission.sha256('registry'),
-      convergence_digest: mission.sha256('convergence'),
+      convergence_digest: publishedContract
+        ? terminal.receipt_digest
+        : mission.sha256('convergence'),
       lifecycle_receipt_ref: terminal.lifecycle_receipt_ref,
       reason: 'canonical terminal',
   };
@@ -458,7 +490,13 @@ function buildCampaignBundle({
   }
   applyEvent(
     terminalEvent,
-    terminal.receipt_digest,
+    publishedContract
+      ? icc.boundCampaignArtifactDigest({
+        kind: 'campaign_terminal',
+        digest: terminal.receipt_digest,
+        repair_lineage: candidate.repair_lineage,
+      })
+      : terminal.receipt_digest,
     terminalPayload,
     5,
   );
@@ -546,7 +584,7 @@ function makeAdapters(overrides = {}) {
 
 function mergePreflightFixture(overrides = {}) {
   const body = {
-    schema_version: 1,
+    schema_version: 2,
     artifact_type: 'merge_intent_preflight',
     manifest_seal: mission.sha256('lsm-p2-manifest'),
     status: 'safe',
@@ -561,6 +599,7 @@ function mergePreflightFixture(overrides = {}) {
       incoming_paths: ['src/status/merge-intent.js'],
       overlapping_paths: [],
       preservation_proposal: [],
+      dirty_proof: [],
     }],
     blockers: [],
     ...overrides,
@@ -669,6 +708,163 @@ group('canonical-green', () => {
       === JSON.stringify(receipt.evidence.campaigns.required_campaign_ids));
 });
 
+group('published-contract-byte-digest', () => {
+  const publishedCampaign = buildCampaignBundle({
+    ticket: 'lsm-published-pretty-json',
+    publishedContract: true,
+  });
+  const publishedMission = buildMissionBundle({
+    campaignContractDigests: [publishedCampaign.state.contract_digest],
+  });
+  const input = makeInput({
+    mission: {
+      state: publishedMission.state,
+      terminal_receipt: publishedMission.terminal_receipt,
+    },
+    campaigns: [publishedCampaign],
+  });
+  const receipt = buildTaskStatus(input, makeAdapters());
+  check('icc-published-pretty-contract-digest-accepted',
+    receipt.acceptance_verdict === 'accepted'
+      && receipt.evidence.campaigns.campaigns[0].status === 'valid');
+
+  const tampered = clone(publishedCampaign);
+  tampered.contract.max_wall_seconds += 1;
+  const rejected = buildTaskStatus({ ...input, campaigns: [tampered] }, makeAdapters());
+  check('icc-published-pretty-contract-mutation-rejected',
+    rejected.acceptance_verdict === 'unknown'
+      && rejected.evidence.campaigns.campaigns[0].reason
+        === 'campaign_contract_digest_mismatch');
+});
+
+group('mission-subject-v2-campaign-binding', () => {
+  const base = '0'.repeat(40);
+  const grantRef = mission.sha256('mission-subject-v2-grant');
+  const contract = {
+    ...campaignContract('lsm-mission-subject-v2'),
+    mission_grant_ref: grantRef,
+    repo_identity: REPO_IDENTITY,
+    base_sha: base,
+  };
+  const subjectDigest = campaignIdentity.missionSubjectDigest(contract);
+  const missionCampaignId = campaignIdentity.missionCampaignIdFor(
+    REPO_IDENTITY,
+    contract.ticket,
+    subjectDigest,
+  );
+  const claim = {
+    claim_id: `claim-v1-${mission.sha256('mission-subject-v2-claim')}`,
+    identity_scheme: campaignIdentity.IDENTITY_SCHEME_V2,
+    campaign_id: missionCampaignId,
+    campaign_contract_digest: subjectDigest,
+    mission_subject_digest: subjectDigest,
+    binding_digest: grantRef,
+    base_sha: base,
+    released: false,
+  };
+  const args = {
+    missionState: { claims: { [claim.claim_id]: claim } },
+    campaignState: {
+      campaign_id: `campaign-v1-${mission.sha256('icc-campaign')}`,
+      contract_digest: publishedContractDigest(contract),
+      repo_identity: REPO_IDENTITY,
+      ticket: contract.ticket,
+    },
+    candidate: { base },
+    contract,
+  };
+  const resolved = resolveCampaignBinding(args);
+  check('mission-subject-v2-authentic-binding-accepted',
+    resolved.status === 'valid'
+      && resolved.mission_campaign_id === missionCampaignId
+      && resolved.icc_campaign_id === args.campaignState.campaign_id
+      && resolved.binding_digest === grantRef
+      && resolved.mission_subject_digest === subjectDigest);
+
+  const legacyClaim = {
+    ...claim,
+    identity_scheme: null,
+    campaign_id: 'legacy-mission-campaign',
+    campaign_contract_digest: args.campaignState.contract_digest,
+  };
+  delete legacyClaim.mission_subject_digest;
+  const legacy = resolveCampaignBinding({
+    ...args,
+    missionState: { claims: { [legacyClaim.claim_id]: legacyClaim } },
+  });
+  check('legacy-raw-contract-binding-preserved', legacy.status === 'valid');
+
+  const reject = (overrides) => resolveCampaignBinding({
+    ...args,
+    ...overrides,
+  }).status === 'unknown';
+  check('mission-subject-v2-grant-tamper-rejected', reject({
+    contract: { ...contract, mission_grant_ref: mission.sha256('wrong-grant') },
+  }));
+  check('mission-subject-v2-subject-tamper-rejected', reject({
+    missionState: {
+      claims: {
+        [claim.claim_id]: {
+          ...claim,
+          mission_subject_digest: mission.sha256('wrong-subject'),
+          campaign_contract_digest: mission.sha256('wrong-subject'),
+        },
+      },
+    },
+  }));
+  check('mission-subject-v2-base-tamper-rejected', reject({
+    candidate: { base: '9'.repeat(40) },
+  }));
+  check('mission-subject-v2-campaign-id-tamper-rejected', reject({
+    missionState: {
+      claims: {
+        [claim.claim_id]: {
+          ...claim,
+          campaign_id: `campaign-v2-${mission.sha256('wrong-campaign')}`,
+        },
+      },
+    },
+  }));
+});
+
+group('producer-terminal-quorum-contract', () => {
+  const quorumCampaign = clone(campaignBundle);
+  quorumCampaign.terminal_receipt.final_panel_seat_receipts = quorumCampaign
+    .terminal_receipt.final_panel_seat_receipts.map((seat) => redigest({
+      ...seat,
+      load_bearing: true,
+    }));
+  quorumCampaign.terminal_receipt = redigest({
+    ...quorumCampaign.terminal_receipt,
+    final_panel_quorum_met: true,
+    sealed_required_review_families: 1,
+    implementer_family: 'implementer-fixture',
+  });
+  rebindTerminalLedger(quorumCampaign);
+  const accepted = buildTaskStatus(
+    makeInput({ campaigns: [quorumCampaign] }),
+    makeAdapters(),
+  );
+  check('icc-producer-terminal-quorum-fields-accepted',
+    accepted.acceptance_verdict === 'accepted'
+      && accepted.evidence.campaigns.campaigns[0].status === 'valid');
+
+  const tampered = clone(quorumCampaign);
+  tampered.terminal_receipt = redigest({
+    ...tampered.terminal_receipt,
+    final_panel_quorum_met: false,
+  });
+  rebindTerminalLedger(tampered);
+  const rejected = buildTaskStatus(
+    makeInput({ campaigns: [tampered] }),
+    makeAdapters(),
+  );
+  check('icc-producer-terminal-quorum-tamper-rejected',
+    rejected.acceptance_verdict === 'unknown'
+      && rejected.evidence.campaigns.campaigns[0].reason
+        === 'campaign_final_panel_quorum_flag_mismatch');
+});
+
 group('p2-merge-preflight', () => {
   const receipt = buildTaskStatus(
     makeInput({ merge_preflight: mergePreflightFixture() }),
@@ -700,6 +896,7 @@ group('p2-merge-preflight', () => {
       incoming_paths: ['src/status/merge-intent.js'],
       overlapping_paths: ['src/status/merge-intent.js'],
       preservation_proposal: ['src/status/merge-intent.js'],
+      dirty_proof: [],
     }],
   });
   const overlapReceipt = buildTaskStatus(
@@ -785,6 +982,66 @@ group('p3-merge-execution', () => {
     merge_execution: overlapExecution,
   }), makeAdapters());
   check('p3-restored-approved-overlap-can-close', overlapClosed.can_close === true);
+});
+
+group('p3-canonical-producer-ledger', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const { execFileSync } = require('child_process');
+  const { buildMergeIntent, preflightMergeIntent } = require(path.join(root, 'src/status/merge-intent'));
+  const { executeMergeIntent } = require(path.join(root, 'src/merge/cli'));
+  for (const mode of ['ff-only', 'no-ff']) {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'status-merge-producer-'));
+    const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    try {
+      git('init', '-q', '-b', 'develop');
+      git('config', 'user.name', 'Status Producer Fixture');
+      git('config', 'user.email', '<email>');
+      git('config', 'commit.gpgsign', 'false');
+      git('config', 'core.hooksPath', '/dev/null');
+      fs.writeFileSync(path.join(repo, 'file'), 'base');
+      git('add', '.'); git('commit', '-qm', 'base');
+      git('checkout', '-qb', 'feature');
+      fs.writeFileSync(path.join(repo, 'file'), 'candidate');
+      git('commit', '-qam', 'candidate');
+      git('checkout', '-q', 'develop');
+      const sourceWorktree = `${repo}-source`;
+      git('worktree', 'add', '-q', sourceWorktree, 'feature');
+      const sealed = buildMergeIntent({
+        repo, root_run_id: ROOT_RUN_ID,
+        edges: [{ source_ref: 'refs/heads/feature', source_worktree: sourceWorktree,
+          target_ref: TARGET_REF, target_worktree: repo, mode,
+          required_result: 'source-contained' }],
+        forbidden_reverse_edges: [], preservation_policy: { allowed_path_prefixes: [] },
+      });
+      const preflight = preflightMergeIntent(sealed);
+      const execution = executeMergeIntent({ sealed_manifest: sealed,
+        manifest_seal: sealed.seal, preflight, approved_preservation: [] });
+      const status = (value) => buildTaskStatus(makeInput({
+        merge_preflight: preflight, merge_execution: value,
+      }), makeAdapters());
+      check(`p3-real-producer-${mode}-closes`, execution.status === 'complete'
+        && status(execution).can_close === true);
+      const fields = ['source_sha', 'accepted_sha', 'integration_method', 'unit_id'];
+      const mutations = fields.flatMap((field) => [
+        [`missing-${field}`, (edge) => { delete edge[field]; }],
+        [`tampered-${field}`, (edge) => { edge[field] = field.endsWith('_sha') ? '9'.repeat(40) : 'other'; }],
+      ]);
+      mutations.push(['extra-key', (edge) => { edge.unapproved = true; }]);
+      for (const [label, mutate] of mutations) {
+        const changed = clone(execution);
+        mutate(changed.edges[0]);
+        const { edge_receipt_digest: ignored, ...body } = changed.edges[0];
+        changed.edges[0].edge_receipt_digest = icc.canonicalDigest(body);
+        const rejected = status(redigest(changed));
+        check(`p3-real-producer-${mode}-${label}-rejected`, rejected.can_close === false
+          && rejected.failed_predicates.includes('merge_edges_incomplete'));
+      }
+    } finally {
+      fs.rmSync(`${repo}-source`, { recursive: true, force: true });
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  }
 });
 
 group('durable-state-authority', () => {

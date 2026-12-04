@@ -3,15 +3,55 @@
 
 /**
  * Durable heterogeneous plan-review session controller.
+ * Stage event: `[stage:plan/review-genN] <verdict> receipt=<sha>` per generation, and
+ * `[stage:plan/frozen] <path>@<sha>` when the plan is first sealed (scripts/lib/stage-event.js).
  *
  * Identity: canonical git repository + caller-stable logical_plan_id. A ticket,
  * runner, model, process, cwd, or session change cannot open another budget.
  * Width: 1-4 frozen seats in one generation. Each seat gets at most two
  * transport/parser attempts. Generation 2 is the hard semantic terminal cap.
+ *
+ * Non-obvious contracts (each has burned a real dispatch round):
+ *  - --plan-file resolves against --repo-root, not the cwd (a relative path once read a stale
+ *    plan from the wrong checkout). Artifacts carry plan_git_blob_sha / repo_head_sha /
+ *    plan_dirty_vs_head; --expect-revision <rev> refuses a plan that differs from <rev>:<path>.
+ *  - Rubric IDs must match `- R1: [label] ...` (id directly followed by `:` or
+ *    punctuation, no intervening space/paren) or the rubric parses as having
+ *    "no stable IDs" and the whole review round is worthless.
+ *  - A disposition file's `generation` field is THE GENERATION IT ADJUDICATED,
+ *    not the generation about to be dispatched. A generation-2 dispatch that
+ *    consumes a disposition file from round 1 must write generation: 1 in that
+ *    file, or the loader rejects it as "disposition file identity or shape is
+ *    invalid".
+ *  - Swapping the panel mid-run (editing the manifest) requires clearing this
+ *    logical plan's sealed state first (find it: `grep -rl
+ *    --include=state.json <logical_plan_id> ~/.autopilot/plan-review/`) or
+ *    every subsequent call fails with "frozen rubric/manifest seal mismatch".
+ *    (That recipe deliberately avoids a `*` glob before `/state.json`: the
+ *    literal two-character sequence would close this block comment and make
+ *    the whole file unparseable — it did, from 74bd15bc to the fix.)
+ *    Clearing state before any
+ *    seat has actually consumed review content is a legitimate reset — record
+ *    it in the plan's Review log for audit.
+ *  - Default `--timeout` (5m) starves a `max`/`xhigh`-effort seat before it can
+ *    respond — pass `--timeout 20m` explicitly for any non-default effort. A
+ *    timed-out seat with an empty stdout capture gets misclassified as a
+ *    binding mismatch (empty raw -> null reference) rather than a timeout;
+ *    check the scratch dir's stderr for a bare prompt echo before trusting
+ *    that classification.
+ *  - A `plan_growth_hard_stop` rejection dispatches ZERO seats and reaches no
+ *    semantic verdict, but still writes a terminal lock that blocks resubmission.
+ *    The fix is shrinking the plan (never raising the growth ratio) and then a
+ *    state operation: set `terminal:false, terminal_verdict:null` in
+ *    `~/.autopilot/plan-review/<session_key>/state.json` and rename the
+ *    `terminal-plan_growth_hard_stop.json` artifact aside for the record. This
+ *    is safe specifically because a policy-stop round consumed zero seats — a
+ *    round that reached a real semantic verdict must not be reopened this way.
  */
 
 const crypto = require('crypto');
 const fs = require('fs');
+const { createEmitter } = require('./lib/agent-event-emit');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -20,14 +60,25 @@ const {
 } = require('../src/transport/runner-envelope');
 const {
   normalizePlanReviewPayload,
+  redactLocators,
 } = require('./lib/plan-review-normalize');
 const {
   applyDispositions,
   backlogCandidates,
+  demoteNoReachableScenario,
   loadDispositionFile,
   normalizeAndDedupeFindings,
   unresolvedCandidateFingerprints,
 } = require('./lib/plan-review-findings');
+const repairRecheck = require('./lib/repair-recheck');
+const { effortSeatTimeoutSeconds } = require('./lib/plan-review-timeout');
+const { createPanelManifest } = require('./lib/plan-review-panel');
+const { stageWrite } = require('./lib/stage-write');
+const familyGate = require('./lib/review-family-gate');
+const cnGate = require('./lib/cn-model-dispatch-gate');
+const { loadContextFiles, renderContextBlock } = require('./lib/plan-review-context');
+const LAYOUT = require('./lib/repo-layout.js'); // work-record locations (plans dir, projects index) come from the registry
+const { resolvePmGate } = require('./lib/fleet-task-ref');
 
 const SCRIPT_DIR = __dirname;
 const DISPATCH_AUTHOR = path.join(SCRIPT_DIR, 'dispatch-author.sh');
@@ -48,9 +99,11 @@ const RUNNERS = new Set([
   'cc-shim',
   'anthropic-compatible',
   'claude-native',
-  'qoderclicn',
+  'kimi',
+  'cursor',
+  'opencode',
 ]);
-const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const EFFORTS = new Set(['default', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 class CliError extends Error {
   constructor(message, exitCode = 2) {
@@ -65,14 +118,62 @@ function usage() {
     --repo-root <repo> --plan-file <plan> --rubric-file <rubric> \\
     --ticket <id> --session-id <id> --generation <1|2> \\
     --manifest-file <manifest.json> [--disposition-file <decisions.json>] \\
-    [--state-dir <dir>] [--now <ISO-8601>]
+    [--context-file <repo-source-file>]... [--timeout <Ns|Nm>] [--state-dir <dir>] [--now <ISO-8601>] \\
+    [--allow-unregistered] [--no-topology-fallbacks] [--expect-revision <git-rev>] \\
+    [--panel-change "<reason>"] \\
+    [--same-family-exception "<d-xxxxxxxx|fleet message id>: <reason>"]
+  node scripts/dispatch-plan-review.js --repair-recheck <g2-artifact.json> --plan-file <repaired plan> \\
+    --manifest-file <manifest.json> --implementer-family <family[,family]> [--timeout <Ns|Nm>] [--out <file>]
+
+--plan-file: a relative path resolves against --repo-root (never the cwd) and must stay inside
+  it (an absolute path may point elsewhere but then carries no git provenance); a warning is printed if the cwd has a same-named file with different content. Artifacts
+  record plan_path, plan_git_blob_sha, repo_head_sha, plan_dirty_vs_head next to plan_sha256.
+
+--timeout <Ns|Nm>: per-seat timeout; default is the effort tier scaled by payload size.
+
+--expect-revision: refuse to start (exit 2, 0 seats dispatched) unless the plan file's git blob
+  sha equals that of <git-rev>:<plan path>; the message names both shas.
+
+Cross-family rule: READY needs at least one reviewed seat whose model family is not Claude's (the depth-0
+  family). Claude-only reviewed seats downgrade the verdict to CONDITIONAL (policy_reason
+  no_cross_family_seat, terminal) and check-phase-review-receipt.js Mode B fails. --same-family-exception
+  "<source>: <reason>" (source = decision card id or fleet message id; no source is refused) lifts it and is
+  recorded in the artifact. No environment variable lifts it.
+
+--allow-unregistered: skip the plan_unregistered refusal (the plan must have a
+  docs/projects/INDEX.md row with Version "active") — for a scratch/consumer repo. Auto-
+  allowed with no flag needed when the repo has no docs/projects/INDEX.md at all.
+
+--no-topology-fallbacks: do not fill a seat's empty fallbacks from the topology
+  (AUTOPILOT_TOPOLOGY_FILE or ~/.autopilot/topology.json). By default, generation 1 adds up to two
+  qualified, ready, different-family candidates to every seat whose fallbacks are empty, BEFORE the
+  manifest is sealed; later generations use the sealed copy. A required seat that still has no
+  fallback prints "required seat has no fallback" on stderr.
+
+--context-file: optional, repeatable. Hands seats read-only repo source files so claims about
+  code can be checked (default for non-codex seats: plan + rubric text only; codex seats can already read the repo tree). Files must live inside
+  --repo-root, use an allowlisted source extension, and stay within 12 files / 64 KB each /
+  256 KB total. Evidence, review-output, disposition and plan/rubric paths are refused (blind
+  dispatch). The PATH SET is sealed with the session: generation 2 must pass the identical
+  set or it is refused (exit 3). A changed file CONTENT is resealed as a new version (state
+  context_versions, one stderr line naming the files); every generation artifact carries the
+  context_sha256 it was reviewed against.
+
+--repair-recheck: after a plan stopped at generation 2 with candidate blockers (policy_reason
+  generation_cap_requires_depth_0_adjudication) is repaired, ONE seat from the manifest whose family is not
+  the implementer's answers fixed | not_fixed per blocker (no new findings possible; extra keys are rejected).
+  Writes <plan stem>.g2-recheck.json; the generation-2 artifact stays immutable. All fixed -> READY /
+  generation_cap_repair_recheck_passed. Any not_fixed -> CONDITIONAL / generation_cap_requires_depth_0_adjudication
+  listing only those blockers. Invalid answer, no cross-family seat or transport failure: CONDITIONAL, exit 5,
+  nothing frozen.
 
 Legacy compatibility:
   replace --manifest-file with --runner/--model/--effort/--endpoint and optional
   --deep-* flags. --logical-plan-id is recommended; omitted legacy calls use a
   frozen ticket-bound compatibility identity.
 
-Hard limits: 1-4 seats, two attempts per seat, two semantic generations, 7200s.`;
+Hard limits: 1-4 seats, two attempts per seat, two semantic generations, 7200s.
+--allow-same-family: warn instead of refusing when two manifest seats share a model family.`;
 }
 
 function parseArgs(argv) {
@@ -88,6 +189,7 @@ function parseArgs(argv) {
   const flags = new Map([
     ['--repo-root', 'repoRoot'],
     ['--plan-file', 'planFile'],
+    ['--expect-revision', 'expectRevision'],
     ['--rubric-file', 'rubricFile'],
     ['--manifest-file', 'manifestFile'],
     ['--disposition-file', 'dispositionFile'],
@@ -110,6 +212,9 @@ function parseArgs(argv) {
     ['--growth-warn-ratio', 'growthWarnRatio'],
     ['--growth-stop-ratio', 'growthStopRatio'],
     ['--now', 'now'],
+    ['--same-family-exception', 'sameFamilyExceptionRaw'],
+    ['--panel-change', 'panelChangeReason'],
+    ['--fleet-task', 'fleetTask'],
   ]);
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -117,12 +222,32 @@ function parseArgs(argv) {
       process.stdout.write(`${usage()}\n`);
       process.exit(0);
     }
+    if (arg === '--context-file') {
+      if (index + 1 >= argv.length || argv[index + 1] === '') {
+        throw new CliError('--context-file requires a non-empty value');
+      }
+      (opts.contextFiles = opts.contextFiles || []).push(argv[++index]);
+      continue;
+    }
+    if (arg === '--allow-unregistered') {
+      opts.allowUnregistered = true;
+      continue;
+    }
+    if (arg === '--no-topology-fallbacks') {
+      opts.noTopologyFallbacks = true;
+      continue;
+    }
+    if (arg === '--allow-same-family') {
+      opts.allowSameFamily = true;
+      continue;
+    }
     const key = flags.get(arg);
     if (!key) throw new CliError(`unknown argument: ${arg}`);
     if (index + 1 >= argv.length || argv[index + 1] === '') {
       throw new CliError(`${arg} requires a non-empty value`);
     }
     opts[key] = argv[++index];
+    if (key === 'timeout') opts.timeoutExplicit = true;
   }
   for (const key of ['repoRoot', 'planFile', 'rubricFile', 'ticket', 'sessionId', 'generation']) {
     if (!opts[key]) throw new CliError(`missing required option: ${key}`);
@@ -138,6 +263,17 @@ function parseArgs(argv) {
   if (opts.growthWarnRatio > 1.25 || opts.growthStopRatio > 1.5
       || opts.growthWarnRatio >= opts.growthStopRatio) {
     throw new CliError('plan growth ratios exceed or contradict hard ceilings');
+  }
+  if (opts.sameFamilyExceptionRaw !== undefined) {
+    const parsed = familyGate.parseException(opts.sameFamilyExceptionRaw);
+    if (parsed.error) throw new CliError(`--same-family-exception ${parsed.error}`);
+    opts.sameFamilyException = { source: parsed.source, reason: parsed.reason };
+  }
+  if (opts.panelChangeReason !== undefined) {
+    if (opts.panelChangeReason.trim() === '') {
+      throw new CliError('--panel-change requires a non-empty reason');
+    }
+    opts.panelChangeReason = opts.panelChangeReason.trim();
   }
   opts.timeoutSeconds = parseTimeoutSeconds(opts.timeout);
   if (opts.timeoutSeconds > opts.maxWallSeconds) {
@@ -166,8 +302,8 @@ function parseArgs(argv) {
     throw new CliError('provide --manifest-file or the legacy --runner and --model tuple');
   }
   opts.repoRoot = canonicalDirectory(opts.repoRoot, '--repo-root');
-  opts.planFile = canonicalFile(opts.planFile, '--plan-file');
-  opts.rubricFile = canonicalFile(opts.rubricFile, '--rubric-file');
+  opts.planFile = resolvePlanFile(opts.planFile, opts.repoRoot, '--plan-file');
+  opts.rubricFile = resolvePlanFile(opts.rubricFile, opts.repoRoot, '--rubric-file');
   if (opts.manifestFile) opts.manifestFile = canonicalFile(opts.manifestFile, '--manifest-file');
   if (opts.dispositionFile) {
     opts.dispositionFile = canonicalFile(opts.dispositionFile, '--disposition-file');
@@ -222,6 +358,83 @@ function canonicalFile(raw, label) {
   return resolved;
 }
 
+// --plan-file and --rubric-file resolve against --repo-root (like --context-file), never the cwd:
+// a relative path read from the wrong checkout silently reviewed a stale file (2026-11-04). The
+// resolved file must live inside --repo-root. If cwd holds a same-named file with different bytes,
+// warn.
+function resolvePlanFile(raw, repoRoot, label = '--plan-file') {
+  const wasRelative = !path.isAbsolute(raw);
+  const resolved = canonicalFile(wasRelative ? path.join(repoRoot, raw) : raw, label);
+  const rel = path.relative(repoRoot, resolved);
+  // Only a RELATIVE path is held to containment (it cannot name the other checkout by accident);
+  // an explicit absolute path outside --repo-root stays allowed, but carries no git provenance.
+  if (wasRelative && (rel === '' || rel.startsWith('..') || path.isAbsolute(rel))) {
+    throw new CliError(`${label} must be inside --repo-root: ${resolved}`);
+  }
+  if (wasRelative) {
+    try {
+      const other = fs.realpathSync(path.resolve(raw));
+      if (other !== resolved && fs.statSync(other).isFile()
+          && !fs.readFileSync(other).equals(fs.readFileSync(resolved))) {
+        process.stderr.write(`dispatch-plan-review: warning: ${raw} also exists under the cwd with different content; reviewing the --repo-root copy ${resolved}\n`);
+      }
+    } catch (error) { /* no cwd twin */ }
+  }
+  return resolved;
+}
+
+function gitOut(repoRoot, args) {
+  const run = spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return run.status === 0 ? run.stdout.trim() : null;
+}
+
+// Object-id algorithm of the repo, independent of any path or revision. `rev-parse
+// --show-object-format` needs git >= 2.38; when the option is unsupported, fall back to the
+// extensions.objectformat config, default sha1 (the only format older gits can create).
+function repoObjectFormat(repoRoot) {
+  const fmt = gitOut(repoRoot, ['rev-parse', '--show-object-format']);
+  if (fmt === 'sha1' || fmt === 'sha256') return fmt;
+  return gitOut(repoRoot, ['config', '--get', 'extensions.objectformat']) === 'sha256' ? 'sha256' : 'sha1';
+}
+
+// Provenance of the reviewed plan: blob sha of the reviewed bytes, repo HEAD, and whether the
+// file differs from HEAD. Null fields when the repo is not git or the file is untracked.
+function planProvenance(opts, planBytes) {
+  const rel = path.relative(opts.repoRoot, opts.planFile).split(path.sep).join('/');
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { plan_path: null, plan_git_blob_sha: null, repo_head_sha: null, plan_dirty_vs_head: null };
+  }
+  // The blob sha is computed from the SAME Buffer that is later sealed and sent to the seats
+  // (git object id = hash("blob <len>\0" + bytes)); a second read of the file could differ.
+  const head = gitOut(opts.repoRoot, ['rev-parse', 'HEAD']);
+  const headBlob = head ? gitOut(opts.repoRoot, ['rev-parse', `HEAD:${rel}`]) : null;
+  const algo = repoObjectFormat(opts.repoRoot);
+  const blob = crypto.createHash(algo)
+    .update(Buffer.concat([Buffer.from(`blob ${planBytes.length}\0`), planBytes])).digest('hex');
+  return {
+    plan_path: rel,
+    plan_git_blob_sha: blob,
+    repo_head_sha: head,
+    plan_dirty_vs_head: headBlob === null ? null : headBlob !== blob,
+  };
+}
+
+// --expect-revision <rev>: refuse (0 seats dispatched) unless the plan bytes equal <rev>:<path>.
+function checkExpectedRevision(opts, provenance) {
+  if (!opts.expectRevision) return;
+  if (!provenance.plan_path) {
+    throw new CliError('--expect-revision needs a --plan-file inside --repo-root');
+  }
+  const want = gitOut(opts.repoRoot, ['rev-parse', '--verify', `${opts.expectRevision}:${provenance.plan_path}`]);
+  if (!want) {
+    throw new CliError(`--expect-revision ${opts.expectRevision}: ${provenance.plan_path} not found in that revision`);
+  }
+  if (want !== provenance.plan_git_blob_sha) {
+    throw new CliError(`--expect-revision ${opts.expectRevision}: plan blob sha mismatch for ${provenance.plan_path}: `
+      + `file is ${provenance.plan_git_blob_sha}, ${opts.expectRevision} has ${want}; refusing to review (0 seats dispatched)`);
+  }
+}
+
 function canonicalRepoIdentity(repoRoot) {
   const run = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--git-common-dir'], {
     encoding: 'utf8',
@@ -247,8 +460,9 @@ function canonical(value) {
 
 function atomicWriteJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const persisted = redactLocators(value, { skipKeys: ['repo_identity'] });
   const temp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  fs.writeFileSync(temp, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temp, filePath);
 }
 
@@ -415,11 +629,39 @@ function releaseLock(handle) {
   fs.rmSync(released, { recursive: true, force: true });
 }
 
-function exactKeys(value, allowed, label) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-      || Object.keys(value).length !== allowed.size
-      || Object.keys(value).some((key) => !allowed.has(key))) {
+const EMPTY_KEY_SET = new Set();
+const SEAT_OPTIONAL_KEYS = new Set(['transport_fallback']);
+
+// A seat's `transport_fallback` fires ONLY when the pipe failed, never when the engine answered.
+// These are exactly the non-success outcomes of the runner transport envelope
+// (src/transport/runner-envelope.js OUTCOMES): the runner produced no review at all.
+//
+// Deliberately EXCLUDED, and this is the KR5 boundary:
+//   - `success` — there was an answer; a parse or semantic disagreement about it is not a
+//     transport problem and must never be retried on a different pipe.
+//   - `identity_mismatch` / `raw_binding_mismatch` — normalizer-produced INTEGRITY failures.
+//     Something answered as the wrong identity, or the bytes did not bind. Retrying elsewhere
+//     would paper over exactly the condition those statuses exist to surface.
+const TRANSPORT_CLASS_FAILURES = new Set([
+  'exit_failure', 'timeout', 'quota', 'unavailable', 'interrupted',
+]);
+
+function exactKeys(value, allowed, label, optional = EMPTY_KEY_SET) {
+  // `optional` exists so a field can be ADDED to a frozen shape without invalidating every
+  // manifest written before it: an absent optional key is not a shape error, and (see
+  // normalizeTuple) an absent key is never materialized as null either, so the canonical
+  // digest of a manifest that does not use the field is unchanged.
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new CliError(`${label} has an invalid shape`);
+  }
+  const keys = Object.keys(value);
+  if (keys.some((key) => !allowed.has(key) && !optional.has(key))) {
+    throw new CliError(`${label} has an invalid shape`);
+  }
+  for (const required of allowed) {
+    if (!Object.prototype.hasOwnProperty.call(value, required)) {
+      throw new CliError(`${label} has an invalid shape`);
+    }
   }
 }
 
@@ -429,6 +671,33 @@ function boundedString(value, label, maxLength, pattern = null) {
     throw new CliError(`${label} must be a 1-${maxLength} character string`);
   }
   return value;
+}
+
+// A TRANSPORT fallback is not a seat and not a tuple. It carries only the coordinates needed to
+// reach the SAME logical reviewer over a different pipe: runner, model id, endpoint. It has no
+// `id`, no `family`, no `role` and no `effort` on purpose —
+//   - no id/role, because the seat's identity does not change: receipts still name the seat;
+//   - no family, because `minimum_distinct_families` must be immune to transport events. A pipe
+//     swap that could move the decorrelation math would be a semantic substitution wearing a
+//     transport costume, which is the thing this feature exists to avoid;
+//   - no effort, because it inherits the seat's — a different effort is a different review.
+// `qualification_status` IS carried: the pair (runner, model) must be separately qualified for the
+// seat's role, and the freeze has to record what was true when the manifest was frozen.
+function normalizeTransportFallback(value, label) {
+  exactKeys(value, new Set(['runner', 'model', 'endpoint', 'qualification_status']), label);
+  boundedString(value.runner, `${label}.runner`, 64);
+  boundedString(value.model, `${label}.model`, 256);
+  boundedString(value.endpoint, `${label}.endpoint`, 128);
+  if (!RUNNERS.has(value.runner)
+      || !['qualified', 'unqualified'].includes(value.qualification_status)) {
+    throw new CliError(`${label} has an invalid transport fallback`);
+  }
+  return {
+    runner: value.runner,
+    model: value.model,
+    endpoint: value.endpoint,
+    qualification_status: value.qualification_status,
+  };
 }
 
 function normalizeTuple(value, label, includeSeatFields) {
@@ -441,7 +710,10 @@ function normalizeTuple(value, label, includeSeatFields) {
     keys.add('excluded_families');
     keys.add('fallbacks');
   }
-  exactKeys(value, keys, label);
+  // `transport_fallback` is optional so manifests frozen before it existed stay valid, and so a
+  // manifest that does not use it keeps its exact canonical bytes (the key is never materialized
+  // below when absent).
+  exactKeys(value, keys, label, includeSeatFields ? SEAT_OPTIONAL_KEYS : EMPTY_KEY_SET);
   boundedString(value.id, `${label}.id`, 64, /^[A-Za-z][A-Za-z0-9_-]*$/);
   boundedString(value.runner, `${label}.runner`, 64);
   boundedString(value.model, `${label}.model`, 256);
@@ -483,7 +755,7 @@ function normalizeTuple(value, label, includeSeatFields) {
   if (new Set(excludedFamilies).size !== excludedFamilies.length) {
     throw new CliError(`${label}.excluded_families must contain unique values`);
   }
-  return {
+  const seat = {
     ...tuple,
     required: value.required,
     excluded_families: excludedFamilies,
@@ -491,6 +763,13 @@ function normalizeTuple(value, label, includeSeatFields) {
       (fallback, index) => normalizeTuple(fallback, `${label}.fallbacks[${index}]`, false),
     ),
   };
+  if (Object.prototype.hasOwnProperty.call(value, 'transport_fallback')) {
+    seat.transport_fallback = normalizeTransportFallback(
+      value.transport_fallback,
+      `${label}.transport_fallback`,
+    );
+  }
+  return seat;
 }
 
 function validateManifest(value) {
@@ -539,6 +818,34 @@ function validateManifest(value) {
   };
 }
 
+// The same-runner-dual-seat guard lives in resolve-review-loop.sh and fires when a
+// reviewer-class seat is WRITTEN INTO CONFIG on the implementer's runner. The legacy CLI
+// path here builds its manifest from --runner / --deep-runner without ever asking the
+// resolver, so `--deep-runner grok` against a grok implementer sailed through — one
+// predicate, two implementations, opposite answers on one population (<host>, 2026-09-12:
+// their plan 067 lost decorrelation this way and nothing said so). Ask the resolver for
+// the implementer runner and the operator's dual-seat decision, and apply the SAME rule.
+function normRunner(r) { return r === 'codex-cli' ? 'codex' : r; }
+function resolverField(field) {
+  const script = path.join(__dirname, 'resolve-review-loop.sh');
+  const r = spawnSync('bash', [script, '--field', field], { encoding: 'utf8' });
+  if (r.status !== 0) return null;
+  return String(r.stdout || '').trim();
+}
+function refuseSameRunnerAsImplementer(seats) {
+  const impl = resolverField('implementer_runner');
+  if (!impl || impl === 'auto') return;
+  const allow = resolverField('allow_same_runner_dual_seat');
+  for (const seat of seats) {
+    if (normRunner(seat.runner) !== normRunner(impl)) continue;
+    if (allow === 'on') {
+      process.stderr.write(`dispatch-plan-review: ⚠ allow_same_runner_dual_seat is ON and the ${seat.role} seat runs on the implementer's runner '${impl}' — no runner decorrelation for this plan review.\n`);
+      continue;
+    }
+    throw new CliError(`plan-review ${seat.role} seat runs on the implementer's own runner '${impl}': one vendor, one auth and one server-side prompt layer is not decorrelation. This is the same rule resolve-review-loop.sh applies to config-declared seats; passing the runner on the CLI does not bypass it. Pick another runner, or set allow_same_runner_dual_seat: on to accept it deliberately.`);
+  }
+}
+
 function legacyManifest(opts) {
   function tuple(id, runner, model, effort, endpoint, role) {
     if (!RUNNERS.has(runner) || !EFFORTS.has(effort)) {
@@ -562,6 +869,12 @@ function legacyManifest(opts) {
   const seats = [
     tuple('chair', opts.runner, opts.model, opts.effort, opts.endpoint, 'chair'),
   ];
+  // `@none` is the roster convention for "native auth, no endpoint". The resolver reads it
+  // as endpoint=null; forwarding it verbatim as --endpoint kills the seat at transport
+  // (<host> measured both seats dying this way, 2026-09-12). Normalise to the same
+  // 'default' sentinel the literal keyword already gets.
+  if (opts.deepEndpoint === '@none') opts.deepEndpoint = 'default';
+  if (opts.endpoint === '@none') opts.endpoint = 'default';
   const hasDeep = [opts.deepRunner, opts.deepModel, opts.deepEffort, opts.deepEndpoint]
     .some((value) => value !== undefined);
   if (hasDeep) {
@@ -577,6 +890,7 @@ function legacyManifest(opts) {
       'deep',
     ));
   }
+  refuseSameRunnerAsImplementer(seats);
   return {
     schema_version: 1,
     artifact_type: 'plan_review_manifest',
@@ -606,6 +920,160 @@ function loadManifest(opts) {
   return { manifest: validateManifest(parsed), bytes, legacy: false };
 }
 
+// ---- BL-0145: topology-derived fallbacks ------------------------------------------------
+// Substitution is live in reviewSeat (primary_unavailable / retry_substitution) but a manifest
+// that arrives with `fallbacks: []` gave it nothing to swap in, and the topology's
+// plan_review_panel / reviewer_ladder / consult_ladder were never read: one seat out of quota
+// failed the whole panel (grok, 2026-10-13). A seat with NO fallbacks now gets up to
+// AUTO_FALLBACK_MAX qualified, ready candidates from the topology: a family none of the primary
+// seats already uses, never the same runner+model, never the implementer's runner.
+//
+// WHEN: only while the session has no sealed manifest copy yet (generation 1, before the seal).
+// The filled manifest is what gets sealed, and every later generation reads THAT copy
+// (effectiveManifest), so a topology that changes between generations cannot change a sealed
+// panel. Auto-filled ids carry AUTO_FALLBACK_PREFIX so the copy can still be compared with the
+// manifest file the caller passes (identity drift detection is unchanged).
+const AUTO_FALLBACK_PREFIX = 'auto-fb-';
+const AUTO_FALLBACK_MAX = 2;
+
+function loadTopologyCandidates() {
+  // Under the test seam the host's real ~/.autopilot is never consulted: only an explicit
+  // AUTOPILOT_TOPOLOGY_FILE counts, so a suite cannot change result with the machine it runs on.
+  const file = process.env.AUTOPILOT_TOPOLOGY_FILE
+    || (process.env.AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS === '1'
+      ? null : path.join(os.homedir(), '.autopilot', 'topology.json'));
+  if (!file) return [];
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const key of ['plan_review_panel', 'reviewer_ladder', 'consult_ladder']) {
+    for (const entry of Array.isArray(doc && doc[key]) ? doc[key] : []) {
+      if (!entry || typeof entry.engine !== 'string' || entry.engine === ''
+          || typeof entry.family !== 'string' || entry.family === ''
+          || !RUNNERS.has(entry.runner) || !EFFORTS.has(entry.effort)) continue;
+      const endpoint = typeof entry.endpoint === 'string' && entry.endpoint !== ''
+        ? entry.endpoint : 'default';
+      const id = `${entry.runner}\0${entry.engine}\0${entry.effort}\0${endpoint}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        runner: entry.runner,
+        model: entry.engine,
+        effort: entry.effort,
+        endpoint,
+        family: entry.family,
+      });
+    }
+  }
+  return out;
+}
+
+function stripAutoFallbacks(manifest) {
+  return {
+    ...manifest,
+    seats: manifest.seats.map((seat) => ({
+      ...seat,
+      fallbacks: seat.fallbacks.filter((fallback) => !fallback.id.startsWith(AUTO_FALLBACK_PREFIX)),
+    })),
+  };
+}
+
+function enforceSameFamilyVote(manifest, opts = {}) {
+  const c = familyGate.findSameFamilyVote(manifest.seats, familyGate.planSeatFamily);
+  if (c) {
+    const message = `same_family_vote: ${c.first.id} and ${c.second.id} (${c.family})`;
+    if (!opts.allowSameFamily) throw new CliError(message, 2);
+    process.stderr.write(`dispatch-plan-review: warning: ${message}\n`);
+  }
+}
+
+function fillFallbacksFromTopology(manifest, opts) {
+  if (opts.noTopologyFallbacks) return { manifest, added: [] };
+  const needy = manifest.seats.filter((seat) => seat.fallbacks.length === 0);
+  if (needy.length === 0) return { manifest, added: [] };
+  const candidates = loadTopologyCandidates();
+  if (candidates.length === 0) return { manifest, added: [] };
+  const impl = resolverField('implementer_runner');
+  const allowSameRunner = resolverField('allow_same_runner_dual_seat') === 'on';
+  const takenIds = new Set();
+  enforceSameFamilyVote(manifest, opts);
+  for (const seat of manifest.seats) {
+    takenIds.add(seat.id);
+    for (const fallback of seat.fallbacks) takenIds.add(fallback.id);
+  }
+  const usedFamilies = new Set(manifest.seats.map((seat) => seat.family));
+  const usedTuples = new Set(manifest.seats.map((seat) => `${seat.runner}\0${seat.model}`));
+  const added = [];
+  const seats = manifest.seats.map((seat) => {
+    if (seat.fallbacks.length > 0) return seat;
+    const fallbacks = [];
+    for (const candidate of candidates) {
+      if (fallbacks.length >= AUTO_FALLBACK_MAX) break;
+      if (usedFamilies.has(candidate.family)
+          || usedTuples.has(`${candidate.runner}\0${candidate.model}`)
+          || seat.excluded_families.includes(candidate.family)) continue;
+      if (impl && impl !== 'auto' && !allowSameRunner
+          && normRunner(candidate.runner) === normRunner(impl)) continue;
+      const id = `${AUTO_FALLBACK_PREFIX}${seat.id}-${fallbacks.length + 1}`.slice(0, 64);
+      if (takenIds.has(id)) continue;
+      const tuple = {
+        id,
+        runner: candidate.runner,
+        model: candidate.model,
+        effort: candidate.effort,
+        endpoint: candidate.endpoint,
+        role: seat.role,
+        family: candidate.family,
+        readiness_status: 'ready',
+        qualification_status: 'qualified',
+      };
+      if (!fallbackEligible(manifest, seat, tuple, new Map())) continue;
+      fallbacks.push(tuple);
+      takenIds.add(id);
+      usedFamilies.add(candidate.family);
+      usedTuples.add(`${candidate.runner}\0${candidate.model}`);
+      added.push({ seat_id: seat.id, fallback_id: id, family: candidate.family });
+    }
+    return fallbacks.length > 0 ? { ...seat, fallbacks } : seat;
+  });
+  if (added.length === 0) return { manifest, added };
+  return { manifest: validateManifest({ ...manifest, seats }), added };
+}
+
+// The manifest this run actually uses. A session that already sealed a copy keeps it (it may
+// carry auto-filled fallbacks); the caller's file must still describe the same panel, else the
+// loaded manifest is returned unchanged and the ordinary durable-identity check refuses it.
+function effectiveManifest(loaded, manifestCopy, opts) {
+  if (fs.existsSync(manifestCopy)) {
+    const bytes = fs.readFileSync(manifestCopy);
+    let sealed;
+    try {
+      sealed = validateManifest(JSON.parse(bytes.toString('utf8')));
+    } catch (error) {
+      return { manifest: loaded.manifest, bytes: loaded.bytes, added: [] };
+    }
+    const stripped = JSON.stringify(canonical(stripAutoFallbacks(sealed)));
+    const hasAuto = stripped !== JSON.stringify(canonical(sealed));
+    const sameInput = stripped === JSON.stringify(canonical(loaded.manifest));
+    if (hasAuto && sameInput) return { manifest: sealed, bytes, added: [] };
+    return { manifest: loaded.manifest, bytes: loaded.bytes, added: [] };
+  }
+  const filled = fillFallbacksFromTopology(loaded.manifest, opts);
+  if (filled.added.length === 0) {
+    return { manifest: loaded.manifest, bytes: loaded.bytes, added: [] };
+  }
+  return {
+    manifest: filled.manifest,
+    bytes: Buffer.from(`${JSON.stringify(canonical(filled.manifest))}\n`),
+    added: filled.added,
+  };
+}
+
 function extractRubricIds(bytes) {
   const ids = new Set();
   for (const line of bytes.toString('utf8').split(/\r?\n/)) {
@@ -629,9 +1097,12 @@ function sealSpec(command, specFile, sealPath) {
   if (run.status !== 0) {
     throw new CliError(command === 'seal' ? 'unable to seal frozen input' : 'frozen input drifted', 3);
   }
-  return command === 'seal'
-    ? JSON.parse(fs.readFileSync(sealPath, 'utf8')).spec_sha256
-    : JSON.parse(run.stdout).spec_sha256;
+  if (command === 'seal') {
+    const sealed = JSON.parse(fs.readFileSync(sealPath, 'utf8'));
+    atomicWriteJson(sealPath, sealed);
+    return sealed.spec_sha256;
+  }
+  return JSON.parse(run.stdout).spec_sha256;
 }
 
 function withLock(directory, name, fn) {
@@ -805,7 +1276,7 @@ function commitLogicalBinding(binding) {
   atomicWriteJson(binding.indexPath, binding.value);
 }
 
-function buildPrompt(seat, planBytes, rubricBytes, rubricIds) {
+function buildPrompt(seat, planBytes, rubricBytes, rubricIds, contextBundle = null) {
   const nonce = crypto.randomBytes(12).toString('hex');
   return `You are the ${seat.role} seat (${seat.id}) in one frozen plan-review generation.
 Review only against frozen rubric IDs: ${[...rubricIds].join(', ')}.
@@ -818,6 +1289,9 @@ repair, blocks_next_slice_or_immediate_integrity, cannot_defer_to_spike. The fir
 must be non-empty JSON strings and the last two keys must be JSON booleans. This remains true for
 non-blocking findings; give them concrete evidence and a non-empty repair string such as
 "No current change; follow-up only." Never use null for evidence or repair.
+A finding with severity "blocking" must also carry an eleventh string key, failure_scenario: one
+concrete reachable scenario (the input or state that leads to a wrong result). From generation 2 a
+blocking finding with an empty or missing failure_scenario is demoted to a non-blocking note.
 Every string value must be valid RFC 8259 JSON: JSON-escape embedded double quotes, backslashes,
 newlines, tabs, and other control characters; never copy raw shell quoting into a string. Before
 returning, ensure a strict JSON parse would succeed; if a command example needs quoting, paraphrase
@@ -834,7 +1308,7 @@ ${rubricBytes.toString('utf8')}
 <PLAN_UNDER_REVIEW_${nonce}>
 ${planBytes.toString('utf8')}
 </PLAN_UNDER_REVIEW_${nonce}>
-`;
+${renderContextBlock(contextBundle, nonce)}`;
 }
 
 function testSequence() {
@@ -866,6 +1340,26 @@ function sleepMilliseconds(milliseconds) {
   }
 }
 
+// Last ~20 lines of a runner's stderr with secrets masked, for a failed seat. The artifact used to
+// keep only a stderr digest, so a refused model or a missing key reached the operator as a bare exit.
+function redactedTail(text, maxLines = 20, maxBytes = 2048) {
+  let redact = (value) => String(value);
+  try {
+    redact = require('../hooks/_shared/secret-patterns').redact;
+  } catch (error) {
+    // Without the shared patterns nothing is quoted: fail closed to an empty tail.
+    return '';
+  }
+  const lines = redact(String(text || '')).split(/\r?\n/).filter((line) => line.trim() !== '');
+  let tail = lines.slice(-maxLines).join('\n');
+  if (Buffer.byteLength(tail, 'utf8') > maxBytes) {
+    tail = Buffer.from(tail, 'utf8').subarray(-maxBytes).toString('utf8').replace(/^\uFFFD+/, '');
+  }
+  return tail;
+}
+
+const cnRefusedSeats = [];
+
 function dispatchSeat(
   target,
   prompt,
@@ -874,7 +1368,32 @@ function dispatchSeat(
   legacyEnv,
   sequenceAttempt = attempt,
   repoRoot,
+  dispatchBrief,
 ) {
+  // Operator gate (01M7E2A1, d-1dfcf757): restricted cloud seats need a clean brief in a fresh sandbox
+  // before anything spawns (fail closed; the run then exits 2, see finish()).
+  const cn = cnGate.check({
+    runner: target.runner,
+    model: target.model,
+    endpoint: target.endpoint === 'default' ? target.runner : target.endpoint,
+    files: [dispatchBrief].filter(Boolean),
+    cwd: repoRoot || process.cwd(),
+  });
+  if (!cn.allowed) {
+    cnRefusedSeats.push(target.id);
+    process.stderr.write(`dispatch-plan-review: seat ${target.id} (${target.runner}/${target.model}) skipped: ${cn.line}\n`);
+    const envelope = createRunnerTransportEnvelope({
+      runner: target.runner,
+      model: target.model,
+      operation: 'plan-review',
+      argv: ['cn-model-gate', target.id, String(attempt)],
+      cwd: process.cwd(),
+      child: { status: 2, signal: null, error: null, stdout: Buffer.alloc(0), stderr: `${cn.line}\n` },
+      outcomeHints: { preconditionFailed: true },
+      privateRawReference: null,
+    });
+    return { envelope, raw: Buffer.alloc(0), authorError: cn.line, failure: { error: cn.line, runner_stderr_tail: '' } };
+  }
   const seam = seamEntry(sequence, target.id, sequenceAttempt, legacyEnv);
   if (seam) {
     if (process.env.AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS !== '1') {
@@ -882,6 +1401,13 @@ function dispatchSeat(
     }
     const descriptor = typeof seam === 'string' ? { file: seam } : seam;
     if (descriptor.delay_ms !== undefined) sleepMilliseconds(descriptor.delay_ms);
+    if (process.env.AUTOPILOT_PLAN_REVIEW_PROMPT_DUMP_DIR) {
+      // Test seam only (gated above): lets a test assert what the seat prompt actually contains.
+      fs.writeFileSync(
+        path.join(process.env.AUTOPILOT_PLAN_REVIEW_PROMPT_DUMP_DIR, `${target.id}-${attempt}.prompt.txt`),
+        prompt,
+      );
+    }
     const rawPath = canonicalFile(descriptor.file, 'response seam');
     const raw = fs.readFileSync(rawPath);
     const classification = descriptor.classification || 'success';
@@ -910,7 +1436,7 @@ function dispatchSeat(
         digest: sha256(raw),
       },
     });
-    return { envelope, raw };
+    return { envelope, raw, authorError: null, usage: descriptor.usage };
   }
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-plan-review-'));
@@ -930,7 +1456,17 @@ function dispatchSeat(
   try {
     const run = spawnSync(DISPATCH_AUTHOR, args, {
       cwd: childCwd,
-      env: { ...process.env, DISPATCH_QUIET: '1', DISPATCH_DETACH: '0' },
+      env: {
+        ...process.env,
+        DISPATCH_QUIET: '1',
+        DISPATCH_DETACH: '0',
+        AUTOPILOT_DISPATCH_ROLE: 'plan-review',
+        ...(process.env.AUTOPILOT_PARENT_RUN_ID
+          ? {}
+          : (process.env.AUTOPILOT_FLEET_TASK && process.env.AUTOPILOT_FLEET_TASK !== 'none'
+            ? { AUTOPILOT_PARENT_RUN_ID: `plan-review-${process.pid}` }
+            : {})),
+      },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 16 * 1024 * 1024,
@@ -941,10 +1477,50 @@ function dispatchSeat(
     } catch (error) {
       // Mechanical failure remains in the shared transport envelope.
     }
+    const authorStatus = authorEnvelope && typeof authorEnvelope.status === 'string'
+      ? authorEnvelope.status
+      : null;
+    const authorError = authorEnvelope && typeof authorEnvelope.error === 'string'
+      ? authorEnvelope.error
+      : null;
     const rawPath = authorEnvelope && authorEnvelope.raw_log
       ? canonicalFile(authorEnvelope.raw_log, 'dispatch-author raw_log')
       : path.join(tempDir, 'missing.raw');
     const raw = fs.existsSync(rawPath) ? fs.readFileSync(rawPath) : Buffer.alloc(0);
+    // dispatch-author writes codex's stderr to the sibling `stderr` artifact next to
+    // `stdout` (`raw_log`), while `run.stderr` is the wrapper's own stderr (empty on
+    // authored runs and on post-exit transport gates under DISPATCH_QUIET=1).
+    let stderr = run.stderr || '';
+    if (target.runner === 'codex'
+        && authorEnvelope
+        && authorEnvelope.raw_log
+        && path.basename(rawPath) === 'stdout') {
+      const codexStderrPath = path.join(path.dirname(rawPath), 'stderr');
+      try {
+        const stat = fs.lstatSync(codexStderrPath);
+        if (stat.isFile()
+            && !stat.isSymbolicLink()
+            && stat.nlink === 1
+            && (typeof process.getuid !== 'function' || stat.uid === process.getuid())) {
+          stderr = fs.readFileSync(codexStderrPath);
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    // The runner's own binary is absent (codex/agy/grok/kimi `<runner> binary not found: ...`): that is
+    // the SEAT being unavailable, exactly like a quota or a dead pipe, and a fallback seat of another
+    // family heals it. Classifying it as a policy precondition made reviewSeat break out of the attempt
+    // loop, so a missing codex ended the panel without ever trying the topology fallbacks.
+    const runnerAbsent = authorStatus === 'precondition_failed'
+      && typeof authorError === 'string'
+      && /\bbinary not found\b/.test(authorError);
+    const policyRefuse = !runnerAbsent && (authorStatus === 'precondition_failed'
+      || (Boolean(authorStatus)
+        && authorStatus !== 'authored'
+        && Boolean(authorError)
+        && raw.length === 0
+        && run.status === 2));
     const success = run.status === 0
       && authorEnvelope
       && authorEnvelope.status === 'authored'
@@ -962,7 +1538,11 @@ function dispatchSeat(
         signal: run.signal || null,
         error: run.error || null,
         stdout: raw,
-        stderr: run.stderr || '',
+        stderr,
+      },
+      outcomeHints: {
+        preconditionFailed: policyRefuse,
+        unavailable: runnerAbsent,
       },
       privateRawReference: raw.length > 0 ? {
         kind: 'private-file',
@@ -970,7 +1550,17 @@ function dispatchSeat(
         digest: sha256(raw),
       } : null,
     });
-    return { envelope, raw };
+    const failure = success ? null : {
+      error: authorError ? redactedTail(authorError) : null,
+      runner_stderr_tail: redactedTail(run.stderr),
+    };
+    return {
+      envelope,
+      raw,
+      authorError: policyRefuse ? authorError : null,
+      failure,
+      usage: authorEnvelope ? authorEnvelope.usage : undefined,
+    };
   } finally {
     fs.rmSync(promptPath, { force: true });
     try {
@@ -1004,15 +1594,25 @@ function reviewSeat({
   planBytes,
   rubricBytes,
   rubricIds,
+  contextBundle = null,
   timeoutSeconds,
+  timeoutExplicit,
+  warnedTimeoutEfforts = new Set(),
+  panel,
   sequence,
   selectedTargets,
   deadlineMs,
   clockNow,
 }) {
   const attempts = [];
+  const seenLocators = new Set();
   let selected = seat;
   let substitution = null;
+  // Set when the PREVIOUS attempt died at the pipe and this seat authorizes a second transport.
+  // It is not a substitution: `selected` (and therefore id/role/family/effort) is untouched, so
+  // nothing downstream — least of all fallbackEligible's family arithmetic — can observe it as a
+  // different reviewer.
+  let transportRetry = null;
   for (let attempt = 1; attempt <= manifest.max_attempts_per_seat; attempt += 1) {
     const remainingSeconds = Math.floor((deadlineMs - clockNow()) / 1000);
     if (remainingSeconds < 1) {
@@ -1044,6 +1644,10 @@ function reviewSeat({
         attempt,
         reason: 'primary_unavailable',
       };
+    } else if (attempt === 2 && transportRetry) {
+      // The pipe failed, not the reviewer. Retry the SAME seat over the authorized second
+      // transport and take no semantic substitution this attempt: swapping the engine here would
+      // answer a transport question with a different opinion.
     } else if (attempt === 2) {
       const fallback = seat.fallbacks.find(
         (candidate) => fallbackEligible(manifest, seat, candidate, selectedTargets),
@@ -1060,42 +1664,128 @@ function reviewSeat({
         };
       }
     }
+    const contextBytes = contextBundle && Array.isArray(contextBundle.files)
+      ? contextBundle.files.reduce((sum, file) => sum + file.bytes, 0)
+      : 0;
+    const payloadBytes = planBytes.length + rubricBytes.length + contextBytes;
+    const scaledTimeoutSeconds = effortSeatTimeoutSeconds(selected.effort, null, payloadBytes);
+    if (timeoutExplicit && timeoutSeconds < scaledTimeoutSeconds
+        && !warnedTimeoutEfforts.has(selected.effort)) {
+      warnedTimeoutEfforts.add(selected.effort);
+      process.stderr.write(
+        `dispatch-plan-review: warning: --timeout ${timeoutSeconds}s is below the payload-scaled default ${scaledTimeoutSeconds}s for effort ${selected.effort} (${payloadBytes} bytes)\n`,
+      );
+    }
     const bounded = {
       ...selected,
-      timeoutSeconds: Math.min(timeoutSeconds, remainingSeconds),
+      // The transport retry overrides ONLY the pipe. effort, role, family and id come from
+      // `selected` above and are deliberately not overridable here.
+      ...(transportRetry ? {
+        runner: transportRetry.runner,
+        model: transportRetry.model,
+        endpoint: transportRetry.endpoint,
+      } : {}),
+      timeoutSeconds: Math.min(
+        effortSeatTimeoutSeconds(selected.effort, timeoutExplicit ? timeoutSeconds : null, payloadBytes),
+        remainingSeconds,
+      ),
     };
     const legacyEnv = seat.id === 'chair'
       ? 'AUTOPILOT_PLAN_REVIEW_RESPONSE_FILE'
       : seat.id === 'deep'
         ? 'AUTOPILOT_PLAN_REVIEW_DEEP_RESPONSE_FILE'
         : `AUTOPILOT_PLAN_REVIEW_${seat.id.toUpperCase()}_RESPONSE_FILE`;
+    if (panel) panel.seatStart(seat.id, selected.id, attempt);
+    const dispatchPrompt = buildPrompt(bounded, planBytes, rubricBytes, rubricIds, contextBundle);
+    const dispatchStartedMs = Date.now();
     const dispatched = dispatchSeat(
       bounded,
-      buildPrompt(bounded, planBytes, rubricBytes, rubricIds),
+      dispatchPrompt,
       attempt,
       sequence,
       legacyEnv,
       selected.id === seat.id ? attempt : 1,
       repoRoot,
+      dispatchPrompt,
     );
+    const attemptDurationMs = Date.now() - dispatchStartedMs;
     const normalized = normalizePlanReviewPayload({
       envelope: dispatched.envelope,
       raw: dispatched.raw,
       expected: bounded,
     });
+    if (dispatched.failure) {
+      const why = dispatched.failure.error || dispatched.failure.runner_stderr_tail || 'no runner output';
+      process.stderr.write(
+        `dispatch-plan-review: seat ${seat.id} (${bounded.runner}/${bounded.model}`
+        + `${bounded.endpoint && bounded.endpoint !== 'default' ? `, endpoint ${bounded.endpoint}` : ''}) `
+        + `attempt ${attempt} failed: ${why.replace(/\s*\n\s*/g, ' | ')}\n`,
+      );
+    }
+    // Unratified salvage carry (verdict-bytes preservation, plan R3 §3). Controller-side
+    // binding: provenance is recorded by the code that parsed those exact bytes.
+    // g2-adjudication #0: a reused/out-of-attempt capture locator is never salvage-
+    // eligible — stale bytes can carry a valid-but-wrong-generation payload.
+    const reference = dispatched.envelope && dispatched.envelope.private_raw_reference
+      ? dispatched.envelope.private_raw_reference
+      : null;
+    const locator = reference ? reference.locator : null;
+    let unratified = normalized.unratified || null;
+    if (unratified && (locator === null || seenLocators.has(locator))) unratified = null;
+    if (locator) seenLocators.add(locator);
     attempts.push({
       seat_id: seat.id,
       target_id: selected.id,
       attempt,
+      // Dual identity (KR4), emitted ONLY for a seat that declares a transport fallback. There is
+      // nothing to disambiguate without one, and emitting it unconditionally would change the
+      // artifact bytes of every manifest written before this field existed — which KR1 forbids.
+      ...(seat.transport_fallback ? {
+        logical_identity: {
+          model: selected.model,
+          family: selected.family,
+          effort: selected.effort,
+        },
+      } : {}),
+      ...(transportRetry ? {
+        actual_transport: {
+          runner: bounded.runner,
+          model: bounded.model,
+          endpoint: bounded.endpoint,
+          reason: transportRetry.reason,
+        },
+      } : {}),
       transport_envelope: dispatched.envelope,
       transport_status: normalized.transport_status,
+      // Runner-reported tokens only (null when the runner reports none, never a guess) and wall time.
+      usage: repairRecheck.normalizeUsage(dispatched.usage),
+      duration_ms: attemptDurationMs,
+      ...(dispatched.authorError ? { error: dispatched.authorError } : {}),
+      ...(dispatched.failure && !dispatched.authorError && dispatched.failure.error
+        ? { error: dispatched.failure.error } : {}),
+      ...(dispatched.failure && dispatched.failure.runner_stderr_tail
+        ? { runner_stderr_tail: dispatched.failure.runner_stderr_tail } : {}),
       parser_status: normalized.parser_status,
       semantic_status: normalized.semantic_status,
+      unratified_semantic_status: unratified ? 'available' : 'unavailable',
+      ...(unratified ? {
+        unratified: {
+          payload: unratified.payload,
+          parser_status: unratified.parser_status,
+          attempt,
+          target_id: selected.id,
+          family: selected.family,
+          request_digest: dispatched.envelope.request_binding.request_digest,
+          raw_digest: reference.digest,
+        },
+      } : {}),
     });
     if (normalized.payload) {
       return {
         seat_id: seat.id,
         target_id: selected.id,
+        // The seat's logical identity, never the retry pipe: a verdict belongs to the reviewer
+        // that was asked, whichever transport carried it.
         runner: selected.runner,
         model: selected.model,
         family: selected.family,
@@ -1103,8 +1793,39 @@ function reviewSeat({
         findings: normalized.payload.findings,
         attempts,
         substitution,
+        ...(transportRetry ? { transport_retry: { ...transportRetry, attempt } } : {}),
       };
     }
+    // A precondition does not heal by retrying the same or a fallback pipe.
+    if (normalized.transport_status === 'precondition_failed') break;
+    // Arm the second transport for the next attempt, but only when the PIPE is what failed and
+    // this seat's frozen manifest authorized a specific alternative. Never inferred, never
+    // defaulted, and never re-armed: one authorized transport, one retry.
+    if (!transportRetry
+        && seat.transport_fallback
+        && seat.transport_fallback.qualification_status === 'qualified'
+        && TRANSPORT_CLASS_FAILURES.has(normalized.transport_status)) {
+      transportRetry = {
+        runner: seat.transport_fallback.runner,
+        model: seat.transport_fallback.model,
+        endpoint: seat.transport_fallback.endpoint,
+        reason: `transport_${normalized.transport_status}`,
+      };
+    }
+  }
+  // Carry rule (g2-adjudication #4, frozen): per-attempt records keep every admitted
+  // salvage; the seat summary is null on zero salvages, an explicit conflict on ≥2
+  // DISTINCT payloads, else the single payload with the provenance of the latest
+  // attempt that produced it. No strict-only promotion. Authority unchanged:
+  // verdict stays null, exhausted stays true.
+  const salvages = attempts.filter((record) => record.unratified)
+    .map((record) => record.unratified);
+  const distinct = new Map();
+  for (const salvage of salvages) {
+    distinct.set(
+      JSON.stringify({ verdict: salvage.payload.verdict, findings: salvage.payload.findings }),
+      salvage,
+    );
   }
   return {
     seat_id: seat.id,
@@ -1116,7 +1837,11 @@ function reviewSeat({
     findings: [],
     attempts,
     substitution,
+    ...(transportRetry ? { transport_retry: transportRetry } : {}),
     exhausted: true,
+    unratified: distinct.size === 1 ? [...distinct.values()][0] : null,
+    unratified_conflict: distinct.size >= 2,
+    unratified_distinct_count: distinct.size,
   };
 }
 
@@ -1148,7 +1873,19 @@ function growthRatioValue(planBytes, baselineBytes) {
 }
 
 function publicArtifact(base) {
-  return base;
+  return redactLocators(base);
+}
+
+function firstPreconditionPolicyReason(seatReviews) {
+  for (const seat of seatReviews) {
+    if (!seat.exhausted) continue;
+    for (const record of seat.attempts) {
+      if (record.transport_status !== 'precondition_failed') continue;
+      const detail = typeof record.error === 'string' ? record.error : '';
+      return `seat ${seat.seat_id} precondition_failed: ${detail}`.slice(0, 512);
+    }
+  }
+  return null;
 }
 
 function policyArtifact(context, reason, details = {}) {
@@ -1166,7 +1903,9 @@ function policyArtifact(context, reason, details = {}) {
     policy_reason: reason,
     rubric_sha256: context.rubricSha,
     manifest_sha256: context.manifestSha,
+    context_sha256: context.contextSha,
     plan_sha256: context.planSha,
+    ...context.provenance,
     growth_ratio: context.growthRatioValue || { numerator: 1, denominator: 1 },
     growth_warning: Boolean(context.growthWarning),
     transport_status: 'policy_stop',
@@ -1188,9 +1927,23 @@ function artifactExitCode(artifact) {
   return artifact.verdict === 'STOP' ? 3 : 0;
 }
 
+function emitPlanStage(opts, stage, sha, detail) {
+  try {
+    require('./lib/stage-event').emitStage({
+      taskId: opts.fleetTask || '',
+      stage,
+      sha,
+      detail,
+      repoRoot: opts.repoRoot,
+    });
+  } catch (error) {
+    process.stderr.write(`stage-event: ${error.message}\n`);
+  }
+}
+
 function finish(payload, code) {
   process.stdout.write(`${JSON.stringify(publicArtifact(payload), null, 2)}\n`);
-  process.exit(code);
+  process.exit(cnRefusedSeats.length > 0 ? 2 : code);
 }
 
 function createClock(nowOverride) {
@@ -1250,10 +2003,253 @@ function exitControlledError(error) {
   process.exit(error instanceof CliError ? error.exitCode : 2);
 }
 
+// plan_unregistered refusal (shares the exact registry lookup with
+// scripts/check-plan-graduation.js's own plan_unregistered gate — see that script's
+// planIndexRegistration/registerTemplateRow, required lazily here the same way that
+// script itself lazily requires check-backlog-entries.js). A plan under docs/plans/
+// (not _archive) must have an INDEX row whose Version is literally `active`; auto-allowed
+// (no refusal at all) when the target repo has no docs/projects/INDEX.md — a scratch or
+// consumer repo that never adopted the registry — or when --allow-unregistered is passed.
+function checkPlanRegistration(opts) {
+  if (opts.allowUnregistered) return;
+  const repoRoot = opts.repoRoot;
+  const plansRel = LAYOUT.pathFor(repoRoot, 'plans_dir');
+  const indexRel = LAYOUT.pathFor(repoRoot, 'projects_index');
+  const plansDir = path.join(repoRoot, plansRel);
+  const indexPath = path.join(repoRoot, indexRel);
+  if (!fs.existsSync(indexPath)) return;
+  const rel = path.relative(plansDir, opts.planFile);
+  if (rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep) || !rel.endsWith('.md')) {
+    return; // not directly under the plans dir (e.g. a sidecar dir, or outside plansDir) — out of scope
+  }
+  const stem = rel.slice(0, -3);
+  const gate = require(path.join(__dirname, 'check-plan-graduation.js'));
+  const registration = gate.planIndexRegistration(repoRoot, stem, indexRel);
+  if (!registration.indexExists || registration.activeRow) return;
+  const row = gate.registerTemplateRow(repoRoot, plansDir, path.join(plansDir, '_archive'), stem);
+  throw new CliError(
+    `plan_unregistered: ${plansRel}/${stem}.md has no ${indexRel} row with Version `
+    + `"active" — paste: ${row}  (or pass --allow-unregistered for a scratch/consumer repo)`
+  );
+}
+
+// ---- --repair-recheck: the generation-cap repair recheck (lib/repair-recheck.js) ------------------
+// Input: the immutable generation-2 artifact (terminal, generation_cap_requires_depth_0_adjudication)
+// and the repaired plan. Output: a NEW artifact `<plan stem>.g2-recheck.json` (the generation-2 artifact
+// and the session state are never written). All blockers fixed -> READY / generation_cap_repair_recheck_passed;
+// any not_fixed -> CONDITIONAL / generation_cap_requires_depth_0_adjudication listing ONLY the not_fixed
+// blockers; an invalid answer, no cross-family seat or a transport failure -> CONDITIONAL, nothing frozen.
+const SECTION_CAP_CHARS = 6000;
+
+function planSections(planText) {
+  const lines = planText.split('\n');
+  const heads = [];
+  lines.forEach((line, index) => {
+    const match = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (match) heads.push({ level: match[1].length, title: match[2].trim(), index });
+  });
+  return heads.map((head, i) => {
+    let end = lines.length;
+    for (let j = i + 1; j < heads.length; j += 1) {
+      if (heads[j].level <= head.level) { end = heads[j].index; break; }
+    }
+    return { ...head, text: lines.slice(head.index, end).join('\n') };
+  });
+}
+
+// The repaired section(s) a blocker's affected_surface points at: a dotted section number ("2.7",
+// "Section 2.7", "§2.7") or a phase token ("P1") found in a heading. Empty string when none is located.
+function repairedSectionFor(sections, surface) {
+  const wanted = new Set();
+  for (const match of String(surface || '').matchAll(/\b(\d+\.\d+(?:\.\d+)*)\b/g)) wanted.add(match[1]);
+  const phases = [...String(surface || '').matchAll(/\bP\d+\b/g)].map((match) => match[0]);
+  const picked = sections.filter((section) => {
+    const num = /^(?:§\s*)?(?:Section\s+)?(\d+(?:\.\d+)*)[.)\s]/.exec(section.title);
+    if (num && wanted.has(num[1])) return true;
+    return phases.some((phase) => new RegExp(`\\b${phase}\\b`).test(section.title));
+  });
+  return picked.map((section) => section.text).join('\n\n').slice(0, SECTION_CAP_CHARS);
+}
+
+function recheckCandidates(manifest, opts = {}) {
+  const out = [];
+  enforceSameFamilyVote(manifest, opts);
+  for (const seat of manifest.seats) {
+    for (const candidate of [seat, ...(seat.fallbacks || [])]) {
+      if (candidate.readiness_status === 'ready' && candidate.qualification_status === 'qualified') {
+        out.push({
+          id: `recheck_${candidate.id}`,
+          runner: candidate.runner,
+          model: candidate.model,
+          effort: candidate.effort,
+          endpoint: candidate.endpoint || 'default',
+          family: candidate.family,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function parseRecheckArgs(argv) {
+  const flags = new Map([
+    ['--repair-recheck', 'artifact'],
+    ['--plan-file', 'planFile'],
+    ['--manifest-file', 'manifestFile'],
+    ['--implementer-family', 'implementerFamily'],
+    ['--repo-root', 'repoRoot'],
+    ['--timeout', 'timeout'],
+    ['--out', 'out'],
+  ]);
+  const opts = { timeout: '5m' };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    const key = flags.get(arg);
+    if (!key) throw new CliError(`--repair-recheck mode does not accept ${arg}`);
+    if (index + 1 >= argv.length || argv[index + 1] === '') throw new CliError(`${arg} requires a non-empty value`);
+    opts[key] = argv[++index];
+  }
+  for (const key of ['artifact', 'planFile', 'manifestFile', 'implementerFamily']) {
+    if (!opts[key]) throw new CliError(`--repair-recheck needs --repair-recheck <g2-artifact>, --plan-file, --manifest-file and --implementer-family (missing ${key})`);
+  }
+  opts.repoRoot = canonicalDirectory(opts.repoRoot || process.cwd(), '--repo-root');
+  opts.planFile = resolvePlanFile(opts.planFile, opts.repoRoot, '--plan-file');
+  opts.artifact = canonicalFile(opts.artifact, '--repair-recheck');
+  opts.manifestFile = canonicalFile(opts.manifestFile, '--manifest-file');
+  opts.timeoutSeconds = parseTimeoutSeconds(opts.timeout);
+  opts.implementerFamilies = opts.implementerFamily.split(',').map((f) => f.trim()).filter(Boolean);
+  return opts;
+}
+
+async function runRepairRecheck(argv) {
+  const opts = parseRecheckArgs(argv);
+  let source;
+  try {
+    source = JSON.parse(fs.readFileSync(opts.artifact, 'utf8'));
+  } catch (error) {
+    throw new CliError(`generation-2 artifact is not valid JSON: ${error.message}`);
+  }
+  if (!source || source.artifact_type !== 'plan_review_artifact' || source.generation !== 2
+      || source.terminal !== true || source.policy_reason !== repairRecheck.POLICY_ADJUDICATION
+      || !Array.isArray(source.findings)) {
+    throw new CliError(`--repair-recheck needs a terminal generation-2 artifact with policy_reason ${repairRecheck.POLICY_ADJUDICATION}`, 3);
+  }
+  const planBytes = fs.readFileSync(opts.planFile);
+  if (sha256(planBytes) === source.plan_sha256) {
+    throw new CliError('plan_unchanged: the plan file is byte-identical to the one generation 2 reviewed; nothing was repaired', 3);
+  }
+  const planText = planBytes.toString('utf8');
+  const blockers = source.findings.filter((finding) => finding.candidate_blocker && finding.disposition == null);
+  if (blockers.length === 0) throw new CliError('generation-2 artifact lists no open blocker candidates; nothing to recheck', 3);
+  const manifest = loadManifest({ manifestFile: opts.manifestFile }).manifest;
+  const sections = planSections(planText);
+  let needsFullPlan = false;
+  const items = blockers.map((finding) => {
+    const repaired = repairedSectionFor(sections, finding.affected_surface);
+    if (!repaired) needsFullPlan = true;
+    return {
+      id: finding.fingerprint,
+      original: `${finding.claim}\n(surface: ${finding.affected_surface})`,
+      repair: finding.repair,
+      repaired: repaired || '(no section located by surface; see the FULL PLAN block)',
+    };
+  });
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const candidates = recheckCandidates(manifest, opts);
+  const planSeam = testSequence();
+  const run = await repairRecheck.runRecheck({
+    kind: 'plan',
+    blockers: items,
+    seats: candidates,
+    implementerFamilies: opts.implementerFamilies,
+    familyOf: (seat) => seat.family,
+    nonce,
+    appendix: needsFullPlan ? planText : '',
+    ask: (seat, prompt) => {
+      const startedMs = Date.now();
+      const target = {
+        ...seat,
+        timeoutSeconds: effortSeatTimeoutSeconds(seat.effort, opts.timeoutSeconds, prompt.length),
+      };
+      const dispatched = dispatchSeat(target, prompt, 1, planSeam, 'AUTOPILOT_PLAN_REVIEW_RECHECK_RESPONSE_FILE', 1, opts.repoRoot);
+      const durationMs = Date.now() - startedMs;
+      const ok = dispatched.envelope.outcome.classification === 'success' && dispatched.raw.length > 0;
+      return {
+        ok,
+        text: dispatched.raw.toString('utf8'),
+        usage: dispatched.usage,
+        duration_ms: durationMs,
+        error: dispatched.authorError || (dispatched.failure && dispatched.failure.error) || dispatched.envelope.outcome.classification,
+      };
+    },
+  });
+  const passed = run.status === 'passed';
+  const notFixedIds = new Set(run.not_fixed_ids);
+  const listed = run.status === 'failed'
+    ? blockers.filter((finding) => notFixedIds.has(finding.fingerprint))
+    : (passed ? [] : blockers);
+  const reasonById = new Map(run.results.map((result) => [result.id, result.reason]));
+  const artifact = {
+    ...source,
+    verdict: passed ? 'READY' : 'CONDITIONAL',
+    semantic_verdict: passed ? 'READY' : 'CONDITIONAL',
+    terminal: true,
+    policy_reason: passed
+      ? repairRecheck.POLICY_PASSED
+      : (run.status === 'failed' ? repairRecheck.POLICY_ADJUDICATION : `recheck_${run.status}`),
+    repair_authorized: false,
+    next_generation: null,
+    plan_sha256: sha256(planBytes),
+    ...planProvenance(opts, planBytes),
+    // Only the blockers still needing the PM: not_fixed ones (or all of them when the recheck could
+    // not answer). Fixed blockers and non-blocking findings stay in the immutable generation-2 artifact.
+    findings: listed.map((finding) => ({
+      ...finding,
+      recheck_reason: reasonById.get(finding.fingerprint) || null,
+    })),
+    backlog_candidates: [],
+    recheck: {
+      ...repairRecheck.recheckBlock(run),
+      source_artifact_sha256: sha256(fs.readFileSync(opts.artifact)),
+    },
+    usage: run.usage,
+    duration_ms: run.duration_ms,
+    reviewed_at: new Date().toISOString(),
+  };
+  const outPath = opts.out
+    ? path.resolve(opts.out)
+    : `${opts.planFile.replace(/\.md$/, '')}.g2-recheck.json`;
+  atomicWriteJson(outPath, artifact);
+  process.stdout.write(`${JSON.stringify(publicArtifact(artifact), null, 2)}\n`);
+  process.exit(cnRefusedSeats.length > 0 ? 2 : (passed ? 0 : (run.status === 'failed' ? 0 : 5)));
+}
+
 function main() {
   let opts;
   try {
+    if (process.argv.includes('--repair-recheck')) return reportFatal(runRepairRecheck(process.argv.slice(2)));
     opts = parseArgs(process.argv.slice(2));
+    checkPlanRegistration(opts);
+    // The plan is read exactly once; the same Buffer feeds provenance, --expect-revision,
+    // plan_sha256 and the seat prompts.
+    var planBytes = fs.readFileSync(opts.planFile);
+    const pmGate = resolvePmGate({
+      repoRoot: opts.repoRoot,
+      fleetTaskArg: opts.fleetTask || '',
+      text: planBytes.toString('utf8'),
+    });
+    if (!pmGate.allowed) {
+      throw new CliError(pmGate.reason, 2);
+    }
+    if (pmGate.note) process.stderr.write(`dispatch-plan-review: ${pmGate.note}\n`);
+    if (pmGate.taskId && (!process.env.AUTOPILOT_FLEET_TASK || process.env.AUTOPILOT_FLEET_TASK === 'none')) {
+      process.env.AUTOPILOT_FLEET_TASK = pmGate.taskId;
+    }
+    var provenance = planProvenance(opts, planBytes);
+    checkExpectedRevision(opts, provenance);
+    if (process.env.AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS === '1' && process.env.AUTOPILOT_TEST_AFTER_PLAN_READ) {
+      spawnSync('sh', ['-c', process.env.AUTOPILOT_TEST_AFTER_PLAN_READ], { stdio: 'ignore' }); // test seam: mutate the file after the read
+    }
   } catch (error) {
     if (error instanceof CliError) {
       process.stderr.write(`dispatch-plan-review: ${error.message}\n${usage()}\n`);
@@ -1262,8 +2258,6 @@ function main() {
     throw error;
   }
   const loaded = loadManifest(opts);
-  const manifest = loaded.manifest;
-  const manifestSha = sha256(loaded.bytes);
   const repoIdentity = canonicalRepoIdentity(opts.repoRoot);
   const sessionKey = sha256(`${repoIdentity}\0${opts.ticket}`);
   const sessionDir = path.join(opts.stateDir, sessionKey);
@@ -1271,7 +2265,24 @@ function main() {
   const rubricSeal = path.join(sessionDir, 'rubric-seal.json');
   const manifestCopy = path.join(sessionDir, 'manifest.json');
   const manifestSeal = path.join(sessionDir, 'manifest-seal.json');
-  const planBytes = fs.readFileSync(opts.planFile);
+  // BL-0145: generation 1 fills empty fallbacks from the topology BEFORE the seal below; later
+  // generations read the sealed copy back, so the panel cannot change under a sealed session.
+  const effective = effectiveManifest(loaded, manifestCopy, opts);
+  const manifest = effective.manifest;
+  const planReviewRunner = (manifest.seats && manifest.seats[0] && manifest.seats[0].runner) || 'claude';
+  const _aeeEmitter = createEmitter({ role: 'plan-review', runner: planReviewRunner });
+  _aeeEmitter.accepted();
+  process.on('exit', (code) => _aeeEmitter.ended(code));
+  const manifestSha = sha256(effective.bytes);
+  for (const added of effective.added) {
+    process.stderr.write(`dispatch-plan-review: seat ${added.seat_id} had no fallbacks; added ${added.fallback_id} (family ${added.family}) from the topology\n`);
+  }
+  enforceSameFamilyVote(manifest, opts);
+  for (const seat of manifest.seats) {
+    if (seat.required && seat.fallbacks.length === 0) {
+      process.stderr.write(`dispatch-plan-review: warning: required seat has no fallback: ${seat.id} (a failed first attempt cannot be substituted)\n`);
+    }
+  }
   if (planBytes.length === 0 || planBytes.toString('utf8').trim() === '') {
     throw new CliError('plan file must contain non-whitespace content');
   }
@@ -1279,13 +2290,33 @@ function main() {
   const planSha = sha256(planBytes);
   const rubricSha = sha256(rubricBytes);
   const rubricIds = extractRubricIds(rubricBytes);
+  let contextBundle;
+  try {
+    contextBundle = loadContextFiles(opts.contextFiles, {
+      repoRoot: opts.repoRoot,
+      excluded: [opts.planFile, opts.rubricFile, opts.manifestFile, opts.dispositionFile],
+    });
+  } catch (error) {
+    if (error instanceof CliError || error.exitCode) {
+      process.stderr.write(`dispatch-plan-review: ${error.message}\n`);
+      process.exit(error.exitCode);
+    }
+    throw error;
+  }
+  const contextSha = contextBundle ? contextBundle.sha256 : null;
+  const contextPaths = contextBundle ? contextBundle.files.map((file) => file.path) : [];
+  let contextResealed = false;
+  const contextCopy = path.join(sessionDir, 'context.json');
+  const contextSeal = path.join(sessionDir, 'context-seal.json');
   const clock = createClock(opts.now);
+  const generationStartedMs = Date.now();
   const now = new Date(clock.now());
   const claimId = crypto.randomBytes(16).toString('hex');
   const binding = logicalBinding(opts, repoIdentity, manifest, sessionKey);
   let state;
   let growthRatio = 1;
   let growthWarning = false;
+  let panelChangeRecord = null;
   const context = {
     opts,
     manifest,
@@ -1293,9 +2324,11 @@ function main() {
     manifestSha,
     rubricSha,
     planSha,
+    provenance,
     now,
     growthRatioValue: { numerator: 1, denominator: 1 },
     growthWarning,
+    contextSha,
   };
 
   let early = null;
@@ -1304,7 +2337,13 @@ function main() {
     withLock(sessionDir, '.claim.lock', () => {
       if (!fs.existsSync(statePath)) {
         if (opts.generation !== 1) throw new CliError('new session must acquire generation 1', 3);
-        fs.writeFileSync(manifestCopy, loaded.bytes, { mode: 0o600 });
+        fs.writeFileSync(manifestCopy, effective.bytes, { mode: 0o600 });
+        if (contextBundle) {
+          fs.writeFileSync(contextCopy, contextBundle.manifestBytes, { mode: 0o600 });
+          if (sealSpec('seal', contextCopy, contextSeal) !== contextSha) {
+            throw new CliError('frozen context seal mismatch', 3);
+          }
+        }
         if (sealSpec('seal', opts.rubricFile, rubricSeal) !== rubricSha
             || sealSpec('seal', manifestCopy, manifestSeal) !== manifestSha) {
           throw new CliError('frozen rubric/manifest seal mismatch', 3);
@@ -1317,6 +2356,15 @@ function main() {
           ticket: opts.ticket,
           rubric_sha256: rubricSha,
           manifest_sha256: manifestSha,
+          context_sha256: contextSha,
+          context_paths: contextPaths,
+          context_versions: contextBundle
+            ? [{
+              generation: 1,
+              context_sha256: contextSha,
+              files: contextBundle.files.map((file) => ({ path: file.path, sha256: file.sha256 })),
+            }]
+            : [],
           baseline_plan_sha256: planSha,
           baseline_plan_bytes: planBytes.length,
           started_at: now.toISOString(),
@@ -1334,27 +2382,77 @@ function main() {
           artifacts: [],
         };
         atomicWriteJson(statePath, state);
+        emitPlanStage(opts, 'plan/frozen', planSha, `${opts.planFile}@${planSha}`);
         crashAt('after_session_init');
       } else {
         state = loadState(statePath);
+      }
+      // The context PATH SET is frozen; the content of those files may change between generations
+      // (the author folds findings into a reviewed context file) and is then resealed as a new version.
+      let sealedPaths = state.context_paths;
+      if (!Array.isArray(sealedPaths)) {
+        // State written before context_paths existed: no context means an empty set; otherwise the
+        // set is unknown and the current one is accepted once and recorded.
+        if ((state.context_sha256 || null) === null) sealedPaths = [];
+        else sealedPaths = contextBundle ? contextPaths : ['<sealed, not re-presented>'];
+      }
+      if (JSON.stringify(sealedPaths) !== JSON.stringify(contextPaths)) {
+        throw new CliError('frozen context drifted: --context-file path set differs from the sealed session', 3);
+      }
+      if ((state.context_sha256 || null) !== contextSha) {
+        contextResealed = true;
       }
       if (state.repo_identity !== repoIdentity
           || state.session_key !== sessionKey
           || state.ticket !== opts.ticket
           || state.logical_plan_id !== manifest.logical_plan_id
           || state.rubric_sha256 !== rubricSha
-          || state.manifest_sha256 !== manifestSha
           || !Number.isSafeInteger(state.baseline_plan_bytes)
           || state.baseline_plan_bytes < 1) {
         throw new CliError('durable identity or frozen rubric/manifest drifted', 3);
       }
-      if (sealSpec('check', opts.rubricFile, rubricSeal) !== rubricSha
-          || sealSpec('check', manifestCopy, manifestSeal) !== manifestSha) {
+      if (sealSpec('check', opts.rubricFile, rubricSeal) !== rubricSha) {
         throw new CliError('frozen rubric/manifest drifted', 3);
+      }
+      if (state.manifest_sha256 !== manifestSha) {
+        if (!opts.panelChangeReason || !fs.existsSync(manifestCopy)) {
+          throw new CliError('durable identity or frozen rubric/manifest drifted', 3);
+        }
+        if (sealSpec('check', manifestCopy, manifestSeal) !== state.manifest_sha256) {
+          throw new CliError('frozen rubric/manifest drifted', 3);
+        }
+        const prevManifest = validateManifest(JSON.parse(fs.readFileSync(manifestCopy, 'utf8')));
+        if (JSON.stringify(canonical({ ...prevManifest, seats: [] }))
+            !== JSON.stringify(canonical({ ...manifest, seats: [] }))) {
+          throw new CliError('durable identity or frozen rubric/manifest drifted', 3);
+        }
+        panelChangeRecord = {
+          reason: opts.panelChangeReason,
+          previous_panel: prevManifest.seats.map((seat) => seat.id),
+          new_panel: manifest.seats.map((seat) => seat.id),
+          generation: opts.generation,
+          at: now.toISOString(),
+        };
+        fs.writeFileSync(manifestCopy, effective.bytes, { mode: 0o600 });
+        if (sealSpec('seal', manifestCopy, manifestSeal) !== manifestSha) {
+          throw new CliError('frozen rubric/manifest seal mismatch', 3);
+        }
+        state.manifest_sha256 = manifestSha;
+        atomicWriteJson(statePath, state);
+      } else if (sealSpec('check', manifestCopy, manifestSeal) !== manifestSha) {
+        throw new CliError('frozen rubric/manifest drifted', 3);
+      }
+      if (contextSha && !contextResealed && sealSpec('check', contextCopy, contextSeal) !== contextSha) {
+        throw new CliError('frozen context drifted', 3);
       }
       commitLogicalBinding(binding);
       if (state.terminal) {
-        throw new CliError(`plan-review session already terminal: ${state.terminal_verdict}`, 3);
+        throw new CliError(
+          `ticket_session_already_terminal: ${state.logical_plan_id} ${state.terminal_verdict} `
+          + `(ticket ${state.ticket}; plan-review session already terminal; 0 seat calls made, `
+          + 'the verdict is the earlier one - re-review needs a new logical_plan_id and ticket)',
+          3,
+        );
       }
       if (!Number.isInteger(state.max_generations)
           || state.max_generations < 1
@@ -1427,6 +2525,33 @@ function main() {
           3,
         );
       }
+      if (contextBundle && (contextResealed || !Array.isArray(state.context_paths))) {
+        const priorFiles = fs.existsSync(contextCopy)
+          ? JSON.parse(fs.readFileSync(contextCopy, 'utf8')).files.map((file) => ({ path: file.path, sha256: file.sha256 }))
+          : [];
+        if (!Array.isArray(state.context_versions)) {
+          state.context_versions = [{ generation: 1, context_sha256: state.context_sha256, files: priorFiles }];
+        }
+        state.context_paths = contextPaths;
+        if (contextResealed) {
+          const previousByPath = new Map(priorFiles.map((file) => [file.path, file.sha256]));
+          const changed = contextBundle.files
+            .filter((file) => previousByPath.get(file.path) !== file.sha256)
+            .map((file) => file.path);
+          fs.writeFileSync(contextCopy, contextBundle.manifestBytes, { mode: 0o600 });
+          if (sealSpec('seal', contextCopy, contextSeal) !== contextSha) {
+            throw new CliError('frozen context seal mismatch', 3);
+          }
+          state.context_sha256 = contextSha;
+          state.context_versions.push({
+            generation: opts.generation,
+            context_sha256: contextSha,
+            files: contextBundle.files.map((file) => ({ path: file.path, sha256: file.sha256 })),
+          });
+          process.stderr.write(`dispatch-plan-review: context resealed for generation ${opts.generation}: changed ${changed.join(', ')}\n`);
+        }
+        atomicWriteJson(statePath, state);
+      }
       if (!early && clock.now() >= Date.parse(state.deadline_at)) {
         context.now = new Date(clock.now());
         early = policyArtifact(context, 'wall_clock_expired');
@@ -1488,8 +2613,14 @@ function main() {
       atomicWriteJson(statePath, state);
     });
   });
-  if (early) finish(early, artifactExitCode(early));
+  if (early) {
+    const receiptSha = sha256(JSON.stringify(early));
+    emitPlanStage(opts, `plan/review-gen${opts.generation}`, receiptSha, `${early.verdict} receipt=${receiptSha}`);
+    finish(early, artifactExitCode(early));
+  }
   crashAt('after_claim');
+  // Stage graph (plan §2.7 writers): entering a real review round (a claim is held). Fail-open.
+  stageWrite({ to: 'plan-review' });
 
   // Validate disposition shape/identity before dispatch when possible so a bad
   // file cannot acquire a durable claim and then escape through the outer catch.
@@ -1509,25 +2640,53 @@ function main() {
     }
   }
 
+  let panel = null;
   try {
     const deadlineMs = Date.parse(state.deadline_at);
     const sequence = testSequence();
     const selectedTargets = new Map(manifest.seats.map((seat) => [seat.id, seat]));
+    panel = createPanelManifest({
+      ticket: opts.ticket,
+      logicalPlanId: manifest.logical_plan_id,
+      generation: opts.generation,
+      sessionKey,
+      startedAt: state.started_at,
+      deadlineAt: state.deadline_at,
+      seats: manifest.seats,
+      now: clock.now,
+    });
     const seatReviews = [];
-    for (const seat of manifest.seats) {
+    const warnedTimeoutEfforts = new Set();
+    enforceSameFamilyVote(manifest, opts);
+  for (const seat of manifest.seats) {
       const seatReview = reviewSeat({
+        panel,
         manifest,
         seat,
         repoRoot: opts.repoRoot,
         planBytes,
         rubricBytes,
         rubricIds,
+        contextBundle,
         timeoutSeconds: opts.timeoutSeconds,
+        timeoutExplicit: opts.timeoutExplicit === true,
+        warnedTimeoutEfforts,
         sequence,
         selectedTargets,
         deadlineMs,
         clockNow: clock.now,
       });
+      panel.seatSettle(seat.id, seatReview.exhausted
+        ? {
+          status: 'failed',
+          // A seat with no attempt was never dispatched (no eligible target / precondition);
+          // calling it transport_exhausted makes an exit-4 run look like a pipe failure.
+          transportStatus: seatReview.deadline_exhausted
+            ? 'deadline_exhausted'
+            : (seatReview.attempts.length === 0 ? 'not_dispatched' : 'transport_exhausted'),
+          unratifiedAvailable: Boolean(seatReview.unratified),
+        }
+        : { status: 'done', transportStatus: 'success' });
       seatReviews.push(seatReview);
       if (seatReview.exhausted) selectedTargets.set(seat.id, null);
     }
@@ -1541,6 +2700,39 @@ function main() {
       return seat.exhausted && policy.required;
     });
     const familyCount = new Set(completedReviews.map((seat) => seat.family)).size;
+    // Aggregation preservation (verdict-bytes preservation; destruction point verified
+    // at the required_seat_transport_exhausted branch, which previously destroyed
+    // COMPLETED seats' verdicts+findings when a DIFFERENT required seat died —
+    // the 2026-08-20 incident class). Explicitly non-semantic: no consumer may derive
+    // authority from it; semantic_verdict/exit codes unchanged.
+    const unratifiedObservations = [
+      ...completedReviews.map((seat) => ({
+        kind: 'completed_seat_review',
+        seat_id: seat.seat_id,
+        target_id: seat.target_id,
+        family: seat.family,
+        verdict: seat.verdict,
+        findings: seat.findings,
+      })),
+      ...seatReviews.filter((seat) => seat.exhausted && seat.unratified).map((seat) => ({
+        kind: 'salvaged_payload',
+        seat_id: seat.seat_id,
+        target_id: seat.target_id,
+        family: seat.family,
+        attempt: seat.unratified.attempt,
+        parser_status: seat.unratified.parser_status,
+        request_digest: seat.unratified.request_digest,
+        raw_digest: seat.unratified.raw_digest,
+        payload: seat.unratified.payload,
+      })),
+      ...seatReviews.filter((seat) => seat.exhausted && seat.unratified_conflict).map((seat) => ({
+        kind: 'salvage_conflict',
+        seat_id: seat.seat_id,
+        target_id: seat.target_id,
+        family: seat.family,
+        distinct_count: seat.unratified_distinct_count,
+      })),
+    ];
     context.now = new Date(clock.now());
     let artifact;
     if (clock.now() >= deadlineMs || seatReviews.some((seat) => seat.deadline_exhausted)) {
@@ -1557,16 +2749,23 @@ function main() {
       };
     } else if (requiredExhausted.length > 0) {
       artifact = {
-        ...policyArtifact(context, 'required_seat_transport_exhausted'),
+        ...policyArtifact(
+          context,
+          firstPreconditionPolicyReason(requiredExhausted) || 'required_seat_transport_exhausted',
+        ),
         verdict: 'CONDITIONAL',
         semantic_verdict: null,
         transport_status: 'transport_exhausted',
         attempts,
         substitutions,
+        ...(unratifiedObservations.length ? { unratified_observations: unratifiedObservations } : {}),
       };
     } else if (familyCount < manifest.minimum_distinct_families) {
       artifact = {
-        ...policyArtifact(context, 'panel_family_diversity_exhausted'),
+        ...policyArtifact(
+          context,
+          firstPreconditionPolicyReason(seatReviews) || 'panel_family_diversity_exhausted',
+        ),
         // Public verdict stays CONDITIONAL for schema consumers; transport
         // exhaustion has no semantic plan verdict.
         verdict: 'CONDITIONAL',
@@ -1580,6 +2779,7 @@ function main() {
           family: seat.family,
           verdict: seat.verdict,
         })),
+        ...(unratifiedObservations.length ? { unratified_observations: unratifiedObservations } : {}),
       };
     } else {
       let findings = normalizeAndDedupeFindings(completedReviews, rubricIds);
@@ -1592,6 +2792,8 @@ function main() {
       findings = applyDispositions(findings, decisions, {
         legacyAutoAdmit: loaded.legacy,
       });
+      // Post-admission, generation 2 only: a blocker with no reachable scenario is a note.
+      demoteNoReachableScenario(findings, opts.generation);
       const accepted = findings.filter((finding) => finding.disposition === 'accepted_blocker');
       const unresolved = unresolvedCandidateFingerprints(findings);
       // Preserve whether any blocker candidates existed before disposition. Fully
@@ -1645,6 +2847,22 @@ function main() {
         terminal = true;
         reason = 'nonblocking_conditional';
       }
+      // Cross-family rule (see lib/review-family-gate.js): a passing READY needs a reviewed seat outside
+      // Claude's family. Claude-only panels downgrade to the non-passing CONDITIONAL; only a sourced
+      // --same-family-exception keeps READY, and it is recorded in the artifact.
+      const famEval = familyGate.evaluatePlan(completedReviews);
+      let recordedException = null;
+      if (!famEval.cross_family) {
+        if (opts.sameFamilyException) {
+          recordedException = opts.sameFamilyException;
+        } else if (verdict === 'READY') {
+          verdict = 'CONDITIONAL';
+          terminal = true;
+          reason = 'no_cross_family_seat';
+          repairAuthorized = false;
+          process.stderr.write(`dispatch-plan-review: no_cross_family_seat: reviewed seat families [${famEval.seat_families.join(', ')}] include none other than ${famEval.depth0_family}; verdict is CONDITIONAL, not READY. Review with a seat of another family, or pass --same-family-exception "<d-xxxxxxxx|fleet message id>: <reason>".\n`);
+        }
+      }
       artifact = {
         schema_version: 1,
         artifact_type: 'plan_review_artifact',
@@ -1659,7 +2877,9 @@ function main() {
         policy_reason: reason,
         rubric_sha256: rubricSha,
         manifest_sha256: manifestSha,
+        context_sha256: contextSha,
         plan_sha256: planSha,
+        ...provenance,
         growth_ratio: context.growthRatioValue,
         growth_warning: growthWarning,
         transport_status: 'complete',
@@ -1669,8 +2889,12 @@ function main() {
           seat_id: seat.seat_id,
           target_id: seat.target_id,
           family: seat.family,
+          runner: seat.runner,
+          model: seat.model,
           verdict: seat.verdict,
         })),
+        ...(recordedException ? { same_family_exception: recordedException } : {}),
+        ...(panelChangeRecord ? { panel_change: panelChangeRecord } : {}),
         findings,
         backlog_candidates: backlogCandidates(findings),
         accepted_blocker_count: accepted.length,
@@ -1680,6 +2904,9 @@ function main() {
       };
     }
 
+    // Per-generation totals over every reviewer attempt of this run (usage null when none reported any).
+    artifact.usage = repairRecheck.sumUsage(attempts.map((attempt) => attempt.usage));
+    artifact.duration_ms = Date.now() - generationStartedMs;
     withLock(sessionDir, '.claim.lock', () => {
       state = loadState(statePath);
       if (!state.active_claim || state.active_claim.claim_id !== claimId) {
@@ -1687,6 +2914,7 @@ function main() {
       }
       const outPath = artifactPath(sessionDir, opts.generation);
       atomicWriteJson(outPath, artifact);
+      panel.end(artifact.verdict);
       state.active_claim = null;
       state.artifacts.push(outPath);
       const claim = state.claims.find((item) => item.claim_id === claimId);
@@ -1706,9 +2934,38 @@ function main() {
         state.repair_authorized = artifact.repair_authorized;
       }
       atomicWriteJson(statePath, state);
+      const isAdjudicatedPass = artifact.terminal
+        && artifact.verdict === 'CONDITIONAL'
+        && (
+          artifact.policy_reason === 'nonblocking_conditional'
+          || artifact.policy_reason === 'generation_2_terminal'
+          || artifact.policy_reason === 'caller_generation_cap_terminal'
+        );
+      if (artifact.terminal && (artifact.verdict === 'READY' || isAdjudicatedPass)) {
+        const planAbsPath = path.isAbsolute(opts.planFile)
+          ? opts.planFile
+          : path.resolve(opts.repoRoot, opts.planFile);
+        const planStem = path.basename(planAbsPath, path.extname(planAbsPath));
+        const freezeReceiptPath = path.join(path.dirname(planAbsPath), `${planStem}.freeze-receipt.json`);
+        atomicWriteJson(freezeReceiptPath, {
+          commit: artifact.repo_head_sha || null,
+          path: artifact.plan_path || opts.planFile,
+          sha256: artifact.plan_sha256,
+          verdict: isAdjudicatedPass ? 'adjudicated' : artifact.verdict,
+        });
+      }
     });
+    // Same-node update: ONLY the families of seats whose review completed (transport ok + verdict parsed).
+    // Manifest / planned families are written nowhere. Fail-open.
+    stageWrite({ to: 'plan-review', families: completedReviews.map((seat) => seat.family) });
+    const receiptSha = sha256(JSON.stringify(artifact));
+    emitPlanStage(opts, `plan/review-gen${opts.generation}`, receiptSha, `${artifact.verdict} receipt=${receiptSha}`);
     finish(artifact, artifactExitCode(artifact));
   } catch (error) {
+    // A failed run must not render as a live panel with hours remaining
+    // (review 2026-08-21, MUST-FIX 2). Best-effort; SIGKILL is covered by the
+    // renderer's owner-liveness probe instead.
+    if (panel) panel.end(null);
     if (error instanceof CliError || error instanceof TypeError) {
       abortInFlightClaim(sessionDir, statePath, claimId, error.message);
       exitControlledError(error);
@@ -1717,13 +2974,21 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
+function fatal(error) {
   if (error instanceof CliError || error instanceof TypeError) {
     process.stderr.write(`dispatch-plan-review: ${error.message}\n`);
     process.exit(error instanceof CliError ? error.exitCode : 2);
   }
   process.stderr.write(`dispatch-plan-review: ${error.stack || error.message || String(error)}\n`);
   process.exit(2);
+}
+
+function reportFatal(promise) {
+  promise.catch(fatal);
+}
+
+try {
+  main();
+} catch (error) {
+  fatal(error);
 }

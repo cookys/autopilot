@@ -33,7 +33,7 @@ json_keys() {
 
 assert_no_secret() {
   local out="$1"
-  if printf '%s' "$out" | grep -q 'SECRET_FIXTURE'; then
+  if grep -q 'SECRET_FIXTURE' < <(printf '%s' "$out"); then
     fail "Fixture secret leaked into checker output"
   fi
 }
@@ -77,7 +77,7 @@ cd "$MINI_REPO" || { echo "FATAL: cd mini_repo failed"; exit 1; }
 
 git init -q
 git config user.name "Test Bot"
-git config user.email "bot@test.local"
+git config user.email "<email>"
 
 mkdir -p initial
 cat > initial/A.txt <<'EOF'
@@ -113,12 +113,23 @@ EOF
 
 cat > .claude/review-loop-config.md <<'EOF'
 # Review Loop Config
+- override: implementer | until 2099-01-01 | test fixture seat
+- implementer_effort: high
 - implementer_engine: gpt-5.3-codex-spark
 - implementer_runner: codex
+- override: reviewer | until 2099-01-01 | test fixture seat
+- reviewer_effort: high
+- reviewer_engine: claude-opus
+- reviewer_runner: claude-native
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: anthropic-compatible
 - verification_author_effort: high
+- plan_review: off
+- hetero_review: off
+- consult_dispatch: off
+- discuss_dispatch: off
 SECRET_FIXTURE_DO_NOT_LEAK
 EOF
 
@@ -249,7 +260,7 @@ setup_qualified_store() {
   
   local scorecard_row="$store_dir/score.json"
   cat > "$scorecard_row" <<'EOF'
-{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
   
   env ENGINE_SCORECARD_DIR="$store_dir" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$scorecard_row" > /dev/null 2>&1 || {
@@ -279,7 +290,7 @@ setup_va_qualified_store() {
 
   local impl_scorecard_row="$store_dir/impl_score.json"
   cat > "$impl_scorecard_row" <<'EOF'
-{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
   env ENGINE_SCORECARD_DIR="$store_dir" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$impl_scorecard_row" > /dev/null 2>&1 || {
     echo "FATAL: engine-scorecard.js failed setup (va impl)"; exit 1
@@ -295,7 +306,7 @@ EOF
 
   local va_scorecard_row="$store_dir/va_score.json"
   cat > "$va_scorecard_row" <<EOF
-{"engine":"glm-5.2","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"$va_status","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"glm-5.2","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"$va_status","qualified_at":"2026-06-30"}
 EOF
   env ENGINE_SCORECARD_DIR="$store_dir" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$va_scorecard_row" > /dev/null 2>&1
   if [ $? -ne 0 ]; then
@@ -308,7 +319,7 @@ EOF
 
   local va_cap_event="$store_dir/va_cap.json"
   cat > "$va_cap_event" <<EOF
-{"schema_version":1,"observed_at":"$(utc_now)","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","effort":"high","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"$quota_status","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}
+{"schema_version":1,"observed_at":"$(utc_now)","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"$quota_status","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"test"}}}
 EOF
   env ENGINE_CAPABILITY_DIR="$store_dir" node "$REPO_ROOT/scripts/engine-capability-state.js" record --file "$va_cap_event" > /dev/null 2>&1
   if [ $? -ne 0 ]; then
@@ -480,7 +491,7 @@ echo "--- Case 3.2: Present but unqualified ---"
 mkdir -p "$STORE_BASE/unqual"
 SCORE_UNQUAL="$STORE_BASE/unqual/s.json"
 cat > "$SCORE_UNQUAL" <<'EOF'
-{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"2/10","false_pass_critical":3,"specificity":"1/3"},"capability_score":0.1,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"failed","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"2/10","false_pass_critical":3,"specificity":"1/3"},"capability_score":0.1,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"failed","qualified_at":"2026-06-30"}
 EOF
 env ENGINE_SCORECARD_DIR="$STORE_BASE/unqual" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$SCORE_UNQUAL" > /dev/null 2>&1 || {
   echo "FATAL: engine-scorecard.js failed setup (unqual)"; exit 1
@@ -530,6 +541,43 @@ out=$(env ENGINE_SCORECARD_DIR="$STORE_BASE/exhausted" ENGINE_CAPABILITY_DIR="$S
 assert_eq "$rc" "3"
 assert_nogo_json "$out" "quota"
 assert_not_contains "$out" "fallback"
+
+echo "--- Case 3.5: FINDING 5 fix (2026-08-22 review repair) — operator override MUST NOT bypass a strike block ---"
+# Board ruling: the evidence-free per-invocation --qualification-override is
+# NOT a valid exit from admission_status: 'requalify_required'. The only exit
+# from a strike block is a fresh PASSING administration (strike-decay.md);
+# an override bypassing it would be exactly the rerun-until-green /
+# talk-your-way-out escape the design forbids. Named regression (panel,
+# mandatory): override file present + a requalify_required row => NO-GO.
+mkdir -p "$STORE_BASE/strike_override"
+env ENGINE_SCORECARD_DIR="$STORE_BASE/strike_override" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/valid/score.json" > /dev/null 2>&1 || {
+  echo "FATAL: engine-scorecard.js failed setup (strike_override)"; exit 1
+}
+env ENGINE_CAPABILITY_DIR="$STORE_BASE/strike_override" node "$REPO_ROOT/scripts/engine-capability-state.js" record --file "$STORE_BASE/valid/cap.json" > /dev/null 2>&1 || {
+  echo "FATAL: engine-capability-state.js failed setup (strike_override, quota)"; exit 1
+}
+# A single critical_reexam_trigger strike is enough — it ENFORCES regardless
+# of AUTOPILOT_STRIKE_ENFORCEMENT, unlike ordinary_strike which needs 3 (and is
+# enforced by default; only AUTOPILOT_STRIKE_ENFORCEMENT=shadow opts out). Registered predicate, allowlisted
+# writer, well-formed artifact hash — a countable strike per §2.7.
+env ENGINE_CAPABILITY_DIR="$STORE_BASE/strike_override" node "$REPO_ROOT/scripts/engine-capability-state.js" strike-seat \
+  --engine gpt-5.3-codex-spark --runner codex --role implementer \
+  --class critical_reexam_trigger --predicate-id security_canary_disclosure \
+  --cause-class engine_output --writer fuse --dedup-key "f5-inc-1:det-1" \
+  --detector-id det-1 --detector-version v1 \
+  --artifact-sha256 "$(printf 'a%.0s' $(seq 1 64))" --receipt-ref "rcpt-f5-1" \
+  --now "2026-07-01T00:00:00Z" \
+  > /dev/null 2>&1 || {
+  echo "FATAL: engine-capability-state.js strike-seat failed setup (strike_override)"; exit 1
+}
+cat > "$TEST_TMP/override-f5.json" <<'JSON'
+{"schema":1,"overrides":[{"engine":"gpt-5.3-codex-spark","runner":"codex","role":"implementer","reason":"operator accepts risk","operator":"cookys","expires":"2099-01-01"}]}
+JSON
+out=$(env ENGINE_SCORECARD_DIR="$STORE_BASE/strike_override" ENGINE_CAPABILITY_DIR="$STORE_BASE/strike_override" node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACT_DIR/valid.json" --repo "$MINI_REPO" --qualification-override "$TEST_TMP/override-f5.json" --json 2>&1); rc=$?
+assert_eq "$rc" "3"
+assert_nogo_json "$out" "requalification"
+assert_not_contains "$out" "operator-override"
+assert_contains "$out" "critical_reexam_trigger" "the NO-GO reason names the strike cause, distinguishing it from a plain no-record NO-GO"
 
 assert_red_green_clean "$MINI_REPO"
 
@@ -585,9 +633,12 @@ assert_eq "$rc" "2"
 assert_contains "$out" "mirror"
 
 echo "--- Case 4.3: Out-of-range budget ---"
-sed 's/"wall_seconds": 60/"wall_seconds": 5000/' "$CONTRACT_DIR/valid.json" > "$CONTRACT_DIR/bad_budget.json"
+sed 's/"wall_seconds": 60/"wall_seconds": 15000/' "$CONTRACT_DIR/valid.json" > "$CONTRACT_DIR/bad_budget.json"
 out=$(with_valid_stores node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACT_DIR/bad_budget.json" --repo "$MINI_REPO" --json 2>&1); rc=$?
 assert_eq "$rc" "2"
+# Message assertion so the next ceiling change fails loudly instead of rotting
+# the way 5000 did when the cap moved 3600 -> 14400 (2026-08-31).
+assert_contains "$out" "wall_seconds"
 
 echo "--- Case 4.4: Shell-string acceptance entry ---"
 cat > "$CONTRACT_DIR/shell_accept.json" <<EOF
@@ -780,22 +831,19 @@ fi
 # unit is guaranteed boundary_rejected AFTER the runner has already been paid for.
 # The checker can prove that before any spend.
 echo "--- Case 9.1: directory in output.paths (kind=commit) is NO-GO ---"
-sed 's|"output": {"kind": "diff", "paths": \["src/"\]}|"output": {"kind": "commit", "paths": ["src"]}|' \
-  "$CONTRACT_DIR/valid.json" > "$CONTRACT_DIR/outdir.json"
+sed_mutant "$CONTRACT_DIR/valid.json" "$CONTRACT_DIR/outdir.json" 's|"output": {"kind": "diff", "paths": \["src/"\]}|"output": {"kind": "commit", "paths": ["src"]}|'
 out=$(with_valid_stores node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACT_DIR/outdir.json" --repo "$MINI_REPO" --json 2>&1); rc=$?
 assert_eq "$rc" "3"
 assert_nogo_json "$out" "output"
 
 echo "--- Case 9.2: trailing-slash directory (kind=commit) is NO-GO ---"
-sed 's|"output": {"kind": "diff", "paths": \["src/"\]}|"output": {"kind": "commit", "paths": ["src/"]}|' \
-  "$CONTRACT_DIR/valid.json" > "$CONTRACT_DIR/outslash.json"
+sed_mutant "$CONTRACT_DIR/valid.json" "$CONTRACT_DIR/outslash.json" 's|"output": {"kind": "diff", "paths": \["src/"\]}|"output": {"kind": "commit", "paths": ["src/"]}|'
 out=$(with_valid_stores node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACT_DIR/outslash.json" --repo "$MINI_REPO" --json 2>&1); rc=$?
 assert_eq "$rc" "3"
 assert_nogo_json "$out" "output"
 
 echo "--- Case 9.3: negative control — file paths (kind=commit) still GO ---"
-sed 's|"output": {"kind": "diff", "paths": \["src/"\]}|"output": {"kind": "commit", "paths": ["src/main.go"]}|' \
-  "$CONTRACT_DIR/valid.json" > "$CONTRACT_DIR/outfile.json"
+sed_mutant "$CONTRACT_DIR/valid.json" "$CONTRACT_DIR/outfile.json" 's|"output": {"kind": "diff", "paths": \["src/"\]}|"output": {"kind": "commit", "paths": ["src/main.go"]}|'
 out=$(with_valid_stores node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACT_DIR/outfile.json" --repo "$MINI_REPO" --json 2>&1); rc=$?
 assert_eq "$rc" "0"
 
@@ -884,7 +932,7 @@ done
 echo "--- Case 10.2: failed implementer remains NO-GO under native projection ---"
 setup_qualified_store "$STORE_BASE/failed_impl"
 cat > "$STORE_BASE/failed_impl/score.json" <<'EOF'
-{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"2/10","false_pass_critical":3,"specificity":"1/3"},"capability_score":0.1,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"failed","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"2/10","false_pass_critical":3,"specificity":"1/3"},"capability_score":0.1,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"failed","qualified_at":"2026-06-30"}
 EOF
 env ENGINE_SCORECARD_DIR="$STORE_BASE/failed_impl" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/failed_impl/score.json" > /dev/null 2>&1 || {
   echo "FATAL: engine-scorecard.js failed setup (failed_impl)"; exit 1
@@ -894,25 +942,31 @@ out=$(env NODE_OPTIONS="" ENGINE_SCORECARD_DIR="$STORE_BASE/failed_impl" ENGINE_
 assert_eq "$rc" "3"
 assert_nogo_json "$out" "qualified"
 
-echo "--- Case 10.3: expired implementer remains NO-GO under native projection ---"
+echo "--- Case 10.3: past-expires implementer GOes under native projection (calendar tooth pulled 2026-08-22) ---"
+# KR2 at the dispatch-contract layer: expires is advisory-only and never
+# blocks admission. Pre-cut this row NO-GOed as "expired"; now it GOes with
+# assurance=provisional exactly like Case 10.1 (observed_status=qualified).
 setup_qualified_store "$STORE_BASE/expired_impl"
 cat > "$STORE_BASE/expired_impl/score.json" <<'EOF'
-{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2020-01-01","expires":"2020-01-02"}
+{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2020-01-01"}
 EOF
 env ENGINE_SCORECARD_DIR="$STORE_BASE/expired_impl" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/expired_impl/score.json" > /dev/null 2>&1 || {
   echo "FATAL: engine-scorecard.js failed setup (expired_impl)"; exit 1
 }
 out=$(env NODE_OPTIONS="" ENGINE_SCORECARD_DIR="$STORE_BASE/expired_impl" ENGINE_CAPABILITY_DIR="$STORE_BASE/expired_impl" \
   node "$REPO_ROOT/scripts/dispatch-contract.js" check --contract "$CONTRACT_DIR/valid.json" --repo "$MINI_REPO" --json 2>&1); rc=$?
-assert_eq "$rc" "3"
-assert_nogo_json "$out" "qualified"
+assert_eq "$rc" "0" "past-expires implementer row GOes (rc=0)"
+field=$(json_get "$out" "verdict") || fail "past-expires implementer verdict extraction failed"
+assert_eq "$field" "GO"
+field=$(json_get "$out" "assurance") || fail "past-expires implementer assurance extraction failed"
+assert_eq "$field" "provisional"
 
 echo "--- Case 10.4: identity-mismatched implementer remains NO-GO ---"
 # Capability for the resolved engine only — scorecard row intentionally wrong model.
 rm -rf "$STORE_BASE/mismatch_impl"
 mkdir -p "$STORE_BASE/mismatch_impl"
 cat > "$STORE_BASE/mismatch_impl/score.json" <<'EOF'
-{"engine":"wrong-model","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"wrong-model","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
 env ENGINE_SCORECARD_DIR="$STORE_BASE/mismatch_impl" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/mismatch_impl/score.json" > /dev/null 2>&1 || {
   echo "FATAL: engine-scorecard.js failed setup (mismatch_impl)"; exit 1
@@ -932,7 +986,7 @@ echo "--- Case 10.5: runner-mismatched implementer remains NO-GO ---"
 rm -rf "$STORE_BASE/runner_mismatch"
 mkdir -p "$STORE_BASE/runner_mismatch"
 cat > "$STORE_BASE/runner_mismatch/score.json" <<'EOF'
-{"engine":"gpt-5.3-codex-spark","runner":"claude","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"gpt-5.3-codex-spark","runner":"claude","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
 env ENGINE_SCORECARD_DIR="$STORE_BASE/runner_mismatch" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/runner_mismatch/score.json" > /dev/null 2>&1 || {
   echo "FATAL: engine-scorecard.js failed setup (runner_mismatch)"; exit 1
@@ -1079,7 +1133,7 @@ EOF
   rm -rf "$STORE_BASE/va_mismatch"
   mkdir -p "$STORE_BASE/va_mismatch"
   cat > "$STORE_BASE/va_mismatch/score.json" <<'EOF'
-{"engine":"wrong-va-model","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"wrong-va-model","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
   env ENGINE_SCORECARD_DIR="$STORE_BASE/va_mismatch" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/va_mismatch/score.json" > /dev/null 2>&1 || {
     echo "FATAL: engine-scorecard.js failed setup (va_mismatch)"; exit 1
@@ -1103,7 +1157,7 @@ EOF
   rm -rf "$STORE_BASE/exact_impl_quota"
   mkdir -p "$STORE_BASE/exact_impl_quota"
   cat > "$STORE_BASE/exact_impl_quota/score.json" <<'EOF'
-{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
   env ENGINE_SCORECARD_DIR="$STORE_BASE/exact_impl_quota" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/exact_impl_quota/score.json" > /dev/null 2>&1 || {
     echo "FATAL: engine-scorecard.js failed setup (exact_impl_quota)"; exit 1
@@ -1171,24 +1225,18 @@ EOF
   assert_eq "$rc" "3"
   assert_nogo_json "$out" "quota"
 
-  echo "--- Case 11.4: exact high/@none available admits despite legacy unknown (verification-author) ---"
+  echo "--- Case 11.4: effort-less/@none available admits verification-author (anthropic-compatible has no exact-effort partition) ---"
   rm -rf "$STORE_BASE/exact_va_quota"
   mkdir -p "$STORE_BASE/exact_va_quota"
   # Scorecard: implementer row not required for VA path; seed VA only.
   cat > "$STORE_BASE/exact_va_quota/va_score.json" <<'EOF'
-{"engine":"glm-5.2","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"glm-5.2","runner":"anthropic-compatible","family":"zhipu","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
   env ENGINE_SCORECARD_DIR="$STORE_BASE/exact_va_quota" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/exact_va_quota/va_score.json" > /dev/null 2>&1 || {
     echo "FATAL: engine-scorecard.js failed setup (exact_va_quota)"; exit 1
   }
-  cat > "$STORE_BASE/exact_va_quota/cap_legacy.json" <<EOF
-{"schema_version":1,"observed_at":"$(utc_now)","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","runner_version":"v1.0.0","capability":{"quota":{"status":"unknown","confidence":"low","ttl_seconds":0,"reset_at":null,"evidence":"legacy-ambiguous"}}}
-EOF
-  env ENGINE_CAPABILITY_DIR="$STORE_BASE/exact_va_quota" node "$REPO_ROOT/scripts/engine-capability-state.js" record --file "$STORE_BASE/exact_va_quota/cap_legacy.json" > /dev/null 2>&1 || {
-    echo "FATAL: engine-capability-state.js failed setup (exact_va_quota legacy)"; exit 1
-  }
   cat > "$STORE_BASE/exact_va_quota/cap_exact.json" <<EOF
-{"schema_version":1,"observed_at":"$(utc_now)","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","effort":"high","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"exact-high-null"}}}
+{"schema_version":1,"observed_at":"$(utc_now)","runner":"anthropic-compatible","model":"glm-5.2","role":"verification_author","endpoint":null,"runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"reset_at":null,"evidence":"exact-high-null"}}}
 EOF
   env ENGINE_CAPABILITY_DIR="$STORE_BASE/exact_va_quota" node "$REPO_ROOT/scripts/engine-capability-state.js" record --file "$STORE_BASE/exact_va_quota/cap_exact.json" > /dev/null 2>&1 || {
     echo "FATAL: engine-capability-state.js failed setup (exact_va_quota exact)"; exit 1
@@ -1250,14 +1298,24 @@ EOF
     cd "$MINI_REPO"
     cat > .claude/review-loop-config.md <<'EOF'
 # Review Loop Config
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: gpt-5.3-codex-spark
 - implementer_runner: codex
+- override: reviewer | until 2099-01-01 | test fixture seat
+- reviewer_effort: high
+- reviewer_engine: claude-opus
+- reviewer_runner: claude-native
 - implementer_effort: high
 - implementer_endpoint: wallet_a
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: anthropic-compatible
 - verification_author_effort: high
+- plan_review: off
+- hetero_review: off
+- consult_dispatch: off
+- discuss_dispatch: off
 EOF
     git add .claude/review-loop-config.md >/dev/null 2>&1
     git commit -m "named endpoint fixture" >/dev/null 2>&1
@@ -1350,12 +1408,23 @@ EOF
     cd "$MINI_REPO"
     cat > .claude/review-loop-config.md <<'EOF'
 # Review Loop Config
+- override: implementer | until 2099-01-01 | test fixture seat
+- implementer_effort: high
 - implementer_engine: gpt-5.3-codex-spark
 - implementer_runner: codex
+- override: reviewer | until 2099-01-01 | test fixture seat
+- reviewer_effort: high
+- reviewer_engine: claude-opus
+- reviewer_runner: claude-native
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: glm-5.2
 - verification_author_runner: anthropic-compatible
 - verification_author_effort: high
+- plan_review: off
+- hetero_review: off
+- consult_dispatch: off
+- discuss_dispatch: off
 SECRET_FIXTURE_DO_NOT_LEAK
 EOF
     git add .claude/review-loop-config.md >/dev/null 2>&1
@@ -1458,19 +1527,25 @@ EOF
   git checkout -- . 2>/dev/null || true
   cat > "$MINI_REPO/.claude/review-loop-config.md" <<'EOF'
 # Review Loop Config (l6 family decorrelation regression)
+- override: implementer | until 2099-01-01 | test fixture seat
 - implementer_engine: grok-4.5
 - implementer_runner: grok
 - implementer_effort: high
+- override: verification_author | until 2099-01-01 | test fixture seat
 - verification_author_present: true
 - verification_author_engine: Gemini 3.5 Flash (High)
 - verification_author_runner: agy
 - verification_author_effort: high
+- plan_review: off
+- hetero_review: off
+- consult_dispatch: off
+- discuss_dispatch: off
 EOF
   # Scorecard/capability for the Gemini VA tuple only (strict author path).
   rm -rf "$STORE_BASE/va_l6_family"
   mkdir -p "$STORE_BASE/va_l6_family"
   cat > "$STORE_BASE/va_l6_family/score.json" <<'EOF'
-{"engine":"Gemini 3.5 Flash (High)","runner":"agy","family":"google","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}
+{"engine":"Gemini 3.5 Flash (High)","runner":"agy","family":"google","role":"verification_author","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 EOF
   env ENGINE_SCORECARD_DIR="$STORE_BASE/va_l6_family" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$STORE_BASE/va_l6_family/score.json" > /dev/null 2>&1 || {
     echo "FATAL: engine-scorecard.js failed setup (va_l6_family)"; exit 1

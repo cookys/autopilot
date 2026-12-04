@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+/**
+ * cn-cli-outbound-guard — PreToolUse/Bash (default-on)
+ *
+ * A Bash command that starts a cloud Chinese-provider CLI (kimi, qwen, qodercli, deepseek, ...; the family
+ * test is cn-model-dispatch-gate's familyOf) must not carry host facts to it. The content that would be sent is
+ * scanned: the whole command text (arguments, heredoc bodies, here-strings) plus every existing file the command
+ * names (`< file`, `@file`, `--prompt-file f`, `cat f |`). Three classes are refused: an internal address
+ * (RFC1918 / CGNAT, personal-data-patterns `private_ip`), a key or private-key path or block, and a host serial
+ * number. The refusal never echoes the match. Dispatch scripts have their own clean-brief gate
+ * (scripts/lib/cn-model-dispatch-gate.js); this closes the direct-CLI path (PM ruling 01M8JPXD5Y, 2026-11-29).
+ *
+ * Opt-out (tests only): AUTOPILOT_TEST_CN_GATE_OFF=1, the same switch the dispatch gate honors.
+ */
+
+'use strict';
+require('./_shared/hook-log.js').armStats('cn-cli-outbound-guard', module);
+
+const fs = require('fs');
+const path = require('path');
+const { gateHint } = require('./lib/gate-hint.js');
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const WRAPPERS = new Set(['env', 'sudo', 'nohup', 'time', 'timeout', 'command', 'exec', 'nice', 'stdbuf', 'npx', 'bunx', 'uvx']);
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
+const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function readStdin() {
+  try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
+}
+
+const startsSubst = (cmd, i) => cmd[i] === '`' || (cmd[i] === '$' && cmd[i + 1] === '(');
+
+/** The `$(...)` or backtick substitution at `i`: where its body starts, the body, and the index of its closer. */
+function readSubst(cmd, i) {
+  const tick = cmd[i] === '`';
+  const from = i + (tick ? 1 : 2);
+  let depth = 1;
+  let quote = null;
+  for (let j = from; j < cmd.length; j++) {
+    const ch = cmd[j];
+    if (ch === '\\' && quote !== "'") { j++; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (tick && ch === '`') return { from, body: cmd.slice(from, j), end: j };
+    if (!tick && startsSubst(cmd, j)) { j = readSubst(cmd, j).end; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (tick) continue;
+    if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return { from, body: cmd.slice(from, j), end: j };
+  }
+  return { from, body: cmd.slice(from), end: cmd.length - 1 };
+}
+
+/**
+ * The commands a double-quoted substitution runs. A comment, a `case` pattern or an escaped backtick can make the end
+ * or the quoting of the body wrong; then everything after the opener is cut at every operator, quotes ignored, so that
+ * doubt blocks.
+ */
+function substSegments(cmd, sub) {
+  if (!/#|\\`|\bcase\b/.test(sub.body)) return splitSegments(sub.body);
+  return cmd.slice(sub.from).split(/[\n\r;|&`(){}]/).map((s) => s.replace(/^[\s\\]+/, '').trim()).filter(Boolean);
+}
+
+/**
+ * Split shell operators outside quotes; quoted text stays inside its segment. A substitution inside double quotes still
+ * runs, so its commands are ADDED as segments; the split of the outer text is not changed by it.
+ */
+function splitSegments(cmd) {
+  const out = [];
+  const nested = [];
+  let cur = '';
+  let quote = null;
+  let seen = -1;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (ch === '\\' && quote !== "'" && i + 1 < cmd.length) { cur += ch + cmd[++i]; continue; }
+    if (quote === '"' && i > seen && startsSubst(cmd, i)) {
+      const sub = readSubst(cmd, i);
+      nested.push(...substSegments(cmd, sub));
+      seen = sub.end;
+    }
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if ('\n\r;|&`(){}'.includes(ch)) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.concat(nested);
+}
+
+/** Whitespace split that keeps quoted spans whole; the quotes are removed. */
+function words(seg) {
+  const out = [];
+  let cur = '';
+  let quote = null;
+  let has = false;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (quote) { if (ch === quote) quote = null; else cur += ch; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; has = true; continue; }
+    if (/\s/.test(ch)) { if (cur || has) out.push(cur); cur = ''; has = false; continue; }
+    cur += ch;
+  }
+  if (cur || has) out.push(cur);
+  return out;
+}
+
+/**
+ * The command without heredoc bodies. A body is data fed to the command, not a command: its lines must not be read as
+ * programs (a line that starts with a `.kimi-code` path used to look like starting the kimi CLI). The text that would be
+ * SENT is still scanned whole by outboundText; this only decides which program runs.
+ */
+function stripHeredocBodies(command) {
+  const lines = command.split('\n');
+  const out = [];
+  let end = null;
+  for (const line of lines) {
+    if (end !== null) { if (line.trim() === end) end = null; continue; }
+    out.push(line);
+    const m = /<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][\w-]*))/.exec(line);
+    // a heredoc fed to a shell (`bash <<EOF`, `cat <<EOF | sh`) IS commands: keep its body so the program test still sees them
+    if (m && !/(?:^|[\s/|])(?:ba|z|da)?sh(?:\s|$)/.test(line)) end = m[1] || m[2] || m[3];
+  }
+  return out.join('\n');
+}
+
+// A word is only the CLI when it names an executable: not a hidden directory (`.kimi-code`), and not a data or script
+// file (`kimi-wire.jsonl`, `kimi_dump.py`); the barred CLIs (kimi, qwen, qodercli, deepseek, ...) have no extension.
+const NOT_A_CLI_EXT_RE = /\.(?:jsonl?|log|txt|md|ya?ml|toml|csv|db|sqlite3?|py|js|mjs|cjs|ts|sh)$/i;
+const isNonExecutableName = (base) => base.startsWith('.') || NOT_A_CLI_EXT_RE.test(base);
+
+/** The first word that is the program: skip env assignments and wrapper words (and a duration after `timeout`). */
+function programOf(ws) {
+  let i = 0;
+  while (i < ws.length) {
+    const w = ws[i];
+    if (ENV_ASSIGN_RE.test(w)) { i++; continue; }
+    const base = path.basename(w);
+    if (WRAPPERS.has(base)) {
+      i++;
+      while (i < ws.length && (ws[i].startsWith('-') || /^\d+(?:\.\d+)?[smhd]?$/.test(ws[i]) || ENV_ASSIGN_RE.test(ws[i]))) i++;
+      continue;
+    }
+    return { program: base, index: i };
+  }
+  return null;
+}
+
+/** Barred-family CLI names found in the command, looking inside `bash -c '...'` too. */
+function cnClis(command, depth = 0) {
+  const { familyOf, BARRED_FAMILIES } = require('../scripts/lib/cn-model-dispatch-gate.js');
+  const found = [];
+  for (const seg of splitSegments(stripHeredocBodies(command))) {
+    const ws = words(seg);
+    const p = programOf(ws);
+    if (!p || isNonExecutableName(p.program)) continue;
+    const family = familyOf(p.program);
+    if (BARRED_FAMILIES.includes(family)) found.push({ program: p.program, family });
+    else if (SHELLS.has(p.program) && depth < 3) {
+      const c = ws.indexOf('-c', p.index + 1);
+      if (c !== -1 && ws[c + 1]) found.push(...cnClis(ws[c + 1], depth + 1));
+    }
+  }
+  return found;
+}
+
+/** The text a command would send: its own text plus every small existing file it names. */
+function outboundText(command, cwd) {
+  const parts = [command];
+  const seen = new Set();
+  for (const raw of command.split(/\s+/)) {
+    let tok = raw.replace(/^[<>@'"`(]+|['"`;,)]+$/g, '').replace(/^--?[A-Za-z][\w-]*=/, '');
+    if (!tok || tok.startsWith('-') || seen.has(tok)) continue;
+    seen.add(tok);
+    if (tok.startsWith('~/')) tok = path.join(process.env.HOME || '', tok.slice(2));
+    const file = path.resolve(cwd || process.cwd(), tok);
+    try {
+      const st = fs.statSync(file);
+      if (st.isFile() && st.size <= MAX_FILE_BYTES) parts.push(fs.readFileSync(file, 'utf8'));
+    } catch { /* not a file */ }
+  }
+  return parts.join('\n');
+}
+
+const KEY_PATH_RE = /(?:\.ssh\/|\.gnupg\/|\/etc\/keys?\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|[\w./~-]+\.(?:pem|p12|pfx|ppk)\b|[\w./~-]+\.key\b|BEGIN [A-Z ]*PRIVATE KEY)/;
+
+/** The leak classes present in `text`, by name only. */
+function leakClasses(text) {
+  const personal = require('../scripts/lib/personal-data-patterns.js');
+  const classes = [];
+  if (personal.findAll(text, ['private_ip']).length > 0) classes.push('internal_address');
+  if (KEY_PATH_RE.test(text) || personal.findAll(text, ['secret']).length > 0) classes.push('key_path');
+  if (personal.hasHostSerial(text)) classes.push('host_serial');
+  // Host short names come from ~/.autopilot/leak-guard-hosts.json (AUTOPILOT_LEAK_GUARD_HOSTS); a missing list only warns,
+  // an unreadable or malformed one must not stop the other three classes from working.
+  try { if (personal.findAll(text, ['host']).length > 0) classes.push('host_name'); } catch { /* host list unusable */ }
+  return classes;
+}
+
+/** -> null when allowed, else { family, program, classes }. */
+function check(command, cwd) {
+  const clis = cnClis(command);
+  if (clis.length === 0) return null;
+  const classes = leakClasses(outboundText(command, cwd));
+  return classes.length ? { ...clis[0], classes } : null;
+}
+
+function main() {
+  if (process.env.AUTOPILOT_TEST_CN_GATE_OFF === '1') process.exit(0);
+  let input;
+  try {
+    const raw = readStdin();
+    if (!raw.trim()) process.exit(0);
+    input = JSON.parse(raw);
+  } catch { process.exit(0); }
+  if (input.tool_name && input.tool_name !== 'Bash') process.exit(0);
+  const command = String((input.tool_input && input.tool_input.command) || '');
+  if (!command.trim()) process.exit(0);
+
+  const hit = check(command, input.cwd);
+  if (!hit) process.exit(0);
+  process.stderr.write(
+    `BLOCKED: 這個指令會把主機事實（${hit.classes.join('、')}）送給雲端中國供應商 CLI「${hit.program}」（${hit.family}）。`
+    + '審查送件請改用 grok 或 claude-native；要用中國模型，只送去識別的乾淨稿，走 dispatch 腳本（01M8JPXD5Y）'
+    + gateHint('把稿裡的內網位址、金鑰路徑、主機序號拿掉，或換成 grok／claude-native', 'hooks/README.md') + '\n'
+  );
+  process.exit(2);
+}
+
+if (require.main === module) main();
+
+module.exports = { stripHeredocBodies, splitSegments, words, programOf, cnClis, outboundText, leakClasses, check };

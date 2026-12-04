@@ -21,12 +21,18 @@ SESSION_DIR="$TEST_TMP/session-mode"
 mkdir -p "$REPO/docs/plans" "$REPO/.claude" "$SCORES" "$CAPS" "$SESSION_DIR"
 
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email "campaign-authority@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Campaign Authority Test"
 printf '%s\n' '## Detached strict authority' 'Frozen fixture spec.' > "$REPO/docs/plans/spec.md"
 printf '%s\n' \
+  '- override: implementer | until 2099-01-01 | test fixture seat' \
   '- implementer_engine: gpt-5.3-codex-spark' \
-  '- implementer_runner: codex' > "$REPO/.claude/review-loop-config.md"
+  '- implementer_runner: codex' \
+  '- implementer_effort: high' \
+  '- override: reviewer | until 2099-01-01 | test fixture seat' \
+  '- reviewer_engine: claude-opus' \
+  '- reviewer_runner: claude-native' \
+  '- reviewer_effort: high' > "$REPO/.claude/review-loop-config.md"
 git -C "$REPO" add -A
 git -C "$REPO" commit -qm "base"
 BASE="$(git -C "$REPO" rev-parse HEAD)"
@@ -126,7 +132,7 @@ const unit = deriveCampaignDispatchUnit({
 fs.writeFileSync(unitPath, `${JSON.stringify(unit, null, 2)}\n`);
 NODE
 
-ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30","expires":"2099-01-01"}'
+ENGINE_ROW='{"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}'
 RUNTIME_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ENGINE_EVENT="{\"schema_version\":1,\"observed_at\":\"$RUNTIME_UTC\",\"runner\":\"codex\",\"model\":\"gpt-5.3-codex-spark\",\"role\":\"implementer\",\"effort\":\"high\",\"endpoint\":null,\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"reset_at\":null,\"evidence\":\"test\"}}}"
 printf '%s\n' "$ENGINE_ROW" > "$TEST_TMP/engine-row.json"
@@ -213,13 +219,19 @@ OUT="$(cd "$REPO" && AUTOPILOT_SESSION_MODE_DIR="$SESSION_DIR" \
   --ledger "$LEDGER" --run-id "$CAMPAIGN_ID" --stage campaign-implementation \
   --strict-contract --contract-file "$UNIT" \
   --campaign-contract "$CAMPAIGN" --campaign-contract-sha256 "$CAMPAIGN_SHA" \
-  --campaign-seal "$SEAL" 2>&1)"
+  --campaign-seal "$SEAL" 2>"$TEST_TMP/dispatch.stderr")"
 EXIT_CODE=$?
+# stdout is the JSON contract; stderr carries operational notes that are NOT
+# gated on DISPATCH_QUIET (e.g. the 86c168c5 "resolved-live: no standing pin"
+# disclosure), so merging them would make the JSON unparseable.
+ERR="$(cat "$TEST_TMP/dispatch.stderr" 2>/dev/null)"
+assert_contains "$ERR" 'resolved-live: no standing pin for implementer' \
+  "detached campaign strict dispatch discloses the resolved-live outcome on stderr"
 
 # On the unpatched base, detached_main loses CAMPAIGN_STRICT_AUTHORITY and
 # rejects src/optional.txt as if this were a legacy unit contract.  After the
 # canonical serialization fix, the same run commits the narrow subset.
-assert_eq "0" "$EXIT_CODE" "detached campaign strict dispatch commits authorized subset"
+assert_eq "0" "$EXIT_CODE" "detached campaign strict dispatch commits authorized subset (stderr: $(printf '%s' "$ERR" | tail -c 400))"
 assert_eq "committed" "$(printf '%s' "$OUT" | jq -r '.status' 2>/dev/null)" \
   "detached campaign strict dispatch returns committed"
 COMMIT_SHA="$(printf '%s' "$OUT" | jq -r '.commit' 2>/dev/null)"

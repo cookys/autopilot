@@ -49,11 +49,12 @@ _autopilot_endpoints_key_allowed() {
     ANTHROPIC_COMPATIBLE_BASE_URL|ANTHROPIC_COMPATIBLE_AUTH_TOKEN) return 0 ;;
     MINIMAX_API_KEY|AUTOPILOT_MINIMAX_BASE_URL) return 0 ;;
   esac
-  # AUTOPILOT_ENDPOINT_<NAME>_URL / _TOKEN — NAME is [A-Za-z0-9_]+
+  # AUTOPILOT_ENDPOINT_<NAME>_URL / _TOKEN / _TRANSPORT — NAME is [A-Za-z0-9_]+
+  # (_TRANSPORT is the non-secret plaintext-private opt-in read by resolve-endpoint.sh)
   case "$1" in
-    AUTOPILOT_ENDPOINT_*_URL|AUTOPILOT_ENDPOINT_*_TOKEN)
+    AUTOPILOT_ENDPOINT_*_URL|AUTOPILOT_ENDPOINT_*_TOKEN|AUTOPILOT_ENDPOINT_*_TRANSPORT)
       local base="${1#AUTOPILOT_ENDPOINT_}"
-      base="${base%_URL}"; base="${base%_TOKEN}"
+      base="${base%_URL}"; base="${base%_TOKEN}"; base="${base%_TRANSPORT}"
       [[ "$base" =~ ^[A-Za-z0-9_]+$ ]] && return 0 ;;
   esac
   return 1
@@ -224,7 +225,7 @@ autopilot_init_endpoints_env() {
     printf 'load-endpoints-env: WARNING canonical template endpoints.env.example not found; writing a minimal stub\n' >&2
     cat > "$envfile" <<'STUB' || { umask "$old_umask" 2>/dev/null; printf 'load-endpoints-env: cannot write %s\n' "$envfile" >&2; return 1; }
 # ~/.autopilot/endpoints.env — mode 600. Fill AUTOPILOT_ENDPOINT_<NAME>_URL + _TOKEN (never commit).
-# See docs/installation.md § Heterogeneous engine credentials.
+# See docs/guide/installation.md § Heterogeneous engine credentials.
 STUB
   fi
   umask "$old_umask" 2>/dev/null || true

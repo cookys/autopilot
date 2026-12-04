@@ -110,6 +110,23 @@ Agent({
 
 Dispatch ALL roles simultaneously — do not wait for one to complete before dispatching the next.
 
+### Step 3.5: Optional External Discuss Seat
+
+Call `scripts/dispatch-discuss.js` once per round-set, **unconditionally** — the wrapper itself is the decision point: it resolves `discuss_dispatch` from the project's review-loop config and refuses (non-zero exit, no transport spawned) when the seat is off or unqualified. Do not re-implement that gate here; just call it and use whatever it returns.
+
+```bash
+node scripts/dispatch-discuss.js --bundle-file <round-bundle.json>
+```
+
+Build `<round-bundle.json>` from this round: `{round_id, question, transcript: [each role's {role, position, risk_tags, anchors} so far], artifacts: [shared domain context items], axes: [declared debate axes with their claim_vector], taken_axes: [axes already stated by a role above]}`.
+
+- **Exit 0**: stdout is one positional contribution (`{round_id, axis_id, claim_vector, position, risk_tags, anchors}`). Add it to the round as a labeled **external role** — advisory only, same trust boundary as `autopilot:survey` input. It never counts as sole basis for consensus, never becomes the CEO recommendation by itself, and never carries a verdict.
+- **Non-zero exit** (switch off, unqualified seat, rail failure): proceed with the debate unchanged — no fallback substitute, no retry.
+
+**Optional second turn.** After every role (including the external seat) has spoken round one, you may call the same command once more with a fresh bundle so the external seat can answer the others. Build it the same way, with two changes: relabel the seat's own first contribution in `transcript` as `role: "this-seat"` (keep its `axis_id`), and leave that axis out of `taken_axes` (list only the other roles' axes). The seat then stays on its own axis, must respond to at least one other role's claim (agreement needs new evidence, disagreement needs an anchor), and may hold or update. At most two turns per seat, and the second call only after all roles have spoken; non-zero exit means proceed with the first-round contribution unchanged. Cost: a measured second call is about 1.8x the first (about 2.8x for the whole exchange; accepted in d-abc43acd), so use it only when the debate needs it. Other callers of this script (U3 panels etc.) stay single-turn.
+
+Otherwise one call per round-set — a single evidence draw, not a negotiation. For narrow one-off inquiries, `scripts/dispatch-consult.sh` is the single-question sibling of the discuss seat family when only one bounded question is needed instead of a full discussion round.
+
 ### Step 4: Cross-Collision Synthesis
 
 After all roles report back, synthesize into a Decision Brief:
@@ -128,6 +145,15 @@ Use the fixed format (see [references/brief-template.md](references/brief-templa
 - Role recommendation summary table
 - Top 2-3 collision insights
 - CEO recommendation (if in CEO mode)
+
+When the brief's consensus is **LOW**, record it and let the ladder decide the next rung (unknown-escalation ladder, plan `project/plans/_archive/2026/09/2026-09-07-unknown-escalation-ladder.md`):
+
+```bash
+node scripts/decision-ledger.js append --ledger <ledger> --kind unknown --json '{"type":"whether","rationale":"think-tank consensus LOW on <topic>","work_unit":"<decision>"}'
+node scripts/probe-unknown.js classify --ledger <ledger> --work-unit <decision> --consensus LOW --terms <decision nouns>
+```
+
+Act only on `recommend`: `U3` (panel) with budget left ⇒ a `dispatch-discuss` panel when classify names that rail (discuss seat qualified), else escalate to `autopilot:think-tank-dialectic` (the existing LOW-consensus + irreversible rule, now receipted), then `node scripts/probe-unknown.js receipt --ledger <ledger> --rung U3 --unknown-type whether --terms <terms> --signals S5 --work-unit <decision> --rail <rail> --families <a,b>` (non-heterogeneous: `--heterogeneous false`, no `--reason`); `U4` ⇒ an experiment (spike in a throwaway worktree, only after a U2 receipt) with `receipt --rung U4 … --question <q> --criterion <c> --result pass|fail|inconclusive`; `U1` ⇒ one bounded question via `bash scripts/dispatch-consult.sh --question-file <q> --artifact <brief> --ladder-receipt <ledger> --ladder-terms <terms> --ladder-unknown-type whether --ladder-signals S5 --ladder-work-unit <decision>`; `none` ⇒ deliver the brief as is — the owner (U5) decides; the probe never emits U5 and its `reason` says why nothing was recommended.
 
 ## Output Requirements
 

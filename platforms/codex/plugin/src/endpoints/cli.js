@@ -8,6 +8,7 @@
 // writes it mode-600. Reuses the loader lib's parse + keying (single source of truth).
 
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -26,13 +27,66 @@ const NAME_RE = /^[A-Za-z0-9_]+$/;
 const CONTROL_RE = /[\x00-\x1f]/;
 
 // url grammar, mirrored from resolve-endpoint.sh is_url_safe: no whitespace/control/quote/
-// backslash, and https:// (or http:// only for loopback). Keeps `set` consistent with what
-// resolve-endpoint will accept as `ready`.
-function isUrlSafe(u) {
+// backslash, and https:// (or http:// only for loopback — or, with the explicit
+// `--transport plaintext-private` opt-in, http:// to a PRIVATE-RANGE IP LITERAL). Keeps
+// `set` consistent with what resolve-endpoint will accept as `ready`. The shell script is
+// the policy owner; this twin exists so `set` refuses at write time instead of at dispatch.
+const TRANSPORT_VALUES = new Set(['tls', 'plaintext-private']);
+function isPrivateIpLiteral(host) {
+  const h = host.toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) {
+    // Strict syntax first (net.isIP is the same parser the client dials with), then the
+    // prefix on the first group. No zone ids, no embedded IPv4 (same rule as the resolver).
+    const v6 = h.slice(1, -1);
+    if (net.isIP(v6) !== 6 || !/^[0-9a-f:]+$/.test(v6)) return false;
+    const first = v6.split(':')[0];
+    return /^f[cd][0-9a-f]{2}$/.test(first) || /^fe[89ab][0-9a-f]$/.test(first);
+  }
+  // Canonical decimal octets only: a zero-padded octet is OCTAL to WHATWG URL parsing
+  // (<private-ip> dials 172.14.0.1, public), so it is rejected, not normalized.
+  const m = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(h);
+  if (!m) return false;
+  const o = m.slice(1).map(Number);
+  if (o.some((n) => n > 255)) return false;
+  if (o[0] === 10) return true;
+  if (o[0] === 192 && o[1] === 168) return true;
+  if (o[0] === 169 && o[1] === 254) return true;
+  if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true;
+  return false;
+}
+function isUrlSafe(u, transport) {
   if (!u || /[\s\x00-\x1f"\\]/.test(u)) return false;
   if (/^https:\/\//.test(u)) return true;
   if (/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(u)) return true;
+  if (transport === 'plaintext-private') {
+    const m = /^http:\/\/(\[[^\]/]+\]|[^/:\[]+)(:\d+)?(\/|$)/.exec(u);
+    if (m && isPrivateIpLiteral(m[1])) return true;
+  }
   return false;
+}
+
+// x-lane condition for `test`: the local fleet gateway authenticates by the x-lane request
+// header + source IP, NOT by the bearer token — so a probe to a LOCAL endpoint must carry the
+// header or it is refused (auth_failed) even with a valid token. Same condition as
+// dispatch-hetero.sh's local arm: only the http:// URL classes this system admits as local
+// (loopback) or plaintext-private (PRIVATE-RANGE IP literal) get the header; https endpoints
+// (first-party APIs, TLS gateways) never do.
+function isLocalHttpEndpoint(u) {
+  if (!u || !/^http:\/\//.test(u)) return false;
+  if (/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(u)) return true;
+  const m = /^http:\/\/(\[[^\]/]+\]|[^/:\[]+)(:\d+)?(\/|$)/.exec(u);
+  return !!m && isPrivateIpLiteral(m[1]);
+}
+
+// dispatch-hetero.sh (apply_runner_local, ~line 3528) lane rule, mirrored: lane =
+// $AUTOPILOT_LANE, else "autopilot". A SET value must match ^[A-Za-z0-9._-]+$ and not be "."
+// or ".." (the class also excludes CR/LF); set-but-invalid is refused, never printed.
+// Returns { lane } or { invalid: true }.
+function resolveTestLane(env) {
+  if (!Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LANE')) return { lane: 'autopilot' };
+  const lane = String(env.AUTOPILOT_LANE);
+  if (!/^[A-Za-z0-9._-]+$/.test(lane) || lane === '.' || lane === '..') return { invalid: true };
+  return { lane };
 }
 
 function basePath(env) {
@@ -65,13 +119,15 @@ function collectNames(layers) {
   const names = {};
   const add = (entries, layer) => {
     for (const k of Object.keys(entries)) {
-      const m = /^AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_(URL|TOKEN)$/.exec(k);
+      const m = /^AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_(URL|TOKEN|TRANSPORT)$/.exec(k);
       if (!m) continue;
       const name = m[1].toLowerCase();
-      if (!names[name]) names[name] = { name, url_present: false, token_present: false, url_layer: null, token_layer: null };
+      if (!names[name]) names[name] = { name, url_present: false, token_present: false, url_layer: null, token_layer: null, transport: 'tls' };
       const present = !!entries[k];
       if (m[2] === 'URL' && present) { names[name].url_present = true; names[name].url_layer = layer; }
       if (m[2] === 'TOKEN' && present) { names[name].token_present = true; names[name].token_layer = layer; }
+      // non-secret; shown so a plaintext opt-in is never invisible in list/which/doctor
+      if (m[2] === 'TRANSPORT' && present) { names[name].transport = String(entries[k]); }
     }
   };
   add(layers.base.entries, 'base');
@@ -110,6 +166,7 @@ function cmdList(io, jsonMode) {
     name: r.name,
     url_present: r.url_present,
     token_present: r.token_present,
+    transport: r.transport,
     layer: endpointLayer(r),
     ready: r.url_present && r.token_present,
   })).sort((a, b) => a.name.localeCompare(b.name));
@@ -119,7 +176,8 @@ function cmdList(io, jsonMode) {
     io.stdout.write('no endpoints defined (run: autopilot endpoints set <name> --url <url> --token-stdin)\n');
   } else {
     for (const r of rows) {
-      io.stdout.write(`${r.ready ? '✓' : '✗'} ${r.name}  url=${r.url_present ? 'yes' : 'MISSING'} token=${r.token_present ? 'yes' : 'MISSING'} [${r.layer}]\n`);
+      const tr = r.transport === 'plaintext-private' ? ' transport=PLAINTEXT-PRIVATE' : '';
+      io.stdout.write(`${r.ready ? '✓' : '✗'} ${r.name}  url=${r.url_present ? 'yes' : 'MISSING'} token=${r.token_present ? 'yes' : 'MISSING'}${tr} [${r.layer}]\n`);
     }
   }
   return { status: 0 };
@@ -136,7 +194,7 @@ function cmdWhich(io, jsonMode) {
     if (!rec) return { role, name, selected: true, defined: false, resolves: false, note: 'selected but no credential defined in base/overlay' };
     return {
       role, name, selected: true, defined: true,
-      url_present: rec.url_present, token_present: rec.token_present,
+      url_present: rec.url_present, token_present: rec.token_present, transport: rec.transport,
       layer: endpointLayer(rec), resolves: rec.url_present && rec.token_present,
     };
   });
@@ -155,7 +213,8 @@ function cmdWhich(io, jsonMode) {
     for (const o of out) {
       if (!o.selected) { io.stdout.write(`${o.role}: (unset)\n`); continue; }
       if (!o.defined) { io.stdout.write(`${o.role}: ${o.name} — ⚠ ${o.note}\n`); continue; }
-      io.stdout.write(`${o.role}: ${o.name}  ${o.resolves ? '✓ resolves' : '✗ ' + (o.url_present ? '' : 'url ') + (o.token_present ? '' : 'token ') + 'MISSING'} [${o.layer}]\n`);
+      const tr = o.transport === 'plaintext-private' ? ' transport=PLAINTEXT-PRIVATE' : '';
+      io.stdout.write(`${o.role}: ${o.name}  ${o.resolves ? '✓ resolves' : '✗ ' + (o.url_present ? '' : 'url ') + (o.token_present ? '' : 'token ') + 'MISSING'}${tr} [${o.layer}]\n`);
     }
     if (repoKeySource === 'path-fallback') {
       io.stdout.write('Warning: repo-key is path-fallback (moving the working tree changes the key)\n');
@@ -179,15 +238,29 @@ function upsertLine(content, key, value) {
 function cmdSet(io, rest) {
   const name = rest[0];
   if (!name || !NAME_RE.test(name)) { io.stderr.write('ERROR: endpoints set <name> — name must be [A-Za-z0-9_]\n'); return { status: 2 }; }
-  let url = null; let tokenStdin = false; let toRepo = false;
+  let url = null; let tokenStdin = false; let toRepo = false; let transport = null;
   for (let i = 1; i < rest.length; i++) {
     const a = rest[i];
-    if (a === '--url') { url = rest[++i]; if (!url) { io.stderr.write('ERROR: --url requires a value\n'); return { status: 2 }; } if (!isUrlSafe(url)) { io.stderr.write('ERROR: --url must be https:// (or http://localhost) with no whitespace/quotes\n'); return { status: 2 }; } }
+    if (a === '--url') { url = rest[++i]; if (!url) { io.stderr.write('ERROR: --url requires a value\n'); return { status: 2 }; } }
+    else if (a === '--transport') {
+      transport = rest[++i];
+      if (!transport || !TRANSPORT_VALUES.has(transport)) { io.stderr.write('ERROR: --transport must be tls or plaintext-private\n'); return { status: 2 }; }
+    }
     else if (a === '--token-stdin') { tokenStdin = true; }
     else if (a === '--repo') { toRepo = true; }
     else { io.stderr.write(`ERROR: unknown endpoints set option: ${a}\n`); return { status: 2 }; }
   }
-  if (!url && !tokenStdin) { io.stderr.write('ERROR: nothing to set (pass --url and/or --token-stdin)\n'); return { status: 2 }; }
+  // Validate the URL AFTER the whole argv is read so `--transport` may follow `--url`.
+  if (url && !isUrlSafe(url, transport)) {
+    io.stderr.write(transport === 'plaintext-private'
+      ? 'ERROR: --url with --transport plaintext-private must be http:// to a PRIVATE-RANGE IP LITERAL (10/8, 172.16/12, 192.168/16, 169.254/16, IPv6 fc00::/7 or fe80::/10) — no hostnames, no public addresses\n'
+      : 'ERROR: --url must be https:// (or http://localhost) with no whitespace/quotes; a private-LAN http:// endpoint needs --transport plaintext-private\n');
+    return { status: 2 };
+  }
+  if (!url && !tokenStdin && !transport) { io.stderr.write('ERROR: nothing to set (pass --url, --token-stdin and/or --transport)\n'); return { status: 2 }; }
+  if (transport === 'plaintext-private') {
+    io.stderr.write('Warning: plaintext-private sends the bearer AND every prompt (repository contents) unencrypted on this LAN. Single-operator LAN + local model only; put TLS + an api-key in front of a shared server instead.\n');
+  }
   // NEVER accept a token on argv — only via stdin.
   let token = null;
   if (tokenStdin) {
@@ -229,6 +302,7 @@ function cmdSet(io, rest) {
     const setKeys = [];
     if (url) { content = upsertLine(content, `AUTOPILOT_ENDPOINT_${upper}_URL`, url); setKeys.push(`${upper}_URL`); }
     if (token) { content = upsertLine(content, `AUTOPILOT_ENDPOINT_${upper}_TOKEN`, token); setKeys.push(`${upper}_TOKEN`); }
+    if (transport) { content = upsertLine(content, `AUTOPILOT_ENDPOINT_${upper}_TRANSPORT`, transport); setKeys.push(`${upper}_TRANSPORT`); }
     // ATOMIC write (tmp in the same dir + rename) so a crash mid-write can't leave the secret
     // file partial/corrupt — panel finding. tmp is created mode 600 under umask 077.
     const prevMask = process.umask(0o077);
@@ -259,9 +333,10 @@ function cmdDoctor(io, jsonMode) {
     const problems = [];
     if (!r.url_present) problems.push('url missing');
     if (!r.token_present) problems.push('token missing');
-    return { name: r.name, ok: problems.length === 0, problems };
+    return { name: r.name, ok: problems.length === 0, problems, transport: r.transport };
   });
   for (const e of eps) if (!e.ok) issues.push(`${e.name}: ${e.problems.join(', ')}`);
+  const plaintext = eps.filter((e) => e.transport === 'plaintext-private').map((e) => e.name);
   const healthy = issues.length === 0;
   if (jsonMode) {
     io.stdout.write(JSON.stringify({ healthy, base_file: layers.baseFile, overlay_file: layers.overlayFile, endpoints: eps, issues }) + '\n');
@@ -270,6 +345,7 @@ function cmdDoctor(io, jsonMode) {
     io.stdout.write(`overlay: ${layers.overlayFile || '(none for this repo)'}${layers.overlay.rejected ? ' — REJECTED (' + layers.overlay.reason + ')' : ''}\n`);
     if (healthy) io.stdout.write('✓ all defined endpoints resolve (url + token present)\n');
     else for (const i of issues) io.stdout.write(`✗ ${i}\n`);
+    for (const n of plaintext) io.stdout.write(`⚠ ${n}: transport=plaintext-private (unencrypted on the LAN — single-operator local model only)\n`);
   }
   return { status: healthy ? 0 : 1 };
 }
@@ -277,6 +353,24 @@ function cmdDoctor(io, jsonMode) {
 function cmdTest(io, rest) {
   const name = rest[0];
   const jsonMode = rest.includes('--json');
+  // Default stays the historical probe id. GLM/MiniMax gateways map claude-* ;
+  // local servers that validate model ids need --model. Do not modernize the
+  // default without a live per-gateway spike.
+  const DEFAULT_TEST_MODEL = 'claude-3-haiku-20240307';
+  let model = DEFAULT_TEST_MODEL;
+  const mi = rest.indexOf('--model');
+  if (mi !== -1) {
+    const id = rest[mi + 1];
+    if (!id || String(id).startsWith('--')) {
+      if (jsonMode) {
+        io.stdout.write(JSON.stringify({ outcome: 'not_configured' }) + '\n');
+      } else {
+        io.stderr.write('ERROR: endpoints test --model requires an id\n');
+      }
+      return { status: 2 };
+    }
+    model = id;
+  }
   if (!name || !NAME_RE.test(name)) {
     if (jsonMode) {
       io.stdout.write(JSON.stringify({ outcome: 'not_configured' }) + '\n');
@@ -304,10 +398,28 @@ function cmdTest(io, rest) {
     return { status: 2 };
   }
 
+  // Local (http://) endpoints authenticate to the fleet gateway by x-lane + source IP, not the
+  // bearer token — same rule as dispatch-hetero's local arm. The lane value is passed to the
+  // probe via env and is NEVER printed in any output.
+  let testLane = '';
+  if (isLocalHttpEndpoint(url)) {
+    const lr = resolveTestLane(io.env);
+    if (lr.invalid) {
+      if (jsonMode) {
+        io.stdout.write(JSON.stringify({ outcome: 'not_configured' }) + '\n');
+      } else {
+        io.stderr.write('ERROR: local endpoint test refused: AUTOPILOT_LANE is set to an invalid value (must match [A-Za-z0-9._-]+, not "." or ".."; unset means "autopilot")\n');
+      }
+      return { status: 2 };
+    }
+    testLane = lr.lane;
+  }
+
   const childCode = `
 const { URL } = require('url');
 const url = process.env.TEST_URL;
 const token = process.env.TEST_TOKEN;
+const model = process.env.TEST_MODEL || 'claude-3-haiku-20240307';
 const timeoutMs = Number(process.env.AUTOPILOT_TEST_TIMEOUT_MS) || 15000;
 
 function resolveEndpointUrl(baseUrl) {
@@ -324,7 +436,7 @@ let parsedUrl;
 try {
   parsedUrl = new URL(resolveEndpointUrl(url));
 } catch (err) {
-  console.log(JSON.stringify({ outcome: 'not_configured', status: 2 }));
+  console.log(JSON.stringify({ outcome: 'not_configured' }));
   process.exit(0);
 }
 
@@ -332,7 +444,7 @@ const payload = JSON.stringify({
   // Connectivity/auth probe only. Compatible gateways (GLM/MiniMax) map claude-* ids
   // to their own models — same mechanism cc-shim relies on. Modernizing this id needs
   // a live spike against each gateway; do not swap it blind.
-  model: 'claude-3-haiku-20240307',
+  model: model,
   max_tokens: 1,
   messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
 });
@@ -353,6 +465,10 @@ const req = transport.request(
       authorization: 'Bearer ' + token,
       'anthropic-version': '2023-06-01',
       connection: 'close',
+      // Local (http://) endpoints authenticate by x-lane + source IP, not the bearer token.
+      // TEST_LANE is set only for local endpoints (the parent resolved + validated it); the
+      // value is never printed here or by the parent.
+      ...(process.env.TEST_LANE ? { 'x-lane': process.env.TEST_LANE } : {}),
     },
   },
   (res) => {
@@ -369,21 +485,21 @@ const req = transport.request(
       const latency = Date.now() - startTime;
       const statusCode = res.statusCode;
       if (statusCode >= 200 && statusCode < 300) {
-        console.log(JSON.stringify({ outcome: 'ok', latency, status: 0 }));
+        console.log(JSON.stringify({ outcome: 'ok', latency }));
       } else if (statusCode === 401 || statusCode === 403) {
-        console.log(JSON.stringify({ outcome: 'auth_failed', latency, status: 1 }));
+        console.log(JSON.stringify({ outcome: 'auth_failed', latency }));
       } else if (statusCode === 408 || statusCode === 429 || statusCode >= 500) {
         // Retryable / server-side conditions are NOT credential failures
-        console.log(JSON.stringify({ outcome: 'network_failed', http_status: statusCode, latency, status: 1 }));
+        console.log(JSON.stringify({ outcome: 'network_failed', http_status: statusCode, latency }));
       } else {
-        console.log(JSON.stringify({ outcome: 'auth_failed', http_status: statusCode, latency, status: 1 }));
+        console.log(JSON.stringify({ outcome: 'auth_failed', http_status: statusCode, latency }));
       }
       process.exit(0);
     });
     res.on('error', (err) => {
       if (responseClosed) return;
       responseClosed = true;
-      console.log(JSON.stringify({ outcome: 'network_failed', latency: Date.now() - startTime, status: 1 }));
+      console.log(JSON.stringify({ outcome: 'network_failed', latency: Date.now() - startTime }));
       process.exit(0);
     });
   }
@@ -396,7 +512,7 @@ const timer = setTimeout(() => {
 req.on('error', (err) => {
   clearTimeout(timer);
   const latency = Date.now() - startTime;
-  console.log(JSON.stringify({ outcome: 'network_failed', latency, status: 1 }));
+  console.log(JSON.stringify({ outcome: 'network_failed', latency }));
   process.exit(0);
 });
 
@@ -410,6 +526,8 @@ req.end();
     env: Object.assign({}, io.env, {
       TEST_URL: url,
       TEST_TOKEN: token,
+      TEST_MODEL: model,
+      TEST_LANE: testLane,
     }),
     encoding: 'utf8',
     timeout: 18000,
@@ -420,10 +538,10 @@ req.end();
     try {
       res = JSON.parse(r.stdout.trim());
     } catch (e) {
-      res = { outcome: 'network_failed', status: 1 };
+      res = { outcome: 'network_failed' };
     }
   } else {
-    res = { outcome: 'network_failed', status: 1 };
+    res = { outcome: 'network_failed' };
   }
 
   if (jsonMode) {
@@ -439,7 +557,10 @@ req.end();
       io.stdout.write(`${res.outcome}\n`);
     }
   }
-  return { status: res.status };
+  // rc is derived from the outcome, never from a child-reported field: 0 only on a
+  // successful reply, 1 on any failed reply (auth_failed / network_failed / timeout /
+  // unreachable), 2 on a not-configured endpoint (bad name, missing url/token, bad lane).
+  return { status: res.outcome === 'ok' ? 0 : (res.outcome === 'not_configured' ? 2 : 1) };
 }
 
 function printHelp(io) {
@@ -447,9 +568,13 @@ function printHelp(io) {
   init                          scaffold ~/.autopilot/endpoints.env from the template
   list [--json]                 list defined endpoints (name, url/token present, layer)
   which [--json]                for THIS repo: which endpoints reviewer/implementer select + resolve
-  set <name> --url <u> [--token-stdin] [--repo]
-                                write url (+ token via STDIN only) to base or the per-repo overlay
-  test <name> [--json]          sends one tiny live request; costs tokens (verify auth + latency)
+  set <name> --url <u> [--token-stdin] [--repo] [--transport tls|plaintext-private]
+                                write url (+ token via STDIN only) to base or the per-repo overlay;
+                                plaintext-private permits http:// to a PRIVATE-RANGE IP literal
+                                (local model on your own LAN) and is disclosed in list/which/doctor
+  test <name> [--json] [--model <id>]  sends one tiny live request; costs tokens (verify auth + latency);
+                                      local (http://) endpoints carry the x-lane header (AUTOPILOT_LANE,
+                                      else "autopilot") — exit 0 on ok, 1 on a failed reply, 2 if not configured
   doctor [--json]               diagnose file perms + unresolved endpoints (no network)
 Tokens are NEVER printed and NEVER read from argv.
 `);

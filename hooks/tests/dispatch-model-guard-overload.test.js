@@ -1,0 +1,76 @@
+'use strict';
+// BL-0533: "Claude pool overloaded" needs EVERY real Claude pool at the ceiling; a pool with headroom or a pseudo row
+// (no reading, e.g. ALERT_CAPACITY_STALE) must not block a mechanical Claude subagent.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const GUARD = path.resolve(__dirname, '..', 'dispatch-model-guard.js');
+const TASK = '01M8F0D8E9F7K4GPR06452VPZJ';
+
+function runWith(rows) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-ov-'));
+  const pace = path.join(home, 'pace.json');
+  fs.writeFileSync(pace, JSON.stringify({ schema: 'pace.v1', generated_at: new Date().toISOString(), rows,
+    hetero_reserve: { pct: 50 } }));
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 'state'), XDG_RUNTIME_DIR: path.join(home, 'run'),
+    AUTOPILOT_STATE_DIR: path.join(home, 'astate'), AUTOPILOT_HOOK_LOG: path.join(home, 'hook-log.jsonl'),
+    AUTOPILOT_PACE_FILE: pace, AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'enforce' };
+  for (const k of ['AUTOPILOT_SEAT_ROLE', 'FLEET_ADDRESS', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES']) delete env[k];
+  fs.mkdirSync(path.join(home, 'astate'), { recursive: true });
+  const stub = path.join(home, 'fleet');
+  fs.writeFileSync(stub, "#!/bin/sh\necho '{\"status\":\"in_progress\"}'\n", { mode: 0o755 });
+  env.FLEET_BIN = stub;
+  const toolInput = { subagent_type: 'general-purpose', model: 'sonnet',
+    prompt: `Engine: sonnet\nRole: implementer\nLane: autopilot\nFleet-Task: ${TASK}\nedit a file` };
+  const r = spawnSync('node', [GUARD], { input: JSON.stringify({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: home, tool_input: toolInput }), env, encoding: 'utf8' });
+  return `${r.stdout}${r.stderr}`;
+}
+const row = (pool, used_pct, status = 'ok', cls = 'claude') => ({ pool, class: cls, used_pct, status });
+
+test('every Claude pool at the ceiling: overloaded message', () => {
+  assert.match(runWith([row('a', 90, 'WARN_ahead'), row('b', 88, 'WARN_ahead')]), /Claude pool is overloaded/);
+});
+test('one Claude pool with headroom: not overloaded (negative control for the old any-row rule)', () => {
+  assert.doesNotMatch(runWith([row('singularaion', 86, 'WARN_ahead'), row('Stranity', 67)]), /Claude pool is overloaded/);
+});
+test('pseudo rows without a reading (ALERT_CAPACITY_STALE) never overload', () => {
+  assert.doesNotMatch(runWith([row('Stranity', 67), row('capacity headroom', null, 'ALERT_CAPACITY_STALE')]), /Claude pool is overloaded/);
+  assert.doesNotMatch(runWith([row('capacity headroom', null, 'ALERT_CAPACITY_STALE')]), /Claude pool is overloaded/);
+});
+
+// BL-0534: a brief without a Lane: header takes the session's own lane (cwd ~/projects/<repo>[-dev] or AUTOPILOT_LANE)
+// instead of "(unregistered)" = private.
+function runLane(cwdName, extraEnv = {}, withLaneHeader = false) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-ln-'));
+  const cwd = path.join(home, 'projects', cwdName); fs.mkdirSync(cwd, { recursive: true });
+  const pace = path.join(home, 'pace.json');
+  fs.writeFileSync(pace, JSON.stringify({ schema: 'pace.v1', generated_at: new Date().toISOString(), hetero_reserve: { pct: 50 },
+    burn_more: { targets_in_order: ['codex'] }, rows: [{ pool: 'a', class: 'claude', used_pct: 95, status: 'WARN_ahead' }] }));
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 'state'), XDG_RUNTIME_DIR: path.join(home, 'run'),
+    AUTOPILOT_STATE_DIR: path.join(home, 'astate'), AUTOPILOT_HOOK_LOG: path.join(home, 'hook-log.jsonl'),
+    AUTOPILOT_PACE_FILE: pace, AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'enforce', ...extraEnv };
+  for (const k of ['AUTOPILOT_SEAT_ROLE', 'FLEET_ADDRESS', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_SESSION_ID', 'AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES']) if (!(k in extraEnv)) delete env[k];
+  if (!('AUTOPILOT_LANE' in extraEnv)) delete env.AUTOPILOT_LANE;
+  fs.mkdirSync(path.join(home, 'astate'), { recursive: true });
+  const stub = path.join(home, 'fleet');
+  fs.writeFileSync(stub, "#!/bin/sh\necho '{\"status\":\"in_progress\"}'\n", { mode: 0o755 });
+  env.FLEET_BIN = stub;
+  const prompt = `Engine: sonnet\nRole: implementer\n${withLaneHeader ? 'Lane: autopilot\n' : ''}Fleet-Task: ${TASK}\nedit a file`;
+  const r = spawnSync('node', [GUARD], { cwd, input: JSON.stringify({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd, tool_input: { subagent_type: 'general-purpose', model: 'sonnet', prompt } }), env, encoding: 'utf8' });
+  return `${r.stdout}${r.stderr}`;
+}
+test('no Lane: header in an autopilot checkout is an internal lane, not private', () => {
+  const out = runLane('autopilot-dev');
+  assert.match(out, /Claude pool is overloaded/);
+  assert.doesNotMatch(out, /private lane/);
+  assert.doesNotMatch(runLane('autopilot'), /private lane/);
+  assert.doesNotMatch(runLane('elsewhere', { AUTOPILOT_LANE: 'autopilot' }), /private lane/);
+});
+test('negative control: an unregistered repo directory and the 308 lane stay Claude-only', () => {
+  assert.match(runLane('some-unregistered-repo'), /private lane \(some-unregistered-repo\)/);
+  assert.match(runLane('308'), /private lane \(308\)/);
+});

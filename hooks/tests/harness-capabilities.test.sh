@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
 
-OUT="$(AUTOPILOT_HARNESS_NOW=2026-08-04T03:00:00.000Z node "$REPO_ROOT/bin/autopilot.js" harness report --stale-after 14d)"
+OUT="$(AUTOPILOT_HARNESS_NOW=2026-10-16T15:00:00.000Z node "$REPO_ROOT/bin/autopilot.js" harness report --stale-after 14d)"
 EXIT=$?
 assert_eq "0" "$EXIT" "harness report exits 0"
 
@@ -22,29 +22,29 @@ const copilot = report.records.find((record) => record.id === 'copilot-cli');
 console.log(`copilot_reasons_unique=${new Set(copilot.readiness_reasons).size === copilot.readiness_reasons.length}`);
 NODE
 )"
-assert_contains "$PARSED" "total=7" "harness report loads default records"
-assert_contains "$PARSED" "stale=4" "harness report marks old records stale" # expectations track src/harness/capabilities/*.json — update when records refresh
+assert_contains "$PARSED" "total=8" "harness report loads default records"
+assert_contains "$PARSED" "stale=8" "harness report marks old records stale" # expectations track src/harness/capabilities/*.json — update when records refresh
 assert_contains "$PARSED" "verified=4" "harness report counts verified records"
 assert_contains "$PARSED" "warning=2" "harness report counts warning records"
-assert_contains "$PARSED" "unverified=1" "harness report counts unverified records"
+assert_contains "$PARSED" "unverified=2" "harness report counts unverified records"
 assert_contains "$PARSED" "unavailable=0" "harness report counts unavailable records"
-assert_contains "$PARSED" "not_ready=7" "harness report counts records below default H3 readiness"
-assert_contains "$PARSED" "attention=7" "harness report counts stale or not-ready records"
+assert_contains "$PARSED" "not_ready=8" "harness report counts records below default H3 readiness"
+assert_contains "$PARSED" "attention=8" "harness report counts stale or not-ready records"
 assert_contains "$PARSED" "has_codex=true" "harness report includes codex record"
 assert_contains "$PARSED" "codex_level=H2" "harness report preserves harness level"
 assert_contains "$PARSED" "required_level=H3" "harness report defaults readiness to H3"
 assert_contains "$PARSED" "copilot_reasons_unique=true" "harness report emits unique readiness reasons"
 
-OUT="$(AUTOPILOT_HARNESS_NOW=2026-08-04T03:00:00.000Z node "$REPO_ROOT/bin/autopilot.js" harness report --stale-after 14d --format warning)"
+OUT="$(AUTOPILOT_HARNESS_NOW=2026-10-16T15:00:00.000Z node "$REPO_ROOT/bin/autopilot.js" harness report --stale-after 14d --format warning)"
 EXIT=$?
 assert_eq "0" "$EXIT" "harness warning report exits 0"
-assert_contains "$OUT" "AUTOPILOT_HARNESS_ATTENTION count=7" "warning report includes stale or H3-unready records"
+assert_contains "$OUT" "AUTOPILOT_HARNESS_ATTENTION count=8" "warning report includes stale or H3-unready records"
 assert_contains "$OUT" "required_level=H3" "warning report names required level"
 assert_contains "$OUT" "codex:" "warning report includes fresh H2 codex for H3 readiness"
 assert_contains "$OUT" "level_below_H3" "warning report explains H3 readiness gap"
 assert_contains "$OUT" "claude-code:" "warning report includes unavailable claude"
 assert_contains "$OUT" "copilot-cli:" "warning report includes unverified copilot"
-assert_contains "$OUT" "... 2 more" "warning report truncates long attention list"
+assert_contains "$OUT" "... 3 more" "warning report truncates long attention list"
 
 CUSTOM_DIR="$TEST_TMP/capabilities-ok"
 mkdir -p "$CUSTOM_DIR"
@@ -438,7 +438,7 @@ cat > "$SECRET_DIR/secret.json" <<'JSON'
   "expires_at": "2026-08-01",
   "evidence": {
     "source": "test",
-    "command": "probe --token sk-123456789012345678901234",
+    "command": "probe --token <redacted-secret>",
     "result": "secret 1.0"
   },
   "capabilities": {
@@ -451,7 +451,7 @@ OUT="$(node "$REPO_ROOT/bin/autopilot.js" harness report --capabilities-dir "$SE
 EXIT=$?
 assert_eq "1" "$EXIT" "harness report fails secret-shaped evidence"
 assert_contains "$OUT" "contains secret-shaped value" "secret-shaped evidence fails closed"
-assert_not_contains "$OUT" "sk-123456789012345678901234" "secret-shaped evidence is redacted from errors"
+assert_not_contains "$OUT" "<redacted-secret>" "secret-shaped evidence is redacted from errors"
 
 EXTRA_SECRET_DIR="$TEST_TMP/capabilities-extra-secret"
 mkdir -p "$EXTRA_SECRET_DIR"
@@ -474,14 +474,14 @@ cat > "$EXTRA_SECRET_DIR/extra-secret.json" <<'JSON'
     "read_only_dispatch": "verified",
     "mutation_dispatch": "verified"
   },
-  "debug_token": "sk-123456789012345678901234"
+  "debug_token": "<redacted-secret>"
 }
 JSON
 OUT="$(node "$REPO_ROOT/bin/autopilot.js" harness report --capabilities-dir "$EXTRA_SECRET_DIR" 2>&1)"
 EXIT=$?
 assert_eq "1" "$EXIT" "harness report fails secret-shaped extra fields"
 assert_contains "$OUT" "record contains secret-shaped value" "full record secret scan fails closed"
-assert_not_contains "$OUT" "sk-123456789012345678901234" "secret-shaped extra field is redacted from errors"
+assert_not_contains "$OUT" "<redacted-secret>" "secret-shaped extra field is redacted from errors"
 
 EXTRA_FIELD_DIR="$TEST_TMP/capabilities-extra-field"
 mkdir -p "$EXTRA_FIELD_DIR"
@@ -596,6 +596,41 @@ OUT="$(node "$CLAIMS_SCRIPT" generate --input "$CLAIMS_INPUT" --output "$CLAIMS_
 EXIT=$?
 assert_exit_code "$EXIT" 0 "capability claim generator accepts dual-evidence input"
 
+# BL-0048: claim identity names WHAT is claimed (capability + target tuple + assertion), never WHEN it was
+# observed. A pure observation refresh (timestamps, ttl, probe digests, build) must keep every claim_id.
+CLAIMS_REFRESH_INPUT="$TEST_TMP/platform-capability-probe-input-refreshed.json"
+CLAIMS_REFRESH_RECEIPT="$TEST_TMP/platform-capabilities-refreshed.json"
+CLAIMS_CHANGED_INPUT="$TEST_TMP/platform-capability-probe-input-changed.json"
+CLAIMS_CHANGED_RECEIPT="$TEST_TMP/platform-capabilities-changed.json"
+node - "$CLAIMS_INPUT" "$CLAIMS_REFRESH_INPUT" "$CLAIMS_CHANGED_INPUT" <<'NODE'
+const fs = require('fs');
+const [src, refreshed, changed] = process.argv.slice(2);
+const base = JSON.parse(fs.readFileSync(src, 'utf8'));
+const later = new Date(Date.now() + 60000).toISOString();
+const refresh = JSON.parse(JSON.stringify(base));
+for (const claim of refresh.claims) {
+  claim.live_evidence.observed_at = later;
+  claim.live_evidence.ttl_seconds = 7200;
+  claim.live_evidence.probe_output_sha256 = 'e'.repeat(64);
+  claim.official_contract.retrieved_at = later;
+  claim.official_contract.document_sha256 = 'd'.repeat(64);
+}
+fs.writeFileSync(refreshed, JSON.stringify(refresh));
+const alt = JSON.parse(JSON.stringify(base));
+alt.claims[0].official_contract.assertion = 'a DIFFERENT claim is being made';
+alt.claims[0].live_evidence.result = alt.claims[0].official_contract.assertion;
+fs.writeFileSync(changed, JSON.stringify(alt));
+NODE
+node "$CLAIMS_SCRIPT" generate --input "$CLAIMS_REFRESH_INPUT" --output "$CLAIMS_REFRESH_RECEIPT" >/dev/null 2>&1
+assert_exit_code "$?" 0 "claim generator accepts a refreshed observation of the same claims"
+node "$CLAIMS_SCRIPT" generate --input "$CLAIMS_CHANGED_INPUT" --output "$CLAIMS_CHANGED_RECEIPT" >/dev/null 2>&1
+assert_exit_code "$?" 0 "claim generator accepts an input whose assertion changed"
+IDS_ORIG="$(node -e 'const r=require(process.argv[1]);console.log(JSON.stringify(r.claims.map(c=>[c.capability_id,c.claim_id]).sort()))' "$CLAIMS_RECEIPT")"
+IDS_REFRESH="$(node -e 'const r=require(process.argv[1]);console.log(JSON.stringify(r.claims.map(c=>[c.capability_id,c.claim_id]).sort()))' "$CLAIMS_REFRESH_RECEIPT")"
+IDS_CHANGED="$(node -e 'const r=require(process.argv[1]);console.log(JSON.stringify(r.claims.map(c=>[c.capability_id,c.claim_id]).sort()))' "$CLAIMS_CHANGED_RECEIPT")"
+assert_eq "$IDS_ORIG" "$IDS_REFRESH" "claim IDs survive a pure observation refresh (BL-0048)"
+assert_neq "$IDS_ORIG" "$IDS_CHANGED" "claim IDs change when the claimed assertion changes (negative control)"
+
 GENERATE_REPROBE_CASE=0
 for GENERATE_REPROBE_ARGS in \
   "--reprobe-binary $NODE_REALPATH" \
@@ -637,8 +672,18 @@ chmod +x "$SELECTED_WRONG_VERSION_BIN"
 OUT="$(node "$CLAIMS_SCRIPT" validate-consumer --receipt "$CLAIMS_RECEIPT" --consumer D2 \
   --reprobe --reprobe-binary "$SELECTED_WRONG_VERSION_BIN" 2>&1)"
 EXIT=$?
-assert_exit_code "$EXIT" 1 "selected binary version drift fails closed"
+# Policy change (v2.34.20, owner decision 2026-08-18): version drift WARNS, it does not block —
+# these CLIs self-update, so a vendor's auto-updater could otherwise kill every dispatch. The
+# drift must still be detected and surfaced, which is what the two assertions below require.
+# Rewritten, not deleted: a binary that is genuinely absent still fails closed (asserted next).
+assert_exit_code "$EXIT" 0 "selected binary version drift warns instead of failing closed"
 assert_contains "$OUT" "current_version_drift:0.0.1" "selected binary drift reports its observed version"
+
+ABSENT_OUT="$(node "$CLAIMS_SCRIPT" validate-consumer --receipt "$CLAIMS_RECEIPT" --consumer D2 \
+  --reprobe --reprobe-binary "$TEST_TMP/definitely-not-installed" 2>&1)"
+ABSENT_EXIT=$?
+assert_exit_code "$ABSENT_EXIT" 1 "a genuinely absent binary still fails closed"
+assert_contains "$ABSENT_OUT" "version_probe_error" "absent binary reports the fail-closed reason"
 
 OUT="$(node "$CLAIMS_SCRIPT" validate-consumer --receipt "$CLAIMS_RECEIPT" --consumer D2 \
   --reprobe-binary "$SELECTED_VERSION_BIN" 2>&1)"
@@ -773,7 +818,24 @@ assert_input_rejected() {
 
 assert_input_rejected missing-official "missing field: official_contract"
 assert_input_rejected missing-live "missing field: live_evidence"
-assert_input_rejected stale "required claim"
+# Policy change (v2.34.20, owner decision 2026-08-18): wall-clock age of a RECORDED
+# observation is advisory, so generation must SUCCEED and say so loudly. It was fatal, and
+# that made the rail unusable by construction — probe-harness-capabilities.sh replays a
+# hardcoded observed_at for the four D3 claims, so no re-probe could ever clear it.
+# The neighbouring version-mismatch and contradiction cases below still fail closed, which
+# is what keeps this from being a blanket weakening.
+assert_input_warned() {
+  local action="$1"
+  local expected="$2"
+  local input="$TEST_TMP/input-$action.json"
+  node "$CLAIMS_INPUT_MUTATOR" "$CLAIMS_INPUT" "$input" "$action" ""
+  OUT="$(node "$CLAIMS_SCRIPT" generate --input "$input" --output "$TEST_TMP/output-$action.json" 2>&1)"
+  EXIT=$?
+  assert_exit_code "$EXIT" 0 "claim generation accepts $action evidence"
+  assert_contains "$OUT" "$expected" "$action evidence is still surfaced as an advisory"
+}
+
+assert_input_warned stale "recorded evidence expired"
 assert_input_rejected version-mismatch "required claim"
 assert_input_rejected contradiction "required claim"
 assert_input_rejected agy-tier-effort-mismatch "mismatched agy model-tier/effort metadata"
@@ -790,7 +852,9 @@ printf '#!/usr/bin/env bash\nprintf "fake 1.2.4\\n"\n' > "$FAKE_VERSION_BIN"
 chmod +x "$FAKE_VERSION_BIN"
 OUT="$(node "$CLAIMS_SCRIPT" validate-consumer --receipt "$FAKE_RECEIPT" --consumer D2 --reprobe 2>&1)"
 EXIT=$?
-assert_exit_code "$EXIT" 1 "current binary version drift rejects a previously valid claim"
+# Same policy change: drift warns, it does not reject. The observed replacement version must
+# still appear, so a silent swap remains impossible.
+assert_exit_code "$EXIT" 0 "current binary version drift warns on a previously valid claim"
 assert_contains "$OUT" "current_version_drift:1.2.4" "current version drift reports observed replacement version"
 
 finalize_test

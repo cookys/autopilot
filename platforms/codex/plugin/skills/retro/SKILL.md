@@ -1,12 +1,9 @@
 ---
 name: retro
 description: >
-  Engineering retrospective from git history — velocity, test ratio, focus score, commit patterns.
-  Use when: "/retro", "retro on last N days", "how productive was this sprint", "analyze my commit
-  history", "work patterns", "session analysis", "回顧", "分析工作模式", "這週做了什麼". Note:
-  "session analysis" here means commit-window productivity (git history), not conversation-session
-  distillation (→ distill). Not for: viewing specific commit diffs, comparison audits, debugging
-  test coverage drops, or turning conversation history into skills (→ distill).
+  Git-history engineering retrospective: velocity, test ratio, focus score, commit windows.
+  Use when: "/retro", "analyze my commit history", "回顧".
+  Not for: single diffs, audits, coverage debug, conversation distillation (→ distill).
 ---
 
 # retro — Engineering Retrospective
@@ -27,7 +24,7 @@ Run all six collection commands simultaneously using parallel Bash calls. Set `D
 
 Run the six collection commands — **1a** commits+stats, **1b** per-commit file breakdown, **1c** timestamps for session detection, **1d** file hotspots, **1e** project-completion delta, **1f** review-loop lens (`scripts/retro-review-loop.js --days DAYS --json` — the hetero-dispatch/review/debate effort git history can't see) — from [references/data-collection.md](references/data-collection.md), substituting `DAYS`.
 
-**1g** Escalation-ledger scan (quality-floor L4): for each project dir in `docs/projects/` and `docs/projects/_archive/` with a `tree/events.jsonl` touched in the retro window, run `node scripts/tree.js escalations <proj>` and aggregate `escalation_opened` events by `stage`/`why_not_mechanical`; report counts + recurring themes. Recurring (≥2 similar) entries are DEMOTION CANDIDATES — hand them to `skills/distill`'s demotion-drafting step.
+**1g** The task-tree escalation scan is dormant. Do not run `node scripts/tree.js escalations`. See docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md.
 
 ## Step 2: Compute Metrics
 
@@ -82,7 +79,7 @@ If a previous retro JSON exists, read it for delta comparison.
 
 ## Step 4: Output Report
 
-Format the report (~1500 words) using the exact section structure in [references/report-templates.md](references/report-templates.md): Tweetable Summary, Metrics Dashboard, Hourly Distribution, Session Analysis, Commit Type Breakdown, Hotspot Analysis, **Transcript Coverage** (from 1f — always render), **Review-Loop Lens** (from 1f; preserve known/unknown and deterministic/heuristic labels), **Escalations** (counts + recurring themes from 1g), Ship of the Week, Observations (3), Habits for Next Week (3).
+Format the report (~1500 words) using the exact section structure in [references/report-templates.md](references/report-templates.md): Tweetable Summary, Metrics Dashboard, Hourly Distribution, Session Analysis, Commit Type Breakdown, Hotspot Analysis, **Transcript Coverage** (from 1f — always render), **Review-Loop Lens** (from 1f; preserve known/unknown and deterministic/heuristic labels), **Escalations** (task-tree scan dormant, ADR-0002; no `tree.js` run), Ship of the Week, Observations (3), Habits for Next Week (3).
 
 ## Step 5: Persist Snapshot
 

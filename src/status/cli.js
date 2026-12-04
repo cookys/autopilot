@@ -11,6 +11,7 @@
 //   autopilot status runs  [--json]
 //   autopilot status roster [--json]
 //   autopilot status readiness [--json] [--probe]
+//   autopilot status events [--since <cursor|ISO|0|->] [--limit N] [--kinds k,..] [--project <key>] [--review-ledger <dir>]... [--json]
 //
 // HONESTY CONTRACT: subscription CLIs (codex/grok/agy) expose no "remaining %"
 // programmatically — what we CAN show is the recorded per-pool status, its
@@ -27,6 +28,9 @@ const {
   collectProviderReadiness,
 } = require('../readiness/status');
 const { collectTaskStatus } = require('./task-runtime');
+// runs-fields is required lazily (inside the runs paths): hooks/tests/status-finish-followup
+// copies cli.js alone into a hermetic repo and only exercises `status task`.
+const DEFAULT_ENRICH_CAP = 8;
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -149,37 +153,48 @@ function quotaHuman(rows, stdout) {
 
 // --- runs ---------------------------------------------------------------------
 
-function collectRuns() {
+function collectRuns({ enrichCap = DEFAULT_ENRICH_CAP, env = process.env, project = null } = {}) {
   const dispatch = path.join(ROOT, 'scripts', 'dispatch-status.js');
-  const list = parseJsonSafe(sh('node', [dispatch, '--list']).stdout);
+  const listRun = sh('node', [dispatch, '--list']);
+  const list = parseJsonSafe(listRun.stdout);
   const runs = Array.isArray(list) ? list : (list && Array.isArray(list.runs) ? list.runs : []);
-  const out = [];
-  let enriched = 0;
-  for (const run of runs) {
-    const entry = { ...run };
-    const live = !(run.ended_at || run.final_status);
-    if (live && run.run_id && enriched < 8) { // cap enrichment: each is a liveness probe
-      enriched += 1;
-      const s = parseJsonSafe(sh('node', [dispatch, '--run', String(run.run_id)]).stdout);
-      if (s) {
-        entry.phase = s.phase;
-        entry.alive = s.alive;
-        entry.stall = s.stall;
-        entry.last_event_age_s = s.last_event_age_s;
-      }
-    }
-    out.push(entry);
+  // Each probe is a liveness check, so enrichment is capped per call with bounded
+  // rotation (src/status/runs-fields.js): the next call resumes where this one stopped.
+  const ensured = require('../../scripts/lib/runtime-paths').ensureRunsDir(process.env);
+  const dir = ensured.path;
+  if (!ensured.ok) {
+    // A refused directory is never read (not even by the manifest enrichment): the reason is the answer.
+    const rows = [];
+    rows.runs_dir_error = `runs directory unusable: ${ensured.reason}`;
+    if (collectRuns.warned !== rows.runs_dir_error) { collectRuns.warned = rows.runs_dir_error; process.stderr.write(`status runs: ${rows.runs_dir_error}\n`); }
+    return rows;
   }
-  return out;
+  const { buildRunRows } = require('./runs-fields');
+  const rows = buildRunRows({
+    list: runs,
+    enrichCap,
+    dir,
+    env,
+    project,
+    probeRun: (runId) => parseJsonSafe(sh('node', [dispatch, '--run', runId, '--stall-secs', '180']).stdout),
+  });
+  // An unusable runs directory is not "no dispatches": carry the reason with the (empty) rows and say it once.
+  const dirError = ensured.ok ? (listRun.status === 4 ? (listRun.stderr.trim().split('\n').pop() || 'dispatch-status exit 4') : null) : `runs directory unusable: ${ensured.reason}`;
+  if (dirError) {
+    rows.runs_dir_error = dirError;
+    if (collectRuns.warned !== dirError) { collectRuns.warned = dirError; process.stderr.write(`status runs: ${dirError}\n`); }
+  }
+  return rows;
 }
 
 function runsHuman(runs, stdout) {
   const live = runs.filter((r) => !(r.ended_at || r.final_status));
   const done = runs.length - live.length;
   stdout.write(`RUNS (${live.length} live, ${done} finished manifests)\n`);
+  if (runs.runs_dir_error) stdout.write(`  ${runs.runs_dir_error}\n`);
   for (const r of live) {
     const stall = r.stall ? ' STALL(report-only — cross-check before reacting)' : '';
-    stdout.write(`  LIVE ${r.run_id} role=${r.role || '?'} ${r.runner || '?'}/${r.model || '?'} phase=${r.phase || '?'} alive=${r.alive}${stall}\n`);
+    stdout.write(`  LIVE ${r.run_id} role=${r.role || '?'} ${r.runner || '?'}/${r.model || '?'} phase=${r.phase || '?'} alive=${r.probe_age_s === null && r.alive === null ? undefined : r.alive}${stall}\n`);
   }
   if (live.length === 0) stdout.write('  (none live)\n');
 }
@@ -310,7 +325,7 @@ function rosterHuman(ro, stdout) {
 
 // --- readiness ----------------------------------------------------------------
 
-function readinessHuman(receipt, stdout) {
+function readinessHuman(receipt, stdout, brainSeat) {
   stdout.write(`READINESS (${receipt.overall_status})\n`);
   for (const seat of receipt.seats) {
     const selected = seat.selected
@@ -323,7 +338,35 @@ function readinessHuman(receipt, stdout) {
         .join(', ');
     stdout.write(`  ${seat.seat_id}: ${seat.status}${selected} (${axes})\n`);
   }
+  if (brainSeat) {
+    stdout.write(`  brain-seat: ${brainSeat.status} (strikes ${brainSeat.strikes_since_pass}/${brainSeat.strike_threshold})\n`);
+  } else {
+    stdout.write('  brain-seat: not configured (pin brain_seat_identity_file in .claude/review-loop-config.md)\n');
+  }
   stdout.write(`  receipt: ${receipt.receipt_digest} expires ${receipt.expires_at}\n`);
+}
+
+// Brain-seat standing (plan 2026-08-17-brain-seat-exam-suite P4): diagnostic only,
+// derived from the SAME pinned incumbent identity the P7 rail consumes; never
+// fails readiness when unconfigured or unreadable.
+function collectBrainSeatStanding(cwd) {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const config = fs.readFileSync(
+      path.join(cwd, '.claude', 'review-loop-config.md'), 'utf8',
+    );
+    const match = config.match(/^-\s*brain_seat_identity_file:\s*(.+)\s*$/mu);
+    if (!match) return null;
+    const identityPath = path.resolve(cwd, match[1].trim());
+    const identity = JSON.parse(fs.readFileSync(identityPath, 'utf8'));
+    const {
+      brainSeatStatus, resolveStoreConfig,
+    } = require('../../scripts/engine-capability-state');
+    return brainSeatStatus(resolveStoreConfig({}), identity, null);
+  } catch {
+    return null;
+  }
 }
 
 // --- task ---------------------------------------------------------------------
@@ -385,6 +428,10 @@ function runStatusCli(argv, {
 } = {}) {
   const args = argv.slice();
   const sub = args[0] && !args[0].startsWith('--') ? args.shift() : 'overview';
+  if (sub === 'events') {
+    // lazy: the events modules are not loaded by any other subcommand (see the header note on status-finish-followup)
+    return require('./events/cli').runEventsCli(args, { stdout, stderr, cwd, env });
+  }
   const json = args.includes('--json');
   const tree = args.includes('--tree');
   const probe = args.includes('--probe');
@@ -394,11 +441,78 @@ function runStatusCli(argv, {
     rootRunId = args[rootRunIndex + 1] || null;
     args.splice(rootRunIndex, 2);
   }
+  const takeValue = (flag) => {
+    const i = args.indexOf(flag);
+    if (i === -1) return { present: false, value: null };
+    const value = args[i + 1];
+    args.splice(i, value === undefined ? 1 : 2);
+    return { present: true, value: value === undefined ? null : value };
+  };
+  const selectors = {
+    project: takeValue('--project'), root: takeValue('--root'),
+    since: takeValue('--since'), enrichCap: takeValue('--enrich-cap'),
+    interval: takeValue('--interval'), idleExit: takeValue('--idle-exit'),
+  };
+  // --render [<out-root>]: the value is optional (a following non-flag token is the out-root).
+  let render = null;
+  const renderIndex = args.indexOf('--render');
+  if (renderIndex !== -1) {
+    const next = args[renderIndex + 1];
+    const hasValue = next !== undefined && !next.startsWith('--');
+    render = hasValue ? next : true;
+    args.splice(renderIndex, hasValue ? 2 : 1);
+  }
+  // --no-render: the explicit way to watch without job pages. A bare --watch renders, exactly as the autostart hook's argv does
+  // (watchLaunchArgv): a watcher without pages holds the project lock yet shows no owner card (BL cardvis).
+  const noRenderIndex = args.indexOf('--no-render');
+  const noRender = noRenderIndex !== -1;
+  if (noRender) args.splice(noRenderIndex, 1);
+  const watch = sub === 'runs' && args.includes('--watch');
+  if (noRender && render !== null) {
+    stderr.write('--no-render and --render exclude each other\n');
+    return 2;
+  }
+  if (watch && render === null && !noRender) render = true;
+  const stop = sub === 'runs' && args.includes('--stop');
   for (const a of args) {
-    if (a !== '--json' && a !== '--probe' && !(a === '--tree' && sub === 'runs')) {
+    if (a !== '--json' && a !== '--probe' && !(a === '--tree' && sub === 'runs')
+      && !((a === '--watch' || a === '--stop') && sub === 'runs')) {
       stderr.write(`unknown status argument: ${a}\n`);
       return 2;
     }
+  }
+
+  if ((render !== null || noRender) && !watch) {
+    stderr.write('--render / --no-render is only valid with status runs --watch\n');
+    return 2;
+  }
+  for (const [name, sel] of Object.entries(selectors)) {
+    if (!sel.present) continue;
+    const flag = name === 'enrichCap' ? '--enrich-cap' : (name === 'idleExit' ? '--idle-exit' : `--${name}`);
+    if ((name === 'interval' || name === 'idleExit') && !watch) {
+      stderr.write(`${flag} is only valid with status runs --watch\n`);
+      return 2;
+    }
+    if (sub !== 'runs') {
+      stderr.write(`${flag} is only valid for status runs\n`);
+      return 2;
+    }
+    if (sel.value === null || sel.value === '') {
+      stderr.write(`${flag} requires a value\n`);
+      return 2;
+    }
+  }
+  let enrichCap = DEFAULT_ENRICH_CAP;
+  if (selectors.enrichCap.present) {
+    if (!/^[1-9][0-9]*$/.test(selectors.enrichCap.value)) {
+      stderr.write('--enrich-cap must be a positive integer\n');
+      return 2;
+    }
+    enrichCap = Number(selectors.enrichCap.value);
+  }
+  if (selectors.since.present && !Number.isFinite(Date.parse(selectors.since.value))) {
+    stderr.write('--since must be an ISO timestamp\n');
+    return 2;
   }
 
   if (sub === 'task') {
@@ -413,25 +527,6 @@ function runStatusCli(argv, {
       stderr.write(`task status: ${error.code || 'unavailable'}: ${error.message}\n`);
       return 1;
     }
-    // Shadow observation: the Owner Kernel forms its own verdict on the same evidence and
-    // records whether it agreed. It changes nothing here — `receipt` is already final and
-    // is written below untouched. Fail-open by construction: a component that only watches
-    // must never be able to break what it watches, so every error is swallowed.
-    try {
-      // eslint-disable-next-line global-require
-      const { observeShadowTerminal } = require('./shadow-terminal-observer');
-      // eslint-disable-next-line global-require
-      const { appendObservation } = require('../../scripts/divergence-monitor');
-      observeShadowTerminal(receipt, {
-        record: (observation) => appendObservation({
-          entryPath: observation.entry_path,
-          shadow: observation.shadow_decision,
-          legacy: observation.legacy_decision,
-          reason: observation.reason,
-          runId: rootRunId,
-        }),
-      });
-    } catch (_error) { /* shadow never affects the authoritative answer */ }
     if (json) stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
     else taskHuman(receipt, stdout);
     return 0;
@@ -447,10 +542,55 @@ function runStatusCli(argv, {
     else quotaHuman(rows, stdout);
     return 0;
   }
+  if (sub === 'runs' && (watch || stop)) {
+    if (watch && stop) {
+      stderr.write('--watch and --stop are mutually exclusive\n');
+      return 2;
+    }
+    let interval = 10;
+    if (selectors.interval.present) {
+      if (!/^[1-9][0-9]*$/.test(selectors.interval.value)) {
+        stderr.write('--interval must be a positive integer (seconds)\n');
+        return 2;
+      }
+      interval = Number(selectors.interval.value);
+    }
+    let idleExit;
+    if (selectors.idleExit.present) {
+      if (!/^[1-9][0-9]*$/.test(selectors.idleExit.value)) {
+        stderr.write('--idle-exit must be a positive integer (seconds)\n');
+        return 2;
+      }
+      idleExit = Number(selectors.idleExit.value);
+    }
+    const { runWatchCli } = require('./runs-watch');
+    return runWatchCli({
+      watch, stop, project: selectors.project.value, interval, idleExit, render,
+      enrichCap: selectors.enrichCap.present ? enrichCap : null,
+      binPath: path.join(ROOT, 'bin', 'autopilot.js'),
+      collect: ({ enrichCap: cap, project }) => collectRuns({ enrichCap: cap, env, project }),
+      cwd, env, stdout, stderr,
+    });
+  }
   if (sub === 'runs') {
-    const runs = collectRuns();
-    if (json) stdout.write(`${JSON.stringify(tree ? runsTree(runs) : runs, null, 2)}\n`);
-    else if (tree) runsTreeHuman(runsTree(runs), stdout);
+    const { applySelectors } = require('./runs-fields');
+    const collected = collectRuns({ enrichCap, env, project: selectors.project.value });
+    // An array expando: neither JSON.stringify nor a filtering selector keeps it, so it is read before both.
+    const runsDirError = collected.runs_dir_error;
+    const selected = applySelectors(collected, {
+      project: selectors.project.value,
+      root: selectors.root.value,
+      since: selectors.since.value,
+    });
+    const runs = Array.isArray(selected) ? selected : selected.runs;
+    if (runsDirError) runs.runs_dir_error = runsDirError;
+    if (json) {
+      const body = tree ? runsTree(runs) : selected;
+      let out = tree && !Array.isArray(selected) ? { ...selected, runs: body } : body;
+      // Only on a failure does the flat array become an object, so the reason can be carried.
+      if (runsDirError) out = { ...(Array.isArray(selected) ? {} : selected), runs: tree ? body : runs, runs_dir_error: runsDirError };
+      stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+    } else if (tree) runsTreeHuman(runsTree(runs), stdout);
     else runsHuman(runs, stdout);
     return 0;
   }
@@ -461,15 +601,43 @@ function runStatusCli(argv, {
     return 0;
   }
   if (sub === 'readiness') {
+    // Qualification is admitted only through a live in-process host provider.
+    // The status CLI derives the SAME strict-l5 bootstrap the engine builds at
+    // /l5 entry (same process, never serialized), so the diagnostic reports
+    // what an actual /l5 invocation would decide. If the bootstrap cannot be
+    // built (roster unresolvable), fall back to the provider-less view — the
+    // qualification axis then honestly reads unknown.
+    let bootstrap = null;
+    try {
+      const { createStrictL5ProviderBootstrap } = require('../readiness/provider-bootstrap');
+      // v2.36.8: derive under the host's actual level so an l4 roster (VA / QC optional)
+      // is diagnosed the way an l4 invocation would decide; unset or other → l5 default.
+      const envLevel = String(process.env.AUTOPILOT_LEVEL || '').toLowerCase();
+      const level = ['l4', 'l5', 'l6'].includes(envLevel) ? envLevel : undefined;
+      bootstrap = createStrictL5ProviderBootstrap({ cwd, ...(level ? { level } : {}) });
+    } catch (error) {
+      stderr.write(
+        `readiness: strict bootstrap unavailable (${error.code || error.message}) — qualification axis reads unknown; the engine path would refuse with the same reason\n`,
+      );
+      bootstrap = null;
+    }
     let receipt;
     try {
-      receipt = collectProviderReadiness({ cwd, probe });
+      receipt = collectProviderReadiness({
+        cwd,
+        probe,
+        ...(bootstrap ? {
+          qualificationProvider: bootstrap.qualificationProvider,
+          resolvedRoster: bootstrap.roster,
+        } : {}),
+      });
     } catch (error) {
       stderr.write(`readiness: ${error.code || 'unavailable'}\n`);
       return 1;
     }
-    if (json) stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
-    else readinessHuman(receipt, stdout);
+    const brainSeat = collectBrainSeatStanding(cwd);
+    if (json) stdout.write(`${JSON.stringify({ ...receipt, brain_seat: brainSeat }, null, 2)}\n`);
+    else readinessHuman(receipt, stdout, brainSeat);
     return 0;
   }
   if (sub === 'overview') {
@@ -484,8 +652,8 @@ function runStatusCli(argv, {
     rosterHuman(collectRoster(cwd), stdout);
     return 0;
   }
-  stderr.write(`unknown status subcommand: ${sub} (quota|runs|roster|readiness|task or no subcommand for overview)\n`);
+  stderr.write(`unknown status subcommand: ${sub} (quota|runs|roster|readiness|task|events or no subcommand for overview)\n`);
   return 2;
 }
 
-module.exports = { runStatusCli, taskHuman };
+module.exports = { runStatusCli, taskHuman, collectRuns };

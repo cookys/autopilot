@@ -3,142 +3,501 @@
   "description": "Current ownership map derived from the immutable P0 baseline for frontmatter routing prose and every non-heading semantic body line in the CEO/dev lifecycle. This deliberately over-approximates imperative rules. Exact duplicated text requires one declared canonical owner and categorized aliases.",
   "duplicate_rule_sets": [
     {
-      "id": "shared.dispatch-config",
+      "id": "dup.01-dev-l23",
       "category": "topology",
-      "owner": { "path": "skills/dev-flow/SKILL.md", "start_line": 23, "end_line": 23 },
+      "owner": {
+        "path": "skills/dev-flow/SKILL.md",
+        "start_line": 23,
+        "end_line": 23
+      },
       "aliases": [
-        { "path": "skills/ceo-agent/SKILL.md", "start_line": 15, "end_line": 15 }
-      ]
-    },
-    {
-      "id": "shared.completion-record",
-      "category": "guided",
-      "owner": { "path": "skills/dev-flow/SKILL.md", "start_line": 490, "end_line": 490 },
-      "aliases": [
-        { "path": "skills/ceo-agent/SKILL.md", "start_line": 331, "end_line": 331 }
-      ]
-    },
-    {
-      "id": "shared.s-scope-gate",
-      "category": "guided",
-      "owner": { "path": "skills/dev-flow/SKILL.md", "start_line": 220, "end_line": 233 },
-      "aliases": [
-        { "path": "skills/ceo-agent/SKILL.md", "start_line": 363, "end_line": 374 }
-      ]
-    },
-    {
-      "id": "shared.l-scope-expansion",
-      "category": "guided",
-      "owner": { "path": "skills/dev-flow/SKILL.md", "start_line": 204, "end_line": 206 },
-      "aliases": [
-        { "path": "skills/ceo-agent/SKILL.md", "start_line": 387, "end_line": 389 }
-      ]
-    },
-    {
-      "id": "dev.verification-contract-step",
-      "category": "guided",
-      "owner": { "path": "skills/dev-flow/SKILL.md", "start_line": 239, "end_line": 239 },
-      "aliases": [
-        { "path": "skills/dev-flow/SKILL.md", "start_line": 271, "end_line": 271 }
+        {
+          "path": "skills/ceo-agent/SKILL.md",
+          "start_line": 15,
+          "end_line": 15
+        }
       ]
     }
   ],
   "sources": [
     {
       "path": "skills/ceo-agent/SKILL.md",
-      "sha256": "064f77976de4f044ee3103b939cb698438c3600232db06acc4cd644d6a866af2",
+      "sha256": "df8b32c8527e1d1a702efeef16cb23b354223d2d72ad6c9b55ca906854671260",
       "segments": [
-        { "id": "ceo.discovery-routing", "category": "topology", "start_line": 4, "end_line": 7 },
-        { "id": "ceo.dispatch-config", "category": "topology", "start_line": 12, "end_line": 19 },
-        { "id": "ceo.owner-governance", "category": "core", "start_line": 20, "end_line": 42 },
-        { "id": "ceo.cognitive-scaffolding", "category": "guided", "start_line": 43, "end_line": 59 },
-        { "id": "ceo.completeness-and-errors", "category": "assurance", "start_line": 60, "end_line": 80 },
-        { "id": "ceo.skill-routing", "category": "topology", "start_line": 81, "end_line": 102 },
-        { "id": "ceo.strategic-review", "category": "assurance", "start_line": 103, "end_line": 138 },
-        { "id": "ceo.mode-handoff", "category": "core", "start_line": 139, "end_line": 144 },
-        { "id": "ceo.harness-and-levels", "category": "topology", "start_line": 145, "end_line": 195 },
-        { "id": "ceo.objective-and-acceptance", "category": "core", "start_line": 196, "end_line": 210 },
-        { "id": "ceo.involvement-question", "category": "guided", "start_line": 211, "end_line": 230 },
-        { "id": "ceo.scope-and-red-lines", "category": "core", "start_line": 231, "end_line": 282 },
-        { "id": "ceo.escalation-format", "category": "guided", "start_line": 283, "end_line": 294 },
-        { "id": "ceo.execution-scaffolding", "category": "guided", "start_line": 295, "end_line": 337 },
-        { "id": "ceo.autonomous-loop", "category": "autonomous", "start_line": 338, "end_line": 343 },
-        { "id": "ceo.parallel-topology", "category": "topology", "start_line": 344, "end_line": 347 },
-        { "id": "ceo.autonomous-finish", "category": "autonomous", "start_line": 348, "end_line": 353 },
-        { "id": "ceo.scope-detection", "category": "guided", "start_line": 354, "end_line": 389 },
-        { "id": "ceo.scope-escalation", "category": "core", "start_line": 390, "end_line": 398 },
-        { "id": "ceo.circuit-and-quality", "category": "assurance", "start_line": 399, "end_line": 415 },
-        { "id": "ceo.disclosure", "category": "core", "start_line": 416, "end_line": 424 },
-        { "id": "ceo.tree-topology", "category": "topology", "start_line": 425, "end_line": 470 },
-        { "id": "ceo.antipattern-header", "category": "guided", "start_line": 471, "end_line": 474 },
-        { "id": "ceo.antipattern-autonomy", "category": "autonomous", "start_line": 475, "end_line": 475 },
-        { "id": "ceo.antipattern-disclosure", "category": "core", "start_line": 476, "end_line": 476 },
-        { "id": "ceo.antipattern-evidence", "category": "assurance", "start_line": 477, "end_line": 478 },
-        { "id": "ceo.antipattern-scope", "category": "core", "start_line": 479, "end_line": 479 },
-        { "id": "ceo.antipattern-recovery", "category": "assurance", "start_line": 480, "end_line": 480 },
-        { "id": "ceo.antipattern-process", "category": "guided", "start_line": 481, "end_line": 486 },
-        { "id": "ceo.antipattern-scope-authority", "category": "core", "start_line": 487, "end_line": 487 },
-        { "id": "ceo.antipattern-quality", "category": "assurance", "start_line": 488, "end_line": 489 },
-        { "id": "ceo.antipattern-scope-mode", "category": "core", "start_line": 490, "end_line": 490 },
-        { "id": "ceo.antipattern-guidance", "category": "guided", "start_line": 491, "end_line": 499 },
-        { "id": "ceo.antipattern-tree", "category": "topology", "start_line": 500, "end_line": 505 },
-        { "id": "ceo.profile-projection-core", "category": "core", "start_line": 508, "end_line": 512 },
-        { "id": "ceo.profile-guided-slice", "category": "guided", "start_line": 513, "end_line": 514 },
-        { "id": "ceo.profile-autonomous-objective", "category": "autonomous", "start_line": 515, "end_line": 516 },
-        { "id": "ceo.profile-session-invariant", "category": "core", "start_line": 517, "end_line": 522 },
-        { "id": "ceo.profile-runtime-lane", "category": "topology", "start_line": 523, "end_line": 523 },
-        { "id": "ceo.profile-runtime-evidence", "category": "assurance", "start_line": 524, "end_line": 525 },
-        { "id": "ceo.profile-runtime-compatibility", "category": "topology", "start_line": 526, "end_line": 528 },
-        { "id": "ceo.mission-routing", "category": "topology", "start_line": 530, "end_line": 550 }
+        {
+          "id": "ceo.discovery-routing",
+          "category": "topology",
+          "start_line": 1,
+          "end_line": 11
+        },
+        {
+          "id": "ceo.dispatch-config",
+          "category": "topology",
+          "start_line": 12,
+          "end_line": 19
+        },
+        {
+          "id": "ceo.owner-governance",
+          "category": "core",
+          "start_line": 20,
+          "end_line": 42
+        },
+        {
+          "id": "ceo.cognitive-scaffolding",
+          "category": "guided",
+          "start_line": 43,
+          "end_line": 59
+        },
+        {
+          "id": "ceo.completeness-and-errors",
+          "category": "assurance",
+          "start_line": 60,
+          "end_line": 80
+        },
+        {
+          "id": "ceo.skill-routing",
+          "category": "topology",
+          "start_line": 81,
+          "end_line": 104
+        },
+        {
+          "id": "ceo.strategic-review",
+          "category": "assurance",
+          "start_line": 105,
+          "end_line": 140
+        },
+        {
+          "id": "ceo.mode-handoff",
+          "category": "core",
+          "start_line": 141,
+          "end_line": 146
+        },
+        {
+          "id": "ceo.harness-and-levels",
+          "category": "topology",
+          "start_line": 147,
+          "end_line": 201
+        },
+        {
+          "id": "ceo.objective-and-acceptance",
+          "category": "core",
+          "start_line": 202,
+          "end_line": 216
+        },
+        {
+          "id": "ceo.involvement-question",
+          "category": "guided",
+          "start_line": 217,
+          "end_line": 237
+        },
+        {
+          "id": "ceo.scope-and-red-lines",
+          "category": "core",
+          "start_line": 238,
+          "end_line": 280
+        },
+        {
+          "id": "ceo.escalation-format",
+          "category": "guided",
+          "start_line": 281,
+          "end_line": 292
+        },
+        {
+          "id": "ceo.execution-scaffolding",
+          "category": "guided",
+          "start_line": 293,
+          "end_line": 323
+        },
+        {
+          "id": "ceo.autonomous-loop",
+          "category": "autonomous",
+          "start_line": 324,
+          "end_line": 328
+        },
+        {
+          "id": "ceo.parallel-topology",
+          "category": "topology",
+          "start_line": 329,
+          "end_line": 333
+        },
+        {
+          "id": "ceo.autonomous-finish",
+          "category": "autonomous",
+          "start_line": 334,
+          "end_line": 339
+        },
+        {
+          "id": "ceo.scope-detection",
+          "category": "guided",
+          "start_line": 340,
+          "end_line": 358
+        },
+        {
+          "id": "ceo.scope-escalation",
+          "category": "core",
+          "start_line": 359,
+          "end_line": 367
+        },
+        {
+          "id": "ceo.circuit-and-quality",
+          "category": "assurance",
+          "start_line": 368,
+          "end_line": 384
+        },
+        {
+          "id": "ceo.disclosure",
+          "category": "core",
+          "start_line": 385,
+          "end_line": 393
+        },
+        {
+          "id": "ceo.tree-topology",
+          "category": "topology",
+          "start_line": 394,
+          "end_line": 397
+        },
+        {
+          "id": "ceo.antipattern-header",
+          "category": "guided",
+          "start_line": 398,
+          "end_line": 401
+        },
+        {
+          "id": "ceo.antipattern-autonomy",
+          "category": "autonomous",
+          "start_line": 402,
+          "end_line": 402
+        },
+        {
+          "id": "ceo.antipattern-disclosure",
+          "category": "core",
+          "start_line": 403,
+          "end_line": 403
+        },
+        {
+          "id": "ceo.antipattern-evidence",
+          "category": "assurance",
+          "start_line": 404,
+          "end_line": 405
+        },
+        {
+          "id": "ceo.antipattern-scope",
+          "category": "core",
+          "start_line": 406,
+          "end_line": 406
+        },
+        {
+          "id": "ceo.antipattern-recovery",
+          "category": "assurance",
+          "start_line": 407,
+          "end_line": 407
+        },
+        {
+          "id": "ceo.antipattern-process",
+          "category": "guided",
+          "start_line": 408,
+          "end_line": 412
+        },
+        {
+          "id": "ceo.antipattern-scope-authority",
+          "category": "core",
+          "start_line": 413,
+          "end_line": 413
+        },
+        {
+          "id": "ceo.antipattern-quality",
+          "category": "assurance",
+          "start_line": 414,
+          "end_line": 415
+        },
+        {
+          "id": "ceo.antipattern-scope-mode",
+          "category": "core",
+          "start_line": 416,
+          "end_line": 416
+        },
+        {
+          "id": "ceo.antipattern-guidance",
+          "category": "guided",
+          "start_line": 417,
+          "end_line": 426
+        },
+        {
+          "id": "ceo.antipattern-tree",
+          "category": "topology",
+          "start_line": 427,
+          "end_line": 428
+        },
+        {
+          "id": "ceo.profile-projection-core",
+          "category": "core",
+          "start_line": 431,
+          "end_line": 435
+        },
+        {
+          "id": "ceo.profile-guided-slice",
+          "category": "guided",
+          "start_line": 436,
+          "end_line": 437
+        },
+        {
+          "id": "ceo.profile-autonomous-objective",
+          "category": "autonomous",
+          "start_line": 438,
+          "end_line": 439
+        },
+        {
+          "id": "ceo.profile-session-invariant",
+          "category": "core",
+          "start_line": 440,
+          "end_line": 447
+        },
+        {
+          "id": "ceo.profile-runtime-lane",
+          "category": "topology",
+          "start_line": 448,
+          "end_line": 448
+        },
+        {
+          "id": "ceo.profile-runtime-evidence",
+          "category": "assurance",
+          "start_line": 449,
+          "end_line": 450
+        },
+        {
+          "id": "ceo.profile-runtime-compatibility",
+          "category": "topology",
+          "start_line": 451,
+          "end_line": 454
+        },
+        {
+          "id": "ceo.mission-routing",
+          "category": "topology",
+          "start_line": 455,
+          "end_line": 475
+        }
       ]
     },
     {
       "path": "skills/dev-flow/SKILL.md",
-      "sha256": "782d234c6f7b142f77249fdc1e38cb6c980b39beb4546232f92c9d8f3bd11cf5",
+      "sha256": "d169b2c47f32a2161d3cdabc527ffe0bfda6931814731278cd76ada05c55fb52",
       "segments": [
-        { "id": "dev.discovery-routing", "category": "topology", "start_line": 4, "end_line": 9 },
-        { "id": "dev.config-and-routing", "category": "topology", "start_line": 14, "end_line": 28 },
-        { "id": "dev.session-start", "category": "guided", "start_line": 29, "end_line": 110 },
-        { "id": "dev.session-routing", "category": "topology", "start_line": 111, "end_line": 130 },
-        { "id": "dev.session-quality", "category": "assurance", "start_line": 131, "end_line": 135 },
-        { "id": "dev.session-end-guidance", "category": "guided", "start_line": 136, "end_line": 143 },
-        { "id": "dev.sizing-routing", "category": "topology", "start_line": 144, "end_line": 164 },
-        { "id": "dev.verification-contract", "category": "assurance", "start_line": 165, "end_line": 184 },
-        { "id": "dev.scope-detection", "category": "guided", "start_line": 185, "end_line": 208 },
-        { "id": "dev.scope-escalation", "category": "core", "start_line": 209, "end_line": 214 },
-        { "id": "dev.small-workflow", "category": "guided", "start_line": 215, "end_line": 263 },
-        { "id": "dev.fix-workflow", "category": "guided", "start_line": 264, "end_line": 284 },
-        { "id": "dev.large-task-forcing", "category": "guided", "start_line": 285, "end_line": 332 },
-        { "id": "dev.intent-and-acceptance", "category": "core", "start_line": 333, "end_line": 353 },
-        { "id": "dev.intent-confirmation-guidance", "category": "guided", "start_line": 354, "end_line": 406 },
-        { "id": "dev.plan-and-setup", "category": "guided", "start_line": 407, "end_line": 415 },
-        { "id": "dev.phase-guidance", "category": "guided", "start_line": 416, "end_line": 446 },
-        { "id": "dev.phase-assurance", "category": "assurance", "start_line": 447, "end_line": 456 },
-        { "id": "dev.finish-guidance", "category": "guided", "start_line": 457, "end_line": 468 },
-        { "id": "dev.finish-autonomy", "category": "autonomous", "start_line": 469, "end_line": 470 },
-        { "id": "dev.staging-topology", "category": "topology", "start_line": 471, "end_line": 479 },
-        { "id": "dev.hotfix-scaffolding", "category": "guided", "start_line": 480, "end_line": 505 },
-        { "id": "dev.session-end", "category": "guided", "start_line": 506, "end_line": 573 },
-        { "id": "dev.context-health", "category": "guided", "start_line": 574, "end_line": 590 },
-        { "id": "dev.doc-sync-guidance", "category": "guided", "start_line": 591, "end_line": 596 },
-        { "id": "dev.skill-routing", "category": "topology", "start_line": 597, "end_line": 599 },
-        { "id": "dev.completeness-assurance", "category": "assurance", "start_line": 600, "end_line": 610 },
-        { "id": "dev.antipattern-sizing", "category": "topology", "start_line": 611, "end_line": 611 },
-        { "id": "dev.antipattern-autonomy", "category": "autonomous", "start_line": 612, "end_line": 612 },
-        { "id": "dev.antipattern-quality", "category": "assurance", "start_line": 613, "end_line": 613 },
-        { "id": "dev.antipattern-guidance", "category": "guided", "start_line": 614, "end_line": 617 },
-        { "id": "dev.antipattern-goal", "category": "core", "start_line": 618, "end_line": 618 },
-        { "id": "dev.antipattern-continuation", "category": "guided", "start_line": 619, "end_line": 619 },
-        { "id": "dev.antipattern-user-control", "category": "core", "start_line": 620, "end_line": 620 },
-        { "id": "dev.antipattern-process", "category": "guided", "start_line": 621, "end_line": 631 },
-        { "id": "dev.antipattern-scope", "category": "core", "start_line": 632, "end_line": 634 },
-        { "id": "dev.preimplementation-gate", "category": "guided", "start_line": 635, "end_line": 649 },
-        { "id": "dev.override-boundary", "category": "core", "start_line": 650, "end_line": 664 },
-        { "id": "dev.profile-guided-compatibility", "category": "guided", "start_line": 666, "end_line": 670 },
-        { "id": "dev.profile-session-invariant", "category": "core", "start_line": 671, "end_line": 671 },
-        { "id": "dev.profile-runtime-lane", "category": "topology", "start_line": 672, "end_line": 672 },
-        { "id": "dev.profile-runtime-evidence", "category": "assurance", "start_line": 673, "end_line": 673 },
-        { "id": "dev.mission-routing", "category": "topology", "start_line": 675, "end_line": 713 }
+        {
+          "id": "dev.frontmatter",
+          "category": "topology",
+          "start_line": 1,
+          "end_line": 11
+        },
+        {
+          "id": "dev.development-flow",
+          "category": "topology",
+          "start_line": 12,
+          "end_line": 13
+        },
+        {
+          "id": "dev.project-config",
+          "category": "topology",
+          "start_line": 14,
+          "end_line": 16
+        },
+        {
+          "id": "dev.model-routing",
+          "category": "topology",
+          "start_line": 17,
+          "end_line": 21
+        },
+        {
+          "id": "dev.dispatch-chains",
+          "category": "topology",
+          "start_line": 22,
+          "end_line": 28
+        },
+        {
+          "id": "dev.session-start",
+          "category": "guided",
+          "start_line": 29,
+          "end_line": 51
+        },
+        {
+          "id": "dev.sizing",
+          "category": "topology",
+          "start_line": 52,
+          "end_line": 77
+        },
+        {
+          "id": "dev.start-gates",
+          "category": "guided",
+          "start_line": 78,
+          "end_line": 96
+        },
+        {
+          "id": "dev.context-continuation",
+          "category": "guided",
+          "start_line": 97,
+          "end_line": 104
+        },
+        {
+          "id": "dev.stage-protocol",
+          "category": "core",
+          "start_line": 105,
+          "end_line": 122
+        },
+        {
+          "id": "dev.nodes",
+          "category": "core",
+          "start_line": 123,
+          "end_line": 124
+        },
+        {
+          "id": "dev.intent",
+          "category": "core",
+          "start_line": 125,
+          "end_line": 183
+        },
+        {
+          "id": "dev.scope-completeness-audit",
+          "category": "guided",
+          "start_line": 184,
+          "end_line": 227
+        },
+        {
+          "id": "dev.diagnose",
+          "category": "guided",
+          "start_line": 228,
+          "end_line": 232
+        },
+        {
+          "id": "dev.research",
+          "category": "guided",
+          "start_line": 233,
+          "end_line": 249
+        },
+        {
+          "id": "dev.proposal",
+          "category": "guided",
+          "start_line": 250,
+          "end_line": 256
+        },
+        {
+          "id": "dev.plan",
+          "category": "guided",
+          "start_line": 257,
+          "end_line": 275
+        },
+        {
+          "id": "dev.plan-review",
+          "category": "assurance",
+          "start_line": 276,
+          "end_line": 282
+        },
+        {
+          "id": "dev.implement",
+          "category": "guided",
+          "start_line": 283,
+          "end_line": 300
+        },
+        {
+          "id": "dev.verify",
+          "category": "assurance",
+          "start_line": 301,
+          "end_line": 346
+        },
+        {
+          "id": "dev.code-review",
+          "category": "assurance",
+          "start_line": 347,
+          "end_line": 356
+        },
+        {
+          "id": "dev.qc-gate",
+          "category": "assurance",
+          "start_line": 357,
+          "end_line": 368
+        },
+        {
+          "id": "dev.finish",
+          "category": "guided",
+          "start_line": 369,
+          "end_line": 378
+        },
+        {
+          "id": "dev.session-rules",
+          "category": "core",
+          "start_line": 379,
+          "end_line": 393
+        },
+        {
+          "id": "dev.background-wait-rule",
+          "category": "guided",
+          "start_line": 394,
+          "end_line": 408
+        },
+        {
+          "id": "dev.long-running-work",
+          "category": "guided",
+          "start_line": 409,
+          "end_line": 415
+        },
+        {
+          "id": "dev.urgent",
+          "category": "guided",
+          "start_line": 416,
+          "end_line": 422
+        },
+        {
+          "id": "dev.staging-gate",
+          "category": "topology",
+          "start_line": 423,
+          "end_line": 427
+        },
+        {
+          "id": "dev.session-end-rule",
+          "category": "guided",
+          "start_line": 428,
+          "end_line": 437
+        },
+        {
+          "id": "dev.skill-routing",
+          "category": "topology",
+          "start_line": 438,
+          "end_line": 440
+        },
+        {
+          "id": "dev.completeness-principle",
+          "category": "assurance",
+          "start_line": 441,
+          "end_line": 443
+        },
+        {
+          "id": "dev.anti-patterns",
+          "category": "guided",
+          "start_line": 444,
+          "end_line": 447
+        },
+        {
+          "id": "dev.user-override-protocol",
+          "category": "core",
+          "start_line": 448,
+          "end_line": 460
+        },
+        {
+          "id": "dev.capability-adaptive-compatibility",
+          "category": "guided",
+          "start_line": 461,
+          "end_line": 464
+        },
+        {
+          "id": "dev.mission-routing-override",
+          "category": "topology",
+          "start_line": 465,
+          "end_line": 492
+        },
+        {
+          "id": "dev.available-scripts",
+          "category": "topology",
+          "start_line": 493,
+          "end_line": 496
+        }
       ]
     }
   ]

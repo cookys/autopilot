@@ -3,8 +3,10 @@
 # Covers: exact prompt forwarding, empty-output fail-closed, output parseability,
 # and precondition failures on missing CLI args / missing env constraints.
 . "$(dirname "$0")/lib.sh"
+export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
 
-# Isolate from ambient session markers
+# Isolate from ambient session markers and inherited fleet task env
+unset AUTOPILOT_FLEET_TASK AUTOPILOT_UPSTREAM_TASK_ID 2>/dev/null || true
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session_isolation"
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 
@@ -12,6 +14,30 @@ SCRIPT="$REPO_ROOT/scripts/dispatch-author.sh"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=main -c commit.gpgsign=false"
 PROMPT="$TEST_TMP/prompt.txt"
 printf '%s' "Write a verification plan for the change and include exactly three bullet items." > "$PROMPT"
+
+# A runner with no author spawn branch is refused before any child, with the reason on stderr
+# and manifest final_status runner_unsupported (not runner_failed, not a silent exit 3).
+# anthropic-compatible stays supported: it is the in-process verification-author transport
+# (§8b and the contract suite). opencode is on the effort-default list and has no spawn branch.
+UNSUP_RUNS="$TEST_TMP/author-unsupported-runs"
+mkdir -p "$UNSUP_RUNS"
+UNSUP_MARKER="$TEST_TMP/unsupported-child-marker"
+rm -f "$UNSUP_MARKER"
+UNSUP_BIN="$TEST_TMP/runner-unsupported-sentinel"
+cat > "$UNSUP_BIN" <<EOF
+#!/bin/sh
+echo RAN > "$UNSUP_MARKER"
+exit 0
+EOF
+chmod +x "$UNSUP_BIN"
+OUT="$(AUTOPILOT_DISPATCH_RUNS_DIR="$UNSUP_RUNS" DISPATCH_QUIET=1 "$SCRIPT" --runner opencode --model mini --prompt-file "$PROMPT" --bin "$UNSUP_BIN" --run-id author-unsupported-opencode 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "unsupported runner exits 2"
+assert_contains "$OUT" "dispatch-author: runner 'opencode' is not supported for authoring (supported: codex, agy, grok, kimi, cc-shim, anthropic-compatible, claude-native, cursor)" "unsupported runner names the reason on stderr"
+assert_contains "$OUT" '"status": "runner_unsupported"' "unsupported runner status is runner_unsupported"
+assert_file_absent "$UNSUP_MARKER" "unsupported runner spawns no child"
+UNSUP_MANIFEST="$UNSUP_RUNS/author-unsupported-opencode.manifest.json"
+assert_file_exists "$UNSUP_MANIFEST" "unsupported runner writes a manifest"
+assert_contains "$(cat "$UNSUP_MANIFEST")" '"final_status": "runner_unsupported"' "manifest final_status is runner_unsupported"
 
 # --- 1. codex — raw prompt bytes preserved; no review-template leakage ---
 RECEIVED="$TEST_TMP/prompt.received.codex"
@@ -53,12 +79,30 @@ assert_contains "$OUT" '"status": "authored"' "codex status authored"
 assert_not_contains "$OUT" "You are a code reviewer" "codex prompt is not reviewer-wrapped"
 assert_not_contains "$OUT" "Diff under review" "codex prompt is not diff-wrapper"
 
-# qoder author path (grok-shaped read-only, stderr discarded so the non-git-cwd git fatal
-# never pollutes the authored text): status authored, runner reported qoderclicn.
-OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner qoderclicn --model Qwen3.8-Max-Preview --prompt-file "$PROMPT" --bin "$STUB_COD" 2>&1)"; EXIT=$?
-assert_eq "0" "$EXIT" "qoder authored exit 0"
-assert_contains "$OUT" '"status": "authored"' "qoder status authored"
-assert_contains "$OUT" '"runner": "qoderclicn"' "qoder runner reported"
+# Wrapped non-codex prompt is a dispatcher output-format contract, not an identity override.
+WRAP_DUMP="$TEST_TMP/wrapped-prompt.dump"
+STUB_WRAP="$TEST_TMP/runner-wrap-dump"
+cat > "$STUB_WRAP" <<EOF
+#!/usr/bin/env bash
+prompt=\$(cat || true)
+printf '%s\n' "\$prompt" > "$WRAP_DUMP"
+begin=\$(printf '%s\n' "\$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+end=\$(printf '%s\n' "\$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+if [ -n "\$begin" ] && [ -n "\$end" ]; then
+  printf '%s\n%s\n%s\n' "\$begin" "OK-WRITTEN" "\$end"
+else
+  echo "OK-WRITTEN"
+fi
+EOF
+chmod +x "$STUB_WRAP"
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner claude-native --model claude-fable-5-1 --prompt-file "$PROMPT" --bin "$STUB_WRAP" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "wrap-dump authored exit 0"
+WRAP_BODY="$(cat "$WRAP_DUMP")"
+assert_not_contains "$WRAP_BODY" "You are an authoring engine" "wrapped prompt is not an identity override"
+assert_not_contains "$WRAP_BODY" "Do NOT echo these instructions" "wrapped prompt does not echo-instruction ban"
+assert_contains "$WRAP_BODY" "<<<AUTOPILOT-AUTHOR-" "wrapped prompt keeps BEGIN marker line"
+assert_contains "$WRAP_BODY" "NONCE=" "wrapped prompt keeps NONCE line"
+assert_contains "$WRAP_BODY" "AUTHORING TASK:" "wrapped prompt keeps AUTHORING TASK"
 
 # --- 2. empty output → empty_output, exit 1, fail-closed ---
 STUB_EMPTY="$TEST_TMP/runner-empty"
@@ -124,6 +168,24 @@ chmod +x "$STUB_OK"
 OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "normal output exits 0"
 assert_contains "$OUT" '"status": "authored"' "normal output returns authored status"
+
+# --- RED: 100-byte preamble ending in `[` (non-codex fake-runner seam) ---
+# RED at 6d19cd18ca676318440fac9e40b7fa7a95971a0e: observed
+#   status: authored  exit: 0  error: null
+#   (first 100 bytes of OUT JSON: {"runner": "grok", "model": "grok-build", "status": "authored", "raw_log": )
+STUB_PREAMBLE="$TEST_TMP/runner-preamble-trunc"
+cat > "$STUB_PREAMBLE" <<'EOF'
+#!/usr/bin/env bash
+# 99 bytes of filler + '[' = 100 bytes, exit 0
+printf '%s' 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx['
+exit 0
+EOF
+chmod +x "$STUB_PREAMBLE"
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" --bin "$STUB_PREAMBLE" 2>&1)"; EXIT=$?
+assert_eq "5" "$EXIT" "preamble-only draft exits 5"
+assert_contains "$OUT" '"status": "truncated"' "preamble-only maps to truncated"
+assert_contains "$OUT" "frame_missing" "preamble-only truncated reason is frame_missing"
+
 python3 -c 'import json,sys; json.load(sys.stdin)' <<<"$OUT"
 assert_eq "0" "$?" "author output is valid JSON"
 RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
@@ -178,7 +240,25 @@ POL_RECEIPT="$TEST_TMP/polarity-valid.json"
 STUB_GROK="$TEST_TMP/runner-grok"
 cat > "$STUB_GROK" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "grok polarity fixture"
+pf=""
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  if [ "${args[$i]}" = "--prompt-file" ]; then
+    i=$((i + 1)); pf="${args[$i]}"
+  fi
+  i=$((i + 1))
+done
+begin=""; end=""
+if [ -n "$pf" ] && [ -f "$pf" ]; then
+  begin=$(grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+  end=$(grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+fi
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n%s\n%s\n' "$begin" "grok polarity fixture" "$end"
+else
+  printf '%s\n' "grok polarity fixture"
+fi
 EOF
 chmod +x "$STUB_GROK"
 OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model gpt-test --prompt-file "$PROMPT" \
@@ -234,13 +314,38 @@ if [ "${1:-}" = "models" ]; then
   printf '%s\n' 'gemini-3.6-flash-low' 'gemini-3.6-flash-medium' 'gemini-3.6-flash-high'
   exit 0
 fi
-if [ "$1" = "-p" ]; then
-  printf '%s' "$2" | sha256sum | awk '{print "PROMPT_SHA256=" $1}'
+begin=""; end=""
+contains=0
+for a in "$@"; do
+  if [ -z "$begin" ]; then
+    begin=$(printf '%s\n' "$a" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+  fi
+  if [ -z "$end" ]; then
+    end=$(printf '%s\n' "$a" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+  fi
+  grep -q "Write a verification plan for the change" < <(printf '%s' "$a") && contains=1
+done
+body=""
+skip_next=0
+for a in "$@"; do
+  if [ "$skip_next" = "1" ]; then skip_next=0; continue; fi
+  if [ "$a" = "-p" ]; then
+    body="${body}ARG=-p"$'\n'
+    skip_next=1
+    continue
+  fi
+  body="${body}ARG=${a}"$'\n'
+done
+[ "$contains" = "1" ] && body="${body}CONTAINS_ORIGINAL=1"$'\n'
+body="${body}ok from agy"
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n%s\n%s\n' "$begin" "$body" "$end"
+else
+  printf '%s\n' "$body"
 fi
-printf 'ARG=%s\n' "$@"
-echo "ok from agy"
 EOF
   chmod +x "$STUB_AGY_OK"
+  make_agy_stdin_stub "$STUB_AGY_OK"
   STUB_BIN_DIR="$TEST_TMP/fake-bin"
   mkdir -p "$STUB_BIN_DIR"
   ln -sf "$STUB_AGY_OK" "$STUB_BIN_DIR/agy"
@@ -255,8 +360,7 @@ EOF
   AGY_RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
   assert_file_exists "$AGY_RAW_LOG_PATH" "agy path raw_log exists"
   AGY_RAW_LOG_TEXT="$(cat "$AGY_RAW_LOG_PATH")"
-  EXPECTED_PROMPT_SHA="$(sha256sum "$PROMPT" | awk '{print $1}')"
-  assert_contains "$AGY_RAW_LOG_TEXT" "PROMPT_SHA256=$EXPECTED_PROMPT_SHA" "agy uses exact prompt bytes"
+  assert_contains "$AGY_RAW_LOG_TEXT" "CONTAINS_ORIGINAL=1" "agy -p payload still contains the original authoring prompt"
   assert_contains "$AGY_RAW_LOG_TEXT" "ok from agy" "agy raw_log contains stub output"
 
   OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-flash --prompt-file "$PROMPT" --bin "$STUB_AGY_OK" 2>&1)"; EXIT=$?
@@ -265,6 +369,9 @@ EOF
   AGY_ALIAS_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
   assert_contains "$(cat "$AGY_ALIAS_LOG_PATH")" 'ARG=gemini-3.6-flash-high' "agy runner receives the resolved canonical model"
 
+  # (The old agy argv-payload ceiling refusal is gone: the prompt travels on stdin. Large-prompt
+  # delivery is covered by agy-stdin-transport.test.sh.)
+
   STUB_AGY_FAIL="$TEST_TMP/runner-agy-fail"
   cat > "$STUB_AGY_FAIL" <<'EOF'
 #!/usr/bin/env bash
@@ -272,25 +379,32 @@ echo "partial from agy"
 exit 7
 EOF
   chmod +x "$STUB_AGY_FAIL"
+  make_agy_stdin_stub "$STUB_AGY_FAIL"
   ln -sf "$STUB_AGY_FAIL" "$STUB_BIN_DIR/agy"
   PATH="$STUB_BIN_DIR:$PATH"
   OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner agy --model gpt-test --prompt-file "$PROMPT" --bin agy 2>&1)"; EXIT=$?
+  OUT_LOUD="$("$SCRIPT" --runner agy --model gpt-test --prompt-file "$PROMPT" --bin agy 2>&1)"
   assert_eq "3" "$EXIT" "agy non-zero runner exits 3"
   assert_contains "$OUT" '"status": "runner_failed"' "agy non-zero maps to runner_failed"
   assert_contains "$OUT" '"error": "runner exited 7"' "agy runner_failed includes exit code"
+  assert_contains "$OUT_LOUD" "dispatch-author: runner_failed: runner exited 7" "runner_failed verdict also on stderr, exit stays 3"
 
-  # --- 7.2: agy empty-output path should fail-closed (exit 1) ---
+  # --- 7.2: agy empty-output path should fail-closed. Since the BL-0021 response-side check the stdin
+  # helper itself refuses a SUCCESS with an empty response (agy_empty_response), so the rail reports
+  # runner_failed (exit 3) rather than the post-settle empty_output (exit 1) ---
   STUB_AGY_EMPTY="$TEST_TMP/runner-agy-empty"
   cat > "$STUB_AGY_EMPTY" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
   chmod +x "$STUB_AGY_EMPTY"
+  make_agy_stdin_stub "$STUB_AGY_EMPTY"
   ln -sf "$STUB_AGY_EMPTY" "$STUB_BIN_DIR/agy"
   PATH="$STUB_BIN_DIR:$PATH"
   OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner agy --model gpt-test --prompt-file "$PROMPT" --bin agy 2>&1)"; EXIT=$?
-  assert_eq "1" "$EXIT" "agy empty-output exit 1"
-  assert_contains "$OUT" '"status": "empty_output"' "agy empty-output maps to empty_output"
+  assert_eq "3" "$EXIT" "agy empty-output exit 3 (runner_failed)"
+  assert_contains "$OUT" '"status": "runner_failed"' "agy empty-output maps to runner_failed"
+  assert_contains "$(cat "$(printf '%s' "$OUT" | grep -o '"raw_log": "[^"]*"' | head -1 | cut -d'"' -f4)" 2>/dev/null)$OUT" "agy_empty_response" "agy empty-output: agy_empty_response reason surfaced"
   assert_not_contains "$OUT" '"status": "authored"' "agy empty-output is not authored"
 fi
 
@@ -298,7 +412,28 @@ fi
 STUB_GROK_LATE_FLUSH="$TEST_TMP/runner-grok-late-flush"
 cat > "$STUB_GROK_LATE_FLUSH" <<'EOF'
 #!/usr/bin/env bash
-( sleep 1; echo "the answer" ) &
+pf=""
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  if [ "${args[$i]}" = "--prompt-file" ]; then
+    i=$((i + 1)); pf="${args[$i]}"
+  fi
+  i=$((i + 1))
+done
+(
+  sleep 1
+  begin=""; end=""
+  if [ -n "$pf" ] && [ -f "$pf" ]; then
+    begin=$(grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+    end=$(grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+  fi
+  if [ -n "$begin" ] && [ -n "$end" ]; then
+    printf '%s\n%s\n%s\n' "$begin" "the answer" "$end"
+  else
+    echo "the answer"
+  fi
+) &
 exit 0
 EOF
 chmod +x "$STUB_GROK_LATE_FLUSH"
@@ -309,6 +444,42 @@ assert_contains "$OUT" '"status": "authored"' "grok late-flush returns authored 
 RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
 assert_file_exists "$RAW_LOG_PATH" "grok late-flush raw_log exists"
 assert_contains "$(cat "$RAW_LOG_PATH")" "the answer" "grok raw_log contains late-flushed output"
+
+# --- RED: tool-narration fences inside a draft (non-codex fake-runner seam) ---
+# RED at 6d19cd18ca676318440fac9e40b7fa7a95971a0e: observed
+#   status: authored  exit: 0  error: null
+#   raw_log body included the ```tool fence and was treated as a complete draft.
+STUB_TOOL_NARR="$TEST_TMP/runner-tool-narration"
+cat > "$STUB_TOOL_NARR" <<'EOF'
+#!/usr/bin/env bash
+body=$'draft with narration\n```tool\ncall something\n```'
+pf=""
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  if [ "${args[$i]}" = "--prompt-file" ]; then
+    i=$((i + 1))
+    pf="${args[$i]}"
+  fi
+  i=$((i + 1))
+done
+begin=""; end=""
+if [ -n "$pf" ] && [ -f "$pf" ]; then
+  begin=$(grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+  end=$(grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+fi
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n%s\n%s\n' "$begin" "$body" "$end"
+else
+  printf '%s\n' "$body"
+fi
+exit 0
+EOF
+chmod +x "$STUB_TOOL_NARR"
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" --bin "$STUB_TOOL_NARR" 2>&1)"; EXIT=$?
+assert_eq "5" "$EXIT" "tool-narration draft exits 5"
+assert_contains "$OUT" '"status": "truncated"' "tool-narration maps to truncated"
+assert_contains "$OUT" "tool_narration" "tool-narration truncated reason is tool_narration"
 
 # Regression Test 5: grok truly-empty stub
 STUB_GROK_EMPTY="$TEST_TMP/runner-grok-empty"
@@ -330,10 +501,17 @@ export AUTOPILOT_ENDPOINT_TESTEP_TOKEN="fake-token-value-12345"
 STUB_CC_ENV_DUMP="$TEST_TMP/runner-cc-env-dump"
 cat > "$STUB_CC_ENV_DUMP" <<'EOF'
 #!/usr/bin/env bash
-echo "BASE:$ANTHROPIC_BASE_URL"
-echo "TOKEN:$ANTHROPIC_AUTH_TOKEN"
-# We must output something so it is not treated as empty_output
-echo "dummy response"
+prompt=$(cat || true)
+begin=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+end=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+body="BASE:$ANTHROPIC_BASE_URL
+TOKEN:$ANTHROPIC_AUTH_TOKEN
+dummy response"
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n%s\n%s\n' "$begin" "$body" "$end"
+else
+  printf '%s\n' "$body"
+fi
 exit 0
 EOF
 chmod +x "$STUB_CC_ENV_DUMP"
@@ -361,11 +539,30 @@ assert_eq "2" "$EXIT" "non-cc-shim with --endpoint exits 2"
 assert_contains "$OUT" '"status": "precondition_failed"' "non-cc-shim endpoint reports precondition_failed"
 assert_contains "$OUT" "--endpoint applies only to --runner anthropic-compatible or cc-shim" "correct runner restriction error message"
 
+# `--endpoint @none` is the roster convention for "native auth" (review-loop-config.md);
+# the resolver reads it as endpoint=null. A CLI-direct caller copying the roster value
+# verbatim must not die at the runner restriction (<host>, 2026-09-12: both seats dead).
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_COD" --endpoint @none 2>&1)"
+EXIT=$?
+assert_not_contains "$OUT" "--endpoint applies only to" "--endpoint @none is not an endpoint: no runner restriction error"
+assert_not_contains "$OUT" '"status": "precondition_failed"' "--endpoint @none reaches the runner"
+assert_eq "0" "$EXIT" "--endpoint @none: exit 0 with the codex stub"
+
 # --- 8b. anthropic-compatible seam + endpoint gate behavior ---
 STUB_ANTHRO_JS="$TEST_TMP/runner-anthropic-compatible-ok.js"
 cat > "$STUB_ANTHRO_JS" <<'EOF'
 #!/usr/bin/env node
-process.stdout.write("authoring body line 1\nauthoring body line 2");
+const fs = require('fs');
+let prompt = '';
+const idx = process.argv.indexOf('--prompt-file');
+if (idx >= 0 && process.argv[idx + 1]) {
+  try { prompt = fs.readFileSync(process.argv[idx + 1], 'utf8'); } catch (e) { prompt = ''; }
+}
+const begin = (prompt.match(/^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$/m) || [])[0];
+const end = (prompt.match(/^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$/m) || [])[0];
+const body = "authoring body line 1\nauthoring body line 2";
+if (begin && end) process.stdout.write(begin + "\n" + body + "\n" + end + "\n");
+else process.stdout.write(body);
 EOF
 chmod +x "$STUB_ANTHRO_JS"
 
@@ -396,11 +593,72 @@ assert_contains "$OUT" '"status": "precondition_failed"' "anthropic-compatible u
 assert_not_contains "$OUT" "--endpoint applies only to --runner cc-shim" "anthropic-compatible endpoint gate no longer cc-shim-only"
 assert_contains "$OUT" "--endpoint 'UNKNOWN_EP' not ready" "anthropic-compatible endpoint resolution reports not-ready"
 
+# Non-loopback http:// under --runner anthropic-compatible is refused BEFORE spawning:
+# stderr carries the transport reason, exit is 2, no child runs, manifest final_status is precondition_failed.
+ANTHRO_URL_RUNS="$TEST_TMP/anthro-url-runs"
+mkdir -p "$ANTHRO_URL_RUNS"
+ANTHRO_SPAWN_MARKER="$TEST_TMP/anthro-url-spawn-marker"
+STUB_ANTHRO_MARKER_JS="$TEST_TMP/runner-anthropic-marker.js"
+cat > "$STUB_ANTHRO_MARKER_JS" <<'EOF'
+#!/usr/bin/env node
+const fs = require('fs');
+if (process.env.TEST_ANTHRO_SPAWN_MARKER) {
+  fs.writeFileSync(process.env.TEST_ANTHRO_SPAWN_MARKER, 'SPAWNED\n');
+}
+let prompt = '';
+const idx = process.argv.indexOf('--prompt-file');
+if (idx >= 0 && process.argv[idx + 1]) {
+  try { prompt = fs.readFileSync(process.argv[idx + 1], 'utf8'); } catch (e) { prompt = ''; }
+}
+const begin = (prompt.match(/^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$/m) || [])[0];
+const end = (prompt.match(/^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$/m) || [])[0];
+const body = "authoring body line 1\nauthoring body line 2";
+if (begin && end) process.stdout.write(begin + "\n" + body + "\n" + end + "\n");
+else process.stdout.write(body);
+EOF
+chmod +x "$STUB_ANTHRO_MARKER_JS"
+
+rm -f "$ANTHRO_SPAWN_MARKER"
+ANTHRO_ERR_FILE="$TEST_TMP/anthro-nonloopback.stderr"
+OUT="$(AUTOPILOT_DISPATCH_RUNS_DIR="$ANTHRO_URL_RUNS" TEST_ANTHRO_SPAWN_MARKER="$ANTHRO_SPAWN_MARKER" AUTOPILOT_ENDPOINT_TESTLAN_URL="http://169.254.10.50:8080" AUTOPILOT_ENDPOINT_TESTLAN_TOKEN="t" AUTOPILOT_ENDPOINT_TESTLAN_TRANSPORT="plaintext-private" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic-compatible --model mini --prompt-file "$PROMPT" --bin "$STUB_ANTHRO_MARKER_JS" --endpoint TESTLAN --run-id anthro-nonloopback-http 2>"$ANTHRO_ERR_FILE")"
+EXIT=$?
+assert_eq "2" "$EXIT" "anthropic-compatible non-loopback http endpoint exits 2 before spawn"
+assert_contains "$(cat "$ANTHRO_ERR_FILE")" "base URL must use https:// unless it is an http:// loopback test endpoint; a non-loopback http:// endpoint is the cc-shim rail (--runner cc-shim), not this anthropic-compatible transport" "anthropic-compatible non-loopback http prints exact reason on stderr"
+assert_contains "$OUT" '"status": "precondition_failed"' "anthropic-compatible non-loopback http emits precondition_failed"
+assert_file_absent "$ANTHRO_SPAWN_MARKER" "anthropic-compatible non-loopback http does not spawn child"
+ANTHRO_MANIFEST="$ANTHRO_URL_RUNS/anthro-nonloopback-http.manifest.json"
+assert_file_exists "$ANTHRO_MANIFEST" "anthropic-compatible non-loopback http writes manifest"
+assert_contains "$(cat "$ANTHRO_MANIFEST")" '"final_status": "precondition_failed"' "anthropic-compatible non-loopback http manifest final_status is precondition_failed"
+
+rm -f "$ANTHRO_SPAWN_MARKER"
+OUT="$(AUTOPILOT_DISPATCH_RUNS_DIR="$ANTHRO_URL_RUNS" TEST_ANTHRO_SPAWN_MARKER="$ANTHRO_SPAWN_MARKER" AUTOPILOT_ENDPOINT_TESTLOOP_URL="http://127.0.0.1:18080" AUTOPILOT_ENDPOINT_TESTLOOP_TOKEN="t" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic-compatible --model mini --prompt-file "$PROMPT" --bin "$STUB_ANTHRO_MARKER_JS" --endpoint TESTLOOP --run-id anthro-loopback-http 2>&1)"
+EXIT=$?
+assert_eq "0" "$EXIT" "anthropic-compatible loopback http endpoint reaches runner unchanged"
+assert_contains "$OUT" '"status": "authored"' "anthropic-compatible loopback http status is authored"
+assert_file_exists "$ANTHRO_SPAWN_MARKER" "anthropic-compatible loopback http spawns child"
+
+rm -f "$ANTHRO_SPAWN_MARKER"
+OUT="$(AUTOPILOT_DISPATCH_RUNS_DIR="$ANTHRO_URL_RUNS" TEST_ANTHRO_SPAWN_MARKER="$ANTHRO_SPAWN_MARKER" AUTOPILOT_ENDPOINT_TESTHTTPS_URL="https://api.example.test/anthropic" AUTOPILOT_ENDPOINT_TESTHTTPS_TOKEN="t" DISPATCH_QUIET=1 "$SCRIPT" --runner anthropic-compatible --model mini --prompt-file "$PROMPT" --bin "$STUB_ANTHRO_MARKER_JS" --endpoint TESTHTTPS --run-id anthro-https-ep 2>&1)"
+EXIT=$?
+assert_eq "0" "$EXIT" "anthropic-compatible https endpoint reaches runner unchanged"
+assert_contains "$OUT" '"status": "authored"' "anthropic-compatible https status is authored"
+assert_file_exists "$ANTHRO_SPAWN_MARKER" "anthropic-compatible https spawns child"
+
 # --- 9. late-flush and per-runner settle bound under cc-shim ---
 STUB_CC_LATE_FLUSH="$TEST_TMP/runner-cc-late-flush"
 cat > "$STUB_CC_LATE_FLUSH" <<'EOF'
 #!/usr/bin/env bash
-( sleep 5; echo "late response" ) &
+prompt=$(cat || true)
+(
+  sleep 5
+  begin=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+  end=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+  if [ -n "$begin" ] && [ -n "$end" ]; then
+    printf '%s\n%s\n%s\n' "$begin" "late response" "$end"
+  else
+    echo "late response"
+  fi
+) &
 exit 0
 EOF
 chmod +x "$STUB_CC_LATE_FLUSH"
@@ -437,5 +695,505 @@ OUT="$(export ANTHROPIC_BASE_URL="http://127.0.0.1:9999/v1" ANTHROPIC_AUTH_TOKEN
 EXIT=$?
 assert_eq "2" "$EXIT" "malformed AUTOPILOT_SETTLE_MS exits 2"
 assert_contains "$OUT" '"status": "precondition_failed"' "malformed AUTOPILOT_SETTLE_MS reports precondition_failed"
+
+# --- agy effort follows resolved model id (v2.36.55) ---
+count_fold_notes() {
+  printf '%s\n' "$1" | grep -c 'model id encodes the tier' || true
+}
+normalize_argv() {
+  sed -E \
+    -e 's#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}#UUID#g' \
+    -e 's#/tmp/[^[:space:]]+#PATH#g' \
+    -e 's#'"$TEST_TMP"'[^[:space:]]*#PATH#g'
+}
+
+if command -v script >/dev/null 2>&1; then
+  STUB_AGY_EFFORT="$TEST_TMP/runner-agy-effort"
+  cat > "$STUB_AGY_EFFORT" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "models" ]; then
+  printf '%s\n' 'gemini-3.6-flash-low' 'gemini-3.6-flash-medium' 'gemini-3.6-flash-high' 'gemini-3.6-flash'
+  exit 0
+fi
+begin=""; end=""
+for a in "\$@"; do
+  [ -z "\$begin" ] && begin=\$(printf '%s\n' "\$a" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+  [ -z "\$end" ] && end=\$(printf '%s\n' "\$a" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+done
+body=""
+skip_next=0
+for a in "\$@"; do
+  if [ "\$skip_next" = "1" ]; then skip_next=0; continue; fi
+  if [ "\$a" = "-p" ]; then
+    body="\${body}ARG=-p"\$'\\n'
+    skip_next=1
+    continue
+  fi
+  body="\${body}ARG=\${a}"\$'\\n'
+done
+body="\${body}ok from agy effort"
+if [ -n "\$begin" ] && [ -n "\$end" ]; then
+  printf '%s\\n%s\\n%s\\n' "\$begin" "\$body" "\$end"
+else
+  printf '%s\\n' "\$body"
+fi
+EOF
+  chmod +x "$STUB_AGY_EFFORT"
+  make_agy_stdin_stub "$STUB_AGY_EFFORT"
+  author_agy_effort() {
+    python3 -c '
+import json,sys,re
+out=sys.stdin.read()
+# JSON contract may be mixed with notes; find last {
+i=out.rfind("{")
+raw=""
+if i>=0:
+  try:
+    raw=json.loads(out[i:]).get("raw_log") or ""
+  except Exception:
+    pass
+text=open(raw).read() if raw else out
+m=re.search(r"ARG=--effort\nARG=(\S+)|ARG=--effort\nARG=([^\n]+)", text)
+# ARG= lines are one per argv token
+vals=[ln[4:] for ln in text.splitlines() if ln.startswith("ARG=")]
+eff=""
+for i,v in enumerate(vals):
+  if v=="--effort" and i+1 < len(vals):
+    eff=vals[i+1]
+    break
+print(eff)
+' <<<"$1"
+  }
+
+  # RED at base fe225ff5: gemini-flash-medium default effort reached stub as --effort high
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-flash-medium \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author gemini-flash-medium default effort exit 0"
+  assert_eq "medium" "$(author_agy_effort "$OUT")" \
+    "author alias gemini-flash-medium default effort reaches stub as --effort medium"
+
+  # RED at base fe225ff5: gemini-flash-high --effort low, no fold note
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-flash-high \
+    --effort low --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author gemini-flash-high --effort low exit 0"
+  assert_eq "high" "$(author_agy_effort "$OUT")" \
+    "author gemini-flash-high --effort low reaches stub as --effort high"
+  assert_eq "1" "$(count_fold_notes "$OUT")" "author fold note exactly one line when values differ"
+  assert_contains "$OUT" "agy effort low (clamped low) folded to high: model id encodes the tier" \
+    "author fold note names requested, folded tier, and model-id reason"
+
+  # (preservation, green at base)
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-flash-high \
+    --effort high --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "high" "$(author_agy_effort "$OUT")" \
+    "author gemini-flash-high --effort high stays --effort high"
+  assert_eq "0" "$(count_fold_notes "$OUT")" "author zero fold notes when clamp matches suffix"
+
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-flash-high \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "high" "$(author_agy_effort "$OUT")" \
+    "author gemini-flash-high default xhigh reaches stub as --effort high"
+  assert_eq "0" "$(count_fold_notes "$OUT")" "author zero fold notes for default xhigh on -high id"
+
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-3.6-flash \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  # live agy (2026-12-02): a bare id with no tier suffix rejects --effort ("--effort is not supported for model"),
+  # so no effort flag may reach the runner (RED before: --effort high was sent -> runner_failed in the log only).
+  assert_eq "" "$(author_agy_effort "$OUT")" \
+    "author bare agy id (no tier suffix) is sent without --effort"
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-pro-orchestrator \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author agy non-tier id exit 0"
+  assert_eq "" "$(author_agy_effort "$OUT")" "author agy non-tier id: stub argv has no --effort"
+  # a -xhigh id keeps its own tier (was folded to high, which agy refuses as a conflict)
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-4-neon-xhigh \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "xhigh" "$(author_agy_effort "$OUT")" "author agy -xhigh id sends --effort xhigh (supports-effort path unchanged)"
+  assert_eq "0" "$(count_fold_notes "$OUT")" "author -xhigh id under default xhigh: no fold note"
+
+  # no --model: agy takes the roster default instead of precondition_failed
+  OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy \
+    --prompt-file "$PROMPT" --bin "$STUB_AGY_EFFORT" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author agy without --model exits 0 (roster default)"
+  assert_contains "$OUT" '"model": "gemini-4-hydrogen-low"' "author agy without --model picks the roster author model"
+  assert_contains "$OUT" '"status": "authored"' "author agy without --model is authored"
+  assert_eq "low" "$(author_agy_effort "$OUT")" "author agy roster default carries its own tier effort"
+fi
+
+# BL-0545: a refused run (precondition_failed) exits 2 and says why on stderr; cursor has no roster default model.
+PRE_ERR="$TEST_TMP/pre.err"
+OUT="$("$SCRIPT" --runner cursor --prompt-file "$PROMPT" --bin "$UNSUP_BIN" 2>"$PRE_ERR")"; EXIT=$?
+assert_eq "2" "$EXIT" "precondition_failed exits 2 (not 0)"
+assert_contains "$OUT" '"status": "precondition_failed"' "no roster default for cursor stays precondition_failed"
+assert_contains "$(cat "$PRE_ERR")" "dispatch-author: precondition_failed: --model is required" "precondition verdict is one stderr line"
+
+AUTHOR_GROK_ARGV="$TEST_TMP/author-grok.argv"
+cat > "$TEST_TMP/author-grok-argv" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$AUTHOR_GROK_ARGV"
+pf=""
+args=("\$@")
+i=0
+while [ "\$i" -lt "\${#args[@]}" ]; do
+  if [ "\${args[\$i]}" = "--prompt-file" ]; then
+    i=\$((i + 1)); pf="\${args[\$i]}"
+  fi
+  i=\$((i + 1))
+done
+begin=""; end=""
+if [ -n "\$pf" ] && [ -f "\$pf" ]; then
+  begin=\$(grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' "\$pf" | head -n1)
+  end=\$(grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' "\$pf" | head -n1)
+fi
+if [ -n "\$begin" ] && [ -n "\$end" ]; then
+  printf '%s\n%s\n%s\n' "\$begin" "grok-ok" "\$end"
+else
+  echo grok-ok
+fi
+EOF
+chmod +x "$TEST_TMP/author-grok-argv"
+OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner grok --model grok-4.6 \
+  --prompt-file "$PROMPT" --bin "$TEST_TMP/author-grok-argv" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author grok argv capture exit 0"
+assert_eq "$(normalize_argv < "$AUTHOR_GROK_ARGV")" "$(printf '%s\n' \
+  --prompt-file PATH --cwd PATH --model grok-4.6 --reasoning-effort xhigh \
+  --no-alt-screen --output-format plain --disable-web-search)" \
+  "author grok argv matches frozen literal (preservation, green at base)"
+
+AUTHOR_CODEX_ARGV="$TEST_TMP/author-codex.argv"
+OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner codex --model gpt-5.5 \
+  --prompt-file "$PROMPT" --bin "$STUB_COD" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author codex argv capture exit 0"
+# STUB_COD already records the prompt; pin a frozen argv fragment via a wrapper dump.
+cat > "$TEST_TMP/author-codex-argv" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$AUTHOR_CODEX_ARGV"
+exec "$STUB_COD" "\$@"
+EOF
+chmod +x "$TEST_TMP/author-codex-argv"
+OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner codex --model gpt-5.5 \
+  --prompt-file "$PROMPT" --bin "$TEST_TMP/author-codex-argv" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author codex argv wrapper exit 0"
+assert_file_exists "$AUTHOR_CODEX_ARGV" "author codex stub recorded argv"
+# Frozen literal (codex transport, default effort xhigh, no --repo-root): the oracle
+# must not be derived from the capture it checks (codex r1 MUST-FIX, 2026-09-16).
+assert_eq "$(normalize_argv < "$AUTHOR_CODEX_ARGV")" "$(printf '%s\n' \
+  exec --model gpt-5.5 --sandbox read-only --skip-git-repo-check \
+  -c 'model_reasoning_effort="xhigh"' --output-last-message PATH)" \
+  "author codex argv matches frozen literal (preservation, green at base)"
+
+AUTHOR_CC_ARGV="$TEST_TMP/author-cc.argv"
+cat > "$TEST_TMP/author-cc-argv" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$AUTHOR_CC_ARGV"
+prompt=\$(cat || true)
+begin=\$(printf '%s\n' "\$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+end=\$(printf '%s\n' "\$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+if [ -n "\$begin" ] && [ -n "\$end" ]; then
+  printf '%s\n%s\n%s\n' "\$begin" "cc-ok" "\$end"
+else
+  echo cc-ok
+fi
+EOF
+chmod +x "$TEST_TMP/author-cc-argv"
+OUT="$(env ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t" AUTOPILOT_SETTLE_MS=0 \
+  DISPATCH_QUIET=1 "$SCRIPT" --runner cc-shim --model mini --prompt-file "$PROMPT" \
+  --bin "$TEST_TMP/author-cc-argv" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author cc-shim argv capture exit 0"
+assert_eq "$(normalize_argv < "$AUTHOR_CC_ARGV" | sed -E 's#^\{"hooks":.*#SETTINGS_JSON#')" "$(printf '%s\n' \
+  -p --session-id UUID --model mini --setting-sources project --strict-mcp-config --tools '' --settings SETTINGS_JSON)" \
+  "author cc-shim argv matches frozen literal (no --effort given => none sent; the script's xhigh default is not forwarded)"
+
+# Same contract as dispatch-review: seat effort rides to `claude -p --effort`; default sends nothing; invalid
+# is refused up front. This is the path dispatch-consult / dispatch-discuss / dispatch-plan-review reach via
+# dispatch-author.sh. Negative control: drop ${6:+--effort "$6"} from the bash -c templates in
+# scripts/dispatch-author.sh and the "forwards" assertions go red.
+for _au_runner in cc-shim claude-native; do
+  rm -f "$AUTHOR_CC_ARGV"
+  OUT="$(env ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t" AUTOPILOT_SETTLE_MS=0 \
+    DISPATCH_QUIET=1 "$SCRIPT" --runner "$_au_runner" --model haiku --prompt-file "$PROMPT" \
+    --bin "$TEST_TMP/author-cc-argv" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author $_au_runner without --effort exit 0"
+  assert_not_contains "$(cat "$AUTHOR_CC_ARGV")" "--effort" "author $_au_runner without --effort sends no --effort"
+  for _au_eff in low medium high xhigh max; do
+    rm -f "$AUTHOR_CC_ARGV"
+    OUT="$(env ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t" AUTOPILOT_SETTLE_MS=0 \
+      DISPATCH_QUIET=1 "$SCRIPT" --runner "$_au_runner" --model haiku --prompt-file "$PROMPT" \
+      --bin "$TEST_TMP/author-cc-argv" --effort "$_au_eff" 2>&1)"; EXIT=$?
+    assert_eq "0" "$EXIT" "author $_au_runner --effort $_au_eff exit 0"
+    assert_contains "$(tr '\n' ' ' < "$AUTHOR_CC_ARGV")" "--effort $_au_eff " "author $_au_runner forwards --effort $_au_eff to claude"
+  done
+  rm -f "$AUTHOR_CC_ARGV"
+  OUT="$(env ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t" AUTOPILOT_SETTLE_MS=0 \
+    DISPATCH_QUIET=1 "$SCRIPT" --runner "$_au_runner" --model haiku --prompt-file "$PROMPT" \
+    --bin "$TEST_TMP/author-cc-argv" --effort default 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "author $_au_runner --effort default exit 0"
+  assert_not_contains "$(cat "$AUTHOR_CC_ARGV")" "--effort" "author $_au_runner --effort default sends no --effort"
+  rm -f "$AUTHOR_CC_ARGV"
+  OUT="$(env ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t" AUTOPILOT_SETTLE_MS=0 \
+    DISPATCH_QUIET=1 "$SCRIPT" --runner "$_au_runner" --model haiku --prompt-file "$PROMPT" \
+    --bin "$TEST_TMP/author-cc-argv" --effort ultra 2>&1)"; EXIT=$?
+  assert_eq "2" "$EXIT" "author $_au_runner invalid --effort ultra exits 2"
+  assert_contains "$OUT" "precondition_failed" "author $_au_runner invalid effort is a precondition failure"
+  assert_file_absent "$AUTHOR_CC_ARGV" "author $_au_runner invalid effort never launched claude"
+done
+
+# Well-framed non-codex draft → authored; artifact/raw_log has no frame lines.
+STUB_FRAMED_OK="$TEST_TMP/runner-framed-ok"
+cat > "$STUB_FRAMED_OK" <<'EOF'
+#!/usr/bin/env bash
+pf=""
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  if [ "${args[$i]}" = "--prompt-file" ]; then
+    i=$((i + 1)); pf="${args[$i]}"
+  fi
+  i=$((i + 1))
+done
+begin=""; end=""
+if [ -n "$pf" ] && [ -f "$pf" ]; then
+  begin=$(grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+  end=$(grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+fi
+printf '%s\n%s\n%s\n' "$begin" "complete framed draft body" "$end"
+EOF
+chmod +x "$STUB_FRAMED_OK"
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" --bin "$STUB_FRAMED_OK" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "well-framed draft exits 0"
+assert_contains "$OUT" '"status": "authored"' "well-framed draft returns authored"
+RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
+assert_file_exists "$RAW_LOG_PATH" "well-framed raw_log exists"
+assert_contains "$(cat "$RAW_LOG_PATH")" "complete framed draft body" "well-framed artifact is the inner body"
+assert_not_contains "$(cat "$RAW_LOG_PATH")" "AUTOPILOT-AUTHOR-" "authored artifact has no AUTHOR frame line"
+assert_not_contains "$(cat "$RAW_LOG_PATH")" "AUTOPILOT-END-" "authored artifact has no END frame line"
+
+# Frame present but foreign nonce → truncated
+STUB_FOREIGN="$TEST_TMP/runner-foreign-nonce"
+cat > "$STUB_FOREIGN" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '<<<AUTOPILOT-AUTHOR-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>>>' 'foreign nonce body' '<<<AUTOPILOT-END-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>>>'
+exit 0
+EOF
+chmod +x "$STUB_FOREIGN"
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" --bin "$STUB_FOREIGN" 2>&1)"; EXIT=$?
+assert_eq "5" "$EXIT" "foreign nonce exits 5"
+assert_contains "$OUT" '"status": "truncated"' "foreign nonce maps to truncated"
+assert_contains "$OUT" "frame_missing" "foreign nonce truncated reason is frame_missing"
+
+# Both nonce markers present but on ONE line (not separate lines) → named frame_format,
+# not frame_missing; the general author path still rejects it (exit 5, never authored).
+STUB_ONELINE="$TEST_TMP/runner-oneline-frame"
+cat > "$STUB_ONELINE" <<'EOS'
+#!/usr/bin/env bash
+pf=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "--prompt-file" ]; then pf="$a"; fi
+  prev="$a"
+done
+[ -n "$pf" ] || pf="$(printf '%s\n' "$@" | grep -m1 -E 'dispatch-author-wrap-' || true)"
+begin=$(cat "$pf" 2>/dev/null | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+end=$(cat "$pf" 2>/dev/null | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+printf '%sOK%s\n' "$begin" "$end"
+EOS
+chmod +x "$STUB_ONELINE"
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" --bin "$STUB_ONELINE" 2>&1)"; EXIT=$?
+assert_eq "5" "$EXIT" "single-line frame exits 5 on the general author path"
+assert_contains "$OUT" '"status": "truncated"' "single-line frame is still truncated for authors"
+assert_contains "$OUT" '"error": "frame_format"' "single-line frame is named frame_format, not frame_missing"
+assert_contains "$OUT" '"frame_derived": "' "frame_format result carries the run's derived marker id"
+
+# Exported AUTOPILOT_ROOT_RUN_ID appears in the manifest (hetero-style lineage).
+LINEAGE_RUNS="$TEST_TMP/author-lineage-runs"
+mkdir -p "$LINEAGE_RUNS"
+OUT="$(
+  AUTOPILOT_DISPATCH_RUNS_DIR="$LINEAGE_RUNS" \
+  AUTOPILOT_PARENT_RUN_ID="parent-run-abc" \
+  AUTOPILOT_ROOT_RUN_ID="root-run-xyz" \
+  AUTOPILOT_DISPATCH_DEPTH=2 \
+  DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" \
+    --bin "$STUB_FRAMED_OK" --run-id author-lineage-root-probe 2>&1
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "lineage probe authored exit 0"
+MANIFEST="$LINEAGE_RUNS/author-lineage-root-probe.manifest.json"
+assert_file_exists "$MANIFEST" "lineage manifest exists"
+assert_contains "$(cat "$MANIFEST")" '"root_run_id": "root-run-xyz"' "exported AUTOPILOT_ROOT_RUN_ID appears in the manifest"
+assert_contains "$(cat "$MANIFEST")" '"parent_run_id": "parent-run-abc"' "exported AUTOPILOT_PARENT_RUN_ID appears in the manifest"
+assert_contains "$(cat "$MANIFEST")" '"depth": 2' "exported AUTOPILOT_DISPATCH_DEPTH appears in the manifest"
+
+# --- symlinked TMPDIR: the agy bwrap scratch cwd must be bound by its real path ---
+# bwrap cannot mkdir a bind destination that traverses a symlink ("Can't mkdir ...: No such file or
+# directory"), so a legitimately symlinked TMPDIR made every agy dispatch a runner_failed.
+# RED at f197fc09: FAIL agy dispatch under a symlinked TMPDIR exits 0: expected '3', got '0' (assert_eq arg order: it exited 3); FAIL ... returns authored: '"status": "authored"' not found
+if command -v bwrap >/dev/null 2>&1 && [ -n "${STUB_AGY_OK:-}" ] && [ -x "$STUB_AGY_OK" ]; then
+  SYM_REAL="$TEST_TMP/symlink-tmp-real"; SYM_LINK="$TEST_TMP/symlink-tmp-link"
+  mkdir -p "$SYM_REAL"; ln -s "$SYM_REAL" "$SYM_LINK"
+  OUT="$(TMPDIR="$SYM_LINK" DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-3.6-flash-high --prompt-file "$PROMPT" --bin "$STUB_AGY_OK" 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "agy dispatch under a symlinked TMPDIR exits 0"
+  assert_contains "$OUT" '"status": "authored"' "agy dispatch under a symlinked TMPDIR returns authored"
+  # Negative control: a prompt file / scratch genuinely unreadable is still refused (containment unchanged).
+  OUT="$(TMPDIR="$SYM_LINK" DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-3.6-flash-high --prompt-file "$TEST_TMP/no-such-prompt.txt" --bin "$STUB_AGY_OK" 2>&1)"; EXIT=$?
+  assert_eq "2" "$EXIT" "symlinked TMPDIR does not loosen precondition checks (missing prompt still refused)"
+fi
+
+# --- symlinked TMPDIR: a tracked verify command reached through a symlink is still the in-repo command ---
+# verify-red-green resolves REPO with pwd -P; a --verify-cmd spelled through a symlink never matched it,
+# so the command was treated as external and no receipt was produced (polarity group then failed).
+# RED at f197fc09: FAIL verify-red-green through a symlinked repo path writes a receipt: file not found
+POL_LINK="$TEST_TMP/polarity-repo-link"
+ln -s "$POL_REPO" "$POL_LINK"
+POL_RECEIPT_LINK="$TEST_TMP/polarity-link.json"
+"$REPO_ROOT/scripts/verify-red-green.sh" --base "$POL_BASE" --head "$POL_HEAD" \
+  --verify-cmd "$POL_LINK/calc.test.sh" --repo "$POL_LINK" --assertion-artifact calc.test.sh --receipt-out "$POL_RECEIPT_LINK" >/dev/null 2>&1
+assert_file_exists "$POL_RECEIPT_LINK" "verify-red-green through a symlinked repo path writes a receipt"
+# Negative control: an executable outside the repo is still external, never bound as the assertion.
+POL_OUTSIDE="$TEST_TMP/outside-verify.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$POL_OUTSIDE"; chmod +x "$POL_OUTSIDE"
+OUT="$("$REPO_ROOT/scripts/verify-red-green.sh" --base "$POL_BASE" --head "$POL_HEAD" \
+  --verify-cmd "$POL_OUTSIDE" --repo "$POL_LINK" --assertion-artifact calc.test.sh 2>&1)"; EXIT=$?
+assert_eq "3" "$EXIT" "an out-of-repo verify command is still INCONCLUSIVE under a symlinked repo path"
+assert_contains "$OUT" 'verification-command-does-not-execute-bound-assertion' "out-of-repo verify command is named as not binding the assertion"
+
+# ─── PM Console Fleet-Task gate (Commit 1) + parent progress log (Commit 2) ───
+AU_TASK_ID="01M7R609WK44HJP629E6C93Q9N"
+AU_PM_REPO="$TEST_TMP/au-pm-repo"
+AU_NON_PM_REPO="$TEST_TMP/au-non-pm-repo"
+mkdir -p "$AU_PM_REPO/.git" "$AU_PM_REPO/.claude" "$AU_NON_PM_REPO/.git"
+printf 'ref: refs/heads/main\n' > "$AU_PM_REPO/.git/HEAD"
+printf 'ref: refs/heads/main\n' > "$AU_NON_PM_REPO/.git/HEAD"
+printf '{"schema":"autopilot.console/1","mode":"program"}\n' > "$AU_PM_REPO/.claude/console.json"
+
+AU_FLEET_LOG="$TEST_TMP/au-fleet-argv.log"
+AU_FLEET_OPEN="$TEST_TMP/au-fleet-open"
+cat > "$AU_FLEET_OPEN" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$AU_FLEET_LOG"
+if [ "\${1:-}" = "task" ] && [ "\${2:-}" = "show" ]; then
+  printf '{"id":"%s","status":"open"}\n' "\${3:-$AU_TASK_ID}"
+fi
+exit 0
+EOF
+AU_FLEET_DONE="$TEST_TMP/au-fleet-done"
+printf '#!/usr/bin/env bash\nprintf '\''{"id":"%s","status":"done"}\\n'\'' "$3"\n' "$AU_TASK_ID" > "$AU_FLEET_DONE"
+AU_FLEET_NF="$TEST_TMP/au-fleet-nf"
+printf '#!/usr/bin/env bash\nprintf '\''{"error":"not_found"}\\n'\'' ; exit 1\n' > "$AU_FLEET_NF"
+AU_FLEET_EXIT3="$TEST_TMP/au-fleet-exit3"
+cat > "$AU_FLEET_EXIT3" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "task" ] && [ "${2:-}" = "show" ]; then
+  printf '{"status":"open"}\n'; exit 0
+fi
+exit 3
+EOF
+chmod +x "$AU_FLEET_OPEN" "$AU_FLEET_DONE" "$AU_FLEET_NF" "$AU_FLEET_EXIT3"
+
+# Path-based codex stub (no --bin) so PM Console gate runs without triggering --bin stub exemption.
+AU_PATH_BIN="$TEST_TMP/au-path-bin"
+mkdir -p "$AU_PATH_BIN"
+cp "$STUB_COD" "$AU_PATH_BIN/codex"
+chmod +x "$AU_PATH_BIN/codex"
+
+# PM Console matrix (negative controls first):
+# AUTOPILOT_DISPATCH_USAGE=off suppresses dispatch-usage.js's unconditional `fleet whoami` probe.
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "author PM missing Fleet-Task exits 2"
+assert_contains "$OUT" '"status": "precondition_failed"' "author PM missing Fleet-Task emits precondition_failed"
+
+OUT="$(env -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_FLEET_TASK="$AU_TASK_ID" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "author PM done Fleet-Task exits 2"
+assert_contains "$OUT" '"status": "precondition_failed"' "author PM done Fleet-Task emits precondition_failed"
+
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_NF" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --fleet-task "$AU_TASK_ID" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "author PM not_found Fleet-Task exits 2"
+assert_contains "$OUT" '"status": "precondition_failed"' "author PM not_found Fleet-Task emits precondition_failed"
+
+rm -f "$AU_FLEET_LOG"
+OUT="$(env -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_FLEET_TASK="$AU_TASK_ID" AUTOPILOT_DISPATCH_ROLE="author-test" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --run-id au-pm-open-1 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author PM open Fleet-Task exits 0"
+assert_contains "$OUT" '"status": "authored"' "author PM open Fleet-Task returns authored"
+AU_LOG_CONTENT="$(cat "$AU_FLEET_LOG")"
+assert_contains "$AU_LOG_CONTENT" "task update $AU_TASK_ID [dispatch:author-test] au-pm-open-1 start" "author emits start progress line"
+assert_contains "$AU_LOG_CONTENT" "task update $AU_TASK_ID [dispatch:author-test] au-pm-open-1 authored sha=- log=" "author emits final progress line"
+
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="/nonexistent/missing-fleet-bin" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --fleet-task "$AU_TASK_ID" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author PM missing FLEET_BIN fails open (exit 0)"
+
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_NON_PM_REPO" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "author non-PM console without id exits 2 (the Fleet-Task gate is repo-agnostic since feat/ptt-p4b)"
+
+# Exemptions: --bin stub, engine-qualify role, AUTOPILOT_PARENT_RUN_ID inheritance
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" --bin "$STUB_COD" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author PM --bin stub exempt"
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_DISPATCH_ROLE="engine-qualify" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author PM engine-qualify exempt"
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID PATH="$AU_PATH_BIN:$PATH" FLEET_BIN="$AU_FLEET_DONE" AUTOPILOT_PARENT_RUN_ID="parent-r1" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo-root "$AU_PM_REPO" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author PM AUTOPILOT_PARENT_RUN_ID inherited without re-check"
+
+# Fail-soft progress: exit 3 stub never changes stdout JSON or exit code; no id writes no line
+rm -f "$AU_FLEET_LOG"
+OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_COD" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author no-task exits 0"
+assert_file_absent "$AU_FLEET_LOG" "author no-task writes no progress line"
+
+OUT="$(env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$AU_FLEET_EXIT3" AUTOPILOT_UPSTREAM_TASK_ID="$AU_TASK_ID" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_COD" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "author fail-soft keeps exit 0 when FLEET_BIN exits 3"
+assert_contains "$OUT" '"status": "authored"' "author fail-soft keeps authored JSON"
+
+# --runner local maps onto cc-shim + qwen_local + bwrap, and refuses a conflicting endpoint.
+STUB_LOCAL_AUTHOR="$TEST_TMP/runner-local-author"
+cat > "$STUB_LOCAL_AUTHOR" <<'EOF'
+#!/usr/bin/env bash
+prompt=$(cat || true)
+begin=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+end=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+tool="${ENABLE_TOOL_SEARCH-<unset>}"
+if [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC+x}" ]; then dis=set; else dis=unset; fi
+anc=""
+p=$$
+i=0
+while [ "$i" -lt 6 ]; do
+  p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  [ -n "$p" ] && [ "$p" != 0 ] || break
+  c=$(ps -o comm= -p "$p" 2>/dev/null | tr -d ' ')
+  anc="$anc $c"
+  i=$((i + 1))
+done
+body="BASE:${ANTHROPIC_BASE_URL}
+TOOL_SEARCH:${tool}
+DISABLE_TRAFFIC:${dis}
+ANC:${anc}
+ARGV:$*"
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n%s\n%s\n' "$begin" "$body" "$end"
+else
+  printf '%s\n' "$body"
+fi
+exit 0
+EOF
+chmod +x "$STUB_LOCAL_AUTHOR"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; AUTOPILOT_TEST_CN_GATE_OFF=1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+  DISPATCH_QUIET=1 "$SCRIPT" --runner local --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
+EXIT=$?
+[ "$EXIT" -eq 0 ] || printf 'dispatch-author diagnostic (local): %s\n' "$OUT" >&2
+assert_eq "0" "$EXIT" "author --runner local exits 0"
+assert_contains "$OUT" '"runner": "local"' "author local result runner is local"
+assert_contains "$OUT" '"resolved_runner": "cc-shim"' "author local result resolved_runner is cc-shim"
+assert_contains "$OUT" '"endpoint": "qwen_local"' "author local result endpoint is qwen_local"
+AU_LOCAL_LOG="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
+assert_contains "$(cat "$AU_LOCAL_LOG")" "BASE:http://127.0.0.1:9" "author local reached cc-shim with qwen_local base url"
+assert_contains "$(cat "$AU_LOCAL_LOG")" "TOOL_SEARCH:false" "author local child sets ENABLE_TOOL_SEARCH=false"
+assert_contains "$(cat "$AU_LOCAL_LOG")" "DISABLE_TRAFFIC:unset" "author local child does not set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+assert_contains "$(cat "$AU_LOCAL_LOG")" "bwrap" "author local child runs under bwrap"
+assert_contains "$(cat "$AU_LOCAL_LOG")" "ARGV:-p " "author local argv is the cc-shim -p form"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; AUTOPILOT_TEST_CN_GATE_OFF=1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+  DISPATCH_QUIET=1 "$SCRIPT" --runner local --endpoint other --model mini --prompt-file "$PROMPT" --bin "$STUB_LOCAL_AUTHOR" --context-window off 2>&1)"
+EXIT=$?
+assert_eq "2" "$EXIT" "author --runner local --endpoint other exits 2"
+assert_contains "$OUT" "precondition_failed" "author local endpoint conflict is a precondition failure"
+assert_contains "$OUT" "conflicts with --endpoint other" "author local endpoint conflict names --endpoint other"
 
 finalize_test

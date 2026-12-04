@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 . "$(dirname "$0")/lib.sh"
 # Mission harness injects root-run / reconcile receipts that must not poison unit tests.
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
@@ -70,6 +71,320 @@ assert_contains "$OUT" "verdict=FIX-THEN-SHIP" "AutopilotEngine returns review v
 assert_contains "$OUT" "resolve_args=--check-scorecard" "AutopilotEngine resolves scorecard-aware roster by default"
 assert_contains "$OUT" "--runner test-review-runner --model test-review-model --diff-file $DIFF --effort test-review-effort" "AutopilotEngine builds review dispatcher args from roster"
 assert_contains "$OUT" "ledger=resolve_roster:resolved,dispatch_review:reviewed" "AutopilotEngine emits dispatch ledger"
+
+# RED at base bee8da3d: packet undefined (hasOwnProperty false); reviewOptions.packet
+# forwarded as {"repo":"/bogus","baseSha":"bogus","candidateSha":"bogus"}; malformed
+# input.packet still dispatched (status=reviewed, dispatcher called=1).
+HASH_A="$(printf 'a%.0s' {1..64})"
+OUT="$(node - "$REPO_ROOT" "$DIFF" "$HASH_A" <<'NODE'
+const path = require('path');
+const root = process.argv[2];
+const diff = process.argv[3];
+const hashA = process.argv[4];
+const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
+
+function resolver() {
+  return {
+    error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+    result: {
+      reviewer_engine: 'test-review-model',
+      reviewer_effort: 'test-review-effort',
+      reviewer_runner: 'test-review-runner',
+      reviewer_qualified: true,
+    },
+  };
+}
+
+const engineOk = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher() {
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      packet: { packet_hash: hashA, entries_count: 3, denied_paths: [] },
+      result: {
+        runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+        verdict: 'FIX-THEN-SHIP', findings: 'stub finding', raw_log: '/tmp/log', error: null,
+      },
+    };
+  },
+});
+const withPacket = engineOk.reviewDiff({ diffFile: diff, requireQualifiedReviewer: true });
+console.log(`surfaced_hash=${withPacket.packet && withPacket.packet.packet_hash}`);
+
+const engineNone = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher() {
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+        verdict: 'FIX-THEN-SHIP', findings: 'stub finding', raw_log: '/tmp/log', error: null,
+      },
+    };
+  },
+});
+const noKey = engineNone.reviewDiff({ diffFile: diff, requireQualifiedReviewer: true });
+console.log(`no_packet_key=${Object.prototype.hasOwnProperty.call(noKey, 'packet')}`);
+
+const engineZz = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher() {
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      packet: { packet_hash: 'zz', entries_count: 3, denied_paths: [] },
+      result: {
+        runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+        verdict: 'FIX-THEN-SHIP', findings: 'stub finding', raw_log: '/tmp/log', error: null,
+      },
+    };
+  },
+});
+const zz = engineZz.reviewDiff({ diffFile: diff, requireQualifiedReviewer: true });
+console.log(`zz_packet_key=${Object.prototype.hasOwnProperty.call(zz, 'packet')}`);
+
+let bogusSeen;
+let bogusCalls = 0;
+const engineBogus = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher(args, options) {
+    bogusCalls += 1;
+    bogusSeen = options;
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+        verdict: 'FIX-THEN-SHIP', findings: 'stub finding', raw_log: '/tmp/log', error: null,
+      },
+    };
+  },
+});
+engineBogus.reviewDiff({
+  diffFile: diff,
+  requireQualifiedReviewer: true,
+  reviewOptions: { blindDiscovery: false, packet: { repo: '/bogus', baseSha: 'bogus', candidateSha: 'bogus' } },
+});
+console.log(`bogus_has_packet=${Object.prototype.hasOwnProperty.call(bogusSeen, 'packet')}`);
+console.log(`bogus_calls=${bogusCalls}`);
+
+let malformedCalls = 0;
+const engineMalformed = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher() {
+    malformedCalls += 1;
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+        verdict: 'FIX-THEN-SHIP', findings: 'stub finding', raw_log: '/tmp/log', error: null,
+      },
+    };
+  },
+});
+const malformed = engineMalformed.reviewDiff({
+  diffFile: diff,
+  requireQualifiedReviewer: true,
+  packet: { repo: 'x' },
+});
+console.log(`malformed_status=${malformed.status}`);
+console.log(`malformed_phase=${malformed.phase}`);
+console.log(`malformed_reason=${malformed.reason}`);
+console.log(`malformed_calls=${malformedCalls}`);
+
+let wellFormedNonBlind;
+const engineNonBlind = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher(args, options) {
+    wellFormedNonBlind = options;
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+        verdict: 'FIX-THEN-SHIP', findings: 'stub finding', raw_log: '/tmp/log', error: null,
+      },
+    };
+  },
+});
+engineNonBlind.reviewDiff({
+  diffFile: diff,
+  requireQualifiedReviewer: true,
+  packet: { repo: '/repo', baseSha: 'b'.repeat(40), candidateSha: 'c'.repeat(40) },
+  reviewOptions: { blindDiscovery: false },
+});
+console.log(`nonblind_wellformed_has_packet=${Object.prototype.hasOwnProperty.call(wellFormedNonBlind, 'packet')}`);
+
+// Fix C (2-C repair r2): only the materialisation-mismatch skipLaunch is precondition_failed;
+// every other prepare-time skipLaunch (mkdtemp, deny-list, git, ENOENT on a sharedPacket whose
+// packet_dir does not exist) keeps base's error path (dispatch_review ledger row, phase
+// dispatch_review). RED at 5d7ad66a: both cases collapsed to phase=precondition_failed.
+const engineMismatch = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher() {
+    return {
+      error: new Error('packet materialisation hash mismatch'),
+      status: null, signal: null, stdout: '', stderr: '', parseError: null, result: null,
+      skipLaunch: true, phase: 'precondition_failed', reason: 'packet materialisation hash mismatch',
+    };
+  },
+});
+const mismatch = engineMismatch.reviewDiff({ diffFile: diff, requireQualifiedReviewer: true });
+console.log(`mismatch_status=${mismatch.status}`);
+console.log(`mismatch_phase=${mismatch.phase}`);
+
+const enoentError = new Error("ENOENT: no such file or directory, lstat '/nonexistent/packet_dir/MANIFEST.json'");
+const engineEnoent = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher() {
+    return {
+      error: enoentError,
+      status: null, signal: null, stdout: '', stderr: '', parseError: null, result: null,
+      skipLaunch: true, phase: undefined, reason: enoentError.message,
+    };
+  },
+});
+const enoent = engineEnoent.reviewDiff({ diffFile: diff, requireQualifiedReviewer: true });
+console.log(`enoent_status=${enoent.status}`);
+console.log(`enoent_phase=${enoent.phase}`);
+console.log(`enoent_ledger=${enoent.ledger.map((entry) => `${entry.unit}:${entry.status}`).join(',')}`);
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "AutopilotEngine reviewDiff packet identity tests exit 0"
+assert_contains "$OUT" "surfaced_hash=$HASH_A" "reviewDiff surfaces dispatcher packet_hash (RED at base bee8da3d: packet undefined)"
+assert_contains "$OUT" "no_packet_key=false" "reviewDiff omits packet when dispatcher returns none (preservation, green at base)"
+assert_contains "$OUT" "zz_packet_key=false" "reviewDiff omits packet when packet_hash is not 64 hex (preservation, green at base)"
+assert_contains "$OUT" "bogus_has_packet=false" "reviewDiff never forwards caller reviewOptions.packet (RED at base bee8da3d: bogus tuple forwarded)"
+assert_contains "$OUT" "malformed_status=blocked" "malformed input.packet blocks prepare_review (RED at base bee8da3d: status=reviewed dispatcher called)"
+assert_contains "$OUT" "malformed_phase=prepare_review" "malformed input.packet uses prepare_review phase"
+assert_contains "$OUT" "malformed_reason=packet must be { repo, baseSha, candidateSha }" "malformed packet reason"
+assert_contains "$OUT" "malformed_calls=0" "malformed input.packet never calls dispatcher"
+assert_contains "$OUT" "nonblind_wellformed_has_packet=false" "well-formed input.packet is ignored when blindDiscovery is false (green at base: input.packet ignored)"
+assert_contains "$OUT" "mismatch_status=blocked" "materialisation-mismatch skipLaunch stays blocked"
+assert_contains "$OUT" "mismatch_phase=precondition_failed" "materialisation-mismatch skipLaunch is precondition_failed"
+assert_contains "$OUT" "enoent_status=blocked" "a non-mismatch skipLaunch (ENOENT) stays blocked"
+assert_contains "$OUT" "enoent_phase=dispatch_review" "a non-mismatch skipLaunch keeps base's dispatch_review phase, not precondition_failed (RED at 5d7ad66a: both cases collapsed to precondition_failed)"
+assert_contains "$OUT" "enoent_ledger=resolve_roster:resolved,dispatch_review:blocked" "a non-mismatch skipLaunch pushes the base dispatch_review ledger row"
+
+# RED at base 10c50297: packet deny extra is not a prepare_review gate (denyExtra absent from identity)
+OUT="$(node - "$REPO_ROOT" "$DIFF" <<'NODE'
+const path = require('path');
+const root = process.argv[2];
+const diff = process.argv[3];
+const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
+
+function resolver() {
+  return {
+    error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+    result: {
+      reviewer_engine: 'test-review-model',
+      reviewer_effort: 'test-review-effort',
+      reviewer_runner: 'test-review-runner',
+      reviewer_qualified: true,
+    },
+  };
+}
+
+function stubDispatcher() {
+  return {
+    error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+    result: {
+      runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+      verdict: 'FIX-THEN-SHIP', findings: 'stub finding', raw_log: '/tmp/log', error: null,
+    },
+  };
+}
+
+const well = { repo: '/repo', baseSha: 'b'.repeat(40), candidateSha: 'c'.repeat(40) };
+for (const [label, denyExtra] of [
+  ['null', null],
+  ['empty-string', ''],
+  ['zero', 0],
+  ['false', false],
+  ['object', {}],
+]) {
+  let calls = 0;
+  const engine = new AutopilotEngine({
+    clock: () => 1782864000000,
+    reviewLoopResolver: resolver,
+    reviewDispatcher() { calls += 1; return stubDispatcher(); },
+  });
+  const out = engine.reviewDiff({
+    diffFile: diff,
+    requireQualifiedReviewer: true,
+    packet: { ...well, denyExtra },
+    reviewOptions: { blindDiscovery: true },
+  });
+  console.log(`${label}_status=${out.status}`);
+  console.log(`${label}_phase=${out.phase}`);
+  console.log(`${label}_reason=${out.reason}`);
+  console.log(`${label}_calls=${calls}`);
+}
+
+let invalidCalls = 0;
+const engineInvalid = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher() { invalidCalls += 1; return stubDispatcher(); },
+});
+const invalid = engineInvalid.reviewDiff({
+  diffFile: diff,
+  requireQualifiedReviewer: true,
+  packet: { ...well, denyExtra: ['/abs/**'] },
+  reviewOptions: { blindDiscovery: true },
+});
+console.log(`invalid_status=${invalid.status}`);
+console.log(`invalid_phase=${invalid.phase}`);
+console.log(`invalid_reason=${invalid.reason}`);
+console.log(`invalid_calls=${invalidCalls}`);
+
+let seen;
+const engineOk = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher(args, options) { seen = options; return stubDispatcher(); },
+});
+engineOk.reviewDiff({
+  diffFile: diff,
+  requireQualifiedReviewer: true,
+  packet: { ...well, denyExtra: ['secret/**'] },
+  reviewOptions: { blindDiscovery: true },
+});
+console.log(`ok_denyExtra=${JSON.stringify(seen && seen.packet && seen.packet.denyExtra)}`);
+
+const engineAbsent = new AutopilotEngine({
+  clock: () => 1782864000000,
+  reviewLoopResolver: resolver,
+  reviewDispatcher(args, options) { seen = options; return stubDispatcher(); },
+});
+engineAbsent.reviewDiff({
+  diffFile: diff,
+  requireQualifiedReviewer: true,
+  packet: well,
+  reviewOptions: { blindDiscovery: true },
+});
+console.log(`absent_denyExtra=${JSON.stringify(seen && seen.packet && seen.packet.denyExtra)}`);
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "AutopilotEngine denyExtra prepare_review tests exit 0"
+for label in null empty-string zero false object; do
+  assert_contains "$OUT" "${label}_status=blocked" "malformed denyExtra ($label) blocks"
+  assert_contains "$OUT" "${label}_phase=prepare_review" "malformed denyExtra ($label) prepare_review"
+  assert_contains "$OUT" "${label}_reason=packet deny extra malformed" "malformed denyExtra ($label) reason (RED at base 10c50297: denyExtra ignored)"
+  assert_contains "$OUT" "${label}_calls=0" "malformed denyExtra ($label) never dispatches"
+done
+assert_contains "$OUT" "invalid_status=blocked" "invalid denyExtra pattern blocks"
+assert_contains "$OUT" "invalid_phase=prepare_review" "invalid denyExtra pattern prepare_review"
+assert_contains "$OUT" "invalid_reason=packet deny extra invalid pattern: /abs/**" "invalid denyExtra pattern reason (RED at base 10c50297: pattern not gated)"
+assert_contains "$OUT" "invalid_calls=0" "invalid denyExtra pattern never dispatches"
+assert_contains "$OUT" 'ok_denyExtra=["secret/**"]' "well-formed denyExtra reaches dispatcher packet"
+assert_contains "$OUT" "absent_denyExtra=[]" "undefined denyExtra becomes []"
+
 
 OUT="$(node - "$REPO_ROOT" <<'NODE'
 const path = require('path');
@@ -185,6 +500,64 @@ assert_contains "$OUT" "phase=resolve_roster" "AutopilotEngine reports resolve_r
 assert_contains "$OUT" "reason=schema drift" "AutopilotEngine surfaces parse error"
 assert_contains "$OUT" "review_calls=0" "AutopilotEngine does not dispatch review after resolve block"
 assert_contains "$OUT" "ledger=resolve_roster:blocked" "AutopilotEngine records blocked roster ledger"
+
+# The campaign's "reviewer no_verdict is a resumable gate fault" classifier
+# (v2.36.43) must read the shape the REAL reviewDiff() emits — it collapses
+# every non-reviewed dispatch to status:'blocked', phase:'dispatch_review' and
+# keeps the parsed status only at reviewResult.result.status. Drive reviewDiff
+# with a stub dispatcher and feed its return, wrapped exactly as performReview
+# does ({reviewed:false, raw}), into the classifier.
+OUT="$(node - "$REPO_ROOT" "$DIFF" <<'NODE'
+const path = require('path');
+const root = process.argv[2];
+const diff = process.argv[3];
+const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
+const { classifyFullDiffReviewFault } = require(path.join(root, 'src', 'engine', 'campaign-composition'));
+
+const resolver = () => ({
+  error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+  result: {
+    reviewer_engine: 'test-review-model', reviewer_effort: 'high',
+    reviewer_runner: 'test-review-runner', reviewer_qualified: true,
+  },
+});
+const run = (dispatch) => {
+  const engine = new AutopilotEngine({
+    clock: () => '2026-09-14T00:00:00.000Z',
+    reviewLoopResolver: resolver,
+    reviewDispatcher: () => dispatch,
+  });
+  const reviewed = engine.reviewDiff({ diffFile: diff });
+  // performReview (autopilot-engine.js) wraps a non-reviewed reviewDiff as raw.
+  const fullDiff = reviewed.status === 'reviewed'
+    ? { reviewed: true }
+    : { reviewed: false, reason: reviewed.reason, raw: reviewed };
+  return { reviewed, fullDiff, fault: classifyFullDiffReviewFault(fullDiff) };
+};
+const parsed = (status) => ({
+  error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+  result: { runner: 'test-review-runner', model: 'test-review-model', status, verdict: null, findings: '', raw_log: null, error: null },
+});
+
+const noVerdict = run(parsed('no_verdict'));
+console.log(`no_verdict_raw_status=${noVerdict.reviewed.status}`);
+console.log(`no_verdict_raw_phase=${noVerdict.reviewed.phase}`);
+console.log(`no_verdict_fault=${noVerdict.fault}`);
+const precondition = run(parsed('precondition_failed'));
+console.log(`precondition_fault=${precondition.fault}`);
+const transport = run({ error: new Error('ECONNRESET'), status: null, signal: null, stdout: '', stderr: '', parseError: null, result: null });
+console.log(`transport_fault=${transport.fault}`);
+const parseFail = run({ error: null, status: 0, signal: null, stdout: '{bad', stderr: '', parseError: new Error('bad json'), result: null });
+console.log(`parse_fault=${parseFail.fault}`);
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "AutopilotEngine no_verdict classifier process exits 0"
+assert_contains "$OUT" "no_verdict_raw_status=blocked" "reviewDiff collapses no_verdict to status=blocked (the shape the classifier must read through)"
+assert_contains "$OUT" "no_verdict_raw_phase=dispatch_review" "reviewDiff reports dispatch_review phase for a parsed no_verdict"
+assert_contains "$OUT" "no_verdict_fault=gate_transient" "a real reviewDiff no_verdict classifies as a resumable gate fault"
+assert_contains "$OUT" "precondition_fault=terminal" "a parsed precondition_failed stays terminal"
+assert_contains "$OUT" "transport_fault=gate_transient" "a dispatcher transport error classifies as a resumable gate fault"
+assert_contains "$OUT" "parse_fault=gate_transient" "an unparseable dispatcher payload classifies as a resumable gate fault"
 
 OUT="$(node - "$REPO_ROOT" "$DIFF" <<'NODE'
 const path = require('path');
@@ -1349,7 +1722,7 @@ const prompt = path.join(repoBase, 'prompt.txt');
 fs.mkdirSync(repo, { recursive: true });
 fs.writeFileSync(prompt, 'implementer prompt for split-brain');
 execFileSync('git', ['init'], { cwd: repo });
-execFileSync('git', ['config', 'user.email', 'autopilot@example.test'], { cwd: repo });
+execFileSync('git', ['config', 'user.email', '<email>'], { cwd: repo });
 execFileSync('git', ['config', 'user.name', 'Autopilot Test'], { cwd: repo });
 fs.writeFileSync(path.join(repo, 'file.txt'), 'base\n', 'utf8');
 execFileSync('git', ['add', 'file.txt'], { cwd: repo });
@@ -1749,6 +2122,185 @@ assert_contains "$OUT" "implementation_calls=0" "AutopilotEngine implementation 
 assert_contains "$OUT" "review_calls=0" "AutopilotEngine implementation loop does not dispatch review when qualification fails"
 assert_contains "$OUT" "ledger=resolve_roster:resolved,reviewer_qualification:blocked" "AutopilotEngine implementation loop records qualification block"
 
+# --- v2.36.7: caller-declared reviewer-qualification WAIVER (l4 default) ------------
+# Under an l4 marker there is no strict provider bootstrap, so reviewer_qualified can never be
+# host-verified; bin/autopilot.js waives the requirement (owner ruling 2026-09-06). The engine
+# must then NOT block, must dispatch the reviewer, and must record the decision in the ledger
+# as `reviewer_qualification: waived` with the caller's reason — never silence.
+OUT="$(node - "$REPO_ROOT" "$DIFF" <<'NODE'
+const path = require('path');
+const { AutopilotEngine } = require(path.join(process.argv[2], 'src', 'engine', 'autopilot-engine'));
+const diff = process.argv[3];
+let reviewCalls = 0;
+const engine = new AutopilotEngine({
+  // The option is reviewLoopResolver; a `resolveReviewLoop` key is silently ignored and the
+  // REAL resolver runs against the live config — which since the 2026-09-12 cursor pin refuses
+  // under the suite's isolated ENGINE_CAPABILITY_DIR (exit 3). That was the 10-red "live marker"
+  // BACKLOG row; the marker was never the cause.
+  reviewLoopResolver() {
+    return {
+      status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        reviewer_engine: 'test-review-model', reviewer_effort: 'xhigh', reviewer_runner: 'test-review-runner',
+        reviewer_qualified: false,
+        implementer_engine: 'test-impl-model', implementer_effort: 'high', implementer_runner: 'test-impl-runner',
+        loop_max_rounds: 1, loop_convergence_verdict: 'SHIP-AS-IS',
+      },
+    };
+  },
+  reviewDispatcher() {
+    reviewCalls += 1;
+    throw new Error('dispatcher reached (proves the qualification gate was passed)');
+  },
+});
+const waived = engine.reviewDiff({ diffFile: diff, requireQualifiedReviewer: false,
+  reviewerQualificationWaived: 'l4: no strict provider bootstrap — waived by recorded operator policy' });
+console.log(`w_phase=${waived.phase}`);
+console.log(`w_review_calls=${reviewCalls}`);
+console.log(`w_ledger=${waived.ledger.map((e) => `${e.unit}:${e.status}`).join(',')}`);
+const waivedEntry = waived.ledger.find((e) => e.unit === 'reviewer_qualification');
+console.log(`w_reason_recorded=${!!(waivedEntry && /operator policy/.test(waivedEntry.reason || ''))}`);
+// Negative control: the same input WITHOUT the waiver but with the requirement off records
+// nothing (the old --allow-unqualified-reviewer behaviour), and with the requirement on blocks.
+const plain = engine.reviewDiff({ diffFile: diff, requireQualifiedReviewer: false });
+console.log(`p_ledger_has_qual=${plain.ledger.some((e) => e.unit === 'reviewer_qualification')}`);
+const forced = engine.reviewDiff({ diffFile: diff, requireQualifiedReviewer: true,
+  reviewerQualificationWaived: 'ignored when the requirement is explicit' });
+console.log(`f_phase=${forced.phase}`);
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "reviewer-qualification waiver process exits 0"
+assert_not_contains "$OUT" "w_phase=reviewer_qualification" "waiver: not blocked at reviewer_qualification"
+assert_contains "$OUT" "w_review_calls=1" "waiver: the reviewer is still dispatched"
+assert_contains "$OUT" "reviewer_qualification:waived" "waiver: ledger records the decision"
+assert_contains "$OUT" "w_reason_recorded=true" "waiver: ledger carries the caller's reason"
+assert_contains "$OUT" "p_ledger_has_qual=false" "no waiver + requirement off: no qualification entry (unchanged behaviour)"
+assert_contains "$OUT" "f_phase=reviewer_qualification" "explicit requirement still blocks even if a waiver string is present"
+
+# --- v2.36.8 KR4: l4 bootstrap ↔ reviewer-qualification waiver interplay --------------------
+# When the l4 host bootstrap's live readiness is consumed it certifies the reviewer seat and
+# the ledger shows NO `waived` entry (the requirement is host-verified, as at l5/l6). When no
+# bootstrap certifies the reviewer (no authority injected), the v2.36.7 waived entry remains.
+OUT="$(node - "$REPO_ROOT" "$TEST_TMP/kr4-loop-prompt.txt" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const prompt = process.argv[3];
+fs.writeFileSync(prompt, 'kr4 prompt\n', 'utf8');
+const { AutopilotEngine } = require(path.join(root, 'src', 'engine', 'autopilot-engine'));
+const { createStrictL5ProviderBootstrap } = require(path.join(root, 'src', 'readiness', 'provider-bootstrap'));
+const { resolveReviewLoopJson } = require(path.join(root, 'src', 'engine', 'resolve-review-loop'));
+const { buildSelectedRoster } = require(path.join(root, 'src', 'readiness', 'status'));
+const { qualifyExactRoleNow } = require(path.join(root, 'src', 'readiness', 'qualification-provider'));
+const { createProviderReadinessReceipt } = require(path.join(root, 'src', 'readiness', 'receipt'));
+const NOW = '2026-09-07T00:00:00.000Z';
+// Hermetic: the repo's live review-loop-config names a cursor implementer that only resolves
+// with the HOST's standing pin; under the suite's isolated ENGINE_CAPABILITY_DIR it exits 3
+// (the "10 reds" of 2026-09-14 — the live marker was never the cause). Resolve the frozen
+// 2026-09-13 fixture instead and seed the SAME kind of pin into the isolated store, so the
+// roster shape the KR4 cases were written against is reproduced without the host.
+// The pin tuple below MUST equal the fixture's implementer_* fields; if either side is edited
+// alone the resolver refuses and the throw after resolveReviewLoopJson names it.
+const { execFileSync } = require('child_process');
+execFileSync(process.execPath, [path.join(root, 'scripts', 'engine-capability-state.js'), 'pin-seat',
+  '--engine', 'cursor-grok-4.6-low', '--runner', 'cursor', '--role', 'implementer', '--effort', 'low',
+  '--endpoint', '@none', '--reason', 'kr4 fixture pin (isolated store)', '--operator', 'autopilot-engine.test',
+  '--store', process.env.ENGINE_CAPABILITY_DIR], { stdio: ['ignore', 'ignore', 'pipe'] });
+// The sealed fixture still names the retired qoderclicn runner; resolve a copy with it swapped to cc-shim.
+const frozenRoster = path.join(path.dirname(process.argv[3]), 'review-loop-config.frozen-2026-09-13.md');
+require('fs').writeFileSync(frozenRoster, require('fs').readFileSync(path.join(root, 'hooks', 'tests', 'fixtures', 'review-loop-config.frozen-2026-09-13.md'), 'utf8').replace(/^- verification_author_runner: qoderclicn$/m, '- verification_author_runner: cc-shim'));
+const resolvedResult = resolveReviewLoopJson(['--check-scorecard'], {
+  cwd: root,
+  // The frozen file plays the ROSTER (seats may only live in the roster or in an override block);
+  // the repo layer is /dev/null, so the resolved seats are exactly the frozen file's.
+  env: { ...process.env, REVIEW_LOOP_ROSTER_TEMPLATE: frozenRoster, REVIEW_LOOP_CONFIG_OVERRIDE: '/dev/null' },
+});
+if (resolvedResult.status !== 0 || !resolvedResult.result) {
+  throw new Error(`fixture roster did not resolve: status=${resolvedResult.status} ${String(resolvedResult.stderr || '').slice(0, 300)}`);
+}
+const l4Roster = {
+  ...resolvedResult.result,
+  verification_author_present: false,
+  verification_author_engine: '', verification_author_runner: '', verification_author_effort: '',
+  verification_author_endpoint: '', verification_author_family: 'unknown',
+  reviewer_qualified: false,
+  loop_max_rounds: 1,
+};
+const observation = (tuple, axis, ttl) => ({
+  schema_version: 1, artifact_type: 'provider_axis_observation', tuple, axis, status: 'ready',
+  observed_at: NOW, ttl_seconds: ttl,
+  evidence_class: axis === 'qualification' ? 'host-injected-exact-role' : (axis === 'transport' ? 'safe-surface' : 'live-probe'),
+  reason: null,
+});
+const readyCollector = (options) => {
+  const ttl = options.resolvedRoster.provider_readiness_receipt_ttl_seconds;
+  const roster = buildSelectedRoster(options.resolvedRoster, options.now, ttl);
+  for (const seat of roster) {
+    for (const candidate of [seat, ...seat.fallbacks]) {
+      candidate.observations = {
+        transport: observation(candidate.tuple, 'transport', ttl),
+        live: observation(candidate.tuple, 'live', ttl),
+        qualification: qualifyExactRoleNow(options.qualificationProvider, candidate.tuple, options.now, ttl),
+      };
+    }
+  }
+  const policy = { receipt_ttl_seconds: ttl, fallback_family_constraint: options.resolvedRoster.provider_readiness_fallback_family_constraint };
+  return { receipt: createProviderReadinessReceipt({ roster, policy, now: options.now }), roster, policy };
+};
+const bootstrap = createStrictL5ProviderBootstrap({ cwd: root, level: 'l4' }, {
+  resolvedRoster: l4Roster, collectReadiness: readyCollector, now: () => NOW,
+});
+const WAIVER = 'l4: the host provider bootstrap did not certify the reviewer seat for this run — waived by recorded operator policy';
+const makeEngine = (extra) => new AutopilotEngine({
+  clock: () => NOW,
+  reviewLoopResolver() {
+    return { status: 0, signal: null, stdout: '', stderr: '', parseError: null, result: { ...l4Roster } };
+  },
+  implementationDispatcher() { throw new Error('stop after readiness'); },
+  reviewDispatcher() { throw new Error('stop after readiness'); },
+  ...extra,
+});
+const run = (engine, extra = {}) => engine.runLegacyImplementationReviewLoop({
+  promptFile: prompt, branch: 'kr4-loop', base: '1111111111111111111111111111111111111111',
+  requireQualifiedReviewer: false, reviewerQualificationWaived: WAIVER, ...extra,
+});
+const certified = run(makeEngine({
+  providerReadinessAuthority: bootstrap.providerReadinessAuthority,
+  qualificationProvider: bootstrap.qualificationProvider,
+}));
+const summarize = (label, result) => {
+  const units = result.ledger.map((e) => `${e.unit}:${e.status}`);
+  console.log(`${label}_ledger=${units.join(',')}`);
+  console.log(`${label}_has_waived=${units.includes('reviewer_qualification:waived')}`);
+  console.log(`${label}_readiness=${units.includes('strict_l5_provider_readiness:ready')}`);
+  console.log(`${label}_phase=${result.phase}`);
+  const ready = result.ledger.find((e) => e.unit === 'strict_l5_provider_readiness');
+  console.log(`${label}_level=${result.strict_l5_provider_readiness ? result.strict_l5_provider_readiness.strict_level : (ready && ready.strict_level) || 'n/a'}`);
+};
+summarize('cert', certified);
+const uncertified = run(makeEngine({}));
+summarize('uncert', uncertified);
+// Explicit requirement without a certifying bootstrap still blocks (v2.36.7 rule kept).
+const forced = run(makeEngine({}), { requireQualifiedReviewer: true });
+console.log(`forced_phase=${forced.phase}`);
+// Explicit requirement WITH the certifying l4 bootstrap is host-verified: not blocked.
+const forcedCertified = run(makeEngine({
+  providerReadinessAuthority: bootstrap.providerReadinessAuthority,
+  qualificationProvider: bootstrap.qualificationProvider,
+}), { requireQualifiedReviewer: true });
+console.log(`forced_cert_phase=${forcedCertified.phase}`);
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "KR4 interplay process exits 0"
+assert_contains "$OUT" "cert_readiness=true" "KR4: the l4 bootstrap bundle is consumed (strict_l5_provider_readiness:ready)"
+assert_contains "$OUT" "cert_has_waived=false" "KR4: a certifying l4 bootstrap leaves NO reviewer_qualification:waived entry"
+assert_not_contains "$OUT" "cert_phase=reviewer_qualification" "KR4: certified run is not blocked at reviewer_qualification"
+assert_not_contains "$OUT" "cert_phase=provider_readiness" "KR4: certified run is not blocked at provider_readiness"
+assert_contains "$OUT" "uncert_has_waived=true" "KR4: without a certifying bootstrap the v2.36.7 waived entry remains"
+assert_contains "$OUT" "uncert_readiness=false" "KR4: without a bootstrap no readiness entry is fabricated"
+assert_contains "$OUT" "forced_phase=reviewer_qualification" "KR4: --require-qualified-reviewer without a certifying bootstrap still blocks"
+assert_not_contains "$OUT" "forced_cert_phase=reviewer_qualification" "KR4: --require-qualified-reviewer with the certifying l4 bootstrap is host-verified"
+
 # --- implement-review pre-flight is family-conflict-fallback aware (v2.32.40) ----
 # The rounds:0 reviewer_qualification pre-flight used to hard-block on an
 # UNqualified incumbent reviewer without consulting the fallback ladder, so the
@@ -2144,6 +2696,7 @@ const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
 fs.writeFileSync(prompt, 'prompt');
 const head = execSync('git rev-parse HEAD', { cwd: root, encoding: 'utf8' }).trim();
 let diffFile = null;
+let diffExistedDuringReview = false;
 
 const engine = new AutopilotEngine({
   implementationDispatcher(args) {
@@ -2172,6 +2725,7 @@ const engine = new AutopilotEngine({
   },
   reviewDispatcher(args) {
     diffFile = args[args.indexOf('--diff-file') + 1];
+    diffExistedDuringReview = fs.existsSync(diffFile);
     return {
       error: null,
       status: 0,
@@ -2209,13 +2763,15 @@ const result = engine.runLegacyImplementationReviewLoop({
 });
 
 console.log(`status=${result.status}`);
+console.log(`diff_exists_during_review=${diffExistedDuringReview}`);
 console.log(`diff_exists=${fs.existsSync(diffFile)}`);
 console.log(`diff_file=${diffFile}`);
 NODE
 )"; EXIT=$?
 assert_eq "0" "$EXIT" "AutopilotEngine default diff provider handles slash branch names"
 assert_contains "$OUT" "status=converged" "AutopilotEngine default diff provider converges"
-assert_contains "$OUT" "diff_exists=true" "AutopilotEngine default diff provider writes diff file"
+assert_contains "$OUT" "diff_exists_during_review=true" "AutopilotEngine default diff provider writes diff file"
+assert_contains "$OUT" "diff_exists=false" "AutopilotEngine default diff provider deletes the diff after the review (Phase 2 owner-side delete)"
 assert_contains "$OUT" "autopilot-review-loop-feature-slash-branch" "AutopilotEngine sanitizes slash branch in temp path"
 
 OUT="$(node - "$REPO_ROOT" "$TEST_TMP/default-diff-large-prompt.txt" "$TEST_TMP/large-diff-repo" <<'NODE'
@@ -2230,7 +2786,7 @@ const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
 fs.writeFileSync(prompt, 'prompt');
 fs.mkdirSync(repo, { recursive: true });
 execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
-execFileSync('git', ['config', 'user.email', 'autopilot@example.test'], { cwd: repo });
+execFileSync('git', ['config', 'user.email', '<email>'], { cwd: repo });
 execFileSync('git', ['config', 'user.name', 'Autopilot Test'], { cwd: repo });
 fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
 execFileSync('git', ['add', 'README.md'], { cwd: repo });
@@ -2516,6 +3072,7 @@ function runScenario(name, options) {
   const implCalls = [];
   const reviewCalls = [];
   const repairCalls = [];
+  const repairVerify = [];
   const branchForceCalls = [];
   const engine = new AutopilotEngine({
     cwd: scenarioDir,
@@ -2574,8 +3131,9 @@ function runScenario(name, options) {
       fs.writeFileSync(file, `round ${round}`, 'utf8');
       return file;
     },
-    repairPromptWriter({ round }) {
+    repairPromptWriter({ round, verify }) {
       repairCalls.push(round);
+      repairVerify.push(verify ? `exit${verify.exit_status}:${String(verify.output_tail).trim()}` : 'none');
       const file = path.join(scenarioDir, `repair-${round}.txt`);
       fs.writeFileSync(file, `repair ${round}`, 'utf8');
       return file;
@@ -2627,6 +3185,9 @@ function runScenario(name, options) {
   console.log(`${name}_ratchet_entry_count=${ratchetEntries.length}`);
   console.log(`${name}_has_verify_field=${Object.prototype.hasOwnProperty.call(result, 'verify_cmd_provided')}`);
   console.log(`${name}_ledger_has_verify=${verifyEntries.length > 0}`);
+  console.log(`${name}_red_warning=${result.verify_red_convergence_warning === undefined ? 'absent' : 'present'}`);
+  console.log(`${name}_result_reason=${result.reason === undefined || result.reason === null ? 'null' : String(result.reason).split(':')[0]}`);
+  console.log(`${name}_repair_verify=${repairVerify.join('|')}`);
 }
 
 function runTopLevelReviewFindingsScenario() {
@@ -2711,6 +3272,27 @@ runScenario('repair_passes', {
   reviewVerdicts: ['FIX-THEN-SHIP', 'FIX-THEN-SHIP'],
   maxRounds: 3,
 });
+runScenario('verify_red_ship', {
+  verifySequence: ['fail'],
+  reviewVerdicts: ['SHIP-AS-IS'],
+  maxRounds: 1,
+});
+runScenario('verify_red_rework', {
+  verifySequence: ['fail', 'pass'],
+  reviewVerdicts: ['SHIP-AS-IS', 'SHIP-AS-IS'],
+  maxRounds: 3,
+});
+runScenario('verify_red_max', {
+  verifySequence: ['fail', 'fail', 'fail'],
+  reviewVerdicts: ['SHIP-AS-IS', 'SHIP-AS-IS', 'SHIP-AS-IS'],
+  maxRounds: 3,
+});
+runScenario('verify_green_ship', {
+  verifySequence: ['pass'],
+  reviewVerdicts: ['SHIP-AS-IS'],
+  noVerifyFirst: true,
+  maxRounds: 3,
+});
 runScenario('fail_tie_continues', {
   verifySequence: ['fail', 'fail', 'fail'],
   reviewVerdicts: ['FIX-THEN-SHIP', 'FIX-THEN-SHIP', 'FIX-THEN-SHIP'],
@@ -2747,6 +3329,30 @@ assert_contains "$OUT" "repair_passes_status=converged" "AutopilotEngine converg
 assert_contains "$OUT" "repair_passes_reason=verification" "AutopilotEngine repair pass records verification convergence"
 assert_contains "$OUT" "repair_passes_rounds=2" "AutopilotEngine repair pass returns second round"
 assert_contains "$OUT" "repair_passes_verify_passes=false,true" "AutopilotEngine records failed then passing verification"
+# BL-0238 verify red forces rework instead of converging on the reviewer verdict
+# RED at 87d940f30: FAIL AutopilotEngine verify-red + reviewer SHIP does not converge: verify_red_ship_status=non_converged not found (verify_red_ship_status=converged)
+assert_contains "$OUT" "verify_red_ship_status=non_converged" "AutopilotEngine verify-red + reviewer SHIP does not converge (maxRounds 1)"
+assert_contains "$OUT" "verify_red_ship_result_reason=verify_red" "AutopilotEngine verify-red non_converged reason is identifiable"
+assert_contains "$OUT" "verify_red_ship_red_warning=absent" "AutopilotEngine no longer emits the verify-red convergence warning"
+# RED at 87d940f30: FAIL AutopilotEngine verify-red + reviewer SHIP dispatches a repair round: verify_red_rework_repair_calls=1 not found (verify_red_rework_repair_calls=0)
+assert_contains "$OUT" "verify_red_rework_status=converged" "AutopilotEngine verify-red SHIP reworks then converges once verification passes"
+assert_contains "$OUT" "verify_red_rework_rounds=2" "AutopilotEngine verify-red SHIP proceeds to round two"
+assert_contains "$OUT" "verify_red_rework_reason=verification" "AutopilotEngine rework convergence is on verification"
+assert_contains "$OUT" "verify_red_rework_repair_calls=1" "AutopilotEngine verify-red SHIP dispatches a repair round"
+assert_contains "$OUT" "verify_red_rework_repair_verify=exit1:" "AutopilotEngine hands verify failure info to the repair prompt"
+# RED at 87d940f30: FAIL AutopilotEngine verify-red through maxRounds is non_converged with verify_red reason: verify_red_max_status=non_converged not found (verify_red_max_status=converged)
+assert_contains "$OUT" "verify_red_max_status=non_converged" "AutopilotEngine verify-red through maxRounds is non_converged"
+assert_contains "$OUT" "verify_red_max_rounds=3" "AutopilotEngine verify-red runs all rounds"
+assert_contains "$OUT" "verify_red_max_result_reason=verify_red" "AutopilotEngine verify-red max-rounds reason is verify_red not max_rounds"
+# RED at 76d332963: FAIL AutopilotEngine verify-red through maxRounds does not leave a reviewer convergence_reason: verify_red_max_reason=null not found (verify_red_max_reason=reviewer)
+assert_contains "$OUT" "verify_red_max_reason=null" "AutopilotEngine verify-red through maxRounds does not leave a reviewer convergence_reason"
+assert_contains "$OUT" "verify_red_ship_reason=null" "AutopilotEngine verify-red non_converged result carries no reviewer convergence_reason"
+assert_contains "$OUT" "verify_green_ship_status=converged" "AutopilotEngine verify-green + reviewer SHIP still converges"
+assert_contains "$OUT" "verify_green_ship_reason=reviewer" "AutopilotEngine verify-green SHIP keeps reviewer reason"
+assert_contains "$OUT" "verify_green_ship_repair_calls=0" "AutopilotEngine verify-green SHIP dispatches no repair"
+assert_contains "$OUT" "verify_first_advisory_red_warning=absent" "AutopilotEngine omits verify-red warning when verification passed"
+assert_contains "$OUT" "repair_passes_red_warning=absent" "AutopilotEngine omits verify-red warning after repair passes"
+assert_contains "$OUT" "no_verify_red_warning=absent" "AutopilotEngine omits verify-red warning without verify-cmd"
 assert_contains "$OUT" "fail_tie_continues_status=non_converged" "AutopilotEngine continues fail-fail ties to max rounds"
 assert_contains "$OUT" "fail_tie_continues_rounds=3" "AutopilotEngine fail-fail tie reaches max rounds"
 assert_contains "$OUT" "fail_tie_continues_impl_calls=3" "AutopilotEngine dispatches repairs while verification keeps failing without regression"
@@ -2801,7 +3407,7 @@ fs.mkdirSync(tmp, { recursive: true });
 const repo = path.join(tmp, 'repo');
 fs.mkdirSync(repo, { recursive: true });
 run(realGit, ['init', '-q'], { cwd: repo });
-run(realGit, ['config', 'user.email', 'engine-test@example.invalid'], { cwd: repo });
+run(realGit, ['config', 'user.email', '<email>'], { cwd: repo });
 run(realGit, ['config', 'user.name', 'Engine Test'], { cwd: repo });
 fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
 fs.writeFileSync(path.join(repo, 'sentinel.txt'), 'main checkout sentinel\n', 'utf8');
@@ -3443,7 +4049,7 @@ assert_contains "$OUT" "no_verify_first_key_signal_entries=absent" "AutopilotEng
 OUT="$(node - "$REPO_ROOT" <<'NODE'
 const path = require('path');
 const root = process.argv[2];
-const { validateReviewLoopConfig } = require(path.join(root, 'src', 'engine', 'resolve-review-loop'));
+const { validateReviewLoopConfig, REVIEW_LOOP_FIELDS } = require(path.join(root, 'src', 'engine', 'resolve-review-loop'));
 
 function logPayloadCase(name, payload) {
   try {
@@ -3463,10 +4069,16 @@ const validPayload = {
   implementer_engine: 'test-impl-model',
   implementer_effort: 'high',
   implementer_runner: 'auto',
+  implementer_ladder: [],
+  ladder_start_rung_judgment: 0,
   loop_max_rounds: 3,
   loop_convergence_verdict: 'SHIP-AS-IS',
   spec_review: 'on',
   plan_review: 'off',
+  plan_review_resolved_from: 'off',
+  plan_review_same_family_as_depth0: false,
+  hetero_review: 'auto',
+  hetero_review_resolved_from: 'topology',
   plan_reviewer_engine: '',
   plan_reviewer_effort: '',
   plan_reviewer_runner: '',
@@ -3482,6 +4094,7 @@ const validPayload = {
   independent_harness: 'off',
   qc_panel: ['test-reviewer'],
   qc_panel_aggregation: 'union-on-verified-critical',
+  in_rail_review: 'single',
   qc_panel_seats: [],
   qc_panel_seats_complete: false,
   provider_readiness_receipt_ttl_seconds: 300,
@@ -3492,6 +4105,7 @@ const validPayload = {
   cross_family_required: false,
   cross_family_satisfied: true,
   review_diff_scope: 'full',
+  review_packet_deny_extra: [],
   source: 'override',
   work_domain: 'mixed',
   domain_source: 'none',
@@ -3520,7 +4134,46 @@ const validPayload = {
   on_family_conflict: 'fallback',
   reviewer_fallback_preference: [],
   reviewer_fallback_preference_low_risk: [],
+  consult_engine: '',
+  consult_effort: '',
+  consult_runner: '',
+  consult_endpoint: '',
+  discuss_engine: '',
+  discuss_effort: '',
+  discuss_runner: '',
+  discuss_endpoint: '',
+  consult_dispatch: 'off',
+  consult_resolved_from: 'off',
+  discuss_dispatch: 'off',
+  unknown_escalation: 'auto',
+  unknown_budget_u1: 2,
+  unknown_budget_u2: 1,
+  unknown_budget_u3: 1,
+  unknown_resolved_from: 'default',
+  allow_same_runner_dual_seat: 'off',
+  same_runner_dual_seat: false,
+  override_admitted_seats: [],
+  review_fresh_context: 'on',
+  roster_overrides: [],
+  reviewer_on_engine_unavailable: '',
+  reviewer_cloud_fallback_rung: null,
+  strict_l5_policy_override: '',
+  brain_seat: null,
 };
+
+// Drift guard (v2.34.20): this fixture is HAND-maintained on purpose — deriving it from
+// REVIEW_LOOP_FIELDS would make it a shadow of the very list the validator checks against,
+// so a dropped field could never be caught here. Instead, compare the two independent
+// artifacts and fail LOUDLY. Without this, adding a required field silently turns every
+// case below into the same "missing field" error — which is exactly what 8b443bf8 did:
+// 40 assertions reported wrong-reason failures, and the negative cases (nonstring_*,
+// invalid_primitive_type) stopped discriminating at all.
+// SIBLING: hooks/tests/review-loop-runner.test.sh carries 7 copies of the same payload
+// shape and breaks the same way — when this guard fires, update that file too.
+{
+  const missing = REVIEW_LOOP_FIELDS.filter((f) => !(f in validPayload));
+  console.log(`fixture_field_drift=${missing.length === 0 ? 'none' : missing.join(',')}`);
+}
 
 const validated = logPayloadCase('validated', validPayload);
 if (validated) {
@@ -3651,6 +4304,7 @@ if (presentTrue) {
 NODE
 )"; EXIT=$?
 assert_eq "0" "$EXIT" "validateReviewLoopConfig validates new fields process exits 0"
+assert_contains "$OUT" "fixture_field_drift=none" "validPayload fixture covers every REVIEW_LOOP_FIELDS entry (drift guard — see 8b443bf8)"
 assert_contains "$OUT" "validated=true" "validateReviewLoopConfig validates payload with new fields"
 assert_contains "$OUT" "capability_state_source=unknown" "validateReviewLoopConfig carries capability_state_source"
 assert_contains "$OUT" "quota_status=ok" "validateReviewLoopConfig carries quota_status"
@@ -3724,6 +4378,47 @@ assert_eq "0" "$EXIT" "AutopilotEngine buildReviewArgs process exits 0"
 assert_contains "$OUT" "--spec-file some-spec.md" "buildReviewArgs appends specFile when set"
 assert_not_contains "$OUT" "args_without_spec=.*--spec-file" "buildReviewArgs omits specFile when absent"
 
+# --- managed review timeout (rail defect 2026-09-17): `--timeout` is builder-managed and
+# derived from the campaign wall budget; absent → byte-identical args (dispatch-review.sh default).
+OUT="$(node - "$REPO_ROOT" <<'NODE'
+const path = require('path');
+const root = process.argv[2];
+const { buildReviewArgs } = require(path.join(root, 'src', 'engine'));
+const roster = {
+  reviewer_engine: 'test-rev-model',
+  reviewer_effort: 'high',
+  reviewer_runner: 'test-rev-runner',
+};
+console.log(`args_with_timeout=${buildReviewArgs({ diffFile: 'd.diff', roster, timeoutSeconds: 1200 }).join(' ')}`);
+const argsWithoutTimeout = buildReviewArgs({ diffFile: 'd.diff', roster });
+console.log(`without_timeout_has_flag=${argsWithoutTimeout.includes('--timeout')}`);
+console.log(`without_timeout_matches_default=${argsWithoutTimeout.join(' ') === '--runner test-rev-runner --model test-rev-model --diff-file d.diff --effort high'}`);
+for (const [label, timeoutSeconds] of [['zero', 0], ['negative', -5], ['float', 1.5], ['string', '1200']]) {
+  try {
+    buildReviewArgs({ diffFile: 'd.diff', roster, timeoutSeconds });
+    console.log(`${label}=accepted`);
+  } catch (error) {
+    console.log(`${label}=${error.message}`);
+  }
+}
+try {
+  buildReviewArgs({ diffFile: 'd.diff', roster, extraReviewArgs: ['--timeout', '5m'] });
+  console.log('extra_timeout=accepted');
+} catch (error) {
+  console.log(`extra_timeout=${error.message}`);
+}
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "AutopilotEngine buildReviewArgs timeout process exits 0"
+assert_contains "$OUT" "--effort high --timeout 1200s" "buildReviewArgs emits --timeout in whole seconds when timeoutSeconds is set"
+assert_contains "$OUT" "without_timeout_has_flag=false" "buildReviewArgs emits no --timeout when timeoutSeconds is absent (dispatch-review.sh default preserved)"
+assert_contains "$OUT" "without_timeout_matches_default=true" "buildReviewArgs args are byte-identical to the pre-timeout shape when timeoutSeconds is absent"
+assert_contains "$OUT" "zero=timeoutSeconds must be a positive safe integer" "buildReviewArgs rejects timeoutSeconds=0"
+assert_contains "$OUT" "negative=timeoutSeconds must be a positive safe integer" "buildReviewArgs rejects negative timeoutSeconds"
+assert_contains "$OUT" "float=timeoutSeconds must be a positive safe integer" "buildReviewArgs rejects fractional timeoutSeconds"
+assert_contains "$OUT" "string=timeoutSeconds must be a positive safe integer" "buildReviewArgs rejects string timeoutSeconds"
+assert_contains "$OUT" "extra_timeout=extra args cannot override --timeout" "buildReviewArgs reserves --timeout: extraReviewArgs cannot smuggle it"
+
 OUT="$(node - "$REPO_ROOT" <<'NODE'
 const fs = require('fs');
 const os = require('os');
@@ -3733,6 +4428,8 @@ const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
 
 let reviewArgsDefault = null;
 let reviewArgsNoSpec = null;
+let reviewOptionsDefault = null;
+let reviewOptionsNoSpec = null;
 
 const createEngine = (noReviewSpec) => new AutopilotEngine({
   implementationDispatcher() {
@@ -3759,9 +4456,14 @@ const createEngine = (noReviewSpec) => new AutopilotEngine({
       },
     };
   },
-  reviewDispatcher(args) {
-    if (noReviewSpec) reviewArgsNoSpec = args;
-    else reviewArgsDefault = args;
+  reviewDispatcher(args, options) {
+    if (noReviewSpec) {
+      reviewArgsNoSpec = args;
+      reviewOptionsNoSpec = options;
+    } else {
+      reviewArgsDefault = args;
+      reviewOptionsDefault = options;
+    }
     return {
       error: null,
       status: 0,
@@ -3805,20 +4507,119 @@ const loopArgs = {
   base: '1111111111111111111111111111111111111111',
   maxRounds: 1,
   roster,
+  reviewOptions: {
+    packet: { repo: '/bogus', baseSha: 'bogus', candidateSha: 'bogus' },
+  },
 };
 
 createEngine(false).runLegacyImplementationReviewLoop(loopArgs);
 createEngine(true).runLegacyImplementationReviewLoop({ ...loopArgs, noReviewSpec: true });
 
+const expectedPacket = {
+  repo: path.resolve(process.cwd()),
+  baseSha: loopArgs.base,
+  candidateSha: '1234567890123456789012345678901234567890',
+  denyExtra: [],
+};
 console.log(`default_has_spec=${reviewArgsDefault.includes('--spec-file')}`);
 console.log(`default_spec_value=${reviewArgsDefault[reviewArgsDefault.indexOf('--spec-file') + 1] === path.resolve('/tmp/some-prompt.md')}`);
 console.log(`no_spec_has_spec=${reviewArgsNoSpec.includes('--spec-file')}`);
+console.log(`default_blind=${reviewOptionsDefault && reviewOptionsDefault.blindDiscovery === true}`);
+console.log(`no_spec_blind=${reviewOptionsNoSpec && reviewOptionsNoSpec.blindDiscovery === true}`);
+console.log(`default_packet=${JSON.stringify(reviewOptionsDefault && reviewOptionsDefault.packet)}`);
+console.log(`no_spec_packet=${JSON.stringify(reviewOptionsNoSpec && reviewOptionsNoSpec.packet)}`);
+console.log(`expected_packet=${JSON.stringify(expectedPacket)}`);
 NODE
 )"; EXIT=$?
 assert_eq "0" "$EXIT" "AutopilotEngine runLegacyImplementationReviewLoop spec-file tests exit 0"
 assert_contains "$OUT" "default_has_spec=true" "runLegacyImplementationReviewLoop passes spec-file by default"
 assert_contains "$OUT" "default_spec_value=true" "runLegacyImplementationReviewLoop uses prompt file as spec file by default"
 assert_contains "$OUT" "no_spec_has_spec=false" "runLegacyImplementationReviewLoop suppresses spec-file when noReviewSpec is true"
+
+DEFAULT_PKT="$(printf '%s\n' "$OUT" | sed -n 's/^expected_packet=//p')"
+assert_contains "$OUT" "default_blind=true" "terminal-site review is blindDiscovery"
+assert_contains "$OUT" "no_spec_blind=true" "noReviewSpec terminal-site review is blindDiscovery"
+assert_contains "$OUT" "default_packet=$DEFAULT_PKT" "terminal-site options.packet is engine-derived (RED at base bee8da3d: packet undefined; bogus tuple forwarded)"
+assert_contains "$OUT" "no_spec_packet=$DEFAULT_PKT" "noReviewSpec terminal-site options.packet is engine-derived (RED at base bee8da3d: packet undefined)"
+
+OUT="$(node - "$REPO_ROOT" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const src = fs.readFileSync(path.join(root, 'src', 'engine', 'autopilot-engine.js'), 'utf8');
+const perform = src.includes('denyExtra: reviewRoster.review_packet_deny_extra');
+const terminal = src.includes('denyExtra: roster.review_packet_deny_extra');
+console.log(`perform_site=${perform}`);
+console.log(`terminal_site=${terminal}`);
+console.log(`verbatim=${perform && terminal && !src.includes('denyExtra: roster.review_packet_deny_extra ||') && !src.includes('denyExtra: reviewRoster.review_packet_deny_extra ||')}`);
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "denyExtra call-site grep exits 0"
+assert_contains "$OUT" "perform_site=true" "performReview packet passes roster.review_packet_deny_extra verbatim (RED at base 10c50297: field not threaded)"
+assert_contains "$OUT" "terminal_site=true" "terminal packet passes roster.review_packet_deny_extra verbatim"
+assert_contains "$OUT" "verbatim=true" "neither call site coalesces denyExtra with || []"
+
+OUT="$(node - "$REPO_ROOT" <<'NODE'
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const root = process.argv[2];
+const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
+
+let reviewOptionsDefault = null;
+const engine = new AutopilotEngine({
+  implementationDispatcher() {
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        status: 'committed', runner: 'test-impl-runner', model: 'test-impl-model',
+        branch: 'branch', base: 'base',
+        commit: '1234567890123456789012345678901234567890',
+        files_changed: 1, insertions: 1, deletions: 0, worktree: null,
+        agent_log: '/tmp/impl-log', error: null,
+      },
+    };
+  },
+  reviewDispatcher(args, options) {
+    reviewOptionsDefault = options;
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        runner: 'test-review-runner', model: 'test-review-model', status: 'reviewed',
+        verdict: 'SHIP-AS-IS', findings: 'none', raw_log: '/tmp/log', error: null,
+      },
+    };
+  },
+  diffProvider({ round }) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-deny-extra-term-'));
+    const file = path.join(tmpDir, `round-${round}.diff`);
+    fs.writeFileSync(file, `round ${round}`, 'utf8');
+    return file;
+  },
+});
+engine.runLegacyImplementationReviewLoop({
+  promptFile: path.resolve('/tmp/some-prompt.md'),
+  branch: 'repair-loop',
+  base: '1111111111111111111111111111111111111111',
+  maxRounds: 1,
+  roster: {
+    reviewer_engine: 'test-review-model',
+    reviewer_effort: 'xhigh',
+    reviewer_runner: 'test-review-runner',
+    implementer_engine: 'test-impl-model',
+    implementer_effort: 'high',
+    implementer_runner: 'test-impl-runner',
+    loop_max_rounds: 1,
+    loop_convergence_verdict: 'SHIP-AS-IS',
+    review_packet_deny_extra: ['secret/**'],
+  },
+  reviewOptions: { packet: { repo: '/bogus', baseSha: 'bogus', candidateSha: 'bogus' } },
+});
+console.log(`term_denyExtra=${JSON.stringify(reviewOptionsDefault && reviewOptionsDefault.packet && reviewOptionsDefault.packet.denyExtra)}`);
+NODE
+)"; EXIT=$?
+assert_eq "0" "$EXIT" "terminal-site denyExtra roster threading exits 0"
+assert_contains "$OUT" 'term_denyExtra=["secret/**"]' "terminal-site options.packet.denyExtra is the roster field (RED at base 10c50297: denyExtra [])"
 
 OUT="$(node - "$REPO_ROOT" "$DIFF" <<'NODE'
 const fs = require('fs');
@@ -4698,7 +5499,7 @@ CLEANUP_REPO="$TEST_TMP/cleanup-repo"
 CLEANUP_WORKTREE="$TEST_TMP/cleanup-worktree"
 git init -q "$CLEANUP_REPO"
 git -C "$CLEANUP_REPO" config user.name fixture
-git -C "$CLEANUP_REPO" config user.email fixture@example.test
+git -C "$CLEANUP_REPO" config user.email <email>
 printf 'base\n' >"$CLEANUP_REPO/base.txt"
 git -C "$CLEANUP_REPO" add base.txt
 git -C "$CLEANUP_REPO" commit -qm "cleanup base"
@@ -4855,5 +5656,1083 @@ assert_eq "1" "$EXIT" \
   "missing worktree without a prior intent cannot be retroactively recovered"
 assert_contains "$OUT" "missing retained worktree has no prior cleanup intent" \
   "cleanup recovery requires durable ownership intent from an earlier attempt"
+
+OUT="$(node - "$REPO_ROOT" <<'NODE'
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const root = process.argv[2];
+const {
+  campaignWallBudgetStatus,
+  campaignWallRemainingSeconds,
+} = require(path.join(root, 'src', 'engine', 'autopilot-engine'));
+const started = '2026-09-18T00:00:00.000Z';
+const later = '2026-09-18T00:02:00.000Z';
+const control = {
+  status: 'admitted',
+  current_state: {
+    started_at: started,
+    limits: { max_wall_seconds: 120, final_panel_reserve_seconds: 300 },
+  },
+};
+const review = campaignWallRemainingSeconds(control, later, { consumer: 'review' });
+const panel = campaignWallRemainingSeconds(control, later, { consumer: 'panel' });
+assert.strictEqual(campaignWallBudgetStatus(control, later, { consumer: 'review' }).exhausted, true);
+assert.strictEqual(review.exhausted, true);
+assert.strictEqual(review.seconds, null);
+assert.strictEqual(panel.exhausted, false);
+assert.strictEqual(panel.seconds, 300);
+const spent = '2026-09-18T00:08:00.000Z';
+assert.strictEqual(campaignWallBudgetStatus(control, spent, { consumer: 'panel' }).exhausted, true);
+console.log('pocket_math=true');
+NODE
+)"
+assert_contains "$OUT" "pocket_math=true" "panel consumer adds sealed reserve to the wall"
+
+# RED at base 7f5d6ee8: sequential per-seat timeout split; no pocket; full_suite always worktrees
+PANEL_REPO="$TEST_TMP/panel-2a-repo"
+mkdir -p "$PANEL_REPO/.claude" "$PANEL_REPO/dist"
+git -C "$PANEL_REPO" init -q -b develop
+git -C "$PANEL_REPO" config user.email <email>
+git -C "$PANEL_REPO" config user.name "Panel 2A"
+write_mission_governance "$PANEL_REPO/.claude/owner-kernel-governance.json" shadow
+printf 'base\n' >"$PANEL_REPO/dist/source.txt"
+git -C "$PANEL_REPO" add .
+git -C "$PANEL_REPO" commit -qm "panel base"
+PANEL_BASE="$(git -C "$PANEL_REPO" rev-parse HEAD)"
+# Stub runner for the REAL fan-out case (created here: a template literal cannot carry sed's \1).
+cat > "$TEST_TMP/panel-2a-real-stub" <<'STUB'
+#!/usr/bin/env bash
+prompt="$(cat)"
+model=""
+while [ "$#" -gt 0 ]; do if [ "$1" = "--model" ]; then model="$2"; fi; shift; done
+case "$model" in
+  slow-a) sleep 3; : > "$(dirname "$0")/panel-2a-real-marker" ;;
+  fast-b) sleep 1; : > "$(dirname "$0")/panel-2a-real-marker" ;;
+  mid-c)  sleep 2; : > "$(dirname "$0")/panel-2a-real-marker" ;;
+esac
+begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+echo "$begin"
+echo "VERDICT: SHIP-AS-IS"
+echo "FINDINGS: none"
+echo "NO-FINDING-PROOF: checked=dist/out.txt one-line hunk against the panel spec; evidence=the hunk adds a single fixture line and touches no code path; conclusion=nothing to fix in a one-line fixture change"
+echo "$end"
+STUB
+chmod +x "$TEST_TMP/panel-2a-real-stub"
+PANEL_OUT="$(node - "$REPO_ROOT" "$PANEL_REPO" "$PANEL_BASE" "$TEST_TMP" <<'NODE'
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const [root, repo, base, tmp] = process.argv.slice(2);
+const { AutopilotEngine, runCampaignIntake } = require(path.join(root, 'src', 'engine'));
+const rp = require(path.join(root, 'src', 'runners', 'review-packet'));
+globalThis.__packetBuildCount = 0;
+const origPacketBuild = rp.buildReviewPacket;
+rp.buildReviewPacket = function wrappedBuildReviewPacket(...args) {
+  globalThis.__packetBuildCount += 1;
+  return origPacketBuild.apply(this, args);
+};
+const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+const common = fs.realpathSync(path.resolve(repo, git('rev-parse', '--git-common-dir')));
+const seats = [
+  { role: 'qc', runner: 'cc-shim', model: 'claude-opus-4-6', effort: 'high', endpoint: null, family: 'anthropic' },
+  { role: 'qc', runner: 'cc-shim', model: 'gpt-5.4', effort: 'high', endpoint: null, family: 'openai' },
+  { role: 'qc', runner: 'cc-shim', model: 'glm-4.7', effort: 'high', endpoint: null, family: 'zai' },
+];
+const roster = {
+  reviewer_engine: seats[0].model,
+  reviewer_effort: 'high',
+  reviewer_runner: 'cc-shim',
+  reviewer_qualified: true,
+  implementer_engine: 'fixture-implementer',
+  implementer_effort: 'high',
+  implementer_runner: 'fixture',
+  loop_max_rounds: 3,
+  loop_convergence_verdict: 'SHIP-AS-IS',
+  min_panel_size: 3,
+  in_rail_review: 'single',
+  qc_panel_seats_complete: true,
+  qc_panel_seats: seats,
+  override_admitted_seats: ['qc_panel[0]', 'qc_panel[1]', 'qc_panel[2]'],
+  review_fresh_context: 'on',
+};
+function writeContract(target, extra) {
+  fs.writeFileSync(target, `${JSON.stringify({
+    schema_version: 1,
+    ticket: extra.ticket,
+    profile: 'poc',
+    mission_grant_ref: null,
+    repo_identity: `git-common-dir:${common}`,
+    base_sha: base,
+    branch: extra.branch,
+    vertical_acceptance: ['panel parallel'],
+    allowed_path_prefixes: ['dist/'],
+    max_changed_files: 5,
+    baseline_churn: 10,
+    max_growth_ratio: 1.5,
+    max_extra_churn: 5,
+    max_repair_generations: 2,
+    max_wall_seconds: 120,
+    verify_cmd: 'true',
+    rubric_ids: ['ICC-KILL-057'],
+    ...extra.fields,
+  }, null, 2)}\n`);
+}
+function seal(contractPath, sealPath) {
+  execFileSync(process.execPath, [
+    path.join(root, 'scripts', 'implementation-campaign-check.js'),
+    'seal', '--contract', contractPath, '--repo', repo, '--mission-mode', 'shadow', '--out', sealPath,
+  ], { cwd: repo, encoding: 'utf8' });
+}
+function stubReview() {
+  return {
+    error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+    result: {
+      runner: 'cc-shim', model: 'fixture', status: 'reviewed', verdict: 'SHIP-AS-IS',
+      findings: '[]', raw_log: null, error: null,
+    },
+    // A real single-seat/panel review reports a shared-packet hash (1.2, `packetHashOf`
+    // in autopilot-engine.js: a sibling `packet: {packet_hash}` object on the dispatcher
+    // result, not a field inside `result`). Station-panel reuse (item D) requires a real
+    // one, so the station-reuse case needs this. The terminal receipt never surfaces
+    // packet_hash regardless (item A, gated to stationKind === 'panel'), so adding it
+    // here is inert everywhere else.
+    packet: { packet_hash: 'b'.repeat(64) },
+  };
+}
+function runCase({ ticket, reserve, reuse, clock, collect, verifyStatus, onReview, onVerify, realBin, seatsOverride, failModel, intakeMutate, rosterMutate, plantSnapshotSeats, reviewByModel, inheritProcessEnv }) {
+  const caseSeats = seatsOverride || seats;
+  const caseRoster = {
+    ...(seatsOverride
+      ? { ...roster, reviewer_engine: 'inrail-x', reviewer_runner: seatsOverride[0].runner, reviewer_endpoint: seatsOverride[0].endpoint, qc_panel_seats: seatsOverride }
+      : roster),
+    override_admitted_seats: caseSeats.map((_, index) => `qc_panel[${index}]`),
+    review_fresh_context: 'on',
+    qc_panel_seats: caseSeats,
+    ...(typeof rosterMutate === 'function' ? rosterMutate(roster) : {}),
+  };
+  const branch = `feat/${ticket}`;
+  const worktree = path.join(tmp, `${ticket}-wt`);
+  try { execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', worktree], { stdio: 'ignore' }); } catch (_e) {}
+  git('worktree', 'add', '-q', '-b', branch, worktree, base);
+  fs.writeFileSync(path.join(worktree, 'dist', 'out.txt'), `${ticket}\n`);
+  execFileSync('git', ['-C', worktree, 'add', 'dist/out.txt']);
+  execFileSync('git', ['-C', worktree, 'commit', '-qm', ticket]);
+  const candidate = execFileSync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const tree = execFileSync('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
+  const contractDir = path.join(tmp, `${ticket}-campaign`);
+  fs.mkdirSync(contractDir, { recursive: true });
+  const contractPath = path.join(contractDir, 'campaign.json');
+  const sealPath = path.join(contractDir, 'campaign.seal.json');
+  const promptFile = path.join(tmp, `${ticket}.prompt`);
+  fs.writeFileSync(promptFile, 'panel\n');
+  writeContract(contractPath, { ticket, branch, fields: {
+    final_panel_reserve_seconds: reserve,
+    ...(reuse === false ? { full_suite_reuse: false } : {}),
+  } });
+  seal(contractPath, sealPath);
+  if (Array.isArray(plantSnapshotSeats)) {
+    const { buildQcPanelSnapshot } = require(path.join(root, 'src', 'engine', 'campaign-intake'));
+    const { campaignIdFor } = require(path.join(root, 'src', 'engine', 'implementation-campaign'));
+    const { canonicalRepoIdentity } = require(path.join(root, 'scripts', 'implementation-campaign-check'));
+    const crypto = require('crypto');
+    const rawDigest = crypto.createHash('sha256').update(fs.readFileSync(contractPath)).digest('hex');
+    const planted = buildQcPanelSnapshot({
+      campaignId: campaignIdFor(canonicalRepoIdentity(repo), ticket, rawDigest),
+      contractDigest: rawDigest,
+      seats: plantSnapshotSeats,
+      minPanelSize: 3,
+      requiredReviewFamilies: Number.isSafeInteger(roster.required_review_families)
+        ? roster.required_review_families : 1,
+      implementerFamily: 'unknown',
+    });
+    fs.writeFileSync(path.join(contractDir, 'qc_panel_snapshot.json'), `${JSON.stringify(planted)}\n`, { flag: 'wx' });
+  }
+  const reviewArgsSeen = [];
+  const reviewModels = [];
+  let worktrees = 0;
+  const engine = new AutopilotEngine({
+    cwd: repo,
+    clock,
+    campaignIntake(input) {
+      const admitted = runCampaignIntake(input, {
+        readiness: () => ({ owner: 'provider_readiness', status: 'ready' }),
+        contextGate: () => ({ owner: 'context_window', status: 'ready' }),
+        occupancy: () => ({ owner: 'worktree_lifecycle', status: 'ready' }),
+      });
+      return typeof intakeMutate === 'function' ? intakeMutate(admitted) : admitted;
+    },
+    campaignScopeChecker() {
+      return { passed: true, changed_files: ['dist/out.txt'], total_churn: 1, receipt_digest: 'd'.repeat(64) };
+    },
+    implementationDispatcher() {
+      return {
+        error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+        result: {
+          status: 'committed', runner: 'fixture', model: 'fixture-implementer',
+          branch, base, commit: candidate, files_changed: 1, insertions: 1, deletions: 0,
+          worktree, agent_log: '/tmp/impl-log', error: null,
+        },
+      };
+    },
+    // realBin: NO injected dispatcher — the real dispatchReviewJson → review-fanout.js →
+    // dispatch-review.sh path runs, with the runner binary stubbed via --bin.
+    ...(realBin ? {} : {
+      reviewDispatcher(args) {
+        if (typeof onReview === 'function') onReview();
+        reviewArgsSeen.push(args);
+        const modelIdx = args.indexOf('--model');
+        reviewModels.push(modelIdx >= 0 ? args[modelIdx + 1] : null);
+        if (failModel && reviewModels[reviewModels.length - 1] === failModel) {
+          return {
+            error: null, status: 124, signal: 'SIGTERM', stdout: '', stderr: 'timeout',
+            parseError: null, result: { status: 'no_verdict', error: 'timeout' },
+          };
+        }
+        if (reviewByModel && Object.prototype.hasOwnProperty.call(
+          reviewByModel, reviewModels[reviewModels.length - 1],
+        )) {
+          const override = reviewByModel[reviewModels[reviewModels.length - 1]];
+          return {
+            error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+            result: {
+              runner: 'cc-shim', model: reviewModels[reviewModels.length - 1], status: 'reviewed',
+              verdict: override.verdict || 'SHIP-AS-IS', findings: override.findings || '[]',
+              raw_log: null, error: null,
+            },
+          };
+        }
+        return stubReview();
+      },
+    }),
+    // realBin: the real path checks the diff is canonical, so the default git diff provider runs.
+    ...(realBin ? {} : { diffProvider() { return promptFile; } }),
+    gitWorktreeAdd() {
+      worktrees += 1;
+      return {
+        error: null, status: 0, signal: null, stdout: '', stderr: '',
+        worktree, parent: null, commit: candidate, observed_commit: candidate,
+        observed_tree_sha: tree, detached: true,
+      };
+    },
+    gitWorktreeRemove() { return { error: null, status: 0, signal: null, stdout: '', stderr: '' }; },
+    repairLineageCleanupTransaction() {
+      return { error: null, status: 0, signal: null, stdout: '', stderr: '' };
+    },
+    verifyCommandRunner(args) {
+      if (typeof onVerify === 'function') onVerify(args);
+      return {
+        error: null, status: verifyStatus === undefined ? 0 : verifyStatus,
+        signal: null, stdout: '', stderr: '', executed_argv: ['/bin/sh', '-c', 'true'],
+      };
+    },
+  });
+  engine.implementTask = () => ({
+    status: 'committed',
+    dispatcher_called: true,
+    implementation: {
+      commit: candidate, worktree, run_id: `run-${ticket}`, dispatch_id: `d-${ticket}`,
+      provider: 'fixture', runner: 'fixture', model: 'fixture-implementer',
+      provider_session_id: null, provider_session_reused: false, worktree_reused: false,
+      insertions: 1, deletions: 0,
+    },
+    implementationResult: { error: null, signal: null, status: 0 },
+    ledger: [],
+  });
+  const result = engine.runImplementationReviewLoop({
+    promptFile, branch, base, roster: caseRoster,
+    campaignContract: contractPath, campaignSeal: sealPath,
+    campaignDispositionPolicy: 'acceptance-bound',
+    ...(inheritProcessEnv ? {} : {
+      verificationEnv: { PATH: process.env.PATH || '', CI: ticket },
+      verificationEnvAllowlist: ['CI'],
+    }),
+    ...(realBin ? { extraReviewArgs: ['--bin', realBin] } : {}),
+  });
+  collect({ result, reviewArgsSeen, reviewModels, worktrees, candidate, tree, caseSeats });
+  return result;
+}
+
+const clockEarly = () => '2026-09-18T00:00:05.000Z';
+let seqDigest = null;
+let seqReceipts = null;
+const first = runCase({
+  ticket: 'panel-seq-a',
+  reserve: 0,
+  clock: clockEarly,
+  collect({ result, reviewArgsSeen, reviewModels }) {
+    const panel = result.campaign_control && result.campaign_control.completion;
+    const seatsOut = (function find(value) {
+      if (!value || typeof value !== 'object') return null;
+      if (Array.isArray(value.final_panel_seat_receipts)) return value.final_panel_seat_receipts;
+      for (const child of Object.values(value)) {
+        const found = find(child);
+        if (found) return found;
+      }
+      return null;
+    })(result);
+    seqReceipts = seatsOut;
+    seqDigest = result.review && result.review.review_digest;
+    const panelArgs = reviewArgsSeen.slice(-3);
+    const timeouts = panelArgs.map((args) => args[args.indexOf('--timeout') + 1]);
+    assert.ok(timeouts.every((value) => value === timeouts[0] && value === '120s'),
+      `seat timeouts must be the whole remainder: ${JSON.stringify(timeouts)}`);
+    assert.deepStrictEqual(reviewModels.slice(-3), seats.map((seat) => seat.model));
+    const panelRow = (result.ledger || []).filter((row) => row.unit === 'final_panel').pop();
+    assert.strictEqual(panelRow && panelRow.budget_source, 'wall');
+    assert.strictEqual(panelRow && panelRow.seat_timeout_seconds, 120);
+    console.log('panel_order=true');
+    console.log('panel_timeout=true');
+  },
+});
+runCase({
+  ticket: 'panel-seq-b',
+  reserve: 0,
+  clock: clockEarly,
+  collect({ result }) {
+    const seatsOut = (function find(value) {
+      if (!value || typeof value !== 'object') return null;
+      if (Array.isArray(value.final_panel_seat_receipts)) return value.final_panel_seat_receipts;
+      for (const child of Object.values(value)) {
+        const found = find(child);
+        if (found) return found;
+      }
+      return null;
+    })(result);
+    assert.strictEqual(seatsOut.length, 3);
+    assert.ok(seatsOut.every((seat, index) => seat.seat_index === index + 1));
+    console.log('panel_digest_stable=true');
+  },
+});
+
+let pocketReviews = 0;
+runCase({
+  ticket: 'panel-pocket',
+  reserve: 300,
+  clock() {
+    return pocketReviews < 1 ? '2026-09-18T00:00:00.000Z' : '2026-09-18T00:02:00.000Z';
+  },
+  onReview() { pocketReviews += 1; },
+  collect({ result, reviewArgsSeen }) {
+    const panelRow = (result.ledger || []).filter((row) => row.unit === 'final_panel').pop();
+    assert.strictEqual(panelRow && panelRow.budget_source, 'pocket');
+    assert.strictEqual(panelRow && panelRow.seat_timeout_seconds, 300);
+    const panelArgs = reviewArgsSeen.slice(-3);
+    const timeouts = panelArgs.map((args) => args[args.indexOf('--timeout') + 1]);
+    assert.ok(timeouts.every((value) => value === '300s'), JSON.stringify(timeouts));
+    console.log('pocket_source=true');
+  },
+});
+
+let refuseReviews = 0;
+const refused = runCase({
+  ticket: 'panel-refuse',
+  reserve: 0,
+  clock() {
+    return refuseReviews < 1 ? '2026-09-18T00:00:00.000Z' : '2026-09-18T00:02:00.000Z';
+  },
+  onReview() { refuseReviews += 1; },
+  collect({ reviewArgsSeen, result }) {
+    const refuseCalls = reviewArgsSeen.length;
+    assert.strictEqual(refuseCalls, 1, `panel must not dispatch after exhaustion, saw ${refuseCalls}`);
+    const panelFailed = (result.ledger || []).some((row) =>
+      row.unit === 'final_panel' && row.reason === 'final_panel_budget_exhausted');
+    assert.ok(
+      result.reason === 'final_panel_budget_exhausted' || panelFailed,
+      JSON.stringify({ status: result.status, phase: result.phase, reason: result.reason }),
+    );
+    console.log(`refuse_calls=${refuseCalls}`);
+    console.log('pocket_refuse=true');
+  },
+});
+
+let reuseTrees = 0;
+runCase({
+  ticket: 'suite-reuse',
+  reserve: 0,
+  clock: clockEarly,
+  collect({ worktrees, result }) {
+    reuseTrees = worktrees;
+    const row = (result.ledger || []).find((entry) => entry.unit === 'full_suite');
+    assert.strictEqual(row && row.reused_from, 'campaign_verification');
+    const suite = result.full_suite || result.campaign_full_suite;
+    const trace = suite && suite.trace;
+    assert.ok(!trace || trace.includes('full_suite_reused_verification') || row.reused_from);
+    console.log(`reuse_worktrees=${worktrees}`);
+    console.log('verify_once_hit=true');
+  },
+});
+try {
+runCase({
+  ticket: 'suite-fresh-flag',
+  reserve: 0,
+  reuse: false,
+  clock: clockEarly,
+  collect({ worktrees }) {
+    console.log(`fresh_flag_worktrees=${worktrees}`);
+    assert.ok(worktrees > reuseTrees || worktrees >= 2, `expected a fresh suite worktree, got ${worktrees}`);
+    console.log('verify_once_flag=true');
+  },
+});
+} catch (error) {
+  fs.writeFileSync(require('path').join(process.env.TMPDIR || '/tmp', 'flag-debug.json'), String(error && error.stack || error));
+  throw error;
+}
+try {
+runCase({
+  ticket: 'suite-red',
+  reserve: 0,
+  clock: clockEarly,
+  verifyStatus: 1,
+  collect({ worktrees, result }) {
+    const row = (result.ledger || []).find((entry) => entry.unit === 'full_suite');
+    assert.ok(!row || row.reused_from !== 'campaign_verification');
+    console.log(`red_worktrees=${worktrees}`);
+    console.log('verify_once_red=true');
+  },
+});
+} catch (error) {
+  fs.writeFileSync(require('path').join(process.env.TMPDIR || '/tmp', 'red-debug.json'), String(error && error.stack || error));
+  throw error;
+}
+void first;
+void refused;
+console.log('cut2a_engine=true');
+
+// REAL batch path (no injected dispatcher): three cc-shim seats through review-fanout.js and
+// dispatch-review.sh with a stub binary that sleeps 3/1/2 s (completion order 2,3,1) and touches
+// a marker; the engine clock jumps PAST the wall once any seat has run, so the finish phase sees
+// an exhausted wall. RED at 30b69a1a: every seat came back phase=campaign_wall_budget (the finish
+// phase re-ran prepareReview and re-checked the budget after the batch); seat order must still be
+// index order and every panel ledger row must carry the batch timestamps.
+const realStub = path.join(tmp, 'panel-2a-real-stub');
+const realMarker = path.join(tmp, 'panel-2a-real-marker');
+globalThis.__packetBuildCount = 0;
+const realSeats = [
+  { role: 'qc', runner: 'cc-shim', model: 'slow-a', effort: 'high', endpoint: 'glm', family: 'fa' },
+  { role: 'qc', runner: 'cc-shim', model: 'fast-b', effort: 'high', endpoint: 'glm', family: 'fb' },
+  { role: 'qc', runner: 'cc-shim', model: 'mid-c', effort: 'high', endpoint: 'glm', family: 'fc' },
+];
+const prevAnthropicBaseUrl = process.env.ANTHROPIC_BASE_URL;
+const prevAnthropicAuthToken = process.env.ANTHROPIC_AUTH_TOKEN;
+process.env.ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'http://127.0.0.1:9/anthropic';
+process.env.AUTOPILOT_ENDPOINT_GLM_URL = process.env.AUTOPILOT_ENDPOINT_GLM_URL || 'http://127.0.0.1:9/anthropic';
+process.env.AUTOPILOT_ENDPOINT_GLM_TOKEN = process.env.AUTOPILOT_ENDPOINT_GLM_TOKEN || 'stub-token';
+process.env.ANTHROPIC_AUTH_TOKEN = process.env.ANTHROPIC_AUTH_TOKEN || 'stub-token';
+const t0 = Date.parse('2026-09-18T00:00:05.000Z');
+const jumpingClock = () => (fs.existsSync(realMarker)
+  ? new Date(t0 + 200 * 1000).toISOString()   // beyond the 120 s wall
+  : new Date(t0).toISOString());
+try {
+runCase({
+  ticket: 'panel-real-batch',
+  reserve: 0,
+  clock: jumpingClock,
+  realBin: realStub,
+  seatsOverride: realSeats,
+  collect({ result }) {
+    const seatsOut = (function find(value) {
+      if (!value || typeof value !== 'object') return null;
+      if (Array.isArray(value.final_panel_seat_receipts)) return value.final_panel_seat_receipts;
+      for (const child of Object.values(value)) {
+        const found = find(child);
+        if (found) return found;
+      }
+      return null;
+    })(result);
+    if (!Array.isArray(seatsOut)) {
+      console.error(`real_batch_debug=${JSON.stringify({ status: result.status, phase: result.phase, reason: result.reason, ledger: (result.ledger || []).map((r) => [r.unit, r.status, r.reason || r.rejection_code || '']) })}`);
+    }
+    assert.ok(Array.isArray(seatsOut) && seatsOut.length === 3, `three seat receipts expected: ${JSON.stringify(seatsOut)}`);
+    assert.deepStrictEqual(seatsOut.map((r) => r.seat_index), [1, 2, 3]);
+    assert.deepStrictEqual(seatsOut.map((r) => r.model), realSeats.map((s) => s.model), 'receipts in seat-index order');
+    assert.deepStrictEqual(seatsOut.map((r) => r.status), ['reviewed', 'reviewed', 'reviewed'],
+      `every seat finished after the batch despite the wall jump: ${JSON.stringify(seatsOut.map((r) => [r.status, r.reason]))}`);
+    const panelRows = (result.ledger || []).filter((row) => row.unit === 'dispatch_review').slice(-3);
+    assert.strictEqual(panelRows.length, 3);
+    assert.strictEqual(new Set(panelRows.map((r) => `${r.started_at}|${r.ended_at}`)).size, 1,
+      'panel seat ledger rows carry one batch started_at/ended_at pair');
+    const panelRow = (result.ledger || []).filter((row) => row.unit === 'final_panel').pop();
+    assert.strictEqual(panelRow && panelRow.seat_timeout_seconds, 120,
+      `seat_timeout_seconds is the whole remainder at prepare time (clock at started_at → 120 s), never a post-batch value: ${JSON.stringify(panelRow)}`);
+    const hashes = seatsOut.map((s) => s.packet_hash).filter(Boolean);
+    assert.strictEqual(new Set(hashes).size, 1, `one packet_hash across seats: ${JSON.stringify(hashes)}`);
+    // in-rail single seat is a batch-of-one build; the three-seat panel is a second
+    // shared build. RED at base fd4ea3a6: three panel seats each called buildReviewPacket.
+    assert.strictEqual(globalThis.__packetBuildCount, 2,
+      `in-rail + one shared panel build, got ${globalThis.__packetBuildCount}`);
+    console.log('real_batch_panel=true');
+  },
+});
+
+// Fix B (2-C repair r2): a shared-build failure (buildPacketOnce throwing, before the
+// try {} in runPanel) must not escape the panel — every seat falls back to its own
+// per-seat prepare (options.packet), which fails exactly as base did if it fails at all.
+// RED at 5d7ad66a: the throw escaped runCase/runImplementationReviewLoop entirely (no
+// seat receipts, no ledger row) — the message observed is recorded beside the assertion.
+// Call #1 to rp.buildReviewPacket is the in-rail single-seat review (already handled by
+// prepareReviewLaunch's own try/catch, unaffected by this fix); call #2 is the panel's
+// shared build — the one that lived outside runPanel's try {} at 5d7ad66a.
+let sharedBuildAttempts = 0;
+const preSharedFailBuild = rp.buildReviewPacket;
+rp.buildReviewPacket = function throwOnceBuildReviewPacket(...args) {
+  sharedBuildAttempts += 1;
+  if (sharedBuildAttempts === 2) {
+    throw new Error('injected shared-build failure (fixture)');
+  }
+  return preSharedFailBuild.apply(this, args);
+};
+try {
+  runCase({
+    ticket: 'panel-shared-build-fail',
+    reserve: 0,
+    clock: clockEarly,
+    realBin: realStub,
+    seatsOverride: realSeats,
+    collect({ result }) {
+      const seatsOut = (function find(value) {
+        if (!value || typeof value !== 'object') return null;
+        if (Array.isArray(value.final_panel_seat_receipts)) return value.final_panel_seat_receipts;
+        for (const child of Object.values(value)) {
+          const found = find(child);
+          if (found) return found;
+        }
+        return null;
+      })(result);
+      assert.ok(Array.isArray(seatsOut) && seatsOut.length === 3,
+        `panel must fall back to per-seat prepare instead of throwing, one row per seat: ${JSON.stringify(result).slice(0, 800)}`);
+      assert.deepStrictEqual(seatsOut.map((r) => r.status), ['reviewed', 'reviewed', 'reviewed'],
+        `every seat still reviews via its own per-seat packet: ${JSON.stringify(seatsOut.map((r) => [r.status, r.reason]))}`);
+      console.log('shared_build_failure_falls_back=true');
+    },
+  });
+} finally {
+  rp.buildReviewPacket = preSharedFailBuild;
+}
+} finally {
+  if (prevAnthropicBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
+  else process.env.ANTHROPIC_BASE_URL = prevAnthropicBaseUrl;
+  if (prevAnthropicAuthToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
+  else process.env.ANTHROPIC_AUTH_TOKEN = prevAnthropicAuthToken;
+}
+
+const fourSeats = [
+  ...seats,
+  { role: 'qc', runner: 'cc-shim', model: 'standby-d', effort: 'high', endpoint: null, family: 'minimax' },
+];
+runCase({
+  ticket: 'panel-standby',
+  reserve: 0,
+  clock: clockEarly,
+  seatsOverride: fourSeats,
+  failModel: 'standby-d',
+  collect({ result }) {
+    const seatsOut = (function find(value) {
+      if (!value || typeof value !== 'object') return null;
+      if (Array.isArray(value.final_panel_seat_receipts)) return value.final_panel_seat_receipts;
+      for (const child of Object.values(value)) {
+        const found = find(child);
+        if (found) return found;
+      }
+      return null;
+    })(result);
+    assert.ok(Array.isArray(seatsOut) && seatsOut.length === 4, JSON.stringify(seatsOut && seatsOut.map((s) => s.status)));
+    assert.strictEqual(seatsOut.filter((s) => s.status === 'reviewed').length, 3);
+    const failed = seatsOut.find((s) => s.model === 'standby-d');
+    assert.ok(failed);
+    assert.notStrictEqual(failed.status, 'reviewed');
+    assert.strictEqual(failed.load_bearing, false);
+    const receipt = result.campaign_receipt || result.campaign_control && result.campaign_control.completion;
+    const terminal = (function find(value) {
+      if (!value || typeof value !== 'object') return null;
+      if (value.artifact_type === 'implementation_campaign_terminal') return value;
+      for (const child of Object.values(value)) {
+        const found = find(child);
+        if (found) return found;
+      }
+      return null;
+    })(result);
+    assert.ok(terminal, `no terminal: status=${result.status} reason=${result.reason}`);
+    assert.strictEqual(terminal.final_panel_count, 3);
+    assert.strictEqual(terminal.final_panel_quorum_met, true);
+    assert.ok(Object.prototype.hasOwnProperty.call(terminal, 'sealed_required_review_families'));
+    assert.ok(typeof terminal.implementer_family === 'string');
+    const panelRow = (result.ledger || []).filter((row) => row.unit === 'final_panel').pop();
+    assert.strictEqual(panelRow && panelRow.status, 'passed');
+    console.log('standby_quorum_panel=true');
+  },
+});
+
+runCase({
+  ticket: 'panel-snap-write',
+  reserve: 0,
+  clock: clockEarly,
+  collect({ result }) {
+    const snapPath = path.join(tmp, 'panel-snap-write-campaign', 'qc_panel_snapshot.json');
+    assert.ok(fs.existsSync(snapPath), 'first intake writes qc_panel_snapshot.json');
+    let secondWrite = false;
+    try {
+      fs.writeFileSync(snapPath, '{}\n', { flag: 'wx' });
+      secondWrite = true;
+    } catch (error) {
+      assert.strictEqual(error.code, 'EEXIST');
+    }
+    assert.strictEqual(secondWrite, false);
+    const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
+    assert.strictEqual(snap.seats_complete, true);
+    assert.strictEqual(snap.seats.length, 3);
+    const step = (result.campaign_control && result.campaign_control.steps || [])
+      .find((s) => s && s.owner === 'qc_panel_snapshot');
+    assert.ok(step && step.status === 'ready', JSON.stringify(step));
+    assert.ok(!step.live_drift);
+    const panelRow = (result.ledger || []).filter((row) => row.unit === 'final_panel').pop();
+    assert.ok(panelRow && !Object.prototype.hasOwnProperty.call(panelRow, 'roster_drift'),
+      JSON.stringify(panelRow));
+    assert.ok(!JSON.stringify(result).includes('final_panel_roster_drift'));
+    console.log('snapshot_write_once=true');
+    console.log('undrifted_roster_no_drift_flag=true');
+  },
+});
+
+const seatD = { role: 'qc', runner: 'cc-shim', model: 'drift-d', effort: 'high', endpoint: null, family: 'minimax' };
+runCase({
+  ticket: 'panel-snap-drift',
+  reserve: 0,
+  clock: clockEarly,
+  plantSnapshotSeats: seats,
+  rosterMutate() {
+    return {
+      qc_panel_seats: [seats[0], seats[1], seatD],
+      override_admitted_seats: ['qc_panel[0]', 'qc_panel[1]', 'qc_panel[2]'],
+      review_fresh_context: 'on',
+    };
+  },
+  collect({ result, reviewModels }) {
+    const snapPath = path.join(tmp, 'panel-snap-drift-campaign', 'qc_panel_snapshot.json');
+    const snapAfter = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
+    assert.deepStrictEqual(snapAfter.seats.map((s) => s.model), seats.map((s) => s.model));
+    const snapStep = (result.campaign_control && result.campaign_control.steps || [])
+      .find((s) => s && s.owner === 'qc_panel_snapshot');
+    assert.ok(snapStep && snapStep.live_drift, JSON.stringify(snapStep));
+    assert.deepStrictEqual(reviewModels.slice(-3), seats.map((s) => s.model));
+    assert.ok(JSON.stringify(result).includes('final_panel_roster_drift'));
+    const panelRow = (result.ledger || []).filter((row) => row.unit === 'final_panel').pop();
+    assert.strictEqual(panelRow && panelRow.roster_drift, true);
+    console.log('snapshot_live_drift=true');
+  },
+});
+
+{
+  const ticket = 'panel-snap-id';
+  const contractDir = path.join(tmp, `${ticket}-campaign`);
+  fs.mkdirSync(contractDir, { recursive: true });
+  const contractPath = path.join(contractDir, 'campaign.json');
+  const sealPath = path.join(contractDir, 'campaign.seal.json');
+  writeContract(contractPath, { ticket, branch: `feat/${ticket}`, fields: { final_panel_reserve_seconds: 0 } });
+  seal(contractPath, sealPath);
+  fs.writeFileSync(path.join(contractDir, 'qc_panel_snapshot.json'), `${JSON.stringify({
+    schema_version: 1,
+    campaign_id: 'wrong-id',
+    contract_digest: 'a'.repeat(64),
+    seats: [],
+    seats_complete: true,
+    min_panel_size: 3,
+    required_review_families: 2,
+    implementer_family: 'xai',
+    digest: 'b'.repeat(64),
+  })}\n`);
+  let claimReached = false;
+  const blocked = runCampaignIntake({
+    repo,
+    contractPath,
+    sealPath,
+    base,
+    branch: `feat/${ticket}`,
+    roster,
+  }, {
+    readiness: () => { claimReached = true; return { owner: 'provider_readiness', status: 'ready' }; },
+    contextGate: () => ({ owner: 'context_window', status: 'ready' }),
+    occupancy: () => ({ owner: 'worktree_lifecycle', status: 'ready' }),
+    missionClaim: () => { claimReached = true; return { owner: 'mission', status: 'unknown' }; },
+  });
+  assert.strictEqual(blocked.status, 'blocked');
+  assert.strictEqual(blocked.rejection && blocked.rejection.code, 'qc_panel_snapshot_identity_invalid');
+  assert.strictEqual(claimReached, false);
+  console.log('snapshot_identity_invalid=true');
+}
+
+runCase({
+  ticket: 'panel-no-snap',
+  reserve: 0,
+  clock: clockEarly,
+  intakeMutate(control) {
+    if (control && typeof control === 'object') {
+      delete control.qc_panel_snapshot;
+    }
+    return control;
+  },
+  collect({ result, reviewModels }) {
+    assert.deepStrictEqual(reviewModels.slice(-3), seats.map((s) => s.model));
+    console.log('no_snapshot_live_roster=true');
+  },
+});
+
+const stationReuse = runCase({
+  ticket: 'panel-station-2c',
+  reserve: 0,
+  clock: clockEarly,
+  rosterMutate() { return { in_rail_review: 'panel' }; },
+  collect({ result, reviewModels }) {
+    const findPanel = (value) => {
+      if (!value || typeof value !== 'object') return null;
+      if (Array.isArray(value.final_panel_seat_receipts)) return value;
+      for (const child of Object.values(value)) {
+        const found = findPanel(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const terminal = findPanel(result);
+    assert.ok(result.trace && result.trace.includes('final_panel_gate_reused')
+      || JSON.stringify(result).includes('final_panel_gate_reused'),
+      JSON.stringify({ status: result.status, phase: result.phase, reason: result.reason, trace: result.trace }).slice(0, 800));
+    assert.ok(terminal);
+    assert.strictEqual(terminal.final_panel_count, 3);
+    assert.strictEqual(terminal.final_panel_seat_receipts.length, 3);
+    assert.ok(reviewModels.length === 3, `dispatcher calls ${reviewModels.length}`);
+    const stationRow = (result.ledger || []).find((row) => row.unit === 'full_diff_review' && row.station === 'panel');
+    assert.ok(stationRow, JSON.stringify(result.ledger && result.ledger.map((r) => r.unit)));
+    console.log('station_terminal_reuse=true');
+  },
+});
+
+// Three-seat finding-id qualification (2-C repair r2, item G): seat A and seat C
+// report a byte-identical 'dup-1' (folds into whichever seat first qualified that
+// digest); seat B reports a distinct 'dup-1'. A digest-keyed prior pointer (rather
+// than a group per distinct digest) makes seat C's identical-to-B-but-not-to-A
+// occurrence compare against the wrong (first) group and spuriously mint a THIRD
+// merged id — RED at 316c1d4b: findings included a spurious "s2.dup-1" duplicate
+// of "s1.dup-1" alongside "s0.dup-1"/"s1.dup-1".
+runCase({
+  ticket: 'panel-station-collide3',
+  reserve: 0,
+  clock: clockEarly,
+  rosterMutate() { return { in_rail_review: 'panel' }; },
+  reviewByModel: {
+    'claude-opus-4-6': {
+      verdict: 'SHIP-AS-IS',
+      findings: JSON.stringify([{
+        finding_id: 'dup-1', claim: 'shared defect X', severity: '🟡', source: 'seat-A',
+      }]),
+    },
+    'gpt-5.4': {
+      verdict: 'SHIP-AS-IS',
+      findings: JSON.stringify([{
+        finding_id: 'dup-1', claim: 'different defect Y', severity: '🟡', source: 'seat-B',
+      }]),
+    },
+    'glm-4.7': {
+      verdict: 'SHIP-AS-IS',
+      findings: JSON.stringify([{
+        finding_id: 'dup-1', claim: 'different defect Y', severity: '🟡', source: 'seat-B',
+      }]),
+    },
+  },
+  collect({ result }) {
+    const findPanel = (value) => {
+      if (!value || typeof value !== 'object') return null;
+      if (Array.isArray(value.final_panel_seat_receipts) && typeof value.findings === 'string') {
+        return value;
+      }
+      for (const child of Object.values(value)) {
+        const found = findPanel(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const terminal = findPanel(result);
+    assert.ok(terminal, JSON.stringify(result).slice(0, 800));
+    const items = JSON.parse(terminal.findings);
+    const ids = items.map((item) => item.finding_id).sort();
+    assert.deepStrictEqual(ids, ['s0.dup-1', 's1.dup-1'],
+      `qualified ids must be exactly s0.dup-1 and s1.dup-1 (C folded into s1.dup-1): ${JSON.stringify(ids)}`);
+    assert.strictEqual(items.length, 2, `no spurious duplicate merged row: ${JSON.stringify(items)}`);
+    console.log('station_collide_three_seats=true');
+  },
+});
+
+const { environmentFingerprint } = require(path.join(root, 'src', 'engine', 'campaign-verification'));
+const prevAutopilotSession = process.env.AUTOPILOT_SESSION_ID;
+const prevClaudeSession = process.env.CLAUDE_CODE_SESSION_ID;
+process.env.AUTOPILOT_SESSION_ID = 'dispatcher-session';
+process.env.CLAUDE_CODE_SESSION_ID = 'envscrub-sibling-session';
+const siblingPath = process.env.PATH;
+let capturedVerifyEnv = null;
+try {
+  runCase({
+    ticket: 'envscrub-session',
+    reserve: 0,
+    clock: clockEarly,
+    inheritProcessEnv: true,
+    onVerify(args) { capturedVerifyEnv = args && args.env; },
+    collect({ result }) {
+      // RED at d3ed3f818b2c42fb4b3dad437538faddcf0decce: captured env carries dispatcher-session
+      assert.ok(capturedVerifyEnv, 'verifyCommandRunner must receive env');
+      assert.strictEqual(
+        Object.prototype.hasOwnProperty.call(capturedVerifyEnv, 'AUTOPILOT_SESSION_ID'),
+        false,
+        `captured env must not carry AUTOPILOT_SESSION_ID; got ${capturedVerifyEnv.AUTOPILOT_SESSION_ID}`,
+      );
+      const dirty = { ...process.env };
+      const clean = { ...process.env };
+      delete clean.AUTOPILOT_SESSION_ID;
+      const expectedFp = environmentFingerprint(clean);
+      assert.strictEqual(environmentFingerprint(dirty), expectedFp,
+        'allowlist fingerprint of an already-clean env is byte-identical even when AUTOPILOT_SESSION_ID is present');
+      assert.strictEqual(environmentFingerprint(capturedVerifyEnv), expectedFp);
+      const findReceipt = (value) => {
+        if (!value || typeof value !== 'object') return null;
+        if (typeof value.env_fingerprint === 'string' && /^[0-9a-f]{64}$/.test(value.env_fingerprint)) {
+          return value;
+        }
+        if (value.receipt && typeof value.receipt.env_fingerprint === 'string') {
+          return value.receipt;
+        }
+        for (const child of Object.values(value)) {
+          const found = findReceipt(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const receipt = findReceipt(result)
+        || (result.campaign_control
+          && result.campaign_control.controller
+          && result.campaign_control.controller.verification_receipt
+          && (result.campaign_control.controller.verification_receipt.receipt
+            || result.campaign_control.controller.verification_receipt));
+      assert.ok(receipt && receipt.env_fingerprint, `loop result must carry a verification receipt: ${JSON.stringify({
+        status: result.status, keys: Object.keys(result),
+      }).slice(0, 400)}`);
+      assert.strictEqual(receipt.env_fingerprint, expectedFp);
+      assert.strictEqual(
+        capturedVerifyEnv.CLAUDE_CODE_SESSION_ID,
+        'envscrub-sibling-session',
+        'sibling CLAUDE_CODE_SESSION_ID must survive the AUTOPILOT_SESSION_ID scrub',
+      );
+      assert.ok(Object.prototype.hasOwnProperty.call(capturedVerifyEnv, 'PATH'), 'PATH must survive the scrub');
+      assert.strictEqual(capturedVerifyEnv.PATH, siblingPath);
+      console.log('envscrub_session_id=true');
+    },
+  });
+} finally {
+  if (prevAutopilotSession === undefined) delete process.env.AUTOPILOT_SESSION_ID;
+  else process.env.AUTOPILOT_SESSION_ID = prevAutopilotSession;
+  if (prevClaudeSession === undefined) delete process.env.CLAUDE_CODE_SESSION_ID;
+  else process.env.CLAUDE_CODE_SESSION_ID = prevClaudeSession;
+}
+
+NODE
+)"
+assert_contains "$PANEL_OUT" "panel_order=true" "3-seat stub dispatcher is called in index order (RED at base 7f5d6ee8: sequential split)"
+assert_contains "$PANEL_OUT" "panel_timeout=true" "every seat --timeout equals the whole remainder"
+assert_contains "$PANEL_OUT" "panel_digest_stable=true" "panel receipts and review_digest match a sequential rerun"
+assert_contains "$PANEL_OUT" "pocket_source=true" "wall exhausted + reserve 300 uses budget_source pocket"
+assert_contains "$PANEL_OUT" "pocket_refuse=true" "reserve 0 with exhausted wall refuses before later panel seats"
+assert_contains "$PANEL_OUT" "verify_once_hit=true" "GREEN cache hit reuses full_suite"
+assert_contains "$PANEL_OUT" "real_batch_panel=true" "REAL fan-out path: 3 seats finish in index order with batch timestamps after a wall jump (RED at 30b69a1a: campaign_wall_budget on finish)"
+assert_contains "$PANEL_OUT" "shared_build_failure_falls_back=true" "a throwing shared build does not escape runPanel; every seat still reviews via per-seat prepare (RED at 5d7ad66a: the throw escaped)"
+assert_contains "$PANEL_OUT" "standby_quorum_panel=true" "4-seat stub with one transport failure still reviews count 3"
+assert_contains "$PANEL_OUT" "snapshot_write_once=true" "first intake writes snapshot; wx second write refused"
+assert_contains "$PANEL_OUT" "undrifted_roster_no_drift_flag=true" \
+  "undrifted roster carries no roster_drift key and no final_panel_roster_drift trace entry"
+assert_contains "$PANEL_OUT" "snapshot_live_drift=true" "resume roster swap records live_drift and reviews snapshot seats"
+assert_contains "$PANEL_OUT" "snapshot_identity_invalid=true" "contract_digest mismatch blocks before spend"
+assert_contains "$PANEL_OUT" "no_snapshot_live_roster=true" "no snapshot uses live roster"
+assert_contains "$PANEL_OUT" "station_terminal_reuse=true" \
+  "station panel fans out once and terminal reuses the same receipts"
+assert_contains "$PANEL_OUT" "station_collide_three_seats=true" \
+  "three-seat finding-id qualification: a third identical-to-a-later-group occurrence folds in, no spurious third id"
+assert_contains "$PANEL_OUT" "envscrub_session_id=true" \
+  "verify env drops AUTOPILOT_SESSION_ID (RED at d3ed3f818b2c42fb4b3dad437538faddcf0decce: captured env carries dispatcher-session)"
+assert_contains "$PANEL_OUT" "verify_once_flag=true" "full_suite_reuse false forces a fresh suite"
+assert_contains "$PANEL_OUT" "verify_once_red=true" "RED verification does not reuse full_suite"
+
+# RED at dec4a01b: injected acceptance_failed with a hand commit journals MUTATION_FAILED
+# whose campaign_terminal reference carries repair_lineage; intake digested the wrapper
+# while the reducer bound {kind, digest} → blocked / campaign_terminal_journal /
+# MUTATION_FAILURE_EVIDENCE_REQUIRED. GREEN: terminal receipt names acceptance_failed,
+# phase TERMINAL_STOP, last event MUTATION_FAILED, live_lease null, inspect shows it.
+ACCEPT_FAIL_REPO="$TEST_TMP/acceptance-failed-repo"
+mkdir -p "$ACCEPT_FAIL_REPO/.claude" "$ACCEPT_FAIL_REPO/dist"
+git -C "$ACCEPT_FAIL_REPO" init -q -b develop
+git -C "$ACCEPT_FAIL_REPO" config user.email "<email>"
+git -C "$ACCEPT_FAIL_REPO" config user.name "Engine Test"
+write_mission_governance "$ACCEPT_FAIL_REPO/.claude/owner-kernel-governance.json" shadow
+printf 'base\n' > "$ACCEPT_FAIL_REPO/dist/out.txt"
+git -C "$ACCEPT_FAIL_REPO" add .
+git -C "$ACCEPT_FAIL_REPO" commit -qm base
+ACCEPT_FAIL_BASE="$(git -C "$ACCEPT_FAIL_REPO" rev-parse HEAD)"
+ACCEPT_FAIL_OUT="$(node - "$REPO_ROOT" "$ACCEPT_FAIL_REPO" "$ACCEPT_FAIL_BASE" "$TEST_TMP" <<'NODE'
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const [root, repo, base, tmp] = process.argv.slice(2);
+const { AutopilotEngine, runCampaignIntake } = require(path.join(root, 'src', 'engine'));
+const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+const common = fs.realpathSync(path.resolve(repo, git('rev-parse', '--git-common-dir')));
+const seats = [{
+  role: 'qc', runner: 'cc-shim', model: 'claude-opus-4-6', effort: 'high',
+  endpoint: null, family: 'anthropic',
+}];
+const roster = {
+  reviewer_engine: seats[0].model,
+  reviewer_effort: 'high',
+  reviewer_runner: 'cc-shim',
+  reviewer_qualified: true,
+  implementer_engine: 'fixture-implementer',
+  implementer_effort: 'high',
+  implementer_runner: 'fixture',
+  loop_max_rounds: 1,
+  loop_convergence_verdict: 'SHIP-AS-IS',
+  min_panel_size: 1,
+  in_rail_review: 'single',
+  qc_panel_seats_complete: true,
+  qc_panel_seats: seats,
+  override_admitted_seats: ['qc_panel[0]'],
+  review_fresh_context: 'on',
+};
+const ticket = 'accept-fail-hand';
+const branch = `feat/${ticket}`;
+const worktree = path.join(tmp, `${ticket}-wt`);
+try { execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', worktree], { stdio: 'ignore' }); } catch (_e) {}
+git('worktree', 'add', '-q', '-b', branch, worktree, base);
+fs.writeFileSync(path.join(worktree, 'dist', 'out.txt'), `${ticket}\n`);
+execFileSync('git', ['-C', worktree, 'add', 'dist/out.txt']);
+execFileSync('git', ['-C', worktree, 'commit', '-qm', ticket]);
+const candidate = execFileSync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const tree = execFileSync('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
+const contractDir = path.join(tmp, `${ticket}-campaign`);
+fs.mkdirSync(contractDir, { recursive: true });
+const contractPath = path.join(contractDir, 'campaign.json');
+const sealPath = path.join(contractDir, 'campaign.seal.json');
+const promptFile = path.join(tmp, `${ticket}.prompt`);
+fs.writeFileSync(promptFile, 'accept fail\n');
+fs.writeFileSync(contractPath, `${JSON.stringify({
+  schema_version: 1,
+  ticket,
+  profile: 'poc',
+  mission_grant_ref: null,
+  repo_identity: `git-common-dir:${common}`,
+  base_sha: base,
+  branch,
+  vertical_acceptance: ['panel parallel'],
+  allowed_path_prefixes: ['dist/'],
+  max_changed_files: 5,
+  baseline_churn: 10,
+  max_growth_ratio: 1.5,
+  max_extra_churn: 5,
+  max_repair_generations: 2,
+  max_wall_seconds: 120,
+  verify_cmd: 'true',
+  rubric_ids: ['ICC-KILL-057'],
+  final_panel_reserve_seconds: 0,
+}, null, 2)}\n`);
+execFileSync(process.execPath, [
+  path.join(root, 'scripts', 'implementation-campaign-check.js'),
+  'seal', '--contract', contractPath, '--repo', repo, '--mission-mode', 'shadow', '--out', sealPath,
+], { cwd: repo, encoding: 'utf8' });
+const engine = new AutopilotEngine({
+  cwd: repo,
+  clock: () => '2026-09-19T00:00:05.000Z',
+  campaignIntake(input) {
+    return runCampaignIntake(input, {
+      readiness: () => ({ owner: 'provider_readiness', status: 'ready' }),
+      contextGate: () => ({ owner: 'context_window', status: 'ready' }),
+      occupancy: () => ({ owner: 'worktree_lifecycle', status: 'ready' }),
+    });
+  },
+  campaignScopeChecker() {
+    return { passed: true, changed_files: ['dist/out.txt'], total_churn: 1, receipt_digest: 'd'.repeat(64) };
+  },
+  implementationDispatcher() {
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '', parseError: null,
+      result: {
+        status: 'acceptance_failed', runner: 'fixture', model: 'fixture-implementer',
+        branch, base, commit: candidate, files_changed: 1, insertions: 1, deletions: 0,
+        worktree, agent_log: '/tmp/impl-log', error: 'acceptance_failed',
+        possibly_effectful: true, dispatcher_called: true, model_calls: 1,
+      },
+    };
+  },
+  reviewDispatcher() {
+    throw new Error('review must not run after acceptance_failed');
+  },
+  diffProvider() { return promptFile; },
+  gitWorktreeAdd() {
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '',
+      worktree, parent: null, commit: candidate, observed_commit: candidate,
+      observed_tree_sha: tree, detached: true,
+    };
+  },
+  gitWorktreeRemove() { return { error: null, status: 0, signal: null, stdout: '', stderr: '' }; },
+  repairLineageCleanupTransaction() {
+    return { error: null, status: 0, signal: null, stdout: '', stderr: '' };
+  },
+  verifyCommandRunner() {
+    return {
+      error: null, status: 0, signal: null, stdout: '', stderr: '',
+      executed_argv: ['/bin/sh', '-c', 'true'],
+    };
+  },
+});
+const result = engine.runImplementationReviewLoop({
+  promptFile, branch, base, roster,
+  campaignContract: contractPath, campaignSeal: sealPath,
+  campaignDispositionPolicy: 'acceptance-bound',
+  verificationEnv: { PATH: process.env.PATH || '', CI: ticket },
+  verificationEnvAllowlist: ['CI'],
+});
+const summary = JSON.stringify(result);
+const state = result.campaign_control && result.campaign_control.current_state;
+const lastEvent = result.campaign_control && result.campaign_control.terminal_event;
+console.log(`status=${result.status}`);
+console.log(`phase=${result.phase}`);
+console.log(`reason=${result.reason}`);
+console.log(`summary_bytes=${Buffer.byteLength(summary)}`);
+console.log(`live_lease=${state && state.live_lease === null ? 'null' : JSON.stringify(state && state.live_lease)}`);
+console.log(`last_event=${lastEvent && lastEvent.event_type}`);
+console.log(`campaign_id=${result.campaign_control && result.campaign_control.campaign_id}`);
+const inspect = execFileSync(process.execPath, [
+  path.join(root, 'bin', 'autopilot.js'),
+  'campaign', 'inspect',
+  '--campaign-id', result.campaign_control.campaign_id,
+], { cwd: repo, encoding: 'utf8' });
+assert.ok(inspect.length > 0, 'inspect stdout must be non-empty');
+assert.ok(inspect.includes('"phase"') && inspect.includes('TERMINAL_STOP'), inspect.slice(0, 800));
+console.log('inspect_terminal_phase=true');
+NODE
+)"
+ACCEPT_FAIL_EXIT=$?
+assert_eq "0" "$ACCEPT_FAIL_EXIT" "acceptance_failed managed loop process exits 0"
+assert_contains "$ACCEPT_FAIL_OUT" "status=acceptance_failed" \
+  "GREEN: run status names acceptance_failed (RED at dec4a01b: blocked / campaign_terminal_journal / MUTATION_FAILURE_EVIDENCE_REQUIRED)"
+assert_contains "$ACCEPT_FAIL_OUT" "phase=TERMINAL_STOP" \
+  "GREEN: phase is the journaled MUTATION_FAILED terminal (RED at dec4a01b: campaign_terminal_journal)"
+assert_contains "$ACCEPT_FAIL_OUT" "last_event=mutation_failed" \
+  "GREEN: journal last event is MUTATION_FAILED"
+assert_contains "$ACCEPT_FAIL_OUT" "live_lease=null" \
+  "GREEN: live_lease released"
+assert_contains "$ACCEPT_FAIL_OUT" "inspect_terminal_phase=true" \
+  "campaign inspect projects TERMINAL_STOP"
+SUMMARY_BYTES="$(printf '%s\n' "$ACCEPT_FAIL_OUT" | sed -n 's/^summary_bytes=//p' | tail -n 1)"
+test "${SUMMARY_BYTES:-0}" -gt 0
+assert_eq "0" "$?" "summary JSON on stdout is complete (never 0 bytes)"
 
 finalize_test

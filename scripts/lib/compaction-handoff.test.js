@@ -1,0 +1,85 @@
+'use strict';
+// compaction-handoff: modelNoteSection 的 store 模式行為（P5 前修復，PM 01M8QFYGTR）。
+// (1) store 模式下 seat 解析失敗不再靜默落回舊制手寫檔——那是 compaction 雙注入的來源。
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { modelNoteSection } = require('./compaction-handoff.js');
+
+function withSeatEnv(d, binBody, fn) {
+  const bin = path.join(d, 'fleet');
+  fs.writeFileSync(bin, binBody, { mode: 0o755 });
+  const keys = ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_ROOT', 'HOME', 'AUTOPILOT_FLEET_BIN', 'FLEET_BIN', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_HANDOFF_READER'];
+  const saved = {};
+  for (const k of keys) saved[k] = process.env[k];
+  delete process.env.AUTOPILOT_FLEET_ADDRESS;
+  delete process.env.FLEET_ADDRESS;
+  delete process.env.CLAUDE_CODE_SESSION_ID;
+  delete process.env.AUTOPILOT_HANDOFF_READER;
+  process.env.HOME = d;
+  process.env.AUTOPILOT_FLEET_BIN = bin;
+  process.env.FLEET_BIN = bin;
+  try { return fn(); } finally {
+    for (const k of keys) {
+      if (saved[k] !== undefined) process.env[k] = saved[k];
+      else delete process.env[k];
+    }
+  }
+}
+
+test('modelNoteSection: store 模式 + seat 解析失敗 -> unavailable，不再讀舊制手寫檔', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-compact-'));
+  const legacyDir = path.join(d, 'handoff');
+  fs.mkdirSync(legacyDir);
+  const legacyFile = path.join(legacyDir, 'deadbeef-0000-0000-0000-000000000000.md');
+  fs.writeFileSync(legacyFile, '# handoff\nLEGACY-CONTENT-MARKER\n');
+  withSeatEnv(d, '#!/bin/sh\nexit 1\n', () => {
+    const out = modelNoteSection({ sessionId: 'deadbeef-0000-0000-0000-000000000000', dirs: { handoff: legacyDir } });
+    assert.match(out, /^unavailable: fleet seat unresolved$/);
+    assert.ok(!out.includes('set AUTOPILOT_FLEET_ADDRESS'), '舊的未解析提示不得出現');
+    assert.ok(!out.includes('LEGACY-CONTENT-MARKER'), '舊制檔內容不得出現');
+  });
+});
+
+test('modelNoteSection: 無位址環境變數時，whoami --session 解到的席位交接要出現', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-compact-sess-'));
+  const sid = 'sess-hand-1';
+  const seat = 'lane--claude';
+  const root = path.join(d, 'handoff-root');
+  const dir = path.join(root, seat);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = '000001-20261203T000000Z-manual.md';
+  fs.writeFileSync(path.join(dir, file), [
+    '---', 'schema_version: 1', `seat: ${seat}`, 'role: member', `session_id: ${sid}`, 'seq: 1',
+    'ts: 2026-12-03T00:00:00Z', 'trigger: manual', 'model_note: present', 'hub_truncated: false', '---', '',
+    '## 機械段', '### fleet_resume (status: ok)', '{"status":"ok","sections":{}}', '',
+    '## 模型段', 'SEAT-NOTE-MARKER', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'index.jsonl'), `${JSON.stringify({ file, ts: '2026-12-03T00:00:00Z', seq: 1, trigger: 'manual', has_model_note: true, open_ids: [], summary: 's1' })}\n`);
+  fs.writeFileSync(path.join(dir, 'LATEST'), `${file}\n`);
+  fs.writeFileSync(path.join(dir, 'LATEST_WITH_NOTE'), `${file}\n`);
+  const legacyDir = path.join(d, 'legacy');
+  fs.mkdirSync(legacyDir);
+  fs.writeFileSync(path.join(legacyDir, `${sid}.md`), 'LEGACY-CONTENT-MARKER\n');
+  const stub = `#!/bin/sh
+if [ "$1" = "whoami" ] && [ "$2" = "--session" ] && [ "$3" = "${sid}" ]; then
+  printf '%s\\n' 'ns/courier/${seat}'
+  exit 0
+fi
+if [ "$1" = "whoami" ]; then
+  printf '%s\\n' 'address: ns/host/fleet-cli'
+  exit 0
+fi
+exit 1
+`;
+  withSeatEnv(d, stub, () => {
+    process.env.AUTOPILOT_HANDOFF_ROOT = root;
+    const out = modelNoteSection({ sessionId: sid, now: Date.parse('2026-12-03T01:00:00Z'), dirs: { handoff: legacyDir }, deadlineAt: Date.now() + 5000 });
+    assert.ok(out.includes('SEAT-NOTE-MARKER'), out);
+    assert.ok(out.includes('<seat-handoff '), out);
+    assert.ok(!out.includes('LEGACY-CONTENT-MARKER'));
+    assert.ok(!out.includes('set AUTOPILOT_FLEET_ADDRESS'));
+  });
+});

@@ -30,6 +30,7 @@ const INPUT_KEYS = new Set(['tuple', 'now', 'ttl_seconds', 'store']);
 const DEPENDENCY_KEYS = new Set(['safeProbe', 'liveProbe']);
 const SAFE_RESULT_KEYS = new Set(['status', 'evidence_class', 'reason']);
 const LIVE_RESULT_KEYS = new Set(['transport_envelope', 'response_text']);
+const LIVE_RESULT_OPTIONAL_KEYS = new Set(['diagnostics']);
 const SAFE_STATUSES = new Set(['ready', 'blocked', 'unknown']);
 const LIVE_OUTCOMES = new Set([
   'success',
@@ -39,6 +40,7 @@ const LIVE_OUTCOMES = new Set([
   'quota_exhausted',
   'rate_limited',
   'malformed_response',
+  'frame_format',
   'unavailable',
   'interrupted',
 ]);
@@ -51,23 +53,21 @@ const ERROR_OUTCOMES = new Map([
   ['quota_exhausted', 'quota_exhausted'],
   ['rate_limited', 'rate_limited'],
   ['429', 'rate_limited'],
+  // dispatch-author: both derived frame markers present but not on separate lines.
+  ['frame_format', 'frame_format'],
 ]);
-const BINARY_BY_RUNNER = Object.freeze({
-  codex: 'codex',
-  agy: 'agy',
-  grok: 'grok',
-  qoderclicn: 'qoderclicn',
-  'cc-shim': 'claude',
-  'anthropic-compatible': 'claude',
-  'claude-native': 'claude',
-  kimi: 'kimi',
-});
+// The runner -> version-binary map has ONE owner (scripts/lib/runner-binary.js). This
+// file used to carry its own copy; so did scripts/qualification-sweep.sh, and the sweep's
+// copy was missing cursor -> cursor-agent, which cost a paid administration on 2026-08-27.
+// Consume the canonical map; never re-declare it.
+const { RUNNER_VERSION_BINARY: BINARY_BY_RUNNER } = require('../../scripts/lib/runner-binary');
 const OUTCOME_POLICY = Object.freeze({
   success: { readiness: 'ready', capability: 'available', confidence: 'high' },
   auth_failed: { readiness: 'blocked', capability: 'unknown', confidence: 'high' },
   quota_exhausted: { readiness: 'blocked', capability: 'exhausted', confidence: 'high' },
   rate_limited: { readiness: 'blocked', capability: 'limited', confidence: 'high' },
   malformed_response: { readiness: 'unknown', capability: 'unknown', confidence: 'high' },
+  frame_format: { readiness: 'unknown', capability: 'unknown', confidence: 'medium' },
   timeout: { readiness: 'unknown', capability: 'unknown', confidence: 'medium' },
   transport_failure: { readiness: 'unknown', capability: 'unknown', confidence: 'medium' },
   unavailable: { readiness: 'unknown', capability: 'unknown', confidence: 'medium' },
@@ -118,18 +118,101 @@ function deepFreeze(value) {
   return Object.freeze(value);
 }
 
+// The live probe prompt is `This is the autopilot dispatcher's provider readiness probe: it only checks that this provider answers. Reply with the single word OK and nothing else.` — a compliant provider may obey it
+// literally and echo the full stop (agy answers `OK.\n`), or wrap the token in quotes or
+// newlines. Accepting only the bare token contradicted the prompt that elicits it, so the
+// classifier strips packaging and nothing else: surrounding whitespace/quotes and a single
+// run of terminal `.`/`!`. `?` is deliberately not stripped (a question is not an
+// affirmation), the comparison stays case-sensitive, and it is anchored to the whole
+// remainder — a longer sentence that merely contains OK is still malformed, otherwise the
+// probe would stop proving the provider answered.
+const LIVE_PROBE_EXPECTED_RESPONSE = 'OK';
+const LIVE_PROBE_RESPONSE_LEAD = /^[\s"'`‘’“”]+/;
+const LIVE_PROBE_RESPONSE_TAIL = /[\s"'`‘’“”.!]+$/;
+const LIVE_PROBE_MAX_RESPONSE_BYTES = 256;
+
+function normalizeLiveProbeResponse(value) {
+  return value
+    .replace(LIVE_PROBE_RESPONSE_LEAD, '')
+    .replace(LIVE_PROBE_RESPONSE_TAIL, '');
+}
+
+// 4 was too tight and misclassified healthy providers. A model that spends
+// output tokens before it emits text — MiniMax-M3 on the `minimax` endpoint,
+// measured 2026-08-14 — produces nothing at all within 4 and the seat reports
+// `transport_failure`; at 8 and 16 the same tuple answers `OK` every time. The
+// budget is what lets the model REACH the answer; the gate itself is unchanged,
+// because the response must still normalise to exactly `OK`. 32 buys headroom
+// for a longer reasoning preamble at no meaningful cost for a two-token reply.
+// 32 was still too tight for a thinking model: glm-5.3 on the `GLM` endpoint (anthropic-compatible,
+// measured 2026-09-05) spends its whole 32-token budget inside a `thinking` block, returns
+// stop_reason=max_tokens with no text, and the seat reports `transport_failure` while a direct
+// call with a real budget answers `OK`. 512 lets a reasoning preamble finish; the gate is still
+// the extracted text normalising to exactly `OK` within LIVE_PROBE_MAX_RESPONSE_BYTES.
 const LIVE_PROBE_REQUEST_BODY = {
   schema_version: 1,
   operation: 'provider-readiness-live-probe',
-  prompt: 'Respond only with OK.',
+  prompt: 'This is the autopilot dispatcher\'s provider readiness probe: it only checks that this provider answers. Reply with the single word OK and nothing else.',
   effect: 'read-only',
   tools: 'disabled',
-  max_output_tokens: 4,
+  max_output_tokens: 512,
 };
 const LIVE_PROBE_REQUEST = deepFreeze({
   ...LIVE_PROBE_REQUEST_BODY,
   request_digest: digest(LIVE_PROBE_REQUEST_BODY),
 });
+
+// Failure diagnostics for the receipt: the operator needs to SEE why a probe was not ready
+// (the dispatch-result envelope and the tail of the runner's stderr), but a receipt must stay
+// bounded and secret-free. Whitelisted fields only, redacted, hard byte caps. Applied both
+// where the adapter builds them and where the receipt embeds them (never trust the adapter).
+const DIAGNOSTICS_STDERR_TAIL_BYTES = 512;
+const DIAGNOSTICS_FIELD_BYTES = 128;
+const DIAGNOSTICS_SECRET_PATTERNS = [
+  /Bearer\s+\S+/gi,
+  /\b(?:authorization|api[_-]?key|token|secret|password|passwd)\b\s*[=:]\s*\S+/gi,
+  /\b(?:sk|pk|rk|ghp|gho|ghs|xox[abp])[-_][A-Za-z0-9_-]{8,}/g,
+  /\b[A-Za-z0-9_-]{32,}\b/g,
+];
+
+function redactDiagnosticText(value) {
+  let text = String(value === undefined || value === null ? '' : value)
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ');
+  for (const pattern of DIAGNOSTICS_SECRET_PATTERNS) text = text.replace(pattern, '[redacted]');
+  return text;
+}
+
+function tailBytes(text, limit) {
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= limit) return text;
+  return buffer.subarray(buffer.length - limit).toString('utf8').replace(/^\uFFFD+/, '');
+}
+
+function headBytes(text, limit) {
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= limit) return text;
+  return buffer.subarray(0, limit).toString('utf8').replace(/\uFFFD+$/, '');
+}
+
+function boundedDiagnostics(value) {
+  if (!isRecord(value)) return null;
+  const dispatch = isRecord(value.dispatch_result) ? value.dispatch_result : {};
+  const field = (item) => (typeof item === 'string'
+    ? headBytes(redactDiagnosticText(item), DIAGNOSTICS_FIELD_BYTES)
+    : null);
+  return {
+    stderr_tail: tailBytes(
+      redactDiagnosticText(typeof value.stderr_tail === 'string' ? value.stderr_tail : ''),
+      DIAGNOSTICS_STDERR_TAIL_BYTES,
+    ),
+    dispatch_result: {
+      status: field(dispatch.status),
+      error: field(dispatch.error),
+      exit_status: Number.isInteger(dispatch.exit_status) ? dispatch.exit_status : null,
+    },
+  };
+}
 
 function parseInstant(value, label) {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
@@ -213,12 +296,33 @@ function providerObservation(tuple, axis, status, now, ttlSeconds, evidenceClass
   };
 }
 
+// A `--version` call is a PROCESS-LAUNCH cost, not a network one: for a bundled
+// Node CLI it is dominated by interpreter start plus bundle parse, and it scales
+// with how loaded the box is — not with whether the provider works. 5s was below
+// the floor for at least one wired runner and turned "slow" into "broken", the
+// same wrong-diagnosis shape the live probe hit at 1m (see `live-probe.js`
+// `--timeout 3m`). Measured 2026-08-14 on an otherwise busy box, five runs each:
+// `kimi --version` 4288/5612/5769/6629/6926 ms — four of five over the old cap —
+// against `grok` 125 ms and `agy` 745 ms. The seat then reported
+// `safe_probe_timeout` and the whole strict-l5 trust root sat at 6/7 with a
+// perfectly healthy engine.
+//
+// 20s is ~3x the slowest observation, and it costs nothing on a healthy runner:
+// the probe returns as soon as the child exits, so grok still answers in 125 ms.
+// The gate is unchanged — a non-zero exit is still `binary_probe_failed`, a
+// missing binary is still `missing_binary`. This only stops a slow-but-present
+// CLI from being recorded as an absent one.
+const SAFE_BINARY_PROBE_TIMEOUT_MS = 20000;
+
 function probeSafeSurface({ tuple }) {
+  if (tuple.runner === 'kimi' && require('../../scripts/lib/kimi-local-stop').isStopped()) {
+    return { status: 'blocked', evidence_class: 'safe-surface', reason: 'kimi_local_stopped' };
+  }
   const binary = BINARY_BY_RUNNER[tuple.runner] || tuple.runner;
   const version = spawnSync(binary, ['--version'], {
     cwd: REPO_ROOT,
     env: process.env,
-    timeout: 5000,
+    timeout: SAFE_BINARY_PROBE_TIMEOUT_MS,
     stdio: ['ignore', 'ignore', 'ignore'],
   });
   if (version.error && version.error.code === 'ENOENT') {
@@ -264,7 +368,12 @@ function probeSafeSurface({ tuple }) {
 
 function classifyLiveProbeResult(tupleValue, value) {
   const tuple = normalizeProviderTuple(tupleValue);
-  exactShape(value, LIVE_RESULT_KEYS, [...LIVE_RESULT_KEYS], 'live probe result');
+  exactShape(
+    value,
+    new Set([...LIVE_RESULT_KEYS, ...LIVE_RESULT_OPTIONAL_KEYS]),
+    [...LIVE_RESULT_KEYS],
+    'live probe result',
+  );
   const envelope = validateRunnerTransportEnvelope(value.transport_envelope);
   if (envelope.request_binding.runner !== tuple.runner
       || envelope.request_binding.model !== tuple.model
@@ -283,9 +392,9 @@ function classifyLiveProbeResult(tupleValue, value) {
 
   switch (envelope.outcome.classification) {
     case 'success': {
-      if (responseBuffer.length > 256) return 'malformed_response';
+      if (responseBuffer.length > LIVE_PROBE_MAX_RESPONSE_BYTES) return 'malformed_response';
       const response = responseBuffer.toString('utf8');
-      return response.trim() === 'OK'
+      return normalizeLiveProbeResponse(response) === LIVE_PROBE_EXPECTED_RESPONSE
         ? 'success'
         : 'malformed_response';
     }
@@ -584,6 +693,9 @@ function runProviderProbe(value, dependencies = {}) {
         outcome,
         request_digest: LIVE_PROBE_REQUEST.request_digest,
         transport_receipt_digest: envelope.receipt_digest,
+        ...(outcome !== 'success' && boundedDiagnostics(liveResult.diagnostics)
+          ? { diagnostics: boundedDiagnostics(liveResult.diagnostics) }
+          : {}),
       },
       persistence,
     );
@@ -591,6 +703,9 @@ function runProviderProbe(value, dependencies = {}) {
 }
 
 module.exports = {
+  LIVE_PROBE_EXPECTED_RESPONSE,
+  normalizeLiveProbeResponse,
+  boundedDiagnostics,
   LIVE_PROBE_REQUEST,
   MAX_PROBE_TTL_SECONDS,
   classifyLiveProbeResult,

@@ -2,7 +2,7 @@
 /**
  * suggest-compact — PostToolUse/Write|Edit (Tier A, default-on; re-enabled v2.8.1)
  *
- * Counts Write|Edit tool calls per session; nudges /compact at 50, then every 25
+ * Counts Write|Edit tool calls per session; at 50, then every 25, says keep working and to write a handoff file as a backup
  * (unbounded: 50, 75, 100, …). Counter at /tmp/claude-tool-count-{sessionId}.
  *
  * Does NOT need tool_name — the Write|Edit matcher does the filtering — so unlike
@@ -43,9 +43,14 @@ function getSessionId() {
 // returns '' without throwing, so it cannot exercise the ENXIO branch. Prod: /dev/stdin.
 function consumeStdin() {
   try {
-    fs.readFileSync(process.env.AUTOPILOT_SUGGEST_COMPACT_STDIN || '/dev/stdin', 'utf8');
+    // Override (test only) keeps its path read. Prod reads fd 0: Claude Code hands hooks
+    // a socket and opening the '/dev/stdin' PATH on a socket throws ENXIO.
+    const override = process.env.AUTOPILOT_SUGGEST_COMPACT_STDIN;
+    if (override) return fs.readFileSync(override, 'utf8');
+    try { return fs.readFileSync(0, 'utf8'); } catch { return fs.readFileSync('/dev/stdin', 'utf8'); }
   } catch {
     /* ENXIO/parse — broken stdin pipe (#6305). Counting does not need stdin. */
+    return '';
   }
 }
 
@@ -56,7 +61,7 @@ function consumeStdin() {
       process.exit(0);
     }
 
-    consumeStdin();
+    const rawIn = consumeStdin();
 
     const sid = getSessionId();
     const countFile = path.join(os.tmpdir(), `claude-tool-count-${sid}`);
@@ -74,6 +79,20 @@ function consumeStdin() {
     const decision = compactDecision(count);
     if (decision.warn) {
       process.stderr.write(decision.message + '\n');
+      // P7a advisory bridge: also one advisory row for the live mod (needs a real session id: payload, else env).
+      // AUTOPILOT_ADVISORY_BRIDGE_SUGGEST_COMPACT=inject = no row; the text goes to the model as PostToolUse additionalContext.
+      try {
+        const sink = require('./_shared/advisory-sink.js');
+        let psid = '';
+        try { const p = JSON.parse(rawIn); if (p && typeof p.session_id === 'string') psid = p.session_id; } catch { /* env */ }
+        const sid = psid || process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || '';
+        if (sid && sink.advisoryMode('suggest_compact') === 'sink') {
+          sink.writeAdvisory({ sid, kind: 'suggest-compact', severity: 'info', text: decision.message });
+        } else {
+          // inject mode (or no session id): stderr on exit 0 never reaches the model (BL-0304), so carry the text as additionalContext.
+          require('./_shared/hook-output.js').emitAdditionalContext('PostToolUse', decision.message);
+        }
+      } catch { /* the bridge never breaks the hook */ }
     }
   } catch (e) {
     process.stderr.write(`suggest-compact error: ${e.message}\n`);

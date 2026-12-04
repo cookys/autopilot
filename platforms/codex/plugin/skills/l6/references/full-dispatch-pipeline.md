@@ -1,9 +1,10 @@
 # /l6 — full-dispatch verification pipeline (per-level reference)
 
-> Level-specific long-form for the `/l6` shell. Common front-door semantics and the
-> `/l5` hetero loop it extends live in
+> Level-specific long-form for the `/l6` shell. Common front-door semantics live in
 > [`../../ceo-agent/references/level-front-door.md`](../../ceo-agent/references/level-front-door.md)
-> and [`../../l5/references/hetero-impl-loop.md`](../../l5/references/hetero-impl-loop.md) —
+> and [`../../ceo-agent/references/depth0-control-loop.md`](../../ceo-agent/references/depth0-control-loop.md),
+> and the `/l5` hetero loop it extends in
+> [`../../l5/references/hetero-impl-loop.md`](../../l5/references/hetero-impl-loop.md) —
 > read those FIRST. This file covers only what `/l6` adds on top of `/l5`.
 
 ## Live sensing
@@ -50,7 +51,7 @@ quota and skill-transport state is what the roster is reporting.
 Execution control and ledger behavior remain as in `/l5` and the front-door.
 The `/l5` verify-first wiring rule applies unchanged: when roster resolution
 emits `verify_first: true`, pass dispatcher-authored `--verify-cmd` for the
-unit objective check. Treat `verify_first_signal_unused: true` as a protocol
+unit objective check. `scaffold-mission` appends `node scripts/affected-suites.js --run --files` for the node's `--required-change-path` entries by default; `--no-affected-suites` turns that off. Treat `verify_first_signal_unused: true` as a protocol
 deviation; bench 2026-07-07 showed verify-first avoids 4-12x cost/regression.
 
 ## Per-unit pipeline (authoritative flow)
@@ -73,6 +74,12 @@ deviation; bench 2026-07-07 showed verify-first avoids 4-12x cost/regression.
    checks, and compares the results.
 6. Convergence-by-verification gates continue/rework; merge only after the
    QC-Verdict is earned.
+7. **Foreman harvest (depth-0, fail-closed):** run
+   `node scripts/check-foreman-polling.js <foreman-transcript.output>` on the
+   depth-1 sub-orchestrator transcript (`<session>/tasks/<agentId>.output`).
+   Red (sleep loop, `cat`/`tail` of leaf `.output`, or Bash count > 40) **blocks
+   merge**. Leaves return a schema-typed criteria table; raw leaf output never
+   enters the foreman prompt.
 
 The `/l6` verification-author handoff is strict dispatch-unit-only and must use:
 

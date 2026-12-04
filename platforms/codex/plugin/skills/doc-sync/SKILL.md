@@ -1,15 +1,9 @@
 ---
 name: doc-sync
 description: >
-  Audit docs against actual code and find drift (wrong / stale / missing claims), report-only.
-  Use when: "do the docs match the code", "check for doc drift", "audit docs vs code", "did
-  this change make docs stale", "doc-sync", "文件跟 code 同步嗎", "查文件有沒有過時",
-  "對照文件與實作", post-merge doc verification, periodic doc accuracy sweep. Two layers:
-  a deterministic gate (reliable — links/fences/version/CLI-surface/roadmap; the real stopping
-  condition, gate-able in CI) + an LLM sweep for discovery (scoped per-diff / full whole-repo;
-  non-deterministic, never loop to zero). Not for: WRITING docs from scratch, fixing a single
-  known typo, or build/test correctness (→ quality-pipeline). Report-only — surfaces findings;
-  you triage + fix; mechanizable findings get demoted into the deterministic gate.
+  Report-only doc-vs-code drift audit via deterministic gate plus bounded LLM sweep.
+  Use when: "doc-sync", "check for doc drift", "文件跟 code 同步嗎".
+  Not for: writing docs from scratch, single typos, build/test checks (→ quality-pipeline).
 ---
 
 # Doc-Sync (Doc↔Code Drift Audit)
@@ -63,7 +57,7 @@ finds less, and the system tightens. That is the intended workflow.
 
 | Mode | Cost | When |
 |------|------|------|
-| **scoped** | cheap (~1–3 agents) | **Default.** End of L-size work / post-merge. Audits only the docs describing the modules *this diff* touched. Pass a base ref (default `main`/`develop`). |
+| **scoped** | cheap (~1–3 agents) | **Default.** End of L/XL work / post-merge. Audits only the docs describing the modules *this diff* touched. Pass a base ref (default `main`/`develop`). |
 | **full** | EXPENSIVE (many agents/tokens) | Whole-repo sweep across all domains. OFFER (don't auto-run) when a change touches user-facing behavior OR 3+ modules; or periodically (e.g. >30 days since last). |
 
 Layer 2 is never a blocking per-commit gate — it's a discovery aid, orthogonal to build/test
@@ -131,7 +125,7 @@ Apply fixes as a normal edit + review pass (this skill does not edit for you).
 
 ## Integration
 
-- **dev-flow / finish-flow**: at L-size doc-sync (finish-flow L-5.4 Post-Merge Review),
+- **dev-flow / finish-flow**: at L/XL doc-sync (the `finish` node's post-merge review),
   run **scoped** mode if user-facing behavior / 3+ modules changed; OFFER **full** mode for
   big changes. See [dev-flow `post-feature-doc-sync.md`](../dev-flow/references/post-feature-doc-sync.md).
 - **periodic**: track last full sweep in `.claude/doc-audit-state.json` (`last_full_audit`);

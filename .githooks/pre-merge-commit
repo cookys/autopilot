@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# autopilot pre-merge-commit — test-identity + leak-guard + backlog single-writer gates.
+#
+# Activated by:  scripts/install-hooks.sh  (sets core.hooksPath=.githooks)
+
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+# autopilot guard stats: one row per run, never changes the exit code
+__gs_now() { local t=${EPOCHREALTIME-}; [ -n "$t" ] || t=$(node -p "Date.now()*1000" 2>/dev/null) || t=0; t=${t//[!0-9]/}; echo $(( 10#${t:-0} / 1000 )); }  # ms; not date %3N (uutils drops leading zeros)
+__gs_t0=$(__gs_now)
+trap '__gs_rc=$?; node "$REPO_ROOT/hooks/_shared/hook-log.js" stat git-pre-merge-commit "$__gs_rc" "$(( $(__gs_now) - __gs_t0 ))" >/dev/null 2>&1 || true' EXIT
+cd "$REPO_ROOT"
+
+__TIG_LIB="$REPO_ROOT/.githooks/lib/test-identity-gate.sh"
+if [ -r "$__TIG_LIB" ]; then
+  # shellcheck disable=SC1090
+  . "$__TIG_LIB"
+  if ! test_identity_gate_bypassed; then
+    test_identity_refuse_commit_idents || exit 1
+  fi
+fi
+
+# --- leak-guard: a clean merge skips pre-commit, so judge the merge result here ---
+# --staged diffs the index (the merge result) against HEAD. Fail closed, same as pre-commit.
+if ! LEAK_OUT="$(node scripts/leak-guard.js --staged 2>&1)"; then
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "pre-merge-commit: leak-guard failed (personal data in added lines)" >&2
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "$LEAK_OUT" >&2
+  exit 1
+fi
+
+# --- backlog single writer: BACKLOG.md is not hand-edited once a hippo store exists ---
+if ! SW_OUT="$(node scripts/check-backlog-single-writer.js --staged 2>&1)"; then
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "pre-merge-commit: backlog single-writer gate failed" >&2
+  echo "─────────────────────────────────────────────────────────────" >&2
+  echo "$SW_OUT" >&2
+  exit 1
+fi
+
+# --- M6 new-mechanism gate: new file / blocking branch / auto action / gate-config change in hooks/ or scripts/ needs Plan + receipt (or Fix-of) ---
+# git removes MERGE_HEAD before this hook runs, so compare HEAD with the tree about to be committed.
+if [ -f "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" ]; then
+  if ! MECH_OUT="$(timeout 120 node scripts/check-phase-review-receipt.js --mech-gate --base HEAD --tip "$(git write-tree)" --message-file "${AUTOPILOT_MERGE_MESSAGE_FILE:-$(git rev-parse --git-path MERGE_MSG)}" 2>&1)"; then
+    echo "─────────────────────────────────────────────────────────────" >&2
+    echo "pre-merge-commit: new-mechanism gate (M6) blocked the merge" >&2
+    echo "─────────────────────────────────────────────────────────────" >&2
+    echo "$MECH_OUT" >&2
+    exit 1
+  fi
+fi
+
+exit 0

@@ -104,7 +104,7 @@ dispatch_leaf() {
       AUTOPILOT_ROOT_RUN_ID="$ROOT_RUN_ID" \
       AUTOPILOT_WORKTREE_ROOT_RUN_ID="$ROOT_RUN_ID" \
       AUTOPILOT_DISPATCH_DEPTH=1 \
-      "$DISPATCH" \
+      "$DISPATCH" --no-verify-tip \
         --branch "$branch" \
         --prompt-file "$PROMPT" \
         --runner agy \
@@ -270,6 +270,11 @@ PIDS=()
 for index in 1 2 3 4 5 6 7 8; do
   (
     export WLB_RELEASE_FILE="$RELEASE_FILE"
+    # The eight creators are siblings committing hetero/wlb-concurrent-* refs in
+    # ONE checkout. Since 3f5c8588 (main-checkout boundary) any ref delta other
+    # than a leaf's own branch is main_checkout_mutated unless the caller declares
+    # the sibling namespace it owns — the documented env default for that.
+    export AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX="refs/heads/hetero/"
     dispatch_leaf \
       "$CONCURRENT_REPO" \
       "hetero/wlb-concurrent-$index" \
@@ -410,7 +415,7 @@ assert_contains "$(cat "$RECOVERY_OUT")" '"status": "committed"' \
   "replacement leaf commits after reconciliation"
 assert_file_exists "$CRASH_RECORD" \
   "reconciled pending record preserves exact branch evidence"
-if git -C "$RECOVERY_REPO" worktree list --porcelain | grep -qxF "worktree $CRASH_WT"; then
+if grep -qxF "worktree $CRASH_WT" < <(git -C "$RECOVERY_REPO" worktree list --porcelain); then
   fail "reconciled crash-window worktree remains registered"
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
@@ -474,8 +479,7 @@ process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).planne
     "$checkpoint residue permits a reconciled replacement"
   assert_contains "$(cat "$TEST_TMP/recover-$checkpoint.out")" '"status": "committed"' \
     "$checkpoint replacement commits"
-  if git -C "$CRASH_REPO" worktree list --porcelain \
-      | grep -qxF "worktree $CRASH_PLANNED_PATH"; then
+  if grep -qxF "worktree $CRASH_PLANNED_PATH" < <(git -C "$CRASH_REPO" worktree list --porcelain); then
     fail "$checkpoint leaves the crashed worktree registered after reconciliation"
   else
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
@@ -682,7 +686,7 @@ done
 
 for contract in \
   "$REPO_ROOT/references/hetero-dispatch.md" \
-  "$REPO_ROOT/skills/ceo-agent/references/level-front-door.md"; do
+  "$REPO_ROOT/skills/ceo-agent/references/depth0-control-loop.md"; do
   CONTRACT_TEXT="$(cat "$contract")"
   assert_contains "$CONTRACT_TEXT" \
     '[[ "$campaign_id" =~ ^campaign-v1-[0-9a-f]{64}$ ]]' \

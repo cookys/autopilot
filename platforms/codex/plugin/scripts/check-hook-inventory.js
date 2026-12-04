@@ -25,6 +25,11 @@
  *              default-on while omitting the 5 actually-wired ones — a count-only
  *              guard would have passed it green).
  *
+ * Top-level `modules` (hooks/hooks.json, P1d): an array of paths relative to hooks/hooks.json,
+ * each a regular .ts/.tsx file under mods/. Reported as its own `mods: <n>` tier, never mixed
+ * into the classic hook counts (stemsFromHookBlock walks only hooksJson.hooks); `--check`
+ * fails on a missing or invalid module path.
+ *
  * Exit: 0 = in sync (or default print) / 1 = drift found / 2 = usage / env error.
  *
  * Wired into scripts/preflight-portability.sh. When you add/remove/move a hook,
@@ -33,15 +38,26 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { parseChainCommand } = require('./lib/chain-command.js');
 
 const REPO = path.resolve(__dirname, '..');
-const HOOKS_DIR = path.join(REPO, 'hooks');
+// Paths come from the layout registry (scripts/lib/repo-layout.js), never from literals here.
+const LAYOUT = require('./lib/repo-layout.js');
+const HOOKS_DIR_REL = LAYOUT.path('hooks_dir');
+const HOOKS_JSON = LAYOUT.path('hooks_json');
+const OPT_IN_MANIFEST = LAYOUT.path('opt_in_manifest');
+const HOOKS_README = LAYOUT.path('hooks_readme');
+const POST_TOOL_CHAIN_LIB = LAYOUT.path('post_tool_chain_lib');
+const STOP_AGGREGATOR_LIB = LAYOUT.path('stop_aggregator_lib');
+const HOOKS_DIR = path.join(REPO, HOOKS_DIR_REL);
 
 // hooks/ scripts that are NOT hooks themselves (libs, tests, diagnostics, backups).
 const NON_HOOK = [
   /-lib\.js$/, /\.test\.js$/, /^capture-payload\.js$/, /^_transcript-timing-probe\.js$/,
   /^transcript-reader\.test\.js$/, /\.bak$/,
   /^opt-in-multiplexer\.js$/, // D6 infrastructure, not a user-facing hook stem
+  /^stop-aggregator\.js$/, // M0 Stop aggregator: infrastructure that hosts wired Stop stems (same expansion as the chain)
+  /^post-tool-chain\.js$/, // guard-port chain (BL-0241): infrastructure that hosts wired stems; expanded via CHAIN_COMMANDS below
 ];
 
 function die(msg, code) { console.error(msg); process.exit(code === undefined ? 2 : code); }
@@ -54,8 +70,9 @@ function readJson(rel) {
 
 // basename of a hook command → script stem (no extension), e.g.
 // "node ${CLAUDE_PLUGIN_ROOT}/hooks/mcp-health.js pre" → "mcp-health"
+const HOOK_CMD_RE = new RegExp(`${HOOKS_DIR_REL.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')}/([A-Za-z0-9_-]+)\\.(js|sh)`);
 function stemFromCommand(cmd) {
-  const m = cmd.match(/hooks\/([A-Za-z0-9_-]+)\.(js|sh)/);
+  const m = cmd.match(HOOK_CMD_RE);
   return m ? m[1] : null;
 }
 
@@ -64,25 +81,59 @@ function stemFromCommand(cmd) {
 // removed to avoid spawning disabled opt-in handlers on every tool call).
 const MULTIPLEXER_EVENT_TABLE = {
   PreToolUse: [
-    'branch-protection', 'commit-secret-scan', 'large-file-warner',
+    'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
     'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
   ],
   PostToolUse: [
-    'context-budget', 'accumulator', 'test-runner', 'design-quality',
+    'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
   ],
   PostToolUseFailure: ['mcp-health'],
   Stop: [
-    'cost-tracker', 'session-summary', 'check-console', 'batch-format',
+    'cost-tracker', 'session-summary', 'check-console', 'batch-format', 'askpm-log',
   ],
 };
 
-function stemsFromHookBlock(eventMap) {
+// Guard port (BL-0241): post-tool-chain.js runs several observers in one process. scripts/lib/chain-command.js is the
+// one parser (quotes, escapes, ordered members; an unparseable chain command is an error, never a default list).
+// MEMBERS has one source, hooks/post-tool-chain-lib.js, read as text (not require'd: it pulls in hooks/_shared).
+function chainMembersList(kind) {
+  const libRel = kind === 'stop-aggregator' ? STOP_AGGREGATOR_LIB : POST_TOOL_CHAIN_LIB;
+  const src = fs.readFileSync(path.join(REPO, libRel), 'utf8');
+  const lit = src.match(/const MEMBERS = \[([^\]]*)\]/);
+  if (!lit) throw new Error(`cannot find MEMBERS in ${libRel}`);
+  return [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]);
+}
+
+function stemsFromHookBlock(eventMap, problems) {
   const out = new Set();
   for (const event of Object.keys(eventMap || {})) {
+    const seen = new Map(); // stem -> how it was registered in this event ('direct' | 'chain')
+    const note = (stem, how) => {
+      if (problems && seen.has(stem)) problems.push(`${HOOKS_JSON}: ${event}: "${stem}" registered more than once (${seen.get(stem)} and ${how})`);
+      seen.set(stem, how);
+    };
     for (const matcher of eventMap[event]) {
       for (const h of matcher.hooks || []) {
+        let chain = null;
+        try { chain = parseChainCommand(h.command || ''); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); continue; }
+        if (chain) {
+          let defaults = [];
+          try { defaults = chainMembersList(chain.chain); } catch (e) { if (problems) problems.push(`${HOOKS_JSON}: ${event}: ${e.message}`); }
+          // Order: the members must appear in MEMBERS order (plan 2.5: the registration order within one event is preserved).
+          const idx = chain.members.map((m) => defaults.indexOf(m));
+          if (problems && idx.some((i, k) => i >= 0 && k > 0 && idx[k - 1] >= 0 && i < idx[k - 1])) {
+            problems.push(`${HOOKS_JSON}: ${event}: ${chain.chain || 'post-tool-chain'} members [${chain.members.join(' ')}] are out of MEMBERS order [${defaults.join(' ')}]`);
+          }
+          for (const stem of chain.members) {
+            if (problems && !defaults.includes(stem)) problems.push(`${HOOKS_JSON}: ${event}: ${chain.chain || 'post-tool-chain'} member "${stem}" is not in the chain's MEMBERS`);
+            note(stem, 'chain');
+            out.add(stem);
+          }
+          continue;
+        }
         const s = stemFromCommand(h.command || '');
         if (!s) continue;
+        note(s, 'direct');
         if (s === 'opt-in-multiplexer') {
           // Expand multiplexed opt-in membership for this event.
           for (const stem of (MULTIPLEXER_EVENT_TABLE[event] || [])) out.add(stem);
@@ -95,12 +146,36 @@ function stemsFromHookBlock(eventMap) {
   return out;
 }
 
+// Validate hooks.json top-level `modules`: array of strings, each relative to hooks/, resolving
+// to an existing regular .ts/.tsx file under <repo>/mods/. Returns a list of error strings.
+function validateModules(modules) {
+  if (modules === undefined) return [];
+  if (!Array.isArray(modules)) return [`${HOOKS_JSON}: "modules" must be an array of paths`];
+  const errs = [];
+  const modsRoot = path.join(REPO, 'mods') + path.sep;
+  for (const m of modules) {
+    if (typeof m !== 'string' || !m) { errs.push(`${HOOKS_JSON}: modules entry is not a non-empty string: ${JSON.stringify(m)}`); continue; }
+    const abs = path.resolve(HOOKS_DIR, m);
+    if (!abs.startsWith(modsRoot)) { errs.push(`${HOOKS_JSON}: module "${m}" must live under mods/`); continue; }
+    if (!/\.tsx?$/.test(abs)) { errs.push(`${HOOKS_JSON}: module "${m}" must end in .ts or .tsx`); continue; }
+    let st = null;
+    try { st = fs.statSync(abs); } catch (e) { /* missing */ }
+    if (!st) errs.push(`${HOOKS_JSON}: module "${m}" does not exist`);
+    else if (!st.isFile()) errs.push(`${HOOKS_JSON}: module "${m}" is not a regular file`);
+  }
+  return errs;
+}
+
 function deriveInventory() {
-  const hooksJson = readJson('hooks/hooks.json');
-  const manifest = readJson('hooks/opt-in-manifest.json');
+  const hooksJson = readJson(HOOKS_JSON);
+  const manifest = readJson(OPT_IN_MANIFEST);
+
+  const modules = hooksJson.modules;
+  const modErrors = validateModules(modules);
 
   // Everything actually wired in hooks.json.
-  const wired = stemsFromHookBlock(hooksJson.hooks);
+  const chainProblems = [];
+  const wired = stemsFromHookBlock(hooksJson.hooks, chainProblems);
 
   // The opt-in subset is declared in the manifest (default-off, self-gated).
   const optInList = Array.isArray(manifest.opt_in) ? manifest.opt_in : [];
@@ -128,6 +203,8 @@ function deriveInventory() {
     defaultOn: [...defaultOn].sort(),
     optIn: [...optIn].sort(),
     disabled: [...disabled].sort(),
+    mods: Array.isArray(modules) ? modules.length : 0,
+    modErrors: [...modErrors, ...chainProblems],
     get total() { return this.defaultOn.length + this.optIn.length + this.disabled.length; },
   };
 }
@@ -138,6 +215,7 @@ function printInventory(inv) {
   console.log(`  default-on (${inv.defaultOn.length}) : ${inv.defaultOn.join(', ')}`);
   console.log(`  opt-in     (${inv.optIn.length}) : ${inv.optIn.join(', ')}`);
   console.log(`  disabled   (${inv.disabled.length}) : ${inv.disabled.join(', ')}`);
+  console.log(`  mods: ${inv.mods}   (top-level modules in hooks.json; separate from the hook tiers)`);
 }
 
 // ---- --check ----
@@ -236,7 +314,7 @@ function checkTierBMembership(errors, rel, inv) {
 }
 
 function runCheck(inv) {
-  const errors = [];
+  const errors = [...inv.modErrors];
   // Canonical description lines (numbers).
   checkTally(errors, '.claude-plugin/plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
   checkTally(errors, 'plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
@@ -251,11 +329,11 @@ function runCheck(inv) {
   // hooks/README.md — canonical hooks doc: intro PROSE tally + Tier headers + Tier-A
   // membership (the count-blind class — 2026-06-22). A stale prose number escaped both
   // gates once (v2.23.0); the intro-tally regex survives the disabled tier going to zero.
-  checkTally(errors, 'hooks/README.md', /opt-in\*\* \(Tier B/, inv, ['defaultOn', 'optIn']);
-  checkHeaderCount(errors, 'hooks/README.md', /Default-On \(\d+ hooks\)/, inv.defaultOn.length);
-  checkHeaderCount(errors, 'hooks/README.md', /Opt-In \(\d+ hooks\)/, inv.optIn.length);
-  checkTierAMembership(errors, 'hooks/README.md', inv);
-  checkTierBMembership(errors, 'hooks/README.md', inv);
+  checkTally(errors, HOOKS_README, /opt-in\*\* \(Tier B/, inv, ['defaultOn', 'optIn']);
+  checkHeaderCount(errors, HOOKS_README, /Default-On \(\d+ hooks\)/, inv.defaultOn.length);
+  checkHeaderCount(errors, HOOKS_README, /Opt-In \(\d+ hooks\)/, inv.optIn.length);
+  checkTierAMembership(errors, HOOKS_README, inv);
+  checkTierBMembership(errors, HOOKS_README, inv);
 
   if (errors.length) {
     console.error('Hook inventory drift:\n');
@@ -264,7 +342,7 @@ function runCheck(inv) {
     printInventory(inv);
     process.exit(1);
   }
-  console.log(`✓ hook inventory in sync: ${inv.total} hooks (${inv.defaultOn.length} default-on, ${inv.optIn.length} opt-in, ${inv.disabled.length} disabled)`);
+  console.log(`✓ hook inventory in sync: ${inv.total} hooks (${inv.defaultOn.length} default-on, ${inv.optIn.length} opt-in, ${inv.disabled.length} disabled); mods: ${inv.mods}`);
 }
 
 function main() {

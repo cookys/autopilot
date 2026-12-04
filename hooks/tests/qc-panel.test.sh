@@ -12,6 +12,13 @@
 #   - token estimate present; not 7× inflated (N2)
 #   - model env overrides honored (M4)
 #   - path traversal in --proj/--node → exit 2 (S1)
+#
+# RED at base 826236659845aa64603cd614e94a8f4512553336:
+#   FAIL [qc-panel] CHANGE-PINNING: node-a default out dir exists: .../tree/panel/node-a does not exist
+#   FAIL [qc-panel] CHANGE-PINNING: node-b default out dir exists: .../tree/panel/node-b does not exist
+#   FAIL [qc-panel] CHANGE-PINNING: second node does not clobber first node's files: expected 'stay', got ''
+#   FAIL [qc-panel] stderr names out_dir: 'qc-panel.js: out_dir=' not found in output
+#   FAIL [qc-panel] skipped json includes out_dir: '"out_dir"' not found in output
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="$REPO_ROOT/scripts/qc-panel.js"
@@ -21,6 +28,7 @@ OUT_DIR="$TEST_TMP/panel-out"
 mkdir -p "$OUT_DIR"
 CAL_DIR="$TEST_TMP/calibration"
 export CALIBRATION_DATA_DIR="$CAL_DIR"
+export AUTOPILOT_ACCOUNTS_DIR="$TEST_TMP/no-accounts"   # G37: never consult the real account registry
 
 # ── Stub binaries ─────────────────────────────────────────────────────────────
 
@@ -39,9 +47,9 @@ PROMPT="$(cat)"
 touch "${INVOKE_DIR}/claude.$(date +%s%N 2>/dev/null || date +%s).$$"
 
 # Emit structured output matching question shape
-if printf '%s' "$PROMPT" | grep -q "NOT achieved"; then
+if grep -q "NOT achieved" < <(printf '%s' "$PROMPT"); then
   printf 'MISSED: goal-3 not completed\n'
-elif printf '%s' "$PROMPT" | grep -q "BEYOND"; then
+elif grep -q "BEYOND" < <(printf '%s' "$PROMPT"); then
   printf 'EXTRA: added extra logging\n'
 else
   printf 'ACHIEVED: goal-1 done\nACHIEVED: goal-2 done\n'
@@ -62,15 +70,23 @@ export QC_CLAUDE_BIN="$STUB_CLAUDE"
 STUB_AGY="$TEST_TMP/agy"
 cat > "$STUB_AGY" <<'STUB'
 #!/usr/bin/env bash
+# The judge-B default is an agy ALIAS, so qc-panel.js resolves it against `agy models` before
+# dispatching. Two columns, like the real CLI ("<id><TAB><Display Name>") — an id-only fixture is
+# what hid the whole-line alias-matching bug until 2026-09-02.
+if [ "${1:-}" = "models" ]; then
+  printf 'gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)\n'
+  printf 'gemini-3.7-flash-high\tGemini 3.7 Flash (High)\n'
+  exit 0
+fi
 # agy -p <prompt> --model ... --dangerously-skip-permissions --print-timeout 8m
 # cwd = throwaway dir; writes verdict.txt then prints DONE
 PROMPT="${2:-}"
 # S3: file-per-invocation (race-safe)
 touch "${INVOKE_DIR}/agy.$(date +%s%N 2>/dev/null || date +%s).$$"
 
-if printf '%s' "$PROMPT" | grep -q "NOT achieved"; then
+if grep -q "NOT achieved" < <(printf '%s' "$PROMPT"); then
   printf 'MISSED: goal-3 not completed (agy)\n' > ./verdict.txt
-elif printf '%s' "$PROMPT" | grep -q "BEYOND"; then
+elif grep -q "BEYOND" < <(printf '%s' "$PROMPT"); then
   printf 'EXTRA: extra logging (agy)\n' > ./verdict.txt
 else
   printf 'ACHIEVED: goal-1 done (agy)\nACHIEVED: goal-2 done (agy)\n' > ./verdict.txt
@@ -78,6 +94,7 @@ fi
 printf 'DONE\n'
 STUB
 chmod +x "$STUB_AGY"
+make_agy_stdin_stub "$STUB_AGY"   # BL-0298: judge-B prompt arrives on stdin; adapter hands it to this legacy stub as -p <prompt>
 export QC_AGY_BIN="$STUB_AGY"
 export INVOKE_DIR
 
@@ -204,6 +221,23 @@ assert_eq "0" "$SKIP_EXIT" "null-verdict report exits 0"
 assert_contains "$SKIP_OUT" '"status":"skipped"'             "skipped status in output"
 assert_contains "$SKIP_OUT" '"skipped_reason":"null-verdict"' "null-verdict reason"
 
+# Authority pin (verdict-bytes preservation, v2.34.33): a no_verdict artifact that
+# CARRIES a salvaged unratified_verdict must still be a null-verdict skip — the
+# salvage column is human-adjudication data and can never become the panel verdict.
+UNRAT_REPORT="$TEST_TMP/unratified-report.json"
+printf '%s\n' '{"verdict":null,"unratified_verdict":"SHIP-AS-IS"}' > "$UNRAT_REPORT"
+UNRAT_OUT_DIR="$TEST_TMP/unratified-panel-out"
+mkdir -p "$UNRAT_OUT_DIR"
+UNRAT_OUT="$("$SCRIPT" \
+  --report "$UNRAT_REPORT" \
+  --artifacts "$ARTIFACT" \
+  --out "$UNRAT_OUT_DIR" \
+  --node unratified-node 2>&1)"
+UNRAT_EXIT=$?
+assert_eq "0" "$UNRAT_EXIT" "unratified-bearing null-verdict report still exits 0"
+assert_contains "$UNRAT_OUT" '"skipped_reason":"null-verdict"' \
+  "unratified_verdict never becomes the panel verdict (still null-verdict skip)"
+
 # No calibration sample for skipped runs
 SKIP_SAMPLES="$TEST_TMP/calibration-skip"
 mkdir -p "$SKIP_SAMPLES"
@@ -250,8 +284,16 @@ EOF
 AGREE_AGY="$TEST_TMP/agy-agree"
 cat > "$AGREE_AGY" <<'STUB'
 #!/usr/bin/env bash
+# The judge-B default is an agy ALIAS, so qc-panel.js resolves it against `agy models` before
+# dispatching. Two columns, like the real CLI ("<id><TAB><Display Name>") — an id-only fixture is
+# what hid the whole-line alias-matching bug until 2026-09-02.
+if [ "${1:-}" = "models" ]; then
+  printf 'gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)\n'
+  printf 'gemini-3.7-flash-high\tGemini 3.7 Flash (High)\n'
+  exit 0
+fi
 # For Q3 (NOT achieved) — says nothing missed
-if printf '%s' "${2:-}" | grep -q "NOT achieved"; then
+if grep -q "NOT achieved" < <(printf '%s' "${2:-}"); then
   printf '' > ./verdict.txt
 else
   printf 'ACHIEVED: everything done (agy)\n' > ./verdict.txt
@@ -259,6 +301,7 @@ fi
 printf 'DONE\n'
 STUB
 chmod +x "$AGREE_AGY"
+make_agy_stdin_stub "$AGREE_AGY"
 
 # Claude always reports MISSED; agy never does → disagreement
 AGREE_OUT_DIR="$TEST_TMP/agree-panel-out"
@@ -444,13 +487,13 @@ REFUTE_CLAUDE="$TEST_TMP/claude-refute"
 cat > "$REFUTE_CLAUDE" <<'STUB'
 #!/usr/bin/env bash
 PROMPT="$(cat)"
-if printf '%s' "$PROMPT" | grep -q "REFUTE this claim"; then
+if grep -q "REFUTE this claim" < <(printf '%s' "$PROMPT"); then
   printf 'REFUTED: the claimed miss is out of scope\n'
-elif printf '%s' "$PROMPT" | grep -q "synthesis judge"; then
+elif grep -q "synthesis judge" < <(printf '%s' "$PROMPT"); then
   printf '{"verdict":"fail","dissents":[],"extras":[]}\n'
-elif printf '%s' "$PROMPT" | grep -q "NOT achieved"; then
+elif grep -q "NOT achieved" < <(printf '%s' "$PROMPT"); then
   printf 'MISSED: goal-3 not completed\n'
-elif printf '%s' "$PROMPT" | grep -q "BEYOND"; then
+elif grep -q "BEYOND" < <(printf '%s' "$PROMPT"); then
   printf 'EXTRA: extra logging\n'
 else
   printf 'ACHIEVED: goal-1 done\n'
@@ -462,12 +505,18 @@ chmod +x "$REFUTE_CLAUDE"
 REFUTE_AGY="$TEST_TMP/agy-refute"
 cat > "$REFUTE_AGY" <<'STUB'
 #!/usr/bin/env bash
+# See the STUB_AGY note: the judge-B default alias is resolved against `agy models` first.
+if [ "${1:-}" = "models" ]; then
+  printf 'gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)\n'
+  printf 'gemini-3.7-flash-high\tGemini 3.7 Flash (High)\n'
+  exit 0
+fi
 PROMPT="${2:-}"
-if printf '%s' "$PROMPT" | grep -q "REFUTE this claim"; then
+if grep -q "REFUTE this claim" < <(printf '%s' "$PROMPT"); then
   printf 'REFUTED: the claimed miss is out of scope (agy)\n' > ./verdict.txt
-elif printf '%s' "$PROMPT" | grep -q "NOT achieved"; then
+elif grep -q "NOT achieved" < <(printf '%s' "$PROMPT"); then
   printf 'MISSED: goal-3 not completed (agy)\n' > ./verdict.txt
-elif printf '%s' "$PROMPT" | grep -q "BEYOND"; then
+elif grep -q "BEYOND" < <(printf '%s' "$PROMPT"); then
   printf 'EXTRA: extra logging (agy)\n' > ./verdict.txt
 else
   printf 'ACHIEVED: goal-1 done (agy)\n' > ./verdict.txt
@@ -475,6 +524,7 @@ fi
 printf 'DONE\n'
 STUB
 chmod +x "$REFUTE_AGY"
+make_agy_stdin_stub "$REFUTE_AGY"
 
 REFUTE_REPORT="$TEST_TMP/refute-report.json"
 cat > "$REFUTE_REPORT" <<'EOF'
@@ -535,5 +585,49 @@ if [ -f "$REFUTE_CAL_DIR/samples.jsonl" ]; then
   assert_contains "$(tail -1 "$REFUTE_CAL_DIR/samples.jsonl")" "survived:0" \
     "refute: calibration source tag records survived:0"
 fi
+
+# ── Default --out namespaced by --node (CHANGE-PINNING, RED at base) ────────
+# Copy the script so repoRoot is the sandbox (do not write docs/ in this checkout).
+QC_SBX="$TEST_TMP/qc-namespace"
+mkdir -p "$QC_SBX/scripts"
+cp "$SCRIPT" "$QC_SBX/scripts/qc-panel.js"
+mkdir -p "$QC_SBX/scripts/lib" && cp "$REPO_ROOT/scripts/lib/agy-stream-json.js" "$REPO_ROOT/scripts/lib/repo-layout.js" "$REPO_ROOT/scripts/lib/account-rail.js" "$QC_SBX/scripts/lib/"   # qc-panel.js requires the shared agy transport
+NS1="$(cd "$QC_SBX" && node "$QC_SBX/scripts/qc-panel.js" \
+  --report "$NULL_REPORT" --artifacts "$ARTIFACT" --proj sameproj --node node-a 2>"$TEST_TMP/ns1.err")"
+NS2="$(cd "$QC_SBX" && node "$QC_SBX/scripts/qc-panel.js" \
+  --report "$NULL_REPORT" --artifacts "$ARTIFACT" --proj sameproj --node node-b 2>"$TEST_TMP/ns2.err")"
+QC_PROJ="$(layout_path projects_dir)"
+DIR_A="$QC_SBX/$QC_PROJ/sameproj/tree/panel/node-a"
+DIR_B="$QC_SBX/$QC_PROJ/sameproj/tree/panel/node-b"
+assert_file_exists "$DIR_A" "CHANGE-PINNING: node-a default out dir exists"
+assert_file_exists "$DIR_B" "CHANGE-PINNING: node-b default out dir exists"
+COUNT_A_BEFORE="$(find "$DIR_A" -type f | wc -l | tr -d ' ')"
+# Re-run node-b and prove node-a's files are untouched (mtime/count).
+MARKER="$DIR_A/untouched-marker"
+echo stay > "$MARKER"
+NS2B="$(cd "$QC_SBX" && node "$QC_SBX/scripts/qc-panel.js" \
+  --report "$NULL_REPORT" --artifacts "$ARTIFACT" --proj sameproj --node node-b 2>/dev/null)"
+assert_eq "$(cat "$MARKER")" "stay" "CHANGE-PINNING: second node does not clobber first node's files"
+assert_contains "$(cat "$TEST_TMP/ns1.err")" "qc-panel.js: out_dir=" "stderr names out_dir"
+assert_contains "$NS1" '"out_dir"' "skipped json includes out_dir"
+
+# CHANGE-PINNING: --run-id path traversal / slash → exit 2 naming --run-id
+# RED at base: flag does not exist yet (unknown argument).
+"$SCRIPT" --report "$NULL_REPORT" --artifacts "$ARTIFACT" --proj p --node n \
+  --run-id 'x/..' --out "$TEST_TMP/runid-out" >/dev/null 2>"$TEST_TMP/runid.err"; RUNID_RC=$?
+assert_eq "2" "$RUNID_RC" "CHANGE-PINNING: --run-id x/.. exits 2"
+assert_contains "$(cat "$TEST_TMP/runid.err")" "--run-id" "CHANGE-PINNING: message names --run-id"
+"$SCRIPT" --report "$NULL_REPORT" --artifacts "$ARTIFACT" --proj p --node n \
+  --run-id 'a/b' --out "$TEST_TMP/runid-out2" >/dev/null 2>"$TEST_TMP/runid2.err"; RUNID2_RC=$?
+assert_eq "2" "$RUNID2_RC" "CHANGE-PINNING: --run-id with slash exits 2"
+assert_contains "$(cat "$TEST_TMP/runid2.err")" "--run-id" "CHANGE-PINNING: slash message names --run-id"
+
+# PRESERVATION GUARD (green at base): explicit --out still wins.
+PRES_OUT="$TEST_TMP/explicit-out"
+mkdir -p "$PRES_OUT"
+PRES_JSON="$("$SCRIPT" --report "$NULL_REPORT" --artifacts "$ARTIFACT" --out "$PRES_OUT" --proj p --node n 2>/dev/null)"
+assert_contains "$PRES_JSON" '"status":"skipped"' "PRESERVATION GUARD: explicit --out still skips to that dir"
+ls "$PRES_OUT"/*skipped.json >/dev/null 2>&1
+assert_eq "$?" "0" "PRESERVATION GUARD: skipped artifact lands in explicit --out"
 
 finalize_test

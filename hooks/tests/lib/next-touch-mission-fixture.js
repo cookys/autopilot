@@ -1,4 +1,5 @@
 'use strict';
+require('../../../scripts/lib/test-git-env'); // drop ambient GIT_DIR & co and the account's global git config so fixture git cannot write into the launching repo or run its hooks
 
 // The next-touch validation suite used to read the Mission artifacts of the
 // real 2026-08-03 next-touch-debt-retirement run out of this machine's
@@ -28,10 +29,11 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const ARCHIVE_AUTHORIZATION = path.join(
-  'docs', 'projects', '_archive', '2026-08-03-next-touch-debt-retirement',
-  'evidence', 'authorization.json',
-);
+// The fixture mimics THIS repo: the archived authorization sits where the validator looks for it (the registry's archive
+// dir, or the docs/ tree where archived evidence waits for P2), whatever stage the live registry is at.
+const LIVE_ROOT = path.join(__dirname, '..', '..', '..');
+const ARCHIVE_AUTHORIZATION = require(path.join(LIVE_ROOT, 'scripts', 'next-touch-validation.js'))
+  .archiveAuthorizationRel((rel) => fs.existsSync(path.join(LIVE_ROOT, rel)));
 const PREPARED_RELATIVE = path.join(
   'autopilot', 'mission', 'next-touch-debt-retirement', 'successor-prepared.json',
 );
@@ -92,7 +94,7 @@ function buildNextTouchMissionFixture({ root, scratch } = {}) {
 
   const fixtureRepo = path.join(scratch, 'next-touch-mission-fixture');
   execFileSync('git', ['clone', '-q', root, fixtureRepo]);
-  execFileSync('git', ['-C', fixtureRepo, 'config', 'user.email', 'fixture@example.invalid']);
+  execFileSync('git', ['-C', fixtureRepo, 'config', 'user.email', '<email>']);
   execFileSync('git', ['-C', fixtureRepo, 'config', 'user.name', 'Next Touch Fixture']);
   // The graph node's spec must resolve at the grant base. Commit a file the
   // fixture owns, so a later edit to real repo content cannot break it.

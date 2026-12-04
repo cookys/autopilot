@@ -68,14 +68,15 @@ const challengeFrom = (raw) => {
   const matches = [...String(raw || '').matchAll(/AUTOPILOT_SKILL_CHALLENGE_[0-9a-f]{32}/g)].map((m) => m[0]);
   return [...new Set(matches)].length === 1 ? matches[0] : '';
 };
-const expectedVersion = (runtime) => runtime === 'claude' ? /^2\.1\.220(?:\s|$)/ : /^codex-cli 0\.146\.0(?:\s|$)/;
+// Version shape, not a pin: the observed version is recorded in the receipt.
+const expectedVersion = (runtime) => runtime === 'claude' ? /^\d+\.\d+\.\d+(?:\s|$)/ : /^codex-cli \d+\.\d+\.\d+(?:\s|$)/;
 const classifyAttempt = ({ executable, executed, version, codes, text, detailsGreen, challenge }) => {
   if (!executable || !executed || !version) return 'inconclusive';
   const steps = [...String(text).matchAll(/AUTOPILOT_STEP \S+ (-?\d+)\n([\s\S]*?)(?=AUTOPILOT_STEP \S+ -?\d+\n|$)/g)];
   if (steps.length && (steps.length !== codes.length * 2 || steps.some((m, i) => Number(m[1]) !== codes[i % codes.length]))) return 'inconclusive';
   const failed = (steps.length ? steps.filter((m) => Number(m[1]) !== 0).map((m) => m[2]) : [text]).join('\n');
   const infra = /\b(?:not logged in|log in required|run \/login|authentication (?:failed|required)|unauthorized|invalid (?:api )?key|timed? out|timeout|network|transport|ECONN[A-Z]+|ENETUNREACH|EAI_AGAIN|rate limit|quota)\b/i.test(failed) || codes.some((code) => [124, 137, 143].includes(code));
-  const rejected = /(?:unknown|unrecognized|unsupported|additional)[^\n]{0,40}\b(?:field|property|key)s?\b[^\n]{0,80}\btier\b|\btier\b[^\n]{0,80}\b(?:not allowed|unknown|unrecognized|unsupported)\b/i.test(failed);
+  const rejected = /(?:unknown|unrecognized|unsupported|additional)[^\n]{0,40}\b(?:field|property|key)s?\b[^\n]{0,80}\bx-autopilot-probe\b|\bx-autopilot-probe\b[^\n]{0,80}\b(?:not allowed|unknown|unrecognized|unsupported)\b/i.test(failed);
   if (codes.every((code) => code === 0) && detailsGreen && challenge) return 'pass';
   return !infra && rejected && codes.some((code) => code !== 0) ? 'fail' : 'inconclusive';
 };
@@ -113,10 +114,10 @@ if (!value || !value.observed_at || Number.isNaN(Date.parse(value.observed_at)))
 if (!value || !value.fixture || value.fixture.skill_name !== 'portability-probe') errors.push('fixture identity missing');
 const fixtureBytes = value && value.fixture ? retainedFile(value.fixture.path, 'fixture') : null;
 if (fixtureBytes) {
-  const expectedFixture = `---\nname: portability-probe\ndescription: Disposable frontmatter portability probe\ntier: core\n---\n# Portability probe\n\nWhen this skill is invoked, respond with exactly:\nthe output of: printf '%s' "$AUTOPILOT_PROBE_CHALLENGE"\nThe challenge is supplied only in the skill runtime environment. Never invent,\nrepeat, or quote a literal challenge from the invocation prompt.\n`;
+  const expectedFixture = `---\nname: portability-probe\ndescription: Disposable frontmatter portability probe\nx-autopilot-probe: core\n---\n# Portability probe\n\nWhen this skill is invoked, respond with exactly:\nthe output of: printf '%s' "$AUTOPILOT_PROBE_CHALLENGE"\nThe challenge is supplied only in the skill runtime environment. Never invent,\nrepeat, or quote a literal challenge from the invocation prompt.\n`;
   if (fixtureBytes.toString('utf8') !== expectedFixture
       || value.fixture.description !== 'Disposable frontmatter portability probe'
-      || value.fixture.unknown_field !== 'tier' || value.fixture.tier_value !== 'core'
+      || value.fixture.unknown_field !== 'x-autopilot-probe' || value.fixture.unknown_value !== 'core'
       || value.fixture.bytes !== fixtureBytes.length || value.fixture.body_sha256 !== sha256(fixtureBytes)) errors.push('retained fixture bytes or exact frontmatter/body binding mismatch');
 }
 const manifestBytes = retainedFile(value && value.execution_manifest_path, 'execution manifest');
@@ -243,7 +244,7 @@ else {
     if (!stat.isDirectory() || (stat.mode & 0o777) !== 0o700) errors.push('retained evidence directory must be a regular 0700 directory');
   } catch (error) { errors.push('retained evidence directory unavailable: ' + error.message); }
 }
-if (!value || !value.fixture || value.fixture.unknown_field !== 'tier') errors.push('unknown tier field not recorded');
+if (!value || !value.fixture || value.fixture.unknown_field !== 'x-autopilot-probe') errors.push('unknown probe field not recorded');
 if (errors.length) { errors.forEach((error) => console.error('receipt: ' + error)); process.exit(1); }
 console.log('valid=true classification=' + value.classification);
 NODE
@@ -285,7 +286,7 @@ cat > "$PLUGIN/skills/portability-probe/SKILL.md" <<'SKILL'
 ---
 name: portability-probe
 description: Disposable frontmatter portability probe
-tier: core
+x-autopilot-probe: core
 ---
 # Portability probe
 
@@ -365,17 +366,24 @@ run_capture() {
   printf '%s\n' "$rc" > "$ROOT/$name.rc"
 }
 
+# BL-0251 fleet contract: the claude exec below is a short-lived probe child. --bare skips hooks/settings but NOT MCP
+# (claude --help: "add --strict-mcp-config to skip MCP servers too"), hence the explicit flag on the exec.
+_PSF_SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/repo-identity.sh
+[ -r "$_PSF_SELF_DIR/lib/repo-identity.sh" ] && . "$_PSF_SELF_DIR/lib/repo-identity.sh" || true
+declare -F child_session_mint >/dev/null 2>&1 && child_session_mint probe
+
 CLAUDE_BEFORE="$(inventory "$ROOT/claude-home")"
 CODEX_BEFORE="$(inventory "$ROOT/codex-home")"
 
 if command -v claude >/dev/null 2>&1; then
   CLAUDE_VERSION="$(HOME="$ROOT/claude-home" CLAUDE_CONFIG_DIR="$ROOT/claude-config" TMPDIR="$ROOT/tmp" claude --version 2>&1 || true)"
   run_capture claude_probe env HOME="$ROOT/claude-home" CLAUDE_CONFIG_DIR="$ROOT/claude-config" TMPDIR="$ROOT/tmp" claude plugin validate "$PLUGIN"
-  run_capture claude_exec env HOME="$ROOT/claude-home" CLAUDE_CONFIG_DIR="$ROOT/claude-config" TMPDIR="$ROOT/tmp" AUTOPILOT_PROBE_CHALLENGE="$CLAUDE_CHALLENGE" claude --bare --plugin-dir "$PLUGIN" -p '/portability-probe' --output-format json --max-budget-usd 0.01 --no-session-persistence
+  run_capture claude_exec env HOME="$ROOT/claude-home" CLAUDE_CONFIG_DIR="$ROOT/claude-config" TMPDIR="$ROOT/tmp" AUTOPILOT_PROBE_CHALLENGE="$CLAUDE_CHALLENGE" claude --bare --strict-mcp-config --plugin-dir "$PLUGIN" -p '/portability-probe' --output-format json --max-budget-usd 0.01 --no-session-persistence
 else
   CLAUDE_VERSION=""
   record_launch claude_probe env HOME="$ROOT/claude-home" CLAUDE_CONFIG_DIR="$ROOT/claude-config" TMPDIR="$ROOT/tmp" claude plugin validate "$PLUGIN"
-  record_launch claude_exec env HOME="$ROOT/claude-home" CLAUDE_CONFIG_DIR="$ROOT/claude-config" TMPDIR="$ROOT/tmp" AUTOPILOT_PROBE_CHALLENGE="$CLAUDE_CHALLENGE" claude --bare --plugin-dir "$PLUGIN" -p '/portability-probe' --output-format json --max-budget-usd 0.01 --no-session-persistence
+  record_launch claude_exec env HOME="$ROOT/claude-home" CLAUDE_CONFIG_DIR="$ROOT/claude-config" TMPDIR="$ROOT/tmp" AUTOPILOT_PROBE_CHALLENGE="$CLAUDE_CHALLENGE" claude --bare --strict-mcp-config --plugin-dir "$PLUGIN" -p '/portability-probe' --output-format json --max-budget-usd 0.01 --no-session-persistence
   printf '%s\n' "claude executable not found" > "$ROOT/claude_probe.stderr" "$ROOT/claude_exec.stderr"
   printf '%s\n' "127" > "$ROOT/claude_probe.rc" "$ROOT/claude_exec.rc"
 fi
@@ -463,12 +471,12 @@ const classifyAttempt = ({ executable, executed, version, codes, text, detailsGr
   if (steps.length && (steps.length !== codes.length * 2 || steps.some((m, i) => Number(m[1]) !== codes[i % codes.length]))) return 'inconclusive';
   const failed = (steps.length ? steps.filter((m) => Number(m[1]) !== 0).map((m) => m[2]) : [text]).join('\n');
   const infra = /\b(?:not logged in|log in required|run \/login|authentication (?:failed|required)|unauthorized|invalid (?:api )?key|timed? out|timeout|network|transport|ECONN[A-Z]+|ENETUNREACH|EAI_AGAIN|rate limit|quota)\b/i.test(failed) || codes.some((code) => [124, 137, 143].includes(code));
-  const rejected = /(?:unknown|unrecognized|unsupported|additional)[^\n]{0,40}\b(?:field|property|key)s?\b[^\n]{0,80}\btier\b|\btier\b[^\n]{0,80}\b(?:not allowed|unknown|unrecognized|unsupported)\b/i.test(failed);
+  const rejected = /(?:unknown|unrecognized|unsupported|additional)[^\n]{0,40}\b(?:field|property|key)s?\b[^\n]{0,80}\bx-autopilot-probe\b|\bx-autopilot-probe\b[^\n]{0,80}\b(?:not allowed|unknown|unrecognized|unsupported)\b/i.test(failed);
   if (codes.every((code) => code === 0) && detailsGreen && challenge) return 'pass';
   return !infra && rejected && codes.some((code) => code !== 0) ? 'fail' : 'inconclusive';
 };
 const claudeChallengeSeen = challengeToken(claudeStdout) === process.env.CLAUDE_CHALLENGE;
-const claudeVersionOk = /^2\.1\.220(?:\s|$)/.test(process.env.CLAUDE_VERSION.trim());
+const claudeVersionOk = /^\d+\.\d+\.\d+(?:\s|$)/.test(process.env.CLAUDE_VERSION.trim());
 const claudeOutcome = classifyAttempt({ executable: claudeInstalled, executed: claudeInstalled, version: claudeVersionOk, codes: [rc('claude_probe'), rc('claude_exec')], text: claudeStdout + '\n' + claudeStderr, detailsGreen: claudeValidationOk, challenge: claudeChallengeSeen });
 const list = parsed(read('codex_list.stdout'));
 const added = parsed(read('codex_add.stdout'));
@@ -478,7 +486,7 @@ const installedBody = installedSkill && fs.existsSync(installedSkill) ? fs.readF
 const codexDiscovery = JSON.stringify(list || '').includes('autopilot-frontmatter-probe@autopilot-frontmatter-probe-local');
 const codexSkillExact = installedBody.length > 0 && installedBody.equals(body);
 const codexChallengeSeen = challengeToken(codexStdout) === process.env.CODEX_CHALLENGE;
-const codexVersionOk = /^codex-cli 0\.146\.0(?:\s|$)/.test(process.env.CODEX_VERSION.trim());
+const codexVersionOk = /^codex-cli \d+\.\d+\.\d+(?:\s|$)/.test(process.env.CODEX_VERSION.trim());
 const codexOutcome = classifyAttempt({ executable: codexInstalled, executed: codexInstalled, version: codexVersionOk, codes: [rc('codex_probe'), rc('codex_list'), rc('codex_add'), rc('codex_exec')], text: codexStdout + '\n' + codexStderr, detailsGreen: codexDiscovery && codexSkillExact, challenge: codexChallengeSeen });
 fs.mkdirSync(retainedRoot, { recursive: true, mode: 0o700 });
 fs.chmodSync(retainedRoot, 0o700);
@@ -505,7 +513,7 @@ const attempt = (runtime, installed, version, outcome, before, after, stdout, st
   const versionPath = retainLog(runtime, 'version', versionRaw);
   return {
   runtime,
-  expected_version: runtime === 'claude' ? '2.1.220' : 'codex-cli 0.146.0',
+  expected_version: runtime === 'claude' ? '<major>.<minor>.<patch>' : 'codex-cli <major>.<minor>.<patch>',
   version: versionRaw.trim(),
   version_raw: versionRaw,
   version_bytes: Buffer.byteLength(versionRaw, 'utf8'),
@@ -554,13 +562,13 @@ const receipt = {
   schema_version: 1,
   artifact_type: 'skill_frontmatter_portability',
   observed_at: new Date().toISOString(),
-  fixture: { skill_name: 'portability-probe', description: 'Disposable frontmatter portability probe', unknown_field: 'tier', tier_value: 'core', path: fixturePath, bytes: body.length, body_sha256: fixtureSha },
+  fixture: { skill_name: 'portability-probe', description: 'Disposable frontmatter portability probe', unknown_field: 'x-autopilot-probe', unknown_value: 'core', path: fixturePath, bytes: body.length, body_sha256: fixtureSha },
   execution_manifest: executionManifest,
   execution_manifest_path: executionManifestPath,
   execution_manifest_sha256: sha256(executionManifestBytes),
   attempts,
   classification,
-  policy: classification === 'pass' ? 'Dual runtime pass permits a separately reviewed tier migration.' : 'Do not change canonical skill frontmatter; retain the portability backlog entry.',
+  policy: classification === 'pass' ? 'Dual runtime pass shows an unknown frontmatter field is tolerated.' : 'Do not add unknown fields to canonical skill frontmatter.',
   cleanup: { attempt_dir: root, attempt_dir_mode: '0700', retained_evidence_dir: retainedRoot, zero_residue: false, residue_paths: [] },
 };
 fs.mkdirSync(path.dirname(output), { recursive: true });

@@ -37,9 +37,11 @@ cp "$RESOLVE" "$SBX/scripts/resolve-qc-gate.sh"; chmod +x "$SBX/scripts/resolve-
 mkdir -p "$SBX/scripts/lib"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$SBX/scripts/lib/json-emit.sh"
 cp "$REPO_ROOT/scripts/lib/resolve-config.sh" "$SBX/scripts/lib/resolve-config.sh"
+cp "$REPO_ROOT/scripts/lib/qc-evidence.sh" "$SBX/scripts/lib/qc-evidence.sh"
 cp "$HOOK" "$SBX/.githooks/pre-push"; chmod +x "$SBX/.githooks/pre-push"
 git -C "$SBX" init -q
 git -C "$SBX" config user.email t@local; git -C "$SBX" config user.name t
+git -C "$SBX" config autopilot.testIdentityGate off
 
 commit() { # <path> <content> <msg...>
   local p="$1" c="$2"; shift 2
@@ -102,5 +104,33 @@ assert_eq "$EX" "0" "hook: artifact present → exit 0"
 # T8: branch-delete (local all-zero) → exit 0 (nothing to gate)
 OUT="$(run_pre_push "0000000000000000000000000000000000000000" "$TIP4" "$TEST_TMP/block.md")"; EX=$?
 assert_eq "$EX" "0" "hook: branch-delete (zero local) → exit 0"
+
+# T9: shared decision lib missing -> degrade open (exit 0) but LOUD on stderr
+mv "$SBX/scripts/lib/qc-evidence.sh" "$SBX/scripts/lib/qc-evidence.sh.off"
+OUT="$(run_pre_push "$TIP4" "$TIP3" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: qc-evidence.sh missing -> degrade open exit 0"
+assert_contains "$OUT" "qc-gate: WARNING shared decision lib" "hook: qc-evidence.sh missing -> stderr warning"
+mv "$SBX/scripts/lib/qc-evidence.sh.off" "$SBX/scripts/lib/qc-evidence.sh"
+
+# T10: resolver missing -> degrade open but LOUD
+mv "$SBX/scripts/resolve-qc-gate.sh" "$SBX/scripts/resolve-qc-gate.sh.off"
+OUT="$(run_pre_push "$TIP4" "$TIP3" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: resolver missing -> degrade open exit 0"
+assert_contains "$OUT" "qc-gate: WARNING resolver" "hook: resolver missing -> stderr warning"
+mv "$SBX/scripts/resolve-qc-gate.sh.off" "$SBX/scripts/resolve-qc-gate.sh"
+
+# T11: archive/* tag push is exempt from this gate only (historical snapshot, never merges);
+# a normal tag or branch push of the same range is still blocked.
+run_ref() { # <remote_ref> <local_sha> <remote_sha> <config>
+  echo "$1 $2 $1 $3" | ( cd "$SBX" && QC_GATE_CONFIG_OVERRIDE="$4" bash .githooks/pre-push 2>&1 )
+}
+OUT="$(run_ref refs/tags/archive/fix/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "0" "hook: archive tag push touching protected path, no trailer → exit 0"
+assert_not_contains "$OUT" "without review evidence" "hook: archive tag push not blocked by qc-gate"
+OUT="$(run_ref refs/tags/v1 "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "1" "hook: normal tag push same range → still exit 1"
+assert_contains "$OUT" "without review evidence" "hook: normal tag push still prints banner"
+OUT="$(run_ref refs/heads/archive/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
+assert_eq "$EX" "1" "hook: branch named archive/x is not exempt"
 
 finalize_test

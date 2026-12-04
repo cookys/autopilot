@@ -1,0 +1,42 @@
+{
+  "plan": "autopilot:project/plans/2026-12-04-g6-leak-gates.md@4dcc576d4e21896ce3b9b9f9918fdca99d74fa69#close-wait",
+  "plan_base_sha": "4dcc576d4e21896ce3b9b9f9918fdca99d74fa69",
+  "trio_artifact": "trio-close-wait.json",
+  "pm_ruling": "01M8YDYR81HXA9XJ57Y0DCZ7M6",
+  "note": "PM ruling 01M8YDYR81HXA9XJ57Y0DCZ7M6: one single-seat PASS review (of 364ca742343356ca38d794c08d8323c38df81072) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude-subagent/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "close-wait",
+    "source_verdict": "PASS",
+    "source_head_sha": "364ca742343356ca38d794c08d8323c38df81072",
+    "review_verbatim": {
+      "runner": "claude-subagent",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "PASS",
+      "findings": "none blocking",
+      "head_sha": "364ca742343356ca38d794c08d8323c38df81072"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/close-dangling-guard.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ebb7603d6143211ef012c5d38f256ef0d0089bde"
+    },
+    {
+      "path": "hooks/waiting-typed-guard.js",
+      "mode": "100644",
+      "before": null,
+      "after": "87a02cd8055a2fa2373be58c87d451b3a0d19bf9"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "7736fce49d175de7e6d20dcb932db7cb93b61776",
+      "after": "1961d0b3cd50df467d53f66d9d9804f56f9f4991"
+    }
+  ]
+}

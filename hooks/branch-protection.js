@@ -5,16 +5,19 @@
  *
  * Ship A C1 fix: anchored whole-ref match (not substring).
  * Default protected: main, master only.
- * Override: env AUTOPILOT_PROTECTED_BRANCHES or settings.json autopilot.protectedBranches.
+ * Override: env AUTOPILOT_PROTECTED_BRANCHES (settings.json `env` block works; there is no `autopilot.protectedBranches` setting).
  */
 
 'use strict';
+require('./_shared/hook-log.js').armStats('branch-protection', module);
 
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { isEnabled } = require('./_shared/opt-in');
 
 if (!isEnabled('branch-protection')) process.exit(0);
+
+const { gateHint } = require('./lib/gate-hint.js');
 
 const DEFAULT_PROTECTED = /^(main|master)$/;
 
@@ -59,7 +62,9 @@ try {
       const targetBranch = pushMatch[2];
       if (protectedRegex.test(targetBranch) && /--force\b|-f\b|--force-with-lease\b/.test(command)) {
         process.stderr.write(
-          `BLOCKED: Force push to protected branch '${targetBranch}' is not allowed.\n`
+          `BLOCKED: Force push to protected branch '${targetBranch}' is not allowed.\n` +
+          `Create a feature branch: git checkout -b feature/your-change and push that branch instead.\n` +
+          gateHint('改在 feature 分支上改完再推；保護分支不接受 force-push', 'CLAUDE.md') + '\n'
         );
         process.exit(2);
       }
@@ -74,7 +79,8 @@ try {
   if (isForcePush) {
     process.stderr.write(
       `BLOCKED: Force push on protected branch '${branch}' is not allowed.\n` +
-      `Create a feature branch: git checkout -b feature/your-change\n`
+      `Create a feature branch: git checkout -b feature/your-change\n` +
+      gateHint('改在 feature 分支上改完再推；保護分支不接受 force-push', 'CLAUDE.md') + '\n'
     );
     process.exit(2);
   }
@@ -82,16 +88,22 @@ try {
   if (isCommit) {
     process.stderr.write(
       `BLOCKED: Direct commit on protected branch '${branch}' is not allowed.\n` +
-      `Create a feature branch: git checkout -b feature/your-change\n`
+      `Create a feature branch: git checkout -b feature/your-change\n` +
+      gateHint('改在 feature 分支上改完再 commit；保護分支不接受直接 commit', 'CLAUDE.md') + '\n'
     );
     process.exit(2);
   }
 
   // Warn on other mutations (merge, rebase, reset, cherry-pick)
   if (/\bgit\s+(merge|rebase|reset|cherry-pick|revert)\b/.test(command)) {
-    process.stderr.write(
-      `WARNING: Mutation on protected branch '${branch}'. Proceed with caution.\n`
-    );
+    const text = `WARNING: Mutation on protected branch '${branch}'. Proceed with caution.\n`;
+    process.stderr.write(text);
+    process.stdout.write(`${JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        additionalContext: text.replace(/\n$/, ''),
+      },
+    })}\n`);
   }
 
   process.exit(0);

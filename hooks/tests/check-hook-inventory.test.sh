@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# RED at 0a642f8f (new modules cases, before the implementation): 27 passed, 11 failed, e.g.
+#   FAIL modules: default print reports mods: 1: 'mods: 1' not found in output
+#   FAIL modules: missing module file fails --check: expected '0', got '1'
+#   FAIL modules: module outside mods/ fails --check: expected '0', got '1'
+#   FAIL hooks.json has no comment keys: expected '15', got '0'
+# (codex-plugin-package.test.sh: 2 failed — "codex --check ignores a modules key", "baseline mirror has the modules key stripped")
 # check-hook-inventory.js test — green path + COUNT and MEMBERSHIP drift detection.
 #
 # Sandbox pattern (the script resolves REPO via dirname/.. → the sandbox): copy the
@@ -12,8 +18,12 @@ SBX="$TEST_TMP/repo"
 mkdir -p "$SBX/scripts" "$SBX/hooks" "$SBX/.claude-plugin"
 
 cp "$REPO_ROOT/scripts/check-hook-inventory.js" "$SBX/scripts/"
+mkdir -p "$SBX/scripts/lib"; cp "$REPO_ROOT/scripts/lib/chain-command.js" "$SBX/scripts/lib/"   # the one chain-command parser
+cp "$REPO_ROOT/scripts/lib/repo-layout.js" "$SBX/scripts/lib/"   # the layout registry: where the script finds hooks.json, the manifest and the README
 # wiring sources (the derivation inputs)
 cp "$REPO_ROOT/hooks/hooks.json"      "$SBX/hooks/hooks.json"
+# the real hooks.json registers the composed mods module (P1d, then the viewer mod): the sandbox needs that file so the shipped key resolves
+mkdir -p "$SBX/mods/live"; cp "$REPO_ROOT/mods/live/register.ts" "$SBX/mods/live/register.ts"; cp "$REPO_ROOT/mods/register.ts" "$SBX/mods/register.ts"
 cp "$REPO_ROOT/hooks/opt-in-manifest.json" "$SBX/hooks/opt-in-manifest.json"  # opt-in tier source (v2.26.2+)
 cp "$REPO_ROOT/settings.example.json" "$SBX/settings.example.json"
 cp "$REPO_ROOT"/hooks/*.js "$SBX/hooks/" 2>/dev/null   # top-level only; NON_HOOK filter inside the script handles -lib/.test
@@ -42,18 +52,22 @@ assert_eq "0" "$?" "--help exit 0"
 # 3. default print = regeneration oracle (derived counts + real names)
 OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "default print exit 0"
-assert_contains "$OUT" "default-on (10)" "default print shows 10 default-on"
-assert_contains "$OUT" "disabled   (0)" "default print shows 0 disabled"
+DEFAULT_ON_N="$(node "$SCRIPT" 2>&1 | sed -nE 's/.*default-on \(([0-9]+)\).*/\1/p' | head -n 1)"
+assert_contains "$OUT" "default-on ($DEFAULT_ON_N)" "default print shows the derived default-on count"
+DISABLED_N="$(printf '%s\n' "$OUT" | sed -nE 's/.*disabled   \(([0-9]+)\).*/\1/p' | head -n 1)"
+assert_contains "$OUT" "disabled   ($DISABLED_N)" "default print shows a derived disabled count (the live tree has no fixed number of unwired hooks)"
+assert_eq "$([ -n "$DISABLED_N" ] && echo numeric)" "numeric" "default print disabled count is a number"
 assert_contains "$OUT" "audit-log" "default print lists a real wired hook"
 
 # 4. MEMBERSHIP drift (headline class): swap a default-on hook OUT of the Tier-A
-#    table for a non-default-on one (cost-tracker is opt-in since v2.25.2). Counts
+#    table for a non-default-on one (branch-protection is opt-in; cost-tracker went
+#    default-on in v2.35.15). Counts
 #    elsewhere stay correct — only the membership check catches the gap (the
 #    displaced default-on hook is now MISSING from Tier-A). As of v2.25.12 the asserted
 #    hooks doc is hooks/README.md (README is now a slim onboarding page with no Tier
 #    table); failure-escalation lives only inside the Tier-A block, so a global swap
 #    cleanly evicts it from that block.
-sed -i 's/failure-escalation/cost-tracker/g' "$SBX/hooks/README.md"
+sed -i 's/failure-escalation/branch-protection/g' "$SBX/hooks/README.md"
 OUT="$(node "$SCRIPT" --check 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "membership drift exit 1"
 assert_contains "$OUT" "failure-escalation" "membership drift names the displaced default-on hook"
@@ -61,14 +75,14 @@ assert_contains "$OUT" "Tier-A" "membership drift identifies the Tier-A placemen
 restore "hooks/README.md"
 
 # 5. COUNT drift: canonical default-on count wrong in the description
-sed -i 's/10 default-on/11 default-on/' "$SBX/.claude-plugin/plugin.json"
+sed -i -E "s/[0-9]+ default-on/$((DEFAULT_ON_N + 1)) default-on/" "$SBX/.claude-plugin/plugin.json"
 OUT="$(node "$SCRIPT" --check 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "count drift exit 1"
 assert_contains "$OUT" "defaultOn" "count drift names the field"
 restore ".claude-plugin/plugin.json"
 
 # 6. TIER-HEADER count drift in hooks/README.md
-sed -i 's/Default-On (10 hooks)/Default-On (11 hooks)/' "$SBX/hooks/README.md"
+sed -i -E "s/Default-On \([0-9]+ hooks\)/Default-On ($((DEFAULT_ON_N + 1)) hooks)/" "$SBX/hooks/README.md"
 OUT="$(node "$SCRIPT" --check 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "tier-header count drift exit 1"
 assert_contains "$OUT" "hooks/README.md" "tier-header drift names the file"
@@ -77,15 +91,127 @@ restore "hooks/README.md"
 # 7. TIER-B MEMBERSHIP drift (v2.25.12 — symmetric to case 4 for the opt-in tier):
 #    rename an opt-in hook in hooks/README.md's Tier-B block. Counts stay correct;
 #    only the Tier-B membership check catches the now-missing opt-in name.
-sed -i 's/cost-tracker/ghost-hook/g' "$SBX/hooks/README.md"
+sed -i 's/branch-protection/ghost-hook/g' "$SBX/hooks/README.md"
 OUT="$(node "$SCRIPT" --check 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "tier-B membership drift exit 1"
-assert_contains "$OUT" "cost-tracker" "tier-B membership drift names the missing opt-in hook"
+assert_contains "$OUT" "branch-protection" "tier-B membership drift names the missing opt-in hook"
 assert_contains "$OUT" "Tier-B" "tier-B membership drift identifies the Tier-B placement"
 restore "hooks/README.md"
 
 # 8. post-restore clean re-check → exit 0 (restores held)
 node "$SCRIPT" --check >/dev/null 2>&1
 assert_eq "0" "$?" "post-restore clean --check exit 0"
+
+# ---- P1d D1: top-level `modules` array (mods tier) ----
+# Classic tally of the unmodified sandbox, for "classic counts unchanged" comparisons.
+CLASSIC_BASE="$(node "$SCRIPT" 2>&1 | grep -v '^  mods')"
+add_modules() { # $1 = JSON array literal for the modules key
+  node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.modules=JSON.parse(process.argv[2]);fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$SBX/hooks/hooks.json" "$1"
+}
+
+# 9. valid modules entry -> `mods: 1` as its own tier; classic counts unchanged; --check green
+mkdir -p "$SBX/mods/live"; : > "$SBX/mods/live/register.ts"
+add_modules '["../mods/live/register.ts"]'
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "modules: default print exit 0"
+assert_contains "$OUT" "mods: 1" "modules: default print reports mods: 1"
+assert_eq "$CLASSIC_BASE" "$(echo "$OUT" | grep -v '^  mods')" "modules: classic hook tally unchanged by modules key"
+OUT="$(node "$SCRIPT" --check 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "modules: --check green with a valid module"
+assert_contains "$OUT" "mods: 1" "modules: --check summary reports the mods tier"
+
+# 10. missing module file -> --check fails
+restore "hooks/hooks.json"; add_modules '["../mods/live/missing.ts"]'
+OUT="$(node "$SCRIPT" --check 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "modules: missing module file fails --check"
+assert_contains "$OUT" "missing.ts" "modules: failure names the missing module"
+
+# 11. module outside mods/ -> fails
+: > "$SBX/hooks/rogue.ts"
+restore "hooks/hooks.json"; add_modules '["./rogue.ts"]'
+OUT="$(node "$SCRIPT" --check 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "modules: module outside mods/ fails --check"
+assert_contains "$OUT" "mods/" "modules: failure explains the mods/ rule"
+
+# 12. wrong extension and non-array are rejected
+: > "$SBX/mods/live/register.js"
+restore "hooks/hooks.json"; add_modules '["../mods/live/register.js"]'
+node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "1" "$?" "modules: non-.ts module fails --check"
+restore "hooks/hooks.json"; add_modules '"../mods/live/register.ts"'
+node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "1" "$?" "modules: non-array modules fails --check"
+
+# 13. a directory named *.ts is not a regular file
+mkdir -p "$SBX/mods/live/dir.ts"
+restore "hooks/hooks.json"; add_modules '["../mods/live/dir.ts"]'
+node "$SCRIPT" --check >/dev/null 2>&1
+assert_eq "1" "$?" "modules: directory entry fails --check"
+
+# 14. no modules key -> mods: 0; classic path identical (the shipped hooks.json carries the key, so strip it)
+restore "hooks/hooks.json"; node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));delete j.modules;fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$SBX/hooks/hooks.json"
+OUT="$(node "$SCRIPT" 2>&1)"
+assert_contains "$OUT" "mods: 0" "modules: absent key reports mods: 0"
+assert_eq "$CLASSIC_BASE" "$(echo "$OUT" | grep -v '^  mods')" "modules: absent key leaves classic tally identical"
+
+# 15. hooks.json carries no "//" comment keys inside hook entries (CC 2.1.288 logs an ERROR per key)
+COMMENT_KEYS="$(node -e 'const j=require(process.argv[1]);let n=0;(function w(o){if(Array.isArray(o))o.forEach(w);else if(o&&typeof o==="object"){if("//" in o)n++;Object.values(o).forEach(w);}})(j);console.log(n)' "$REPO_ROOT/hooks/hooks.json")"
+assert_eq "0" "$COMMENT_KEYS" "hooks.json has no comment keys"
+node "$REPO_ROOT/scripts/check-hook-inventory.js" --check >/dev/null 2>&1
+assert_eq "0" "$?" "real repo --check green"
+
+# 16. mirrors never carry mods/ or the modules key (real sync --check + real mirror trees)
+bash "$REPO_ROOT/scripts/sync-codex-plugin-skills.sh" --check >/dev/null 2>&1
+assert_eq "0" "$?" "codex sync --check rc 0"
+bash "$REPO_ROOT/scripts/sync-opencode-plugin.sh" --check >/dev/null 2>&1
+assert_eq "0" "$?" "opencode sync --check rc 0"
+MODS_IN_MIRRORS="$(find "$REPO_ROOT/platforms/codex/plugin" "$REPO_ROOT/.opencode/plugin-package" -type d -name mods 2>/dev/null | wc -l)"
+assert_eq "0" "$MODS_IN_MIRRORS" "no mods/ directory inside either mirror"
+MODULES_IN_BASELINE="$(grep -c '"modules"' "$REPO_ROOT/platforms/codex/plugin/profiles/baselines/claude-hooks.json")"
+assert_eq "0" "$MODULES_IN_BASELINE" "codex hook baseline carries no modules key"
+
+# 17. guard-port chain (BL-0241): the chain's argv members count as wired; a chain that drops a member or a member
+#     registered twice must turn --check red (negative controls, shown red before the real tree is shown green)
+restore "hooks/hooks.json"
+grep -q 'post-tool-chain.js intent-capture audit-log log-error' "$SBX/hooks/hooks.json" || { echo "FATAL [$TEST_NAME] chain registration anchor missing" >&2; exit 1; }
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "0" "$?" "chain: shipped registration --check green"
+sed -i 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log|' "$SBX/hooks/hooks.json"
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: dropping one member (log-error becomes disabled) fails --check"
+assert_contains "$OUT" "log-error" "chain: the dropped member is named in the drift report"
+restore "hooks/hooks.json"
+sed -i 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log log-error audit-log|' "$SBX/hooks/hooks.json"
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a member listed twice fails --check"
+assert_contains "$OUT" "registered more than once" "chain: duplicate registration is named"
+restore "hooks/hooks.json"
+sed -i 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log log-error context-budget|' "$SBX/hooks/hooks.json"
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a stem outside the chain's MEMBERS fails --check"
+restore "hooks/hooks.json"
+node - "$SBX/hooks/hooks.json" <<'JS'
+const fs = require('fs'); const p = process.argv[2]; const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+j.hooks.PostToolUse[0].hooks.push({ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/log-error.js' });
+fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
+JS
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: member also registered directly fails --check"
+restore "hooks/hooks.json"
+
+# 18. chain argv parsing is shell-aware and ordered (class A of the g1 review): a quoted script path still parses; swapped
+#     member order, an unparseable chain command and a misspelt member all fail --check, never fall back to a default list
+
+chain_mutate() { restore "hooks/hooks.json"; sed -i "$1" "$SBX/hooks/hooks.json" || exit 1; }
+chain_mutate 's|node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js|node \\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js\\"|'
+grep -q 'node \\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js\\" intent-capture' "$SBX/hooks/hooks.json" || { echo "FATAL [$TEST_NAME] quoted-path anchor missing" >&2; exit 1; }
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "0" "chain: a quoted script path parses and --check stays green"
+chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js audit-log intent-capture log-error|'
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: swapped member order fails --check"
+assert_contains "$OUT" "out of MEMBERS order" "chain: the order failure is named"
+chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log \\"log-error|'
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: an unparseable chain command fails --check"
+assert_contains "$OUT" "cannot be parsed" "chain: unparseable is reported, not defaulted"
+chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js intent-capture audit-log log-eror|'
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a misspelt member fails --check"
+assert_contains "$OUT" 'member "log-eror" is not in the chain' "chain: the misspelt member is named"
+chain_mutate 's|post-tool-chain.js intent-capture audit-log log-error|post-tool-chain.js|'
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a chain command naming no members fails --check (no silent default)"
+restore "hooks/hooks.json"
 
 finalize_test

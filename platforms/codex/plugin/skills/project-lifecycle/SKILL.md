@@ -1,11 +1,9 @@
 ---
 name: project-lifecycle
 description: >
-  Bootstrap, organize, or archive project tracking docs. Use when: "archive this project",
-  "bootstrap from plan", "set up project tracking", "clean up project docs", "update INDEX",
-  "reorganize docs/projects/", "歸檔這個專案", "建專案", "整理專案文件", project is done and
-  merged — needs cleanup. Not for: authoring a plan doc (→ references/plan-template.md), choosing what to work on
-  (→ next), or running quality gates (→ quality-pipeline).
+  Bootstrap, organize, or archive project tracking docs and INDEX.
+  Use when: "archive this project", "bootstrap from plan", "歸檔這個專案".
+  Not for: authoring plans (→ references/plan-template.md), picking next work (→ next), quality gates (→ quality-pipeline).
 ---
 
 # Project Lifecycle
@@ -15,6 +13,6 @@ description: >
 
 | Phase | Reference | When |
 |-------|-----------|------|
-| **Bootstrap** | [references/plan-bootstrap.md](references/plan-bootstrap.md) | After plan approval for L-size projects |
+| **Bootstrap** | [references/plan-bootstrap.md](references/plan-bootstrap.md) | After plan approval for L/XL projects |
 | **Structure** | [references/project-structure.md](references/project-structure.md) | Creating project dirs, organizing docs |
 | **Archive** | [references/project-archive.md](references/project-archive.md) | Finishing a development branch, user says "archive" |

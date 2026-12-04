@@ -5,7 +5,7 @@
 SBX="$TEST_TMP/repo"
 git init -q -b peo "$SBX"
 git -C "$SBX" config user.name "LSM P3 Fixture"
-git -C "$SBX" config user.email "lsm-p3@example.invalid"
+git -C "$SBX" config user.email "<email>"
 mkdir -p "$SBX/consumer"
 printf 'base\n' >"$SBX/shared.txt"
 printf 'base script\n' >"$SBX/consumer/script.sh"
@@ -166,7 +166,7 @@ assert_neq "$(git -C "$SBX" rev-parse refs/heads/peo)" "$PEO_BEFORE" \
 DRIFT="$TEST_TMP/drift"
 git init -q -b target "$DRIFT"
 git -C "$DRIFT" config user.name "LSM P3 Drift"
-git -C "$DRIFT" config user.email "lsm-p3-drift@example.invalid"
+git -C "$DRIFT" config user.email "<email>"
 printf 'base\n' >"$DRIFT/base.txt"
 git -C "$DRIFT" add .
 git -C "$DRIFT" commit -qm base
@@ -263,7 +263,7 @@ assert_contains "$BAD_SEAL_OUT" '"halt_reason":"manifest_seal_mismatch"' \
 CONFLICT="$TEST_TMP/conflict"
 git init -q -b target "$CONFLICT"
 git -C "$CONFLICT" config user.name "LSM P3 Conflict"
-git -C "$CONFLICT" config user.email "lsm-p3-conflict@example.invalid"
+git -C "$CONFLICT" config user.email "<email>"
 printf 'base\n' >"$CONFLICT/shared.txt"
 git -C "$CONFLICT" add .
 git -C "$CONFLICT" commit -qm base
@@ -321,7 +321,7 @@ assert_file_absent "$CONFLICT/.git/MERGE_HEAD" "merge operation is not left acti
 IGNORED="$TEST_TMP/ignored"
 git init -q -b target "$IGNORED"
 git -C "$IGNORED" config user.name "LSM P3 Ignored"
-git -C "$IGNORED" config user.email "lsm-p3-ignored@example.invalid"
+git -C "$IGNORED" config user.email "<email>"
 printf 'generated.txt\n' >"$IGNORED/.gitignore"
 printf 'base\n' >"$IGNORED/base.txt"
 git -C "$IGNORED" add .
@@ -368,6 +368,65 @@ NODE
 )"
 assert_contains "$IGNORED_OUT" '"halt_reason":"ignored_or_path_prefix_collision"' \
   "ignored collision is detected explicitly"
+
+# Content gate (2026-09-13): a source that ADDS a symlink named for a directory the target
+# ignores with a trailing slash. Nothing on disk collides (the ignored dir is absent in the
+# target), every path is in scope, and integrating it would plant a link where a real
+# directory belongs. The scope and collision checks are blind to mode; this one is not.
+LINKED="$TEST_TMP/linked"
+git init -q -b target "$LINKED"
+git -C "$LINKED" config user.name "LSM content gate"
+git -C "$LINKED" config user.email "<email>"
+printf '.venv/\n' >"$LINKED/.gitignore"
+printf 'base\n' >"$LINKED/base.txt"
+git -C "$LINKED" add .
+git -C "$LINKED" commit -qm base
+git -C "$LINKED" branch source
+LINKED_SOURCE="$TEST_TMP/linked-source"
+git -C "$LINKED" worktree add -q "$LINKED_SOURCE" source
+printf 'edit\n' >"$LINKED_SOURCE/base.txt"
+ln -s /tmp/elsewhere "$LINKED_SOURCE/.venv"
+git -C "$LINKED_SOURCE" add -A
+git -C "$LINKED_SOURCE" commit -qm "hands with link"
+assert_eq "$(git -C "$LINKED_SOURCE" ls-tree HEAD .venv | awk '{print $1}')" "120000" \
+  "content-gate fixture: git add -A committed the symlink despite the .venv/ ignore rule"
+LINKED_BEFORE="$(git -C "$LINKED" rev-parse refs/heads/target)"
+LINKED_OUT="$(node - "$REPO_ROOT" "$LINKED" "$LINKED_SOURCE" <<'NODE'
+'use strict';
+const path = require('path');
+const root = process.argv[2];
+const repo = process.argv[3];
+const sourceWorktree = process.argv[4];
+const { buildMergeIntent, preflightMergeIntent } = require(path.join(root, 'src/status/merge-intent'));
+const { executeMergeIntent } = require(path.join(root, 'src/merge/cli'));
+const sealed = buildMergeIntent({
+  repo,
+  root_run_id: 'lsm-content-gate',
+  edges: [{
+    source_ref: 'refs/heads/source',
+    source_worktree: sourceWorktree,
+    target_ref: 'refs/heads/target',
+    target_worktree: repo,
+    mode: 'ff-only',
+    required_result: 'source-contained',
+  }],
+  forbidden_reverse_edges: [],
+  preservation_policy: { allowed_path_prefixes: [] },
+});
+const receipt = executeMergeIntent({
+  sealed_manifest: sealed,
+  manifest_seal: sealed.seal,
+  preflight: preflightMergeIntent(sealed),
+  approved_preservation: [],
+});
+console.log(JSON.stringify(receipt));
+NODE
+)"
+assert_contains "$LINKED_OUT" '"halt_reason":"source_unsafe_content"' \
+  "content gate halts a source that adds a symlink named for an ignored directory"
+assert_eq "$(git -C "$LINKED" rev-parse refs/heads/target)" "$LINKED_BEFORE" \
+  "content-gate halt leaves the target untouched"
+assert_file_absent "$LINKED/.venv" "no symlink was planted in the target"
 assert_eq "$(git -C "$IGNORED" rev-parse refs/heads/target)" "$IGNORED_BEFORE" \
   "ignored collision halts before target mutation"
 assert_eq "$(cat "$IGNORED/generated.txt")" "ignored local" \
@@ -378,7 +437,7 @@ assert_eq "$(cat "$IGNORED/generated.txt")" "ignored local" \
 BINDING="$TEST_TMP/binding"
 git init -q -b target "$BINDING"
 git -C "$BINDING" config user.name "LSM P3 Binding"
-git -C "$BINDING" config user.email "lsm-p3-binding@example.invalid"
+git -C "$BINDING" config user.email "<email>"
 printf 'base\n' >"$BINDING/base.txt"
 git -C "$BINDING" add .
 git -C "$BINDING" commit -qm base

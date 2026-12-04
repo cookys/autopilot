@@ -131,7 +131,7 @@ policy. This is a checklist receipt, not a new review generation.
 
 Read `### Handoff`; route by enum.
 
-**Scope note**: table = enums `autopilot:reviewer` emits. Global grammar (`agents/README.md`) also has `AUTOPILOT_PLANNER`, `PARALLEL_DISPATCH`, `SEQUENTIAL_DISPATCH` — other methodology agents only; quality-pipeline need not consume them here.
+**Scope note**: table = enums `autopilot:reviewer` emits. Global grammar (`docs/dev/agents-contract.md`) also has `AUTOPILOT_PLANNER`, `PARALLEL_DISPATCH`, `SEQUENTIAL_DISPATCH` — other methodology agents only; quality-pipeline need not consume them here.
 
 | Enum | quality-pipeline action |
 |------|------------------------|
@@ -150,7 +150,7 @@ A finding is a *claim to check*, not a command. **Severity alone does not author
 1. **Verify the claim** against the codebase. Open cited `file:line`; confirm it. Reviewers confabulate — unreproducible = false positive, not a task. (Consumer half of the Fact-driven Red Line.) Mechanical form: adjudication table (`scripts/adjudicate-findings.js`) — statuses `REPRODUCED` / `REFUTED` / `UNPROBED` / `PROOF_BY_TRACE`. `gate --ids` remains the backward-compatible “is this claim real?” check (`actionable`).
 2. **Classify relevance (disposition)** — required for every surviving Critical/Major before repair. Exactly one of:
    - `must-fix-now` — names a frozen acceptance/rubric ID or allowed task surface **and** the concrete harm of deferral;
-   - `follow-up` — context + trigger (backlog / next ticket; does **not** enter this repair loop);
+   - `follow-up` — one backlog row per [`references/backlog-entry.md`](../../../references/backlog-entry.md) (does **not** enter this repair loop);
    - `reject-out-of-scope` — rationale (does not enter repair).
    Record via `adjudicate-findings.js dispose`. Missing, malformed, conflicting, or uncertain disposition **fails closed** — return to depth-0 scope adjudication; never default to “fix it”.
 3. **Blocking completeness** — before fix dispatch **and** before acceptance, run `adjudicate-findings.js completeness --store …`. It enumerates every actionable Critical/Major in the registry (not a caller `--ids` subset), fails on missing or conflicting disposition, and distinguishes `must-fix-now` IDs from follow-up/reject IDs. Subset `repair-gate --ids` alone is never complete.
@@ -230,9 +230,9 @@ Mixed task + scope-creep changes inflate review, break `git blame` / bisect, and
 
 ## Panel aggregation (multi-reviewer / disjoint-family qc)
 
-When authoritative qc is a **panel** (depth-0 from `scripts/resolve-review-loop.sh` `qc_panel` / `required_review_families` / `min_panel_size`; homogeneous all-Claude must not drop below resolver **`min_panel_size`** (default 3), separate from `required_review_families` — lens diversity ≠ family decorrelation; same-family lenses share blind spots; no resolver → fall back to 3 — see [`skills/ceo-agent/references/level-front-door.md`](../../ceo-agent/references/level-front-door.md) § "qc@depth-0"), combine by **`union-on-verified-critical`**, NOT majority:
+When authoritative qc is a **panel** (depth-0 from `scripts/resolve-review-loop.sh` `qc_panel` / `required_review_families` / `min_panel_size`; homogeneous all-Claude must not drop below resolver **`min_panel_size`** (default 3), separate from `required_review_families` — lens diversity ≠ family decorrelation; same-family lenses share blind spots; no resolver → fall back to 3 — see [`skills/ceo-agent/references/depth0-control-loop.md`](../../ceo-agent/references/depth0-control-loop.md) § "qc@depth-0"), combine by **`union-on-verified-critical`**, NOT majority:
 
-- **Any panelist's _verified_ Critical/Major blocks.** Correlated-blind-spot catches appear to ONE reviewer (often cross-family). **Majority would suppress exactly the finding the panel exists for** — majority **forbidden** (`resolve-review-loop.sh` rejects `qc_panel_aggregation: majority` → `union-on-verified-critical`).
+- **A verified Critical or Major blocks the MERGE of its candidate. It does not stop its lane or any other lane.** Correlated-blind-spot catches appear to ONE reviewer (often cross-family). **Majority would suppress exactly the finding the panel exists for** — majority **forbidden** (`resolve-review-loop.sh` rejects `qc_panel_aggregation: majority` → `union-on-verified-critical`).
 - **"Verified" gates the union, not raw count.** Before a single-track finding blocks: reproduce it — **executable** via `independent_harness` (execution = decorrelation ceiling, zero shared LLM lineage); non-executable (design/spec-fit) → depth-0 second-look. Stops noisy false-blocks; never lets a real single-track Critical through.
 - **MVP portfolio selection is a separate bounded two-pass synthesis, never raw suggestion
   union.** When a panel is asked to prioritize explicit subitems under a fixed budget, depth-0
@@ -243,16 +243,17 @@ When authoritative qc is a **panel** (depth-0 from `scripts/resolve-review-loop.
   positive aggregate value. Do not auto-implement the union. Canonical input,
   scoring, tie-break, and backlog handoff:
   [`references/reviewer-mvp-portfolio.md`](../../../references/reviewer-mvp-portfolio.md).
-- **No-verdict = FAIL-CLOSED.** Empty/unparseable (e.g. `dispatch-review.sh` `status:no_verdict` from agy stdout-drop) = **"did not clear"**, never silent pass. Re-dispatch or treat as blocking unknown.
+- **No-verdict = FAIL-CLOSED — but READ THE RAW LOG BEFORE DISCARDING THE SEAT.** Empty/unparseable (e.g. `dispatch-review.sh` `status:no_verdict` from agy stdout-drop) = **"did not clear"**, never silent pass. It does NOT mean the seat produced nothing: the v2.34.7 framing family drops a verdict whose BODY is complete because chrome preceded the wrapped block, and the envelope names the `raw_log` path. Open it and look for the `VERDICT:` / `FINDINGS:` block before re-dispatching — 2026-09-11, a `no_verdict` GLM seat carried a 🟠 MUST-FIX that no other seat found, and discarding the seat would have discarded the finding. Adopt what the raw log actually contains, record that it was recovered rather than parsed, then re-dispatch only if the body is genuinely absent.
+- **When seats DISAGREE about a finding, adjudicate by re-derivation — never by count, and never by whose trace reads better.** A seat that returns SHIP-AS-IS may do so by actively arguing another seat's finding away with a detailed, plausible, wrong trace. Majority is already forbidden above; the same logic forbids treating 2-vs-1 as settled. Depth-0 re-derives the disputed claim from the artifact with a mechanical check the argument cannot bend — enumerate the call sites, run the mutation, read the line. Evidence: 2026-09-11, two seats reported an unreachable substitution check while a third cleared it, reasoning that the substitute "must clear ordinary admission"; the deciding fact was that the guard had exactly two call sites and both sat inside the branch that could not be reached when the finding applied. A count would have got the right answer that day by luck; the enumeration got it for a reason.
 - **Decorrelate by _family_, not just lens.** Same-vendor N share failure modes; panel needs **≥1 family ≠ implementer's** (`cross_family_required`/`cross_family_satisfied` from `resolve-review-loop.sh`; **unknown-family** fails closed = unsatisfied). Grounding: PoLL (disjoint families beat one large judge + cut intra-model bias) + same-family self-preference/familiarity bias.
-- **Risk-tiered depth, honest terminals (v2.25.11).** Depth follows deterministic `implementation_review_risk` (NOT source-trust alone — diff risk, oracle availability, security surface; `resolve-review-loop.sh`), not who implemented. **High risk**: cross-family hard-required + **decorrelated execution oracle (`l1_required`) mandatory** — absence → `block`/non-automerge (`--enforce` exit 3). Terminals, never forged softer: **`verified`** (decorrelated oracle/reviewer cleared), **`unverified-nonblocking`** (low-risk, proceeds but HONESTLY unverified — NOT green), **`unverified-blocking`** (high-risk missing L1/cross-family — blocked). `warn`/`off` may suppress BLOCKING but **never** relabel `unverified` as `verified`. Design (honest-but-weak only, not malicious-proof): [`docs/plans/2026-06-26-trust-tiered-review-policy.md`](../../../docs/plans/2026-06-26-trust-tiered-review-policy.md).
+- **Risk-tiered depth, honest terminals (v2.25.11).** Depth follows deterministic `implementation_review_risk` (NOT source-trust alone — diff risk, oracle availability, security surface; `resolve-review-loop.sh`), not who implemented. **High risk**: cross-family hard-required + **decorrelated execution oracle (`l1_required`) mandatory** — absence → `block`/non-automerge (`--enforce` exit 3). Terminals, never forged softer: **`verified`** (decorrelated oracle/reviewer cleared), **`unverified-nonblocking`** (low-risk, proceeds but HONESTLY unverified — NOT green), **`unverified-blocking`** (high-risk missing L1/cross-family — blocked). `warn`/`off` may suppress BLOCKING but **never** relabel `unverified` as `verified`. Design (honest-but-weak only, not malicious-proof): [`project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md`](../../../project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md).
 
 ## 4-Tier Severity
 
 | Severity | Definition | Action |
 |----------|------------|--------|
-| **Critical** | Correctness / security / data-loss | Fix immediately, before commit |
-| **Major** | Quality / maintainability / reliability | Fix immediately, before commit |
+| **Critical** | Correctness / security / data-loss | Fix immediately, before commit (parallel lanes: see [Findings Batch](#findings-batch-parallel-lanes), which governs: the finding blocks that candidate's merge and repair waits for the pooled round) |
+| **Major** | Quality / maintainability / reliability | Fix immediately, before commit (parallel lanes: see [Findings Batch](#findings-batch-parallel-lanes), which governs: the finding blocks that candidate's merge and repair waits for the pooled round) |
 | **Minor** | Style, naming, cosmetic | Analyze, then backlog or fix (see below) |
 | **Suggestion** | Improvement, does not affect correctness | Analyze, then backlog or fix (see below) |
 
@@ -265,7 +266,18 @@ When authoritative qc is a **panel** (depth-0 from `scripts/resolve-review-loop.
 | Naming style, whitespace, formatting | **Minor** |
 | Better design, readability, performance suggestion | **Suggestion** |
 
+## Findings Batch (parallel lanes)
+
+- A lane runs to a candidate and returns its candidate sha and ALL findings as text in its final message / receipt. Depth 0 writes them to the registry (a name that is not a report-shaped FINDINGS file). Never ask a Claude subagent to write a FINDINGS file; no brief tells a lane to Write a report-style file.
+- Acceptance and the review panel run in parallel on the same sha. Depth 0 waits for both, and for every dispatched lane to land, before any repair dispatch.
+- Depth 0 pools findings across lanes in ONE adjudicate-findings store (lane tag in the finding id, e.g. A-F1), disposes each (must-fix-now, follow-up, reject), runs completeness registry-wide, then dispatches ONE repair round per pool covering every must-fix-now id.
+- A second pool only if the first repair round introduced or exposed new verified Major findings; the 3-round cap still ends it.
+- Wait ends on a landed `<run_id>.<stage>.exit` file or a receipt that passes its validator.
+- Unchanged: depth-0 re-derivation, union-on-verified-critical, repair-gate, blind re-review.
+
 ## Re-review Loop (Critical / Major)
+
+Priority: when lanes run in parallel as a batch, [Findings Batch](#findings-batch-parallel-lanes) governs over this loop and over every "fix immediately" / "fix now" / "before commit" wording in this file: a verified Critical or Major blocks the MERGE of its candidate, and repair waits for the pooled round. A single lane is unchanged.
 
 Critical/Major **claims** still surface via `union-on-verified-critical`. Only findings that pass **repair-gate** (`must-fix-now`) enter the fix loop; `follow-up` / `reject-out-of-scope` / unclassified do not mutate the ticket.
 
@@ -301,10 +313,10 @@ For each Suggestion/Minor finding:
 Dispatch Explore agent to analyze impact and effort
     ↓
 Classify into one of four outcomes:
-├── S-size fix (< 5 min) → fix now, treat as Major
+├── XS/S-size fix (< 5 min) → fix now, treat as Major
 ├── False positive / by-design → close with written rationale
 ├── Independent task needing more analysis → create next task with context
-└── Has clear trigger condition → add to docs/BACKLOG.md with trigger
+└── Has clear trigger condition → add to the backlog with trigger (`bash scripts/resolve-project-paths.sh --field backlog`)
 ```
 
 ### Example Processing Table
@@ -320,13 +332,7 @@ Classify into one of four outcomes:
 
 ### Backlog Entry Format
 
-Every backlog entry **must** include a trigger:
-
-```markdown
-- [ ] [Suggestion] Cache rank table query results
-  - Trigger: when optimizing for 10K+ concurrent users
-  - Context: quality-pipeline (code-review) found repeated DB queries in the target module
-```
+Write one row per [`references/backlog-entry.md`](../../../references/backlog-entry.md). Evidence lives at the pointer.
 
 No trigger → rejected.
 
@@ -346,38 +352,9 @@ All sizes require review. Major fixed now. Fix requires re-review. No severity w
 
 ## Shadow QC panel (task-tree engine)
 
-Condition: `docs/projects/<proj>/tree/` exists AND target is a verdict-bearing node (non-null `verdict`). Auto opt-in when tree present (KR5: zero change for non-opted-in users).
+Dormant. Do not run `scripts/qc-panel.js`. See docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md.
 
-| What runs | How | Authority |
-|-----------|-----|-----------|
-| Authoritative reviewer | Existing flow (this doc) | Authoritative — findings drive fixes |
-| `scripts/qc-panel.js` | In parallel with authoritative reviewer | Shadow only — no fix action; informs calibration |
-
-**Amendment 4 liveness (binding)**: every panel run MUST (a) write verdict artifact JSON under `docs/projects/<proj>/tree/panel/` AND (b) emit a calibration sample via `scripts/calibration.sh add-sample`. Either fails → `qc-panel.js` non-zero; silently-dead shadow fails the gate.
-
-**Baseline separation (M2 binding)**:
-
-- Internal `calibration.sh add-sample` uses `--baseline self-report` (panel vs node-report self-verdict). **Liveness-only** — not in graduation math.
-- After both authoritative reviewer and panel verdicts exist, dispatcher adds a **second**, **graduation-bearing** sample with `--baseline reviewer`:
-
-```sh
-scripts/calibration.sh add-sample \
-  --panel-verdict <panel_verdict> \
-  --authoritative-verdict <authoritative_reviewer_verdict> \
-  --baseline reviewer \
-  [--class <severity_class>] \
-  [--tokens <panel_token_estimate>]
-```
-
-`scripts/calibration.sh report` uses agreement, false-pass-on-critical, sample_count, graduation **only over `baseline==reviewer`** (missing field = reviewer for backward compat). `self_report_sample_count` printed separately.
-
-Report feeds Board P5→active (Amendment 6). No authority shift before graduation criteria met.
-
-### Finding-survival (refute pass) — SHADOW / non-gating until calibrated
-
-Q1–Q3 interrogate the **implementer**; nothing checks the panel's own `MISSED:` before a fix round. Project memories (`verify-reviewer-claims`, `delegate-selftest-false-green`): findings are claims, not orders. `qc-panel.js` 4th shape = **refute pass**: for each candidate miss, the **other** cross-family judge (not the raiser) tries to refute — wrong / already satisfied / out of scope. **Uncertainty AGAINST the finding** (`default-refuted-if-uncertain`): miss **survives only by explicitly defeating refutation**.
-
-🔴 **SHADOW only — non-gating until graduated.** Authoritative verdict **unchanged**: non-empty `MISSED:` still fails. Refute rides **alongside** as `refute_shadow:{refuted_misses[],survived_misses[]}` in panel JSON + calibration `--source` (`refute=refuted:N,survived:M,gating_misses:K`) — does **not** alter `verdict`. Suppressing a true critical via refute is worse than the bug; **calibration only**. Authoritative **only after** `scripts/calibration.sh` (`run-known-bad`) shows no false-suppress of criticals — same `GRAD_*` bar as the panel (min samples, min agreement, `false_pass_on_critical == 0`).
+When `review_ledger_archive.dir` is set, `node scripts/hetero-review-loop.js finalize` copies that ledger into the archive. Load an old or hand-made ledger with `node scripts/review-ledger-archive.js import --ledger <dir>`. `status` shows size and whether rotation is due; `rotate` and `prune` are manual housekeeping, and `prune` is a dry run unless `--execute` is given. See project/plans/2026-10-22-review-ledger-retention.md.
 
 ## See Also
 

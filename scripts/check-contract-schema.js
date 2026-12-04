@@ -8,6 +8,11 @@
 // enum tables from the schema, so JS-vs-schema can never drift. This gate closes
 // the OTHER side: it proves the SHELL resolver still agrees with the schema.
 //
+//   (0) three-way equality: schema `properties` keys == `x-field-order` == `required`
+//       for the always-on field set (documented exceptions, e.g. `brain_seat`,
+//       excluded). Without this, a field added to x-field-order/properties but left
+//       out of `required` would let the published JSON Schema validate a roster
+//       missing that field, even while every other gate below is green.
 //   (a) field-set parity: the shell's default emitted JSON keys must be exactly
 //       the schema's always-on contract field set (x-field-order). Catches the
 //       on_engine_unavailable-class incident (a field present on one side only).
@@ -44,10 +49,55 @@ function main() {
   }
   const schemaFields = new Set(fieldOrder);
 
-  // (a) field-set parity vs shell default output
+  // (0) three-way equality: properties keys == x-field-order == required, for the
+  // ALWAYS-ON field set (D6 finding [6]). The schema maintains `properties`,
+  // `x-field-order` and `required` independently, so nothing else in this file
+  // catches a field added to x-field-order/properties but left out of `required`
+  // (or vice versa) — every other gate here can be green while the published
+  // JSON Schema still validates a roster missing that field. The ONE documented
+  // exception is a field that is conditionally emitted (present in x-field-order
+  // /properties but deliberately absent from `required`); today that is exactly
+  // `brain_seat` (nullable, emitted only when a brain seat is configured).
+  const ALWAYS_ON_EXCEPTIONS = new Set(['brain_seat']);
+  const properties = schema.properties || {};
+  const propertyKeys = new Set(Object.keys(properties));
+  const requiredFields = Array.isArray(schema.required) ? schema.required : [];
+  const requiredSet = new Set(requiredFields);
+
+  const propsNotInOrder = [...propertyKeys].filter((f) => !schemaFields.has(f));
+  const orderNotInProps = fieldOrder.filter((f) => !propertyKeys.has(f));
+  if (propsNotInOrder.length || orderNotInProps.length) {
+    fail(
+      `schema properties and x-field-order disagree: properties-only=[${propsNotInOrder.join(', ')}] `
+      + `x-field-order-only=[${orderNotInProps.join(', ')}]`,
+    );
+  }
+
+  const alwaysOnFields = fieldOrder.filter((f) => !ALWAYS_ON_EXCEPTIONS.has(f));
+  const alwaysOnMissingFromRequired = alwaysOnFields.filter((f) => !requiredSet.has(f));
+  const requiredNotAlwaysOn = requiredFields.filter(
+    (f) => !schemaFields.has(f) || ALWAYS_ON_EXCEPTIONS.has(f),
+  );
+  if (alwaysOnMissingFromRequired.length || requiredNotAlwaysOn.length) {
+    fail(
+      `schema x-field-order and required disagree for the always-on field set: `
+      + `x-field-order-only=[${alwaysOnMissingFromRequired.join(', ')}] `
+      + `required-only=[${requiredNotAlwaysOn.join(', ')}]`,
+    );
+  }
+
+  // (a) field-set parity vs shell default output.
+  // implementer_ladder: auto reads the host topology. Famguard exits 3 when any
+  // such rung shares verification_author_family, so a host ladder that includes
+  // the template VA's family fails the resolve. This gate compares keys only;
+  // pin a missing topology, the same way hooks/tests/contract-parity.test.sh does.
   const run = spawnSync(SHELL_PATH, [], {
     cwd: REPO_ROOT,
-    env: { ...process.env, REVIEW_LOOP_CONFIG_OVERRIDE: TEMPLATE_CONFIG },
+    env: {
+      ...process.env,
+      REVIEW_LOOP_CONFIG_OVERRIDE: TEMPLATE_CONFIG,
+      AUTOPILOT_TOPOLOGY_FILE: path.join(REPO_ROOT, 'project-config-template', '.no-host-topology.json'),
+    },
     encoding: 'utf8',
   });
   if (run.status !== 0) {
@@ -112,7 +162,23 @@ function main() {
     }
   }
 
-  console.log(`contract-schema-ok (${fieldOrder.length} fields, field-set + enum parity verified)`);
+  // Stage graph (P1): references/stage-graph.json must satisfy schemas/stage-graph.schema.json and
+  // every declared node must be reachable (delegated to stage-graph.js validate).
+  const sg = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'stage-graph.js'), 'validate'], { encoding: 'utf8' });
+  if (sg.status !== 0) {
+    fail(`references/stage-graph.json fails stage-graph.js validate: ${(sg.stdout || '').trim() || (sg.stderr || '').trim()}`);
+  }
+
+  // Session marker (P2a): the shipped schemas/session-marker.schema.json must be readable JSON. The
+  // valid-*/invalid-* fixture checks live in hooks/tests/session-marker-schema.test.sh: fixtures are test
+  // assets that the generated Codex package does not ship, so this gate validates shipped artifacts only.
+  try {
+    JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'session-marker.schema.json'), 'utf8'));
+  } catch (e) {
+    fail(`schemas/session-marker.schema.json unreadable: ${e.message}`);
+  }
+
+  console.log(`contract-schema-ok (${fieldOrder.length} fields, three-way equality + field-set + enum parity verified)`);
   process.exit(0);
 }
 

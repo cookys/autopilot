@@ -10,6 +10,8 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
 const [root, temp] = process.argv.slice(2);
+delete process.env.AUTOPILOT_SESSION_ID;
+process.env.CLAUDE_CODE_SESSION_ID = 'mission-runtime-v2-sess';
 let runtime = null;
 try {
   runtime = require(path.join(root, 'src', 'mission', 'runtime'));
@@ -103,7 +105,7 @@ const repo = path.join(temp, 'repo');
 fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 execFileSync('git', ['init', '-q', repo]);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'mission-runtime@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'Mission Runtime Oracle']);
 fs.writeFileSync(path.join(repo, 'src', 'value.txt'), [
   '## Runtime control',
@@ -172,6 +174,8 @@ const graph = {
         max_extra_churn: 5,
         max_repair_generations: 1,
         max_wall_seconds: 100,
+        final_panel_reserve_seconds: 30,
+        full_suite_reuse: false,
       },
     },
     {
@@ -531,6 +535,10 @@ if (runtime) {
     && grantedContract.strict_dispatch.budget.max_engine_attempts === 2
     && grantedContract.strict_dispatch.verification_commands.join(',')
       === graph.nodes[0].verification_commands.join(','));
+  check('grant-projects-final-panel-reserve-seconds',
+    grantedContract.final_panel_reserve_seconds === 30);
+  check('grant-projects-full-suite-reuse',
+    grantedContract.full_suite_reuse === false);
   const canonicalCampaignCheck = spawnSync(process.execPath, [
     path.join(root, 'scripts', 'implementation-campaign-check.js'),
     'check',
@@ -759,6 +767,9 @@ if (runtime) {
   check('intake-keeps-both-campaign-identities', intake.status === 'admitted'
     && /^campaign-v1-/.test(intake.campaign_id)
     && intake.mission_claim.campaign_id === granted.payload.mission_campaign_id);
+  check('intake-seals-final-panel-reserve-seconds-from-node-contract',
+    intake.status === 'admitted'
+    && intake.current_state.limits.final_panel_reserve_seconds === 30);
 
   // Durable zero-effect leaf after IMPLEMENTATION_STARTED: release Mission
   // admission without terminal receipt, stagnation, or MUTATION_FAILED.
@@ -838,8 +849,8 @@ if (runtime) {
   durableLeafControl = acquireLeaseFor(durableLeafControl);
   const preparedControlForEngine = () => ({
     ...durableLeafControl,
-    initial_state: {
-      ...durableLeafControl.initial_state,
+    current_state: {
+      ...durableLeafControl.current_state,
       phase: 'PREPARED',
       generation: 0,
       event_count: 0,
@@ -921,7 +932,7 @@ if (runtime) {
 
   const intentOnlyAppender = (input, events) => {
     if (events) events.push(input.eventType);
-    const state = input.campaignControl.initial_state;
+    const state = input.campaignControl.current_state;
     if (input.eventType === 'implementation_started') {
       return {
         status: 'appended',
@@ -1297,9 +1308,17 @@ if (runtime) {
     { ...manualPayload, turn_id: 'codex-version-drift-turn' },
     { AUTOPILOT_CODEX_BIN: codexVersionDriftFixture },
   );
-  check('codex-production-postcompact-selected-codex-version-drift-blocks',
-    codexVersionDrift.status === 2
-    && /d3_claim_validation_failed/.test(codexVersionDrift.stderr));
+  // Policy change (v2.34.20, owner decision 2026-08-18): a selected-binary version that
+  // differs from the recorded observation WARNS, it does not block. These CLIs self-update
+  // (agy moved 1.1.10 → 1.1.14 within one session), so blocking on drift made a vendor's
+  // auto-updater able to kill every dispatch. The drift must still be DETECTED and surfaced —
+  // that is what this now asserts, and it is why the assertion was rewritten rather than
+  // deleted. What still blocks: an unusable receipt, a contradicted contract, a binary that
+  // is genuinely absent (asserted by the neighbouring claim-drift and identity cases).
+  check('codex-production-postcompact-selected-codex-version-drift-warns-not-blocks',
+    codexVersionDrift.status === 0
+    && /current_version_drift/.test(codexVersionDrift.stderr)
+    && !/d3_claim_validation_failed/.test(codexVersionDrift.stderr));
   const receiptBytes = fs.readFileSync(productionReceiptPath);
   fs.appendFileSync(productionReceiptPath, '\ncorrupt prior receipt\n');
   const corruptPriorReceipt = runProductionHook({
@@ -1327,6 +1346,116 @@ if (runtime) {
     && /reconcile_failed/.test(brokenAdapter.stderr)
     && !fs.existsSync(brokenSentinel));
   fs.writeFileSync(checkpointPath, checkpointBytes);
+
+  // A SIBLING campaign persisting between this campaign's intake and its controller
+  // persistence changes the canonical Mission state hash without touching this claim or
+  // the Mission identity (measured 2026-09-12: three independent nodes granted, two
+  // rejected with rounds 0). The controller must re-adopt the live state, not refuse.
+  const siblingLoads = { count: 0 };
+  const siblingStore = Object.create(store);
+  siblingStore.load = function siblingLoad() {
+    siblingLoads.count += 1;
+    // The second observation is the controller's reobservation at persistence. Right before
+    // it, a sibling REALLY persists (CAS through the same store): the on-disk state moves
+    // by one control_sequence, so every later observation — this campaign's and the next
+    // cases' — sees one consistent document, exactly as two concurrent intakes would.
+    if (siblingLoads.count === 2) {
+      const before = store.load();
+      const next = JSON.parse(JSON.stringify(before));
+      next.control_sequence = (next.control_sequence || 0) + 1;
+      if (store.save(before, next) !== true) throw new Error('sibling CAS write failed');
+    }
+    return store.load();
+  };
+  const siblingEngine = new AutopilotEngine({
+    cwd: controllerRecoveryWt,
+    clock: () => '2026-07-28T00:00:01.800Z',
+    missionCampaignStore: siblingStore,
+    missionAdapterFactory: () => ({
+      missionClaim: () => ({
+        owner: 'mission',
+        status: 'claimed',
+        claim_id: granted.payload.claim_id,
+      }),
+      // no releaseMission: keep the claim live for the cases that follow
+    }),
+    campaignIntake() {
+      return preparedControlForEngine();
+    },
+    campaignEventAppender: (input) => intentOnlyAppender(input),
+    implementationDispatcher() {
+      return zeroEffectLeaf;
+    },
+  });
+  const siblingResult = siblingEngine.runImplementationReviewLoop(loopInput);
+  check('controller-readopts-sibling-advanced-mission-state',
+    siblingLoads.count >= 2
+    && siblingResult.phase !== 'controller_execution_authority'
+    && !/between intake and controller persistence/.test(siblingResult.reason || ''));
+  const readoptedRecords = workOrder.listWorkOrders(common, controllerRootRunId)
+    .filter((entry) => entry.work_order
+      && entry.work_order.role === 'controller'
+      && entry.work_order.graph_node === controllerGraphNode
+      && entry.work_order.attempt === controllerAttempt);
+  let readoptedDurable = null;
+  try {
+    readoptedDurable = readoptedRecords.length === 1
+      ? JSON.parse(fs.readFileSync(readoptedRecords[0].work_order.paths.durable, 'utf8'))
+      : null;
+  } catch (_error) {
+    readoptedDurable = null;
+  }
+  check('controller-readoption-recorded-in-durable-body',
+    readoptedDurable
+    && readoptedDurable.mission_state_readopted
+    && readoptedDurable.mission_state_readopted.reason
+      === 'sibling_campaign_persisted_between_intake_and_persistence'
+    && /^[0-9a-f]{64}$/.test(readoptedDurable.mission_state_readopted.intake_state_digest || '')
+    && /^[0-9a-f]{64}$/.test(readoptedDurable.mission_state_readopted.readopted_state_digest || '')
+    && readoptedDurable.mission_state_readopted.intake_state_digest
+      !== readoptedDurable.mission_state_readopted.readopted_state_digest
+    && readoptedDurable.mission_state_readopted.attempts === 1
+    && readoptedDurable.mission_state_digest
+      === readoptedDurable.mission_state_readopted.readopted_state_digest);
+  // …but a change to the Mission IDENTITY between intake and persistence is still refused:
+  // the re-adoption goes through the same authority refresh, which names the drifted field.
+  const driftLoads = { count: 0 };
+  const driftStore = Object.create(store);
+  driftStore.load = function driftLoad() {
+    driftLoads.count += 1;
+    const live = store.load();
+    // Every observation after intake sees the drifted identity: the attach path's first
+    // observation stays real, so the refusal under test is the persistence guard's.
+    if (driftLoads.count >= 2) live.task_authority_id = 'e'.repeat(64);
+    return live;
+  };
+  const driftEngine = new AutopilotEngine({
+    cwd: controllerRecoveryWt,
+    clock: () => '2026-07-28T00:00:01.850Z',
+    missionCampaignStore: driftStore,
+    missionAdapterFactory: () => ({
+      missionClaim: () => ({
+        owner: 'mission',
+        status: 'claimed',
+        claim_id: granted.payload.claim_id,
+      }),
+    }),
+    campaignIntake() {
+      return preparedControlForEngine();
+    },
+    campaignEventAppender() {
+      throw new Error('identity drift must not start composition');
+    },
+    implementationDispatcher() {
+      throw new Error('identity drift must not dispatch implementation');
+    },
+  });
+  const driftResult = driftEngine.runImplementationReviewLoop(loopInput);
+  check('controller-still-refuses-mission-identity-drift-at-persistence',
+    driftResult.status === 'blocked'
+    && driftResult.phase === 'controller_execution_authority'
+    && /could not be re-adopted/.test(driftResult.reason || '')
+    && /task_authority_id changed/.test(driftResult.reason || ''));
 
   // Real managed composition path: constructor-owned Mission store + default
   // releaseCampaignAdmission. Adapters are built exactly once at intake and
@@ -1859,6 +1988,10 @@ if (runtime) {
     'grant', '--repo', repo, '--prepared', preparedPath,
     '--node', 'release-closeout', '--now', '2026-07-28T00:02:00.000Z',
   ]);
+  const grant2Contract = JSON.parse(fs.readFileSync(grant2.payload.contract_path, 'utf8'));
+  check('grant-node-without-knobs-omits-both-keys',
+    !Object.prototype.hasOwnProperty.call(grant2Contract, 'final_panel_reserve_seconds')
+    && !Object.prototype.hasOwnProperty.call(grant2Contract, 'full_suite_reuse'));
   const grant2State = store.load();
   const grant2TerminalBase = {
     state: grant2State,
@@ -1947,7 +2080,9 @@ if (runtime) {
     && closeoutTerminal.status === 'applied'
     && successImplementationCalls === 2
     && successReviewCalls === 4
-    && successVerificationCalls === 4);
+    // 2 (runtime-control seals full_suite_reuse:false → verify + full_suite) + 1 (release-closeout keeps
+    // the v2.36.65 verify-once default → full_suite reuses the identity-equal green verification receipt).
+    && successVerificationCalls === 3);
   const closeoutRootRunId = closeoutResult.campaign_control
     && closeoutResult.campaign_control.campaign_id;
   const closeoutControllerRecords = closeoutRootRunId
@@ -2014,7 +2149,7 @@ if (runtime) {
   fs.mkdirSync(path.join(stagnationRepo, 'src'), { recursive: true });
   execFileSync('git', ['init', '-q', stagnationRepo]);
   execFileSync('git', [
-    '-C', stagnationRepo, 'config', 'user.email', 'stagnation@example.invalid',
+    '-C', stagnationRepo, 'config', 'user.email', '<email>',
   ]);
   execFileSync('git', [
     '-C', stagnationRepo, 'config', 'user.name', 'Stagnation Oracle',
@@ -2284,6 +2419,9 @@ for id in \
   durable-zero-effect-lease-marked-dead durable-zero-effect-emits-mission-no-effect-release \
   durable-zero-effect-stagnation-unchanged durable-zero-effect-graph-restored-pending \
   durable-zero-effect-no-terminal-reconcile durable-zero-effect-non-terminal-result \
+  controller-readopts-sibling-advanced-mission-state \
+  controller-readoption-recorded-in-durable-body \
+  controller-still-refuses-mission-identity-drift-at-persistence \
   controller-zero-effect-exact-aborted-disposition \
   durable-zero-effect-permits-next-graph-attempt \
   engine-terminal-ready-through-production-composition \

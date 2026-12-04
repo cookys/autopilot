@@ -2,7 +2,7 @@
 . "$(dirname "$0")/lib.sh"
 
 PROBE="$REPO_ROOT/scripts/probe-codex-enforcement.js"
-ARTIFACT="$REPO_ROOT/docs/projects/_archive/2026-07-26-mission-convergence-portfolio/mission-p0-codex-enforcement.json"
+ARTIFACT="$REPO_ROOT/project/projects/_archive/2026/07/2026-07-26-mission-convergence-portfolio/mission-p0-codex-enforcement.json"
 CAPABILITY="$REPO_ROOT/src/harness/capabilities/codex.json"
 
 assert_file_exists "$PROBE" "Codex enforcement probe exists"
@@ -46,7 +46,7 @@ assert_contains "$OUT" "request_action=shell_touch_exact" \
 assert_contains "$OUT" "target_created=false" "Blocked tool produced no filesystem effect"
 assert_contains "$OUT" "blocking_gate=warning" \
   "Capability stays below H4 despite the block-capable primitive"
-assert_contains "$OUT" "capability_checked=2026-08-04T02:32:41.337Z" "Capability record is fresh"
+assert_contains "$OUT" "capability_checked=2026-10-22T17:44:45.000Z" "Capability record is fresh"
 
 PROBE_SOURCE="$(cat "$PROBE")"
 assert_not_contains "$PROBE_SOURCE" "'--ignore-user-config'" \

@@ -207,32 +207,45 @@ codex_transport_scan_fd_holders() {
   local stdout_path="$1"
   local stderr_path="$2"
   local sidecar_path="$3"
-  local my_uid pid owner fd_path target
-  my_uid="$(id -u)"
-
-  for proc in /proc/[0-9]*; do
-    pid="${proc#/proc/}"
-    case "$pid" in ''|*[!0-9]*|0|1) continue ;; esac
-    [ "$pid" = "$$" ] && continue
-    # Own-uid only; unreadable /proc entries (other users) are skipped.
-    owner="$(stat -c '%u' "$proc" 2>/dev/null || true)"
-    [ "$owner" = "$my_uid" ] || continue
-    # Skip zombies — they hold no fds and are not "live" for incomplete-tree.
-    codex_transport_pid_is_live "$pid" || continue
-    for fd_path in "$proc"/fd/*; do
-      # readlink fails with EACCES/ENOENT for some entries; ignore those.
-      target="$(readlink "$fd_path" 2>/dev/null || true)"
-      [ -n "$target" ] || continue
-      case "$target" in
-        "$stdout_path"|"${stdout_path} (deleted)"|\
-        "$stderr_path"|"${stderr_path} (deleted)"|\
-        "$sidecar_path"|"${sidecar_path} (deleted)")
-          printf '%s\n' "$pid"
-          break
-          ;;
-      esac
-    done
-  done | sort -u
+  # Single-process /proc walk. The previous shell loop forked stat(1) once per PID and
+  # readlink(1) once per fd — ~5000 forks, measured 7.4-8.2s on a 543-process host — and it
+  # runs on the NORMAL-exit path of essentially every codex dispatch, so it dominated both
+  # production dispatch latency and the 318s test file. Cost is O(host process count), so it
+  # got worse under a parallel test pool. Semantics are preserved one-for-one:
+  #   · skip pid 0, 1 and the scanning shell ($$, passed explicitly — dropping it would let
+  #     the scanner report ITSELF as a holder, since it owns the capture fds)
+  #   · own-uid only (explicit uid compare, as before — not merely "readdir succeeded")
+  #   · skip zombies (they hold no fds and are not live for incomplete-tree)
+  #   · match the Linux "path (deleted)" readlink form (orphan_deleted_fd_holder contract)
+  #   · one pid per line, deduplicated, lexicographic like the previous `sort -u`
+  # Zombie detection reads /proc/<pid>/stat AFTER the last ')' rather than by whitespace
+  # field: a comm containing a space or paren shifted the old `awk '{print $3}'` onto the
+  # wrong field, which could misread a live holder as a zombie and skip it — a containment
+  # miss, so it is fixed here rather than faithfully reproduced.
+  node -e '
+    const fs = require("fs");
+    const [self, ...paths] = process.argv.slice(1);
+    const targets = new Set(paths.filter(Boolean).flatMap((p) => [p, `${p} (deleted)`]));
+    const uid = process.getuid();
+    const hits = new Set();
+    for (const pid of fs.readdirSync("/proc")) {
+      if (!/^[0-9]+$/u.test(pid) || pid === "0" || pid === "1" || pid === self) continue;
+      try {
+        if (fs.statSync(`/proc/${pid}`).uid !== uid) continue;
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+        const after = stat.slice(stat.lastIndexOf(")") + 1).trim();
+        if (after.startsWith("Z")) continue;
+      } catch { continue; }
+      let fds;
+      try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      for (const fd of fds) {
+        let link;
+        try { link = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
+        if (targets.has(link)) { hits.add(pid); break; }
+      }
+    }
+    process.stdout.write([...hits].sort().map((p) => `${p}\n`).join(""));
+  ' "$$" "$stdout_path" "$stderr_path" "$sidecar_path"
 }
 
 # Reap remaining members of the worker tree within a fixed cleanup budget (seconds).
@@ -422,32 +435,49 @@ codex_transport_run() {
   # Redirections attach before exec so the worker and same-group descendants
   # inherit the private capture fds. setsid-escaped grandchildren leave the
   # group; reap_tree walks PPID descendants so they are still reaped.
+  # ⛔ --skip-git-repo-check 不可省。codex 從**非 git 目錄**執行時會直接拒跑：
+  #        Not inside a trusted directory and --skip-git-repo-check was not specified.
+  #    而它的輸出是 **stdout 0 bytes、rc=1** —— harness 仍會產出帶 verdict 的完整
+  #    artifact（transport_status=transport_exhausted、stdout_sha256 是空字串的雜湊），
+  #    只讀 verdict 的呼叫端會誤以為審查跑過了（2026-08-10 於 PEACE A-2 複審實測）。
+  #
+  #    D3 的 trusted_cwd 讓有 --repo-root 的呼叫端在真 repo 裡跑，那條路徑本來就通得過；
+  #    但註解自己寫的「empty keeps ambient cwd（legacy callers / non-repo authoring）」
+  #    那條**沒有** —— dispatch-plan-review.js 就是（它 spawn 時 cwd 是 mkdtemp 且不傳
+  #    --repo-root）。四個分支一律帶旗標：trusted_cwd 存在時它是 no-op，
+  #    不存在時它是唯一讓 codex 跑得起來的東西。
+  #
+  #    ⚠️ 在 ~/.codex/config.toml 把 /tmp 設成 trusted **不是**替代解：信任不繼承到子目錄。
   if [ "$CODEX_CONTAINMENT" = "cgroup" ]; then
     if [ -n "$trusted_cwd" ]; then
       systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
-        env -C "$trusted_cwd" setsid "$bin" exec --model "$model" \
+        env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
       systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
-        setsid "$bin" exec --model "$model" \
+        setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     fi
   else
     if [ -n "$trusted_cwd" ]; then
-      env -C "$trusted_cwd" setsid "$bin" exec --model "$model" \
+      env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
-      setsid "$bin" exec --model "$model" \
+      setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox read-only \
+        --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
@@ -479,6 +509,26 @@ codex_transport_run() {
   local timed_out=0
   seen_set=""
   poll_i=0
+  # Idle/hard when dispatch-author exported the limits. A direct caller that
+  # leaves AUTOPILOT_AUTHOR_IDLE_S unset keeps the wall-clock deadline above.
+  local idle_watch=0 idle_s=0 hard_s=0 sample_s=15
+  local idle_deadline=0 hard_deadline=0 next_sample=0
+  local base_bytes=0 base_cpu="" have_base=0 failed_measure=0
+  local sample_line="" sample_rc=0 sb="" sc="" sa="" sig="" ext_line=""
+  local idle_js
+  idle_js="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/idle-watch.js"
+  if [[ "${AUTOPILOT_AUTHOR_IDLE_S:-}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${AUTOPILOT_AUTHOR_HARD_S:-}" =~ ^[1-9][0-9]*$ ]]; then
+    idle_watch=1
+    idle_s="$AUTOPILOT_AUTHOR_IDLE_S"
+    hard_s="$AUTOPILOT_AUTHOR_HARD_S"
+    if [[ "${AUTOPILOT_AUTHOR_SAMPLE_S:-}" =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)$ ]]; then
+      sample_s="$(awk -v s="$AUTOPILOT_AUTHOR_SAMPLE_S" 'BEGIN { v=int(s); if ((s - v) > 0) v++; if (v < 1) v=1; printf "%d", v }')"
+    fi
+    idle_deadline=$((start + idle_s))
+    hard_deadline=$((start + hard_s))
+    next_sample="$start"
+  fi
 
   while kill -0 "$worker_pid" 2>/dev/null; do
     state="$(awk '{ print $3 }' "/proc/$worker_pid/stat" 2>/dev/null || echo Z)"
@@ -486,7 +536,70 @@ codex_transport_run() {
       break
     fi
     now="$(date +%s)"
-    if [ $((now - start)) -ge "$deadline_secs" ]; then
+    if [ "$idle_watch" -eq 1 ]; then
+      # Hard cap wins over an extend in the same second.
+      if [ "$now" -ge "$hard_deadline" ]; then
+        timed_out=1
+        AUTHOR_WATCH_KIND=hard_timeout
+        break
+      fi
+      if [ "$now" -ge "$next_sample" ] || [ "$now" -ge "$idle_deadline" ]; then
+        sample_rc=0
+        sample_line="$(node "$idle_js" sample --pid "$worker_pid" \
+          --watch "$stdout_path" --watch "$stderr_path" --watch "$sidecar_path" 2>/dev/null)" || sample_rc=$?
+        if [ "$sample_rc" -ne 0 ] || ! [[ "$sample_line" =~ ^bytes=([0-9]+)[[:space:]]cpu=([0-9]+|null)[[:space:]]alive=([01])$ ]]; then
+          failed_measure=1
+          if [ "$now" -ge "$idle_deadline" ]; then
+            timed_out=1
+            AUTHOR_WATCH_KIND=idle_timeout
+            break
+          fi
+        else
+          sb="${BASH_REMATCH[1]}"
+          sc="${BASH_REMATCH[2]}"
+          sa="${BASH_REMATCH[3]}"
+          if [ "$sa" = "0" ]; then
+            break
+          fi
+          if [ "$have_base" -eq 0 ] || [ "$failed_measure" -eq 1 ]; then
+            # A failed sample is not progress. At the deadline, fail closed.
+            if [ "$failed_measure" -eq 1 ] && [ "$now" -ge "$idle_deadline" ]; then
+              timed_out=1
+              AUTHOR_WATCH_KIND=idle_timeout
+              break
+            fi
+            base_bytes="$sb"
+            base_cpu="$sc"
+            have_base=1
+            failed_measure=0
+          else
+            sig=""
+            if [ "$sb" -gt "$base_bytes" ]; then sig="bytes"; fi
+            if [ "$base_cpu" != "null" ] && [ "$sc" != "null" ] && [ "$sc" -gt "$base_cpu" ]; then
+              if [ -n "$sig" ]; then sig="bytes+cpu"; else sig="cpu"; fi
+            fi
+            if [ "$now" -ge "$idle_deadline" ]; then
+              if [ -n "$sig" ]; then
+                ext_line="dispatch-author: extend: progress seen (${sig}), idle reset"
+                printf '%s\n' "$ext_line" >> "$stdout_path"
+                # The note itself must not count as the next window's progress.
+                base_bytes=$((sb + ${#ext_line} + 1))
+                base_cpu="$sc"
+                idle_deadline=$((now + idle_s))
+              else
+                timed_out=1
+                AUTHOR_WATCH_KIND=idle_timeout
+                break
+              fi
+            else
+              base_bytes="$sb"
+              base_cpu="$sc"
+            fi
+          fi
+        fi
+        next_sample=$((now + sample_s))
+      fi
+    elif [ $((now - start)) -ge "$deadline_secs" ]; then
       timed_out=1
       break
     fi
@@ -577,9 +690,12 @@ codex_transport_run() {
 
 # True when stderr has a complete INITIAL chrome frame anchored at start.
 # Codex 0.145.0 may emit exactly one benign "Reading prompt from stdin..."
-# line before its version banner. No other pre-banner content is accepted, and
-# that compatibility path requires a canonical OpenAI Codex semver banner.
-# The next line must be opening "--------", then body to the next "--------".
+# line before its version banner. Codex 0.166 may also emit Rust tracing lines
+# (ISO-8601 UTC timestamp, level, text) before the banner and between the
+# prompt-source line and the banner. No other pre-banner content is accepted.
+# The prompt-source path requires an OpenAI Codex semver banner, optionally
+# followed by a space and trailing text. The next line must be opening
+# "--------", then body to the next "--------".
 # Delimiter blocks after the initial frame are ignored.
 codex_transport_has_chrome_frame() {
   local stderr_path="$1"
@@ -589,18 +705,22 @@ const fs = require("fs");
 const raw = fs.readFileSync(process.argv[1]);
 const lines = raw.toString("binary").split("\n");
 const strip = (s) => s.replace(/\r$/, "");
+const isTrace = (s) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z[ \t]+(?:TRACE|DEBUG|INFO|WARN|ERROR)[ \t]+\S/.test(s);
 let i = 0;
 while (i < lines.length && strip(lines[i]) === "") i++;
+if (i >= lines.length) process.exit(1);
+while (i < lines.length && isTrace(strip(lines[i]))) i++;
 if (i >= lines.length) process.exit(1);
 let hasPromptSourceLine = false;
 if (strip(lines[i]) === "Reading prompt from stdin...") {
   hasPromptSourceLine = true;
   i += 1;
+  while (i < lines.length && isTrace(strip(lines[i]))) i++;
   if (i >= lines.length) process.exit(1);
 }
 const banner = strip(lines[i]);
 if (hasPromptSourceLine &&
-    !/^OpenAI Codex v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(banner)) {
+    !/^OpenAI Codex v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?(?: .+)?$/.test(banner)) {
   process.exit(1);
 }
 if (banner === "--------") process.exit(1);
@@ -625,16 +745,34 @@ const fs = require("fs");
 const stdout = fs.readFileSync(process.argv[1]);
 const sidecar = fs.readFileSync(process.argv[2]);
 if (sidecar.length === 0) process.exit(1);
-if (Buffer.compare(stdout, sidecar) === 0) process.exit(0);
+const marker = Buffer.from("dispatch-author: extend:");
+let left = stdout;
+if (stdout.includes(marker)) {
+  const re = /^dispatch-author: extend: progress seen \([^)\r\n]*\), idle reset\r?$/;
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i <= stdout.length; i++) {
+    if (i === stdout.length || stdout[i] === 0x0a) {
+      const line = stdout.subarray(start, i);
+      if (!re.test(line.toString("utf8"))) {
+        if (parts.length) parts.push(Buffer.from("\n"));
+        parts.push(line);
+      }
+      start = i + 1;
+    }
+  }
+  left = Buffer.concat(parts);
+}
+if (Buffer.compare(left, sidecar) === 0) process.exit(0);
 const withLf = Buffer.concat([sidecar, Buffer.from([0x0a])]);
-if (Buffer.compare(stdout, withLf) === 0) process.exit(0);
+if (Buffer.compare(left, withLf) === 0) process.exit(0);
 process.exit(1);
 ' "$stdout_path" "$sidecar_path" 2>/dev/null
 }
 
 # Extract exactly one canonical session id from the INITIAL chrome frame only.
 # Frame anchoring matches codex_transport_has_chrome_frame, including its
-# single exact Codex 0.145.0 prompt-source compatibility line.
+# prompt-source line, pre-banner tracing lines, and optional banner trailer.
 # Delimiter blocks after the anchored frame never supply or override a session id.
 # Prints the UUID on success; exits nonzero on any ambiguity/malformed/missing.
 codex_transport_extract_session_id() {
@@ -645,18 +783,22 @@ const fs = require("fs");
 const raw = fs.readFileSync(process.argv[1]);
 const lines = raw.toString("binary").split("\n");
 const strip = (s) => s.replace(/\r$/, "");
+const isTrace = (s) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z[ \t]+(?:TRACE|DEBUG|INFO|WARN|ERROR)[ \t]+\S/.test(s);
 let i = 0;
 while (i < lines.length && strip(lines[i]) === "") i++;
+if (i >= lines.length) process.exit(1);
+while (i < lines.length && isTrace(strip(lines[i]))) i++;
 if (i >= lines.length) process.exit(1);
 let hasPromptSourceLine = false;
 if (strip(lines[i]) === "Reading prompt from stdin...") {
   hasPromptSourceLine = true;
   i += 1;
+  while (i < lines.length && isTrace(strip(lines[i]))) i++;
   if (i >= lines.length) process.exit(1);
 }
 const banner = strip(lines[i]);
 if (hasPromptSourceLine &&
-    !/^OpenAI Codex v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(banner)) {
+    !/^OpenAI Codex v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?(?: .+)?$/.test(banner)) {
   process.exit(1);
 }
 if (banner === "--------") process.exit(1);

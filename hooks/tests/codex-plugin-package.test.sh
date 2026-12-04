@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
+# RED at 895b778d3: extra hooks/lib file made --check exit 1 with no "drift:" line; removing a missing brief-head.js left --check exit 0 (sandbox lib file is payload.txt). 133 passed, 3 failed.
+# RED at f52f04b9256a4403b90dc4aba306c0871d335cc3: FAIL requiring mirrored session-start.js succeeds (expected 0, got 1); Cannot find module '../../../hooks/lib/brief-header-template.js'
+# RED at 0dd55318e: scratch copy of sync-codex-plugin-skills.sh with LC_ALL=C removed from both comm calls, GNU comm shim, LC_ALL=en_US.utf8: FAIL UTF-8 --check has no extra drift line for brief-header-template.js: unexpected 'brief-header-template.js' in output; FAIL UTF-8 --check does not warn that comm input is unsorted: unexpected 'not in sorted order' in output. 139 passed, 2 failed.
 . "$(dirname "$0")/lib.sh"
+# A linked plan doc is packaged at the path it has in this repo: the registry archive dir (docs/ at bootstrap, project/ from P1).
+export CODEX_LINKED_DOC="$(layout_path plans_archive_dir)/2026/06/2026-06-26-trust-tiered-review-policy.md"
 
 PLUGIN_DIR="$REPO_ROOT/platforms/codex/plugin"
 MARKETPLACE_ROOT="$REPO_ROOT/platforms/codex"
 MARKETPLACE="$MARKETPLACE_ROOT/.agents/plugins/marketplace.json"
+
+MIRROR_SESSION_START="$(cd "$REPO_ROOT" && node -e "require('./platforms/codex/plugin/src/hooks/handlers/session-start.js'); process.stdout.write('mirrored_session_start_ok')" 2>&1)"
+MIRROR_SESSION_START_EXIT=$?
+assert_eq "$MIRROR_SESSION_START_EXIT" "0" "requiring mirrored session-start.js succeeds"
+assert_eq "$MIRROR_SESSION_START" "mirrored_session_start_ok" "mirrored session-start.js loads brief-header-template"
 
 assert_file_exists "$PLUGIN_DIR/.codex-plugin/plugin.json" "Codex plugin manifest exists"
 assert_file_exists "$MARKETPLACE" "Codex local marketplace exists"
@@ -39,7 +49,8 @@ function listFiles(root, dir = '') {
   return files.sort();
 }
 
-const sourceFiles = listFiles(sourceRoot);
+// BL-0383: skills/CLAUDE.md and skills/AGENTS.md are directory entry docs, left out of the package.
+const sourceFiles = listFiles(sourceRoot).filter((f) => f !== 'CLAUDE.md' && f !== 'AGENTS.md');
 const copyFiles = listFiles(copyRoot);
 const sourceSet = new Set(sourceFiles);
 const copySet = new Set(copyFiles);
@@ -125,9 +136,15 @@ function compareTree(rel) {
 
   // Mirror sync-codex-plugin-skills.sh SCRIPT_EXCLUDES: the Codex payload
   // deliberately omits the OpenCode installer scripts.
-  const scriptExcludes = new Set(['install-opencode.sh', 'sync-opencode-plugin.sh']);
+  // BL-0383: the directory entry docs (CLAUDE.md, AGENTS.md) are left out of scripts/ and references/.
+  const scriptExcludes = new Set(['install-opencode.sh', 'sync-opencode-plugin.sh', 'CLAUDE.md', 'AGENTS.md',
+    // Claude-only tools the sync leaves out (SCRIPT_EXCLUDES in sync-codex-plugin-skills.sh, 1c86d4f10); matched by basename.
+    'ansi-to-html-grid.js', 'pm-auto-handoff.js', 'ticket-claude-usage.js', 'wasted-turns-report.js', 'wasted-turns-classify.js']);
+  // tests are not shipped in the package; PM 01M7XRRV
+  const shippedTest = (file) => /\.test\.(js|sh|mjs)$/.test(file);
   const excluded = (file) => (
-    (rel === 'scripts' && scriptExcludes.has(file))
+    (rel === 'scripts' && (scriptExcludes.has(path.basename(file)) || shippedTest(file)))
+    || (rel === 'references' && (file === 'CLAUDE.md' || file === 'AGENTS.md'))
     || (rel === 'profiles' && file.startsWith('baselines/'))
   );
 
@@ -167,6 +184,7 @@ for (const rel of [
   'evals/clean',
   'evals/known-bad',
   'hooks/_shared',
+  'hooks/lib',
   'references',
   'scripts',
   'project-config-template',
@@ -174,16 +192,24 @@ for (const rel of [
   compareTree(rel);
 }
 for (const rel of [
+  'scripts/native-msg-outbox.js',
   'evals/capability-evidence-corpus.json',
   'evals/owner-capability-evidence-corpus.json',
   'evals/owner-eval-generator.js',
   'evals/reviewer-eval-generator.js',
-  'docs/plans/2026-06-04-distill-consolidate.md',
-  'docs/plans/2026-06-22-ceo-fleet-autonomy.md',
-  'docs/plans/2026-06-26-trust-tiered-review-policy.md',
-  'docs/projects/_archive/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json',
-  'docs/projects/_archive/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json',
-  'docs/projects/_archive/2026-06-26-test-integrity-l1/design-spec.md',
+  'evals/brain-eval-generator.js',
+  'evals/brain-eval-grader.js',
+  'evals/brain-campaign-state.js',
+  'evals/brain-capability-evidence-corpus.json',
+  'evals/va-eval-generator.js',
+  'evals/va-eval-grader.js',
+  'evals/va-capability-evidence-corpus.json',
+  'project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md',
+  'project/plans/_archive/2026/06/2026-06-22-ceo-fleet-autonomy.md',
+  'project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md',
+  'docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json',
+  'project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json',
+  'project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md',
 ]) {
   compareFile(rel);
 }
@@ -192,6 +218,16 @@ for (const [sourceRel, destinationRel] of [
   ['platforms/codex/hooks/pre-effect.js', 'hooks/pre-effect.js'],
   ['platforms/codex/hooks/post-compact.js', 'hooks/post-compact.js'],
   ['hooks/orchestrator-edit-gate-lib.js', 'hooks/orchestrator-edit-gate-lib.js'],
+  ['hooks/dirty-protected-paths.js', 'hooks/dirty-protected-paths.js'],
+  ['hooks/live-session-lib.js', 'hooks/live-session-lib.js'],
+  ['hooks/permission-block-lib.js', 'hooks/permission-block-lib.js'],
+  ['hooks/ask-decision.js', 'hooks/ask-decision.js'],
+  ['hooks/owner-question-guard.js', 'hooks/owner-question-guard.js'],
+  ['hooks/askpm-log.js', 'hooks/askpm-log.js'],
+  ['hooks/native-msg-record.js', 'hooks/native-msg-record.js'],
+  ['hooks/native-msg-flush.js', 'hooks/native-msg-flush.js'],
+  ['hooks/stop-aggregator-lib.js', 'hooks/stop-aggregator-lib.js'],
+  ['hooks/lane-rule-landing-guard.js', 'hooks/lane-rule-landing-guard.js'],
   ['platforms/codex/skill-adapters/lifecycle.md', 'skill-adapters/lifecycle.md'],
 ]) {
   const sourcePath = path.join(root, sourceRel);
@@ -207,13 +243,22 @@ const hookSource = path.join(root, 'hooks', 'hooks.json');
 const hookBaseline = path.join(pluginDir, 'profiles', 'baselines', 'claude-hooks.json');
 if (!fs.existsSync(hookBaseline)) {
   failures.push('missing profiles/baselines/claude-hooks.json');
-} else if (!fs.readFileSync(hookSource).equals(fs.readFileSync(hookBaseline))) {
-  failures.push('content profiles/baselines/claude-hooks.json');
+} else {
+  // The baseline is hooks/hooks.json minus the Claude-only top-level `modules` key (P1d).
+  const src = fs.readFileSync(hookSource, 'utf8');
+  const parsed = JSON.parse(src);
+  const expected = Object.prototype.hasOwnProperty.call(parsed, 'modules')
+    ? (delete parsed.modules, JSON.stringify(parsed, null, 2) + '\n') : src;
+  if (expected !== fs.readFileSync(hookBaseline, 'utf8')) {
+    failures.push('content profiles/baselines/claude-hooks.json');
+  }
 }
 const hookEntries = fs.existsSync(path.join(pluginDir, 'hooks'))
   ? fs.readdirSync(path.join(pluginDir, 'hooks')).sort() : [];
 if (JSON.stringify(hookEntries) !== JSON.stringify([
-  '_shared', 'hooks.json', 'orchestrator-edit-gate-lib.js', 'post-compact.js', 'pre-effect.js',
+  '_shared', 'ask-decision.js', 'askpm-log.js', 'dirty-protected-paths.js', 'hooks.json', 'lane-rule-landing-guard.js', 'lib', 'live-session-lib.js', 'native-msg-flush.js', 'native-msg-record.js', 'orchestrator-edit-gate-lib.js',
+  'owner-question-guard.js', 'permission-block-lib.js', 'post-compact.js', 'pre-effect.js',
+  'stop-aggregator-lib.js',
 ])) {
   failures.push(`hooks entries ${hookEntries.join(',')}`);
 }
@@ -229,14 +274,31 @@ EXIT=$?
 assert_eq "$EXIT" "0" "Codex plugin support payload drift check exits 0"
 assert_eq "$SUPPORT_DIFF_OUT" "support_payload_in_sync" "Codex plugin support payload has no file drift"
 
+# Negative control for the scripts mirror: *.test.* is source-only.
+# Red while the mirror still contains them; green after sync excludes them.
+MIRROR_TEST_HITS="$(find "$PLUGIN_DIR/scripts" -type f \( -name '*.test.js' -o -name '*.test.sh' -o -name '*.test.mjs' \) | wc -l | tr -d ' ')"
+assert_eq "$MIRROR_TEST_HITS" "0" "codex scripts mirror ships no *.test.* files after sync"
+
 OUT="$(bash "$REPO_ROOT/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "sync-codex-plugin-skills --check exits 0 on clean payload"
 assert_contains "$OUT" "Codex plugin payload in sync" "sync-codex-plugin-skills --check reports clean payload"
 
+# D6 mirror parity, made concrete: the schema<->shell enum reconciliation AND the
+# properties/x-field-order/required three-way equality run FROM INSIDE the
+# generated package, against its own mirrored schema/shell — not just diffed
+# byte-for-byte against canonical above. A drift here would mean the mirror's
+# check-contract-schema.js and its mirrored schema/shell disagree with each
+# other even while every file is byte-identical to canonical individually
+# (e.g. a partial hand-edit inside the package only).
+MIRROR_CONTRACT_OUT="$(node "$PLUGIN_DIR/scripts/check-contract-schema.js" 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "Codex plugin mirrored check-contract-schema.js exits 0 from inside the generated package"
+assert_contains "$MIRROR_CONTRACT_OUT" "contract-schema-ok" "Codex plugin mirrored contract-schema gate reports ok"
+assert_contains "$MIRROR_CONTRACT_OUT" "three-way equality" "Codex plugin mirrored contract-schema gate runs the three-way equality check"
+
 PROFILE_CATALOG_OUT="$(node "$PLUGIN_DIR/scripts/build-profile-payload.js" catalog \
   --check --repo "$PLUGIN_DIR" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "Codex package validates its profile catalog from its own root"
-assert_contains "$PROFILE_CATALOG_OUT" '"canonical_rules": 798' \
+assert_contains "$PROFILE_CATALOG_OUT" '"canonical_rules": 619' \
   "Codex package includes the immutable baseline needed by profile validation"
 
 STANDALONE_PLUGIN="$TEST_TMP/standalone-codex-plugin"
@@ -245,7 +307,7 @@ STANDALONE_CATALOG_OUT="$(GIT_CEILING_DIRECTORIES="$TEST_TMP" \
   node "$STANDALONE_PLUGIN/scripts/build-profile-payload.js" catalog \
   --check --repo "$STANDALONE_PLUGIN" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "standalone Codex package validates without parent Git discovery"
-assert_contains "$STANDALONE_CATALOG_OUT" '"canonical_rules": 798' \
+assert_contains "$STANDALONE_CATALOG_OUT" '"canonical_rules": 619' \
   "standalone catalog uses packaged immutable baseline snapshots"
 STANDALONE_BUILD_OUT="$(GIT_CEILING_DIRECTORIES="$TEST_TMP" \
   node "$STANDALONE_PLUGIN/scripts/build-profile-payload.js" build \
@@ -306,11 +368,11 @@ const triggers = row.trigger || [];
 const covers = (f) => triggers.some((e) =>
   e.endsWith('/') ? f.startsWith(e) : e.startsWith('*') ? f.endsWith(e.slice(1)) : f === e);
 const docFiles = [
-  'docs/plans/2026-06-04-distill-consolidate.md',
-  'docs/plans/2026-06-22-ceo-fleet-autonomy.md',
-  'docs/plans/2026-06-26-trust-tiered-review-policy.md',
-  'docs/projects/_archive/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json',
-  'docs/projects/_archive/2026-06-26-test-integrity-l1/design-spec.md',
+  'project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md',
+  'project/plans/_archive/2026/06/2026-06-22-ceo-fleet-autonomy.md',
+  'project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md',
+  'project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json',
+  'project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md',
 ];
 const misses = docFiles.filter((rel) => !covers(rel));
 if (misses.length > 0) { console.log(misses.join('\n')); process.exit(1); }
@@ -326,24 +388,56 @@ mkdir -p "$SYNC_SANDBOX/scripts" "$SYNC_SANDBOX/platforms/codex/plugin/.codex-pl
 cp "$REPO_ROOT/scripts/sync-codex-plugin-skills.sh" "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh"
 printf '%s\n' '{"description":"one production PostCompact recovery hook; no Codex-thread-bound direct-mutation enforcement is shipped","hooks":"./hooks/hooks.json","interface":{"longDescription":"one production PostCompact recovery hook; no Codex-thread-bound direct-mutation enforcement is shipped"}}' \
   > "$SYNC_SANDBOX/platforms/codex/plugin/.codex-plugin/plugin.json"
-for rel in skills bin src profiles schemas evals/clean evals/known-bad hooks/_shared references scripts project-config-template; do
+for rel in skills bin src profiles schemas evals/clean evals/known-bad hooks/_shared hooks/lib references scripts project-config-template; do
   mkdir -p "$SYNC_SANDBOX/$rel" "$SYNC_SANDBOX/platforms/codex/plugin/$rel"
   printf 'payload %s\n' "$rel" > "$SYNC_SANDBOX/$rel/payload.txt"
   cp "$SYNC_SANDBOX/$rel/payload.txt" "$SYNC_SANDBOX/platforms/codex/plugin/$rel/payload.txt"
 done
 mkdir -p "$SYNC_SANDBOX/evals" "$SYNC_SANDBOX/platforms/codex/plugin/evals"
-printf '{"schema_version":1}\n' > "$SYNC_SANDBOX/evals/capability-evidence-corpus.json"
-cp "$SYNC_SANDBOX/evals/capability-evidence-corpus.json" \
-  "$SYNC_SANDBOX/platforms/codex/plugin/evals/capability-evidence-corpus.json"
-printf "'use strict';\n" > "$SYNC_SANDBOX/evals/reviewer-eval-generator.js"
-cp "$SYNC_SANDBOX/evals/reviewer-eval-generator.js" \
-  "$SYNC_SANDBOX/platforms/codex/plugin/evals/reviewer-eval-generator.js"
-printf '{"schema_version":1}\n' > "$SYNC_SANDBOX/evals/owner-capability-evidence-corpus.json"
-cp "$SYNC_SANDBOX/evals/owner-capability-evidence-corpus.json" \
-  "$SYNC_SANDBOX/platforms/codex/plugin/evals/owner-capability-evidence-corpus.json"
-printf "'use strict';\n" > "$SYNC_SANDBOX/evals/owner-eval-generator.js"
-cp "$SYNC_SANDBOX/evals/owner-eval-generator.js" \
-  "$SYNC_SANDBOX/platforms/codex/plugin/evals/owner-eval-generator.js"
+# Derive the eval/support asset fixture list FROM the sync script's own
+# SUPPORT_FILES array (scripts/sync-codex-plugin-skills.sh) instead of
+# hand-listing it a second time here — a hand-list silently rots every time a
+# new asset group (e.g. the D4 consult/discuss twelve) joins the manifest.
+SUPPORT_FILES_LIST="$(node - "$REPO_ROOT/scripts/sync-codex-plugin-skills.sh" <<'NODE'
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const m = src.match(/\nSUPPORT_FILES=\(\n([\s\S]*?)\n\)\n/);
+if (!m) { console.error('SUPPORT_FILES array not found'); process.exit(1); }
+const files = m[1]
+  .split('\n')
+  .map((line) => line.trim())
+  .filter((line) => line && !line.startsWith('#'))
+  .map((line) => {
+    const mm = line.match(/^"([^"]+)"$/);
+    if (!mm) { console.error(`unparsable SUPPORT_FILES entry: ${line}`); process.exit(1); }
+    return mm[1];
+  });
+process.stdout.write(files.join('\n'));
+NODE
+)"
+[ -n "$SUPPORT_FILES_LIST" ] || fail "SUPPORT_FILES_LIST derivation produced no assets"
+
+seed_support_asset() {
+  local rel="$1"
+  mkdir -p "$SYNC_SANDBOX/$(dirname "$rel")" "$SYNC_SANDBOX/platforms/codex/plugin/$(dirname "$rel")"
+  case "$rel" in
+    *.json) printf '{"schema_version":1}\n' > "$SYNC_SANDBOX/$rel" ;;
+    *.md) printf '# fixture\n' > "$SYNC_SANDBOX/$rel" ;;
+    *) printf "'use strict';\n" > "$SYNC_SANDBOX/$rel" ;;
+  esac
+  cp "$SYNC_SANDBOX/$rel" "$SYNC_SANDBOX/platforms/codex/plugin/$rel"
+}
+
+while IFS= read -r support_rel; do
+  [ -n "$support_rel" ] || continue
+  seed_support_asset "$support_rel"
+done <<< "$SUPPORT_FILES_LIST"
+
+NEGATIVE_CONTROL_ASSET="evals/consult-eval-rubric.seal.json"
+if ! grep -qxF "$NEGATIVE_CONTROL_ASSET" <<< "$SUPPORT_FILES_LIST"; then
+  fail "negative control asset $NEGATIVE_CONTROL_ASSET is not in the derived SUPPORT_FILES list"
+fi
+
 mkdir -p "$SYNC_SANDBOX/skills/example" "$SYNC_SANDBOX/platforms/codex/plugin/skills/example" \
   "$SYNC_SANDBOX/platforms/codex/skill-adapters"
 printf -- '---\nname: example\ndescription: sandbox skill\n---\n# Example\n' > "$SYNC_SANDBOX/skills/example/SKILL.md"
@@ -356,13 +450,15 @@ for skill in dev-flow ceo-agent l3 l4 l5 l6 finish-flow; do
     "$skill" "$skill" > "$SYNC_SANDBOX/skills/$skill/SKILL.md"
 done
 cp "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" "$SYNC_SANDBOX/platforms/codex/plugin/scripts/sync-codex-plugin-skills.sh"
+printf "'use strict';\n" > "$SYNC_SANDBOX/scripts/native-msg-outbox.js"
+cp "$SYNC_SANDBOX/scripts/native-msg-outbox.js" "$SYNC_SANDBOX/platforms/codex/plugin/scripts/native-msg-outbox.js"
 for rel in \
-  docs/plans/2026-06-04-distill-consolidate.md \
-  docs/plans/2026-06-22-ceo-fleet-autonomy.md \
-  docs/plans/2026-06-26-trust-tiered-review-policy.md \
-  docs/projects/_archive/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json \
-  docs/projects/_archive/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json \
-  docs/projects/_archive/2026-06-26-test-integrity-l1/design-spec.md
+  project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md \
+  project/plans/_archive/2026/06/2026-06-22-ceo-fleet-autonomy.md \
+  project/plans/_archive/2026/06/2026-06-26-trust-tiered-review-policy.md \
+  docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json \
+  project/projects/_archive/2026/07/2026-07-26-capability-adaptive-profiles/p0-context-baseline.json \
+  project/projects/_archive/2026/06/2026-06-26-test-integrity-l1/design-spec.md
 do
   mkdir -p "$SYNC_SANDBOX/$(dirname "$rel")" "$SYNC_SANDBOX/platforms/codex/plugin/$(dirname "$rel")"
   printf 'doc %s\n' "$rel" > "$SYNC_SANDBOX/$rel"
@@ -374,6 +470,11 @@ printf '{"hooks":{"PostCompact":[]}}\n' > "$SYNC_SANDBOX/platforms/codex/hooks/h
 printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/pre-effect.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/platforms/codex/hooks/post-compact.js"
 printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/orchestrator-edit-gate-lib.js"
+printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/dirty-protected-paths.js"
+for hook_lib in live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js; do
+  printf "'use strict';\n" > "$SYNC_SANDBOX/hooks/$hook_lib"
+  cp "$SYNC_SANDBOX/hooks/$hook_lib" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/$hook_lib"
+done
 mkdir -p "$SYNC_SANDBOX/platforms/codex/plugin/profiles/baselines"
 cp "$SYNC_SANDBOX/hooks/hooks.json" \
   "$SYNC_SANDBOX/platforms/codex/plugin/profiles/baselines/claude-hooks.json"
@@ -385,11 +486,46 @@ cp "$SYNC_SANDBOX/platforms/codex/hooks/post-compact.js" \
   "$SYNC_SANDBOX/platforms/codex/plugin/hooks/post-compact.js"
 cp "$SYNC_SANDBOX/hooks/orchestrator-edit-gate-lib.js" \
   "$SYNC_SANDBOX/platforms/codex/plugin/hooks/orchestrator-edit-gate-lib.js"
+cp "$SYNC_SANDBOX/hooks/dirty-protected-paths.js" \
+  "$SYNC_SANDBOX/platforms/codex/plugin/hooks/dirty-protected-paths.js"
 bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" >/dev/null
 
 OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "sync-codex-plugin-skills --check exits 0 in sandbox"
 assert_contains "$OUT" "Codex plugin payload in sync" "sync-codex-plugin-skills --check sandbox clean report"
+
+# Negative control: remove one manifest-listed asset (from D4's consult/discuss
+# twelve) from the sandbox's GENERATED copy and confirm --check goes red
+# naming exactly that asset — proves this fixture is actually manifest-driven
+# rather than a second hand-list that merely happens to be long enough today.
+rm "$SYNC_SANDBOX/platforms/codex/plugin/$NEGATIVE_CONTROL_ASSET"
+NEGATIVE_CONTROL_OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"
+NEGATIVE_CONTROL_EXIT=$?
+assert_eq "$NEGATIVE_CONTROL_EXIT" "1" "sync-codex-plugin-skills --check rejects a manifest asset removed from the generated copy"
+assert_contains "$NEGATIVE_CONTROL_OUT" "$NEGATIVE_CONTROL_ASSET" "sync-codex-plugin-skills --check names the missing manifest asset"
+cp "$SYNC_SANDBOX/$NEGATIVE_CONTROL_ASSET" "$SYNC_SANDBOX/platforms/codex/plugin/$NEGATIVE_CONTROL_ASSET"
+OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "sync-codex-plugin-skills --check exits 0 after negative-control asset is restored"
+
+# P1d D1: a top-level `modules` array in hooks/hooks.json is ignored by the codex hook
+# baseline (stripped from the mirror, never a --check drift), and mods/ is never copied.
+cp "$SYNC_SANDBOX/hooks/hooks.json" "$SYNC_SANDBOX/hooks.json.orig"
+mkdir -p "$SYNC_SANDBOX/mods/live"; : > "$SYNC_SANDBOX/mods/live/register.ts"
+printf '{"hooks":{},"modules":["../mods/live/register.ts"]}\n' > "$SYNC_SANDBOX/hooks/hooks.json"
+OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "codex --check ignores a modules key on the source hooks.json"
+bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" >/dev/null
+assert_eq "$(grep -c modules "$SYNC_SANDBOX/platforms/codex/plugin/profiles/baselines/claude-hooks.json")" "0" \
+  "codex hook baseline mirror has the modules key stripped"
+assert_eq "$(find "$SYNC_SANDBOX/platforms/codex/plugin" -name mods | wc -l)" "0" "codex mirror contains no mods/"
+OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "codex --check green after syncing a source with modules"
+printf '{"hooks":{"Stop":[]},"modules":["../mods/live/register.ts"]}\n' > "$SYNC_SANDBOX/hooks/hooks.json"
+OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "1" "codex --check still flags a real classic-hooks change beside modules"
+cp "$SYNC_SANDBOX/hooks.json.orig" "$SYNC_SANDBOX/hooks/hooks.json"
+bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" >/dev/null
+rm -rf "$SYNC_SANDBOX/mods" "$SYNC_SANDBOX/hooks.json.orig"
 
 rm "$SYNC_SANDBOX/platforms/codex/plugin/hooks/hooks.json" \
   "$SYNC_SANDBOX/platforms/codex/plugin/hooks/pre-effect.js" \
@@ -454,6 +590,113 @@ assert_eq "$EXIT" "1" "sync-codex-plugin-skills --check rejects an extra baselin
 assert_contains "$OUT" "profiles/baselines/stale.json" \
   "sync-codex-plugin-skills --check names the extra baseline"
 rm "$SYNC_SANDBOX/platforms/codex/plugin/profiles/baselines/stale.json"
+
+printf 'extra lib\n' > "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/extra-not-in-source.js"
+OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "1" "sync-codex-plugin-skills --check rejects an extra hooks/lib file"
+assert_contains "$OUT" "drift:" "sync-codex-plugin-skills --check prints drift: for an extra hooks/lib file"
+rm -f "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/extra-not-in-source.js"
+rm -f "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/payload.txt"
+OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "1" "sync-codex-plugin-skills --check rejects a missing hooks/lib file"
+assert_contains "$OUT" "drift:" "sync-codex-plugin-skills --check prints drift: for a missing hooks/lib file"
+cp "$SYNC_SANDBOX/hooks/lib/payload.txt" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/payload.txt"
+
+# Shim that puts GNU comm on PATH. dash executes this file itself, so the
+# path is single-quoted. An embedded single quote is the four characters '\'' .
+# bash printf %q is not used: on older bash it emits $'...' which dash cannot read.
+write_gnu_comm_shim() {
+  local dest="$1" gnu="$2" quoted
+  quoted=${gnu//\'/\'\\\'\'}
+  {
+    printf '%s\n' '#!/bin/sh'
+    printf "exec '%s' \"\$@\"\n" "$quoted"
+  } > "$dest"
+  chmod +x "$dest"
+}
+
+# brief-head.js vs brief-header-template.js: LC_ALL=C sort order is not the
+# en_US.UTF-8 collation order. Both files live in the sandbox source and mirror
+# so the only drift is the removed mirror copy of brief-head.js.
+for lib_base in brief-head.js brief-header-template.js; do
+  printf "'use strict';\n// %s\n" "$lib_base" > "$SYNC_SANDBOX/hooks/lib/$lib_base"
+  cp "$SYNC_SANDBOX/hooks/lib/$lib_base" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/$lib_base"
+done
+test -f "$SYNC_SANDBOX/hooks/lib/brief-head.js" || fail "sandbox source hooks/lib has brief-head.js"
+test -f "$SYNC_SANDBOX/hooks/lib/brief-header-template.js" || fail "sandbox source hooks/lib has brief-header-template.js"
+test -f "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/brief-head.js" || fail "sandbox mirror hooks/lib has brief-head.js"
+test -f "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/brief-header-template.js" || fail "sandbox mirror hooks/lib has brief-header-template.js"
+rm -f "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/brief-head.js"
+# First locale -a line matching ^en_US.utf-?8$ (case-insensitive). Never fall
+# back to C/C.utf8: those collate like byte order and hide a missing LC_ALL=C.
+COMM_LOCALE="$(locale -a | grep -Ei '^en_US\.utf-?8$' | head -n 1)"
+GNU_COMM=""
+if [ -n "$COMM_LOCALE" ]; then
+  _comm_ifs="${IFS-}"
+  IFS=:
+  for _comm_dir in $PATH; do
+    [ -n "$_comm_dir" ] || continue
+    if [ -x "$_comm_dir/comm" ] && "$_comm_dir/comm" --version 2>&1 | grep -q "GNU coreutils"; then
+      GNU_COMM="$_comm_dir/comm"
+      break
+    fi
+  done
+  IFS="$_comm_ifs"
+  if [ -z "$GNU_COMM" ] && [ -x /usr/bin/gnucomm ]; then
+    GNU_COMM="/usr/bin/gnucomm"
+  fi
+fi
+if [ -z "$COMM_LOCALE" ]; then
+  echo "SKIP brief-head locale check: locale -a has no line matching ^en_US.utf-?8$"
+elif [ -z "$GNU_COMM" ]; then
+  echo "SKIP brief-head locale check: no GNU coreutils comm in PATH and /usr/bin/gnucomm is not executable"
+else
+  COMM_SHIM_DIR="$(mktemp -d "$TEST_TMP/comm-shim-XXXXXX")"
+  write_gnu_comm_shim "$COMM_SHIM_DIR/comm" "$GNU_COMM"
+  SHIM_VER="$(PATH="$COMM_SHIM_DIR:$PATH" comm --version 2>&1)"
+  assert_contains "$SHIM_VER" "GNU" "locale comm shim --version contains GNU"
+  OUT="$(PATH="$COMM_SHIM_DIR:$PATH" LANG="$COMM_LOCALE" LC_ALL="$COMM_LOCALE" bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
+  assert_eq "$EXIT" "1" "UTF-8 --check rejects brief-head.js missing from the mirror"
+  assert_contains "$OUT" "brief-head.js" "UTF-8 --check names missing brief-head.js"
+  assert_not_contains "$OUT" "brief-header-template.js" "UTF-8 --check has no extra drift line for brief-header-template.js"
+  assert_not_contains "$OUT" "not in sorted order" "UTF-8 --check does not warn that comm input is unsorted"
+fi
+cp "$SYNC_SANDBOX/hooks/lib/brief-head.js" "$SYNC_SANDBOX/platforms/codex/plugin/hooks/lib/brief-head.js"
+
+# RED at 25f202794: write_gnu_comm_shim restored to base ba068e478 printf %q; directory "comm odd'name" plus a tab makes %q emit comm\ odd\'name$'\t' and dash reports exec: comm odd'name$\t/comm: not found. FAIL dash runs the comm shim when the GNU comm path has a space, a single quote, and a tab: 'GNU' not found in output. 141 passed, 1 failed.
+# dash executes the shim file, so the shebang is not what runs. A path with a
+# space, a single quote, and a tab must survive that.
+DASH_GNU_COMM=""
+_dash_comm_ifs="${IFS-}"
+IFS=:
+for _dash_comm_dir in $PATH; do
+  [ -n "$_dash_comm_dir" ] || continue
+  if [ -x "$_dash_comm_dir/comm" ] && "$_dash_comm_dir/comm" --version 2>&1 | grep -q "GNU coreutils"; then
+    DASH_GNU_COMM="$_dash_comm_dir/comm"
+    break
+  fi
+done
+IFS="$_dash_comm_ifs"
+if [ -z "$DASH_GNU_COMM" ] && [ -x /usr/bin/gnucomm ]; then
+  DASH_GNU_COMM="/usr/bin/gnucomm"
+fi
+if [ -z "$DASH_GNU_COMM" ]; then
+  echo "SKIP dash comm shim: no GNU coreutils comm in PATH and /usr/bin/gnucomm is not executable"
+else
+  DASH_BIN="$(command -v dash || true)"
+  if [ -z "$DASH_BIN" ]; then
+    echo "SKIP dash comm shim: dash is not installed"
+  else
+    # Space, single quote, and a tab. bash 5.3 printf %q still emits $'...' for the tab.
+    DASH_ODD="$TEST_TMP/comm odd'name"$'\t'
+    mkdir -p "$DASH_ODD"
+    ln -s "$DASH_GNU_COMM" "$DASH_ODD/comm"
+    DASH_SHIM_DIR="$(mktemp -d "$TEST_TMP/comm-shim-dash-XXXXXX")"
+    write_gnu_comm_shim "$DASH_SHIM_DIR/comm" "$DASH_ODD/comm"
+    DASH_VER="$("$DASH_BIN" "$DASH_SHIM_DIR/comm" --version 2>&1)" || true
+    assert_contains "$DASH_VER" "GNU" "dash runs the comm shim when the GNU comm path has a space, a single quote, and a tab"
+  fi
+fi
 
 printf 'stale hook\n' > "$SYNC_SANDBOX/platforms/codex/plugin/hooks/stale.js"
 OUT="$(bash "$SYNC_SANDBOX/scripts/sync-codex-plugin-skills.sh" --check 2>&1)"; EXIT=$?
@@ -577,12 +820,22 @@ print('skills_path', manifest.skills);
 print('hooks_path', manifest.hooks);
 const postCompactGroup = productionHooks.hooks?.PostCompact?.[0];
 const postCompactHook = postCompactGroup?.hooks?.[0];
+// v2.36.11: the production manifest registers PostCompact (fail-closed reconciliation) plus the
+// advisory dirty-protected-paths reminder on Stop + SessionEnd — still no PreToolUse.
+const PRODUCTION_EVENTS = ['PostCompact', 'SessionEnd', 'Stop'];
 print('production_pretooluse_absent',
   !Object.prototype.hasOwnProperty.call(productionHooks.hooks || {}, 'PreToolUse')
-  && Object.keys(productionHooks.hooks || {}).length === 1);
+  && JSON.stringify(Object.keys(productionHooks.hooks || {}).sort()) === JSON.stringify(PRODUCTION_EVENTS));
+const dirtyCmd = 'node "${PLUGIN_ROOT}/hooks/dirty-protected-paths.js"';
+print('production_dirty_tree_exact',
+  ['Stop', 'SessionEnd'].every((ev) => productionHooks.hooks?.[ev]?.length === 1
+    && productionHooks.hooks[ev][0].matcher === ''
+    && productionHooks.hooks[ev][0].hooks?.length === 1
+    && productionHooks.hooks[ev][0].hooks[0].type === 'command'
+    && productionHooks.hooks[ev][0].hooks[0].command === dirtyCmd));
 print('production_postcompact_exact',
   productionHooks.hooks?.PostCompact?.length === 1
-  && Object.keys(productionHooks.hooks).length === 1
+  && JSON.stringify(Object.keys(productionHooks.hooks).sort()) === JSON.stringify(PRODUCTION_EVENTS)
   && postCompactGroup?.matcher === 'manual|auto'
   && postCompactGroup?.hooks?.length === 1
   && postCompactHook?.type === 'command'
@@ -611,7 +864,7 @@ print('skill_harness_maintenance_exists', fs.existsSync(path.join(pluginDir, 'sk
 print('support_reference_exists', fs.existsSync(path.join(pluginDir, 'references', 'model-routing.md')));
 print('support_script_exists', fs.existsSync(path.join(pluginDir, 'scripts', 'dispatch-review.sh')));
 print('support_template_exists', fs.existsSync(path.join(pluginDir, 'project-config-template', 'review-loop-config.md')));
-print('support_doc_exists', fs.existsSync(path.join(pluginDir, 'docs', 'plans', '2026-06-26-trust-tiered-review-policy.md')));
+print('support_doc_exists', fs.existsSync(path.join(pluginDir, process.env.CODEX_LINKED_DOC)));
 
 const pluginReal = fs.realpathSync(pluginDir);
 
@@ -641,6 +894,7 @@ assert_contains "$OUT" "skills_path=./skills/" "Codex plugin skills path is rela
 assert_contains "$OUT" "hooks_path=./hooks/hooks.json" "Codex plugin hooks path is relative"
 assert_contains "$OUT" "production_pretooluse_absent=true" "Codex production manifest leaves the PreToolUse probe unregistered"
 assert_contains "$OUT" "production_postcompact_exact=true" "Codex production manifest declares one exact manual|auto PostCompact adapter"
+assert_contains "$OUT" "production_dirty_tree_exact=true" "Codex production manifest registers the advisory dirty-protected-paths reminder on Stop + SessionEnd (v2.36.11)"
 assert_contains "$OUT" "probe_driver_forces_no_ship=true" "Codex probe driver cannot promote an unregistered hook to D4 READY"
 assert_contains "$OUT" "has_hooks_field=true" "Codex plugin declares production hooks"
 assert_contains "$OUT" "has_apps_field=false" "Codex plugin does not declare apps"
@@ -697,7 +951,7 @@ console.log(`installed_harness_maintenance=${Boolean(installedPath) && fs.exists
 console.log(`installed_reference=${Boolean(installedPath) && fs.existsSync(`${installedPath}/references/model-routing.md`)}`);
 console.log(`installed_script=${Boolean(installedPath) && fs.existsSync(`${installedPath}/scripts/dispatch-review.sh`)}`);
 console.log(`installed_template=${Boolean(installedPath) && fs.existsSync(`${installedPath}/project-config-template/review-loop-config.md`)}`);
-console.log(`installed_doc=${Boolean(installedPath) && fs.existsSync(`${installedPath}/docs/plans/2026-06-26-trust-tiered-review-policy.md`)}`);
+console.log(`installed_doc=${Boolean(installedPath) && fs.existsSync(`${installedPath}/${process.env.CODEX_LINKED_DOC}`)}`);
 NODE
 )"
   assert_contains "$INSTALLED_CACHE_OUT" "installed_dev_flow=true" "Installed Codex plugin cache contains dev-flow skill"
@@ -722,6 +976,32 @@ NODE
   assert_eq "$EXIT" "0" "Codex prompt-input debug works from a non-repo cwd"
   assert_contains "$PROMPT_OUT" "autopilot:dev-flow" "Installed Codex plugin exposes dev-flow to model-visible prompt input"
   assert_contains "$PROMPT_OUT" "autopilot:harness-maintenance" "Installed Codex plugin exposes harness-maintenance to model-visible prompt input"
+
+  # Cache-replacement fact the dev-setup live-session guard relies on (2026-09-07): an in-place
+  # `plugin add` upgrade DELETES the previous version directory — a running session whose
+  # PLUGIN_ROOT points there loses its hooks. Pinned in a separate sandbox with a mutable
+  # marketplace copy so the repo payload is never touched.
+  UPG_HOME="$TEST_TMP/codex-upgrade-home"
+  UPG_MK="$TEST_TMP/codex-upgrade-mk"
+  mkdir -p "$UPG_HOME/.codex"
+  cp -r "$MARKETPLACE_ROOT/." "$UPG_MK/"
+  HOME="$UPG_HOME" CODEX_HOME="$UPG_HOME/.codex" codex plugin marketplace add "$UPG_MK" >/dev/null 2>&1
+  HOME="$UPG_HOME" CODEX_HOME="$UPG_HOME/.codex" codex plugin add autopilot@autopilot-local >/dev/null 2>&1
+  UPG_CACHE="$UPG_HOME/.codex/plugins/cache/autopilot-local/autopilot"
+  UPG_V1="$(ls "$UPG_CACHE" 2>/dev/null | head -1)"
+  node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.version="9.9.9";fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$UPG_MK/plugin/.codex-plugin/plugin.json"
+  HOME="$UPG_HOME" CODEX_HOME="$UPG_HOME/.codex" codex plugin add autopilot@autopilot-local >/dev/null 2>&1
+  UPG_AFTER="$(ls "$UPG_CACHE" 2>/dev/null | tr '\n' ' ')"
+  assert_contains "$UPG_AFTER" "9.9.9" "in-place plugin add installs the new version directory"
+  assert_not_contains "$UPG_AFTER" "$UPG_V1" "in-place plugin add deletes the previous version directory (live sessions lose PLUGIN_ROOT — dev-setup guards this)"
+  assert_file_absent "$UPG_CACHE/$UPG_V1/hooks/post-compact.js" "previous version's post-compact.js is gone after upgrade (the MODULE_NOT_FOUND site)"
 fi
+
+# --mirror-roots-json names the projected skills mirrors (RED at base 11018b67: dirs ended at
+# project-config-template; a skills/l5/references output lost a hand commit at the boundary gate).
+MIRROR_JSON="$(bash "$REPO_ROOT/scripts/sync-codex-plugin-skills.sh" --mirror-roots-json)"
+assert_contains "$MIRROR_JSON" '"skills/l5"' "mirror-roots-json lists skills/l5"
+assert_contains "$MIRROR_JSON" '"skills/dev-flow"' "mirror-roots-json lists skills/dev-flow"
+assert_contains "$MIRROR_JSON" '"scripts"' "mirror-roots-json still lists scripts (preservation guard, green at base)"
 
 finalize_test

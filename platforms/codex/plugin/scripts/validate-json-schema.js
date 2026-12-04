@@ -58,6 +58,20 @@ function valueError(message) {
   throw error;
 }
 
+function stringError(message) {
+  const error = new Error(message);
+  error.code = 'UNSUPPORTED_JSON_STRING';
+  throw error;
+}
+
+// A lone surrogate (unpaired U+D800-U+DFFF) cannot be written as UTF-8, so a
+// string or object key carrying one is rejected on every input path.
+function assertWellFormedString(text, where) {
+  if (!text.isWellFormed()) {
+    stringError(`${where} contains a lone surrogate (unpaired U+D800-U+DFFF), which is not representable in UTF-8`);
+  }
+}
+
 function inputError(message) {
   const error = new Error(message);
   error.code = 'INVALID_JSON_INPUT';
@@ -65,10 +79,47 @@ function inputError(message) {
 }
 
 function assertJsonValue(value, path, active = new Set()) {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
+  if (typeof value === 'string') {
+    assertWellFormedString(value, path);
+    return;
+  }
+  if (value === null || typeof value === 'boolean') return;
   if (typeof value === 'number') {
-    if (!Number.isSafeInteger(value)) {
-      numberError(`${path} contains a number that is not a lossless safe integer`);
+    // A finite JS double round-trips losslessly through JSON.stringify/JSON.parse
+    // by spec (ECMA-262 Number::toString is the unique shortest decimal that
+    // reparses to the exact same double) — that guarantee holds for ANY finite
+    // double, integer-valued or not, which is why a lossless NON-integer
+    // literal (0.5, 1e-3, ...) is accepted regardless of magnitude. NaN/Infinity
+    // are the only finite-JSON-incompatible doubles, so they're rejected here.
+    if (!Number.isFinite(value)) {
+      numberError(`${path} contains a number that is not finite (NaN/Infinity are not valid JSON)`);
+    }
+    // -0 is the one finite double whose canonical JSON serialization
+    // (JSON.stringify(-0) === '0') drops information a caller may have set
+    // deliberately (sign). Number.isSafeInteger(-0) is true and the literal
+    // "-0" contains no '.'/'e'/'E', so neither the safe-integer nor the
+    // fractional branch above catches it — reject it explicitly here so an
+    // in-memory value built with -0 (not sourced from `parseNumber`, which
+    // has its own -0 guard below) cannot slip past this lossless-round-trip
+    // check.
+    if (Object.is(value, -0)) {
+      numberError(`${path} contains -0, whose canonical JSON serialization ("0") loses the sign`);
+    }
+    // An INTEGER-valued double beyond Number.MAX_SAFE_INTEGER is a different
+    // hazard than a fractional one: round-tripping the double back through
+    // JSON is still byte-lossless (per the note above), but the double no
+    // longer distinguishably represents ITS OWN adjacent integers (e.g.
+    // 2**53 and 2**53+1 collapse to the same double), so the JSON-integer
+    // VALUE the caller intended is ambiguous even though the JS number isn't
+    // corrupted. Fail closed with the same UNSUPPORTED_JSON_NUMBER code
+    // `parseNumber` uses for an unsafe integer LITERAL, so an in-memory value
+    // built directly (bypassing `parseNumber`/`readJson`, e.g. a caller that
+    // hands validateJsonSchema a JS value instead of a JSON string) cannot
+    // slip past this check and surface as a misleading "must have type
+    // integer" schema-validation failure instead. Fractional doubles are
+    // exempt: Number.isInteger(0.5) is false, so they fall through untouched.
+    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      numberError(`${path} contains an integer magnitude beyond Number.MAX_SAFE_INTEGER (${value}); adjacent integers are not distinguishably representable`);
     }
     return;
   }
@@ -105,6 +156,7 @@ function assertJsonValue(value, path, active = new Set()) {
   }
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key !== 'string') valueError(`${path} contains a symbol property`);
+    assertWellFormedString(key, `${path} object key`);
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (!descriptor || descriptor.enumerable !== true
       || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) {
@@ -135,11 +187,14 @@ function preflightJsonSource(source, label) {
       const character = source[index];
       if (character === '"') {
         index += 1;
+        let decoded;
         try {
-          return JSON.parse(source.slice(start, index));
+          decoded = JSON.parse(source.slice(start, index));
         } catch (error) {
           fail(`invalid string: ${error.message}`);
         }
+        assertWellFormedString(decoded, `${label} string at offset ${start}`);
+        return decoded;
       }
       if (character === '\\') {
         index += 2;
@@ -157,8 +212,33 @@ function preflightJsonSource(source, label) {
     );
     if (!match) fail('invalid number');
     const literal = match[0];
-    if (/[.eE]/u.test(literal) || !Number.isSafeInteger(Number(literal))) {
-      numberError(`${label} uses unsupported lossy numeric literal "${literal}"`);
+    if (/[.eE]/u.test(literal)) {
+      // Non-integer literal: accept iff it round-trips losslessly — parse to a
+      // double, canonically re-serialize (JSON.stringify uses the same
+      // shortest-round-trip-decimal algorithm as the spec's Number::toString),
+      // and require a byte-for-byte match against the original literal. A
+      // literal whose exact decimal value cannot be recovered from its parsed
+      // double (imprecise long decimals, exponents overflowing to Infinity,
+      // reformatted exponents/trailing zeros) fails this compare and is
+      // rejected with the same explicit UNSUPPORTED_JSON_NUMBER error as
+      // before — the lossless guarantee is preserved, not dropped.
+      const value = Number(literal);
+      if (!Number.isFinite(value) || JSON.stringify(value) !== literal) {
+        numberError(`${label} uses unsupported lossy numeric literal "${literal}"`);
+      }
+    } else {
+      // Integer literal (no '.'/'e'/'E'): the same round-trip byte-compare
+      // catches both magnitude loss (an unsafe integer like
+      // "9007199254740993" reparses to a different double) AND sign loss —
+      // "-0" parses to the double -0, whose canonical re-serialization is
+      // "0" (JSON.stringify(-0) === '0'), so Number.isSafeInteger(-0) alone
+      // (true, since -0 is an integer) would silently accept a literal that
+      // does not round-trip losslessly. The byte-compare rejects it the same
+      // way it rejects any other lossy literal.
+      const value = Number(literal);
+      if (!Number.isSafeInteger(value) || JSON.stringify(value) !== literal) {
+        numberError(`${label} uses unsupported lossy numeric literal "${literal}"`);
+      }
     }
     index += literal.length;
   }
@@ -309,6 +389,7 @@ function assertSchemaNode(
         'array',
         'string',
         'integer',
+        'number',
         'boolean',
         'null',
       ].includes(type))) {
@@ -596,7 +677,8 @@ function readJson(file, label) {
   let source;
   try {
     const bytes = fs.readFileSync(file);
-    source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    // ignoreBOM keeps a leading U+FEFF in the text, so the preflight refuses it (as Python's json.loads does).
   } catch (error) {
     const wrapped = new Error(`${label} is not readable JSON: ${error.message}`);
     wrapped.code = 'INVALID_JSON_INPUT';
@@ -651,6 +733,7 @@ module.exports = {
   SUPPORTED_KEYWORDS,
   assertJsonValue,
   assertSchemaNode,
+  canonical,
   preflightJsonSource,
   readJson,
   validateJsonSchema,

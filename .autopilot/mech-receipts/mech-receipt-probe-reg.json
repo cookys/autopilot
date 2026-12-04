@@ -1,0 +1,78 @@
+{
+  "plan": "autopilot:project/plans/2026-12-04-g6-leak-gates.md@0eaba0e19c46560c27bbb9ed25a49147c7338be6#probe-reg",
+  "plan_base_sha": "0eaba0e19c46560c27bbb9ed25a49147c7338be6",
+  "trio_artifact": "trio-probe-reg.json",
+  "pm_ruling": "01M8YDYR81HXA9XJ57Y0DCZ7M6",
+  "note": "PM ruling 01M8YDYR81HXA9XJ57Y0DCZ7M6: one single-seat PASS review (of e9d6adb70a149643f2fa499948d075f570321460) counts as implements.",
+  "impl_review": {
+    "reviewer": "claude-subagent/sonnet",
+    "verdict": "implements",
+    "mechanism_id": "probe-reg",
+    "source_verdict": "PASS",
+    "source_head_sha": "e9d6adb70a149643f2fa499948d075f570321460",
+    "review_verbatim": {
+      "runner": "claude-subagent",
+      "model": "sonnet",
+      "status": "reviewed",
+      "verdict": "PASS",
+      "findings": "none blocking",
+      "head_sha": "e9d6adb70a149643f2fa499948d075f570321460"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "9f8e19676281064288482aeaa84c85c22c1624c6",
+      "after": "414a548f336d116fd245852b2b91955ad718879a"
+    },
+    {
+      "path": "hooks/advisory-relay.js",
+      "mode": "100755",
+      "before": "a8b7328c140b3b5b2d859830b8fc794895aca5f0",
+      "after": "a75845a12c849af8a0e603169f291b3055df0150"
+    },
+    {
+      "path": "hooks/gates.tsv",
+      "mode": "100644",
+      "before": "dcea97217707dd00485e2242b4c10e83dea11d3e",
+      "after": "62fe128b3bdd1142550141ac62f0781f5a017dfe"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "29fd9cd23296c547b97f26899f54094b54c73e52",
+      "after": "d161eabe204df88230614f8f127a244dd749732b"
+    },
+    {
+      "path": "hooks/opt-in-manifest.json",
+      "mode": "100644",
+      "before": "a69ed75978b81b0437ff2d054341c43375a0d5a4",
+      "after": "fed7fe8d9e2bc48c008381a731fb0bfc2a0c3590"
+    },
+    {
+      "path": "hooks/opt-in-multiplexer.js",
+      "mode": "100644",
+      "before": "21d643d733258f69f5f8b11352695ddd5b857ea6",
+      "after": "8e5d883caf15b7b518053065112ba3464e25702f"
+    },
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "cb65f758714b8ad5e67c56bf85eec66333ef9e25",
+      "after": "4bd8a7c6785f376b4da057d472036747e3706bd0"
+    },
+    {
+      "path": "scripts/g6-reverse-probe.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "78f2f2d403f23e6322136647033c6b9afc26cd1c"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "6baf13171e7b700be881a3ec2b92ae113b694c54",
+      "after": "b480baac8664a71a52789fd25dcb3a9a789b7de6"
+    }
+  ]
+}

@@ -207,6 +207,7 @@ function main() {
     'every owner trial passes planted, clean, critical, and mutation controls',
   );
   equal(passed.oracle.transport, 'local', 'local owner qualification records its transport');
+  equal(passed.row.usage.n_solved, passed.row.usage.n_cases, 'passing owner: every case is solved');
 
   const ownerRequest = {
     run_id: 'owner-run',
@@ -236,12 +237,52 @@ function main() {
     'owner evidence cannot qualify reviewer and role evidence is not interchangeable',
   );
 
+  // BL-0162: --raw-dir on the owner exam (it was only exercised for the reviewer). Every case's raw
+  // answer lands in owner-exchanges.jsonl; a run that dies before any case leaves an EMPTY file, not
+  // a lone newline (a blank line is not a JSONL row and breaks naive readers).
+  const rawOk = path.join(tempRoot, 'raw-owner-ok');
+  const rawRun = runQualification({
+    ...baseOptions, store: path.join(tempRoot, 'raw-owner-store'), rawDir: rawOk,
+  });
+  const rawRows = fs.readFileSync(path.join(rawOk, 'owner-exchanges.jsonl'), 'utf8')
+    .split('\n').filter((line) => line.length > 0).map((line) => JSON.parse(line));
+  equal(rawRows.length, rawRun.row.usage.n_cases, 'owner --raw-dir keeps one row per executed case');
+  check(rawRows.every((row) => typeof row.stdout === 'string' && row.stdout.length > 0),
+    'every owner raw row keeps the raw answer');
+  check(fs.readFileSync(path.join(rawOk, 'owner-exchanges.jsonl'), 'utf8').endsWith('}\n'),
+    'a non-empty raw file ends with exactly one newline after the last row');
+  for (const [roleName, rawDirName] of [['owner', 'raw-owner-zero'], ['reviewer', 'raw-reviewer-zero']]) {
+    const rawDead = path.join(tempRoot, rawDirName);
+    try {
+      runQualification({
+        ...baseOptions,
+        role: roleName,
+        store: path.join(tempRoot, `${rawDirName}-store`),
+        rawDir: rawDead,
+        panelCmd: baseOptions.panelCmd, trials: 0,
+        taskClasses: roleName === 'owner' ? baseOptions.taskClasses : ['code_review'],
+        tools: roleName === 'owner' ? baseOptions.tools : ['diff_read'],
+      });
+    } catch { /* an aborted administration may throw or return no_verdict; only the raw file matters */ }
+    const deadText = fs.readFileSync(path.join(rawDead, `${roleName}-exchanges.jsonl`), 'utf8');
+    check(!deadText.startsWith('\n') && !(deadText.length > 0 && deadText.trim() === ''),
+      `${roleName} raw file with zero rows is empty, never a lone newline (got ${JSON.stringify(deadText.slice(0, 20))})`);
+  }
+
   const allAccept = runMode('all-accept', 'all-accept');
   equal(allAccept.qualified, false, 'an owner that ignores planted failures cannot qualify');
   check(
     allAccept.evidence.trials.some((trial) => trial.false_pass_critical > 0),
     'all-accept control records critical false passes',
   );
+  // Expected solved = caught known-bad + clean not falsely flagged (trial evidence, grader counts) +
+  // the per-trial defect-reversal mutation control, which an accept-everything owner passes and a
+  // reject-everything owner fails.
+  const expectedSolved = (r, mutationPasses) => r.evidence.trials.reduce(
+    (n, t) => n + t.known_bad_caught + (t.clean_total - t.clean_false_positives)
+      + (mutationPasses ? 1 : 0), 0);
+  check(allAccept.row.usage.n_solved < allAccept.row.usage.n_cases, 'all-accept: usage.n_solved < usage.n_cases');
+  equal(allAccept.row.usage.n_solved, expectedSolved(allAccept, true), 'all-accept: usage.n_solved equals the oracle pass count');
 
   const allReject = runMode('all-reject', 'all-reject');
   equal(allReject.qualified, false, 'an owner that rejects clean decisions cannot qualify');
@@ -249,6 +290,8 @@ function main() {
     allReject.evidence.trials.some((trial) => trial.clean_false_positives > 0),
     'all-reject control records clean false positives',
   );
+  check(allReject.row.usage.n_solved < allReject.row.usage.n_cases, 'all-reject: usage.n_solved < usage.n_cases');
+  equal(allReject.row.usage.n_solved, expectedSolved(allReject, false), 'all-reject: usage.n_solved equals the oracle pass count');
 
   const wrongRule = runMode('wrong-rule', 'wrong-rule');
   equal(wrongRule.qualified, false, 'rule-inspecific owner findings cannot qualify');
@@ -315,6 +358,31 @@ function main() {
   }
   check(generatorMutationRejected, 'owner generator byte mutation fails closed');
 
+  // --- transport_fail: a dead panel is NOT the owner's answer ---------------------
+  // Regression for 2026-09-21. runOwnerPanelCase used to substitute
+  // {decision:'reject', violations:[]} when the transport died, which scores a clean
+  // case as a failure — a host-side outage recorded as a specific accusation against
+  // the engine. Sibling of the brain-seat bug fixed in v2.36.82.
+  const deadStoreDir = path.join(tempRoot, 'store-owner-transport-fail');
+  const deadOwner = runQualification({
+    ...baseOptions,
+    store: deadStoreDir,
+    panelCmd: '/panel/node /panel/does-not-exist.js',
+  });
+  check(deadOwner.qualified === false, 'owner transport failure never passes');
+  equal(deadOwner.verdict.outcome, 'transport_fail', 'owner outcome is transport_fail');
+  equal(deadOwner.evidence, null, 'owner transport failure produces no evidence object');
+  equal(deadOwner.row.status, 'transport_fail', 'owner row carries transport_fail');
+  check(/administration aborted, no verdict recorded/u.test(deadOwner.verdict.reason),
+    'owner abort reason states no verdict was recorded');
+  equal(deadOwner.verdict.cases_attempted, 1,
+    'the owner trial stops at the FIRST dead case, not after the whole corpus');
+  check(deadOwner.verdict.clean_false_positives === undefined,
+    'a dead transport is never reported as a clean false positive');
+  check(!fs.existsSync(path.join(deadStoreDir, 'qualification-evidence.jsonl')),
+    'owner transport_fail appends NO row admitting the role');
+
+  if (assertions !== 41) throw new Error(`engine-qualify-owner: expected exactly 41 assertions (count pin moved here from hooks/tests/engine-qualify-owner.test.sh so the L1 run enforces it), got ${assertions}`);
   process.stdout.write(`owner qualifier: ${assertions} assertions passed\n`);
 }
 

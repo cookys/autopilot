@@ -22,11 +22,16 @@ CLAUDE_DIR="$HOME/.claude"
 INSTALLED_JSON="$CLAUDE_DIR/plugins/installed_plugins.json"
 CACHE_BASE="$CLAUDE_DIR/plugins/cache/$MARKETPLACE_NAME/$PLUGIN_NAME"
 DEV_LINK="$CACHE_BASE/dev"
+KNOWN_MARKETPLACES_JSON="$CLAUDE_DIR/plugins/known_marketplaces.json"
+# Overridable so tests never run the real claude CLI.
+CLAUDE_BIN="${DEV_SETUP_CLAUDE_BIN:-claude}"
 
 MODE="setup"
 HARNESS=""
 ALL=0
 INSTALL=0
+UNINSTALL=0
+FORCE=0
 CHECK=0
 FAILURES=0
 WARNINGS=0
@@ -43,7 +48,8 @@ cleanup_temp_files() {
     rm -f "${TEMP_FILES[@]}"
   fi
 }
-trap cleanup_temp_files EXIT
+# ${tmp:-} covers the hooks.json mktemp in codex_hooks_commit; cleared after mv so EXIT cannot delete the destination.
+trap 'cleanup_temp_files; rm -f "${tmp:-}"' EXIT
 
 usage() {
   cat <<'EOF'
@@ -59,7 +65,12 @@ Usage:
       Set up Claude Code dev mode.
 
   scripts/dev-setup.sh --harness codex --install
-      Sync and install the local Codex plugin package.
+      Sync and install the local Codex plugin package, and merge a user-level
+      hooks.json entry that points at this checkout.
+
+  scripts/dev-setup.sh --harness codex --uninstall
+      Remove the dev-install hooks.json entries and the derived marketplace
+      directory. Does not run codex plugin remove.
 
   scripts/dev-setup.sh --harness opencode --install
       Ensure repo symlinks and install optional OpenCode TypeScript deps.
@@ -74,8 +85,14 @@ Usage:
       Run all setup paths. This can mutate user-level harness state.
 
 Options:
+  --enable-fleet-stop
+      Turn on the opt-in fleet Stop hook (config hooks.fleet-stop) when `fleet` is on PATH, then exit.
+      Claude setup does this too; --check prints `fleet_stop_hook: on|off|fleet_missing` and fails when off on a fleet host.
+
   --check       Read-only status checks.
   --install     Permit mutating setup for non-Claude harnesses.
+  --uninstall   Remove the Codex dev-install hooks entry (only with --harness codex).
+  --force       Update the Codex plugin even while Codex sessions are running (they must restart).
   --harness H   Select claude, codex, opencode, agy, or grok.
   --all         Select all harnesses.
   -h, --help    Show this help.
@@ -193,6 +210,56 @@ print(backup)
 PY
 }
 
+# Describe how Claude Code knows the autopilot marketplace. Prints one line:
+#   directory <path> | <other-source-type> | missing
+# Dev mode needs a DIRECTORY marketplace at this repo: the full plugin loader
+# (/reload-plugins, /login, some startups) ignores installed_plugins.json
+# installPath for a string-source plugin and, unless the marketplace is
+# directory/file sourced, copies the marketplace clone into
+# cache/<mkt>/<plugin>/<version>/ and loads THAT (2026-10-06: a months-old
+# 2.36.36 copy silently shadowed the dev symlink).
+marketplace_source_desc() {
+  node "$REPO_DIR/scripts/lib/load-source.js" marketplace-desc --claude-dir "$CLAUDE_DIR" --name "$MARKETPLACE_NAME"
+}
+
+marketplace_is_dev_directory() {
+  local desc kind path
+  desc="$(marketplace_source_desc)"
+  kind="${desc%% *}"
+  path="${desc#* }"
+  [[ "$kind" = "directory" && -n "$path" && "$(readlink -f "$path" 2>/dev/null || true)" = "$(readlink -f "$REPO_DIR")" ]]
+}
+
+marketplace_fix_hint() {
+  printf 'claude plugin marketplace add %s' "$REPO_DIR"
+}
+
+# Single doctor message shared by --check and dev-update.sh's equivalent.
+marketplace_warn_text() {
+  local desc
+  desc="$(marketplace_source_desc)"
+  printf 'autopilot marketplace source is "%s", not a directory marketplace at %s — /reload-plugins can copy it into a versioned cache dir and load a stale plugin; fix: %s' \
+    "$desc" "$REPO_DIR" "$(marketplace_fix_hint)"
+}
+
+# WARN (never delete) about semver-named dirs under CACHE_BASE: the full loader
+# creates them and they can shadow the dev symlink. .in_use/ holds one file per
+# live session pid.
+check_stale_version_dirs() {
+  local d name pids live
+  [[ -d "$CACHE_BASE" ]] || return 0
+  # scripts/lib/load-source.js owns the detection (shared with the status watcher's load_source fact)
+  while IFS=$'\t' read -r name pids live; do
+    [[ -n "$name" ]] || continue
+    d="$CACHE_BASE/$name/"
+    if [[ -n "$pids" ]]; then
+      status WARN "claude" "versioned plugin cache dir $d can shadow the dev symlink; .in_use lists pid(s): ${pids} (alive: ${live:-none}). Safe to remove once no listed pid is alive: rm -rf $d"
+    else
+      status WARN "claude" "versioned plugin cache dir $d can shadow the dev symlink (no .in_use pids listed). Safe to remove: rm -rf $d"
+    fi
+  done < <(node "$REPO_DIR/scripts/lib/load-source.js" stale-dirs --cache-base "$CACHE_BASE")
+}
+
 check_agents_symlink() {
   local harness="$1"
   local link="$REPO_DIR/.agents/skills"
@@ -243,21 +310,103 @@ check_claude() {
     status WARN "claude" "registry installPath does not point at dev symlink"
   fi
 
-  # Third layer (2026-07-17 lesson): Claude Code resolves the plugin VERSION from
-  # the marketplace clone's catalog at session start. A stale clone silently fed
-  # a 5-week-old 2.17.2 skill set to a session even though the dev symlink and
-  # registry were both correct — dogfood broke with zero errors. The symlink and
-  # registry checks above cannot see this layer.
-  local mkt_manifest="$CLAUDE_DIR/plugins/marketplaces/$MARKETPLACE_NAME/.claude-plugin/marketplace.json"
-  if [[ -f "$mkt_manifest" ]]; then
-    local repo_ver mkt_ver
-    repo_ver="$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "$REPO_DIR/.claude-plugin/plugin.json" | head -1 | grep -o '"[^"]*"$' | tr -d '"')"
-    mkt_ver="$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "$mkt_manifest" | head -1 | grep -o '"[^"]*"$' | tr -d '"')"
-    if [[ -n "$mkt_ver" && "$mkt_ver" == "$repo_ver" ]]; then
-      status OK "claude" "marketplace clone version matches repo ($mkt_ver)"
-    else
-      status WARN "claude" "marketplace clone is STALE (${mkt_ver:-unreadable} vs repo ${repo_ver:-unreadable}) — session start can resolve the old version; run scripts/dev-update.sh"
-    fi
+  # Third layer: the marketplace source type. Superseded the 2026-07-17
+  # "stale marketplace clone" check — with a directory marketplace there is no
+  # clone to go stale, and the full loader reads this repo in place.
+  if marketplace_is_dev_directory; then
+    status OK "claude" "autopilot marketplace is directory-sourced at $REPO_DIR"
+  else
+    status WARN "claude" "$(marketplace_warn_text)"
+  fi
+
+  check_stale_version_dirs
+  check_autocompact_window
+}
+
+# The auto-compact window Claude Code will use (scripts/lib/autocompact-window.js). With none set, a
+# 1M-context session compacts only near 1M; resets between 150k and 300k cut cost about 20% in
+# evidence/2026-10-12-context-reset-cost/README.md. Project settings are read from $PWD.
+check_autocompact_window() {
+  if ! have_cmd node; then
+    status WARN "claude" "node not found; auto-compact window not checked"
+    return 0
+  fi
+  local line level message
+  line="$(node -e '
+    const r = require(process.argv[1]).resolve({ projectDir: process.argv[2] });
+    const models = Object.entries(r.per_model || {}).map(([m, w]) => `${m}=${w}`).join(", ");
+    if (!r.enabled) console.log(`OK\tauto-compact is off (${r.disabled_by}); context-budget T2 is the only reset prompt`);
+    else if (r.configured !== null) console.log(`OK\tauto-compact window ${r.configured} (${r.source}: ${r.origin})`);
+    else if (models) console.log(`OK\tauto-compact window set per model only: ${models}; other models compact near their full window`);
+    else console.log("WARN\tno autoCompactWindow set: a 1M-context session compacts only near 1M; set \"autoCompactWindow\": 250000 in ~/.claude/settings.json or run /autocompact");
+  ' "$REPO_DIR/scripts/lib/autocompact-window.js" "$PWD" 2>/dev/null)" || line=""
+  if [[ -z "$line" ]]; then
+    status WARN "claude" "auto-compact window could not be read"
+    return 0
+  fi
+  level="${line%%$'\t'*}"
+  message="${line#*$'\t'}"
+  status "$level" "claude" "$message"
+}
+
+# Audit of ~/.autopilot/config.json (scripts/lib/config-audit.js): unknown or mistyped keys, bad values,
+# contradictory context_budget settings, defaults that changed since your config_schema_version. Advice only.
+check_config_file() {
+  if ! have_cmd node; then
+    status WARN "config" "node not found; ~/.autopilot/config.json not checked"
+    return 0
+  fi
+  local out rc=0
+  out="$(node "$REPO_DIR/scripts/lib/config-audit.js" --project-dir "$PWD" 2>/dev/null)" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    status OK "config" "$out"
+    return 0
+  fi
+  if [[ $rc -ne 1 || -z "$out" ]]; then
+    status WARN "config" "config audit could not run"
+    return 0
+  fi
+  local line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && status WARN "config" "$line"
+  done <<< "$out"
+  status OK "config" "reference for every setting: docs/guide/settings-reference.md"
+}
+
+# Retired runners left in the host topology file (scripts/topology-prune.js; registry
+# scripts/lib/retired-runners.json). --check reports, the normal run prunes (backup first).
+check_topology_retired() {
+  if ! have_cmd node; then
+    status WARN "topology" "node not found; topology retired runners not checked"
+    return 0
+  fi
+  local out rc=0
+  out="$(node "$REPO_DIR/scripts/topology-prune.js" --check 2>&1)" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    status OK "topology" "$out"
+  else
+    status WARN "topology" "$out; fix: node $REPO_DIR/scripts/topology-prune.js --fix (or rerun dev-setup.sh without --check)"
+  fi
+}
+
+prune_topology_retired() {
+  have_cmd node || return 0
+  node "$REPO_DIR/scripts/topology-prune.js" --fix || echo "WARN: topology-prune --fix failed; run it by hand: node $REPO_DIR/scripts/topology-prune.js --fix" >&2
+}
+
+# Idempotent: skip when already directory-sourced at this repo.
+register_dev_marketplace() {
+  if marketplace_is_dev_directory; then
+    echo "Marketplace already directory-sourced at $REPO_DIR"
+    return 0
+  fi
+  if ! have_cmd "$CLAUDE_BIN"; then
+    echo "WARN: '$CLAUDE_BIN' CLI not found on PATH; register the dev marketplace yourself: $(marketplace_fix_hint)" >&2
+    return 0
+  fi
+  echo "Registering $REPO_DIR as a directory marketplace…"
+  if ! "$CLAUDE_BIN" plugin marketplace add "$REPO_DIR"; then
+    echo "WARN: marketplace registration failed; run manually: $(marketplace_fix_hint)" >&2
   fi
 }
 
@@ -272,7 +421,7 @@ setup_claude() {
   if ! plugin_entry_exists 2>/dev/null; then
     echo "Error: $PLUGIN_KEY not found in installed_plugins.json." >&2
     echo "" >&2
-    echo "First install the plugin via the normal flow:" >&2
+    echo "First install the plugin via the normal (end-user) flow:" >&2
     echo "  /plugin marketplace add cookys/autopilot" >&2
     echo "  /plugin install autopilot@autopilot" >&2
     echo "" >&2
@@ -281,6 +430,8 @@ setup_claude() {
   fi
 
   "$REPO_DIR/scripts/setup-symlinks.sh"
+
+  register_dev_marketplace
 
   if [[ -L "$DEV_LINK" && "$(readlink -f "$DEV_LINK")" == "$(readlink -f "$REPO_DIR")" ]]; then
     if registry_points_to_dev_link 2>/dev/null; then
@@ -302,11 +453,12 @@ setup_claude() {
   echo "Restart Claude Code or run /reload-plugins to activate."
   echo ""
   echo "For future updates: cd $REPO_DIR && git pull --ff-only   (then /reload-plugins in Claude Code)"
-  echo "  (or run ./scripts/dev-update.sh -- pulls + prints the reload reminder)"
+  echo "  (or run ./scripts/dev-update.sh -- pulls + prints the reload reminder; the marketplace is a directory source, so no clone to refresh)"
   echo "  Optional: enable the version-drift-check hook to be nudged when behind."
   echo ""
-  echo "To revert to release version:"
-  echo "  /plugin update autopilot@autopilot"
+  echo "To revert to the release version (end-user install):"
+  echo "  /plugin marketplace remove autopilot && /plugin marketplace add cookys/autopilot"
+  echo "  /plugin install autopilot@autopilot"
 }
 
 check_codex_cli_state() {
@@ -326,14 +478,14 @@ check_codex_cli_state() {
   fi
 
   marketplace_out="$(codex plugin marketplace list 2>/dev/null || true)"
-  if printf '%s\n' "$marketplace_out" | grep -q '^autopilot-local[[:space:]]'; then
+  if grep -q '^autopilot-local[[:space:]]' < <(printf '%s\n' "$marketplace_out"); then
     status OK "codex" "autopilot-local marketplace is configured"
   else
     status WARN "codex" "autopilot-local marketplace is not configured"
   fi
 
   list_out="$(codex plugin list 2>/dev/null || true)"
-  if printf '%s\n' "$list_out" | grep -q 'autopilot@autopilot-local'; then
+  if grep -q 'autopilot@autopilot-local' < <(printf '%s\n' "$list_out"); then
     status OK "codex" "autopilot@autopilot-local is installed"
   else
     status WARN "codex" "autopilot@autopilot-local is not installed"
@@ -357,16 +509,316 @@ check_codex() {
   check_codex_cli_state
 }
 
+# Live Codex sessions pin PLUGIN_ROOT to the versioned cache directory
+# (~/.codex/plugins/cache/autopilot-local/autopilot/<version>/) at session start. Both
+# `codex plugin remove` (documented: "remove its local cache") AND `codex plugin add` on an
+# already-installed plugin (verified codex-cli 0.153.4, 2026-09-07: the previous version
+# directory is deleted, only the new one remains) replace that directory, so every running
+# session then reports `PostCompact … MODULE_NOT_FOUND …/<old-version>/hooks/post-compact.js`
+# at its next compaction until it is restarted. Refuse to update under live sessions unless
+# the operator says so. Override the process probe in tests via DEV_SETUP_CODEX_PIDS.
+codex_live_session_pids() {
+  if [[ -n "${DEV_SETUP_CODEX_PIDS+x}" ]]; then
+    printf '%s\n' "$DEV_SETUP_CODEX_PIDS"
+    return 0
+  fi
+  pgrep -x codex 2>/dev/null | tr '\n' ' '
+}
+
+codex_config_dir() {
+  if [[ -n "${CODEX_HOME:-}" ]]; then
+    printf '%s\n' "$CODEX_HOME"
+  else
+    printf '%s\n' "$HOME/.codex"
+  fi
+}
+
+# Merge or strip the dev hook entries in $CODEX_HOME/hooks.json. Built-in Node only.
+# Exit 2 when the existing file is not a JSON object (caller must not have written it).
+codex_hooks_apply() {
+  local mode="$1"
+  local dest="$2"
+  local src="$REPO_DIR/platforms/codex/hooks/hooks.json"
+  local stable="$REPO_DIR/platforms/codex/plugin/hooks"
+  node - "$mode" "$dest" "$src" "$stable" <<'EOF'
+const fs = require('fs');
+const [mode, dest, src, stable] = process.argv.slice(2);
+const prefix = 'node "' + stable.replace(/\/+$/, '') + '/';
+const pluginToken = '${PLUGIN_ROOT}/hooks/';
+
+function rewriteCommand(command) {
+  if (typeof command !== 'string' || !command.includes(pluginToken)) {
+    throw new Error('hooks manifest command is missing ${PLUGIN_ROOT}/hooks/: ' + command);
+  }
+  const next = command.split(pluginToken).join(stable.replace(/\/+$/, '') + '/');
+  if (next.includes('||')) throw new Error('hook command must not contain a shell fallback');
+  return next;
+}
+
+function loadAdditions() {
+  const doc = JSON.parse(fs.readFileSync(src, 'utf8'));
+  const hooks = doc && doc.hooks;
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) {
+    throw new Error('source hooks manifest has no hooks object');
+  }
+  const out = { hooks: {} };
+  for (const [event, groups] of Object.entries(hooks)) {
+    out.hooks[event] = groups.map((group) => {
+      const copy = JSON.parse(JSON.stringify(group));
+      for (const hook of copy.hooks || []) {
+        if (hook && typeof hook.command === 'string') hook.command = rewriteCommand(hook.command);
+      }
+      return copy;
+    });
+  }
+  return out;
+}
+
+function isOurs(command) {
+  return typeof command === 'string' && command.startsWith(prefix);
+}
+
+function readExisting() {
+  if (!fs.existsSync(dest)) return { missing: true };
+  const raw = fs.readFileSync(dest, 'utf8');
+  let doc;
+  try { doc = JSON.parse(raw); } catch (err) {
+    console.error('Error: ' + dest + ' is not valid JSON; left untouched');
+    process.exit(2);
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    console.error('Error: ' + dest + ' is not a JSON object; left untouched');
+    process.exit(2);
+  }
+  return { missing: false, raw, doc };
+}
+
+function eventHas(groups, command) {
+  return (groups || []).some((group) => (group.hooks || []).some((hook) => hook && hook.command === command));
+}
+
+function installDoc(existing, additions) {
+  const doc = existing.missing ? { hooks: {} } : JSON.parse(JSON.stringify(existing.doc));
+  if (!doc.hooks || typeof doc.hooks !== 'object' || Array.isArray(doc.hooks)) doc.hooks = {};
+  for (const [event, groups] of Object.entries(additions.hooks)) {
+    if (!Array.isArray(doc.hooks[event])) doc.hooks[event] = [];
+    for (const group of groups) {
+      const cmds = (group.hooks || []).map((hook) => hook && hook.command).filter(Boolean);
+      if (cmds.length > 0 && cmds.every((command) => eventHas(doc.hooks[event], command))) continue;
+      doc.hooks[event].push(JSON.parse(JSON.stringify(group)));
+    }
+  }
+  return doc;
+}
+
+function stripDoc(doc) {
+  const clone = JSON.parse(JSON.stringify(doc));
+  let removed = 0;
+  const hooks = clone.hooks;
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return { doc: clone, removed };
+  for (const event of Object.keys(hooks)) {
+    if (!Array.isArray(hooks[event])) continue;
+    const kept = [];
+    let eventRemoved = 0;
+    for (const group of hooks[event]) {
+      if (!group || typeof group !== 'object' || !Array.isArray(group.hooks)) {
+        kept.push(group);
+        continue;
+      }
+      let groupRemoved = 0;
+      const hooksLeft = group.hooks.filter((hook) => {
+        if (hook && isOurs(hook.command)) {
+          groupRemoved += 1;
+          return false;
+        }
+        return true;
+      });
+      eventRemoved += groupRemoved;
+      if (groupRemoved === 0) {
+        kept.push(group);
+        continue;
+      }
+      if (hooksLeft.length === 0) continue;
+      kept.push(Object.assign({}, group, { hooks: hooksLeft }));
+    }
+    removed += eventRemoved;
+    if (eventRemoved === 0) continue;
+    if (kept.length === 0) delete hooks[event];
+    else hooks[event] = kept;
+  }
+  if (removed > 0 && Object.keys(hooks).length === 0) delete clone.hooks;
+  return { doc: clone, removed };
+}
+
+function canonical(doc) {
+  return JSON.stringify(doc, null, 2) + '\n';
+}
+
+const existing = readExisting();
+if (mode === 'install') {
+  const next = canonical(installDoc(existing, loadAdditions()));
+  if (!existing.missing && existing.raw === next) {
+    process.stdout.write('unchanged\n');
+    process.exit(0);
+  }
+  process.stdout.write(next);
+  process.exit(0);
+}
+if (mode === 'uninstall') {
+  if (existing.missing) {
+    process.stdout.write('absent\n');
+    process.exit(0);
+  }
+  const stripped = stripDoc(existing.doc);
+  if (stripped.removed === 0) {
+    process.stdout.write('unchanged\n');
+    process.exit(0);
+  }
+  if (Object.keys(stripped.doc).length === 0) {
+    process.stdout.write('delete\n');
+    process.exit(0);
+  }
+  const next = canonical(stripped.doc);
+  if (next === existing.raw) {
+    process.stdout.write('unchanged\n');
+    process.exit(0);
+  }
+  process.stdout.write(next);
+  process.exit(0);
+}
+throw new Error('unknown hooks mode');
+EOF
+}
+
+codex_hooks_commit() {
+  local mode="$1"
+  local dir
+  dir="$(codex_config_dir)"
+  local dest="$dir/hooks.json"
+  local out status
+  # The trailing x keeps the JSON document's final newline; command substitution would drop it.
+  set +e
+  out="$(codex_hooks_apply "$mode" "$dest"; status=$?; printf x; exit "$status")"
+  status=$?
+  set -e
+  if [[ "$status" -eq 2 ]]; then
+    return 1
+  fi
+  if [[ "$status" -ne 0 ]]; then
+    die "failed to merge Codex hooks.json"
+  fi
+  out="${out%x}"
+  if [[ "$out" == "unchanged" || "$out" == unchanged$'\n' || "$out" == "absent" || "$out" == absent$'\n' ]]; then
+    printf 'codex hooks: %s %s\n' "${out%%$'\n'}" "$dest"
+    return 0
+  fi
+  if [[ -f "$dest" ]]; then
+    local bak="$dir/hooks.json.bak-$(date +%Y%m%dT%H%M%S%N)"
+    cp -p "$dest" "$bak"
+    printf 'codex hooks: backed up %s\n' "$bak"
+  fi
+  if [[ "$out" == "delete" || "$out" == delete$'\n' ]]; then
+    rm -f "$dest"
+    printf 'codex hooks: deleted empty %s\n' "$dest"
+    return 0
+  fi
+  mkdir -p "$dir"
+  local tmp=""
+  tmp="$(mktemp "$dir/hooks.json.tmp.XXXXXX")"
+  printf '%s' "$out" > "$tmp"
+  mv -f "$tmp" "$dest"
+  tmp=""
+  printf 'codex hooks: wrote %s\n' "$dest"
+}
+
+# Copy platforms/codex marketplace + plugin, with an empty hooks manifest so the
+# dev install does not register the same commands as the user-level hooks.json.
+refresh_codex_dev_marketplace() {
+  local dest="$1"
+  rm -rf "$dest"
+  mkdir -p "$dest/.agents/plugins"
+  cp -p "$REPO_DIR/platforms/codex/.agents/plugins/marketplace.json" "$dest/.agents/plugins/marketplace.json"
+  cp -a "$REPO_DIR/platforms/codex/plugin" "$dest/plugin"
+  printf '%s\n' '{"hooks":{}}' > "$dest/plugin/hooks/hooks.json"
+}
+
+# User-level hooks.json points at this checkout so PostCompact survives plugin-cache replacement (plugin add/remove deletes PLUGIN_ROOT).
 setup_codex() {
   have_cmd codex || die "codex CLI not found on PATH"
+  local live
+  live="$(codex_live_session_pids | tr -s ' ' | sed 's/^ //; s/ $//')"
+  if [[ -n "$live" && "${FORCE:-0}" -ne 1 ]]; then
+    die "Codex session(s) running (pid: $live). Updating the plugin replaces the versioned cache directory their PLUGIN_ROOT points at, so they would fail PostCompact with MODULE_NOT_FOUND until restarted. Close them (or start new conversations afterwards) and re-run, or pass --force to update anyway."
+  fi
   "$REPO_DIR/scripts/setup-symlinks.sh"
   "$REPO_DIR/scripts/sync-codex-plugin-skills.sh"
 
-  if ! codex plugin marketplace list 2>/dev/null | grep -q '^autopilot-local[[:space:]]'; then
-    codex plugin marketplace add "$REPO_DIR/platforms/codex"
+  # Refuse before any plugin mutation when the user hooks file cannot be merged.
+  codex_hooks_commit install
+
+  local market
+  market="$(codex_config_dir)/autopilot-dev-marketplace"
+  refresh_codex_dev_marketplace "$market"
+  printf 'codex dev marketplace: refreshed %s\n' "$market"
+
+  local listed configured configured_real market_real
+  listed="$(codex plugin marketplace list 2>/dev/null || true)"
+  market_real="$(readlink -f "$market")"
+  if grep -q '^autopilot-local[[:space:]]' <<<"$listed"; then
+    configured="$(awk '/^autopilot-local[[:space:]]/ { print $NF; exit }' <<<"$listed")"
+    configured_real="$(readlink -f "$configured" 2>/dev/null || printf '%s' "$configured")"
+    if [[ "$configured_real" != "$market_real" ]]; then
+      # `codex plugin marketplace remove <name>` exists (verified on codex-cli
+      # 0.163.0; it only drops the registration, unlike `plugin remove`, which
+      # deletes the versioned cache). Use it when autopilot-local points
+      # somewhere other than the derived dev marketplace, then re-add. The grep
+      # guard above still skips add when the configured path is already this
+      # directory. User-level and plugin-level hooks are not de-duplicated by
+      # name here; the derived marketplace ships an empty hooks manifest so the
+      # question never arises.
+      codex plugin marketplace remove autopilot-local || true
+      codex plugin marketplace add "$market"
+    fi
+  else
+    codex plugin marketplace add "$market"
   fi
-  codex plugin remove autopilot@autopilot-local >/dev/null 2>&1 || true
+  # `plugin add` upgrades an installed plugin in place (official plugin-creator reference:
+  # cachebuster + add, no remove). A preceding `remove` only added a second cache deletion.
   codex plugin add autopilot@autopilot-local
+  if [[ -n "$live" ]]; then
+    printf 'note: Codex session(s) %s still reference the previous plugin cache; start a new conversation in each.\n' "$live" >&2
+  fi
+}
+
+uninstall_codex() {
+  local dir market hooks_status=0
+  dir="$(codex_config_dir)"
+  market="$dir/autopilot-dev-marketplace"
+  codex_hooks_commit uninstall || hooks_status=$?
+  # Drop the registration while the directory still exists, but only when it is
+  # ours: a dangling autopilot-local makes every later `marketplace list` fail.
+  if have_cmd codex; then
+    local listed configured
+    listed="$(codex plugin marketplace list 2>/dev/null || true)"
+    if grep -q '^autopilot-local[[:space:]]' <<<"$listed"; then
+      configured="$(awk '/^autopilot-local[[:space:]]/ { print $NF; exit }' <<<"$listed")"
+      if [[ "$(readlink -f "$configured" 2>/dev/null || printf '%s' "$configured")" == "$(readlink -m "$market")" ]]; then
+        codex plugin marketplace remove autopilot-local || true
+      fi
+    fi
+  fi
+  if [[ -e "$market" ]]; then
+    rm -rf "$market"
+    printf 'codex dev marketplace: removed %s\n' "$market"
+  else
+    printf 'codex dev marketplace: absent %s\n' "$market"
+  fi
+  # Do not run `codex plugin remove`: that deletes the versioned cache a live
+  # session's PLUGIN_ROOT still points at.
+  printf 'hint: codex plugin remove deletes the versioned plugin cache; run it for autopilot@autopilot-local only when no Codex session is running.\n'
+  if [[ "$hooks_status" -ne 0 ]]; then
+    exit "$hooks_status"
+  fi
 }
 
 check_opencode() {
@@ -424,7 +876,7 @@ check_agy() {
     return 0
   fi
 
-  if agy plugin list 2>/dev/null | grep -qi 'autopilot'; then
+  if grep -qi 'autopilot' < <(agy plugin list 2>/dev/null); then
     status OK "agy" "autopilot appears in agy plugin list"
   else
     status WARN "agy" "autopilot not found in agy plugin list"
@@ -466,7 +918,7 @@ check_grok() {
     return 0
   fi
 
-  if grok plugin list 2>/dev/null | grep -qi 'autopilot'; then
+  if grep -qi 'autopilot' < <(grok plugin list 2>/dev/null); then
     status OK "grok" "autopilot appears in grok plugin list"
   else
     status WARN "grok" "autopilot not found in grok plugin list"
@@ -495,7 +947,81 @@ setup_grok() {
   echo "  grok inspect   # expect 28 skills under plugin: autopilot"
   echo ""
   echo "Note: Grok host ≠ Grok runner. Hooks runtime parity with Claude is partial;"
-  echo "see docs/installation.md § Grok Build and src/harness/capabilities/grok.json."
+  echo "see docs/guide/installation.md § Grok Build and src/harness/capabilities/grok.json."
+}
+
+# Report-only. Never install. status() counts only WARN and FAIL, so INFO does not
+# raise WARNINGS. Exit 0: every line OK. Exit 3 (no drift, at least one target not
+# installed): INFO, except a line that begins with "hint:" which stays WARN.
+# Any other non-zero exit: WARN.
+report_token_discipline() {
+  if ! have_cmd node; then
+    status WARN "tokens" "node not found; token-discipline blocks not checked"
+    return 0
+  fi
+  local out td_status=0 line level
+  out="$(node "$REPO_DIR/scripts/install-token-discipline.js" --check 2>&1)" || td_status=$?
+  token_level() {
+    if [[ "$td_status" -eq 0 ]]; then
+      printf 'OK'
+    elif [[ "$td_status" -eq 3 ]]; then
+      if [[ "$1" == hint:* ]]; then printf 'WARN'; else printf 'INFO'; fi
+    else
+      printf 'WARN'
+    fi
+  }
+  if [[ -z "$out" ]]; then
+    status "$(token_level "")" "tokens" "token-discipline --check exit $td_status"
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    status "$(token_level "$line")" "tokens" "$line"
+  done <<< "$out"
+}
+
+# fleet_stop_hook: on|off|fleet_missing. The opt-in Stop hook (hooks/fleet-stop.js) is read the way hooks/_shared/opt-in.js
+# reads it ({"hooks":{"fleet-stop":true}} in the config file, or AUTOPILOT_HOOK_FLEET_STOP). Fleet hosts need it on.
+fleet_stop_state() {
+  if ! have_cmd fleet; then echo fleet_missing; return 0; fi
+  if have_cmd node && node -e 'process.exit(require(process.argv[1]).isEnabled("fleet-stop") ? 0 : 1)' "$REPO_DIR/hooks/_shared/opt-in.js" 2>/dev/null; then
+    echo on
+  else
+    echo off
+  fi
+}
+
+check_fleet_stop_hook() {
+  local state
+  state="$(fleet_stop_state)"
+  case "$state" in
+    on) status OK "fleet" "fleet_stop_hook: on" ;;
+    fleet_missing) status OK "fleet" "fleet_stop_hook: fleet_missing" ;;
+    *) status FAIL "fleet" "fleet_stop_hook: off (fleet host: run scripts/dev-setup.sh --enable-fleet-stop)" ;;
+  esac
+}
+
+# Turns the knob on, only when `fleet` is on PATH. Keeps every other key in the config file; never touches a file it cannot parse.
+enable_fleet_stop_hook() {
+  if ! have_cmd fleet; then echo "fleet_stop_hook: fleet_missing"; return 0; fi
+  have_cmd node || { echo "WARN: node not found; fleet_stop_hook not enabled" >&2; return 0; }
+  local cfg="${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}"
+  if ! node -e '
+    const fs = require("fs"), path = require("path");
+    const f = process.argv[1];
+    let c = {};
+    if (fs.existsSync(f)) c = JSON.parse(fs.readFileSync(f, "utf8"));
+    if (!c || typeof c !== "object" || Array.isArray(c)) process.exit(3);
+    if (!c.hooks || typeof c.hooks !== "object") c.hooks = {};
+    c.hooks["fleet-stop"] = true;
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f + ".tmp", JSON.stringify(c, null, 2) + "\n");
+    fs.renameSync(f + ".tmp", f);
+  ' "$cfg" 2>/dev/null; then
+    echo "WARN: $cfg could not be read as a JSON object; fleet_stop_hook not enabled" >&2
+    return 0
+  fi
+  echo "fleet_stop_hook: $(fleet_stop_state)"
 }
 
 run_check_for() {
@@ -538,6 +1064,14 @@ parse_args() {
         INSTALL=1
         shift
         ;;
+      --uninstall)
+        UNINSTALL=1
+        shift
+        ;;
+      --force)
+        FORCE=1
+        shift
+        ;;
       --all)
         ALL=1
         shift
@@ -547,6 +1081,10 @@ parse_args() {
         HARNESS="$2"
         case "$HARNESS" in claude|codex|opencode|agy|grok) ;; *) die "--harness must be claude|codex|opencode|agy|grok" ;; esac
         shift 2
+        ;;
+      --enable-fleet-stop)
+        enable_fleet_stop_hook
+        exit 0
         ;;
       -h|--help)
         usage
@@ -566,11 +1104,24 @@ parse_args() {
     die "--check and --install are mutually exclusive"
   fi
 
+  if [[ "$UNINSTALL" = "1" && "$INSTALL" = "1" ]]; then
+    die "--uninstall and --install are mutually exclusive"
+  fi
+
+  if [[ "$UNINSTALL" = "1" && "$CHECK" = "1" ]]; then
+    die "--uninstall and --check are mutually exclusive"
+  fi
+
   if [[ "$INSTALL" = "1" && -z "$HARNESS" && "$ALL" = "0" ]]; then
     die "--install requires --harness <name> or --all"
   fi
 
-  if [[ "$INSTALL" = "1" ]]; then
+  if [[ "$UNINSTALL" = "1" ]]; then
+    if [[ "$ALL" = "1" || "$HARNESS" != "codex" ]]; then
+      die "--uninstall is valid only with --harness codex"
+    fi
+    MODE="uninstall"
+  elif [[ "$INSTALL" = "1" ]]; then
     MODE="setup"
   elif [[ "$CHECK" = "1" ]]; then
     MODE="check"
@@ -594,6 +1145,11 @@ parse_args() {
 main() {
   parse_args "$@"
 
+  if [[ "$MODE" = "uninstall" ]]; then
+    uninstall_codex
+    exit 0
+  fi
+
   if [[ "$MODE" = "check" ]]; then
     if [[ "$ALL" = "1" ]]; then
       for harness in claude codex opencode agy grok; do
@@ -602,6 +1158,10 @@ main() {
     else
       run_check_for "$HARNESS"
     fi
+    check_config_file
+    check_topology_retired
+    check_fleet_stop_hook
+    report_token_discipline
 
     echo ""
     echo "Summary: $FAILURES failure(s), $WARNINGS warning(s)"
@@ -611,12 +1171,17 @@ main() {
     exit 0
   fi
 
+  prune_topology_retired
+
   if [[ "$ALL" = "1" ]]; then
     for harness in claude codex opencode agy grok; do
       run_setup_for "$harness"
     done
   else
     run_setup_for "$HARNESS"
+  fi
+  if [[ "$ALL" = "1" || "$HARNESS" = "claude" ]]; then
+    enable_fleet_stop_hook
   fi
 }
 

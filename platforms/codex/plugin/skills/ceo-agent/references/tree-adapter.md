@@ -1,3 +1,5 @@
+> **Dormant.** Do not run this adapter or `scripts/tree.js` / qc-panel. See docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md. The body below is unchanged historical procedure.
+
 # Tree Adapter — CEO Agent
 
 Full procedure for the task-tree engine adapter. The SKILL.md section "Tree
@@ -6,7 +8,7 @@ carries all operational detail.
 
 > **Sources**: `references/tree-contracts.md` (event schemas, invariants),
 > `references/model-routing.md` §"Tree roles" (Amendment 11 routing),
-> `docs/plans/2026-06-12-task-tree-engine.md` §P6 + Amendments 6, 8, 9.
+> `project/plans/_archive/2026/06/2026-06-12-task-tree-engine.md` §P6 + Amendments 6, 8, 9.
 
 ---
 
@@ -221,7 +223,7 @@ When `docs/projects/<proj>/tree/` does not exist:
 - Zero impact on users not opting in.
 
 The tree is opt-in until graduation criteria are met (see `scripts/calibration.sh`
-and `docs/BACKLOG.md` "graduation Board review" entry).
+and `project/backlog/BACKLOG.md` "graduation Board review" entry).
 
 ---
 
@@ -233,8 +235,8 @@ To opt a project into the tree:
 scripts/tree.js init <proj>
 ```
 
-**Default for CEO L-size tasks** (Board directive 2026-06-12): the CEO runs
-`tree.js init` as part of L-1 project setup (SKILL.md Execution step 3.c2) so
+**Default for CEO L/XL tasks** (Board directive 2026-06-12): the CEO runs
+`tree.js init` as part of project setup (`plan` node) (SKILL.md Execution step 3.c2) so
 shadow calibration samples and the audit trail accumulate on every L-ship.
 Skip only on explicit Board instruction for that task.
 
@@ -244,7 +246,7 @@ requires a `board_signoff` event emitted after the Board approves graduation
 (see §2).
 
 **Close-out ordering**: `tree.js` validates project names (no `/`), so once
-finish-flow L-5.5 moves the project under `_archive/` the tree is **read-only**.
+finish-flow moves the project under `_archive/` the tree is **read-only**.
 Emit every node's final `verdict` (including the closing node's) BEFORE the
 archive move (2026-06-12 dogfood divergence).
 

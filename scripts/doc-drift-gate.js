@@ -2,10 +2,43 @@
 /**
  * Generic deterministic doc-drift gate (Layer 1 baseline) for autopilot:doc-sync.
  * Ported from scripts/doc-drift-gate.py.
+ *
+ * Nested-worktree rule: any subdirectory that is itself a git worktree/repo root
+ * (carries its own `.git` file or dir) is skipped entirely, for every check below —
+ * they all consume the single `files` list produced by getMdFiles(), so the skip is
+ * enforced at one choke point. Rationale: a nested worktree (e.g. .claude/worktrees/
+ * agent-*, a live background-agent checkout) is a DIFFERENT repository; its docs'
+ * relative links/script-refs resolve against ITS OWN root, not this scan's
+ * AUDIT_ROOT/cwd — scanning it produces false drift. `.claude/worktrees` in
+ * DEFAULT_EXCLUDES is a fast path in front of this; isNestedGitRoot() below is the
+ * general rule and catches any other nested repo/worktree regardless of location.
  */
 
 const fs = require('fs');
 const path = require('path');
+// Paths come from the layout registry (scripts/lib/repo-layout.js), never from literals here.
+const LAYOUT = require('./lib/repo-layout.js');
+// Autopilot-only frozen consult transcripts in DEFAULT_EXCLUDES. This stays the registry
+// path for this plugin (LAYOUT.path at load), not the audited repo: those three files do
+// not exist in a consumer. Script-ref exemptions are resolved per AUDIT_ROOT inside
+// isScriptRefExemptDoc — AUDIT_ROOT is assigned in main(), after this module loads.
+const PLANS_EVIDENCE_DIR = LAYOUT.path('plans_evidence_dir');
+const HOOK_TESTS_DIR = LAYOUT.path('hook_tests_dir');
+const CODEX_PLUGIN_DIR = LAYOUT.path('codex_plugin_dir');
+const EVALS_DIR = LAYOUT.path('evals_dir');
+const SCRIPTS_DIR = LAYOUT.path('scripts_dir');
+const CLAUDE_DIR = LAYOUT.path('claude_dir');
+// Guarded: a vendored copy of this gate without scripts/lib/ degrades to "nothing sealed".
+let sealedDocFiles = () => new Set();
+try {
+  ({ sealedDocFiles } = require('./lib/sealed-docs.js'));
+} catch (e) {
+  // Only an absent lib degrades to "nothing sealed"; any other failure (syntax error, throw at
+  // load) would silently un-seal every file, so say so.
+  if (!e || e.code !== 'MODULE_NOT_FOUND') {
+    process.stderr.write(`doc-drift-gate: WARNING sealed-docs.js failed to load (${e && e.message}); sealed files are NOT skipped\n`);
+  }
+}
 
 const DEFAULT_EXCLUDES = [
   ".git",
@@ -15,7 +48,45 @@ const DEFAULT_EXCLUDES = [
   ".venv",
   ".opencode",
   "_bodies",
-  "platforms/codex/plugin"
+  // hippo store: tracked, tool-written body copies whose relative links dangle from .hippo/bodies/; the store owns them.
+  ".hippo",
+  CODEX_PLUGIN_DIR,
+  // Byte-frozen eval fixtures (digest-pinned byte-copies of live skills; their relative
+  // links intentionally dangle from the pack location — rewriting them would break the
+  // byte-identity the skill-onoff arm-parity tests assert).
+  `${EVALS_DIR}/skill-onoff/packs`,
+  // Role-kit pilot fixtures (digest-stamped by evals/rolekit/stamp-rolekit.js): the skill copies under kits/ and placebo/
+  // keep their original relative links, which dangle from the eval location; rewriting them would break the stamp.
+  `${EVALS_DIR}/skill-onoff/step7-usage-ab`, // frozen A/B arm copies of live skills; links dangle from the arm dir
+  "tests/fixtures/plan-tracking-resume-v3.md", // frozen plan-tracking fixture; its script names are the fixture's own
+  `${EVALS_DIR}/rolekit/kits`,
+  `${EVALS_DIR}/rolekit/placebo`,
+  // Findings-batch cell fixtures: the READMEs/task.md under here are what the eval agent reads inside its own cell repo,
+  // where `scripts/merge-lane.sh` etc. are the fixture's stubs (cc/stubs/scripts), not this repo's scripts/.
+  `${EVALS_DIR}/skill-onoff/fbatch/cc`,
+  `${EVALS_DIR}/skill-onoff/fbatch/cc-v2`, // findings-batch-v2 copy of the same fixtures
+  `${EVALS_DIR}/skill-onoff/fbatch/cc-v3`, // findings-batch-v3 copy of the same fixtures
+  // Digest-pinned byte-copy fixture (frozen 2026-08-28) of .claude/review-loop-config.md;
+  // its relative links intentionally dangle from hooks/tests/fixtures/ — rewriting them
+  // would break the byte identity that hooks/tests/*.sh pin against.
+  `${HOOK_TESTS_DIR}/fixtures/pre-consult-discuss-review-loop-config.md`,
+  // Frozen pre-SSOT roster (2026-11-06): the old built-in seat defaults as a roster file, used by the resolver suites
+  // through resolve-legacy-fixture.sh. Its relative links dangle from hooks/tests/fixtures/ for the same reason.
+  `${HOOK_TESTS_DIR}/fixtures/review-loop-roster.pre-ssot-2026-11-06.md`,
+  // PM-intake fixture: a copy of the PM repo's constraints.md; it names the PM repo's scripts/ledger.sh, which this repo does not have.
+  'hooks/fixtures/pm-intake/constraints.md',
+  // Fast path in front of the general nested-git-root rule below (isNestedGitRoot):
+  // live background-agent worktrees under .claude/worktrees/ are separate git repos
+  // whose scripts/... references resolve against THEIR OWN root, not this scan's
+  // AUDIT_ROOT — scanning them here produces false drift for whichever repo isn't
+  // the one currently checked out there.
+  `${CLAUDE_DIR}/worktrees`,
+  // Verbatim consult transcripts quoting ANOTHER machine's absolute paths (frozen evidence:
+  // rewriting them would falsify the record). Listed file by file on purpose — the rest of
+  // evidence/ is live (new evidence lands there) and stays scanned.
+  `${PLANS_EVIDENCE_DIR}/2026-09-16-blind-review-redesign/consult-gpt-6-astra.md`,
+  `${PLANS_EVIDENCE_DIR}/2026-09-16-red-verification-repair/consult-codex-answer.md`,
+  `${PLANS_EVIDENCE_DIR}/2026-09-21-foreman-exam-design-consult/gpt-6-astra-via-codex.md`
 ];
 
 // Regex configuration
@@ -50,14 +121,56 @@ function readTextFileNormalized(filePath) {
   return text.replace(/\r\n/g, '\n');
 }
 
+// General rule (the fast-path .claude/worktrees exclude above is a shortcut in front
+// of this, not a replacement for it): a subdirectory that is itself a git worktree or
+// repo root — i.e. carries its own `.git` (dir for a normal repo, file for a linked
+// worktree's gitdir pointer) — is a DIFFERENT repository than the one being scanned.
+// Its markdown's scripts/... references, relative links, etc. resolve against ITS OWN
+// root, not this scan's AUDIT_ROOT/cwd, so descending into it produces false drift.
+// Only checked on subdirectories encountered during the walk, never on the scan roots
+// themselves (which legitimately carry `.git`) — see call site below.
+function isNestedGitRoot(dirpath) {
+  try {
+    fs.lstatSync(path.join(dirpath, '.git'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Traverse the directories recursively (using built-in fs synchronous APIs to replicate the behavior of os.walk).
  */
+// An exclude containing "/" is a path PREFIX, matched on whole segments ("docs/plans/x"
+// never hides "docs/plans/xy"), and is tried against the path relative to the scan root AND
+// the path relative to the audited repo root (AUDIT_ROOT) - so a default like
+// "platforms/codex/plugin" still applies when the scan root is a subdirectory such as "docs".
+// An exclude without "/" is a directory/file NAME matched as a whole segment at any depth
+// (".git", "_archive", ...) - not a substring, so ".git" does not hide ".github".
+function isExcluded(fullPath, scanRoot, excludes) {
+  const norm = rel => rel.split(path.sep).join('/');
+  const fromScan = norm(path.relative(scanRoot, fullPath));
+  const rels = [fromScan, norm(path.relative(AUDIT_ROOT, fullPath))]
+    .filter(r => r !== '' && r !== '.');
+  if (!rels.length) return false;
+  const segs = fromScan.split('/');
+  return excludes.some(x => {
+    const e = x.replace(/\/+$/, '');
+    if (e.includes('/')) return rels.some(r => r === e || r.startsWith(e + '/'));
+    return segs.includes(e);
+  });
+}
+
 function getMdFiles(roots, excludes) {
   const out = new Set();
+  // Sealed docs (a digest pins their bytes — see lib/sealed-docs.js) are frozen records, like
+  // the file-by-file frozen transcripts in DEFAULT_EXCLUDES: judged by no check, because the only "fix" is a byte edit that breaks
+  // the seal (13976b30 did exactly that to a plan locked by a mission sources manifest).
+  const sealed = sealedDocFiles(AUDIT_ROOT);
+  let scanRoot = '.';
 
   function walk(dirpath) {
-    if (excludes.some(x => dirpath.includes(x))) {
+    if (isExcluded(dirpath, scanRoot, excludes)) {
       return;
     }
     let entries;
@@ -70,7 +183,7 @@ function getMdFiles(roots, excludes) {
 
     for (const entry of entries) {
       const fullPath = path.join(dirpath, entry.name);
-      if (excludes.some(x => fullPath.includes(x))) {
+      if (isExcluded(fullPath, scanRoot, excludes)) {
         continue;
       }
 
@@ -88,8 +201,12 @@ function getMdFiles(roots, excludes) {
       }
 
       if (isDirectory && !entry.isSymbolicLink()) {
+        if (isNestedGitRoot(fullPath)) {
+          continue; // nested worktree/repo root — see isNestedGitRoot doc comment
+        }
         walk(fullPath);
       } else if (isFile && entry.name.endsWith('.md')) {
+        if (sealed.has(path.relative(AUDIT_ROOT, path.resolve(fullPath)).split(path.sep).join('/'))) continue;
         out.add(fullPath);
       }
     }
@@ -105,6 +222,7 @@ function getMdFiles(roots, excludes) {
     }
 
     if (stat.isDirectory()) {
+      scanRoot = root;
       walk(root);
     }
   }
@@ -184,24 +302,33 @@ const SCRIPT_EXT_RE = /\.(sh|bash|js|mjs|cjs|ts|py|ps1)$/;
 // (`[x](../scripts/foo.sh)`) are validated by checkLinks instead, so anchoring here
 // loses no coverage. Stops at the extension (excludes a `:line@sha` evidence suffix);
 // glob/placeholder refs are filtered out below.
-const SCRIPT_REF_RE = /(?<![\w./-])(?:\.\/)?scripts\/[A-Za-z0-9_./-]+\.(?:sh|bash|js|mjs|cjs|ts|py|ps1)\b/g;
+const SCRIPT_REF_RE = new RegExp(`(?<![\\w./-])(?:\\.\\/)?${SCRIPTS_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\/[A-Za-z0-9_./-]+\\.(?:sh|bash|js|mjs|cjs|ts|py|ps1)\\b`, 'g');
 // Backticked BARE basename like `tree.sh` (no path). Only flagged when scripts/ holds
 // that stem under a DIFFERENT extension (a rename) — so `jest.config.js` or a consumer
 // script name never trips it, but `tree.sh` (→ scripts/tree.js) does. Non-backticked
 // prose mentions are intentionally NOT gated (unbounded false-positive risk).
 const BARE_SCRIPT_RE = /`([A-Za-z0-9_-]+\.(?:sh|bash|js|mjs|cjs|ts|py|ps1))`/g;
 
-// The script-ref existence check applies to ACTIVE autopilot operational docs only.
+// The script-ref existence check applies to ACTIVE operational docs of the audited repo only.
 // Exempt:
-//   - docs/plans/, docs/projects/ — period-accurate history/tracking (named scripts
-//     as they were at the time, e.g. tree.sh before the Node port)
+//   - the plans dir, the plans evidence dir and the projects dir — period-accurate
+//     history/tracking (named scripts as they were at the time, e.g. tree.sh before
+//     the Node port). The evidence dir needs its own entry: it used to sit under the
+//     plans dir, and stopped being covered when the layout registry moved plans out.
+//     Resolved with pathFor(AUDIT_ROOT) at call time: main() assigns AUDIT_ROOT after
+//     load, and a consumer keeps these under docs/ while this plugin's registry does not.
 //   - CHANGELOG.md — immutable release history (same period-accuracy rationale)
 //   - project-config-template/ — templates describe a CONSUMING project's own
 //     scripts (e.g. `scripts/check-doc-drift.py`), not autopilot's
 function isScriptRefExemptDoc(relPath) {
   const p = relPath.replace(/\\/g, '/');
-  return p.startsWith('docs/plans/')
-    || p.startsWith('docs/projects/')
+  const plansDir = LAYOUT.pathFor(AUDIT_ROOT, 'plans_dir');
+  const plansEvidenceDir = LAYOUT.pathFor(AUDIT_ROOT, 'plans_evidence_dir');
+  const projectsDir = LAYOUT.pathFor(AUDIT_ROOT, 'projects_dir');
+  return p.startsWith(`${plansDir}/`)
+    || p.startsWith(`${plansEvidenceDir}/`)
+    || p.startsWith(`${projectsDir}/`)
+    || p.startsWith('docs/plans/') // stragglers written under the pre-relayout plans dir: period-accurate, same rationale
     || p.startsWith('project-config-template/')
     || p === 'CHANGELOG.md';
 }
@@ -229,6 +356,17 @@ function existsNearDoc(dir, base, depth = 3) {
   return false;
 }
 
+// A `scripts/...` reference resolves against the referencing doc's OWN directory
+// first (a subproject README describing its own scripts/ subtree, e.g. viewer/
+// README.md's `scripts/test-*.mjs` meaning viewer/scripts/test-*.mjs), falling
+// back to AUDIT_ROOT (the repo-root convention used by autopilot's own docs).
+// A reference counts as present if either resolution exists.
+function scriptRefExists(md, ref) {
+  if (fs.existsSync(path.join(AUDIT_ROOT, ref))) return true;
+  if (fs.existsSync(path.join(path.dirname(md), ref))) return true;
+  return false;
+}
+
 function checkScriptRefs(files) {
   const bad = [];
   // Inventory of scripts/ stems → filenames, to catch BARE backticked renamed refs
@@ -236,7 +374,7 @@ function checkScriptRefs(files) {
   // is a no-op.
   const scriptStems = new Map();
   try {
-    for (const f of fs.readdirSync(path.join(AUDIT_ROOT, 'scripts'))) {
+    for (const f of fs.readdirSync(path.join(AUDIT_ROOT, SCRIPTS_DIR))) {
       if (!SCRIPT_EXT_RE.test(f)) continue;
       const stem = f.replace(SCRIPT_EXT_RE, '');
       if (!scriptStems.has(stem)) scriptStems.set(stem, new Set());
@@ -264,7 +402,7 @@ function checkScriptRefs(files) {
         continue;
       }
       seen.add(ref);
-      if (fs.existsSync(path.join(AUDIT_ROOT, ref))) {
+      if (scriptRefExists(md, ref)) {
         continue;
       }
       // Missing — does a sibling with a different known extension exist?
@@ -277,7 +415,7 @@ function checkScriptRefs(files) {
           f => f.replace(SCRIPT_EXT_RE, '') === base && SCRIPT_EXT_RE.test(f)
         );
         if (sibling) {
-          hint = `did you mean scripts/${sibling}? (renamed)`;
+          hint = `did you mean ${SCRIPTS_DIR}/${sibling}? (renamed)`;
         }
       } catch { /* dir unreadable → keep generic hint */ }
       bad.push(`${relMd}: \`${ref}\` — ${hint}`);
@@ -289,7 +427,7 @@ function checkScriptRefs(files) {
     while ((bm = BARE_SCRIPT_RE.exec(text)) !== null) {
       const base = bm[1];
       if (seen.has(base)) continue;
-      if (fs.existsSync(path.join(AUDIT_ROOT, 'scripts', base))) continue; // real bare script ref
+      if (fs.existsSync(path.join(AUDIT_ROOT, SCRIPTS_DIR, base))) continue; // real bare script ref
       // A doc may describe a file that lives beside/under it (eval fixtures,
       // project-local scripts) — local existence beats the repo-scripts rename
       // heuristic. Shallow walk, only runs when a finding is about to be raised.
@@ -297,7 +435,7 @@ function checkScriptRefs(files) {
       const siblings = scriptStems.get(base.replace(SCRIPT_EXT_RE, ''));
       if (siblings && siblings.size > 0) {
         seen.add(base);
-        bad.push(`${relMd}: \`${base}\` — did you mean scripts/${[...siblings][0]}? (renamed; bare ref)`);
+        bad.push(`${relMd}: \`${base}\` — did you mean ${SCRIPTS_DIR}/${[...siblings][0]}? (renamed; bare ref)`);
       }
       // else: not a known autopilot script stem → not flagged (avoid prose false positives)
     }
@@ -308,18 +446,21 @@ function checkScriptRefs(files) {
 const HELP = `doc-drift-gate.js — deterministic doc-drift gate (links + fences + script refs).
 
 Usage:
-  scripts/doc-drift-gate.js [root ...] [--repo-root <path>] [--exclude <dir-substring> ...]
+  scripts/doc-drift-gate.js [root ...] [--repo-root <path>] [--exclude <name|path-prefix> ...]
 
   root        one or more paths to scan for .md files (default: ".")
   --repo-root repository against which repo-relative scripts/... refs resolve
               (default: current working directory)
-  --exclude   add a directory-name substring to the skip list (repeatable)
+  --exclude   add a skip entry (repeatable): a bare name matches a whole path segment at any depth; an entry with "/" is a path prefix relative to the scan root or the repo root
 
 Checks:
   links        intra-repo markdown links resolve
   fences       code-fence balance
-  script-refs  scripts/<name>.<ext> and ./scripts/... refs exist, plus backticked
-               BARE renamed refs (\`tree.sh\` when only scripts/tree.js exists).
+  script-refs  scripts/<name>.<ext> and ./scripts/... refs exist, resolved against
+               either --repo-root or the referencing doc's own directory (a
+               subproject README's scripts/... is read relative to itself first),
+               plus backticked BARE renamed refs (\`tree.sh\` when only
+               scripts/tree.js exists).
                Active docs only (docs/plans, docs/projects, CHANGELOG.md,
                project-config-template/ are period-accurate / consumer-scoped, skipped).
                Non-backticked prose mentions are not gated (false-positive risk).
@@ -391,6 +532,7 @@ function main(argv) {
   out += "========================================\n";
   if (failed > 0) {
     out += `${failed} check(s) FAILED\n`;
+    out += `repository root: ${AUDIT_ROOT} (--repo-root overrides it)\n`;
     process.stdout.write(out);
     process.exit(1);
   }

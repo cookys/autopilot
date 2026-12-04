@@ -3,11 +3,19 @@
 *~
 node_modules/
 .claude/session-start-sha
+# .claude/knowledge/ is ignored ON PURPOSE (fail-closed): this repo is PUBLIC, and the
+# .claude dir is local state, so nothing lands here by accident. A knowledge file becomes
+# real only via the promotion contract, which is deliberately NOT one motion: git add -f
+# and show the diff, then STOP for an explicit human approval, and only then commit.
+# 不 commit 就等於沒寫: an uncommitted file here is invisible to git status, to every
+# clone, and to CI. The contract and the disclosure line are canonical in
+# references/knowledge-routing.md — this comment is a pointer, not a second authority.
 .claude/knowledge/
 .claude/settings.local.json
 .claude/next-state.json
 .claude/agents/
 .claude/worktrees/
+.worktrees/
 .context/
 .in_use/
 hooks/hooks.json.capture-backup
@@ -32,7 +40,32 @@ __pycache__/
 .orphaned_at
 eval-repo-*/
 orch-eval-scratch-home-*/
-.claude/settings.json
+# .claude/settings.json is TRACKED since v2.34.23 (carries the CLAUDE_CODE_ENABLE_TODO_TOOLS
+# env pin that keeps dev-flow forcing functions alive on 5-era models — worktree foremen need
+# it in their checkout). Personal overrides go in .claude/settings.local.json (ignored below).
 
 # transient orchestration calibration run outputs (depth-0 runs these)
 docs/projects/_archive/2026-07-09-m3-band-tasks/runs/
+
+# codeforge local capture (signals/L1 store) — local knowledge, not versioned
+.codeforge/
+
+# in-run pre-change baselines written by hooks/tests/pending-revocation-fold.test.sh.
+# They must sit in scripts/ so the extracted build's __dirname-relative requires
+# (../src, ../hooks) still resolve, and an EXIT trap removes them — but a run killed
+# before the trap would otherwise leave an untracked file, and an untracked file is
+# dirty, which blocks the next managed dispatch before it spends anything.
+scripts/*.pre.js
+# Per-cell stage-graph eval artifacts (transcripts etc., run-stage-graph-campaign.js; amend-2-instrument): local evidence, large.
+evals/skill-onoff/results/stage-graph-cells/
+evals/skill-onoff/results/g67-cells/
+
+# gate captures: keep text facts, band PNGs and panel PNGs; html/ansi renders are regenerable (gate/screenshot.sh)
+evals/skill-onoff/results/qs*.cells/
+
+# A contributor-global ignore of *.jsonl (core.excludesFile) must not hide committed fixtures.
+# Repo .gitignore outranks core.excludesFile (gitignore(5), order of precedence).
+!hooks/tests/fixtures/**/*.jsonl
+.hippo/.cache/
+# evidence/ left the public tree (leak forward-fix); a local copy stays untracked.
+/evidence/

@@ -56,7 +56,7 @@ approve <N> / reject <N> / skip all
 | `skill-gap` | Confirm skill is truly unused; if so, record reminder in knowledge |
 | `repeated-error` | Analyze error pattern; if worth persisting, invoke `autopilot:learn` |
 
-**Backlog bridging**: If an approved item is M-size or larger (not a quick fix), add it to `docs/BACKLOG.md`:
+**Backlog bridging**: If an approved item is M-size or larger (not a quick fix), add it to the backlog (`bash scripts/resolve-project-paths.sh --field backlog`):
 ```markdown
 ### [Auto-detected] <title>
 - **Source**: improvement-queue <type>
@@ -87,8 +87,8 @@ require('fs').writeFileSync(f, JSON.stringify(d, null, 2));
 
 ### 6. Categorize for Phase 1
 
-- S-size items → include in recommendation candidates
-- L-size items → list on dashboard only
+- XS/S/M-effort items → include in recommendation candidates
+- L/XL-effort items → list on dashboard only
 
 ## Causal Chain Prediction (B/C level only)
 

@@ -6,6 +6,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const mission = require('../engine/mission-convergence');
+const { buildStrandedClaim } = require('../engine/campaign-intake');
 const {
   missionCampaignIdFor,
   missionSubjectDigest,
@@ -61,15 +62,16 @@ const PREPARE_RECEIPT_KEYS = new Set([
 ]);
 
 class MissionRuntimeError extends Error {
-  constructor(code, message) {
+  constructor(code, message, details) {
     super(message);
     this.name = 'MissionRuntimeError';
     this.code = code;
+    if (details && isPlainObject(details)) this.details = details;
   }
 }
 
-function fail(code, message) {
-  throw new MissionRuntimeError(code, message);
+function fail(code, message, details) {
+  throw new MissionRuntimeError(code, message, details);
 }
 
 function isPlainObject(value) {
@@ -865,6 +867,54 @@ function prepareMissionRuntimeForTest(input = {}, dependencies) {
   });
 }
 
+function missionNeverGranted(state) {
+  const claims = state && isPlainObject(state.claims) ? Object.keys(state.claims) : [];
+  const events = state && Array.isArray(state.events) ? state.events : [];
+  return claims.length === 0 && events.length === 0;
+}
+
+// Empty DRAFT only: drop the registry row and prepared state so the same
+// adoption key can be prepared again. Granted/consumed CLAIM release is a
+// different CLI path and is out of scope here.
+function withdrawPreparedMission(input = {}) {
+  const repoInfo = canonicalRepository(input.repo || process.cwd());
+  const adoptionKey = requireString(input.adoptionKey, 'adoption key', SHA256);
+  const paths = runtimePaths(repoInfo, adoptionKey);
+  return withExclusiveLock(paths.registry_lock, () => {
+    const registry = loadRegistry(repoInfo);
+    const existing = registry.missions[adoptionKey] || null;
+    if (!existing) {
+      fail(
+        'MISSION_WITHDRAW_NOT_DRAFT_OR_NOT_EMPTY',
+        'no prepared Mission exists for this adoption key',
+      );
+    }
+    const state = readJson(paths.state, 'registered Mission state');
+    mission.validateMissionState(state);
+    if (state.state !== 'DRAFT' || !missionNeverGranted(state)) {
+      fail(
+        'MISSION_WITHDRAW_NOT_DRAFT_OR_NOT_EMPTY',
+        'prepared Mission is not an empty DRAFT and cannot be withdrawn',
+      );
+    }
+    delete registry.missions[adoptionKey];
+    atomicWriteJson(paths.registry, registry);
+    try {
+      fs.unlinkSync(paths.state);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        fail('MISSION_RUNTIME_IO', `prepared Mission state cannot be deleted: ${error.message}`);
+      }
+    }
+    return {
+      withdrawn: true,
+      adoption_key: adoptionKey,
+      registry_path: paths.registry,
+      state_path: paths.state,
+    };
+  });
+}
+
 // A terminal Mission cannot be granted again in place.  A successor is the
 // only legal continuation: it gets a distinct registry identity while
 // retaining the predecessor's lineage, authority, policy, graph, and durable
@@ -1291,7 +1341,7 @@ function campaignDraftFor({ state, node, adoptionKey, attempt, repoInfo, baseSha
     strictDispatch.version_mirror_paths = [...campaign.version_mirror_paths];
     strictDispatch.version_mirror_generator = campaign.version_mirror_generator;
   }
-  return {
+  const draft = {
     schema_version: 1,
     ticket: ticketFor(adoptionKey, node.id, attempt),
     profile: implementationProfile(campaign.profile),
@@ -1307,6 +1357,14 @@ function campaignDraftFor({ state, node, adoptionKey, attempt, repoInfo, baseSha
     max_extra_churn: campaign.max_extra_churn,
     max_repair_generations: campaign.max_repair_generations,
     max_wall_seconds: campaign.max_wall_seconds,
+  };
+  if (Object.prototype.hasOwnProperty.call(campaign, 'final_panel_reserve_seconds')) {
+    draft.final_panel_reserve_seconds = campaign.final_panel_reserve_seconds;
+  }
+  if (Object.prototype.hasOwnProperty.call(campaign, 'full_suite_reuse')) {
+    draft.full_suite_reuse = campaign.full_suite_reuse;
+  }
+  return Object.assign(draft, {
     verify_cmd: node.verification_commands.join(' && '),
     rubric_ids: rubricIds,
     mission_runtime: {
@@ -1319,7 +1377,7 @@ function campaignDraftFor({ state, node, adoptionKey, attempt, repoInfo, baseSha
       graph_node_digest: graphNodeDigest,
     },
     strict_dispatch: strictDispatch,
-  };
+  });
 }
 
 function grantArtifactPaths(paths, nodeId, attempt) {
@@ -1434,6 +1492,29 @@ function grantMissionCampaign(input = {}) {
     }
     const live = activeClaimForNode(state, nodeId);
     if (live) {
+      const headSha = git(repoInfo.repo, ['rev-parse', 'HEAD']);
+      if (live.base_sha !== headSha) {
+        const stranded = buildStrandedClaim({
+          claim: live,
+          repo: repoInfo.repo,
+          statePath: store.state_path,
+        });
+        fail(
+          'MISSION_GRANT_ATTEMPT_BLOCKED',
+          `mission grant blocked for graph node ${nodeId}: live claim ${live.claim_id} on attempt ${live.graph_attempt} is stale for head ${headSha} (claim base ${live.base_sha})`,
+          {
+            code: 'attempt_blocked_by_open_claim',
+            claim_id: live.claim_id,
+            campaign_id: live.campaign_id,
+            graph_node_id: nodeId,
+            graph_attempt: live.graph_attempt,
+            base_sha: live.base_sha,
+            head_sha: headSha,
+            recovery: stranded && stranded.recovery,
+            stranded_claim: stranded,
+          },
+        );
+      }
       const draft = live.campaign_contract_draft;
       return writeGrantArtifacts({
         paths: verified.paths,
@@ -1662,4 +1743,5 @@ module.exports = {
   successorAdoptionKey,
   validateGraphSpecsAtBase,
   validatePreparedReceipt,
+  withdrawPreparedMission,
 };

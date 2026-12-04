@@ -11,7 +11,9 @@
 //                             # AUTOPILOT_MINIMAX_BASE_URL, or https://api.minimax.io/anthropic
 //       [--prompt-file <file>] # optional: exact message body to send instead of --diff-file
 //       [--raw]               # when present, output raw model response text only
-//       [--max-tokens <n>]    # response token cap (default 4096; large authoring
+//       [--effort <v>]        # low|medium|high|xhigh|max -> body output_config.effort; omitted = no
+//                             # output_config (endpoint default effort)
+//       [--max-tokens <n>]    # response token cap (default 16384; thinking + verdict; large authoring
 //                             # payloads need more — a truncated response fail-closes)
 //
 // AUTH (env only — never accepted as a CLI argument):
@@ -37,6 +39,7 @@ const os = require('os');
 const path = require('path');
 const { URL } = require('url');
 const { loadEndpointsEnv } = require(path.join(__dirname, 'lib', 'load-endpoints-env'));
+const cnGate = require(path.join(__dirname, 'lib', 'cn-model-dispatch-gate'));
 
 let sharedRedact = (text) => String(text);
 try {
@@ -48,12 +51,26 @@ try {
   // Exact-token redaction below still protects runner auth if this script is copied standalone.
 }
 
+const { MESSAGES_EFFORT_WIRE_VALUES } = require('./lib/effort-scale');
+const { refuseNonTextBlocks } = require('./lib/vision-guard');
+// S2 gateway join (2026-11-14): the gateway joins request speed to fleet tasks by the
+// X-Fleet-Task header; the allowlist + ULID check lives only here (lib/fleet-task-header.js).
+const { HEADER_NAME: FLEET_TASK_HEADER_NAME, SOURCE_ENV: FLEET_TASK_SOURCE_ENV, resolveFleetTask, warnLine: fleetTaskWarnLine } = require('./lib/fleet-task-header');
+const FLEET_TASK_ENDPOINT_ENV = 'AUTOPILOT_FLEET_TASK_ENDPOINT';
+
 const RUNNER = 'anthropic-compatible';
 // Live-probed on 2026-07-01: appending /v1/messages gives
 // https://api.minimax.io/anthropic/v1/messages for MiniMax-M3.
 const DEFAULT_BASE_URL = 'https://api.minimax.io/anthropic';
 const DEFAULT_TIMEOUT_MS = 300000;
-const DEFAULT_MAX_TOKENS = 4096;
+// Output budget covers thinking PLUS the verdict. A max-effort reviewer seat (GLM, MiniMax, ...)
+// can spend a 4096 cap entirely on thinking and return HTTP 200 / stop_reason=max_tokens with no
+// text block (peer-reported 2026-10-03). `--effort` only adds `output_config.effort` to the body; it
+// never changes this cap, so the one cap serves every effort tier and is sized for the highest.
+// No thinking field is ever sent. Override per call with --max-tokens.
+const DEFAULT_MAX_TOKENS = 16384;
+// Named failure: stop_reason=max_tokens with no text block. Still a failure (never a verdict).
+const OUTPUT_BUDGET_EXHAUSTED = 'output_budget_exhausted';
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
 function printHelp() {
@@ -64,6 +81,8 @@ USAGE:
       [--timeout-ms <ms>]   # default 300000 (5m)
       [--base-url <url>]    # default ANTHROPIC_COMPATIBLE_BASE_URL,
                             # AUTOPILOT_MINIMAX_BASE_URL, or https://api.minimax.io/anthropic
+      [--endpoint <name>]   # optional named endpoint for fleet gateway allowlist check
+      [--spec-file <file>]  # optional task spec file included in outbound checks
 
 AUTH (env only — never accepted as a CLI argument):
   MINIMAX_API_KEY for minimax.io; ANTHROPIC_COMPATIBLE_AUTH_TOKEN for other
@@ -80,11 +99,14 @@ function parseArgs(argv) {
   const out = {
     model: '',
     diffFile: '',
+    specFile: '',
     promptFile: '',
     timeoutMs: DEFAULT_TIMEOUT_MS,
     maxTokens: DEFAULT_MAX_TOKENS,
+    effort: '',
     baseUrl: '',
     tokenEnv: '',
+    endpoint: '',
     raw: false,
     help: false,
   };
@@ -97,6 +119,9 @@ function parseArgs(argv) {
       case '--diff-file':
         out.diffFile = argv[++i] || '';
         break;
+      case '--spec-file':
+        out.specFile = argv[++i] || '';
+        break;
       case '--prompt-file':
         out.promptFile = argv[++i] || '';
         break;
@@ -106,8 +131,15 @@ function parseArgs(argv) {
       case '--max-tokens':
         out.maxTokens = Number(argv[++i]);
         break;
+      case '--effort':
+        out.effort = argv[++i] || '';
+        out.effortSupplied = true;
+        break;
       case '--base-url':
         out.baseUrl = argv[++i] || '';
+        break;
+      case '--endpoint':
+        out.endpoint = argv[++i] || '';
         break;
       case '--token-env': {
         // Require a non-empty value: a dangling `--token-env` (no arg) must NOT silently
@@ -192,7 +224,39 @@ function isLoopbackHostname(hostname) {
     || hostname === '[::1]';
 }
 
-function validateBaseUrl(baseUrl) {
+function stripTrailingSlashes(url) {
+  return String(url || '').replace(/\/+$/, '');
+}
+
+// Opt-in is per named endpoint and bound to that endpoint's URL. <NAME> matches
+// resolve-endpoint.sh: AUTOPILOT_ENDPOINT_<UPPER>_URL / _TRANSPORT.
+function endpointEnvSuffix(endpointName) {
+  const name = String(endpointName || '');
+  if (!/^[A-Za-z0-9_]+$/.test(name)) return '';
+  return name.toUpperCase();
+}
+
+function boundPlaintextTransport(baseUrl, endpointName) {
+  const suffix = endpointEnvSuffix(endpointName);
+  if (!suffix) return '';
+  const used = stripTrailingSlashes(baseUrl);
+  const urlKey = `AUTOPILOT_ENDPOINT_${suffix}_URL`;
+  if (Object.prototype.hasOwnProperty.call(process.env, urlKey)) {
+    if (stripTrailingSlashes(process.env[urlKey]) !== used) return '';
+    return process.env[`AUTOPILOT_ENDPOINT_${suffix}_TRANSPORT`] === 'plaintext-private'
+      ? 'plaintext-private'
+      : '';
+  }
+  // URL was not in this process (the resolver read it from the endpoints file).
+  // Honour only the dispatcher's resolved class, and only for that resolved URL.
+  const resolvedUrl = process.env.AUTOPILOT_REVIEW_RESOLVED_BASE_URL;
+  if (resolvedUrl === undefined || stripTrailingSlashes(resolvedUrl) !== used) return '';
+  return process.env.AUTOPILOT_REVIEW_RESOLVED_TRANSPORT === 'plaintext_private'
+    ? 'plaintext-private'
+    : '';
+}
+
+function validateBaseUrl(baseUrl, endpointName) {
   let parsed;
   try {
     parsed = new URL(baseUrl);
@@ -205,7 +269,20 @@ function validateBaseUrl(baseUrl) {
   if (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)) {
     return '';
   }
-  return 'base URL must use https:// unless it is an http:// loopback test endpoint';
+  const transport = boundPlaintextTransport(baseUrl, endpointName);
+  if (transport === 'plaintext-private') {
+    let verdict = { safe: false };
+    try {
+      const localDeployment = require(path.join(__dirname, '..', 'src', 'engine', 'local-deployment.js'));
+      verdict = localDeployment.classifyTransport(baseUrl, transport);
+    } catch (_err) {
+      verdict = { safe: false };
+    }
+    if (verdict && verdict.safe && verdict.class === 'plaintext_private') {
+      return '';
+    }
+  }
+  return 'base URL must use https:// unless it is an http:// loopback test endpoint; a non-loopback http:// endpoint is the cc-shim rail (--runner cc-shim), not this anthropic-compatible transport';
 }
 
 function resolveEndpointUrl(baseUrl) {
@@ -460,14 +537,31 @@ function isTruncatedResponse(body) {
   return !!(body && typeof body === 'object' && body.stop_reason === 'max_tokens');
 }
 
-function postMessages({ endpointUrl, token, model, prompt, timeoutMs, maxTokens, rawLog }) {
+function postMessages({ endpointUrl, token, model, prompt, timeoutMs, maxTokens, effort, endpointName, rawLog }) {
   const url = new URL(endpointUrl);
+  const content = [{ type: 'text', text: prompt }];
+  // Defence at the only HTTP body builder: a non-text block for an engine whose
+  // vision is not supported never becomes a request. Today's body is one text block.
+  const vision = refuseNonTextBlocks({ runner: RUNNER, model, blocks: content });
+  if (!vision.ok) {
+    const err = vision.error instanceof Error ? vision.error : new Error(vision.message);
+    err.code = 'VISION_REFUSED';
+    throw err;
+  }
   const payload = JSON.stringify({
     model,
     max_tokens: maxTokens,
-    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+    messages: [{ role: 'user', content }],
+    ...(effort ? { output_config: { effort } } : {}),
   });
   const transport = url.protocol === 'https:' ? https : http;
+  // S2: X-Fleet-Task only when the named endpoint is allowlisted and AUTOPILOT_UPSTREAM_TASK_ID
+  // is a ULID; a gateway endpoint with a set-but-invalid id sends nothing and warns once on stderr.
+  const effectiveEndpoint = endpointName !== undefined
+    ? endpointName
+    : (process.env[FLEET_TASK_ENDPOINT_ENV] || '');
+  const fleetTask = resolveFleetTask(process.env[FLEET_TASK_SOURCE_ENV], effectiveEndpoint);
+  if (!fleetTask.ok) process.stderr.write(`${fleetTaskWarnLine('dispatch-anthropic-review')}\n`);
 
   return new Promise((resolve, reject) => {
     const req = transport.request(
@@ -483,6 +577,7 @@ function postMessages({ endpointUrl, token, model, prompt, timeoutMs, maxTokens,
           authorization: `Bearer ${token}`,
           'anthropic-version': '2023-06-01',
           connection: 'close',
+          ...(fleetTask.id ? { [FLEET_TASK_HEADER_NAME]: fleetTask.id } : {}),
         },
       },
       (res) => {
@@ -555,12 +650,6 @@ async function main() {
     process.exit(0);
   }
 
-  // Populate endpoint credential env from the canonical ~/.autopilot/endpoints.env before any
-  // token/base-url resolution. Best-effort: a rejected/absent file is a no-op and the normal
-  // "missing auth token" precondition fires. Usually dispatch-review.sh already loaded these
-  // via the shell twin, but direct invocation must honor the same one-credential-home contract.
-  loadEndpointsEnv();
-
   const rawMode = !!args.raw;
   const model = args.model;
   const failPrecondition = (error) => {
@@ -581,6 +670,22 @@ async function main() {
   if (!model) {
     failPrecondition('--model is required');
   }
+
+  // Gate the actual outbound brief before credentials are read or a runner is spawned.
+  const cn = cnGate.check({
+    runner: RUNNER,
+    model,
+    endpoint: args.endpoint || process.env[FLEET_TASK_ENDPOINT_ENV] || '',
+    files: [args.promptFile, args.specFile].filter(Boolean),
+    cwd: process.cwd(),
+  });
+  if (!cn.allowed) failPrecondition(cn.line);
+
+  // Populate endpoint credential env from the canonical ~/.autopilot/endpoints.env before any
+  // token/base-url resolution. Best-effort: a rejected/absent file is a no-op and the normal
+  // "missing auth token" precondition fires. Usually dispatch-review.sh already loaded these
+  // via the shell twin, but direct invocation must honor the same one-credential-home contract.
+  loadEndpointsEnv();
 
   if (rawMode && !args.promptFile) {
     failPrecondition('--raw requires --prompt-file');
@@ -616,8 +721,13 @@ async function main() {
     failPrecondition('--max-tokens must be a positive integer no greater than 200000');
   }
 
+  if (args.effortSupplied && !MESSAGES_EFFORT_WIRE_VALUES.includes(args.effort)) {
+    failPrecondition(`--effort must be one of ${MESSAGES_EFFORT_WIRE_VALUES.join('|')} (got: ${args.effort || '<empty>'})`);
+  }
+
   const baseUrl = resolveBaseUrl(args.baseUrl);
-  const baseUrlError = validateBaseUrl(baseUrl);
+  const endpointName = args.endpoint || process.env[FLEET_TASK_ENDPOINT_ENV] || '';
+  const baseUrlError = validateBaseUrl(baseUrl, endpointName);
   if (baseUrlError) {
     failPrecondition(baseUrlError);
   }
@@ -637,15 +747,28 @@ async function main() {
       prompt,
       timeoutMs: args.timeoutMs,
       maxTokens: args.maxTokens,
+      effort: args.effort,
+      endpointName,
       rawLog,
     });
   } catch (err) {
+    if (err && err.code === 'VISION_REFUSED') {
+      diePrecondition(model, err.message);
+    }
     const msg = redactForLog(err && err.message ? err.message : String(err), token);
     appendRawLog(rawLog, `\n[dispatch-anthropic-review: request failed — ${msg}]\n`);
     failNoVerdict(rawLog, `request failed: ${msg}`);
   }
 
   const text = extractResponseText(responseBody);
+  if (!text && isTruncatedResponse(responseBody)) {
+    const msg = `${OUTPUT_BUDGET_EXHAUSTED}: stop_reason=max_tokens with no text block `
+      + `(output budget ${args.maxTokens} consumed by thinking) — fail-closed, NOT a pass; raise --max-tokens`;
+    appendRawLog(rawLog, `\n[dispatch-anthropic-review: ${msg}]\n`);
+    // Raw mode (the dispatch-review.sh transport) has no JSON channel: stderr is captured by the shell.
+    if (rawMode) process.stderr.write(`${msg}\n`);
+    failNoVerdict(rawLog, msg);
+  }
   if (!text) {
     appendRawLog(rawLog, '\n[dispatch-anthropic-review: empty or unparseable model text]\n');
     failNoVerdict(rawLog, 'empty or unparseable model response text');

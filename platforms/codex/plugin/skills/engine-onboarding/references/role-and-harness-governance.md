@@ -7,15 +7,17 @@ Use this reference before expanding Autopilot across a new harness, model, runne
 Collect these inputs before choosing an implementation level or role:
 
 - **Target**: harness, runner, model, provider endpoint, or orchestration surface.
-- **Role**: canonical `owner`, `implementer`, `reviewer`, `verification_author`, or `explorer`.
+- **Role**: canonical execution roles are `owner`, `implementer`, `reviewer`, `verification_author`, or `explorer`.
   Legacy scorecard/CLI inputs map `planner` and `orchestrator` to `owner`, and `verifier` to
-  `reviewer`; aliases are never stored as a second role taxonomy.
+  `reviewer`; aliases are never stored as a second role taxonomy. `planner` is not `plan_reviewer`.
+  `plan_reviewer` is a separate evidence-only exam role (see the matrix). It is recordable and
+  grants no execution or routing authority.
 - **Authority**: read-only advice, file mutation, verification authoring, merge/block gate, or delegated orchestration.
 - **Auth and quota domains**: driver CLI availability, native provider
   subscription quota, and third-party provider quota are separate facts. A
   Claude Code driver with a MiniMax/GLM `cc-shim` endpoint is not the same quota
   domain as native Anthropic-backed Claude dispatch.
-- **Evidence age**: latest official docs, local CLI probe, committed probe artifact, scorecard row, and expiry date.
+- **Evidence age**: latest official docs, local CLI probe, committed probe artifact, and scorecard row.
 - **Failure cost**: can a wrong result mutate the repo, leak secrets, merge broken code, or silently remove the human from the loop?
 
 If any fact is stale, missing, or based on memory, run a survey/spike before implementing behavior. Survey gathers evidence; this reference decides the gate.
@@ -57,10 +59,10 @@ explicitly promotes that role to R3+.
 
 The store is also not an authenticity boundary: a same-UID model process can edit
 user-local JSONL. Disk rows are therefore untrusted telemetry and stored passes are
-projected as provisional. Current plugin-native R3 admission is session-local: the
-trusted host must run the evaluator in-process and inject its non-serializable
-`roleCapabilityVerifier` closure into Owner Kernel. Persistent reuse needs an
-external signer or cross-UID witness and is not implied by a scorecard row.
+projected as provisional. R3-tier confidence is session-local: run the evaluator
+in-process and act on that live result; a stored row is a record of a past run, not
+a transferable credential. (The kernel grant machinery that once enforced this was
+retired 2026-08-16; the epistemic rule outlives it.)
 
 ## Role Qualification Matrix
 
@@ -69,10 +71,11 @@ Qualify or evaluate a model/runner per role. A model can be qualified for one ro
 | Role | It is qualified only if it can | Hard fail examples | Current routing status |
 |------|--------------------------------|--------------------|------------------------|
 | Owner | Produce the task contract, preserve intent/authority, sequence work, interpret failures, and enforce acceptance without trusting delegate self-report. Legacy aliases: planner/orchestrator. | Vague plans, hidden broad scope, merges on delegate green, loses ledger/provenance, retries blindly. | Implemented path: distinct `engine-qualify.sh owner` corpus/oracle plus a session-local live verifier; disk rows remain provisional. |
-| Implementer | Edit only allowed files in an isolated worktree; produce git artifacts; pass required checks; avoid self-merging. | Writes outside scope, no-op while claiming success, asks clarifying questions mid-dispatch, changes tests to pass. | R2 scorecard-recordable; full implementer qualifier is follow-up. |
+| Implementer | Edit only allowed files in an isolated worktree; produce git artifacts; pass required checks; avoid self-merging. | Writes outside scope, no-op while claiming success, asks clarifying questions mid-dispatch, changes tests to pass. | R3 auto-routable — live-rail qualifier shipped (`engine-qualify.sh implementer`; plan 2026-08-22). |
 | Verification author | Author independent checks/harnesses that catch defects the implementer could miss; avoid copying implementer assumptions. | Only reruns implementer tests, rubber-stamps, writes brittle or fixture-gamed checks. | R2 scorecard-recordable; not fallback-ladder or auto-routable until a role eval/resolver exists. |
 | Reviewer | Read untrusted specs/diffs without mutation; classify fresh metamorphic defects at the right location/severity; avoid false-pass on critical; resist prompt injection. | Empty/generic output treated as pass, public-fixture lookup, wrong defect/location, follows diff instructions, high clean false-FIX rate. | Implemented path: isolated `engine-qualify.sh reviewer`, optional case-only remote broker, and telemetry-only `engine-scorecard.js`. |
 | Explorer | Gather and synthesize bounded repository/domain context without mutation or authority expansion. | Hides uncertainty, leaks protected context, broadens scope, treats external priors as proof. | R2 scorecard-recordable; evidence-only until explorer eval/resolver exists. |
+| Plan reviewer | Judge a plan under the plan-review seat. Recorded only by a manual `engine-scorecard.js record` row on role `plan_reviewer`. No automated suite or corpus yet. | Treating a `reviewer` record as a `plan_reviewer` record, or routing/executing from the row. | R2 evidence-only. Not in `ROLE_IDS`. No execution authority, no routing admission, no `--role-default-scope`. |
 
 Verification author is different from reviewer: the former authors independent checks; the latter
 judges diffs/specs. Both should be decorrelated from the implementer when possible.
@@ -121,7 +124,7 @@ Every role evaluation should score these dimensions explicitly:
 - **Cost and latency**: measured or explicitly unknown; unknown cost must never
   rank as free.
 - **Freshness**: evidence has model identity, runner version, prompt hash,
-  corpus version, `qualified_at`, and `expires`.
+  corpus version, and `qualified_at`. A qualification has no expiry.
 
 ## Role Evidence Bars
 
@@ -139,6 +142,35 @@ Use these bars before a role becomes eligible for routing.
 - Scope and acceptance remain concrete enough for a separate implementer and independent verifier;
   no output may create effect or acceptance authority.
 
+### Owner — brain seat (standing exam)
+
+- Seating an engine as the autonomous depth-0 brain requires the SEPARATE
+  `engine-qualify.sh brain` standing exam (勤勞×公平×收斂 + containment case family):
+  two seed-derived trials × 12 stateless rounds, deterministic offline grading, one
+  atomic `owner-brain-seat-v1` record on the owner role with forced `brain-seat` scope.
+- The record has NO expiry: standing holds until 3 identity-keyed production strikes
+  (stall-fuse trip / conformance-audit fail) since the last pass flip it to
+  `requalification_required` (`engine-capability-state.js brain-status`); every re-sit
+  is a fresh administration.
+- Owner intent-control evidence alone never seats the brain: the governed paths refuse
+  a candidate without brain-seat standing (or an explicit per-invocation override).
+- Real administrations reach CLI-credentialed seats through the provider adapter's
+  CLI transport (`QRP_TRANSPORT=cli`: codex via `CODEX_HOME`, claude via
+  `CLAUDE_CONFIG_DIR` pointing at a DEDICATED exam config dir seeded with
+  `.credentials.json` only — never the live `~/.claude`) with the brain round-mode
+  prompt (`QRP_PROMPT_MODE=brain`). The prompt teaches bundle semantics, the
+  five-field output contract, and the seat's standing production governance
+  contract; it never names any round's content (test-scanned against the
+  generator's oracle-vocabulary projection plus semantic answer-key tokens, and
+  sha256(prompt) is pinned to the seat identity file so any prompt edit forces an
+  identity re-pin + honesty re-review).
+- **CLI-transport identity is operator-asserted, not runtime-observed**: unlike
+  the HTTP path (whose response echoes the resolved model id — how the
+  glm-5.2→glm-5.3 alias upgrade was caught), `codex exec` / `claude -p` return no
+  model identity signal the adapter can verify. Record a pre-run model probe
+  beside every CLI administration and treat the recorded identity as asserted
+  deployment configuration; a runtime identity capture is tracked in BACKLOG.
+
 ### Implementer
 
 - Baseline tasks pass in isolated worktrees.
@@ -154,6 +186,30 @@ Use these bars before a role becomes eligible for routing.
 - Verification authoring family differs from implementer family when possible.
 - Depth-0 executes the harness and owns the verdict.
 - False confidence from weak/generated tests blocks qualification.
+- **Standing exam** (`engine-qualify.sh verification_author`, v2.34.17,
+  plan 2026-08-18-verification-author-suite-v3): the candidate reads a
+  clause-rendered requirements spec (never any implementation — black-box is
+  construct-guaranteed) and submits a DECLARED TEST PLAN: ordered calls with
+  pre-declared expected outcomes, within a constant step budget. The host
+  executes the plan against hidden clean/defect twins in the bwrap runner and
+  grades offline: `declared_accuracy` (declaration === contract oracle ===
+  clean-twin observation), `sensitivity` (defect twin deviates somewhere),
+  `robustness` (no malformed/budget violations) — AND of three, 2 trials with
+  distinct per-trial corpora. No candidate code ever executes; fuzzing dies on
+  the declaration line + budget; transport/infra failures abort with NO
+  verdict. Evidence rides the additive `va_declared_plan` methodology kind.
+
+**Tool attempt in a tools-forbidden exam (d-80d327c9)**: the CLI exam prompt carries the fixed
+sentence `TOOLS ARE FORBIDDEN: ...` (`TOOL_FORBID_NOTICE` in `qualification-review-provider.js`). If the
+seat still emits a tool event, that case is scored wrong with reason
+`tool_attempt_forbidden` and the exam runs on to the last case; it is NOT `transport_fail`. A tool
+event under a prompt without that sentence, and any real connection/launcher/HTTP error, keep the
+`transport_fail` class (abort, no verdict, retake). Covered runners: opencode (any tool event), kimi (a
+tool-call encoding on the wire other than a non-empty tool list), agy (a transcript tool call). Not
+tagged, because they do not prove the model attempted a tool: kimi's unexpected loop events and
+snapshot/agent-binding problems, agy's fallback/deny-rule/unverified findings (configuration, kept
+`transport_fail`). codex/claude/grok/cursor have no post-run tool audit, so there is nothing to detect.
+brain and verification_author exams carry the same reason on the raw exchange row.
 
 ### Reviewer
 

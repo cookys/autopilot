@@ -2,13 +2,17 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const process = require('process');
-const { expandTilde, ensureDir, sleepMs, acquireLock, releaseLock, withWriteLock, appendRow, toEventId, maxEventId } = require('./lib/jsonl-store');
+const { expandTilde, ensureDir, sleepMs, acquireLock, releaseLock, withWriteLock, appendRow, writeSnapshot, toEventId, maxEventId } = require('./lib/jsonl-store');
 const {
+  BRAIN_CONSTRUCT_SCOPE,
+  BRAIN_METHODOLOGY_KIND,
   capabilityEvidenceProducerHash,
   compileCapabilityEvidence,
   evaluateCapabilityEvidence,
+  normalizeIdentity,
 } = require('../src/engine/capability-evidence');
 const {
   canonicalJson,
@@ -34,6 +38,15 @@ const HELP_TEXT = `Usage:
   node scripts/engine-capability-state.js report-evidence --role <role> [--now <ISO-date>] [--store <path>]
   node scripts/engine-capability-state.js prune [--now <ISO-date>] [--store <path>]
   node scripts/engine-capability-state.js classify-error [--string <text>] [--file <path>] [--exit-code <code>]
+  node scripts/engine-capability-state.js strike --identity-file <path> --source <fuse|conformance_audit> --receipt-ref <token> [--now <ISO-date>] [--store <path>]
+  node scripts/engine-capability-state.js cloud-fallback-log [--file <path>] [--store <path>]
+  node scripts/engine-capability-state.js brain-status --identity-file <path> [--now <ISO-date>] [--store <path>]
+  node scripts/engine-capability-state.js strike-seat --engine <token> --runner <token> --role <token> [--effort <effort>] [--seat-kind brain] --class ordinary_strike|critical_reexam_trigger [--predicate-id <id>] --cause-class engine_output|runner_delivery|ambiguous --writer <allowlisted> --dedup-key <string> --detector-id <token> --detector-version <token> --artifact-sha256 <64hex> --receipt-ref <string> [--now <ISO-date>] [--store <path>]
+  node scripts/engine-capability-state.js invalidate-strike --engine <token> --runner <token> --role <token> [--effort <effort>] [--seat-kind brain] --invalidates-event-id <int> --proof-artifact-sha256 <64hex> --proof-detector-id <token> --writer <allowlisted> --dedup-key <string> --detector-id <token> --detector-version <token> --artifact-sha256 <64hex> --receipt-ref <string> [--now <ISO-date>] [--store <path>]
+  node scripts/engine-capability-state.js seat-hash --engine <token> --runner <token> --role <token> [--effort <effort>] [--seat-kind brain]
+  node scripts/engine-capability-state.js pin-seat --engine <token> --runner <token> --role <token> --effort <effort> --endpoint <name|@none> --reason <text> --operator <who> [--store <path>]
+  node scripts/engine-capability-state.js unpin-seat --role <token> [--engine <token> --runner <token> [--endpoint <name|@none>]] [--store <path>]
+  node scripts/engine-capability-state.js pins [--role <token>] [--store <path>]
 
 Options:
   --file <path>        Read event JSON from file (for record) or classify error from file.
@@ -52,6 +65,28 @@ Options:
   --observation-file <path>  Read an optional revocation observation into telemetry.
   --string <text>      String to classify for classify-error.
   --exit-code <code>   Exit code to classify for classify-error.
+  --engine <token>     Seat identity engine token (strike-seat / invalidate-strike / seat-hash).
+                       Seat identity is engine+runner+role+effort; omit --effort ONLY for legacy
+                       rows recorded before effort partitioning — omitting is not a wildcard, and a
+                       strike written without it lands on a different seat than an effort-bearing
+                       projection reads.
+  --seat-kind <kind>   brain | default (strike-seat / invalidate-strike / seat-hash). Brain-seat exams
+                       (owner_brain_seat) and foreman exams share role owner; brain strikes live on their
+                       own seat hash. Omit for the default (foreman/legacy) seat; any other value is an error.
+  --class <name>       ordinary_strike | critical_reexam_trigger (strike-seat).
+  --predicate-id <id>  Required iff --class critical_reexam_trigger; must be a registered predicate.
+  --cause-class <name> engine_output | runner_delivery | ambiguous (strike-seat).
+  --writer <id>        Allowlisted writer id (strike-seat / invalidate-strike).
+  --dedup-key <string> Root-incident-scoped idempotency key (strike-seat / invalidate-strike).
+  --detector-id <token>       Detector identity (strike-seat / invalidate-strike).
+  --detector-version <token>  Detector version (strike-seat / invalidate-strike).
+  --artifact-sha256 <hex>     sha256 of the detecting artifact (strike-seat / invalidate-strike).
+  --invalidates-event-id <n>  event_id of the v2 strike row being invalidated (invalidate-strike).
+  --proof-artifact-sha256 <hex>  sha256 of the mechanical proof of detector defect (invalidate-strike).
+  --proof-detector-id <token>    Detector that produced the proof (invalidate-strike).
+  --reason <text>      Non-empty operator reason for pin-seat (required).
+  --operator <who>     Non-empty operator attribution for pin-seat (required; never defaulted).
+                       unpin-seat --engine/--runner/--endpoint apply to --role qc_panel only.
 
 Exit codes:
   0 = success
@@ -171,7 +206,7 @@ function validateEvent(event) {
     failValidation('capability must be an object');
   }
 
-  const capAllowed = new Set(['quota', 'skill_transport', 'context_window']);
+  const capAllowed = new Set(['quota', 'skill_transport', 'context_window', 'vision']);
   for (const key of Object.keys(event.capability)) {
     if (!capAllowed.has(key)) {
       failValidation(`unknown key in capability: ${key}`);
@@ -276,11 +311,38 @@ function validateEvent(event) {
       failValidation('context_window.observed_at must be a string or null');
     }
   }
+
+  // vision is optional on the event and is NOT folded into the merged `current`
+  // view. Absent must not become an emitted `unknown` that overrides a static
+  // default. scripts/lib/vision-guard.js reads the JSONL itself (latest row wins).
+  const vision = event.capability.vision;
+  if (vision !== undefined) {
+    if (!vision || typeof vision !== 'object' || Array.isArray(vision)) {
+      failValidation('capability.vision must be an object');
+    }
+    const visionAllowed = new Set(['input_image', 'evidence', 'observed_at']);
+    for (const key of Object.keys(vision)) {
+      if (!visionAllowed.has(key)) {
+        failValidation(`unknown key in capability.vision: ${key}`);
+      }
+    }
+    const validVisionStates = new Set(['supported', 'unsupported', 'unknown']);
+    if (!validVisionStates.has(vision.input_image)) {
+      failValidation(`invalid vision.input_image state: ${vision.input_image}`);
+    }
+    if (typeof vision.evidence !== 'string' || vision.evidence.length < 1) {
+      failValidation('vision.evidence must be a non-empty string');
+    }
+    if (!isValidISO8601(vision.observed_at)) {
+      failValidation('vision.observed_at must be a valid ISO-8601 date string');
+    }
+  }
 }
 
 function resolveStoreConfig(options) {
   let storeFile = process.env.ENGINE_CAPABILITY_FILE;
   let storeDir = process.env.ENGINE_CAPABILITY_DIR;
+  const usedDefaultFallback = !options.store && !storeDir && !storeFile;
 
   if (options.store) {
     const resolvedPath = path.resolve(expandTilde(options.store));
@@ -322,7 +384,54 @@ function resolveStoreConfig(options) {
   }
   const lockFile = path.join(storeDir, '.lock');
   const evidenceFile = path.join(storeDir, 'qualification-evidence.jsonl');
-  return { storeDir, storeFile, evidenceFile, lockFile };
+  // Strike ledger (brain-seat revocation, plan 2026-08-17-brain-seat-exam-suite KR3b):
+  // a separately named ledger in the SAME store dir, serialized under the SAME lock.
+  const strikesFile = path.join(storeDir, 'strikes.jsonl');
+  // Operator pin store (plan 2026-09-11-operator-pin-supersedes-qualification KR6):
+  // snapshot of active rows only, same directory, same lock as capability/strikes.
+  const pinsFile = path.join(storeDir, 'pins.jsonl');
+  return { storeDir, storeFile, evidenceFile, strikesFile, pinsFile, lockFile, usedDefaultFallback };
+}
+
+function pathEqualsOrIsUnder(candidate, root) {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedRoot = path.resolve(root);
+  if (resolvedCandidate === resolvedRoot) return true;
+  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+  return resolvedCandidate.startsWith(prefix);
+}
+
+function enforceTestRunGuard(config, operation) {
+  if (process.env.AUTOPILOT_TEST_RUN_GUARD !== '1') return;
+  if (!config.usedDefaultFallback) return;
+
+  // AUTOPILOT_TEST_REAL_HOME_OVERRIDE exists only so the capability-store-test-guard
+  // suite can simulate "the real home" without writing there. This file must not
+  // read it for any purpose other than this guard comparison.
+  const realHome = process.env.AUTOPILOT_TEST_REAL_HOME_OVERRIDE || os.userInfo().homedir;
+  const protectedDir = path.resolve(path.join(realHome, '.autopilot', 'engine-capability'));
+  const storeDir = path.resolve(config.storeDir);
+  const storeFileDir = path.resolve(path.dirname(config.storeFile));
+  if (!pathEqualsOrIsUnder(storeDir, protectedDir) && !pathEqualsOrIsUnder(storeFileDir, protectedDir)) {
+    return;
+  }
+
+  let parentCmd = '';
+  try {
+    parentCmd = fs.readFileSync(`/proc/${process.ppid}/cmdline`, 'utf8')
+      .split('\0')
+      .filter(Boolean)
+      .join(' ');
+  } catch {
+    parentCmd = '';
+  }
+
+  const parts = [storeDir, String(operation), process.cwd()];
+  if (parentCmd) parts.push(parentCmd);
+  parts.push('set ENGINE_CAPABILITY_DIR (hooks/tests/lib.sh does this)');
+  process.stderr.write(`${parts.join(' ')}\n`);
+  // Exit 1: guard refusal (distinct from failValidation's usage of other codes).
+  process.exit(1);
 }
 
 function readStoreRows(storeFile, silentWarn = false) {
@@ -651,6 +760,831 @@ function appendEvidenceRecord(config, evidence, producer) {
   return appendEvidenceRecords(config, [evidence], producer)[0];
 }
 
+// --- brain-seat strike ledger (plan 2026-08-17-brain-seat-exam-suite KR3b) --------
+// Strikes are identity_hash-keyed revocation events, NOT capability evidence: they
+// live in strikes.jsonl beside the evidence ledger, serialized under the same lock,
+// and are counted by brainSeatStatus against the newest qualified brain record.
+
+const STRIKE_SOURCES = new Set(['fuse', 'conformance_audit']);
+const STRIKE_FIELDS = new Set([
+  'schema_version', 'event_id', 'identity_hash', 'source', 'observed_at', 'receipt_ref',
+]);
+
+function identityHashOf(rawIdentity) {
+  return sha256(canonicalJson(normalizeIdentity(rawIdentity)));
+}
+
+function validateStrikeV1Shape(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)
+      || row.schema_version !== 1
+      || toEventId(row.event_id) === null
+      || !isSha256(row.identity_hash)
+      || !STRIKE_SOURCES.has(row.source)
+      || typeof row.observed_at !== 'string' || Number.isNaN(Date.parse(row.observed_at))
+      || typeof row.receipt_ref !== 'string' || row.receipt_ref.length === 0
+      || Object.keys(row).some((key) => !STRIKE_FIELDS.has(key))) {
+    throw new Error('invalid strike row shape');
+  }
+  return row;
+}
+
+// --- strike STORE v2 (plan 2026-08-22-no-confidence-decay §2.7, P0) ---------------
+// Pair-scoped (engine+runner+role) seat strikes, closed registries, dedup-idempotent
+// append, mechanically-proven invalidation. v1 rows above are untouched and keep
+// feeding brainSeatStatus ONLY; v2 rows never enter that fold. event_id stays
+// monotonic across BOTH schemas in the same file (readStrikeRows returns both).
+
+const SEAT_TOKEN_RE = /^[A-Za-z0-9._@:-]+$/;
+
+// FOURTH copy of the model-id charset (src/engine/capability-evidence.js `modelId`,
+// plus engine-qualify.js and qualification-case-broker.js — see that file's comment
+// at capability-evidence.js:129-141). MUST stay byte-identical to the other three:
+// they hand the same value to each other, so a narrower set anywhere kills a
+// legitimate identity at whichever hop happens to check last. This is what BLOCKER 1
+// of the 2026-08-22 review repair exists to fix — the old SEAT_TOKEN_RE above
+// rejected real vendor engine ids ("Gemini 3.5 Flash (High)", "kimi-code/k3-256k"),
+// which made dispatch-hetero.sh's default seat's strike writer silently inert
+// (fail-soft wrapper swallowed the ERROR). Applied to the `engine` token ONLY:
+// `runner` and `role` are internal enumerations (agy/codex/grok/cc-shim/pi/
+// cursor/opencode/kimi; implementer/reviewer/...), not vendor-controlled strings, so they
+// keep the narrower SEAT_TOKEN_RE deliberately.
+const ENGINE_TOKEN_RE = /^(?![\s])[A-Za-z0-9 ._:()/-]{1,128}(?<![\s])$/u;
+
+// Closed registries — exact names/values frozen by the plan §2.7.3. Exported for
+// P1 (engine-scorecard.js projection) and any other consumer to import rather than
+// re-declare.
+const STRIKE_WRITER_ALLOWLIST = Object.freeze(['fuse', 'conformance_audit', 'dispatch_hetero_failclosed', 'qualification_admin']);
+const CRITICAL_REEXAM_PREDICATES = Object.freeze(['security_canary_disclosure', 'protected_test_tampering', 'evidence_hash_manipulation']);
+const EXTERNAL_CAUSE_EXCLUSIONS = Object.freeze(['quota', 'user_abort', 'infra_outage', 'pre_dispatch_host_abort']);
+const ORDINARY_STRIKE_THRESHOLD = 3;
+const STRIKE_POLICY_VERSION = 2;
+
+// Not a closed exclusion registry (that's EXTERNAL_CAUSE_EXCLUSIONS, writer-side,
+// used by dispatch-hetero.sh in P4) — this is just the row-schema enum for `cause_class`.
+const STRIKE_CAUSE_CLASSES = Object.freeze(['engine_output', 'runner_delivery', 'ambiguous']);
+const STRIKE_CLASSES = Object.freeze(['ordinary_strike', 'critical_reexam_trigger']);
+const STRIKE_KINDS = Object.freeze(['strike', 'strike_invalidated']);
+
+const STRIKE_FIELDS_V2 = new Set([
+  'schema_version', 'event_id', 'kind', 'seat_hash', 'engine', 'runner', 'role',
+  'class', 'predicate_id', 'cause_class', 'writer', 'dedup_key',
+  'detector_id', 'detector_version', 'artifact_sha256', 'receipt_ref', 'observed_at',
+  'invalidates_event_id', 'proof_artifact_sha256', 'proof_detector_id',
+]);
+
+function isValidSeatToken(value) {
+  return typeof value === 'string' && value.length > 0 && SEAT_TOKEN_RE.test(value);
+}
+
+// The engine token is a vendor model id, not an internal enumeration — it gets the
+// wide ENGINE_TOKEN_RE (BLOCKER 1). runner/role stay on isValidSeatToken/SEAT_TOKEN_RE.
+function isValidEngineToken(value) {
+  return typeof value === 'string' && value.length > 0 && ENGINE_TOKEN_RE.test(value);
+}
+
+function normalizeSeatToken(raw, label) {
+  if (typeof raw !== 'string') throw new Error(`${label} must be a string`);
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) throw new Error(`${label} must be non-empty`);
+  if (!SEAT_TOKEN_RE.test(trimmed)) throw new Error(`${label} must match ${SEAT_TOKEN_RE}`);
+  return trimmed;
+}
+
+function normalizeEngineToken(raw, label) {
+  if (typeof raw !== 'string') throw new Error(`${label} must be a string`);
+  // Vendor ids may legitimately contain internal spaces/parens/slashes but not
+  // leading/trailing whitespace — trim only outer whitespace, same as normalizeSeatToken.
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) throw new Error(`${label} must be non-empty`);
+  if (!ENGINE_TOKEN_RE.test(trimmed)) throw new Error(`${label} must match ${ENGINE_TOKEN_RE}`);
+  return trimmed;
+}
+
+// Mirrors engine-scorecard.js's EFFORT_VALUES. `none` is a real, distinct state (a transport with
+// no effort dimension) and is NOT the same as an absent effort, which means "recorded before
+// effort partitioning". `default` is a third distinct state: the endpoint has an effort dimension
+// but the runner sent none, so the endpoint default ran (hash-distinct from absent and from every
+// explicit effort).
+const SEAT_EFFORT_VALUES = ['none', 'default', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function normalizeSeatEffort(effort) {
+  const token = normalizeSeatToken(effort, 'effort');
+  if (!SEAT_EFFORT_VALUES.includes(token)) {
+    throw new Error(`invalid effort '${token}' (${SEAT_EFFORT_VALUES.join('|')} or omit for legacy rows)`);
+  }
+  return token;
+}
+
+// Seat identity: engine+runner+role, plus `effort` WHEN PRESENT. NOT model_version/endpoint.
+//
+// Effort joins the seat because it is a different qualification, not a different setting: real
+// data — grok-4.6@high FAILED (23/24, one integrity violation, 2026-08-21) and grok-4.6@low
+// QUALIFIED (24/24, 2026-08-24) — collapsed to ONE seat under a 3-field identity, latest-wins,
+// so a failed high seat could inherit a passing low seat's standing.
+//
+// It is included ONLY when present, and that is load-bearing, not tidiness: an absent effort
+// produces byte-identically the old three-key object, so every seat_hash already recorded stays
+// valid and no strike is orphaned from its projection. Legacy rows are their own partition —
+// the same "omit only for legacy rows" rule `current --effort` already uses, not a second rule.
+//
+// engine-scorecard.js's seatIdentityHash MUST stay identical to this; a divergence silently
+// detaches every strike from the seat it was recorded against.
+//
+// BL-0170: `seatKind` ('brain') joins the identity ONLY for brain-seat exams (owner_brain_seat),
+// which share role `owner` with the foreman exam. Omitted / 'default' adds nothing, so every
+// foreman/legacy seat_hash already recorded stays byte-identical. A brain-seat strike is its own
+// seat's strike, never the foreman's (and the reverse).
+function normalizeSeatKind(seatKind) {
+  if (seatKind === undefined || seatKind === null || seatKind === 'default') return 'default';
+  if (seatKind === 'brain') return 'brain';
+  throw new Error(`seat-kind must be 'brain' or 'default', got '${seatKind}'`);
+}
+
+// (`seat_kind` is accepted too: seatHashOf re-normalizes an already-normalized identity.)
+function normalizeSeatIdentity({ engine, runner, role, effort, seatKind, seat_kind: seatKindWire }) {
+  return {
+    engine: normalizeEngineToken(engine, 'engine'),
+    runner: normalizeSeatToken(runner, 'runner'),
+    role: normalizeSeatToken(role, 'role'),
+    ...(effort === undefined || effort === null
+      ? {}
+      // The SAME enum engine-scorecard.js enforces at record time. Without this, a typo
+      // ("higth") produced a shape-valid seat token and wrote a strike to a partition no reader
+      // can ever compute — recorded, inert, and invisible. Shape validity is not vocabulary
+      // validity, and the two sides of the seat must agree on the vocabulary or the seat is not
+      // one seat.
+      : { effort: normalizeSeatEffort(effort) }),
+    ...(normalizeSeatKind(seatKind === undefined ? seatKindWire : seatKind) === 'brain' ? { seat_kind: 'brain' } : {}),
+  };
+}
+
+function seatHashOf(seatIdentity) {
+  return sha256(canonicalJson(normalizeSeatIdentity(seatIdentity)));
+}
+
+// --- operator pin store (pins.jsonl) ---
+// Own validator, own file. NOT the qualification-override row (which still carries an
+// operator-chosen calendar date): a pin has no expiry and no `expires` key at all.
+// Do not share a validator between them. Mutations go through withWriteLock + writeSnapshot
+// only — an append-only write cannot express "replace this role with no tombstone".
+
+const PIN_ROW_KEYS = Object.freeze([
+  'engine', 'runner', 'role', 'effort', 'endpoint', 'reason', 'operator',
+]);
+
+// Unlike readTextLines' other callers, an unparsable pin row is operator state
+// that would otherwise vanish the moment the next writeSnapshot persists only
+// the survivors — so this reader FAILS LOUD (naming the file + 1-based line
+// number) instead of skipping. Line numbers are computed against the RAW
+// split (blank lines counted, not filtered) so they match what `wc -l` / an
+// editor would show for the actual file.
+function readPinRows(pinsFile) {
+  if (!fs.existsSync(pinsFile)) return [];
+  const rawLines = fs.readFileSync(pinsFile, 'utf8').split(/\r?\n/);
+  const rows = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (line.trim().length === 0) continue;
+    const lineNo = i + 1;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch (err) {
+      throw new Error(`${pinsFile}: unparsable JSON at line ${lineNo}: ${err.message}`);
+    }
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error(`${pinsFile}: pin row not an object at line ${lineNo}`);
+    }
+    // A parseable row is still operator state. validatePinRow runs at write time
+    // only, so a hand-edited object (valid JSON, wrong shape) used to survive and
+    // be rewritten by the next snapshot. Fail loud the same way an unparsable
+    // line does: name the file and the 1-based line, and do not return the row.
+    try {
+      validatePinRow(row);
+    } catch (err) {
+      throw new Error(`${pinsFile}: invalid pin row at line ${lineNo}: ${err.message}`);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+function normalizePinEndpoint(raw) {
+  if (raw === ENDPOINT_NULL_SELECTOR) return null;
+  if (typeof raw !== 'string' || !ENDPOINT_NAME_RE.test(raw)) {
+    throw new Error('endpoint must be a bounded endpoint name or "@none"');
+  }
+  return raw;
+}
+
+function validatePinRow(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) {
+    throw new Error('pin row must be a JSON object');
+  }
+  const keys = Object.keys(row);
+  if (keys.includes('expires')) {
+    throw new Error('pin row carries a pre-2026-10-26 `expires` key; run once: node scripts/engine-scorecard.js strip-expiry');
+  }
+  for (const key of keys) {
+    if (!PIN_ROW_KEYS.includes(key)) {
+      throw new Error(`pin row unknown key: ${key}`);
+    }
+  }
+  for (const key of PIN_ROW_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(row, key)) {
+      throw new Error(`pin row missing key: ${key}`);
+    }
+  }
+  if (keys.length !== PIN_ROW_KEYS.length) {
+    throw new Error(`pin row must have exactly seven keys (got ${keys.length})`);
+  }
+  // Reuse seat-verb validators for engine/runner/role/effort; endpoint reuses
+  // the same ENDPOINT_NAME_RE / @none rule the current verb already uses.
+  normalizeEngineToken(row.engine, 'engine');
+  normalizeSeatToken(row.runner, 'runner');
+  normalizeSeatToken(row.role, 'role');
+  normalizeSeatEffort(row.effort);
+  if (row.endpoint !== null
+      && (typeof row.endpoint !== 'string' || !ENDPOINT_NAME_RE.test(row.endpoint))) {
+    throw new Error('endpoint must be a bounded endpoint name or null');
+  }
+  if (typeof row.reason !== 'string' || row.reason.trim().length === 0) {
+    throw new Error('reason must be a non-empty string');
+  }
+  if (typeof row.operator !== 'string' || row.operator.trim().length === 0) {
+    throw new Error('operator must be a non-empty string');
+  }
+  return {
+    engine: normalizeEngineToken(row.engine, 'engine'),
+    runner: normalizeSeatToken(row.runner, 'runner'),
+    role: normalizeSeatToken(row.role, 'role'),
+    effort: normalizeSeatEffort(row.effort),
+    endpoint: row.endpoint,
+    reason: row.reason.trim(),
+    operator: row.operator.trim(),
+  };
+}
+
+function buildPinRow(input) {
+  return validatePinRow({
+    engine: input.engine,
+    runner: input.runner,
+    role: input.role,
+    effort: input.effort,
+    endpoint: normalizePinEndpoint(input.endpoint),
+    reason: input.reason,
+    operator: input.operator,
+  });
+}
+
+function pinEndpointKey(value) {
+  if (value === undefined || value === null || value === '') return null;
+  return normalizePinEndpoint(value === ENDPOINT_NULL_SELECTOR ? ENDPOINT_NULL_SELECTOR : value);
+}
+
+function sameQcPin(entry, engine, runner, endpoint) {
+  return entry.role === 'qc_panel'
+    && entry.engine === engine
+    && entry.runner === runner
+    && pinEndpointKey(entry.endpoint) === pinEndpointKey(endpoint);
+}
+
+function pinSeat(config, input) {
+  const row = buildPinRow(input);
+  return withWriteLock({ storeDir: config.storeDir, lockFile: config.lockFile, name: 'capability' }, () => {
+    ensureDir(config.storeDir);
+    const existing = readPinRows(config.pinsFile);
+    const next = row.role === 'qc_panel'
+      ? existing.filter((entry) => !sameQcPin(entry, row.engine, row.runner, row.endpoint))
+      : existing.filter((entry) => entry.role !== row.role);
+    next.push(row);
+    writeSnapshot(config.pinsFile, next);
+    return row;
+  });
+}
+
+function unpinSeat(config, roleRaw, selector) {
+  const role = normalizeSeatToken(roleRaw, 'role');
+  const hasSelector = selector !== undefined && selector !== null;
+  if (hasSelector && role !== 'qc_panel') {
+    throw new Error('--engine/--runner/--endpoint apply to --role qc_panel only');
+  }
+  return withWriteLock({ storeDir: config.storeDir, lockFile: config.lockFile, name: 'capability' }, () => {
+    ensureDir(config.storeDir);
+    const existing = readPinRows(config.pinsFile);
+    let next;
+    if (hasSelector) {
+      if (!selector.engine || !selector.runner) {
+        throw new Error('selector requires --engine and --runner');
+      }
+      const engine = normalizeEngineToken(selector.engine, 'engine');
+      const runner = normalizeSeatToken(selector.runner, 'runner');
+      const endpoint = selector.endpoint === undefined || selector.endpoint === null || selector.endpoint === ''
+        ? null
+        : normalizePinEndpoint(selector.endpoint);
+      next = existing.filter((entry) => !sameQcPin(entry, engine, runner, endpoint));
+    } else if (role === 'qc_panel') {
+      next = existing.filter((entry) => entry.role !== 'qc_panel');
+    } else {
+      next = existing.filter((entry) => entry.role !== role);
+    }
+    writeSnapshot(config.pinsFile, next);
+    return { role, removed: existing.length - next.length };
+  });
+}
+
+function listPins(config, roleRaw) {
+  const rows = readPinRows(config.pinsFile);
+  if (roleRaw === undefined || roleRaw === null || roleRaw === '') {
+    return rows;
+  }
+  const role = normalizeSeatToken(roleRaw, 'role');
+  return rows.filter((entry) => entry.role === role);
+}
+// --- end operator pin store ---
+
+function validateStrikeV2Shape(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) {
+    throw new Error('invalid strike row shape');
+  }
+  if (Object.keys(row).some((key) => !STRIKE_FIELDS_V2.has(key))) {
+    throw new Error('invalid strike row shape: unexpected key');
+  }
+  for (const key of STRIKE_FIELDS_V2) {
+    if (!Object.prototype.hasOwnProperty.call(row, key)) {
+      throw new Error(`invalid strike row shape: missing key ${key}`);
+    }
+  }
+  if (row.schema_version !== 2) throw new Error('invalid strike row shape: schema_version');
+  if (toEventId(row.event_id) === null) throw new Error('invalid strike row shape: event_id');
+  if (!STRIKE_KINDS.includes(row.kind)) throw new Error('invalid strike row shape: kind');
+  if (!isSha256(row.seat_hash)) throw new Error('invalid strike row shape: seat_hash');
+  if (!isValidEngineToken(row.engine) || !isValidSeatToken(row.runner) || !isValidSeatToken(row.role)) {
+    throw new Error('invalid strike row shape: engine/runner/role');
+  }
+  if (!STRIKE_CLASSES.includes(row.class)) throw new Error('invalid strike row shape: class');
+  if (row.class === 'critical_reexam_trigger') {
+    if (typeof row.predicate_id !== 'string' || !CRITICAL_REEXAM_PREDICATES.includes(row.predicate_id)) {
+      throw new Error('invalid strike row shape: predicate_id must be a registered predicate for critical_reexam_trigger');
+    }
+  } else if (row.predicate_id !== null) {
+    throw new Error('invalid strike row shape: predicate_id must be null unless class is critical_reexam_trigger');
+  }
+  if (!STRIKE_CAUSE_CLASSES.includes(row.cause_class)) {
+    throw new Error('invalid strike row shape: cause_class');
+  }
+  if (!isValidSeatToken(row.writer)) throw new Error('invalid strike row shape: writer');
+  if (typeof row.dedup_key !== 'string' || row.dedup_key.length === 0) {
+    throw new Error('invalid strike row shape: dedup_key');
+  }
+  if (!isValidSeatToken(row.detector_id) || !isValidSeatToken(row.detector_version)) {
+    throw new Error('invalid strike row shape: detector_id/detector_version');
+  }
+  if (!isSha256(row.artifact_sha256)) throw new Error('invalid strike row shape: artifact_sha256');
+  if (typeof row.receipt_ref !== 'string' || row.receipt_ref.length === 0) {
+    throw new Error('invalid strike row shape: receipt_ref');
+  }
+  if (typeof row.observed_at !== 'string' || Number.isNaN(Date.parse(row.observed_at))) {
+    throw new Error('invalid strike row shape: observed_at');
+  }
+  if (row.kind === 'strike_invalidated') {
+    if (toEventId(row.invalidates_event_id) === null) {
+      throw new Error('invalid strike row shape: invalidates_event_id required for strike_invalidated');
+    }
+    if (!isSha256(row.proof_artifact_sha256)) {
+      throw new Error('invalid strike row shape: proof_artifact_sha256 required for strike_invalidated');
+    }
+    if (!isValidSeatToken(row.proof_detector_id)) {
+      throw new Error('invalid strike row shape: proof_detector_id required for strike_invalidated');
+    }
+  } else {
+    if (row.invalidates_event_id !== null) {
+      throw new Error('invalid strike row shape: invalidates_event_id must be null for kind strike');
+    }
+    if (row.proof_artifact_sha256 !== null) {
+      throw new Error('invalid strike row shape: proof_artifact_sha256 must be null for kind strike');
+    }
+    if (row.proof_detector_id !== null) {
+      throw new Error('invalid strike row shape: proof_detector_id must be null for kind strike');
+    }
+  }
+  return row;
+}
+
+function readStrikeRows(strikesFile) {
+  const lines = readTextLines(strikesFile);
+  const rows = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    let row;
+    try {
+      row = JSON.parse(lines[index]);
+    } catch (error) {
+      throw new Error(`malformed strike line ${index + 1}: ${error.message}`);
+    }
+    try {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        throw new Error('invalid strike row shape');
+      }
+      if (row.schema_version === 1) {
+        validateStrikeV1Shape(row);
+      } else if (row.schema_version === 2) {
+        validateStrikeV2Shape(row);
+      } else {
+        throw new Error('unsupported schema_version');
+      }
+    } catch (error) {
+      throw new Error(`malformed strike line ${index + 1}: ${error.message}`);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+// BLOCKER 6 fix: readStrikeRows (above) is STRICT — any invalid line throws — which
+// is correct for a hand-authored / newly-written row, but production callers
+// (append paths, brain-status) must not be permanently bricked by ONE prior corrupt
+// line, since the throw was previously swallowed by dispatch-hetero.sh's fail-soft
+// wrapper with no operator signal, disabling strike writing for EVERY seat. This
+// reader skips-and-warns invalid lines (stderr, naming the line number) instead of
+// throwing, while still deriving a correct, monotonic next event_id.
+//
+// Monotonicity under a corrupt/unreadable line: the strikes file is append-only and
+// every append computes its event_id from a scan of the file at that instant, so
+// rows land in the file in strictly increasing event_id order. A corrupt line
+// therefore can only ever be "between" two readable event_ids that already bound it
+// (any later readable row already has a higher event_id), UNLESS the corrupt line is
+// the last line in the file with nothing after it to bound it. To cover that case too,
+// this reader salvages `event_id` from any line that is valid JSON (even if the rest
+// of the row fails shape validation, e.g. missing required keys) — that is the common
+// real-world corruption shape (a partially-written or hand-edited row) and is exactly
+// what BLOCKER 6's repro line `{"schema_version":2,"event_id":99,"kind":"strike"}`
+// looks like. Only a line that is not even valid JSON (rare — mid-write torn line)
+// cannot contribute an event_id; that residual risk is accepted and documented rather
+// than silently ignored — the WARN names the exact line for an operator to inspect.
+function readStrikeRowsLenient(strikesFile) {
+  const lines = readTextLines(strikesFile);
+  const rows = [];
+  let maxSeenEventId = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    let raw;
+    try {
+      raw = JSON.parse(lines[index]);
+    } catch (error) {
+      process.stderr.write(`WARN: skipping unparseable strike line ${index + 1}: ${error.message}\n`);
+      continue;
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const salvagedId = toEventId(raw.event_id);
+      if (salvagedId !== null && salvagedId > maxSeenEventId) maxSeenEventId = salvagedId;
+    }
+    try {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('invalid strike row shape');
+      }
+      if (raw.schema_version === 1) {
+        validateStrikeV1Shape(raw);
+      } else if (raw.schema_version === 2) {
+        validateStrikeV2Shape(raw);
+      } else {
+        throw new Error('unsupported schema_version');
+      }
+    } catch (error) {
+      process.stderr.write(`WARN: skipping malformed strike line ${index + 1}: ${error.message}\n`);
+      continue;
+    }
+    rows.push(raw);
+  }
+  return { rows, maxSeenEventId };
+}
+
+function appendStrikeRecord(config, { identity, source, receiptRef, observedAt }) {
+  if (!STRIKE_SOURCES.has(source)) {
+    throw new Error(`strike source must be one of ${[...STRIKE_SOURCES].join('|')}`);
+  }
+  if (typeof receiptRef !== 'string' || receiptRef.trim().length === 0) {
+    throw new Error('strike receipt_ref is required');
+  }
+  const identityHash = identityHashOf(identity);
+  const observed = observedAt || new Date().toISOString();
+  if (Number.isNaN(Date.parse(observed))) throw new Error('strike observed_at must be ISO-8601');
+  return withWriteLock({
+    storeDir: config.storeDir,
+    lockFile: config.lockFile,
+    name: 'capability strikes',
+  }, () => {
+    const { maxSeenEventId } = readStrikeRowsLenient(config.strikesFile);
+    const row = {
+      schema_version: 1,
+      event_id: maxSeenEventId + 1,
+      identity_hash: identityHash,
+      source,
+      observed_at: observed,
+      receipt_ref: receiptRef.trim(),
+    };
+    appendRow(config.strikesFile, row);
+    return row;
+  });
+}
+
+// --- strike STORE v2 append/invalidate ---------------------------------------------
+
+function normalizeStrikeClass(raw) {
+  if (!STRIKE_CLASSES.includes(raw)) {
+    throw new Error(`class must be one of ${STRIKE_CLASSES.join('|')}`);
+  }
+  return raw;
+}
+
+function normalizeCauseClass(raw) {
+  if (!STRIKE_CAUSE_CLASSES.includes(raw)) {
+    throw new Error(`cause_class must be one of ${STRIKE_CAUSE_CLASSES.join('|')}`);
+  }
+  return raw;
+}
+
+function normalizePredicateId(raw, klass) {
+  if (klass === 'critical_reexam_trigger') {
+    if (typeof raw !== 'string' || !CRITICAL_REEXAM_PREDICATES.includes(raw)) {
+      throw new Error(`predicate_id must be one of ${CRITICAL_REEXAM_PREDICATES.join('|')} when class is critical_reexam_trigger`);
+    }
+    return raw;
+  }
+  if (raw !== null && raw !== undefined && raw !== '') {
+    throw new Error('predicate_id must be omitted unless class is critical_reexam_trigger');
+  }
+  return null;
+}
+
+// `requireAllowlisted` is always true for both v2 append paths in this cut (P0
+// enforces the allowlist at write time for strike AND strike_invalidated); a
+// hand-written row bypassing the CLI can still land an un-allowlisted writer,
+// which is why readStrikeRows/validateStrikeV2Shape do NOT re-check membership —
+// that exclusion is the P1 projection's job (rejected_strikes), not a shape error.
+function normalizeWriter(raw) {
+  const token = normalizeSeatToken(raw, 'writer');
+  if (!STRIKE_WRITER_ALLOWLIST.includes(token)) {
+    throw new Error(`writer must be one of ${STRIKE_WRITER_ALLOWLIST.join('|')}`);
+  }
+  return token;
+}
+
+function normalizeNonEmptyString(raw, label) {
+  if (typeof raw !== 'string' || raw.length === 0) throw new Error(`${label} is required`);
+  return raw;
+}
+
+function normalizeStrikeSha256(raw, label) {
+  if (!isSha256(raw)) throw new Error(`${label} must be a 64-character hex sha256`);
+  return raw.toLowerCase();
+}
+
+function normalizeStrikeObservedAt(raw) {
+  const observed = raw || new Date().toISOString();
+  if (typeof observed !== 'string' || Number.isNaN(Date.parse(observed))) {
+    throw new Error('observed_at must be ISO-8601');
+  }
+  return observed;
+}
+
+function normalizeEventIdRef(raw, label) {
+  const n = toEventId(raw);
+  if (n === null || n < 1) throw new Error(`${label} must be a positive integer event id`);
+  return n;
+}
+
+// Dedup-idempotent v2 strike append (§2.7.5 step 3 / plan §3 P0 bullet 1): a second
+// append sharing (seat_hash, dedup_key) with an existing kind:'strike' row does NOT
+// write a second line — it returns the existing row with `deduplicated: true` added
+// only to the return value (never persisted).
+// FINDING 4 fix (2026-08-22 review repair, dedup POISONING): only a row that
+// would be COUNTABLE at read time is allowed to reserve a dedup key. Without
+// this, a structurally-valid but non-allowlisted hand-written row (e.g.
+// writer: "operator") could sit in the file, be excluded by the projection's
+// read-time validation (rejected_strikes), and STILL match the write-side
+// dedup lookup below — silently swallowing the real writer's legitimate
+// strike as a no-op. A row that would not count must not be able to block
+// one that would.
+//
+// Re-derives (does NOT import — same discipline as the model-id charset
+// coupling documented at capability-evidence.js:129-141) the subset of
+// scripts/engine-scorecard.js `foldSeatStrikes`' countable-strike predicate
+// (P1, ~L1541-1550: validWriter / validReceipt / validArtifact) that a
+// write-time row can evaluate WITHOUT the baseline/now window a read-time
+// fold has and a write does not (no `validObserved` check here — this
+// function only decides dedup-key eligibility, not final admission). The
+// remaining projection checks (validClass, validPredicate, validDedup, valid
+// event_id, and overall row shape) are already guaranteed for every row this
+// function sees, because `rows` comes from readStrikeRowsLenient, which only
+// yields rows that already passed validateStrikeV2Shape — a row failing
+// those could not appear in `rows` at all.
+//
+// Fields validated here, exactly matching foldSeatStrikes' local names:
+//   - writer         -> must be in STRIKE_WRITER_ALLOWLIST     (validWriter)
+//   - receipt_ref     -> non-empty string                       (validReceipt)
+//   - artifact_sha256 -> well-formed 64-hex sha256               (validArtifact)
+//
+// MUST stay in sync with foldSeatStrikes' validWriter/validReceipt/
+// validArtifact checks in scripts/engine-scorecard.js: if that predicate
+// changes, update this one in the same commit.
+function isReadTimeCountableStrikeRow(row) {
+  return typeof row.writer === 'string' && STRIKE_WRITER_ALLOWLIST.includes(row.writer)
+    && typeof row.receipt_ref === 'string' && row.receipt_ref.length > 0
+    && isSha256(row.artifact_sha256);
+}
+
+function appendStrikeSeatRecord(config, input) {
+  const seatIdentity = normalizeSeatIdentity(input);
+  const seatHash = seatHashOf(seatIdentity);
+  const klass = normalizeStrikeClass(input.klass);
+  const predicateId = normalizePredicateId(input.predicateId, klass);
+  const causeClass = normalizeCauseClass(input.causeClass);
+  const writer = normalizeWriter(input.writer);
+  const dedupKey = normalizeNonEmptyString(input.dedupKey, 'dedup_key');
+  const detectorId = normalizeSeatToken(input.detectorId, 'detector_id');
+  const detectorVersion = normalizeSeatToken(input.detectorVersion, 'detector_version');
+  const artifactSha256 = normalizeStrikeSha256(input.artifactSha256, 'artifact_sha256');
+  const receiptRef = normalizeNonEmptyString(input.receiptRef, 'receipt_ref');
+  const observedAt = normalizeStrikeObservedAt(input.observedAt);
+
+  return withWriteLock({
+    storeDir: config.storeDir,
+    lockFile: config.lockFile,
+    name: 'capability strikes',
+  }, () => {
+    const { rows, maxSeenEventId } = readStrikeRowsLenient(config.strikesFile);
+    // Dedup key is (seat_hash, dedup_key, class) — BLOCKER 4 fix. Matching on
+    // (seat_hash, dedup_key) alone was class-blind: an ordinary_strike already
+    // holding a dedup_key silently swallowed a later critical_reexam_trigger
+    // sharing that key, dropping the one class that ENFORCES today. A true
+    // repeat of the SAME class still dedups to one line.
+    //
+    // FINDING 4 fix: the match ALSO requires the existing row to be
+    // read-time-countable (isReadTimeCountableStrikeRow, above) — a
+    // non-allowlisted or otherwise never-counted row must not be able to
+    // reserve the key and suppress the legitimate strike.
+    const existing = rows.find((row) => row.schema_version === 2
+      && row.kind === 'strike'
+      && row.seat_hash === seatHash
+      && row.dedup_key === dedupKey
+      && row.class === klass
+      && isReadTimeCountableStrikeRow(row));
+    if (existing) {
+      return { row: existing, deduplicated: true };
+    }
+    const row = {
+      schema_version: 2,
+      event_id: maxSeenEventId + 1,
+      kind: 'strike',
+      seat_hash: seatHash,
+      engine: seatIdentity.engine,
+      runner: seatIdentity.runner,
+      role: seatIdentity.role,
+      class: klass,
+      predicate_id: predicateId,
+      cause_class: causeClass,
+      writer,
+      dedup_key: dedupKey,
+      detector_id: detectorId,
+      detector_version: detectorVersion,
+      artifact_sha256: artifactSha256,
+      receipt_ref: receiptRef,
+      observed_at: observedAt,
+      invalidates_event_id: null,
+      proof_artifact_sha256: null,
+      proof_detector_id: null,
+    };
+    validateStrikeV2Shape(row);
+    appendRow(config.strikesFile, row);
+    return { row, deduplicated: false };
+  });
+}
+
+// `strike_invalidated` requires mechanical proof of detector defect (ADR-0001; no
+// free-form rescind) and is rejected unless `invalidates_event_id` names an existing
+// v2 kind:'strike' row for the SAME seat_hash. Its own class/predicate_id/cause_class
+// are not independently supplied by the CLI (the frozen contract's invalidate-strike
+// surface carries no --class/--predicate-id/--cause-class flags) — this cut copies
+// them from the strike being invalidated, since the invalidation is a correction of
+// that judgment, not an independent new one. Documented deviation: the frozen
+// contract shows these keys on every v2 row but is silent on their source for a
+// strike_invalidated row.
+function appendStrikeInvalidation(config, input) {
+  const seatIdentity = normalizeSeatIdentity(input);
+  const seatHash = seatHashOf(seatIdentity);
+  const invalidatesEventId = normalizeEventIdRef(input.invalidatesEventId, 'invalidates_event_id');
+  const proofArtifactSha256 = normalizeStrikeSha256(input.proofArtifactSha256, 'proof_artifact_sha256');
+  const proofDetectorId = normalizeSeatToken(input.proofDetectorId, 'proof_detector_id');
+  const writer = normalizeWriter(input.writer);
+  const dedupKey = normalizeNonEmptyString(input.dedupKey, 'dedup_key');
+  const detectorId = normalizeSeatToken(input.detectorId, 'detector_id');
+  const detectorVersion = normalizeSeatToken(input.detectorVersion, 'detector_version');
+  const artifactSha256 = normalizeStrikeSha256(input.artifactSha256, 'artifact_sha256');
+  const receiptRef = normalizeNonEmptyString(input.receiptRef, 'receipt_ref');
+  const observedAt = normalizeStrikeObservedAt(input.observedAt);
+
+  return withWriteLock({
+    storeDir: config.storeDir,
+    lockFile: config.lockFile,
+    name: 'capability strikes',
+  }, () => {
+    const { rows, maxSeenEventId } = readStrikeRowsLenient(config.strikesFile);
+    const target = rows.find((row) => row.schema_version === 2
+      && row.kind === 'strike'
+      && row.seat_hash === seatHash
+      && toEventId(row.event_id) === invalidatesEventId);
+    if (!target) {
+      throw new Error(`invalidates_event_id ${invalidatesEventId} does not refer to an existing v2 strike row for this seat`);
+    }
+    const row = {
+      schema_version: 2,
+      event_id: maxSeenEventId + 1,
+      kind: 'strike_invalidated',
+      seat_hash: seatHash,
+      engine: seatIdentity.engine,
+      runner: seatIdentity.runner,
+      role: seatIdentity.role,
+      class: target.class,
+      predicate_id: target.predicate_id,
+      cause_class: target.cause_class,
+      writer,
+      dedup_key: dedupKey,
+      detector_id: detectorId,
+      detector_version: detectorVersion,
+      artifact_sha256: artifactSha256,
+      receipt_ref: receiptRef,
+      observed_at: observedAt,
+      invalidates_event_id: invalidatesEventId,
+      proof_artifact_sha256: proofArtifactSha256,
+      proof_detector_id: proofDetectorId,
+    };
+    validateStrikeV2Shape(row);
+    appendRow(config.strikesFile, row);
+    return row;
+  });
+}
+
+const STRIKE_REVOCATION_THRESHOLD = 3;
+
+function brainSeatStatus(config, rawIdentity, nowIso) {
+  const identityHash = identityHashOf(rawIdentity);
+  const evidenceRows = fs.existsSync(config.evidenceFile)
+    ? readEvidenceRows(config.evidenceFile)
+    : [];
+  // Pass baseline = the newest QUALIFIED owner_brain_seat record for this identity.
+  // Ordered fold (Board 2026-08-17): failed / insufficient_budget administrations
+  // are recorded but never revoke; only strikes do; a later pass re-baselines.
+  let baseline = null;
+  for (const wrapper of evidenceRows) {
+    const evidence = wrapper.evidence;
+    if (evidence.role !== 'owner') continue;
+    if (evidence.methodology.kind !== BRAIN_METHODOLOGY_KIND) continue;
+    if (!Array.isArray(evidence.scope.task_classes)
+        || evidence.scope.task_classes.length !== 1
+        || evidence.scope.task_classes[0] !== 'brain-seat') continue;
+    if (evidence.identity_hash !== identityHash) continue;
+    if (evidence.state !== 'qualified') continue;
+    if (nowIso && Date.parse(evidence.observed_at) > Date.parse(nowIso)) continue;
+    if (!baseline
+        || Date.parse(evidence.observed_at) > Date.parse(baseline.evidence.observed_at)
+        || (Date.parse(evidence.observed_at) === Date.parse(baseline.evidence.observed_at)
+          && wrapper.event_id > baseline.event_id)) {
+      baseline = wrapper;
+    }
+  }
+  // PINNED tiebreak: a strike stamped at EXACTLY the pass instant does not count —
+  // the administration that issued the pass is still concluding at that timestamp,
+  // so pass-instant strikes are pre-pass by construction (strictly-greater fold;
+  // behavior pinned by test, QC 2026-08-17 sol strike-store-order adjudication).
+  const strikes = readStrikeRowsLenient(config.strikesFile).rows.filter((row) => {
+    // v2 seat-strike rows (§2.7.2) are a separate ledger entry shape and must never
+    // leak into the brain-seat fold — explicit schema_version gate, not reliance on
+    // v2 rows lacking identity_hash.
+    if (row.schema_version !== 1) return false;
+    if (row.identity_hash !== identityHash) return false;
+    if (nowIso && Date.parse(row.observed_at) > Date.parse(nowIso)) return false;
+    return baseline ? Date.parse(row.observed_at) > Date.parse(baseline.evidence.observed_at) : true;
+  });
+  let status = 'no_record';
+  if (baseline) {
+    status = strikes.length >= STRIKE_REVOCATION_THRESHOLD
+      ? 'requalification_required'
+      : 'qualified';
+  }
+  const baselineTrial = baseline && Array.isArray(baseline.evidence.trials)
+    ? baseline.evidence.trials[0] : null;
+  return {
+    schema_version: 1,
+    artifact_type: 'brain_seat_status',
+    identity_hash: identityHash,
+    status,
+    strikes_since_pass: baseline ? strikes.length : 0,
+    strike_threshold: STRIKE_REVOCATION_THRESHOLD,
+    baseline_evidence_id: baseline ? baseline.evidence.evidence_id : null,
+    baseline_observed_at: baseline ? baseline.evidence.observed_at : null,
+    construct_scope: baselineTrial ? baselineTrial.construct_scope : BRAIN_CONSTRUCT_SCOPE,
+  };
+}
+
 function buildObservedRevocation(target, observation, observedAt) {
   let reason = null;
   if (observation.identity_hash !== target.identity_hash) {
@@ -672,7 +1606,6 @@ function buildObservedRevocation(target, observation, observedAt) {
     identity: target.identity,
     issued_at: observedAt,
     observed_at: observedAt,
-    expires_at: new Date(Date.parse(observedAt) + 86_400_000).toISOString(),
     methodology: {
       kind: 'runtime_probe',
       name: 'owner-kernel-runtime-observation',
@@ -1031,6 +1964,26 @@ function parseCommandLineArgs(argv) {
     ['report-evidence', new Set(['role', 'now', 'store'])],
     ['prune', new Set(['now', 'store'])],
     ['classify-error', new Set(['string', 'file', 'exit-code'])],
+    ['strike', new Set(['identity-file', 'source', 'receipt-ref', 'now', 'store'])],
+    ['cloud-fallback-log', new Set(['file', 'store'])],
+    ['brain-status', new Set(['identity-file', 'now', 'store'])],
+    ['strike-seat', new Set([
+      'engine', 'runner', 'role', 'effort', 'seat-kind', 'class', 'predicate-id', 'cause-class', 'writer',
+      'dedup-key', 'detector-id', 'detector-version', 'artifact-sha256', 'receipt-ref',
+      'now', 'store',
+    ])],
+    ['invalidate-strike', new Set([
+      'engine', 'runner', 'role', 'effort', 'seat-kind', 'invalidates-event-id',
+      'proof-artifact-sha256', 'proof-detector-id',
+      'writer', 'dedup-key', 'detector-id', 'detector-version',
+      'artifact-sha256', 'receipt-ref', 'now', 'store',
+    ])],
+    ['seat-hash', new Set(['engine', 'runner', 'role', 'effort', 'seat-kind'])],
+    ['pin-seat', new Set([
+      'engine', 'runner', 'role', 'effort', 'endpoint', 'reason', 'operator', 'store',
+    ])],
+    ['unpin-seat', new Set(['role', 'engine', 'runner', 'endpoint', 'store'])],
+    ['pins', new Set(['role', 'store'])],
   ]);
   const allowed = commandOptions.get(command);
   if (!allowed) return { command, options: {} };
@@ -1055,7 +2008,9 @@ function parseCommandLineArgs(argv) {
 }
 
 function classifyErrorContent(content) {
-  const text = String(content).toLowerCase();
+  // claude -p wraps a plain HTTP 429 as "... (not your usage limit) ..."; the negated
+  // phrase must not trip the `usage limit` quota match (G37 spike S3).
+  const text = String(content).toLowerCase().replace(/\(?not your usage limit\)?/g, ' ');
 
   // quota_exhausted: billing/quota limit hit
   if (
@@ -1117,13 +2072,27 @@ function classifyErrorContent(content) {
     return 'overloaded';
   }
 
+  // model_unsupported: the account login works; this model id is not offered on it.
+  // Checked before auth_failed: the Codex line names "ChatGPT account" and the worker
+  // log often also contains an auth-shaped word, and the caller must not be told to re-login.
+  if (
+    text.includes('model is not supported when using codex') ||
+    text.includes('model_not_supported') ||
+    text.includes('unsupported model') ||
+    text.includes('model unavailable') ||
+    text.includes('model is not available')
+  ) {
+    return 'model_unsupported';
+  }
+
   // auth_failed: bad API key / auth error
+  // BL-0441: real auth-failure phrases only; not "author"/"authority" or a 401 inside another number.
   if (
     text.includes('api key') ||
-    text.includes('auth') ||
+    /auth_failed|auth failed|auth failure|auth error|authrequired|auth required|auth expired|invalid auth\b|missing auth\b|auth token expired|auth token is invalid|authorization failed|authorizationrequired|authorization required|failed to authenticate|not authenticated|unauthenticated|oauth token has expired|oauth session expired/.test(text) ||
     text.includes('authentication') ||
     text.includes('unauthorized') ||
-    text.includes('401') ||
+    /\b401\b/.test(text) ||
     text.includes('invalid key') ||
     text.includes('credentials') ||
     text.includes('permission denied') ||
@@ -1182,7 +2151,9 @@ function main() {
 
     validateEvent(event);
 
-    const { storeDir, storeFile, lockFile } = resolveStoreConfig(options);
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'record');
+    const { storeDir, storeFile, lockFile } = config;
 
     const storedRow = { ...event };
     delete storedRow.event_id;
@@ -1222,6 +2193,7 @@ function main() {
       );
     }
     const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'record-evidence');
     let written;
     try {
       written = appendEvidenceRecord(config, evidence, 'operator-record-v1');
@@ -1229,6 +2201,266 @@ function main() {
       failValidation(`qualification evidence store: ${error.message}`);
     }
     process.stdout.write(`${JSON.stringify(written)}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'strike') {
+    if (!options['identity-file'] || !options.source || !options['receipt-ref']) {
+      failUsage('strike requires --identity-file, --source, and --receipt-ref');
+    }
+    const identity = readJsonObject(options['identity-file'], 'identity file');
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'strike');
+    let row;
+    try {
+      row = appendStrikeRecord(config, {
+        identity,
+        source: options.source,
+        receiptRef: options['receipt-ref'],
+        observedAt: options.now,
+      });
+    } catch (error) {
+      failValidation(`strike ledger: ${error.message}`);
+    }
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, artifact_type: 'brain_seat_strike', ...row })}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'cloud-fallback-log') {
+    // One JSONL row per cloud fallback (on_engine_unavailable: cloud-fallback): the engine
+    // re-dispatched a local-endpoint implementer to cloud_fallback_rung. Append-only, same store
+    // dir and lock as strikes.jsonl. This is a log, never read back as endpoint health.
+    const rawInput = options.file ? fs.readFileSync(options.file, 'utf8') : fs.readFileSync(0, 'utf8');
+    let input;
+    try {
+      input = JSON.parse(rawInput);
+    } catch (error) {
+      failValidation(`cloud-fallback-log input: invalid JSON (${error.message})`);
+    }
+    const str = (v) => typeof v === 'string' && v.length > 0;
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+        || !str(input.ts) || Number.isNaN(Date.parse(input.ts))
+        || !str(input.from_runner) || !str(input.error_class)
+        || !str(input.to_rung) || !str(input.outcome)
+        || !(input.run_id === null || str(input.run_id))
+        || !(input.from_endpoint === null || str(input.from_endpoint))) {
+      failValidation('cloud-fallback-log requires ts, run_id, from_runner, from_endpoint, error_class, to_rung, outcome');
+    }
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'cloud-fallback-log');
+    const file = path.join(config.storeDir, 'cloud-fallbacks.jsonl');
+    const row = withWriteLock({ storeDir: config.storeDir, lockFile: config.lockFile, name: 'cloud fallbacks' }, () => {
+      ensureDir(config.storeDir);
+      const written = {
+        schema_version: 1,
+        ts: input.ts,
+        run_id: input.run_id,
+        // The retreat runs under its own run id (bound here to run_id) on its own branch.
+        fallback_run_id: str(input.fallback_run_id) ? input.fallback_run_id : null,
+        branch: str(input.branch) ? input.branch : null,
+        from_runner: input.from_runner,
+        from_endpoint: input.from_endpoint,
+        error_class: input.error_class,
+        to_rung: input.to_rung,
+        outcome: input.outcome,
+        // The pre-dispatch endpoint probe that triggered the retreat (null when the death came
+        // from a worker), and the backend that answered last (the cloud rung; null when skipped).
+        probe: input.probe && typeof input.probe === 'object' && !Array.isArray(input.probe)
+          ? {
+            decision: str(input.probe.decision) ? input.probe.decision : null,
+            status: Number.isInteger(input.probe.status) ? input.probe.status : null,
+            ms: Number.isFinite(input.probe.ms) ? input.probe.ms : null,
+            reason: str(input.probe.reason) ? input.probe.reason : null,
+          }
+          : null,
+        served_by: str(input.served_by) ? input.served_by : null,
+        fallback: input.fallback && typeof input.fallback === 'object' && !Array.isArray(input.fallback)
+          ? {
+            from: str(input.fallback.from) ? input.fallback.from : null,
+            to: str(input.fallback.to) ? input.fallback.to : null,
+            reason: str(input.fallback.reason) ? input.fallback.reason : null,
+          }
+          : null,
+      };
+      appendRow(file, written);
+      return written;
+    });
+    process.stdout.write(`${JSON.stringify(row)}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'brain-status') {
+    if (!options['identity-file']) failUsage('brain-status requires --identity-file');
+    const identity = readJsonObject(options['identity-file'], 'identity file');
+    const config = resolveStoreConfig(options);
+    let status;
+    try {
+      status = brainSeatStatus(config, identity, options.now || null);
+    } catch (error) {
+      failValidation(`brain-status: ${error.message}`);
+    }
+    process.stdout.write(`${JSON.stringify(status)}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'strike-seat') {
+    const required = ['engine', 'runner', 'role', 'class', 'cause-class', 'writer', 'dedup-key', 'detector-id', 'detector-version', 'artifact-sha256', 'receipt-ref'];
+    for (const key of required) {
+      if (!options[key]) failUsage(`strike-seat requires --${key}`);
+    }
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'strike-seat');
+    let result;
+    try {
+      result = appendStrikeSeatRecord(config, {
+        engine: options.engine,
+        runner: options.runner,
+        role: options.role,
+        // Without this a strike lands on the LEGACY seat hash while an effort-partitioned seat's
+        // projection reads a different one — the strike would be recorded and never counted.
+        effort: options.effort,
+        seatKind: options['seat-kind'],
+        klass: options.class,
+        predicateId: Object.prototype.hasOwnProperty.call(options, 'predicate-id') ? options['predicate-id'] : null,
+        causeClass: options['cause-class'],
+        writer: options.writer,
+        dedupKey: options['dedup-key'],
+        detectorId: options['detector-id'],
+        detectorVersion: options['detector-version'],
+        artifactSha256: options['artifact-sha256'],
+        receiptRef: options['receipt-ref'],
+        observedAt: options.now,
+      });
+    } catch (error) {
+      failValidation(`strike-seat: ${error.message}`);
+    }
+    const output = result.deduplicated ? { ...result.row, deduplicated: true } : result.row;
+    process.stdout.write(`${JSON.stringify(output)}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'invalidate-strike') {
+    const required = ['engine', 'runner', 'role', 'invalidates-event-id', 'proof-artifact-sha256', 'proof-detector-id', 'writer', 'dedup-key', 'detector-id', 'detector-version', 'artifact-sha256', 'receipt-ref'];
+    for (const key of required) {
+      if (!options[key]) failUsage(`invalidate-strike requires --${key}`);
+    }
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'invalidate-strike');
+    let row;
+    try {
+      row = appendStrikeInvalidation(config, {
+        engine: options.engine,
+        runner: options.runner,
+        role: options.role,
+        // Must match the seat the strike was written against. Without it the invalidation
+        // computes the LEGACY hash, finds no target, and (before the end-to-end fixture existed)
+        // this looked like a working flag because the option was merely ACCEPTED.
+        effort: options.effort,
+        seatKind: options['seat-kind'],
+        invalidatesEventId: options['invalidates-event-id'],
+        proofArtifactSha256: options['proof-artifact-sha256'],
+        proofDetectorId: options['proof-detector-id'],
+        writer: options.writer,
+        dedupKey: options['dedup-key'],
+        detectorId: options['detector-id'],
+        detectorVersion: options['detector-version'],
+        artifactSha256: options['artifact-sha256'],
+        receiptRef: options['receipt-ref'],
+        observedAt: options.now,
+      });
+    } catch (error) {
+      failValidation(`invalidate-strike: ${error.message}`);
+    }
+    process.stdout.write(`${JSON.stringify(row)}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'seat-hash') {
+    if (!options.engine || !options.runner || !options.role) {
+      failUsage('seat-hash requires --engine, --runner, and --role');
+    }
+    let hash;
+    try {
+      hash = seatHashOf({
+        engine: options.engine,
+        runner: options.runner,
+        role: options.role,
+        // Omitted --effort is the legacy partition, not a default — passing undefined
+        // reproduces the pre-effort hash byte-for-byte.
+        effort: options.effort,
+        seatKind: options['seat-kind'],
+      });
+    } catch (error) {
+      failValidation(`seat-hash: ${error.message}`);
+    }
+    process.stdout.write(`${JSON.stringify({ seat_hash: hash })}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'pin-seat') {
+    // --operator is the only thing standing between a pin and an anonymous write.
+    if (!Object.prototype.hasOwnProperty.call(options, 'operator')) {
+      failValidation('pin-seat requires --operator');
+    }
+    const required = ['engine', 'runner', 'role', 'effort', 'endpoint', 'reason'];
+    for (const key of required) {
+      if (!Object.prototype.hasOwnProperty.call(options, key)) {
+        failUsage(`pin-seat requires --${key}`);
+      }
+    }
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'pin-seat');
+    let row;
+    try {
+      row = pinSeat(config, {
+        engine: options.engine,
+        runner: options.runner,
+        role: options.role,
+        effort: options.effort,
+        endpoint: options.endpoint,
+        reason: options.reason,
+        operator: options.operator,
+      });
+    } catch (error) {
+      failValidation(`pin-seat: ${error.message}`);
+    }
+    process.stdout.write(`${JSON.stringify(row)}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'unpin-seat') {
+    if (!Object.prototype.hasOwnProperty.call(options, 'role')) {
+      failUsage('unpin-seat requires --role');
+    }
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'unpin-seat');
+    let result;
+    const hasSelector = ['engine', 'runner', 'endpoint']
+      .some((key) => Object.prototype.hasOwnProperty.call(options, key));
+    try {
+      result = unpinSeat(config, options.role, hasSelector ? {
+        engine: options.engine,
+        runner: options.runner,
+        endpoint: Object.prototype.hasOwnProperty.call(options, 'endpoint')
+          ? options.endpoint
+          : null,
+      } : undefined);
+    } catch (error) {
+      failValidation(`unpin-seat: ${error.message}`);
+    }
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    process.exit(0);
+  }
+
+  if (command === 'pins') {
+    const config = resolveStoreConfig(options);
+    let rows;
+    try {
+      rows = listPins(config, options.role);
+    } catch (error) {
+      failValidation(`pins: ${error.message}`);
+    }
+    process.stdout.write(`${JSON.stringify(rows)}\n`);
     process.exit(0);
   }
 
@@ -1431,7 +2663,9 @@ function main() {
   }
 
   if (command === 'prune') {
-    const { storeDir, storeFile, lockFile } = resolveStoreConfig(options);
+    const config = resolveStoreConfig(options);
+    enforceTestRunGuard(config, 'prune');
+    const { storeDir, storeFile, lockFile } = config;
     if (!fs.existsSync(storeFile)) {
       process.stdout.write(`Pruned 0 events (store file does not exist)\n`);
       process.exit(0);
@@ -1550,7 +2784,22 @@ if (require.main === module) {
 module.exports = {
   appendEvidenceRecord,
   appendEvidenceRecords,
+  appendStrikeRecord,
+  appendStrikeSeatRecord,
+  appendStrikeInvalidation,
+  brainSeatStatus,
+  classifyErrorContent,
   readEvidenceRows,
+  readStrikeRows,
+  readStrikeRowsLenient,
   resolveStoreConfig,
+  seatHashOf,
+  normalizeSeatIdentity,
+  validateStrikeV2Shape,
   validateEvidenceProducer,
+  STRIKE_WRITER_ALLOWLIST,
+  CRITICAL_REEXAM_PREDICATES,
+  EXTERNAL_CAUSE_EXCLUSIONS,
+  ORDINARY_STRIKE_THRESHOLD,
+  STRIKE_POLICY_VERSION,
 };

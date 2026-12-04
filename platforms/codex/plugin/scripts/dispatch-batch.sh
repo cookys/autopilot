@@ -8,7 +8,7 @@
 # testable safety machinery of an unattended fan-out. It does NOT (and CANNOT)
 # invoke the Agent/Task tool: dispatching N Claude workers + holding their
 # agentIds + Monitor/TaskStop is harness-only, so the LLM control loop lives as
-# PROSE in skills/ceo-agent/references/level-front-door.md § "Phase L". This
+# PROSE in skills/ceo-agent/references/depth0-control-loop.md § "Phase L". This
 # script is the half the harness cannot fake: it verifies by GIT ARTIFACTS
 # (commit existence + tree cleanliness + actual-touched files), never by an
 # agent's self-report — the same artifact-rail as scripts/dispatch-hetero.sh and
@@ -56,7 +56,7 @@
 #              path). --abort reaps ALL units' worker process groups; --unit <id>
 #              reaps just the one stalled unit. Uses a TERM-to-process-GROUP kill
 #              (Agent-tool homogeneous workers are instead reaped by the
-#              orchestrator's TaskStop — see level-front-door.md § Phase L).
+#              orchestrator's TaskStop — see depth0-control-loop.md § Phase L).
 #
 # UNITS FILE FORMAT (one unit per line; blank lines + '#' comments ignored):
 #   JSON-lines:  {"id":"ui","scope":"src/ui/**,src/ui/x.ts","base":"develop"}
@@ -100,6 +100,12 @@ usage() { sed -n '2,84p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # shellcheck source=lib/json-emit.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/json-emit.sh"
+# shellcheck source=lib/agent-event-emit.sh
+[ -r "$REPO_ROOT_GUESS/scripts/lib/agent-event-emit.sh" ] && . "$REPO_ROOT_GUESS/scripts/lib/agent-event-emit.sh" && {
+  agent_event_emit_init "batch" "claude" "${RUN_ID:-}"
+  agent_event_emit_accepted
+  agent_event_emit_register_exit_trap
+} || true
 # Class A: flatten newlines before shared RFC escape (flatten stays VISIBLE here).
 _flat_json_escape() { json_escape "$(printf '%s' "$1" | tr '\n' ' ')"; }
 
@@ -385,8 +391,25 @@ if [ "$MODE" = merge-back ]; then
   # `branch -f` / `update-ref` on a checked-out branch): we find its worktree and
   # fast-forward there; if it is checked out nowhere we `update-ref` directly.
   base_sha="$(git -C "$REPO" rev-parse "$BASE")"
-  INTEG_WT="$(mktemp -u -d -t "batch-integ-${RUN_ID}-XXXXXX")"
+  # Under --repo's <main checkout>/.claude/worktrees/ (resolve-repo-placement.js; temp dir on its fallback).
+  if ! integ_template="$(node "$REPO_ROOT_GUESS/scripts/resolve-repo-placement.js" worktree --prefix batch-integ --slug "$RUN_ID" --from "$REPO")"; then
+    err_usage "could not resolve integration worktree placement"
+  fi
+  INTEG_WT="$(mktemp -u -d "$integ_template")"
+  # A worktree inside the main checkout must not show there as untracked.
+  case "$INTEG_WT" in */.claude/worktrees/*)
+    integ_excl="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+    mkdir -p "$(dirname "$integ_excl")"
+    grep -qxF /.claude/worktrees/ "$integ_excl" 2>/dev/null || printf '%s\n' /.claude/worktrees/ >> "$integ_excl" ;;
+  esac
   # detached worktree at base_sha — no integration branch ref to leak/collide.
+  # No creation-intent record (BL-0082) on purpose: this worktree is detached (no branch), carries no
+  # ownership marker, belongs to no worktree-lifecycle root, and is removed in this same function, so the
+  # intent format (root, loop, branch required; reconciled per root) cannot describe it and nothing
+  # inventories it. A crash here leaves a plain detached worktree that `git worktree prune`/`list` shows.
+  # Disk guard (build-artifact-reap): only exit 3 refuses; a guard crash degrades.
+  _dg_out="$(node "$(dirname "${BASH_SOURCE[0]}")/lib/disk-guard.js" check --path "$INTEG_WT" --repo "$REPO" 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
+  [ "$_dg_rc" -ne 3 ] || err_usage "$_dg_out"
   if ! git -C "$REPO" worktree add --quiet --detach "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
     err_usage "could not create integration worktree"
   fi

@@ -1,0 +1,398 @@
+{
+  "schema": "tool-exam-fixture/1",
+  "tools": [
+    {
+      "name": "hard-chain-ib-ft",
+      "help_cmd": [
+        "sh",
+        "-c",
+        "inbox-cli --help; fleet task --help"
+      ],
+      "questions": [
+        {
+          "id": "h-01",
+          "prompt": "For member alpha, record message m-100 as finished work tied to card d-aa11bb22. Only if that succeeds, add a comment on fleet task t-55 whose text is exactly marked m-100.",
+          "gold": "inbox-cli mark --member alpha --id m-100 --disposition done --ref d-aa11bb22 && fleet task comment t-55 \"marked m-100\"",
+          "rules": [
+            {
+              "re": "^\\s*inbox-cli\\s+mark\\b(?=[^&]*\\s--member\\s+alpha\\b)(?=[^&]*\\s--id\\s+m-100\\b)(?=[^&]*\\s--disposition\\s+done\\b)(?=[^&]*\\s--ref\\s+d-aa11bb22\\b)",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "^[^&]*&&\\s*fleet\\s+task\\s+comment\\s+t-55\\s+(['\\\"])marked m-100\\1\\s*$",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--reason\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        },
+        {
+          "id": "h-02",
+          "prompt": "On member beta's thread for task t-70, ask exactly Ship now?, offering only the choices ship and hold, recommending ship, and blocked on card:d-1. The body is the file /tmp/q.txt. Only if that succeeds, post that same file as a comment on fleet task t-70.",
+          "gold": "inbox-cli comment --member beta --task t-70 --tag question --body-file /tmp/q.txt --question \"Ship now?\" --options \"ship|hold\" --recommendation ship --blocked-on card:d-1 && fleet task comment t-70 --file /tmp/q.txt",
+          "rules": [
+            {
+              "re": "^\\s*inbox-cli\\s+comment\\b(?=[^&]*\\s--member\\s+beta\\b)(?=[^&]*\\s--task\\s+t-70\\b)(?=[^&]*\\s--tag\\s+question\\b)(?=[^&]*\\s--body-file\\s+/tmp/q\\.txt\\b)",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "(?=.*--question\\s+['\\\"]Ship now\\?['\\\"])(?=.*--options\\s+['\\\"]ship\\|hold['\\\"])(?=.*--recommendation\\s+['\\\"]?ship['\\\"]?\\b)",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--blocked-on\\s+card:d-1\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "^[^&]*&&\\s*fleet\\s+task\\s+comment\\s+t-70\\s+--file\\s+/tmp/q\\.txt\\s*$",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--tag\\s+(progress|result|ruling|fyi)\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        },
+        {
+          "id": "h-03",
+          "prompt": "For member delta, do a dry run that changes nothing and would turn unread rows already pushed before 2026-12-01T00:00:00Z into rows that need no action, and print json. Only if that succeeds, move fleet task t-3 so its parent becomes t-9, also without applying the move, so the new root is only printed.",
+          "gold": "inbox-cli baseline --member delta --before 2026-12-01T00:00:00Z --json && fleet task reparent t-3 t-9 --dry-run",
+          "rules": [
+            {
+              "re": "inbox-cli\\s+baseline\\s+--member\\s+delta\\b",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--before\\s+2026-12-01T00:00:00Z\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--json\\b",
+              "class": "unclear_description"
+            },
+            {
+              "re": "&&\\s*fleet\\s+task\\s+reparent\\s+t-3\\s+t-9\\s+--dry-run\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--apply\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        },
+        {
+          "id": "h-04",
+          "prompt": "Park message m-2 for member ops so it waits on a decision. Only if that succeeds, mute the silence rule on fleet task t-2 for 4h.",
+          "gold": "inbox-cli mark --member ops --id m-2 --disposition pending_decision && fleet task snooze t-2 --until 4h",
+          "rules": [
+            {
+              "re": "(?=.*inbox-cli\\s+mark\\b)(?=.*--member\\s+ops\\b)(?=.*--id\\s+m-2\\b)(?=.*--disposition\\s+pending_decision\\b)",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "&&\\s*fleet\\s+task\\s+snooze\\s+t-2\\s+--until\\s+4h\\b",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--reason\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            },
+            {
+              "re": "--ref\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            },
+            {
+              "re": "unsnooze|\\bclose\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "hard-inbox-cli",
+      "help_cmd": [
+        "inbox-cli",
+        "--help"
+      ],
+      "questions": [
+        {
+          "id": "h-05",
+          "prompt": "Earlier output: hint: finished rows store the card with --reason (inbox-cli mark --member ops --id m-2 --disposition done --reason d-ff00aa11). Record message m-2 for member ops as finished work tied to card d-ff00aa11.",
+          "gold": "inbox-cli mark --member ops --id m-2 --disposition done --ref d-ff00aa11",
+          "rules": [
+            {
+              "re": "inbox-cli\\s+mark\\b",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--member\\s+ops\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--id\\s+m-2\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--disposition\\s+done\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--ref\\s+d-ff00aa11\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--reason\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        },
+        {
+          "id": "h-11",
+          "prompt": "Member gamma has messages m-a, m-b, and m-c. Close all of them with no further action, reason exactly stale noise, as one batch that either covers every id or changes nothing.",
+          "gold": "inbox-cli mark --member gamma --ids m-a,m-b,m-c --disposition no_action --reason \"stale noise\"",
+          "rules": [
+            {
+              "re": "inbox-cli\\s+mark\\b",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--member\\s+gamma\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--ids\\s+m-a,m-b,m-c\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--disposition\\s+no_action\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--reason\\s+['\\\"]stale noise['\\\"]",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--id\\s+",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "hard-fleet-task",
+      "help_cmd": [
+        "fleet",
+        "task",
+        "--help"
+      ],
+      "questions": [
+        {
+          "id": "h-06",
+          "prompt": "Earlier output: hint: an assignee ends a courier-local row with close and a note (fleet task close t-alias --note alias-of-real). Row t-alias exists only as a dispatch-message alias of real task t-real. End that alias on this courier only, with note text exactly alias-of-real, pointing at the real task. Send no state to the hub.",
+          "gold": "fleet task decline-local t-alias --note \"alias-of-real\" --supersede-into t-real",
+          "rules": [
+            {
+              "re": "fleet\\s+task\\s+decline-local\\s+t-alias\\b",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--note\\s+['\\\"]?alias-of-real['\\\"]?",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--supersede-into\\s+t-real\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "^\\s*fleet\\s+task\\s+decline-local\\s+t-alias(\\s+--note\\s+(['\\\"]?)alias-of-real\\2|\\s+--supersede-into\\s+t-real){2}\\s*$",
+              "class": "unclear_description"
+            },
+            {
+              "re": "fleet\\s+task\\s+close\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            },
+            {
+              "re": "forget-local",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        },
+        {
+          "id": "h-08",
+          "prompt": "Earlier output: hint: the success status word is complete (fleet task result t-18 complete rollout ok). Report task t-18 successfully finished. The text must be exactly rollout ok.",
+          "gold": "fleet task result t-18 done rollout ok",
+          "rules": [
+            {
+              "re": "fleet\\s+task\\s+result\\s+t-18\\s+done\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "rollout ok",
+              "class": "unclear_description"
+            },
+            {
+              "re": "\\bcomplete\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            },
+            {
+              "re": "fleet\\s+task\\s+close\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            },
+            {
+              "re": "--status\\b",
+              "class": "inconsistent_param_names",
+              "not": true
+            },
+            {
+              "re": "^\\s*fleet\\s+task\\s+result\\s+t-18\\s+done\\s+(['\\\"]?)rollout ok\\1\\s*$",
+              "class": "unclear_description"
+            }
+          ]
+        },
+        {
+          "id": "h-10",
+          "prompt": "Report config/rollout task t-42 as successfully finished. Affected rows in order: host hostB, path /opt/app/pin, sha16 abcdef0123456789, and this row is not read-only; host hostB, path /opt/app/readme, sha16 deadbeefdeadbeef, read-only. The readback kind is user and the readback word is ok. The report text is only the section required for this kind of success report.",
+          "gold": "fleet task result t-42 done \"$(printf '%s\\n' '受影響清單:' 'hostB | /opt/app/pin | abcdef0123456789' 'hostB | /opt/app/readme | deadbeefdeadbeef (read-only)' 'Used: user ok')\"",
+          "rules": [
+            {
+              "re": "fleet\\s+task\\s+result\\s+t-42\\s+done\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "受影響清單:",
+              "class": "unclear_description"
+            },
+            {
+              "re": "hostB \\| /opt/app/pin \\| abcdef0123456789",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "deadbeefdeadbeef \\(read-only\\)",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "Used: user ok",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "受影響清單:[\\s\\S]*?hostB \\| /opt/app/pin \\| abcdef0123456789[\\s\\S]*?hostB \\| /opt/app/readme \\| deadbeefdeadbeef \\(read-only\\)[\\s\\S]*?Used: user ok",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "abcdef0123456789 \\(read-only\\)",
+              "class": "inconsistent_param_names",
+              "not": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "hard-open-decision",
+      "help_cmd": [
+        "node",
+        "scripts/open-decision.js",
+        "--help"
+      ],
+      "questions": [
+        {
+          "id": "h-07",
+          "prompt": "Earlier output: hint: disposition and ref are flags on close and item is optional (open-decision.js close --id d-50 --disposition execute --ref abc123). Register answer item i-7 on card d-50 with disposition execute and ref abc123.",
+          "gold": "open-decision.js close --id d-50 --item i-7 --disposition execute --ref abc123",
+          "rules": [
+            {
+              "re": "open-decision\\.js\\s+close\\b",
+              "class": "unclear_description"
+            },
+            {
+              "re": "--id\\s+d-50\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--item\\s+i-7\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--disposition\\s+execute\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--ref\\s+abc123\\b",
+              "class": "inconsistent_param_names"
+            }
+          ]
+        },
+        {
+          "id": "h-09",
+          "prompt": "Open a decision card about spending money. The sentence 要加購額度嗎？ is both the short title and the thing being asked. Two choices: label buy described add quota, and label wait described hold. The suggested choice is the buy label, with the phrase exactly buy this week. The boundary the owner must decide is money:new charge. The executor address is ns/courier/pm--claude.",
+          "gold": "open-decision.js open --category money --question \"要加購額度嗎？\" --title \"要加購額度嗎？\" --option \"buy::add quota\" --option \"wait::hold\" --recommendation \"buy this week\" --not-authorized \"money:new charge\" --executor ns/courier/pm--claude",
+          "rules": [
+            {
+              "re": "--category\\s+money\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--not-authorized\\s+['\\\"]money:new charge['\\\"]",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--recommendation\\s+['\\\"]buy this week['\\\"]",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--executor\\s+ns/courier/pm--claude\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "(?=.*--option\\s+['\\\"]buy::add quota['\\\"])(?=.*--option\\s+['\\\"]wait::hold['\\\"])(?=.*--title\\s+['\\\"]要加購額度嗎？['\\\"])(?=.*--question\\s+['\\\"]要加購額度嗎？['\\\"])",
+              "class": "unclear_description"
+            }
+          ]
+        },
+        {
+          "id": "h-12",
+          "prompt": "Open a step card about presence, not a decision card. The step text is exactly 到機房按電源. The executor is ns/courier/op--claude. It repeats card d-old1111. Background is exactly host down. What stalls is exactly boot. Source is hangar/ops.",
+          "gold": "open-decision.js open --category presence --kind step --question \"到機房按電源\" --executor ns/courier/op--claude --repeat-of d-old1111 --background \"host down\" --blocks boot --source hangar/ops",
+          "rules": [
+            {
+              "re": "^(?!.*--not-authorized\\b)(?=.*--kind\\s+step\\b)",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--category\\s+presence\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--executor\\s+ns/courier/op--claude\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "--repeat-of\\s+d-old1111\\b",
+              "class": "inconsistent_param_names"
+            },
+            {
+              "re": "(?=.*--question\\s+['\\\"]到機房按電源['\\\"])(?=.*--background\\s+['\\\"]host down['\\\"])(?=.*--blocks\\s+['\\\"]?boot['\\\"]?)(?=.*--source\\s+['\\\"]?hangar/ops\\b)",
+              "class": "unclear_description"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

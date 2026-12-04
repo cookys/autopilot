@@ -12,16 +12,26 @@ const {
   canonicalJson,
   sha256,
 } = require('../src/engine/owner-kernel/canonical');
+const { validateWireUsage } = require('./lib/qualification-usage');
 
 const BWRAP_PATH = '/usr/bin/bwrap';
 const SCHEMA_VERSION = 1;
 const BROKER_PROTOCOL = 'qualification-case-broker-v1';
-const CLIENT_PROTOCOL = 'qualification-case-client-v1';
+const CLIENT_PROTOCOL = 'qualification-case-client-v2';
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const MAX_PROVIDER_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_SOCKET_MESSAGE_BYTES = MAX_DIFF_BYTES + 64 * 1024;
 const MAX_TIMEOUT_MS = 600_000;
 const TOKEN = /^[A-Za-z0-9._:-]{1,128}$/u;
+// Vendor model ids are not our vocabulary — real ones contain spaces, parentheses
+// and slashes ("Gemini 3.7 Flash (High)", "kimi-code/k3-256k"). MUST stay byte-for-byte
+// identical to MODEL_ID in scripts/engine-qualify.js: the broker compares the returned
+// model against the expected one, so a looser or tighter set on either side turns a
+// legitimate identity into `provider_identity_mismatch` — or, worse, lets two spellings
+// of one model both validate. Shell metacharacters, quotes, backslash and ambiguous
+// leading/trailing whitespace stay excluded; the value only ever travels as an argv
+// element (spawn with an argv array, no `shell: true` in this file).
+const MODEL_ID = /^(?![\s])[A-Za-z0-9 ._:()/-]{1,128}(?<![\s])$/u;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const FORBIDDEN_PROVIDER_ENV = new Set([
   'BASH_ENV',
@@ -56,7 +66,7 @@ const CLIENT_SOURCE = [
   '  schema_version: 1,',
   '  request_id: process.env.CASE_REQUEST_ID,',
   '  role: process.env.CASE_ROLE,',
-  "  payload: { format: 'unified_diff', content: diff },",
+  "  payload: { format: 'case_content', content: diff },",
   '};',
   "const socket = net.createConnection('/broker/case.sock');",
   "socket.setEncoding('utf8');",
@@ -92,7 +102,7 @@ const CLIENT_SOURCE = [
 
 const HELP = `Usage:
   node scripts/qualification-case-broker.js run
-    --role <reviewer|owner> --provider <provider-id> --model <exact-model-id>
+    --role <reviewer|owner|verification_author|consult|discuss|foreman> --provider <provider-id> --model <exact-model-id>
     --provider-cmd '<trusted host adapter command>'
     [--provider-env <name>] [--timeout-ms <n>]
 
@@ -124,6 +134,14 @@ function byteHash(value) {
 function requireToken(value, label) {
   if (typeof value !== 'string' || !TOKEN.test(value)) {
     throw new BrokerError(`${label} must be a bounded protocol token`, 'invalid_argument');
+  }
+  return value;
+}
+
+// Only for model ids. role/provider remain on the strict TOKEN set.
+function requireModelId(value, label) {
+  if (typeof value !== 'string' || !MODEL_ID.test(value)) {
+    throw new BrokerError(`${label} must be a bounded vendor model id`, 'invalid_argument');
   }
   return value;
 }
@@ -189,8 +207,17 @@ function parseArgs(argv) {
 
 function normalizeOptions(raw) {
   const role = requireToken(raw.role, 'role');
-  if (!['reviewer', 'owner'].includes(role)) {
-    throw new BrokerError('role must be reviewer or owner', 'invalid_argument');
+  // Transport extension (plan 2026-08-28-consult-discuss-qualification.md,
+  // D3 finding [2]): `consult` and `discuss` are qualification-seat roles
+  // that ride the SAME case-only broker/provider transport as reviewer/
+  // owner/verification_author. No change to the socket protocol, the
+  // sandbox, or the case-request shape below — only this role whitelist
+  // widens.
+  if (!['reviewer', 'owner', 'verification_author', 'consult', 'discuss', 'foreman'].includes(role)) {
+    throw new BrokerError(
+      'role must be reviewer, owner, verification_author, consult, discuss, or foreman',
+      'invalid_argument',
+    );
   }
   const providerCmd = String(raw.providerCmd || '');
   if (providerCmd.trim().length === 0 || providerCmd.length > 16_384
@@ -220,7 +247,7 @@ function normalizeOptions(raw) {
   return Object.freeze({
     role,
     provider: requireToken(raw.provider, 'provider'),
-    model: requireToken(raw.model, 'model'),
+    model: requireModelId(raw.model, 'model'),
     providerCmd,
     providerEnvironment,
     timeoutMs: requireInteger(
@@ -273,10 +300,10 @@ function validateCaseRequest(value, expected) {
       || value.request_id !== expected.requestId
       || value.role !== expected.role
       || !hasExactKeys(value.payload, ['format', 'content'])
-      || value.payload.format !== 'unified_diff'
+      || value.payload.format !== 'case_content'
       || value.payload.content !== expected.diff) {
     throw new BrokerError(
-      'sandbox client request differs from its exact host binding',
+      'sandbox client request differs from its exact host binding (expected payload.format case_content, client protocol ' + CLIENT_PROTOCOL + ')',
       'request_binding_mismatch',
     );
   }
@@ -298,7 +325,15 @@ function parseProviderResponse(stdout, expected) {
   } catch {
     throw new BrokerError('provider response is not JSON', 'malformed_provider_response');
   }
-  if (!hasExactKeys(value, ['schema_version', 'provider', 'model', 'output'])
+  // `usage` and `finish_reason` are OPTIONAL telemetry keys: an adapter that
+  // predates them keeps working. When present they are validated strictly and
+  // travel with the response; they are never an input to the identity check.
+  const hasUsage = value && typeof value === 'object' && Object.hasOwn(value, 'usage');
+  const hasFinishReason = value && typeof value === 'object' && Object.hasOwn(value, 'finish_reason');
+  const providerKeys = ['schema_version', 'provider', 'model', 'output'];
+  if (hasUsage) providerKeys.push('usage');
+  if (hasFinishReason) providerKeys.push('finish_reason');
+  if (!hasExactKeys(value, providerKeys)
       || value.schema_version !== SCHEMA_VERSION
       || typeof value.output !== 'string'
       || Buffer.byteLength(value.output) > MAX_PROVIDER_OUTPUT_BYTES) {
@@ -307,8 +342,26 @@ function parseProviderResponse(stdout, expected) {
       'malformed_provider_response',
     );
   }
+  if (hasUsage) {
+    try {
+      validateWireUsage(value.usage, 'provider usage');
+    } catch {
+      throw new BrokerError(
+        'provider response has an invalid usage object',
+        'malformed_provider_response',
+      );
+    }
+  }
+  if (hasFinishReason
+      && value.finish_reason !== null
+      && typeof value.finish_reason !== 'string') {
+    throw new BrokerError(
+      'provider response has an invalid finish_reason',
+      'malformed_provider_response',
+    );
+  }
   requireToken(value.provider, 'returned provider');
-  requireToken(value.model, 'returned model');
+  requireModelId(value.model, 'returned model');
   if (value.provider !== expected.provider || value.model !== expected.model) {
     const error = new BrokerError(
       'provider returned a different exact identity',
@@ -391,6 +444,7 @@ function runChild(command, args, options, limits = {}) {
         signal,
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderrHash: byteHash(Buffer.concat(stderr)),
+        stderrExcerpt: redactedExcerpt(Buffer.concat(stderr), 500),
         timedOut,
         oversized,
       });
@@ -398,6 +452,68 @@ function runChild(command, args, options, limits = {}) {
     child.stdin.once('error', () => {});
     child.stdin.end(options.input || '');
   });
+}
+
+// Provider stderr is the only place a transient upstream error (e.g. agy
+// "UNAVAILABLE (code 503)") is visible; the broker used to keep only its hash,
+// so a failed exam left `provider_process_failed` with no cause.
+//
+// Redaction is BEST EFFORT, not a guarantee: it pattern-matches common
+// credential shapes (keyed values, headers, URL userinfo, known token prefixes,
+// PEM blocks, long token-like runs) and deliberately over-redacts, but natural
+// language ("my password is hunter2") and unknown formats can still pass. The
+// excerpt it protects is written ONLY into local exam evidence (the raw file's
+// transport_error); it never goes to a remote service or a peer.
+//
+// Order of operations is a safety AND a performance property: the raw stderr is
+// first cut to REDACT_INPUT_MAX_BYTES (dropping a trailing half UTF-8 char),
+// then redacted, and only then cut to the 500-byte excerpt. The input cap bounds
+// regex work (this runs synchronously in the child 'close' handler, so a 64 KiB
+// pathological stderr must not stall the broker); the redact-before-excerpt
+// order keeps a cut from leaving a partial token no pattern would match.
+const REDACT_INPUT_MAX_BYTES = 4096;
+
+function redactSecrets(text) {
+  // Keyword must start a word-ish run (lookbehind) so the scan is not restarted
+  // from every position of a long run of key-like characters.
+  const KW = 'token|secret|passw(?:or)?d|pwd|authorization|auth|cookie|session|sid|api[_-]?key|key|credentials?|csrf|jwt|otp';
+  const WORD = '[A-Za-z0-9_-]*';
+  const KEY = `(?<![A-Za-z0-9_-])${WORD}(?:${KW})${WORD}`;
+  const QUOTED_KEY = `${WORD}(?:${KW})${WORD}`;
+  // Token-count telemetry (`output_tokens=812 max_tokens=32768`) is the diagnosis
+  // of a truncated reply, not a credential: shield `<name>_tokens=<digits>` from
+  // the keyword rule with a NUL in place of `=`, restored at the end.
+  return String(text).replace(/\0/gu, '')
+    .replace(/\b([A-Za-z]+_tokens)=(\d+)\b/gu, '$1\0$2')
+    // PEM / PGP private-key block (to its END marker, or to the end if cut).
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY[A-Z ]*-----|$)/gu, '[redacted]')
+    // user:password@ inside a URL.
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/giu, '$1[redacted]@')
+    // Authorization / Cookie headers carry multi-part values: mask to end of line.
+    .replace(/\b((?:set-)?cookie|authorization)(\s*[:=]\s*)[^\n]*/giu, '$1$2[redacted]')
+    // Quoted JSON form: "access_token":"..." | 123 | true | false | null.
+    .replace(new RegExp(`(["'])(${QUOTED_KEY})\\1\\s*:\\s*(?:"[^"]*"|'[^']*'|\\d+|true|false|null)`, 'giu'), '$1$2$1:"[redacted]"')
+    // Space-separated CLI flag: --api-key abc123 / --token abc123.
+    .replace(new RegExp(`(?<![A-Za-z0-9_-])(--${WORD}(?:${KW})${WORD})(\\s+)(?!-)(?:"[^"]*"|'[^']*'|\\S+)`, 'giu'), '$1$2[redacted]')
+    // key=value / key: value; the value may be quoted (and contain spaces) or run
+    // to whitespace, `&`, `;`, `,` or a quote.
+    .replace(new RegExp(`(${KEY})(\\s*[=:]\\s*)(?:"[^"]*"|'[^']*'|(?:Bearer\\s+|Basic\\s+)?[^\\s&;,"']+)`, 'giu'), '$1$2[redacted]')
+    // Well-known token prefixes, any length.
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|xox[abpr]-[A-Za-z0-9-]+|AKIA[0-9A-Z]+|AIza[A-Za-z0-9_-]+)/gu, '[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/gu, '[redacted]')
+    .replace(/\b(?:Bearer|Basic)\s+\S+/giu, '[redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]+/gu, '[redacted]')
+    // Long opaque runs; `=` only as trailing base64 padding, so `stop_reason=max_tokens`
+    // stays readable.
+    .replace(/[A-Za-z0-9+/_.~-]{20,}={0,2}/gu, '[redacted]')
+    .replace(/\0/gu, '=');
+}
+
+function redactedExcerpt(input, maxBytes) {
+  const raw = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  const head = raw.subarray(0, REDACT_INPUT_MAX_BYTES).toString('utf8').replace(/�$/u, '');
+  const flat = redactSecrets(head).replace(/\s+/gu, ' ').trim();
+  return Buffer.from(flat, 'utf8').subarray(0, maxBytes).toString('utf8').replace(/�$/u, '');
 }
 
 function providerEnvironment(options, providerRoot) {
@@ -437,8 +553,9 @@ async function executeProvider(options, providerRoot, providerRequest) {
     throw new BrokerError('provider response exceeded its bound', 'provider_output_too_large');
   }
   if (result.signal || result.status !== 0) {
+    const excerpt = result.stderrExcerpt ? `: ${result.stderrExcerpt}` : '';
     const error = new BrokerError(
-      `provider adapter exited unsuccessfully (${result.status ?? result.signal})`,
+      `provider adapter exited unsuccessfully (${result.status ?? result.signal})${excerpt}`,
       'provider_process_failed',
     );
     error.stderrHash = result.stderrHash;
@@ -512,18 +629,23 @@ function failedResponse(error, receipt = null) {
     output: null,
     error: {
       code: error && error.code ? error.code : 'broker_error',
+      // Only the provider-exit failure carries its (redacted) cause; every other
+      // BrokerError keeps the code-only shape.
+      ...(error && error.code === 'provider_process_failed' ? { message: error.message } : {}),
     },
     receipt,
   });
 }
 
-function successfulResponse(output, receipt) {
+function successfulResponse(output, receipt, usage, finishReason) {
   return Object.freeze({
     schema_version: SCHEMA_VERSION,
     status: 'ok',
     output,
     error: null,
     receipt,
+    ...(usage === undefined ? {} : { usage }),
+    ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
   });
 }
 
@@ -642,7 +764,14 @@ async function runBrokerCase(rawOptions, rawDiff) {
             responseHash: providerResult.responseHash,
             returnedIdentityHash: providerResult.returnedIdentityHash,
           });
-          respond(successfulResponse(providerResult.value.output, receipt));
+          respond(successfulResponse(
+            providerResult.value.output,
+            receipt,
+            providerResult.value.usage,
+            Object.hasOwn(providerResult.value, 'finish_reason')
+              ? providerResult.value.finish_reason
+              : undefined,
+          ));
         }).catch((error) => {
           const receipt = receiptFor(options, policyHash, requestHash, {
             status: 'failed',
@@ -783,6 +912,8 @@ module.exports = {
   MAX_PROVIDER_OUTPUT_BYTES,
   normalizeOptions,
   parseProviderResponse,
+  redactSecrets,
+  redactedExcerpt,
   runBrokerCase,
   sandboxArguments,
 };

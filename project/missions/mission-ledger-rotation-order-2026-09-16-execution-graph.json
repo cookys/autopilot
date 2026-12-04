@@ -1,0 +1,86 @@
+{
+ "artifact_type": "mission_execution_graph",
+ "schema_version": 1,
+ "nodes": [
+  {
+   "id": "ledger-rotation-order-2026-09-16",
+   "acceptance_ids": [
+    "carry-order-preserved",
+    "projection-after-gc",
+    "stage-carry-unchanged",
+    "no-regression"
+   ],
+   "campaign": {
+    "allowed_path_prefixes": [
+     "docs",
+     "hooks/tests",
+     "platforms/codex/plugin/scripts",
+     "platforms/codex/plugin/skills/l5/references",
+     "scripts",
+     "skills/l5/references"
+    ],
+    "baseline_churn": 600,
+    "max_changed_files": 7,
+    "max_extra_churn": 300,
+    "max_growth_ratio": 1.5,
+    "max_repair_generations": 2,
+    "max_wall_seconds": 3600,
+    "output_paths": [
+     "scripts/run-ledger.sh",
+     "platforms/codex/plugin/scripts/run-ledger.sh",
+     "hooks/tests/run-ledger-rotation-order.test.sh",
+     "docs/BACKLOG.md",
+     "skills/l5/references/hetero-impl-loop.md",
+     "platforms/codex/plugin/skills/l5/references/hetero-impl-loop.md"
+    ],
+    "authorized_creates": [
+     "hooks/tests/run-ledger-rotation-order.test.sh"
+    ],
+    "profile": "high",
+    "required_paths": [
+     "scripts/run-ledger.sh"
+    ],
+    "spec": {
+     "path": "docs/plans/_archive/2026/09/2026-09-16-ledger-rotation-order.md",
+     "section": "1. Ruling and shape"
+    }
+   },
+   "dependencies": [],
+   "gate_attempt_budget": 6,
+   "reservation": {
+    "campaigns": 1,
+    "canonical_changed_files": 7,
+    "engine_attempts": 3,
+    "external_wait_seconds": 1800,
+    "output_bytes": 3000000,
+    "tool_calls": 150,
+    "wall_seconds": 4500
+   },
+   "source_plan_ids": [
+    "plan-67379749c97d66d92174d4f51f7d580441e1b30ccf824df8d33bcf4a43b9c9c4"
+   ],
+   "source_rubric_ids": [
+    "R24602385591397749379272462786116787398241096564152775001154995774793592062061",
+    "R25574630111614615043025052668780218163504096656292809130632323279883064141487",
+    "R27508516459996284072924810812162481413083250374228735509987921688279599264599",
+    "R36412479033808253048389500672337542981688886008595712308408672792364353779745",
+    "R61004095512333722097869760996212751653255585759316286217467089855255265074340",
+    "R72214069974160057852237503070662664518203970656924708853230110951117916065755",
+    "R86022343218906974553293886587760285746512670025042576543296720937960301822631",
+    "R89062504877982060687310805604954478957668026348044792336171544072496216438896",
+    "R93800055378966081978687072945723080706007244204810823325518886811809907565907",
+    "R9899490162577741481461549308677224303237253931392412426365591387922005979318"
+   ],
+   "verification_commands": [
+    "bash hooks/tests/run-ledger-rotation-order.test.sh",
+    "bash hooks/tests/run-ledger-rotation.test.sh",
+    "bash hooks/tests/run-ledger-directive.test.sh",
+    "bash hooks/tests/implementation-campaign-dogfood.test.sh",
+    "bash hooks/tests/campaign-claim-resolve.test.sh",
+    "bash hooks/tests/next-touch-validation.test.sh",
+    "bash hooks/tests/mission-runtime-v2.test.sh",
+    "bash scripts/sync-codex-plugin-skills.sh --check"
+   ]
+  }
+ ]
+}

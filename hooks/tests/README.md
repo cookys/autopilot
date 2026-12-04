@@ -1,6 +1,6 @@
 # autopilot hook test suite
 
-Three-layer test pyramid (see `docs/plans/2026-05-14-test-suite.md` for design rationale).
+Three-layer test pyramid (see `docs/plans/_archive/2026/05/2026-05-14-test-suite.md` for design rationale).
 
 ```
                        ┌──────────────────────────┐
@@ -33,7 +33,7 @@ node --test hooks/*.test.js
 bash hooks/tests/state-checkpoint-empty-stdin.test.sh
 ```
 
-CI runs the same `bash hooks/tests/run.sh` (see `.github/workflows/test.yml`).
+The suite runs locally, not on GitHub: ordinary merges run the affected suites picked by `scripts/affected-suites.js`, and the whole `bash hooks/tests/run.sh` runs once before a release. `--run --jobs N` runs that selection through an N-worker pool (suites in `hooks/tests/lib/serial-suites.txt` still run alone, after the pool); the same list is the serial tail of `run.sh --parallel`.
 
 ## Layout
 
@@ -68,6 +68,7 @@ finalize_test
 ```
 
 Each test file MUST call `finalize_test` at the end — it prints `PASS [name] N assertions` or `FAIL [name] …` and exits with the right code so the umbrella runner can aggregate.
+`test-suite-finalize-gate.test.sh` enforces it for every lib.sh suite (3 allowlisted suites with their own harness; the allowlist can only shrink). A suite counts as finalizing when it calls `finalize_test` at top level (not inside a function), uses `trap finalize_test EXIT` (bare or quoted), or ends in `[ "$FAIL" -eq 0 ] || exit 1` (an `exit 0` may follow only that `|| exit 1` form; a bare `[ "$FAIL" -eq 0 ]` followed by `exit 0` does not count). `mission-terminal-rollover` prints `SKIP [mission-terminal-rollover] VACUOUS RUN` and exits 0 when no Mission registry exists.
 
 ## Writing an L1 unit test
 

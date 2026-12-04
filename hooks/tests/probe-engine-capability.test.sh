@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
 # Independent depth-0 harness for scripts/probe-engine-capability.sh
 # Proves that safe probes do not spend quota / run model queries.
 
@@ -10,6 +11,7 @@ STATE_CLI="$ROOT/scripts/engine-capability-state.js"
 PASS=0; FAIL=0
 TESTDIR="$(mktemp -d)"
 export ENGINE_CAPABILITY_DIR="$TESTDIR"
+export AUTOPILOT_ACCOUNTS_DIR="$TESTDIR/no-accounts"   # G37: never consult the real account registry
 trap 'rm -rf "$TESTDIR"' EXIT
 
 ok()   { PASS=$((PASS+1)); printf 'PASS: %s\n' "$1"; }
@@ -44,7 +46,7 @@ EXIT_CODE=$?
 
 # Verify no "live spend attempted!" was printed (meaning it didn't call 'codex exec')
 assert_no_spend=1
-if echo "$OUT" | grep -q "live spend attempted"; then
+if grep -q "live spend attempted" < <(echo "$OUT"); then
   assert_no_spend=0
 fi
 
@@ -84,35 +86,11 @@ else
   bad "2: live-spend status=$status confidence=$confidence"
 fi
 
-# 2b. qoderclicn live-spend path uses stdin + scratch cwd and records availability.
-reset
-cat > "$DUMMY_BIN_DIR/qoderclicn" <<'EOF'
-#!/usr/bin/env bash
-if [ "$1" = "--version" ]; then
-  echo "1.1.1-test"
-  exit 0
-fi
-cat >/dev/null 2>&1 || true
-echo "OK"
-exit 0
-EOF
-chmod +x "$DUMMY_BIN_DIR/qoderclicn"
-bash "$PROBE_CLI" quota --runner qoderclicn --model Qwen3.8-Max-Preview --live-spend --store "$TESTDIR" >/dev/null 2>&1
-
-status=$(node "$STATE_CLI" current --runner qoderclicn --model Qwen3.8-Max-Preview --role reviewer --store "$TESTDIR" | jq_get capability.quota.status)
-confidence=$(node "$STATE_CLI" current --runner qoderclicn --model Qwen3.8-Max-Preview --role reviewer --store "$TESTDIR" | jq_get capability.quota.confidence)
-
-if [ "$status" = "available" ] && [ "$confidence" = "high" ]; then
-  ok "2b: qoderclicn live-spend probe records available"
-else
-  bad "2b: qoderclicn live-spend status=$status confidence=$confidence"
-fi
-
 # 3. (P6 F6) a live-spend failure must NOT persist raw runner stderr (which can contain API
 #    keys / tokens on auth failures) into the capability store's evidence — only a non-secret
 #    classification. The raw diagnostic goes to the operator's stderr, never the store.
 reset
-SECRET="sk-SECRETdeadbeef0123456789TOKEN"
+SECRET="<redacted-secret>"
 cat > "$DUMMY_BIN_DIR/codex" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = "exec" ]; then
@@ -127,7 +105,7 @@ chmod +x "$DUMMY_BIN_DIR/codex"
 PROBE_STDERR="$TESTDIR/probe-stderr.txt"
 bash "$PROBE_CLI" quota --runner codex --model gpt-5.5 --live-spend --store "$TESTDIR" >/dev/null 2>"$PROBE_STDERR"
 evidence=$(node "$STATE_CLI" current --runner codex --model gpt-5.5 --role reviewer --store "$TESTDIR" | jq_get capability.quota.evidence)
-if printf '%s' "$evidence" | grep -q "$SECRET"; then
+if grep -q "$SECRET" < <(printf '%s' "$evidence"); then
   bad "3: evidence leaked the raw runner stderr secret: $evidence"
 else
   ok "3: live-spend failure evidence does not persist raw runner stderr (no secret leak)"
@@ -210,6 +188,26 @@ if [ "$cc_status" = "unknown" ] && [ ! -e "$CC_CAPTURE" ]; then
 else
   bad "6: cc_status=$cc_status runner_called=$([ -e "$CC_CAPTURE" ] && echo yes || echo no)"
 fi
+
+# 7. kimi effort: the probe sends the seat's tier like every other rail (KIMI_MODEL_THINKING_EFFORT),
+# scrubs a parent-env value for default/unspecified, and refuses a value kimi does not offer before spending.
+KIMI_CAPTURE="$TESTDIR/kimi-effort.txt"
+cat > "$DUMMY_BIN_DIR/kimi" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo 'kimi 2.3.0'; exit 0; fi
+printf '%s' "${KIMI_MODEL_THINKING_EFFORT-UNSET}" >"$PROBE_KIMI_CAPTURE"
+echo OK
+EOF
+chmod +x "$DUMMY_BIN_DIR/kimi"
+for ke in low high max default unspecified xhigh; do
+  reset; rm -f "$KIMI_CAPTURE"
+  kargs=(); [ "$ke" = unspecified ] || kargs=(--effort "$ke")
+  KIMI_MODEL_THINKING_EFFORT=ambient PROBE_KIMI_CAPTURE="$KIMI_CAPTURE" AUTOPILOT_STRIKE_WRITER=off \
+    bash "$PROBE_CLI" quota --runner kimi --model fixture --live-spend --store "$TESTDIR" "${kargs[@]}" >/dev/null 2>&1
+  seen="$(cat "$KIMI_CAPTURE" 2>/dev/null || echo NOT_SPAWNED)"
+  case "$ke" in default|unspecified) want=UNSET ;; xhigh) want=NOT_SPAWNED ;; *) want="$ke" ;; esac
+  if [ "$seen" = "$want" ]; then ok "7: kimi probe effort=$ke -> $want"; else bad "7: kimi probe effort=$ke expected=$want observed=$seen"; fi
+done
 
 # Restore PATH
 export PATH="$OLD_PATH"

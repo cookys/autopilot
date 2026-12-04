@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "description_total_bytes": 8818,
+  "skills": {},
+  "targets": [
+    {
+      "hook": "PreToolUse:Bash",
+      "baseline_bytes": 41859,
+      "threshold_50pct": 20929
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "baseline_bytes": 33062,
+      "threshold_50pct": 16531
+    }
+  ],
+  "baseline_prompts": 47,
+  "baseline_window": "2026-11-25T12:33Z..2026-11-25T17:15Z, PM seat, exported by export-hook-trace.js d94ff1465, content-free"
+}

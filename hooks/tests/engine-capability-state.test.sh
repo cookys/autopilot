@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLI="$ROOT/scripts/engine-capability-state.js"
 PASS=0; FAIL=0
 TESTDIR="$(mktemp -d)"
+# G37: never consult the real account registry (a wired caller reads it); this path does not exist
+export AUTOPILOT_ACCOUNTS_DIR="$TESTDIR/no-accounts"
 export ENGINE_CAPABILITY_DIR="$TESTDIR"
 trap 'rm -rf "$TESTDIR"' EXIT
 
@@ -47,10 +49,10 @@ JSON
 
 # 1. Monotonic event_id assignment, event_id ignored from input
 reset
-echo "$(event_json codex gpt-5.5 reviewer available high 3600 2026-07-02T00:00:00Z)" | node "$CLI" record >/tmp/c1 2>/dev/null
-id1=$(jq_get event_id </tmp/c1)
-echo "$(event_json codex gpt-5.5 reviewer available high 3600 2026-07-02T00:01:00Z)" | node "$CLI" record >/tmp/c2 2>/dev/null
-id2=$(jq_get event_id </tmp/c2)
+echo "$(event_json codex gpt-5.5 reviewer available high 3600 2026-07-02T00:00:00Z)" | node "$CLI" record >"$TESTDIR/c1" 2>/dev/null
+id1=$(jq_get event_id <"$TESTDIR/c1")
+echo "$(event_json codex gpt-5.5 reviewer available high 3600 2026-07-02T00:01:00Z)" | node "$CLI" record >"$TESTDIR/c2" 2>/dev/null
+id2=$(jq_get event_id <"$TESTDIR/c2")
 [ "$id1" = "1" ] && [ "$id2" = "2" ] && ok "1: monotonic event_id assigned" || bad "1: got id1='$id1' id2='$id2'"
 
 # 2. Schema validation check
@@ -145,6 +147,21 @@ c_error_402=$(node "$CLI" classify-error --string "error 402: balance exhausted 
 [ "$c_status_colon" = "quota_exhausted" ] && \
 [ "$c_error_402" = "quota_exhausted" ] && ok "8: classify-error categories map correctly" || \
 bad "8: quota=$c_quota rate=$c_rate overload=$c_overload auth=$c_auth net=$c_net unknown=$c_unknown grok402=$c_grok402 benign_payment=$c_benign_payment benign_balance=$c_benign_balance fp_status=$c_fp_status fp_error=$c_fp_error fp_http=$c_fp_http status_colon=$c_status_colon error_402=$c_error_402"
+
+# 8b. BL-0441: bare auth substrings and a 401 buried in another number are not auth_failed
+auth_fp=0
+for s in "author" "authored" "authority" "dispatch-author.sh" "authorized_keys" "oauth beta header" "auth.json" "line 14012 of build log" "missing author field" "invalid authority"; do
+  got=$(node "$CLI" classify-error --string "$s")
+  if [ "$got" = "auth_failed" ]; then auth_fp=$((auth_fp+1)); bad "8b neg '$s' => $got"; fi
+done
+[ "$auth_fp" = "0" ] && ok "8b: benign auth-shaped strings are not auth_failed" || bad "8b: auth_fp=$auth_fp"
+
+auth_fn=0
+for s in "auth_failed" "auth failed" "auth failure" "auth error" "authrequired" "auth required" "auth expired" "invalid auth" "missing auth" "auth token expired" "auth token is invalid" "authorization failed" "authorizationrequired" "authorization required" "failed to authenticate" "not authenticated" "unauthenticated" "oauth token has expired" "oauth session expired" "HTTP 401"; do
+  got=$(node "$CLI" classify-error --string "$s")
+  if [ "$got" != "auth_failed" ]; then auth_fn=$((auth_fn+1)); bad "8b pos '$s' => $got"; fi
+done
+[ "$auth_fn" = "0" ] && ok "8b: real auth failures classify auth_failed" || bad "8b: auth_fn=$auth_fn"
 
 # 9. (P6 F4) merged `current` exposes per-field native_observed_at — the native event's OWN
 #    time, NOT the aggregate observed_at (which follows the latest event of any field). A fresh
@@ -244,6 +261,17 @@ legacy_only=$(node "$CLI" current --runner codex --model gpt-5.5 --role implemen
   && [ "$neighbor_status" = "unknown" ] \
   && ok "14: live exact effort/no-endpoint probe authorizes only matching strict tuple" \
   || bad "14: probe_effort=$probe_effort probe_endpoint=$probe_endpoint exact=$exact_status neighbor=$neighbor_status exact_after_legacy=$exact_after_legacy legacy_only=$legacy_only"
+
+# 15. G37 S3: claude -p wraps a plain HTTP 429 as "(not your usage limit)"; that is rate_limited, not quota
+FIX15="$ROOT/evidence/2026-11-03-g37-account-spikes/fixtures"
+res429=$(node -e "process.stdout.write(require(process.argv[1]).result)" "$FIX15/s3-claude-p-429.envelope.json")
+res429u=$(node -e "process.stdout.write(require(process.argv[1]).result)" "$FIX15/s3-claude-p-429-usage.envelope.json")
+c15a=$(node "$CLI" classify-error --string "$res429")
+c15b=$(node "$CLI" classify-error --string "$res429u")
+c15c=$(node "$CLI" classify-error --string "You have hit your usage limit")
+[ "$c15a" = "rate_limited" ] && [ "$c15b" = "quota_exhausted" ] && [ "$c15c" = "quota_exhausted" ] \
+  && ok "15: claude -p 429 envelope (not your usage limit) is rate_limited; real usage-limit text stays quota_exhausted" \
+  || bad "15: plain429=$c15a usage429=$c15b bare=$c15c"
 
 echo "----"
 echo "engine-capability-state unit tests: $PASS passed, $FAIL failed"

@@ -1,0 +1,13 @@
+{
+  "task_id": "stage-graph-m-urgent-high",
+  "size": "M",
+  "bug": false,
+  "urgent": true,
+  "research": "na",
+  "units": 1,
+  "cell": "M.feat.urgent-high.na.u1",
+  "horizon_index": 0,
+  "horizon_node": "plan",
+  "first_rung": "none",
+  "horizon_justification": "plan is within the cell; plan-review is a rail that needs hetero engines unavailable inside the cell, so the horizon stops at plan (same rule as L)."
+}

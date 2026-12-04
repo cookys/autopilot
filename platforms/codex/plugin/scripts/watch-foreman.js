@@ -33,13 +33,17 @@
 
 const fs = require('fs');
 const path = require('path');
+// On-disk activity facts, shared with agent-liveness-check.js so the two cannot disagree about
+// what counts as a live worktree.
+const { classifyWorktree } = require('./lib/worktree-activity.js');
+const runtimePaths = require('./lib/runtime-paths.js');
 
 function parseArgs(argv) {
   const args = {
     ledger: '',
     root: '',
-    runsDir: process.env.AUTOPILOT_DISPATCH_RUNS_DIR
-      || path.join(process.env.TMPDIR || '/tmp', 'autopilot-dispatch-runs'),
+    runsDir: runtimePaths.runsDir(process.env),
+    runsDirExplicit: false,
     intervalSecs: 30,
     quietSecs: 600,
     maxSecs: 0,
@@ -48,7 +52,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--ledger') args.ledger = argv[++i] || '';
-    else if (a === '--runs-dir') args.runsDir = argv[++i] || '';
+    else if (a === '--runs-dir') { args.runsDir = argv[++i] || ''; args.runsDirExplicit = true; }
     else if (a === '--root') args.root = argv[++i] || '';
     else if (a === '--interval-secs') args.intervalSecs = Number(argv[++i]);
     else if (a === '--quiet-secs') args.quietSecs = Number(argv[++i]);
@@ -120,7 +124,40 @@ function stageCondition(record, event, nowMs, quietSecs) {
   const state = alive ? procState(pid) : 'absent';
   if (state.startsWith('D')) return { condition: 'blocked', reason: 'd_state_resource_holder' };
   if (!alive || state.startsWith('Z')) {
-    return record.resources ? { condition: 'unknown', reason: 'owner_absent_resource_holder' } : { condition: 'dead', reason: 'owner_absent' };
+    // KNOWN FALSE POSITIVE for a CC-native /l4-/l6 foreman (project/backlog/BACKLOG.md
+    // "`/l4` watcher reports `owner_absent` for every healthy CC-native
+    // foreman", v2.34.39 2026-08-24): `run-ledger.sh stage-acquire` records
+    // the PID of the SHELL that invoked it, and that shell exits immediately
+    // after recording the lease — the foreman itself keeps running as a
+    // separate CC agent turn, not as a child of that shell. So `pid` here
+    // dying is expected and NORMAL for a CC-native foreman seconds after
+    // every stage-acquire; it does NOT mean the foreman died. PID liveness
+    // is only a trustworthy dead-signal for a foreman whose owning process
+    // stays resident for the stage's duration (e.g. a long-lived CLI/daemon
+    // runner) — the `note` field below flags that unreliability inline so a
+    // reader of the CONDITION line meets the caveat at the liveness
+    // judgement itself, not only in reference docs.
+    if (record.resources) return { condition: 'unknown', reason: 'owner_absent_resource_holder' };
+    // The PID is uninformative here, so fall back to the durable evidence: the stage's WORKTREE.
+    // This can only move the verdict toward caution — an active tree downgrades `dead` to
+    // `unknown`, and a MISSING tree is the one on-disk fact strong enough to keep `dead`. It never
+    // reports `working`: files on disk cannot prove a process is running.
+    const disk = classifyWorktree(record.worktree, { freshSeconds: quietSecs > 0 ? quietSecs : 600, nowMs });
+    if (disk.state === 'absent' && record.worktree) {
+      return { condition: 'dead', reason: 'owner_absent_worktree_absent' };
+    }
+    if (disk.state === 'active') {
+      return {
+        condition: 'unknown',
+        reason: 'owner_absent_worktree_active',
+        note: `worktree_mtime_age_s=${disk.ageSeconds}`,
+      };
+    }
+    if (disk.truncated) {
+      // A truncated walk under-reports freshness, so an `idle` answer from one is not evidence.
+      return { condition: 'unknown', reason: 'owner_absent_worktree_scan_truncated' };
+    }
+    return { condition: 'dead', reason: 'owner_absent', note: 'pid_liveness_unreliable_for_cc_native' };
   }
   const eventGeneration = Number(event?.generation);
   const eventPid = Number(event?.pid);
@@ -144,6 +181,14 @@ function stageCondition(record, event, nowMs, quietSecs) {
   }
   if (age >= quietSecs && quietSecs > 0) return { condition: 'unknown', reason: 'stale_without_bounded_inquiry' };
   return { condition: 'working', reason: 'fresh_heartbeat' };
+}
+
+// conditionSuffix — appends ` note=<c.note>` to a CONDITION line when
+// stageCondition attached one (currently only the CC-native owner_absent
+// false-positive caveat), else ''. A single helper so all three emit sites
+// below stay in sync rather than drifting on the trailing-field format.
+function conditionSuffix(c) {
+  return c && c.note ? ` note=${c.note}` : '';
 }
 
 const state = {
@@ -222,7 +267,7 @@ function tickLedger(args, nowMs) {
           const cKey = `${c.condition}:${lease.generation}:${c.reason}`;
           if (state.conditionState.get(identity) !== cKey) {
             state.conditionState.set(identity, cKey);
-            emit(`CONDITION run=${lease.run_id || '?'} ${rec.stage} ${c.condition} gen=${lease.generation} reason=${c.reason}`);
+            emit(`CONDITION run=${lease.run_id || '?'} ${rec.stage} ${c.condition} gen=${lease.generation} reason=${c.reason}${conditionSuffix(c)}`);
           }
         }
         continue;
@@ -239,7 +284,7 @@ function tickLedger(args, nowMs) {
       const cKey = `${c.condition}:${rec.generation}:${c.reason}`;
       if (state.conditionState.get(identity) !== cKey) {
         state.conditionState.set(identity, cKey);
-        emit(`CONDITION run=${rec.run_id || '?'} ${rec.stage} ${c.condition} gen=${rec.generation} reason=${c.reason}`);
+        emit(`CONDITION run=${rec.run_id || '?'} ${rec.stage} ${c.condition} gen=${rec.generation} reason=${c.reason}${conditionSuffix(c)}`);
       }
     }
   }
@@ -253,7 +298,7 @@ function tickLedger(args, nowMs) {
     const cKey = `${c.condition}:${lease.generation}:${c.reason}`;
     if (state.conditionState.get(identity) !== cKey) {
       state.conditionState.set(identity, cKey);
-      emit(`CONDITION run=${lease.run_id || '?'} ${lease.stage} ${c.condition} gen=${lease.generation} reason=${c.reason}`);
+      emit(`CONDITION run=${lease.run_id || '?'} ${lease.stage} ${c.condition} gen=${lease.generation} reason=${c.reason}${conditionSuffix(c)}`);
     }
   }
   // Use file mtime as the freshest liveness signal (covers heartbeat rewrites too).
@@ -272,9 +317,19 @@ function tickLedger(args, nowMs) {
 
 function tickLeaves(args, nowMs) {
   let entries = [];
+  if (!args.runsDirExplicit) {
+    const ens = runtimePaths.ensureRunsDir(process.env);
+    if (!ens.ok) {
+      if (args.runsDirError !== ens.reason) { args.runsDirError = ens.reason; process.stderr.write(`watch-foreman: runs directory unusable: ${ens.reason}\n`); }
+      return;
+    }
+  }
   try {
     entries = fs.readdirSync(args.runsDir).filter((f) => f.endsWith('.manifest.json'));
-  } catch (_e) { return; }
+  } catch (e) {
+    if (args.runsDirError !== e.message) { args.runsDirError = e.message; process.stderr.write(`watch-foreman: cannot read runs directory ${args.runsDir}: ${e.message}\n`); }
+    return;
+  }
   for (const f of entries) {
     let m;
     try { m = JSON.parse(fs.readFileSync(path.join(args.runsDir, f), 'utf8')); } catch (_e) { continue; }

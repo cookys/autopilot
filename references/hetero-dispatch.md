@@ -4,6 +4,19 @@ Claude Code dispatching another coding engine (Antigravity `agy` + Gemini, verif
 
 Empirical basis: [`multi-agent-portability.md`](multi-agent-portability.md) § "Verified by Spike (agy 1.0.5 headless dispatch, 2026-06-11)". First production use: the `_bodies` relocation (merged `a83c04a`), implemented by Gemini 3.5 Flash from a six-element Task Prompt.
 
+| Intent | Rail | When |
+|--------|------|------|
+| consult | `scripts/dispatch-consult.sh` | Advice only on a bounded question plus artifacts; never a ship verdict. |
+| discuss | `scripts/dispatch-discuss.js` | Discussion voice when the discuss seat is on; refuses before any transport when off. |
+| explore | `scripts/dispatch-explore.sh` | Hetero engine reads the real repo and answers from what it read. |
+| plan-review | `scripts/dispatch-plan-review.js` | Durable multi-seat review of one frozen plan. |
+| review | `scripts/dispatch-review.sh` | Read-only verdict on a diff passed as text. |
+| batch | `scripts/dispatch-batch.sh` | Git and artifact rails for a width fan-out (plan, verify, merge-back, reap). |
+
+Before dispatching a parallel batch, run `scripts/check-batch-overlap.js` on the briefs; exit 1 means re-split. `platforms/**` is exempt (every ticket regenerates those mirrors). An `--allow` clears a pair only when every path in the intersection is exempt. Contract: the script header.
+| foreman | `scripts/dispatch-foreman.sh` | Non-Claude foreman holds the loop; the verdict stays at depth 0. |
+| author | `scripts/dispatch-author.sh` | Raw-prompt authoring (tests, specs); not a review template. |
+
 ## When to reach for it
 
 - **Decorrelated second opinion** — a different model family reviewing or re-deriving reduces same-family blind spots (the same independence logic as [`blind-dispatch.md`](blind-dispatch.md), applied to model choice).
@@ -11,6 +24,14 @@ Empirical basis: [`multi-agent-portability.md`](multi-agent-portability.md) § "
 - **Engine diversity probing** — checking whether a behavior is model-specific.
 
 Not for: anything needing autopilot skills inside the executor (unverified — see Unverified below), or tasks too fuzzy for a six-element contract (fix the contract first; that's the planner's job).
+
+### Scratch dispatch results
+
+`dispatch-hetero.sh --scratch` captures worker output on an orphan commit whose tree starts
+empty and contains only the files captured from the worker's scratch directory. The commit
+has no parent from the consuming repository's history, so it cannot be integrated with
+`git merge` because the histories are unrelated. Consumers copy the files they want into
+their own checkout or branch; the unrelated-history result is intentional.
 
 ## Invariants (non-negotiable)
 
@@ -21,6 +42,7 @@ Not for: anything needing autopilot skills inside the executor (unverified — s
 5. **Every brief carries a scale budget (gate 5).** The Task Prompt's HOW MUCH element MUST state a LOC-delta / files-touched ceiling (see [`skills/ceo-agent/references/task-prompt-templates.md`](../skills/ceo-agent/references/task-prompt-templates.md) § HOW MUCH). A worker that would exceed it STOPS and returns an `[ESCALATION]` to re-scope — it never silently grinds past the budget. A brief with no budget is incomplete.
 6. **No bare multi-hour autonomous loop (gate 4).** A hetero implement/review loop that runs for hours MUST have a named depth-0 clock owner armed with the sensing watcher and the convergence brake ([`scripts/check-loop-convergence.js`](../scripts/check-loop-convergence.js) — gates 1 + 3; see [`skills/ceo-agent/references/level-front-door.md`](../skills/ceo-agent/references/level-front-door.md) § 裸跑禁令). Unwatched hours-long self-directed loops are the banned "bare run" shape.
 7. **Input must fit the engine's context window (gate 7).** Every rail runs the context-window gate before spawning a runner; an over-budget unit fails closed rather than letting the engine compact its way through. See § Context-window gate.
+8. **A brief that relies on rules in a subdirectory says so.** Codex, agy and OpenCode do not descend into subdirectories, so when a dispatch brief relies on the rules of `scripts/`, `skills/`, `references/`, `platforms/` or `mods/`, it must say "read <subdir>/AGENTS.md first" (the stub names the `CLAUDE.md` to read in full). Mechanising this is BL-0387.
 
 ## Runner choice and guidance profile are separate
 
@@ -36,7 +58,190 @@ adapter. It sends one bounded author/reviewer prompt with no repository tools, u
 roster, deny-by-default egress, pre/post identity binding, a one-slot lease, capacity checks, and
 cancellation/recovery checks. It is not a `dispatch-hetero.sh --runner`, implementer, owner, or
 agentic harness. The generic transport contract has fake-server coverage; no live local runtime
-row or local agentic runner is claimed in this release.
+row or local agentic runner is claimed in this release. A `finish_reason=length` reply with no
+content fails closed as `output_budget_exhausted`, the same name as the anthropic-compatible rail.
+
+## Cursor broker implementer
+
+`dispatch-hetero.sh --runner cursor` uses the shared broker, with the default model from
+`scripts/lib/cursor-model.sh` (`composer-2.5`). A non-composer model is a precondition failure.
+The model-name `auto` guard still refuses `cursor-` and the legacy Cursor-hosted IDs; unpinned
+pace selection can choose the Cursor implementer. No review or author pool gains Cursor.
+
+All shared-root and socket access runs through one `sg lanegit -c` seam. The helper creates
+`/srv/cursor-work/<dispatch-run-id>` exclusively, under umask 007, as a standalone clone of the
+dispatch worktree's HEAD with `core.sharedRepository=group`. It sends that clone to the broker,
+applies the returned diff onto the real dispatch worktree only on clean success, and removes
+only the clone this invocation created. Existing wrapper commit and tip verification still run.
+Existing paths are refused and never cleaned. TERM/INT cleanup also removes the owned clone.
+
+The client writes one JSON line to `/srv/cursor-broker/sock` and reads one response line.
+Request keys are exactly `worktree`, `prompt`, `model`, `timeout_s` (integer 60–3600).
+The edit-only directive is prepended; the final UTF-8 prompt must fit 64 KiB, checked locally
+before worktree creation and again by the client. Only `diff`, `log`, `run_id`, `verdict`,
+and `reason` survive response projection. Result JSON adds `broker_run_id` and
+`broker_diff_sha16` (first 16 hex characters of SHA-256 over the exact returned diff text).
+`timeout` uses the existing `failure`/`timed_out: true` outcome; `rejected` and
+`agent_failed` become `failed` with the broker reason; `stopped_billing` becomes `failed`
+with `reason: cursor_stopped_billing`.
+
+`scripts/lib/cursor-quota-observe.js` records clean done as available and billing stop as an
+exhausted quota refusal in `fleet.quota/1` (`quota/cursor/default.json`). Exhaustion lasts one
+hour, after which pace may recheck by dispatching again; clean done clears it. Without a quota
+reading, an observed-available Cursor is ranked after every usable measured reading, with null
+usage/slack, never an invented zero. Existing qualification checks still apply.
+
+Test seams: `AUTOPILOT_CURSOR_BROKER_SOCK`, `AUTOPILOT_CURSOR_WORK_ROOT`, and
+`AUTOPILOT_CURSOR_GROUP_WRAPPER` (executable taking `lanegit -c <command>`). The default is
+`sg`; tests replace it with a no-op wrapper and use a Node stub socket. Retained
+`--cursor-bin` / `--cursor-fast` flags have repository consumers, but the implementer
+refuses them clearly because the broker exposes neither option. Review/author CLI behavior
+is unchanged. Rollback: revert this change and regenerate the Codex package; the legacy
+local implementer then requires its own CLI login again.
+
+Verification: `hooks/tests/cursor-broker-runner.test.sh` covers wire keys, clone sharing,
+commit/hash/cleanup, billing exhaustion, local model/size refusals, auto choice and failure mapping.
+
+## Kimi broker implementer
+
+Kimi implementers reuse the [Cursor broker](#cursor-broker-implementer) client, shared-clone
+lifecycle, exact request keys and response projection. Default model: `kimi-code/kimi-for-coding`.
+Deployment policy is configurable: `AUTOPILOT_KIMI_BROKER_SOCK` (`/srv/kimi-broker-team/sock`),
+`AUTOPILOT_KIMI_BROKER_WORK_ROOT` (`/srv/kimi-work`), and
+`AUTOPILOT_KIMI_BROKER_MODEL_PATTERN` (`^kimi-code/[A-Za-z0-9._-]+$`). Invalid patterns and
+nonmatching models fail locally. `AUTOPILOT_KIMI_GROUP_WRAPPER` defaults to `sg` with the
+same `lanegit -c <command>` test seam. No local login is consulted on the default path.
+
+The existing Kimi edit-only directive is prepended exactly once, within the 64 KiB limit.
+The operator-based cloud gate runs before clone creation or a socket connection. Returned diffs are applied to the dispatch worktree and committed by the existing wrapper. Clone deletion uses only the validated dispatch
+run-id child path created by this invocation; broker response paths never control cleanup.
+Results include `broker_run_id` and `broker_diff_sha16`. Verdict mapping matches Cursor:
+`stopped_billing` → `failed` / `kimi_stopped_billing`, `timeout` → `failure` with
+`timed_out: true`, and other unsuccessful verdicts → `failed` with the broker reason.
+
+`kimi-quota-observe.js` consumes structured broker verdicts: billing stop blocks selection
+for one hour, done clears it. Implementer pace and topology selection require an actual Unix
+socket and no exhausted observation, regardless of a local binary or login. Measured quota,
+role, CN and qualification rules still apply; no quota percentage is invented. The stock
+disabled list retains minimax and permits eligible broker-backed Kimi implementers.
+A missing broker never falls back to the local CLI. `kimi-local-stop` still blocks local
+reviewer, author, foreman, qualification, version, readiness and capability-probe paths.
+Jury review seats use `dispatch-review.sh` and keep that local-stop gate. Explicit `--kimi-bin`
+also keeps the gate, its test-only allow seam and argv byte guard. Rollback: revert the Kimi
+broker migration and regenerate the Codex mirrors; retain the local-stop gate until local
+CLI execution is separately authorized.
+
+Verification: `hooks/tests/kimi-broker-runner.test.sh` uses a stub socket for commit/hash/cleanup,
+structured quota, model/CN refusal with no connection, and every automatic admission source.
+
+### Kimi clean-brief path (`scripts/kimi-clean-dispatch.js`, Fleet task 01M8NB95C6YD00CKJR5AZ8T52T, PM go B)
+
+Why ordinary kimi dispatch rarely lands: the broker clones the dispatch worktree (a full repo checkout) into `AUTOPILOT_KIMI_BROKER_WORK_ROOT`, while the restricted-operator branch of the CN gate admits only a fresh directory outside every git work tree holding only gated files, a declared tier (T0/T1), exactly one `--source-repo` and a `Brief-Class: clean-sandbox` brief. `--scratch` would give that sandbox but refuses broker kimi, so pace's kimi seat is excluded with `cn_gate:restricted_operator_private_workdir`. The gate is unchanged.
+
+The entry builds the one shape the gate accepts: sandbox with only the brief (gate cwd), gate over every file to be sent, then a one-commit send repo whose files equal the gated files by sha256 (read back into `gate_readback`), then the existing `cursor-broker-run.js` through the group-wrapper seam. Hard conditions: non-private lane and mechanical role only (private lanes `308 mple2 msn thinksmart alfred`, data_class private and unregistered lanes are refused at entry), `--no-private-data` attestation, `AUTOPILOT_TEST_CN_GATE_OFF` refused, send repo only under `/run/user/<uid>`, `/dev/shm` or `/tmp` (its path is the clone origin). The result JSON carries `needs_non_cn_review: true` and `auto_merge: false`; the patch goes to `--patch-out` and is never applied to a repo; a non-CN engine reviews it first. `--check-only` prints the gate readback without sending. It is an explicit entry, not a pace selection: pace-select's kimi prompt-file condition is unchanged.
+
+#### From-scratch entry (`--from-scratch`, race lanes)
+
+Same script, off by default (config `kimi_scratch_entry` or `AUTOPILOT_KIMI_SCRATCH=1`; `0` forces off). For a race lane's from-scratch build (game-lead task 01M8NB6MRM). The gate cwd is an empty `scratch-*` directory under `AUTOPILOT_KIMI_BROKER_WORK_ROOT` (`/srv/kimi-work`) holding only the brief; it is never `git init`ed and is refused (`sandbox_git`) when it or any ancestor holds a `.git`. `--source-repo` (the race repo) is required and is only shingle-compared, no file of it is sent; the one-commit send repo is a separate temp directory as before. The gate is unchanged and not skipped. Lane must match `routing-table.json` `kimi_scratch_lanes.patterns` (`^aaa-race-[a-z0-9-]+$`; the game lead may register more race lanes there) after the private-lane exclusions (`pool_mech_route.private_lanes`, registry data_class private) have been applied first. Role may be `implementer` on this entry only; the mechanical-role entry above is unchanged. The result JSON carries `entry: "from-scratch"`, `needs_non_cn_review: true`, `auto_merge: false`: a non-CN engine (the game lead) reviews the patch before anything is committed into the race repo; Kimi touches no repo and the patch exists only at `--patch-out`.
+
+`--engine pi-minimax` (needs `--from-scratch`; tier T0 only, `engine_needs_scratch` / `tier` refusals otherwise; `--pi-bin` defaults to `pi`, model defaults to `MiniMax-M3`) takes the same entry checks, then runs MiniMax through `scripts/lib/pi-rpc-run.js` on this host: the sandbox is a fresh empty `mkdtemp` directory under `XDG_RUNTIME_DIR` (else `TMPDIR`), never git, refused (`sandbox_git`) under any git work tree, and is deleted at the end. The unchanged gate runs with runner `pi` / endpoint `minimax` before pi starts, with no skip path; the result JSON has the same fields (`engine.runner` is `pi`), and the patch of new or changed files lands in `--patch-out`.
+
+Run notes for pi-minimax (cuda smoke 2026-11-30): a non-login shell must set `XDG_RUNTIME_DIR=/run/user/<uid>`, else the shingle index throws and the gate reports `restricted_operator_shingle_unavailable`; `--source-repo` must be a git directory with at least one commit (a plain directory gives `restricted_operator_shingle_source_missing`; its text must also hold at least one 8-word window, since a source repo with only a few words builds no index and gives `restricted_operator_shingle_unavailable` too: game-lead 2026-12-01 measured it, a 3-sentence filler txt in the source repo made the gate pass); pi needs its own minimax login on the host (`No API key found for minimax` means the operator has not logged pi in; agents never add credentials).
+
+### Root-scan guard
+
+A kimi job must not start `find`, recursive `grep`/`egrep`/`fgrep`, or `rg` at the filesystem root (`/`, and paths that resolve to it such as `//`, `/.`, `/..`, `/tmp/..`). `scripts/shims/root-scan/` holds `find`, `grep`, `egrep`, `fgrep` and `rg` wrappers that call `scripts/root-scan-shim.js`. On a refusal the shim appends one JSON line (`ts`, `tool`, `argv`, `cwd`, `reason`, `pid`) to `$AUTOPILOT_ROOT_SCAN_AUDIT` when that variable is set (file created mode 0600), writes the same line to stderr prefixed `root-scan-guard: refused: `, and exits 126. Anything else execs the next binary of that name on `PATH` outside the shim directory. The broker deployment must prepend `scripts/shims/root-scan` to the job `PATH`. This tree does not deploy that change. Non-recursive `grep` of a file under `/` is allowed. Every grep token and every find token is checked for a root path. Suite: `hooks/tests/root-scan-guard.test.sh`.
+
+## Pace-aware engine choice
+
+[`scripts/pace-select.js`](../scripts/pace-select.js) reads existing `capacity.pace/1` telemetry
+(`$AUTOPILOT_PACE_FILE`, default `$HOME/projects/capacity/out/pace.v1.json`). Quota selection is on by
+default in `dispatch-hetero.sh` (implementer), `dispatch-author.sh` (author) and `dispatch-review.sh`
+(reviewer). A caller-supplied runner or model, including a strict contract/roster tuple, remains pinned.
+Hetero retains `--pace-role <role>` to override the selection role. The review rail's default retreat
+picker also uses pace, excluding the failed model and the implementer's family; explicit roster
+fallback overrides keep their existing precedence.
+
+```bash
+# Standalone: 0 = chosen, 2 = invalid input/config, 3 = no admissible reading
+node scripts/pace-select.js --role reviewer --json
+
+# No runner/model: choose by quota
+scripts/dispatch-hetero.sh --no-campaign --branch feat/x --prompt-file brief.md
+scripts/dispatch-author.sh --prompt-file brief.md
+scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
+```
+
+A one-line dispatch (ordinary backlog work, no sealed campaign) must carry `--no-campaign`; under Mission enforce the rail refuses it with `precondition_failed` (exit 2) otherwise. An active l5/l6 session-mode marker also refuses `--no-campaign` (`precondition_failed`): the flag does not leave an active campaign.
+
+- **Eligibility before ranking**: merge `scripts/lib/noncq-pools.json` with `pools` in
+  `scripts/lib/routing-table.json (pace)`, including scarce `codex A` / `codex B`. Remove `_disabled` and
+  `--exclude` keys. Eligibility comes from matching runner/model and role in `autopilot.qualified/1`
+  (`pass` or `provisional`; `--qualified` / `$AUTOPILOT_QUALIFIED_FILE`, default
+  `$HOME/.autopilot/qualified.v1.json`); a missing file uses the role lists in `routing-table.json (pace)`.
+  `role_models` applies before qualification, so implementer agy uses hydrogen's qualification.
+  The CN dispatch gate receives the task brief, diff and role before endpoint checks or ranking.
+  Availability windows, seam dates, endpoint readiness and the DeepSeek pairing requirement still apply.
+  `class: "claude"` rows are excluded.
+- **Cursor / Kimi behind-pace preference**: for `implementer` dispatches, eligible `cursor` and
+  `kimi` seats (`kimi` also requires at least one `--prompt-file` and every `--prompt-file` passing
+  `scripts/lib/cn-model-dispatch-gate.js`, else it is excluded with `reason: "cn_gate:<reason>"`;
+  with no `--prompt-file`, `kimi` is not preferred and stays on the ordinary rules) get a yes/no
+  preference **before** normally-scored candidates whenever behind pace (`selected_by` / `reason` =
+  `"behind_pace"`). Behind is never scaled or boosted proportionally by how many points behind a pool
+  is. `over_ceiling`, `--exclude`, `_disabled`, broker-unavailable and exhausted-kimi rules apply first
+  and are never overridden by behind-pace preference. When a fresh `capacity.pace/1` row with finite
+  `used_pct` and `expected_pct` exists for that pool (for `kimi`, reading freshness is judged by row
+  `seen_at` within 24 h, never by `reset_at` or file mtime), it wins (`basis: "pace"`, behind iff
+  `status` is `ALERT_behind` or `behind_early` in `scripts/lib/pace-reading.js`; any other status is
+  not behind). Otherwise `scripts/lib/broker-run-pace.js` counts today's completed `Asia/Taipei` runs
+  from `broker_audit` in `scripts/lib/routing-table.json (pace)` (defaults `/srv/cursor-broker/audit.tsv` and
+  `~/.local/state/kimi-broker/audit.tsv`, overridable via `AUTOPILOT_CURSOR_BROKER_AUDIT` and
+  `AUTOPILOT_KIMI_BROKER_AUDIT`) against `daily_run_targets` (`{ "cursor": 15, "kimi": 12 }` times
+  the elapsed fraction of the Taipei day; `basis: "proxy_runs"`). This daily-run proxy measures runs
+  per day, not quota percent (`note: "runs per day, not quota percent"`, alongside `runs_today`,
+  `daily_target` and `expected_runs` on the winner and in `candidates`), and is retired automatically
+  when a fresh `capacity.pace/1` reading exists. Missing or unreadable audit files emit `basis: "none"`,
+  never throw, and preserve existing fallback behaviour (`cursor` last fallback when not behind).
+- **Quota score**: among eligible fresh keys below the ceiling (when no behind-pace `cursor`/`kimi`
+  is preferred), maximize `(100 - used_pct) / max(hours_to_reset, 1)` to use quota before reset.
+  Equal scores prefer larger slack (`expected_pct - used_pct`), then the existing `priority.<role>`
+  order. Alias pools use the same comparison. Priority, linear pace and `WARN_*_low` no longer
+  override the score; `selected_by` is `quota_score`, `low_keys` is diagnostic, and `over_pace`
+  reports whether the winner's slack is below -10. `reviewer_exclude` (implementer role only) still reports the winner's
+  family keys.
+- **Ceiling**: `PACE_CEILING_PCT` in `scripts/lib/routing-table.json (pace)` defaults to **85**; an alternate
+  roles config via `$AUTOPILOT_PACE_ROLES` can override it. Readings at or above it are excluded
+  from automatic selection and listed with `reason: "over_ceiling"`. A fresh high reading is
+  excluded even when its other pace fields are incomplete. If only over-ceiling readings remain,
+  dispatch refuses instead of quietly selecting an over-ceiling default.
+- **Recent stale readings**: `stale === true` is usable as `status: "stale_recent"` only when
+  `used_pct` is finite, `reset_at` is in the future, and `seen_at` is within the preceding 24 hours
+  (inclusive). Every fresh reading ranks ahead of every recent stale reading. Older, future-dated,
+  missing or incomplete stale observations remain unknown. Fresh readings retain the finite
+  `used_pct` / `expected_pct` requirement. Reset hours come from `hours_to_reset`, or a future
+  `reset_at` when hours are absent. Missing slack on recent stale rows remains unknown, never zero.
+  A schedule-only seat without quota ranks below usable readings. No telemetry file/schema is added.
+- **Missing data**: no usable reading yields `pace_unknown`; dispatch prints that reason and keeps
+  its existing behavior. Hetero falls back to its agy default; the review fallback picker retains its
+  configured chain. Author/review single-seat calls retain their existing required-runner/model
+  preconditions when no choice can be made. Missing, unreadable or invalid pace data itself never
+  fails dispatch. Invalid qualification/config data still fails closed for automatic selection.
+- **Messages and manifests**: selection prints one stderr line such as
+  `pace: chose codex (13% used, resets ...) over agy (quota_score; grok: over_ceiling)`.
+  All three run manifests record `pace_choice: {engine, used_pct, reset_at, runner_up, reason}`;
+  hetero also retains the full `engine_choice`. A named engine with fresh usage above the ceiling
+  prints `pace: grok is at 93% of its 7-day window (resets ...); named by caller, dispatching anyway — codex has 87% left`
+  and continues. Named seats do not claim an automatic `pace_choice`.
+
+## Outbound secret scan (alfred audit 01M7QZ9T)
+
+`dispatch-review.sh` and `dispatch-author.sh` run [`scripts/lib/outbound-secret-scan.js`](../scripts/lib/outbound-secret-scan.js) over the payload actually sent (review: the assembled prompt file holding diff, spec, pack and checklists; author: the final prompt file, wrap included) right before any runner spawns, for every runner. The operator-based cloud gate runs before it and requires the same fresh-sandbox/clean-brief checks. For `Task-Shape: from-scratch` briefs, [`scripts/dispatch-from-scratch.sh`](../scripts/dispatch-from-scratch.sh) automates the empty non-git sandbox and CN engine routing (minimax first, kimi second).
+
+- Hit or unreadable input: nothing is spawned. Author returns `runner_failed` (exit 3); review has no `runner_failed` status, so it returns its `precondition_failed` (exit 2). The reason is `outbound_secret: <categories>`, categories only, never matched text.
+- Categories: `pem_key`, `bearer_token`, `token_prefix` (the shared `hooks/_shared/secret-patterns.js` list), `long_base64` / `long_hex` (run of 512 or more), `number_run` (64 or more consecutive comma-separated numbers), `b64_key32` (43 base64 chars, optional `=`). A 43-char candidate must contain one of `0-9+/`; letters-only is an identifier. Non-UTF-8 or NUL input is refused (exit 2).
+- Allowlist for known-public vectors: `.autopilot/outbound-scan-allow` in the repo root, one line `<sha256 of the exact matched token> <category> <reason>` (`#` comments allowed). The sha is of the token, not the file, so the rest of the file stays scanned. Override path: `AUTOPILOT_OUTBOUND_SCAN_ALLOW`. Get the sha with `printf '%s' "$TOKEN" | sha256sum`.
+- Test: [`hooks/tests/outbound-secret-scan.test.sh`](../hooks/tests/outbound-secret-scan.test.sh) (fake tokens built at runtime; stub runners touch a sentinel).
 
 ## Context-window gate
 
@@ -85,6 +290,167 @@ echo '{"schema_version":1,"observed_at":"...Z","runner":"codex","model":"<id>","
 
 [`scripts/resolve-review-loop.sh --input-bytes N`](../scripts/resolve-review-loop.sh) reports — never rewrites — a roster seat whose window cannot hold `N` bytes, appending to the existing `capability_warnings` array. Same posture as the quota path: the resolver states the fact, the consumer decides per `on_engine_unavailable`. No new contract field exists, so `check-context-window.js` stays the single source of window truth.
 
+### agy `--print-timeout` — a Go duration, normalised by `lib/agy-timeout.sh`
+
+agy rejects a unitless `--print-timeout` (`time: missing unit in duration`). Every rail that forwards its
+`--timeout` to agy (author, review, hetero, explore, cleanroom-launch) calls `agy_print_timeout`: digits
+become `<n>s`, a value with a unit (`9m`, `900s`, `1h30m`) passes unchanged, anything else is refused
+before agy runs. Note: in `dispatch-review.sh` a bare number still means milliseconds for the
+`anthropic-compatible` runner only; for agy it is seconds. Test: `hooks/tests/agy-print-timeout.test.sh`.
+
+When the timer fires, agy 1.5.23 still exits 0. The stream-json `result` event keeps `status: SUCCESS` and sets `finished_reason` to `print_timeout`; `response` may be empty or a partial text. `scripts/lib/agy-stream-json.js` treats that structured field (never the response prose) as a failure before the empty-response check: both the default parse and `--text-compat` exit 1 and write one stderr line beginning `agy-stream-json.js: agy_print_timeout:` (`--text-compat` still writes the partial text to stdout). `dispatch-hetero.sh` reads that line from the helper's stderr file (including under `--sandbox bwrap` and in the detached child). The outcome is `error_category: timeout` and an error string containing `agy print timeout`, with status `failure`, or `dirty` when uncommitted edits remain. A commit already captured stays in `commit` and the worktree is kept; the run is not `committed`, `question_suspected`, `engine_unavailable` or `network_failed`. A run whose stderr lacks that line is unchanged.
+
+### agy prompt transport — stdin stream-json, argv wall removed, stdin wall fail-closed
+
+`agy -p <prompt>` puts the whole prompt in ONE argv string, and Linux caps a single argv string at
+`MAX_ARG_STRLEN` = 32 × PAGE_SIZE (131071 usable bytes) — a per-string limit unrelated to the far
+larger `ARG_MAX`. Over it, `execve` failed before agy started and the seat looked stalled. The old
+`agy-argv-ceiling.sh` guard refused such prompts by name.
+
+Since agy 1.2 the prompt travels on **STDIN** instead, so the argv wall is gone and that guard with
+it. **The stdin path has its own, silent wall** ([BL-0021](../project/backlog/BACKLOG.md), kept open): a
+tail-nonce probe on this host got the nonce back at 175,145 B and not at 200,344 B, and above the
+wall agy still returns `status: SUCCESS` with `response: ""` — an empty "review" that reads as a clean
+pass. The same binary, model and bytes pass on another host, so the wall is a **deployment property**
+no constant can predict. The helper therefore **fails closed**: an encoded stdin line over
+`AUTOPILOT_AGY_STDIN_MAX_BYTES` (default **170000** bytes, deliberately below the measured-safe
+175,145; a positive integer, anything else falls back to the default) is refused with the typed reason
+`agy_stdin_ceiling` on stderr and helper exit **3**, and agy is never spawned. The rails surface it as
+their ordinary runner failure (author `runner_failed`, review `no_verdict`, hetero not `committed`,
+loop seat unreviewed). The wall is really in **tokens** (agy 1.4.6, 2026-10-24: 87,366 input tokens answered,
+97,652 and 97,653 returned `SUCCESS` with `response: ""`), so the byte cap alone cannot fail closed for
+token-dense content; the helper also refuses, with the same rail failure types, a `SUCCESS` whose response
+is empty (`agy_empty_response`) or whose `result.usage.input_tokens` is at or over
+`AUTOPILOT_AGY_INPUT_TOKEN_CEILING` (default **95000**; `agy_input_truncated`). Raise the variable only on a host where you measured it; lifting the cap for
+good needs the per-machine measurement or a rail tail-nonce self-check BL-0021 describes. Every agy
+prompt rail — `dispatch-review.sh`
+(including the blind cleanroom launcher), `dispatch-hetero.sh`, `dispatch-author.sh`,
+`dispatch-explore.sh`, and `hetero-review-loop.js` through `dispatch-review.sh` — goes through
+[`scripts/lib/agy-stream-json.js`](../scripts/lib/agy-stream-json.js) (the dormant `qc-panel.js`
+— ADR-0002 — keeps its own in-process argv path and ceiling):
+
+- argv gets `--input-format stream-json --output-format stream-json --print=` — `--print=` NEEDS the
+  `=`; a bare `--print` swallows the next flag as its prompt and exits 2. stream-json input requires
+  stream-json output.
+- stdin gets one NDJSON line `{"event":"user","message":{"content":"<prompt>"}}`, built with a JSON
+  encoder (`message.text` and other event names are silently wrong).
+- the `{"event":"result","result":{...}}` event decides: `status:"SUCCESS"` → `result.response` is
+  what the rail used to read from stdout (hetero/review/cleanroom use `--emit envelope`, which
+  re-emits the `result` object in the legacy `--output-format json` envelope shape so
+  `dispatch-status.js --agy-envelope` is unchanged); `status:"ERROR"` or no `result` event → the
+  helper exits 1 with the reason on stderr, which each rail already treats as its runner failure.
+  An agy that itself exits non-zero is passed through.
+
+Other runners are unaffected (codex/grok take `--prompt-file`; cc-shim takes STDIN; the Cursor implementer sends inline text to its broker).
+`kimi` still has its own argv-only wall (`MAX_ARG_STRLEN`), as does the qualification-review provider's
+agy/kimi transport — see their own sections.
+
+### Chinese-model dispatch gate (Fleet task 01M7E2A1, operator card d-1dfcf757)
+
+The gate follows the operator that receives the payload. Its operator inventory is `scripts/lib/cloud-operators.json`; names and resolved host suffixes identify the operator, and a Chinese-family endpoint with no inventory match fails closed. Restricted operators are Kimi/Moonshot, Zhipu GLM, Alibaba DashScope/Qwen, DeepSeek API, MiniMax and Qoder. Self-hosted Qwen/GLM endpoints remain unrestricted only when their listed local name resolves to a local host; an external host behind a local name is refused as `local_name_external_host`.
+
+A restricted operator may receive from-scratch work only when the dispatch cwd is a fresh directory outside every Git work tree, contains only dispatcher-created files for that run (including the brief), and every brief passes AR-redact masking and the outbound/leak scan with zero findings. Any existing private checkout or work requiring existing code/data is refused. Refusal classes are exactly `restricted_operator_private_workdir`, `restricted_operator_brief_scan`, `restricted_operator_unknown_endpoint`, and `local_name_external_host`. Every rail supplies the resolved endpoint, cwd and brief path before spawning; `filter-ladder` removes refused rungs.
+
+### Cross-family rule for plan review (and consult labelling)
+
+`dispatch-plan-review.js` applies the code-review family gate (`scripts/lib/review-family-gate.js`): READY needs at
+least one reviewed seat whose model family is not Claude's (`plan_review auto` falling back to `opus/high@claude-native`
+therefore cannot reach READY). A Claude-only panel gets CONDITIONAL with `policy_reason: no_cross_family_seat`
+(terminal), and `check-phase-review-receipt.js --plan-artifact` fails. The only exception is
+`--same-family-exception "<d-xxxxxxxx|fleet message id>: <reason>"`, recorded as `same_family_exception` in the artifact.
+`dispatch-consult.sh` may fall back to `sonnet/high@claude-native`, but a Claude-family consult result carries
+`same_family_opinion: true` (JSON, plus a 同家族意見 first stderr line) and is never counted as a review seat
+(`isConsultResult`; Mode A refuses such a seat artifact).
+
+### Transport fallback for a frozen plan-review seat
+
+A seat in a `dispatch-plan-review.js` manifest may declare **`transport_fallback`** — a second pipe
+to the SAME logical reviewer:
+
+```json
+"transport_fallback": { "runner": "cursor", "model": "cursor-grok-4.6-xhigh",
+                        "endpoint": "default", "qualification_status": "qualified" }
+```
+
+It is not a seat and not a tuple. It carries no `id`, `family`, `role` or `effort` on purpose: the
+seat's identity does not change, `minimum_distinct_families` is computed from **logical** families
+only, and the effort is inherited. A transport event that could move the decorrelation math would be
+a semantic substitution wearing a transport costume — which is what the seat's separate
+`fallbacks[]` array already is, openly, and what this is deliberately not.
+
+Rules:
+
+- **Absent ⇒ nothing changes.** The key is optional and is never materialized when absent, so a
+  manifest that does not use it keeps its exact canonical bytes.
+- **Fires only on a transport-class failure** — the non-`success` runner-envelope outcomes
+  (`exit_failure`, `timeout`, `quota`, `unavailable`, `interrupted`). NOT on a parse or semantic
+  disagreement over a healthy pipe, and NOT on `identity_mismatch`/`raw_binding_mismatch`: those are
+  integrity failures, and retrying elsewhere would paper over exactly what they exist to surface.
+- **Costs an attempt, never a generation.** `max_attempts_per_seat: 2` is unchanged and still frozen.
+  It arms once; there is no third pipe.
+- **`qualification_status: "unqualified"` is never dispatched to.** A transport failure is not an
+  override for a manifest that says "do not route here".
+- Receipts carry both identities: `logical_identity` on every attempt, plus `actual_transport` only
+  on the attempt that used the fallback.
+
+**The freezing authority's obligation, which no code can check**: a transport fallback must actually
+reach the *same model*. `cursor-grok-4.6-xhigh` is a legitimate second pipe to Grok 4.6 for an
+xAI seat; a codex pipe is not, however "qualified" it is. The schema cannot verify that two vendor
+ids denote one model, so whoever freezes the manifest owns it.
+
+**Today no shipped roster names such a pair.** The mechanism is complete and tested; a manifest that
+uses it must name a runner+model that is separately qualified for the seat's role. `cursor` is not
+(see the § above) — the mechanism exists and is unrouted, which is the honest state.
+
+## What a ladder climb means (v2.36.20)
+
+The implementer ladder is ordered cheapest-first and climbed by index on each red repair round.
+Two vendor facts make a naive climb unsound across a family boundary:
+
+- Anthropic: *"effort level names don't correspond to the same amount of thinking across models"*
+  (`prompting-claude-fable-5-1`, "Consider all effort levels", read 2026-09-08).
+- The vendors disagree on what `low` even does — Anthropic documents it as suppressing search,
+  OpenAI documents it as ideal for tool use and search (`guides/reasoning`, read 2026-09-08).
+
+So `medium@openai` and `medium@anthropic` are two different amounts of thinking wearing one label.
+The ladder therefore does **not** compare effort labels across families to decide what is "stronger".
+It uses the label only as the cost proxy it always was, and enforces one adjacency rule instead:
+
+> Consecutive rungs may share a family **only** when the effort strictly increases.
+
+A same-family rung at the same cost tier is a no-op climb — same model, same tokenizer, same failure
+mode — so a repair round spent there learns nothing. `scripts/resolve-dispatch-topology.js` builds
+the ladder to satisfy that rule, picking from the cheapest remaining tier every time, and preferring
+a same-family rung when the tier already outranks the previous rung so that the scarce
+different-family rungs are saved for the ties that need them. On a single-family host nothing
+changes. Where a tail has only one family left, the rule is unsatisfiable and the order stands.
+
+Within one effort rank the ladder orders by unit price (input + output micro-USD per Mtok) from the
+local price cache written by `scripts/qualification-prices.js fetch` (exact `(engine, runner, model)`
+match; unknown, `assumed`, or no cache sorts last, never as free), then explicit-before-legacy, latency
+and engine name as before. With no cache the order is identical to the pre-price order. The resolver
+only reads the cache; the SessionStart hook refreshes it (detached, at most every 24 h, off with
+`AUTOPILOT_PRICES_FETCH=0` or `prices_fetch: false`). Stale prices warn in `qualification-prices.js status`
+and are still used. Until model-dyno publishes `model-prices.json` there is no cache and nothing changes.
+
+`scripts/lib/effort-scale.js` is the seam where a measured per-family effort scale would land. It is
+identity for every family today, deliberately: the published evidence says the labels are
+incomparable, which is not the same as knowing the exchange rate between them, and a fabricated
+coefficient would re-create the defect this rule exists to avoid.
+
+## Reviewer idle cap (BL-0293)
+
+`dispatch-review.sh --idle-timeout <dur>` (env `AUTOPILOT_REVIEW_IDLE_TIMEOUT`, flag wins) fails a seat that has gone quiet instead of waiting for the wall-clock `--timeout`. `<dur>` is `Ns`, `Nm` or bare seconds (unlike `--timeout`, where a bare number is milliseconds).
+
+- **Detection.** `scripts/lib/idle-watch.sh` sits between `timeout "$TIMEOUT"` and the runner command. It watches the combined size of the seat's stdout and stderr targets, which are the capture files the rail redirected the runner into; any change resets the idle clock. Output that never reaches a regular file (a cleanroom launcher, a pipe) is not watched, and the command runs unwatched.
+- **Kill and verdict.** After `<dur>` without growth the whole process group is killed (SIGKILL), so no descendant survives. The seat runs as leader of its own group (`set -m`), so the kill never reaches the watcher or `timeout`: an idle kill exits 125, and a wall-clock TERM still ends as `timeout`'s own 124. The result is `status: no_verdict`, exit 1, `error` starting `seat_idle_timeout:`. It is never `format_reject`, so no same-seat re-ask.
+- **Timing precision.** With bash >= 5 the idle clock is exact (`EPOCHREALTIME`). An older bash only has whole seconds, so the watcher fires only when the integer elapsed is strictly above the window + 1s: it never kills early, and an idle seat dies between the window and the window + 2s.
+- **Swap the seat.** `hetero-review-loop.js` already treats any `no_verdict` as a seat gap: the generation is recorded `aborted` (`seat_gap`) and the operator re-collects the next generation with another seat. The error text survives in the seat artifact. The loop passes its environment through, so exporting `AUTOPILOT_REVIEW_IDLE_TIMEOUT` before `collect` covers every seat.
+- **Endpoint not configured is a skip, not a gap.** `hetero-review-loop.js collect` asks `scripts/resolve-endpoint.sh` about each seat's named endpoint before dispatching; one with no URL and no token on this account (for example `glm` on a host without `AUTOPILOT_ENDPOINT_GLM_URL`/`_TOKEN`) is left out of the generation, printed as `INFO ... endpoint_not_configured`, and recorded in the chain entry as `skipped_seats` (`status: skipped`, `reason: endpoint_not_configured`). `total_seats` and the receipt floor count only the seats that ran, so the other seats decide as usual. A half-configured endpoint, or a configured one whose run fails, is dispatched and still a normal `no_verdict` gap.
+- **Quota exhausted is a skip, not a gap.** Before dispatching, `collect` asks the capability store (`engine-capability-state.js current`, exact runner + model + effort + endpoint, role reviewer) about each seat; an unexpired `exhausted` row (written by dispatch-review.sh passive capture, 1 h, or by an operator `record` with a longer `ttl_seconds` and a `reset_at`) leaves the seat out, prints `INFO ... (quota_exhausted)` and records it in `skipped_seats` with `reason: quota_exhausted`. `limited`, expired and absent rows are dispatched as before. If every seat is skipped, `collect` exits 1 with `every seat was skipped`.
+- **Default is off.** Unset or `0` keeps today's behaviour exactly. A runner can think silently for a long time, and a runner that buffers its answer (`claude -p` as cc-shim and claude-native, effectively) prints nothing until the end, so any fixed default would kill healthy seats. Pick a value above the longest quiet stretch you have seen for the engine (10 minutes is a safe start for streaming runners such as grok, kimi, opencode and codex); leave it unset for buffered runners.
+- **Scope.** Wired for codex (non-cleanroom), grok, qoderclicn, cursor, kimi, opencode, cc-shim and claude-native. agy and the cleanroom launchers keep their own wall cap; anthropic-compatible is a single HTTP call with its own timeout.
+
 ## Reviewer output-token budget
 
 `dispatch-review.sh --max-tokens <n>` optionally requests a maximum model response of 1 through
@@ -95,15 +461,30 @@ only where the installed runner exposes a verified enforceable surface:
 | Reviewer runner | Mapping when `--max-tokens <n>` is supplied |
 |-----------------|-----------------------------------------------|
 | `anthropic-compatible` | Direct adapter `--max-tokens <n>` (Anthropic API `max_tokens`) |
-| `qoderclicn` | Qoder CLI `--max-output-tokens <n>` |
-| `codex`, `agy`, `grok`, `cc-shim`, `claude-native` | Unsupported: exit 2 with `status=precondition_failed` before runner resolution or spawn |
+| `qoderclicn` | `--max-output-tokens <n>` |
+| `codex`, `agy`, `grok`, `cc-shim`, `claude-native`, `cursor` | Unsupported: exit 2 with `status=precondition_failed` before runner resolution or spawn |
+
+`claude-native` is also an **implementer** runner (`dispatch-hetero.sh --runner claude-native`: first-party
+Claude on the owner's native auth, same worktree, ledger, result JSON, wall timeout and kill-after as every other
+runner). It stays EXPLICIT-only and sits behind a **one-time owner confirmation**: without
+`implementer_claude_native.confirmed_at` in `<HOME>/.autopilot/config.json` (read only from there; `AUTOPILOT_CONFIG_FILE` and XDG overrides are ignored, so the confirmation is bound to HOME) the dispatch exits 2 with
+`status: precondition_failed` and depth 0 must ask the owner once, then run
+`node scripts/run-approval.js confirm-claude-native` (no flag on the dispatch command line grants it). The claude
+child gets a throwaway `CLAUDE_CONFIG_DIR` seeded by `scripts/lib/seed-claude-config.js` with ONLY a mode-0600
+`.credentials.json` (never the real `~/.claude`), removed when the dispatch ends. Review, consult and discuss
+use of `claude-native` is unchanged.
+
+**Token-seat refusal on a Claude Code seat.** When `AUTOPILOT_TOKEN_SEAT=1` is set but `CLAUDE_CODE_OAUTH_TOKEN` is missing (and no explicit endpoint auth is set), every claude-native spawn rail (`dispatch-author.sh`, `dispatch-hetero.sh`, `dispatch-review.sh`) refuses with `token seat refused: ...` and exit 78 instead of falling back to the host login. The refusal text also says what to do: inside a Claude Code session, use the Agent tool with `model: fable` (or the needed model) instead of a claude-native runner. Do not export a token to get around it.
 
 The value must be an unpadded positive base-10 integer in the inclusive range; missing, zero,
 negative, fractional, non-numeric, or over-range values fail before spend. Omitting the flag adds no
 runner argument, synthesizes no wrapper default, and adds no result field, so each transport keeps
 its existing default and the review JSON schema is unchanged. Truncation never authorizes a review:
-Anthropic `stop_reason=max_tokens` and a Qoder exit-0 response missing the complete wrapped block
-both remain `no_verdict`; a partial `SHIP-AS-IS` is not parsed.
+Anthropic `stop_reason=max_tokens` remains `no_verdict`; a partial `SHIP-AS-IS` is not parsed.
+
+The direct `anthropic-compatible` adapter's own default is `--max-tokens 16384` (thinking plus
+verdict; v2.36.111, was 4096). A response that stops at `max_tokens` with no text block is the named
+failure `output_budget_exhausted` (surfaced by `dispatch-review.sh`): fail-closed, never a verdict.
 
 ## Script
 
@@ -112,7 +493,11 @@ scripts/dispatch-hetero.sh --branch feat/<task> --prompt-file /tmp/task.md \
     [--model "Gemini 3.5 Flash (High)"] [--base develop] [--timeout 9m]
 ```
 
-JSON to stdout: `{status, runner, model, containment, contained, branch, base, commit, files_changed, insertions, deletions, worktree, agent_log, error, duplex}` (`runner` is `"codex"`, `"agy"`, `"grok"`, `"cc-shim"`, `"pi"`, or `"qoderclicn"` per `--runner auto|codex|agy|grok|cc-shim|pi|qoderclicn` — `auto` routes `*gpt*`/`*codex*` → codex, `*grok*`/`*composer*` → grok, `*qwen*`/`*qwq*` → qoderclicn, else agy; `model` echoes `--model`; `containment`/`contained` carry teardown-hygiene provenance; `duplex` is `"rpc"` for `pi` and `null` for all other runners; all **engine provenance** the caller records in its run-summary ledger; consumed by the `/l5` impl row, [`skills/ceo-agent/references/level-front-door.md`](../skills/ceo-agent/references/level-front-door.md)). Exit 0 = committed + clean tree + agent exit 0 (worktree auto-removed; **branch survives** for review/merge). Exit 1 = ran but did not yield a reviewable clean commit (`dirty` / `failure` / `no_op` / `question_suspected` — see Outcome states; worktree **kept** for inspection). Exit 2 = precondition failure. The agent's stdout/stderr are written to a temp file; **`agent_log` contains that file's path, not the log text** — read the file to inspect agent output.
+JSON to stdout: `{status, runner, model, containment, contained, branch, base, commit, files_changed, insertions, deletions, worktree, agent_log, error, duplex}` (`runner` is `"codex"`, `"agy"`, `"grok"`, `"cc-shim"`, `"pi"`, `"cursor"`, `"opencode"`, `"kimi"`, `"claude-native"`, `"qoderclicn"`, or `"unresolved"` per `--runner auto|codex|agy|grok|cc-shim|pi|cursor|opencode|kimi|claude-native|qoderclicn` — `"unresolved"` appears only on a `precondition_failed` raised BEFORE runner resolution, meaning no rail was selected (e.g. a `--runner auto` refusal of a Cursor-hosted id, or a missing `--branch`); `auto` routes `*gpt*`/`*codex*` → codex, `*grok*`/`*composer*` → grok, no `--model` → grok, else agy. An implementer call with no `--runner` and no pace selection, strict contract, or `AUTOPILOT_QUALIFICATION_OVERRIDE` does not stay on `auto`: it uses runner `local` and, when `--model` is omitted, model `qwen`. Explicit `--runner grok` with no `--model` is still grok-4.7 at low. `auto` still fails closed on unroutable models such as `*qwen*`/`*qwq*` (use `--runner cc-shim --endpoint <name>`, or pass `--runner qoderclicn` explicitly; `auto` never selects `qoderclicn`); **Pace can select `cursor` for implementation; model-name routing still refuses Cursor-hosted ids** — a `cursor-` prefixed model id (or a Cursor-hosted `gpt-5.3-codex-*` id) makes `auto` fail closed with exit 2 naming the explicit runner (`--runner cursor` is required); `model` echoes the final model and `effort` the final effort sent (no `--runner` on an implementer call -> runner `local` / model `qwen`; `--runner grok` with no `--model` -> `grok-4.7`/`low`; `--runner codex` -> `gpt-6.1-terra`/`low`; `--runner agy` -> `gemini-4-hydrogen-low`/`low`; `--runner opencode` -> `opencode-go/beam-free`, no variant; explicit `--model`/`--effort` always win; other runners without their own default fail closed with `--model is required for runner '<runner>'`); `containment`/`contained` carry teardown-hygiene provenance; `duplex` is `"rpc"` for `pi` and `null` for all other runners; all **engine provenance** the caller records in its run-summary ledger; consumed by the `/l5` impl row, [`skills/ceo-agent/references/depth0-control-loop.md`](../skills/ceo-agent/references/depth0-control-loop.md)). Exit 0 = committed + clean tree + agent exit 0 (worktree auto-removed; **branch survives** for review/merge). Exit 1 = ran but did not yield a reviewable clean commit (`dirty` / `failure` / `no_op` / `question_suspected` — see Outcome states; worktree **kept** for inspection). Exit 2 = precondition failure. The agent's stdout/stderr are written to a temp file; **`agent_log` contains that file's path, not the log text** — read the file to inspect agent output.
+
+After a non-strict run commits the worker's edits, the rail re-runs acceptance at that commit before it reports success (ADR-0001: an implementer's "green" is not evidence). The command list is the first source that yields at least one command: repeatable `--verify-cmd <shell command>`, else each executable line inside a fenced code block (``` or ```bash or ```sh) directly under the brief's `## Acceptance` section (put acceptance commands in a fenced block under ## Acceptance; inline code is ignored, and a fenced line containing a `<word>` placeholder is a precondition error naming that line; the exact rule is in the `dispatch-hetero.sh` header), else a command inside a fenced code block, or a whole line that is a single inline-code span, under `.claude/quality-gate-config.md` `## Test Command`, when it passes the same executable-looking check and contains no `<word>` placeholder. Each command runs as `timeout <secs> bash -c <cmd>` in the worktree (`--verify-timeout`, default 1800), with stdin from `/dev/null` and `AUTOPILOT_SESSION_ID` unset. The result JSON carries `tip_verify` (`pass`, `fail`, or `timeout`, plus the commit, the source, and each command's rc, duration, and tail). The same manifest write that stamps `final_status` records compact `tip_verify` (`pass`|`fail`|`timeout`|`no_source`|`skipped_by_flag`|null) and `tip_verify_source` (`flag`|`brief`|`repo_config`|null): an object result keeps only its status, a string result is that string, and a run that ended before tip verify (dirty, failure, no_op, question_suspected, boundary_rejected, engine_unavailable) or `--strict-contract` records null. `tip_verify_source` is null for `no_source`, `skipped_by_flag`, and when tip verify was not computed. Command tails stay in the result JSON. A precondition refusal (require=1, empty grace, placeholder fence) exits before any manifest exists. Any non-zero exit or timeout sets status `verify_failed` and exit 3; the commit stays on the branch and the worktree is kept. `--no-verify-tip` records `tip_verify: "skipped_by_flag"` and does not run commands. With no source, `AUTOPILOT_TIP_VERIFY_REQUIRE=1` refuses before the worker starts (exit 2, the same precondition text). Otherwise the rail reads `scripts/lib/tip-verify-grace.json` (`{"repos":[{"name","owner"}]}`; seed `fleet` / `fleet--claude` and `aaa-race-cc-haiku55` / `game-lead--claude`). A non-empty list prints one stderr line (`dispatch-hetero: tip verify: <repo> has no default test command; add a fenced bash block under ## Test Command in .claude/quality-gate-config.md (or a fenced block under ## Acceptance in the brief); the tip is not re-verified`, where `<repo>` is the basename of `git remote get-url origin` minus a trailing `.git`, else the toplevel directory basename) before the worker starts, records `tip_verify: "no_source"`, and does not re-run acceptance. An empty, missing or unreadable list refuses with that same precondition text. The reader is `scripts/lib/tip-verify-repo-default.js`. `scripts/check-tip-verify-default.sh` prints `OK` or `NONE` per repo and, with `--update-grace`, removes listed repos that printed OK (it never adds). `AUTOPILOT_TIP_VERIFY_GRACE_FILE` is a test-only path override of the grace list. `--strict-contract` is unchanged and does not emit `tip_verify`. `dispatch-author.sh` is not covered.
+
+**Mount isolation (01M7E4JC).** Teardown containment (cgroup scope / session) does nothing about mounts, and a worker that runs `mount --rbind /sys` then `umount -l` in the host mount namespace removes `/sys/fs/cgroup` for the whole host (shared propagation). Every worker launch (`dispatch-hetero.sh` run_worker, `dispatch-foreman.sh` kimi turns, the `dispatch-author.sh` every spawning runner: codex, grok, cursor, kimi, cc-shim, claude-native, agy; anthropic-compatible spawns nothing) therefore starts the worker behind `WORKER_MOUNT_PREFIX` from `scripts/lib/worker-containment.sh`, inside the scope or session. Detection order is `private_ns` → `sudo_private_ns` → `no_root` → `refuse`. `private_ns` is `unshare --user --map-current-user --mount --propagation private --` (plain `unshare -m ...` as root). `sudo_private_ns` applies when the dispatcher is not root, unprivileged user namespaces are blocked, `sudo -n true` succeeds, and `sudo -n unshare --mount --propagation private -- true` succeeds: the prefix is `sudo -n --preserve-env unshare --mount --propagation private -- setpriv --reuid=<uid> --regid=<gid> --init-groups --` (uid/gid of the dispatching account, numeric, taken at detect time), so the worker keeps that uid, HOME and env. If `setpriv` is missing or that identity probe fails, the drop is `sudo -n -E -u <user> --` behind the same unshare. A failed unshare probe, or both drops failing, falls through to the old passwordless-sudo refuse. A root dispatcher with no private ns stays refuse. `no_root` is no private ns, but euid != 0, `sudo -n true` fails and CapEff lacks CAP_SYS_ADMIN (accepted while `WORKER_MOUNT_NO_ROOT_OK=1`, the default). Manifest `mount_containment` is `private_ns|sudo_private_ns|no_root|refused`. Refuse prints `mount_containment_unavailable: <reason> (01M7E4JC) — fix: ...` and exits before spawn. Interim brief gate (`worker_mount_brief_gate`, off under `private_ns` and `sudo_private_ns`): a prompt or brief line matching `(^|[^A-Za-z0-9_-])(u?mount|unshare)([[:space:]]|$)` is refused with `mount_brief_refused: <word> at line <n> (01M7E4JC)` (`dispatch-hetero.sh`, `dispatch-author.sh`; foreman also scans the plan). `dispatch-review.sh` is not gated: review prompts embed diffs and reviewers do not execute. Test seams: `WORKER_MOUNT_FORCE_MODE`, `WORKER_MOUNT_PROC_STATUS`. Suite: `hooks/tests/worker-mount-containment.test.sh`. Like cgroup containment, `no_root` is not a boundary against a worker that finds another privilege escalation path.
 
 ### Outcome states
 
@@ -123,11 +508,29 @@ The no-commit case is **split by how the worker ended** so a legitimate no-op ta
 | `committed` | new commit + clean tree + agent exit 0 | **success** — the only path that returns 0; branch is ready for review/merge | 0 |
 | `failure` | new commit + clean tree but agent **exit ≠ 0** | the worker left a commit but ended abnormally; **not** scored success (a non-zero exit is never `committed`) | 1 |
 | `dirty` | new commit but tree left uncommitted-dirty | the worker committed then kept editing; not a reviewable clean state | 1 |
-| `no_op` | **no** new commit + agent **exit 0** | the agent legitimately judged nothing was needed; not a dispatch failure. **(agy/Gemini, pre-v2.25.9: a `no_op` here usually meant agy invented a scratch project instead of editing the worktree — agy `-p` ignores process cwd. Fixed v2.25.9: the agy directive now PREPENDS an absolute-worktree anchor, so agy edits in place — verified single- and multi-file. A `no_op` from agy now means what it says.)** | 1 |
+| `no_op` | **no** new commit + agent **exit 0** | the agent legitimately judged nothing was needed; not a dispatch failure. The result carries `error_category: agent_declined` and `agent_last_message` (the agent's last words, at most 500 characters); the log text is not classified and no capability row is written (a sealed zero-diff `no_op` carries neither). **(agy/Gemini, pre-v2.25.9: a `no_op` here usually meant agy invented a scratch project instead of editing the worktree — agy `-p` ignores process cwd. Fixed v2.25.9: the agy directive now PREPENDS an absolute-worktree anchor, so agy edits in place — verified single- and multi-file. A `no_op` from agy now means what it says.)** | 1 |
 | `question_suspected` | **no** new commit + (timeout **or** exit ≠ 0) | the worker likely **paused on a clarifying question** (auto-approve / `--dangerously-skip-permissions` does *not* silence the model's own question — see [`blind-dispatch.md`](blind-dispatch.md) § "Clarifying questions survive auto-approve") or otherwise stalled | 1 |
-| `engine_unavailable` | worker exit ≠ 0 (would have been `failure` or `question_suspected`) **and** the error log classifies as a known engine-unavailability signal (`quota_exhausted` / `rate_limited` / `auth_failed` / `overloaded`) | the runner hit a quota/auth/overload death (e.g. grok HTTP 402), not a clarifying question or code failure; worktree **kept** | 1 |
+| `engine_unavailable` | worker exit ≠ 0 (would have been `failure` or `question_suspected`) **and** the error log classifies as a known engine-unavailability signal (`quota_exhausted` / `rate_limited` / `auth_failed` / `overloaded`; `model_unsupported` is not in this set — a Codex line such as `model is not supported when using Codex`, `model_not_supported`, or `unsupported model` is a caller model pick, stays on `failure` or `question_suspected`, sets `error_category` to `model_unsupported`, and sets `error` to `codex model <model> is not available for this account; pick another model (e.g. --model gpt-6-luna)`; it wins over `auth_failed` when the log also matches an auth phrase; on a run that carries `--endpoint` also `endpoint_busy` = HTTP 429/503 and `endpoint_unreachable` = refused/reset/DNS/timeout/other 5xx, which replace `rate_limited`/`overloaded` there and write no capability row, so a throttled or down local endpoint is never marked unavailable for the next dispatch; `on_engine_unavailable: cloud-fallback` (now default) re-dispatches once along `scripts/lib/routing-table.json (pace)` `priority.implementer` (`agy` → `glm` → `agyclaude`, never `codex`, or explicit non-`codex` `cloud_fallback_rung`) and records `fallback: {from, to, reason}`, except inside an admitted campaign, which never retreats to the cloud (campaign 不退回雲端, PM 2026-11-08): it escalates with `cloud_fallback_skipped: "campaign"`; the same two classes also come from the endpoint pre-probe before any worker exists, see below) | the runner hit a quota/auth/overload death (e.g. grok HTTP 402), not a clarifying question or code failure; worktree **kept** | 1 |
 
 The caller distinguishes "nothing needed" (`no_op`) from "blind hang" (`question_suspected`) at ~20 lines of shell, surfacing the real pain — a silently hung worker — without any new always-on LLM or stream parser in the dispatch path.
+
+#### Endpoint pre-probe (`--endpoint`)
+
+A run that carries `--endpoint` does one `GET <base>/models` before it opens a worker or worktree (`scripts/lib/endpoint-probe.js`, 2 s total, Node built-ins, the token read from the env var the resolver names and never printed; a base ending in `/v1` keeps it, otherwise `/v1` is added). A host that is gone then costs 2 s, not the worker's connect timeout. Outcomes: 200 with the model id listed runs the local worker (the run log prints `served by local endpoint <name>`); refused, reset, no answer in 2 s, any other non-200, a body that is not a model list, or a model id missing from the list is `endpoint_unreachable` (the reason says which); 503 or 429 is `endpoint_busy` (the `Retry-After` goes into the reason); 401/403 is inconclusive and the worker run classifies auth itself; TLS endpoints are skipped. A failed probe prints the same `engine_unavailable` result a dead worker gives (`error: "engine unavailable (<class>): endpoint pre-probe ..."`, plus a `probe` object, no worker started), so `on_engine_unavailable` applies unchanged: `cloud-fallback` (the default) retreats once along `routing-table.json (pace)` `priority.implementer` (or explicit non-`codex` `cloud_fallback_rung`, never `codex`, never inside a campaign), whereas explicit `ask` stops. The `cloud-fallbacks.jsonl` row carries `probe`, `fallback`, and `served_by` (the rung that answered). `AUTOPILOT_ENDPOINT_PREPROBE=off` skips the probe.
+
+`dispatch-consult.sh` with a `cc-shim` seat that has `consult_endpoint` makes the same probe before the question is sent. On a failed probe it applies `on_engine_unavailable`: `cloud-fallback` (now default; explicit `ask` stops) with a non-`codex` `cloud_fallback_rung` sends the question once to that rung (without `--endpoint`; the output carries `probe` and `served_by`, and one `cloud-fallbacks.jsonl` row is written with the consult's final status as `outcome`); explicit `ask` stops with status `engine_unavailable`, exit 5. A request that has started is never re-sent: the probe is the only retreat point.
+
+#### Commit-quiescence (`--commit-quiet-secs N`)
+
+On the implement stage (every runner), once the hands branch HEAD is a strict descendant of base (an orphan or unrelated HEAD does not count) AND the worktree is clean AND the runner log has not grown AND the agent CLI process has no live descendant (no running tool or test) continuously for `N` seconds, the clock starting only once every condition holds (a descendant resets the clock; quiet before the commit does not count) (default 120; `0` disables), the rail TERMs the worker's process group (KILL after a short grace) and reports `committed` with `"note": "ended_after_commit_quiet"` in the result JSON — never `timed_out` or `failure`. A dirty worktree or no new commit keeps the old wall-timeout behaviour exactly. Poll interval is 10 s (`HETERO_COMMIT_QUIET_POLL` overrides). Test: `hooks/tests/dispatch-hetero-commit-quiet.test.sh`.
+
+#### Wrapper commit subject
+
+When the worker leaves the worktree dirty at the base (edit-only workers), the rail captures the edits itself and the commit subject is exactly `dispatch-hetero(<runner label>): edits on <branch>`. A worker that commits its own work owns its subject — so the wrapper subject is present on SOME hands commits, not all. Either way the subject is an IDENTIFIER, never evidence of integration: landed vs not-landed is answered by `scripts/check-containment.js` and `scripts/check-inputs-landed.js`, not by grepping subjects. `check-hands-commit.js --expect-wrapper-subject` asserts that subject; the rail passes it only on the capture path (it made the commit), never for a worker's own commit.
+
+After captured commits exist, `dispatch-hetero.sh` runs the target repo's executable pre-commit in a disposable worktree and records its redacted result; `target_precommit` can opt out and `target_precommit_timeout_s` sets its time limit.
+
+`boundary_rejected` with `boundary_code: main_checkout_mutated` is the main-checkout fingerprint (`scripts/lib/main-checkout-boundary.sh`) disagreeing between the before and after reads. It cannot attribute a real change, so it discards the round. dispatch-hetero sets `MAIN_CHECKOUT_FP_REF_SCOPE=round` (fleet 01M788GD): the digest covers that checkout's HEAD (symbolic target and sha), the branch the checkout is on, this round's `--base` when it names a ref, and the working tree, index, config and hooks as before. This round's own `--branch` stays exempt — the round creates it and commits on it — unless that ref is the checkout's branch or the `--base` ref. Creation, move or deletion of any other `refs/heads/*` is not a mutation, and adding or removing another worktree is not one either, so two dispatch-hetero runs in one repo do not reject each other for each other's branches. A real main-checkout change still rejects: HEAD moved, the checkout's branch moved, the working tree or index dirtied, or a tag, remote, replace ref, config or hook changed. `--sibling-ref-prefix refs/heads/<ns>/` remains (repeatable; `refs/heads/` alone is refused; 308-8f, 2026-09-14) and still drops that namespace from whatever the fingerprint measures. dispatch-foreman leaves the scope unset, so it still fingerprints every ref and a sibling branch there still rejects without the flag. **Rail I/O should land outside the checkout** — a result or stderr file written under the main checkout is a stat-walk delta (also 308-8f); a caller that must write there declares the pre-existing directory with `--sibling-path-prefix <dir>/` (repeatable; `/`, `.git/`, absolute and `..` forms refused), which prunes only the stat walk — refs, diffs, config, hooks and index there still count.
 
 ### pi (RPC duplex)
 
@@ -148,7 +551,7 @@ Usage is derived from declared `pi-rpc` parsing only: `message_end` messages are
 `pi-rpc` is intentionally separated from the generic JSONL scanner so nested `cost` fields cannot
 pollute totals. A stalled stream gets one report-only `supervisor_stall_probe` steer injection
 (`no_event_timeout`) and remains report-only by default unless `PI_RPC_MAX_SECS` is set.
-Evidence + residuals: [`docs/projects/_archive/2026-07-11-dispatch-observability-s1/spike-pi-rpc.md`](https://github.com/cookys/autopilot/blob/develop/docs/projects/_archive/2026-07-11-dispatch-observability-s1/spike-pi-rpc.md). The trust rails
+Evidence + residuals: [`project/projects/_archive/2026/07/2026-07-11-dispatch-observability-s1/spike-pi-rpc.md`](https://github.com/cookys/autopilot/blob/develop/project/projects/_archive/2026/07/2026-07-11-dispatch-observability-s1/spike-pi-rpc.md). The trust rails
 (`worktree` isolation, wrapper-commit, artifact verification) remain unchanged.
 
 ### Directive reachability (Phase 2 — advisory nudge channel)
@@ -168,7 +571,7 @@ depends on the runner:
 | Runner | Reachability | Mechanism |
 |--------|--------------|-----------|
 | `pi` (RPC duplex) | **mid-run** | the supervisor ([`pi-rpc-run.js`](../scripts/lib/pi-rpc-run.js)) polls the ledger on its own cadence (`PI_RPC_DIRECTIVE_POLL_SECS`, default 5s), **validates the directive's bound lease (generation+nonce) against the CURRENT lease before steering** — a stale directive is never steered to the current worker, only terminalized as expired — then delivers a native RPC `steer` prefixed `[depth-0 directive] …` and acks `directive_delivered` **from the supervisor** (never the worker; an ack failure is emitted as a `supervisor_directive_ack_failed` log event, not swallowed). At shutdown any still-pending directive is `directive_expired(run_ended)` — the expiry runs AFTER the child teardown ladder is armed, so a lock-contended ledger can't delay worker teardown. Enabled only when `--ledger/--run-id/--stage` are all passed (`dispatch-hetero.sh --runner pi` forwards its own coords automatically) — otherwise byte-identical to before. |
-| CC foreman (dev-flow inline) | **stage boundary** | the foreman polls its own run-id at each stage boundary (before `stage-acquire` of the next stage), honors + records, then acks. |
+| CC foreman (dev-flow inline) | **stage boundary** | the foreman reads its own run-id **once** at each stage boundary (before `stage-acquire` of the next stage), honors + records, then acks. Not a wait-loop. |
 | one-shot batch runners (`codex exec` / `agy -p` / `grok` / `cc-shim`) | **UNREACHABLE mid-run** | no duplex channel — a directive can only shape the **NEXT** round's dispatch prompt. No pretend-channel is offered. |
 
 AUTHORITY LINES (non-negotiable): a directive is **advisory** — the lease holder keeps the stage,
@@ -264,7 +667,7 @@ marker clear; a previously green receipt cannot authorize a later mutation bound
 
 ### Cleanup (caller's responsibility — both are deliberate persistence)
 
-- `agent_log` file: persists on every path (it is the only record of agent output, including on success). `rm` it after reading.
+- `agent_log` file: persists on every path (it is the only record of agent output, including on success). `rm` it after reading. To delete files, use one standalone rm command whose targets are literal paths under the scratchpad or $TMPDIR. Never put rm inside sh -c / bash -c / zsh -c, a heredoc, or a for/while loop. Write briefs and other text files with the Write tool, not a heredoc inside bash -c.
 - Kept managed worktrees (exit 1, or `--keep-worktree`): inspect, then immediately use the exact root-run lifecycle below. Do not bypass its write-ahead branch inventory with a manual `git worktree remove --force`, and never use a bare `git branch -D`.
 - Interrupt trap: `scripts/dispatch-hetero.sh` installs a `TERM` trap (and an `INT` trap for the atypical parent-only-INT case) that self-reaps its worktree + branch if the run is killed mid-agy, disarming once agy returns. A **Ctrl-C** (INT to the whole process group) does NOT hit the trap — agy dies and the run routes through the normal `question_suspected` exit-1 path with the worktree **kept for inspection** (verified empirically 2026-06-22).
 
@@ -445,7 +848,7 @@ Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE
 
 A dispatch is no longer fire-and-forget (Stage 1, BACKLOG "Dispatch observability"). At START,
 `dispatch-hetero.sh` and `dispatch-review.sh` write a **run manifest** to
-`${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}/autopilot-dispatch-runs}/<run-id>.manifest.json`
+`$(node scripts/lib/runtime-paths.js runs-dir)/<run-id>.manifest.json`
 (run_id, live log path, worktree, lock path, predicted containment, pid) and announce
 `run_id=… manifest=…` on stderr — BEFORE blocking on the worker. The worker's event stream was
 always streamed live to the log file; the manifest is what makes it findable mid-flight.
@@ -455,13 +858,18 @@ scripts/dispatch-status.js --run <run-id>      # one JSON line: phase/alive/stal
 scripts/dispatch-status.js --list              # all manifests (started/ended)
 scripts/dispatch-status.js --log <p> --summary # parse-only (events/tool_calls/tokens)
 scripts/dispatch-status.js --reap [--days N] [--dry-run]  # retention reaper (see below)
+scripts/dispatch-tree.js [--session <id>] [--json]  # read-only session tree (not the dormant task-tree scripts/tree.js, ADR-0002): subagents + nested rails under one session; unconnected branches flagged untracked
 ```
 
+- **Long work outside a dispatch rail** (e.g. an acceptance script running `bwrap ... codex exec` directly) writes no
+  manifest, so the panel cannot see it. Wrap it: `node scripts/register-external-run.js wrap --role verifier --label "<what>" -- <argv...>`
+  (or `start --pid <pid>` / `end --run-id <id> --rc <n>` around it). It writes only a `runner:"external"` manifest into the same dir;
+  `root_run_id` comes from the session marker (`--session` or `$CLAUDE_CODE_SESSION_ID`). A start with neither `--pid` nor `--lock` is refused (rc 2).
 - **Liveness** (advisory ordering): flock probe on the worktree lifetime lock (same contract as
   `_wt_is_live`; survives detach — the child inherits the fd) → cgroup scope → pid. Any positive
   signal ⇒ `alive:true` / `phase:"running"`; finalized manifest (`ended_at`) ⇒ `"exited"`.
 - **Stall**: `alive` AND log mtime age > `--stall-secs` (default 180) ⇒ `stall:true`. Report-only —
-  Stage 1 has NO auto-kill; killing stays the caller's call (`--gc`, `dispatch-batch.sh reap`).
+  Stage 1 has NO auto-kill; killing stays the caller's call (`dispatch-batch.sh reap`).
 - **Telemetry honesty**: events/tool_calls/tokens are parsed from the HARNESS event stream
   (codex-chrome `tokens used` footer — empirically fixtured; generic JSONL key scan), NEVER from
   worker self-report. The stream format is **dispatcher-declared** (manifest `log_format` /
@@ -509,17 +917,142 @@ per-user quota (usrquota) and silently broke every harness Bash call on the mach
 
 - **Startup log prune** (`scripts/lib/prune-tmp-residue.sh`): each dispatch script
   (`dispatch-hetero.sh` / `dispatch-review.sh` / `dispatch-author.sh` / `dispatch-explore.sh`)
-  best-effort prunes ITS OWN aged `${TMPDIR}` residue (raw logs, prompt temps, scratch cwds,
-  pi sessions) at startup — items older than `${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}` days,
+  best-effort prunes aged `${TMPDIR}` residue (raw logs, prompt temps, scratch cwds, pi sessions)
+  at startup — its own caller-passed patterns UNIONED with the shared `PRUNE_TMP_RESIDUE_PATTERNS`
+  registry (owned by the script, not by callers), so every call also prunes that shared set, not
+  merely its own family. Items older than `${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}` days,
   own-user only, `-maxdepth 1`, fixed name prefixes. `0` disables. LOGS AND SCRATCH ONLY —
   worktrees are never blind-mtime-pruned (they carry a liveness lock; see next bullet).
+- **Temp-prefix registry** (`scripts/lib/tmp-residue-registry.json`, reader `scripts/lib/tmp-residue.js`):
+  the single statement of which `${TMPDIR}` prefixes exist, their kind (`scratch` · `evidence` ·
+  `test-lockgated` · `live` · `lock` · `worktree`) and who cleans them. Only `scratch`/`evidence`
+  are ever age-deleted (`tmp-residue.js patterns` emits exactly those). `hooks/tests/run.sh` runs
+  the L1 `node --test` pass inside a flock-held `apl1.*` dir (a killed run's dir is recovered by
+  `suite-residue-reap.sh`, never a live one's); `node scripts/lib/tmp-residue.js new-since --stamp
+  <file> --exclude-kind live,lock --fail-on-entries` lists what a run left behind.
+- **Registration gate** (`scripts/check-tmp-residue-registry.js`, allowlist `scripts/tmp-residue-allowlist.json`):
+  a new temp prefix cannot ship unregistered. Every temp-root reference in `src/` `bin/` `hooks/`
+  `scripts/` must have its prefix in the registry, a guaranteed cleanup (JS: allocation is the first
+  statement of a `try` whose `finally` removes it; shell: `trap ... EXIT` before the `mktemp`), or a
+  reasoned allowlist entry; `_SRR_PATTERNS` must equal the registry's `test-lockgated` entries. It
+  blocks in `.githooks/pre-commit` (staged files) and `scripts/preflight-release.sh` (whole repo).
 - **Manifest reaper** (`dispatch-status.js --reap [--days N] [--dry-run]`, default 7 days):
   scans the runs dir; a LIVE run (flock/pid/scope probe) is never touched regardless of age;
   not-live manifests older than `--days` are deleted; a failure-kept worktree is removed ONLY
   on a DEFINITIVE dead lock verdict + the `.autopilot-worktree` marker + a free worktree lock
-  (the `gc_stale_worktrees` eligibility contract), then the owner repo gets `git worktree
-  prune`. Unmarked dirs and unparseable manifests are never deleted. Complements (not
-  replaces) `dispatch-hetero.sh --gc`, which stays the config-gated worktree-only reaper.
+  (the marker + dead-lock eligibility contract), then the owner repo gets `git worktree
+  prune`. Unmarked dirs and unparseable manifests are never deleted. Worktree residue is reclaimed by
+  `repo-residue-sweep.js reap --auto --yes` (SessionStart hook); `dispatch-hetero.sh --gc` was removed at 3.0.0.
+
+## `--runner local`
+
+On `dispatch-hetero.sh`, an implementer call that omits `--runner` (and has no pace selection, strict contract, or `AUTOPILOT_QUALIFICATION_OVERRIDE`) defaults to `--runner local` with model `qwen` when `--model` is omitted. A missing `--worktree-parent` is a mode-0700 per-user directory under `$XDG_RUNTIME_DIR` when that is set, otherwise under `${TMPDIR:-/tmp}`, never inside the repo checkout. An explicit `--runner`, `--model`, or `--worktree-parent` wins. `--runner local` on `dispatch-hetero.sh` and `dispatch-author.sh` is the shorthand for `--runner cc-shim --endpoint qwen_local --sandbox bwrap`. Passing `--endpoint` or `--sandbox` with any other value is a precondition conflict; repeating the same default is allowed. The child gets `ENABLE_TOOL_SEARCH=false` and does not get `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. The result and the manifest record `runner: local`, `resolved_runner: cc-shim` and `endpoint: qwen_local`, so a usage ledger can tell a local dispatch from a plain cc-shim one. The local operator check allows the endpoint only when its resolved host is local. On the implementer ladder, `local` is a valid rung. There is no built-in default ladder; a mechanical ladder that starts at `local` and then `grok-4.7` at low climbs to grok on the next red round and stays there.
+
+## Implementer ladder (unit class + red repair)
+
+A project may set `implementer_ladder` in `.claude/review-loop-config.md` as a comma list of
+`engine/effort@runner` rungs (each runner must be a valid `implementer_runner`). When the field is
+absent the resolver emits `implementer_ladder: []` and dispatch keeps using the three
+`implementer_engine` / `implementer_effort` / `implementer_runner` fields.
+
+When the ladder is present:
+
+- campaign contract `unit_class: mechanical` starts at rung 0; omitted or `judgment` starts at
+  rung 1 (a one-rung ladder always uses that rung)
+- repair generation `r` (0-based, first dispatch is 0) uses `min(start + r, top)`
+- hitting the top rung and going red again is existing `awaiting_convergence_adjudication`, not a
+  new state
+- `on_engine_unavailable` stays the availability axis and is not reused for this climb (default `cloud-fallback` retreats along `routing-table.json (pace)` `priority.implementer`, never `codex`, via `scripts/lib/seat-fallback.js`; `reviewer_on_engine_unavailable` retreats along `fallback.reviewer`, never `codex`)
+
+The engine records the dispatched tuple plus `implementer_ladder_rung` on the
+`dispatch_implementation` ledger row. The same topology resolver (`scripts/resolve-dispatch-topology.js`) also derives `reviewer_ladder`, `consult_ladder`, `discuss_ladder`, and a `plan_review_panel` via `--role`, consumed by `scripts/resolve-review-loop.sh`'s `auto` transitions for `plan_review`, `hetero_review`, and `consult_dispatch`.
+
+## Account layer (G37) — which Claude account a claude spawn runs as
+
+Plan: [`project/plans/2026-11-03-g37-account-switching.md`](../project/plans/2026-11-03-g37-account-switching.md). Operator setup: [`docs/guide/accounts.md`](../docs/guide/accounts.md). Script contracts: [`docs/scripts-inventory.md`](../docs/scripts-inventory.md) (`claude-account.js` and the `lib/account-*` rows). Where this section and the final implementation differ (signal handling, timeouts, the spawn-site gate), the implementation wins.
+
+- **Switch.** `~/.config/autopilot/accounts/registry.json` present: every claude spawn rail goes through `scripts/claude-account.js run` (claude-native arms of `dispatch-review.sh`, `dispatch-author.sh`, `dispatch-hetero.sh`; the probes, the qualification exam, `qc-panel.js`, the hook-latency benchmark, `run-eval-batch.sh`, `run-skill-opt.sh` and the wired evals runners). Registry absent (ENOENT on that path only): every rail behaves exactly as before. The cc-shim arms (third-party endpoint) and `--bare` calls are not subscription calls and stay outside.
+- **Child env.** Built from an allowlist: `CLAUDE_CODE_OAUTH_TOKEN` from the alias token file, `CLAUDE_CONFIG_DIR` and `HOME` pointing inside the alias directory, `AUTOPILOT_ACCOUNT=<alias>`. The real `~/.claude` is never read or linked, and an alias config dir never holds `.credentials.json`. `seed-claude-config.js` is no longer called when the layer is active.
+- **Escape hatch.** `AUTOPILOT_ACCOUNT_MODE=off` or `accounts.mode: "off"` is the only way to use the legacy path while a registry exists. It is audited as `mode_off`.
+
+| Exit | Meaning | Rail reaction |
+|---|---|---|
+| 0 | ok | use the result |
+| 2 | invalid registry, token, config dir or usage (alias and reason on one stderr line) | no spawn; `die_precondition` / non-zero |
+| 3 | no account available (none enabled, all cooling or excluded, pinned alias cooling, `accounts.refuse_all_tight`) | no spawn |
+| 4 | every attempt rate limited, or `accounts.max_attempts` reached | rail reports quota |
+| 5 | child error (error envelope with child exit 0, or the child could not start) | no switch |
+| 6 | auth stop: 401 on the chosen alias, line `STOP_AUTH alias=<A>` | no further alias; same meaning as `auth-stop` |
+| 7 | the child printed the token; only scrubbed bytes were written | treat as leak, regenerate the token |
+| other | the child's own exit code (124 = timeout) | as before |
+
+- **Rails pin the default alias.** The dispatch rails pass `--pin-default` on every `claude-account.js run`: the enabled alias with the lowest priority number (ties: registry order) runs the call, with no failover and no stale probe, so there is no account switch inside a task. A 429 exits 4 after one spawn and a cooling default exits 3. G41 will add the start-time pick. The 429 switch below applies to the other callers.
+- **429 switch.** A 429, or the quota text the classifier recognises (`engine-capability-state.js classify-error`), puts the alias into a local cooldown and `run` tries the next alias. Cooldown ends at the earliest future `resets_at` among the tight windows of the G36 snapshot, else after `accounts.cooldown_default_minutes` (30); a plain throttle uses the shorter of that and 5 minutes. Pick order: usage below 90% first (least used first), then unknown (no fresh snapshot) by priority, then tight. `claude-account.js cooldown --clear <alias>` releases one early.
+- **Fail closed.** A broken registry, any enabled alias with a bad token file or config dir (even an alias that would not be picked), a symlinked or foreign-owned path, a credentials file in an alias config dir, an unreadable accounts dir (anything but ENOENT) all exit 2 before any spawn. A 401 never moves to another alias. There is never a fallback to ambient credentials or the seeded path. `run` scrubs the exact token from child output; `exec` (the interactive lane) is not mediated.
+- **Audit.** `accounts-audit.jsonl` under `$XDG_STATE_HOME/autopilot/`, alias, purpose, attempt and outcome only. `claude-account.js status` renders it.
+- **Quota contract (G40, plan `project/plans/2026-11-03-g40-agent-lane-quota.md`).** One provider-neutral record `fleet.quota/1` per `(provider, alias)`, validated by `scripts/lib/account-observation.js` (`validateRecord`, `buildRecord`, the single `clampUtilization` boundary): epoch seconds only, utilization in [0, 1], closed enums (the record-level `source` has one value, `registry`), no token-shaped string, no `*_ms` key. Its local mirror is `<live_dir>/quota/<provider>/<alias>.json` (view `fleet.quota-view/1`: one row per writer, written only through `writeLocalRow`, read through `readView`, which drops and names invalid rows). Providers are declared by manifests under `scripts/quota-adapters/<provider>.json` (`fleet.quota-adapter/1`) and gated by `check-quota-adapters.js`; the shipped one is `claude.json` (`rolling_5h` required, `weekly` optional). Env-token endpoints (minimax, glm) are mirrored by `scripts/quota-provider-sync.js sync-provider` (one GET, on demand or from the opt-in `scripts/quota-mirror-tick.js` user timer, at most one per hour per alias counted in attempts, failures included, via `claimAttempt`, source `probe`; glm's window mapping is an unconfirmed assumption). The timer also runs `usage-probe --due` and `sync-statusline`. Install is opt-in via `scripts/install-quota-mirror.js` (templates `docs/guide/examples/quota-mirror.service` and `.timer`, every 10 minutes, `Persistent=true`). Autopilot owns the mirror (PM 01M7876Z); codeforge only reads it. The pick path does not read the mirror yet: this layer only defines and stores the record. **Mirror lock (BL-0374).** The per-alias write lock is an OS flock on `<alias>.oslock` taken on a descriptor the writer keeps open (flock(1), then perl, run once; macOS UNVERIFIED for the perl path, stock macOS has no flock(1)); neither tool means `write_failed` / `lock_helper`, shown by `claude-account.js status` as `quota_capture=lock_helper`.
+- **`frozen_legacy` runners (PM ruling A).** Eight eval runners are locked byte-for-byte by their pre-registration (`evals/skill-onoff/prereg/FROZEN.json` for the `run-skill-onoff-eval*.sh` family and `run-d0gate-campaign.js`; the manifest wrapper hash for `run-p2-batch.js` and `run-p2-batch-loop.js`). They are replay-only and keep using the logged-in credentials, outside the account layer. The spawn-site registry records them as `frozen_legacy` with the locking file as reason. To bring them under the layer, apply the prepared patch under `evals/` and re-freeze first.
+- **Spawn-site gate.** `check-claude-spawn-sites.js` (L12) with `claude-spawn-sites.json`: every place that spawns `claude` must be registered as `wired`, `out_of_scope` (with reason) or `frozen_legacy`. A new unregistered `claude -p` fails (`unregistered_claude_spawn`); a `wired` file without an account-layer call fails (`wired_site_not_wired`). It runs in `validate.sh`.
+- **Stream-to-json measurement (BL-0372, plan `project/plans/2026-11-04-bl-ap-streamjson-measurement.md`).** `scripts/lib/claude-stream-envelope.js` `streamToEnvelope()` is the candidate C2 conversion (last `type=result` line of a `stream-json --verbose` run, raw bytes plus `\n`); it is measured, not wired: no dispatch script or `claude-account.js` path calls it yet, and the flag stays off until the measurement passes both layers. The instrument is `scripts/measure-streamjson-equivalence.js` (`plan`, `run`, `analyze`, `selftest`); `run` makes real calls and may only be started on an operator card.
+
+## Role kit (`--role-kit <dir>`) — a per-role system prompt, skill set and tool allowlist for a Claude child
+
+Kits attach only for the `implementer` and `debugger` roles. Other roles skip the kit with a stderr notice and record `role_kit: null` and `role_kit_skipped` with the role; unsupported runner refusals still apply.
+
+Direction: [`project/plans/2026-11-05-rolekit-direction.md`](../project/plans/2026-11-05-rolekit-direction.md). Only the `claude-native` arm of `dispatch-hetero.sh` (the worker), `dispatch-review.sh` and `dispatch-author.sh` takes the knob; off unless given. Whether a kit makes a weak model better is the A/B's question, not this knob's.
+
+- **Kit layout.** `<dir>/role.md` (the role card), optional `<dir>/plugin/` (a Claude plugin dir, normally the role's skills), `<dir>/tools` (one line, comma-separated allowlist; the single word `none` means no tools). Kits are read from wherever the caller points; the pilot kits live under `evals/rolekit/`.
+- **Child argv.** `--system-prompt <exact bytes of role.md>` (claude 2.1.318 has no `--system-prompt-file`), `--plugin-dir <kit>/plugin` when `plugin/` exists, `--tools <list>`. On the review and author rails `--tools <list>` replaces the fixed `--tools ""`; on the hetero worker it is added. The same argv goes through `claude-account.js run` when the account layer is active. Without the flag the child argv and env are byte-identical to before (`ROLE_KIT_BASELINE_SCRIPTS=<old scripts dir> bash hooks/tests/role-kit-rails.test.sh` compares them against another tree).
+- **Refused before any spawn** (one line, `precondition_failed`, exit 2; on `dispatch-hetero.sh` before the worktree exists): kit dir missing or not a directory; `role.md` missing, empty, not UTF-8, containing NUL, lacking an `A9:` rule line (`/^A9:/m`, case-sensitive at line start: `role.md missing the A9 rule line`), or over 8 KiB (a card is about 2 KiB including its `A9:` line; the cap leaves 4x headroom, stays far below the argv limit and keeps the prompt small, which is the point of a kit); `tools` missing, empty, more than one line, or an entry that is not a tool-name shape (`[A-Za-z][A-Za-z0-9_-]*`); `plugin/` present but not a directory; any symlink under the kit that dangles or resolves outside the kit dir. Any runner other than `claude-native` (and kimi on `dispatch-author.sh`, below) (codex, agy, grok, cc-shim, opencode, ...) is refused with `role-kit unsupported for runner <r>`; the flag is never ignored.
+- **Record.** The result JSON (and the manifest on `dispatch-hetero.sh`) gets an additive `role_kit` object `{path, role_md_sha256, tools_sha256, tools, plugin}`, only when a kit was given.
+- **Tools are the kit's choice, not zero.** The review and author rails normally run with no tools at all (`--tools ""`) because the diff is untrusted. A kit whose `tools` line names tools replaces that, so the reviewer is then no longer zero-tool. For a review kit use read-only tools only (`Read`, `Grep`, `Glob`) or `none`.
+- **A plugin runs code, not just skills.** `plugin/` is a full Claude plugin dir: its hooks and `.mcp.json` run when the child starts, as the dispatching user. The rail validates the layout and symlinks, not what the plugin does. A kit is written by the caller and is trusted like any script the caller passes; never point `--role-kit` at a directory taken from the diff or from another party.
+- **kimi on `dispatch-author.sh` only.** `--runner kimi --role-kit <dir>` turns the kit into a kimi custom agent: the rail writes `<rail temp dir>/agent.md` (frontmatter `name: rk-<kit dir name>`, `description`, `tools: [<list>]`, then the exact bytes of `role.md`; the layout `evals/rolekit/compile-kit.js --runner kimi` documents, pinned byte for byte by `hooks/tests/role-kit-kimi.test.sh`) and appends `--agent-file <path>` to the kimi argv; the dir is removed when the rail exits. Everything else about the kimi arm is unchanged (cwd, env, effort variable, containment). The kit is validated before any spawn with the same refusals as above, plus: a kit with `plugin/` is refused (a custom kimi agent reads neither skills nor `AGENTS.md`, so the method must be in `role.md`), and `role.md` is capped at 4096 bytes here. `tools` maps to the agent's `tools: [...]` allowlist (the spike on kimi-code 2.3.0 saw exactly `[Read, Grep]`); `none` becomes `tools: []`, which that spike did NOT exercise for this layout, so verify it with a real run before relying on it. The kimi CLI must list `--agent-file` in `--help`, else the run fails closed before spawning. The result JSON `role_kit` object additionally carries `agent_file_sha256`. `dispatch-review.sh` and `dispatch-hetero.sh` still refuse kimi with `role-kit unsupported for runner kimi`. Not changed: `dispatch-author.sh --bin` is still not forwarded to the kimi shim (the shim finds `kimi` on PATH, as before).
+- **Not covered.** Whether the model follows the card; codex, agy and opencode have no equivalent (no `--tools` flag, different prompt channels). Validation: [`scripts/lib/role-kit.js`](../scripts/lib/role-kit.js), argv glue: [`scripts/lib/role-kit.sh`](../scripts/lib/role-kit.sh), test: `hooks/tests/role-kit-rails.test.sh`.
+
+## Write sandbox (`--sandbox bwrap`) — the write is refused before it lands
+
+`dispatch-hetero.sh --runner cc-shim --sandbox bwrap` (default `off`) runs the worker inside bubblewrap with `/` read-only. Why: a local worker (cc-shim, `--endpoint qwen_local`) wrote outside its worktree three times, into the main checkout, and the main-checkout fingerprint ([`scripts/lib/main-checkout-boundary.sh`](../scripts/lib/main-checkout-boundary.sh)) can only see that after the write. The fingerprint still runs on every outcome as the second layer; the sandbox is the first.
+
+**Local implementer seats always sandboxed (PM 01M748P8G8, 2026-11-11).** The opt-in default stays `off` for every other seat. A cc-shim implementer whose `--endpoint` is named in [`scripts/lib/local-sandbox-endpoints.json`](../scripts/lib/local-sandbox-endpoints.json) (today `qwen_local`; no local DeepSeek endpoint name is registered) is refused unless `--sandbox bwrap`. `--runner auto` is the same seat when that endpoint is listed: `set_runner_flags` re-resolves it to cc-shim before the sandbox preflight and the gate, so the refusal is the same one. The refusal is `precondition_failed`, exit 2, `boundary_code` `local_implementer_sandbox_required`, `dispatcher_called` false, and it happens at runner resolution, before `resolve-endpoint.sh`, the pre-probe, the worktree, and any model call. Both `--endpoint v` and `--endpoint=v` are accepted; the last one wins; `@none` clears; an empty value is refused. The predicate is the endpoint name (`scripts/lib/local-sandbox-endpoint.sh`), not `transport_security` (that field is the usage-ledger account alias and needs credentials). This script is the write rail, so an `AUTOPILOT_DISPATCH_ROLE` label does not exempt a call. Read-only rails (`dispatch-review.sh`, consult) are unchanged. `buildImplementationArgs` (engine `implement-review`, the l5/l6 rails, and the implementer ladder) passes `--sandbox bwrap` and `--worktree-parent` for cc-shim and for `implementer_runner` `auto` or empty when the seat endpoint is listed. The parent is one per-uid directory, `autopilot-local-sbx-<uid>`, mode 0700, owner checked. Its base is `os.tmpdir()` only when neither that directory nor any ancestor holds a `.git`; otherwise `/tmp`. The same helper (`local_sandbox_worktree_parent`) is what the qualification sweep's stage-0 probe uses. The builder does not remove that parent; `dispatch-hetero` removes the child worktree. It emits `implementer_endpoint` as `--endpoint` only when the extra args carry no `--endpoint` at all (an empty `--endpoint` or `--endpoint=` does not fall back to the roster name). The last extra `--endpoint` / `--endpoint=` is the seat. `--sandbox` and `--worktree-parent` are reserved on that builder so extra args cannot strip them. A cloud-fallback rung clears the local `implementer_endpoint` (or sets the target pool endpoint such as `glm`) and does not keep `--sandbox bwrap` unless retreating to a listed local endpoint: codex refuses that flag, and cloud `glm`/Cloud cc-shim has no listed local seat to sandbox. `engine-qualify` already passes the same flags for every cc-shim exam. `scripts/ladder-run.sh` has no `--endpoint` and still cannot select one of these seats. If bwrap is missing or cannot start, the existing preflight still refuses; there is no unsandboxed fallback.
+
+- **Writable, and nothing else.** (1) the worktree; (2) this dispatch's own scratch dir, made per run and removed per run (the worker's `TMPDIR`, a throwaway `CLAUDE_CONFIG_DIR`, `XDG_CACHE_HOME` and the result envelope); (3) `/dev` and `/proc` as bwrap's minimal mounts. Every other path is read-only, including the worktree's git admin dir under the main checkout (the worker is edit-only; the rail commits from outside the sandbox) and a hard-coded `/tmp`. The real `~/.claude` and `~/.claude.json` are masked read-only, never bound writable. The network is untouched, so `qwen_local` still answers.
+- **Fail closed.** `bwrap` missing or unable to start (probe `bwrap --ro-bind / / true`), a runner other than `cc-shim`, or a worktree inside any repo's working tree gives `precondition_failed` (exit 2) with the reason; there is no fallback to an unsandboxed run.
+- **Warn on `../` in the brief.** `dispatch-hetero.sh` reads the prompt file once before any runner starts; a `../` token at a word start (` ../x`, `(../x`, `"../x`) writes `dispatch-hetero: warn: brief has a ../ path outside the worktree: <token>` to stderr. Warn-only: no block, no exit-code change, nothing in the result JSON (it has no warnings array); `a/../b` mid-path and absolute paths do not warn.
+- **Condition 1: the worktree is outside every repo.** The default place, `<main checkout>/.claude/worktrees/`, is inside the repo and is refused when the sandbox is on. The rule: walk the worktree path's parents; any parent that holds a `.git` entry (main checkout or linked worktree) refuses the dispatch. So the worktree must live in a directory outside all repos: give `--worktree-parent <absolute dir>` (the new worktree is created under it), or `--reuse-worktree <such a path>`. Stricter than "not nested in this repo" on purpose.
+- **Condition 3 (the dispatcher's job): every path in the brief is absolute and points inside that worktree.** A relative path or one into the parent checkout lands on a read-only mount or in the wrong place; the rail cannot repair a brief.
+- **Record.** The result JSON and the run manifest carry `sandbox: {"mode":"bwrap","writable":[<worktree>,<scratch dir>],"denied_writes":<N|"unknown">}`. `denied_writes` is the number of `Read-only file system` / `EROFS` lines in the worker's output; a worker can swallow the error, so none seen is `"unknown"`, never `0`. A denied write does not change the status by itself.
+- **Blocked writes are counted (examsandbox).** The result JSON also carries top-level `sandbox_blocked_writes: <n>` (an integer, `0` = none seen) and `sandbox_blocked_samples: [<up to 3 absolute paths>]` (paths only, never file contents); the `dispatch_usage/1` row carries `sandbox_blocked_writes` (null when the dispatch was not sandboxed). Signal: tool_result blocks that say `Read-only file system` / `EROFS` in the worker's own session transcripts under the throwaway `CLAUDE_CONFIG_DIR` (`<scratch>/claude-config/projects/**/*.jsonl`), and the same phrases in the worker log; the larger of the two counts wins (they can describe the same failure, so they are not added). Blind spots: a count of failed tool results or log lines, not of syscalls; a runner that writes no transcript, or a write that never went through a logged tool, shows nothing; a model quoting the phrase in prose counts once too many. It is observation only: the count never changes the exit code or the status, so a worker that hit EROFS and still produced a clean commit stays `committed`. The qualification exam surfaces it as `quality.sandbox_blocked_writes` ([`skills/engine-onboarding/SKILL.md`](../skills/engine-onboarding/SKILL.md) implementer exam).
+- **The gitfile is read-only, and the rail checks it (g1).** The worktree's `.git` pointer file is bound read-only inside the sandbox, and the rail records its content when it creates the worktree. Before it runs any git against the worktree (the commit-quiet poll, the wrapper commit, status, diff), `wt_gitfile_check` requires `$WT/.git` to be the same regular file (not a symlink, not a directory, same bytes); otherwise it runs no git and returns `boundary_rejected` with `worktree_gitfile_tampered` in `error`, worktree retained. The check also runs with `--sandbox off`. The rail's git calls on the worktree add `-c core.fsmonitor=false`. Without this a worker could repoint the gitfile at a directory whose config names a command (`core.fsmonitor`) and have the rail execute it outside the sandbox. **Same class, g2:** every rail git call on the worktree also runs with `core.hooksPath=/dev/null` (a relative hooksPath would resolve inside the writable tree; the wrapper commit already used `--no-verify` and depends on no hook) and an explicit `--ignore-submodules` flag on every status and diff (g2 first set `=all` and g4 corrected it): worktree `status` calls use `=dirty`, which never enters a submodule, so a nested repo's config cannot run, yet still lists a staged or committed gitlink change; every boundary diff (BASE..HEAD `--name-only` and `--shortstat`, the staged precheck's `diff --cached`, the range diffs of `check-disjointness.sh`, and `check-hands-commit.js`'s `diff-tree`) uses `=none`. The explicit flag is needed because a diff with no flag still honours `submodule.<name>.ignore` from `.gitmodules` (the worker-writable worktree copy) and from config: with `ignore = all` on a path, a gitlink change there vanished from the boundary check and the file count. Diffs compare recorded gitlinks only and run no git inside the submodule; `wt_gitfile_check` also refuses any `.git` entry below the worktree root (`boundary_rejected`, `worktree_nested_repo`), because a nested repo's own config, hooks and filters would run when the rail's `add -A` turns it into a gitlink and status recurses into it; `--reuse-worktree` takes its expected gitfile from the main repo's worktree registry (`<common>/worktrees/<name>/gitdir`) before any git runs, not from the retained tree.
+- **Test.** [`hooks/tests/dispatch-hetero-sandbox.test.sh`](../hooks/tests/dispatch-hetero-sandbox.test.sh): green (in-worktree write commits); negative control (sandbox off, the same worker writes the main checkout and the fingerprint rejects it; sandbox on, the file does not exist and the denial is recorded); gitfile repoint attack (sandbox on: rewrite denied; sandbox off: the rail refuses to run git); nested worktree refused; nested git repo in the worktree (sandbox on and off: `worktree_nested_repo`, command never runs; positive control: plain `git add -A`/`status` does run it); relative `core.hooksPath` (rail runs git with `core.hooksPath=/dev/null`; positive control: plain `git commit` runs the planted hook); `--reuse-worktree` (gitfile repointed is refused, untouched one is reused); gitlink (mode 160000) added outside the output paths (control: plain diff lists it, `--ignore-submodules=all` hides it; committed and staged gitlinks are counted in `files_changed`); bwrap missing or unable to start fails closed.
+
+## Dispatch usage ledger (`dispatch_usage/1`) — a start row and a finished row per dispatch
+
+`scripts/lib/dispatch-usage.js` appends a start row when a model dispatch starts and one finished row per finished dispatch to `dispatch-usage-YYYYMM.jsonl` (UTC month of `started_at` for every row of a run, so a run that crosses a month end stays in one file; `ended_at` only when `started_at` is null) in the live dir (`resolveLiveDir`, `$AUTOPILOT_LIVE_DIR` in tests). The write is one O_APPEND `write` at mode 0600; the writer never throws and never changes a rail's result or exit code, a failure only prints `dispatch-usage: warn: ...`. `AUTOPILOT_DISPATCH_USAGE=off` skips the write. An unknown value is `null`, never `0` and never an estimate. A second row for the same `run_id` replaces the first for the reader (last row wins). **Start row** (`dispatch-usage.js start`): same `run_id`, `status` `running`, `ended_at` null, `usage` all null with `usage_source` `none`, plus `provider_session_id` (if known at start), `upstream` and `requester`; the finished row replaces it. Every rail that writes a finished row writes the start row first, once the run is past its early preconditions: `dispatch-hetero.sh` (just before the worker starts), `dispatch-review.sh` and `dispatch-author.sh` (just before the runner branch; a `precondition_failed` after that point still writes its finished row so no start row stays `running`), `dispatch-consult.sh` (before it calls the author transport, which has the ledger off). Sample start and finished rows per rail: [`scripts/lib/fixtures/dispatch-usage-samples.jsonl`](../scripts/lib/fixtures/dispatch-usage-samples.jsonl).
+
+| Field | Meaning |
+|-------|---------|
+| `schema` | `dispatch_usage/1` |
+| `run_id`, `parent_run_id`, `root_run_id` | the rail's run id and its lineage (`AUTOPILOT_PARENT_RUN_ID` / `AUTOPILOT_ROOT_RUN_ID`) |
+| `started_at`, `ended_at` | epoch seconds, integers |
+| `courier`, `os_user`, `host` | `fleet whoami` courier (`<ns>/<courier>`, null when unavailable), the OS user and host the rail ran on |
+| `requester` | `{member, session_id, lane}` from `AUTOPILOT_REQUESTER_MEMBER`, `CLAUDE_CODE_SESSION_ID`, `AUTOPILOT_DISPATCH_LANE` |
+| `upstream` | `{task_id, message_id}` from `AUTOPILOT_UPSTREAM_TASK_ID` / `AUTOPILOT_UPSTREAM_MESSAGE_ID` |
+| `role`, `runner`, `model` | `AUTOPILOT_DISPATCH_ROLE` (default implementer / reviewer / author / consult per rail), the requested seat |
+| `account` | see below; null when unknown |
+| `served_by`, `fallbacks` | the seat that answered (defaults to the requested seat) and each retreat (the consult cloud-fallback) |
+| `usage` | `{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, reasoning_tokens}`, each an integer or null |
+| `usage_source` | `provider_response` when the rail's result carried usage, else `none` |
+| `status`, `wall_secs`, `timed_out`, `error_category` | copied from the rail's result |
+| `provider_session_id` | see below |
+| `branch`, `base`, `commit` | hetero only |
+| `sandbox_blocked_writes` | writes the `--sandbox bwrap` worker had refused (integer, null when not sandboxed); see Write sandbox |
+
+**Account.** A named endpoint on a private address (`plaintext_private`) is `local:<courier name>`; another named endpoint is the endpoint name; `claude`, `claude-native`, `cc-shim` and `claude-code` without an endpoint get the claude alias of [`scripts/lib/account-alias.js`](../scripts/lib/account-alias.js) (same rule as codeforge `src/usage/alias.rs account_from`; first match wins): (1) `AUTOPILOT_ACCOUNT` when it matches `^[a-z0-9-]{1,24}$`, as is; (2) `acct-<sha8(organizationUuid + "\n" + emailAddress)>` read from `<CLAUDE_CONFIG_DIR>/.claude.json` (else `~/.claude.json`); (3) `acct-<sha8(realpath of the config dir)>`, the dir being `CLAUDE_CONFIG_DIR` else `~/.claude`, the raw string when the path does not exist. `codex` is `codex-<sha8(realpath(CODEX_HOME or ~/.codex))>`, null when that directory does not exist. sha8 is the first 8 hex chars of sha256; only the hash is ever written, never the email or the uuid. **What changed for existing rows:** rows written before this carried `claude:<AUTOPILOT_ACCOUNT>` / `codex:<AUTOPILOT_ACCOUNT>` or null; they stay as written (the ledger is append-only), new rows never use the `claude:` / `codex:` prefix and a claude-family row is no longer null.
+
+**provider_session_id.** For claude-family runners it is `CHILD_SESSION_ID`, the id `child_session_mint` generates and the rail passes as `--session-id`; it is handed to the writer by flag, not read from the result JSON, because the hetero result field `provider_session_id` carries only the grok id. A row that claims usage for a claude-family runner without it is refused (`claude_family_missing_provider_session_id`).
+
+**Wired.** `dispatch-hetero.sh` (all engine implementer runs, including cc-shim and the cloud-fallback retreat), `dispatch-review.sh` (all engine review runs), `dispatch-author.sh` (also plan review, role `plan-review`, and the readiness live probe), `dispatch-consult.sh` (one start and one finished row for the run; it turns the ledger off for the author transport it calls). **Not wired** (no row, no estimate): `dispatch-explore.sh`, `dispatch-foreman.sh`, `dispatch-discuss.js`, `dispatch-anthropic-review.js`, `dispatch-local-openai.js`, `dispatch-author-kimi.js`, `dispatch-experience-critic.sh`, and the qualification provider's direct HTTP calls (`qualification-review-provider.js`). The hetero cc-shim result JSON still writes 0 for a key missing from the envelope; the ledger row takes the raw usage by `--usage-json` instead, so that key is null in the row. The author result carries no usage, so its rows say `usage_source: none`. Tests: `scripts/lib/dispatch-usage.test.js` (writer, account mapping), `hooks/tests/dispatch-usage-ledger.test.sh` (one row per rail with a fake runner, switch-off controls).
 
 ## Wired engines (runners) — how to pick one
 
@@ -528,11 +1061,13 @@ per-user quota (usrquota) and silently broke every harness Bash call on the mach
 | Runner | Engine / models | Implementer | Reviewer | How to invoke / notes |
 |--------|-----------------|:-:|:-:|------|
 | `codex` | OpenAI `gpt-*`/`*codex*` | ✅ self-commits, can run build/test mid-turn | ✅ | default; `--effort` reasoning. Auto-selected for `*gpt*`/`*codex*` models. |
-| `agy` | Google Gemini (Antigravity CLI) | ✅ can run build/test (sync foreground; auto-managed to completion, bounded by `--print-timeout` — the old "run_command 10s cap" is REFUTED on 1.0.14, see portability § 2026-07-02) | ✅ | needs interactive auth; absolute-worktree anchor (agy `-p` ignores cwd). Gotcha: no cross-call `&`/`nohup` bg jobs (each `run_command` = isolated subshell, reaps its children) — run long tasks as ONE sync command. |
-| `grok` | xAI `grok-4.5` (upstream renamed from `grok-build`, verified 2026-07-14), `grok-composer-2.5-fast` | ✅ EDIT-ONLY + wrapper-commit | ✅ read-only (scratch cwd) | needs `grok login`. HONORS `--cwd` (no anchor). Composer 2.5 lives in the grok CLI on the Grok Build plan. Auto-selected for `*grok*`/`*composer*`. |
-| `cc-shim` | Claude Code CLI → **any Anthropic-compatible endpoint** (`MiniMax-M3`, GLM, …) | ✅ EDIT-ONLY + wrapper-commit | ✅ read-only (scratch cwd, no skip-perms) | **EXPLICIT-only**. Set `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` in env (NOT `ANTHROPIC_API_KEY` — it's unset so it can't override the shim token). Prompt via STDIN. For an IMPLEMENTER the MODEL writes the code, not the driver family. **MiniMax-M3:** baseline reviewer calibration is 10/10 known-bad, 0 false-pass-on-critical, 3/3 clean, but its diff-only seat later produced false central claims in 5/6 observations. The exact `MiniMax-M3` + `cc-shim` + `minimax` tuple requires `reviewer_limitation: minimax-false-central-claim-5-of-6`; independently verify its findings. **GLM-5.2**: endpoint verified but 529-overloaded as of 2026-06-30 — full loop unverified. |
-| `pi` | `pi` coding agent RPC mode (`v0.80.6`), MiniMax provider | ✅ EDIT-ONLY + wrapper-commit + duplex supervision | ❌ NOT wired (implementer-only — `dispatch-review.sh` rejects `--runner pi`; do NOT count pi toward reviewer/qc-panel family coverage) | **EXPLICIT-only** (declarative via `implementer_runner: pi` in `review-loop-config.md`, or hand-typed `--runner pi`; never auto-routed). `--provider` defaults `minimax` (env `PI_RPC_PROVIDER` override), `--pi-bin` test seam, `PI_MODELS_JSON` precondition path override for auth lookup, native `pi-rpc` stream + report-only stall probe. |
-| `qoderclicn` | Qoder CLI CN → Alibaba `Qwen3.8-Max-Preview` (also gateways GLM-5.2 / DeepSeek-V4 / Kimi / MiniMax-M2.7) | ✅ EDIT-ONLY + wrapper-commit | ✅ read-only (scratch cwd, `--tools ""`) | needs Qoder CLI CN auth (`~/.qoder-cn`). HONORS `-w`/`--cwd` (no anchor — grok-shaped, NOT agy). Prompt via STDIN; `-p` print mode; effort → `--reasoning-effort`; `--qoder-bin` test seam. Reviewer splits STDOUT/STDERR (a benign `fatal: not a git repository` on stderr from the non-git scratch cwd stays out of the parse). Auto-selected for `*qwen*`/`*qwq*`. Spike-verified 2026-07-24 (edit-only + `-w` honored, both paths e2e-passed on Qwen3.8-Max-Preview). |
+| `agy` | Google Gemini (Antigravity CLI) | ✅ can run build/test (sync foreground; auto-managed to completion, bounded by `--print-timeout` — the old "run_command 10s cap" is REFUTED on 1.0.14, see portability § 2026-07-02) | ✅ | needs interactive auth; absolute-worktree anchor (agy `-p` ignores cwd). Gotcha: no cross-call `&`/`nohup` bg jobs (each `run_command` = isolated subshell, reaps its children) — run long tasks as ONE sync command. **No `--prompt-file`** — the rails send the prompt on stdin as stream-json, so there is no argv size ceiling (see § agy prompt transport); every other runner here reads a file or STDIN and has no such wall. |
+| `grok` | xAI `grok-4.7` (implementer default, effort `low`), `grok-4.5` (upstream renamed from `grok-build`, verified 2026-07-14), `grok-composer-2.5-fast` | ✅ EDIT-ONLY + wrapper-commit | ✅ read-only (scratch cwd) | needs `grok login`. HONORS `--cwd` (no anchor). Implementer default: `grok-4.7` at effort `low` (`official:implementer:grok-4.7:grok:194`); explicit `--model`/`--effort` win. Composer 2.5 lives in the grok CLI on the Grok Build plan. Auto-selected for `*grok*`/`*composer*`. |
+| `cc-shim` | Claude Code CLI → **any Anthropic-compatible endpoint** (`MiniMax-M3`, GLM, …) | ✅ EDIT-ONLY + wrapper-commit | ✅ read-only (scratch cwd, no skip-perms) | **EXPLICIT-only**. Set `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` in env (NOT `ANTHROPIC_API_KEY` — it's unset so it can't override the shim token). Prompt via STDIN. For an IMPLEMENTER the MODEL writes the code, not the driver family. **MiniMax-M3:** baseline reviewer calibration is 10/10 known-bad, 0 false-pass-on-critical, 3/3 clean, but its diff-only seat later produced false central claims in 5/6 observations. The exact `MiniMax-M3` + `cc-shim` + `minimax` tuple requires `reviewer_limitation: minimax-false-central-claim-5-of-6`; independently verify its findings. **GLM-5.2**: endpoint verified but 529-overloaded as of 2026-06-30 — full loop unverified. **Local models** (SGLang/vLLM/llama.cpp `/v1/messages`): same rail; define a named endpoint (`autopilot endpoints set`) — `https://` or loopback `http://` by default, or `--transport plaintext-private` for a private-range IP literal (disclosed, notice on every dispatch); qualify with `engine-qualify.sh implementer --endpoint <name>` so exam and routing share one definition (engine-onboarding § "Serving a local model for a team"). |
+| `pi` | `pi` coding agent RPC mode (`v0.80.6`), MiniMax provider | ✅ EDIT-ONLY + wrapper-commit + duplex supervision | ❌ NOT wired (implementer-only — `dispatch-review.sh` rejects `--runner pi`; do NOT count pi toward reviewer family coverage (task-tree qc-panel is dormant, ADR-0002)) | **EXPLICIT-only** (declarative via `implementer_runner: pi` in `review-loop-config.md`, or hand-typed `--runner pi`; never auto-routed). `--provider` defaults `minimax` (env `PI_RPC_PROVIDER` override), `--pi-bin` test seam, `PI_MODELS_JSON` precondition path override for auth lookup, native `pi-rpc` stream + report-only stall probe. |
+| `qoderclicn` | Qoder CLI CN (`qoderclicn` 1.1.89), Qwen seat | ✅ EDIT-ONLY + wrapper-commit | ✅ read-only (scratch cwd, `--tools ""`, plain text) | **EXPLICIT-only — `auto` does not select it.** `*qwen*`/`*qwq*` stay fail-closed (`--runner cc-shim --endpoint <name>`, or pass `--runner qoderclicn` yourself). Not a roster seat, not an official default, not a blind packet seat. Default binary `qoderclicn`; `--qoder-bin` is the test seam; `--qoder-config-dir <dir>` forwards `--config-dir` only when given. Prompt on stdin. Implementer: `-p --model -w --reasoning-effort --dangerously-skip-permissions --no-session-persistence` (no `--tools ""`). Reviewer: same binary, scratch `-w`, `--tools ""`, optional `--max-output-tokens`, no `-o json`; a model-substitution stderr line is `no_verdict`. Install: `npm install -g @qodercn-ai/qoderclicn`; login via `/login` or `QODERCN_PERSONAL_ACCESS_TOKEN` ([get started](https://help.aliyun.com/en/lingma/qoder-cli-cn-get-started-quickly)). The operator-based gate applies; Qoder cloud work is restricted to fresh, scan-clean standalone sandboxes. |
+| `cursor` | Shared broker, `composer-2.5` by default | ✅ EDIT-ONLY + returned diff + wrapper-commit | Legacy explicit CLI only; no automatic reviewer routing | Implementer: [Cursor broker](#cursor-broker-implementer). Review/author wrappers retain their explicit local CLI and legacy family mapper; their cooperative `--mode ask` is not enforced tool containment, so Cursor remains excluded from blind review and exam transport. |
+| `opencode` | OpenCode CLI (`opencode run`) → any provider/model id in `opencode models` (e.g. `opencode-go/muse-spark-1.3-contributor` on the OpenCode Go plan, `opencode/*-free`) | ✅ EDIT-ONLY + wrapper-commit | ✅ deny-all (empty scratch `--dir`, `--agent locked` + `OPENCODE_CONFIG_CONTENT`) | **EXPLICIT-only** (never auto — ids are `provider/model`, no vendor family to match). Spike-verified 2026-09-03 on opencode 1.18.25: `--dir <wt>` anchors edits (grok-shaped, no agy anchor); prompt via STDIN when no positional message; `--pure` drops the operator's external plugins (hermetic exam surface); `--format json` streams events (`step_finish.tokens` carries usage — parsing is BACKLOG, `log_format: plain`, usage `null`). No effort flag on this route — the seat's effort is a label. `--opencode-bin` test seam. Plan: `project/plans/2026-09-03-opencode-implementer-rail.md`. **Reviewer rail** (`dispatch-review.sh --runner opencode`, probe-verified 2026-09-07 on 1.18.27): same `--dir`/`--pure`/STDIN/`--format json` shape, plus `--agent locked` under a deny-all config and `--variant` for effort (`max` clamps to `xhigh`). Final assistant text is the last `{"type":"text",...}` NDJSON event's `.part.text`; ANY `tool_use` event in the stream is a containment breach (provider: case voided as a transport failure; `dispatch-review.sh`: `no_verdict`). **Containment is a real deny-all** (live adversarial probe 2026-10-16, opencode 1.19.2, docs https://opencode.ai/docs/permissions/ ): inline `OPENCODE_CONFIG_CONTENT` = global `permission {"*":"deny"}` PLUS a custom primary agent `locked` that is also deny-all, in an EMPTY `--dir` that is not under any git worktree; `OPENCODE_CONFIG`/`OPENCODE_CONFIG_DIR` unset; run under a clean temp HOME/XDG tree holding only `auth.json` so `~/.config/opencode` agents/MCP/plugins are never loaded. Owner `scripts/lib/opencode-containment.js` (`assert` CLI + `auditEvents`). Weaker shapes failed: `OPENCODE_CONFIG` (file) does not override a project `opencode.json`, a global deny alone is overridden by a project agent md, `--agent plan` denies only `edit`. Re-verify on any opencode upgrade: `AUTOPILOT_LIVE_OPENCODE=1 bash hooks/tests/opencode-deny-all-live.test.sh`. **Quota exhaustion** (reviewer rail): a quota / rate-limit error shown by a structured `type:"error"` NDJSON event or an `Error:`-shaped stderr line (free text that merely mentions quota/429 does not count) ends the run at once as `no_verdict` with reason `engine_quota_exhausted`, instead of retry-looping to the timeout. Teardown is per process group: with a session launcher (`setsid`) the seat is its own group; without one (macOS) the rail uses bash job control `set -m` so the seat still gets its own group; `kill -KILL -- -PGID` reaps the whole group. INT and TERM while the seat runs reap the group immediately and exit 130. The implementer rail is write-capable by design and NOT locked. Deliberately excluded from the blind-review allowlist, same tier as `kimi`/`cursor`/`grok`; `qualification-review-provider.js` accepts `opencode` as an exam transport ONLY in the locked shape (re-checked before spawn; deviation refuses). |
 
 For AUTHORING flows, prefer `anthropic-compatible` when the request is a large single-shot payload where `cc-shim` (Claude Code CLI transport) can stall or fail with 529-style endpoint pathologies. This path runs the same direct `dispatch-anthropic-review.js --raw` transport with `MINIMAX_API_KEY`/`ANTHROPIC_COMPATIBLE_AUTH_TOKEN`, and it resolves credentials by endpoint name the same way as cc-shim when `--endpoint <name>` is supplied.
 
@@ -541,11 +1076,86 @@ Full per-runner usage recipes (incl. the cc-shim env setup and which models are 
 The resolver's `family_of()` recognises openai/anthropic/google/xai/minimax/zhipu for the
 decorrelation overlap check.
 
-## Peer consult — the codex plugin channel (Claude Code only, capability-gated)
+## Jury when Astra is unavailable - `scripts/review-jury.js`
+
+When codex has no quota, grok, kimi, glm and minimax review together in the Astra seat's place (plan, code and criteria review alike). The jury runs where each credential lives and is merged afterwards:
+
+```
+node scripts/review-jury.js run --pack <artifact.txt> --implementer-family <family> --seats grok --out <dir-team>      # team account
+node scripts/review-jury.js run --pack <artifact.txt> --implementer-family <family> --seats kimi,glm,minimax --out <dir-other>   # other account
+node scripts/review-jury.js merge --out <merged-dir> <dir-team> <dir-other>
+```
+
+`--pack` may be a single file, a review-pack directory or a `.tar`/`.tar.xz` (its `FILES.sha256` is mandatory and must list exactly the pack's files, a symlink or special file anywhere refuses the pack, a tar with an absolute or `..` member is refused before extraction, and a mismatch refuses the pack; `--diff` defaults to the one top-level `*.diff` or `*.patch`, `QUESTIONS.md` becomes the spec, other small text files become the context, 300 KB cap). `--seats` is optional (default all four; a seat this account cannot reach is `unavailable`, not a failure). The seat of the implementer's own family is dropped (family is fixed per seat; `--implementer-family` must be a known family id; `merge` refuses run dirs with different implementer families). When the pack's QUESTIONS.md has `Q<n>` lines each seat answers every question (`ANSWER Q<n> | conclusion=.. | basis=<file:line> | counterexample=..` inside FINDINGS); `merged.json` lists the answers per question and `missing_answers`, which never changes `round_valid`. Files left out of the context are listed as `skipped_files` and named on the first line of the context. Seats are blind to each other. `merged.json` holds the union of findings with every source seat, `qualified_seats` / `advisory_seats` (a seat with no qualified reviewer row is advisory and cannot block or release alone), and `round_valid` (>= 2 valid seats, else exit 1). `blocking_candidate` is a mark only: depth-0 verifies each one. Never run another account's seat with this account's credentials or HOME.
+
+## The consult seat — `scripts/dispatch-consult.sh`
+
+A mid-run heterogeneous second opinion used to be hand-typed `dispatch-review.sh` argv:
+the operator picked a runner, a model and an effort at the keyboard, so the choice was
+invisible to the roster and unreproducible between runs. It is now a **seat** in
+`review-loop-config.md`, resolved AND dispatched by one script (plan
+`project/plans/_archive/2026/08/2026-08-28-consult-discuss-qualification.md` D8):
+
+```bash
+scripts/dispatch-consult.sh --question-file <what to decide> --artifact <diff/file/test-output> [--artifact <more>...]
+```
+
+`dispatch-consult.sh` owns switch resolution itself — it reads `consult_dispatch` from the
+resolved roster and refuses (exit 2, naming the field) before any transport spawns when the
+seat is off. It is **not** `dispatch-review.sh`: that rail only succeeds after parsing a
+`SHIP-AS-IS`/`FIX-THEN-SHIP` verdict, which a consult answer must never carry. Consult rides
+`dispatch-author.sh`'s raw-prompt rail instead, carrying the frozen consult response schema
+(`evals/consult-eval-rubric.md`) with no review-verdict protocol anywhere in the prompt, the
+parser, or the output. A response carrying a loop-convergence verdict token is rejected.
+
+**Blind-evidence preflight is structural, not a caller responsibility.** Before any
+dispatch, the script runs `scripts/check-blind-evidence.sh` over the question file and every
+`--artifact`, and refuses (exit 4) a payload carrying an implementer's self-report, summary,
+or self-verdict — only artifacts and the original question ever reach a consult engine
+(`references/blind-dispatch.md` § Verifier isolation).
+
+Two properties carry over from the other seats, and both matter here:
+
+- **Qualification still gates it.** Naming a runner with no recorded role qualification
+  (today `cursor`) makes the resolver EXIT 3 unless `$AUTOPILOT_QUALIFICATION_OVERRIDE`
+  carries an unexpired entry for that engine/runner AND `"role": "consult"`, OR the seat
+  holds a recorded, non-demoted `consult` role-qualification row (D7's switch-on
+  qualification gate, when `consult_dispatch: on`). `dispatch-consult.sh` surfaces the
+  resolver's own refusal message rather than inventing its own.
+- **A consult is still ADVICE.** Same trust boundary as the codex-plugin consult channel below:
+  it never substitutes qc@depth-0, artifact verification, or the decorrelated review
+  rails. Routing it through a seat makes the choice reproducible; it does not promote the
+  answer.
+
+The sibling `discuss_*` seat (heterogeneous participation in `think-tank`) now also has an
+executable consumer, `scripts/dispatch-discuss.js` (plan D9), called from
+`skills/think-tank/SKILL.md`. It resolves and dispatches the same way — own switch
+resolution, `dispatch-author.sh`'s raw-prompt rail, a closed production schema, advisory only.
+
+### Hook points — the four canonical unknown-escalation ladder call sites
+
+The consult seat is rung U1 of the unknown-escalation ladder (plan
+`project/plans/_archive/2026/09/2026-09-07-unknown-escalation-ladder.md`). It is never called unconditionally: every
+site runs `scripts/probe-unknown.js classify` first and acts only on `recommend`; every U1–U4
+climb appends one `ladder` row (`dispatch-consult.sh --ladder-receipt` for U1,
+`probe-unknown.js receipt` for U2/U3/U4; U5 is the owner and is reached only by the caller's own stop). This list is canonical; the SKILLs spell the same argv.
+
+| Site | classify argv | Rungs it can spawn |
+|---|---|---|
+| `debug` step 4 (after every refuted `hypothesis` row) | `node scripts/probe-unknown.js classify --ledger <ledger> --work-unit <task> --terms <error nouns>` | U1 `dispatch-consult.sh … --ladder-receipt <ledger> --ladder-terms <terms> --ladder-unknown-type why --ladder-signals S1 --ladder-work-unit <task>`; U2 survey `issue-search` + `receipt --rung U2`; U3 panel (`dispatch-discuss`, else `autopilot:debugger` PUA) + `receipt --rung U3`; U4 spike + `receipt --rung U4 --question --criterion --result` |
+| `dev-flow` `intent` node (and `diagnose` for L/XL bugs) probe, the `research` node, and the `plan` node (L, XL consult-before-design) | `node scripts/probe-unknown.js classify --ledger <ledger> --work-unit <task-id or phase> --terms <task / design nouns>` (at `intent` / `diagnose` no phase exists yet: the task id is the work unit; at `plan` and after, the phase id) | U1 `dispatch-consult.sh … --ladder-receipt <ledger> --ladder-terms <terms> --ladder-unknown-type how --ladder-signals <ids> --ladder-work-unit <phase>`; U2 survey + `receipt --rung U2 --work-unit <phase>` |
+| `think-tank` Step 5 (consensus LOW) | `node scripts/probe-unknown.js classify --ledger <ledger> --work-unit <decision> --consensus LOW --terms <decision nouns>` | U1 consult (`--ladder-unknown-type whether --ladder-signals S5 --ladder-work-unit <decision>`); U3 panel (`dispatch-discuss`, else `think-tank-dialectic`) + `receipt --rung U3 --signals S5 --work-unit <decision>`; U4 spike + `receipt --rung U4` |
+| `ceo-agent` foreman round end (`skills/ceo-agent/references/depth0-control-loop.md`) | `node scripts/probe-unknown.js classify --ledger <round ledger> --work-unit <run> --convergence <convergence.json> --stall <stall.json> --terms <round nouns>` | U1 consult (`--ladder-signals <ids> --ladder-work-unit <run>`); U2 background survey + `receipt --rung U2 --work-unit <run>`; U3 panel (`dispatch-discuss`, else think-tank `whether` / debugger PUA `why`) + `receipt --rung U3 --work-unit <run>`; U4 spike + `receipt --rung U4`; the probe never emits U5 — the stall fuse / DOA stop reaches the owner and attaches `ladder_receipts:` to its `[ESCALATION]` |
+
+- quality-pipeline: never consults a seat that is already sitting in the resolved qc_panel — the resolver's exclusion enforces this mechanically, no extra code needed here.
+
+## Codex-plugin consult (optional)
+
+The seat rail (`scripts/dispatch-consult.sh`, resolved by `consult_dispatch: auto` from topology) is the default way to ask a model a single question; the codex plugin, when installed, is an optional faster transport for the same purpose, not a separate posture.
 
 When the official OpenAI codex plugin (`openai/codex-plugin-cc`) is installed AND the
 host is Claude Code, a THIRD posture exists alongside write-rails and review-rails:
-**peer consult** — a quick, repo-grounded second opinion that lands as advice in
+a quick, repo-grounded second opinion that lands as advice in
 context, not as a verified artifact.
 
 - Channels: the `codex:codex-rescue` subagent via the Agent tool, or
@@ -593,6 +1203,35 @@ scripts/dispatch-explore.sh --runner codex|agy --model <name> --prompt-file <fil
 
 > Optional: `sudo apt install bubblewrap` lets codex read under its proper `--sandbox read-only` instead of the bypass — the script auto-detects and switches; nothing else changes.
 
+## A non-Claude foreman — [`scripts/dispatch-foreman.sh`](../scripts/dispatch-foreman.sh)
+
+Shape B of [`project/plans/_archive/2026/09/2026-09-13-non-claude-foreman-rail-design.md`](../project/plans/_archive/2026/09/2026-09-13-non-claude-foreman-rail-design.md)
+(owner ruling: quota is the motive). kimi holds the orchestration loop in a dispatcher-created
+worktree and drives hands through the rails above; **the rail, not the prompt, enforces what
+`hooks/foreman-guard.js` enforces for a Claude foreman**, and the verdict stays at depth 0.
+
+```bash
+scripts/dispatch-foreman.sh --brief-file <file> --plan-file <file> [--model kimi-code/k3] [--base <ref>] \
+    [--run-id <id>] [--ledger <path>] [--tool-cap N] [--timeout 3600] [--env-passthrough NAME]...
+# resume after an escalation (same worktree — kimi refuses to resume from another cwd):
+scripts/dispatch-foreman.sh --resume --run-dir <run_dir> --answer-file <file>
+# JSON: status completed|escalated|tool_cap_reached|deadline_expired|foreman_failed|main_checkout_mutated|
+#       main_checkout_unverified|foreman_integrated|unsafe_commit_content|content_check_unverified|precondition_failed
+#       + foreman_branch foreman_head base_sha hands_branches[] report_path handoff_written stream_log tool_calls …
+# exit 0 = completed|escalated · 1 = every other status · 2 = precondition_failed
+```
+
+| Rail-owned enforcement | Mechanism |
+|---|---|
+| Audit log outside the worktree | `<run_dir>/foreman.stream.jsonl` is kimi's stream-json as emitted; brief/plan/protocol/REPORT/HANDOFF/ESCALATION live in the run dir too. kimi's `~/.kimi-code/` store is resume state, not audit |
+| Tool cap (ironlaw #6) | Same knob as `foreman-guard` (`foreman_guard.bash_cap` / `AUTOPILOT_FOREMAN_GUARD_BASH_CAP`, default 40). Each stream line is parsed as JSON (a hand's leaked stdout is a non-JSON line and is skipped); assistant `tool_calls` named `Bash` are counted; call N > cap kills the process group and runs ONE `kimi -c` handoff turn (own cap 5). The rail never writes HANDOFF.md itself — `handoff_written=false` is the honest answer |
+| Verdict at depth 0 | `scripts/lib/main-checkout-boundary.sh` (the ONE implementation shared with `dispatch-hetero.sh`) fingerprints the main checkout before/after; only `refs/heads/foreman/<run>` and `refs/heads/hands/<run>/*` may move. A merge commit or a non-descendant head on the foreman branch is `foreman_integrated`; foreman commits pass `check-hands-commit.js`. Hands branches are listed from git, never from the report |
+| Env | Allowlist (`PATH HOME TERM LANG LC_* TMPDIR XDG_* KIMI_* AUTOPILOT_*` + `--env-passthrough`) plus `HANDS_GIT_ENV` (push/fetch blocked for every child). `egress_policy: "unbounded"` — network egress is not bounded (kimi has MCP http/sse) and the result says so |
+| Containment | `setsid` session; the kill targets its process group. Hands dispatched with ledger coords are their own sessions by the detach contract and survive by design |
+| Waiting | The protocol tells the foreman to wait with [`scripts/wait-dispatch-results.js`](../scripts/wait-dispatch-results.js) (`--ledger <path> --expect <run_id>.<stage>`), the wait side of the exit-file contract every detached rail already lands — never a shell poll loop |
+
+`/l5` does not route its foreman through this rail automatically; the clone-per-unit recipe for running several foremen at once is in [`skills/l5/references/hetero-impl-loop.md`](../skills/l5/references/hetero-impl-loop.md) (Parallel units).
+
 ## Role-prompt reuse (engine-neutral bodies)
 
 [`.opencode/agent-bodies/*.body.md`](../.opencode/agent-bodies/) are frontmatter-free role prompts generated for OpenCode — but plain markdown is engine-neutral. Feeding `reviewer.body.md` + a diff to `agy -p` yields a methodology-carrying heterogeneous reviewer with zero new files. (The directory is named for its primary consumer; this secondary use is intentional.)
@@ -612,10 +1251,10 @@ has recorded `skill_transport.native = supported` (so it can never silently clai
 mechanism); **`auto`** uses native only when bench-supported+fresh, else prompt, else off; **`off`**
 (default) is byte-identical to prior behavior. `scripts/bench-engine-capability.sh` is the only thing
 that may record native/prompt-pack support, and only from an actual passing bench. Reviewers
-(`dispatch-review.sh`) NEVER receive a skill pack (verifier isolation). See CLAUDE.md inventory for the
+(`dispatch-review.sh`) NEVER receive a skill pack (verifier isolation). See the `scripts/CLAUDE.md` name list (descriptions: `docs/scripts-inventory.md`) for the
 three capability-state scripts.
 - agy `-p` exposes `define_subagent` / `invoke_subagent` / `manage_subagents` — a native subagent surface inside the headless executor. Semantics unprobed; could matter if a dispatched phase wants its own fan-out.
-- Other engines' headless equivalence (`gemini` CLI, `codex` CLI, `opencode run`): same spike shape as the agy one — prove full agentic loop + flags before writing them here.
+- Other engines' headless equivalence (`gemini` CLI, `codex` CLI): same spike shape as the agy one — prove full agentic loop + flags before writing them here. `opencode run` was spiked 2026-09-03 (1.18.25) and is now the `--runner opencode` implementer rail above.
 
 ## Shell-level guard for raw agy calls
 
@@ -623,15 +1262,12 @@ The guarded installer only protects its own path. For raw `agy plugin install/un
 
 ## QC panel judges ride the same recipe
 
-`scripts/qc-panel.js` (task-tree engine P4) dispatches its Gemini judge via the same
-`agy -p` plumbing this doc describes — read-only judging in a throwaway dir with only
-the intended inputs, file-write verdict, `--print-timeout 8m`,
-`--dangerously-skip-permissions`. The judge path never mutates a repo, so the worktree
-rail is replaced by the throwaway-dir rail; everything else (artifact-based verification,
-never trust self-report) carries over. Spike caveats: `multi-agent-portability.md` §7.
+`scripts/qc-panel.js` (task-tree engine) is dormant. Do not dispatch it. See [docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md](../docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md). The `qc_panel` review seat below is a different mechanism.
+
+A terminal `qc_panel` seat is admitted only by (a) the incumbent qualified reviewer tuple, (b) an exact `fallback_ladder` row, or (c) `override_admitted_seats` containing `qc_panel[N]`. Record a standing pin with `node scripts/engine-capability-state.js pin-seat --role qc_panel --engine <model> --runner <runner> --effort <effort> --endpoint <name|@none> --reason <text> --operator <who>`. Campaign intake refuses an unadmitted seat (`final_panel_seat_unqualified`) before any spend.
 
 For reviewer isolation, the engine supports a `--spec-file <file>` flag to pass the original task specification as a trusted baseline. This solves structural reviewer non-convergence by scoping the review against dispatcher-authored bounds, while keeping the diff itself as the only untrusted input.
 
 ## No skill yet — deliberately
 
-Two real uses so far. Per the distill philosophy (extract skills from recurring practice, not speculatively), the skill wrapper waits for recurrence — trigger tracked in [`docs/BACKLOG.md`](../docs/BACKLOG.md).
+Two real uses so far. Per the distill philosophy (extract skills from recurring practice, not speculatively), the skill wrapper waits for recurrence — trigger tracked in [`project/backlog/BACKLOG.md`](../project/backlog/BACKLOG.md).

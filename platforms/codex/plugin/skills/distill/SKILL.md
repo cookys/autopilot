@@ -1,14 +1,9 @@
 ---
 name: distill
 description: >
-  Distill your recurring procedures and corrections from local conversation history into personal
-  custom skills, routed into YOUR own skill dirs — never into autopilot. Boundary: learn records
-  facts/gotchas; distill produces reusable procedures. Use when: "/distill",
-  "what do I keep redoing", "turn my repeated workflow into a skill", "提煉我的重複流程",
-  "把我反覆做的變成 skill", "我一直在重複做什麼", "把剛做完的專案蒸餾成 skill", "趁熱把這套流程收下來", "這個專案的方法論值得留", "distill this project/session". Not for: writing autopilot's own skills, project
-  planning (→ dev-flow), saving a one-off fact/gotcha (→ learn), or git-history productivity metrics
-  (→ retro, the commit-history sibling; "session analysis" there means commit windows, not distill's
-  conversation-session corpus).
+  Distill recurring procedures from conversation history into personal custom skills (never into autopilot).
+  Use when: "/distill", "提煉我的重複流程", "turn my repeated workflow into a skill".
+  Not for: autopilot skills, planning (→ dev-flow), one-off facts (→ learn), git metrics (→ retro).
 ---
 
 # distill — your recurring procedures → your personal skills
@@ -62,7 +57,7 @@ methodology never crosses the frequency bar, and compound-command rituals are in
 to the tokenizer (scanner recall fixes are a separate BACKLOG item — not this mode's job).
 
 Triggers: 「把剛做完的專案蒸餾成 skill」「趁熱把這套流程收下來」「這個專案的方法論值得留」,
-"distill this project/session" — or arriving from finish-flow L-5.6's evaluation question.
+"distill this project/session" — or arriving from the `finish` node's learn evaluation question.
 
 Steps 1E–2E replace Steps 1–2 ONLY. Everything from Step 3 on (identifier lint, human
 gate, normalize-slug, write + commit-on-approve, pack sync / consolidate) is the SAME
@@ -97,7 +92,7 @@ Methodology reference (external — lives in YOUR pack, never in autopilot): ski
 
 ## Demotion drafting (quality-floor P4)
 
-Demotion drafting (quality-floor P4): from retro's escalation aggregate (or a direct `tree.js escalations` sweep), for each recurring escalation draft a CANDIDATE stub — a `references/probe-playbook.md` entry (4 mandatory fields per its schema) if the escalation was resolved by a novel probe, or a `references/acceptance-patterns.md` addition if it was an acceptance gap. Candidates are DRAFTS: they go through this skill's existing human-gated review before merging; never auto-append to the catalogs.
+Demotion drafting (quality-floor P4): the task-tree `tree.js escalations` sweep is dormant (docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md); from retro's escalation aggregate, for each recurring escalation draft a CANDIDATE stub — a `references/probe-playbook.md` entry (4 mandatory fields per its schema) if the escalation was resolved by a novel probe, or a `references/acceptance-patterns.md` addition if it was an acceptance gap. Candidates are DRAFTS: they go through this skill's existing human-gated review before merging; never auto-append to the catalogs.
 
 ## Step 3 — Review (human gate — the privacy backbone) — batch multi-select
 The gate stays, but the *friction* is collapsed: present the whole candidate list **once** and let the
@@ -105,10 +100,27 @@ user pick which to accept in a single `AskUserQuestion` (`multiSelect: true`) in
 yes/no per candidate. Approval is still **explicit and per-candidate** — nothing is written that the
 user did not tick.
 
-**The lint runs first, per candidate, and gates the batch.** Run the identifier lint + the user's
-deny-list (`~/.autopilot/distill/identifiers.deny`, one real hostname/client name per line) on every
-draft `SKILL.md`. The lint reliably catches structured tokens (email / IPv4 / `/home/<user>/` / FQDN /
-key-shapes); bare hostnames and client names are the **gate's** job.
+**Step 3 的機械前置**:對每份 draft `SKILL.md` 跑
+[`scripts/identifier-scan.js`](../../scripts/identifier-scan.js)(僅偵測結構化 token:email / IPv4 /
+`/home/<user>/` / 以 `com`/`net`/`org`/`io`/`dev`/`ai`/`local`/`internal` 結尾的 hostname(**不是**通用
+FQDN pattern —— `.edu`/`.uk`/`.tech`/`.co.jp` 等後綴不在覆蓋範圍內)/ key 形狀 —— 覆蓋範圍以該腳本的
+test fixtures `hooks/tests/fixtures/identifier-scan/` 為準,不以本段文字為準)。
+
+**exit 1 的意思是「這些請分類」,不是「這個 candidate 不合格」。** 命中的 token 逐一攤給使用者看,
+由使用者判定或參數化;清掉之後該 candidate 照常進入可選集。**不要**因為 exit 1 就靜默把 candidate
+踢出批次 —— 這支 scanner 偵測的是**形狀**,而好幾種形狀本來就可以公開:廠商域名(`z.ai`、
+`example.com`)會命中 `fqdn`,合成 fixture 身分(`<email>`)會命中 `email`。實測本 repo 已公開的
+四份 knowledge 檔:5 個命中,**5 個都是該公開的**。把這類命中當成不合格,只會訓練出「看到紅燈就跳過」
+的習慣,而那個習慣正是真 token 溜過去的路徑。
+
+**非結構化識別字(bare hostname、client 名、pane 位址、endpoint alias)沒有任何機械偵測 —— 唯一防線
+是本步的人審**。人審時必須假設 scanner 對這類東西什麼都沒看到:clean exit 的意思是「沒有結構化 token
+命中」,永遠不是「可以公開」。逐 draft 對照
+[`references/knowledge-routing.md`](../../references/knowledge-routing.md) §2 的類別 checklist。
+
+(不設 deny-list:一份已知主機名清單會靜默放行它沒被告知過的每個名字,然後掛上 "lint-clean" 標籤 ——
+那個標籤證明的是「查過一份清單」,不是「這段文字乾淨」。ADR-0001 判此為 attestation,且比沒有 lint 更
+毒,因為它製造出結束人審的信心。理由記在 knowledge-routing.md §5。)
 - **Clean candidates** → offered together in the multi-select. Ticking = approval.
 - **Lint-flagged candidates** → do NOT put them in the batch silently. Surface each flagged token to
   the user individually first; only after they clear/parameterize it does that candidate join the
@@ -168,7 +180,7 @@ ${CLAUDE_PLUGIN_ROOT}/scripts/distill-consolidate.sh compare <slug>   # JSON: id
      clearer wording, preserve `name:`/`description:`. **If the two variants are not recognizably the
      same procedure, STOP** and hand to the user — do not merge unrelated content (the normalizer can,
      rarely, over-collapse two distinct procedures; this is the backstop).
-  3. **Lint the merged draft** (identifier lint + deny-list, Step 3) — a merge can surface an identifier
+  3. **Lint the merged draft** (`scripts/identifier-scan.js` + the human category check, Step 3) — a merge can surface an identifier
      neither half flagged alone. Then **human-gate** it (`AskUserQuestion`: approve / edit / reject).
   4. On approve → overwrite the working-tree `skills/<slug>/SKILL.md` with the canonical, `git add`,
      `git commit -m "consolidate: <slug>"`. On reject → leave yours; STOP/handoff that slug.
@@ -239,12 +251,13 @@ makes them collide on one path, and Step 5's **proactive `compare`** detects a `
 variant *before* committing the push, so the human-gated LLM merge runs in the clean working tree —
 **never inside a held rebase/merge transaction**. The earlier per-host-staging design was rejected (it
 regressed Claude Code skill loading and used a self-defeating content-hash key); see
-[plan 2026-06-04-distill-consolidate](../../docs/plans/2026-06-04-distill-consolidate.md) §v3 for the
+[plan 2026-06-04-distill-consolidate](../../project/plans/_archive/2026/06/2026-06-04-distill-consolidate.md) §v3 for the
 design and the two dialectic rounds behind it.
 
 ## Available scripts
 | Script | Purpose |
 |--------|---------|
 | [`scripts/distill-scan.js`](../../scripts/distill-scan.js) | Deterministic history scanner → frequency atoms (two buckets). `--real-only`, `--json`, `--top N`. **Cursor:** `--incremental` reuses cached per-session atoms (only re-reads new/changed jsonl; totals identical to full scan); `--new-only` reports only candidates risen since last run. State in `~/.autopilot/distill/scan-state.json`. No LLM in the count path. |
+| [`scripts/identifier-scan.js`](../../scripts/identifier-scan.js) | Structured-identifier scanner for the Step 3 gate (file / dir / stdin; `--json`; exit 1 ⇒ findings, 2 ⇒ usage). Covers email / IPv4 / `/home/<user>/` / hostnames ending in `com`/`net`/`org`/`io`/`dev`/`ai`/`local`/`internal` (not a general FQDN pattern) / key shapes — covered set pinned by `hooks/tests/fixtures/identifier-scan/`. **Zero coverage of bare hostnames, client names, pane addresses, endpoint aliases** — that class is the human gate's job (`references/knowledge-routing.md` §5). |
 | [`scripts/distill-sync-setup.sh`](../../scripts/distill-sync-setup.sh) | Onboarding plumbing for pack sync: `status` / `init-remote <url>` / `enroll <url>` / `fix-gitignore [repo]`. Idempotent; emits the **correct** `.claude/*` + `!.claude/skills/` negation (the obvious `.claude/` form is silently broken). Drives Step 5 first-run setup. |
 | [`scripts/distill-consolidate.sh`](../../scripts/distill-consolidate.sh) | Cross-machine consolidation plumbing (deterministic, no LLM): `normalize-slug <raw>` (machine-stable slug — lowercase + drop tiny stopword set + preserve order), `migrate [pack]` (one-time: rename existing dirs to normalized slugs **and rewrite each frontmatter `name:`** — a skill's identity is its `name:`, so both must converge; STOPs on collision), `compare <slug> [pack]` (**proactive** divergence check against `@{u}` → JSON `identical`/`divergent`/`absent-theirs`/`absent-mine`; no merge-conflict state). The human-gated LLM merge lives in Step 5, not the script. |

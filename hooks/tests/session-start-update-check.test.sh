@@ -174,7 +174,7 @@ printf 'no parseable changelog headlines' > "$PLUGIN_ROOT/CHANGELOG.md"
 run_session_start "$PLUGIN_ROOT" "$PAYLOAD"
 CTX9=$(extract_context "$__RUN_STDOUT")
 assert_eq "$__RUN_EXIT" "0" "malformed changelog: exit 0"
-if printf '%s' "$CTX9" | grep -Fq "Autopilot updated v2.0.9 → v3.0.0"; then
+if grep -Fq "Autopilot updated v2.0.9 → v3.0.0" < <(printf '%s' "$CTX9"); then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   assert_not_contains "$CTX9" "[Autopilot updated:" "malformed changelog: generic or skip"
@@ -184,8 +184,10 @@ fi
 set_plugin_root "$PLUGIN_ROOT" "2.1.1"
 set_last_seen "2.1.0"
 set_changelog "$PLUGIN_ROOT" $'## v2.1.1 — Small tweak\n'
-node -e "const fs = require('fs'); fs.writeFileSync(process.argv[1], 'x'.repeat(9400));" "$HOOK_HOME/.autopilot/compaction-state.md"
-run_session_start "$PLUGIN_ROOT" "$PAYLOAD"
+# The checkpoint injects only on source=compact for its own session id, and the
+# notice never shows on compact, so this case now pins the size cap on that path.
+node -e "const fs = require('fs'); fs.writeFileSync(process.argv[1], 'x'.repeat(9400));" "$HOOK_HOME/.autopilot/compaction-state-nearcap.md"
+run_session_start "$PLUGIN_ROOT" "{\"source\":\"compact\",\"session_id\":\"nearcap\",\"cwd\":\"$WORKSPACE\"}"
 CTX10=$(extract_context "$__RUN_STDOUT")
 if [ "${#CTX10}" -ge 10000 ]; then
   fail "near-cap: context should stay under 10000 chars"
@@ -194,7 +196,8 @@ else
 fi
 assert_not_contains "$CTX10" "[Autopilot updated:" "near-cap: notice skipped"
 assert_contains "$CTX10" "You have **Autopilot** lifecycle skills." "near-cap: existing base context remains"
-rm -f "$HOOK_HOME/.autopilot/compaction-state.md"
+assert_contains "$CTX10" "xxxxxxxxxx" "near-cap: the checkpoint was injected (the cap was actually exercised)"
+rm -f "$HOOK_HOME/.autopilot/compaction-state-nearcap.md"
 
 # 9. lock held (pre-created) → skip notice, no spin.
 set_plugin_root "$PLUGIN_ROOT" "2.2.1"
@@ -229,10 +232,10 @@ EXIT_B=$(cat "$code_b")
 assert_eq "$EXIT_A" "0" "concurrent-start-a: exit 0"
 assert_eq "$EXIT_B" "0" "concurrent-start-b: exit 0"
 NOTICES=0
-if printf '%s' "$CTX_A" | grep -Fq "[Autopilot updated:"; then
+if grep -Fq "[Autopilot updated:" < <(printf '%s' "$CTX_A"); then
   NOTICES=$((NOTICES + 1))
 fi
-if printf '%s' "$CTX_B" | grep -Fq "[Autopilot updated:"; then
+if grep -Fq "[Autopilot updated:" < <(printf '%s' "$CTX_B"); then
   NOTICES=$((NOTICES + 1))
 fi
 assert_eq "$NOTICES" "1" "concurrent starts: at most one notice"

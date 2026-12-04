@@ -12,6 +12,9 @@ cat > "$T/fleet" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FLEET_LOG"
 cmd="$1"; shift || true
+if [ "$cmd" = "dispatch" ] && [ -n "${FLEET_DISPATCH_FAIL:-}" ]; then
+  exit 1
+fi
 if [ "$cmd" = "dispatch" ] || [ "$cmd" = "send" ]; then
   exit 0
 fi
@@ -297,5 +300,21 @@ rm -f "$T/out3/ls-observe.watermark"
 export LS_OBSERVE_TODAY="2026-12-05"
 FLEET_FAIL_LANE=lane-a bash "$HERE/ls-observe.sh" >/dev/null 2>&1
 [ ! -f "$T/out3/ls-observe.watermark" ] || fail "watermark advanced although a lane failed"
+
+# PM ruling: a failed correction dispatch keeps the watermark, and the next run sends the ticket again.
+export XDG_STATE_HOME="$T/state4"
+export LS_OBSERVE_OUT="$T/out4/ls-observe.tsv"
+export LS_ROSTER="$T/roster.yml"
+export LS_OBSERVE_TODAY="2026-12-10"
+printf '%s\n' '{"tasks":[{"tag":"rescue","at":"2026-12-10T01:00:00Z","ok":false,"seconds":10}]}' > "$T/rescue.json"
+printf '%s\n' '{"events":[]}' > "$T/lines.json"
+: > "$FLEET_LOG"
+FLEET_DISPATCH_FAIL=1 bash "$HERE/ls-observe.sh" >/dev/null 2>&1
+grep -q '^dispatch ' "$FLEET_LOG" || fail "dispatch was not attempted in the failure run"
+[ ! -f "$T/out4/ls-observe.watermark" ] || fail "watermark advanced although the correction dispatch failed"
+: > "$FLEET_LOG"
+bash "$HERE/ls-observe.sh" >/dev/null 2>&1
+grep -q '^dispatch ' "$FLEET_LOG" || fail "next run did not retry the dropped correction ticket"
+[ -f "$T/out4/ls-observe.watermark" ] || fail "watermark missing after dispatch succeeded"
 
 echo "ls-observe.test.sh: ok"

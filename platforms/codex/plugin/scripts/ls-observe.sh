@@ -217,10 +217,7 @@ if [ -f "$OUT" ]; then
 else
   printf '%s\n%s\n' "$HEADER" "$TSV_ROW" > "$OUT"
 fi
-# The watermark moves only when every source was read; a failed source keeps its interval for the next run.
-if [ "$LINE_OK" = 1 ] && [ "$RESCUE_OK" = 1 ] && [ "$PARTIAL" = 0 ]; then
-  printf '{"window_start":"%s","window_end":"%s"}\n' "$START_AT" "$END_AT" > "$WM"
-fi
+DISPATCH_FAIL=0
 
 # Tickets: false positives that were actually read (even when a failed lane
 # forces the aggregate cells to n/a), plus rescue when rescue_failed > 0.
@@ -273,6 +270,7 @@ if [ "${#ITEMS[@]}" -gt 0 ]; then
       SENT="$(node -e 'const a=JSON.parse(process.argv[1]); a.push(process.argv[2]); process.stdout.write(JSON.stringify(a));' "$SENT" "$item")"
     else
       note "dispatch failed for $item"
+      DISPATCH_FAIL=1
     fi
   done
   fyi_key="${TODAY}|fyi"
@@ -295,6 +293,12 @@ if [ "${#ITEMS[@]}" -gt 0 ]; then
     note "LS_PM_ADDR unset; fyi skipped"
   fi
   DISPATCHED="$SENT"
+fi
+
+# The watermark moves only when every source was read and every correction ticket went out; otherwise
+# the interval is kept and the next run retries it.
+if [ "$LINE_OK" = 1 ] && [ "$RESCUE_OK" = 1 ] && [ "$PARTIAL" = 0 ] && [ "$DISPATCH_FAIL" = 0 ]; then
+  printf '{"window_start":"%s","window_end":"%s"}\n' "$START_AT" "$END_AT" > "$WM"
 fi
 
 audit_line false "$ROW_JSON" "$DISPATCHED" "$PM_NOTE"

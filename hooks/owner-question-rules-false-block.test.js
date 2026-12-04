@@ -288,6 +288,7 @@ describe('owner-question-rules false-block regressions', () => {
       '規則寫著會提醒你。',
       '系統會提醒你，規則如此。',
       '解釋登入一次是指進工作介面。',
+      '解釋完，登入一次是指進工作介面。',
       '到時開卡是系統在做，不是請你。',
     ]) {
       it(`passes: ${text}`, () => assert.deepEqual(rules.unresolvedHits(text), []));
@@ -299,6 +300,8 @@ describe('owner-question-rules false-block regressions', () => {
       '會提醒你。',
       '到時開卡。',
       '登入介面一次。',
+      '解釋完，登入介面一次。',
+      '提醒規則是：登入介面一次。',
       '我會開卡。',
     ]) {
       it(`still blocks: ${text}`, () => assert.ok(rules.unresolvedHits(text).length >= 1, text));

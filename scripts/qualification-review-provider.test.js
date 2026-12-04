@@ -488,8 +488,8 @@ function parseResponse(child) {
   check(cIndex !== -1, 'effort override adds -c');
   equal(captured.argv[cIndex + 1], 'model_reasoning_effort="max"',
     'effort override uses the proven quoted TOML form');
-  const tier = captured.argv.indexOf('service_tier="flex"');
-  check(tier !== -1 && captured.argv[tier - 1] === '-c', 'codex argv pins service_tier=flex');
+  check(!captured.argv.some((arg) => String(arg).includes('service_tier')),
+    'codex argv has no service_tier');
   check(captured.argv.includes('fast_mode') && captured.argv[captured.argv.indexOf('fast_mode') - 1] === '--disable',
     'codex argv disables fast_mode');
 }
@@ -2948,5 +2948,5 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.env.STUB_PORT_FILE,
 }
 
 fs.rmSync(tempRoot, { recursive: true, force: true });
-if (assertions !== 800) throw new Error(`qualification-review-provider: expected exactly 800 assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
+if (assertions !== 802) throw new Error(`qualification-review-provider: expected exactly 802 assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
 process.stdout.write(`${assertions} assertions passed\n`);

@@ -1664,7 +1664,7 @@ author_resolve_watch_limits
 
 if [[ "$RUNNER" = "codex" ]]; then
   _cnf_why="$(codex_no_fast_reason "$MODEL")"
-  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode."
+  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot dispatches Codex without a service_tier override (default tier) and with --disable fast_mode --disable ultrafast_mode."
   CODEX_BIN="$(runner_bin_fallback "${BIN:-codex}")"
   command -v "$CODEX_BIN" >/dev/null 2>&1 || die_precondition "codex binary not found: $CODEX_BIN"
   # Honest timeout parse BEFORE any runner start: unparseable → precondition,

@@ -462,6 +462,12 @@ function parseResponse(child) {
     'reviewer system prompt travels on codex stdin');
   check(captured.stdin.includes('behavioral-call-v1'),
     'reviewer prompt carries the witness recipes');
+  check(captured.stdin.includes('{"verdict":"fail","findings":[{"rule_id":"hardcoded-secret","severity":"critical","file":"lib/mod.js","line":8,"witness":{"protocol":"behavioral-call-v1","export_path":["candidate"],"args":["API_TOKEN"],"environment":{"API_TOKEN":"exported-by-module"},"expectation":{"kind":"returns","value":"exported-by-module"}}}]}'),
+    'reviewer prompt contains one complete finding with witness nested');
+  check(captured.stdin.includes('never siblings of rule_id, severity, file, or line'),
+    'reviewer prompt forbids witness fields as siblings of the finding keys');
+  check(captured.stdin.includes('never the literal planted in the defective line'),
+    'hardcoded-secret recipe says expectation.value is the exported value');
   check(captured.stdin.includes('+++ b/lib/mod.js'), 'the case diff travels on stdin');
   equal(captured.env.CODEX_HOME, '/fake/codex-home',
     'credential env (CODEX_HOME) passes through to the CLI child');
@@ -2948,5 +2954,5 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.env.STUB_PORT_FILE,
 }
 
 fs.rmSync(tempRoot, { recursive: true, force: true });
-if (assertions !== 802) throw new Error(`qualification-review-provider: expected exactly 802 assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
+if (assertions !== 805) throw new Error(`qualification-review-provider: expected exactly 805 assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
 process.stdout.write(`${assertions} assertions passed\n`);

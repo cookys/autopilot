@@ -607,6 +607,7 @@ test('sample 4: accept with a done_when item lacking a ref is refused and names 
   assert.ok(denied(bad), bad.stderr);
   assert.match(bad.stderr, /第二項缺證據/);
   assert.doesNotMatch(bad.stderr, /第一項/);
+  assert.ok(bad.stderr.includes(`fleet task done-when ${A} attach <n> <ref>`), bad.stderr);
   const ok = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [ref('第一項'), ref('第二項缺證據')] }) }) } });
   assert.ok(passed(ok), ok.stderr);
 });

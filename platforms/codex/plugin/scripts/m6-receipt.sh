@@ -4,13 +4,20 @@
 # Usage:
 #   scripts/m6-receipt.sh --plan <path>@<sha> --id <mechanism id> --impl-branch <ref> \
 #       --review-json <file> --pm-msg <26-char message id> [--base <ref>] [--plan-base-sha <sha>] \
-#       [--plan-repo-root <dir>] [--plan-repo-name <name>] [--repo-root <dir>] [--out-dir <dir>] [--note <text>]
+#       [--plan-repo-root <dir>] [--plan-repo-name <name>] [--repo-root <dir>] [--out-dir <dir>] [--note <text>] \
+#       [--pm-adjudicated --generation <n> --follows <26-char task id>]
 #
 #   --plan           plan path inside the plan repo and the commit that holds the final plan (B)
 #   --impl-branch    branch whose tip is merged; its changed managed files become the receipt's files[]
 #   --review-json    the verbatim review object (dispatch-review JSON line): needs runner, model, verdict, head_sha;
 #                    head_sha must be the branch tip or an ancestor of it
-#   --pm-msg         PM ruling message id (26-char ULID) that lets the single-seat review count as "implements"
+#   --pm-msg         PM ruling message id (26-char ULID). On the passing-review path it lets that review count as
+#                    "implements". With --pm-adjudicated it is the ruling id recorded as impl_review.pm_msg.
+#   --pm-adjudicated PM adjudication at the generation cap. The review verdict is stored as given (it need not be
+#                    SHIP / SHIP-AS-IS / pass). generation_cap is stamped from the hetero-loops cap
+#                    (scripts/lib/repair-recheck.js GENERATION_CAP), never from the caller.
+#   --generation     review generation (non-negative integer). Required with --pm-adjudicated.
+#   --follows        task id (26-char ULID) this adjudication follows. Required with --pm-adjudicated.
 #   --base           the branch it merges into (default: develop); files[] = base vs the merged tree, as the gate sees it;
 #                    regenerate if base later moves a listed file
 #   --plan-base-sha  trio-converged base A (default: the plan sha, i.e. A == B)
@@ -23,13 +30,16 @@
 
 set -u
 PLAN= ID= BRANCH= REVIEW= PM= BASE=develop PLAN_BASE= PLAN_REPO= PLAN_NAME= REPO= OUT= NOTE=
+PM_ADJ=0 GEN= FOLLOWS=
 die() { echo "m6-receipt: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
+  if [ "$1" = "--pm-adjudicated" ]; then PM_ADJ=1; shift; continue; fi
   [ $# -ge 2 ] || die "missing value for $1"
   case "$1" in
     --plan) PLAN=$2 ;; --id) ID=$2 ;; --impl-branch) BRANCH=$2 ;; --review-json) REVIEW=$2 ;;
     --pm-msg) PM=$2 ;; --base) BASE=$2 ;; --plan-base-sha) PLAN_BASE=$2 ;; --plan-repo-root) PLAN_REPO=$2 ;; --plan-repo-name) PLAN_NAME=$2 ;;
     --repo-root) REPO=$2 ;; --out-dir) OUT=$2 ;; --note) NOTE=$2 ;;
+    --generation) GEN=$2 ;; --follows) FOLLOWS=$2 ;;
     *) die "unknown argument $1" ;;
   esac
   shift 2
@@ -38,6 +48,10 @@ for v in PLAN ID BRANCH REVIEW PM; do [ -n "${!v}" ] || die "--$(echo "$v" | tr 
 [[ "$PLAN" =~ ^[^@[:space:]]+@[0-9a-f]{7,40}$ ]] || die "--plan must be <path>@<sha>"
 [[ "$ID" =~ ^[A-Za-z0-9_-]+$ ]] || die "--id must match [A-Za-z0-9_-]+"
 [[ "$PM" =~ ^[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]] || die "--pm-msg must be a 26-char ULID"
+if [ "$PM_ADJ" = 1 ]; then
+  [[ "$GEN" =~ ^[0-9]+$ ]] || die "--generation must be a non-negative integer"
+  [[ "$FOLLOWS" =~ ^[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]] || die "--follows must be a 26-char ULID"
+fi
 [ -z "$PLAN_NAME" ] || [[ "$PLAN_NAME" =~ ^[A-Za-z0-9_-]+$ ]] || die "--plan-repo-name must match [A-Za-z0-9_-]+"
 [ -f "$REVIEW" ] || die "--review-json file not found: $REVIEW"
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -47,6 +61,7 @@ SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 M6_PLAN=$PLAN M6_ID=$ID M6_BRANCH=$BRANCH M6_REVIEW=$REVIEW M6_PM=$PM M6_BASE=$BASE M6_PLAN_BASE=$PLAN_BASE \
 M6_PLAN_REPO=$PLAN_REPO M6_PLAN_NAME=$PLAN_NAME M6_REPO=$REPO M6_OUT=$OUT M6_NOTE=$NOTE M6_GATE="$SELF/lib/new-mechanism-gate.js" \
+M6_PM_ADJ=$PM_ADJ M6_GEN=$GEN M6_FOLLOWS=$FOLLOWS \
 exec node -e '
 const fs = require("fs"), path = require("path"), crypto = require("crypto"), cp = require("child_process");
 const E = process.env;
@@ -64,7 +79,8 @@ const scope = gate.parseScope(textB);
 if (!scope.some((i) => i.id === E.M6_ID)) fail(`mechanism id ${E.M6_ID} is not in the plan scope block at ${B}`);
 let rv; try { rv = JSON.parse(fs.readFileSync(E.M6_REVIEW, "utf8").split("\n").filter((l) => l.trim().startsWith("{")).join("\n")); } catch (e) { fail(`review json unreadable: ${e.message}`); }
 for (const k of ["runner", "model", "verdict", "head_sha"]) if (!rv[k]) fail(`review json lacks ${k}`);
-if (!/^(SHIP|SHIP-AS-IS|pass)$/i.test(String(rv.verdict))) fail(`review verdict ${JSON.stringify(rv.verdict)} is not SHIP / SHIP-AS-IS / pass; a non-passing review cannot become "implements"`);
+const adjudicated = E.M6_PM_ADJ === "1";
+if (!adjudicated && !/^(SHIP|SHIP-AS-IS|pass)$/i.test(String(rv.verdict))) fail(`review verdict ${JSON.stringify(rv.verdict)} is not SHIP / SHIP-AS-IS / pass; a non-passing review cannot become "implements"`);
 const tip = rev(E.M6_REPO, E.M6_BRANCH); if (!tip) fail(`impl branch ${E.M6_BRANCH} not found`);
 const base = rev(E.M6_REPO, E.M6_BASE); if (!base) fail(`base ${E.M6_BASE} not found`);
 const head = rev(E.M6_REPO, rv.head_sha); if (!head) fail(`review head ${rv.head_sha} not in ${E.M6_REPO}`);
@@ -75,10 +91,15 @@ if (mt.status !== 0) fail(`${E.M6_BRANCH} does not merge cleanly into ${E.M6_BAS
 const det = gate.detect(E.M6_REPO, base, mt.stdout.split("\n")[0], cfg);
 if (!det.files.length) fail(`no managed file changed in ${E.M6_BASE}..${E.M6_BRANCH}`);
 const planRaw = `${E.M6_PLAN_NAME || cfg.repo}:${planPath}@${B}#${E.M6_ID}`;
-const note = E.M6_NOTE || `PM ruling ${E.M6_PM}: one single-seat ${rv.verdict} review (of ${head}) counts as implements.`;
+const cap = require(path.join(path.dirname(E.M6_GATE), "repair-recheck.js")).GENERATION_CAP;
+const note = E.M6_NOTE || (adjudicated
+  ? `PM ruling ${E.M6_PM}: generation ${E.M6_GEN} of cap ${cap} adjudicated (follows ${E.M6_FOLLOWS}); review verdict ${rv.verdict} kept as given.`
+  : `PM ruling ${E.M6_PM}: one single-seat ${rv.verdict} review (of ${head}) counts as implements.`);
+const impl = { reviewer: `${rv.runner}/${rv.model}`, verdict: adjudicated ? rv.verdict : "implements", mechanism_id: E.M6_ID, source_verdict: rv.verdict, source_head_sha: head, review_verbatim: rv };
+if (adjudicated) Object.assign(impl, { basis: "pm_adjudicated", generation: Number(E.M6_GEN), generation_cap: cap, pm_msg: E.M6_PM, follows_task: E.M6_FOLLOWS });
 const receipt = {
   plan: planRaw, plan_base_sha: A, trio_artifact: `trio-${E.M6_ID}.json`, pm_ruling: E.M6_PM, note,
-  impl_review: { reviewer: `${rv.runner}/${rv.model}`, verdict: "implements", mechanism_id: E.M6_ID, source_verdict: rv.verdict, source_head_sha: head, review_verbatim: rv },
+  impl_review: impl,
   files: det.files.map((f) => ({ path: f.path, mode: f.mode, before: f.before, after: f.after })),
 };
 const trio = { plan_sha256: crypto.createHash("sha256").update(textA).digest("hex"), note: `Plan base ${A}${A === B ? " (A == B, no later plan edit)" : ""}; no trio plan review. ${note}` };

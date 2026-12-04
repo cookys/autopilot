@@ -110,6 +110,46 @@ test('pass: Plan + lineage + per-file receipt', () => {
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
 });
 
+const ADJ_PM = '01M8Y7V847CK81GC5CR79ZXMW5';
+const ADJ_FOLLOWS = '01M90P27MG6F5FSGVVGADXYGSM';
+function adjudicatedReview(over = {}) {
+  return {
+    reviewer: 'astra', verdict: 'FIX', basis: 'pm_adjudicated', mechanism_id: 'M6',
+    generation: lib.GENERATION_CAP, generation_cap: lib.GENERATION_CAP, pm_msg: ADJ_PM, follows_task: ADJ_FOLLOWS,
+    ...over,
+  };
+}
+function adjudicatedGate(over) {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add'); const ref = planRef(c);
+  return gate(c, { tip, receipt: receiptFor(c, tip, ref, { impl_review: adjudicatedReview(over) }), extra: withMsg(c, `Plan: ${ref}\n`) });
+}
+
+test('pass: pm_adjudicated at the generation cap counts as implements and keeps the review verdict', () => {
+  const r = adjudicatedGate();
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('block: pm_adjudicated below the generation cap', () => {
+  const r = adjudicatedGate({ generation: lib.GENERATION_CAP - 1 });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+test('block: pm_adjudicated without a ruling ULID', () => {
+  const r = adjudicatedGate({ pm_msg: '' });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_no_ruling');
+});
+
+test('block: pm_adjudicated without a follows ULID', () => {
+  const r = adjudicatedGate({ follows_task: 'not-a-task' });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_no_follows');
+});
+
+test('block: a FIX verdict without basis pm_adjudicated is still not implements', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add'); const ref = planRef(c);
+  const r = gate(c, { tip, receipt: receiptFor(c, tip, ref, { impl_review: { reviewer: 'astra', verdict: 'FIX', mechanism_id: 'M6' } }), extra: withMsg(c, `Plan: ${ref}\n`) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'receipt_no_impl_review');
+});
+
 test('pass: B after A that only adds scope paths and has a single-family review; ledger commits in between are ignored', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
   put(c.planRepo, 'ledger.txt', 'l\n'); commit(c.planRepo, 'ledger');
@@ -392,6 +432,7 @@ const GATE_COPY = [
   'scripts/lib/review-family-gate.js',
   'scripts/lib/stage-write.js',
   'scripts/lib/new-mechanism-gate.js',
+  'scripts/lib/repair-recheck.js',
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',

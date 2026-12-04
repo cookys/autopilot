@@ -2087,3 +2087,26 @@ test('handoff-after-new-p0: a ready P0 is admitted alone; handoff waits until th
   assert.match(handReason, new RegExp(p0));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+test('pressure-stop-delivery: two SubagentStop before delivery queue exactly one stop per elapsed minute', () => {
+  const sb = sandbox();
+  const sid = 'sess-shrink2';
+  const running = [
+    { agent_id: 'child-1', state: 'running' },
+    { agent_id: 'early', state: 'running', priority: 'normal', started_ms: 1 },
+    { agent_id: 'late', state: 'running', priority: 'normal', started_ms: 5 },
+  ];
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'x', state: 'open' }], running));
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pressure-high.json'), JSON.stringify({ since: Date.now() - 60000, appliedMinutes: 0, stopped: [] }));
+  const env = { AUTOPILOT_SEAT_DISPATCH: 'on', AUTOPILOT_SEAT_DISPATCH_PRESSURE_DIR: highPressure(sb) };
+  run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, env);
+  run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, env);
+  const queued = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-stop-queue.json'), 'utf8'));
+  assert.deepEqual(queued.ids, ['late']);
+  const delivered = run(sb, { hook_event_name: 'PostToolUse', session_id: sid, tool_name: 'Read' }, env);
+  assert.match(delivered.stdout, /請停止 subagent late/);
+  assert.doesNotMatch(delivered.stdout, /subagent early/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

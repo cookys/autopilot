@@ -524,10 +524,10 @@ function onSubagentStop(payload) {
         startedMs: row && Number.isInteger(row.started_ms) ? row.started_ms : null,
       }));
       const lim = seatDispatch.loadLimit({ band, runningNonP0: nonP0, shrinkMinutes, running: runningRows });
-      const dueStops = band === 'high' ? Math.max(0, shrinkMinutes - appliedMinutes) : 0;
+      const queued = band === 'high' ? readPressureQueue(dir) : null;
+      const queuedIds = queued ? queued.ids.filter((id) => typeof id === 'string' && id) : [];
+      const dueStops = band === 'high' ? Math.max(0, shrinkMinutes - appliedMinutes - queuedIds.length) : 0;
       if (dueStops > 0 && lim.stopAgentId) {
-        const queued = readPressureQueue(dir);
-        const queuedIds = queued ? queued.ids.filter((id) => typeof id === 'string' && id) : [];
         const newly = [];
         const pool = runningRows.filter((row) => row && row.priority !== 'P0' && Number.isInteger(row.startedMs) && row.id);
         for (let i = 0; i < dueStops; i += 1) {

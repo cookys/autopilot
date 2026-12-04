@@ -109,6 +109,36 @@
       "note": "Directory of injected PSI files (cpu, memory) or Windows stand-ins (win-cpu-avg60, win-mem-avail-pct). Unset on Linux reads /proc/pressure. Tests pass a temp directory."
     },
     {
+      "name": "AUTOPILOT_SEAT_DISPATCH_PLATFORM",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-dispatch.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_SEAT_DISPATCH"
+      ],
+      "note": "Overrides the detected platform name so tests can exercise the Windows pressure path on Linux."
+    },
+    {
+      "name": "AUTOPILOT_SEAT_DISPATCH_WIN_PROBE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-dispatch.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_SEAT_DISPATCH"
+      ],
+      "note": "Command the Windows pressure probe runs; tests inject a stub. Unset means no probe and the band fails open to low."
+    },
+    {
       "name": "AUTOPILOT_LEASE_DUE_MIN",
       "kind": "env",
       "audience": "user",

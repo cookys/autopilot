@@ -48,6 +48,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
+const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 
 const GATE_TIMEOUT_MS = 5000;
 const RECENT_TIMEOUT_MS = 3000;
@@ -217,116 +218,37 @@ function scopeHasComplianceLine(text) {
   return false;
 }
 
-// Unquoted command boundaries. A `fleet task go` inside quotes is not a command.
-function splitShellSegments(command) {
-  const segments = [];
-  let cur = '';
-  let quote = null;
-  for (let i = 0; i < command.length; i += 1) {
-    const c = command[i];
-    if (quote) {
-      cur += c;
-      if (c === '\\' && quote === '"' && i + 1 < command.length) {
-        cur += command[i + 1];
-        i += 1;
-        continue;
-      }
-      if (c === quote) quote = null;
-      continue;
-    }
-    if (c === '\\' && i + 1 < command.length) {
-      cur += command[i + 1];
-      i += 1;
-      continue;
-    }
-    if (c === '"' || c === "'") { quote = c; cur += c; continue; }
-    if (c === '\n' || c === ';' || c === '(') { segments.push(cur); cur = ''; continue; }
-    if ((c === '&' && command[i + 1] === '&') || (c === '|' && command[i + 1] === '|')) {
-      segments.push(cur);
-      cur = '';
-      i += 1;
-      continue;
-    }
-    if (c === '|') { segments.push(cur); cur = ''; continue; }
-    cur += c;
-  }
-  if (quote) throw new Error('unclosed quote');
-  segments.push(cur);
-  return segments;
-}
-
-function shellWords(segment) {
-  const words = [];
-  let word = '';
-  let quote = null;
-  let started = false;
-  const flush = () => {
-    if (!started) return;
-    words.push(word);
-    word = '';
-    started = false;
-  };
-  for (let i = 0; i < segment.length; i += 1) {
-    const c = segment[i];
-    if (quote) {
-      if (c === '\\' && quote === '"' && i + 1 < segment.length) {
-        word += segment[i + 1];
-        i += 1;
-        continue;
-      }
-      if (c === quote) { quote = null; continue; }
-      word += c;
-      continue;
-    }
-    if (c === '\\' && i + 1 < segment.length) {
-      started = true;
-      word += segment[i + 1];
-      i += 1;
-      continue;
-    }
-    if (c === '"' || c === "'") { quote = c; started = true; continue; }
-    if (c === ' ' || c === '\t' || c === '\r') { flush(); continue; }
-    if (c === ')') { flush(); continue; }
-    started = true;
-    word += c;
-  }
-  if (quote) throw new Error('unclosed quote');
-  flush();
-  return words;
-}
-
 // Scope strings of real `fleet task go` commands. Missing --scope is ''.
+// Words come from the shared bash lexer (continuations, escapes, comments), same walk as waiting-typed-guard.
+function collectTaskGoScopes(command, scopes) {
+  const { segs, subs } = lex(stripHeredocs(command));
+  for (const s of segs) {
+    const words = normalize(s.words);
+    const cmd = words[0] && words[0].text;
+    if (cmd && (cmd === 'fleet' || cmd.endsWith('/fleet')) && words[1] && words[1].text === 'task' && words[2] && words[2].text === 'go') {
+      let scope = null;
+      for (let i = 3; i < words.length; i += 1) {
+        const w = words[i].text;
+        if (w === '--') break;
+        if (w === '--scope') {
+          if (i + 1 >= words.length) throw new Error('missing --scope value');
+          scope = words[i + 1].text;
+          i += 1;
+          continue;
+        }
+        if (w.startsWith('--scope=')) scope = w.slice('--scope='.length);
+      }
+      scopes.push(scope == null ? '' : scope);
+    }
+    const body = shellScriptBody(s.words);
+    if (body !== null) collectTaskGoScopes(body, scopes);
+  }
+  for (const inner of subs) collectTaskGoScopes(inner, scopes);
+}
+
 function taskGoScopes(command) {
   const scopes = [];
-  for (const segment of splitShellSegments(command)) {
-    const words = shellWords(segment);
-    let i = 0;
-    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i += 1;
-    while (i < words.length && (words[i] === 'env' || words[i] === 'command')) {
-      i += 1;
-      if (words[i] === '--') i += 1;
-      while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i += 1;
-    }
-    const cmd = words[i];
-    if (!cmd || !(cmd === 'fleet' || cmd.endsWith('/fleet'))) continue;
-    if (words[i + 1] !== 'task' || words[i + 2] !== 'go') continue;
-    i += 3;
-    let scope = null;
-    for (; i < words.length; i += 1) {
-      const w = words[i];
-      if (w === '--') break;
-      if (w === '--scope') {
-        if (i + 1 >= words.length) throw new Error('missing --scope value');
-        scope = words[i + 1];
-        i += 1;
-        continue;
-      }
-      if (w.startsWith('--scope=')) {
-        scope = w.slice('--scope='.length);
-      }
-    }
-    scopes.push(scope == null ? '' : scope);
-  }
+  collectTaskGoScopes(command, scopes);
   return scopes;
 }
 

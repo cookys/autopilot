@@ -9,6 +9,13 @@ test('lex splits simple commands and keeps quoted text as one word', () => {
   assert.deepEqual(words("fleet task show 'a b' && echo ok"), [['fleet', 'task', 'show', 'a b'], ['echo', 'ok']]);
 });
 
+test('lex joins backslash-newline, keeps escaped spaces, and drops a # comment', () => {
+  assert.deepEqual(words('fleet \\\ntask go ID'), [['fleet', 'task', 'go', 'ID']]);
+  assert.deepEqual(words('fleet task go ID --scope abc\\ 約束符合:\\ yes'), [['fleet', 'task', 'go', 'ID', '--scope', 'abc 約束符合: yes']]);
+  assert.deepEqual(words('fleet task go ID --scope nope # --scope "約束符合: yes"'), [['fleet', 'task', 'go', 'ID', '--scope', 'nope']]);
+  assert.deepEqual(words('echo a#b'), [['echo', 'a#b']]);
+});
+
 test('lex flags a substitution and lexes its inner text on its own', () => {
   const r = L.lex('echo $(fleet task cancel X)');
   assert.equal(r.segs[0].words[1].dyn, true);

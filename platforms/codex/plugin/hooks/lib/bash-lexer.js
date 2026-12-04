@@ -67,6 +67,9 @@ function lex(command) {
     } else if (c === '(' || c === ')' || c === '{' || c === '}') {
       if (cur === null) { i += 1; } else { cur.text += c; i += 1; }
     } else if (c === ' ' || c === '\t') { push(); i += 1;
+    } else if (c === '#' && cur === null) {
+      // A word that begins with # is a comment through the end of the line. `#` glued to a word (a#b, $#) is not.
+      while (i < n && command[i] !== '\n') i += 1;
     } else { cur = cur || { text: '', dyn: false }; cur.text += c; i += 1; }
   }
   endSeg('');

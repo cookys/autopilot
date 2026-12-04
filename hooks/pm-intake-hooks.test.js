@@ -599,6 +599,26 @@ test('fleet task go with a bare sha scope is blocked', () => {
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /--scope/);
 });
 
+test('backslash-newline continuation of fleet task go without the line is blocked', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet \\\ntask go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope'), HC_ENV(home));
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('escaped spaces in --scope keep the compliance line and are allowed', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope abc\\ 約束符合:\\ yes'), HC_ENV(home));
+  assert.strictEqual(r.stdout, '', r.stderr);
+});
+
+test('a trailing # comment cannot supply the compliance line', () => {
+  const home = tmp();
+  const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope # --scope "約束符合: yes"'), HC_ENV(home));
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
 test('echo mention of fleet task go is not a go', () => {
   const home = tmp();
   const quoted = run(HOOK_C, bash('echo "fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope"'), HC_ENV(home));

@@ -38,7 +38,7 @@ function run(ctx, { sub = true, env = {} } = {}) {
   if (sub) payload.agent_id = ctx.agentId;
   const r = spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify(payload), encoding: 'utf8', timeout: 5000,
-    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, ...env },
+    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny', ...env },
   });
   assert.equal(r.status, 0);
   return r.stdout.trim();
@@ -118,4 +118,17 @@ test('garbage stdin does not block', () => {
   const r = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8', timeout: 5000 });
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
+});
+
+test('default mode warns with context and never denies', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } });
+  const j = JSON.parse(out);
+  assert.equal(j.hookSpecificOutput.permissionDecision, undefined);
+  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
+});
+
+test('deny mode still denies (reverse of the warn default)', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny' } })), true);
 });

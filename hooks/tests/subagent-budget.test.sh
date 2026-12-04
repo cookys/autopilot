@@ -824,11 +824,11 @@ assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "different briefs do not t
 mk spinout "$(spin_agents 3 60000 so '{"writes":true}')"
 expect_allow spinout "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "three same-brief starts that wrote output are not a reopen block"
 assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "starts with output do not trip the reopen block"
-for gitcmd in 'git -C /repo commit -m done' 'git -c push.default=current push' "git -C '/tmp/a;b' commit -m done" 'FOO=1 git commit -m x' 'git -C /r \\\n commit -m x'; do
+for gitcmd in 'git -C /repo commit -m done' 'git -c push.default=current push' "git -C '/tmp/a;b' commit -m done" 'FOO=1 git commit -m x' 'if git commit -m x; then :; fi' '{ git push; }' '! git push' 'git -C /r \\\n commit -m x'; do
   mk spingit "$(spin_agents 3 60000 sg "{\"bash\":\"$gitcmd\"}")"
   expect_allow spingit "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "same-brief starts that ran '$gitcmd' are output, not a reopen block"
 done
-for rocmd in 'git log --grep commit' 'git diff -- commit' "printf '%s' git commit" 'git log # ; git commit' 'git --version commit'; do
+for rocmd in 'git log --grep commit' 'git diff -- commit' "printf '%s' git commit" 'git log # ; git commit' 'git --version commit' 'git -v commit' 'git --exec-path /tmp commit'; do
   mk spinro "$(spin_agents 3 60000 sr "{\"brief\":[\"Lane: spin\",\"Fleet-Task: $TICKET_SPIN\",\"Budget-Ack: owner said keep going\"],\"bash\":\"$rocmd\"}")"
   expect_deny spinro "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\nBudget-Ack: owner said keep going\ngo" "" "read-only '$rocmd' is not output, reopen still denied"
 done

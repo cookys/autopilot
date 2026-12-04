@@ -419,14 +419,14 @@ function bashRunsGitOutput(cmd) {
     tok += c; has = true;
   }
   endSeg();
-  const withArg = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
+  const withArg = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env']);
   for (const t of segs) {
     let gi = 0;
-    while (gi < t.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[gi])) gi++;
+    while (gi < t.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[gi]) || /^(if|then|else|elif|do|while|until|time|!|\{|\(|\(\()$/.test(t[gi]))) gi++;
     if (!(t[gi] === 'git' || /\/git$/.test(t[gi] || ''))) continue;
     let i = gi + 1;
     while (i < t.length && t[i].startsWith('-')) {
-      if (/^--(version|help|html-path|man-path|info-path)$/.test(t[i]) || t[i] === '-h') { i = t.length; break; }
+      if (/^--(version|help|html-path|man-path|info-path|exec-path)$/.test(t[i]) || t[i] === '-h' || t[i] === '-v') { i = t.length; break; }
       i += withArg.has(t[i]) ? 2 : 1;
     }
     if (t[i] === 'commit' || t[i] === 'push') return true;

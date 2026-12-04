@@ -42,6 +42,8 @@ test('hook (a): a green command is blocked in block mode and warned by default',
     tool_input: { command: cmd }, tool_response: { exit_code: 0 },
   };
   const pre = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: REPO, tool_input: { command: cmd } };
+  const pinned = run(pre, { XDG_RUNTIME_DIR: dir, AUTOPILOT_NO_OP_RERUN_MODE: 'block', AUTOPILOT_HOOK_LOG: log });
+  assert.equal(pinned.status, 0);
   const recorded = run(post, { XDG_RUNTIME_DIR: dir, AUTOPILOT_NO_OP_RERUN_MODE: 'block', AUTOPILOT_HOOK_LOG: log });
   assert.equal(recorded.status, 0);
   const blocked = run(pre, { XDG_RUNTIME_DIR: dir, AUTOPILOT_NO_OP_RERUN_MODE: 'block', AUTOPILOT_HOOK_LOG: log });
@@ -73,20 +75,21 @@ test('hook (a) reverse: a different command still runs', () => {
   assert.equal(other.stderr, '');
 });
 
-test('hook (b): a green range blocks the full suite in block mode', () => {
+test('hook (b): one green path does not cover the merge-base range, so the full suite still runs', () => {
   const dir = runtime();
   const log = path.join(dir, 'hook-log.jsonl');
   const env = { XDG_RUNTIME_DIR: dir, AUTOPILOT_NO_OP_RERUN_MODE: 'block', AUTOPILOT_HOOK_LOG: log };
+  const subsetCmd = 'npm test -- src/a.test.js';
+  run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: REPO, tool_input: { command: subsetCmd } }, env);
   run({
     hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: REPO,
-    tool_input: { command: 'npm test -- src/a.test.js' }, tool_response: { exit_code: 0 },
+    tool_input: { command: subsetCmd }, tool_response: { exit_code: 0 },
   }, env);
   const suite = run({
     hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: REPO, tool_input: { command: 'npm test' },
   }, env);
-  assert.equal(suite.status, 2);
-  const row = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop());
-  assert.equal(row.rule, 'b');
+  assert.equal(suite.status, 0);
+  assert.equal(suite.stderr, '');
   const subset = run({
     hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: REPO,
     tool_input: { command: 'npm test -- src/other.test.js' },
@@ -101,7 +104,7 @@ test('hook (c): the same fleet send warns and still exits 0', () => {
   const env = { XDG_RUNTIME_DIR: dir, AUTOPILOT_NO_OP_RERUN_MODE: 'block', AUTOPILOT_HOOK_LOG: log };
   const payload = {
     hook_event_name: 'PreToolUse', tool_name: 'mcp__fleet__send', cwd: REPO,
-    session_id: 'sess-1', task_id: '01M90P27MG6F5FSGVVGADXYGSM',
+    session_id: 'sess-1', turn_id: 'turn-1', task_id: '01M90P27MG6F5FSGVVGADXYGSM',
     tool_input: { message: '同一正文' },
   };
   const first = run(payload, env);

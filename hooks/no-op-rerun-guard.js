@@ -44,12 +44,95 @@ function messageBody(input) {
   return String(ti.message || ti.text || ti.body || ti.content || input.message || '');
 }
 
+function onlyToolResult(content) {
+  if (!Array.isArray(content) || content.length === 0) return false;
+  return content.every((part) => part && part.type === 'tool_result');
+}
+
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((part) => (part && part.type === 'text' && typeof part.text === 'string' ? part.text : '')).filter(Boolean).join('\n');
+}
+
+function readTranscript(input) {
+  const tp = input.transcript_path;
+  if (typeof tp !== 'string' || tp === '') return '';
+  try {
+    const st = fs.lstatSync(tp);
+    if (!st.isFile() || st.isSymbolicLink()) return '';
+    return fs.readFileSync(tp, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+function transcriptEntries(raw) {
+  const out = [];
+  for (const line of String(raw || '').split('\n')) {
+    if (!line.trim()) continue;
+    try { out.push(JSON.parse(line)); } catch { /* skip torn lines */ }
+  }
+  return out;
+}
+
+function entryRole(entry) {
+  return entry && (entry.type || (entry.message && entry.message.role));
+}
+
+function lastAssistantText(raw) {
+  const entries = transcriptEntries(raw);
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    const role = entryRole(entry);
+    const content = entry && entry.message && entry.message.content;
+    if (role === 'user') {
+      if (!onlyToolResult(content)) return '';
+      continue;
+    }
+    if (role !== 'assistant') continue;
+    const text = textOf(content);
+    if (text.trim()) return text;
+  }
+  return '';
+}
+
+function userTurnCount(raw) {
+  let n = 0;
+  for (const entry of transcriptEntries(raw)) {
+    if (entryRole(entry) !== 'user') continue;
+    const content = entry && entry.message && entry.message.content;
+    if (onlyToolResult(content)) continue;
+    n += 1;
+  }
+  return n;
+}
+
+function stopBody(input) {
+  if (typeof input.last_assistant_message === 'string' && input.last_assistant_message.trim()) {
+    return input.last_assistant_message;
+  }
+  const fromTranscript = lastAssistantText(readTranscript(input));
+  if (fromTranscript) return fromTranscript;
+  return messageBody(input);
+}
+
 function taskIdOf(input, body) {
   if (input.task_id) return String(input.task_id);
   const ti = input.tool_input || {};
   if (ti.task_id || ti.task) return String(ti.task_id || ti.task);
-  const m = body.match(/\b(01[0-9A-Z]{24})\b/);
-  return m ? m[1] : '';
+  const m = String(body || '').match(/\b(01[0-9A-Z]{24})\b/);
+  if (m) return m[1];
+  const fromTranscript = readTranscript(input).match(/\b(01[0-9A-Z]{24})\b/);
+  return fromTranscript ? fromTranscript[1] : '';
+}
+
+function turnOf(input) {
+  const sid = String(input.session_id || '');
+  if (input.turn_id) return `${sid}#${input.turn_id}`;
+  const turns = userTurnCount(readTranscript(input));
+  if (turns > 0) return `${sid}#${turns}`;
+  return '';
 }
 
 function logRow(input, decided) {
@@ -79,16 +162,20 @@ function main() {
   const tool = input.tool_name || '';
   const cwd = input.cwd || process.cwd();
   let worktree = cwd;
-  try { worktree = fs.realpathSync(cwd); } catch { /* keep cwd */ }
+  try {
+    const st = fs.lstatSync(cwd);
+    if (!st.isSymbolicLink()) worktree = fs.realpathSync(cwd);
+  } catch { /* keep cwd */ }
   const head = gitHead(worktree);
   const dir = stateDir(process.env);
   const command = String((input.tool_input && input.tool_input.command) || '');
+  const toolUseId = String(input.tool_use_id || input.toolUseId || `cwd:${worktree}\0${command}`);
 
   if (event === 'PostToolUse' && tool === 'Bash') {
     const code = exitCodeOf(input);
     if (code === null) process.exit(0);
     decideNoOpRerun({
-      phase: 'record', worktreeReal: worktree, head, command, exitCode: code, stateDir: dir, mode,
+      phase: 'record', worktreeReal: worktree, head, command, exitCode: code, stateDir: dir, mode, toolUseId,
     });
     process.exit(0);
   }
@@ -96,12 +183,12 @@ function main() {
   let decided = null;
   if (event === 'PreToolUse' && tool === 'Bash') {
     decided = decideNoOpRerun({
-      phase: 'check', worktreeReal: worktree, head, command, stateDir: dir, mode,
+      phase: 'check', worktreeReal: worktree, head, command, stateDir: dir, mode, toolUseId,
     });
   } else if (event === 'Stop' || tool === 'mcp__fleet__send' || tool === 'mcp__fleet__reply') {
-    const body = messageBody(input);
+    const body = event === 'Stop' ? stopBody(input) : messageBody(input);
     const taskId = taskIdOf(input, body);
-    const turnId = String(input.session_id || input.turn_id || '');
+    const turnId = turnOf(input);
     decided = decideNoOpRerun({
       phase: 'message', worktreeReal: worktree, head, body, taskId, turnId, stateDir: dir, mode,
     });

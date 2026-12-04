@@ -115,6 +115,10 @@ const serverSrc = [
   } finally {
     child.kill();
   }
+  // The advised fallback engine is not itself blocked by the escalation gate.
+  assert.strictEqual(escalationDecision('Role: test-runner\nRun the tests.', 'sonnet').needed, true, 'control: sonnet above the glm default needs Escalation');
+  assert.strictEqual(escalationDecision('Role: test-runner\nRun the tests.', 'sonnet', 'sonnet').needed, false, 'negative: advised fallback sonnet must pass the gate');
+  assert.strictEqual(escalationDecision('Role: test-runner\nRun the tests.', 'astra', 'sonnet').needed, true, 'negative: astra stays above the advised sonnet');
   console.log('route-fallback unit ok');
 })().catch((error) => {
   console.error(error);

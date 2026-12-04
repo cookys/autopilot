@@ -724,7 +724,7 @@ function applyCpRoute(prompt, model, advisories, mode) {
   } else if (result && result.line) {
     advisories.push(result.line);
   }
-  const gate = escalationDecision(prompt, model);
+  const gate = escalationDecision(prompt, model, result && result.line ? result.engine : null);
   if (gate.needed) {
     handleDeny(
       "dispatch-model-guard: dispatched engine is above the CP default — add a line 'Escalation: <signal>'"

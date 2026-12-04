@@ -70,7 +70,7 @@ function resolveFleetSeat(input) {
     }
   }
   const result = answered ? (seat || 'other') : '';
-  processResults.set(sessionId, result);
+  if (answered) processResults.set(sessionId, result); // a failed lookup is retried on the next call, never memoized
   return result;
 }
 

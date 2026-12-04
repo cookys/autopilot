@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0594 -->
+<!-- next-id: BL-0597 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2589,3 +2589,54 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: BL-0450 審查 c04db43ef（ad166a7dfd03772cb）
 - **Pointer**: none
 - **Context**: 出處：commit c04db43ef 的審查 ad166a7dfd03772cb。建議改成解析不到只讓退回 rung 失效，不讓整個 resolver 失敗。
+
+### M4 考場標記可被蓄意偽造
+- **Id**: BL-0594
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Reporter**: autopilot--claude
+- **Report**: 01M8ZD1S5B4XZGB5RETMFTND5M
+- **Reply**: none
+- **Problem**: exam-repo-v1 標記只驗雜湊；蓄意把私有倉做成單一提交並寫入標記，verify-exam 會放行。
+- **Impact**: 只有蓄意繞過才會發生，一般誤送私有倉仍被擋；殘留風險已裁為 note。
+- **Trigger**: 下次修改 qualification-cn-precheck.js 的 verify-exam，或 CN 引擎考試資料外洩時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: M4 第二輪審查 codex gpt-6.1-sol（單 01M8YJDK11Q7MBKZXEA8XFJ334）
+- **Pointer**: none
+- **Context**: 出處：M4 daeca7c9d。建議標記綁到倉庫首提交與來源名單。
+
+### check-single-home 整行掃描刻意多報
+- **Id**: BL-0595
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Reporter**: autopilot--claude
+- **Report**: 01M8ZD1S5B4XZGB5RETMFTND5M
+- **Reply**: none
+- **Problem**: check-single-home.sh 不解析註解，整行比對規則，註解內提到規則字樣也會被報。
+- **Impact**: 只會多報不會漏報；多報時需人工略過。
+- **Trigger**: 下次有人抱怨 check-single-home 誤報，或修改其規則掃描時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: PM 裁定 01M8ZBMR5KAGYJACNSAHMR033G（單 01M8WGE7M8MZRSXRH2PGM2A0DC）
+- **Pointer**: none
+- **Context**: 出處：73bd2df86。PM 裁定採整行掃描，多報可接受，漏報不可。
+
+### benchmark-hook-latency.test.js 在乾淨 develop 上紅
+- **Id**: BL-0596
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Reporter**: autopilot--claude
+- **Report**: 01M8ZD1S5B4XZGB5RETMFTND5M
+- **Reply**: none
+- **Problem**: hooks/tests/benchmark-hook-latency.test.js 在乾淨 develop 上失敗，原因未查。
+- **Impact**: 完整套件多一支紅，合併時要與既有紅清單比對；可能是主機負載造成。
+- **Trigger**: 下次跑完整套件或改動 hooks 效能基準時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: 本席 2026-12-04 在乾淨 develop 觀察（單 01M8YNB1YX14JNJ9N6VC7FMNH3）
+- **Pointer**: none
+- **Context**: 先在無負載主機重跑確認是否環境因素。

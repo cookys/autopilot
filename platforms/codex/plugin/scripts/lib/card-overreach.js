@@ -120,9 +120,9 @@ function precedentHit(ex, env = process.env) {
 
 // -> null | { code, message }
 function preOpenOverreach(args, ex, env = process.env) {
+  if (!overreachActive(ex, env)) return null;
   const anchor = redLineAnchorError(args['not-authorized'], env);
   if (anchor) return anchor;
-  if (!overreachActive(ex, env)) return null;
   if (ex.category === 'public-visibility') ex.category = 'public-release';
   const missing = [];
   if (!['0', '1', '2'].includes(String(ex.tier))) missing.push('--tier 0|1|2');

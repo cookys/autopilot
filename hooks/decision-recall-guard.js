@@ -8,7 +8,10 @@
  * The body is compared with answered cards / ledger / records by scripts/lib/decision-recall.js; a similar answered
  * question -> exit 2, stderr names the card, answer_id and the answer.
  * Pass: add a line `[not-answered-before: <why this differs>]` (non-empty reason) to the body.
- * Off: AUTOPILOT_DECISION_RECALL=off. Fail-open: any error exits 0 with no stdout.
+ * Every such message also needs two evidence lines before it goes out: `替代路徑已試:` with an rc
+ * (`rc=<n>` or `rc <n>`) or an inventory result, and `舊卡查詢:` with a non-empty result. A missing line blocks.
+ * Off: AUTOPILOT_DECISION_RECALL=off skips only the similarity check. The two evidence lines stay required.
+ * Fail-open: any error exits 0 with no stdout.
  * Bash bodies: `fleet send <address> <text...>` / `fleet reply <message_id> <text...>` (inline, or -f/--file; --stdin not visible).
  */
 'use strict';
@@ -20,6 +23,19 @@ require('./_shared/hook-log.js').armStats('decision-recall-guard', module);
 
 const HEADER = /^\s*\[操作員決定\]/;
 const MARK = /\[not-answered-before:\s*([^\]]*\S[^\]]*)\]/;
+const ALT_TRIED = /^替代路徑已試:[ \t]*(\S.*)$/;
+const OLD_CARD = /^舊卡查詢:[ \t]*(\S.*)$/;
+const ALT_EVIDENCE = /(?:\brc[ \t]*=[ \t]*\d+\b|\brc[ \t]+\d+\b|\binventory\b|盤點)/;
+
+function evidenceGaps(body) {
+  const lines = body.split(/\r?\n/);
+  const gaps = [];
+  const alt = lines.map((l) => ALT_TRIED.exec(l.trim())).find(Boolean);
+  if (!alt || !ALT_EVIDENCE.test(alt[1])) gaps.push('替代路徑已試:');
+  const old = lines.map((l) => OLD_CARD.exec(l.trim())).find(Boolean);
+  if (!old) gaps.push('舊卡查詢:');
+  return gaps;
+}
 
 // Words of every simple command, quotes honoured, separators ; & | newline (same shape as decision-gate-guard.js).
 function commands(command) {
@@ -83,6 +99,10 @@ function bodiesOf(input) {
 // -> { block: false } | { block: true, message }
 function judge(body, recall) {
   if (!HEADER.test(body)) return { block: false };
+  const gaps = evidenceGaps(body);
+  if (gaps.length) {
+    return { block: true, message: `BLOCKED: [操作員決定] 缺少${gaps.join('、')}（替代路徑已試: 要有 rc 或盤點結果；舊卡查詢: 要有結果）\n` };
+  }
   if (MARK.test(body)) return { block: false };
   const r = recall(body);
   if (!r.hits.length) return { block: false };
@@ -93,11 +113,12 @@ function judge(body, recall) {
 
 function main() {
   const dr = require('../scripts/lib/decision-recall.js');
-  if (!dr.enabled(process.env)) return;
+  const on = dr.enabled(process.env);
   let input;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
   for (const body of bodiesOf(input)) {
     const v = judge(body, (text) => {
+      if (!on) return { hits: [] };
       const r = dr.recall(text.replace(HEADER, ''), { env: process.env });
       for (const w of dr.warnings(r.notes)) process.stderr.write(`decision-recall-guard: ${w}\n`);
       return r;
@@ -110,4 +131,4 @@ if (require.main === module) {
   try { main(); } catch (e) { process.stderr.write(`decision-recall-guard: ${e.message}\n`); }
 }
 
-module.exports = { bodiesOf, bashBodies, judge, HEADER, MARK };
+module.exports = { bodiesOf, bashBodies, judge, evidenceGaps, HEADER, MARK, ALT_TRIED, OLD_CARD };

@@ -36,6 +36,10 @@ const askGuard = require('./ask-guard.js');
 // inside the warn window): reply-language, root-scope and card-format lints.
 const NON_GATE_RULES = new Set(['reply_language', 'unbound_card', 'bare_card_id']);
 const CARD_ID = /\bd-[0-9a-f]{8}\b/gi;
+// PM go-ledger entry ids are G plus digits (G25, G29), the id the ledger and the backlog cite.
+const GO_LEDGER_ID = /\bG\d+\b/;
+// A decision already taken: 已裁:<依據>/<執行席>/<回滾>, three non-empty parts. A real approval ask still needs a card.
+const RULED_DECISION = /已裁:([^/\s]+)\/([^/\s]+)\/([^/\s，,。；;、？?：:]+)/;
 // A textual scheduling reference, not a claim that this hook queried the fleet.
 // ISO calendar day, optionally a UTC/offset timestamp; invalid calendar days do not qualify.
 // Group 1 is the task id (only the task_id= form; the fleet task line has none), group 2 the due.
@@ -122,6 +126,19 @@ function explainsReminderRule(sentence, clause) {
 }
 function habitualPastRole(sentence) {
   return HABITUAL_ROLE_FRAME.test(sentence) && ROLE_SPLIT_WORK.test(sentence);
+}
+// Only one fixed form is exempt: "<plain statement, no ask>已裁:<a>/<b>/<c>，若有異議，請你確認。" with a go-ledger id.
+// Anything else in the sentence (another ask, extra clauses, a different tail) keeps it a hit.
+const RULED_FIXED_TAIL = /^[，,]\s*若有(?:異議|不同意見)[，,]?\s*請你(?:確認|告知)[。.]?\s*$/;
+// The words before 已裁 may only be a plain statement of the decision; anything else (English, other clauses) keeps it a hit.
+const RULED_PLAIN_PREFIX = /^[我已決定議裁，,：:\s]*$/;
+const PREFIX_ASK = /confirm|approval|please|request|proceed|拍板|請|確認|告知|批准|核准|授權|同意|准許|是否|可否|能否|嗎|[？?]|approve|authori[sz]e|sign[ -]?off|go[ -]ahead|whether|\bobject/i;
+function ruledDecision(sentence) {
+  const m = RULED_DECISION.exec(sentence);
+  if (!m) return false;
+  const prefix = sentence.slice(0, m.index);
+  const tail = sentence.slice(m.index + m[0].length);
+  return GO_LEDGER_ID.test(m[0] + prefix) && RULED_PLAIN_PREFIX.test(prefix) && !PREFIX_ASK.test(m[0]) && RULED_FIXED_TAIL.test(tail);
 }
 
 function offValue(v) {
@@ -336,7 +353,7 @@ function findHits(text) {
       }
       if (BARE_PAIBAN.test(clause) && !habitualPastRole(s)) classes.add('question');
     }
-    if (classes.size) hits.push({ sentence: s, classes: [...classes] });
+    if (classes.size && !ruledDecision(s)) hits.push({ sentence: s, classes: [...classes] });
   }
   return hits;
 }
@@ -799,6 +816,8 @@ module.exports = {
   loadCfg,
   OWNER_WAIT_PATTERNS,
   HIT_PATTERNS,
+  GO_LEDGER_ID,
+  RULED_DECISION,
   SIMPLIFIED_TO_TRADITIONAL,
   SIMPLIFIED_NEEDS_CONTEXT,
   OPEN_EXAMPLE,

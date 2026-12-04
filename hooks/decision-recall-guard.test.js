@@ -24,8 +24,10 @@ function run(input, extraEnv = {}) {
 }
 const mcp = (content, tool = 'mcp__fleet__send') => ({ tool_name: tool, tool_input: { to: 'x/y/z', content } });
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
-const SAME = '[操作員決定]\nquestion: PM 新地址換授權表\n';
-const OTHER = '[操作員決定]\nquestion: 是否要為 kimi 週額度續約\n';
+const EVIDENCE = '替代路徑已試: rc=1\n舊卡查詢: none\n';
+const SAME = `[操作員決定]\nquestion: PM 新地址換授權表\n${EVIDENCE}`;
+const OTHER = `[操作員決定]\nquestion: 是否要為 kimi 週額度續約\n${EVIDENCE}`;
+const DISK = '[操作員決定]\nlooking for another disk in progress\n';
 
 test('mcp send with header and similar answered question -> exit 2 naming card and answer_id', () => {
   const r = run(mcp(SAME));
@@ -57,6 +59,17 @@ test('[not-answered-before: reason] passes; empty reason does not', () => {
 });
 test('AUTOPILOT_DECISION_RECALL=off passes', () => {
   assert.equal(run(mcp(SAME), { AUTOPILOT_DECISION_RECALL: 'off' }).status, 0);
+});
+test('escalation without the two evidence lines is bounced; both lines pass; a body that does not start with the header is untouched', () => {
+  const missing = run(mcp(DISK));
+  assert.equal(missing.status, 2, missing.stderr);
+  assert.match(missing.stderr, /替代路徑已試:/);
+  assert.match(missing.stderr, /舊卡查詢:/);
+  assert.equal(run(mcp(`${DISK}替代路徑已試: \n舊卡查詢: none\n`)).status, 2);
+  assert.equal(run(mcp(`${DISK}替代路徑已試: still looking\n舊卡查詢: none\n`)).status, 2);
+  assert.equal(run(mcp(`${DISK}替代路徑已試: inventory empty\n`)).status, 2);
+  assert.equal(run(mcp(`${DISK}${EVIDENCE}`)).status, 0);
+  assert.equal(run(mcp('looking for another disk in progress\n')).status, 0);
 });
 test('fail-open: bad input, missing fleet, other tools', () => {
   assert.equal(run('not json').status, 0);

@@ -46,6 +46,21 @@ const SHOULD = [
   'Do you want option A or B?',
   'Is it ok to push?',
   'Let me know whether to proceed.',
+  // ruled-decision shape without a go-ledger id, or with an empty part, is still an ask
+  '已裁:依據/example-host/還原上一版。若有異議請你確認。',
+  '已裁:G29//還原上一版。若有異議請你確認。',
+  '已裁:/example-host/還原上一版。若有異議請你確認。',
+  // an approval request riding on a ruled-decision shape is still an ask
+  '已裁:G29/example-host/還原上一版，請你批准新增支出。',
+  'Please confirm additional spend, 已裁:G29/example-host/rollback，若有異議請你確認。',
+  '已裁:G29/please-confirm/rollback，若有異議，請你確認。',
+  '已裁:G29/example-host/request-approval，若有異議，請你確認。',
+  '已裁:G29/需要你拍板/還原，若有異議，請你確認。',
+  '已裁:G29/example-host/還原上一版並請你批准新增支出，若有異議請你確認。',
+  '已裁:G29/example-host/還原上一版，請你確認是否可以新增支出。',
+  '已裁:G29/example-host/還原上一版：請你批准新增支出，若有異議請你確認。',
+  '已裁:G29/example-host/還原上一版，若有異議請你確認，另請你確認新增支出。',
+  '已裁:G29/example-host/還原上一版，object storage 已備妥，請你確認新增支出。',
 ];
 
 const SHOULD_NOT = [
@@ -76,6 +91,9 @@ const SHOULD_NOT = [
   '已完成清理，沒有要你決定的事。',
   '這步不需要你批准，我直接做。',
   'Nothing here needs your approval.',
+  // Negative control: drop ruledDecision() and this sentence is found again (請你確認).
+  '我已決定，已裁:G29/example-host/還原上一版，若有異議請你確認。',
+  '我已決定，已裁:G29/example-host/還原上一版，若有不同意見請你確認。',
 ];
 
 // The independent acceptance's 30 sentences (decfix cv1 evidence/probe.js), verbatim.

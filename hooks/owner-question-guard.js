@@ -15,6 +15,9 @@
  * as a pair: each prior ask is resolved only by a sentence that restates that ask and carries a live card or a due task.
  * Repeated Stops are checked again. False positives may be named individually using
  * OWNER-GUARD-FALSE-POSITIVE [class,...] exact sentence :: reason (at most 8 per reply).
+ * A sentence that states a decision already taken passes without a card when it matches
+ * RULED_DECISION (`已裁:<依據>/<執行席>/<回滾>`, three non-empty parts) and names a go-ledger id
+ * (GO_LEDGER_ID, `G` plus digits). The same ask without that id, or with an empty part, still blocks.
  * Full syntax: references/owner-question-guard.md.
  *
  * Opt-out: AUTOPILOT_OWNER_QUESTION_GUARD=off (false/0/no) or `owner_question_guard: false`

@@ -106,6 +106,18 @@ test('MUTANT: dropping the already-cd check double-prefixes (control for the NEG
   } finally { fs.rmSync(f, { force: true }); }
 });
 
+test('PM: second identical cd-prefix note is omitted and updatedInput stays', () => {
+  const xdg = path.join(TMP, 'pm-xdg');
+  fs.mkdirSync(xdg, { recursive: true });
+  const env = { AUTOPILOT_BASH_WORKDIR: WORK, FLEET_ADDRESS: 'test/courier/pm--claude', XDG_RUNTIME_DIR: xdg };
+  const a = run('echo 1', { env, session: 'pm-bwp' });
+  assert.match(a.json.hookSpecificOutput.additionalContext, /不必再手打 cd/);
+  assert.ok(a.json.hookSpecificOutput.updatedInput.command.startsWith('cd '));
+  const b = run('echo 1', { env, session: 'pm-bwp' });
+  assert.equal(b.json.hookSpecificOutput.additionalContext, undefined);
+  assert.ok(b.json.hookSpecificOutput.updatedInput.command.startsWith('cd '));
+});
+
 test('advice: redundant `cd <workdir> &&` is advised, not rewritten, every call', () => {
   for (const cmd of [`cd "${WORK}" && ls`, `cd '${WORK}'; ls`, `cd "${WORK}";ls`]) {
     const r = run(cmd, { env: { AUTOPILOT_BASH_WORKDIR: WORK } });

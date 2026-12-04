@@ -70,6 +70,32 @@ function bashPayload(cmd, extra = {}) {
   return payload('Bash', { tool_input: { command: cmd }, ...extra });
 }
 
+test('PM advisory dedupe: second identical rewrite keeps updatedInput and drops the advisory text', () => {
+  const xdg = shmTmp('d0gate-xdg-');
+  const env = {
+    ...freshEnv(),
+    XDG_RUNTIME_DIR: xdg,
+    FLEET_ADDRESS: 'test/courier/pm--claude',
+    AUTOPILOT_FLEET_ADDRESS: '',
+    FLEET_BIN: '',
+    CLAUDE_CODE_SESSION_ID: '',
+    AUTOPILOT_ADVISORY_DEDUPE: '',
+  };
+  const body = bashPayload('ls', { session_id: 'pm-dedupe-sess' });
+  const a = runHook(body, env);
+  assert.equal(a.status, 0, a.stderr);
+  const aj = JSON.parse(a.stdout);
+  assert.equal(aj.hookSpecificOutput.updatedInput.command, 'command ls');
+  assert.match(aj.hookSpecificOutput.additionalContext, /已自動改寫指令/);
+  assert.match(a.stderr, /已自動改寫指令/);
+  const b = runHook(body, env);
+  assert.equal(b.status, 0, b.stderr);
+  const bj = JSON.parse(b.stdout);
+  assert.equal(bj.hookSpecificOutput.updatedInput.command, 'command ls');
+  assert.equal(bj.hookSpecificOutput.additionalContext, undefined);
+  assert.match(b.stderr, /已自動改寫指令/);
+});
+
 function writeLiveMain(base, sid, obj) {
   const dir = path.join(base, 'context');
   fs.mkdirSync(dir, { recursive: true });

@@ -107,6 +107,7 @@ const { resolveLiveDir, sanitizeSessionId, readLive, modelFamily } = require('..
 const { executableText, detectForegroundWait } = require('../scripts/lib/bash-wait-rules.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { record, callFields } = require('./_shared/hook-log');
+const { dedupe } = require('./_shared/hook-output.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
 // Bash-launch hazards (BL-0019): detach-without-wake, pkill -f self-match, bare ls, recursive rm guards, zsh syntax.
@@ -455,13 +456,20 @@ function classify(tool, input) {
       if (!lines.length && rewrittenInput) record({ hook: 'depth0-delegate-gate', rule: 'bash-rewrite', decision: 'allow', intercepted: true, ...callFields(payload) });
       const advisory = lines.join('\n');
       if (advisory) process.stderr.write(`${advisory}\n`);
-      process.stdout.write(`${JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          ...(rewrittenInput ? { updatedInput: rewrittenInput } : {}),
-          additionalContext: advisory,
-        },
-      })}\n`);
+      const kept = [];
+      for (const l of lines) {
+        const one = dedupe(payload, `depth0-delegate-gate:${ruleOfText(l)}`, l);
+        if (one) kept.push(one);
+      }
+      const shown = kept.join('\n');
+      const hookSpecificOutput = {
+        hookEventName: 'PreToolUse',
+        ...(rewrittenInput ? { updatedInput: rewrittenInput } : {}),
+      };
+      // Non-PM (and a first emit) keeps additionalContext, including '' when there was no line.
+      // A PM repeat drops the text and still ships updatedInput.
+      if (shown || !advisory) hookSpecificOutput.additionalContext = shown;
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput })}\n`);
     };
     // Presence, not truthiness: an empty/null agent_id still marks a subagent fire (review 🟠 agent-id-presence).
     if (Object.prototype.hasOwnProperty.call(payload, 'agent_id')) { // depth-1+: foreman-guard's territory

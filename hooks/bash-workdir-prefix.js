@@ -15,6 +15,7 @@ require('./_shared/hook-log.js').armStats('bash-workdir-prefix', module);
 
 const fs = require('fs');
 const path = require('path');
+const { dedupe } = require('./_shared/hook-output.js');
 const { configPath } = require('../scripts/lib/config-path.js');
 
 function shQuote(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }
@@ -84,7 +85,9 @@ function main() {
     },
   };
   if (firstCallInSession(input.session_id, env)) {
-    out.hookSpecificOutput.additionalContext = `Bash 已自動在 ${d.workReal} 執行，不必再手打 cd。`;
+    const note = `Bash 已自動在 ${d.workReal} 執行，不必再手打 cd。`;
+    const shown = dedupe(input, 'bash-workdir-prefix', note);
+    if (shown) out.hookSpecificOutput.additionalContext = shown;
   }
   process.stdout.write(JSON.stringify(out));
 }

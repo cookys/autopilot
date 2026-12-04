@@ -122,7 +122,7 @@ if [ -z "$ROSTER" ] || [ ! -f "$ROSTER" ]; then
 else
   mapfile -t LANES < <(awk '
     /^[[:space:]]*lane:[[:space:]]*/ { gsub(/["'\'']/, "", $2); print $2; next }
-    /^[[:space:]]*-[[:space:]]*[A-Za-z0-9_.-]+[[:space:]]*$/ { gsub(/^-[[:space:]]*/, ""); print }
+    /^[[:space:]]*-[[:space:]]*[A-Za-z0-9_.-]+[[:space:]]*$/ { sub(/^[[:space:]]*-[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print }
   ' "$ROSTER")
   if [ "${#LANES[@]}" -eq 0 ]; then
     note "line roster has no lanes"
@@ -217,7 +217,10 @@ if [ -f "$OUT" ]; then
 else
   printf '%s\n%s\n' "$HEADER" "$TSV_ROW" > "$OUT"
 fi
-printf '{"window_start":"%s","window_end":"%s"}\n' "$START_AT" "$END_AT" > "$WM"
+# The watermark moves only when every source was read; a failed source keeps its interval for the next run.
+if [ "$LINE_OK" = 1 ] && [ "$RESCUE_OK" = 1 ] && [ "$PARTIAL" = 0 ]; then
+  printf '{"window_start":"%s","window_end":"%s"}\n' "$START_AT" "$END_AT" > "$WM"
+fi
 
 # Tickets: false positives that were actually read (even when a failed lane
 # forces the aggregate cells to n/a), plus rescue when rescue_failed > 0.

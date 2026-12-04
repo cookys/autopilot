@@ -284,4 +284,18 @@ bash "$HERE/install-ls-observe-timer.sh" >"$T/inst2.out"
 grep -qx "LS_OBSERVE_OUT=$T/state2/autopilot/ls-observe.tsv" "$envf" || fail "default out: $(cat "$envf")"
 grep -q "ls-observe destination: $T/state2/autopilot/ls-observe.tsv" "$T/inst2.out" || fail "default destination not printed"
 
+# Review round 2: an indented roster entry names the lane without indent or hyphen, and a failed source holds the watermark.
+export XDG_STATE_HOME="$T/state3"
+export LS_OBSERVE_OUT="$T/out3/ls-observe.tsv"
+printf '%s\n' '  - lane-a' > "$T/roster3.yml"
+export LS_ROSTER="$T/roster3.yml"
+: > "$FLEET_LOG"
+bash "$HERE/ls-observe.sh" >/dev/null 2>&1
+grep -q 'show line.lane-a' "$FLEET_LOG" || fail "indented roster entry was not read as lane-a: $(cat "$FLEET_LOG")"
+[ -f "$T/out3/ls-observe.watermark" ] || fail "watermark missing after a complete run"
+rm -f "$T/out3/ls-observe.watermark"
+export LS_OBSERVE_TODAY="2026-12-05"
+FLEET_FAIL_LANE=lane-a bash "$HERE/ls-observe.sh" >/dev/null 2>&1
+[ ! -f "$T/out3/ls-observe.watermark" ] || fail "watermark advanced although a lane failed"
+
 echo "ls-observe.test.sh: ok"

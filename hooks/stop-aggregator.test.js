@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const REPO = path.resolve(__dirname, '..');
 const HOOKS = __dirname;
@@ -261,4 +261,215 @@ test('fail-open patrol rollup: a damaged state file appends every line', () => {
   assert.equal(rows[0].gate, 'native-msg-record');
   assert.equal(rows[1].gate, 'pm-intake-b');
   assert.equal(fs.readFileSync(state, 'utf8'), '{');
+});
+
+function mutantLib(name, from, to) {
+  assert.ok(LIB_SRC.includes(from), `mutation anchor present for ${name}`);
+  const dir = path.join(SB, `mutlib-${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const lib = LIB_SRC.replace(from, to)
+    .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
+    .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
+  const file = path.join(dir, 'stop-aggregator-lib.js');
+  fs.writeFileSync(file, lib);
+  return file;
+}
+
+const REAL_LIB = path.join(HOOKS, 'stop-aggregator-lib.js');
+
+function waitExists(file, ms) {
+  const deadline = Date.now() + ms;
+  return new Promise((resolve) => {
+    const tick = () => {
+      if (fs.existsSync(file)) { resolve(true); return; }
+      if (Date.now() >= deadline) { resolve(false); return; }
+      setTimeout(tick, 5);
+    };
+    tick();
+  });
+}
+
+// Two processes, one notify each, started together. A window holds a single new line only when the state update is locked.
+async function scenarioRollupRace(libFile) {
+  const tag = path.basename(path.dirname(libFile));
+  const patrol = path.join(SB, `race-${tag}.jsonl`);
+  const state = path.join(SB, `race-${tag}.json`);
+  const start = path.join(SB, `race-${tag}.start`);
+  const ready = [0, 1].map((i) => path.join(SB, `race-${tag}.${i}.ready`));
+  const done = [0, 1].map((i) => path.join(SB, `race-${tag}.${i}.done`));
+  for (const p of [patrol, state, start, ...ready, ...done]) fs.rmSync(p, { force: true });
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  const code = `
+    const fs = require('fs');
+    const { notifyPatrol } = require(${JSON.stringify(libFile)});
+    const ready = process.argv[1];
+    const start = process.argv[2];
+    const done = process.argv[3];
+    const base = JSON.parse(process.argv[4]);
+    fs.writeFileSync(ready, '1');
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(start)) {
+      if (Date.now() > deadline) process.exit(2);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+    notifyPatrol(base, 'native-msg-record', 'member_failed: race');
+    fs.writeFileSync(done, '1');
+  `;
+  const kids = [0, 1].map((i) => spawn(process.execPath, ['-e', code, ready[i], start, done[i], JSON.stringify(base)], { stdio: 'ignore' }));
+  const opened = (await Promise.all(ready.map((p) => waitExists(p, 5000)))).every(Boolean);
+  fs.writeFileSync(start, 'go\n');
+  const finished = (await Promise.all(done.map((p) => waitExists(p, 10000)))).every(Boolean);
+  for (const p of kids) { if (p.exitCode === null) { try { p.kill('SIGKILL'); } catch { /* gone */ } } }
+  if (!opened || !finished) return false;
+  const rows = readRows(patrol);
+  return rows.length === 1 && rows[0].gate === 'native-msg-record' && rows[0].kind === 'fail_open';
+}
+
+function scenarioExpiryEmpty(libFile) {
+  const { notifyPatrol } = require(libFile);
+  const tag = path.basename(path.dirname(libFile));
+  const patrol = path.join(SB, `empty-exp-${tag}.jsonl`);
+  const state = path.join(SB, `empty-exp-${tag}.json`);
+  fs.rmSync(patrol, { force: true });
+  fs.writeFileSync(state, JSON.stringify({ window_start_ms: Date.now() - 3600001, suppressed: {} }));
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  notifyPatrol(base, 'askpm-remind', 'member_failed: alone');
+  const rows = readRows(patrol);
+  const st = JSON.parse(fs.readFileSync(state, 'utf8'));
+  return rows.length === 1 && rows[0].gate === 'askpm-remind' && rows[0].reason === 'member_failed: alone'
+    && !rows.some((r) => r.gate === 'rollup') && Object.keys(st.suppressed).length === 0 && Date.now() - st.window_start_ms < 10000;
+}
+
+function scenarioCorruptCounts(libFile) {
+  const { notifyPatrol } = require(libFile);
+  const tag = path.basename(path.dirname(libFile));
+  const bad = [
+    { window_start_ms: Date.now(), suppressed: { 'native-msg-record': { n: 1.5, reasons: [] } } },
+    { window_start_ms: Date.now(), suppressed: { 'native-msg-record': { n: -1, reasons: [] } } },
+    { window_start_ms: Date.now(), suppressed: { 'native-msg-record': { n: '2', reasons: [] } } },
+    { window_start_ms: Date.now(), suppressed: { 'native-msg-record': null } },
+  ];
+  return bad.every((state, i) => {
+    const patrol = path.join(SB, `corrupt-${tag}-${i}.jsonl`);
+    const file = path.join(SB, `corrupt-${tag}-${i}.json`);
+    fs.rmSync(patrol, { force: true });
+    const raw = JSON.stringify(state);
+    fs.writeFileSync(file, raw);
+    const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: file, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+    notifyPatrol(base, 'pm-intake-b', 'member_failed: a');
+    notifyPatrol(base, 'pm-intake-b', 'member_failed: b');
+    const rows = readRows(patrol);
+    return rows.length === 2 && rows[0].gate === 'pm-intake-b' && rows[1].gate === 'pm-intake-b' && fs.readFileSync(file, 'utf8') === raw;
+  });
+}
+
+function scenarioUnwritable(libFile) {
+  const { notifyPatrol } = require(libFile);
+  const tag = path.basename(path.dirname(libFile));
+  const dir = path.join(SB, `uw-${tag}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const state = path.join(dir, 'state.json');
+  const patrol = path.join(SB, `uw-${tag}.jsonl`);
+  fs.rmSync(patrol, { force: true });
+  const raw = JSON.stringify({ window_start_ms: Date.now() - 3600001, suppressed: { 'native-msg-record': { n: 4, reasons: ['a'] } } });
+  fs.writeFileSync(state, raw);
+  fs.mkdirSync(`${state}.${process.pid}.tmp`);
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  notifyPatrol(base, 'pm-intake-b', 'member_failed: one');
+  notifyPatrol(base, 'pm-intake-b', 'member_failed: two');
+  const rows = readRows(patrol);
+  return rows.length === 2 && rows.every((r) => r.gate === 'pm-intake-b' && r.kind === 'fail_open')
+    && !rows.some((r) => r.gate === 'rollup') && fs.readFileSync(state, 'utf8') === raw;
+}
+
+function scenarioRollupCounts(libFile) {
+  const { notifyPatrol } = require(libFile);
+  const tag = path.basename(path.dirname(libFile));
+  const patrol = path.join(SB, `counts-${tag}.jsonl`);
+  const state = path.join(SB, `counts-${tag}.json`);
+  fs.rmSync(patrol, { force: true });
+  const suppressed = {};
+  let pending = 0;
+  for (let i = 0; i < 30; i++) {
+    const n = 30 - i;
+    suppressed[`gate-member-${String(i).padStart(2, '0')}-padname`] = { n, reasons: [] };
+    pending += n;
+  }
+  fs.writeFileSync(state, JSON.stringify({ window_start_ms: Date.now() - 3600001, suppressed }));
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  notifyPatrol(base, 'gate-member-99-padname', 'member_failed: last-reason-text');
+  const rows = readRows(patrol);
+  if (rows.length !== 1 || rows[0].gate !== 'rollup' || rows[0].reason.length > 500) return false;
+  const total = pending + 1;
+  const m = rows[0].reason.match(/^rollup 60m: (\d+) fail-open; members: (.*); last: member_failed: last-reason-text$/);
+  if (!m || Number(m[1]) !== total) return false;
+  const body = m[2];
+  const rest = body.match(/其餘 (\d+) 個成員共 (\d+) 次$/);
+  if (!rest) return false;
+  const head = body.slice(0, body.length - rest[0].length).replace(/, $/, '');
+  const shown = head ? head.split(', ') : [];
+  let shownSum = 0;
+  const counts = [];
+  for (const part of shown) {
+    const mm = part.match(/^(gate-member-\d\d-padname) x(\d+)$/);
+    if (!mm) return false;
+    const n = Number(mm[2]);
+    shownSum += n;
+    counts.push(n);
+  }
+  if (shownSum + Number(rest[2]) !== total) return false;
+  if (Number(rest[1]) + shown.length !== 31) return false;
+  if (counts[0] !== 30) return false;
+  for (let i = 1; i < counts.length; i++) if (counts[i] > counts[i - 1]) return false;
+  return true;
+}
+
+test('fail-open patrol rollup: two children in one window append only one line', async () => {
+  assert.equal(await scenarioRollupRace(REAL_LIB), true);
+});
+test('negative control: rollup without the state lock lets two children append two lines', async () => {
+  const lib = mutantLib('nolock', `function withRollupLock(stateFile, fn) {
+  const held = acquireRollupLock(stateFile);
+  if (!held) return false;
+  try { fn(); return true; } finally { releaseRollupLock(held); }
+}`, `function withRollupLock(stateFile, fn) {
+  sleepMs(50);
+  fn();
+  return true;
+}`);
+  assert.equal(await scenarioRollupRace(lib), false);
+});
+
+test('fail-open patrol rollup: an expired window with nothing suppressed appends a normal line and opens a new window', () => {
+  assert.equal(scenarioExpiryEmpty(REAL_LIB), true);
+});
+test('negative control: emitting a rollup when the expired window suppressed nothing is red', () => {
+  const lib = mutantLib('empty-rollup', 'if (!loaded.missing && pending > 0)', 'if (!loaded.missing)');
+  assert.equal(scenarioExpiryEmpty(lib), false);
+});
+
+test('fail-open patrol rollup: a non-integer, negative, or non-object count is damaged state and appends every line', () => {
+  assert.equal(scenarioCorruptCounts(REAL_LIB), true);
+});
+test('negative control: accepting a fractional suppressed count is red', () => {
+  const lib = mutantLib('frac-n', 'if (!Number.isInteger(slot.n) || slot.n < 0) return { corrupt: true };', 'if (!Number.isFinite(slot.n) || slot.n < 0) return { corrupt: true };');
+  assert.equal(scenarioCorruptCounts(lib), false);
+});
+
+test('fail-open patrol rollup: a state file that cannot be replaced appends each event and does not repeat a rollup', () => {
+  assert.equal(scenarioUnwritable(REAL_LIB), true);
+});
+test('negative control: delivering the rollup when the new window cannot be stored is red', () => {
+  const lib = mutantLib('rewrite-rollup', '/* unwritable-state: per-line, never repeat the rollup */ deliver(original); return;', '/* unwritable-state: per-line, never repeat the rollup */ deliver(rolled); return;');
+  assert.equal(scenarioUnwritable(lib), false);
+});
+
+test('fail-open patrol rollup: many members keep the full total, top counts, and a remainder clause inside 500 chars', () => {
+  assert.equal(scenarioRollupCounts(REAL_LIB), true);
+});
+test('negative control: dropping the remainder clause from a long rollup is red', () => {
+  const lib = mutantLib('cut-members', '其餘 ${rest.length} 個成員共 ${rest.reduce((s, [, n]) => s + n, 0)} 次', '');
+  assert.equal(scenarioRollupCounts(lib), false);
 });

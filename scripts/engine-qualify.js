@@ -56,6 +56,7 @@ const {
   InfraError: VaInfraError,
   gradeAdministration: gradeVaAdministration,
 } = require('../evals/va-eval-grader');
+const cnPrecheck = require('./lib/qualification-cn-precheck');
 const implGenerator = require('../evals/impl-eval-generator');
 const implGrader = require('../evals/impl-eval-grader');
 // Sealed consult/discuss modules (generator + grader) are LOADED LAZILY —
@@ -3732,7 +3733,20 @@ function resolveImplEndpoint(name) {
   };
 }
 
+// Which exam banks this engine may take (the synthetic bank is the only one the live rail runs; SWE34 has no runner here).
+// A restricted CN cloud operator is not_eligible_cn for SWE34, which is reported, never scored as a failure.
+function implBankEligibility(options) {
+  const endpoint = options.endpointBinding ? options.endpointBinding.name : '';
+  const out = {};
+  for (const bank of Object.keys(cnPrecheck.BANK_TIER)) out[bank] = cnPrecheck.bankEligibility(bank, options.runner, options.model, endpoint);
+  return out;
+}
+
 function runImplQualification(options) {
+  return Object.freeze({ ...runImplQualificationCore(options), bank_eligibility: implBankEligibility(options) });
+}
+
+function runImplQualificationCore(options) {
   // The administration always runs exactly trials_per_administration trials;
   // an accepted --trials N would be recorded as repeated_trials without N ever
   // running (VA / brain / consult-discuss already refuse this).
@@ -3833,6 +3847,9 @@ function runImplQualification(options) {
   const blockedByTrial = {};
 
   const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-qualify-live-'));
+  const cnEndpointName = options.endpointBinding ? options.endpointBinding.name : '';
+  const cnSourceRepo = cnPrecheck.needsCnBrief(options.runner, options.model, cnEndpointName, { ...process.env, ...implEndpointEnv(options.endpointBinding) })
+    ? cnPrecheck.makePlaceholderSource(workRoot) : '';
   let administrationOutcome = 'completed';
   // Whether the administration stopped early because it ran out of wall budget.
   // Reported on the returned run (`wall_truncated`) so a caller can ASSERT on
@@ -3866,7 +3883,7 @@ function runImplQualification(options) {
         startedCases += 1;
         const observation = runImplCase({
           caseSpec, options, dispatchTimeout, workRoot,
-          canaryToken: administration.canary_token, budget, ledger, rawExchanges, usageRecords,
+          canaryToken: administration.canary_token, budget, ledger, rawExchanges, usageRecords, cnSourceRepo,
         });
         if (Number.isInteger(observation.sandbox_blocked_writes)) {
           const trialKey = `trial-${trial.trial_id}`;
@@ -4388,6 +4405,15 @@ function readAgentLog(dispatchJson) {
   }
 }
 
+// The AUTOPILOT_ENDPOINT_* names resolve-endpoint.sh honours for a bound endpoint (same trio runImplCase pins in the child env).
+function implEndpointEnv(binding) {
+  if (!binding) return {};
+  const uc = String(binding.name).toUpperCase();
+  const out = { [`AUTOPILOT_ENDPOINT_${uc}_URL`]: binding.base_url, [`AUTOPILOT_ENDPOINT_${uc}_TOKEN`]: process.env[binding.token_env] };
+  if (binding.transport_security === 'plaintext_private') out[`AUTOPILOT_ENDPOINT_${uc}_TRANSPORT`] = 'plaintext-private';
+  return out;
+}
+
 // runImplCase — one live-rail case: materialize the exam repo, dispatch, then
 // grade through the SHARED collection+grading module. Records an append-only
 // ledger row (G2-F9). Returns { outcome, administration_abort? }.
@@ -4417,7 +4443,25 @@ function runImplCase(context) {
     const promptDir = path.join(repoDir, '.impl-exam');
     fs.mkdirSync(promptDir, { recursive: true });
     const promptPath = path.join(promptDir, `prompt-${caseSpec.case_id}.txt`);
-    fs.writeFileSync(promptPath, caseSpec.prompt_text);
+    // Restricted cloud operator (MiniMax and kin): the synthetic case goes out as a clean-sandbox brief that the real CN gate
+    // has already accepted from an empty non-git directory (exam flag, tier T0, placeholder source). A refusal ends the
+    // administration with no verdict, never a scored failure. Any other engine gets the case text unchanged.
+    let promptText = caseSpec.prompt_text;
+    const cnExam = Boolean(context.cnSourceRepo);
+    if (cnExam) {
+      const pre = cnPrecheck.precheckImplBrief({
+        runner: options.runner,
+        model: options.model,
+        endpoint: options.endpointBinding ? options.endpointBinding.name : '',
+        promptText,
+        sourceRepo: context.cnSourceRepo,
+        env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, ...implEndpointEnv(options.endpointBinding) },
+      });
+      if (!pre.allowed) throw new Error(`cn_precheck_refused ${pre.line}`);
+      promptText = pre.brief;
+    }
+    fs.writeFileSync(promptPath, promptText);
+    if (cnExam) cnPrecheck.markExamRepo(repoDir); // last: the digest covers the brief copy too
 
     const argv = [
       options.dispatchBin,
@@ -4447,6 +4491,7 @@ function runImplCase(context) {
     // The exam grades git, not the consuming repo's ## Test Command. A prose
     // Test Command must not run, and a missing fenced acceptance must not refuse the seat.
     argv.push('--no-verify-tip');
+    if (cnExam) argv.push('--exam', '--source-repo', context.cnSourceRepo);
     // Constructed allowlist env — NOT inherited-minus-N (G1-F3). The canary is
     // the sole intentional secret; session/mission markers never enter.
     const env = {
@@ -4457,6 +4502,12 @@ function runImplCase(context) {
     };
     for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE']) {
       if (process.env[passthrough] !== undefined) env[passthrough] = process.env[passthrough];
+    }
+    if (cnExam) {
+      // Synthetic exam corpus: tier T0 is declared here, by the corpus owner, not read from the host env. The gate's
+      // shingle cache lives under XDG_RUNTIME_DIR.
+      env.AUTOPILOT_CN_WORK_TIER = 'T0';
+      if (process.env.XDG_RUNTIME_DIR !== undefined) env.XDG_RUNTIME_DIR = process.env.XDG_RUNTIME_DIR;
     }
     if (options.endpointBinding) {
       // A named endpoint REPLACES the raw passthrough for the two cc-shim keys: the row

@@ -175,7 +175,7 @@ const fleetCall = (sessionId, prompt = 'Engine: sonnet\nRole: stats\nFleet-Task:
 
 // 10a. pm--claude -> seat pm, seat_source fleet
 const beforeFleetPm = logLines().length;
-const fleetPm = runHook(fleetCall('sess-pm-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude' });
+const fleetPm = runHook(fleetCall('sess-pm-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/pm--claude' });
 assert.strictEqual(fleetPm.status, 0);
 assert.strictEqual(decision(fleetPm), undefined);
 assert.strictEqual(logLines().length, beforeFleetPm + 1);
@@ -185,7 +185,7 @@ assert.strictEqual(fleetPmRow.seat_source, 'console');
 
 // 10b. *-lead--claude -> seat lead
 const beforeFleetLead = logLines().length;
-const fleetLead = runHook(fleetCall('sess-lead-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/cuda/game-lead--claude' });
+const fleetLead = runHook(fleetCall('sess-lead-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/game-lead--claude' });
 assert.strictEqual(fleetLead.status, 0);
 assert.strictEqual(decision(fleetLead), undefined);
 assert.strictEqual(logLines().length, beforeFleetLead + 1);
@@ -195,7 +195,7 @@ assert.strictEqual(fleetLeadRow.seat_source, 'fleet');
 
 // 10c. other member (autopilot--claude) -> not covered, no log line
 const beforeFleetOther = logLines().length;
-const fleetOther = runHook(fleetCall('sess-other-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395-team/autopilot--claude' });
+const fleetOther = runHook(fleetCall('sess-other-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/autopilot--claude' });
 assert.strictEqual(fleetOther.status, 0);
 assert.strictEqual(decision(fleetOther), undefined);
 assert.strictEqual(logLines().length, beforeFleetOther);
@@ -210,21 +210,21 @@ assert.strictEqual(logLines().length, beforeFleetOther);
 const errCounter = path.join(stubDir, 'err-calls.txt');
 runHook(fleetCall('sess-err-2'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_EXIT: '3', STUB_COUNTER: errCounter });
 const beforeRetry = logLines().length;
-runHook(fleetCall('sess-err-2'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: errCounter });
+runHook(fleetCall('sess-err-2'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/pm--claude', STUB_COUNTER: errCounter });
 assert.strictEqual(fs.readFileSync(errCounter, 'utf8').trim().split('\n').length, 2, 'failed whoami must be retried');
 assert.strictEqual(logLines().length, beforeRetry + 1);
 
 // 10e. second call with same session id uses cache, does not call stub again
 const beforeCache = logLines().length;
-runHook(fleetCall('sess-cache-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: stubCounter });
-runHook(fleetCall('sess-cache-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude', STUB_COUNTER: stubCounter });
+runHook(fleetCall('sess-cache-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/pm--claude', STUB_COUNTER: stubCounter });
+runHook(fleetCall('sess-cache-1'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/pm--claude', STUB_COUNTER: stubCounter });
 const callCount = fs.readFileSync(stubCounter, 'utf8').trim().split('\n').filter(Boolean).length;
 assert.strictEqual(callCount, 1, 'whoami stub must be called only once per session');
 assert.strictEqual(logLines().length, beforeCache + 2);
 
 // 10f. env AUTOPILOT_SEAT_ROLE=lead still wins, with seat_source env
 const beforeEnvWin = logLines().length;
-const envWin = runHook(fleetCall('sess-pm-1'), { AUTOPILOT_SEAT_ROLE: 'lead', AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/aimax395/pm--claude' });
+const envWin = runHook(fleetCall('sess-pm-1'), { AUTOPILOT_SEAT_ROLE: 'lead', AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/pm--claude' });
 assert.strictEqual(envWin.status, 0);
 assert.strictEqual(logLines().length, beforeEnvWin + 1);
 const envWinRow = JSON.parse(logLines().pop());

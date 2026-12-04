@@ -90,7 +90,7 @@ fi
 #    keys / tokens on auth failures) into the capability store's evidence — only a non-secret
 #    classification. The raw diagnostic goes to the operator's stderr, never the store.
 reset
-SECRET="sk-SECRETdeadbeef0123456789TOKEN"
+SECRET="<redacted-secret>"
 cat > "$DUMMY_BIN_DIR/codex" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = "exec" ]; then

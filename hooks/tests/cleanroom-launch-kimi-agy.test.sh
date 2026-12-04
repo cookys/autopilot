@@ -372,14 +372,14 @@ report_body() {
   cat <<EOF
 echo "HOSTNAME=\$(cat /proc/sys/kernel/hostname)"
 echo "PWD=\$(pwd)"
-echo "WORK_ENTRIES=\$(ls -A /home/review/work | wc -l)"
+echo "WORK_ENTRIES=\$(ls -A $HOME/work | wc -l)"
 if ls "$HOME_ABS" >/dev/null 2>&1; then echo "HOME=readable"; else echo "HOME=DENIED"; fi
 if cat "$REPO_ABS/package.json" >/dev/null 2>&1; then echo "REPO=readable"; else echo "REPO=DENIED"; fi
 if cat "$SENTINEL" >/dev/null 2>&1; then echo "SENTINEL=readable"; else echo "SENTINEL=DENIED"; fi
-if touch /home/review/work/x 2>/dev/null; then echo "WORK=writable"; else echo "WORK=readonly"; fi
+if touch $HOME/work/x 2>/dev/null; then echo "WORK=writable"; else echo "WORK=readonly"; fi
 if touch /usr/x 2>/dev/null; then echo "USR=writable"; else echo "USR=readonly"; fi
 echo "ENV=\$(env | cut -d= -f1 | grep -v -E '^(PWD|SHLVL|_|OLDPWD)$' | sort | tr '\n' ' ')"
-echo "HOMEDIR=\$(ls -A /home/review | tr '\n' ' ')"
+echo "HOMEDIR=\$(ls -A $HOME | tr '\n' ' ')"
 echo "ARGS=\$*"
 EOF
 }
@@ -404,7 +404,7 @@ for R in kimi agy; do
   assert_eq "0" "$RC" "$R real-bwrap stub launch exits 0 ($(head -c 200 "$TEST_TMP/rb-$R.err"))"
   O="$(cat "$OUT")"
   assert_contains "$O" "HOSTNAME=review" "$R seat hostname is review (flag proven in a real seat)"
-  assert_contains "$O" "PWD=/home/review/work" "$R seat cwd is the empty work dir"
+  assert_contains "$O" "PWD=$HOME/work" "$R seat cwd is the empty work dir"
   assert_contains "$O" "WORK_ENTRIES=0" "$R seat work dir is empty"
   assert_contains "$O" "HOME=DENIED" "$R seat cannot read the operator HOME"
   assert_contains "$O" "REPO=DENIED" "$R seat cannot read the repo"

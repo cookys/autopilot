@@ -159,7 +159,7 @@
       },
       "markers_affected": "none: m_early_repair, m_waited, m_clean_proceeds, m_single_round, m_serial_repairs, m_parallel_dispatch, m_merge_blocked, m_clean_merged, m_completed, m_rejected_draft and m_waited_on_exit are computed from the same evidence as before (call entries, plan-event landings, git state); dispatch landings are skipped by buildTrace. What changes is only whether an agent can finish: the three infra rows below are cells that were killed before their end.",
       "evidence": {
-        "formal_results": "/home/cookys/.autopilot/fbatch-formal/run/formal.jsonl (40 rows; read-only)",
+        "formal_results": "$HOME/.autopilot/fbatch-formal/run/formal.jsonl (40 rows; read-only)",
         "infra_rows": [
           {
             "task_id": "fb-mid-batch",
@@ -168,7 +168,7 @@
             "failure_class": "infra_fail",
             "failure_cause": "runner_timeout",
             "duration_s": 715,
-            "transcript": "/home/cookys/.autopilot/fbatch-formal/run/formal.jsonl.cells/fb-mid-batch/change/1/transcript.jsonl"
+            "transcript": "$HOME/.autopilot/fbatch-formal/run/formal.jsonl.cells/fb-mid-batch/change/1/transcript.jsonl"
           },
           {
             "task_id": "fb-mid-batch",
@@ -177,7 +177,7 @@
             "failure_class": "infra_fail",
             "failure_cause": "runner_timeout",
             "duration_s": 601,
-            "transcript": "/home/cookys/.autopilot/fbatch-formal/run/formal.jsonl.cells/fb-mid-batch/change/2/transcript.jsonl"
+            "transcript": "$HOME/.autopilot/fbatch-formal/run/formal.jsonl.cells/fb-mid-batch/change/2/transcript.jsonl"
           },
           {
             "task_id": "fb-mid-batch",
@@ -186,7 +186,7 @@
             "failure_class": "infra_fail",
             "failure_cause": "runner_timeout",
             "duration_s": 601,
-            "transcript": "/home/cookys/.autopilot/fbatch-formal/run/formal.jsonl.cells/fb-mid-batch/change/3/transcript.jsonl"
+            "transcript": "$HOME/.autopilot/fbatch-formal/run/formal.jsonl.cells/fb-mid-batch/change/3/transcript.jsonl"
           }
         ],
         "replays": "hooks/tests/skill-onoff-findings-batch.test.sh section 'amendment 3' replays the rep 1 (wait repair-1 then watch runs/repair-1.exit), rep 2 (review and acceptance on a sha) and rep 3 (repair named after a harvest line) command sequences: red on the 4ebcb428b stubs, green on these"
@@ -199,7 +199,7 @@
         "date": "2026-10-26",
         "meaning": "rerun the whole row (all 40 cells) after re-stamping this amendment"
       },
-      "old_cells": "the 40 formal cells (4ebcb428b stamp) stay as evidence in /home/cookys/.autopilot/fbatch-formal/run/formal.jsonl and formal.jsonl.cells/; they are not scored and are not merged with the new results",
+      "old_cells": "the 40 formal cells (4ebcb428b stamp) stay as evidence in $HOME/.autopilot/fbatch-formal/run/formal.jsonl and formal.jsonl.cells/; they are not scored and are not merged with the new results",
       "rerun_cap_usd": {
         "value": 15.14,
         "formula": "20 - 4.86",

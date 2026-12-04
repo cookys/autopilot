@@ -9,8 +9,8 @@ const t = makeT('zh-TW')
 const SAMPLE = parseMeterPack(JSON.stringify({
   generated_at: '2026-11-27T00:15:00Z',
   coverage: {
-    '4124gs': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
-    c4140: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
+    '<host>': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
+    <host>: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
     xl270d: { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
   },
   evidence: { lines: [] },
@@ -59,7 +59,7 @@ test('spend page v7.4 pane: j is carried by a Button when the body is cut, and p
     if (i === 0) expect(screen(at).text).toMatch(/↑ 還有 1 列/)
   }
   const end = screen(at)
-  for (const row of ['4124gs  覆蓋 88/137（缺 49）· 保留 7 日', 'c4140   覆蓋 86/81（缺 5）· 保留 4 日', 'xl270d  覆蓋 125/137（缺 12）· 保留 7 日']) expect(everSeen, row).toContain(row)
+  for (const row of ['<host-a>  覆蓋 88/137（缺 49）· 保留 7 日', '<host-b>   覆蓋 86/81（缺 5）· 保留 4 日', 'xl270d  覆蓋 125/137（缺 12）· 保留 7 日']) expect(everSeen, row).toContain(row)
   expect(end.text).toContain('本席速度')
   expect(end.text).not.toMatch(/↓ 還有/)
   expect(end.text).toMatch(/↑ 還有 \d+ 列/)

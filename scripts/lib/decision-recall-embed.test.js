@@ -17,7 +17,7 @@ function vec(text) {
   v[10 + h] = 1; return v;
 }
 const CARDS = [
-  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0001', free_text: '換成 cookys/aimax395/pm--claude' } },
+  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0001', free_text: '換成 cookys/<host>/pm--claude' } },
   { state: 'answered', card: { card_id: 'd-aaaa0001', question: '備份排程要改成每週嗎', options: null }, answer: { answer_id: 'a-0002', free_text: '維持每日' } },
 ];
 const FOUR = ['PM 新地址換授權表', '搬遷後權限表要換成哪個 PM 地址', '授權表的 PM 位址怎麼改', 'PM 換了新地址，權限表要更新嗎'];

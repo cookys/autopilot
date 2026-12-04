@@ -45,7 +45,7 @@ const git = (repo, args) => execFileSync('git', ['-C', repo, ...args], {
 const repo = path.join(testTmp, 'repo');
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 git(repo, ['init', '-q']);
-git(repo, ['config', 'user.email', 'current-state@example.invalid']);
+git(repo, ['config', 'user.email', '<email>']);
 git(repo, ['config', 'user.name', 'Current State']);
 fs.writeFileSync(path.join(repo, 'src', 'seed.txt'), 'seed\n');
 git(repo, ['add', 'src/seed.txt']);

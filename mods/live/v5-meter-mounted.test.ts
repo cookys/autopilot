@@ -7,8 +7,8 @@ const text = n => typeof n === 'string' ? n : Array.isArray(n) ? n.map(text).joi
 const PACK = JSON.stringify({
   generated_at: '2026-11-27T00:15:00Z',
   coverage: {
-    '4124gs': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
-    c4140: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
+    '<host>': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
+    <host>: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
     xl270d: { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
   },
   evidence: { lines: [] },
@@ -66,16 +66,16 @@ async function host($, on, pack: string | null, override = true) {
 // every Text of a row Box of the band/pane, with its colour: [text, color]
 const pieces = tree => walk(tree).filter(n => n.type === 'Text').map(n => [text(n), n.props?.color])
 
-test('v5 spend page: the wide band draws the three metering rows whole (no …) and only 4124gs in the action colour', async ($, on) => {
+test('v5 spend page: the wide band draws the three metering rows whole (no …) and only <host> in the action colour', async ($, on) => {
   const h = await host($, on, PACK)
   const tree = await h.key('5')
   const all = text(tree)
   expect(all).toContain('5 花費')
-  for (const row of ['4124gs 88/137 缺 49 · 留 7 日', 'c4140  86/81 缺 5 · 留 4 日', 'xl270d 125/137 缺 12 · 留 7 日']) expect(all, row).toContain(row)
+  for (const row of ['<host-a> 88/137 缺 49 · 留 7 日', '<host-b>  86/81 缺 5 · 留 4 日', 'xl270d 125/137 缺 12 · 留 7 日']) expect(all, row).toContain(row)
   expect(all).not.toContain('…')
   const colour = (needle: string) => pieces(tree).find(([t]) => t.includes(needle))?.[1]
-  expect(colour('4124gs 88/137')).toBe('remember')
-  expect(colour('c4140  86/81')).toBeUndefined()
+  expect(colour('<host> 88/137')).toBe('remember')
+  expect(colour('<host>  86/81')).toBeUndefined()
   expect(colour('xl270d 125/137')).toBeUndefined()
 })
 
@@ -85,14 +85,14 @@ test('v5 spend page: the docked pane draws the metering block in place of the fl
   const tree = await h.pane()
   const all = text(tree)
   expect(all).toContain('計量覆蓋')
-  expect(all).toContain('4124gs  覆蓋 88/137（缺 49）· 保留 7 日')
-  expect(all).toContain('c4140   覆蓋 86/81（缺 5）· 保留 4 日')
+  expect(all).toContain('<host>  覆蓋 88/137（缺 49）· 保留 7 日')
+  expect(all).toContain('<host>   覆蓋 86/81（缺 5）· 保留 4 日')
   expect(all).toContain('xl270d  覆蓋 125/137（缺 12）· 保留 7 日')
   expect(all).toContain('證據：尚無生產者（約 11-30）')
   expect(all).not.toContain('艦隊 ·')
   const colour = (needle: string) => pieces(tree).find(([t]) => t.includes(needle))?.[1]
-  expect(colour('4124gs  覆蓋')).toBe('remember')
-  expect(colour('c4140   覆蓋')).toBe('inactive')
+  expect(colour('<host>  覆蓋')).toBe('remember')
+  expect(colour('<host>   覆蓋')).toBe('inactive')
 })
 
 test('v5 spend page: a missing pack draws the broken row in the pane and the band, never a count', async ($, on) => {

@@ -87,7 +87,7 @@
    shape in the codex mirror, where `platforms/codex/plugin/scripts/lib/cleanroom-launch.sh` exists
    at base); env `AUTOPILOT_CLEANROOM_LAUNCHER` overrides, the seam `dispatch-review.sh:333` honours;
    `timeoutMs` defaults to 60000, `bwrap` to env `AUTOPILOT_CLEANROOM_BWRAP`. The operator `HOME` is passed only as a deny path: the launcher sets
-   the seat HOME to `/home/review` itself (`cleanroom-launch.sh:253-256`) and the deny check runs
+   the seat HOME to `$HOME` itself (`cleanroom-launch.sh:253-256`) and the deny check runs
    inside the namespace where the operator HOME is not mounted, which is why
    `--preflight --deny-path <repo> --deny-path <HOME>` already exits 0 on this host
    (`cleanroom-launch.test.sh:178-181`); the `host-probe` row is therefore satisfiable as written.

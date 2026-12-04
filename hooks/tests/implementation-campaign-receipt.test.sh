@@ -92,7 +92,7 @@ const sameDatabaseSecretChange = createVerificationRequest({
   verifyCmd: 'node test.js',
   env: {
     ...env,
-    DATABASE_URL: 'postgres://fixture-user:credential-a@example.invalid/db',
+    DATABASE_URL: 'postgres://fixture-user:<email>/db',
   },
   envAllowlist: ['NODE_ENV', 'DATABASE_URL', 'CI'],
 });
@@ -101,7 +101,7 @@ const changedDatabaseSecret = createVerificationRequest({
   verifyCmd: 'node test.js',
   env: {
     ...env,
-    DATABASE_URL: 'postgres://fixture-user:credential-b@example.invalid/db',
+    DATABASE_URL: 'postgres://fixture-user:<email>/db',
   },
   envAllowlist: ['NODE_ENV', 'DATABASE_URL', 'CI'],
 });
@@ -142,7 +142,7 @@ const secretValueFingerprint = (value) => createVerificationRequest({
   envAllowlist: ['CI', 'EXECUTION_HINT'],
 }).env_fingerprint;
 for (const [left, right] of [
-  ['https://token-a@example.invalid/path', 'https://token-b@example.invalid/path'],
+  ['https://<email>/path', 'https://<email>/path'],
   [
     'https://example.invalid/path?access_token=token-a',
     'https://example.invalid/path?access_token=token-b',
@@ -164,8 +164,8 @@ for (const [left, right] of [
     'https://example.invalid/path#access_token=token-b',
   ],
   [
-    'jdbc:postgresql://fixture-user:credential-a@example.invalid/db',
-    'jdbc:postgresql://fixture-user:credential-b@example.invalid/db',
+    'jdbc:postgresql://fixture-user:<email>/db',
+    'jdbc:postgresql://fixture-user:<email>/db',
   ],
   [
     'host=example.invalid user=fixture password=credential-a',

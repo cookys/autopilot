@@ -296,7 +296,7 @@ assert_exit_code "$?" "2" "an unknown flag is a usage error"
 CONTRACT_REPO="$TEST_TMP/contract-repo"
 mkdir -p "$CONTRACT_REPO/src" "$CONTRACT_REPO/specs/feat" "$CONTRACT_REPO/.claude" "$CONTRACT_REPO/tools"
 git -C "$CONTRACT_REPO" init -q -b main
-git -C "$CONTRACT_REPO" config user.email t@t.invalid
+git -C "$CONTRACT_REPO" config user.email <email>
 git -C "$CONTRACT_REPO" config user.name t
 printf 'package main\n\nfunc main() {}\n' > "$CONTRACT_REPO/src/main.go"
 printf '# API\n\nspec body\n' > "$CONTRACT_REPO/specs/feat/core.md"

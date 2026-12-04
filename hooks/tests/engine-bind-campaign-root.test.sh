@@ -17,7 +17,7 @@ export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 REPO="$TEST_TMP/repo"
 mkdir -p "$REPO"
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email "bind@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Bind Test"
 printf 'seed\n' > "$REPO/seed.txt"
 git -C "$REPO" add . && git -C "$REPO" commit -qm base

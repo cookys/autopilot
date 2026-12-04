@@ -75,7 +75,7 @@ with `stdout` empty on every round the figure is the *input* side alone. The ear
 claim in this README that the spend proved the model was reached was wrong.
 
 **Both the recipes in circulation carry error 1** — the 2026-08-17 dogfood README and
-the aimax395 dispatch note both write `--remote-provider-cmd` relative. The dogfood
+the <host> dispatch note both write `--remote-provider-cmd` relative. The dogfood
 CLI administration must have resolved it some other way (different cwd or an absolute
 expansion at launch); anyone reusing that line verbatim over the broker will hit this.
 
@@ -98,7 +98,7 @@ candidate's answer. Brain now aborts on the first failed round with
 
 ## Deployment examined
 
-SGLang on cookys-cuda, `http://127.0.0.1:8001` via the named endpoint `flash_next`.
+SGLang on <host>, `http://127.0.0.1:8001` via the named endpoint `flash_next`.
 checkpoint `/data/models/Qwen3.8-Flash-Next-NVFP4` @
 `7b719225242aacd3dbd3f9407468c2ee9a9d2594`, TP2, `modelopt_fp4` + `nvfp4` KV, bfloat16,
 NEXTN steps 3 / draft 4, `--tool-call-parser qwen3_coder --reasoning-parser qwen3`,

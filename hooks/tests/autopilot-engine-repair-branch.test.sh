@@ -8,7 +8,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 REPO="$TEST_TMP/repo"
 mkdir -p "$REPO/docs/plans" "$REPO/.claude" "$REPO/src"
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email "repair-branch@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Repair Branch Test"
 write_mission_governance "$REPO/.claude/owner-kernel-governance.json" shadow
 printf '## Strict bridge\nFrozen authority.\n' > "$REPO/docs/plans/spec.md"

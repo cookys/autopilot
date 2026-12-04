@@ -9,8 +9,8 @@ const path = require('path');
 const OD = path.join(__dirname, 'open-decision.js');
 
 const CARDS = { cards: [
-  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0001', free_text: '換成 cookys/aimax395/pm--claude' } },
-  { state: 'answered', card: { card_id: 'd-1ced5a06', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0002', free_text: '換成 cookys/aimax395/pm--claude' } },
+  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0001', free_text: '換成 cookys/<host>/pm--claude' } },
+  { state: 'answered', card: { card_id: 'd-1ced5a06', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0002', free_text: '換成 cookys/<host>/pm--claude' } },
 ] };
 function scratch(cards = CARDS) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'odr-home-'));

@@ -21,8 +21,8 @@ const HOOK_A = path.join(__dirname, 'pm-intake-a.js');
 const HOOK_B = path.join(__dirname, 'pm-intake-b.js');
 const HOOK_C = path.join(__dirname, 'pm-intake-c.js');
 const VERDICT_SH = path.join(ROOT, 'scripts/pm-intake-verdict.sh');
-const PM = 'cookys/aimax395/pm--claude';
-const OTHER = 'cookys/aimax395/fleet--claude';
+const PM = 'cookys/<host>/pm--claude';
+const OTHER = 'cookys/<host>/fleet--claude';
 const TASK = '01M7XFGT2GCRD8WFJVCANF4HCK';
 const CONFIRM = '01M7XFGT2GCRD8WFJVCANF4HCM';
 

@@ -113,7 +113,7 @@ function fx() {
   bases.push(base, live);
   const repo = path.join(base, 'repo'); fs.mkdirSync(repo);
   spawnSync('git', ['-C', repo, 'init', '-q']);
-  spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'i']);
+  spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'i']);
   const home = path.join(base, 'home'); fs.mkdirSync(home);
   const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_SESSION_MODE_DIR: path.join(base, 'markers'), AUTOPILOT_COSTS_FILE: path.join(base, 'c.jsonl'), AUTOPILOT_DISPATCH_RUNS_DIR: path.join(base, 'runs') };
   fs.mkdirSync(env.AUTOPILOT_SESSION_MODE_DIR); fs.mkdirSync(env.AUTOPILOT_DISPATCH_RUNS_DIR);

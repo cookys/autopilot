@@ -20,7 +20,7 @@ make_repo() {
   local d="$1"
   mkdir -p "$d/.claude" "$d/$PD" "$d/$(dirname "$IDX")" "$d/$MD" "$d/scripts" "$d/src"
   git -C "$d" init -q -b main
-  git -C "$d" config user.email t@example.invalid
+  git -C "$d" config user.email <email>
   git -C "$d" config user.name t
   cp "$REPO_ROOT/.claude/owner-kernel-governance.json" "$d/.claude/"
   cp "$REPO_ROOT/scripts/sync-codex-plugin-skills.sh" "$d/scripts/"

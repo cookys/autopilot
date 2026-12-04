@@ -1,7 +1,7 @@
 # U5 spike — what the live pane shows about "what is running now" (2026-10-15)
 
 Question (mods-visible-dispatch §P6, U5): the pane cannot show what is running now (background work, sub-steps, progress); BACKLOG "Workflow snapshot" P2 (subagent roster) overlaps. Investigate sources first, then size.
-Method: read the code on base `6fdcf5ac`, and opened the real files on this host (`/run/user/1000/autopilot`, `/tmp/autopilot-dispatch-runs`, `~/.claude/tasks`). No product code touched. Facts marked **[V]** were observed on disk; **[U]** are unverified and listed in §6.
+Method: read the code on base `6fdcf5ac`, and opened the real files on this host (`/run/user/<uid>/autopilot`, `/tmp/autopilot-dispatch-runs`, `~/.claude/tasks`). No product code touched. Facts marked **[V]** were observed on disk; **[U]** are unverified and listed in §6.
 
 ## 0. Finding in one paragraph
 
@@ -44,7 +44,7 @@ Columns: path, writer, update rate, session binding, readable from the pane. "Pa
 Observed [V]:
 - `<live>/agents/<this sid>/` holds **4633** stamp files, **4627 ended**; **4362 have `agent_type: null`** (created by SubagentStop with no start). The directory is not reaped while the session lives (only `removeAgentActivity` at session end). `scripts/lib/workflow-snapshot.js` already guards this with `ROSTER_READ_CAP = 40` (newest 40 by mtime). Any pane reader of this directory needs the same cap and must filter `ended_at`.
 - `<live>/context/8c4bae60-....tasks.json` (the most recently written one) has one row per agent: `id` (equals the stamp's `agent_id` per `hooks/README.md:327`), `description`, **`label` (the agent's current step text, e.g. "Validating suspects.json crop paths")**, `status`, `startTime`, `tokenCount`, `model`, `type`. This is the richest "what is it doing now" source on disk. It exists only when codeforge's `subagentStatusLine` is installed; `foreman-activity.js` already treats it as optional and so must the pane.
-- The scope envelope `/run/user/1000/autopilot/runs/9dc556b726c078d9.json` on this host has `published_at 2026-10-14T18:38Z` (about 8 h old when read) with `valid_for_s: 180`: the watcher had stopped. The pane's freshness handling already treats this as stale; any new reader of watcher output inherits that. The envelope's `runs[]` rows carry **no `stage`**: keys are run_id, role, runner, model, started/ended, parent_run_id, root_run_id, depth, manifest, elapsed_s, rc, final_status, project, stall, alive, source, fact_at, observed_at, probe_age_s.
+- The scope envelope `/run/user/<uid>/autopilot/runs/9dc556b726c078d9.json` on this host has `published_at 2026-10-14T18:38Z` (about 8 h old when read) with `valid_for_s: 180`: the watcher had stopped. The pane's freshness handling already treats this as stale; any new reader of watcher output inherits that. The envelope's `runs[]` rows carry **no `stage`**: keys are run_id, role, runner, model, started/ended, parent_run_id, root_run_id, depth, manifest, elapsed_s, rc, final_status, project, stall, alive, source, fact_at, observed_at, probe_age_s.
 - A manifest's keys include `stage`, `scope_unit`, `ledger`, `log_path`, `session_id`, `child_session_id`, `parent_run_id`, `root_run_id`, `depth`.
 
 ### 2.2 Sub-steps

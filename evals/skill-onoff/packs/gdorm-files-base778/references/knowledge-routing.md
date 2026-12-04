@@ -73,7 +73,7 @@ Verified 2026-08-24 against the four tracked files (`INDEX.md`, `architecture.md
   classified rather than discover them and doubt the whole table:
   1. `INDEX.md` names a personal GitHub repo (`cookys/TWGameProject`) in its cross-repo mirror
      section. A repo handle, not a fleet token, and already public.
-  2. `debug-patterns.md` contains the literal address `bot@test.local` — the fabricated Test Bot
+  2. `debug-patterns.md` contains the literal address `<email>` — the fabricated Test Bot
      identity from the 2026-07-16 worktree-identity incident. It is `@`-shaped, and therefore the
      nearest thing in the corpus to the not-publishable column, but it is a synthetic fixture value
      that is *part of the incident narrative*: deleting it would remove what the reader needs to
@@ -219,7 +219,7 @@ second opinion on the scanner — for that entire class it is the *only* opinion
 **A finding is a prompt to classify, not a verdict.** These are *shape* detectors, and several
 shapes are publishable by §2's table. Run against the four tracked knowledge files today, the scanner
 returns 5 findings and **all 5 are correct to publish**: `z.ai` ×3 (a vendor name — the FQDN pattern
-cannot distinguish a vendor's domain from a host name) and `bot@test.local` / `test.local` (synthetic
+cannot distinguish a vendor's domain from a host name) and `<email>` / `test.local` (synthetic
 fixture identities from the worktree-identity incident narrative). Expect this class; it is not a bug
 to be tuned away. What matters is that an unannounced false-positive class is corrosive in exactly
 the way §5's opening warns about, only inverted — a scanner that cries wolf on every vendor domain

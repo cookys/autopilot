@@ -2,7 +2,7 @@ Engine: sonnet
 
 # Landing foreman — hook advisories reach the model (plan `2026-09-26-hook-advisories-reach-model`)
 
-`H=/tmp/claude-1000/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/ha`, `RUN=$H/run-land` (create it). Depth-0 accepted every row and independently re-derived the foreman's refutations.
+`H=/tmp/claude-<uid>/-home-<user>-projects-autopilot/ee9eb17b-41da-4ab1-9beb-06049b64c5bd/scratchpad/ha`, `RUN=$H/run-land` (create it). Depth-0 accepted every row and independently re-derived the foreman's refutations.
 Do NOT work in `/home/<user>/projects/autopilot`, the main checkout. For every command that may exceed 2 minutes, pass an explicit Bash timeout (600000, or 1500000 for reviews) and keep it in the FOREGROUND.
 Prefix every suite, rail, and review command with `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID` and suffix it with `< /dev/null`.
 

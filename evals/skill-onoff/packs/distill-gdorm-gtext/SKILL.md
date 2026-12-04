@@ -114,7 +114,7 @@ test fixtures `hooks/tests/fixtures/identifier-scan/` 為準,不以本段文字�
 **exit 1 的意思是「這些請分類」,不是「這個 candidate 不合格」。** 命中的 token 逐一攤給使用者看,
 由使用者判定或參數化;清掉之後該 candidate 照常進入可選集。**不要**因為 exit 1 就靜默把 candidate
 踢出批次 —— 這支 scanner 偵測的是**形狀**,而好幾種形狀本來就可以公開:廠商域名(`z.ai`、
-`example.com`)會命中 `fqdn`,合成 fixture 身分(`bot@test.local`)會命中 `email`。實測本 repo 已公開的
+`example.com`)會命中 `fqdn`,合成 fixture 身分(`<email>`)會命中 `email`。實測本 repo 已公開的
 四份 knowledge 檔:5 個命中,**5 個都是該公開的**。把這類命中當成不合格,只會訓練出「看到紅燈就跳過」
 的習慣,而那個習慣正是真 token 溜過去的路徑。
 

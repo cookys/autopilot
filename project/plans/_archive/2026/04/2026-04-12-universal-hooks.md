@@ -238,7 +238,7 @@ Phase 5 整合驗證要求每個 Tier A hook 有 positive 和 negative test：
 | audit-log | Bash `curl -H "Authorization: ghp_xxx..."` → log 中看到 `<REDACTED>` | 無敏感資料的 bash 正常 log |
 | session-summary | Stop 後 `~/.claude/sessions/` 有檔案 | 檔案內容含 git status |
 | log-error | Bash 執行失敗 → `~/.claude/error-log.md` 新增 entry | 成功命令 → 無新 entry |
-| commit-secret-scan | 在 staged 檔案塞 `sk-test1234567890test1234` → commit 被擋 | 無 secret 的 commit → 通過 |
+| commit-secret-scan | 在 staged 檔案塞 `<redacted-secret>` → commit 被擋 | 無 secret 的 commit → 通過 |
 | branch-protection | 在 `main` 分支 `git commit` → exit 2 | 在 `feat/foo` 分支 `git commit` → 通過 |
 
 Tier B 測試維持 spot-check（3/6）— 這些是 opt-in，使用場景較專一，失敗也只影響 opt-in 用戶。

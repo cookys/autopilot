@@ -145,7 +145,7 @@ Self-use scope: cookys syncs to his own fleet; the threat model is "don't leak m
 
 ## 6. Verification
 1. **scan determinism** — fixture history → identical atom JSON (golden; no LLM in counts).
-2. **lint (deterministic, CI gate)** — seed `jane@x.com`, `/home/bob/clientA/`, `10.4.2.17`, `postgres://…`, **and** a deny-listed `prod-db`/`acme-corp`; assert all flagged. (This is the real safety net — the test secret-patterns.js failed.)
+2. **lint (deterministic, CI gate)** — seed `<email>`, `$HOME/clientA/`, `<private-ip>`, `postgres://…`, **and** a deny-listed `prod-db`/`acme-corp`; assert all flagged. (This is the real safety net — the test secret-patterns.js failed.)
 3. **abstraction (eval, non-gating)** — run real proposal over N seeds, report stripping-rate as a metric, never red/green.
 4. **gate invariant** — assert no SKILL.md reaches `~/.claude/skills/` without a `candidate→approved` transition.
 5. **merge key** — same atoms on two hosts → same `<key>` dir (no split); different atoms → different dirs (no clobber).

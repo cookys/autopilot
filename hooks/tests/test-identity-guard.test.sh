@@ -11,9 +11,9 @@
 IDENTITY_LIB="$REPO_ROOT/scripts/lib/test-identity.sh"
 
 CONTROL_EMAILS=(
-  'u76fe0940@users.noreply.github.com'
-  'u0369e792@users.noreply.github.com'
-  'foo@example.community'
+  '<email>'
+  '<email>'
+  '<email>'
 )
 
 is_declared_control() {
@@ -28,7 +28,7 @@ is_declared_control() {
 if [ -f "$IDENTITY_LIB" ]; then
   # shellcheck disable=SC1090
   . "$IDENTITY_LIB"
-  MATCHES=(t@t a@example.com a@example.org a@example.net a@x.invalid a@x.test a@x.example a@x.local a@x.localhost '')
+  MATCHES=(t@t a@example.com a@example.org a@example.net <email> <email> <email> <email> <email> '')
   for e in "${MATCHES[@]}"; do
     if is_test_identity_email "$e"; then
       assert_eq 0 0 "match $(printf '%q' "$e")"
@@ -161,20 +161,20 @@ fi
 # Scanner self-test: quoted -c and JS argv '-c' + 'user.email=' (non-repo temp file)
 SCAN_FIXTURE="$TEST_TMP/ident-scan-syntax.sh"
 {
-  printf '%s\n' 'git -c "user.email=quoted-scan@github.com"'
-  printf '%s\n' "const args = ['-c', 'user.email=jsargv-scan@github.com'];"
-  printf '%s\n' 'git -c user.email=bare-scan@github.com'
-  printf '%s\n' 'git -c user.email="dq-scan@github.com" commit'
-  printf '%s\n' "git -c user.email='sq-scan@github.com' commit"
-  printf '%s\n' 'git commit --author "Scan User <catchall-scan@github.com>"'
+  printf '%s\n' 'git -c "user.email=<email>"'
+  printf '%s\n' "const args = ['-c', 'user.email=<email>'];"
+  printf '%s\n' 'git -c user.email=<email>'
+  printf '%s\n' 'git -c user.email="<email>" commit'
+  printf '%s\n' "git -c user.email='<email>' commit"
+  printf '%s\n' 'git commit --author "Scan User <<email>>"'
 } > "$SCAN_FIXTURE"
 SCAN_OUT="$(extract_emails_node --files "$SCAN_FIXTURE")"
-assert_contains "$SCAN_OUT" "quoted-scan@github.com" "scanner extracts quoted -c user.email"
-assert_contains "$SCAN_OUT" "jsargv-scan@github.com" "scanner extracts JS argv user.email="
-assert_contains "$SCAN_OUT" "bare-scan@github.com" "scanner extracts bare -c user.email="
-assert_contains "$SCAN_OUT" "dq-scan@github.com" "scanner extracts double-quoted -c user.email="
-assert_contains "$SCAN_OUT" "sq-scan@github.com" "scanner extracts single-quoted -c user.email="
-assert_contains "$SCAN_OUT" "catchall-scan@github.com" "catch-all flags --author outside listed syntaxes"
+assert_contains "$SCAN_OUT" "<email>" "scanner extracts quoted -c user.email"
+assert_contains "$SCAN_OUT" "<email>" "scanner extracts JS argv user.email="
+assert_contains "$SCAN_OUT" "<email>" "scanner extracts bare -c user.email="
+assert_contains "$SCAN_OUT" "<email>" "scanner extracts double-quoted -c user.email="
+assert_contains "$SCAN_OUT" "<email>" "scanner extracts single-quoted -c user.email="
+assert_contains "$SCAN_OUT" "<email>" "catch-all flags --author outside listed syntaxes"
 
 # --- 4. Inventory two: git-invoking tests source lib.sh ---
 HOOKS_TESTS="$REPO_ROOT/hooks/tests"
@@ -259,7 +259,7 @@ spawnSync('git', ['-C', '/x', 'commit', '-q', '--allow-empty', '-m', 'init']);
 EOF
 cat > "$NODE_ID_FIXTURES/good.test.js" <<'EOF'
 const { spawnSync } = require('child_process');
-spawnSync('git', ['-C', '/x', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init']);
+spawnSync('git', ['-C', '/x', '-c', 'user.email=<email>', 'commit', '-q', '-m', 'init']);
 EOF
 cat > "$NODE_ID_FIXTURES/data.test.js" <<'EOF'
 const cases = ['git commit -m "data only"', { kind: 'commit' }];
@@ -305,9 +305,9 @@ fi
 # Failures: author/committer/merge RED expected 1 got 0; env/overlay/outside-TMPDIR
 # NC expected 1 got 0.
 
-P3_OWNER_EMAIL='u0369e792@users.noreply.github.com'
-P3_TEST_EMAIL='p3-author@example.invalid'
-P3_TEST_COMMITTER='p3-committer@example.invalid'
+P3_OWNER_EMAIL='<email>'
+P3_TEST_EMAIL='<email>'
+P3_TEST_COMMITTER='<email>'
 
 p3_seed_hooks() {
   local dest="$1"

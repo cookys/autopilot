@@ -344,7 +344,7 @@ test('g+w with a shared primary group (users) is writable by others; a user-priv
   fs.mkdirSync(mid);
   fs.chmodSync(mid, 0o775);
   const gid = MYGID;
-  const privateEtc = { group: `me:x:${gid}:\n`, passwd: `me:x:${ME}:${gid}::/home/me:/bin/sh\n` };
+  const privateEtc = { group: `me:x:${gid}:\n`, passwd: `me:x:${ME}:${gid}::$HOME:/bin/sh\n` };
   const namedEtc = { group: `me:x:${gid}:\n`, passwd: '' };
   const sharedByMember = { group: `users:x:${gid}:alice,bob\n`, passwd: `me:x:${ME}:${gid}::/h:/bin/sh\n` };
   const sharedByPasswd = { group: `users:x:${gid}:\n`, passwd: `me:x:${ME}:${gid}::/h:/bin/sh\nalice:x:2000:${gid}::/h:/bin/sh\n` };

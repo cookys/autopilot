@@ -22,14 +22,14 @@ try {
   const TID = '01M8BD5XHH87QWE6NM57FXYCJ9';
   const fake = {
     task_id: TID, title: 'Plan: plan-first', state: 'done',
-    requester: 'aimax395/pm--claude', assignee: 'openclaw/hangar--claude',
+    requester: '<host>/pm--claude', assignee: 'openclaw/hangar--claude',
     accepted_at: '2026-11-26T09:35:59.473Z', done_at_ms: 1795686174178,
-    comments: [1, 2, 3, 4].map((i) => ({ at: '2026-11-26T09:3' + i + ':00Z', author: { courier: 'aimax395', member: 'pm--claude' }, text: 'c' + i })),
+    comments: [1, 2, 3, 4].map((i) => ({ at: '2026-11-26T09:3' + i + ':00Z', author: { courier: '<host>', member: 'pm--claude' }, text: 'c' + i })),
   };
   const asked = [];
   const copts = { env: { AUTOPILOT_RECALL_RECORDS_DIR: root }, fleetShow: (id) => { asked.push(id); return fake; }, fleetList: () => [] };
   const q = hook.recall({ prompt: '結掉新單不用過你驗收嗎？為什麼他亂結掉就結了？ ' + TID }, copts);
-  assert.ok(q.context.includes('requester aimax395/pm--claude'), 'requester shown');
+  assert.ok(q.context.includes('requester <host>/pm--claude'), 'requester shown');
   assert.ok(q.context.includes('accepted_at 2026-11-26T09:35Z'), 'accept time shown');
   assert.ok(q.context.includes('c4') && !q.context.includes('c1'), 'last 3 comments only');
   assert.deepStrictEqual(asked, [TID]);

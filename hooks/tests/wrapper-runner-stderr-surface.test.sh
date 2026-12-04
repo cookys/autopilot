@@ -17,7 +17,7 @@ cat > "$STUB" <<STUB
 #!/usr/bin/env bash
 cat >/dev/null 2>&1 || true
 printf '%s\n' "$MSG" >&2
-printf '%s\n' 'auth key sk-abcdefghijklmnopqrstuvwxyz0123456789 rejected' >&2
+printf '%s\n' 'auth key <redacted-secret> rejected' >&2
 exit 1
 STUB
 chmod +x "$STUB"

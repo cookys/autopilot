@@ -6,7 +6,7 @@
 SBX="$TEST_TMP/repo"
 git init -q -b target "$SBX"
 git -C "$SBX" config user.name "BL0075 Fixture"
-git -C "$SBX" config user.email "bl0075@example.invalid"
+git -C "$SBX" config user.email "<email>"
 printf 'base\n' >"$SBX/base.txt"
 git -C "$SBX" add .
 git -C "$SBX" commit -qm base
@@ -145,7 +145,7 @@ assert_eq "$?" "0" "terminal receipt validates against the schema"
 FRESH="$TEST_TMP/fresh"
 git init -q -b target "$FRESH"
 git -C "$FRESH" config user.name "BL0075 Fresh"
-git -C "$FRESH" config user.email "bl0075-fresh@example.invalid"
+git -C "$FRESH" config user.email "<email>"
 printf 'base\n' >"$FRESH/base.txt"
 git -C "$FRESH" add .
 git -C "$FRESH" commit -qm base
@@ -310,7 +310,7 @@ assert_eq "$COMPAT" "$(printf '%s\n' 'halted	execution_request_invalid' 'halted	
 NEG="$TEST_TMP/neg"
 git init -q -b target "$NEG"
 git -C "$NEG" config user.name "BL0075 Neg"
-git -C "$NEG" config user.email "bl0075-neg@example.invalid"
+git -C "$NEG" config user.email "<email>"
 printf 'base\n' >"$NEG/base.txt"
 git -C "$NEG" add .
 git -C "$NEG" commit -qm base

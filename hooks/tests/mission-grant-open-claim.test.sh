@@ -76,7 +76,7 @@ if (runtime) {
   fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   execFileSync('git', ['init', '-q', repo]);
-  execFileSync('git', ['-C', repo, 'config', 'user.email', 'mission-grant-open-claim@example.invalid']);
+  execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
   execFileSync('git', ['-C', repo, 'config', 'user.name', 'Mission Grant Open Claim Oracle']);
   fs.writeFileSync(path.join(repo, 'src', 'value.txt'), ['## Solo node', 'base', ''].join('\n'));
 

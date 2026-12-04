@@ -3,7 +3,7 @@
 #
 # TWO RECIPE ERRORS were corrected here after sitting 1 died on transport. Both are
 # independently sufficient to fail, and both are present in the recipes that were
-# circulating (the 2026-08-17 dogfood README and the aimax395 dispatch note):
+# circulating (the 2026-08-17 dogfood README and the <host> dispatch note):
 #   1. --remote-provider-cmd MUST be an ABSOLUTE path. The broker runs the provider
 #      command with cwd set to its own temp providerRoot, so a relative
 #      'node scripts/qualification-review-provider.js' cannot resolve.

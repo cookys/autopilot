@@ -372,7 +372,7 @@ console.log("Starting independent verification tests for Controller Execution...
   const os = require('os');
   const recDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctrl-rec-'));
   execFileSync('git', ['init', '-q', recDir]);
-  execFileSync('git', ['-C', recDir, 'config', 'user.email', 'rec@example.invalid']);
+  execFileSync('git', ['-C', recDir, 'config', 'user.email', '<email>']);
   execFileSync('git', ['-C', recDir, 'config', 'user.name', 'Rec']);
   fs.writeFileSync(path.join(recDir, 'a.txt'), 'a\n');
   execFileSync('git', ['-C', recDir, 'add', '.']);

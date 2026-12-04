@@ -5,7 +5,7 @@
 SBX="$TEST_TMP/repo"
 git init -q -b peo "$SBX"
 git -C "$SBX" config user.name "LSM P3 Fixture"
-git -C "$SBX" config user.email "lsm-p3@example.invalid"
+git -C "$SBX" config user.email "<email>"
 mkdir -p "$SBX/consumer"
 printf 'base\n' >"$SBX/shared.txt"
 printf 'base script\n' >"$SBX/consumer/script.sh"
@@ -166,7 +166,7 @@ assert_neq "$(git -C "$SBX" rev-parse refs/heads/peo)" "$PEO_BEFORE" \
 DRIFT="$TEST_TMP/drift"
 git init -q -b target "$DRIFT"
 git -C "$DRIFT" config user.name "LSM P3 Drift"
-git -C "$DRIFT" config user.email "lsm-p3-drift@example.invalid"
+git -C "$DRIFT" config user.email "<email>"
 printf 'base\n' >"$DRIFT/base.txt"
 git -C "$DRIFT" add .
 git -C "$DRIFT" commit -qm base
@@ -263,7 +263,7 @@ assert_contains "$BAD_SEAL_OUT" '"halt_reason":"manifest_seal_mismatch"' \
 CONFLICT="$TEST_TMP/conflict"
 git init -q -b target "$CONFLICT"
 git -C "$CONFLICT" config user.name "LSM P3 Conflict"
-git -C "$CONFLICT" config user.email "lsm-p3-conflict@example.invalid"
+git -C "$CONFLICT" config user.email "<email>"
 printf 'base\n' >"$CONFLICT/shared.txt"
 git -C "$CONFLICT" add .
 git -C "$CONFLICT" commit -qm base
@@ -321,7 +321,7 @@ assert_file_absent "$CONFLICT/.git/MERGE_HEAD" "merge operation is not left acti
 IGNORED="$TEST_TMP/ignored"
 git init -q -b target "$IGNORED"
 git -C "$IGNORED" config user.name "LSM P3 Ignored"
-git -C "$IGNORED" config user.email "lsm-p3-ignored@example.invalid"
+git -C "$IGNORED" config user.email "<email>"
 printf 'generated.txt\n' >"$IGNORED/.gitignore"
 printf 'base\n' >"$IGNORED/base.txt"
 git -C "$IGNORED" add .
@@ -376,7 +376,7 @@ assert_contains "$IGNORED_OUT" '"halt_reason":"ignored_or_path_prefix_collision"
 LINKED="$TEST_TMP/linked"
 git init -q -b target "$LINKED"
 git -C "$LINKED" config user.name "LSM content gate"
-git -C "$LINKED" config user.email "lsm-content@example.invalid"
+git -C "$LINKED" config user.email "<email>"
 printf '.venv/\n' >"$LINKED/.gitignore"
 printf 'base\n' >"$LINKED/base.txt"
 git -C "$LINKED" add .
@@ -437,7 +437,7 @@ assert_eq "$(cat "$IGNORED/generated.txt")" "ignored local" \
 BINDING="$TEST_TMP/binding"
 git init -q -b target "$BINDING"
 git -C "$BINDING" config user.name "LSM P3 Binding"
-git -C "$BINDING" config user.email "lsm-p3-binding@example.invalid"
+git -C "$BINDING" config user.email "<email>"
 printf 'base\n' >"$BINDING/base.txt"
 git -C "$BINDING" add .
 git -C "$BINDING" commit -qm base

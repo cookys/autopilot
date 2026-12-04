@@ -18,7 +18,7 @@ assert.deepStrictEqual(taskRuntime.MERGE_PRODUCT_PATH_PREFIXES, [
 ]);
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'e1-git-'));
 execFileSync('git', ['init', '-q', repo]);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'e1@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'E1']);
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 fs.writeFileSync(path.join(repo, 'src', 'product.js'), 'base\n');

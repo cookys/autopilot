@@ -18,7 +18,7 @@ drift() { # sets credential.helper + pushurl to new values after a snapshot
   gitconfig_containment_snapshot "$REPO" || return 1
   SNAP="$GITCONFIG_SNAPSHOT_FILE"
   git -C "$REPO" config --local --replace-all credential.helper "worker-helper"
-  git -C "$REPO" config --local remote.origin.pushurl "git@evil.example:x.git"
+  git -C "$REPO" config --local remote.origin.pushurl "<email>:x.git"
 }
 reset_repo() {
   git -C "$REPO" config --local --replace-all credential.helper "orig-helper"

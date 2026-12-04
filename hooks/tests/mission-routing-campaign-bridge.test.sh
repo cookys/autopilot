@@ -101,7 +101,7 @@ const repo = path.join(temp, 'repo');
 fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 execFileSync('git', ['init', '-q', repo]);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'bridge@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'Mission Bridge Oracle']);
 fs.writeFileSync(path.join(repo, 'src', 'value.txt'), [
   '## Runtime control',
@@ -494,7 +494,7 @@ fs.writeFileSync(stub, [
   'mkdir -p src',
   "printf '## Runtime control\\nimplemented\\n' > src/value.txt",
   'git add -A',
-  'git -c user.email=bridge@example.invalid -c user.name=Bridge commit -qm bridge',
+  'git -c user.email=<email> -c user.name=Bridge commit -qm bridge',
 ].join('\n') + '\n');
 fs.chmodSync(stub, 0o755);
 
@@ -896,7 +896,7 @@ const offRepo = path.join(temp, 'off-repo');
 fs.mkdirSync(path.join(offRepo, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(offRepo, 'src'), { recursive: true });
 execFileSync('git', ['init', '-q', '-b', 'main', offRepo]);
-execFileSync('git', ['-C', offRepo, 'config', 'user.email', 'off@example.invalid']);
+execFileSync('git', ['-C', offRepo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', offRepo, 'config', 'user.name', 'Off Mode']);
 fs.writeFileSync(path.join(offRepo, 'src', 'value.txt'), 'base\n');
 const offGov = JSON.parse(JSON.stringify(projectGovernance));

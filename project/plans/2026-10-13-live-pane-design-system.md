@@ -310,8 +310,8 @@ brain 今日  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰  117%
 **`command(text)`** (kind `command`): `$` at 2, the command dim at 4. It wraps at spaces and `/` and hangs at 4. It is never cut, because the owner copies it.
 
 ```
-  $ git -C /home/u/proj worktree remove --force
-    /home/u/proj/.claude/worktrees/hands-x
+  $ git -C $HOME/proj worktree remove --force
+    $HOME/proj/.claude/worktrees/hands-x
 ```
 
 **`detail(text, {attached} | {fact})`** (kind `detail`): `└` at 2 when it belongs to the item above (it inherits that item's fact), plain at 2 when it is a section note (it then needs its own `fact`); text dim at 4. Under an item at column 12 both move right by 12. This is the only kind allowed to carry raw tokens.
@@ -573,8 +573,8 @@ Expanding a group keeps its `item` row (now `▾`) and lists its items as `bulle
 ◦ agent-a242acf7 · 0d · 24 MB                                     ▸
 ◦ agent-a3379d38 · 0d · 22 MB                                     ▾
   └ clean · HEAD 已在 origin/develop
-  $ git -C /home/u/proj worktree remove
-    /home/u/proj/.claude/worktrees/agent-a3379d38
+  $ git -C $HOME/proj worktree remove
+    $HOME/proj/.claude/worktrees/agent-a3379d38
   ▸ 還有 10 個
 ```
 

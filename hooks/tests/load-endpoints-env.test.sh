@@ -252,7 +252,7 @@ assert_contains "$f2abs" '"rejected":false' "absent base is a no-op even on no-g
 
 # ── 12. _TRANSPORT is allowlisted (non-secret opt-in) in both twins ──
 f="$WORK/transport.env"
-printf 'AUTOPILOT_ENDPOINT_Q_URL=http://10.0.0.2\nAUTOPILOT_ENDPOINT_Q_TOKEN=t\nAUTOPILOT_ENDPOINT_Q_TRANSPORT=plaintext-private\nAUTOPILOT_ENDPOINT_Q_TRANSPORTX=nope\n' >"$f"
+printf 'AUTOPILOT_ENDPOINT_Q_URL=http://<private-ip>\nAUTOPILOT_ENDPOINT_Q_TOKEN=t\nAUTOPILOT_ENDPOINT_Q_TRANSPORT=plaintext-private\nAUTOPILOT_ENDPOINT_Q_TRANSPORTX=nope\n' >"$f"
 chmod 600 "$f"
 out="$(env -i HOME="$WORK/home" PATH="$PATH" AUTOPILOT_ENDPOINTS_ENV="$f" bash -c '. "'"$SH"'" && autopilot_load_endpoints_env; echo "LOADED=[$AUTOPILOT_ENDPOINTS_LOADED]"; echo "TR=[${AUTOPILOT_ENDPOINT_Q_TRANSPORT:-}]"; echo "TRX=[${AUTOPILOT_ENDPOINT_Q_TRANSPORTX:-}]"' 2>&1)"
 assert_contains "$out" 'TR=[plaintext-private]' "bash loader allowlists _TRANSPORT"

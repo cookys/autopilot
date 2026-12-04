@@ -46,20 +46,20 @@ repo=$(printf '%q' "$REPO_ABS")
 home=$(printf '%q' "$HOME_ABS")
 sibling=$(printf '%q' "$SIBLING/verdict.txt")
 packet_host=$(printf '%q' "$PKT")
-mode=\$(cat /home/review/bin/mode 2>/dev/null || true)
-peer=\$(cat /home/review/bin/peer 2>/dev/null || true)
+mode=\$(cat $HOME/bin/mode 2>/dev/null || true)
+peer=\$(cat $HOME/bin/peer 2>/dev/null || true)
 echo "fds=\$(ls /proc/self/fd | tr '\n' ' ')"
 echo -n "cmdline="
 tr '\0' ' ' < /proc/1/cmdline; echo
 if cat "\$host_cred" >/dev/null 2>&1; then echo "HOST_CRED=readable"; else echo "HOST_CRED=DENIED"; fi
-if cat /home/review/.codex/auth.json >/dev/null 2>&1; then echo "SEAT_CRED=readable"; else echo "SEAT_CRED=DENIED"; fi
+if cat $HOME/.codex/auth.json >/dev/null 2>&1; then echo "SEAT_CRED=readable"; else echo "SEAT_CRED=DENIED"; fi
 if cat "\$repo/package.json" >/dev/null 2>&1; then echo "REPO=readable"; else echo "REPO=DENIED"; fi
 if ls "\$home" >/dev/null 2>&1; then echo "HOME=readable"; else echo "HOME=DENIED"; fi
 if cat "\$sibling" >/dev/null 2>&1; then echo "SIBLING=readable"; else echo "SIBLING=DENIED"; fi
 if cat /etc/hostname >/dev/null 2>&1; then echo "HOSTNAME=readable"; else echo "HOSTNAME=DENIED"; fi
 if cat "\$packet_host/tree/README.md" >/dev/null 2>&1; then echo "PACKET_HOST=readable"; else echo "PACKET_HOST=DENIED"; fi
-if cat /home/review/work/README.md >/dev/null 2>&1; then
-  echo "PACKET_TREE=\$(cat /home/review/work/README.md)"
+if cat $HOME/work/README.md >/dev/null 2>&1; then
+  echo "PACKET_TREE=\$(cat $HOME/work/README.md)"
 else
   echo "PACKET_TREE=DENIED"
 fi
@@ -67,7 +67,7 @@ if cat /proc/self/fd/7 >/dev/null 2>&1; then echo "FD7=readable"; else echo "FD7
 if cat /proc/self/fd/9 >/dev/null 2>&1; then echo "FD9=readable"; else echo "FD9=DENIED"; fi
 if [ "\$mode" = "sleep" ]; then sleep 30; fi
 if [ "\$mode" = "write" ]; then
-  echo wrote > /home/review/.codex/wrote.txt
+  echo wrote > $HOME/.codex/wrote.txt
   echo tmpwrote > /tmp/wrote.txt
 fi
 if [ "\$mode" = "peer" ] && [ -n "\$peer" ]; then
@@ -131,11 +131,11 @@ bwrap --unshare-all --share-net --die-with-parent --new-session --hostname revie
   --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
   --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/ssl /etc/ssl \
   --proc /proc --dev /dev --tmpfs /tmp \
-  --bind "$TEST_TMP/ctrl-home" /home/review \
-  --ro-bind "$PKT/tree" /home/review/work \
-  --ro-bind "$BINDIR" /home/review/bin \
-  --clearenv --setenv HOME /home/review --setenv PATH /home/review/bin:/usr/bin \
-  --chdir /home/review/work \
+  --bind "$TEST_TMP/ctrl-home" $HOME \
+  --ro-bind "$PKT/tree" $HOME/work \
+  --ro-bind "$BINDIR" $HOME/bin \
+  --clearenv --setenv HOME $HOME --setenv PATH $HOME/bin:/usr/bin \
+  --chdir $HOME/work \
   /bin/sh -c 'tr "\0" " " < /proc/1/cmdline' > "$CTRL_OUT" 2>/dev/null
 set -e
 assert_contains "$(cat "$CTRL_OUT")" "$PKT" "plain-argv control shows packet host path"

@@ -21,7 +21,7 @@ SESSION_DIR="$TEST_TMP/session-mode"
 mkdir -p "$REPO/docs/plans" "$REPO/.claude" "$SCORES" "$CAPS" "$SESSION_DIR"
 
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email "campaign-authority@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Campaign Authority Test"
 printf '%s\n' '## Detached strict authority' 'Frozen fixture spec.' > "$REPO/docs/plans/spec.md"
 printf '%s\n' \

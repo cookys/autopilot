@@ -31,12 +31,12 @@ test('resolveAllowedEnv strips fleet, git, SSH, token, and CLAUDE_CONFIG_DIR', (
     FLEET_TOKEN: 'secret',
     GIT_DIR: '/real/repo/.git',
     SSH_AUTH_SOCK: '/tmp/ssh.sock',
-    CLAUDE_CONFIG_DIR: '/home/user/.claude',
+    CLAUDE_CONFIG_DIR: '$HOME/.claude',
     ANTHROPIC_API_KEY: 'sk-ant-123',
     MY_SECRET: 'nope',
   });
   assert.equal(env.SAFE_VAR, 'ok');
-  assert.equal(env.HOME, '/home/sandbox');
+  assert.equal(env.HOME, '$HOME');
   assert.equal(env.FLEET_TOKEN, undefined);
   assert.equal(env.GIT_DIR, undefined);
   assert.equal(env.SSH_AUTH_SOCK, undefined);

@@ -2,7 +2,7 @@
 # Spike: does a plain `claude -p` launched inside <repo>/.claude/worktrees/<x> (created by
 # `git worktree add`) get Claude Code's worktree-isolation command checks?
 set -u
-D=/tmp/claude-1000/-home-$USER-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/spike-iso
+D=/tmp/claude-<uid>/-home-$USER-projects-autopilot/a14bb1ea-4b8b-421d-9e3d-a7fa6e844a18/scratchpad/spike-iso
 rm -rf "$D/repo"
 git init -q -b develop "$D/repo"
 git -C "$D/repo" commit -q --allow-empty -m init

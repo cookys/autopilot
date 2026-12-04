@@ -6,7 +6,7 @@ BASELINE="$REPO_ROOT/hooks/tests/fixtures/implementation-campaign/red-baseline.j
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
 git -C "$SBX" init -q
-git -C "$SBX" config user.email "campaign-test@example.invalid"
+git -C "$SBX" config user.email "<email>"
 git -C "$SBX" config user.name "Campaign Test"
 mkdir -p "$SBX/.claude"
 write_mission_governance "$SBX/.claude/owner-kernel-governance.json" shadow

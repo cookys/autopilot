@@ -29,7 +29,7 @@ const OPEN_DECISION_CMD = shellQuotePath(OPEN_DECISION_JS);
 const REQUEST_ID = /\br-[0-9a-f]{8}\b/i;
 
 // The PM question-gate seat decision (hooks/lib/ask-guard.js): the seat is the session's fleet
-// address, never team.json (the c4140 incident). 'allow' seats keep today's solo/pm treatment;
+// address, never team.json (the <host> incident). 'allow' seats keep today's solo/pm treatment;
 // every other seat is gated — blocked after the ask_guard.enforce_from + 1 h warn window.
 const askGuard = require('./ask-guard.js');
 // Problems that are NOT the owner-question gate itself (they keep applying to a gated seat

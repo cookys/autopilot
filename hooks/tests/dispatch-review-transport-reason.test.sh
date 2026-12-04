@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
 
-SECRET='sk-abcdef0123456789ABCDEF0123456789'
+SECRET='<redacted-secret>'
 STUB="$TEST_TMP/stub-codex"
 cat > "$STUB" <<EOS
 #!/usr/bin/env bash
@@ -66,7 +66,7 @@ cat > "$STUB2" <<'EOS'
 #!/usr/bin/env bash
 cat >/dev/null
 # 40-char sk- key followed by exactly 1980 bytes: the last-2000 cut lands 20 chars into the key.
-printf 'pre sk-ZZaaBBbbCCccDDddEEeeFFffGGggHHhh01\n' >&2
+printf 'pre <redacted-secret>\n' >&2
 for i in $(seq 1 659); do printf 'ab ' >&2; done
 printf 'x\n' >&2
 exit 3
@@ -108,7 +108,7 @@ OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model f
 TAIL="$(field "$OUT" stderr_tail)"
 assert_contains "$TAIL" "ENDMARK-long-line" "single line over 8000 bytes still leaves its ending in stderr_tail"
 assert_eq "ok" "$([ -n "$TAIL" ] && [ "${#TAIL}" -le 2000 ] && echo ok || echo "len ${#TAIL}")" "long-line tail is non-empty and <= 2000"
-KEY='sk-TESTONLYQrstuvwxyzMNOPQRSTUVWXYZ01234'
+KEY='<redacted-secret>'
 STUB5="$TEST_TMP/stub-codex-window-key"
 cat > "$STUB5" <<EOS
 #!/usr/bin/env bash

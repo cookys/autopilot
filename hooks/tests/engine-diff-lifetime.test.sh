@@ -51,8 +51,8 @@ const PRINT = process.env.KR3_PRINT_DIGESTS === '1';
 
 // ---- deterministic fixture repo (fixed identity + dates => stable SHAs and diff bytes) ----
 const FIXED = {
-  GIT_AUTHOR_NAME: 'kr3', GIT_AUTHOR_EMAIL: 'kr3@example.invalid',
-  GIT_COMMITTER_NAME: 'kr3', GIT_COMMITTER_EMAIL: 'kr3@example.invalid',
+  GIT_AUTHOR_NAME: 'kr3', GIT_AUTHOR_EMAIL: '<email>',
+  GIT_COMMITTER_NAME: 'kr3', GIT_COMMITTER_EMAIL: '<email>',
   GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
 };
 const genv = { ...process.env, ...FIXED };

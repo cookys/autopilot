@@ -125,12 +125,12 @@ nothing about foreman/hands behaviour after entry, opus/fable, or interactive se
 ## Runner pin
 
 `claude` pinned to Claude Code 2.1.292 via the PATH dir
-`/tmp/claude-1000/-home-cookys-projects-autopilot/e041e8fe-15fe-42c4-8214-0b41b1f26a1a/scratchpad/claude-pin/` (symlink to
+`/tmp/claude-<uid>/-home-<user>-projects-autopilot/e041e8fe-15fe-42c4-8214-0b41b1f26a1a/scratchpad/claude-pin/` (symlink to
 `~/.local/share/claude/versions/2.1.292`). Checked 2026-10-10: the dir exists, `claude --version` through it prints
 `2.1.292 (Claude Code)`. A live `run-g67-campaign.js` refuses to start unless `claude` on PATH reports exactly that string, so run:
 
 ```
-PATH="/tmp/claude-1000/-home-cookys-projects-autopilot/e041e8fe-15fe-42c4-8214-0b41b1f26a1a/scratchpad/claude-pin:$PATH" \
+PATH="/tmp/claude-<uid>/-home-<user>-projects-autopilot/e041e8fe-15fe-42c4-8214-0b41b1f26a1a/scratchpad/claude-pin:$PATH" \
   node evals/skill-onoff/run-g67-campaign.js --results evals/skill-onoff/results/stage-graph-g67.v1.jsonl
 ```
 

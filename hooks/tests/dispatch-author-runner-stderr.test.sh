@@ -41,7 +41,7 @@ for spec in "claude-native:claude-fable-5" "grok:grok-4.5"; do
 
   # 2. secret in stderr is redacted everywhere
   F="$TEST_TMP/fake-key-$runner"
-  make_fake "$F" 'auth failed for key sk-abcdefghijklmnopqrstuvwxyz0123456789 on request' 1
+  make_fake "$F" 'auth failed for key <redacted-secret> on request' 1
   OUT="$(run_author "$runner" "$model" "$F")"
   assert_contains "$OUT" 'auth failed' "$runner secret: excerpt present"
   assert_not_contains "$OUT" 'sk-abcdefghijklmnop' "$runner secret: key not in JSON"

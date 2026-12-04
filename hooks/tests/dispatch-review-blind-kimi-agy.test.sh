@@ -97,11 +97,11 @@ Starting new conversation (agent=false) agentScript=false'
   [ "$S" = no-log ] || printf '%s\n' "$log" > "$app/log/a.log"
   [ "$S" = second-agent ] && mkdir -p "$app/agents/other"
   # agy 1.2.15 layout: the agent lives in config/agents and antigravity-cli/agents is an ABSOLUTE symlink
-  # that dangles on the host (target is the in-seat /home/review path).
+  # that dangles on the host (target is the in-seat $HOME path).
   case "$S" in migrated|migrated-second-agent|migrated-empty)
     rm -r "$app/agents"; mkdir -p "$seat/home/.gemini/config"
     node "$LIB_DIR/agy-containment.js" write "$seat/home/.gemini/config/agents"
-    ln -s /home/review/.gemini/config/agents "$app/agents"
+    ln -s $HOME/.gemini/config/agents "$app/agents"
     [ "$S" = migrated-second-agent ] && mkdir -p "$seat/home/.gemini/config/agents/other"
     [ "$S" = migrated-empty ] && rm -r "$seat/home/.gemini/config/agents/autopilot-toolless-reviewer"
     ;;

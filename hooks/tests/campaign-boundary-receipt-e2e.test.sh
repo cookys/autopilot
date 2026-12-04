@@ -76,7 +76,7 @@ function fixture(name) {
   const repo = path.join(testTmp, name, 'repo');
   fs.mkdirSync(repo, { recursive: true });
   git(repo, ['init', '-q']);
-  git(repo, ['config', 'user.email', 'boundary-e2e@example.invalid']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'Boundary E2E Test']);
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'src', 'seed.txt'), `${name}\n`);

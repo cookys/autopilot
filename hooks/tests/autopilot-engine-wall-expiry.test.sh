@@ -10,7 +10,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 WALL_REPO="$TEST_TMP/wall-expiry-repo"
 mkdir -p "$WALL_REPO/.claude" "$WALL_REPO/dist"
 git -C "$WALL_REPO" init -q -b develop
-git -C "$WALL_REPO" config user.email "engine-test@example.invalid"
+git -C "$WALL_REPO" config user.email "<email>"
 git -C "$WALL_REPO" config user.name "Engine Test"
 write_mission_governance "$WALL_REPO/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$WALL_REPO/dist/out.txt"

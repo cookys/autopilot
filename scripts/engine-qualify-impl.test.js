@@ -455,7 +455,7 @@ check(!fs.existsSync(path.join(budStore, 'qualification-evidence.jsonl')), 'allo
   const seen = path.join(tempRoot, 'fake-env-seen.txt');
   const saved = {};
   for (const k of ['AUTOPILOT_ENDPOINT_EXAMLAN_URL', 'AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN', 'AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN']) saved[k] = process.env[k];
-  process.env.AUTOPILOT_ENDPOINT_EXAMLAN_URL = 'http://10.7.7.7:8001';
+  process.env.AUTOPILOT_ENDPOINT_EXAMLAN_URL = 'http://<private-ip>:8001';
   process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN = 'exam-lan-bearer';
   process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT = 'plaintext-private';
   process.env.ANTHROPIC_BASE_URL = 'https://ambient.example/must-not-win';
@@ -521,9 +521,9 @@ check(!fs.existsSync(path.join(budStore, 'qualification-evidence.jsonl')), 'allo
   const rowSerialized = JSON.stringify(ep.row);
   check(!rowSerialized.includes('http://') && !rowSerialized.includes('https://'), 'serialized row has no http(s) URL');
   const seenLines = fs.readFileSync(seen, 'utf8').split('\n');
-  equal(seenLines[0], 'http://10.7.7.7:8001', 'rail received the RESOLVED base_url, not the ambient ANTHROPIC_BASE_URL');
+  equal(seenLines[0], 'http://<private-ip>:8001', 'rail received the RESOLVED base_url, not the ambient ANTHROPIC_BASE_URL');
   equal(seenLines[1], 'exam-lan-bearer', 'rail received the named endpoint bearer, not the ambient token');
-  equal(seenLines[2], 'http://10.7.7.7:8001', 'stub saw AUTOPILOT_ENDPOINT_EXAMLAN_URL equal to the bound base_url');
+  equal(seenLines[2], 'http://<private-ip>:8001', 'stub saw AUTOPILOT_ENDPOINT_EXAMLAN_URL equal to the bound base_url');
   equal(seenLines[3], 'exam-lan-bearer', 'stub saw the namespace token equal to the bound bearer');
   equal(seenLines[4], 'plaintext-private', 'stub saw the plaintext-private transport override');
   check(!('task_size' in ep.row.endpoint) && !('task_class' in ep.row.endpoint), 'endpoint disclosure carries no removed gate labels');
@@ -566,7 +566,7 @@ check(!fs.existsSync(path.join(budStore, 'qualification-evidence.jsonl')), 'allo
     '--store', storeN, '--dispatch-bin', path.join(tempRoot, 'disp.sh')];
   // private http WITHOUT the transport opt-in: resolver says transport_optin_required
   const nr = spawnSync(process.execPath, [path.join(__dirname, 'engine-qualify.js'), ...cliArgs, '--endpoint', 'lanx'], {
-    env: { ...process.env, AUTOPILOT_ENDPOINT_LANX_URL: 'http://10.7.7.7:8001', AUTOPILOT_ENDPOINT_LANX_TOKEN: 't' },
+    env: { ...process.env, AUTOPILOT_ENDPOINT_LANX_URL: 'http://<private-ip>:8001', AUTOPILOT_ENDPOINT_LANX_TOKEN: 't' },
     encoding: 'utf8',
   });
   equal(nr.status, 2, 'not-ready endpoint exits 2');
@@ -575,7 +575,7 @@ check(!fs.existsSync(path.join(budStore, 'qualification-evidence.jsonl')), 'allo
   // --engine / --model-version accept vendor ids with '/' (opencode provider/model ids): the
   // refusal below must be the ENDPOINT one, never 'must be a protocol token'
   const slashEng = spawnSync(process.execPath, [path.join(__dirname, 'engine-qualify.js'), ...cliArgs.map((a, i, arr) => (arr[i - 1] === '--engine' ? 'opencode-go/muse-spark-1.3-contributor' : a)), '--endpoint', 'lanx'], {
-    env: { ...process.env, AUTOPILOT_ENDPOINT_LANX_URL: 'http://10.7.7.7:8001', AUTOPILOT_ENDPOINT_LANX_TOKEN: 't' },
+    env: { ...process.env, AUTOPILOT_ENDPOINT_LANX_URL: 'http://<private-ip>:8001', AUTOPILOT_ENDPOINT_LANX_TOKEN: 't' },
     encoding: 'utf8',
   });
   equal(slashEng.status, 2, 'provider/model engine id: still exits 2 (endpoint not ready)');
@@ -590,7 +590,7 @@ check(!fs.existsSync(path.join(budStore, 'qualification-evidence.jsonl')), 'allo
   equal(bad.status, 2, 'malformed --endpoint name exits 2');
   // --endpoint is cc-shim-only: any other rail ignores the binding, so the disclosure would lie
   const notShim = spawnSync(process.execPath, [path.join(__dirname, 'engine-qualify.js'), ...cliArgs.map((a, i, arr) => (arr[i - 1] === '--runner' ? 'grok' : a)), '--endpoint', 'lanx'], {
-    env: { ...process.env, AUTOPILOT_ENDPOINT_LANX_URL: 'http://10.7.7.7:8001', AUTOPILOT_ENDPOINT_LANX_TOKEN: 't', AUTOPILOT_ENDPOINT_LANX_TRANSPORT: 'plaintext-private' },
+    env: { ...process.env, AUTOPILOT_ENDPOINT_LANX_URL: 'http://<private-ip>:8001', AUTOPILOT_ENDPOINT_LANX_TOKEN: 't', AUTOPILOT_ENDPOINT_LANX_TRANSPORT: 'plaintext-private' },
     encoding: 'utf8',
   });
   equal(notShim.status, 2, '--endpoint with a non-cc-shim runner exits 2');
@@ -626,12 +626,12 @@ function withTempHome(fn) {
   }
 }
 
-// # RED at 83539bfe4: endpoint row still {name, base_url: http://10.7.7.7:8001, transport_security}; AssertionError at engine-qualify-impl.test.js:454 exit 1. Later ledger assertions not reached (script aborts); base has no dispatch_error_class, agent_log_tail, or integrity_violation_details.
+// # RED at 83539bfe4: endpoint row still {name, base_url: http://<private-ip>:8001, transport_security}; AssertionError at engine-qualify-impl.test.js:454 exit 1. Later ledger assertions not reached (script aborts); base has no dispatch_error_class, agent_log_tail, or integrity_violation_details.
 // Ledger evidence: engine_unavailable keeps a redacted dispatch error and log tail.
 // Exit 2 is the harness-owned rail status classifyCase already maps to
 // engine_unavailable; the stub does not change that classification.
 {
-  const FAKE = 'sk-ant-api03-FAKEFAKEFAKEFAKEFAKE1234';
+  const FAKE = '<redacted-secret>';
   const logPath = path.join(tempRoot, 'stub-unavailable.log');
   const stub = path.join(tempRoot, 'stub-unavailable.js');
   fs.writeFileSync(stub, `'use strict';
@@ -727,10 +727,10 @@ process.exit(2);
   });
 }
 
-// # RED at 5507381c0: URL test AssertionError "agent_log_tail masks URLs with <url>" at engine-qualify-impl.test.js (exit 1); raw tail still had http://10.7.7.7:8001. Canary four-forms check was not red on that base: redactSecrets' 20-char run already rewrote literal, base64, hex, and reversed to [redacted] (leaked=0).
+// # RED at 5507381c0: URL test AssertionError "agent_log_tail masks URLs with <url>" at engine-qualify-impl.test.js (exit 1); raw tail still had http://<private-ip>:8001. Canary four-forms check was not red on that base: redactSecrets' 20-char run already rewrote literal, base64, hex, and reversed to [redacted] (leaked=0).
 // Ledger free-text must not write the endpoint base_url, its host, or any other http(s) URL.
 {
-  const baseUrl = 'http://10.7.7.7:8001';
+  const baseUrl = 'http://<private-ip>:8001';
   const logPath = path.join(tempRoot, 'stub-url-leak.log');
   const stub = path.join(tempRoot, 'stub-url-leak.js');
   const leakLine = `POST ${baseUrl}/v1/messages status 529\nsee http://example.test/x\n`;
@@ -776,7 +776,7 @@ process.exit(1);
     check(String(ledger[0].dispatch_error).includes('<url>'), 'dispatch_error masks URLs with <url>');
     const blob = filesUnder(rawL).map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     check(!blob.includes('http://') && !blob.includes('https://'), 'raw-dir has no http:// or https://');
-    check(!blob.includes('10.7.7.7'), 'raw-dir has no endpoint host 10.7.7.7');
+    check(!blob.includes('<private-ip>'), 'raw-dir has no endpoint host <private-ip>');
   });
   for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 }

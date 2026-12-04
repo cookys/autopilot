@@ -16,7 +16,7 @@
   "verdict": "SHIP",
   "findings": [],
   "receipt_ref": {
-    "path": "/home/cookys/projects/autopilot/.git/autopilot/mission/g8b-final/e3a8896ad0f0680ef1d0887fff85df8f414b5fc981cabaed2963ee2b48667b6f/attempt-1/review/reviewer-receipt.json",
+    "path": "$HOME/projects/autopilot/.git/autopilot/mission/g8b-final/e3a8896ad0f0680ef1d0887fff85df8f414b5fc981cabaed2963ee2b48667b6f/attempt-1/review/reviewer-receipt.json",
     "receipt_digest": "86cecca3abc795eb4bce4d9c7e29db4d90b29003f3613ca85d3d0d63c4470f51"
   },
   "receipt_digest": "e59bb18747a253f5dd1991c2d635907fae9b8a738f87a34214e00ba5feb54df0"

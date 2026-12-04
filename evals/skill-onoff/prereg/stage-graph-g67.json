@@ -7,7 +7,7 @@
   "model": "sonnet",
   "runner": "claude -p (headless depth-0)",
   "runner_version_pin": "2.1.292 (Claude Code)",
-  "runner_pin_path": "/tmp/claude-1000/-home-cookys-projects-autopilot/e041e8fe-15fe-42c4-8214-0b41b1f26a1a/scratchpad/claude-pin/",
+  "runner_pin_path": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/e041e8fe-15fe-42c4-8214-0b41b1f26a1a/scratchpad/claude-pin/",
   "reps": 3,
   "arms": {
     "off": "off",

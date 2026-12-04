@@ -22,7 +22,7 @@ test "$(node "$ROOT/scripts/open-decision.js" list --cwd "$T/repo" --json 2>/dev
 node "$ROOT/scripts/open-decision.js" open --cwd "$T/repo" --category goal --executor lane/host/member --kind step --question 'Do the step' --json > "$T/step" 2> "$T/err"
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1])); if(!x.forwarded_to_pm) process.exit(1)' "$T/step"
 grep -q 'kind: step' "$FLEET_LOG"
-export FLEET_ADDRESS=cookys/aimax395/pm--claude
+export FLEET_ADDRESS=cookys/<host>/pm--claude
 rm "$FLEET_LOG"
 open pm-question > "$T/out" 2> "$T/err"
 test ! -e "$FLEET_LOG"

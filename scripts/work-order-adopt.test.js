@@ -46,7 +46,7 @@ function makeSandbox() {
 
   execFileSync('git', ['-C', repo, 'init', '-b', 'develop'], { stdio: 'ignore' });
   execFileSync('git', ['-C', repo, 'config', 'user.name', 't'], { stdio: 'ignore' });
-  execFileSync('git', ['-C', repo, 'config', 'user.email', 't@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>'], { stdio: 'ignore' });
   fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n');
   execFileSync('git', ['-C', repo, 'add', 'README.md'], { stdio: 'ignore' });
   execFileSync('git', ['-C', repo, 'commit', '-m', 'seed'], { stdio: 'ignore' });

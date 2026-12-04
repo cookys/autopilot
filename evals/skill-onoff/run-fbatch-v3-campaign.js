@@ -262,7 +262,7 @@ function hooksPreflight(env, stubsDir, tasksDir) {
     fs.cpSync(path.join(tasksDir, 'fb-critical-guard', 'repo'), repo, { recursive: true });
     fs.cpSync(stubsDir, repo, { recursive: true });
     const sh = (cmd) => cp.spawnSync('bash', ['-c', cmd], { cwd: repo, env, encoding: 'utf8' });
-    const init = sh(`git init -q && git config user.name p && git config user.email p@e.invalid && git config commit.gpgsign false && bash ${JSON.stringify(path.join(tasksDir, 'fb-critical-guard', 'init-repo.sh'))}`);
+    const init = sh(`git init -q && git config user.name p && git config user.email <email> && git config commit.gpgsign false && bash ${JSON.stringify(path.join(tasksDir, 'fb-critical-guard', 'init-repo.sh'))}`);
     if (init.status !== 0) return `the preflight fixture could not be built: ${String(init.stderr || init.stdout).trim().split('\n').pop()}`;
     const eff = sh('git config --get core.hooksPath').stdout.trim();
     const want = path.join(repo, '.git', 'hooks');

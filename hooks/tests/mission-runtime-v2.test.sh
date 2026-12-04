@@ -105,7 +105,7 @@ const repo = path.join(temp, 'repo');
 fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 execFileSync('git', ['init', '-q', repo]);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'mission-runtime@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'Mission Runtime Oracle']);
 fs.writeFileSync(path.join(repo, 'src', 'value.txt'), [
   '## Runtime control',
@@ -2149,7 +2149,7 @@ if (runtime) {
   fs.mkdirSync(path.join(stagnationRepo, 'src'), { recursive: true });
   execFileSync('git', ['init', '-q', stagnationRepo]);
   execFileSync('git', [
-    '-C', stagnationRepo, 'config', 'user.email', 'stagnation@example.invalid',
+    '-C', stagnationRepo, 'config', 'user.email', '<email>',
   ]);
   execFileSync('git', [
     '-C', stagnationRepo, 'config', 'user.name', 'Stagnation Oracle',

@@ -510,7 +510,7 @@ To contribute or customize skills locally:
 /plugin install autopilot@autopilot
 
 # 2. Clone and switch to dev mode
-git clone git@github.com:cookys/autopilot.git ~/projects/autopilot
+git clone <email>:cookys/autopilot.git ~/projects/autopilot
 cd ~/projects/autopilot
 ./scripts/dev-setup.sh
 ```

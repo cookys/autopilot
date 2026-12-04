@@ -17,7 +17,7 @@ const SENSITIVE_ENV_RE = /^(FLEET|GIT|SSH|CLAUDE_CONFIG_DIR|ANTHROPIC_|OPENAI_|A
 function resolveAllowedEnv(envAllow) {
   const out = {
     PATH: '/usr/local/bin:/usr/bin:/bin',
-    HOME: '/home/sandbox',
+    HOME: '$HOME',
     USER: 'sandbox',
     LANG: 'C.UTF-8',
   };
@@ -84,7 +84,7 @@ function buildSandboxArgs(opts = {}) {
     '--proc', '/proc',
     '--dev', '/dev',
     '--tmpfs', '/tmp',
-    '--tmpfs', '/home/sandbox'
+    '--tmpfs', '$HOME'
   );
 
   // A node outside the mounted OS dirs (a user-local install) is not visible inside the sandbox, so

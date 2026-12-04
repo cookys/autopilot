@@ -55,7 +55,7 @@ function makeRepo(name) {
   const repo = path.join(testTmp, name, 'repo');
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   git(repo, ['init', '-q']);
-  git(repo, ['config', 'user.email', 'boundary-resume@example.invalid']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'Boundary Resume']);
   fs.writeFileSync(path.join(repo, 'src', 'seed.txt'), `${name}\n`);
   fs.writeFileSync(path.join(repo, 'fixture.js'), 'process.exit(0);\n');

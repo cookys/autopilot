@@ -1,6 +1,6 @@
 # 兩份可證明性答案的自審
 
-題目：`/tmp/claude-1000/seatability-question.md`（五題）。
+題目：`/tmp/claude-<uid>/seatability-question.md`（五題）。
 fable 5.1 走 claude-native、gpt-6-astra 走 codex，兩邊互不知情。
 原文：`claude-fable-5-1-seatability.md`、`gpt-6-astra-seatability.md`。
 

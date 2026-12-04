@@ -101,8 +101,8 @@ RESULT_SOURCE=""; RESULT_MISSING=(); RESULT_TRANSPORT=""
 
 # _ipv4_octets_ok <a.b.c.d> -> 0 iff every octet is CANONICAL decimal 0..255. Zero-padded
 # octets are REJECTED, not normalized: WHATWG URL parsing (Node, browsers, curl) reads a
-# leading zero as OCTAL, so `172.016.0.1` reaches public 172.14.0.1 while a decimal reading
-# says private 172.16.0.1 (review round 1, gpt-5.6-sol). The literal we validate must be the
+# leading zero as OCTAL, so `<private-ip>` reaches public 172.14.0.1 while a decimal reading
+# says private <private-ip> (review round 1, gpt-5.6-sol). The literal we validate must be the
 # literal the HTTP client dials.
 _ipv4_octets_ok() {
   local IFS=. o

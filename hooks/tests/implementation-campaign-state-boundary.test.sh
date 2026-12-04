@@ -76,7 +76,7 @@ function event(type, generation, payload = {}, overrides = {}) {
 const repo = path.join(testTmp, 'state-repo');
 fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 execFileSync('git', ['-C', repo, 'init', '-q']);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'state@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'State']);
 fs.writeFileSync(path.join(repo, 'src', 'seed.txt'), 'seed\n');
 execFileSync('git', ['-C', repo, 'add', 'src/seed.txt']);

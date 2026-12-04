@@ -414,7 +414,7 @@ reset_state
 for i in $(seq 1 32); do
   run_hook foreman-guard.js "$(bash_payload agent-p3rm "echo r $i")" >/dev/null
 done
-run_hook foreman-guard.js "$(bash_payload agent-p3rm 'rm -rf /home/not-tmp/secret')"
+run_hook foreman-guard.js "$(bash_payload agent-p3rm 'rm -rf $HOME/secret')"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "P3 rm outside /tmp denied in reserve"
 assert_contains "$__RUN_STDOUT" 'Close-out reserve' "P3 rm outside /tmp: reserve deny"
 

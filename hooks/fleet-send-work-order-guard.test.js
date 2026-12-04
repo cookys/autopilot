@@ -129,7 +129,7 @@ test('reply to a courier wake is denied and names the task_id', () => {
   const messageId = '01FAKEWAKE0000000000000001';
   const taskId = '01M7XM2E0WF2NDPPHQ5KA3KBZS';
   const transcript_path = transcriptWith(
-    `<channel source="fleet" from="cookys/aimax395/courier@gen1" message_id="${messageId}" kind="chat">\nwake\ntask_id: ${taskId}\n</channel>`,
+    `<channel source="fleet" from="cookys/<host>/courier@gen1" message_id="${messageId}" kind="chat">\nwake\ntask_id: ${taskId}\n</channel>`,
   );
   const out = guard.decide({
     tool_name: 'mcp__fleet__reply',
@@ -146,7 +146,7 @@ test('reply to a courier wake is denied and names the task_id', () => {
 test('reply to the courier model-reply probe is allowed (the probe expects a reply and retries without one)', () => {
   const messageId = 'model-probe-autopilot--claude-1795391717341';
   const transcript_path = transcriptWith(
-    `<channel source="fleet" from="cookys/aimax395-team/courier" message_id="${messageId}" kind="chat">\n[fleet patrol] model probe: reply with the nonce only\n</channel>`,
+    `<channel source="fleet" from="cookys/<host>/courier" message_id="${messageId}" kind="chat">\n[fleet patrol] model probe: reply with the nonce only\n</channel>`,
   );
   assert.equal(guard.decide({
     tool_name: 'mcp__fleet__reply',
@@ -156,7 +156,7 @@ test('reply to the courier model-reply probe is allowed (the probe expects a rep
   // a real courier wake is still denied
   const wakeId = '01FAKEWAKE0000000000000002';
   const wakePath = transcriptWith(
-    `<channel source="fleet" from="cookys/aimax395/courier" message_id="${wakeId}" kind="chat">\nwake\n</channel>`,
+    `<channel source="fleet" from="cookys/<host>/courier" message_id="${wakeId}" kind="chat">\nwake\n</channel>`,
   );
   const out = guard.decide({ tool_name: 'mcp__fleet__reply', transcript_path: wakePath, tool_input: { message_id: wakeId, content: 'x' } });
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
@@ -165,7 +165,7 @@ test('reply to the courier model-reply probe is allowed (the probe expects a rep
 test('reply to a member message is allowed', () => {
   const messageId = '01FAKEMEMBERMSG00000000001';
   const transcript_path = transcriptWith(
-    `<channel source="fleet" from="cookys/aimax395/pm--claude" message_id="${messageId}" kind="chat">\nhello\n</channel>`,
+    `<channel source="fleet" from="cookys/<host>/pm--claude" message_id="${messageId}" kind="chat">\nhello\n</channel>`,
   );
   assert.equal(guard.decide({
     tool_name: 'mcp__fleet__reply',
@@ -176,7 +176,7 @@ test('reply to a member message is allowed', () => {
 
 test('reply to an unknown message id is allowed', () => {
   const transcript_path = transcriptWith(
-    '<channel source="fleet" from="cookys/aimax395/courier" message_id="01FAKEOTHER0000000000000001" kind="chat">\ntask_id: 01M7XM2E0WF2NDPPHQ5KA3KBZS\n</channel>',
+    '<channel source="fleet" from="cookys/<host>/courier" message_id="01FAKEOTHER0000000000000001" kind="chat">\ntask_id: 01M7XM2E0WF2NDPPHQ5KA3KBZS\n</channel>',
   );
   assert.equal(guard.decide({
     tool_name: 'mcp__fleet__reply',
@@ -199,8 +199,8 @@ test('a brief that tells seats to read ~/.claude is denied', () => {
 test('$HOME/.claude outside projects is denied', () => {
   for (const content of [
     '請讀 $HOME/.claude/settings.json',
-    '請讀 /home/someone/.claude/settings.json',
-    '請讀 /Users/someone/.claude/settings.json',
+    '請讀 $HOME/.claude/settings.json',
+    '請讀 $HOME/.claude/settings.json',
   ]) {
     const out = guard.decide({
       tool_name: 'mcp__fleet__send',

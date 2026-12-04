@@ -8,8 +8,8 @@ const dr = require('./decision-recall.js');
 
 // Synthetic cards (the 搬遷後權限表 PM-address case); no real card content.
 const CARDS = [
-  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: [{ label: 'A', description: '換成 cookys/aimax395/pm--claude' }, { label: 'B', description: '維持舊地址' }] }, answer: { answer_id: 'a-0001', option: 'A', free_text: '換成 cookys/aimax395/pm--claude', answered_at: '2026-11-30T00:00:00Z' } },
-  { state: 'answered', card: { card_id: 'd-1ced5a06', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0002', free_text: '換成 cookys/aimax395/pm--claude' } },
+  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: [{ label: 'A', description: '換成 cookys/<host>/pm--claude' }, { label: 'B', description: '維持舊地址' }] }, answer: { answer_id: 'a-0001', option: 'A', free_text: '換成 cookys/<host>/pm--claude', answered_at: '2026-11-30T00:00:00Z' } },
+  { state: 'answered', card: { card_id: 'd-1ced5a06', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0002', free_text: '換成 cookys/<host>/pm--claude' } },
   { state: 'open', card: { card_id: 'd-open0001', question: '搬遷後權限表要把 PM 地址換成哪個？' } },
 ];
 const env0 = { AUTOPILOT_DECISION_RECALL_EMBED: 'off', AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-dr-records', AUTOPILOT_CONFIG_FILE: '/nonexistent-dr-config.json' };
@@ -25,7 +25,7 @@ test('new wording hits both answered cards with card id and answer_id; open card
   const r = run('PM 新地址換授權表');
   assert.deepEqual(r.hits.map((h) => h.card_id).sort(), ['d-1ced5a06', 'd-3f8dd50f']);
   assert.deepEqual(r.hits.map((h) => h.answer_id).sort(), ['a-0001', 'a-0002']);
-  assert.match(dr.describe(r.hits[0]), /d-[0-9a-f]{8} a-000\d：(A )?換成 cookys\/aimax395\/pm--claude/);
+  assert.match(dr.describe(r.hits[0]), /d-[0-9a-f]{8} a-000\d：(A )?換成 cookys\/<host>\/pm--claude/);
 });
 
 test('four phrasings of the same question all hit', () => {
@@ -47,7 +47,7 @@ test('all sources missing -> no hits, no throw', () => {
 test('ledger source: .tsv lines compared as plain text', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-ledger-'));
   const f = path.join(dir, 'go.tsv');
-  fs.writeFileSync(f, '2026-11-30\t權限表 PM 地址 已換成 cookys/aimax395/pm--claude\n2026-11-30\t週額度續約 kimi\n');
+  fs.writeFileSync(f, '2026-11-30\t權限表 PM 地址 已換成 cookys/<host>/pm--claude\n2026-11-30\t週額度續約 kimi\n');
   try {
     const r = dr.recall('PM 新地址換授權表', { env: { ...env0, AUTOPILOT_DECISION_RECALL_LEDGER: f }, fleetCards: () => [] });
     assert.equal(r.hits.length, 1);

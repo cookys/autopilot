@@ -31,7 +31,7 @@ type World = {
 }
 
 function world(on: On, files: Record<string, string> = {}, locale: 'en' | 'zh-TW' = 'en'): World {
-  const w: World = { files, sizes: {}, opens: [], closes: [], toasts: [], runs: [], placed: true, registered: [], diff: { exitCode: 0, stdout: '', stderr: '' }, env: { AUTOPILOT_LOCALE: locale, HOME: '/home/u' }, live: 0, chain: 0, throwRegister: false }
+  const w: World = { files, sizes: {}, opens: [], closes: [], toasts: [], runs: [], placed: true, registered: [], diff: { exitCode: 0, stdout: '', stderr: '' }, env: { AUTOPILOT_LOCALE: locale, HOME: '$HOME' }, live: 0, chain: 0, throwRegister: false }
   on('env.get', ($, e) => ({ value: w.env[e.name] }))
   on('fs.read', ($, e) => {
     const t = w.files[e.path]

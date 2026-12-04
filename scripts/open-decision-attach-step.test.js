@@ -261,7 +261,7 @@ test('duplicate presence card is refused, explicit override is recorded, and unr
     currentDoc.decisions[1].id = 'd-bf31ba56';
     fs.writeFileSync(decisionFile, `${JSON.stringify(currentDoc, null, 2)}\n`);
 
-    const unrelated = s.run(['open', '--category', 'presence', '--cwd', s.repo, '--executor', EXEC, '--kind', 'step', '--title', '巡查 api', '--question', '檢查 aimax395 的 api gateway 是否重開？']);
+    const unrelated = s.run(['open', '--category', 'presence', '--cwd', s.repo, '--executor', EXEC, '--kind', 'step', '--title', '巡查 api', '--question', '檢查 <host> 的 api gateway 是否重開？']);
     assert.equal(unrelated.status, 0, unrelated.stderr);
     const close = s.run(['close', '--cwd', s.repo, '--id', 'd-ca6233d5', '--withdraw', '已處理', '--by', EXEC]);
     assert.equal(close.status, 0, close.stderr);
@@ -319,7 +319,7 @@ test('findDuplicateCards requires category match and ignores closed cards', () =
     ],
     [
       { id: 'd-cookys', category: 'presence', question: '重開 cookys-openclaw hub？' },
-      { id: 'd-aimax', category: 'presence', question: '重開 aimax395 hub？' },
+      { id: 'd-aimax', category: 'presence', question: '重開 <host> hub？' },
     ],
     [
       { id: 'd-power', category: 'presence', question: '按下電源鍵' },

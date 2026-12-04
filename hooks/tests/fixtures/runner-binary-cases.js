@@ -46,7 +46,7 @@ module.exports = [
   ['requirement with a tail', 'requires Node 18.0 or newer', 'refuse'],
   ['failure stating a version', 'failed to load runtime 2.1', 'refuse'],
   ['install instruction', 'install cursor-agent 1.2.3', 'refuse'],
-  ['stack frame', 'at /home/x/y.js:12:3', 'refuse'],
+  ['stack frame', 'at $HOME/y.js:12:3', 'refuse'],
   ['url with a version-shaped path', 'see https://example.com/1.2 for help', 'refuse'],
   ['usage banner', 'Usage: tool [options] 1.2', 'refuse'],
   ['command not found', 'command not found: cursor 1.0', 'refuse'],

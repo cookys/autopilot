@@ -563,6 +563,7 @@ LG_PUSH_OUT="$(cd "$LP" && printf '%s\n' "refs/heads/feature $NEW refs/heads/fea
 LG_PUSH_RC=$?
 assert_eq "$LG_PUSH_RC" "1" "push-branch: a new commit that adds a leak is blocked"
 assert_contains "$LG_PUSH_OUT" "newleak.txt" "push-branch: the new leak is named"
+assert_contains "$LG_PUSH_OUT" "[home_path]" "push-branch: the added home-directory path is blocked as home_path (range scan covers every category; the tree scan stays host-only so the published tree does not block every push)"
 assert_contains "$LG_PUSH_OUT" "refs/heads/feature" "push-branch: the block names the pushed ref"
 assert_not_contains "$LG_PUSH_OUT" "oldleak.txt" "push-branch: the published leak is not part of the new commit's diff"
 

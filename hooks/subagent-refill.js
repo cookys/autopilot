@@ -4,14 +4,19 @@
 // subagent-refill — SubagentStop writes a pending refill; the parent session's
 // PostToolUse (no agent_id) or Stop delivers it once and remembers the task.
 // SubagentStart consumes that record (younger than 120s) and reports child-start.
-// PreToolUse(Agent|Task) appends a pending-start row (Fleet-Task id from the brief, or none).
-// When SubagentStart has no fresh delivered record it pops that row and reports child-start.
+// PreToolUse(Agent|Task) appends a pending-start row (Fleet-Task id from the brief, or none,
+// plus tool_use_id). A failed Agent/Task (PostToolUseFailure, or PostToolUse with is_error)
+// retires that row. SubagentStart claims the row for this launch (tool_use_id, else the task id
+// read from the child transcript) and reports child-start. With neither id it still pops the
+// oldest fresh row.
 // UserPromptSubmit reads `fleet patrol floor --all --json` and, when this seat has startable
 // work and running children==0, adds additionalContext telling the seat to open a subagent.
 // The same UserPromptSubmit resets this session's stop-fill record to {launched:false, blocks:0}.
 // Stop blocks (at most twice) when this seat still has startable work and this turn launched
-// nothing: decision "block", reason in Traditional Chinese. A third Stop, or stop_hook_active
-// when blocks is already 2, is allowed. AUTOPILOT_STOP_FILL=off skips that block.
+// nothing: decision "block", reason in Traditional Chinese. A fresh pending.json delivered on
+// Stop shares that knob and that two-block budget, and increments the same counter. A third
+// Stop, or stop_hook_active when blocks is already 2, is allowed. AUTOPILOT_STOP_FILL=off
+// skips that block.
 // Floor JSON is `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?, ...}]}`
 // (older `{couriers:[{seats}]}` still accepted). `startable` stays an integer. The one list is
 // the own seat's `startable_tasks` (`{task_id, title, budget_capped}`, oldest first). Rows with
@@ -419,41 +424,86 @@ function pendingStartDir(dir) {
   return path.join(dir, 'pending-start');
 }
 
-function enqueuePendingStart(sessionId, taskId) {
+function enqueuePendingStart(sessionId, taskId, toolUseId) {
   const qdir = pendingStartDir(refillDir(sessionId));
   fs.mkdirSync(qdir, { recursive: true, mode: 0o700 });
   const at = Date.now();
   const name = `${String(at).padStart(15, '0')}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`;
+  const tool = typeof toolUseId === 'string' && toolUseId ? toolUseId : null;
   // Written under a name the queue scan ignores, then renamed in: a pop never sees a half-written row.
   const tmp = path.join(qdir, `.tmp-${name}`);
-  fs.writeFileSync(tmp, JSON.stringify({ at_ms: at, task_id: taskId || null }), { flag: 'wx', mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ at_ms: at, task_id: taskId || null, tool_use_id: tool }), { flag: 'wx', mode: 0o600 });
   fs.renameSync(tmp, path.join(qdir, name));
 }
 
-// Oldest row younger than 120s; older rows are dropped. Missing queue returns null.
-function popPendingStart(dir, now) {
+function pendingStartNames(dir) {
   const qdir = pendingStartDir(dir);
-  let names;
   try {
-    names = fs.readdirSync(qdir).filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort();
+    return { qdir, names: fs.readdirSync(qdir).filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort() };
+  } catch {
+    return { qdir, names: [] };
+  }
+}
+
+function claimQueueFile(file) {
+  const claim = `${file}.claim-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.renameSync(file, claim);
+    return claim;
   } catch {
     return null;
   }
+}
+
+function readClaimedRow(claim) {
+  let row = null;
+  try { row = JSON.parse(fs.readFileSync(claim, 'utf8')); } catch { /* torn row */ }
+  try { fs.unlinkSync(claim); } catch { /* gone */ }
+  return row;
+}
+
+function rowFresh(row, now) {
+  return !!(row && typeof row.at_ms === 'number' && now - row.at_ms < DELIVERED_TTL_MS);
+}
+
+// prefer.tool_use_id, else prefer.task_id, else the oldest fresh row. A selective pop never
+// takes a different launch's row. Stale rows are dropped as they are visited.
+function popPendingStart(dir, now, prefer) {
+  const wantTool = prefer && typeof prefer.tool_use_id === 'string' ? prefer.tool_use_id : '';
+  const wantTask = prefer && typeof prefer.task_id === 'string' ? prefer.task_id : '';
+  const selective = !!(wantTool || wantTask);
+  const { qdir, names } = pendingStartNames(dir);
   for (const name of names) {
     const file = path.join(qdir, name);
-    const claim = `${file}.claim-${process.pid}`;
-    try {
-      fs.renameSync(file, claim);
-    } catch {
-      continue; // another hook took it
+    if (selective) {
+      let peek = null;
+      try { peek = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
+      if (!rowFresh(peek, now)) {
+        const claim = claimQueueFile(file);
+        if (claim) readClaimedRow(claim);
+        continue;
+      }
+      const tool = typeof peek.tool_use_id === 'string' ? peek.tool_use_id : '';
+      const task = typeof peek.task_id === 'string' ? peek.task_id : '';
+      if (wantTool) {
+        if (tool !== wantTool) continue;
+      } else if (task !== wantTask) continue;
     }
-    let row = null;
-    try { row = JSON.parse(fs.readFileSync(claim, 'utf8')); } catch { /* torn row */ }
-    try { fs.unlinkSync(claim); } catch { /* gone */ }
-    if (row && typeof row.at_ms === 'number' && now - row.at_ms < DELIVERED_TTL_MS) return row;
+    const claim = claimQueueFile(file);
+    if (!claim) continue;
+    const row = readClaimedRow(claim);
+    if (rowFresh(row, now)) return row;
   }
   return null;
 }
+
+// One failed Agent/Task launch. tool_use_id wins; otherwise the oldest row with that task id.
+function retirePendingStart(sessionId, prefer) {
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  popPendingStart(refillDir(sessionId), Date.now(), prefer || {});
+}
+
+
 
 function markerTaskId(sessionId) {
   try {
@@ -605,21 +655,49 @@ function parseFleet(res) {
   }
 }
 
+function agentToolFailed(payload) {
+  if (payload.hook_event_name === 'PostToolUseFailure') return true;
+  if (payload.is_error === true) return true;
+  const res = payload.tool_response;
+  return !!(res && typeof res === 'object' && (res.is_error === true || res.isError === true));
+}
+
+// A successful Bash line is not evidence the dispatcher ran when it sits after `||`:
+// `true || scripts/dispatch-author.sh` exits 0 without starting it. `&&` still counts,
+// because a successful command ran that side. Quoted text is ignored.
+function bashRanDispatcher(cmd) {
+  const unquoted = String(cmd).replace(/'(?:\\'|[^'])*'|"(?:\\"|[^"])*"/g, ' ');
+  return /(?:^|[\n;&(]|&&)\s*(?:(?:bash|sh)\s+)?(?:\S*\/)?(?:scripts\/)?dispatch-(?:hetero|author)\.(?:sh|js)\b/.test(unquoted);
+}
+
 function noteToolLaunch(payload, phase) {
   const sessionId = payload.session_id;
   const name = payload.tool_name;
   const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
-  if ((name === 'Agent' || name === 'Task') && phase === 'pre') {
+  if (name === 'Agent' || name === 'Task') {
     const prompt = typeof input.prompt === 'string' ? input.prompt : '';
-    // A Fleet-Task launch counts once the child really started (SubagentStart); the pending-start queue is off
-    // only with the child-report knob, and then the brief alone is the evidence.
-    if (reportOff() && /^Fleet-Task:/m.test(prompt)) setLaunched(sessionId);
+    if (phase === 'fail' || (phase === 'post' && agentToolFailed(payload))) {
+      let taskId = null;
+      try {
+        taskId = require('../scripts/lib/fleet-task-ref.js').findTaskId(prompt);
+      } catch { /* no id */ }
+      retirePendingStart(sessionId, {
+        tool_use_id: typeof payload.tool_use_id === 'string' ? payload.tool_use_id : '',
+        task_id: taskId || '',
+      });
+      return;
+    }
+    if (phase === 'pre') {
+      // A Fleet-Task launch counts once the child really started (SubagentStart); the pending-start queue is off
+      // only with the child-report knob, and then the brief alone is the evidence.
+      if (reportOff() && /^Fleet-Task:/m.test(prompt)) setLaunched(sessionId);
+    }
     return;
   }
   if (name === 'Bash' && phase === 'post') {
     const cmd = typeof input.command === 'string' ? input.command : '';
     // Only a command that runs the dispatcher counts; reading or grepping its file does not.
-    if (/(^|[;&|(]\s*)(?:(?:bash|sh)\s+)?(?:\S*\/)?(?:scripts\/)?dispatch-(?:hetero|author)\.(?:sh|js)\b/m.test(cmd)) setLaunched(sessionId);
+    if (bashRanDispatcher(cmd)) setLaunched(sessionId);
   }
 }
 
@@ -694,7 +772,7 @@ function onPreToolUse(payload) {
   const input = payload.tool_input;
   const prompt = input && typeof input.prompt === 'string' ? input.prompt : '';
   const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
-  enqueuePendingStart(sessionId, findTaskId(prompt));
+  enqueuePendingStart(sessionId, findTaskId(prompt), payload.tool_use_id);
 }
 
 const LIVE_CHILD_MAX_AGE_MS = 6 * 60 * 60 * 1000; // a long tool call must not read as "no child"; only a stamp that never ended and is hours old is dropped
@@ -768,6 +846,56 @@ function onUserPrompt(payload) {
   writePromptNudge(`本席有 ${named.length} 張可開工、0 條 child,請當回合開 subagent：${list}`);
 }
 
+function pauseMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Claim, then read, then rewrite. A start that still holds the pre-claim snapshot must not
+// rename the replacement another start just wrote.
+function takeDeliveredTask(dir, file, now, rowTask) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const claim = `${file}.claim-${process.pid}-${attempt}`;
+    try {
+      fs.renameSync(file, claim);
+    } catch {
+      let waiting = false;
+      let present = false;
+      try {
+        const names = fs.readdirSync(dir);
+        waiting = names.some((n) => n.startsWith('delivered.json.claim-'));
+        present = names.includes('delivered.json');
+      } catch { return null; }
+      if (!waiting && !present) return null;
+      if (waiting) pauseMs(2);
+      continue;
+    }
+    let raw = '';
+    try { raw = fs.readFileSync(claim, 'utf8'); } catch { return null; }
+    let rec = null;
+    try { rec = JSON.parse(raw); } catch { rec = null; }
+    const fresh = rec && typeof rec.at_ms === 'number' && now - rec.at_ms < DELIVERED_TTL_MS
+      && typeof rec.task_id === 'string' && rec.task_id;
+    if (!fresh) {
+      try { fs.renameSync(claim, file); } catch { /* peer took the name */ }
+      return null;
+    }
+    const more = Array.isArray(rec.task_ids) ? rec.task_ids.filter((id) => typeof id === 'string' && id) : [];
+    const ids = more.length ? more : [rec.task_id];
+    const startTask = rowTask ? (ids.includes(rowTask) ? rowTask : null) : ids[0];
+    if (!startTask) {
+      try { fs.renameSync(claim, file); } catch {
+        try { fs.writeFileSync(file, raw); } catch { /* leave the claim */ }
+      }
+      return null;
+    }
+    const rest = ids.filter((id, i) => i !== ids.indexOf(startTask));
+    if (rest.length) writeDelivered(dir, { task_id: rest[0], task_ids: rest, at_ms: rec.at_ms });
+    try { fs.unlinkSync(claim); } catch { /* gone */ }
+    return startTask;
+  }
+  return null;
+}
+
 function onSubagentStart(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
@@ -775,42 +903,18 @@ function onSubagentStart(payload) {
   const dir = refillDir(sessionId);
   const file = path.join(dir, 'delivered.json');
   const now = Date.now();
-  // Both inputs are taken by one atomic rename each, before any fleet call, so concurrent starts never share a row.
-  const entry = reportOff() ? null : popPendingStart(dir, now);
-  const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
-  let rec = null;
+  let seenTask = null;
   try {
-    rec = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    rec = null;
-  }
-  const fresh = rec && typeof rec.at_ms === 'number' && now - rec.at_ms < DELIVERED_TTL_MS
-    && typeof rec.task_id === 'string' && rec.task_id;
-  let deliveredTask = null;
-  if (fresh) {
-    // A fill delivery names several tasks: each SubagentStart takes one and leaves the rest.
-    const more = Array.isArray(rec.task_ids) ? rec.task_ids.filter((id) => typeof id === 'string' && id) : [];
-    const ids = more.length ? more : [rec.task_id];
-    // The launch's own brief names the task; the delivery only supplies one when the brief does not.
-    const startTask = rowTask ? (ids.includes(rowTask) ? rowTask : null) : ids[0];
-    if (startTask) {
-      const claim = `${file}.claim-${process.pid}`;
-      let claimed = false;
-      try {
-        fs.renameSync(file, claim);
-        claimed = true;
-      } catch { /* another start took the record */ }
-      if (claimed) {
-        try { fs.unlinkSync(claim); } catch { /* gone */ }
-        const rest = ids.filter((id, i) => i !== ids.indexOf(startTask));
-        if (rest.length) writeDelivered(dir, { task_id: rest[0], task_ids: rest, at_ms: rec.at_ms });
-        deliveredTask = startTask;
-      }
-    }
-  }
-  if (rowTask || deliveredTask) setLaunched(sessionId);
+    seenTask = require('./subagent-fleet-task.js').readTaskIdFromSubagent(payload, agentId);
+  } catch { /* brief not on disk */ }
+  const toolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id : '';
+  // Both inputs are taken by one atomic rename each, before any fleet call, so concurrent starts never share a row.
+  const entry = reportOff() ? null : popPendingStart(dir, now, { tool_use_id: toolUseId, task_id: seenTask || '' });
+  const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
+  const deliveredTask = takeDeliveredTask(dir, file, now, rowTask);
   let taskId = rowTask || deliveredTask;
   if (!taskId && entry) taskId = markerTaskId(sessionId);
+  if (taskId) setLaunched(sessionId);
   if (!taskId) {
     if (entry) audit(sessionId, 'child-start skipped no task');
     return;
@@ -833,10 +937,16 @@ function reserve(dir, taskId, now) {
   }
 }
 
+function stopBudgetOpen(sessionId) {
+  if (stopFillOff()) return false;
+  return readStopFill(sessionId).blocks < 2;
+}
+
 function deliver(payload, event) {
   if (event === 'PostToolUse' && payload.agent_id) return false;
   const sessionId = payload.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return false;
+  if (event === 'Stop' && !stopBudgetOpen(sessionId)) return false;
   const dir = refillDir(sessionId);
   const pendingFile = path.join(dir, 'pending.json');
   try {
@@ -882,6 +992,8 @@ function deliver(payload, event) {
   writeSuggested(dir, keep);
   const text = textFor(pending);
   if (event === 'Stop') {
+    const state = readStopFill(sessionId);
+    writeStopFill(sessionId, { launched: state.launched, blocks: state.blocks + 1 });
     process.stdout.write(JSON.stringify({ decision: 'block', reason: text }));
   } else {
     process.stdout.write(JSON.stringify({
@@ -931,6 +1043,10 @@ function main() {
     } catch (err) {
       audit(payload.session_id, `subagent-start ${err.message}`);
     }
+    return;
+  }
+  if (event === 'PostToolUseFailure') {
+    try { noteToolLaunch(payload, 'fail'); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
     return;
   }
   if (event === 'PostToolUse' || event === 'Stop') {

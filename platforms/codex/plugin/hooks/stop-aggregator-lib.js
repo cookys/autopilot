@@ -94,15 +94,114 @@ function deriveTaskId(env, payload) {
 }
 
 const PATROL_MAX_BYTES = 1048576;
+const PATROL_ROLLUP_MS = 3600000;
+const PATROL_REASON_PREFIX = 80;
+
+// Session/host rollup state on tmpfs (live dir). AUTOPILOT_PATROL_ROLLUP_STATE overrides for tests.
+// Concurrent processes share no lock: they may each append a line (over-send only), never drop one.
+function rollupStatePath(env) {
+  const over = env.AUTOPILOT_PATROL_ROLLUP_STATE && String(env.AUTOPILOT_PATROL_ROLLUP_STATE).trim();
+  if (over) return over;
+  return path.join(require('./live-session-lib.js').liveBase(), 'patrol-rollup.json');
+}
+
+function rollupWindowMs(env) {
+  const raw = env.AUTOPILOT_PATROL_ROLLUP_MS;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return PATROL_ROLLUP_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return PATROL_ROLLUP_MS;
+  return n;
+}
+
+function loadRollupState(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+    if (e && e.code === 'ENOENT') return { missing: true };
+    return { corrupt: true };
+  }
+  try {
+    const state = JSON.parse(text);
+    if (!state || typeof state !== 'object' || typeof state.window_start_ms !== 'number' || !state.suppressed || typeof state.suppressed !== 'object' || Array.isArray(state.suppressed)) return { corrupt: true };
+    return { state };
+  } catch { return { corrupt: true }; }
+}
+
+function writeRollupState(file, state) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+  try { fs.renameSync(tmp, file); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } throw e; }
+}
+
+function bumpSuppressed(suppressed, gate, reason) {
+  const key = String(gate);
+  const slot = suppressed[key] && typeof suppressed[key] === 'object' ? suppressed[key] : { n: 0, reasons: [] };
+  const reasons = Array.isArray(slot.reasons) ? slot.reasons.slice(0, 5) : [];
+  const prefix = String(reason).slice(0, PATROL_REASON_PREFIX);
+  if (reasons.length < 5 && !reasons.includes(prefix)) reasons.push(prefix);
+  suppressed[key] = { n: (Number(slot.n) || 0) + 1, reasons };
+}
+
+function rollupReason(windowMs, suppressed, gate, reason) {
+  const counts = {};
+  let total = 0;
+  for (const [g, slot] of Object.entries(suppressed)) {
+    const n = Number(slot && slot.n) || 0;
+    if (n <= 0) continue;
+    counts[g] = n;
+    total += n;
+  }
+  counts[String(gate)] = (counts[String(gate)] || 0) + 1;
+  total += 1;
+  const members = Object.entries(counts).map(([g, n]) => `${g} x${n}`).join(', ');
+  const mins = Math.round(windowMs / 60000);
+  return `rollup ${mins}m: ${total} fail-open; members: ${members}; last: ${String(reason).slice(0, 120)}`;
+}
+
 // C1: tell patrol that a gate failed open. One JSON object per line {ts, gate, seat, task_id, reason, kind:"fail_open"}.
 // Rotation: past PATROL_MAX_BYTES the file is renamed to <file>.1 (replacing the older one) before the append.
-// Best effort and itself fail-open: it never throws.
+// Within one window (AUTOPILOT_PATROL_ROLLUP_MS, default 3600000; 0 = off) at most one new line is appended:
+// the first fail-open is written as itself and opens the window; later ones only increment suppressed;
+// the next fail-open after the window expires appends one gate:"rollup" line that includes itself, unless
+// nothing was suppressed, in which case that event is written as a normal first line of a new window.
+// A damaged or unwritable state file falls back to appending the original line. Never throws.
 function notifyPatrol(env, gate, reason, taskId) {
   try { process.stderr.write(`stop-aggregator: fail-open (${gate}): ${reason}\n`); } catch { /* ignore */ }
   try {
     const file = patrolPath(env);
-    try { if (fs.statSync(file).size > PATROL_MAX_BYTES) fs.renameSync(file, `${file}.1`); } catch { /* absent */ }
-    appendRow(file, { ts: new Date().toISOString(), gate, seat: seatOf(env), task_id: taskId || null, reason: String(reason).slice(0, 500), kind: 'fail_open' });
+    const original = { ts: new Date().toISOString(), gate, seat: seatOf(env), task_id: taskId || null, reason: String(reason).slice(0, 500), kind: 'fail_open' };
+    const deliver = (row) => {
+      try { if (fs.statSync(file).size > PATROL_MAX_BYTES) fs.renameSync(file, `${file}.1`); } catch { /* absent */ }
+      appendRow(file, row);
+    };
+    const windowMs = rollupWindowMs(env);
+    if (windowMs === 0) { deliver(original); return; }
+    let loaded;
+    let stateFile;
+    try {
+      stateFile = rollupStatePath(env);
+      loaded = loadRollupState(stateFile);
+    } catch { deliver(original); return; }
+    if (loaded.corrupt) { deliver(original); return; }
+    const now = Date.now();
+    const open = { window_start_ms: now, suppressed: {} };
+    if (loaded.missing || now - loaded.state.window_start_ms >= windowMs) {
+      const suppressed = loaded.missing ? {} : loaded.state.suppressed;
+      const pending = Object.values(suppressed).reduce((s, slot) => s + (Number(slot && slot.n) || 0), 0);
+      if (!loaded.missing && pending > 0) {
+        deliver({ ...original, gate: 'rollup', reason: rollupReason(windowMs, suppressed, gate, reason).slice(0, 500) });
+        try { writeRollupState(stateFile, open); } catch { /* line already sent; next call may over-send */ }
+        return;
+      }
+      deliver(original);
+      try { writeRollupState(stateFile, open); } catch { /* already appended; next call may over-send */ }
+      return;
+    }
+    const suppressed = loaded.state.suppressed;
+    bumpSuppressed(suppressed, gate, reason);
+    try {
+      writeRollupState(stateFile, { window_start_ms: loaded.state.window_start_ms, suppressed });
+    } catch { deliver(original); }
   } catch { /* ignore */ }
 }
 

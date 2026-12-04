@@ -195,3 +195,70 @@ test('a member that crashes or times out is released with a patrol notice; exit 
   assert.ok(readRows(PATROL).some((x) => x.kind === 'fail_open' && x.gate === 'native-msg-record' && /^member_failed/.test(x.reason)));
   assert.ok(rowsOf(s).some((x) => x.gate === 'native-msg-record' && x.verdict === 'release' && /member_error/.test(x.reason)));
 });
+
+test('fail-open patrol rollup: ten member_failed in one window append one line; the next after expiry appends one rollup', () => {
+  const { notifyPatrol } = require('./stop-aggregator-lib.js');
+  const patrol = path.join(SB, 'rollup-patrol.jsonl');
+  const state = path.join(SB, 'patrol-rollup.json');
+  fs.rmSync(patrol, { force: true });
+  fs.rmSync(state, { force: true });
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  for (let i = 0; i < 6; i++) notifyPatrol(base, 'native-msg-record', `member_failed: timeout ${i}`, '01M8TASKAAAAAAAAAAAAAAAAA1');
+  for (let i = 0; i < 4; i++) notifyPatrol(base, 'pm-intake-b', `member_failed: timeout b${i}`);
+  let rows = readRows(patrol);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].gate, 'native-msg-record');
+  assert.equal(rows[0].kind, 'fail_open');
+  assert.match(rows[0].reason, /^member_failed: timeout 0$/);
+  const st = JSON.parse(fs.readFileSync(state, 'utf8'));
+  assert.equal(st.suppressed['native-msg-record'].n, 5);
+  assert.equal(st.suppressed['pm-intake-b'].n, 4);
+  st.window_start_ms = Date.now() - 3600001;
+  fs.writeFileSync(state, JSON.stringify(st));
+  notifyPatrol(base, 'pm-intake-b', 'member_failed: timeout last-one-reason');
+  rows = readRows(patrol);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].gate, 'rollup');
+  assert.equal(rows[1].kind, 'fail_open');
+  assert.equal(rows[1].reason, 'rollup 60m: 10 fail-open; members: native-msg-record x5, pm-intake-b x5; last: member_failed: timeout last-one-reason');
+  const opened = JSON.parse(fs.readFileSync(state, 'utf8'));
+  assert.deepEqual(opened.suppressed, {});
+  opened.window_start_ms = Date.now() - 3600001;
+  fs.writeFileSync(state, JSON.stringify(opened));
+  notifyPatrol(base, 'askpm-remind', 'member_failed: alone');
+  rows = readRows(patrol);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2].gate, 'askpm-remind');
+  assert.equal(rows[2].reason, 'member_failed: alone');
+});
+
+test('fail-open patrol rollup off (AUTOPILOT_PATROL_ROLLUP_MS=0) appends one line per event', () => {
+  const { notifyPatrol } = require('./stop-aggregator-lib.js');
+  const patrol = path.join(SB, 'rollup-off-patrol.jsonl');
+  const state = path.join(SB, 'patrol-rollup-off.json');
+  fs.rmSync(patrol, { force: true });
+  fs.rmSync(state, { force: true });
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_PATROL_ROLLUP_MS: '0', AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  for (let i = 0; i < 6; i++) notifyPatrol(base, 'native-msg-record', `member_failed: timeout ${i}`);
+  for (let i = 0; i < 4; i++) notifyPatrol(base, 'pm-intake-b', `member_failed: timeout b${i}`);
+  const rows = readRows(patrol);
+  assert.equal(rows.length, 10);
+  assert.ok(rows.every((x) => x.kind === 'fail_open' && x.gate !== 'rollup'));
+  assert.equal(fs.existsSync(state), false);
+});
+
+test('fail-open patrol rollup: a damaged state file appends every line', () => {
+  const { notifyPatrol } = require('./stop-aggregator-lib.js');
+  const patrol = path.join(SB, 'rollup-bad-patrol.jsonl');
+  const state = path.join(SB, 'patrol-rollup-bad.json');
+  fs.rmSync(patrol, { force: true });
+  fs.writeFileSync(state, '{');
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  notifyPatrol(base, 'native-msg-record', 'member_failed: a');
+  notifyPatrol(base, 'pm-intake-b', 'member_failed: b');
+  const rows = readRows(patrol);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].gate, 'native-msg-record');
+  assert.equal(rows[1].gate, 'pm-intake-b');
+  assert.equal(fs.readFileSync(state, 'utf8'), '{');
+});

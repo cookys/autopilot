@@ -63,7 +63,7 @@ function envFor(extra = {}) {
   for (const k of Object.keys(env)) if (/^(FLEET|AUTOPILOT_|CLAUDE_CODE_SESSION)/.test(k)) delete env[k];
   return {
     ...env, HOME: SB, XDG_STATE_HOME: path.join(SB, 'xdg'), AUTOPILOT_LIVE_DIR: LIVE, AUTOPILOT_STOP_AUDIT: AUDIT, AUTOPILOT_PATROL_NOTICES: PATROL,
-    AUTOPILOT_HOOK_LOG: 'off', FLEET_BIN: STUB, STUB_DIR: STUBDIR, AUTOPILOT_FLEET_ADDRESS: PM_ADDR, AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS: '3000', ...extra,
+    AUTOPILOT_HOOK_LOG: 'off', AUTOPILOT_PATROL_ROLLUP_MS: '0', FLEET_BIN: STUB, STUB_DIR: STUBDIR, AUTOPILOT_FLEET_ADDRESS: PM_ADDR, AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS: '3000', ...extra,
   };
 }
 function runHook(file, tp, env, session = sid('s')) {
@@ -242,7 +242,7 @@ test('e2e through the registered aggregator: block is merged, charged once, audi
 // ---- (a) patrol format, rotation (b) task id derivation (c) override audit ----
 test('patrol notice: one JSON object per line {ts, gate, seat, task_id, reason, kind:"fail_open"}; rotates past 1 MiB', () => {
   fresh();
-  const env = envFor();
+  const env = envFor({ AUTOPILOT_PATROL_ROLLUP_MS: '0' });
   notifyPatrol(env, 'some-gate', 'because', '01M8TASKAAAAAAAAAAAAAAAAA1');
   notifyPatrol(env, 'other-gate', 'again');
   const r = rows(PATROL);

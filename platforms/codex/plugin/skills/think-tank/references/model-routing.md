@@ -27,20 +27,22 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 
 ## Default Routing Table
 
+CP dispatch defaults (plan 2026-12-04). A more expensive engine than the row's default needs an `Escalation: <signal>` line in the brief. Role name, model, and mode for `resolve-dispatch` stay in `scripts/lib/routing-table.json` (`roles`).
+
 <!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->
-| Role | Model | Mode | Rationale |
-|------|-------|------|-----------|
-| **planner** | sonnet | plan | Analysis tasks: sonnet ≥ opus accuracy, -34% cost |
-| **reviewer** | opus | plan | Safety-critical gate: headroom over cost (2026-04 parity benchmark is stale — see Evidence); matches agents/reviewer.md frontmatter |
-| **debugger** | opus | plan | Same headroom rationale as reviewer; matches agents/debugger.md frontmatter |
-| **implementer** | sonnet | default | hands tier — brain (fable/opus) briefs and adjudicates, never implements (owner ruling 2026-09-04, plan 2026-09-04-default-dispatch-topology). Load route: while the own pool's Claude 5H usage (newest seat reading in `fleet seats --quota --json`; no 5H number in the pool -> its 7D over 80%, `threshold_7d_pct`; other pools never count) is over 70% (`pool_mech_route.load_route.threshold_pct`) it resolves to grok, then agy, then codex; unreadable usage keeps sonnet; a project override row wins; the data-class gate still applies |
-| **deep-reasoner** | opus | plan | Reasoning-dense consults: architecture, complex debugging analysis, algorithm design — returns actionable conclusions to the orchestrator (capability-tier routing; 2026-07 orchestrator-economy absorption) |
-| **fast-worker** | sonnet | default | Mechanical sub-steps: boilerplate, bulk edits, formatting, test scaffolding — burns worker-tier tokens instead of the (possibly premium/capped) session model. Same load route as implementer (grok, then agy, then codex above 70% own-pool Claude 5H, or 80% 7D when the pool has no 5H) |
-| **hands** | haiku | default | Mechanical implementation cuts: boilerplate, bulk edits, scaffolding — owner ruling 2026-09-04, plan 2026-09-04-default-dispatch-topology |
-| **test-runner** | haiku | default | Execution-focused, speed priority |
-| **researcher** | sonnet | default | Web search + synthesis, needs tools |
-| **think-tank-role** | sonnet | plan | Analysis only, no implementation |
-| **ar-analyst** | haiku | default | AR transcript digest. First seat is haiku, then sonnet, then grok, carbon, hydrogen, astra. `--data-class transcript` stays on the allowlist in `scripts/lib/data-class-policy.json`. |
+| Type | Default | Escalation signal -> engine | Downgrade | Evidence |
+|------|---------|------------------------------|-----------|----------|
+| architecture | astra or neon (external pool, two proposals) | both proposals miss compatibility/rollback, or the change crosses >=3 modules, permissions, or a data migration -> fable | keep the existing interface -> sonnet | inference n=3 |
+| plan review | sonnet, one round, with a counterexample | a blocking dispute remains after one round -> fable, at most 2 rounds | missing field -> script; GLM barred | partial |
+| solution search / research | non-private: neon; private or transcript: sonnet | two rounds with no usable conclusion -> fable, read-only | one known source -> local excerpt | inference n=2 |
+| implementation | closed spec: local GLM; otherwise sonnet foreman | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
+| code review | sonnet, sha and file list locked | permissions, safety gate, data migration, live pin, or >300 lines -> fable | formatting -> lint; GLM barred | partial |
+| debug | sonnet | two root-cause hypotheses both reproduced and rejected -> astra, then fable | known error code -> local compare | inference n=2 |
+| test writing | local GLM (spec locked) | reviewer catches a false green -> sonnet | same-shape boundary -> parameterized generator | inference |
+| inventory / verification | sonnet; batch several checks into one dispatch | still contradictory after the source is checked -> fable | fixed fields -> script | recorded |
+| summary / digest | transcript: sonnet; non-private documents: local GLM/Qwen | a mutually exclusive decision must be settled -> opus | fixed fields -> haiku | recorded |
+| operations | script SOP; flexible part sonnet | irreversible, or a rollback check fails -> stop and hand to the PM | patrol is all script | inference |
+| report to the operator | the chair writes it, within three lines | — | long draft -> sonnet | inference |
 <!-- END GENERATED DEFAULT ROUTING TABLE -->
 
 ## Agent Dispatch Pattern
@@ -129,16 +131,6 @@ Based on benchmark (2026-04-13, 90 runs, 10 real cases, 6 providers):
 - Runtime constraint (mode:"plan") achieves 95-100% compliance
 - Model strength doesn't affect boundary violation rate
 - Cost: opus $0.115 → sonnet $0.074 → haiku $0.037 per run
-
-**Staleness note (2026-07-05 audit)**: the 2026-04-13 benchmark predates the current
-model generation, its raw per-task artifacts were never checked in (only this summary
-survives), and its own numbers disagree (the old table rows said "100%", this block says
-97% vs 88%, the v2.6.0 CHANGELOG says 94-98% "model choice barely matters"). Treat it as
-historical parity-at-best evidence, not a live ranking. reviewer/debugger are therefore
-routed to **opus for headroom on the safety-critical gate** (owner decision; sonnet
-remains a valid cost-arbitrage override via `.claude/model-routing-config.md`). For
-fresh reviewer evidence, run the live instrument instead: `scripts/engine-qualify.sh`
-over `evals/known-bad/` (false-pass-on-critical is the metric that matters).
 
 ---
 

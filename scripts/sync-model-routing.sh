@@ -43,13 +43,18 @@ esac
 
 [ -f "$CANONICAL" ] || { echo "✗ canonical missing: $CANONICAL" >&2; exit 2; }
 
-# Generate/check Default Routing Table from scripts/lib/routing-table.json
+# Generate/check Default Routing Table from scripts/lib/routing-table.json cp_types.
+# Role/model/mode rows stay in that JSON for resolve-dispatch; this block is the CP table.
 TABLE_RESULT=$(node -e '
 const fs = require("fs");
 const tablePath = "scripts/lib/routing-table.json";
 const mdPath = process.argv[1];
 const mode = process.argv[2];
-const roles = JSON.parse(fs.readFileSync(tablePath, "utf8")).roles || {};
+const cp = JSON.parse(fs.readFileSync(tablePath, "utf8")).cp_types;
+if (!Array.isArray(cp) || cp.length === 0) {
+  console.error("✗ cp_types missing in " + tablePath);
+  process.exit(2);
+}
 const md = fs.readFileSync(mdPath, "utf8");
 const BEGIN = "<!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->";
 const END = "<!-- END GENERATED DEFAULT ROUTING TABLE -->";
@@ -60,18 +65,13 @@ if (bi < 0 || ei < 0 || ei <= bi) {
   process.exit(2);
 }
 const existingBlock = md.slice(bi + BEGIN.length, ei).trim();
-const rationales = {};
-for (const line of existingBlock.split("\n")) {
-  const m = /^\|\s*\*\*([^*]+)\*\*\s*\|\s*[^|]*\|\s*[^|]*\|\s*(.*?)\s*\|$/.exec(line);
-  if (m) rationales[m[1].trim()] = m[2].trim();
-}
+const cell = (value) => String(value || "").replace(/\|/g, "/");
 const lines = [
-  "| Role | Model | Mode | Rationale |",
-  "|------|-------|------|-----------|",
+  "| Type | Default | Escalation signal -> engine | Downgrade | Evidence |",
+  "|------|---------|------------------------------|-----------|----------|",
 ];
-for (const [role, cfg] of Object.entries(roles)) {
-  const rat = rationales[role] || "";
-  lines.push(`| **${role}** | ${cfg.model} | ${cfg.mode} | ${rat} |`);
+for (const row of cp) {
+  lines.push("| " + [row.type, row.default, row.escalation, row.downgrade, row.evidence].map(cell).join(" | ") + " |");
 }
 const generated = lines.join("\n");
 if (mode === "check") {

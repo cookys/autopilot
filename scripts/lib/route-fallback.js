@@ -1,0 +1,372 @@
+#!/usr/bin/env node
+'use strict';
+// route-fallback.js — CP dispatch fallback (PM ruling: local LLMs are off until a probe says otherwise).
+//
+// Chains (first choice wins again as soon as its probe is up; no table edit):
+//   implementation / tests : glm -> sonnet -> astra
+//   summary (non-private)  : local -> sonnet
+//   research (non-private) : neon -> sonnet
+//
+// Local availability is GET <base>/v1/models, 2s budget. Bases come from
+// AUTOPILOT_LOCAL_LLM_BASES (comma-separated) or AUTOPILOT_ENDPOINT_GLM_LOCAL_URL
+// and AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL (:8001 / :8002 style). No base means down.
+// External availability is one fresh row in the HARNESS section of `fleet seats --quota`
+// (5H percent under 100, or 5H "-" with 7D under 100; STALE is down).
+// neon -> harness agy (not agyclaude); astra -> codex; sonnet -> claude or agyclaude.
+//
+// pick() returns {engine, line, error}. `line` is `Route-Fallback: <reason>` only when
+// the engine is not the first choice. A probe throw sets error and leaves engine null
+// so the caller can fail open. Tests pass `probe`. AUTOPILOT_ROUTE_PROBE_STUB is a JSON
+// object of engine -> boolean, or the string "error".
+
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const CHAINS = Object.freeze({
+  implementation: Object.freeze(['glm', 'sonnet', 'astra']),
+  tests: Object.freeze(['glm', 'sonnet', 'astra']),
+  summary: Object.freeze(['local', 'sonnet']),
+  research: Object.freeze(['neon', 'sonnet']),
+});
+
+const ENGINE_RANK = Object.freeze({
+  local: 0, glm: 0, qwen: 0,
+  haiku: 1,
+  sonnet: 2,
+  neon: 3, astra: 3, grok: 3,
+  opus: 4,
+  fable: 5,
+});
+
+const TABLE_PATH = path.join(__dirname, 'routing-table.json');
+
+function loadCpTypes() {
+  const doc = JSON.parse(fs.readFileSync(TABLE_PATH, 'utf8'));
+  if (!Array.isArray(doc.cp_types)) {
+    throw new Error('routing-table.json cp_types missing');
+  }
+  return doc.cp_types;
+}
+
+function isLocalName(engine) {
+  return engine === 'glm' || engine === 'local' || engine === 'qwen';
+}
+
+function rankOfModel(model) {
+  const s = String(model || '').toLowerCase();
+  if (!s) return null;
+  if (s.includes('fable')) return ENGINE_RANK.fable;
+  if (s.includes('opus')) return ENGINE_RANK.opus;
+  if (s.includes('astra') || s.includes('neon') || s.includes('grok') || s.includes('gemini')) return ENGINE_RANK.neon;
+  if (s.includes('sonnet')) return ENGINE_RANK.sonnet;
+  if (s.includes('haiku')) return ENGINE_RANK.haiku;
+  if (s.includes('glm') || s.includes('qwen') || s === 'local') return ENGINE_RANK.local;
+  return ENGINE_RANK.sonnet;
+}
+
+function localBases(env) {
+  const listed = String(env.AUTOPILOT_LOCAL_LLM_BASES || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (listed.length) return listed;
+  return ['AUTOPILOT_ENDPOINT_GLM_LOCAL_URL', 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL']
+    .map((key) => String(env[key] || '').trim())
+    .filter(Boolean);
+}
+
+function modelsUrl(base) {
+  const clean = String(base).replace(/\/+$/, '');
+  return clean.endsWith('/v1') ? `${clean}/models` : `${clean}/v1/models`;
+}
+
+function httpOk(base, timeoutMs) {
+  let url;
+  try { url = new URL(modelsUrl(base)); } catch { return false; }
+  const lib = url.protocol === 'https:' ? https : http;
+  const sab = new SharedArrayBuffer(4);
+  const flag = new Int32Array(sab);
+  const req = lib.request(url, { method: 'GET', headers: { accept: 'application/json' } }, (res) => {
+    res.resume();
+    Atomics.store(flag, 0, res.statusCode === 200 ? 1 : 2);
+    Atomics.notify(flag, 0);
+  });
+  const finish = () => {
+    if (Atomics.load(flag, 0) === 0) {
+      Atomics.store(flag, 0, 2);
+      Atomics.notify(flag, 0);
+    }
+  };
+  req.on('error', finish);
+  req.setTimeout(timeoutMs, () => { req.destroy(); finish(); });
+  req.end();
+  Atomics.wait(flag, 0, 0, timeoutMs + 50);
+  return Atomics.load(flag, 0) === 1;
+}
+
+function probeLocal(env, timeoutMs) {
+  const bases = localBases(env);
+  for (const base of bases) {
+    if (httpOk(base, timeoutMs)) return true;
+  }
+  return false;
+}
+
+function parseHarnessQuota(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*HARNESS\b/.test(line));
+  if (start < 0) {
+    const err = new Error('HARNESS section missing from fleet seats --quota');
+    err.code = 'PROBE';
+    throw err;
+  }
+  const rows = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) break;
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 6) continue;
+    rows.push({
+      harness: parts[0],
+      five: parts[4],
+      seven: parts[5],
+      stale: /STALE/i.test(line),
+    });
+  }
+  return rows;
+}
+
+function percent(token) {
+  const m = /^(\d+)%$/.exec(token);
+  return m ? Number(m[1]) : null;
+}
+
+function rowMatches(row, family) {
+  if (family === 'agy') return row.harness === 'agy';
+  if (family === 'codex') return row.harness === 'codex';
+  if (family === 'claude') return row.harness === 'claude' || row.harness.startsWith('agyclaude');
+  return false;
+}
+
+function harnessAvailable(rows, family) {
+  return rows.some((row) => {
+    if (!rowMatches(row, family) || row.stale) return false;
+    const five = percent(row.five);
+    if (five !== null) return five < 100;
+    const seven = percent(row.seven);
+    return row.five === '-' && seven !== null && seven < 100;
+  });
+}
+
+function familyFor(engine) {
+  if (engine === 'neon') return 'agy';
+  if (engine === 'astra') return 'codex';
+  if (engine === 'sonnet' || engine === 'opus' || engine === 'fable' || engine === 'haiku') return 'claude';
+  return null;
+}
+
+function readQuotaText() {
+  return execFileSync('fleet', ['seats', '--quota'], {
+    encoding: 'utf8',
+    timeout: 15000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function pick(chain, probe) {
+  if (!Array.isArray(chain) || chain.length === 0) {
+    return { engine: null, line: null, error: null };
+  }
+  for (let i = 0; i < chain.length; i++) {
+    let ok;
+    try {
+      ok = probe(chain[i]);
+    } catch (error) {
+      return { engine: null, line: null, error };
+    }
+    if (ok && typeof ok.then === 'function') {
+      throw new Error('pick() probe must be synchronous; use advise()');
+    }
+    if (ok) {
+      if (i === 0) return { engine: chain[i], line: null, error: null };
+      return {
+        engine: chain[i],
+        line: `Route-Fallback: ${chain[0]} unavailable; using ${chain[i]}`,
+        error: null,
+      };
+    }
+  }
+  return { engine: null, line: null, error: null };
+}
+
+async function pickAsync(chain, probe) {
+  if (!Array.isArray(chain) || chain.length === 0) {
+    return { engine: null, line: null, error: null };
+  }
+  for (let i = 0; i < chain.length; i++) {
+    let ok;
+    try {
+      ok = await probe(chain[i]);
+    } catch (error) {
+      return { engine: null, line: null, error };
+    }
+    if (ok) {
+      if (i === 0) return { engine: chain[i], line: null, error: null };
+      return {
+        engine: chain[i],
+        line: `Route-Fallback: ${chain[0]} unavailable; using ${chain[i]}`,
+        error: null,
+      };
+    }
+  }
+  return { engine: null, line: null, error: null };
+}
+
+function stubProbe(raw) {
+  if (raw === 'error') {
+    return () => { throw new Error('injected probe error'); };
+  }
+  const table = JSON.parse(raw);
+  return (engine) => Boolean(table[engine]);
+}
+
+function makeProbe(env, quotaText) {
+  const stub = env.AUTOPILOT_ROUTE_PROBE_STUB;
+  if (stub) return stubProbe(stub);
+  let local = null;
+  let rows = null;
+  return (engine) => {
+    if (isLocalName(engine)) {
+      if (local === null) local = probeLocal(env, 2000);
+      return local;
+    }
+    const family = familyFor(engine);
+    if (!family) return false;
+    if (!rows) rows = parseHarnessQuota(quotaText !== undefined ? quotaText : readQuotaText());
+    return harnessAvailable(rows, family);
+  };
+}
+
+const ROLE_TYPE = Object.freeze({
+  planner: 'plan-review',
+  reviewer: 'review',
+  debugger: 'debug',
+  implementer: 'implementation',
+  author: 'implementation',
+  researcher: 'research',
+  'think-tank-role': 'research',
+  'test-runner': 'tests',
+  'ar-analyst': 'inventory',
+  hands: 'implementation',
+});
+
+const HINTS = [
+  [/architect|架構/, 'architecture'],
+  [/plan-review|計畫審查/, 'plan-review'],
+  [/research|研究/, 'research'],
+  [/implement|實作/, 'implementation'],
+  [/review|審查/, 'review'],
+  [/debug|除錯/, 'debug'],
+  [/\btests?\b|測試/, 'tests'],
+  [/inventory|盤點/, 'inventory'],
+  [/digest|summary|摘要/, 'summary'],
+  [/\bops\b|維運/, 'ops'],
+  [/report|回報/, 'report'],
+];
+
+function headText(prompt) {
+  return String(prompt || '').split(/\r?\n/).slice(0, 12).join('\n');
+}
+
+function briefFacts(prompt) {
+  const head = headText(prompt);
+  const typeLine = head.match(/^Type:\s*(.+)$/im);
+  let typeId = '';
+  if (typeLine) {
+    const raw = typeLine[1].trim();
+    const known = loadCpTypes().some((row) => row.id === raw);
+    if (known) typeId = raw;
+    else {
+      for (const [re, id] of HINTS) {
+        if (re.test(raw)) { typeId = id; break; }
+      }
+    }
+  }
+  if (!typeId) {
+    const role = head.match(/^Role:\s*([A-Za-z][\w-]*)/im);
+    if (role && ROLE_TYPE[role[1].toLowerCase()]) typeId = ROLE_TYPE[role[1].toLowerCase()];
+  }
+  const closed = /closed[- ]spec|規格封閉/i.test(head);
+  const priv = /data-class:\s*private/i.test(head) || /\btranscript\b/i.test(head) || /^Private:\s*yes/im.test(head);
+  return { typeId, closed, priv };
+}
+
+function defaultEngines(row, facts) {
+  if (row.id === 'implementation') return facts.closed ? ['glm'] : ['sonnet'];
+  if (row.id === 'research') return facts.priv ? ['sonnet'] : ['neon'];
+  if (row.id === 'summary') return facts.priv ? ['sonnet'] : ['local'];
+  return Array.isArray(row.engines) ? row.engines : [];
+}
+
+function escalationDecision(prompt, model) {
+  const facts = briefFacts(prompt);
+  if (!facts.typeId) return { needed: false, typeId: '' };
+  const row = loadCpTypes().find((item) => item.id === facts.typeId);
+  if (!row) return { needed: false, typeId: facts.typeId };
+  const engines = defaultEngines(row, facts);
+  if (engines.length === 0) return { needed: false, typeId: facts.typeId };
+  const ceiling = Math.min(...engines.map((name) => ENGINE_RANK[name]));
+  const got = rankOfModel(model);
+  const hasLine = /^Escalation:\s*\S/m.test(String(prompt || ''));
+  return {
+    needed: got !== null && got > ceiling && !hasLine,
+    typeId: facts.typeId,
+    ceiling,
+    got,
+  };
+}
+
+function chainForBrief(prompt) {
+  const facts = briefFacts(prompt);
+  if (!facts.typeId) return null;
+  if ((facts.typeId === 'summary' || facts.typeId === 'research') && facts.priv) return null;
+  const chain = CHAINS[facts.typeId];
+  return chain || null;
+}
+
+function advise(prompt, env, quotaText) {
+  const chain = chainForBrief(prompt);
+  if (!chain) return { engine: null, line: null, error: null };
+  let probe;
+  try {
+    probe = makeProbe(env || process.env, quotaText);
+  } catch (error) {
+    return { engine: null, line: null, error };
+  }
+  return pick(chain, probe);
+}
+
+module.exports = {
+  CHAINS,
+  ENGINE_RANK,
+  loadCpTypes,
+  parseHarnessQuota,
+  harnessAvailable,
+  pick,
+  pickAsync,
+  makeProbe,
+  probeLocal,
+  briefFacts,
+  escalationDecision,
+  chainForBrief,
+  advise,
+  rankOfModel,
+};
+
+if (require.main === module) {
+  const prompt = process.argv[2] || '';
+  const model = process.argv[3] || '';
+  const result = advise(prompt, process.env);
+  const error = result.error ? String(result.error.message || result.error) : null;
+  process.stdout.write(`${JSON.stringify({ engine: result.engine, line: result.line, error, escalation: escalationDecision(prompt, model) })}\n`);
+}

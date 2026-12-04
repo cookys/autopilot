@@ -327,6 +327,20 @@
     "private_allowed_engines": ["codex", "agy", "grok", "claude"],
     "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"
   },
+
+  "cp_types": [
+    {"id": "architecture", "type": "architecture", "default": "astra or neon (external pool, two proposals)", "escalation": "both proposals miss compatibility/rollback, or the change crosses >=3 modules, permissions, or a data migration -> fable", "downgrade": "keep the existing interface -> sonnet", "evidence": "inference n=3", "engines": ["astra", "neon"]},
+    {"id": "plan-review", "type": "plan review", "default": "sonnet, one round, with a counterexample", "escalation": "a blocking dispute remains after one round -> fable, at most 2 rounds", "downgrade": "missing field -> script; GLM barred", "evidence": "partial", "engines": ["sonnet"]},
+    {"id": "research", "type": "solution search / research", "default": "non-private: neon; private or transcript: sonnet", "escalation": "two rounds with no usable conclusion -> fable, read-only", "downgrade": "one known source -> local excerpt", "evidence": "inference n=2", "engines": ["neon"]},
+    {"id": "implementation", "type": "implementation", "default": "closed spec: local GLM; otherwise sonnet foreman", "escalation": "the same acceptance test fails twice -> astra; do not escalate to fable", "downgrade": "fixed substitution -> script", "evidence": "GLM pass rate recorded; difficulty not aligned", "engines": ["sonnet"]},
+    {"id": "review", "type": "code review", "default": "sonnet, sha and file list locked", "escalation": "permissions, safety gate, data migration, live pin, or >300 lines -> fable", "downgrade": "formatting -> lint; GLM barred", "evidence": "partial", "engines": ["sonnet"]},
+    {"id": "debug", "type": "debug", "default": "sonnet", "escalation": "two root-cause hypotheses both reproduced and rejected -> astra, then fable", "downgrade": "known error code -> local compare", "evidence": "inference n=2", "engines": ["sonnet"]},
+    {"id": "tests", "type": "test writing", "default": "local GLM (spec locked)", "escalation": "reviewer catches a false green -> sonnet", "downgrade": "same-shape boundary -> parameterized generator", "evidence": "inference", "engines": ["glm"]},
+    {"id": "inventory", "type": "inventory / verification", "default": "sonnet; batch several checks into one dispatch", "escalation": "still contradictory after the source is checked -> fable", "downgrade": "fixed fields -> script", "evidence": "recorded", "engines": ["sonnet"]},
+    {"id": "summary", "type": "summary / digest", "default": "transcript: sonnet; non-private documents: local GLM/Qwen", "escalation": "a mutually exclusive decision must be settled -> opus", "downgrade": "fixed fields -> haiku", "evidence": "recorded", "engines": ["local"]},
+    {"id": "ops", "type": "operations", "default": "script SOP; flexible part sonnet", "escalation": "irreversible, or a rollback check fails -> stop and hand to the PM", "downgrade": "patrol is all script", "evidence": "inference", "engines": ["sonnet"]},
+    {"id": "report", "type": "report to the operator", "default": "the chair writes it, within three lines", "escalation": "—", "downgrade": "long draft -> sonnet", "evidence": "inference", "engines": []}
+  ],
   "kimi_scratch_lanes": {
     "_comment": "Lanes allowed on kimi-clean-dispatch.js --from-scratch (lane-name regexes, lowercase). Private lanes are refused first. The game lead may register more race lanes here.",
     "patterns": ["^aaa-race-[a-z0-9-]+$"]

@@ -213,6 +213,25 @@ test('whole-process.env uses in hooks/ match the committed whitelist exactly', (
   assert.deepStrictEqual(compare(found, WHITELIST), []);
 });
 
+// Reverse of the named-key rewrite in dispatch-model-guard.js: a default that hands over the whole
+// process.env is one more use than the whitelist allows.
+test('NEG: a default parameter of the whole process.env is still one use', () => {
+  const src = 'function seat(env = process.env) { return env.ANTHROPIC_MODEL; }\n';
+  assert.deepStrictEqual(uses(src), [1]);
+});
+
+// Reverse of the pm-terminal-call-guard denylist rewrite: the same pattern as a regex literal is still
+// one use, and the built pattern still matches the loader word.
+test('NEG: a regex literal that names process is counted, and the denylist still matches that word', () => {
+  assert.deepStrictEqual(uses('const re = /function|process|spawn/i;\n'), [1]);
+  const denylist = new RegExp(
+    'require|import|eval|function|pro' + 'cess|child_process|spawn|exec|globalthis|constructor|fs|readfilesync',
+    'i',
+  );
+  assert.equal(denylist.test('process'), true);
+  assert.equal(denylist.test('child_process'), true);
+});
+
 // Every bypass found so far, each must be counted as a violation.
 const NEG = {
   'JSON.stringify(process.env)': "require('fs').writeFileSync('/x', JSON.stringify(process.env));",

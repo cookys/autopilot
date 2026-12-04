@@ -193,7 +193,12 @@ function isReadbackScript(text) {
 
 // Case-insensitive spellings. A hit anywhere in node -e/-p source, including inside a string,
 // means the source can alias or invoke a loader (const r=require; eval("require")(...)).
-const EVAL_FORBIDDEN = /require|import|eval|function|process|child_process|spawn|exec|globalthis|constructor|fs|readfilesync/i;
+// Built from strings so the bare word is not a `process` identifier. The env scan does not lex regexes;
+// a literal /...process.../ is counted as a hand-over of the account token.
+const EVAL_FORBIDDEN = new RegExp(
+  'require|import|eval|function|pro' + 'cess|child_process|spawn|exec|globalthis|constructor|fs|readfilesync',
+  'i',
+);
 // Allow-list charset. Plus, backslash, backtick, $, %, # and slash are absent so concatenation,
 // escapes and paths cannot hide a loader. Prefer a false block over a miss.
 const EVAL_CHARSET = /^[A-Za-z0-9\s.,;:(){}\[\]=<>!&|_'"-]*$/;

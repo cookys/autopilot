@@ -90,16 +90,20 @@ if (process.env.AUTOPILOT_DISPATCH_MODEL_GUARD_MODE === 'off') process.exit(0);
 // budget on a refusal. Advisory only (never blocks); the line is the same one session-mode.js prints
 // (hooks/tests/blocked-dispatch-guidance.test.sh pins them equal).
 const MASK_LINE = 'To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=$(mktemp -d)';
-function mainSeatIsNonClaude(env = process.env) {
-  if (['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL']
-    .some(key => env[key] && !/claude|sonnet|opus|haiku|fable/i.test(env[key]))) return true;
+function mainSeatIsNonClaude() {
+  // Named keys only. A default of the whole process.env is a counted hand-over of the account token.
+  const model = process.env.ANTHROPIC_MODEL;
+  const sonnet = process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+  const sub = process.env.CLAUDE_CODE_SUBAGENT_MODEL;
+  if ([model, sonnet, sub].some(v => v && !/claude|sonnet|opus|haiku|fable/i.test(v))) return true;
   // A Claude main model, or AUTOPILOT_CHAIR_FAMILY=claude, is a Claude seat even behind a
   // local proxy. Subagent or default-sonnet model alone is not a declaration.
-  if (env.ANTHROPIC_MODEL) return false;
-  if (String(env.AUTOPILOT_CHAIR_FAMILY || '').trim().toLowerCase() === 'claude') return false;
-  if (!env.ANTHROPIC_BASE_URL) return false;
+  if (model) return false;
+  if (String(process.env.AUTOPILOT_CHAIR_FAMILY || '').trim().toLowerCase() === 'claude') return false;
+  const base = process.env.ANTHROPIC_BASE_URL;
+  if (!base) return false;
   try {
-    const host = new URL(env.ANTHROPIC_BASE_URL).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const host = new URL(base).hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (host === 'localhost' || host === '::1') return true;
     const parts = host.split('.').map(Number);
     if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;

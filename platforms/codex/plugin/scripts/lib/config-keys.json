@@ -10436,6 +10436,48 @@
       ],
       "doc": null,
       "relates": []
+    },
+    {
+      "name": "AUTOPILOT_CARD_PREGATE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/lib/card-overreach.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to on to run the open-decision overreach pre-gate on every card open."
+    },
+    {
+      "name": "AUTOPILOT_GO_LEDGER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/lib/card-overreach.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Path of the go ledger that open-decision self-approve and precedent matching read and append."
+    },
+    {
+      "name": "AUTOPILOT_OPERATOR_DAILY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "group": "ui",
+      "default": null,
+      "readers": [
+        "scripts/lib/card-overreach.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Path of the operator daily-summary file that open-decision self-approve appends to."
     }
   ]
 }

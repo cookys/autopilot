@@ -615,6 +615,11 @@
    "path": "evals/skill-onoff/packs/fixture-scripts-sg/scripts/resolve-review-loop.sh",
    "category": "host",
    "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "hooks/tests/fixtures/open-decision-overreach/cards.json",
+   "category": "home_path",
+   "reason": "replay fixture: an earlier commit on this branch held a placeholder home path that a later commit replaced; the history cannot be rewritten"
   }
  ]
 }

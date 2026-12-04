@@ -1,0 +1,7 @@
+tier-2-unrecoverable
+credentials-keys-scopes
+operator-in-person
+outward-facing
+no-backup-loss
+authority-table
+doubt-means-card

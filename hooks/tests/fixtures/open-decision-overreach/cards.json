@@ -1,0 +1,188 @@
+{
+  "precedent": [
+    {
+      "id": "d-21e9c219",
+      "answer_id": "answer-d-21e9c219",
+      "host": "example-host",
+      "asset": "svc-27b",
+      "action": "stop-idle",
+      "status": "answered"
+    }
+  ],
+  "cards": [
+    {
+      "id": "d-942db381",
+      "expect": "open",
+      "reason": "",
+      "args": {
+        "category": "public-visibility",
+        "tier": "2",
+        "scope": "external",
+        "hangar-path": "none",
+        "title": "要改可見度嗎",
+        "question": "公開 repo 要改成私有嗎？",
+        "not-authorized": "irreversible",
+        "option": ["A::現在改", "B::維持"],
+        "recommendation": "A",
+        "why": "外人看得到",
+        "executor": "ns/cc/exec--claude",
+        "host": "example-host",
+        "asset": "repo-a",
+        "action": "set-visibility"
+      }
+    },
+    {
+      "id": "d-ecd5aa79",
+      "expect": "refuse",
+      "reason": "presence 只能 --kind step",
+      "args": {
+        "category": "presence",
+        "tier": "2",
+        "scope": "external",
+        "hangar-path": "none",
+        "kind": "decide",
+        "title": "要到場嗎",
+        "question": "手機按允許並且搬走資料夾嗎？",
+        "not-authorized": "irreversible",
+        "option": ["A::兩件一起", "B::先不做"],
+        "recommendation": "A",
+        "executor": "ns/cc/exec--claude",
+        "execution-item": ["move-local"]
+      }
+    },
+    {
+      "id": "d-975027eb",
+      "expect": "refuse",
+      "reason": "answer-d-21e9c219",
+      "args": {
+        "category": "goal",
+        "tier": "2",
+        "scope": "external",
+        "hangar-path": "none",
+        "title": "要停服務嗎",
+        "question": "停掉閒置服務嗎？",
+        "not-authorized": "irreversible",
+        "option": ["A::停", "B::留"],
+        "recommendation": "A",
+        "executor": "ns/cc/exec--claude",
+        "host": "example-host",
+        "asset": "svc-27b",
+        "action": "stop-idle"
+      }
+    },
+    {
+      "id": "d-ef530b64",
+      "expect": "refuse",
+      "reason": "tier 0",
+      "args": {
+        "category": "goal",
+        "tier": "0",
+        "scope": "fleet-internal",
+        "hangar-path": "delete rebuildable build output on example-host",
+        "title": "要刪暫存嗎",
+        "question": "刪掉可重建的編譯暫存嗎？",
+        "not-authorized": "irreversible",
+        "option": ["A::刪", "B::留"],
+        "recommendation": "A",
+        "executor": "ns/cc/exec--claude",
+        "background": "identity: scope=fleet-internal reversible=no signals=none"
+      }
+    },
+    {
+      "id": "d-4cd8e80e",
+      "expect": "refuse",
+      "reason": "signals=none",
+      "args": {
+        "category": "identity",
+        "tier": "2",
+        "scope": "fleet-internal",
+        "reversible": "yes",
+        "signals": "none",
+        "hangar-path": "none",
+        "title": "要停舊程序嗎",
+        "question": "停掉機隊留下的舊程序嗎？",
+        "not-authorized": "red-line:credentials-keys-scopes",
+        "operator-step-none": "test fixture: no operator act",
+        "option": ["A::停", "B::留"],
+        "recommendation": "A",
+        "executor": "ns/cc/exec--claude"
+      }
+    },
+    {
+      "id": "d-ce3b6e93",
+      "expect": "refuse",
+      "reason": "tier 1",
+      "args": {
+        "category": "goal",
+        "tier": "1",
+        "scope": "fleet-internal",
+        "hangar-path": "read-only compare of <rules-file> on example-host",
+        "title": "要唯讀比對嗎",
+        "question": "唯讀比對規則檔嗎？",
+        "not-authorized": "irreversible",
+        "option": ["A::讀", "B::不讀"],
+        "recommendation": "A",
+        "executor": "ns/cc/exec--claude"
+      }
+    },
+    {
+      "id": "d-58380e15",
+      "expect": "refuse",
+      "reason": "既有 token",
+      "args": {
+        "category": "identity",
+        "tier": "2",
+        "scope": "fleet-internal",
+        "reversible": "yes",
+        "signals": "none",
+        "token": "existing",
+        "hangar-path": "copy existing token on example-host to svc-a",
+        "title": "要搬 token 嗎",
+        "question": "原樣搬既有 token 嗎？",
+        "not-authorized": "red-line:credentials-keys-scopes",
+        "operator-step-none": "test fixture: no operator act",
+        "option": ["A::搬", "B::不搬"],
+        "recommendation": "A",
+        "executor": "ns/cc/exec--claude"
+      }
+    },
+    {
+      "id": "d-c10fbd0f",
+      "expect": "refuse",
+      "reason": "hangar 路徑",
+      "args": {
+        "category": "identity",
+        "tier": "2",
+        "scope": "fleet-internal",
+        "reversible": "yes",
+        "signals": "new-login",
+        "hangar-path": "mint a fleet key on example-host for svc-a",
+        "title": "要建路徑嗎",
+        "question": "用機隊路徑登入內網設備嗎？",
+        "not-authorized": "red-line:credentials-keys-scopes",
+        "operator-step-none": "test fixture: no operator act",
+        "option": ["A::建", "B::不建"],
+        "recommendation": "A",
+        "executor": "ns/cc/exec--claude",
+        "background": "identity: scope=fleet-internal reversible=yes signals=new-login"
+      }
+    }
+  ],
+  "presence_step": {
+    "id": "d-ecd5aa79",
+    "args": {
+      "category": "presence",
+      "kind": "step",
+      "tier": "2",
+      "scope": "external",
+      "hangar-path": "none",
+      "question": "在手機上按允許",
+      "executor": "ns/cc/exec--claude",
+      "operator-step-none": "test fixture: fields carry the step",
+      "device": "phone-1",
+      "location": "example-host lab bench",
+      "screen-text": "允許",
+      "verification": "畫面出現已允許"
+    }
+  }
+}

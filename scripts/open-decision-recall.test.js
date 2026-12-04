@@ -1,4 +1,5 @@
 'use strict';
+process.env.AUTOPILOT_CARD_PREGATE = 'off'; // unrelated to the pre-open gate (scripts/lib/card-overreach.js); the gate is on by default
 require('./lib/test-git-env.js');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');

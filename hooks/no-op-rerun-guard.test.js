@@ -122,4 +122,34 @@ test('hook (c): the same fleet send warns and still exits 0', () => {
   }, env);
   assert.equal(fresh.status, 0);
   assert.equal(fresh.stderr, '');
+  const otherTurn = run({ ...payload, turn_id: 'turn-2' }, env);
+  assert.equal(otherTurn.status, 0);
+  assert.equal(otherTurn.stderr, '');
+});
+
+test('hook Stop reads last_assistant_message, not the tool message', () => {
+  const dir = runtime();
+  const log = path.join(dir, 'hook-log.jsonl');
+  const env = { XDG_RUNTIME_DIR: dir, AUTOPILOT_NO_OP_RERUN_MODE: 'block', AUTOPILOT_HOOK_LOG: log };
+  const stop = (assistant, toolMessage) => run({
+    hook_event_name: 'Stop', cwd: REPO, session_id: 'sess-stop', turn_id: 'turn-9',
+    last_assistant_message: assistant,
+    tool_input: { message: toolMessage },
+  }, env);
+  const task = '01M90P27MG6F5FSGVVGADXYGSM';
+  const first = stop(`完成 ${task}`, 'noise-1');
+  assert.equal(first.status, 0);
+  assert.equal(first.stderr, '');
+  const second = stop(`完成 ${task}`, 'noise-2');
+  assert.equal(second.status, 0);
+  assert.match(second.stderr, /WARN: 已綠，結果不會變 \(c\)/);
+  const moved = stop(`完成 ${task}\nabc1234`, 'noise-2');
+  assert.equal(moved.status, 0);
+  assert.equal(moved.stderr, '');
+  const empty = run({
+    hook_event_name: 'Stop', cwd: REPO, session_id: 'sess-stop', turn_id: 'turn-9',
+    last_assistant_message: '',
+  }, env);
+  assert.equal(empty.status, 0);
+  assert.equal(empty.stderr, '');
 });

@@ -126,7 +126,7 @@ test('the unchanged CN gate still blocks: host names, LAN addresses, accounts, p
     'host name': TEMPLATE.replace('None.\nOutput', 'Call build01.internal for data.\nOutput'),
     'path': TEMPLATE.replace('One file.', 'Write ' + ['', 'home', 'someone', 'x.js'].join('/') + '.'),
     'not a template': 'Please fix the bug in our repo.\n',
-    'secret': TEMPLATE.replace('None.\nOutput', 'Use key <redacted-secret>.\nOutput'),
+    'secret': TEMPLATE.replace('None.\nOutput', 'Use key sk-' + 'a'.repeat(20) + '.\nOutput'),
   };
   for (const [name, text] of Object.entries(bad)) {
     const args = w.good(); args[args.indexOf('--brief') + 1] = w.brief(text);
@@ -288,8 +288,8 @@ test('pi-minimax negative: the unchanged gate still blocks non-public briefs (ho
   const f = fakePi(w);
   const bad = {
     host: TEMPLATE.replace('None.\nOutput', 'Call build01.internal for data.\nOutput'),
-    lan: TEMPLATE.replace('None.\nOutput', 'Fetch from <private-ip>.\nOutput'),
-    secret: TEMPLATE.replace('None.\nOutput', 'Use key <redacted-secret>.\nOutput'),
+    lan: TEMPLATE.replace('None.\nOutput', 'Fetch from ' + ['192', '168', '0', '1'].join('.') + '.\nOutput'),
+    secret: TEMPLATE.replace('None.\nOutput', 'Use key sk-' + 'a'.repeat(20) + '.\nOutput'),
     path: TEMPLATE.replace('One file.', 'Write ' + ['', 'home', 'someone', 'x.js'].join('/') + '.'),
     nontemplate: 'Please fix the bug in our repo.\n',
   };

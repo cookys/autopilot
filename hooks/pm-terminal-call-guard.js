@@ -219,7 +219,7 @@ function evalSource(words) {
   const parts = [];
   const flag = /^(?:--eval|--print|-pe|-p|-e)$/;
   const attached = /^(?:--eval|--print|-pe|-p|-e)=(.*)$/s;
-  const glued = /^-(?:pe|e)(.+)$/s;
+  const glued = /^-(?:pe|p|e)(.+)$/s;
   for (let i = 0; i < words.length; i++) {
     const t = words[i].text;
     const eq = attached.exec(t);

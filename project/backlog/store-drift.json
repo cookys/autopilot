@@ -1,9 +1,3 @@
 {
-  "records": {
-    "01M8N438RVD7NWBNCGZ8R15FNF": "BL-0537 Context：列內容與 store 不一致，待「從 store 重繪列」機制重繪後移除；後續 fleet 單 01M8Y7ZS6GZD35QA3A85ZSG8MH",
-    "01M8W4AR6X848E22SGHWZP9KRQ": "BL-0550 Context：列內容與 store 不一致，待「從 store 重繪列」機制重繪後移除；後續 fleet 單 01M8Y7ZS6GZD35QA3A85ZSG8MH",
-    "01M8XCGFHRY2H2BYCQSY64G57J": "BL-0563 Context：列內容與 store 不一致，待「從 store 重繪列」機制重繪後移除；後續 fleet 單 01M8Y7ZS6GZD35QA3A85ZSG8MH",
-    "01M8XXG3V69GNGHX41J0ESG2FH": "BL-0571 Pointer：列內容與 store 不一致，待「從 store 重繪列」機制重繪後移除；後續 fleet 單 01M8Y7ZS6GZD35QA3A85ZSG8MH",
-    "01M8XXK0KSA84R85TXME1903JC": "BL-0572 Pointer：列內容與 store 不一致，待「從 store 重繪列」機制重繪後移除；後續 fleet 單 01M8Y7ZS6GZD35QA3A85ZSG8MH"
-  }
+  "records": {}
 }

@@ -9,3 +9,4 @@ created: 2026-12-02T19:40:00.605Z
 - **Trigger**: 下次變更 hippo 紀錄寫入時。
 - **Source**: BL-0536 收尾 2026-12-03（585771ef5）
 - **Pointer**: none
+- **Context**: 有遮罩的寫入路徑是 scripts/lib/hippo.js；直接呼叫 hippo CLI 不經過它。

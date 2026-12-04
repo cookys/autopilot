@@ -8,3 +8,4 @@ created: 2026-12-03T12:19:05.190Z
 - **Impact**: leak-guard 在這批檔案上仍有命中，公開匯出前要清完。
 - **Trigger**: 公開匯出前
 - **Source**: PM 01M8XMAPBH。做法：依檔案分批，用 grok foreman 平行處理，每批各自審查。
+- **Pointer**: none

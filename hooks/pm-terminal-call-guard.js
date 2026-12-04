@@ -517,7 +517,8 @@ function showCheckProblems(c, env, deps, problems) {
     if (missing.length) {
       problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
     }
-    const text = resultText(r.task);
+    // The follow-up line is often only on the accept note, not in the stored result.
+    const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
     if (text && dangling.mentionsFollowup(text)) {
       const listed = (deps.listTasks || listTasksDefault)({ timeout: slice() });
       if (!listed || listed.ok !== true) { audit('accept-children-list-failed-open', 'allow', false, env); return; }

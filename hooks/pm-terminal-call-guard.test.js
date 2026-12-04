@@ -674,6 +674,19 @@ test('sample 2: a live child (A1) or a 後續 line to a live related task (A2) l
   assert.ok(denied(dead), dead.stderr);
 });
 
+test('sample 2: an accept note that carries 後續: task:<26> lets a suggestive result through; a note that only says 後續 does not', () => {
+  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
+  const live = { [A]: t, tasks: [], [X]: show({ task_id: X, state: 'running', parent_task_id: A }) };
+  const note = `驗收通過\n後續: task:${X}`;
+  const ok = bash(`fleet task accept ${A} --note '${note}'`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(live) } });
+  assert.ok(passed(ok), ok.stderr);
+  const mcpOk = mcp('accept', { task_id: A, note }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(live) } });
+  assert.ok(passed(mcpOk), mcpOk.stderr);
+  const bare = bash(`fleet task accept ${A} --note '還有後續，但沒寫單號'`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(live) } });
+  assert.ok(denied(bare), bare.stderr);
+  assert.match(bare.stderr, /建議／下一步/);
+});
+
 test('sample 2: a negated mention, no mention, or no result passes (false-block surface)', () => {
   for (const result of ['全部完成，無後續', 'dispatch 回執: 已收到，PASS', null]) {
     const r = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, result }), tasks: [] }) } });

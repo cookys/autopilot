@@ -8,6 +8,14 @@
 // When SubagentStart has no fresh delivered record it pops that row and reports child-start.
 // UserPromptSubmit reads `fleet patrol floor --json` and, when this seat has startable>0 and
 // running children==0, adds additionalContext telling the seat to open a subagent this turn.
+// The same UserPromptSubmit resets this session's stop-fill record to {launched:false, blocks:0}.
+// Stop blocks (at most twice) when this seat still has startable work and this turn launched
+// nothing: decision "block", reason in Traditional Chinese. A third Stop, or stop_hook_active
+// when blocks is already 2, is allowed. AUTOPILOT_STOP_FILL=off skips that block.
+// Floor JSON is `{seats:[{seat, queued, startable?, ...}]}` (older `{couriers:[{seats}]}` still
+// accepted). `startable` wins when it is a number; otherwise startable is `queued` minus the
+// running/queued rows from `fleet tasks --mine --json` whose waiting_on is non-empty.
+// A fleet error, an 8s timeout, or a parse failure allows the Stop and writes one advisory line.
 // AUTOPILOT_SUBAGENT_REFILL=off|0|false disables the hook.
 // AUTOPILOT_AGENT_CHILD_REPORT=off|0|false disables the pending-start queue and the floor nudge.
 // The delivered-record child-start path stays on unless AUTOPILOT_SUBAGENT_REFILL is off.
@@ -15,7 +23,10 @@
 //
 // Other harnesses (sources: references/multi-agent-portability.md, src/harness/capabilities/*.json,
 // platforms/codex/hooks/hooks.json, platforms/opencode/README.md):
-// - Claude Code: can run this hook (PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop).
+// - Stop-block is a Claude Code decision:"block" on the Stop event. Other harnesses do not
+//   carry this block: Codex's shipped Stop hooks are warn-only, Grok lists Stop but autopilot's
+//   hooks.json is not verified there, agy does not load this hooks.json, OpenCode has no session Stop.
+// - Claude Code: can run this hook (PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop, Stop).
 // - Grok: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop verified (grok 1.0.67 event log).
 //   SubagentStart and SubagentStop are not in that verified set, and autopilot hooks.json execution is
 //   not verified. PreToolUse queue and the prompt nudge can run; child-start/stop pairing is a gap.
@@ -45,6 +56,13 @@ function reportOff() {
   const v = String(process.env.AUTOPILOT_AGENT_CHILD_REPORT || '').toLowerCase();
   return v === 'off' || v === '0' || v === 'false';
 }
+
+function stopFillOff() {
+  const v = String(process.env.AUTOPILOT_STOP_FILL || '').toLowerCase();
+  return v === 'off' || v === '0' || v === 'false';
+}
+
+const STOP_FILL_BUDGET_MS = 8000;
 
 function fleetBin() {
   if (process.env.AUTOPILOT_FLEET_BIN) return process.env.AUTOPILOT_FLEET_BIN;
@@ -460,6 +478,171 @@ function reportChildStart(sessionId, agentId, taskId, now) {
   noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024));
 }
 
+function stopFillFile(sessionId) {
+  return path.join(refillDir(sessionId), 'stop-fill.json');
+}
+
+function readStopFill(sessionId) {
+  try {
+    const v = JSON.parse(fs.readFileSync(stopFillFile(sessionId), 'utf8'));
+    const blocks = v && Number.isInteger(v.blocks) && v.blocks > 0 ? v.blocks : 0;
+    return { launched: !!(v && v.launched === true), blocks };
+  } catch {
+    return { launched: false, blocks: 0 };
+  }
+}
+
+function writeStopFill(sessionId, obj) {
+  const dir = refillDir(sessionId);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = stopFillFile(sessionId);
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(obj)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+function resetStopFill(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  try { writeStopFill(sessionId, { launched: false, blocks: 0 }); } catch { /* fail open */ }
+}
+
+function setLaunched(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  try {
+    const cur = readStopFill(sessionId);
+    if (cur.launched) return;
+    writeStopFill(sessionId, { launched: true, blocks: cur.blocks });
+  } catch { /* fail open */ }
+}
+
+function floorSeats(doc) {
+  const seats = [];
+  if (doc && Array.isArray(doc.seats)) seats.push(...doc.seats);
+  if (doc && Array.isArray(doc.couriers)) {
+    for (const c of doc.couriers) {
+      if (c && Array.isArray(c.seats)) seats.push(...c.seats);
+    }
+  }
+  return seats;
+}
+
+function ownSeat(doc, address) {
+  const member = address.slice(address.lastIndexOf('/') + 1);
+  return floorSeats(doc).find((row) => row && (row.seat === address || row.seat === member)) || null;
+}
+
+function taskList(doc) {
+  if (Array.isArray(doc)) return doc;
+  if (doc && Array.isArray(doc.tasks)) return doc.tasks;
+  return null;
+}
+
+function taskState(row) {
+  return String((row && (row.state || row.status)) || '').toLowerCase();
+}
+
+function waitingSet(row) {
+  const w = row && row.waiting_on;
+  return !(w == null || (typeof w === 'string' && w.trim() === ''));
+}
+
+function isStartableTask(row) {
+  const st = taskState(row);
+  return (st === 'running' || st === 'queued') && !waitingSet(row);
+}
+
+// startable on the seat wins. Otherwise queued minus running/queued rows that carry waiting_on.
+function startableCount(seat, rows) {
+  if (!seat) return 0;
+  if (typeof seat.startable === 'number') return seat.startable;
+  if (typeof seat.queued === 'number' && Array.isArray(rows)) {
+    const waiting = rows.filter((row) => {
+      const st = taskState(row);
+      return (st === 'running' || st === 'queued') && waitingSet(row);
+    }).length;
+    return seat.queued - waiting;
+  }
+  if (Array.isArray(rows)) return rows.filter(isStartableTask).length;
+  return null;
+}
+
+function advisory(why) {
+  try { process.stderr.write(`subagent-refill: stop-fill 放行（${why}）\n`); } catch { /* ignore */ }
+}
+
+function parseFleet(res) {
+  if (!res || res.error || res.status !== 0 || typeof res.stdout !== 'string' || !res.stdout.trim()) {
+    const why = res && res.error && res.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${res && res.status}`;
+    return { ok: false, why };
+  }
+  try {
+    return { ok: true, doc: JSON.parse(res.stdout) };
+  } catch {
+    return { ok: false, why: 'parse' };
+  }
+}
+
+function noteToolLaunch(payload) {
+  const sessionId = payload.session_id;
+  const name = payload.tool_name;
+  const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
+  if (name === 'Agent' || name === 'Task') {
+    const prompt = typeof input.prompt === 'string' ? input.prompt : '';
+    if (/^Fleet-Task:/m.test(prompt)) setLaunched(sessionId);
+    return;
+  }
+  if (name === 'Bash') {
+    const cmd = typeof input.command === 'string' ? input.command : '';
+    if (cmd.includes('scripts/dispatch-hetero.sh') || cmd.includes('dispatch-author')) setLaunched(sessionId);
+  }
+}
+
+function onStopFill(payload) {
+  if (stopFillOff()) return;
+  const sessionId = payload.session_id;
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  const state = readStopFill(sessionId);
+  if (state.launched) return;
+  if (state.blocks >= 2) return;
+  if (payload.stop_hook_active === true && state.blocks >= 2) return;
+  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
+  const address = ownerAddress();
+  if (!address) return;
+  const deadline = Date.now() + STOP_FILL_BUDGET_MS;
+  const left = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) return { error: { code: 'ETIMEDOUT' }, status: null, stdout: '' };
+    return ms;
+  };
+  const floorWait = left();
+  const floor = typeof floorWait === 'number'
+    ? runFleet(fleetBin(), ['patrol', 'floor', '--json'], floorWait, 1024 * 1024)
+    : floorWait;
+  const floorDoc = parseFleet(floor);
+  if (!floorDoc.ok) { advisory(floorDoc.why); return; }
+  const tasksWait = left();
+  const tasks = typeof tasksWait === 'number'
+    ? runFleet(fleetBin(), ['tasks', '--mine', '--json'], tasksWait, 1024 * 1024)
+    : tasksWait;
+  const tasksDoc = parseFleet(tasks);
+  if (!tasksDoc.ok) { advisory(tasksDoc.why); return; }
+  const rows = taskList(tasksDoc.doc);
+  if (!rows) { advisory('parse'); return; }
+  const seat = ownSeat(floorDoc.doc, address);
+  const n = startableCount(seat, rows);
+  if (n == null) { advisory('parse'); return; }
+  if (!(n > 0)) return;
+  const open = rows.filter(isStartableTask).slice(0, 5);
+  const listed = open.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
+  const reason = [
+    '本席有可開工的單，這一回合卻沒有開 subagent。',
+    '請擇一：(a) 每張單開一個 subagent，brief 裡寫一行 Fleet-Task；或 (b) 在單上寫上帶型別的 waiting_on（寫了之後這張單就不再算可開工）。',
+    listed ? `前 ${open.length} 張：\n${listed}` : '',
+  ].filter(Boolean).join('\n');
+  writeStopFill(sessionId, { launched: false, blocks: state.blocks + 1 });
+  process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
+}
+
 function onPreToolUse(payload) {
   const sessionId = payload.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return;
@@ -506,18 +689,15 @@ function onUserPrompt(payload) {
   } catch {
     return;
   }
-  // Real shape: { couriers: [ { seats: [ { seat, startable, productive, ... } ] } ] }.
+  // Real shape today: { seats: [ { seat, queued, productive, ... } ] } with no startable field.
+  // { couriers: [ { seats } ] } is still accepted. startable wins; otherwise queued (Stop subtracts waiting).
   // A child that is alive but not yet productive must not draw a second instruction: count this session's live agent stamps.
   if (liveChildCount(payload.session_id) > 0) return;
-  const seats = [];
-  for (const c of doc && Array.isArray(doc.couriers) ? doc.couriers : []) {
-    if (c && Array.isArray(c.seats)) seats.push(...c.seats);
-  }
-  const member = address.slice(address.lastIndexOf('/') + 1);
-  const seat = seats.find((row) => row && (row.seat === address || row.seat === member));
-  if (!seat || typeof seat.startable !== 'number' || !(seat.startable > 0)) return;
+  const seat = ownSeat(doc, address);
+  const n = typeof seat?.startable === 'number' ? seat.startable : (typeof seat?.queued === 'number' ? seat.queued : 0);
+  if (!seat || !(n > 0)) return;
   if (seat.productive !== 0) return;
-  const text = `本席有 ${seat.startable} 張可開工、0 條 child,請當回合開 subagent`;
+  const text = `本席有 ${n} 張可開工、0 條 child,請當回合開 subagent`;
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
   })}\n`);
@@ -589,21 +769,21 @@ function reserve(dir, taskId, now) {
 }
 
 function deliver(payload, event) {
-  if (event === 'PostToolUse' && payload.agent_id) return;
+  if (event === 'PostToolUse' && payload.agent_id) return false;
   const sessionId = payload.session_id;
-  if (typeof sessionId !== 'string' || !sessionId) return;
+  if (typeof sessionId !== 'string' || !sessionId) return false;
   const dir = refillDir(sessionId);
   const pendingFile = path.join(dir, 'pending.json');
   try {
-    if (!fs.statSync(pendingFile).isFile()) return;
+    if (!fs.statSync(pendingFile).isFile()) return false;
   } catch {
-    return;
+    return false;
   }
   const claim = `${pendingFile}.claim-${process.pid}`;
   try {
     fs.renameSync(pendingFile, claim);
   } catch {
-    return;
+    return false;
   }
   let pending;
   try {
@@ -611,27 +791,27 @@ function deliver(payload, event) {
   } catch (err) {
     try { fs.unlinkSync(claim); } catch { /* gone */ }
     audit(sessionId, `pending unreadable ${err.message}`);
-    return;
+    return false;
   }
   try { fs.unlinkSync(claim); } catch { /* gone */ }
   const now = Date.now();
-  if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS) return;
-  if (typeof pending.task_id !== 'string' || !pending.task_id) return;
+  if (!pending || typeof pending.at_ms !== 'number' || now - pending.at_ms >= TEN_MIN_MS) return false;
+  if (typeof pending.task_id !== 'string' || !pending.task_id) return false;
   // Fence: a publisher whose lock was taken over while it was paused can still write.
   if (pending.gen) {
     let current = '';
-    try { current = fs.readFileSync(generationFile(dir), 'utf8'); } catch { return; }
-    if (pending.gen !== current) return;
+    try { current = fs.readFileSync(generationFile(dir), 'utf8'); } catch { return false; }
+    if (pending.gen !== current) return false;
   }
   const { keep, recent } = readSuggested(dir, now);
   let taken = [pending.task_id];
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids.filter((id) => typeof id === 'string' && id) : [];
     taken = ids.filter((id) => !recent.has(id) && reserve(dir, id, now));
-    if (!taken.length) return;
+    if (!taken.length) return false;
     pending = { ...pending, fill_titles: (pending.fill_titles || []).filter((_, i) => taken.includes(ids[i])), fill_ids: taken, deficit: taken.length };
   } else if (recent.has(pending.task_id) || !reserve(dir, pending.task_id, now)) {
-    return;
+    return false;
   }
   for (const id of taken) keep[id] = now;
   writeSuggested(dir, keep);
@@ -645,17 +825,27 @@ function deliver(payload, event) {
   }
   if (pending.kind === 'fill') writeDelivered(dir, { task_id: taken[0], task_ids: taken, at_ms: now });
   else if (pending.kind !== 'ready') writeDelivered(dir, { task_id: pending.task_id, at_ms: now });
+  return true;
 }
 
 function main() {
   const payload = readPayload();
   if (!payload) return;
   const event = payload.hook_event_name;
+  if (!disabled() && payload.agent_kind === 'dispatch') {
+    try { setLaunched(payload.session_id); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
+  }
   if (event === 'PreToolUse' || event === 'UserPromptSubmit') {
-    if (disabled() || reportOff()) return;
+    if (disabled()) return;
     try {
-      if (event === 'PreToolUse') onPreToolUse(payload);
-      else onUserPrompt(payload);
+      if (event === 'PreToolUse') {
+        noteToolLaunch(payload);
+        if (!reportOff()) onPreToolUse(payload);
+      } else {
+        resetStopFill(payload.session_id);
+        if (payload.agent_kind === 'dispatch') setLaunched(payload.session_id);
+        if (!reportOff()) onUserPrompt(payload);
+      }
     } catch (err) {
       audit(payload.session_id, `${event} ${err.message}`);
     }
@@ -679,10 +869,14 @@ function main() {
     return;
   }
   if (event === 'PostToolUse' || event === 'Stop') {
+    let wrote = false;
     try {
-      deliver(payload, event);
+      wrote = deliver(payload, event) === true;
     } catch (err) {
       audit(payload.session_id, `deliver ${err.message}`);
+    }
+    if (event === 'Stop' && !wrote) {
+      try { onStopFill(payload); } catch (err) { advisory(err && err.message ? err.message : 'error'); }
     }
   }
 }

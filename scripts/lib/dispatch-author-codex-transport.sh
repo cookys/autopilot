@@ -442,6 +442,11 @@ codex_transport_run() {
     CODEX_CONTAINMENT="setsid"
   fi
 
+  # Non-fast pin comes only from codex_no_fast_append. Inlining the same
+  # tokens here would keep a dispatch green after that call is removed.
+  local -a _cnf_args=()
+  codex_no_fast_append _cnf_args
+
   # Redirections attach before exec so the worker and same-group descendants
   # inherit the private capture fds. setsid-escaped grandchildren leave the
   # group; reap_tree walks PPID descendants so they are still reaped.
@@ -465,9 +470,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
-        -c "service_tier=\"flex\"" \
-        --disable fast_mode \
-        --disable ultrafast_mode \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
@@ -476,9 +479,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
-        -c "service_tier=\"flex\"" \
-        --disable fast_mode \
-        --disable ultrafast_mode \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     fi
@@ -488,9 +489,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
-        -c "service_tier=\"flex\"" \
-        --disable fast_mode \
-        --disable ultrafast_mode \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
@@ -498,9 +497,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
-        -c "service_tier=\"flex\"" \
-        --disable fast_mode \
-        --disable ultrafast_mode \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     fi

@@ -71,14 +71,8 @@ const HIT_PATTERNS = {
   /你覺得(?:可以|如何|呢|怎樣)|請你(?:看|回)|你(?:同意|決定|選)(?:嗎|哪)/,
   /跟我說一聲|告訴我你|你看(?:要|是)|等你(?:回|選)|你希望.{0,20}(?:就|再)|你點頭|由你決定/,
   ],
-  'operator-step': [
-    /要[你您]本人|[你您]自己(?:執行|做|登入|操作)|有空時照做|[你您]要做的事|[你您]只要(?:貼|輸入|執行)/,
-    /(?:輸入|打)\s*\/login\b|下次(?:到場|到公司)|登入[^。？！\n]{0,30}一次/,
-    /(?:需要|要|等|請)[你您](?:重新)?登入|[你您](?:親手|親自)(?:執行|登入|操作)/,
-    // Imperative whose object is the definition wording itself ("查看規則說明", "點選規則說明").
-    /(?:查看|閱讀|參考|看)(?!到|見|起來).{0,8}(?:規則寫著|規則說明)|^(?:點選|點擊|執行|操作|貼上|安裝).{0,12}(?:規則寫著|規則說明)/,
-    /\b(?:you|please)\s+(?:run|execute|log\s*in|sign\s*in|enter|type|click|install)\b/i,
-  ],
+  // Operator physical steps are not a phrase list. asksOperatorPhysicalStep is the only matcher.
+  'operator-step': [],
   promise: [
     /(?:我會|會提前|到時|再|我)(?:先|再|提前)?開(?:一張)?卡|會提醒[你您]|系統開(?:一張)?卡/,
     /(?:併進|加進|列入)[^。？！\n]{0,40}清單|明(?:天|早)[^。？！\n]{0,40}[你您]/,
@@ -113,10 +107,6 @@ const ROLE_SPLIT_WORK = /我起草|提方案|由我維護|是我在維護|我在
 const RULE_OWNERSHIP = /[是由][你您](?:指定|制定|訂|定)的/;
 const RULE_CONSEQUENCE = /等於(?:改|換|動)[你您]的/;
 const BARE_DECIDE_TAIL = /^要[你您]決定[。.！]?$/;
-// A clause that reports an operator step as already done ("操作員已登入一次", "登入步驟已完成") names the step
-// but asks nothing; "請 / 還要 / 尚未 / 等" in the same clause keeps it an ask. Applies to operator-step only.
-const DONE_STATEMENT = /已(?:經)?(?:登入|完成|做完|處理|執行|操作|換)|(?:步驟|流程|登入)已|[完做]完了/;
-const STILL_ASKS = /請|還(?:要|需|沒|未)|尚未|等/;
 function explainsOwnerRule(sentence, clause) {
   return RULE_OWNERSHIP.test(sentence) && RULE_CONSEQUENCE.test(sentence) && BARE_DECIDE_TAIL.test(clause.trim());
 }
@@ -124,30 +114,15 @@ function explainsOwnerRule(sentence, clause) {
 // the rule; the words 卡 / 你 in it ask nothing of the operator. A clause with 請, or the writer's own 我, still counts.
 const RULE_EXPLAINER = /^[-*\s]*(?:這條|這個|這支)?(?:提醒|守門|比對)(?:的)?(?:規則|機制)(?:的意思)?(?:是|：|:|只)/;
 function explainsReminderRule(sentence, clause) {
-  if (imperativeOperatorClause(clause)) return false;
+  if (asksOperatorPhysicalStep(clause)) return false;
   return RULE_EXPLAINER.test(sentence) && !ENDS_WITH_QUESTION.test(sentence) && !/[請我]/.test(clause);
 }
-// 請你 / 要你 / 需要你 plus an action is an operator step. Naming 你 or 卡, explaining a rule,
-// or denying the step (不用你 / 不需要你, already NEGATED) is not. Applies to promise and operator-step only;
-// question patterns stay so "解釋完，等你批准" still blocks.
-// An explanation word exempts only the clause that carries it. A verb-initial order
-// ("登入介面一次") stays a hit even when an earlier clause says 解釋, and even with no 你.
+// Promise exemptions only. A physical step is asksOperatorPhysicalStep, decided before this runs,
+// so a reminder or a cancellation cannot hide one.
 const OPERATOR_ASK = /(?:請|要|需要)[你您]/;
 const EXPLAINS_MENTION = /解釋|是指|意思是|規則寫著|規則說明/;
-const DEFINES_ACTION = /是指|意思是|規則寫著|規則說明/;
-// Predicate only: the definition word is what the leading action means. The same words
-// after 查看 / 看 / 閱讀 / 參考, or a bare 規則寫著 / 規則說明 object, are the thing to do.
-const DEFINES_PREDICATE = /是指|意思是/;
-const DEFINITION_AS_OBJECT = /(?:查看|閱讀|參考|看)(?!到|見|起來).{0,16}(?:是指|意思是|規則寫著|規則說明)|(?:規則寫著|規則說明)/;
-const IMPERATIVE_LEAD = /^(?:登入|輸入|打|執行|操作|貼上|點選|點擊|安裝)/;
 const SYSTEM_REMINDS = /(?:系統|規則|機制|卡片).{0,24}會提醒[你您]/;
-const OPERATOR_ACTION = /登入|輸入|執行|操作|貼上|點選|點擊|安裝|確認|批准|核准|處理/;
-function imperativeOperatorClause(clause) {
-  const t = clause.trim();
-  if (!IMPERATIVE_LEAD.test(t)) return false;
-  if (DEFINITION_AS_OBJECT.test(t) && !DEFINES_PREDICATE.test(t)) return true;
-  return !DEFINES_ACTION.test(t);
-}
+const OPERATOR_ACTION = /登入|輸入|執行|操作|貼上|點選|點擊|安裝|確認|批准|核准|處理|按|接上|插/;
 // System-reminder / system-opens-card text is an explanation only when no operator
 // action follows 提醒你 or 系統 in the same sentence (a later clause still counts).
 function systemMentionExempt(clause, sentence) {
@@ -161,14 +136,89 @@ function systemMentionExempt(clause, sentence) {
   return !OPERATOR_ACTION.test(sentence.slice(m.index + m[0].length));
 }
 function mentionNotAsk(kind, sentence, clause) {
-  if (kind !== 'promise' && kind !== 'operator-step') return false;
+  if (kind !== 'promise') return false;
   if (ENDS_WITH_QUESTION.test(sentence)) return false;
   if (OPERATOR_ASK.test(clause)) return false;
   if (/我會/.test(clause)) return false;
-  if (imperativeOperatorClause(clause)) return false;
+  if (asksOperatorPhysicalStep(clause)) return false;
   if (EXPLAINS_MENTION.test(clause)) return true;
-  if (kind === 'promise' && systemMentionExempt(clause, sentence)) return true;
+  if (systemMentionExempt(clause, sentence)) return true;
   return false;
+}
+// One entry for "does this clause ask the operator to do a physical step?"
+// Structure: a cue (請 / 需要你 / 麻煩 / 要你 / 等你) plus an action verb, a bare imperative,
+// or a fixed duty phrase, whose object is the step. Completion (已經…完成 / 操作已完成),
+// cancellation, and a system-reminder quotation cover only their own span. A frame after
+// that span is still a request. A definition predicate (是指 / 意思是) is not a request.
+const PHYSICAL_VERB = '(?:重新)?(?:登入|輸入|按下|按一下|按|接上|接下|插上|插入|插|執行|操作|貼上|點選|點擊|安裝|處理|查看|閱讀|參考)';
+const STEP_CUE = '(?:請|麻煩)(?:你|您)?|(?:需要|要|等)(?:你|您)';
+const CUE_VERB = new RegExp('(?<![不沒非])(?:' + STEP_CUE + ')(?:親手|親自|本人|自己)?' + PHYSICAL_VERB);
+const BARE_IMPERATIVE = /^(?:登入|輸入|打|執行|操作|貼上|點選|點擊|安裝|查看|閱讀)(?!到|見|起來)/;
+const LOGIN_ONCE = /登入[^。？！\n]{0,30}一次/;
+const LOGIN_CMD = /(?:輸入|打)\s*\/login\b/;
+const DUTY = /要[你您]本人|[你您]自己(?:執行|做|登入|操作)|有空時照做|[你您]要做的事|[你您]只要(?:貼|輸入|執行)|[你您](?:親手|親自)(?:執行|登入|操作|按)|下次(?:到場|到公司)/;
+const EN_STEP = /\b(?:you|please)\s+(?:run|execute|log\s*in|sign\s*in|enter|type|click|install)\b/i;
+const DEFINITION_OBJECT = /(?:查看|閱讀|參考|看)(?!到|見|起來).{0,8}(?:規則寫著|規則說明)|(?:點選|點擊|執行|操作|貼上|安裝).{0,12}(?:規則寫著|規則說明)/;
+const ASK_CUE_SPLIT = /(?:請|麻煩)(?:你|您)|(?:需要|要)(?:你|您)/;
+
+function collectSpans(re, text) {
+  const copy = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+  const out = [];
+  for (const m of text.matchAll(copy)) out.push([m.index, m.index + m[0].length]);
+  return out;
+}
+
+function shrinkBeforeAsk(text, start, end) {
+  const cut = text.slice(start, end).search(ASK_CUE_SPLIT);
+  return [start, cut === -1 ? end : start + cut];
+}
+
+function doneSpans(text) {
+  const patterns = [
+    /已(?:經)?[^，。,；;]{0,16}?(?:完成|做完|處理完|執行完|登入|操作)/,
+    /(?:登入|操作|步驟|流程)[^，。,；;]{0,10}已(?:經)?(?:完成|做完)?/,
+    /做完了|完成了|操作已完成/,
+    /已經[^，。,；;]{0,16}完成/,
+  ];
+  const spans = [];
+  for (const re of patterns) {
+    for (const span of collectSpans(re, text)) spans.push(shrinkBeforeAsk(text, span[0], span[1]));
+  }
+  return spans;
+}
+
+function cancelSpans(text) {
+  const re = /(?:取消(?:這次|本次)?判定|取消這次|不用(?:你|您)|不需要(?:你|您)|不必(?:你|您)|無需(?:你|您)|不要(?:你|您)|沒有要(?:你|您))/g;
+  const spans = [];
+  for (const m of text.matchAll(re)) {
+    const rest = text.slice(m.index + m[0].length);
+    const cueAt = rest.search(/(?:請|麻煩)(?:你|您)/);
+    const window = cueAt === -1 ? rest.slice(0, 16) : rest.slice(0, cueAt);
+    spans.push([m.index, m.index + m[0].length + window.length]);
+  }
+  return spans;
+}
+
+function spanCovers(spans, index) {
+  return spans.some(([start, end]) => index >= start && index < end);
+}
+
+function asksOperatorPhysicalStep(clause) {
+  const t = clause.trim();
+  if (!t) return false;
+  if (/是指|意思是/.test(t) && !DEFINITION_OBJECT.test(t) && !CUE_VERB.test(t) && !DUTY.test(t) && !EN_STEP.test(t)) return false;
+  const governors = doneSpans(t).concat(cancelSpans(t));
+  const frames = [
+    ...collectSpans(CUE_VERB, t),
+    ...collectSpans(LOGIN_ONCE, t),
+    ...collectSpans(LOGIN_CMD, t),
+    ...collectSpans(DUTY, t),
+    ...collectSpans(EN_STEP, t),
+    ...collectSpans(DEFINITION_OBJECT, t),
+  ];
+  const completionClause = /已(?:經)?[^，。]{0,8}(?:完成|做完)|做完了|完成了|操作已完成/.test(t);
+  if (BARE_IMPERATIVE.test(t) && !(completionClause && !ASK_CUE_SPLIT.test(t))) frames.push([0, 1]);
+  return frames.some(([index]) => !spanCovers(governors, index));
 }
 function habitualPastRole(sentence) {
   return HABITUAL_ROLE_FRAME.test(sentence) && ROLE_SPLIT_WORK.test(sentence);
@@ -389,12 +439,14 @@ function findHits(text) {
     if (!heading && !TITLE_STYLE.test(s) && ENDS_WITH_QUESTION.test(s) && !RHETORICAL.some((re) => re.test(s))) classes.add('question');
     for (const clause of s.split(CLAUSE_SPLIT)) {
       if (CONDITION_ON_OWNER.test(clause)) classes.add('question');
+      // Physical-step structure runs before cancellation and reminder exemptions.
+      // Those exemptions cover only their own span inside asksOperatorPhysicalStep.
+      if (asksOperatorPhysicalStep(clause)) classes.add('operator-step');
       if (NEGATED.test(clause)) continue;
       if (explainsOwnerRule(s, clause)) continue;
       if (explainsReminderRule(s, clause)) continue;
-      const doneStatement = DONE_STATEMENT.test(clause) && !STILL_ASKS.test(clause);
       for (const [kind, patterns] of Object.entries(HIT_PATTERNS)) {
-        if (kind === 'operator-step' && doneStatement) continue;
+        if (kind === 'operator-step') continue;
         if (mentionNotAsk(kind, s, clause)) continue;
         if (patterns.some((re) => re.test(clause))) classes.add(kind);
       }
@@ -844,6 +896,7 @@ function reasonForTurn(input, text, prev) {
 module.exports = {
   findOwnerQuestion,
   findHits,
+  asksOperatorPhysicalStep,
   unresolvedHits,
   hasDueTask,
   setFleetTaskLookup,

@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0601 -->
+<!-- next-id: BL-0603 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2702,3 +2702,31 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: XS
 - **Source**: fix/t9-rest 合併 89c956458 時發現，分支與 base 同紅，非該分支造成
 - **Pointer**: none
+
+### owner-question-guard 結構判定殘餘五類誤判
+- **Id**: BL-0601
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Problem**: 取消範圍只在請你/麻煩你前截斷會吞掉其他請求；請求前有先/再修飾語會漏掉；完成述語沒套用到 LOGIN_CMD/DUTY；省略主詞的否定操作被判成請求；解釋登入規則的句子被判成請求。
+- **Impact**: 前兩類會放行該擋的實體操作請求，後三類會誤擋正常回覆；影響只在 Stop 閘的判定，不會漏出機密。
+- **Trigger**: oqg 結構判定已併入 develop，下一輪處理 codex 審查剩餘的五類判定缺口
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: oqg codex review 01M91H6QSG
+- **Pointer**: none
+- **Context**: PM 裁決 01M91Q5SMKQJ5FHZQ96XND29VC，世代上限 pm_adjudicated
+
+### stop-aggregator 回收死鎖的競態：兩行程同時回收同一把死鎖
+- **Id**: BL-0602
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Problem**: notifyPatrol 回收已死持有者的鎖時，兩個行程可能同時判定死鎖並各自回收，兩邊都寫入彙整列。
+- **Impact**: 每次持有者當機最多多出一列 fail-open 通知，不會漏報也不會卡住。
+- **Trigger**: patrol 彙整出現同一小時兩列重複 fail-open 通知
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: failopen rollup review 01M91K70NV
+- **Pointer**: none
+- **Context**: PM 裁決 01M91NH7H0ZEPSR13N1EKPJSE4

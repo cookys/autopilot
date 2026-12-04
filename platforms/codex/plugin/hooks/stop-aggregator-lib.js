@@ -24,6 +24,7 @@
  * Node >= 20.10, built-ins only.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -96,9 +97,14 @@ function deriveTaskId(env, payload) {
 const PATROL_MAX_BYTES = 1048576;
 const PATROL_ROLLUP_MS = 3600000;
 const PATROL_REASON_PREFIX = 80;
+const PATROL_REASON_MAX = 500;
+const PATROL_LOCK_WAIT_MS = 200;
+const PATROL_LOCK_STALE_MS = 10000;
 
 // Session/host rollup state on tmpfs (live dir). AUTOPILOT_PATROL_ROLLUP_STATE overrides for tests.
-// Concurrent processes share no lock: they may each append a line (over-send only), never drop one.
+// Readers take an O_EXCL lock beside the state file and wait at most PATROL_LOCK_WAIT_MS.
+// A wait that expires does not take the lock: that event is appended on its own.
+// The lock file is removed as abandoned only when its mtime is older than PATROL_LOCK_STALE_MS AND its holder pid is gone.
 function rollupStatePath(env) {
   const over = env.AUTOPILOT_PATROL_ROLLUP_STATE && String(env.AUTOPILOT_PATROL_ROLLUP_STATE).trim();
   if (over) return over;
@@ -121,7 +127,13 @@ function loadRollupState(file) {
   }
   try {
     const state = JSON.parse(text);
-    if (!state || typeof state !== 'object' || typeof state.window_start_ms !== 'number' || !state.suppressed || typeof state.suppressed !== 'object' || Array.isArray(state.suppressed)) return { corrupt: true };
+    if (!state || typeof state !== 'object' || Array.isArray(state)) return { corrupt: true };
+    if (typeof state.window_start_ms !== 'number' || !Number.isFinite(state.window_start_ms)) return { corrupt: true };
+    if (!state.suppressed || typeof state.suppressed !== 'object' || Array.isArray(state.suppressed)) return { corrupt: true };
+    for (const slot of Object.values(state.suppressed)) {
+      if (!slot || typeof slot !== 'object' || Array.isArray(slot)) return { corrupt: true };
+      if (!Number.isInteger(slot.n) || slot.n < 0) return { corrupt: true };
+    }
     return { state };
   } catch { return { corrupt: true }; }
 }
@@ -146,16 +158,91 @@ function rollupReason(windowMs, suppressed, gate, reason) {
   const counts = {};
   let total = 0;
   for (const [g, slot] of Object.entries(suppressed)) {
-    const n = Number(slot && slot.n) || 0;
-    if (n <= 0) continue;
+    const n = slot && slot.n;
+    if (!Number.isInteger(n) || n <= 0) continue;
     counts[g] = n;
     total += n;
   }
-  counts[String(gate)] = (counts[String(gate)] || 0) + 1;
+  const self = String(gate);
+  counts[self] = (counts[self] || 0) + 1;
   total += 1;
-  const members = Object.entries(counts).map(([g, n]) => `${g} x${n}`).join(', ');
   const mins = Math.round(windowMs / 60000);
-  return `rollup ${mins}m: ${total} fail-open; members: ${members}; last: ${String(reason).slice(0, 120)}`;
+  const last = String(reason).slice(0, 120);
+  const prefix = `rollup ${mins}m: ${total} fail-open; members: `;
+  const suffix = `; last: ${last}`;
+  const ranked = Object.entries(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const budget = PATROL_REASON_MAX - prefix.length - suffix.length;
+  let body = '';
+  for (let keep = ranked.length; keep >= 0; keep--) {
+    const shown = ranked.slice(0, keep);
+    const rest = ranked.slice(keep);
+    const shownText = shown.map(([g, n]) => `${g} x${n}`).join(', ');
+    const restText = rest.length ? `其餘 ${rest.length} 個成員共 ${rest.reduce((s, [, n]) => s + n, 0)} 次` : '';
+    const next = restText ? (shownText ? `${shownText}, ${restText}` : restText) : shownText;
+    if (next.length <= budget) { body = next; break; }
+  }
+  return prefix + body + suffix;
+}
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// A lock is abandoned only when its holder process (pid before the first dot of the token) no longer exists.
+// An unreadable or unparsable body counts as a live holder: age alone never proves abandonment.
+function lockHolderGone(lock) {
+  let body;
+  try { body = fs.readFileSync(lock, 'utf8'); } catch { return false; }
+  const pid = Number(String(body).split('.')[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; } catch (e) { return !!e && e.code === 'ESRCH'; }
+}
+
+// O_EXCL ('wx') lock. The file body is this holder's token (pid plus random).
+// null = could not take it within PATROL_LOCK_WAIT_MS (caller appends one line).
+// A live holder's lock is never removed here; only a lock whose mtime is past PATROL_LOCK_STALE_MS is.
+function acquireRollupLock(stateFile) {
+  try { fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 }); } catch { return null; }
+  const lock = `${stateFile}.lock`;
+  const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
+  const deadline = Date.now() + PATROL_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      try { fs.writeSync(fd, token); } catch {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+        try { fs.unlinkSync(lock); } catch { /* ignore */ }
+        return null;
+      }
+      return { fd, lock, token };
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') return null;
+    }
+    let stale = false;
+    try {
+      stale = Date.now() - fs.statSync(lock).mtimeMs > PATROL_LOCK_STALE_MS && lockHolderGone(lock);
+    } catch { stale = true; }
+    if (stale) {
+      try { fs.unlinkSync(lock); continue; } catch { /* still held */ }
+    }
+    if (Date.now() >= deadline) return null;
+    sleepMs(5);
+  }
+}
+
+function releaseRollupLock(held) {
+  if (!held) return;
+  try { fs.closeSync(held.fd); } catch { /* ignore */ }
+  let current;
+  try { current = fs.readFileSync(held.lock, 'utf8'); } catch { return; }
+  if (current !== held.token) return;
+  try { fs.unlinkSync(held.lock); } catch { /* ignore */ }
+}
+
+function withRollupLock(stateFile, fn) {
+  const held = acquireRollupLock(stateFile);
+  if (!held) return false;
+  try { fn(); return true; } finally { releaseRollupLock(held); }
 }
 
 // C1: tell patrol that a gate failed open. One JSON object per line {ts, gate, seat, task_id, reason, kind:"fail_open"}.
@@ -164,44 +251,47 @@ function rollupReason(windowMs, suppressed, gate, reason) {
 // the first fail-open is written as itself and opens the window; later ones only increment suppressed;
 // the next fail-open after the window expires appends one gate:"rollup" line that includes itself, unless
 // nothing was suppressed, in which case that event is written as a normal first line of a new window.
-// A damaged or unwritable state file falls back to appending the original line. Never throws.
+// A damaged state file, a lock that is not acquired in time (the waiter does not take it), or a state
+// file that cannot be replaced falls back to appending this event's own line. A rollup is written only after the new window is stored,
+// so a failed store cannot emit the same rollup again. Never throws.
 function notifyPatrol(env, gate, reason, taskId) {
   try { process.stderr.write(`stop-aggregator: fail-open (${gate}): ${reason}\n`); } catch { /* ignore */ }
   try {
     const file = patrolPath(env);
-    const original = { ts: new Date().toISOString(), gate, seat: seatOf(env), task_id: taskId || null, reason: String(reason).slice(0, 500), kind: 'fail_open' };
+    const original = { ts: new Date().toISOString(), gate, seat: seatOf(env), task_id: taskId || null, reason: String(reason).slice(0, PATROL_REASON_MAX), kind: 'fail_open' };
     const deliver = (row) => {
       try { if (fs.statSync(file).size > PATROL_MAX_BYTES) fs.renameSync(file, `${file}.1`); } catch { /* absent */ }
       appendRow(file, row);
     };
     const windowMs = rollupWindowMs(env);
     if (windowMs === 0) { deliver(original); return; }
-    let loaded;
     let stateFile;
-    try {
-      stateFile = rollupStatePath(env);
-      loaded = loadRollupState(stateFile);
-    } catch { deliver(original); return; }
-    if (loaded.corrupt) { deliver(original); return; }
-    const now = Date.now();
-    const open = { window_start_ms: now, suppressed: {} };
-    if (loaded.missing || now - loaded.state.window_start_ms >= windowMs) {
-      const suppressed = loaded.missing ? {} : loaded.state.suppressed;
-      const pending = Object.values(suppressed).reduce((s, slot) => s + (Number(slot && slot.n) || 0), 0);
-      if (!loaded.missing && pending > 0) {
-        deliver({ ...original, gate: 'rollup', reason: rollupReason(windowMs, suppressed, gate, reason).slice(0, 500) });
-        try { writeRollupState(stateFile, open); } catch { /* line already sent; next call may over-send */ }
+    try { stateFile = rollupStatePath(env); } catch { deliver(original); return; }
+    const locked = withRollupLock(stateFile, () => {
+      const loaded = loadRollupState(stateFile);
+      if (loaded.corrupt) { deliver(original); return; }
+      const now = Date.now();
+      const open = { window_start_ms: now, suppressed: {} };
+      if (loaded.missing || now - loaded.state.window_start_ms >= windowMs) {
+        const suppressed = loaded.missing ? {} : loaded.state.suppressed;
+        const pending = Object.values(suppressed).reduce((s, slot) => s + (Number.isInteger(slot && slot.n) && slot.n > 0 ? slot.n : 0), 0);
+        if (!loaded.missing && pending > 0) {
+          const rolled = { ...original, gate: 'rollup', reason: rollupReason(windowMs, suppressed, gate, reason) };
+          try { writeRollupState(stateFile, open); } catch { /* unwritable-state: per-line, never repeat the rollup */ deliver(original); return; }
+          deliver(rolled);
+          return;
+        }
+        deliver(original);
+        try { writeRollupState(stateFile, open); } catch { /* already appended; next call appends its own line */ }
         return;
       }
-      deliver(original);
-      try { writeRollupState(stateFile, open); } catch { /* already appended; next call may over-send */ }
-      return;
-    }
-    const suppressed = loaded.state.suppressed;
-    bumpSuppressed(suppressed, gate, reason);
-    try {
-      writeRollupState(stateFile, { window_start_ms: loaded.state.window_start_ms, suppressed });
-    } catch { deliver(original); }
+      const suppressed = loaded.state.suppressed;
+      bumpSuppressed(suppressed, gate, reason);
+      try {
+        writeRollupState(stateFile, { window_start_ms: loaded.state.window_start_ms, suppressed });
+      } catch { deliver(original); }
+    });
+    if (!locked) deliver(original);
   } catch { /* ignore */ }
 }
 
@@ -356,4 +446,4 @@ async function run(stdinText, opts = {}) {
   }
 }
 
-module.exports = { notifyPatrol, auditOverride, deriveTaskId, appendRow, seatOf, MEMBERS, MEMBER_TABLE, MAX_BLOCKS, CLASS_ORDER, decide, run, runMember, mergeReason, auditPath, patrolPath };
+module.exports = { notifyPatrol, auditOverride, deriveTaskId, appendRow, seatOf, MEMBERS, MEMBER_TABLE, MAX_BLOCKS, CLASS_ORDER, decide, run, runMember, mergeReason, auditPath, patrolPath, acquireRollupLock, releaseRollupLock };

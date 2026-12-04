@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Defaults of hooks/subagent-budget.js after the backlog-8 change (fleet task 01M8Y8GKCFXJHMBFXR7V7QAZR3):
-# with a backlog the lane ceiling and the concurrency advisory both default to 8, and the advisory text no
-# longer says "at most 3". Env knobs are all UNSET here, so these cases exercise the shipped defaults.
+# Defaults of hooks/subagent-budget.js: lane_dispatch_max 40 (remind still denies at that ceiling) and the
+# concurrency advisory stays 8. Env knobs are all UNSET here, so these cases exercise the shipped defaults.
 . "$(dirname "$0")/lib.sh"
 
 FIX="$HOOKS_DIR/tests/lib/subagent-budget-fixture.js"
@@ -46,12 +45,12 @@ write_agents() {
 }
 running_body() { node -e 'const n=+process.argv[1], now=+process.argv[2], extra=process.argv[3]?JSON.parse(process.argv[3]):{}; const iso=new Date(now).toISOString(); const rows=[]; for (let i=0;i<n;i++) rows.push({agent_id:"run-"+i, body:Object.assign({agent_id:"run-"+i, last_tool_at:iso}, extra)}); process.stdout.write(JSON.stringify(rows));' "$1" "$NOW" "${2:-}"; }
 
-# lane ceiling default 8: 7 existing -> 8th allowed; 8 existing -> 9th denied
-mk d7 "$(same_lane 7 alpha)"
-expect_allow d7 'Engine: sonnet\nLane: alpha\ngo' "" "default: 8th dispatch of a lane allowed"
-mk d8 "$(same_lane 8 alpha)"
-expect_deny d8 'Engine: sonnet\nLane: alpha\ngo' "" "default: 9th dispatch of a lane denied"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 8" "default: reason names ceiling 8"
+# lane ceiling default 40 (remind still denies): 39 existing -> 40th allowed; 40 existing -> 41st denied
+mk d39 "$(same_lane 39 alpha)"
+expect_allow d39 'Engine: sonnet\nLane: alpha\ngo' "" "default: 40th dispatch of a lane allowed"
+mk d40 "$(same_lane 40 alpha)"
+expect_deny d40 'Engine: sonnet\nLane: alpha\ngo' "" "default: 41st dispatch of a lane denied"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40" "default: reason names ceiling 40"
 
 # advisory default 8: 7 running silent, 8 running advises with the backlog wording and never says "at most 3"
 mk a7 '[]'; write_agents a7 "$(running_body 7)"

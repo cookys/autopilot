@@ -36,6 +36,10 @@ const askGuard = require('./ask-guard.js');
 // inside the warn window): reply-language, root-scope and card-format lints.
 const NON_GATE_RULES = new Set(['reply_language', 'unbound_card', 'bare_card_id']);
 const CARD_ID = /\bd-[0-9a-f]{8}\b/gi;
+// PM go-ledger entry ids are G plus digits (G25, G29), the id the ledger and the backlog cite.
+const GO_LEDGER_ID = /\bG\d+\b/;
+// A decision already taken: 已裁:<依據>/<執行席>/<回滾>, three non-empty parts. A real approval ask still needs a card.
+const RULED_DECISION = /已裁:([^/\s]+)\/([^/\s]+)\/([^/\s]+)/;
 // A textual scheduling reference, not a claim that this hook queried the fleet.
 // ISO calendar day, optionally a UTC/offset timestamp; invalid calendar days do not qualify.
 // Group 1 is the task id (only the task_id= form; the fleet task line has none), group 2 the due.
@@ -122,6 +126,11 @@ function explainsReminderRule(sentence, clause) {
 }
 function habitualPastRole(sentence) {
   return HABITUAL_ROLE_FRAME.test(sentence) && ROLE_SPLIT_WORK.test(sentence);
+}
+// The three parts are non-empty by RULED_DECISION, and the sentence names a go-ledger id.
+// Without the id, or with an empty part, a "tell me if you object" ask stays a hit.
+function ruledDecision(sentence) {
+  return RULED_DECISION.test(sentence) && GO_LEDGER_ID.test(sentence);
 }
 
 function offValue(v) {
@@ -336,7 +345,7 @@ function findHits(text) {
       }
       if (BARE_PAIBAN.test(clause) && !habitualPastRole(s)) classes.add('question');
     }
-    if (classes.size) hits.push({ sentence: s, classes: [...classes] });
+    if (classes.size && !ruledDecision(s)) hits.push({ sentence: s, classes: [...classes] });
   }
   return hits;
 }
@@ -799,6 +808,8 @@ module.exports = {
   loadCfg,
   OWNER_WAIT_PATTERNS,
   HIT_PATTERNS,
+  GO_LEDGER_ID,
+  RULED_DECISION,
   SIMPLIFIED_TO_TRADITIONAL,
   SIMPLIFIED_NEEDS_CONTEXT,
   OPEN_EXAMPLE,

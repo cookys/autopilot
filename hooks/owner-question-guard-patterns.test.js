@@ -46,6 +46,10 @@ const SHOULD = [
   'Do you want option A or B?',
   'Is it ok to push?',
   'Let me know whether to proceed.',
+  // ruled-decision shape without a go-ledger id, or with an empty part, is still an ask
+  '已裁:依據/example-host/還原上一版。若有異議請你確認。',
+  '已裁:G29//還原上一版。若有異議請你確認。',
+  '已裁:/example-host/還原上一版。若有異議請你確認。',
 ];
 
 const SHOULD_NOT = [
@@ -76,6 +80,8 @@ const SHOULD_NOT = [
   '已完成清理，沒有要你決定的事。',
   '這步不需要你批准，我直接做。',
   'Nothing here needs your approval.',
+  // Negative control: drop ruledDecision() and this sentence is found again (請你確認).
+  '我已決定，已裁:G29/example-host/還原上一版，若有異議請你確認。',
 ];
 
 // The independent acceptance's 30 sentences (decfix cv1 evidence/probe.js), verbatim.

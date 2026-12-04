@@ -43,6 +43,12 @@ These are accepted **textual references**; the guard does not query fleet or
 verify that a task was created. Inline backticks around these references, card
 ids and `/login` preserve them; ordinary inline code and fenced blocks are ignored.
 
+A sentence that already states a decision passes with no card when it matches
+`已裁:<依據>/<執行席>/<回滾>` (`RULED_DECISION`: three non-empty parts, no spaces
+inside a part) and the same sentence carries a go-ledger id (`GO_LEDGER_ID`,
+`G` plus digits, as in G29). Without that id, or with an empty part, an approval
+ask in the sentence still needs a card id as before.
+
 Status-only reports and footers listing live cards pass when every card id carries
 a plain-language subject. A bare id (`d-` plus eight hex digits, case insensitive)
 is its own hit, class `bare_card_id`, even when a live card would exempt a question

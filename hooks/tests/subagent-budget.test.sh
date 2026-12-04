@@ -809,14 +809,29 @@ assert_not_contains "$__RUN_STDOUT" "Claude 預算已用盡" "Claude-Budget abov
 
 # 2 prior starts = this dispatch is the 2nd reopen (allowed). 3 prior starts = the 3rd reopen (denied).
 TICKET_SPIN="01M7ZKZ8D4511JJ451P71J73R8"
-spin_agents() { node -e 'const [n,age,id,ticket]=process.argv.slice(1); const a=[]; for (let i=0;i<+n;i++) a.push({id:id+"-"+i,brief:["Lane: spin","Fleet-Task: "+ticket],turns:1,ageMs:+age}); console.log(JSON.stringify(a))' "$1" "$2" "$3" "$TICKET_SPIN"; }
+spin_agents() { node -e 'const [n,age,id,ticket,extra]=process.argv.slice(1); const a=[]; for (let i=0;i<+n;i++) a.push(Object.assign({id:id+"-"+i,brief:["Lane: spin","Fleet-Task: "+ticket],body:"go",turns:1,ageMs:+age},JSON.parse(extra||"{}"))); console.log(JSON.stringify(a))' "$1" "$2" "$3" "$TICKET_SPIN" "${4:-}"; }
 mk spin2 "$(spin_agents 2 60000 s2)"
 expect_allow spin2 "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "2nd reopen inside 10 minutes is not denied"
 assert_not_contains "$__RUN_STDOUT" "重開" "2nd reopen does not mention the reopen block"
-mk spin3 "$(spin_agents 3 60000 s3)"
+mk spin3 "$(spin_agents 3 60000 s3 '{"brief":["Lane: spin","Fleet-Task: '"$TICKET_SPIN"'","Budget-Ack: owner said keep going"]}')"
 expect_deny spin3 "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\nBudget-Ack: owner said keep going\ngo" "" "3rd reopen inside 10 minutes is denied"
 assert_contains "$__RUN_STDOUT" "第 3 次重開" "3rd reopen names the block"
 assert_contains "$__RUN_STDOUT" "$TICKET_SPIN" "3rd reopen names the Fleet-Task"
+# PM 01M917P7Y5: only the same brief with no output counts. Parallel dispatches with another scope are never capped.
+mk spinpar "$(spin_agents 5 60000 sp '{"brief":["Lane: spin","Fleet-Task: '"$TICKET_SPIN"'","Account: other"]}')"
+expect_allow spinpar "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "five parallel starts with another brief are not a reopen block"
+assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "different briefs do not trip the reopen block"
+mk spinout "$(spin_agents 3 60000 so '{"writes":true}')"
+expect_allow spinout "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "three same-brief starts that wrote output are not a reopen block"
+assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "starts with output do not trip the reopen block"
+for gitcmd in 'git -C /repo commit -m done' 'git -c push.default=current push' "git -C '/tmp/a;b' commit -m done" 'FOO=1 git commit -m x' 'if git commit -m x; then :; fi' '{ git push; }' '! git push' 'git -C /r \\\n commit -m x'; do
+  mk spingit "$(spin_agents 3 60000 sg "{\"bash\":\"$gitcmd\"}")"
+  expect_allow spingit "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "same-brief starts that ran '$gitcmd' are output, not a reopen block"
+done
+for rocmd in 'git log --grep commit' 'git diff -- commit' "printf '%s' git commit" 'git log # ; git commit' 'git --version commit' 'git -v commit' 'git --exec-path /tmp commit'; do
+  mk spinro "$(spin_agents 3 60000 sr "{\"brief\":[\"Lane: spin\",\"Fleet-Task: $TICKET_SPIN\",\"Budget-Ack: owner said keep going\"],\"bash\":\"$rocmd\"}")"
+  expect_deny spinro "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\nBudget-Ack: owner said keep going\ngo" "" "read-only '$rocmd' is not output, reopen still denied"
+done
 # Same three starts, but older than 10 minutes: not counted.
 mk spinold "$(spin_agents 3 660000 sold)"
 expect_allow spinold "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "3 starts older than 10 minutes are not a reopen block"

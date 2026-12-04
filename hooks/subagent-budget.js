@@ -55,10 +55,11 @@
  * under 0.8*budget is silent. Kill switches: the hook's own enable/disable (subagent_budget.mode=off /
  * AUTOPILOT_SUBAGENT_BUDGET_MODE=off turns off the whole hook) and AUTOPILOT_TICKET_BUDGET=0 (turns off ONLY this
  * part; the lane ceilings keep working).
- * TICKET REOPEN (the only deny in warn mode): the same Fleet-Task id whose subagent start timestamps (earliest timestamp
- * in each agent-*.jsonl this hook already scans; no extra state file) include 3 or more starts inside the last 10 minutes
- * is denied. That dispatch would be the 3rd reopen (the first start is the open; two prior starts are the 2nd reopen and
- * are allowed). A start with no timestamp is not counted. `Budget-Ack:` does not pass it. Infra seats are not exempt.
+ * TICKET REOPEN (the only deny in warn mode): the same Fleet-Task id AND the same brief (trimmed text hash) whose earlier
+ * subagent runs left no output (no Write/Edit, no git commit or push, no fleet result or progress call) and started
+ * 3 or more times inside the last 10 minutes (earliest timestamp in each agent-*.jsonl this hook already scans; no
+ * extra state file) is denied. That dispatch would be the 3rd reopen. A different brief (another account or scope) is
+ * a parallel dispatch and is never counted, with no cap on how many. A start with no timestamp is not counted. `Budget-Ack:` does not pass it. Infra seats are not exempt.
  * FAIL-OPEN: any error in the ticket part (unparsable budget line, unreadable
  * data) is treated as "no ticket ceiling" and the dispatch falls back to the lane logic alone; the hook itself stays
  * fail-open (main entry catches, exit 0, no stdout).
@@ -395,6 +396,62 @@ function firstUserMessage(file) {
   return firstUserFromLines(raw.split('\n')).firstUser || '';
 }
 
+// Same brief = same text after trimming. A reopen means the same brief again, not a parallel dispatch with another scope.
+function briefHashOf(text) {
+  return crypto.createHash('sha256').update(String(text || '').trim()).digest('hex').slice(0, 16);
+}
+
+// Quote-aware scan: true when some command segment is `git [global options] commit|push`.
+function bashRunsGitOutput(cmd) {
+  const segs = [];
+  let cur = [], tok = '', has = false, q = null;
+  const endTok = () => { if (has) cur.push(tok); tok = ''; has = false; };
+  const endSeg = () => { endTok(); if (cur.length) segs.push(cur); cur = []; };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && cmd[i + 1] === '\n') { i++; } else if (c === '\\' && q === '"' && i + 1 < cmd.length) { tok += cmd[++i]; } else tok += c; continue; }
+    if (c === "'" || c === '"') { q = c; has = true; continue; }
+    if (c === '\\' && cmd[i + 1] === '\n') { i++; continue; }
+    if (c === '\\' && i + 1 < cmd.length) { tok += cmd[++i]; has = true; continue; }
+    if (c === '#' && !has) { while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++; continue; }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') { endSeg(); continue; }
+    if (/\s/.test(c)) { endTok(); continue; }
+    tok += c; has = true;
+  }
+  endSeg();
+  const withArg = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env']);
+  for (const t of segs) {
+    let gi = 0;
+    while (gi < t.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[gi]) || /^(if|then|else|elif|do|while|until|time|!|\{|\(|\(\()$/.test(t[gi]))) gi++;
+    if (!(t[gi] === 'git' || /\/git$/.test(t[gi] || ''))) continue;
+    let i = gi + 1;
+    while (i < t.length && t[i].startsWith('-')) {
+      if (/^--(version|help|html-path|man-path|info-path|exec-path)$/.test(t[i]) || t[i] === '-h' || t[i] === '-v') { i = t.length; break; }
+      i += withArg.has(t[i]) ? 2 : 1;
+    }
+    if (t[i] === 'commit' || t[i] === 'push') return true;
+  }
+  return false;
+}
+
+// Output evidence in one subagent transcript: a file write or edit, a git commit or push, or a fleet result/progress.
+function transcriptProduced(lines) {
+  for (const line of lines) {
+    if (!line.trim() || !line.includes('tool_use')) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    const content = rec && rec.type === 'assistant' && rec.message ? rec.message.content : null;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (!part || part.type !== 'tool_use') continue;
+      const name = String(part.name || '');
+      if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name) || /^mcp__fleet__(task_result|task_progress|send|reply)$/.test(name)) return true;
+      if (name === 'Bash' && part.input && bashRunsGitOutput(String(part.input.command || ''))) return true;
+    }
+  }
+  return false;
+}
+
 function parseTranscript(file, metaFile) {
   const { parseAssistantTurns, costOf } = require('./cost-tracker-lib.js');
   const raw = fs.readFileSync(file, 'utf8'); // EACCES etc. throw => fail-open
@@ -430,7 +487,7 @@ function parseTranscript(file, metaFile) {
   }
   let ticket = null;
   try { ticket = findTaskId(head); } catch { ticket = null; }
-  return { briefLane, descLane, parent, depth, reviewer: isReviewer(head), ticket, n: turns.length, t, startMs };
+  return { briefLane, descLane, parent, depth, reviewer: isReviewer(head), ticket, n: turns.length, t, startMs, briefHash: briefHashOf(head), produced: transcriptProduced(lines) };
 }
 
 function cacheFile(sessionId) {
@@ -634,7 +691,7 @@ function withLanes(entries) {
 
 // ---- counting ------------------------------------------------------------------------------------------------------
 
-function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket = null, windowMinutes = DEFAULTS.lane_window_minutes) {
+function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket = null, windowMinutes = DEFAULTS.lane_window_minutes, briefHash = null) {
   const floor = now - HOUR_MS;
   const windowOn = windowMinutes > 0;
   const laneFloor = windowOn ? now - windowMinutes * 60 * 1000 : null;
@@ -654,7 +711,9 @@ function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket
     }
     if (ticket && e.ticket === ticket) {
       for (let i = 0; i + 1 < e.t.length; i += 2) ticketUsd += e.t[i + 1];
-      if (typeof e.startMs === 'number' && e.startMs > reopenFloor && e.startMs <= now) ticketStartsInWindow += 1;
+      // Idle rerun: same ticket, same brief, earlier run left no output. A different brief runs in parallel without a cap.
+      if (briefHash && e.briefHash === briefHash && e.produced === false
+        && typeof e.startMs === 'number' && e.startMs > reopenFloor && e.startMs <= now) ticketStartsInWindow += 1;
     }
     if (!(e.mtimeMs > floor)) continue; // only the hour total may skip old files
     for (let i = 0; i + 1 < e.t.length; i += 2) {
@@ -849,15 +908,15 @@ function run(payload) {
   // lane-less (root total only), so a missing Lane: is never billed to, or carded under, a description lane.
   if (!lane && !needLane) lane = laneFromDescription(input.description);
   const reviewer = isReviewer(brief);
-  const c = tally(entries, lane, now, COUNT_NESTED_DISPATCHES, ticket, cfg.lane_window_minutes);
+  const c = tally(entries, lane, now, COUNT_NESTED_DISPATCHES, ticket, cfg.lane_window_minutes, briefHashOf(brief));
 
   // Same Fleet-Task reopened 3 or more times inside 10 minutes: the only deny in warn mode.
   if (ticket && c.ticketStartsInWindow >= TICKET_REOPEN_BLOCK_AT) {
     emit({
       permissionDecision: 'deny',
       permissionDecisionReason: `票務 ${ticket} 在 10 分鐘內已重開 ${c.ticketStartsInWindow} 次（第 ${TICKET_REOPEN_BLOCK_AT} 次重開起擋下）。`
-        + '這是同一張單的空轉，不是預算上限。請先回報這張單的進度，不要再派同一個 Fleet-Task。'
-        + gateHint('同一張 Fleet-Task 在 10 分鐘內第 3 次重開會被擋下', 'hooks/README.md'),
+        + '這是同一張單同一份 brief 的空轉（前面的子代理沒有 commit、result 或檔案寫入），不是預算上限。換帳號或範圍的 brief 不受影響。請先回報這張單的進度。'
+        + gateHint('同一張 Fleet-Task 同一份 brief、前面沒有產出，在 10 分鐘內第 3 次重開會被擋下', 'hooks/README.md'),
     });
     return;
   }

@@ -85,7 +85,7 @@ try {
   const briefPath = path.join(root, 'dh-brief.md'); fs.writeFileSync(briefPath, pre(cases[0].prompt_text).brief);
   const dh = (src, ...flags) => {
     const r = spawnSync('bash', [path.join(__dirname, 'dispatch-hetero.sh'), '--branch', cases[0].branch, '--prompt-file', briefPath, '--runner', 'cc-shim', '--model', MM.model, '--endpoint', 'minimax', '--base', 'HEAD', '--timeout', '5', '--scaffold-tier', 'off', '--no-verify-tip', '--source-repo', src, ...flags],
-      { cwd: examRepo, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: rt, AUTOPILOT_CN_WORK_TIER: 'T0', AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', DISPATCH_QUIET: '1', AUTOPILOT_ENDPOINT_MINIMAX_URL: MM.endpoint, AUTOPILOT_ENDPOINT_MINIMAX_TOKEN: 'synthetic-test-token' } });
+      { cwd: examRepo, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: rt, AUTOPILOT_CN_WORK_TIER: 'T0', AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'accounts'), AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', DISPATCH_QUIET: '1', AUTOPILOT_ENDPOINT_MINIMAX_URL: MM.endpoint, AUTOPILOT_ENDPOINT_MINIMAX_TOKEN: 'synthetic-test-token' } });
     return String(r.stdout) + String(r.stderr);
   };
   // reviewer finding: --exam from a real checkout (git repo without the exam marker) must not pass, even with a placeholder source.

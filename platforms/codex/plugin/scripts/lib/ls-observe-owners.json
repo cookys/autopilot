@@ -1,0 +1,7 @@
+{
+  "stale": "fleet",
+  "rejected": "fleet",
+  "receipt_mismatch": "fleet",
+  "source_down": "gpu-lead",
+  "rescue": "fleet"
+}

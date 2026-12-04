@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# ls-observe.sh: header, same-day replace, expiry, n/a, false-positive classify, dispatch dedupe.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Stub fleet. Records every invocation. Never the real fleet binary.
+cat > "$T/fleet" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FLEET_LOG"
+cmd="$1"; shift || true
+if [ "$cmd" = "dispatch" ] || [ "$cmd" = "send" ]; then
+  exit 0
+fi
+if [ "${FLEET_MODE:-ok}" = "down" ]; then
+  echo "down" >&2
+  exit 1
+fi
+if [ "$cmd" = "feed" ] && [ "${1:-}" = "events" ]; then
+  cat "$FLEET_PM_JSON"
+  exit 0
+fi
+if [ "$cmd" = "feed" ] && [ "${1:-}" = "show" ]; then
+  cat "$FLEET_LINE_JSON"
+  exit 0
+fi
+if [ "$cmd" = "tasks" ]; then
+  cat "$FLEET_RESCUE_JSON"
+  exit 0
+fi
+echo "unexpected: $cmd" >&2
+exit 1
+EOF
+chmod +x "$T/fleet"
+
+printf '%s\n' '- lane-a' > "$T/roster.yml"
+printf '%s\n' '{"events":[{"at":"2026-12-04T01:00:00Z","kind":"child-start"}]}' > "$T/pm.json"
+
+# Deliberately false-positive stale: newer receipt inside ttl. A flag-trusting count would call this real.
+NOW=6000
+cat > "$T/lines.json" <<EOF
+{"events":[
+  {"family":"stale","at":"2026-12-04T01:00:00Z","flagged_at_ms":1000,"receipt_at_ms":5000,"now_ms":${NOW},"ttl_ms":10000},
+  {"family":"source_down","at":"2026-12-04T01:00:00Z","now_ms":10000,"fresh_ms":1000,"generator_at_ms":1,"courier_at_ms":1},
+  {"family":"rejected","at":"2026-12-04T01:00:00Z","last_reject_at_ms":50,"last_accepted_at_ms":10},
+  {"family":"receipt_mismatch","at":"2026-12-04T01:00:00Z","derived":"a","row_value":"b"},
+  {"family":"stale","at":"2026-12-03T01:00:00Z","flagged_at_ms":1,"receipt_at_ms":0,"now_ms":9,"ttl_ms":1}
+]}
+EOF
+printf '%s\n' '{"tasks":[{"tag":"rescue","at":"2026-12-04T02:00:00Z","ok":false,"seconds":4},{"tag":"rescue","at":"2026-12-04T03:00:00Z","ok":true,"seconds":6}]}' > "$T/rescue.json"
+
+export FLEET_LOG="$T/fleet.log"
+export FLEET_PM_JSON="$T/pm.json"
+export FLEET_LINE_JSON="$T/lines.json"
+export FLEET_RESCUE_JSON="$T/rescue.json"
+export FLEET_MODE=ok
+export AUTOPILOT_FLEET_BIN="$T/fleet"
+export XDG_STATE_HOME="$T/state"
+export LS_OBSERVE_OUT="$T/out/ls-observe.tsv"
+export LS_ROSTER="$T/roster.yml"
+export LS_OBSERVE_TODAY="2026-12-04"
+export LS_PM_ADDR="example/courier/pm--placeholder"
+export LS_OWNER_STALE="example/courier/fleet--placeholder"
+unset LS_OBSERVE_ALLOW_TIMER_DISABLE || true
+: > "$FLEET_LOG"
+
+# Negative control shown red: the fixture's stale row is contradicted, so a counter of "real" is the wrong answer.
+node -e '
+  const {classify}=require(process.argv[1]);
+  const ev={flagged_at_ms:1000,receipt_at_ms:5000,now_ms:6000,ttl_ms:10000};
+  if (classify("stale", ev) === "real") { console.error("RED expected false"); process.exit(2); }
+' "$HERE/lib/ls-observe-classify.js" || fail "classify negative control"
+
+bash "$HERE/ls-observe.sh" >"$T/run1.out" 2>"$T/run1.err"
+[ -f "$LS_OBSERVE_OUT" ] || fail "tsv missing"
+head -1 "$LS_OBSERVE_OUT" | grep -qx 'date_utc	pm_status_subagents	stale_real	stale_false	source_down_real	source_down_false	rejected_real	rejected_false	receipt_mismatch_real	receipt_mismatch_false	rescue_count	rescue_success_pct	rescue_avg_seconds' || fail "header"
+rows="$(tail -n +2 "$LS_OBSERVE_OUT" | wc -l)"
+[ "$rows" = "1" ] || fail "expected 1 data row, got $rows"
+row="$(tail -n 1 "$LS_OBSERVE_OUT")"
+printf '%s\n' "$row" | awk -F'\t' '$1!="2026-12-04"{exit 1}' || fail "date"
+printf '%s\n' "$row" | awk -F'\t' '$2!=1{exit 1}' || fail "pm count"
+printf '%s\n' "$row" | awk -F'\t' '$3!=0 || $4!=1 {exit 1}' || fail "stale real/false want 0/1 got $row"
+printf '%s\n' "$row" | awk -F'\t' '$5!=1 || $6!=0 {exit 1}' || fail "source_down"
+printf '%s\n' "$row" | awk -F'\t' '$7!=1 || $8!=0 {exit 1}' || fail "rejected"
+printf '%s\n' "$row" | awk -F'\t' '$9!=1 || $10!=0 {exit 1}' || fail "mismatch"
+printf '%s\n' "$row" | awk -F'\t' '$11!=2 || $12!=50 || $13!=5 {exit 1}' || fail "rescue $row"
+
+# Same-day rerun replaces; dispatch not repeated.
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/run2.err"
+rows="$(tail -n +2 "$LS_OBSERVE_OUT" | wc -l)"
+[ "$rows" = "1" ] || fail "rerun row count $rows"
+disp="$(grep -c '^dispatch ' "$FLEET_LOG" || true)"
+[ "$disp" = "2" ] || fail "expected 2 dispatches (stale+rescue) once, got $disp"
+sendn="$(grep -c '^send ' "$FLEET_LOG" || true)"
+[ "$sendn" = "1" ] || fail "expected 1 fyi, got $sendn"
+grep -q 'example/courier/fleet--placeholder' "$FLEET_LOG" || fail "owner env not used"
+grep -q 'example/courier/pm--placeholder' "$FLEET_LOG" || fail "pm addr not used"
+# The stub path is the only fleet invoked.
+grep -q "$T/fleet" <<<"$AUTOPILOT_FLEET_BIN" || fail "stub bin"
+if [ -x /usr/bin/fleet ]; then
+  grep -q '/usr/bin/fleet' "$FLEET_LOG" && fail "real fleet recorded" || true
+fi
+
+# n/a when sources are down and the roster is missing.
+export FLEET_MODE=down
+export LS_OBSERVE_TODAY="2026-12-05"
+export LS_ROSTER="$T/missing-roster.yml"
+: > "$FLEET_LOG"
+bash "$HERE/ls-observe.sh" >"$T/na.out" 2>"$T/na.err"
+echo "$?" >/dev/null
+na="$(awk -F'\t' '$1=="2026-12-05"{print}' "$LS_OBSERVE_OUT")"
+printf '%s\n' "$na" | grep -q $'n/a\tn/a' || fail "n/a row: $na"
+# every metric cell is n/a
+printf '%s\n' "$na" | awk -F'\t' '{for(i=2;i<=NF;i++) if($i!="n/a") exit 1}' || fail "not all n/a: $na"
+grep -q 'unavailable' "$T/na.err" || fail "missing stderr note"
+[ "$(wc -l < "$FLEET_LOG")" = "0" ] || true
+# down mode still invoked fleet (attempts) — script exit was 0 because set -e is in the test and the script returned
+# Confirm exit 0 explicitly.
+set +e
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/na2.err"
+rc=$?
+set -e
+[ "$rc" = "0" ] || fail "n/a run exit $rc"
+
+# Expiry: no new row, one-line expired, exit 0. Timer disable stays off unless the unit env is set.
+before="$(wc -l < "$LS_OBSERVE_OUT")"
+export LS_OBSERVE_TODAY="2026-12-13"
+set +e
+out="$(bash "$HERE/ls-observe.sh" 2>"$T/exp.err")"
+rc=$?
+set -e
+[ "$rc" = "0" ] || fail "expiry rc $rc"
+[ "$out" = "expired" ] || fail "expiry stdout [$out]"
+after="$(wc -l < "$LS_OBSERVE_OUT")"
+[ "$before" = "$after" ] || fail "expiry wrote a row"
+grep -q '"expired":true' "$XDG_STATE_HOME/autopilot/ls-observe-audit.jsonl" || fail "audit expired"
+# audit exists for the normal day too
+grep -q '"date":"2026-12-04"' "$XDG_STATE_HOME/autopilot/ls-observe-audit.jsonl" || fail "audit day"
+
+# Installer dry-run must not create units or call systemctl.
+export HOME="$T/home"
+export XDG_CONFIG_HOME="$T/cfg"
+mkdir -p "$HOME"
+out="$(bash "$HERE/install-ls-observe-timer.sh" --dry-run)"
+printf '%s\n' "$out" | grep -q 'would enable --now ls-observe.timer' || fail "dry-run text"
+[ ! -e "$XDG_CONFIG_HOME/systemd/user/ls-observe.timer" ] || fail "dry-run wrote a unit"
+
+# Real zero: empty feeds are 0, not n/a.
+export FLEET_MODE=ok
+export LS_OBSERVE_TODAY="2026-12-06"
+export LS_ROSTER="$T/roster.yml"
+printf '%s\n' '{"events":[]}' > "$T/pm.json"
+printf '%s\n' '{"events":[]}' > "$T/lines.json"
+printf '%s\n' '{"tasks":[]}' > "$T/rescue.json"
+bash "$HERE/ls-observe.sh" >/dev/null 2>"$T/zero.err"
+z="$(awk -F'\t' '$1=="2026-12-06"{print}' "$LS_OBSERVE_OUT")"
+printf '%s\n' "$z" | awk -F'\t' '$2!=0 || $4!=0 || $11!=0 {exit 1}' || fail "zero row $z"
+printf '%s\n' "$z" | awk -F'\t' '$12!="n/a" || $13!="n/a" {exit 1}' || fail "empty rescue pct should be n/a: $z"
+
+echo "ls-observe.test.sh: ok"

@@ -11,6 +11,13 @@
 - BL-0427：ceo-agent、dev-flow、lead-watch、team、level-front-door 加一條「不相關的工作預設平行開工」。
   prose-justification: ON/OFF 評測基準 2/12、改後 12/12（evals/skill-onoff/results/par.v1.jsonl）；補的是原本缺的規則（何時才可排隊等前一件），不是重述；profiles 重釘 canonical rules 617 → 619、guided 不變、`obsolete: 0` 保留。
 
+### Settings changes
+- `AUTOPILOT_DECISION_UNBOUND_STOP`, `decision_unbound_stop`, `decision_unbound_script`, `decision_unbound_notice_file`: Stop hook `decision-unbound-stop` stays off until the config key or the env is on.
+- `AUTOPILOT_LEASE_PROGRESS`, `AUTOPILOT_LEASE_DUE_MIN`, `AUTOPILOT_LEASE_RECLAIM_GUARD`: lease progress and reclaim knobs.
+- `pm_terminal_guard` default changed.
+- `subagent_budget.lane_dispatch_max`, `subagent_budget.concurrent_advise_max` defaults are 8.
+- `m6.plan_repo`: plan repo path for M6.
+
 ## 3.0.0-alpha.14
 - check-plan-graduation (BL-0349 items 2 and 3): `run()` now sets the explicit `--plans-dir` mode from its own options, so a later run in the same process reads the registry directories again. Deliberate behaviour, noted here: with `--plans-dir`, the peer-row Id lookup reads that tree (plan and `_archive`) instead of the registry archive; the default invocation is unchanged.
 - routing-table (S9 M6 part 2): merged `scripts/lib/pace-roles.json` and `scripts/lib/pool-mech-route.json` into `scripts/lib/routing-table.json` (`pace` and `pool_mech_route`), added `pace()` / `poolMechRoute()` accessors in `scripts/lib/routing-table.js`, and generated `references/model-routing.md` Default Routing Table via `scripts/sync-model-routing.sh`.

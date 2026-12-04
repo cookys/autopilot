@@ -147,6 +147,23 @@ test('stop_hook_active allows without running the script', () => {
   assert.equal(fs.existsSync(log), false);
 });
 
+test('e2e: temp stub exit 3 with two UNBOUND stderr lines blocks and echoes both', () => {
+  const dir = fs.mkdtempSync(path.join(TMP, 'e2e-'));
+  const stub = path.join(dir, 'stub.py');
+  fs.writeFileSync(stub, [
+    'import sys',
+    "sys.stderr.write('UNBOUND\\t2026-01-01T00:00:00Z\\texcerpt one\\n')",
+    "sys.stderr.write('UNBOUND\\t2026-01-02T00:00:00Z\\texcerpt two\\n')",
+    'sys.exit(3)',
+    '',
+  ].join('\n'));
+  const { cfg } = setup({ decision_unbound_script: stub });
+  const r = run({ transcript_path: transcript(dir, 'turn') }, cfg);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /UNBOUND\t2026-01-01T00:00:00Z\texcerpt one/);
+  assert.match(r.stderr, /UNBOUND\t2026-01-02T00:00:00Z\texcerpt two/);
+});
+
 test('negative control: treating exit 3 as allow lets UNBOUND through', () => {
   const file = mutant('exit3', 'if (r.status === 3) return { allow: false, lines: stderrLines(r.stderr).slice(0, 5) };', 'if (false) return { allow: false, lines: [] };');
   try {

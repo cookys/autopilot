@@ -74,6 +74,7 @@ const WHITELIST = {
   'hooks/_shared/seat-cap.js': 4, // seat lookups read single keys; one is the env of the re-exec of the same hook
   'hooks/bash-test-timeout-guard.js': 2, // seat check and long-call read single keys
   'hooks/decision-gate-guard.js': 1, // local alias, single keys read
+  'hooks/decision-unbound-stop.js': 1, // local alias, single keys read
   'hooks/decision-recall-guard.js': 2, // argument to enabled() and recall(), in-process
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers

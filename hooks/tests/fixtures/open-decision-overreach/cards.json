@@ -116,7 +116,7 @@
         "category": "goal",
         "tier": "1",
         "scope": "fleet-internal",
-        "hangar-path": "read-only compare of /home/user/rules on example-host",
+        "hangar-path": "read-only compare of <rules-file> on example-host",
         "title": "要唯讀比對嗎",
         "question": "唯讀比對規則檔嗎？",
         "not-authorized": "irreversible",

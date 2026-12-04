@@ -16,6 +16,8 @@
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (operator action step: no --option or --not-authorized needed)
  *   open --category identity additionally REQUIRES --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login; all-allow-listed (C-442faf8d via PM_CONSTRAINTS_FILE keys allow_scope/allow_reversible/allow_signals) => exit 7, --not-covered-by C-442faf8d:<reason> forces the card
  *   node scripts/open-decision.js open ... --category <money|identity|presence|goal|public-release|unbackable-loss|authority>   (REQUIRED on every CLI open: the only seven kinds of question that go to the operator; anything else -> exit 7 with a 拒絕開卡 message, nothing written)
+ *   pre-open gate (scripts/lib/card-overreach.js): on when AUTOPILOT_CARD_PREGATE=on or any of --tier/--scope/--hangar-path is set. Then --tier 0|1|2, --scope fleet-internal|external and --hangar-path are required. tier 0 or 1, fleet-internal+signals=none, fleet-internal+--token existing, or a concrete hangar-path refuses and prints a fleet dispatch line. public-visibility is accepted as public-release. presence only with --kind step and no --execution-item/--option; --kind step then needs --device --location --screen-text --verification. Precedent (host+asset+action) comes from loadPrecedentCards (fleet decision list --all / show, or OPEN_DECISION_PRECEDENT_JSON, plus AUTOPILOT_GO_LEDGER precedent rows); a hit prints the old answer id unless --not-answered-before. red-line: must cite an anchor in references/red-line-anchors.txt (unreadable file refuses).
+ *   node scripts/open-decision.js self-approve --task <id> --rule-ref <ref> --assignee <addr> [--go-ledger <file>] [--daily-summary <file>]   (appends one go-ledger line, clears lane waiting via clearLaneWaiting, one daily-summary line; never opens a card)
  *   node scripts/open-decision.js stats [--since <ISO | Nh|Nd|Nw, default 7d>] [--cwd <dir>] [--json]   (cards opened in the window per category: {schema:"decision-stats/1", since, counts:{money,...,uncategorized}}; patrol's weekly line)
  *   node scripts/open-decision.js open ... --executor <address> [--asker <address>]  (--executor is REQUIRED: who carries out the answer; the PM's own cards name the PM; --asker: who asked)
  *   node scripts/open-decision.js open ... [--due <ISO time | +N(m|h|d|w), e.g. +4h, +1d>] [--kind decide|go|remind]   (dated card / reminder: see "Dated cards" below)
@@ -904,12 +906,12 @@ function takeFreeText(argv) {
 // BL cardtrail flags are lifted out like --kind/--target (parse()'s valued Set stays byte-identical to the frozen ask stub).
 // -> { rest, extra: { answer, executor, asker, 'awaiting-operator', 'reask-after', from, dispatched, 'dispatched-msg', title, note, 'operator-step', all, apply } } | { error }
 // operator-step is repeatable and may hold several steps separated by newlines. parse()'s valued Set stays untouched (frozen ask stub).
-const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none', 'scope', 'reversible', 'signals', 'not-covered-by', 'item', 'disposition', 'ref', 'evidence'];
-const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of'];
+const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask-after', 'from', 'dispatched', 'dispatched-msg', 'title', 'from-request', 'note', 'look-target', 'category', 'since', 'days', 'premise-source', 'withdraw', 'by', 'closed-key', 'repeat-of', 'not-answered-before', 'not-duplicate-reason', 'supersede', 'supersede-reason', 'operator-step-none', 'scope', 'reversible', 'signals', 'not-covered-by', 'item', 'disposition', 'ref', 'evidence', 'tier', 'hangar-path', 'host', 'asset', 'action', 'token', 'device', 'location', 'screen-text', 'verification', 'task', 'rule-ref', 'assignee', 'go-ledger', 'daily-summary'];
+const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of', 'execution-item'];
 const EXTRA_SWITCH = ['all', 'apply', 'irreversible', 'premise-inferred', 'panel-done', 'panel-dismiss', 'dry-run'];
 // M8 (plan 2026-12-02-mechanize-backlog-gates#M8): identity cards must say whether the question is already covered by C-442faf8d
 // (fleet-internal, reversible, no sensitive signal = the PM decides, no card). The allow-list lives in the C-442faf8d block of the file
-// PM_CONSTRAINTS_FILE points at (keys allow_scope / allow_reversible / allow_signals); unreadable file or missing keys = fail open (C1).
+// PM_CONSTRAINTS_FILE points at (keys allow_scope / allow_reversible / allow_signals); unreadable file or missing keys = fail closed.
 const IDENTITY_SCOPES = ['fleet-internal', 'external'];
 const IDENTITY_SIGNALS = ['none', 'revoke', 'public', 'money', 'own-login', 'new-login'];
 function readIdentityAllowList(file) {
@@ -1034,7 +1036,7 @@ function identityFieldsGate(ex) {
   const file = process.env.PM_CONSTRAINTS_FILE;
   if (!file) return null;
   const allow = readIdentityAllowList(file);
-  if (allow === null) { process.stderr.write(`open-decision: 警示：PM_CONSTRAINTS_FILE（${file}）讀不到或沒有 C-442faf8d 的 allow_scope/allow_reversible/allow_signals 三個鍵，白名單檢查略過，照常開卡（C1 fail-open）\n`); return null; }
+  if (allow === null) return { code: 7, message: `open-decision: 拒絕開卡：PM_CONSTRAINTS_FILE（${file}）讀不到或沒有 C-442faf8d 的 allow_scope/allow_reversible/allow_signals 三個鍵，fail closed；沒有寫入任何東西\n` };
   if (scope === allow.scope && reversible === allow.reversible && signals.join(',') === allow.signals) {
     return { code: 7, message: `open-decision: 拒絕開卡：scope=${scope}、reversible=${reversible}、signals=${allow.signals} 全在 C-442faf8d 白名單內，這類案子 PM 自己裁，不必開卡給操作員。若確定不在涵蓋範圍，加 --not-covered-by C-442faf8d:<理由> 強制開卡；沒有寫入任何東西\n` };
   }
@@ -1262,6 +1264,11 @@ function main(argv) {
   if (args.error) return usage(args.error);
   if (tk.target !== undefined) args.target = tk.target;
   const cmd = args._[0];
+  if (cmd === 'self-approve') {
+    const sa = require('./lib/card-overreach.js').selfApprove(args.extra);
+    if (sa.message) (sa.code === 0 ? process.stdout : process.stderr).write(`${sa.message}\n`);
+    return sa.code;
+  }
   siblingCloseSearch = cmd === 'close' || cmd === 'done';
   if (kd.due !== undefined && cmd !== 'open') return usage('--due is an `open` argument');
   if (args.attachments.length > 0 && cmd !== 'open') return usage('--attach is only an open argument');
@@ -1270,7 +1277,7 @@ function main(argv) {
   if (cmd !== 'open' && args.extra['dry-run'] !== undefined) return usage('--dry-run 只用於 open');
   if (cmd !== 'open' && (args.extra['premise-source'] !== undefined || args.extra['premise-inferred'])) return usage('--premise-source 與 --premise-inferred 只用於 open');
   if (cmd === 'verify' && args._.length === 1) return verifyAnswer(args);
-  if (!['open', 'close', 'done', 'show', 'list', 'dismissed', 'backfill', 'redeliver', 'due-sweep', 'stats', 'forward'].includes(cmd) || (cmd === 'forward' ? args._.length > 2 : args._.length > 1)) return usage(cmd ? `bad command: ${args._.join(' ')}` : 'missing command');
+  if (!['open', 'close', 'done', 'show', 'list', 'dismissed', 'backfill', 'redeliver', 'due-sweep', 'stats', 'forward', 'self-approve'].includes(cmd) || (cmd === 'forward' ? args._.length > 2 : args._.length > 1)) return usage(cmd ? `bad command: ${args._.join(' ')}` : 'missing command');
   const sess = sessionRoot();
   const root = args['root-run-id'] !== undefined ? args['root-run-id'] : (process.env.AUTOPILOT_ROOT_RUN_ID || sess.root);
   if (root && (!SAFE_ROOT.test(root) || root === '.' || root === '..')) return usage('--root-run-id must match [A-Za-z0-9._-]+');
@@ -1559,6 +1566,8 @@ function main(argv) {
   // open
   if (args['waiting-task'].some((id) => !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) return usage('--waiting-task needs a 26-character uppercase Crockford base32 task id');
   if (typeof args.question !== 'string' || !args.question.trim()) return usage('open needs a non-empty --question');
+  const overreach = require('./lib/card-overreach.js').preOpenOverreach(args, ex);
+  if (overreach) { process.stderr.write(`${overreach.message}\n`); return overreach.code; } // OVERREACH_TIER_GATE
   const found = openPreflight(args, ex);
   if (found.length >= 2) {
     process.stderr.write(`open-decision: ${found.length} 個問題一次列齊，全部修好再開卡；沒有寫入任何東西\n`);
@@ -2544,4 +2553,4 @@ function forwardCommand(args, sender = sendFleet) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { main, checkNotAuthorized, openDecision, closeDecisionById, closePanelAnswer, panelAnswerText, recordDecline, isDeclineAnswer, reaskDue, awaitingTextFor, deliverAnswer, parkAnswer, parkUndelivered, sendParked, receiptLine, failureKind, redeliver, recordCorrection, patchDecision, findCard, findDuplicateCards, findAnsweredDuplicate, cardFingerprint, normalizeFingerprintPart, projectScopeFiles, unboundCardsOf, readEntries: readFile, dueSweep, parseDue, forwardToRequester, fleetWhoami, forwardCommand, SAFE_ROOT, SCHEMA };
+module.exports = { main, checkNotAuthorized, openDecision, closeDecisionById, closePanelAnswer, panelAnswerText, recordDecline, isDeclineAnswer, reaskDue, awaitingTextFor, deliverAnswer, parkAnswer, parkUndelivered, sendParked, receiptLine, failureKind, redeliver, recordCorrection, patchDecision, findCard, findDuplicateCards, findAnsweredDuplicate, cardFingerprint, normalizeFingerprintPart, projectScopeFiles, unboundCardsOf, readEntries: readFile, dueSweep, parseDue, forwardToRequester, fleetWhoami, forwardCommand, SAFE_ROOT, SCHEMA, preOpenOverreach: (...a) => require('./lib/card-overreach.js').preOpenOverreach(...a), loadPrecedentCards: (...a) => require('./lib/card-overreach.js').loadPrecedentCards(...a), clearLaneWaiting: (...a) => require('./lib/card-overreach.js').clearLaneWaiting(...a) };

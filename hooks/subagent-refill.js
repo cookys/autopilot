@@ -26,7 +26,11 @@
 // Floor JSON is `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?, ...}]}`
 // (older `{couriers:[{seats}]}` still accepted). `startable` stays an integer. The one list is
 // the own seat's `startable_tasks` (`{task_id, title, budget_capped}`, oldest first). Rows with
-// `budget_capped: true` are not named. Stop allows, with one advisory line, when the seat is
+// `budget_capped: true` are not named. That list is then checked against `fleet tasks --mine`:
+// a row is not startable when hub `ball` is set and is not `self` (ball-in-court; the typed-wait
+// rule below is skipped for that row), or, while `ball` is absent, when state is `result_reported`
+// or `waiting_on` is `external:`/`person:`/`train:` and its `until` has not passed. A failed
+// tasks read leaves the floor list unchanged. Stop allows, with one advisory line, when the seat is
 // `stale: true`, when `capped === 'budget'`, or when every startable_tasks row is budget_capped.
 // Without a `startable_tasks` array, legacyStartable keeps the old integer / tasks --mine filter
 // and writes one advisory line. A fleet error, an 8s timeout, or a parse failure allows the Stop
@@ -621,6 +625,54 @@ function isStartableTask(row) {
   return (st === 'running' || st === 'queued') && !waitingSet(row);
 }
 
+const HELD_WAIT = /^(external|person|train):/;
+
+function untilMs(row) {
+  const w = row && typeof row.waiting_on === 'string' ? row.waiting_on : '';
+  const m = /\buntil\s+(\S+)/i.exec(w);
+  if (!m) return null;
+  const t = Date.parse(m[1].replace(/[,.;)]+$/, ''));
+  return Number.isFinite(t) ? t : Number.NaN;
+}
+
+// Floor startable_tasks still names rows the hub is holding. ball, when present, is the
+// whole judgment (ball !== 'self'). Otherwise result_reported, or external/person/train
+// whose until has not passed, is not startable. A missing until does not match.
+function hubHolds(row, now) {
+  if (!row || typeof row !== 'object') return false;
+  if (typeof row.ball === 'string' && row.ball.trim() !== '') return row.ball.trim() !== 'self';
+  if (taskState(row) === 'result_reported') return true;
+  const w = typeof row.waiting_on === 'string' ? row.waiting_on.trim() : '';
+  if (!HELD_WAIT.test(w)) return false;
+  const until = untilMs(row);
+  if (until == null) return false;
+  if (Number.isNaN(until)) return true;
+  return until > now;
+}
+
+function hubById(rows) {
+  const map = new Map();
+  for (const row of rows) {
+    const id = row && (typeof row.task_id === 'string' ? row.task_id : row.id);
+    if (typeof id === 'string' && id) map.set(id, row);
+  }
+  return map;
+}
+
+function dropHubHeld(listed, hubRows, now) {
+  if (!Array.isArray(hubRows)) return listed;
+  const map = hubById(hubRows);
+  return listed.filter((row) => !hubHolds(map.get(row.task_id), now));
+}
+
+function readHubRows(timeoutMs) {
+  if (!(timeoutMs > 0)) return null;
+  const parsed = parseFleet(runFleet(fleetBin(), ['tasks', '--mine', '--json'], timeoutMs, 1024 * 1024));
+  if (!parsed.ok) return null;
+  const rows = taskList(parsed.doc);
+  return Array.isArray(rows) ? rows : null;
+}
+
 // One legacy fallback for a floor seat that has no startable_tasks array.
 // Prompt (taskRows omitted): startable integer, else queued, else 0. Does not subtract waiting_on.
 // Stop (taskRows from `fleet tasks --mine --json`): startable integer wins; otherwise queued minus
@@ -886,8 +938,9 @@ function onStopFill(payload) {
     const listed = seat.startable_tasks.filter((row) => row && typeof row.task_id === 'string' && row.task_id);
     const uncapped = listed.filter((row) => row.budget_capped !== true);
     if (listed.length > 0 && uncapped.length === 0) { advisory('budget'); return; }
-    n = uncapped.length;
-    open = uncapped.slice(0, 5).map((row) => ({
+    const kept = dropHubHeld(uncapped, readHubRows(left()), Date.now());
+    n = kept.length;
+    open = kept.slice(0, 5).map((row) => ({
       task_id: row.task_id,
       title: String(row.title || '').slice(0, 80),
     }));
@@ -993,7 +1046,7 @@ function onUserPrompt(payload) {
     writePromptNudge(`本席有 ${n} 張可開工、0 條 child,請當回合開 subagent`);
     return;
   }
-  const named = nameableStartable(seat, payload.session_id);
+  const named = dropHubHeld(nameableStartable(seat, payload.session_id), readHubRows(1500), Date.now());
   if (!named.length) return;
   const list = named.map((row) => `${row.task_id}（${row.title}）`).join('、');
   writePromptNudge(`本席有 ${named.length} 張可開工、0 條 child,請當回合開 subagent：${list}`);

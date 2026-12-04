@@ -3734,7 +3734,7 @@ function resolveImplEndpoint(name) {
 }
 
 // Which exam banks this engine may take (the synthetic bank is the only one the live rail runs; SWE34 has no runner here).
-// A restricted CN cloud operator is not_eligible_cn for SWE34, which is reported, never scored as a failure.
+// This rail passes no de-identified pack, so a restricted CN operator stays not_eligible_cn for the SWE34 private original. That is reported, never scored as a failure.
 function implBankEligibility(options) {
   const endpoint = options.endpointBinding ? options.endpointBinding.name : '';
   const out = {};

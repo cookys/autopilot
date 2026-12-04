@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const gate = require('./cn-model-dispatch-gate');
 const { wrapCleanSandbox } = require('./cn-clean-sandbox-brief');
+const { findAll } = require('./personal-data-patterns');
 
 const PLACEHOLDER_MARKER = '.cn-gate-placeholder-source';
 // Banks and the work tier the whitelist (docs/dev/cn-public-source-whitelist.md) gives them.
@@ -124,20 +125,70 @@ function precheckImplBrief(opts) {
 }
 
 // A bank that is not allowed for the engine's operator is not eligible, which is not a failure of the engine.
-// SWE34 is real private-repo work: the frozen spec makes it not_eligible_cn for every restricted CN cloud operator, whatever
-// tier the general gate would give it. Only the synthetic bank (T0) can reach such an operator.
+// CN_CLOSED_BANKS are private originals (SWE34's frozen private-repo tasks). The whitelist
+// (docs/dev/cn-public-source-whitelist.md) lets a restricted operator take the de-identified pack at the
+// bank's tier, and only after leak-scan of that pack is clean. No pack means the private original: still closed.
 const CN_CLOSED_BANKS = Object.freeze(['swe34']);
-function bankEligibility(bank, runner, model, endpoint) {
+const PACK_LEAK_CATEGORIES = Object.freeze(['host', 'home_path', 'tmp_claude_path', 'run_user_path']);
+const leakAudits = [];
+
+function packFiles(packPath) {
+  const st = fs.statSync(packPath);
+  if (st.isFile()) return [packPath];
+  return fs.readdirSync(packPath).map((name) => path.join(packPath, name)).filter((abs) => fs.statSync(abs).isFile()).sort();
+}
+
+function scanPackItems(packPath) {
+  return packFiles(packPath).map((abs) => {
+    const hits = findAll(fs.readFileSync(abs, 'utf8'), PACK_LEAK_CATEGORIES);
+    return { id: path.basename(abs), categories: [...new Set(hits.map((h) => h.category))] };
+  });
+}
+
+// opts (optional): { deidentified, packPath, item }. packPath is the de-identified question pack (file or directory
+// of one file per item). `item` selects one file name; otherwise every file in the pack is judged together.
+function bankEligibility(bank, runner, model, endpoint, opts) {
   const tier = BANK_TIER[bank];
   if (!tier) throw new Error(`unknown qualification bank: ${bank}`);
   if (!isRestricted(runner, model, endpoint)) return { eligible: true, status: 'eligible', tier };
   const family = gate.familyOf(runner, model, endpoint);
-  if (CN_CLOSED_BANKS.includes(bank)) return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} is closed to restricted CN cloud operators (${family})` };
+  const extra = opts && typeof opts === 'object' ? opts : {};
+  if (CN_CLOSED_BANKS.includes(bank)) {
+    const deidentified = extra.deidentified === true || typeof extra.packPath === 'string';
+    if (!deidentified) {
+      return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} private original is closed to restricted CN cloud operators (${family})` };
+    }
+    if (typeof extra.packPath !== 'string' || extra.packPath === '') {
+      return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} de-identified pack has no path to leak-scan` };
+    }
+    const items = scanPackItems(extra.packPath);
+    const chosen = typeof extra.item === 'string' ? items.filter((it) => it.id === extra.item) : items;
+    if (typeof extra.item === 'string' && chosen.length === 0) {
+      return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} item ${extra.item} is not in the de-identified pack` };
+    }
+    const dirty = chosen.filter((it) => it.categories.length > 0);
+    if (dirty.length > 0) {
+      const audits = dirty.map((it) => {
+        const rec = { bank, family, item: it.id, categories: it.categories, packPath: extra.packPath };
+        leakAudits.push(rec);
+        return rec;
+      });
+      const categories = [...new Set(dirty.flatMap((it) => it.categories))];
+      return {
+        eligible: false,
+        status: 'not_eligible_cn',
+        tier,
+        family,
+        reason: `leak-scan hit: ${categories.join(',')}`,
+        audit: audits.length === 1 ? audits[0] : audits,
+      };
+    }
+  }
   if (gate.tierAllowed(family, tier)) return { eligible: true, status: 'eligible', tier };
   return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} is ${tier}; ${family} takes T0 only` };
 }
 
-module.exports = { markExamRepo, verifyExamRepo, examRepoDigest, EXAM_REPO_MARKER, isRestricted, needsCnBrief, makePlaceholderSource, precheckImplBrief, bankEligibility, BANK_TIER, PLACEHOLDER_MARKER, EXAM_LANE };
+module.exports = { markExamRepo, verifyExamRepo, examRepoDigest, EXAM_REPO_MARKER, isRestricted, needsCnBrief, makePlaceholderSource, precheckImplBrief, bankEligibility, BANK_TIER, PLACEHOLDER_MARKER, EXAM_LANE, CN_CLOSED_BANKS, PACK_LEAK_CATEGORIES, leakAudits };
 
 if (require.main === module) {
   const [cmd, dir] = process.argv.slice(2);

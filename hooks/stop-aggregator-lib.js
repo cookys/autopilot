@@ -104,7 +104,7 @@ const PATROL_LOCK_STALE_MS = 10000;
 // Session/host rollup state on tmpfs (live dir). AUTOPILOT_PATROL_ROLLUP_STATE overrides for tests.
 // Readers take an O_EXCL lock beside the state file and wait at most PATROL_LOCK_WAIT_MS.
 // A wait that expires does not take the lock: that event is appended on its own.
-// The lock file is removed as abandoned only when its mtime is older than PATROL_LOCK_STALE_MS.
+// The lock file is removed as abandoned only when its mtime is older than PATROL_LOCK_STALE_MS AND its holder pid is gone.
 function rollupStatePath(env) {
   const over = env.AUTOPILOT_PATROL_ROLLUP_STATE && String(env.AUTOPILOT_PATROL_ROLLUP_STATE).trim();
   if (over) return over;
@@ -188,6 +188,16 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+// A lock is abandoned only when its holder process (pid before the first dot of the token) no longer exists.
+// An unreadable or unparsable body counts as a live holder: age alone never proves abandonment.
+function lockHolderGone(lock) {
+  let body;
+  try { body = fs.readFileSync(lock, 'utf8'); } catch { return false; }
+  const pid = Number(String(body).split('.')[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; } catch (e) { return !!e && e.code === 'ESRCH'; }
+}
+
 // O_EXCL ('wx') lock. The file body is this holder's token (pid plus random).
 // null = could not take it within PATROL_LOCK_WAIT_MS (caller appends one line).
 // A live holder's lock is never removed here; only a lock whose mtime is past PATROL_LOCK_STALE_MS is.
@@ -209,7 +219,9 @@ function acquireRollupLock(stateFile) {
       if (!e || e.code !== 'EEXIST') return null;
     }
     let stale = false;
-    try { stale = Date.now() - fs.statSync(lock).mtimeMs > PATROL_LOCK_STALE_MS; } catch { stale = true; }
+    try {
+      stale = Date.now() - fs.statSync(lock).mtimeMs > PATROL_LOCK_STALE_MS && lockHolderGone(lock);
+    } catch { stale = true; }
     if (stale) {
       try { fs.unlinkSync(lock); continue; } catch { /* still held */ }
     }

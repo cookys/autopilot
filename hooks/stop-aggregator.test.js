@@ -509,7 +509,7 @@ test('rollup lock: a lock older than 10s is cleared and the event takes the stat
   fs.rmSync(patrol, { force: true });
   fs.rmSync(state, { force: true });
   fs.mkdirSync(path.dirname(state), { recursive: true });
-  fs.writeFileSync(lock, 'dead-holder');
+  fs.writeFileSync(lock, '2147483646.deadbeef');
   const old = (Date.now() - 11000) / 1000;
   fs.utimesSync(lock, old, old);
   const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
@@ -520,6 +520,24 @@ test('rollup lock: a lock older than 10s is cleared and the event takes the stat
   assert.equal(fs.existsSync(lock), false);
   const st = JSON.parse(fs.readFileSync(state, 'utf8'));
   assert.equal(typeof st.window_start_ms, 'number');
+});
+
+test('rollup lock: an old lock whose holder pid is alive is not cleared; the event appends its own row', () => {
+  const { notifyPatrol } = require(REAL_LIB);
+  const patrol = path.join(SB, 'lock-live-patrol.jsonl');
+  const state = path.join(SB, 'lock-live.json');
+  const lock = `${state}.lock`;
+  fs.rmSync(patrol, { force: true });
+  fs.rmSync(state, { force: true });
+  fs.mkdirSync(path.dirname(state), { recursive: true });
+  fs.writeFileSync(lock, `${process.pid}.livetoken`);
+  const old = (Date.now() - 60000) / 1000;
+  fs.utimesSync(lock, old, old);
+  const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
+  notifyPatrol(base, 'native-msg-record', 'member_failed: live holder');
+  assert.equal(readRows(patrol).length, 1);
+  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid}.livetoken`);
+  fs.rmSync(lock, { force: true });
 });
 
 test('rollup lock: release does not unlink a successor lock', () => {

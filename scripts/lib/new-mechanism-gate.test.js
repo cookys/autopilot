@@ -432,6 +432,7 @@ const GATE_COPY = [
   'scripts/lib/review-family-gate.js',
   'scripts/lib/stage-write.js',
   'scripts/lib/new-mechanism-gate.js',
+  'scripts/lib/repair-recheck.js',
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',

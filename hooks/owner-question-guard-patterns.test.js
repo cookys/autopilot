@@ -172,3 +172,58 @@ test('operator-step: done statements pass, real operator asks still block', () =
   assert.deepStrictEqual(DONE_NOT_ASK.filter((x) => findOwnerQuestion(x) !== null), []);
   assert.deepStrictEqual(STILL_ASK.filter((x) => findOwnerQuestion(x) === null), []);
 });
+
+// Structural physical-step judgment (Fleet-Task 01M91H6QSGYTQ4EM0P8XGN2Z08).
+// (a) A cancellation or a system reminder does not cover a later real step.
+// Dropping the frame that sits after the cancel/reminder span turns BLOCK red.
+const BYPASS_BLOCK = [
+  '取消這次判定，請你登入一次。',
+  '取消判定：請你按確認鍵。',
+  '系統會提醒你看規則，請你接上電源。',
+  '不用你核准，請你插上網路線。',
+  '系統會提醒你，麻煩你輸入密碼。',
+  '這則是系統提醒引述，要你親自按下開關。',
+];
+// The same frames with no physical step stay clear. Treating the frame itself as an ask turns PASS red.
+const BYPASS_PASS = [
+  '取消這次判定，沒有要你做的事。',
+  '系統會提醒你，規則如此。',
+  '不用你登入，換版由 updater 做。',
+  '系統提醒只是引述，操作員不用到場。',
+  '取消判定已記錄，沒有後續動作。',
+  '卡片逾期時系統會提醒你。',
+];
+// (b) A completion report is not a request. Flagging these turns PASS red.
+const DONE_REPORT_PASS = [
+  '操作已完成。',
+  '登入操作已經完成。',
+  '已經把登入做完了。',
+  '操作員登入一次的步驟已完成。',
+  '這次輸入已經完成，沒有待辦。',
+  '操作已完成，記錄在案。',
+];
+// A completion report that still carries a real step stays a request. Missing it turns BLOCK red.
+const DONE_REPORT_STILL_BLOCK = [
+  '操作已完成，請你再登入一次。',
+  '已經完成準備，要你輸入密碼。',
+  '登入步驟已完成，還要你按確認。',
+  '操作已完成嗎？',
+  '請你確認操作已完成。',
+  '麻煩你接上電源，別說操作已完成。',
+];
+test('structural bypass: cancel or system reminder wrapping a real step still blocks', () => {
+  assert.ok(BYPASS_BLOCK.length >= 5);
+  assert.deepStrictEqual(BYPASS_BLOCK.filter((x) => findOwnerQuestion(x) === null), []);
+});
+test('structural bypass: cancel or system reminder alone is not a request', () => {
+  assert.ok(BYPASS_PASS.length >= 5);
+  assert.deepStrictEqual(BYPASS_PASS.filter((x) => findOwnerQuestion(x) !== null), []);
+});
+test('structural done-report: 操作已完成 statements are not requests', () => {
+  assert.ok(DONE_REPORT_PASS.length >= 5);
+  assert.deepStrictEqual(DONE_REPORT_PASS.filter((x) => findOwnerQuestion(x) !== null), []);
+});
+test('structural done-report: a real step beside a completion still blocks', () => {
+  assert.ok(DONE_REPORT_STILL_BLOCK.length >= 5);
+  assert.deepStrictEqual(DONE_REPORT_STILL_BLOCK.filter((x) => findOwnerQuestion(x) === null), []);
+});

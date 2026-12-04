@@ -4,12 +4,15 @@
 asks. It absorbs the retired PM Stop hook's ask phrases. The registration remains
 in `hooks/hooks.json`; no second hook or store is needed.
 
-The last assistant text after the last genuine user prompt is scanned. The one
-`HIT_PATTERNS` table defines three classes: `question` (questions and decision
-asks), `operator-step` (instructions for the operator, including login and visits),
-and `promise` (future cards, reminders and checklist commitments). A sentence can
-have multiple classes. The existing question-mark, rhetorical and negated-clause
-rules still apply. This is phrase detection, not semantic understanding.
+The last assistant text after the last genuine user prompt is scanned. `question` (questions and decision asks) and `promise` (future cards, reminders
+and checklist commitments) come from the one `HIT_PATTERNS` table. `operator-step`
+does not: `asksOperatorPhysicalStep` is the only matcher. It asks whether the
+clause has a cue (`請` / `需要你` / `麻煩` / `要你` / `等你`) plus an action verb
+whose object is the operator's physical step (login, type, press, plug in,
+connect, and the same bare imperatives). A completion (`已經…完成`, `操作已完成`),
+a cancellation, or a system-reminder quotation covers only its own span, so a
+real step after that span still counts. A sentence can have multiple classes.
+The question-mark, rhetorical and negated-clause rules still apply to questions.
 
 ## Sentence-local coverage
 

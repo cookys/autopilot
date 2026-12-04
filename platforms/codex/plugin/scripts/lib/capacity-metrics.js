@@ -85,7 +85,9 @@ function fNet(rows, seatName, now) {
   for (const row of rows) {
     if (!row || row.assignee !== seatName) continue;
     if (!createdAtPresent(row)) continue;
-    if (!('done_at_ms' in row) || !('first_progress_at' in row)) return null;
+    for (const f of ['done_at_ms', 'first_progress_at']) {
+      if (!(f in row) || (row[f] !== null && !isInt(row[f]))) return null;
+    }
     if (inWindow(row.done_at_ms, now)) done += 1;
     if (inWindow(row.first_progress_at, now)) arrived += 1;
   }
@@ -107,6 +109,7 @@ function measureSeat(seat, tasksById, taskRowsAll, quotaRows, pool, now) {
     let dispatchableMissing = false;
     let waitKindMissing = false;
     const byKind = new Map();
+    const badKinds = new Set();
     for (const item of startable) {
       if (!item || typeof item.task_id !== 'string') continue;
       const task = tasksById.get(item.task_id);
@@ -124,7 +127,10 @@ function measureSeat(seat, tasksById, taskRowsAll, quotaRows, pool, now) {
         waitKindMissing = true;
       } else {
         if (!byKind.has(kind)) byKind.set(kind, []);
-        if (task && isInt(task.queue_ms) && createdAtPresent(task)) byKind.get(kind).push(task.queue_ms);
+        if (task && createdAtPresent(task)) {
+          if (isInt(task.queue_ms)) byKind.get(kind).push(task.queue_ms);
+          else badKinds.add(kind);
+        }
       }
     }
     sDispatchable = dispatchableMissing ? null : count;
@@ -133,7 +139,7 @@ function measureSeat(seat, tasksById, taskRowsAll, quotaRows, pool, now) {
     if (waitKindMissing) qAge = null;
     else {
       qAge = {};
-      for (const [kind, samples] of byKind) qAge[kind] = p90(samples);
+      for (const [kind, samples] of byKind) qAge[kind] = badKinds.has(kind) ? null : p90(samples);
     }
   }
 

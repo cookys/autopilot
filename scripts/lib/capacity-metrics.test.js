@@ -208,3 +208,22 @@ test('F_net is null when an eligible task row omits done_at_ms or first_progress
     assert.equal(r.seats[0].F_net, null);
   }
 });
+
+test('F_net is null when a flow timestamp is a non-null non-integer', () => {
+  const row = task('KEEP', { assignee: '<seat>', created_at: '2026-12-01T00:00:00Z', done_at_ms: 'bad', first_progress_at: null });
+  const r = computeMetrics(pack({ tasks: [row] }));
+  assert.equal(r.seats[0].F_net, null);
+});
+
+test('Q_age kind degrades to null when one eligible task of that kind lacks queue_ms', () => {
+  const a = task('A', { dispatchable: false, waiting_on: { kind: 'review' }, queue_ms: 5000, created_at: '2026-12-01T00:00:00Z' });
+  const b = task('B', { dispatchable: false, waiting_on: { kind: 'review' }, created_at: '2026-12-01T00:00:00Z' });
+  delete b.queue_ms;
+  const floor = pack().floor;
+  floor.couriers[0].seats[0].startable_tasks = [
+    { task_id: 'A', title: 'a', budget_capped: false },
+    { task_id: 'B', title: 'b', budget_capped: false },
+  ];
+  const r = computeMetrics(pack({ floor, tasks: [a, b] }));
+  assert.equal(r.seats[0].Q_age.review, null);
+});

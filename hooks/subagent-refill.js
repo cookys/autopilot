@@ -7,8 +7,9 @@
 // PreToolUse(Agent|Task) appends a pending-start row (Fleet-Task id from the brief, or none,
 // plus tool_use_id). A failed Agent/Task (PostToolUseFailure, or PostToolUse with is_error)
 // retires that row. SubagentStart claims the row for this launch (tool_use_id, else the task id
-// read from the child transcript) and reports child-start. With neither id it still pops the
-// oldest fresh row.
+// read from the child transcript) and reports child-start. With neither id it pops the only
+// fresh row. Two or more fresh rows stay unclaimed until a start names one. The transcript
+// task also picks which delivered id is consumed.
 // UserPromptSubmit reads `fleet patrol floor --all --json` and, when this seat has startable
 // work and running children==0, adds additionalContext telling the seat to open a subagent.
 // The same UserPromptSubmit resets this session's stop-fill record to {launched:false, blocks:0}.
@@ -466,30 +467,36 @@ function rowFresh(row, now) {
   return !!(row && typeof row.at_ms === 'number' && now - row.at_ms < DELIVERED_TTL_MS);
 }
 
-// prefer.tool_use_id, else prefer.task_id, else the oldest fresh row. A selective pop never
-// takes a different launch's row. Stale rows are dropped as they are visited.
+// prefer.tool_use_id, else prefer.task_id, else the single fresh row. A selective pop never
+// takes a different launch's row. Several fresh rows and no id are ambiguous: leave them
+// until a start names one. Stale rows are dropped as they are visited.
 function popPendingStart(dir, now, prefer) {
   const wantTool = prefer && typeof prefer.tool_use_id === 'string' ? prefer.tool_use_id : '';
   const wantTask = prefer && typeof prefer.task_id === 'string' ? prefer.task_id : '';
   const selective = !!(wantTool || wantTask);
   const { qdir, names } = pendingStartNames(dir);
+  const fresh = [];
   for (const name of names) {
     const file = path.join(qdir, name);
+    let peek = null;
+    try { peek = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
+    if (!rowFresh(peek, now)) {
+      const claim = claimQueueFile(file);
+      if (claim) readClaimedRow(claim);
+      continue;
+    }
     if (selective) {
-      let peek = null;
-      try { peek = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
-      if (!rowFresh(peek, now)) {
-        const claim = claimQueueFile(file);
-        if (claim) readClaimedRow(claim);
-        continue;
-      }
       const tool = typeof peek.tool_use_id === 'string' ? peek.tool_use_id : '';
       const task = typeof peek.task_id === 'string' ? peek.task_id : '';
       if (wantTool) {
         if (tool !== wantTool) continue;
       } else if (task !== wantTask) continue;
     }
-    const claim = claimQueueFile(file);
+    fresh.push(name);
+  }
+  if (!selective && fresh.length !== 1) return null;
+  for (const name of fresh) {
+    const claim = claimQueueFile(path.join(qdir, name));
     if (!claim) continue;
     const row = readClaimedRow(claim);
     if (rowFresh(row, now)) return row;
@@ -662,12 +669,97 @@ function agentToolFailed(payload) {
   return !!(res && typeof res === 'object' && (res.is_error === true || res.isError === true));
 }
 
-// A successful Bash line is not evidence the dispatcher ran when it sits after `||`:
-// `true || scripts/dispatch-author.sh` exits 0 without starting it. `&&` still counts,
-// because a successful command ran that side. Quoted text is ignored.
+// A successful Bash line is not evidence the dispatcher ran when that simple command is
+// the skipped side of `||` (`true || scripts/dispatch-author.sh`, a parenthesized group,
+// or the same split across a newline). `&&` still counts. Uncertain branches do not.
 function bashRanDispatcher(cmd) {
-  const unquoted = String(cmd).replace(/'(?:\\'|[^'])*'|"(?:\\"|[^"])*"/g, ' ');
-  return /(?:^|[\n;&(]|&&)\s*(?:(?:bash|sh)\s+)?(?:\S*\/)?(?:scripts\/)?dispatch-(?:hetero|author)\.(?:sh|js)\b/.test(unquoted);
+  const { lex, normalize, shellScriptBody, commandText, matchParen } = require('./lib/bash-lexer.js');
+  return dispatcherReached(commandText(String(cmd)), { lex, normalize, shellScriptBody, matchParen });
+}
+
+function stripSkippedOr(src, matchParen) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i];
+    if (quote) {
+      out += c;
+      if (c === '\\' && quote === '"') { out += src[i + 1] || ''; i += 1; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '\\') { out += c + (src[i + 1] || ''); i += 1; continue; }
+    if (c === "'" || c === '"') { quote = c; out += c; continue; }
+    if (c === '|' && src[i + 1] === '|') {
+      i = skipOrBranch(src, i + 2, matchParen) - 1;
+      out += ' ';
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+// One `||` alternative: a parenthesized group, or one simple command that may
+// continue onto the next line. The following `;`, `&`, `|` or later newline stays.
+function skipOrBranch(src, i, matchParen) {
+  while (i < src.length && /[ \t\n]/.test(src[i])) i += 1;
+  if (src[i] === '(') {
+    const j = matchParen(src, i);
+    return j < 0 ? src.length : j + 1;
+  }
+  let seen = false;
+  let quote = null;
+  while (i < src.length) {
+    const c = src[i];
+    if (quote) {
+      if (c === '\\' && quote === '"') { i += 2; continue; }
+      if (c === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (c === '\\') { seen = true; i += 2; continue; }
+    if (c === "'" || c === '"') { quote = c; seen = true; i += 1; continue; }
+    if (!seen && /[ \t\n]/.test(c)) { i += 1; continue; }
+    if (c === '\n' || c === ';' || c === '&' || c === '|') return i;
+    if (c === '(') {
+      const j = matchParen(src, i);
+      i = j < 0 ? src.length : j + 1;
+      seen = true;
+      continue;
+    }
+    seen = true;
+    i += 1;
+  }
+  return i;
+}
+
+function dispatchScript(text) {
+  const base = String(text).replace(/[)}]+$/g, '').split('/').pop();
+  return /^dispatch-(?:hetero|author)\.(?:sh|js)$/.test(base);
+}
+
+function wordsDispatch(words, normalize, shellScriptBody, ctx) {
+  const w = normalize(words);
+  if (!w.length) return false;
+  if (dispatchScript(w[0].text)) return true;
+  const head = w[0].text.split('/').pop();
+  if ((head === 'bash' || head === 'sh') && w[1] && dispatchScript(w[1].text)) return true;
+  const body = shellScriptBody(w);
+  if (body && body !== words.map((x) => x.text).join(' ')) return dispatcherReached(body, ctx);
+  return false;
+}
+
+function dispatcherReached(src, ctx) {
+  const stripped = stripSkippedOr(src, ctx.matchParen);
+  const { segs, subs } = ctx.lex(stripped);
+  for (const seg of segs) {
+    if (wordsDispatch(seg.words, ctx.normalize, ctx.shellScriptBody, ctx)) return true;
+  }
+  for (const inner of subs) {
+    if (dispatcherReached(inner, ctx)) return true;
+  }
+  return false;
 }
 
 function noteToolLaunch(payload, phase) {
@@ -909,11 +1001,13 @@ function onSubagentStart(payload) {
   } catch { /* brief not on disk */ }
   const toolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id : '';
   // Both inputs are taken by one atomic rename each, before any fleet call, so concurrent starts never share a row.
+  // The transcript task still selects the delivered id when the pending-start queue is off.
   const entry = reportOff() ? null : popPendingStart(dir, now, { tool_use_id: toolUseId, task_id: seenTask || '' });
   const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
-  const deliveredTask = takeDeliveredTask(dir, file, now, rowTask);
-  if (rowTask || deliveredTask) setLaunched(sessionId);
-  let taskId = rowTask || deliveredTask;
+  const namedTask = rowTask || seenTask || '';
+  const deliveredTask = takeDeliveredTask(dir, file, now, namedTask);
+  if (rowTask || deliveredTask || seenTask) setLaunched(sessionId);
+  let taskId = rowTask || deliveredTask || seenTask || null;
   if (!taskId && entry) taskId = markerTaskId(sessionId);
   if (!taskId) {
     if (entry) audit(sessionId, 'child-start skipped no task');

@@ -749,7 +749,9 @@ TREE_RC=$?
 assert_eq "$TREE_RC" "1" "tree-cli: --tree flags fake host in tracked file (exit 1)"
 assert_contains "$TREE_JSON" '"file": "src/legacy-host.txt"' "tree-cli: JSON names src/legacy-host.txt"
 assert_contains "$TREE_JSON" '"category": "host"' "tree-cli: JSON category is host"
-assert_not_contains "$TREE_JSON" "legacy-other.txt" "tree-cli: default --tree ignores home_path and private_ip"
+assert_contains "$TREE_JSON" "legacy-other.txt" "tree-cli: default --tree scans every category (home_path and private_ip too)"
+TREE_HOST="$(cd "$LT" && node "$GUARD" --tree "$LT_PUB" --categories host --registry "$REG" --json)"
+assert_not_contains "$TREE_HOST" "legacy-other.txt" "tree-cli: --categories host still ignores home_path and private_ip"
 assert_not_contains "$TREE_JSON" "blob.bin" "tree-cli: binary file is skipped"
 assert_not_contains "$TREE_JSON" "evidence/" "tree-cli: evidence/ directories are excluded"
 

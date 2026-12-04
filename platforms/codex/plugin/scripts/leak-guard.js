@@ -10,7 +10,7 @@
  * --tree <rev> scans every tracked text file and symlink target (120000 blob, read without
  * dereferencing) at that revision (git ls-tree -r + git cat-file --batch, skipping binaries, any
  * evidence/ directory, and the sha256-pinned frozen eval-pack entries in TREE_EXEMPT_FILES) for the
- * categories named by --categories (comma-separated; default for --tree is host only).
+ * categories named by --categories (comma-separated; default for --tree is every category).
  * Patterns: scripts/lib/personal-data-patterns.js (home/tmp/run paths, host names, private IPs,
  * credential shapes, e-mail addresses, and a file named .env or *.env).
  *
@@ -139,7 +139,7 @@ function parseArgs(argv) {
       process.exit(0);
     } else fail(2, `unknown argument ${a}`);
   }
-  if (!o.categories && o.mode === 'tree') o.categories = new Set(['host']);
+  if (!o.categories && o.mode === 'tree') o.categories = new Set(patterns.CATEGORIES);
   return o;
 }
 
@@ -316,7 +316,7 @@ function loadTreeExemptMap() {
  * Full-tree scan at <rev> (git ls-tree -r + git cat-file --batch; regular and 120000 symlink
  * blobs scanned without dereferencing; binaries skipped; sha256-pinned TREE_EXEMPT_FILES skipped
  * only while their blob sha256 at <rev> matches).
- * Reports hits for o.categories (default: host only).
+ * Reports hits for o.categories (default: every category).
  */
 function treeFindings(root, o) {
   const treeExempt = loadTreeExemptMap();

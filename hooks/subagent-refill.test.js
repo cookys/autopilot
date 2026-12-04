@@ -25,7 +25,10 @@ function sandbox() {
   const stub = path.join(root, 'fleet');
   fs.writeFileSync(stub, `#!/bin/bash
 printf '%s\\n' "$*" >> ${JSON.stringify(argvLog)}
-if [ "$1" = "patrol" ]; then exit "\${FLOOR_RC:-0}"; fi
+if [ "$1" = "patrol" ]; then
+  if [ -n "\${FLOOR_JSON:-}" ] && [ -f "\$FLOOR_JSON" ]; then cat "\$FLOOR_JSON"; fi
+  exit "\${FLOOR_RC:-0}"
+fi
 if [ "$1" = "console" ]; then
   if [ -n "\${CONSOLE_FAIL:-}" ]; then exit "$CONSOLE_FAIL"; fi
   out="$(cat ${JSON.stringify(consoleFile)})"
@@ -49,6 +52,7 @@ function envOf(sb, extra = {}) {
     AUTOPILOT_LIVE_DIR: sb.live,
     AUTOPILOT_ACCOUNTS_DIR: sb.accounts,
     FLEET_BIN: sb.stub,
+    AUTOPILOT_FLEET_BIN: sb.stub,
     FLEET_ADDRESS: ADDRESS,
     ...extra,
   };
@@ -529,4 +533,177 @@ test('negative controls: braked, malformed-only, stale and absent block keep the
     assert.equal(pending.fill_ids, undefined, name);
     fs.rmSync(sb.root, { recursive: true, force: true });
   }
+});
+
+const BRIEF_TASK = '01AGENTCH1D000000000000001';
+
+function preTool(sb, sid, prompt) {
+  return run(sb, {
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Agent',
+    session_id: sid,
+    tool_input: { prompt },
+  });
+}
+
+test('plain brief: PreToolUse queues Fleet-Task; start and stop both report', () => {
+  const sb = sandbox();
+  const prompt = `Role: implementer\nFleet-Task: ${BRIEF_TASK}\nDo the work.\n`;
+  assert.equal(preTool(sb, 'sess-brief', prompt).status, 0);
+  const start = run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-brief', agent_id: 'child-brief' });
+  assert.equal(start.status, 0);
+  assert.equal(start.stdout, '');
+  const stop = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-brief', agent_id: 'child-brief' });
+  assert.equal(stop.status, 0);
+  assert.equal(stop.stdout, '');
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`patrol floor-event child-start --seat ${ADDRESS} --session sess-brief --child child-brief --task ${BRIEF_TASK} --at-ms [0-9]+`));
+  assert.match(args, new RegExp(`patrol floor-event child-stop --seat ${ADDRESS} --session sess-brief --child child-brief --status ok --at \\d+`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('negative control: AUTOPILOT_AGENT_CHILD_REPORT=off does not report a brief-launched start', () => {
+  const sb = sandbox();
+  const extra = { AUTOPILOT_AGENT_CHILD_REPORT: 'off' };
+  const prompt = `Fleet-Task: ${BRIEF_TASK}\n`;
+  const queued = run(sb, {
+    hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: 'sess-off', tool_input: { prompt },
+  }, extra);
+  assert.equal(queued.status, 0);
+  const start = run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-off', agent_id: 'child-off' }, extra);
+  assert.equal(start.stdout, '');
+  assert.equal(fs.existsSync(sb.argvLog), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('brief without an id and no session marker skips child-start and logs', () => {
+  const sb = sandbox();
+  preTool(sb, 'sess-none', 'no fleet task line\n');
+  const start = run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-none', agent_id: 'child-none' });
+  assert.equal(start.stdout, '');
+  assert.equal(fs.existsSync(sb.argvLog), false);
+  const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-none', 'audit.jsonl'), 'utf8');
+  assert.match(audit, /child-start skipped no task/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('brief without an id falls back to the session marker fleet_task_id', () => {
+  const sb = sandbox();
+  const modes = path.join(sb.root, 'modes');
+  fs.mkdirSync(modes, { mode: 0o700 });
+  fs.writeFileSync(path.join(modes, 'sess-mark.json'), JSON.stringify({
+    level: null,
+    expires_at: new Date(Date.now() + 3600e3).toISOString(),
+    fleet_task_id: BRIEF_TASK,
+  }));
+  preTool(sb, 'sess-mark', 'plain brief\n');
+  run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-mark', agent_id: 'child-mark' }, { AUTOPILOT_SESSION_MODE_DIR: modes });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`--task ${BRIEF_TASK}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('UserPromptSubmit names startable work when this seat has no running children', () => {
+  const sb = sandbox();
+  const floorFile = path.join(sb.root, 'floor.json');
+  fs.writeFileSync(floorFile, JSON.stringify({
+    couriers: [{ courier: 'c', seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }],
+  }));
+  const r = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile });
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.hookSpecificOutput.additionalContext, '本席有 4 張可開工、0 條 child,請當回合開 subagent');
+  const quiet = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile, AUTOPILOT_AGENT_CHILD_REPORT: 'off' });
+  assert.equal(quiet.stdout, '');
+  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 2 }] }] }));
+  const busy = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile });
+  assert.equal(busy.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+function runAsync(sb, payload) {
+  const child = spawn(process.execPath, [HOOK], { env: envOf(sb), stdio: ['pipe', 'ignore', 'ignore'] });
+  child.stdin.end(JSON.stringify(payload));
+  return child;
+}
+
+const OTHER_TASK = '01M8ZZZZZZZZZZZZZZZZZZZZZZ';
+
+test('mixed launches: a delivered-record start consumes its own queued row, the next plain launch keeps its own task', () => {
+  const sb = sandbox();
+  const sid = 'sess-mixed';
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'delivered.json'), JSON.stringify({ task_id: OTHER_TASK, at_ms: Date.now() }));
+  preTool(sb, sid, `Fleet-Task: ${OTHER_TASK}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-a' });
+  preTool(sb, sid, `Fleet-Task: ${BRIEF_TASK}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-b' });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`--child child-a --task ${OTHER_TASK}`));
+  assert.match(args, new RegExp(`--child child-b --task ${BRIEF_TASK}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('concurrent starts: each queued row is taken by exactly one SubagentStart', async () => {
+  const sb = sandbox();
+  const sid = 'sess-race';
+  const ids = ['01M8Y1111111111111111111AA', '01M8Y2222222222222222222BB', '01M8Y3333333333333333333CC', '01M8Y4444444444444444444DD'];
+  for (const id of ids) preTool(sb, sid, `Fleet-Task: ${id}\n`);
+  await Promise.all(ids.map((_, i) => new Promise((resolve) => {
+    const child = runAsync(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: `race-${i}` });
+    child.on('close', resolve);
+  })));
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  for (const id of ids) assert.equal(args.split(`--task ${id}`).length - 1, 1, `task ${id} reported once`);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('UserPromptSubmit stays quiet when a live child exists even though productive is 0', () => {
+  const sb = sandbox();
+  const sid = 'sess-livechild';
+  const floorFile = path.join(sb.root, 'floor.json');
+  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }] }));
+  const adir = path.join(sb.live, 'agents', sid);
+  fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(adir, 'a1.json'), JSON.stringify({
+    schema: 'autopilot.agent-activity/1', session_id: sid, agent_id: 'a1', last_tool_at: new Date().toISOString(), last_tool_name: null,
+  }));
+  const busy = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.equal(busy.stdout, '');
+  fs.rmSync(path.join(adir, 'a1.json'));
+  const idle = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.match(idle.stdout, /請當回合開 subagent/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('delivered start waiting on fleet cannot lose a concurrent plain launch row', () => {
+  const sb = sandbox();
+  const sid = 'sess-dq';
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'delivered.json'), JSON.stringify({ task_id: OTHER_TASK, at_ms: Date.now() }));
+  preTool(sb, sid, `Fleet-Task: ${OTHER_TASK}\n`);
+  preTool(sb, sid, `Fleet-Task: ${BRIEF_TASK}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-a' });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-b' });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.equal(args.split(`--task ${OTHER_TASK}`).length - 1, 1);
+  assert.equal(args.split(`--task ${BRIEF_TASK}`).length - 1, 1);
+  assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('UserPromptSubmit still counts an unended child whose last tool call is older than 30 minutes', () => {
+  const sb = sandbox();
+  const sid = 'sess-oldchild';
+  const floorFile = path.join(sb.root, 'floor.json');
+  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }] }));
+  const adir = path.join(sb.live, 'agents', sid);
+  fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(adir, 'old.json'), JSON.stringify({
+    schema: 'autopilot.agent-activity/1', session_id: sid, agent_id: 'old', last_tool_at: new Date(Date.now() - 45 * 60e3).toISOString(), last_tool_name: 'Bash',
+  }));
+  const r = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.equal(r.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
 });

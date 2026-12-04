@@ -4,8 +4,29 @@
 // subagent-refill — SubagentStop writes a pending refill; the parent session's
 // PostToolUse (no agent_id) or Stop delivers it once and remembers the task.
 // SubagentStart consumes that record (younger than 120s) and reports child-start.
-// AUTOPILOT_SUBAGENT_REFILL=off|0|false disables it.
+// PreToolUse(Agent|Task) appends a pending-start row (Fleet-Task id from the brief, or none).
+// When SubagentStart has no fresh delivered record it pops that row and reports child-start.
+// UserPromptSubmit reads `fleet patrol floor --json` and, when this seat has startable>0 and
+// running children==0, adds additionalContext telling the seat to open a subagent this turn.
+// AUTOPILOT_SUBAGENT_REFILL=off|0|false disables the hook.
+// AUTOPILOT_AGENT_CHILD_REPORT=off|0|false disables the pending-start queue and the floor nudge.
+// The delivered-record child-start path stays on unless AUTOPILOT_SUBAGENT_REFILL is off.
 // SubagentStop and SubagentStart never write stdout and always exit 0.
+//
+// Other harnesses (sources: references/multi-agent-portability.md, src/harness/capabilities/*.json,
+// platforms/codex/hooks/hooks.json, platforms/opencode/README.md):
+// - Claude Code: can run this hook (PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop).
+// - Grok: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop verified (grok 1.0.67 event log).
+//   SubagentStart and SubagentStop are not in that verified set, and autopilot hooks.json execution is
+//   not verified. PreToolUse queue and the prompt nudge can run; child-start/stop pairing is a gap.
+// - Codex: documented events include PreToolUse, UserPromptSubmit, SubagentStart, SubagentStop, but the
+//   shipped package only registers PostCompact, Stop and SessionEnd. It cannot run this hook. Live-fire
+//   of the documented subagent events is unverified.
+// - agy: native SessionStart, PreToolUse, PostToolUse, Stop verified. UserPromptSubmit and Subagent*
+//   were not observed. autopilot's hooks/hooks.json is not loaded (agy reads hooks.json at the plugin
+//   root). Equivalent hook cannot run as shipped.
+// - OpenCode: tool hooks verified; session hooks unavailable (platforms/opencode/README.md). No
+//   SubagentStart/Stop equivalent is verified, so the child-start/stop pair cannot run.
 
 const fs = require('fs');
 const path = require('path');
@@ -18,6 +39,16 @@ const CONSOLE_MAX_BUFFER = 64 * 1024 * 1024;
 function disabled() {
   const v = String(process.env.AUTOPILOT_SUBAGENT_REFILL || '').toLowerCase();
   return v === 'off' || v === '0' || v === 'false';
+}
+
+function reportOff() {
+  const v = String(process.env.AUTOPILOT_AGENT_CHILD_REPORT || '').toLowerCase();
+  return v === 'off' || v === '0' || v === 'false';
+}
+
+function fleetBin() {
+  if (process.env.AUTOPILOT_FLEET_BIN) return process.env.AUTOPILOT_FLEET_BIN;
+  return require('../scripts/lib/fleet-task.js').bin();
 }
 
 function readPayload() {
@@ -233,12 +264,12 @@ function onSubagentStop(payload) {
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
 
-  const { ownerAddress, bin } = require('../scripts/lib/fleet-task.js');
+  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
 
   const now = Date.now();
-  const floor = runFleet(bin(), [
+  const floor = runFleet(fleetBin(), [
     'patrol', 'floor-event', 'child-stop',
     '--seat', address,
     '--session', sessionId,
@@ -257,7 +288,7 @@ function onSubagentStop(payload) {
     return;
   }
 
-  const consoleRun = runFleet(bin(), ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  const consoleRun = runFleet(fleetBin(), ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
   if (consoleRun.error || consoleRun.status !== 0) {
     const why = consoleRun.error && consoleRun.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${consoleRun.status}`;
     audit(sessionId, `console ${why}`);
@@ -360,44 +391,186 @@ function textFor(pending) {
   return `子代理剛結束，本席可開工單缺額 ${pending.deficit}。請立刻開下一條子代理處理單 ${pending.task_id}（${title}）。新子代理的 brief 開頭帶 Fleet-Task: ${pending.task_id}。`;
 }
 
+// One file per queued launch: enqueue is a single exclusive create and pop is a single rename, so
+// concurrent hooks never read-modify-write the same bytes and two pops can never take the same row.
+function pendingStartDir(dir) {
+  return path.join(dir, 'pending-start');
+}
+
+function enqueuePendingStart(sessionId, taskId) {
+  const qdir = pendingStartDir(refillDir(sessionId));
+  fs.mkdirSync(qdir, { recursive: true, mode: 0o700 });
+  const at = Date.now();
+  const name = `${String(at).padStart(15, '0')}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`;
+  // Written under a name the queue scan ignores, then renamed in: a pop never sees a half-written row.
+  const tmp = path.join(qdir, `.tmp-${name}`);
+  fs.writeFileSync(tmp, JSON.stringify({ at_ms: at, task_id: taskId || null }), { flag: 'wx', mode: 0o600 });
+  fs.renameSync(tmp, path.join(qdir, name));
+}
+
+// Oldest row younger than 120s; older rows are dropped. Missing queue returns null.
+function popPendingStart(dir, now) {
+  const qdir = pendingStartDir(dir);
+  let names;
+  try {
+    names = fs.readdirSync(qdir).filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort();
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    const file = path.join(qdir, name);
+    const claim = `${file}.claim-${process.pid}`;
+    try {
+      fs.renameSync(file, claim);
+    } catch {
+      continue; // another hook took it
+    }
+    let row = null;
+    try { row = JSON.parse(fs.readFileSync(claim, 'utf8')); } catch { /* torn row */ }
+    try { fs.unlinkSync(claim); } catch { /* gone */ }
+    if (row && typeof row.at_ms === 'number' && now - row.at_ms < DELIVERED_TTL_MS) return row;
+  }
+  return null;
+}
+
+function markerTaskId(sessionId) {
+  try {
+    const { readSessionRecord } = require('../scripts/session-mode.js');
+    const { isValidTaskId } = require('../scripts/lib/fleet-task-ref.js');
+    const rec = readSessionRecord(sessionId);
+    const id = rec && typeof rec.fleet_task_id === 'string' ? rec.fleet_task_id.trim() : '';
+    return isValidTaskId(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function reportChildStart(sessionId, agentId, taskId, now) {
+  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
+  const address = ownerAddress();
+  if (!address) return;
+  const args = [
+    'patrol', 'floor-event', 'child-start',
+    '--seat', address,
+    '--session', sessionId,
+    '--child', agentId,
+    '--task', taskId,
+    '--at-ms', String(now),
+  ];
+  noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024));
+}
+
+function onPreToolUse(payload) {
+  const sessionId = payload.session_id;
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  const name = payload.tool_name;
+  if (name !== 'Agent' && name !== 'Task') return;
+  const input = payload.tool_input;
+  const prompt = input && typeof input.prompt === 'string' ? input.prompt : '';
+  const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
+  enqueuePendingStart(sessionId, findTaskId(prompt));
+}
+
+const LIVE_CHILD_MAX_AGE_MS = 6 * 60 * 60 * 1000; // a long tool call must not read as "no child"; only a stamp that never ended and is hours old is dropped
+
+function liveChildCount(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return 0;
+  try {
+    const { liveBase } = require('./live-session-lib.js');
+    const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+    const adir = path.join(liveBase(), 'agents', sanitizeSessionId(sessionId));
+    let n = 0;
+    for (const name of fs.readdirSync(adir)) {
+      if (!name.endsWith('.json')) continue;
+      let v;
+      try { v = JSON.parse(fs.readFileSync(path.join(adir, name), 'utf8')); } catch { continue; }
+      if (!v || v.ended_at) continue;
+      const at = Date.parse(v.last_tool_at);
+      if (Number.isFinite(at) && Date.now() - at < LIVE_CHILD_MAX_AGE_MS) n += 1;
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
+function onUserPrompt(payload) {
+  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
+  const address = ownerAddress();
+  if (!address) return;
+  const floor = runFleet(fleetBin(), ['patrol', 'floor', '--json'], 1500, 1024 * 1024);
+  if (floor.error || floor.status !== 0 || !floor.stdout) return;
+  let doc;
+  try {
+    doc = JSON.parse(floor.stdout);
+  } catch {
+    return;
+  }
+  // Real shape: { couriers: [ { seats: [ { seat, startable, productive, ... } ] } ] }.
+  // A child that is alive but not yet productive must not draw a second instruction: count this session's live agent stamps.
+  if (liveChildCount(payload.session_id) > 0) return;
+  const seats = [];
+  for (const c of doc && Array.isArray(doc.couriers) ? doc.couriers : []) {
+    if (c && Array.isArray(c.seats)) seats.push(...c.seats);
+  }
+  const member = address.slice(address.lastIndexOf('/') + 1);
+  const seat = seats.find((row) => row && (row.seat === address || row.seat === member));
+  if (!seat || typeof seat.startable !== 'number' || !(seat.startable > 0)) return;
+  if (seat.productive !== 0) return;
+  const text = `本席有 ${seat.startable} 張可開工、0 條 child,請當回合開 subagent`;
+  process.stdout.write(`${JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
+  })}\n`);
+  void payload;
+}
+
 function onSubagentStart(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
   const dir = refillDir(sessionId);
   const file = path.join(dir, 'delivered.json');
-  let rec;
+  const now = Date.now();
+  // Both inputs are taken by one atomic rename each, before any fleet call, so concurrent starts never share a row.
+  const entry = reportOff() ? null : popPendingStart(dir, now);
+  const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
+  let rec = null;
   try {
     rec = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
+    rec = null;
+  }
+  const fresh = rec && typeof rec.at_ms === 'number' && now - rec.at_ms < DELIVERED_TTL_MS
+    && typeof rec.task_id === 'string' && rec.task_id;
+  let deliveredTask = null;
+  if (fresh) {
+    // A fill delivery names several tasks: each SubagentStart takes one and leaves the rest.
+    const more = Array.isArray(rec.task_ids) ? rec.task_ids.filter((id) => typeof id === 'string' && id) : [];
+    const ids = more.length ? more : [rec.task_id];
+    // The launch's own brief names the task; the delivery only supplies one when the brief does not.
+    const startTask = rowTask ? (ids.includes(rowTask) ? rowTask : null) : ids[0];
+    if (startTask) {
+      const claim = `${file}.claim-${process.pid}`;
+      let claimed = false;
+      try {
+        fs.renameSync(file, claim);
+        claimed = true;
+      } catch { /* another start took the record */ }
+      if (claimed) {
+        try { fs.unlinkSync(claim); } catch { /* gone */ }
+        const rest = ids.filter((id, i) => i !== ids.indexOf(startTask));
+        if (rest.length) writeDelivered(dir, { task_id: rest[0], task_ids: rest, at_ms: rec.at_ms });
+        deliveredTask = startTask;
+      }
+    }
+  }
+  let taskId = rowTask || deliveredTask;
+  if (!taskId && entry) taskId = markerTaskId(sessionId);
+  if (!taskId) {
+    if (entry) audit(sessionId, 'child-start skipped no task');
     return;
   }
-  const now = Date.now();
-  if (!rec || typeof rec.at_ms !== 'number' || now - rec.at_ms >= DELIVERED_TTL_MS) return;
-  if (typeof rec.task_id !== 'string' || !rec.task_id) return;
-  const { ownerAddress, bin } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
-  if (!address) return;
-  // A fill delivery names several tasks: each SubagentStart takes the next one and leaves the rest.
-  const more = Array.isArray(rec.task_ids) ? rec.task_ids.filter((id) => typeof id === 'string' && id) : [];
-  const startTask = more.length ? more[0] : rec.task_id;
-  const claim = `${file}.claim-${process.pid}`;
-  try {
-    fs.renameSync(file, claim);
-  } catch {
-    return;
-  }
-  try { fs.unlinkSync(claim); } catch { /* gone */ }
-  if (more.length > 1) writeDelivered(dir, { task_id: more[1], task_ids: more.slice(1), at_ms: rec.at_ms });
-  const floor = runFleet(bin(), [
-    'patrol', 'floor-event', 'child-start',
-    '--seat', address,
-    '--session', sessionId,
-    '--child', agentId,
-    '--task', startTask,
-    '--at-ms', String(now),
-  ], 1500, 1024 * 1024);
-  noteFloor(sessionId, floor);
+  reportChildStart(sessionId, agentId, taskId, now);
 }
 
 // Exclusive create is the one step two concurrent hooks cannot both pass.
@@ -475,10 +648,20 @@ function deliver(payload, event) {
 }
 
 function main() {
-  if (disabled()) return;
   const payload = readPayload();
   if (!payload) return;
   const event = payload.hook_event_name;
+  if (event === 'PreToolUse' || event === 'UserPromptSubmit') {
+    if (disabled() || reportOff()) return;
+    try {
+      if (event === 'PreToolUse') onPreToolUse(payload);
+      else onUserPrompt(payload);
+    } catch (err) {
+      audit(payload.session_id, `${event} ${err.message}`);
+    }
+    return;
+  }
+  if (disabled()) return;
   if (event === 'SubagentStop') {
     try {
       onSubagentStop(payload);

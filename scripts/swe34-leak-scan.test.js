@@ -20,8 +20,11 @@ const TEST_CMD = 'node --test tests/hidden_drain_order.test.js --reporter spec';
 const GOLD_A = 'function preserveOrderAcrossRetries(queue, ledger) { return queue.concat(ledger.entries); }';
 const GOLD_B = 'const hiddenGoldMarkerLineTwo = "swe34-gold-line-two-distinct-marker-xxxx";';
 
-function run(args) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+function run(args, env) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    encoding: 'utf8',
+    env: env ? { ...process.env, ...env } : process.env,
+  });
 }
 
 function writeFixture() {
@@ -72,8 +75,8 @@ function kindsByFile(stdout) {
   for (const line of stdout.split('\n')) {
     if (!line || line.startsWith('summary:')) continue;
     const parts = line.split('\t');
-    if (parts.length < 4) continue;
-    found.set(parts[1], parts[2]);
+    if (parts.length < 3) continue;
+    found.set(parts[0], parts[1]);
   }
   return found;
 }
@@ -181,6 +184,211 @@ test('bad args exit 2', () => {
     assert.equal(bad.status, 2);
     assert.match(bad.stderr, /cannot read/);
   } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('one qualifying gold line is a hit', () => {
+  const fx = writeFixture();
+  try {
+    const goldFile = path.join(fx.targets, 'one-gold.txt');
+    fs.writeFileSync(goldFile, `${GOLD_A}\n`);
+    const result = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', goldFile]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(kindsByFile(result.stdout).get('gold_patch') || '', /one-gold\.txt:\d+/);
+    assert.equal(result.stdout.includes(GOLD_A), false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a near-miss gold line and a near-miss hidden command stay clean', () => {
+  const fx = writeFixture();
+  try {
+    const near = path.join(fx.targets, 'near-gold-hidden.txt');
+    const goldNear = GOLD_A.replace('queue', 'queuX');
+    const hiddenNear = TEST_CMD.replace('hidden_drain_order', 'hidden_drain_ordxr');
+    fs.writeFileSync(near, `${goldNear}\n${hiddenNear}\n${GOLD_A.slice(0, 50)}\n`);
+    const result = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', near]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /summary: clean/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('sha after that shares a prefix with sha before hits only on the full after token', () => {
+  const fx = writeFixture();
+  try {
+    const shared = '0123456789abcdef0123456789abcdef0123456';
+    const before = `${shared}a`;
+    const after = `${shared}f`;
+    const bank = path.join(fx.root, 'sha-bank.jsonl');
+    fs.writeFileSync(bank, `${JSON.stringify({
+      task_id: TASK_ID,
+      intent: INTENT,
+      repo_sha_before: before,
+      repo_sha_after: after,
+    })}\n`);
+    const onlyBefore = path.join(fx.targets, 'only-before.txt');
+    fs.writeFileSync(onlyBefore, `${before}\n`);
+    const negative = run(['--bank', bank, '--target', onlyBefore]);
+    assert.equal(negative.status, 0, negative.stdout + negative.stderr);
+    assert.match(negative.stdout, /summary: clean/);
+
+    const abbrevBoth = path.join(fx.targets, 'shared-prefix.txt');
+    fs.writeFileSync(abbrevBoth, `${shared.slice(0, 12)}\n`);
+    const prefix = run(['--bank', bank, '--target', abbrevBoth]);
+    assert.equal(prefix.status, 0, prefix.stdout + prefix.stderr);
+
+    const onlyAfter = path.join(fx.targets, 'only-after.txt');
+    fs.writeFileSync(onlyAfter, `${after}\n`);
+    const positive = run(['--bank', bank, '--target', onlyAfter]);
+    assert.equal(positive.status, 1, positive.stdout + positive.stderr);
+    assert.match(kindsByFile(positive.stdout).get('sha') || '', /only-after\.txt:\d+/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a unique sha abbreviation still hits and a longer hex run does not', () => {
+  const fx = writeFixture();
+  try {
+    const abbrev = path.join(fx.targets, 'abbrev.txt');
+    fs.writeFileSync(abbrev, `${SHA_AFTER.slice(0, 12)}\n`);
+    const positive = run(['--bank', fx.bank, '--target', abbrev]);
+    assert.equal(positive.status, 1, positive.stdout + positive.stderr);
+    assert.match(kindsByFile(positive.stdout).get('sha') || '', /abbrev\.txt:\d+/);
+
+    const longer = path.join(fx.targets, 'longer-hex.txt');
+    fs.writeFileSync(longer, `${SHA_AFTER}aa\n`);
+    const negative = run(['--bank', fx.bank, '--target', longer]);
+    assert.equal(negative.status, 0, negative.stdout + negative.stderr);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('text and json omit a task_id longer than 40 characters', () => {
+  const fx = writeFixture();
+  try {
+    const longId = `cookys-claude-twgame/autopilot/${'ab'.repeat(30)}`;
+    assert.ok(longId.length > 40);
+    const bank = path.join(fx.root, 'long-id.jsonl');
+    fs.writeFileSync(bank, `${JSON.stringify({ task_id: longId, intent: 'unrelated intent that is not planted in the target file at all.' })}\n`);
+    const planted = path.join(fx.targets, 'long-id.txt');
+    fs.writeFileSync(planted, `see ${longId} here\n`);
+    const result = run(['--bank', bank, '--target', planted]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stdout.includes(longId), false);
+    assert.equal(result.stderr.includes(longId), false);
+    const line = result.stdout.split('\n').find((row) => row.startsWith('id\t'));
+    const parts = line.split('\t');
+    assert.equal(parts.length, 3);
+    assert.match(parts[1], /long-id\.txt:\d+/);
+    assert.ok(parts[2].length <= 40);
+    assert.equal(parts[2] === longId, false);
+
+    const jsonRun = run(['--bank', bank, '--target', planted, '--json']);
+    assert.equal(jsonRun.status, 1, jsonRun.stderr);
+    assert.equal(jsonRun.stdout.includes(longId), false);
+    const report = JSON.parse(jsonRun.stdout);
+    assert.equal(report.hits.length, 1);
+    assert.equal(Object.hasOwn(report.hits[0], 'task_id'), false);
+    assert.equal(report.hits[0].kind, 'id');
+    assert.match(report.hits[0].path, /long-id\.txt$/);
+    assert.ok(report.hits[0].snippet.length <= 40);
+    assert.equal(report.hits[0].snippet === longId, false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a short id token hits and a longer or shorter hex run does not', () => {
+  const fx = writeFixture();
+  try {
+    const short = '1e3f71408';
+    const planted = path.join(fx.targets, 'short-id.txt');
+    fs.writeFileSync(planted, `note ${short} only\n`);
+    const positive = run(['--bank', fx.bank, '--target', planted]);
+    assert.equal(positive.status, 1, positive.stdout + positive.stderr);
+    assert.match(kindsByFile(positive.stdout).get('id') || '', /short-id\.txt:\d+/);
+    assert.equal(positive.stdout.includes(TASK_ID), false);
+
+    const longer = path.join(fx.targets, 'not-short.txt');
+    fs.writeFileSync(longer, `${short}0\n${short.slice(0, 8)}\n`);
+    const negative = run(['--bank', fx.bank, '--target', longer]);
+    assert.equal(negative.status, 0, negative.stdout + negative.stderr);
+    assert.match(negative.stdout, /summary: clean/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('bank, ids, gold, and target under HOME credential prefixes are refused before read', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-home-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-outside-'));
+  try {
+    const sentinel = 'SENTINEL_PROTECTED_BODY_SHOULD_NOT_APPEAR';
+    const claudeBank = path.join(home, '.claude', 'tasks.jsonl');
+    const awsIds = path.join(home, '.aws', 'ids.txt');
+    const sshGold = path.join(home, '.ssh', 'gold');
+    const netrc = path.join(home, '.netrc');
+    const clean = path.join(outside, 'clean.txt');
+    fs.mkdirSync(path.dirname(claudeBank), { recursive: true });
+    fs.mkdirSync(path.dirname(awsIds), { recursive: true });
+    fs.mkdirSync(sshGold, { recursive: true });
+    fs.writeFileSync(claudeBank, `${sentinel}\n{"task_id":"not-a-real-scan"}\n`);
+    fs.writeFileSync(awsIds, `${sentinel}\n`);
+    fs.writeFileSync(path.join(sshGold, 'x.patch'), `${sentinel}\n`);
+    fs.writeFileSync(netrc, `${sentinel}\n`);
+    fs.writeFileSync(clean, 'plain note\n');
+    const env = { HOME: home };
+    const cases = [
+      ['--bank', claudeBank, '--target', clean],
+      ['--bank', path.join(outside, 'missing-bank-not-used.jsonl'), '--ids', awsIds, '--target', clean],
+      ['--bank', path.join(outside, 'missing-bank-not-used.jsonl'), '--gold-dir', sshGold, '--target', clean],
+      ['--bank', path.join(outside, 'missing-bank-not-used.jsonl'), '--target', netrc],
+    ];
+    // The ids and gold cases still need a bank path that is not protected; point them at a readable bank
+    // only after the protected argument is what we expect to reject first. A missing bank would also
+    // exit 2, so use the outside clean tree's real bank stand-in written below.
+    const okBank = path.join(outside, 'tasks.jsonl');
+    fs.writeFileSync(okBank, '{"task_id":"cookys-claude-twgame/autopilot/abcde1234","intent":"no leak"}\n');
+    cases[1][1] = okBank;
+    cases[2][1] = okBank;
+    cases[3][1] = okBank;
+    for (const args of cases) {
+      const result = run(args, env);
+      assert.equal(result.status, 2, `${args.join(' ')}\n${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, /refused protected path/);
+      assert.equal(result.stdout.includes(sentinel), false);
+      assert.equal(result.stderr.includes(sentinel), false);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a .claude path outside HOME is still scanned', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-home-'));
+  const fx = writeFixture();
+  try {
+    const nested = path.join(fx.root, '.claude');
+    fs.mkdirSync(nested);
+    const bank = path.join(nested, 'tasks.jsonl');
+    fs.copyFileSync(fx.bank, bank);
+    const clean = path.join(fx.targets, 'clean.txt');
+    fs.writeFileSync(clean, 'This note talks about queues in general and names no task.\n');
+    const result = run(
+      ['--bank', bank, '--target', clean],
+      { HOME: home },
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /summary: clean/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(fx.root, { recursive: true, force: true });
   }
 });

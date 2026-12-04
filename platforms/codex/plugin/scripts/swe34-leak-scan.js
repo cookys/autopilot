@@ -8,9 +8,11 @@
 //     [--ids <file>] --target <file-or-dir> [--target ...] [--json]
 //
 // Exit: 0 clean, 1 leak found, 2 usage/IO error.
-// Hits print task_id, kind, path:line, and a snippet of at most 40 characters.
-// Kinds: id, sha, intent, alt_intent, hidden_test, gold_patch.
-// Full gold patches and hidden-test bodies are never printed.
+// Hits print kind, path:line, and a snippet of at most 40 characters.
+// The full task_id is never printed. Kinds: id, sha, intent, alt_intent,
+// hidden_test, gold_patch. Full gold patches and hidden-test bodies are never printed.
+// Bank, ids, gold, and target paths under $HOME/.claude or credential prefixes
+// are refused before any file is opened.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,8 +21,23 @@ const INTENT_WINDOW = 60;
 const SNIPPET_MAX = 40;
 const HIDDEN_CMD_MIN = 25;
 const GOLD_LINE_MIN = 40;
-const GOLD_LINE_LONG = 100;
 const SHA_PREFIX_MIN = 12;
+const PROTECTED_HOME_RELS = [
+  '.claude',
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.kube',
+  '.docker',
+  path.join('.config', 'gh'),
+  path.join('.config', 'gcloud'),
+];
+const PROTECTED_HOME_FILES = [
+  '.claude.json',
+  '.credentials.json',
+  '.netrc',
+  '.git-credentials',
+];
 
 function usage() {
   process.stdout.write(
@@ -90,6 +107,36 @@ function isUnder(parentReal, childReal) {
   return rel === '' || (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function protectedPrefixes() {
+  const home = process.env.HOME;
+  if (!home) return [];
+  const roots = [path.resolve(home)];
+  const homeReal = realOrNull(home);
+  if (homeReal && homeReal !== roots[0]) roots.push(homeReal);
+  const prefixes = [];
+  for (const root of roots) {
+    for (const rel of PROTECTED_HOME_RELS) prefixes.push(path.resolve(root, rel));
+    for (const name of PROTECTED_HOME_FILES) prefixes.push(path.resolve(root, name));
+  }
+  return prefixes;
+}
+
+function isProtectedInput(inputPath) {
+  const prefixes = protectedPrefixes();
+  if (prefixes.length === 0) return false;
+  const abs = path.resolve(String(inputPath));
+  if (prefixes.some((prefix) => isUnder(prefix, abs))) return true;
+  const real = realOrNull(inputPath);
+  return real != null && prefixes.some((prefix) => isUnder(prefix, real));
+}
+
+function assertNotProtected(inputPath, label) {
+  if (!isProtectedInput(inputPath)) return;
+  const wrapped = new Error(`refused protected path for ${label}`);
+  wrapped.code = 'IO';
+  throw wrapped;
+}
+
 function isBinary(file) {
   let fd;
   try {
@@ -107,6 +154,7 @@ function isBinary(file) {
 }
 
 function collectFiles(target, skipParentReals) {
+  assertNotProtected(target, 'target');
   let st;
   try {
     st = fs.lstatSync(target);
@@ -177,6 +225,32 @@ function loadIds(idsPath) {
 function shortTaskId(taskId) {
   const seg = taskId.split('/').pop();
   if (seg && seg !== taskId && /^[0-9a-f]{9,}$/i.test(seg)) return seg;
+  return null;
+}
+
+function indexOfHexToken(text, token) {
+  if (!token) return -1;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`(?:^|[^0-9A-Fa-f])(${escaped})(?![0-9A-Fa-f])`).exec(text);
+  if (!match) return -1;
+  return match.index + match[0].length - match[1].length;
+}
+
+function findShaToken(text, shaAfter, shaBefore) {
+  if (typeof shaAfter !== 'string' || !/^[0-9a-fA-F]+$/.test(shaAfter)) return null;
+  if (shaAfter.length < SHA_PREFIX_MIN) return null;
+  const after = shaAfter.toLowerCase();
+  const before = typeof shaBefore === 'string' && /^[0-9a-fA-F]+$/.test(shaBefore)
+    ? shaBefore.toLowerCase()
+    : '';
+  const re = new RegExp(`[0-9a-fA-F]{${SHA_PREFIX_MIN},}`, 'g');
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const token = match[0].toLowerCase();
+    if (!after.startsWith(token)) continue;
+    if (before && before.startsWith(token)) continue;
+    return { index: match.index, token: match[0] };
+  }
   return null;
 }
 
@@ -324,6 +398,7 @@ function goldLinesForTask(task, goldDir) {
       throw wrapped;
     }
     if (!st.isFile() || st.isSymbolicLink()) continue;
+    assertNotProtected(full, 'gold');
     lines.push(...addedGoldLines(readText(full)));
   }
   return [...new Set(lines)];
@@ -348,7 +423,7 @@ function scanFiles(tasks, files, goldDir) {
     const taskId = task.task_id;
     const short = shortTaskId(taskId);
     const sha = typeof task.repo_sha_after === 'string' ? task.repo_sha_after : '';
-    const shaNeedle = sha.length >= SHA_PREFIX_MIN ? sha.slice(0, SHA_PREFIX_MIN) : '';
+    const shaBefore = typeof task.repo_sha_before === 'string' ? task.repo_sha_before : '';
     const commands = hiddenCommandNeedles(task.verification);
     const bases = hiddenBasenames(task.verification, task.files_touched);
     const alts = Array.isArray(task._alternative_intents) ? task._alternative_intents : [];
@@ -362,23 +437,26 @@ function scanFiles(tasks, files, goldDir) {
           line: lineOfIndex(file.text, file.text.indexOf(taskId)),
           snippet: snippetOf(taskId),
         });
-      } else if (short && file.text.includes(short)) {
-        pushHit(hits, seen, {
-          task_id: taskId,
-          kind: 'id',
-          path: file.path,
-          line: lineOfIndex(file.text, file.text.indexOf(short)),
-          snippet: snippetOf(short),
-        });
+      } else if (short) {
+        const at = indexOfHexToken(file.text, short);
+        if (at !== -1) {
+          pushHit(hits, seen, {
+            task_id: taskId,
+            kind: 'id',
+            path: file.path,
+            line: lineOfIndex(file.text, at),
+            snippet: snippetOf(short),
+          });
+        }
       }
-      if (shaNeedle && file.text.includes(shaNeedle)) {
-        const matched = file.text.includes(sha) ? sha : shaNeedle;
+      const shaHit = findShaToken(file.text, sha, shaBefore);
+      if (shaHit) {
         pushHit(hits, seen, {
           task_id: taskId,
           kind: 'sha',
           path: file.path,
-          line: lineOfIndex(file.text, file.text.indexOf(matched)),
-          snippet: snippetOf(matched),
+          line: lineOfIndex(file.text, shaHit.index),
+          snippet: snippetOf(shaHit.token),
         });
       }
       const intentHit = findIntentWindow(task.intent, file.norm);
@@ -439,8 +517,7 @@ function scanFiles(tasks, files, goldDir) {
           matched.push(lineBody);
           if (firstLine === 0) firstLine = lineOfIndex(file.text, at);
         }
-        const longEnough = matched.some((lineBody) => lineBody.length >= GOLD_LINE_LONG);
-        if (matched.length >= 2 || longEnough) {
+        if (matched.length >= 1) {
           pushHit(hits, seen, {
             task_id: taskId,
             kind: 'gold_patch',
@@ -455,7 +532,20 @@ function scanFiles(tasks, files, goldDir) {
   return hits;
 }
 
+function publicHit(hit) {
+  return {
+    kind: hit.kind,
+    path: hit.path,
+    line: hit.line,
+    snippet: hit.snippet,
+  };
+}
+
 function scan(opts) {
+  assertNotProtected(opts.bank, 'bank');
+  if (opts.goldDir) assertNotProtected(opts.goldDir, 'gold');
+  if (opts.ids) assertNotProtected(opts.ids, 'ids');
+  for (const target of opts.targets) assertNotProtected(target, 'target');
   const bankReal = realOrNull(opts.bank);
   if (!bankReal) {
     const wrapped = new Error(`cannot read ${opts.bank}: not found`);
@@ -497,13 +587,14 @@ function emit(hits, asJson) {
   if (asJson) {
     process.stdout.write(JSON.stringify({
       ok: hits.length === 0,
-      hits,
+      hits: hits.map(publicHit),
       summary: { hits: hits.length },
     }) + '\n');
     return;
   }
   for (const hit of hits) {
-    process.stdout.write(`${hit.task_id}\t${hit.kind}\t${hit.path}:${hit.line}\t${hit.snippet}\n`);
+    const shown = publicHit(hit);
+    process.stdout.write(`${shown.kind}\t${shown.path}:${shown.line}\t${shown.snippet}\n`);
   }
   process.stdout.write(hits.length === 0 ? 'summary: clean\n' : `summary: ${hits.length} hit(s)\n`);
 }

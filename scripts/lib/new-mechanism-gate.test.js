@@ -588,3 +588,29 @@ test('Fix-of without a well-formed PM-Cap-Ruling still opens the review ticket',
     assert.match(fs.readFileSync(c.env.FLEET_LOG, 'utf8'), /task open .*--kind review/);
   }
 });
+
+test('git() ignores a hook-style GIT_DIR and finds a commit in an external plan repo', () => {
+  const c = mk(); put(c.planRepo, 'p.md', 'x\n'); const sha = commit(c.planRepo, 'plan');
+  const saved = {}; const keys = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
+  for (const k of keys) saved[k] = process.env[k];
+  process.env.GIT_DIR = path.join(c.root, '.git'); process.env.GIT_WORK_TREE = c.root; process.env.GIT_INDEX_FILE = path.join(c.root, '.git', 'index');
+  try {
+    const r = lib.git(c.planRepo, ['rev-parse', '--verify', `${sha}^{commit}`]);
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.stdout.trim(), sha);
+  } finally {
+    for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+});
+
+test('git() does not expose the pushing repo objects (GIT_OBJECT_DIRECTORY / GIT_ALTERNATE_OBJECT_DIRECTORIES) to an external plan repo', () => {
+  const c = mk(); put(c.root, 'only-here.txt', 'x\n'); const sha = commit(c.root, 'pusher-only');
+  const objs = path.join(c.root, '.git', 'objects');
+  for (const k of ['GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
+    const saved = process.env[k]; process.env[k] = objs;
+    try {
+      const r = lib.git(c.planRepo, ['rev-parse', '--verify', `${sha}^{commit}`]);
+      assert.notStrictEqual(r.status, 0, `${k}: pusher-only commit must not resolve in the plan repo`);
+    } finally { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; }
+  }
+});

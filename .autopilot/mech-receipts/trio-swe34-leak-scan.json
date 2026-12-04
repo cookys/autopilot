@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "6cdbd8ff5a63ab997bbfb5aa8227cabe4e33e6ecfe5eb506f93f1d12a177c7e4",
+  "note": "Plan base e643a9f55995a3e532a1dde5777c0ef84f3c9d2c (A == B, no later plan edit); no trio plan review. PM ruling 01M91GKYA0CAMVFPGG3ZA9BAD7 at generation cap; review-1796419275-511678-41d8 head_sha a71e1d0fa rewritten to tree-identical 8925df0bd (message-only amend)."
+}

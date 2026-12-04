@@ -464,7 +464,7 @@ function showCheckProblems(c, env, deps, problems) {
     if (!r || r.ok !== true) { audit('accept-show-failed-open', 'allow', false, env); return; }
     const missing = F.itemsOf(r.task).filter((it) => !F.hasRef(it));
     if (missing.length) {
-      problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
+      problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
     }
     const text = resultText(r.task);
     if (text && dangling.mentionsFollowup(text)) {

@@ -471,7 +471,7 @@ function onPreToolUse(payload) {
   enqueuePendingStart(sessionId, findTaskId(prompt));
 }
 
-const LIVE_CHILD_MAX_AGE_MS = 30 * 60 * 1000;
+const LIVE_CHILD_MAX_AGE_MS = 6 * 60 * 60 * 1000; // a long tool call must not read as "no child"; only a stamp that never ended and is hours old is dropped
 
 function liveChildCount(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId) return 0;

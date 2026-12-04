@@ -1915,8 +1915,8 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   esac
   if [ "$CNATIVE_ACCOUNT" = "0" ]; then
   # One line of the seed's own stderr. Never a token: the seeder does not print credential bytes.
-  _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check 2>&1 | tr '\n' ' ')" \
-    || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR}); the child is never given the real claude config dir"
+  _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check 2>&1)" \
+    || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR//$'\n'/ }); the child is never given the real claude config dir"
   fi
   CNATIVE_CWD="$(mktemp -d)"
   set +e

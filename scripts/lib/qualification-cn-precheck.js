@@ -135,7 +135,13 @@ const leakAudits = [];
 function packFiles(packPath) {
   const st = fs.statSync(packPath);
   if (st.isFile()) return [packPath];
-  return fs.readdirSync(packPath).map((name) => path.join(packPath, name)).filter((abs) => fs.statSync(abs).isFile()).sort();
+  const out = [];
+  for (const name of fs.readdirSync(packPath).sort()) {
+    const abs = path.join(packPath, name);
+    if (fs.statSync(abs).isDirectory()) out.push(...packFiles(abs));
+    else out.push(abs);
+  }
+  return out;
 }
 
 function scanPackItems(packPath) {
@@ -165,6 +171,9 @@ function bankEligibility(bank, runner, model, endpoint, opts) {
     const chosen = typeof extra.item === 'string' ? items.filter((it) => it.id === extra.item) : items;
     if (typeof extra.item === 'string' && chosen.length === 0) {
       return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} item ${extra.item} is not in the de-identified pack` };
+    }
+    if (chosen.length === 0) {
+      return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} de-identified pack is empty, nothing was leak-scanned` };
     }
     const dirty = chosen.filter((it) => it.categories.length > 0);
     if (dirty.length > 0) {

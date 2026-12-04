@@ -133,8 +133,17 @@ try {
   check(pc.leakAudits.length === before + 1 && pc.leakAudits[pc.leakAudits.length - 1].item === 'leaky-item.md' && pc.leakAudits[pc.leakAudits.length - 1].categories.includes('home_path'), 'a leak-scan hit writes one audit record naming the category');
   const mmClean = pc.bankEligibility('swe34', MM.runner, MM.model, MM.endpoint, { deidentified: true, packPath: pack, item: 'clean-item.md' });
   check(mmClean.eligible === false && mmClean.status === 'not_eligible_cn' && /T0 only/.test(mmClean.reason), 'MiniMax still refuses a clean T1 SWE34 pack');
+  const emptyPack = path.join(root, 'swe34-empty');
+  fs.mkdirSync(emptyPack);
+  const empty = pc.bankEligibility('swe34', ...kimi, { deidentified: true, packPath: emptyPack });
+  check(empty.eligible === false && empty.status === 'not_eligible_cn' && /empty/.test(empty.reason), 'an empty de-identified pack scans nothing and stays not_eligible_cn');
+  const nestedPack = path.join(root, 'swe34-nested');
+  fs.mkdirSync(path.join(nestedPack, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(nestedPack, 'sub', 'a.md'), `see ${homeLeak}\n`);
+  const nested = pc.bankEligibility('swe34', ...kimi, { deidentified: true, packPath: nestedPack });
+  check(nested.eligible === false && /home_path/.test(nested.reason), 'a leak inside a nested pack directory is found, not skipped');
   const untouched = pc.bankEligibility('swe34', 'codex', 'gpt-6', '', { deidentified: true, packPath: pack, item: 'leaky-item.md' });
-  check(untouched.eligible === true && untouched.status === 'eligible' && pc.leakAudits.length === before + 1, 'a non-restricted operator is eligible and writes no audit');
+  check(untouched.eligible === true && untouched.status === 'eligible' && pc.leakAudits.length === before + 2, 'a non-restricted operator is eligible and writes no audit');
 } finally {
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved);
   fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(rt, { recursive: true, force: true });

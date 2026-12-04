@@ -288,6 +288,7 @@ fi
 # shellcheck source=lib/agy-timeout.sh
 . "$_REVIEW_SELF_DIR/lib/agy-timeout.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/agy-timeout.sh" >&2; exit 2; }
 . "$_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" >&2; exit 2; }
+. "$_REVIEW_SELF_DIR/lib/codex-no-fast.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/codex-no-fast.sh" >&2; exit 2; }
 
 ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 HEAD_SHA=""        # --head-sha (caller-declared; echoed only, never inferred)
@@ -309,6 +310,15 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --runner)    RUNNER="${2:-}"; shift 2 ;;
     --model)     MODEL="${2:-}"; shift 2 ;;
+    --fast|--codex-fast|--service-tier|--service-tier=*)
+      _cnf_val=""
+      case "$1" in
+        --service-tier) [ $# -ge 2 ] || { echo "--service-tier requires a value" >&2; exit 2; }; _cnf_val="$2" ;;
+      esac
+      _cnf_why="$(codex_no_fast_flag_reason "$1" "$_cnf_val")"
+      echo "${_cnf_why:-codex fast mode is refused}" >&2
+      exit 2
+      ;;
     --diff-file) DIFF_FILE="${2:-}"; shift 2 ;;
     --spec-file) SPEC_FILE="${2:-}"; shift 2 ;;
     --allow-narrative) ALLOW_NARRATIVE="${2:-}"; shift 2 ;;
@@ -2113,6 +2123,8 @@ _os_cats="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --categories "$
 unset _os_cats _os_rc
 record_dispatch_usage_start   # dispatch_usage/1 start row; the finished row replaces it for the reader
 if [[ "$RUNNER" = "codex" ]]; then
+  _cnf_why="$(codex_no_fast_reason "$MODEL")"
+  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode."
   CODEX_BIN="$(runner_bin_fallback "${BIN:-codex}")"
   command -v "$CODEX_BIN" >/dev/null 2>&1 || die_precondition "codex binary not found: $CODEX_BIN"
   # READ-ONLY sandbox: a reviewer never writes/execs, and the diff is untrusted (injection).
@@ -2138,7 +2150,8 @@ if [[ "$RUNNER" = "codex" ]]; then
   else
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
       --sandbox read-only \
-      -c "model_reasoning_effort=\"$EFFORT\"" < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR"
+      -c "model_reasoning_effort=\"$EFFORT\"" \
+      -c "service_tier=\"flex\"" --disable fast_mode --disable ultrafast_mode < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR"
   CODEX_RC=$?
   fi
   wait_output_quiescent "$CODEX_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true

@@ -1363,6 +1363,23 @@ async function callCli(kind, bin, model, effort, timeoutMs, prompt) {
   }
 }
 
+function codexFastRefusal(model) {
+  const id = String(model || '').toLowerCase();
+  if (/(?:-fast|-ultrafast|_fast|:fast|:priority)$/.test(id)) {
+    return `model suffix requests Codex Fast mode: ${model}`;
+  }
+  const envNames = ['CODEX_SERVICE_TIER', 'OPENAI_SERVICE_TIER', 'CODEX_FAST', 'CODEX_FAST_MODE'];
+  for (const name of envNames) {
+    const raw = process.env[name];
+    if (raw == null || raw === '') continue;
+    const val = String(raw).toLowerCase();
+    if (['fast', 'ultrafast', 'priority', '1', 'true', 'yes', 'on'].includes(val)) {
+      return `environment ${name}=${raw} requests Codex Fast mode (service_tier=fast / priority)`;
+    }
+  }
+  return '';
+}
+
 function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
   if (kind === 'kimi' && require('./lib/kimi-local-stop').isStopped()) throw new Error(require('./lib/kimi-local-stop').REASON);
   const { spawn } = require('child_process');
@@ -1574,8 +1591,15 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-codex-')),
       'last-message',
     );
+    const fastReason = codexFastRefusal(model);
+    if (fastReason) {
+      throw new Error(`codex fast mode is refused: ${fastReason}. Autopilot always dispatches Codex with service_tier="flex" and fast_mode disabled.`);
+    }
     args = ['exec', '--model', model, '--sandbox', 'read-only', '--skip-git-repo-check'];
     if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
+    // codex exec --help: no --no-fast flag. Pin flex and disable the features
+    // that default on (fast_mode, ultrafast_mode). priority is the catalog id for Fast.
+    args.push('-c', 'service_tier="flex"', '--disable', 'fast_mode', '--disable', 'ultrafast_mode');
     args.push('--output-last-message', sidecar);
   } else {
     // --setting-sources '' keeps the exam child from loading ANY project/user

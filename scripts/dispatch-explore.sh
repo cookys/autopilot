@@ -75,11 +75,22 @@ unset AUTOPILOT_SESSION_ID
 [ -r "$_EXPLORE_SELF_DIR/lib/prune-tmp-residue.sh" ] && . "$_EXPLORE_SELF_DIR/lib/prune-tmp-residue.sh" \
   && prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" 'dispatch-explore-*' || true
 
+# shellcheck source=lib/codex-no-fast.sh
+. "$_EXPLORE_SELF_DIR/lib/codex-no-fast.sh"
 RUNNER=""; MODEL=""; PROMPT_FILE=""; REPO=""; EFFORT="xhigh"; TIMEOUT="9m"; BIN=""; NO_PROBE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --runner)      RUNNER="${2:-}"; shift 2 ;;
     --model)       MODEL="${2:-}"; shift 2 ;;
+    --fast|--codex-fast|--service-tier|--service-tier=*)
+      _cnf_val=""
+      case "$1" in
+        --service-tier) [ $# -ge 2 ] || { echo "--service-tier requires a value" >&2; exit 2; }; _cnf_val="$2" ;;
+      esac
+      _cnf_why="$(codex_no_fast_flag_reason "$1" "$_cnf_val")"
+      echo "${_cnf_why:-codex fast mode is refused}" >&2
+      exit 2
+      ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --repo)        REPO="${2:-}"; shift 2 ;;
     --effort)      EFFORT="${2:-}"; shift 2 ;;
@@ -182,6 +193,8 @@ STATE_PRE="$(repo_state)"
 # --- dispatch ---
 SANDBOX_MODE="n/a"
 if [[ "$RUNNER" = "codex" ]]; then
+  _cnf_why="$(codex_no_fast_reason "$MODEL")"
+  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode."
   CODEX_BIN="$(runner_bin_fallback "${BIN:-codex}")"
   command -v "$CODEX_BIN" >/dev/null 2>&1 || die_precondition "codex binary not found: $CODEX_BIN"
   # codex must shell-read files. The read-only sandbox needs bubblewrap; without it the
@@ -195,7 +208,8 @@ if [[ "$RUNNER" = "codex" ]]; then
   child_session_env_setup "$_EXPLORE_SELF_DIR" 2>/dev/null || true   # dispatch-tree 3b rule 3
   env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} \
       "$CODEX_BIN" exec --model "$MODEL" "${SANDBOX_ARGS[@]}" --skip-git-repo-check -C "$REPO" \
-      -c "model_reasoning_effort=\"$EFFORT\"" < "$PROMPT_BUILT" > "$RAW_LOG" 2>/dev/null
+      -c "model_reasoning_effort=\"$EFFORT\"" \
+      -c "service_tier=\"flex\"" --disable fast_mode --disable ultrafast_mode < "$PROMPT_BUILT" > "$RAW_LOG" 2>/dev/null
 else
   AGY_BIN="$(runner_bin_fallback "${BIN:-agy}")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN"

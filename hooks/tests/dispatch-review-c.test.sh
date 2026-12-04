@@ -984,7 +984,8 @@ OUT="$(AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner codex --model gpt-5.5 \
   --diff-file "$DIFF" --bin "$TEST_TMP/review-codex-stub" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "review codex argv capture exit 0"
 assert_eq "$(normalize_argv < "$REVIEW_CODEX_ARGV")" "$(printf '%s\n' \
-  exec --model gpt-5.5 --sandbox read-only -c 'model_reasoning_effort="xhigh"')" \
+  exec --model gpt-5.5 --sandbox read-only -c 'model_reasoning_effort="xhigh"' \
+  -c 'service_tier="flex"' --disable fast_mode --disable ultrafast_mode)" \
   "review codex argv matches frozen literal (preservation, green at base)"
 
 REVIEW_CC_ARGV="$TEST_TMP/review-cc.argv"

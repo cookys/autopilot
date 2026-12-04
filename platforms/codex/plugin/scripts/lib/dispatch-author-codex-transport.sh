@@ -6,6 +6,8 @@
 # verification, and chrome-frame session-id extraction.
 #
 # No side effects at source time. Double-source is a no-op for function defs.
+# shellcheck source=codex-no-fast.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/codex-no-fast.sh"
 
 # Create a dispatcher-owned per-run directory (0700) with three exclusive regular
 # files (0600, nlink 1): stdout, stderr, last-message sidecar.
@@ -396,6 +398,14 @@ codex_transport_run() {
   local timeout_spec="$8"
   local trusted_cwd="${9:-}"
 
+  local _cnf_why=""
+  _cnf_why="$(codex_no_fast_reason "$model")"
+  if [ -n "$_cnf_why" ]; then
+    echo "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode." >&2
+    RUNNER_EXIT=2
+    return 1
+  fi
+
   CODEX_DEADLINE_HIT=0
   CODEX_INCOMPLETE_TREE=0
   CODEX_WORKER_PGID=""
@@ -432,6 +442,11 @@ codex_transport_run() {
     CODEX_CONTAINMENT="setsid"
   fi
 
+  # Non-fast pin comes only from codex_no_fast_append. Inlining the same
+  # tokens here would keep a dispatch green after that call is removed.
+  local -a _cnf_args=()
+  codex_no_fast_append _cnf_args
+
   # Redirections attach before exec so the worker and same-group descendants
   # inherit the private capture fds. setsid-escaped grandchildren leave the
   # group; reap_tree walks PPID descendants so they are still reaped.
@@ -455,6 +470,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
@@ -463,6 +479,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     fi
@@ -472,6 +489,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
@@ -479,6 +497,7 @@ codex_transport_run() {
         --sandbox read-only \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     fi

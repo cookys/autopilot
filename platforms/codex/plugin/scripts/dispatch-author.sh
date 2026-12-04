@@ -205,6 +205,15 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --runner)      RUNNER="${2:-}"; RUNNER_SUPPLIED=1; shift 2 ;;
     --model)       MODEL="${2:-}"; MODEL_SUPPLIED=1; shift 2 ;;
+    --fast|--codex-fast|--service-tier|--service-tier=*)
+      _cnf_val=""
+      case "$1" in
+        --service-tier) [ $# -ge 2 ] || { echo "--service-tier requires a value" >&2; exit 2; }; _cnf_val="$2" ;;
+      esac
+      _cnf_why="$(codex_no_fast_flag_reason "$1" "$_cnf_val")"
+      echo "${_cnf_why:-codex fast mode is refused}" >&2
+      exit 2
+      ;;
     --prompt-file)  PROMPT_FILE="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
     --effort)      EFFORT="${2:-}"; EFFORT_SUPPLIED=1; EFFORT_EXPLICIT=1; shift 2 ;;
@@ -1654,6 +1663,8 @@ fi
 author_resolve_watch_limits
 
 if [[ "$RUNNER" = "codex" ]]; then
+  _cnf_why="$(codex_no_fast_reason "$MODEL")"
+  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode."
   CODEX_BIN="$(runner_bin_fallback "${BIN:-codex}")"
   command -v "$CODEX_BIN" >/dev/null 2>&1 || die_precondition "codex binary not found: $CODEX_BIN"
   # Honest timeout parse BEFORE any runner start: unparseable → precondition,

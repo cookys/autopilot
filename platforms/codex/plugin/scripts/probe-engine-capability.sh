@@ -12,6 +12,8 @@ STATE_CLI="$SELF_DIR/engine-capability-state.js"
 . "$SELF_DIR/lib/token-seat.sh"
 # shellcheck source=lib/runner-fallback-bin.sh
 . "$SELF_DIR/lib/runner-fallback-bin.sh"
+# shellcheck source=lib/codex-no-fast.sh
+. "$SELF_DIR/lib/codex-no-fast.sh"
 # dispatch-tree 3d: no probe invocation mints a child id (no manifest, no --session-id), so an inherited AUTOPILOT_CHILD_SESSION_ID must not reach any runner,
 # the --version calls included; this runs before the first runner invocation.
 unset AUTOPILOT_CHILD_SESSION_ID
@@ -427,15 +429,20 @@ if [ "$LIVE_SPEND" -eq 1 ] && [ "$BINARY_FOUND" -eq 1 ]; then
 
   case "$RUNNER" in
     codex)
+      _cnf_why="$(codex_no_fast_reason "$MODEL")"
+      if [ -n "$_cnf_why" ]; then
+        echo "codex fast mode is refused: $_cnf_why" >&2
+        exit 2
+      fi
       # codex accepts model_reasoning_effort via -c; exact effort when supplied.
       if [ -n "$EFFORT" ]; then
         # ⛔ --skip-git-repo-check：PROBE_CWD 是 mktemp -d，不是 git repo。
         #    少了它 codex 直接拒跑（rc=1、stdout 0 bytes、"Not inside a trusted
         #    directory"），探測會把「環境沒設好」誤報成「這個引擎不能用」。
         #    2026-08-10 實測：無旗標 rc=1/0 bytes；加旗標 rc=0/輸出 probe。
-        ( cd "$PROBE_CWD" && codex exec --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" --sandbox read-only --skip-git-repo-check "reply with the single word: probe" ) >"$PROBE_ERR_FILE" 2>&1 || PROBE_EXIT=$?
+        ( cd "$PROBE_CWD" && codex exec --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" -c 'service_tier="flex"' --disable fast_mode --disable ultrafast_mode --sandbox read-only --skip-git-repo-check "reply with the single word: probe" ) >"$PROBE_ERR_FILE" 2>&1 || PROBE_EXIT=$?
       else
-        ( cd "$PROBE_CWD" && codex exec --model "$MODEL" --sandbox read-only --skip-git-repo-check "reply with the single word: probe" ) >"$PROBE_ERR_FILE" 2>&1 || PROBE_EXIT=$?
+        ( cd "$PROBE_CWD" && codex exec --model "$MODEL" -c 'service_tier="flex"' --disable fast_mode --disable ultrafast_mode --sandbox read-only --skip-git-repo-check "reply with the single word: probe" ) >"$PROBE_ERR_FILE" 2>&1 || PROBE_EXIT=$?
       fi
       ;;
     agy)

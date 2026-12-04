@@ -879,7 +879,8 @@ assert_file_exists "$AUTHOR_CODEX_ARGV" "author codex stub recorded argv"
 # must not be derived from the capture it checks (codex r1 MUST-FIX, 2026-09-16).
 assert_eq "$(normalize_argv < "$AUTHOR_CODEX_ARGV")" "$(printf '%s\n' \
   exec --model gpt-5.5 --sandbox read-only --skip-git-repo-check \
-  -c 'model_reasoning_effort="xhigh"' --output-last-message PATH)" \
+  -c 'model_reasoning_effort="xhigh"' -c 'service_tier="flex"' \
+  --disable fast_mode --disable ultrafast_mode --output-last-message PATH)" \
   "author codex argv matches frozen literal (preservation, green at base)"
 
 AUTHOR_CC_ARGV="$TEST_TMP/author-cc.argv"

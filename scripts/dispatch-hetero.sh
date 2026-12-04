@@ -1053,6 +1053,8 @@ usage() { awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'
 . "$SELF_DIR/lib/agy-timeout.sh"
 # shellcheck source=lib/runner-fallback-bin.sh
 . "$SELF_DIR/lib/runner-fallback-bin.sh"
+# shellcheck source=lib/codex-no-fast.sh
+. "$SELF_DIR/lib/codex-no-fast.sh"
 # shellcheck source=lib/local-sandbox-endpoint.sh
 . "$SELF_DIR/lib/local-sandbox-endpoint.sh"
 
@@ -3322,6 +3324,17 @@ while [ $# -gt 0 ]; do
     --qoder-bin) QODER_BIN="${2:-}"; BIN_FLAG_QODER=1; shift 2 ;;
     --qoder-config-dir) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--qoder-config-dir requires a non-empty directory"; QODER_CONFIG_DIR="$2"; shift 2 ;;
     --cursor-fast) CURSOR_FAST=1; shift ;;
+    --fast|--codex-fast|--service-tier|--service-tier=*)
+      _cnf_val=""
+      case "$1" in
+        --service-tier)
+          [ $# -ge 2 ] || die_precondition "--service-tier requires a value"
+          _cnf_val="$2"
+          ;;
+      esac
+      _cnf_why="$(codex_no_fast_flag_reason "$1" "$_cnf_val")"
+      die_precondition "${_cnf_why:-codex fast mode is refused}"
+      ;;
     --strict-contract) STRICT_CONTRACT=1; shift ;;
     --contract-file) CONTRACT_FILE="${2:-}"; CONTRACT_FILE_SUPPLIED=1; shift 2 ;;
     --verify-cmd)
@@ -4503,6 +4516,8 @@ fi
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: ${RUNNER}/${MODEL} (effort=${EFFORT}) may run for MANY minutes — ensure a high Bash-tool timeout (BASH_DEFAULT_TIMEOUT_MS); the 120s default SIGTERMs long runs." >&2
 
 if [ "$IS_CODEX" -eq 1 ]; then
+  _cnf_why="$(codex_no_fast_reason "$MODEL")"
+  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode."
   CODEX_BIN="$(runner_bin_fallback "$CODEX_BIN")"
   # A path-form --codex-bin (contains /) is feature-detected here in the CALLER cwd but
   # exec'd by the worker AFTER `cd "$WT"` — a RELATIVE path would resolve to a different
@@ -6990,7 +7005,8 @@ if [ "$IS_CODEX" -eq 1 ]; then
       "$5" exec --ignore-user-config --model "$2" \
       --dangerously-bypass-approvals-and-sandbox \
       --dangerously-bypass-hook-trust \
-      -c "model_reasoning_effort=\"$3\"" < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
+      -c "model_reasoning_effort=\"$3\"" \
+      -c "service_tier=\"flex\"" --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
     _codex_err_cls="$(node "$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" 2>/dev/null || true)"
     if [ "$_codex_err_cls" = "model_unsupported" ]; then
@@ -7004,7 +7020,8 @@ if [ "$IS_CODEX" -eq 1 ]; then
             "$5" exec --ignore-user-config --model "$2" \
             --dangerously-bypass-approvals-and-sandbox \
             --dangerously-bypass-hook-trust \
-            -c "model_reasoning_effort=\"$3\"" < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
+            -c "model_reasoning_effort=\"$3\"" \
+            -c "service_tier=\"flex\"" --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
       fi
     fi
   fi

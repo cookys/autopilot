@@ -58,6 +58,8 @@ _SELF="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 . "$_SELF/json-emit.sh"
 # shellcheck source=/dev/null
 . "$_SELF/agy-timeout.sh"
+# shellcheck source=/dev/null
+. "$_SELF/codex-no-fast.sh"
 
 PROFILE=""
 PREFLIGHT=0
@@ -354,6 +356,7 @@ run_bwrap() {
         $HOME/bin/codex exec --model "$MODEL" \
         --sandbox danger-full-access --skip-git-repo-check --ignore-user-config \
         -c "model_reasoning_effort=\"$EFFORT\"" \
+        -c "service_tier=\"flex\"" --disable fast_mode --disable ultrafast_mode \
         --output-last-message $HOME/last-message \
         9< "$SEAT_ROOT/bwrap.args" < "$SEAT_ROOT/prompt" > "$OUT_FILE" 2> "$ERR_FILE"
     fi
@@ -751,7 +754,12 @@ fi
 
 cp "$AUTH_FILE" "$SEAT_ROOT/home/.codex/auth.json"
 chmod 0600 "$SEAT_ROOT/home/.codex/auth.json"
-printf 'model = "%s"\nmodel_reasoning_effort = "%s"\n' "$MODEL" "$EFFORT" \
+_cnf_why="$(codex_no_fast_reason "$MODEL")"
+if [ -n "$_cnf_why" ]; then
+  printf 'codex fast mode is refused: %s\n' "$_cnf_why" >&2
+  exit 2
+fi
+printf 'model = "%s"\nmodel_reasoning_effort = "%s"\nservice_tier = "flex"\n\n[features]\nfast_mode = false\nultrafast_mode = false\n' "$MODEL" "$EFFORT" \
   > "$SEAT_ROOT/home/.codex/config.toml"
 cp "$PROMPT_FILE" "$SEAT_ROOT/prompt"
 chmod 0400 "$SEAT_ROOT/prompt"

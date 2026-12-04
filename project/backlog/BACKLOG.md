@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0592 -->
+<!-- next-id: BL-0594 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2561,3 +2561,31 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: 併 blr 批次的審查（codex/gpt-6.1-sol 2026-12-03）
 - **Pointer**: none
+
+### 審查退回的端點不同防護沒有測試，刪掉仍全綠
+- **Id**: BL-0592
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Problem**: 手動 --runner cc-shim --endpoint X，X 恰是 reviewer rung 的端點且探測為 down 時，dispatch-review.sh 約 1102 行的 _FG_ENDPOINT != $ENDPOINT 防護沒有測試；刪掉該防護測試仍全綠。
+- **Impact**: 防護被誤刪不會被發現，可能向剛失敗的同一端點再退回一次（BL-0591 的直接防線）。
+- **Trigger**: 下次修改 dispatch-review.sh 退回選擇或 reviewer-cloud-fallback 測試時
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: BL-0450 審查 c04db43ef（ad166a7dfd03772cb）
+- **Pointer**: none
+- **Context**: 出處：commit c04db43ef 的審查 ad166a7dfd03772cb。要在 hooks/tests/reviewer-cloud-fallback.test.sh 補一條斷言。
+
+### DNS 暫時失效讓 resolve-review-loop 整體失敗
+- **Id**: BL-0593
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Problem**: scripts/resolve-review-loop.sh 約 1230–1255 行用 getent ahosts 解析 rung 主機，解析不到就 exit 3。
+- **Impact**: DNS 暫時失效會讓整個 resolver 失敗，所有審查無法派工。
+- **Trigger**: 下次修改 resolve-review-loop.sh 的 rung 主機解析時，或 DNS 暫時失效造成審查無法派工時
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: BL-0450 審查 c04db43ef（ad166a7dfd03772cb）
+- **Pointer**: none
+- **Context**: 出處：commit c04db43ef 的審查 ad166a7dfd03772cb。建議改成解析不到只讓退回 rung 失效，不讓整個 resolver 失敗。

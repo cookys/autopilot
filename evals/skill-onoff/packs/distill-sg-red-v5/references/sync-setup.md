@@ -45,13 +45,13 @@ A remote is always-on store-and-forward, so machines that are on at different ti
 ```bash
 cd ~/.claude/skills/autopilot-distill-skills
 # create a PRIVATE repo on your host (no gh? create it in the web UI, then:)
-git remote add origin git@github.com:<you>/autopilot-distill-skills.git
+git remote add origin <email>:<you>/autopilot-distill-skills.git
 git push -u origin main        # sets upstream; first-run guard for later pulls
 ```
 
 **One-time, every other machine (fleet enrollment):**
 ```bash
-git clone git@github.com:<you>/autopilot-distill-skills.git \
+git clone <email>:<you>/autopilot-distill-skills.git \
   ~/.claude/skills/autopilot-distill-skills
 ```
 Creating `~/.claude/skills/` for the first time needs one Claude Code restart to be watched.

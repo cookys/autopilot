@@ -438,7 +438,7 @@ cat > "$SECRET_DIR/secret.json" <<'JSON'
   "expires_at": "2026-08-01",
   "evidence": {
     "source": "test",
-    "command": "probe --token sk-123456789012345678901234",
+    "command": "probe --token <redacted-secret>",
     "result": "secret 1.0"
   },
   "capabilities": {
@@ -451,7 +451,7 @@ OUT="$(node "$REPO_ROOT/bin/autopilot.js" harness report --capabilities-dir "$SE
 EXIT=$?
 assert_eq "1" "$EXIT" "harness report fails secret-shaped evidence"
 assert_contains "$OUT" "contains secret-shaped value" "secret-shaped evidence fails closed"
-assert_not_contains "$OUT" "sk-123456789012345678901234" "secret-shaped evidence is redacted from errors"
+assert_not_contains "$OUT" "<redacted-secret>" "secret-shaped evidence is redacted from errors"
 
 EXTRA_SECRET_DIR="$TEST_TMP/capabilities-extra-secret"
 mkdir -p "$EXTRA_SECRET_DIR"
@@ -474,14 +474,14 @@ cat > "$EXTRA_SECRET_DIR/extra-secret.json" <<'JSON'
     "read_only_dispatch": "verified",
     "mutation_dispatch": "verified"
   },
-  "debug_token": "sk-123456789012345678901234"
+  "debug_token": "<redacted-secret>"
 }
 JSON
 OUT="$(node "$REPO_ROOT/bin/autopilot.js" harness report --capabilities-dir "$EXTRA_SECRET_DIR" 2>&1)"
 EXIT=$?
 assert_eq "1" "$EXIT" "harness report fails secret-shaped extra fields"
 assert_contains "$OUT" "record contains secret-shaped value" "full record secret scan fails closed"
-assert_not_contains "$OUT" "sk-123456789012345678901234" "secret-shaped extra field is redacted from errors"
+assert_not_contains "$OUT" "<redacted-secret>" "secret-shaped extra field is redacted from errors"
 
 EXTRA_FIELD_DIR="$TEST_TMP/capabilities-extra-field"
 mkdir -p "$EXTRA_FIELD_DIR"

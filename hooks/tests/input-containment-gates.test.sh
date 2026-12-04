@@ -6,7 +6,7 @@
 INPUTS_REPO="$TEST_TMP/inputs-repo"
 git init -q -b target "$INPUTS_REPO"
 git -C "$INPUTS_REPO" config user.name "Containment Fixture"
-git -C "$INPUTS_REPO" config user.email "containment@example.invalid"
+git -C "$INPUTS_REPO" config user.email "<email>"
 printf 'a\n' >"$INPUTS_REPO/a.txt"
 git -C "$INPUTS_REPO" add a.txt
 git -C "$INPUTS_REPO" commit -qm a
@@ -97,7 +97,7 @@ assert_eq "$(wc -c < "$TEST_TMP/inputs-garbage.out" | tr -d ' ')" "0" \
 MERGE_REPO="$TEST_TMP/merge-repo"
 git init -q -b target "$MERGE_REPO"
 git -C "$MERGE_REPO" config user.name "Containment Fixture"
-git -C "$MERGE_REPO" config user.email "containment@example.invalid"
+git -C "$MERGE_REPO" config user.email "<email>"
 printf 'base\n' >"$MERGE_REPO/base.txt"
 git -C "$MERGE_REPO" add base.txt
 git -C "$MERGE_REPO" commit -qm base
@@ -140,7 +140,7 @@ assert_contains "$(cat "$TEST_TMP/merge-bad.err")" "$MERGE_BASE_SHA" \
 APPLY_REPO="$TEST_TMP/apply-repo"
 git init -q -b target "$APPLY_REPO"
 git -C "$APPLY_REPO" config user.name "Containment Fixture"
-git -C "$APPLY_REPO" config user.email "containment@example.invalid"
+git -C "$APPLY_REPO" config user.email "<email>"
 printf 'base\n' >"$APPLY_REPO/base.txt"
 git -C "$APPLY_REPO" add base.txt
 git -C "$APPLY_REPO" commit -qm base

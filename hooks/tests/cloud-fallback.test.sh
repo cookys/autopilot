@@ -624,7 +624,7 @@ worker_noise "$T/scripts" noisemut
 LOOP_REPO="$TEST_TMP/loop-repo"
 mkdir -p "$LOOP_REPO/.claude" "$LOOP_REPO/src"
 git -C "$LOOP_REPO" init -q -b main
-git -C "$LOOP_REPO" config user.email "loop@example.invalid"
+git -C "$LOOP_REPO" config user.email "<email>"
 git -C "$LOOP_REPO" config user.name "Loop Test"
 write_mission_governance "$LOOP_REPO/.claude/owner-kernel-governance.json" shadow
 printf 'seed\n' > "$LOOP_REPO/src/out.txt"

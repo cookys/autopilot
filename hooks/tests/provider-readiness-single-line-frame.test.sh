@@ -30,7 +30,7 @@ case "$FAKE_MODE" in
   twolines)     printf '%sOK\n%s\n' "$O" "$C" > "$raw" ;;
   separate)     printf 'OK\n' > "$raw" ;;
 esac
-echo "runner stderr: Authorization: Bearer sk-SECRETSENTINEL0123456789 something went odd" >&2
+echo "runner stderr: Authorization: Bearer <redacted-secret> something went odd" >&2
 if [ "$FAKE_MODE" = separate ]; then
   printf '{"status":"authored","raw_log":"%s","error":null}\n' "$raw"; exit 0
 fi

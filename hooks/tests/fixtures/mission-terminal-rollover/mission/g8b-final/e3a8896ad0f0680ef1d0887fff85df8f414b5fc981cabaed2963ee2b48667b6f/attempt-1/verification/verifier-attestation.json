@@ -21,7 +21,7 @@
   "command_digest": "6b5c9dd936c582326aa47e5c75e051e5f2b3fc1be4caef39071029e5d98ef568",
   "result_digest": "2974fba542dc583173079db761d84878519bbab3cf0d0544f8ddab37d044642e",
   "receipt_ref": {
-    "path": "/home/cookys/projects/autopilot/.git/autopilot/mission/g8b-final/e3a8896ad0f0680ef1d0887fff85df8f414b5fc981cabaed2963ee2b48667b6f/attempt-1/verification/verification-receipt-green.json",
+    "path": "$HOME/projects/autopilot/.git/autopilot/mission/g8b-final/e3a8896ad0f0680ef1d0887fff85df8f414b5fc981cabaed2963ee2b48667b6f/attempt-1/verification/verification-receipt-green.json",
     "receipt_digest": "9225dac3951e85de31ce01ec87824987163835a2b2f27f6cfe894e4a5b0460b0"
   },
   "receipt_digest": "591b36502800d034b230482d5e2672f96ea197ef71f8d3b29860cae624d16185"

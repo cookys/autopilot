@@ -60,7 +60,7 @@ assert_exit_code "$__SCAN_EXIT" 0 "negative-scope.md alone exits 0 (pinned blind
 # 4. stdin path.
 echo "Testing stdin path..."
 __SCAN_EXIT=0
-__SCAN_OUT=$(printf 'a@b.com' | node "$SCAN_JS" 2>&1) || __SCAN_EXIT=$?
+__SCAN_OUT=$(printf '<email>' | node "$SCAN_JS" 2>&1) || __SCAN_EXIT=$?
 assert_exit_code "$__SCAN_EXIT" 1 "dirty text via stdin exits 1"
 
 __SCAN_EXIT=0
@@ -119,14 +119,14 @@ done
 
 # 8. Known FALSE-POSITIVE class is pinned, not tuned away.
 # z.ai is listed in the PUBLISHABLE column of references/knowledge-routing.md §2, and
-# bot@test.local is a synthetic fixture identity — yet both match the shape detectors.
+# <email> is a synthetic fixture identity — yet both match the shape detectors.
 # This is asserted deliberately: it is the evidence for "a finding is a prompt to
 # classify, not a verdict". If someone narrows the patterns so a publishable vendor
 # domain stops firing, this goes red and forces them to update that wording in
 # knowledge-routing.md §5, skills/distill/SKILL.md Step 3, and the scanner header
 # together, rather than letting doc and mechanism drift apart.
 #
-# The kind-set assertion alone is NOT a real pin: bot@test.local alone supplies both
+# The kind-set assertion alone is NOT a real pin: <email> alone supplies both
 # 'email' and 'fqdn' kinds, so narrowing/removing the z.ai-matching half of the fqdn
 # pattern leaves the kind set at "email,fqdn" unchanged (verified: deleting `ai` from
 # the TLD alternation keeps this suite green while the real corpus drops 5 findings to
@@ -148,9 +148,9 @@ has_zai_fqdn=$(node -e "
 assert_eq "$has_zai_fqdn" "yes" "vendor-domain-overlap findings include {kind:'fqdn', match:'z.ai'}"
 has_bot_email=$(node -e "
   const d = JSON.parse(process.argv[1]);
-  process.stdout.write(d.findings.some(f => f.kind === 'email' && f.match === 'bot@test.local') ? 'yes' : 'no');
+  process.stdout.write(d.findings.some(f => f.kind === 'email' && f.match === '<email>') ? 'yes' : 'no');
 " "$__SCAN_OUT")
-assert_eq "$has_bot_email" "yes" "vendor-domain-overlap findings include {kind:'email', match:'bot@test.local'}"
+assert_eq "$has_bot_email" "yes" "vendor-domain-overlap findings include {kind:'email', match:'<email>'}"
 
 # 9. The fqdn pattern's suffix boundary is pinned too — a second, narrower blind spot
 # INSIDE the structured class (as distinct from test 3's whole unstructured class). If

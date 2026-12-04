@@ -523,7 +523,7 @@ test('list --answers calls a no-reply ask past one hour an old record; within th
 
 test('list --answers leaves out handoff resume instructions; a real question that mentions handoff stays', () => {
   const s = makeStore([
-    askRow('a-hf000001', 'read /run/user/1001/autopilot/handoff/35c203e4-be96-4b82-824f-7b0a46c4969c.md 接續', '2026-11-24T10:00:00.000Z', 's1'),
+    askRow('a-hf000001', 'read /run/user/<uid>/autopilot/handoff/35c203e4-be96-4b82-824f-7b0a46c4969c.md 接續', '2026-11-24T10:00:00.000Z', 's1'),
     askRow('a-hf000002', '這個 handoff 是不是寫太長了', '2026-11-24T10:05:00.000Z', 's2'),
   ]);
   try {

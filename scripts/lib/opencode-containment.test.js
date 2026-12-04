@@ -331,7 +331,7 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   const root = fs.mkdtempSync(path.join(tmp, 'v2root-')); const work = path.join(root, 'work'); fs.mkdirSync(work);
   const home = path.join(root, 'home');
   const h = { HOME: home, XDG_CONFIG_HOME: `${home}/.config`, XDG_DATA_HOME: `${home}/.local/share`, XDG_STATE_HOME: `${home}/.local/state`, XDG_CACHE_HOME: `${home}/.cache` };
-  const good2 = () => ({ args: oc.lockedArgsV2({ model: 'p/m', variant: 'high' }), env: { ...h, PWD: work, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_CONTENT: oc.CONFIG_V2_JSON }, cwd: work, realHome: '/home/someone' });
+  const good2 = () => ({ args: oc.lockedArgsV2({ model: 'p/m', variant: 'high' }), env: { ...h, PWD: work, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_CONTENT: oc.CONFIG_V2_JSON }, cwd: work, realHome: '$HOME' });
   eq(oc.assertLockedV2(good2()), null, 'canonical v2 invocation passes');
   eq(good2().args, ['run', '--standalone', '-m', 'p/m#high', '--agent', 'locked', '--format', 'json'], 'v2 argv shape');
   const refuse = (name, mut, re) => { const g = good2(); mut(g); const b = oc.assertLockedV2(g); ok(b && re.test(b), `v2 refuses: ${name} (${b})`); };

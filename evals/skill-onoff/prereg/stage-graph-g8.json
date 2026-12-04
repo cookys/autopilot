@@ -7,7 +7,7 @@
   "model": "sonnet",
   "runner": "claude -p (headless depth-0)",
   "runner_version_pin": "2.1.296 (Claude Code)",
-  "runner_pin_path": "/home/cookys/.autopilot/claude-pin/bin/",
+  "runner_pin_path": "$HOME/.autopilot/claude-pin/bin/",
   "runner_pin_note": "2.1.292 (the pin first proposed) was auto-update-deleted; 2.1.296 is a COPY (not a link) at ~/.autopilot/claude-pin/2.1.296/claude, bin/claude links to that copy, so the auto-updater cannot remove it. The same pin is recorded for stage-graph v9 in prereg/stage-graph.amend-4-runner-pin.json.",
   "reps": 3,
   "arms": {

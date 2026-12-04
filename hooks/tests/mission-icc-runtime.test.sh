@@ -44,7 +44,7 @@ assert_not_contains "$ANTI_CHEAT" "symlink " "no oracle is a symlink"
 SBX="$TEST_TMP/icc-shadow-repo"
 mkdir -p "$SBX/.claude" "$SBX/src"
 git -C "$SBX" init -q
-git -C "$SBX" config user.email "mission-p2@example.invalid"
+git -C "$SBX" config user.email "<email>"
 git -C "$SBX" config user.name "Mission P2 Oracle"
 write_mission_governance "$SBX/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$SBX/src/value.txt"
@@ -93,7 +93,7 @@ assert_exit_code "$?" "0" "shadow campaign contract seals for the intake oracle:
 EBX="$TEST_TMP/icc-enforce-repo"
 mkdir -p "$EBX/.claude" "$EBX/src"
 git -C "$EBX" init -q
-git -C "$EBX" config user.email "mission-p2@example.invalid"
+git -C "$EBX" config user.email "<email>"
 git -C "$EBX" config user.name "Mission P2 Oracle"
 write_mission_governance "$EBX/.claude/owner-kernel-governance.json" enforce
 printf 'base\n' > "$EBX/src/value.txt"

@@ -32,7 +32,7 @@ function run(category, extra = [], kind = 'decide') {
 function test(name, fn) { try { fn(); console.log(`PASS ${name}`); count++; } catch (e) { console.error(`FAIL ${name}: ${e.message}`); process.exitCode = 1; } }
 for (const cat of ['identity', 'presence']) test(`${cat} missing`, () => { const r = run(cat); assert.strictEqual(r.status, 2, r.stderr); assert.strictEqual(r.cards.length, 0); assert.match(r.stderr, /位置|網址/); assert.match(r.stderr, /operator-step-none/); });
 test('vague', () => { const r = run('identity', ['--operator-step', '請設定密碼']); assert.strictEqual(r.status, 2); assert.match(r.stderr, /位置/); assert.match(r.stderr, /驗證/); assert.strictEqual(r.cards.length, 0); });
-test('valid URL and stored steps', () => { const step = '打開 https://10.0.0.5/ 執行 `設定密碼` 並確認結果'; const r = run('identity', ['--operator-step', step]); assert.strictEqual(r.status, 0, r.stderr); assert.deepStrictEqual(r.cards[0].operator_steps, [step]); });
+test('valid URL and stored steps', () => { const step = '打開 https://<private-ip>/ 執行 `設定密碼` 並確認結果'; const r = run('identity', ['--operator-step', step]); assert.strictEqual(r.status, 0, r.stderr); assert.deepStrictEqual(r.cards[0].operator_steps, [step]); });
 test('valid path', () => { const r = run('presence', ['--operator-step', '在 ~/.config/x 執行 `cat x` 並驗證結果']); assert.strictEqual(r.status, 0, r.stderr); });
 test('other category', () => { const r = run('authority'); assert.strictEqual(r.status, 0, r.stderr); });
 test('exception', () => { const r = run('identity', ['--operator-step-none', '無須操作']); assert.strictEqual(r.status, 0, r.stderr); assert.strictEqual(r.cards[0].operator_step_none, '無須操作'); });
@@ -50,7 +50,7 @@ function lib(extra) {
 }
 for (const cat of ['identity', 'presence']) test(`library ${cat} missing steps refused`, () => { const r = lib({ category: cat }); assert.strictEqual(r.status, 'operator_step_refused'); assert.ok(r.reasons.length >= 1); });
 test('library vague step refused', () => { const r = lib({ operator_steps: ['請設定密碼'] }); assert.strictEqual(r.status, 'operator_step_refused'); });
-test('library complete steps accepted', () => { const r = lib({ operator_steps: ['打開 https://10.0.0.5/ 執行 `設定密碼` 並確認結果'] }); assert.strictEqual(r.status, 'ok', JSON.stringify(r)); });
+test('library complete steps accepted', () => { const r = lib({ operator_steps: ['打開 https://<private-ip>/ 執行 `設定密碼` 並確認結果'] }); assert.strictEqual(r.status, 'ok', JSON.stringify(r)); });
 test('library no category (hook cards) unchanged', () => { const r = lib({ category: undefined }); assert.strictEqual(r.status, 'ok', JSON.stringify(r)); });
 test('library exception reason accepted', () => { const r = lib({ operator_step_none: '無須操作' }); assert.strictEqual(r.status, 'ok', JSON.stringify(r)); });
 console.log(`${count} cases passed`);

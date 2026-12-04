@@ -419,7 +419,7 @@ const git = (args, options = {}) => execFileSync('git', ['-C', repo, ...args], {
 }).trim();
 try {
   execFileSync('git', ['clone', '-q', '--no-local', root, repo]);
-  git(['config', 'user.email', 'g8b-fixture@example.invalid']);
+  git(['config', 'user.email', '<email>']);
   git(['config', 'user.name', 'G8b Runtime Fixture']);
   // Order matters. A clone made while the source repo sits on develop has HEAD
   // on develop too, and moving a checked-out branch's ref leaves every file
@@ -1152,7 +1152,7 @@ function fixture(diverged) {
   const source = path.join(parent, 'source');
   fs.mkdirSync(repo);
   git(repo, ['init', '-q', '-b', 'develop']);
-  git(repo, ['config', 'user.email', 'next-touch@example.test']);
+  git(repo, ['config', 'user.email', '<email>']);
   git(repo, ['config', 'user.name', 'next-touch-test']);
   commit(repo, 'base.txt', 'base\n', 'base');
   const base = git(repo, ['rev-parse', 'HEAD']);

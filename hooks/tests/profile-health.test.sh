@@ -6,7 +6,7 @@
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.claude-profiles/a" "$HOME/.claude-profiles/b"
 export XDG_STATE_HOME="$TEST_TMP/state" AUTOPILOT_NOW=2026-11-09T00:00:00.000Z
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID FLEET_FYI
-S="$REPO_ROOT/scripts"; STUB="$TEST_TMP/stub"; mkdir -p "$STUB"; SENT="email-sentinel-7f3a@example.invalid"
+S="$REPO_ROOT/scripts"; STUB="$TEST_TMP/stub"; mkdir -p "$STUB"; SENT="<email>"
 cat > "$STUB/claude" <<'JS'
 #!/usr/bin/env node
 const fs = require('fs'); const D = process.env.STUB_DIR; const dir = process.env.CLAUDE_CONFIG_DIR || '';

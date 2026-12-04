@@ -203,7 +203,7 @@ brain qualifier: 43 assertions passed
 ✔ /home/<user>/projects/autopilot-wt-p3/scripts/engine-qualify-consult.test.js (213182.967662ms)
 55 assertions passed
 ✔ /home/<user>/projects/autopilot-wt-p3/scripts/engine-qualify-discuss.test.js (165796.914278ms)
-engine-qualify: --endpoint 'examlan' is PLAINTEXT to a private-range address (http://10.7.7.7:8001); the row will disclose transport_security=plaintext_private
+engine-qualify: --endpoint 'examlan' is PLAINTEXT to a private-range address (http://<private-ip>:8001); the row will disclose transport_security=plaintext_private
 PASS [engine-qualify-impl] 72 assertions
 ✔ /home/<user>/projects/autopilot-wt-p3/scripts/engine-qualify-impl.test.js (74049.60293ms)
 owner qualifier: 23 assertions passed
@@ -832,7 +832,7 @@ PASS [dispatch-worktree-lifecycle] 134 assertions
 PASS [engine-qualify-brain] 2 assertions
 
 ──────── hooks/tests/engine-qualify-impl.test.sh ────────
-engine-qualify: --endpoint 'examlan' is PLAINTEXT to a private-range address (http://10.7.7.7:8001); the row will disclose transport_security=plaintext_private
+engine-qualify: --endpoint 'examlan' is PLAINTEXT to a private-range address (http://<private-ip>:8001); the row will disclose transport_security=plaintext_private
 PASS [engine-qualify-impl] 72 assertions
 
 ──────── hooks/tests/dispatch-review.test.sh ────────

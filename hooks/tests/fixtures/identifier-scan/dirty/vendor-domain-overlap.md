@@ -3,9 +3,9 @@
 This file exists to pin a known FALSE-POSITIVE class, not a violation.
 
 The vendor domain z.ai is listed in the Publishable column of
-references/knowledge-routing.md §2, and the synthetic fixture identity bot@test.local is
+references/knowledge-routing.md §2, and the synthetic fixture identity <email> is
 narrative, not a credential. Both nonetheless match the shape detectors: z.ai matches
-`fqdn` (the `ai` TLD), bot@test.local matches `email` and `fqdn`.
+`fqdn` (the `ai` TLD), <email> matches `email` and `fqdn`.
 
 If this fixture ever stops producing findings, the scanner's shape semantics changed and
 the "a finding is a prompt to classify, not a verdict" wording in knowledge-routing.md §5,

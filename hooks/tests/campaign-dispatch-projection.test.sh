@@ -13,7 +13,7 @@ SESSION_DIR="$TEST_TMP/session-empty"
 mkdir -p "$REPO/docs/plans" "$REPO/.claude" "$SCORES" "$CAPS" "$SESSION_DIR"
 
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email "projection@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Campaign Projection Test"
 printf '## Strict bridge\nFrozen authority.\n' > "$REPO/docs/plans/spec.md"
 printf 'required\n' > "$REPO/required.txt"
@@ -547,7 +547,7 @@ case "${PROJECTION_ACTION:-ok}" in
   *) printf 'ok\n' > src/out.txt ;;
 esac
 git add -A
-git -c user.email=projection@example.invalid -c user.name=Projection \
+git -c user.email=<email> -c user.name=Projection \
   commit -qm projection
 STUB
 chmod +x "$STUB"

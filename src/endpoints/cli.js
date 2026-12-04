@@ -43,7 +43,7 @@ function isPrivateIpLiteral(host) {
     return /^f[cd][0-9a-f]{2}$/.test(first) || /^fe[89ab][0-9a-f]$/.test(first);
   }
   // Canonical decimal octets only: a zero-padded octet is OCTAL to WHATWG URL parsing
-  // (172.016.0.1 dials 172.14.0.1, public), so it is rejected, not normalized.
+  // (<private-ip> dials 172.14.0.1, public), so it is rejected, not normalized.
   const m = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(h);
   if (!m) return false;
   const o = m.slice(1).map(Number);

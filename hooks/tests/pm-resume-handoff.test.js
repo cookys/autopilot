@@ -23,7 +23,7 @@ function fixture(handoffs) {
     t += 100;
     fs.utimesSync(f, t, t);
   }
-  const env = { ...process.env, AUTOPILOT_HANDOFF_READER: 'legacy', XDG_RUNTIME_DIR: dir, AUTOPILOT_MODEL_HANDOFF_DIR: hdir, FLEET_ADDRESS: 'cookys/aimax395/pm--claude' };
+  const env = { ...process.env, AUTOPILOT_HANDOFF_READER: 'legacy', XDG_RUNTIME_DIR: dir, AUTOPILOT_MODEL_HANDOFF_DIR: hdir, FLEET_ADDRESS: 'cookys/<host>/pm--claude' };
   return { dir, env, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 

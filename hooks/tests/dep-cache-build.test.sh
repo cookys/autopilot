@@ -4,7 +4,7 @@
 fixture="$TEST_TMP/repo"
 mkdir -p "$fixture/scripts" "$fixture/hooks/tests" "$fixture/lib"
 git -C "$fixture" init -q
-git -C "$fixture" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm fixture
+git -C "$fixture" -c user.name=Test -c user.email=<email> commit --allow-empty -qm fixture
 printf 'module.exports = 1;\n' > "$fixture/lib/a.js"
 printf 'module.exports = 2;\n' > "$fixture/lib/b.js"
 printf 'module.exports = 3;\n' > "$fixture/lib/c.js"

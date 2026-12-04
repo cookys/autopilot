@@ -38,7 +38,7 @@ function check(name, ok, detail) {
 }
 function git(cwd, args) { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
 
-git(repo, ['config', 'user.email', 'retire@example.test']);
+git(repo, ['config', 'user.email', '<email>']);
 git(repo, ['config', 'user.name', 'retire-test']);
 const BASE = git(repo, ['rev-parse', 'HEAD']);
 const common = fs.realpathSync(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
@@ -79,7 +79,7 @@ function integrate({ divergeDevelop = false } = {}) {
   try { git(repo, ['worktree', 'remove', '--force', source]); } catch { /* none yet */ }
   try { git(repo, ['branch', '-D', 'candidate']); } catch { /* none yet */ }
   git(repo, ['worktree', 'add', '-q', '-b', 'candidate', source, BASE]);
-  git(source, ['config', 'user.email', 'retire@example.test']);
+  git(source, ['config', 'user.email', '<email>']);
   git(source, ['config', 'user.name', 'retire-test']);
   fs.writeFileSync(path.join(source, 'candidate.txt'), `${Math.random()}\n`);
   git(source, ['add', 'candidate.txt']);

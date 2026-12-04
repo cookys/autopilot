@@ -810,11 +810,11 @@ test('a colon heading and its bullets are one sentence: a card in the bullet cou
   assert.equal(f.check('**新開一張卡要你決定：**\n- 合成待決的事項…')?.decision, 'block');
 });
 
-// c4140 regression: the seat is the session's fleet address, never team.json. A gated lane
+// <host> regression: the seat is the session's fleet address, never team.json. A gated lane
 // seat (no team.json, fleet address not in the allow list) is routed to the PM (denied) after
 // the ask_guard window and only warned (not blocked + one hits.jsonl line) inside it; the
 // operator's own session (no fleet address) keeps the operator-card path and writes no hits.
-test('c4140: gated lane seat denied after the window, warned inside it; operator seat keeps the card path', (t) => {
+test('<host>: gated lane seat denied after the window, warned inside it; operator seat keeps the card path', (t) => {
   const f = fixture(t);
   // Isolate the autopilot state dir: hits.jsonl lands under $HOME/.autopilot/ask-guard/.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-guard-home-'));
@@ -839,15 +839,15 @@ test('c4140: gated lane seat denied after the window, warned inside it; operator
   assert.doesNotMatch(own.reason, /request-decision\.js/);
   assert.equal(fs.existsSync(hitsFile), false, 'allowed seat writes no hits line');
 
-  // Gated seat (c4140 gpu-lead, no team.json) inside the warn window: not blocked, one hits line.
-  process.env.FLEET_ADDRESS = 'cookys/c4140/gpu-lead--claude';
+  // Gated seat (<host> gpu-lead, no team.json) inside the warn window: not blocked, one hits line.
+  process.env.FLEET_ADDRESS = 'cookys/<host>/gpu-lead--claude';
   fs.writeFileSync(f.configFile, JSON.stringify({
     ask_guard: { enforce_from: new Date(Date.now() - 30 * 60 * 1000).toISOString() },
   }));
   assert.equal(f.check(askText), null, 'inside the warn window the gated seat is not blocked');
   const warnLines = fs.readFileSync(hitsFile, 'utf8').trim().split('\n');
   assert.equal(warnLines.length, 1, 'exactly one hits.jsonl line for the warn');
-  assert.equal(JSON.parse(warnLines[0]).seat, 'cookys/c4140/gpu-lead--claude');
+  assert.equal(JSON.parse(warnLines[0]).seat, 'cookys/<host>/gpu-lead--claude');
   assert.equal(JSON.parse(warnLines[0]).mode, 'warn');
 
   // Same gated seat after the window: denied -> blocked and routed to the PM; no new hits line.

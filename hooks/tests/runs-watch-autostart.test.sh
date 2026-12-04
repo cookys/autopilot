@@ -32,7 +32,7 @@ cleanup_rwa() {
 }
 trap 'cleanup_rwa; cleanup_test_tmp' EXIT
 git -C "$REPO" init -q
-git -C "$REPO" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+git -C "$REPO" -c user.name=t -c user.email=<email> commit -q --allow-empty -m init
 KEY="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).project_key)' "$REPO_ROOT/src/status/project-key.js")"
 LOCK="$LIVE/runs/$KEY.lock"
 ENV_FILE="$LIVE/runs/$KEY.json"

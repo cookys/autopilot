@@ -566,7 +566,7 @@ test('an old-format rejected event stays rejected', () => {
 
 // ── git transport against a local bare repo and a stub gh ──
 function git(cwd, ...args) {
-  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...args], { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=<email>', ...args], { cwd, encoding: 'utf8' });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -611,7 +611,7 @@ fs.writeFileSync(f,body);console.log(JSON.stringify({status:'created',record_id:
     if (args[0] === 'push') pushes.push(args.slice());
     tick += 1;   // a different commit time per call: rebuilding the same branch gives a NEW sha, as in real life
     const stamp = `2026-01-01T00:00:${String(tick % 60).padStart(2, '0')}Z`;
-    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...args], { cwd: bot, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp } });
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=<email>', ...args], { cwd: bot, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp } });
     return { status: r.status === null ? 1 : r.status, stdout: r.stdout, stderr: r.stderr };
   };
   return { root, bare, bot, owner, ingest, gh, ghLog, ghState, prs, pushes, rawGit };

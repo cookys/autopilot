@@ -65,7 +65,7 @@ if (phase === 'run1') {
   fs.mkdirSync(path.join(sbx, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(sbx, 'src'), { recursive: true });
   spawnSync('git', ['-C', sbx, 'init', '-q']);
-  spawnSync('git', ['-C', sbx, 'config', 'user.email', 'xproc@example.invalid']);
+  spawnSync('git', ['-C', sbx, 'config', 'user.email', '<email>']);
   spawnSync('git', ['-C', sbx, 'config', 'user.name', 'Xproc']);
   const gov = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'owner-kernel-governance.json'), 'utf8'));
   gov.mission_convergence = {

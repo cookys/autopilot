@@ -5,7 +5,7 @@
 SBX="$TEST_TMP/repo"
 git init -q -b peo "$SBX"
 git -C "$SBX" config user.name "LSM P2 Fixture"
-git -C "$SBX" config user.email "lsm-p2@example.invalid"
+git -C "$SBX" config user.email "<email>"
 mkdir -p "$SBX/consumer"
 printf 'base\n' >"$SBX/shared.txt"
 printf 'clean\n' >"$SBX/consumer/script.sh"

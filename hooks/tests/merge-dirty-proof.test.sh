@@ -9,7 +9,7 @@ make_repo() {
   local sbx="$TEST_TMP/$name"
   git init -q -b target "$sbx"
   git -C "$sbx" config user.name "Dirty Proof Fixture"
-  git -C "$sbx" config user.email "dirty-proof@example.invalid"
+  git -C "$sbx" config user.email "<email>"
   mkdir -p "$sbx/consumer"
   printf 'base\n' >"$sbx/consumer/keep.txt"
   printf 'base\n' >"$sbx/other.txt"
@@ -118,7 +118,7 @@ if (mode.startsWith('block-')) {
     const { execFileSync } = require('child_process');
     const gsub = (...args) => execFileSync('git', ['-C', sub, ...args], { encoding: 'utf8' });
     gsub('init', '-q');
-    gsub('config', 'user.email', 'sub@example.invalid');
+    gsub('config', 'user.email', '<email>');
     gsub('config', 'user.name', 'Sub');
     fs.writeFileSync(path.join(sub, 'a.txt'), 'a\n');
     gsub('add', 'a.txt');

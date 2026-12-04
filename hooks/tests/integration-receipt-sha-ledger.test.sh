@@ -15,7 +15,7 @@ MERGE_REPO="$TEST_TMP/merge-repo"
 MERGE_SOURCE_WT="$TEST_TMP/merge-source"
 git init -q -b target "$MERGE_REPO"
 git -C "$MERGE_REPO" config user.name "Receipt Fixture"
-git -C "$MERGE_REPO" config user.email "receipt@example.invalid"
+git -C "$MERGE_REPO" config user.email "<email>"
 printf 'base\n' >"$MERGE_REPO/base.txt"
 git -C "$MERGE_REPO" add base.txt
 git -C "$MERGE_REPO" commit -qm base
@@ -90,7 +90,7 @@ assert_eq "$?" "0" "real merge receipt validates against schema"
 APPLY_REPO="$TEST_TMP/apply-repo"
 git init -q -b target "$APPLY_REPO"
 git -C "$APPLY_REPO" config user.name "Receipt Fixture"
-git -C "$APPLY_REPO" config user.email "receipt@example.invalid"
+git -C "$APPLY_REPO" config user.email "<email>"
 printf 'base\n' >"$APPLY_REPO/base.txt"
 git -C "$APPLY_REPO" add base.txt
 git -C "$APPLY_REPO" commit -qm base

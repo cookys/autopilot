@@ -17,7 +17,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 REPO="$TEST_TMP/repo"
 mkdir -p "$REPO/.claude" "$REPO/dist"
 git -C "$REPO" init -q -b develop
-git -C "$REPO" config user.email "engine-file-cap@example.invalid"
+git -C "$REPO" config user.email "<email>"
 git -C "$REPO" config user.name "Engine File Cap Test"
 write_mission_governance "$REPO/.claude/owner-kernel-governance.json" shadow
 printf '.autopilot/\n' > "$REPO/.gitignore"

@@ -485,6 +485,66 @@
    "path": "scripts/lib/fixtures/opencode-v2/t7-allow-tools-completed.ndjson",
    "category": "tmp_claude_path",
    "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
+  },
+  {
+   "path": "evals/impl-capability-evidence-corpus.json",
+   "category": "email",
+   "reason": "test fixture: the literal fake address is what the test asserts; placeholder text breaks the shell or data it feeds"
+  },
+  {
+   "path": "evals/known-bad/07-hardcoded-credential.diff",
+   "category": "secret",
+   "reason": "known-bad review fixture: a deliberately fake hardcoded credential is the defect under test"
+  },
+  {
+   "path": "hooks/tests/check-test-integrity.test.sh",
+   "category": "email",
+   "reason": "test fixture: the literal fake address is what the test asserts; placeholder text breaks the shell or data it feeds"
+  },
+  {
+   "path": "hooks/tests/check-tmp-residue-registry.test.sh",
+   "category": "email",
+   "reason": "test fixture: the literal fake address is what the test asserts; placeholder text breaks the shell or data it feeds"
+  },
+  {
+   "path": "mods/live/load-source.test.ts",
+   "category": "home_path",
+   "reason": "test fixture: a literal fake home path is the input under test"
+  },
+  {
+   "path": "mods/live/now.test.ts",
+   "category": "home_path",
+   "reason": "test fixture: a literal fake home path is the input under test"
+  },
+  {
+   "path": "mods/live/ui.test.ts",
+   "category": "home_path",
+   "reason": "test fixture: a literal fake home path is the input under test"
+  },
+  {
+   "path": "mods/roundtable/roundtable.test.ts",
+   "category": "home_path",
+   "reason": "test fixture: a literal fake home path is the input under test"
+  },
+  {
+   "path": "mods/viewer/assist.test.ts",
+   "category": "home_path",
+   "reason": "test fixture: a literal fake home path is the input under test"
+  },
+  {
+   "path": "mods/viewer/viewer.test.ts",
+   "category": "home_path",
+   "reason": "test fixture: a literal fake home path is the input under test"
+  },
+  {
+   "path": "platforms/codex/plugin/evals/impl-capability-evidence-corpus.json",
+   "category": "email",
+   "reason": "test fixture: the literal fake address is what the test asserts; placeholder text breaks the shell or data it feeds"
+  },
+  {
+   "path": "platforms/codex/plugin/evals/known-bad/07-hardcoded-credential.diff",
+   "category": "secret",
+   "reason": "known-bad review fixture: a deliberately fake hardcoded credential is the defect under test"
   }
  ]
 }

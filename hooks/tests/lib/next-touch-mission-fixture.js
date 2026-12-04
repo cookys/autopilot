@@ -94,7 +94,7 @@ function buildNextTouchMissionFixture({ root, scratch } = {}) {
 
   const fixtureRepo = path.join(scratch, 'next-touch-mission-fixture');
   execFileSync('git', ['clone', '-q', root, fixtureRepo]);
-  execFileSync('git', ['-C', fixtureRepo, 'config', 'user.email', 'fixture@example.invalid']);
+  execFileSync('git', ['-C', fixtureRepo, 'config', 'user.email', '<email>']);
   execFileSync('git', ['-C', fixtureRepo, 'config', 'user.name', 'Next Touch Fixture']);
   // The graph node's spec must resolve at the grant base. Commit a file the
   // fixture owns, so a later edit to real repo content cannot break it.

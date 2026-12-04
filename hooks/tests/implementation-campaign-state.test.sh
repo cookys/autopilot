@@ -557,7 +557,7 @@ done
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX/.claude"
 git -C "$SBX" init -q
-git -C "$SBX" config user.email "campaign-state@example.invalid"
+git -C "$SBX" config user.email "<email>"
 git -C "$SBX" config user.name "Campaign State Test"
 write_mission_governance "$SBX/.claude/owner-kernel-governance.json" shadow
 printf 'fixture\n' > "$SBX/README.md"

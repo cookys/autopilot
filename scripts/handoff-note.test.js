@@ -149,7 +149,7 @@ test('when open work changed, a verbatim copy of the previous model section is r
 
 test('scrub hit in a note is rejected before anything is written', () => {
   const sb = sandbox();
-  const r = sb.note(good({ traps: ['內網在 10.20.30.40 上'] }));
+  const r = sb.note(good({ traps: ['內網在 <private-ip> 上'] }));
   assert.strictEqual(r.status, 2);
   assert.match(r.stderr, /model_note:\d+:\d+ ipv4/);
   assert.strictEqual(sb.files().length, 0);

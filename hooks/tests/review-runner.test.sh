@@ -618,7 +618,7 @@ assert_contains "$VECTOR_OUT" "salvage_empty_nonstring=true" "empty/non-string r
 # RED at base 10c50297: dispatchReview does not pass denyList.
 PKT_REPO="$TEST_TMP/pkt-repo"
 git init --object-format=sha1 -q "$PKT_REPO"
-git -C "$PKT_REPO" config user.email t@t.example
+git -C "$PKT_REPO" config user.email <email>
 git -C "$PKT_REPO" config user.name t
 printf 'keep\n' > "$PKT_REPO/keep.txt"
 mkdir -p "$PKT_REPO/secret"

@@ -14,7 +14,7 @@ const [root, tmp] = process.argv.slice(2);
 const SRC = path.join(root, 'src', 'engine', 'review-increment.js');
 const real = require(SRC);
 
-const gitIn = (repo, ...a) => execFileSync('git', ['-C', repo, '-c', 'user.email=t@example.invalid', '-c', 'user.name=T', ...a], { encoding: 'utf8' }).trim();
+const gitIn = (repo, ...a) => execFileSync('git', ['-C', repo, '-c', 'user.email=<email>', '-c', 'user.name=T', ...a], { encoding: 'utf8' }).trim();
 function commit(repo, writes, msg) {
   for (const [p, c] of Object.entries(writes)) {
     const f = path.join(repo, p);

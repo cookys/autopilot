@@ -36,8 +36,8 @@ process.on('exit', () => { for (const d of tmpDirs) { try { fs.rmSync(d, { recur
 function gitEnv() {
   const env = {};
   for (const k of Object.keys(process.env)) if (!k.startsWith('GIT_')) env[k] = process.env[k];
-  return { ...env, GIT_AUTHOR_NAME: 'd0gate', GIT_AUTHOR_EMAIL: 'd0gate@example.invalid', GIT_COMMITTER_NAME: 'd0gate',
-    GIT_COMMITTER_EMAIL: 'd0gate@example.invalid', GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE, GIT_CONFIG_NOSYSTEM: '1' };
+  return { ...env, GIT_AUTHOR_NAME: 'd0gate', GIT_AUTHOR_EMAIL: '<email>', GIT_COMMITTER_NAME: 'd0gate',
+    GIT_COMMITTER_EMAIL: '<email>', GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE, GIT_CONFIG_NOSYSTEM: '1' };
 }
 function git(cwd, args) {
   const r = cp.spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, env: gitEnv(), encoding: 'utf8' });

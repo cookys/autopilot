@@ -8,7 +8,7 @@ test('counterexample 1: 已報 PM 開憑證卡 without id is denied', () => {
   const out = decide({
     tool_name: 'Write',
     tool_input: {
-      file_path: '/run/user/1000/autopilot/handoff/gpu-lead.md',
+      file_path: '/run/user/<uid>/autopilot/handoff/gpu-lead.md',
       content: '已報 PM 開憑證卡，等操作員處理',
     },
   });
@@ -66,7 +66,7 @@ test('negative control: AUTOPILOT_PROMISE_ID_GUARD=0 allows counterexamples', ()
     {
       tool_name: 'Write',
       tool_input: {
-        file_path: '/run/user/1000/autopilot/handoff/gpu-lead.md',
+        file_path: '/run/user/<uid>/autopilot/handoff/gpu-lead.md',
         content: '已報 PM 開憑證卡，等操作員處理',
       },
     },

@@ -2,7 +2,7 @@
   "session_id": "93196c52-25cb-47ca-821c-cec391832eed",
   "transcript_path": "/home/<user>/.claude/projects/-home-<user>-projects-autopilot/93196c52-25cb-47ca-821c-cec391832eed.jsonl",
   "cwd": "/home/<user>/projects/autopilot",
-  "scratchpad_dir": "/tmp/claude-1000/-home-<user>-projects-autopilot/93196c52-25cb-47ca-821c-cec391832eed/scratchpad",
+  "scratchpad_dir": "/tmp/claude-<uid>/-home-<user>-projects-autopilot/93196c52-25cb-47ca-821c-cec391832eed/scratchpad",
   "prompt_id": "ab0448cf-a3ff-41ca-9daa-ca13191d4888",
   "effort": {
     "level": "medium"

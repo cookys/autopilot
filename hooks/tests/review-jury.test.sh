@@ -555,7 +555,7 @@ check case_redact_url_query_short redacturlshort "s/(secretParam(n) ? p + n/(fal
 check case_redact_url_query_short redacturlshortall "s/=> redactUrl(urls\[Number(i)\])/=> urls[Number(i)]/"
 cat > "$TEST_TMP/urlclass-dispatch.sh" <<'FAKE'
 #!/bin/sh
-echo "A https://user1:pw9short@h.example.invalid/v1 done" >&2
+echo "A https://user1:<email>/v1 done" >&2
 echo "B https://h.example.invalid/cb#access_token=frag2short done" >&2
 echo "C https://h.example.invalid/v1?ap%69_key=enc3short&x=1 done" >&2
 echo "D https://h.example.invalid/v1?password=pass4short&x=1 done" >&2
@@ -627,8 +627,8 @@ cat > "$TEST_TMP/urledge-dispatch.sh" <<'FAKE'
 echo "I https://h.example.invalid/#/cb?token=tok12short done" >&2
 echo "J https://h.example.invalid/a;r=1?key=key13short done" >&2
 echo "K https://h.example.invalid/a;b?key=key14short done" >&2
-echo "L https://u:p@ss15@h.example.invalid/v1 done" >&2
-echo "M cwd PWD=/home/work/keep16 now" >&2
+echo "L https://u:p@<email>/v1 done" >&2
+echo "M cwd PWD=$HOME/keep16 now" >&2
 echo "N login pwd=pwd17short now" >&2
 printf '{"status":"no_verdict","verdict":null,"findings":"","error":"transport exited non-zero"}\n'
 exit 1
@@ -653,7 +653,7 @@ case_redact_userinfo_at() { # a password holding @ goes to the last @
 check case_redact_userinfo_at redactuserinfoat 's/\[^\/?#\]\*@\//[^\/?#@]*@\//'
 case_redact_pwd_path() { # PWD=/path (a cwd) is kept, pwd=short is masked
   local lg; lg="$(urledge_log "$1" "$2")"
-  grep -q 'PWD=/home/work/keep16' "$lg" && ! grep -q 'pwd17short' "$lg" && grep -q 'pwd=\[redacted\]' "$lg" && echo ok
+  grep -q 'PWD=$HOME/keep16' "$lg" && ! grep -q 'pwd17short' "$lg" && grep -q 'pwd=\[redacted\]' "$lg" && echo ok
 }
 check case_redact_pwd_path redactpwdpath "s/val.startsWith('\/')/false/"
 check case_redact_pwd_path redactpwdshort "s/pre + '\[redacted\]'/m/"

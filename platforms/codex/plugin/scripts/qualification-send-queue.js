@@ -613,7 +613,7 @@ function gitTransport(opts) {
         if (r.status !== 0 || !j) return { status: 'error', message: `ingest exit ${r.status}: ${trim(r.stderr || r.stdout)}` };
         if (j.status === 'noop') return { status: 'noop' };   // already on the default branch
         must(git(['add', '-A', '--', 'benchmarks/qualification']), 'git add');
-        must(git(['-c', 'user.name=autopilot-outbox', '-c', 'user.email=autopilot-outbox@users.noreply.invalid', 'commit', '-m',
+        must(git(['-c', 'user.name=autopilot-outbox', '-c', 'user.email=<email>', 'commit', '-m',
           `${title}\n\nQualification-Id: ${item.id}`]), 'git commit');
         must(git(['push', remote, `HEAD:refs/heads/${bot}`]), 'git push');
         ensurePr();

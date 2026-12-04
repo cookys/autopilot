@@ -3,7 +3,7 @@
  * ask-guard — the PM question-gate seat decision, shared by hooks/ask-decision.js (PreToolUse
  * AskUserQuestion) and hooks/lib/owner-question-rules.js (Stop plain-text questions). The
  * decision is "may this seat ask the human operator directly?" and it NEVER reads team.json
- * (the c4140 incident: no team.json on the host made a lane seat resolve as solo and pass).
+ * (the <host> incident: no team.json on the host made a lane seat resolve as solo and pass).
  *
  *   1. Seat identity is the session's fleet address: env FLEET_ADDRESS (else
  *      AUTOPILOT_FLEET_ADDRESS — the env the fleet rails export for the session; the same

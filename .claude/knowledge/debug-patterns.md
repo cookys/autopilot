@@ -16,7 +16,7 @@
 **Related**: readiness 探針鐵律——必須**同傳輸、同 payload 級別**；連續 exit-124 零輸出時先切傳輸層再燒 attempt。
 
 ## Git worktree 共享 .git/config：worker 裸 `git config` 寫穿主 clone 身分
-**Date**: 2026-07-16 | **Context**: C4a r3 dispatch worker 在 worktree 根照抄 oracle fixture 跑了 `git config user.name "Test Bot"`；此後主 clone 28 個 commits（含 push 到 origin/develop 的 merge）作者全變 `Test Bot <bot@test.local>`，直到另一條 session 發現
+**Date**: 2026-07-16 | **Context**: C4a r3 dispatch worker 在 worktree 根照抄 oracle fixture 跑了 `git config user.name "Test Bot"`；此後主 clone 28 個 commits（含 push 到 origin/develop 的 merge）作者全變 `Test Bot <<email>>`，直到另一條 session 發現
 **Problem**: `git worktree` 的 local config 預設**共用主 repo 的 `.git/config`**（除非啟用 `extensions.worktreeConfig`）。在 worktree 裡執行裸 `git config user.name X` 等同直接改主 clone 身分——隔離 worktree 擋得住檔案寫入，擋不住 config 寫穿。事故鏈：oracle fixture 用裸 `git config`（教壞 worker）→ worker 在 worktree 根實驗 → 寫穿 → 主 clone 之後所有 commit 換人。
 **Solution**: 立即：`git config user.name/user.email` 修回真實身分（歷史不重寫）。系統性（BACKLOG）：(a) dispatch-hetero/author 在 run 前快照主 repo 的 `user.name`/`user.email`，teardown 比對，變動 → 修回 + 大聲警告（containment 類防線）；(b) oracle fixture 一律 `git -C "$MINI_REPO" config` 或 subshell `-c user.name=... -c user.email=...` inline，絕不裸寫；(c) worker prompt 紀律已含「不得在 worktree 根建 fixture repo / 跑 git init/config」。
 **Related**: wrapper commit 已用 `-c` inline identity（不受污染影響）；worker 自行 commit 的路徑才中招。commit 前 identity 校驗可考慮進 pre-commit（`autopilot-distill-skills:git-identity` 的機械化版）。
@@ -41,7 +41,7 @@
 
 ## agy 1.2.15：agent 名稱不進 log，agents 目錄會被遷移成絕對 symlink
 **Date**: 2026-10-03 | **Context**: kimi/agy final-panel cleanroom（v2.36.108）
-**Problem**: (1) agy 選用自訂 agent 時，log／transcript／stdout 都不寫 agent 名稱，只有 `Starting new conversation (agent=true)` 和 `agentScript=true`；找不到 agent 時寫 `Agent "<x>" not found, falling back to default` 並 `agent=false`，exit 照樣 0。(2) 1.2.15 會把 `<HOME>/.gemini/antigravity-cli/agents` 搬到 `<HOME>/.gemini/config/agents`，原位置換成**絕對路徑** symlink；在 bwrap seat 裡 HOME=/home/review，主機上 audit 讀這個 symlink 就讀不到。(3) agy 會自動更新（同兩天內 1.2.14→1.2.15）。
+**Problem**: (1) agy 選用自訂 agent 時，log／transcript／stdout 都不寫 agent 名稱，只有 `Starting new conversation (agent=true)` 和 `agentScript=true`；找不到 agent 時寫 `Agent "<x>" not found, falling back to default` 並 `agent=false`，exit 照樣 0。(2) 1.2.15 會把 `<HOME>/.gemini/antigravity-cli/agents` 搬到 `<HOME>/.gemini/config/agents`，原位置換成**絕對路徑** symlink；在 bwrap seat 裡 HOME=$HOME，主機上 audit 讀這個 symlink 就讀不到。(3) agy 會自動更新（同兩天內 1.2.14→1.2.15）。
 **Solution**: cleanroom 標記用 `agent=true`＋`agentScript=true`＋無 not-found＋agents 目錄只有那一個；launcher 兩個位置都放 agent，audit 看兩者聯集，symlink 只接受指向 `config/agents`。版本差異只警告。
 
 ## `setsid(1)` 無法解除啟動時就被忽略的 SIGINT

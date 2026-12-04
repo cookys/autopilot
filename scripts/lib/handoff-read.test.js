@@ -224,7 +224,7 @@ test('switch and seat helpers', () => {
   assert.strictEqual(readerMode({}), 'store');
   assert.strictEqual(readerMode({ AUTOPILOT_HANDOFF_READER: 'store' }), 'store');
   assert.strictEqual(readerMode({ AUTOPILOT_HANDOFF_READER: 'legacy' }), 'legacy');
-  assert.strictEqual(seatOfAddress('cookys/aimax395/pm--claude'), 'pm--claude');
+  assert.strictEqual(seatOfAddress('cookys/<host>/pm--claude'), 'pm--claude');
   assert.strictEqual(seatOfAddress('a/b/c--claude@sess-1'), 'c--claude');
   assert.strictEqual(seatOfAddress(''), null);
   assert.strictEqual(seatOfAddress(null), null);

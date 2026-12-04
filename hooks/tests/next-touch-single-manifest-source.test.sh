@@ -47,7 +47,7 @@ const repo = path.join(parent, 'repo');
 const source = path.join(parent, 'source');
 fs.mkdirSync(repo);
 git(repo, ['init', '-q', '-b', 'develop']);
-git(repo, ['config', 'user.email', 'next-touch@example.test']);
+git(repo, ['config', 'user.email', '<email>']);
 git(repo, ['config', 'user.name', 'next-touch-test']);
 commit(repo, 'base.txt', 'base\n', 'base');
 const base = git(repo, ['rev-parse', 'HEAD']);

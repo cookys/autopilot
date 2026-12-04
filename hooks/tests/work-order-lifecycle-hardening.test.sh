@@ -49,7 +49,7 @@ const dir = path.join(tmp, 'repo');
 fs.mkdirSync(dir, { recursive: true });
 const git = (...a) => cp.execFileSync('git', a, { cwd: dir });
 git('init', '-q');
-git('config', 'user.email', 't@example.invalid');
+git('config', 'user.email', '<email>');
 git('config', 'user.name', 't');
 fs.mkdirSync(path.join(dir, 'real'));
 fs.writeFileSync(path.join(dir, 'real', 'target.txt'), 'TARGET BYTES\n');

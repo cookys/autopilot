@@ -283,7 +283,7 @@ const boundedGraph = {
   nodes: [0, 1, 2, 3].map(graphNode),
 };
 fs.writeFileSync(graphPath, `${JSON.stringify(boundedGraph, null, 2)}\n`);
-execFileSync('git', ['-C', repo, 'config', 'user.email', 'mission-routing@example.invalid']);
+execFileSync('git', ['-C', repo, 'config', 'user.email', '<email>']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'Mission Routing Oracle']);
 execFileSync('git', ['-C', repo, 'add', '.']);
 execFileSync('git', ['-C', repo, 'commit', '-qm', 'synthetic mission sources']);

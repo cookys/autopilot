@@ -43,7 +43,7 @@ function fx() {
   created.push(base, live);
   const repo = path.join(base, 'repo'); fs.mkdirSync(repo);
   spawnSync('git', ['-C', repo, 'init', '-q']);
-  spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'i']);
+  spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=<email>', 'commit', '-q', '--allow-empty', '-m', 'i']);
   for (const d of ['home', 'markers', 'runs', 'xdg']) fs.mkdirSync(path.join(base, d));
   fs.chmodSync(path.join(base, 'xdg'), 0o700);
   const env = {

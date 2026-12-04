@@ -11,7 +11,7 @@ test('P5 intake evidence', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-check-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' } }).trim();
-  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', '<email>');
   const write = (name, value) => fs.writeFileSync(path.join(dir, name), value);
   write('threshold.json', '{"limit":1}'); write('work', 'base\n'); git('add', '.'); git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD');

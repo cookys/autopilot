@@ -366,7 +366,7 @@ P0a — probe task on disk after session A exited, fresh session B sees nothing,
 
 ```
 $ grep -rl "p0a-probe-tte-20260612" ~/.claude/tasks/
-/home/cookys/.claude/tasks/6995afc6-2f09-4598-88df-61c54782c97d/1.json
+$HOME/.claude/tasks/6995afc6-2f09-4598-88df-61c54782c97d/1.json
 $ claude -p --model haiku 'Use the TaskList tool and output its raw result verbatim...'
 NO_TASKS_VISIBLE
 $ claude -p --model haiku --resume 6995afc6-2f09-4598-88df-61c54782c97d '...TaskList...'

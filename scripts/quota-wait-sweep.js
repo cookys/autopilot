@@ -23,7 +23,7 @@ const QUOTA_WAIT_RE = /等\s*([A-Za-z0-9_.-]*)\s*額度|quota[\s_-]*wait|wait(?:
 const SWEEP_MATCH_RE = QUOTA_WAIT_RE;
 
 function readOpenFleetTaskFiles(dir) {
-  const targetDir = dir || process.env.AUTOPILOT_OPEN_FLEET_TASKS_DIR || '/run/user/1001/autopilot/open-fleet-tasks';
+  const targetDir = dir || process.env.AUTOPILOT_OPEN_FLEET_TASKS_DIR || '/run/user/<uid>/autopilot/open-fleet-tasks';
   const tasks = [];
   try {
     if (!fs.existsSync(targetDir)) return tasks;

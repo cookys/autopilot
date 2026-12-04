@@ -124,7 +124,7 @@ Each row: RED = the new case fails at the row's base; NC = negative control that
   `is_test_identity_email`, never restate G2. Second inventory: every git-invoking `*.test.sh` sources `lib.sh`
   (fix the five). Hunt the `/tmp/.git` creator (a `.git` mkdir whose base can be `os.tmpdir()`/`$TMPDIR`); fix
   or record "not reproduced". RED: rule cases + both inventories fail at base. NC: the two owner emails, and
-  `foo@example.community`, are NOT test identities.
+  `<email>`, are NOT test identities.
 - **P2 (S)** `lib/test-snapshot.sh` guard + baseline functions (G6, G7), wired into run.sh with the snapshot
   still off. RED: a child sets `core.foo` in a fixture real repo → fail + restored + key named, value absent from
   output; baseline `user.email t@t` → refuse. NC: a child setting `branch.x.remote` passes; a clean baseline runs.

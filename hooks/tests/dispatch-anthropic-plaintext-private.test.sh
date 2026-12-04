@@ -65,29 +65,29 @@ assert_accepted_before_connect() {
 }
 
 # Accepted: named endpoint, transport exactly plaintext-private, URL matches (slash-insensitive).
-js "http://10.0.0.1:9" \
-  AUTOPILOT_ENDPOINT_LAN_URL="http://10.0.0.1:9/" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_ENDPOINT_LAN_URL="http://<private-ip>:9/" \
   AUTOPILOT_ENDPOINT_LAN_TRANSPORT="plaintext-private" \
   -- --endpoint lan
 assert_accepted_before_connect "opt-in private literal"
 
 # Fleet env names the endpoint when --endpoint is absent (dispatch-review.sh sets it).
-js "http://10.0.0.1:9" \
+js "http://<private-ip>:9" \
   AUTOPILOT_FLEET_TASK_ENDPOINT="lan" \
-  AUTOPILOT_ENDPOINT_LAN_URL="http://10.0.0.1:9" \
+  AUTOPILOT_ENDPOINT_LAN_URL="http://<private-ip>:9" \
   AUTOPILOT_ENDPOINT_LAN_TRANSPORT="plaintext-private"
 assert_accepted_before_connect "fleet endpoint env"
 
 # URL not in env: only the resolver class passed by dispatch-review.sh, bound to its URL.
-js "http://10.0.0.1:9" \
-  AUTOPILOT_REVIEW_RESOLVED_BASE_URL="http://10.0.0.1:9/" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_REVIEW_RESOLVED_BASE_URL="http://<private-ip>:9/" \
   AUTOPILOT_REVIEW_RESOLVED_TRANSPORT="plaintext_private" \
   -- --endpoint lan
 assert_accepted_before_connect "resolved class when URL env is absent"
 
 # Rejected.
-js "http://10.0.0.1:9" \
-  AUTOPILOT_ENDPOINT_LAN_URL="http://10.0.0.1:9" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_ENDPOINT_LAN_URL="http://<private-ip>:9" \
   -- --endpoint lan
 assert_rejected "no opt-in"
 
@@ -109,40 +109,40 @@ js "http://gateway.internal:9" \
   -- --endpoint lan
 assert_rejected "hostname"
 
-js "http://10.0.0.1:9" \
-  AUTOPILOT_ENDPOINT_LAN_URL="http://10.0.0.1:9" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_ENDPOINT_LAN_URL="http://<private-ip>:9" \
   AUTOPILOT_ENDPOINT_LAN_TRANSPORT="cleartext" \
   -- --endpoint lan
 assert_rejected "unknown transport value"
 
-js "http://10.0.0.1:9" \
-  AUTOPILOT_ENDPOINT_LAN_URL="http://10.1.2.3:9" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_ENDPOINT_LAN_URL="http://<private-ip>:9" \
   AUTOPILOT_ENDPOINT_LAN_TRANSPORT="plaintext-private" \
   -- --endpoint lan
 assert_rejected "opt-in URL does not match the base URL"
 
-js "http://10.0.0.1:9" \
-  AUTOPILOT_ENDPOINT_LAN_URL="http://10.0.0.1:9" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_ENDPOINT_LAN_URL="http://<private-ip>:9" \
   AUTOPILOT_ENDPOINT_LAN_TRANSPORT="plaintext-private"
 assert_rejected "opt-in without an endpoint name"
 
 # A visible URL env wins: a spoofed resolved class cannot widen it.
-js "http://10.0.0.1:9" \
-  AUTOPILOT_ENDPOINT_LAN_URL="http://10.0.0.1:9" \
-  AUTOPILOT_REVIEW_RESOLVED_BASE_URL="http://10.0.0.1:9" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_ENDPOINT_LAN_URL="http://<private-ip>:9" \
+  AUTOPILOT_REVIEW_RESOLVED_BASE_URL="http://<private-ip>:9" \
   AUTOPILOT_REVIEW_RESOLVED_TRANSPORT="plaintext_private" \
   -- --endpoint lan
 assert_rejected "resolved class does not replace a missing transport var"
 
-js "http://10.0.0.1:9" \
-  AUTOPILOT_REVIEW_RESOLVED_BASE_URL="http://10.1.2.3:9" \
+js "http://<private-ip>:9" \
+  AUTOPILOT_REVIEW_RESOLVED_BASE_URL="http://<private-ip>:9" \
   AUTOPILOT_REVIEW_RESOLVED_TRANSPORT="plaintext_private" \
   -- --endpoint lan
 assert_rejected "resolved class bound to a different URL"
 
 # dispatch-review.sh forwards the resolver class when the URL is only in the endpoints file.
 EF="$TEST_TMP/endpoints.env"
-printf 'AUTOPILOT_ENDPOINT_LAN_URL=http://10.0.0.1:9\nAUTOPILOT_ENDPOINT_LAN_TOKEN=fake-token-not-a-secret\n' > "$EF"
+printf 'AUTOPILOT_ENDPOINT_LAN_URL=http://<private-ip>:9\nAUTOPILOT_ENDPOINT_LAN_TOKEN=fake-token-not-a-secret\n' > "$EF"
 chmod 600 "$EF"
 cat > "$SENTINEL/node" <<EOF
 #!/bin/bash
@@ -166,7 +166,7 @@ timeout 30 env -u AUTOPILOT_ENDPOINT_LAN_URL \
   PATH="$PATH" \
   bash "$DR" --runner anthropic-compatible --model GLM-5 --endpoint lan \
   --diff-file "$DIFF" --timeout 5s >"$TEST_TMP/review.out" 2>"$TEST_TMP/review.err" || true
-assert_eq "http://10.0.0.1:9" "$(cat "$TEST_TMP/resolved-url")" "dispatcher passes the resolved base URL"
+assert_eq "http://<private-ip>:9" "$(cat "$TEST_TMP/resolved-url")" "dispatcher passes the resolved base URL"
 assert_eq "plaintext_private" "$(cat "$TEST_TMP/resolved-transport")" "dispatcher passes plaintext_private"
 assert_file_absent "$TEST_NET_SENTINEL" "dispatcher path makes no network client call"
 

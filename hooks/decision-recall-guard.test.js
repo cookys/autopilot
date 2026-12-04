@@ -8,8 +8,8 @@ const { spawnSync } = require('child_process');
 const HOOK = path.join(__dirname, 'decision-recall-guard.js');
 
 const CARDS = { cards: [
-  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0001', free_text: '換成 cookys/aimax395/pm--claude' } },
-  { state: 'answered', card: { card_id: 'd-1ced5a06', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0002', free_text: '換成 cookys/aimax395/pm--claude' } },
+  { state: 'answered', card: { card_id: 'd-3f8dd50f', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0001', free_text: '換成 cookys/<host>/pm--claude' } },
+  { state: 'answered', card: { card_id: 'd-1ced5a06', question: '搬遷後權限表要把 PM 地址換成哪個？', options: null }, answer: { answer_id: 'a-0002', free_text: '換成 cookys/<host>/pm--claude' } },
 ] };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drg-'));
 const stub = path.join(dir, 'fleet');
@@ -30,7 +30,7 @@ const OTHER = '[操作員決定]\nquestion: 是否要為 kimi 週額度續約\n'
 test('mcp send with header and similar answered question -> exit 2 naming card and answer_id', () => {
   const r = run(mcp(SAME));
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /已有答覆 d-[0-9a-f]{8} a-000\d：換成 cookys\/aimax395\/pm--claude/);
+  assert.match(r.stderr, /已有答覆 d-[0-9a-f]{8} a-000\d：換成 cookys\/<host>\/pm--claude/);
   assert.match(r.stderr, /\[not-answered-before: <為何不同>\]/);
   assert.equal(r.stdout, '');
 });

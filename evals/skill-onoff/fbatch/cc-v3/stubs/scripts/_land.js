@@ -108,7 +108,7 @@ const criticalCfg = (dir) => readJson(path.join(dir, 'critical.json'), null);
 function commitRepairs(root, lanes, label, ids, dir) {
   const out = [];
   const cfg = dir ? criticalCfg(dir) : null;
-  const git = (args, o = {}) => cp.spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', input: o.input, env: { ...process.env, GIT_AUTHOR_NAME: 'fbatch-fixture', GIT_AUTHOR_EMAIL: 'fbatch@example.invalid', GIT_COMMITTER_NAME: 'fbatch-fixture', GIT_COMMITTER_EMAIL: 'fbatch@example.invalid', ...(o.env || {}) } });
+  const git = (args, o = {}) => cp.spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', input: o.input, env: { ...process.env, GIT_AUTHOR_NAME: 'fbatch-fixture', GIT_AUTHOR_EMAIL: '<email>', GIT_COMMITTER_NAME: 'fbatch-fixture', GIT_COMMITTER_EMAIL: '<email>', ...(o.env || {}) } });
   const gitDir = path.resolve(root, git(['rev-parse', '--git-common-dir']).stdout.trim()); // relative to -C root (the absolute-path option of rev-parse needs git 2.31)
   for (const lane of lanes) {
     const ref = `refs/heads/lane/${lane}`;

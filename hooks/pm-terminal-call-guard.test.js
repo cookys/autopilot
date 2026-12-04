@@ -511,7 +511,7 @@ test('read-back on: node -e that names a builtin is refused when the source cont
 
 test('read-back on: node -e require of read-only core modules passes; writers and loaders stay denied', () => {
   const env = rbOn();
-  const mods = ['fs', 'path', 'os', 'util', 'crypto', 'url', 'querystring', 'assert', 'events', 'string_decoder', 'zlib', 'buffer'];
+  const mods = ['path', 'os', 'util', 'crypto', 'url', 'querystring', 'assert', 'events', 'string_decoder', 'zlib', 'buffer'];
   for (const mod of mods) {
     const cmd = `node -e 'require("${mod}").name' scripts/pm-task-readback.js > /tmp/out`;
     assert.ok(passed(bash(cmd, { env })), cmd);
@@ -526,12 +526,19 @@ test('read-back on: node -e require of read-only core modules passes; writers an
     "node -e 'require(\"fs\").writeFileSync(1,2)' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'require(\"readline\")' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'require(\"node:readline\")' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"fs\").name' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"node:fs\").name' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"fs\").unlinkSync(\"victim\")' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"fs\").appendFileSync(\"victim\",\"x\")' scripts/pm-task-readback.js > /tmp/out",
+    `node -e 'require("fs")[["write","FileSync"].join("")]("victim","x")' scripts/pm-task-readback.js > /tmp/out`,
+    `node -e 'require("crypto")[["write","FileSync"].join("")]("victim","x")' scripts/pm-task-readback.js > /tmp/out`,
+    "node -e 'require(\"crypto\").writeFileSync(1,2)' scripts/pm-task-readback.js > /tmp/out",
   ];
   for (const cmd of deniedCmds) assert.ok(denied(bash(cmd, { env })), cmd);
   const widened = mutant(
     'core-allow',
-    "const READONLY_CORE_MODULES = 'fs|path|os|util|crypto|url|querystring|assert|events|string_decoder|zlib|buffer';",
-    "const READONLY_CORE_MODULES = 'fs|path|os|util|crypto|url|querystring|assert|events|string_decoder|zlib|buffer|child_process|net|http|readline';",
+    "const READONLY_CORE_MODULES = 'path|os|util|crypto|url|querystring|assert|events|string_decoder|zlib|buffer';",
+    "const READONLY_CORE_MODULES = 'path|os|util|crypto|url|querystring|assert|events|string_decoder|zlib|buffer|child_process|net|http|readline';",
   );
   const unwrite = mutant(
     'writefile',
@@ -543,7 +550,7 @@ test('read-back on: node -e require of read-only core modules passes; writers an
     assert.ok(passed(bash(deniedCmds[1], { env, hook: widened })), 'allowing net lets the negative through');
     assert.ok(passed(bash(deniedCmds[2], { env, hook: widened })), 'allowing http lets the negative through');
     assert.ok(passed(bash(deniedCmds[5], { env, hook: widened })), 'allowing readline lets the negative through');
-    assert.ok(passed(bash(deniedCmds[3], { env, hook: unwrite })), 'dropping writefile lets fs.writeFile through');
+    assert.ok(passed(bash(deniedCmds[13], { env, hook: unwrite })), 'dropping writefile lets crypto.writeFileSync through');
   } finally {
     fs.unlinkSync(widened);
     fs.unlinkSync(unwrite);

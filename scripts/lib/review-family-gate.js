@@ -148,4 +148,4 @@ function warningFor(res) {
   };
 }
 
-module.exports = { findSameFamilyVote, isConsultResult, DEPTH0_FAMILY, planSeatFamily, evaluatePlan, parseException, validRecordedException, familiesOfImplementer, recordedImplementerEngines, seatFamily, evaluate, warningFor };
+module.exports = { findSameFamilyVote, isConsultResult, FLEET_MESSAGE_ULID, DEPTH0_FAMILY, planSeatFamily, evaluatePlan, parseException, validRecordedException, familiesOfImplementer, recordedImplementerEngines, seatFamily, evaluate, warningFor };

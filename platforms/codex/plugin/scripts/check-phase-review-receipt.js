@@ -24,7 +24,19 @@
  *
  * Mode B: plan-artifact / dispositions validation
  *   Flags: --plan-artifact <gN.json> --dispositions <gN-disposition.json>
- *   Validates that all candidate blockers have valid accepted/rejected dispositions.
+ *          [--plan-file <p>] [--rubric-file <r>] [--min-families <n>]
+ *          [--seat-verdicts <file>[,<file>...]] (repeatable)
+ *          [--pm-freeze <pm-message-id>:<plan-sha256> [--receipt-out <file>]]
+ *   Validates that every finding has a disposition in the dispositions file, judged finding by
+ *   finding. A generation-cap policy_reason (generation_cap_with_accepted_blockers or
+ *   generation_cap_requires_depth_0_adjudication) does not auto-accept a candidate blocker.
+ *   --min-families is a trusted CLI count, never read from the artifact: reviewer_verdicts must
+ *   cover at least n distinct families and one family other than Claude's. Absent, the check stays
+ *   the cross-family rule (one non-Claude seat, or a sourced same_family_exception).
+ *   --seat-verdicts supplies verdicts that ran on another seat; they merge with the artifact's
+ *   reviewer_verdicts before that rule. --pm-freeze exits 0 only at that generation cap, with every
+ *   finding dispositioned and the frozen sha equal to the artifact and the plan file; --receipt-out
+ *   writes the plan_depth0_freeze receipt.
  */
 
 'use strict';
@@ -85,7 +97,7 @@ function printUsage() {
     node scripts/check-phase-review-receipt.js --chain <A,B[,C...]> --ledger <dir> --branch <b> --phase-base <sha> [--repo-root <r>]
 
   Mode B (Plan-artifact / dispositions validation):
-    node scripts/check-phase-review-receipt.js --plan-artifact <gN.json> --dispositions <gN-disp.json> [--plan-file <p>] [--rubric-file <r>]
+    node scripts/check-phase-review-receipt.js --plan-artifact <gN.json> --dispositions <gN-disp.json> [--plan-file <p>] [--rubric-file <r>] [--min-families <n>] [--seat-verdicts <file>[,<file>...]] [--pm-freeze <pm-message-id>:<plan-sha256> [--receipt-out <file>]]
 
 Flags:
   --ledger <dir>                    Ledger directory containing receipts
@@ -123,6 +135,23 @@ Flags:
   --dispositions <gN-disp.json>     Dispositions JSON file
   --plan-file <file>                Plan markdown file (optional, resolved automatically if omitted)
   --rubric-file <file>              Rubric markdown file (optional, resolved automatically if omitted)
+  --min-families <n>                Mode B only. Trusted CLI flag (never read from the artifact): a canonical
+                                    positive integer. reviewer_verdicts must cover at least n distinct families
+                                    and at least one family other than Claude's. Absent: the cross-family rule
+                                    below is unchanged.
+  --seat-verdicts <file>            Mode B only. Repeatable, or a comma-separated list. JSON array, or an object
+                                    with reviewer_verdicts, of seats that reviewed this plan on another seat.
+                                    Each entry needs runner, model, status "reviewed", plan_sha256 equal to the
+                                    artifact, and a non-empty source (fleet message id or task id, 26-char ULID).
+                                    A consult result is refused. Merged with the artifact's reviewer_verdicts
+                                    before the family rule and --min-families.
+  --pm-freeze <id>:<sha256>         Mode B only. <id> is a 26-char ULID (the PM message); <sha256> is the frozen
+                                    plan. Allowed only when policy_reason is generation_cap_with_accepted_blockers
+                                    or generation_cap_requires_depth_0_adjudication and every finding has a valid
+                                    disposition. The sha must equal the artifact plan_sha256 and the plan file.
+  --receipt-out <file>              Mode B only, with --pm-freeze. Writes
+                                    {receipt_type:"plan_depth0_freeze", pm_message_id, frozen_plan_sha256,
+                                    logical_plan_id, generation}.
   --min-reviewed-seats <n>          Minimum reviewed seats required per generation
   --help, -h                        Show this help message and exit 0
 
@@ -134,9 +163,11 @@ Cross-family rule (Mode A, no flag or env var turns it off): the converged gener
 whose model family differs from the implementer's, both re-derived from the ledger. The one exception is a
 same_family_exception recorded by hetero-review-loop.js finalize --same-family-exception "<source>: <reason>".
 
-Cross-family rule (Mode B, same): the plan-artifact's reviewer_verdicts (runner/model) need a reviewed seat whose
-family is not Claude's; the one exception is a same_family_exception recorded by dispatch-plan-review.js
---same-family-exception "<source>: <reason>".
+Cross-family rule (Mode B, same): the plan-artifact's reviewer_verdicts (runner/model), plus any
+--seat-verdicts, need a reviewed seat whose family is not Claude's; the one exception is a
+same_family_exception recorded by dispatch-plan-review.js --same-family-exception "<source>: <reason>".
+--min-families <n> adds a trusted count of distinct families and still requires one non-Claude family
+(the exception does not satisfy the flag). A generation-cap policy_reason never skips disposition checks.
 
 Chain rules (Mode A): every chain entry must be 'finalized' except an 'aborted' one (hetero-review-loop
 wrote it when the branch moved during collection, a seat's findings failed to parse, or a seat gap
@@ -156,8 +187,15 @@ function parseArgs(argv) {
     } else if (arg.startsWith('--')) {
       const key = arg.slice(2);
       if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
-        flags[key] = argv[i + 1];
+        const value = argv[i + 1];
         i++;
+        if (key === 'seat-verdicts') {
+          const parts = value.split(',').map((s) => s.trim()).filter(Boolean);
+          if (!Array.isArray(flags[key])) flags[key] = [];
+          flags[key].push(...parts);
+        } else {
+          flags[key] = value;
+        }
       } else {
         flags[key] = true;
       }
@@ -555,17 +593,31 @@ function validateModeB(flags) {
     process.exit(1);
   }
 
-  // Cross-family rule for plan review (same rule as Mode A, re-derived from the artifact's reviewer_verdicts
-  // runner/model, never from a stored family): at least one reviewed seat outside Claude's family, unless the
-  // artifact records a sourced same_family_exception written by dispatch-plan-review.js --same-family-exception.
+  // policy_reason never stands in for a disposition. generation_cap_with_accepted_blockers and
+  // generation_cap_requires_depth_0_adjudication are labels on the artifact; the dispositions file
+  // above is still judged finding by finding. A candidate is not an accepted blocker until that file says so.
+
+  // Cross-family rule for plan review (same rule as Mode A, re-derived from runner/model, never from a
+  // stored family). --seat-verdicts (other seats) merge first. At least one reviewed seat outside Claude's
+  // family, unless the artifact records a sourced same_family_exception. --min-families, when set, also
+  // requires that many distinct known families and does not accept the exception in place of a non-Claude seat.
   {
-    const reviewed = Array.isArray(planArtifact.reviewer_verdicts) ? planArtifact.reviewer_verdicts : [];
-    if (reviewed.some((v) => familyGate.isConsultResult(v))) {
+    const own = Array.isArray(planArtifact.reviewer_verdicts) ? planArtifact.reviewer_verdicts : [];
+    if (own.some((v) => familyGate.isConsultResult(v))) {
       console.error('Cross-family rule: plan-artifact reviewer_verdicts holds a consult result (role consult / same_family_opinion), not a review: a consult opinion is advice and never counts as a reviewed seat');
       process.exit(1);
     }
+    const extra = loadSeatVerdictFiles(flags, planArtifact.plan_sha256);
+    const reviewed = own.concat(extra);
     const fam = familyGate.evaluatePlan(reviewed);
-    if (!fam.cross_family) {
+    const minFamilies = resolveMinFamilies(flags);
+    if (minFamilies !== null) {
+      const distinct = fam.seat_families.filter((f) => f !== 'unknown');
+      if (distinct.length < minFamilies || !fam.cross_family) {
+        console.error(`--min-families ${minFamilies}: reviewed seats cover ${distinct.length} distinct families [${distinct.join(', ')}]; need at least ${minFamilies}, including one family other than ${fam.depth0_family}`);
+        process.exit(1);
+      }
+    } else if (!fam.cross_family) {
       if (planArtifact.same_family_exception === undefined) {
         console.error(`Cross-family rule: plan-artifact has no reviewed seat of a family other than ${fam.depth0_family} (reviewed seat families [${fam.seat_families.join(', ')}]); review it with a seat of another family, or run dispatch-plan-review.js with --same-family-exception "<d-xxxxxxxx|fleet message id>: <reason>"`);
         process.exit(1);
@@ -577,7 +629,130 @@ function validateModeB(flags) {
     }
   }
 
+  if (flags['pm-freeze'] !== undefined || flags['receipt-out'] !== undefined) {
+    writePmFreezeReceipt(flags, planArtifact, computedPlanSha);
+  }
+
   process.exit(0);
+}
+
+const CAP_POLICY_REASONS = new Set([
+  'generation_cap_with_accepted_blockers',
+  'generation_cap_requires_depth_0_adjudication',
+]);
+
+// --min-families is trusted configuration only (the CLI flag). The artifact cannot name its own bar.
+function resolveMinFamilies(flags) {
+  if (flags['min-families'] === undefined) return null;
+  const raw = flags['min-families'];
+  const str = typeof raw === 'string' ? raw : String(raw);
+  if (!CANONICAL_POSITIVE_INT_RE.test(str)) {
+    console.error(`Invalid --min-families value '${raw}': must be a canonical positive integer (e.g. '1', '2', '3'; no zero, negatives, signs, decimals, or trailing characters)`);
+    process.exit(1);
+  }
+  return parseInt(str, 10);
+}
+
+// Verdicts produced on another seat. Each entry is a trust-boundary record: runner, model, status
+// "reviewed", plan_sha256 equal to this artifact, source a fleet message id or task id (ULID).
+function loadSeatVerdictFiles(flags, planSha) {
+  if (flags['seat-verdicts'] === undefined) return [];
+  const paths = flags['seat-verdicts'];
+  if (!Array.isArray(paths) || paths.length === 0) {
+    console.error('--seat-verdicts needs a file path (repeat the flag or pass a comma-separated list)');
+    process.exit(1);
+  }
+  const merged = [];
+  for (const file of paths) {
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (err) {
+      console.error(`Failed to read or parse --seat-verdicts '${file}': ${err.message}`);
+      process.exit(1);
+    }
+    const list = Array.isArray(parsed) ? parsed
+      : (parsed && typeof parsed === 'object' && Array.isArray(parsed.reviewer_verdicts) ? parsed.reviewer_verdicts : null);
+    if (!list) {
+      console.error(`--seat-verdicts '${file}' must be a JSON array or an object with a reviewer_verdicts array`);
+      process.exit(1);
+    }
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        console.error(`--seat-verdicts '${file}': an entry is not an object`);
+        process.exit(1);
+      }
+      if (familyGate.isConsultResult(entry)) {
+        console.error(`--seat-verdicts '${file}': consult result (role consult / same_family_opinion) is not a reviewed seat`);
+        process.exit(1);
+      }
+      if (entry.status !== 'reviewed') {
+        console.error(`--seat-verdicts '${file}': status must be "reviewed" (got '${entry.status}')`);
+        process.exit(1);
+      }
+      if (typeof entry.runner !== 'string' || entry.runner.trim() === '' || typeof entry.model !== 'string' || entry.model.trim() === '') {
+        console.error(`--seat-verdicts '${file}': each entry needs a non-empty runner and model`);
+        process.exit(1);
+      }
+      if (entry.plan_sha256 !== planSha) {
+        console.error(`--seat-verdicts '${file}': plan_sha256 '${entry.plan_sha256}' does not match the artifact plan_sha256 '${planSha}'`);
+        process.exit(1);
+      }
+      if (typeof entry.source !== 'string' || !familyGate.FLEET_MESSAGE_ULID.test(entry.source)) {
+        console.error(`--seat-verdicts '${file}': source must be a non-empty fleet message id or task id (26-char ULID)`);
+        process.exit(1);
+      }
+      merged.push(entry);
+    }
+  }
+  return merged;
+}
+
+function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
+  if (flags['receipt-out'] !== undefined && flags['pm-freeze'] === undefined) {
+    console.error('--receipt-out is only valid with --pm-freeze');
+    process.exit(1);
+  }
+  const raw = flags['pm-freeze'];
+  if (typeof raw !== 'string') {
+    console.error('--pm-freeze needs <pm-message-id>:<plan-sha256>');
+    process.exit(1);
+  }
+  const idx = raw.indexOf(':');
+  const messageId = idx === -1 ? '' : raw.slice(0, idx);
+  const frozenSha = idx === -1 ? '' : raw.slice(idx + 1);
+  if (!familyGate.FLEET_MESSAGE_ULID.test(messageId)) {
+    console.error(`--pm-freeze message id '${messageId}' is not a 26-char ULID`);
+    process.exit(1);
+  }
+  if (frozenSha !== planArtifact.plan_sha256 || frozenSha !== computedPlanSha) {
+    console.error(`--pm-freeze plan_sha256 '${frozenSha}' does not match the artifact plan_sha256 '${planArtifact.plan_sha256}'`);
+    process.exit(1);
+  }
+  if (!CAP_POLICY_REASONS.has(planArtifact.policy_reason)) {
+    console.error(`--pm-freeze is only allowed at the generation cap (policy_reason generation_cap_with_accepted_blockers or generation_cap_requires_depth_0_adjudication; got '${planArtifact.policy_reason}')`);
+    process.exit(1);
+  }
+  if (flags['receipt-out'] !== undefined) {
+    const outPath = flags['receipt-out'];
+    if (typeof outPath !== 'string') {
+      console.error('--receipt-out needs a file path');
+      process.exit(1);
+    }
+    const body = {
+      receipt_type: 'plan_depth0_freeze',
+      pm_message_id: messageId,
+      frozen_plan_sha256: frozenSha,
+      logical_plan_id: planArtifact.logical_plan_id,
+      generation: planArtifact.generation,
+    };
+    try {
+      fs.writeFileSync(outPath, `${JSON.stringify(body, null, 2)}\n`);
+    } catch (err) {
+      console.error(`Failed to write --receipt-out '${outPath}': ${err.message}`);
+      process.exit(1);
+    }
+  }
 }
 
 const CANONICAL_POSITIVE_INT_RE = /^[1-9][0-9]*$/;
@@ -1845,6 +2020,12 @@ function main() {
     console.error('--post-head-target only means something with --post-head-ledger; refusing instead of ignoring it');
     process.exit(1);
   }
+  const modeBOnly = ['min-families', 'seat-verdicts', 'pm-freeze', 'receipt-out'];
+  if (modeBOnly.some((k) => flags[k] !== undefined) && !(flags['plan-artifact'] && flags.dispositions)) {
+    console.error('--min-families, --seat-verdicts, --pm-freeze and --receipt-out are Mode B flags (need --plan-artifact and --dispositions)');
+    process.exit(1);
+  }
+
   if (flags['mech-gate'] !== undefined) {
     process.exit(require('./lib/new-mechanism-gate').run(flags)); // Mode E: new mechanism in a managed path needs Plan + receipt (M6)
   } else if (flags.chain !== undefined) {

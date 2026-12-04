@@ -67,7 +67,7 @@ const WHITELIST = {
   'hooks/residue-auto-reap-lib.js': 2,
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
-  'hooks/subagent-budget.js': 1,
+  'hooks/subagent-budget.js': 2, // ticket ledger default env; infra-seat check reads single keys via ask-guard
   'hooks/transcript-reader-lib.js': 3,
   'hooks/unmerged-ship-advisory.js': 1,
   'hooks/_shared/long-call.js': 1, // default-param env, single keys read

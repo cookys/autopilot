@@ -33,7 +33,8 @@
  * RUNAWAY CEILING (warn mode): a ceiling hit whose actual count is >= runaway_multiple (default 3, 0 = off) times its limit
  * is denied even in warn mode, a `runaway_block` row goes to the decision ledger, and NO owner card is opened (the operator
  * answers such cards with "you decide", so they only interrupt). `Budget-Ack:` still passes it. Remind mode is opt-in and
- * unchanged: any ceiling denies and opens one owner card. Lane totals count a subagent only when its start
+ * unchanged: any ceiling denies and opens one owner card. Foundation seats in INFRA_SEAT_MEMBERS never take a deny
+ * from this hook (runaway, remind, ticket): they get additionalContext plus a hook-log warn. Lane totals count a subagent only when its start
  * timestamp (earliest timestamp in the transcript) is inside lane_window_minutes (default 360; 0 counts every
  * transcript, the old behaviour). A subagent with no timestamp is omitted while the window is on. The hour total
  * still filters on its own, by turn timestamp (now-3600000 < ts; a later ts counts; a missing ts is not an hour turn).
@@ -74,6 +75,14 @@ const crypto = require('crypto');
 const HOUR_MS = 3600000;
 const READONLY_AGENT_TYPES = new Set(['probe', 'hands', 'test-runner', 'transcript-digest']);
 const DEFAULTS = { mode: 'warn', lane_dispatch_max: 8, lane_turns_max: 300, root_turns_per_hour_max: 400, runaway_multiple: 3, lane_window_minutes: 360, concurrent_advise_max: 8, per_ticket_usd: 5 };
+// 操作員 12-01：基礎席位不被上限卡住
+const INFRA_SEAT_MEMBERS = new Set([
+  'pm--claude',
+  'hangar--claude',
+  'ops--claude',
+  'ops-2--claude',
+  'capacity--claude',
+]);
 const { LANE_RE, headerDenialSuffix } = require('./lib/brief-header-template.js');
 const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 const { gateHint } = require('./lib/gate-hint.js');
@@ -706,6 +715,22 @@ function logWarnOnly(hits, payload) {
   } catch { /* fail-open: the log must never change a dispatch decision */ }
 }
 
+// Seat member from the session fleet address (FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS, else fleet whoami).
+function isInfraSeat(env = process.env) {
+  const { seatAddressOf, memberOf } = require('./lib/ask-guard.js');
+  try {
+    return INFRA_SEAT_MEMBERS.has(memberOf(seatAddressOf(env)));
+  } catch {
+    return false;
+  }
+}
+
+function warnInfra(payload, hits, text) {
+  process.stderr.write(`subagent-budget: infra seat, not blocking: ${text}\n`);
+  logWarnOnly(hits, payload);
+  emit({ additionalContext: withAdvisory(payload, `subagent-budget (infra seat, not blocking): ${text}`) });
+}
+
 function emit(obj) {
   try { fs.writeSync(1, `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...obj } })}\n`); } catch { /* fail-open */ }
 }
@@ -793,6 +818,11 @@ function run(payload) {
         const rerouteHint = allowNonClaudeReroute
           ? '回報進度並改派便宜引擎（codex / grok / agy）；要繼續用 Claude 才請操作員調高 per-ticket 上限'
           : '回報進度並等待操作員指示；此 lane 僅限 Claude';
+        if (isInfraSeat()) {
+          warnInfra(payload, [{ id: 'per_ticket_usd' }],
+            `票務 ${ticket} 的 Claude 預算已用盡（已花費 $${spentUsd.toFixed(2)} / 上限 $${ticketBudget.toFixed(2)}）。基礎席位只警告，不擋派工。`);
+          return;
+        }
         emit({
           permissionDecision: 'deny',
           permissionDecisionReason: `票務 ${ticket} 的 Claude 預算已用盡（已花費 $${spentUsd.toFixed(2)} / 上限 $${ticketBudget.toFixed(2)}）。${rerouteAdvice}`
@@ -845,6 +875,10 @@ function run(payload) {
       return;
     }
     const rtext = runaway.map((h) => `${h.id} ${h.actual} is ${(h.actual / h.limit).toFixed(1)}x its limit ${h.limit}`).join('; ');
+    if (isInfraSeat()) {
+      warnInfra(payload, runaway, `${rtext}. ${summary}. ${line}`);
+      return;
+    }
     if (ack && ack.reason) {
       appendAckRow(payload, lane || 'root', (lane ? c.laneDispatches : c.files) + 1, ack.reason, runaway);
       emit({ additionalContext: withAdvisory(payload, `subagent-budget: runaway ceiling passed on Budget-Ack (${rtext}). ${line}`) });
@@ -870,6 +904,10 @@ function run(payload) {
     emit({ additionalContext: withAdvisory(payload, `subagent-budget: passed on Budget-Ack (${summary}). ${line}`) });
     return;
   }
+  if (isInfraSeat()) {
+    warnInfra(payload, hits, `${summary}. ${line}`);
+    return;
+  }
   const budgetHit = hits.find((h) => !h.noCard);
   const card = budgetHit ? ensureCard(payload, budgetHit.scope, budgetHit, c) : null;
   const laneNote = laneMissing ? `${LANE_FORMAT_HELP} ` : '';
@@ -893,7 +931,7 @@ function run(payload) {
   });
 }
 
-module.exports = { ticketLedgerSpend, run, collect, withLanes, tally, resolveDir, contentText, firstUserMessage, laneOf, laneFromBrief, laneFromDescription, ackFromBrief, claudeBudgetFromBrief, isReviewer, isEngineBrief };
+module.exports = { ticketLedgerSpend, run, collect, withLanes, tally, resolveDir, contentText, firstUserMessage, laneOf, laneFromBrief, laneFromDescription, ackFromBrief, claudeBudgetFromBrief, isReviewer, isEngineBrief, INFRA_SEAT_MEMBERS, isInfraSeat };
 
 if (require.main === module) {
   try {

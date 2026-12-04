@@ -10,19 +10,21 @@
 // read from the child transcript) and reports child-start. With neither id it pops the only
 // fresh row. Two or more fresh rows stay unclaimed until a start names one. The transcript
 // task also picks which delivered id is consumed.
-// UserPromptSubmit reads `fleet patrol floor --all --json` and, when this seat has startable
-// work and running children==0, adds additionalContext telling the seat to open a subagent.
-// The same UserPromptSubmit resets this session's stop-fill record to {launched:false, blocks:0}.
-// Stop blocks (at most twice) when this seat still has startable work and this turn launched
-// nothing: decision "block", reason in Traditional Chinese. A fresh pending.json delivered on
-// Stop shares that knob and that two-block budget, and increments the same counter. Before
-// that pending instruction is emitted, Stop applies the current floor qualification: a stale
-// seat, capped === 'budget', every startable row budget_capped, or the named pending ids all
-// budget_capped, allows the Stop (the floor path writes the advisory). A fill instruction
-// drops budget_capped ids; when none remain it is not emitted. An unreadable floor during
-// that pending check is fail-open: one advisory, and that Stop is not blocked. A third
-// Stop, or stop_hook_active when blocks is already 2, is allowed. AUTOPILOT_STOP_FILL=off
-// skips that block.
+// UserPromptSubmit reads `fleet patrol floor --all --json` and, when running subagents are
+// fewer than this seat's startable count, adds additionalContext naming the deficit and the
+// tasks. The same UserPromptSubmit resets this session's stop-fill record to
+// {launched:false, blocks:0}. Stop blocks when that same deficit is above zero. The block
+// names how many are missing and which tasks. A launch this turn does not by itself clear
+// the deficit. Two consecutive Stops whose deficit did not shrink are the cap: the next Stop
+// that also did not shrink is allowed. A smaller deficit resets that streak and keeps
+// blocking. A fresh pending.json delivered on Stop shares that knob and that counter, and
+// increments the same counter. Before that pending instruction is emitted, Stop applies the
+// current floor qualification: a stale seat, capped === 'budget', every startable row
+// budget_capped, the named pending ids all budget_capped, or (on the ctl courier) every
+// remaining row a build/test kind, allows the Stop (the floor path writes the advisory). A
+// fill instruction drops budget_capped ids; when none remain it is not emitted. An unreadable
+// floor during that pending check is fail-open: one advisory, and that Stop is not blocked.
+// AUTOPILOT_STOP_FILL=off skips that block.
 // Floor JSON is `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?, ...}]}`
 // (older `{couriers:[{seats}]}` still accepted). `startable` stays an integer. The one list is
 // the own seat's `startable_tasks` (`{task_id, title, budget_capped}`, oldest first). Rows with
@@ -31,7 +33,8 @@
 // rule below is skipped for that row), or, while `ball` is absent, when state is `result_reported`
 // or `waiting_on` is `external:`/`person:`/`train:` and its `until` has not passed. A failed
 // tasks read leaves the floor list unchanged. Stop allows, with one advisory line, when the seat is
-// `stale: true`, when `capped === 'budget'`, or when every startable_tasks row is budget_capped.
+// `stale: true`, when `capped === 'budget'`, when every startable_tasks row is budget_capped, or
+// when this seat's courier is cookys-ctl and every remaining row is build/test.
 // Without a `startable_tasks` array, legacyStartable keeps the old integer / tasks --mine filter
 // and writes one advisory line. A fleet error, an 8s timeout, or a parse failure allows the Stop
 // and writes one advisory line.
@@ -556,9 +559,10 @@ function readStopFill(sessionId) {
   try {
     const v = JSON.parse(fs.readFileSync(stopFillFile(sessionId), 'utf8'));
     const blocks = v && Number.isInteger(v.blocks) && v.blocks > 0 ? v.blocks : 0;
-    return { launched: !!(v && v.launched === true), blocks };
+    const lastGap = v && Number.isInteger(v.lastGap) ? v.lastGap : null;
+    return { launched: !!(v && v.launched === true), blocks, lastGap };
   } catch {
-    return { launched: false, blocks: 0 };
+    return { launched: false, blocks: 0, lastGap: null };
   }
 }
 
@@ -581,7 +585,7 @@ function setLaunched(sessionId) {
   try {
     const cur = readStopFill(sessionId);
     if (cur.launched) return;
-    writeStopFill(sessionId, { launched: true, blocks: cur.blocks });
+    writeStopFill(sessionId, { launched: true, blocks: cur.blocks, lastGap: cur.lastGap });
   } catch { /* fail open */ }
 }
 
@@ -709,6 +713,16 @@ function startableCount(seat, rows) {
 
 function advisory(why) {
   try { process.stderr.write(`subagent-refill: stop-fill 放行（${why}）\n`); } catch { /* ignore */ }
+}
+
+function onCtlHost(address) {
+  const parts = String(address || '').split('/');
+  return parts.length >= 2 && parts[parts.length - 2] === 'cookys-ctl';
+}
+
+function isBuildTestRow(row) {
+  const k = String((row && (row.kind || row.class || row.work_class)) || '').toLowerCase();
+  return k === 'build' || k === 'test' || k === 'build/test';
 }
 
 function parseFleet(res) {
@@ -911,9 +925,6 @@ function onStopFill(payload) {
   const sessionId = payload.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return;
   const state = readStopFill(sessionId);
-  if (state.launched) return;
-  if (state.blocks >= 2) return;
-  if (payload.stop_hook_active === true && state.blocks >= 2) return;
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
@@ -938,9 +949,14 @@ function onStopFill(payload) {
     const listed = seat.startable_tasks.filter((row) => row && typeof row.task_id === 'string' && row.task_id);
     const uncapped = listed.filter((row) => row.budget_capped !== true);
     if (listed.length > 0 && uncapped.length === 0) { advisory('budget'); return; }
-    const kept = dropHubHeld(uncapped, readHubRows(left()), Date.now());
+    let kept = dropHubHeld(uncapped, readHubRows(left()), Date.now());
+    if (onCtlHost(address)) {
+      const work = kept.filter((row) => !isBuildTestRow(row));
+      if (kept.length > 0 && work.length === 0) { advisory('ctl-build'); return; }
+      kept = work;
+    }
     n = kept.length;
-    open = kept.slice(0, 5).map((row) => ({
+    open = kept.map((row) => ({
       task_id: row.task_id,
       title: String(row.title || '').slice(0, 80),
     }));
@@ -956,17 +972,36 @@ function onStopFill(payload) {
     if (!rows) { advisory('parse'); return; }
     const legacy = legacyStartable(seat, rows);
     if (legacy.count == null) { advisory('parse'); return; }
-    n = legacy.count;
-    open = legacy.rows.slice(0, 5);
+    let kept = legacy.rows;
+    if (onCtlHost(address)) {
+      const work = kept.filter((row) => !isBuildTestRow(row));
+      if (kept.length > 0 && work.length === 0) { advisory('ctl-build'); return; }
+      if (work.length !== kept.length) {
+        kept = work;
+        n = work.length;
+      } else {
+        n = legacy.count;
+      }
+    } else {
+      n = legacy.count;
+    }
+    open = kept;
   }
-  if (!(n > 0)) return;
-  const listed = open.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
+  const running = liveChildCount(sessionId);
+  const gap = n - running;
+  if (!(gap > 0)) return;
+  const shrunk = state.lastGap != null && gap < state.lastGap;
+  let blocks = shrunk ? 0 : state.blocks;
+  if (!shrunk && blocks >= 2) return;
+  blocks += 1;
+  const shown = open.slice(0, 5);
+  const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
-    '本席有可開工的單，這一回合卻沒有開 subagent。',
-    '請擇一：(a) 每張單開一個 subagent，brief 裡寫一行 Fleet-Task；或 (b) 在單上寫上帶型別的 waiting_on（寫了之後這張單就不再算可開工）。',
-    listed ? `前 ${open.length} 張：\n${listed}` : '',
+    `本席可開工 ${n} 張、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
+    '請擇一：(a) 每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task；或 (b) 在單上寫上帶型別的 waiting_on（寫了之後這張單就不再算可開工）。',
+    listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
-  writeStopFill(sessionId, { launched: false, blocks: state.blocks + 1 });
+  writeStopFill(sessionId, { launched: state.launched, blocks, lastGap: gap });
   process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
 }
 
@@ -1010,7 +1045,11 @@ function nameableStartable(seat, sessionId) {
   for (const row of seat.startable_tasks) {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) continue;
     if (row.budget_capped === true) continue;
-    out.push({ task_id: row.task_id, title: String(row.title || '').slice(0, 80) });
+    out.push({
+      task_id: row.task_id,
+      title: String(row.title || '').slice(0, 80),
+      kind: row.kind || row.class || row.work_class || '',
+    });
     if (out.length >= 20) break;
   }
   return out;
@@ -1034,22 +1073,25 @@ function onUserPrompt(payload) {
   } catch {
     return;
   }
-  // { couriers: [ { seats } ] } is still accepted. A child that is alive but not yet productive
-  // must not draw a second instruction on the legacy path.
+  // { couriers: [ { seats } ] } is still accepted. The nudge fires while running children
+  // are still short of this seat's startable count.
   const seat = ownSeat(doc, address);
-  if (!seat || seat.productive !== 0) return;
+  if (!seat || seat.capped === 'budget') return;
+  const running = liveChildCount(payload.session_id);
   if (!Array.isArray(seat.startable_tasks)) {
     noteLegacyFallback();
-    if (liveChildCount(payload.session_id) > 0) return;
     const n = legacyStartable(seat, null).count;
-    if (!(n > 0)) return;
-    writePromptNudge(`本席有 ${n} 張可開工、0 條 child,請當回合開 subagent`);
+    const gap = n - running;
+    if (!(gap > 0)) return;
+    writePromptNudge(`本席有 ${n} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`);
     return;
   }
-  const named = dropHubHeld(nameableStartable(seat, payload.session_id), readHubRows(1500), Date.now());
-  if (!named.length) return;
+  let named = dropHubHeld(nameableStartable(seat, payload.session_id), readHubRows(1500), Date.now());
+  if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
+  const gap = named.length - running;
+  if (!(gap > 0)) return;
   const list = named.map((row) => `${row.task_id}（${row.title}）`).join('、');
-  writePromptNudge(`本席有 ${named.length} 張可開工、0 條 child,請當回合開 subagent：${list}`);
+  writePromptNudge(`本席有 ${named.length} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent：${list}`);
 }
 
 function pauseMs(ms) {

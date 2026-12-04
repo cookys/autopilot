@@ -556,6 +556,56 @@ test('a symlinked gold patch is scanned', () => {
   }
 });
 
+test('a missing gold dir does not echo its path or a task id', () => {
+  const fx = writeFixture();
+  try {
+    const clean = path.join(fx.targets, 'clean.txt');
+    fs.writeFileSync(clean, 'This note talks about queues in general and names no task.\n');
+    const missing = path.join(fx.root, `missing-${TASK_ID}`);
+    const result = run(['--bank', fx.bank, '--gold-dir', missing, '--target', clean]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /cannot read gold: not found/);
+    assert.equal(result.stderr.includes(TASK_ID), false);
+    assert.equal(result.stderr.includes(missing), false);
+    assert.equal(result.stdout.includes(TASK_ID), false);
+    assert.doesNotMatch(result.stdout, /summary: clean/);
+
+    const goldFile = path.join(fx.targets, 'still-gold.txt');
+    fs.writeFileSync(goldFile, `${GOLD_A}\n`);
+    const ok = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', goldFile]);
+    assert.equal(ok.status, 1, ok.stdout + ok.stderr);
+    assert.match(kindsByFile(ok.stdout).get('gold_patch') || '', /still-gold\.txt:\d+/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a non-directory gold path does not echo its path or a task id', () => {
+  const fx = writeFixture();
+  try {
+    const clean = path.join(fx.targets, 'clean.txt');
+    fs.writeFileSync(clean, 'This note talks about queues in general and names no task.\n');
+    const goldFilePath = path.join(fx.root, `gold-${TASK_ID}.txt`);
+    fs.mkdirSync(path.dirname(goldFilePath), { recursive: true });
+    fs.writeFileSync(goldFilePath, 'not a directory\n');
+    const result = run(['--bank', fx.bank, '--gold-dir', goldFilePath, '--target', clean]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /cannot read gold: not a directory/);
+    assert.equal(result.stderr.includes(TASK_ID), false);
+    assert.equal(result.stderr.includes(goldFilePath), false);
+    assert.equal(result.stdout.includes(TASK_ID), false);
+    assert.doesNotMatch(result.stdout, /summary: clean/);
+
+    const planted = path.join(fx.targets, 'via-real-gold.txt');
+    fs.writeFileSync(planted, `${GOLD_A}\n`);
+    const ok = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', planted]);
+    assert.equal(ok.status, 1, ok.stdout + ok.stderr);
+    assert.match(kindsByFile(ok.stdout).get('gold_patch') || '', /via-real-gold\.txt:\d+/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test('a clean symlinked target is exit 0 only after the target is read', () => {
   const fx = writeFixture();
   try {
@@ -619,6 +669,70 @@ test('a target or gold symlink into a protected directory is refused', () => {
     assert.equal(dirRun.stderr.includes(sentinel), false);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a symlink target resolved into an excluded path is exit 2', () => {
+  const fx = writeFixture();
+  try {
+    const clean = path.join(fx.targets, 'real-clean.txt');
+    fs.writeFileSync(clean, 'This note talks about queues in general and names no task.\n');
+    const intoGold = path.join(fx.targets, 'into-gold.txt');
+    fs.symlinkSync(path.join(fx.goldDir, '1e3f71408.patch'), intoGold);
+    const excluded = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', intoGold]);
+    assert.equal(excluded.status, 2, excluded.stdout + excluded.stderr);
+    assert.match(excluded.stderr, /refused excluded path for target/);
+    assert.equal(excluded.stderr.includes(TASK_ID), false);
+    assert.equal(excluded.stderr.includes(intoGold), false);
+    assert.doesNotMatch(excluded.stdout, /summary: clean/);
+
+    const intoGoldDir = path.join(fx.targets, 'into-gold-dir');
+    fs.symlinkSync(fx.goldDir, intoGoldDir);
+    const excludedDir = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', intoGoldDir]);
+    assert.equal(excludedDir.status, 2, excludedDir.stdout + excludedDir.stderr);
+    assert.match(excludedDir.stderr, /refused excluded path for target/);
+    assert.doesNotMatch(excludedDir.stdout, /summary: clean/);
+
+    const intoBank = path.join(fx.targets, 'into-bank.txt');
+    fs.symlinkSync(fx.bank, intoBank);
+    const bankLink = run(['--bank', fx.bank, '--target', intoBank]);
+    assert.equal(bankLink.status, 2, bankLink.stdout + bankLink.stderr);
+    assert.match(bankLink.stderr, /refused excluded path for target/);
+    assert.doesNotMatch(bankLink.stdout, /summary: clean/);
+
+    const cleanLink = path.join(fx.targets, 'link-clean.txt');
+    fs.symlinkSync(clean, cleanLink);
+    const ok = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', cleanLink]);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /summary: clean/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a symlink target to a non-regular file is exit 2', () => {
+  const fx = writeFixture();
+  try {
+    const link = path.join(fx.targets, 'to-null.txt');
+    fs.symlinkSync('/dev/null', link);
+    const result = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', link]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /unsupported file type for target/);
+    assert.equal(result.stderr.includes(TASK_ID), false);
+    assert.equal(result.stderr.includes(link), false);
+    assert.doesNotMatch(result.stdout, /summary: clean/);
+
+    const real = path.join(fx.targets, 'real-leak.txt');
+    fs.writeFileSync(real, `see task ${TASK_ID} in the prompt\n`);
+    const leakLink = path.join(fx.targets, 'link-leak.txt');
+    fs.symlinkSync(real, leakLink);
+    const leak = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', leakLink]);
+    assert.equal(leak.status, 1, leak.stdout + leak.stderr);
+    assert.match(kindsByFile(leak.stdout).get('id') || '', /link-leak\.txt:\d+/);
+    assert.equal(leak.stdout.includes(TASK_ID), false);
+    assert.equal(leak.stderr.includes(TASK_ID), false);
+  } finally {
     fs.rmSync(fx.root, { recursive: true, force: true });
   }
 });

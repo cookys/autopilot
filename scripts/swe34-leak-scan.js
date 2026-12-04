@@ -14,8 +14,10 @@
 // Full gold patches and hidden-test bodies are never printed.
 // Bank, ids, gold, and target paths under $HOME/.claude or credential prefixes
 // are refused before any file is opened. A symlink --target or gold patch is
-// resolved and scanned after that check; a broken link or a link into a
-// protected directory exits 2 instead of a silent clean result.
+// resolved and scanned after that check; a broken link, a link into a
+// protected or excluded path, or a link to a non-regular file exits 2 instead
+// of a silent clean result. Diagnostics before the bank is loaded do not echo
+// the caller's path.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -172,7 +174,7 @@ function isBinary(file) {
   }
 }
 
-function collectFiles(target, skipParentReals, seenReals) {
+function collectFiles(target, skipParentReals, seenReals, explicit) {
   assertNotProtected(target, 'target');
   let listed;
   try {
@@ -180,12 +182,18 @@ function collectFiles(target, skipParentReals, seenReals) {
   } catch (err) {
     ioError(`cannot read ${target}: ${err.message}`);
   }
-  if (!listed.isFile() && !listed.isDirectory() && !listed.isSymbolicLink()) return [];
+  const isLink = listed.isSymbolicLink();
+  if (!listed.isFile() && !listed.isDirectory() && !isLink) return [];
   let real;
   try {
     real = fs.realpathSync(target);
   } catch (err) {
     ioError(`cannot read ${target}: ${err.message}`);
+  }
+  // An explicit symlink into the bank or gold tree was not scanned. Exit 2
+  // rather than an empty clean result. Nested links stay skips.
+  if (explicit && isLink && skipParentReals.some((parent) => isUnder(parent, real))) {
+    ioError('refused excluded path for target');
   }
   if (seenReals.has(real)) return [];
   if (skipParentReals.some((parent) => isUnder(parent, real))) return [];
@@ -201,17 +209,26 @@ function collectFiles(target, skipParentReals, seenReals) {
     const files = [];
     for (const name of names) {
       if (name === '.git' || name === 'node_modules') continue;
-      files.push(...collectFiles(path.join(real, name), skipParentReals, seenReals));
+      files.push(...collectFiles(path.join(real, name), skipParentReals, seenReals, false));
     }
     return files;
   }
-  if (!st.isFile()) return [];
+  if (!st.isFile()) {
+    if (explicit && isLink) ioError('unsupported file type for target');
+    return [];
+  }
   if (isBinary(real)) return [];
   return [{ path: target, text: readText(real) }];
 }
 
 function loadBank(bankPath) {
-  const text = readText(bankPath);
+  let text;
+  try {
+    text = fs.readFileSync(bankPath, 'utf8');
+  } catch {
+    // Ids are not known until the bank text is read, so this message stays generic.
+    ioError('cannot read bank');
+  }
   rememberTaskIdsInText(text);
   const tasks = [];
   const lines = text.split(/\n/);
@@ -653,17 +670,22 @@ function scan(opts) {
   for (const target of opts.targets) assertNotProtected(target, 'target');
   const bankReal = realOrNull(opts.bank);
   if (!bankReal) {
-    ioError(`cannot read ${opts.bank}: not found`);
+    ioError('cannot read bank: not found');
   }
   let goldReal = null;
   if (opts.goldDir) {
     goldReal = realOrNull(opts.goldDir);
     if (!goldReal) {
-      ioError(`cannot read ${opts.goldDir}: not found`);
+      ioError('cannot read gold: not found');
     }
-    const goldStat = fs.statSync(goldReal);
+    let goldStat;
+    try {
+      goldStat = fs.statSync(goldReal);
+    } catch {
+      ioError('cannot read gold: not found');
+    }
     if (!goldStat.isDirectory()) {
-      ioError(`cannot read ${opts.goldDir}: not a directory`);
+      ioError('cannot read gold: not a directory');
     }
   }
   let tasks = loadBank(opts.bank);
@@ -676,7 +698,7 @@ function scan(opts) {
   if (goldReal) skip.push(goldReal);
   const files = [];
   for (const target of opts.targets) {
-    files.push(...collectFiles(target, skip, new Set()));
+    files.push(...collectFiles(target, skip, new Set(), true));
   }
   const hits = scanFiles(tasks, files, opts.goldDir);
   return { hits };

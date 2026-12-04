@@ -545,6 +545,76 @@
    "path": "platforms/codex/plugin/evals/known-bad/07-hardcoded-credential.diff",
    "category": "secret",
    "reason": "known-bad review fixture: a deliberately fake hardcoded credential is the defect under test"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-dc/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v10/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v11/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v12/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v2/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v3/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v4/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v5/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v6/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v7/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v8/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg-red-v9/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
+  },
+  {
+   "path": "evals/skill-onoff/packs/fixture-scripts-sg/scripts/resolve-review-loop.sh",
+   "category": "host",
+   "reason": "frozen eval pack file, sha256-pinned by manifest.json and already public; rewriting it would break the pin"
   }
  ]
 }

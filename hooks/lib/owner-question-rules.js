@@ -136,7 +136,7 @@ function ruledDecision(sentence) {
   if (!m) return false;
   const prefix = sentence.slice(0, m.index);
   const tail = sentence.slice(m.index + m[0].length);
-  return GO_LEDGER_ID.test(m[0] + prefix) && !PREFIX_ASK.test(prefix) && RULED_FIXED_TAIL.test(tail);
+  return GO_LEDGER_ID.test(m[0] + prefix) && !PREFIX_ASK.test(prefix + ' ' + m[0]) && RULED_FIXED_TAIL.test(tail);
 }
 
 function offValue(v) {

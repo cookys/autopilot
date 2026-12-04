@@ -10575,6 +10575,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_PATROL_ROLLUP_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/stop-aggregator-lib.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_PATROL_ROLLUP_STATE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/stop-aggregator-lib.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_STOP_AUDIT",
       "kind": "env",
       "audience": "internal",

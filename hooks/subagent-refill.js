@@ -735,6 +735,7 @@ function startableCount(seat, rows, me) {
   if (typeof seat.queued === 'number' && Array.isArray(rows)) {
     const released = rows.filter((row) => {
       const st = taskState(row);
+      if (typeof row.owner === 'string' && row.owner && !sameSeat(row.owner, me)) return false;
       return (st === 'running' || st === 'queued') && !isStartableTask(row, map, me);
     }).length;
     return seat.queued - released;

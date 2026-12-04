@@ -1755,6 +1755,19 @@ test('only a live other-seat task: wait releases; fleet-internal external, self,
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+test('legacy count ignores other seats: a foreign queued row released by a live wait never cancels this seat\'s runnable task', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, { queued: 1, startable: undefined });
+  const tasks = tasksFile(sb, [
+    { task_id: '01M8MINERUNNABLE0000000001', title: '我的', state: 'queued', owner: ADDRESS, waiting_on: null },
+    { task_id: '01M8FOREIGNQUEUED0000000001', title: '別席的', state: 'queued', owner: 'ns/c/seat2', waiting_on: 'task:01M8THIRDLIVE000000000001' },
+    { task_id: '01M8THIRDLIVE000000000001', title: '第三席', state: 'running', owner: 'ns/c/seat3', waiting_on: null },
+  ]);
+  const res = run(sb, { hook_event_name: 'Stop', session_id: 'sess-legacy-owner' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  assert.equal(JSON.parse(res.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('Stop names up to 20 of the gap and omits the 21st', () => {
   const sb = sandbox();
   const rows = [];

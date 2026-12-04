@@ -981,7 +981,8 @@ try {
     if (!headerMatch) {
       const got = firstLine !== null ? firstLine : '(none)';
       handleDeny(
-        `dispatch-model-guard: prompt line 1 must be "Engine: <model>…" matching model: ${modelRaw} (got: ${got})`
+        `dispatch-model-guard: prompt line 1 must be "Engine: <model>…" matching model: ${modelRaw} (got: ${got}). `
+        + 'Generate the header with scripts/dispatch-brief-header.js.'
         + headerDenialSuffix(promptRaw, modelRaw, { engineBy: 'self', laneBy: 'other' })
         + gateHint('brief 第 1 行改成與 model: 一致的 "Engine: <model>"', 'hooks/README.md'),
         config.mode

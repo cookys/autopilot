@@ -103,16 +103,19 @@ fi
 if [[ "$ROLE" == "trio" ]]; then
   ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
   TRIO_JSON="$(node "$ROUTING_TABLE_JS" trio)" || exit $?
-  node -e '
+  TRIO_LINES="$(node -e '
 const seats = JSON.parse(process.argv[1]);
-if (!Array.isArray(seats) || seats.length === 0) process.exit(3);
+if (!Array.isArray(seats) || seats.length !== 3) process.exit(3);
+const out = [];
 for (const s of seats) {
   const runner = String(s.runner || "");
   const model = String(s.model || "");
   if (!/^[A-Za-z0-9._-]+$/.test(runner) || !/^[A-Za-z0-9._-]+$/.test(model)) process.exit(3);
-  process.stdout.write(runner + "\t" + model + "\n");
+  out.push(runner + "\t" + model);
 }
-' "$TRIO_JSON" | while IFS=$'\t' read -r runner model; do
+process.stdout.write(out.join("\n") + "\n");
+' "$TRIO_JSON")" || exit 3
+  printf '%s\n' "$TRIO_LINES" | while IFS=$'\t' read -r runner model; do
     avail=true
     if [[ "$runner" == "codex" || "$runner" == "agy" ]]; then
       if ! command -v "$runner" >/dev/null 2>&1; then

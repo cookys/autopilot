@@ -150,11 +150,13 @@ PANEL_ARGS=(
 )
 if [[ "$USE_TRIO" -eq 1 ]]; then
   # Seats come only from the resolver. available: is not part of the seat id.
+  TRIO_OUT="$(bash "$RESOLVE_DISPATCH_SH" --role trio)" || { echo "hetero-panel: trio resolver failed" >&2; exit 3; }
+  [[ "$(printf '%s\n' "$TRIO_OUT" | grep -c .)" -eq 3 ]] || { echo "hetero-panel: trio resolver did not return three seats" >&2; exit 3; }
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     seat="${line%% available:*}"
     PANEL_ARGS+=(--seat "$seat")
-  done < <(bash "$RESOLVE_DISPATCH_SH" --role trio)
+  done <<< "$TRIO_OUT"
 else
   # Resolve default judge seat from resolve-dispatch.sh (no hardcoded model id)
   RESOLVED_JSON="$(bash "$RESOLVE_DISPATCH_SH" --role reviewer)"

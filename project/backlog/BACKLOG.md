@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0600 -->
+<!-- next-id: BL-0601 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2689,3 +2689,16 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M8ZJYKET6W33NN4B2PVDXQHV（單 01M8TB0X0BHRDY7PAC1Y53AQ60）
 - **Pointer**: none
 - **Context**: scripts/lib/new-mechanism-gate.js；完成條件：拿 trio 的 M1/M2/M3 合併重跑，閘要放行；附反向：缺一個 id 的檔仍被擋
+
+### hookq.test.js wiring 斷言紅：PostToolUse 通配組命令數 6，測試預期 5
+- **Id**: BL-0600
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Problem**: hooks/hookq.test.js:137 斷言 postCmds.length 為 5，實際 6（develop 與分支皆紅）。修法方向：核對 hooks/hooks.json 通配 PostToolUse 多出的命令，有意新增就改預期為 6 並更新註解，否則移除該命令。
+- **Impact**: hookq 套件固定有 1 支紅，合併判紅時混淆新增紅與既有紅，掩蓋此套件之後的真回歸。
+- **Trigger**: 下次改 hooks.json PostToolUse 或 hookq 測試時處理
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: fix/t9-rest 合併 89c956458 時發現，分支與 base 同紅，非該分支造成
+- **Pointer**: none

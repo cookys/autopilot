@@ -65,8 +65,11 @@ _fp_unverifiable() { printf 'UNVERIFIABLE-%s-%s-%s' "$1" "$$" "$(date +%s%N)"; }
 # grok only (dispatch-hetero sets GROK_BOUNDARY_SCOPE=ownproc and points GROK_BOUNDARY_LOG at
 # the worker's strace). A fingerprint delta is this dispatch's write when the worker opened,
 # created, renamed or unlinked a path in the main checkout outside its own worktree and outside
-# the git bookkeeping of its own branch (objects, logs, worktree admin, refs/heads/$BRANCH).
-# Another process merging the main checkout is not in that log, so the delta is ignored.
+# the git bookkeeping of its own branch (objects, logs, worktree admin, refs/heads/$BRANCH and
+# that ref's .lock). Relative paths follow each pid's cwd (chdir/fchdir, inherited across
+# clone/vfork/fork). A path or unfinished syscall that cannot be resolved counts as this
+# worker's write (fail toward detecting). Only a write positively outside the guarded set is
+# ignored. Another process merging the main checkout is not in that log, so that delta is ignored.
 # Missing log or any other scope fails closed (return 1: keep the rejection).
 grok_boundary_foreign_ignored() {
   [ "${IS_GROK:-0}" -eq 1 ] || return 1
@@ -84,13 +87,15 @@ const main = real(mainRaw);
 const wt = wtRaw ? real(wtRaw) : '';
 const text = fs.readFileSync(logPath, 'utf8');
 const writeSyscall = /^(open|openat|creat|unlink|unlinkat|rename|renameat|renameat2|mkdir|mkdirat|rmdir|truncate|symlink|symlinkat|linkat)$/;
+const inheritSyscall = /^(clone|clone3|fork|vfork)$/;
+function unescapeQuoted(s) {
+  return s.replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
+}
 function quoted(args) {
   const out = [];
-  const re = /"((?:\\.|[^"\\])*)"/g;
+  const re = /"((?:\\.|[^"\\])*)"(\.\.\.)?/g;
   let m;
-  while ((m = re.exec(args))) {
-    out.push(m[1].replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c)));
-  }
+  while ((m = re.exec(args))) out.push({ s: unescapeQuoted(m[1]), trunc: Boolean(m[2]) });
   return out;
 }
 function counted(abs) {
@@ -101,7 +106,10 @@ function counted(abs) {
   const rel = p.slice(main.length + 1);
   if (rel === '.claude/worktrees' || rel.startsWith('.claude/worktrees/')) return false;
   if (rel.startsWith('.git/objects/') || rel.startsWith('.git/logs/') || rel.startsWith('.git/worktrees/')) return false;
-  if (branch && (rel === `.git/refs/heads/${branch}` || rel.startsWith(`.git/refs/heads/${branch}/`))) return false;
+  if (branch) {
+    const ref = `.git/refs/heads/${branch}`;
+    if (rel === ref || rel === `${ref}.lock` || rel.startsWith(`${ref}/`)) return false;
+  }
   if (rel.startsWith('.git/')) {
     if (rel === '.git/HEAD' || rel === '.git/index' || rel === '.git/config' || rel === '.git/packed-refs') return true;
     if (rel.startsWith('.git/refs/heads/')) return true;
@@ -109,19 +117,152 @@ function counted(abs) {
   }
   return rel.length > 0;
 }
-let hit = false;
-for (const line of text.split('\n')) {
-  const hm = /^(?:\d+\s+)?([a-z0-9_]+)\((.*)\)\s*=\s*(-?\d+)/.exec(line);
-  if (!hm || hm[3] === '-1') continue;
-  const name = hm[1];
-  if (!writeSyscall.test(name)) continue;
-  if ((name === 'open' || name === 'openat') && !/O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND/.test(hm[2])) continue;
-  for (const q of quoted(hm[2])) {
-    if (!q || q.startsWith('/dev/') || q.startsWith('/proc/')) continue;
-    const abs = q.startsWith('/') ? q : path.resolve(wt || main, q);
-    if (counted(abs)) { hit = true; break; }
+function splitPid(line) {
+  let m = /^\[pid\s+(\d+)\]\s+(.*)$/.exec(line);
+  if (m) return [m[1], m[2]];
+  m = /^(\d+)\s+([a-z_][a-z0-9_]*\()/.exec(line);
+  if (m) return [m[1], line.slice(m[1].length).trim()];
+  return ['*', line];
+}
+// unfinished-rejoin: strace splits a syscall across two lines; join them before parsing.
+function rejoinUnfinished(src) {
+  const pending = new Map();
+  const lines = [];
+  const leftovers = [];
+  for (const raw of src.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const [pid, rest] = splitPid(line);
+    const unf = /^(.*)<unfinished \.\.\.>$/.exec(rest);
+    if (unf) { pending.set(pid, unf[1]); continue; }
+    const res = /^<\.\.\.\s+[a-z0-9_]+\s+resumed>(.*)$/.exec(rest);
+    if (res) {
+      const prev = pending.get(pid);
+      pending.delete(pid);
+      if (prev == null) leftovers.push([pid, rest]);
+      else lines.push([pid, (prev + res[1]).trim()]);
+      continue;
+    }
+    lines.push([pid, rest]);
   }
+  for (const item of pending) leftovers.push(item);
+  return { lines, leftovers };
+}
+const states = { '*': { cwd: wt || null, fds: Object.create(null) } };
+let leader = null;
+function ensure(pid) {
+  if (!pid || pid === '*') return states['*'];
+  if (states[pid]) return states[pid];
+  if (!leader) { leader = pid; states[pid] = states['*']; return states[pid]; }
+  states[pid] = { cwd: null, fds: Object.create(null) };
+  return states[pid];
+}
+function copyState(st) {
+  return { cwd: st.cwd, fds: Object.assign(Object.create(null), st.fds) };
+}
+// dirfdBase: AT_FDCWD uses this pid's cwd; a numeric dirfd uses the path opened on it.
+function dirfdBase(state, tok) {
+  if (!tok || tok === 'AT_FDCWD') return state.cwd;
+  if (!Object.prototype.hasOwnProperty.call(state.fds, tok)) return null;
+  return state.fds[tok] || null;
+}
+function resolveAt(state, dirfdTok, rel, trunc) {
+  if (trunc || !rel) return { uncertain: true };
+  if (rel.startsWith('/dev/') || rel.startsWith('/proc/')) return { skip: true };
+  if (rel.startsWith('/')) return { abs: real(rel) };
+  const base = dirfdBase(state, dirfdTok);
+  if (!base) return { uncertain: true };
+  return { abs: real(path.resolve(base, rel)) };
+}
+function bareTokens(args) {
+  const stripped = args.replace(/"(?:\\.|[^"\\])*"(?:\.\.\.)?/g, ' ');
+  const toks = [];
+  const re = /AT_FDCWD|-?\d+/g;
+  let m;
+  while ((m = re.exec(stripped))) toks.push(m[0]);
+  return toks;
+}
+function dirfdPaths(name, args, qs) {
+  const bare = bareTokens(args);
+  if (name === 'open' || name === 'creat' || name === 'unlink' || name === 'mkdir' || name === 'rmdir' || name === 'truncate' || name === 'chdir') {
+    return qs[0] ? [{ dirfd: 'AT_FDCWD', q: qs[0] }] : [];
+  }
+  if (name === 'openat' || name === 'unlinkat' || name === 'mkdirat') {
+    return qs[0] ? [{ dirfd: bare[0] || null, q: qs[0] }] : [];
+  }
+  if (name === 'rename' || name === 'symlink') return qs.map((q) => ({ dirfd: 'AT_FDCWD', q }));
+  if (name === 'renameat' || name === 'renameat2' || name === 'linkat') {
+    return qs.slice(0, 2).map((q, i) => ({ dirfd: bare[i] || null, q }));
+  }
+  if (name === 'symlinkat') {
+    return qs.map((q, i) => ({ dirfd: i === 0 ? 'AT_FDCWD' : (bare[0] || null), q }));
+  }
+  if (name === 'fchdir') return [];
+  return qs.map((q) => ({ dirfd: 'AT_FDCWD', q }));
+}
+let hit = false;
+function flag(why, extra) {
+  if (!hit) process.stderr.write('HIT ' + why + ' ' + String(extra).slice(0, 240) + '\n');
+  hit = true;
+}
+const { lines, leftovers } = rejoinUnfinished(text);
+function note(pid, buf) {
+  const nm = /^([a-z0-9_]+)\(/.exec(buf);
+  if (!nm) return;
+  if (nm[1] === 'chdir' || nm[1] === 'fchdir') ensure(pid).cwd = null;
+  else if (writeSyscall.test(nm[1])) flag('leftover', buf);
+}
+for (const [pid, buf] of leftovers) note(pid, buf);
+for (const [pid, rest] of lines) {
   if (hit) break;
+  const hm = /^([a-z0-9_]+)\((.*)\)\s*=\s*(-?\d+)/.exec(rest);
+  if (!hm) {
+    note(pid, rest);
+    continue;
+  }
+  const name = hm[1];
+  const args = hm[2];
+  const ret = Number(hm[3]);
+  const state = ensure(pid);
+  if (ret === -1) continue;
+  if (inheritSyscall.test(name) && ret > 0) {
+    states[String(ret)] = copyState(state);
+    continue;
+  }
+  if (name === 'fchdir') {
+    const fd = /^\s*(\d+)/.exec(args);
+    const known = fd && Object.prototype.hasOwnProperty.call(state.fds, fd[1]);
+    state.cwd = known ? (state.fds[fd[1]] || null) : null;
+    continue;
+  }
+  if (name === 'chdir') {
+    const qs = quoted(args);
+    const r = qs[0] ? resolveAt(state, 'AT_FDCWD', qs[0].s, qs[0].trunc) : { uncertain: true };
+    state.cwd = r.abs || null;
+    continue;
+  }
+  if (!writeSyscall.test(name)) continue;
+  const writing = name === 'creat' || name === 'open' || name === 'openat'
+    ? /O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND/.test(args)
+    : true;
+  const qs = quoted(args);
+  let opened = null;
+  let openedKnown = false;
+  for (const spec of dirfdPaths(name, args, qs)) {
+    const r = resolveAt(state, spec.dirfd, spec.q.s, spec.q.trunc);
+    if (r.skip) continue;
+    if (r.uncertain) {
+      if (writing) flag('uncertain', name + ' ' + args.slice(0, 180));
+      openedKnown = false;
+      break;
+    }
+    opened = r.abs;
+    openedKnown = true;
+    if (writing && counted(r.abs)) { flag('counted', r.abs); break; }
+  }
+  if ((name === 'open' || name === 'openat' || name === 'creat') && ret >= 0) {
+    state.fds[String(ret)] = openedKnown ? opened : '';
+  }
 }
 process.stdout.write(hit ? 'hit' : 'miss');
 NODE

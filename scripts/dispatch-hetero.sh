@@ -6890,7 +6890,9 @@ grok_boundary_arm() {
   [ "$GROK_BOUNDARY_SCOPE" = ownproc ] || return 0
   command -v strace >/dev/null 2>&1 || return 0
   GROK_BOUNDARY_LOG="$(mktemp -t dispatch-hetero-grok-boundary-XXXXXX)" || { GROK_BOUNDARY_LOG=""; return 0; }
-  GROK_BOUNDARY_PREFIX=(strace -f -q -o "$GROK_BOUNDARY_LOG" -e trace=open,openat,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,linkat --)
+  # -s 4096: the default 32-byte string cap truncates checkout paths, and a truncated
+  # write is then invisible. chdir/fchdir/clone/vfork/fork feed the per-pid cwd.
+  GROK_BOUNDARY_PREFIX=(strace -f -q -s 4096 -o "$GROK_BOUNDARY_LOG" -e trace=chdir,fchdir,clone,clone3,fork,vfork,open,openat,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,linkat --)
 }
 
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT

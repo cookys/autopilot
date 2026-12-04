@@ -53,6 +53,12 @@ case "$MODE" in
     git add ok.txt
     git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
     ;;
+  chdirwrite)
+    (cd "$MAIN" && echo owned > owned-by-chdir.txt) || exit 1
+    echo ok > ok.txt
+    git add ok.txt
+    git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
+    ;;
 esac
 exit 0
 EOF
@@ -107,5 +113,111 @@ JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "mutant: missing JSON: $OUT"
 assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "mutant: allcheckout rejects the other lane (err=$(json_get "$JSON" error))"
 assert_contains "$JSON" "main_checkout_mutated" "mutant: boundary_code main_checkout_mutated"
+
+# Relative write after chdir into the main checkout is this worker's write.
+# Break-it: drop chdir from the trace and the same write is classified foreign.
+OUT="$(run_dispatch "$SCRIPT" feat/grok-chdir chdirwrite)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "chdir: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "chdir: relative write after cd is boundary_rejected (err=$(json_get "$JSON" error))"
+assert_contains "$JSON" "main_checkout_mutated" "chdir: boundary_code main_checkout_mutated"
+TREE="$TEST_TMP/tree-chdir"
+mkdir -p "$TREE"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
+  's/trace=chdir,fchdir/trace=fchdir/'
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-chdir-mut chdirwrite)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "chdir mutant: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "committed" "chdir mutant: without chdir in the trace the relative write is missed (err=$(json_get "$JSON" error))"
+
+# Break-it: default strace string cap truncates checkout paths, so a foreign merge is
+# no longer positively separable from this worker and the round is rejected.
+TREE="$TEST_TMP/tree-strlen"
+mkdir -p "$TREE"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
+  's/-s 4096 //'
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-strlen-mut foreign)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "strlen mutant: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "strlen mutant: truncated paths fail toward detecting (err=$(json_get "$JSON" error))"
+assert_contains "$JSON" "main_checkout_mutated" "strlen mutant: boundary_code main_checkout_mutated"
+
+# Parser cases that do not need a full dispatch: dirfd, clone cwd inheritance,
+# unfinished/resumed rejoin, and the own-branch ref lock.
+LIBSRC="$REPO_ROOT/scripts/lib/main-checkout-boundary.sh"
+# shellcheck disable=SC1090
+source "$LIBSRC"
+UNIT_MAIN="$TEST_TMP/unit-main"
+UNIT_WT="$TEST_TMP/unit-wt"
+mkdir -p "$UNIT_MAIN/.git/refs/heads/feat" "$UNIT_WT"
+export IS_GROK=1 GROK_BOUNDARY_SCOPE=ownproc
+MAIN_CHECKOUT="$UNIT_MAIN"
+WT="$UNIT_WT"
+BRANCH="feat/own"
+boundary_verdict() { # log body → hit|miss
+  local log="$TEST_TMP/boundary-unit.log"
+  printf '%s\n' "$1" > "$log"
+  GROK_BOUNDARY_LOG="$log"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+}
+
+OWN_REF="$UNIT_MAIN/.git/refs/heads/feat/own"
+assert_eq "$(boundary_verdict "[pid 10] openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 5
+[pid 10] openat(5, \"owned.txt\", O_WRONLY|O_CREAT, 0666) = 6")" "hit" "dirfd: relative openat on a main dirfd is this worker"
+assert_eq "$(boundary_verdict "chdir(\"$UNIT_WT\") = 0
+clone(child_stack=0, flags=SIGCHLD) = 50
+[pid 50] openat(AT_FDCWD, \"ok.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "miss" "clone: child inherits the worktree cwd, so its relative write is not main"
+assert_eq "$(boundary_verdict "[pid 111] openat(AT_FDCWD, \"$UNIT_MAIN/owned-by-worker.txt\", O_WRONLY|O_CREAT <unfinished ...>
+[pid 222] openat(AT_FDCWD, \"$UNIT_WT/ok.txt\", O_WRONLY|O_CREAT <unfinished ...>
+[pid 222] <... openat resumed> , 0666) = 4
+[pid 111] <... openat resumed> , 0666) = 3")" "hit" "rejoin: unfinished/resumed main write is this worker"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$OWN_REF.lock\", O_WRONLY|O_CREAT, 0666) = 3")" "miss" "lock: own branch ref lock is not a main-checkout write"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/heads/other.lock\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "lock: another branch's ref lock still counts"
+
+# Break-it: stop rejoining unfinished lines and the split main write disappears.
+TREE="$TEST_TMP/tree-rejoin"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's/rejoinUnfinished(text)/{ lines: text.split("\\n").filter(Boolean).map((line) => ["*", line]), leftovers: [] }/'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/rejoin-mut.log"
+  printf '%s\n' "[pid 111] openat(AT_FDCWD, \"$UNIT_MAIN/owned-by-worker.txt\", O_WRONLY|O_CREAT <unfinished ...>
+[pid 111] <... openat resumed> , 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/rejoin-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/rejoin-mut.verdict")" "miss" "rejoin mutant: split lines are dropped and the write is missed"
+
+# Break-it: drop the .lock exemption and the own-branch lock counts.
+TREE="$TEST_TMP/tree-lock"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's/rel === `${ref}.lock` || //'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/lock-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"$OWN_REF.lock\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/lock-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/lock-mut.verdict")" "hit" "lock mutant: without the exemption the own-branch lock counts"
+
+# Break-it: resolve every relative path against the worktree and dirfd opens miss.
+TREE="$TEST_TMP/tree-dirfd"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's/const base = dirfdBase(state, dirfdTok);/const base = state.cwd;/'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/dirfd-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 5
+openat(5, \"owned.txt\", O_WRONLY|O_CREAT, 0666) = 6" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/dirfd-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/dirfd-mut.verdict")" "miss" "dirfd mutant: relative to the worktree cwd misses the main dirfd write"
 
 finalize_test

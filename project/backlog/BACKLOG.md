@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0597 -->
+<!-- next-id: BL-0599 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2640,3 +2640,35 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: 本席 2026-12-04 在乾淨 develop 觀察（單 01M8YNB1YX14JNJ9N6VC7FMNH3）
 - **Pointer**: none
 - **Context**: 先在無負載主機重跑確認是否環境因素。
+
+### redact-tree 的 email 佔位對 shell／TS 測試不安全，且會碰 .hippo 與 project/backlog
+- **Id**: BL-0597
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: self
+- **Reporter**: autopilot--claude
+- **Problem**: <email> 寫進 shell 或 TS 測試造成語法錯，4 支 hooks 測試與 3 支 mods 測試紅；.hippo 與 project/backlog 被改寫後 hippo 擋提交；known-bad 與 corpus 反向樣本不該被改
+- **Impact**: 每次跑都要手動還原約 21 檔並在 leak-guard-registry 逐檔登記
+- **Trigger**: 下一次對任何 repo 跑 redact-tree --write
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: develop 清理 e67f4eccc 的 affected-suites 紅
+- **Pointer**: none
+- **Context**: scripts/redact-tree.js；預設略過 .hippo、project/backlog、known-bad、corpus；email 佔位改成 shell 安全字樣
+
+### M6 閘認得升版合併（develop→main 全部 commit 已在 develop 過閘）
+- **Id**: BL-0598
+- **Status**: open
+- **Since**: 2026-12-04
+- **Origin**: peer
+- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Report**: PM 01M8ZFHR5X91T4EM1MYJXKKCC5
+- **Reply**: none
+- **Problem**: main 落後 develop 9489 個提交，合併被 m6-merge-gate 判 no_plan，雖然這些機制都已在 develop 過閘
+- **Impact**: 每次升版都要 PM 出裁定訊息，增加 PM 與操作員負擔
+- **Trigger**: 下一次 develop 要合進 main
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: PM 01M8ZFHR5X91T4EM1MYJXKKCC5（單 01M8WKH6742X6KJ8RQE8Z3ER9G）
+- **Pointer**: none
+- **Context**: scripts/lib/new-mechanism-gate.js；合併的每個 commit 已是 origin/develop 的祖先時放行；附反向測試：含一個不在 develop 的 commit 仍被擋

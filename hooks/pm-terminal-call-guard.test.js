@@ -466,6 +466,8 @@ test('read-back on: node -e/-p whose program text is only the script path passes
     `node -e 'require("./scripts/pm-task-readback.js")' > /tmp/out`,
     "node -e scripts/pm-task-readback.js -r ./scripts/pm-task-readback.js > /tmp/out",
     "node --eval=require('./scripts/pm-task-readback.js') > /tmp/out",
+    `node -e 'this["req"+"uire"]("./scripts/pm-task-readback.js")//pm-task-readback.js' > /tmp/out`,
+    "node -e 'x=1;//pm-task-readback.js' > /tmp/out",
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
   const file = mutant('eval-path-only', 'if (evalPayloadsOnlyScriptPath(args)) return false;', 'if (false) return false;');
   try {

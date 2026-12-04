@@ -244,7 +244,7 @@ function evalPayloadsOnlyScriptPath(args) {
     const g = glued.exec(t);
     if (g) payloads.push(g[1]);
   }
-  return payloads.length > 0 && payloads.every((p) => isReadbackScript(p)) && !evalCanLoad(payloads.join('\n'));
+  return payloads.length > 0 && payloads.every((p) => /^[A-Za-z0-9_.\/-]*pm-task-readback\.js$/.test(p) && isReadbackScript(p)) && !evalCanLoad(payloads.join('\n'));
 }
 
 // The flag name (--eval, -e) is not source. Only the program text is.

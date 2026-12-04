@@ -646,7 +646,7 @@ function hubHolds(row, now) {
   if (!HELD_WAIT.test(w)) return false;
   const until = untilMs(row);
   if (until == null) return false;
-  if (Number.isNaN(until)) return true;
+  if (Number.isNaN(until)) return false;
   return until > now;
 }
 

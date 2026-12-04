@@ -902,6 +902,7 @@ test('hub external/person/train until and result_reported are not startable', ()
     ['01M8TWMTGB', 'result_reported', null],
   ];
   const expired = '01M8UNTILPASSED00000000001';
+  const garbled = '01M8GARBLEDUNTIL00000000001';
   const openId = '01M8STILLSTARTABLE000000001';
   const ballOther = '01M8BALLOTHER0000000000001';
   const ballSelf = '01M8BALLSELF00000000000001';
@@ -910,6 +911,7 @@ test('hub external/person/train until and result_reported are not startable', ()
     startable_tasks: [
       ...held.map(([id]) => ({ task_id: id, title: id, budget_capped: false })),
       { task_id: expired, title: 'until 已過', budget_capped: false },
+      { task_id: garbled, title: 'until 無法解析', budget_capped: false },
       { task_id: openId, title: '真的可開', budget_capped: false },
       { task_id: ballOther, title: '球在別人', budget_capped: false },
       { task_id: ballSelf, title: '球在自己', budget_capped: false },
@@ -918,6 +920,7 @@ test('hub external/person/train until and result_reported are not startable', ()
   const tasks = tasksFile(sb, [
     ...held.map(([task_id, state, waiting_on]) => ({ task_id, title: task_id, state, waiting_on })),
     { task_id: expired, title: 'until 已過', state: 'waiting', waiting_on: 'external:hangar until 2020-01-01T00:00:00Z' },
+    { task_id: garbled, title: 'until 無法解析', state: 'waiting', waiting_on: 'external:vendor until next-week' },
     { task_id: openId, title: '真的可開', state: 'queued', waiting_on: null },
     { task_id: ballOther, title: '球在別人', state: 'queued', waiting_on: null, ball: 'other' },
     { task_id: ballSelf, title: '球在自己', state: 'waiting', waiting_on: 'external:hangar until 2099-01-01T00:00:00Z', ball: 'self' },
@@ -927,6 +930,7 @@ test('hub external/person/train until and result_reported are not startable', ()
   assert.equal(body.decision, 'block');
   assert.match(body.reason, new RegExp(openId));
   assert.match(body.reason, new RegExp(expired));
+  assert.match(body.reason, new RegExp(garbled));
   assert.match(body.reason, new RegExp(ballSelf));
   for (const [id] of held) assert.doesNotMatch(body.reason, new RegExp(id));
   assert.doesNotMatch(body.reason, new RegExp(ballOther));

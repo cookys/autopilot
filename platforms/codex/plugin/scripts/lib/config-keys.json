@@ -768,6 +768,71 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_DECISION_UNBOUND_STOP",
+      "default": null,
+      "readers": [
+        "hooks/decision-unbound-stop.js"
+      ],
+      "relates": [
+        "decision_unbound_stop"
+      ],
+      "summary": "1 turns the decision-unbound-stop hook on (same as config decision_unbound_stop true), 0 forces it off."
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_unbound_stop",
+      "default": false,
+      "readers": [
+        "hooks/decision-unbound-stop.js"
+      ],
+      "relates": [
+        "AUTOPILOT_DECISION_UNBOUND_STOP",
+        "decision_unbound_script",
+        "decision_unbound_notice_file"
+      ],
+      "summary": "true makes the decision-unbound-stop hook run the PM unbound script on Stop and block when it exits 3.",
+      "type": "boolean"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_unbound_script",
+      "default": null,
+      "readers": [
+        "hooks/decision-unbound-stop.js"
+      ],
+      "relates": [
+        "decision_unbound_stop"
+      ],
+      "summary": "Path of the PM unbound script run as `python3 <script> unbound --transcript <path>` by decision-unbound-stop.",
+      "type": "string"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "decision_unbound_notice_file",
+      "default": null,
+      "readers": [
+        "hooks/decision-unbound-stop.js"
+      ],
+      "relates": [
+        "decision_unbound_stop"
+      ],
+      "summary": "Spool file decision-unbound-stop appends fail-open notices to (ISO time, decision-unbound-stop, fail-open, reason; tab separated).",
+      "type": "string"
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_PM_READBACK",
       "default": null,
       "readers": [

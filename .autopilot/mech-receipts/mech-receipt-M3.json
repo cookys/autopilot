@@ -2,14 +2,14 @@
   "plan": "pm:knowledge/plans/2026-11-30-tracking-loss-mechanisms.md@090772cf923808fee51e4eadbd99057025781594#M3",
   "plan_base_sha": "090772cf923808fee51e4eadbd99057025781594",
   "trio_artifact": "trio-M3.json",
-  "pm_ruling": "01M8ZBVKX237H1YJ0XBHVGP6NH",
-  "note": "PM ruling 01M8ZBVKX237H1YJ0XBHVGP6NH: one single-seat SHIP-AS-IS review (of 3961713a5311d6315261a1d60cd0285f303c3387) counts as implements.",
+  "pm_ruling": "01M903AS4SZKFJP86B43SZ0FBP",
+  "note": "PM ruling 01M903AS4SZKFJP86B43SZ0FBP: one single-seat SHIP-AS-IS review (of b033c46ef18e7a5b4d9f9c799759c82e9538a8dc) counts as implements.",
   "impl_review": {
     "reviewer": "codex/gpt-6.1-sol",
     "verdict": "implements",
     "mechanism_id": "M3",
     "source_verdict": "SHIP-AS-IS",
-    "source_head_sha": "3961713a5311d6315261a1d60cd0285f303c3387",
+    "source_head_sha": "b033c46ef18e7a5b4d9f9c799759c82e9538a8dc",
     "review_verbatim": {
       "runner": "codex",
       "model": "gpt-6.1-sol",
@@ -17,27 +17,39 @@
       "verdict": "SHIP-AS-IS",
       "findings": "none",
       "findings_list": [],
-      "no_finding_proof": "checked=both scanner changes and added symlink regression cases; evidence=both copies use find -L, retain exit 2 on traversal failure, and include assertions for reporting a symlinked SUNSET copy and rejecting a directory loop; conclusion=no concrete missed-violation defect is introduced by the supplied diff; tests were not run",
-      "raw_log": "/tmp/dispatch-review-log-1C1S7t",
+      "no_finding_proof": "checked=activation, script invocation, exit handling, timeout, Stop recursion bypass, registrations, config keys and hook counts; evidence=exit 3 blocks with exit 2 and five stderr lines, other outcomes fail open, timeout uses 2000ms and SIGKILL, stop_hook_active bypasses execution, and matching mirror/config/count updates are present; added tests cover these behaviors but were not executed; conclusion=the supplied diff satisfies the frozen specification with no identified MUST-FIX",
+      "raw_log": "/tmp/dispatch-review-log-nepHLd",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",
-      "diff_sha256": "fd269d51cda904df60c30fdd97640290e365ea3ddddb55379d90d46bde180161",
-      "head_sha": "3961713a5311d6315261a1d60cd0285f303c3387"
+      "diff_sha256": "1893bb3b2f89bc63cea02bd3502f1b69baf5963a38e2b380c3f58c96c9606970",
+      "head_sha": "b033c46ef18e7a5b4d9f9c799759c82e9538a8dc"
     }
   },
   "files": [
     {
-      "path": "scripts/CLAUDE.md",
+      "path": "hooks/README.md",
       "mode": "100644",
-      "before": "d32e053ac37b0e48c938c889c85d897d1a8f5d7e",
-      "after": "c1c3ac1d009175e760c2ba4f674ee232b45f4d83"
+      "before": "e9191617279b2e209c49f4af8388edba8cf0e8c3",
+      "after": "6f8f6d2ba64a4396e3d57d28324074b8078e3918"
     },
     {
-      "path": "scripts/check-single-home.sh",
-      "mode": "100755",
+      "path": "hooks/decision-unbound-stop.js",
+      "mode": "100644",
       "before": null,
-      "after": "628117815a145a4d2de7adb235a5c6562c9cb98b"
+      "after": "12c1439acbf8b7e86a83d85345d155f18cfdd462"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "f13c6afec5b0ebcf672a88ae03f41a1a6ebee227",
+      "after": "a421843eaeecc1d758806a3945c76ac35f0c7267"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "d2bc3847381a35a9ae2883ceb57d5ec8b022134b",
+      "after": "61004e5c1f2803532805f3fdc61f1a273e615f8a"
     }
   ]
 }

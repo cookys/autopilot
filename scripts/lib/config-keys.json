@@ -6047,6 +6047,21 @@
       "summary": "Set to \"off\" to stop the subagent activity stamps."
     },
     {
+      "name": "AUTOPILOT_AGENT_CHILD_REPORT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/subagent-refill.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_SUBAGENT_REFILL"
+      ],
+      "note": "off, 0 or false skips the PreToolUse pending-start queue and the UserPromptSubmit seat-floor nudge in hooks/subagent-refill.js. The delivered-record child-start path stays on. Unset keeps both on."
+    },
+    {
       "name": "AUTOPILOT_ALLOW_REAL_STORE_WITH_BIN_OVERRIDE",
       "kind": "env",
       "audience": "user",

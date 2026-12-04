@@ -111,13 +111,39 @@ try {
   check(/restricted_operator_private_workdir/.test(dh(placeholder)), 'negative control: dispatch-hetero without --exam is still refused from the git exam repo');
   check(/restricted_operator_exam_real_source/.test(dh(path.join(__dirname, '..'), '--exam')), 'negative control: dispatch-hetero --exam with a real source repo is refused');
 
-  // (4) the SWE34 bank (T1) for a restricted engine that takes T0 only is not eligible, which is not a failure.
+  // (4) SWE34 private originals stay closed. A de-identified pack is T1 and opens only after a clean leak-scan.
   const sw = pc.bankEligibility('swe34', MM.runner, MM.model, MM.endpoint);
-  check(sw.eligible === false && sw.status === 'not_eligible_cn' && sw.tier === 'T1', 'SWE34 for MiniMax is not_eligible_cn');
+  check(sw.eligible === false && sw.status === 'not_eligible_cn' && sw.tier === 'T1', 'SWE34 private original for MiniMax is not_eligible_cn');
   check(pc.bankEligibility('synthetic', MM.runner, MM.model, MM.endpoint).eligible === true, 'the synthetic bank (T0) is eligible for MiniMax');
-  check(pc.bankEligibility('swe34', 'cc-shim', 'kimi-k3', 'https://api.moonshot.cn/v1').status === 'not_eligible_cn', 'SWE34 is not_eligible_cn for every restricted CN cloud operator, T1 rule or not');
+  check(pc.bankEligibility('swe34', 'cc-shim', 'kimi-k3', 'https://api.moonshot.cn/v1').status === 'not_eligible_cn', 'SWE34 private original is not_eligible_cn for a T1 restricted operator');
   check(pc.bankEligibility('swe34', 'codex', 'gpt-6', '').eligible === true, 'SWE34 stays eligible for a non-CN engine');
   check(pc.bankEligibility('swe34', 'codex', 'gpt-6', '').status === 'eligible', 'a non-CN engine is eligible');
+
+  const kimi = ['cc-shim', 'kimi-k3', 'https://api.moonshot.cn/v1'];
+  const pack = path.join(root, 'swe34-pack');
+  fs.mkdirSync(pack);
+  fs.writeFileSync(path.join(pack, 'clean-item.md'), 'increment the counter and return the new total\n');
+  const homeLeak = ['', 'home', 'someone', 'notes'].join('/');
+  fs.writeFileSync(path.join(pack, 'leaky-item.md'), `read the note at ${homeLeak}\n`);
+  const before = pc.leakAudits.length;
+  const clean = pc.bankEligibility('swe34', ...kimi, { deidentified: true, packPath: pack, item: 'clean-item.md' });
+  check(clean.eligible === true && clean.status === 'eligible' && clean.tier === 'T1', 'de-identified SWE34 item with a clean leak-scan is eligible for a T1 operator');
+  const dirty = pc.bankEligibility('swe34', ...kimi, { deidentified: true, packPath: pack, item: 'leaky-item.md' });
+  check(dirty.eligible === false && dirty.status === 'not_eligible_cn' && /home_path/.test(dirty.reason), 'a leak-scan hit keeps that SWE34 item not_eligible_cn');
+  check(pc.leakAudits.length === before + 1 && pc.leakAudits[pc.leakAudits.length - 1].item === 'leaky-item.md' && pc.leakAudits[pc.leakAudits.length - 1].categories.includes('home_path'), 'a leak-scan hit writes one audit record naming the category');
+  const mmClean = pc.bankEligibility('swe34', MM.runner, MM.model, MM.endpoint, { deidentified: true, packPath: pack, item: 'clean-item.md' });
+  check(mmClean.eligible === false && mmClean.status === 'not_eligible_cn' && /T0 only/.test(mmClean.reason), 'MiniMax still refuses a clean T1 SWE34 pack');
+  const emptyPack = path.join(root, 'swe34-empty');
+  fs.mkdirSync(emptyPack);
+  const empty = pc.bankEligibility('swe34', ...kimi, { deidentified: true, packPath: emptyPack });
+  check(empty.eligible === false && empty.status === 'not_eligible_cn' && /empty/.test(empty.reason), 'an empty de-identified pack scans nothing and stays not_eligible_cn');
+  const nestedPack = path.join(root, 'swe34-nested');
+  fs.mkdirSync(path.join(nestedPack, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(nestedPack, 'sub', 'a.md'), `see ${homeLeak}\n`);
+  const nested = pc.bankEligibility('swe34', ...kimi, { deidentified: true, packPath: nestedPack });
+  check(nested.eligible === false && /home_path/.test(nested.reason), 'a leak inside a nested pack directory is found, not skipped');
+  const untouched = pc.bankEligibility('swe34', 'codex', 'gpt-6', '', { deidentified: true, packPath: pack, item: 'leaky-item.md' });
+  check(untouched.eligible === true && untouched.status === 'eligible' && pc.leakAudits.length === before + 2, 'a non-restricted operator is eligible and writes no audit');
 } finally {
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved);
   fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(rt, { recursive: true, force: true });

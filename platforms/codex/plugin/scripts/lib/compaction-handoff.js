@@ -515,12 +515,38 @@ function fleetTasksPart(title, args, cap, deadlineAt) {
 
 function renderPart(p) { return `### ${p.title}\n${p.body}\n`; }
 
-// PM go ledger (newest *-go-ledger.md in AUTOPILOT_PM_LEDGER_DIR, default ~/projects/pm/log). A lane without a PM
-// ledger has no such directory: nothing is emitted, and that is not an error.
-// The newest ledger is the one whose last dated line is newest, not the one with the newest mtime: an old weekly file
-// (2026-W46-go-ledger.md) that was touched later than the current one must not win. Only the tail of the 20 most
-// recently modified candidates is read; a file without a dated line ranks by mtime.
+// PM go ledger (current ISO week's *-go-ledger.md in AUTOPILOT_PM_LEDGER_DIR, default ~/projects/pm/log).
+// A file belongs only when its name starts with this week's `YYYY-Www-` token, or with `YYYY-MM-DD-` whose date
+// falls in that week. A lane without a PM ledger has no such directory: nothing is emitted, and that is not an error.
+// Among qualifying files the newest is the one whose last dated line is newest, not the one with the newest mtime:
+// an older week file that was touched later must not win. Only the tail of the 20 most recently modified candidates
+// is read; a file without a dated line ranks by mtime. "Now" is Date.now(), or AUTOPILOT_LEDGER_NOW (ISO timestamp) in tests.
 const LEDGER_TAIL_BYTES = 8192;
+function ledgerNowMs() {
+  const raw = process.env.AUTOPILOT_LEDGER_NOW;
+  if (raw) {
+    const t = Date.parse(raw);
+    if (Number.isFinite(t)) return t;
+  }
+  return Date.now();
+}
+function isoWeekToken(ms) {
+  const src = new Date(ms);
+  const d = new Date(Date.UTC(src.getUTCFullYear(), src.getUTCMonth(), src.getUTCDate()));
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const week = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+function ledgerNameInCurrentWeek(name, nowMs) {
+  const token = isoWeekToken(nowMs);
+  if (name.startsWith(`${token}-`)) return true;
+  const dated = /^(\d{4}-\d{2}-\d{2})-/.exec(name);
+  if (!dated) return false;
+  const day = Date.parse(`${dated[1]}T00:00:00Z`);
+  return Number.isFinite(day) && isoWeekToken(day) === token;
+}
 function lastLedgerStamp(file) {
   let fd;
   try {
@@ -533,9 +559,10 @@ function lastLedgerStamp(file) {
   } catch { return ''; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ } }
 }
 function newestLedgerName(dir) {
+  const nowMs = ledgerNowMs();
   const candidates = [];
   for (const n of fs.readdirSync(dir)) {
-    if (!/-go-ledger\.md$/.test(n)) continue;
+    if (!/-go-ledger\.md$/.test(n) || !ledgerNameInCurrentWeek(n, nowMs)) continue;
     candidates.push({ n, m: fs.statSync(path.join(dir, n)).mtimeMs });
   }
   candidates.sort((x, y) => y.m - x.m);

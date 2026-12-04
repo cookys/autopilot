@@ -40,6 +40,8 @@ mkgate "$NOW_MS"
 export AUTOPILOT_CAPACITY_AR_GATE_FILE="$TEST_TMP/cap/ar-gate.v1.json"
 LEDGER="$TEST_TMP/ledger"; mkdir -p "$LEDGER"
 export AUTOPILOT_PM_LEDGER_DIR="$LEDGER"
+# Fixture dates 2026-11-12 and 2026-11-13 are ISO week 2026-W46. Real "now" must not select them.
+export AUTOPILOT_LEDGER_NOW="2026-11-12T12:00:00Z"
 
 mkfleet() { # $1 = body of the stub (sh)
   printf '#!/bin/sh\n%s\n' "$1" > "$STUB/fleet"; chmod +x "$STUB/fleet"; export AUTOPILOT_FLEET_BIN="$STUB/fleet"
@@ -137,16 +139,25 @@ assert_not_contains "$OUT" "PM ledger tail" "absent ledger dir: nothing emitted"
 assert_not_contains "$OUT" "no-such-ledger-dir" "absent ledger dir: no error text"
 assert_contains "$OUT" "TAILMARK-user-turn" "absent ledger dir: restore intact"
 
-# --- 5d. current-week ledger wins even when an older-named weekly file has a newer mtime -------------
+# --- 5d. current ISO week only: a stale week file with a newer mtime is ignored; only-stale and empty stay silent
 WKDIR="$TEST_TMP/ledger-weeks"; mkdir -p "$WKDIR"
 printf -- '- 2026-11-16T10:00Z W46-STALE-LINE\n' > "$WKDIR/2026-W46-go-ledger.md"
 printf -- '- 2026-11-28T10:00Z W48-CURRENT-LINE\n' > "$WKDIR/2026-W48-go-ledger.md"
 touch -d '1 day ago' "$WKDIR/2026-W48-go-ledger.md"
 touch "$WKDIR/2026-W46-go-ledger.md"
-AUTOPILOT_PM_LEDGER_DIR="$WKDIR" checkpoint
-assert_contains "$OUT" "### PM ledger tail (2026-W48-go-ledger.md)" "ledger tail picks the file with the newest dated line, not the newest mtime"
+AUTOPILOT_LEDGER_NOW="2026-11-28T12:00:00Z" AUTOPILOT_PM_LEDGER_DIR="$WKDIR" checkpoint
+assert_contains "$OUT" "### PM ledger tail (2026-W48-go-ledger.md)" "current-week file wins over a stale week file with a newer mtime"
 assert_contains "$OUT" "W48-CURRENT-LINE" "ledger tail carries the current-week line"
 assert_not_contains "$OUT" "W46-STALE-LINE" "stale touched week file is not read"
+STALEONLY="$TEST_TMP/ledger-stale"; mkdir -p "$STALEONLY"
+printf -- '- 2026-11-16T10:00Z ONLY-STALE-LINE\n' > "$STALEONLY/2026-W46-go-ledger.md"
+AUTOPILOT_LEDGER_NOW="2026-12-05T12:00:00Z" AUTOPILOT_PM_LEDGER_DIR="$STALEONLY" checkpoint
+assert_not_contains "$OUT" "PM ledger tail" "only stale ledgers: no PM ledger tail"
+assert_not_contains "$OUT" "ONLY-STALE-LINE" "only stale ledgers: stale line is not injected"
+EMPTYLEDGER="$TEST_TMP/ledger-empty"; mkdir -p "$EMPTYLEDGER"
+AUTOPILOT_PM_LEDGER_DIR="$EMPTYLEDGER" checkpoint
+assert_not_contains "$OUT" "PM ledger tail" "empty ledger dir: nothing emitted"
+assert_contains "$OUT" "TAILMARK-user-turn" "empty ledger dir: restore intact"
 
 # --- 6. over the cap: tree trimmed with a marker; stuck is not line-capped; untrusted text escaped
 mkfleet 'case "$*" in *--stuck*) echo "STUCKKEEP <b>y</b>";; *) i=0; while [ $i -lt 120 ]; do echo "BIGROW-$i <b>x</b>"; i=$((i+1)); done;; esac'

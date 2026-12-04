@@ -78,7 +78,8 @@ function stuckNoCardLines() {
     const { collectRows } = require('../../../scripts/operator-stuck-no-card.js');
     const rows = collectRows(process.env.OPERATOR_STUCK_FLEET_BIN || 'fleet');
     if (!rows.length) return '';
-    return `\nOperator-blocked tasks without a live decision card (${rows.length}):` + rows.slice(0, 12).map((r) => `\n- ${r.task_id} | ${r.lane} | ${r.need} | ${r.missing}`).join('');
+    const cmd = shellQuotePath(path.join(__dirname, '..', '..', '..', 'scripts', 'operator-stuck-no-card.js'));
+    return `\nOperator-blocked tasks without a live decision card (${rows.length})\nnode ${cmd}`;
   } catch { return ''; }
 }
 

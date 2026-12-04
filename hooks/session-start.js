@@ -518,6 +518,22 @@ function truncateText(text, budget) {
   return text.slice(0, headLen) + HANDOFF_TRUNCATION_MARK + text.slice(-tailLen);
 }
 
+const COMPACT_CARD_ID_RE = /\bd-[0-9a-f]{8}\b/g;
+const COMPACT_CARD_SUMMARY_RE = /^(Open decision cards|Answered, waiting for the operator's own step|Answered, not dispatched yet) \(\d+\): ([^\n]*)$/gm;
+
+// source=compact only: a decision card id already named in the fleet resume block is dropped from the
+// card-summary lines (it stays in the resume block). Other sources are returned unchanged.
+function dedupeCompactDecisionCards(context, resumeBlock, source) {
+  if (source !== 'compact') return context;
+  const seen = new Set(String(resumeBlock || '').match(COMPACT_CARD_ID_RE) || []);
+  if (!seen.size) return context;
+  return String(context).replace(COMPACT_CARD_SUMMARY_RE, (line, label, rest) => {
+    const keep = (String(rest).match(COMPACT_CARD_ID_RE) || []).filter((id) => !seen.has(id));
+    if (!keep.length) return '';
+    return `${label} (${keep.length}): ${keep.join(', ')}`;
+  });
+}
+
 function injectHandoffSection(baseContext, handoffBody) {
   const spare = EXTRA_CONTEXT_KEEP - baseContext.length - HANDOFF_PREFIX.length - HANDOFF_SUFFIX.length;
   if (spare <= 0) {
@@ -831,7 +847,7 @@ function run() {
       } catch { /* measurement only */ }
     }
     const output = buildSessionStartOutput({
-      context: context + resumeBlock,
+      context: dedupeCompactDecisionCards(context, resumeBlock, source) + resumeBlock,
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
     });
     process.stdout.write(JSON.stringify(output, null, 2).replace(/\r\n/g, '\n') + '\n');
@@ -847,4 +863,6 @@ function run() {
   }
 }
 
-run();
+if (require.main === module) run();
+
+module.exports = { dedupeCompactDecisionCards };

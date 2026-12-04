@@ -70,11 +70,14 @@ _fp_unverifiable() { printf 'UNVERIFIABLE-%s-%s-%s' "$1" "$$" "$(date +%s%N)"; }
 # Hooks and every other ref (tags, remotes, replace, notes, other branches) are guarded: the
 # fingerprint covers them, or the path is not a known exemption, and an uncertain path counts.
 # Relative paths follow each pid's cwd (chdir/fchdir, inherited across clone/vfork/fork).
-# /proc/<pid>/root, /proc/self/cwd and /proc/<pid>/fd/N are resolved back to the checkout;
-# other /proc and /dev paths are not checkout aliases. A path or unfinished syscall that cannot
-# be resolved counts as this worker's write (fail toward detecting). Only a write positively
-# outside the guarded set is ignored. Another process merging the main checkout is not in that
-# log, so that delta is ignored.
+# /proc aliases (/proc/<pid|self|thread-self>/{root,cwd,fd/N}, including non-canonical
+# spellings such as /proc/self/./root) resolve through the traced pid's recorded cwd and
+# fds, never the checker's /proc/self. A /proc path that might be filesystem-backed and
+# cannot be resolved counts as this worker's write. Explicit non-filesystem pseudo-files
+# (maps and the same class) stay exempt. /dev is not a checkout alias. An unfinished
+# syscall that cannot be resolved counts as this worker's write (fail toward detecting).
+# Only a write positively outside the guarded set is ignored. Another process merging the
+# main checkout is not in that log, so that delta is ignored.
 # Missing log or any other scope fails closed (return 1: keep the rejection).
 grok_boundary_foreign_ignored() {
   [ "${IS_GROK:-0}" -eq 1 ] || return 1
@@ -175,35 +178,89 @@ function dirfdBase(state, tok) {
   if (!Object.prototype.hasOwnProperty.call(state.fds, tok)) return null;
   return state.fds[tok] || null;
 }
-// PROC_ALIAS_RESOLVE: /proc/self/root and the cwd/fd aliases are the checkout.
-// Any other /proc path (maps, mem, stat) is not a checkout write.
-function procAlias(rel) {
-  let m = /^\/proc\/(?:self|\d+)\/root(\/.*)?$/.exec(rel);
-  if (m) return m[1] || '/';
-  m = /^\/proc\/(?:self|\d+)\/cwd(\/.*)?$/.exec(rel);
-  if (m) {
-    const pid = rel.split('/')[2];
-    let cwd;
-    try { cwd = fs.readlinkSync(pid === 'self' ? '/proc/self/cwd' : `/proc/${pid}/cwd`); }
-    catch { return null; }
-    return m[1] ? path.resolve(cwd, m[1].slice(1)) : cwd;
+// PROC_ALIAS_RESOLVE: magic links are the traced pid's root/cwd/fd, not the checker's.
+// A /proc path that might name a filesystem object and cannot be resolved is uncertain.
+// PROC_READONLY_EXEMPT: these pseudo-files are not filesystem aliases.
+const procReadonly = new Set([
+  'maps', 'smaps', 'smaps_rollup', 'numa_maps', 'mem', 'stat', 'status', 'statm',
+  'cmdline', 'comm', 'io', 'limits', 'wchan', 'syscall', 'stack', 'auxv', 'environ',
+  'cgroup', 'personality', 'pagemap', 'mounts', 'mountinfo', 'mountstats',
+]);
+function parseProcPath(rel) {
+  if (!rel.startsWith('/proc/') && rel !== '/proc') return { kind: 'other' };
+  const raw = rel.split('/');
+  const stack = [];
+  let idx = 1;
+  while (idx < raw.length) {
+    const c = raw[idx++];
+    if (c === '' || c === '.') continue;
+    if (c === '..') {
+      if (stack.length <= 1) return { kind: 'other' };
+      stack.pop();
+      continue;
+    }
+    stack.push(c);
+    if (stack[0] !== 'proc') return { kind: 'other' };
+    if (stack.length === 3 && (stack[2] === 'root' || stack[2] === 'cwd' || stack[2] === 'exe')) {
+      return { kind: stack[2], id: stack[1], rest: raw.slice(idx) };
+    }
+    if (stack.length === 4 && stack[2] === 'fd' && /^\d+$/.test(stack[3])) {
+      return { kind: 'fd', id: stack[1], fd: stack[3], rest: raw.slice(idx) };
+    }
+    if (stack.length > 3 && stack[2] === 'fd' && !/^\d+$/.test(stack[3])) return { kind: 'other' };
+    if (stack.length >= 3 && stack[2] !== 'fd') {
+      const tail = raw.slice(idx).filter((s) => s !== '' && s !== '.');
+      return { kind: 'leaf', id: stack[1], name: stack[2], more: tail.length > 0 };
+    }
   }
-  m = /^\/proc\/(?:self|\d+)\/fd\/(\d+)(\/.*)?$/.exec(rel);
-  if (m) {
-    const pid = rel.split('/')[2];
-    let target;
-    try { target = fs.readlinkSync(`/proc/${pid}/fd/${m[1]}`); }
-    catch { return null; }
-    if (!target.startsWith('/')) return '';
-    return m[2] ? path.resolve(target, m[2].slice(1)) : target;
+  return { kind: 'other' };
+}
+function procRest(rest) {
+  const parts = [];
+  for (const c of rest || []) {
+    if (c === '') continue;
+    parts.push(c);
   }
-  return '';
+  return parts.join('/');
+}
+// self and thread-self are the syscall pid. Another pid uses only recorded state.
+function procIdentityState(state, id) {
+  if (id === 'self' || id === 'thread-self') return state; // PROC_SELF_RECORDED
+  if (/^\d+$/.test(id) && states[id]) return states[id];
+  return null;
+}
+function procAlias(state, rel) {
+  // PROC_ALIAS_CANONICAL_ONLY
+  const parsed = parseProcPath(rel);
+  if (parsed.kind === 'leaf') {
+    if (!parsed.more && procReadonly.has(parsed.name) && /^(self|thread-self|\d+)$/.test(parsed.id)) return '';
+    return null; // PROC_ALIAS_UNCERTAIN
+  }
+  if (parsed.kind === 'other' || parsed.kind === 'exe') return null;
+  if (!/^(self|thread-self|\d+)$/.test(parsed.id)) return null;
+  if (parsed.kind === 'root') {
+    const rest = procRest(parsed.rest);
+    return rest ? path.resolve('/', rest) : '/';
+  }
+  const st = procIdentityState(state, parsed.id);
+  if (!st) return null;
+  if (parsed.kind === 'cwd') {
+    if (!st.cwd) return null;
+    const rest = procRest(parsed.rest);
+    return rest ? path.resolve(st.cwd, rest) : st.cwd;
+  }
+  if (!Object.prototype.hasOwnProperty.call(st.fds, parsed.fd)) return null; // PROC_FD_RECORDED
+  const target = st.fds[parsed.fd];
+  if (!target) return null;
+  if (!target.startsWith('/')) return '';
+  const rest = procRest(parsed.rest);
+  return rest ? path.resolve(target, rest) : target;
 }
 function resolveAt(state, dirfdTok, rel, trunc) {
   if (trunc || !rel) return { uncertain: true };
   if (rel.startsWith('/dev/')) return { skip: true };
   if (rel.startsWith('/proc/')) {
-    const alias = procAlias(rel);
+    const alias = procAlias(state, rel);
     if (alias == null) return { uncertain: true };
     if (alias === '') return { skip: true };
     return { abs: real(alias) };

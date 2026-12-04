@@ -3064,7 +3064,46 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Test suite parallelism override. Default is capped at 6; an explicit --jobs/--parallel N wins."
+      "note": "Test suite parallelism override for affected-suites --run. Default pool is 2. An explicit --jobs N wins. run.sh and suite-baseline keep their own cap of 6."
+    },
+    {
+      "name": "AUTOPILOT_SUITE_NICE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "19",
+      "readers": [
+        "scripts/affected-suites.js"
+      ],
+      "doc": null,
+      "relates": ["AUTOPILOT_TEST_JOBS"],
+      "note": "Niceness of each affected-suites child (nice -n). Default 19. Values above 19 are clamped. A non-integer falls back to 19."
+    },
+    {
+      "name": "AUTOPILOT_SUITE_TEST_CONCURRENCY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "1",
+      "readers": [
+        "scripts/affected-suites.js"
+      ],
+      "doc": null,
+      "relates": ["AUTOPILOT_TEST_JOBS"],
+      "note": "node --test --test-concurrency for one affected-suites child, and UV_THREADPOOL_SIZE when the caller left it unset. Default 1 so a suite does not fan out across every core."
+    },
+    {
+      "name": "AUTOPILOT_SINGLE_HOME_NICE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "19",
+      "readers": [
+        "scripts/check-single-home.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "renice -n value for the check-single-home scan. Default 19. The scan is one find at a time."
     },
     {
       "name": "AUTOPILOT_GUARD_STATS",

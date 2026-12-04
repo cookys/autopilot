@@ -3,7 +3,9 @@
 # the decision-binding rules. RULE_COPY scans only --ledger and
 # hooks/decision-gate-guard.js, by literal substring. Read-only.
 # Exit 0 pass, 1 findings, 2 usage/input.
-# Contract: this header. Findings are one line each on stdout.
+# The scan renices this process once (AUTOPILOT_SINGLE_HOME_NICE, default 19; ionice
+# class 3 when ionice is on PATH) and walks hooks/ then scripts/ one find at a time.
+# Each file is read once. Contract: this header. Findings are one line each on stdout.
 
 set -u
 
@@ -85,10 +87,23 @@ done < "$SLINES"
 
 COPY_P1=""
 COPY_P2=""
+# One process, one tree at a time. A second find must not run beside the first.
+calm_scan() {
+  local n=${AUTOPILOT_SINGLE_HOME_NICE:-19}
+  [[ "$n" =~ ^[0-9]+$ ]] || n=19
+  if [ "$n" -gt 19 ]; then n=19; fi
+  if command -v renice >/dev/null 2>&1; then
+    renice -n "$n" -p $$ >/dev/null 2>&1 || true
+  fi
+  if command -v ionice >/dev/null 2>&1; then
+    ionice -c 3 -p $$ >/dev/null 2>&1 || true
+  fi
+}
+
 scan_sunset() {
   local root="$1"
   [ -d "$root" ] || return 0
-  local f line n files
+  local f line n files hit1 hit2
   files=$(find -L "$root" -type f) || { echo "check-single-home: unreadable $root" >&2; exit 2; }
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -99,23 +114,24 @@ scan_sunset() {
     esac
     [ -r "$f" ] || { echo "check-single-home: unreadable $f" >&2; exit 2; }
     n=0
+    hit1=0
+    hit2=0
     while IFS= read -r line || [ -n "$line" ]; do
       n=$((n + 1))
-      if [[ "$line" =~ SUNSET:[[:space:]]*P1([^0-9]|$) ]]; then
+      if [ "$hit1" -eq 0 ] && [[ "$line" =~ SUNSET:[[:space:]]*P1([^0-9]|$) ]]; then
         COPY_P1+="$f:$n"$'\n'
-        break
+        hit1=1
       fi
-    done < "$f"
-    n=0
-    while IFS= read -r line || [ -n "$line" ]; do
-      n=$((n + 1))
-      if [[ "$line" =~ SUNSET:[[:space:]]*P2([^0-9]|$) ]]; then
+      if [ "$hit2" -eq 0 ] && [[ "$line" =~ SUNSET:[[:space:]]*P2([^0-9]|$) ]]; then
         COPY_P2+="$f:$n"$'\n'
-        break
+        hit2=1
       fi
+      [ "$hit1" -eq 1 ] && [ "$hit2" -eq 1 ] && break
     done < "$f"
   done <<< "$files"
 }
+
+calm_scan
 
 scan_sunset "$REPO/hooks"
 scan_sunset "$REPO/scripts"

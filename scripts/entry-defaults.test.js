@@ -28,7 +28,7 @@ test('affected-suites, run.sh and suite-baseline default to parallel and --seria
   const n = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
   const jsJobs = Math.min(6, Math.max(2, Math.floor(n / 2)));
   const as = jobsOf(run('node', [path.join(ROOT, 'scripts/affected-suites.js'), '--dry-run']));
-  assert.deepStrictEqual(as, { mode: 'parallel', jobs: jsJobs });
+  assert.deepStrictEqual(as, { mode: 'parallel', jobs: 2 });
   assert.deepStrictEqual(jobsOf(run('node', [path.join(ROOT, 'scripts/affected-suites.js'), '--dry-run', '--serial'])), { mode: 'serial', jobs: 1 });
   assert.deepStrictEqual(jobsOf(run('node', [path.join(ROOT, 'scripts/affected-suites.js'), '--dry-run', '--jobs', '1'])), { mode: 'serial', jobs: 1 });
 
@@ -55,8 +55,9 @@ test('default jobs are capped at 6; AUTOPILOT_TEST_JOBS and --jobs override', ()
   assert.strictEqual(jobsOf(run('bash', [sh, '--dry-run', '--parallel'], fake)).jobs, 6);
   assert.strictEqual(jobsOf(run('bash', [sh, '--dry-run', '--jobs', '9'], fake)).jobs, 9);
   assert.strictEqual(jobsOf(run('node', [js, '--dry-run', '--jobs', '9'])).jobs, 9);
+  assert.strictEqual(jobsOf(run('node', [js, '--dry-run'], fake)).jobs, 2);
   const env = { ...fake, AUTOPILOT_TEST_JOBS: '8' };
   assert.strictEqual(jobsOf(run('bash', [sh, '--dry-run'], env)).jobs, 8);
   assert.strictEqual(jobsOf(run('node', [js, '--dry-run'], env)).jobs, 8);
-  assert.ok(jobsOf(run('node', [js, '--dry-run'], { AUTOPILOT_TEST_JOBS: 'x' })).jobs <= 6);
+  assert.strictEqual(jobsOf(run('node', [js, '--dry-run'], { AUTOPILOT_TEST_JOBS: 'x' })).jobs, 2);
 });

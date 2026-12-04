@@ -275,6 +275,71 @@ run_check --s-lines "$STJ/s.tsv" --ledger "$STJ/ledger.sh" --repo "$STJ"
 assert_eq "$RC" 0 "*.test.js outside tests/ is excluded from SUNSET copies"
 assert_not_contains "$OUT" "STALE_COPY" "no stale copy from a test fixture"
 
+# Reverse: check-single-home renices once and never overlaps finds.
+# Dropping renice, or starting a second find before the first returns, fails these.
+CAPBIN="$(mktemp -d)"
+CAPLOG="$TEST_TMP/cap-log"
+: > "$CAPLOG"
+cat > "$CAPBIN/renice" <<'EOF'
+#!/bin/sh
+printf 'renice %s\n' "$*" >> "$CAPLOG"
+exit 0
+EOF
+cat > "$CAPBIN/ionice" <<'EOF'
+#!/bin/sh
+printf 'ionice %s\n' "$*" >> "$CAPLOG"
+exit 0
+EOF
+cat > "$CAPBIN/find" <<'EOF'
+#!/bin/sh
+dir="${CAP_FIND_DIR:?}"
+exec 9>>"$dir/lock"
+flock 9
+cur=$(cat "$dir/cur" 2>/dev/null || echo 0)
+cur=$((cur + 1))
+echo "$cur" > "$dir/cur"
+max=$(cat "$dir/max" 2>/dev/null || echo 0)
+if [ "$cur" -gt "$max" ]; then echo "$cur" > "$dir/max"; fi
+flock -u 9
+sleep 0.2
+/usr/bin/find "$@"
+rc=$?
+exec 9>>"$dir/lock"
+flock 9
+cur=$(cat "$dir/cur")
+echo $((cur - 1)) > "$dir/cur"
+flock -u 9
+exit "$rc"
+EOF
+chmod 755 "$CAPBIN/renice" "$CAPBIN/ionice" "$CAPBIN/find"
+CAPDIR="$TEST_TMP/find-cap"
+mkdir -p "$CAPDIR"
+echo 0 > "$CAPDIR/cur"
+echo 0 > "$CAPDIR/max"
+NR="$(mkrepo nice-scan)"
+{ tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$NR/s.tsv"
+printf 'echo ok\n' > "$NR/ledger.sh"
+printf '// SUNSET: P1 x\n# SUNSET: P2 x\n' > "$NR/hooks/c.js"
+PATH="$CAPBIN:$PATH" CAPLOG="$CAPLOG" CAP_FIND_DIR="$CAPDIR" \
+  "$SCRIPT" --s-lines "$NR/s.tsv" --ledger "$NR/ledger.sh" --repo "$NR" >"$TEST_TMP/out" 2>"$TEST_TMP/err"
+RC=$?
+OUT=$(cat "$TEST_TMP/out")
+assert_eq "$RC" 0 "renice wrappers still pass an open scan"
+assert_eq "$(grep -c '^renice ' "$CAPLOG")" 1 "renice runs once"
+assert_contains "$(cat "$CAPLOG")" "renice -n 19 -p" "default nice is 19"
+assert_contains "$(cat "$CAPLOG")" "ionice -c 3 -p" "ionice class 3 when ionice is on PATH"
+assert_eq "$(cat "$CAPDIR/max")" 1 "finds do not overlap"
+: > "$CAPLOG"
+echo 0 > "$CAPDIR/cur"
+echo 0 > "$CAPDIR/max"
+PATH="$CAPBIN:$PATH" CAPLOG="$CAPLOG" CAP_FIND_DIR="$CAPDIR" AUTOPILOT_SINGLE_HOME_NICE=7 \
+  "$SCRIPT" --s-lines "$NR/s.tsv" --ledger "$NR/ledger.sh" --repo "$NR" >"$TEST_TMP/out" 2>"$TEST_TMP/err"
+RC=$?
+OUT=$(cat "$TEST_TMP/out")
+assert_eq "$RC" 0 "nice override still passes"
+assert_contains "$(cat "$CAPLOG")" "renice -n 7 -p" "AUTOPILOT_SINGLE_HOME_NICE overrides renice"
+rm -rf "$CAPBIN"
+
 # template literal spanning lines: a lone /* inside it cannot hide later rules
 TL="$(mkrepo template)"
 { tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$TL/s.tsv"

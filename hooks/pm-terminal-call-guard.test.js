@@ -451,6 +451,28 @@ test('read-back on: node -e/-p that only takes the script name as an argument pa
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
 });
 
+test('read-back on: node -e/-p whose program text is only the script path passes with a redirect', () => {
+  const env = rbOn();
+  for (const cmd of [
+    "node -e scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'scripts/pm-task-readback.js' > /tmp/out",
+    "node --eval=scripts/pm-task-readback.js > /tmp/out",
+    "node -escripts/pm-task-readback.js >> /tmp/out",
+    "node -p ./scripts/pm-task-readback.js | cat",
+    "node --print=scripts/pm-task-readback.js &> /tmp/out",
+  ]) assert.ok(passed(bash(cmd, { env })), cmd);
+  for (const cmd of [
+    "node scripts/pm-task-readback.js > /tmp/out",
+    `node -e 'require("./scripts/pm-task-readback.js")' > /tmp/out`,
+    "node -e scripts/pm-task-readback.js -r ./scripts/pm-task-readback.js > /tmp/out",
+    "node --eval=require('./scripts/pm-task-readback.js') > /tmp/out",
+  ]) assert.ok(denied(bash(cmd, { env })), cmd);
+  const file = mutant('eval-path-only', 'if (evalPayloadsOnlyScriptPath(args)) return false;', 'if (false) return false;');
+  try {
+    assert.ok(denied(bash("node -e scripts/pm-task-readback.js > /tmp/out", { env, hook: file })), 'without the path-only exception the redirect is blocked');
+  } finally { fs.unlinkSync(file); }
+});
+
 test('read-back on: node -e spelling of a loader is refused even inside a string', () => {
   const env = rbOn();
   const cmd = "node -e 'console.log(\"import\", \"child_process\", \"pm-task-readback\")' scripts/pm-task-readback.js > /tmp/out";

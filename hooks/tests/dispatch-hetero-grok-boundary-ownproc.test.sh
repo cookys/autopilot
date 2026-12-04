@@ -230,6 +230,28 @@ assert_eq "$(boundary_verdict "openat2(AT_FDCWD, \"$UNIT_MAIN/owned-by-openat2.t
 assert_eq "$(boundary_verdict "link(\"$UNIT_WT/ok.txt\", \"$UNIT_MAIN/owned-by-link.txt\") = 0")" "hit" "link: new name in the main checkout is this worker"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/root$UNIT_MAIN/owned-by-proc.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc root: alias resolves into the main checkout"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/maps\", O_RDONLY) = 3")" "miss" "proc maps: not a checkout alias"
+# Checker cwd/fd differ from the traced worker. self aliases use the log's recorded state.
+mkdir -p "$UNIT_WT/checker-cwd"
+assert_eq "$(
+  cd "$UNIT_WT/checker-cwd"
+  boundary_verdict "chdir(\"$UNIT_MAIN\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/owned-by-cwd.txt\", O_WRONLY|O_CREAT, 0666) = 3"
+)" "hit" "proc cwd: traced cwd is the checkout even when the checker cwd is not"
+assert_eq "$(
+  cd "$UNIT_MAIN"
+  boundary_verdict "chdir(\"$UNIT_WT\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/ok.txt\", O_WRONLY|O_CREAT, 0666) = 3"
+)" "miss" "proc cwd: traced worktree cwd is not a main write when the checker sits in main"
+exec 5<"$UNIT_WT"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/owned-by-fd.txt\", O_WRONLY|O_CREAT, 0666) = 6")" "hit" "proc fd: traced dirfd is the checkout even when the checker fd 5 is not"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_WT\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/ok.txt\", O_WRONLY|O_CREAT, 0666) = 6")" "miss" "proc fd: traced worktree dirfd is not a main write"
+assert_eq "$(boundary_verdict "fchdir(99) = 0
+openat(AT_FDCWD, \"/proc/self/cwd/owned-by-unknown-cwd.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc cwd: unknown traced cwd is uncertain"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/thread-self/root$UNIT_MAIN/owned-by-thread.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc thread-self: root alias resolves into the main checkout"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/./root$UNIT_MAIN/owned-by-dot.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc dot: non-canonical root alias resolves into the main checkout"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/not-a-pseudo-file\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc unknown: a path that might be filesystem-backed is uncertain"
 
 # Break-it: stop rejoining unfinished lines and the split main write disappears.
 TREE="$TEST_TMP/tree-rejoin"
@@ -345,6 +367,57 @@ sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
   if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
 ) > "$TEST_TMP/proc-mut.verdict"
 assert_eq "$(cat "$TEST_TMP/proc-mut.verdict")" "miss" "proc mutant: skipping /proc misses the root alias"
+
+# Break-it: resolve /proc/self from the checker, not the traced pid. The checkout write disappears.
+TREE="$TEST_TMP/tree-procself"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#return state; // PROC_SELF_RECORDED#return { cwd: fs.readlinkSync("/proc/self/cwd"), fds: state.fds };#'
+(
+  cd "$UNIT_WT/checker-cwd"
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procself-mut.log"
+  printf '%s\n' "chdir(\"$UNIT_MAIN\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/owned-by-cwd.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procself-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procself-mut.verdict")" "miss" "proc self mutant: checker cwd hides the traced checkout write"
+TREE="$TEST_TMP/tree-procfd"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#const target = st.fds\[parsed.fd\];#const target = fs.readlinkSync("/proc/self/fd/" + parsed.fd);#'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procfd-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/owned-by-fd.txt\", O_WRONLY|O_CREAT, 0666) = 6" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procfd-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procfd-mut.verdict")" "miss" "proc fd mutant: checker fd 5 hides the traced checkout write"
+
+# Break-it: only the three canonical /proc/self|/proc/<pid> regexes. Aliases fall through to skip.
+TREE="$TEST_TMP/tree-procalias"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#// PROC_ALIAS_CANONICAL_ONLY#if (!/^\\/proc\\/(self|\\d+)\\/(root|cwd|fd\\/\\d+)/.test(rel)) return '"'"''"'"';#'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procalias-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"/proc/thread-self/root$UNIT_MAIN/owned-by-thread.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procalias-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procalias-mut.verdict")" "miss" "proc alias mutant: thread-self root falls through and is missed"
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procdot-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"/proc/self/./root$UNIT_MAIN/owned-by-dot.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procdot-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procdot-mut.verdict")" "miss" "proc alias mutant: dotted root falls through and is missed"
 
 # Integration: link(2) into the main checkout is this worker. Dropping link from the
 # trace list makes the same write look foreign.

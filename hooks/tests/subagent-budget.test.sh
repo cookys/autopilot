@@ -678,4 +678,44 @@ expect_allow sl5 'Engine: sonnet\nLane: slx\ngo' "" "SL past single-line reviewe
 AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow sl1b 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL warn mode stays warn at the ceiling"
 assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "SL warn mode note"
 
+# ---- 操作員 12-01：基礎席位超過 runaway（24/8）只警告。一般 lane 席仍 deny。拿掉五席名單後同一讀數改 deny。 ----
+unset AUTOPILOT_SUBAGENT_BUDGET_MODE
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=8
+mk infra24 "$(same_lane 24 infra)"
+infra_fire() {
+  FLEET_ADDRESS="fixture/seat/$1" AUTOPILOT_FLEET_ADDRESS="" fire infra24 'Engine: sonnet\nLane: infra\ngo'
+}
+for seat in pm--claude hangar--claude ops--claude ops-2--claude capacity--claude; do
+  infra_fire "$seat"
+  assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "infra_${seat}_24_of_8_warns: not denied"
+  assert_contains "$__RUN_STDOUT" "infra seat, not blocking" "infra_${seat}_24_of_8_warns: warning context"
+  assert_contains "$__RUN_STDOUT" "lane_dispatch_max 24 is 3.0x its limit 8" "infra_${seat}_24_of_8_warns: names 24/8"
+  assert_eq 0 "$__RUN_EXIT" "infra_${seat}_24_of_8_warns: exit 0"
+  assert_contains "$__RUN_STDERR" "infra seat, not blocking" "infra_${seat}_24_of_8_warns: stderr log"
+done
+FLEET_ADDRESS="fixture/seat/lane--claude" AUTOPILOT_FLEET_ADDRESS="" fire infra24 'Engine: sonnet\nLane: infra\ngo'
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "lane_seat_24_of_8_denies: same 24/8 still denied"
+assert_contains "$__RUN_STDOUT" "runaway" "lane_seat_24_of_8_denies: runaway deny"
+# remind mode is also a ceiling: a foundation seat at 1x warns, a lane seat denies
+export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
+mk infra9 "$(same_lane 8 infra9)"
+FLEET_ADDRESS="fixture/seat/pm--claude" AUTOPILOT_FLEET_ADDRESS="" fire infra9 'Engine: sonnet\nLane: infra9\ngo'
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "infra_pm_remind_8_of_8_warns: not denied"
+assert_contains "$__RUN_STDOUT" "infra seat, not blocking" "infra_pm_remind_8_of_8_warns: warning context"
+FLEET_ADDRESS="fixture/seat/lane--claude" AUTOPILOT_FLEET_ADDRESS="" fire infra9 'Engine: sonnet\nLane: infra9\ngo'
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "lane_seat_remind_8_of_8_denies"
+unset AUTOPILOT_SUBAGENT_BUDGET_MODE
+# (c) clearing INFRA_SEAT_MEMBERS makes the pm 24/8 case deny
+node -e '
+  const hook = require(process.argv[1]);
+  hook.INFRA_SEAT_MEMBERS.clear();
+  process.env.FLEET_ADDRESS = "fixture/seat/pm--claude";
+  process.env.AUTOPILOT_FLEET_ADDRESS = "";
+  const payload = JSON.parse(process.argv[2]);
+  hook.run(payload);
+' "$HOOKS_DIR/$HOOK" "$(payload infra24 'Engine: sonnet\nLane: infra\ngo')" >"$TEST_TMP/infra-cleared.out"
+assert_contains "$(cat "$TEST_TMP/infra-cleared.out")" '"permissionDecision":"deny"' "infra_exception_removed_pm_24_denies"
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4
+unset FLEET_ADDRESS
+
 finalize_test

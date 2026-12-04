@@ -433,6 +433,7 @@ test('read-back on: node -e/-p that only takes the script name as an argument pa
     "node -e '0' --loader ./scripts/pm-task-readback.js > /tmp/out",
     "node -e '0' --experimental-loader ./scripts/pm-task-readback.js > /tmp/out",
     `node -e 'this["req"+"uire"]("child_"+"pro"+"cess")["ex"+"ecFileSync"]("node",["scripts/pm-task-readback.js"])' > /tmp/out`,
+    "node --eval='require(\"./scripts/pm-task-readback.js\");\n0' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'console.log(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
     "node -p 'process.argv[1]' scripts/pm-task-readback.js | cat",
     "node -e 'require(\"fs\").statSync(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",

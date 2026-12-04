@@ -126,7 +126,8 @@ const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 j.trio.pop();
 fs.writeFileSync(process.argv[2], JSON.stringify(j));
 ' "$REPO_ROOT/scripts/lib/routing-table.json" "$BROKEN_TABLE"
-NAMES_BROKEN="$(trio_seat_names "$HOME_EMPTY" "$CFG_EMPTY" "$BROKEN_TABLE")"
+NAMES_BROKEN="$(trio_seat_names "$HOME_EMPTY" "$CFG_EMPTY" "$BROKEN_TABLE" 2>/dev/null || true)"
+assert_eq "$NAMES_BROKEN" "" "a broken trio table prints no seats at all (no partial panel)"
 (
   assert_eq "$NAMES_BROKEN" "$NAMES_EMPTY" "trio seat names byte-identical across HOME and reviewer override"
   [[ ${#__TEST_FAIL_MSGS[@]} -gt 0 ]]

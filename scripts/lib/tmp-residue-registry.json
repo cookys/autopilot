@@ -984,6 +984,20 @@
    "owner": "hooks/subagent-refill.test.js",
    "retention_days": 1,
    "reason": "Sandbox root for one subagent-refill hook test; the test removes it when the case ends."
+  },
+  {
+   "pattern": "qcn-placeholder-src-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/qualification-cn-precheck.js",
+   "retention_days": 1,
+   "reason": "Placeholder source repo for one engine-qualify exam administration; created under its work root, removed with it."
+  },
+  {
+   "pattern": "qcn-precheck-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/qualification-cn-precheck.js",
+   "retention_days": 1,
+   "reason": "Empty non-git gate dir for one implementer CN pre-check; removed in a finally block."
   }
  ]
 }

@@ -249,6 +249,10 @@
 #       [--reuse-worktree <absolute-path>]      # campaign repair: reuse an exact retained
 #       [--scratch]                             # restricted operators work in a fresh private directory;
 #                                                # captured edits are committed through the disposable worktree
+#       [--exam]                                # (cwd must be an engine-qualify exam repo) synthetic qualification exam only: the CN gate still runs in full on the
+#                                                # brief (tier, scan, template, shingle) but from a fresh empty non-git
+#                                                # directory, because the worker sits in a synthetic exam repo; requires
+#                                                # --source-repo to be a placeholder source (else restricted_operator_exam_real_source)
 #       [--expected-worktree-instance <sha256>] # required identity fence for retained reuse
 #       [--resume-session <uuid>]               # Grok repair: resume the exact prior session
 #   (`--gc`, `--reap-unmarked`, `--yes` and the `stale_reaper_age_days` setting were removed at 3.0.0;
@@ -576,6 +580,7 @@ OPENCODE_BIN="opencode"    # OpenCode CLI runner (`opencode run`); test seam via
 KIMI_BIN="kimi"            # Local CLI fixture seam only; default Kimi seat uses the broker
 KEEP=0
 SCRATCH=0
+EXAM=0
 SCRATCH_DIR=""
 SCRATCH_WORK_DIR=""
 SCRATCH_REJECTED_FILE=""
@@ -3273,6 +3278,7 @@ while [ $# -gt 0 ]; do
     --fill-file) FILL_FILE_ARG="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
     --scratch) SCRATCH=1; shift ;;
+    --exam) EXAM=1; shift ;;
     --scaffold-tier) SCAFFOLD_TIER_ARG="${2:-}"; shift 2 ;;
     --no-campaign) NO_CAMPAIGN=1; shift ;;
     --campaign-contract) CAMPAIGN_CONTRACT_FILE="${2:-}"; shift 2 ;;
@@ -4117,9 +4123,28 @@ fi
 unset _pm_repo _pm_out_err _pm_resolved _pm_msg
 # CN gate endpoint when --endpoint is empty: pi routes through its provider (a registered endpoint row), every other runner by name.
 _gate_default_endpoint() { if [ "$RUNNER" = pi ]; then printf %s "${PI_RPC_PROVIDER:-minimax}"; else printf %s "$RUNNER"; fi; }
-_tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$(_gate_default_endpoint)}" --cwd "$_gate_cwd" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
+_gate_exam_args=()
+if [ "$EXAM" -eq 1 ]; then
+  [ "$SCRATCH" -eq 0 ] || die_precondition "--exam cannot be combined with --scratch"
+  # The gate looks at the substitute directory, so bind the exam to the worker's repo: it must be a synthetic exam repo
+  # (engine-qualify drops a marker inside its git dir) with no remote. A real checkout never passes this.
+  _exam_gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || die_precondition "--exam requires the synthetic exam repo as cwd"
+  [ -f "$_exam_gitdir/cn-gate-exam-repo" ] && [ -z "$(git remote)" ] \
+    || die_precondition "--exam refused: cwd is not a synthetic exam repo (restricted_operator_exam_real_workdir)"
+  # Same real gate, run from a fresh empty directory outside every git tree holding only the brief; the worker's own
+  # cwd is the synthetic exam repo. --require-placeholder keeps this from covering a real source repo.
+  _exam_parent="$(node "$SELF_DIR/lib/local-sandbox-parent.js" "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")" \
+    || die_precondition "--exam could not create a private parent outside git work trees"
+  _exam_orig_prompt="$_gate_prompt"
+  _gate_cwd="$(umask 077; mktemp -d "${_exam_parent}/dispatch-hetero-exam-gate-XXXXXX")" || die_precondition "--exam could not create the gate directory"
+  cp -- "$_gate_prompt" "$_gate_cwd/brief.md" || die_precondition "--exam could not copy the brief"
+  _gate_prompt="$_gate_cwd/brief.md"
+  _gate_exam_args=(--exam --require-placeholder)
+fi
+_tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$(_gate_default_endpoint)}" --cwd "$_gate_cwd" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} ${_gate_exam_args[@]+"${_gate_exam_args[@]}"} --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
 unset _tfg_msg
+if [ "$EXAM" -eq 1 ]; then rm -f -- "$_gate_cwd/brief.md"; rmdir -- "$_gate_cwd"; _gate_cwd="$(pwd)"; _gate_prompt="$_exam_orig_prompt"; fi
 # Warn-only: a brief that names a ../ path points outside the worktree. Never blocks, never
 # changes the exit code. A ../ counts only at a word start ( ../x, (../x, "../x), not a/../b.
 _DOTDOT_RE='(^|[][:space:]("'"'"'=,<])\.\./[^][:space:]()"'"'"'<>,;]+'

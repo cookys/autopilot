@@ -592,6 +592,21 @@
    "file": "scripts/pm-accept-drain.sh",
    "match": "accept-drain.XXXXXX",
    "reason": "Default brief dir only when --out-dir is omitted; the briefs are the deliverable the PM's Agent calls read, so no trap-cleanup is possible; callers pass --out-dir under their scratchpad."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_exam_parent=\"$(node \"$SELF_DIR/lib/local-sandbox-parent.js\"",
+   "reason": "Resolves the parent dir for the --exam gate dir; it allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "_gate_cwd=\"$(umask 077; mktemp -d \"${_exam_parent}/dispatch-hetero-exam-gate-XXXXXX\")\"",
+   "reason": "--exam gate dir; the brief copy is removed with rm -f and the dir with rmdir right after the gate call."
+  },
+  {
+   "file": "scripts/lib/qualification-cn-precheck.js",
+   "match": "cwd: os.tmpdir(), files: []",
+   "reason": "Passes the temp root as a cwd to the gate check; it allocates nothing."
   }
  ]
 }

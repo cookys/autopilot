@@ -294,6 +294,8 @@ function shingleHits(text, data, env) {
   }
   return hits.length;
 }
+// Tier rule shared with the qualification bank eligibility check: T0 for every restricted family, T1 except MiniMax.
+function tierAllowed(family, tier) { const t = String(tier || '').toUpperCase(); return t === 'T0' || (t === 'T1' && family !== 'minimax'); }
 function check(opts = {}) {
   const { runner = '', model = '', cwd = process.cwd(), files = [], env = process.env } = opts;
   let { endpoint = '' } = opts;
@@ -325,13 +327,16 @@ function check(opts = {}) {
   // d-38676fad (2026-11-25): restricted operators take only public-source work. The caller must declare the tier (opts.tier or
   // AUTOPILOT_CN_WORK_TIER): T0/T1 pass, MiniMax takes T0 only, anything else (including undeclared, i.e. any brief rewritten from private requirements) is T2 and stops here.
   const tier = String(opts.tier || env.AUTOPILOT_CN_WORK_TIER || '').toUpperCase();
-  if (!(tier === 'T0' || (tier === 'T1' && family !== 'minimax'))) return block('restricted_operator_not_public_source');
+  if (!tierAllowed(family, tier)) return block('restricted_operator_not_public_source');
   if (!freshSandbox(cwd, files)) return block('restricted_operator_private_workdir');
   if (!scanBrief(files)) return block('restricted_operator_brief_scan');
   const sources = opts.sourceRepos || (opts.sourceRepo !== undefined ? [opts.sourceRepo] : []);
   if (sources.length !== 1 || !sources[0]) return block('restricted_operator_shingle_source_missing');
   let info; try { info = sourceInfo(sources[0]); } catch { return block('restricted_operator_shingle_source_missing'); }
   if (info.placeholder && opts.exam !== true) return block('restricted_operator_placeholder_source');
+  // requirePlaceholder (CLI `--require-placeholder`, dispatch-hetero --exam): the caller runs the gate from a substitute empty
+  // directory because the real worker sits in a synthetic exam repo; that substitution is valid only for a synthetic source.
+  if (opts.requirePlaceholder === true && !info.placeholder) return block('restricted_operator_exam_real_source');
   let text; try { text = files.map(file => fs.readFileSync(file, 'utf8')).join('\n'); } catch { return block('restricted_operator_brief_template'); }
   if (!parseBrief(text, info.extensions)) return block('restricted_operator_brief_template');
   let hits; try { hits = shingleHits(text, shingleIndex(info, env), env); } catch { return block('restricted_operator_shingle_unavailable'); }
@@ -348,6 +353,7 @@ function main(argv) {
   const cmd = argv[0], o = { files: [], sourceRepos: [] }, rest = [];
   for (let i = 1; i < argv.length; i++) { const a = argv[i]; if (a === '--') { rest.push(...argv.slice(i + 1)); break; }
     if (a === '--exam') { o.exam = true; continue; }
+    if (a === '--require-placeholder') { o.requirePlaceholder = true; continue; }
     if (['--runner', '--model', '--endpoint', '--cwd', '--prompt-file', '--source-repo'].includes(a)) { const k = a.slice(2); const v = argv[++i]; if (k === 'prompt-file') o.files.push(v); else if (k === 'source-repo') o.sourceRepos.push(v); else o[k] = v; }
     else { process.stderr.write(`cn-model-dispatch-gate: unknown arg ${a}\n`); return 64; }
   }
@@ -355,5 +361,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { BARRED_FAMILIES, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf };
+module.exports = { BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

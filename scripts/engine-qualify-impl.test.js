@@ -1070,8 +1070,9 @@ function runTrunc(mode, seed, truncate) {
   for (const k of ['AUTOPILOT_ENDPOINT_GLM_LOCAL_URL', 'AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN', 'AUTOPILOT_ENDPOINT_EXAMLAN_URL', 'AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN', 'AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT']) {
     saved[k] = process.env[k];
   }
+  // The pre-check runs the real CN gate, which only takes a local endpoint name that resolves to a local host.
   const wrapper = path.join(tempRoot, 'disp.sh');
-  process.env.AUTOPILOT_ENDPOINT_GLM_LOCAL_URL = 'https://glm.example/v1';
+  process.env.AUTOPILOT_ENDPOINT_GLM_LOCAL_URL = 'https://127.0.0.1:8443/v1';
   process.env.AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN = 'glm-local-bearer';
   fs.writeFileSync(path.join(tempRoot, 'fake-seed.txt'), 'glm-local-seed');
   fs.writeFileSync(path.join(tempRoot, 'fake-mode.txt'), 'honest');

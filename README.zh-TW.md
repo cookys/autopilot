@@ -210,7 +210,7 @@ local runtime 或 agentic local runner。
 
 | Harness | 如何開始 | 目前支援 | 已知限制 |
 |---|---|---|---|
-| **Claude Code** | `/plugin marketplace add cookys/autopilot` 後 `/plugin install autopilot@autopilot` | 完整 plugin 路徑：32 個 skills、3 個方法論 agents、86 個 hook | 主要 host；Claude-specific hooks 與 slash 行為不會自動轉移到其他 harness |
+| **Claude Code** | `/plugin marketplace add cookys/autopilot` 後 `/plugin install autopilot@autopilot` | 完整 plugin 路徑：32 個 skills、3 個方法論 agents、87 個 hook | 主要 host；Claude-specific hooks 與 slash 行為不會自動轉移到其他 harness |
 | **Codex** | `.agents/skills/`，或加入 `platforms/codex` marketplace 後 `codex plugin add autopilot@autopilot-local` | Skills、generated support payload，以及一條 production `PostCompact` recovery hook（`manual\|auto`） | 這是 Codex-native recovery boundary，不代表 Claude hook parity；不載入 Claude hook bundle、apps 或 MCP servers。經 `spawn_agent` 的 subagent model 路由需 user 自行 opt-in — 見 `platforms/codex/README.md` |
 | **OpenCode** | 在這個 repo 使用 `.agents/skills/`；agents 走 `.opencode/opencode.json` | 共用 skills、方法論 agent bodies、OpenCode plugin wrapper | Optional TypeScript deps 只在編輯 wrapper 時需要；hook parity 屬平台特定問題 |
 | **Antigravity（`agy`）** | `./scripts/install-antigravity.sh` | 受 guard 保護的 `agy plugin validate` / install / list 流程，採 export-then-install | Runtime hook firing 仍未驗證；install 不代表 hook behavior parity |
@@ -232,7 +232,7 @@ local runtime 或 agentic local runner。
 | **fleet 與 autopilot** —— 誰管什麼:工單、巡查（`fleet pm status`）、watch vs session 內 gates、skills、決策卡、派工軌 | [docs/guide/fleet-and-autopilot.md](docs/guide/fleet-and-autopilot.md) |
 | **各 harness 的 fleet 用法** —— 更新後 watch / upload / task_result 知識落在哪裡 | [docs/guide/fleet-usage-by-harness.md](docs/guide/fleet-usage-by-harness.md) |
 | **Claude 帳號** —— 帳號別名與訂閱間的自動切換（英文文件） | [docs/guide/accounts.md](docs/guide/accounts.md) |
-| **Hooks** —— 86 個 runtime 強制 hook（分層見該文件） | [hooks/README.md](hooks/README.md) |
+| **Hooks** —— 87 個 runtime 強制 hook（分層見該文件） | [hooks/README.md](hooks/README.md) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 
 ## License

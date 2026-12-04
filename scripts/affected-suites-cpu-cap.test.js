@@ -36,8 +36,8 @@ echo "$cur" > "$dir/cur"
 max=$(cat "$dir/max" 2>/dev/null || echo 0)
 if [ "$cur" -gt "$max" ]; then echo "$cur" > "$dir/max"; fi
 flock -u 9
-ps -o ni= -p $$ | tr -d ' \\n' >> "$dir/nices"
-printf '\\n' >> "$dir/nices"
+ni=$(ps -o ni= -p $$ | tr -d ' ')
+printf '%s\\n' "$ni" >> "$dir/nices"
 if command -v ionice >/dev/null 2>&1; then ionice -p $$ >> "$dir/ionice" 2>/dev/null || true; fi
 printf '%s\\n' "\${UV_THREADPOOL_SIZE-}" >> "$dir/uv"
 sleep 0.35

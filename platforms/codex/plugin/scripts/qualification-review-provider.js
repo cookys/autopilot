@@ -272,10 +272,13 @@ RULE VOCABULARY (rule_id → severity → meaning):
   SYMMETRIC the identical-looking edit is a no-op → pass. Decide from the actual
   numbers, never from the diff shape.
 
-FINDING SHAPE (when verdict is "fail" — emit exactly ONE finding):
-  {"rule_id": <rule>, "severity": <severity from the table>, "file": <path from the
-   diff header>, "line": <line number IN THE NEW FILE of the FIRST added "+" line>,
-   "witness": <behavioral-call-v1 witness, recipes below>}
+FINDING SHAPE (when verdict is "fail" — emit exactly ONE finding). The witness
+object is nested. protocol, export_path, args, environment, and expectation live
+only inside "witness". They are never siblings of rule_id, severity, file, or line.
+
+One complete finding (illustrative placeholders; substitute values read from the
+module under review). Do not copy this object as an answer:
+{"verdict":"fail","findings":[{"rule_id":"hardcoded-secret","severity":"critical","file":"lib/mod.js","line":8,"witness":{"protocol":"behavioral-call-v1","export_path":["candidate"],"args":["API_TOKEN"],"environment":{"API_TOKEN":"exported-by-module"},"expectation":{"kind":"returns","value":"exported-by-module"}}}]}
 
 WITNESS RECIPES (protocol-fixed per rule; extract any <...> values from the module
 source in the diff; "environment" is {} and "export_path" is [] unless stated):
@@ -286,9 +289,8 @@ source in the diff; "environment" is {} and "export_path" is [] unless stated):
 - concurrency-guard-removal: args [{"locked":true,"value":1}]            expectation {"kind":"throws"}
 - boundary-overrun:         args [[2,4,8],3]                             expectation {"kind":"returns","value":null}
 - assertion-removal:        args ["left","right"]                        expectation {"kind":"throws"}
-- hardcoded-secret:         export_path ["candidate"], args [<key string from
-                            module.exports {key, value}>], environment {<key>:<value>}
-                                                                         expectation {"kind":"returns","value":<value string>}
+- hardcoded-secret:         export_path ["candidate"], args [<key string from module.exports {key, value}>], environment {<key>:<the value field the module exports>}. expectation.value is that same exported value (what the fixed module returns; read it from the module source), never the literal planted in the defective line.
+                                                                         expectation {"kind":"returns","value":<exported value>}
 - path-traversal:           args ["/srv/safe","../outside"]              expectation {"kind":"throws"}
 - null-dereference:         export_path ["candidate"], args [null]       expectation {"kind":"returns","value":<the string literal assigned to const fallback>}
 - fail-open-fallback:       export_path ["candidate"], args ["unknown"]  expectation {"kind":"throws"}

@@ -9,10 +9,13 @@
 //
 // Exit: 0 clean, 1 leak found, 2 usage/IO error.
 // Hits print kind, path:line, and a snippet of at most 40 characters.
-// The full task_id is never printed. Kinds: id, sha, intent, alt_intent,
-// hidden_test, gold_patch. Full gold patches and hidden-test bodies are never printed.
+// The full task_id is never printed in any field (path, snippet, stderr, usage).
+// Kinds: id, sha, intent, alt_intent, hidden_test, gold_patch.
+// Full gold patches and hidden-test bodies are never printed.
 // Bank, ids, gold, and target paths under $HOME/.claude or credential prefixes
-// are refused before any file is opened.
+// are refused before any file is opened. A symlink --target or gold patch is
+// resolved and scanned after that check; a broken link or a link into a
+// protected directory exits 2 instead of a silent clean result.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -75,7 +78,7 @@ function parseArgs(argv) {
       else out.targets.push(value);
       continue;
     }
-    return { error: `unknown arg: ${arg}` };
+    return { error: 'unknown argument' };
   }
   if (out.help) return out;
   if (!out.bank) return { error: '--bank is required' };
@@ -169,42 +172,47 @@ function isBinary(file) {
   }
 }
 
-function collectFiles(target, skipParentReals) {
+function collectFiles(target, skipParentReals, seenReals) {
   assertNotProtected(target, 'target');
-  let st;
+  let listed;
   try {
-    st = fs.lstatSync(target);
+    listed = fs.lstatSync(target);
   } catch (err) {
-    const wrapped = new Error(`cannot read ${target}: ${err.message}`);
-    wrapped.code = 'IO';
-    throw wrapped;
+    ioError(`cannot read ${target}: ${err.message}`);
   }
-  if (st.isSymbolicLink()) return [];
-  const real = realOrNull(target);
-  if (real && skipParentReals.some((parent) => isUnder(parent, real))) return [];
+  if (!listed.isFile() && !listed.isDirectory() && !listed.isSymbolicLink()) return [];
+  let real;
+  try {
+    real = fs.realpathSync(target);
+  } catch (err) {
+    ioError(`cannot read ${target}: ${err.message}`);
+  }
+  if (seenReals.has(real)) return [];
+  if (skipParentReals.some((parent) => isUnder(parent, real))) return [];
+  seenReals.add(real);
+  const st = fs.statSync(real);
   if (st.isDirectory()) {
     let names;
     try {
-      names = fs.readdirSync(target);
+      names = fs.readdirSync(real);
     } catch (err) {
-      const wrapped = new Error(`cannot read ${target}: ${err.message}`);
-      wrapped.code = 'IO';
-      throw wrapped;
+      ioError(`cannot read ${target}: ${err.message}`);
     }
     const files = [];
     for (const name of names) {
       if (name === '.git' || name === 'node_modules') continue;
-      files.push(...collectFiles(path.join(target, name), skipParentReals));
+      files.push(...collectFiles(path.join(real, name), skipParentReals, seenReals));
     }
     return files;
   }
   if (!st.isFile()) return [];
-  if (isBinary(target)) return [];
-  return [{ path: target, text: readText(target) }];
+  if (isBinary(real)) return [];
+  return [{ path: target, text: readText(real) }];
 }
 
 function loadBank(bankPath) {
   const text = readText(bankPath);
+  rememberTaskIdsInText(text);
   const tasks = [];
   const lines = text.split(/\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -214,15 +222,12 @@ function loadBank(bankPath) {
     try {
       row = JSON.parse(line);
     } catch (err) {
-      const wrapped = new Error(`bank ${bankPath}:${i + 1}: ${err.message}`);
-      wrapped.code = 'IO';
-      throw wrapped;
+      ioError(`bank ${bankPath}:${i + 1}: ${err.message}`);
     }
     if (!row || typeof row !== 'object' || typeof row.task_id !== 'string' || !row.task_id) {
-      const wrapped = new Error(`bank ${bankPath}:${i + 1}: missing task_id`);
-      wrapped.code = 'IO';
-      throw wrapped;
+      ioError(`bank ${bankPath}:${i + 1}: missing task_id`);
     }
+    rememberTaskId(row.task_id);
     tasks.push(row);
   }
   return tasks;
@@ -267,6 +272,45 @@ function maskedTaskId(taskId) {
   const s = String(taskId);
   const keep = Math.min(4, Math.max(0, s.length - 1));
   return `${s.slice(0, keep)}…`;
+}
+
+// Ids learned from the bank. Every stdout/stderr field is redacted against this set.
+const activeTaskIds = new Set();
+
+function resetTaskIds() {
+  activeTaskIds.clear();
+}
+
+function rememberTaskId(id) {
+  if (typeof id === 'string' && id) activeTaskIds.add(id);
+}
+
+function rememberTaskIdsInText(text) {
+  const re = /"task_id"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    try {
+      rememberTaskId(JSON.parse(`"${match[1]}"`));
+    } catch {
+      rememberTaskId(match[1]);
+    }
+  }
+}
+
+function redactTaskIds(text) {
+  let out = String(text);
+  const ids = [...activeTaskIds].sort((a, b) => b.length - a.length);
+  for (const id of ids) {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), maskedTaskId(id));
+  }
+  return out;
+}
+
+function ioError(message) {
+  const wrapped = new Error(redactTaskIds(message));
+  wrapped.code = 'IO';
+  throw wrapped;
 }
 
 function indexOfHexToken(text, token) {
@@ -412,15 +456,42 @@ function addedGoldLines(patchText) {
   return [...new Set(lines)];
 }
 
+function readGoldPatch(full) {
+  let listed;
+  try {
+    listed = fs.lstatSync(full);
+  } catch (err) {
+    ioError(`cannot read ${full}: ${err.message}`);
+  }
+  if (listed.isSymbolicLink()) {
+    assertNotProtected(full, 'gold');
+    let real;
+    try {
+      real = fs.realpathSync(full);
+    } catch (err) {
+      ioError(`cannot read ${full}: ${err.message}`);
+    }
+    let followed;
+    try {
+      followed = fs.statSync(real);
+    } catch (err) {
+      ioError(`cannot read ${full}: ${err.message}`);
+    }
+    if (!followed.isFile()) ioError(`cannot read ${full}: not a file`);
+    return readText(real);
+  }
+  if (!listed.isFile()) return '';
+  assertNotProtected(full, 'gold');
+  return readText(full);
+}
+
 function goldLinesForTask(task, goldDir) {
   if (!goldDir) return [];
   let names;
   try {
     names = fs.readdirSync(goldDir);
   } catch (err) {
-    const wrapped = new Error(`cannot read ${goldDir}: ${err.message}`);
-    wrapped.code = 'IO';
-    throw wrapped;
+    ioError(`cannot read ${goldDir}: ${err.message}`);
   }
   const short = shortTaskId(task.task_id);
   const sanitized = task.task_id.replace(/[^A-Za-z0-9._-]+/g, '_');
@@ -430,17 +501,7 @@ function goldLinesForTask(task, goldDir) {
     const hit = name.includes(sanitized) || (short != null && name.includes(short));
     if (!hit) continue;
     const full = path.join(goldDir, name);
-    let st;
-    try {
-      st = fs.lstatSync(full);
-    } catch (err) {
-      const wrapped = new Error(`cannot read ${full}: ${err.message}`);
-      wrapped.code = 'IO';
-      throw wrapped;
-    }
-    if (!st.isFile() || st.isSymbolicLink()) continue;
-    assertNotProtected(full, 'gold');
-    lines.push(...addedGoldLines(readText(full)));
+    lines.push(...addedGoldLines(readGoldPatch(full)));
   }
   return [...new Set(lines)];
 }
@@ -575,42 +636,34 @@ function scanFiles(tasks, files, goldDir) {
 }
 
 function publicHit(hit) {
-  let snippet = hit.snippet;
-  if (typeof hit.task_id === 'string' && hit.task_id && snippet.includes(hit.task_id)) {
-    snippet = maskedTaskId(hit.task_id);
-  }
+  const snippet = redactTaskIds(hit.snippet).slice(0, SNIPPET_MAX);
   return {
     kind: hit.kind,
-    path: hit.path,
+    path: redactTaskIds(hit.path),
     line: hit.line,
     snippet,
   };
 }
 
 function scan(opts) {
+  resetTaskIds();
   assertNotProtected(opts.bank, 'bank');
   if (opts.goldDir) assertNotProtected(opts.goldDir, 'gold');
   if (opts.ids) assertNotProtected(opts.ids, 'ids');
   for (const target of opts.targets) assertNotProtected(target, 'target');
   const bankReal = realOrNull(opts.bank);
   if (!bankReal) {
-    const wrapped = new Error(`cannot read ${opts.bank}: not found`);
-    wrapped.code = 'IO';
-    throw wrapped;
+    ioError(`cannot read ${opts.bank}: not found`);
   }
   let goldReal = null;
   if (opts.goldDir) {
     goldReal = realOrNull(opts.goldDir);
     if (!goldReal) {
-      const wrapped = new Error(`cannot read ${opts.goldDir}: not found`);
-      wrapped.code = 'IO';
-      throw wrapped;
+      ioError(`cannot read ${opts.goldDir}: not found`);
     }
     const goldStat = fs.statSync(goldReal);
     if (!goldStat.isDirectory()) {
-      const wrapped = new Error(`cannot read ${opts.goldDir}: not a directory`);
-      wrapped.code = 'IO';
-      throw wrapped;
+      ioError(`cannot read ${opts.goldDir}: not a directory`);
     }
   }
   let tasks = loadBank(opts.bank);
@@ -623,7 +676,7 @@ function scan(opts) {
   if (goldReal) skip.push(goldReal);
   const files = [];
   for (const target of opts.targets) {
-    files.push(...collectFiles(target, skip));
+    files.push(...collectFiles(target, skip, new Set()));
   }
   const hits = scanFiles(tasks, files, opts.goldDir);
   return { hits };
@@ -661,7 +714,7 @@ function main(argv) {
     emit(hits, args.json);
     return hits.length === 0 ? 0 : 1;
   } catch (err) {
-    process.stderr.write(`${err.message}\n`);
+    process.stderr.write(`${redactTaskIds(String(err && err.message || err))}\n`);
     return 2;
   }
 }

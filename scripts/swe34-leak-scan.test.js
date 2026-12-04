@@ -506,6 +506,207 @@ test('a hidden command with no filename hits and a near miss stays clean', () =>
   }
 });
 
+test('a symlinked target is scanned when it points at a leak', () => {
+  const fx = writeFixture();
+  try {
+    const real = path.join(fx.targets, 'real-leak.txt');
+    fs.writeFileSync(real, `see task ${TASK_ID} in the prompt\n`);
+    const link = path.join(fx.targets, 'link-leak.txt');
+    fs.symlinkSync(real, link);
+    const result = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', link]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(kindsByFile(result.stdout).get('id') || '', /link-leak\.txt:\d+/);
+    assert.equal(result.stdout.includes(TASK_ID), false);
+    assert.equal(result.stderr.includes(TASK_ID), false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a symlinked target directory is scanned', () => {
+  const fx = writeFixture();
+  try {
+    const realDir = path.join(fx.root, 'real-dir');
+    fs.mkdirSync(realDir);
+    fs.writeFileSync(path.join(realDir, 'id.txt'), `see task ${TASK_ID}\n`);
+    const link = path.join(fx.targets, 'dir-link');
+    fs.symlinkSync(realDir, link);
+    const result = run(['--bank', fx.bank, '--target', link]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(kindsByFile(result.stdout).get('id') || '', /id\.txt:\d+/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a symlinked gold patch is scanned', () => {
+  const fx = writeFixture();
+  try {
+    const realPatch = path.join(fx.root, 'moved.patch');
+    fs.renameSync(path.join(fx.goldDir, '1e3f71408.patch'), realPatch);
+    fs.symlinkSync(realPatch, path.join(fx.goldDir, '1e3f71408.patch'));
+    const goldFile = path.join(fx.targets, 'via-link-gold.txt');
+    fs.writeFileSync(goldFile, `${GOLD_A}\n`);
+    const result = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', goldFile]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(kindsByFile(result.stdout).get('gold_patch') || '', /via-link-gold\.txt:\d+/);
+    assert.equal(result.stdout.includes(GOLD_A), false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a clean symlinked target is exit 0 only after the target is read', () => {
+  const fx = writeFixture();
+  try {
+    const real = path.join(fx.targets, 'real-clean.txt');
+    fs.writeFileSync(real, 'This note talks about queues in general and names no task.\n');
+    const link = path.join(fx.targets, 'link-clean.txt');
+    fs.symlinkSync(real, link);
+    const result = run(['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', link]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /summary: clean/);
+    assert.equal(result.stdout.includes(TASK_ID), false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a target or gold symlink into a protected directory is refused', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-link-home-'));
+  const fx = writeFixture();
+  try {
+    const sentinel = 'SENTINEL_GOLD_LINK_SHOULD_NOT_APPEAR';
+    const secretDir = path.join(home, '.ssh');
+    fs.mkdirSync(secretDir);
+    const secretPatch = path.join(secretDir, 'secret.patch');
+    fs.writeFileSync(secretPatch, `${sentinel}\n+${'Z'.repeat(50)}\n`);
+    const secretFile = path.join(secretDir, 'secret.txt');
+    fs.writeFileSync(secretFile, `${sentinel}\n${TASK_ID}\n`);
+    const goldLink = path.join(fx.goldDir, 'abcde1234-secret.patch');
+    fs.symlinkSync(secretPatch, goldLink);
+    const clean = path.join(fx.targets, 'clean.txt');
+    fs.writeFileSync(clean, 'This note talks about queues in general and names no task.\n');
+    const goldRun = run(
+      ['--bank', fx.bank, '--gold-dir', fx.goldDir, '--target', clean],
+      { HOME: home },
+    );
+    assert.equal(goldRun.status, 2, goldRun.stdout + goldRun.stderr);
+    assert.match(goldRun.stderr, /refused protected path/);
+    assert.equal(goldRun.stdout.includes(sentinel), false);
+    assert.equal(goldRun.stderr.includes(sentinel), false);
+
+    fs.unlinkSync(goldLink);
+    const targetLink = path.join(fx.targets, 'secret-link.txt');
+    fs.symlinkSync(secretFile, targetLink);
+    const targetRun = run(
+      ['--bank', fx.bank, '--target', targetLink],
+      { HOME: home },
+    );
+    assert.equal(targetRun.status, 2, targetRun.stdout + targetRun.stderr);
+    assert.match(targetRun.stderr, /refused protected path/);
+    assert.equal(targetRun.stdout.includes(sentinel), false);
+    assert.equal(targetRun.stderr.includes(sentinel), false);
+
+    const goldDirLink = path.join(fx.root, 'gold-dir-link');
+    fs.symlinkSync(secretDir, goldDirLink);
+    const dirRun = run(
+      ['--bank', fx.bank, '--gold-dir', goldDirLink, '--target', clean],
+      { HOME: home },
+    );
+    assert.equal(dirRun.status, 2, dirRun.stdout + dirRun.stderr);
+    assert.equal(dirRun.stdout.includes(sentinel), false);
+    assert.equal(dirRun.stderr.includes(sentinel), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a broken target symlink is exit 2', () => {
+  const fx = writeFixture();
+  try {
+    const link = path.join(fx.targets, 'broken-link.txt');
+    fs.symlinkSync(path.join(fx.targets, 'missing-target.txt'), link);
+    const result = run(['--bank', fx.bank, '--target', link]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /cannot read/);
+    assert.doesNotMatch(result.stdout, /summary: clean/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('an intent that starts with another task id is masked in path and snippet', () => {
+  const fx = writeFixture();
+  try {
+    const otherId = TASK_ID;
+    const ownId = 'org/repo/intentmask01';
+    const intent = `${otherId} candidate must keep this sentence long enough to cross the intent window.`;
+    assert.ok(intent.length >= 60);
+    assert.ok(intent.startsWith(otherId));
+    const bank = path.join(fx.root, 'intent-mask.jsonl');
+    fs.writeFileSync(bank, `${JSON.stringify({ task_id: ownId, intent })}\n${JSON.stringify({
+      task_id: otherId,
+      intent: 'Second task statement stays out of every planted candidate file in this fixture.',
+    })}\n`);
+    const planted = path.join(fx.targets, `${otherId}.txt`);
+    fs.mkdirSync(path.dirname(planted), { recursive: true });
+    fs.writeFileSync(planted, `${intent}\n`);
+    const result = run(['--bank', bank, '--target', planted]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stdout.includes(otherId), false);
+    assert.equal(result.stdout.includes(ownId), false);
+    assert.equal(result.stderr.includes(otherId), false);
+    assert.equal(result.stderr.includes(ownId), false);
+    const intentLine = result.stdout.split('\n').find((row) => row.startsWith('intent\t'));
+    assert.ok(intentLine);
+    const parts = intentLine.split('\t');
+    assert.equal(parts[1].includes(otherId), false);
+    assert.equal(parts[2].includes(otherId), false);
+    assert.ok(parts[2].length <= 40);
+
+    const jsonRun = run(['--bank', bank, '--target', planted, '--json']);
+    assert.equal(jsonRun.stdout.includes(otherId), false);
+    assert.equal(jsonRun.stdout.includes(ownId), false);
+    const report = JSON.parse(jsonRun.stdout);
+    for (const hit of report.hits) {
+      assert.equal(hit.path.includes(otherId), false);
+      assert.equal(hit.path.includes(ownId), false);
+      assert.equal(hit.snippet.includes(otherId), false);
+      assert.equal(hit.snippet.includes(ownId), false);
+      assert.equal(Object.hasOwn(hit, 'task_id'), false);
+    }
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('unknown arguments and io diagnostics do not echo a task id', () => {
+  const fx = writeFixture();
+  try {
+    const clean = path.join(fx.targets, 'clean.txt');
+    fs.writeFileSync(clean, 'This note talks about queues in general and names no task.\n');
+    const unknown = run(['--bank', fx.bank, '--target', clean, TASK_ID]);
+    assert.equal(unknown.status, 2, unknown.stdout + unknown.stderr);
+    assert.match(unknown.stderr, /unknown argument/);
+    assert.equal(unknown.stdout.includes(TASK_ID), false);
+    assert.equal(unknown.stderr.includes(TASK_ID), false);
+    assert.equal(unknown.stdout.includes(TASK_ID_2), false);
+    assert.equal(unknown.stderr.includes(TASK_ID_2), false);
+
+    const missing = path.join(fx.targets, TASK_ID, 'missing.txt');
+    const diag = run(['--bank', fx.bank, '--target', missing]);
+    assert.equal(diag.status, 2, diag.stdout + diag.stderr);
+    assert.match(diag.stderr, /cannot read/);
+    assert.equal(diag.stdout.includes(TASK_ID), false);
+    assert.equal(diag.stderr.includes(TASK_ID), false);
+    assert.equal(diag.stderr.includes(TASK_ID_2), false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test('a .claude path outside HOME is still scanned', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-home-'));
   const fx = writeFixture();

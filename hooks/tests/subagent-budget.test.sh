@@ -824,9 +824,13 @@ assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "different briefs do not t
 mk spinout "$(spin_agents 3 60000 so '{"writes":true}')"
 expect_allow spinout "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "three same-brief starts that wrote output are not a reopen block"
 assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "starts with output do not trip the reopen block"
-for gitcmd in 'git -C /repo commit -m done' 'git -c push.default=current push'; do
+for gitcmd in 'git -C /repo commit -m done' 'git -c push.default=current push' "git -C '/tmp/a;b' commit -m done"; do
   mk spingit "$(spin_agents 3 60000 sg "{\"bash\":\"$gitcmd\"}")"
   expect_allow spingit "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "same-brief starts that ran '$gitcmd' are output, not a reopen block"
+done
+for rocmd in 'git log --grep commit' 'git diff -- commit'; do
+  mk spinro "$(spin_agents 3 60000 sr "{\"brief\":[\"Lane: spin\",\"Fleet-Task: $TICKET_SPIN\",\"Budget-Ack: owner said keep going\"],\"bash\":\"$rocmd\"}")"
+  expect_deny spinro "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\nBudget-Ack: owner said keep going\ngo" "" "read-only '$rocmd' is not output, reopen still denied"
 done
 # Same three starts, but older than 10 minutes: not counted.
 mk spinold "$(spin_agents 3 660000 sold)"

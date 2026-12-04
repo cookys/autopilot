@@ -401,6 +401,33 @@ function briefHashOf(text) {
   return crypto.createHash('sha256').update(String(text || '').trim()).digest('hex').slice(0, 16);
 }
 
+// Quote-aware scan: true when some command segment is `git [global options] commit|push`.
+function bashRunsGitOutput(cmd) {
+  const segs = [];
+  let cur = [], tok = '', has = false, q = null;
+  const endTok = () => { if (has) cur.push(tok); tok = ''; has = false; };
+  const endSeg = () => { endTok(); if (cur.length) segs.push(cur); cur = []; };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && i + 1 < cmd.length) { tok += cmd[++i]; } else tok += c; continue; }
+    if (c === "'" || c === '"') { q = c; has = true; continue; }
+    if (c === '\\' && i + 1 < cmd.length) { tok += cmd[++i]; has = true; continue; }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') { endSeg(); continue; }
+    if (/\s/.test(c)) { endTok(); continue; }
+    tok += c; has = true;
+  }
+  endSeg();
+  const withArg = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
+  for (const t of segs) {
+    const gi = t.findIndex((x) => x === 'git' || /\/git$/.test(x));
+    if (gi < 0) continue;
+    let i = gi + 1;
+    while (i < t.length && t[i].startsWith('-')) i += withArg.has(t[i]) ? 2 : 1;
+    if (t[i] === 'commit' || t[i] === 'push') return true;
+  }
+  return false;
+}
+
 // Output evidence in one subagent transcript: a file write or edit, a git commit or push, or a fleet result/progress.
 function transcriptProduced(lines) {
   for (const line of lines) {
@@ -413,7 +440,7 @@ function transcriptProduced(lines) {
       if (!part || part.type !== 'tool_use') continue;
       const name = String(part.name || '');
       if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name) || /^mcp__fleet__(task_result|task_progress|send|reply)$/.test(name)) return true;
-      if (name === 'Bash' && part.input && /\bgit\b[^;&|\n]*?\s(?:commit|push)\b/.test(String(part.input.command || ''))) return true;
+      if (name === 'Bash' && part.input && bashRunsGitOutput(String(part.input.command || ''))) return true;
     }
   }
   return false;

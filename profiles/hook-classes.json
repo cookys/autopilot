@@ -62,6 +62,7 @@
     { "stem": "pm-intake-b", "class": "invariant_effect" },
     { "stem": "pm-intake-c", "class": "invariant_effect" },
     { "stem": "pm-output-cap", "class": "invariant_effect" },
+    { "stem": "pm-p0-stop-gate", "class": "invariant_effect" },
     { "stem": "reload-watch", "class": "invariant_effect" },
     { "stem": "residue-auto-reap", "class": "host_only" },
     { "stem": "run-approval-gate", "class": "invariant_effect" },

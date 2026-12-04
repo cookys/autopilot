@@ -202,6 +202,10 @@ test('open-decision preflight lists independent problems once', () => {
     AUTOPILOT_AWAITING_OWNER: 'off',
     AUTOPILOT_FLEET_BIN: '/bin/false',
     AUTOPILOT_DECISION_RECALL: 'off',
+    // This case checks openPreflight aggregation, not the card pre-gate.
+    // card-overreach.js: AUTOPILOT_CARD_PREGATE=off skips the gate only when
+    // the open carries none of --tier / --scope / --hangar-path.
+    AUTOPILOT_CARD_PREGATE: 'off',
   });
   const base = ['open', '--cwd', repo, '--root-run-id', 'rt', '--question', '要改嗎？', '--title', '要改嗎', '--kind', 'decide'];
   const many = spawnSync(process.execPath, [script, ...base, '--category', 'nope'], { cwd: ROOT, encoding: 'utf8', env });

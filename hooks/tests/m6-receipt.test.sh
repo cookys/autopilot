@@ -90,4 +90,42 @@ assert_contains "$(cat "$TEST_TMP/gate-pm.out")" "plan_receipt_ok" "pm: gate ver
 neg "illegal --plan-repo-name" "${OKARGS[@]}" --plan-repo-name 'bad name'
 neg "illegal --plan-repo-name with colon" "${OKARGS[@]}" --plan-repo-name 'a:b'
 
+# PM adjudication at the generation cap: a non-passing review is kept as given and the gate accepts it.
+FOLLOWS="01M90P27MG6F5FSGVVGADXYGSM"
+mkrevv "FIX" fix
+rm -rf "$OUT"
+o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 2 --follows "$FOLLOWS")
+assert_eq "$?" "0" "pm_adjudicated at cap: exit 0"
+node -e '
+  const r = require(process.argv[1]);
+  const ir = r.impl_review;
+  const ok = ir.basis === "pm_adjudicated" && ir.verdict === "FIX" && ir.source_verdict === "FIX"
+    && ir.generation === 2 && ir.generation_cap === 2 && ir.pm_msg === process.argv[2] && ir.follows_task === process.argv[3];
+  process.exit(ok ? 0 : 1);' "$OUT/mech-receipt-demo.json" "$PM" "$FOLLOWS"
+assert_eq "$?" "0" "pm_adjudicated receipt keeps FIX and stamps cap fields"
+printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg-adj.txt"
+(cd "$R" && node -e '
+  const g = require(process.argv[1]);
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-adj.txt" "$TEST_TMP" >"$TEST_TMP/gate-adj.out" 2>&1)
+assert_eq "$?" "0" "pm_adjudicated receipt passes the real M6 gate"
+assert_contains "$(cat "$TEST_TMP/gate-adj.out")" "plan_receipt_ok" "adjudicated gate verdict is plan_receipt_ok"
+
+# below the cap: the writer still records the generation; the gate refuses with its own reason
+rm -rf "$OUT"
+o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 1 --follows "$FOLLOWS")
+assert_eq "$?" "0" "pm_adjudicated below cap: writer exits 0"
+(cd "$R" && node -e '
+  const g = require(process.argv[1]);
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-adj.txt" "$TEST_TMP" >"$TEST_TMP/gate-low.out" 2>&1)
+assert_eq "$?" "1" "pm_adjudicated below cap: gate exits 1"
+assert_contains "$(cat "$TEST_TMP/gate-low.out")" "pm_adjudication_generation_not_at_cap" "below cap reason"
+
+neg "pm_adjudicated missing --follows" "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 2
+neg "pm_adjudicated bad --follows" "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 2 --follows nope
+neg "pm_adjudicated missing --generation" "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --follows "$FOLLOWS"
+# a non-passing review without the adjudication flag is still refused and writes nothing
+neg "FIX without --pm-adjudicated" "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json"
+
 finalize_test

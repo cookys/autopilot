@@ -8,6 +8,11 @@
  * blocking branch, (c) a net-new automatic action call, (d) any change to the config file itself (even one deleted line).
  * Then the merge needs `Plan: <repo>:<path>@<sha>#<id>` and a receipt (lineage + per-file path/mode/before/after blob),
  * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
+ * impl_review.basis "pm_adjudicated" counts as "implements" only when generation is an integer >= the
+ * hetero-loops generation cap (repair-recheck GENERATION_CAP; the receipt's generation_cap must equal it),
+ * pm_msg is a 26-char ULID and follows_task is a 26-char ULID. Shortfalls are
+ * pm_adjudication_generation_not_at_cap, pm_adjudication_no_ruling, pm_adjudication_no_follows.
+ * Any other basis still needs verdict "implements".
  * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
  * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
  * The plan repo comes from the Plan trailer's <repo> prefix. When the prefix equals gateCfg.repo, that repo
@@ -31,6 +36,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const stopLib = require('../../hooks/stop-aggregator-lib');
 const { configPath } = require('./config-path');
+const { GENERATION_CAP } = require('./repair-recheck');
 
 // Appended to every plan_repo_unreadable detail. Placeholders only; never a real local path.
 const PLAN_REPO_HINT = 'Set AUTOPILOT_PLAN_REPO to a local clone of the plan repo: export AUTOPILOT_PLAN_REPO="<path-to-plan-repo-clone>", or set {"m6":{"plan_repo":"<path-to-plan-repo-clone>"}} in ~/.autopilot/config.json';
@@ -39,6 +45,7 @@ const GATE = 'm6-merge-gate';
 const ZERO = /^0+$/;
 // Directory-name alias for a Plan trailer prefix. Not managed-paths.json: that file is itself a gated mechanism.
 const PLAN_REPO_NAME_ALIASES = { pm: 'pm-fleet' };
+const ULID_RE = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const DEFAULT_CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'managed-paths.json'), 'utf8'));
 
 class Block extends Error { constructor(reason, detail) { super(detail || reason); this.reason = reason; this.detail = detail || ''; } }
@@ -225,10 +232,27 @@ function checkLineage({ plan, planRepo, receipt, ledger }) {
   return parseScope(textB);
 }
 
+function ulidOk(value) {
+  return typeof value === 'string' && ULID_RE.test(value);
+}
+
+// PM adjudication at the generation cap stands in for verdict "implements". A non-adjudicated review is unchanged.
+function implReviewAccepted(ir) {
+  if (ir.basis !== 'pm_adjudicated') {
+    if (ir.verdict !== 'implements') throw new Block('receipt_no_impl_review', 'impl_review must name a reviewer, verdict "implements" and this mechanism id');
+    return;
+  }
+  const atCap = Number.isInteger(ir.generation) && ir.generation_cap === GENERATION_CAP && ir.generation >= GENERATION_CAP;
+  if (!atCap) throw new Block('pm_adjudication_generation_not_at_cap', `pm_adjudicated needs generation >= ${GENERATION_CAP} and generation_cap ${GENERATION_CAP}`);
+  if (!ulidOk(ir.pm_msg)) throw new Block('pm_adjudication_no_ruling', 'pm_adjudicated needs pm_msg as a 26-char ULID');
+  if (!ulidOk(ir.follows_task)) throw new Block('pm_adjudication_no_follows', 'pm_adjudicated needs follows_task as a 26-char ULID');
+}
+
 function checkReceipt({ receipt, planRaw, plan, gateCfg, files }) {
   if (receipt.plan !== planRaw) throw new Block('receipt_plan_mismatch', `receipt plan ${receipt.plan} != trailer ${planRaw}`);
   const ir = receipt.impl_review;
-  if (!ir || !ir.reviewer || ir.verdict !== 'implements' || ir.mechanism_id !== plan.id) throw new Block('receipt_no_impl_review', 'impl_review must name a reviewer, verdict "implements" and this mechanism id');
+  if (!ir || !ir.reviewer || ir.mechanism_id !== plan.id) throw new Block('receipt_no_impl_review', 'impl_review must name a reviewer, verdict "implements" and this mechanism id');
+  implReviewAccepted(ir);
   const want = new Map(files.map((f) => [f.path, f]));
   const have = new Map((receipt.files || []).map((f) => [f.path, f]));
   for (const p of want.keys()) if (!have.has(p)) throw new Block('receipt_files_mismatch', `changed managed file ${p} is not in the receipt`);
@@ -375,4 +399,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES };
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP };

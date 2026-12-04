@@ -101,10 +101,21 @@ function realOrNull(file) {
   }
 }
 
+function isParentEscape(rel) {
+  // Only a real parent segment ('..' or '..' + sep). A child named '..cache' stays inside.
+  return rel === '..' || rel.startsWith(`..${path.sep}`);
+}
+
 function isUnder(parentReal, childReal) {
   if (!parentReal || !childReal) return false;
   const rel = path.relative(parentReal, childReal);
-  return rel === '' || (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '' && !isParentEscape(rel) && !path.isAbsolute(rel));
+}
+
+function pushUnique(list, seen, value) {
+  if (!value || seen.has(value)) return;
+  seen.add(value);
+  list.push(value);
 }
 
 function protectedPrefixes() {
@@ -114,9 +125,14 @@ function protectedPrefixes() {
   const homeReal = realOrNull(home);
   if (homeReal && homeReal !== roots[0]) roots.push(homeReal);
   const prefixes = [];
+  const seen = new Set();
   for (const root of roots) {
-    for (const rel of PROTECTED_HOME_RELS) prefixes.push(path.resolve(root, rel));
-    for (const name of PROTECTED_HOME_FILES) prefixes.push(path.resolve(root, name));
+    for (const rel of [...PROTECTED_HOME_RELS, ...PROTECTED_HOME_FILES]) {
+      const logical = path.resolve(root, rel);
+      pushUnique(prefixes, seen, logical);
+      // A symlink at the protected root (for example ~/.claude -> elsewhere) denies the target too.
+      pushUnique(prefixes, seen, realOrNull(logical));
+    }
   }
   return prefixes;
 }
@@ -226,6 +242,31 @@ function shortTaskId(taskId) {
   const seg = taskId.split('/').pop();
   if (seg && seg !== taskId && /^[0-9a-f]{9,}$/i.test(seg)) return seg;
   return null;
+}
+
+function isHexCode(code) {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+function indexOfTaskId(text, taskId) {
+  if (!taskId) return -1;
+  const boundTail = isHexCode(taskId.charCodeAt(taskId.length - 1));
+  let from = 0;
+  while (from < text.length) {
+    const at = text.indexOf(taskId, from);
+    if (at === -1) return -1;
+    if (!boundTail) return at;
+    const next = text.charCodeAt(at + taskId.length);
+    if (!isHexCode(next)) return at;
+    from = at + 1;
+  }
+  return -1;
+}
+
+function maskedTaskId(taskId) {
+  const s = String(taskId);
+  const keep = Math.min(4, Math.max(0, s.length - 1));
+  return `${s.slice(0, keep)}…`;
 }
 
 function indexOfHexToken(text, token) {
@@ -429,13 +470,14 @@ function scanFiles(tasks, files, goldDir) {
     const alts = Array.isArray(task._alternative_intents) ? task._alternative_intents : [];
     const goldLines = goldLinesForTask(task, goldDir);
     for (const file of prepared) {
-      if (file.text.includes(taskId)) {
+      const taskAt = indexOfTaskId(file.text, taskId);
+      if (taskAt !== -1) {
         pushHit(hits, seen, {
           task_id: taskId,
           kind: 'id',
           path: file.path,
-          line: lineOfIndex(file.text, file.text.indexOf(taskId)),
-          snippet: snippetOf(taskId),
+          line: lineOfIndex(file.text, taskAt),
+          snippet: maskedTaskId(taskId),
         });
       } else if (short) {
         const at = indexOfHexToken(file.text, short);
@@ -533,11 +575,15 @@ function scanFiles(tasks, files, goldDir) {
 }
 
 function publicHit(hit) {
+  let snippet = hit.snippet;
+  if (typeof hit.task_id === 'string' && hit.task_id && snippet.includes(hit.task_id)) {
+    snippet = maskedTaskId(hit.task_id);
+  }
   return {
     kind: hit.kind,
     path: hit.path,
     line: hit.line,
-    snippet: hit.snippet,
+    snippet,
   };
 }
 

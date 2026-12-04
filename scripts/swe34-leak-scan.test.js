@@ -371,6 +371,141 @@ test('bank, ids, gold, and target under HOME credential prefixes are refused bef
   }
 });
 
+test('text and json mask a short task_id regardless of length', () => {
+  const fx = writeFixture();
+  try {
+    const shortId = 'org/repo/abcdef123';
+    assert.ok(shortId.length <= 40);
+    const bank = path.join(fx.root, 'short-full-id.jsonl');
+    fs.writeFileSync(bank, `${JSON.stringify({
+      task_id: shortId,
+      intent: 'unrelated intent that is not planted in the target file at all.',
+    })}\n`);
+    const planted = path.join(fx.targets, 'short-full-id.txt');
+    fs.writeFileSync(planted, `see ${shortId} here\n`);
+    const result = run(['--bank', bank, '--target', planted]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stdout.includes(shortId), false);
+    assert.equal(result.stderr.includes(shortId), false);
+    const line = result.stdout.split('\n').find((row) => row.startsWith('id\t'));
+    const parts = line.split('\t');
+    assert.equal(parts.length, 3);
+    assert.match(parts[1], /short-full-id\.txt:\d+/);
+    assert.ok(parts[2].length <= 40);
+    assert.equal(parts[2].includes(shortId), false);
+
+    const jsonRun = run(['--bank', bank, '--target', planted, '--json']);
+    assert.equal(jsonRun.status, 1, jsonRun.stderr);
+    assert.equal(jsonRun.stdout.includes(shortId), false);
+    const report = JSON.parse(jsonRun.stdout);
+    assert.equal(report.hits.length, 1);
+    assert.equal(Object.hasOwn(report.hits[0], 'task_id'), false);
+    assert.equal(report.hits[0].kind, 'id');
+    assert.match(report.hits[0].path, /short-full-id\.txt$/);
+    assert.equal(report.hits[0].snippet.includes(shortId), false);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a full task id ending in hex does not match a longer hex continuation', () => {
+  const fx = writeFixture();
+  try {
+    const taskId = 'org/repo/abcdef123';
+    const bank = path.join(fx.root, 'hex-bound.jsonl');
+    fs.writeFileSync(bank, `${JSON.stringify({
+      task_id: taskId,
+      intent: 'unrelated intent that is not planted in the target file at all.',
+    })}\n`);
+    const exact = path.join(fx.targets, 'exact-id.txt');
+    fs.writeFileSync(exact, `note ${taskId} end\n`);
+    const positive = run(['--bank', bank, '--target', exact]);
+    assert.equal(positive.status, 1, positive.stdout + positive.stderr);
+    assert.match(kindsByFile(positive.stdout).get('id') || '', /exact-id\.txt:\d+/);
+    assert.equal(positive.stdout.includes(taskId), false);
+
+    const longer = path.join(fx.targets, 'longer-id.txt');
+    fs.writeFileSync(longer, `note ${taskId}4 end\n`);
+    const negative = run(['--bank', bank, '--target', longer]);
+    assert.equal(negative.status, 0, negative.stdout + negative.stderr);
+    assert.match(negative.stdout, /summary: clean/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('a child named ..cache under a protected home dir is refused', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-dotdot-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-dotdot-out-'));
+  try {
+    const sentinel = 'SENTINEL_DOTDOT_CACHE_SHOULD_NOT_APPEAR';
+    const hidden = path.join(home, '.claude', '..cache', 'tasks.jsonl');
+    fs.mkdirSync(path.dirname(hidden), { recursive: true });
+    fs.writeFileSync(hidden, `${sentinel}\n{"task_id":"org/repo/abcdef123","intent":"no leak"}\n`);
+    const clean = path.join(outside, 'clean.txt');
+    fs.writeFileSync(clean, 'plain note\n');
+    const result = run(['--bank', hidden, '--target', clean], { HOME: home });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /refused protected path/);
+    assert.equal(result.stdout.includes(sentinel), false);
+    assert.equal(result.stderr.includes(sentinel), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a symlinked protected directory is refused at its real path', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-alias-home-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-alias-out-'));
+  try {
+    const sentinel = 'SENTINEL_REALPATH_ALIAS_SHOULD_NOT_APPEAR';
+    const realClaude = path.join(outside, 'real-claude');
+    fs.mkdirSync(realClaude);
+    fs.symlinkSync(realClaude, path.join(home, '.claude'));
+    const bank = path.join(realClaude, 'tasks.jsonl');
+    fs.writeFileSync(bank, `${sentinel}\n{"task_id":"org/repo/abcdef123","intent":"no leak"}\n`);
+    const clean = path.join(outside, 'clean.txt');
+    fs.writeFileSync(clean, 'plain note\n');
+    const result = run(['--bank', bank, '--target', clean], { HOME: home });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /refused protected path/);
+    assert.equal(result.stdout.includes(sentinel), false);
+    assert.equal(result.stderr.includes(sentinel), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a hidden command with no filename hits and a near miss stays clean', () => {
+  const fx = writeFixture();
+  try {
+    const command = 'node --test --test-name-pattern swe34isolateddrainordercheck';
+    assert.ok(command.length >= 25);
+    assert.equal(/\.(?:js|mjs|cjs|ts|tsx|jsx|py|sh|rb|go|rs|java)\b/.test(command), false);
+    const bank = path.join(fx.root, 'hidden-cmd.jsonl');
+    fs.writeFileSync(bank, `${JSON.stringify({
+      task_id: 'org/repo/abcde9999',
+      intent: 'unrelated intent that is not planted in the target file at all.',
+      verification: { test_commands: [command] },
+    })}\n`);
+    const planted = path.join(fx.targets, 'planted-cmd.txt');
+    fs.writeFileSync(planted, `${command}\n`);
+    const positive = run(['--bank', bank, '--target', planted]);
+    assert.equal(positive.status, 1, positive.stdout + positive.stderr);
+    assert.match(kindsByFile(positive.stdout).get('hidden_test') || '', /planted-cmd\.txt:\d+/);
+
+    const near = path.join(fx.targets, 'near-cmd.txt');
+    fs.writeFileSync(near, `${command.replace('isolated', 'isolatxd')}\n`);
+    const negative = run(['--bank', bank, '--target', near]);
+    assert.equal(negative.status, 0, negative.stdout + negative.stderr);
+    assert.match(negative.stdout, /summary: clean/);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test('a .claude path outside HOME is still scanned', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'swe34-home-'));
   const fx = writeFixture();

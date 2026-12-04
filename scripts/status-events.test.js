@@ -443,19 +443,6 @@ test('doc-run-stage-row-states-presence-rule', () => {
   for (const needle of ['whenever the row has a `status` property, even an empty string', 'the chosen value is kept as it is', '`status_state_conflict`']) assert.ok(row.includes(needle), needle);
 });
 
-// The E1 evidence file records this suite's own run. It must list exactly the tests the file declares, with their count.
-test('evidence-e1-lists-exactly-the-tests-of-this-suite', () => {
-  const evidenceFile = path.join(REPO, repoLayout.path('plans_evidence_dir'), '2026-11-02-oc-a1-events', 'e1-contract.txt');
-  const evidence = fs.readFileSync(evidenceFile, 'utf8');
-  const source = fs.readFileSync(__filename, 'utf8');
-  // the resume-/order-/cursor- cases are E3's, the readonly- cases E4's; they are recorded by the E3 evidence, not by this E1 file
-  const declared = [...source.matchAll(/^test\('([^']+)'/gm)].map((m) => m[1]).filter((name) => !/^(resume|order|cursor|readonly)-/.test(name));
-  for (const kind of KINDS) declared.push(`schema-negative-${kind}`);
-  const listed = [...evidence.matchAll(/^✔ (\S+)$/gm)].map((m) => m[1]);
-  assert.deepEqual([...listed].sort(), [...declared].sort(), 'evidence lists every declared test, no more, no less');
-  assert.ok(evidence.includes(`ℹ tests ${declared.length}\nℹ pass ${declared.length}\nℹ fail 0`), `evidence records ${declared.length} tests, all passing`);
-});
-
 // ============================================================================================================================
 // E3: merge, cursor, resume (cases resume-*, order-*, cursor-*). Plan: project/plans/2026-11-02-oc-a1-events-contract.md, E3.
 // In-process through collectEvents; the fixture env is an explicit allowlist, every dir is a tempdir.

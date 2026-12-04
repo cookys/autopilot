@@ -75,10 +75,12 @@ const HIT_PATTERNS = {
     /要[你您]本人|[你您]自己(?:執行|做|登入|操作)|有空時照做|[你您]要做的事|[你您]只要(?:貼|輸入|執行)/,
     /(?:輸入|打)\s*\/login\b|下次(?:到場|到公司)|登入[^。？！\n]{0,30}一次/,
     /(?:需要|要|等|請)[你您](?:重新)?登入|[你您](?:親手|親自)(?:執行|登入|操作)/,
+    // Imperative whose object is the definition wording itself ("查看規則說明", "點選規則說明").
+    /(?:查看|閱讀|參考|看)(?!到|見|起來).{0,8}(?:規則寫著|規則說明)|^(?:點選|點擊|執行|操作|貼上|安裝).{0,12}(?:規則寫著|規則說明)/,
     /\b(?:you|please)\s+(?:run|execute|log\s*in|sign\s*in|enter|type|click|install)\b/i,
   ],
   promise: [
-    /(?:我會|會提前|到時|再|我)(?:先|再|提前)?開(?:一張)?卡|會提醒[你您]/,
+    /(?:我會|會提前|到時|再|我)(?:先|再|提前)?開(?:一張)?卡|會提醒[你您]|系統開(?:一張)?卡/,
     /(?:併進|加進|列入)[^。？！\n]{0,40}清單|明(?:天|早)[^。？！\n]{0,40}[你您]/,
     /我會(?:集中|收成)[^。？！\n]{0,20}(?:卡|清單)|我收成一張卡給[你您]/,
     /\bI(?:['’]ll| will)\s+(?:open\s+(?:a\s+)?(?:decision\s+)?card|remind\s+you)\b/i,
@@ -133,11 +135,30 @@ function explainsReminderRule(sentence, clause) {
 const OPERATOR_ASK = /(?:請|要|需要)[你您]/;
 const EXPLAINS_MENTION = /解釋|是指|意思是|規則寫著|規則說明/;
 const DEFINES_ACTION = /是指|意思是|規則寫著|規則說明/;
+// Predicate only: the definition word is what the leading action means. The same words
+// after 查看 / 看 / 閱讀 / 參考, or a bare 規則寫著 / 規則說明 object, are the thing to do.
+const DEFINES_PREDICATE = /是指|意思是/;
+const DEFINITION_AS_OBJECT = /(?:查看|閱讀|參考|看)(?!到|見|起來).{0,16}(?:是指|意思是|規則寫著|規則說明)|(?:規則寫著|規則說明)/;
 const IMPERATIVE_LEAD = /^(?:登入|輸入|打|執行|操作|貼上|點選|點擊|安裝)/;
 const SYSTEM_REMINDS = /(?:系統|規則|機制|卡片).{0,24}會提醒[你您]/;
+const OPERATOR_ACTION = /登入|輸入|執行|操作|貼上|點選|點擊|安裝|確認|批准|核准|處理/;
 function imperativeOperatorClause(clause) {
   const t = clause.trim();
-  return IMPERATIVE_LEAD.test(t) && !DEFINES_ACTION.test(t);
+  if (!IMPERATIVE_LEAD.test(t)) return false;
+  if (DEFINITION_AS_OBJECT.test(t) && !DEFINES_PREDICATE.test(t)) return true;
+  return !DEFINES_ACTION.test(t);
+}
+// System-reminder / system-opens-card text is an explanation only when no operator
+// action follows 提醒你 or 系統 in the same sentence (a later clause still counts).
+function systemMentionExempt(clause, sentence) {
+  if (/我/.test(clause)) return false;
+  let anchor = null;
+  if (SYSTEM_REMINDS.test(clause)) anchor = /會提醒[你您]/;
+  else if (/開(?:一張)?卡/.test(clause) && /系統/.test(clause)) anchor = /系統/;
+  if (!anchor) return false;
+  const m = anchor.exec(sentence);
+  if (!m) return false;
+  return !OPERATOR_ACTION.test(sentence.slice(m.index + m[0].length));
 }
 function mentionNotAsk(kind, sentence, clause) {
   if (kind !== 'promise' && kind !== 'operator-step') return false;
@@ -146,8 +167,7 @@ function mentionNotAsk(kind, sentence, clause) {
   if (/我會/.test(clause)) return false;
   if (imperativeOperatorClause(clause)) return false;
   if (EXPLAINS_MENTION.test(clause)) return true;
-  if (kind === 'promise' && SYSTEM_REMINDS.test(clause) && !/我/.test(clause)) return true;
-  if (kind === 'promise' && /開(?:一張)?卡/.test(clause) && /系統/.test(clause) && !/我/.test(clause)) return true;
+  if (kind === 'promise' && systemMentionExempt(clause, sentence)) return true;
   return false;
 }
 function habitualPastRole(sentence) {

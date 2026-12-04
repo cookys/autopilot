@@ -307,4 +307,36 @@ describe('owner-question-rules false-block regressions', () => {
       it(`still blocks: ${text}`, () => assert.ok(rules.unresolvedHits(text).length >= 1, text));
     }
   });
+
+  describe('definition word as the object of an action', () => {
+    for (const text of [
+      '登入介面一次查看規則說明。',
+      '執行一次查看規則寫著的內容',
+      '點選規則說明',
+    ]) {
+      it(`blocks: ${text}`, () => assert.ok(rules.unresolvedHits(text).length >= 1, text));
+    }
+    for (const text of [
+      '登入一次是指進工作介面',
+      '解釋完，登入一次是指進工作介面。',
+    ]) {
+      it(`passes: ${text}`, () => assert.deepEqual(rules.unresolvedHits(text), []));
+    }
+  });
+
+  describe('system mention that also tells the operator to act', () => {
+    for (const text of [
+      '系統會提醒你登入介面一次。',
+      '系統會提醒你輸入密碼',
+      '系統開卡，你確認即可',
+    ]) {
+      it(`blocks: ${text}`, () => assert.ok(rules.unresolvedHits(text).length >= 1, text));
+    }
+    for (const text of [
+      '系統會提醒你，規則如此。',
+      '到時開卡是系統在做，不是請你。',
+    ]) {
+      it(`passes: ${text}`, () => assert.deepEqual(rules.unresolvedHits(text), []));
+    }
+  });
 });

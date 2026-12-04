@@ -135,6 +135,36 @@ for SIGNAME in TERM HUP INT; do
   assert_eq "$(left)" "0" "j: SIG$SIGNAME inside the seeding window leaves no claude-config-* dir"
 done
 
+# k. profile dir has no credentials; the account file is only a symlink under $HOME/.claude
+# into another account dir. --check and single-shot must copy those bytes and not print them.
+PROF="$TEST_TMP/profile-no-creds"
+ACCT="$TEST_TMP/other-account"
+mkdir -p "$PROF" "$ACCT" "$HOME/.claude"
+printf '%s\n' '{"fake":"FAKE-other-account"}' > "$ACCT/.credentials.json"
+ln -s "$ACCT/.credentials.json" "$HOME/.claude/.credentials.json"
+export CLAUDE_CONFIG_DIR="$PROF"
+node "$SCRIPT" --check
+assert_eq "$?" "0" "k: --check finds the HOME symlink when the profile dir has no credentials"
+reset_parent
+SHOTK="$(node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/k.err")"
+assert_eq "$?" "0" "k: single-shot exits 0 for a symlink source"
+cmp -s "$SHOTK/.credentials.json" "$ACCT/.credentials.json"
+assert_eq "$?" "0" "k: seeded bytes match the other account file"
+assert_eq "$(grep -c FAKE-other-account "$TEST_TMP/k.err" || true)" "0" "k: stderr does not contain credential bytes"
+rm -rf "$SHOTK"
+# negative control: drop the HOME fallback. The same layout must go red.
+MUTKDIR="$TEST_TMP/seed-nofallback-lib"
+mkdir -p "$MUTKDIR"
+MUTK="$MUTKDIR/seed-nofallback.js"
+cp "$SCRIPT" "$MUTK"
+cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTKDIR/"
+sed_mutate "$MUTK" 's/path.join(home, .\.claude., .\.credentials.json.)/path.join(home, ".missing-account", ".missing")/'
+node "$MUTK" --check >/dev/null 2>"$TEST_TMP/k-nc.err"
+assert_eq "$?" "2" "k-nc: without the HOME fallback, --check exits 2"
+export CLAUDE_CONFIG_DIR="$REAL"
+# HOME symlink must not shadow the explicit config dir used by the cases above
+rm -f "$HOME/.claude/.credentials.json"
+
 # i. negative control: neutralising fs.rmSync must leave a dir (the leftover check can fail)
 # The mutant sits in its own lib dir next to a copy of token-seat.js: seed-claude-config.js requires './token-seat'.
 MUTDIR="$TEST_TMP/seed-noclean-lib"

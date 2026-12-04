@@ -125,6 +125,15 @@ OUT="$(check_case seat-ok --seat-verdicts "$TEST_TMP/seat-status.json")"; RC=$?
 assert_exit_code "$RC" "1" "seat-verdicts wrong status fails"
 assert_contains "$OUT" 'status must be "reviewed"' "wrong status says reviewed is required"
 
+# A seat file must itself establish a known non-Claude family. Claude-only seats must
+# not be merged (and must not be dropped quietly) just because the artifact already
+# has a non-Claude reviewer, which would let --min-families pass on the artifact alone.
+MIXED_SHA="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(a.plan_sha256)' "$TEST_TMP/min-mixed.artifact.json")"
+seat_file "$TEST_TMP/seat-claude-only.json" "[{\"runner\":\"claude-native\",\"model\":\"claude-fixture-1\",\"status\":\"reviewed\",\"plan_sha256\":\"$MIXED_SHA\",\"source\":\"$SRC_ID\"}]"
+OUT="$(check_case min-mixed --min-families 2 --seat-verdicts "$TEST_TMP/seat-claude-only.json")"; RC=$?
+assert_exit_code "$RC" "1" "Claude-only seat-verdicts file is refused even when the artifact already has a non-Claude family"
+assert_contains "$OUT" "non-Claude" "Claude-only seat file names the non-Claude family requirement"
+
 # --- 3. cap-generation dispositions (no auto-accept) -------------------------
 blocker='[{"id":"b1","candidate_blocker":true,"disposition":null}]'
 blocker_ok='[{"id":"b1","disposition":"accepted_blocker","rationale":"still broken at the cap"}]'

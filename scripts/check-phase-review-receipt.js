@@ -34,8 +34,10 @@
  *   cover at least n distinct families and one family other than Claude's. Absent, the check stays
  *   the cross-family rule (one non-Claude seat, or a sourced same_family_exception).
  *   --seat-verdicts supplies verdicts that ran on another seat; they merge with the artifact's
- *   reviewer_verdicts before that rule. --pm-freeze exits 0 only at that generation cap, with every
- *   finding dispositioned and the frozen sha equal to the artifact and the plan file; --receipt-out
+ *   reviewer_verdicts before that rule. Each file must itself include a reviewed seat of a known
+ *   family other than Claude's; a Claude-only file is refused, not dropped. --pm-freeze exits 0
+ *   only at that generation cap, with every finding dispositioned and the frozen sha equal to the
+ *   artifact and the plan file; --receipt-out
  *   writes the plan_depth0_freeze receipt.
  */
 
@@ -143,8 +145,10 @@ Flags:
                                     with reviewer_verdicts, of seats that reviewed this plan on another seat.
                                     Each entry needs runner, model, status "reviewed", plan_sha256 equal to the
                                     artifact, and a non-empty source (fleet message id or task id, 26-char ULID).
-                                    A consult result is refused. Merged with the artifact's reviewer_verdicts
-                                    before the family rule and --min-families.
+                                    A consult result is refused. Each file must itself include a reviewed seat
+                                    of a known family other than Claude's (a Claude-only file is refused, not
+                                    dropped). Merged with the artifact's reviewer_verdicts before the family
+                                    rule and --min-families.
   --pm-freeze <id>:<sha256>         Mode B only. <id> is a 26-char ULID (the PM message); <sha256> is the frozen
                                     plan. Allowed only when policy_reason is generation_cap_with_accepted_blockers
                                     or generation_cap_requires_depth_0_adjudication and every finding has a valid
@@ -166,6 +170,7 @@ same_family_exception recorded by hetero-review-loop.js finalize --same-family-e
 Cross-family rule (Mode B, same): the plan-artifact's reviewer_verdicts (runner/model), plus any
 --seat-verdicts, need a reviewed seat whose family is not Claude's; the one exception is a
 same_family_exception recorded by dispatch-plan-review.js --same-family-exception "<source>: <reason>".
+Each --seat-verdicts file must itself include a known non-Claude family before it is merged.
 --min-families <n> adds a trusted count of distinct families and still requires one non-Claude family
 (the exception does not satisfy the flag). A generation-cap policy_reason never skips disposition checks.
 
@@ -702,8 +707,13 @@ function loadSeatVerdictFiles(flags, planSha) {
         console.error(`--seat-verdicts '${file}': source must be a non-empty fleet message id or task id (26-char ULID)`);
         process.exit(1);
       }
-      merged.push(entry);
     }
+    // Per file, before merge. The artifact's own non-Claude seat must not launder a Claude-only file.
+    if (!familyGate.seatFileEstablishesNonClaude(list)) {
+      console.error(`--seat-verdicts '${file}': each seat file must itself include a reviewed seat of a known non-Claude family (got only [${familyGate.evaluatePlan(list).seat_families.join(', ')}]); a Claude-only file is refused and is not merged`);
+      process.exit(1);
+    }
+    merged.push(...list);
   }
   return merged;
 }

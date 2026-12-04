@@ -132,6 +132,12 @@ function evaluatePlan(reviewedSeats) {
   };
 }
 
+// One --seat-verdicts file, judged alone. Merging it into an artifact that already has a
+// non-Claude seat must not satisfy this: the file itself has to carry a known other family.
+function seatFileEstablishesNonClaude(entries) {
+  return evaluatePlan(entries).cross_family;
+}
+
 // A consult result (scripts/dispatch-consult.sh: role "consult", same_family_opinion true when the consult seat is
 // Claude-family, incl. the claude-native fallback) is advice, never a review seat. check-phase-review-receipt.js Mode A
 // refuses a seat artifact that is one; a review seat artifact is `status: "reviewed"` from dispatch-review.sh, which a
@@ -148,4 +154,4 @@ function warningFor(res) {
   };
 }
 
-module.exports = { findSameFamilyVote, isConsultResult, FLEET_MESSAGE_ULID, DEPTH0_FAMILY, planSeatFamily, evaluatePlan, parseException, validRecordedException, familiesOfImplementer, recordedImplementerEngines, seatFamily, evaluate, warningFor };
+module.exports = { findSameFamilyVote, isConsultResult, FLEET_MESSAGE_ULID, DEPTH0_FAMILY, planSeatFamily, evaluatePlan, seatFileEstablishesNonClaude, parseException, validRecordedException, familiesOfImplementer, recordedImplementerEngines, seatFamily, evaluate, warningFor };

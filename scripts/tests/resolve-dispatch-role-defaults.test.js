@@ -25,7 +25,7 @@ test('unset engine: implementer and --tree resolve to grok-4.7 low', () => {
     const got = run(args);
     assert.match(got.model, /grok-4\.7/, args.join(' '));
     assert.equal(got.source, 'default');
-    if (Object.prototype.hasOwnProperty.call(got, 'effort')) assert.equal(got.effort, 'low');
+    assert.equal(got.effort, 'low', args.join(' '));
   }
 });
 

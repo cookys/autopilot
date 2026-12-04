@@ -85,6 +85,7 @@ function fNet(rows, seatName, now) {
   for (const row of rows) {
     if (!row || row.assignee !== seatName) continue;
     if (!createdAtPresent(row)) continue;
+    if (!('done_at_ms' in row) || !('first_progress_at' in row)) return null;
     if (inWindow(row.done_at_ms, now)) done += 1;
     if (inWindow(row.first_progress_at, now)) arrived += 1;
   }

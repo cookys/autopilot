@@ -197,3 +197,14 @@ test('p90 uses nearest rank rounded up', () => {
   assert.equal(p90([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 9);
   assert.equal(p90([]), null);
 });
+
+test('F_net is null when an eligible task row omits done_at_ms or first_progress_at', () => {
+  const rowA = task('KEEP', { assignee: '<seat>', created_at: '2026-12-01T00:00:00Z', first_progress_at: null });
+  delete rowA.done_at_ms;
+  const rowB = task('KEEP2', { assignee: '<seat>', created_at: '2026-12-01T00:00:00Z', done_at_ms: null });
+  delete rowB.first_progress_at;
+  for (const row of [rowA, rowB]) {
+    const r = computeMetrics(pack({ tasks: [row] }));
+    assert.equal(r.seats[0].F_net, null);
+  }
+});

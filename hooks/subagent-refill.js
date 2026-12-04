@@ -464,14 +464,6 @@ function onPreToolUse(payload) {
   enqueuePendingStart(sessionId, findTaskId(prompt));
 }
 
-function runningChildren(seat) {
-  if (typeof seat.running === 'number') return seat.running;
-  if (Array.isArray(seat.children)) {
-    return seat.children.filter((row) => row && row.state !== 'ended' && row.state !== 'stopped').length;
-  }
-  return 0;
-}
-
 function onUserPrompt(payload) {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
@@ -484,11 +476,15 @@ function onUserPrompt(payload) {
   } catch {
     return;
   }
-  const seats = doc && Array.isArray(doc.seats) ? doc.seats : [];
+  // Real shape: { couriers: [ { seats: [ { seat, startable, productive, ... } ] } ] }.
+  const seats = [];
+  for (const c of doc && Array.isArray(doc.couriers) ? doc.couriers : []) {
+    if (c && Array.isArray(c.seats)) seats.push(...c.seats);
+  }
   const member = address.slice(address.lastIndexOf('/') + 1);
   const seat = seats.find((row) => row && (row.seat === address || row.seat === member));
   if (!seat || typeof seat.startable !== 'number' || !(seat.startable > 0)) return;
-  if (runningChildren(seat) !== 0) return;
+  if (seat.productive !== 0) return;
   const text = `本席有 ${seat.startable} 張可開工、0 條 child,請當回合開 subagent`;
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },

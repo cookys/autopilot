@@ -607,14 +607,14 @@ test('UserPromptSubmit names startable work when this seat has no running childr
   const sb = sandbox();
   const floorFile = path.join(sb.root, 'floor.json');
   fs.writeFileSync(floorFile, JSON.stringify({
-    seats: [{ seat: 'seat1', startable: 4, running: 0, children: [] }],
+    couriers: [{ courier: 'c', seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }],
   }));
   const r = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile });
   const out = JSON.parse(r.stdout);
   assert.equal(out.hookSpecificOutput.additionalContext, '本席有 4 張可開工、0 條 child,請當回合開 subagent');
   const quiet = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile, AUTOPILOT_AGENT_CHILD_REPORT: 'off' });
   assert.equal(quiet.stdout, '');
-  fs.writeFileSync(floorFile, JSON.stringify({ seats: [{ seat: 'seat1', startable: 4, running: 2 }] }));
+  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 2 }] }] }));
   const busy = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile });
   assert.equal(busy.stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });

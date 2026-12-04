@@ -1,0 +1,43 @@
+{
+  "plan": "pm:knowledge/plans/2026-11-30-tracking-loss-mechanisms.md@090772cf923808fee51e4eadbd99057025781594#M3",
+  "plan_base_sha": "090772cf923808fee51e4eadbd99057025781594",
+  "trio_artifact": "trio-M3.json",
+  "pm_ruling": "01M8ZBVKX237H1YJ0XBHVGP6NH",
+  "note": "PM ruling 01M8ZBVKX237H1YJ0XBHVGP6NH: one single-seat SHIP-AS-IS review (of 3961713a5311d6315261a1d60cd0285f303c3387) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-sol",
+    "verdict": "implements",
+    "mechanism_id": "M3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3961713a5311d6315261a1d60cd0285f303c3387",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-sol",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both scanner changes and added symlink regression cases; evidence=both copies use find -L, retain exit 2 on traversal failure, and include assertions for reporting a symlinked SUNSET copy and rejecting a directory loop; conclusion=no concrete missed-violation defect is introduced by the supplied diff; tests were not run",
+      "raw_log": "/tmp/dispatch-review-log-1C1S7t",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "fd269d51cda904df60c30fdd97640290e365ea3ddddb55379d90d46bde180161",
+      "head_sha": "3961713a5311d6315261a1d60cd0285f303c3387"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "d32e053ac37b0e48c938c889c85d897d1a8f5d7e",
+      "after": "c1c3ac1d009175e760c2ba4f674ee232b45f4d83"
+    },
+    {
+      "path": "scripts/check-single-home.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "628117815a145a4d2de7adb235a5c6562c9cb98b"
+    }
+  ]
+}

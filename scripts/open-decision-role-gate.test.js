@@ -1,4 +1,5 @@
 'use strict';
+process.env.AUTOPILOT_CARD_PREGATE = 'off'; // unrelated to the pre-open gate (scripts/lib/card-overreach.js); the gate is on by default
 process.env.AUTOPILOT_ALLOW_SCRATCH_CARD = '1'; // this suite opens cards in temp repos on purpose (scratch-card guard, scripts/open-decision.js)
 require('./lib/test-git-env.js');
 process.env.AUTOPILOT_DECISION_RECALL = 'off'; // Decision recall would read the real fleet card list and print its warnings; not this suite's subject.

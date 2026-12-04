@@ -1,8 +1,8 @@
 'use strict';
 
 // Pre-open gate for operator cards (M1/M2/M5) and the self-approve exit (M3).
-// The gate runs when AUTOPILOT_CARD_PREGATE=on, or when the open carries any of
-// --tier / --scope / --hangar-path. Callers that omit all three keep the previous open path.
+// The gate runs on every open. AUTOPILOT_CARD_PREGATE=off skips it only for an open that carries none of
+// --tier / --scope / --hangar-path (unrelated tests); without the switch a missing field is refused by name.
 // Precedent loading is loadPrecedentCards(); tests stub it with OPEN_DECISION_PRECEDENT_JSON
 // and OPEN_DECISION_FLEET_BIN. Waiting-state clear is clearLaneWaiting(); tests stub it
 // with OPEN_DECISION_CLEAR_WAITING_HOOK (an executable given the task id).
@@ -15,8 +15,8 @@ const RED_LINE_ANCHORS = path.join(__dirname, '..', '..', 'references', 'red-lin
 const TASK_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 function overreachActive(ex, env = process.env) {
-  if (env.AUTOPILOT_CARD_PREGATE === 'on') return true;
-  return ex.tier !== undefined || ex.scope !== undefined || ex['hangar-path'] !== undefined;
+  if (ex.tier !== undefined || ex.scope !== undefined || ex['hangar-path'] !== undefined) return true;
+  return env.AUTOPILOT_CARD_PREGATE !== 'off';
 }
 
 function readRedLineAnchors(env = process.env) {

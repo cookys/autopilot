@@ -21,6 +21,9 @@ export AUTOPILOT_HOOK_LOG=off
 # registered Lane, so they run with the gate off; data-class-gate.test.js and the shed tests pin enforce.
 export AUTOPILOT_DATA_CLASS_LANE_MODE=off
 
+# Card pre-open gate (M1): always on in production; unrelated tests that open cards without --tier/--scope/--hangar-path skip it.
+export AUTOPILOT_CARD_PREGATE=off
+
 set -uo pipefail   # NOT -e — we want to handle assertion failures explicitly
 
 # Environment hygiene (see run.sh): git exports GIT_DIR etc. to hooks, and a

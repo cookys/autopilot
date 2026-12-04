@@ -77,6 +77,11 @@ OPEN_DECISION_RED_LINE_ANCHORS="$TEST_TMP/no-anchors" node "$OD" open --category
 assert_eq "$?" 7 "unreadable red-line allow-list refuses"
 assert_contains "$(cat "$TEST_TMP/anchor.err")" "fail closed" "unreadable red-line allow-list says fail closed"
 
+# the gate is not opt-in: an open with none of --tier/--scope/--hangar-path is refused, not waved through
+env -u AUTOPILOT_CARD_PREGATE node "$OD" open --category goal --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >/dev/null 2>"$TEST_TMP/nogate.err"
+assert_neq "$?" 0 "open without --tier/--scope/--hangar-path is refused"
+assert_contains "$(cat "$TEST_TMP/nogate.err")" "tier" "the refusal names the missing field"
+
 # identity whitelist unreadable fails closed
 printf 'C-442faf8d\n' > "$TEST_TMP/constraints.md"
 PM_CONSTRAINTS_FILE="$TEST_TMP/constraints.md" AUTOPILOT_CARD_PREGATE= node "$OD" open --category identity --tier 2 --scope external --hangar-path none --reversible no --signals own-login --operator-step-none "test fixture" --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >/dev/null 2>"$TEST_TMP/wl.err"

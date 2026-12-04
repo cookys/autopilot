@@ -409,9 +409,11 @@ function bashRunsGitOutput(cmd) {
   const endSeg = () => { endTok(); if (cur.length) segs.push(cur); cur = []; };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
-    if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && i + 1 < cmd.length) { tok += cmd[++i]; } else tok += c; continue; }
+    if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && cmd[i + 1] === '\n') { i++; } else if (c === '\\' && q === '"' && i + 1 < cmd.length) { tok += cmd[++i]; } else tok += c; continue; }
     if (c === "'" || c === '"') { q = c; has = true; continue; }
+    if (c === '\\' && cmd[i + 1] === '\n') { i++; continue; }
     if (c === '\\' && i + 1 < cmd.length) { tok += cmd[++i]; has = true; continue; }
+    if (c === '#' && !has) { while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++; continue; }
     if (c === ';' || c === '&' || c === '|' || c === '\n') { endSeg(); continue; }
     if (/\s/.test(c)) { endTok(); continue; }
     tok += c; has = true;
@@ -419,10 +421,14 @@ function bashRunsGitOutput(cmd) {
   endSeg();
   const withArg = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
   for (const t of segs) {
-    const gi = t.findIndex((x) => x === 'git' || /\/git$/.test(x));
-    if (gi < 0) continue;
+    let gi = 0;
+    while (gi < t.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[gi])) gi++;
+    if (!(t[gi] === 'git' || /\/git$/.test(t[gi] || ''))) continue;
     let i = gi + 1;
-    while (i < t.length && t[i].startsWith('-')) i += withArg.has(t[i]) ? 2 : 1;
+    while (i < t.length && t[i].startsWith('-')) {
+      if (/^--(version|help|html-path|man-path|info-path)$/.test(t[i]) || t[i] === '-h') { i = t.length; break; }
+      i += withArg.has(t[i]) ? 2 : 1;
+    }
     if (t[i] === 'commit' || t[i] === 'push') return true;
   }
   return false;

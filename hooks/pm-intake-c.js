@@ -256,7 +256,6 @@ function taskGoDecision(input) {
   if (!input || input.tool_name !== 'Bash') return null;
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   if (typeof toolInput.command !== 'string') return null;
-  if (!toolInput.command.includes('fleet')) return null;
   let scopes;
   try {
     scopes = taskGoScopes(toolInput.command);

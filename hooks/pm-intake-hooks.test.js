@@ -630,6 +630,13 @@ test('echo mention of fleet task go is not a go', () => {
   assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
 });
 
+test('quote-split executable name cannot dodge the go check', () => {
+  const home = tmp();
+  const split = run(HOOK_C, bash("f'leet' task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope"), HC_ENV(home));
+  const out = JSON.parse(split.stdout);
+  assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
 test('non-PM fleet task go is unaffected', () => {
   const home = tmp();
   const r = run(HOOK_C, bash('fleet task go 01M8ZSGYHXJC8GXPPGKPWFE4AH --scope nope'), {

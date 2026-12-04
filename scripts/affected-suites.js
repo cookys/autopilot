@@ -659,25 +659,90 @@ function buildGraph(tree) {
 }
 
 // -> Map(referrer -> Set(reason)); retain insertion order for the selector's walk.
+// The whole result is memoized per path. It is the union of two parts, each memoized on the graph by what it depends on:
+//   mentions          keyed by basename (files naming that basename / stem; every reason except path_string)
+//   directory + glob  keyed by directory, prose flag, extension (not by basename)
+// path_string is the one reason that depends on the whole path, so it is checked per call, over the mention files only.
+// Key order is the same as an unmemoized walk: mentions, then directory, then glob. The returned Map and its reason Sets
+// may be shared with the memo: callers read them, never mutate.
 function referrersOf(graph, p) {
   const out = new Map();
-  const add = (f, reason) => { if (!out.has(f)) out.set(f, new Set()); out.get(f).add(reason); };
   // A mirror is a byte copy. Match the full path only; the source file's basename is a different seed.
   if (MIRROR.test(p)) {
-    for (const f of graph.byPath.get(p) || []) add(f, 'path_string');
+    for (const f of graph.byPath.get(p) || []) { if (!out.has(f)) out.set(f, new Set()); out.get(f).add('path_string'); }
     out.delete(p);
     return out;
   }
-  const bareP = base(p).replace(/\.[^.]+$/, '');
+  const memo = graph.referrerMemo || (graph.referrerMemo = { full: new Map(), mentions: new Map(), base: new Map(), globsByDir: null });
+  const done = memo.full.get(p); // the same code files are reached again from every seed and every walk
+  if (done) return done;
+  const b = base(p);
+  let men = memo.mentions.get(b);
+  if (!men) { men = mentionReferrers(graph, p, b); memo.mentions.set(b, men); }
+  const dir = p.slice(0, Math.max(p.lastIndexOf('/'), 0));
+  const prose = underProseRoot(p) && isProse(p);
+  // directory + glob referrers: depend on p's directory, prose flag, extension (and code or not), not on its basename
+  const key = `${dir}\0${prose}\0${extOf(p)}\0${isCode(p)}`;
+  let rest = memo.base.get(key);
+  if (!rest) { rest = directoryAndGlobReferrers(graph, memo, p, dir, prose); memo.base.set(key, rest); }
+  let result;
+  if (men.size === 0) {
+    result = rest; // shared, read-only
+  } else {
+    result = new Map();
+    for (const [f, reasons] of men) {
+      if (graph.refs.get(f).text.includes(p)) { const w = new Set(reasons); w.add('path_string'); result.set(f, w); } else result.set(f, reasons);
+    }
+    for (const [f, reasons] of rest) {
+      const have = result.get(f);
+      if (!have) { result.set(f, reasons); continue; }
+      const merged = new Set(have); // copy: both sides may be shared memo sets
+      for (const r of reasons) merged.add(r);
+      result.set(f, merged);
+    }
+  }
+  if (result.has(p)) { result = new Map(result); result.delete(p); }
+  memo.full.set(p, result);
+  return result;
+}
+
+function directoryAndGlobReferrers(graph, memo, p, dir, prose) {
+  const out = new Map();
+  const add = (f, reason) => { if (!out.has(f)) out.set(f, new Set()); out.get(f).add(reason); };
+  if (!isCode(p)) {
+    // data file: any text naming one of its ancestor directories (except generic top-level ones) refers to it
+    for (const c of p.split('/').slice(0, -1)) {
+      if (GENERIC_DIRS.has(c)) continue;
+      if (prose && PROSE_DIR_SKIP.has(c)) continue;
+      for (const f of graph.bySeg.get(c) || []) add(f, 'directory');
+    }
+  }
+  if (!memo.globsByDir) {
+    memo.globsByDir = new Map();
+    for (const g of graph.globRefs) if (g.dir) { if (!memo.globsByDir.has(g.dir)) memo.globsByDir.set(g.dir, []); memo.globsByDir.get(g.dir).push(g); }
+  }
+  for (const g of memo.globsByDir.get(dir) || []) {
+    if (g.ext && !p.endsWith(g.ext)) continue;
+    // docs/plans/* names the category, not one plan. A glob with an extension reads content and stays.
+    // A glob that also names a specific directory stays. Category names apply only under docs/.
+    if (prose && !g.ext && g.dir.split('/').every((c) => !c || GENERIC_DIRS.has(c) || PROSE_DIR_SKIP.has(c))) continue;
+    add(g.file, 'glob');
+  }
+  return out;
+}
+
+// Files that mention p's basename or stem, with every reason except path_string. Depends on the basename only.
+function mentionReferrers(graph, p, b) {
+  const out = new Map();
+  const add = (f, reason) => { if (!out.has(f)) out.set(f, new Set()); out.get(f).add(reason); };
+  const bareP = b.replace(/\.[^.]+$/, '');
   const kind = (f) => (graph.refs.get(f).strong.has(bareP) ? 'strong' : 'weak');
   const addMention = (f) => {
     const refs = graph.refs.get(f);
     if (kind(f) === 'strong' && refs.requires.has(bareP)) add(f, 'require_top');
     if (kind(f) === 'strong' && refs.sources.has(bareP)) add(f, 'source');
     add(f, 'weak_mention');
-    if (refs.text.includes(p)) add(f, 'path_string');
   };
-  const b = base(p);
   for (const f of graph.byExt.get(b) || []) {
     // Rule 11: a shared test helper (hooks/tests/lib.sh) naming a prose file (cp README.md ...) serves a few of
     // the suites that source it, not all of them. Prose is a seed only; that mention makes no edge.
@@ -697,23 +762,6 @@ function referrersOf(graph, p) {
     }
     for (const f of graph.bySlashBare.get(bare) || []) if (!(graph.sourcedHelpers.has(f) && kind(f) === 'weak')) addMention(f);
   }
-  if (!isCode(p)) {
-    // data file: any text naming one of its ancestor directories (except generic top-level ones) refers to it
-    const parts = p.split('/').slice(0, -1);
-    for (const c of parts) {
-      if (GENERIC_DIRS.has(c)) continue;
-      if (underProseRoot(p) && isProse(p) && PROSE_DIR_SKIP.has(c)) continue;
-      for (const f of graph.bySeg.get(c) || []) add(f, 'directory');
-    }
-  }
-  for (const g of graph.globRefs) {
-    if (!(g.dir && p.slice(0, Math.max(p.lastIndexOf('/'), 0)) === g.dir && (!g.ext || p.endsWith(g.ext)))) continue;
-    // docs/plans/* names the category, not one plan. A glob with an extension reads content and stays.
-    // A glob that also names a specific directory stays. Category names apply only under docs/.
-    if (underProseRoot(p) && isProse(p) && !g.ext && g.dir.split('/').every((c) => !c || GENERIC_DIRS.has(c) || PROSE_DIR_SKIP.has(c))) continue;
-    add(g.file, 'glob');
-  }
-  out.delete(p);
   return out;
 }
 

@@ -240,8 +240,20 @@ function realConfigDir() {
 }
 function driftMdPath() { return path.join(realConfigDir(), 'CLAUDE.md'); }
 function driftCommandExact(command) { return typeof command === 'string' && command.trim() === DRIFT_MD_CMD; }
-// Only an invocation counts: fleet-drift at command position (start, or after ; & | ( ` $( ). Mentions as an argument pass through.
-function mentionsFleetDrift(command) { return typeof command === 'string' && /(^|[;&|(`]|\$\()\s*fleet-drift(\s|$)/.test(command); }
+// Only an invocation counts: split into command segments, take each segment's first real word (after env assignments and
+// command/exec/env/sudo/nohup/time/builtin prefixes, quotes and a path stripped). Mentions as an argument pass through.
+const DRIFT_PREFIX = new Set(['command', 'exec', 'env', 'sudo', 'nohup', 'time', 'builtin', 'nice', 'xargs']);
+function mentionsFleetDrift(command) {
+  if (typeof command !== 'string') return false;
+  return command.split(/;|&|\||\n|\$\(|`|\(|\{/).some((seg) => {
+    const words = seg.trim().split(/\s+/).map((w) => w.replace(/^["'\\]+|["']+$/g, ''));
+    let i = 0;
+    while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || DRIFT_PREFIX.has(words[i]) || /^-/.test(words[i]))) i += 1;
+    const isDrift = (w) => w.split('/').pop() === 'fleet-drift';
+    if (words.slice(0, i).some((w) => ['sudo', 'env', 'xargs', 'nice'].includes(w))) return words.slice(i).some(isDrift);
+    return i < words.length && isDrift(words[i]);
+  });
+}
 // The ids come from the grant file the courier just re-verified, never from a literal in this check.
 function logDriftUse(grant) {
   let file;

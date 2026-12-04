@@ -240,7 +240,8 @@ function realConfigDir() {
 }
 function driftMdPath() { return path.join(realConfigDir(), 'CLAUDE.md'); }
 function driftCommandExact(command) { return typeof command === 'string' && command.trim() === DRIFT_MD_CMD; }
-function mentionsFleetDrift(command) { return typeof command === 'string' && command.includes('fleet-drift'); }
+// Only an invocation counts: fleet-drift at command position (start, or after ; & | ( ` $( ). Mentions as an argument pass through.
+function mentionsFleetDrift(command) { return typeof command === 'string' && /(^|[;&|(`]|\$\()\s*fleet-drift(\s|$)/.test(command); }
 // The ids come from the grant file the courier just re-verified, never from a literal in this check.
 function logDriftUse(grant) {
   let file;

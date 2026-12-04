@@ -52,6 +52,9 @@ checkbash() {
 # 1. no grant: the file and the command are blocked (negative control, red)
 check deny Read "$c/CLAUDE.md"
 checkbash deny "fleet-drift --md-only"
+# a mere mention of the name is not an invocation: ordinary inspection stays allowed
+checkbash allow "echo fleet-drift"
+checkbash allow "rg fleet-drift hooks"
 # a grant without a future expiry is refused at grant time
 set +e
 node "$repo/scripts/card-exception-grant.js" grant --card "$card" --answer "$answer" --content-sha256 "$sha" --mode drift-md

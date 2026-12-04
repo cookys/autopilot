@@ -11,8 +11,8 @@
     {
       "lane": "codeforge",
       "member": "codeforge--claude",
-      "paths": ["mods/", "platforms/tui/"],
-      "topics": ["pane", "statusline", "status line", "console", "待決", "我問", "console 畫面", "TUI", "band", "實拍", "截圖", "畫面", "版面", "mods UI"]
+      "paths": ["mods/", "platforms/tui/", "plugins/forge-stats/", "scripts/trinity-import/", "scripts/g40-real-data/", "src/", ".hippo/"],
+      "topics": ["pane", "statusline", "status line", "console", "待決", "我問", "console 畫面", "TUI", "band", "實拍", "截圖", "畫面", "版面", "mods UI", "codeforge", "trinity", "cargo", "forge-stats"]
     },
     {
       "lane": "autopilot",

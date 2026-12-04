@@ -1135,6 +1135,9 @@ test('real rail: a timed-out codex seat keeps partial stderr raw output', () => 
 });
 
 // Identifier categories (outbound list): one blocked case each, plus a large generic-word prompt that passes.
+// Email is built at runtime: a literal address trips leak-guard, and the `<email>`
+// placeholder does not match DIRECTORY_NET_RE (owner_contact is not an id key).
+const categoryEmail = ['pat.quill', '@', 'example', '.invalid'].join('');
 const CATEGORY_DIRECTORY = {
   members: [
     { member: 'lane-sigma--seat', courier: 'rig-tango-3', namespace: 'opsname-zed', channels: ['fleet'], message_kinds: ['chat'] },
@@ -1147,7 +1150,7 @@ const CATEGORY_DIRECTORY = {
       info: {
         lane_goals: [{ member: 'api', name: 'live' }],
         harness_quotas: [{ name: 'claude' }, { name: 'codex' }],
-        seat_quotas: [{ member: 'grok', account: 'acct-qq77', gateway: 'http://203.0.113.77:8080', owner_contact: '<email>' }],
+        seat_quotas: [{ member: 'grok', account: 'acct-qq77', gateway: 'http://203.0.113.77:8080', owner_contact: categoryEmail }],
         labels: { note: 'bridge 198.51.100.23' },
       },
     },
@@ -1180,7 +1183,7 @@ test('identifier list still blocks every listed category', () => {
     account: 'acct-qq77',
     ipv4: '203.0.113.77',
     'ipv4-skipped-subtree': '198.51.100.23',
-    email: '<email>',
+    email: categoryEmail,
   };
   const ids = extractDirectoryIdentifiers(CATEGORY_DIRECTORY);
   for (const [label, needle] of Object.entries(cases)) {

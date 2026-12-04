@@ -494,10 +494,10 @@ test('read-back on: node -e that names a builtin is refused when the source cont
   for (const cmd of [
     "node -e 'console.log(1)' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'console.log(\"uuid\")' scripts/pm-task-readback.js | cat",
-  ]) assert.ok(passed(bash(cmd, { env })), cmd);
-  for (const cmd of [
     "node -e 'require(\"crypto\").randomUUID()' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'const c=require(\"node:crypto\");console.log(c.randomUUID())' scripts/pm-task-readback.js | cat",
+  ]) assert.ok(passed(bash(cmd, { env })), cmd);
+  for (const cmd of [
     "node -e 'require(\"crypto\");require(\"child_process\")' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'require(\"crypto\");require(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'require(\"crypto-js\")' scripts/pm-task-readback.js > /tmp/out",
@@ -507,6 +507,54 @@ test('read-back on: node -e that names a builtin is refused when the source cont
     "node -e 'Function(\"return this\")()' scripts/pm-task-readback.js > /tmp/out",
     `node -e 'eval("require")("child_process").spawn("node")' scripts/pm-task-readback.js > /tmp/out`,
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
+});
+
+test('read-back on: node -e require of read-only core modules passes; writers and loaders stay denied', () => {
+  const env = rbOn();
+  const mods = ['path', 'os', 'util', 'crypto', 'url', 'querystring', 'assert', 'events', 'string_decoder', 'zlib', 'buffer'];
+  for (const mod of mods) {
+    const cmd = `node -e 'require("${mod}").name' scripts/pm-task-readback.js > /tmp/out`;
+    assert.ok(passed(bash(cmd, { env })), cmd);
+    const prefixed = `node -e 'require("node:${mod}").name' scripts/pm-task-readback.js | cat`;
+    assert.ok(passed(bash(prefixed, { env })), prefixed);
+  }
+  const deniedCmds = [
+    "node -e 'require(\"child_process\")' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"net\").createConnection()' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"http\").request()' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"fs\").writeFile(1,2)' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"fs\").writeFileSync(1,2)' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"readline\")' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"node:readline\")' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"fs\").name' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"node:fs\").name' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"fs\").unlinkSync(\"victim\")' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'require(\"fs\").appendFileSync(\"victim\",\"x\")' scripts/pm-task-readback.js > /tmp/out",
+    `node -e 'require("fs")[["write","FileSync"].join("")]("victim","x")' scripts/pm-task-readback.js > /tmp/out`,
+    `node -e 'require("crypto")[["write","FileSync"].join("")]("victim","x")' scripts/pm-task-readback.js > /tmp/out`,
+    "node -e 'require(\"crypto\").writeFileSync(1,2)' scripts/pm-task-readback.js > /tmp/out",
+  ];
+  for (const cmd of deniedCmds) assert.ok(denied(bash(cmd, { env })), cmd);
+  const widened = mutant(
+    'core-allow',
+    "const READONLY_CORE_MODULES = 'path|os|util|crypto|url|querystring|assert|events|string_decoder|zlib|buffer';",
+    "const READONLY_CORE_MODULES = 'path|os|util|crypto|url|querystring|assert|events|string_decoder|zlib|buffer|child_process|net|http|readline';",
+  );
+  const unwrite = mutant(
+    'writefile',
+    'readfilesync|writefile',
+    'readfilesync',
+  );
+  try {
+    assert.ok(passed(bash(deniedCmds[0], { env, hook: widened })), 'allowing child_process lets the negative through');
+    assert.ok(passed(bash(deniedCmds[1], { env, hook: widened })), 'allowing net lets the negative through');
+    assert.ok(passed(bash(deniedCmds[2], { env, hook: widened })), 'allowing http lets the negative through');
+    assert.ok(passed(bash(deniedCmds[5], { env, hook: widened })), 'allowing readline lets the negative through');
+    assert.ok(passed(bash(deniedCmds[13], { env, hook: unwrite })), 'dropping writefile lets crypto.writeFileSync through');
+  } finally {
+    fs.unlinkSync(widened);
+    fs.unlinkSync(unwrite);
+  }
 });
 
 test('a heredoc body that mentions a diverted group passes', () => {

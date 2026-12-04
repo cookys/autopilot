@@ -7,9 +7,10 @@
 //   summary (non-private)  : local -> sonnet
 //   research (non-private) : neon -> sonnet
 //
-// Local availability is GET <base>/v1/models, 2s budget. Bases come from
-// AUTOPILOT_LOCAL_LLM_BASES (comma-separated) or AUTOPILOT_ENDPOINT_GLM_LOCAL_URL
-// and AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL (:8001 / :8002 style). No base means down.
+// Local availability is GET <base>/v1/models, 2s budget. `glm` probes only
+// AUTOPILOT_ENDPOINT_GLM_LOCAL_URL; `qwen` probes only
+// AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL. Generic `local` accepts either of those
+// or AUTOPILOT_LOCAL_LLM_BASES (comma-separated). No base means down.
 // External availability is one fresh row in the HARNESS section of `fleet seats --quota`
 // (every reported limit under 100; 5H "-" falls back to 7D; STALE is down).
 // neon -> harness agy (not agyclaude); astra -> codex; sonnet -> claude or agyclaude.
@@ -47,10 +48,6 @@ function loadCpTypes() {
     throw new Error('routing-table.json cp_types missing');
   }
   return doc.cp_types;
-}
-
-function isLocalName(engine) {
-  return engine === 'glm' || engine === 'local' || engine === 'qwen';
 }
 
 function rankOfModel(model) {
@@ -229,15 +226,28 @@ function stubProbe(raw) {
   return (engine) => Boolean(table[engine]);
 }
 
+function namedLocalBase(engine, env) {
+  if (engine === 'glm') return String(env.AUTOPILOT_ENDPOINT_GLM_LOCAL_URL || '').trim();
+  if (engine === 'qwen') return String(env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL || '').trim();
+  return '';
+}
+
 function makeProbe(env, quotaText) {
   const stub = env.AUTOPILOT_ROUTE_PROBE_STUB;
   if (stub) return stubProbe(stub);
-  let local = null;
+  const localByEngine = new Map();
   let rows = null;
   return (engine) => {
-    if (isLocalName(engine)) {
-      if (local === null) local = probeLocal(env, 2000);
-      return local;
+    if (engine === 'glm' || engine === 'qwen') {
+      if (!localByEngine.has(engine)) {
+        const base = namedLocalBase(engine, env);
+        localByEngine.set(engine, base ? httpOk(base, 2000) : false);
+      }
+      return localByEngine.get(engine);
+    }
+    if (engine === 'local') {
+      if (!localByEngine.has(engine)) localByEngine.set(engine, probeLocal(env, 2000));
+      return localByEngine.get(engine);
     }
     const family = familyFor(engine);
     if (!family) return false;

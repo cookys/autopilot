@@ -7,7 +7,7 @@ node <<'JS'
 const assert = require('assert');
 const { spawn } = require('child_process');
 const {
-  pick, CHAINS, parseHarnessQuota, harnessAvailable, probeLocal, escalationDecision, briefFacts,
+  pick, CHAINS, parseHarnessQuota, harnessAvailable, probeLocal, escalationDecision, briefFacts, advise,
 } = require(process.env.REPO_ROOT + '/scripts/lib/route-fallback.js');
 
 const down = { glm: false, local: false, sonnet: true, astra: true, neon: true };
@@ -81,6 +81,37 @@ const serverSrc = [
     assert.strictEqual(live, true, 'unstubbed probe sees a local /v1/models');
     const closed = probeLocal({ AUTOPILOT_LOCAL_LLM_BASES: 'http://127.0.0.1:9' }, 2000);
     assert.strictEqual(closed, false, 'negative: closed port is unavailable');
+
+    const glmDownSrc = [
+      "const http=require('http');",
+      "const s=http.createServer((req,res)=>{res.writeHead(503);res.end('down');});",
+      "s.listen(0,'127.0.0.1',()=>process.stdout.write(String(s.address().port)+'\\n'));",
+    ].join('');
+    const glmChild = spawn(process.execPath, ['-e', glmDownSrc], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const glmPort = await new Promise((resolve, reject) => {
+      let buf = '';
+      glmChild.stdout.on('data', (chunk) => {
+        buf += chunk;
+        const line = buf.split('\n')[0];
+        if (/^\d+$/.test(line)) resolve(Number(line));
+      });
+      glmChild.on('exit', () => reject(new Error('glm stub exited before listening')));
+    });
+    try {
+      const quota = [
+        'HARNESS  ALIAS  POOL  COURIER  5H  7D RESET  AGE/STATUS',
+        'agyclaude agyclaude-example claude_gpt example-host/seat 10% 5% - 10s',
+        '',
+      ].join('\n');
+      const routed = advise('Type: implementation\nDo the work.', {
+        AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: `http://127.0.0.1:${glmPort}`,
+        AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: `http://127.0.0.1:${port}`,
+      }, quota);
+      assert.strictEqual(routed.engine, 'sonnet', 'negative: qwen up must not keep glm');
+      assert.match(routed.line, /^Route-Fallback: glm unavailable; using sonnet$/);
+    } finally {
+      glmChild.kill();
+    }
   } finally {
     child.kill();
   }

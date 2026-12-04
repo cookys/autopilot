@@ -77,7 +77,10 @@ function underClaude(dir) {
   const home = absPath(process.env.HOME) || os.homedir();
   const claude = path.resolve(home, '.claude');
   const probe = path.resolve(resolvedPath(dir));
-  return probe === claude || probe.startsWith(claude + path.sep);
+  const lexical = path.resolve(dir);
+  return [claude, path.resolve(resolvedPath(claude))].some((c) => (
+    [probe, lexical].some((q) => q === c || q.startsWith(c + path.sep))
+  ));
 }
 
 function ensurePrivateDir(dir) {

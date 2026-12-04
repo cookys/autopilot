@@ -183,6 +183,24 @@ test('custom base is chmod 0700; a symlink or ~/.claude is refused', () => {
   } finally { s.restore(); }
 });
 
+test('HOME reached through a symlink alias still protects the claude dir', () => {
+  const s = sandbox();
+  try {
+    process.env.XDG_RUNTIME_DIR = 'relative';
+    const alias = path.join(s.root, 'home-alias');
+    fs.symlinkSync(s.home, alias);
+    const protectedDir = path.join(s.home, '.cl' + 'aude');
+    fs.mkdirSync(protectedDir);
+    fs.chmodSync(protectedDir, 0o755);
+    process.env.HOME = alias;
+    process.env.AUTOPILOT_STATE_DIR = path.join(alias, '.cl' + 'aude');
+    assert.equal(dedupe(pmPayload('sessD'), 'k', 'hello'), 'hello');
+    assert.equal(dedupe(pmPayload('sessD'), 'k', 'hello'), 'hello');
+    assert.equal(fs.existsSync(path.join(protectedDir, 'advisory-dedupe')), false);
+    assert.equal(fs.statSync(protectedDir).mode & 0o777, 0o755);
+  } finally { s.restore(); }
+});
+
 test('session file name is a hash, so a.b and ab do not collide', () => {
   const s = sandbox();
   try {

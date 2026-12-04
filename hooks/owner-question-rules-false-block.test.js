@@ -280,11 +280,28 @@ describe('owner-question-rules false-block regressions', () => {
   });
 
   describe('explaining a reminder rule / saying no action is needed', () => {
-    for (const text of ['提醒規則是：卡片逾期時系統會提醒你。', '不用你動手，換版由 updater 做。']) {
+    for (const text of [
+      '提醒規則是：卡片逾期時系統會提醒你。',
+      '不用你動手，換版由 updater 做。',
+      '不需要你登入，換版由 updater 做。',
+      '解釋提醒規則：逾期的卡片會提醒你。',
+      '規則寫著會提醒你。',
+      '系統會提醒你，規則如此。',
+      '解釋登入一次是指進工作介面。',
+      '到時開卡是系統在做，不是請你。',
+    ]) {
       it(`passes: ${text}`, () => assert.deepEqual(rules.unresolvedHits(text), []));
     }
-    it('still blocks a real ask after a rule explanation opener', () => {
-      assert.equal(rules.unresolvedHits('提醒規則是新的，請你確認。').length, 1);
-    });
+    for (const text of [
+      '提醒規則是新的，請你確認。',
+      '需要你重新登入。',
+      '要你本人處理。',
+      '會提醒你。',
+      '到時開卡。',
+      '登入介面一次。',
+      '我會開卡。',
+    ]) {
+      it(`still blocks: ${text}`, () => assert.ok(rules.unresolvedHits(text).length >= 1, text));
+    }
   });
 });

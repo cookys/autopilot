@@ -124,6 +124,22 @@ const RULE_EXPLAINER = /^[-*\s]*(?:這條|這個|這支)?(?:提醒|守門|比對
 function explainsReminderRule(sentence, clause) {
   return RULE_EXPLAINER.test(sentence) && !ENDS_WITH_QUESTION.test(sentence) && !/[請我]/.test(clause);
 }
+// 請你 / 要你 / 需要你 plus an action is an operator step. Naming 你 or 卡, explaining a rule,
+// or denying the step (不用你 / 不需要你, already NEGATED) is not. Applies to promise and operator-step only;
+// question patterns stay so "解釋完，等你批准" still blocks.
+const OPERATOR_ASK = /(?:請|要|需要)[你您]/;
+const EXPLAINS_MENTION = /解釋|是指|意思是|規則寫著|規則說明/;
+const SYSTEM_REMINDS = /(?:系統|規則|機制|卡片).{0,24}會提醒[你您]/;
+function mentionNotAsk(kind, sentence, clause) {
+  if (kind !== 'promise' && kind !== 'operator-step') return false;
+  if (ENDS_WITH_QUESTION.test(sentence)) return false;
+  if (OPERATOR_ASK.test(clause)) return false;
+  if (/我會/.test(clause)) return false;
+  if (EXPLAINS_MENTION.test(sentence) || EXPLAINS_MENTION.test(clause)) return true;
+  if (kind === 'promise' && SYSTEM_REMINDS.test(clause) && !/我/.test(clause)) return true;
+  if (kind === 'promise' && /開(?:一張)?卡/.test(clause) && /系統/.test(clause) && !/我/.test(clause)) return true;
+  return false;
+}
 function habitualPastRole(sentence) {
   return HABITUAL_ROLE_FRAME.test(sentence) && ROLE_SPLIT_WORK.test(sentence);
 }
@@ -349,6 +365,7 @@ function findHits(text) {
       const doneStatement = DONE_STATEMENT.test(clause) && !STILL_ASKS.test(clause);
       for (const [kind, patterns] of Object.entries(HIT_PATTERNS)) {
         if (kind === 'operator-step' && doneStatement) continue;
+        if (mentionNotAsk(kind, s, clause)) continue;
         if (patterns.some((re) => re.test(clause))) classes.add(kind);
       }
       if (BARE_PAIBAN.test(clause) && !habitualPastRole(s)) classes.add('question');

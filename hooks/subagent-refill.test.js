@@ -855,6 +855,138 @@ test('a dispatcher mention in quoted text, or a call that never ran, is not a la
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+const CAP_A = '01M8STARTABLE0000000000001';
+const CAP_B = '01M8STARTABLE0000000000002';
+const CAP_C = '01M8STARTABLE0000000000003';
+
+function seatFloor(sb, seat) {
+  return floorFile(sb, { seats: [{ seat: 'seat1', productive: 0, queued: 0, startable: 0, ...seat }] });
+}
+
+function liveChild(sb, sid, agentId, extra) {
+  const adir = path.join(sb.live, 'agents', sid);
+  fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(adir, `${agentId}.json`), JSON.stringify({
+    schema: 'autopilot.agent-activity/1',
+    session_id: sid,
+    agent_id: agentId,
+    last_tool_at: new Date().toISOString(),
+    last_tool_name: 'Bash',
+    ...extra,
+  }));
+}
+
+test('startable_tasks names the same ids on refill and blocks Stop', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: CAP_A, title: '較舊', budget_capped: false },
+      { task_id: CAP_B, title: '較新', budget_capped: false },
+    ],
+  });
+  const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-st' }, { FLOOR_JSON: floor });
+  const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+  assert.match(text, /本席有 2 張可開工/);
+  assert.match(text, new RegExp(CAP_A));
+  assert.match(text, new RegExp(CAP_B));
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, /patrol floor --all --json/);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-st' }, { FLOOR_JSON: floor });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(CAP_A));
+  assert.match(body.reason, new RegExp(CAP_B));
+  assert.doesNotMatch(fs.readFileSync(sb.argvLog, 'utf8'), /^tasks /m);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refill names exactly the startable_tasks ids, a live subagent mention does not hide one', () => {
+  const sb = sandbox();
+  const sid = 'sess-parity';
+  const floor = seatFloor(sb, {
+    startable: 3,
+    startable_tasks: [
+      { task_id: CAP_A, title: '甲', budget_capped: false },
+      { task_id: CAP_B, title: '乙', budget_capped: false },
+      { task_id: CAP_C, title: '丙', budget_capped: false },
+    ],
+  });
+  liveChild(sb, sid, 'child-cover', { description: `正在做 ${CAP_B}` });
+  const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floor });
+  const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+  assert.match(text, /本席有 3 張可開工/);
+  assert.match(text, new RegExp(CAP_A));
+  assert.match(text, new RegExp(CAP_B));
+  assert.match(text, new RegExp(CAP_C));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('stale floor entry allows the Stop', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, {
+    stale: true,
+    startable: 1,
+    startable_tasks: [{ task_id: CAP_A, title: '過期快照', budget_capped: false }],
+  });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-stale' }, { FLOOR_JSON: floor });
+  assert.equal(allowed.stdout, '');
+  assert.match(allowed.stderr, /stop-fill 放行（stale）/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('every budget_capped startable row allows the Stop', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, {
+    startable: 1,
+    capped: null,
+    startable_tasks: [{ task_id: CAP_A, title: '超預算', budget_capped: true }],
+  });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-cap' }, { FLOOR_JSON: floor });
+  assert.equal(allowed.stdout, '');
+  assert.match(allowed.stderr, /stop-fill 放行（budget）/);
+  const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-cap' }, { FLOOR_JSON: floor });
+  assert.equal(prompt.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('seat capped budget allows the Stop', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, {
+    startable: 1,
+    capped: 'budget',
+    startable_tasks: [{ task_id: CAP_A, title: '席位頂額', budget_capped: false }],
+  });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-cb' }, { FLOOR_JSON: floor });
+  assert.equal(allowed.stdout, '');
+  assert.match(allowed.stderr, /stop-fill 放行（budget）/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('mixed budget cap blocks Stop and names only the uncapped row', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, {
+    startable: 2,
+    capped: 'disk',
+    startable_tasks: [
+      { task_id: CAP_A, title: '可開', budget_capped: false },
+      { task_id: CAP_B, title: '頂額', budget_capped: true },
+    ],
+  });
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-mix' }, { FLOOR_JSON: floor });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(CAP_A));
+  assert.match(body.reason, /可開/);
+  assert.doesNotMatch(body.reason, new RegExp(CAP_B));
+  const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-mix2' }, { FLOOR_JSON: floor });
+  const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+  assert.match(text, /本席有 1 張可開工/);
+  assert.match(text, new RegExp(CAP_A));
+  assert.doesNotMatch(text, new RegExp(CAP_B));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('UserPromptSubmit still counts an unended child whose last tool call is older than 30 minutes', () => {
   const sb = sandbox();
   const sid = 'sess-oldchild';

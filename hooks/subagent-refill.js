@@ -6,16 +6,20 @@
 // SubagentStart consumes that record (younger than 120s) and reports child-start.
 // PreToolUse(Agent|Task) appends a pending-start row (Fleet-Task id from the brief, or none).
 // When SubagentStart has no fresh delivered record it pops that row and reports child-start.
-// UserPromptSubmit reads `fleet patrol floor --json` and, when this seat has startable>0 and
-// running children==0, adds additionalContext telling the seat to open a subagent this turn.
+// UserPromptSubmit reads `fleet patrol floor --all --json` and, when this seat has startable
+// work and running children==0, adds additionalContext telling the seat to open a subagent.
 // The same UserPromptSubmit resets this session's stop-fill record to {launched:false, blocks:0}.
 // Stop blocks (at most twice) when this seat still has startable work and this turn launched
 // nothing: decision "block", reason in Traditional Chinese. A third Stop, or stop_hook_active
 // when blocks is already 2, is allowed. AUTOPILOT_STOP_FILL=off skips that block.
-// Floor JSON is `{seats:[{seat, queued, startable?, ...}]}` (older `{couriers:[{seats}]}` still
-// accepted). `startable` wins when it is a number; otherwise startable is `queued` minus the
-// running/queued rows from `fleet tasks --mine --json` whose waiting_on is non-empty.
-// A fleet error, an 8s timeout, or a parse failure allows the Stop and writes one advisory line.
+// Floor JSON is `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?, ...}]}`
+// (older `{couriers:[{seats}]}` still accepted). `startable` stays an integer. The one list is
+// the own seat's `startable_tasks` (`{task_id, title, budget_capped}`, oldest first). Rows with
+// `budget_capped: true` are not named. Stop allows, with one advisory line, when the seat is
+// `stale: true`, when `capped === 'budget'`, or when every startable_tasks row is budget_capped.
+// Without a `startable_tasks` array, legacyStartable keeps the old integer / tasks --mine filter
+// and writes one advisory line. A fleet error, an 8s timeout, or a parse failure allows the Stop
+// and writes one advisory line.
 // AUTOPILOT_SUBAGENT_REFILL=off|0|false disables the hook.
 // AUTOPILOT_AGENT_CHILD_REPORT=off|0|false disables the pending-start queue and the floor nudge.
 // The delivered-record child-start path stays on unless AUTOPILOT_SUBAGENT_REFILL is off.
@@ -551,6 +555,25 @@ function isStartableTask(row) {
   return (st === 'running' || st === 'queued') && !waitingSet(row);
 }
 
+// One legacy fallback for a floor seat that has no startable_tasks array.
+// Prompt (taskRows omitted): startable integer, else queued, else 0. Does not subtract waiting_on.
+// Stop (taskRows from `fleet tasks --mine --json`): startable integer wins; otherwise queued minus
+// running/queued rows whose waiting_on is set; listed rows are that same waiting filter.
+function legacyStartable(seat, taskRows) {
+  if (!seat) return { count: 0, rows: [] };
+  if (!Array.isArray(taskRows)) {
+    const n = typeof seat.startable === 'number' ? seat.startable : (typeof seat.queued === 'number' ? seat.queued : 0);
+    return { count: n, rows: [] };
+  }
+  return { count: startableCount(seat, taskRows), rows: taskRows.filter(isStartableTask) };
+}
+
+function noteLegacyFallback() {
+  try { process.stderr.write('subagent-refill: 無 startable_tasks，沿用舊的可開工判斷\n'); } catch { /* ignore */ }
+}
+
+const FLOOR_ARGV = ['patrol', 'floor', '--all', '--json'];
+
 // startable on the seat wins. Otherwise queued minus running/queued rows that carry waiting_on.
 function startableCount(seat, rows) {
   if (!seat) return 0;
@@ -619,23 +642,40 @@ function onStopFill(payload) {
   };
   const floorWait = left();
   const floor = typeof floorWait === 'number'
-    ? runFleet(fleetBin(), ['patrol', 'floor', '--json'], floorWait, 1024 * 1024)
+    ? runFleet(fleetBin(), FLOOR_ARGV, floorWait, 1024 * 1024)
     : floorWait;
   const floorDoc = parseFleet(floor);
   if (!floorDoc.ok) { advisory(floorDoc.why); return; }
-  const tasksWait = left();
-  const tasks = typeof tasksWait === 'number'
-    ? runFleet(fleetBin(), ['tasks', '--mine', '--json'], tasksWait, 1024 * 1024)
-    : tasksWait;
-  const tasksDoc = parseFleet(tasks);
-  if (!tasksDoc.ok) { advisory(tasksDoc.why); return; }
-  const rows = taskList(tasksDoc.doc);
-  if (!rows) { advisory('parse'); return; }
   const seat = ownSeat(floorDoc.doc, address);
-  const n = startableCount(seat, rows);
-  if (n == null) { advisory('parse'); return; }
+  if (seat && seat.stale === true) { advisory('stale'); return; }
+  if (seat && seat.capped === 'budget') { advisory('budget'); return; }
+  let n;
+  let open;
+  if (seat && Array.isArray(seat.startable_tasks)) {
+    const listed = seat.startable_tasks.filter((row) => row && typeof row.task_id === 'string' && row.task_id);
+    const uncapped = listed.filter((row) => row.budget_capped !== true);
+    if (listed.length > 0 && uncapped.length === 0) { advisory('budget'); return; }
+    n = uncapped.length;
+    open = uncapped.slice(0, 5).map((row) => ({
+      task_id: row.task_id,
+      title: String(row.title || '').slice(0, 80),
+    }));
+  } else {
+    noteLegacyFallback();
+    const tasksWait = left();
+    const tasks = typeof tasksWait === 'number'
+      ? runFleet(fleetBin(), ['tasks', '--mine', '--json'], tasksWait, 1024 * 1024)
+      : tasksWait;
+    const tasksDoc = parseFleet(tasks);
+    if (!tasksDoc.ok) { advisory(tasksDoc.why); return; }
+    const rows = taskList(tasksDoc.doc);
+    if (!rows) { advisory('parse'); return; }
+    const legacy = legacyStartable(seat, rows);
+    if (legacy.count == null) { advisory('parse'); return; }
+    n = legacy.count;
+    open = legacy.rows.slice(0, 5);
+  }
   if (!(n > 0)) return;
-  const open = rows.filter(isStartableTask).slice(0, 5);
   const listed = open.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
     '本席有可開工的單，這一回合卻沒有開 subagent。',
@@ -680,11 +720,29 @@ function liveChildCount(sessionId) {
   }
 }
 
+// Own-seat startable_tasks, oldest first, budget-capped rows removed. Max 20.
+function nameableStartable(seat, sessionId) {
+  const out = [];
+  for (const row of seat.startable_tasks) {
+    if (!row || typeof row.task_id !== 'string' || !row.task_id) continue;
+    if (row.budget_capped === true) continue;
+    out.push({ task_id: row.task_id, title: String(row.title || '').slice(0, 80) });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function writePromptNudge(text) {
+  process.stdout.write(`${JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
+  })}\n`);
+}
+
 function onUserPrompt(payload) {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
-  const floor = runFleet(fleetBin(), ['patrol', 'floor', '--json'], 1500, 1024 * 1024);
+  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   if (floor.error || floor.status !== 0 || !floor.stdout) return;
   let doc;
   try {
@@ -692,19 +750,22 @@ function onUserPrompt(payload) {
   } catch {
     return;
   }
-  // Real shape today: { seats: [ { seat, queued, productive, ... } ] } with no startable field.
-  // { couriers: [ { seats } ] } is still accepted. startable wins; otherwise queued (Stop subtracts waiting).
-  // A child that is alive but not yet productive must not draw a second instruction: count this session's live agent stamps.
-  if (liveChildCount(payload.session_id) > 0) return;
+  // { couriers: [ { seats } ] } is still accepted. A child that is alive but not yet productive
+  // must not draw a second instruction on the legacy path.
   const seat = ownSeat(doc, address);
-  const n = typeof seat?.startable === 'number' ? seat.startable : (typeof seat?.queued === 'number' ? seat.queued : 0);
-  if (!seat || !(n > 0)) return;
-  if (seat.productive !== 0) return;
-  const text = `本席有 ${n} 張可開工、0 條 child,請當回合開 subagent`;
-  process.stdout.write(`${JSON.stringify({
-    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
-  })}\n`);
-  void payload;
+  if (!seat || seat.productive !== 0) return;
+  if (!Array.isArray(seat.startable_tasks)) {
+    noteLegacyFallback();
+    if (liveChildCount(payload.session_id) > 0) return;
+    const n = legacyStartable(seat, null).count;
+    if (!(n > 0)) return;
+    writePromptNudge(`本席有 ${n} 張可開工、0 條 child,請當回合開 subagent`);
+    return;
+  }
+  const named = nameableStartable(seat, payload.session_id);
+  if (!named.length) return;
+  const list = named.map((row) => `${row.task_id}（${row.title}）`).join('、');
+  writePromptNudge(`本席有 ${named.length} 張可開工、0 條 child,請當回合開 subagent：${list}`);
 }
 
 function onSubagentStart(payload) {

@@ -657,3 +657,38 @@ test('concurrent starts: each queued row is taken by exactly one SubagentStart',
   for (const id of ids) assert.equal(args.split(`--task ${id}`).length - 1, 1, `task ${id} reported once`);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+test('UserPromptSubmit stays quiet when a live child exists even though productive is 0', () => {
+  const sb = sandbox();
+  const sid = 'sess-livechild';
+  const floorFile = path.join(sb.root, 'floor.json');
+  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }] }));
+  const adir = path.join(sb.live, 'agents', sid);
+  fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(adir, 'a1.json'), JSON.stringify({
+    schema: 'autopilot.agent-activity/1', session_id: sid, agent_id: 'a1', last_tool_at: new Date().toISOString(), last_tool_name: null,
+  }));
+  const busy = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.equal(busy.stdout, '');
+  fs.rmSync(path.join(adir, 'a1.json'));
+  const idle = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.match(idle.stdout, /請當回合開 subagent/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('delivered start waiting on fleet cannot lose a concurrent plain launch row', () => {
+  const sb = sandbox();
+  const sid = 'sess-dq';
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'delivered.json'), JSON.stringify({ task_id: OTHER_TASK, at_ms: Date.now() }));
+  preTool(sb, sid, `Fleet-Task: ${OTHER_TASK}\n`);
+  preTool(sb, sid, `Fleet-Task: ${BRIEF_TASK}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-a' });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-b' });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.equal(args.split(`--task ${OTHER_TASK}`).length - 1, 1);
+  assert.equal(args.split(`--task ${BRIEF_TASK}`).length - 1, 1);
+  assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

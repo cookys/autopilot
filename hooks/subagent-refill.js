@@ -402,7 +402,10 @@ function enqueuePendingStart(sessionId, taskId) {
   fs.mkdirSync(qdir, { recursive: true, mode: 0o700 });
   const at = Date.now();
   const name = `${String(at).padStart(15, '0')}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`;
-  fs.writeFileSync(path.join(qdir, name), JSON.stringify({ at_ms: at, task_id: taskId || null }), { flag: 'wx', mode: 0o600 });
+  // Written under a name the queue scan ignores, then renamed in: a pop never sees a half-written row.
+  const tmp = path.join(qdir, `.tmp-${name}`);
+  fs.writeFileSync(tmp, JSON.stringify({ at_ms: at, task_id: taskId || null }), { flag: 'wx', mode: 0o600 });
+  fs.renameSync(tmp, path.join(qdir, name));
 }
 
 // Oldest row younger than 120s; older rows are dropped. Missing queue returns null.
@@ -410,7 +413,7 @@ function popPendingStart(dir, now) {
   const qdir = pendingStartDir(dir);
   let names;
   try {
-    names = fs.readdirSync(qdir).filter((n) => n.endsWith('.json')).sort();
+    names = fs.readdirSync(qdir).filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort();
   } catch {
     return null;
   }
@@ -468,6 +471,29 @@ function onPreToolUse(payload) {
   enqueuePendingStart(sessionId, findTaskId(prompt));
 }
 
+const LIVE_CHILD_MAX_AGE_MS = 30 * 60 * 1000;
+
+function liveChildCount(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return 0;
+  try {
+    const { liveBase } = require('./live-session-lib.js');
+    const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+    const adir = path.join(liveBase(), 'agents', sanitizeSessionId(sessionId));
+    let n = 0;
+    for (const name of fs.readdirSync(adir)) {
+      if (!name.endsWith('.json')) continue;
+      let v;
+      try { v = JSON.parse(fs.readFileSync(path.join(adir, name), 'utf8')); } catch { continue; }
+      if (!v || v.ended_at) continue;
+      const at = Date.parse(v.last_tool_at);
+      if (Number.isFinite(at) && Date.now() - at < LIVE_CHILD_MAX_AGE_MS) n += 1;
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
 function onUserPrompt(payload) {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
@@ -481,6 +507,8 @@ function onUserPrompt(payload) {
     return;
   }
   // Real shape: { couriers: [ { seats: [ { seat, startable, productive, ... } ] } ] }.
+  // A child that is alive but not yet productive must not draw a second instruction: count this session's live agent stamps.
+  if (liveChildCount(payload.session_id) > 0) return;
   const seats = [];
   for (const c of doc && Array.isArray(doc.couriers) ? doc.couriers : []) {
     if (c && Array.isArray(c.seats)) seats.push(...c.seats);
@@ -502,43 +530,44 @@ function onSubagentStart(payload) {
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
   const dir = refillDir(sessionId);
   const file = path.join(dir, 'delivered.json');
+  const now = Date.now();
+  // Both inputs are taken by one atomic rename each, before any fleet call, so concurrent starts never share a row.
+  const entry = reportOff() ? null : popPendingStart(dir, now);
+  const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
   let rec = null;
   try {
     rec = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     rec = null;
   }
-  const now = Date.now();
   const fresh = rec && typeof rec.at_ms === 'number' && now - rec.at_ms < DELIVERED_TTL_MS
     && typeof rec.task_id === 'string' && rec.task_id;
+  let deliveredTask = null;
   if (fresh) {
-    const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-    const address = ownerAddress();
-    if (!address) return;
-    // A fill delivery names several tasks: each SubagentStart takes the next one and leaves the rest.
+    // A fill delivery names several tasks: each SubagentStart takes one and leaves the rest.
     const more = Array.isArray(rec.task_ids) ? rec.task_ids.filter((id) => typeof id === 'string' && id) : [];
-    const startTask = more.length ? more[0] : rec.task_id;
-    const claim = `${file}.claim-${process.pid}`;
-    try {
-      fs.renameSync(file, claim);
-    } catch {
-      return;
+    const ids = more.length ? more : [rec.task_id];
+    // The launch's own brief names the task; the delivery only supplies one when the brief does not.
+    const startTask = rowTask ? (ids.includes(rowTask) ? rowTask : null) : ids[0];
+    if (startTask) {
+      const claim = `${file}.claim-${process.pid}`;
+      let claimed = false;
+      try {
+        fs.renameSync(file, claim);
+        claimed = true;
+      } catch { /* another start took the record */ }
+      if (claimed) {
+        try { fs.unlinkSync(claim); } catch { /* gone */ }
+        const rest = ids.filter((id, i) => i !== ids.indexOf(startTask));
+        if (rest.length) writeDelivered(dir, { task_id: rest[0], task_ids: rest, at_ms: rec.at_ms });
+        deliveredTask = startTask;
+      }
     }
-    try { fs.unlinkSync(claim); } catch { /* gone */ }
-    if (more.length > 1) writeDelivered(dir, { task_id: more[1], task_ids: more.slice(1), at_ms: rec.at_ms });
-    reportChildStart(sessionId, agentId, startTask, now);
-    // This launch queued its own row at PreToolUse; consume it so a later plain launch is not paired with it.
-    if (!reportOff()) popPendingStart(dir, now);
-    return;
   }
-  if (reportOff()) return;
-  const entry = popPendingStart(dir, now);
-  if (!entry) return;
-  // `fleet patrol floor-event --help` maps child-start onto `fleet child start`, which requires --task.
-  let taskId = typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
-  if (!taskId) taskId = markerTaskId(sessionId);
+  let taskId = rowTask || deliveredTask;
+  if (!taskId && entry) taskId = markerTaskId(sessionId);
   if (!taskId) {
-    audit(sessionId, 'child-start skipped no task');
+    if (entry) audit(sessionId, 'child-start skipped no task');
     return;
   }
   reportChildStart(sessionId, agentId, taskId, now);

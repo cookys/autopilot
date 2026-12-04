@@ -2827,7 +2827,8 @@ assert_eq "0" "$EXIT" "hetero codex argv capture exit 0"
 assert_eq "$(normalize_argv < "$HETERO_CODEX_ARGV")" "$(printf '%s\n' \
   exec --ignore-user-config --model gpt-5.3-codex-spark \
   --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust \
-  -c 'model_reasoning_effort="high"')" \
+  -c 'model_reasoning_effort="high"' -c 'service_tier="flex"' \
+  --disable fast_mode --disable ultrafast_mode)" \
   "hetero codex argv matches frozen literal (preservation, green at base)"
 
 STUB_CC_ARGV="$TEST_TMP/cc-argv"

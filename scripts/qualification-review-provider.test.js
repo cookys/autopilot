@@ -488,6 +488,10 @@ function parseResponse(child) {
   check(cIndex !== -1, 'effort override adds -c');
   equal(captured.argv[cIndex + 1], 'model_reasoning_effort="max"',
     'effort override uses the proven quoted TOML form');
+  const tier = captured.argv.indexOf('service_tier="flex"');
+  check(tier !== -1 && captured.argv[tier - 1] === '-c', 'codex argv pins service_tier=flex');
+  check(captured.argv.includes('fast_mode') && captured.argv[captured.argv.indexOf('fast_mode') - 1] === '--disable',
+    'codex argv disables fast_mode');
 }
 
 // ── 5. claude CLI reviewer happy path ──────────────────────────────────────────

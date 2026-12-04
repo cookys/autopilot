@@ -98,7 +98,7 @@ const isCacheTool = (a: string): boolean => a.startsWith('mkdir -p -m 700 ') || 
 
 const SURFACES = ['terminal', 'desktop'] as const
 
-const HOME = '$HOME'
+const HOME = '/home/t'
 const AHOME = HOME + '/.autopilot'
 const LIVE = '/dev/shm/live-1'
 const KEY = 'a1b2c3d4e5f60718'
@@ -717,8 +717,8 @@ for (const surface of SURFACES) {
       w.stats[MDIR] = { size: 0, mtimeMs: 2000 }; w.stats[MDIR + '/theirs.manifest.json'] = { size: 0, mtimeMs: 2000 }
       w.files[OTHER_MARKER] = j({ session_id: 's-other', project_key: 'ffffffffffffffff', level: 'l5' })
       w.stats[KDIR] = { size: 0, mtimeMs: 2000 }
-      w.files['$HOME/.claude/metrics/costs.jsonl'] = '{"ts":"2026-10-04T10:03:00Z","session":"other","cost_usd":1}\n'
-      w.stats['$HOME/.claude/metrics/costs.jsonl'] = { size: 90, mtimeMs: 2000 }
+      w.files['/home/u/.claude/metrics/costs.jsonl'] = '{"ts":"2026-10-04T10:03:00Z","session":"other","cost_usd":1}\n'
+      w.stats['/home/u/.claude/metrics/costs.jsonl'] = { size: 90, mtimeMs: 2000 }
     })
     await start($, surface)
     const text = await bandText($, surface)
@@ -1493,7 +1493,7 @@ for (const surface of SURFACES) {
   test('project: short name from scope.repo_identity, hex8 of the project key for any odd shape (' + surface + ')', async ($, on) => {
     const cases: [string | null, string][] = [
       ['git-common-dir:/work/repo/.git', 'repo'],
-      ['git-common-dir:$HOME/projects/autopilot/.git', 'autopilot'], // a linked worktree reports its main repo's common dir
+      ['git-common-dir:/home/u/projects/autopilot/.git', 'autopilot'], // a linked worktree reports its main repo's common dir
       ['git-common-dir:/work/repo/.git/', 'repo'],
       ['git-common-dir:/srv/git/bare-repo.git', KEY.slice(0, 8)], // bare repo: no ".git" directory segment
       ['git-common-dir:/work/repo/.git/worktrees/wt', KEY.slice(0, 8)],
@@ -2716,9 +2716,9 @@ function richWorld(): Tree {
   files[LIVE + '/runs/' + KEY + '.residue.json'] = j({ schema: 'autopilot.residue/1', project_key: KEY, at: PUBLISHED, reapable_worktrees: 2, by_class: { 'clean-integrated': 1, 'missing-dir': 1 }, source: 'repo-residue-sweep scan',
     needs_human_count: 3, needs_human_bytes: 4 * 1048576, auto_ran_at: '2026-10-04T07:00:30.000Z', auto_removed_count: 2, auto_archived_count: 1,
     needs_human: [
-      { kind: 'worktree', path: '$HOME/proj/.claude/worktrees/hands-x', class: 'dirty', age_days: 4.2, bytes: 2097152, reason: 'failure', command: 'git -C $HOME/proj worktree remove --force $HOME/proj/.claude/worktrees/hands-x' },
+      { kind: 'worktree', path: '/home/u/proj/.claude/worktrees/hands-x', class: 'dirty', age_days: 4.2, bytes: 2097152, reason: 'failure', command: 'git -C /home/u/proj worktree remove --force /home/u/proj/.claude/worktrees/hands-x' },
       { kind: 'branch', branch: 'feature/old', class: 'unintegrated-branch', age_days: 20, bytes: null, reason: null, command: 'git branch -D feature/old' },
-      { kind: 'worktree', path: '$HOME/proj/.claude/worktrees/hands-old', class: 'clean-integrated', age_days: 9, bytes: 1048576, reason: 'HEAD is an ancestor of the integration ref', command: 'git -C $HOME/proj worktree remove $HOME/proj/.claude/worktrees/hands-old' },
+      { kind: 'worktree', path: '/home/u/proj/.claude/worktrees/hands-old', class: 'clean-integrated', age_days: 9, bytes: 1048576, reason: 'HEAD is an ancestor of the integration ref', command: 'git -C /home/u/proj worktree remove /home/u/proj/.claude/worktrees/hands-old' },
     ] })
   files[LIVE + '/stage/' + SID_A + '.json'] = j({
     schema: 'autopilot.stage-walk/1', sid: SID_A, size: 'M', urgent: true, bug: false, high_risk: false, units: 5,
@@ -3341,7 +3341,7 @@ for (const surface of SURFACES) {
     expect(has(hygiene.texts, '▾ 可以直接清掉', ' 1 ', '1.0 MB')).toBe(true)
     expect(has(hygiene.texts, '◦ hands-old', '9d', '1.0 MB')).toBe(true)
     expect(has(hygiene.texts, '已合併，可以刪')).toBe(true)
-    expect(hygiene.texts.some(t => t.includes('worktree remove $HOME/proj/.claude/worktrees/hands-old') || t.includes('hands-old')), 'the command of the cleanable entry').toBe(true)
+    expect(hygiene.texts.some(t => t.includes('worktree remove /home/u/proj/.claude/worktrees/hands-old') || t.includes('hands-old')), 'the command of the cleanable entry').toBe(true)
     expect(has(hygiene.texts, '上次', '3h00m 前', '刪了 2 個 worktree、封存 1 條分支')).toBe(true)
     expect(has(hygiene.texts, '▾ 外掛來源')).toBe(true)
     expect(hygiene.texts.find(t => t.includes('▾ 外掛來源')), 'the source header carries no state chip').not.toContain('要你處理')
@@ -4578,7 +4578,7 @@ test('Review tab: a ladder rung outside U0..U5 is clamped, never a negative repe
 
 // ---- wrapping (pure): long values wrap under the value column, nothing is clipped, nothing is wider than the pane ----
 test('wrapLines: a kv row wraps with a hanging indent of 12 cells, a long path breaks after a /, a token longer than the line is hard-broken, short lines are untouched', () => {
-  const long = '$HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36/some/deep/dir'
+  const long = '/home/ubuntu/.claude/plugins/cache/autopilot/autopilot/2.36.36/some/deep/dir'
   const lines = wrapLines([{ text: 'cache       ' + long, hang: 12, segs: [{ text: 'cache       ', dim: true }, { text: long }] }], 40)
   expect(lines.length).toBeGreaterThan(1)
   for (const l of lines) expect(displayWidth(l.text)).toBeLessThanOrEqual(40)
@@ -4669,8 +4669,8 @@ test('band phase: a task-sourced phase renders in the session locale, not the pr
 })
 
 test('hygiene tab: a long cache dir and a long worktree command wrap in full at 60 columns; the name loses only its tail', () => {
-  const dir = '$HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36'
-  const target = '$HOME/projects/autopilot/.claude/worktrees/some-very-long-worktree-name-here-and-then-some-more-words'
+  const dir = '/home/ubuntu/.claude/plugins/cache/autopilot/autopilot/2.36.36'
+  const target = '/home/ubuntu/projects/autopilot/.claude/worktrees/some-very-long-worktree-name-here-and-then-some-more-words'
   const snap = {
     header: 'h', sections: NO_SECTIONS,
     detail: {
@@ -5453,10 +5453,10 @@ test('now: a section heading runs a rule to the edge; pressing it folds the sect
 
 // ---- background work in the Now tab's working section: shells and watches from the messages, subagents from $.agent.list() ----
 // The texts are the shapes Claude Code wrote into a real transcript (ids and paths synthetic).
-const BG_OUT = '/tmp/claude-<uid>/proj/sid/tasks/bqd50316d.output'
+const BG_OUT = '/tmp/claude-2000/proj/sid/tasks/bqd50316d.output'
 const bgText = (id: string, out: string) => 'Command running in background with ID: ' + id + '. Output is being written to: ' + out + '. You will be notified when it completes.'
 const bgUse = (id: string, extra: Record<string, unknown> = {}, input: Record<string, unknown> = { command: 'bash hooks/tests/run.sh', description: 'full suite', run_in_background: true }) =>
-  ({ tool_use_id: 'toolu_' + id, tool: 'Bash', input, result: { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: id }, text: bgText(id, '/tmp/claude-<uid>/proj/sid/tasks/' + id + '.output'), ...extra })
+  ({ tool_use_id: 'toolu_' + id, tool: 'Bash', input, result: { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: id }, text: bgText(id, '/tmp/claude-2000/proj/sid/tasks/' + id + '.output'), ...extra })
 const monUse = (id: string) => ({ tool_use_id: 'toolu_' + id, tool: 'Monitor', input: { description: 'watch CI', command: 'gh run watch' }, result: { taskId: id, timeoutMs: 30000, persistent: false }, text: 'Monitor started (task ' + id + ', expires in 30s). You will be notified on each event.' })
 const note = (taskId: string, body: string) => U('<task-notification>\n<task-id>' + taskId + '</task-id>\n' + body + '\n</task-notification>')
 const doneNote = (taskId: string, status = 'completed') => note(taskId, '<tool-use-id>toolu_' + taskId + '</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n<status>' + status + '</status>\n<summary>Background command "x" ' + status + '</summary>')
@@ -5496,7 +5496,7 @@ test('activity: without a stored result (headless) the ids come from the result 
   const shell = { ...bgUse('b9'), result: undefined }
   const mon = { ...monUse('m9'), result: undefined }
   const echoed = { tool_use_id: 'toolu_e', tool: 'Bash', input: { command: 'docker create alpine' }, result: undefined, text: 'Created container with ID: 3f2a9c.' }
-  expect(scanBackground([A('', [shell, mon, echoed])]).map(t => [t.id, t.kind, t.output])).toEqual([['b9', 'shell', '/tmp/claude-<uid>/proj/sid/tasks/b9.output'], ['m9', 'monitor', null]])
+  expect(scanBackground([A('', [shell, mon, echoed])]).map(t => [t.id, t.kind, t.output])).toEqual([['b9', 'shell', '/tmp/claude-2000/proj/sid/tasks/b9.output'], ['m9', 'monitor', null]])
 })
 
 test('activity: a status notification or a TaskStop ends a row; a Monitor event keeps it and becomes its tail', () => {
@@ -6155,7 +6155,7 @@ for (const surface of SURFACES) {
     const out = await hyg($)
     expect(out.some(t => t.startsWith('⏶ hands-x') && t.trimEnd().endsWith('4d04h · 2.0 MB')), out.join('\n')).toBe(true)
     expect(out).toContain('  有沒提交的檔案，先看內容再決定要不要刪')
-    expect(out.some(t => t.startsWith('  $ git -C $HOME/proj worktree remove --force')), 'the command sits under its own entry').toBe(true)
+    expect(out.some(t => t.startsWith('  $ git -C /home/u/proj worktree remove --force')), 'the command sits under its own entry').toBe(true)
     expect(out.some(t => t.startsWith('⏶ feature/old')), 'a branch is named by the branch').toBe(true)
     expect(out.some(t => t.startsWith('◦ hands-old') && t.trimEnd().endsWith('9d · 1.0 MB')), 'the cleanable entry is a neutral row in its own section').toBe(true)
     const sectionOf = (name: string) => out.findIndex(t => t.startsWith('▾ ' + name))
@@ -6188,7 +6188,7 @@ for (const surface of SURFACES) {
   })
 
   // The cleanup buttons run the one safe entry point (a stub here: nothing is deleted, no real store is touched), only for a worktree the snapshot lists as clearable.
-  const HAND_OLD = '$HOME/proj/.claude/worktrees/hands-old'
+  const HAND_OLD = '/home/u/proj/.claude/worktrees/hands-old'
   const cleanWorld = (on: any, $: any, report: string, more: Record<string, string> = {}) => {
     const files = { ...richWorld(), ...more } // the plugin root is the engine's: any path ending in the sweep script exists as a stub (the real script is never run)
     const w = world(on, new Proxy(files, { get: (t, k) => (typeof k === 'string' && k.endsWith('/scripts/repo-residue-sweep.js') ? '// stub' : (t as any)[k]) }))
@@ -6224,10 +6224,10 @@ for (const surface of SURFACES) {
     expect(after).not.toContain('  [ 清掉 ]')
   })
   test('P5 mounted cleanup: an unused old cache copy has a button; the press runs prune-plugin-cache.js for that version, and a busy one has none (' + surface + ')', async ($, on) => {
-    const CACHE = '$HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36'
+    const CACHE = '/home/u/.claude/plugins/cache/autopilot/autopilot/2.36.36'
     const files = richWorld()
     files[LIVE + '/load-source.json'] = j({ schema: 'autopilot.load-source/1', checked_at: PUBLISHED, plugin_version: '2.37.0', source: 'dev', source_basis: 'dev_link', marketplace: 'directory', behind_upstream: 0, flags: ['stale_cache_dirs'],
-      stale_cache_dirs: [{ dir: CACHE, in_use_pids: [], alive: [] }, { dir: '$HOME/.claude/plugins/cache/autopilot/autopilot/2.36.35', in_use_pids: ['9'], alive: ['9'] }] })
+      stale_cache_dirs: [{ dir: CACHE, in_use_pids: [], alive: [] }, { dir: '/home/u/.claude/plugins/cache/autopilot/autopilot/2.36.35', in_use_pids: ['9'], alive: ['9'] }] })
     world(on, new Proxy(files, { get: (t, k) => (typeof k === 'string' && k.endsWith('/scripts/prune-plugin-cache.js') ? '// stub' : (t as any)[k]) }))
     const ran: string[] = []
     on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: JSON.stringify({ ok: true, dir: CACHE, removed: true }), stderr: '' } } })
@@ -6237,7 +6237,7 @@ for (const surface of SURFACES) {
     await pane.press({ key: 'clean:' + CACHE })
     await pane.unmount()
     expect(ran.length).toBe(1)
-    expect(ran[0]).toContain('prune-plugin-cache.js --version 2.36.36 --claude-dir $HOME/.claude')
+    expect(ran[0]).toContain('prune-plugin-cache.js --version 2.36.36 --claude-dir /home/u/.claude')
     expect((await hyg($, 76)).some(t => t.includes('rm -rf'))).toBe(false)
   })
   test('P5 mounted cleanup: a path the report neither removed nor kept is not called cleared while its directory is still there (' + surface + ')', async ($, on) => {
@@ -6250,7 +6250,7 @@ for (const surface of SURFACES) {
     const after = await hyg($, 76)
     expect(after).not.toContain('  已清掉')
     expect(after.some(t => t.includes('沒清掉：the cleanup script did not handle this path'))).toBe(true)
-    expect(after.some(t => t.startsWith('  $ git -C $HOME/proj worktree remove'))).toBe(true)
+    expect(after.some(t => t.startsWith('  $ git -C /home/u/proj worktree remove'))).toBe(true)
   })
   test('P5 mounted cleanup: the sweep runs under the repository the worktree belongs to; a worktree of another repository is not run (' + surface + ')', async ($, on) => {
     const own = cleanWorld(on, $, JSON.stringify({ actions: { worktrees_removed: [{ path: HAND_OLD }], worktrees_kept: [] } }), { '/work/repo/.git/HEAD': 'ref: refs/heads/main\n', [HAND_OLD + '/.git']: 'gitdir: /work/repo/.git/worktrees/hands-old\n' })
@@ -6271,8 +6271,8 @@ for (const surface of SURFACES) {
     expect((await hyg($, 76)).some(t => t.includes('沒清掉：this worktree belongs to another repository'))).toBe(true)
   })
   test('P5 mounted cleanup: 全部清掉 leaves out what a press already cleared (no second run, no "no such cache copy") (' + surface + ')', async ($, on) => {
-    const C1 = '$HOME/.claude/plugins/cache/autopilot/autopilot/2.36.35'
-    const C2 = '$HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36'
+    const C1 = '/home/u/.claude/plugins/cache/autopilot/autopilot/2.36.35'
+    const C2 = '/home/u/.claude/plugins/cache/autopilot/autopilot/2.36.36'
     const files = richWorld()
     files[LIVE + '/load-source.json'] = j({ schema: 'autopilot.load-source/1', checked_at: PUBLISHED, plugin_version: '2.37.0', source: 'dev', source_basis: 'dev_link', marketplace: 'directory', behind_upstream: 0, flags: ['stale_cache_dirs'],
       stale_cache_dirs: [{ dir: C1, in_use_pids: [], alive: [] }, { dir: C2, in_use_pids: [], alive: [] }] })
@@ -6304,7 +6304,7 @@ for (const surface of SURFACES) {
     expect(ran.length).toBe(1)
     const after = await hyg($, 76)
     expect(after.some(t => t.includes('沒清掉：worktree remove failed: busy'))).toBe(true)
-    expect(after.some(t => t.startsWith('  $ git -C $HOME/proj worktree remove $HOME/proj/.claude/worktrees/'))).toBe(true)
+    expect(after.some(t => t.startsWith('  $ git -C /home/u/proj worktree remove /home/u/proj/.claude/worktrees/'))).toBe(true)
   })
 }
 
@@ -6591,7 +6591,7 @@ const HYGIENE_GOLDEN_76: string[] = [
   "▾ 要你處理  2 · 3.0 MB ────────────────────────────────────────────────────",
   "⏶ hands-x                                                    4d04h · 2.0 MB",
   "  有沒提交的檔案，先看內容再決定要不要刪",
-  "  $ git -C $HOME/proj worktree remove --force $HOME/proj/.claude/",
+  "  $ git -C /home/u/proj worktree remove --force /home/u/proj/.claude/",
   "    worktrees/hands-x",
   "⏶ feature/old                                                           20d",
   "  分支還沒合併；確定不要了才刪",

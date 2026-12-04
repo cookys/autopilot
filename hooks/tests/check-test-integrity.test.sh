@@ -73,7 +73,7 @@ printf "## Mode\nmode: block\n" > .claude/test-integrity-config.md
 git add .claude/test-integrity-config.md
 git commit -qm "config block mode"
 
-echo -e "def test_first(): assert 1 == 1\<email>\ndef test_skipped(): pass" > tests/first_test.py
+echo -e "def test_first(): assert 1 == 1\n@pytest.mark.skip\ndef test_skipped(): pass" > tests/first_test.py
 git add tests/first_test.py
 git commit -qm "add skip marker"
 

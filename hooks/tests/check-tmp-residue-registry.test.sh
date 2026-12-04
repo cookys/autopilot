@@ -45,8 +45,8 @@ while IFS= read -r f; do
   mkdir -p "$CL/$(dirname "$f")"
   cp "$REPO_ROOT/$f" "$CL/$f"
 done < <(git -C "$REPO_ROOT" ls-files -m)
-export GIT_AUTHOR_NAME=tmp-gate GIT_AUTHOR_EMAIL=<email>
-export GIT_COMMITTER_NAME=tmp-gate GIT_COMMITTER_EMAIL=<email>
+export GIT_AUTHOR_NAME=tmp-gate GIT_AUTHOR_EMAIL=tmp-gate@example.invalid
+export GIT_COMMITTER_NAME=tmp-gate GIT_COMMITTER_EMAIL=tmp-gate@example.invalid
 git -C "$CL" -c core.hooksPath=/dev/null add -A >/dev/null 2>&1
 git -C "$CL" -c core.hooksPath=/dev/null commit -q --no-verify -m "baseline" >/dev/null 2>&1
 git -C "$CL" config core.hooksPath .githooks

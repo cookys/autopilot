@@ -6,10 +6,10 @@ import { readLoadSource, hygieneChip, loadSourceFor, LOAD_SOURCE_SCHEMA } from '
 
 const fact = (over: Record<string, unknown> = {}) => JSON.stringify({
   schema: LOAD_SOURCE_SCHEMA, checked_at: '2026-10-06T10:00:00.000Z', plugin_version: '2.37.0', source: 'dev', source_basis: 'dev_link',
-  marketplace: 'directory', marketplace_path: '$HOME/autopilot', marketplace_is_dev: true, dev_link_ok: true, behind_upstream: 0,
+  marketplace: 'directory', marketplace_path: '/home/t/autopilot', marketplace_is_dev: true, dev_link_ok: true, behind_upstream: 0,
   flags: [], stale_cache_dirs: [], ...over,
 })
-const CACHE_DIR = '$HOME/.claude/plugins/cache/autopilot/autopilot/2.36.36'
+const CACHE_DIR = '/home/t/.claude/plugins/cache/autopilot/autopilot/2.36.36'
 const cacheFact = (over: Record<string, unknown> = {}) => fact({
   source: 'cache:2.36.36', source_basis: 'any_alive_pid', flags: ['stale_cache_dirs', 'loaded_from_cache'],
   stale_cache_dirs: [{ dir: CACHE_DIR, in_use_pids: ['1808913', '2097570'], alive: ['2097570'] }], ...over,

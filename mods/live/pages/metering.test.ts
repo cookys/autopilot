@@ -111,8 +111,8 @@ test('meter warn colour stays >= 4.5:1 on light and dark; attention yellow does 
 })
 
 const SAMPLE = pack({
-  '<host>': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
-  <host>: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
+  '4124gs': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
+  c4140: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
   xl270d: { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
 }, { lines: [] })
 
@@ -131,16 +131,16 @@ test('wide band rows: every row of the sample pack and of 8-character hosts with
   }
   expect(meteringWideRows(null, NOW, t).map(r => displayWidth(r.text)).every(n => n <= METER_WIDE_COLS)).toBe(true)
   expect(meteringWideRows(parseMeterPack(SAMPLE), NOW, t).map(r => r.text)).toEqual([
-    '▾ 計量覆蓋', '<host-a> 88/137 缺 49 · 留 7 日', '<host-b>  86/81 缺 5 · 留 4 日', 'xl270d 125/137 缺 12 · 留 7 日', '證據：尚無生產者（約 11-30）', '資料時間 11-27 08:15',
+    '▾ 計量覆蓋', '4124gs 88/137 缺 49 · 留 7 日', 'c4140  86/81 缺 5 · 留 4 日', 'xl270d 125/137 缺 12 · 留 7 日', '證據：尚無生產者（約 11-30）', '資料時間 11-27 08:15',
   ])
 })
 
 test('wide band rows: only the row over 10% is warn, and the band draws it in the action role while the others stay plain', () => {
   const rows = meteringWideRows(parseMeterPack(SAMPLE), NOW, t)
-  expect(rows.filter(r => r.warn).map(r => r.text)).toEqual(['<host> 88/137 缺 49 · 留 7 日'])
+  expect(rows.filter(r => r.warn).map(r => r.text)).toEqual(['4124gs 88/137 缺 49 · 留 7 日'])
   const band = wideBand({ page: 5, tabs: ['現況', '待決', '派工', '審查', '花費', '殘留', '艦隊', '待辦', '說明'], stepTitle: '正常', list: rows.map(r => (r.warn ? { text: r.text, role: 'action' as const } : r.text)), reply: [], status: '', hints: '' })
   const drawn = band.segs.flat()
-  expect(drawn.filter(sg => sg.role === 'action').map(sg => sg.text)).toEqual(['<host> 88/137 缺 49 · 留 7 日'])
+  expect(drawn.filter(sg => sg.role === 'action').map(sg => sg.text)).toEqual(['4124gs 88/137 缺 49 · 留 7 日'])
   expect(band.rows.join('\n')).not.toContain('…')
   expect(band.rows.every(r => displayWidth(r) === 110)).toBe(true)
 })
@@ -148,7 +148,7 @@ test('wide band rows: only the row over 10% is warn, and the band draws it in th
 test('wide pane block: the three long-form host rows and the evidence row, the over-10% row in the action role, the lanes left out; other pages keep their lanes', () => {
   const block = meteringPaneBlock(parseMeterPack(SAMPLE), NOW, t)
   expect(block.head).toBe('計量覆蓋')
-  expect(block.rows.map(r => r.text)).toEqual([' <host-a>  覆蓋 88/137（缺 49）· 保留 7 日', ' <host-b>   覆蓋 86/81（缺 5）· 保留 4 日', ' xl270d  覆蓋 125/137（缺 12）· 保留 7 日', ' 證據：尚無生產者（約 11-30）', ' 資料時間 11-27 08:15'])
+  expect(block.rows.map(r => r.text)).toEqual([' 4124gs  覆蓋 88/137（缺 49）· 保留 7 日', ' c4140   覆蓋 86/81（缺 5）· 保留 4 日', ' xl270d  覆蓋 125/137（缺 12）· 保留 7 日', ' 證據：尚無生產者（約 11-30）', ' 資料時間 11-27 08:15'])
   expect(block.rows.map(r => r.warn)).toEqual([true, false, false, false, false])
   const lanes = [{ state: 'running' as const, name: 'lane-a', speed: '1 tok/s', task: 'x' }]
   const base = { page: 5, tabs: ['現況', '待決', '派工', '審查', '花費', '殘留', '艦隊', '待辦', '說明'], moved: [], more: [], pin: [], ctx: [], ctxFold: false, ctxOpen: false, lanes, lanesHead: '艦隊 · 1 條產線', hist: null, events: null, summaries: Array.from({ length: 9 }, () => null) }
@@ -157,7 +157,7 @@ test('wide pane block: the three long-form host rows and the evidence row, the o
   expect(text5).toContain('計量覆蓋')
   expect(text5.filter(x => /覆蓋 \d/.test(x))).toHaveLength(3)
   expect(text5.join('\n')).not.toContain('艦隊 ·')
-  expect(withMeter.flat().filter(p => p[1] === 'action').map(p => p[0])).toEqual([' <host>  覆蓋 88/137（缺 49）· 保留 7 日'])
+  expect(withMeter.flat().filter(p => p[1] === 'action').map(p => p[0])).toEqual([' 4124gs  覆蓋 88/137（缺 49）· 保留 7 日'])
   expect(withMeter.every(r => displayWidth(r.map(p => p[0]).join('')) <= PANE_INNER)).toBe(true)
   const other = paneUpper({ ...base, page: 7 }).map(r => r.map(p => p[0]).join(''))
   expect(other.join('\n')).toContain('艦隊 · 1 條產線')
@@ -170,8 +170,8 @@ test('wide pane block: the three long-form host rows and the evidence row, the o
 test('English wide rows keep full host names, wrap evidence, and all three renderers show Taipei data time', () => {
   const enT = makeT('en')
   const raw = pack({
-    '<host>': { expected: 143, got: 131, missing: 12, retention_days: 7, no_data: false },
-    <host>: { expected: 143, got: 131, missing: 12, retention_days: 4, no_data: false },
+    '4124gs': { expected: 143, got: 131, missing: 12, retention_days: 7, no_data: false },
+    c4140: { expected: 143, got: 131, missing: 12, retention_days: 4, no_data: false },
     xl270d: { expected: 143, got: 131, missing: 12, retention_days: 7, no_data: false },
   }, { lines: [] })
   const parsed = parseMeterPack(raw)
@@ -181,8 +181,8 @@ test('English wide rows keep full host names, wrap evidence, and all three rende
     expect(row.text).not.toContain('…')
   }
   const wideText = wide.map(r => r.text).join('\n')
-  expect(wideText).toContain('<host> ')
-  expect(wideText).toContain('<host> ')
+  expect(wideText).toContain('4124gs ')
+  expect(wideText).toContain('c4140 ')
   expect(wideText).toContain('xl270d ')
   expect(wide.map(r => r.text).join(' ')).toContain('Evidence: no producer yet (about 11-30)')
   expect(wideText).toContain('Data as of 11-27 08:15')

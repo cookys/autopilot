@@ -6,8 +6,8 @@ const text = n => typeof n === 'string' ? n : Array.isArray(n) ? n.map(text).joi
 const PACK = JSON.stringify({
   generated_at: '2026-11-27T00:15:00Z',
   coverage: {
-    '<host>': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
-    <host>: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
+    '4124gs': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
+    c4140: { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
     xl270d: { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
   },
   evidence: { lines: [] },

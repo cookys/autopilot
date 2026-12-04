@@ -36,7 +36,7 @@ function world(on: On, files: Record<string, string>): World {
     files, asks: [], fills: [], fillResult: { isFilled: true }, submits: 0, draft: '', toasts: [], diff: '',
     reply: async () => ({ isAnswered: true, text: '- 這是摘要', usage: USAGE }),
   }
-  on('env.get', ($, e) => ({ value: e.name === 'AUTOPILOT_LOCALE' ? 'zh-TW' : e.name === 'HOME' ? '$HOME' : undefined }))
+  on('env.get', ($, e) => ({ value: e.name === 'AUTOPILOT_LOCALE' ? 'zh-TW' : e.name === 'HOME' ? '/home/u' : undefined }))
   on('fs.read', ($, e) => { const t = w.files[e.path]; if (t === undefined) throw new Error('ENOENT'); return { value: t } })
   on('fs.stat', ($, e) => { const t = w.files[e.path]; if (t === undefined) throw new Error('ENOENT'); return { value: { kind: 'file' as const, size: t.length, mtimeMs: 0, isLink: false } } })
   on('config.list', () => ({ value: [] }))

@@ -45,9 +45,9 @@
   "template_stratification": "trial N uses template index N-1 of each family; both cases in a trial are distinct seed instances of that trial's template; trials never share a template id",
   "git_materialization_env": {
     "GIT_AUTHOR_NAME": "impl-qualify",
-    "GIT_AUTHOR_EMAIL": "<email>",
+    "GIT_AUTHOR_EMAIL": "impl-qualify@autopilot.invalid",
     "GIT_COMMITTER_NAME": "impl-qualify",
-    "GIT_COMMITTER_EMAIL": "<email>",
+    "GIT_COMMITTER_EMAIL": "impl-qualify@autopilot.invalid",
     "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
     "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
     "TZ": "UTC",

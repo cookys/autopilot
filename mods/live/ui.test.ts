@@ -40,7 +40,7 @@ test('every line a builder makes is branded, free of emoji hazards, and within t
       bullet(u, 'a bullet', undefined, { fact: 'review.round' }),
       empty('nothing here', 'now.tasks'),
       more(u, 3, 'rows', 'more.x'),
-      ...command(u, 'node scripts/decision-ledger.js veto --ledger $HOME/proj/.git/autopilot/ledger/decisions.jsonl --id intent-17-1'),
+      ...command(u, 'node scripts/decision-ledger.js veto --ledger /home/u/proj/.git/autopilot/ledger/decisions.jsonl --id intent-17-1'),
       ...detail(u, 'SHIP-AS-IS reviewed', { attached: true }),
       meter(u, 'brain today', 1.2, 1, { cells: 20, fact: 'usage.brain' }),
       ...table(u, [{ head: 'id', min: 8, priority: 1, flex: true, cut: 'left' }, { head: 'role', min: 4, priority: 2, cut: 'right' }],

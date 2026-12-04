@@ -436,7 +436,13 @@ fi
 
 # ---- P2 concurrency advisory (never denies). RED captured on the unmodified hook. ------------------------------------
 # RED at 36493565d13db8bcdbe25559b74c4683270fc4ac: 210 passed, 5 failed — no "subagents appear running" line at 3 stamps, no "scan truncated" line on a 250-file dir, and AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX / config concurrent_advise_max were not read.
-ADV_EXACT='3 subagents appear running (advisory threshold 3; 有積單：維持 8 條)'
+ADV_EXACT='目前 3 條 / 可開工 2 張'
+write_floor() {
+  local n="$1"
+  local f="$TEST_TMP/floor-$n.json"
+  printf '%s\n' "{\"seats\":[{\"seat\":\"only\",\"startable\":$n}]}" >"$f"
+  export AUTOPILOT_SUBAGENT_BUDGET_FLOOR_JSON="$f"
+}
 write_agents() {
   node -e '
     const fs = require("fs");
@@ -462,19 +468,23 @@ assert_not_contains "$ADV_BASE" 'appear running' "advisory baseline has no concu
 
 mk adv3 '[]'
 write_agents adv3 "$(running_body 3)"
+write_floor 2
 fire adv3 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" "$ADV_EXACT" "advisory: 3 running stamps at default threshold"
+assert_contains "$__RUN_STDOUT" "$ADV_EXACT" "advisory: 3 running over 2 startable"
+assert_not_contains "$__RUN_STDOUT" '上限' "advisory: the line does not say 上限"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "advisory: 3 running does not deny"
 assert_eq 0 "$__RUN_EXIT" "advisory: 3 running exits 0"
 
 mk adv2 '[]'
 write_agents adv2 "$(running_body 2)"
+write_floor 2
 fire adv2 'Task: x\ngo'
-assert_not_contains "$__RUN_STDOUT" 'appear running' "advisory: 2 running stays under the default threshold"
-assert_eq "$ADV_BASE" "$__RUN_STDOUT" "advisory: 2 running matches the empty-directory baseline"
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: 2 running is not over 2 startable"
+assert_eq "$ADV_BASE" "$__RUN_STDOUT" "advisory: covered floor matches the empty-directory baseline"
 
 mk advz '[]'
 write_agents advz "$(running_body 3)"
+write_floor 0
 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=0 fire advz 'Task: x\ngo'
 assert_eq "$ADV_BASE" "$__RUN_STDOUT" "advisory: knob 0 is byte-identical to the baseline"
 export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
@@ -487,25 +497,31 @@ unset AUTOPILOT_AGENT_ACTIVITY
 
 mk advp '[]'
 write_agents advp "$(running_body 250)"
+write_floor 0
 fire advp 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" 'at least ' "advisory partial names a lower bound"
-assert_contains "$__RUN_STDOUT" 'appear running (scan truncated)' "advisory partial uses the truncated wording"
+assert_contains "$__RUN_STDOUT" '掃描被截斷，至少 ' "advisory partial names a lower bound"
+assert_contains "$__RUN_STDOUT" '目前 ' "advisory partial names the running count"
+assert_contains "$__RUN_STDOUT" '可開工 0 張' "advisory partial names the floor"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "advisory partial does not deny"
 
 mk adve '[]'
 write_agents adve "$(running_body 1)"
+write_floor 0
 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=1 fire adve 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" '1 subagents appear running (advisory threshold 1; 有積單：維持 8 條)' "advisory: env override lowers the threshold to 1"
+assert_contains "$__RUN_STDOUT" '目前 1 條 / 可開工 0 張' "advisory: a non-zero knob still compares with the floor"
 unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX  # let the config file speak
-printf '%s\n' '{"subagent_budget":{"concurrent_advise_max":1}}' >"$AUTOPILOT_CONFIG_FILE"
+printf '%s\n' '{"subagent_budget":{"concurrent_advise_max":0}}' >"$AUTOPILOT_CONFIG_FILE"
 mk advf '[]'
 write_agents advf "$(running_body 1)"
+write_floor 0
 fire advf 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" 'advisory threshold 1;' "advisory: config file concurrent_advise_max is read"
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: config concurrent_advise_max 0 disables the line"
 rm -f "$AUTOPILOT_CONFIG_FILE"
 export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
-AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=4 fire adv3 'Task: x\ngo'
-assert_not_contains "$__RUN_STDOUT" 'appear running' "advisory: env override 4 hides 3 running stamps"
+write_floor 3
+fire adv3 'Task: x\ngo'
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: 3 running is not over 3 startable"
+write_floor 2
 export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 
 # ---- default warn mode + runaway ceiling (PM 2026-11-03). RED before the change: default was remind, no runaway_multiple. -----
@@ -666,6 +682,21 @@ AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGE
 # Kill switch: AUTOPILOT_TICKET_BUDGET=0 disables ticket ceiling
 AUTOPILOT_TICKET_BUDGET=0 expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $OVER_BUDGET\ngo" "" "AUTOPILOT_TICKET_BUDGET=0 disables ticket ceiling"
 assert_not_contains "$__RUN_STDOUT" "Claude 預算已用盡" "AUTOPILOT_TICKET_BUDGET=0 emits no exhausted-budget warning"
+# 10x of the prompt amount denies; just under 10x still only warns. Budget-Ack does not pass the deny.
+# A fresh ticket and session, so the 10-minute reopen guard and the earlier ledger do not apply.
+TICKET_HARD="01M7ZKZ8D4511JJ451P71J73RH"
+mk sthard "[{\"id\":\"th1\",\"brief\":[\"Lane: tlane\",\"Fleet-Task: $TICKET_HARD\"],\"turns\":5}]"
+HARD_JSON=$(node "$REPO_ROOT/scripts/ticket-claude-usage.js" --fleet-task "$TICKET_HARD" --session sthard --transcript "$PROJ/sthard.jsonl")
+HARD_USD=$(node -e 'console.log(JSON.parse(process.argv[1]).usd)' "$HARD_JSON")
+HARD_BUDGET=$(node -e 'console.log((Number(process.argv[1]) * 0.09).toFixed(4))' "$HARD_USD")
+UNDER_HARD=$(node -e 'console.log((Number(process.argv[1]) * 0.2).toFixed(4))' "$HARD_USD")
+AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow sthard "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_HARD\nClaude-Budget: $UNDER_HARD\ngo" "" "ticket under 10x still allows"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "ticket under 10x warns"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "ticket under 10x does not deny"
+AUTOPILOT_SUBAGENT_BUDGET_MODE=warn fire sthard "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_HARD\nClaude-Budget: $HARD_BUDGET\nBudget-Ack: try to bypass the hard line\ngo"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "ticket at 10x denies"
+assert_contains "$__RUN_STDOUT" "10 倍" "ticket at 10x names the multiple"
+assert_not_contains "$__RUN_STDOUT" "只警告，不擋" "ticket at 10x is not the warn line"
 
 # ---- single-line pipe header: Lane: and Role: on one Engine:/Role:/Lane: line ---------------------------
 export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind

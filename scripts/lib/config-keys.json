@@ -419,7 +419,7 @@
         "AUTOPILOT_TICKET_BUDGET"
       ],
       "invalid_effect": "falls back to default 25 USD",
-      "summary": "Default per-ticket Claude subagent USD budget when the brief has no Claude-Budget: line. Spending past it only adds additionalContext; it does not deny the dispatch."
+      "summary": "Default per-ticket Claude subagent USD budget when the brief has no Claude-Budget: line. Spending past it adds additionalContext and a ledger row; it does not deny. Spending at 10 times this number denies. The figure is this session's subagent sum and resets when the session reopens. It is not an account cap."
     },
     {
       "kind": "env",
@@ -2071,7 +2071,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "hooks",
-      "default": 8,
+      "default": 1,
       "readers": [
         "hooks/subagent-budget.js"
       ],
@@ -2079,7 +2079,7 @@
       "relates": [
         "AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX"
       ],
-      "summary": "Running subagents at or above this number add one advisory line on Agent dispatch. 0 disables the line. The hook never denies on this count.",
+      "summary": "Switch for the running-subagent advisory. 0 disables the line. Any other value turns it on. The line is added only when running subagents are more than this seat's floor startable count. It is not a fixed count, and the hook never denies on it.",
       "type": "number"
     },
     {

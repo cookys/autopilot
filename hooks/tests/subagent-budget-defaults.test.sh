@@ -52,14 +52,22 @@ mk d40 "$(same_lane 40 alpha)"
 expect_deny d40 'Engine: sonnet\nLane: alpha\ngo' "" "default: 41st dispatch of a lane denied"
 assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40" "default: reason names ceiling 40"
 
-# advisory default 8: 7 running silent, 8 running advises with the backlog wording and never says "at most 3"
+# Advisory compares running with the floor. 7 running against 7 startable is silent. 8 against 7 speaks.
+# The shipped default of concurrent_advise_max is on (not 0) and is not a fixed count of 8.
+printf '%s\n' '{"seats":[{"seat":"only","startable":7}]}' >"$TEST_TMP/floor.json"
+export AUTOPILOT_SUBAGENT_BUDGET_FLOOR_JSON="$TEST_TMP/floor.json"
 mk a7 '[]'; write_agents a7 "$(running_body 7)"
 fire a7 'Task: x\ngo'
-assert_not_contains "$__RUN_STDOUT" 'appear running' "default: 7 running is below the advisory threshold"
+assert_not_contains "$__RUN_STDOUT" '目前 ' "default: 7 running is not over 7 startable"
 mk a8 '[]'; write_agents a8 "$(running_body 8)"
 fire a8 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" '8 subagents appear running (advisory threshold 8; 有積單：維持 8 條)' "default: 8 running shows the backlog wording"
-assert_not_contains "$__RUN_STDOUT" 'at most 3' "default: no 'at most 3' text"
+assert_contains "$__RUN_STDOUT" '目前 8 條 / 可開工 7 張' "default: 8 running over 7 startable"
+assert_not_contains "$__RUN_STDOUT" '上限' "default: advisory does not say 上限"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "default: 8 running does not deny"
+unset AUTOPILOT_SUBAGENT_BUDGET_MODE
+mk a8b '[]'; write_agents a8b "$(running_body 0)"
+# No floor gap and no lane history: unset mode must not deny. remind is opt-in, not the default.
+fire a8b 'Engine: sonnet\nLane: alpha\ngo'
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "default mode is not remind"
 
 finalize_test

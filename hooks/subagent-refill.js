@@ -11,14 +11,14 @@
 // fresh row. Two or more fresh rows stay unclaimed until a start names one. The transcript
 // task also picks which delivered id is consumed.
 // UserPromptSubmit reads `fleet patrol floor --all --json` and, when running subagents are
-// fewer than this seat's startable count, adds additionalContext naming the deficit and the
-// tasks. The same UserPromptSubmit resets this session's stop-fill record to
-// {launched:false, blocks:0}. Stop blocks when that same deficit is above zero. The block
-// names how many are missing and which tasks. A launch this turn does not by itself clear
-// the deficit. Two consecutive Stops whose deficit did not shrink are the cap: the next Stop
-// that also did not shrink is allowed. A smaller deficit resets that streak and keeps
-// blocking. A fresh pending.json delivered on Stop shares that knob and that counter, and
-// increments the same counter. Before that pending instruction is emitted, Stop applies the
+// fewer than this seat's uncapped startable count, adds additionalContext naming the deficit
+// and up to 20 tasks. productive is not a gate. The same UserPromptSubmit resets this
+// session's stop-fill record to {launched:false, blocks:0}. Stop blocks while running is
+// below that uncapped count. A launch flag alone does not allow the Stop. Two consecutive
+// Stop blocks whose running count did not increase are the cap: the next Stop is allowed and
+// one audit line is written for patrol. A higher running count resets that streak and keeps
+// blocking. A fresh pending.json delivered on Stop shares that counter. Before that pending
+// instruction is emitted, Stop applies the
 // current floor qualification: a stale seat, capped === 'budget', every startable row
 // budget_capped, the named pending ids all budget_capped, or (on the ctl courier) every
 // remaining row a build/test kind, allows the Stop (the floor path writes the advisory). A
@@ -42,6 +42,9 @@
 // AUTOPILOT_AGENT_CHILD_REPORT=off|0|false disables the pending-start queue and the floor nudge.
 // The delivered-record child-start path stays on unless AUTOPILOT_SUBAGENT_REFILL is off.
 // SubagentStop and SubagentStart never write stdout and always exit 0.
+// A background SubagentStop after the parent has already stopped writes pending.json only.
+// Nothing delivers that file until a later parent PostToolUse or Stop. It does not refill
+// the stopped session. patrol serial_queue is the backstop; this hook does not simulate one.
 //
 // Other harnesses (sources: references/multi-agent-portability.md, src/harness/capabilities/*.json,
 // platforms/codex/hooks/hooks.json, platforms/opencode/README.md):
@@ -560,9 +563,16 @@ function readStopFill(sessionId) {
     const v = JSON.parse(fs.readFileSync(stopFillFile(sessionId), 'utf8'));
     const blocks = v && Number.isInteger(v.blocks) && v.blocks > 0 ? v.blocks : 0;
     const lastGap = v && Number.isInteger(v.lastGap) ? v.lastGap : null;
-    return { launched: !!(v && v.launched === true), blocks, lastGap };
+    const lastRunning = v && Number.isInteger(v.lastRunning) && v.lastRunning >= 0 ? v.lastRunning : null;
+    return {
+      launched: !!(v && v.launched === true),
+      blocks,
+      lastGap,
+      lastRunning,
+      stalled: !!(v && v.stalled === true),
+    };
   } catch {
-    return { launched: false, blocks: 0, lastGap: null };
+    return { launched: false, blocks: 0, lastGap: null, lastRunning: null, stalled: false };
   }
 }
 
@@ -585,7 +595,9 @@ function setLaunched(sessionId) {
   try {
     const cur = readStopFill(sessionId);
     if (cur.launched) return;
-    writeStopFill(sessionId, { launched: true, blocks: cur.blocks, lastGap: cur.lastGap });
+    writeStopFill(sessionId, {
+      launched: true, blocks: cur.blocks, lastGap: cur.lastGap, lastRunning: cur.lastRunning, stalled: cur.stalled,
+    });
   } catch { /* fail open */ }
 }
 
@@ -663,10 +675,21 @@ function hubById(rows) {
   return map;
 }
 
+// task:/card:/msg:/resource: is a typed wait. It is not startable, on the floor row or the hub row.
+function rowTypedWait(row) {
+  const w = row && row.waiting_on;
+  if (w == null || (typeof w === 'string' && w.trim() === '')) return false;
+  if (typeof w !== 'string') return true;
+  return /^(task|card|msg|resource):/i.test(w.trim());
+}
+
 function dropHubHeld(listed, hubRows, now) {
-  if (!Array.isArray(hubRows)) return listed;
-  const map = hubById(hubRows);
-  return listed.filter((row) => !hubHolds(map.get(row.task_id), now));
+  const map = Array.isArray(hubRows) ? hubById(hubRows) : null;
+  return listed.filter((row) => {
+    const hub = map ? map.get(row.task_id) : null;
+    if (rowTypedWait(row) || rowTypedWait(hub)) return false;
+    return !hubHolds(hub, now);
+  });
 }
 
 function readHubRows(timeoutMs) {
@@ -989,19 +1012,32 @@ function onStopFill(payload) {
   }
   const running = liveChildCount(sessionId);
   const gap = n - running;
+  // Running already covers the uncapped startable count. launched alone does not.
   if (!(gap > 0)) return;
-  const shrunk = state.lastGap != null && gap < state.lastGap;
-  let blocks = shrunk ? 0 : state.blocks;
-  if (!shrunk && blocks >= 2) return;
+  const grew = state.lastRunning != null && running > state.lastRunning;
+  let blocks = grew ? 0 : state.blocks;
+  if (!grew && (state.stalled || blocks >= 2)) {
+    if (!state.stalled) {
+      audit(sessionId, JSON.stringify({
+        ts: new Date().toISOString(), decision: 'allow', reason: 'stall', running, gap, blocks,
+      }));
+    }
+    writeStopFill(sessionId, {
+      launched: state.launched, blocks, lastGap: gap, lastRunning: running, stalled: true,
+    });
+    return;
+  }
   blocks += 1;
-  const shown = open.slice(0, 5);
+  const shown = open.slice(0, 20);
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
     `本席可開工 ${n} 張、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
     '請擇一：(a) 每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task；或 (b) 在單上寫上帶型別的 waiting_on（寫了之後這張單就不再算可開工）。',
     listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
-  writeStopFill(sessionId, { launched: state.launched, blocks, lastGap: gap });
+  writeStopFill(sessionId, {
+    launched: state.launched, blocks, lastGap: gap, lastRunning: running, stalled: false,
+  });
   process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
 }
 
@@ -1045,6 +1081,7 @@ function nameableStartable(seat, sessionId) {
   for (const row of seat.startable_tasks) {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) continue;
     if (row.budget_capped === true) continue;
+    if (rowTypedWait(row)) continue;
     out.push({
       task_id: row.task_id,
       title: String(row.title || '').slice(0, 80),
@@ -1252,7 +1289,13 @@ function deliver(payload, event) {
   const text = textFor(pending);
   if (event === 'Stop') {
     const state = readStopFill(sessionId);
-    writeStopFill(sessionId, { launched: state.launched, blocks: state.blocks + 1 });
+    writeStopFill(sessionId, {
+      launched: state.launched,
+      blocks: state.blocks + 1,
+      lastGap: state.lastGap,
+      lastRunning: state.lastRunning,
+      stalled: false,
+    });
     process.stdout.write(JSON.stringify({ decision: 'block', reason: text }));
   } else {
     process.stdout.write(JSON.stringify({

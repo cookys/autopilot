@@ -1654,3 +1654,69 @@ test('a smaller gap keeps blocking past two Stops', () => {
   assert.equal(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+test('two Stops with the same running count allow the third and write one patrol audit line', () => {
+  const sb = sandbox();
+  const sid = 'sess-stall';
+  const floor = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: CAP_A, title: '甲', budget_capped: false }],
+  });
+  const env = { FLOOR_JSON: floor };
+  assert.equal(JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout).decision, 'block');
+  assert.equal(JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout).decision, 'block');
+  const third = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  assert.equal(third.stdout, '');
+  const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', sid, 'audit.jsonl'), 'utf8');
+  assert.match(audit, /"reason":"stall"/);
+  const fourth = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  assert.equal(fourth.stdout, '');
+  const again = fs.readFileSync(path.join(sb.live, 'subagent-refill', sid, 'audit.jsonl'), 'utf8');
+  assert.equal(again.split('"reason":"stall"').length - 1, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a typed waiting_on on the hub is not startable; a row without one still blocks', () => {
+  const sb = sandbox();
+  const waited = '01M8TYPEDWAIT0000000000001';
+  const floor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: waited, title: '在等', budget_capped: false },
+      { task_id: CAP_A, title: '可開', budget_capped: false },
+    ],
+  });
+  const tasks = tasksFile(sb, [
+    { task_id: waited, title: '在等', state: 'queued', waiting_on: 'task:01M8OTHER0000000000000001' },
+    { task_id: CAP_A, title: '可開', state: 'queued', waiting_on: null },
+  ]);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-typed' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(CAP_A));
+  assert.doesNotMatch(body.reason, new RegExp(waited));
+  const only = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: waited, title: '在等', budget_capped: false, waiting_on: 'card:d-abcdef01' }],
+  });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-typed-only' }, { FLOOR_JSON: only, TASKS_JSON: tasks });
+  assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('Stop names up to 20 of the gap and omits the 21st', () => {
+  const sb = sandbox();
+  const rows = [];
+  for (let i = 1; i <= 21; i += 1) {
+    rows.push({ task_id: `01M8LIST${String(i).padStart(20, '0')}`, title: `t${i}`, budget_capped: false });
+  }
+  const floor = seatFloor(sb, { startable: 21, startable_tasks: rows });
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-list' }, { FLOOR_JSON: floor });
+  const body = JSON.parse(blocked.stdout);
+  assert.match(body.reason, /缺 21 條/);
+  assert.match(body.reason, /前 20 張/);
+  assert.match(body.reason, new RegExp(rows[0].task_id));
+  assert.match(body.reason, new RegExp(rows[19].task_id));
+  assert.doesNotMatch(body.reason, new RegExp(rows[20].task_id));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

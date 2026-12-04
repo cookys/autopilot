@@ -129,8 +129,10 @@ function habitualPastRole(sentence) {
 }
 // The three parts are non-empty by RULED_DECISION, and the sentence names a go-ledger id.
 // Without the id, or with an empty part, a "tell me if you object" ask stays a hit.
+// A genuine approval request in the same sentence is not exempted: only the objection wording is.
+const APPROVAL_ASK = /批准|核准|授權|同意|准許|approve|authori[sz]e|sign[ -]?off|go[ -]ahead/i;
 function ruledDecision(sentence) {
-  return RULED_DECISION.test(sentence) && GO_LEDGER_ID.test(sentence);
+  return RULED_DECISION.test(sentence) && GO_LEDGER_ID.test(sentence) && !APPROVAL_ASK.test(sentence);
 }
 
 function offValue(v) {

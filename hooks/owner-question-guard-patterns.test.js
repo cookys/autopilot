@@ -50,6 +50,8 @@ const SHOULD = [
   '已裁:依據/example-host/還原上一版。若有異議請你確認。',
   '已裁:G29//還原上一版。若有異議請你確認。',
   '已裁:/example-host/還原上一版。若有異議請你確認。',
+  // an approval request riding on a ruled-decision shape is still an ask
+  '已裁:G29/example-host/還原上一版，請你批准新增支出。',
 ];
 
 const SHOULD_NOT = [

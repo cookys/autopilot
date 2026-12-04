@@ -84,6 +84,13 @@ assert_contains "$OUT" "written: 0" "exempt file is not written"
 assert_eq "$(cat "$R/src/frozen.txt")" "$FROZEN" "exempt bytes stay"
 assert_not_contains "$OUT" "$PERSONAL" "exempt report does not print the value"
 
+# a registered frozen path stays untouched even when its bytes no longer match the pinned hash
+printf 'drift %s\n' "$PERSONAL" > "$R/src/frozen.txt"
+DRIFTED="$(cat "$R/src/frozen.txt")"
+OUT="$(run_tree --write)"; assert_eq "$?" "0" "modified frozen path write exits 0"
+assert_contains "$OUT" "src/frozen.txt" "modified frozen path is still listed as exempt"
+assert_eq "$(cat "$R/src/frozen.txt")" "$DRIFTED" "modified frozen bytes stay"
+
 # mirror entrypoint agrees on the same tree
 OUT="$(run_tree)"; assert_eq "$?" "0" "primary dry-run for mirror compare exits 0"
 MOUT="$(node "$MIRROR" --root "$R" 2>"$TEST_TMP/merr")"

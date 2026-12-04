@@ -18,7 +18,6 @@
  *
  * Exit: 0 scan finished | 2 usage, git failure, or unreadable file.
  */
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -109,7 +108,7 @@ function main() {
     }
     if (buf.includes(0)) continue;
     const pinned = exemptMap.get(rel);
-    if (pinned && crypto.createHash('sha256').update(buf).digest('hex') === pinned) {
+    if (pinned !== undefined) {
       exempt.push(rel);
       continue;
     }

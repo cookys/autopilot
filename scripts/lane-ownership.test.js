@@ -71,3 +71,11 @@ test('merge-review wording with words before the branch, or only "併 develop", 
   assert.strictEqual(check(T, 'autopilot', ORIG[0]).verdict, 'ok');
   assert.strictEqual(check(T, 'codeforge', ORIG[0]).owner, 'autopilot');
 });
+// Regression: dispatch from codeforge 01M8Z890QN (B124 trinity-import / cargo target) was judged autopilot because "backlog" matched.
+const TRI = 'backlog 補 ready：B124 標 trigger:ready；trinity-import.test.sh 改用 cargo 實際 target 目錄（共用 target 下新 worktree 會誤紅）';
+test('codeforge repo work (trinity-import, cargo, forge-stats) is owned by codeforge even when it mentions backlog', () => {
+  assert.strictEqual(check(T, 'codeforge', TRI).verdict, 'ok');
+  const a = check(T, 'autopilot', TRI);
+  assert.strictEqual(a.verdict, 'misroute');
+  assert.strictEqual(a.owner, 'codeforge');
+});

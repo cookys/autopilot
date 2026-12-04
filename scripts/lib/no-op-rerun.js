@@ -155,7 +155,10 @@ function isBareSuite(words) {
   if (head !== 'npm' && head !== 'bun') return false;
   const pos = positionalTokens(selectorRest(words));
   const n = consumedRunnerCount(head, pos);
-  return n > 0 && pos.length === n;
+  if (!(n > 0 && pos.length === n)) return false;
+  // Only the exact whole-suite verbs; custom scripts such as test:e2e keep exact-command receipts only.
+  if (head === 'npm') return pos[0] === 'test' || pos[0] === 't' || (pos[0] === 'run' && pos[1] === 'test');
+  return pos[0] === 'test';
 }
 
 function isFullSuite(command) {

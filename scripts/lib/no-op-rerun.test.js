@@ -381,6 +381,22 @@ test('test-prefixed-selector: testsOther is a selector; npm test and npm run tes
   assert.equal(suite.rule, 'b');
 });
 
+test('custom-script-suite-conflation: npm run test:e2e is not a full suite and is not blocked by a partial receipt', () => {
+  assert.equal(isFullSuite('npm run test:e2e'), false);
+  assert.equal(isFullSuite('bun test'), true);
+  assert.equal(isFullSuite('npm t'), true);
+  const store = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'npm test -- src/a.test.js', exitCode: 0,
+    store, mode: 'block', affectedRange: ['src/a.test.js'],
+  });
+  const e2e = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm run test:e2e', store, mode: 'block',
+  });
+  assert.equal(e2e.decision, 'allow');
+  assert.equal(e2e.rule, null);
+});
+
 test('preserve-argument-boundaries: quoted paths stay one token; executable quotes share a key', () => {
   assert.notEqual(normalizedCommand('pytest "a b.py"'), normalizedCommand('pytest a b.py'));
   assert.equal(normalizedCommand('pytest "a b.py"'), normalizedCommand("pytest 'a b.py'"));

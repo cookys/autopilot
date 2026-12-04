@@ -244,8 +244,13 @@ gate_codes_no_header="$(printf '%s' "$gate_codes" | sed 's/,unparseable_entry//;
 # the header-block unparseable_entry is stripped above, so (j) asserts only what migration
 # itself is responsible for: nothing but Title caps survive.
 gate_codes_no_header="$(printf '%s' "$gate_codes_no_header" | sed 's/,done_not_moved:Status//; s/done_not_moved:Status,//; s/^done_not_moved:Status$//')"
+# problem_has_identifier is a warn on Problem (owner prose must not name a file or a
+# name:line). needsMigration() lists it in REPORTER_FIELD_CODES: renderEntry copies Problem
+# verbatim, so a sidecar move cannot clear it and must not be what "fixes" it. The live
+# backlog's count of such rows drifts; strip only this code, same as done_not_moved.
+gate_codes_no_header="$(printf '%s' "$gate_codes_no_header" | sed 's/,problem_has_identifier:Problem//; s/problem_has_identifier:Problem,//; s/^problem_has_identifier:Problem$//')"
 assert_eq "$gate_codes_no_header" "cap_exceeded:Title" \
-  "(j) only Title caps (plus at most the header block and any live done_not_moved rows) remain (got: $gate_codes)"
+  "(j) only Title caps (plus header block, live done_not_moved rows, and problem_has_identifier warns migration must not touch) remain (got: $gate_codes)"
 
 # ── (k) a small entry that only lacks Status/Pointer IS migrated; a lone over-cap Title is NOT ──
 K="$(repo k-small)"

@@ -6155,7 +6155,7 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Set to \"off\" to stop the PM seat from saying an unchanged hook advisory more than once per session."
+      "summary": "off 關閉去重，允許重複 advisory。"
     },
     {
       "name": "AUTOPILOT_ADVISORY_RELAY",

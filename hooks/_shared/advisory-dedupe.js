@@ -3,6 +3,7 @@
  * PM-seat advisory dedupe. One additionalContext text per key per session,
  * again only when the normalised text changes. Non-PM seats return the text
  * unchanged and never touch disk. Fail-open: any error returns the text.
+ * AUTOPILOT_ADVISORY_DEDUPE=off 關閉去重，允許重複 advisory。
  */
 
 const crypto = require('crypto');
@@ -11,7 +12,7 @@ const os = require('os');
 const path = require('path');
 const { isPmConsole } = require('./pm-console.js');
 
-const MAX_ID_LEN = 128;
+const LOCK_WAIT_MS = 200;
 
 function absPath(v) {
   return typeof v === 'string' && path.isAbsolute(v) ? v : '';
@@ -51,25 +52,81 @@ function assertNotSymlinkDir(dir) {
   return true;
 }
 
+function resolvedPath(dir) {
+  const abs = path.resolve(dir);
+  try {
+    return fs.realpathSync(abs);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+    let cur = abs;
+    const suffix = [];
+    while (cur !== path.dirname(cur)) {
+      try {
+        return path.join(fs.realpathSync(cur), ...suffix);
+      } catch (inner) {
+        if (!inner || inner.code !== 'ENOENT') throw inner;
+        suffix.unshift(path.basename(cur));
+        cur = path.dirname(cur);
+      }
+    }
+    return abs;
+  }
+}
+
+function underClaude(dir) {
+  const home = absPath(process.env.HOME) || os.homedir();
+  const claude = path.resolve(home, '.claude');
+  const probe = path.resolve(resolvedPath(dir));
+  return probe === claude || probe.startsWith(claude + path.sep);
+}
+
 function ensurePrivateDir(dir) {
   const parent = path.dirname(dir);
-  if (path.basename(parent) === 'autopilot') {
-    assertNotSymlinkDir(parent);
+  if (underClaude(parent) || underClaude(dir)) {
+    throw new Error('refusing advisory-dedupe path under ~/.claude');
   }
+  assertNotSymlinkDir(parent);
   assertNotSymlinkDir(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (path.basename(parent) === 'autopilot') {
-    assertNotSymlinkDir(parent);
-    fs.chmodSync(parent, 0o700);
+  if (underClaude(parent) || underClaude(dir)) {
+    throw new Error('refusing advisory-dedupe path under ~/.claude');
   }
-  assertNotSymlinkDir(dir);
+  if (!assertNotSymlinkDir(parent)) throw new Error('advisory-dedupe base missing');
+  fs.chmodSync(parent, 0o700);
+  if ((fs.statSync(parent).mode & 0o777) !== 0o700) {
+    throw new Error('advisory-dedupe base is not mode 0700');
+  }
+  if (!assertNotSymlinkDir(dir)) throw new Error('advisory-dedupe dir missing');
   fs.chmodSync(dir, 0o700);
 }
 
 function sanitizeSessionId(raw) {
-  const reduced = String(raw).replace(/[^A-Za-z0-9_-]/g, '').slice(0, MAX_ID_LEN);
-  if (reduced.length > 0) return reduced;
   return crypto.createHash('sha256').update(String(raw)).digest('hex').slice(0, 32);
+}
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function acquireLock(dir) {
+  const lock = path.join(dir, '.lock');
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      fs.chmodSync(lock, 0o600);
+      return { fd, lock };
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      if (Date.now() >= deadline) throw new Error('advisory-dedupe lock timeout');
+      sleepMs(10);
+    }
+  }
+}
+
+function releaseLock(held) {
+  try { fs.closeSync(held.fd); } catch { /* already closed */ }
+  try { fs.unlinkSync(held.lock); } catch { /* already gone */ }
 }
 
 function sessionIdOf(payload) {
@@ -116,16 +173,21 @@ function dedupe(payload, key, text, normalise) {
     if (!sid) return raw;
     const basis = typeof normalise === 'function' ? String(normalise(raw)) : raw;
     const hash = crypto.createHash('sha256').update(basis).digest('hex');
-    const dir = path.join(baseDir(process.env), 'advisory-dedupe');
+    const dir = path.resolve(path.join(baseDir(process.env), 'advisory-dedupe'));
     ensurePrivateDir(dir);
-    const file = path.join(path.resolve(dir), `${sanitizeSessionId(sid)}.json`);
-    if (path.dirname(file) !== path.resolve(dir)) throw new Error('advisory-dedupe path escapes directory');
-    const map = readMap(file);
-    const k = String(key);
-    if (map[k] === hash) return '';
-    map[k] = hash;
-    writeMap(file, map);
-    return raw;
+    const file = path.join(dir, `${sanitizeSessionId(sid)}.json`);
+    if (path.dirname(file) !== dir) throw new Error('advisory-dedupe path escapes directory');
+    const held = acquireLock(dir);
+    try {
+      const map = readMap(file);
+      const k = String(key);
+      if (map[k] === hash) return '';
+      map[k] = hash;
+      writeMap(file, map);
+      return raw;
+    } finally {
+      releaseLock(held);
+    }
   } catch {
     return raw;
   }

@@ -12,6 +12,11 @@
     "think-tank-role": { "model": "sonnet", "mode": "plan", "agent": "" },
     "ar-analyst": { "model": "haiku", "mode": "default", "agent": "" }
   },
+  "trio": [
+    { "name": "fable", "runner": "claude-native", "model": "claude-fable-5-2" },
+    { "name": "astra", "runner": "codex", "model": "gpt-6.2-astra" },
+    { "name": "neon", "runner": "agy", "model": "gemini-4-neon-high" }
+  ],
   "tree_roles": {
     "sub-orchestrator": { "model": "opus", "mode": "default", "agent": "" },
     "planner": { "model": "sonnet", "mode": "plan", "agent": "" },

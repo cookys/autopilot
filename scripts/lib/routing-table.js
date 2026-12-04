@@ -1,9 +1,10 @@
 'use strict';
 // routing-table.js — single-source reader for scripts/lib/routing-table.json.
 //
-// Exports: load(), role(name), treeRole(name), seatPreference(), lanes(), pace(), poolMechRoute(), ROUTING_TABLE_PATH.
+// Exports: load(), role(name), treeRole(name), trio(), seatPreference(), lanes(), pace(), poolMechRoute(), ROUTING_TABLE_PATH.
 // CLI:     node scripts/lib/routing-table.js role <name>
 //          node scripts/lib/routing-table.js tree-role <name>
+//          node scripts/lib/routing-table.js trio
 //
 // Node >= 20.10, built-ins only.
 
@@ -57,6 +58,16 @@ function treeRole(name) {
   return Object.prototype.hasOwnProperty.call(treeRoles, name) ? treeRoles[name] : null;
 }
 
+function trio() {
+  const seats = load().trio;
+  if (!Array.isArray(seats)) {
+    const err = new Error('routing-table: missing trio list');
+    err.code = 3;
+    throw err;
+  }
+  return seats;
+}
+
 function seatPreference() {
   return load().seat_preference || [];
 }
@@ -93,7 +104,7 @@ function poolMechRoute() {
 
 function main(argv) {
   if (argv.length === 0 || argv[0] === '-h' || argv[0] === '--help') {
-    process.stdout.write('usage: routing-table.js role <name> | tree-role <name>\n');
+    process.stdout.write('usage: routing-table.js role <name> | tree-role <name> | trio\n');
     return argv.length === 0 ? 2 : 0;
   }
   const cmd = argv[0];
@@ -126,6 +137,10 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(entry)}\n`);
     return 0;
   }
+  if (cmd === 'trio') {
+    process.stdout.write(`${JSON.stringify(trio())}\n`);
+    return 0;
+  }
   process.stderr.write(`routing-table: unknown command ${cmd}\n`);
   return 2;
 }
@@ -134,6 +149,7 @@ module.exports = {
   load,
   role,
   treeRole,
+  trio,
   seatPreference,
   lanes,
   pace,

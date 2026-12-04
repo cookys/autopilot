@@ -92,6 +92,17 @@ function extractVersion(output) {
   return match ? match[1] : null;
 }
 
+// Public-tree receipts store binary_realpath as `$HOME/...` so the repo carries no
+// real home path. The digest is over that literal. Expand only for the absolute-path
+// check and for a live realpath probe; never rewrite the receipt object.
+function homeExpandedPath(value) {
+  if (typeof value === 'string' && (value === '$HOME' || value.startsWith('$HOME/'))) {
+    const home = process.env.HOME || '';
+    if (path.isAbsolute(home)) return home.replace(/\/$/, '') + value.slice('$HOME'.length);
+  }
+  return value;
+}
+
 function validateTarget(target, label) {
   exactKeys(target, ['runner', 'model', 'role', 'effort', 'endpoint', 'family', 'binary_realpath', 'cli_version'], label);
   stringValue(target.runner, `${label}.runner`);
@@ -101,7 +112,9 @@ function validateTarget(target, label) {
   stringValue(target.endpoint, `${label}.endpoint`, { nullable: true });
   stringValue(target.family, `${label}.family`);
   stringValue(target.binary_realpath, `${label}.binary_realpath`);
-  if (!path.isAbsolute(target.binary_realpath)) throw new ClaimsError(`${label}.binary_realpath must be absolute`);
+  if (!path.isAbsolute(homeExpandedPath(target.binary_realpath))) {
+    throw new ClaimsError(`${label}.binary_realpath must be absolute`);
+  }
   stringValue(target.cli_version, `${label}.cli_version`);
 }
 
@@ -185,9 +198,10 @@ function currentVersionResult(target, reprobeBinary = null, onAdvisory = null) {
   let binary = reprobeBinary;
   if (binary === null) {
     try {
-      const resolved = fs.realpathSync(target.binary_realpath);
-      if (resolved !== target.binary_realpath) return `binary_realpath_drift:${resolved}`;
-      binary = target.binary_realpath;
+      const recorded = homeExpandedPath(target.binary_realpath);
+      const resolved = fs.realpathSync(recorded);
+      if (resolved !== recorded) return `binary_realpath_drift:${resolved}`;
+      binary = recorded;
     } catch (error) {
       const moved = resolveMovedBinary(target);
       if (!moved) return `binary_unavailable:${error.code || 'unknown'}`;

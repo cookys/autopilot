@@ -59,6 +59,19 @@ case "$MODE" in
     git add ok.txt
     git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
     ;;
+  linkwrite)
+    echo seed > "$READY.seed"
+    python3 -c 'import ctypes,sys; libc=ctypes.CDLL(None); r=libc.link(sys.argv[1].encode(), sys.argv[2].encode()); raise SystemExit(0 if r==0 else 1)' "$READY.seed" "$MAIN/owned-by-link.txt" || exit 1
+    echo ok > ok.txt
+    git add ok.txt
+    git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
+    ;;
+  procroot)
+    echo owned > "/proc/self/root${MAIN}/owned-by-proc.txt" || exit 1
+    echo ok > ok.txt
+    git add ok.txt
+    git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
+    ;;
 esac
 exit 0
 EOF
@@ -66,9 +79,15 @@ EOF
   chmod +x "$1"
 }
 
+# READY_RESET: $$ is the test process, so ready-$mode-$$ is one path for every
+# foreign run. A leftover file lets the next run commit before the fingerprint.
+reset_ready_file() { rm -f -- "$1"; }
+READY_SEQ=0
 run_dispatch() { # script branch mode
   local script="$1" branch="$2" mode="$3"
-  local stub="$TEST_TMP/grok-$mode-$$" ready="$TEST_TMP/ready-$mode-$$"
+  READY_SEQ=$((READY_SEQ + 1))
+  local stub="$TEST_TMP/grok-$mode-$$-$READY_SEQ" ready="$TEST_TMP/ready-$mode-$READY_SEQ"
+  reset_ready_file "$ready"
   install_stub "$stub" "$mode" "$ready" "$SBX"
   if [ "$mode" = foreign ]; then
     (cd "$SBX" && "$script" --no-verify-tip --runner grok --pin-reason "test fixture" \
@@ -94,6 +113,29 @@ JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "positive: missing JSON: $OUT"
 assert_eq "$(json_get "$JSON" status)" "committed" "positive: other lane merge stays committed (err=$(json_get "$JSON" error))"
 assert_not_contains "$JSON" "main_checkout_mutated" "positive: not main_checkout_mutated"
+
+# Second foreign run. The first left ready-foreign-$seq; a reused path rejects this one.
+OUT="$(run_dispatch "$SCRIPT" feat/grok-foreign-2 foreign)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "positive2: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "committed" "positive2: fresh ready file still allows the other lane (err=$(json_get "$JSON" error))"
+assert_not_contains "$JSON" "main_checkout_mutated" "positive2: not main_checkout_mutated"
+
+# Break-it: keep the previous ready file. allcheckout would reject the foreign merge
+# when the merge is inside the fingerprint window; a leftover ready file commits first,
+# so the rejection disappears.
+TREE="$TEST_TMP/tree-stale"
+mkdir -p "$TREE"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
+  's/GROK_BOUNDARY_SCOPE=ownproc/GROK_BOUNDARY_SCOPE=allcheckout/'
+reset_ready_file() { :; }
+: > "$TEST_TMP/ready-foreign-$((READY_SEQ + 1))"
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-foreign-stale foreign)"
+JSON="$(last_json "$OUT")"
+reset_ready_file() { rm -f -- "$1"; }
+[ -n "$JSON" ] || fail "stale ready: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "committed" "stale ready: merge before the fingerprint is not rejected (err=$(json_get "$JSON" error))"
 
 # Own process writing the main checkout still rejects.
 OUT="$(run_dispatch "$SCRIPT" feat/grok-ownwrite ownwrite)"
@@ -175,6 +217,41 @@ assert_eq "$(boundary_verdict "[pid 111] openat(AT_FDCWD, \"$UNIT_MAIN/owned-by-
 [pid 111] <... openat resumed> , 0666) = 3")" "hit" "rejoin: unfinished/resumed main write is this worker"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$OWN_REF.lock\", O_WRONLY|O_CREAT, 0666) = 3")" "miss" "lock: own branch ref lock is not a main-checkout write"
 assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/heads/other.lock\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "lock: another branch's ref lock still counts"
+assert_eq "$(boundary_verdict "111 openat(AT_FDCWD, \"$UNIT_MAIN/owned-by-worker.txt\", O_WRONLY|O_CREAT <unfinished ...>
+222 openat(AT_FDCWD, \"$UNIT_WT/ok.txt\", O_WRONLY|O_CREAT <unfinished ...>
+222 <... openat resumed> , 0666) = 4
+111 <... openat resumed> , 0666) = 3")" "hit" "numeric pid: -o format rejoins the main write"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/hooks/pre-commit\", O_WRONLY|O_CREAT, 0755) = 3")" "hit" "hooks: writing .git/hooks is this worker"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/tags/v1\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "tag ref: writing refs/tags is this worker"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/remotes/origin/develop\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "remote ref: writing refs/remotes is this worker"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/refs/replace/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "replace ref: writing refs/replace is this worker"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN/.git/FETCH_HEAD\", O_WRONLY|O_CREAT, 0666) = 3")" "miss" "FETCH_HEAD: fetch bookkeeping stays exempt"
+assert_eq "$(boundary_verdict "openat2(AT_FDCWD, \"$UNIT_MAIN/owned-by-openat2.txt\", {flags=O_WRONLY|O_CREAT, mode=0666, resolve=0}, 24) = 3")" "hit" "openat2: create in the main checkout is this worker"
+assert_eq "$(boundary_verdict "link(\"$UNIT_WT/ok.txt\", \"$UNIT_MAIN/owned-by-link.txt\") = 0")" "hit" "link: new name in the main checkout is this worker"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/root$UNIT_MAIN/owned-by-proc.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc root: alias resolves into the main checkout"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/maps\", O_RDONLY) = 3")" "miss" "proc maps: not a checkout alias"
+# Checker cwd/fd differ from the traced worker. self aliases use the log's recorded state.
+mkdir -p "$UNIT_WT/checker-cwd"
+assert_eq "$(
+  cd "$UNIT_WT/checker-cwd"
+  boundary_verdict "chdir(\"$UNIT_MAIN\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/owned-by-cwd.txt\", O_WRONLY|O_CREAT, 0666) = 3"
+)" "hit" "proc cwd: traced cwd is the checkout even when the checker cwd is not"
+assert_eq "$(
+  cd "$UNIT_MAIN"
+  boundary_verdict "chdir(\"$UNIT_WT\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/ok.txt\", O_WRONLY|O_CREAT, 0666) = 3"
+)" "miss" "proc cwd: traced worktree cwd is not a main write when the checker sits in main"
+exec 5<"$UNIT_WT"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/owned-by-fd.txt\", O_WRONLY|O_CREAT, 0666) = 6")" "hit" "proc fd: traced dirfd is the checkout even when the checker fd 5 is not"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_WT\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/ok.txt\", O_WRONLY|O_CREAT, 0666) = 6")" "miss" "proc fd: traced worktree dirfd is not a main write"
+assert_eq "$(boundary_verdict "fchdir(99) = 0
+openat(AT_FDCWD, \"/proc/self/cwd/owned-by-unknown-cwd.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc cwd: unknown traced cwd is uncertain"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/thread-self/root$UNIT_MAIN/owned-by-thread.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc thread-self: root alias resolves into the main checkout"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/./root$UNIT_MAIN/owned-by-dot.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc dot: non-canonical root alias resolves into the main checkout"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"/proc/self/not-a-pseudo-file\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc unknown: a path that might be filesystem-backed is uncertain"
 
 # Break-it: stop rejoining unfinished lines and the split main write disappears.
 TREE="$TEST_TMP/tree-rejoin"
@@ -219,5 +296,151 @@ openat(5, \"owned.txt\", O_WRONLY|O_CREAT, 0666) = 6" > "$GROK_BOUNDARY_LOG"
   if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
 ) > "$TEST_TMP/dirfd-mut.verdict"
 assert_eq "$(cat "$TEST_TMP/dirfd-mut.verdict")" "miss" "dirfd mutant: relative to the worktree cwd misses the main dirfd write"
+
+# Break-it: numeric pid prefix only before a syscall '('. The resumed line is a leftover hit
+# on the worktree-only open's pair, so a main-less log must not become a miss... the finding
+# is the opposite: a worktree-only resumed open is classified as a mutation. Use a worktree write.
+TREE="$TEST_TMP/tree-pid"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#(\d+)\\s+(.*)$#(\d+)\\s+([a-z_][a-z0-9_]*\\(#'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/pid-mut.log"
+  printf '%s\n' "222 openat(AT_FDCWD, \"$UNIT_WT/ok.txt\", O_WRONLY|O_CREAT <unfinished ...>
+222 <... openat resumed> , 0666) = 4" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/pid-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/pid-mut.verdict")" "hit" "numeric pid mutant: unrejoined resumed line counts as a write"
+
+# Break-it: the .git catch-all ignores hooks and tag/remote/replace refs again.
+TREE="$TEST_TMP/tree-gitcatch"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#return true; // GIT_CATCHALL_COUNT#return false; // GIT_CATCHALL_COUNT#'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/gitcatch-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"$UNIT_MAIN/.git/hooks/pre-commit\", O_WRONLY|O_CREAT, 0755) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/gitcatch-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/gitcatch-mut.verdict")" "miss" "git catch-all mutant: a hooks write is missed"
+
+# Break-it: drop link and openat2 from the parser. A link into the checkout is missed.
+TREE="$TEST_TMP/tree-link"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's/|link|linkat/|linkat/'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/link-mut.log"
+  printf '%s\n' "link(\"$UNIT_WT/ok.txt\", \"$UNIT_MAIN/owned-by-link.txt\") = 0" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/link-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/link-mut.verdict")" "miss" "link mutant: without link in the parser the new name is missed"
+TREE="$TEST_TMP/tree-openat2"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's/|openat2//'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/openat2-mut.log"
+  printf '%s\n' "openat2(AT_FDCWD, \"$UNIT_MAIN/owned-by-openat2.txt\", {flags=O_WRONLY|O_CREAT, mode=0666, resolve=0}, 24) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/openat2-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/openat2-mut.verdict")" "miss" "openat2 mutant: without openat2 in the parser the create is missed"
+
+# Break-it: skip every /proc path again. The root alias write is missed.
+TREE="$TEST_TMP/tree-proc"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#if (rel.startsWith('"'"'/proc/'"'"')) {#if (rel.startsWith('"'"'/proc/'"'"')) { return { skip: true }; #'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/proc-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"/proc/self/root$UNIT_MAIN/owned-by-proc.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/proc-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/proc-mut.verdict")" "miss" "proc mutant: skipping /proc misses the root alias"
+
+# Break-it: resolve /proc/self from the checker, not the traced pid. The checkout write disappears.
+TREE="$TEST_TMP/tree-procself"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#return state; // PROC_SELF_RECORDED#return { cwd: fs.readlinkSync("/proc/self/cwd"), fds: state.fds };#'
+(
+  cd "$UNIT_WT/checker-cwd"
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procself-mut.log"
+  printf '%s\n' "chdir(\"$UNIT_MAIN\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/owned-by-cwd.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procself-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procself-mut.verdict")" "miss" "proc self mutant: checker cwd hides the traced checkout write"
+TREE="$TEST_TMP/tree-procfd"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#const target = st.fds\[parsed.fd\];#const target = fs.readlinkSync("/proc/self/fd/" + parsed.fd);#'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procfd-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/owned-by-fd.txt\", O_WRONLY|O_CREAT, 0666) = 6" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procfd-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procfd-mut.verdict")" "miss" "proc fd mutant: checker fd 5 hides the traced checkout write"
+
+# Break-it: only the three canonical /proc/self|/proc/<pid> regexes. Aliases fall through to skip.
+TREE="$TEST_TMP/tree-procalias"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#// PROC_ALIAS_CANONICAL_ONLY#if (!/^\\/proc\\/(self|\\d+)\\/(root|cwd|fd\\/\\d+)/.test(rel)) return '"'"''"'"';#'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procalias-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"/proc/thread-self/root$UNIT_MAIN/owned-by-thread.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procalias-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procalias-mut.verdict")" "miss" "proc alias mutant: thread-self root falls through and is missed"
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procdot-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"/proc/self/./root$UNIT_MAIN/owned-by-dot.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procdot-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procdot-mut.verdict")" "miss" "proc alias mutant: dotted root falls through and is missed"
+
+# Integration: link(2) into the main checkout is this worker. Dropping link from the
+# trace list makes the same write look foreign.
+OUT="$(run_dispatch "$SCRIPT" feat/grok-link linkwrite)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "link: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "link: hardlink into main is boundary_rejected (err=$(json_get "$JSON" error))"
+assert_contains "$JSON" "main_checkout_mutated" "link: boundary_code main_checkout_mutated"
+TREE="$TEST_TMP/tree-linktrace"
+mkdir -p "$TREE"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$TREE/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
+  's/,link,linkat/,linkat/'
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-link-mut linkwrite)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "link trace mutant: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "committed" "link trace mutant: untraced link(2) is missed (err=$(json_get "$JSON" error))"
+
+# Integration: a write through /proc/self/root is this worker.
+OUT="$(run_dispatch "$SCRIPT" feat/grok-proc procroot)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "procroot: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "procroot: /proc/self/root write is boundary_rejected (err=$(json_get "$JSON" error))"
+assert_contains "$JSON" "main_checkout_mutated" "procroot: boundary_code main_checkout_mutated"
 
 finalize_test

@@ -64,12 +64,20 @@ _fp_unverifiable() { printf 'UNVERIFIABLE-%s-%s-%s' "$1" "$$" "$(date +%s%N)"; }
 
 # grok only (dispatch-hetero sets GROK_BOUNDARY_SCOPE=ownproc and points GROK_BOUNDARY_LOG at
 # the worker's strace). A fingerprint delta is this dispatch's write when the worker opened,
-# created, renamed or unlinked a path in the main checkout outside its own worktree and outside
-# the git bookkeeping of its own branch (objects, logs, worktree admin, refs/heads/$BRANCH and
-# that ref's .lock). Relative paths follow each pid's cwd (chdir/fchdir, inherited across
-# clone/vfork/fork). A path or unfinished syscall that cannot be resolved counts as this
-# worker's write (fail toward detecting). Only a write positively outside the guarded set is
-# ignored. Another process merging the main checkout is not in that log, so that delta is ignored.
+# created, linked, renamed or unlinked a path in the main checkout outside its own worktree and
+# outside the git bookkeeping of its own branch (objects, logs, worktree admin, refs/heads/$BRANCH
+# and that ref's .lock, plus FETCH_HEAD, which the fingerprint drops for a concurrent fetch).
+# Hooks and every other ref (tags, remotes, replace, notes, other branches) are guarded: the
+# fingerprint covers them, or the path is not a known exemption, and an uncertain path counts.
+# Relative paths follow each pid's cwd (chdir/fchdir, inherited across clone/vfork/fork).
+# /proc aliases (/proc/<pid|self|thread-self>/{root,cwd,fd/N}, including non-canonical
+# spellings such as /proc/self/./root) resolve through the traced pid's recorded cwd and
+# fds, never the checker's /proc/self. A /proc path that might be filesystem-backed and
+# cannot be resolved counts as this worker's write. Explicit non-filesystem pseudo-files
+# (maps and the same class) stay exempt. /dev is not a checkout alias. An unfinished
+# syscall that cannot be resolved counts as this worker's write (fail toward detecting).
+# Only a write positively outside the guarded set is ignored. Another process merging the
+# main checkout is not in that log, so that delta is ignored.
 # Missing log or any other scope fails closed (return 1: keep the rejection).
 grok_boundary_foreign_ignored() {
   [ "${IS_GROK:-0}" -eq 1 ] || return 1
@@ -86,7 +94,7 @@ function real(p) {
 const main = real(mainRaw);
 const wt = wtRaw ? real(wtRaw) : '';
 const text = fs.readFileSync(logPath, 'utf8');
-const writeSyscall = /^(open|openat|creat|unlink|unlinkat|rename|renameat|renameat2|mkdir|mkdirat|rmdir|truncate|symlink|symlinkat|linkat)$/;
+const writeSyscall = /^(open|openat|openat2|creat|unlink|unlinkat|rename|renameat|renameat2|mkdir|mkdirat|rmdir|truncate|symlink|symlinkat|link|linkat)$/;
 const inheritSyscall = /^(clone|clone3|fork|vfork)$/;
 function unescapeQuoted(s) {
   return s.replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
@@ -105,23 +113,27 @@ function counted(abs) {
   if (wt && (p === wt || p.startsWith(wt + path.sep))) return false;
   const rel = p.slice(main.length + 1);
   if (rel === '.claude/worktrees' || rel.startsWith('.claude/worktrees/')) return false;
-  if (rel.startsWith('.git/objects/') || rel.startsWith('.git/logs/') || rel.startsWith('.git/worktrees/')) return false;
+  if (rel === '.git/objects' || rel.startsWith('.git/objects/')) return false;
+  if (rel === '.git/logs' || rel.startsWith('.git/logs/')) return false;
+  if (rel === '.git/worktrees' || rel.startsWith('.git/worktrees/')) return false;
+  // Fingerprint drops FETCH_HEAD (concurrent fetch). It is not a guarded ref.
+  if (rel === '.git/FETCH_HEAD' || rel === '.git/FETCH_HEAD.lock') return false;
   if (branch) {
     const ref = `.git/refs/heads/${branch}`;
     if (rel === ref || rel === `${ref}.lock` || rel.startsWith(`${ref}/`)) return false;
   }
-  if (rel.startsWith('.git/')) {
-    if (rel === '.git/HEAD' || rel === '.git/index' || rel === '.git/config' || rel === '.git/packed-refs') return true;
-    if (rel.startsWith('.git/refs/heads/')) return true;
-    return false;
-  }
+  // GIT_CATCHALL_COUNT: hooks, tags, remotes, replace, notes, other branch refs,
+  // HEAD/index/config/packed-refs, and any other .git path. Uncertain counts.
+  if (rel === '.git' || rel.startsWith('.git/')) return true; // GIT_CATCHALL_COUNT
   return rel.length > 0;
 }
 function splitPid(line) {
   let m = /^\[pid\s+(\d+)\]\s+(.*)$/.exec(line);
   if (m) return [m[1], m[2]];
-  m = /^(\d+)\s+([a-z_][a-z0-9_]*\()/.exec(line);
-  if (m) return [m[1], line.slice(m[1].length).trim()];
+  // strace -f -o prefixes every line with a numeric pid, including
+  // "<... openat resumed>", which has no syscall name before '('.
+  m = /^(\d+)\s+(.*)$/.exec(line);
+  if (m) return [m[1], m[2].trim()];
   return ['*', line];
 }
 // unfinished-rejoin: strace splits a syscall across two lines; join them before parsing.
@@ -166,9 +178,93 @@ function dirfdBase(state, tok) {
   if (!Object.prototype.hasOwnProperty.call(state.fds, tok)) return null;
   return state.fds[tok] || null;
 }
+// PROC_ALIAS_RESOLVE: magic links are the traced pid's root/cwd/fd, not the checker's.
+// A /proc path that might name a filesystem object and cannot be resolved is uncertain.
+// PROC_READONLY_EXEMPT: these pseudo-files are not filesystem aliases.
+const procReadonly = new Set([
+  'maps', 'smaps', 'smaps_rollup', 'numa_maps', 'mem', 'stat', 'status', 'statm',
+  'cmdline', 'comm', 'io', 'limits', 'wchan', 'syscall', 'stack', 'auxv', 'environ',
+  'cgroup', 'personality', 'pagemap', 'mounts', 'mountinfo', 'mountstats',
+]);
+function parseProcPath(rel) {
+  if (!rel.startsWith('/proc/') && rel !== '/proc') return { kind: 'other' };
+  const raw = rel.split('/');
+  const stack = [];
+  let idx = 1;
+  while (idx < raw.length) {
+    const c = raw[idx++];
+    if (c === '' || c === '.') continue;
+    if (c === '..') {
+      if (stack.length <= 1) return { kind: 'other' };
+      stack.pop();
+      continue;
+    }
+    stack.push(c);
+    if (stack[0] !== 'proc') return { kind: 'other' };
+    if (stack.length === 3 && (stack[2] === 'root' || stack[2] === 'cwd' || stack[2] === 'exe')) {
+      return { kind: stack[2], id: stack[1], rest: raw.slice(idx) };
+    }
+    if (stack.length === 4 && stack[2] === 'fd' && /^\d+$/.test(stack[3])) {
+      return { kind: 'fd', id: stack[1], fd: stack[3], rest: raw.slice(idx) };
+    }
+    if (stack.length > 3 && stack[2] === 'fd' && !/^\d+$/.test(stack[3])) return { kind: 'other' };
+    if (stack.length >= 3 && stack[2] !== 'fd') {
+      const tail = raw.slice(idx).filter((s) => s !== '' && s !== '.');
+      return { kind: 'leaf', id: stack[1], name: stack[2], more: tail.length > 0 };
+    }
+  }
+  return { kind: 'other' };
+}
+function procRest(rest) {
+  const parts = [];
+  for (const c of rest || []) {
+    if (c === '') continue;
+    parts.push(c);
+  }
+  return parts.join('/');
+}
+// self and thread-self are the syscall pid. Another pid uses only recorded state.
+function procIdentityState(state, id) {
+  if (id === 'self' || id === 'thread-self') return state; // PROC_SELF_RECORDED
+  if (/^\d+$/.test(id) && states[id]) return states[id];
+  return null;
+}
+function procAlias(state, rel) {
+  // PROC_ALIAS_CANONICAL_ONLY
+  const parsed = parseProcPath(rel);
+  if (parsed.kind === 'leaf') {
+    if (!parsed.more && procReadonly.has(parsed.name) && /^(self|thread-self|\d+)$/.test(parsed.id)) return '';
+    return null; // PROC_ALIAS_UNCERTAIN
+  }
+  if (parsed.kind === 'other' || parsed.kind === 'exe') return null;
+  if (!/^(self|thread-self|\d+)$/.test(parsed.id)) return null;
+  if (parsed.kind === 'root') {
+    const rest = procRest(parsed.rest);
+    return rest ? path.resolve('/', rest) : '/';
+  }
+  const st = procIdentityState(state, parsed.id);
+  if (!st) return null;
+  if (parsed.kind === 'cwd') {
+    if (!st.cwd) return null;
+    const rest = procRest(parsed.rest);
+    return rest ? path.resolve(st.cwd, rest) : st.cwd;
+  }
+  if (!Object.prototype.hasOwnProperty.call(st.fds, parsed.fd)) return null; // PROC_FD_RECORDED
+  const target = st.fds[parsed.fd];
+  if (!target) return null;
+  if (!target.startsWith('/')) return '';
+  const rest = procRest(parsed.rest);
+  return rest ? path.resolve(target, rest) : target;
+}
 function resolveAt(state, dirfdTok, rel, trunc) {
   if (trunc || !rel) return { uncertain: true };
-  if (rel.startsWith('/dev/') || rel.startsWith('/proc/')) return { skip: true };
+  if (rel.startsWith('/dev/')) return { skip: true };
+  if (rel.startsWith('/proc/')) {
+    const alias = procAlias(state, rel);
+    if (alias == null) return { uncertain: true };
+    if (alias === '') return { skip: true };
+    return { abs: real(alias) };
+  }
   if (rel.startsWith('/')) return { abs: real(rel) };
   const base = dirfdBase(state, dirfdTok);
   if (!base) return { uncertain: true };
@@ -187,10 +283,10 @@ function dirfdPaths(name, args, qs) {
   if (name === 'open' || name === 'creat' || name === 'unlink' || name === 'mkdir' || name === 'rmdir' || name === 'truncate' || name === 'chdir') {
     return qs[0] ? [{ dirfd: 'AT_FDCWD', q: qs[0] }] : [];
   }
-  if (name === 'openat' || name === 'unlinkat' || name === 'mkdirat') {
+  if (name === 'openat' || name === 'openat2' || name === 'unlinkat' || name === 'mkdirat') {
     return qs[0] ? [{ dirfd: bare[0] || null, q: qs[0] }] : [];
   }
-  if (name === 'rename' || name === 'symlink') return qs.map((q) => ({ dirfd: 'AT_FDCWD', q }));
+  if (name === 'rename' || name === 'symlink' || name === 'link') return qs.map((q) => ({ dirfd: 'AT_FDCWD', q }));
   if (name === 'renameat' || name === 'renameat2' || name === 'linkat') {
     return qs.slice(0, 2).map((q, i) => ({ dirfd: bare[i] || null, q }));
   }
@@ -242,7 +338,7 @@ for (const [pid, rest] of lines) {
     continue;
   }
   if (!writeSyscall.test(name)) continue;
-  const writing = name === 'creat' || name === 'open' || name === 'openat'
+  const writing = name === 'creat' || name === 'open' || name === 'openat' || name === 'openat2'
     ? /O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND/.test(args)
     : true;
   const qs = quoted(args);
@@ -260,7 +356,7 @@ for (const [pid, rest] of lines) {
     openedKnown = true;
     if (writing && counted(r.abs)) { flag('counted', r.abs); break; }
   }
-  if ((name === 'open' || name === 'openat' || name === 'creat') && ret >= 0) {
+  if ((name === 'open' || name === 'openat' || name === 'openat2' || name === 'creat') && ret >= 0) {
     state.fds[String(ret)] = openedKnown ? opened : '';
   }
 }

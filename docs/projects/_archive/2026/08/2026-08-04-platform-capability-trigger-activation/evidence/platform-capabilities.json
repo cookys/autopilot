@@ -44,7 +44,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "c1620bb07a68cc93cc404a785800b840e91657b451365f60d965d74d5e2934bb",
+        "command_sha256": "0c846e372ae97e179b6fa93fcd715d3fc3c60afc5f2dc6b72066fd95d5ca9f56",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -90,7 +90,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "c1620bb07a68cc93cc404a785800b840e91657b451365f60d965d74d5e2934bb",
+        "command_sha256": "0c846e372ae97e179b6fa93fcd715d3fc3c60afc5f2dc6b72066fd95d5ca9f56",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -136,7 +136,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "5362604672027e074adbf254a01d5310394b0babef8529e13f1596e4c56f89db",
+        "command_sha256": "c97e1ca3678a4c08e0ac83269abe3b23086646611cfd624a55938abb572625fc",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -182,7 +182,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "e36804d0e7d169e211ca2200335be031041b8734a9a932ce87b5dc0d5b552612",
+        "command_sha256": "5ef9284f43f029acdbb18fbb53f4724dacb72ef5691f76c02c41ec237f437b93",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -228,7 +228,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "e36804d0e7d169e211ca2200335be031041b8734a9a932ce87b5dc0d5b552612",
+        "command_sha256": "5ef9284f43f029acdbb18fbb53f4724dacb72ef5691f76c02c41ec237f437b93",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -274,7 +274,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "e36804d0e7d169e211ca2200335be031041b8734a9a932ce87b5dc0d5b552612",
+        "command_sha256": "5ef9284f43f029acdbb18fbb53f4724dacb72ef5691f76c02c41ec237f437b93",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -320,7 +320,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "c1620bb07a68cc93cc404a785800b840e91657b451365f60d965d74d5e2934bb",
+        "command_sha256": "0c846e372ae97e179b6fa93fcd715d3fc3c60afc5f2dc6b72066fd95d5ca9f56",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "contract_live_contradiction"
       },
@@ -366,7 +366,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "c1620bb07a68cc93cc404a785800b840e91657b451365f60d965d74d5e2934bb",
+        "command_sha256": "0c846e372ae97e179b6fa93fcd715d3fc3c60afc5f2dc6b72066fd95d5ca9f56",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "contract_live_contradiction"
       },
@@ -412,7 +412,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "c1620bb07a68cc93cc404a785800b840e91657b451365f60d965d74d5e2934bb",
+        "command_sha256": "0c846e372ae97e179b6fa93fcd715d3fc3c60afc5f2dc6b72066fd95d5ca9f56",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -458,7 +458,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "c1620bb07a68cc93cc404a785800b840e91657b451365f60d965d74d5e2934bb",
+        "command_sha256": "0c846e372ae97e179b6fa93fcd715d3fc3c60afc5f2dc6b72066fd95d5ca9f56",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -504,7 +504,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "5362604672027e074adbf254a01d5310394b0babef8529e13f1596e4c56f89db",
+        "command_sha256": "c97e1ca3678a4c08e0ac83269abe3b23086646611cfd624a55938abb572625fc",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -550,7 +550,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "6a6280d42c1177a028bf20a8970389eeebaaf59ab618e43e457008165828c657",
+        "command_sha256": "e33f680945b54111fc1ba3e0f1cbde0d46f3e8585908d07fbc688ede57e8f08b",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "contract_live_contradiction"
       },
@@ -596,7 +596,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "fbe46e5e38eba0698c0c3c74e504b47dc4e6de54ccdafa71f6cb561ce7269ad1",
+        "command_sha256": "2a6ba160c0dcb5bd7118c8f3029409e6b93181847a450a66173a0fd18da8b544",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "contract_live_contradiction"
       },
@@ -642,7 +642,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "fbe46e5e38eba0698c0c3c74e504b47dc4e6de54ccdafa71f6cb561ce7269ad1",
+        "command_sha256": "2a6ba160c0dcb5bd7118c8f3029409e6b93181847a450a66173a0fd18da8b544",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -688,7 +688,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "c1620bb07a68cc93cc404a785800b840e91657b451365f60d965d74d5e2934bb",
+        "command_sha256": "0c846e372ae97e179b6fa93fcd715d3fc3c60afc5f2dc6b72066fd95d5ca9f56",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -734,7 +734,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "e36804d0e7d169e211ca2200335be031041b8734a9a932ce87b5dc0d5b552612",
+        "command_sha256": "5ef9284f43f029acdbb18fbb53f4724dacb72ef5691f76c02c41ec237f437b93",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -780,7 +780,7 @@
       },
       "revalidation": {
         "validator_version": "1.0.0",
-        "command_sha256": "5362604672027e074adbf254a01d5310394b0babef8529e13f1596e4c56f89db",
+        "command_sha256": "c97e1ca3678a4c08e0ac83269abe3b23086646611cfd624a55938abb572625fc",
         "validated_at": "2026-08-03T22:45:43.770Z",
         "result": "passed"
       },
@@ -827,5 +827,5 @@
     ]
   },
   "consumer_manifest_digest": "2fd615c7ff9ccbfc271b59629ebbd4e08a683729d02089f8ea495bfa8e400010",
-  "receipt_digest": "14dbe29ed10e8ff39abd40d0323947a92bfc13d2d04bbb3a475c7a9d78c02137"
+  "receipt_digest": "45d08a8f9589441ec13bc445eb3b059d07380ce07e110277a04150c6a2fd55d2"
 }

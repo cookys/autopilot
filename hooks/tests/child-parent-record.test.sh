@@ -307,6 +307,19 @@ hetero_scrub() {
   if [ "$detached" = 1 ]; then bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$led" >/dev/null; coords=(--ledger "$led" --run-id "$id" --stage implement); flag=1; fi
   scrub_case "$label" DISPATCH_DETACH="$flag" PATH="$BINDIR:$PATH" bash "$script" --no-verify-tip --runner "$runner" --model m "$binflag" "$stub" --branch "feat/$id" --prompt-file "$PROMPT" "${coords[@]}"
 }
+# Reverse case for homeExpandedPath: the archived receipt's binary_realpath is the
+# public `$HOME/...` literal. Dropping the expansion makes this red (absolute-path
+# refusal) before any agy worker starts. Version drift on the stub stays advisory.
+D2_RESP="$(sed -n 's/^D2_AGY_RESPONSE_CLAIM="\(cap-v1-[0-9a-f]*\)"$/\1/p' "$HETERO")"
+D2_USAGE="$(sed -n 's/^D2_AGY_USAGE_CLAIM="\(cap-v1-[0-9a-f]*\)"$/\1/p' "$HETERO")"
+if [[ "$D2_RESP" < "$D2_USAGE" ]]; then D2_EXPECT="[\"$D2_RESP\",\"$D2_USAGE\"]"; else D2_EXPECT="[\"$D2_USAGE\",\"$D2_RESP\"]"; fi
+D2_RC=0
+D2_OUT="$(HOME="$HOME" "$NODE" "$REPO_ROOT/scripts/platform-capability-claims.js" validate-consumer \
+  --receipt "$REPO_ROOT/docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json" \
+  --consumer D2 --claim-id "$D2_USAGE" --claim-id "$D2_RESP" \
+  --emit-claim-ids --reprobe --reprobe-binary "$AGYSTUB" 2>"$TEST_TMP/d2-home-expand.err")" || D2_RC=$?
+eq "0" "$D2_RC" "(f) archived \$HOME receipt validates (drop homeExpandedPath and this goes red): $(tr '\n' ' ' < "$TEST_TMP/d2-home-expand.err")"
+eq "$D2_EXPECT" "$D2_OUT" "(f) archived \$HOME receipt emits the D2 claim ids"
 hetero_scrub "(f) hetero codex" codex --codex-bin
 hetero_scrub "(f) hetero kimi" kimi --kimi-bin
 hetero_scrub "(f) hetero agy" agy --agy-bin

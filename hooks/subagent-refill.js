@@ -588,12 +588,15 @@ function noteToolLaunch(payload) {
   const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
   if (name === 'Agent' || name === 'Task') {
     const prompt = typeof input.prompt === 'string' ? input.prompt : '';
-    if (/^Fleet-Task:/m.test(prompt)) setLaunched(sessionId);
+    // A Fleet-Task launch counts once the child really started (SubagentStart); the pending-start queue is off
+    // only with the child-report knob, and then the brief alone is the evidence.
+    if (reportOff() && /^Fleet-Task:/m.test(prompt)) setLaunched(sessionId);
     return;
   }
   if (name === 'Bash') {
     const cmd = typeof input.command === 'string' ? input.command : '';
-    if (cmd.includes('scripts/dispatch-hetero.sh') || cmd.includes('dispatch-author')) setLaunched(sessionId);
+    // Only a command that runs the dispatcher counts; reading or grepping its file does not.
+    if (/(^|[;&|(]\s*|\b(?:bash|sh)\s+)(?:\S*\/)?(?:scripts\/)?dispatch-(?:hetero|author)\.(?:sh|js)\b/m.test(cmd)) setLaunched(sessionId);
   }
 }
 
@@ -744,6 +747,7 @@ function onSubagentStart(payload) {
       }
     }
   }
+  if (rowTask || deliveredTask) setLaunched(sessionId);
   let taskId = rowTask || deliveredTask;
   if (!taskId && entry) taskId = markerTaskId(sessionId);
   if (!taskId) {

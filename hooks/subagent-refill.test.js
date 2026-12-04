@@ -744,10 +744,28 @@ test('a Fleet-Task launch this turn lets the same Stop through', () => {
   run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-fill' }, env);
   run(sb, {
     hook_event_name: 'PreToolUse', session_id: 'sess-fill', tool_name: 'Agent',
-    tool_input: { prompt: `Fleet-Task: ${FILL_A}\n做這張` },
+    tool_input: { prompt: `Fleet-Task: 01M8STQPFH2Y00000000000001\n做這張` },
   }, env);
+  // The PreToolUse call alone is not a launch: a denied or failed Agent call never starts a child.
+  const early = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(early.stdout).decision, 'block');
+  run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-fill', agent_id: 'agent-fill-1' }, env);
   const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
   assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('reading the dispatcher script is not a launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PreToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'cat scripts/dispatch-hetero.sh | head' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

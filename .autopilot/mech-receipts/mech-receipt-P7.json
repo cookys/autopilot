@@ -1,6 +1,6 @@
 {
-  "plan": "pm:knowledge/plans/2026-12-04-line-status-feed.md@0bf2d13bd9f459fcebd582288d99b7ebdca31a12#P7",
-  "plan_base_sha": "0bf2d13bd9f459fcebd582288d99b7ebdca31a12",
+  "plan": "pm:knowledge/plans/2026-12-04-line-status-feed.md@bdc789311f6b1a841ddc0fd4ceb2ab87fa4c0adf#P7",
+  "plan_base_sha": "bdc789311f6b1a841ddc0fd4ceb2ab87fa4c0adf",
   "trio_artifact": "trio-P7.json",
   "pm_ruling": "01M8ZSGYR5E6VXE3ZA4SZJGPYY",
   "note": "PM ruling 01M8ZSGYR5E6VXE3ZA4SZJGPYY: one single-seat SHIP-AS-IS review (of aa10deb0b6c03ba9b00c8c714a019a1fa6665e30) counts as implements.",

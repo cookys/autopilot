@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # codex-no-fast — unit reasons plus one dispatch-author codex spawn.
-# Default argv must pin flex and disable fast modes. A fast request exits
-# non-zero with a reason and never starts the stub.
+# Default argv must omit service_tier and disable fast modes. A fast request
+# exits non-zero with a reason and never starts the stub. Adding service_tier
+# back to the author transport turns "argv has no service_tier" red.
 . "$(dirname "$0")/lib.sh"
 
 unset CODEX_SERVICE_TIER OPENAI_SERVICE_TIER CODEX_FAST CODEX_FAST_MODE
@@ -75,14 +76,12 @@ OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "
 assert_eq "$EXIT" "0" "default codex dispatch exits 0"
 assert_file_exists "$MARKER" "default dispatch calls the stub"
 ARGS="$(cat "$ARGV")"
-assert_contains "$ARGS" 'service_tier="flex"' "argv pins service_tier=flex"
+assert_not_contains "$ARGS" "service_tier" "argv has no service_tier"
 assert_contains "$ARGS" "--disable" "argv passes --disable"
 assert_contains "$ARGS" "fast_mode" "argv disables fast_mode"
 assert_contains "$ARGS" "ultrafast_mode" "argv disables ultrafast_mode"
 # A fast request is a token that asks for Fast, not the disable pin.
 assert_not_contains "$ARGS" "--fast" "argv has no --fast"
-assert_not_contains "$ARGS" 'service_tier="fast"' "argv has no service_tier=fast"
-assert_not_contains "$ARGS" "service_tier=fast" "argv has no unquoted service_tier=fast"
 assert_not_contains "$ARGS" "priority" "argv has no priority tier"
 python3 - "$ARGV" <<'PY'
 import sys
@@ -97,7 +96,7 @@ while i < len(lines):
         bad.append(tok)
     elif low == "--service-tier" or low.startswith("--service-tier="):
         bad.append(tok)
-    elif low == "-c" and "service_tier" in nxt and "flex" not in nxt:
+    elif low == "-c" and "service_tier" in nxt:
         bad.append(nxt)
     elif low == "--disable" and nxt in ("fast_mode", "ultrafast_mode"):
         i += 2

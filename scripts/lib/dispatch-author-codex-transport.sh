@@ -401,7 +401,7 @@ codex_transport_run() {
   local _cnf_why=""
   _cnf_why="$(codex_no_fast_reason "$model")"
   if [ -n "$_cnf_why" ]; then
-    echo "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode." >&2
+    echo "codex fast mode is refused: $_cnf_why. Autopilot dispatches Codex without a service_tier override (default tier) and with --disable fast_mode --disable ultrafast_mode." >&2
     RUNNER_EXIT=2
     return 1
   fi

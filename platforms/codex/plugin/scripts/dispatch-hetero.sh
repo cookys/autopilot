@@ -4517,7 +4517,7 @@ fi
 
 if [ "$IS_CODEX" -eq 1 ]; then
   _cnf_why="$(codex_no_fast_reason "$MODEL")"
-  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot always dispatches Codex with -c service_tier=\"flex\" and --disable fast_mode --disable ultrafast_mode."
+  [ -z "$_cnf_why" ] || die_precondition "codex fast mode is refused: $_cnf_why. Autopilot dispatches Codex without a service_tier override (default tier) and with --disable fast_mode --disable ultrafast_mode."
   CODEX_BIN="$(runner_bin_fallback "$CODEX_BIN")"
   # A path-form --codex-bin (contains /) is feature-detected here in the CALLER cwd but
   # exec'd by the worker AFTER `cd "$WT"` — a RELATIVE path would resolve to a different
@@ -7006,7 +7006,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
       --dangerously-bypass-approvals-and-sandbox \
       --dangerously-bypass-hook-trust \
       -c "model_reasoning_effort=\"$3\"" \
-      -c "service_tier=\"flex\"" --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
+      --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
     _codex_err_cls="$(node "$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" 2>/dev/null || true)"
     if [ "$_codex_err_cls" = "model_unsupported" ]; then
@@ -7021,7 +7021,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
             --dangerously-bypass-approvals-and-sandbox \
             --dangerously-bypass-hook-trust \
             -c "model_reasoning_effort=\"$3\"" \
-            -c "service_tier=\"flex\"" --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
+            --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME"
       fi
     fi
   fi

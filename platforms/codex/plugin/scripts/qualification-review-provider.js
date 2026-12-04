@@ -1593,13 +1593,13 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     );
     const fastReason = codexFastRefusal(model);
     if (fastReason) {
-      throw new Error(`codex fast mode is refused: ${fastReason}. Autopilot always dispatches Codex with service_tier="flex" and fast_mode disabled.`);
+      throw new Error(`codex fast mode is refused: ${fastReason}. Autopilot dispatches Codex without a service_tier override (default tier) and with fast_mode disabled.`);
     }
     args = ['exec', '--model', model, '--sandbox', 'read-only', '--skip-git-repo-check'];
     if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
-    // codex exec --help: no --no-fast flag. Pin flex and disable the features
-    // that default on (fast_mode, ultrafast_mode). priority is the catalog id for Fast.
-    args.push('-c', 'service_tier="flex"', '--disable', 'fast_mode', '--disable', 'ultrafast_mode');
+    // codex exec --help: no --no-fast flag. Do not pass service_tier (default
+    // tier). Disable the features that default on (fast_mode, ultrafast_mode).
+    args.push('--disable', 'fast_mode', '--disable', 'ultrafast_mode');
     args.push('--output-last-message', sidecar);
   } else {
     // --setting-sources '' keeps the exam child from loading ANY project/user

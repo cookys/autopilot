@@ -3,12 +3,13 @@
 #
 # Confirmed against this host's `codex exec --help` (no --fast / --service-tier flag).
 # The supported overrides are:
-#   -c service_tier="flex"     # config reference: service_tier is flex | fast
 #   --disable fast_mode        # same as -c features.fast_mode=false
 #   --disable ultrafast_mode   # same as -c features.ultrafast_mode=false
-# Both features default to on in the Codex binary, and several catalog models
-# default their service tier to "priority" (Fast). User config.toml is not a
-# substitute: dispatch must pin the non-fast settings on the command line.
+# Do not pass service_tier. flex is unsupported on some catalog models
+# (gpt-6.2-astra returns 400 Unsupported service_tier: flex); the default tier
+# is the one the binary already uses. Both features default to on in the Codex
+# binary. User config.toml is not a substitute: dispatch must pin the non-fast
+# settings on the command line.
 #
 # No side effects at source time.
 
@@ -44,17 +45,17 @@ codex_no_fast_flag_reason() {
   low="$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')"
   case "$low" in
     --fast|--codex-fast|--service-tier=fast|--service-tier=priority|--service-tier=ultrafast)
-      printf 'flag %s requests Codex Fast mode. Autopilot always dispatches Codex with service_tier=flex and fast_mode disabled' "$tok"
+      printf 'flag %s requests Codex Fast mode. Autopilot dispatches Codex without fast and on the default tier' "$tok"
       return 0
       ;;
     --service-tier)
       vlow="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
       case "$vlow" in
         fast|ultrafast|priority)
-          printf 'flag --service-tier %s requests Codex Fast mode (priority processing). Autopilot fixes Codex at service_tier=flex' "$val"
+          printf 'flag --service-tier %s requests Codex Fast mode (priority processing). Autopilot does not pass a service_tier (default tier)' "$val"
           ;;
         *)
-          printf 'Codex service_tier is fixed to flex; --service-tier is not accepted (got: %s)' "$val"
+          printf 'Codex does not take a service_tier override; --service-tier is not accepted (got: %s)' "$val"
           ;;
       esac
       return 0
@@ -63,10 +64,10 @@ codex_no_fast_flag_reason() {
       vlow="$(printf '%s' "${tok#*=}" | tr '[:upper:]' '[:lower:]')"
       case "$vlow" in
         fast|ultrafast|priority)
-          printf 'flag %s requests Codex Fast mode. Autopilot fixes Codex at service_tier=flex' "$tok"
+          printf 'flag %s requests Codex Fast mode. Autopilot does not pass a service_tier (default tier)' "$tok"
           ;;
         *)
-          printf 'Codex service_tier is fixed to flex; %s is not accepted' "$tok"
+          printf 'Codex does not take a service_tier override; %s is not accepted' "$tok"
           ;;
       esac
       return 0
@@ -79,7 +80,6 @@ codex_no_fast_flag_reason() {
 codex_no_fast_append() {
   local -n _codex_no_fast_arr="$1"
   _codex_no_fast_arr+=(
-    -c 'service_tier="flex"'
     --disable fast_mode
     --disable ultrafast_mode
   )

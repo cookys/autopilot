@@ -32,3 +32,10 @@ Fleet-Task: 01M90P27MG6F5FSGVVGADXYGSM
 ## 上線與驗收
 
 上線日：2026-12-06（計畫裁定後實作，併 develop 後隨班車）。驗收：live 反向探針三條——(a) 同 worktree 同 HEAD 再跑已綠指令被擋且 hook-log 有 `rule=a`；(b) 範圍已綠時全套被擋；(c) 同回合重送只警告、工具仍執行。探針 rc 與 log 行寫進該次 evidence。本檔只是計畫，不含實作。
+
+## Scope
+
+```yaml
+scope:
+  - {id: noop-rerun, repo: autopilot, paths: [hooks/no-op-rerun-guard.js, hooks/no-op-rerun-guard.test.js, hooks/hooks.json, hooks/gates.tsv, hooks/README.md, hooks/_shared/hook-log.js, scripts/lib/no-op-rerun.js, scripts/lib/no-op-rerun.test.js, scripts/lib/config-keys.json, scripts/CLAUDE.md]}
+```

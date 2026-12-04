@@ -31,7 +31,9 @@ if [ "$1" = "patrol" ]; then
 fi
 if [ "$1" = "tasks" ]; then
   if [ -n "\${TASKS_JSON:-}" ] && [ -f "\$TASKS_JSON" ]; then cat "\$TASKS_JSON"; exit "\${TASKS_RC:-0}"; fi
-  exit "\${TASKS_RC:-99}"
+  if [ -n "\${TASKS_RC:-}" ]; then exit "\$TASKS_RC"; fi
+  printf '%s\n' '{"tasks":[]}'
+  exit 0
 fi
 if [ "$1" = "console" ]; then
   if [ -n "\${CONSOLE_FAIL:-}" ]; then exit "$CONSOLE_FAIL"; fi
@@ -746,7 +748,8 @@ test('Stop blocks when this seat has startable work and no Fleet-Task launch thi
   assert.equal(body.decision, 'block');
   assert.match(body.reason, new RegExp(FILL_A));
   assert.match(body.reason, /先補這張/);
-  assert.match(body.reason, /waiting_on/);
+  assert.match(body.reason, /Fleet-Task/);
+  assert.doesNotMatch(body.reason, /waiting_on/);
   assert.match(body.reason, new RegExp(FILL_B));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
@@ -800,12 +803,12 @@ test('two Stop blocks then the third is allowed, including stop_hook_active', ()
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('waiting_on on every open row leaves startable at 0 and the Stop is allowed', () => {
+test('a task: waiting_on with no live foreign target stays startable and the Stop blocks', () => {
   const sb = sandbox();
   const floor = floorFile(sb, { seats: [{ seat: 'seat1', queued: 1, productive: 0 }] });
   const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '在等', state: 'queued', waiting_on: 'task:01M8OTHER0000000000000001' }]);
-  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
-  assert.equal(allowed.stdout, '');
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
   const explicit = run(sb, { hook_event_name: 'Stop', session_id: 'sess-zero' }, {
     FLOOR_JSON: floorFile(sb, { seats: [{ seat: 'seat1', startable: 0, queued: 1, productive: 0 }] }),
     TASKS_JSON: tasks,
@@ -900,10 +903,8 @@ function liveChild(sb, sid, agentId, extra) {
   }));
 }
 
-test('hub external/person/train until and result_reported are not startable', () => {
-  // Shape of 01M8TCFX1T, 01M8TSTG8C, 01M8TSTR05, 01M8TVAXR6, 01M8TWMTGB:
-  // floor still lists them, hub says waiting on external/person/train until a future instant,
-  // or the task is already result_reported.
+test('external/person/train until stays startable; result_reported and ball-other do not', () => {
+  // result_reported is handed in. A future external/person/train until is not a release.
   const sb = sandbox();
   const held = [
     ['01M8TCFX1T', 'waiting', 'external:hangar until 2099-01-01T00:00:00Z'],
@@ -943,13 +944,17 @@ test('hub external/person/train until and result_reported are not startable', ()
   assert.match(body.reason, new RegExp(expired));
   assert.match(body.reason, new RegExp(garbled));
   assert.match(body.reason, new RegExp(ballSelf));
-  for (const [id] of held) assert.doesNotMatch(body.reason, new RegExp(id));
+  assert.match(body.reason, /01M8TCFX1T/);
+  assert.match(body.reason, /01M8TSTG8C/);
+  assert.match(body.reason, /01M8TSTR05/);
+  assert.match(body.reason, /01M8TVAXR6/);
+  assert.doesNotMatch(body.reason, /01M8TWMTGB/);
   assert.doesNotMatch(body.reason, new RegExp(ballOther));
-  const onlyHeld = seatFloor(sb, {
-    startable: 5,
-    startable_tasks: held.map(([id]) => ({ task_id: id, title: id, budget_capped: false })),
+  const onlyReported = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: '01M8TWMTGB', title: '已交', budget_capped: false }],
   });
-  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-held-only' }, { FLOOR_JSON: onlyHeld, TASKS_JSON: tasks });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-held-only' }, { FLOOR_JSON: onlyReported, TASKS_JSON: tasks });
   assert.equal(allowed.stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
@@ -975,7 +980,7 @@ test('startable_tasks names the same ids on refill and blocks Stop', () => {
   assert.equal(body.decision, 'block');
   assert.match(body.reason, new RegExp(CAP_A));
   assert.match(body.reason, new RegExp(CAP_B));
-  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /^tasks --mine --json$/m);
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /^tasks --all --json$/m);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -1676,31 +1681,77 @@ test('two Stops with the same running count allow the third and write one patrol
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('a typed waiting_on on the hub is not startable; a row without one still blocks', () => {
+test('a running child whose description names Fleet-Task lets Stop through', () => {
   const sb = sandbox();
-  const waited = '01M8TYPEDWAIT0000000000001';
   const floor = seatFloor(sb, {
-    startable: 2,
-    startable_tasks: [
-      { task_id: waited, title: '在等', budget_capped: false },
-      { task_id: CAP_A, title: '可開', budget_capped: false },
-    ],
-  });
-  const tasks = tasksFile(sb, [
-    { task_id: waited, title: '在等', state: 'queued', waiting_on: 'task:01M8OTHER0000000000000001' },
-    { task_id: CAP_A, title: '可開', state: 'queued', waiting_on: null },
-  ]);
-  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-typed' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
-  const body = JSON.parse(blocked.stdout);
-  assert.equal(body.decision, 'block');
-  assert.match(body.reason, new RegExp(CAP_A));
-  assert.doesNotMatch(body.reason, new RegExp(waited));
-  const only = seatFloor(sb, {
     startable: 1,
-    startable_tasks: [{ task_id: waited, title: '在等', budget_capped: false, waiting_on: 'card:d-abcdef01' }],
+    startable_tasks: [{ task_id: CAP_A, title: '可開', budget_capped: false }],
   });
-  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-typed-only' }, { FLOOR_JSON: only, TASKS_JSON: tasks });
+  const sid = 'sess-brief';
+  liveChild(sb, sid, 'agent-brief', { description: `Fleet-Task: ${CAP_A}\n做這張` });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: sid }, { FLOOR_JSON: floor });
   assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('only a live other-seat task: wait releases; fleet-internal external, self, waiting, other types, missing and ended stay startable', () => {
+  const sb = sandbox();
+  const mine = '01M8MINEWAIT000000000000001';
+  const other = '01M8OTHERSEAT0000000000001';
+  const selfTarget = '01M8SELFTARGET000000000001';
+  const waitingTarget = '01M8WAITTARGET000000000001';
+  const endedTarget = '01M8ENDEDTARGET00000000001';
+  const missing = '01M8MISSINGTARGET0000000001';
+  const rows = [
+    { task_id: mine, title: '別席活單', state: 'queued', owner: ADDRESS, waiting_on: `task:${other}` },
+    { task_id: other, title: '對方在做', state: 'running', owner: 'ns/c/seat2', waiting_on: null },
+    { task_id: selfTarget, title: '自己的單', state: 'running', owner: ADDRESS, waiting_on: null },
+    { task_id: waitingTarget, title: '對方也在等', state: 'waiting', owner: 'ns/c/seat2', waiting_on: 'task:01M8SOMEOTHER00000000000001' },
+    { task_id: endedTarget, title: '已結束', state: 'done', owner: 'ns/c/seat2', waiting_on: null },
+  ];
+  let seq = 0;
+  const park = (id, waiting_on) => {
+    const floor = seatFloor(sb, {
+      startable: 1,
+      startable_tasks: [{ task_id: id, title: id, budget_capped: false }],
+    });
+    const tasks = tasksFile(sb, [
+      ...rows.filter((row) => row.task_id !== id),
+      { task_id: id, title: id, state: 'queued', owner: ADDRESS, waiting_on },
+    ]);
+    seq += 1;
+    return run(sb, { hook_event_name: 'Stop', session_id: `sess-park-${seq}` }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  };
+  const released = park(mine, `task:${other}@merged`);
+  assert.equal(released.stdout, '', 'task:<id>@merged on a live other seat');
+  const plain = park(mine, `task:${other}`);
+  assert.equal(plain.stdout, '');
+  for (const [id, waiting_on] of [
+    [mine, `external:ns/c/seat2 task:${other}`],
+    [mine, `external:card:d-abcdef01`],
+    [mine, `task:${selfTarget}`],
+    [mine, `task:${waitingTarget}`],
+    [mine, `task:${endedTarget}`],
+    [mine, `task:${missing}`],
+    [mine, 'person:pm--claude'],
+    [mine, 'card:d-abcdef01'],
+    [mine, 'resource:gpu-slot'],
+  ]) {
+    const blocked = park(id, waiting_on);
+    const body = JSON.parse(blocked.stdout);
+    assert.equal(body.decision, 'block', waiting_on);
+    assert.match(body.reason, new RegExp(id));
+    assert.doesNotMatch(body.reason, /waiting_on/);
+  }
+  const unread = run(sb, { hook_event_name: 'Stop', session_id: 'sess-hub-down' }, {
+    FLOOR_JSON: seatFloor(sb, {
+      startable: 1,
+      startable_tasks: [{ task_id: mine, title: '在等', budget_capped: false }],
+    }),
+    TASKS_RC: '2',
+  });
+  assert.equal(unread.stdout, '');
+  assert.match(unread.stderr, /stop-fill 放行（hub）/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

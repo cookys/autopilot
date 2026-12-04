@@ -28,14 +28,16 @@
 // Floor JSON is `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?, ...}]}`
 // (older `{couriers:[{seats}]}` still accepted). `startable` stays an integer. The one list is
 // the own seat's `startable_tasks` (`{task_id, title, budget_capped}`, oldest first). Rows with
-// `budget_capped: true` are not named. That list is then checked against `fleet tasks --mine`:
-// a row is not startable when hub `ball` is set and is not `self` (ball-in-court; the typed-wait
-// rule below is skipped for that row), or, while `ball` is absent, when state is `result_reported`
-// or `waiting_on` is `external:`/`person:`/`train:` and its `until` has not passed. A failed
-// tasks read leaves the floor list unchanged. Stop allows, with one advisory line, when the seat is
-// `stale: true`, when `capped === 'budget'`, when every startable_tasks row is budget_capped, or
-// when this seat's courier is cookys-ctl and every remaining row is build/test.
-// Without a `startable_tasks` array, legacyStartable keeps the old integer / tasks --mine filter
+// `budget_capped: true` are not named. That list is then checked against one `fleet tasks --all`
+// batch (owner and state of this seat's rows and of any task: target). A row is not startable
+// when hub `ball` is set and is not `self`, when state is `result_reported` (already handed in),
+// or when `waiting_on` is `task:<id>` or `task:<id>@merged` and that id is a live task owned by
+// another seat whose state is not `waiting`. Any other waiting_on (own task, a waiting target,
+// external:/person:/card:/resource:, a missing or ended target) stays startable. A failed tasks
+// read fail-opens this Stop with one advisory line. Stop also allows, with one advisory line,
+// when the seat is `stale: true`, when `capped === 'budget'`, when every startable_tasks row is
+// budget_capped, or when this seat's courier is cookys-ctl and every remaining row is build/test.
+// Without a `startable_tasks` array, legacyStartable keeps the integer / tasks --all filter
 // and writes one advisory line. A fleet error, an 8s timeout, or a parse failure allows the Stop
 // and writes one advisory line.
 // AUTOPILOT_SUBAGENT_REFILL=off|0|false disables the hook.
@@ -631,39 +633,19 @@ function taskState(row) {
   return String((row && (row.state || row.status)) || '').toLowerCase();
 }
 
-function waitingSet(row) {
-  const w = row && row.waiting_on;
-  return !(w == null || (typeof w === 'string' && w.trim() === ''));
-}
-
-function isStartableTask(row) {
+function isStartableTask(row, map, me) {
   const st = taskState(row);
-  return (st === 'running' || st === 'queued') && !waitingSet(row);
+  if (st !== 'running' && st !== 'queued') return false;
+  if (hubHolds(row)) return false;
+  if (foreignLiveWait(rowWaitingOn(row), map, me)) return false;
+  return true;
 }
 
-const HELD_WAIT = /^(external|person|train):/;
-
-function untilMs(row) {
-  const w = row && typeof row.waiting_on === 'string' ? row.waiting_on : '';
-  const m = /\buntil\s+(\S+)/i.exec(w);
-  if (!m) return null;
-  const t = Date.parse(m[1].replace(/[,.;)]+$/, ''));
-  return Number.isFinite(t) ? t : Number.NaN;
-}
-
-// Floor startable_tasks still names rows the hub is holding. ball, when present, is the
-// whole judgment (ball !== 'self'). Otherwise result_reported, or external/person/train
-// whose until has not passed, is not startable. A missing until does not match.
-function hubHolds(row, now) {
+// ball, when present, is the whole judgment (ball !== 'self'). result_reported is already handed in.
+function hubHolds(row) {
   if (!row || typeof row !== 'object') return false;
   if (typeof row.ball === 'string' && row.ball.trim() !== '') return row.ball.trim() !== 'self';
-  if (taskState(row) === 'result_reported') return true;
-  const w = typeof row.waiting_on === 'string' ? row.waiting_on.trim() : '';
-  if (!HELD_WAIT.test(w)) return false;
-  const until = untilMs(row);
-  if (until == null) return false;
-  if (Number.isNaN(until)) return false;
-  return until > now;
+  return taskState(row) === 'result_reported';
 }
 
 function hubById(rows) {
@@ -675,42 +657,67 @@ function hubById(rows) {
   return map;
 }
 
-// task:/card:/msg:/resource: is a typed wait. It is not startable, on the floor row or the hub row.
-function rowTypedWait(row) {
-  const w = row && row.waiting_on;
-  if (w == null || (typeof w === 'string' && w.trim() === '')) return false;
-  if (typeof w !== 'string') return true;
-  return /^(task|card|msg|resource):/i.test(w.trim());
+const TASK_WAIT = /^task:([A-Za-z0-9]{20,32})(?:@merged)?$/i;
+const ENDED_TASK = new Set(['done', 'accepted', 'cancelled', 'canceled', 'rejected', 'failed', 'declined', 'closed', 'result_reported', 'dropped']);
+
+function sameSeat(owner, me) {
+  if (typeof owner !== 'string' || typeof me !== 'string' || !owner || !me) return false;
+  if (owner === me) return true;
+  const om = owner.slice(owner.lastIndexOf('/') + 1);
+  const mm = me.slice(me.lastIndexOf('/') + 1);
+  return om === mm && (owner.indexOf('/') < 0 || me.indexOf('/') < 0);
 }
 
-function dropHubHeld(listed, hubRows, now) {
+// The only waiting_on that drops a startable row: task:<id> or task:<id>@merged, and that
+// id is in the same hub batch, owned by another seat, and not waiting or ended.
+function foreignLiveWait(waitingOn, map, me) {
+  if (typeof waitingOn !== 'string' || !map) return false;
+  const m = TASK_WAIT.exec(waitingOn.trim());
+  if (!m) return false;
+  const target = map.get(m[1]);
+  if (!target) return false;
+  const st = taskState(target);
+  if (!st || st === 'waiting' || ENDED_TASK.has(st)) return false;
+  const owner = typeof target.owner === 'string' ? target.owner : '';
+  if (!owner || sameSeat(owner, me)) return false;
+  return true;
+}
+
+function rowWaitingOn(row) {
+  return row && typeof row.waiting_on === 'string' ? row.waiting_on : '';
+}
+
+function dropHubHeld(listed, hubRows, me) {
   const map = Array.isArray(hubRows) ? hubById(hubRows) : null;
   return listed.filter((row) => {
     const hub = map ? map.get(row.task_id) : null;
-    if (rowTypedWait(row) || rowTypedWait(hub)) return false;
-    return !hubHolds(hub, now);
+    if (hubHolds(hub)) return false;
+    if (foreignLiveWait(rowWaitingOn(hub) || rowWaitingOn(row), map, me)) return false;
+    return true;
   });
 }
 
+const HUB_TASKS_ARGV = ['tasks', '--all', '--json'];
+
 function readHubRows(timeoutMs) {
   if (!(timeoutMs > 0)) return null;
-  const parsed = parseFleet(runFleet(fleetBin(), ['tasks', '--mine', '--json'], timeoutMs, 1024 * 1024));
+  const parsed = parseFleet(runFleet(fleetBin(), HUB_TASKS_ARGV, timeoutMs, 1024 * 1024));
   if (!parsed.ok) return null;
   const rows = taskList(parsed.doc);
   return Array.isArray(rows) ? rows : null;
 }
 
 // One legacy fallback for a floor seat that has no startable_tasks array.
-// Prompt (taskRows omitted): startable integer, else queued, else 0. Does not subtract waiting_on.
-// Stop (taskRows from `fleet tasks --mine --json`): startable integer wins; otherwise queued minus
-// running/queued rows whose waiting_on is set; listed rows are that same waiting filter.
-function legacyStartable(seat, taskRows) {
+// Prompt (taskRows omitted): startable integer, else queued, else 0.
+// Stop (taskRows from one `fleet tasks --all` batch): startable integer wins; otherwise queued
+// minus running/queued rows released by hubHolds or a foreign live task: wait.
+function legacyStartable(seat, taskRows, me) {
   if (!seat) return { count: 0, rows: [] };
   if (!Array.isArray(taskRows)) {
     const n = typeof seat.startable === 'number' ? seat.startable : (typeof seat.queued === 'number' ? seat.queued : 0);
     return { count: n, rows: [] };
   }
-  return { count: startableCount(seat, taskRows), rows: taskRows.filter(isStartableTask) };
+  return { count: startableCount(seat, taskRows, me), rows: taskRows.filter((row) => isStartableTask(row, hubById(taskRows), me)) };
 }
 
 function noteLegacyFallback() {
@@ -719,18 +726,20 @@ function noteLegacyFallback() {
 
 const FLOOR_ARGV = ['patrol', 'floor', '--all', '--json'];
 
-// startable on the seat wins. Otherwise queued minus running/queued rows that carry waiting_on.
-function startableCount(seat, rows) {
+// startable on the seat wins. Otherwise queued minus running/queued rows that a foreign live
+// task: wait or hubHolds actually releases.
+function startableCount(seat, rows, me) {
   if (!seat) return 0;
   if (typeof seat.startable === 'number') return seat.startable;
+  const map = Array.isArray(rows) ? hubById(rows) : null;
   if (typeof seat.queued === 'number' && Array.isArray(rows)) {
-    const waiting = rows.filter((row) => {
+    const released = rows.filter((row) => {
       const st = taskState(row);
-      return (st === 'running' || st === 'queued') && waitingSet(row);
+      return (st === 'running' || st === 'queued') && !isStartableTask(row, map, me);
     }).length;
-    return seat.queued - waiting;
+    return seat.queued - released;
   }
-  if (Array.isArray(rows)) return rows.filter(isStartableTask).length;
+  if (Array.isArray(rows)) return rows.filter((row) => isStartableTask(row, map, me)).length;
   return null;
 }
 
@@ -972,7 +981,9 @@ function onStopFill(payload) {
     const listed = seat.startable_tasks.filter((row) => row && typeof row.task_id === 'string' && row.task_id);
     const uncapped = listed.filter((row) => row.budget_capped !== true);
     if (listed.length > 0 && uncapped.length === 0) { advisory('budget'); return; }
-    let kept = dropHubHeld(uncapped, readHubRows(left()), Date.now());
+    const hubRows = readHubRows(left());
+    if (hubRows == null) { advisory('hub'); return; }
+    let kept = dropHubHeld(uncapped, hubRows, address);
     if (onCtlHost(address)) {
       const work = kept.filter((row) => !isBuildTestRow(row));
       if (kept.length > 0 && work.length === 0) { advisory('ctl-build'); return; }
@@ -987,13 +998,13 @@ function onStopFill(payload) {
     noteLegacyFallback();
     const tasksWait = left();
     const tasks = typeof tasksWait === 'number'
-      ? runFleet(fleetBin(), ['tasks', '--mine', '--json'], tasksWait, 1024 * 1024)
+      ? runFleet(fleetBin(), HUB_TASKS_ARGV, tasksWait, 1024 * 1024)
       : tasksWait;
     const tasksDoc = parseFleet(tasks);
     if (!tasksDoc.ok) { advisory(tasksDoc.why); return; }
     const rows = taskList(tasksDoc.doc);
     if (!rows) { advisory('parse'); return; }
-    const legacy = legacyStartable(seat, rows);
+    const legacy = legacyStartable(seat, rows, address);
     if (legacy.count == null) { advisory('parse'); return; }
     let kept = legacy.rows;
     if (onCtlHost(address)) {
@@ -1032,7 +1043,7 @@ function onStopFill(payload) {
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
     `本席可開工 ${n} 張、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
-    '請擇一：(a) 每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task；或 (b) 在單上寫上帶型別的 waiting_on（寫了之後這張單就不再算可開工）。',
+    '請每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task，或交件。',
     listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
   writeStopFill(sessionId, {
@@ -1081,7 +1092,6 @@ function nameableStartable(seat, sessionId) {
   for (const row of seat.startable_tasks) {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) continue;
     if (row.budget_capped === true) continue;
-    if (rowTypedWait(row)) continue;
     out.push({
       task_id: row.task_id,
       title: String(row.title || '').slice(0, 80),
@@ -1123,7 +1133,7 @@ function onUserPrompt(payload) {
     writePromptNudge(`本席有 ${n} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`);
     return;
   }
-  let named = dropHubHeld(nameableStartable(seat, payload.session_id), readHubRows(1500), Date.now());
+  let named = dropHubHeld(nameableStartable(seat, payload.session_id), readHubRows(1500), address);
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   const gap = named.length - running;
   if (!(gap > 0)) return;

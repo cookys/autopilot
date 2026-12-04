@@ -11,7 +11,7 @@
 // AUTOPILOT_LOCAL_LLM_BASES (comma-separated) or AUTOPILOT_ENDPOINT_GLM_LOCAL_URL
 // and AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL (:8001 / :8002 style). No base means down.
 // External availability is one fresh row in the HARNESS section of `fleet seats --quota`
-// (5H percent under 100, or 5H "-" with 7D under 100; STALE is down).
+// (every reported limit under 100; 5H "-" falls back to 7D; STALE is down).
 // neon -> harness agy (not agyclaude); astra -> codex; sonnet -> claude or agyclaude.
 //
 // pick() returns {engine, line, error}. `line` is `Route-Fallback: <reason>` only when
@@ -19,11 +19,9 @@
 // so the caller can fail open. Tests pass `probe`. AUTOPILOT_ROUTE_PROBE_STUB is a JSON
 // object of engine -> boolean, or the string "error".
 
-const http = require('http');
-const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const CHAINS = Object.freeze({
   implementation: Object.freeze(['glm', 'sonnet', 'astra']),
@@ -80,28 +78,27 @@ function modelsUrl(base) {
   return clean.endsWith('/v1') ? `${clean}/models` : `${clean}/v1/models`;
 }
 
+// The GET runs in a child so its response callback is not stuck behind Atomics.wait
+// on this event loop. timeoutMs is a caller-owned number, never taken from the URL.
 function httpOk(base, timeoutMs) {
   let url;
   try { url = new URL(modelsUrl(base)); } catch { return false; }
-  const lib = url.protocol === 'https:' ? https : http;
-  const sab = new SharedArrayBuffer(4);
-  const flag = new Int32Array(sab);
-  const req = lib.request(url, { method: 'GET', headers: { accept: 'application/json' } }, (res) => {
-    res.resume();
-    Atomics.store(flag, 0, res.statusCode === 200 ? 1 : 2);
-    Atomics.notify(flag, 0);
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 2000;
+  const script = [
+    "const http=require('http');const https=require('https');",
+    "const url=new URL(process.argv[1]);",
+    "const lib=url.protocol==='https:'?https:http;",
+    "const req=lib.request(url,{method:'GET',headers:{accept:'application/json'}},(res)=>{",
+    "res.resume();process.exit(res.statusCode===200?0:1);});",
+    "req.on('error',()=>process.exit(1));",
+    `req.setTimeout(${budget},()=>{req.destroy();process.exit(1);});`,
+    "req.end();",
+  ].join('');
+  const result = spawnSync(process.execPath, ['-e', script, url.href], {
+    timeout: budget + 500,
+    encoding: 'utf8',
   });
-  const finish = () => {
-    if (Atomics.load(flag, 0) === 0) {
-      Atomics.store(flag, 0, 2);
-      Atomics.notify(flag, 0);
-    }
-  };
-  req.on('error', finish);
-  req.setTimeout(timeoutMs, () => { req.destroy(); finish(); });
-  req.end();
-  Atomics.wait(flag, 0, 0, timeoutMs + 50);
-  return Atomics.load(flag, 0) === 1;
+  return result.status === 0;
 }
 
 function probeLocal(env, timeoutMs) {
@@ -152,9 +149,11 @@ function harnessAvailable(rows, family) {
   return rows.some((row) => {
     if (!rowMatches(row, family) || row.stale) return false;
     const five = percent(row.five);
-    if (five !== null) return five < 100;
     const seven = percent(row.seven);
-    return row.five === '-' && seven !== null && seven < 100;
+    if (five === null) return row.five === '-' && seven !== null && seven < 100;
+    if (five >= 100) return false;
+    if (seven !== null && seven >= 100) return false;
+    return true;
   });
 }
 
@@ -284,8 +283,8 @@ function briefFacts(prompt) {
   let typeId = '';
   if (typeLine) {
     const raw = typeLine[1].trim();
-    const known = loadCpTypes().some((row) => row.id === raw);
-    if (known) typeId = raw;
+    const known = loadCpTypes().find((row) => row.id === raw || row.type === raw);
+    if (known) typeId = known.id;
     else {
       for (const [re, id] of HINTS) {
         if (re.test(raw)) { typeId = id; break; }
@@ -317,7 +316,7 @@ function escalationDecision(prompt, model) {
   if (engines.length === 0) return { needed: false, typeId: facts.typeId };
   const ceiling = Math.min(...engines.map((name) => ENGINE_RANK[name]));
   const got = rankOfModel(model);
-  const hasLine = /^Escalation:\s*\S/m.test(String(prompt || ''));
+  const hasLine = /^Escalation:[ \t]*\S/m.test(String(prompt || ''));
   return {
     needed: got !== null && got > ceiling && !hasLine,
     typeId: facts.typeId,

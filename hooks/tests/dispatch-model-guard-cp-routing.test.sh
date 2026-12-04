@@ -26,6 +26,25 @@ run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "allow-exit"
 assert_not_contains "$__RUN_STDOUT" "permissionDecision" "allow-not-denied"
 
+# Negative control: Escalation with no signal on that line, then ordinary text.
+EMPTY_ESC="$BASE
+Escalation:
+Do the review."
+PAYLOAD=$(node -e 'const prompt=process.argv[1]; process.stdout.write(JSON.stringify({tool_name:"Agent",hook_event_name:"PreToolUse",cwd:process.argv[2],tool_input:{model:"astra",subagent_type:"reviewer",prompt}}))' "$EMPTY_ESC" "$TEST_TMP")
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "empty-escalation-exit"
+assert_contains "$__RUN_STDOUT" "permissionDecision" "empty-escalation-denied"
+
+# Negative control: published label "operations" is ops; astra is above sonnet.
+OPS='Engine: astra
+Role: worker
+Type: operations
+Do the patrol.'
+PAYLOAD=$(node -e 'const prompt=process.argv[1]; process.stdout.write(JSON.stringify({tool_name:"Agent",hook_event_name:"PreToolUse",cwd:process.argv[2],tool_input:{model:"astra",subagent_type:"general-purpose",prompt}}))' "$OPS" "$TEST_TMP")
+run_hook dispatch-model-guard.js "$PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "ops-exit"
+assert_contains "$__RUN_STDOUT" "permissionDecision" "ops-above-default-denied"
+
 # Cheaper than the review default (sonnet) passes with no Escalation line.
 CHEAP='Engine: haiku
 Role: reviewer

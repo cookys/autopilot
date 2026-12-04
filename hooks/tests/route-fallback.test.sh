@@ -5,7 +5,10 @@ export REPO_ROOT
 
 node <<'JS'
 const assert = require('assert');
-const { pick, CHAINS, parseHarnessQuota, harnessAvailable } = require(process.env.REPO_ROOT + '/scripts/lib/route-fallback.js');
+const { spawn } = require('child_process');
+const {
+  pick, CHAINS, parseHarnessQuota, harnessAvailable, probeLocal, escalationDecision, briefFacts,
+} = require(process.env.REPO_ROOT + '/scripts/lib/route-fallback.js');
 
 const down = { glm: false, local: false, sonnet: true, astra: true, neon: true };
 const up = { glm: true, local: true, sonnet: true, astra: true, neon: true };
@@ -34,7 +37,61 @@ const rows = parseHarnessQuota(text);
 assert.strictEqual(harnessAvailable(rows, 'agy'), true);
 assert.strictEqual(harnessAvailable(rows, 'codex'), false);
 assert.strictEqual(harnessAvailable(rows, 'claude'), true);
-console.log('route-fallback unit ok');
+
+const weekFull = parseHarnessQuota([
+  'HARNESS  ALIAS  POOL  COURIER  5H  7D RESET  AGE/STATUS',
+  'agy agy-example gemini example-host/seat 10% 100% 1h 10s',
+  '',
+].join('\n'));
+assert.strictEqual(harnessAvailable(weekFull, 'agy'), false, 'negative: 7D exhausted is unavailable even when 5H has room');
+
+const dashFive = parseHarnessQuota([
+  'HARNESS  ALIAS  POOL  COURIER  5H  7D RESET  AGE/STATUS',
+  'codex codex-example - example-host/seat - 40% 6d 10s',
+  '',
+].join('\n'));
+assert.strictEqual(harnessAvailable(dashFive, 'codex'), true, '5H missing still falls back to 7D');
+
+const blankEscalation = 'Type: review\nEscalation:\nDo the review.';
+assert.strictEqual(escalationDecision(blankEscalation, 'astra').needed, true, 'negative: empty Escalation line is not a signal');
+const sameLine = 'Type: review\nEscalation: permissions gate\nDo the review.';
+assert.strictEqual(escalationDecision(sameLine, 'astra').needed, false);
+
+assert.strictEqual(briefFacts('Type: operations\nDo the patrol.').typeId, 'ops');
+assert.strictEqual(escalationDecision('Type: operations\nDo the patrol.', 'astra').needed, true, 'negative: operations above sonnet needs Escalation');
+
+const serverSrc = [
+  "const http=require('http');",
+  "const s=http.createServer((req,res)=>{res.writeHead(req.url==='/v1/models'?200:404);res.end('{}');});",
+  "s.listen(0,'127.0.0.1',()=>process.stdout.write(String(s.address().port)+'\\n'));",
+].join('');
+(async () => {
+  const child = spawn(process.execPath, ['-e', serverSrc], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const port = await new Promise((resolve, reject) => {
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk;
+      const line = buf.split('\n')[0];
+      if (/^\d+$/.test(line)) resolve(Number(line));
+    });
+    child.on('exit', () => reject(new Error('local models server exited before listening')));
+  });
+  try {
+    const live = probeLocal({ AUTOPILOT_LOCAL_LLM_BASES: `http://127.0.0.1:${port}` }, 2000);
+    assert.strictEqual(live, true, 'unstubbed probe sees a local /v1/models');
+    const closed = probeLocal({ AUTOPILOT_LOCAL_LLM_BASES: 'http://127.0.0.1:9' }, 2000);
+    assert.strictEqual(closed, false, 'negative: closed port is unavailable');
+  } finally {
+    child.kill();
+  }
+  console.log('route-fallback unit ok');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
 JS
+node_rc=$?
+
+assert_eq "$node_rc" 0 "route-fallback-node"
 
 finalize_test

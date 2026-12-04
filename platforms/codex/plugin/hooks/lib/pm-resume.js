@@ -27,13 +27,25 @@ function seatFromAddress(addr) {
   return { member, role };
 }
 
-function resolveSeat(payload, env) {
+// One seat source for the resume block and the compaction Model Handoff Note.
+// ok: { ok: true, seat }. Otherwise { ok: false, reason } — never a second resolver.
+function resolveSeatResult(payload, env) {
   const fromEnv = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '').trim();
-  if (fromEnv) return seatFromAddress(fromEnv);
-  const sid = String(payload.session_id || env.CLAUDE_CODE_SESSION_ID || '').trim();
-  if (!sid) return null;
+  if (fromEnv) {
+    const seat = seatFromAddress(fromEnv);
+    return seat ? { ok: true, seat } : { ok: false, reason: 'fleet address has no seat member' };
+  }
+  const sid = String((payload && payload.session_id) || env.CLAUDE_CODE_SESSION_ID || '').trim();
+  if (!sid) return { ok: false, reason: 'no FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS and no session id' };
   const r = whoamiSession(sid, { timeoutMs: 3000, env });
-  return r.ok ? seatFromAddress(r.address) : null;
+  if (!r.ok) return { ok: false, reason: `fleet whoami --session failed (${r.reason}${r.status != null ? ` exit ${r.status}` : ''})` };
+  const seat = seatFromAddress(r.address);
+  return seat ? { ok: true, seat } : { ok: false, reason: 'fleet whoami --session returned no seat member' };
+}
+
+function resolveSeat(payload, env) {
+  const r = resolveSeatResult(payload, env);
+  return r.ok ? r.seat : null;
 }
 
 function markerFile(sessionId, env) {
@@ -217,4 +229,4 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   return storeMode ? resumeBlock + storeHandoff(seat, source, out, { env, run }) : resumeBlock;
 }
 
-module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, readMarker, writeMarker, digestResume, capResumeSections, SOURCES, ID_RE };
+module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, resolveSeatResult, readMarker, writeMarker, digestResume, capResumeSections, SOURCES, ID_RE };

@@ -7146,6 +7146,19 @@
       "summary": "Environment override of subagent_budget.concurrent_advise_max. 0 disables the advisory."
     },
     {
+      "name": "AUTOPILOT_SUBAGENT_BUDGET_FLOOR_JSON",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/subagent-budget.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path to a fixture JSON shaped like `fleet patrol floor --all --json`; the hook reads each seat's startable count from it instead of calling fleet. Test seam for the concurrency advisory; unset reads the live floor."
+    },
+    {
       "name": "AUTOPILOT_SUBAGENT_BUDGET_NOW_MS",
       "kind": "env",
       "audience": "internal",

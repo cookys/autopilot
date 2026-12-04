@@ -475,6 +475,13 @@ assert_not_contains "$__RUN_STDOUT" '上限' "advisory: the line does not say �
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "advisory: 3 running does not deny"
 assert_eq 0 "$__RUN_EXIT" "advisory: 3 running exits 0"
 
+# A named owner whose seat is absent from the floor must not borrow another seat's count (review r3 floor-seat-mismatch).
+mk advmis '[]'
+write_agents advmis "$(running_body 3)"
+write_floor 2
+FLEET_ADDRESS=ns/cour/mine fire advmis 'Task: x\ngo'
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: owner absent from floor fails open, no borrowed count"
+
 mk adv2 '[]'
 write_agents adv2 "$(running_body 2)"
 write_floor 2

@@ -231,7 +231,7 @@ function floorStartableCount() {
       if (shorts.length === 1) seat = shorts[0];
     }
   }
-  if (!seat && seats.length === 1) seat = seats[0];
+  if (!seat && !address && seats.length === 1) seat = seats[0];
   if (!seat || typeof seat.startable !== 'number' || !Number.isFinite(seat.startable)) return null;
   return seat.startable;
 }

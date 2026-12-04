@@ -1285,6 +1285,160 @@ test('Stop delivery of a fresh pending.json obeys the stop-fill knob and the two
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+test('fresh pending.json is not a Stop block when the floor query fails or returns illegal JSON', () => {
+  const sb = sandbox();
+  function plant(sid) {
+    const dir = path.join(sb.live, 'subagent-refill', sid);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, 'pending.json'), JSON.stringify({
+      task_id: TASK, title: '待送', deficit: 1, at_ms: Date.now(),
+    }));
+  }
+  plant('sess-floor-rc');
+  const rc = run(sb, { hook_event_name: 'Stop', session_id: 'sess-floor-rc' }, { FLOOR_RC: '2' });
+  assert.equal(rc.stdout, '');
+  assert.match(rc.stderr, /stop-fill 放行/);
+  assert.doesNotMatch(rc.stdout, new RegExp(TASK));
+
+  plant('sess-floor-bad');
+  const badFloor = path.join(sb.root, 'floor-bad.txt');
+  fs.writeFileSync(badFloor, 'not-json');
+  const parsed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-floor-bad' }, { FLOOR_JSON: badFloor });
+  assert.equal(parsed.stdout, '');
+  assert.match(parsed.stderr, /stop-fill 放行/);
+  assert.doesNotMatch(parsed.stdout, new RegExp(TASK));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('fill delivery names only uncapped startable tasks', () => {
+  const sb = sandbox();
+  const sid = 'sess-fill-mix';
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'pending.json'), JSON.stringify({
+    task_id: CAP_A,
+    title: '頂額',
+    kind: 'fill',
+    fill_ids: [CAP_A, CAP_B],
+    fill_titles: ['頂額', '可開'],
+    deficit: 2,
+    at_ms: Date.now(),
+  }));
+  const floor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: CAP_A, title: '頂額', budget_capped: true },
+      { task_id: CAP_B, title: '可開', budget_capped: false },
+    ],
+  });
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: sid }, { FLOOR_JSON: floor });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(CAP_B));
+  assert.doesNotMatch(body.reason, new RegExp(CAP_A));
+
+  const allSid = 'sess-fill-allcap';
+  const allDir = path.join(sb.live, 'subagent-refill', allSid);
+  fs.mkdirSync(allDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(allDir, 'pending.json'), JSON.stringify({
+    task_id: CAP_A,
+    title: '頂額',
+    kind: 'fill',
+    fill_ids: [CAP_A, CAP_B],
+    fill_titles: ['頂額甲', '頂額乙'],
+    deficit: 2,
+    at_ms: Date.now(),
+  }));
+  const allFloor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: CAP_A, title: '頂額甲', budget_capped: true },
+      { task_id: CAP_B, title: '頂額乙', budget_capped: true },
+    ],
+  });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: allSid }, { FLOOR_JSON: allFloor });
+  assert.equal(allowed.stdout, '');
+  assert.match(allowed.stderr, /stop-fill 放行（budget）/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a Bash dispatcher PostToolUse with is_error is not a launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-bash-err', tool_name: 'Bash', is_error: true,
+    tool_input: { command: 'bash scripts/dispatch-hetero.sh --role implementer' },
+  }, env);
+  const top = run(sb, { hook_event_name: 'Stop', session_id: 'sess-bash-err' }, env);
+  assert.equal(JSON.parse(top.stdout).decision, 'block');
+
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-bash-res', tool_name: 'Bash',
+    tool_input: { command: 'bash scripts/dispatch-author.sh --role implementer' },
+    tool_response: { is_error: true },
+  }, env);
+  const nested = run(sb, { hook_event_name: 'Stop', session_id: 'sess-bash-res' }, env);
+  assert.equal(JSON.parse(nested.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('marker fallback task counts as launched so Stop does not block on another startable task', () => {
+  const sb = sandbox();
+  const sid = 'sess-mark-launch';
+  const taskB = '01M8MARKERB00000000000000B';
+  const modes = path.join(sb.root, 'modes');
+  fs.mkdirSync(modes, { mode: 0o700 });
+  fs.writeFileSync(path.join(modes, `${sid}.json`), JSON.stringify({
+    level: null,
+    expires_at: new Date(Date.now() + 3600e3).toISOString(),
+    fleet_task_id: BRIEF_TASK,
+  }));
+  preTool(sb, sid, 'plain brief\n');
+  const start = run(sb, {
+    hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-mark-launch',
+  }, { AUTOPILOT_SESSION_MODE_DIR: modes });
+  assert.equal(start.stdout, '');
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`--child child-mark-launch --task ${BRIEF_TASK}`));
+  const floor = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: taskB, title: '另一張可開', budget_capped: false }],
+  });
+  const stop = run(sb, { hook_event_name: 'Stop', session_id: sid }, { FLOOR_JSON: floor });
+  assert.equal(stop.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a control keyword in argument position does not hide a dispatcher', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-echo-for', tool_name: 'Bash',
+    tool_input: { command: 'echo for; ./scripts/dispatch-author.sh --role implementer' },
+  }, env);
+  const echoed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-echo-for' }, env);
+  assert.equal(echoed.stdout, '');
+
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-arg-do', tool_name: 'Bash',
+    tool_input: { command: 'scripts/dispatch-author.sh do' },
+  }, env);
+  const argDo = run(sb, { hook_event_name: 'Stop', session_id: 'sess-arg-do' }, env);
+  assert.equal(argDo.stdout, '');
+
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-real-for', tool_name: 'Bash',
+    tool_input: { command: 'for s in a; do scripts/dispatch-author.sh "$s"; done' },
+  }, env);
+  const realFor = run(sb, { hook_event_name: 'Stop', session_id: 'sess-real-for' }, env);
+  assert.equal(JSON.parse(realFor.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('UserPromptSubmit still counts an unended child whose last tool call is older than 30 minutes', () => {
   const sb = sandbox();
   const sid = 'sess-oldchild';

@@ -10,7 +10,7 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 SBX="$TEST_TMP/snap-contract-repo"
 mkdir -p "$SBX/.claude" "$SBX/src"
 git -C "$SBX" init -q -b develop
-git -C "$SBX" config user.email <email>
+git -C "$SBX" config user.email placeholder-id
 git -C "$SBX" config user.name "Snap Contract"
 write_mission_governance "$SBX/.claude/owner-kernel-governance.json" shadow
 printf 'module.exports = 1;\n' >"$SBX/src/fixture.js"

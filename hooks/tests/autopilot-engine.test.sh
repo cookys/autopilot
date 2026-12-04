@@ -1722,7 +1722,7 @@ const prompt = path.join(repoBase, 'prompt.txt');
 fs.mkdirSync(repo, { recursive: true });
 fs.writeFileSync(prompt, 'implementer prompt for split-brain');
 execFileSync('git', ['init'], { cwd: repo });
-execFileSync('git', ['config', 'user.email', '<email>'], { cwd: repo });
+execFileSync('git', ['config', 'user.email', 'placeholder-id'], { cwd: repo });
 execFileSync('git', ['config', 'user.name', 'Autopilot Test'], { cwd: repo });
 fs.writeFileSync(path.join(repo, 'file.txt'), 'base\n', 'utf8');
 execFileSync('git', ['add', 'file.txt'], { cwd: repo });
@@ -2786,7 +2786,7 @@ const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
 fs.writeFileSync(prompt, 'prompt');
 fs.mkdirSync(repo, { recursive: true });
 execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
-execFileSync('git', ['config', 'user.email', '<email>'], { cwd: repo });
+execFileSync('git', ['config', 'user.email', 'placeholder-id'], { cwd: repo });
 execFileSync('git', ['config', 'user.name', 'Autopilot Test'], { cwd: repo });
 fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
 execFileSync('git', ['add', 'README.md'], { cwd: repo });
@@ -3407,7 +3407,7 @@ fs.mkdirSync(tmp, { recursive: true });
 const repo = path.join(tmp, 'repo');
 fs.mkdirSync(repo, { recursive: true });
 run(realGit, ['init', '-q'], { cwd: repo });
-run(realGit, ['config', 'user.email', '<email>'], { cwd: repo });
+run(realGit, ['config', 'user.email', 'placeholder-id'], { cwd: repo });
 run(realGit, ['config', 'user.name', 'Engine Test'], { cwd: repo });
 fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
 fs.writeFileSync(path.join(repo, 'sentinel.txt'), 'main checkout sentinel\n', 'utf8');
@@ -5499,7 +5499,7 @@ CLEANUP_REPO="$TEST_TMP/cleanup-repo"
 CLEANUP_WORKTREE="$TEST_TMP/cleanup-worktree"
 git init -q "$CLEANUP_REPO"
 git -C "$CLEANUP_REPO" config user.name fixture
-git -C "$CLEANUP_REPO" config user.email <email>
+git -C "$CLEANUP_REPO" config user.email placeholder-id
 printf 'base\n' >"$CLEANUP_REPO/base.txt"
 git -C "$CLEANUP_REPO" add base.txt
 git -C "$CLEANUP_REPO" commit -qm "cleanup base"
@@ -5693,7 +5693,7 @@ assert_contains "$OUT" "pocket_math=true" "panel consumer adds sealed reserve to
 PANEL_REPO="$TEST_TMP/panel-2a-repo"
 mkdir -p "$PANEL_REPO/.claude" "$PANEL_REPO/dist"
 git -C "$PANEL_REPO" init -q -b develop
-git -C "$PANEL_REPO" config user.email <email>
+git -C "$PANEL_REPO" config user.email placeholder-id
 git -C "$PANEL_REPO" config user.name "Panel 2A"
 write_mission_governance "$PANEL_REPO/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' >"$PANEL_REPO/dist/source.txt"
@@ -6568,7 +6568,7 @@ assert_contains "$PANEL_OUT" "verify_once_red=true" "RED verification does not r
 ACCEPT_FAIL_REPO="$TEST_TMP/acceptance-failed-repo"
 mkdir -p "$ACCEPT_FAIL_REPO/.claude" "$ACCEPT_FAIL_REPO/dist"
 git -C "$ACCEPT_FAIL_REPO" init -q -b develop
-git -C "$ACCEPT_FAIL_REPO" config user.email "<email>"
+git -C "$ACCEPT_FAIL_REPO" config user.email "placeholder-id"
 git -C "$ACCEPT_FAIL_REPO" config user.name "Engine Test"
 write_mission_governance "$ACCEPT_FAIL_REPO/.claude/owner-kernel-governance.json" shadow
 printf 'base\n' > "$ACCEPT_FAIL_REPO/dist/out.txt"

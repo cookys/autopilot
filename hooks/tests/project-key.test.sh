@@ -14,7 +14,7 @@ export AUTOPILOT_COSTS_FILE="$TEST_TMP/costs.jsonl"
 mkdir -p "$HOME" "$CLAUDE_CONFIG_DIR" "$AUTOPILOT_LIVE_DIR"
 unset AUTOPILOT_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_ROOT_RUN_ID
 
-GIT_ID=(-c user.name=t -c user.email=<email>)
+GIT_ID=(-c user.name=t -c user.email=placeholder-id)
 mkrepo() { git init -q "$1" && git "${GIT_ID[@]}" -C "$1" commit -q --allow-empty -m init; }
 
 MAIN="$TEST_TMP/repoA"; mkrepo "$MAIN"

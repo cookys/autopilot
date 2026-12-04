@@ -12,7 +12,7 @@ assert_file_exists "$MODULE" "review-packet module exists"
 
 FIX="$TEST_TMP/fixrepo"
 git init --object-format=sha1 -q "$FIX"
-git -C "$FIX" config user.email <email>
+git -C "$FIX" config user.email placeholder-id
 git -C "$FIX" config user.name t
 git -C "$FIX" config core.symlinks false
 SMUDGE_MARK="$TEST_TMP/smudge.marker"
@@ -259,7 +259,7 @@ assert_eq "$HASH1" "$HASH4" "(e) deny reorder/dup equal hash"
 # (f) empty deny, no hazards
 F2="$TEST_TMP/plain"
 git init --object-format=sha1 -q "$F2"
-git -C "$F2" config user.email <email>
+git -C "$F2" config user.email placeholder-id
 git -C "$F2" config user.name t
 printf 'one\n' > "$F2/a.txt"
 git -C "$F2" add a.txt
@@ -309,7 +309,7 @@ assert_eq "0" "$?" "(g) packetPathDenied and normalizeDenyList tables"
 # (h) >1 MiB
 H="$TEST_TMP/big"
 git init --object-format=sha1 -q "$H"
-git -C "$H" config user.email <email>
+git -C "$H" config user.email placeholder-id
 git -C "$H" config user.name t
 dd if=/dev/zero of="$H/big.bin" bs=1024 count=1100 status=none
 git -C "$H" add big.bin
@@ -333,7 +333,7 @@ assert_eq "0" "$?" "(h) >1 MiB tree builds"
 # (h2) ident literal + integrity helper
 ID="$TEST_TMP/ident"
 git init --object-format=sha1 -q "$ID"
-git -C "$ID" config user.email <email>
+git -C "$ID" config user.email placeholder-id
 git -C "$ID" config user.name t
 printf 'id.txt ident\n' > "$ID/.gitattributes"
 printf '$Id$\n' > "$ID/id.txt"
@@ -389,7 +389,7 @@ assert_file_absent "$IOUT-copy/MANIFEST.json" "(h2) helper does not write MANIFE
 # (h2b) info/attributes sentinel
 INFO="$TEST_TMP/infoattr"
 git init --object-format=sha1 -q "$INFO"
-git -C "$INFO" config user.email <email>
+git -C "$INFO" config user.email placeholder-id
 git -C "$INFO" config user.name t
 INFO_MARK="$TEST_TMP/info-smudge"
 git -C "$INFO" config filter.sentinel.smudge "sh -c 'echo RAN >> \"$INFO_MARK\"; cat'"
@@ -459,7 +459,7 @@ assert_contains "$H2C" "diff not canonical" "(h2c) swapped sections fail closed"
 # (h3) sha256
 S256="$TEST_TMP/sha256"
 if git init --object-format=sha256 -q "$S256" 2>/dev/null; then
-  git -C "$S256" config user.email <email>
+  git -C "$S256" config user.email placeholder-id
   git -C "$S256" config user.name t
   printf 'a\n' > "$S256/a.txt"
   git -C "$S256" add a.txt
@@ -501,7 +501,7 @@ fi
 # (h4) invalid UTF-8 filename
 U8="$TEST_TMP/utf8"
 git init --object-format=sha1 -q "$U8"
-git -C "$U8" config user.email <email>
+git -C "$U8" config user.email placeholder-id
 git -C "$U8" config user.name t
 printf 'ok\n' > "$U8/ok.txt"
 git -C "$U8" add ok.txt
@@ -542,7 +542,7 @@ fi
 # (i) gitlink
 GL="$TEST_TMP/gitlink"
 git init --object-format=sha1 -q "$GL"
-git -C "$GL" config user.email <email>
+git -C "$GL" config user.email placeholder-id
 git -C "$GL" config user.name t
 printf 'f\n' > "$GL/f.txt"
 git -C "$GL" add f.txt
@@ -610,7 +610,7 @@ assert_file_exists "$TEST_TMP/poison-out/tree/watched.txt" "(h2d) tree came from
 # (h4b) an invalid-UTF-8 path that exists only at BASE (deleted in the candidate) also fails closed
 U8D="$TEST_TMP/utf8-del"
 git init --object-format=sha1 -q "$U8D"
-git -C "$U8D" config user.email <email>
+git -C "$U8D" config user.email placeholder-id
 git -C "$U8D" config user.name t
 printf 'ok\n' > "$U8D/ok.txt"
 node -e 'require("fs").writeFileSync(Buffer.from(`${process.argv[1]}/gone\xff`, "latin1"), "x\n")' "$U8D"
@@ -642,7 +642,7 @@ assert_contains "$H4BMSG" "unsupported path encoding:" "(h4b) invalid UTF-8 base
 # (k) a tracked .gitattributes that is a SYMLINK is restored as a symlink and survives integrity
 KS="$TEST_TMP/attrlink"
 git init --object-format=sha1 -q "$KS"
-git -C "$KS" config user.email <email>
+git -C "$KS" config user.email placeholder-id
 git -C "$KS" config user.name t
 printf 'a.txt -text\n' > "$KS/attrs.real"
 ln -s attrs.real "$KS/.gitattributes"
@@ -684,7 +684,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pkt-batch-'));
 const repo = path.join(tmp, 'repo');
 fs.mkdirSync(repo);
 spawnSync('git', ['init', '-q', '--object-format=sha1', repo], { stdio: 'ignore' });
-spawnSync('git', ['-C', repo, 'config', 'user.email', '<email>'], { stdio: 'ignore' });
+spawnSync('git', ['-C', repo, 'config', 'user.email', 'placeholder-id'], { stdio: 'ignore' });
 spawnSync('git', ['-C', repo, 'config', 'user.name', 't'], { stdio: 'ignore' });
 fs.writeFileSync(path.join(repo, 'ok.txt'), 'ok\n');
 fs.writeFileSync(path.join(repo, 'nul unsafe.txt'), 'nul\n');

@@ -53,7 +53,7 @@ mk_layout() {
 }
 # Fresh git repo with two commits (the grok A/B harness clones it and resolves HEAD^).
 git_layout() {
-  ( cd "$1" && git init -q -b main && git config user.email <email> && git config user.name t \
+  ( cd "$1" && git init -q -b main && git config user.email placeholder-id && git config user.name t \
     && git add -A && git commit -q -m one && git commit -q --allow-empty -m two )
 }
 # quote_case <label> <expect_calls> <expect_rc>: a SUCCESSFUL call whose output quotes an auth phrase must not stop the batch
@@ -737,7 +737,7 @@ bh_run() {
   local L="$1" mode="$2"
   rm -rf "$L/calls" "$L/fb" "$L/bh"; : > "$L/calls"; mkdir -p "$L/fb" "$L/bh" "$L/home" "$L/hooks-repo/hooks"
   echo '{"hooks":{}}' > "$L/hooks-repo/hooks/hooks.json"
-  ( cd "$L/hooks-repo" && git init -q -b main && git config user.email <email> && git config user.name t && git add -A && git commit -q -m x )
+  ( cd "$L/hooks-repo" && git init -q -b main && git config user.email placeholder-id && git config user.name t && git add -A && git commit -q -m x )
   echo '{}' > "$L/bh/cred.json"
   cat > "$L/fb/claude" <<'EOS'
 #!/usr/bin/env bash

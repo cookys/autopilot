@@ -1048,7 +1048,7 @@ done
 # RED at base 004cb2da: bad candidate still launched the stub
 PKT_REPO="$TEST_TMP/pkt-repo"
 git init --object-format=sha1 -q "$PKT_REPO"
-git -C "$PKT_REPO" config user.email <email>
+git -C "$PKT_REPO" config user.email placeholder-id
 git -C "$PKT_REPO" config user.name t
 printf 'a\n' > "$PKT_REPO/a.txt"
 git -C "$PKT_REPO" add a.txt

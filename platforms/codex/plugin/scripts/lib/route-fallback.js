@@ -317,14 +317,16 @@ function defaultEngines(row, facts) {
   return Array.isArray(row.engines) ? row.engines : [];
 }
 
-function escalationDecision(prompt, model) {
+function escalationDecision(prompt, model, advisedEngine) {
   const facts = briefFacts(prompt);
   if (!facts.typeId) return { needed: false, typeId: '' };
   const row = loadCpTypes().find((item) => item.id === facts.typeId);
   if (!row) return { needed: false, typeId: facts.typeId };
   const engines = defaultEngines(row, facts);
   if (engines.length === 0) return { needed: false, typeId: facts.typeId };
-  const ceiling = Math.min(...engines.map((name) => ENGINE_RANK[name]));
+  let ceiling = Math.min(...engines.map((name) => ENGINE_RANK[name]));
+  // The route advice already named a fallback engine because the default one is down: that engine is allowed.
+  if (advisedEngine && ENGINE_RANK[advisedEngine] !== undefined) ceiling = Math.max(ceiling, ENGINE_RANK[advisedEngine]);
   const got = rankOfModel(model);
   const hasLine = /^Escalation:[ \t]*\S/m.test(String(prompt || ''));
   return {

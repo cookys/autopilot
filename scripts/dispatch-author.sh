@@ -1914,8 +1914,9 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
     *) die_precondition "claude-native refused: account registry check failed or its env-check output is unrecognised (claude-account.js env-check --any); no spawn, no fallback to the seeded credentials path" ;;
   esac
   if [ "$CNATIVE_ACCOUNT" = "0" ]; then
-  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check \
-    || die_precondition "claude-native refused: could not seed a credentials-only config dir (source .credentials.json missing/unreadable); the child is never given the real claude config dir"
+  # One line of the seed's own stderr. Never a token: the seeder does not print credential bytes.
+  _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check 2>&1 | tr '\n' ' ')" \
+    || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR}); the child is never given the real claude config dir"
   fi
   CNATIVE_CWD="$(mktemp -d)"
   set +e

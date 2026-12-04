@@ -2733,8 +2733,9 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
     *) die_precondition "claude-native refused: the account registry is present but invalid or its env-check output is unrecognised (claude-account.js env-check --any); nothing was spawned, not falling back to ambient or seeded credentials" ;;
   esac
   if [ "$_ACCT_ACTIVE" -eq 0 ]; then
-    node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --check \
-      || die_precondition "claude-native refused: could not seed a credentials-only config dir (source .credentials.json missing/unreadable); the child is never given the real claude config dir"
+    # One line of the seed's own stderr. Never a token: the seeder does not print credential bytes.
+    _SEED_ERR="$(node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --check 2>&1 | tr '\n' ' ')" \
+      || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR}); the child is never given the real claude config dir"
   fi
   CNATIVE_CWD="$(mktemp -d -t dispatch-review-cnativecwd-XXXXXX)"
   child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }

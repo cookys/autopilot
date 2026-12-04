@@ -545,7 +545,7 @@ function ledgerNameInCurrentWeek(name, nowMs) {
   const dated = /^(\d{4}-\d{2}-\d{2})-/.exec(name);
   if (!dated) return false;
   const day = Date.parse(`${dated[1]}T00:00:00Z`);
-  return Number.isFinite(day) && isoWeekToken(day) === token;
+  return Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === dated[1] && isoWeekToken(day) === token;
 }
 function lastLedgerStamp(file) {
   let fd;

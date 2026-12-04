@@ -154,6 +154,10 @@ printf -- '- 2026-11-16T10:00Z ONLY-STALE-LINE\n' > "$STALEONLY/2026-W46-go-ledg
 AUTOPILOT_LEDGER_NOW="2026-12-05T12:00:00Z" AUTOPILOT_PM_LEDGER_DIR="$STALEONLY" checkpoint
 assert_not_contains "$OUT" "PM ledger tail" "only stale ledgers: no PM ledger tail"
 assert_not_contains "$OUT" "ONLY-STALE-LINE" "only stale ledgers: stale line is not injected"
+BADDATE="$TEST_TMP/ledger-baddate"; mkdir -p "$BADDATE"
+printf -- '- 2026-02-28T10:00Z IMPOSSIBLE-DATE-LINE\n' > "$BADDATE/2026-02-30-go-ledger.md"
+AUTOPILOT_LEDGER_NOW="2026-03-02T12:00:00Z" AUTOPILOT_PM_LEDGER_DIR="$BADDATE" checkpoint
+assert_not_contains "$OUT" "IMPOSSIBLE-DATE-LINE" "impossible calendar date in a ledger name is not read as the current week"
 EMPTYLEDGER="$TEST_TMP/ledger-empty"; mkdir -p "$EMPTYLEDGER"
 AUTOPILOT_PM_LEDGER_DIR="$EMPTYLEDGER" checkpoint
 assert_not_contains "$OUT" "PM ledger tail" "empty ledger dir: nothing emitted"

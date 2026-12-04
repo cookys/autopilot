@@ -263,23 +263,35 @@ function modelNotePath(sessionId, dirs) {
 
 // The whole section, header and cut marker included, stays within SECTION_CAPS.model bytes whatever the path
 // length: a long path is shown by its tail only.
+function modelNoteSeat(sessionId) {
+  // The <seat-handoff> block's source (hooks/lib/pm-resume.js resolveSeatResult): env address, else
+  // `fleet whoami --session` via fleet-task bin() (~/.local/bin/fleet before PATH). Not fleetSelfAddress:
+  // that prefers AUTOPILOT_FLEET_BIN and reports a bare "unresolved" when the var is unset or points nowhere.
+  try {
+    const got = require('../../hooks/lib/pm-resume.js').resolveSeatResult({ session_id: sessionId }, process.env);
+    if (!got.ok) return { seat: null, reason: got.reason };
+    const seat = require('./handoff-read.js').seatOfAddress(got.seat.member);
+    return seat ? { seat, reason: null } : { seat: null, reason: 'resolved member is not a store seat' };
+  } catch (e) {
+    return { seat: null, reason: clip(e && e.message, 120) };
+  }
+}
+
 function modelNoteSection({ sessionId, now, dirs, cap: capOpt, sleepMs, deadlineAt, sink }) {
-  // Store reader (default): the same seat resolution as the <seat-handoff> block (env, else
-  // `fleet whoami --session <sid>`). No seat, or AUTOPILOT_HANDOFF_READER=legacy, keeps the session-file path below.
+  // Store reader (default). AUTOPILOT_HANDOFF_READER=legacy keeps the session-file path below.
   // A failed resolution does not read the legacy handoff file.
   const hr = require('./handoff-read.js');
   if (hr.readerMode() === 'store') {
-    const addr = fleetSelfAddress(deadlineAt, sessionId);
-    const seat = hr.seatOfAddress(addr);
-    if (seat) {
+    const found = modelNoteSeat(sessionId);
+    if (found.seat) {
       let legacyFile;
       try { legacyFile = sessionId ? modelNotePath(sessionId, dirs) : undefined; } catch { legacyFile = undefined; }
-      const r = hr.readHandoff({ seat, source: 'compact', now, maxBytes: Number.isFinite(capOpt) ? capOpt : SECTION_CAPS.model, legacyFile, verifyOpen: (ids) => hubIds.verifyOpen(ids) });
+      const r = hr.readHandoff({ seat: found.seat, source: 'compact', now, maxBytes: Number.isFinite(capOpt) ? capOpt : SECTION_CAPS.model, legacyFile, verifyOpen: (ids) => hubIds.verifyOpen(ids) });
       if (sink) { sink.text = ''; sink.store = true; }
       return r.text;
     }
-    // seat 解析失敗不再靜默落回舊制手寫檔（雙注入的來源）：store 是唯一讀端，解不到就明說
-    return unavailable('fleet seat unresolved');
+    // seat 解析失敗不再靜默落回舊制手寫檔（雙注入的來源）：store 是唯一讀端，解不到就明說原因
+    return unavailable(`fleet seat unresolved (${found.reason || 'unknown'})`);
   }
   if (!sessionId) return unavailable('no session id, so no handoff file path');
   let file;

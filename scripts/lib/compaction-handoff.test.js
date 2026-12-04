@@ -37,7 +37,9 @@ test('modelNoteSection: store 模式 + seat 解析失敗 -> unavailable，不再
   fs.writeFileSync(legacyFile, '# handoff\nLEGACY-CONTENT-MARKER\n');
   withSeatEnv(d, '#!/bin/sh\nexit 1\n', () => {
     const out = modelNoteSection({ sessionId: 'deadbeef-0000-0000-0000-000000000000', dirs: { handoff: legacyDir } });
-    assert.match(out, /^unavailable: fleet seat unresolved$/);
+    assert.match(out, /^unavailable: fleet seat unresolved \(/);
+    assert.ok(!/^unavailable: fleet seat unresolved$/.test(out), '必須寫明原因，不得只有 unresolved');
+    assert.ok(out.trim().length > 0, '不得靜默空白');
     assert.ok(!out.includes('set AUTOPILOT_FLEET_ADDRESS'), '舊的未解析提示不得出現');
     assert.ok(!out.includes('LEGACY-CONTENT-MARKER'), '舊制檔內容不得出現');
   });
@@ -82,4 +84,53 @@ exit 1
     assert.ok(!out.includes('LEGACY-CONTENT-MARKER'));
     assert.ok(!out.includes('set AUTOPILOT_FLEET_ADDRESS'));
   });
+});
+
+test('modelNoteSection: AUTOPILOT_FLEET_BIN 壞掉時仍用 seat-handoff 的 ~/.local/bin/fleet，印最新交接', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-compact-localbin-'));
+  const sid = 'sess-localbin';
+  const seat = 'lane--claude';
+  const root = path.join(d, 'handoff-root');
+  const dir = path.join(root, seat);
+  fs.mkdirSync(path.join(d, '.local', 'bin'), { recursive: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const file = '000002-20261204T000000Z-precompact.md';
+  fs.writeFileSync(path.join(dir, file), [
+    '---', 'schema_version: 1', `seat: ${seat}`, 'role: member', `session_id: ${sid}`, 'seq: 2',
+    'ts: 2026-12-04T00:00:00Z', 'trigger: precompact', 'model_note: present', 'hub_truncated: false', '---', '',
+    '## 機械段', '### fleet_resume (status: ok)', '{"status":"ok","sections":{}}', '',
+    '## 模型段', 'LATEST-INFLIGHT-MARKER', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'index.jsonl'), `${JSON.stringify({ file, ts: '2026-12-04T00:00:00Z', seq: 2, trigger: 'precompact', has_model_note: true, open_ids: [], summary: 'inflight' })}\n`);
+  fs.writeFileSync(path.join(dir, 'LATEST'), `${file}\n`);
+  fs.writeFileSync(path.join(dir, 'LATEST_WITH_NOTE'), `${file}\n`);
+  fs.writeFileSync(path.join(d, '.local', 'bin', 'fleet'), `#!/bin/sh
+if [ "$1" = "whoami" ] && [ "$2" = "--session" ] && [ "$3" = "${sid}" ]; then printf '%s\\n' 'ns/courier/${seat}'; exit 0; fi
+printf '%s\\n' 'address: ns/host/fleet-cli'; exit 0
+`, { mode: 0o755 });
+  const legacyDir = path.join(d, 'legacy');
+  fs.mkdirSync(legacyDir);
+  fs.writeFileSync(path.join(legacyDir, `${sid}.md`), 'LEGACY-CONTENT-MARKER\n');
+  const keys = ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_ROOT', 'HOME', 'AUTOPILOT_FLEET_BIN', 'FLEET_BIN', 'CLAUDE_CODE_SESSION_ID', 'AUTOPILOT_HANDOFF_READER'];
+  const saved = {};
+  for (const k of keys) saved[k] = process.env[k];
+  try {
+    delete process.env.AUTOPILOT_FLEET_ADDRESS;
+    delete process.env.FLEET_ADDRESS;
+    delete process.env.FLEET_BIN;
+    delete process.env.AUTOPILOT_HANDOFF_READER;
+    process.env.HOME = d;
+    process.env.AUTOPILOT_FLEET_BIN = path.join(d, 'missing-fleet');
+    process.env.AUTOPILOT_HANDOFF_ROOT = root;
+    const out = modelNoteSection({ sessionId: sid, now: Date.parse('2026-12-04T01:00:00Z'), dirs: { handoff: legacyDir }, deadlineAt: Date.now() + 5000 });
+    assert.ok(out.includes('LATEST-INFLIGHT-MARKER'), out);
+    assert.ok(out.includes('<seat-handoff '), out);
+    assert.ok(!out.includes('unavailable'), out);
+    assert.ok(!out.includes('LEGACY-CONTENT-MARKER'));
+  } finally {
+    for (const k of keys) {
+      if (saved[k] !== undefined) process.env[k] = saved[k];
+      else delete process.env[k];
+    }
+  }
 });

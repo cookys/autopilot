@@ -88,8 +88,8 @@ expect_allow() {
   assert_eq "$((before + 1))" "$after" "$1: writes one entry"
 }
 
-# --- the <host> gpu-lead regression: no team.json, fleet address cookys/<host>/gpu-lead--claude
-export FLEET_ADDRESS=cookys/<host>/gpu-lead--claude
+# --- the <host> gpu-lead regression: no team.json, fleet address cookys/placeholder-host/gpu-lead--claude
+export FLEET_ADDRESS=cookys/placeholder-host/gpu-lead--claude
 set_cfg "$PAST"
 expect_deny "gpu-lead (<host>) after the warn window"
 
@@ -103,7 +103,7 @@ assert_contains "$__RUN_STDERR" "ask-guard" "gpu-lead inside the window: stderr 
 assert_eq "$before" "$(entry_count "$REPO")" "gpu-lead inside the window: writes no decision entry"
 assert_file_exists "$HITS" "gpu-lead inside the window: hits.jsonl exists"
 assert_eq 1 "$(wc -l < "$HITS" | tr -d ' ')" "gpu-lead inside the window: exactly one hits line"
-assert_contains "$(cat "$HITS")" '"seat":"cookys/<host>/gpu-lead--claude"' "hits line names the seat"
+assert_contains "$(cat "$HITS")" '"seat":"cookys/placeholder-host/gpu-lead--claude"' "hits line names the seat"
 assert_contains "$(cat "$HITS")" '"mode":"warn"' "hits line is a warn"
 
 # --- rule 1: a session with no fleet address is the operator's own session: allowed
@@ -112,7 +112,7 @@ set_cfg "$PAST"
 expect_allow "operator session (no fleet address)"
 
 # --- rule 2: the allow list (defaults) matches on the member part of the address
-export FLEET_ADDRESS=cookys/<host>/pm--claude
+export FLEET_ADDRESS=cookys/placeholder-host/pm--claude
 expect_pm_deny "pm--claude (PM seat never blocks on AskUserQuestion)"
 export FLEET_ADDRESS=cookys/cookys-ctl/pm--codex
 expect_pm_deny "pm--codex (any pm-- member)"
@@ -131,12 +131,12 @@ before="$(entry_count "$REPO")"
 run_hook ask-decision.js "$(payload "$REPO")"
 assert_eq "" "$__RUN_STDOUT" "operator session with the knob off: left alone (no deny)"
 assert_eq "$before" "$(entry_count "$REPO")" "operator session with the knob off: writes no entry"
-export FLEET_ADDRESS=cookys/<host>/gpu-lead--claude
+export FLEET_ADDRESS=cookys/placeholder-host/gpu-lead--claude
 run_hook ask-decision.js "$(payload "$REPO")"
 assert_eq "" "$__RUN_STDOUT" "gpu-lead with the knob off: left alone (knob still honoured for test seats)"
 unset AUTOPILOT_ASK_DECISION
-export FLEET_ADDRESS=cookys/<host>/pm--claude
-export FLEET_ADDRESS=cookys/<host>/glm-trial-x
+export FLEET_ADDRESS=cookys/placeholder-host/pm--claude
+export FLEET_ADDRESS=cookys/placeholder-host/glm-trial-x
 expect_allow "glm-trial-x (default allow list glob)"
 
 # --- rule 2: the existing isPmConsole check allows a gated seat inside the PM console
@@ -144,7 +144,7 @@ PMREPO="$TEST_TMP/pmrepo"
 mkdir -p "$PMREPO/.claude"
 git -C "$PMREPO" init -q
 printf '{"schema":"autopilot.console/1","mode":"program"}\n' > "$PMREPO/.claude/console.json"
-export FLEET_ADDRESS=cookys/<host>/gpu-lead--claude
+export FLEET_ADDRESS=cookys/placeholder-host/gpu-lead--claude
 pm_before="$(entry_count "$PMREPO")"
 run_hook ask-decision.js "$(payload "$PMREPO")"
 assert_eq 0 "$__RUN_EXIT" "isPmConsole: exit 0"
@@ -152,7 +152,7 @@ assert_eq "" "$__RUN_STDOUT" "isPmConsole: silent"
 assert_eq "$((pm_before + 1))" "$(entry_count "$PMREPO")" "isPmConsole: writes one entry"
 
 # --- rule 2: ask_guard.allow_members in the config extends the list
-export FLEET_ADDRESS=cookys/<host>/gpu-lead--claude
+export FLEET_ADDRESS=cookys/placeholder-host/gpu-lead--claude
 printf '{"ask_guard":{"enforce_from":"%s","allow_members":["gpu-lead--claude"]}}\n' "$PAST" > "$AUTOPILOT_CONFIG_FILE"
 expect_allow "config allow_members extension"
 
@@ -163,13 +163,13 @@ unset FLEET_ADDRESS
 set_cfg "$PAST"
 printf '{"role":"pm"}\n' > "$HOOK_HOME/.autopilot/team.json"
 expect_allow "operator session (no fleet address) with team.json present"
-export FLEET_ADDRESS=cookys/<host>/gpu-lead--claude
+export FLEET_ADDRESS=cookys/placeholder-host/gpu-lead--claude
 expect_deny "team.json role=pm does not ungate a fleet seat"
 rm -f "$HOOK_HOME/.autopilot/team.json"
 
 # --- the AUTOPILOT_FLEET_ADDRESS fallback is the same seat
 unset FLEET_ADDRESS
-export AUTOPILOT_FLEET_ADDRESS=ns/<host>/lane-x--claude
+export AUTOPILOT_FLEET_ADDRESS=ns/placeholder-host/lane-x--claude
 set_cfg "$PAST"
 expect_deny "AUTOPILOT_FLEET_ADDRESS fallback gates the same seat"
 unset AUTOPILOT_FLEET_ADDRESS
@@ -184,8 +184,8 @@ for f in "$REPO_ROOT"/hooks/*.js; do [ "$(basename "$f")" = ask-decision.js ] ||
 cp "$REPO_ROOT/hooks/ask-decision.js" "$MUT1/hooks/ask-decision.js"
 for f in "$REPO_ROOT"/hooks/lib/*.js; do [ "$(basename "$f")" = ask-guard.js ] || ln -s "$f" "$MUT1/hooks/lib/$(basename "$f")"; done
 sed_mutant "$REPO_ROOT/hooks/lib/ask-guard.js" "$MUT1/hooks/lib/ask-guard.js" \
-  's#const raw = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '"'"''"'"');#const raw = require("../../scripts/lib/team.js").resolve().role === "solo" ? "" : "ns/<host>/gate--claude";#'
-export FLEET_ADDRESS=cookys/<host>/gpu-lead--claude
+  's#const raw = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '"'"''"'"');#const raw = require("../../scripts/lib/team.js").resolve().role === "solo" ? "" : "ns/placeholder-host/gate--claude";#'
+export FLEET_ADDRESS=cookys/placeholder-host/gpu-lead--claude
 set_cfg "$PAST"
 MUT1_OUT="$(HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
   node "$MUT1/hooks/ask-decision.js" 2>/dev/null <<< "$(payload "$REPO")")"
@@ -203,7 +203,7 @@ cp "$REPO_ROOT/hooks/ask-decision.js" "$MUT2/hooks/ask-decision.js"
 for f in "$REPO_ROOT"/hooks/lib/*.js; do [ "$(basename "$f")" = ask-guard.js ] || ln -s "$f" "$MUT2/hooks/lib/$(basename "$f")"; done
 sed_mutant "$REPO_ROOT/hooks/lib/ask-guard.js" "$MUT2/hooks/lib/ask-guard.js" \
   's#const DEFAULT_ALLOW_MEMBERS = \['"'"'pm--claude'"'"', '"'"'glm-trial\*'"'"'\];#const DEFAULT_ALLOW_MEMBERS = [];#'
-export FLEET_ADDRESS=cookys/<host>/glm-trial-x  # pm--claude is allowed by hooks/_shared/pm-console.js too, so only the glob proves the list
+export FLEET_ADDRESS=cookys/placeholder-host/glm-trial-x  # pm--claude is allowed by hooks/_shared/pm-console.js too, so only the glob proves the list
 set_cfg "$PAST"
 MUT2_OUT="$(HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
   node "$MUT2/hooks/ask-decision.js" 2>/dev/null <<< "$(payload "$REPO")")"
@@ -225,15 +225,15 @@ chmod +x "$STUB_BIN"
 export FLEET_BIN="$STUB_BIN"
 export STUB_MARKER
 
-# (a) no env address + stub prints cookys/<host>/gpu-lead--claude exit 0 + enforce_from in the past -> deny
+# (a) no env address + stub prints cookys/placeholder-host/gpu-lead--claude exit 0 + enforce_from in the past -> deny
 export CLAUDE_CODE_SESSION_ID="sess-whoami-a"
-export STUB_OUT="cookys/<host>/gpu-lead--claude"
+export STUB_OUT="cookys/placeholder-host/gpu-lead--claude"
 export STUB_EXIT="0"
 set_cfg "$PAST"
 expect_deny "whoami fallback: gpu-lead--claude is denied"
 
-# (b) same with stub printing cookys/<host>/pm--claude -> allow
-export STUB_OUT="cookys/<host>/pm--claude"
+# (b) same with stub printing cookys/placeholder-host/pm--claude -> allow
+export STUB_OUT="cookys/placeholder-host/pm--claude"
 export STUB_EXIT="0"
 expect_pm_deny "whoami fallback: pm--claude is denied"
 
@@ -255,7 +255,7 @@ assert_contains "$(cat "$HITS")" '"reason":"seat_unresolved"' "whoami fallback: 
 # (e) no CLAUDE_CODE_SESSION_ID -> stub never called
 unset CLAUDE_CODE_SESSION_ID
 rm -f "$STUB_MARKER"
-export STUB_OUT="cookys/<host>/gpu-lead--claude"
+export STUB_OUT="cookys/placeholder-host/gpu-lead--claude"
 export STUB_EXIT="0"
 expect_allow "whoami fallback: no CLAUDE_CODE_SESSION_ID allows without calling stub"
 if [ -e "$STUB_MARKER" ]; then
@@ -275,7 +275,7 @@ for f in "$REPO_ROOT"/hooks/lib/*.js; do [ "$(basename "$f")" = ask-guard.js ] |
 sed_mutant "$REPO_ROOT/hooks/lib/ask-guard.js" "$MUT3/hooks/lib/ask-guard.js" \
   's#if (fromEnv) return { address: fromEnv, unresolved: false };#return { address: fromEnv, unresolved: false };#'
 export CLAUDE_CODE_SESSION_ID="sess-whoami-a"
-export STUB_OUT="cookys/<host>/gpu-lead--claude"
+export STUB_OUT="cookys/placeholder-host/gpu-lead--claude"
 export STUB_EXIT="0"
 set_cfg "$PAST"
 MUT3_OUT="$(HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \

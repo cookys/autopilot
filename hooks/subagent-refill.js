@@ -43,7 +43,9 @@
 // AUTOPILOT_SUBAGENT_REFILL=off|0|false disables the hook.
 // AUTOPILOT_AGENT_CHILD_REPORT=off|0|false disables the pending-start queue and the floor nudge.
 // The delivered-record child-start path stays on unless AUTOPILOT_SUBAGENT_REFILL is off.
-// SubagentStop writes stdout only to name a pressure stop. SubagentStart
+// SubagentStop queues a pressure stop in the session state dir and writes no
+// stdout for it. The parent PostToolUse (no agent_id) emits that line, and only
+// that emit marks stopped ids and advances appliedMinutes. SubagentStart
 // never writes stdout. Both always exit 0.
 // A background SubagentStop after the parent has already stopped writes pending.json only.
 // Nothing delivers that file until a later parent PostToolUse or Stop. It does not refill
@@ -327,6 +329,69 @@ function writeSeatState(sessionId, st) {
   fs.renameSync(tmp, file);
 }
 
+function pressureQueueFile(dir) {
+  return path.join(dir, 'pressure-stop-queue.json');
+}
+
+function readPressureQueue(dir) {
+  try {
+    const q = JSON.parse(fs.readFileSync(pressureQueueFile(dir), 'utf8'));
+    if (!q || !Array.isArray(q.ids)) return null;
+    return q;
+  } catch {
+    return null;
+  }
+}
+
+function queuePressureStops(dir, ids, throughMinute, now) {
+  const prev = readPressureQueue(dir);
+  const have = prev ? prev.ids.filter((id) => typeof id === 'string' && id) : [];
+  const add = ids.filter((id) => !have.includes(id));
+  if (!add.length) return;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(pressureQueueFile(dir), JSON.stringify({
+    ids: have.concat(add),
+    throughMinute,
+    at_ms: now,
+  }));
+}
+
+// Parent PostToolUse only. appliedMinutes and stopped ids move after stdout accepts the line.
+function emitQueuedPressureStop(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  const dir = refillDir(sessionId);
+  const queued = readPressureQueue(dir);
+  if (!queued) return;
+  const ids = queued.ids.filter((id) => typeof id === 'string' && id);
+  if (!ids.length) return;
+  const text = ids.map((id) => `請停止 subagent ${id}（最晚開工的非 P0）`).join('\n');
+  const body = JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
+  });
+  try {
+    process.stdout.write(body);
+  } catch {
+    return;
+  }
+  let prev = { since: queued.at_ms, appliedMinutes: 0, stopped: [] };
+  try {
+    const read = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-high.json'), 'utf8'));
+    if (read && typeof read === 'object') prev = read;
+  } catch { /* stamp appears on the next high-band pass */ }
+  const stopped = Array.isArray(prev.stopped) ? prev.stopped.filter((id) => typeof id === 'string' && id) : [];
+  const merged = stopped.concat(ids.filter((id) => !stopped.includes(id)));
+  const appliedMinutes = Number.isInteger(queued.throughMinute) ? queued.throughMinute : 0;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lines = ids.map((id) => JSON.stringify({ at_ms: queued.at_ms, agent_id: id, through_minute: appliedMinutes }));
+  fs.appendFileSync(path.join(dir, 'pressure-stops.jsonl'), `${lines.join('\n')}\n`);
+  fs.writeFileSync(path.join(dir, 'pressure-high.json'), JSON.stringify({
+    since: Number.isInteger(prev.since) ? prev.since : queued.at_ms,
+    appliedMinutes,
+    stopped: merged,
+  }));
+  try { fs.unlinkSync(pressureQueueFile(dir)); } catch { /* already taken */ }
+}
+
 // Unreadable git status counts as dirty: a handoff needs a clean tree.
 function treeDirty(cwd) {
   if (typeof cwd !== 'string' || !cwd) return true;
@@ -461,33 +526,18 @@ function onSubagentStop(payload) {
       const lim = seatDispatch.loadLimit({ band, runningNonP0: nonP0, shrinkMinutes, running: runningRows });
       const dueStops = band === 'high' ? Math.max(0, shrinkMinutes - appliedMinutes) : 0;
       if (dueStops > 0 && lim.stopAgentId) {
+        const queued = readPressureQueue(dir);
+        const queuedIds = queued ? queued.ids.filter((id) => typeof id === 'string' && id) : [];
         const newly = [];
         const pool = runningRows.filter((row) => row && row.priority !== 'P0' && Number.isInteger(row.startedMs) && row.id);
         for (let i = 0; i < dueStops; i += 1) {
-          const left = pool.filter((row) => !stoppedIds.includes(row.id) && !newly.includes(row.id));
+          const left = pool.filter((row) => !stoppedIds.includes(row.id) && !queuedIds.includes(row.id) && !newly.includes(row.id));
           left.sort((a, b) => b.startedMs - a.startedMs);
           if (!left.length) break;
           newly.push(left[0].id);
         }
-        if (!newly.includes(lim.stopAgentId) && !stoppedIds.includes(lim.stopAgentId)) newly.unshift(lim.stopAgentId);
-        if (newly.length) {
-          const text = newly.map((id) => `請停止 subagent ${id}（最晚開工的非 P0）`).join('\n');
-          const body = JSON.stringify({
-            hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
-          });
-          let emitted = false;
-          try {
-            process.stdout.write(body);
-            emitted = true;
-          } catch { /* appliedMinutes stays until a later call emits the stop */ }
-          if (emitted) {
-            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-            const lines = newly.map((id) => JSON.stringify({ at_ms: now, agent_id: id, through_minute: shrinkMinutes }));
-            fs.appendFileSync(path.join(dir, 'pressure-stops.jsonl'), `${lines.join('\n')}\n`);
-            stoppedIds = stoppedIds.concat(newly);
-            appliedMinutes = shrinkMinutes;
-          }
-        }
+        if (!newly.includes(lim.stopAgentId) && !stoppedIds.includes(lim.stopAgentId) && !queuedIds.includes(lim.stopAgentId)) newly.unshift(lim.stopAgentId);
+        if (newly.length) queuePressureStops(dir, newly, shrinkMinutes, now);
       }
       if (band === 'high') {
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -533,22 +583,24 @@ function onSubagentStop(payload) {
         admitted.push(row);
         if (priority !== 'P0') used += 1;
       }
-      if (handingOff) {
+      // A ready P0 has no verified checkpoint and is not on the resume list.
+      // This decision only admits it. A later decision rebuilds resume ids after
+      // every running agent, including that P0, has a checkpoint.
+      if (handingOff && !admitted.some((row) => row.priority === 'P0')) {
         const resumeTaskIds = lineGate.resumeTaskIds.filter((id) => typeof id === 'string' && id);
-        const p0Admitted = admitted.filter((row) => row.priority === 'P0');
         const published = publishPendingIfCurrent(dir, gen, {
           task_id: resumeTaskIds[0] || 'handoff',
           title: '交接',
           kind: 'handoff',
           deficit: resumeTaskIds.length,
           resume_task_ids: resumeTaskIds,
-          p0_task_ids: p0Admitted.map((row) => row.task_id),
-          p0_titles: p0Admitted.map((row) => (typeof row.title === 'string' ? row.title : '')),
+          p0_task_ids: [],
+          p0_titles: [],
           at_ms: now,
         }, keep);
         auditDecision(sessionId, now, {
           alive: running.length,
-          candidates: p0Admitted.length,
+          candidates: 0,
           deficit: resumeTaskIds.length,
           decision: published ? 'refill' : 'skip',
           reason: published ? 'handoff' : 'superseded',
@@ -1567,6 +1619,9 @@ function main() {
       failOpen = delivered === 'fail-open';
     } catch (err) {
       audit(payload.session_id, `deliver ${err.message}`);
+    }
+    if (event === 'PostToolUse' && !payload.agent_id) {
+      try { emitQueuedPressureStop(payload.session_id); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
     }
     if (event === 'Stop' && !wrote && !failOpen) {
       try { onStopFill(payload); } catch (err) { advisory(err && err.message ? err.message : 'error'); }

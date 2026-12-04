@@ -1937,7 +1937,7 @@ test('fill batch keeps one non-P0 slot and still admits each P0', () => {
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('high pressure applies stopAgentId once per elapsed minute', () => {
+test('pressure-stop-delivery: SubagentStop queues the stop and parent PostToolUse emits it once per minute', () => {
   const sb = sandbox();
   const sid = 'sess-shrink';
   const running = [
@@ -1952,18 +1952,34 @@ test('high pressure applies stopAgentId once per elapsed minute', () => {
   fs.writeFileSync(path.join(dir, 'pressure-high.json'), JSON.stringify({ since: Date.now() - 60000, appliedMinutes: 0, stopped: [] }));
   const env = { AUTOPILOT_SEAT_DISPATCH: 'on', AUTOPILOT_SEAT_DISPATCH_PRESSURE_DIR: highPressure(sb) };
   const stopped = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, env);
-  assert.match(stopped.stdout, /請停止 subagent late（最晚開工的非 P0）/);
+  assert.doesNotMatch(stopped.stdout, /hookEventName/);
+  const queued = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-stop-queue.json'), 'utf8'));
+  assert.deepEqual(queued.ids, ['late']);
+  const before = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-high.json'), 'utf8'));
+  assert.equal(before.appliedMinutes, 0);
+  assert.deepEqual(before.stopped, []);
+  assert.equal(fs.existsSync(path.join(dir, 'pressure-stops.jsonl')), false);
+  const childTool = run(sb, { hook_event_name: 'PostToolUse', session_id: sid, agent_id: 'child-1', tool_name: 'Read' }, env);
+  assert.doesNotMatch(childTool.stdout, /請停止 subagent/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pressure-high.json'), 'utf8')).appliedMinutes, 0);
+  const delivered = run(sb, { hook_event_name: 'PostToolUse', session_id: sid, tool_name: 'Read' }, env);
+  assert.match(delivered.stdout, /"hookEventName":"PostToolUse"/);
+  assert.match(delivered.stdout, /請停止 subagent late（最晚開工的非 P0）/);
   const lines = fs.readFileSync(path.join(dir, 'pressure-stops.jsonl'), 'utf8').trim().split('\n');
   assert.deepEqual(lines.map((line) => JSON.parse(line).agent_id), ['late']);
   const stamp = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-high.json'), 'utf8'));
   assert.equal(stamp.appliedMinutes, 1);
+  assert.deepEqual(stamp.stopped, ['late']);
   run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, env);
   const again = fs.readFileSync(path.join(dir, 'pressure-stops.jsonl'), 'utf8').trim().split('\n');
   assert.equal(again.length, 1);
   fs.writeFileSync(path.join(dir, 'pressure-high.json'), JSON.stringify({ ...stamp, since: Date.now() - 120000 }));
   run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, env);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pressure-high.json'), 'utf8')).appliedMinutes, 1);
+  run(sb, { hook_event_name: 'PostToolUse', session_id: sid, tool_name: 'Read' }, env);
   const third = fs.readFileSync(path.join(dir, 'pressure-stops.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line).agent_id);
   assert.deepEqual(third, ['late', 'early']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pressure-high.json'), 'utf8')).appliedMinutes, 2);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -2019,7 +2035,7 @@ test('unrelated SubagentStop does not refresh another agent heartbeat', () => {
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('250k resume still hands off after admitting a ready P0 outside the 8 slots', () => {
+test('handoff-after-new-p0: a ready P0 is admitted alone; handoff waits until that P0 has a checkpoint', () => {
   const sb = sandbox();
   const sid = 'sess-hand-p0';
   const p0 = '01M8HANDOFFP0000000000000P';
@@ -2046,13 +2062,28 @@ test('250k resume still hands off after admitting a ready P0 outside the 8 slots
   ));
   run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1', cwd: repo }, seatEnv(sb));
   const pending = JSON.parse(fs.readFileSync(pendingFile(sb, sid), 'utf8'));
-  assert.equal(pending.kind, 'handoff');
-  assert.deepEqual(pending.p0_task_ids, [p0]);
-  assert.ok(!pending.p0_task_ids.includes(normal));
-  const delivered = run(sb, { hook_event_name: 'Stop', session_id: sid }, seatEnv(sb));
+  assert.notEqual(pending.kind, 'handoff');
+  assert.equal(pending.task_id, p0);
+  const delivered = run(sb, { hook_event_name: 'Stop', session_id: sid, cwd: repo }, seatEnv(sb));
   const reason = JSON.parse(delivered.stdout).reason;
-  assert.match(reason, /handoff-note\.js/);
+  assert.doesNotMatch(reason, /交接/);
   assert.match(reason, new RegExp(p0));
-  assert.match(reason, /不計 8 槽/);
+  writeConsole(sb, consoleDoc(
+    [],
+    [
+      { agent_id: 'child-1', state: 'running' },
+      ...running,
+      { agent_id: 'p0a', state: 'running', priority: 'P0', task_id: p0, worktree: 'wt', progress: 'in' },
+    ],
+  ));
+  run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1', cwd: repo }, seatEnv(sb));
+  const later = JSON.parse(fs.readFileSync(pendingFile(sb, sid), 'utf8'));
+  assert.equal(later.kind, 'handoff');
+  assert.ok(later.resume_task_ids.includes(p0));
+  for (const row of running) assert.ok(later.resume_task_ids.includes(row.task_id));
+  const handed = run(sb, { hook_event_name: 'Stop', session_id: sid, cwd: repo }, seatEnv(sb));
+  const handReason = JSON.parse(handed.stdout).reason;
+  assert.match(handReason, /handoff-note\.js/);
+  assert.match(handReason, new RegExp(p0));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

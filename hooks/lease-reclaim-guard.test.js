@@ -9,6 +9,20 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const HOOK = path.join(__dirname, 'lease-reclaim-guard.js');
+const FAKE_BIN = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lease-reclaim-fleet-')), 'fleet');
+fs.writeFileSync(FAKE_BIN, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+if (process.env.ARGV_FILE) fs.writeFileSync(process.env.ARGV_FILE, JSON.stringify(process.argv.slice(2)));
+const mode = process.env.FAKE_MODE || 'p1';
+if (mode === 'hang') { setTimeout(() => {}, 10000); return; }
+if (mode === 'exit1') process.exit(1);
+if (mode === 'garbage') { process.stdout.write('not-json'); process.exit(0); }
+if (mode === 'p0') { process.stdout.write(JSON.stringify({ priority: 'P0', ended_at_ms: null })); process.exit(0); }
+if (mode === 'p0-ended') { process.stdout.write(JSON.stringify({ priority: 'P0', ended_at_ms: 1 })); process.exit(0); }
+process.stdout.write(JSON.stringify({ priority: 'P1', ended_at_ms: null }));
+`);
+fs.chmodSync(FAKE_BIN, 0o755);
 const TASK = '01M8YECCBY1D3TY3K26JRCZN6H';
 const OTHER_TASK = '01M8YBCGKXCDNGZV5ZHHNPTC9E';
 const SID = 'sess-lease-1';
@@ -33,14 +47,16 @@ function setup({ agentId = 'agent-a1', task = TASK, reclaimAs, reclaimBody } = {
   return { dir, state, tp, agentId };
 }
 
-function run(ctx, { sub = true, env = {} } = {}) {
+let lastRun;
+function run(ctx, { sub = true, env = {}, timeout = 5000 } = {}) {
   const payload = { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, session_id: SID, transcript_path: ctx.tp, cwd: ctx.dir };
   if (sub) payload.agent_id = ctx.agentId;
   const r = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify(payload), encoding: 'utf8', timeout: 5000,
-    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny', ...env },
+    input: JSON.stringify(payload), encoding: 'utf8', timeout,
+    env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1', ...env },
   });
   assert.equal(r.status, 0);
+  lastRun = r;
   return r.stdout.trim();
 }
 
@@ -131,4 +147,35 @@ test('default mode warns with context and never denies', () => {
 test('deny mode still denies (reverse of the warn default)', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
   assert.equal(denied(run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'deny' } })), true);
+});
+
+test('active P0 is exempt and fleet is called as task show --json', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  const argvFile = path.join(ctx.dir, 'argv.json');
+  const out = run(ctx, { env: { FAKE_MODE: 'p0', ARGV_FILE: argvFile } });
+  assert.equal(out, '');
+  assert.match(lastRun.stderr, new RegExp(`lease-reclaim-guard: P0 task ${TASK} exempt from reclaim`));
+  assert.deepEqual(JSON.parse(fs.readFileSync(argvFile, 'utf8')), ['task', 'show', TASK, '--json']);
+});
+
+test('P1 on the same stalled reclaim is still denied', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx, { env: { FAKE_MODE: 'p1' } })), true);
+});
+
+test('ended P0 is still denied', () => {
+  const ctx = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx, { env: { FAKE_MODE: 'p0-ended' } })), true);
+});
+
+test('fleet lookup failure, garbage and hang stay denied', () => {
+  const ctx1 = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx1, { env: { FAKE_MODE: 'exit1' } })), true);
+  const ctx2 = setup({ reclaimAs: 'claude-agent-a1' });
+  assert.equal(denied(run(ctx2, { env: { FAKE_MODE: 'garbage' } })), true);
+  const ctx3 = setup({ reclaimAs: 'claude-agent-a1' });
+  const t0 = Date.now();
+  assert.equal(denied(run(ctx3, { env: { FAKE_MODE: 'hang' }, timeout: 8000 })), true);
+  const dt = Date.now() - t0;
+  assert.ok(dt >= 2500 && dt < 7500, `hang runtime ${dt}ms`);
 });

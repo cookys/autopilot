@@ -19,7 +19,7 @@ make_fixture() {
   for f in "$@"; do req="${req:+$req, }\"$f\""; done
   printf '{ "required": [%s], "properties": {} }\n' "$req" > "$dir/schemas/review-loop-contract.schema.json"
   git -C "$dir" init -q 2>/dev/null
-  git -C "$dir" config user.email <email>
+  git -C "$dir" config user.email placeholder-id
   git -C "$dir" config user.name t
 }
 

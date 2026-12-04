@@ -169,7 +169,7 @@ ledger_append call n="$N" accepted=true cell_env_override="$ENV_OVERRIDE" knob_e
   gate_rules_flag="$GATE_FLAG" gate_rules_file="$GATE_RULES_FILE" rules_copy="$RULES_COPY" rules_sha="$RULES_SHA" base_sha="$BASE_SHA" session="$CHILD_SESSION_ID"
 WT="$CELL/wt/$N"
 git -C "$REPO" worktree add -q --detach "$WT" "$BASE_SHA" >/dev/null 2>&1 || die_precondition "cannot create the worker worktree"
-GIT_ID=(-c user.email=<email> -c user.name=d0gate -c core.hooksPath=/dev/null)
+GIT_ID=(-c user.email=placeholder-id -c user.name=d0gate -c core.hooksPath=/dev/null)
 ARMED=false
 if [ -n "$GATE_RULES_FILE" ]; then
   if node "$SELF_DIR/per-turn-gate-arm.js" arm --session "$CHILD_SESSION_ID" --repo "$WT" --rules "$GATE_RULES_FILE" --ttl-seconds 900 >"$CELL/.d0gate/arm.$N.log" 2>&1; then

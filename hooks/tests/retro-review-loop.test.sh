@@ -301,7 +301,7 @@ WORKTREE="$TEST_TMP/repo-worktree"
 OTHER_REPO="$TEST_TMP/other-repo"
 mkdir -p "$REPO" "$OTHER_REPO"
 git -C "$REPO" init -q -b main
-git -C "$REPO" config user.email <email>
+git -C "$REPO" config user.email placeholder-id
 git -C "$REPO" config user.name Fixture
 printf 'fixture\n' >"$REPO/file.txt"
 git -C "$REPO" add file.txt
@@ -513,7 +513,7 @@ GIT_TARGET="$TEST_TMP/git-target;touch $GIT_INJECTED"
 for repository in "$GIT_CWD" "$GIT_TARGET"; do
   mkdir -p "$repository"
   git -C "$repository" init -q -b main
-  git -C "$repository" config user.email <email>
+  git -C "$repository" config user.email placeholder-id
   git -C "$repository" config user.name Fixture
 done
 printf 'cwd\n' >"$GIT_CWD/file.txt"

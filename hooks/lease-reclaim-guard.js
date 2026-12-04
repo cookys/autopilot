@@ -9,6 +9,9 @@
  * A Claude subagent's runner id is `claude-<agent_id>`. When that file exists, parses, says reason "no_progress" and its
  * task_id equals the Fleet-Task this subagent is bound to, every tool call is denied with
  * 「回收：無進度，立刻結束並回報」 so the subagent can only end.
+ * P0 exemption: if that bound task is priority "P0" and not ended (fleet task show --json,
+ * ended_at_ms == null), the hook does not deny; it writes one stderr note and allows the call.
+ * Lookup failure, timeout, bad JSON or any other priority keeps the existing deny/warn behaviour.
  * Everything else allows: not a subagent, no file, unreadable dir or file, bad JSON, wrong shape, another task_id,
  * a subagent bound to no task. A reclaim file for another runner never matches (the file name is this agent's own id).
  *
@@ -19,6 +22,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const L = require('./lib/lease-lib.js');
 
 const MESSAGE = '回收：無進度，立刻結束並回報';
@@ -26,6 +30,20 @@ const MESSAGE = '回收：無進度，立刻結束並回報';
 function mode(env) {
   const v = String(env.AUTOPILOT_LEASE_RECLAIM_GUARD || '').toLowerCase();
   return v === 'off' || v === 'deny' ? v : 'warn';
+}
+
+// True only when fleet task show succeeds and the ticket is an active P0. Any failure denies as before.
+function isActiveP0(taskId, env) {
+  try {
+    const r = spawnSync(L.fleetBin(env), ['task', 'show', taskId, '--json'], {
+      encoding: 'utf8', timeout: 3000, env, maxBuffer: 8 * 1024 * 1024,
+    });
+    if (!r || r.status !== 0 || typeof r.stdout !== 'string') return false;
+    const obj = JSON.parse(r.stdout);
+    return obj.priority === 'P0' && obj.ended_at_ms === null;
+  } catch {
+    return false;
+  }
 }
 
 // Returns the deny reason, or '' to allow. Fail-open on every doubt.
@@ -45,6 +63,10 @@ function check(payload, env = process.env) {
     if (!rec || typeof rec !== 'object' || rec.reason !== 'no_progress') return '';
     if (typeof rec.task_id !== 'string' || !rec.task_id) return '';
     if (L.boundTaskId(payload) !== rec.task_id) return '';
+    if (isActiveP0(rec.task_id, env)) {
+      process.stderr.write(`lease-reclaim-guard: P0 task ${rec.task_id} exempt from reclaim\n`);
+      return '';
+    }
     return MESSAGE;
   } catch {
     return '';

@@ -393,6 +393,45 @@ function onSubagentStop(payload) {
     pick = fresh[0];
     fillIds = fresh.map((row) => ({ task_id: row.task_id, title: row.title }));
   }
+  try {
+    const seatDispatch = require('../scripts/lib/seat-dispatch');
+    if (seatDispatch.enabled(process.env)) {
+      const nonP0 = running.filter((row) => !row || row.priority !== 'P0').length;
+      const pressureDir = seatDispatch.pressureDirOf(process.env);
+      const band = pressureDir ? seatDispatch.bandFromDir(pressureDir, process.platform) : null;
+      const stamp = path.join(dir, 'pressure-high.json');
+      let shrinkMinutes = 0;
+      if (band === 'high') {
+        let since = now;
+        try {
+          const prev = JSON.parse(fs.readFileSync(stamp, 'utf8'));
+          if (Number.isInteger(prev.since)) since = prev.since;
+        } catch { /* first minute of this high band */ }
+        fs.writeFileSync(stamp, JSON.stringify({ since }));
+        shrinkMinutes = Math.max(0, Math.floor((now - since) / 60000));
+      } else {
+        try { fs.unlinkSync(stamp); } catch { /* no stamp */ }
+      }
+      const runningRows = running.map((row) => ({
+        id: row && row.agent_id,
+        priority: row && row.priority,
+        startedMs: row && Number.isInteger(row.started_ms) ? row.started_ms : null,
+      }));
+      const lim = seatDispatch.loadLimit({ band, runningNonP0: nonP0, shrinkMinutes, running: runningRows });
+      const judged = seatDispatch.slotDecision({
+        enabled: true,
+        S: null,
+        P: null,
+        L: lim.L,
+        runningNonP0: nonP0,
+        priority: pick && pick.priority === 'P0' ? 'P0' : 'normal',
+      });
+      if (judged.applied && !judged.allow) {
+        deficit = 0;
+        pick = undefined;
+      }
+    }
+  } catch { /* seat cap is fail-open */ }
   let decision = 'skip';
   let reason = 'no_candidates';
   if (candidates.length) reason = deficit > 0 ? 'already_suggested' : 'no_deficit';

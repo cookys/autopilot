@@ -43,6 +43,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `log-error` | PostToolUse<br>未驗證 | — | — | — |
 | `native-msg-flush` | PostToolUse<br>未驗證 | — | — | — |
 | `native-msg-record` | PostToolUse, Stop<br>未驗證 | — | — | — |
+| `no-op-rerun-guard` | PostToolUse, PreToolUse, Stop<br>未驗證 | — | — | — |
 | `operator-quote-source-guard` | PreToolUse, Stop<br>未驗證 | — | — | — |
 | `opt-in-multiplexer` | PostToolUse, PostToolUseFailure, PreToolUse, Stop<br>未驗證 | — | — | — |
 | `owner-question-guard` | Stop<br>未驗證 | — | — | — |

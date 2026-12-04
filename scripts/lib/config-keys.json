@@ -3350,6 +3350,27 @@
       ]
     },
     {
+      "name": "no_op_rerun.mode",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "hooks",
+      "default": "warn",
+      "readers": [
+        "scripts/lib/no-op-rerun.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_NO_OP_RERUN_MODE"
+      ],
+      "summary": "What to do when the same worktree, HEAD and normalized test command is already green, or a green affected range is followed by a full suite: \"warn\" (default; the tool still runs), \"block\" or \"off\". Repeated same-task sends with no new evidence always warn.",
+      "type": "enum",
+      "allowed": [
+        "warn",
+        "block",
+        "off"
+      ]
+    },
+    {
       "name": "implementer_claude_native.confirmed_at",
       "kind": "config_key",
       "audience": "user",
@@ -7870,6 +7891,21 @@
         "run_approval.mode"
       ],
       "summary": "Environment override of run_approval.mode; an unrecognised value means off."
+    },
+    {
+      "name": "AUTOPILOT_NO_OP_RERUN_MODE",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": null,
+      "readers": [
+        "scripts/lib/no-op-rerun.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "no_op_rerun.mode"
+      ],
+      "summary": "Environment override of no_op_rerun.mode. \"warn\", \"block\" or \"off\". An unrecognised value falls through to config.json, then warn."
     },
     {
       "name": "AUTOPILOT_SESSION_END_CLEANUP",

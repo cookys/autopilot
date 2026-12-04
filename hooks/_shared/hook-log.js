@@ -59,10 +59,15 @@ function logDecision(entry, opts = {}) {
   const clip = (v) => (typeof v === 'string' && v.length > 0 ? v.slice(0, 200) : undefined);
   const tool = clip(e.tool);
   const recipient = clip(e.recipient);
+  const extra = {};
+  for (const k of ['key', 'head', 'reason']) {
+    if (typeof e[k] === 'string' && e[k]) extra[k] = e[k].slice(0, 200);
+  }
   const line = JSON.stringify({
     hook: e.hook, rule: e.rule, decision: e.decision, intercepted: e.intercepted,
     ...(tool !== undefined ? { tool } : {}),
     ...(recipient !== undefined ? { recipient } : {}),
+    ...extra,
     at: e.at || new Date().toISOString(),
   });
   if (t.dflt) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

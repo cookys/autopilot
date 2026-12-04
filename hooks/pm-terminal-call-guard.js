@@ -191,8 +191,78 @@ function isReadbackScript(text) {
   return /(^|\/)pm-task-readback\.js$/.test(text);
 }
 
-// require/import of anything but a few plain builtins (incl. crypto), a child process, or the script's own name.
-const EVAL_LOADS = /pm-task-readback|child_process|\b(?:require|import)\b(?!\s*\(\s*['"](?:node:)?(?:fs|path|os|util|crypto)['"]\s*\))/;
+// A require/import call whose whole argument is one of these literals cannot load the read-back script.
+const SAFE_BUILTIN = /^(?:node:)?(?:fs(?:\/promises)?|path|os|util|crypto)$/;
+const EVAL_LOAD = Symbol('eval-load');
+
+// True when node -e/-p source can load or spawn the script. String text, comments, and import.meta do not count.
+function evalCanLoad(source) {
+  const n = source.length;
+  const ident = (c) => /[A-Za-z0-9_$]/.test(c || '');
+  const scan = (from, untilBrace) => {
+    let i = from;
+    let depth = 0;
+    while (i < n) {
+      const c = source[i];
+      if (untilBrace && c === '}' && depth === 0) return i + 1;
+      if (c === "'" || c === '"' || c === '`') {
+        const q = c;
+        i += 1;
+        while (i < n) {
+          if (source[i] === '\\') { i += 2; continue; }
+          if (q === '`' && source[i] === '$' && source[i + 1] === '{') { i = scan(i + 2, true); continue; }
+          if (source[i] === q) { i += 1; break; }
+          i += 1;
+        }
+        continue;
+      }
+      if (c === '/' && source[i + 1] === '/') { while (i < n && source[i] !== '\n') i += 1; continue; }
+      if (c === '/' && source[i + 1] === '*') {
+        i += 2;
+        while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+        i = Math.min(n, i + 2);
+        continue;
+      }
+      if (untilBrace && c === '{') { depth += 1; i += 1; continue; }
+      if (untilBrace && c === '}') { depth -= 1; i += 1; continue; }
+      const word = /^(require|import)(?![A-Za-z0-9_$])/.exec(ident(source[i - 1]) ? '' : source.slice(i));
+      if (word) {
+        let j = i + word[1].length;
+        while (j < n && /\s/.test(source[j])) j += 1;
+        if (source[j] !== '(') {
+          if (word[1] === 'import' && source[j] !== '.') throw EVAL_LOAD;
+          i = j;
+          continue;
+        }
+        j += 1;
+        while (j < n && /\s/.test(source[j])) j += 1;
+        const q = source[j];
+        if (q !== "'" && q !== '"') throw EVAL_LOAD;
+        j += 1;
+        let lit = '';
+        while (j < n && source[j] !== q) {
+          if (source[j] === '\\') { lit += source[j + 1] || ''; j += 2; continue; }
+          lit += source[j];
+          j += 1;
+        }
+        let k = j + 1;
+        while (k < n && /\s/.test(source[k])) k += 1;
+        if (source[k] !== ')' || !SAFE_BUILTIN.test(lit)) throw EVAL_LOAD;
+        i = k + 1;
+        continue;
+      }
+      i += 1;
+    }
+    return i;
+  };
+  try {
+    scan(0, false);
+    return false;
+  } catch (e) {
+    if (e === EVAL_LOAD) return true;
+    throw e;
+  }
+}
 
 function isReadbackInvocation(words) {
   const w = normalize(words);
@@ -205,7 +275,7 @@ function isReadbackInvocation(words) {
   const before = w.slice(1, idx);
   if (!before.some((x) => /^(?:-pe?|-e|--eval|--print)(?:=|$)/.test(x.text))) return true;
   // node -e/-p code before the script name: the name is only an argument, unless that code can load or spawn it.
-  return EVAL_LOADS.test(before.map((x) => x.text).join(' '));
+  return evalCanLoad(before.map((x) => x.text).join(' '));
 }
 
 const READBACK_LOST = 'pm-task-readback.js 的標準輸出被導走（>、>>、&>、管線或 $(...)／反引號擷取），內容沒有進到這個 session。請直接跑 node scripts/pm-task-readback.js <ids...>；單獨的 2>&1 可以。';

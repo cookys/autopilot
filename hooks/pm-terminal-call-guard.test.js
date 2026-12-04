@@ -436,6 +436,18 @@ test('read-back on: node -e/-p that only takes the script name as an argument pa
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
 });
 
+test('read-back on: node -e that only mentions import, child_process, or the script name in a string still passes when redirected', () => {
+  const env = rbOn();
+  const cmd = "node -e 'console.log(\"import\", \"child_process\", \"pm-task-readback\", process.argv[1]); void import.meta' scripts/pm-task-readback.js > /tmp/out";
+  assert.ok(passed(bash(cmd, { env })), cmd);
+  assert.ok(passed(bash("node -e 'require(\"fs/promises\").readFile(process.argv[1])' scripts/pm-task-readback.js > /tmp/out", { env })));
+  assert.ok(denied(bash("node -e 'import \"fs\"; require(\"fs/promises\").readFile(process.argv[1])' scripts/pm-task-readback.js > /tmp/out", { env })));
+  const file = mutant('eval-substr', 'function evalCanLoad(source) {', 'function evalCanLoad(source) { if (/pm-task-readback|child_process|\\bimport\\b/.test(source)) return true;');
+  try {
+    assert.ok(denied(bash(cmd, { env, hook: file })), 'a substring match false-blocks a string mention');
+  } finally { fs.unlinkSync(file); }
+});
+
 test('read-back on: node -e that only loads the crypto builtin still passes when stdout is diverted', () => {
   const env = rbOn();
   for (const cmd of [

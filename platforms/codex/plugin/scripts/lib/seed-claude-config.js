@@ -7,8 +7,9 @@
 //   node scripts/lib/seed-claude-config.js --sweep <parent>
 //
 // Single-shot mode creates a fresh mode-0700 directory under --parent (default os.tmpdir()) holding ONLY a
-// mode-0600 copy of `.credentials.json` from the real claude config dir (CLAUDE_CONFIG_DIR, else
-// ~/.claude), and prints its absolute path on stdout. The child therefore gets native auth but
+// mode-0600 copy of `.credentials.json`. The source is the first readable file among CLAUDE_CONFIG_DIR,
+// CLAUDE_SECURESTORAGE_CONFIG_DIR (when set), and $HOME/.claude — a symlink into another account dir counts.
+// The absolute path is printed on stdout. The child therefore gets native auth but
 // never the operator's settings.json, projects/, hooks, plugins or history. The caller owns
 // removal of the directory in single-shot mode.
 //
@@ -103,13 +104,33 @@ if (!execMode && cmd) fail('unknown or incomplete argument "--"');
 const seatErr = tokenSeatError(process.env);
 if (seatErr) fail(seatErr);
 
-const realDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-const src = path.join(realDir, '.credentials.json');
-try {
-  if (!fs.statSync(src).isFile()) throw new Error('not a regular file');
-  fs.accessSync(src, fs.constants.R_OK);
-} catch (e) {
-  fail(`source credentials missing or unreadable: ${src} (${e.message})`);
+// Same lookup the other runners use (eval scratch seeders, benchmark): the file Claude
+// actually logged in with. CLAUDE_CONFIG_DIR wins when it holds a readable file. A profile
+// dir often does not (profile-link never links credentials); the account file is then
+// $HOME/.claude/.credentials.json, which may itself be a symlink into another account dir.
+// stat follows that symlink. A missing file falls through. Never the passwd home when HOME
+// is set, so a fixture HOME cannot pick up the real account. No credential bytes are logged.
+function credentialCandidates(env) {
+  const list = [];
+  if (env.CLAUDE_CONFIG_DIR) list.push(path.join(env.CLAUDE_CONFIG_DIR, '.credentials.json'));
+  if (env.CLAUDE_SECURESTORAGE_CONFIG_DIR) list.push(path.join(env.CLAUDE_SECURESTORAGE_CONFIG_DIR, '.credentials.json'));
+  const home = env.HOME || os.homedir();
+  list.push(path.join(home, '.claude', '.credentials.json'));
+  return list;
+}
+function readableCredential(p) {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+const candidates = credentialCandidates(process.env);
+const src = candidates.find(readableCredential);
+if (!src) {
+  fail(`source credentials missing or unreadable: ${candidates[0]} (not a regular file)`);
 }
 if (check) process.exit(0);
 

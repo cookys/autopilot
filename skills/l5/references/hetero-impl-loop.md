@@ -357,7 +357,7 @@ non-reviewer dispatch of a lane, a lane already past 300 subagent turns, or 400 
 denied once and an owner panel card is opened. To continue on purpose, add `Budget-Ack: <reason, at least 8 characters>` within the brief's
 first ten lines; the dispatch passes and a `budget-ack-<lane>-<n>` row lands in the decision ledger. Do not ack to get around a runaway lane:
 the ceiling is the signal that the unit should be re-scoped, not re-run. Knobs: `subagent_budget.*` in `~/.autopilot/config.json`,
-`AUTOPILOT_SUBAGENT_BUDGET_MODE=warn|off`.
+`AUTOPILOT_SUBAGENT_BUDGET_MODE=warn|off`. Report-cap: final report <=1200 chars; write details to a file and give its path.
 
 ## Measurement and deploy-acceptance units
 

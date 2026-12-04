@@ -73,4 +73,21 @@ for v in SHIP ship Pass; do
 done
 
 [ -x "$SCRIPT" ]; assert_eq "$?" "0" "script has the executable bit"
+# --plan-repo-name: cross-repo plans (pm:...) get a receipt the gate can read; default prefix unchanged
+rm -rf "$OUT"; run "${OKARGS[@]}" >/dev/null
+assert_contains "$(cat "$OUT/mech-receipt-demo.json")" "\"plan\": \"autopilot:docs/plan.md@" "no flag: prefix stays the config repo"
+rm -rf "$OUT"; o=$(run "${OKARGS[@]}" --plan-repo-name pm); assert_eq "$?" "0" "positive: --plan-repo-name pm exits 0"
+node -e 'const r = require(process.argv[1]); process.exit(r.plan === `pm:docs/plan.md@${process.argv[2]}#demo` ? 0 : 1);' "$OUT/mech-receipt-demo.json" "$PLAN_SHA"
+assert_eq "$?" "0" "positive: receipt plan is pm:<path>@<sha>#<id>"
+git clone -q "$R" "$TEST_TMP/pm"   # the plan repo is a clone named pm
+printf 'Plan: pm:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg-pm.txt"
+(cd "$R" && node -e '
+  const g = require(process.argv[1]);
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[6], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-pm.txt" "$TEST_TMP" "$TEST_TMP/pm" >"$TEST_TMP/gate-pm.out" 2>&1)
+assert_eq "$?" "0" "the pm: receipt passes the real M6 gate"
+assert_contains "$(cat "$TEST_TMP/gate-pm.out")" "plan_receipt_ok" "pm: gate verdict is plan_receipt_ok"
+neg "illegal --plan-repo-name" "${OKARGS[@]}" --plan-repo-name 'bad name'
+neg "illegal --plan-repo-name with colon" "${OKARGS[@]}" --plan-repo-name 'a:b'
+
 finalize_test

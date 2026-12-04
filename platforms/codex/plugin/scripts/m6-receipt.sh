@@ -4,7 +4,7 @@
 # Usage:
 #   scripts/m6-receipt.sh --plan <path>@<sha> --id <mechanism id> --impl-branch <ref> \
 #       --review-json <file> --pm-msg <26-char message id> [--base <ref>] [--plan-base-sha <sha>] \
-#       [--plan-repo-root <dir>] [--repo-root <dir>] [--out-dir <dir>] [--note <text>]
+#       [--plan-repo-root <dir>] [--plan-repo-name <name>] [--repo-root <dir>] [--out-dir <dir>] [--note <text>]
 #
 #   --plan           plan path inside the plan repo and the commit that holds the final plan (B)
 #   --impl-branch    branch whose tip is merged; its changed managed files become the receipt's files[]
@@ -14,19 +14,21 @@
 #   --base           the branch it merges into (default: develop); files[] = base vs the merged tree, as the gate sees it;
 #                    regenerate if base later moves a listed file
 #   --plan-base-sha  trio-converged base A (default: the plan sha, i.e. A == B)
+#   --plan-repo-name repo prefix of the receipt plan id <name>:<path>@<sha>#<id> (default: the config repo name;
+#                    set it, e.g. pm, for a cross-repo plan); must match [A-Za-z0-9_-]+
 #   --out-dir        default <repo-root>/.autopilot/mech-receipts
 # Output: the two files, one line of JSON on stdout. Exit: 0 written, 2 usage / input mismatch (nothing written).
 # Files and blob ids come from scripts/lib/new-mechanism-gate.js (the same detector the merge gate runs), never retyped.
 # Contract: this header. Tests: hooks/tests/m6-receipt.test.sh.
 
 set -u
-PLAN= ID= BRANCH= REVIEW= PM= BASE=develop PLAN_BASE= PLAN_REPO= REPO= OUT= NOTE=
+PLAN= ID= BRANCH= REVIEW= PM= BASE=develop PLAN_BASE= PLAN_REPO= PLAN_NAME= REPO= OUT= NOTE=
 die() { echo "m6-receipt: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "missing value for $1"
   case "$1" in
     --plan) PLAN=$2 ;; --id) ID=$2 ;; --impl-branch) BRANCH=$2 ;; --review-json) REVIEW=$2 ;;
-    --pm-msg) PM=$2 ;; --base) BASE=$2 ;; --plan-base-sha) PLAN_BASE=$2 ;; --plan-repo-root) PLAN_REPO=$2 ;;
+    --pm-msg) PM=$2 ;; --base) BASE=$2 ;; --plan-base-sha) PLAN_BASE=$2 ;; --plan-repo-root) PLAN_REPO=$2 ;; --plan-repo-name) PLAN_NAME=$2 ;;
     --repo-root) REPO=$2 ;; --out-dir) OUT=$2 ;; --note) NOTE=$2 ;;
     *) die "unknown argument $1" ;;
   esac
@@ -36,6 +38,7 @@ for v in PLAN ID BRANCH REVIEW PM; do [ -n "${!v}" ] || die "--$(echo "$v" | tr 
 [[ "$PLAN" =~ ^[^@[:space:]]+@[0-9a-f]{7,40}$ ]] || die "--plan must be <path>@<sha>"
 [[ "$ID" =~ ^[A-Za-z0-9_-]+$ ]] || die "--id must match [A-Za-z0-9_-]+"
 [[ "$PM" =~ ^[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]] || die "--pm-msg must be a 26-char ULID"
+[ -z "$PLAN_NAME" ] || [[ "$PLAN_NAME" =~ ^[A-Za-z0-9_-]+$ ]] || die "--plan-repo-name must match [A-Za-z0-9_-]+"
 [ -f "$REVIEW" ] || die "--review-json file not found: $REVIEW"
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ -n "$REPO" ] || REPO=$(git rev-parse --show-toplevel) || die "not in a git repo"
@@ -43,7 +46,7 @@ SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ -n "$OUT" ] || OUT=$REPO/.autopilot/mech-receipts
 
 M6_PLAN=$PLAN M6_ID=$ID M6_BRANCH=$BRANCH M6_REVIEW=$REVIEW M6_PM=$PM M6_BASE=$BASE M6_PLAN_BASE=$PLAN_BASE \
-M6_PLAN_REPO=$PLAN_REPO M6_REPO=$REPO M6_OUT=$OUT M6_NOTE=$NOTE M6_GATE="$SELF/lib/new-mechanism-gate.js" \
+M6_PLAN_REPO=$PLAN_REPO M6_PLAN_NAME=$PLAN_NAME M6_REPO=$REPO M6_OUT=$OUT M6_NOTE=$NOTE M6_GATE="$SELF/lib/new-mechanism-gate.js" \
 exec node -e '
 const fs = require("fs"), path = require("path"), crypto = require("crypto"), cp = require("child_process");
 const E = process.env;
@@ -71,7 +74,7 @@ const mt = git(E.M6_REPO, ["merge-tree", "--write-tree", base, tip]); // what th
 if (mt.status !== 0) fail(`${E.M6_BRANCH} does not merge cleanly into ${E.M6_BASE}`);
 const det = gate.detect(E.M6_REPO, base, mt.stdout.split("\n")[0], cfg);
 if (!det.files.length) fail(`no managed file changed in ${E.M6_BASE}..${E.M6_BRANCH}`);
-const planRaw = `${cfg.repo}:${planPath}@${B}#${E.M6_ID}`;
+const planRaw = `${E.M6_PLAN_NAME || cfg.repo}:${planPath}@${B}#${E.M6_ID}`;
 const note = E.M6_NOTE || `PM ruling ${E.M6_PM}: one single-seat ${rv.verdict} review (of ${head}) counts as implements.`;
 const receipt = {
   plan: planRaw, plan_base_sha: A, trio_artifact: `trio-${E.M6_ID}.json`, pm_ruling: E.M6_PM, note,

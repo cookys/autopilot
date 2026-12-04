@@ -652,9 +652,16 @@ test('concurrent starts: each queued row is taken by exactly one SubagentStart',
   const sb = sandbox();
   const sid = 'sess-race';
   const ids = ['01M8Y1111111111111111111AA', '01M8Y2222222222222222222BB', '01M8Y3333333333333333333CC', '01M8Y4444444444444444444DD'];
-  for (const id of ids) preTool(sb, sid, `Fleet-Task: ${id}\n`);
+  for (let i = 0; i < ids.length; i += 1) {
+    run(sb, {
+      hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: sid, tool_use_id: `tu-race-${i}`,
+      tool_input: { prompt: `Fleet-Task: ${ids[i]}\n` },
+    });
+  }
   await Promise.all(ids.map((_, i) => new Promise((resolve) => {
-    const child = runAsync(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: `race-${i}` });
+    const child = runAsync(sb, {
+      hook_event_name: 'SubagentStart', session_id: sid, agent_id: `race-${i}`, tool_use_id: `tu-race-${i}`,
+    });
     child.on('close', resolve);
   })));
   const args = fs.readFileSync(sb.argvLog, 'utf8');
@@ -686,10 +693,16 @@ test('delivered start waiting on fleet cannot lose a concurrent plain launch row
   const dir = path.join(sb.live, 'subagent-refill', sid);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(dir, 'delivered.json'), JSON.stringify({ task_id: OTHER_TASK, at_ms: Date.now() }));
-  preTool(sb, sid, `Fleet-Task: ${OTHER_TASK}\n`);
-  preTool(sb, sid, `Fleet-Task: ${BRIEF_TASK}\n`);
-  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-a' });
-  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-b' });
+  run(sb, {
+    hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: sid, tool_use_id: 'tu-dq-a',
+    tool_input: { prompt: `Fleet-Task: ${OTHER_TASK}\n` },
+  });
+  run(sb, {
+    hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: sid, tool_use_id: 'tu-dq-b',
+    tool_input: { prompt: `Fleet-Task: ${BRIEF_TASK}\n` },
+  });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-a', tool_use_id: 'tu-dq-a' });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'dq-b', tool_use_id: 'tu-dq-b' });
   const args = fs.readFileSync(sb.argvLog, 'utf8');
   assert.equal(args.split(`--task ${OTHER_TASK}`).length - 1, 1);
   assert.equal(args.split(`--task ${BRIEF_TASK}`).length - 1, 1);
@@ -984,6 +997,291 @@ test('mixed budget cap blocks Stop and names only the uncapped row', () => {
   assert.match(text, /本席有 1 張可開工/);
   assert.match(text, new RegExp(CAP_A));
   assert.doesNotMatch(text, new RegExp(CAP_B));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('failed launch is retired, and a later start consumes its own row even if the other child starts first', () => {
+  const sb = sandbox();
+  const sid = 'sess-corr';
+  const taskA = '01M8C0RR00000000000000000A';
+  const taskB = '01M8C0RR00000000000000000B';
+  const taskC = '01M8C0RR00000000000000000C';
+  const taskD = '01M8C0RR00000000000000000D';
+  const queued = path.join(sb.live, 'subagent-refill', sid, 'pending-start');
+  run(sb, {
+    hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: sid, tool_use_id: 'tu-a',
+    tool_input: { prompt: `Fleet-Task: ${taskA}\n` },
+  });
+  run(sb, {
+    hook_event_name: 'PostToolUseFailure', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-a',
+    tool_input: { prompt: `Fleet-Task: ${taskA}\n` }, error: 'permission denied',
+  });
+  assert.equal(fs.existsSync(queued) ? fs.readdirSync(queued).filter((n) => n.endsWith('.json')).length : 0, 0);
+  run(sb, {
+    hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: sid, tool_use_id: 'tu-b',
+    tool_input: { prompt: `Fleet-Task: ${taskB}\n` },
+  });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-b' });
+  const afterB = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(afterB, new RegExp(`--child child-b --task ${taskB}`));
+  assert.equal(afterB.includes(taskA), false);
+
+  run(sb, {
+    hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: sid, tool_use_id: 'tu-c',
+    tool_input: { prompt: `Fleet-Task: ${taskC}\n` },
+  });
+  run(sb, {
+    hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: sid, tool_use_id: 'tu-d',
+    tool_input: { prompt: `Fleet-Task: ${taskD}\n` },
+  });
+  const tp = path.join(sb.root, 'transcripts', 'parent.jsonl');
+  fs.mkdirSync(path.dirname(tp), { recursive: true });
+  fs.writeFileSync(tp, '');
+  const subDir = path.join(sb.root, 'transcripts', sid, 'subagents');
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(path.join(subDir, 'agent-child-d.jsonl'), `${JSON.stringify({
+    type: 'user', message: { role: 'user', content: `Fleet-Task: ${taskD}\n` },
+  })}\n`);
+  fs.writeFileSync(path.join(subDir, 'agent-child-c.jsonl'), `${JSON.stringify({
+    type: 'user', message: { role: 'user', content: `Fleet-Task: ${taskC}\n` },
+  })}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-d', transcript_path: tp });
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-c', transcript_path: tp });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`--child child-d --task ${taskD}`));
+  assert.match(args, new RegExp(`--child child-c --task ${taskC}`));
+  assert.equal(args.includes(`--task ${taskC}`) && args.includes(`--child child-d --task ${taskC}`), false);
+  assert.equal(fs.readdirSync(queued).filter((n) => n.endsWith('.json')).length, 0);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('concurrent SubagentStarts with child reporting off each consume one delivered task', async () => {
+  const sb = sandbox();
+  const sid = 'sess-claim';
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const idA = '01M8CLAIM0000000000000000A';
+  const idB = '01M8CLAIM0000000000000000B';
+  fs.writeFileSync(path.join(dir, 'delivered.json'), JSON.stringify({
+    task_id: idA, task_ids: [idA, idB], at_ms: Date.now(),
+  }));
+  const extra = { AUTOPILOT_AGENT_CHILD_REPORT: 'off' };
+  const tp = path.join(sb.root, 'transcripts', 'parent.jsonl');
+  fs.mkdirSync(path.dirname(tp), { recursive: true });
+  fs.writeFileSync(tp, '');
+  const subDir = path.join(sb.root, 'transcripts', sid, 'subagents');
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(path.join(subDir, 'agent-claim-a.jsonl'), `${JSON.stringify({
+    type: 'user', message: { role: 'user', content: `Fleet-Task: ${idA}\n` },
+  })}\n`);
+  fs.writeFileSync(path.join(subDir, 'agent-claim-b.jsonl'), `${JSON.stringify({
+    type: 'user', message: { role: 'user', content: `Fleet-Task: ${idB}\n` },
+  })}\n`);
+  await Promise.all(['claim-a', 'claim-b'].map((agentId) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [HOOK], { env: envOf(sb, extra), stdio: ['pipe', 'ignore', 'ignore'] });
+    child.stdin.end(JSON.stringify({
+      hook_event_name: 'SubagentStart', session_id: sid, agent_id: agentId, transcript_path: tp,
+    }));
+    child.on('close', resolve);
+  })));
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.equal(args.split(`--task ${idA}`).length - 1, 1);
+  assert.equal(args.split(`--task ${idB}`).length - 1, 1);
+  assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('true || scripts/dispatch-author.sh does not count as a dispatcher launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'true || scripts/dispatch-author.sh' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('true || (scripts/dispatch-author.sh) does not count as a dispatcher launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'true || (scripts/dispatch-author.sh)' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('true || newline scripts/dispatch-author.sh does not count as a dispatcher launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'true ||\n scripts/dispatch-author.sh' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('two queue rows without a launch id are not claimed until the transcript names one', () => {
+  const sb = sandbox();
+  const sid = 'sess-ambig';
+  const taskA = '01M8AMBG00000000000000000A';
+  const taskB = '01M8AMBG00000000000000000B';
+  const queued = path.join(sb.live, 'subagent-refill', sid, 'pending-start');
+  preTool(sb, sid, `Fleet-Task: ${taskA}\n`);
+  preTool(sb, sid, `Fleet-Task: ${taskB}\n`);
+  const blind = run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-blind' });
+  assert.equal(blind.stdout, '');
+  assert.equal(fs.existsSync(sb.argvLog), false);
+  assert.equal(fs.readdirSync(queued).filter((n) => n.endsWith('.json')).length, 2);
+  const tp = path.join(sb.root, 'transcripts', 'parent.jsonl');
+  fs.mkdirSync(path.dirname(tp), { recursive: true });
+  fs.writeFileSync(tp, '');
+  const subDir = path.join(sb.root, 'transcripts', sid, 'subagents');
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(path.join(subDir, 'agent-child-b.jsonl'), `${JSON.stringify({
+    type: 'user', message: { role: 'user', content: `Fleet-Task: ${taskB}\n` },
+  })}\n`);
+  run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-b', transcript_path: tp });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`--child child-b --task ${taskB}`));
+  assert.equal(args.includes(taskA), false);
+  const left = fs.readdirSync(queued).filter((n) => n.endsWith('.json'));
+  assert.equal(left.length, 1);
+  assert.match(fs.readFileSync(path.join(queued, left[0]), 'utf8'), new RegExp(taskA));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('report off: transcript picks B from delivered [A, B] and leaves A', () => {
+  const sb = sandbox();
+  const sid = 'sess-deliv-b';
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const idA = '01M8DEMV00000000000000000A';
+  const idB = '01M8DEMV00000000000000000B';
+  fs.writeFileSync(path.join(dir, 'delivered.json'), JSON.stringify({
+    task_id: idA, task_ids: [idA, idB], at_ms: Date.now(),
+  }));
+  const tp = path.join(sb.root, 'transcripts', 'parent.jsonl');
+  fs.mkdirSync(path.dirname(tp), { recursive: true });
+  fs.writeFileSync(tp, '');
+  const subDir = path.join(sb.root, 'transcripts', sid, 'subagents');
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(path.join(subDir, 'agent-child-b.jsonl'), `${JSON.stringify({
+    type: 'user', message: { role: 'user', content: `Fleet-Task: ${idB}\n` },
+  })}\n`);
+  run(sb, {
+    hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-b', transcript_path: tp,
+  }, { AUTOPILOT_AGENT_CHILD_REPORT: 'off' });
+  const args = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(args, new RegExp(`--child child-b --task ${idB}`));
+  assert.equal(args.includes(idA), false);
+  const left = JSON.parse(fs.readFileSync(path.join(dir, 'delivered.json'), 'utf8'));
+  assert.equal(left.task_id, idA);
+  assert.deepEqual(left.task_ids, [idA]);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('Stop does not deliver a fresh pending.json when the current floor seat is stale or the named task is budget_capped', () => {
+  const sb = sandbox();
+  function plant(sid, floorSeat) {
+    const dir = path.join(sb.live, 'subagent-refill', sid);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, 'pending.json'), JSON.stringify({
+      task_id: TASK, title: '過期建議', deficit: 1, at_ms: Date.now(),
+    }));
+    const floor = floorFile(sb, { seats: [{ seat: 'seat1', productive: 0, queued: 0, startable: 1, ...floorSeat }] });
+    return floor;
+  }
+  const staleFloor = plant('sess-pend-stale', {
+    stale: true,
+    startable_tasks: [{ task_id: TASK, title: '過期建議', budget_capped: false }],
+  });
+  const stale = run(sb, { hook_event_name: 'Stop', session_id: 'sess-pend-stale' }, { FLOOR_JSON: staleFloor });
+  assert.equal(stale.stdout, '');
+  assert.match(stale.stderr, /stop-fill 放行（stale）/);
+  assert.doesNotMatch(`${stale.stdout}${stale.stderr}`, new RegExp(TASK));
+
+  const capFloor = plant('sess-pend-cap', {
+    capped: null,
+    startable_tasks: [{ task_id: TASK, title: '過期建議', budget_capped: true }],
+  });
+  const capped = run(sb, { hook_event_name: 'Stop', session_id: 'sess-pend-cap' }, { FLOOR_JSON: capFloor });
+  assert.equal(capped.stdout, '');
+  assert.match(capped.stderr, /stop-fill 放行（budget）/);
+  assert.doesNotMatch(`${capped.stdout}${capped.stderr}`, new RegExp(TASK));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('full seat address wins over an earlier short name from another courier', () => {
+  const sb = sandbox();
+  const own = 'ns/alpha/lead';
+  const other = '01M8OTHERSEAT0000000000001';
+  const floor = floorFile(sb, {
+    seats: [
+      { seat: 'lead', stale: true, startable: 1, productive: 0, startable_tasks: [{ task_id: other, title: '別席', budget_capped: false }] },
+      { seat: own, stale: false, startable: 1, productive: 0, startable_tasks: [{ task_id: CAP_A, title: '本席', budget_capped: false }] },
+    ],
+  });
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-seat' }, { FLOOR_JSON: floor, FLEET_ADDRESS: own });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(CAP_A));
+  assert.doesNotMatch(body.reason, new RegExp(other));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('false && scripts/dispatch-author.sh; true does not count as a dispatcher launch', () => {
+  const sb = sandbox();
+  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
+  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
+  const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
+  run(sb, {
+    hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
+    tool_input: { command: 'false && scripts/dispatch-author.sh; true' },
+  }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('Stop delivery of a fresh pending.json obeys the stop-fill knob and the two-block budget', () => {
+  const sb = sandbox();
+  function plant(sid) {
+    const dir = path.join(sb.live, 'subagent-refill', sid);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, 'pending.json'), JSON.stringify({
+      task_id: TASK, title: '待送', deficit: 1, at_ms: Date.now(),
+    }));
+    return dir;
+  }
+  const offDir = plant('sess-off-deliver');
+  const off = run(sb, { hook_event_name: 'Stop', session_id: 'sess-off-deliver' }, { AUTOPILOT_STOP_FILL: 'off' });
+  assert.equal(off.stdout, '');
+  assert.equal(fs.existsSync(path.join(offDir, 'pending.json')), true);
+
+  const capDir = plant('sess-cap-deliver');
+  fs.writeFileSync(path.join(capDir, 'stop-fill.json'), `${JSON.stringify({ launched: false, blocks: 2 })}\n`);
+  const capped = run(sb, { hook_event_name: 'Stop', session_id: 'sess-cap-deliver' });
+  assert.equal(capped.stdout, '');
+  assert.equal(fs.existsSync(path.join(capDir, 'pending.json')), true);
+
+  const openDir = plant('sess-open-deliver');
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-open-deliver' });
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  const state = JSON.parse(fs.readFileSync(path.join(openDir, 'stop-fill.json'), 'utf8'));
+  assert.equal(state.blocks, 1);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

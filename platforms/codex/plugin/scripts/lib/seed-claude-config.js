@@ -7,11 +7,14 @@
 //   node scripts/lib/seed-claude-config.js --sweep <parent>
 //
 // Single-shot mode creates a fresh mode-0700 directory under --parent (default os.tmpdir()) holding ONLY a
-// mode-0600 copy of `.credentials.json`. The source is the first readable file among CLAUDE_CONFIG_DIR,
-// CLAUDE_SECURESTORAGE_CONFIG_DIR (when set), and $HOME/.claude — a symlink into another account dir counts.
-// The absolute path is printed on stdout. The child therefore gets native auth but
-// never the operator's settings.json, projects/, hooks, plugins or history. The caller owns
+// mode-0600 copy of `.credentials.json` when a source file is readable. The source is the first readable
+// file among CLAUDE_CONFIG_DIR, CLAUDE_SECURESTORAGE_CONFIG_DIR (when set), and $HOME/.claude — a symlink
+// into another account dir counts. The absolute path is printed on stdout. The child therefore gets native
+// auth but never the operator's settings.json, projects/, hooks, plugins or history. The caller owns
 // removal of the directory in single-shot mode.
+// A declared token seat (AUTOPILOT_TOKEN_SEAT=1) with a non-empty CLAUDE_CODE_OAUTH_TOKEN and no readable
+// source file gets that same mode-0700 directory empty: the child authenticates with the inherited env
+// token and still never receives the real config dir. A declared seat with no token is refused first.
 //
 // --exec seeds that same directory, spawns <cmd> with stdio inherited and CLAUDE_CONFIG_DIR set to
 // the seeded dir, then removes the dir when the child exits, is killed, or cannot be spawned.
@@ -28,10 +31,12 @@
 // SEED_TEST_PAUSE_AFTER_WRITE_MS (TEST-ONLY, honoured only when set): --exec blocks that many ms right after the
 // credentials copy is written, so a test can signal the wrapper inside the seeding window. Never set in production.
 //
-// --check validates that the source credentials file is readable and creates nothing.
+// --check validates that a source credentials file is readable, or that this process is a token seat
+// with a non-empty CLAUDE_CODE_OAUTH_TOKEN, and creates nothing.
 // --check combined with --exec is an error.
 // Fails closed: exit 2 with a one-line stderr message when the source credentials are missing
-// or the directory cannot be built (a half-built directory is removed). Node built-ins only.
+// (unless the token-seat exception above applies) or the directory cannot be built (a half-built
+// directory is removed). Node built-ins only.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -129,7 +134,13 @@ function readableCredential(p) {
 }
 const candidates = credentialCandidates(process.env);
 const src = candidates.find(readableCredential);
-if (!src) {
+// Token seat: env token is the auth. A missing credentials file is not a failure; the throwaway
+// dir is empty. An ordinary seat, or a declared seat whose token is empty, still fails closed
+// (the empty-token case already exited via tokenSeatError).
+const tokenSeatEmptyOk = process.env.AUTOPILOT_TOKEN_SEAT === '1'
+  && typeof process.env.CLAUDE_CODE_OAUTH_TOKEN === 'string'
+  && process.env.CLAUDE_CODE_OAUTH_TOKEN.length > 0;
+if (!src && !tokenSeatEmptyOk) {
   fail(`source credentials missing or unreadable: ${candidates[0]} (not a regular file)`);
 }
 if (check) process.exit(0);
@@ -141,9 +152,11 @@ function buildSeed(onCreated) {
     dir = fs.mkdtempSync(path.join(parent, 'claude-config-'));
     if (onCreated) onCreated(dir);
     fs.chmodSync(dir, 0o700);
-    const dst = path.join(dir, '.credentials.json');
-    fs.writeFileSync(dst, fs.readFileSync(src), { mode: 0o600 });
-    fs.chmodSync(dst, 0o600);
+    if (src) {
+      const dst = path.join(dir, '.credentials.json');
+      fs.writeFileSync(dst, fs.readFileSync(src), { mode: 0o600 });
+      fs.chmodSync(dst, 0o600);
+    }
     // Test-only (SEED_TEST_PAUSE_AFTER_WRITE_MS): block here, credentials copy on disk, so a test can signal the window.
     const pauseMs = Number(process.env.SEED_TEST_PAUSE_AFTER_WRITE_MS || 0);
     if (pauseMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pauseMs);

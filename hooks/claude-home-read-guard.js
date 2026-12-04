@@ -124,9 +124,11 @@ function editFileOk(f) {
   return f.split('/').slice(1).every((x) => x && x !== '.' && x !== '..') && !CRED_NAME.test(path.basename(f));
 }
 // The card text itself declares the scope. One line, across question and background:
-// AUTOPILOT-CLAUDE-HOME-GRANT {"option":"<chosen label>","mode":"edit|copy|usage|hooks-read","hours":N,...}
+// AUTOPILOT-CLAUDE-HOME-GRANT {"option":"<chosen label>","mode":"edit|copy|usage|hooks-read|drift-md","hours":N,...}
 const GRANT_MARK = 'AUTOPILOT-CLAUDE-HOME-GRANT';
-const HOURS_CAP = { edit: 24, copy: 168, usage: 168, 'hooks-read': 168 };
+const HOURS_CAP = { edit: 24, copy: 168, usage: 168, 'hooks-read': 168, 'drift-md': 168 };
+// drift-md (card-bound): one command line and one file. The command is the whole string after trim.
+const DRIFT_MD_CMD = 'fleet-drift --md-only';
 function courierJson(result) {
   if (!result || result.status !== 0) return null;
   try {
@@ -209,7 +211,7 @@ function cardGrants(wanted = 'usage', all = false) {
       const grant = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (grant.card !== name.slice(0, -5) || typeof grant.answer !== 'string' || !grant.answer ||
           !/^[0-9a-f]{64}$/.test(grant.content_sha256) || grant.mode !== wanted || typeof grant.verified_at !== 'string') continue;
-      if ((wanted === 'hooks-read' || wanted === 'copy' || wanted === 'edit') && !(Date.parse(grant.expires_at) > Date.now())) continue;   // these grants must carry a future expiry
+      if ((wanted === 'hooks-read' || wanted === 'copy' || wanted === 'edit' || wanted === 'drift-md') && !(Date.parse(grant.expires_at) > Date.now())) continue;   // these grants must carry a future expiry
       if (wanted === 'copy' && !(Array.isArray(grant.items) && grant.items.length && grant.items.every(copyItemOk) &&
           typeof grant.dest === 'string' && path.isAbsolute(grant.dest))) continue;
       if (wanted === 'edit' && !(Array.isArray(grant.files) && grant.files.length && grant.files.every(editFileOk) &&
@@ -231,6 +233,37 @@ function cardGrants(wanted = 'usage', all = false) {
   return found;
 }
 function cardGrantAllowed(wanted = 'usage') { return cardGrants(wanted).length > 0; }
+// Real config dir: the same root the guard already protects (HOME/.claude, realpath).
+function realConfigDir() {
+  const home = realOrLexical(process.env.HOME || require('node:os').homedir());
+  return realOrLexical(path.join(home, '.claude'));
+}
+function driftMdPath() { return path.join(realConfigDir(), 'CLAUDE.md'); }
+function driftCommandExact(command) { return typeof command === 'string' && command.trim() === DRIFT_MD_CMD; }
+function mentionsFleetDrift(command) { return typeof command === 'string' && command.includes('fleet-drift'); }
+// The ids come from the grant file the courier just re-verified, never from a literal in this check.
+function logDriftUse(grant) {
+  let file;
+  try { file = require('./_shared/hook-log.js').logPath(); } catch (e) {
+    process.stderr.write(`claude-home-read-guard: cannot record drift-md grant: ${e.message}\n`);
+    return false;
+  }
+  if (!file) return true;
+  const line = `${JSON.stringify({ hook: 'claude-home-read-guard', rule: 'drift-md', decision: 'allow', intercepted: false, card: grant.card, answer: grant.answer, at: new Date().toISOString() })}\n`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(file, line, { mode: 0o600 });
+    return true;
+  } catch (e) {
+    process.stderr.write(`claude-home-read-guard: cannot record drift-md grant: ${e.message}\n`);
+    return false;
+  }
+}
+function driftGrantUsed() {
+  const grants = cardGrants('drift-md', true);
+  if (!grants.length) return false;
+  return logDriftUse(grants[0]);
+}
 // Card-bound edit exception: read AND write of exactly the listed files, nothing else under the config dir.
 function editGrantCovers(p) { return cardGrants('edit', true).some((g) => g.files.some((f) => realOrLexical(f) === p)); }
 // Card-bound copy exception: read-only, whole-command shape check. Only a single plain tar -c / find (names only) / sha256sum whose
@@ -636,8 +669,17 @@ function deny(p) {
 function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null;
-  if (name === 'Bash') hit = bashDecision(input.command || '', payload);
-  else if (name === 'Read') hit = targetDecision(input.file_path, payload);
+  if (name === 'Bash') {
+    const command = input.command || '';
+    hit = bashDecision(command, payload);
+    if (mentionsFleetDrift(command)) {
+      if (!(driftCommandExact(command) && driftGrantUsed())) hit = hit || driftMdPath();
+      else hit = null;
+    }
+  } else if (name === 'Read') {
+    hit = targetDecision(input.file_path, payload);
+    if (hit && typeof input.file_path === 'string' && expand(input.file_path, payload.cwd || process.cwd()) === driftMdPath() && driftGrantUsed()) hit = null;
+  }
   else if (['Edit','Write','MultiEdit','NotebookEdit'].includes(name)) hit = targetDecision(input.file_path || input.notebook_path, payload, { write: true });
   else if (name === 'Grep' || name === 'Glob') {
     const root = expand(input.path || payload.cwd || '.', payload.cwd || process.cwd());

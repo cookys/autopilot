@@ -30,8 +30,8 @@ if (action === 'revoke') {
     i.split('/').every((x) => x && x !== '.' && x !== '..' && !credName.test(x)));
   const copyOk = mode !== 'copy' || (itemsOk && typeof dest === 'string' && path.isAbsolute(dest) && !/(?:^|\/)\.claude(?:\/|$)/.test(path.normalize(dest)) &&
     Date.parse(expires) <= Date.now() + 7 * 864e5);
-  if (!['usage', 'hooks-read', 'copy', 'edit'].includes(mode) || (mode !== 'usage' && !(Date.parse(expires) > Date.now())) || !copyOk || !editOk || !answer || !/^[0-9a-f]{64}$/.test(sha || '')) {
-    console.error('Invalid mode, answer, content SHA-256, (hooks-read/copy) --expires-at, or (copy) --items/--dest, or (edit) --files'); process.exit(2);
+  if (!['usage', 'hooks-read', 'copy', 'edit', 'drift-md'].includes(mode) || (mode !== 'usage' && !(Date.parse(expires) > Date.now())) || !copyOk || !editOk || !answer || !/^[0-9a-f]{64}$/.test(sha || '')) {
+    console.error('Invalid mode, answer, content SHA-256, (hooks-read/copy/drift-md) --expires-at, or (copy) --items/--dest, or (edit) --files'); process.exit(2);
   }
   const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet', ['decision', 'verify', card, answer, '--content-sha256', sha], { encoding: 'utf8', timeout: 3000 });
   if (result.status !== 0) {

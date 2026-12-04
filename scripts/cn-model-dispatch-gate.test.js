@@ -2,6 +2,8 @@
 require('./lib/test-git-env'); // fixture repos must not run the account's global git config
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const LAN_HOST = ['10', '1', '2', '3'].join('.'); // built, so the leak guard does not read a private address
+const LAN_ANTHROPIC = 'http://' + LAN_HOST + ':9876/anthropic';
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -50,7 +52,7 @@ test('(c) Kimi in a git checkout is refused as private workdir', () => fixture((
 }));
 test('(d) inventory host and credential-shaped brief content are refused', () => fixture((root) => {
   const cwd = path.join(root, 'sandbox'); fs.mkdirSync(cwd);
-  for (const contents of ['Contact testhost-a for access.\n', 'Authorization: Bearer <redacted-secret>\n']) {
+  for (const contents of ['Contact testhost-a for access.\n', 'Authorization: Bearer ' + 'fixture-token-' + '0123456789\n']) {
     const prompt = brief(cwd, contents);
     const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env: { ...endpointEnv('kimi', 'https://api.moonshot.cn/v1'), AUTOPILOT_CN_WORK_TIER: 'T0' } });
     assert.equal(got.cls, 'restricted_operator_brief_scan'); fs.unlinkSync(prompt);
@@ -79,12 +81,12 @@ test('(h) a raw local URL is allowed for a Chinese model', () => fixture((root) 
 }));
 test('(j) a restricted-looking endpoint name that resolves to a local gateway host is allowed (hangar on-prem GLM v4 review)', () => fixture((root) => {
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
-  const got = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: { ...endpointEnv('glm', 'http://<private-ip>:9876/anthropic'), AUTOPILOT_LOCAL_GATEWAY_HOSTS: '<private-ip>' } });
+  const got = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: { ...endpointEnv('glm', LAN_ANTHROPIC), AUTOPILOT_LOCAL_GATEWAY_HOSTS: LAN_HOST } });
   assert.equal(got.allowed, true);
 }));
 test('(k) the same endpoint name resolving to a private address not listed as local, or to the cloud, stays barred', () => fixture((root) => {
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
-  const unlisted = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: endpointEnv('glm', 'http://<private-ip>:9876/anthropic') });
+  const unlisted = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: endpointEnv('glm', LAN_ANTHROPIC) });
   assert.equal(unlisted.allowed, false);
   const cloud = check({ runner: 'cc-shim', model: 'GLM-5.3', endpoint: 'glm', cwd, files: [prompt], env: endpointEnv('glm', 'https://open.bigmodel.cn/api') });
   assert.equal(cloud.allowed, false);

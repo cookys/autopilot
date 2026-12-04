@@ -1,0 +1,86 @@
+{
+  "plan": "autopilot:project/plans/2026-12-05-no-op-rerun-guard.md@b1ddcd146432439f8d64bb0cb2302b5dce2d3fe1#noop-rerun",
+  "plan_base_sha": "b1ddcd146432439f8d64bb0cb2302b5dce2d3fe1",
+  "trio_artifact": "trio-noop-rerun.json",
+  "pm_ruling": "01M916A8GGP3Q293789V5RG6B8",
+  "note": "PM ruling 01M916A8GGP3Q293789V5RG6B8: generation 3 over cap 2. Last finding quality-suite-bypass refuted: quality-pipeline invocation is intentionally a whole suite (round-1 finding 5/6 design); mode is warn; six leftover edge classes go to follows tickets.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "noop-rerun",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "851ab35e105bdc1727e7a8c1c2dbb4aaecc0d394",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"🟠 [quality-suite-bypass] MUST-FIX isBareSuite still returns true for a recognized quality-pipeline invocation without arguments before reaching the npm/bun allowlist. Consequently, segmentRangeCovered can block it using a partial-coverage receipt, violating the specification’s four-command restriction. Remove the quality-invocation shortcut and add a regression assertion that it cannot receive a rule-b block.\",\"class\":\"whole-suite-allowlist-bypass\",\"class_sites\":[\"scripts/lib/no-op-rerun.js:150\"]}",
+      "findings_list": [
+        "{\"claim\":\"🟠 [quality-suite-bypass] MUST-FIX isBareSuite still returns true for a recognized quality-pipeline invocation without arguments before reaching the npm/bun allowlist. Consequently, segmentRangeCovered can block it using a partial-coverage receipt, violating the specification’s four-command restriction. Remove the quality-invocation shortcut and add a regression assertion that it cannot receive a rule-b block.\",\"class\":\"whole-suite-allowlist-bypass\",\"class_sites\":[\"scripts/lib/no-op-rerun.js:150\"]}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/tmp/dispatch-review-log-l1iquD",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "05dd82b30410389693410f8ec49b485d7ef0e3f712bdff694961c97c60d89cbe",
+      "head_sha": "851ab35e105bdc1727e7a8c1c2dbb4aaecc0d394"
+    },
+    "basis": "pm_adjudicated",
+    "generation": 3,
+    "generation_cap": 2,
+    "pm_msg": "01M916A8GGP3Q293789V5RG6B8",
+    "follows_task": "01M90P27MG6F5FSGVVGADXYGSM"
+  },
+  "files": [
+    {
+      "path": "hooks/README.md",
+      "mode": "100644",
+      "before": "81daf1a2364eb1a1c5108559b8496028e8a4841f",
+      "after": "8db79f1c068fd227622ad8266462eb2871a2ade5"
+    },
+    {
+      "path": "hooks/_shared/hook-log.js",
+      "mode": "100644",
+      "before": "27ab037e489e934462168822eebc3905f8e33edd",
+      "after": "b26097f80ee156a86917bb61585a719a82f6dae0"
+    },
+    {
+      "path": "hooks/gates.tsv",
+      "mode": "100644",
+      "before": "62fe128b3bdd1142550141ac62f0781f5a017dfe",
+      "after": "64d56f95813dda36bbc6de3f22d0919112348316"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "d42f6fa5f10152276ca3c1c13e4bb9fad343fb2c",
+      "after": "ec471d88a596a76ca0012eb8ecf9d8b41b9398e3"
+    },
+    {
+      "path": "hooks/no-op-rerun-guard.js",
+      "mode": "100644",
+      "before": null,
+      "after": "f10c4bed392068d02e7553d955565d57cccd2153"
+    },
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "76f531b540d263ea0213c6695e3914e2a17658d7",
+      "after": "60df5f974ce59a3e3dc26ebe9e0cf43940cd94f1"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "f8d239b8ce7629ae73180537daa3ff0a18f0aea6",
+      "after": "9109c6bc0c7123669221f51e253409f3e501e7cc"
+    },
+    {
+      "path": "scripts/lib/no-op-rerun.js",
+      "mode": "100644",
+      "before": null,
+      "after": "3599bc13a2d6a2a56bf63a8e8cf1742985aa25aa"
+    }
+  ]
+}

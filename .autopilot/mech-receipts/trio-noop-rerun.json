@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "e240f37b4bab809ab25f1d87b58f3c1fb8828d25fff61cfc51e72d1cad5800e2",
+  "note": "Plan base b1ddcd146432439f8d64bb0cb2302b5dce2d3fe1 (A == B, no later plan edit); no trio plan review. PM ruling 01M916A8GGP3Q293789V5RG6B8: generation 3 over cap 2. Last finding quality-suite-bypass refuted: quality-pipeline invocation is intentionally a whole suite (round-1 finding 5/6 design); mode is warn; six leftover edge classes go to follows tickets."
+}

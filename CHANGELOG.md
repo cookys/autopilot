@@ -17,6 +17,7 @@
 - `pm_terminal_guard` default changed.
 - `subagent_budget.lane_dispatch_max`, `subagent_budget.concurrent_advise_max` defaults are 8.
 - `m6.plan_repo`: plan repo path for M6.
+- `no_op_rerun.mode`, `AUTOPILOT_NO_OP_RERUN_MODE`: no-op rerun guard, default warn (block is opt-in).
 
 ## 3.0.0-alpha.14
 - check-plan-graduation (BL-0349 items 2 and 3): `run()` now sets the explicit `--plans-dir` mode from its own options, so a later run in the same process reads the registry directories again. Deliberate behaviour, noted here: with `--plans-dir`, the peer-row Id lookup reads that tree (plan and `_archive`) instead of the registry archive; the default invocation is unchanged.

@@ -291,3 +291,183 @@ test('(11) a symlinked state dir is not written; a symlinked receipt does not tr
   assert.equal(fs.readFileSync(secret, 'utf8'), 'keep');
   assert.equal(fs.lstatSync(file).isSymbolicLink(), false);
 });
+
+test('effective-head-pin: a cd target HEAD change does not record; a stable target does', () => {
+  const repoB = '/wt/repoB';
+  const cmd = 'cd /wt/repoB && npm test -- src/a.test.js';
+  const moving = { [WT]: HEAD, [repoB]: HEAD };
+  const headFor = (dir) => moving[dir] || '';
+  const changed = fresh();
+  decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: cmd, store: changed, mode: 'block',
+    toolUseId: 'pin-move', headFor,
+  });
+  moving[repoB] = HEAD2;
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: cmd, exitCode: 0, store: changed, mode: 'block',
+    toolUseId: 'pin-move', headFor,
+  });
+  const afterMove = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: cmd, store: changed, mode: 'block', headFor,
+  });
+  assert.equal(afterMove.decision, 'allow');
+  assert.deepEqual(changed.green, {});
+
+  const stableHeads = { [WT]: HEAD, [repoB]: HEAD };
+  const stableFor = (dir) => stableHeads[dir] || '';
+  const stable = fresh();
+  decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: cmd, store: stable, mode: 'block',
+    toolUseId: 'pin-stay', headFor: stableFor,
+  });
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: cmd, exitCode: 0, store: stable, mode: 'block',
+    toolUseId: 'pin-stay', headFor: stableFor,
+  });
+  const hit = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: cmd, store: stable, mode: 'block', headFor: stableFor,
+  });
+  assert.equal(hit.rule, 'a');
+});
+
+test('filtered-file-coverage: a name filter does not credit the file; the unfiltered file does', () => {
+  const range = ['src/a.test.js'];
+  const filteredCmd = 'npm test -- src/a.test.js --testNamePattern=one';
+  const fileCmd = 'npm test -- src/a.test.js';
+  const filtered = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: filteredCmd, exitCode: 0,
+    store: filtered, mode: 'block', affectedRange: range,
+  });
+  const suite = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm test', store: filtered, mode: 'block',
+  });
+  assert.equal(suite.decision, 'allow');
+  assert.equal(suite.rule, null);
+  const exact = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: filteredCmd, store: filtered, mode: 'block',
+  });
+  assert.equal(exact.rule, 'a');
+
+  const plain = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: fileCmd, exitCode: 0,
+    store: plain, mode: 'block', affectedRange: range,
+  });
+  const covered = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm test', store: plain, mode: 'block',
+  });
+  assert.equal(covered.rule, 'b');
+});
+
+test('test-prefixed-selector: testsOther is a selector; npm test and npm run test stay full suites', () => {
+  assert.equal(isFullSuite('npm run test -- testsOther'), false);
+  assert.equal(isFullSuite('npm test testsOther'), false);
+  assert.equal(isFullSuite('npm test'), true);
+  assert.equal(isFullSuite('npm run test'), true);
+  const store = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'npm test -- src/a.test.js', exitCode: 0,
+    store, mode: 'block', affectedRange: ['src/a.test.js'],
+  });
+  const named = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm run test -- testsOther', store, mode: 'block',
+  });
+  assert.equal(named.decision, 'allow');
+  assert.equal(named.rule, null);
+  const suite = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm run test', store, mode: 'block',
+  });
+  assert.equal(suite.rule, 'b');
+});
+
+test('preserve-argument-boundaries: quoted paths stay one token; executable quotes share a key', () => {
+  assert.notEqual(normalizedCommand('pytest "a b.py"'), normalizedCommand('pytest a b.py'));
+  assert.equal(normalizedCommand('pytest "a b.py"'), normalizedCommand("pytest 'a b.py'"));
+  assert.equal(commandKey(WT, HEAD, normalizedCommand("'pytest' \"a b.py\"")), commandKey(WT, HEAD, normalizedCommand('pytest "a b.py"')));
+  const store = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'pytest "a b.py"', exitCode: 0, store, mode: 'block',
+  });
+  const split = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'pytest a b.py', store, mode: 'block',
+  });
+  assert.equal(split.decision, 'allow');
+  const same = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: "'pytest' 'a b.py'", store, mode: 'block',
+  });
+  assert.equal(same.rule, 'a');
+});
+
+test('directory-stack-context: pushd and popd record nothing and do not block the original tree', () => {
+  const store = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'pushd /wt/repoB && npm test', exitCode: 0,
+    store, mode: 'block',
+  });
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'popd && npm test', exitCode: 0,
+    store, mode: 'block',
+  });
+  assert.deepEqual(store.green, {});
+  const original = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm test', store, mode: 'block',
+  });
+  assert.equal(original.decision, 'allow');
+  const again = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'pushd /wt/repoB && npm test', store, mode: 'block',
+  });
+  assert.equal(again.decision, 'allow');
+  assert.equal(again.rule, null);
+});
+
+test('mixed-test-chain: rule a blocks only when every segment is green', () => {
+  const chain = 'npm test -- src/a.test.js && npm test -- src/b.test.js';
+  const partial = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'npm test -- src/a.test.js', exitCode: 0,
+    store: partial, mode: 'block',
+  });
+  const open = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: chain, store: partial, mode: 'block',
+  });
+  assert.equal(open.decision, 'allow');
+  assert.equal(open.rule, null);
+  const full = fresh();
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'npm test -- src/a.test.js', exitCode: 0,
+    store: full, mode: 'block',
+  });
+  decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'npm test -- src/b.test.js', exitCode: 0,
+    store: full, mode: 'block',
+  });
+  const hit = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: chain, store: full, mode: 'block',
+  });
+  assert.equal(hit.rule, 'a');
+});
+
+test('mixed-test-chain: rule b blocks only when every segment is a covered suite', () => {
+  const range = ['src/a.test.js'];
+  const seed = (store) => decideNoOpRerun({
+    phase: 'record', worktreeReal: WT, head: HEAD, command: 'npm test -- src/a.test.js', exitCode: 0,
+    store, mode: 'block', affectedRange: range,
+  });
+  const partial = fresh();
+  seed(partial);
+  const open = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm test && npm test -- src/b.test.js',
+    store: partial, mode: 'block',
+  });
+  assert.equal(open.decision, 'allow');
+  assert.equal(open.rule, null);
+  assert.equal(isFullSuite('npm test && npm test -- src/b.test.js'), false);
+  const full = fresh();
+  seed(full);
+  const hit = decideNoOpRerun({
+    phase: 'check', worktreeReal: WT, head: HEAD, command: 'npm test && npm test', store: full, mode: 'block',
+  });
+  assert.equal(hit.rule, 'b');
+  assert.equal(isFullSuite('npm test && npm test'), true);
+});

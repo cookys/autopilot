@@ -17,6 +17,7 @@ const { lex, normalize } = require('../../hooks/lib/bash-lexer.js');
 
 const REASON = '已綠，結果不會變';
 const AMBIGUOUS_SEP = new Set(['||', ';', '|', '&']);
+const UNSUPPORTED_DIR = new Set(['pushd', 'popd', 'dirs']);
 const BENIGN_FLAGS = new Set([
   '--silent', '--verbose', '-s', '--coverage', '--no-coverage', '--color', '--no-color',
   '--ci', '--if-present', '--ignore-scripts', '--no-warnings', '--watchAll=false',
@@ -67,6 +68,10 @@ function walkCommand(command, startCwd) {
     const words = normalize(seg.words || []);
     if (!words.length) continue;
     const head = baseName(words[0].text);
+    if (UNSUPPORTED_DIR.has(head)) {
+      unresolved = true;
+      continue;
+    }
     if (head === 'cd') {
       const destWord = words[1];
       const dest = destWord && destWord.text;
@@ -79,7 +84,7 @@ function walkCommand(command, startCwd) {
     }
     if (words.some((w) => w.dyn)) unresolved = true;
     if (isTestWords(words)) {
-      tests.push({ cwd, text: words.map((w) => w.text).join(' '), words });
+      tests.push({ cwd, text: JSON.stringify(words.map((w) => w.text)), words });
     }
   }
   return { ambiguous, unresolved, tests };
@@ -95,51 +100,89 @@ function flagName(token) {
   return eq === -1 ? token : token.slice(0, eq);
 }
 
-function hasSelector(words) {
+function positionalTokens(words) {
+  const out = [];
+  for (const w of words) {
+    if (w.text === '--' || w.text.startsWith('-')) continue;
+    out.push(w.text);
+  }
+  return out;
+}
+
+// Runner verbs count only in the slot the runner actually uses. Later positionals are selectors.
+function consumedRunnerCount(head, pos) {
+  if (head === 'npm') {
+    if (pos[0] === 'test' || pos[0] === 't') return 1;
+    if (pos[0] === 'run' && pos[1] && /^test/.test(pos[1]) && !/[\\/]/.test(pos[1])) return 2;
+    return 0;
+  }
+  if (head === 'bun' || head === 'pnpm' || head === 'yarn') {
+    if (pos[0] && /^test/.test(pos[0]) && !/[\\/]/.test(pos[0])) return 1;
+    return 0;
+  }
+  return 0;
+}
+
+function selectorRest(words) {
   const head = baseName(words[0].text);
   let rest = words.slice(1);
   if (isQualityInvoke(words) && !/^quality-pipeline(?:\.|$)/.test(head)) rest = rest.slice(1);
-  for (const w of rest) {
+  return rest;
+}
+
+function hasNonBenignFlag(words) {
+  for (const w of selectorRest(words)) {
     const t = w.text;
-    if (t === '--') continue;
-    if (t === 'test' || t === 't' || t === 'run') continue;
-    if (!t.startsWith('-') && /^test/.test(t) && !/[\\/]/.test(t)) continue;
-    if (t.startsWith('-')) {
-      if (BENIGN_FLAGS.has(t) || BENIGN_FLAGS.has(flagName(t))) continue;
-      return true;
-    }
+    if (t === '--' || !t.startsWith('-')) continue;
+    if (BENIGN_FLAGS.has(t) || BENIGN_FLAGS.has(flagName(t))) continue;
     return true;
   }
   return false;
 }
 
+function hasSelector(words) {
+  const head = baseName(words[0].text);
+  const rest = selectorRest(words);
+  if (hasNonBenignFlag(words)) return true;
+  const pos = positionalTokens(rest);
+  return pos.length > consumedRunnerCount(head, pos);
+}
+
 function isBareSuite(words) {
   if (!words.length || hasSelector(words)) return false;
-  const head = baseName(words[0].text);
-  const rest = words.slice(1).map((w) => w.text).filter((t) => !t.startsWith('-') && t !== '--');
-  const pos = rest.filter((t) => t !== 'test' && t !== 't' && t !== 'run' && !(/^test/.test(t) && !/[\\/]/.test(t)));
-  if ((head === 'npm' || head === 'bun') && (rest[0] === 'test' || rest[0] === 't') && pos.length === 0 && rest.length === 1) return true;
-  if (head === 'npm' && rest[0] === 'run' && rest[1] === 'test' && pos.length === 0) return true;
   if (isQualityInvoke(words)) return true;
-  return false;
+  const head = baseName(words[0].text);
+  if (head !== 'npm' && head !== 'bun') return false;
+  const pos = positionalTokens(selectorRest(words));
+  const n = consumedRunnerCount(head, pos);
+  return n > 0 && pos.length === n;
 }
 
 function isFullSuite(command) {
   const walked = walkCommand(command, '');
-  if (walked.ambiguous || walked.unresolved) return false;
-  return walked.tests.some((t) => isBareSuite(t.words));
+  if (walked.ambiguous || walked.unresolved || !walked.tests.length) return false;
+  return walked.tests.every((t) => isBareSuite(t.words));
 }
 
 function pathArgsFromWords(words) {
+  const head = baseName(words[0].text);
+  const rest = selectorRest(words);
+  const skip = consumedRunnerCount(head, positionalTokens(rest));
   const out = [];
-  for (const w of words.slice(1)) {
-    if (w.text.startsWith('-')) continue;
-    if (w.text === 'test' || w.text === 't' || w.text === 'run') continue;
-    if (/^test/.test(w.text) && !/[\\/]/.test(w.text)) continue;
+  let seen = 0;
+  for (const w of rest) {
+    if (w.text.startsWith('-') || w.text === '--') continue;
+    if (seen < skip) { seen += 1; continue; }
     if (isQualityInvoke(words) && w === words[1]) continue;
     if (/[\\/]/.test(w.text) || /\.test\./.test(w.text)) out.push(normRel(w.text));
   }
   return out;
+}
+
+// Filtered or uncertain invocations keep an exact-command receipt but do not credit file coverage.
+function rangeCreditPaths(words) {
+  if (hasNonBenignFlag(words)) return null;
+  return pathArgsFromWords(words);
 }
 
 function resolveDir(dir, opts = {}) {
@@ -408,6 +451,27 @@ function invocationId(src) {
   return src.toolUseId || src.invocationId || '';
 }
 
+function headsMatch(pinnedHeads, tests) {
+  if (!pinnedHeads || typeof pinnedHeads !== 'object') return false;
+  for (const t of tests) {
+    if (pinnedHeads[t.dir] !== t.head) return false;
+  }
+  return true;
+}
+
+function segmentGreen(io, t) {
+  const green = getBucket(io, 'green', commandKey(t.dir, t.head, t.text));
+  return !!(green && green.head === t.head);
+}
+
+function segmentRangeCovered(io, t, src) {
+  if (!isBareSuite(t.words)) return false;
+  const range = getBucket(io, 'range', rangeKey(t.dir, t.head));
+  const required = requiredRange(t.dir, src, range && range.required);
+  const covered = (range && (range.covered || range.paths)) || [];
+  return !!(range && range.head === t.head && covers(covered, required));
+}
+
 /**
  * @param {object} input
  * phase: 'record' | 'check' | 'message'
@@ -424,22 +488,27 @@ function decideNoOpRerun(input) {
 
   if (src.phase === 'record') {
     if (src.exitCode !== 0) return allow(hookHead);
-    if (pinId || src.startHead != null) {
-      if (!hookHead) return allow(hookHead);
-      if (src.startHead != null) {
-        if (!src.startHead || src.startHead !== hookHead) return allow(hookHead);
-      } else {
-        const pin = getBucket(io, 'pending', pendingKey(pinId));
-        if (!pin || !pin.head || pin.head !== hookHead) return allow(hookHead);
-      }
-    }
     const ctx = contextsOf(src, worktreeReal, hookHead);
     if (!ctx.ok) return allow(hookHead);
+    if (pinId || src.startHead != null || src.startHeads != null) {
+      if (src.startHeads != null) {
+        if (!headsMatch(src.startHeads, ctx.tests)) return allow(hookHead);
+      } else if (src.startHead != null) {
+        if (!hookHead || !src.startHead || src.startHead !== hookHead) return allow(hookHead);
+        for (const t of ctx.tests) {
+          if (path.resolve(t.dir) !== path.resolve(worktreeReal) || t.head !== src.startHead) return allow(hookHead);
+        }
+      } else {
+        const pin = getBucket(io, 'pending', pendingKey(pinId));
+        if (!pin || !headsMatch(pin.heads, ctx.tests)) return allow(hookHead);
+      }
+    }
     let key = null;
     for (const t of ctx.tests) {
       key = commandKey(t.dir, t.head, t.text);
       putBucket(io, 'green', key, { worktree: t.dir, head: t.head, norm: t.text, at: new Date().toISOString() });
-      const tested = pathArgsFromWords(t.words);
+      const tested = rangeCreditPaths(t.words);
+      if (tested == null) continue;
       if (!tested.length && !Array.isArray(src.affectedRange)) continue;
       const rk = rangeKey(t.dir, t.head);
       const prev = getBucket(io, 'range', rk) || { covered: [] };
@@ -483,29 +552,26 @@ function decideNoOpRerun(input) {
     return { ...allow(hookHead), key: mk };
   }
 
-  if (pinId && hookHead) putBucket(io, 'pending', pendingKey(pinId), { head: hookHead });
   const ctx = contextsOf(src, worktreeReal, hookHead);
-  if (!ctx.ok) return allow(hookHead);
-  for (const t of ctx.tests) {
-    const key = commandKey(t.dir, t.head, t.text);
-    const green = getBucket(io, 'green', key);
-    if (green && green.head === t.head) {
-      return applyMode({
-        action: 'block', decision: 'block', rule: 'a', reason: REASON, key, head: t.head,
-      }, mode);
-    }
+  if (pinId && ctx.ok) {
+    const heads = {};
+    for (const t of ctx.tests) heads[t.dir] = t.head;
+    putBucket(io, 'pending', pendingKey(pinId), { head: hookHead, heads });
   }
-  for (const t of ctx.tests) {
-    if (!isBareSuite(t.words)) continue;
-    const rk = rangeKey(t.dir, t.head);
-    const range = getBucket(io, 'range', rk);
-    const required = requiredRange(t.dir, src, range && range.required);
-    const covered = (range && (range.covered || range.paths)) || [];
-    if (range && range.head === t.head && covers(covered, required)) {
-      return applyMode({
-        action: 'block', decision: 'block', rule: 'b', reason: REASON, key: commandKey(t.dir, t.head, t.text), head: t.head,
-      }, mode);
-    }
+  if (!ctx.ok) return allow(hookHead);
+  if (ctx.tests.every((t) => segmentGreen(io, t))) {
+    const t = ctx.tests[0];
+    return applyMode({
+      action: 'block', decision: 'block', rule: 'a', reason: REASON,
+      key: commandKey(t.dir, t.head, t.text), head: t.head,
+    }, mode);
+  }
+  if (ctx.tests.every((t) => segmentRangeCovered(io, t, src))) {
+    const t = ctx.tests[0];
+    return applyMode({
+      action: 'block', decision: 'block', rule: 'b', reason: REASON,
+      key: commandKey(t.dir, t.head, t.text), head: t.head,
+    }, mode);
   }
   const first = ctx.tests[0];
   return { ...allow(first.head), key: commandKey(first.dir, first.head, first.text) };

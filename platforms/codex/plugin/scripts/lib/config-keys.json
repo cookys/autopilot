@@ -6145,6 +6145,19 @@
       "summary": "inject or sink for one hook; <HOOK> is COST_TRACKER, VERSION_DRIFT, CONTEXT_BUDGET or SUGGEST_COMPACT. Beats the global variable."
     },
     {
+      "name": "AUTOPILOT_ADVISORY_DEDUPE",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": "on",
+      "readers": [
+        "hooks/_shared/advisory-dedupe.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"off\" to stop the PM seat from saying an unchanged hook advisory more than once per session."
+    },
+    {
       "name": "AUTOPILOT_ADVISORY_RELAY",
       "kind": "env",
       "audience": "user",

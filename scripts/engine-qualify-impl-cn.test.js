@@ -45,8 +45,11 @@ try {
   delete process.env.AUTOPILOT_CN_WORK_TIER; delete process.env.AUTOPILOT_TEST_CN_GATE_OFF;
 
   // restricted operator: wrapped brief, --exam, placeholder --source-repo, tier T0 in the child env, brief gate-clean.
-  runImplQualification(opts(fs.mkdtempSync(path.join(tmp, 's1-')), { endpoint: 'minimax' }));
+  const cnRun = runImplQualification(opts(fs.mkdtempSync(path.join(tmp, 's1-')), { endpoint: 'minimax' }));
   const seen = lines();
+  // MUST-FIX 2: the report carries the bank eligibility; SWE34 is not_eligible_cn for the restricted operator, synthetic is eligible.
+  check(cnRun.bank_eligibility && cnRun.bank_eligibility.swe34.status === 'not_eligible_cn', 'run report: SWE34 is not_eligible_cn for MiniMax');
+  check(cnRun.bank_eligibility.synthetic.status === 'eligible', 'run report: the synthetic bank is eligible for MiniMax');
   check(seen.length === 3, `three cases dispatched (got ${seen.length})`);
   check(seen.every((x) => x.argv.includes('--exam') && x.argv.includes('--source-repo')), 'dispatch gets --exam and --source-repo');
   check(seen.every((x) => x.prompt.startsWith('Brief-Class: clean-sandbox\n') && x.prompt.includes('# Implementation task')), 'the engine receives the wrapped brief with the case verbatim');
@@ -55,8 +58,9 @@ try {
   fs.unlinkSync(log);
 
   // negative control 1: a non-CN engine is untouched (no wrapper, no --exam, no tier).
-  process.env.AUTOPILOT_ENDPOINT_EXAMLAN_URL = 'http://192.0.2.7:8001'; process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN = 'synthetic-test-token'; process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT = 'plaintext-private';
-  runImplQualification(opts(fs.mkdtempSync(path.join(tmp, 's2-')), { endpoint: 'examlan', model: 'fake-model', family: 'f' }));
+  process.env.AUTOPILOT_ENDPOINT_EXAMLAN_URL = 'http://10.0.' + '0.7:8001'; process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN = 'synthetic-test-token'; process.env.AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT = 'plaintext-private';
+  const plainRun = runImplQualification(opts(fs.mkdtempSync(path.join(tmp, 's2-')), { endpoint: 'examlan', model: 'fake-model', family: 'f' }));
+  check(plainRun.bank_eligibility.swe34.status === 'eligible', 'run report: SWE34 stays eligible for a non-CN engine');
   const plain = lines();
   check(plain.length === 3 && plain.every((x) => !x.argv.includes('--exam') && !x.prompt.startsWith('Brief-Class:') && x.tier === null), 'non-CN engine: raw prompt, no exam flag, no tier');
   fs.unlinkSync(log);

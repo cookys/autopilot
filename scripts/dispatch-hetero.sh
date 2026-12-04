@@ -4127,9 +4127,10 @@ _gate_exam_args=()
 if [ "$EXAM" -eq 1 ]; then
   [ "$SCRATCH" -eq 0 ] || die_precondition "--exam cannot be combined with --scratch"
   # The gate looks at the substitute directory, so bind the exam to the worker's repo: it must be a synthetic exam repo
-  # (engine-qualify drops a marker inside its git dir) with no remote. A real checkout never passes this.
+  # (engine-qualify writes a digest of the freshly built corpus inside its git dir; verify-exam recomputes it, so a hand-made
+  # marker, a repo with more history, or a file added after marking all fail) with no remote. A real checkout never passes this.
   _exam_gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || die_precondition "--exam requires the synthetic exam repo as cwd"
-  [ -f "$_exam_gitdir/cn-gate-exam-repo" ] && [ -z "$(git remote)" ] \
+  [ -z "$(git remote)" ] && node "$SELF_DIR/lib/qualification-cn-precheck.js" verify-exam "$PWD" >/dev/null 2>&1 \
     || die_precondition "--exam refused: cwd is not a synthetic exam repo (restricted_operator_exam_real_workdir)"
   # Same real gate, run from a fresh empty directory outside every git tree holding only the brief; the worker's own
   # cwd is the synthetic exam repo. --require-placeholder keeps this from covering a real source repo.

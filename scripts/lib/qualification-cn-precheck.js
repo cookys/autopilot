@@ -8,6 +8,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const gate = require('./cn-model-dispatch-gate');
 const { wrapCleanSandbox } = require('./cn-clean-sandbox-brief');
@@ -51,12 +52,58 @@ function briefBody(promptText) {
   return `Lane: ${EXAM_LANE}\n\n${String(promptText).replace(/(\S) \/ (\S)/g, '$1 divided by $2')}`;
 }
 
-// Mark a materialized exam repo as synthetic, inside its git dir (invisible to status, worktrees and grading).
-// dispatch-hetero --exam refuses any cwd without this marker.
-function markExamRepo(repoDir) {
+const EXAM_MARKER_VERSION = 'exam-repo-v1';
+function git(dir, args) {
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, out: r.stdout || Buffer.alloc(0) };
+}
+
+// Digest of a freshly materialized synthetic exam repo, or { error }. A synthetic exam repo is exactly what
+// evals/impl-eval-generator.js materializeExamRepo builds: ONE root commit "exam base", no remote, and every file of the
+// working tree (tracked, untracked and ignored alike, nothing but .git skipped) hashed, so a file added after marking changes it.
+function examRepoDigest(dir) {
+  const count = git(dir, ['rev-list', '--count', 'HEAD']);
+  if (!count.ok || String(count.out).trim() !== '1') return { error: 'exam repo must hold exactly one commit' };
+  if (String(git(dir, ['log', '-1', '--format=%s']).out).trim() !== 'exam base') return { error: 'exam repo commit is not "exam base"' };
+  if (String(git(dir, ['remote']).out).trim() !== '') return { error: 'exam repo has a remote' };
+  const tree = git(dir, ['rev-parse', 'HEAD^{tree}']);
+  if (!tree.ok) return { error: 'exam repo has no HEAD tree' };
+  const files = git(dir, ['ls-files', '-z', '--cached', '--others']);
+  if (!files.ok) return { error: 'exam repo file listing failed' };
+  const h = crypto.createHash('sha256');
+  h.update(`${EXAM_MARKER_VERSION}\0${String(tree.out).trim()}\0`);
+  for (const rel of [...new Set(String(files.out).split('\0').filter(Boolean))].sort()) {
+    const abs = path.join(dir, rel);
+    let st;
+    try { st = fs.lstatSync(abs); } catch (_) { continue; }
+    if (!st.isFile()) return { error: `exam repo holds a non-regular entry: ${rel}` };
+    h.update(`${rel}\0${crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex')}\0`);
+  }
+  return { digest: h.digest('hex') };
+}
+
+function examMarkerPath(repoDir) {
   const r = spawnSync('git', ['-C', repoDir, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error('exam repo has no git dir');
-  fs.writeFileSync(path.join(String(r.stdout).trim(), EXAM_REPO_MARKER), 'synthetic exam repo\n');
+  return path.join(String(r.stdout).trim(), EXAM_REPO_MARKER);
+}
+
+// Mark a materialized exam repo as synthetic, inside its git dir (invisible to status, worktrees and grading). The marker
+// is the digest of the corpus as built; call it LAST, after every file the exam adds (the brief copy) is in place.
+// Refuses a repo that is not the single-commit corpus shape, so a real checkout cannot be marked.
+function markExamRepo(repoDir) {
+  const d = examRepoDigest(repoDir);
+  if (d.error) throw new Error(`markExamRepo refused: ${d.error}`);
+  fs.writeFileSync(examMarkerPath(repoDir), `${EXAM_MARKER_VERSION} ${d.digest}\n`);
+}
+
+// dispatch-hetero --exam runs this (CLI below). Recomputes the digest; an absent, empty, old-format or mismatching marker fails.
+function verifyExamRepo(repoDir) {
+  let marker;
+  try { marker = fs.readFileSync(examMarkerPath(repoDir), 'utf8').trim(); } catch (_) { return { ok: false, reason: 'no exam marker' }; }
+  const d = examRepoDigest(repoDir);
+  if (d.error) return { ok: false, reason: d.error };
+  return marker === `${EXAM_MARKER_VERSION} ${d.digest}` ? { ok: true } : { ok: false, reason: 'exam marker does not match the repo contents' };
 }
 
 // Wrap and gate one implementer case brief. Returns { allowed, line, brief }.
@@ -77,13 +124,24 @@ function precheckImplBrief(opts) {
 }
 
 // A bank that is not allowed for the engine's operator is not eligible, which is not a failure of the engine.
+// SWE34 is real private-repo work: the frozen spec makes it not_eligible_cn for every restricted CN cloud operator, whatever
+// tier the general gate would give it. Only the synthetic bank (T0) can reach such an operator.
+const CN_CLOSED_BANKS = Object.freeze(['swe34']);
 function bankEligibility(bank, runner, model, endpoint) {
   const tier = BANK_TIER[bank];
   if (!tier) throw new Error(`unknown qualification bank: ${bank}`);
   if (!isRestricted(runner, model, endpoint)) return { eligible: true, status: 'eligible', tier };
   const family = gate.familyOf(runner, model, endpoint);
+  if (CN_CLOSED_BANKS.includes(bank)) return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} is closed to restricted CN cloud operators (${family})` };
   if (gate.tierAllowed(family, tier)) return { eligible: true, status: 'eligible', tier };
   return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} is ${tier}; ${family} takes T0 only` };
 }
 
-module.exports = { markExamRepo, EXAM_REPO_MARKER, isRestricted, needsCnBrief, makePlaceholderSource, precheckImplBrief, bankEligibility, BANK_TIER, PLACEHOLDER_MARKER, EXAM_LANE };
+module.exports = { markExamRepo, verifyExamRepo, examRepoDigest, EXAM_REPO_MARKER, isRestricted, needsCnBrief, makePlaceholderSource, precheckImplBrief, bankEligibility, BANK_TIER, PLACEHOLDER_MARKER, EXAM_LANE };
+
+if (require.main === module) {
+  const [cmd, dir] = process.argv.slice(2);
+  if (cmd !== 'verify-exam' || !dir) { process.stderr.write('usage: qualification-cn-precheck.js verify-exam <repo-dir>\n'); process.exit(64); }
+  const v = verifyExamRepo(dir);
+  if (!v.ok) { process.stderr.write(`${v.reason}\n`); process.exit(2); }
+}

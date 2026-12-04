@@ -18,6 +18,7 @@ const { wrapCleanSandbox } = require('./lib/cn-clean-sandbox-brief');
 const implGenerator = require('../evals/impl-eval-generator');
 
 let passed = 0;
+const throws = (f) => { try { f(); return false; } catch (_) { return true; } };
 const check = (c, m) => { assert.ok(c, m); passed += 1; };
 
 const MM = { runner: 'cc-shim', model: 'MiniMax-M4', endpoint: 'https://api.minimax.io/anthropic' };
@@ -89,7 +90,23 @@ try {
   };
   // reviewer finding: --exam from a real checkout (git repo without the exam marker) must not pass, even with a placeholder source.
   check(/restricted_operator_exam_real_workdir/.test(dh(placeholder, '--exam')), 'negative control: --exam from an unmarked git repo is refused');
+  // MUST-FIX 1 (codex review): the marker is a digest of the freshly built synthetic corpus, not a bare file.
+  const gitdirOf = (d) => execFileSync('git', ['-C', d, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(gitdirOf(examRepo), 'cn-gate-exam-repo'), 'synthetic exam repo\n');
+  check(/restricted_operator_exam_real_workdir/.test(dh(placeholder, '--exam')), 'negative control: a hand-made marker (old text, no digest) is refused');
+  fs.writeFileSync(path.join(gitdirOf(examRepo), 'cn-gate-exam-repo'), '');
+  check(/restricted_operator_exam_real_workdir/.test(dh(placeholder, '--exam')), 'negative control: an empty marker is refused');
+  const privRepo = path.join(root, 'priv-repo'); fs.mkdirSync(privRepo); execFileSync('git', ['init', '-q', privRepo]);
+  for (const n of ['one', 'two']) { fs.writeFileSync(path.join(privRepo, `${n}.txt`), `${n}\n`); execFileSync('git', ['-C', privRepo, 'add', '-A']); execFileSync('git', ['-C', privRepo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', n]); }
+  check(throws(() => pc.markExamRepo(privRepo)), 'negative control: markExamRepo refuses a multi-commit private checkout');
+  fs.writeFileSync(path.join(gitdirOf(privRepo), 'cn-gate-exam-repo'), fs.readFileSync(path.join(gitdirOf(examRepo), 'cn-gate-exam-repo')));
+  check(pc.verifyExamRepo(privRepo).ok === false, 'negative control: a marker copied onto a private checkout does not verify');
   pc.markExamRepo(examRepo);
+  check(pc.verifyExamRepo(examRepo).ok === true, 'a freshly marked synthetic repo verifies');
+  fs.writeFileSync(path.join(examRepo, 'secret.txt'), 'private file added after marking\n');
+  check(pc.verifyExamRepo(examRepo).ok === false, 'negative control: an untracked file added after marking invalidates it');
+  fs.unlinkSync(path.join(examRepo, 'secret.txt'));
+  check(pc.verifyExamRepo(examRepo).ok === true, 'removing the extra file restores it');
   check(!/exam_real_workdir/.test(dh(path.join(__dirname, '..'), '--exam')), 'a marked exam repo passes the workdir binding (source check still decides)');
   check(/restricted_operator_private_workdir/.test(dh(placeholder)), 'negative control: dispatch-hetero without --exam is still refused from the git exam repo');
   check(/restricted_operator_exam_real_source/.test(dh(path.join(__dirname, '..'), '--exam')), 'negative control: dispatch-hetero --exam with a real source repo is refused');
@@ -98,7 +115,8 @@ try {
   const sw = pc.bankEligibility('swe34', MM.runner, MM.model, MM.endpoint);
   check(sw.eligible === false && sw.status === 'not_eligible_cn' && sw.tier === 'T1', 'SWE34 for MiniMax is not_eligible_cn');
   check(pc.bankEligibility('synthetic', MM.runner, MM.model, MM.endpoint).eligible === true, 'the synthetic bank (T0) is eligible for MiniMax');
-  check(pc.bankEligibility('swe34', 'cc-shim', 'kimi-k3', 'https://api.moonshot.cn/v1').eligible === true, 'T1 stays eligible where the gate takes T1');
+  check(pc.bankEligibility('swe34', 'cc-shim', 'kimi-k3', 'https://api.moonshot.cn/v1').status === 'not_eligible_cn', 'SWE34 is not_eligible_cn for every restricted CN cloud operator, T1 rule or not');
+  check(pc.bankEligibility('swe34', 'codex', 'gpt-6', '').eligible === true, 'SWE34 stays eligible for a non-CN engine');
   check(pc.bankEligibility('swe34', 'codex', 'gpt-6', '').status === 'eligible', 'a non-CN engine is eligible');
 } finally {
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved);

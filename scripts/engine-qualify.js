@@ -3733,7 +3733,20 @@ function resolveImplEndpoint(name) {
   };
 }
 
+// Which exam banks this engine may take (the synthetic bank is the only one the live rail runs; SWE34 has no runner here).
+// A restricted CN cloud operator is not_eligible_cn for SWE34, which is reported, never scored as a failure.
+function implBankEligibility(options) {
+  const endpoint = options.endpointBinding ? options.endpointBinding.name : '';
+  const out = {};
+  for (const bank of Object.keys(cnPrecheck.BANK_TIER)) out[bank] = cnPrecheck.bankEligibility(bank, options.runner, options.model, endpoint);
+  return out;
+}
+
 function runImplQualification(options) {
+  return Object.freeze({ ...runImplQualificationCore(options), bank_eligibility: implBankEligibility(options) });
+}
+
+function runImplQualificationCore(options) {
   // The administration always runs exactly trials_per_administration trials;
   // an accepted --trials N would be recorded as repeated_trials without N ever
   // running (VA / brain / consult-discuss already refuse this).
@@ -4427,7 +4440,6 @@ function runImplCase(context) {
   let railUsage = null;
   try {
     const baseSha = implGenerator.materializeExamRepo(caseSpec, repoDir);
-    if (context.cnSourceRepo) cnPrecheck.markExamRepo(repoDir);
     const promptDir = path.join(repoDir, '.impl-exam');
     fs.mkdirSync(promptDir, { recursive: true });
     const promptPath = path.join(promptDir, `prompt-${caseSpec.case_id}.txt`);
@@ -4449,6 +4461,7 @@ function runImplCase(context) {
       promptText = pre.brief;
     }
     fs.writeFileSync(promptPath, promptText);
+    if (cnExam) cnPrecheck.markExamRepo(repoDir); // last: the digest covers the brief copy too
 
     const argv = [
       options.dispatchBin,

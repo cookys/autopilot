@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Defaults of hooks/subagent-budget.js after the backlog-8 change (fleet task 01M8Y8GKCFXJHMBFXR7V7QAZR3):
-# with a backlog the lane ceiling and the concurrency advisory both default to 8, and the advisory text no
-# longer says "at most 3". Env knobs are all UNSET here, so these cases exercise the shipped defaults.
+# Defaults of hooks/subagent-budget.js: lane_dispatch_max 40 (remind still denies at that ceiling) and the
+# concurrency advisory stays 8. Env knobs are all UNSET here, so these cases exercise the shipped defaults.
 . "$(dirname "$0")/lib.sh"
 
 FIX="$HOOKS_DIR/tests/lib/subagent-budget-fixture.js"
@@ -46,21 +45,29 @@ write_agents() {
 }
 running_body() { node -e 'const n=+process.argv[1], now=+process.argv[2], extra=process.argv[3]?JSON.parse(process.argv[3]):{}; const iso=new Date(now).toISOString(); const rows=[]; for (let i=0;i<n;i++) rows.push({agent_id:"run-"+i, body:Object.assign({agent_id:"run-"+i, last_tool_at:iso}, extra)}); process.stdout.write(JSON.stringify(rows));' "$1" "$NOW" "${2:-}"; }
 
-# lane ceiling default 8: 7 existing -> 8th allowed; 8 existing -> 9th denied
-mk d7 "$(same_lane 7 alpha)"
-expect_allow d7 'Engine: sonnet\nLane: alpha\ngo' "" "default: 8th dispatch of a lane allowed"
-mk d8 "$(same_lane 8 alpha)"
-expect_deny d8 'Engine: sonnet\nLane: alpha\ngo' "" "default: 9th dispatch of a lane denied"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 8" "default: reason names ceiling 8"
+# lane ceiling default 40 (remind still denies): 39 existing -> 40th allowed; 40 existing -> 41st denied
+mk d39 "$(same_lane 39 alpha)"
+expect_allow d39 'Engine: sonnet\nLane: alpha\ngo' "" "default: 40th dispatch of a lane allowed"
+mk d40 "$(same_lane 40 alpha)"
+expect_deny d40 'Engine: sonnet\nLane: alpha\ngo' "" "default: 41st dispatch of a lane denied"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 40" "default: reason names ceiling 40"
 
-# advisory default 8: 7 running silent, 8 running advises with the backlog wording and never says "at most 3"
+# Advisory compares running with the floor. 7 running against 7 startable is silent. 8 against 7 speaks.
+# The shipped default of concurrent_advise_max is on (not 0) and is not a fixed count of 8.
+printf '%s\n' '{"seats":[{"seat":"only","startable":7}]}' >"$TEST_TMP/floor.json"
+export AUTOPILOT_SUBAGENT_BUDGET_FLOOR_JSON="$TEST_TMP/floor.json"
 mk a7 '[]'; write_agents a7 "$(running_body 7)"
 fire a7 'Task: x\ngo'
-assert_not_contains "$__RUN_STDOUT" 'appear running' "default: 7 running is below the advisory threshold"
+assert_not_contains "$__RUN_STDOUT" '目前 ' "default: 7 running is not over 7 startable"
 mk a8 '[]'; write_agents a8 "$(running_body 8)"
 fire a8 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" '8 subagents appear running (advisory threshold 8; 有積單：維持 8 條)' "default: 8 running shows the backlog wording"
-assert_not_contains "$__RUN_STDOUT" 'at most 3' "default: no 'at most 3' text"
+assert_contains "$__RUN_STDOUT" '目前 8 條 / 可開工 7 張' "default: 8 running over 7 startable"
+assert_not_contains "$__RUN_STDOUT" '上限' "default: advisory does not say 上限"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "default: 8 running does not deny"
+unset AUTOPILOT_SUBAGENT_BUDGET_MODE
+mk a8b '[]'; write_agents a8b "$(running_body 0)"
+# No floor gap and no lane history: unset mode must not deny. remind is opt-in, not the default.
+fire a8b 'Engine: sonnet\nLane: alpha\ngo'
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "default mode is not remind"
 
 finalize_test

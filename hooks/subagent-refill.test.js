@@ -615,12 +615,12 @@ test('UserPromptSubmit names startable work when this seat has no running childr
   }));
   const r = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile });
   const out = JSON.parse(r.stdout);
-  assert.equal(out.hookSpecificOutput.additionalContext, '本席有 4 張可開工、0 條 child,請當回合開 subagent');
+  assert.equal(out.hookSpecificOutput.additionalContext, '本席有 4 張可開工、在跑 0 條，缺 4 條,請當回合開 subagent');
   const quiet = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile, AUTOPILOT_AGENT_CHILD_REPORT: 'off' });
   assert.equal(quiet.stdout, '');
   fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 2 }] }] }));
   const busy = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-wake' }, { FLOOR_JSON: floorFile });
-  assert.equal(busy.stdout, '');
+  assert.match(busy.stdout, /缺 4 條/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -669,21 +669,23 @@ test('concurrent starts: each queued row is taken by exactly one SubagentStart',
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('UserPromptSubmit stays quiet when a live child exists even though productive is 0', () => {
+test('UserPromptSubmit stays quiet only when live children cover startable', () => {
   const sb = sandbox();
   const sid = 'sess-livechild';
   const floorFile = path.join(sb.root, 'floor.json');
-  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }] }));
+  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 2, productive: 0 }] }] }));
   const adir = path.join(sb.live, 'agents', sid);
   fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(adir, 'a1.json'), JSON.stringify({
-    schema: 'autopilot.agent-activity/1', session_id: sid, agent_id: 'a1', last_tool_at: new Date().toISOString(), last_tool_name: null,
-  }));
-  const busy = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
-  assert.equal(busy.stdout, '');
-  fs.rmSync(path.join(adir, 'a1.json'));
-  const idle = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
-  assert.match(idle.stdout, /請當回合開 subagent/);
+  const stamp = { schema: 'autopilot.agent-activity/1', session_id: sid, last_tool_at: new Date().toISOString(), last_tool_name: null };
+  fs.writeFileSync(path.join(adir, 'a1.json'), JSON.stringify({ ...stamp, agent_id: 'a1' }));
+  const short = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.match(short.stdout, /缺 1 條/);
+  fs.writeFileSync(path.join(adir, 'a2.json'), JSON.stringify({ ...stamp, agent_id: 'a2' }));
+  const covered = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.equal(covered.stdout, '');
+  fs.rmSync(path.join(adir, 'a2.json'));
+  const again = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.match(again.stdout, /缺 1 條/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -749,7 +751,7 @@ test('Stop blocks when this seat has startable work and no Fleet-Task launch thi
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('a Fleet-Task launch this turn lets the same Stop through', () => {
+test('a Fleet-Task launch this turn lets the same Stop through only when a live child covers startable', () => {
   const sb = sandbox();
   const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
   const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
@@ -763,6 +765,9 @@ test('a Fleet-Task launch this turn lets the same Stop through', () => {
   const early = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
   assert.equal(JSON.parse(early.stdout).decision, 'block');
   run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-fill', agent_id: 'agent-fill-1' }, env);
+  const bare = run(sb, { hook_event_name: 'Stop', session_id: 'sess-bare' }, env);
+  assert.equal(JSON.parse(bare.stdout).decision, 'block');
+  liveChild(sb, 'sess-fill', 'agent-fill-1');
   const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
   assert.equal(allowed.stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -831,6 +836,9 @@ test('an agent_kind=dispatch event counts as launched', () => {
   const env = { FLOOR_JSON: floor, TASKS_JSON: tasks };
   run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-fill' }, env);
   run(sb, { hook_event_name: 'PostToolUse', session_id: 'sess-fill', agent_kind: 'dispatch', tool_name: 'Bash' }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  liveChild(sb, 'sess-fill', 'dispatch-child');
   const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
   assert.equal(allowed.stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -845,6 +853,9 @@ test('a Bash dispatch-hetero.sh call counts as launched', () => {
     hook_event_name: 'PostToolUse', session_id: 'sess-fill', tool_name: 'Bash',
     tool_input: { command: 'bash scripts/dispatch-hetero.sh --role implementer' },
   }, env);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+  liveChild(sb, 'sess-fill', 'bash-child');
   const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-fill' }, env);
   assert.equal(allowed.stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1461,7 +1472,11 @@ test('marker fallback task counts as launched so Stop does not block on another 
     startable_tasks: [{ task_id: taskB, title: '另一張可開', budget_capped: false }],
   });
   const stop = run(sb, { hook_event_name: 'Stop', session_id: sid }, { FLOOR_JSON: floor });
-  assert.equal(stop.stdout, '');
+  assert.equal(JSON.parse(stop.stdout).decision, 'block');
+  assert.match(JSON.parse(stop.stdout).reason, new RegExp(taskB));
+  liveChild(sb, sid, 'child-mark-launch');
+  const covered = run(sb, { hook_event_name: 'Stop', session_id: sid }, { FLOOR_JSON: floor });
+  assert.equal(covered.stdout, '');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -1474,20 +1489,31 @@ test('a control keyword in argument position does not hide a dispatcher', () => 
     hook_event_name: 'PostToolUse', session_id: 'sess-echo-for', tool_name: 'Bash',
     tool_input: { command: 'echo for; ./scripts/dispatch-author.sh --role implementer' },
   }, env);
+  const echoState = JSON.parse(fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-echo-for', 'stop-fill.json'), 'utf8'));
+  assert.equal(echoState.launched, true);
   const echoed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-echo-for' }, env);
-  assert.equal(echoed.stdout, '');
+  assert.equal(JSON.parse(echoed.stdout).decision, 'block');
+  liveChild(sb, 'sess-echo-for', 'echo-child');
+  const echoedCovered = run(sb, { hook_event_name: 'Stop', session_id: 'sess-echo-for' }, env);
+  assert.equal(echoedCovered.stdout, '');
 
   run(sb, {
     hook_event_name: 'PostToolUse', session_id: 'sess-arg-do', tool_name: 'Bash',
     tool_input: { command: 'scripts/dispatch-author.sh do' },
   }, env);
+  const doState = JSON.parse(fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-arg-do', 'stop-fill.json'), 'utf8'));
+  assert.equal(doState.launched, true);
   const argDo = run(sb, { hook_event_name: 'Stop', session_id: 'sess-arg-do' }, env);
-  assert.equal(argDo.stdout, '');
+  assert.equal(JSON.parse(argDo.stdout).decision, 'block');
+  liveChild(sb, 'sess-arg-do', 'do-child');
+  const argCovered = run(sb, { hook_event_name: 'Stop', session_id: 'sess-arg-do' }, env);
+  assert.equal(argCovered.stdout, '');
 
   run(sb, {
     hook_event_name: 'PostToolUse', session_id: 'sess-real-for', tool_name: 'Bash',
     tool_input: { command: 'for s in a; do scripts/dispatch-author.sh "$s"; done' },
   }, env);
+  assert.equal(fs.existsSync(path.join(sb.live, 'subagent-refill', 'sess-real-for', 'stop-fill.json')), false);
   const realFor = run(sb, { hook_event_name: 'Stop', session_id: 'sess-real-for' }, env);
   assert.equal(JSON.parse(realFor.stdout).decision, 'block');
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1504,6 +1530,193 @@ test('UserPromptSubmit still counts an unended child whose last tool call is old
     schema: 'autopilot.agent-activity/1', session_id: sid, agent_id: 'old', last_tool_at: new Date(Date.now() - 45 * 60e3).toISOString(), last_tool_name: 'Bash',
   }));
   const r = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
-  assert.equal(r.stdout, '');
+  assert.match(r.stdout, /在跑 1 條，缺 3 條/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('gap above zero blocks and names the tasks; gap zero allows (reverse drops one child)', () => {
+  const sb = sandbox();
+  const sid = 'sess-gap';
+  const floor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: CAP_A, title: '甲', budget_capped: false },
+      { task_id: CAP_B, title: '乙', budget_capped: false },
+    ],
+  });
+  const env = { FLOOR_JSON: floor };
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, /缺 2 條/);
+  assert.match(body.reason, new RegExp(CAP_A));
+  assert.match(body.reason, new RegExp(CAP_B));
+  liveChild(sb, sid, 'c1');
+  liveChild(sb, sid, 'c2');
+  const covered = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  assert.equal(covered.stdout, '');
+  fs.rmSync(path.join(sb.live, 'agents', sid, 'c2.json'));
+  const short = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  const again = JSON.parse(short.stdout);
+  assert.equal(again.decision, 'block');
+  assert.match(again.reason, /缺 1 條/);
+  assert.match(again.reason, new RegExp(CAP_A));
+  assert.match(again.reason, new RegExp(CAP_B));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a budget cap allows Stop; the same gap without the cap blocks', () => {
+  const sb = sandbox();
+  const capped = seatFloor(sb, {
+    capped: 'budget',
+    startable: 1,
+    startable_tasks: [{ task_id: CAP_A, title: '頂額', budget_capped: false }],
+  });
+  const allow = run(sb, { hook_event_name: 'Stop', session_id: 'sess-cap-allow' }, { FLOOR_JSON: capped });
+  assert.equal(allow.stdout, '');
+  assert.match(allow.stderr, /stop-fill 放行（budget）/);
+  const open = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: CAP_A, title: '頂額', budget_capped: false }],
+  });
+  const block = run(sb, { hook_event_name: 'Stop', session_id: 'sess-cap-block' }, { FLOOR_JSON: open });
+  assert.equal(JSON.parse(block.stdout).decision, 'block');
+  assert.match(JSON.parse(block.stdout).reason, /缺 1 條/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('build/test rows on the ctl courier allow Stop; off ctl, or a non-build row, blocks', () => {
+  const sb = sandbox();
+  const build = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: CAP_A, title: '建置', budget_capped: false, kind: 'build' }],
+  });
+  const allow = run(sb, { hook_event_name: 'Stop', session_id: 'sess-ctl-allow' }, {
+    FLOOR_JSON: build, FLEET_ADDRESS: 'ns/cookys-ctl/seat1',
+  });
+  assert.equal(allow.stdout, '');
+  assert.match(allow.stderr, /stop-fill 放行（ctl-build）/);
+  const off = run(sb, { hook_event_name: 'Stop', session_id: 'sess-ctl-off' }, { FLOOR_JSON: build });
+  assert.equal(JSON.parse(off.stdout).decision, 'block');
+  const impl = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: CAP_B, title: '實作', budget_capped: false, kind: 'impl' }],
+  });
+  const still = run(sb, { hook_event_name: 'Stop', session_id: 'sess-ctl-impl' }, {
+    FLOOR_JSON: impl, FLEET_ADDRESS: 'ns/cookys-ctl/seat1',
+  });
+  assert.equal(JSON.parse(still.stdout).decision, 'block');
+  assert.match(JSON.parse(still.stdout).reason, new RegExp(CAP_B));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('two Stops whose gap did not shrink then the third is allowed', () => {
+  const sb = sandbox();
+  const sid = 'sess-stall';
+  const floor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: CAP_A, title: '甲', budget_capped: false },
+      { task_id: CAP_B, title: '乙', budget_capped: false },
+    ],
+  });
+  const env = { FLOOR_JSON: floor };
+  const first = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  const second = run(sb, { hook_event_name: 'Stop', session_id: sid, stop_hook_active: true }, env);
+  const third = run(sb, { hook_event_name: 'Stop', session_id: sid, stop_hook_active: true }, env);
+  assert.equal(JSON.parse(first.stdout).decision, 'block');
+  assert.equal(JSON.parse(second.stdout).decision, 'block');
+  assert.equal(third.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a smaller gap keeps blocking past two Stops', () => {
+  const sb = sandbox();
+  const sid = 'sess-shrink';
+  const floor = seatFloor(sb, {
+    startable: 3,
+    startable_tasks: [
+      { task_id: CAP_A, title: '甲', budget_capped: false },
+      { task_id: CAP_B, title: '乙', budget_capped: false },
+      { task_id: CAP_C, title: '丙', budget_capped: false },
+    ],
+  });
+  const env = { FLOOR_JSON: floor };
+  assert.equal(JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout).decision, 'block');
+  liveChild(sb, sid, 'c1');
+  assert.match(JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout).reason, /缺 2 條/);
+  liveChild(sb, sid, 'c2');
+  const third = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout);
+  assert.equal(third.decision, 'block');
+  assert.match(third.reason, /缺 1 條/);
+  const held = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout);
+  assert.equal(held.decision, 'block');
+  assert.equal(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('two Stops with the same running count allow the third and write one patrol audit line', () => {
+  const sb = sandbox();
+  const sid = 'sess-stall';
+  const floor = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: CAP_A, title: '甲', budget_capped: false }],
+  });
+  const env = { FLOOR_JSON: floor };
+  assert.equal(JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout).decision, 'block');
+  assert.equal(JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: sid }, env).stdout).decision, 'block');
+  const third = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  assert.equal(third.stdout, '');
+  const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', sid, 'audit.jsonl'), 'utf8');
+  assert.match(audit, /"reason":"stall"/);
+  const fourth = run(sb, { hook_event_name: 'Stop', session_id: sid }, env);
+  assert.equal(fourth.stdout, '');
+  const again = fs.readFileSync(path.join(sb.live, 'subagent-refill', sid, 'audit.jsonl'), 'utf8');
+  assert.equal(again.split('"reason":"stall"').length - 1, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a typed waiting_on on the hub is not startable; a row without one still blocks', () => {
+  const sb = sandbox();
+  const waited = '01M8TYPEDWAIT0000000000001';
+  const floor = seatFloor(sb, {
+    startable: 2,
+    startable_tasks: [
+      { task_id: waited, title: '在等', budget_capped: false },
+      { task_id: CAP_A, title: '可開', budget_capped: false },
+    ],
+  });
+  const tasks = tasksFile(sb, [
+    { task_id: waited, title: '在等', state: 'queued', waiting_on: 'task:01M8OTHER0000000000000001' },
+    { task_id: CAP_A, title: '可開', state: 'queued', waiting_on: null },
+  ]);
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-typed' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  const body = JSON.parse(blocked.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, new RegExp(CAP_A));
+  assert.doesNotMatch(body.reason, new RegExp(waited));
+  const only = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: waited, title: '在等', budget_capped: false, waiting_on: 'card:d-abcdef01' }],
+  });
+  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-typed-only' }, { FLOOR_JSON: only, TASKS_JSON: tasks });
+  assert.equal(allowed.stdout, '');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('Stop names up to 20 of the gap and omits the 21st', () => {
+  const sb = sandbox();
+  const rows = [];
+  for (let i = 1; i <= 21; i += 1) {
+    rows.push({ task_id: `01M8LIST${String(i).padStart(20, '0')}`, title: `t${i}`, budget_capped: false });
+  }
+  const floor = seatFloor(sb, { startable: 21, startable_tasks: rows });
+  const blocked = run(sb, { hook_event_name: 'Stop', session_id: 'sess-list' }, { FLOOR_JSON: floor });
+  const body = JSON.parse(blocked.stdout);
+  assert.match(body.reason, /缺 21 條/);
+  assert.match(body.reason, /前 20 張/);
+  assert.match(body.reason, new RegExp(rows[0].task_id));
+  assert.match(body.reason, new RegExp(rows[19].task_id));
+  assert.doesNotMatch(body.reason, new RegExp(rows[20].task_id));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

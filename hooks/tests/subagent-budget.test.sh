@@ -12,8 +12,8 @@ export AUTOPILOT_SUBAGENT_BUDGET_NOW_MS=$NOW
 export AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK=1
 unset AUTOPILOT_SUBAGENT_BUDGET_MODE AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX
 unset AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE
-# Legacy fixtures below were written for ceiling 4 and advisory 3; pinned explicitly. Defaults (8/8) are tested in subagent-budget-defaults.test.sh.
-export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
+# Legacy fixtures below were written for ceilings 4/300/400 and advisory 3; pinned explicitly. The shipped defaults (40/1500/2000) are tested in subagent-budget-defaults.test.sh.
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4 AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX=300 AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX=400 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 # The default mode is warn; the KR/LR/hdrhint suites below test the opt-in remind behaviour, so they say so explicitly.
 export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
@@ -186,9 +186,11 @@ export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=2
 mk s10 "$(same_lane 2 envl)"
 expect_deny s10 'Engine: sonnet\nLane: envl\ngo' "" "env override lane_dispatch_max=2"
 export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4
+unset AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX  # the env would override the file
 printf '{"subagent_budget":{"lane_turns_max":5}}' >"$AUTOPILOT_CONFIG_FILE"
 mk s10b '[{"id":"k1","brief":["Lane: cfgl"],"turns":5}]'
 expect_deny s10b 'Engine: sonnet\nLane: cfgl\ngo' "" "config file lane_turns_max=5"
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX=300
 printf '{"subagent_budget":{"mode":"off"}}' >"$AUTOPILOT_CONFIG_FILE"
 unset AUTOPILOT_SUBAGENT_BUDGET_MODE  # the env would override the file
 fire s10b 'Engine: sonnet\nLane: cfgl\ngo'; expect_silent "config mode off"
@@ -434,7 +436,13 @@ fi
 
 # ---- P2 concurrency advisory (never denies). RED captured on the unmodified hook. ------------------------------------
 # RED at 36493565d13db8bcdbe25559b74c4683270fc4ac: 210 passed, 5 failed — no "subagents appear running" line at 3 stamps, no "scan truncated" line on a 250-file dir, and AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX / config concurrent_advise_max were not read.
-ADV_EXACT='3 subagents appear running (advisory threshold 3; 有積單：維持 8 條)'
+ADV_EXACT='目前 3 條 / 可開工 2 張'
+write_floor() {
+  local n="$1"
+  local f="$TEST_TMP/floor-$n.json"
+  printf '%s\n' "{\"seats\":[{\"seat\":\"only\",\"startable\":$n}]}" >"$f"
+  export AUTOPILOT_SUBAGENT_BUDGET_FLOOR_JSON="$f"
+}
 write_agents() {
   node -e '
     const fs = require("fs");
@@ -460,19 +468,30 @@ assert_not_contains "$ADV_BASE" 'appear running' "advisory baseline has no concu
 
 mk adv3 '[]'
 write_agents adv3 "$(running_body 3)"
+write_floor 2
 fire adv3 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" "$ADV_EXACT" "advisory: 3 running stamps at default threshold"
+assert_contains "$__RUN_STDOUT" "$ADV_EXACT" "advisory: 3 running over 2 startable"
+assert_not_contains "$__RUN_STDOUT" '上限' "advisory: the line does not say 上限"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "advisory: 3 running does not deny"
 assert_eq 0 "$__RUN_EXIT" "advisory: 3 running exits 0"
 
+# A named owner whose seat is absent from the floor must not borrow another seat's count (review r3 floor-seat-mismatch).
+mk advmis '[]'
+write_agents advmis "$(running_body 3)"
+write_floor 2
+FLEET_ADDRESS=ns/cour/mine fire advmis 'Task: x\ngo'
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: owner absent from floor fails open, no borrowed count"
+
 mk adv2 '[]'
 write_agents adv2 "$(running_body 2)"
+write_floor 2
 fire adv2 'Task: x\ngo'
-assert_not_contains "$__RUN_STDOUT" 'appear running' "advisory: 2 running stays under the default threshold"
-assert_eq "$ADV_BASE" "$__RUN_STDOUT" "advisory: 2 running matches the empty-directory baseline"
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: 2 running is not over 2 startable"
+assert_eq "$ADV_BASE" "$__RUN_STDOUT" "advisory: covered floor matches the empty-directory baseline"
 
 mk advz '[]'
 write_agents advz "$(running_body 3)"
+write_floor 0
 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=0 fire advz 'Task: x\ngo'
 assert_eq "$ADV_BASE" "$__RUN_STDOUT" "advisory: knob 0 is byte-identical to the baseline"
 export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
@@ -485,25 +504,31 @@ unset AUTOPILOT_AGENT_ACTIVITY
 
 mk advp '[]'
 write_agents advp "$(running_body 250)"
+write_floor 0
 fire advp 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" 'at least ' "advisory partial names a lower bound"
-assert_contains "$__RUN_STDOUT" 'appear running (scan truncated)' "advisory partial uses the truncated wording"
+assert_contains "$__RUN_STDOUT" '掃描被截斷，至少 ' "advisory partial names a lower bound"
+assert_contains "$__RUN_STDOUT" '目前 ' "advisory partial names the running count"
+assert_contains "$__RUN_STDOUT" '可開工 0 張' "advisory partial names the floor"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "advisory partial does not deny"
 
 mk adve '[]'
 write_agents adve "$(running_body 1)"
+write_floor 0
 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=1 fire adve 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" '1 subagents appear running (advisory threshold 1; 有積單：維持 8 條)' "advisory: env override lowers the threshold to 1"
+assert_contains "$__RUN_STDOUT" '目前 1 條 / 可開工 0 張' "advisory: a non-zero knob still compares with the floor"
 unset AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX  # let the config file speak
-printf '%s\n' '{"subagent_budget":{"concurrent_advise_max":1}}' >"$AUTOPILOT_CONFIG_FILE"
+printf '%s\n' '{"subagent_budget":{"concurrent_advise_max":0}}' >"$AUTOPILOT_CONFIG_FILE"
 mk advf '[]'
 write_agents advf "$(running_body 1)"
+write_floor 0
 fire advf 'Task: x\ngo'
-assert_contains "$__RUN_STDOUT" 'advisory threshold 1;' "advisory: config file concurrent_advise_max is read"
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: config concurrent_advise_max 0 disables the line"
 rm -f "$AUTOPILOT_CONFIG_FILE"
 export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
-AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=4 fire adv3 'Task: x\ngo'
-assert_not_contains "$__RUN_STDOUT" 'appear running' "advisory: env override 4 hides 3 running stamps"
+write_floor 3
+fire adv3 'Task: x\ngo'
+assert_not_contains "$__RUN_STDOUT" '目前 ' "advisory: 3 running is not over 3 startable"
+write_floor 2
 export AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 
 # ---- default warn mode + runaway ceiling (PM 2026-11-03). RED before the change: default was remind, no runaway_multiple. -----
@@ -514,7 +539,7 @@ ptr_files() { find "$AUTOPILOT_LIVE_DIR/subagent-budget/cards" -type f 2>/dev/nu
 runaway_rows() { [ -f "$LEDGER" ] && { grep -c 'runaway_block' "$LEDGER" || true; } || echo 0; }
 # no_card_snapshot: card store + pointer files, taken before and compared after
 NC0="$(card_files)/$(ptr_files)"
-# lane_dispatch_max 4: 4 dispatches = 1x (warn), 11 = 2.75x (warn), 12 = 3x (deny)
+# lane_dispatch_max 4: 4 dispatches = 1x (warn), 11 = 2.75x (warn), 12 = 3x (warn; runaway deny is off for this ceiling)
 mk w1 "$(same_lane 4 wl)"
 fire w1 'Engine: sonnet\nLane: wl\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: 1x ceiling does not deny"
@@ -526,31 +551,30 @@ assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "default mode: 2.75x c
 RB0=$(runaway_rows)
 mk w3 "$(same_lane 12 wl3)"
 fire w3 'Engine: sonnet\nLane: wl3\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "default mode: 3x ceiling denies"
-assert_contains "$__RUN_STDOUT" "runaway" "runaway deny says runaway"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 12 is 3.0x its limit 4" "runaway deny names item, actual and multiple"
-assert_contains "$__RUN_STDOUT" "AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE" "runaway deny says how to tune"
-assert_not_contains "$__RUN_STDOUT" "panel card d-" "runaway deny names no card"
-assert_eq "$((RB0 + 1))" "$(runaway_rows)" "runaway deny writes one runaway_block audit row"
-assert_contains "$(grep runaway_block "$LEDGER" | tail -1)" "lane_dispatch_max 12/4" "audit row carries actual/limit"
-# turns and hour: lane_turns_max 300 -> 900 denies, 899 warns; root_turns_per_hour_max 400 -> 1200
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: 3x ceiling does not deny"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "default mode: 3x ceiling warns"
+assert_not_contains "$__RUN_STDOUT" "runaway ceiling, dispatch denied" "default mode: 3x is not a runaway deny"
+assert_eq "$RB0" "$(runaway_rows)" "default mode: 3x writes no runaway_block row"
+# turns and hour: lane_turns_max 300 -> 900 warns; root_turns_per_hour_max 400 -> 1200 warns
 mk w4 '[{"id":"t1","brief":["Lane: wt"],"turns":899}]'
 fire w4 'Engine: sonnet\nLane: wt\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: lane turns 899 (2.997x) warns only"
 mk w5 '[{"id":"t1","brief":["Lane: wt"],"turns":900}]'
 fire w5 'Engine: sonnet\nLane: wt\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "default mode: lane turns 900 (3x) denies"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: lane turns 900 (3x) does not deny"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "default mode: lane turns 900 (3x) warns"
 mk w6 "$(root_spread 1200 60000)"
 fire w6 'Engine: sonnet\nLane: fresh\ngo'
-assert_contains "$__RUN_STDOUT" "root_turns_per_hour_max 1200 is 3.0x" "default mode: root hour 3x denies"
-# Budget-Ack still passes a runaway and logs an ack row, not a runaway row
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: root hour 3x does not deny"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "default mode: root hour 3x warns"
+# Budget-Ack is not required: the same 3x count stays a warning and writes no ledger row
 RB1=$(runaway_rows); LB1=$(ledger_rows)
 fire w3 'Engine: sonnet\nLane: wl3\nBudget-Ack: owner said keep going\ngo'
-assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "runaway: Budget-Ack passes"
-assert_eq "$((LB1 + 1))" "$(ledger_rows)" "runaway: Budget-Ack writes a ledger row"
-assert_eq "$RB1" "$(runaway_rows)" "runaway: Budget-Ack writes no runaway_block row"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "runaway ceilings: Budget-Ack is not a deny path"
+assert_eq "$LB1" "$(ledger_rows)" "runaway ceilings: Budget-Ack writes no ledger row"
+assert_eq "$RB1" "$(runaway_rows)" "runaway ceilings: Budget-Ack writes no runaway_block row"
 fire w3 'Engine: sonnet\nLane: wl3\nBudget-Ack: short\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "runaway: a short Budget-Ack still denies"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "runaway ceilings: a short Budget-Ack still does not deny"
 # lane_missing warning is gone in the default (warn) mode; remind mode still denies (see LR above)
 fire w1 'Engine: sonnet\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "default mode: lane_missing does not deny"
@@ -568,14 +592,16 @@ fire w8 'Engine: sonnet\nLane: wl8\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "runaway_multiple=5: 4x does not deny"
 mk w9 "$(same_lane 20 wl9)"
 fire w9 'Engine: sonnet\nLane: wl9\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "runaway_multiple=5: 5x denies"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "runaway_multiple=5: 5x of lane_dispatch_max still only warns"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "runaway_multiple=5: 5x warns"
 unset AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE
-# Legacy fixtures below were written for ceiling 4 and advisory 3; pinned explicitly. Defaults (8/8) are tested in subagent-budget-defaults.test.sh.
-export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
+# Legacy fixtures below were written for ceilings 4/300/400 and advisory 3; pinned explicitly. The shipped defaults (40/1500/2000) are tested in subagent-budget-defaults.test.sh.
+export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4 AUTOPILOT_SUBAGENT_BUDGET_LANE_TURNS_MAX=300 AUTOPILOT_SUBAGENT_BUDGET_ROOT_TURNS_PER_HOUR_MAX=400 AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX=3
 printf '{"subagent_budget":{"runaway_multiple":2}}' >"$AUTOPILOT_CONFIG_FILE"
 mk w10 "$(same_lane 8 wl10)"
 fire w10 'Engine: sonnet\nLane: wl10\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "runaway_multiple from config file (2): 2x denies"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "runaway_multiple from config file (2): 2x of a warn-only ceiling does not deny"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "runaway_multiple from config file (2): 2x warns"
 printf '{}\n' >"$AUTOPILOT_CONFIG_FILE"
 assert_eq "$NC0" "$(card_files)/$(ptr_files)" "runaway knobs: still no card file and no pointer"
 # remind (opt-in) keeps opening the card
@@ -592,18 +618,18 @@ AUTOPILOT_SUBAGENT_BUDGET_MODE=off fire w3 'Engine: sonnet\nLane: wl3\ngo'; expe
 mk lwAllow "$(node -e 'const a=[];for(let i=0;i<13;i++){const age=21600001+Math.floor(i*(259200000-21600001)/12);a.push({id:"o"+i,brief:["Lane: lold"],turns:1,ageMs:age});}console.log(JSON.stringify(a))')"
 fire lwAllow 'Engine: sonnet\nLane: lold\ngo'
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "lane window: 13 dispatches older than 6h are not denied"
-# 12 starts inside the last 6 hours still trip runaway (3 x lane_dispatch_max 4)
+# 12 starts inside the last 6 hours are over the pinned ceiling and only warn (runaway deny is off).
 mk lwBlock "$(same_lane 12 lnew '{"ageMs":60000}')"
 fire lwBlock 'Engine: sonnet\nLane: lnew\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "lane window: 12 dispatches inside 6h are denied"
-assert_contains "$__RUN_STDOUT" "runaway" "lane window: inside-window deny is runaway"
-assert_contains "$__RUN_STDOUT" "lane_dispatch_max 12 is 3.0x its limit 4" "lane window: runaway names 12/4"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "lane window: 12 dispatches inside 6h are not denied"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "lane window: inside-window overage warns"
+assert_contains "$__RUN_STDOUT" "lane_dispatch_max 4" "lane window: warning names the pinned ceiling"
 # lane_window_minutes 0 counts every transcript again, including ones older than 6 hours
 printf '{"subagent_budget":{"lane_window_minutes":0}}' >"$AUTOPILOT_CONFIG_FILE"
 mk lwAll "$(same_lane 13 lold2 '{"ageMs":259200000}')"
 fire lwAll 'Engine: sonnet\nLane: lold2\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "lane_window_minutes 0: all-time count denies 13 old dispatches"
-assert_contains "$__RUN_STDOUT" "runaway" "lane_window_minutes 0: the deny is runaway"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "lane_window_minutes 0: all-time count does not deny 13 old dispatches"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "lane_window_minutes 0: the overage warns"
 printf '{}\n' >"$AUTOPILOT_CONFIG_FILE"
 
 # ---- Per-ticket Claude budget ceiling --------------------------------------------------------------------------------
@@ -620,19 +646,24 @@ TICKET_USD=$(node -e 'console.log(JSON.parse(process.argv[1]).usd)' "$USAGE_JSON
 ADV_BUDGET=$(node -e 'console.log((Number(process.argv[1]) / 0.85).toFixed(4))' "$TICKET_USD")
 expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $ADV_BUDGET\ngo" "" "ticket 80-100% allowed"
 assert_contains "$__RUN_STDOUT" "Claude 預算已使用" "ticket 80-100% emits advisory"
-# Over budget (>= 100%): denied in Traditional Chinese, even in warn mode, even with Budget-Ack
+# Over budget (>= 100%): warns in Traditional Chinese, does not deny, even with Budget-Ack
 OVER_BUDGET=$(node -e 'console.log((Number(process.argv[1]) * 0.5).toFixed(4))' "$TICKET_USD")
-AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_deny st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $OVER_BUDGET\nBudget-Ack: try to bypass\ngo" "" "ticket over budget denied in warn mode"
-assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "ticket deny in Traditional Chinese"
-# (a) Default per_ticket_usd path with no Claude-Budget line blocks over budget
-AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_deny st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\ngo" "" "(a) default per_ticket_usd with no Claude-Budget denies over budget"
-assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "(a) deny reason in Traditional Chinese"
+AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $OVER_BUDGET\nBudget-Ack: try to bypass\ngo" "" "ticket over budget warns in warn mode"
+assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "ticket over budget names the exhausted budget"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "ticket over budget says it does not block"
+# (a) per_ticket_usd with no Claude-Budget line warns over budget
+AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\ngo" "" "(a) per_ticket_usd with no Claude-Budget warns over budget"
+assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "(a) warning in Traditional Chinese"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "(a) warning does not block"
 # (b) Brief Claude-Budget overrides config (both higher and lower)
 AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: 100\ngo" "" "(b) brief Claude-Budget higher than config raises cap"
-AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD=100 AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_deny st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $OVER_BUDGET\ngo" "" "(b) brief Claude-Budget lower than config lowers cap"
-assert_contains "$__RUN_STDOUT" "在 Agent 提示詞內加一行「Claude-Budget: <美元數>」（整行、行首，無縮排），或在 ~/.autopilot/config.json 的 subagent_budget.per_ticket_usd 調整預設" "(b) deny reason includes how-to-raise instructions"
+assert_not_contains "$__RUN_STDOUT" "Claude 預算已用盡" "(b) a higher Claude-Budget line is not an exhausted-budget warning"
+AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD=100 AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $OVER_BUDGET\ngo" "" "(b) brief Claude-Budget lower than config lowers cap"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "(b) a lower Claude-Budget line warns and does not deny"
+assert_contains "$__RUN_STDOUT" "在 Agent 提示詞內加一行「Claude-Budget: <美元數>」（整行、行首，無縮排），或在 ~/.autopilot/config.json 的 subagent_budget.per_ticket_usd 調整預設" "(b) warning includes how-to-raise instructions"
 # (b2) Inline-in-header Claude-Budget is NOT parsed (must be standalone line at line start)
-AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_deny st2 "Engine: sonnet | Claude-Budget: 100\nLane: tlane\nFleet-Task: $TICKET_ID\ngo" "" "(b2) inline-in-header Claude-Budget is ignored"
+AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st2 "Engine: sonnet | Claude-Budget: 100\nLane: tlane\nFleet-Task: $TICKET_ID\ngo" "" "(b2) inline-in-header Claude-Budget is ignored"
+assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "(b2) ignored inline budget still warns on the config cap"
 # (b3) Prompt-file referenced brief with Claude-Budget is parsed
 printf 'Engine: sonnet\nLane: tlane\nFleet-Task: %s\nClaude-Budget: 100\n' "$TICKET_ID" >"$REPO/brief.md"
 AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nRead $REPO/brief.md\n" "" "(b3) prompt-file referenced Claude-Budget raises cap"
@@ -643,18 +674,36 @@ AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st_a "Engine: sonnet\nLane: tla
 printf '{"hook_event_name":"SubagentStop","session_id":"st_a","transcript_path":"%s/st_a.jsonl"}\n' "$PROJ" | node "$HOOKS_DIR/$HOOK" >/dev/null
 ONCE_BUDGET=$(node -e 'console.log((Number(process.argv[1]) * 1.5).toFixed(4))' "$TICKET_USD")
 AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$ONCE_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st_once "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_CROSS\ngo" "" "PreToolUse then SubagentStop books spend once"
-AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_deny st_b "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_CROSS\ngo" "" "(c) session B blocked by session A spend on same ticket"
-assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "(c) session B deny reason in Traditional Chinese"
+AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st_b "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_CROSS\ngo" "" "(c) session B warned by session A spend on same ticket"
+assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "(c) session B warning in Traditional Chinese"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "(c) cross-session spend does not deny"
 # (c2) Dispatch then session ends (SubagentStop books final dispatch) -> new session sees the spend
 TICKET_LAST="01M7ZKZ8D4511JJ451P71J73R5"
 mk st_last "[{\"id\":\"tl1\",\"brief\":[\"Lane: tlane\",\"Fleet-Task: $TICKET_LAST\"],\"turns\":5}]"
 printf '{"hook_event_name":"SubagentStop","session_id":"st_last","transcript_path":"%s/st_last.jsonl"}\n' "$PROJ" | node "$HOOKS_DIR/$HOOK" >/dev/null
-AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_deny st_next "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_LAST\ngo" "" "dispatch then session ends -> new session sees the spend"
-assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "SubagentStop-booked spend blocks new session"
+AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st_next "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_LAST\ngo" "" "dispatch then session ends -> new session sees the spend"
+assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "SubagentStop-booked spend warns the new session"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "SubagentStop-booked spend does not deny"
 # (d) Ticketless brief unaffected
 AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$OVER_BUDGET" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow st2 "Engine: sonnet\nLane: tlane\ngo" "" "(d) ticketless brief unaffected by per_ticket_usd"
 # Kill switch: AUTOPILOT_TICKET_BUDGET=0 disables ticket ceiling
 AUTOPILOT_TICKET_BUDGET=0 expect_allow st2 "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_ID\nClaude-Budget: $OVER_BUDGET\ngo" "" "AUTOPILOT_TICKET_BUDGET=0 disables ticket ceiling"
+assert_not_contains "$__RUN_STDOUT" "Claude 預算已用盡" "AUTOPILOT_TICKET_BUDGET=0 emits no exhausted-budget warning"
+# 10x of the prompt amount denies; just under 10x still only warns. Budget-Ack does not pass the deny.
+# A fresh ticket and session, so the 10-minute reopen guard and the earlier ledger do not apply.
+TICKET_HARD="01M7ZKZ8D4511JJ451P71J73RH"
+mk sthard "[{\"id\":\"th1\",\"brief\":[\"Lane: tlane\",\"Fleet-Task: $TICKET_HARD\"],\"turns\":5}]"
+HARD_JSON=$(node "$REPO_ROOT/scripts/ticket-claude-usage.js" --fleet-task "$TICKET_HARD" --session sthard --transcript "$PROJ/sthard.jsonl")
+HARD_USD=$(node -e 'console.log(JSON.parse(process.argv[1]).usd)' "$HARD_JSON")
+HARD_BUDGET=$(node -e 'console.log((Number(process.argv[1]) * 0.09).toFixed(4))' "$HARD_USD")
+UNDER_HARD=$(node -e 'console.log((Number(process.argv[1]) * 0.2).toFixed(4))' "$HARD_USD")
+AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow sthard "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_HARD\nClaude-Budget: $UNDER_HARD\ngo" "" "ticket under 10x still allows"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "ticket under 10x warns"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "ticket under 10x does not deny"
+AUTOPILOT_SUBAGENT_BUDGET_MODE=warn fire sthard "Engine: sonnet\nLane: tlane\nFleet-Task: $TICKET_HARD\nClaude-Budget: $HARD_BUDGET\nBudget-Ack: try to bypass the hard line\ngo"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "ticket at 10x denies"
+assert_contains "$__RUN_STDOUT" "10 倍" "ticket at 10x names the multiple"
+assert_not_contains "$__RUN_STDOUT" "只警告，不擋" "ticket at 10x is not the warn line"
 
 # ---- single-line pipe header: Lane: and Role: on one Engine:/Role:/Lane: line ---------------------------
 export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
@@ -678,7 +727,7 @@ expect_allow sl5 'Engine: sonnet\nLane: slx\ngo' "" "SL past single-line reviewe
 AUTOPILOT_SUBAGENT_BUDGET_MODE=warn expect_allow sl1b 'Engine: sonnet | Role: implementer | Lane: alpha | Size: S' "" "SL warn mode stays warn at the ceiling"
 assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "SL warn mode note"
 
-# ---- 操作員 12-01：基礎席位超過 runaway（24/8）只警告。一般 lane 席仍 deny。拿掉五席名單後同一讀數改 deny。 ----
+# ---- 失控倍數不再擋 lane_dispatch_max：24/8 對基礎席與一般席都只警告。 ----
 unset AUTOPILOT_SUBAGENT_BUDGET_MODE
 export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=8
 mk infra24 "$(same_lane 24 infra)"
@@ -688,14 +737,13 @@ infra_fire() {
 for seat in pm--claude hangar--claude ops--claude ops-2--claude capacity--claude; do
   infra_fire "$seat"
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "infra_${seat}_24_of_8_warns: not denied"
-  assert_contains "$__RUN_STDOUT" "infra seat, not blocking" "infra_${seat}_24_of_8_warns: warning context"
-  assert_contains "$__RUN_STDOUT" "lane_dispatch_max 24 is 3.0x its limit 8" "infra_${seat}_24_of_8_warns: names 24/8"
+  assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "infra_${seat}_24_of_8_warns: warning context"
+  assert_contains "$__RUN_STDOUT" "lane_dispatch_max 8" "infra_${seat}_24_of_8_warns: names the ceiling"
   assert_eq 0 "$__RUN_EXIT" "infra_${seat}_24_of_8_warns: exit 0"
-  assert_contains "$__RUN_STDERR" "infra seat, not blocking" "infra_${seat}_24_of_8_warns: stderr log"
 done
 FLEET_ADDRESS="fixture/seat/lane--claude" AUTOPILOT_FLEET_ADDRESS="" fire infra24 'Engine: sonnet\nLane: infra\ngo'
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "lane_seat_24_of_8_denies: same 24/8 still denied"
-assert_contains "$__RUN_STDOUT" "runaway" "lane_seat_24_of_8_denies: runaway deny"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "lane_seat_24_of_8_warns: same 24/8 is not denied"
+assert_contains "$__RUN_STDOUT" "warn mode, not blocking" "lane_seat_24_of_8_warns: warn only"
 # (a) remind mode is also a ceiling: each foundation seat at 1x warns, a lane seat denies
 export AUTOPILOT_SUBAGENT_BUDGET_MODE=remind
 mk infra9 "$(same_lane 8 infra9)"
@@ -708,7 +756,7 @@ done
 FLEET_ADDRESS="fixture/seat/lane--claude" AUTOPILOT_FLEET_ADDRESS="" fire infra9 'Engine: sonnet\nLane: infra9\ngo'
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "lane_seat_remind_8_of_8_denies"
 unset AUTOPILOT_SUBAGENT_BUDGET_MODE
-# (b) per-ticket Claude budget exhausted: each foundation seat warns, a lane seat denies.
+# (b) per-ticket Claude budget exhausted: foundation seats and a lane seat both warn.
 # One prior dispatch stays under the lane ceiling, so the only hit is per_ticket_usd.
 TICKET_INFRA="01M7ZKZ8D4511JJ451P71J73R6"
 mk tkinfra "[{\"id\":\"ti1\",\"brief\":[\"Lane: tkinfra\",\"Fleet-Task: $TICKET_INFRA\"],\"turns\":5}]"
@@ -720,15 +768,16 @@ for seat in pm--claude hangar--claude ops--claude ops-2--claude capacity--claude
     AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$TKINFRA_OVER" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn \
     fire tkinfra "Engine: sonnet\nLane: tkinfra\nFleet-Task: $TICKET_INFRA\ngo"
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "infra_${seat}_per_ticket_exhausted_warns: not denied"
-  assert_contains "$__RUN_STDOUT" "infra seat, not blocking" "infra_${seat}_per_ticket_exhausted_warns: warning context"
+  assert_contains "$__RUN_STDOUT" "只警告，不擋" "infra_${seat}_per_ticket_exhausted_warns: warning context"
   assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "infra_${seat}_per_ticket_exhausted_warns: names exhausted budget"
   assert_eq 0 "$__RUN_EXIT" "infra_${seat}_per_ticket_exhausted_warns: exit 0"
 done
 FLEET_ADDRESS="fixture/seat/lane--claude" AUTOPILOT_FLEET_ADDRESS="" \
   AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD="$TKINFRA_OVER" AUTOPILOT_SUBAGENT_BUDGET_MODE=warn \
   fire tkinfra "Engine: sonnet\nLane: tkinfra\nFleet-Task: $TICKET_INFRA\ngo"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "lane_seat_per_ticket_exhausted_denies"
-assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "lane_seat_per_ticket_exhausted_denies: names exhausted budget"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "lane_seat_per_ticket_exhausted_warns"
+assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "lane_seat_per_ticket_exhausted_warns: names exhausted budget"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "lane_seat_per_ticket_exhausted_warns: does not block"
 unset FLEET_ADDRESS
 # (c) clearing INFRA_SEAT_MEMBERS makes the pm 24/8 case deny
 node -e '
@@ -739,8 +788,38 @@ node -e '
   const payload = JSON.parse(process.argv[2]);
   hook.run(payload);
 ' "$HOOKS_DIR/$HOOK" "$(payload infra24 'Engine: sonnet\nLane: infra\ngo')" >"$TEST_TMP/infra-cleared.out"
-assert_contains "$(cat "$TEST_TMP/infra-cleared.out")" '"permissionDecision":"deny"' "infra_exception_removed_pm_24_denies"
+assert_not_contains "$(cat "$TEST_TMP/infra-cleared.out")" '"permissionDecision"' "infra_exception_removed_pm_24_still_warns"
 export AUTOPILOT_SUBAGENT_BUDGET_LANE_DISPATCH_MAX=4
 unset FLEET_ADDRESS
+
+# ---- PM 01M9157ZDD: default $25 warns; the 3rd reopen of one Fleet-Task inside 10 minutes denies. ----
+unset AUTOPILOT_SUBAGENT_BUDGET_PER_TICKET_USD AUTOPILOT_SUBAGENT_BUDGET_MODE AUTOPILOT_TICKET_BUDGET
+TICKET_USD25="01M7ZKZ8D4511JJ451P71J73R7"
+# One assistant turn on this fixture is $0.005, so 4000 turns ($20) stay under the default 25 and 5001 ($25.005) cross it.
+mk usd_under "[{\"id\":\"uu\",\"brief\":[\"Lane: usd\",\"Fleet-Task: $TICKET_USD25\"],\"turns\":4000}]"
+expect_allow usd_under "Engine: sonnet\nLane: usd\nFleet-Task: $TICKET_USD25\ngo" "" "under default 25 USD is allowed"
+assert_not_contains "$__RUN_STDOUT" "Claude 預算已用盡" "under default 25 USD is silent about an exhausted budget"
+mk usd_over "[{\"id\":\"uo\",\"brief\":[\"Lane: usd\",\"Fleet-Task: $TICKET_USD25\"],\"turns\":5001}]"
+expect_allow usd_over "Engine: sonnet\nLane: usd\nFleet-Task: $TICKET_USD25\ngo" "" "over default 25 USD is not denied"
+assert_contains "$__RUN_STDOUT" "只警告，不擋" "over default 25 USD only warns"
+assert_contains "$__RUN_STDOUT" "Claude 預算已用盡" "over default 25 USD names the exhausted budget"
+# A Claude-Budget line still overrides the default 25.
+expect_allow usd_over "Engine: sonnet\nLane: usd\nFleet-Task: $TICKET_USD25\nClaude-Budget: 100\ngo" "" "Claude-Budget above spend overrides the default 25"
+assert_not_contains "$__RUN_STDOUT" "Claude 預算已用盡" "Claude-Budget above spend is not an exhausted-budget warning"
+
+# 2 prior starts = this dispatch is the 2nd reopen (allowed). 3 prior starts = the 3rd reopen (denied).
+TICKET_SPIN="01M7ZKZ8D4511JJ451P71J73R8"
+spin_agents() { node -e 'const [n,age,id,ticket]=process.argv.slice(1); const a=[]; for (let i=0;i<+n;i++) a.push({id:id+"-"+i,brief:["Lane: spin","Fleet-Task: "+ticket],turns:1,ageMs:+age}); console.log(JSON.stringify(a))' "$1" "$2" "$3" "$TICKET_SPIN"; }
+mk spin2 "$(spin_agents 2 60000 s2)"
+expect_allow spin2 "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "2nd reopen inside 10 minutes is not denied"
+assert_not_contains "$__RUN_STDOUT" "重開" "2nd reopen does not mention the reopen block"
+mk spin3 "$(spin_agents 3 60000 s3)"
+expect_deny spin3 "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\nBudget-Ack: owner said keep going\ngo" "" "3rd reopen inside 10 minutes is denied"
+assert_contains "$__RUN_STDOUT" "第 3 次重開" "3rd reopen names the block"
+assert_contains "$__RUN_STDOUT" "$TICKET_SPIN" "3rd reopen names the Fleet-Task"
+# Same three starts, but older than 10 minutes: not counted.
+mk spinold "$(spin_agents 3 660000 sold)"
+expect_allow spinold "Engine: sonnet\nLane: spin\nFleet-Task: $TICKET_SPIN\ngo" "" "3 starts older than 10 minutes are not a reopen block"
+assert_not_contains "$__RUN_STDOUT" "第 3 次重開" "starts outside 10 minutes do not trip the reopen block"
 
 finalize_test

@@ -28,13 +28,13 @@
  * the remind-mode deny. A brief not starting with `Engine:` (Explore etc.) still falls back to `description`
  * and only counts toward the root total.
  *
- * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= lane_dispatch_max (default 8, so
- * the 9th is over); lane turns >= lane_turns_max (300); root subagent turns in the last 60 min >= root_turns_per_hour_max (400).
- * RUNAWAY CEILING (warn mode): a ceiling hit whose actual count is >= runaway_multiple (default 3, 0 = off) times its limit
- * is denied even in warn mode, a `runaway_block` row goes to the decision ledger, and NO owner card is opened (the operator
- * answers such cards with "you decide", so they only interrupt). `Budget-Ack:` still passes it. Remind mode is opt-in and
- * unchanged: any ceiling denies and opens one owner card. Foundation seats in INFRA_SEAT_MEMBERS never take a deny
- * from this hook (runaway, remind, ticket): they get additionalContext plus a hook-log warn. Lane totals count a subagent only when its start
+ * CEILINGS (default warn mode: note only, no deny; remind mode: deny): lane dispatches >= lane_dispatch_max (default 40, so
+ * the 41st is over); lane turns >= lane_turns_max (1500); root subagent turns in the last 60 min >= root_turns_per_hour_max (2000).
+ * RUNAWAY CEILING: runaway_multiple (default 3, 0 = off) no longer denies lane_dispatch_max, lane_turns_max or
+ * root_turns_per_hour_max. Those three only add additionalContext in warn mode (a `runaway_block` row is not written for them).
+ * Remind mode is opt-in and unchanged: any of those ceilings denies and opens one owner card. Foundation seats in
+ * INFRA_SEAT_MEMBERS never take a remind deny: they get additionalContext plus a hook-log warn. The ticket-reopen guard
+ * below still denies every seat. Lane totals count a subagent only when its start
  * timestamp (earliest timestamp in the transcript) is inside lane_window_minutes (default 360; 0 counts every
  * transcript, the old behaviour). A subagent with no timestamp is omitted while the window is on. The hour total
  * still filters on its own, by turn timestamp (now-3600000 < ts; a later ts counts; a missing ts is not an hour turn).
@@ -43,25 +43,33 @@
  * The first deny per (session, lane-or-root) opens one owner panel card (pointer file dedup); later denies open none.
  * Every allowed dispatch gets one additionalContext line: last-hour turns, estimated USD, heaviest lane.
  *
- * TICKET CEILING (hard, per Fleet-Task): the brief's `Fleet-Task: <26-char ULID>` line (scripts/lib/fleet-task-ref.js
+ * TICKET CEILING (warn only, per Fleet-Task): the brief's `Fleet-Task: <26-char ULID>` line (scripts/lib/fleet-task-ref.js
  * findTaskId) names the ticket. Spend = the sum over this session's EARLIER subagent dispatches (the subagents dir this
  * hook reads) whose own first user message carries the same Fleet-Task, estimated exactly like the lane USD (costOf per
  * assistant turn, all turns, no hour window and no lane window). Budget: a `Claude-Budget: <usd>` line in THIS
- * brief, else subagent_budget.per_ticket_usd (default 5). spend >= budget denies the Agent call with a
- * Traditional-Chinese reason (the ticket's Claude budget is used up, spent/budget; report progress on the ticket;
- * dispatch cheap non-Claude engines) — regardless of mode (warn/remind both deny), no owner card, no ledger row, and
- * `Budget-Ack:` does NOT pass it (a money ceiling). 0.8*budget <= spend < budget appends one advisory line to the allow;
+ * brief, else subagent_budget.per_ticket_usd (default 25). spend >= budget does not deny: it appends additionalContext
+ * (Traditional Chinese: the ticket's Claude budget is used up, spent/budget, warn only) and the ledger row is kept.
+ * spend >= 10 * budget denies. That figure is this session's subagent sum (a reopen starts at zero); it is not an
+ * account cap. `Claude-Budget:` still overrides the number, and the hard line is 10x that override. `Budget-Ack:` does
+ * not pass the 10x deny. 0.8*budget <= spend < budget appends one advisory line to the allow;
  * under 0.8*budget is silent. Kill switches: the hook's own enable/disable (subagent_budget.mode=off /
  * AUTOPILOT_SUBAGENT_BUDGET_MODE=off turns off the whole hook) and AUTOPILOT_TICKET_BUDGET=0 (turns off ONLY this
- * part; the lane ceilings keep working). FAIL-OPEN: any error in the ticket part (unparsable budget line, unreadable
+ * part; the lane ceilings keep working).
+ * TICKET REOPEN (the only deny in warn mode): the same Fleet-Task id whose subagent start timestamps (earliest timestamp
+ * in each agent-*.jsonl this hook already scans; no extra state file) include 3 or more starts inside the last 10 minutes
+ * is denied. That dispatch would be the 3rd reopen (the first start is the open; two prior starts are the 2nd reopen and
+ * are allowed). A start with no timestamp is not counted. `Budget-Ack:` does not pass it. Infra seats are not exempt.
+ * FAIL-OPEN: any error in the ticket part (unparsable budget line, unreadable
  * data) is treated as "no ticket ceiling" and the dispatch falls back to the lane logic alone; the hook itself stays
  * fail-open (main entry catches, exit 0, no stdout).
  *
  * MODES (default warn): ~/.autopilot/config.json {"subagent_budget": {"mode": "remind"|"warn"|"off", "lane_dispatch_max", "lane_turns_max",
  * "root_turns_per_hour_max", "runaway_multiple", "lane_window_minutes", "concurrent_advise_max"}} or the matching environment variables registered in scripts/lib/config-keys.json.
  * lane_window_minutes (default 360, env AUTOPILOT_SUBAGENT_BUDGET_LANE_WINDOW_MINUTES, 0 = count every transcript) is how far back a subagent start counts toward lane dispatches and lane turns.
- * concurrent_advise_max (default 8, env AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX, 0 off) appends one advisory
- * sentence after an allow. It never denies. AUTOPILOT_AGENT_ACTIVITY=off skips it. A thrown reader fails open.
+ * concurrent_advise_max (default 1 = on, env AUTOPILOT_SUBAGENT_BUDGET_CONCURRENT_ADVISE_MAX, 0 off) is only a switch.
+ * The advisory fires when running subagents are more than this seat's floor startable count (a fresh [fill] list
+ * supplies that count). No gap, no line. The line is 「目前 N 條 / 可開工 M 張」 and never says 上限. It never denies.
+ * AUTOPILOT_AGENT_ACTIVITY=off skips it. A missing floor or a thrown reader fails open (no line).
  * Clock: AUTOPILOT_SUBAGENT_BUDGET_NOW_MS, honoured only with AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK=1 (tests). FAIL-OPEN: no transcript_path, an unreadable or corrupt transcript, or any
  * internal error => exit 0 with no stdout. This hook is its own process, separate from dispatch-model-guard.
  */
@@ -74,7 +82,12 @@ const crypto = require('crypto');
 
 const HOUR_MS = 3600000;
 const READONLY_AGENT_TYPES = new Set(['probe', 'hands', 'test-runner', 'transcript-digest']);
-const DEFAULTS = { mode: 'warn', lane_dispatch_max: 8, lane_turns_max: 300, root_turns_per_hour_max: 400, runaway_multiple: 3, lane_window_minutes: 360, concurrent_advise_max: 8, per_ticket_usd: 5 };
+const DEFAULTS = { mode: 'warn', lane_dispatch_max: 40, lane_turns_max: 1500, root_turns_per_hour_max: 2000, runaway_multiple: 3, lane_window_minutes: 360, concurrent_advise_max: 1, per_ticket_usd: 25 };
+// These ceilings only warn. runaway_multiple must not deny them (PM 01M9157ZDD).
+const RUNAWAY_WARN_ONLY = new Set(['lane_dispatch_max', 'lane_turns_max', 'root_turns_per_hour_max']);
+const TICKET_REOPEN_WINDOW_MS = 10 * 60 * 1000;
+// Prior starts in the window. 3 means this call is the 3rd reopen.
+const TICKET_REOPEN_BLOCK_AT = 3;
 // 操作員 12-01：基礎席位不被上限卡住
 const INFRA_SEAT_MEMBERS = new Set([
   'pm--claude',
@@ -86,7 +99,6 @@ const INFRA_SEAT_MEMBERS = new Set([
 const { LANE_RE, headerDenialSuffix } = require('./lib/brief-header-template.js');
 const { findTaskId } = require('../scripts/lib/fleet-task-ref.js');
 const { gateHint } = require('./lib/gate-hint.js');
-const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const REVIEWER_RE = /^Role:[ \t]*reviewer[ \t]*$/;
 const ACK_RE = /^Budget-Ack:[ \t]*(.*)$/;
 const CLAUDE_BUDGET_RE = /^Claude-Budget:[ \t]*(.+)$/;
@@ -185,25 +197,63 @@ function fillCeiling(payload) {
 }
 
 // One extra sentence, or '' when the advisory is off, under threshold, or the reader fails open.
+function floorStartableCount() {
+  let doc = null;
+  const inline = process.env.AUTOPILOT_SUBAGENT_BUDGET_FLOOR_JSON;
+  if (typeof inline === 'string' && inline.trim()) {
+    try { doc = JSON.parse(fs.readFileSync(inline, 'utf8')); } catch { return null; }
+  } else if (process.env.AUTOPILOT_TEST_ALLOW_SUBAGENT_BUDGET_CLOCK === '1') {
+    return null;
+  } else {
+    try {
+      const { spawnSync } = require('child_process');
+      const bin = process.env.AUTOPILOT_FLEET_BIN || require('../scripts/lib/fleet-task.js').bin();
+      const res = spawnSync(bin, ['patrol', 'floor', '--all', '--json'], {
+        encoding: 'utf8', timeout: 800, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (res.error || res.status !== 0 || !res.stdout) return null;
+      doc = JSON.parse(res.stdout);
+    } catch { return null; }
+  }
+  const seats = [];
+  if (doc && Array.isArray(doc.seats)) seats.push(...doc.seats);
+  if (doc && Array.isArray(doc.couriers)) {
+    for (const c of doc.couriers) if (c && Array.isArray(c.seats)) seats.push(...c.seats);
+  }
+  let address = '';
+  try { address = require('../scripts/lib/fleet-task.js').ownerAddress() || ''; } catch { address = ''; }
+  let seat = null;
+  if (address) {
+    seat = seats.find((row) => row && row.seat === address) || null;
+    if (!seat) {
+      const member = address.slice(address.lastIndexOf('/') + 1);
+      const shorts = seats.filter((row) => row && row.seat === member);
+      if (shorts.length === 1) seat = shorts[0];
+    }
+  }
+  if (!seat && !address && seats.length === 1) seat = seats[0];
+  if (!seat || typeof seat.startable !== 'number' || !Number.isFinite(seat.startable)) return null;
+  return seat.startable;
+}
+
 function advisorySuffix(payload) {
   const mutant = testMutant();
   const { knobOff, liveBase } = require('./live-session-lib.js');
   if (knobOff('AUTOPILOT_AGENT_ACTIVITY') && mutant !== 'activity_off_silent') return '';
+  if (loadConfig().concurrent_advise_max === 0 && mutant !== 'knob_zero_silent') return '';
   const fillMax = fillCeiling(payload);
-  const max = fillMax !== null ? fillMax : loadConfig().concurrent_advise_max;
-  if (max === 0 && mutant !== 'knob_zero_silent') return '';
+  const startable = fillMax !== null ? fillMax : floorStartableCount();
+  if (startable == null) return '';
   const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
   const { scanRunningAdvisory } = require('../scripts/lib/workflow-snapshot.js');
   const sid = payload && typeof payload.session_id === 'string' ? payload.session_id : '';
   if (!sid) return '';
   const dir = path.join(liveBase(), 'agents', sanitizeSessionId(sid));
   const scan = scanRunningAdvisory(dir, { now: nowMs(), mutant: mutant || undefined });
-  const threshold = max === 0 ? DEFAULTS.concurrent_advise_max : max;
-  if (!scan || !(scan.count >= threshold)) return '';
-  if (scan.partial) return `at least ${scan.count} appear running (scan truncated)`;
-  const shown = max === 0 ? DEFAULTS.concurrent_advise_max : max;
-  if (fillMax !== null) return `${scan.count} subagents appear running (advisory threshold ${shown}; [fill] 單池有 ${fillMax} 條可開工，上限＝清單條數)`;
-  return `${scan.count} subagents appear running (advisory threshold ${shown}; 有積單：維持 8 條)`;
+  if (!scan || !(scan.count > startable)) return '';
+  const phrase = `目前 ${scan.count} 條 / 可開工 ${startable} 張`;
+  if (scan.partial) return `掃描被截斷，至少 ${scan.count} 條。${phrase}`;
+  return phrase;
 }
 
 function withAdvisory(payload, base) {
@@ -592,6 +642,8 @@ function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket
   let hourTurns = 0;
   let hourUsd = 0;
   let ticketUsd = 0;
+  let ticketStartsInWindow = 0;
+  const reopenFloor = now - TICKET_REOPEN_WINDOW_MS;
   for (const e of Object.values(entries)) {
     const inLaneWindow = !windowOn || (typeof e.startMs === 'number' && e.startMs > laneFloor);
     if (e.lane && inLaneWindow) {
@@ -602,6 +654,7 @@ function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket
     }
     if (ticket && e.ticket === ticket) {
       for (let i = 0; i + 1 < e.t.length; i += 2) ticketUsd += e.t[i + 1];
+      if (typeof e.startMs === 'number' && e.startMs > reopenFloor && e.startMs <= now) ticketStartsInWindow += 1;
     }
     if (!(e.mtimeMs > floor)) continue; // only the hour total may skip old files
     for (let i = 0; i + 1 < e.t.length; i += 2) {
@@ -614,7 +667,7 @@ function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket
     if (!heaviest || l.turns > heaviest.turns) heaviest = { lane: name, ...l };
   }
   const own = lane && lanes.get(lane) ? lanes.get(lane) : { dispatches: 0, turns: 0 };
-  return { laneDispatches: own.dispatches, laneTurns: own.turns, hourTurns, hourUsd, ticketUsd, heaviest, files: Object.keys(entries).length };
+  return { laneDispatches: own.dispatches, laneTurns: own.turns, hourTurns, hourUsd, ticketUsd, ticketStartsInWindow, heaviest, files: Object.keys(entries).length };
 }
 
 function contextLine(c) {
@@ -798,40 +851,40 @@ function run(payload) {
   const reviewer = isReviewer(brief);
   const c = tally(entries, lane, now, COUNT_NESTED_DISPATCHES, ticket, cfg.lane_window_minutes);
 
-  // Per-ticket Claude budget ceiling (hard deny regardless of mode, no owner card, no Budget-Ack bypass; fail-open on error).
+  // Same Fleet-Task reopened 3 or more times inside 10 minutes: the only deny in warn mode.
+  if (ticket && c.ticketStartsInWindow >= TICKET_REOPEN_BLOCK_AT) {
+    emit({
+      permissionDecision: 'deny',
+      permissionDecisionReason: `票務 ${ticket} 在 10 分鐘內已重開 ${c.ticketStartsInWindow} 次（第 ${TICKET_REOPEN_BLOCK_AT} 次重開起擋下）。`
+        + '這是同一張單的空轉，不是預算上限。請先回報這張單的進度，不要再派同一個 Fleet-Task。'
+        + gateHint('同一張 Fleet-Task 在 10 分鐘內第 3 次重開會被擋下', 'hooks/README.md'),
+    });
+    return;
+  }
+
+  // Per-ticket Claude budget (warn only, regardless of mode; Claude-Budget still overrides the number; fail-open on error).
   let ticketAdvisory = '';
   if (ticket && ticketBudgetEnabled) {
     try {
       const briefBudget = claudeBudgetFromPromptOrFile(brief, typeof payload.cwd === 'string' ? payload.cwd : '');
       const ticketBudget = briefBudget !== null ? briefBudget : cfg.per_ticket_usd;
       const spentUsd = Math.max(c.ticketUsd, ticketLedgerSpend(ticket));
-      if (spentUsd >= ticketBudget) {
-        let allowNonClaudeReroute = false;
-        try {
-          allowNonClaudeReroute = checkLane({ lane: lane || '', engine: 'codex' }, loadPolicy(), loadLanes()).ok;
-        } catch {
-          allowNonClaudeReroute = false;
-        }
-        const rerouteAdvice = allowNonClaudeReroute
-          ? '請立即回報此票務的進度，並改派便宜的非 Claude 引擎（如 codex / grok / agy）。'
-          : `此 lane（${lane || 'unregistered'}）僅限 Claude，請立即回報此票務的進度並等待操作員指示。`;
-        const rerouteHint = allowNonClaudeReroute
-          ? '回報進度並改派便宜引擎（codex / grok / agy）；要繼續用 Claude 才請操作員調高 per-ticket 上限'
-          : '回報進度並等待操作員指示；此 lane 僅限 Claude';
-        if (isInfraSeat()) {
-          warnInfra(payload, [{ id: 'per_ticket_usd' }],
-            `票務 ${ticket} 的 Claude 預算已用盡（已花費 $${spentUsd.toFixed(2)} / 上限 $${ticketBudget.toFixed(2)}）。基礎席位只警告，不擋派工。`);
-          return;
-        }
+      const hardUsd = ticketBudget * 10;
+      if (spentUsd > 0 && ticketBudget > 0 && spentUsd >= hardUsd) {
         emit({
           permissionDecision: 'deny',
-          permissionDecisionReason: `票務 ${ticket} 的 Claude 預算已用盡（已花費 $${spentUsd.toFixed(2)} / 上限 $${ticketBudget.toFixed(2)}）。${rerouteAdvice}`
-            + '若已核准加碼，請在 Agent 提示詞內加一行「Claude-Budget: <美元數>」（整行、行首，無縮排），或在 ~/.autopilot/config.json 的 subagent_budget.per_ticket_usd 調整預設。'
-            + gateHint(rerouteHint, 'hooks/README.md'),
+          permissionDecisionReason: `票務 ${ticket} 的 Claude 花費已到提示額的 10 倍（已花費 $${spentUsd.toFixed(2)} / 提示額 $${ticketBudget.toFixed(2)}，硬擋 $${hardUsd.toFixed(2)}）。`
+            + '這是本次 session 子代理花費加總，重開後歸零，不是帳戶金額上限。'
+            + gateHint('單張票務的 session 花費到提示額 10 倍會被擋下', 'hooks/README.md'),
         });
         return;
       }
-      if (spentUsd >= 0.8 * ticketBudget) {
+      if (spentUsd >= ticketBudget) {
+        const msg = `票務 ${ticket} 的 Claude 預算已用盡（已花費 $${spentUsd.toFixed(2)} / 提示額 $${ticketBudget.toFixed(2)}）。只警告，不擋派工。`
+          + '若已核准加碼，請在 Agent 提示詞內加一行「Claude-Budget: <美元數>」（整行、行首，無縮排），或在 ~/.autopilot/config.json 的 subagent_budget.per_ticket_usd 調整預設。';
+        process.stderr.write(`subagent-budget: ${msg}\n`);
+        ticketAdvisory = ` ${msg}`;
+      } else if (spentUsd >= 0.8 * ticketBudget) {
         ticketAdvisory = ` 票務 ${ticket} 的 Claude 預算已使用 ${Math.round((spentUsd / ticketBudget) * 100)}%（$${spentUsd.toFixed(2)} / $${ticketBudget.toFixed(2)}）。`;
       }
     } catch { /* fail-open on ticket budget error */ }
@@ -865,7 +918,7 @@ function run(payload) {
   const ack = ackFromBrief(brief);
   if (cfg.mode === 'warn') {
     const runaway = cfg.runaway_multiple > 0
-      ? hits.filter((h) => h.limit > 0 && h.actual >= cfg.runaway_multiple * h.limit)
+      ? hits.filter((h) => h.limit > 0 && !RUNAWAY_WARN_ONLY.has(h.id) && h.actual >= cfg.runaway_multiple * h.limit)
       : [];
     if (runaway.length === 0) {
       process.stderr.write(`subagent-budget: ${summary}\n`);

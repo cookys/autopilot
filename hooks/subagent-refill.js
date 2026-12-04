@@ -18,7 +18,9 @@
 // Stop shares that knob and that two-block budget, and increments the same counter. Before
 // that pending instruction is emitted, Stop applies the current floor qualification: a stale
 // seat, capped === 'budget', every startable row budget_capped, or the named pending ids all
-// budget_capped, allows the Stop (the floor path writes the advisory). A third
+// budget_capped, allows the Stop (the floor path writes the advisory). A fill instruction
+// drops budget_capped ids; when none remain it is not emitted. An unreadable floor during
+// that pending check is fail-open: one advisory, and that Stop is not blocked. A third
 // Stop, or stop_hook_active when blocks is already 2, is allowed. AUTOPILOT_STOP_FILL=off
 // skips that block.
 // Floor JSON is `{seats:[{seat, queued, startable?, startable_tasks?, stale?, capped?, ...}]}`
@@ -685,8 +687,19 @@ function bashRanDispatcher(cmd) {
   return dispatcherReached(commandText(String(cmd)), { lex, normalize, shellScriptBody });
 }
 
+// Leading assignments are not the command. A control keyword counts only as that command word,
+// so `echo for` and `dispatch-author.sh do` stay ordinary words.
+function commandIndex(words) {
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].text)) i += 1;
+  return i;
+}
+
 function bodyKeyword(words) {
-  return words.some((w) => w.text === 'then' || w.text === 'else' || w.text === 'elif' || w.text === 'do');
+  const i = commandIndex(words);
+  if (i >= words.length) return false;
+  const t = words[i].text;
+  return t === 'then' || t === 'else' || t === 'elif' || t === 'do';
 }
 
 function inConditionalBody(stack) {
@@ -694,39 +707,39 @@ function inConditionalBody(stack) {
 }
 
 function updateStruct(stack, words) {
-  for (const w of words) {
-    const t = w.text;
-    if (t === 'if') stack.push('if-cond');
-    else if (t === 'elif') {
-      const i = stack.lastIndexOf('if-body');
-      if (i >= 0) stack[i] = 'if-cond';
-      else stack.push('if-cond');
-    } else if (t === 'then') {
-      const i = stack.lastIndexOf('if-cond');
-      if (i >= 0) stack[i] = 'if-body';
-      else stack.push('if-body');
-    } else if (t === 'else') {
-      const i = Math.max(stack.lastIndexOf('if-cond'), stack.lastIndexOf('if-body'));
-      if (i >= 0) stack[i] = 'if-body';
-      else stack.push('if-body');
-    } else if (t === 'while' || t === 'until') stack.push('loop-cond');
-    else if (t === 'for') stack.push('for');
-    else if (t === 'do') {
-      const loop = Math.max(stack.lastIndexOf('loop-cond'), stack.lastIndexOf('for'));
-      if (loop >= 0 && stack[loop] === 'for') stack[loop] = 'for-body';
-      else if (loop >= 0) stack[loop] = 'loop-body';
-      else stack.push('loop-body');
-    } else if (t === 'done') {
-      const i = Math.max(stack.lastIndexOf('loop-body'), stack.lastIndexOf('loop-cond'), stack.lastIndexOf('for'), stack.lastIndexOf('for-body'));
-      if (i >= 0) stack.splice(i, 1);
-    } else if (t === 'case') stack.push('case');
-    else if (t === 'esac') {
-      const i = stack.lastIndexOf('case');
-      if (i >= 0) stack.splice(i, 1);
-    } else if (t === 'fi') {
-      const i = Math.max(stack.lastIndexOf('if-body'), stack.lastIndexOf('if-cond'));
-      if (i >= 0) stack.splice(i, 1);
-    }
+  const at = commandIndex(words);
+  if (at >= words.length) return;
+  const t = words[at].text;
+  if (t === 'if') stack.push('if-cond');
+  else if (t === 'elif') {
+    const i = stack.lastIndexOf('if-body');
+    if (i >= 0) stack[i] = 'if-cond';
+    else stack.push('if-cond');
+  } else if (t === 'then') {
+    const i = stack.lastIndexOf('if-cond');
+    if (i >= 0) stack[i] = 'if-body';
+    else stack.push('if-body');
+  } else if (t === 'else') {
+    const i = Math.max(stack.lastIndexOf('if-cond'), stack.lastIndexOf('if-body'));
+    if (i >= 0) stack[i] = 'if-body';
+    else stack.push('if-body');
+  } else if (t === 'while' || t === 'until') stack.push('loop-cond');
+  else if (t === 'for') stack.push('for');
+  else if (t === 'do') {
+    const loop = Math.max(stack.lastIndexOf('loop-cond'), stack.lastIndexOf('for'));
+    if (loop >= 0 && stack[loop] === 'for') stack[loop] = 'for-body';
+    else if (loop >= 0) stack[loop] = 'loop-body';
+    else stack.push('loop-body');
+  } else if (t === 'done') {
+    const i = Math.max(stack.lastIndexOf('loop-body'), stack.lastIndexOf('loop-cond'), stack.lastIndexOf('for'), stack.lastIndexOf('for-body'));
+    if (i >= 0) stack.splice(i, 1);
+  } else if (t === 'case') stack.push('case');
+  else if (t === 'esac') {
+    const i = stack.lastIndexOf('case');
+    if (i >= 0) stack.splice(i, 1);
+  } else if (t === 'fi') {
+    const i = Math.max(stack.lastIndexOf('if-body'), stack.lastIndexOf('if-cond'));
+    if (i >= 0) stack.splice(i, 1);
   }
 }
 
@@ -774,10 +787,17 @@ function pendingTaskIds(pending) {
 }
 
 // Positive floor evidence that this pending instruction must not be emitted.
-// Unreadable floor is not a veto: the pending text still delivers.
+// Unreadable floor is fail-open: 'fail-open' (advisory already written), not a silent block.
+// A fill list is narrowed to ids that are not budget_capped. All of them capped is a veto.
 function stopFloorVeto(address, pending) {
   const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   const parsed = parseFleet(floor);
+  // rc 0 with an empty body is not a failed read: the pending text still delivers.
+  // A non-zero rc, a timeout, or illegal JSON is fail-open (advisory, no block).
+  if (!parsed.ok && parsed.why !== 'rc 0') {
+    advisory(parsed.why);
+    return 'fail-open';
+  }
   if (!parsed.ok) return false;
   const seat = ownSeat(parsed.doc, address);
   if (!seat) return false;
@@ -788,6 +808,17 @@ function stopFloorVeto(address, pending) {
   const uncapped = listed.filter((row) => row.budget_capped !== true);
   if (listed.length > 0 && uncapped.length === 0) return true;
   const ids = pendingTaskIds(pending);
+  if (pending && pending.kind === 'fill' && ids.length) {
+    const capped = new Set(listed.filter((row) => row.budget_capped === true).map((row) => row.task_id));
+    const keep = ids.filter((id) => !capped.has(id));
+    if (!keep.length) return true;
+    if (keep.length !== ids.length) {
+      const titles = Array.isArray(pending.fill_titles) ? pending.fill_titles : [];
+      pending.fill_titles = titles.filter((_, i) => keep.includes(ids[i]));
+      pending.fill_ids = keep;
+      pending.deficit = keep.length;
+    }
+  }
   return ids.length > 0 && ids.every((id) => listed.some((row) => row.task_id === id && row.budget_capped === true));
 }
 
@@ -816,6 +847,7 @@ function noteToolLaunch(payload, phase) {
     return;
   }
   if (name === 'Bash' && phase === 'post') {
+    if (agentToolFailed(payload)) return;
     const cmd = typeof input.command === 'string' ? input.command : '';
     // Only a command that runs the dispatcher counts; reading or grepping its file does not.
     if (bashRanDispatcher(cmd)) setLaunched(sessionId);
@@ -1035,9 +1067,9 @@ function onSubagentStart(payload) {
   const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
   const namedTask = rowTask || seenTask || '';
   const deliveredTask = takeDeliveredTask(dir, file, now, namedTask);
-  if (rowTask || deliveredTask || seenTask) setLaunched(sessionId);
   let taskId = rowTask || deliveredTask || seenTask || null;
   if (!taskId && entry) taskId = markerTaskId(sessionId);
+  if (taskId) setLaunched(sessionId);
   if (!taskId) {
     if (entry) audit(sessionId, 'child-start skipped no task');
     return;
@@ -1105,7 +1137,11 @@ function deliver(payload, event) {
   if (event === 'Stop') {
     const { ownerAddress } = require('../scripts/lib/fleet-task.js');
     const address = ownerAddress();
-    if (address && stopFloorVeto(address, pending)) return false;
+    if (address) {
+      const gate = stopFloorVeto(address, pending);
+      if (gate === 'fail-open') return 'fail-open';
+      if (gate) return false;
+    }
   }
   let taken = [pending.task_id];
   if (pending.kind === 'fill') {
@@ -1182,12 +1218,15 @@ function main() {
       try { noteToolLaunch(payload, 'post'); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
     }
     let wrote = false;
+    let failOpen = false;
     try {
-      wrote = deliver(payload, event) === true;
+      const delivered = deliver(payload, event);
+      wrote = delivered === true;
+      failOpen = delivered === 'fail-open';
     } catch (err) {
       audit(payload.session_id, `deliver ${err.message}`);
     }
-    if (event === 'Stop' && !wrote) {
+    if (event === 'Stop' && !wrote && !failOpen) {
       try { onStopFill(payload); } catch (err) { advisory(err && err.message ? err.message : 'error'); }
     }
   }

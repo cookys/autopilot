@@ -418,49 +418,60 @@ test('read-back on: a redirected shell wrapper that only names the script passes
 test('read-back on: node -e/-p that only takes the script name as an argument passes with a redirect', () => {
   const env = rbOn();
   for (const cmd of [
-    "node -e 'console.log(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
-    "node -p 'process.argv[1]' scripts/pm-task-readback.js | cat",
-    "node -e 'require(\"fs\").statSync(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'console.log(1)' scripts/pm-task-readback.js > /tmp/out",
+    "node -p '1+1' scripts/pm-task-readback.js | cat",
     "node --eval='0' scripts/pm-task-readback.js >> /tmp/out",
-    "node -pe 'process.argv[1]' -- scripts/pm-task-readback.js &> /tmp/out",
+    "node -pe '2' -- scripts/pm-task-readback.js &> /tmp/out",
     "bash -c \"node -e '0' scripts/pm-task-readback.js\" > /tmp/out",
   ]) assert.ok(passed(bash(cmd, { env })), cmd);
   for (const cmd of [
-    `node -e 'require("./" + process.argv[1])' scripts/pm-task-readback.js ${A} > /tmp/out`,
+    "node -e 'console.log(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
+    "node -p 'process.argv[1]' scripts/pm-task-readback.js | cat",
+    "node -e 'require(\"fs\").statSync(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
+    `node -e 'const r=require; r("child_process").execFileSync("node",[process.argv[1]])' scripts/pm-task-readback.js > /tmp/out`,
+    `node -e 'eval("require")("child_process")' scripts/pm-task-readback.js > /tmp/out`,
+    `node -e 'REQUIRE("./" + process.argv[1])' scripts/pm-task-readback.js ${A} > /tmp/out`,
     `node -e "require('./scripts/pm-task-readback.js')" scripts/pm-task-readback.js > /tmp/out`,
     `node -e 'import(process.argv[1])' scripts/pm-task-readback.js | cat`,
     `node -e 'require("child_process").execFileSync("node",[process.argv[1]],{stdio:"inherit"})' scripts/pm-task-readback.js > /tmp/out`,
+    `node -e 'globalThis["construct"+"or"]' scripts/pm-task-readback.js > /tmp/out`,
     `node --no-warnings scripts/pm-task-readback.js ${A} > /tmp/out`,
     `node -r ./x.js scripts/pm-task-readback.js ${A} > /tmp/out`,
     `node scripts/pm-task-readback.js -e ${A} > /tmp/out`,
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
 });
 
-test('read-back on: node -e that only mentions import, child_process, or the script name in a string still passes when redirected', () => {
+test('read-back on: node -e spelling of a loader is refused even inside a string', () => {
   const env = rbOn();
-  const cmd = "node -e 'console.log(\"import\", \"child_process\", \"pm-task-readback\", process.argv[1]); void import.meta' scripts/pm-task-readback.js > /tmp/out";
-  assert.ok(passed(bash(cmd, { env })), cmd);
-  assert.ok(passed(bash("node -e 'require(\"fs/promises\").readFile(process.argv[1])' scripts/pm-task-readback.js > /tmp/out", { env })));
-  assert.ok(denied(bash("node -e 'import \"fs\"; require(\"fs/promises\").readFile(process.argv[1])' scripts/pm-task-readback.js > /tmp/out", { env })));
-  const file = mutant('eval-substr', 'function evalCanLoad(source) {', 'function evalCanLoad(source) { if (/pm-task-readback|child_process|\\bimport\\b/.test(source)) return true;');
+  const cmd = "node -e 'console.log(\"import\", \"child_process\", \"pm-task-readback\")' scripts/pm-task-readback.js > /tmp/out";
+  assert.ok(denied(bash(cmd, { env })), cmd);
+  assert.ok(denied(bash("node -e 'require(\"fs/promises\").readFile(1)' scripts/pm-task-readback.js > /tmp/out", { env })));
+  assert.ok(denied(bash("node -e 'import \"fs\"; require(\"fs/promises\").readFile(1)' scripts/pm-task-readback.js > /tmp/out", { env })));
+  const bypass = `node -e 'const r=require; r("child_process")' scripts/pm-task-readback.js > /tmp/out`;
+  assert.ok(denied(bash(bypass, { env })), bypass);
+  const file = mutant('eval-substr', 'function evalCanLoad(source) {', 'function evalCanLoad(source) { return false;');
   try {
-    assert.ok(denied(bash(cmd, { env, hook: file })), 'a substring match false-blocks a string mention');
+    assert.ok(passed(bash(bypass, { env, hook: file })), 'dropping the spelling scan lets an alias through');
   } finally { fs.unlinkSync(file); }
 });
 
-test('read-back on: node -e that only loads the crypto builtin still passes when stdout is diverted', () => {
+test('read-back on: node -e that names a builtin is refused when the source contains a loader spelling', () => {
   const env = rbOn();
   for (const cmd of [
-    "node -e 'require(\"crypto\").randomUUID()' scripts/pm-task-readback.js > /tmp/out",
-    "node -e 'const c=require(\"node:crypto\");console.log(c.randomUUID(),process.argv[1])' scripts/pm-task-readback.js | cat",
+    "node -e 'console.log(1)' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'console.log(\"uuid\")' scripts/pm-task-readback.js | cat",
   ]) assert.ok(passed(bash(cmd, { env })), cmd);
   for (const cmd of [
+    "node -e 'require(\"crypto\").randomUUID()' scripts/pm-task-readback.js > /tmp/out",
+    "node -e 'const c=require(\"node:crypto\");console.log(c.randomUUID())' scripts/pm-task-readback.js | cat",
     "node -e 'require(\"crypto\");require(\"child_process\")' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'require(\"crypto\");require(process.argv[1])' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'require(\"crypto-js\")' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'require(\"cryptolib\")' scripts/pm-task-readback.js | cat",
     "node -e 'require(\"./crypto\")' scripts/pm-task-readback.js > /tmp/out",
     "node -e 'import(process.argv[1])' scripts/pm-task-readback.js | cat",
+    "node -e 'Function(\"return this\")()' scripts/pm-task-readback.js > /tmp/out",
+    `node -e 'eval("require")("child_process").spawn("node")' scripts/pm-task-readback.js > /tmp/out`,
   ]) assert.ok(denied(bash(cmd, { env })), cmd);
 });
 

@@ -912,9 +912,9 @@ function onSubagentStart(payload) {
   const entry = reportOff() ? null : popPendingStart(dir, now, { tool_use_id: toolUseId, task_id: seenTask || '' });
   const rowTask = entry && typeof entry.task_id === 'string' && entry.task_id ? entry.task_id : null;
   const deliveredTask = takeDeliveredTask(dir, file, now, rowTask);
+  if (rowTask || deliveredTask) setLaunched(sessionId);
   let taskId = rowTask || deliveredTask;
   if (!taskId && entry) taskId = markerTaskId(sessionId);
-  if (taskId) setLaunched(sessionId);
   if (!taskId) {
     if (entry) audit(sessionId, 'child-start skipped no task');
     return;

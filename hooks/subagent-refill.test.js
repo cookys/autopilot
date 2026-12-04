@@ -1079,29 +1079,6 @@ test('true || scripts/dispatch-author.sh does not count as a dispatcher launch',
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('marker fallback sets launched after the task id resolves', () => {
-  const sb = sandbox();
-  const modes = path.join(sb.root, 'modes');
-  fs.mkdirSync(modes, { mode: 0o700 });
-  fs.writeFileSync(path.join(modes, 'sess-mark-launch.json'), JSON.stringify({
-    level: null,
-    expires_at: new Date(Date.now() + 3600e3).toISOString(),
-    fleet_task_id: BRIEF_TASK,
-  }));
-  const extra = { AUTOPILOT_SESSION_MODE_DIR: modes };
-  preTool(sb, 'sess-mark-launch', 'plain brief\n');
-  run(sb, { hook_event_name: 'SubagentStart', session_id: 'sess-mark-launch', agent_id: 'child-mark-launch' }, extra);
-  const state = JSON.parse(fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-mark-launch', 'stop-fill.json'), 'utf8'));
-  assert.equal(state.launched, true);
-  const floor = floorFile(sb, { seats: [{ seat: 'seat1', startable: 1, queued: 1, productive: 0 }] });
-  const tasks = tasksFile(sb, [{ task_id: FILL_A, title: '先補這張', state: 'queued', waiting_on: null }]);
-  const allowed = run(sb, { hook_event_name: 'Stop', session_id: 'sess-mark-launch' }, {
-    ...extra, FLOOR_JSON: floor, TASKS_JSON: tasks,
-  });
-  assert.equal(allowed.stdout, '');
-  fs.rmSync(sb.root, { recursive: true, force: true });
-});
-
 test('Stop delivery of a fresh pending.json obeys the stop-fill knob and the two-block budget', () => {
   const sb = sandbox();
   function plant(sid) {

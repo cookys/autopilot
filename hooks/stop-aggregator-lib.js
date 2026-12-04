@@ -24,6 +24,7 @@
  * Node >= 20.10, built-ins only.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -98,10 +99,12 @@ const PATROL_ROLLUP_MS = 3600000;
 const PATROL_REASON_PREFIX = 80;
 const PATROL_REASON_MAX = 500;
 const PATROL_LOCK_WAIT_MS = 200;
+const PATROL_LOCK_STALE_MS = 10000;
 
 // Session/host rollup state on tmpfs (live dir). AUTOPILOT_PATROL_ROLLUP_STATE overrides for tests.
 // Readers take an O_EXCL lock beside the state file and wait at most PATROL_LOCK_WAIT_MS.
-// A timed-out, stale-unremovable, or uncreatable lock fails open: that event is appended on its own.
+// A wait that expires does not take the lock: that event is appended on its own.
+// The lock file is removed as abandoned only when its mtime is older than PATROL_LOCK_STALE_MS.
 function rollupStatePath(env) {
   const over = env.AUTOPILOT_PATROL_ROLLUP_STATE && String(env.AUTOPILOT_PATROL_ROLLUP_STATE).trim();
   if (over) return over;
@@ -185,20 +188,28 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// O_EXCL ('wx') lock. null = could not take it within PATROL_LOCK_WAIT_MS (caller appends one line).
+// O_EXCL ('wx') lock. The file body is this holder's token (pid plus random).
+// null = could not take it within PATROL_LOCK_WAIT_MS (caller appends one line).
+// A live holder's lock is never removed here; only a lock whose mtime is past PATROL_LOCK_STALE_MS is.
 function acquireRollupLock(stateFile) {
   try { fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 }); } catch { return null; }
   const lock = `${stateFile}.lock`;
+  const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
   const deadline = Date.now() + PATROL_LOCK_WAIT_MS;
   for (;;) {
     try {
       const fd = fs.openSync(lock, 'wx', 0o600);
-      return { fd, lock };
+      try { fs.writeSync(fd, token); } catch {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+        try { fs.unlinkSync(lock); } catch { /* ignore */ }
+        return null;
+      }
+      return { fd, lock, token };
     } catch (e) {
       if (!e || e.code !== 'EEXIST') return null;
     }
     let stale = false;
-    try { stale = Date.now() - fs.statSync(lock).mtimeMs >= PATROL_LOCK_WAIT_MS; } catch { stale = true; }
+    try { stale = Date.now() - fs.statSync(lock).mtimeMs > PATROL_LOCK_STALE_MS; } catch { stale = true; }
     if (stale) {
       try { fs.unlinkSync(lock); continue; } catch { /* still held */ }
     }
@@ -210,6 +221,9 @@ function acquireRollupLock(stateFile) {
 function releaseRollupLock(held) {
   if (!held) return;
   try { fs.closeSync(held.fd); } catch { /* ignore */ }
+  let current;
+  try { current = fs.readFileSync(held.lock, 'utf8'); } catch { return; }
+  if (current !== held.token) return;
   try { fs.unlinkSync(held.lock); } catch { /* ignore */ }
 }
 
@@ -225,8 +239,8 @@ function withRollupLock(stateFile, fn) {
 // the first fail-open is written as itself and opens the window; later ones only increment suppressed;
 // the next fail-open after the window expires appends one gate:"rollup" line that includes itself, unless
 // nothing was suppressed, in which case that event is written as a normal first line of a new window.
-// A damaged state file, a lock that is not acquired in time, or a state file that cannot be replaced
-// falls back to appending this event's own line. A rollup is written only after the new window is stored,
+// A damaged state file, a lock that is not acquired in time (the waiter does not take it), or a state
+// file that cannot be replaced falls back to appending this event's own line. A rollup is written only after the new window is stored,
 // so a failed store cannot emit the same rollup again. Never throws.
 function notifyPatrol(env, gate, reason, taskId) {
   try { process.stderr.write(`stop-aggregator: fail-open (${gate}): ${reason}\n`); } catch { /* ignore */ }
@@ -420,4 +434,4 @@ async function run(stdinText, opts = {}) {
   }
 }
 
-module.exports = { notifyPatrol, auditOverride, deriveTaskId, appendRow, seatOf, MEMBERS, MEMBER_TABLE, MAX_BLOCKS, CLASS_ORDER, decide, run, runMember, mergeReason, auditPath, patrolPath };
+module.exports = { notifyPatrol, auditOverride, deriveTaskId, appendRow, seatOf, MEMBERS, MEMBER_TABLE, MAX_BLOCKS, CLASS_ORDER, decide, run, runMember, mergeReason, auditPath, patrolPath, acquireRollupLock, releaseRollupLock };

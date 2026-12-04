@@ -78,6 +78,7 @@ const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
 const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow } = require('../scripts/lib/dispatch-usage.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
+const { advise: adviseRoute, escalationDecision } = require('../scripts/lib/route-fallback.js');
 const { chairIsClaude } = require('./agent-dispatch-shed.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
@@ -709,6 +710,30 @@ function denyIfMissingCostLine(config, prompt, modelForCost) {
   );
 }
 
+function applyCpRoute(prompt, model, advisories, mode) {
+  let result;
+  try {
+    result = adviseRoute(prompt, process.env);
+  } catch (error) {
+    process.stderr.write(`dispatch-model-guard: route probe failed — allowing (fail-open): ${error.message}\n`);
+    result = null;
+  }
+  if (result && result.error) {
+    const message = result.error.message || String(result.error);
+    process.stderr.write(`dispatch-model-guard: route probe failed — allowing (fail-open): ${message}\n`);
+  } else if (result && result.line) {
+    advisories.push(result.line);
+  }
+  const gate = escalationDecision(prompt, model);
+  if (gate.needed) {
+    handleDeny(
+      "dispatch-model-guard: dispatched engine is above the CP default — add a line 'Escalation: <signal>'"
+      + gateHint("在 brief 加一行 Escalation: <signal>（訊號見 references/model-routing.md）", 'hooks/README.md'),
+      mode,
+    );
+  }
+}
+
 function handleDeny(reason, mode) {
   if (mode === 'warn') {
     flushDenials();
@@ -929,6 +954,7 @@ try {
     checkReadonlyRoleShadow(toolInput, promptAbsent);
     checkOverloadedClaudeMechanical(toolInput, promptAbsent, advisories);
     checkBriefSizeUsedByStages(config, promptAbsent, advisories);
+    applyCpRoute(promptAbsent, 'sonnet', advisories, config.mode);
     flushDenials();
     // One advisory line for the default; it rides the same stderr + additionalContext
     // channel as every other advisory of this hook.
@@ -1044,6 +1070,8 @@ try {
       );
     }
   }
+
+  applyCpRoute(promptRaw, routed ? routed.model : modelRaw, advisories, config.mode);
 
   if (hit) {
     handleGuard(

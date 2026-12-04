@@ -10478,6 +10478,34 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Path of the operator daily-summary file that open-decision self-approve appends to."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_LLM_BASES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "group": "routing",
+      "default": null,
+      "readers": [
+        "scripts/lib/route-fallback.js"
+      ],
+      "doc": "references/model-routing.md",
+      "relates": [],
+      "summary": "Comma-separated local LLM base URLs the route fallback probes."
+    },
+    {
+      "name": "AUTOPILOT_ROUTE_PROBE_STUB",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "group": "routing",
+      "default": null,
+      "readers": [
+        "scripts/lib/route-fallback.js"
+      ],
+      "doc": "references/model-routing.md",
+      "relates": [],
+      "summary": "JSON stub for the route fallback endpoint probe, tests only."
     }
   ]
 }

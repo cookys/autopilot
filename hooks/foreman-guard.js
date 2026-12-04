@@ -14,7 +14,8 @@
  *   - Poll / Monitor (when poll_scope=all, default): every session, including
  *     depth-0 (no `agent_id`), at any marker level. A hit before
  *     poll_enforce_from is allowed with a stderr warning; at or after that
- *     instant it is denied. Each hit appends events.jsonl and poll-hits.jsonl
+ *     instant it is denied, except leaf-output-read which stays warn-only.
+ *     Each hit appends events.jsonl and poll-hits.jsonl
  *     (no command text).
  *   - Poll / Monitor (poll_scope=foreman): l4|l5|l6 marker subagents only;
  *     depth-0 stays inert. The same warn-until date applies when a rule hits.
@@ -33,6 +34,9 @@
  *     omitted when git cannot be run.
  *   - Polling: a FOREGROUND Bash whose command is a wait loop or a liveness poll is
  *     denied. `run_in_background: true` is the sanctioned wait (one notification).
+ *     leaf-output-read (cat/tail/head/sed -n/less/more of /tasks/*.output) is warn
+ *     only: stderr + additionalContext, poll-hit mode warn, never a deny. Sleep,
+ *     spin, while-wait, liveness, and Monitor stay blocking.
  *   - Monitor from a subagent is denied (ironlaw #6: foremen must not hold a Monitor).
  *   - Context ceiling (v2.36.1, P2): the subagent status line publishes THIS agent's own
  *     `tasks[].tokenCount`/`contextWindowSize` (matched by `tasks[].id === agent_id` — the
@@ -117,7 +121,7 @@ const POLL_RULES = [
   { id: 'sleep', re: SLEEP_RE, why: 'foreground sleep is a poll' },
   { id: 'while-wait', re: WHILE_WAIT_RE, why: 'a while/until loop whose body sleeps or spins is a poll' },
   { id: 'liveness-poll', re: /(?:^|[;&|(`\s'"])(?:\/[\w./-]*\/)?(?:pgrep\b|ps\s+-p\b|kill\s+-0\b)/, why: 'liveness probing is a poll' },
-  { id: 'leaf-output-read', re: /\b(?:cat|tail|head|sed\s+-n|less|more)\b[^|;&]*\/tasks\/[^\s'"]*\.output\b/, why: 'reading a leaf output file into the foreman context' },
+  { id: 'leaf-output-read', enforce: 'warn', re: /\b(?:cat|tail|head|sed\s+-n|less|more)\b[^|;&]*\/tasks\/[^\s'"]*\.output\b/, why: 'reading a leaf output file into the foreman context' },
 ];
 
 function overlayRoleCaps(target, src) {
@@ -520,13 +524,21 @@ function appendPollHit(payload, rule, hitMode) {
   } catch { /* fail-open */ }
 }
 
+// leaf-output-read never denies. Sleep, spin, while-wait, liveness, and Monitor do.
+function pollRuleWarnOnly(rule) {
+  const row = POLL_RULES.find((r) => r.id === rule);
+  return !!(row && row.enforce === 'warn');
+}
+
 // true when a polling hit must be denied. Unparsable poll_enforce_from enforces now.
-function pollBlocks(cfg) {
+function pollBlocks(cfg, rule) {
+  if (pollRuleWarnOnly(rule)) return false;
   if (cfg.mode === 'warn') return false;
   return enforceFromReached(cfg.pollEnforceFrom);
 }
 
-function pollAllowLine(cfg, reason) {
+function pollAllowLine(cfg, reason, rule) {
+  if (pollRuleWarnOnly(rule)) return `${reason} [leaf-output-read: warn only, allowed]`;
   const t = Date.parse(String(cfg.pollEnforceFrom || ''));
   const calendarActive = Number.isFinite(t) && Date.now() >= t;
   if (cfg.mode === 'warn' && calendarActive) return `${reason} [mode=warn: allowed]`;
@@ -614,12 +626,12 @@ function checkPollTool(payload) {
 
 function finishPollVerdict(payload, cfg, marker, verdict) {
   if (!verdict || !verdict.deny) return false;
-  const block = pollBlocks(cfg);
+  const block = pollBlocks(cfg, verdict.rule);
   const rule = guardEventRule(verdict.rule);
   appendPollHit(payload, rule, block ? 'deny' : 'warn');
   recordGuardEvent(payload, cfg, marker, rule, block ? 'deny' : 'advise');
   if (!block) {
-    const warnLine = pollAllowLine(cfg, verdict.reason);
+    const warnLine = pollAllowLine(cfg, verdict.reason, verdict.rule);
     process.stderr.write(`${warnLine}\n`);
     emitAllowContext(warnLine);
     process.exit(0);

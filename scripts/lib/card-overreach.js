@@ -112,8 +112,8 @@ function precedentHit(ex, env = process.env) {
     if (String(c.asset || '').trim().toLowerCase() !== asset) continue;
     if (String(c.action || '').trim().toLowerCase() !== action) continue;
     const answer = c.answer_id || c.answerId || '';
-    if (!answer && String(c.status || 'answered') === 'open') continue;
-    return { id: c.id || '', answer_id: answer || c.id || '' };
+    if (!answer) continue; // only a card with a recorded answer is a precedent; open, withdrawn or dismissed ones are not
+    return { id: c.id || '', answer_id: answer };
   }
   return null;
 }

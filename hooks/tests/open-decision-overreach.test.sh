@@ -121,4 +121,10 @@ run_card "$MUT/scripts/open-decision.js" d-ef530b64
 assert_eq "$RC" 0 "mutant (tier gate removed): tier 0 card opens, so the refusal above would be red"
 assert_contains "$OUT" "d-" "mutant prints an id"
 
+# a closed card with no recorded answer (withdrawn, dismissed) is not a precedent; an answered one is
+UNANS="$TEST_TMP/unanswered.json"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify([{id:"d-00000001",host:"h",asset:"a",action:"x",status:"closed"},{id:"d-00000002",host:"h",asset:"a",action:"y",status:"answered",answer_id:"ANS1"}]))' "$UNANS"
+got="$(OPEN_DECISION_PRECEDENT_JSON="$UNANS" node -e 'const m=require(process.argv[1]); const a=m.precedentHit({host:"h",asset:"a",action:"x"}); const b=m.precedentHit({host:"h",asset:"a",action:"y"}); process.stdout.write(String(a)+" "+(b&&b.answer_id))' "$REPO_ROOT/scripts/lib/card-overreach.js")"
+assert_eq "$got" "null ANS1" "unanswered closed card is no precedent, answered one is"
+
 finalize_test

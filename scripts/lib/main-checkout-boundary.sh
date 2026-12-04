@@ -72,7 +72,11 @@ _fp_unverifiable() { printf 'UNVERIFIABLE-%s-%s-%s' "$1" "$$" "$(date +%s%N)"; }
 # Relative paths follow each pid's cwd (chdir/fchdir, inherited across clone/vfork/fork).
 # /proc aliases (/proc/<pid|self|thread-self>/{root,cwd,fd/N}, including non-canonical
 # spellings such as /proc/self/./root) resolve through the traced pid's recorded cwd and
-# fds, never the checker's /proc/self. A /proc path that might be filesystem-backed and
+# fds, never the checker's /proc/self. A '..' segment is applied to the real directory
+# (realpath, then the parent), not to the path text; a component that cannot be resolved
+# counts as this worker's write. dup/dup2/dup3 and fcntl F_DUPFD/F_DUPFD_CLOEXEC copy the
+# old fd's recorded path onto the returned fd (an unknown old fd drops the new entry);
+# close(fd) drops it. A /proc path that might be filesystem-backed and
 # cannot be resolved counts as this worker's write. Explicit non-filesystem pseudo-files
 # (maps and the same class) stay exempt. /dev is not a checkout alias. An unfinished
 # syscall that cannot be resolved counts as this worker's write (fail toward detecting).
@@ -223,6 +227,27 @@ function procRest(rest) {
   }
   return parts.join('/');
 }
+function restHasDotDot(rest) {
+  return (rest || []).some((c) => c === '..');
+}
+function resolveDotDot(base, rest) {
+  // PROC_DOTDOT_FS
+  let acc = base;
+  for (const c of rest || []) {
+    if (c === '' || c === '.') continue;
+    if (c === '..') {
+      let realAcc;
+      try { realAcc = fs.realpathSync(acc); } catch { return null; }
+      let dir;
+      try { dir = fs.statSync(realAcc).isDirectory(); } catch { return null; }
+      if (!dir) return null;
+      acc = path.dirname(realAcc);
+      continue;
+    }
+    acc = (acc === '/' ? '' : acc) + '/' + c;
+  }
+  return acc;
+}
 // self and thread-self are the syscall pid. Another pid uses only recorded state.
 function procIdentityState(state, id) {
   if (id === 'self' || id === 'thread-self') return state; // PROC_SELF_RECORDED
@@ -239,6 +264,7 @@ function procAlias(state, rel) {
   if (parsed.kind === 'other' || parsed.kind === 'exe') return null;
   if (!/^(self|thread-self|\d+)$/.test(parsed.id)) return null;
   if (parsed.kind === 'root') {
+    if (restHasDotDot(parsed.rest)) return resolveDotDot('/', parsed.rest);
     const rest = procRest(parsed.rest);
     return rest ? path.resolve('/', rest) : '/';
   }
@@ -246,6 +272,7 @@ function procAlias(state, rel) {
   if (!st) return null;
   if (parsed.kind === 'cwd') {
     if (!st.cwd) return null;
+    if (restHasDotDot(parsed.rest)) return resolveDotDot(st.cwd, parsed.rest);
     const rest = procRest(parsed.rest);
     return rest ? path.resolve(st.cwd, rest) : st.cwd;
   }
@@ -253,6 +280,7 @@ function procAlias(state, rel) {
   const target = st.fds[parsed.fd];
   if (!target) return null;
   if (!target.startsWith('/')) return '';
+  if (restHasDotDot(parsed.rest)) return resolveDotDot(target, parsed.rest);
   const rest = procRest(parsed.rest);
   return rest ? path.resolve(target, rest) : target;
 }
@@ -265,10 +293,30 @@ function resolveAt(state, dirfdTok, rel, trunc) {
     if (alias === '') return { skip: true };
     return { abs: real(alias) };
   }
-  if (rel.startsWith('/')) return { abs: real(rel) };
+  if (rel.startsWith('/')) {
+    if (restHasDotDot(rel.split('/'))) {
+      const walked = resolveDotDot('/', rel.split('/').slice(1));
+      if (walked == null) return { uncertain: true };
+      return { abs: real(walked) };
+    }
+    return { abs: real(rel) };
+  }
   const base = dirfdBase(state, dirfdTok);
   if (!base) return { uncertain: true };
+  if (restHasDotDot(rel.split('/'))) {
+    const walked = resolveDotDot(base, rel.split('/'));
+    if (walked == null) return { uncertain: true };
+    return { abs: real(walked) };
+  }
   return { abs: real(path.resolve(base, rel)) };
+}
+// dup ret gets oldfd's mapping. Unknown oldfd drops ret (never '').
+function copyDupFd(state, oldfd, neu) {
+  // PROC_FD_DUP
+  const k = String(neu);
+  const old = String(oldfd);
+  if (Object.prototype.hasOwnProperty.call(state.fds, old)) state.fds[k] = state.fds[old];
+  else delete state.fds[k];
 }
 function bareTokens(args) {
   const stripped = args.replace(/"(?:\\.|[^"\\])*"(?:\.\.\.)?/g, ' ');
@@ -335,6 +383,21 @@ for (const [pid, rest] of lines) {
     const qs = quoted(args);
     const r = qs[0] ? resolveAt(state, 'AT_FDCWD', qs[0].s, qs[0].trunc) : { uncertain: true };
     state.cwd = r.abs || null;
+    continue;
+  }
+  if (name === 'dup' || name === 'dup2' || name === 'dup3') {
+    const oldm = /^\s*(\d+)/.exec(args);
+    if (oldm) copyDupFd(state, oldm[1], ret);
+    continue;
+  }
+  if (name === 'fcntl' && /\bF_DUPFD(?:_CLOEXEC)?\b/.test(args)) {
+    const oldm = /^\s*(\d+)/.exec(args);
+    if (oldm) copyDupFd(state, oldm[1], ret);
+    continue;
+  }
+  if (name === 'close') {
+    const fd = /^\s*(\d+)/.exec(args);
+    if (fd) delete state.fds[fd[1]];
     continue;
   }
   if (!writeSyscall.test(name)) continue;

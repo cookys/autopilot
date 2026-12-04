@@ -419,6 +419,54 @@ assert_eq "$(cat "$TEST_TMP/procalias-mut.verdict")" "miss" "proc alias mutant: 
 ) > "$TEST_TMP/procdot-mut.verdict"
 assert_eq "$(cat "$TEST_TMP/procdot-mut.verdict")" "miss" "proc alias mutant: dotted root falls through and is missed"
 
+# '..' after a symlink is resolved on the real directory. link → UNIT_MAIN/sub, so
+# link/../file is the main checkout; path.resolve text would stay in the worktree.
+mkdir -p "$UNIT_MAIN/sub" "$UNIT_WT/sub"
+ln -s "$UNIT_MAIN/sub" "$UNIT_WT/link-main"
+ln -s "$UNIT_WT/sub" "$UNIT_WT/link-wt"
+assert_eq "$(boundary_verdict "chdir(\"$UNIT_WT\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/link-main/../owned-by-dotdot.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "hit" "proc dotdot: symlink into main then .. is this worker"
+assert_eq "$(boundary_verdict "chdir(\"$UNIT_WT\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/link-wt/../ok.txt\", O_WRONLY|O_CREAT, 0666) = 3")" "miss" "proc dotdot: symlink that stays in the worktree is not a main write"
+TREE="$TEST_TMP/tree-procdotdot"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#// PROC_DOTDOT_FS#return path.resolve(base, (rest || []).filter((c) => c !== "").join("/")); // PROC_DOTDOT_FS#'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procdotdot-mut.log"
+  printf '%s\n' "chdir(\"$UNIT_WT\") = 0
+openat(AT_FDCWD, \"/proc/self/cwd/link-main/../owned-by-dotdot.txt\", O_WRONLY|O_CREAT, 0666) = 3" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procdotdot-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procdotdot-mut.verdict")" "miss" "proc dotdot mutant: textual .. misses the main checkout write"
+
+# dup2 overwrites the fd map. Stale worktree target would hide a main-checkout write.
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_WT\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 6
+dup2(6, 5) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/owned-by-dup.txt\", O_WRONLY|O_CREAT, 0666) = 7")" "hit" "proc dup: dup2 onto a worktree fd still sees the main target"
+assert_eq "$(boundary_verdict "openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"$UNIT_WT\", O_RDONLY|O_DIRECTORY) = 6
+dup2(6, 5) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/ok.txt\", O_WRONLY|O_CREAT, 0666) = 7")" "miss" "proc dup: dup2 onto a main fd that now names the worktree is not a main write"
+TREE="$TEST_TMP/tree-procdup"
+mkdir -p "$TREE/scripts/lib"
+sed_mutant "$LIBSRC" "$TREE/scripts/lib/main-checkout-boundary.sh" \
+  's#// PROC_FD_DUP#return; #'
+(
+  # shellcheck disable=SC1091
+  source "$TREE/scripts/lib/main-checkout-boundary.sh"
+  GROK_BOUNDARY_LOG="$TEST_TMP/procdup-mut.log"
+  printf '%s\n' "openat(AT_FDCWD, \"$UNIT_WT\", O_RDONLY|O_DIRECTORY) = 5
+openat(AT_FDCWD, \"$UNIT_MAIN\", O_RDONLY|O_DIRECTORY) = 6
+dup2(6, 5) = 5
+openat(AT_FDCWD, \"/proc/self/fd/5/owned-by-dup.txt\", O_WRONLY|O_CREAT, 0666) = 7" > "$GROK_BOUNDARY_LOG"
+  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+) > "$TEST_TMP/procdup-mut.verdict"
+assert_eq "$(cat "$TEST_TMP/procdup-mut.verdict")" "miss" "proc dup mutant: stale fd map misses the main checkout write"
+
 # Integration: link(2) into the main checkout is this worker. Dropping link from the
 # trace list makes the same write look foreign.
 OUT="$(run_dispatch "$SCRIPT" feat/grok-link linkwrite)"

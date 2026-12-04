@@ -2689,6 +2689,22 @@
       "note": "This session's full fleet address (namespace/courier/member). The post-compaction handoff matches it against the lane of each ar-gate row; unset, it is derived from fleet whoami plus fleet tasks --mine --json."
     },
     {
+      "name": "AUTOPILOT_LEDGER_NOW",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/compaction-handoff.js",
+        "scripts/checkpoint-coverage.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_PM_LEDGER_DIR"
+      ],
+      "note": "ISO timestamp that replaces now when choosing the current-week PM go ledger; tests only."
+    },
+    {
       "name": "AUTOPILOT_PM_LEDGER_DIR",
       "kind": "env",
       "audience": "internal",

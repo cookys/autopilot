@@ -27,7 +27,9 @@ test('PM seat gets the operator-blocked list injected', () => {
   const r = run('ns/courier/pm--claude', fakeFleet());
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Operator-blocked tasks without a live decision card \(1\)/);
-  assert.match(r.stdout, /TASK1 \| lane--claude/);
+  assert.match(r.stdout, /node .+operator-stuck-no-card\.js/);
+  assert.doesNotMatch(r.stdout, /TASK1/);
+  assert.doesNotMatch(r.stdout, /lane--claude/);
 });
 
 test('negative control: any other seat gets nothing', () => {

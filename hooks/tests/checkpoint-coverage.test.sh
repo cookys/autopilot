@@ -41,6 +41,7 @@ write_rec "the checkpoint named $COVT and $CARD2 only"
 
 # ledger: an orphan decision line, a line naming a known task, an old line, a non-decision line
 LD="$TEST_TMP/ledger"; mkdir -p "$LD"; export AUTOPILOT_PM_LEDGER_DIR="$LD"
+export AUTOPILOT_LEDGER_NOW="2026-11-15T12:00:00Z"   # fixture file names are week 2026-W46; only the current ISO week is read
 { printf -- '- %s 11-15 PM go: nothing names a task here\n' "$(iso $((T0 - 10*60*1000)))"
   printf -- '- %s 11-15 OPERATOR answers, see task %s\n' "$(iso $((T0 - 11*60*1000)))" "$OLDT"
   printf -- '- %s 11-15 PM go: two hours old\n' "$(iso $((T0 - 120*60*1000)))"

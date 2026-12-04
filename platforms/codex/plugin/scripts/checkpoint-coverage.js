@@ -14,7 +14,8 @@
  *   b  BACKLOG rows created in that window: `unsupported`. BACKLOG `Since` is a date (no time of day) and
  *      project-record.js has no list command, so no machine-readable creation time exists; nothing is invented.
  *   c  open decision cards (`open-decision.js list --json`, `opened_at`) opened within 60 min AFTER compacted_at.
- *   d  PM go-ledger lines (newest *-go-ledger.md in $AUTOPILOT_PM_LEDGER_DIR, default ~/projects/pm/log) dated within
+ *   d  PM go-ledger lines (current ISO week's *-go-ledger.md in $AUTOPILOT_PM_LEDGER_DIR, default ~/projects/pm/log;
+ *      name `YYYY-Www-` or a `YYYY-MM-DD-` in that week; AUTOPILOT_LEDGER_NOW overrides now) dated within
  *      60 min BEFORE compacted_at that carry a decision (`PM go`, `OPERATOR`, `PM:`) and name no id that is a known
  *      fleet task (`fleet tasks --all --json`); the record's ids do not count here (the ledger tail is itself injected). `unsupported` when the ledger directory is absent.
  * For a, c an id in the record's `ids` is covered, never an orphan. Fleet binary: $AUTOPILOT_FLEET_BIN.

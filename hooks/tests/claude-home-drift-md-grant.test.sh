@@ -85,6 +85,11 @@ checkbash deny '"fleet-drift" --md-only'
 checkbash deny "command fleet-drift --md-only"
 checkbash deny "X=1 fleet-drift --md-only"
 checkbash deny "sudo -u x fleet-drift --md-only"
+checkbash deny 'fl"eet"-drift --md-only'
+checkbash deny "exec -a custom fleet-drift --md-only"
+checkbash allow "echo \"x; fleet-drift\""
+checkbash allow "env echo fleet-drift"
+checkbash allow "sudo echo fleet-drift"
 checkbash deny "fleet-drift --md-only && id"
 checkbash deny "fleet-drift --md-only | id"
 checkbash deny "fleet-drift --md-only > $tmp/out"

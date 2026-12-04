@@ -240,19 +240,50 @@ function realConfigDir() {
 }
 function driftMdPath() { return path.join(realConfigDir(), 'CLAUDE.md'); }
 function driftCommandExact(command) { return typeof command === 'string' && command.trim() === DRIFT_MD_CMD; }
-// Only an invocation counts: split into command segments, take each segment's first real word (after env assignments and
-// command/exec/env/sudo/nohup/time/builtin prefixes, quotes and a path stripped). Mentions as an argument pass through.
-const DRIFT_PREFIX = new Set(['command', 'exec', 'env', 'sudo', 'nohup', 'time', 'builtin', 'nice', 'xargs']);
+// Only an invocation counts: tokenize shell words (quotes and backslashes honoured), split commands only at UNQUOTED operators,
+// then find each command's executable after env assignments and the prefix commands below (with their option operands consumed).
+// Mentions as an argument pass through.
+const DRIFT_PREFIX_OPERANDS = { env: ['-u', '-C', '-S'], sudo: ['-u', '-g', '-h', '-p', '-C', '-T', '-r', '-t', '-U', '-D'], nice: ['-n'], exec: ['-a'], command: [], builtin: [], nohup: [], time: ['-f', '-o'], xargs: ['-a', '-d', '-E', '-I', '-L', '-n', '-P', '-s'] };
+function shellCommands(text) {
+  const cmds = []; let words = []; let cur = ''; let has = false; let i = 0;
+  const endWord = () => { if (has) words.push(cur); cur = ''; has = false; };
+  const endCmd = () => { endWord(); if (words.length) cmds.push(words); words = []; };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "'") { const j = text.indexOf("'", i + 1); const e = j < 0 ? text.length : j; cur += text.slice(i + 1, e); has = true; i = e + 1; continue; }
+    if (c === '"') {
+      i += 1; has = true;
+      while (i < text.length && text[i] !== '"') { if (text[i] === '\\' && i + 1 < text.length) i += 1; cur += text[i]; i += 1; }
+      i += 1; continue;
+    }
+    if (c === '\\') { if (i + 1 < text.length) { cur += text[i + 1]; has = true; } i += 2; continue; }
+    if (/\s/.test(c) && c !== '\n') { endWord(); i += 1; continue; }
+    if (';&|\n`(){}'.includes(c)) { endCmd(); i += 1; continue; }
+    if (c === '$' && text[i + 1] === '(') { endCmd(); i += 2; continue; }
+    cur += c; has = true; i += 1;
+  }
+  endCmd();
+  return cmds;
+}
+function driftExecutable(words) {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i += 1; continue; }
+    const base = w.split('/').pop();
+    if (Object.prototype.hasOwnProperty.call(DRIFT_PREFIX_OPERANDS, base)) {
+      const withArg = DRIFT_PREFIX_OPERANDS[base]; i += 1;
+      while (i < words.length && (/^-/.test(words[i]) || (base === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])))) {
+        i += withArg.includes(words[i]) ? 2 : 1;
+      }
+      continue;
+    }
+    return base;
+  }
+  return '';
+}
 function mentionsFleetDrift(command) {
-  if (typeof command !== 'string') return false;
-  return command.split(/;|&|\||\n|\$\(|`|\(|\{/).some((seg) => {
-    const words = seg.trim().split(/\s+/).map((w) => w.replace(/^["'\\]+|["']+$/g, ''));
-    let i = 0;
-    while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || DRIFT_PREFIX.has(words[i]) || /^-/.test(words[i]))) i += 1;
-    const isDrift = (w) => w.split('/').pop() === 'fleet-drift';
-    if (words.slice(0, i).some((w) => ['sudo', 'env', 'xargs', 'nice'].includes(w))) return words.slice(i).some(isDrift);
-    return i < words.length && isDrift(words[i]);
-  });
+  return typeof command === 'string' && shellCommands(command).some((words) => driftExecutable(words) === 'fleet-drift');
 }
 // The ids come from the grant file the courier just re-verified, never from a literal in this check.
 function logDriftUse(grant) {

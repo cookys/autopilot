@@ -53,6 +53,9 @@ const SHOULD = [
   // an approval request riding on a ruled-decision shape is still an ask
   '已裁:G29/example-host/還原上一版，請你批准新增支出。',
   '已裁:G29/example-host/還原上一版，請你確認是否可以新增支出。',
+  '已裁:G29/example-host/還原上一版：請你批准新增支出，若有異議請你確認。',
+  '已裁:G29/example-host/還原上一版，若有異議請你確認，另請你確認新增支出。',
+  '已裁:G29/example-host/還原上一版，object storage 已備妥，請你確認新增支出。',
 ];
 
 const SHOULD_NOT = [
@@ -85,6 +88,7 @@ const SHOULD_NOT = [
   'Nothing here needs your approval.',
   // Negative control: drop ruledDecision() and this sentence is found again (請你確認).
   '我已決定，已裁:G29/example-host/還原上一版，若有異議請你確認。',
+  '我已決定，已裁:G29/example-host/還原上一版，若有不同意見請你確認。',
 ];
 
 // The independent acceptance's 30 sentences (decfix cv1 evidence/probe.js), verbatim.

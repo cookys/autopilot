@@ -39,7 +39,7 @@ const CARD_ID = /\bd-[0-9a-f]{8}\b/gi;
 // PM go-ledger entry ids are G plus digits (G25, G29), the id the ledger and the backlog cite.
 const GO_LEDGER_ID = /\bG\d+\b/;
 // A decision already taken: 已裁:<依據>/<執行席>/<回滾>, three non-empty parts. A real approval ask still needs a card.
-const RULED_DECISION = /已裁:([^/\s]+)\/([^/\s]+)\/([^/\s，,。；;、？?]+)/;
+const RULED_DECISION = /已裁:([^/\s]+)\/([^/\s]+)\/([^/\s，,。；;、？?：:]+)/;
 // A textual scheduling reference, not a claim that this hook queried the fleet.
 // ISO calendar day, optionally a UTC/offset timestamp; invalid calendar days do not qualify.
 // Group 1 is the task id (only the task_id= form; the fleet task line has none), group 2 the due.
@@ -127,14 +127,16 @@ function explainsReminderRule(sentence, clause) {
 function habitualPastRole(sentence) {
   return HABITUAL_ROLE_FRAME.test(sentence) && ROLE_SPLIT_WORK.test(sentence);
 }
-// The three parts are non-empty by RULED_DECISION, and the sentence names a go-ledger id.
-// Without the id, or with an empty part, a "tell me if you object" ask stays a hit.
-// Only the objection wording is exempted: the sentence must carry it, and no approval or yes/no ask marker.
-const OBJECTION_FRAME = /異議|有意見|不同意見|\bobject/i;
-const ASK_MARKER = /批准|核准|授權|同意|准許|是否|可否|能否|嗎|[？?]|approve|authori[sz]e|sign[ -]?off|go[ -]ahead|whether/i;
+// Only one fixed form is exempt: "<plain statement, no ask>已裁:<a>/<b>/<c>，若有異議，請你確認。" with a go-ledger id.
+// Anything else in the sentence (another ask, extra clauses, a different tail) keeps it a hit.
+const RULED_FIXED_TAIL = /^[，,]\s*若有(?:異議|不同意見)[，,]?\s*請你(?:確認|告知)[。.]?\s*$/;
+const PREFIX_ASK = /請|確認|告知|批准|核准|授權|同意|准許|是否|可否|能否|嗎|[？?]|approve|authori[sz]e|sign[ -]?off|go[ -]ahead|whether|\bobject/i;
 function ruledDecision(sentence) {
-  const rest = sentence.replace(RULED_DECISION, ' ');
-  return RULED_DECISION.test(sentence) && GO_LEDGER_ID.test(sentence) && OBJECTION_FRAME.test(rest) && !ASK_MARKER.test(rest);
+  const m = RULED_DECISION.exec(sentence);
+  if (!m) return false;
+  const prefix = sentence.slice(0, m.index);
+  const tail = sentence.slice(m.index + m[0].length);
+  return GO_LEDGER_ID.test(m[0] + prefix) && !PREFIX_ASK.test(prefix) && RULED_FIXED_TAIL.test(tail);
 }
 
 function offValue(v) {

@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0605 -->
+<!-- next-id: BL-0607 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2755,4 +2755,36 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: M
 - **Source**: 01M931JGGGDWBYKXA8AB7GW2ZP
+- **Pointer**: none
+
+### S14：派工腳本寫 in_flight 並用 fleet pm resume --brief 取回外部引擎 brief
+- **Id**: BL-0605
+- **Status**: open
+- **Since**: 2026-12-05
+- **Origin**: peer
+- **Reporter**: cookys/4124gs-seats-twgame/fleet--claude
+- **Report**: 01M8TV9A8GR4C1HRP6M31NBPN9
+- **Reply**: none
+- **Problem**: fleet 端 resume --brief 已有；autopilot 派工腳本尚未寫 in_flight 也不取 brief，接點未定義。
+- **Impact**: 壓縮後成員可能重派在途的外部引擎工作
+- **Trigger**: fleet 單 01M8TV9A8G 的 S14 要做（排程）
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: 01M8TV9A8GR4C1HRP6M31NBPN9
+- **Pointer**: none
+
+### S13：非 Claude runner 包裝與子代理事件自動上報 agent-event/1（先盤點缺口）
+- **Id**: BL-0606
+- **Status**: open
+- **Since**: 2026-12-05
+- **Origin**: peer
+- **Reporter**: cookys/4124gs-seats-twgame/fleet--claude
+- **Report**: 01M8TV9A8GR4C1HRP6M31NBPN9
+- **Reply**: none
+- **Problem**: scripts/lib/agent-event-emit.sh 與 hooks/lease-progress-emit.js 已有，codex、grok、kimi、agy、opencode 的包裝與子代理事件覆蓋缺口未盤點；先盤點再實作。
+- **Impact**: 非 Claude runner 與子代理狀態變化沒有自動上報，fleet pm status 只能看到 Claude 席
+- **Trigger**: fleet 單 01M8TV9A8G 的 S13 要做（排程）
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: 01M8TV9A8GR4C1HRP6M31NBPN9
 - **Pointer**: none

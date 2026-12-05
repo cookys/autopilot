@@ -2458,9 +2458,18 @@ function markDispatched(args, ex) {
   if (!isMsg) {
     const fleetBin = process.env.AUTOPILOT_FLEET_BIN || 'fleet';
     const shown = showTask(val, {
-      run: (cmd, cmdArgs, opts) => spawnSync(cmd === 'fleet' ? fleetBin : cmd, cmdArgs, opts),
+      run: (cmd, cmdArgs, opts = {}) => spawnSync(cmd === 'fleet' ? fleetBin : cmd, cmdArgs, {
+        encoding: opts.encoding,
+        env: opts.env,
+        timeout: opts.timeout,
+        maxBuffer: opts.maxBuffer,
+      }),
     });
-    if (!shown.ok) return usage(`--dispatched: cannot read task ${val} (${shown.why}); the full 26-char task id is needed; the card stays pending_dispatch`);
+    if (!shown.ok) {
+      const unknown = shown.status === 3 || shown.status === 4;
+      const head = unknown ? '狀態未知' : 'cannot read task';
+      return usage(`--dispatched: ${head} ${val} (${shown.why}); the full 26-char task id is needed; the card stays pending_dispatch${unknown ? '。補救：重跑 fleet task show，或查 counts' : ''}`);
+    }
     if (shown.task.state === 'cancelled') return usage(`--dispatched: task ${val} is cancelled; the full 26-char task id is needed; the card stays pending_dispatch`);
   }
   const closedAt = new Date().toISOString();

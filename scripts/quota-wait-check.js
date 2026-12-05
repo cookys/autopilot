@@ -189,11 +189,17 @@ function readFleetQuotaJson(opts = {}) {
     const out = execFileSync('fleet', ['seats', '--quota', '--json'], {
       encoding: 'utf8',
       timeout: opts.timeoutMs || 5000,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 8 * 1024 * 1024,
     });
     return { ok: true, data: JSON.parse(out) };
   } catch (err) {
-    return { ok: false, error: `fleet seats --quota --json 執行失敗: ${err.message}` };
+    const status = err && err.status;
+    const tail = String((err && err.stderr) || '').trim().split('\n').pop() || '';
+    const unknown = status === 3 || status === 4 || Boolean(err && (err.killed || err.code === 'ETIMEDOUT'));
+    const error = unknown
+      ? `狀態未知：fleet seats --quota --json 讀失敗或截斷${status != null ? ` exit ${status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑同一條讀取。`
+      : `fleet seats --quota --json 執行失敗: ${err.message}${tail ? `（${tail}）` : ''}`;
+    return { ok: false, error };
   }
 }
 

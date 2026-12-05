@@ -284,13 +284,16 @@ function courierFromFleet(env) {
   if (courierCache !== undefined) return courierCache;
   courierCache = null;
   try {
-    const r = spawnSync((env && env.FLEET_BIN) || 'fleet', ['whoami'], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'], env });
-    if (r.status === 0) {
+    const r = spawnSync((env && env.FLEET_BIN) || 'fleet', ['whoami'], { encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024, env });
+    const tail = String(r.stderr || '').trim().split('\n').pop() || '';
+    if (r.error || r.status === 3 || r.status === 4) {
+      warn(`fleet whoami 狀態未知${r.status != null ? ` exit ${r.status}` : ''}${tail ? `: ${tail}` : ''}。補救：重跑 fleet whoami。courier 留空，不記成沒有 courier。`);
+    } else if (r.status === 0) {
       const ns = /^namespace:\s*(\S+)/m.exec(r.stdout || '');
       const cr = /^courier:\s*(\S+)/m.exec(r.stdout || '');
       if (ns && cr) courierCache = `${ns[1]}/${cr[1]}`;
-    }
-  } catch (_) { /* null */ }
+    } else if (tail) warn(`fleet whoami failed exit ${r.status}: ${tail}`);
+  } catch (e) { warn(`fleet whoami 狀態未知：${e && e.message ? e.message : e}`); }
   return courierCache;
 }
 

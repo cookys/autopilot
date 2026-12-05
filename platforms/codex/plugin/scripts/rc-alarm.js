@@ -78,9 +78,13 @@ function recipients(o) {
 }
 function notify(o, message) {
   for (const addr of recipients(o)) {
-    const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['send', addr, message], { encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL' });
-    if (result.error) { warn(`fleet send failed rc=${result.error.code ?? 'unknown'}; continuing`); return; }
-    if (result.status !== 0) warn(`fleet send to ${addr} failed rc=${result.status ?? 'unknown'}`);
+    const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['send', addr, message], { encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
+    const tail = String(result.stderr || '').trim().split('\n').pop() || '';
+    if (result.error || result.status === 3 || result.status === 4) {
+      warn(`fleet send 狀態未知 rc=${result.status ?? result.error.code ?? 'unknown'}${tail ? `: ${tail}` : ''}。補救：重跑 fleet send。`);
+      return;
+    }
+    if (result.status !== 0) warn(`fleet send to ${addr} failed rc=${result.status ?? 'unknown'}${tail ? `: ${tail}` : ''}`);
   }
 }
 function stamp() { return `host=${os.hostname()} time=${new Date().toISOString()}`; }

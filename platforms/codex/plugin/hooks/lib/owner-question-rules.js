@@ -462,15 +462,17 @@ function findOwnerQuestion(text) { return findHits(text)[0]?.sentence || null; }
 // A task's fleet record as JSON (fields top level: next_evidence_due, hard_deadline, state).
 // The default shells out to `fleet task show <id> --json`; tests inject a fake so a test
 // never runs a real fleet. Returns the parsed object, or null when the exit status is not 0,
-// the output is not a JSON object, or the fleet binary is missing.
+// the output is not a JSON object, or the fleet binary is missing. Exit 3/4 and a timeout are
+// unknown: null does not count as a task that has a due (the due escape stays closed).
 function defaultFleetTaskLookup(id) {
   // 即時，因為 task show 沒有 --max-age；lookupTask 同一次評估對同一個 task id 只讀一次。
   const r = spawnSync('fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8',
     timeout: 2000,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 8 * 1024 * 1024,
   });
-  if (r.error || r.status !== 0) return null;
+  // Exit 3/4, timeout, or any other non-zero: do not parse stdout. A truncated JSON body must not count as a due.
+  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) return null;
   try {
     const parsed = JSON.parse(r.stdout);
     return parsed && typeof parsed === 'object' ? parsed : null;

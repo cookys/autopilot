@@ -162,11 +162,21 @@ function familyFor(engine) {
 }
 
 function readQuotaText() {
-  return execFileSync('fleet', ['seats', '--quota'], {
-    encoding: 'utf8',
-    timeout: 15000,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  let out;
+  try {
+    out = execFileSync('fleet', ['seats', '--quota'], {
+      encoding: 'utf8',
+      timeout: 15000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch (e) {
+    const status = e && e.status;
+    const tail = String((e && e.stderr) || '').trim().split('\n').pop() || '';
+    const err = new Error(`狀態未知：fleet seats --quota 讀失敗或截斷${status != null ? ` exit ${status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑 fleet seats --quota。`);
+    err.status = status;
+    throw err;
+  }
+  return out;
 }
 
 function pick(chain, probe) {

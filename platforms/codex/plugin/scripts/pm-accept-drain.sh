@@ -41,7 +41,9 @@ if [ "$IDS_STDIN" = 1 ]; then
   IDS=$(printf '%s\n' "$TEXT" | grep -oE '\b[0-9A-HJKMNP-TV-Z]{26}\b' | awk '!s[$0]++')
 else
   if [ -z "$INPUT" ]; then
-    TEXT=$(fleet pm resume --seat "$SEAT" --role pm 2>/dev/null) || die "fleet pm resume failed"
+    trap 'rm -f "${err:-}"' EXIT
+    err=$(mktemp)
+    TEXT=$("${FLEET_BIN:-fleet}" pm resume --seat "$SEAT" --role pm 2>"$err") || die "狀態未知：fleet pm resume 讀失敗或截斷（$(tr '\n' ' ' <"$err" | cut -c1-200)）。補救：重跑 fleet pm resume，或查 counts。"
   elif [ "$INPUT" = "-" ]; then TEXT=$(cat)
   else [ -r "$INPUT" ] || die "cannot read $INPUT"; TEXT=$(cat "$INPUT"); fi
   IDS=$(printf '%s\n' "$TEXT" | awk '

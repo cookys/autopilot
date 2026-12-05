@@ -117,8 +117,14 @@ function notify(to) {
     const slot = row.status === 'unsupported_name' ? `unsupported:${row.name}` : row.name;
     if (state.sent[slot] === key) { console.log(`${row.name}: ${row.status}, already notified`); continue; }
     const env = { ...process.env }; delete env.FLEET_FYI;
-    const r = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet', ['send', to, message(row)], { stdio: ['ignore', 'ignore', 'ignore'], timeout: 30000, env });
-    if (r.status !== 0) { failed++; console.log(`${row.name}: ${row.status}, send failed (will retry)`); continue; }
+    const r = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet', ['send', to, message(row)], { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024, env });
+    if (r.status !== 0) {
+      failed++;
+      const tail = String(r.stderr || '').trim().split('\n').pop() || (r.error && r.error.message) || '';
+      const unknown = Boolean(r.error) || r.status === 3 || r.status === 4;
+      console.log(`${row.name}: ${row.status}, send failed (will retry)${unknown ? ' 狀態未知' : ''}${tail ? `: ${tail}` : ''}${unknown ? '。補救：重跑 fleet send。' : ''}`);
+      continue;
+    }
     state.sent[slot] = key;
     saveState(f, state);
     console.log(`${row.name}: ${row.status}, notified ${to}`);

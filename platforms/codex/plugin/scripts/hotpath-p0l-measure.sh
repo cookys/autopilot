@@ -96,13 +96,16 @@ for (const t of targets) {
     const r = spawnSync('bash', ['-c', cmd], { input, env, cwd: work, encoding: 'utf8', timeout: 60000 });
     const dt = Number(process.hrtime.bigint() - t0) / 1e6;
     if (r.error || r.signal || r.status === null) { failed++; continue; }
-    if (r.status !== 0) nonzero++;
+    if (r.status === 2) nonzero++; // hook denial (block) is a supported outcome
+    else if (r.status !== 0) { failed++; continue; }
     ms.push(dt);
   }
   ms.sort((a, b) => a - b);
   latency.push({ event: t.event, hook: t.rel.split(' ')[0].replace(/^hooks\//, '').replace(/\.js$/, ''), n: ms.length, failed, nonzero_exit: nonzero,
     p50_ms: ms.length ? round(pct(ms, 0.5)) : null, p95_ms: ms.length ? round(pct(ms, 0.95)) : null });
 }
+const measureFailed = latency.some((l) => l.failed > 0 || l.n === 0);
+if (measureFailed) process.stderr.write('measurement failed: spawn error, timeout, unexpected exit or no samples\n');
 
 // guard-stats: rows written by hooks/_shared/hook-log.js recordStat
 function aggregate(file) {
@@ -116,8 +119,9 @@ function aggregate(file) {
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r; try { r = JSON.parse(line); } catch { skipped++; continue; }
-    const at = Date.parse(r && r.at);
-    if (!r || typeof r !== 'object' || typeof r.hook !== 'string' || !r.hook || !Number.isFinite(at)) { skipped++; continue; }
+    if (!r || typeof r !== 'object' || typeof r.hook !== 'string' || !r.hook || typeof r.at !== 'string') { skipped++; continue; }
+    const at = Date.parse(r.at);
+    if (!Number.isFinite(at)) { skipped++; continue; }
     const u = r.cpu_user_s; const s = r.cpu_sys_s; const rss = r.max_rss_kb;
     if (![u, s, rss].every((x) => typeof x === 'number' && Number.isFinite(x) && x >= 0)) { skippedNoResource++; continue; }
     tMin = Math.min(tMin, at); tMax = Math.max(tMax, at);
@@ -135,11 +139,12 @@ const stats = aggregate(statsFile || '');
 if (stats.status === 'no_data') process.stderr.write(`無資料: ${stats.reason}\n`);
 if (stats.skipped_malformed) process.stderr.write(`skipped ${stats.skipped_malformed} malformed stats line(s)\n`);
 process.stdout.write(JSON.stringify({ step: 'nonroot', host_class: `${os.platform()}-${os.arch()}-${os.cpus().length}cpu`, at: new Date().toISOString(), runs, latency, stats }, null, 2) + '\n');
+if (measureFailed) process.exitCode = 1;
 JS
 
 cat > "$SB/analyze.js" <<'JS'
 'use strict';
-// execsnoop-bpfcc -T columns: TIME(s) PCOMM PID PPID RET ARGS ; group execs by the parent's comm.
+// execsnoop-bpfcc -T columns: TIME (HH:MM:SS, or decimal seconds) PCOMM PID PPID RET ARGS ; group execs by the parent's comm.
 const fs = require('fs'); const os = require('os');
 const [rawFile, focus] = process.argv.slice(2);
 const comm = new Map(); const counts = new Map(); const focusCounts = new Map();
@@ -148,7 +153,7 @@ for (const line of fs.readFileSync(rawFile, 'utf8').split('\n')) {
   if (!line.trim() || /^\s*TIME/.test(line)) continue;
   const f = line.trim().split(/\s+/);
   const pid = Number(f[2]); const ppid = Number(f[3]);
-  if (!/^\d+(\.\d+)?$/.test(f[0]) || !Number.isInteger(pid) || !Number.isInteger(ppid)) { skipped++; continue; }
+  if (!/^(\d+(\.\d+)?|\d{2}:\d{2}:\d{2}(\.\d+)?)$/.test(f[0]) || !Number.isInteger(pid) || !Number.isInteger(ppid)) { skipped++; continue; }
   let parent = comm.get(ppid);
   if (!parent) { try { parent = fs.readFileSync(`/proc/${ppid}/comm`, 'utf8').trim(); } catch { parent = null; } }
   comm.set(pid, f[1]);
@@ -163,8 +168,8 @@ const share = (a, n) => (n ? Math.round(a / n * 1000) / 10 : null);
 const res = { step: 'root', host_class: `${os.platform()}-${os.arch()}-${os.cpus().length}cpu`, at: new Date().toISOString(),
   execs: total, skipped_lines: skipped, by_parent: table(counts, total), named_share_pct: share(named, total),
   focus: { comm_contains: focus, execs: fTotal, by_parent: table(focusCounts, fTotal), named_share_pct: share(fNamed, fTotal) }, bar_pct: 90 };
-const basis = fTotal ? res.focus.named_share_pct : res.named_share_pct;
-res.pass = basis !== null && basis >= 90;
+const bN = fTotal ? fNamed : named; const bT = fTotal ? fTotal : total;
+res.pass = bT > 0 && bN * 100 >= 90 * bT; // unrounded counts; rounding is display only
 process.stdout.write(JSON.stringify(res, null, 2) + '\n');
 if (!total) { process.stderr.write('無資料: no exec lines parsed\n'); process.exit(1); }
 process.exit(res.pass ? 0 : 1);
@@ -176,7 +181,7 @@ emit() { # $1 = json file
 
 if [ "$step" = nonroot ]; then
   node "$SB/nonroot.js" "$ROOT" "$SB" "$runs" "$stats" > "$SB/result.json" || { echo "hotpath-p0l-measure: measurement failed" >&2; exit 1; }
-  emit "$SB/result.json"
+  emit "$SB/result.json" || { echo "hotpath-p0l-measure: cannot write summary" >&2; exit 1; }
   exit 0
 fi
 
@@ -194,5 +199,5 @@ else
   rawfile="$raw"
 fi
 node "$SB/analyze.js" "$rawfile" "$focus" > "$SB/result.json"; arc=$?
-emit "$SB/result.json"
+emit "$SB/result.json" || { echo "hotpath-p0l-measure: cannot write summary" >&2; exit 1; }
 exit "$arc"

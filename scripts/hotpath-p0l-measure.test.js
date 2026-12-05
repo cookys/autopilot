@@ -96,9 +96,9 @@ test('root analysis groups execs by parent comm and applies the 90% bar (no root
   try {
     const f = path.join(d, 'raw.txt');
     const lines = ['TIME(s) PCOMM            PID    PPID   RET ARGS',
-      '0.001 bash 100 1 0 /bin/bash -c x'];
-    for (let i = 0; i < 9; i++) lines.push(`0.0${i + 2} fleet-cli ${200 + i} 100 0 fleet whoami`);
-    lines.push('0.5 fleet-cli 300 999999991 0 fleet whoami');
+      '12:00:00 bash 100 1 0 /bin/bash -c x'];
+    for (let i = 0; i < 9; i++) lines.push(`12:00:${String(i + 2).padStart(2, "0")} fleet-cli ${200 + i} 100 0 fleet whoami`);
+    lines.push('12:00:09 fleet-cli 300 999999991 0 fleet whoami');
     fs.writeFileSync(f, lines.join('\n') + '\n');
     let r = run(['--step', 'root', '--analyze-only', f]);
     const j = JSON.parse(r.stdout);
@@ -114,5 +114,26 @@ test('root analysis groups execs by parent comm and applies the 90% bar (no root
     r = run(['--step', 'root', '--analyze-only', f]);
     assert.strictEqual(r.status, 1);
     assert.strictEqual(JSON.parse(r.stdout).pass, false);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('unrounded 90% bar: 8999 of 10000 named fails; unwritable --out and bad stat timestamp are handled', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'raw.txt');
+    const lines = ['12:00:00 bash 100 1 0 x'];
+    for (let i = 0; i < 8999; i++) lines.push(`12:00:01 fleet-cli ${1000 + i} 100 0 fleet`);
+    for (let i = 0; i < 1001; i++) lines.push(`12:00:02 fleet-cli ${20000 + i} 999999991 0 fleet`);
+    fs.writeFileSync(f, lines.join('\n') + '\n');
+    let r = run(['--step', 'root', '--analyze-only', f]);
+    assert.strictEqual(JSON.parse(r.stdout).pass, false);
+    assert.strictEqual(r.status, 1);
+    r = run(['--step', 'root', '--analyze-only', f, '--out', path.join(d, 'no-such-dir', 'o.json')]);
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /cannot write summary/);
+    const s = path.join(d, 'stats.jsonl');
+    fs.writeFileSync(s, JSON.stringify({ at: { toString: null }, hook: 'x', cpu_user_s: 1, cpu_sys_s: 0, max_rss_kb: 1 }) + '\n');
+    r = run(['--step', 'nonroot', '--runs', '1', '--stats-file', s]);
+    assert.strictEqual(JSON.parse(r.stdout).stats.skipped_malformed, 1);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });

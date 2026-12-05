@@ -60,26 +60,44 @@ function followupLines(text) {
   return ids;
 }
 
+// 已完成（done／accepted）的後續單等於後續已處理；其他終態（cancelled、failed…）不算。
+const COMPLETED_STATES = new Set(['done', 'accepted']);
+
 function hasLiveChild(children) {
   return (Array.isArray(children) ? children : []).some(
     (child) => child && !TERMINAL_STATES.has(child.state)
   );
 }
 
+// 子單已完成，且結案文字指名了它（至少前 10 碼）才算；沒指名的已完成子單不放行。
+function hasNamedCompletedChild(children, text) {
+  // 取出文字裡完整的單號詞（10～26 碼）；詞必須是子單號的前綴，不同的長詞（前 10 碼相同）不算指名。
+  const tokens = String(text ?? '').match(/(?<![0-9A-Z])[0-9A-HJKMNP-TV-Z]{10,26}(?![0-9A-Z])/g) || [];
+  return (Array.isArray(children) ? children : []).some(
+    (child) =>
+      child &&
+      COMPLETED_STATES.has(child.state) &&
+      typeof child.task_id === 'string' &&
+      tokens.some((token) => child.task_id.startsWith(token))
+  );
+}
+
 function successorReason(id, taskId, task) {
   if (!task) return `後續任務 ${id} 不存在`;
   if (id === taskId) return `後續任務 ${id} 不可指向關閉中的任務本身`;
-  if (TERMINAL_STATES.has(task.state)) return `後續任務 ${id} 已是終態 ${task.state}`;
   const relates = Array.isArray(task.relates) ? task.relates : [];
   if (task.parent_task_id !== taskId && !relates.includes(taskId)) {
     return `後續任務 ${id} 的父任務或 relates 未連到本任務`;
+  }
+  if (TERMINAL_STATES.has(task.state) && !COMPLETED_STATES.has(task.state)) {
+    return `後續任務 ${id} 已是終態 ${task.state}`;
   }
   return null;
 }
 
 function checkDangling({ text, taskId, children, lookup }) {
   if (!mentionsFollowup(text)) return { ok: true, reasons: [] };
-  if (hasLiveChild(children)) return { ok: true, reasons: [] };
+  if (hasLiveChild(children) || hasNamedCompletedChild(children, text)) return { ok: true, reasons: [] };
 
   const reasons = [];
   let valid = false;

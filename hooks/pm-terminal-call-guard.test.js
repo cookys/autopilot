@@ -742,8 +742,13 @@ test('sample 2: a live child (A1) or a 後續 line to a live related task (A2) l
   const t2 = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${X}` });
   const a2 = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'running', parent_task_id: A }) }) } });
   assert.ok(passed(a2), a2.stderr);
-  const dead = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'done', parent_task_id: A }) }) } });
+  const dead = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'cancelled', parent_task_id: A }) }) } });
   assert.ok(denied(dead), dead.stderr);
+  // PM 裁定 B：連到本單且已 done 的後續單算有後續；沒連到本單的 done 單仍擋
+  const finished = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'done', parent_task_id: A }) }) } });
+  assert.ok(passed(finished), finished.stderr);
+  const unlinked = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t2, tasks: [], [X]: show({ task_id: X, state: 'done' }) }) } });
+  assert.ok(denied(unlinked), unlinked.stderr);
 });
 
 test('sample 2: an accept note that carries 後續: task:<26> lets a suggestive result through; a note that only says 後續 does not', () => {

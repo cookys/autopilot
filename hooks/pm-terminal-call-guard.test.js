@@ -837,6 +837,25 @@ test('B2: MCP accept:false (send back) is not checked; accept:true and accept+wa
   assert.ok(denied(mcp('accept', { task_id: A }, { env })));
 });
 
+test('reopen: MCP accept with reopen:true skips the done_when check; accept without reopen is still blocked', () => {
+  const bad = fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) });
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...bad };
+  const re = mcp('accept', { task_id: A, reopen: true }, { env });
+  assert.ok(passed(re), re.stderr);
+  assert.ok(denied(mcp('accept', { task_id: A, reopen: false }, { env })));
+  assert.ok(denied(mcp('accept', { task_id: A, accept: true }, { env })));
+});
+
+test('reopen mutant: dropping the reopen exemption blocks the reopen call', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) };
+  const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, reopen: true } };
+  const file = mutant('reopen', "verb === 'accept' && ti.reopen === true", 'false');
+  try {
+    assert.ok(passed(run(input, { env })));
+    assert.ok(denied(run(input, { env, hook: file })));
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 test('B2 mutant: ignoring accept:false blocks the send-back', () => {
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: show({ task_id: A, done_when_items: [noRef('缺')] }) }) };
   const input = { tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: A, accept: false } };

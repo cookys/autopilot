@@ -664,7 +664,9 @@ function decide(input, env, deps = {}) {
     }, problems);
     // accept:false is a send-back, not an accept. accept with waive is still an accept: the plan (§2 sample 4) has no waive exit.
     const sendBack = verb === 'accept' && ti.accept === false;
-    if (!problems.length && !sendBack && ID26.test(String(ti.task_id || ''))) {
+    // reopen:true puts the task back to running: not a terminal call, so no done_when / follow-up check.
+    const reopen = verb === 'accept' && ti.reopen === true;
+    if (!problems.length && !sendBack && !reopen && ID26.test(String(ti.task_id || ''))) {
       showCheckProblems({ verb, id: String(ti.task_id), note: ti.note ? String(ti.note) : '', successor: ti.successor }, env, deps, problems);
     }
     if (readbackEnabled(env)) readbackProblems([String(ti.task_id || '')], input.session_id, env, problems, deps);

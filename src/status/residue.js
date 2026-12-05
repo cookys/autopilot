@@ -188,6 +188,7 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
   const file = path.join(runsDir, `${key}.residue.json`);
   let lastStartMs = null;
   let inflight = null; // Promise while a scan runs
+  let lastMain = null; // the main worktree the last successful scan was for
   let lastCommon = null; // git common dir of the last scanned main worktree
   let lastPrint = null; // its fingerprint at the last successful scan
   let lastScanOkMs = null;
@@ -225,12 +226,12 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         }
         lastMainWhy = null;
         const print = lastCommon ? repoFingerprint(lastCommon) : null;
-        if (print !== null && print === lastPrint && lastScanOkMs !== null && nowMs - lastScanOkMs < maxAgeS * 1000) return false; // nothing changed: no scan
+        if (print !== null && main === lastMain && print === lastPrint && lastScanOkMs !== null && nowMs - lastScanOkMs < maxAgeS * 1000) return false; // nothing changed: no scan
         const common = await commonDirOf(main);
         const printBefore = common ? repoFingerprint(common) : null;
         const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json'], SCAN_TIMEOUT_MS);
         const ok = finish(scanned, readAutoRecord(common));
-        if (ok) { lastScanOkMs = nowMs; lastCommon = common; lastPrint = printBefore; }
+        if (ok) { lastScanOkMs = nowMs; lastMain = main; lastCommon = common; lastPrint = printBefore; }
         return ok;
       } catch (e) { log(`residue publish failed: ${e.message}`); return false; } finally { inflight = null; }
     })();

@@ -585,7 +585,8 @@ function unknownProblem(what, id, why) {
 function listTasksDefault(opts = {}) {
   // 即時，因為終態 guard 要對當下的單狀態下判決；讀舊的 tasks 全表會把已結或已改期的單當成仍需阻擋。
   const r = spawnSync('fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
-  if (classifyFleetRead(r).kind !== 'ok') {
+  const status = r.status;
+  if (status === 3 || status === 4 || classifyFleetRead(r).kind !== 'ok') {
     return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
   }
   try {

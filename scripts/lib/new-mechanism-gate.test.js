@@ -40,7 +40,7 @@ function mk(opts = {}) {
   const art = path.join(d, 'trio.json');
   fs.writeFileSync(art, JSON.stringify({ plan_sha256: crypto.createHash('sha256').update(planA).digest('hex') }));
   const fleet = path.join(d, 'fleet');
-  fs.writeFileSync(fleet, '#!/bin/sh\necho "$@" >> "$FLEET_LOG"\ncase "$1 $2" in\n  "task show") [ "$3" = "01M8THE1CXV4798T0C2AKNJ1GY" ] && exit 0 || exit 1;;\n  "task open") echo 01M8ZZZZZZZZZZZZZZZZZZZZZZ; exit 0;;\nesac\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(fleet, '#!/bin/sh\necho "$@" >> "$FLEET_LOG"\ncase "$1 $2" in\n  "task show") if [ "$3" = "01M8THE1CXV4798T0C2AKNJ1GY" ]; then exit 0; fi; printf "%s\\n" "no task \'$3\' in this courier\'s table or at the hub" "finished tasks older than 3 days are archived: add --archive to search them" >&2; exit 1;;\n  "task open") echo 01M8ZZZZZZZZZZZZZZZZZZZZZZ; exit 0;;\nesac\nexit 0\n', { mode: 0o755 });
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 's'), AUTOPILOT_STOP_AUDIT: path.join(d, 'audit.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'patrol.jsonl'), FLEET_BIN: fleet, FLEET_LOG: path.join(d, 'fleet.log'), AUTOPILOT_CONFIG_FILE: path.join(d, 'no-such-autopilot-config.json') };
   return { d, root, planRepo, env, base, A, art, planA };
 }
@@ -458,6 +458,8 @@ const GATE_COPY = [
   'scripts/lib/review-family-gate.js',
   'scripts/lib/stage-write.js',
   'scripts/lib/new-mechanism-gate.js',
+  'scripts/lib/pm-readback.js',
+  'scripts/lib/live-state-dir.js',
   'scripts/lib/repair-recheck.js',
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',

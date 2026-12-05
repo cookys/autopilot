@@ -61,7 +61,20 @@ function tasksRow(taskId, state, parentTaskId) {
   return { task_id: taskId, state, parent_task_id: parentTaskId || null, parent_id: parentTaskId || null };
 }
 
+// What the real `fleet tasks --root <id>` prints (text, also with --json): the root row, then descendants
+// indented two spaces per level. For test fakes that must not hand the guards JSON the live CLI never gives.
+function rootTreeText(rows, rootId) {
+  const out = [];
+  const walk = (id, depth) => {
+    const r = rows.find((x) => x.task_id === id) || { state: 'running' }; // the root row is always printed
+    out.push(`${'  '.repeat(depth)}${id} fake--claude  ${r.state}  title`);
+    for (const c of rows.filter((x) => (x.parent_task_id || x.parent_id) === id)) walk(c.task_id, depth + 1);
+  };
+  walk(rootId, 0);
+  return out.join('\n') + '\n';
+}
+
 const itemsOf = (show) => (Array.isArray(show.done_when_items) ? show.done_when_items : []);
 const hasRef = (item) => typeof item.evidence === 'string' && item.evidence.trim() !== '';
 
-module.exports = { TERMINAL_STATES, OBSERVED_STATES, SHOW_REQUIRED, SHOW_CONDITIONAL, itemsOf, DONE_WHEN_ITEM_KEYS, TASKS_ROW_REQUIRED, MCP_FIELDS, fakeId, showFixture, doneWhenItem, tasksRow, hasRef };
+module.exports = { TERMINAL_STATES, OBSERVED_STATES, SHOW_REQUIRED, SHOW_CONDITIONAL, itemsOf, DONE_WHEN_ITEM_KEYS, TASKS_ROW_REQUIRED, MCP_FIELDS, fakeId, showFixture, doneWhenItem, tasksRow, rootTreeText, hasRef };

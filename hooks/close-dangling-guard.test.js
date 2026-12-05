@@ -20,7 +20,16 @@ const MISSING = F.fakeId(15);
 
 // A fake fleet binary: prints the JSON file named by FAKE_TASKS (or fails when FAKE_FAIL=1).
 const FAKE = path.join(TMP, 'fleet');
-fs.writeFileSync(FAKE, '#!/bin/sh\nif [ "$FAKE_FAIL" = 1 ]; then echo boom >&2; exit 1; fi\nif [ -n "$FAKE_ALL_EXIT" ]; then for a in "$@"; do if [ "$a" = --all ]; then echo "fleet: the hub list was cut at its limit" >&2; exit "$FAKE_ALL_EXIT"; fi; done; fi\nif [ -n "$FAKE_EXIT" ]; then echo truncated >&2; cat "$FAKE_TASKS"; exit "$FAKE_EXIT"; fi\ncat "$FAKE_TASKS"\n', { mode: 0o755 });
+fs.writeFileSync(FAKE, `#!${process.execPath}
+const fs = require('fs'); const e = process.env; const a = process.argv.slice(2);
+if (e.FAKE_FAIL === '1') { process.stderr.write('boom\\n'); process.exit(1); }
+if (e.FAKE_ALL_EXIT && a.includes('--all')) { process.stderr.write('fleet: the hub list was cut at its limit\\n'); process.exit(Number(e.FAKE_ALL_EXIT)); }
+// like the live CLI: --root prints a text tree (also with --json), other reads print JSON
+const raw = fs.readFileSync(e.FAKE_TASKS, 'utf8');
+const out = a.includes('--root') ? require(${JSON.stringify(path.resolve(__dirname, '../scripts/lib/g6-fleet-fields.js'))}).rootTreeText(JSON.parse(raw), a[a.indexOf('--root') + 1]) : raw;
+if (e.FAKE_EXIT) { process.stderr.write('truncated\\n'); process.stdout.write(out); process.exit(Number(e.FAKE_EXIT)); }
+process.stdout.write(out);
+`, { mode: 0o755 });
 function tasksFile(rows) {
   const f = path.join(TMP, `t-${Math.random().toString(36).slice(2)}.json`);
   fs.writeFileSync(f, JSON.stringify(rows));

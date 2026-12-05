@@ -586,15 +586,14 @@ function unknownProblem(what, id, why) {
 function listTasksDefault(opts = {}) {
   // 即時，因為終態 guard 要對當下的單狀態下判決；讀舊的 tasks 全表會把已結或已改期的單當成仍需阻擋。
   // 只讀這張單的子樹（--root）：全表在 hub 上限被截斷會回 exit 3，不能因此擋單張的 accept。
-  const r = spawnSync('fleet', ['tasks', '--root', String(opts.root), '--json'], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
+  const r = spawnSync('fleet', ['tasks', '--root', String(opts.root)], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
   const status = r.status;
   if (status === 3 || status === 4 || classifyFleetRead(r).kind !== 'ok') {
     return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
   }
-  try {
-    const rows = JSON.parse(r.stdout);
-    return Array.isArray(rows) ? { ok: true, rows } : { ok: false, why: 'not an array' };
-  } catch (e) { return { ok: false, why: `bad json: ${e.message}` }; }
+  // --root prints a text tree even with --json, so --json is not passed and the text is parsed.
+  const rows = readback.parseRootTree(r.stdout);
+  return rows ? { ok: true, rows } : { ok: false, why: 'unparseable --root output' };
 }
 
 function showCheckProblems(c, env, deps, problems) {

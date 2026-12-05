@@ -26,7 +26,7 @@ const FAKE_FLEET = [
   "const has = (f) => d && fs.existsSync(path.join(d, f));",
   "if (a[0] === 'tasks' && a.includes('--all') && process.env.FAKE_ALL_EXIT) { process.stderr.write('fleet: the hub list was cut at its limit\\n'); process.exit(Number(process.env.FAKE_ALL_EXIT)); }",
   "if (a[0] === 'tasks' && process.env.FAKE_HIDDEN_NOTE) process.stderr.write('fleet: 822 unlabeled observed runs hidden (--runs shows them)\\n');",
-  "if (a[0] === 'tasks') { if (has('tasks.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); } process.stdout.write(has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'); process.exit(0); }",
+  "if (a[0] === 'tasks') { if (has('tasks.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); } const raw = has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'; if (a.includes('--root')) { const rows = JSON.parse(raw); const root = a[a.indexOf('--root') + 1]; process.stdout.write(require(" + JSON.stringify(path.resolve(__dirname, '../scripts/lib/g6-fleet-fields.js')) + ").rootTreeText(rows, root)); process.exit(0); } process.stdout.write(raw); process.exit(0); }",
   "const id = a[2];",
   "if (has(id + '.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); }",
   "if (has(id + '.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(path.join(d, id + '.slow'), 'utf8')) * 1000);",
@@ -874,4 +874,19 @@ test('a whole-board list cut at the hub limit (--all exit 3) does not block one 
   assert.ok(denied(noChild), 'a real dangling accept still blocks');
   const showFail = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_ALL_EXIT: '3', ...fakeDir({ [A]: 'trunc' }) } });
   assert.ok(denied(showFail), 'the single task show failing still blocks');
+});
+
+test('parseRootTree reads the live `fleet tasks --root` text tree (the CLI prints text even with --json)', () => {
+  const { parseRootTree } = require('../scripts/lib/pm-readback.js');
+  const R = G.fakeId(1); const C = G.fakeId(2); const GC = G.fakeId(3); const C2 = G.fakeId(4);
+  const text = `${R} fleet--claude  result_reported  P0 升級反向探針，這張是丟棄用的單。\n  ${C} autopilot--claude  running  child\n    ${GC} ops--claude  waiting  grandchild\n  ${C2} lab--claude  done  child two\n`;
+  const rows = parseRootTree(text);
+  assert.deepEqual(rows.map((r) => [r.task_id, r.state, r.parent_task_id]), [[R, 'result_reported', null], [C, 'running', R], [GC, 'waiting', C], [C2, 'done', R]]);
+  assert.equal(parseRootTree('[\n  {"task_id": 1}\n]\n'), null); // JSON or garbage is unknown, not "no children"
+  assert.equal(parseRootTree(''), null);
+  // a partial tree must never pass for a complete one
+  assert.equal(parseRootTree(`${R} a  running  t\n  garbage line\n  ${C} a  running  t\n`), null);
+  assert.equal(parseRootTree(`${R} a  running  t\n ${C} a  running  t\n`), null); // odd indent
+  assert.equal(parseRootTree(`${R} a  running  t\n    ${GC} a  running  t\n`), null); // missing ancestor
+  assert.equal(parseRootTree(`${R} a  running  t\n${C} a  running  t\n`), null); // second root
 });

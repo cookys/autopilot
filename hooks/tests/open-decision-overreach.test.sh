@@ -77,9 +77,13 @@ assert_eq "$?" 0 "presence step tier 0 with hangar-path none opens"
 node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "ops 可用 ssh 代貼" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰有路徑" "${STEP_F[@]}" >"$TEST_TMP/t1path.out" 2>"$TEST_TMP/t1path.err"
 assert_eq "$?" 7 "presence step tier 1 with a concrete hangar-path is still refused"
 assert_contains "$(cat "$TEST_TMP/t1path.err")" "tier 1" "the refusal names tier 1"
-node "$OD" open --category goal --tier 1 --scope external --hangar-path none --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/dec1.out" 2>"$TEST_TMP/dec1.err"
-assert_eq "$?" 7 "a decision card at tier 1 is still refused"
+node "$OD" open --category goal --tier 1 --scope external --hangar-path "lane 可自己做" --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/dec1.out" 2>"$TEST_TMP/dec1.err"
+assert_eq "$?" 7 "a decision card at tier 1 with a concrete hangar-path is still refused"
 assert_contains "$(cat "$TEST_TMP/dec1.err")" "tier 1" "the decision refusal names tier 1"
+# 七類之一且 hangar-path=none：identity tier 1 放行（PM 擴範圍，單 01M9341W9T）
+node "$OD" open --category identity --tier 1 --scope fleet-internal --hangar-path none --reversible yes --signals new-login --operator-step-none "test fixture" --not-answered-before "test fixture" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --title '要複製金鑰嗎？' --question '要複製金鑰嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/idt1.out" 2>"$TEST_TMP/idt1.err"
+assert_eq "$?" 0 "identity tier 1 with hangar-path none opens"
+assert_contains "$(cat "$TEST_TMP/idt1.out")" "d-" "identity tier 1 none prints an id"
 
 # missing step field
 node "$OD" open --category presence --kind step --tier 2 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按允許" --device phone-1 --location "example-host bench" --screen-text 允許 >/dev/null 2>"$TEST_TMP/miss.err"

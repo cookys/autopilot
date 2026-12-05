@@ -150,9 +150,9 @@ function preOpenOverreach(args, ex, env = process.env) {
   if (hit && !(typeof nab === 'string' && nab.trim())) {
     return { code: 7, message: `open-decision: 拒絕開卡：先例已答 ${hit.answer_id}（卡 ${hit.id || 'go-ledger'}）。要重開請加 --not-answered-before <為何不同>；沒有寫入任何東西` };
   }
-  // 機隊沒有路徑、只有操作員本人能做的步驟（presence 步驟且 hangar-path=none）：tier 0 和 1 也要能開卡。
-  const presenceStepNoPath = ex.category === 'presence' && args.kind === 'step' && ex['hangar-path'].trim() === 'none';
-  if ((ex.tier === '0' || ex.tier === '1') && !presenceStepNoPath) {
+  // 七類之一且機隊沒有路徑（hangar-path=none）：這類卡依規則本來就要給操作員，tier 0、1 也要能開卡（PM 擴範圍，單 01M9341W9T）。
+  const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && ex['hangar-path'].trim() === 'none';
+  if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath) {
     const why = ex.tier === '0' ? 'tier 0（可丟棄或可重建，lane 自己處理）' : 'tier 1（可回復，lane 自己處理）';
     return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }

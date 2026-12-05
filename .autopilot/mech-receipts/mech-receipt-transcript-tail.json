@@ -1,0 +1,55 @@
+{
+  "plan": "pm:knowledge/plans/2026-12-05-transcript-tail-read.md@f4bc324fcc9ee55620520a1a0bf7db9d1c683311#transcript-tail",
+  "plan_base_sha": "f4bc324fcc9ee55620520a1a0bf7db9d1c683311",
+  "trio_artifact": "trio-transcript-tail.json",
+  "pm_ruling": "01M92X2TXWQCGF6XAT3DNJZA6W",
+  "note": "PM ruling 01M92X2TXWQCGF6XAT3DNJZA6W: one single-seat SHIP-AS-IS review (of dc94496402350269ba345e1b0bff4144eed08452) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "implements",
+    "mechanism_id": "transcript-tail",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "dc94496402350269ba345e1b0bff4144eed08452",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=EOF delivery, resume offsets, oversized-line accounting, Stop decisions, Codex mirror, and added tests; evidence=unterminated EOF rows reach onLine without committing their offset, oversized rows trigger a blocking decision, and both implementations match; added tests cover EOF delivery and repeat-scan behavior but were not executed; conclusion=no concrete in-scope correctness, security, or completeness defect was found in the supplied diff",
+      "raw_log": "/tmp/dispatch-review-log-vqoIoc",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "6e879489672b6ba4bc656983bab9b323f0a0091ed5e23bd0f61329fa1de78532",
+      "head_sha": "dc94496402350269ba345e1b0bff4144eed08452"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/lib/read-transcript-tail.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a2580c5da9e712fe00d8a65690f18993c5f2f9a2"
+    },
+    {
+      "path": "hooks/native-msg-record.js",
+      "mode": "100644",
+      "before": "1e1940c6b4e6c6aef221319312b9190b24a046d7",
+      "after": "c0c218b0c54c37b3883cd5cdc30ce3b15e724c9c"
+    },
+    {
+      "path": "hooks/pm-intake-b.js",
+      "mode": "100644",
+      "before": "94ab792d6360b369aec9c565e07cbafd6bb32a14",
+      "after": "20fb79dbc5ed7308c6bbaa8f05baacfe3db11e99"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "c4a484d52501626f0b8d11e09c76e327430fc561",
+      "after": "97b65ffe178f3247f38bb65d9f70509bb87103f5"
+    }
+  ]
+}

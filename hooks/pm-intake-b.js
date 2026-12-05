@@ -22,7 +22,10 @@
  * missing file = no scan; a hit refuses the write and blocks).
  *
  * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
- * does not block again. Fail-open on internal errors: one stderr line, exit 0.
+ * does not block again. A missing transcript (ENOENT) and other internal errors fail open
+ * (one stderr line, exit 0). A transcript that exists but cannot be read (anything except
+ * ENOENT, including a string past the V8 limit) writes `{"decision":"block","stop_unknown":true,...}`
+ * so the Stop aggregator counts it as state-unknown; it is not a silent pass.
  */
 'use strict';
 
@@ -30,6 +33,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
+const { readTranscriptTail } = require('./lib/read-transcript-tail.js');
 
 const VERDICT_RE = /判定：(已經有|部分有|沒有|衝突)/;
 const REF_RE = /[\w./-]+@[0-9a-f]{7,40}/gi;
@@ -57,6 +61,17 @@ function isRealUser(entry) {
   const content = entry.message && entry.message.content;
   if (Array.isArray(content)) return content.some((b) => b && b.type !== 'tool_result');
   return true;
+}
+
+function tailHasRealUser(text) {
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!lines[i].includes('"user"')) continue;
+    try {
+      if (isRealUser(JSON.parse(lines[i]))) return true;
+    } catch { /* skip a partial or non-json line */ }
+  }
+  return false;
 }
 
 function lastUserIndex(entries) {
@@ -165,7 +180,17 @@ function decide(input) {
   if (input && input.stop_hook_active === true) return { action: 'pass' };
   const tp = input && input.transcript_path;
   if (typeof tp !== 'string' || !tp) return { action: 'pass' };
-  const entries = parseEntries(fs.readFileSync(tp, 'utf8'));
+  let tailText;
+  try {
+    tailText = readTranscriptTail(tp, undefined, tailHasRealUser).text;
+  } catch (err) {
+    if (!err || err.code === 'ENOENT') throw err;
+    return {
+      action: 'unknown',
+      reason: `pm-intake-b: transcript read failed (${(err && err.code) || 'ERROR'}): ${err && err.message ? err.message : err}`,
+    };
+  }
+  const entries = parseEntries(tailText);
   const text = lastAssistantText(entries);
   if (!text.trim()) return { action: 'pass' };
   const userIdx = lastUserIndex(entries);
@@ -209,8 +234,9 @@ function main() {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.appendFileSync(file, `${result.log}\n`);
     }
-    if (result.action === 'block') {
-      process.stdout.write(`${JSON.stringify({ decision: 'block', reason: result.reason })}\n`);
+    if (result.action === 'block' || result.action === 'unknown') {
+      if (result.action === 'unknown') process.stderr.write(`pm-intake-b: unknown: ${result.reason}\n`);
+      process.stdout.write(`${JSON.stringify(result.action === 'unknown' ? { decision: 'block', stop_unknown: true, reason: result.reason } : { decision: 'block', reason: result.reason })}\n`);
     }
   } catch (err) {
     process.stderr.write(`pm-intake-b: fail-open: ${err && err.message}\n`);

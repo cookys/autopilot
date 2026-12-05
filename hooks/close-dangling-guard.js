@@ -5,7 +5,7 @@
  * Failure it blocks: an assignee closes a task as done with text that says 「建議／下一步／後續／follow-up／next step」
  * but leaves no live child task and no `後續: task:<26 碼>` line, so the follow-up is lost.
  * The judgement is scripts/lib/dangling-close.js (G6 P0); this hook only extracts the close text and the task id and
- * re-derives the facts from `fleet tasks --all --json` (never from the author's say-so).
+ * re-derives the facts from `fleet tasks --root <id> --json` (never from the author's say-so).
  *
  * Triggers: MCP task_result whose `result ?? status` is `done` (accepted and progress never trigger); Bash
  * `fleet task result <id> done ...` and `fleet task close <id> ...` (close is a closing write too).
@@ -14,7 +14,7 @@
  * command substitution (other than the `$(cat <<'EOF'` heredoc carrier), cannot be read statically: blocked, write it literally.
  *
  * Child lookup: `fleet task show --json` has no children and no relates, so children and successor rows come from
- * `fleet tasks --all --json` by `parent_task_id`. A `後續: task:` target that is only `relate`d to this task is not
+ * `fleet tasks --root <id> --json` by `parent_task_id`. A `後續: task:` target that is only `relate`d to this task is not
  * visible and is refused; open the follow-up as a child of this task.
  *
  * SUNSET: removed together with the fleet writer's own dangling-close check (plan §8 #2).
@@ -108,9 +108,9 @@ function fleetUnknown(why) {
   return e;
 }
 
-function fleetTasks(env, run = spawnSync) {
+function fleetTasks(env, id, run = spawnSync) {
   // 即時，因為結案當下要看子單是否還開著；讀舊的 tasks 全表會把剛開的後續單判成不存在而誤擋。
-  const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
+  const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--root', String(id), '--json'], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
   const tail = String(r.stderr || '').trim().split('\n').pop() || '';
   if (classifyFleetRead(r).kind !== 'ok') {
     throw fleetUnknown(`fleet tasks failed: ${(r.error && r.error.message) || tail || `exit ${r.status}`}`);
@@ -125,7 +125,7 @@ function judge({ id, idLiteral, text, unreadable }, deps) {
   if (unreadable) return ['結案文字由變數或命令替換組成，讀不到內容；請改成字面文字（heredoc 用 <<\'EOF\' 帶引號）'];
   if (!dangling.mentionsFollowup(text)) return null;
   if (!idLiteral || !ID26.test(id)) return [`結案提到後續，但單號不是逐字 26 碼（「${id || '（空）'}」），無法驗證子單`];
-  const rows = deps.tasks();
+  const rows = deps.tasks(id);
   const children = rows.filter((r) => r && (r.parent_task_id === id || r.parent_id === id));
   const res = dangling.checkDangling({ text, taskId: id, children, lookup: (x) => rows.find((r) => r && r.task_id === x) || null });
   if (res.ok) return null;
@@ -151,7 +151,7 @@ function decide(input, env, deps = {}) {
       if (unreadableDoc) c.unreadable = true;
     }
   } else return null;
-  const dep = { tasks: deps.tasks || (() => fleetTasks(env)) };
+  const dep = { tasks: deps.tasks || ((id) => fleetTasks(env, id)) };
   const problems = [];
   for (const c of calls) {
     const p = judge(c, dep);

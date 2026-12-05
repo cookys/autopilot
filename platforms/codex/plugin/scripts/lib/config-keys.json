@@ -78,6 +78,19 @@
       "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, in the refill gate."
     },
     {
+      "name": "AUTOPILOT_GATE_RECEIPT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "on",
+      "readers": [
+        "scripts/post-merge-suite.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to off to skip writing the merge-gate receipt (git note and state file) at the end of post-merge-suite.sh."
+    },
+    {
       "name": "AUTOPILOT_LEASE_PROGRESS",
       "kind": "env",
       "audience": "user",

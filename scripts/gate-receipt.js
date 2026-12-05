@@ -6,7 +6,7 @@
 // Usage: node scripts/gate-receipt.js --sha <40-hex or rev> --result green|red [--repo <dir>] [--no-push]
 //
 // Receipt JSON: {"sha":"<40 hex>","result":"green|red","time":"<ISO8601 UTC>"}
-// Written to (1) git note on refs/notes/merge-gate-receipts (overwrites), pushed to origin unless --no-push,
+// Written to (1) git note on refs/notes/gate-receipts-full (overwrites), pushed to origin unless --no-push,
 // after merging origin's notes ref in (ours wins on a same-sha conflict), and
 // (2) ${XDG_STATE_HOME:-~/.local/state}/autopilot-dev/merge-gate-receipts/<sha>.json.
 // Exit: 0 written (and pushed unless --no-push), 2 usage or sha not found, 3 note written but push failed.
@@ -19,8 +19,8 @@ const { spawnSync } = require('child_process');
 
 // a stalled origin must not hold the gate run: a timed-out git call has a non-zero status and flows into the existing failure paths
 const GIT_TIMEOUT_MS = 30000;
-const REF = 'refs/notes/merge-gate-receipts';
-const REMOTE_TMP = 'refs/notes/merge-gate-receipts-remote';
+const REF = 'refs/notes/gate-receipts-full';
+const REMOTE_TMP = 'refs/notes/gate-receipts-full-remote';
 
 function parseArgs(argv) {
   const out = { push: true };
@@ -64,7 +64,7 @@ function main(argv, env = process.env) {
     return 2;
   }
   const receipt = JSON.stringify({ sha, result: a.result, time: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') });
-  const add = git(repo, ['notes', '--ref=merge-gate-receipts', 'add', '-f', '-m', receipt, sha]);
+  const add = git(repo, ['notes', '--ref=gate-receipts-full', 'add', '-f', '-m', receipt, sha]);
   if (add.status !== 0) {
     process.stderr.write(`gate-receipt: git notes add failed: ${add.stderr.trim()}\n`);
     return 2;
@@ -76,7 +76,7 @@ function main(argv, env = process.env) {
   // bring in notes other hosts pushed first; our receipt wins on a same-sha conflict
   const fetched = git(repo, ['fetch', '-q', 'origin', `+${REF}:${REMOTE_TMP}`]);
   if (fetched.status === 0) {
-    git(repo, ['notes', '--ref=merge-gate-receipts', 'merge', '-s', 'ours', 'merge-gate-receipts-remote']);
+    git(repo, ['notes', '--ref=gate-receipts-full', 'merge', '-s', 'ours', 'gate-receipts-full-remote']);
     git(repo, ['update-ref', '-d', REMOTE_TMP]);
   }
   const push = git(repo, ['push', '-q', 'origin', REF]);

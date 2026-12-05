@@ -1,0 +1,11 @@
+{
+  "verdict": "PASS",
+  "basis": "pm_adjudicated",
+  "pm_message_id": "01M93DP87CJFNN07DTYNNH4J3A",
+  "generation_cap": 2,
+  "generation": 2,
+  "sha": "6dcd4c5ae0e4b348669dbcf521b9b6beec28f2ba",
+  "branch": "fix/oqg-self-answered-title",
+  "reviews": "codex gpt-6-astra gen1 FIX-THEN-SHIP (3 MUST-FIX, all addressed); gen2 two fixed, one not_fixed, closed by 6dcd4c5ae (one exclusion plus a reverse case); PM ruling adjudicates the unreviewed last delta",
+  "gates": "owner-question-guard.test.js 51/51; owner-question-guard.test.sh 73; codex-plugin-package.test.sh 143"
+}

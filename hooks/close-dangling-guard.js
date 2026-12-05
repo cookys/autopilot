@@ -19,7 +19,8 @@
  *
  * SUNSET: removed together with the fleet writer's own dangling-close check (plan §8 #2).
  * Opt-out: AUTOPILOT_CLOSE_DANGLING_GUARD=off|0|false|no (the skip writes an audit row).
- * Fleet read failure, exit 3 (incomplete) or exit 4 (source unreadable): action-type block (exit 2) naming 狀態未知.
+ * Tree read failure/truncation/unparseable text: degrade to a single-task judgement from `fleet task show <id> --json` (audit row
+ * `tree-degraded-single`); only when the single read fails too is it blocked. Fleet read failure, exit 3 (incomplete) or exit 4 (source unreadable): action-type block (exit 2) naming 狀態未知.
  * Other internal errors: one stderr line, one audit row, exit 0.
  */
 'use strict';
@@ -28,7 +29,7 @@ require('./_shared/hook-log.js').armStats('close-dangling-guard', module);
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { classifyFleetRead, parseRootTree } = require('../scripts/lib/pm-readback.js');
+const { classifyFleetRead, parseRootTree, showTask } = require('../scripts/lib/pm-readback.js');
 const { logTarget } = require('./_shared/hook-log.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 const dangling = require('../scripts/lib/dangling-close.js');
@@ -112,12 +113,27 @@ function fleetTasks(env, id, run = spawnSync) {
   // 即時，因為結案當下要看子單是否還開著；讀舊的 tasks 全表會把剛開的後續單判成不存在而誤擋。
   const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--root', String(id)], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
   const tail = String(r.stderr || '').trim().split('\n').pop() || '';
-  if (classifyFleetRead(r).kind !== 'ok') {
-    throw fleetUnknown(`fleet tasks failed: ${(r.error && r.error.message) || tail || `exit ${r.status}`}`);
+  let why = '';
+  if (classifyFleetRead(r).kind !== 'ok') why = (r.error && r.error.message) || tail || `exit ${r.status}`;
+  else {
+    // --root prints a text tree even with --json, so the text is parsed.
+    const rows = parseRootTree(r.stdout);
+    if (rows) return rows;
+    why = 'unparseable --root output';
   }
-  // --root prints a text tree even with --json, so the text is parsed.
-  const rows = parseRootTree(r.stdout);
-  if (!rows) throw fleetUnknown('fleet tasks failed: unparseable --root output');
+  // 子樹讀不到：降級成單張判定（fleet task show <id> --json，沿用同一份判定，只是沒有子單資料）；單張也讀不到才擋。
+  const bin = env.FLEET_BIN || 'fleet';
+  const show = (x) => showTask(String(x), { run: (_c, args, o) => run(bin, args, o), env, timeout: 3500 });
+  const own = show(id);
+  if (!own.ok) throw fleetUnknown(`fleet tasks failed: ${why}; single fallback failed: ${own.why}`);
+  audit('tree-degraded-single', 'degrade', false, env);
+  const rows = [];
+  rows.single = (x) => {
+    const s = show(x);
+    if (s.ok) return s.task;
+    if (s.absent) return null;
+    throw fleetUnknown(`fleet task show failed: ${s.why}`);
+  };
   return rows;
 }
 
@@ -128,7 +144,7 @@ function judge({ id, idLiteral, text, unreadable }, deps) {
   if (!idLiteral || !ID26.test(id)) return [`結案提到後續，但單號不是逐字 26 碼（「${id || '（空）'}」），無法驗證子單`];
   const rows = deps.tasks(id);
   const children = rows.filter((r) => r && (r.parent_task_id === id || r.parent_id === id));
-  const res = dangling.checkDangling({ text, taskId: id, children, lookup: (x) => rows.find((r) => r && r.task_id === x) || null });
+  const res = dangling.checkDangling({ text, taskId: id, children, lookup: rows.single || ((x) => rows.find((r) => r && r.task_id === x) || null) });
   if (res.ok) return null;
   return [...res.reasons, RELATES_HINT];
 }

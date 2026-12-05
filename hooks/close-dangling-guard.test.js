@@ -23,6 +23,9 @@ const FAKE = path.join(TMP, 'fleet');
 fs.writeFileSync(FAKE, `#!${process.execPath}
 const fs = require('fs'); const e = process.env; const a = process.argv.slice(2);
 if (e.FAKE_FAIL === '1') { process.stderr.write('boom\\n'); process.exit(1); }
+// single-task read: FAKE_SHOW_DIR/<id>.json is the show output; absent -> the read fails
+if (a[0] === 'task' && a[1] === 'show') { const f = require('path').join(e.FAKE_SHOW_DIR || '/nonexistent', a[2] + '.json'); if (!fs.existsSync(f)) { process.stderr.write('boom\\n'); process.exit(1); } process.stdout.write(fs.readFileSync(f, 'utf8')); process.exit(0); }
+if (e.FAKE_ROOT_GARBAGE && a.includes('--root')) { process.stdout.write('not a tree\\n'); process.exit(0); }
 if (e.FAKE_ALL_EXIT && a.includes('--all')) { process.stderr.write('fleet: the hub list was cut at its limit\\n'); process.exit(Number(e.FAKE_ALL_EXIT)); }
 // like the live CLI: --root prints a text tree (also with --json), other reads print JSON
 const raw = fs.readFileSync(e.FAKE_TASKS, 'utf8');
@@ -212,4 +215,53 @@ test('a whole-board list cut at the hub limit (--all exit 3) does not block one 
   assert.equal(cut.status, 2, 'a cut --root tree itself still blocks as 狀態未知');
   const noChild = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_ALL_EXIT: '3', FAKE_TASKS: DEAD_ONLY });
   assert.equal(noChild.status, 2, 'a real dangling close is still blocked');
+});
+
+// W5: a --root tree that cannot be read degrades to a single-task judgement from `fleet task show`, with an audit row.
+function showDir() {
+  const d = fs.mkdtempSync(path.join(TMP, 'show-'));
+  fs.writeFileSync(path.join(d, `${T}.json`), JSON.stringify(F.showFixture({ task_id: T })));
+  fs.writeFileSync(path.join(d, `${LIVE_UNDER_T}.json`), JSON.stringify(F.showFixture({ task_id: LIVE_UNDER_T, state: 'running', parent_task_id: T })));
+  return d;
+}
+const FOLLOW = `做完了。建議下一步另開單。\n後續: task:${LIVE_UNDER_T}`;
+const lastRule = (log) => JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).rule;
+
+test('W5: truncated --root tree falls back to the single-task read, passes and writes one audit row', () => {
+  const log = path.join(TMP, 'audit-w5-trunc.jsonl');
+  const r = mcp({ message_id: T, result: 'done', content: FOLLOW }, { FAKE_EXIT: '3', FAKE_SHOW_DIR: showDir(), AUTOPILOT_HOOK_LOG: log });
+  assert.ok(passed(r), r.stderr);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+  assert.equal(lastRule(log), 'tree-degraded-single');
+  const dangling = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_EXIT: '3', FAKE_SHOW_DIR: showDir() });
+  assert.ok(denied(dangling), 'single-task judgement still blocks a dangling close');
+});
+
+test('W5: unparseable --root text falls back to the single-task read and audits', () => {
+  const log = path.join(TMP, 'audit-w5-garbage.jsonl');
+  const r = mcp({ message_id: T, result: 'done', content: FOLLOW }, { FAKE_ROOT_GARBAGE: '1', FAKE_SHOW_DIR: showDir(), AUTOPILOT_HOOK_LOG: log });
+  assert.ok(passed(r), r.stderr);
+  assert.equal(lastRule(log), 'tree-degraded-single');
+});
+
+test('W5: tree and single read both failing still blocks as 狀態未知', () => {
+  const log = path.join(TMP, 'audit-w5-both.jsonl');
+  const r = mcp({ message_id: T, result: 'done', content: FOLLOW }, { FAKE_EXIT: '3', AUTOPILOT_HOOK_LOG: log });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /狀態未知/);
+  assert.equal(lastRule(log), 'unknown');
+});
+
+test('W5 mutant: removing the degrade branch turns the truncated-tree and unparseable cases red', () => {
+  const src = fs.readFileSync(SRC, 'utf8');
+  const from = 'const own = show(id);';
+  assert.ok(src.includes(from));
+  const file = path.join(__dirname, `.mut-cdg-w5-${process.pid}.js`);
+  fs.writeFileSync(file, src.replace(from, "const own = { ok: false, why: 'mutant' };"));
+  try {
+    for (const env of [{ FAKE_EXIT: '3' }, { FAKE_ROOT_GARBAGE: '1' }]) {
+      const r = mcp({ message_id: T, result: 'done', content: FOLLOW }, { ...env, FAKE_SHOW_DIR: showDir() }, file);
+      assert.equal(r.status, 2, 'mutant blocks where the real hook degrades and passes');
+    }
+  } finally { fs.rmSync(file, { force: true }); }
 });

@@ -26,6 +26,7 @@ const FAKE_FLEET = [
   "const has = (f) => d && fs.existsSync(path.join(d, f));",
   "if (a[0] === 'tasks' && a.includes('--all') && process.env.FAKE_ALL_EXIT) { process.stderr.write('fleet: the hub list was cut at its limit\\n'); process.exit(Number(process.env.FAKE_ALL_EXIT)); }",
   "if (a[0] === 'tasks' && process.env.FAKE_HIDDEN_NOTE) process.stderr.write('fleet: 822 unlabeled observed runs hidden (--runs shows them)\\n');",
+  "if (a[0] === 'tasks' && process.env.FAKE_ROOT_GARBAGE) { process.stdout.write('not a tree\\n'); process.exit(0); }",
   "if (a[0] === 'tasks') { if (has('tasks.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); } const raw = has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'; if (a.includes('--root')) { const rows = JSON.parse(raw); const root = a[a.indexOf('--root') + 1]; process.stdout.write(require(" + JSON.stringify(path.resolve(__dirname, '../scripts/lib/g6-fleet-fields.js')) + ").rootTreeText(rows, root)); process.exit(0); } process.stdout.write(raw); process.exit(0); }",
   "const id = a[2];",
   "if (has(id + '.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); }",
@@ -719,7 +720,8 @@ test('truncation of a cancel target show or the accept task list blocks', () => 
   const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
   const accept = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, tasks: 'trunc' }) } });
   assert.ok(denied(accept), accept.stderr);
-  assert.match(accept.stderr, /狀態未知/);
+  // W5: the cut task list degrades to the single-task judgement, which still refuses a dangling result (as 建議／下一步, not 狀態未知)
+  assert.match(accept.stderr, /建議／下一步/);
   assert.doesNotMatch(accept.stderr, /failed-open/);
 });
 
@@ -889,4 +891,43 @@ test('parseRootTree reads the live `fleet tasks --root` text tree (the CLI print
   assert.equal(parseRootTree(`${R} a  running  t\n ${C} a  running  t\n`), null); // odd indent
   assert.equal(parseRootTree(`${R} a  running  t\n    ${GC} a  running  t\n`), null); // missing ancestor
   assert.equal(parseRootTree(`${R} a  running  t\n${C} a  running  t\n`), null); // second root
+});
+
+// W5: a --root tree that cannot be read degrades to a single-task judgement (the show already read), with an audit row.
+test('W5: truncated or unparseable --root tree falls back to the single-task judgement and audits; both reads failing, or a missing read-back, still blocks', () => {
+  const t = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${X}` });
+  const x = show({ task_id: X, state: 'running', parent_task_id: A });
+  const log = path.join(TMP, 'audit-w5.jsonl');
+  const env = (extra) => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...extra });
+  const lastRule = () => JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).rule;
+  fs.rmSync(log, { force: true });
+  const trunc = bash(`fleet task accept ${A}`, { env: env(fakeDir({ [A]: t, [X]: x, tasks: 'trunc' })) });
+  assert.ok(passed(trunc), trunc.stderr);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+  assert.equal(lastRule(), 'tree-degraded-single');
+  // unparseable: FAKE_ROOT_GARBAGE makes the fake print non-tree text for --root
+  const garbage = bash(`fleet task accept ${A}`, { env: env({ ...fakeDir({ [A]: t, [X]: x, tasks: [] }), FAKE_ROOT_GARBAGE: '1' }) });
+  assert.ok(passed(garbage), garbage.stderr);
+  assert.equal(lastRule(), 'tree-degraded-single');
+  // a dangling result with no 後續 line is still refused in single mode
+  const dang = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
+  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env(fakeDir({ [A]: dang, tasks: 'trunc' })) })));
+  // single read also fails -> unknown, blocked
+  const both = bash(`fleet task accept ${A}`, { env: env(fakeDir({ [A]: 'trunc', tasks: 'trunc' })) });
+  assert.ok(denied(both), both.stderr);
+  assert.match(both.stderr, /狀態未知/);
+  // a task with no read-back credential still blocks even when the tree read degrades
+  const noCred = run({ session_id: 'w5-nocred', tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } }, { env: rbOn(env({ AUTOPILOT_LIVE_DIR: fs.mkdtempSync(path.join('/dev/shm', 'w5-live-')), ...fakeDir({ [A]: t, [X]: x, tasks: 'trunc' }) })) });
+  assert.ok(denied(noCred), noCred.stderr);
+  assert.match(noCred.stderr, /尚未讀回/);
+});
+
+test('W5 mutant: removing the degrade branch turns the truncated-tree accept red', () => {
+  const t = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${X}` });
+  const x = show({ task_id: X, state: 'running', parent_task_id: A });
+  const file = mutant('w5', "else audit('tree-degraded-single', 'degrade', false, env);", "else { problems.push(unknownProblem('fleet tasks --root', c.id, listed && listed.why)); return; }");
+  try {
+    const r = bash(`fleet task accept ${A}`, { hook: file, env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, [X]: x, tasks: 'trunc' }) } });
+    assert.ok(denied(r), 'mutant blocks where the real hook degrades and passes');
+  } finally { fs.rmSync(file, { force: true }); }
 });

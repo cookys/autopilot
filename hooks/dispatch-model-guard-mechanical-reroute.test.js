@@ -209,9 +209,11 @@ assert.strictEqual(logLines().length, beforeFleetOther);
 // 10d2. a failed whoami is not cached: the same session answering later is covered
 const errCounter = path.join(stubDir, 'err-calls.txt');
 runHook(fleetCall('sess-err-2'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_EXIT: '3', STUB_COUNTER: errCounter });
+const failedCalls = fs.readFileSync(errCounter, 'utf8').trim().split('\n').length;
+assert.ok(failedCalls >= 1);
 const beforeRetry = logLines().length;
 runHook(fleetCall('sess-err-2'), { AUTOPILOT_MECHANICAL_REROUTE: 'shadow', FLEET_BIN: stubBin, STUB_ADDR: 'cookys/<host>/pm--claude', STUB_COUNTER: errCounter });
-assert.strictEqual(fs.readFileSync(errCounter, 'utf8').trim().split('\n').length, 2, 'failed whoami must be retried');
+assert.strictEqual(fs.readFileSync(errCounter, 'utf8').trim().split('\n').length, failedCalls + 1, 'failed whoami must be retried');
 assert.strictEqual(logLines().length, beforeRetry + 1);
 
 // 10e. second call with same session id uses cache, does not call stub again

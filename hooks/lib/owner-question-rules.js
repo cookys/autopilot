@@ -155,6 +155,8 @@ const PHYSICAL_VERB = '(?:重新)?(?:登入|輸入|按下|按一下|按|接上|�
 const STEP_CUE = '(?:請|麻煩)(?:你|您)?|(?:需要|要|等)(?:你|您)';
 const CUE_VERB = new RegExp('(?<![不沒非])(?:' + STEP_CUE + ')(?:親手|親自|本人|自己)?' + PHYSICAL_VERB);
 const BARE_IMPERATIVE = /^(?:登入|輸入|打|執行|操作|貼上|點選|點擊|安裝|查看|閱讀)(?!到|見|起來)/;
+// Exempt only complete operator-noun clauses that describe no action or a completed login.
+const OPERATOR_NOUN_NO_ASK = /^操作員(?:(?:本人)?(?:不用|不必|不需要|無需|毋須)(?:親自)?(?:到場|到公司|到機房|處理|操作|登入|動手)|[0-9 /:\-年月日]*已(?:經)?(?:登入一次|登入過一次|登入過|登入))[。.！!]?$/;
 const LOGIN_ONCE = /登入[^。？！\n]{0,30}一次/;
 const LOGIN_CMD = /(?:輸入|打)\s*\/login\b/;
 const DUTY = /要[你您]本人|[你您]自己(?:執行|做|登入|操作)|有空時照做|[你您]要做的事|[你您]只要(?:貼|輸入|執行)|[你您](?:親手|親自)(?:執行|登入|操作|按)|下次(?:到場|到公司)/;
@@ -218,7 +220,7 @@ function asksOperatorPhysicalStep(clause) {
     ...collectSpans(DEFINITION_OBJECT, t),
   ];
   const completionClause = /已(?:經)?[^，。]{0,8}(?:完成|做完)|做完了|完成了|操作已完成/.test(t);
-  if (BARE_IMPERATIVE.test(t) && !(completionClause && !ASK_CUE_SPLIT.test(t))) frames.push([0, 1]);
+  if (BARE_IMPERATIVE.test(t) && !OPERATOR_NOUN_NO_ASK.test(t) && !(completionClause && !ASK_CUE_SPLIT.test(t))) frames.push([0, 1]);
   return frames.some(([index]) => !spanCovers(governors, index));
 }
 function habitualPastRole(sentence) {

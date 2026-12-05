@@ -130,6 +130,30 @@ test('PM asks, operator imperatives and promises are detected', () => {
   ]) assert.ok(guard.findOwnerQuestion(text), text);
 });
 
+test('self-answered title lines do not hit; a real question under the same shape still does (BL-0603 follow-up)', () => {
+  for (const text of [
+    '**等你決定的卡片**\n\n卡片 d-12345678 已開，等 PM 回覆。',
+    '等你決定的卡片\n- d-12345678 已開',
+    '**為什麼要盯著 repo？**\n\nwatcher 讓看板有資料。',
+    '為什麼要盯著 repo？\n因為 watcher 提供看板資料。',
+  ]) assert.equal(guard.findOwnerQuestion(text), null, text);
+  for (const text of [
+    '你要不要現在換 pin？\n我建議換',
+    '**你要換 pin 嗎？**\n建議換',
+    '等你決定的卡片\n請你決定要不要換 pin。',
+    '等你決定的卡片',
+    '- 你要換 pin 嗎？\n建議換',
+    '等你決定的卡片\n請你決定要不要換 pin\n我建議換。',
+    '等你決定\n我先整理資料。',
+    '請你決定要不要調整做法\n我先整理資料。',
+    '你要不要現在換 pin？\n因為目前版本有問題。',
+    '**要選 A 還是 B？**\n兩種方案成本相同。',
+    '+ 你要換 pin 嗎？\n因為目前版本有問題。',
+    '1. 你要換 pin 嗎？\n因為目前版本有問題。',
+    '1) 你要換 pin 嗎？\n因為目前版本有問題。',
+  ]) assert.ok(guard.findOwnerQuestion(text), text);
+});
+
 test('habitual past role descriptions are not owner asks', () => {
   for (const text of [
     '紅線、授權表、開卡分類、那些 hook，大多是我們一起討論出來的：我起草或提方案，你拍板，之後由我維護文字和追蹤有沒有落實。',

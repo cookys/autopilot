@@ -395,6 +395,24 @@ function languageCheck(text) {
 // Also drop quoted text (「」 『』 “” "") and Markdown quote lines (> ...): a relayed question is not ours to the owner.
 const QUOTED = [/「[^」]*」/g, /『[^』]*』/g, /“[^”]*”/g, /"[^"]*"/g];
 const HEADING_MARK = '\u0001';
+const LABEL_MARK = '\u0002'; // a self-answered title line: no hit of any class (the body under it is still checked)
+// A standalone heading-style line that the next line answers or fills: a short label ("等你決定的卡片"), or a
+// self-answered "why" title ("為什麼要盯著 repo？" then "因為..."). A bold-only line counts as a title unless it
+// addresses the owner ("你/您/請/嗎/要不要/是否"). A question line with no body under it never qualifies.
+const ANSWER_START = /^\s*(?:答[：:]|因為|因|由於|原因|簡單說|所以)/;
+const OWNER_ADDRESS = /[你您請]|嗎|要不要|是否|可以|能不能|還是|[選哪]|該不該/;
+const LABEL_DIRECTIVE = /^請|要不要|是否|嗎|還是|麻煩|拜託/; // a label never starts a request to the owner
+const LABEL_NOUN = /(?:卡片|清單|項目|事項|題目|說明|結論|原因|做法|狀態|進度|摘要|重點|背景|結果)$/;
+function isSelfAnsweredHeading(line, next) {
+  if (typeof next !== 'string' || !next.trim()) return false;
+  const t = line.trim();
+  const bold = /^\*\*[^*]+\*\*$/.test(t);
+  const bare = t.replace(/^\*\*(.*)\*\*$/, '$1').trim();
+  if (!bare || bare.length > 40 || /^(?:[-*+]\s|\d+[.)]\s|[>#])/.test(t)) return false;
+  if (!/[？?]$/.test(bare)) return LABEL_NOUN.test(bare) && !LABEL_DIRECTIVE.test(bare) && !/[。！!：:，,.；;]$/.test(bare) && bare.length <= 20;
+  return !OWNER_ADDRESS.test(bare) && (ANSWER_START.test(next) || bold);
+}
+
 function stripCode(text) {
   let t = text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`([^`\n]*)`/g,
     (_, code) => /^(?:\/login\b|d-[0-9a-f]{8}$|fleet\s+task\s|task_id=)/i.test(code) ? code : ' ');
@@ -406,7 +424,7 @@ function stripCode(text) {
     if (inBlock) { if (l.includes('*/')) inBlock = false; return false; }
     if (/^\s*\/\*/.test(l)) { if (!l.includes('*/')) inBlock = true; return false; }
     return !/^\s*(>|\/\/)/.test(l);
-  }).map((l) => l.replace(/^\s*#{1,6}\s+/, HEADING_MARK)).join('\n'); // a heading keeps its text; HEADING_MARK only switches off the question-mark rule for it
+  }).map((l, i, arr) => (isSelfAnsweredHeading(l, arr.slice(i + 1).find((x) => x.trim())) ? LABEL_MARK + l.trim().replace(/^\*\*(.*)\*\*$/, '$1') : l.replace(/^\s*#{1,6}\s+/, HEADING_MARK))).join('\n'); // a heading keeps its text; HEADING_MARK only switches off the question-mark rule for it
   for (const re of QUOTED) t = t.replace(re, ' ');
   return t;
 }
@@ -433,6 +451,7 @@ const BULLET_START = /^[-*]\s/;
 function findHits(text) {
   const hits = [];
   for (const raw of sentences(text)) {
+    if (raw.startsWith(LABEL_MARK)) continue;
     const heading = raw.startsWith(HEADING_MARK);
     const s = heading ? raw.slice(1).trim() : raw;
     // exclusions are scoped to the question-mark rule only; the wait rule below always runs

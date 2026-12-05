@@ -47,8 +47,15 @@ function redLineAnchorError(notAuthorized, env = process.env) {
   return null;
 }
 
+// 'none' 或以「機隊沒有路徑」開頭的說明文字，都表示機隊沒有路徑（需操作員本人到場）。
+function noHangarPath(v) {
+  if (typeof v !== 'string') return false;
+  const t = v.trim();
+  return t === 'none' || t.startsWith('機隊沒有路徑');
+}
+
 function dispatchLine(ex) {
-  const how = ex['hangar-path'] && ex['hangar-path'] !== 'none' ? ex['hangar-path'] : 'lane-or-hangar does this itself';
+  const how = ex['hangar-path'] && !noHangarPath(ex['hangar-path']) ? ex['hangar-path'] : 'lane-or-hangar does this itself';
   const who = ex.executor || 'ns/cc/hangar--claude';
   return `派工：fleet dispatch --assignee ${who} -- ${how}`;
 }
@@ -151,7 +158,7 @@ function preOpenOverreach(args, ex, env = process.env) {
     return { code: 7, message: `open-decision: 拒絕開卡：先例已答 ${hit.answer_id}（卡 ${hit.id || 'go-ledger'}）。要重開請加 --not-answered-before <為何不同>；沒有寫入任何東西` };
   }
   // 七類之一且機隊沒有路徑（hangar-path=none）：這類卡依規則本來就要給操作員，tier 0、1 也要能開卡（PM 擴範圍，單 01M9341W9T）。
-  const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && ex['hangar-path'].trim() === 'none';
+  const sevenNoPath = ['money', 'identity', 'presence', 'goal', 'public-release', 'unbackable-loss', 'authority'].includes(ex.category) && noHangarPath(ex['hangar-path']);
   if ((ex.tier === '0' || ex.tier === '1') && !sevenNoPath) {
     const why = ex.tier === '0' ? 'tier 0（可丟棄或可重建，lane 自己處理）' : 'tier 1（可回復，lane 自己處理）';
     return { code: 7, message: `open-decision: 拒絕開卡：${why}；沒有寫入任何東西\n${dispatchLine(ex)}` };
@@ -163,7 +170,7 @@ function preOpenOverreach(args, ex, env = process.env) {
   if (ex.scope === 'fleet-internal' && signals.length === 1 && signals[0] === 'none') {
     return { code: 7, message: `open-decision: 拒絕開卡：fleet-internal 且 signals=none，lane 自己裁；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }
-  if (ex.scope === 'fleet-internal' && ex['hangar-path'] !== 'none') {
+  if (ex.scope === 'fleet-internal' && !noHangarPath(ex['hangar-path'])) {
     return { code: 7, message: `open-decision: 拒絕開卡：fleet-internal 已有 hangar 路徑；沒有寫入任何東西\n${dispatchLine(ex)}` };
   }
   return null;

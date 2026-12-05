@@ -67,6 +67,20 @@ process.exit(r.status===null?1:r.status);
 assert_eq "$?" 0 "presence --kind step with the four fields opens"
 assert_contains "$(cat "$TEST_TMP/step.out")" "d-" "presence step prints an id"
 
+# presence 步驟加 hangar-path=none 時 tier 0、1 放行；具體路徑或決定卡照舊拒絕
+STEP_F=(--device phone-1 --location "example-host bench" --screen-text 允許 --verification "貼上後登入成功")
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰" "${STEP_F[@]}" >"$TEST_TMP/t1none.out" 2>"$TEST_TMP/t1none.err"
+assert_eq "$?" 0 "presence step tier 1 with hangar-path none opens"
+assert_contains "$(cat "$TEST_TMP/t1none.out")" "d-" "presence tier 1 none prints an id"
+node "$OD" open --category presence --kind step --tier 0 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰零" "${STEP_F[@]}" >"$TEST_TMP/t0none.out" 2>"$TEST_TMP/t0none.err"
+assert_eq "$?" 0 "presence step tier 0 with hangar-path none opens"
+node "$OD" open --category presence --kind step --tier 1 --scope external --hangar-path "ops 可用 ssh 代貼" --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "貼公鑰有路徑" "${STEP_F[@]}" >"$TEST_TMP/t1path.out" 2>"$TEST_TMP/t1path.err"
+assert_eq "$?" 7 "presence step tier 1 with a concrete hangar-path is still refused"
+assert_contains "$(cat "$TEST_TMP/t1path.err")" "tier 1" "the refusal names tier 1"
+node "$OD" open --category goal --tier 1 --scope external --hangar-path none --cwd "$R" --executor ns/cc/exec--claude --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/dec1.out" 2>"$TEST_TMP/dec1.err"
+assert_eq "$?" 7 "a decision card at tier 1 is still refused"
+assert_contains "$(cat "$TEST_TMP/dec1.err")" "tier 1" "the decision refusal names tier 1"
+
 # missing step field
 node "$OD" open --category presence --kind step --tier 2 --scope external --hangar-path none --cwd "$R" --root-run-id root-t --executor ns/cc/exec--claude --operator-step-none "test fixture" --question "按允許" --device phone-1 --location "example-host bench" --screen-text 允許 >/dev/null 2>"$TEST_TMP/miss.err"
 assert_eq "$?" 7 "step missing --verification is refused"

@@ -92,9 +92,11 @@ function writeScanOffset(filePath, offset) {
 }
 
 // Stream [startOffset, EOF) in chunks. A line split across chunks is joined.
-// bytesScanned counts bytes read this call. nextOffset is the resume point:
-// after the last finished line, or at EOF when the trailing fragment is an
-// oversized line we refused to buffer. An offset past EOF rescans from 0.
+// bytesScanned counts bytes read this call. nextOffset resumes after the last
+// newline. A tail with no newline is passed to onLine (the caller drops a
+// partial JSON row) but is not committed, so the next scan retries it. A line
+// longer than one chunk is not parsed: oversizedLines counts it and the offset
+// moves past it. An offset past EOF rescans from 0.
 function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
   const chunk = chunkBytes > 0 ? chunkBytes : DEFAULT_MAX_BYTES;
   const fd = fs.openSync(filePath, 'r');
@@ -106,6 +108,7 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
     let carry = Buffer.alloc(0);
     let skipping = false;
     let bytesScanned = 0;
+    let oversizedLines = 0;
     let committed = offset;
     const absPos = (data, index) => offset - data.length + index;
     while (offset < size) {
@@ -121,6 +124,7 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
         const nl = data.indexOf(0x0a);
         if (nl < 0) {
           if (carry.length + data.length > chunk) {
+            if (!skipping) oversizedLines += 1;
             skipping = true;
             carry = Buffer.alloc(0);
           } else {
@@ -130,6 +134,8 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
         }
         if (carry.length + nl <= chunk) {
           onLine(Buffer.concat([carry, data.subarray(0, nl)]).toString('utf8'));
+        } else {
+          oversizedLines += 1;
         }
         carry = Buffer.alloc(0);
         committed = absPos(data, nl + 1);
@@ -147,13 +153,15 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
         if (data[i] !== 0x0a) continue;
         const line = data.subarray(lineStart, i);
         if (line.length <= chunk) onLine(line.toString('utf8'));
+        else oversizedLines += 1;
         lineStart = i + 1;
         committed = absPos(data, lineStart);
       }
       if (lineStart < data.length) carry = Buffer.from(data.subarray(lineStart));
     }
+    if (!skipping && carry.length > 0) onLine(carry.toString('utf8'));
     const nextOffset = skipping || carry.length === 0 ? size : committed;
-    return { bytesScanned, nextOffset, size };
+    return { bytesScanned, nextOffset, size, oversizedLines };
   } finally {
     fs.closeSync(fd);
   }

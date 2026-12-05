@@ -932,14 +932,37 @@ function dropHubHeld(listed, hubRows, me) {
   });
 }
 
+function noteIncompleteHub(sessionId) {
+  audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'incomplete', reason: 'hub rc 3, counts readable' }));
+  try { process.stderr.write('subagent-refill: 清單不完整，以 counts 為準\n'); } catch { /* diagnostic only */ }
+}
+
 // Live hub table. A truncated or failed read is degraded and must not reuse an older startable judgment.
 const HUB_TASKS_ARGV = ['tasks', '--all', '--json'];
 const HUB_MAX_BUFFER = 64 * 1024 * 1024;
+
+// Exit 3 means the list is incomplete (hub cap), not unreadable; exit 4 means the source could not be read.
+// An incomplete list is judged from `fleet task count --json` when that reads: the rows that did arrive still
+// drop hub-held tasks, the rest follow the floor's own startable list. Anything else stays degraded.
+const HUB_COUNT_ARGV = ['task', 'count', '--json'];
+
+function readHubCounts(timeoutMs) {
+  if (!(timeoutMs > 0)) return false;
+  const res = runFleet(fleetBin(), HUB_COUNT_ARGV, timeoutMs, 1024 * 1024);
+  if (!res || res.error || res.signal || res.status !== 0) return false;
+  const parsed = parseFleet(res);
+  return Boolean(parsed.ok && parsed.doc && typeof parsed.doc === 'object' && Number.isFinite(parsed.doc.total));
+}
 
 function readHubRows(timeoutMs) {
   if (!(timeoutMs > 0)) return { ok: false, degraded: 'timeout', rows: null };
   const res = runFleet(fleetBin(), HUB_TASKS_ARGV, timeoutMs, HUB_MAX_BUFFER);
   if (classifyFleetRead(res).kind !== 'ok') {
+    if (res && !res.error && !res.signal && res.status === 3 && readHubCounts(timeoutMs)) {
+      const partial = parseFleet(res);
+      const rows = partial.ok ? taskList(partial.doc) : null;
+      return { ok: true, degraded: null, incomplete: true, rows: Array.isArray(rows) ? rows : [] };
+    }
     const why = res && res.error ? (res.error.code || 'error') : `rc ${res && res.status}`;
     return { ok: false, degraded: why, rows: null };
   }
@@ -1234,6 +1257,7 @@ function onStopFill(payload) {
       })}\n`);
       return;
     }
+    if (hub.incomplete) noteIncompleteHub(sessionId);
     let kept = dropHubHeld(uncapped, hub.rows, address);
     if (onCtlHost(address)) {
       const work = kept.filter((row) => !isBuildTestRow(row));
@@ -1400,6 +1424,7 @@ function onUserPrompt(payload) {
     writePromptNudge(why);
     return;
   }
+  if (hub.incomplete) noteIncompleteHub(payload.session_id);
   let named = dropHubHeld(nameableStartable(seat, payload.session_id), hub.rows, address);
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   const gap = named.length - running;

@@ -47,7 +47,7 @@ t('all four sources inject, others do not', () => {
 
 t('fleet missing: one visible line with the reason, never silent', () => {
   const out = buildResumeBlock({ source: 'clear', session_id: 's4' }, { env: { ...baseEnv, FLEET_BIN: path.join(tmp, 'no-such-fleet') } });
-  assert.match(out, /resume 讀不到：fleet 不在/);
+  assert.match(out, /fleet 不在或不能執行/);
   assert.strictEqual(readMarker('s4', baseEnv).ok, false);
 });
 

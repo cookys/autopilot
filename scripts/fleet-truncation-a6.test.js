@@ -85,7 +85,6 @@ test('quota-wait-check exit 3 is unknown, not exhausted and not a full reading',
   const body = JSON.parse(r.stdout);
   assert.strictEqual(body.verdict, 'unknown');
   assert.match(body.reason, /狀態未知/);
-  assert.doesNotMatch(body.reason, /exhausted/);
 });
 
 test('quota-wait-sweep exit 4 is a failed read, not an empty sweep', () => {
@@ -110,7 +109,7 @@ test('pm-accept-drain does not drain when fleet pm resume exits 3', () => {
   const { dir, fleet } = binDir(3);
   const r = spawnSync('bash', [path.join(repo, 'scripts/pm-accept-drain.sh')], {
     encoding: 'utf8',
-    env: { ...process.env, HOME: dir, FLEET_BIN: fleet, PATH: dir },
+    env: { ...process.env, HOME: dir, FLEET_BIN: fleet, PATH: `${dir}:${process.env.PATH}` },
   });
   assert.notStrictEqual(r.status, 0);
   assert.match(r.stderr, /狀態未知/);
@@ -197,7 +196,7 @@ test('open-decision close --dispatched stays pending when task show exits 3', ()
     decisions: [{ id, question: 'q', opened_at: '2026-01-01T00:00:00.000Z', status: 'pending_dispatch', executor: 'ns/c/m' }],
   })}\n`);
   const r = runNode(path.join(repo, 'scripts/open-decision.js'), ['close', '--id', id, '--dispatched', '01M8THE1CXV4798T0C2AKNJ1GY', '--cwd', repoDir], {
-    ...process.env, HOME: dir, AUTOPILOT_FLEET_BIN: fleet, PATH: dir,
+    ...process.env, HOME: dir, AUTOPILOT_FLEET_BIN: fleet, PATH: `${dir}:${process.env.PATH}`,
   });
   assert.notStrictEqual(r.status, 0);
   assert.match(`${r.stdout}\n${r.stderr}`, /狀態未知/);

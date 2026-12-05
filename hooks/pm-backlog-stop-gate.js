@@ -203,9 +203,15 @@ async function main(stdinText, env) {
     if (c && c.sig === sig && c.show && Number.isFinite(c.at_ms) && nowMs - c.at_ms >= 0 && nowMs - c.at_ms < SHOW_REUSE_MS) { shows[t.id] = c.show; nextCache[t.id] = c; return; }
     if (!showOnce.has(t.id)) showOnce.set(t.id, fleetJson(env, ['task', 'show', t.id, '--json']));
     const r = await showOnce.get(t.id);
-    if (r.incomplete) { incompleteShow = incompleteShow || r.why; shows[t.id] = null; return; }
-    if (r.ok && r.json && typeof r.json === 'object') { shows[t.id] = r.json; nextCache[t.id] = { sig, at_ms: nowMs, show: r.json }; }
-    else { shows[t.id] = null; notifyPatrol(env, GATE, `task show ${t.short_id || t.id}: ${r.why || 'bad JSON'}`, t.id); }
+    // Timeout, buffer overflow, bad JSON, and exit 3/4 are all an unread show. Do not evaluate past them.
+    if (!(r.ok && r.json && typeof r.json === 'object')) {
+      incompleteShow = incompleteShow || r.why || r.incomplete || 'task show failed';
+      shows[t.id] = null;
+      notifyPatrol(env, GATE, `task show ${t.short_id || t.id}: ${r.why || 'bad JSON'}`, t.id);
+      return;
+    }
+    shows[t.id] = r.json;
+    nextCache[t.id] = { sig, at_ms: nowMs, show: r.json };
   }));
   if (incompleteShow) {
     const out = unknownBlock(incompleteShow, staleAsks);

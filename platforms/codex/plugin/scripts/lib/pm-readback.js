@@ -119,8 +119,13 @@ function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = 
   const r = run('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 });
   // Exit 3 is an incomplete read (truncation or local fallback). Exit 4 means the source could not be read.
   // Both are unknown, same as a spawn error. Callers that gate an action must block.
+  // Keep the spawn error code even when stderr has an unrelated line, so ENOENT, ENOBUFS, and
+  // ETIMEDOUT are not classified from that line alone.
   if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) {
-    return { ok: false, status: r.status, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
+    const stderrTail = String(r.stderr || '').trim().split('\n').pop() || '';
+    const errCode = r.error ? (r.error.code || r.error.message || 'spawn') : '';
+    const why = [errCode, stderrTail].filter((part, i, all) => part && all.indexOf(part) === i).join(': ') || `exit ${r.status}`;
+    return { ok: false, status: r.status, error: errCode || null, why };
   }
   try {
     const task = JSON.parse(r.stdout);

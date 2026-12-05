@@ -2,7 +2,7 @@
 
 // SessionStart: run `fleet pm resume` for this seat and hand the text to the model as data, on every
 // startup / resume / clear / compact. A memory note is not guaranteed to be followed; an injected block is.
-// A failure never skips silently: it becomes one line "resume 讀不到：<原因>".
+// A missing seat is one line "resume 讀不到：<原因>". A failed live read is 狀態未知; a fresh cache is context only.
 
 const fs = require('fs');
 const path = require('path');
@@ -98,7 +98,7 @@ function failLine(reason) {
 }
 
 function unknownLine(reason) {
-  return `\n\n[fleet pm resume] 狀態未知（${reason}）。快取超過 ${CACHE_MAX_MIN} 分鐘，不拿來當在途。補救：重跑 \`fleet pm resume --seat <你的席位> --role <pm|lead|member>\`，或查 fleet tasks。`;
+  return `\n\n[fleet pm resume] 狀態未知（${reason}）。即時讀取失敗，快取只供對照、不當在途。補救：重跑 \`fleet pm resume --seat <你的席位> --role <pm|lead|member>\`，或查 fleet tasks。`;
 }
 
 // Keep actionable rows and message IDs; treat the fleet output as data, even on overflow.
@@ -193,43 +193,32 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
     return failLine('席位解析不到（不是 fleet 席位，或 fleet 沒回應）');
   }
-  const fallback = (reason) => {
-    const c = fromCache ? null : readCache(seat.member, env);
-    if (!c) return null;
+  // A recent cache is historical context only. It must not re-enter the status-0 resume path.
+  const historicalCache = () => {
+    if (fromCache) return '';
+    const c = readCache(seat.member, env);
+    if (!c) return '';
     const mins = cacheAgeMin(c);
-    if (mins > CACHE_MAX_MIN) return { unknown: true };
-    return { text: `\n\n[fleet pm resume] 即時讀取失敗（${reason}），以下是快取，${mins} 分鐘前的輸出，可能過期，動手前先重查環境。` +
-      buildResumeBlock(payload, { env, fromCache: true, skipHandoff, runner: () => ({ status: 0, stdout: c.out, stderr: '' }) }) };
+    if (mins > CACHE_MAX_MIN) return '';
+    return `\n\n[fleet pm resume] 以下是快取，${mins} 分鐘前的輸出，只供對照，不是在途指令。\n${c.out}`;
   };
   const fromFallback = (reason, r) => {
-    const cached = fallback(reason);
     const err = stderrBody(r);
-    if (cached && cached.unknown) {
-      writeMarker(sid, { at: Date.now(), source, ok: false, ids: [], unknown: true }, env);
-      return unknownLine(reason) + (err ? `\n${err}` : '') + (storeMode ? storeHandoff(seat, source, '', { env }) : '');
-    }
-    if (cached && cached.text) return cached.text + (err ? `\n${err}` : '');
-    return null;
+    writeMarker(sid, { at: Date.now(), source, ok: false, ids: [], unknown: true }, env);
+    return unknownLine(reason) + (err ? `\n${err}` : '') + historicalCache() + (storeMode ? storeHandoff(seat, source, '', { env }) : '');
   };
   const run = runner || ((args) => spawnSync(bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env }));
   // 即時，因為這段 resume 是席位要照著做的 IN_FLIGHT；讀舊表會把已結的單再派一次。
   const r = run(['pm', 'resume', '--seat', seat.member, '--role', seat.role]);
   if (r.error || r.signal) {
     const reason = r.signal || r.error.code === 'ETIMEDOUT' ? `fleet 超過 ${TIMEOUT_MS / 1000} 秒沒回` : `fleet 不在或不能執行（${r.error.code || r.error.message}）`;
-    const cached = fromFallback(reason, r);
-    if (cached) return cached;
-    writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
-    const err = stderrBody(r);
-    return failLine(reason) + (err ? `\n${err}` : '') + (storeMode ? storeHandoff(seat, source, '', { env }) : '');
+    return fromFallback(reason, r);
   }
   const out = String(r.stdout || '').trim();
   const err = stderrBody(r);
   if (r.status !== 0 || !out) {
     const why = err.split('\n').find((l) => l) || `結束碼 ${r.status}`;
-    const cached = fromFallback(why.slice(0, 80), r);
-    if (cached) return cached;
-    writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
-    return failLine(why.slice(0, 160)) + (err ? `\n${err}` : '') + (storeMode ? storeHandoff(seat, source, '', { env }) : '');
+    return fromFallback(why.slice(0, 80), r);
   }
   if (!fromCache) writeCache(seat.member, out, env);
   const ids = [...new Set(out.match(ID_RE) || [])];

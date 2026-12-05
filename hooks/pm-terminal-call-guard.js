@@ -457,9 +457,20 @@ function readbackDiversion(command, seen = new Set()) {
 function showForGuard(id, deps) {
   if (!deps._shown) deps._shown = new Map();
   if (deps._shown.has(id)) return deps._shown.get(id);
+  if (!checkDeadline) checkDeadline = Date.now() + CHECK_BUDGET_MS;
+  const left = checkDeadline - Date.now();
+  if (left < 300) {
+    const shown = { ok: false, status: null, error: 'ETIMEDOUT', why: 'ETIMEDOUT budget exhausted' };
+    deps._shown.set(id, shown);
+    return shown;
+  }
   let shown;
-  try { shown = (deps.showTask || readback.showTask)(id, { timeout: 3500 }); }
-  catch (e) { shown = { ok: false, why: e.message }; }
+  // 3500 is the per-show cap. `left` is the shared decision budget, so a second hang cannot start another 3500ms.
+  try { shown = (deps.showTask || readback.showTask)(id, { timeout: Math.min(3500, left) }); }
+  catch (e) {
+    const code = (e && e.code) || 'ETIMEDOUT';
+    shown = { ok: false, status: null, error: code, why: `${code}: ${e && e.message || e}` };
+  }
   deps._shown.set(id, shown);
   return shown;
 }
@@ -476,9 +487,13 @@ function readbackProblems(ids, sid, env, problems, deps) {
     const shown = showForGuard(id, deps);
     const showFailed = !shown || shown.ok !== true;
     if (showFailed) {
-      // Unknown reads are blocked once, by the action-gate line in showCheckProblems.
-      // A second message here would still deny after that line is removed.
-      if (readKind(shown) === 'unknown') continue;
+      // The action gate checks successor targets and drops the source id, so a source
+      // whose show is exit 3/4 never gets an unknown line there. Record it here.
+      // The 狀態未知 dedup above already skips an id that was reported.
+      if (readKind(shown) === 'unknown') {
+        problems.push(unknownProblem('fleet task show', id, shown && shown.why));
+        continue;
+      }
       problems.push(`有讀回憑據，但 fleet task show 失敗（${id}）。先跑 node scripts/pm-task-readback.js ${id}`);
       continue;
     }
@@ -512,15 +527,19 @@ const MERGE_INTO = /(?:併入|[Mm]erge into)[ \t:：]*([0-9A-HJKMNP-TV-Z]{26})(?
 // An archived task is a finished one, so it counts as absent-or-terminal: both are refused as a target.
 const NOT_FOUND = /not found|no task '|task_unknown|archived/i;
 
-// ok | absent | unknown | other. Unknown is only exit 3/4, a timeout, or a payload that did not parse.
-// Exit 1 with a not-found line (the archive hint is the last line fleet prints) is absent, not unknown.
+// ok | absent | unknown. An unsuccessful read is unknown unless it proves the task is absent.
+// Exit 1 with a not-found line (the archive hint is the last line fleet prints) is absent.
+// A spawn error (ENOENT, ENOBUFS, timeout) stays unknown even when stderr also matches that hint.
 function readKind(r) {
   if (r && r.ok === true) return 'ok';
   const status = r && r.status;
   const why = String((r && r.why) || '');
-  if (!r || status === 3 || status === 4 || /ETIMEDOUT|timed out|bad json|task_id mismatch/i.test(why)) return 'unknown';
-  if (status !== 3 && status !== 4 && NOT_FOUND.test(why)) return 'absent';
-  return 'other';
+  const spawnErr = r && r.error;
+  const provenAbsent = Boolean(r) && !spawnErr && status !== 3 && status !== 4 && status !== null && status !== undefined
+    && NOT_FOUND.test(why)
+    && !/ETIMEDOUT|timed out|ENOBUFS|ENOENT|EAGAIN|EMFILE|maxBuffer|bad json|task_id mismatch|spawn/i.test(why);
+  if (provenAbsent) return 'absent';
+  return 'unknown';
 }
 
 // One decision-log row in hook-log's format. Written directly: hooks/gates.tsv registration of this hook is P5's.
@@ -572,7 +591,7 @@ function listTasksDefault(opts = {}) {
 }
 
 function showCheckProblems(c, env, deps, problems) {
-  checkDeadline = Date.now() + CHECK_BUDGET_MS;
+  if (!checkDeadline) checkDeadline = Date.now() + CHECK_BUDGET_MS;
   const show = (id) => showForGuard(id, deps);
   if (c.verb === 'cancel') {
     const note = cancelNote(c.note);
@@ -626,6 +645,7 @@ function showCheckProblems(c, env, deps, problems) {
 }
 
 function decide(input, env, deps = {}) {
+  checkDeadline = Date.now() + CHECK_BUDGET_MS;
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};
   const problems = [];

@@ -365,7 +365,7 @@ test('a credential whose live show fails is refused; a matching show is allowed'
     session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` },
   }, { env: rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${badBin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(TMP, 'fleet-bad', 'task.json') }) });
   assert.ok(denied(bad), bad.stderr);
-  assert.match(bad.stderr, /fleet task show 失敗/);
+  assert.match(bad.stderr, /狀態未知/);
   const goodDir = path.join(TMP, 'fleet-good');
   const goodBin = fleetBin(goodDir, { task });
   const good = run({
@@ -384,13 +384,17 @@ test('show-failure mutant allows a credential when fleet task show fails', () =>
   const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}` });
   const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
   const file = mutant('showfail', "if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', c.id, r && r.why));", 'if (false) problems.push(unknownProblem(\'fleet task show\', c.id, r && r.why));');
+  const both = path.join(__dirname, `.mut-showfail-both-${process.pid}.js`);
+  fs.writeFileSync(both, fs.readFileSync(file, 'utf8').replace("problems.push(unknownProblem('fleet task show', id, shown && shown.why));", '/* dropped unknown */'));
   try {
     const real = run(input, { env });
     assert.ok(denied(real), real.stderr);
     assert.match(real.stderr, /狀態未知/);
-    const slipped = run(input, { env, hook: file });
+    const onlyAction = run(input, { env, hook: file });
+    assert.ok(denied(onlyAction), onlyAction.stderr);
+    const slipped = run(input, { env, hook: both });
     assert.ok(passed(slipped), slipped.stderr);
-  } finally { fs.rmSync(file, { force: true }); }
+  } finally { fs.rmSync(file, { force: true }); fs.rmSync(both, { force: true }); }
 });
 
 test('the guard show times out at 3.5s and then refuses; a 20s timeout would accept the same slow show', () => {
@@ -403,7 +407,7 @@ test('the guard show times out at 3.5s and then refuses; a 20s timeout would acc
   const bin = fleetBin(dir, { sleepS: 4, task });
   const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(dir, 'task.json') });
   const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
-  const file = mutant('showtimeout', 'timeout: 3500', 'timeout: 20000');
+  const file = mutant('showtimeout', 'Math.min(3500, left)', 'Math.min(20000, left)');
   try {
     const real = run(input, { env, timeout: 8000 });
     assert.ok(denied(real), real.stderr);

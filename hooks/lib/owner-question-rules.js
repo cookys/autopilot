@@ -472,11 +472,26 @@ function defaultFleetTaskLookup(id) {
     maxBuffer: 8 * 1024 * 1024,
   });
   // Exit 3/4, timeout, or any other non-zero: do not parse stdout. A truncated JSON body must not count as a due.
-  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) return null;
+  // Null stays the conservative result. Exit 3/4, a spawn error, a timeout, or a buffer overflow also say 狀態未知.
+  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) {
+    const errCode = r.error && (r.error.code || r.error.message) || '';
+    const unread = r.status === 3 || r.status === 4 || r.error || /ETIMEDOUT|ENOBUFS|maxBuffer/i.test(String(r.stderr || '') + errCode);
+    if (unread) {
+      try {
+        process.stderr.write(`owner-question: 狀態未知：fleet task show ${id} 讀失敗或截斷${r.status != null ? ` exit ${r.status}` : ''}${errCode ? ` ${errCode}` : ''}。補救：重跑 fleet task show，或查 counts。\n`);
+      } catch { /* diagnostic only; the due escape stays closed */ }
+    }
+    return null;
+  }
   try {
     const parsed = JSON.parse(r.stdout);
     return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch { return null; }
+  } catch (e) {
+    try {
+      process.stderr.write(`owner-question: 狀態未知：fleet task show ${id} 讀失敗或截斷（bad json: ${e.message}）。補救：重跑 fleet task show，或查 counts。\n`);
+    } catch { /* diagnostic only */ }
+    return null;
+  }
 }
 
 let fleetTaskLookup = defaultFleetTaskLookup;

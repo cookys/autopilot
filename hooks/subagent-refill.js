@@ -1394,6 +1394,9 @@ function onUserPrompt(payload) {
   const hub = readHubRows(1500);
   if (!hub.ok) {
     audit(payload.session_id, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
+    const why = `狀態未知（hub ${hub.degraded}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`;
+    try { process.stderr.write(`subagent-refill: ${why}\n`); } catch { /* diagnostic only */ }
+    writePromptNudge(why);
     return;
   }
   let named = dropHubHeld(nameableStartable(seat, payload.session_id), hub.rows, address);

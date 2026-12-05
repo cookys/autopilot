@@ -17,7 +17,7 @@ function binDir(code) {
 }
 
 function runNode(script, args, env) {
-  return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, cwd: repo });
+  return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, cwd: repo, timeout: 20000 });
 }
 
 test('owner due escape stays closed when fleet task show exits 3 with a due in stdout', () => {
@@ -29,7 +29,7 @@ const { hasDueTask } = require(${JSON.stringify(path.join(repo, 'hooks/lib/owner
 const ok = hasDueTask('task_id=01M8THE1CXV4798T0C2AKNJ1GY due=2099-01-01T00:00:00Z');
 process.stdout.write(ok ? 'due\\n' : 'closed\\n');
 `);
-  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stdout.trim(), 'closed');
 });
@@ -44,7 +44,7 @@ const hook = require(${JSON.stringify(path.join(repo, 'hooks/past-reference-reca
 const r = hook.recall({ prompt: '為什麼結了驗收' }, { env: { AUTOPILOT_RECALL_RECORDS_DIR: ${JSON.stringify(records)} } });
 process.stdout.write(String(r && r.context));
 `);
-  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(r.stdout, /狀態未知/);
   assert.match(r.stdout, /不要把這次讀取當成沒有相關單/);
@@ -69,7 +69,7 @@ const { advise } = require(${JSON.stringify(path.join(repo, 'scripts/lib/route-f
 const r = advise('Type: implementation\\n', { PATH: process.env.PATH });
 process.stdout.write(JSON.stringify({ engine: r.engine, error: r.error ? String(r.error.message || r.error) : null }));
 `);
-  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
   assert.strictEqual(r.status, 0, r.stderr);
   const body = JSON.parse(r.stdout);
   assert.strictEqual(body.engine, null);
@@ -97,7 +97,7 @@ const { sweepQuotaWaitTasks } = require(${JSON.stringify(path.join(repo, 'script
 const r = sweepQuotaWaitTasks({ openFleetTasksDir: ${JSON.stringify(empty)} });
 process.stdout.write(JSON.stringify(r));
 `);
-  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
   assert.strictEqual(r.status, 0, r.stderr);
   const body = JSON.parse(r.stdout);
   assert.strictEqual(body.ok, false);
@@ -109,6 +109,7 @@ test('pm-accept-drain does not drain when fleet pm resume exits 3', () => {
   const { dir, fleet } = binDir(3);
   const r = spawnSync('bash', [path.join(repo, 'scripts/pm-accept-drain.sh')], {
     encoding: 'utf8',
+    timeout: 20000,
     env: { ...process.env, HOME: dir, FLEET_BIN: fleet, PATH: `${dir}:${process.env.PATH}` },
   });
   assert.notStrictEqual(r.status, 0);
@@ -160,7 +161,7 @@ const r = watchFirstUsed5h({
 });
 process.stdout.write(JSON.stringify(r));
 `);
-  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: dir } });
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, HOME: dir, PATH: dir } });
   assert.strictEqual(r.status, 0, r.stderr);
   const body = JSON.parse(r.stdout);
   assert.strictEqual(body.fired, false);
@@ -175,7 +176,7 @@ test('dispatch-usage whoami exit 3 leaves courier unset', () => {
 const { courierFromFleet } = require(${JSON.stringify(path.join(repo, 'scripts/lib/dispatch-usage.js'))});
 process.stdout.write(String(courierFromFleet({ FLEET_BIN: ${JSON.stringify(fleet)}, HOME: ${JSON.stringify(dir)} })));
 `);
-  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', env: { ...process.env, HOME: dir } });
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, HOME: dir } });
   assert.strictEqual(r.stdout.trim(), 'null');
   assert.match(r.stderr, /狀態未知/);
 });
@@ -186,7 +187,7 @@ test('open-decision close --dispatched stays pending when task show exits 3', ()
   const { dir, fleet } = binDir(3);
   const repoDir = path.join(dir, 'repo');
   fs.mkdirSync(repoDir);
-  assert.strictEqual(spawnSync('git', ['init', '-q', repoDir], { encoding: 'utf8' }).status, 0);
+  assert.strictEqual(spawnSync('git', ['init', '-q', repoDir], { encoding: 'utf8', timeout: 20000 }).status, 0);
   const scope = scopeFromCwd(repoDir);
   const store = path.join(commonDirOf(scope.repo_identity), 'autopilot', 'decisions');
   fs.mkdirSync(store, { recursive: true });

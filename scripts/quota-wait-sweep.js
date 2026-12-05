@@ -84,14 +84,11 @@ function readFleetTasks(opts = {}) {
   } catch (err) {
     const status = err && err.status;
     const tail = String((err && err.stderr) || '').trim().split('\n').pop() || '';
-    if (status === 3 || status === 4 || Boolean(err && (err.killed || err.code === 'ETIMEDOUT'))) {
-      return {
-        ok: false,
-        error: `狀態未知：fleet tasks 讀失敗或截斷${status != null ? ` exit ${status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑 fleet tasks --json，或查 counts。`,
-      };
-    }
-    if (extraTasks.length) return { ok: true, tasks: extraTasks };
-    return { ok: false, error: `fleet tasks --json 執行失敗: ${err.message}${tail ? `（${tail}）` : ''}` };
+    // A local extra file does not turn a failed or unparsed fleet read into a complete sweep.
+    return {
+      ok: false,
+      error: `狀態未知：fleet tasks 讀失敗或截斷${status != null ? ` exit ${status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑 fleet tasks --json，或查 counts。`,
+    };
   }
 }
 

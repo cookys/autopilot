@@ -82,6 +82,15 @@ assert_neq "$trc" "124" "the script itself returns before the outer timeout"
 assert_contains "$(cat "$TEST_TMP/resume-err")" "狀態未知" "timeout is the unknown-state die"
 assert_eq "$tout" "" "no drain text on a failed resume"
 
+# a fleet that ignores SIGTERM is still killed after the grace period (timeout --kill-after).
+printf '%s\n' '#!/bin/sh' "trap '' TERM" 'sleep 30' > "$TEST_TMP/fleet-term"; chmod +x "$TEST_TMP/fleet-term"
+set +e
+tout=$(timeout 15 env FLEET_BIN="$TEST_TMP/fleet-term" AUTOPILOT_PM_RESUME_TIMEOUT_S=1 "$S" 2>"$TEST_TMP/resume-err2")
+trc=$?
+set -e
+assert_neq "$trc" "124" "a TERM-ignoring resume is killed before the outer timeout"
+assert_contains "$(cat "$TEST_TMP/resume-err2")" "狀態未知" "TERM-ignoring resume is the unknown-state die"
+
 # the Stop gate wires the script in (source check) and the block reason carries the Agent calls (functional in pm-backlog-stop-gate.test.js)
 assert_contains "$(cat "$REPO_ROOT/hooks/pm-backlog-stop-gate.js")" "pm-accept-drain.sh" "gate references the drain script"
 finalize_test

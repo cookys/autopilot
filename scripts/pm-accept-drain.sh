@@ -41,10 +41,13 @@ if [ "$IDS_STDIN" = 1 ]; then
   IDS=$(printf '%s\n' "$TEXT" | grep -oE '\b[0-9A-HJKMNP-TV-Z]{26}\b' | awk '!s[$0]++')
 else
   if [ -z "$INPUT" ]; then
-    trap 'rm -f "${err:-}"' EXIT
-    err=$(mktemp)
-    # Bound the live resume read. timeout exits 124; any non-zero, including 124, is the same unknown-state die.
-    TEXT=$(timeout "${AUTOPILOT_PM_RESUME_TIMEOUT_S:-60}" "${FLEET_BIN:-fleet}" pm resume --seat "$SEAT" --role pm 2>"$err") || die "狀態未知：fleet pm resume 讀失敗或截斷（$(tr '\n' ' ' <"$err" | cut -c1-200)）。補救：重跑 fleet pm resume，或查 counts。"
+    trap 'rm -f "${err:-}" "${outf:-}"' EXIT
+    err=$(mktemp); outf=$(mktemp)
+    # Bound the live resume read. Output goes to a file, not a pipe: a TERM-ignoring child that outlives the
+    # kill would otherwise hold the pipe open and keep the substitution waiting. Any non-zero exit, including
+    # timeout's 124 and 137, is the same unknown-state die.
+    timeout --kill-after=1s "${AUTOPILOT_PM_RESUME_TIMEOUT_S:-60}" "${FLEET_BIN:-fleet}" pm resume --seat "$SEAT" --role pm >"$outf" 2>"$err" </dev/null || die "狀態未知：fleet pm resume 讀失敗或截斷（$(tr '\n' ' ' <"$err" | cut -c1-200)）。補救：重跑 fleet pm resume，或查 counts。"
+    TEXT=$(cat "$outf")
   elif [ "$INPUT" = "-" ]; then TEXT=$(cat)
   else [ -r "$INPUT" ] || die "cannot read $INPUT"; TEXT=$(cat "$INPUT"); fi
   IDS=$(printf '%s\n' "$TEXT" | awk '

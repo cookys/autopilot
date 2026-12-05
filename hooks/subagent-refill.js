@@ -43,7 +43,10 @@
 // AUTOPILOT_SUBAGENT_REFILL=off|0|false disables the hook.
 // AUTOPILOT_AGENT_CHILD_REPORT=off|0|false disables the pending-start queue and the floor nudge.
 // The delivered-record child-start path stays on unless AUTOPILOT_SUBAGENT_REFILL is off.
-// SubagentStop and SubagentStart never write stdout and always exit 0.
+// SubagentStop queues a pressure stop in the session state dir and writes no
+// stdout for it. The parent PostToolUse (no agent_id) emits that line, and only
+// that emit marks stopped ids and advances appliedMinutes. SubagentStart
+// never writes stdout. Both always exit 0.
 // A background SubagentStop after the parent has already stopped writes pending.json only.
 // Nothing delivers that file until a later parent PostToolUse or Stop. It does not refill
 // the stopped session. patrol serial_queue is the backstop; this hook does not simulate one.
@@ -304,6 +307,103 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
   });
 }
 
+function seatStateFile(sessionId) {
+  const { liveBase } = require('./live-session-lib.js');
+  const { stateDirOf, sessionIdOf } = require('./context-budget-lib.js');
+  return path.join(stateDirOf(liveBase()), `${sessionIdOf({ session_id: sessionId })}.json`);
+}
+
+function readSeatState(sessionId) {
+  try {
+    const st = JSON.parse(fs.readFileSync(seatStateFile(sessionId), 'utf8'));
+    if (st && typeof st === 'object') return st;
+  } catch { /* absent */ }
+  return {};
+}
+
+function writeSeatState(sessionId, st) {
+  const file = seatStateFile(sessionId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(st));
+  fs.renameSync(tmp, file);
+}
+
+function pressureQueueFile(dir) {
+  return path.join(dir, 'pressure-stop-queue.json');
+}
+
+function readPressureQueue(dir) {
+  try {
+    const q = JSON.parse(fs.readFileSync(pressureQueueFile(dir), 'utf8'));
+    if (!q || !Array.isArray(q.ids)) return null;
+    return q;
+  } catch {
+    return null;
+  }
+}
+
+function queuePressureStops(dir, ids, throughMinute, now) {
+  const prev = readPressureQueue(dir);
+  const have = prev ? prev.ids.filter((id) => typeof id === 'string' && id) : [];
+  const add = ids.filter((id) => !have.includes(id));
+  if (!add.length) return;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(pressureQueueFile(dir), JSON.stringify({
+    ids: have.concat(add),
+    throughMinute,
+    at_ms: now,
+  }));
+}
+
+// Parent PostToolUse only. appliedMinutes and stopped ids move after stdout accepts the line.
+function emitQueuedPressureStop(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return;
+  const dir = refillDir(sessionId);
+  const queued = readPressureQueue(dir);
+  if (!queued) return;
+  const ids = queued.ids.filter((id) => typeof id === 'string' && id);
+  if (!ids.length) return;
+  const text = ids.map((id) => `請停止 subagent ${id}（最晚開工的非 P0）`).join('\n');
+  const body = JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
+  });
+  try {
+    process.stdout.write(body);
+  } catch {
+    return;
+  }
+  let prev = { since: queued.at_ms, appliedMinutes: 0, stopped: [] };
+  try {
+    const read = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-high.json'), 'utf8'));
+    if (read && typeof read === 'object') prev = read;
+  } catch { /* stamp appears on the next high-band pass */ }
+  const stopped = Array.isArray(prev.stopped) ? prev.stopped.filter((id) => typeof id === 'string' && id) : [];
+  const merged = stopped.concat(ids.filter((id) => !stopped.includes(id)));
+  const appliedMinutes = Number.isInteger(queued.throughMinute) ? queued.throughMinute : 0;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lines = ids.map((id) => JSON.stringify({ at_ms: queued.at_ms, agent_id: id, through_minute: appliedMinutes }));
+  fs.appendFileSync(path.join(dir, 'pressure-stops.jsonl'), `${lines.join('\n')}\n`);
+  fs.writeFileSync(path.join(dir, 'pressure-high.json'), JSON.stringify({
+    since: Number.isInteger(prev.since) ? prev.since : queued.at_ms,
+    appliedMinutes,
+    stopped: merged,
+  }));
+  try { fs.unlinkSync(pressureQueueFile(dir)); } catch { /* already taken */ }
+}
+
+// Unreadable git status counts as dirty: a handoff needs a clean tree.
+function treeDirty(cwd) {
+  if (typeof cwd !== 'string' || !cwd) return true;
+  try {
+    const r = spawnSync('git', ['-C', cwd, 'status', '--porcelain'], { encoding: 'utf8', timeout: 2000 });
+    if (!r || r.error || r.status !== 0) return true;
+    return String(r.stdout || '').trim() !== '';
+  } catch {
+    return true;
+  }
+}
+
 function onSubagentStop(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
@@ -393,6 +493,131 @@ function onSubagentStop(payload) {
     pick = fresh[0];
     fillIds = fresh.map((row) => ({ task_id: row.task_id, title: row.title }));
   }
+  try {
+    const seatDispatch = require('../scripts/lib/seat-dispatch');
+    if (seatDispatch.enabled(process.env)) {
+      const nonP0 = running.filter((row) => row && row.priority !== 'P0').length;
+      const measured = seatDispatch.hostBand({ env: process.env, platform: process.platform });
+      if (measured.warning) process.stderr.write(`${measured.warning}\n`);
+      const band = measured.band;
+      const stamp = path.join(dir, 'pressure-high.json');
+      let shrinkMinutes = 0;
+      let appliedMinutes = 0;
+      let stoppedIds = [];
+      let highSince = now;
+      if (band === 'high') {
+        let since = now;
+        try {
+          const prev = JSON.parse(fs.readFileSync(stamp, 'utf8'));
+          if (Number.isInteger(prev.since)) since = prev.since;
+          if (Number.isInteger(prev.appliedMinutes)) appliedMinutes = prev.appliedMinutes;
+          if (Array.isArray(prev.stopped)) stoppedIds = prev.stopped.filter((id) => typeof id === 'string' && id);
+        } catch { /* first minute of this high band */ }
+        shrinkMinutes = Math.max(0, Math.floor((now - since) / 60000));
+        highSince = since;
+      } else {
+        try { fs.unlinkSync(stamp); } catch { /* no stamp */ }
+      }
+      const runningRows = running.map((row) => ({
+        id: row && row.agent_id,
+        priority: row && row.priority,
+        startedMs: row && Number.isInteger(row.started_ms) ? row.started_ms : null,
+      }));
+      const lim = seatDispatch.loadLimit({ band, runningNonP0: nonP0, shrinkMinutes, running: runningRows });
+      const queued = band === 'high' ? readPressureQueue(dir) : null;
+      const queuedIds = queued ? queued.ids.filter((id) => typeof id === 'string' && id) : [];
+      const dueStops = band === 'high' ? Math.max(0, shrinkMinutes - appliedMinutes - queuedIds.length) : 0;
+      if (dueStops > 0 && lim.stopAgentId) {
+        const newly = [];
+        const pool = runningRows.filter((row) => row && row.priority !== 'P0' && Number.isInteger(row.startedMs) && row.id);
+        for (let i = 0; i < dueStops; i += 1) {
+          const left = pool.filter((row) => !stoppedIds.includes(row.id) && !queuedIds.includes(row.id) && !newly.includes(row.id));
+          left.sort((a, b) => b.startedMs - a.startedMs);
+          if (!left.length) break;
+          newly.push(left[0].id);
+        }
+        if (!newly.includes(lim.stopAgentId) && !stoppedIds.includes(lim.stopAgentId) && !queuedIds.includes(lim.stopAgentId)) newly.unshift(lim.stopAgentId);
+        if (newly.length) queuePressureStops(dir, newly, shrinkMinutes, now);
+      }
+      if (band === 'high') {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(stamp, JSON.stringify({ since: highSince, appliedMinutes, stopped: stoppedIds }));
+      }
+      const st = readSeatState(sessionId);
+      const tokens = Number.isFinite(Number(st.lastContext)) ? Number(st.lastContext) : 0;
+      if (!Number.isInteger(st.seatStartedAt)) st.seatStartedAt = now;
+      const ageMs = now - st.seatStartedAt;
+      const taskCount = Number.isInteger(st.seatTaskCount) ? st.seatTaskCount : (tasks.length + ready.length);
+      st.seatClock = seatDispatch.clockRotation({ enabled: true, ageMs, taskCount });
+      writeSeatState(sessionId, st);
+      const priorityOf = new Map();
+      for (const row of tasks) if (row && row.task_id && row.priority) priorityOf.set(row.task_id, row.priority);
+      for (const row of ready) if (row && row.task_id && row.priority && !priorityOf.has(row.task_id)) priorityOf.set(row.task_id, row.priority);
+      const tagged = candidates.map((row) => {
+        const priority = row.priority || priorityOf.get(row.task_id);
+        return priority ? { ...row, priority } : row;
+      });
+      const inflight = running.map((row) => ({
+        task_id: row && row.task_id,
+        worktree: row && row.worktree,
+        progress: row && row.progress,
+      }));
+      const dirty = tokens >= seatDispatch.HANDOFF_TOKENS ? treeDirty(payload.cwd) : false;
+      const gateOf = (priority) => seatDispatch.contextGate({
+        enabled: true, tokens, priority, dirty, inflight,
+      });
+      const lineGate = gateOf('normal');
+      const handingOff = lineGate.action === 'resume';
+      const gated = tagged.filter((row) => {
+        if (handingOff) return row.priority === 'P0';
+        return gateOf(row.priority === 'P0' ? 'P0' : 'normal').admit;
+      });
+      let used = nonP0;
+      const admitted = [];
+      for (const row of gated) {
+        const priority = row.priority === 'P0' ? 'P0' : 'normal';
+        const one = seatDispatch.slotDecision({
+          enabled: true, S: null, P: null, L: lim.L, runningNonP0: used, priority,
+        });
+        if (!one.applied || !one.allow) continue;
+        admitted.push(row);
+        if (priority !== 'P0') used += 1;
+      }
+      // A ready P0 has no verified checkpoint and is not on the resume list.
+      // This decision only admits it. A later decision rebuilds resume ids after
+      // every running agent, including that P0, has a checkpoint.
+      if (handingOff && !admitted.some((row) => row.priority === 'P0')) {
+        const resumeTaskIds = lineGate.resumeTaskIds.filter((id) => typeof id === 'string' && id);
+        const published = publishPendingIfCurrent(dir, gen, {
+          task_id: resumeTaskIds[0] || 'handoff',
+          title: '交接',
+          kind: 'handoff',
+          deficit: resumeTaskIds.length,
+          resume_task_ids: resumeTaskIds,
+          p0_task_ids: [],
+          p0_titles: [],
+          at_ms: now,
+        }, keep);
+        auditDecision(sessionId, now, {
+          alive: running.length,
+          candidates: 0,
+          deficit: resumeTaskIds.length,
+          decision: published ? 'refill' : 'skip',
+          reason: published ? 'handoff' : 'superseded',
+        });
+        return;
+      }
+      candidates.length = 0;
+      candidates.push(...admitted);
+      if (fillIds) {
+        const allow = new Set(admitted.map((row) => row.task_id));
+        fillIds = fillIds.filter((row) => allow.has(row.task_id));
+      }
+      deficit = admitted.length;
+      pick = admitted.find((row) => !recent.has(row.task_id));
+      if (fillIds) pick = fillIds.find((row) => !recent.has(row.task_id));
+    }
+  } catch { /* seat cap is fail-open */ }
   let decision = 'skip';
   let reason = 'no_candidates';
   if (candidates.length) reason = deficit > 0 ? 'already_suggested' : 'no_deficit';
@@ -423,6 +648,15 @@ function fillFromTranscript(transcriptPath, now) {
 }
 
 function textFor(pending) {
+  if (pending.kind === 'handoff') {
+    const ids = Array.isArray(pending.resume_task_ids) ? pending.resume_task_ids.filter((id) => typeof id === 'string' && id) : [];
+    const list = ids.length ? ids.join('、') : '（無在飛單）';
+    const p0ids = Array.isArray(pending.p0_task_ids) ? pending.p0_task_ids.filter((id) => typeof id === 'string' && id) : [];
+    const p0titles = Array.isArray(pending.p0_titles) ? pending.p0_titles : [];
+    const p0list = p0ids.map((id, i) => `${id}（${String(p0titles[i] || '').slice(0, 60)}）`).join('、');
+    const p0line = p0ids.length ? `請先開 P0 子代理（不計 8 槽）：${p0list}。` : '';
+    return `${p0line}上下文已達交接線。請用 scripts/handoff-note.js 交接。交接後依單號接回：${list}。不要中斷仍健康的子代理。`;
+  }
   if (pending.kind === 'fill') {
     const ids = Array.isArray(pending.fill_ids) ? pending.fill_ids : [];
     const titles = Array.isArray(pending.fill_titles) ? pending.fill_titles : [];
@@ -1321,6 +1555,17 @@ function deliver(payload, event) {
 function main() {
   const payload = readPayload();
   if (!payload) return;
+  try {
+    const seatDispatch = require('../scripts/lib/seat-dispatch');
+    if (seatDispatch.enabled(process.env)) {
+      const { fleetStateDir, subagentId } = require('./lib/lease-lib.js');
+      const agentId = subagentId(payload);
+      const ev = payload.hook_event_name;
+      if (agentId && (ev === 'PreToolUse' || ev === 'PostToolUse')) {
+        seatDispatch.catchUpHeartbeats(fleetStateDir(process.env), Date.now(), { agentId, kind: ev });
+      }
+    }
+  } catch { /* heartbeat catch-up is fail-open */ }
   const event = payload.hook_event_name;
   if (!disabled() && payload.agent_kind === 'dispatch') {
     try { setLaunched(payload.session_id); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
@@ -1374,6 +1619,9 @@ function main() {
       failOpen = delivered === 'fail-open';
     } catch (err) {
       audit(payload.session_id, `deliver ${err.message}`);
+    }
+    if (event === 'PostToolUse' && !payload.agent_id) {
+      try { emitQueuedPressureStop(payload.session_id); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
     }
     if (event === 'Stop' && !wrote && !failOpen) {
       try { onStopFill(payload); } catch (err) { advisory(err && err.message ? err.message : 'error'); }

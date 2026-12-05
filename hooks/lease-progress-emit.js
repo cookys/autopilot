@@ -117,7 +117,10 @@ function buildEvent(payload, detail, taskId, env = process.env) {
 
 function dueMs(env = process.env) {
   const m = Number(env.AUTOPILOT_LEASE_DUE_MIN);
-  return (Number.isFinite(m) && m > 0 ? m : 20) * 60000;
+  if (Number.isFinite(m) && m > 0) return m * 60000;
+  // Seat dispatch on: the lease is reclaimed after 15 minutes without a heartbeat.
+  if (require('../scripts/lib/seat-dispatch').enabled(env)) return 15 * 60000;
+  return 20 * 60000;
 }
 
 function buildAcceptedEvent(payload, taskId, env = process.env, now = Date.now()) {
@@ -144,14 +147,61 @@ function handleAccepted(payload, env = process.env, now = Date.now()) {
     fs.writeFileSync(flag, `${now}\n`, { flag: 'wx' });
   } catch { return null; } // already sent (or state dir unwritable: fail-open, send nothing)
   const ev = buildAcceptedEvent(payload, resolved || 'unbound', env, now);
+  const seatDispatch = require('../scripts/lib/seat-dispatch');
+  if (seatDispatch.enabled(env)) {
+    try { seatDispatch.writeHeartbeat(L.fleetStateDir(env), agentId, now); } catch { /* fail-open */ }
+  }
   const r = spawnSync(L.fleetBin(env), ['event', 'emit'], { input: `${JSON.stringify(ev)}\n`, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
   return { event: ev, ok: !r.error && r.status === 0 };
 }
 
-function handle(payload, env = process.env) {
+// One heartbeat event at most every 5 minutes after the lease was written.
+function handleHeartbeat(payload, env = process.env, now = Date.now()) {
+  const seatDispatch = require('../scripts/lib/seat-dispatch');
+  if (!seatDispatch.enabled(env)) return null;
+  const agentId = L.subagentId(payload);
+  if (!agentId) return null;
+  const opened = seatDispatch.readHeartbeat(L.fleetStateDir(env), agentId);
+  if (opened === null) return null;
+  const timing = seatDispatch.leaseTiming(now - opened, true);
+  if (!timing.heartbeatDue) return null;
+  try { seatDispatch.writeHeartbeat(L.fleetStateDir(env), agentId, now); } catch { return null; }
+  const taskId = L.boundTaskId(payload) || 'unbound';
+  const ev = buildEvent(payload, 'heartbeat', taskId, env);
+  ev.ts = now;
+  ev.seq = now;
+  ev.state = 'heartbeat';
+  ev.stage = 'heartbeat';
+  ev.event_id = `${ev.session_id}-heartbeat-${now}`;
+  const r = spawnSync(L.fleetBin(env), ['event', 'emit'], { input: `${JSON.stringify(ev)}\n`, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
+  return { event: ev, ok: !r.error && r.status === 0 };
+}
+
+function handle(payload, env = process.env, now = Date.now()) {
+  // Every invocation, not only SubagentStart / PreToolUse: refresh live leases
+  // and record a progress stamp when this call itself is a progress event.
+  if (payload && typeof payload === 'object' && String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() !== 'off') {
+    try {
+      const seatDispatch = require('../scripts/lib/seat-dispatch');
+      if (seatDispatch.enabled(env)) {
+        const agentId = L.subagentId(payload);
+        const eventName = String(payload.hook_event_name || '');
+        let kind = '';
+        if (agentId && payload.tool_name === 'Bash' && progressDetail(payload)) {
+          seatDispatch.writeProgress(L.fleetStateDir(env), agentId, now);
+          kind = 'progress';
+        } else if (agentId && (eventName === 'PreToolUse' || eventName === 'PostToolUse')) {
+          kind = eventName;
+        }
+        if (kind) {
+          seatDispatch.catchUpHeartbeats(L.fleetStateDir(env), now, { agentId, kind });
+        }
+      }
+    } catch { /* fail-open */ }
+  }
   if (payload && typeof payload === 'object' && (payload.hook_event_name === 'SubagentStart' || payload.hook_event_name === 'PreToolUse')) {
     if (String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() === 'off') return null;
-    return handleAccepted(payload, env);
+    return handleAccepted(payload, env) || handleHeartbeat(payload, env);
   }
   if (!payload || typeof payload !== 'object' || payload.tool_name !== 'Bash') return null;
   if (String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() === 'off') return null;
@@ -174,4 +224,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { handle, handleAccepted, buildAcceptedEvent, dueMs, progressDetail, buildEvent, parseRc, sixteenHex };
+module.exports = { handle, handleAccepted, handleHeartbeat, buildAcceptedEvent, dueMs, progressDetail, buildEvent, parseRc, sixteenHex };

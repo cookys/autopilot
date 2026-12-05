@@ -46,6 +46,25 @@ function isActiveP0(taskId, env) {
   }
 }
 
+// Seat dispatch on: 15 minutes after the last heartbeat, reclaim this subagent.
+// No heartbeat file means this rule does not apply (the reclaim file below still can).
+function heartbeatReclaim(payload, agentId, env) {
+  const seatDispatch = require('../scripts/lib/seat-dispatch');
+  if (!seatDispatch.enabled(env)) return '';
+  const stateDir = L.fleetStateDir(env);
+  const opened = seatDispatch.readHeartbeat(stateDir, agentId);
+  if (opened === null) return '';
+  const progressAt = seatDispatch.readProgress(stateDir, agentId);
+  if (!seatDispatch.reclaimDue(opened, progressAt, Date.now())) return '';
+  const taskId = L.boundTaskId(payload);
+  if (!taskId) return '';
+  if (isActiveP0(taskId, env)) {
+    process.stderr.write(`lease-reclaim-guard: P0 task ${taskId} exempt from reclaim\n`);
+    return '';
+  }
+  return MESSAGE;
+}
+
 // Returns the deny reason, or '' to allow. Fail-open on every doubt.
 function check(payload, env = process.env) {
   try {
@@ -53,6 +72,8 @@ function check(payload, env = process.env) {
     if (mode(env) === 'off') return '';
     const agentId = L.subagentId(payload);
     if (!agentId) return '';
+    const heartbeatDeny = heartbeatReclaim(payload, agentId, env);
+    if (heartbeatDeny) return heartbeatDeny;
     const file = path.join(L.fleetStateDir(env), 'reclaim', `${L.runnerId(agentId)}.json`);
     let rec;
     try {

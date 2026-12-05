@@ -78,6 +78,67 @@
       "summary": "Set to \"off\" to stop a subagent's git commit and test-command results being sent to the fleet as lease progress events."
     },
     {
+      "name": "AUTOPILOT_SEAT_DISPATCH",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "off",
+      "readers": [
+        "scripts/lib/seat-dispatch.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_LEASE_DUE_MIN",
+        "AUTOPILOT_LEASE_RECLAIM_GUARD"
+      ],
+      "summary": "Set to \"on\" for the seat dispatch rules: parallel cap min(S, P, L, 8) with P0 outside the cap, 180k freeze and 250k handoff, 5-minute lease heartbeat and 15-minute reclaim, and no clock rotation. Any other value, including unset, keeps the current behavior."
+    },
+    {
+      "name": "AUTOPILOT_SEAT_DISPATCH_PRESSURE_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-dispatch.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_SEAT_DISPATCH"
+      ],
+      "note": "Directory of injected PSI files (cpu, memory) or Windows stand-ins (win-cpu-avg60, win-mem-avail-pct). Unset on Linux reads /proc/pressure. Tests pass a temp directory."
+    },
+    {
+      "name": "AUTOPILOT_SEAT_DISPATCH_PLATFORM",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-dispatch.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_SEAT_DISPATCH"
+      ],
+      "note": "Overrides the detected platform name so tests can exercise the Windows pressure path on Linux."
+    },
+    {
+      "name": "AUTOPILOT_SEAT_DISPATCH_WIN_PROBE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/seat-dispatch.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_SEAT_DISPATCH"
+      ],
+      "note": "Command the Windows pressure probe runs; tests inject a stub. Unset means no probe and the band fails open to low."
+    },
+    {
       "name": "AUTOPILOT_LEASE_DUE_MIN",
       "kind": "env",
       "audience": "user",

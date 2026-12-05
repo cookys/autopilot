@@ -217,6 +217,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_ASK_DECISION` | Set to "off" to stop recording AskUserQuestion prompts as decisions. | on |  |
 | `AUTOPILOT_AGENT_ACTIVITY` | Set to "off" to stop the subagent activity stamps. | on |  |
 | `AUTOPILOT_LEASE_PROGRESS` | Set to "off" to stop a subagent's git commit and test-command results being sent to the fleet as lease progress events. | on |  |
+| `AUTOPILOT_SEAT_DISPATCH` | Set to "on" for seat-internal dispatch: parallel slots are min(S_dispatchable, pool slots, host load L, 8); P0 does not use one of the 8 slots; at 180k new non-P0 work is frozen; at 250k a handoff runs only when the tree is clean and every in-flight subagent has a checkpoint, then the new context resumes those task ids; a subagent heartbeat is every 5 minutes and a silent lease is reclaimed at 15 minutes; a 4-hour or 40-task mark is recorded and does not rotate the seat. Unset or any value other than "on" keeps the current behavior. | off |  |
 | `AUTOPILOT_LEASE_DUE_MIN` | Minutes after a subagent starts that its lease stays open (the lease_due_ms in its accepted event). Default 20. | 20 |  |
 | `AUTOPILOT_LEASE_RECLAIM_GUARD` | Set to "off" to stop denying a subagent's tool calls after the fleet reclaimed it for no progress. | on |  |
 | `AUTOPILOT_MERGE_TASK_STATUS` | Set to "off" to stop merging task-status input into the band. | on |  |

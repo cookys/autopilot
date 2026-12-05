@@ -1,0 +1,67 @@
+{
+  "plan": "pm:knowledge/plans/2026-12-05-seat-consolidation.md@03d4985422ba025185398c6b43f0aa545629d1a8#P0f",
+  "plan_base_sha": "03d4985422ba025185398c6b43f0aa545629d1a8",
+  "trio_artifact": "trio-P0f.json",
+  "pm_ruling": "01M91S6V85ZE19QSQMJCSEVQNJ",
+  "note": "PM ruling 01M91S6V85ZE19QSQMJCSEVQNJ: one single-seat SHIP-AS-IS review (of 236564cefa2b12091d41fda7ab07a197a8b844cd) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "implements",
+    "mechanism_id": "P0f",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "236564cefa2b12091d41fda7ab07a197a8b844cd",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=pressure-stop accounting, regression test, configuration registry additions; evidence=queued stops now reduce outstanding minute-based stops; the added test asserts two callbacks queue only the newest worker and delivery excludes the older worker; both registry entries identify readers and documentation; tests were not executed; conclusion=the supplied diff shows no reproducible in-scope failure requiring correction",
+      "raw_log": "/tmp/dispatch-review-log-LSrgS0",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "1c1cc7e0a6ccec8720232caf26a7c1f2a2b9b72436a93af52018d6de54e43cbd",
+      "head_sha": "236564cefa2b12091d41fda7ab07a197a8b844cd"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/lease-progress-emit.js",
+      "mode": "100644",
+      "before": "48861bc01f94e914d09adb8bec2128b7e99dde2c",
+      "after": "6f8f8bccbe4c166f354e4fb386203b1fbdd922ee"
+    },
+    {
+      "path": "hooks/lease-reclaim-guard.js",
+      "mode": "100644",
+      "before": "43b940f074f11d68923dfaace84a222b03a3689c",
+      "after": "e3b32a21e0e2550bb693c094e97b1eeb4e0435a4"
+    },
+    {
+      "path": "hooks/subagent-refill.js",
+      "mode": "100644",
+      "before": "aff46c11e0333aa3d565497ba054fc6b73b87884",
+      "after": "776b1fbc7d445d9e787444e44e6ef7392d3726d1"
+    },
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "30b79d266b06c4113c36bf0d8af6fdf39e0d55b8",
+      "after": "48c737a55e553baf339aaee37bb1e3aa6478862c"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "8706a3479166358964d4859b9ec13bf7816bb88f",
+      "after": "c4a484d52501626f0b8d11e09c76e327430fc561"
+    },
+    {
+      "path": "scripts/lib/seat-dispatch.js",
+      "mode": "100644",
+      "before": null,
+      "after": "32822507d9001fde83bd8ca877b3c61dc215831d"
+    }
+  ]
+}

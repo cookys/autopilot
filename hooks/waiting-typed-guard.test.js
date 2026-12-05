@@ -106,3 +106,13 @@ test('mutant: dropping the waiting check lets the reverse case through (control)
     assert.ok(denied(bash(`fleet task progress ${T} waiting`)));
   } finally { fs.rmSync(file, { force: true }); }
 });
+
+test('courier wait types release:fleet@<hex> and go:<26-char id> pass; malformed ones are blocked', () => {
+  assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@72d3e4adf 等班車`)));
+  assert.ok(passed(bash(`fleet task progress ${T} waiting --waiting-on go:${U} 等 go`)));
+  assert.ok(passed(mcp('task_progress', { task_id: T, state: 'waiting', waiting_on: 'release:fleet@72d3e4adf' })));
+  assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@zz 等班車`)), 'non-hex release target');
+  assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on release:fleet@abc12 等班車`)), 'release hash under 7 chars');
+  assert.ok(denied(bash(`fleet task progress ${T} waiting --waiting-on go:short 等 go`)), 'go target is not a 26-char id');
+  assert.ok(denied(mcp('task_progress', { task_id: T, state: 'waiting', waiting_on: `go:${U}x` })));
+});

@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0603 -->
+<!-- next-id: BL-0604 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2730,3 +2730,16 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: failopen rollup review 01M91K70NV
 - **Pointer**: none
 - **Context**: PM 裁決 01M91NH7H0ZEPSR13N1EKPJSE4
+
+### owner-question-guard BARE_IMPERATIVE 名詞主語誤擋與窄情境誤放行（已知啟發式）
+- **Id**: BL-0603
+- **Status**: open
+- **Since**: 2026-12-05
+- **Origin**: self
+- **Problem**: develop 的 BARE_IMPERATIVE 會把「操作員不用到場」等完成句誤擋；分支 fix/oqg-operator-noun 71ce79ba9dc0 修了但 codex 六輪仍各找到窄情境誤放行，如「操作員先按下開關再回報」，審查世代已到上限，PM 決定先不併。
+- **Impact**: 完成句被擋時回覆需改寫；分支修法要改成結構判定而非字面名單才能收斂
+- **Trigger**: oqg 修正審查六輪未收斂，PM 決定先不併
+- **Trigger-Type**: event
+- **Effort**: M
+- **Source**: 01M91H6QSGYTQ4EM0P8XGN2Z08
+- **Pointer**: none

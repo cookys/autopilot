@@ -106,7 +106,7 @@ test('--open-tickets: dedup across runs, closed ticket allows a new one, lookup 
   const tasks = path.join(d, 'tasks.json');
   fs.writeFileSync(tasks, '[]');
   const f = fakeFleet(d, tasks);
-  const env = { ...process.env, FLEET_BIN: f.bin, AUTOPILOT_STOP_AUDIT: path.join(d, 'audit.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'patrol.jsonl') };
+  const env = { ...process.env, FLEET_BIN: f.bin, AUTOPILOT_STOP_AUDIT: path.join(d, 'audit.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'patrol.jsonl'), AUTOPILOT_PATROL_ROLLUP_STATE: path.join(d, 'rollup.json') };
   const run = () => spawnSync('node', [SCRIPT, '--root', root, '--json', '--open-tickets'], { env, encoding: 'utf8' });
   let r = run();
   assert.equal(r.status, 0);
@@ -134,7 +134,7 @@ test('default is dry-run: no fleet call at all', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rli-f-'));
   fs.writeFileSync(path.join(d, 't.json'), '[]');
   const f = fakeFleet(d, path.join(d, 't.json'));
-  const r = spawnSync('node', [SCRIPT, '--root', root, '--json'], { env: { ...process.env, FLEET_BIN: f.bin, AUTOPILOT_STOP_AUDIT: path.join(d, 'a.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'p.jsonl') }, encoding: 'utf8' });
+  const r = spawnSync('node', [SCRIPT, '--root', root, '--json'], { env: { ...process.env, FLEET_BIN: f.bin, AUTOPILOT_STOP_AUDIT: path.join(d, 'a.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'p.jsonl'), AUTOPILOT_PATROL_ROLLUP_STATE: path.join(d, 'rollup.json') }, encoding: 'utf8' });
   assert.equal(r.status, 0);
   assert.equal(fs.existsSync(path.join(d, 'calls.log')), false);
   assert.equal(JSON.parse(r.stdout).counts.total, 3);
@@ -142,7 +142,7 @@ test('default is dry-run: no fleet call at all', () => {
 
 test('C1: own error exits 0 and notifies patrol', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rli-f-'));
-  const r = spawnSync('node', [SCRIPT, '--bogus'], { env: { ...process.env, AUTOPILOT_STOP_AUDIT: path.join(d, 'a.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'p.jsonl') }, encoding: 'utf8' });
+  const r = spawnSync('node', [SCRIPT, '--bogus'], { env: { ...process.env, AUTOPILOT_STOP_AUDIT: path.join(d, 'a.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'p.jsonl'), AUTOPILOT_PATROL_ROLLUP_STATE: path.join(d, 'rollup.json') }, encoding: 'utf8' });
   assert.equal(r.status, 0);
   const row = JSON.parse(fs.readFileSync(path.join(d, 'p.jsonl'), 'utf8').trim().split('\n')[0]);
   assert.equal(row.gate, 'rule-landing-inventory');

@@ -156,7 +156,7 @@ mk_mut() {
   done
 }
 mk_mut
-sed_mutant "$REAL_OD" "$MUT/scripts/open-decision.js" "s/\['open', 'close', 'done', 'show', 'list'\].includes(cmd)/false/" || fail "mutation (a) did not apply"
+sed_mutant "$REAL_OD" "$MUT/scripts/open-decision.js" "s/\['open', 'close', 'done', 'show', 'list', 'redeliver'].includes(cmd)/false/" || fail "mutation (a) did not apply"
 OD="$MUT/scripts/open-decision.js"
 write_marker "$MARK" 3600 "$IDENT"
 open_at "$OTHER"

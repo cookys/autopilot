@@ -465,6 +465,9 @@ function readbackProblems(ids, sid, env, problems, deps) {
     catch (e) { shown = { ok: false, why: e.message }; }
     const showFailed = !shown || shown.ok !== true;
     if (showFailed) {
+      // Unknown reads are blocked once, by the action-gate line in showCheckProblems.
+      // A second message here would still deny after that line is removed.
+      if (readKind(shown) === 'unknown') continue;
       problems.push(`有讀回憑據，但 fleet task show 失敗（${id}）。先跑 node scripts/pm-task-readback.js ${id}`);
       continue;
     }
@@ -485,8 +488,10 @@ function readbackEnabled(env) {
 }
 
 // G6 P1 (plan project/plans/2026-12-04-g6-leak-gates.md, samples 2-accept / 3 / 4): checks that read the live task
-// through `fleet task show --json`. They do not depend on readbackEnabled. A show that fails for any reason other than
-// "not found" (timeout, fleet missing, bad json) fails open and writes one audit row.
+// through `fleet task show --json`. They do not depend on readbackEnabled.
+// Absent (exit is not 3/4, stderr is no-task / not-found / task_unknown, including the archive hint that rides
+// with that message) keeps the old result: cancel refuses 不存在, accept fails open.
+// Unknown (exit 3 or 4, timeout, or unparseable output) blocks with 狀態未知. The archive hint is not itself an unread source.
 // The hook has a 5s cap: all show/list calls of one decision share this budget (each gets what is left, min 300ms).
 const CHECK_BUDGET_MS = 4200;
 let checkDeadline = 0;
@@ -494,7 +499,18 @@ const slice = () => Math.max(300, checkDeadline - Date.now());
 const MERGE_INTO = /(?:併入|[Mm]erge into)[ \t:：]*([0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])/g;
 // Real fleet: "no task '<id>' in this courier's table or at the hub" and "finished tasks older than 3 days are archived: add --archive...".
 // An archived task is a finished one, so it counts as absent-or-terminal: both are refused as a target.
-const NOT_FOUND = /not found|no task '|archived/i;
+const NOT_FOUND = /not found|no task '|task_unknown|archived/i;
+
+// ok | absent | unknown | other. Unknown is only exit 3/4, a timeout, or a payload that did not parse.
+// Exit 1 with a not-found line (the archive hint is the last line fleet prints) is absent, not unknown.
+function readKind(r) {
+  if (r && r.ok === true) return 'ok';
+  const status = r && r.status;
+  const why = String((r && r.why) || '');
+  if (!r || status === 3 || status === 4 || /ETIMEDOUT|timed out|bad json|task_id mismatch/i.test(why)) return 'unknown';
+  if (status !== 3 && status !== 4 && NOT_FOUND.test(why)) return 'absent';
+  return 'other';
+}
 
 // One decision-log row in hook-log's format. Written directly: hooks/gates.tsv registration of this hook is P5's.
 function audit(rule, decision, intercepted, env) {
@@ -526,10 +542,18 @@ function resultText(task) {
   return out.join('\n');
 }
 
+function unknownProblem(what, id, why) {
+  const tail = why ? `（${String(why).replace(/\s+/g, ' ').slice(0, 180)}）` : '';
+  const who = id ? `${what} ${id}` : what;
+  return `狀態未知：${who} 讀失敗或截斷${tail}。補救：重跑同一條 fleet 讀取，或查 fleet tasks 的 counts。`;
+}
+
 function listTasksDefault(opts = {}) {
   // 即時，因為終態 guard 要對當下的單狀態下判決；讀舊的 tasks 全表會把已結或已改期的單當成仍需阻擋。
   const r = spawnSync('fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
-  if (r.status !== 0) return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}` };
+  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) {
+    return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
+  }
   try {
     const rows = JSON.parse(r.stdout);
     return Array.isArray(rows) ? { ok: true, rows } : { ok: false, why: 'not an array' };
@@ -549,16 +573,18 @@ function showCheckProblems(c, env, deps, problems) {
     ids.delete(c.id);
     for (const id of ids) {
       const r = show(id);
-      if (!r || r.ok !== true) {
-        if (r && NOT_FOUND.test(r.why || '')) problems.push(`併入／successor 的目標 ${id} 不存在`);
-        else audit('cancel-target-show-failed-open', 'allow', false, env);
-      } else if (F.TERMINAL_STATES.has(r.task.state)) {
+      if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', id, r && r.why));
+      else if (r && NOT_FOUND.test(r.why || '')) problems.push(`併入／successor 的目標 ${id} 不存在`);
+      else if (r && r.ok === true && F.TERMINAL_STATES.has(r.task.state)) {
         problems.push(`併入／successor 的目標 ${id} 已是終態 ${r.task.state}，不能當去向`);
       }
     }
   } else if (c.verb === 'accept') {
     const r = show(c.id);
-    if (!r || r.ok !== true) { audit('accept-show-failed-open', 'allow', false, env); return; }
+    if (!r || r.ok !== true) {
+      if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', c.id, r && r.why));
+      return;
+    }
     const missing = F.itemsOf(r.task).filter((it) => !F.hasRef(it));
     if (missing.length) {
       problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
@@ -567,16 +593,22 @@ function showCheckProblems(c, env, deps, problems) {
     const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
     if (text && dangling.mentionsFollowup(text)) {
       const listed = (deps.listTasks || listTasksDefault)({ timeout: slice() });
-      if (!listed || listed.ok !== true) { audit('accept-children-list-failed-open', 'allow', false, env); return; }
+      if (!listed || listed.ok !== true) {
+        problems.push(unknownProblem('fleet tasks --all', '', listed && listed.why));
+        return;
+      }
       const children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);
       const res = dangling.checkDangling({
         text, taskId: c.id, children,
         lookup: (id) => {
           const s = show(id);
           if (s && s.ok === true) return s.task;
+          if (readKind(s) === 'unknown') {
+            problems.push(unknownProblem('fleet task show', id, s && s.why));
+            return { task_id: id, state: 'unknown', parent_task_id: c.id };
+          }
           if (s && NOT_FOUND.test(s.why || '')) return null;
-          audit('accept-successor-show-failed-open', 'allow', false, env);
-          return { state: 'running', parent_task_id: c.id };
+          return null;
         },
       });
       if (!res.ok) problems.push(`被 accept 的單結案文字寫了建議／下一步卻沒有後續：${res.reasons.join('；')}`);

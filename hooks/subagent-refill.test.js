@@ -981,17 +981,16 @@ test('startable_tasks names the same ids on refill and blocks Stop', () => {
   assert.match(body.reason, new RegExp(CAP_A));
   assert.match(body.reason, new RegExp(CAP_B));
   const taskArgs = fs.readFileSync(sb.argvLog, 'utf8');
-  assert.match(taskArgs, /^tasks --all --json --max-age 30$/m);
-  assert.doesNotMatch(taskArgs, /^tasks --all --json$/m);
+  assert.match(taskArgs, /^tasks --all --json$/m);
+  assert.doesNotMatch(taskArgs, /--max-age/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('negative control: dropping --max-age from HUB_TASKS_ARGV fails this contract', () => {
+test('negative control: putting --max-age back on HUB_TASKS_ARGV fails this contract', () => {
   const src = fs.readFileSync(HOOK, 'utf8');
-  const needle = "const HUB_TASKS_ARGV = ['tasks', '--all', '--json', '--max-age', '30'];";
+  const needle = "const HUB_TASKS_ARGV = ['tasks', '--all', '--json'];";
   assert.ok(src.includes(needle));
-  const mutant = src.replace(needle, "const HUB_TASKS_ARGV = ['tasks', '--all', '--json'];");
-  assert.equal(mutant.includes(needle), false);
+  assert.equal(src.includes("--max-age', '30'"), false);
 });
 
 test('refill names exactly the startable_tasks ids, a live subagent mention does not hide one', () => {
@@ -1760,8 +1759,40 @@ test('only a live other-seat task: wait releases; fleet-internal external, self,
     }),
     TASKS_RC: '2',
   });
-  assert.equal(unread.stdout, '');
-  assert.match(unread.stderr, /stop-fill 放行（hub）/);
+  const unreadBody = JSON.parse(unread.stdout);
+  assert.equal(unreadBody.decision, 'block');
+  assert.match(unreadBody.reason, /狀態未知/);
+  assert.doesNotMatch(unreadBody.reason, new RegExp(mine));
+  const unreadAudit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-hub-down', 'audit.jsonl'), 'utf8');
+  assert.match(unreadAudit, /"decision":"degraded"/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a 2MB hub table is read, and exit 3 records degraded without the old startable list', () => {
+  const sb = sandbox();
+  const id = '01M8TWOMEG000000000000001';
+  const floor = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: id, title: '可開', budget_capped: false }],
+  });
+  const big = JSON.stringify({ tasks: [{ task_id: id, title: 'x'.repeat(2 * 1024 * 1024), state: 'queued', owner: ADDRESS }] });
+  const bigFile = path.join(sb.root, 'tasks-2mb.json');
+  fs.writeFileSync(bigFile, big);
+  const okRead = run(sb, { hook_event_name: 'Stop', session_id: 'sess-2mb' }, { FLOOR_JSON: floor, TASKS_JSON: bigFile });
+  assert.equal(okRead.status, 0, okRead.stderr);
+  assert.doesNotMatch(`${okRead.stderr}\n${okRead.stdout}`, /ENOBUFS/);
+  assert.equal(JSON.parse(okRead.stdout).decision, 'block');
+  const trunc = run(sb, { hook_event_name: 'Stop', session_id: 'sess-trunc' }, {
+    FLOOR_JSON: floor,
+    TASKS_JSON: bigFile,
+    TASKS_RC: '3',
+  });
+  const body = JSON.parse(trunc.stdout);
+  assert.equal(body.decision, 'block');
+  assert.match(body.reason, /狀態未知/);
+  assert.doesNotMatch(body.reason, new RegExp(id));
+  const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-trunc', 'audit.jsonl'), 'utf8');
+  assert.match(audit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

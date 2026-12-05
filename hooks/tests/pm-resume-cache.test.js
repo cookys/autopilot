@@ -38,6 +38,25 @@ test('timeout with no cache: still the one-line failure, marker not ok (negative
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a 40 minute cache is not injected; the block says the state is unknown', () => {
+  const { dir, env: e } = env();
+  try {
+    run(e, ok);
+    const f = path.join(dir, 'autopilot', 'pm-resume');
+    const cacheFile = fs.readdirSync(f).find((n) => n.startsWith('cache-'));
+    const p = path.join(f, cacheFile);
+    const old = JSON.parse(fs.readFileSync(p, 'utf8'));
+    old.at -= 40 * 60000;
+    fs.writeFileSync(p, JSON.stringify(old));
+    const out = run(e, { status: 1, stderr: 'hub truncated\n', stdout: '' });
+    assert.match(out, /狀態未知/);
+    assert.match(out, /hub truncated/);
+    assert.ok(!out.includes(ID), out);
+    assert.strictEqual(readMarker('sid-1', e).ok, false);
+    assert.strictEqual(readMarker('sid-1', e).unknown, true);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a cache replay does not refresh the cache timestamp', () => {
   const { dir, env: e } = env();
   try {

@@ -117,7 +117,11 @@ function summarize(task) {
 // 16 MiB: Node's 1 MiB spawn default truncates a task whose extend comments exceed it.
 function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = {}) {
   const r = run('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 });
-  if (r.status !== 0) return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}` };
+  // Exit 3 is an incomplete read (truncation or local fallback). Exit 4 means the source could not be read.
+  // Both are unknown, same as a spawn error. Callers that gate an action must block.
+  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) {
+    return { ok: false, status: r.status, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
+  }
   try {
     const task = JSON.parse(r.stdout);
     if (!task || task.task_id !== id) return { ok: false, why: 'task_id mismatch' };

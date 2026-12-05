@@ -1,0 +1,49 @@
+{
+  "plan": "pm:knowledge/plans/2026-12-05-qc-pm-adjudicated.md@54e6fb9780a16905ffb19b184422061381b1da57#qc-pm-adjudicated",
+  "plan_base_sha": "54e6fb9780a16905ffb19b184422061381b1da57",
+  "trio_artifact": "trio-qc-pm-adjudicated.json",
+  "pm_ruling": "01M929RP3K9P2QPH8HVHJ8NDZ3",
+  "note": "PM ruling 01M929RP3K9P2QPH8HVHJ8NDZ3: one single-seat SHIP-AS-IS review (of 715a56f47e452309393517dae8a8d694f523647d) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "implements",
+    "mechanism_id": "qc-pm-adjudicated",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "715a56f47e452309393517dae8a8d694f523647d",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both checker copies, artifact/either integration, regression assertions, and inventory updates; evidence=identical checkers enforce exact 26-character IDs, positive integer caps, and finite generation>=cap; legacy empty files remain accepted; assertions cover cap equality, insufficient generation, missing fields, short IDs, and trailing newlines; tests were not executed; conclusion=no reproducible in-scope bypass or other MUST-FIX identified in the supplied diff",
+      "raw_log": "/tmp/dispatch-review-log-Lobwsm",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "e33168e1fd84ff24c1e70d481aacb39025e2c99b5daa3c73f481c4354bc6ff16",
+      "head_sha": "715a56f47e452309393517dae8a8d694f523647d"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "48c737a55e553baf339aaee37bb1e3aa6478862c",
+      "after": "508c02c476d79ffce69e8631f97c5cb88d1da3dd"
+    },
+    {
+      "path": "scripts/lib/qc-evidence.sh",
+      "mode": "100644",
+      "before": "af5857c5b1f14c446eec5536e0a6ea40a1112a37",
+      "after": "87bf40966a6892f67264aa081dcbace1ac7ecba1"
+    },
+    {
+      "path": "scripts/lib/qc-verdict-check.js",
+      "mode": "100644",
+      "before": null,
+      "after": "569ac3ca82b1978d03bbaea5a347de1e718edce9"
+    }
+  ]
+}

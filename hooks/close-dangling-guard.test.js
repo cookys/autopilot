@@ -20,7 +20,7 @@ const MISSING = F.fakeId(15);
 
 // A fake fleet binary: prints the JSON file named by FAKE_TASKS (or fails when FAKE_FAIL=1).
 const FAKE = path.join(TMP, 'fleet');
-fs.writeFileSync(FAKE, '#!/bin/sh\nif [ "$FAKE_FAIL" = 1 ]; then echo boom >&2; exit 1; fi\ncat "$FAKE_TASKS"\n', { mode: 0o755 });
+fs.writeFileSync(FAKE, '#!/bin/sh\nif [ "$FAKE_FAIL" = 1 ]; then echo boom >&2; exit 1; fi\nif [ -n "$FAKE_EXIT" ]; then echo truncated >&2; cat "$FAKE_TASKS"; exit "$FAKE_EXIT"; fi\ncat "$FAKE_TASKS"\n', { mode: 0o755 });
 function tasksFile(rows) {
   const f = path.join(TMP, `t-${Math.random().toString(36).slice(2)}.json`);
   fs.writeFileSync(f, JSON.stringify(rows));
@@ -109,12 +109,23 @@ test('false-positive guard: no follow-up wording, or negated wording, passes', (
   assert.ok(passed(mcp({ message_id: T, result: 'done', content: '完成。無後續，沒有下一步，no follow-up.' })));
 });
 
-test('fleet failure is fail-open with an audit row', () => {
-  const log = path.join(TMP, 'audit-failopen.jsonl');
-  const r = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_FAIL: '1', AUTOPILOT_HOOK_LOG: log });
-  assert.equal(r.status, 0);
-  assert.match(r.stderr, /close-dangling-guard: fleet tasks failed/);
-  assert.equal(JSON.parse(fs.readFileSync(log, 'utf8').trim()).rule, 'fail-open');
+test('fleet read failure or exit 3/4 blocks as 狀態未知, including a truncated list that still shows the child', () => {
+  const log = path.join(TMP, 'audit-unknown.jsonl');
+  const fail = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_FAIL: '1', AUTOPILOT_HOOK_LOG: log });
+  assert.equal(fail.status, 2);
+  assert.match(fail.stderr, /狀態未知/);
+  assert.match(fail.stderr, /重讀 fleet tasks 或查 counts/);
+  assert.equal(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).rule, 'unknown');
+  for (const code of ['3', '4']) {
+    const r = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_EXIT: code, FAKE_TASKS: WITH_CHILD, AUTOPILOT_HOOK_LOG: log });
+    assert.equal(r.status, 2, code);
+    assert.match(r.stderr, /狀態未知/);
+  }
+  for (let i = 0; i < 4; i += 1) {
+    const r = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_EXIT: '3', FAKE_TASKS: WITH_CHILD });
+    assert.equal(r.status, 2, `truncation ${i}`);
+    assert.match(r.stderr, /狀態未知/);
+  }
 });
 
 test('Bash: fleet task result <id> done with dangling text is blocked; accepted/progress pass', () => {

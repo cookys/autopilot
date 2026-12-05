@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * pm-p0-stop-gate — standalone Stop hook (not a stop-aggregator member: that cap is 2 blocks per turn).
+ * pm-p0-stop-gate — Stop member of stop-aggregator (class consistency). The 2-block cap is the aggregator's.
  *
  * Failure it prevents: the PM seat ends a turn while a P0 task it owns, or that is waiting on the PM,
  * has gone quiet (no progress for 10 minutes, evidence due already past, or no timestamps at all).
@@ -12,9 +12,11 @@
  * comments[].at is older than 10 minutes, or next_evidence_due is in the past; no timestamps at all
  * counts as stalled. Missing priority is not P0, so it allows.
  *
- * On a hit: one stdout JSON line {decision:"block", reason}. No stop_hook_active read, no block counter,
- * no auto-release. Query failure (timeout, non-zero, bad JSON, non-array): exit 0, no decision, exactly
- * one stderr line `pm-p0-stop-gate: fail-open (<why>)`, plus an audit row. Override
+ * On a hit: one stdout JSON line {decision:"block", reason}. No stop_hook_active read and no private
+ * block counter; the aggregator counts the block. Query failure (exit 3 incomplete, exit 4 unreadable,
+ * timeout, other non-zero, bad JSON, non-array) is Stop-type unknown state: {decision:"block",
+ * stop_unknown:true, reason} naming 狀態未知 and telling the seat to re-read or check counts. The
+ * aggregator releases that block only at MAX_BLOCKS and then writes unknown_stop. Override
  * AUTOPILOT_PM_P0_STOP_GATE=off|0|false|no is audited. Always exits 0.
  * Node >= 20.10, built-ins only.
  */
@@ -43,7 +45,10 @@ function fleetJson(env) {
     const resolve = (v) => { clearTimeout(timer); resolveRaw(v); };
     execFile(env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], {
       env, killSignal: 'SIGKILL', timeout: fleetTimeoutMs(env), maxBuffer: 32 * 1024 * 1024, encoding: 'utf8',
-    }, (err, stdout) => {
+    }, (err, stdout, stderr) => {
+      const code = err && Number.isInteger(err.code) ? err.code : (err ? null : 0);
+      const tail = String(stderr || '').trim().split('\n').pop() || '';
+      if (code === 3 || code === 4) { resolve({ ok: false, why: `exit ${code}${tail ? `: ${tail}` : ''}` }); return; }
       if (err) {
         resolve({ ok: false, why: err.killed ? 'timeout' : `exit ${err.code || err.message}` });
         return;
@@ -136,12 +141,10 @@ function auditRow(env, payload, verdict, reason) {
   } catch (e) { notifyPatrol(env, GATE, `audit_write_failed: ${e && e.message}`); }
 }
 
-function failOpen(env, payload, why) {
-  try { process.stderr.write(`pm-p0-stop-gate: fail-open (${why})\n`); } catch { /* ignore */ }
-  const write = process.stderr.write;
-  process.stderr.write = () => true;
-  try { notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); } finally { process.stderr.write = write; }
-  auditRow(env, payload, 'release', `fail_open: ${why}`);
+function blockUnknown(env, payload, why) {
+  const reason = `狀態未知（${why}）。請重讀或查 counts。`;
+  auditRow(env, payload, 'block', reason);
+  return { decision: 'block', stop_unknown: true, reason };
 }
 
 async function main(stdinText, env) {
@@ -159,7 +162,7 @@ async function main(stdinText, env) {
   if (memberOf(addr) !== 'pm--claude') return null;
 
   const st = await fleetJson(env);
-  if (!st.ok) { failOpen(env, payload, st.why); return null; }
+  if (!st.ok) return blockUnknown(env, payload, st.why);
   const rows = selectStalled(st.json);
   if (rows.length === 0) return null;
   const reason = blockReason(rows);
@@ -174,7 +177,8 @@ if (require.main === module) {
     if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
     process.exit(0);
   }).catch((e) => {
-    try { process.stderr.write(`pm-p0-stop-gate: fail-open (${e && e.message ? e.message : e})\n`); } catch { /* ignore */ }
+    const reason = `狀態未知（${e && e.message ? e.message : e}）。請重讀或查 counts。`;
+    try { process.stdout.write(`${JSON.stringify({ decision: 'block', stop_unknown: true, reason })}\n`); } catch { /* ignore */ }
     process.exit(0);
   });
 }

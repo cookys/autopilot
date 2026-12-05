@@ -29,6 +29,8 @@ const fs=require('fs');const d=process.env.STUB_DIR;const a=process.argv.slice(2
 if(mode==='fail'){process.stderr.write('boom\\n');process.exit(1);}
 if(mode==='hang'){setTimeout(()=>{},60000);return;}
 if(mode==='garbage'){process.stdout.write('not json');process.exit(0);}
+if(mode==='exit3'){process.stderr.write('truncated\\n');process.stdout.write('{"projects":[{"tasks":[]}]}');process.exit(3);}
+if(mode==='exit4'){process.stderr.write('unread\\n');process.exit(4);}
 if(a[0]==='pm'){process.stdout.write(fs.readFileSync(d+'/status.json','utf8'));process.exit(0);}
 if(a[0]==='task'&&a[1]==='show'){try{process.stdout.write(fs.readFileSync(d+'/show-'+a[2]+'.json','utf8'));process.exit(0);}catch{process.exit(1);}}
 process.exit(1);
@@ -85,7 +87,7 @@ const fresh = () => { fs.rmSync(path.join(LIVE, 'pm-backlog-gate'), { recursive:
 
 // ---- scenarios ----
 
-function scShowCache(f) { // perf: 2nd turn reuses status (--max-age) and cached task-show; only a changed row is re-read; verdicts unchanged
+function scShowCache(f) { // perf: pm status is live (no --max-age); cached task-show is re-read only when the row changed
   fresh();
   const ids = [1, 2, 3].map((n) => `01M8TASKAAAAAAAAAAAAAAAAA${n}`);
   const mk = (n, over = {}) => task({ id: ids[n], short_id: `01M8T${n}`, overdue: true, ...over });
@@ -113,7 +115,7 @@ function scShowCache(f) { // perf: 2nd turn reuses status (--max-age) and cached
   const shows = (cs) => cs.filter((l) => l.startsWith('task show'));
   return Boolean(
     a.json && a.json.decision === 'block' && /01M8T0/.test(a.json.reason) && /01M8T2/.test(a.json.reason)
-    && shows(c1).length === 3 && c1.some((l) => l === 'pm status --json --max-age 30')
+    && shows(c1).length === 3 && c1.some((l) => l === 'pm status --json') && !c1.some((l) => /--max-age/.test(l))
     && shows(c2).length === 0 && c2.length === 1 && b.json && b.json.decision === 'block' && b.json.reason === a.json.reason
     && shows(c3).length === 0 && c.json && !/01M8T1/.test(c.json.reason) && /01M8T0/.test(c.json.reason) && /01M8T2/.test(c.json.reason) // #2 left RED: nothing to read
     && shows(c4).some((l) => l.includes(ids[2])) && d.json && /01M8T0/.test(d.json.reason) && /01M8T1/.test(d.json.reason) && !/01M8T2/.test(d.json.reason)); // #3 row changed -> re-read -> PM extension seen -> disposed
@@ -166,17 +168,20 @@ function scStaleDisposition(f) { // an extension made BEFORE it went RED, or by 
   const r = runHook(f, transcript(WAKE), envFor());
   return Boolean(r.json && r.json.decision === 'block');
 }
-function scOperatorTurn(f) { // operator-typed turn: reminder only
+function scOperatorTurn(f) { // operator-typed turn, fully inspected: reminder only
   fresh(); setFleet([task({ overdue: true })]);
   const r = runHook(f, transcript(OPER), envFor());
   return Boolean(r.json && !r.json.decision && /01M8TASK/.test(r.json.systemMessage) && rows(AUDIT).some((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'remind'));
 }
-function scFleetFails(f, mode) { // C1: unreadable fleet -> allow + patrol + audit
+function scOperatorUnseen(f) { // >25 RED left uninspected: operator-typed turn still blocks
+  fresh(); setFleet(manyAwaiting(30));
+  const r = runHook(f, transcript(OPER), envFor());
+  return Boolean(r.json && r.json.decision === 'block' && r.json.stop_unknown === true && /另有 5 張未檢/.test(r.json.reason));
+}
+function scFleetFails(f, mode) { // unreadable fleet is Stop-type unknown: block, never an empty allow
   fresh(); setFleet([task({ overdue: true })]);
   const r = runHook(f, transcript(WAKE), envFor({ STUB_MODE: mode }));
-  const p = rows(PATROL);
-  return r.out === '' && p.length >= 1 && p.every((x) => x.kind === 'fail_open' && x.gate === 'pm-backlog-stop-gate')
-    && rows(AUDIT).some((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'release' && /fail_open/.test(x.reason));
+  return Boolean(r.json && r.json.decision === 'block' && r.json.stop_unknown === true && /狀態未知/.test(r.json.reason) && /重讀或查 counts/.test(r.json.reason));
 }
 function scTypedWait(f) { // PM wrote a typed waiting_on after the first RED sighting -> disposed; an untyped one is not
   fresh(); const t = task({ overdue: true }); setFleet([t]);
@@ -207,7 +212,14 @@ test('release: PM extended the due after RED -> effective disposition', () => as
 test('block: extension before RED or by another member is not a disposition', () => assert.ok(scStaleDisposition(REAL)));
 test('release: typed waiting_on written after RED is a disposition, an untyped one is not', () => assert.ok(scTypedWait(REAL)));
 test('operator-typed turn only reminds (systemMessage + remind audit row), never blocks', () => assert.ok(scOperatorTurn(REAL)));
-for (const mode of ['fail', 'garbage', 'hang']) test(`C1: fleet ${mode} -> allow, patrol notice, audit row`, () => assert.ok(scFleetFails(REAL, mode)));
+test('operator-typed turn with RED left uninspected still blocks', () => assert.ok(scOperatorUnseen(REAL)));
+for (const mode of ['fail', 'garbage', 'hang', 'exit3', 'exit4']) test(`fleet ${mode} -> block 狀態未知`, () => assert.ok(scFleetFails(REAL, mode)));
+test('30 RED rows block and name the 5 left uninspected', () => {
+  fresh(); setFleet(manyAwaiting(30));
+  const r = runHook(REAL, transcript(WAKE), envFor());
+  assert.equal(r.json && r.json.decision, 'block');
+  assert.match(r.json.reason, /另有 5 張未檢/);
+});
 
 test('waiting_on cleared restarts red_since: an older extension no longer counts (pure)', () => {
   const t = task({ overdue: true, waiting_on: null });
@@ -280,7 +292,7 @@ test('override: aggregator audits a member switched off by its env (AUTOPILOT_<S
   await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['operator-quote-source-guard'] });
   assert.ok(rows(AUDIT).some((x) => x.session === s && x.gate === 'operator-quote-source-guard' && x.verdict === 'override' && /AUTOPILOT_OPERATOR_QUOTE_SOURCE_GUARD=off/.test(x.override_source)));
 });
-test('perf: pm status rides fleet --max-age 30; task show is re-read only for rows that changed; RED verdicts match the uncached run', () => assert.ok(scShowCache(REAL)));
+test('perf: pm status is live (no --max-age); task show is re-read only for rows that changed; RED verdicts match the uncached run', () => assert.ok(scShowCache(REAL)));
 
 // ---- negative controls: broken copies must make the scenario FALSE ----
 test('negative control: re-reading every task show each turn (no cache) is caught by the perf case', () => {
@@ -289,8 +301,8 @@ test('negative control: re-reading every task show each turn (no cache) is caugh
 test('negative control: reusing a cached show without comparing the row signature is caught by the perf case', () => {
   assert.ok(!scShowCache(mutant('nosig', 'c && c.sig === sig &&', 'c &&')));
 });
-test('negative control: dropping --max-age from pm status is caught by the perf case', () => {
-  assert.ok(!scShowCache(mutant('nomaxage', "'--json', '--max-age', String(STATUS_MAX_AGE_S)", "'--json'")));
+test('negative control: passing --max-age to pm status is caught by the perf case', () => {
+  assert.ok(!scShowCache(mutant('maxage', "['pm', 'status', '--json']", "['pm', 'status', '--json', '--max-age', '30']")));
 });
 test('negative control: judging by state only (ignoring the overdue/stuck flags) is caught by the flags case', () => {
   assert.ok(!scFlagOnWaiting(mutant('stateonly', 't.overdue === true || t.stuck === true', 'false')));
@@ -305,10 +317,13 @@ test('negative control: counting any extension (ignoring red_since) is caught by
   assert.ok(!scStaleDisposition(mutant('nosince', 'x.at_ms >= since &&', '')));
 });
 test('negative control: blocking operator-typed turns is caught by the operator-turn case', () => {
-  assert.ok(!scOperatorTurn(mutant('alwayswake', 'if (wake !== true) {', 'if (false) {')));
+  assert.ok(!scOperatorTurn(mutant('alwayswake', 'if (wake !== true && unseen === 0) {', 'if (false) {')));
 });
-test('negative control: failing closed when fleet is unreadable is caught by the C1 case', () => {
-  assert.ok(!scFleetFails(mutant('closed', "{ const why = st.ok ? 'status JSON has no projects[]' : st.why; notifyPatrol(env, GATE, why, deriveTaskId(env, payload)); auditRow(env, payload, 'release', `fail_open: ${why}`); return null; }", "return { decision: 'block', reason: 'fleet unreadable' };"), 'fail'));
+test('negative control: reminding an operator turn while RED rows are uninspected is caught', () => {
+  assert.ok(!scOperatorUnseen(mutant('ignoreunseen', 'if (wake !== true && unseen === 0) {', 'if (wake !== true) {')));
+});
+test('negative control: failing open when fleet is unreadable is caught', () => {
+  assert.ok(!scFleetFails(mutant('open', 'const out = unknownBlock(why);\n    auditRow(env, payload, \'block\', out.reason);\n    return out;', 'return null;'), 'fail'));
 });
 test('negative control: ignoring the requester scope is caught by the other-requester case', () => {
   assert.ok(!scOtherRequester(mutant('noscope', 'memberOf(show.requester) !== me', 'false')));

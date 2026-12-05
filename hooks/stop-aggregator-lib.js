@@ -9,7 +9,8 @@
  *
  * Rules (C1/C3/C4/C6 of the plan):
  *  - One actual block is charged once, however many members hit. A turn is held at most MAX_BLOCKS (2) times;
- *    the next hit is released (verdict `release`, reason `cap`).
+ *    the next hit is released (verdict `release`, reason `cap`). A released hit marked stop_unknown
+ *    (fleet state unknown) also writes an `unknown_stop` audit row and a patrol alert.
  *  - A "turn" is the run of Stops that one input starts: the first Stop of an input has stop_hook_active !== true
  *    (the same boundary rule as hooks/per-turn-gate.js startsNewTurn, confirmed by its P2-0 evidence), a re-entry after
  *    our block has it true. Operator message and fleet wake-up are both inputs, so every wake-up counts afresh.
@@ -38,7 +39,7 @@ const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
 // (state of the work and the reply), then backlog (M1: pm-backlog-stop-gate; it must stay last).
 const MEMBERS = [
   'native-msg-record', 'operator-quote-source-guard', // safety
-  'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', // consistency
+  'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', // consistency
   'pm-backlog-stop-gate', // backlog (M1): must stay last
 ];
 // timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none: 20 s here).
@@ -52,6 +53,7 @@ const META = {
   'context-land-gate': { cls: 'consistency', timeoutMs: 5000 },
   'inbox-drain-gate': { cls: 'consistency', timeoutMs: 5000 },
   'per-turn-gate': { cls: 'consistency', timeoutMs: 60000 },
+  'pm-p0-stop-gate': { cls: 'consistency', timeoutMs: 6000 },
   'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 40000 },
 };
 const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));
@@ -342,7 +344,7 @@ function runMember(member, stdin, dir, env) {
       if (code !== 0) { finish({ kind: 'error', detail: `exit ${code}: ${stderr.split('\n')[0] || ''}`, err: stderr }); return; }
       let json = null;
       if (stdout.startsWith('{')) { try { json = JSON.parse(stdout); } catch { json = null; } }
-      if (json && json.decision === 'block') { finish({ kind: 'block', reason: String(json.reason || '(no reason)'), err: stderr }); return; }
+      if (json && json.decision === 'block') { finish({ kind: 'block', reason: String(json.reason || '(no reason)'), unknown: json.stop_unknown === true, err: stderr }); return; }
       finish({ kind: 'pass', out: stdout, json, err: stderr });
     });
     child.stdin.end(stdin);
@@ -436,6 +438,12 @@ async function run(stdinText, opts = {}) {
       rows.push({ ...base, gate: r.stem, verdict: 'release', reason: `member_error: ${r.detail}` });
     }
     if (d.hits.length === 0) rows.push({ ...base, gate: 'stop-aggregator', verdict: 'allow', reason: 'clean' });
+    if (d.verdict === 'release' && d.hits.some((h) => h.unknown)) {
+      rows.push({ ...base, gate: 'stop-aggregator', verdict: 'unknown_stop', reason: 'unknown_stop: cap reached' });
+      try {
+        appendRow(patrolPath(env), { ts: at, gate: 'stop-aggregator', seat: seatOf(env), task_id: task, reason: 'unknown_stop', kind: 'unknown_stop' });
+      } catch (e) { notifyPatrol(env, 'stop-aggregator', `unknown_stop: ${e && e.message ? e.message : e}`, task); }
+    }
     audit(env, rows);
 
     const out = d.output || passthrough(results);

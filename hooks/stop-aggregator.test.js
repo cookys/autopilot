@@ -154,6 +154,33 @@ test('e2e positive block: one hit blocks, is charged once and audited', () => as
 test('e2e correct release: no hit -> silent, counter 0, one allow row', () => assert.ok(scenarioCleanAllow(real())));
 test('e2e two hooks hit the same Stop -> ONE merged block, charged once, safety listed before consistency', () => assert.ok(scenarioTwoHitsOneCharge(real())));
 test('e2e the 3rd Stop of one input is released (cap 2), audited as release/cap', () => assert.ok(scenarioThirdReleases(real())));
+test('four consecutive unknown stops: block through the cap, then unknown_stop audit and patrol on each release', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const dir = path.join(SB, 'unk-member');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pm-backlog-stop-gate.js'), 'process.stdout.write(JSON.stringify({decision:"block",stop_unknown:true,reason:"狀態未知（exit 3）。請重讀或查 counts。"})+"\\n")\n');
+  const audit = path.join(SB, 'unk-audit.jsonl');
+  const patrol = path.join(SB, 'unk-patrol.jsonl');
+  fs.rmSync(audit, { force: true });
+  fs.rmSync(patrol, { force: true });
+  const live = path.join(SB, 'unk-live');
+  fs.mkdirSync(live, { recursive: true });
+  const env = envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_LIVE_DIR: live });
+  const s = sid('unk');
+  const outs = [];
+  for (let i = 0; i < 4; i += 1) {
+    const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['pm-backlog-stop-gate'] });
+    outs.push(r.stdout);
+  }
+  assert.match(outs[0], /"decision":"block"/);
+  assert.match(outs[1], /"decision":"block"/);
+  assert.equal(outs[2], '');
+  assert.equal(outs[3], '');
+  const auditRows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.verdict === 'unknown_stop');
+  const alerts = fs.readFileSync(patrol, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.kind === 'unknown_stop');
+  assert.equal(auditRows.length, 2);
+  assert.equal(alerts.length, 2);
+});
 test('e2e operator offline: every fleet wake-up (new input) recounts from zero', () => assert.ok(scenarioWakeupRecount(real())));
 test('e2e boundary: first Stop seen with stop_hook_active=true still counts from 0', () => assert.ok(scenarioFirstStopActiveTrue(real())));
 test('e2e C1: aggregator failure releases and writes a patrol notice', () => assert.ok(scenarioFailOpen(real())));

@@ -115,6 +115,11 @@ function recordStat(hook, result, seconds, env = process.env) {
     if (!file) return;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const row = { hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString() };
+    // self-reported CPU and peak RSS (S0 measurement; resourceUsage is in microseconds and KiB)
+    const ru = process.resourceUsage();
+    row.cpu_user_s = Math.round(ru.userCPUTime / 1000) / 1000;
+    row.cpu_sys_s = Math.round(ru.systemCPUTime / 1000) / 1000;
+    row.max_rss_kb = ru.maxRSS;
     // non-blocking open, then check the opened descriptor: a FIFO must never hold up a guard's exit
     const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK, 0o600);
     try { if (fs.fstatSync(fd).isFile()) fs.writeSync(fd, `${JSON.stringify(row)}\n`); } finally { fs.closeSync(fd); }

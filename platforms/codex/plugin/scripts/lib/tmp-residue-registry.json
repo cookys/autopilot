@@ -1005,6 +1005,27 @@
    "owner": "scripts/lib/qualification-cn-precheck.js",
    "retention_days": 1,
    "reason": "Empty non-git gate dir for one implementer CN pre-check; removed in a finally block."
+  },
+  {
+   "pattern": "bench-hotpath.*",
+   "kind": "scratch",
+   "owner": "scripts/bench-hotpath.sh",
+   "retention_days": 1,
+   "reason": "per-run sandbox dir; the script removes it on exit"
+  },
+  {
+   "pattern": "replay-hook-*",
+   "kind": "scratch",
+   "owner": "scripts/replay-hook-payloads.js",
+   "retention_days": 1,
+   "reason": "per-run sandbox dir; the script removes it on exit"
+  },
+  {
+   "pattern": "replay-self-*",
+   "kind": "scratch",
+   "owner": "scripts/replay-hook-payloads.js",
+   "retention_days": 1,
+   "reason": "per-run sandbox dir; the script removes it on exit"
   }
  ]
 }

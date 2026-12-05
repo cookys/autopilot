@@ -46,7 +46,7 @@
 ## 2. OKR / KRs
 
 - O：把 autopilot 自有熱路徑的 CPU 與行程扇出降兩個數量級，並以量測證明，不以「寫了 Rust」當完成。
-- KR1（逐類別 >= 100x，S1–S4）：Stop 群、Pre/Post/UserPrompt/Subagent hook、watcher 側 `script:autopilot.js`、熱門 scripts 各自的「自體 CPU（cpu_s/小時）」「單次延遲 median/p95」「最大單行程 RSS」新值 <= 舊值 / 100；Stop 行程數 22–24 → 1，每次工具呼叫 8–12 → 1。
+- KR1（逐類別 >= 100x，S1–S4）：Stop 群、Pre/Post/UserPrompt/Subagent hook、watcher 側 `script:autopilot.js`、熱門 scripts 各自的「自體 CPU（cpu_s/小時）」與「單次延遲 p95」新值 <= 舊值 / 100。最大單行程 RSS 與行程數**不是** 100x 項：RSS 以絕對上限 <= 10 MB 驗收（舊 50–230 MB，約 5–23x，是物理下限而非未達標），行程數以 Stop 22–24 → 1、每次工具呼叫 8–12 → 1 的合併為準。此降級是需要 PM 裁定的要求決定（Open question 5），不是默默換門檻。
 - KR2（端到端另列）：含外部 fleet／git／等待的端到端延遲與 cpu_s 單獨報告，不與 KR1 混算，不足 100x 者在 §3 表中寫實測下限。
 - KR3（常駐）：同機 watcher 6–8 支 → 0 或 1 支；沒人在看時 0 支；常駐 daemon 的 cgroup `cpu.stat` 每小時 <= 舊值 1/100。
 - KR4（刪除）：§3 刪除清單到每期驗收時真的刪掉，且新增 node 熱路徑檔被 lint 擋下。
@@ -56,6 +56,7 @@
 
 - 方向已定：node 熱路徑改寫 Rust，目標「每類別」>= 100x，不是整機 100x。
 - 不重做 fleet：fleet 團隊自己的 Rust 本體由 fleet lane 負責；共用元件（socket 協定、事件 schema、client crate）與其對齊；Rust 程式**不得 exec fleet CLI**；需要 crate 或 socket 時向 fleet lane 要，不自己造第二套。
+- 驗收矩陣在 §5.1；RSS 與行程數屬「合併目標」不是 100x 目標（物理下限），見 §5.1 與 Open question 5。
 - 已出貨不重做：residue 指紋節流 `73829a4f7`；owner-question-guard 修正 `46a395d36`。
 - 事件驅動優先：輪詢只留給「崩潰或被殺、沒寫 `.exit` 的 run」，且為分鐘級 pid 存活檢查；每個輪詢項目必須在本計畫列出「為何只能輪詢」。
 - 驗收一律用重播擷取的真實 payload，決策 diff = 0；行為與副作用相同是前置門檻，沒有達成就不算比較。
@@ -124,6 +125,7 @@
   1. 崩潰或被 SIGKILL 的 dispatch run：沒寫 `.exit`，也沒機會推 bus 事件；唯一信號是 pid 消失。處理：每分鐘一次 pid 存活檢查（`kill(pid,0)`，微秒級，無 exec），發現死亡才補寫事件。
   2. 整個 Claude Code seat 被殺（沒有 SubagentStop／Stop）：同上，檢查 seat pid。
   3. 時間到期型信號（idle-exit、overdue）：用單一 timer 排最近到期點，非固定掃描。
+- 崩潰偵測不依賴檢視端：autostart OFF 時沒有 UI 也要有人做 `kill(pid,0)`。做法：(a) 任何 `bus-emit run-start` 事件讓 `autopilot-watchd` 在「有未結束 run pid」期間保持運行，active run 歸零即自行退出（0 行程）；(b) bus 讀取端（`dispatch-status`、`status runs` 單次模式、PM 看板）讀取時做一次 lazy pid 存活核對並補寫死亡事件。dispatch-author 以 Rust 子命令 `autopilot-hook bus-emit` 推事件。
 - 一 host 一個 watcher：`autopilot-watchd` 用 host 級鎖與 unix socket；多 repo 以訂閱清單管理，不再 per-repo 起程序。
 - autostart 預設 **OFF**：只有「有人在看」才起——判準：存在已開啟的 band／review page 檢視端（檢視端連線 socket 或寫 `watching` 心跳；無則不起）。**不需要常駐 watcher 的 repo**：操作員看的是 fleet 看板而非 autopilot band／review page 的 repo，一律不起（含目前 6 個 opted-in repo 中沒人開 band 的）；這些 repo 的 run 狀態仍由 hook 事件寫入 bus，需要時才由檢視端臨時拉起 daemon 重建。`hooks/runs-watch-autostart.js` 的 SessionStart／每 prompt／每 PostToolUse 三處觸發全部移除，改為檢視端發起。
 
@@ -136,13 +138,13 @@
 | P3 | L | P2 | bash scripts/bench-hotpath.sh --stage s2 --check | no | S2 Pre／Post／UserPrompt／Subagent 事件併成 autopilot-hook <event>，統一 bash lexer（2026-12-10） |
 | P4 | XL | P3 | bash scripts/bench-hotpath.sh --stage s3 --check | yes | S3 host 級單一 watcher 常駐 + 事件驅動 dispatch／bus，autostart 預設 OFF（2026-12-13） |
 | P5 | M | P4 | bash scripts/bench-hotpath.sh --stage s4 --check | no | S4 只改熱門 scripts（依 S0 完整程序樹 CPU 排序）（2026-12-15） |
-| P6 | M | P0,P4 | bash scripts/bench-hotpath.sh --stage s5 --check | no | S5 pm patrol.js（含 LANDING_MISSED）批次查 fleet、接 fleet Rust client（2026-12-17，S0 歸因後才定） |
+| P6 | M | P0 | bash scripts/bench-hotpath.sh --stage s5 --check | no | S5 pm patrol.js（含 LANDING_MISSED）批次查 fleet、接 fleet Rust client（2026-12-17，S0 歸因後才定） |
 <!-- /phases -->
 
 每期共通欄位（每期開工前開單；單號以 `<to-open>` 佔位，不得寫成已存在）：
 
 ### P0 — S0 量測先行（上線日 2026-12-06；fleet 單：`<to-open>`）
-- 動作：(a) `sudo timeout 1200 execsnoop-bpfcc -T`（或 bpftrace `tracepoint:syscalls:sys_enter_execve` 記 pid、ppid、argv）20 分鐘，串回 watcher／hook／seat／dispatch，分配那 795 個 fleet-cli；(b) `hooks/_shared/hook-log.js:112` `recordStat` 加 `process.resourceUsage()`，使每個 hook 自報 CPU 與 maxRSS；(c) 擷取真實 payload（Stop、PreToolUse、PostToolUse、UserPromptSubmit、SubagentStop），脫敏後存為重播 fixture（含無事可做、實際攔阻、錯誤、timeout 案例）；(d) pin 到含 `73829a4f7` 的版本後重取一次 20 分鐘取樣，把殘餘當新基準（舊 residue 500.2 cpu_s/小時不得算成 Rust 收益）。
+- 動作：(0) 建 `scripts/bench-hotpath.sh` 與 `scripts/replay-hook-payloads.js`、產出「檔案到消費者遷移清單」（每個 hook 檔被哪些事件與 aimax 腳本引用，含 file:line）存 `project/evidence/`；(a) `sudo timeout 1200 execsnoop-bpfcc -T`（**需 root，僅 S0 一次，由 PM／operator 席執行或授權，不是便宜席的 acceptance_cmd**）（或 bpftrace `tracepoint:syscalls:sys_enter_execve` 記 pid、ppid、argv）20 分鐘，串回 watcher／hook／seat／dispatch，分配那 795 個 fleet-cli；(b) `hooks/_shared/hook-log.js:112` `recordStat` 加 `process.resourceUsage()`，使每個 hook 自報 CPU 與 maxRSS；(c) 擷取真實 payload（Stop、PreToolUse、PostToolUse、UserPromptSubmit、SubagentStop），脫敏後存為重播 fixture（含無事可做、實際攔阻、錯誤、timeout 案例）；(d) pin 到含 `73829a4f7` 的版本後重取一次 20 分鐘取樣，把殘餘當新基準（舊 residue 500.2 cpu_s/小時不得算成 Rust 收益）。
 - 量測工具與指令：`execsnoop-bpfcc -T`；`/usr/bin/time -v`；沿用 2 s /proc 取樣器同口徑 20 分鐘；`node hooks/_shared/hook-log.js report`。
 - 計數器：fleet-cli 行程的父行程分佈表；每類別 cpu_s/小時、行程數；每 Stop 的 execve 次數（驗證 22–24）。
 - 通過線：795 個 fleet-cli 至少 90% 歸到具名父行程；基準表入庫（`project/evidence/`）。
@@ -156,8 +158,9 @@
 - 舊路徑刪除與 lint：被取代的舊分支碼同 commit 刪。
 
 ### P2 — S1 Stop 扇出（2026-12-08；`<to-open>`）
+- 前置（依賴閘）：Stop 內需要 fleet 查詢的 member（`pm-p0-stop-gate`、`pm-backlog-stop-gate`、`cost-tracker`、`subagent-refill` 等）要在 Rust 內等價執行，且不得 exec fleet CLI，所以 **P2 的就緒條件包含 fleet lane 提供 client crate 或 courier socket 的操作契約**（Open question 1）；契約未到時 P2 拆兩段：P2a 先併入「只用本地資料」的 member 並只刪這些 member 的 node 路徑，P2b 等契約後併入其餘 fleet 依賴 member 並刪 `stop-aggregator-lib.js` node spawn 層與 `fleet-stop.js`；P2 單 waiting_on 填 `task:<fleet lane 單>`，到期日順延而不是以舊路徑偽稱完成。
 - 範圍：`hooks/hooks.json` Stop 11 筆 + `hooks/stop-aggregator-lib.js:311,325,419` 的 10 個 member spawn + `opt-in-multiplexer.js` 的 `askpm-log.js` + `unmerged-ship-advisory.js:93` 的 `check-unmerged-ship.js`，全併成一個 Rust 行程 `autopilot-hook stop`，共享 stdin、transcript、task、git 資料；**不是**只把 launcher 換 Rust、繼續 spawn node。
-- 保留語意：每次必跑的副作用、同輸入每 turn 最多擋 2 次（`stop-aggregator-lib.js:16,365`）、timeout／fail-open、audit、合併輸出；`native-msg-record` 的 Stop 與 PostToolUse 是不同資料流，不當重複刪（`hooks/native-msg-record.js:37`）；`pm-p0-stop-gate` 維持獨立不計次語意。
+- 保留語意：每次必跑的副作用、同輸入每 turn 最多擋 2 次（`stop-aggregator-lib.js:16,365`）、timeout／fail-open、audit、合併輸出；`native-msg-record` 的 Stop 與 PostToolUse 是不同資料流，不當重複刪（`hooks/native-msg-record.js:37`）。**基準以現行 develop 為準**：`pm-p0-stop-gate` 目前是 `MEMBERS` 內的 consistency member，與其他 member 共用 `MAX_BLOCKS` 計次；P2 先對齊這個現況（計次），不在本計畫改成獨立不計次（`2026-12-05-pm-p0-stop-gate.md` 若之後落地，屬另一個行為變更，需先併入並重新擷取基準）。replay 加一條序列：`stop_hook_active=true` 且已存 blocks=2 時僅 pm-p0-stop-gate 命中，須與舊路徑同為放行。
 - 量測：
   - 單次延遲：`hyperfine --warmup 10 --runs 100 --export-json latency.json 'bench-replay --impl old --case stop --once' 'bench-replay --impl rust --case stop --once'`，通過線 p95_new <= p95_old / 100（估：整組 300–600 ms → <= 3–6 ms，純邏輯路徑；含外部呼叫者另列 §5 表）。
   - CPU：`systemd-run --user --unit=ap-bench-<impl> -p CPUAccounting=yes -p MemoryAccounting=yes --wait bench-replay --impl <old|rust> --case stop --seconds 1200`，讀 `systemctl --user show … -p CPUUsageNSec -p MemoryPeak`，`cpu_s/h = CPUUsageNSec / 1e9 * 3600 / 秒數`；新舊處理相同事件數；通過線 <= 舊 / 100（Stop 群自體約 48 cpu_s/小時 → <= 0.48）。
@@ -168,6 +171,7 @@
 - 反向對照：故意讓 Rust 少寫一個 member 的決策，重播必須紅。
 
 ### P3 — S2 Pre／Post／UserPrompt／Subagent（2026-12-10；`<to-open>`）
+- 範圍（含其餘 9 個 hooks.json 事件的指派）：SessionStart／PreCompact／PostCompact／TaskCreated／TaskCompleted／Notification 等其餘事件一併在 P3 以 `autopilot-hook session|compact|task|notification` 承接；多事件共用的 .js 檔（Stop 內 8 個與其他事件共用者）在**最後一個 hooks.json 註冊遷走的那期驗收日**才刪，而非 P2 就刪；4 個 SUNSET guards 在 fleet writer 上線前以 lint 允許清單（含到期條件）保留為 node，不重寫、不算違規。opt-in-manifest 內每個未刪的 stem 在 P2／P3 以 Rust 原生實作，啟用時不得從 Rust spawn node。
 - 範圍：PreToolUse 31 + PostToolUse 19 + UserPromptSubmit 8 + SubagentStop 5 + SubagentStart 3 + PostToolUseFailure 2 筆。Bash 一次工具呼叫現況約 26 個 node 啟動（約 5200 次啟動／小時，fable 估算，S0 以 execsnoop 重算）。改為每事件 1 個 Rust 行程，內建 matcher 與「不適用就零成本返回」，統一一個 bash lexer（替代各 guard 各寫一份解析）。
 - 保留：各事件語意；不因檔名相同刪掉不同事件的註冊。
 - 量測：同 P2 四項（hyperfine、cgroup CPUUsageNSec、`/usr/bin/time -v`、execsnoop），case=`hooks`；通過線每事件 1 行程、自體 cpu_s/小時 <= 舊 / 100、p95 <= 舊 / 100（估 150–300 ms → <= 1.5–3 ms）；重播 decision diff = 0。
@@ -177,7 +181,7 @@
 - 範圍：見 §4 開頭「事件驅動設計」。`autopilot-watchd` 單一 host 級常駐；`gix` 直讀 refs／worktrees 取代 `src/status/runs-watch.js:355` 每次 `git worktree list`；`notify`（inotify）監看 `.exit` 與 refs 變動；`scripts/render-review-page.js:570-578` 週期 spawn `bin/autopilot.js status task` 改為 daemon 內聯；`scripts/dispatch-status.js`（28 procs／20 分鐘）改讀 bus；fleet bus 的事件 schema 與 client 與 fleet lane 對齊（Open question 1），**不 exec fleet CLI**。
 - 三問答覆：(1) host 一個 watcher、所有 repo 共用；(2) autostart 預設 OFF，只有檢視端存在才起，操作員只看 fleet 看板的 repo 不起；(3) tick 事件驅動（hook／dispatch 推 bus 事件喚醒，5 s debounce），崩潰偵測才用每分鐘 pid 存活檢查。
 - 量測：同 P2 四項，case=`watch`，以 8 projects 重播 idle 與 refs／worktree 變動兩種負載；cgroup `cpu.stat` 每小時；`script:autopilot.js` 170.6 cpu_s/小時 + watcher 側 git <= 1.7；行程 6–8 → 0（無檢視端）或 1。idle 時 execve 計數 = 0（`execsnoop` 10 分鐘）。
-- 驗收當天：刪 `hooks/runs-watch-autostart.js` 與 `src/status/runs-watch.js` 輪詢路徑；舊 `--interval` 固定輪詢介面移除；lint 鎖住。
+- 驗收當天：刪 `hooks/runs-watch-autostart.js` 與 `src/status/runs-watch.js` 輪詢路徑；`status runs --watch --interval` 是對使用者可見的 CLI 選項：**保留選項與語意相容**（`--interval N` 改為「最短 debounce 秒數」，不再是固定輪詢；help 與 CHANGELOG 註明），不做公開介面移除，因此維持 internal-only，無版號變更；只刪輪詢實作，lint 鎖住。
 - needs_look = yes：band、review page 與 PM 看板的實際畫面截圖（含彩色截圖）作為使用證據。
 
 ### P5 — S4 熱門 scripts（2026-12-15；`<to-open>`）
@@ -185,7 +189,7 @@
 - 量測：同 P2 四項，case=`scripts`；測試子行程成本分列；通過線 = 自體 CPU <= 舊 / 100；達不到者在 §5 寫實測下限。
 - 驗收當天：被取代的 node script 刪除；lint 擴大到 `scripts/` 熱路徑清單。
 
-### P6 — S5 pm patrol.js（2026-12-17；`<to-open>`）
+### P6 — S5 pm patrol.js（2026-12-17；`<to-open>`；只依賴 P0 歸因與 fleet client，不再串在 P4 後面，若 S0 顯示 795 個 fleet-cli 多半來自 patrol.js 就提前）
 - 在 S0 歸因確認 `patrol.js`（含 `LANDING_MISSED`）的 fleet 呼叫量後才定實作；改為批次查詢（一次取全量再本地過濾，取代逐單 `fleet` 呼叫），透過 fleet lane 的 Rust client／socket。pm repo 的改動由 pm lane 做；本計畫只出介面與驗收。
 - 量測：自體 CPU >= 100x；端到端待 fleet Rust 化後與 fleet-cli 類併驗。
 - 驗收當天：舊 `patrol.js` 逐單呼叫路徑刪除。
@@ -209,10 +213,26 @@
 
 判準：若某項「保留工作的成本下限」已超過舊總成本 1%，單換語言無法達 100x，該項回報實測下限與未達標原因，不改寫也不硬湊。
 
+### 5.1 驗收矩陣（階段 × 類別；分母＝該期開工前以 P0 同口徑量到的舊值）
+| 指標 | 通過線 | 工具／指令 | 備註 |
+|---|---|---|---|
+| 自體 cpu_s/小時 | 新 <= 舊 / 100 | cgroup `CPUUsageNSec`（systemd-run，新舊交錯，同事件數） | P2–P6 全期；P4 不用 2 s 取樣當證據 |
+| 單次延遲 p95 | 新 <= 舊 / 100（純邏輯路徑）；含外部呼叫者另列下限 | `hyperfine --warmup 10 --runs 100` | 外部 verifier／API／fleet 呼叫的 floor 由 S0 量並寫進 §5 表 |
+| 最大單行程 RSS | 絕對 <= 10 MB（合併目標，非 100x） | `/usr/bin/time -v` | 要求決定見 Open question 5 |
+| 行程數 | Stop 22–24 → 1；工具呼叫 8–12 → 1；idle watcher 6–8 → 0；node hook 0 | execsnoop（root，僅 S0 與 PM 驗收）／非特權 `strace -f -c -e trace=execve` | 合併計數，不稱 100x |
+| 行為 | 重播 decision diff = 0（含擋停、放行、錯誤、timeout、P0-only 序列） | `replay-hook-payloads` | 舊路徑改由「階段前基準 SHA 的唯讀暫時 worktree」跑 `--impl old`，所以當天刪檔不影響比對 |
+便宜席的 acceptance_cmd 只含非特權項（strace／cgroup／hyperfine／replay）；root 的 execsnoop 由 PM／operator 席在 S0 與各期 PM 驗收時執行。`bench-hotpath.sh` 沙箱 `HOME`、`XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR` 與 `AUTOPILOT_STOP_AUDIT` 等狀態路徑，不碰 live。
+
+### 5.2 部署與回滾
+`hooks.json` 改成指向編譯後的 `autopilot-hook`：二進位以 SHA 鎖定放進 plugin pin 的目錄，安裝用原子 rename；單席 canary 以 `CLAUDE_PLUGIN_ROOT` 指向隔離 clone 先跑一席再全面換；每機備份舊 pin 並記 sha16，回滾指令＝換回舊 pin 與舊 `hooks.json`，同時 `autopilot-watchd` 停掉並恢復 node autostart（回滾期間 lint 允許清單臨時放行）。Rust 二進位對每個 member 做 `catch_unwind`、各自 deadline，timeout／panic 一律照現行 `stop_unknown` 與 fail-open 語意（blocks 上限 2），`hooks.json` 條目保留 `onFailure: continue`；`check-hook-inventory` 擴充成會驗 `autopilot-hook` 子命令表與 `hooks.json` 一致。
+
+### 5.3 保留 floor：外部 verifier 與 transcript flush
+依賴 python3／bash／外部 verifier／遠端 API 的 hook（見下表第 5 列）以及 `advisory-relay.js`、`plan-receipt.js`：S0 實測各自的 cpu／延遲 floor，列入下表；PreToolUse／PostToolUse 的 transcript 讀取受 Claude Code 把訊息 flush 進 transcript 的等待支配（issue #6305），這段 wall time 不屬 Rust 可壓縮範圍，只量 CPU，並在表中標「wall time 不達標」。每個此類 hook 的處置三選一：Rust 內建移植、14 天零命中刪除、或明列 carve-out 與實測下限。
+
 ## 6. Risks + inversion
 
 - 什麼會保證失敗：(a) 只把 launcher 換成 Rust、裡面仍 spawn node——以 execsnoop「node hook 0 個」擋；(b) 在沒有歸因下改寫，結果 78% 的 fleet／claude／git 沒動——S0 先行並以此排序；(c) 重播樣本沒涵蓋攔阻案例，Rust 版悄悄放行——fixture 必含擋停、錯誤、timeout，並加反向對照；(d) 兩套並存（node 與 Rust 都留）——每期驗收當天刪舊並以 lint 鎖；(e) 自造一套 fleet client——先問 fleet lane 要 crate／socket；(f) 把 2 秒取樣當成本證據——驗收改用 execsnoop 與 cgroup 計數；(g) 沒人看卻常駐——autostart 預設 OFF 並量 idle 時 execve = 0。
-- 風險與緩解：Rust 行程當掉造成 hook 全面失效——保留既有 fail-open 語意，並在 canary 階段用單席先行；matcher 派發與 `hooks.json` 脫節——以 `check-hook-inventory` 與 `check-readme-parity` 在同 commit 校正；fleet lane 的 crate 時程落後——S1、S2 不依賴 fleet client（只用本地資料），S3、S5 才依賴，若落後就先做本地部分並在單上 waiting_on；gix 對特殊 worktree 佈局的差異——重播含 linked worktree fixture，與 `git worktree list --porcelain` 輸出逐列 diff = 0。
+- 風險與緩解：Rust 行程當掉造成 hook 全面失效——保留既有 fail-open 語意，並在 canary 階段用單席先行；matcher 派發與 `hooks.json` 脫節——以 `check-hook-inventory` 與 `check-readme-parity` 在同 commit 校正；fleet lane 的 crate 時程落後——P2／P3 中的 fleet 依賴 member 同樣依賴 fleet client（見 P2 前置），只有純本地 member 可先行；若 fleet 落後，P2a／P3a 先做本地部分並在單上 waiting_on，不聲稱整期完成；gix 對特殊 worktree 佈局的差異——重播含 linked worktree fixture，與 `git worktree list --porcelain` 輸出逐列 diff = 0。
 
 ## 7. Out of scope
 
@@ -225,15 +245,16 @@
 
 ## 8. Open questions（只有 Board 能答）
 
-1. fleet lane 能否提供可共用的 Rust client crate 或 courier socket 協定與事件 schema（bus 寫入／訂閱）？時程決定 P4、P6 能否在 12-13、12-17 落地；回覆前 S3／S5 的 bus 部分標 waiting_on。
-2. 「有人在看」的判準是否接受「檢視端連線 socket／寫心跳」？或操作員希望在 fleet 看板顯式開關 autopilot watcher？
-3. `scripts/` 中約 7 支無人引用的 script（fable 清單）是否授權依 14 天零引用規則刪除？
-4. 每期 PM 驗收的 <host> Tctl／PPT 對照，由 PM 在每期 live 換版前後各取一次，還是只在 S1 與最後一期取？
+1. （建議：是，並指名窗口與日期）fleet lane 能否提供可共用的 Rust client crate 或 courier socket 協定與事件 schema（bus 寫入／訂閱）？時程決定 P4、P6 能否在 12-13、12-17 落地；回覆前 S3／S5 的 bus 部分標 waiting_on。
+2. （建議：接受「檢視端連線 socket／寫心跳」，不另加看板開關）「有人在看」的判準是否接受「檢視端連線 socket／寫心跳」？或操作員希望在 fleet 看板顯式開關 autopilot watcher？
+3. （建議：先附完整清單與引用證據，授權放在清單審過之後；本計畫不把這 7 支列為可執行刪除範圍）`scripts/` 中約 7 支無人引用的 script（fable 清單）是否授權依 14 天零引用規則刪除？
+4. （建議：S0、S1 與最後一期各取一次，其餘期用 cgroup 數字）每期 PM 驗收的 <host> Tctl／PPT 對照，由 PM 在每期 live 換版前後各取一次，還是只在 S1 與最後一期取？
+5. （建議：RSS 用絕對 <= 10 MB、行程數用合併計數，兩者不計入 100x）請 PM 確認要求決定：RSS 與行程數屬合併目標，100x 只套 cpu_s/小時與延遲 p95。
 
 ## Review log
 
 - R0 author：本檔（Fleet-Task 01M93B563GN8K5DKJPWRMJXV0A），由 sonnet 依 fable／astra／neon 三份 digest 與 evidence 起草；本輪由本席直接撰寫（grok 派工軌道未使用，原因：輸入已在手、內容為整理而非實作）。digest 差異裁決見 §3。
 - manifest：待 chair 於送審前寫 `project/plans/2026-12-05-rust-hotpath.plan-review-manifest.json`；frozen rubric 路徑待 chair 填。
-- Generation 1：尚未送審。
+- Generation 1：2026-12-05，astra＋carbon，CONDITIONAL，9 條 blocking（R1 兩條、R8 兩條＋P0 gate 語意、R6 兩條、R2、R4、R5、R7）、4 條 non-blocking；本檔本輪修訂逐條處置：驗收矩陣 §5.1、fleet 依賴閘 P2 前置與 §6、P0 gate 以現行 develop 計次為基準、`--interval` 保留相容（internal-only）、§5.3 外部 floor、其餘 9 事件與共用檔刪除時機 P3、崩潰偵測 §4 事件驅動、部署回滾 §5.2、bench 用基準 worktree 與非特權驗收、Board 問題附建議、P6 依賴改為 P0。
 - Generation 2（終局）：尚未送審。
 - depth-0 disposition：尚無。

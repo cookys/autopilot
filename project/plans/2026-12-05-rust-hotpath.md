@@ -272,3 +272,14 @@ P3 的延遲驗收因此分兩欄：純邏輯 case 套 p95 <= 舊 / 100，carve-
 - Generation 1：2026-12-05，astra＋carbon，CONDITIONAL，9 條 blocking（R1 兩條、R8 兩條＋P0 gate 語意、R6 兩條、R2、R4、R5、R7）、4 條 non-blocking；本檔本輪修訂逐條處置：驗收矩陣 §5.1、fleet 依賴閘 P2 前置與 §6、P0 gate 以現行 develop 計次為基準、`--interval` 保留相容（internal-only）、§5.3 外部 floor、其餘 9 事件與共用檔刪除時機 P3、崩潰偵測 §4 事件驅動、部署回滾 §5.2、bench 用基準 worktree 與非特權驗收、Board 問題附建議、P6 依賴改為 P0。
 - Generation 2（終局）：2026-12-06，astra＋carbon，CONDITIONAL（上限代，系統判定需 depth-0 裁定），8 條 blocking（R1、R2、R3、R4、R5、R6、R7、R8 各一）。PM 裁定 A（msg 01M93GC87KJDRJCEC2B4E5VHHP）：到審查上限，P0 量測基線先放行；本輪修掉 8 條，P1 以後等修完且 PM 讀過才開；R1 門檻數字以 P0L 基線定。本檔本輪處置：R1 各期比對器、mock courier 與自體／端到端分列、KR5 改 cgroup 證據；R2 §5.3 floor 表定案；R3 Stop 原子切換、MEMBERS=11、Open question 1 擴成查詢與 bus 兩類；R4 16 事件全列、lint 自 P0 起用收縮基線、刪除清單補齊、7 支 scripts 移出範圍；R5 刪除 run-start 保持 watchd 規則、seat 偵測交 courier；R6 成對去識別 transcript、重播改寫路徑、tmpfs 與 patrol 路徑沙箱、合成 fixture；R7 P0／P0L 拆分、P5 依賴改 P0L,P2、P6 改契約驗收；R8 逐字沿用 C1 失敗語意、fail-closed 條目保留、matcher 宣告表。
 - depth-0 disposition：PM 01M93GC87KJDRJCEC2B4E5VHHP 裁 A（見上）；修訂後待 PM 讀過，才開 P1 以後的單。
+
+## M6 scope（新機制閘用）
+
+P0 工具切片落在 managed path 的檔案，id 為 P0；其餘各期開工時以新 id 補進本區塊。
+
+```yaml
+scope:
+  - { id: P0, repo: autopilot, paths: [hooks/_shared/hook-log.js, scripts/CLAUDE.md, scripts/bench-hotpath.sh, scripts/check-no-new-node-hotpath.js, scripts/hotpath-hook-consumers.js, scripts/hotpath-node-baseline.json, scripts/lib/tmp-residue-registry.json, scripts/replay-hook-payloads.js] }
+```
+
+Lineage：本計畫第 1、2 代審查（astra＋carbon）；trio 欄：審查上限，PM 裁定 01M93H9400ZWXMC9XN197GCGED。

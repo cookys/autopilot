@@ -279,7 +279,7 @@ P0 工具切片落在 managed path 的檔案，id 為 P0；其餘各期開工時
 
 ```yaml
 scope:
-  - { id: P0, repo: autopilot, paths: [hooks/_shared/hook-log.js, scripts/CLAUDE.md, scripts/bench-hotpath.sh, scripts/check-no-new-node-hotpath.js, scripts/hotpath-hook-consumers.js, scripts/hotpath-node-baseline.json, scripts/lib/tmp-residue-registry.json, scripts/replay-hook-payloads.js] }
+  - { id: P0, repo: autopilot, paths: [hooks/_shared/hook-log.js, scripts/CLAUDE.md, scripts/bench-hotpath.sh, scripts/check-no-new-node-hotpath.js, scripts/hotpath-hook-consumers.js, scripts/hotpath-node-baseline.json, scripts/hotpath-p0l-measure.sh, scripts/lib/tmp-residue-registry.json, scripts/replay-hook-payloads.js] }
 ```
 
 Lineage：本計畫第 1、2 代審查（astra＋carbon）；trio 欄：審查上限，PM 裁定 01M93H9400ZWXMC9XN197GCGED。

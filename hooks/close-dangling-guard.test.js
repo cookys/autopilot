@@ -26,9 +26,9 @@ function tasksFile(rows) {
   fs.writeFileSync(f, JSON.stringify(rows));
   return f;
 }
-const NO_CHILD = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_OTHER, 'running', F.fakeId(99)), F.tasksRow(DEAD_CHILD, 'done', T), F.tasksRow(LIVE_UNDER_T, 'running', T)].filter((r) => r.task_id !== LIVE_UNDER_T));
+const NO_CHILD = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_OTHER, 'running', F.fakeId(99)), F.tasksRow(DEAD_CHILD, 'cancelled', T), F.tasksRow(LIVE_UNDER_T, 'running', T)].filter((r) => r.task_id !== LIVE_UNDER_T));
 const WITH_CHILD = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_CHILD, 'running', T)]);
-const DEAD_ONLY = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(DEAD_CHILD, 'done', T)]);
+const DEAD_ONLY = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(DEAD_CHILD, 'cancelled', T)]);
 const SUCC_OK = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_UNDER_T, 'running', T)]);
 const SUCC_OTHER = tasksFile([F.tasksRow(T, 'running', null), F.tasksRow(LIVE_OTHER, 'running', F.fakeId(99))]);
 const SUCC_DEAD = DEAD_ONLY;
@@ -90,7 +90,7 @@ test('pass A2: 後續 line pointing at a live child of this task', () => {
 test('後續 line: dead, missing and self targets are blocked; relates-only hint is shown', () => {
   const dead = mcp({ message_id: T, result: 'done', content: `${DANGLING}\n後續: task:${DEAD_CHILD}` }, { FAKE_TASKS: SUCC_DEAD });
   assert.ok(denied(dead));
-  assert.match(dead.stderr, /終態/);
+  assert.match(dead.stderr, /終態 cancelled/);
   const miss = mcp({ message_id: T, result: 'done', content: `${DANGLING}\n後續: task:${MISSING}` }, { FAKE_TASKS: SUCC_OTHER });
   assert.ok(denied(miss));
   assert.match(miss.stderr, /不存在/);

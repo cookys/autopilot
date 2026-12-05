@@ -164,4 +164,21 @@ function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = 
   } catch (e) { return { ok: false, why: `bad json: ${e.message}` }; }
 }
 
-module.exports = { MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, classifyFleetRead, sessionKey, degradedWhy };
+// `fleet tasks --root <id>` has no JSON mode (with --json it still prints text): one row per task,
+// `<id> <assignee> <state> <title>`, children indented two spaces per level under their parent.
+// -> rows shaped like the `--json` rows the guards use ({task_id, state, parent_task_id}), or null when no row parses.
+function parseRootTree(text) {
+  const rows = []; const stack = [];
+  for (const line of String(text || '').split('\n')) {
+    const m = /^( *)([0-9A-Z]{26})\s+(\S+)\s+(\S+)/.exec(line);
+    if (!m) continue;
+    const depth = Math.floor(m[1].length / 2);
+    stack.length = Math.min(stack.length, depth);
+    const parent = depth > 0 ? (stack[depth - 1] || null) : null;
+    stack[depth] = m[2];
+    rows.push({ task_id: m[2], assignee: m[3], state: m[4], parent_task_id: parent, parent_id: parent });
+  }
+  return rows.length ? rows : null;
+}
+
+module.exports = { parseRootTree, MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, classifyFleetRead, sessionKey, degradedWhy };

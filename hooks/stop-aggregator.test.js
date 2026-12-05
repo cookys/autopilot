@@ -212,14 +212,18 @@ test('a member that crashes or times out is released with a patrol notice; exit 
   fs.writeFileSync(path.join(dir, 'native-msg-record.js'), 'process.exit(3)\n');
   fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), 'process.stderr.write("fix the thing");process.exit(2)\n');
   fs.writeFileSync(path.join(dir, 'pm-intake-b.js'), 'process.stdout.write(JSON.stringify({decision:"block",reason:"intake missing"})+"\\n")\n');
-  const s = sid('mf'); fs.rmSync(PATROL, { force: true });
-  const env = envFor(); Object.assign(process.env, env);
+  const s = sid('mf');
+  // Private patrol file and rollup off: the suite shares PATROL and one live rollup window, so a
+  // parallel fail-open (opened once pm-p0 joined the member list and e2e overlap grew) suppressed this line.
+  const patrol = path.join(SB, `mf-patrol-${s}.jsonl`);
+  fs.rmSync(patrol, { force: true });
+  const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_MS: '0' }); Object.assign(process.env, env);
   const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record', 'operator-quote-source-guard', 'pm-intake-b'] });
   const j = JSON.parse(r.stdout);
   assert.equal(j.decision, 'block');
   assert.match(j.reason, /1\. \[operator-quote-source-guard\] fix the thing/);
   assert.match(j.reason, /2\. \[pm-intake-b\] intake missing/);
-  assert.ok(readRows(PATROL).some((x) => x.kind === 'fail_open' && x.gate === 'native-msg-record' && /^member_failed/.test(x.reason)));
+  assert.ok(readRows(patrol).some((x) => x.kind === 'fail_open' && x.gate === 'native-msg-record' && /^member_failed/.test(x.reason)));
   assert.ok(rowsOf(s).some((x) => x.gate === 'native-msg-record' && x.verdict === 'release' && /member_error/.test(x.reason)));
 });
 

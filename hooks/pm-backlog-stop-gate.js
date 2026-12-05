@@ -85,8 +85,12 @@ function fleetJson(env, args) {
 }
 
 /** Stop-type unknown fleet state. The aggregator applies MAX_BLOCKS; this hook itself always blocks. */
-function unknownBlock(why) {
-  return { decision: 'block', stop_unknown: true, reason: `狀態未知（${why}）。請重讀或查 counts。` };
+function unknownBlock(why, staleAsks = []) {
+  const askList = staleAsks.map((e) => `- ask ${e.row.ask_id} [ask_open] ${String(e.row.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)}`);
+  const askNote = askList.length
+    ? `\n${askList.join('\n')}\nask_open：操作員來話超過 30 分鐘沒處置，開單後 node scripts/pm-ask.js progress <ask_id> --task <單號>（單須為本席開、晚於 ask），或 close --evidence <repo>@<sha>。`
+    : '';
+  return { decision: 'block', stop_unknown: true, reason: `狀態未知（${why}）。請重讀或查 counts。${askNote}` };
 }
 
 /** red_since for a task seen RED for the first time: the best evidence of when it turned RED, never later than now. */
@@ -168,15 +172,15 @@ async function main(stdinText, env) {
   if (memberOf(addr) !== 'pm--claude') return null; // only the PM seat is gated
 
   const me = memberOf(addr);
+  const staleAsks = readOpenAsks(env, payload);
   const st = await fleetJson(env, ['pm', 'status', '--json']);
   const statusTasks = st.ok && st.json && Array.isArray(st.json.projects) ? st.json.projects.flatMap((p) => (Array.isArray(p.tasks) ? p.tasks : [])) : null;
   if (!st.ok || statusTasks === null) {
     const why = st.ok ? 'status JSON has no projects[]' : st.why;
-    const out = unknownBlock(why);
+    const out = unknownBlock(why, staleAsks);
     auditRow(env, payload, 'block', out.reason);
     return out;
   }
-  const staleAsks = readOpenAsks(env, payload);
   const tasks = statusTasks;
 
   const redAll = tasks.filter((t) => isRed(t));
@@ -204,7 +208,7 @@ async function main(stdinText, env) {
     else { shows[t.id] = null; notifyPatrol(env, GATE, `task show ${t.short_id || t.id}: ${r.why || 'bad JSON'}`, t.id); }
   }));
   if (incompleteShow) {
-    const out = unknownBlock(incompleteShow);
+    const out = unknownBlock(incompleteShow, staleAsks);
     auditRow(env, payload, 'block', out.reason);
     return out;
   }

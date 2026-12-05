@@ -452,6 +452,18 @@ function readbackDiversion(command, seen = new Set()) {
 }
 
 // M2/C1: a literal-id terminal call needs a same-epoch read-back credential whose version still matches the live task.
+// Shared 3.5s show. The action gate and the read-back check must use the same cap so a slow
+// show is 狀態未知 before the hook's 5s limit, and a second show is not issued for an id already marked unknown.
+function showForGuard(id, deps) {
+  if (!deps._shown) deps._shown = new Map();
+  if (deps._shown.has(id)) return deps._shown.get(id);
+  let shown;
+  try { shown = (deps.showTask || readback.showTask)(id, { timeout: 3500 }); }
+  catch (e) { shown = { ok: false, why: e.message }; }
+  deps._shown.set(id, shown);
+  return shown;
+}
+
 function readbackProblems(ids, sid, env, problems, deps) {
   if (!sid) return; // no session id: a credential cannot be bound to it, so do not guess (fail-open, M2 is advisory until P1)
   const fresh = [];
@@ -460,9 +472,8 @@ function readbackProblems(ids, sid, env, problems, deps) {
     let held = null;
     try { held = readback.hasCred(sid, id, env); } catch { continue; }
     if (held === null) { fresh.push(id); continue; }
-    let shown = null;
-    try { shown = (deps.showTask || readback.showTask)(id, { timeout: 3500 }); }
-    catch (e) { shown = { ok: false, why: e.message }; }
+    if (problems.some((p) => p.includes(id) && p.includes('狀態未知'))) continue;
+    const shown = showForGuard(id, deps);
     const showFailed = !shown || shown.ok !== true;
     if (showFailed) {
       // Unknown reads are blocked once, by the action-gate line in showCheckProblems.
@@ -562,9 +573,7 @@ function listTasksDefault(opts = {}) {
 
 function showCheckProblems(c, env, deps, problems) {
   checkDeadline = Date.now() + CHECK_BUDGET_MS;
-  const show = (id) => {
-    try { return (deps.showTask || readback.showTask)(id, { timeout: slice() }); } catch (e) { return { ok: false, why: e.message }; }
-  };
+  const show = (id) => showForGuard(id, deps);
   if (c.verb === 'cancel') {
     const note = cancelNote(c.note);
     const ids = new Set(mergeTargets(note));

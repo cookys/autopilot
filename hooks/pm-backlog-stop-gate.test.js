@@ -323,7 +323,7 @@ test('negative control: reminding an operator turn while RED rows are uninspecte
   assert.ok(!scOperatorUnseen(mutant('ignoreunseen', 'if (wake !== true && unseen === 0) {', 'if (wake !== true) {')));
 });
 test('negative control: failing open when fleet is unreadable is caught', () => {
-  assert.ok(!scFleetFails(mutant('open', 'const out = unknownBlock(why);\n    auditRow(env, payload, \'block\', out.reason);\n    return out;', 'return null;'), 'fail'));
+  assert.ok(!scFleetFails(mutant('open', 'const out = unknownBlock(why, staleAsks);\n    auditRow(env, payload, \'block\', out.reason);\n    return out;', 'return null;'), 'fail'));
 });
 test('negative control: ignoring the requester scope is caught by the other-requester case', () => {
   assert.ok(!scOtherRequester(mutant('noscope', 'memberOf(show.requester) !== me', 'false')));
@@ -400,6 +400,7 @@ test('ask source: fleet status unreadable does not hide a stale ask', () => {
   fresh(); setFleet([]); setAsks([ASK('a-aaaaaaa7', 50)]);
   const r = runHook(REAL, transcript(WAKE), envFor({ AUTOPILOT_STATE_DIR: path.join(SB, 'askstate'), STUB_MODE: 'fail' }));
   assert.ok(blocksOn(r, 'ask_open'));
+  assert.equal(r.json.stop_unknown, true);
 });
 test('negative control: ask source removed / 30-minute threshold dropped is caught', () => {
   assert.ok(!blocksOn(scAsk(mutant('noask', 'return asks.filter((e) => {', 'return [].filter((e) => {'), [ASK('a-aaaaaaa8', 31)]), 'ask_open'));

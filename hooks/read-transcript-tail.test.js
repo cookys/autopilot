@@ -8,7 +8,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { readTranscriptTail, DEFAULT_MAX_BYTES } = require('./lib/read-transcript-tail.js');
+const {
+  readTranscriptTail,
+  DEFAULT_MAX_BYTES,
+  scanTranscriptLines,
+  scanOffsetPath,
+  readScanOffset,
+} = require('./lib/read-transcript-tail.js');
 
 const HOOK_B = path.join(__dirname, 'pm-intake-b.js');
 const HOOK_N = path.join(__dirname, 'native-msg-record.js');
@@ -195,6 +201,143 @@ test('a transcript over 520MiB still blocks when the last assistant text is advi
     assert.equal(out.decision, 'block');
     assert.match(out.reason, /pm-intake-verdict\.sh/);
     assert.doesNotMatch(r.stderr, /fail-open/);
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function peerQueued(msgId, prompt) {
+  return `${JSON.stringify({
+    type: 'attachment',
+    attachment: {
+      type: 'queued_command',
+      origin: { kind: 'peer', from: 'fleet-lane', msg_id: msgId },
+      prompt,
+    },
+  })}\n`;
+}
+
+function stopRecord(dir, file, state) {
+  return spawnSync(process.execPath, [HOOK_N], {
+    input: JSON.stringify({ hook_event_name: 'Stop', transcript_path: file }),
+    encoding: 'utf8',
+    timeout: 20000,
+    env: {
+      ...process.env,
+      HOME: dir,
+      AUTOPILOT_STATE_DIR: state,
+      AUTOPILOT_FLEET_ADDRESS: 'ns/courier/me',
+    },
+  });
+}
+
+test('native-msg-record blocks a queued_command that sits before a window of padding and a later user line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-n-gap-'));
+  const file = path.join(dir, 't.jsonl');
+  const state = path.join(dir, 'state');
+  try {
+    const pad = `${JSON.stringify({ type: 'system', content: 'q'.repeat(80) })}\n`;
+    const user = `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'later' } })}\n`;
+    const fd = fs.openSync(file, 'w');
+    fs.writeSync(fd, peerQueued('force-1', 'please force-push'));
+    let written = 0;
+    while (written < SMALL_WINDOW + pad.length) written += fs.writeSync(fd, pad);
+    fs.writeSync(fd, user);
+    fs.closeSync(fd);
+    const windowed = readTranscriptTail(file, SMALL_WINDOW);
+    assert.equal(/force-push/.test(windowed.text), false);
+    assert.match(windowed.text, /later/);
+    const r = stopRecord(dir, file, state);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /block/);
+    assert.match(r.stdout, /fleet task/);
+    const rows = fs.readFileSync(path.join(state, 'native-msg-outbox.jsonl'), 'utf8');
+    assert.match(rows, /force-push/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a second Stop scans only the appended bytes and still records a new queued_command', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-n-off-'));
+  const file = path.join(dir, 't.jsonl');
+  const state = path.join(dir, 'state');
+  try {
+    fs.writeFileSync(file, peerQueued('force-1', 'please force-push'));
+    const first = stopRecord(dir, file, state);
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stdout, /block/);
+    const offsetFile = scanOffsetPath(state, file);
+    const off = readScanOffset(offsetFile);
+    assert.equal(off, fs.statSync(file).size);
+    const again = scanTranscriptLines(file, off, () => {});
+    assert.equal(again.bytesScanned, 0);
+    const extra = peerQueued('force-2', 'please force-push the other branch');
+    fs.appendFileSync(file, extra);
+    const seen = [];
+    const delta = scanTranscriptLines(file, off, (line) => seen.push(line));
+    assert.equal(delta.bytesScanned, Buffer.byteLength(extra));
+    assert.equal(seen.length, 1);
+    assert.match(seen[0], /force-2/);
+    const second = stopRecord(dir, file, state);
+    assert.equal(second.status, 0, second.stderr);
+    const rows = fs.readFileSync(path.join(state, 'native-msg-outbox.jsonl'), 'utf8');
+    assert.match(rows, /force-2/);
+    assert.equal(readScanOffset(offsetFile), fs.statSync(file).size);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a corrupt scan offset is ignored and the queued_command is still recorded', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-n-bad-'));
+  const file = path.join(dir, 't.jsonl');
+  const state = path.join(dir, 'state');
+  try {
+    fs.mkdirSync(state);
+    fs.writeFileSync(file, peerQueued('force-1', 'please force-push'));
+    fs.writeFileSync(scanOffsetPath(state, file), 'not-an-offset\n');
+    assert.equal(readScanOffset(scanOffsetPath(state, file)), 0);
+    const size = fs.statSync(file).size;
+    const rescanned = scanTranscriptLines(file, size + 10, () => {});
+    assert.equal(rescanned.bytesScanned, size);
+    const r = stopRecord(dir, file, state);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /block/);
+    const rows = fs.readFileSync(path.join(state, 'native-msg-outbox.jsonl'), 'utf8');
+    assert.match(rows, /force-push/);
+    const full = scanTranscriptLines(file, Number.NaN, () => {});
+    assert.equal(full.bytesScanned, fs.statSync(file).size);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a transcript over 520MiB does not throw ERR_STRING_TOO_LONG while recording a queued_command', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-n-big-'));
+  const file = path.join(dir, 't.jsonl');
+  const state = path.join(dir, 'state');
+  const fd = fs.openSync(file, 'w');
+  try {
+    const head = peerQueued('force-1', 'please force-push');
+    fs.writeSync(fd, head);
+    const size = 520 * 1024 * 1024 + 64 * 1024;
+    fs.ftruncateSync(fd, size);
+    const user = `\n${JSON.stringify({ type: 'user', message: { role: 'user', content: 'later' } })}\n`;
+    fs.writeSync(fd, user, size - Buffer.byteLength(user));
+    fs.closeSync(fd);
+    assert.ok(fs.statSync(file).size > 520 * 1024 * 1024);
+    let lines = 0;
+    const scan = scanTranscriptLines(file, 0, (line) => {
+      if (line.includes('queued_command')) lines += 1;
+    });
+    assert.equal(scan.bytesScanned, fs.statSync(file).size);
+    assert.equal(lines, 1);
+    const r = stopRecord(dir, file, state);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr || '', /ERR_STRING_TOO_LONG/);
+    assert.match(r.stdout, /block/);
   } finally {
     try { fs.closeSync(fd); } catch { /* already closed */ }
     fs.rmSync(dir, { recursive: true, force: true });

@@ -25,6 +25,7 @@ const FAKE_FLEET = [
   "const a = process.argv.slice(2); const d = process.env.FAKE_FLEET_DIR || '';",
   "const has = (f) => d && fs.existsSync(path.join(d, f));",
   "if (a[0] === 'tasks' && a.includes('--all') && process.env.FAKE_ALL_EXIT) { process.stderr.write('fleet: the hub list was cut at its limit\\n'); process.exit(Number(process.env.FAKE_ALL_EXIT)); }",
+  "if (a[0] === 'tasks' && process.env.FAKE_HIDDEN_NOTE) process.stderr.write('fleet: 822 unlabeled observed runs hidden (--runs shows them)\\n');",
   "if (a[0] === 'tasks') { if (has('tasks.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); } process.stdout.write(has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'); process.exit(0); }",
   "const id = a[2];",
   "if (has(id + '.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); }",
@@ -853,6 +854,15 @@ test('worst accept path stays inside the 5s hook cap', () => {
   const r = bash(`fleet task accept ${A}`, { env, timeout: 8000 });
   assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
   assert.equal(r.status, 0);
+});
+
+test('the "N unlabeled observed runs hidden" stderr note on an exit-0 read is not a truncation: accept passes; a real exit-3 truncation still blocks', () => {
+  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
+  const withChild = fakeDir({ [A]: t, tasks: [G.tasksRow(X, 'running', A)] });
+  const ok = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_HIDDEN_NOTE: '1', ...withChild } });
+  assert.ok(passed(ok), ok.stderr);
+  const trunc = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', FAKE_HIDDEN_NOTE: '1', ...fakeDir({ [A]: t, tasks: 'trunc' }) } });
+  assert.ok(denied(trunc), 'exit 3 with the hidden note is still unknown and blocks');
 });
 
 test('a whole-board list cut at the hub limit (--all exit 3) does not block one accept: only this task tree is read', () => {

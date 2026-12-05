@@ -23,7 +23,7 @@ function sandbox() {
   return { root, origin, work, sha, env };
 }
 const run = (sb, args) => spawnSync(process.execPath, [SCRIPT, ...args, '--repo', sb.work], { encoding: 'utf8', env: sb.env, timeout: 30000 });
-const originNote = (sb) => git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).stdout.trim();
+const originNote = (sb) => git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sb.sha).stdout.trim();
 
 test('green receipt is a note on origin and a state file', () => {
   const sb = sandbox();
@@ -56,8 +56,8 @@ test('notes pushed from another clone are kept (merge, not overwrite)', () => {
   spawnSync(process.execPath, [SCRIPT, '--sha', sha2, '--result', 'green', '--repo', other], { encoding: 'utf8', env: sb.env, timeout: 30000 });
   const r = run(sb, ['--sha', sb.sha, '--result', 'green']);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.strictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sha2).status, 0);
-  assert.strictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).status, 0);
+  assert.strictEqual(git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sha2).status, 0);
+  assert.strictEqual(git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sb.sha).status, 0);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -71,6 +71,6 @@ test('negative control: bad result and unknown sha are refused and write nothing
     assert.strictEqual(r.status, 2, bad.join(' '));
   }
   assert.strictEqual(fs.existsSync(path.join(sb.root, 'state')), false);
-  assert.notStrictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).status, 0);
+  assert.notStrictEqual(git(sb.origin, 'notes', '--ref=gate-receipts-full', 'show', sb.sha).status, 0);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

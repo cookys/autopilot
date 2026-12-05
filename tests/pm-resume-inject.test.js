@@ -46,7 +46,7 @@ t('all four sources inject, others do not', () => {
 });
 
 t('fleet missing: one visible line with the reason, never silent', () => {
-  const out = buildResumeBlock({ source: 'clear', session_id: 's4' }, { env: { ...baseEnv, FLEET_BIN: path.join(tmp, 'no-such-fleet') } });
+  const out = buildResumeBlock({ source: 'clear', session_id: 's4' }, { env: { ...baseEnv, FLEET_ADDRESS: 'cookys/testhost/nocache--claude', FLEET_BIN: path.join(tmp, 'no-such-fleet') } });
   assert.match(out, /fleet 不在或不能執行/);
   assert.strictEqual(readMarker('s4', baseEnv).ok, false);
 });

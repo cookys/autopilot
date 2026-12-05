@@ -265,3 +265,85 @@ test('fleet violations are not waived by the timeout baseline', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (a) git argument named fleet is treated as a fleet call', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'a.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return spawnSync('git', ['show', 'fleet']);\n` +
+      `}\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/a\.js:3:fleet-bounds/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (b) js comment and echo-quoted separator are scanned as calls', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'b.js'), `// spawnSync('fleet', ['version']);\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'b.sh'), `echo "usage: x; fleet tasks --json"\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/b\.js:1:fleet-bounds/);
+    assert.match(res.stderr, /scripts\/b\.sh:1:fleet-tasks-check/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (c) timeout/maxBuffer text inside env value counts as the option', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'c.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return spawnSync('fleet', ['version'], { env: { NOTE: 'timeout: 5 maxBuffer: 9' } });\n` +
+      `}\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (d) shell scope: missed forms and cross-command 2>/dev/null', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'scripts', 'd1.sh'), `if fleet version 2>/dev/null; then\n  echo ok\nfi\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'd2.sh'), `"$FLEET_BIN" tasks --json\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'd3.sh'), `fleet \\\n  tasks --json\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'd4.sh'), `git status 2>/dev/null; fleet version\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.doesNotMatch(res.stderr, /d1\.sh|d2\.sh|d3\.sh/);
+    assert.match(res.stderr, /scripts\/d4\.sh:1:fleet-stderr/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (e) any complete word or unrelated [3, 4] passes fleet-tasks-check', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'e1.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return (() => { const complete = 1; return spawnSync('fleet', ['tasks', '--json'], { timeout: 1000, maxBuffer: 1024 }); })();\n` +
+      `}\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'hooks', 'e2.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return [3, 4].length + spawnSync('fleet', ['tasks', '--json'], { timeout: 1000, maxBuffer: 1024 }).status;\n` +
+      `}\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

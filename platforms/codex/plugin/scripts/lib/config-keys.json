@@ -3085,6 +3085,19 @@
       "note": "Delay between claim attempts in ms; default 10000. Tests set 0."
     },
     {
+      "name": "AUTOPILOT_TRANSCRIPT_TAIL_BYTES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/lib/read-transcript-tail.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the tail window (bytes, positive integer) the Stop hooks read from a transcript; tests use a small window. Unset uses 4 MiB."
+    },
+    {
       "name": "AUTOPILOT_TEST_POST_MERGE_WALL_S",
       "kind": "env",
       "audience": "internal",

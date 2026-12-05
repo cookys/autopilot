@@ -24,8 +24,8 @@
  * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
  * does not block again. A missing transcript (ENOENT) and other internal errors fail open
  * (one stderr line, exit 0). A transcript that exists but cannot be read (anything except
- * ENOENT, including a string past the V8 limit) writes `{"decision":"unknown","reason":...}`
- * so the Stop aggregator can count it; it is not a silent pass.
+ * ENOENT, including a string past the V8 limit) writes `{"decision":"block","stop_unknown":true,...}`
+ * so the Stop aggregator counts it as state-unknown; it is not a silent pass.
  */
 'use strict';
 
@@ -236,7 +236,7 @@ function main() {
     }
     if (result.action === 'block' || result.action === 'unknown') {
       if (result.action === 'unknown') process.stderr.write(`pm-intake-b: unknown: ${result.reason}\n`);
-      process.stdout.write(`${JSON.stringify({ decision: result.action, reason: result.reason })}\n`);
+      process.stdout.write(`${JSON.stringify(result.action === 'unknown' ? { decision: 'block', stop_unknown: true, reason: result.reason } : { decision: 'block', reason: result.reason })}\n`);
     }
   } catch (err) {
     process.stderr.write(`pm-intake-b: fail-open: ${err && err.message}\n`);

@@ -980,8 +980,18 @@ test('startable_tasks names the same ids on refill and blocks Stop', () => {
   assert.equal(body.decision, 'block');
   assert.match(body.reason, new RegExp(CAP_A));
   assert.match(body.reason, new RegExp(CAP_B));
-  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /^tasks --all --json$/m);
+  const taskArgs = fs.readFileSync(sb.argvLog, 'utf8');
+  assert.match(taskArgs, /^tasks --all --json --max-age 30$/m);
+  assert.doesNotMatch(taskArgs, /^tasks --all --json$/m);
   fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('negative control: dropping --max-age from HUB_TASKS_ARGV fails this contract', () => {
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const needle = "const HUB_TASKS_ARGV = ['tasks', '--all', '--json', '--max-age', '30'];";
+  assert.ok(src.includes(needle));
+  const mutant = src.replace(needle, "const HUB_TASKS_ARGV = ['tasks', '--all', '--json'];");
+  assert.equal(mutant.includes(needle), false);
 });
 
 test('refill names exactly the startable_tasks ids, a live subagent mention does not hide one', () => {

@@ -390,8 +390,15 @@ function challengeContext(payload, opts = {}) {
   if (env.AUTOPILOT_PAST_RECALL === 'off') return null;
   const prompt = payload && typeof payload.prompt === 'string' ? payload.prompt : '';
   if (!hasChallenge(prompt)) return null;
-  const show = opts.fleetShow || ((id) => fleetJson(['task', 'show', id, '--json'], CHALLENGE_CMD_MS));
-  const list = opts.fleetList || (() => fleetJson(['tasks', '--all', '--json'], CHALLENGE_CMD_MS));
+  // 即時，因為 task show 沒有 --max-age；同一次執行對同一個 task id 只讀一次。時間線要看當下的 state 與留言。
+  const rawShow = opts.fleetShow || ((id) => fleetJson(['task', 'show', id, '--json'], CHALLENGE_CMD_MS));
+  const shown = new Map();
+  const show = (id) => {
+    if (!shown.has(id)) shown.set(id, rawShow(id));
+    return shown.get(id);
+  };
+  // 關鍵字對標題是提示，30 秒內的舊清單可接受。
+  const list = opts.fleetList || (() => fleetJson(['tasks', '--all', '--json', '--max-age', '30'], CHALLENGE_CMD_MS));
   const ctx = recentTexts(opts.fs || fs, payload.transcript_path, prompt, CHALLENGE_CONTEXT_MESSAGES);
   const ids = [];
   for (const text of [prompt, ...ctx.reverse()]) {

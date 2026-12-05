@@ -101,6 +101,7 @@ function bashCalls(command, out) {
 }
 
 function fleetTasks(env, run = spawnSync) {
+  // 即時，因為結案當下要看子單是否還開著；讀舊的 tasks 全表會把剛開的後續單判成不存在而誤擋。
   const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) throw new Error(`fleet tasks failed: ${(r.error && r.error.message) || (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}`}`);
   const v = JSON.parse(r.stdout);

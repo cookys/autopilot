@@ -931,7 +931,8 @@ function dropHubHeld(listed, hubRows, me) {
   });
 }
 
-const HUB_TASKS_ARGV = ['tasks', '--all', '--json'];
+// 可開工名單是提示，30 秒內的舊清單可接受。兩處 hub 讀取共用這組 argv。
+const HUB_TASKS_ARGV = ['tasks', '--all', '--json', '--max-age', '30'];
 
 function readHubRows(timeoutMs) {
   if (!(timeoutMs > 0)) return null;

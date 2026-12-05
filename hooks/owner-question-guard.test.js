@@ -784,12 +784,13 @@ test('operator-step sentence naming a 26-char task id that has a due passes', (t
   assert.equal(f.check('請你登入 thinksmart 看一下結果。')?.decision, 'block');
 });
 
-test('each task id is looked up once per run', (t) => {
+test('each task id is looked up once per evaluation and again on the next', (t) => {
   const calls = oqStubLookup(t);
   const text = `要你本人登入，追在單 ${OQ_DUE_ID}（交期今天）。另外要你本人再看，單 ${OQ_DUE_ID}。`;
   guard.unresolvedHits(text);
-  guard.unresolvedHits(text);
   assert.deepEqual(calls, [OQ_DUE_ID]);
+  guard.unresolvedHits(text);
+  assert.deepEqual(calls, [OQ_DUE_ID, OQ_DUE_ID]);
 });
 
 test('role-split description and rule explanation are not questions; deferrals still are', (t) => {

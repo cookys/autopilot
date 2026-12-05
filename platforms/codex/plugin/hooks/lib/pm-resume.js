@@ -158,7 +158,8 @@ function storeHandoff(seat, source, resumeOut, { env, run }) {
   let operator;
   if (seat.role === 'pm' && run) {
     try {
-      const r = run(['pm', 'resume', '--seat', seat.member, '--role', 'pm', '--check', '--json']);
+      // last_operator 是提示用的頭資訊，30 秒內的舊字可接受。
+      const r = run(['pm', 'resume', '--seat', seat.member, '--role', 'pm', '--check', '--json', '--max-age', '30']);
       const j = JSON.parse(String(r && r.stdout || ''));
       const lo = j && j.last_operator;
       if (typeof lo === 'string' && lo.trim()) operator = { text: lo, ts: j.last_operator_ts || j.last_operator_at };
@@ -186,6 +187,7 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
       buildResumeBlock(payload, { env, fromCache: true, skipHandoff, runner: () => ({ status: 0, stdout: c.out }) });
   };
   const run = runner || ((args) => spawnSync(bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env }));
+  // 即時，因為這段 resume 是席位要照著做的 IN_FLIGHT；讀舊表會把已結的單再派一次。
   const r = run(['pm', 'resume', '--seat', seat.member, '--role', seat.role]);
   if (r.error || r.signal) {
     const reason = r.signal || r.error.code === 'ETIMEDOUT' ? `fleet 超過 ${TIMEOUT_MS / 1000} 秒沒回` : `fleet 不在或不能執行（${r.error.code || r.error.message}）`;

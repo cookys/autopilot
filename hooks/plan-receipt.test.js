@@ -252,6 +252,21 @@ test('the real finish-triage produces a posted receipt', () => {
   assert.equal(read(box.audit), '');
 });
 
+test('同一行程第二次評估重新讀 fleet', () => {
+  const box = sandbox();
+  fs.writeFileSync(box.taskFile, JSON.stringify({ title: 'not a plan', comments: [], journal: [] }));
+  fs.rmSync(box.fleetLog, { force: true });
+  const runner = `
+    const { writeReceipt } = require(${JSON.stringify(HOOK)});
+    writeReceipt(${JSON.stringify(TASK)}, ${JSON.stringify(box.pm)});
+    writeReceipt(${JSON.stringify(TASK)}, ${JSON.stringify(box.pm)});
+  `;
+  const res = spawnSync(process.execPath, ['-e', runner], { env: box.env, encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  const shows = read(box.fleetLog).split('\n').filter((line) => line.split(' ')[1] === 'show');
+  assert.ok(shows.length >= 2, `fleet show lines ${shows.length}: ${shows.join('|')}`);
+});
+
 test('child timeouts fit inside the hooks.json timeout', () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8'));
   const entry = config.hooks.PostToolUse.flatMap((m) => m.hooks)

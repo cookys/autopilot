@@ -464,6 +464,7 @@ function findOwnerQuestion(text) { return findHits(text)[0]?.sentence || null; }
 // never runs a real fleet. Returns the parsed object, or null when the exit status is not 0,
 // the output is not a JSON object, or the fleet binary is missing.
 function defaultFleetTaskLookup(id) {
+  // 即時，因為 task show 沒有 --max-age；lookupTask 同一次評估對同一個 task id 只讀一次。
   const r = spawnSync('fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8',
     timeout: 2000,
@@ -477,15 +478,23 @@ function defaultFleetTaskLookup(id) {
 }
 
 let fleetTaskLookup = defaultFleetTaskLookup;
-// One lookup per task id per run; swapping the lookup (tests) starts a fresh cache.
-let taskCache = new Map();
+// One lookup per task id per evaluation. Null outside an evaluation so the next call re-reads fleet.
+let taskCache = null;
 
 function setFleetTaskLookup(fn) {
   fleetTaskLookup = typeof fn === 'function' ? fn : defaultFleetTaskLookup;
+  taskCache = null;
+}
+
+function withShowCache(fn) {
+  if (taskCache) return fn();
   taskCache = new Map();
+  try { return fn(); }
+  finally { taskCache = null; }
 }
 
 function lookupTask(id) {
+  if (!taskCache) return fleetTaskLookup(id);
   if (!taskCache.has(id)) taskCache.set(id, fleetTaskLookup(id));
   return taskCache.get(id);
 }
@@ -523,6 +532,10 @@ function quotedDueIsReal(taskId, due, now) {
 }
 
 function hasDueTask(sentence, opts = {}) {
+  return withShowCache(() => hasDueTaskNow(sentence, opts));
+}
+
+function hasDueTaskNow(sentence, opts) {
   const now = typeof opts.now === 'number' ? opts.now : Date.now();
   if (namesTaskWithDue(sentence)) return true;
   return [...sentence.matchAll(FLEET_DUE)].some(([, taskId, due]) => {
@@ -599,6 +612,10 @@ function paragraphHasTaskId(text, sentence) {
 }
 
 function unresolvedHits(text, cwd = process.cwd(), excludedIds = null) {
+  return withShowCache(() => unresolvedHitsNow(text, cwd, excludedIds));
+}
+
+function unresolvedHitsNow(text, cwd, excludedIds) {
   const escapes = escapeRecords(text);
   return findHits(text).filter(({ sentence, classes }) => !hasLiveCard(sentence, cwd, excludedIds) && !hasDueTask(sentence)
     && !paragraphHasTaskId(text, sentence)
@@ -765,6 +782,10 @@ function lastAssistantText(transcript) {
 }
 
 function collectProblems(text, input = {}) {
+  return withShowCache(() => collectProblemsNow(text, input));
+}
+
+function collectProblemsNow(text, input) {
   const notes = [];
   const cwd = input.cwd || process.cwd();
   let rs = { root: null, unbound: [] };
@@ -870,6 +891,10 @@ function applyShortCorrection(prevProblems, corrText, corrProblems, cwd = proces
 }
 
 function reasonForTurn(input, text, prev) {
+  return withShowCache(() => reasonForTurnNow(input, text, prev));
+}
+
+function reasonForTurnNow(input, text, prev) {
   const cur = collectProblems(text, input);
   let problems = cur.problems;
   if (prev && text.length <= SHORT_CORRECTION_MAX) {

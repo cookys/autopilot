@@ -76,14 +76,19 @@ function readFleetTasks(opts = {}) {
     const out = execFileSync('fleet', ['tasks', '--json'], {
       encoding: 'utf8',
       timeout: opts.timeoutMs || 5000,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
     });
     const parsed = JSON.parse(out);
     const list = Array.isArray(parsed) ? parsed : (parsed.tasks || []);
     return { ok: true, tasks: mergeExtra(list) };
   } catch (err) {
-    if (extraTasks.length) return { ok: true, tasks: extraTasks };
-    return { ok: false, error: `fleet tasks --json 執行失敗: ${err.message}`, tasks: [] };
+    const status = err && err.status;
+    const tail = String((err && err.stderr) || '').trim().split('\n').pop() || '';
+    // A local extra file does not turn a failed or unparsed fleet read into a complete sweep.
+    return {
+      ok: false,
+      error: `狀態未知：fleet tasks 讀失敗或截斷${status != null ? ` exit ${status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑 fleet tasks --json，或查 counts。`,
+    };
   }
 }
 

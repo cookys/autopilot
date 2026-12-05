@@ -35,6 +35,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const stopLib = require('../../hooks/stop-aggregator-lib');
+const { classifyFleetRead } = require('./pm-readback');
 const { configPath } = require('./config-path');
 const { GENERATION_CAP } = require('./repair-recheck');
 
@@ -266,13 +267,25 @@ function checkReceipt({ receipt, planRaw, plan, gateCfg, files }) {
 }
 
 function fleetRun(env, args) {
-  const r = spawnSync(env.FLEET_BIN || 'fleet', args, { env, encoding: 'utf8', timeout: 30000 });
-  return { ok: !r.error && r.status === 0, out: `${r.stdout || ''}`, err: `${r.stderr || ''}` };
+  const r = spawnSync(env.FLEET_BIN || 'fleet', args, { env, encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
+  const kind = classifyFleetRead(r);
+  return {
+    ok: kind.kind === 'ok',
+    status: r.status,
+    unknown: kind.kind === 'unknown',
+    out: `${r.stdout || ''}`,
+    err: `${r.stderr || ''}${r.signal ? ` signal ${r.signal}` : ''}`,
+  };
 }
 
 function checkFixOf(value, root, env) {
   if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value)) {
-    if (!fleetRun(env, ['task', 'show', value, '--json']).ok) throw new Block('fix_of_unknown', `Fix-of task ${value} does not exist`);
+    const shown = fleetRun(env, ['task', 'show', value, '--json']);
+    if (shown.unknown) {
+      const tail = shown.err.trim().split('\n').pop() || '';
+      throw new Block('fix_of_unknown', `狀態未知：Fix-of task ${value} 讀失敗或截斷${shown.status != null ? ` exit ${shown.status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑 fleet task show，或查 counts。`);
+    }
+    if (!shown.ok) throw new Block('fix_of_unknown', `Fix-of task ${value} does not exist`);
   } else if (/^[0-9a-f]{7,40}$/.test(value)) {
     if (git(root, ['cat-file', '-e', `${value}^{commit}`]).status !== 0) throw new Block('fix_of_unknown', `Fix-of commit ${value} does not exist`);
   } else throw new Block('fix_of_unknown', 'Fix-of must be a 26-char task id or a commit sha');

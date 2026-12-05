@@ -206,6 +206,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_PM_RESUME_TIMEOUT_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/pm-accept-drain.sh"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_PM_RESUME_STOP",
       "kind": "env",
       "audience": "internal",
@@ -3166,7 +3178,9 @@
         "scripts/affected-suites.js"
       ],
       "doc": null,
-      "relates": ["AUTOPILOT_TEST_JOBS"],
+      "relates": [
+        "AUTOPILOT_TEST_JOBS"
+      ],
       "note": "Niceness of each affected-suites child (nice -n). Default 19. Values above 19 are clamped. A non-integer falls back to 19."
     },
     {
@@ -3179,7 +3193,9 @@
         "scripts/affected-suites.js"
       ],
       "doc": null,
-      "relates": ["AUTOPILOT_TEST_JOBS"],
+      "relates": [
+        "AUTOPILOT_TEST_JOBS"
+      ],
       "note": "node --test --test-concurrency for one affected-suites child, and UV_THREADPOOL_SIZE when the caller left it unset. Default 1 so a suite does not fan out across every core."
     },
     {
@@ -7135,6 +7151,19 @@
       "doc": null,
       "relates": [],
       "note": "off, 0 or false lets a Stop through even when this seat has startable fleet tasks and this turn launched no subagent. Unset keeps the stop-fill gate on (at most two blocks per turn)."
+    },
+    {
+      "name": "AUTOPILOT_STOP_MEMBER_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/stop-aggregator-lib.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Positive integer milliseconds that replaces every stop-aggregator member timeout. Unset keeps each member META timeout. Used by tests."
     },
     {
       "name": "AUTOPILOT_STOP_ONCE",

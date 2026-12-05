@@ -1,0 +1,194 @@
+{
+  "plan": "pm:knowledge/plans/2026-12-05-truncation-fix.md@5a03b5f99edc27cb394f3922a8903a52d1abbf3d#autopilot-callers",
+  "plan_base_sha": "5a03b5f99edc27cb394f3922a8903a52d1abbf3d",
+  "trio_artifact": "trio-autopilot-callers.json",
+  "pm_ruling": "01M92XR4058MBYM6X16RXYP706",
+  "note": "PM ruling 01M92XR4058MBYM6X16RXYP706: generation 5 of cap 2 adjudicated (follows 01M92N374YDQPTA645ND2HSWNM); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "autopilot-callers",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "09d28ef97f73ef6f212c1e842b474b76c5ba8af0",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"🟠 [spool-read-unknown] MUST-FIX After fleet succeeds, a spool-file read failure (for example, an I/O error from the temporary filesystem) reaches the unguarded TEXT=$(cat \\\"$outf\\\") assignment without reporting 狀態未知. Guard this assignment with || die using the unknown-state message in both copies.\",\"class\":\"unreported-read-failure\",\"class_sites\":[\"scripts/pm-accept-drain.sh:50\",\"platforms/codex/plugin/scripts/pm-accept-drain.sh:50\"]}",
+      "findings_list": [
+        "{\"claim\":\"🟠 [spool-read-unknown] MUST-FIX After fleet succeeds, a spool-file read failure (for example, an I/O error from the temporary filesystem) reaches the unguarded TEXT=$(cat \\\"$outf\\\") assignment without reporting 狀態未知. Guard this assignment with || die using the unknown-state message in both copies.\",\"class\":\"unreported-read-failure\",\"class_sites\":[\"scripts/pm-accept-drain.sh:50\",\"platforms/codex/plugin/scripts/pm-accept-drain.sh:50\"]}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/tmp/dispatch-review-log-YBOFjn",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "e3e589e31007f3744022bff5cb1f7a6e30136fbbe725d294edf9a765982ac595",
+      "head_sha": "09d28ef97f73ef6f212c1e842b474b76c5ba8af0"
+    },
+    "basis": "pm_adjudicated",
+    "generation": 5,
+    "generation_cap": 2,
+    "pm_msg": "01M92XR4058MBYM6X16RXYP706",
+    "follows_task": "01M92N374YDQPTA645ND2HSWNM"
+  },
+  "files": [
+    {
+      "path": "hooks/close-dangling-guard.js",
+      "mode": "100644",
+      "before": "fc3a71119da35945bb38390a2e2a3db5a4daf97f",
+      "after": "e26e2dd6c56ea615eda16e717dffcb9f83eec75b"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "2d9aaf80eb99f6bb0cd2a76514725884fcb7f20f",
+      "after": "70d874642cb0bae2dd2083f158a4b4db5923556b"
+    },
+    {
+      "path": "hooks/lane-rule-landing-guard.js",
+      "mode": "100755",
+      "before": "151828bc7cdadb4447b1e709f16905ca768f1338",
+      "after": "adb5e915c294d370181cd41743cab3137489cdd7"
+    },
+    {
+      "path": "hooks/lib/owner-question-rules.js",
+      "mode": "100644",
+      "before": "7423130af88b8d661be6b826c546f1fc8bfe198b",
+      "after": "e90949bb5ebad1bcb1a1c5c187b5f537bec45ed7"
+    },
+    {
+      "path": "hooks/lib/pm-resume.js",
+      "mode": "100644",
+      "before": "2c9b51f61e296b1a002825c829d91c63f35e13cf",
+      "after": "26d5ebc0d6f3aee36c1abc84fcd4309d7d4fa513"
+    },
+    {
+      "path": "hooks/past-reference-recall.js",
+      "mode": "100644",
+      "before": "a069ceef12137b943b8975612a170d226179fdec",
+      "after": "df20920432b5d6db54aa8cc3a4e132d6aedf11ef"
+    },
+    {
+      "path": "hooks/plan-receipt.js",
+      "mode": "100644",
+      "before": "f9b5e22243d7d635e1ed71542a302590ca9b5f77",
+      "after": "5023bb1ee10e13a9cdedf48c6ed20c88c62d9249"
+    },
+    {
+      "path": "hooks/pm-backlog-stop-gate.js",
+      "mode": "100644",
+      "before": "352ae095144b594d6260ddb5b3e5abda56ee2d59",
+      "after": "0ce368163d6179842130da11910e5b964e7739a5"
+    },
+    {
+      "path": "hooks/pm-p0-stop-gate.js",
+      "mode": "100644",
+      "before": "bfae080f77851b73db09927c79c9bd4f21986177",
+      "after": "bf2a6ce391db6910739d7dfd40c0d7efc4fed7b3"
+    },
+    {
+      "path": "hooks/pm-terminal-call-guard.js",
+      "mode": "100644",
+      "before": "5682531113e903bdebcab063685a08525e360ea6",
+      "after": "1c830e44530b79528ae40a52066bfacbb6b0bf1d"
+    },
+    {
+      "path": "hooks/stop-aggregator-lib.js",
+      "mode": "100644",
+      "before": "e9b924c428dd996d4bdfc60c2095c210fcc8df26",
+      "after": "2801e5ece43ee2ddb6faa6d9a4c3079808843b68"
+    },
+    {
+      "path": "hooks/subagent-refill.js",
+      "mode": "100644",
+      "before": "5607edb2d203a1186b8fbfed8b56461722abde25",
+      "after": "57334a413333667e743d07690001c9fb13e258dd"
+    },
+    {
+      "path": "scripts/card-exception-grant.js",
+      "mode": "100755",
+      "before": "be4ff376133cf82421c39007a78c5c89dd9bf560",
+      "after": "cc24ad0fe72619bf5686ad70f4cac02a46f109fe"
+    },
+    {
+      "path": "scripts/check-test-cli-timeout.js",
+      "mode": "100644",
+      "before": "59247eb1184bf388a028ca38b6a326ab274ac7d0",
+      "after": "5461b557c33f2324634b98df2cb413dab57e8e21"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "97b65ffe178f3247f38bb65d9f70509bb87103f5",
+      "after": "2db65ffc09c912b316b945ec20eeda90679e2985"
+    },
+    {
+      "path": "scripts/lib/dispatch-usage.js",
+      "mode": "100644",
+      "before": "db0002a76890b73c4a728175fce6fa343b69a4f2",
+      "after": "e2b41e5a4349ffad14e3e32e95cdba22b72382c1"
+    },
+    {
+      "path": "scripts/lib/new-mechanism-gate.js",
+      "mode": "100644",
+      "before": "1e15a080d09c83ad6b4d01f44ac98bb766ef24bf",
+      "after": "9115955162869ff3c1826eab045c920fda4057a9"
+    },
+    {
+      "path": "scripts/lib/pm-readback.js",
+      "mode": "100644",
+      "before": "11f2e29c69687bf4b1ebdbe43b261dd1a2b43bdd",
+      "after": "6b12e09e469865da1ed2213e040a0812c2f23ddd"
+    },
+    {
+      "path": "scripts/lib/route-fallback.js",
+      "mode": "100644",
+      "before": "3d03b33535e4911b0924adbe8ef916d0cf668a01",
+      "after": "0af4f728a7bab8988bc711f0f031e5acc065d26e"
+    },
+    {
+      "path": "scripts/open-decision.js",
+      "mode": "100755",
+      "before": "4c5caaf8b6775e1946b4c31c9bf3e4b28e42b4e9",
+      "after": "b94a9446951ce5587363c37d7fdb4fb9ce08040d"
+    },
+    {
+      "path": "scripts/pm-accept-drain.sh",
+      "mode": "100755",
+      "before": "e5f26778880b59402a1ed0a9d20d1ac5e026a454",
+      "after": "42b9643f9cdb5f867917b3bbeaad72b19aa524fb"
+    },
+    {
+      "path": "scripts/profile-health.js",
+      "mode": "100755",
+      "before": "4839b9740fe9b43c90de1d7a2b07bc4c03f06416",
+      "after": "ccb70907d699867d327e8d5fc1c3eb805ad00529"
+    },
+    {
+      "path": "scripts/quota-provider-sync.js",
+      "mode": "100644",
+      "before": "842cd8edb61da5d145e9105e4cbe0d89f796c5a6",
+      "after": "b0174474768d5ceafde6d55c7cb8868f785813e9"
+    },
+    {
+      "path": "scripts/quota-wait-check.js",
+      "mode": "100644",
+      "before": "1222e0a8c8b31c1982840ae805999ebeb636ccdd",
+      "after": "f1a9481597e49517c6124a5250ae80967fc870b4"
+    },
+    {
+      "path": "scripts/quota-wait-sweep.js",
+      "mode": "100644",
+      "before": "4f45cdf5eaed22f9a9e332ef58fa980842c8a68a",
+      "after": "8d1167400ef632d6c0034c84e4c9842e45fd3210"
+    },
+    {
+      "path": "scripts/rc-alarm.js",
+      "mode": "100755",
+      "before": "97c51783b56568c58e3462d1b3347b139dbf4a10",
+      "after": "e1a4525ad666c32638b8d4a1771970f011ed52cc"
+    }
+  ]
+}

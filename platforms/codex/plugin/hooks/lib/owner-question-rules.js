@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { configPath } = require('../../scripts/lib/config-path.js');
+const { classifyFleetRead } = require('../../scripts/lib/pm-readback.js');
 
 // The whole-process.env scanner does not understand regex literals, and the
 // backtick in shellQuotePath below opens a template it never closes. A
@@ -462,19 +463,37 @@ function findOwnerQuestion(text) { return findHits(text)[0]?.sentence || null; }
 // A task's fleet record as JSON (fields top level: next_evidence_due, hard_deadline, state).
 // The default shells out to `fleet task show <id> --json`; tests inject a fake so a test
 // never runs a real fleet. Returns the parsed object, or null when the exit status is not 0,
-// the output is not a JSON object, or the fleet binary is missing.
+// the output is not a JSON object, or the fleet binary is missing. Exit 3/4 and a timeout are
+// unknown: null does not count as a task that has a due (the due escape stays closed).
 function defaultFleetTaskLookup(id) {
   // 即時，因為 task show 沒有 --max-age；lookupTask 同一次評估對同一個 task id 只讀一次。
   const r = spawnSync('fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8',
     timeout: 2000,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 8 * 1024 * 1024,
   });
-  if (r.error || r.status !== 0) return null;
+  // Exit 3/4, a signal, a null status, a timeout, or any other non-zero that does not prove
+  // the task is absent: do not parse stdout. A truncated JSON body must not count as a due.
+  // Null stays the conservative result. Those unread cases also say 狀態未知.
+  const kind = classifyFleetRead(r);
+  if (kind.kind !== 'ok') {
+    const errCode = r.error && (r.error.code || r.error.message) || r.signal || '';
+    if (kind.kind === 'unknown') {
+      try {
+        process.stderr.write(`owner-question: 狀態未知：fleet task show ${id} 讀失敗或截斷${r.status != null ? ` exit ${r.status}` : ''}${errCode ? ` ${errCode}` : ''}。補救：重跑 fleet task show，或查 counts。\n`);
+      } catch { /* diagnostic only; the due escape stays closed */ }
+    }
+    return null;
+  }
   try {
     const parsed = JSON.parse(r.stdout);
     return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch { return null; }
+  } catch (e) {
+    try {
+      process.stderr.write(`owner-question: 狀態未知：fleet task show ${id} 讀失敗或截斷（bad json: ${e.message}）。補救：重跑 fleet task show，或查 counts。\n`);
+    } catch { /* diagnostic only */ }
+    return null;
+  }
 }
 
 let fleetTaskLookup = defaultFleetTaskLookup;

@@ -24,8 +24,9 @@ const FAKE_FLEET = [
   "const fs = require('fs'); const path = require('path');",
   "const a = process.argv.slice(2); const d = process.env.FAKE_FLEET_DIR || '';",
   "const has = (f) => d && fs.existsSync(path.join(d, f));",
-  "if (a[0] === 'tasks') { process.stdout.write(has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'); process.exit(0); }",
+  "if (a[0] === 'tasks') { if (has('tasks.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); } process.stdout.write(has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'); process.exit(0); }",
   "const id = a[2];",
+  "if (has(id + '.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); }",
   "if (has(id + '.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(path.join(d, id + '.slow'), 'utf8')) * 1000);",
   "if (has(id + '.notfound')) { process.stderr.write(\"no task '\" + id + \"' in this courier's table or at the hub\\nfinished tasks older than 3 days are archived: add --archive to search them\\n\"); process.exit(1); }",
   "if (has(id + '.json')) { process.stdout.write(fs.readFileSync(path.join(d, id + '.json'), 'utf8')); process.exit(0); }",
@@ -36,7 +37,9 @@ fs.writeFileSync(path.join(DEFBIN, 'fleet'), `#!${process.execPath}\n${FAKE_FLEE
 function fakeDir(spec = {}) {
   const dir = fs.mkdtempSync(path.join(TMP, 'ff-'));
   for (const [id, v] of Object.entries(spec)) {
-    if (id === 'tasks') fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(v));
+    if (id === 'tasks' && v === 'trunc') fs.writeFileSync(path.join(dir, 'tasks.trunc'), '');
+    else if (id === 'tasks') fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(v));
+    else if (v === 'trunc') fs.writeFileSync(path.join(dir, id + '.trunc'), '');
     else if (v === 'notfound') fs.writeFileSync(path.join(dir, id + '.notfound'), '');
     else if (v && v.slow) fs.writeFileSync(path.join(dir, id + '.slow'), String(v.slow));
     else fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(v));
@@ -329,15 +332,16 @@ test('missing session id stays fail-open when read-back is on', () => {
   assert.ok(passed(r), r.stderr);
 });
 
-function fleetBin(dir, { sleepS = 0, ok = true, task } = {}) {
+function fleetBin(dir, { sleepS = 0, ok = true, task, status } = {}) {
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   if (task) fs.writeFileSync(path.join(dir, 'task.json'), JSON.stringify(task));
+  const code = status == null ? (ok ? 0 : 1) : status;
   const script = [
     '#!/bin/sh',
     'sleep ' + sleepS,
     ok ? 'cat "$FLEET_TASK_JSON"' : 'echo nope >&2',
-    'exit ' + (ok ? '0' : '1'),
+    'exit ' + code,
     '',
   ].join('\n');
   fs.writeFileSync(path.join(bin, 'fleet'), script, { mode: 0o755 });
@@ -361,7 +365,7 @@ test('a credential whose live show fails is refused; a matching show is allowed'
     session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` },
   }, { env: rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${badBin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(TMP, 'fleet-bad', 'task.json') }) });
   assert.ok(denied(bad), bad.stderr);
-  assert.match(bad.stderr, /fleet task show 失敗/);
+  assert.match(bad.stderr, /狀態未知/);
   const goodDir = path.join(TMP, 'fleet-good');
   const goodBin = fleetBin(goodDir, { task });
   const good = run({
@@ -375,15 +379,22 @@ test('show-failure mutant allows a credential when fleet task show fails', () =>
   const live = fs.mkdtempSync(path.join('/dev/shm', 'ptcg-live-'));
   const sid = 'show-mut';
   readback.recordCred(sid, A, 'stale', { AUTOPILOT_LIVE_DIR: live });
-  const bin = fleetBin(path.join(TMP, 'fleet-mut'), { ok: false });
+  // Exit 3 is an incomplete read. The action gate must block; removing that one line must let it through.
+  const bin = fleetBin(path.join(TMP, 'fleet-mut'), { ok: false, status: 3 });
   const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}` });
   const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
-  const file = mutant('showfail', "problems.push(`有讀回憑據，但 fleet task show 失敗（${id}）。先跑 node scripts/pm-task-readback.js ${id}`);\n      continue;", 'continue;');
+  const file = mutant('showfail', "if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', c.id, r && r.why));", 'if (false) problems.push(unknownProblem(\'fleet task show\', c.id, r && r.why));');
+  const both = path.join(__dirname, `.mut-showfail-both-${process.pid}.js`);
+  fs.writeFileSync(both, fs.readFileSync(file, 'utf8').replace("problems.push(unknownProblem('fleet task show', id, shown && shown.why));", '/* dropped unknown */'));
   try {
-    assert.ok(denied(run(input, { env })), 'real hook must deny');
-    const slipped = run(input, { env, hook: file });
+    const real = run(input, { env });
+    assert.ok(denied(real), real.stderr);
+    assert.match(real.stderr, /狀態未知/);
+    const onlyAction = run(input, { env, hook: file });
+    assert.ok(denied(onlyAction), onlyAction.stderr);
+    const slipped = run(input, { env, hook: both });
     assert.ok(passed(slipped), slipped.stderr);
-  } finally { fs.rmSync(file, { force: true }); }
+  } finally { fs.rmSync(file, { force: true }); fs.rmSync(both, { force: true }); }
 });
 
 test('the guard show times out at 3.5s and then refuses; a 20s timeout would accept the same slow show', () => {
@@ -396,7 +407,7 @@ test('the guard show times out at 3.5s and then refuses; a 20s timeout would acc
   const bin = fleetBin(dir, { sleepS: 4, task });
   const env = rbOn({ AUTOPILOT_LIVE_DIR: live, PATH: `${bin}:${process.env.PATH}`, FLEET_TASK_JSON: path.join(dir, 'task.json') });
   const input = { session_id: sid, tool_name: 'Bash', tool_input: { command: `fleet task accept ${A}` } };
-  const file = mutant('showtimeout', 'timeout: 3500', 'timeout: 20000');
+  const file = mutant('showtimeout', 'Math.min(3500, left)', 'Math.min(20000, left)');
   try {
     const real = run(input, { env, timeout: 8000 });
     assert.ok(denied(real), real.stderr);
@@ -691,12 +702,23 @@ test('sample 3: a successor disposition plus a 併入 id verifies the 併入 id 
   assert.match(r.stderr, new RegExp(Y));
 });
 
-test('sample 3: a slow show fails open and writes an audit row', () => {
+test('sample 3: a slow show is an unknown read and blocks', () => {
   const log = path.join(TMP, 'audit-slow.jsonl');
   const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log, ...fakeDir({ [X]: { slow: 5 } }) };
   const r = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env, timeout: 9000 });
-  assert.ok(passed(r), r.stderr);
-  assert.match(fs.readFileSync(log, 'utf8'), /cancel-target-show-failed-open/);
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, /狀態未知/);
+});
+
+test('truncation of a cancel target show or the accept task list blocks', () => {
+  const cancel = bash(cancelCmd(`併入 ${X}\n殘餘: successor:${X}`), { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [X]: 'trunc' }) } });
+  assert.ok(denied(cancel), cancel.stderr);
+  assert.match(cancel.stderr, /狀態未知/);
+  const t = show({ task_id: A, result: { text: '做完了，建議下一步另開單處理 X' } });
+  const accept = bash(`fleet task accept ${A}`, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ [A]: t, tasks: 'trunc' }) } });
+  assert.ok(denied(accept), accept.stderr);
+  assert.match(accept.stderr, /狀態未知/);
+  assert.doesNotMatch(accept.stderr, /failed-open/);
 });
 
 test('guard =off writes an audit row', () => {

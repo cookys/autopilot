@@ -70,6 +70,27 @@ assert_contains "$out" "6 tasks -> 6 queues" "unreadable keeps task"; assert_not
 "$S" --bogus 1 >/dev/null 2>&1; assert_exit_code 2 $? "unknown option"
 "$S" --input "$TEST_TMP/nope" >/dev/null 2>&1; assert_exit_code 2 $? "missing input file"
 
+# live resume is bounded: a sleeping fleet past AUTOPILOT_PM_RESUME_TIMEOUT_S is unknown, not a hang.
+# Outer timeout is the red-case net: the old unbounded call would still be inside sleep when this fires.
+printf '%s\n' '#!/bin/sh' 'sleep 30' > "$TEST_TMP/fleet-sleep"; chmod +x "$TEST_TMP/fleet-sleep"
+set +e
+tout=$(timeout 15 env FLEET_BIN="$TEST_TMP/fleet-sleep" AUTOPILOT_PM_RESUME_TIMEOUT_S=1 "$S" 2>"$TEST_TMP/resume-err")
+trc=$?
+set -e
+assert_neq "$trc" "0" "sleeping resume is not success"
+assert_neq "$trc" "124" "the script itself returns before the outer timeout"
+assert_contains "$(cat "$TEST_TMP/resume-err")" "狀態未知" "timeout is the unknown-state die"
+assert_eq "$tout" "" "no drain text on a failed resume"
+
+# a fleet that ignores SIGTERM is still killed after the grace period (timeout --kill-after).
+printf '%s\n' '#!/bin/sh' "trap '' TERM" 'sleep 30' > "$TEST_TMP/fleet-term"; chmod +x "$TEST_TMP/fleet-term"
+set +e
+tout=$(timeout 15 env FLEET_BIN="$TEST_TMP/fleet-term" AUTOPILOT_PM_RESUME_TIMEOUT_S=1 "$S" 2>"$TEST_TMP/resume-err2")
+trc=$?
+set -e
+assert_neq "$trc" "124" "a TERM-ignoring resume is killed before the outer timeout"
+assert_contains "$(cat "$TEST_TMP/resume-err2")" "狀態未知" "TERM-ignoring resume is the unknown-state die"
+
 # the Stop gate wires the script in (source check) and the block reason carries the Agent calls (functional in pm-backlog-stop-gate.test.js)
 assert_contains "$(cat "$REPO_ROOT/hooks/pm-backlog-stop-gate.js")" "pm-accept-drain.sh" "gate references the drain script"
 finalize_test

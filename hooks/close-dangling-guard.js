@@ -19,7 +19,8 @@
  *
  * SUNSET: removed together with the fleet writer's own dangling-close check (plan §8 #2).
  * Opt-out: AUTOPILOT_CLOSE_DANGLING_GUARD=off|0|false|no (the skip writes an audit row).
- * Fail-open: any internal error or a fleet timeout -> one stderr line, one audit row, exit 0.
+ * Fleet read failure, exit 3 (incomplete) or exit 4 (source unreadable): action-type block (exit 2) naming 狀態未知.
+ * Other internal errors: one stderr line, one audit row, exit 0.
  */
 'use strict';
 require('./_shared/hook-log.js').armStats('close-dangling-guard', module);
@@ -27,6 +28,7 @@ require('./_shared/hook-log.js').armStats('close-dangling-guard', module);
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const { logTarget } = require('./_shared/hook-log.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 const dangling = require('../scripts/lib/dangling-close.js');
@@ -100,11 +102,21 @@ function bashCalls(command, out) {
   for (const inner of subs) bashCalls(inner, out);
 }
 
+function fleetUnknown(why) {
+  const e = new Error(why);
+  e.fleetUnknown = true;
+  return e;
+}
+
 function fleetTasks(env, run = spawnSync) {
   // 即時，因為結案當下要看子單是否還開著；讀舊的 tasks 全表會把剛開的後續單判成不存在而誤擋。
   const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
-  if (r.error || r.status !== 0) throw new Error(`fleet tasks failed: ${(r.error && r.error.message) || (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}`}`);
-  const v = JSON.parse(r.stdout);
+  const tail = String(r.stderr || '').trim().split('\n').pop() || '';
+  if (classifyFleetRead(r).kind !== 'ok') {
+    throw fleetUnknown(`fleet tasks failed: ${(r.error && r.error.message) || tail || `exit ${r.status}`}`);
+  }
+  let v;
+  try { v = JSON.parse(r.stdout); } catch (e) { throw fleetUnknown(`fleet tasks failed: unparseable JSON: ${e.message}`); }
   return Array.isArray(v) ? v : (v && Array.isArray(v.tasks) ? v.tasks : []);
 }
 
@@ -160,6 +172,11 @@ function main() {
   }
   let problems;
   try { problems = decide(input, env); } catch (e) {
+    if (e && e.fleetUnknown) {
+      process.stderr.write(`BLOCKED: 狀態未知（${e.message}）。請重讀 fleet tasks 或查 counts。\n`);
+      audit('unknown', 'block', true, env);
+      process.exit(2);
+    }
     process.stderr.write(`${HOOK}: ${e.message}\n`);
     audit('fail-open', 'allow', false, env);
     return;

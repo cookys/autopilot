@@ -18,23 +18,47 @@ function env() {
 }
 const run = (e, r) => buildResumeBlock({ source: 'compact', session_id: 'sid-1' }, { env: e, runner: () => r });
 
-test('timeout after a good run: cached block with its age, in-flight id kept, marker ok', () => {
+test('timeout after a good run: live read is unknown; cache is historical and not a successful resume', () => {
   const { dir, env: e } = env();
   try {
     assert.ok(run(e, ok).includes(ID));
     const out = run(e, timedOut);
-    assert.ok(out.includes('即時讀取失敗') && out.includes('快取') && out.includes('分鐘前'), out);
-    assert.ok(out.includes(ID), 'cached in-flight id must be injected');
-    assert.strictEqual(readMarker('sid-1', e).ok, true);
+    assert.match(out, /狀態未知/);
+    assert.ok(out.includes('快取') && out.includes('分鐘前'), out);
+    assert.ok(out.includes(ID), 'cached text may stay as historical context');
+    assert.ok(!out.includes('<fleet-pm-resume'), out);
+    assert.strictEqual(readMarker('sid-1', e).ok, false);
+    assert.strictEqual(readMarker('sid-1', e).unknown, true);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('timeout with no cache: still the one-line failure, marker not ok (negative control)', () => {
+test('timeout with no cache: explicit unknown, marker not ok (negative control)', () => {
   const { dir, env: e } = env();
   try {
     const out = run(e, timedOut);
-    assert.ok(out.includes('resume 讀不到') && !out.includes(ID), out);
+    assert.match(out, /狀態未知/);
+    assert.ok(!out.includes(ID), out);
     assert.strictEqual(readMarker('sid-1', e).ok, false);
+    assert.strictEqual(readMarker('sid-1', e).unknown, true);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a 40 minute cache is not injected; the block says the state is unknown', () => {
+  const { dir, env: e } = env();
+  try {
+    run(e, ok);
+    const f = path.join(dir, 'autopilot', 'pm-resume');
+    const cacheFile = fs.readdirSync(f).find((n) => n.startsWith('cache-'));
+    const p = path.join(f, cacheFile);
+    const old = JSON.parse(fs.readFileSync(p, 'utf8'));
+    old.at -= 40 * 60000;
+    fs.writeFileSync(p, JSON.stringify(old));
+    const out = run(e, { status: 1, stderr: 'hub truncated\n', stdout: '' });
+    assert.match(out, /狀態未知/);
+    assert.match(out, /hub truncated/);
+    assert.ok(!out.includes(ID), out);
+    assert.strictEqual(readMarker('sid-1', e).ok, false);
+    assert.strictEqual(readMarker('sid-1', e).unknown, true);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

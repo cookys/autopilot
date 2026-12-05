@@ -72,6 +72,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 
 const TEN_MIN_MS = 10 * 60 * 1000;
 const DELIVERED_TTL_MS = 120 * 1000;
@@ -931,15 +932,22 @@ function dropHubHeld(listed, hubRows, me) {
   });
 }
 
-// 可開工名單是提示，30 秒內的舊清單可接受。兩處 hub 讀取共用這組 argv。
-const HUB_TASKS_ARGV = ['tasks', '--all', '--json', '--max-age', '30'];
+// Live hub table. A truncated or failed read is degraded and must not reuse an older startable judgment.
+const HUB_TASKS_ARGV = ['tasks', '--all', '--json'];
+const HUB_MAX_BUFFER = 64 * 1024 * 1024;
 
 function readHubRows(timeoutMs) {
-  if (!(timeoutMs > 0)) return null;
-  const parsed = parseFleet(runFleet(fleetBin(), HUB_TASKS_ARGV, timeoutMs, 1024 * 1024));
-  if (!parsed.ok) return null;
+  if (!(timeoutMs > 0)) return { ok: false, degraded: 'timeout', rows: null };
+  const res = runFleet(fleetBin(), HUB_TASKS_ARGV, timeoutMs, HUB_MAX_BUFFER);
+  if (classifyFleetRead(res).kind !== 'ok') {
+    const why = res && res.error ? (res.error.code || 'error') : `rc ${res && res.status}`;
+    return { ok: false, degraded: why, rows: null };
+  }
+  const parsed = parseFleet(res);
+  if (!parsed.ok) return { ok: false, degraded: parsed.why, rows: null };
   const rows = taskList(parsed.doc);
-  return Array.isArray(rows) ? rows : null;
+  if (!Array.isArray(rows)) return { ok: false, degraded: 'parse', rows: null };
+  return { ok: true, degraded: null, rows };
 }
 
 // One legacy fallback for a floor seat that has no startable_tasks array.
@@ -1217,9 +1225,16 @@ function onStopFill(payload) {
     const listed = seat.startable_tasks.filter((row) => row && typeof row.task_id === 'string' && row.task_id);
     const uncapped = listed.filter((row) => row.budget_capped !== true);
     if (listed.length > 0 && uncapped.length === 0) { advisory('budget'); return; }
-    const hubRows = readHubRows(left());
-    if (hubRows == null) { advisory('hub'); return; }
-    let kept = dropHubHeld(uncapped, hubRows, address);
+    const hub = readHubRows(left());
+    if (!hub.ok) {
+      audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
+      process.stdout.write(`${JSON.stringify({
+        decision: 'block',
+        reason: `狀態未知（hub ${hub.degraded}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`,
+      })}\n`);
+      return;
+    }
+    let kept = dropHubHeld(uncapped, hub.rows, address);
     if (onCtlHost(address)) {
       const work = kept.filter((row) => !isBuildTestRow(row));
       if (kept.length > 0 && work.length === 0) { advisory('ctl-build'); return; }
@@ -1234,10 +1249,18 @@ function onStopFill(payload) {
     noteLegacyFallback();
     const tasksWait = left();
     const tasks = typeof tasksWait === 'number'
-      ? runFleet(fleetBin(), HUB_TASKS_ARGV, tasksWait, 1024 * 1024)
+      ? runFleet(fleetBin(), HUB_TASKS_ARGV, tasksWait, HUB_MAX_BUFFER)
       : tasksWait;
     const tasksDoc = parseFleet(tasks);
-    if (!tasksDoc.ok) { advisory(tasksDoc.why); return; }
+    if (!tasksDoc.ok || classifyFleetRead(tasks).kind !== 'ok') {
+      const why = tasks && classifyFleetRead(tasks).kind !== 'ok' ? (tasks.signal || `rc ${tasks.status}`) : tasksDoc.why;
+      audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${why}` }));
+      process.stdout.write(`${JSON.stringify({
+        decision: 'block',
+        reason: `狀態未知（hub ${why}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`,
+      })}\n`);
+      return;
+    }
     const rows = taskList(tasksDoc.doc);
     if (!rows) { advisory('parse'); return; }
     const legacy = legacyStartable(seat, rows, address);
@@ -1369,7 +1392,15 @@ function onUserPrompt(payload) {
     writePromptNudge(`本席有 ${n} 張可開工、在跑 ${running} 條，缺 ${gap} 條,請當回合開 subagent`);
     return;
   }
-  let named = dropHubHeld(nameableStartable(seat, payload.session_id), readHubRows(1500), address);
+  const hub = readHubRows(1500);
+  if (!hub.ok) {
+    audit(payload.session_id, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
+    const why = `狀態未知（hub ${hub.degraded}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`;
+    try { process.stderr.write(`subagent-refill: ${why}\n`); } catch { /* diagnostic only */ }
+    writePromptNudge(why);
+    return;
+  }
+  let named = dropHubHeld(nameableStartable(seat, payload.session_id), hub.rows, address);
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   const gap = named.length - running;
   if (!(gap > 0)) return;

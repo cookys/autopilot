@@ -26,6 +26,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const { extractPhaseMarkers } = require('../scripts/plan-to-tasks');
 
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '..');
@@ -202,7 +203,7 @@ function showTask(taskId, showOnce) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out;
-  if (res.error || res.status !== 0) {
+  if (classifyFleetRead(res).kind !== 'ok') {
     const timedOut = res.error && res.error.code === 'ETIMEDOUT';
     out = { ok: false, reason: timedOut ? 'timeout' : 'fleet_show' };
   } else {

@@ -34,6 +34,7 @@ require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
 const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');
 const readback = require('../scripts/lib/pm-readback.js');
+const { classifyFleetRead } = readback;
 const { spawnSync } = require('child_process');
 const dangling = require('../scripts/lib/dangling-close.js');
 const F = require('../scripts/lib/g6-fleet-fields.js');
@@ -452,6 +453,29 @@ function readbackDiversion(command, seen = new Set()) {
 }
 
 // M2/C1: a literal-id terminal call needs a same-epoch read-back credential whose version still matches the live task.
+// Shared 3.5s show. The action gate and the read-back check must use the same cap so a slow
+// show is 狀態未知 before the hook's 5s limit, and a second show is not issued for an id already marked unknown.
+function showForGuard(id, deps) {
+  if (!deps._shown) deps._shown = new Map();
+  if (deps._shown.has(id)) return deps._shown.get(id);
+  if (!checkDeadline) checkDeadline = Date.now() + CHECK_BUDGET_MS;
+  const left = checkDeadline - Date.now();
+  if (left < 300) {
+    const shown = { ok: false, status: null, error: 'ETIMEDOUT', why: 'ETIMEDOUT budget exhausted' };
+    deps._shown.set(id, shown);
+    return shown;
+  }
+  let shown;
+  // 3500 is the per-show cap. `left` is the shared decision budget, so a second hang cannot start another 3500ms.
+  try { shown = (deps.showTask || readback.showTask)(id, { timeout: Math.min(3500, left) }); }
+  catch (e) {
+    const code = (e && e.code) || 'ETIMEDOUT';
+    shown = { ok: false, status: null, error: code, why: `${code}: ${e && e.message || e}` };
+  }
+  deps._shown.set(id, shown);
+  return shown;
+}
+
 function readbackProblems(ids, sid, env, problems, deps) {
   if (!sid) return; // no session id: a credential cannot be bound to it, so do not guess (fail-open, M2 is advisory until P1)
   const fresh = [];
@@ -460,11 +484,17 @@ function readbackProblems(ids, sid, env, problems, deps) {
     let held = null;
     try { held = readback.hasCred(sid, id, env); } catch { continue; }
     if (held === null) { fresh.push(id); continue; }
-    let shown = null;
-    try { shown = (deps.showTask || readback.showTask)(id, { timeout: 3500 }); }
-    catch (e) { shown = { ok: false, why: e.message }; }
+    if (problems.some((p) => p.includes(id) && p.includes('狀態未知'))) continue;
+    const shown = showForGuard(id, deps);
     const showFailed = !shown || shown.ok !== true;
     if (showFailed) {
+      // The action gate checks successor targets and drops the source id, so a source
+      // whose show is exit 3/4 never gets an unknown line there. Record it here.
+      // The 狀態未知 dedup above already skips an id that was reported.
+      if (readKind(shown) === 'unknown') {
+        problems.push(unknownProblem('fleet task show', id, shown && shown.why));
+        continue;
+      }
       problems.push(`有讀回憑據，但 fleet task show 失敗（${id}）。先跑 node scripts/pm-task-readback.js ${id}`);
       continue;
     }
@@ -485,16 +515,37 @@ function readbackEnabled(env) {
 }
 
 // G6 P1 (plan project/plans/2026-12-04-g6-leak-gates.md, samples 2-accept / 3 / 4): checks that read the live task
-// through `fleet task show --json`. They do not depend on readbackEnabled. A show that fails for any reason other than
-// "not found" (timeout, fleet missing, bad json) fails open and writes one audit row.
+// through `fleet task show --json`. They do not depend on readbackEnabled.
+// Absent (exit is not 3/4, stderr is a task-specific absence: `no task '<id>'`, `task_unknown`,
+// or `task <id> not found`) keeps the old result: cancel refuses 不存在, accept fails open.
+// Unknown (exit 3 or 4, timeout, unparseable output, generic "source not found", or a standalone
+// archive hint) blocks with 狀態未知. The archive hint alone does not prove the task is gone.
 // The hook has a 5s cap: all show/list calls of one decision share this budget (each gets what is left, min 300ms).
 const CHECK_BUDGET_MS = 4200;
 let checkDeadline = 0;
 const slice = () => Math.max(300, checkDeadline - Date.now());
 const MERGE_INTO = /(?:併入|[Mm]erge into)[ \t:：]*([0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])/g;
-// Real fleet: "no task '<id>' in this courier's table or at the hub" and "finished tasks older than 3 days are archived: add --archive...".
-// An archived task is a finished one, so it counts as absent-or-terminal: both are refused as a target.
-const NOT_FOUND = /not found|no task '|archived/i;
+// Real fleet absence: "no task '<id>' in this courier's table or at the hub".
+// The archive hint that sometimes follows it is not itself absence; only the task-specific lines count.
+const NOT_FOUND = /no task '[0-9A-HJKMNP-TV-Z]{26}'|task_unknown|\btask [0-9A-HJKMNP-TV-Z]{26} not found\b/i;
+
+// ok | absent | unknown. An unsuccessful read is unknown unless it proves the task is absent.
+// Exit 1 with a not-found line (the archive hint is the last line fleet prints) is absent.
+// A spawn error (ENOENT, ENOBUFS, timeout) stays unknown even when stderr also matches that hint.
+function readKind(r) {
+  if (r && r.ok === true) return 'ok';
+  if (r && r.unknown === true) return 'unknown';
+  if (r && r.absent === true) return 'absent';
+  if (r && r.signal) return 'unknown';
+  const status = r && r.status;
+  const why = String((r && r.why) || '');
+  const spawnErr = r && r.error;
+  const provenAbsent = Boolean(r) && !spawnErr && status !== 3 && status !== 4 && status !== null && status !== undefined
+    && NOT_FOUND.test(why)
+    && !/ETIMEDOUT|timed out|ENOBUFS|ENOENT|EAGAIN|EMFILE|maxBuffer|bad json|task_id mismatch|spawn/i.test(why);
+  if (provenAbsent) return 'absent';
+  return 'unknown';
+}
 
 // One decision-log row in hook-log's format. Written directly: hooks/gates.tsv registration of this hook is P5's.
 function audit(rule, decision, intercepted, env) {
@@ -526,10 +577,19 @@ function resultText(task) {
   return out.join('\n');
 }
 
+function unknownProblem(what, id, why) {
+  const tail = why ? `（${String(why).replace(/\s+/g, ' ').slice(0, 180)}）` : '';
+  const who = id ? `${what} ${id}` : what;
+  return `狀態未知：${who} 讀失敗或截斷${tail}。補救：重跑同一條 fleet 讀取，或查 fleet tasks 的 counts。`;
+}
+
 function listTasksDefault(opts = {}) {
   // 即時，因為終態 guard 要對當下的單狀態下判決；讀舊的 tasks 全表會把已結或已改期的單當成仍需阻擋。
   const r = spawnSync('fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
-  if (r.status !== 0) return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}` };
+  const status = r.status;
+  if (status === 3 || status === 4 || classifyFleetRead(r).kind !== 'ok') {
+    return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
+  }
   try {
     const rows = JSON.parse(r.stdout);
     return Array.isArray(rows) ? { ok: true, rows } : { ok: false, why: 'not an array' };
@@ -537,10 +597,8 @@ function listTasksDefault(opts = {}) {
 }
 
 function showCheckProblems(c, env, deps, problems) {
-  checkDeadline = Date.now() + CHECK_BUDGET_MS;
-  const show = (id) => {
-    try { return (deps.showTask || readback.showTask)(id, { timeout: slice() }); } catch (e) { return { ok: false, why: e.message }; }
-  };
+  if (!checkDeadline) checkDeadline = Date.now() + CHECK_BUDGET_MS;
+  const show = (id) => showForGuard(id, deps);
   if (c.verb === 'cancel') {
     const note = cancelNote(c.note);
     const ids = new Set(mergeTargets(note));
@@ -549,16 +607,18 @@ function showCheckProblems(c, env, deps, problems) {
     ids.delete(c.id);
     for (const id of ids) {
       const r = show(id);
-      if (!r || r.ok !== true) {
-        if (r && NOT_FOUND.test(r.why || '')) problems.push(`併入／successor 的目標 ${id} 不存在`);
-        else audit('cancel-target-show-failed-open', 'allow', false, env);
-      } else if (F.TERMINAL_STATES.has(r.task.state)) {
+      if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', id, r && r.why));
+      else if (r && NOT_FOUND.test(r.why || '')) problems.push(`併入／successor 的目標 ${id} 不存在`);
+      else if (r && r.ok === true && F.TERMINAL_STATES.has(r.task.state)) {
         problems.push(`併入／successor 的目標 ${id} 已是終態 ${r.task.state}，不能當去向`);
       }
     }
   } else if (c.verb === 'accept') {
     const r = show(c.id);
-    if (!r || r.ok !== true) { audit('accept-show-failed-open', 'allow', false, env); return; }
+    if (!r || r.ok !== true) {
+      if (readKind(r) === 'unknown') problems.push(unknownProblem('fleet task show', c.id, r && r.why));
+      return;
+    }
     const missing = F.itemsOf(r.task).filter((it) => !F.hasRef(it));
     if (missing.length) {
       problems.push(`done_when 有 ${missing.length} 項沒有 ref（先 fleet task done-when ${c.id} attach <n> <ref>）：${missing.map((it) => it.text || JSON.stringify(it)).join('；')}`);
@@ -567,16 +627,22 @@ function showCheckProblems(c, env, deps, problems) {
     const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
     if (text && dangling.mentionsFollowup(text)) {
       const listed = (deps.listTasks || listTasksDefault)({ timeout: slice() });
-      if (!listed || listed.ok !== true) { audit('accept-children-list-failed-open', 'allow', false, env); return; }
+      if (!listed || listed.ok !== true) {
+        problems.push(unknownProblem('fleet tasks --all', '', listed && listed.why));
+        return;
+      }
       const children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);
       const res = dangling.checkDangling({
         text, taskId: c.id, children,
         lookup: (id) => {
           const s = show(id);
           if (s && s.ok === true) return s.task;
+          if (readKind(s) === 'unknown') {
+            problems.push(unknownProblem('fleet task show', id, s && s.why));
+            return { task_id: id, state: 'unknown', parent_task_id: c.id };
+          }
           if (s && NOT_FOUND.test(s.why || '')) return null;
-          audit('accept-successor-show-failed-open', 'allow', false, env);
-          return { state: 'running', parent_task_id: c.id };
+          return null;
         },
       });
       if (!res.ok) problems.push(`被 accept 的單結案文字寫了建議／下一步卻沒有後續：${res.reasons.join('；')}`);
@@ -585,6 +651,7 @@ function showCheckProblems(c, env, deps, problems) {
 }
 
 function decide(input, env, deps = {}) {
+  checkDeadline = Date.now() + CHECK_BUDGET_MS;
   const tool = input && input.tool_name;
   const ti = (input && input.tool_input) || {};
   const problems = [];
@@ -650,4 +717,4 @@ if (require.main === module) {
   try { main(); } catch (e) { process.stderr.write(`pm-terminal-call-guard: ${e.message}\n`); }
 }
 
-module.exports = { decide, lex, terminalCall };
+module.exports = { decide, lex, terminalCall, readKind };

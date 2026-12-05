@@ -357,8 +357,9 @@ function defaultWatchSend(addr, msg, env) {
     for (const k of p.tokenEnv) delete childEnv[k];
   }
   return spawnSync(env.AUTOPILOT_FLEET_BIN || 'fleet', ['send', addr, msg], {
-    stdio: ['ignore', 'ignore', 'ignore'],
+    encoding: 'utf8',
     timeout: WATCH_TIMEOUT_MS,
+    maxBuffer: 1024 * 1024,
     env: childEnv,
   });
 }
@@ -426,7 +427,15 @@ function watchFirstUsed5h(result, o) {
     for (const addr of recipients) {
       let sr;
       try { sr = customSend ? customSend(addr, msg) : defaultWatchSend(addr, msg, env); } catch (_) { sr = null; }
-      if (!sendExitedZero(sr)) allOk = false;
+      if (!sendExitedZero(sr)) {
+        allOk = false;
+        const tail = sr && String(sr.stderr || '').trim().split('\n').pop();
+        const status = sr && sr.status;
+        const unknown = !sr || sr.error || status === 3 || status === 4;
+        if (unknown || tail) {
+          process.stderr.write(`quota-watch glm/${alias}: ${unknown ? '狀態未知 ' : ''}fleet send failed${status != null ? ` exit ${status}` : ''}${tail ? ` (${tail})` : ''}\n`);
+        }
+      }
     }
     if (!allOk) {
       process.stderr.write(`quota-watch glm/${alias}: fleet send failed; marker not written\n`);

@@ -179,7 +179,7 @@ test('pm-terminal-call-guard read-back joins an existing problem', () => {
   // M2: a held credential no longer passes when the live show fails; it refuses.
   const unreadable = guard.decide(accepted, env, { showTask: () => ({ ok: false }) });
   assert.ok(unreadable && unreadable.length === 1);
-  assert.match(unreadable[0], /fleet task show 失敗/);
+  assert.match(unreadable[0], /狀態未知/);
 
   const noteOnly = runNode(script, JSON.stringify({
     session_id: 'sid1',

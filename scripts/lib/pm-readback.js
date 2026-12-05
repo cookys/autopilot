@@ -113,11 +113,50 @@ function summarize(task) {
   return lines.join('\n');
 }
 
+// A fleet read (spawnSync or the Error from execFileSync) is unknown unless it exited 0,
+// or a non-zero exit proves the task is absent. A signal, a null status, or a spawn error
+// never proves absence: SIGTERM with no error and no stderr is unknown, not "no such task".
+// Only a task-specific absence proves the task is gone. A generic "source not found"
+// or a standalone archive hint ("finished tasks older than 3 days are archived") is unknown.
+const TASK_ABSENT = /no task '[0-9A-HJKMNP-TV-Z]{26}'|task_unknown|\btask [0-9A-HJKMNP-TV-Z]{26} not found\b/i;
+const READ_FAULT = /ETIMEDOUT|timed out|ENOBUFS|ENOENT|EAGAIN|EMFILE|maxBuffer/i;
+
+function classifyFleetRead(r) {
+  if (!r) return { kind: 'unknown', status: null, signal: null };
+  const status = r.status === undefined ? null : r.status;
+  const signal = r.signal || null;
+  const stderr = String(r.stderr || '');
+  const errText = r.error ? `${r.error.code || ''} ${r.error.message || ''}` : `${r.code || ''} ${r.message || ''}`;
+  const fault = Boolean(r.error) || Boolean(signal) || status === null || status === 3 || status === 4
+    || READ_FAULT.test(`${stderr}\n${errText}`);
+  if (!fault && status === 0) return { kind: 'ok', status: 0, signal: null };
+  if (!fault && status !== 0 && TASK_ABSENT.test(stderr)) return { kind: 'absent', status, signal: null };
+  return { kind: 'unknown', status, signal };
+}
+
 // Default 20s for the CLI. The terminal-call guard passes about 3.5s so this returns before the hook's 5s cap.
 // 16 MiB: Node's 1 MiB spawn default truncates a task whose extend comments exceed it.
 function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = {}) {
   const r = run('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout, env, maxBuffer: 16 * 1024 * 1024 });
-  if (r.status !== 0) return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}` };
+  // Exit 3 is an incomplete read (truncation or local fallback). Exit 4 means the source could not be read.
+  // Both are unknown, same as a spawn error, a signal, or a null status. Callers that gate an action must block.
+  // Keep the spawn error code even when stderr has an unrelated line, so ENOENT, ENOBUFS, and
+  // ETIMEDOUT are not classified from that line alone.
+  const kind = classifyFleetRead(r);
+  if (kind.kind !== 'ok') {
+    const stderrTail = String(r.stderr || '').trim().replace(/\s*\n\s*/g, ' | ').slice(0, 400);
+    const errCode = r.error ? (r.error.code || r.error.message || 'spawn') : (r.signal || '');
+    const why = [errCode, stderrTail].filter((part, i, all) => part && all.indexOf(part) === i).join(': ') || `exit ${r.status}`;
+    return {
+      ok: false,
+      status: r.status,
+      error: r.error ? (errCode || null) : null,
+      signal: r.signal || null,
+      unknown: kind.kind === 'unknown',
+      absent: kind.kind === 'absent',
+      why,
+    };
+  }
   try {
     const task = JSON.parse(r.stdout);
     if (!task || task.task_id !== id) return { ok: false, why: 'task_id mismatch' };
@@ -125,4 +164,4 @@ function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = 
   } catch (e) { return { ok: false, why: `bad json: ${e.message}` }; }
 }
 
-module.exports = { MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, sessionKey, degradedWhy };
+module.exports = { MAX_BATCH, bumpEpoch, recordCred, hasCred, version, summarize, showTask, classifyFleetRead, sessionKey, degradedWhy };

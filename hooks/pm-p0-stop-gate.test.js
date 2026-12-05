@@ -155,9 +155,10 @@ test('a non-PM seat allows and does not need a fleet answer', () => {
   assert.equal(r.errLines.length, 0);
 });
 
-test('hub failure allows with exactly one stderr warning', () => {
+test('hub failure blocks as 狀態未知 (exit 3/4, timeout, bad JSON, non-array)', () => {
   const cases = [
     { env: { FLEET_EXIT: '3' }, body: '[]' },
+    { env: { FLEET_EXIT: '4' }, body: '' },
     { env: { FLEET_BIN_MODE: 'hang' }, body: '[]', timeout: '200' },
     { env: {}, body: '{not json' },
     { env: {}, body: '{"tasks":[]}' },
@@ -172,10 +173,11 @@ test('hub failure allows with exactly one stderr warning', () => {
     if (c.timeout) extra.AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS = c.timeout;
     const r = run(dir, c.body, extra);
     assert.equal(r.status, 0, c.body);
-    assert.equal(r.json, null, c.body);
-    assert.equal(r.errLines.length, 1, `${c.body} stderr=${r.errLines}`);
-    assert.match(r.errLines[0], /^pm-p0-stop-gate: fail-open \(.+\)$/);
-    assert.ok(auditRows(dir).some((row) => row.gate === 'pm-p0-stop-gate' && row.verdict === 'release'));
+    assert.equal(r.json && r.json.decision, 'block', c.body);
+    assert.equal(r.json.stop_unknown, true, c.body);
+    assert.match(r.json.reason, /狀態未知/);
+    assert.match(r.json.reason, /重讀或查 counts/);
+    assert.ok(auditRows(dir).some((row) => row.gate === 'pm-p0-stop-gate' && row.verdict === 'block'));
   }
 });
 

@@ -122,7 +122,7 @@ test('fleet down: the failure line stays and the handoff block is still injected
   const sb = sandbox();
   sb.put('pm--claude', 'pm');
   const out = sb.run({ source: 'startup', session_id: 's1' }, { FLEET_ADDRESS: SEATS[0][0], FLEET_BIN: '/nonexistent/fleet' });
-  assert.match(out, /resume 讀不到/);
+  assert.match(out, /狀態未知/);
   assert.strictEqual(count(out, TAG), 1);
 });
 

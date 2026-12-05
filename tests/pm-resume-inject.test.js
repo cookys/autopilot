@@ -46,20 +46,20 @@ t('all four sources inject, others do not', () => {
 });
 
 t('fleet missing: one visible line with the reason, never silent', () => {
-  const out = buildResumeBlock({ source: 'clear', session_id: 's4' }, { env: { ...baseEnv, FLEET_BIN: path.join(tmp, 'no-such-fleet') } });
-  assert.match(out, /resume 讀不到：fleet 不在/);
+  const out = buildResumeBlock({ source: 'clear', session_id: 's4' }, { env: { ...baseEnv, FLEET_ADDRESS: 'cookys/testhost/nocache--claude', FLEET_BIN: path.join(tmp, 'no-such-fleet') } });
+  assert.match(out, /fleet 不在或不能執行/);
   assert.strictEqual(readMarker('s4', baseEnv).ok, false);
 });
 
 t('fleet non-zero: reason from stderr, socket-mismatch noise skipped', () => {
   const bin = fake('echo "fleet: courier socket mismatch: x" >&2; echo "unconfigured operator source" >&2', 3);
-  const out = buildResumeBlock({ source: 'clear', session_id: 's5' }, { env: { ...baseEnv, FLEET_BIN: bin } });
-  assert.match(out, /resume 讀不到：unconfigured operator source/);
+  const out = buildResumeBlock({ source: 'clear', session_id: 's5' }, { env: { ...baseEnv, FLEET_ADDRESS: 'cookys/testhost/nocache--claude', FLEET_BIN: bin } });
+  assert.match(out, /狀態未知（unconfigured operator source）/);
 });
 
 t('timeout: visible line', () => {
-  const out = buildResumeBlock({ source: 'clear', session_id: 's6' }, { env: baseEnv, runner: () => ({ signal: 'SIGTERM', error: null }) });
-  assert.match(out, /resume 讀不到：fleet 超過/);
+  const out = buildResumeBlock({ source: 'clear', session_id: 's6' }, { env: { ...baseEnv, FLEET_ADDRESS: 'cookys/testhost/nocache--claude' }, runner: () => ({ signal: 'SIGTERM', error: null }) });
+  assert.match(out, /狀態未知（fleet 超過/);
 });
 
 t('no fleet seat: visible line', () => {

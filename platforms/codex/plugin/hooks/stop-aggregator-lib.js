@@ -17,8 +17,12 @@
  *  - Members run in parallel and always run to completion, even at the cap: several have side effects on every Stop
  *    (pm-intake-b, native-msg-record, askpm-remind). Only their verdicts are merged here. Reasons are ordered by
  *    class (safety, then consistency, then backlog) and then by MEMBERS order.
- *  - C1: a member that crashes, times out or exits non-0/2 is released and a patrol notice is written; so is a
+ *  - C1: a member that crashes or exits non-0/2 is released and a patrol notice is written; so is a
  *    failure of the aggregator itself (bin wrapper). The aggregator never blocks because of its own fault.
+ *    A Stop-class member (consistency or backlog) that times out is state-unknown: one stop_unknown block,
+ *    held until MAX_BLOCKS, then an unknown_stop audit row and a patrol alert. A record-class member (safety)
+ *    that times out does not block; the audit row is verdict `unknown` and a patrol alert is written.
+ *    timeoutMs stays the META value unless AUTOPILOT_STOP_MEMBER_TIMEOUT_MS is a positive integer (tests).
  *  - C4: each decision appends structured rows (gate id, task id, reason) to the audit file.
  *
  * Members keep their own logic and internal caps untouched; this module only runs them and merges their output.
@@ -57,6 +61,16 @@ const META = {
   'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 40000 },
 };
 const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));
+
+// META.timeoutMs is unchanged. Tests may shorten every member with a positive integer env.
+function memberTimeoutMs(member, env) {
+  const raw = env && env.AUTOPILOT_STOP_MEMBER_TIMEOUT_MS;
+  if (raw != null && String(raw).trim() !== '') {
+    const n = Number(String(raw).trim());
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  return member.timeoutMs;
+}
 
 function stateRoot(env) {
   const xdg = env.XDG_STATE_HOME && env.XDG_STATE_HOME.trim();
@@ -329,7 +343,8 @@ function runMember(member, stdin, dir, env) {
     const out = [];
     const err = [];
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch { /* gone */ } }, member.timeoutMs);
+    const timeoutMs = memberTimeoutMs(member, env);
+    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch { /* gone */ } }, timeoutMs);
     child.stdout.on('data', (c) => out.push(c));
     child.stderr.on('data', (c) => err.push(c));
     child.stdin.on('error', () => { /* member exited before reading: its exit code decides */ });
@@ -338,7 +353,7 @@ function runMember(member, stdin, dir, env) {
       clearTimeout(timer);
       const stdout = Buffer.concat(out).toString('utf8').trim();
       const stderr = Buffer.concat(err).toString('utf8').trim();
-      if (timedOut) { finish({ kind: 'error', detail: `timeout after ${member.timeoutMs}ms`, err: stderr }); return; }
+      if (timedOut) { finish({ kind: 'error', detail: `timeout after ${timeoutMs}ms`, err: stderr, timedOut: true }); return; }
       if (signal) { finish({ kind: 'error', detail: `signal ${signal}`, err: stderr }); return; }
       if (code === 2) { finish({ kind: 'block', reason: stderr || stdout || '(exit 2 without text)', err: '' }); return; }
       if (code !== 0) { finish({ kind: 'error', detail: `exit ${code}: ${stderr.split('\n')[0] || ''}`, err: stderr }); return; }
@@ -419,6 +434,16 @@ async function run(stdinText, opts = {}) {
       if (/^(off|0|false|no)$/i.test(String(env[key] || '').trim())) auditOverride(env, m.stem, `env ${key}=${String(env[key]).trim()}`, payload.session_id, deriveTaskId(env, payload));
     }
     const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, env)));
+    // Stop-class timeout is the same as a member reporting stop_unknown. Record-class stays an error
+    // and is audited as unknown below.
+    for (const r of results) {
+      if (!r.timedOut) continue;
+      const cls = (MEMBER_TABLE.find((m) => m.stem === r.stem) || {}).cls;
+      if (cls === 'safety') continue;
+      r.kind = 'block';
+      r.unknown = true;
+      r.reason = `狀態未知：成員 ${r.stem} 逾時（${r.detail}）。請重讀或查 counts。`;
+    }
 
     const file = stateFile(env, payload);
     const { readJsonFile, atomicWriteJson } = require('./live-session-lib.js');
@@ -434,6 +459,14 @@ async function run(stdinText, opts = {}) {
       rows.push({ ...base, gate: h.stem, verdict: d.verdict === 'block' ? 'block' : 'release', reason: d.verdict === 'block' ? h.reason : `cap(${MAX_BLOCKS}): ${h.reason}`, hits_in_stop: d.hits.length });
     }
     for (const r of results.filter((x) => x.kind === 'error')) {
+      if (r.timedOut && (MEMBER_TABLE.find((m) => m.stem === r.stem) || {}).cls === 'safety') {
+        const reason = `unknown: ${r.stem} 逾時（${r.detail}）。狀態未知。請重讀或查 counts。`;
+        rows.push({ ...base, gate: r.stem, verdict: 'unknown', reason });
+        try {
+          appendRow(patrolPath(env), { ts: at, gate: r.stem, seat: seatOf(env), task_id: task, reason, kind: 'unknown' });
+        } catch (e) { notifyPatrol(env, r.stem, `unknown: ${e && e.message ? e.message : e}`, task); }
+        continue;
+      }
       notifyPatrol(env, r.stem, `member_failed: ${r.detail}`, task);
       rows.push({ ...base, gate: r.stem, verdict: 'release', reason: `member_error: ${r.detail}` });
     }

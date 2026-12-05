@@ -181,6 +181,69 @@ test('four consecutive unknown stops: block through the cap, then unknown_stop a
   assert.equal(auditRows.length, 2);
   assert.equal(alerts.length, 2);
 });
+test('A9 stop-class member hang: timeout blocks until the cap, then unknown_stop audit and patrol', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const dir = path.join(SB, 'a9-stop-hang');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pm-intake-b.js'), 'setInterval(() => {}, 1000);\n');
+  const audit = path.join(SB, 'a9-stop-audit.jsonl');
+  const patrol = path.join(SB, 'a9-stop-patrol.jsonl');
+  fs.rmSync(audit, { force: true });
+  fs.rmSync(patrol, { force: true });
+  const live = path.join(SB, 'a9-stop-live');
+  fs.mkdirSync(live, { recursive: true });
+  const env = envFor({
+    AUTOPILOT_STOP_AUDIT: audit,
+    AUTOPILOT_PATROL_NOTICES: patrol,
+    AUTOPILOT_LIVE_DIR: live,
+    AUTOPILOT_PATROL_ROLLUP_MS: '0',
+    AUTOPILOT_STOP_MEMBER_TIMEOUT_MS: '80',
+  });
+  const s = sid('a9s');
+  const outs = [];
+  for (let i = 0; i < 3; i += 1) {
+    const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['pm-intake-b'] });
+    outs.push(r.stdout);
+  }
+  assert.match(outs[0], /"decision":"block"/);
+  assert.match(outs[0], /pm-intake-b/);
+  assert.match(outs[0], /狀態未知/);
+  assert.match(outs[0], /重讀或查 counts/);
+  assert.match(outs[1], /"decision":"block"/);
+  assert.equal(outs[2], '');
+  const rows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const unknownStop = rows.filter((x) => x.verdict === 'unknown_stop');
+  const alerts = fs.readFileSync(patrol, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.kind === 'unknown_stop');
+  assert.equal(unknownStop.length, 1);
+  assert.equal(alerts.length, 1);
+  assert.match(unknownStop[0].reason, /unknown_stop/);
+});
+test('A9 record-class member hang: timeout writes an unknown audit row and a patrol alert, and does not block', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const dir = path.join(SB, 'a9-rec-hang');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'native-msg-record.js'), 'setInterval(() => {}, 1000);\n');
+  const audit = path.join(SB, 'a9-rec-audit.jsonl');
+  const patrol = path.join(SB, 'a9-rec-patrol.jsonl');
+  fs.rmSync(audit, { force: true });
+  fs.rmSync(patrol, { force: true });
+  const live = path.join(SB, 'a9-rec-live');
+  fs.mkdirSync(live, { recursive: true });
+  const env = envFor({
+    AUTOPILOT_STOP_AUDIT: audit,
+    AUTOPILOT_PATROL_NOTICES: patrol,
+    AUTOPILOT_LIVE_DIR: live,
+    AUTOPILOT_PATROL_ROLLUP_MS: '0',
+    AUTOPILOT_STOP_MEMBER_TIMEOUT_MS: '80',
+  });
+  const s = sid('a9r');
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record'] });
+  assert.equal(r.stdout, '');
+  const rows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.ok(rows.some((x) => x.gate === 'native-msg-record' && x.verdict === 'unknown' && /逾時/.test(x.reason) && /重讀或查 counts/.test(x.reason)));
+  const alerts = fs.readFileSync(patrol, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.ok(alerts.some((x) => x.gate === 'native-msg-record' && /native-msg-record/.test(x.reason) && /逾時|timeout/.test(x.reason)));
+});
 test('e2e operator offline: every fleet wake-up (new input) recounts from zero', () => assert.ok(scenarioWakeupRecount(real())));
 test('e2e boundary: first Stop seen with stop_hook_active=true still counts from 0', () => assert.ok(scenarioFirstStopActiveTrue(real())));
 test('e2e C1: aggregator failure releases and writes a patrol notice', () => assert.ok(scenarioFailOpen(real())));

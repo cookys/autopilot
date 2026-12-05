@@ -13,7 +13,8 @@
 #   {merged, base, selected, red, new_red:[paths], wall_s}
 # When new_red is non-empty, runs
 #   fleet send <notify> "post-merge NEW red on <short>: <paths>; revert with git revert -m 1 <merged>"
-# If the fleet binary is not on PATH, prints that line and exits 4.
+# Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
+# AUTOPILOT_GATE_RECEIPT=off skips it. If the fleet binary is not on PATH, prints that line and exits 4.
 # Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 4 fleet absent.
 # Contract: this header. Called by the lane right after a merge (CLAUDE.md Process rules).
 
@@ -129,6 +130,13 @@ if [ "${#red[@]}" -gt 0 ]; then printf '%s\n' "${red[@]}" >"$tmp/red.list"; fi
 if [ "${#new_red[@]}" -gt 0 ]; then printf '%s\n' "${new_red[@]}" >"$tmp/new.list"; fi
 
 node "$SCRIPT_ROOT/scripts/gate-time-watch.js" >&2 || echo "post-merge-suite: gate-time-watch exited non-zero (ignored)" >&2
+
+# Merge-gate receipt for the fleet rollout train: green = no NEW red, red = any NEW red. A failed receipt write never changes this script's verdict.
+receipt_result=green
+if [ "${#new_red[@]}" -gt 0 ]; then receipt_result=red; fi
+if [ "${AUTOPILOT_GATE_RECEIPT:-on}" != off ]; then
+  node "$SCRIPT_ROOT/scripts/gate-receipt.js" --sha "$full_m" --result "$receipt_result" --repo "$ROOT" >&2 || echo "post-merge-suite: gate-receipt exited non-zero (ignored)" >&2
+fi
 
 node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" <<'JS'
 const fs = require('fs');

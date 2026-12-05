@@ -90,3 +90,178 @@ test('write-baseline ratchets existing violations and reports disappeared entrie
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function runLint(dir) {
+  return spawnSync(process.execPath, [LINT_PATH, '--check', '--root', dir], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+}
+
+test('fleet production call missing timeout and maxBuffer is red', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'hooks', 'bare.js'),
+      `const { spawnSync } = require('child_process');\n` +
+      `function load() {\n` +
+      `  const r = spawnSync(process.env.FLEET_BIN || 'fleet', ['version']);\n` +
+      `  return r.stdout;\n` +
+      `}\n`,
+      'utf8'
+    );
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/bare\.js:3:fleet-bounds/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fleet stderr ignore and /dev/null are red', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'hooks', 'quiet.js'),
+      `const { execFileSync } = require('child_process');\n` +
+      `function load() {\n` +
+      `  return execFileSync('fleet', ['version'], { timeout: 1000, maxBuffer: 1024, stdio: 'ignore' });\n` +
+      `}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'quiet.sh'),
+      `#!/bin/bash\nfleet version 2>/dev/null\n`,
+      'utf8'
+    );
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/quiet\.js:3:fleet-stderr/);
+    assert.match(res.stderr, /scripts\/quiet\.sh:2:fleet-stderr/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fleet catch that returns [] is red', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'swallow.js'),
+      `const { execSync } = require('child_process');\n` +
+      `function load() {\n` +
+      `  try {\n` +
+      `    return execSync('fleet version', { timeout: 1000, maxBuffer: 1024 });\n` +
+      `  } catch (e) {\n` +
+      `    return [];\n` +
+      `  }\n` +
+      `}\n`,
+      'utf8'
+    );
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /scripts\/swallow\.js:4:fleet-catch-empty/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fleet tasks read without complete or exit 3/4 is red', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'hooks', 'tasks.js'),
+      `const { spawnSync } = require('child_process');\n` +
+      `function load() {\n` +
+      `  const r = spawnSync('fleet', ['tasks', '--all', '--json'], { timeout: 1000, maxBuffer: 1024 });\n` +
+      `  if (r.status !== 0) return [];\n` +
+      `  return JSON.parse(r.stdout);\n` +
+      `}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'pyfleet'),
+      `#!/usr/bin/env python3\nimport subprocess\ndef load():\n    return subprocess.run(['fleet', 'tasks', '--json'], timeout=5, stderr=subprocess.DEVNULL)\n`,
+      'utf8'
+    );
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/tasks\.js:3:fleet-tasks-check/);
+    assert.match(res.stderr, /scripts\/pyfleet:4:fleet-tasks-check/);
+    assert.match(res.stderr, /scripts\/pyfleet:4:fleet-stderr/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bounded fleet tasks read and non-fleet calls stay green', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'hooks', 'ok-fleet.js'),
+      `const { spawnSync, execFileSync } = require('child_process');\n` +
+      `function load() {\n` +
+      `  const r = spawnSync(process.env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { timeout: 1000, maxBuffer: 1024 * 1024 });\n` +
+      `  if (r.status === 3 || r.status === 4 || (r.stdout && r.stdout.includes('"complete":false'))) {\n` +
+      `    throw new Error('fleet status unknown');\n` +
+      `  }\n` +
+      `  return JSON.parse(r.stdout);\n` +
+      `}\n` +
+      `function show(id) {\n` +
+      `  return execFileSync('fleet', ['task', 'show', id, '--json'], { timeout: 1000, maxBuffer: 1024 });\n` +
+      `}\n` +
+      `function git() {\n` +
+      `  spawnSync('git', ['status']);\n` +
+      `  execFileSync('node', ['x'], { stdio: 'ignore' });\n` +
+      `  try { execSync('true'); } catch (e) { return []; }\n` +
+      `}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'ok-fleet.sh'),
+      `#!/bin/bash\ntimeout 5 fleet tasks --all --json\nif [ "$?" -eq 3 ] || [ "$?" -eq 4 ]; then echo unknown; fi\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'hooks', 'sample.test.js'),
+      `const { spawnSync } = require('child_process');\n` +
+      `spawnSync('fleet', ['tasks'], { timeout: 1000 });\n`,
+      'utf8'
+    );
+    fs.mkdirSync(path.join(dir, 'platforms', 'codex', 'plugin', 'hooks'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'platforms', 'codex', 'plugin', 'hooks', 'mirror.js'),
+      `spawnSync('fleet', ['tasks']);\n`,
+      'utf8'
+    );
+    const res = runLint(dir);
+    assert.equal(res.status, 0, res.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fleet violations are not waived by the timeout baseline', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'hooks', 'waive.js'),
+      `const { spawn } = require('child_process');\n` +
+      `function load() {\n` +
+      `  spawn('fleet', ['version']);\n` +
+      `}\n`,
+      'utf8'
+    );
+    const baseline = path.join(dir, 'scripts', 'check-test-cli-timeout.baseline.json');
+    fs.writeFileSync(baseline, JSON.stringify({
+      schema: 1,
+      violations: ['hooks/waive.js:3:fleet-bounds'],
+    }) + '\n');
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/waive\.js:3:fleet-bounds/);
+    assert.match(res.stderr, /no baseline waiver/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

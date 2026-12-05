@@ -42,7 +42,7 @@ function main() {
   }
   if (doc.basis !== 'pm_adjudicated') process.exit(0);
 
-  if (typeof doc.pm_message_id !== 'string' || !MSG_ID.test(doc.pm_message_id)) {
+  if (typeof doc.pm_message_id !== 'string' || doc.pm_message_id.length !== 26 || !MSG_ID.test(doc.pm_message_id)) {
     fail('pm_adjudicated requires pm_message_id of 26 uppercase letters or digits');
   }
   if (typeof doc.generation_cap !== 'number' || !Number.isInteger(doc.generation_cap) || doc.generation_cap < 1) {

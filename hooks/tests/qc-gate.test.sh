@@ -175,4 +175,9 @@ write_verdict "$TIP_F" '{"basis":"pm_adjudicated","pm_message_id":"SHORT","gener
 OUT="$(run_pre_push "$TIP_F" "$TIP_E" "$TEST_TMP/pmadj.md")"; EX=$?
 assert_eq "$EX" "1" "hook: pm_adjudicated pm_message_id not 26 chars → exit 1"
 
+TIP_G="$(commit scripts/pm-g.sh 'echo g' 'pm adjudicated message id with trailing newline')"
+write_verdict "$TIP_G" "{\"basis\":\"pm_adjudicated\",\"pm_message_id\":\"${PM_ID}\\n\",\"generation_cap\":3,\"generation\":3}"
+OUT="$(run_pre_push "$TIP_G" "$TIP_F" "$TEST_TMP/pmadj.md")"; EX=$?
+assert_eq "$EX" "1" "hook: pm_adjudicated pm_message_id with trailing newline → exit 1"
+
 finalize_test

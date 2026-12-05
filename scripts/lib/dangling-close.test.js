@@ -174,6 +174,26 @@ test('checkDangling accepts a done child that the text names by its first ten ch
   assert.deepEqual(result, { ok: true, reasons: [] });
 });
 
+test('checkDangling rejects a done child when the text names a different id with the same first ten characters', () => {
+  const result = checkDangling({
+    text: `建議\n後續: task:${ID.slice(0, 10)}ZZZZZZZZZZZZZZZZ`,
+    taskId: SELF,
+    children: [{ task_id: ID, state: 'done' }],
+    lookup: () => ({ task_id: `${ID.slice(0, 10)}ZZZZZZZZZZZZZZZZ`, state: 'cancelled', parent_task_id: SELF }),
+  });
+  assert.equal(result.ok, false);
+});
+
+test('checkDangling accepts a done child named by its full id', () => {
+  const result = checkDangling({
+    text: `建議已處理：子單 ${ID} done`,
+    taskId: SELF,
+    children: [{ task_id: ID, state: 'done' }],
+    lookup: () => null,
+  });
+  assert.deepEqual(result, { ok: true, reasons: [] });
+});
+
 test('checkDangling rejects a done child the text does not name, and a named cancelled child', () => {
   const unnamed = checkDangling({
     text: '建議之後再看',

@@ -20,7 +20,7 @@ const MISSING = F.fakeId(15);
 
 // A fake fleet binary: prints the JSON file named by FAKE_TASKS (or fails when FAKE_FAIL=1).
 const FAKE = path.join(TMP, 'fleet');
-fs.writeFileSync(FAKE, '#!/bin/sh\nif [ "$FAKE_FAIL" = 1 ]; then echo boom >&2; exit 1; fi\nif [ -n "$FAKE_EXIT" ]; then echo truncated >&2; cat "$FAKE_TASKS"; exit "$FAKE_EXIT"; fi\ncat "$FAKE_TASKS"\n', { mode: 0o755 });
+fs.writeFileSync(FAKE, '#!/bin/sh\nif [ "$FAKE_FAIL" = 1 ]; then echo boom >&2; exit 1; fi\nif [ -n "$FAKE_ALL_EXIT" ]; then for a in "$@"; do if [ "$a" = --all ]; then echo "fleet: the hub list was cut at its limit" >&2; exit "$FAKE_ALL_EXIT"; fi; done; fi\nif [ -n "$FAKE_EXIT" ]; then echo truncated >&2; cat "$FAKE_TASKS"; exit "$FAKE_EXIT"; fi\ncat "$FAKE_TASKS"\n', { mode: 0o755 });
 function tasksFile(rows) {
   const f = path.join(TMP, `t-${Math.random().toString(36).slice(2)}.json`);
   fs.writeFileSync(f, JSON.stringify(rows));
@@ -194,4 +194,13 @@ test('mutant: dropping the child-lookup check makes the reverse test pass wrongl
     assert.ok(passed(mcp({ message_id: T, result: 'done', content: DANGLING }, {}, file)), 'mutant lets the dangling close through');
     assert.ok(denied(mcp({ message_id: T, result: 'done', content: DANGLING })), 'real hook still blocks');
   } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('a whole-board list cut at the hub limit (--all exit 3) does not block one close: the guard reads only its own --root tree', () => {
+  const ok = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_ALL_EXIT: '3', FAKE_TASKS: WITH_CHILD });
+  assert.ok(passed(ok), ok.stderr);
+  const cut = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_EXIT: '3', FAKE_TASKS: WITH_CHILD });
+  assert.equal(cut.status, 2, 'a cut --root tree itself still blocks as 狀態未知');
+  const noChild = mcp({ message_id: T, result: 'done', content: DANGLING }, { FAKE_ALL_EXIT: '3', FAKE_TASKS: DEAD_ONLY });
+  assert.equal(noChild.status, 2, 'a real dangling close is still blocked');
 });

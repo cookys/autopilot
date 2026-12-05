@@ -585,7 +585,8 @@ function unknownProblem(what, id, why) {
 
 function listTasksDefault(opts = {}) {
   // 即時，因為終態 guard 要對當下的單狀態下判決；讀舊的 tasks 全表會把已結或已改期的單當成仍需阻擋。
-  const r = spawnSync('fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
+  // 只讀這張單的子樹（--root）：全表在 hub 上限被截斷會回 exit 3，不能因此擋單張的 accept。
+  const r = spawnSync('fleet', ['tasks', '--root', String(opts.root), '--json'], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
   const status = r.status;
   if (status === 3 || status === 4 || classifyFleetRead(r).kind !== 'ok') {
     return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
@@ -626,9 +627,9 @@ function showCheckProblems(c, env, deps, problems) {
     // The follow-up line is often only on the accept note, not in the stored result.
     const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
     if (text && dangling.mentionsFollowup(text)) {
-      const listed = (deps.listTasks || listTasksDefault)({ timeout: slice() });
+      const listed = (deps.listTasks || listTasksDefault)({ timeout: slice(), root: c.id });
       if (!listed || listed.ok !== true) {
-        problems.push(unknownProblem('fleet tasks --all', '', listed && listed.why));
+        problems.push(unknownProblem('fleet tasks --root', c.id, listed && listed.why));
         return;
       }
       const children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);

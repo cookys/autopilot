@@ -17,6 +17,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+// a stalled origin must not hold the gate run: a timed-out git call has a non-zero status and flows into the existing failure paths
+const GIT_TIMEOUT_MS = 30000;
 const REF = 'refs/notes/merge-gate-receipts';
 const REMOTE_TMP = 'refs/notes/merge-gate-receipts-remote';
 
@@ -39,7 +41,7 @@ const IDENT = { GIT_AUTHOR_NAME: 'merge-gate', GIT_AUTHOR_EMAIL: 'merge-gate@loc
 function git(repo, args) {
   const env = { ...process.env };
   for (const [k, v] of Object.entries(IDENT)) if (!env[k]) env[k] = v;
-  return spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env });
+  return spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env, timeout: GIT_TIMEOUT_MS });
 }
 
 function stateDir(env = process.env) {

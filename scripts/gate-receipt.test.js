@@ -8,7 +8,7 @@ const { spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, 'gate-receipt.js');
 const G = ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false'];
-const git = (cwd, ...a) => spawnSync('git', [...G, ...a], { cwd, encoding: 'utf8' });
+const git = (cwd, ...a) => spawnSync('git', [...G, ...a], { cwd, encoding: 'utf8', timeout: 30000 });
 
 function sandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-receipt-'));
@@ -22,7 +22,7 @@ function sandbox() {
   const env = { ...process.env, XDG_STATE_HOME: path.join(root, 'state'), HOME: root };
   return { root, origin, work, sha, env };
 }
-const run = (sb, args) => spawnSync(process.execPath, [SCRIPT, ...args, '--repo', sb.work], { encoding: 'utf8', env: sb.env });
+const run = (sb, args) => spawnSync(process.execPath, [SCRIPT, ...args, '--repo', sb.work], { encoding: 'utf8', env: sb.env, timeout: 30000 });
 const originNote = (sb) => git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).stdout.trim();
 
 test('green receipt is a note on origin and a state file', () => {
@@ -53,7 +53,7 @@ test('notes pushed from another clone are kept (merge, not overwrite)', () => {
   git(sb.root, 'clone', '-q', sb.origin, other);
   git(other, 'commit', '-q', '--allow-empty', '-m', 'second');
   const sha2 = git(other, 'rev-parse', 'HEAD').stdout.trim();
-  spawnSync(process.execPath, [SCRIPT, '--sha', sha2, '--result', 'green', '--repo', other], { encoding: 'utf8', env: sb.env });
+  spawnSync(process.execPath, [SCRIPT, '--sha', sha2, '--result', 'green', '--repo', other], { encoding: 'utf8', env: sb.env, timeout: 30000 });
   const r = run(sb, ['--sha', sb.sha, '--result', 'green']);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sha2).status, 0);

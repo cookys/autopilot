@@ -11,7 +11,10 @@
 # qc_protected_files <range>   prints each changed file under a protected prefix; rc 0 iff any
 # qc_touches_protected <range> rc 0 iff the range touches a protected path
 # qc_has_evidence <range>      rc 0 iff the range carries review evidence per EVIDENCE;
-#                              sets QC_EVIDENCE_KIND=trailer|artifact (the kind that satisfied it)
+#                              sets QC_EVIDENCE_KIND=trailer|artifact (the kind that satisfied it).
+#                              An artifact whose JSON basis is pm_adjudicated counts only when
+#                              scripts/lib/qc-verdict-check.js accepts it; any other artifact
+#                              still counts by file existence.
 
 qc_protected_files() { # range
   local range="$1" f p found=1
@@ -41,9 +44,17 @@ qc_has_evidence() { # range
     grep -qiE '^[[:space:]]*QC-Verdict:[[:space:]]*PASS' <<< "$(git log "$range" --format=%B 2>/dev/null)" && { QC_EVIDENCE_KIND=trailer; return 0; }
   fi
   if [ "$EVIDENCE" = "artifact" ] || [ "$EVIDENCE" = "either" ]; then
-    local sha
+    local sha verdict checker
+    checker="$(dirname "${BASH_SOURCE[0]}")/qc-verdict-check.js"
     while IFS= read -r sha; do
-      [ -f "$REPO_ROOT/.qc/${sha}.verdict.json" ] && { QC_EVIDENCE_KIND=artifact; return 0; }
+      verdict="$REPO_ROOT/.qc/${sha}.verdict.json"
+      [ -f "$verdict" ] || continue
+      # Existence is enough unless the file itself says basis=pm_adjudicated.
+      # The checker prints the refusal reason on stderr and exits 1; keep scanning.
+      if node "$checker" "$verdict"; then
+        QC_EVIDENCE_KIND=artifact
+        return 0
+      fi
     done < <(git rev-list "$range" 2>/dev/null)
   fi
   return 1

@@ -38,6 +38,7 @@ mkdir -p "$SBX/scripts/lib"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$SBX/scripts/lib/json-emit.sh"
 cp "$REPO_ROOT/scripts/lib/resolve-config.sh" "$SBX/scripts/lib/resolve-config.sh"
 cp "$REPO_ROOT/scripts/lib/qc-evidence.sh" "$SBX/scripts/lib/qc-evidence.sh"
+cp "$REPO_ROOT/scripts/lib/qc-verdict-check.js" "$SBX/scripts/lib/qc-verdict-check.js"
 cp "$HOOK" "$SBX/.githooks/pre-push"; chmod +x "$SBX/.githooks/pre-push"
 git -C "$SBX" init -q
 git -C "$SBX" config user.email t@local; git -C "$SBX" config user.name t
@@ -132,5 +133,46 @@ assert_eq "$EX" "1" "hook: normal tag push same range → still exit 1"
 assert_contains "$OUT" "without review evidence" "hook: normal tag push still prints banner"
 OUT="$(run_ref refs/heads/archive/x "$TIP" "$BASE" "$TEST_TMP/block.md")"; EX=$?
 assert_eq "$EX" "1" "hook: branch named archive/x is not exempt"
+
+# T12: PM adjudication at the generation cap counts; short of the cap, or a
+# missing/malformed required field, does not. A file with no basis still counts
+# by existence (T7's empty file, repeated here on its own commit).
+printf -- '- mode: block\n- protected_paths: scripts/\n- evidence: artifact\n' > "$TEST_TMP/pmadj.md"
+PM_ID='01M929S8GMW869XFCRJ6YQT1Y4'
+write_verdict() { # <sha> <json body or empty>
+  mkdir -p "$SBX/.qc"
+  if [ -n "$2" ]; then printf '%s\n' "$2" > "$SBX/.qc/${1}.verdict.json"
+  else : > "$SBX/.qc/${1}.verdict.json"; fi
+}
+
+TIP_A="$(commit scripts/pm-a.sh 'echo a' 'pm adjudicated at cap')"
+write_verdict "$TIP_A" "{\"basis\":\"pm_adjudicated\",\"pm_message_id\":\"${PM_ID}\",\"generation_cap\":3,\"generation\":3}"
+OUT="$(run_pre_push "$TIP_A" "$TIP4" "$TEST_TMP/pmadj.md")"; EX=$?
+assert_eq "$EX" "0" "hook: pm_adjudicated generation>=cap → exit 0"
+
+TIP_B="$(commit scripts/pm-b.sh 'echo b' 'pm adjudicated under cap')"
+write_verdict "$TIP_B" "{\"basis\":\"pm_adjudicated\",\"pm_message_id\":\"${PM_ID}\",\"generation_cap\":3,\"generation\":2}"
+OUT="$(run_pre_push "$TIP_B" "$TIP_A" "$TEST_TMP/pmadj.md")"; EX=$?
+assert_eq "$EX" "1" "hook: pm_adjudicated generation<cap → exit 1"
+
+TIP_C="$(commit scripts/pm-c.sh 'echo c' 'pm adjudicated missing message id')"
+write_verdict "$TIP_C" '{"basis":"pm_adjudicated","generation_cap":3,"generation":3}'
+OUT="$(run_pre_push "$TIP_C" "$TIP_B" "$TEST_TMP/pmadj.md")"; EX=$?
+assert_eq "$EX" "1" "hook: pm_adjudicated missing pm_message_id → exit 1"
+
+TIP_D="$(commit scripts/pm-d.sh 'echo d' 'pm adjudicated missing cap')"
+write_verdict "$TIP_D" "{\"basis\":\"pm_adjudicated\",\"pm_message_id\":\"${PM_ID}\",\"generation\":3}"
+OUT="$(run_pre_push "$TIP_D" "$TIP_C" "$TEST_TMP/pmadj.md")"; EX=$?
+assert_eq "$EX" "1" "hook: pm_adjudicated missing generation_cap → exit 1"
+
+TIP_E="$(commit scripts/pm-e.sh 'echo e' 'empty verdict no basis')"
+write_verdict "$TIP_E" ""
+OUT="$(run_pre_push "$TIP_E" "$TIP_D" "$TEST_TMP/pmadj.md")"; EX=$?
+assert_eq "$EX" "0" "hook: artifact with no basis (empty file) → exit 0"
+
+TIP_F="$(commit scripts/pm-f.sh 'echo f' 'pm adjudicated short message id')"
+write_verdict "$TIP_F" '{"basis":"pm_adjudicated","pm_message_id":"SHORT","generation_cap":3,"generation":3}'
+OUT="$(run_pre_push "$TIP_F" "$TIP_E" "$TEST_TMP/pmadj.md")"; EX=$?
+assert_eq "$EX" "1" "hook: pm_adjudicated pm_message_id not 26 chars → exit 1"
 
 finalize_test

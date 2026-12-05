@@ -170,11 +170,13 @@ function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = 
 function parseRootTree(text) {
   const rows = []; const stack = [];
   for (const line of String(text || '').split('\n')) {
+    if (!line.trim()) continue;
     const m = /^( *)([0-9A-Z]{26})\s+(\S+)\s+(\S+)/.exec(line);
-    if (!m) continue;
-    const depth = Math.floor(m[1].length / 2);
-    stack.length = Math.min(stack.length, depth);
-    const parent = depth > 0 ? (stack[depth - 1] || null) : null;
+    if (!m || m[1].length % 2 !== 0) return null; // a row that does not parse could hide an open descendant: unknown, never a partial tree
+    const depth = m[1].length / 2;
+    if (depth > stack.length || (depth === 0 && rows.length)) return null; // missing ancestor or a second root
+    stack.length = depth;
+    const parent = depth > 0 ? stack[depth - 1] : null;
     stack[depth] = m[2];
     rows.push({ task_id: m[2], assignee: m[3], state: m[4], parent_task_id: parent, parent_id: parent });
   }

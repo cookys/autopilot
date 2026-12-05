@@ -884,4 +884,9 @@ test('parseRootTree reads the live `fleet tasks --root` text tree (the CLI print
   assert.deepEqual(rows.map((r) => [r.task_id, r.state, r.parent_task_id]), [[R, 'result_reported', null], [C, 'running', R], [GC, 'waiting', C], [C2, 'done', R]]);
   assert.equal(parseRootTree('[\n  {"task_id": 1}\n]\n'), null); // JSON or garbage is unknown, not "no children"
   assert.equal(parseRootTree(''), null);
+  // a partial tree must never pass for a complete one
+  assert.equal(parseRootTree(`${R} a  running  t\n  garbage line\n  ${C} a  running  t\n`), null);
+  assert.equal(parseRootTree(`${R} a  running  t\n ${C} a  running  t\n`), null); // odd indent
+  assert.equal(parseRootTree(`${R} a  running  t\n    ${GC} a  running  t\n`), null); // missing ancestor
+  assert.equal(parseRootTree(`${R} a  running  t\n${C} a  running  t\n`), null); // second root
 });

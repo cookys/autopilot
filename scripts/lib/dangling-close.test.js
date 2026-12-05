@@ -130,15 +130,65 @@ test('checkDangling accepts a live successor that relates the closing task', () 
   assert.deepEqual(result, { ok: true, reasons: [] });
 });
 
-test('checkDangling rejects a terminal successor', () => {
+test('checkDangling rejects a cancelled successor', () => {
   const result = checkDangling({
     text: `建議\n後續: task:${ID}`,
     taskId: SELF,
     children: [],
-    lookup: () => ({ task_id: ID, state: 'done', parent_task_id: SELF }),
+    lookup: () => ({ task_id: ID, state: 'cancelled', parent_task_id: SELF }),
   });
   assert.equal(result.ok, false);
-  assert.match(result.reasons[0], /終態/);
+  assert.match(result.reasons[0], /終態 cancelled/);
+});
+
+test('checkDangling accepts a done or accepted successor linked to the closing task', () => {
+  for (const state of ['done', 'accepted']) {
+    const result = checkDangling({
+      text: `建議\n後續: task:${ID}`,
+      taskId: SELF,
+      children: [],
+      lookup: () => ({ task_id: ID, state, parent_task_id: SELF }),
+    });
+    assert.deepEqual(result, { ok: true, reasons: [] }, state);
+  }
+});
+
+test('checkDangling still rejects a done successor that is not linked to the closing task', () => {
+  const result = checkDangling({
+    text: `建議\n後續: task:${ID}`,
+    taskId: SELF,
+    children: [],
+    lookup: () => ({ task_id: ID, state: 'done', parent_task_id: ID_B }),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reasons[0], /未連到本任務/);
+});
+
+test('checkDangling accepts a done child that the text names by its first ten characters', () => {
+  const result = checkDangling({
+    text: `建議已處理：子單 ${ID.slice(0, 10)} done`,
+    taskId: SELF,
+    children: [{ task_id: ID, state: 'done' }],
+    lookup: () => null,
+  });
+  assert.deepEqual(result, { ok: true, reasons: [] });
+});
+
+test('checkDangling rejects a done child the text does not name, and a named cancelled child', () => {
+  const unnamed = checkDangling({
+    text: '建議之後再看',
+    taskId: SELF,
+    children: [{ task_id: ID, state: 'done' }],
+    lookup: () => null,
+  });
+  assert.equal(unnamed.ok, false);
+  const cancelled = checkDangling({
+    text: `建議：子單 ${ID.slice(0, 10)}`,
+    taskId: SELF,
+    children: [{ task_id: ID, state: 'cancelled' }],
+    lookup: () => null,
+  });
+  assert.equal(cancelled.ok, false);
 });
 
 test('checkDangling rejects a successor with the wrong parent', () => {

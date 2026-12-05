@@ -13,6 +13,23 @@
  *   fleet-catch-empty  a catch around the call returns []
  *   fleet-tasks-check  a tasks read that checks neither complete nor exit 3 and 4
  *
+ * Known limits (heuristic, regex-based; PM ruled to ship as is):
+ *   (a) command position: any argument equal to fleet or tasks counts as a fleet call or
+ *       tasks subcommand, e.g. spawnSync('git', ['show', 'fleet']) (false positive).
+ *   (b) non-executed text: a JS comment such as // spawnSync('fleet', ['version']) and an
+ *       echo "x; fleet tasks --json" quoted separator are scanned as calls (false positive).
+ *   (c) option data: 'timeout:' or 'maxBuffer:' text inside an env value or argument, e.g.
+ *       { env: { NOTE: 'timeout: 5 maxBuffer: 9' } }, counts as the option (false negative);
+ *       "stdio: 'ignore'" text in data is likewise read as an option (untested direction).
+ *   (d) shell scope: `if fleet version 2>/dev/null; then`, a quoted "$FLEET_BIN" executable and
+ *       a `fleet \` line continued by `tasks --json` are missed (false negative); a 2>/dev/null
+ *       belonging to another command on the same line, e.g. `git status 2>/dev/null; fleet version`,
+ *       is charged to fleet (false positive).
+ *   (e) completeness marker: any `complete` in the function, or an unrelated [3, 4], passes
+ *       fleet-tasks-check (false negative).
+ * Trigger to rewrite with a real tokenizer: the lint misses one real fleet call, or blocks one
+ * wrongly; see backlog.
+ *
  * Usage:
  *   node scripts/check-test-cli-timeout.js [--check] [--write-baseline] [--root <dir>] [--baseline <path>]
  */
@@ -200,6 +217,8 @@ function stderrSuppressed(argsText) {
   if (/&>\s*\/dev\/null/.test(argsText)) return true;
   if (/>\s*\/dev\/null\s+2>&1/.test(argsText)) return true;
   if (/stderr\s*=\s*(?:subprocess\.)?DEVNULL/.test(argsText)) return true;
+  if (/stderr\s*=\s*open\(\s*['"]\/dev\/null/.test(argsText)) return true;
+  if (/stdio\s*:\s*\[[\s\S]*?\/dev\/null/.test(argsText)) return true;
   return false;
 }
 
@@ -340,7 +359,8 @@ function catchBodies(text) {
 function handlerSwallowsEmpty(handler) {
   const t = handler.trim();
   if (t === '[]' || t === '([])') return true;
-  return /return\s+\[\s*\]/.test(t) || /return\s+\(\s*\[\s*\]\s*\)/.test(t);
+  if (/=>\s*\(?\s*\[\s*\]\s*\)?\s*$/.test(t)) return true;
+  return /\breturn\s*\[\s*\]/.test(t) || /\breturn\s*\(\s*\[\s*\]\s*\)/.test(t);
 }
 
 function pushFleet(violations, rel, line, kind) {
@@ -370,7 +390,7 @@ function scanFleetJs(filePath, rootDir) {
         break;
       }
     }
-    let j = callEnd + 1;
+    let j = callEnd + 2;
     while (j < text.length && /\s/.test(text[j])) j++;
     if (text.startsWith('.catch', j)) {
       const handlerOpen = text.indexOf('(', j);
@@ -454,9 +474,9 @@ function pyCatchEmpty(lines, lineIdx) {
         if (!t2 || t2.startsWith('#')) continue;
         const ind2 = (lines[j].match(/^\s*/) || [''])[0].length;
         if (ind2 <= ind) break;
-        if (/^return\s+\[\s*\]/.test(t2) || /^return\s+\(\s*\[\s*\]\s*\)/.test(t2)) return true;
+        if (/^return\s*\[\s*\]/.test(t2) || /^return\s*\(\s*\[\s*\]\s*\)/.test(t2)) return true;
       }
-      return false;
+      continue;
     }
     if (ind <= tryIndent && !/^(except|finally|else)\b/.test(t)) break;
   }

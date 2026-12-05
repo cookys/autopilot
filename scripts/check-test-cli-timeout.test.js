@@ -265,3 +265,120 @@ test('fleet violations are not waived by the timeout baseline', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (a) git argument named fleet is treated as a fleet call', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'a.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return spawnSync('git', ['show', 'fleet']);\n` +
+      `}\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/a\.js:3:fleet-bounds/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (b) js comment and echo-quoted separator are scanned as calls', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'b.js'), `// spawnSync('fleet', ['version']);\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'b.sh'), `echo "usage: x; fleet tasks --json"\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /hooks\/b\.js:1:fleet-bounds/);
+    assert.match(res.stderr, /scripts\/b\.sh:1:fleet-tasks-check/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (c) timeout/maxBuffer text inside env value counts as the option', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'c.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return spawnSync('fleet', ['version'], { env: { NOTE: 'timeout: 5 maxBuffer: 9' } });\n` +
+      `}\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (d) shell scope: missed forms and cross-command 2>/dev/null', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'scripts', 'd1.sh'), `if fleet version 2>/dev/null; then\n  echo ok\nfi\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'd2.sh'), `"$FLEET_BIN" tasks --json\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'd3.sh'), `fleet \\\n  tasks --json\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'd4.sh'), `git status 2>/dev/null; fleet version\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 1);
+    assert.doesNotMatch(res.stderr, /d1\.sh|d2\.sh|d3\.sh/);
+    assert.match(res.stderr, /scripts\/d4\.sh:1:fleet-stderr/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// known limit; if fixed later, change this assertion and update the header table.
+test('known-limit: (e) any complete word or unrelated [3, 4] passes fleet-tasks-check', () => {
+  const dir = makeSandbox();
+  try {
+    fs.writeFileSync(path.join(dir, 'hooks', 'e1.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return (() => { const complete = 1; return spawnSync('fleet', ['tasks', '--json'], { timeout: 1000, maxBuffer: 1024 }); })();\n` +
+      `}\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'hooks', 'e2.js'), `const { spawnSync } = require('child_process');\n` +
+      `function f() {\n` +
+      `  return [3, 4].length + spawnSync('fleet', ['tasks', '--json'], { timeout: 1000, maxBuffer: 1024 }).status;\n` +
+      `}\n`, 'utf8');
+    const res = runLint(dir);
+    assert.equal(res.status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function fleetFixtureTest(name, files, patterns) {
+  test(name, () => {
+    const dir = makeSandbox();
+    try {
+      for (const [d, n, c] of files) fs.writeFileSync(path.join(dir, d, n), c, 'utf8');
+      const res = runLint(dir);
+      assert.equal(res.status, 1);
+      for (const p of patterns) assert.match(res.stderr, p);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+const BOUNDED = `{ timeout: 1000, maxBuffer: 1024 }`;
+fleetFixtureTest('fleet-catch-empty accepts zero-whitespace return[] and return([]) in js and python', [
+  ['hooks', 'z1.js', `const { spawnSync } = require('child_process');\nfunction f() {\n  try { return spawnSync('fleet', ['version'], ${BOUNDED}); }catch(e){return[];}\n}\n`],
+  ['hooks', 'z2.js', `const { spawnSync } = require('child_process');\nfunction f() {\n  try { return spawnSync('fleet', ['version'], ${BOUNDED}); } catch (e) { return([]); }\n}\n`],
+  ['scripts', 'z3.py', `import subprocess\ndef f():\n    try:\n        return subprocess.run(['fleet', 'version'], timeout=5)\n    except OSError:\n        return[]\n`],
+  ['scripts', 'z4.py', `import subprocess\ndef f():\n    try:\n        return subprocess.run(['fleet', 'version'], timeout=5)\n    except OSError:\n        return([])\n`],
+], [/hooks\/z1\.js:3:fleet-catch-empty/, /hooks\/z2\.js:3:fleet-catch-empty/, /scripts\/z3\.py:4:fleet-catch-empty/, /scripts\/z4\.py:4:fleet-catch-empty/]);
+
+fleetFixtureTest('python fleet-catch-empty checks every except clause, not only the first', [
+  ['scripts', 'multi.py', `import subprocess\ndef f():\n    try:\n        return subprocess.run(['fleet', 'version'], timeout=5)\n    except FileNotFoundError:\n        raise\n    except subprocess.CalledProcessError:\n        return []\n`],
+], [/scripts\/multi\.py:4:fleet-catch-empty/]);
+
+fleetFixtureTest('promisified fleet call with .catch(() => []) is fleet-catch-empty', [
+  ['hooks', 'prom.js', `const { execFile } = require('util').promisify(require('child_process'));\nfunction f() {\n  return execFile('fleet', ['version'], ${BOUNDED}).catch(() => []);\n}\n`],
+], [/hooks\/prom\.js:3:fleet-catch-empty/]);
+
+fleetFixtureTest('fleet-stderr recognises python open(/dev/null) and js stdio array with openSync(/dev/null)', [
+  ['scripts', 'dn.py', `import subprocess\ndef f():\n    return subprocess.run(['fleet', 'version'], timeout=5, stderr=open('/dev/null', 'w'))\n`],
+  ['hooks', 'dn.js', `const { spawnSync } = require('child_process');\nfunction f() {\n  return spawnSync('fleet', ['version'], { timeout: 1000, maxBuffer: 1024, stdio: ['pipe', 'pipe', require('fs').openSync('/dev/null', 'w')] });\n}\n`],
+], [/scripts\/dn\.py:3:fleet-stderr/, /hooks\/dn\.js:3:fleet-stderr/]);

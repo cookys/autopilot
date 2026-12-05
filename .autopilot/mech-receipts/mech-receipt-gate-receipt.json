@@ -1,6 +1,6 @@
 {
-  "plan": "autopilot:docs/plans/2026-12-06-gate-receipt.md@76502f22e1fa4c617c68f583cc0b63d184d917cc#gate-receipt",
-  "plan_base_sha": "76502f22e1fa4c617c68f583cc0b63d184d917cc",
+  "plan": "autopilot:project/plans/2026-12-06-gate-receipt.md@d4fde1ace2e082fbbdc3511b63911de1965765a8#gate-receipt",
+  "plan_base_sha": "d4fde1ace2e082fbbdc3511b63911de1965765a8",
   "trio_artifact": "trio-gate-receipt.json",
   "pm_ruling": "01M93YBAQV2Q3JADRQW8XYZFH3",
   "note": "PM ruling 01M93YBAQV2Q3JADRQW8XYZFH3: generation 2 of cap 2 adjudicated (follows 01M93XF0J62B6EE2HVFEETMW8J); review verdict FIX-THEN-SHIP kept as given.",

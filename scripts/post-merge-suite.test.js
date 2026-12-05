@@ -123,3 +123,66 @@ test('wall over 5400s asks the fleet stub for the over-90 line (clock injected)'
     assert.match(sent[0], /^send ns\/courier\/member post-merge suite took 91 min on [0-9a-f]+, over 90$/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Runs the script (or a patched copy) against a repo whose affected-suites.js stub records its argv;
+// a fake nproc reports 32 CPUs so the default would be 16 without the cap, and a fake heavy-run is optional.
+function runCapProbe({ script = SH, withHeavyRun = false } = {}) {
+  const dir = repo({
+    'scripts/seed.js': 'v1\n',
+    'scripts/affected-suites.js': "require('fs').appendFileSync(process.env.PROBE_LOG, 'affected ' + process.argv.slice(2).join(' ') + '\\n');\n",
+  });
+  const log = path.join(dir, 'fleet.log');
+  const probe = path.join(dir, 'probe.log');
+  const e = envWithFleet(log);
+  const bin = e.PATH.split(':')[0];
+  fs.writeFileSync(path.join(bin, 'nproc'), '#!/bin/sh\necho 32\n');
+  fs.chmodSync(path.join(bin, 'nproc'), 0o755);
+  if (withHeavyRun) {
+    fs.writeFileSync(path.join(bin, 'heavy-run'), `#!/bin/sh\necho "heavy-run $*" >> ${JSON.stringify(probe)}\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n`);
+    fs.chmodSync(path.join(bin, 'heavy-run'), 0o755);
+  }
+  e.PROBE_LOG = probe;
+  delete e.AUTOPILOT_TEST_JOBS;
+  try {
+    git(dir, e, ['init', '-q']);
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'base']);
+    const base = git(dir, e, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, 'scripts/seed.js'), 'v2\n');
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'merged']);
+    const merged = git(dir, e, ['rev-parse', 'HEAD']);
+    const r = spawnSync('bash', [script, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', path.join(dir, 'out')], { cwd: dir, env: e, encoding: 'utf8' });
+    const lines = fs.existsSync(probe) ? fs.readFileSync(probe, 'utf8').trim().split('\n') : [];
+    return { r, lines };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+const jobsOf = (lines) => Number((lines.find((l) => l.startsWith('affected ')) || '').match(/--jobs (\d+)/)?.[1]);
+
+test('jobs are capped at 2 even on a many-CPU host; heavy-run wraps the run when present', () => {
+  const { r, lines } = runCapProbe({ withHeavyRun: true });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(jobsOf(lines), 2);
+  assert.ok(lines.includes('heavy-run -m 4G -- node ' + lines.find((l) => l.startsWith('heavy-run')).split('-- node ')[1]));
+  assert.ok(lines.findIndex((l) => l.startsWith('heavy-run')) < lines.findIndex((l) => l.startsWith('affected ')));
+});
+
+test('without heavy-run the run proceeds unwrapped and without error', () => {
+  const { r, lines } = runCapProbe();
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(jobsOf(lines), 2);
+  assert.strictEqual(lines.filter((l) => l.startsWith('heavy-run')).length, 0);
+});
+
+test('negative control: a copy with the cap raised to 6 is detected as over 2', () => {
+  const patched = path.join(os.tmpdir(), `pms-cap6-${process.pid}.sh`);
+  const src = fs.readFileSync(SH, 'utf8').replace('if [ "$jobs" -gt 2 ]; then jobs=2; fi', 'if [ "$jobs" -gt 6 ]; then jobs=6; fi');
+  assert.notStrictEqual(src, fs.readFileSync(SH, 'utf8'));
+  fs.writeFileSync(patched, src);
+  try {
+    const { lines } = runCapProbe({ script: patched });
+    assert.strictEqual(jobsOf(lines), 6);
+    assert.ok(jobsOf(lines) > 2, 'cap 6 must exceed 2, which the real-script test rejects');
+  } finally { fs.rmSync(patched, { force: true }); }
+});

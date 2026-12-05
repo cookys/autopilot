@@ -5,7 +5,8 @@
 #   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>]
 #
 # In a detached worktree of <merged>, runs
-#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <min(6, nproc/2), or AUTOPILOT_TEST_JOBS>
+#   node scripts/affected-suites.js --base <base> --head <merged> --run --jobs <min(2, nproc/2), or AUTOPILOT_TEST_JOBS>
+# (wrapped in `heavy-run -m 4G --` when heavy-run is on PATH, so an OOM or CPU hog stays in its own scope)
 # (the copy inside that worktree when it exists, otherwise this repo's script with --root).
 # Every red is rerun once, alone, in a detached worktree of <base>. A red that is green on base
 # (or absent there) is NEW. Writes <out>/post-merge.json:
@@ -46,7 +47,7 @@ short=$(git -C "$ROOT" rev-parse --short "$full_m")
 jobs=$(nproc 2>/dev/null || echo 2)
 jobs=$((jobs / 2))
 if [ "$jobs" -lt 1 ]; then jobs=1; fi
-if [ "$jobs" -gt 6 ]; then jobs=6; fi
+if [ "$jobs" -gt 2 ]; then jobs=2; fi
 if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then jobs=$AUTOPILOT_TEST_JOBS; fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/post-merge-suite.XXXXXX")
@@ -63,11 +64,13 @@ git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-
 
 start=$(date +%s)
 log=$tmp/run.out
+hr=()
+if command -v heavy-run >/dev/null 2>&1; then hr=(heavy-run -m 4G --); fi
 if [ -f "$wt/scripts/affected-suites.js" ]; then
-  node "$wt/scripts/affected-suites.js" --base "$full_b" --head "$full_m" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
+  "${hr[@]}" node "$wt/scripts/affected-suites.js" --base "$full_b" --head "$full_m" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
   st=$?
 else
-  node "$SCRIPT_ROOT/scripts/affected-suites.js" --root "$wt" --base "$full_b" --head "$full_m" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
+  "${hr[@]}" node "$SCRIPT_ROOT/scripts/affected-suites.js" --root "$wt" --base "$full_b" --head "$full_m" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
   st=$?
 fi
 cat "$log"

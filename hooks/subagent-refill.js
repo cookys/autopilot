@@ -1272,12 +1272,10 @@ function onStopFill(payload) {
   } else {
     noteLegacyFallback();
     const tasksWait = left();
-    const tasks = typeof tasksWait === 'number'
-      ? runFleet(fleetBin(), HUB_TASKS_ARGV, tasksWait, HUB_MAX_BUFFER)
-      : tasksWait;
-    const tasksDoc = parseFleet(tasks);
-    if (!tasksDoc.ok || classifyFleetRead(tasks).kind !== 'ok') {
-      const why = tasks && classifyFleetRead(tasks).kind !== 'ok' ? (tasks.signal || `rc ${tasks.status}`) : tasksDoc.why;
+    // Same read as the startable_tasks branch: rc 3 with readable counts is an incomplete list, not an unknown state.
+    const hubLegacy = typeof tasksWait === 'number' ? readHubRows(tasksWait) : { ok: false, degraded: 'timeout', rows: null };
+    if (!hubLegacy.ok) {
+      const why = hubLegacy.degraded;
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${why}` }));
       process.stdout.write(`${JSON.stringify({
         decision: 'block',
@@ -1285,8 +1283,8 @@ function onStopFill(payload) {
       })}\n`);
       return;
     }
-    const rows = taskList(tasksDoc.doc);
-    if (!rows) { advisory('parse'); return; }
+    if (hubLegacy.incomplete) noteIncompleteHub(sessionId);
+    const rows = hubLegacy.rows;
     const legacy = legacyStartable(seat, rows, address);
     if (legacy.count == null) { advisory('parse'); return; }
     let kept = legacy.rows;

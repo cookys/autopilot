@@ -1833,6 +1833,20 @@ test('hub rc 3 with readable counts judges by counts and says the list is incomp
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+test('legacy Stop branch (no startable_tasks): hub rc 3 with readable counts is incomplete, not 狀態未知; counts unreadable stays closed', () => {
+  const sb = sandbox();
+  const floor = seatFloor(sb, { queued: 0, startable: 0 });
+  const bigFile = path.join(sb.root, 'tasks-legacy-trunc.json');
+  fs.writeFileSync(bigFile, JSON.stringify({ tasks: [] }));
+  const pass = run(sb, { hook_event_name: 'Stop', session_id: 'sess-legacy-rc3' }, { FLOOR_JSON: floor, TASKS_JSON: bigFile, TASKS_RC: '3' });
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.doesNotMatch(pass.stdout, /狀態未知/);
+  assert.match(pass.stderr, /清單不完整，以 counts 為準/);
+  const closed = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-legacy-nocount' }, { FLOOR_JSON: floor, TASKS_JSON: bigFile, TASKS_RC: '3', COUNT_RC: '4' }).stdout);
+  assert.match(closed.reason, /狀態未知/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('legacy count ignores other seats: a foreign queued row released by a live wait never cancels this seat\'s runnable task', () => {
   const sb = sandbox();
   const floor = seatFloor(sb, { queued: 1, startable: undefined });

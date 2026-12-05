@@ -126,6 +126,27 @@ test('誤擋面：不觸發的內容放行', () => {
   assert.ok(passed(run({ tool_name: 'Bash', tool_input: { command: 'ls' } })));
 });
 
+test('同一行程第二次評估重新讀 fleet', () => {
+  const guard = require('./lane-rule-landing-guard.js');
+  const countFile = path.join(TMP, 'show-count.txt');
+  fs.writeFileSync(countFile, '0');
+  const fleet = path.join(TMP, 'fleet-recount');
+  const fixture = path.join(FIX, `${liveTask}.json`);
+  fs.writeFileSync(fleet, `#!/usr/bin/env node
+const fs = require('fs');
+const p = ${JSON.stringify(countFile)};
+fs.writeFileSync(p, String(Number(fs.readFileSync(p, 'utf8')) + 1));
+process.stdout.write(fs.readFileSync(${JSON.stringify(fixture)}, 'utf8'));
+`, { mode: 0o755 });
+  const content = memo(L(`task:${liveTask}`));
+  const env = { PATH: process.env.PATH, FLEET_BIN: fleet, AUTOPILOT_LANE_REPO_MAP: MAP };
+  guard.evaluate(content, env);
+  const afterFirst = Number(fs.readFileSync(countFile, 'utf8'));
+  guard.evaluate(content, env);
+  const afterSecond = Number(fs.readFileSync(countFile, 'utf8'));
+  assert.ok(afterSecond - afterFirst > 0, `second evaluation fleet calls ${afterSecond - afterFirst}`);
+});
+
 test('Edit：讀現況合成新內容後判斷', () => {
   fs.mkdirSync(path.dirname(MEM), { recursive: true });
   fs.writeFileSync(MEM, memo(L(`laneA@${laneA.sha}`)));

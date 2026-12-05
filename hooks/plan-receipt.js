@@ -191,9 +191,8 @@ function acceptSucceeded(payload) {
   return true;
 }
 
-// 即時，因為 task show 沒有 --max-age，收據要看當下的單；同一次執行對同一個 task id 只讀一次。
-const showOnce = new Map();
-function showTask(taskId) {
+// 即時，因為 task show 沒有 --max-age，收據要看當下的單；同一次評估對同一個 task id 只讀一次。
+function showTask(taskId, showOnce) {
   if (showOnce.has(taskId)) return showOnce.get(taskId);
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
   const res = spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
@@ -297,7 +296,7 @@ function main() {
 
 /** Returns the audit reason on failure, '' when done or not applicable. */
 function writeReceipt(taskId, cwd) {
-  const shown = showTask(taskId);
+  const shown = showTask(taskId, new Map());
   if (!shown.ok) return shown.reason;
   if (!carriesPlanPhase(shown.task)) return '';
   const commit = resolveCommit(shaCandidates(shown.task), cwd);
@@ -316,4 +315,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { TIMEOUTS_MS };
+module.exports = { TIMEOUTS_MS, writeReceipt };

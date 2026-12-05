@@ -31,9 +31,8 @@ function realGit(repoPath, args) {
   if (r.error || r.status !== 0) return { ok: false, out: '' };
   return { ok: true, out: r.stdout || '' };
 }
-// 即時，因為 task show 沒有 --max-age，落地比對要看當下的 assignee 與內文；同一次執行對同一個 task id 只讀一次。
-const showOnce = new Map();
-function realShowTask(id, env) {
+// 即時，因為 task show 沒有 --max-age，落地比對要看當下的 assignee 與內文；同一次評估對同一個 task id 只讀一次。
+function realShowTask(id, env, showOnce) {
   if (showOnce.has(id)) return showOnce.get(id);
   const r = spawnSync((env && env.FLEET_BIN) || 'fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8', timeout: 8000, env: env, maxBuffer: 16 * 1024 * 1024,
@@ -164,7 +163,8 @@ function evaluate(content, env, deps) {
     return { block: true, reasons: reasons, notes: notes };
   }
   const git = deps.git || realGit;
-  const showTask = deps.showTask || function (id) { return realShowTask(id, env); };
+  const showOnce = new Map();
+  const showTask = deps.showTask || function (id) { return realShowTask(id, env, showOnce); };
   const tm = /^task:(.*)$/.exec(landing);
   if (tm) {
     if (!TASK_RE.test(tm[1])) reasons.push('落地格式無法辨識');

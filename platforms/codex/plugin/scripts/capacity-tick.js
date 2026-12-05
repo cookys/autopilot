@@ -40,7 +40,8 @@ function defaultReaders() {
   const bin = 'fleet';
   return {
     readFloor: () => readJsonCommand(bin, ['patrol', 'floor', '--all', '--json']),
-    readTasks: () => readJsonCommand(bin, ['tasks', '--json']),
+    // 容量建議只看計數，30 秒內的舊清單可接受。現檔是 tasks --json（盤點時寫的 --mine 已不在）。
+    readTasks: () => readJsonCommand(bin, ['tasks', '--json', '--max-age', '30']),
     readQuota: () => readJsonCommand(bin, ['seats', '--quota', '--json']),
   };
 }

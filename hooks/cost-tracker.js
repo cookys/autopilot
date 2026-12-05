@@ -55,7 +55,8 @@ function resolveSeatTask(session, member) {
       cacheFile: cacheFileIn('cost-tracker-task-cache.json'),
       list: () => {
         const { spawnSync } = require('child_process');
-        const r = spawnSync(require('../scripts/lib/fleet-task.js').bin(), ['tasks', '--mine', '--json'], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
+        // 歸屬用的自己的單是計數提示，30 秒內的舊清單可接受（另有 120 秒 session 快取）。
+        const r = spawnSync(require('../scripts/lib/fleet-task.js').bin(), ['tasks', '--mine', '--json', '--max-age', '30'], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
         return r.status === 0 ? JSON.parse(r.stdout) : null;
       },
     });

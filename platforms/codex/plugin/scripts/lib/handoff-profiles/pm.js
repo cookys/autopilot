@@ -24,6 +24,7 @@ function collect({ seat, timeoutMs, cwd, env }) {
   let hubTruncated = false;
   const openIds = [];
 
+  // 即時，因為 open_ids 與 work_cursor 取自這份 IN_FLIGHT；讀舊表會把已結的單當成仍在途。
   const r = fleet(['pm', 'resume', '--seat', seat, '--role', 'pm'], o);
   if (!r.ok && !r.stdout) {
     sources.fleet_resume = { status: 'unavailable', reason: r.reason };
@@ -46,7 +47,8 @@ function collect({ seat, timeoutMs, cwd, env }) {
     sources.fleet_resume = { status: r.ok ? 'ok' : 'partial', ...(r.ok ? {} : { reason: r.reason }), sections: data };
   }
 
-  const c = fleet(['pm', 'resume', '--seat', seat, '--role', 'pm', '--check', '--json'], o);
+  // last_operator 是提示用的頭資訊，30 秒內的舊字可接受。
+  const c = fleet(['pm', 'resume', '--seat', seat, '--role', 'pm', '--check', '--json', '--max-age', '30'], o);
   if (!c.ok) sources.operator = { status: 'unavailable', reason: c.reason };
   else {
     try {

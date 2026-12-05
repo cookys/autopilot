@@ -31,17 +31,25 @@ function realGit(repoPath, args) {
   if (r.error || r.status !== 0) return { ok: false, out: '' };
   return { ok: true, out: r.stdout || '' };
 }
+// 即時，因為 task show 沒有 --max-age，落地比對要看當下的 assignee 與內文；同一次執行對同一個 task id 只讀一次。
+const showOnce = new Map();
 function realShowTask(id, env) {
+  if (showOnce.has(id)) return showOnce.get(id);
   const r = spawnSync((env && env.FLEET_BIN) || 'fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8', timeout: 8000, env: env, maxBuffer: 16 * 1024 * 1024,
   });
   const err = String(r.stderr || '');
   if (r.error || r.status !== 0) {
     const why = String((r.error && r.error.message) || err || 'show failed').replace(/\s+/g, ' ').slice(0, 180);
-    return { ok: false, notFound: /not found|no task '|archived/i.test(err), why: why };
+    const fail = { ok: false, notFound: /not found|no task '|archived/i.test(err), why: why };
+    showOnce.set(id, fail);
+    return fail;
   }
-  try { return { ok: true, task: JSON.parse(r.stdout || '{}') }; }
-  catch (e) { return { ok: false, notFound: false, why: 'bad json' }; }
+  let out;
+  try { out = { ok: true, task: JSON.parse(r.stdout || '{}') }; }
+  catch (e) { out = { ok: false, notFound: false, why: 'bad json' }; }
+  showOnce.set(id, out);
+  return out;
 }
 function ownLine(content, re) { const m = content.match(re); return m ? m[1] : null; }
 function rulePhrase(content) {

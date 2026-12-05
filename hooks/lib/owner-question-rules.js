@@ -464,6 +464,7 @@ function findOwnerQuestion(text) { return findHits(text)[0]?.sentence || null; }
 // never runs a real fleet. Returns the parsed object, or null when the exit status is not 0,
 // the output is not a JSON object, or the fleet binary is missing.
 function defaultFleetTaskLookup(id) {
+  // 即時，因為 task show 沒有 --max-age；lookupTask 同一次執行對同一個 task id 只讀一次。
   const r = spawnSync('fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8',
     timeout: 2000,

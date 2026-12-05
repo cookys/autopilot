@@ -9,7 +9,8 @@ const { modelNotePath } = require('./lib/compaction-handoff.js');
 const { bin } = require('./lib/fleet-task.js');
 // The text arrives already redacted by the courier; no answer or an old fleet binary means none.
 function lastOperator() {
-  const r = spawnSync(bin(), ['pm', 'resume', '--seat', 'pm--claude', '--role', 'pm', '--check', '--json'], { encoding: 'utf8', timeout: 2500 });
+  // last_operator 是提示用的頭資訊，30 秒內的舊字可接受。
+  const r = spawnSync(bin(), ['pm', 'resume', '--seat', 'pm--claude', '--role', 'pm', '--check', '--json', '--max-age', '30'], { encoding: 'utf8', timeout: 2500 });
   try {
     const text = JSON.parse(r.stdout).last_operator.text;
     return typeof text === 'string' ? text.slice(-2000) : '';
@@ -28,6 +29,7 @@ try {
   let resume;
   if (opts['--resume-file']) resume = fs.readFileSync(opts['--resume-file'], 'utf8');
   else {
+    // 即時，因為 handoff 的未完成事項取自這份 IN_FLIGHT；讀舊表會把已結的單寫進接續檔。
     const r = spawnSync(bin(), ['pm', 'resume', '--seat', 'pm--claude', '--role', 'pm'], { encoding: 'utf8', timeout: 25000 });
     if (r.error || r.status !== 0) throw new Error('fleet pm resume failed');
     resume = r.stdout;

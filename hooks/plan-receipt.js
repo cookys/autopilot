@@ -191,7 +191,10 @@ function acceptSucceeded(payload) {
   return true;
 }
 
+// 即時，因為 task show 沒有 --max-age，收據要看當下的單；同一次執行對同一個 task id 只讀一次。
+const showOnce = new Map();
 function showTask(taskId) {
+  if (showOnce.has(taskId)) return showOnce.get(taskId);
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
   const res = spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
     encoding: 'utf8',
@@ -199,17 +202,20 @@ function showTask(taskId) {
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let out;
   if (res.error || res.status !== 0) {
     const timedOut = res.error && res.error.code === 'ETIMEDOUT';
-    return { ok: false, reason: timedOut ? 'timeout' : 'fleet_show' };
+    out = { ok: false, reason: timedOut ? 'timeout' : 'fleet_show' };
+  } else {
+    try {
+      const task = JSON.parse(res.stdout || '');
+      out = !task || typeof task !== 'object' || Array.isArray(task) ? { ok: false, reason: 'fleet_show' } : { ok: true, task };
+    } catch {
+      out = { ok: false, reason: 'fleet_show' };
+    }
   }
-  try {
-    const task = JSON.parse(res.stdout || '');
-    if (!task || typeof task !== 'object' || Array.isArray(task)) return { ok: false, reason: 'fleet_show' };
-    return { ok: true, task };
-  } catch {
-    return { ok: false, reason: 'fleet_show' };
-  }
+  showOnce.set(taskId, out);
+  return out;
 }
 
 function runTriage(taskId, sha, repo) {

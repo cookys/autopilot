@@ -173,11 +173,14 @@ async function main(stdinText, env) {
   const nowMs = Date.now();
   const shows = {};
   const nextCache = {};
+  // 即時，因為 task show 沒有 --max-age，RED 判決要看當下單內容；同一次執行對同一個 task id 只讀一次。
+  const showOnce = new Map();
   await Promise.all(red.map(async (t) => {
     const sig = rowSig(t);
     const c = cache[t.id];
     if (c && c.sig === sig && c.show && Number.isFinite(c.at_ms) && nowMs - c.at_ms >= 0 && nowMs - c.at_ms < SHOW_REUSE_MS) { shows[t.id] = c.show; nextCache[t.id] = c; return; }
-    const r = await fleetJson(env, ['task', 'show', t.id, '--json']);
+    if (!showOnce.has(t.id)) showOnce.set(t.id, fleetJson(env, ['task', 'show', t.id, '--json']));
+    const r = await showOnce.get(t.id);
     if (r.ok && r.json && typeof r.json === 'object') { shows[t.id] = r.json; nextCache[t.id] = { sig, at_ms: nowMs, show: r.json }; }
     else { shows[t.id] = null; notifyPatrol(env, GATE, `task show ${t.short_id || t.id}: ${r.why || 'bad JSON'}`, t.id); }
   }));

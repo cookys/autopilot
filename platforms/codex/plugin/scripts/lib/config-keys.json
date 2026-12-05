@@ -65,6 +65,19 @@
       "note": "Overrides the fleet state directory (default ~/.local/state/fleet) where lease-reclaim-guard reads reclaim/<runner id>.json."
     },
     {
+      "name": "AUTOPILOT_LIVE_CHILD_IDLE_MIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "20",
+      "readers": [
+        "hooks/subagent-refill.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Minutes without a tool call after which an unended subagent counts as idle, not running, in the refill gate."
+    },
+    {
       "name": "AUTOPILOT_LEASE_PROGRESS",
       "kind": "env",
       "audience": "user",

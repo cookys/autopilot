@@ -1538,7 +1538,7 @@ test('a control keyword in argument position does not hide a dispatcher', () => 
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('UserPromptSubmit still counts an unended child whose last tool call is older than 30 minutes', () => {
+test('UserPromptSubmit does not count an unended child idle for 45 minutes as running', () => {
   const sb = sandbox();
   const sid = 'sess-oldchild';
   const floorFile = path.join(sb.root, 'floor.json');
@@ -1547,6 +1547,21 @@ test('UserPromptSubmit still counts an unended child whose last tool call is old
   fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(adir, 'old.json'), JSON.stringify({
     schema: 'autopilot.agent-activity/1', session_id: sid, agent_id: 'old', last_tool_at: new Date(Date.now() - 45 * 60e3).toISOString(), last_tool_name: 'Bash',
+  }));
+  const r = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
+  assert.match(r.stdout, /在跑 0 條，缺 4 條/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('UserPromptSubmit still counts an unended child whose last tool call was 5 minutes ago', () => {
+  const sb = sandbox();
+  const sid = 'sess-oldchild';
+  const floorFile = path.join(sb.root, 'floor.json');
+  fs.writeFileSync(floorFile, JSON.stringify({ couriers: [{ seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }] }));
+  const adir = path.join(sb.live, 'agents', sid);
+  fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(adir, 'old.json'), JSON.stringify({
+    schema: 'autopilot.agent-activity/1', session_id: sid, agent_id: 'old', last_tool_at: new Date(Date.now() - 5 * 60e3).toISOString(), last_tool_name: 'Bash',
   }));
   const r = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: sid }, { FLOOR_JSON: floorFile });
   assert.match(r.stdout, /在跑 1 條，缺 3 條/);

@@ -53,12 +53,12 @@ t('fleet missing: one visible line with the reason, never silent', () => {
 
 t('fleet non-zero: reason from stderr, socket-mismatch noise skipped', () => {
   const bin = fake('echo "fleet: courier socket mismatch: x" >&2; echo "unconfigured operator source" >&2', 3);
-  const out = buildResumeBlock({ source: 'clear', session_id: 's5' }, { env: { ...baseEnv, FLEET_BIN: bin } });
+  const out = buildResumeBlock({ source: 'clear', session_id: 's5' }, { env: { ...baseEnv, FLEET_ADDRESS: 'cookys/testhost/nocache--claude', FLEET_BIN: bin } });
   assert.match(out, /resume 讀不到：unconfigured operator source/);
 });
 
 t('timeout: visible line', () => {
-  const out = buildResumeBlock({ source: 'clear', session_id: 's6' }, { env: baseEnv, runner: () => ({ signal: 'SIGTERM', error: null }) });
+  const out = buildResumeBlock({ source: 'clear', session_id: 's6' }, { env: { ...baseEnv, FLEET_ADDRESS: 'cookys/testhost/nocache--claude' }, runner: () => ({ signal: 'SIGTERM', error: null }) });
   assert.match(out, /resume 讀不到：fleet 超過/);
 });
 

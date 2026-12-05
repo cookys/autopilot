@@ -145,6 +145,7 @@ test('self-answered title lines do not hit; a real question under the same shape
     '- 你要換 pin 嗎？\n建議換',
     '等你決定的卡片\n請你決定要不要換 pin\n我建議換。',
     '等你決定\n我先整理資料。',
+    '請你決定要不要調整做法\n我先整理資料。',
     '你要不要現在換 pin？\n因為目前版本有問題。',
     '**要選 A 還是 B？**\n兩種方案成本相同。',
     '+ 你要換 pin 嗎？\n因為目前版本有問題。',

@@ -401,6 +401,7 @@ const LABEL_MARK = '\u0002'; // a self-answered title line: no hit of any class 
 // addresses the owner ("你/您/請/嗎/要不要/是否"). A question line with no body under it never qualifies.
 const ANSWER_START = /^\s*(?:答[：:]|因為|因|由於|原因|簡單說|所以)/;
 const OWNER_ADDRESS = /[你您請]|嗎|要不要|是否|可以|能不能|還是|[選哪]|該不該/;
+const LABEL_DIRECTIVE = /^請|要不要|是否|嗎|還是|麻煩|拜託/; // a label never starts a request to the owner
 const LABEL_NOUN = /(?:卡片|清單|項目|事項|題目|說明|結論|原因|做法|狀態|進度|摘要|重點|背景|結果)$/;
 function isSelfAnsweredHeading(line, next) {
   if (typeof next !== 'string' || !next.trim()) return false;
@@ -408,7 +409,7 @@ function isSelfAnsweredHeading(line, next) {
   const bold = /^\*\*[^*]+\*\*$/.test(t);
   const bare = t.replace(/^\*\*(.*)\*\*$/, '$1').trim();
   if (!bare || bare.length > 40 || /^(?:[-*+]\s|\d+[.)]\s|[>#])/.test(t)) return false;
-  if (!/[？?]$/.test(bare)) return LABEL_NOUN.test(bare) && !/[。！!：:，,.；;]$/.test(bare) && bare.length <= 20;
+  if (!/[？?]$/.test(bare)) return LABEL_NOUN.test(bare) && !LABEL_DIRECTIVE.test(bare) && !/[。！!：:，,.；;]$/.test(bare) && bare.length <= 20;
   return !OWNER_ADDRESS.test(bare) && (ANSWER_START.test(next) || bold);
 }
 

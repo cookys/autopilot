@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { configPath } = require('../../scripts/lib/config-path.js');
+const { classifyFleetRead } = require('../../scripts/lib/pm-readback.js');
 
 // The whole-process.env scanner does not understand regex literals, and the
 // backtick in shellQuotePath below opens a template it never closes. A
@@ -471,12 +472,13 @@ function defaultFleetTaskLookup(id) {
     timeout: 2000,
     maxBuffer: 8 * 1024 * 1024,
   });
-  // Exit 3/4, timeout, or any other non-zero: do not parse stdout. A truncated JSON body must not count as a due.
-  // Null stays the conservative result. Exit 3/4, a spawn error, a timeout, or a buffer overflow also say 狀態未知.
-  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) {
-    const errCode = r.error && (r.error.code || r.error.message) || '';
-    const unread = r.status === 3 || r.status === 4 || r.error || /ETIMEDOUT|ENOBUFS|maxBuffer/i.test(String(r.stderr || '') + errCode);
-    if (unread) {
+  // Exit 3/4, a signal, a null status, a timeout, or any other non-zero that does not prove
+  // the task is absent: do not parse stdout. A truncated JSON body must not count as a due.
+  // Null stays the conservative result. Those unread cases also say 狀態未知.
+  const kind = classifyFleetRead(r);
+  if (kind.kind !== 'ok') {
+    const errCode = r.error && (r.error.code || r.error.message) || r.signal || '';
+    if (kind.kind === 'unknown') {
       try {
         process.stderr.write(`owner-question: 狀態未知：fleet task show ${id} 讀失敗或截斷${r.status != null ? ` exit ${r.status}` : ''}${errCode ? ` ${errCode}` : ''}。補救：重跑 fleet task show，或查 counts。\n`);
       } catch { /* diagnostic only; the due escape stays closed */ }

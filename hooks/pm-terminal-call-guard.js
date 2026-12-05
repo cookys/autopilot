@@ -34,6 +34,7 @@ require('./_shared/hook-log.js').armStats('pm-terminal-call-guard', module);
 const fs = require('fs');
 const { configPath } = require('../scripts/lib/config-path.js');
 const readback = require('../scripts/lib/pm-readback.js');
+const { classifyFleetRead } = readback;
 const { spawnSync } = require('child_process');
 const dangling = require('../scripts/lib/dangling-close.js');
 const F = require('../scripts/lib/g6-fleet-fields.js');
@@ -532,6 +533,9 @@ const NOT_FOUND = /not found|no task '|task_unknown|archived/i;
 // A spawn error (ENOENT, ENOBUFS, timeout) stays unknown even when stderr also matches that hint.
 function readKind(r) {
   if (r && r.ok === true) return 'ok';
+  if (r && r.unknown === true) return 'unknown';
+  if (r && r.absent === true) return 'absent';
+  if (r && r.signal) return 'unknown';
   const status = r && r.status;
   const why = String((r && r.why) || '');
   const spawnErr = r && r.error;
@@ -581,7 +585,7 @@ function unknownProblem(what, id, why) {
 function listTasksDefault(opts = {}) {
   // 即時，因為終態 guard 要對當下的單狀態下判決；讀舊的 tasks 全表會把已結或已改期的單當成仍需阻擋。
   const r = spawnSync('fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: opts.timeout || CHECK_BUDGET_MS, maxBuffer: 16 * 1024 * 1024 });
-  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) {
+  if (classifyFleetRead(r).kind !== 'ok') {
     return { ok: false, why: (r.stderr || '').trim().split('\n').pop() || (r.error && r.error.code) || `exit ${r.status}` };
   }
   try {

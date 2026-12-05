@@ -18,6 +18,7 @@
 
 const fs = require('fs');
 const { execFileSync } = require('child_process');
+const { classifyFleetRead } = require('./lib/pm-readback.js');
 
 function normalizeEngine(engine) {
   if (typeof engine !== 'string') return '';
@@ -195,7 +196,7 @@ function readFleetQuotaJson(opts = {}) {
   } catch (err) {
     const status = err && err.status;
     const tail = String((err && err.stderr) || '').trim().split('\n').pop() || '';
-    const unknown = status === 3 || status === 4 || Boolean(err && (err.killed || err.code === 'ETIMEDOUT'));
+    const unknown = classifyFleetRead(err).kind !== 'ok';
     const error = unknown
       ? `狀態未知：fleet seats --quota --json 讀失敗或截斷${status != null ? ` exit ${status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑同一條讀取。`
       : `fleet seats --quota --json 執行失敗: ${err.message}${tail ? `（${tail}）` : ''}`;

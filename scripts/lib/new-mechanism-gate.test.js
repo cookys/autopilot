@@ -237,6 +237,19 @@ test('Fix-of: existing task passes and opens an urgent review ticket; nonexisten
   assert.strictEqual(gate(c, { tip, extra: withMsg(c, 'fix\n\nFix-of: 1234567abc\n') }).out.reason, 'fix_of_unknown');
 });
 
+test('Fix-of: fleet SIGTERM is unknown, not a missing task and not a pass', () => {
+  const c = mk();
+  const fleet = path.join(c.d, 'fleet-term');
+  fs.writeFileSync(fleet, '#!/bin/sh\nkill -TERM $$\n', { mode: 0o755 });
+  put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
+  const tip = commit(c.root, 'hotfix');
+  const r = gate({ ...c, env: { ...c.env, FLEET_BIN: fleet } }, { tip, extra: withMsg(c, 'fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n') });
+  assert.strictEqual(r.out && r.out.result, 'block');
+  assert.strictEqual(r.out.reason, 'fix_of_unknown');
+  assert.match(r.out.detail, /狀態未知/);
+  assert.doesNotMatch(r.out.detail, /does not exist/);
+});
+
 test('Fix-of: fleet exit 3 is unknown, not a missing task and not a pass', () => {
   const c = mk();
   const fleet = path.join(c.d, 'fleet3');

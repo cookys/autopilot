@@ -21,6 +21,7 @@
 const fs = require('fs');
 const os = require('os');
 const { spawnSync } = require('child_process');
+const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const path = require('path');
 
 const TRIGGERS = Object.freeze([
@@ -360,7 +361,7 @@ function fleetJson(args, timeoutMs) {
   const r = spawnSync('fleet', args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 });
   const why = String(r.stderr || '').trim().split('\n').pop() || (r.error && (r.error.code || r.error.message)) || '';
   // Any failed listing or show is unknown. Exit 1 is not "no context".
-  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) return { unknown: true, why: why || `exit ${r.status}` };
+  if (classifyFleetRead(r).kind !== 'ok') return { unknown: true, why: why || r.signal || `exit ${r.status}` };
   if (!r.stdout) return null;
   try { return JSON.parse(r.stdout); } catch { return { unknown: true, why: why || 'bad json' }; }
 }

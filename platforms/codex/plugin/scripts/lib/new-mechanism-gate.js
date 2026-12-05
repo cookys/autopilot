@@ -35,6 +35,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const stopLib = require('../../hooks/stop-aggregator-lib');
+const { classifyFleetRead } = require('./pm-readback');
 const { configPath } = require('./config-path');
 const { GENERATION_CAP } = require('./repair-recheck');
 
@@ -267,13 +268,13 @@ function checkReceipt({ receipt, planRaw, plan, gateCfg, files }) {
 
 function fleetRun(env, args) {
   const r = spawnSync(env.FLEET_BIN || 'fleet', args, { env, encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
-  const status = r.status;
+  const kind = classifyFleetRead(r);
   return {
-    ok: !r.error && status === 0,
-    status,
-    unknown: Boolean(r.error) || status === 3 || status === 4,
+    ok: kind.kind === 'ok',
+    status: r.status,
+    unknown: kind.kind === 'unknown',
     out: `${r.stdout || ''}`,
-    err: `${r.stderr || ''}`,
+    err: `${r.stderr || ''}${r.signal ? ` signal ${r.signal}` : ''}`,
   };
 }
 

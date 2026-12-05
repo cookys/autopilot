@@ -72,6 +72,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 
 const TEN_MIN_MS = 10 * 60 * 1000;
 const DELIVERED_TTL_MS = 120 * 1000;
@@ -938,7 +939,7 @@ const HUB_MAX_BUFFER = 64 * 1024 * 1024;
 function readHubRows(timeoutMs) {
   if (!(timeoutMs > 0)) return { ok: false, degraded: 'timeout', rows: null };
   const res = runFleet(fleetBin(), HUB_TASKS_ARGV, timeoutMs, HUB_MAX_BUFFER);
-  if (!res || res.error || res.status === 3 || res.status === 4 || res.status !== 0) {
+  if (classifyFleetRead(res).kind !== 'ok') {
     const why = res && res.error ? (res.error.code || 'error') : `rc ${res && res.status}`;
     return { ok: false, degraded: why, rows: null };
   }
@@ -1251,8 +1252,8 @@ function onStopFill(payload) {
       ? runFleet(fleetBin(), HUB_TASKS_ARGV, tasksWait, HUB_MAX_BUFFER)
       : tasksWait;
     const tasksDoc = parseFleet(tasks);
-    if (!tasksDoc.ok || (tasks && (tasks.status === 3 || tasks.status === 4))) {
-      const why = tasks && (tasks.status === 3 || tasks.status === 4) ? `rc ${tasks.status}` : tasksDoc.why;
+    if (!tasksDoc.ok || classifyFleetRead(tasks).kind !== 'ok') {
+      const why = tasks && classifyFleetRead(tasks).kind !== 'ok' ? (tasks.signal || `rc ${tasks.status}`) : tasksDoc.why;
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${why}` }));
       process.stdout.write(`${JSON.stringify({
         decision: 'block',

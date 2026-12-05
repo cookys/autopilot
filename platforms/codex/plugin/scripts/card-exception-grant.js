@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { classifyFleetRead } = require('./lib/pm-readback.js');
 const [action, ...args] = process.argv.slice(2);
 const opts = {};
 for (let i = 0; i < args.length; i += 2) opts[args[i]] = args[i + 1];
@@ -36,7 +37,7 @@ if (action === 'revoke') {
   const result = spawnSync(process.env.AUTOPILOT_FLEET_BIN || 'fleet', ['decision', 'verify', card, answer, '--content-sha256', sha], { encoding: 'utf8', timeout: 3000, maxBuffer: 1024 * 1024 });
   if (result.error || result.status === 3 || result.status === 4 || result.status !== 0) {
     const tail = String(result.stderr || '').trim().split('\n').pop() || '';
-    const unknown = Boolean(result.error) || result.status === 3 || result.status === 4;
+    const unknown = classifyFleetRead(result).kind === 'unknown';
     console.error(unknown
       ? `狀態未知：decision verify 讀失敗或截斷${result.status != null ? ` exit ${result.status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑 fleet decision verify。`
       : `Decision verification failed: ${tail || `exit ${result.status}`}`);

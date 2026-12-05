@@ -204,3 +204,102 @@ test('open-decision close --dispatched stays pending when task show exits 3', ()
   const after = fs.readFileSync(path.join(store, `${scopeKeyOf(scope.project_key, null)}.json`), 'utf8');
   assert.match(after, /pending_dispatch/);
 });
+
+function termFleet() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-term-'));
+  const fleet = path.join(dir, 'fleet');
+  fs.writeFileSync(fleet, '#!/bin/sh\nkill -TERM $$\n', { mode: 0o755 });
+  return { dir, fleet };
+}
+
+test('owner due escape stays closed when fleet task show is SIGTERM', () => {
+  const { dir } = termFleet();
+  const probe = path.join(dir, 'probe.js');
+  fs.writeFileSync(probe, `'use strict';
+const { hasDueTask } = require(${JSON.stringify(path.join(repo, 'hooks/lib/owner-question-rules.js'))});
+const ok = hasDueTask('task_id=01M8THE1CXV4798T0C2AKNJ1GY due=2099-01-01T00:00:00Z');
+process.stdout.write(ok ? 'due\\n' : 'closed\\n');
+`);
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout.trim(), 'closed');
+  assert.match(r.stderr, /狀態未知/);
+});
+
+test('dispatch-usage whoami SIGTERM leaves courier unset', () => {
+  const { dir, fleet } = termFleet();
+  const probe = path.join(dir, 'probe.js');
+  fs.writeFileSync(probe, `'use strict';
+const { courierFromFleet } = require(${JSON.stringify(path.join(repo, 'scripts/lib/dispatch-usage.js'))});
+process.stdout.write(String(courierFromFleet({ FLEET_BIN: ${JSON.stringify(fleet)}, HOME: ${JSON.stringify(dir)} })));
+`);
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, HOME: dir } });
+  assert.strictEqual(r.stdout.trim(), 'null');
+  assert.match(r.stderr, /狀態未知/);
+});
+
+test('pm-readback showTask classifies SIGTERM as unknown', () => {
+  const { dir, fleet } = termFleet();
+  const probe = path.join(dir, 'probe.js');
+  fs.writeFileSync(probe, `'use strict';
+const { showTask } = require(${JSON.stringify(path.join(repo, 'scripts/lib/pm-readback.js'))});
+const { spawnSync } = require('child_process');
+const shown = showTask('01M8THE1CXV4798T0C2AKNJ1GY', {
+  run: (_cmd, args, opts) => spawnSync(${JSON.stringify(fleet)}, args, opts),
+});
+process.stdout.write(JSON.stringify({ ok: shown.ok, unknown: shown.unknown, absent: shown.absent, status: shown.status }));
+`);
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 20000, env: { ...process.env, HOME: dir } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const body = JSON.parse(r.stdout);
+  assert.strictEqual(body.ok, false);
+  assert.strictEqual(body.unknown, true);
+  assert.strictEqual(body.absent, false);
+  assert.strictEqual(body.status, null);
+});
+
+test('card grant does not write an exception when decision verify is SIGTERM', () => {
+  const { dir, fleet } = termFleet();
+  const r = runNode(path.join(repo, 'scripts/card-exception-grant.js'), [
+    'grant', '--card', 'd-0123abcd', '--answer', 'answer-1',
+    '--content-sha256', 'a'.repeat(64), '--mode', 'usage',
+  ], { ...process.env, HOME: dir, AUTOPILOT_FLEET_BIN: fleet, XDG_RUNTIME_DIR: dir, PATH: dir });
+  assert.notStrictEqual(r.status, 0);
+  assert.match(r.stderr, /狀態未知/);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'autopilot', 'card-exceptions', 'd-0123abcd.json')), false);
+});
+
+test('quota-wait-check SIGTERM is unknown, not a full reading', () => {
+  const { dir } = termFleet();
+  const r = runNode(path.join(repo, 'scripts/quota-wait-check.js'), ['--engine', 'kimi', '--json'], {
+    ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir,
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const body = JSON.parse(r.stdout);
+  assert.strictEqual(body.verdict, 'unknown');
+  assert.match(body.reason, /狀態未知/);
+});
+
+test('open-decision close --dispatched stays pending when task show is SIGTERM', () => {
+  const { scopeFromCwd } = require('../src/status/project-key.js');
+  const { scopeKeyOf, commonDirOf } = require('../src/status/scope-key.js');
+  const { dir, fleet } = termFleet();
+  const repoDir = path.join(dir, 'repo');
+  fs.mkdirSync(repoDir);
+  assert.strictEqual(spawnSync('git', ['init', '-q', repoDir], { encoding: 'utf8', timeout: 20000 }).status, 0);
+  const scope = scopeFromCwd(repoDir);
+  const store = path.join(commonDirOf(scope.repo_identity), 'autopilot', 'decisions');
+  fs.mkdirSync(store, { recursive: true });
+  const id = 'd-0123abcd';
+  fs.writeFileSync(path.join(store, `${scopeKeyOf(scope.project_key, null)}.json`), `${JSON.stringify({
+    schema: 'autopilot.decision/2', project_key: scope.project_key, repo_identity: scope.repo_identity, root_run_id: null,
+    decisions: [{ id, question: 'q', opened_at: '2026-01-01T00:00:00.000Z', status: 'pending_dispatch', executor: 'ns/c/m' }],
+  })}\n`);
+  const r = runNode(path.join(repo, 'scripts/open-decision.js'), ['close', '--id', id, '--dispatched', '01M8THE1CXV4798T0C2AKNJ1GY', '--cwd', repoDir], {
+    ...process.env, HOME: dir, AUTOPILOT_FLEET_BIN: fleet, PATH: `${dir}:${process.env.PATH}`,
+  });
+  assert.notStrictEqual(r.status, 0);
+  assert.match(`${r.stdout}\n${r.stderr}`, /狀態未知/);
+  const after = fs.readFileSync(path.join(store, `${scopeKeyOf(scope.project_key, null)}.json`), 'utf8');
+  assert.match(after, /pending_dispatch/);
+});

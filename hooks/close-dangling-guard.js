@@ -28,6 +28,7 @@ require('./_shared/hook-log.js').armStats('close-dangling-guard', module);
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const { logTarget } = require('./_shared/hook-log.js');
 const { lex, normalize, stripHeredocs, shellScriptBody } = require('./lib/bash-lexer.js');
 const dangling = require('../scripts/lib/dangling-close.js');
@@ -111,7 +112,7 @@ function fleetTasks(env, run = spawnSync) {
   // 即時，因為結案當下要看子單是否還開著；讀舊的 tasks 全表會把剛開的後續單判成不存在而誤擋。
   const r = run(env.FLEET_BIN || 'fleet', ['tasks', '--all', '--json'], { encoding: 'utf8', timeout: 3500, env, maxBuffer: 64 * 1024 * 1024 });
   const tail = String(r.stderr || '').trim().split('\n').pop() || '';
-  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) {
+  if (classifyFleetRead(r).kind !== 'ok') {
     throw fleetUnknown(`fleet tasks failed: ${(r.error && r.error.message) || tail || `exit ${r.status}`}`);
   }
   let v;

@@ -32,6 +32,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { stateDir } = require('./state-dir');
+const { classifyFleetRead } = require('./pm-readback');
 const { claudeAccount, codexAccount } = require('./account-alias');
 
 const SCHEMA = 'dispatch_usage/1';
@@ -286,13 +287,15 @@ function courierFromFleet(env) {
   try {
     const r = spawnSync((env && env.FLEET_BIN) || 'fleet', ['whoami'], { encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024, env });
     const tail = String(r.stderr || '').trim().split('\n').pop() || '';
-    if (r.error || r.status === 3 || r.status === 4) {
-      warn(`fleet whoami 狀態未知${r.status != null ? ` exit ${r.status}` : ''}${tail ? `: ${tail}` : ''}。補救：重跑 fleet whoami。courier 留空，不記成沒有 courier。`);
+    const kind = classifyFleetRead(r);
+    if (kind.kind !== 'ok') {
+      const sig = r.signal ? ` signal ${r.signal}` : '';
+      warn(`fleet whoami 狀態未知${r.status != null ? ` exit ${r.status}` : ''}${sig}${tail ? `: ${tail}` : ''}。補救：重跑 fleet whoami。courier 留空，不記成沒有 courier。`);
     } else if (r.status === 0) {
       const ns = /^namespace:\s*(\S+)/m.exec(r.stdout || '');
       const cr = /^courier:\s*(\S+)/m.exec(r.stdout || '');
       if (ns && cr) courierCache = `${ns[1]}/${cr[1]}`;
-    } else if (tail) warn(`fleet whoami failed exit ${r.status}: ${tail}`);
+    }
   } catch (e) { warn(`fleet whoami 狀態未知：${e && e.message ? e.message : e}`); }
   return courierCache;
 }

@@ -10,6 +10,7 @@
 'use strict';
 require('./_shared/hook-log.js').armStats('lane-rule-landing-guard', module);
 const { spawnSync } = require('child_process');
+const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
 const fs = require('fs');
 const path = require('path');
 const TERMINAL = new Set(['done', 'accepted', 'cancelled', 'rejected', 'failed', 'declined']);
@@ -38,9 +39,10 @@ function realShowTask(id, env, showOnce) {
     encoding: 'utf8', timeout: 8000, env: env, maxBuffer: 16 * 1024 * 1024,
   });
   const err = String(r.stderr || '');
-  if (r.error || r.status !== 0) {
-    const why = String((r.error && r.error.message) || err || 'show failed').replace(/\s+/g, ' ').slice(0, 180);
-    const fail = { ok: false, notFound: /not found|no task '|archived/i.test(err), why: why };
+  const kind = classifyFleetRead(r);
+  if (kind.kind !== 'ok') {
+    const why = String((r.error && r.error.message) || r.signal || err || 'show failed').replace(/\s+/g, ' ').slice(0, 180);
+    const fail = { ok: false, notFound: kind.kind === 'absent', why: why };
     showOnce.set(id, fail);
     return fail;
   }

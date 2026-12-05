@@ -2467,7 +2467,8 @@ function markDispatched(args, ex) {
     });
     if (!shown.ok) {
       const detail = `${shown.why || ''} ${shown.error || ''}`;
-      const unknown = shown.status === 3 || shown.status === 4 || Boolean(shown.error)
+      const unknown = shown.unknown === true || shown.signal || shown.status === null
+        || shown.status === 3 || shown.status === 4 || Boolean(shown.error)
         || /ETIMEDOUT|timed out|ENOBUFS|ENOENT|maxBuffer|bad json|task_id mismatch/i.test(detail);
       const head = unknown ? '狀態未知' : 'cannot read task';
       return usage(`--dispatched: ${head} ${val} (${shown.why}); the full 26-char task id is needed; the card stays pending_dispatch${unknown ? '。補救：重跑 fleet task show，或查 counts' : ''}`);

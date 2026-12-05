@@ -128,6 +128,8 @@ fi
 if [ "${#red[@]}" -gt 0 ]; then printf '%s\n' "${red[@]}" >"$tmp/red.list"; fi
 if [ "${#new_red[@]}" -gt 0 ]; then printf '%s\n' "${new_red[@]}" >"$tmp/new.list"; fi
 
+node "$SCRIPT_ROOT/scripts/gate-time-watch.js" >&2 || echo "post-merge-suite: gate-time-watch exited non-zero (ignored)" >&2
+
 node - "$OUT/post-merge.json" "$full_m" "$full_b" "$wall" "${#order[@]}" "$tmp/red.list" "$tmp/new.list" <<'JS'
 const fs = require('fs');
 const [out, merged, base, wall, selected, redFile, newFile] = process.argv.slice(2);

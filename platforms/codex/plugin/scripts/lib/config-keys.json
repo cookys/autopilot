@@ -3138,6 +3138,32 @@
       "note": "Path of the per-suite durations tsv (rel TAB seconds). Default ${XDG_CACHE_HOME:-~/.cache}/autopilot/test-durations.tsv. affected-suites --run writes it for the real repo only, or for any root when this is set (tests point it at a temp file). test-reds.tsv is the sibling file."
     },
     {
+      "name": "AUTOPILOT_GATE_WATCH_OPEN_CMD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/gate-time-watch.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "sh -c command that opens the gate-timeout task: title is $1, body on stdin. Default is fleet task open plus fleet task comment. Tests point it at a recorder."
+    },
+    {
+      "name": "AUTOPILOT_GATE_WATCH_LIST_CMD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/gate-time-watch.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "sh -c command that prints the JSON array of my open tasks. Default is fleet tasks --mine --json. Tests point it at a file."
+    },
+    {
       "name": "AUTOPILOT_TEST_REDS_FILE",
       "kind": "env",
       "audience": "internal",

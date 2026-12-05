@@ -186,3 +186,39 @@ test('negative control: a copy with the cap raised to 6 is detected as over 2', 
     assert.ok(jobsOf(lines) > 2, 'cap 6 must exceed 2, which the real-script test rejects');
   } finally { fs.rmSync(patched, { force: true }); }
 });
+
+test('calls gate-time-watch: slow gate-runs open one task, and a failing watcher never changes the exit', () => {
+  const dir = repo({
+    'scripts/seed.js': 'v1\n',
+    'hooks/tests/ok.test.sh': '#!/usr/bin/env bash\n: scripts/seed.js\nexit 0\n',
+  });
+  const log = path.join(dir, 'fleet.log');
+  const opened = path.join(dir, 'opened.log');
+  const e = envWithFleet(log);
+  const cache = path.join(dir, 'cache');
+  fs.mkdirSync(cache);
+  fs.writeFileSync(path.join(cache, 'gate-runs.tsv'), Array(5).fill(`${new Date().toISOString()}\t400\tfast\t-\n`).join(''));
+  e.AUTOPILOT_TEST_DURATIONS_FILE = path.join(cache, 'test-durations.tsv');
+  e.AUTOPILOT_GATE_WATCH_LIST_CMD = 'echo []';
+  e.AUTOPILOT_GATE_WATCH_OPEN_CMD = `cat > ${JSON.stringify(opened)}`;
+  const out = path.join(dir, 'out');
+  try {
+    git(dir, e, ['init', '-q']);
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'base']);
+    const base = git(dir, e, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, 'scripts/seed.js'), 'v2\n');
+    git(dir, e, ['add', '-A']);
+    git(dir, e, ['commit', '-qm', 'merged']);
+    const merged = git(dir, e, ['rev-parse', 'HEAD']);
+    const args = [SH, '--merged', merged, '--base', base, '--notify', 'ns/courier/member', '--out', out];
+    const r = spawnSync('bash', args, { cwd: dir, env: e, encoding: 'utf8' });
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(fs.existsSync(opened), 'gate-time-watch must have opened the task');
+    fs.rmSync(opened);
+    const r2 = spawnSync('bash', args, { cwd: dir, env: { ...e, AUTOPILOT_GATE_WATCH_LIST_CMD: 'exit 1' }, encoding: 'utf8' });
+    assert.strictEqual(r2.status, 0, r2.stdout + r2.stderr);
+    assert.match(r2.stderr, /gate-time-watch exited non-zero/);
+    assert.strictEqual(fs.existsSync(opened), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

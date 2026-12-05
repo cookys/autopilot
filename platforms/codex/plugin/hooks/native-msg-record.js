@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { record, recordMany } = require('../scripts/native-msg-outbox');
 const { gateHint } = require('./lib/gate-hint.js');
+const { readTranscriptTail } = require('./lib/read-transcript-tail.js');
 
 // Only requests that ask for a credential, key, scope, permission rule or approval count; a bare
 // mention of "key" or "token" in a progress report does not.
@@ -15,6 +16,20 @@ function isSensitive(text) {
 // Automated senders (the fleet CLI, the courier, patrol) never carry a request that needs a human gate.
 function isAutomatedSender(from) {
   return /(^|[/:])(fleet-cli|courier|patrol)([/@:]|$)/i.test(String(from || ''));
+}
+
+function tailHasUser(text) {
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (!line.includes('"user"')) continue;
+    try {
+      const row = JSON.parse(line);
+      const role = row && (row.type || (row.message && row.message.role));
+      if (role === 'user') return true;
+    } catch { /* skip a partial or non-json line */ }
+  }
+  return false;
 }
 
 function isCrossSessionTarget(to, toolInput) {
@@ -36,7 +51,7 @@ function main() {
 
     if (payload.hook_event_name === 'Stop') {
       const items = [];
-      const lines = fs.readFileSync(payload.transcript_path, 'utf8').split('\n');
+      const lines = readTranscriptTail(payload.transcript_path, undefined, tailHasUser).text.split('\n');
       for (const line of lines) {
         // Cheap prefilter: parsing every row of a transcript of hundreds of MB is what a Stop hook cannot afford.
         if (!line.includes('queued_command')) continue;

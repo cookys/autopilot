@@ -30,6 +30,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
+const { readTranscriptTail } = require('./lib/read-transcript-tail.js');
 
 const VERDICT_RE = /判定：(已經有|部分有|沒有|衝突)/;
 const REF_RE = /[\w./-]+@[0-9a-f]{7,40}/gi;
@@ -57,6 +58,17 @@ function isRealUser(entry) {
   const content = entry.message && entry.message.content;
   if (Array.isArray(content)) return content.some((b) => b && b.type !== 'tool_result');
   return true;
+}
+
+function tailHasRealUser(text) {
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!lines[i].includes('"user"')) continue;
+    try {
+      if (isRealUser(JSON.parse(lines[i]))) return true;
+    } catch { /* skip a partial or non-json line */ }
+  }
+  return false;
 }
 
 function lastUserIndex(entries) {
@@ -165,7 +177,7 @@ function decide(input) {
   if (input && input.stop_hook_active === true) return { action: 'pass' };
   const tp = input && input.transcript_path;
   if (typeof tp !== 'string' || !tp) return { action: 'pass' };
-  const entries = parseEntries(fs.readFileSync(tp, 'utf8'));
+  const entries = parseEntries(readTranscriptTail(tp, undefined, tailHasRealUser).text);
   const text = lastAssistantText(entries);
   if (!text.trim()) return { action: 'pass' };
   const userIdx = lastUserIndex(entries);

@@ -1344,7 +1344,11 @@ function onPreToolUse(payload) {
   enqueuePendingStart(sessionId, findTaskId(prompt), payload.tool_use_id);
 }
 
-const LIVE_CHILD_MAX_AGE_MS = 6 * 60 * 60 * 1000; // a long tool call must not read as "no child"; only a stamp that never ended and is hours old is dropped
+const LIVE_CHILD_DEFAULT_IDLE_MIN = 20; // a child with no tool call for this long is idle, not running
+function liveChildMaxAgeMs() {
+  const m = Number(process.env.AUTOPILOT_LIVE_CHILD_IDLE_MIN);
+  return (Number.isFinite(m) && m > 0 ? m : LIVE_CHILD_DEFAULT_IDLE_MIN) * 60 * 1000;
+}
 
 function liveChildCount(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId) return 0;
@@ -1353,13 +1357,14 @@ function liveChildCount(sessionId) {
     const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
     const adir = path.join(liveBase(), 'agents', sanitizeSessionId(sessionId));
     let n = 0;
+    const maxAge = liveChildMaxAgeMs();
     for (const name of fs.readdirSync(adir)) {
       if (!name.endsWith('.json')) continue;
       let v;
       try { v = JSON.parse(fs.readFileSync(path.join(adir, name), 'utf8')); } catch { continue; }
       if (!v || v.ended_at) continue;
       const at = Date.parse(v.last_tool_at);
-      if (Number.isFinite(at) && Date.now() - at < LIVE_CHILD_MAX_AGE_MS) n += 1;
+      if (Number.isFinite(at) && Date.now() - at < maxAge) n += 1;
     }
     return n;
   } catch {

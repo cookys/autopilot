@@ -119,3 +119,23 @@ test('--fast defers a suite over the per-suite cap and a serial suite with no du
     assert.strictEqual(fast.status, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('--run appends one gate-runs.tsv row beside the durations file; a failed write only warns', () => {
+  const dir = makeRepo({
+    'scripts/seed.sh': ':\n',
+    'hooks/tests/h1.test.sh': '#!/usr/bin/env bash\nsource scripts/seed.sh\n',
+  });
+  try {
+    const r = runSel(dir, ['--run', '--files', 'scripts/seed.sh', '--fast', '--jobs', '1']);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    const rows = fs.readFileSync(path.join(dir, 'gate-runs.tsv'), 'utf8').trim().split('\n');
+    assert.strictEqual(rows.length, 1);
+    assert.match(rows[0], /^\d{4}-\d\d-\d\dT[\d:.]+Z\t\d+\tfast\t([0-9a-f]{40}|-)$/);
+    // negative control: durations file under a path that cannot be created -> warning on stderr, exit code unchanged
+    const blocked = path.join(dir, 'block');
+    fs.writeFileSync(blocked, 'x');
+    const r2 = runSel(dir, ['--run', '--files', 'scripts/seed.sh', '--fast', '--jobs', '1'], { AUTOPILOT_TEST_DURATIONS_FILE: path.join(blocked, 'sub', 'durs.tsv') });
+    assert.strictEqual(r2.status, 0, r2.stdout + r2.stderr);
+    assert.match(r2.stderr, /gate run not recorded/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -74,7 +74,7 @@ Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0
 ## Process rules
 
 - Mission graphs: node `verification_commands` stay fast and fixed, never `bash hooks/tests/run.sh`; the whole suite runs once, alone, before a campaign merges into `develop`; red means no merge. Editing a sealed graph breaks its pinned digest.
-- Pre-merge runs `affected-suites.js --base develop --run`; the full affected run is `scripts/post-merge-suite.sh` after the merge, and the lane reverts its own merge on a NEW red.
+- Pre-merge: `affected-suites.js --base develop --fast --run` (5 min cap; over it exits 5, split); if `develop` moved, a clean `git merge-tree` skips the rerun. Full run: `scripts/post-merge-suite.sh` in the background after the merge; revert your own merge on a NEW red. A slow gate opens a fleet task itself: cut the tests it names that round.
 - The merge gate runs `check-phase-review-receipt.js` against the branch tip being merged, never the last reviewed head; any product-code delta after the reviewed head needs its own review, and at the generation cap only a PM ruling plus a post-head ledger passes ([`skills/dev-flow/references/hetero-loops.md`](skills/dev-flow/references/hetero-loops.md)).
 - No hosted CI (operator): suites and the merge gate run locally; never add a hosted workflow.
 - Never read, print or copy credentials, and give dispatch children a throwaway config dir seeded with only `.credentials.json`, never the real `~/.claude` ([`references/hetero-dispatch.md`](references/hetero-dispatch.md)); destructive ops follow the global Red lines tiers.
@@ -91,12 +91,12 @@ See [reply preference](docs/dev/_archive/entry-docs/claude-md-detail.md#reply-pr
 
 ## Don't
 
-- Don't `cat` a file or diff and retype it when the user asks to see it: call the `show` tool (`mcp__autopilot__show`, `path` or `diff`). It displays to the user only and returns one line, so the text never enters context; read the file separately if you need to analyze it.
-- Don't hardcode dispatch model/mode in skill files — use `scripts/resolve-dispatch.sh`.
-- Don't write "manually check for TODO/FIXME" in a reference doc — call `scripts/completeness-scan.sh`.
-- Don't enumerate forbidden phrases inline in code-review logic — call `scripts/check-redispatch-prompt.sh`.
+- Don't `cat` and retype a file or diff the user asks to see: call `mcp__autopilot__show` (`path` or `diff`); it shows the user only and returns one line. Read the file separately to analyze it.
+- Don't hardcode dispatch model/mode in skills; use `scripts/resolve-dispatch.sh`.
+- Don't write "manually check for TODO/FIXME" in docs; call `scripts/completeness-scan.sh`.
+- Don't list forbidden phrases inline in review logic; call `scripts/check-redispatch-prompt.sh`.
 - Don't introduce new severity vocabulary — use the unified 4-tier above.
-- Don't add trust machinery (hash chains, event ledgers, witness receipts, attestation, trust roots) — verify by independent re-derivation ([ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)).
+- Don't add trust machinery (hash chains, ledgers, attestation) — verify by independent re-derivation ([ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)).
 - Don't add a second canonical statement of "what the reviewer reads" — code-review.md Invocation § is canonical; reviewer.md Workflow §1 references it.
-- Don't append per-release notes to a Scripts-inventory row — `CHANGELOG.md` owns history (`scripts/CLAUDE.md`).
-- Don't claim cross-platform env vars or CLI subcommands without verifying ([`references/multi-agent-portability.md`](references/multi-agent-portability.md) § "Corrected — previously mislabelled").
+- Don't put release notes in a Scripts-inventory row; `CHANGELOG.md` owns history (`scripts/CLAUDE.md`).
+- Don't claim cross-platform env vars or CLI subcommands unverified ([`references/multi-agent-portability.md`](references/multi-agent-portability.md) § "Corrected — previously mislabelled").

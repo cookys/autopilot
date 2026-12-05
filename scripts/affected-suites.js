@@ -146,6 +146,7 @@
 //   extra_runners = entry points outside run.sh that the diff needs (mods/live/**, mods/viewer/**, mods/register.ts => mods/live/run-tests.sh + mods/viewer/run-tests.sh);
 //   present in both modes. Text output prints them as extra lines after the suites (or after FULL).
 //   mode "full" means: run the whole suite (hooks/tests/run.sh); `suites` is then empty.
+// Every --run appends `<utc iso> TAB <wall s> TAB <fast|full|selective> TAB <head sha|->` to gate-runs.tsv beside the durations file (scripts/gate-time-watch.js reads it).
 // Exit: 0 ok (selective or full; a whole-run skip is not ok), 1 a failed entry or an unverified whole-run skip, 2 usage/git error, 3 --budget-seconds ran out (executed entries green, none unverified), 5 --fast measured wall over --fast-budget-seconds.
 //
 // How it selects (static, conservative = over-select rather than miss):
@@ -1414,6 +1415,19 @@ function recordReds(root, results, timedOutPaths) {
     });
   } catch (e) { process.stderr.write(`affected-suites: reds not recorded: ${e.message}\n`); }
 }
+// One row per --run: `<utc iso> TAB <wall seconds> TAB <fast|full|selective> TAB <head sha or ->` in gate-runs.tsv beside the durations file (read by gate-time-watch.js).
+function recordGateRun(root, wallS, mode) {
+  if (!durationsApply(root)) return;
+  let sha = '-';
+  try { sha = fullRef(root, 'HEAD'); } catch { /* no commit */ }
+  try {
+    const file = path.join(path.dirname(durationsFile()), 'gate-runs.tsv');
+    lockedRun({ storeDir: path.dirname(file), lockFile: `${file}.lock`, name: 'gate-runs', timeoutMs: 10000 }, () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, `${new Date().toISOString()}\t${wallS}\t${mode}\t${sha}\n`);
+    });
+  } catch (e) { process.stderr.write(`affected-suites: gate run not recorded: ${e.message}\n`); }
+}
 // Only the real repo (or an explicit AUTOPILOT_TEST_DURATIONS_FILE) feeds the shared history: a fixture --root must not write fixture paths into ~/.cache.
 function durationsApply(root) {
   return !!process.env.AUTOPILOT_TEST_DURATIONS_FILE || path.resolve(root) === path.resolve(__dirname, '..');
@@ -2154,6 +2168,7 @@ async function main(argv) {
       const fastWall = Math.round((Date.now() - runT0) / 1000);
       recordDurations(root, ran.results, ran.timedOutPaths || []);
       recordReds(root, ran.results, ran.timedOutPaths || []);
+      recordGateRun(root, fastWall, a.fast ? 'fast' : (doc.mode === 'full' ? 'full' : 'selective'));
       let attrCode = null;
       if (a.attribute) {
         const baseSha = fullRef(root, baseRef);

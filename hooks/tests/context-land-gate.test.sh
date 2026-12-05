@@ -65,7 +65,7 @@ stop() {  # $1 optional extra json merged into the payload; prints the hook's st
   if [ -n "${1:-}" ]; then printf '%s' "$STOP_PAYLOAD" | node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));Object.assign(p,JSON.parse(process.argv[1]));process.stdout.write(JSON.stringify(p))' "$1" | node "$GATE" 2>/dev/null
   else printf '%s' "$STOP_PAYLOAD" | node "$GATE" 2>/dev/null; fi
 }
-NOTE_JSON='{"intent":"把交接模型段入口做完並過驗證，讓每個席位壓縮後都拿到有內容的交接","next_steps":[{"kind":"wait","text":"等 PM 對下一階段的裁定","who":"pm"}],"decisions":[],"traps":[],"open_questions":[]}'
+NOTE_JSON='{"intent":"把交接模型段入口做完並過驗證，讓每個席位壓縮後都拿到有內容的交接","next_steps":[{"kind":"wait","text":"等 PM 對下一階段的裁定","who":"pm"}],"decisions":[],"traps":[],"open_questions":[],"landing":["none"]}'
 write_note() {  # $1 = seat member name: file a valid model section through the real entry
   local role=worker; [ "$1" = "pm--claude" ] && role=pm
   local json="$NOTE_JSON"; [ -n "${2:-}" ] && json="${NOTE_JSON/\"traps\":[]/\"traps\":[\"$2\"]}"

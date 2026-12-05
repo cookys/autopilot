@@ -112,7 +112,7 @@
 // (AUTOPILOT_SUITE_TEST_CONCURRENCY, default 1) so one suite does not fan out across every core,
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
 // Drops a selected suite whose recorded duration is
-// above --fast-max-suite-seconds (default 60), or that has no recorded duration and is listed in
+// above --fast-max-suite-seconds (default 10: every suite recorded above 10 s runs only in post-merge-suite), or that has no recorded duration and is listed in
 // serial-suites.txt, and then the slowest remaining suites until the estimate
 // (sum of pool durations / jobs, plus the serial tail) fits --fast-budget-seconds (default 300).
 // Each drop prints `deferred-to-post-merge: <path> <secs>s` and is not run (post-merge-suite.sh runs
@@ -2117,7 +2117,7 @@ async function main(argv) {
       if (!tree) tree = gitTree(root, doc.head);
       if (!changed) changed = doc.changed;
       const picked = fastPick(changed, tree);
-      const deferred = applyFastDeferral(root, picked.suites, a.jobs, a.fastMax == null ? 60 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget);
+      const deferred = applyFastDeferral(root, picked.suites, a.jobs, a.fastMax == null ? 10 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget);
       fastPlan = { ...deferred, total: picked.total, fullCount: picked.fullCount };
       const alwaysSet = new Set(picked.alwaysRun);
       doc.mode = 'selective';

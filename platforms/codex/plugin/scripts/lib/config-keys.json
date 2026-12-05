@@ -3164,6 +3164,19 @@
       "note": "sh -c command that prints the JSON array of my open tasks. Default is fleet tasks --mine --json. Tests point it at a file."
     },
     {
+      "name": "AUTOPILOT_GATE_REVIEW_AT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": "2026-12-17T00:00:00Z",
+      "readers": [
+        "scripts/gate-time-watch.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "RFC3339 time from which gate-time-watch opens the one-off 14-day review task for suites moved out of the gate. Tests set it far in the past or future."
+    },
+    {
       "name": "AUTOPILOT_TEST_REDS_FILE",
       "kind": "env",
       "audience": "internal",

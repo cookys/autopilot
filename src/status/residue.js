@@ -26,8 +26,31 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
+// fs-only fingerprint of what decides the residue classes: branch refs, packed-refs, HEAD and each linked worktree's HEAD.
+// Never throws: any read problem returns null (= unknown, scan).
+function repoFingerprint(commonDir) {
+  try {
+    const parts = [];
+    const stamp = (f) => { try { const st = fs.statSync(f); return `${st.mtimeMs}:${st.size}`; } catch (_e) { return '-'; } };
+    const walk = (dir, rel) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}/${e.name}`);
+        else parts.push(`${rel}/${e.name}=${stamp(path.join(dir, e.name))}`);
+      }
+    };
+    walk(path.join(commonDir, 'refs'), 'refs');
+    parts.push(`packed=${stamp(path.join(commonDir, 'packed-refs'))}`, `HEAD=${stamp(path.join(commonDir, 'HEAD'))}`, `auto=${stamp(path.join(commonDir, AUTO_FILE))}`);
+    const wt = path.join(commonDir, 'worktrees');
+    if (fs.existsSync(wt)) for (const n of fs.readdirSync(wt)) parts.push(`wt/${n}=${stamp(path.join(wt, n, 'HEAD'))}`);
+    return parts.join('|');
+  } catch (_e) { return null; }
+}
+
 const SCHEMA = 'autopilot.residue/1';
 const THROTTLE_S = 60;
+// A scan costs 150-275 git execs. After the throttle, a scan is skipped while the repo's refs/worktrees fingerprint is unchanged,
+// but never for longer than MAX_AGE_S (dirty/clean state of a worktree is not part of the fingerprint).
+const MAX_AGE_S = 900;
 const SCAN_TIMEOUT_MS = 45000;
 const MAX_OUT_BYTES = 8 * 1024 * 1024;
 const AUTO_SCHEMA = 'autopilot.residue-auto/1';
@@ -149,19 +172,26 @@ function failureWhy(r) {
 }
 
 // The auto-run record sits in the repo's git common dir; read it (never throws) -> object or null.
-async function readAutoRecord(main) {
+async function commonDirOf(main) {
   const r = await capture('git', ['-C', main, 'rev-parse', '--path-format=absolute', '--git-common-dir'], 10000);
   if (r.error || r.code !== 0) return null;
-  const common = String(r.out).trim();
+  return String(r.out).trim() || null;
+}
+
+function readAutoRecord(common) {
   if (!common) return null;
   try { return JSON.parse(fs.readFileSync(path.join(common, AUTO_FILE), 'utf8')); } catch (_e) { return null; }
 }
 
 // `repo` is a directory or a function returning one (the watcher passes a function: its repository root can change).
-function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {}, now = Date.now, sweep = SWEEP, nodeBin = process.execPath, throttleS = THROTTLE_S }) {
+function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {}, now = Date.now, sweep = SWEEP, nodeBin = process.execPath, throttleS = THROTTLE_S, maxAgeS = MAX_AGE_S }) {
   const file = path.join(runsDir, `${key}.residue.json`);
   let lastStartMs = null;
   let inflight = null; // Promise while a scan runs
+  let lastMain = null; // the main worktree the last successful scan was for
+  let lastCommon = null; // git common dir of the last scanned main worktree
+  let lastPrint = null; // its fingerprint at the last successful scan
+  let lastScanOkMs = null;
   let lastMainWhy = null; // the last logged reason the main worktree could not be resolved: log again only when it changes
 
   let lastScanWhy = null; // same for a scan that ran and failed: a repeating failure is one line, a changed reason is a new line, a success resets
@@ -195,8 +225,14 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
           return false;
         }
         lastMainWhy = null;
+        const print = lastCommon ? repoFingerprint(lastCommon) : null;
+        if (print !== null && main === lastMain && print === lastPrint && lastScanOkMs !== null && nowMs - lastScanOkMs < maxAgeS * 1000) return false; // nothing changed: no scan
+        const common = await commonDirOf(main);
+        const printBefore = common ? repoFingerprint(common) : null;
         const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json'], SCAN_TIMEOUT_MS);
-        return finish(scanned, await readAutoRecord(main));
+        const ok = finish(scanned, readAutoRecord(common));
+        if (ok) { lastScanOkMs = nowMs; lastMain = main; lastCommon = common; lastPrint = printBefore; }
+        return ok;
       } catch (e) { log(`residue publish failed: ${e.message}`); return false; } finally { inflight = null; }
     })();
     return inflight;

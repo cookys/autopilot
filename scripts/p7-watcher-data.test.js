@@ -273,6 +273,37 @@ test('D3 residue: one clean-integrated + one dirty worktree -> reapable_worktree
   } finally { ctx.cleanup(); }
 });
 
+test('D3 residue: an unchanged repo is not rescanned every throttle window; a ref change or the max age forces one', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));`);
+    const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    let t = ctx.now;
+    const tick = async (dt) => { t += dt; const p = pub.publish({ nowMs: t }); if (p) await p; };
+    await tick(0);
+    assert.equal(scans(), 1, 'first tick scans');
+    for (let i = 0; i < 20; i += 1) await tick(61000); // 20 throttle windows (~20 min) would be 20 scans before; 15 min max age allows one more
+    assert.ok(scans() <= 3, `unchanged repo: ${scans()} scans in 20 windows`);
+    const before = scans();
+    git(ctx.repo, 'branch', 'new-branch');
+    await tick(61000);
+    assert.equal(scans(), before + 1, 'a new branch ref forces a scan');
+    await tick(61000);
+    assert.equal(scans(), before + 1, 'and then it is quiet again');
+    // switching to another repository must not be suppressed by the previous repo's unchanged fingerprint
+    const other = path.join(ctx.base, 'other-repo');
+    fs.mkdirSync(other);
+    git(other, 'init', '-q');
+    git(other, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
+    ctx.repo = other;
+    await tick(61000);
+    assert.equal(scans(), before + 2, 'a different main worktree is scanned at once');
+  } finally { ctx.cleanup(); }
+});
+
 test('D3 residue: clean-integrated + missing-dir + dirty -> reapable_worktrees 2 (a deleted worktree directory counts)', async () => {
   const ctx = residueFixture();
   try {

@@ -35,6 +35,11 @@ if [ "$1" = "tasks" ]; then
   printf '%s\n' '{"tasks":[]}'
   exit 0
 fi
+if [ "$1" = "task" ] && [ "$2" = "count" ]; then
+  if [ -n "\${COUNT_RC:-}" ] && [ "\$COUNT_RC" != "0" ]; then exit "\$COUNT_RC"; fi
+  printf '%s\\n' '{"total":5,"by_state":{"queued":1}}'
+  exit 0
+fi
 if [ "$1" = "console" ]; then
   if [ -n "\${CONSOLE_FAIL:-}" ]; then exit "$CONSOLE_FAIL"; fi
   out="$(cat ${JSON.stringify(consoleFile)})"
@@ -1786,6 +1791,7 @@ test('a 2MB hub table is read, and exit 3 records degraded without the old start
     FLOOR_JSON: floor,
     TASKS_JSON: bigFile,
     TASKS_RC: '3',
+    COUNT_RC: '4',
   });
   const body = JSON.parse(trunc.stdout);
   assert.equal(body.decision, 'block');
@@ -1793,6 +1799,37 @@ test('a 2MB hub table is read, and exit 3 records degraded without the old start
   assert.doesNotMatch(body.reason, new RegExp(id));
   const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-trunc', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"decision":"degraded"/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('hub rc 3 with readable counts judges by counts and says the list is incomplete; rc 4 and rc 0 unchanged', () => {
+  const id = '01M8TRUNCCOUNTS00000000001';
+  const sb = sandbox();
+  const bigFile = path.join(sb.root, 'tasks-trunc.json');
+  fs.writeFileSync(bigFile, JSON.stringify({ tasks: [] }));
+  // rc 3 + counts readable + nothing startable: pass, marked incomplete
+  const none = seatFloor(sb, { startable: 0, startable_tasks: [] });
+  const pass = run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc3-pass' }, { FLOOR_JSON: none, TASKS_JSON: bigFile, TASKS_RC: '3' });
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.doesNotMatch(pass.stdout, /block/);
+  assert.match(pass.stderr, /清單不完整，以 counts 為準/);
+  // rc 3 + counts readable + startable work: blocks on the real list, not on 狀態未知
+  const some = path.join(sb.root, 'floor-some.json');
+  fs.writeFileSync(some, fs.readFileSync(seatFloor(sb, { startable: 1, startable_tasks: [{ task_id: id, title: '可開', budget_capped: false }] })));
+  const blk = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc3-blk' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '3' }).stdout);
+  assert.equal(blk.decision, 'block');
+  assert.doesNotMatch(blk.reason, /狀態未知/);
+  assert.match(blk.reason, new RegExp(id));
+  // rc 3 + counts unreadable: still fail-closed
+  const closed = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc3-nocount' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '3', COUNT_RC: '4' }).stdout);
+  assert.match(closed.reason, /狀態未知/);
+  // rc 4 on the list: fail-closed even though counts are readable
+  const rc4 = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc4' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '4' }).stdout);
+  assert.match(rc4.reason, /狀態未知/);
+  // rc 0: unchanged, no incomplete marker
+  const ok = run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc0' }, { FLOOR_JSON: none, TASKS_JSON: bigFile });
+  assert.equal(ok.status, 0);
+  assert.doesNotMatch(ok.stderr, /清單不完整/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 

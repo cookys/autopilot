@@ -5,7 +5,10 @@
  * status check. Pure functions except gateStatus (reads the seat store). Node built-ins only.
  *
  * Note shape: { intent?: string, next_steps: [{kind:'act'|'wait', text, ref?, who?}], decisions: [{text, ref}],
- *               traps: [string], open_questions: [string] }  -- intent is required for role pm (20-240 chars).
+ *               traps: [string], open_questions: [string], landing?: [string] }
+ *               -- intent is required for role pm (20-240 chars).
+ * landing rows (optional): `<path>@<sha>` | `task:<26-char Crockford id>` | `drop:<non-empty reason>` | `none`.
+ * This module checks the shape only. The Stop hook checks `path@sha` with local git.
  * Every error is { field, reason } so the caller can say exactly what to fix.
  */
 const fs = require('fs');
@@ -19,7 +22,8 @@ const ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const ID_G = /\b[0-9A-HJKMNP-TV-Z]{26}\b/g;
 const SHA_RE = /^[0-9a-f]{7,40}$/;
 const OP_RE = /^op:\d+$/;
-const KEYS = new Set(['intent', 'next_steps', 'decisions', 'traps', 'open_questions']);
+const KEYS = new Set(['intent', 'next_steps', 'decisions', 'traps', 'open_questions', 'landing']);
+const ALLOWED = 'intent, next_steps, decisions, traps, open_questions, landing';
 const NOTE_HEAD = '## 模型段';
 const LIVE_SECTIONS = ['IN_FLIGHT', 'UNLANDED', 'AWAITING_MY_ACCEPT', 'NEEDS_REPLY'];
 
@@ -50,11 +54,29 @@ function checkText(field, v, errors, { min = 1, max = 400 } = {}) {
 
 function refOk(ref) { return isStr(ref) && (ID_RE.test(ref) || SHA_RE.test(ref) || OP_RE.test(ref)); }
 
+/** One landing row, or null when it is not exactly one of the four forms. No git and no hub. */
+function classifyLandingRow(row) {
+  if (!isStr(row) || /[\r\n]/.test(row)) return null;
+  if (row === 'none') return { kind: 'none' };
+  if (/^task:[0-9A-HJKMNP-TV-Z]{26}$/.test(row)) return { kind: 'task', id: row.slice(5) };
+  if (row.startsWith('drop:')) {
+    const reason = row.slice(5).trim();
+    if (!reason) return null;
+    return { kind: 'drop', reason };
+  }
+  const at = row.lastIndexOf('@');
+  if (at <= 0) return null;
+  const file = row.slice(0, at);
+  const sha = row.slice(at + 1);
+  if (!file || file.startsWith('task:') || file.startsWith('drop:') || !SHA_RE.test(sha)) return null;
+  return { kind: 'path', path: file, sha };
+}
+
 /** Structural + placeholder + size rules; needs no live data. role = 'pm' | 'worker'. */
 function validateSchema(note, role) {
   const errors = [];
   if (!note || typeof note !== 'object' || Array.isArray(note)) return [err('note', 'must be a JSON object')];
-  for (const k of Object.keys(note)) if (!KEYS.has(k)) errors.push(err(k, 'unknown field (allowed: intent, next_steps, decisions, traps, open_questions)'));
+  for (const k of Object.keys(note)) if (!KEYS.has(k)) errors.push(err(k, `unknown field (allowed: ${ALLOWED})`));
 
   if (note.intent === undefined || note.intent === null || note.intent === '') {
     if (role === 'pm') errors.push(err('intent', `required for the pm seat (${INTENT_MIN}-${INTENT_MAX} chars)`));
@@ -96,6 +118,13 @@ function validateSchema(note, role) {
     else arr.forEach((t, i) => checkText(`${name}[${i}]`, t, errors));
   }
 
+  if (note.landing !== undefined) {
+    if (!Array.isArray(note.landing) || note.landing.length === 0) errors.push(err('landing', 'must be a non-empty array'));
+    else note.landing.forEach((row, i) => {
+      if (!classifyLandingRow(row)) errors.push(err(`landing[${i}]`, 'must be <path>@<sha>, task:<26-char id>, drop:<reason>, or none'));
+    });
+  }
+
   if (!errors.length && len(JSON.stringify(note)) > TOTAL_LIMIT) errors.push(err('note', `total JSON longer than ${TOTAL_LIMIT} chars`));
   return errors;
 }
@@ -112,6 +141,10 @@ function render(note) {
   for (const t of note.traps || []) out.push(`- ${t.trim()}`);
   out.push('### open_questions');
   for (const t of note.open_questions || []) out.push(`- ${t.trim()}`);
+  if (Array.isArray(note.landing)) {
+    out.push('### landing');
+    for (const row of note.landing) out.push(`- ${String(row).trim()}`);
+  }
   return out.join('\n');
 }
 
@@ -128,9 +161,10 @@ function parse(body) {
   for (const line of String(body).split('\n')) {
     let m;
     if ((m = /^intent: (.*)$/.exec(line))) { note.intent = m[1]; continue; }
-    if ((m = /^### (next_steps|decisions|traps|open_questions)$/.exec(line))) { cur = m[1]; continue; }
+    if ((m = /^### (next_steps|decisions|traps|open_questions|landing)$/.exec(line))) { cur = m[1]; continue; }
     if (!cur || !line.startsWith('- ')) { if (line.trim()) return null; continue; }
     const v = line.slice(2);
+    if (cur === 'landing') { note.landing = note.landing || []; note.landing.push(v); continue; }
     if (cur === 'next_steps' || cur === 'decisions') {
       try { note[cur].push(JSON.parse(v)); } catch { return null; }
     } else note[cur].push(v);
@@ -230,4 +264,4 @@ function gateStatus(seat, env = process.env) {
   return { ...base, valid: true };
 }
 
-module.exports = { validateSchema, validateLive, render, parse, noteBody, liveUnion, gateStatus, placeholder, TOTAL_LIMIT };
+module.exports = { validateSchema, validateLive, render, parse, noteBody, liveUnion, gateStatus, placeholder, classifyLandingRow, TOTAL_LIMIT };

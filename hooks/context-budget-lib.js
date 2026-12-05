@@ -277,6 +277,19 @@ function storeSeat() {
   return require('../scripts/lib/handoff-store.js').validSeat(member) ? member : null;
 }
 
+// Skills whose outputs must be named in the handoff `landing` field before Stop (context-land-gate).
+const LANDING_SKILLS = new Set(['learn', 'distill', 'handoff', 'dev-flow']);
+function noteSkillLanding(st, payload) {
+  if (!st || !payload || payload.tool_name !== 'Skill') return false;
+  const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
+  const raw = typeof input.skill === 'string' ? input.skill : '';
+  const short = raw.split(':').pop();
+  if (!LANDING_SKILLS.has(short)) return false;
+  if (!Array.isArray(st.skillLanding)) st.skillLanding = [];
+  if (!st.skillLanding.includes(short)) st.skillLanding.push(short);
+  return true;
+}
+
 // --- land gate shared helpers (context-budget.js writes the fire, context-land-gate.js reads it) ---
 function sessionIdOf(payload) {
   const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
@@ -404,6 +417,7 @@ module.exports = {
   sessionIdOf,
   stateDirOf,
   sessionHandoffPath,
+  noteSkillLanding,
   T3_WINDOW_RATIO,
   usageOf,
   inferWindowTokens,

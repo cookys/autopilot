@@ -6,7 +6,8 @@
  *        [--json-file F] [--session-id ID] [--event-id ID] [--expected-prev-seq N] [--cwd DIR]
  * Reads one JSON object from --json-file, else stdin:
  *   { "intent": "...", "next_steps": [{"kind":"act|wait","text":"...","ref":"<ticket|sha|op:n>","who":"..."}],
- *     "decisions": [{"text":"...","ref":"..."}], "traps": ["..."], "open_questions": ["..."] }
+ *     "decisions": [{"text":"...","ref":"..."}], "traps": ["..."], "open_questions": ["..."],
+ *     "landing": ["<path>@<sha>" | "task:<26-char id>" | "drop:<reason>" | "none"] }
  * intent is required for --role pm (20-240 chars); the whole JSON is at most 1800 chars. Validation (schema,
  * placeholder blacklist, ticket refs against the live sections, no verbatim copy when open work changed) and the
  * scrub run inside handoff-write; on a reject nothing is written and stderr names each field and reason.

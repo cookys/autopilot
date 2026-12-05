@@ -19,8 +19,14 @@
  * Handoff file candidates: the path the checklist names ($XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md, else
  * <live base>/handoff/<sid>.md) and the skill's manual route (scripts/resolve-repo-placement.js handoff --route manual).
  * A fire counts only while st.lastContext >= the tier threshold recorded at the fire (else cfg t2/t3); a stale fire is dropped.
- * Skips: context_budget mode off, subagent payloads (agent_id), no state file, no fire recorded.
- * Fail-open: any error exits 0 with no decision.
+ * Skips: context_budget mode off, subagent payloads (agent_id), stop_hook_active, no state file, no fire recorded.
+ * Skill landing: learn / distill / handoff / dev-flow (state `skillLanding`, written by context-budget on Skill)
+ * or a T2/T3 fire whose handoff already has a model section, require `landing` rows
+ * (`<path>@<sha>` | `task:<id>` | `drop:<reason>` | `none`). At most one block per session; the next Stop
+ * allows and appends one line to `$XDG_RUNTIME_DIR/autopilot/landing-spool.jsonl` (else the live dir).
+ * `path@sha` is checked with local `git cat-file -e` only. No network. A legacy handoff with no model
+ * section stays on the mtime gate above.
+ * Fail-open: any read error, exception, git missing, or git timeout exits 0 and writes one spool line.
  */
 
 'use strict';
@@ -33,7 +39,7 @@ const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat } = require('./context-budget-lib.js');
 const { gateHint } = require('./lib/gate-hint.js');
-const { gateStatus } = require('../scripts/lib/handoff-note-validate.js');
+const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
 
 const MAX_BLOCKS = 2;
 const NOTE_MAX_BLOCKS = 3; // seat store path: three blocks, then the gate writes a `model_note: missing` handoff and lets go
@@ -63,14 +69,106 @@ function block(reason) {
   process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
 }
 
+function spoolPath() {
+  const xdg = process.env.XDG_RUNTIME_DIR;
+  if (xdg) return path.join(xdg, 'autopilot', 'landing-spool.jsonl');
+  return path.join(resolveLiveDir({ warn: () => {} }).base, 'landing-spool.jsonl');
+}
+
+function spoolLine(sid, item) {
+  const file = spoolPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const row = { source: 'context-land-gate', item: String(item), session: String(sid || 'unknown'), ts: new Date().toISOString() };
+  fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+}
+
+function failOpen(err, code) {
+  const e = err instanceof Error ? err : new Error(String(err));
+  e.failOpen = true;
+  e.item = code;
+  return e;
+}
+
+// Model section or a whole-file JSON note. Missing file is absent, not an error.
+function readLanding(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return { sawModel: false, present: false };
+    throw failOpen(e, 'fail-open:read');
+  }
+  const body = noteBody(text);
+  if (body !== null) {
+    const note = parse(body);
+    if (!note) throw failOpen(new Error('unparsable model section'), 'fail-open:validator');
+    if (!Object.prototype.hasOwnProperty.call(note, 'landing')) return { sawModel: true, present: false };
+    return { sawModel: true, present: true, rows: note.landing };
+  }
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{')) {
+    let obj;
+    try { obj = JSON.parse(trimmed); } catch (e) { throw failOpen(e, 'fail-open:validator'); }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj) || !Object.prototype.hasOwnProperty.call(obj, 'landing')) {
+      return { sawModel: false, present: false };
+    }
+    return { sawModel: false, present: true, rows: obj.landing };
+  }
+  return { sawModel: false, present: false };
+}
+
+function gitHasPath(cwd, sha, file) {
+  const r = spawnSync('git', ['cat-file', '-e', `${sha}:${file}`], { cwd, timeout: 4000, encoding: 'utf8' });
+  if (r.error) {
+    const timed = r.error.code === 'ETIMEDOUT' || /timed out/i.test(r.error.message || '');
+    throw failOpen(r.error, timed ? 'fail-open:timeout' : 'fail-open:git');
+  }
+  return r.status === 0;
+}
+
+function judgeLanding(rows, cwd) {
+  if (!Array.isArray(rows)) throw failOpen(new Error('landing type'), 'fail-open:validator');
+  if (rows.length === 0) return { ok: false, item: 'missing' };
+  for (const row of rows) {
+    let kind;
+    try { kind = classifyLandingRow(row); } catch (e) { throw failOpen(e, 'fail-open:validator'); }
+    if (!kind) return { ok: false, item: typeof row === 'string' && row ? row : 'missing' };
+    if (kind.kind === 'path' && !gitHasPath(cwd, kind.sha, kind.path)) return { ok: false, item: row };
+  }
+  return { ok: true };
+}
+
+// null = this gate has nothing to say (legacy T2 mtime path, or landing is fine).
+// {block} once, {spool} on the Stop after that one block.
+function assessLanding(st, paths, cwd) {
+  const skills = Array.isArray(st.skillLanding) && st.skillLanding.length > 0;
+  const fires = st.landFire && typeof st.landFire === 'object' ? st.landFire : {};
+  const pending = TIERS.filter((t) => fires[t] && fires[t].done !== true);
+  let sawModel = false;
+  let present = false;
+  let rows;
+  for (const p of paths) {
+    const got = readLanding(p);
+    if (got.sawModel) sawModel = true;
+    if (got.present) { present = true; rows = got.rows; }
+  }
+  if (!skills && !(pending.length > 0 && sawModel)) return null;
+  if (st.landingGate && st.landingGate.blocked === true) return { spool: true, item: st.landingGate.item || 'missing' };
+  if (!present) return { block: true, item: 'missing' };
+  const judged = judgeLanding(rows, cwd);
+  if (!judged.ok) return { block: true, item: judged.item };
+  return null;
+}
+
+let spoolSid = 'unknown';
+
 function main() {
   const cfg = readContextBudget();
   if (cfg.mode === 'off') return;
   let payload = {};
   try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
-  if (!payload || payload.agent_id) return;
+  if (!payload || payload.agent_id || payload.stop_hook_active) return;
 
   const sid = sessionIdOf(payload);
+  spoolSid = sid;
   const live = resolveLiveDir();
   const stateFile = path.join(stateDirOf(live.base), `${sid}.json`);
   if (!fs.existsSync(stateFile)) return;
@@ -78,26 +176,46 @@ function main() {
   const release = lockStateFile(stateFile);
   try {
     let st;
-    try { st = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return; }
-    const fires = st && st.landFire;
-    if (!fires || typeof fires !== 'object') return;
+    try { st = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch {
+      spoolLine(sid, 'fail-open:corrupt-state');
+      return;
+    }
+    const fires = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : null;
     // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
     // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
     // seat at 21% writing a handoff) is dropped: no block.
     const ctxNow = Number.isFinite(st.lastContext) ? st.lastContext : 0;
     let dropped = false;
-    for (const t of TIERS) {
-      const f = fires[t];
-      if (!f || f.done === true) continue;
-      const thr = Number.isFinite(f.thr) ? f.thr : cfg[t];
-      if (Number.isFinite(thr) && ctxNow < thr) { delete fires[t]; dropped = true; }
+    if (fires) {
+      for (const t of TIERS) {
+        const f = fires[t];
+        if (!f || f.done === true) continue;
+        const thr = Number.isFinite(f.thr) ? f.thr : cfg[t];
+        if (Number.isFinite(thr) && ctxNow < thr) { delete fires[t]; dropped = true; }
+      }
+      if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
     }
-    if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
-    const pending = TIERS.filter((t) => fires[t] && fires[t].done !== true);
-    if (pending.length === 0) return;
+    const pending = fires ? TIERS.filter((t) => fires[t] && fires[t].done !== true) : [];
 
     const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
     const paths = candidatePaths(sid, cwd);
+    const landingPaths = paths.slice();
+    const seatForLanding = storeSeat();
+    if (seatForLanding) {
+      try {
+        const g = gateStatus(seatForLanding);
+        if (g && g.path) landingPaths.unshift(g.path);
+      } catch (e) { throw failOpen(e, 'fail-open:validator'); }
+    }
+    const landing = assessLanding(st, landingPaths, cwd);
+    if (landing && landing.spool) spoolLine(sid, landing.item);
+    if (landing && landing.block) {
+      st.landingGate = { blocked: true, item: landing.item };
+      fs.writeFileSync(stateFile, JSON.stringify(st));
+      block(`這次 session 跑了 learn、distill、handoff 或 dev-flow（或 T2/T3 的模型段已寫），但 landing 還沒交或不合格（${landing.item}）。每一列只能是 <path>@<sha>、task:<26 字 Crockford id>、drop:<原因> 或 none；path@sha 必須過本 repo 的 git cat-file。同一 session 只擋這一次。`);
+      return;
+    }
+    if (!fires || pending.length === 0) return;
     const newestFireAt = Math.max(...pending.map((t) => fires[t].at));
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
@@ -184,6 +302,7 @@ function main() {
 }
 
 try { main(); } catch (e) {
+  try { spoolLine(spoolSid, (e && e.item) || 'fail-open:exception'); } catch { /* ignore */ }
   try { process.stderr.write(`context-land-gate error (fail-open): ${e.message}\n`); } catch { /* ignore */ }
 }
 process.exit(0);

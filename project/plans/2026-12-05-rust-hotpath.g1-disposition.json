@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "logical_plan_id": "rust-hotpath",
+  "generation": 1,
+  "findings": [
+    {
+      "fingerprint": "20687e0c056c131fc818329ed911395a5a71b16de11768169f8a9857ee3b1839",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 驗收矩陣 §5.1 與 KR1 重寫；RSS／行程數降為合併目標並列 Open question 5"
+    },
+    {
+      "fingerprint": "918a430bfba12e24b9c0cd901ebef44b78ac97f1512cb2359b3f20184c5559d1",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 P2 前置加 fleet client 依賴閘與 P2a／P2b 拆分，§6 改寫"
+    },
+    {
+      "fingerprint": "10fc0d2d817b00c29889faa7df9ee94a8d8d97dc95fb351ab3a97b2a5a562cd2",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 P2 基準改為現行 develop 計次，並加 P0-only 重播序列"
+    },
+    {
+      "fingerprint": "8707f3adf175c9c360bfef556f93f7fd7272d7103f17d26e1b425dfd2d393791",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 --interval 保留選項與相容語意，維持 internal-only"
+    },
+    {
+      "fingerprint": "48ed6c657e255001e631bf22fd89547b1364288c6802ce3ec91f7b9c4a0506c2",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 §5.3 外部 verifier 與 transcript flush floor 與處置"
+    },
+    {
+      "fingerprint": "24cc709bb69d73b73d014e5c9f570bbe21e77f9ea476b6b41f5eafbc4d18c696",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 其餘 9 事件指派、共用檔刪除時機、SUNSET guards 允許清單於 P3"
+    },
+    {
+      "fingerprint": "eb7a2e163be5b81ac39c9c28b6495cb0aa318cf27144ed8cc26ff7784d570953",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 §4 崩潰偵測不依賴檢視端（watchd 在有未結束 run 時常駐＋lazy 核對）"
+    },
+    {
+      "fingerprint": "f06974774b2c39fa848e33d3afbc13e5eeaa89b6869266e99cbab6d8651c93a6",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 §5.2 部署回滾、canary、catch_unwind、沙箱環境"
+    },
+    {
+      "fingerprint": "4e8d08af624a539ead8e1163706adc5133ef68480bc54bd720be4958e1a196b2",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 §5.1 bench 用基準 worktree 且非特權驗收與 root execsnoop 分離，P0 建 bench 腳本"
+    },
+    {
+      "fingerprint": "5b29b7e8b5de850d42a32e764305affe377ab24353f5b06fee050b76f8e94ee8",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 見計畫修訂"
+    },
+    {
+      "fingerprint": "4c6c5e29edb96a3bc638e8a301a08eaaa026017c819a72db1cdc9198b7c3ff8e",
+      "disposition": "accepted_blocker",
+      "rationale": "接受並已於本檔修訂：根據發現內容對應修訂 見計畫修訂"
+    }
+  ]
+}

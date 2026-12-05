@@ -63,6 +63,28 @@ function followupLines(text) {
 // 已完成（done／accepted）的後續單等於後續已處理；其他終態（cancelled、failed…）不算。
 const COMPLETED_STATES = new Set(['done', 'accepted']);
 
+// Lazy parent chain of a task: has(id) walks parent_task_id upward through show() (fleet exposes no relates, so an
+// ancestor is the one readable "this follow-up is connected" link). show(id) -> { ok, task }. Unreadable = not an ancestor.
+function lazyAncestors(startId, show, maxDepth = 8) {
+  const seen = new Set();
+  let cur = startId;
+  let walked = 0;
+  const step = () => {
+    const r = show(cur);
+    const p = r && r.ok === true && r.task ? (r.task.parent_task_id || r.task.parent_id) : null;
+    walked++;
+    if (!p || seen.has(p)) { cur = null; return; }
+    seen.add(p);
+    cur = p;
+  };
+  return {
+    has(id) {
+      while (!seen.has(id) && cur && walked < maxDepth) step();
+      return seen.has(id);
+    },
+  };
+}
+
 function hasLiveChild(children) {
   return (Array.isArray(children) ? children : []).some(
     (child) => child && !TERMINAL_STATES.has(child.state)
@@ -82,11 +104,11 @@ function hasNamedCompletedChild(children, text) {
   );
 }
 
-function successorReason(id, taskId, task) {
+function successorReason(id, taskId, task, ancestors) {
   if (!task) return `後續任務 ${id} 不存在`;
   if (id === taskId) return `後續任務 ${id} 不可指向關閉中的任務本身`;
   const relates = Array.isArray(task.relates) ? task.relates : [];
-  if (task.parent_task_id !== taskId && !relates.includes(taskId)) {
+  if (task.parent_task_id !== taskId && !relates.includes(taskId) && !(ancestors && ancestors.has(id))) {
     return `後續任務 ${id} 的父任務或 relates 未連到本任務`;
   }
   if (TERMINAL_STATES.has(task.state) && !COMPLETED_STATES.has(task.state)) {
@@ -95,14 +117,14 @@ function successorReason(id, taskId, task) {
   return null;
 }
 
-function checkDangling({ text, taskId, children, lookup }) {
+function checkDangling({ text, taskId, children, lookup, ancestors }) {
   if (!mentionsFollowup(text)) return { ok: true, reasons: [] };
   if (hasLiveChild(children) || hasNamedCompletedChild(children, text)) return { ok: true, reasons: [] };
 
   const reasons = [];
   let valid = false;
   for (const id of followupLines(text)) {
-    const reason = successorReason(id, taskId, lookup(id));
+    const reason = successorReason(id, taskId, lookup(id), ancestors);
     if (reason) reasons.push(reason);
     else valid = true;
   }
@@ -198,5 +220,6 @@ module.exports = {
   followupLines,
   TERMINAL_STATES,
   checkDangling,
+  lazyAncestors,
   unreadableHeredoc,
 };

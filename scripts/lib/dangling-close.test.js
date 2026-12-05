@@ -9,6 +9,7 @@ const {
   TERMINAL_STATES,
   checkDangling,
   unreadableHeredoc,
+  lazyAncestors,
 } = require('./dangling-close');
 
 const ID = '0123456789ABCDEFGHJKMNPQRS';
@@ -260,4 +261,20 @@ test('unreadableHeredoc ignores quoted delimiters and plain bodies', () => {
   assert.equal(unreadableHeredoc("cat <<\\EOF\n${HOME}\nEOF\n"), false);
   assert.equal(unreadableHeredoc('cat <<EOF\necho hi\nEOF\n'), false);
   assert.equal(unreadableHeredoc('echo $HOME'), false);
+});
+
+test('lazyAncestors walks the parent chain lazily, stops at a cycle or the depth cap, and treats unreadable as not an ancestor', () => {
+  const rows = { a: 'b', b: 'c', c: null, x: 'y', y: 'x' };
+  const calls = [];
+  const show = (id) => { calls.push(id); return id in rows ? { ok: true, task: { parent_task_id: rows[id] } } : { ok: false }; };
+  const anc = lazyAncestors('a', show);
+  assert.equal(calls.length, 0, 'nothing is read until has() is asked');
+  assert.equal(anc.has('b'), true);
+  assert.deepEqual(calls, ['a'], 'stops reading once the asked id is found');
+  assert.equal(anc.has('c'), true);
+  assert.equal(anc.has('z'), false);
+  assert.equal(lazyAncestors('x', show).has('q'), false, 'a parent cycle ends instead of looping');
+  assert.equal(lazyAncestors('nope', show).has('b'), false, 'an unreadable start is not proven connected');
+  const deep = lazyAncestors('a', (id) => ({ ok: true, task: { parent_task_id: id + 'p' } }), 3);
+  assert.equal(deep.has('apppp'), false, 'depth cap');
 });

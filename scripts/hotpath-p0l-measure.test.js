@@ -137,3 +137,19 @@ test('unrounded 90% bar: 8999 of 10000 named fails; unwritable --out and bad sta
     assert.strictEqual(JSON.parse(r.stdout).stats.skipped_malformed, 1);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
+
+test('offline analysis never resolves parents through /proc; an empty --focus is no data, not a fallback to all execs', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'raw.txt');
+    // ppid is this very process: /proc would name it, a capture-only analysis must call it unresolved
+    const lines = []; for (let i = 0; i < 10; i++) lines.push(`12:00:0${i} fleet-cli ${5000 + i} ${process.pid} 0 fleet`);
+    fs.writeFileSync(f, lines.join('\n') + '\n');
+    let r = run(['--step', 'root', '--analyze-only', f]);
+    assert.strictEqual(JSON.parse(r.stdout).named_share_pct, 0);
+    assert.strictEqual(r.status, 1);
+    r = run(['--step', 'root', '--analyze-only', f, '--focus', 'no-such-comm']);
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /focus matched no execs/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});

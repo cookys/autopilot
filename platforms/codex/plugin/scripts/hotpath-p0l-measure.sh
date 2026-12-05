@@ -53,7 +53,7 @@ if [ "$dry" = 1 ]; then
   exit 0
 fi
 
-SB="$(mktemp -d "${TMPDIR:-/tmp}/bench-hotpath.XXXXXX")"
+SB="$(mktemp -d "${TMPDIR:-/tmp}/bench-hotpath.XXXXXX")" || { echo "hotpath-p0l-measure: cannot create temp dir" >&2; exit 1; }
 trap 'rm -rf "$SB"' EXIT
 
 cat > "$SB/nonroot.js" <<'JS'
@@ -88,12 +88,12 @@ const payloads = {
 
 const latency = [];
 for (const t of targets) {
-  const cmd = `node "${root}/${t.rel.split(' ')[0]}"${t.rel.includes(' ') ? ' ' + t.rel.slice(t.rel.indexOf(' ') + 1) : ''}`;
+  const [hookRel, ...hookArgs] = t.rel.split(' ');
   const input = JSON.stringify(payloads[t.event]);
   const ms = []; let failed = 0; let nonzero = 0;
   for (let i = 0; i < runs; i++) {
     const t0 = process.hrtime.bigint();
-    const r = spawnSync('bash', ['-c', cmd], { input, env, cwd: work, encoding: 'utf8', timeout: 60000 });
+    const r = spawnSync(process.execPath, [path.join(root, hookRel), ...hookArgs], { input, env, cwd: work, encoding: 'utf8', timeout: 60000 });
     const dt = Number(process.hrtime.bigint() - t0) / 1e6;
     if (r.error || r.signal || r.status === null) { failed++; continue; }
     if (r.status === 2) nonzero++; // hook denial (block) is a supported outcome
@@ -146,7 +146,7 @@ cat > "$SB/analyze.js" <<'JS'
 'use strict';
 // execsnoop-bpfcc -T columns: TIME (HH:MM:SS, or decimal seconds) PCOMM PID PPID RET ARGS ; group execs by the parent's comm.
 const fs = require('fs'); const os = require('os');
-const [rawFile, focus] = process.argv.slice(2);
+const [rawFile, focus, live] = process.argv.slice(2);
 const comm = new Map(); const counts = new Map(); const focusCounts = new Map();
 let total = 0; let named = 0; let skipped = 0; let fTotal = 0; let fNamed = 0;
 for (const line of fs.readFileSync(rawFile, 'utf8').split('\n')) {
@@ -155,7 +155,8 @@ for (const line of fs.readFileSync(rawFile, 'utf8').split('\n')) {
   const pid = Number(f[2]); const ppid = Number(f[3]);
   if (!/^(\d+(\.\d+)?|\d{2}:\d{2}:\d{2}(\.\d+)?)$/.test(f[0]) || !Number.isInteger(pid) || !Number.isInteger(ppid)) { skipped++; continue; }
   let parent = comm.get(ppid);
-  if (!parent) { try { parent = fs.readFileSync(`/proc/${ppid}/comm`, 'utf8').trim(); } catch { parent = null; } }
+  // /proc names the parent as of NOW: only trusted when analysing right after a live capture on this host; an offline file counts unseen parents as unresolved
+  if (!parent && live === '1') { try { parent = fs.readFileSync(`/proc/${ppid}/comm`, 'utf8').trim(); } catch { parent = null; } }
   comm.set(pid, f[1]);
   total++;
   const name = parent || '(unresolved)';
@@ -168,10 +169,11 @@ const share = (a, n) => (n ? Math.round(a / n * 1000) / 10 : null);
 const res = { step: 'root', host_class: `${os.platform()}-${os.arch()}-${os.cpus().length}cpu`, at: new Date().toISOString(),
   execs: total, skipped_lines: skipped, by_parent: table(counts, total), named_share_pct: share(named, total),
   focus: { comm_contains: focus, execs: fTotal, by_parent: table(focusCounts, fTotal), named_share_pct: share(fNamed, fTotal) }, bar_pct: 90 };
-const bN = fTotal ? fNamed : named; const bT = fTotal ? fTotal : total;
+const bN = focus ? fNamed : named; const bT = focus ? fTotal : total; // a given focus is authoritative: no fallback to all execs
 res.pass = bT > 0 && bN * 100 >= 90 * bT; // unrounded counts; rounding is display only
 process.stdout.write(JSON.stringify(res, null, 2) + '\n');
 if (!total) { process.stderr.write('無資料: no exec lines parsed\n'); process.exit(1); }
+if (focus && !fTotal) { process.stderr.write('無資料: --focus matched no execs\n'); process.exit(1); }
 process.exit(res.pass ? 0 : 1);
 JS
 
@@ -198,6 +200,7 @@ else
   [ "$rc" = 0 ] || [ "$rc" = 124 ] || { echo "hotpath-p0l-measure: execsnoop-bpfcc failed (rc $rc)" >&2; exit 1; }
   rawfile="$raw"
 fi
-node "$SB/analyze.js" "$rawfile" "$focus" > "$SB/result.json"; arc=$?
+live=0; [ -z "$analyze" ] && live=1
+node "$SB/analyze.js" "$rawfile" "$focus" "$live" > "$SB/result.json"; arc=$?
 emit "$SB/result.json" || { echo "hotpath-p0l-measure: cannot write summary" >&2; exit 1; }
 exit "$arc"

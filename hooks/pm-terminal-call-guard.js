@@ -633,7 +633,7 @@ function showCheckProblems(c, env, deps, problems) {
       if (listed && listed.ok === true) children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);
       else audit('tree-degraded-single', 'degrade', false, env);
       const res = dangling.checkDangling({
-        text, taskId: c.id, children,
+        text, taskId: c.id, children, ancestors: dangling.lazyAncestors(c.id, show),
         lookup: (id) => {
           const s = show(id);
           if (s && s.ok === true) return s.task;

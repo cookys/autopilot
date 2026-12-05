@@ -931,3 +931,19 @@ test('W5 mutant: removing the degrade branch turns the truncated-tree accept red
     assert.ok(denied(r), 'mutant blocks where the real hook degrades and passes');
   } finally { fs.rmSync(file, { force: true }); }
 });
+
+// W5 follow-up: fleet exposes no relates, so a follow-up that is an ancestor of the accepted task counts as connected.
+test('W5 follow-up: accept passes when the 後續 task is a live ancestor; unrelated, cancelled or unreadable-chain ancestors still block', () => {
+  const P = G.fakeId(31); const Y = G.fakeId(32);
+  const t = show({ task_id: A, parent_task_id: P, result: `做完了，建議下一步另開單\n後續: task:${P}` });
+  const env = (spec) => ({ AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir(spec) });
+  const ok = bash(`fleet task accept ${A}`, { env: env({ [A]: t, [P]: show({ task_id: P, state: 'running' }), tasks: [] }) });
+  assert.ok(passed(ok), ok.stderr);
+  const ancTrunc = bash(`fleet task accept ${A}`, { env: env({ [A]: t, [P]: show({ task_id: P, state: 'running' }), tasks: 'trunc' }) });
+  assert.ok(passed(ancTrunc), ancTrunc.stderr);
+  const unrelated = show({ task_id: A, parent_task_id: P, result: `做完了，建議下一步另開單\n後續: task:${Y}` });
+  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: unrelated, [P]: show({ task_id: P }), [Y]: show({ task_id: Y, state: 'running' }), tasks: [] }) })), 'a live non-ancestor is refused');
+  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: t, [P]: show({ task_id: P, state: 'cancelled' }), tasks: [] }) })), 'a cancelled ancestor is refused');
+  const noParent = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${P}` });
+  assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: noParent, [P]: show({ task_id: P, state: 'running' }), tasks: [] }) })), 'a task with no parent chain has no ancestor to name');
+});

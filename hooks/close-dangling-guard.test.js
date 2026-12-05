@@ -265,3 +265,31 @@ test('W5 mutant: removing the degrade branch turns the truncated-tree and unpars
     }
   } finally { fs.rmSync(file, { force: true }); }
 });
+
+// W5 follow-up: fleet exposes no relates, so a follow-up that is an ancestor of the closing task counts as connected.
+const ANC = F.fakeId(20);
+function ancShowDir(ancState = 'running') {
+  const d = fs.mkdtempSync(path.join(TMP, 'anc-'));
+  fs.writeFileSync(path.join(d, `${T}.json`), JSON.stringify(F.showFixture({ task_id: T, parent_task_id: ANC })));
+  fs.writeFileSync(path.join(d, `${ANC}.json`), JSON.stringify(F.showFixture({ task_id: ANC, state: ancState })));
+  return d;
+}
+const ANC_FOLLOW = `做完了。建議下一步另開單。\n後續: task:${ANC}`;
+test('W5 follow-up: a live ancestor named on the 後續 line passes in tree mode and in degraded single mode', () => {
+  const tree = mcp({ message_id: T, result: 'done', content: ANC_FOLLOW }, { FAKE_SHOW_DIR: ancShowDir() });
+  assert.ok(passed(tree), tree.stderr);
+  const single = mcp({ message_id: T, result: 'done', content: ANC_FOLLOW }, { FAKE_EXIT: '3', FAKE_SHOW_DIR: ancShowDir() });
+  assert.ok(passed(single), single.stderr);
+});
+
+test('W5 follow-up reverse: an unrelated task, a cancelled ancestor, or an unreadable parent chain still blocks', () => {
+  const OTHER = F.fakeId(21);
+  const d = ancShowDir();
+  fs.writeFileSync(path.join(d, `${OTHER}.json`), JSON.stringify(F.showFixture({ task_id: OTHER, state: 'running' })));
+  const unrelated = mcp({ message_id: T, result: 'done', content: `做完了。建議下一步另開單。\n後續: task:${OTHER}` }, { FAKE_SHOW_DIR: d });
+  assert.ok(denied(unrelated), 'a live task that is not an ancestor is still refused');
+  const dead = mcp({ message_id: T, result: 'done', content: ANC_FOLLOW }, { FAKE_SHOW_DIR: ancShowDir('cancelled') });
+  assert.ok(denied(dead), 'a cancelled ancestor cannot be the follow-up');
+  const none = mcp({ message_id: T, result: 'done', content: ANC_FOLLOW }, { FAKE_SHOW_DIR: '/nonexistent' });
+  assert.equal(none.status, 2, 'parent chain unreadable -> not proven connected');
+});

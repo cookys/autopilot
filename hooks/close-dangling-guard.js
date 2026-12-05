@@ -38,7 +38,7 @@ const HOOK = 'close-dangling-guard';
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const HEREDOC = /<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n([\s\S]*?)\n[ \t]*\2(?=\n|$)/g;
 const CARRIER = /^\$\(\s*cat\s*<<-?\s*['"]?[A-Za-z_]/;
-const RELATES_HINT = 'fleet task show 讀不到 relates，只認 parent_task_id：請把後續單開成本單的子單（fleet task open --parent <本單>）';
+const RELATES_HINT = 'fleet task show 讀不到 relates，只認 parent_task_id 鏈：後續單要是本單的子單或祖先（fleet task open --parent <本單>，或 後續: 指向父單）';
 
 function audit(rule, decision, intercepted, env) {
   try {
@@ -134,6 +134,7 @@ function fleetTasks(env, id, run = spawnSync) {
     if (s.absent) return null;
     throw fleetUnknown(`fleet task show failed: ${s.why}`);
   };
+  rows.ancestors = dangling.lazyAncestors(id, (x) => show(x));
   return rows;
 }
 
@@ -144,7 +145,10 @@ function judge({ id, idLiteral, text, unreadable }, deps) {
   if (!idLiteral || !ID26.test(id)) return [`結案提到後續，但單號不是逐字 26 碼（「${id || '（空）'}」），無法驗證子單`];
   const rows = deps.tasks(id);
   const children = rows.filter((r) => r && (r.parent_task_id === id || r.parent_id === id));
-  const res = dangling.checkDangling({ text, taskId: id, children, lookup: rows.single || ((x) => rows.find((r) => r && r.task_id === x) || null) });
+  const ancestors = rows.ancestors || dangling.lazyAncestors(id, deps.show);
+  // A --root tree holds only the descendants; an ancestor named as the follow-up is read with its own show.
+  const treeLookup = (x) => rows.find((r) => r && r.task_id === x) || (ancestors.has(x) ? ((s) => (s && s.ok === true ? s.task : null))(deps.show(x)) : null);
+  const res = dangling.checkDangling({ text, taskId: id, children, ancestors, lookup: rows.single || treeLookup });
   if (res.ok) return null;
   return [...res.reasons, RELATES_HINT];
 }
@@ -168,7 +172,10 @@ function decide(input, env, deps = {}) {
       if (unreadableDoc) c.unreadable = true;
     }
   } else return null;
-  const dep = { tasks: deps.tasks || ((id) => fleetTasks(env, id)) };
+  const dep = {
+    tasks: deps.tasks || ((id) => fleetTasks(env, id)),
+    show: deps.show || ((x) => showTask(String(x), { run: (_c, args, o) => spawnSync(env.FLEET_BIN || 'fleet', args, o), env, timeout: 3500 })),
+  };
   const problems = [];
   for (const c of calls) {
     const p = judge(c, dep);

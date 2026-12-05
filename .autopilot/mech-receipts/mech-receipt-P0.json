@@ -1,0 +1,53 @@
+{
+  "plan": "pm:project/plans/2026-12-05-rust-hotpath.md@3e3cccb37fd2dd69e32ff2d31f9e9baaec220e22#P0",
+  "plan_base_sha": "3e3cccb37fd2dd69e32ff2d31f9e9baaec220e22",
+  "trio_artifact": "trio-P0.json",
+  "pm_ruling": "01M93MVFDZHPVA9GZ8BRJB8A25",
+  "note": "PM ruling 01M93MVFDZHPVA9GZ8BRJB8A25: generation 2 of cap 2 adjudicated (follows 01M93B563GN8K5DKJPWRMJXV0A); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "P0",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "d532dc8fc89db004a4c8da9ccd5744854046bc18",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"class\":\"historical-parent-misattribution\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:158\"],\"claim\":\"🟠 [p0l-parent-provenance] MUST-FIX historical PPIDs are resolved against /proc at analysis time. Reused PIDs or captures from another host can therefore receive unrelated parent names and falsely satisfy the 90% bar. Use capture-time parent evidence; otherwise count the parent as unresolved.\"}\n{\"class\":\"empty-focus-false-pass\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:171\"],\"claim\":\"🟠 [p0l-empty-focus] MUST-FIX when --focus matches no executions, the acceptance calculation silently switches to all executions and can pass using unrelated traffic. Keep a nonempty focus authoritative and fail with no data when its execution count is zero.\"}\n{\"class\":\"shell-path-injection\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:91\",\"scripts/hotpath-p0l-measure.sh:96\"],\"claim\":\"🟠 [p0l-shell-path] MUST-FIX interpolating the repository path into bash -c reinterprets embedded command substitutions, backticks or quotes as shell syntax, allowing unintended execution or broken measurements. Spawn process.execPath directly with the hook path and arguments supplied separately.\"}\n{\"class\":\"unchecked-temp-creation\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:56\"],\"claim\":\"🟠 [p0l-temp-failure] MUST-FIX mktemp failure leaves SB empty and execution continues. A root invocation then writes /nonroot.js, /analyze.js and potentially /result.json outside the sandbox. Abort immediately when temporary-directory creation fails.\"}",
+      "findings_list": [
+        "{\"class\":\"historical-parent-misattribution\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:158\"],\"claim\":\"🟠 [p0l-parent-provenance] MUST-FIX historical PPIDs are resolved against /proc at analysis time. Reused PIDs or captures from another host can therefore receive unrelated parent names and falsely satisfy the 90% bar. Use capture-time parent evidence; otherwise count the parent as unresolved.\"}",
+        "{\"class\":\"empty-focus-false-pass\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:171\"],\"claim\":\"🟠 [p0l-empty-focus] MUST-FIX when --focus matches no executions, the acceptance calculation silently switches to all executions and can pass using unrelated traffic. Keep a nonempty focus authoritative and fail with no data when its execution count is zero.\"}",
+        "{\"class\":\"shell-path-injection\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:91\",\"scripts/hotpath-p0l-measure.sh:96\"],\"claim\":\"🟠 [p0l-shell-path] MUST-FIX interpolating the repository path into bash -c reinterprets embedded command substitutions, backticks or quotes as shell syntax, allowing unintended execution or broken measurements. Spawn process.execPath directly with the hook path and arguments supplied separately.\"}",
+        "{\"class\":\"unchecked-temp-creation\",\"class_sites\":[\"scripts/hotpath-p0l-measure.sh:56\"],\"claim\":\"🟠 [p0l-temp-failure] MUST-FIX mktemp failure leaves SB empty and execution continues. A root invocation then writes /nonroot.js, /analyze.js and potentially /result.json outside the sandbox. Abort immediately when temporary-directory creation fails.\"}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/tmp/dispatch-review-log-iJ2TFc",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "1eb70625673ec0ecdc4ce5e0bfafcbfe673b2f9ba5a77b8f1dbc3bedc2d1487b",
+      "head_sha": "d532dc8fc89db004a4c8da9ccd5744854046bc18"
+    },
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M93MVFDZHPVA9GZ8BRJB8A25",
+    "follows_task": "01M93B563GN8K5DKJPWRMJXV0A"
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "7b74dd992d496acca13f54595bc6f8e2caf94d4b",
+      "after": "9d39072fadc7577f68dc585f7fe1f029b22ed3eb"
+    },
+    {
+      "path": "scripts/hotpath-p0l-measure.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "7408dcc5da7a1458ef9575ea2c0e9b3bcb92c267"
+    }
+  ]
+}

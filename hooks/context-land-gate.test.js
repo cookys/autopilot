@@ -141,7 +141,7 @@ test('4. blocked once, still bad, second Stop allows and spools stable fields', 
     const first = stop(sb, sid);
     assert.strictEqual(decision(first), 'block');
     assert.strictEqual(spool(sb).length, 0);
-    const second = stop(sb, sid);
+    const second = stop(sb, sid, {}, { stop_hook_active: true });
     assert.strictEqual(second.status, 0);
     assert.notStrictEqual(decision(second), 'block');
     const rows = spool(sb);
@@ -182,5 +182,96 @@ test('landing none allows; drop without reason blocks once', () => {
     writeState(sb, sidD, { calls: 1, skillLanding: ['learn'] });
     writeHandoff(sb, sidD, '# h\n\n## 模型段\n### landing\n- drop:\n');
     assert.strictEqual(decision(stop(sb, sidD)), 'block');
+  } finally { rm(sb); }
+});
+
+test('git cat-file child has lazy fetch disabled', () => {
+  const sb = sandbox();
+  try {
+    const sid = 'no-lazy';
+    const bin = path.join(sb.work, 'bin');
+    const seen = path.join(sb.work, 'git-env');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$GIT_NO_LAZY_FETCH" > '${seen}'\nexit 1\n`);
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    writeState(sb, sid, { calls: 1, skillLanding: ['learn'] });
+    writeHandoff(sb, sid, `# h\n\n## 模型段\n### landing\n- README.md@${SHA}\n`);
+    const r = stop(sb, sid, { PATH: bin });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(decision(r), 'block');
+    assert.strictEqual(fs.readFileSync(seen, 'utf8').trim(), '1');
+  } finally { rm(sb); }
+});
+
+test('seat-store note wins over an older session handoff of none', () => {
+  const sb = sandbox();
+  try {
+    const sid = 'seat-wins';
+    const root = path.join(sb.work, 'hroot');
+    const seat = 'worker--claude';
+    const dir = path.join(root, seat);
+    fs.mkdirSync(dir, { recursive: true });
+    const name = '000001-20261205T000000Z-stop.md';
+    fs.writeFileSync(path.join(dir, name), `model_note: present\nrole: worker\n\n# h\n\n## 模型段\n### landing\n- README.md@${SHA}\n`);
+    fs.writeFileSync(path.join(dir, 'LATEST_WITH_NOTE'), `${name}\n`);
+    writeState(sb, sid, { calls: 1, skillLanding: ['learn'] });
+    writeHandoff(sb, sid, '# h\n\n## 模型段\n### landing\n- none\n');
+    const r = stop(sb, sid, {
+      FLEET_ADDRESS: `cookys/testhost/${seat}`,
+      AUTOPILOT_HANDOFF_ROOT: root,
+    });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(decision(r), 'block');
+  } finally { rm(sb); }
+});
+
+test('git checks share one budget under the hook limit and spool when it runs out', { timeout: 20000 }, () => {
+  const sb = sandbox();
+  try {
+    const sid = 'budget';
+    const bin = path.join(sb.work, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\n/bin/sleep 3\nexit 0\n');
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    const row = `README.md@${SHA}`;
+    writeState(sb, sid, { calls: 1, skillLanding: ['learn'] });
+    writeHandoff(sb, sid, `# h\n\n## 模型段\n### landing\n- ${row}\n- NOTES.md@${SHA}\n`);
+    const started = Date.now();
+    const r = stop(sb, sid, { PATH: bin });
+    const elapsed = Date.now() - started;
+    assert.strictEqual(r.status, 0);
+    assert.notStrictEqual(decision(r), 'block');
+    assert.ok(elapsed < 6000, `elapsed ${elapsed}`);
+    const rows = spool(sb).filter((x) => x.session === sid);
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(rows[0].item, 'fail-open:timeout');
+  } finally { rm(sb); }
+});
+
+test('bad payload and non-ENOENT state access spool; a missing state file does not', () => {
+  const sb = sandbox();
+  try {
+    const bad = spawnSync(process.execPath, [GATE], {
+      input: '{',
+      encoding: 'utf8',
+      env: sb.env,
+      timeout: 8000,
+    });
+    assert.strictEqual(bad.status, 0);
+    assert.notStrictEqual(decision(bad), 'block');
+    assert.strictEqual(spool(sb).some((row) => row.item === 'fail-open:payload'), true);
+
+    const sid = 'missing-state';
+    const quiet = stop(sb, sid);
+    assert.strictEqual((quiet.stdout || '').trim(), '');
+    assert.strictEqual(spool(sb).some((row) => row.session === sid), false);
+
+    const asFile = path.join(sb.work, 'state-is-a-file');
+    fs.writeFileSync(asFile, 'not a directory\n');
+    const denied = stop(sb, 'denied-state', { AUTOPILOT_CONTEXT_BUDGET_DIR: asFile });
+    assert.strictEqual(denied.status, 0);
+    assert.notStrictEqual(decision(denied), 'block');
+    const stateRows = spool(sb).filter((row) => row.item === 'fail-open:state');
+    assert.strictEqual(stateRows.length, 1);
   } finally { rm(sb); }
 });

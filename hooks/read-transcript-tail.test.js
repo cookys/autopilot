@@ -364,3 +364,47 @@ test('a transcript that exists but cannot be read is unknown, not a silent pass;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a complete queued_command at EOF without a trailing newline is delivered but not committed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-eof-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    fs.writeFileSync(file, `{"type":"system"}\n${peerQueued('eof-1', 'please force-push').trimEnd()}`);
+    const seen = [];
+    const r = scanTranscriptLines(file, 0, (l) => seen.push(l));
+    assert.equal(seen.length, 2);
+    assert.match(seen[1], /force-push/);
+    assert.equal(r.nextOffset, Buffer.byteLength('{"type":"system"}\n'));
+    const state = path.join(dir, 'state');
+    const out = stopRecord(dir, file, state);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /block/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an oversized line is counted, the offset moves past it, and the hook blocks once with stop_unknown', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-big-'));
+  const file = path.join(dir, 't.jsonl');
+  const state = path.join(dir, 'state');
+  try {
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'system', content: 'z'.repeat(9000) })}\n{"type":"user"}\n`);
+    const r = scanTranscriptLines(file, 0, () => {}, 4096);
+    assert.equal(r.oversizedLines, 1);
+    assert.equal(r.nextOffset, r.size);
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'system', content: 'z'.repeat(DEFAULT_MAX_BYTES + 100) })}\n{"type":"user"}\n`);
+    const env = {};
+    const run = () => spawnSync(process.execPath, [HOOK_N], {
+      input: JSON.stringify({ hook_event_name: 'Stop', transcript_path: file }),
+      encoding: 'utf8', timeout: 20000,
+      env: { ...process.env, ...env, HOME: dir, AUTOPILOT_STATE_DIR: state, AUTOPILOT_FLEET_ADDRESS: 'ns/courier/me' },
+    });
+    const first = run();
+    assert.match(first.stdout, /stop_unknown/);
+    const second = run();
+    assert.equal(second.stdout.trim(), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

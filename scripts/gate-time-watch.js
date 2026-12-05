@@ -108,19 +108,19 @@ function sh(cmd, args, input) {
 
 function listMine() {
   const c = process.env.AUTOPILOT_GATE_WATCH_LIST_CMD;
-  const r = c ? sh(c, []) : spawnSync('fleet', ['tasks', '--mine', '--json'], SPAWN);
-  if (r.error || r.status !== 0) return null;
+  const r = c ? sh(c, []) : spawnSync('fleet', ['tasks', '--mine', '--json'], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
+  if (r.error || r.status === 3 || r.status === 4 || r.status !== 0) return null; // exit 3/4 = truncated or failed read: unknown, never an empty list
   try { const j = JSON.parse(r.stdout); return Array.isArray(j) ? j : null; } catch { return null; }
 }
 
 // -> true only when a task with the title exists AND carries the body (slowest + candidates).
 function commentBody(id, text) {
-  const r = spawnSync('fleet', ['task', 'comment', id, text], SPAWN);
+  const r = spawnSync('fleet', ['task', 'comment', id, text], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
   return !r.error && r.status === 0;
 }
 
 function hasBody(id, marker = MARKER) {
-  const r = spawnSync('fleet', ['task', 'show', id, '--json'], SPAWN);
+  const r = spawnSync('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
   if (r.error || r.status !== 0) return null; // unknown
   try { return (JSON.parse(r.stdout).comments || []).some((c) => c && String(c.text || '').includes(marker)); } catch { return null; }
 }
@@ -128,7 +128,7 @@ function hasBody(id, marker = MARKER) {
 function openTask(text, title = TITLE) {
   const c = process.env.AUTOPILOT_GATE_WATCH_OPEN_CMD;
   if (c) return sh(c, [title], text).status === 0;
-  const o = spawnSync('fleet', ['task', 'open', title, '--kind', 'ops'], SPAWN);
+  const o = spawnSync('fleet', ['task', 'open', title, '--kind', 'ops'], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
   if (o.error || o.status !== 0) return false;
   const id = (o.stdout.match(/\b[0-9A-Z]{26}\b/) || [])[0];
   return !!id && commentBody(id, text);

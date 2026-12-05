@@ -174,7 +174,7 @@ function decide(input, env, deps = {}) {
   } else return null;
   const dep = {
     tasks: deps.tasks || ((id) => fleetTasks(env, id)),
-    show: deps.show || ((x) => showTask(String(x), { run: (_c, args, o) => spawnSync(env.FLEET_BIN || 'fleet', args, o), env, timeout: 3500 })),
+    show: deps.show || ((x) => showTask(String(x), { run: (_c, args, o) => spawnSync(env.FLEET_BIN || 'fleet', args, { ...o, timeout: o.timeout, maxBuffer: o.maxBuffer }), env, timeout: 3500 })),
   };
   const problems = [];
   for (const c of calls) {

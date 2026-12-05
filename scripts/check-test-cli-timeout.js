@@ -15,8 +15,8 @@
  *
  * Known limits (heuristic, regex-based; PM ruled to ship as is):
  *   (a) command position: any argument equal to fleet or tasks counts as a fleet call or
- *       tasks subcommand, e.g. spawnSync('git', ['show', 'fleet']) (false positive).
- *   (b) non-executed text: a JS comment such as // spawnSync('fleet', ['version']) and an
+ *       tasks subcommand, e.g. a git show call whose revision argument is the word fleet (false positive).
+ *   (b) non-executed text: a JS comment such as a commented-out fleet version call and an
  *       echo "x; fleet tasks --json" quoted separator are scanned as calls (false positive).
  *   (c) option data: 'timeout:' or 'maxBuffer:' text inside an env value or argument, e.g.
  *       { env: { NOTE: 'timeout: 5 maxBuffer: 9' } }, counts as the option (false negative);

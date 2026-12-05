@@ -70,25 +70,39 @@ function body(a) {
   return text;
 }
 
+const SPAWN = { encoding: 'utf8', timeout: 20000, maxBuffer: 16 * 1024 * 1024 };
+const MARKER = '最慢 10 項：';
+
 function sh(cmd, args, input) {
-  return spawnSync('sh', ['-c', cmd, 'sh', ...args], { input, encoding: 'utf8' });
+  return spawnSync('sh', ['-c', cmd, 'sh', ...args], { input, ...SPAWN });
 }
 
 function listMine() {
   const c = process.env.AUTOPILOT_GATE_WATCH_LIST_CMD;
-  const r = c ? sh(c, []) : spawnSync('fleet', ['tasks', '--mine', '--json'], { encoding: 'utf8' });
+  const r = c ? sh(c, []) : spawnSync('fleet', ['tasks', '--mine', '--json'], SPAWN);
   if (r.error || r.status !== 0) return null;
   try { const j = JSON.parse(r.stdout); return Array.isArray(j) ? j : null; } catch { return null; }
+}
+
+// -> true only when a task with the title exists AND carries the body (slowest + candidates).
+function commentBody(id, text) {
+  const r = spawnSync('fleet', ['task', 'comment', id, text], SPAWN);
+  return !r.error && r.status === 0;
+}
+
+function hasBody(id) {
+  const r = spawnSync('fleet', ['task', 'show', id, '--json'], SPAWN);
+  if (r.error || r.status !== 0) return null; // unknown
+  try { return (JSON.parse(r.stdout).comments || []).some((c) => c && String(c.text || '').includes(MARKER)); } catch { return null; }
 }
 
 function openTask(text) {
   const c = process.env.AUTOPILOT_GATE_WATCH_OPEN_CMD;
   if (c) return sh(c, [TITLE], text).status === 0;
-  const o = spawnSync('fleet', ['task', 'open', TITLE, '--kind', 'ops'], { encoding: 'utf8' });
+  const o = spawnSync('fleet', ['task', 'open', TITLE, '--kind', 'ops'], SPAWN);
   if (o.error || o.status !== 0) return false;
   const id = (o.stdout.match(/\b[0-9A-Z]{26}\b/) || [])[0];
-  if (id) spawnSync('fleet', ['task', 'comment', id, text], { encoding: 'utf8' });
-  return true;
+  return !!id && commentBody(id, text);
 }
 
 function main(argv) {
@@ -101,7 +115,16 @@ function main(argv) {
   if (!a.triggered) return 0;
   const mine = listMine();
   if (!mine) { process.stderr.write('gate-time-watch: task state unknown (could not list my tasks); not opening\n'); return 3; }
-  if (mine.some((t) => t && t.title === TITLE && !CLOSED.has(t.state))) return 0;
+  const open = mine.find((t) => t && t.title === TITLE && !CLOSED.has(t.state));
+  if (open) {
+    if (process.env.AUTOPILOT_GATE_WATCH_OPEN_CMD) return 0;
+    // a title-only task from an earlier failed comment must still get its body
+    const has = hasBody(open.task_id);
+    if (has === null) { process.stderr.write('gate-time-watch: could not read the open task; body unknown\n'); return 3; }
+    if (has) return 0;
+    if (!commentBody(open.task_id, body(a))) { process.stderr.write('gate-time-watch: attaching the body failed\n'); return 3; }
+    return 0;
+  }
   if (!openTask(body(a))) { process.stderr.write('gate-time-watch: opening the task failed\n'); return 3; }
   process.stdout.write(`gate-time-watch: opened "${TITLE}" (p50 ${a.p50}s, max ${a.max}s)\n`);
   return 0;

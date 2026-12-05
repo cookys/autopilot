@@ -74,3 +74,62 @@ test('listing failure is unknown state: exit 3, nothing opened', () => {
   assert.match(r.stderr, /state unknown/);
   assert.strictEqual(opened, '');
 });
+
+// Real-fleet path with a fake `fleet` on PATH (no *_CMD overrides).
+function fakeFleet({ openOut = 'OPENID00000000000000000001 open', commentRc = 0, listJson = '[]', showJson = '{"comments":[]}' }) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-fleet-'));
+  const bin = path.join(d, 'bin');
+  fs.mkdirSync(bin);
+  const log = path.join(d, 'calls.log');
+  fs.writeFileSync(path.join(d, 'list.json'), listJson);
+  fs.writeFileSync(path.join(d, 'show.json'), showJson);
+  fs.writeFileSync(path.join(bin, 'fleet'), `#!/bin/sh
+echo "$1 $2" >> ${JSON.stringify(log)}
+case "$1 $2" in
+  "tasks --mine") cat ${JSON.stringify(path.join(d, 'list.json'))} ;;
+  "task open") echo ${JSON.stringify(openOut)} ;;
+  "task comment") exit ${commentRc} ;;
+  "task show") cat ${JSON.stringify(path.join(d, 'show.json'))} ;;
+esac
+`, { mode: 0o755 });
+  const runs = path.join(d, 'gate-runs.tsv');
+  const iso = new Date().toISOString();
+  fs.writeFileSync(runs, [400, 400, 400].map((s) => `${iso}\t${s}\tfast\t-\n`).join(''));
+  fs.writeFileSync(path.join(d, 'test-durations.tsv'), 'a.test.js\t50\n');
+  fs.writeFileSync(path.join(d, 'test-reds.tsv'), '');
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') };
+  delete env.AUTOPILOT_GATE_WATCH_OPEN_CMD;
+  delete env.AUTOPILOT_GATE_WATCH_LIST_CMD;
+  const r = spawnSync(process.execPath, [JS], { env, encoding: 'utf8' });
+  return { r, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
+}
+
+test('open succeeds but no task id in output: exit 3, no comment', () => {
+  const { r, calls } = fakeFleet({ openOut: 'opened (no id)' });
+  assert.strictEqual(r.status, 3);
+  assert.ok(!calls.includes('task comment'));
+});
+
+test('open succeeds but comment fails: exit 3 (body missing is not success)', () => {
+  const { r } = fakeFleet({ commentRc: 1 });
+  assert.strictEqual(r.status, 3);
+  assert.match(r.stderr, /opening the task failed/);
+});
+
+test('happy path: open then comment, exit 0 and one line on stdout', () => {
+  const { r, calls } = fakeFleet({});
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(calls, /task open[\s\S]*task comment/);
+  assert.match(r.stdout, /opened/);
+});
+
+test('existing title-only task without body gets the body attached; with body it is left alone', () => {
+  const list = JSON.stringify([{ task_id: 'EXIST00000000000000000001', title: 'gate 超時：砍測試', state: 'running' }]);
+  const bare = fakeFleet({ listJson: list });
+  assert.strictEqual(bare.r.status, 0, bare.r.stderr);
+  assert.match(bare.calls, /task comment/);
+  assert.ok(!bare.calls.includes('task open'));
+  const full = fakeFleet({ listJson: list, showJson: JSON.stringify({ comments: [{ text: '最慢 10 項：\nx' }] }) });
+  assert.strictEqual(full.r.status, 0);
+  assert.ok(!full.calls.includes('task comment'));
+});

@@ -26,11 +26,12 @@ function parseArgs(argv) {
   const out = { push: true };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--sha') out.sha = argv[++i];
-    else if (a === '--result') out.result = argv[++i];
-    else if (a === '--repo') out.repo = argv[++i];
-    else if (a === '--no-push') out.push = false;
-    else return { error: `unknown argument: ${a}` };
+    if (a === '--no-push') { out.push = false; continue; }
+    if (!['--sha', '--result', '--repo'].includes(a)) return { error: `unknown argument: ${a}` };
+    const v = argv[i + 1];
+    if (typeof v !== 'string' || !v.trim() || v.startsWith('--')) return { error: `${a} needs a value` };
+    out[a.slice(2)] = v;
+    i += 1;
   }
   return out;
 }

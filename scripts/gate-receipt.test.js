@@ -65,6 +65,12 @@ test('negative control: bad result and unknown sha are refused and write nothing
   const sb = sandbox();
   assert.strictEqual(run(sb, ['--sha', sb.sha, '--result', 'maybe']).status, 2);
   assert.strictEqual(run(sb, ['--sha', 'deadbeef', '--result', 'green']).status, 2);
+  // an option without a value must not fall back to cwd or another default: exit 2 and nothing written
+  for (const bad of [['--sha', sb.sha, '--result', 'green', '--repo'], ['--sha', sb.sha, '--result', 'green', '--repo', ''], ['--sha', '--result', 'green']]) {
+    const r = spawnSync(process.execPath, [SCRIPT, ...bad], { encoding: 'utf8', env: sb.env, cwd: sb.work, timeout: 30000 });
+    assert.strictEqual(r.status, 2, bad.join(' '));
+  }
+  assert.strictEqual(fs.existsSync(path.join(sb.root, 'state')), false);
   assert.notStrictEqual(git(sb.origin, 'notes', '--ref=merge-gate-receipts', 'show', sb.sha).status, 0);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

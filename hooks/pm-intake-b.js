@@ -22,7 +22,10 @@
  * missing file = no scan; a hit refuses the write and blocks).
  *
  * Missing pieces block once: `{"decision":"block","reason":...}`. `stop_hook_active: true`
- * does not block again. Fail-open on internal errors: one stderr line, exit 0.
+ * does not block again. A missing transcript (ENOENT) and other internal errors fail open
+ * (one stderr line, exit 0). A transcript that exists but cannot be read (anything except
+ * ENOENT, including a string past the V8 limit) writes `{"decision":"unknown","reason":...}`
+ * so the Stop aggregator can count it; it is not a silent pass.
  */
 'use strict';
 
@@ -177,7 +180,17 @@ function decide(input) {
   if (input && input.stop_hook_active === true) return { action: 'pass' };
   const tp = input && input.transcript_path;
   if (typeof tp !== 'string' || !tp) return { action: 'pass' };
-  const entries = parseEntries(readTranscriptTail(tp, undefined, tailHasRealUser).text);
+  let tailText;
+  try {
+    tailText = readTranscriptTail(tp, undefined, tailHasRealUser).text;
+  } catch (err) {
+    if (!err || err.code === 'ENOENT') throw err;
+    return {
+      action: 'unknown',
+      reason: `pm-intake-b: transcript read failed (${(err && err.code) || 'ERROR'}): ${err && err.message ? err.message : err}`,
+    };
+  }
+  const entries = parseEntries(tailText);
   const text = lastAssistantText(entries);
   if (!text.trim()) return { action: 'pass' };
   const userIdx = lastUserIndex(entries);
@@ -221,8 +234,9 @@ function main() {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.appendFileSync(file, `${result.log}\n`);
     }
-    if (result.action === 'block') {
-      process.stdout.write(`${JSON.stringify({ decision: 'block', reason: result.reason })}\n`);
+    if (result.action === 'block' || result.action === 'unknown') {
+      if (result.action === 'unknown') process.stderr.write(`pm-intake-b: unknown: ${result.reason}\n`);
+      process.stdout.write(`${JSON.stringify({ decision: result.action, reason: result.reason })}\n`);
     }
   } catch (err) {
     process.stderr.write(`pm-intake-b: fail-open: ${err && err.message}\n`);

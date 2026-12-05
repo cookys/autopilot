@@ -9,11 +9,19 @@ const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 // incomplete). `until(text)` false on a truncated window doubles the window and
 // reads again, up to the whole file, so a decision that needs the last user
 // entry does not change because the first window cut it off.
-function readTranscriptTail(filePath, maxBytes = DEFAULT_MAX_BYTES, until) {
+function resolveMaxBytes(maxBytes) {
+  if (maxBytes !== undefined && maxBytes !== null) return maxBytes;
+  const fromEnv = Number(process.env.AUTOPILOT_TRANSCRIPT_TAIL_BYTES);
+  if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
+  return DEFAULT_MAX_BYTES;
+}
+
+function readTranscriptTail(filePath, maxBytes, until) {
+  const limit = resolveMaxBytes(maxBytes);
   const fd = fs.openSync(filePath, 'r');
   try {
     const size = fs.fstatSync(fd).size;
-    let cap = Math.min(size, maxBytes);
+    let cap = Math.min(size, limit);
     let out = readSuffix(fd, size, cap);
     if (typeof until === 'function') {
       while (out.truncated && !until(out.text)) {

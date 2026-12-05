@@ -12,6 +12,10 @@
 // Deletion candidates: a suite above 10 s with no fail/timeout row in test-reds.tsv in the last 14 days.
 // On trigger it opens a task titled "gate 超時：砍測試" with the 10 slowest suites and the candidates, unless an open
 // task with that title already exists (`fleet tasks --mine --json`).
+// Second duty (PM ruling 2026-12-06): suites recorded above 10 s run only post-merge (affected-suites --fast cap). From
+// AUTOPILOT_GATE_REVIEW_AT (default 2026-12-17T00:00:00Z) on, it opens ONE task "移出 gate 的測試：14 天判定" listing
+// which of them to delete (no fail/timeout in 14 days) and which to put back (failed at least once); a marker file
+// gate-14d-review-opened beside the durations file keeps it from opening twice.
 // Seams: AUTOPILOT_GATE_WATCH_OPEN_CMD (sh -c; title is $1, body on stdin; default: `fleet task open` then `fleet task comment`),
 // AUTOPILOT_GATE_WATCH_LIST_CMD (sh -c; prints the JSON array of my tasks; default `fleet tasks --mine --json`).
 // Exit: 0 not triggered, or triggered and opened or already open; 3 task state unknown (listing failed) or open failed; 2 usage.
@@ -23,6 +27,8 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const TITLE = 'gate 超時：砍測試';
+const REVIEW_TITLE = '移出 gate 的測試：14 天判定';
+const REVIEW_AT = '2026-12-17T00:00:00Z';
 const P50_LIMIT_S = 300;
 const MAX_LIMIT_S = 600;
 const SUITE_MIN_S = 10;
@@ -39,6 +45,34 @@ function rows(file) {
   try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t')); } catch { return []; }
 }
 
+function redSet(d, nowMs) {
+  const cutoff = nowMs - RED_DAYS * 86400000;
+  const red = new Set();
+  for (const r of rows(path.join(d.dir, 'test-reds.tsv'))) {
+    const t = Date.parse(r[0]);
+    if (Number.isFinite(t) && t >= cutoff && (r[2] === 'fail' || r[2] === 'timeout')) red.add(r[1]);
+  }
+  return red;
+}
+
+// Suites above the gate cap split by the 14-day red record: never failed -> delete, failed -> back into the gate.
+function reviewSplit(d, nowMs) {
+  const red = redSet(d, nowMs);
+  const slow = rows(d.durations).map((r) => ({ path: r[0], s: Number(r[1]) })).filter((r) => r.path && r.s > SUITE_MIN_S);
+  const by = (a, b) => b.s - a.s || (a.path < b.path ? -1 : 1);
+  return { del: slow.filter((r) => !red.has(r.path)).sort(by), back: slow.filter((r) => red.has(r.path)).sort(by) };
+}
+
+function reviewBody(sp) {
+  const out = [`移出 gate（單項 > ${SUITE_MIN_S}s，只在合併後全量跑）的測試，依近 ${RED_DAYS} 天紅燈紀錄判定。`, '', `刪除（${sp.del.length} 項，沒抓到過問題）：`];
+  for (const r of sp.del) out.push(`${r.path} ${r.s}s`);
+  out.push('', `放回 gate（${sp.back.length} 項，抓到過問題）：`);
+  for (const r of sp.back) out.push(`${r.path} ${r.s}s`);
+  let text = out.join('\n');
+  if (Buffer.byteLength(text) > 3500) text = Buffer.from(text).subarray(0, 3500).toString('utf8') + '\n…（截斷，完整清單用 gate-time-watch.js --review-list）';
+  return text;
+}
+
 function analyze(d, nowMs) {
   const runs = rows(path.join(d.dir, 'gate-runs.tsv')).map((r) => Number(r[1])).filter((n) => Number.isFinite(n)).slice(-WINDOW);
   if (!runs.length) return { triggered: false };
@@ -48,12 +82,7 @@ function analyze(d, nowMs) {
   const triggered = p50 > P50_LIMIT_S || max > MAX_LIMIT_S;
   if (!triggered) return { triggered, p50, max };
   const durs = rows(d.durations).map((r) => ({ path: r[0], s: Number(r[1]) })).filter((r) => r.path && Number.isFinite(r.s));
-  const cutoff = nowMs - RED_DAYS * 86400000;
-  const red = new Set();
-  for (const r of rows(path.join(d.dir, 'test-reds.tsv'))) {
-    const t = Date.parse(r[0]);
-    if (Number.isFinite(t) && t >= cutoff && (r[2] === 'fail' || r[2] === 'timeout')) red.add(r[1]);
-  }
+  const red = redSet(d, nowMs);
   const slowest = durs.slice().sort((a, b) => b.s - a.s || (a.path < b.path ? -1 : 1)).slice(0, 10);
   const candidates = durs.filter((r) => r.s > SUITE_MIN_S && !red.has(r.path)).sort((a, b) => b.s - a.s || (a.path < b.path ? -1 : 1));
   return { triggered, p50, max, slowest, candidates };
@@ -96,13 +125,25 @@ function hasBody(id) {
   try { return (JSON.parse(r.stdout).comments || []).some((c) => c && String(c.text || '').includes(MARKER)); } catch { return null; }
 }
 
-function openTask(text) {
+function openTask(text, title = TITLE) {
   const c = process.env.AUTOPILOT_GATE_WATCH_OPEN_CMD;
-  if (c) return sh(c, [TITLE], text).status === 0;
-  const o = spawnSync('fleet', ['task', 'open', TITLE, '--kind', 'ops'], SPAWN);
+  if (c) return sh(c, [title], text).status === 0;
+  const o = spawnSync('fleet', ['task', 'open', title, '--kind', 'ops'], SPAWN);
   if (o.error || o.status !== 0) return false;
   const id = (o.stdout.match(/\b[0-9A-Z]{26}\b/) || [])[0];
   return !!id && commentBody(id, text);
+}
+
+function reviewDueStep() {
+  const now = Date.now();
+  if (now < Date.parse(process.env.AUTOPILOT_GATE_REVIEW_AT || REVIEW_AT)) return 0;
+  const d = dir();
+  const marker = path.join(d.dir, 'gate-14d-review-opened');
+  if (fs.existsSync(marker)) return 0;
+  if (!openTask(reviewBody(reviewSplit(d, now)), REVIEW_TITLE)) { process.stderr.write('gate-time-watch: opening the 14-day review task failed\n'); return 3; }
+  try { fs.writeFileSync(marker, new Date(now).toISOString() + '\n'); } catch { /* a missing marker only risks one duplicate ticket */ }
+  process.stdout.write(`gate-time-watch: opened "${REVIEW_TITLE}"\n`);
+  return 0;
 }
 
 function main(argv) {
@@ -111,6 +152,8 @@ function main(argv) {
     const r = spawnSync(process.execPath, ['--test', path.join(__dirname, 'gate-time-watch.test.js')], { stdio: 'inherit' });
     return r.status === 0 ? 0 : 1;
   }
+  const rv = reviewDueStep();
+  if (rv) return rv;
   const a = analyze(dir(), Date.now());
   if (!a.triggered) return 0;
   const mine = listMine();

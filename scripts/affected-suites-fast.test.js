@@ -120,6 +120,17 @@ test('--fast defers a suite over the per-suite cap and a serial suite with no du
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('--fast default cap is 10 s: a 15 s suite is deferred, a 5 s suite is kept (negative control for 60 s)', () => {
+  const dir = makeRepo({ ...GRAPH });
+  try {
+    const tsv = path.join(dir, 'durs.tsv');
+    fs.writeFileSync(tsv, 'hooks/tests/a.test.sh\t15\nhooks/tests/d.test.sh\t5\n');
+    const fast = runSel(dir, ['--files', 'scripts/lib/x.sh', '--fast', '--jobs', '2'], { AUTOPILOT_TEST_DURATIONS_FILE: tsv });
+    assert.match(fast.stdout, /deferred-to-post-merge: hooks\/tests\/a\.test\.sh 15s/);
+    assert.doesNotMatch(fast.stdout, /deferred-to-post-merge: hooks\/tests\/d\.test\.sh/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('--run appends one gate-runs.tsv row beside the durations file; a failed write only warns', () => {
   const dir = makeRepo({
     'scripts/seed.sh': ':\n',

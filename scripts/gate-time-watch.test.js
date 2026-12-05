@@ -10,8 +10,8 @@ const { spawnSync } = require('child_process');
 const JS = path.join(__dirname, 'gate-time-watch.js');
 const DAY = 86400000;
 
-function setup({ runs, durations = [], reds = [], list = '[]', listFails = false }) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-'));
+function setup({ runs, durations = [], reds = [], list = '[]', listFails = false, extraEnv = {}, dirOverride }) {
+  const d = dirOverride || fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-'));
   const iso = new Date().toISOString();
   fs.writeFileSync(path.join(d, 'gate-runs.tsv'), runs.map((s) => `${iso}\t${s}\tfast\t-\n`).join(''));
   fs.writeFileSync(path.join(d, 'test-durations.tsv'), durations.map(([p, s]) => `${p}\t${s}\n`).join(''));
@@ -20,6 +20,7 @@ function setup({ runs, durations = [], reds = [], list = '[]', listFails = false
   const log = path.join(d, 'open.log');
   const env = {
     ...process.env,
+    ...extraEnv,
     AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv'),
     AUTOPILOT_GATE_WATCH_OPEN_CMD: `{ echo "$1"; cat; } >> ${JSON.stringify(log)}`,
     AUTOPILOT_GATE_WATCH_LIST_CMD: listFails ? 'exit 1' : `cat ${JSON.stringify(path.join(d, 'list.json'))}`,
@@ -132,4 +133,22 @@ test('existing title-only task without body gets the body attached; with body it
   const full = fakeFleet({ listJson: list, showJson: JSON.stringify({ comments: [{ text: '最慢 10 項：\nx' }] }) });
   assert.strictEqual(full.r.status, 0);
   assert.ok(!full.calls.includes('task comment'));
+});
+
+test('14-day review: silent before the date; after it opens once, split by red record, marker blocks a second', () => {
+  const durations = [['never.test.js', 30], ['red.test.js', 40], ['fast.test.js', 3]];
+  const reds = [['red.test.js', 2]];
+  const before = setup({ runs: [100], durations, reds, extraEnv: { AUTOPILOT_GATE_REVIEW_AT: '2999-01-01T00:00:00Z' } });
+  assert.strictEqual(before.opened, '');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-rv-'));
+  const env = { AUTOPILOT_GATE_REVIEW_AT: '2000-01-01T00:00:00Z' };
+  const first = setup({ runs: [100], durations, reds, extraEnv: env, dirOverride: d });
+  assert.strictEqual(first.r.status, 0, first.r.stderr);
+  assert.match(first.opened, /^移出 gate 的測試：14 天判定\n/);
+  const [delPart, backPart] = first.opened.split('放回 gate');
+  assert.ok(delPart.includes('never.test.js 30s') && !delPart.includes('red.test.js') && !delPart.includes('fast.test.js'));
+  assert.ok(backPart.includes('red.test.js 40s') && !backPart.includes('never.test.js'));
+  fs.rmSync(path.join(d, 'open.log'));
+  const second = setup({ runs: [100], durations, reds, extraEnv: env, dirOverride: d });
+  assert.strictEqual(second.opened, '');
 });

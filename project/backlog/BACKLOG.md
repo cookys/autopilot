@@ -1,6 +1,6 @@
 # autopilot — BACKLOG
 
-<!-- next-id: BL-0604 -->
+<!-- next-id: BL-0605 -->
 
 One entry = one index row per [`references/backlog-entry.md`](../../references/backlog-entry.md); evidence lives at
 the row's `Pointer` (a plan, a project, or a sidecar under `docs/backlog/`). Gate:
@@ -2742,4 +2742,17 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger-Type**: event
 - **Effort**: M
 - **Source**: 01M91H6QSGYTQ4EM0P8XGN2Z08
+- **Pointer**: none
+
+### check-test-cli-timeout 的 fleet-call 檢查改用 tokenizer 重寫（現為已知啟發式）
+- **Id**: BL-0604
+- **Status**: open
+- **Since**: 2026-12-05
+- **Origin**: self
+- **Problem**: fleet-call 檢查是正則啟發式，審查列出 5 類已知限制（命令位置、非執行文字、選項資料、shell 範圍、完整性標記），表頭與 known-limit 測試已記錄；PM 裁定先出貨，觸發條件成立才重寫。
+- **Impact**: 現況可漏抓或誤擋少數寫法；目前 20 個真呼叫都被抓到，影響低
+- **Trigger**: lint 實際漏抓一個真實的 fleet 呼叫，或誤擋一次
+- **Trigger-Type**: event
+- **Effort**: M
+- **Source**: 01M931JGGGDWBYKXA8AB7GW2ZP
 - **Pointer**: none

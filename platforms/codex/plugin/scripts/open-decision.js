@@ -57,8 +57,9 @@
  * process cwd (repo_identity comparison; a linked worktree of the same repo is the same repo), writes the card into the marker's
  * repo_root, not the cwd repo, and prints `card routed to marker repo X（cwd 是 Y）` on stderr. A marker that names a repo but has
  * no absolute repo_root refuses (exit 17, nothing written). An explicit `--cwd` is the caller's choice and is never rewritten.
- * A dead marker (expired, no live turn file) is not this session and routes nothing. `close` / `done` / `show` / `list` with no
- * `--cwd` look in the marker repo first and, for a card id found nowhere there, in the cwd repo (cards already stranded there).
+ * A dead marker (expired, no live turn file) is not this session and routes nothing. `close` / `done` / `show` / `list` / `redeliver`
+ * with no `--cwd` look in the marker repo first and then in the cwd repo (cards already stranded there). `redeliver` and
+ * `redeliver --classify` read both repos together and keep one `pickCards` winner per id.
  *
  * --not-authorized is REQUIRED (mechanism behind the "inside the DOA, decide yourself" rule). <boundary> is one of
  * read_only | reversible | external | irreversible (the action classes of scripts/resolve-doa.sh) or goal-change | scope-expansion |
@@ -1281,7 +1282,7 @@ function main(argv) {
   const sess = sessionRoot();
   const root = args['root-run-id'] !== undefined ? args['root-run-id'] : (process.env.AUTOPILOT_ROOT_RUN_ID || sess.root);
   if (root && (!SAFE_ROOT.test(root) || root === '.' || root === '..')) return usage('--root-run-id must match [A-Za-z0-9._-]+');
-  if (args.cwd === undefined && sess.marker && ['open', 'close', 'done', 'show', 'list'].includes(cmd)) {
+  if (args.cwd === undefined && sess.marker && ['open', 'close', 'done', 'show', 'list', 'redeliver'].includes(cmd)) {
     const mis = cardRepoMismatch(process.cwd(), sess.marker);
     if (mis && cmd === 'open') {
       if (!mis.markerRoot) { process.stderr.write(`open-decision: refused: this session's marker names repo ${mis.markerRepo} but has no repo_root, so the card cannot be routed there (cwd is ${mis.cardRepo}); pass --cwd <repo> explicitly. Nothing written.\n`); return 17; }
@@ -2383,12 +2384,22 @@ function refusePendingDispatch(id) {
   return 2;
 }
 
+// Scope copies as `{ file, e }`. `redeliver` uses the same repos as `findCard`: the marker repo (`args.cwd`) and, when main()
+// set it to a different repo, the process cwd (`strayFallbackCwd`). `pickCards` keeps one winner per id.
+function cardsInRepo(dir) {
+  return projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })));
+}
+function redeliverCards(cwd) {
+  const copies = cardsInRepo(cwd);
+  const primary = path.resolve(cwd || process.cwd());
+  if (strayFallbackCwd && path.resolve(strayFallbackCwd) !== primary) copies.push(...cardsInRepo(strayFallbackCwd));
+  return pickCards(copies);
+}
+
 // `redeliver [--id]`: every winning pending_dispatch card the program parked (answer_id present) and not yet sent. Prints one receipt line per card. Exit 0 all sent / nothing to do, 9 some failed.
 // Read-only: the pending_dispatch cards by delivery failure kind (the stored dispatch_error is the only input).
 function classifyUndelivered(args) {
-  const winners = pickCards(
-    projectScopeFiles(args.cwd, { all: true }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e }))),
-  );
+  const winners = redeliverCards(args.cwd);
   const count = { env: 0, rejected: 0, no_error: 0 };
   for (const { e } of winners) {
     if (!isPendingDispatchEntry(e)) continue;
@@ -2402,9 +2413,7 @@ function classifyUndelivered(args) {
 function redeliver(args, sender = sendFleet) {
   let failed = 0;
   let n = 0;
-  const winners = pickCards(
-    projectScopeFiles(args.cwd, { all: true }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e }))),
-  );
+  const winners = redeliverCards(args.cwd);
   for (const { file, e } of winners) {
     if (args.id !== undefined && e.id !== args.id) continue;
     if (!isPendingDispatchEntry(e)) continue;

@@ -2,7 +2,7 @@
 'use strict';
 // gate-time-watch.js — opens one fleet task when the merge gate gets too slow, so the slowest tests get cut.
 //
-// Usage: node scripts/gate-time-watch.js [--selftest]
+// Usage: node scripts/gate-time-watch.js [--selftest | --review-list]   (--review-list prints the complete delete / put-back lists, no side effects)
 //
 // Reads gate-runs.tsv (`<utc iso> TAB <wall_s> TAB <fast|full|selective> TAB <head sha or ->`, written by
 // affected-suites.js --run), test-durations.tsv (`rel TAB seconds`) and test-reds.tsv (`<utc iso> TAB <path> TAB
@@ -63,13 +63,13 @@ function reviewSplit(d, nowMs) {
   return { del: slow.filter((r) => !red.has(r.path)).sort(by), back: slow.filter((r) => red.has(r.path)).sort(by) };
 }
 
-function reviewBody(sp) {
+function reviewBody(sp, cap = 3500) {
   const out = [`移出 gate（單項 > ${SUITE_MIN_S}s，只在合併後全量跑）的測試，依近 ${RED_DAYS} 天紅燈紀錄判定。`, '', `刪除（${sp.del.length} 項，沒抓到過問題）：`];
   for (const r of sp.del) out.push(`${r.path} ${r.s}s`);
   out.push('', `放回 gate（${sp.back.length} 項，抓到過問題）：`);
   for (const r of sp.back) out.push(`${r.path} ${r.s}s`);
   let text = out.join('\n');
-  if (Buffer.byteLength(text) > 3500) text = Buffer.from(text).subarray(0, 3500).toString('utf8') + '\n…（截斷，完整清單用 gate-time-watch.js --review-list）';
+  if (Buffer.byteLength(text) > cap) text = Buffer.from(text).subarray(0, cap).toString('utf8') + '\n…（截斷，完整清單用 node scripts/gate-time-watch.js --review-list）';
   return text;
 }
 
@@ -119,10 +119,10 @@ function commentBody(id, text) {
   return !r.error && r.status === 0;
 }
 
-function hasBody(id) {
+function hasBody(id, marker = MARKER) {
   const r = spawnSync('fleet', ['task', 'show', id, '--json'], SPAWN);
   if (r.error || r.status !== 0) return null; // unknown
-  try { return (JSON.parse(r.stdout).comments || []).some((c) => c && String(c.text || '').includes(MARKER)); } catch { return null; }
+  try { return (JSON.parse(r.stdout).comments || []).some((c) => c && String(c.text || '').includes(marker)); } catch { return null; }
 }
 
 function openTask(text, title = TITLE) {
@@ -134,26 +134,49 @@ function openTask(text, title = TITLE) {
   return !!id && commentBody(id, text);
 }
 
+const REVIEW_MARKER = '刪除（';
+
+// Opens the one-off 14-day review task. An existing task with the title (any state) is reused: its missing body is
+// attached, then the marker is written; nothing is created twice. Exit 3 on unknown state or a failed step.
 function reviewDueStep() {
   const now = Date.now();
   if (now < Date.parse(process.env.AUTOPILOT_GATE_REVIEW_AT || REVIEW_AT)) return 0;
   const d = dir();
   const marker = path.join(d.dir, 'gate-14d-review-opened');
   if (fs.existsSync(marker)) return 0;
-  if (!openTask(reviewBody(reviewSplit(d, now)), REVIEW_TITLE)) { process.stderr.write('gate-time-watch: opening the 14-day review task failed\n'); return 3; }
-  try { fs.writeFileSync(marker, new Date(now).toISOString() + '\n'); } catch { /* a missing marker only risks one duplicate ticket */ }
+  const writeMarker = () => {
+    try { fs.writeFileSync(marker, new Date(now).toISOString() + '\n'); return true; } catch (e) { process.stderr.write(`gate-time-watch: could not write ${marker}: ${e.message}\n`); return false; }
+  };
+  const text = reviewBody(reviewSplit(d, now));
+  const mine = listMine();
+  if (!mine) { process.stderr.write('gate-time-watch: task state unknown (could not list my tasks); review task not opened\n'); return 3; }
+  const existing = mine.find((t) => t && t.title === REVIEW_TITLE);
+  if (existing) {
+    if (!process.env.AUTOPILOT_GATE_WATCH_OPEN_CMD && !CLOSED.has(existing.state)) {
+      const has = hasBody(existing.task_id, REVIEW_MARKER);
+      if (has === null) { process.stderr.write('gate-time-watch: could not read the review task; body unknown\n'); return 3; }
+      if (!has && !commentBody(existing.task_id, text)) { process.stderr.write('gate-time-watch: attaching the review body failed\n'); return 3; }
+    }
+    return writeMarker() ? 0 : 3;
+  }
+  if (!openTask(text, REVIEW_TITLE)) { process.stderr.write('gate-time-watch: opening the 14-day review task failed\n'); return 3; }
   process.stdout.write(`gate-time-watch: opened "${REVIEW_TITLE}"\n`);
-  return 0;
+  return writeMarker() ? 0 : 3;
 }
 
 function main(argv) {
-  if (argv.length && argv[0] !== '--selftest') { process.stderr.write('usage: gate-time-watch.js [--selftest]\n'); return 2; }
+  if (argv.length && argv[0] !== '--selftest' && argv[0] !== '--review-list') { process.stderr.write('usage: gate-time-watch.js [--selftest | --review-list]\n'); return 2; }
   if (argv[0] === '--selftest') {
     const r = spawnSync(process.execPath, ['--test', path.join(__dirname, 'gate-time-watch.test.js')], { stdio: 'inherit' });
     return r.status === 0 ? 0 : 1;
   }
+  if (argv[0] === '--review-list') { process.stdout.write(reviewBody(reviewSplit(dir(), Date.now()), Infinity) + '\n'); return 0; }
   const rv = reviewDueStep();
-  if (rv) return rv;
+  const tv = timeoutStep();
+  return rv || tv;
+}
+
+function timeoutStep() {
   const a = analyze(dir(), Date.now());
   if (!a.triggered) return 0;
   const mine = listMine();

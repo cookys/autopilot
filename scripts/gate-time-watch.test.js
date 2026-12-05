@@ -77,7 +77,7 @@ test('listing failure is unknown state: exit 3, nothing opened', () => {
 });
 
 // Real-fleet path with a fake `fleet` on PATH (no *_CMD overrides).
-function fakeFleet({ openOut = 'OPENID00000000000000000001 open', commentRc = 0, listJson = '[]', showJson = '{"comments":[]}' }) {
+function fakeFleet({ extraEnv = {}, runsSec = [400, 400, 400], openOut = 'OPENID00000000000000000001 open', commentRc = 0, listJson = '[]', showJson = '{"comments":[]}' }) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-fleet-'));
   const bin = path.join(d, 'bin');
   fs.mkdirSync(bin);
@@ -95,10 +95,10 @@ esac
 `, { mode: 0o755 });
   const runs = path.join(d, 'gate-runs.tsv');
   const iso = new Date().toISOString();
-  fs.writeFileSync(runs, [400, 400, 400].map((s) => `${iso}\t${s}\tfast\t-\n`).join(''));
+  fs.writeFileSync(runs, runsSec.map((s) => `${iso}\t${s}\tfast\t-\n`).join(''));
   fs.writeFileSync(path.join(d, 'test-durations.tsv'), 'a.test.js\t50\n');
   fs.writeFileSync(path.join(d, 'test-reds.tsv'), '');
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') };
+  const env = { ...process.env, ...extraEnv, PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') };
   delete env.AUTOPILOT_GATE_WATCH_OPEN_CMD;
   delete env.AUTOPILOT_GATE_WATCH_LIST_CMD;
   const r = spawnSync(process.execPath, [JS], { env, encoding: 'utf8' });
@@ -151,4 +151,39 @@ test('14-day review: silent before the date; after it opens once, split by red r
   fs.rmSync(path.join(d, 'open.log'));
   const second = setup({ runs: [100], durations, reds, extraEnv: env, dirOverride: d });
   assert.strictEqual(second.opened, '');
+});
+
+test('review task: an existing one (any state) is reused, never duplicated; marker is written', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-rv2-'));
+  const list = JSON.stringify([{ title: '移出 gate 的測試：14 天判定', state: 'done' }]);
+  const r = setup({ runs: [100], durations: [['n.test.js', 30]], list, extraEnv: { AUTOPILOT_GATE_REVIEW_AT: '2000-01-01T00:00:00Z' }, dirOverride: d });
+  assert.strictEqual(r.r.status, 0, r.r.stderr);
+  assert.strictEqual(r.opened, '');
+  assert.ok(fs.existsSync(path.join(d, 'gate-14d-review-opened')));
+});
+
+test('review task: unreadable task list is exit 3 and nothing is opened', () => {
+  const r = setup({ runs: [100], durations: [['n.test.js', 30]], listFails: true, extraEnv: { AUTOPILOT_GATE_REVIEW_AT: '2000-01-01T00:00:00Z' } });
+  assert.strictEqual(r.r.status, 3);
+  assert.strictEqual(r.opened, '');
+});
+
+test('review task: a title-only task from a failed comment gets its body, then the marker', () => {
+  const list = JSON.stringify([{ task_id: 'REVIEW0000000000000000001A', title: '移出 gate 的測試：14 天判定', state: 'running' }]);
+  const f = fakeFleet({ listJson: list, runsSec: [100], extraEnv: { AUTOPILOT_GATE_REVIEW_AT: '2000-01-01T00:00:00Z' } });
+  assert.strictEqual(f.r.status, 0, f.r.stderr);
+  assert.match(f.calls, /task comment/);
+  assert.ok(!f.calls.includes('task open'));
+});
+
+test('--review-list prints the complete lists past the 3500-byte task cap and has no side effects', () => {
+  const durations = Array.from({ length: 150 }, (_, i) => [`suites/long-name-padding-padding-${i}.test.js`, 20 + i]);
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-rl-'));
+  fs.writeFileSync(path.join(d, 'test-durations.tsv'), durations.map(([p, s]) => `${p}\t${s}\n`).join(''));
+  const r = spawnSync(process.execPath, [JS, '--review-list'], { env: { ...process.env, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') }, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(Buffer.byteLength(r.stdout) > 3500);
+  assert.ok(r.stdout.includes('long-name-padding-padding-0.test.js') && r.stdout.includes('long-name-padding-padding-149.test.js'));
+  assert.ok(!r.stdout.includes('截斷'));
+  assert.strictEqual(fs.existsSync(path.join(d, 'gate-14d-review-opened')), false);
 });

@@ -116,7 +116,9 @@ function summarize(task) {
 // A fleet read (spawnSync or the Error from execFileSync) is unknown unless it exited 0,
 // or a non-zero exit proves the task is absent. A signal, a null status, or a spawn error
 // never proves absence: SIGTERM with no error and no stderr is unknown, not "no such task".
-const TASK_ABSENT = /not found|no task '|task_unknown|archived/i;
+// Only a task-specific absence proves the task is gone. A generic "source not found"
+// or a standalone archive hint ("finished tasks older than 3 days are archived") is unknown.
+const TASK_ABSENT = /no task '[0-9A-HJKMNP-TV-Z]{26}'|task_unknown|\btask [0-9A-HJKMNP-TV-Z]{26} not found\b/i;
 const READ_FAULT = /ETIMEDOUT|timed out|ENOBUFS|ENOENT|EAGAIN|EMFILE|maxBuffer/i;
 
 function classifyFleetRead(r) {

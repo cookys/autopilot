@@ -627,11 +627,11 @@ function showCheckProblems(c, env, deps, problems) {
     const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
     if (text && dangling.mentionsFollowup(text)) {
       const listed = (deps.listTasks || listTasksDefault)({ timeout: slice(), root: c.id });
-      if (!listed || listed.ok !== true) {
-        problems.push(unknownProblem('fleet tasks --root', c.id, listed && listed.why));
-        return;
-      }
-      const children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);
+      // 子樹讀失敗、截斷或解析不了：降級成單張判定（只用已讀到的 show；沒有子單資料，後續要靠 後續: task: 行與逐筆 show）。
+      // 單張也讀不到的情況已在上面的 show 擋下（狀態未知）。
+      let children = [];
+      if (listed && listed.ok === true) children = listed.rows.filter((t) => (t.parent_task_id || t.parent_id) === c.id);
+      else audit('tree-degraded-single', 'degrade', false, env);
       const res = dangling.checkDangling({
         text, taskId: c.id, children,
         lookup: (id) => {

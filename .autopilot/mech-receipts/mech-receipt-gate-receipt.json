@@ -1,0 +1,62 @@
+{
+  "plan": "autopilot:docs/plans/2026-12-06-gate-receipt.md@76502f22e1fa4c617c68f583cc0b63d184d917cc#gate-receipt",
+  "plan_base_sha": "76502f22e1fa4c617c68f583cc0b63d184d917cc",
+  "trio_artifact": "trio-gate-receipt.json",
+  "pm_ruling": "01M93YBAQV2Q3JADRQW8XYZFH3",
+  "note": "PM ruling 01M93YBAQV2Q3JADRQW8XYZFH3: generation 2 of cap 2 adjudicated (follows 01M93XF0J62B6EE2HVFEETMW8J); review verdict FIX-THEN-SHIP kept as given.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6-astra",
+    "verdict": "FIX-THEN-SHIP",
+    "mechanism_id": "gate-receipt",
+    "source_verdict": "FIX-THEN-SHIP",
+    "source_head_sha": "c8226ede5f51f180e1c8a2b5c47a2adb33534d72",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "status": "reviewed",
+      "verdict": "FIX-THEN-SHIP",
+      "findings": "{\"claim\":\"🟡 [missing-repo-value] MUST-FIX A trailing --repo or an empty --repo value silently falls back to process.cwd(). Consequently, --sha HEAD --result green --repo can write and push a green receipt for the current repository despite the malformed repository argument. Reject missing or empty values for an explicitly supplied --repo with exit 2 before any writes, and add a regression assertion that neither notes nor state files change.\",\"class\":\"missing-option-validation\",\"class_sites\":[\"scripts/gate-receipt.js:31\",\"scripts/gate-receipt.js:58\",\"platforms/codex/plugin/scripts/gate-receipt.js:31\",\"platforms/codex/plugin/scripts/gate-receipt.js:58\"]}",
+      "findings_list": [
+        "{\"claim\":\"🟡 [missing-repo-value] MUST-FIX A trailing --repo or an empty --repo value silently falls back to process.cwd(). Consequently, --sha HEAD --result green --repo can write and push a green receipt for the current repository despite the malformed repository argument. Reject missing or empty values for an explicitly supplied --repo with exit 2 before any writes, and add a regression assertion that neither notes nor state files change.\",\"class\":\"missing-option-validation\",\"class_sites\":[\"scripts/gate-receipt.js:31\",\"scripts/gate-receipt.js:58\",\"platforms/codex/plugin/scripts/gate-receipt.js:31\",\"platforms/codex/plugin/scripts/gate-receipt.js:58\"]}"
+      ],
+      "no_finding_proof": null,
+      "raw_log": "/tmp/dispatch-review-log-o1D9yw",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "f45133acef970481eb8a99529bbcd7a22ba9419f9f149a86d7ae8107f559edc8",
+      "head_sha": "c8226ede5f51f180e1c8a2b5c47a2adb33534d72"
+    },
+    "basis": "pm_adjudicated",
+    "generation": 2,
+    "generation_cap": 2,
+    "pm_msg": "01M93YBAQV2Q3JADRQW8XYZFH3",
+    "follows_task": "01M93XF0J62B6EE2HVFEETMW8J"
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "b73ce4d9083073b9449df44d41df1cca2487c722",
+      "after": "1fe82a11532443e39fb5b3ef707209f38726a603"
+    },
+    {
+      "path": "scripts/gate-receipt.js",
+      "mode": "100755",
+      "before": null,
+      "after": "cfa50d40d1ba170af81ddac10e48d7b2ec994dae"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "3e2a62275c1a6cc45215c81683a70be0ab93e41f",
+      "after": "64dfaea7fbe51d530e11ad4428ef8246ab32f667"
+    },
+    {
+      "path": "scripts/post-merge-suite.sh",
+      "mode": "100755",
+      "before": "1afbdc111736e06597d23e19552c5ec8929d35d6",
+      "after": "b69f97edd282d64f1072491f6848ed64ae41a4fc"
+    }
+  ]
+}

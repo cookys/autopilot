@@ -227,3 +227,14 @@ test('structural done-report: a real step beside a completion still blocks', () 
   assert.ok(DONE_REPORT_STILL_BLOCK.length >= 5);
   assert.deepStrictEqual(DONE_REPORT_STILL_BLOCK.filter((x) => findOwnerQuestion(x) === null), []);
 });
+test('operator noun: 操作員 is not the imperative 操作', () => {
+  const stillBlock = [
+    '操作員到場後接上電源。',
+    '操作員按下確認鍵。',
+    '操作員請按確認。',
+    '操作員不用到場只要按確認鍵。',
+    '操作員 2026-11-12 已登入一次後請按確認。',
+    '操作員不用到場嗎要登入？',
+  ];
+  assert.deepStrictEqual(stillBlock.filter((x) => findOwnerQuestion(x) === null), []);
+});

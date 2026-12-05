@@ -217,6 +217,8 @@ function stderrSuppressed(argsText) {
   if (/&>\s*\/dev\/null/.test(argsText)) return true;
   if (/>\s*\/dev\/null\s+2>&1/.test(argsText)) return true;
   if (/stderr\s*=\s*(?:subprocess\.)?DEVNULL/.test(argsText)) return true;
+  if (/stderr\s*=\s*open\(\s*['"]\/dev\/null/.test(argsText)) return true;
+  if (/stdio\s*:\s*\[[\s\S]*?\/dev\/null/.test(argsText)) return true;
   return false;
 }
 
@@ -357,7 +359,8 @@ function catchBodies(text) {
 function handlerSwallowsEmpty(handler) {
   const t = handler.trim();
   if (t === '[]' || t === '([])') return true;
-  return /return\s+\[\s*\]/.test(t) || /return\s+\(\s*\[\s*\]\s*\)/.test(t);
+  if (/=>\s*\(?\s*\[\s*\]\s*\)?\s*$/.test(t)) return true;
+  return /\breturn\s*\[\s*\]/.test(t) || /\breturn\s*\(\s*\[\s*\]\s*\)/.test(t);
 }
 
 function pushFleet(violations, rel, line, kind) {
@@ -387,7 +390,7 @@ function scanFleetJs(filePath, rootDir) {
         break;
       }
     }
-    let j = callEnd + 1;
+    let j = callEnd + 2;
     while (j < text.length && /\s/.test(text[j])) j++;
     if (text.startsWith('.catch', j)) {
       const handlerOpen = text.indexOf('(', j);
@@ -471,9 +474,9 @@ function pyCatchEmpty(lines, lineIdx) {
         if (!t2 || t2.startsWith('#')) continue;
         const ind2 = (lines[j].match(/^\s*/) || [''])[0].length;
         if (ind2 <= ind) break;
-        if (/^return\s+\[\s*\]/.test(t2) || /^return\s+\(\s*\[\s*\]\s*\)/.test(t2)) return true;
+        if (/^return\s*\[\s*\]/.test(t2) || /^return\s*\(\s*\[\s*\]\s*\)/.test(t2)) return true;
       }
-      return false;
+      continue;
     }
     if (ind <= tryIndent && !/^(except|finally|else)\b/.test(t)) break;
   }

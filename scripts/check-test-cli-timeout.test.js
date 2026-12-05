@@ -347,3 +347,38 @@ test('known-limit: (e) any complete word or unrelated [3, 4] passes fleet-tasks-
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function fleetFixtureTest(name, files, patterns) {
+  test(name, () => {
+    const dir = makeSandbox();
+    try {
+      for (const [d, n, c] of files) fs.writeFileSync(path.join(dir, d, n), c, 'utf8');
+      const res = runLint(dir);
+      assert.equal(res.status, 1);
+      for (const p of patterns) assert.match(res.stderr, p);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+const BOUNDED = `{ timeout: 1000, maxBuffer: 1024 }`;
+fleetFixtureTest('fleet-catch-empty accepts zero-whitespace return[] and return([]) in js and python', [
+  ['hooks', 'z1.js', `const { spawnSync } = require('child_process');\nfunction f() {\n  try { return spawnSync('fleet', ['version'], ${BOUNDED}); }catch(e){return[];}\n}\n`],
+  ['hooks', 'z2.js', `const { spawnSync } = require('child_process');\nfunction f() {\n  try { return spawnSync('fleet', ['version'], ${BOUNDED}); } catch (e) { return([]); }\n}\n`],
+  ['scripts', 'z3.py', `import subprocess\ndef f():\n    try:\n        return subprocess.run(['fleet', 'version'], timeout=5)\n    except OSError:\n        return[]\n`],
+  ['scripts', 'z4.py', `import subprocess\ndef f():\n    try:\n        return subprocess.run(['fleet', 'version'], timeout=5)\n    except OSError:\n        return([])\n`],
+], [/hooks\/z1\.js:3:fleet-catch-empty/, /hooks\/z2\.js:3:fleet-catch-empty/, /scripts\/z3\.py:4:fleet-catch-empty/, /scripts\/z4\.py:4:fleet-catch-empty/]);
+
+fleetFixtureTest('python fleet-catch-empty checks every except clause, not only the first', [
+  ['scripts', 'multi.py', `import subprocess\ndef f():\n    try:\n        return subprocess.run(['fleet', 'version'], timeout=5)\n    except FileNotFoundError:\n        raise\n    except subprocess.CalledProcessError:\n        return []\n`],
+], [/scripts\/multi\.py:4:fleet-catch-empty/]);
+
+fleetFixtureTest('promisified fleet call with .catch(() => []) is fleet-catch-empty', [
+  ['hooks', 'prom.js', `const { execFile } = require('util').promisify(require('child_process'));\nfunction f() {\n  return execFile('fleet', ['version'], ${BOUNDED}).catch(() => []);\n}\n`],
+], [/hooks\/prom\.js:3:fleet-catch-empty/]);
+
+fleetFixtureTest('fleet-stderr recognises python open(/dev/null) and js stdio array with openSync(/dev/null)', [
+  ['scripts', 'dn.py', `import subprocess\ndef f():\n    return subprocess.run(['fleet', 'version'], timeout=5, stderr=open('/dev/null', 'w'))\n`],
+  ['hooks', 'dn.js', `const { spawnSync } = require('child_process');\nfunction f() {\n  return spawnSync('fleet', ['version'], { timeout: 1000, maxBuffer: 1024, stdio: ['pipe', 'pipe', require('fs').openSync('/dev/null', 'w')] });\n}\n`],
+], [/scripts\/dn\.py:3:fleet-stderr/, /hooks\/dn\.js:3:fleet-stderr/]);

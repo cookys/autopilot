@@ -1835,7 +1835,7 @@ test('hub rc 3 with readable counts judges by counts and says the list is incomp
 
 test('legacy Stop branch (no startable_tasks): hub rc 3 with readable counts is incomplete, not 狀態未知; counts unreadable stays closed', () => {
   const sb = sandbox();
-  const floor = seatFloor(sb, { queued: 0, startable: 0 });
+  const floor = seatFloor(sb, { queued: 0, startable: undefined });
   const bigFile = path.join(sb.root, 'tasks-legacy-trunc.json');
   fs.writeFileSync(bigFile, JSON.stringify({ tasks: [] }));
   const pass = run(sb, { hook_event_name: 'Stop', session_id: 'sess-legacy-rc3' }, { FLOOR_JSON: floor, TASKS_JSON: bigFile, TASKS_RC: '3' });

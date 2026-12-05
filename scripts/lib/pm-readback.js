@@ -144,7 +144,7 @@ function showTask(id, { run = spawnSync, env = process.env, timeout = 20000 } = 
   // ETIMEDOUT are not classified from that line alone.
   const kind = classifyFleetRead(r);
   if (kind.kind !== 'ok') {
-    const stderrTail = String(r.stderr || '').trim().split('\n').pop() || '';
+    const stderrTail = String(r.stderr || '').trim().replace(/\s*\n\s*/g, ' | ').slice(0, 400);
     const errCode = r.error ? (r.error.code || r.error.message || 'spawn') : (r.signal || '');
     const why = [errCode, stderrTail].filter((part, i, all) => part && all.indexOf(part) === i).join(': ') || `exit ${r.status}`;
     return {

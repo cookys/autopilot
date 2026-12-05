@@ -21,7 +21,7 @@ The script writes the machine part (in-flight tickets, git state, last operator 
    (`<plugin>/scripts/resolve-knowledge-routing.sh --target "$(git rev-parse --show-toplevel)"` resolves this project's sinks; `none` means no such sink, so say so instead of creating one).
    A fact or gotcha goes to `learn`, a reusable procedure to `distill`, a binding rule to the resolved `discipline_target`, a real problem you will not fix now to the resolved `backlog_path`. Call those skills; do not implement routing here. Then `traps` cites what you landed instead of restating it.
 
-2. **Write the JSON** to a scratch file (five fields, 1800 chars at most in total):
+2. **Write the JSON** to a scratch file (five fields plus optional `landing`, 1800 chars at most in total):
 
    ```json
    {
@@ -32,9 +32,12 @@ The script writes the machine part (in-flight tickets, git state, last operator 
      ],
      "decisions": [{"text": "settled, do not reopen", "ref": "<ticket id | commit sha | op:<n>>"}],
      "traps": ["gotcha that would burn the next reader"],
-     "open_questions": ["unresolved question"]
+     "open_questions": ["unresolved question"],
+     "landing": ["<path>@<sha>", "task:<26-char id>", "drop:<why this produced no file>", "none"]
    }
    ```
+
+   `landing` is optional in the schema. After this session ran learn, distill, handoff, or dev-flow, or while a T2/T3 model section is still open, the Stop hook requires it: each entry is exactly one of those four forms. `path@sha` must already be in the cwd repo (`git cat-file -e`). `task:` is a format check only. `none` means there was nothing to land. `drop:` needs a reason. The hook blocks that omission at most once per session.
 
    Rules the script enforces: no placeholders (`無`, `略`, `見 fleet pm resume`, ...); every `decisions` item has a `ref`; a `wait` item needs only `who`; when every next step is an `act`, at least one carries a ticket id that is in the live sections; a ticket id not in the live sections is rejected (only a warning when the fleet list was cut at 500 or unavailable); when open work changed since the previous handoff you cannot re-file the previous model part verbatim; no host names or IPs (the scrub rejects them). Operator words after the handoff outrank `intent`.
 

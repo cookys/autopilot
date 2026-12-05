@@ -83,7 +83,7 @@ const fs = require('fs');
 const { readContextBudget, applyPerModel } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const {
-  lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW,
+  lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding,
 } = require('./context-budget-lib.js');
 const { resolveLiveDir, sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
@@ -397,6 +397,7 @@ function advisePostCompact(st, sid, liveTokens, cfg) {
     releaseLock = () => { if (lockHeld) { lockHeld = false; try { rawRelease(); } catch { /* ignore */ } } };
     process.on('exit', releaseLock);
     const st = loadState(stateFile);
+    noteSkillLanding(st, payload);
     st.calls += 1;
     for (const w of cfg.warnings || []) warnOnce(st, w);
 

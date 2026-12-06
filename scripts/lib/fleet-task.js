@@ -45,7 +45,7 @@ function run(args, timeoutMs = 15000, opts = {}) {
   const b = bin();
   const g = breaker.begin(process.env, b);
   if (g.open && opts.read) return { ok: false, status: null, timedOut: false, hubDown: true, error: 'hub_down' };
-  const to = g.probe && opts.read ? Math.min(timeoutMs, g.probeTimeoutMs) : timeoutMs;
+  const to = timeoutMs; // the probe uses the caller's own timeout: a slow but alive hub must be able to close the breaker
   const r = spawnSync(b, args, {
     encoding: 'utf8',
     timeout: to,

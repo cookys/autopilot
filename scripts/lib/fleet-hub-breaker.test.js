@@ -170,3 +170,20 @@ test('negative control: a breaker that answers ok with empty stdout while open t
     assert.throws(() => assert.ok(!r.ok && r.why === 'hub_down' && r.stdout === ''), 'mutant is caught by the open-breaker assertion');
   } finally { fs.unlinkSync(mfile); }
 });
+
+// Chair review: a slow but alive hub (answers in ~1 s, live hub show is 3 s+) must be able to close the breaker.
+// A probe capped below the hub's answer time would re-open it forever.
+test('a slow but alive hub closes the breaker when the probe gets the caller timeout', () => {
+  const sb = sandbox();
+  readOnce(sb.env); // 400 ms timeout against a hang -> opens
+  fs.writeFileSync(sb.bin, `#!/bin/sh\nsleep 0.9\necho '[]'\n`, { mode: 0o755 });
+  const s = JSON.parse(fs.readFileSync(stateFile(sb), 'utf8'));
+  s.down_until = Date.now() - 1;
+  fs.writeFileSync(stateFile(sb), JSON.stringify(s));
+  const slow = `const { cachedFleetRead } = require(${JSON.stringify(CACHE)});
+process.stdout.write(JSON.stringify(cachedFleetRead(['tasks','--all','--json'], { timeoutMs: 3000 })));`;
+  const r = JSON.parse(spawnSync(process.execPath, ['-e', slow], { env: sb.env, encoding: 'utf8', timeout: 10000 }).stdout);
+  assert.strictEqual(r.ok, true, `probe must succeed on a 0.9 s hub, got ${JSON.stringify(r)}`);
+  assert.strictEqual(fs.readdirSync(path.join(sb.live, 'fleet-hub-breaker')).filter((f) => f.endsWith('.json')).length, 0, 'breaker must be closed');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

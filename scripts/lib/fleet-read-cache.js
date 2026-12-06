@@ -84,7 +84,7 @@ function spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses) {
 function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses) {
   const g = breaker.begin(env, bin);
   if (g.open) return { ok: false, stdout: '', stderr: '', status: null, why: 'hub_down' };
-  const r = spawnOnce(bin, argv, g.probe ? Math.min(timeoutMs, g.probeTimeoutMs) : timeoutMs, maxBuffer, env, okStatuses);
+  const r = spawnOnce(bin, argv, timeoutMs, maxBuffer, env, okStatuses);
   breaker.report(env, bin, g, !r.ok && breaker.isHubFailure({ why: r.why, status: r.status }));
   return r;
 }

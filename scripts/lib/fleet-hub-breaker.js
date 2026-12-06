@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const OPEN_MS = 10000;
 const JITTER_MS = 5000;
 const PROBE_TIMEOUT_MS = 500;
-const LOCK_STALE_MS = PROBE_TIMEOUT_MS + 2000;
+const LOCK_STALE_MS = 12000; // the probe runs with the caller's timeout (hooks cap reads well under 10 s)
 
 function stateBase(env) {
   const live = env.AUTOPILOT_LIVE_DIR;

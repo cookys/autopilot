@@ -92,8 +92,9 @@ function build(mod, disp) {
 
 function ledgerFiles(dir, nowS) {
   const ym = (s) => { const d = new Date(s * 1000); return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`; };
-  const names = new Set([ym(nowS), ym(nowS - RUNNING_MAX_AGE_S)]);
-  return [...names].map((n) => path.join(dir, `dispatch-usage-${n}.jsonl`));
+  // Oldest month first: dispatchRate keeps the last row per run, so a finished row in the new month must come after its start row in the old one.
+  const names = new Set([ym(nowS - RUNNING_MAX_AGE_S), ym(nowS)]);
+  return [...names].sort().map((n) => path.join(dir, `dispatch-usage-${n}.jsonl`));
 }
 
 function readRows(files) {
@@ -162,4 +163,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2), process.env); } catch { process.exitCode = 0; }
 }
 
-module.exports = { modRates, dispatchRate, build, putArgs, put, main, MOD_STALE_MS };
+module.exports = { modRates, dispatchRate, build, putArgs, put, main, ledgerFiles, MOD_STALE_MS };

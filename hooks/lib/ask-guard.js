@@ -59,7 +59,7 @@ function resolveSeat(env, whoamiBudgetMs) {
     env,
   });
   if (!r.ok && !r.cached) breaker.report(env, bin, g, r.reason === 'error' || (r.reason === 'unresolved' && r.status == null), budget < 3000 ? 'soft' : 'hard');
-  else if (r.ok) breaker.report(env, bin, g, false);
+  else if (r.ok && !r.cached) breaker.report(env, bin, g, false);
   if (r.ok) return { address: r.address, unresolved: false };
   const unresolved = r.reason !== 'session_unknown' && r.reason !== 'no_session';
   return { address: '', unresolved };

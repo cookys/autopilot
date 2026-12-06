@@ -42,3 +42,18 @@ test('question turn with a hung fleet finishes inside its cap and still blocks',
   assert.ok(ms < 2500, `took ${ms} ms`);
   assert.match(out, /"decision":"block"/);
 });
+
+test('a cached whoami hit does not clear a soft-open hub breaker (no hub contact happened)', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-cache-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'fleet');
+  fs.writeFileSync(bin, '#!/usr/bin/env bash\nsleep 30\n', { mode: 0o755 });
+  const env = { HOME: root, AUTOPILOT_LIVE_DIR: path.join(root, 'live'), CLAUDE_CODE_SESSION_ID: 'sess-c', FLEET_BIN: bin, PATH: process.env.PATH };
+  const breaker = require('../scripts/lib/fleet-hub-breaker.js');
+  const idc = require('../scripts/lib/fleet-identity-cache.js');
+  idc.put(env, 'sess-c', bin, 'ns/c/member--claude');
+  breaker.recordFailure(env, bin, 'soft');
+  const { seatAddressOf } = require('./lib/ask-guard.js');
+  assert.equal(seatAddressOf(env), 'ns/c/member--claude');
+  assert.equal(breaker.begin(env, bin, {}).open, true, 'soft open must survive a cached read');
+});

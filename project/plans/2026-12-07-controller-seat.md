@@ -128,3 +128,9 @@ grep -rnE 'depth-0 controller|cross-controller|Orchestration Discipline|優先�
 作者自訂五項處置：sleep 20 秒與 hook-log task 欄保留並附 B11、B4 條件；失聯判定、C8 清單、grep 依 B10、B12 改。備註（實作時順手修）：emitDeny 定義在 dispatch-model-guard.js:277；:9 的「不改任何 hook」已更正；platforms/codex 鏡像檔（例如 platforms/codex/plugin/hooks/_shared/long-call.js）要同步；implementer 與 foreman 都映到 implement，須定預設角色；寫了 Engine 卻沒有 Engine-Pin 時 applyShedRouting 不得改寫。
 
 編號變動：I7 獨立為 C2 後，原 C2 到 C7 依序改為 C3 到 C8，文內交叉引用已一併更新。
+
+## Scope（M6）
+```yaml
+scope:
+  - { id: C1, repo: autopilot, paths: [scripts/controller-baseline.js, scripts/controller-baseline.test.js, docs/scripts-inventory.md, platforms/codex/plugin/scripts/controller-baseline.js, scripts/CLAUDE.md] }
+```

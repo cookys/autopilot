@@ -250,25 +250,23 @@ function readStdin() {
   catch { try { return fs.readFileSync('/dev/stdin', 'utf8'); } catch { return ''; } }
 }
 
-// Formerly parallel PostToolUse registrations, in registration order (the `--parallel` set). Only hooks that finish all
+// Formerly parallel PostToolUse registrations (reload-watch and no-op-rerun-guard now register separately via fleet-hook-run.sh for fleet-hookq), in registration order (the `--parallel` set). Only hooks that finish all
 // their work synchronously belong here: the executor takes a returned load as completion, so a pending timer or I/O
 // would be lost. context-budget (own exit listener), subagent-refill, native-msg-flush, work-order-adopt and
 // lease-progress-emit (async/spawning code in their require closure) keep their own hooks.json registration.
 const PARALLEL_MEMBERS = [
-  'intent-capture', 'audit-log', 'log-error', 'reload-watch',
+  'intent-capture', 'audit-log', 'log-error',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
-  'no-op-rerun-guard', 'suggest-compact', 'pm-output-cap'
+  'suggest-compact', 'pm-output-cap'
 ];
 
 const PARALLEL_SPEC = {
   'intent-capture': { matcher: '.*', timeoutMs: 60000, args: [] },
   'audit-log': { matcher: '.*', timeoutMs: 60000, args: [] },
   'log-error': { matcher: '.*', timeoutMs: 60000, args: [] },
-  'reload-watch': { matcher: '.*', timeoutMs: 60000, args: [] },
   'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
-  'no-op-rerun-guard': { matcher: 'Bash', timeoutMs: 5000, args: [] },
   'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
   'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
 };
@@ -282,7 +280,6 @@ const PRE_SPEC = {
   'lease-progress-emit': bashPre('.*', 10000),
   'foreman-guard': bashPre('Bash|Monitor', 5000),
   'pm-intake-c': bashPre('Bash|mcp__fleet__dispatch|mcp__fleet__send|mcp__fleet__reply|mcp__fleet__task_comment', 15000),
-  'no-op-rerun-guard': bashPre('Bash|mcp__fleet__send|mcp__fleet__reply', 5000),
   'bash-workdir-prefix': bashPre('Bash', 5000),
   'pm-terminal-call-guard': bashPre('Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject', 5000),
   'close-dangling-guard': bashPre('Bash|mcp__fleet__task_result', 5000),
@@ -296,7 +293,7 @@ const PRE_SPEC = {
 };
 // literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
 const PRE_MEMBERS = [
-  'opt-in-multiplexer', 'lease-progress-emit', 'foreman-guard', 'pm-intake-c', 'no-op-rerun-guard',
+  'opt-in-multiplexer', 'lease-progress-emit', 'foreman-guard', 'pm-intake-c',
   'bash-workdir-prefix', 'pm-terminal-call-guard', 'close-dangling-guard', 'patrol-retire-guard',
   'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
   'claude-home-read-guard', 'lease-reclaim-guard'

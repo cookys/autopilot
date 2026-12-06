@@ -127,3 +127,28 @@ test('stale lock from a dead holder is broken after timeout+2s', () => {
   const r = callIn(sb);
   assert.ok(r.ok && !r.fromCache);
 });
+
+// Review: `--mine` / `pm ...` answer for the calling seat; seats of one account share a uid, so an unscoped
+// entry would hand one seat another seat's rows. Unscoped caller-dependent reads must not be cached.
+test('caller-dependent argv without scope is a plain read; with scope it is cached per scope', () => {
+  const { cachedFleetRead, callerDependent } = require('./lib/fleet-read-cache.js');
+  const os = require('os'); const fs = require('fs'); const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-read-cache-scope-'));
+  const calls = path.join(dir, 'calls');
+  const bin = path.join(dir, 'fleet');
+  fs.writeFileSync(bin, `#!/bin/sh\necho x >> "${calls}"\necho '[]'\n`, { mode: 0o755 });
+  const env = { PATH: process.env.PATH, AUTOPILOT_LIVE_DIR: path.join(dir, 'live') };
+  const n = () => fs.readFileSync(calls, 'utf8').trim().split('\n').length;
+  assert.equal(callerDependent(['tasks', '--mine', '--json']), true);
+  assert.equal(callerDependent(['pm', 'status', '--json']), true);
+  assert.equal(callerDependent(['tasks', '--all', '--json']), false);
+  cachedFleetRead(['tasks', '--mine', '--json'], { bin, env });
+  cachedFleetRead(['tasks', '--mine', '--json'], { bin, env });
+  assert.equal(n(), 2, 'unscoped --mine must spawn every time');
+  cachedFleetRead(['pm', 'status', '--json'], { bin, env, scope: 'seat-a' });
+  cachedFleetRead(['pm', 'status', '--json'], { bin, env, scope: 'seat-a' });
+  assert.equal(n(), 3, 'same scope shares the entry');
+  cachedFleetRead(['pm', 'status', '--json'], { bin, env, scope: 'seat-b' });
+  assert.equal(n(), 4, 'another seat never reads seat-a entry');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

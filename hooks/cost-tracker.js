@@ -62,7 +62,7 @@ function resolveSeatTask(session, member) {
       cacheFile: cacheFileIn('cost-tracker-task-cache.json'),
       list: () => {
         // 歸屬用的自己的單是計數提示，30 秒內的舊清單可接受（另有 120 秒 session 快取）。共用短 TTL 單飛快取。
-        const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--mine', '--json', '--max-age', '30'], { bin: require('../scripts/lib/fleet-task.js').bin(), timeoutMs: 2500 });
+        const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--mine', '--json', '--max-age', '30'], { bin: require('../scripts/lib/fleet-task.js').bin(), timeoutMs: 2500, scope: session });
         return r.ok ? JSON.parse(r.stdout) : null;
       },
     });

@@ -71,10 +71,10 @@ function openAsks({ asks, disposed, nowMs }) {
 const rowSig = (t) => JSON.stringify([t.state, t.owner, t.waiting_on, t.overdue, t.stuck, t.last_progress_at_ms, t.next_evidence_due_ms]);
 const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
-function fleetJson(env, args) {
+function fleetJson(env, args, scope) {
   // `pm status` is the per-Stop list read: shared short-TTL single-flight cache. Failed reads are never cached or served stale.
   if (args[0] === 'pm') {
-    const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS, env });
+    const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS, env, scope });
     if (r.ok) {
       try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
     }
@@ -184,7 +184,7 @@ async function main(stdinText, env) {
 
   const me = memberOf(addr);
   const staleAsks = readOpenAsks(env, payload);
-  const st = await fleetJson(env, ['pm', 'status', '--json']);
+  const st = await fleetJson(env, ['pm', 'status', '--json'], addr);
   const statusTasks = st.ok && st.json && Array.isArray(st.json.projects) ? st.json.projects.flatMap((p) => (Array.isArray(p.tasks) ? p.tasks : [])) : null;
   if (!st.ok || statusTasks === null) {
     const why = st.ok ? 'status JSON has no projects[]' : st.why;

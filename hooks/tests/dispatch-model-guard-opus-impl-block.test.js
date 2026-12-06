@@ -55,6 +55,16 @@ t('BLOCK Agent model=opus Role hands (prompt Engine opus)', () => {
   assert.strictEqual(out.permissionDecisionReason, DENY);
 });
 
+t('ALLOW Engine haiku whose note mentions opus', () => {
+  const out = run('Agent', { model: 'haiku', prompt: header('haiku (intentional: cheaper than opus)', 'implementer') });
+  assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK Engine Opus 5.5 written with a space', () => {
+  const out = run('Agent', { prompt: header('Opus 5.5 (intentional: hard)', 'implementer') });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
 t('ALLOW Engine-Exception d-0123abcd', () => {
   const out = run('Agent', { prompt: header('opus', 'implementer', 'Engine-Exception: d-0123abcd\n') });
   assert.notStrictEqual(out.permissionDecisionReason, DENY);

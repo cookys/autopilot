@@ -6,7 +6,8 @@ const DENY = '盤點請改用 haiku；實作請改用 grok-4.7 low，foreman 用
 const TOOLS = new Set(['Agent', 'Task', 'mcp__fleet__dispatch']);
 const GUARD_ROLES = new Set(['hands', 'implementer', 'inventory', 'test-gen']);
 const GUARD_CLASS = new Set(['implement', 'inventory', 'test-gen']);
-const ENGINE_RE = /\b(opus|fable)\b|claude-opus|claude-fable/i;
+// Only the engine named first counts: "Engine: haiku (intentional: cheaper than opus)" is haiku.
+const ENGINE_RE = /^(?:claude[-\s]?)?(opus|fable)\b/i;
 const MODEL_RE = /opus|fable/i;
 const CARD_RE = /\bd-[0-9a-f]{8}\b/;
 const CROCKFORD_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/i;
@@ -43,7 +44,7 @@ function headFields(text) {
 function opusImplBlock(toolName, toolInput) {
   if (!TOOLS.has(toolName) || !toolInput || typeof toolInput !== 'object') return null;
   const fields = headFields(briefText(toolName, toolInput));
-  const engineHit = ENGINE_RE.test(fields.engine || '')
+  const engineHit = ENGINE_RE.test(String(fields.engine || '').trim())
     || ((toolName === 'Agent' || toolName === 'Task') && MODEL_RE.test(String(toolInput.model || '')));
   if (!engineHit) return null;
   const roleWord = String(fields.role || '').trim().split(/\s+/)[0].toLowerCase();

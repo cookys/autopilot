@@ -46,19 +46,19 @@ const MEMBERS = [
   'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', // consistency
   'pm-backlog-stop-gate', // backlog (M1): must stay last
 ];
-// timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none: 20 s here).
+// timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none; R8 caps the fleet-reading members at 3 s: their own fleet budget is 1 s).
 const META = {
   'native-msg-record': { cls: 'safety', timeoutMs: 5000 },
   'operator-quote-source-guard': { cls: 'safety', timeoutMs: 5000 },
-  'owner-question-guard': { cls: 'consistency', timeoutMs: 20000 },
-  'fleet-stop': { cls: 'consistency', timeoutMs: 30000 },
+  'owner-question-guard': { cls: 'consistency', timeoutMs: 3000 },
+  'fleet-stop': { cls: 'consistency', timeoutMs: 3000 },
   'pm-intake-b': { cls: 'consistency', timeoutMs: 8000 },
   'askpm-remind': { cls: 'consistency', timeoutMs: 5000 },
   'context-land-gate': { cls: 'consistency', timeoutMs: 5000 },
   'inbox-drain-gate': { cls: 'consistency', timeoutMs: 5000 },
   'per-turn-gate': { cls: 'consistency', timeoutMs: 60000 },
   'pm-p0-stop-gate': { cls: 'consistency', timeoutMs: 6000 },
-  'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 40000 },
+  'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 3000 },
 };
 const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));
 

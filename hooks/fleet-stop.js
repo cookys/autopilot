@@ -8,7 +8,7 @@
  * scripts/dev-setup.sh turns it on for hosts that have `fleet`).
  *
  * Pipes the Stop payload (stdin, byte-identical) to `fleet hook stop` and passes its stdout, stderr and
- * exit status through. `fleet` missing from PATH, or any error in this wrapper, exits 0 (fail-open).
+ * exit status through. `fleet` missing from PATH, or any error in this wrapper, exits 0 (fail-open). The call is capped at 1 s (R8): a hung hub times out into the same fail-open exit 0.
  * Node >= 20.10, built-ins only.
  */
 
@@ -19,7 +19,7 @@ const { isEnabled } = require('./_shared/opt-in.js');
 function main() {
   if (!isEnabled('fleet-stop')) return 0;
   const input = fs.readFileSync(0);
-  const r = spawnSync('fleet', ['hook', 'stop'], { input, maxBuffer: 16 * 1024 * 1024, timeout: 20000 });
+  const r = spawnSync('fleet', ['hook', 'stop'], { input, maxBuffer: 16 * 1024 * 1024, timeout: 1000, killSignal: 'SIGKILL' });
   if (r.error || typeof r.status !== 'number') return 0;
   if (r.stdout && r.stdout.length) process.stdout.write(r.stdout);
   if (r.stderr && r.stderr.length) process.stderr.write(r.stderr);

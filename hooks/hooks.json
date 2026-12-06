@@ -115,7 +115,7 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
-            "timeout": 5,
+            "timeout": 2,
             "onFailure": "continue"
           },
           {
@@ -127,7 +127,7 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 5,
+            "timeout": 2,
             "onFailure": "continue"
           }
         ]
@@ -518,7 +518,7 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-resume-stop.js",
-            "timeout": 5,
+            "timeout": 2,
             "onFailure": "continue"
           }
         ]
@@ -549,7 +549,7 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
-            "timeout": 5,
+            "timeout": 2,
             "onFailure": "continue"
           }
         ]
@@ -560,7 +560,7 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 8,
+            "timeout": 3,
             "onFailure": "continue"
           }
         ]

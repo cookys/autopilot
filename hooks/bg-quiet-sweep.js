@@ -4,7 +4,7 @@
 /**
  * hooks/bg-quiet-sweep.js — Sweep bg-quiet receipts on Stop and UserPromptSubmit.
  *
- * - For each <id>.ok: cancel its fleet watch (FLEET_BIN honoured, 1500ms timeout,
+ * - For each <id>.ok: cancel its fleet watch (FLEET_BIN honoured, 500ms total budget for all cancels (R8),
  *   failures ignored) and rename to <id>.ok.swept.
  * - For each <id>.fail: rename to <id>.fail.swept (never cancel).
  * - On UserPromptSubmit only: emit additionalContext listing swept receipts.
@@ -54,6 +54,7 @@ function main() {
 
   const fleetBin = process.env.FLEET_BIN || 'fleet';
   const sweptLines = [];
+  const cancelEnd = Date.now() + 500;
 
   for (const name of entries.sort()) {
     if (name.endsWith('.tmp')) continue;
@@ -76,10 +77,11 @@ function main() {
       meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
     } catch {}
 
-    if (isOk && meta.watch_id) {
+    if (isOk && meta.watch_id && cancelEnd - Date.now() > 0) {
       try {
         execFileSync(fleetBin, ['watch', '--cancel', String(meta.watch_id)], {
-          timeout: 1500,
+          timeout: cancelEnd - Date.now(),
+          killSignal: 'SIGKILL',
           stdio: 'ignore',
         });
       } catch {

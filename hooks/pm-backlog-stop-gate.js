@@ -41,7 +41,13 @@ const { execFile } = require('child_process');
 const { appendRow, auditPath, notifyPatrol, auditOverride, deriveTaskId } = require('./stop-aggregator-lib.js');
 
 const GATE = 'pm-backlog-stop-gate';
-const FLEET_TIMEOUT_MS = 12000; // AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests)
+const FLEET_TIMEOUT_MS = 1000; // R8: one budget for every fleet read of this run; AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS overrides (tests)
+let fleetBudgetEnd = null;
+/** Ms left of the shared fleet budget (started by the first read); <= 0 means spent: the read counts as a timeout. */
+function fleetLeftMs(env) {
+  if (fleetBudgetEnd === null) fleetBudgetEnd = Date.now() + (Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS);
+  return fleetBudgetEnd - Date.now();
+}
 const MAX_SHOWS = 25;
 const SHOW_REUSE_MS = 10 * 60 * 1000; // a cached task-show result is re-read after this even when the status row is unchanged
 const TYPED_WAIT = /^(task|card|msg|message|external|resource|person|operator|host|time):\S/;
@@ -72,9 +78,11 @@ const rowSig = (t) => JSON.stringify([t.state, t.owner, t.waiting_on, t.overdue,
 const memberOf = (a) => String(a || '').replace(/@.*$/, '').split('/').pop();
 
 function fleetJson(env, args, scope) {
+  const leftMs = fleetLeftMs(env);
+  if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
   // `pm status` is the per-Stop list read: shared short-TTL single-flight cache. Failed reads are never cached or served stale.
   if (args[0] === 'pm') {
-    const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS, env, scope });
+    const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: leftMs, env, scope });
     if (r.ok) {
       try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
     }
@@ -83,7 +91,7 @@ function fleetJson(env, args, scope) {
     return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: ${r.why === 'timeout' ? 'timeout' : r.why}` });
   }
   return new Promise((resolve) => {
-    execFile(env.FLEET_BIN || 'fleet', args, { env, timeout: Number(env.AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS) || FLEET_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+    execFile(env.FLEET_BIN || 'fleet', args, { env, timeout: leftMs, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       const code = err && Number.isInteger(err.code) ? err.code : (err ? null : 0);
       const tail = String(stderr || '').trim().split('\n').pop() || '';
       // Exit 3/4 wins over a partial stdout: a truncated list must not be read as "no RED".
@@ -175,6 +183,7 @@ function auditRow(env, payload, verdict, reason, extra = {}) {
 }
 
 async function main(stdinText, env) {
+  fleetBudgetEnd = null; // one fleet budget per evaluation
   let payload = {};
   try { const p = JSON.parse(stdinText || '{}'); if (p && typeof p === 'object' && !Array.isArray(p)) payload = p; } catch { /* treated as a non-PM payload below */ }
   const flag = String(env.AUTOPILOT_PM_BACKLOG_GATE || '').trim();
@@ -264,7 +273,7 @@ function acceptDrain(env, open) {
     const ids = open.filter((o) => o.why === 'result_reported').map((o) => o.task.id);
     if (ids.length <= 5) return '';
     const script = path.join(__dirname, '..', 'scripts', 'pm-accept-drain.sh');
-    const r = require('child_process').spawnSync('bash', [script, '--ids-stdin'], { input: ids.join('\n'), encoding: 'utf8', timeout: 10000, env });
+    const r = require('child_process').spawnSync('bash', [script, '--ids-stdin'], { input: ids.join('\n'), encoding: 'utf8', timeout: 1000, killSignal: 'SIGKILL', env });
     if (r.status !== 0 || !r.stdout) return '';
     const out = r.stdout.trim();
     const drift = out.split('\n').filter((l) => l.startsWith('sync_drift:')).join('\n');

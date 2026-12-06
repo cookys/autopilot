@@ -66,13 +66,16 @@ function enqueue(sessionId, text) {
   fs.renameSync(tmp, qfile);
 }
 
+// R8: the only fleet call of this Stop hook is the whoami in resolveSeat; a hung hub reads as "not a fleet seat" (no reminder).
+const WHOAMI_TIMEOUT_MS = 1000;
+
 function decide(input, env) {
   const sessionId = String(input.session_id || env.CLAUDE_CODE_SESSION_ID || '');
   if (!sessionId) return null;
   const marker = readMarker(sessionId, env);
   if (marker && marker.reminded) return null;
   if (!marker) {
-    if (!resolveSeat(input, env)) return null; // not a fleet seat: nothing to resume
+    if (!resolveSeat(input, env, { whoamiTimeoutMs: WHOAMI_TIMEOUT_MS })) return null; // not a fleet seat: nothing to resume
     if (touchedAny(input.transcript_path, [])) return null; // no injection record, but the seat ran resume itself
     return { sessionId, marker: {}, text: '[pm-resume] 這個 session 開始後沒有記錄到 fleet pm resume 的注入（可能是舊版 plugin 或 hook 沒跑）。第一步先跑 `fleet pm resume --seat <你的席位> --role <pm|lead|member>`，從 IN_FLIGHT 的單開始。' };
   }

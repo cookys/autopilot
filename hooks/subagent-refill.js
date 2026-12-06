@@ -93,7 +93,31 @@ function stopFillOff() {
   return v === 'off' || v === '0' || v === 'false';
 }
 
-const STOP_FILL_BUDGET_MS = 8000;
+// R8: a hung hub must not hold a turn. One wall-clock budget per Stop / UserPromptSubmit invocation, shared by every
+// fleet call of the hook (whoami, floor, hub rows). When it is spent the existing unknown / fail-open path runs; a
+// spent budget is a timeout, never an empty list. Other events keep their own per-call timeouts.
+const STOP_FILL_BUDGET_MS = 1000;
+const PROMPT_BUDGET_MS = 700;
+let hookDeadline = null;
+
+function startBudget(ms) { hookDeadline = Date.now() + ms; }
+
+// Milliseconds a call may still use: its own cap, bounded by the hook budget when one is running.
+function callMs(capMs) {
+  return hookDeadline === null ? capMs : Math.min(capMs, hookDeadline - Date.now());
+}
+
+// ownerAddress() with the call bounded by the hook budget (the shared helper has a fixed 3 s whoami).
+function ownerAddressBudgeted() {
+  const task = require('../scripts/lib/fleet-task.js');
+  if (hookDeadline === null) return task.ownerAddress();
+  const env = (process.env.FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
+  if (/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(env)) return env;
+  const ms = callMs(3000);
+  if (!(ms > 0)) return null;
+  const r = task.whoamiSession(process.env.CLAUDE_CODE_SESSION_ID, { timeoutMs: ms });
+  return r.ok ? r.address : null;
+}
 
 function fleetBin() {
   if (process.env.AUTOPILOT_FLEET_BIN) return process.env.AUTOPILOT_FLEET_BIN;
@@ -300,6 +324,9 @@ function noteFloor(sessionId, floor) {
 }
 
 function runFleet(binPath, args, timeoutMs, maxBuffer) {
+  // Live reads (floor) share the Stop / UserPromptSubmit budget too; outside those events callMs is the plain cap.
+  timeoutMs = callMs(timeoutMs);
+  if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
   return spawnSync(binPath, args, {
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -313,6 +340,8 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
 // Stop / UserPromptSubmit does not re-pull the hub. Returns a spawnSync-shaped result; a failed read
 // keeps its status/stdout/error so each caller's own 狀態未知 / fail-open path is unchanged.
 function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
+  timeoutMs = callMs(timeoutMs);
+  if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
   const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env });
   if (r.ok) return { status: r.status, stdout: r.stdout, stderr: r.stderr || '' };
   const res = { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
@@ -1237,12 +1266,10 @@ function onStopFill(payload) {
   const sessionId = payload.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return;
   const state = readStopFill(sessionId);
-  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
+  const address = ownerAddressBudgeted();
   if (!address) return;
-  const deadline = Date.now() + STOP_FILL_BUDGET_MS;
   const left = () => {
-    const ms = deadline - Date.now();
+    const ms = callMs(STOP_FILL_BUDGET_MS);
     if (ms <= 0) return { error: { code: 'ETIMEDOUT' }, status: null, stdout: '' };
     return ms;
   };
@@ -1408,8 +1435,7 @@ function writePromptNudge(text) {
 }
 
 function onUserPrompt(payload) {
-  const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-  const address = ownerAddress();
+  const address = ownerAddressBudgeted();
   if (!address) return;
   const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   if (floor.error || floor.status !== 0 || !floor.stdout) return;
@@ -1583,8 +1609,7 @@ function deliver(payload, event) {
   }
   const { keep, recent } = readSuggested(dir, now);
   if (event === 'Stop') {
-    const { ownerAddress } = require('../scripts/lib/fleet-task.js');
-    const address = ownerAddress();
+    const address = ownerAddressBudgeted();
     if (address) {
       const gate = stopFloorVeto(address, pending);
       if (gate === 'fail-open') return 'fail-open';
@@ -1648,6 +1673,7 @@ function main() {
         noteToolLaunch(payload, 'pre');
         if (!reportOff()) onPreToolUse(payload);
       } else {
+        startBudget(PROMPT_BUDGET_MS);
         resetStopFill(payload.session_id);
         if (payload.agent_kind === 'dispatch') setLaunched(payload.session_id);
         if (!reportOff()) onUserPrompt(payload);
@@ -1682,6 +1708,7 @@ function main() {
     if (event === 'PostToolUse' && !disabled()) {
       try { noteToolLaunch(payload, 'post'); } catch (err) { audit(payload.session_id, `launch ${err.message}`); }
     }
+    if (event === 'Stop') startBudget(STOP_FILL_BUDGET_MS);
     let wrote = false;
     let failOpen = false;
     try {

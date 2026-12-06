@@ -486,13 +486,25 @@ function findOwnerQuestion(text) { return findHits(text)[0]?.sentence || null; }
 // never runs a real fleet. Returns the parsed object, or null when the exit status is not 0,
 // the output is not a JSON object, or the fleet binary is missing. Exit 3/4 and a timeout are
 // unknown: null does not count as a task that has a due (the due escape stays closed).
+const FLEET_BUDGET_MS = 1000;
+let fleetBudgetEnd = null;
+// Ms left of the shared 1 s fleet budget of this evaluation (started by the first fleet call: whoami or task show).
+function fleetLeftMs() {
+  if (fleetBudgetEnd === null) fleetBudgetEnd = Date.now() + FLEET_BUDGET_MS;
+  return fleetBudgetEnd - Date.now();
+}
 function defaultFleetTaskLookup(id) {
   // 即時，因為 task show 沒有 --max-age；lookupTask 同一次評估對同一個 task id 只讀一次。
-  const r = spawnSync('fleet', ['task', 'show', id, '--json'], {
-    encoding: 'utf8',
-    timeout: 2000,
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  // R8: one 1 s budget for all lookups of this hook run, so a hung hub costs 1 s in total, not 2 s per id.
+  const left = fleetLeftMs();
+  const r = left > 0
+    ? spawnSync('fleet', ['task', 'show', id, '--json'], {
+      encoding: 'utf8',
+      timeout: left,
+      killSignal: 'SIGKILL',
+      maxBuffer: 8 * 1024 * 1024,
+    })
+    : { status: null, error: { code: 'ETIMEDOUT' }, stdout: '', stderr: '' };
   // Exit 3/4, a signal, a null status, a timeout, or any other non-zero that does not prove
   // the task is absent: do not parse stdout. A truncated JSON body must not count as a due.
   // Null stays the conservative result. Those unread cases also say 狀態未知.
@@ -529,8 +541,9 @@ function setFleetTaskLookup(fn) {
 function withShowCache(fn) {
   if (taskCache) return fn();
   taskCache = new Map();
+  fleetBudgetEnd = null; // a new evaluation gets a new 1 s fleet budget
   try { return fn(); }
-  finally { taskCache = null; }
+  finally { taskCache = null; fleetBudgetEnd = null; }
 }
 
 function lookupTask(id) {
@@ -847,7 +860,7 @@ function collectProblemsNow(text, input) {
   }
   // ask-guard seat decision (never team.json): a gated seat gets the lane treatment (LANE_FIX),
   // an allowed seat keeps the solo/pm treatment.
-  const seat = askGuard.decide({ env: envBag(), cwd });
+  const seat = askGuard.decide({ env: envBag(), cwd, whoamiBudgetMs: fleetLeftMs });
   const lane = !namedUnbound.length && seat.verdict !== 'allow';
   const silenced = lane && (REQUEST_ID.test(text) || /\bd-[0-9a-f]{8}\b/i.test(text));
   if (!silenced) {
@@ -945,7 +958,7 @@ function reasonForTurnNow(input, text, prev) {
   // records one hits.jsonl line and one stderr line, and lets the reply stand (rule 3 rollout,
   // same shape as foreman_guard.poll_enforce_from). After the window the same problems block.
   if (problems.length) {
-    const seat = askGuard.decide({ env: envBag(), cwd: input.cwd || process.cwd() });
+    const seat = askGuard.decide({ env: envBag(), cwd: input.cwd || process.cwd(), whoamiBudgetMs: fleetLeftMs });
     if (seat.verdict === 'warn') {
       const gated = problems.filter((p) => !NON_GATE_RULES.has(p.rule));
       if (gated.length) {

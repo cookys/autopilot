@@ -37,6 +37,10 @@ const path = require('path');
 const { parseAssistantTurns, aggregateSince, readAgentTree, getRate, hasPriceRow, scanTranscript, prefixAnchor, readLines } = require('./cost-tracker-lib');
 const { resolveTranscriptPath } = require('./transcript-reader-lib');
 
+// R8: one 1 s budget for every fleet call of this Stop hook (whoami + seat task list); a spent budget gives null (fail-open).
+const FLEET_BUDGET_END = Date.now() + 1000;
+const budgetMs = (capMs) => Math.min(capMs, FLEET_BUDGET_END - Date.now());
+
 // Seat address of this session. The whoami answer is cached per session under the private runtime dir so a Stop hook
 // does not spawn `fleet` every turn; any failure gives null (fail-open).
 function cacheFileIn(name) {
@@ -64,7 +68,9 @@ function resolveSeatTask(session, member) {
       cacheFile: cacheFileIn('cost-tracker-task-cache.json'),
       list: () => {
         // 歸屬用的自己的單是計數提示，30 秒內的舊清單可接受（另有 120 秒 session 快取）。共用短 TTL 單飛快取。
-        const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--mine', '--json', '--max-age', '30'], { bin: require('../scripts/lib/fleet-task.js').bin(), timeoutMs: 2500, scope: session });
+        const ms = budgetMs(2500);
+        if (!(ms > 0)) return null;
+        const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--mine', '--json', '--max-age', '30'], { bin: require('../scripts/lib/fleet-task.js').bin(), timeoutMs: ms, scope: session });
         return r.ok ? JSON.parse(r.stdout) : null;
       },
     });
@@ -79,7 +85,9 @@ function resolveMember(session) {
       sessionId: session,
       cacheFile,
       whoami: (sid) => {
-        const r = require('../scripts/lib/fleet-task.js').whoamiSession(sid, { timeoutMs: 1500 });
+        const ms = budgetMs(1500);
+        if (!(ms > 0)) return null;
+        const r = require('../scripts/lib/fleet-task.js').whoamiSession(sid, { timeoutMs: ms });
         return r.ok ? r.address : null;
       },
     });

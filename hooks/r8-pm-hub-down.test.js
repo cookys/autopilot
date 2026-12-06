@@ -51,12 +51,12 @@ test('read cache: the breaker probe is capped by probeCapMs, not the caller time
   breaker.recordFailure(sb.env, sb.env.FLEET_BIN);
   const dir = path.join(sb.env.AUTOPILOT_LIVE_DIR, 'fleet-hub-breaker');
   for (const f of fs.readdirSync(dir)) if (f.endsWith('.json')) fs.writeFileSync(path.join(dir, f), JSON.stringify({ opened_at: 1, down_until: 2 }));
-  const code = `const t=Date.now();const r=require(${JSON.stringify(path.join(__dirname, '../scripts/lib/fleet-read-cache.js'))}).cachedFleetRead(['tasks','--all','--json'],{bin:process.env.FLEET_BIN,timeoutMs:5000,env:process.env,probeCapMs:250});console.log(JSON.stringify({ok:r.ok,why:r.why,ms:Date.now()-t}))`;
+  const code = `const t=Date.now();const r=require(${JSON.stringify(path.join(__dirname, '../scripts/lib/fleet-read-cache.js'))}).cachedFleetRead(['tasks','--all','--json'],{bin:process.env.FLEET_BIN,timeoutMs:5000,env:process.env,probeCapMs:500});console.log(JSON.stringify({ok:r.ok,why:r.why,ms:Date.now()-t}))`;
   const r = spawnSync(process.execPath, ['-e', code], { env: sb.env, encoding: 'utf8', timeout: 8000, killSignal: 'SIGKILL' });
   const o = JSON.parse(r.stdout);
   assert.equal(o.ok, false);
   assert.equal(o.why, 'timeout');
-  assert.ok(o.ms < 1000, `probe took ${o.ms} ms`);
+  assert.ok(o.ms < 1500, `probe took ${o.ms} ms`);
 });
 
 test('pm-readback showTask: breaker open -> unknown at once, no fleet spawn (fail-closed guards keep blocking)', () => {
@@ -69,4 +69,62 @@ test('pm-readback showTask: breaker open -> unknown at once, no fleet spawn (fai
   assert.equal(o.unknown, true);
   assert.ok(o.ms < 1000, `took ${o.ms} ms`);
   assert.equal(calls(sb), '');
+});
+
+// Review of c88fd4e0cc: a cap-cut read on a healthy but slow hub (0.6 s) must not hard-open the breaker.
+function slowSandbox() {
+  const sb = sandbox();
+  fs.writeFileSync(sb.env.FLEET_BIN, `#!/bin/bash
+echo "fleet $*" >> ${JSON.stringify(sb.calls)}
+sleep 0.6
+case "$*" in
+  *"task show"*) echo '{"task_id":"01HBENCH0000000000000000XX","state":"running"}';;
+  *) echo '[]';;
+esac
+`, { mode: 0o755 });
+  return sb;
+}
+const stateFiles = (sb) => { const d = path.join(sb.env.AUTOPILOT_LIVE_DIR, 'fleet-hub-breaker'); try { return fs.readdirSync(d).filter((f) => f.endsWith('.json')).map((f) => path.join(d, f)); } catch { return []; } };
+function node(sb, code) {
+  const r = spawnSync(process.execPath, ['-e', code], { env: sb.env, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+  return JSON.parse(r.stdout);
+}
+const CACHE = path.join(__dirname, '../scripts/lib/fleet-read-cache.js');
+const READBACK = path.join(__dirname, '../scripts/lib/pm-readback.js');
+const capped = `const r=require(${JSON.stringify(CACHE)}).cachedFleetRead(['tasks','--all','--json'],{bin:process.env.FLEET_BIN,timeoutMs:200,env:process.env,cut:true});console.log(JSON.stringify({ok:r.ok,why:r.why}))`;
+const verdict = `const r=require(${JSON.stringify(READBACK)}).showTask('01HBENCH0000000000000000XX',{timeout:5000});console.log(JSON.stringify({ok:r.ok,why:r.why}))`;
+
+test('slow alive hub: a cap-cut advisory read opens only SOFT; a verdict read still succeeds and closes it', () => {
+  const sb = slowSandbox();
+  const a = node(sb, capped);
+  assert.equal(a.ok, false); // cut at 200 ms
+  const files = stateFiles(sb);
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(files[0], 'utf8')).level, 'soft');
+  const again = node(sb, capped); // advisory short-circuits while soft-open
+  assert.equal(again.why, 'hub_down');
+  const v = node(sb, verdict); // verdict guard reads live: the hub is up
+  assert.equal(v.ok, true, `verdict read must succeed on a 0.6 s hub, got ${JSON.stringify(v)}`);
+  assert.equal(stateFiles(sb).length, 0, 'an answered verdict read closes the soft open');
+});
+
+test('slow alive hub: after one window the next probe closes the breaker', () => {
+  const sb = slowSandbox();
+  node(sb, capped);
+  const f = stateFiles(sb)[0];
+  const s = JSON.parse(fs.readFileSync(f, 'utf8')); s.down_until = Date.now() - 1; fs.writeFileSync(f, JSON.stringify(s));
+  const v = node(sb, verdict); // probe: gets VERDICT_SOFT_MS, not the cap
+  assert.equal(v.ok, true);
+  assert.equal(stateFiles(sb).length, 0);
+});
+
+test('hung hub: a verdict read under a soft open returns within the 2 s bar and goes hard', () => {
+  const sb = sandbox();
+  const t0 = Date.now();
+  node(sb, capped.replace('timeoutMs:200', 'timeoutMs:200'));
+  const v = node(sb, verdict);
+  assert.equal(v.ok, false);
+  assert.ok(Date.now() - t0 < 2500, `took ${Date.now() - t0} ms`);
+  assert.equal(JSON.parse(fs.readFileSync(stateFiles(sb)[0], 'utf8')).level, undefined, 'a full verdict timeout is a hard open');
+  assert.equal(node(sb, verdict).why !== undefined, true);
 });

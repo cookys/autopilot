@@ -153,11 +153,12 @@ function hubSpawn(bin, args, opts, run = spawnSync) {
   if (run !== spawnSync) return run(bin, args, opts);
   const breaker = require('./fleet-hub-breaker.js');
   const key = process.env.FLEET_BIN || 'fleet';
-  const g = breaker.begin(process.env, key);
+  const g = breaker.begin(process.env, key, { verdict: true });
   if (g.open) return { status: null, signal: null, stdout: '', stderr: 'hub_down', error: Object.assign(new Error('hub_down'), { code: 'EHUBDOWN' }) };
-  const o = g.probe ? { ...opts, timeout: Math.min(opts.timeout || g.probeTimeoutMs, g.probeTimeoutMs) } : opts;
+  // Verdict reads stay live under a soft open and on the probe, bounded so a hung hub costs under the 2 s per-event bar.
+  const o = g.probe || g.soft ? { ...opts, timeout: Math.min(opts.timeout || breaker.VERDICT_SOFT_MS, breaker.VERDICT_SOFT_MS) } : opts;
   const r = spawnSync(bin, args, o);
-  breaker.report(process.env, key, g, breaker.isHubFailure({ timedOut: Boolean(r.error && r.error.code === 'ETIMEDOUT'), signal: r.signal }));
+  breaker.report(process.env, key, g, breaker.isHubFailure({ timedOut: Boolean(r.error && r.error.code === 'ETIMEDOUT'), signal: r.signal }), 'hard');
   return r;
 }
 

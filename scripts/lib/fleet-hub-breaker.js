@@ -56,13 +56,17 @@ function unlink(f) { try { fs.unlinkSync(f); } catch { /* ignore */ } }
  *   open:false, !probe   breaker closed: spawn normally, report failures
  * Never throws: a broken state dir means "closed".
  */
-function begin(env, bin) {
+function begin(env, bin, opts = {}) {
   if (env.AUTOPILOT_HUB_BREAKER === '0') return { open: false, probe: false, off: true };
   try {
     const { file, lock } = files(env, bin);
     const s = readState(file);
     if (!s) return { open: false, probe: false };
-    if (Date.now() < s.down_until) return { open: true, probe: false };
+    // Soft = a hook cut its own short cap; that is not proof the hub is down. Advisory readers short-circuit while it
+    // lasts; verdict readers (opts.verdict) read live, bounded by VERDICT_SOFT_MS (also while its probe lock is held).
+    const soft = s.level === 'soft';
+    const shut = soft && opts.verdict ? { open: false, probe: false, soft: true } : { open: true, probe: false };
+    if (Date.now() < s.down_until) return shut;
     for (let i = 0; i < 2; i++) {
       try {
         fs.closeSync(fs.openSync(lock, 'wx', 0o600));
@@ -71,20 +75,23 @@ function begin(env, bin) {
         try {
           if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { unlink(lock); continue; }
         } catch { continue; }
-        return { open: true, probe: false };
+        return shut;
       }
     }
-    return { open: true, probe: false };
+    return shut;
   } catch { return { open: false, probe: false }; }
 }
 
-function recordFailure(env, bin) {
+function recordFailure(env, bin, level) {
   if (env.AUTOPILOT_HUB_BREAKER === '0') return;
   try {
     const { file, lock } = files(env, bin);
     const now = Date.now();
+    const soft = level === 'soft';
+    const cur = readState(file);
+    if (soft && cur && cur.level !== 'soft' && now < cur.down_until) return; // never downgrade a live hard open
     const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ opened_at: now, down_until: now + OPEN_MS + Math.floor(Math.random() * JITTER_MS) }), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ opened_at: now, down_until: now + OPEN_MS + Math.floor(Math.random() * JITTER_MS), ...(soft ? { level: 'soft' } : {}) }), { mode: 0o600 });
     fs.renameSync(tmp, file);
     unlink(lock);
   } catch { /* breaker is best effort */ }
@@ -109,9 +116,12 @@ function isHubFailure({ timedOut, error, why, signal, status } = {}) {
 }
 
 /** Report a finished spawn. `failed` = hub did not answer. Closes the breaker when it answered after a probe. */
-function report(env, bin, guard, failed) {
-  if (failed) recordFailure(env, bin);
-  else if (guard && guard.probe) recordSuccess(env, bin);
+function report(env, bin, guard, failed, level) {
+  if (failed) recordFailure(env, bin, level);
+  else if (guard && (guard.probe || guard.soft)) recordSuccess(env, bin);
 }
 
-module.exports = { begin, recordFailure, recordSuccess, report, isHubFailure, stateBase, OPEN_MS, JITTER_MS, PROBE_TIMEOUT_MS };
+// Verdict readers read live under a soft open, but a hung hub must still cost them under the 2 s per-event bar.
+const VERDICT_SOFT_MS = 1500;
+
+module.exports = { VERDICT_SOFT_MS, begin, recordFailure, recordSuccess, report, isHubFailure, stateBase, OPEN_MS, JITTER_MS, PROBE_TIMEOUT_MS };

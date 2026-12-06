@@ -341,7 +341,7 @@ function runFloor(binPath, args, timeoutMs, maxBuffer) {
   const g = breaker.begin(process.env, binPath);
   if (g.open) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
   const r = runFleet(binPath, args, Math.min(g.probe ? g.probeTimeoutMs : timeoutMs, hookDeadline === null ? timeoutMs : HUB_READ_CAP_MS), maxBuffer);
-  breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal));
+  breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal), hookDeadline !== null ? 'soft' : 'hard');
   return r;
 }
 
@@ -364,7 +364,7 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
 function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
   timeoutMs = hubReadMs(timeoutMs);
   if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env });
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env, cut: hookDeadline !== null });
   if (r.ok) return { status: r.status, stdout: r.stdout, stderr: r.stderr || '' };
   const res = { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
   if (r.why === 'timeout') res.error = { code: 'ETIMEDOUT' };

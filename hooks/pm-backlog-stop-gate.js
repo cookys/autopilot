@@ -82,7 +82,7 @@ function fleetJson(env, args, scope) {
   if (!(leftMs > 0)) return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: timeout` });
   // `pm status` is the per-Stop list read: shared short-TTL single-flight cache. Failed reads are never cached or served stale.
   if (args[0] === 'pm') {
-    const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: leftMs, env, scope, probeCapMs: 250 });
+    const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: env.FLEET_BIN || 'fleet', timeoutMs: leftMs, env, scope, probeCapMs: 500 });
     if (r.ok) {
       try { return Promise.resolve({ ok: true, json: JSON.parse(r.stdout) }); } catch { return Promise.resolve({ ok: false, why: `${args.slice(0, 2).join(' ')}: unparseable JSON` }); }
     }

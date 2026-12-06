@@ -41,7 +41,7 @@ function fleetTimeoutMs(env) {
 function fleetJson(env) {
   // Shared short-TTL single-flight read (scripts/lib/fleet-read-cache.js): a failed or incomplete (rc 3/4)
   // read is never cached and never served stale, so it stays 狀態未知 here.
-  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--all', '--json'], { bin: env.FLEET_BIN || 'fleet', timeoutMs: fleetTimeoutMs(env), env, probeCapMs: 250 });
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(['tasks', '--all', '--json'], { bin: env.FLEET_BIN || 'fleet', timeoutMs: fleetTimeoutMs(env), env, probeCapMs: 500 });
   if (!r.ok) {
     if (r.status === 3 || r.status === 4) {
       const tail = String(r.stderr || '').trim().split('\n').pop() || '';

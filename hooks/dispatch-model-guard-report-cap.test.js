@@ -106,3 +106,20 @@ test('an unrelated 1200 chars phrase does not suppress the Report-cap advisory',
   assert.equal(res.status, 0);
   assert.match(additionalContext(res), /Report-cap:/);
 });
+
+test('PM seat: the Report-cap advisory is said once per session, a new session says it again', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-rc-state-'));
+  const env = { FLEET_ADDRESS: 'test/courier/pm--claude', AUTOPILOT_STATE_DIR: state, XDG_RUNTIME_DIR: state };
+  const mk = (sid) => ({ session_id: sid, tool_name: 'Agent', tool_input: { model: 'haiku', subagent_type: 'general-purpose', prompt: LANE_BRIEF } });
+  try {
+    const first = runGuard(mk('pm-sess-1'), env);
+    const second = runGuard(mk('pm-sess-1'), env);
+    const other = runGuard(mk('pm-sess-2'), env);
+    assert.match(additionalContext(first), /Report-cap:/);
+    assert.equal(additionalContext(second).includes('Report-cap:'), false);
+    assert.match(additionalContext(other), /Report-cap:/);
+    // negative control: dedupe off restores the repeat
+    const off = runGuard(mk('pm-sess-1'), { ...env, AUTOPILOT_ADVISORY_DEDUPE: 'off' });
+    assert.match(additionalContext(off), /Report-cap:/);
+  } finally { fs.rmSync(state, { recursive: true, force: true }); }
+});

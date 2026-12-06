@@ -130,3 +130,16 @@ test('owner-question-guard: hung `task show` costs 1 s in total, the due escape 
   assert.match(r.out, /"decision":"block"/);
   assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
 });
+
+// R8 acceptance (per-event p95 < 300 ms with the hub hung): the first floor timeout opens the hub-down breaker, so the
+// next turns' refill does not wait on the floor again. The read stays live (no cache): it is short-circuited, not served.
+test('subagent-refill: after one hung floor read the breaker makes the next Stop and prompt return under 300 ms', () => {
+  const e = env({ FLEET_ADDRESS: ADDR });
+  const first = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-br' }, e);
+  assert.ok(first.ms < STOP_CAP_MS, `first took ${first.ms} ms`);
+  const stop = run('subagent-refill.js', { hook_event_name: 'Stop', session_id: 's-br' }, e);
+  const prompt = run('subagent-refill.js', { hook_event_name: 'UserPromptSubmit', session_id: 's-br' }, e);
+  assert.ok(stop.ms < 300, `second Stop took ${stop.ms} ms`);
+  assert.ok(prompt.ms < 300, `prompt took ${prompt.ms} ms`);
+  assert.doesNotMatch(stop.out + prompt.out, /本席有 0 張|可開工 0 張/);
+});

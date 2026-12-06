@@ -82,6 +82,17 @@ function progressDetail(payload) {
   return `progress:test ${cmd} rc=${rc}`.slice(0, DETAIL_MAX);
 }
 
+// Advisory progress write: append to the local outbox (R8 S3; the drainer sends it, in order, once the hub answers).
+// Falls back to the old synchronous send only when the outbox cannot be written (or AUTOPILOT_WRITE_OUTBOX=0).
+function sendEvent(ev, env) {
+  const bin = L.fleetBin(env);
+  const input = `${JSON.stringify(ev)}\n`;
+  const q = require('../scripts/lib/fleet-write-outbox.js').enqueue({ bin, argv: ['event', 'emit'], stdin: input, droppable: true }, { env });
+  if (q.ok) return { event: ev, ok: true, queued: true };
+  const r = spawnSync(bin, ['event', 'emit'], { input, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
+  return { event: ev, ok: !r.error && r.status === 0 };
+}
+
 function seatOf(payload, env) {
   const addr = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '').trim().replace(/@.*$/, '');
   if (addr) return addr;
@@ -151,8 +162,7 @@ function handleAccepted(payload, env = process.env, now = Date.now()) {
   if (seatDispatch.enabled(env)) {
     try { seatDispatch.writeHeartbeat(L.fleetStateDir(env), agentId, now); } catch { /* fail-open */ }
   }
-  const r = spawnSync(L.fleetBin(env), ['event', 'emit'], { input: `${JSON.stringify(ev)}\n`, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
-  return { event: ev, ok: !r.error && r.status === 0 };
+  return sendEvent(ev, env);
 }
 
 // One heartbeat event at most every 5 minutes after the lease was written.
@@ -173,8 +183,7 @@ function handleHeartbeat(payload, env = process.env, now = Date.now()) {
   ev.state = 'heartbeat';
   ev.stage = 'heartbeat';
   ev.event_id = `${ev.session_id}-heartbeat-${now}`;
-  const r = spawnSync(L.fleetBin(env), ['event', 'emit'], { input: `${JSON.stringify(ev)}\n`, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
-  return { event: ev, ok: !r.error && r.status === 0 };
+  return sendEvent(ev, env);
 }
 
 function handle(payload, env = process.env, now = Date.now()) {
@@ -210,8 +219,7 @@ function handle(payload, env = process.env, now = Date.now()) {
   const taskId = L.boundTaskId(payload);
   if (!taskId) return null;
   const ev = buildEvent(payload, detail, taskId, env);
-  const r = spawnSync(L.fleetBin(env), ['event', 'emit'], { input: `${JSON.stringify(ev)}\n`, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'], env });
-  return { event: ev, ok: !r.error && r.status === 0 };
+  return sendEvent(ev, env);
 }
 
 if (require.main === module) {

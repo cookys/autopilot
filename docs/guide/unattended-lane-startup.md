@@ -6,7 +6,7 @@ A lane unit that starts `claude ... --dangerously-load-development-channels serv
 [Service]
 Type=forking
 ExecStart=/usr/bin/tmux new-session -d -s lane -n main 'claude --dangerously-load-development-channels server:fleet'
-ExecStartPost=/path/to/autopilot/scripts/accept-dev-channel-prompt.sh --pane lane:main.0 --timeout 90
+ExecStartPost=/path/to/autopilot/scripts/accept-dev-channel-prompt.sh --seat ns/courier/lane--claude --timeout 90
 TimeoutStartSec=120
 ```
 
@@ -14,7 +14,7 @@ TimeoutStartSec=120
 
 If `ExecStartPost` fails (the dialog never appeared, or the send failed), the unit is marked failed, and with `Type=forking` systemd then stops the unit and kills its cgroup, which takes the tmux server and the lane with it. That is the recommended behaviour: a lane that is up but stuck on a dialog nobody sees looks healthy and does nothing, while a failed unit shows in `systemctl status` and the journal and can be restarted by `Restart=` or the operator. If you would rather keep the lane up showing the dialog so you can answer it by hand, prefix the line with `-` (`ExecStartPost=-/path/...`); the failure is then only logged, and you must watch the journal for `outcome=not_seen`.
 
-The script polls `tmux capture-pane` and sends one `Enter` only when the screen holds both "Loading development channels" and "I am using this for local development" (option 1 is the default focus). It sends at most one key per run. Exit 0 means accepted, 1 means the text never appeared within `--timeout` (nothing was sent), 2 is a usage error. Each run writes one line (pane, outcome, seconds waited) to stderr and, when `logger` exists, to the journal under `accept-dev-channel-prompt`; screen text is never logged.
+The script never sends keys itself. It reads the seat screen with `fleet seat screen` and presses only through `fleet seat action <seat> devchannels.confirm`, and only when the screen class is dev-channels; any other screen gets no press. The courier recognises the box again at press time and refuses forbidden options. At most one press per run. Exit 0 accepted (`--dry-run`: recognised, not pressed), 1 not seen within `--timeout` or the courier refused the press (not retried), 2 usage, 4 the courier verb is unavailable or the caller is not in the target courier's `[seat_restart].callers` (`caller_not_allowed`; no fallback to tmux). Each run writes one human line to stderr and one `result=... seat=... waited=...` line to stdout (and the journal when `logger` exists); screen text is never logged.
 
 Risks:
 

@@ -1,0 +1,58 @@
+'use strict';
+
+// Block opus/fable on implement / inventory / test-gen work. Pure: no IO.
+const DENY = '盤點請改用 haiku；實作請改用 grok-4.7 low，foreman 用 sonnet。要越過請加一行 Engine-Exception: <operator card d-xxxxxxxx 或 msg id>。';
+
+const TOOLS = new Set(['Agent', 'Task', 'mcp__fleet__dispatch']);
+const GUARD_ROLES = new Set(['hands', 'implementer', 'inventory', 'test-gen']);
+const GUARD_CLASS = new Set(['implement', 'inventory', 'test-gen']);
+// Only the engine named first counts: "Engine: haiku (intentional: cheaper than opus)" is haiku.
+const ENGINE_RE = /^(?:claude[-\s]?)?(opus|fable)\b/i;
+const MODEL_RE = /opus|fable/i;
+const CARD_RE = /\bd-[0-9a-f]{8}\b/;
+const CROCKFORD_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/i;
+
+function briefText(toolName, toolInput) {
+  if (toolName === 'mcp__fleet__dispatch') {
+    const text = toolInput.task || toolInput.content || toolInput.prompt;
+    return typeof text === 'string' ? text : '';
+  }
+  return typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
+}
+
+function cleanField(raw) {
+  return String(raw).replace(/^\s*(?:-\s*|\*\*\s*|\*\s*)+/, '').trim();
+}
+
+function headFields(text) {
+  const found = {};
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n').slice(0, 15);
+  for (const line of lines) {
+    for (const part of line.split('|')) {
+      const field = cleanField(part);
+      const m = /^([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.*)$/.exec(field);
+      if (!m) continue;
+      const key = m[1].toLowerCase();
+      if ((key === 'engine' || key === 'role' || key === 'engine-exception') && !Object.prototype.hasOwnProperty.call(found, key)) {
+        found[key] = m[2].trim();
+      }
+    }
+  }
+  return found;
+}
+
+function opusImplBlock(toolName, toolInput) {
+  if (!TOOLS.has(toolName) || !toolInput || typeof toolInput !== 'object') return null;
+  const fields = headFields(briefText(toolName, toolInput));
+  const engineHit = ENGINE_RE.test(String(fields.engine || '').trim())
+    || ((toolName === 'Agent' || toolName === 'Task') && MODEL_RE.test(String(toolInput.model || '')));
+  if (!engineHit) return null;
+  const roleWord = String(fields.role || '').trim().split(/\s+/)[0].toLowerCase();
+  const classHit = toolName === 'mcp__fleet__dispatch' && GUARD_CLASS.has(String(toolInput.class || ''));
+  if (!classHit && !GUARD_ROLES.has(roleWord)) return null;
+  const exc = fields['engine-exception'] || '';
+  if (CARD_RE.test(exc) || CROCKFORD_RE.test(exc)) return null;
+  return DENY;
+}
+
+module.exports = { opusImplBlock, DENY };

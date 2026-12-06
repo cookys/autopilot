@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+'use strict';
+
+require('../../scripts/lib/test-git-env');
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { DENY } = require('../lib/opus-impl-block.js');
+
+const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch-model-guard.js');
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'opus-impl-block-'));
+
+const FLEET_HOOK = process.env.FLEET_HOOK_UNDER_TEST || path.join(__dirname, '..', 'fleet-dispatch-class.js');
+function run(toolName, toolInput) {
+  const r = spawnSync(process.execPath, [toolName === 'mcp__fleet__dispatch' ? FLEET_HOOK : HOOK], {
+    input: JSON.stringify({ tool_name: toolName, cwd: sandbox, tool_input: toolInput }),
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      HOME: sandbox,
+      AUTOPILOT_PARENT_RUN_ID: 'opus-impl-block-test',
+      AUTOPILOT_ACCOUNTS_DIR: path.join(sandbox, 'accounts'),
+      AUTOPILOT_STATE_DIR: path.join(sandbox, 'state'),
+      AUTOPILOT_PACE_FILE: path.join(sandbox, 'absent-pace.json'),
+    },
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  if (!r.stdout.trim()) return {};
+  return JSON.parse(r.stdout).hookSpecificOutput || {};
+}
+
+const header = (engine, role, extra = '') =>
+  `Engine: ${engine} | Role: ${role} | Lane: autopilot | Size: S\nUsed-by: n/a test\nFleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n${extra}Write the code.`;
+
+const cases = [];
+const t = (name, fn) => cases.push([name, fn]);
+
+t('BLOCK Agent Engine opus Role implementer', () => {
+  const out = run('Agent', { prompt: header('opus', 'implementer') });
+  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK fleet dispatch class inventory Engine fable', () => {
+  const out = run('mcp__fleet__dispatch', { class: 'inventory', task: header('fable', 'reviewer') });
+  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK Agent model=opus Role hands (prompt Engine opus)', () => {
+  const out = run('Agent', { model: 'opus', prompt: header('opus', 'hands') });
+  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('ALLOW Engine haiku whose note mentions opus', () => {
+  const out = run('Agent', { model: 'haiku', prompt: header('haiku (intentional: cheaper than opus)', 'implementer') });
+  assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK Engine Opus 5.5 written with a space', () => {
+  const out = run('Agent', { prompt: header('Opus 5.5 (intentional: hard)', 'implementer') });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('ALLOW Engine-Exception d-0123abcd', () => {
+  const out = run('Agent', { prompt: header('opus', 'implementer', 'Engine-Exception: d-0123abcd\n') });
+  assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('ALLOW Engine sonnet Role implementer (foreman)', () => {
+  const out = run('Agent', { model: 'sonnet', prompt: header('sonnet', 'implementer') });
+  assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('ALLOW Engine grok-4.7 low', () => {
+  const out = run('Agent', { prompt: header('grok-4.7 low', 'implementer') });
+  assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('ALLOW Role reviewer Engine opus', () => {
+  const out = run('Agent', { model: 'opus', prompt: header('opus', 'reviewer') });
+  assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK Engine opus (intentional: x) without Engine-Exception', () => {
+  const out = run('Agent', { prompt: `Engine: opus (intentional: need the strongest model)\nRole: implementer\nModel-Reason: strongest\nLane: autopilot | Size: S\nFleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nWrite the code.` });
+  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK mcp__fleet__dispatch class implement Engine claude-opus-5-5 on a seat with no SEAT_ROLE', () => {
+  const out = run('mcp__fleet__dispatch', { class: 'implement', task: header('claude-opus-5-5', 'chat') });
+  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('ALLOW mcp__fleet__dispatch with 26-char msg id Engine-Exception', () => {
+  const out = run('mcp__fleet__dispatch', { class: 'implement', task: header('fable', 'implementer', 'Engine-Exception: 01M95ZAMFPABCDEFGHJKMNPQRS\n') });
+  assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+let failed = 0;
+for (const [name, fn] of cases) {
+  try {
+    fn();
+    process.stdout.write(`ok ${name}\n`);
+  } catch (err) {
+    failed += 1;
+    process.stderr.write(`FAIL ${name}\n${err.stack}\n`);
+  }
+}
+if (failed) process.exit(1);

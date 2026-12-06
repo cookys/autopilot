@@ -20,6 +20,7 @@ require('./_shared/hook-log.js').armStats('fleet-dispatch-class', module);
 
 const fs = require('fs');
 const { gateHint } = require('./lib/gate-hint.js');
+const { opusImplBlock } = require('./lib/opus-impl-block.js');
 const { readBurnMoreSignal } = require('../scripts/lib/shed-route.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 
@@ -259,6 +260,12 @@ function decide(input) {
   const toolInput = input.tool_input && typeof input.tool_input === 'object' && !Array.isArray(input.tool_input)
     ? input.tool_input
     : {};
+
+  // opus/fable on implement / inventory / test-gen work: blocked on every seat, no SEAT_ROLE needed;
+  // only an Engine-Exception line passes (the class is the explicit one or the Role-mapped one).
+  const blockClass = typeof toolInput.class === 'string' ? toolInput.class : resolveClassFromRole(extractRoleHeader(toolInput.task));
+  const opusReason = opusImplBlock('mcp__fleet__dispatch', { ...toolInput, class: blockClass });
+  if (opusReason) return preToolDeny(opusReason);
 
   if (Object.prototype.hasOwnProperty.call(toolInput, 'class') && toolInput.class !== undefined && toolInput.class !== null) {
     if (typeof toolInput.class === 'string' && VALID_CLASSES.includes(toolInput.class)) {

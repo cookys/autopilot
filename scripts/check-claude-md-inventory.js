@@ -207,6 +207,11 @@ function main() {
     } else {
       process.stdout.write(`scripts/CLAUDE.md size: ${totalBytes}/${maxTotalBytes} bytes\n`);
     }
+    if (indexBytes > MAX_INDEX_BYTES) {
+      process.stderr.write(
+        `docs/dev/scripts-index.md size: ${indexBytes} bytes exceeds the ${MAX_INDEX_BYTES}-byte cap ` +
+        '(split the name list or drop per-script prose; descriptions belong in docs/scripts-inventory.md).\n');
+    }
     for (const [label, bytes, cap] of [['root CLAUDE.md', rootBytes, maxRootBytes], ['root AGENTS.md', agentsBytes, maxAgentsBytes]]) {
       if (bytes > cap) {
         process.stderr.write(

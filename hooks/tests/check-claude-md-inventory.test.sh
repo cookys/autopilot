@@ -148,4 +148,28 @@ node "$SCRIPT" >/dev/null 2>&1
 assert_eq "2" "$?" "missing scripts/CLAUDE.md exit 2"
 mv "$SBX/scripts/CLAUDE.md.away" "$SBX/scripts/CLAUDE.md"
 
+# 17. scripts/CLAUDE.md cap (6,000 bytes): padded over -> red naming file + cap, back under -> green
+write_fixture
+head -c 6100 /dev/zero | tr '\0' 'x' | fold -w 200 >> "$SBX/scripts/CLAUDE.md"
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "scripts/CLAUDE.md over 6000 bytes exit 1"
+assert_contains "$OUT" "scripts/CLAUDE.md size" "names scripts/CLAUDE.md"
+assert_contains "$OUT" "6000-byte cap" "names the 6000-byte cap"
+write_fixture
+node "$SCRIPT" >/dev/null 2>&1
+assert_eq "0" "$?" "scripts/CLAUDE.md under cap -> green"
+
+# 18. docs/dev/scripts-index.md cap (40,000 bytes): padded over -> red naming file + cap, back under -> green
+mkdir -p "$SBX/docs/dev"
+printf 'check-claude-md-inventory.js\nrepo-layout.js\n' > "$SBX/docs/dev/scripts-index.md"
+head -c 40100 /dev/zero | tr '\0' 'x' | fold -w 200 >> "$SBX/docs/dev/scripts-index.md"
+OUT="$(node "$SCRIPT" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "scripts-index.md over 40000 bytes exit 1"
+assert_contains "$OUT" "docs/dev/scripts-index.md size" "names scripts-index.md"
+assert_contains "$OUT" "40000-byte cap" "names the 40000-byte cap"
+printf 'check-claude-md-inventory.js\nrepo-layout.js\n' > "$SBX/docs/dev/scripts-index.md"
+node "$SCRIPT" >/dev/null 2>&1
+assert_eq "0" "$?" "scripts-index.md under cap -> green"
+rm -rf "$SBX/docs/dev/scripts-index.md"
+
 finalize_test

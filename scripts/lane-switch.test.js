@@ -375,7 +375,7 @@ test('execute: happy path runs steps in order and prints the confirm command', {
   assert.ok(expectCmd.includes('-u AUTOPILOT_ACCOUNT'));
   assert.ok(!expectCmd.includes('CODEFORGE_DATA_DIR='));
   const acc = w.calls.find((c) => marker(c) === 'accept');
-  assert.deepStrictEqual(acc.args, ['--pane', 'lanes:1.0', '--timeout', '90']);
+  assert.deepStrictEqual(acc.args, ['--seat', 'x--claude', '--pane', 'lanes:1.0', '--timeout', '90']);
   const alias = claudeAccount({ HOME: f.home, CLAUDE_CONFIG_DIR: cookysDir });
   assert.match(w.lines.join('\n'), new RegExp(`lane-switch-confirm\\.js --lane l1 --since ${T0.replace(/[.]/g, '\\.')} --alias ${alias} --profile cookys`));
   assert.deepStrictEqual(journalRows(f.base).map((r) => r.step), [

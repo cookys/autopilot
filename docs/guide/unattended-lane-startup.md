@@ -6,7 +6,7 @@ A lane unit that starts `claude ... --dangerously-load-development-channels serv
 [Service]
 Type=forking
 ExecStart=/usr/bin/tmux new-session -d -s lane -n main 'claude --dangerously-load-development-channels server:fleet'
-ExecStartPost=/path/to/autopilot/scripts/accept-dev-channel-prompt.sh --pane lane:main.0 --timeout 90
+ExecStartPost=/path/to/autopilot/scripts/accept-dev-channel-prompt.sh --seat ns/courier/lane--claude --pane %5 --timeout 90
 TimeoutStartSec=120
 ```
 
@@ -14,7 +14,7 @@ TimeoutStartSec=120
 
 If `ExecStartPost` fails (the dialog never appeared, or the send failed), the unit is marked failed, and with `Type=forking` systemd then stops the unit and kills its cgroup, which takes the tmux server and the lane with it. That is the recommended behaviour: a lane that is up but stuck on a dialog nobody sees looks healthy and does nothing, while a failed unit shows in `systemctl status` and the journal and can be restarted by `Restart=` or the operator. If you would rather keep the lane up showing the dialog so you can answer it by hand, prefix the line with `-` (`ExecStartPost=-/path/...`); the failure is then only logged, and you must watch the journal for `outcome=not_seen`.
 
-The script polls `tmux capture-pane` and sends one `Enter` only when the screen holds both "Loading development channels" and "I am using this for local development" (option 1 is the default focus). It sends at most one key per run. Exit 0 means accepted, 1 means the text never appeared within `--timeout` (nothing was sent), 2 is a usage error. Each run writes one line (pane, outcome, seconds waited) to stderr and, when `logger` exists, to the journal under `accept-dev-channel-prompt`; screen text is never logged.
+The script never sends keys itself. It polls the seat screen fingerprint through the courier and presses only through the allowlisted action `devchannels.confirm` (with `--expect-fp`), and only when the fingerprint is the dev-channel prompt; any other screen gets no press. At most one press per run. Exit 0 accepted, 1 not seen within `--timeout` or the courier refused the press (nothing is retried), 2 usage, 4 the courier action is unavailable (no fallback to tmux). Each run writes one human line to stderr and one `result=... seat=... pane=... waited=...` line to stdout (and the journal when `logger` exists); screen text is never logged. The courier verb is a single stub function in the script until fleet ships it.
 
 Risks:
 

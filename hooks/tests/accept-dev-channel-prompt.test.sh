@@ -1,80 +1,97 @@
 #!/usr/bin/env bash
-# scripts/accept-dev-channel-prompt.sh against a stub tmux/logger on PATH (never a real pane).
+# scripts/accept-dev-channel-prompt.sh against a fake fleet on PATH (never a real courier/pane).
+# The fake also provides a tmux that records any call: the script must never touch it.
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="${ACCEPT_SCRIPT_OVERRIDE:-$REPO_ROOT/scripts/accept-dev-channel-prompt.sh}"
 BIN="$TEST_TMP/bin"; mkdir -p "$BIN"
-SENDS="$TEST_TMP/sends.log"; JOURNAL="$TEST_TMP/journal.log"
+CALLS="$TEST_TMP/calls.log"; TMUX_CALLS="$TEST_TMP/tmux.log"; JOURNAL="$TEST_TMP/journal.log"
+cat > "$BIN/fleet" <<'STUB'
+#!/bin/sh
+# argv: seat action <seat> <action> --pane P [--expect-fp FP]
+echo "$*" >> "$CALLS_LOG"
+case "$4" in
+  capture) [ -n "${CAP_OUT:-}" ] && echo "$CAP_OUT"; exit "${CAP_RC:-0}" ;;
+  devchannels.confirm) [ -n "${CONF_OUT:-}" ] && echo "$CONF_OUT"; exit "${CONF_RC:-0}" ;;
+esac
+STUB
 cat > "$BIN/tmux" <<'STUB'
 #!/bin/sh
-case "$1" in
-  capture-pane) [ -n "${FIXTURE:-}" ] && [ -f "$FIXTURE" ] && cat "$FIXTURE"; [ -n "${FIXTURE:-}" ] && [ -f "$FIXTURE" ] ;;
-  send-keys) shift; echo "$*" >> "$SENDS_LOG"; exit "${SEND_RC:-0}" ;;
-esac
+echo "$*" >> "$TMUX_LOG"
 STUB
 cat > "$BIN/logger" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$JOURNAL_LOG"
 STUB
-chmod +x "$BIN/tmux" "$BIN/logger"
-export PATH="$BIN:$PATH" SENDS_LOG="$SENDS" JOURNAL_LOG="$JOURNAL"
-assert_eq "$(command -v tmux)" "$BIN/tmux" "tmux resolves to the stub"
+chmod +x "$BIN/fleet" "$BIN/tmux" "$BIN/logger"
+export PATH="$BIN:$PATH" CALLS_LOG="$CALLS" TMUX_LOG="$TMUX_CALLS" JOURNAL_LOG="$JOURNAL"
 
-printf '%s\n' ' WARNING: Loading development channels' '' ' 1. I am using this for local development' ' 2. Exit' > "$TEST_TMP/dev.txt"
-printf '%s\n' ' Do you trust the files in this folder?' ' 1. Yes, proceed' ' 2. No, exit' > "$TEST_TMP/trust.txt"
-printf '%s\n' ' Select login method:' ' 1. Claude account with subscription' ' 2. Anthropic Console account' > "$TEST_TMP/login.txt"
-printf '%s\n' ' WARNING: Loading development channels' ' 2. Exit' > "$TEST_TMP/partial.txt"
+MATCH='fingerprint=0123456789abcdef member=ns/c/m--claude type=dev-channels'
+OTHER='fingerprint=fedcba9876543210 member=ns/c/m--claude type=folder-trust'
+confirms() { grep -c 'devchannels.confirm' "$CALLS" | tr -d ' '; }
+tmuxn() { wc -c < "$TMUX_CALLS" | tr -d ' '; }
+run() { : > "$CALLS"; : > "$TMUX_CALLS"; : > "$JOURNAL"
+  OUT=$(bash "$SCRIPT" --seat ns/c/m--claude --pane %5 --timeout 3 --interval 1 </dev/null 2>"$TEST_TMP/err"); RC=$?; ERR=$(cat "$TEST_TMP/err"); }
 
-run() { : > "$SENDS"; : > "$JOURNAL"; FIXTURE="$1" bash "$SCRIPT" --pane lane:0.0 --timeout 3 --interval 1 </dev/null 2>/dev/null; }
-sends() { wc -l < "$SENDS" | tr -d ' '; }
+CAP_OUT="$MATCH" run
+assert_exit_code "$RC" 0 "match: accepted"
+assert_eq "$(confirms)" 1 "match: devchannels.confirm called exactly once"
+assert_contains "$(cat "$CALLS")" "seat action ns/c/m--claude devchannels.confirm --pane %5 --expect-fp 0123456789abcdef" "match: confirm carries --expect-fp"
+assert_contains "$OUT" "result=accepted" "match: machine line on stdout"
+assert_eq "$(tmuxn)" 0 "match: tmux never called"
 
-run "$TEST_TMP/dev.txt"; rc=$?
-assert_exit_code "$rc" 0 "dev-channel dialog accepted"
-assert_eq "$(cat "$SENDS")" "-t lane:0.0 Enter" "exactly one Enter to the pane"
-assert_contains "$(cat "$JOURNAL")" "outcome=accepted" "journal says accepted"
+CAP_OUT="$OTHER" run
+assert_exit_code "$RC" 1 "mismatch: exit 1"
+assert_eq "$(confirms)" 0 "mismatch: no devchannels.confirm call"
+assert_contains "$OUT" "result=not_seen" "mismatch: machine line"
+assert_contains "$OUT" "reason=fingerprint_mismatch" "mismatch: machine line names the reason"
+assert_eq "$(printf '%s\n' "$ERR" | wc -l | tr -d ' ')" 1 "mismatch: exactly one stderr line"
+assert_contains "$ERR" "fingerprint_mismatch" "mismatch: stderr names the reason"
 
-run "$TEST_TMP/trust.txt"; rc=$?
-assert_exit_code "$rc" 1 "folder trust dialog: exit 1"
-assert_eq "$(sends)" 0 "folder trust dialog: no key"
-assert_contains "$(cat "$JOURNAL")" "outcome=not_seen" "journal says not_seen"
+CAP_OUT='fingerprint=0123456789abcdef member=m type=dev-channels-extra' run
+assert_eq "$(confirms)" 0 "near-miss type: no press"
+CAP_OUT='fingerprint=0123 member=m type=dev-channels' run
+assert_eq "$(confirms)" 0 "short fingerprint: no press"
 
-run "$TEST_TMP/login.txt"; rc=$?
-assert_exit_code "$rc" 1 "login prompt: exit 1"
-assert_eq "$(sends)" 0 "login prompt: no key"
+CAP_RC=1 run
+assert_exit_code "$RC" 1 "capture failed: exit 1"
+assert_eq "$(confirms)" 0 "capture failed: no press"
+assert_contains "$OUT" "reason=capture_failed" "capture failed: reason"
 
-run "$TEST_TMP/partial.txt"; rc=$?
-assert_exit_code "$rc" 1 "title without option text: exit 1"
-assert_eq "$(sends)" 0 "title without option text: no key"
+CAP_OUT="$MATCH" CONF_RC=3 CONF_OUT=refused-fingerprint run
+assert_exit_code "$RC" 1 "confirm refused: exit 1"
+assert_eq "$(confirms)" 1 "confirm refused: one attempt, no retry"
+assert_contains "$OUT" "result=confirm_failed" "confirm refused: machine line"
+assert_eq "$(tmuxn)" 0 "confirm refused: no tmux fallback"
 
-run ""; rc=$?
-assert_exit_code "$rc" 1 "missing pane (capture fails): exit 1"
-assert_eq "$(sends)" 0 "missing pane: no key"
-assert_contains "$(cat "$JOURNAL")" "capture_failed" "journal names the capture failure"
+CAP_OUT="unknown subcommand: seat action" CAP_RC=2 run
+assert_exit_code "$RC" 4 "capture unavailable: exit 4"
+assert_contains "$OUT" "result=action_unavailable" "capture unavailable: machine line"
+assert_contains "$ERR" "action_unavailable" "capture unavailable: clear stderr"
+assert_eq "$(tmuxn)" 0 "capture unavailable: no tmux fallback"
+CAP_OUT="$MATCH" CONF_RC=2 CONF_OUT="action not allowlisted: devchannels.confirm" run
+assert_exit_code "$RC" 4 "confirm unavailable: exit 4"
+assert_contains "$OUT" "reason=devchannels.confirm" "confirm unavailable: names the action"
+assert_eq "$(tmuxn)" 0 "confirm unavailable: no tmux fallback"
+: > "$TMUX_CALLS"
+OUT=$(FLEET_BIN=/nonexistent/fleet bash "$SCRIPT" --seat s --pane %5 --timeout 3 </dev/null 2>/dev/null); RC=$?
+assert_exit_code "$RC" 4 "fleet binary missing: exit 4"
+assert_eq "$(tmuxn)" 0 "fleet missing: no tmux fallback"
 
-: > "$SENDS"; bash "$SCRIPT" --timeout 3 </dev/null 2>/dev/null; rc=$?
-assert_exit_code "$rc" 2 "missing --pane: usage exit 2"
-assert_eq "$(sends)" 0 "missing --pane: no key"
+assert_eq "$(grep -v '^ *#' "$SCRIPT" | grep -cE 'tmux|send-keys')" 0 "script has no tmux/send-keys outside comments"
 
-run "$TEST_TMP/dev.txt" >/dev/null; rc=$?
-assert_eq "$(sends)" 1 "dialog visible on every poll: still one send"
-assert_not_contains "$(cat "$JOURNAL")" "WARNING" "journal never carries screen text"
-
-SEND_RC=1 run "$TEST_TMP/dev.txt"; rc=$?
-assert_exit_code "$rc" 1 "send-keys failure: exit 1"
-assert_eq "$(sends)" 1 "send-keys failure: one attempt, no retry"
-assert_contains "$(cat "$JOURNAL")" "outcome=send_failed" "journal says send_failed"
-assert_not_contains "$(cat "$JOURNAL")" "accepted" "failed send is not logged accepted"
-
-for args in '--timeout ""' '--interval 0' '--timeout 0' '--interval x' '--timeout' '--timeout 08' '--timeout 010' '--interval 08'; do
-  : > "$SENDS"; eval "FIXTURE=$TEST_TMP/dev.txt bash \"$SCRIPT\" --pane lane:0.0 $args" </dev/null >/dev/null 2>&1; rc=$?
+bash "$SCRIPT" --pane %5 </dev/null >/dev/null 2>&1; assert_exit_code "$?" 2 "missing --seat: exit 2"
+bash "$SCRIPT" --seat s </dev/null >/dev/null 2>&1; assert_exit_code "$?" 2 "missing --pane: exit 2"
+for args in '--timeout ""' '--interval 0' '--timeout 0' '--interval x' '--timeout' '--timeout 08' '--interval 08'; do
+  : > "$CALLS"; eval "CAP_OUT='$MATCH' bash \"$SCRIPT\" --seat s --pane %5 $args" </dev/null >/dev/null 2>&1; rc=$?
   assert_exit_code "$rc" 2 "bad args [$args]: usage exit 2"
-  assert_eq "$(sends)" 0 "bad args [$args]: no key"
+  assert_eq "$(wc -c < "$CALLS" | tr -d ' ')" 0 "bad args [$args]: no courier call"
 done
 
 t0=$SECONDS
-FIXTURE="$TEST_TMP/trust.txt" timeout 10 bash "$SCRIPT" --pane lane:0.0 --timeout 2 --interval 3600 </dev/null >/dev/null 2>&1; rc=$?
+CAP_OUT="$OTHER" timeout 10 bash "$SCRIPT" --seat s --pane %5 --timeout 2 --interval 3600 </dev/null >/dev/null 2>&1; rc=$?
 el=$((SECONDS - t0))
-assert_exit_code "$rc" 1 "huge interval: still exits 1 at the deadline"
+assert_exit_code "$rc" 1 "huge interval: exits 1 at the deadline"
 [ "$el" -lt 5 ] && assert_eq ok ok "huge interval: returned in ${el}s" || assert_eq "$el" "<5" "huge interval: took too long"
 
 finalize_test

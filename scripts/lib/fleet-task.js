@@ -113,11 +113,22 @@ function blocked(taskId, blockedOn, note) {
 
 const ADDR_RE = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/;
 
-function whoamiSession(sid, { binPath = bin(), timeoutMs = 3000, env = process.env } = {}) {
+// Per-process memo (successes and failures): one hook process asks `fleet whoami` at most once per session id + bin.
+const whoamiMemo = new Map();
+
+function whoamiSession(sid, opts = {}) {
   const s = String(sid || '').trim();
   if (!s) return { ok: false, reason: 'no_session', address: null };
+  const key = `${opts.binPath || bin()}\u0001${s}\u0001${(opts.env || process.env).FLEET_ADDRESS || ''}`;
+  if (!whoamiMemo.has(key)) whoamiMemo.set(key, whoamiSessionRaw(s, opts));
+  return whoamiMemo.get(key);
+}
+
+function whoamiSessionRaw(s, { binPath = bin(), timeoutMs = 3000, env = process.env } = {}) {
   const cached = identityCache.get(env, s, binPath);
   if (cached) return { ok: true, reason: 'ok', address: cached, cached: true };
+  const failed = identityCache.getFail(env, s, binPath);
+  if (failed) return { ok: false, reason: failed.reason, status: failed.status, address: null, cached: true };
   const r = spawnSync(binPath, ['whoami', '--session', s], {
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -125,16 +136,20 @@ function whoamiSession(sid, { binPath = bin(), timeoutMs = 3000, env = process.e
     env,
   });
   if (r.error) {
+    identityCache.putFail(env, s, binPath, 'error');
     return { ok: false, reason: 'error', address: null };
   }
   if (r.signal || r.status !== 0) {
-    return { ok: false, reason: r.status === 2 ? 'session_unknown' : 'unresolved', status: r.status, address: null };
+    const reason = r.status === 2 ? 'session_unknown' : 'unresolved';
+    identityCache.putFail(env, s, binPath, reason, r.status);
+    return { ok: false, reason, status: r.status, address: null };
   }
   const first = (r.stdout || '').split('\n')[0].trim().replace(/@.*$/, '');
   if (ADDR_RE.test(first)) {
     identityCache.put(env, s, binPath, first);
     return { ok: true, reason: 'ok', address: first };
   }
+  identityCache.putFail(env, s, binPath, 'unresolved', 0);
   return { ok: false, reason: 'unresolved', status: 0, address: null };
 }
 

@@ -44,8 +44,34 @@ function put(env, sid, bin, address) {
   } catch { /* best effort */ }
 }
 
-function invalidate(env, sid, bin) {
-  try { fs.unlinkSync(entryFile(env, sid, bin)); } catch { /* ignore */ }
+// Short-lived negative entry: the Stop aggregator runs each member as its own process, so a failed whoami would
+// otherwise be repeated once per member. Cross-process, 60 s; a positive answer later simply replaces the need for it.
+const FAIL_TTL_MS = 60 * 1000;
+const failFile = (env, sid, bin) => `${entryFile(env, sid, bin)}.fail`;
+
+function getFail(env, sid, bin) {
+  if (env.AUTOPILOT_IDENTITY_CACHE === '0') return null;
+  try {
+    const e = JSON.parse(fs.readFileSync(failFile(env, sid, bin), 'utf8'));
+    const age = Date.now() - e.at;
+    if (e.sid === sid && e.fleet_address === envAddr(env) && age >= 0 && age <= FAIL_TTL_MS) return { reason: String(e.reason || 'unresolved'), status: e.status };
+  } catch { /* absent or torn */ }
+  return null;
 }
 
-module.exports = { get, put, invalidate, TTL_MS };
+function putFail(env, sid, bin, reason, status) {
+  if (env.AUTOPILOT_IDENTITY_CACHE === '0') return;
+  try {
+    const file = failFile(env, sid, bin);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ at: Date.now(), sid, fleet_address: envAddr(env), reason, status }), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch { /* best effort */ }
+}
+
+function invalidate(env, sid, bin) {
+  try { fs.unlinkSync(entryFile(env, sid, bin)); } catch { /* ignore */ }
+  try { fs.unlinkSync(failFile(env, sid, bin)); } catch { /* ignore */ }
+}
+
+module.exports = { get, put, getFail, putFail, invalidate, TTL_MS, FAIL_TTL_MS };

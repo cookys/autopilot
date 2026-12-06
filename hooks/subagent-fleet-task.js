@@ -142,8 +142,9 @@ function handleHookPayload(payload) {
     if (!taskIdArg || !SAFE_ID_RE.test(taskIdArg)) return;
     // Non-subagent TaskStop (e.g. background bash) is ignored.
     if (!findSubagentTranscript(payload, taskIdArg) && !readAgentStamp(payload.session_id, taskIdArg)) return;
-    closeRegistry(payload, taskIdArg);
+    // writeBack first: it only enqueues to the local outbox, so a slow registry close cannot cut it off.
     writeBack(payload, taskIdArg, 'cancelled');
+    closeRegistry(payload, taskIdArg);
     return;
   }
 

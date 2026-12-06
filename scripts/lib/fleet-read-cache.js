@@ -171,16 +171,25 @@ function peekEntry(argv, opts) {
   try {
     const e = readEntry(`${entryFile(argv, opts)}${opts.stale ? '.stale' : ''}`);
     const age = e ? Date.now() - e.at : null;
-    return e && age >= 0 && age <= opts.ttlMs ? { stdout: e.stdout, status: e.status, ageMs: age } : null;
+    return e && age >= 0 && age <= opts.ttlMs && (opts.binPath === undefined || e.bin === opts.binPath) ? { stdout: e.stdout, status: e.status, ageMs: age } : null;
   } catch { return null; }
 }
 function storeEntry(argv, opts, r) {
-  try { writeEntry(entryFile(argv, opts), { at: Date.now(), argv, status: r.status, stdout: r.stdout }); } catch { /* cache is optional */ }
+  try { writeEntry(entryFile(argv, opts), { at: Date.now(), argv, status: r.status, stdout: r.stdout, bin: opts.binPath }); } catch { /* cache is optional */ }
 }
 // forgetEntry keeps the dropped entry as `.stale` (the pre-write snapshot): only a reader of fields a write cannot
 // change (opts.stale) may use it, within the same TTL.
+// A forget also bumps a generation file: a reader that began its spawn before the write compares generations and skips its store.
+let genSeq = 0;
+function genOf(argv, opts) {
+  try { return fs.readFileSync(`${entryFile(argv, opts)}.gen`, 'utf8'); } catch { return ''; }
+}
 function forgetEntry(argv, opts) {
-  try { const f = entryFile(argv, opts); fs.renameSync(f, `${f}.stale`); } catch { /* absent */ }
+  try {
+    const f = entryFile(argv, opts);
+    try { fs.writeFileSync(`${f}.gen`, `${Date.now()}-${process.pid}-${++genSeq}`, { mode: 0o600 }); } catch { /* ignore */ }
+    fs.renameSync(f, `${f}.stale`);
+  } catch { /* absent */ }
 }
 
-module.exports = { peekEntry, storeEntry, forgetEntry, VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };
+module.exports = { genOf, peekEntry, storeEntry, forgetEntry, VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };

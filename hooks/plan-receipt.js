@@ -195,7 +195,7 @@ function acceptSucceeded(payload) {
 function immutableShow(taskId) {
   try {
     const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
-    const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, immutableOnly: true, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
+    const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, immutableOnly: true, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
       encoding: 'utf8', timeout: TIMEOUTS_MS.show, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] }) });
     if (classifyFleetRead(r).kind !== 'ok') return null;
     const task = JSON.parse(r.stdout || '');
@@ -207,7 +207,7 @@ function immutableShow(taskId) {
 function showTask(taskId, showOnce) {
   if (showOnce.has(taskId)) return showOnce.get(taskId);
   const fleetBin = process.env.FINISH_TRIAGE_FLEET_BIN || 'fleet';
-  const res = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
+  const res = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env: process.env, bin: fleetBin, spawn: () => spawnSync(fleetBin, ['task', 'show', taskId, '--json'], {
     encoding: 'utf8',
     timeout: TIMEOUTS_MS.show,
     killSignal: 'SIGKILL',

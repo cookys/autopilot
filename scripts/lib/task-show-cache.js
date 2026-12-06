@@ -13,7 +13,7 @@ const ID26 = /\b[0-9A-HJKMNP-TV-Z]{26}\b/g;
 
 function memo() { return globalThis[MEMO] || (globalThis[MEMO] = new Map()); }
 const argvOf = (id) => ['task', 'show', String(id), '--json'];
-const keyArgs = (env) => ({ env, bin: 'task-show', ttlMs: TTL_MS });
+const keyArgs = (env, bin = 'fleet') => ({ env, bin: 'task-show', binPath: String(bin), ttlMs: TTL_MS });
 const enabled = (env) => env.AUTOPILOT_FLEET_READ_CACHE !== '0';
 
 function wholeJson(r) {
@@ -21,27 +21,28 @@ function wholeJson(r) {
   try { JSON.parse(r.stdout); return true; } catch { return false; }
 }
 
-// spawn(): () => spawnSync-shaped result, called on a miss.
-// immutableOnly: the caller reads only fields an accept/cancel cannot change (title, body, parent, requester). It may use the
-// pre-write snapshot kept by forgetTask for 5 s; a reader of state, result, comments, journal, progress or waiting_on must not.
-function readTaskShow(id, { env = process.env, spawn, immutableOnly = false }) {
+// spawn(): () => spawnSync-shaped result, called on a miss. bin: the fleet binary the spawn uses (an entry read through
+// another bin is never served).
+// Default (verdict readers of state, result, comments, ended_at, waiting_on): only this process's memo, which is fresh per hook
+// event; a write by another seat or process is never hidden behind the 5 s file entry.
+// immutableOnly: the caller reads only fields an accept/cancel cannot change (title, body, parent, requester): it may also use
+// the file entry and the pre-write snapshot kept by forgetTask.
+function readTaskShow(id, { env = process.env, spawn, bin = 'fleet', immutableOnly = false }) {
   if (!enabled(env)) return spawn();
   const k = `${env.FLEET_ADDRESS || ''}\u0000${id}`;
+  const ka = keyArgs(env, bin);
   const m = memo().get(k);
-  if (m && Date.now() - m.at <= TTL_MS) return m.r;
-  const hit = cache.peekEntry(argvOf(id), keyArgs(env));
-  if (hit) {
-    const r = { status: hit.status, signal: null, stdout: hit.stdout, stderr: '' };
-    memo().set(k, { at: Date.now() - hit.ageMs, r });
-    return r;
+  if (m && m.bin === bin && Date.now() - m.at <= TTL_MS) return m.r;
+  if (immutableOnly) {
+    const hit = cache.peekEntry(argvOf(id), ka) || cache.peekEntry(argvOf(id), { ...ka, stale: true });
+    if (hit) return { status: hit.status, signal: null, stdout: hit.stdout, stderr: '' };
   }
-  // The pre-write snapshot is returned but never memoised or promoted: a state reader must still spawn.
-  const old = immutableOnly ? cache.peekEntry(argvOf(id), { ...keyArgs(env), stale: true }) : null;
-  if (old) return { status: old.status, signal: null, stdout: old.stdout, stderr: '' };
+  const gen = cache.genOf(argvOf(id), ka);
   const r = spawn();
-  if (wholeJson(r)) {
-    memo().set(k, { at: Date.now(), r });
-    cache.storeEntry(argvOf(id), keyArgs(env), r);
+  // A forget (write) that landed while this read was in flight leaves pre-write data: return it, store nothing.
+  if (wholeJson(r) && cache.genOf(argvOf(id), ka) === gen) {
+    memo().set(k, { at: Date.now(), r, bin });
+    cache.storeEntry(argvOf(id), ka, r);
   }
   return r;
 }
@@ -49,6 +50,7 @@ function readTaskShow(id, { env = process.env, spawn, immutableOnly = false }) {
 function forgetTask(id, env = process.env) {
   memo().forEach((_v, k) => { if (k.endsWith(`\u0000${id}`)) memo().delete(k); });
   cache.forgetEntry(argvOf(id), keyArgs(env));
+  // (the entry key is bin-independent; the bin is checked on read)
 }
 
 function forgetTasksIn(value, env = process.env) {

@@ -624,7 +624,7 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   if (event === 'PostToolUse' && /^(?:mcp__fleet__.*|Bash)$/.test(toolName)) {
     try {
       const input = JSON.parse(stdin).tool_input;
-      if (toolName !== 'Bash' || /\bfleet\b/.test(String(input && input.command))) require('../scripts/lib/task-show-cache.js').forgetTasksIn(input || {});
+      require('../scripts/lib/task-show-cache.js').forgetTasksIn(input || {});
     } catch { /* unreadable payload */ }
   }
   const capText = process.env.AUTOPILOT_PTC_TIMEOUT_MS || '';

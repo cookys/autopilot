@@ -21,15 +21,19 @@ const ok = (id) => ({ status: 0, signal: null, stdout: JSON.stringify({ task_id:
 const counter = (make) => { const f = () => { f.n++; return make(); }; f.n = 0; return f; };
 const mod = () => require('./task-show-cache.js');
 
-test('second read inside 5 s is served without a spawn, also from a fresh process (file entry)', (t) => {
+test('second read inside 5 s is served from the memo; only an immutable-only reader uses the file entry of another process', (t) => {
   const env = sandbox(t);
   const spawn = counter(() => ok(ID));
   mod().readTaskShow(ID, { env, spawn });
   mod().readTaskShow(ID, { env, spawn });
   assert.strictEqual(spawn.n, 1);
   delete globalThis[SYM]; // another process: no memo, only the file entry
-  assert.strictEqual(JSON.parse(mod().readTaskShow(ID, { env, spawn }).stdout).task_id, ID);
+  // (2) a verdict reader never trusts another process's file entry; an immutable-only reader may
+  assert.strictEqual(JSON.parse(mod().readTaskShow(ID, { env, spawn, immutableOnly: true }).stdout).task_id, ID);
   assert.strictEqual(spawn.n, 1);
+  delete globalThis[SYM];
+  mod().readTaskShow(ID, { env, spawn });
+  assert.strictEqual(spawn.n, 2, 'verdict reader spawns despite a fresh file entry');
 });
 
 test('a write for the task drops the entry: forgetTask, an outbox enqueue and a PostToolUse fleet write tool', async (t) => {
@@ -109,4 +113,41 @@ test('accept cycle: Pre show, the accept write, Post plan-receipt on a plan-less
   // a state reader after the write must still spawn (the snapshot is for immutable fields only)
   assert.strictEqual(showTask(ID, { env: process.env }).ok, true);
   assert.strictEqual(calls(), 2);
+});
+
+test('(1) a Bash command without the word fleet still drops the entry for an id it names', async (t) => {
+  const env = sandbox(t);
+  Object.assign(process.env, env);
+  t.after(() => { for (const k of ['AUTOPILOT_LIVE_DIR', 'AUTOPILOT_STATE_DIR', 'XDG_STATE_HOME', 'FLEET_ADDRESS']) delete process.env[k]; });
+  const spawn = counter(() => ok(ID));
+  mod().readTaskShow(ID, { env, spawn });
+  const { runParallel } = require('../../hooks/post-tool-chain-lib.js');
+  await runParallel({ stdin: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: `$F task accept ${ID}` } }), members: [], event: 'PostToolUse' });
+  mod().readTaskShow(ID, { env, spawn });
+  assert.strictEqual(spawn.n, 2);
+});
+
+test('(3) a read in flight while a write lands is returned but not stored', (t) => {
+  const env = sandbox(t);
+  const racing = counter(() => { mod().forgetTask(ID, env); return ok(ID); });
+  mod().readTaskShow(ID, { env, spawn: racing });
+  const after = counter(() => ok(ID));
+  mod().readTaskShow(ID, { env, spawn: after });
+  assert.strictEqual(after.n, 1, 'pre-write data was not stored');
+  delete globalThis[SYM];
+  const imm = counter(() => ok(ID));
+  mod().readTaskShow(ID, { env, spawn: imm, immutableOnly: true });
+  assert.strictEqual(imm.n, 0, 'the later (post-write) read is stored');
+});
+
+test('(4) an entry read through one fleet bin is not served to another', (t) => {
+  const env = sandbox(t);
+  const spawn = counter(() => ok(ID));
+  mod().readTaskShow(ID, { env, spawn, bin: '/a/fleet' });
+  delete globalThis[SYM];
+  mod().readTaskShow(ID, { env, spawn, bin: '/b/fleet', immutableOnly: true });
+  assert.strictEqual(spawn.n, 2);
+  delete globalThis[SYM];
+  mod().readTaskShow(ID, { env, spawn, bin: '/b/fleet', immutableOnly: true });
+  assert.strictEqual(spawn.n, 2);
 });

@@ -34,7 +34,7 @@ function mode(env) {
 // True only when fleet task show succeeds and the ticket is an active P0. Any failure denies as before.
 function isActiveP0(taskId, env) {
   try {
-    const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env, spawn: () => spawnSync(L.fleetBin(env), ['task', 'show', taskId, '--json'], {
+    const r = require('../scripts/lib/task-show-cache.js').readTaskShow(taskId, { env, bin: L.fleetBin(env), spawn: () => spawnSync(L.fleetBin(env), ['task', 'show', taskId, '--json'], {
       encoding: 'utf8', timeout: 3000, env, maxBuffer: 8 * 1024 * 1024,
     }) });
     if (!r || r.status !== 0 || typeof r.stdout !== 'string') return false;

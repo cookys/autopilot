@@ -11,16 +11,7 @@ const DEFAULT_CAP_MS = 5000;
 function writePatrol(gate, reason) {
   try {
     const agg = require('../stop-aggregator-lib.js');
-    const file = agg.patrolPath(process.env);
-    if (!file) return;
-    agg.appendRow(file, {
-      ts: new Date().toISOString(),
-      gate,
-      seat: agg.seatOf(process.env),
-      task_id: null,
-      reason,
-      kind: 'fail_open',
-    });
+    agg.notifyPatrol(process.env, gate, reason);
   } catch { /* notice must never throw */ }
 }
 

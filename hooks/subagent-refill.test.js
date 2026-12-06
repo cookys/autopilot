@@ -2239,3 +2239,19 @@ test('UserPromptSubmit with the hub down names the floor list as unverified inst
   assert.match(audit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+// Review 01M9509FMS: the floor read stays live even with the read cache on, so a seat that just claimed or
+// started a task never acts on the pre-write floor for the cache TTL.
+test('floor is read live on every prompt even with the read cache on', () => {
+  const sb = sandbox();
+  const floorFile = path.join(sb.root, 'floor.json');
+  fs.writeFileSync(floorFile, JSON.stringify({
+    couriers: [{ courier: 'c', seats: [{ seat: 'seat1', startable: 4, productive: 0 }] }],
+  }));
+  const on = { FLOOR_JSON: floorFile, AUTOPILOT_FLEET_READ_CACHE: '' };
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-live' }, on);
+  run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-live' }, on);
+  const floors = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => /^patrol floor --all --json/.test(l));
+  assert.equal(floors.length, 2, `floor must be read twice, argv log:\n${floors.join('\n')}`);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

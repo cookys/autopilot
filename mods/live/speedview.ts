@@ -3,6 +3,7 @@
 // trend, the same reading as the label of section 12.11), a value is default text, a unit or a key is dim, a bullet or separator is `structure`, a rate nobody measured is `idle`.
 // No bold (it is not on the whitelist), no background, no inverse. Glyphs come from GLYPHS.
 
+import { makeT } from './i18n'
 import type { T } from './i18n'
 import type { Seg } from './model'
 import { agentRows, fmtCount, fmtMs, fmtTps, mainSteps, recentTimed, shortModel, summarize } from './speed'
@@ -33,11 +34,16 @@ export function sparkline(values: readonly (number | null)[]): string {
 // ---- the label on the band's left: `ϟ 83 tok/s ▁▂▃▅▇` and, when asked, ` · Ferris Lv.1` ----
 
 /** The label's parts, widest form first (ui.ts forgeFit narrows them); null while nothing was measured, so a session that has made no request draws no label. */
-export function speedLabelParts(steps: readonly Step[], pet: string | null = null): ForgeSegment[] | null {
+export function speedLabelParts(steps: readonly Step[], pet: string | null = null, totalTps: number | null = null, t: T = makeT('en')): ForgeSegment[] | null {
   if (steps.length === 0) return null
   const latest = summarize(mainSteps(steps)).latestTps
   const spark = recentTimed(steps, 5)
-  const out: ForgeSegment[] = [{ role: 'bolt', text: GLYPHS.structure.speed + ' ' }, { role: 'value', text: fmtTps(latest, DASH) }, { role: 'unit', text: ' tok/s' }]
+  const out: ForgeSegment[] = [{ role: 'bolt', text: GLYPHS.structure.speed + ' ' }]
+  const total = totalTps === null ? null : fmtTps(totalTps, DASH)
+  if (total !== null) out.push({ role: 'total', text: t('speed.label_main') + ' ' })
+  out.push({ role: 'value', text: fmtTps(latest, DASH) })
+  if (total !== null) out.push({ role: 'total', text: ' / ' + t('speed.label_total') + ' ' }, { role: 'total', text: total })
+  out.push({ role: 'unit', text: ' tok/s' })
   if (spark.length >= 2) out.push({ role: 'gap', text: ' ' }, { role: 'trend', text: sparkline(spark.map(s => s.tps)) })
   if (pet !== null) out.push({ role: 'sep', text: ' · ' }, { role: 'pet', text: pet })
   return out
@@ -54,12 +60,12 @@ export const COL_GAP = 2
 export const RECENT_W = { tps: 6, ttft: 7, out: 7 }
 /** Narrower than this the speed view is not drawn (the key column and the longest value would not fit); from here up the speed column takes `min(34, columns)`. */
 export const SPEED_MIN_COLS = 26
-/** The rows the speed column takes (title + average, best, latest, first token, trend, requests); the table is cut to the rows left. */
+/** The rows the speed column takes (title + average, best, latest, total, first token, trend, requests); the table is cut to the rows left. */
 export const SPEED_ROWS = 8
 
 const kv = (key: string, ...value: Seg[]): Seg[] => [seg(padRight(key, KEY_W), { dim: true }), ...value]
 
-export function speedColumn(steps: readonly Step[], t: T, width: number = SPEED_COL_W): SpeedColumn {
+export function speedColumn(steps: readonly Step[], t: T, width: number = SPEED_COL_W, totalTps: number | null = null): SpeedColumn {
   const title = [seg(GLYPHS.structure.speed + ' ', { color: PALETTE.running, role: 'glyph' }), seg(t('speed.title')), seg('  tok/s', { dim: true })]
   const main = mainSteps(steps)
   if (main.length === 0) return { lines: [title, [seg(DASH + ' ' + t('speed.none'), { dim: true })]], width }
@@ -71,6 +77,7 @@ export function speedColumn(steps: readonly Step[], t: T, width: number = SPEED_
     kv(t('speed.avg'), ...rate(s.avgTps)),
     kv(t('speed.best'), ...rate(s.bestTps)),
     kv(t('speed.latest'), ...rate(s.latestTps)),
+    kv(t('speed.total'), ...rate(totalTps)),
     kv(t('speed.first'), seg(fmtMs(s.medianTtft, DASH)), seg(' ' + t('speed.median'), { dim: true })),
   ]
   const timed = recentTimed(steps, width - KEY_W)
@@ -101,9 +108,9 @@ export function recentColumn(steps: readonly Step[], rows: number, width: number
  * The columns the speed view draws in `columns` cells: the speed column, and the recent-requests table only when its full 46 cells are left beside it (it is never squeezed: a model name that does not fit is cut, the numbers never are). `used` is the width they take
  * with the gaps, so the caller knows what is left for the mod below.
  */
-export function speedView(steps: readonly Step[], rows: number, columns: number, t: T): { columns: SpeedColumn[]; used: number } {
+export function speedView(steps: readonly Step[], rows: number, columns: number, t: T, totalTps: number | null = null): { columns: SpeedColumn[]; used: number } {
   if (columns < SPEED_MIN_COLS) return { columns: [], used: 0 }
-  const speed = speedColumn(steps, t, Math.min(SPEED_COL_W, columns))
+  const speed = speedColumn(steps, t, Math.min(SPEED_COL_W, columns), totalTps)
   const left = columns - speed.width - COL_GAP
   if (left < RECENT_COL_W) return { columns: [speed], used: speed.width }
   const recent = recentColumn(steps, rows, RECENT_COL_W, t)

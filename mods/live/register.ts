@@ -2815,7 +2815,8 @@ export function registerLive(on: Parameters<Register>[0]): void {
       forge = fitted.speed
       bandPreset = { segs, width: fittedBandWidth(segs.reduce((n, s) => n + displayWidth(s.text), 0), null, false) }
     } else if (rows >= 1) {
-      const parts = speedLabelParts(steps, consoleOn ? null : petText)
+      // total comes from the seat metrics ticket (01M959FKQ3); null until it lands
+      const parts = speedLabelParts(steps, consoleOn ? null : petText, null, t)
       if (parts !== null) {
         if (labelCols >= FORGE_LABEL_MIN) forge = forgeFit(parts, labelCols)
         forgeMore = forge === null
@@ -3317,7 +3318,8 @@ export function registerLive(on: Parameters<Register>[0]): void {
       const room = rows - 2 // the speed tab's thresholds are pinned by the speed-tab tests (known red until its own follow-up); with the two-row bar it is one row over budget
       if (room >= SPEED_ROWS) {
         const stack = SPEED_PLACEMENT === 'stack'
-        const view = speedView(steps, stack ? SPEED_ROWS : Math.min(room, FORGE_FULL_ROWS), columns, t)
+        // total comes from the seat metrics ticket (01M959FKQ3); null until it lands
+        const view = speedView(steps, stack ? SPEED_ROWS : Math.min(room, FORGE_FULL_ROWS), columns, t, null)
         const belowRows = stack ? room - SPEED_ROWS : room
         const belowCols = stack ? columns : columns - view.used - COL_GAP
         let below: unknown | null = null

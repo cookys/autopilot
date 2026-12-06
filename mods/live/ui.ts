@@ -1151,7 +1151,7 @@ export function drawSeg(s: Seg): { color: string | undefined; bold: boolean | un
 // Contract (agreed with codeforge): a row Box holding, in order, Box key="speed" / "trend" / "sep" / "pet", each wrapping Texts whose children are only strings (no colour).
 // The host strips a Text's `key` but keeps a Box's `props.key`, so the role is the Box's key. The space belongs to the LATER part (trend starts with ' ', sep is ' · ').
 // Narrowest answer: a row Box with one speed Box (`ϟ93`). The old shape (ONE Text of a string) stays as a fallback: the whole string is the speed part. A Box key we do not know is drawn as plain text (role 'text'), never dropped. null = nothing usable (undefined, null, the engine's own ref).
-export type ForgeRole = 'bolt' | 'value' | 'unit' | 'trend' | 'gap' | 'sep' | 'pet' | 'text'
+export type ForgeRole = 'bolt' | 'value' | 'unit' | 'trend' | 'gap' | 'sep' | 'pet' | 'total' | 'text'
 export type ForgeSegment = { role: ForgeRole; text: string }
 const SPEED_RE = /^ϟ( ?)(\d+|—)(?:( tok\/s))?$/
 const KNOWN_PARTS = ['speed', 'trend', 'sep', 'pet'] as const
@@ -1208,12 +1208,13 @@ function forgeSeg(g: ForgeSegment, idle: boolean): Seg {
     default: return sg(g.text, { role: 'prose' })
   }
 }
-// the parts that fit `cols` cells: parts we do not know go first, then the pet (with its separator), then the trend (with its gap); null when even the speed does not fit
+// the parts that fit `cols` cells: parts we do not know go first, then the pet (with its separator), then the total (main/total tags with it), then the trend (with its gap); null when even the speed does not fit
 export function forgeFit(parts: readonly ForgeSegment[], cols: number): ForgeSegment[] | null {
   const w = (l: readonly ForgeSegment[]) => l.reduce((n, g) => n + displayWidth(g.text), 0)
   const known = parts.filter(g => g.role !== 'text')
   const noPet = known.filter(g => g.role !== 'pet' && g.role !== 'sep')
-  const steps = [parts, known, noPet, noPet.filter(g => g.role !== 'trend' && g.role !== 'gap')]
+  const noTotal = noPet.filter(g => g.role !== 'total')
+  const steps = [parts, known, noPet, noTotal, noTotal.filter(g => g.role !== 'trend' && g.role !== 'gap')]
   return steps.find(l => l.length > 0 && w(l) <= cols) ?? null
 }
 // the left cluster: `│ ` (structure) and the parts, each drawn by forgeSeg

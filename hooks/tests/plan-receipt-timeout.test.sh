@@ -9,5 +9,5 @@ const out=[];
 for(const g of Object.values(h)) for(const m of g) for(const x of m.hooks||[])
   if(/hooks\/plan-receipt\.js/.test(x.command)) out.push(m.matcher+"|"+x.timeout+"|"+x.onFailure);
 console.log(out.join("\n"));')
-assert_eq "mcp__fleet__task_accept|20|continue" "$RES" "plan-receipt: timeout 20s, onFailure continue"
+assert_eq "$RES" "mcp__fleet__task_accept|20|continue" "plan-receipt: timeout 20s, onFailure continue"
 finalize_test

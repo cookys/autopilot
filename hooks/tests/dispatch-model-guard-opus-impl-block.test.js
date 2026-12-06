@@ -12,9 +12,8 @@ const { DENY } = require('../lib/opus-impl-block.js');
 const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch-model-guard.js');
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'opus-impl-block-'));
 
-const FLEET_HOOK = process.env.FLEET_HOOK_UNDER_TEST || path.join(__dirname, '..', 'fleet-dispatch-class.js');
 function run(toolName, toolInput) {
-  const r = spawnSync(process.execPath, [toolName === 'mcp__fleet__dispatch' ? FLEET_HOOK : HOOK], {
+  const r = spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify({ tool_name: toolName, cwd: sandbox, tool_input: toolInput }),
     encoding: 'utf8',
     env: {
@@ -100,6 +99,50 @@ t('BLOCK mcp__fleet__dispatch class implement Engine claude-opus-5-5 on a seat w
 t('ALLOW mcp__fleet__dispatch with 26-char msg id Engine-Exception', () => {
   const out = run('mcp__fleet__dispatch', { class: 'implement', task: header('fable', 'implementer', 'Engine-Exception: 01M95ZAMFPABCDEFGHJKMNPQRS\n') });
   assert.notStrictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK mcp__fleet__dispatch Role implementer Engine opus (no class), task field', () => {
+  const out = run('mcp__fleet__dispatch', { task: header('opus', 'implementer') });
+  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK mcp__fleet__dispatch brief in content field', () => {
+  const out = run('mcp__fleet__dispatch', { content: header('opus', 'implementer') });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK mcp__fleet__dispatch Role foreman (maps to implement) Engine opus', () => {
+  const out = run('mcp__fleet__dispatch', { task: 'Engine: opus\nRole: foreman\nWrite code.' });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK markdown bold Engine/Role on Agent', () => {
+  const out = run('Agent', { prompt: '**Engine:** opus\n**Role:** implementer\nLane: x\nWrite code.' });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK markdown bold / backtick Engine/Role on fleet dispatch', () => {
+  const out = run('mcp__fleet__dispatch', { task: '- **Engine:** `opus`\n- __Role__: implementer\nWrite code.' });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('BLOCK Engine and Role on line 20 of the brief', () => {
+  const pad = Array.from({ length: 19 }, (_, i) => `Note-${i}: x`).join('\n');
+  const out = run('Agent', { prompt: `${pad}\nEngine: opus | Role: implementer\nWrite code.` });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('lowercase 26-letter word is not an Engine-Exception', () => {
+  const out = run('Agent', { prompt: header('opus', 'implementer', 'Engine-Exception: abcdefghjkmnpqrstvwxyzabcd\n') });
+  assert.strictEqual(out.permissionDecisionReason, DENY);
+});
+
+t('hooks.json registers mcp__fleet__dispatch on the dispatch-model-guard matcher exactly once', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'hooks.json'), 'utf8'));
+  const entries = cfg.hooks.PreToolUse.filter((e) => e.hooks.some((h) => h.command.includes('dispatch-model-guard.js')));
+  assert.strictEqual(entries.length, 1);
+  assert.ok(entries[0].matcher.split('|').includes('mcp__fleet__dispatch'), entries[0].matcher);
 });
 
 let failed = 0;

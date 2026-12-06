@@ -208,7 +208,7 @@
         ]
       },
       {
-        "matcher": "Task|Agent",
+        "matcher": "Task|Agent|mcp__fleet__dispatch",
         "hooks": [
           {
             "type": "command",

@@ -10,7 +10,9 @@ const GUARD_CLASS = new Set(['implement', 'inventory', 'test-gen']);
 const ENGINE_RE = /^(?:claude[-\s]?)?(opus|fable)\b/i;
 const MODEL_RE = /opus|fable/i;
 const CARD_RE = /\bd-[0-9a-f]{8}\b/;
-const CROCKFORD_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/i;
+const CROCKFORD_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
+
+const HEAD_LINES = 40;
 
 function briefText(toolName, toolInput) {
   if (toolName === 'mcp__fleet__dispatch') {
@@ -26,8 +28,10 @@ function cleanField(raw) {
 
 function headFields(text) {
   const found = {};
-  const lines = String(text).replace(/\r\n/g, '\n').split('\n').slice(0, 15);
-  for (const line of lines) {
+  // 40 lines, not "up to the first blank line": a blank line near the top would hide a later Engine/Role.
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n').slice(0, HEAD_LINES);
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\*\*|__|`/g, '');
     for (const part of line.split('|')) {
       const field = cleanField(part);
       const m = /^([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.*)$/.exec(field);

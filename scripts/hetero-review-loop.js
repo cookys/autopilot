@@ -181,6 +181,7 @@ function resolveMinReviewedSeats(flags, totalSeats) {
 
 const { EXCLUDE_ALLOWLIST, isPathspecAllowed, loadConsumerExcludeAllowlist } = require('./lib/exclude-allowlist');
 const reviewPackets = require('./lib/review-packets');
+const foldUpstream = require('./lib/fold-upstream');
 const { fromEnv: attributionFromEnv } = require('./lib/event-attribution');
 
 // Packet mode (collect/finalize): --packets <packets.json> --packet <id> makes this call one packet of a
@@ -280,6 +281,10 @@ Collect flags:
   --full-range          Generation > 1 only: review <generation 1 base>..<head> instead of the delta from
                         the previous head. Opt-in; the chain entry and range.json gain range_mode: "full",
                         which only a checker from this version accepts.
+  --merge-target <ref>  Generation > 1 delta only: when the branch merged <ref> (default origin/develop)
+                        after the previous head, review from that upstream folded into the previous head
+                        (git merge-tree) so the diff holds the branch's own changes only; refused if the
+                        fold conflicts. range.json records folded_upstream.
   --timeout <duration>  Timeout for dispatch (default: 20m)
   --allow-seat-gap      Allow generation to proceed even if some seats return no_verdict — but only
                         down to the receipt floor (--min-reviewed-seats <n> / AUTOPILOT_MIN_REVIEWED_SEATS,
@@ -1133,13 +1138,27 @@ async function handleCollect(flags) {
     process.exit(1);
   }
 
+  // Generation >= 2 delta: fold a merged-in upstream (develop) into the base so the diff is the
+  // branch's own work. diffBase is a tree-ish; range.json base stays the previous head.
+  let diffBase = base;
+  let foldedUpstream = null;
+  if (generation > 1 && !fullRange) {
+    try {
+      foldedUpstream = foldUpstream.computeFold(repoRoot, base, head, typeof flags['merge-target'] === 'string' ? flags['merge-target'] : '');
+    } catch (e) {
+      console.error(`ERROR: ${e.message}`);
+      process.exit(1);
+    }
+    if (foldedUpstream) diffBase = foldedUpstream.base_tree;
+  }
+
   // Packet mode: the cover must hold BEFORE any seat is dispatched or any evidence directory exists.
   // Generation 1 reviews the whole range, so the packets' union must equal the changed list exactly;
   // a later generation reviews a fix on top, which may only touch covered files.
   if (packetCtx) {
     let names;
     try {
-      names = reviewPackets.rangeNames(repoRoot, base, head);
+      names = reviewPackets.rangeNames(repoRoot, diffBase, head);
     } catch (e) {
       console.error(`ERROR: Failed to list changed paths: ${e.message}`);
       process.exit(1);
@@ -1321,8 +1340,8 @@ async function handleCollect(flags) {
   let diffText = '';
   try {
     diffText = packetCtx
-      ? reviewPackets.packetDiff(repoRoot, base, head, packetCtx.paths)
-      : runGitDiff(base, head, repoRoot, excludedList);
+      ? reviewPackets.packetDiff(repoRoot, diffBase, head, packetCtx.paths)
+      : runGitDiff(diffBase, head, repoRoot, excludedList);
   } catch (e) {
     console.error(`ERROR: Failed to generate diff: ${e.message}`);
     process.exit(1);
@@ -1342,7 +1361,7 @@ async function handleCollect(flags) {
   let fullRangeSha256 = diffSha256;
   if (excludedList.length > 0 || packetCtx) {
     try {
-      const fullRangeDiffText = runGitDiff(base, head, repoRoot, []);
+      const fullRangeDiffText = runGitDiff(diffBase, head, repoRoot, []);
       fullRangeSha256 = crypto.createHash('sha256').update(fullRangeDiffText, 'utf8').digest('hex');
     } catch (e) {
       console.error(`ERROR: Failed to generate unfiltered diff: ${e.message}`);
@@ -1358,6 +1377,7 @@ async function handleCollect(flags) {
     excluded: excludedList,
     diff_bytes: diffBytes,
     ...(fullRange ? { range_mode: 'full' } : {}),
+    ...(foldedUpstream ? { folded_upstream: foldedUpstream } : {}),
   };
   const packetRecord = packetCtx
     ? { set: packetCtx.set, id: packetCtx.id, packets_sha256: packetCtx.sha256, paths: packetCtx.paths }

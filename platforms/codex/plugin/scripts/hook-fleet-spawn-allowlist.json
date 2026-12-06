@@ -66,8 +66,8 @@
   },
   {
     "file": "inbox-drain-gate.js",
-    "sites": 1,
-    "reason": "Stop chain: seat resolution through a fleet helper (identity-cached whoami)"
+    "sites": 2,
+    "reason": "Stop chain: seat resolution through a fleet helper (identity-cached whoami); unread list through the pm-inbox adapter (fleet inbox CLI)"
   },
   {
     "file": "lane-rule-landing-guard.js",

@@ -1,8 +1,8 @@
 #!/bin/sh
 # sh hooks/fleet-hook-run.sh <hook-name> [args...]   (stdin = the hook's stdin)
-# Runs a blocking guard through `fleet-hook run` when that binary works, else `node hooks/<name>.js <args>`.
-# A broken binary must never let a call through: only its exit 0 or 2 is honoured; any other status (crash,
-# signal, timeout, 126/127) discards its output and replays the same stdin into the node hook.
+# Runs a blocking guard through `fleet-hook run` when it returns 0 or 2 and its last stderr line is
+# `fleet-hook-ok v1 <hook-name> <allow|warn|block>`. The marker is stripped before forwarding output.
+# Otherwise, discards binary output and replays the same stdin into `node hooks/<name>.js <args>`.
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 name=$1
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
@@ -48,14 +48,18 @@ fi
 
 case $status in
   0|2)
-    cat "$tmp/out"
-    cat "$tmp/err" >&2
-    exit "$status"
-    ;;
-  *)
-    exec 0<"$tmp/in"
-    cleanup
-    trap - EXIT HUP INT TERM
-    node_fallback "$@"
+    marker=$(tail -n 1 "$tmp/err")
+    case $marker in
+      "fleet-hook-ok v1 $name allow"|"fleet-hook-ok v1 $name warn"|"fleet-hook-ok v1 $name block")
+        cat "$tmp/out"
+        sed '$d' "$tmp/err" >&2
+        exit "$status"
+        ;;
+    esac
     ;;
 esac
+
+exec 0<"$tmp/in"
+cleanup
+trap - EXIT HUP INT TERM
+node_fallback "$@"

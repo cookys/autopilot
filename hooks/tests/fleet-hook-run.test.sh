@@ -68,6 +68,7 @@ printf '%s\n' "$@" >"$TEST_TMP/fake.args"
 cat >"$TEST_TMP/fake.stdin"
 printf 'from-fake-out\n'
 printf 'from-fake-err\n' >&2
+printf 'fleet-hook-ok v1 %s %s\n' "$2" "${FAKE_DECISION:-allow}" >&2
 exit "${FAKE_STATUS:-0}"
 EOF
 chmod +x "$TEST_TMP/fake-bin"
@@ -111,6 +112,52 @@ for expected_status in 0 2; do
   fi
 done
 
+for decision in warn block; do
+  FAKE_STATUS=2 FAKE_DECISION="$decision" sh "$WRAP" "$name" extra <"$TEST_TMP/fake.expected.stdin" \
+    >"$TEST_TMP/fake.out" 2>"$TEST_TMP/fake.err"
+  status=$?
+  if [ "$status" -eq 2 ] &&
+     cmp -s "$TEST_TMP/fake.expected.out" "$TEST_TMP/fake.out" &&
+     cmp -s "$TEST_TMP/fake.expected.err" "$TEST_TMP/fake.err"; then
+    ok "binary $decision marker is adopted"
+  else
+    no "binary $decision marker is adopted"
+  fi
+done
+
+cat >"$TEST_TMP/marker-bin" <<'EOF'
+#!/bin/sh
+printf 'binary stdout\n'
+case "$MARKER_MODE" in
+  none) printf 'binary stderr\n' >&2 ;;
+  wrong-name) printf 'fleet-hook-ok v1 another-hook allow\n' >&2 ;;
+  wrong-version) printf 'fleet-hook-ok v2 %s allow\n' "$2" >&2 ;;
+  not-last) printf 'fleet-hook-ok v1 %s allow\nextra\n' "$2" >&2 ;;
+  only) printf 'fleet-hook-ok v1 %s allow\n' "$2" >&2 ;;
+esac
+exit 0
+EOF
+chmod +x "$TEST_TMP/marker-bin"
+export FLEET_HOOK_BIN="$TEST_TMP/marker-bin"
+for mode in none wrong-name wrong-version not-last; do
+  export MARKER_MODE="$mode"
+  if parity "$WRAP" "$block" && [ "$node_status" -eq 2 ]; then
+    ok "$mode marker falls back to Node"
+  else
+    no "$mode marker falls back to Node"
+  fi
+done
+MARKER_MODE=only sh "$WRAP" "$name" <"$TEST_TMP/fake.expected.stdin" \
+  >"$TEST_TMP/marker.out" 2>"$TEST_TMP/marker.err"
+status=$?
+if [ "$status" -eq 0 ] && [ "$(cat "$TEST_TMP/marker.out")" = 'binary stdout' ] &&
+   [ ! -s "$TEST_TMP/marker.err" ]; then
+  ok "marker-only stderr is stripped"
+else
+  no "marker-only stderr is stripped"
+fi
+unset MARKER_MODE
+
 default_bin="$HOME/.local/share/fleet/current/bin/fleet-hook"
 mkdir -p "$(dirname "$default_bin")"
 cp "$TEST_TMP/fake-bin" "$default_bin"
@@ -139,6 +186,7 @@ cat >"$TEST_TMP/broken-bin" <<'EOF'
 #!/bin/sh
 printf 'junk stdout\n'
 printf 'junk stderr\n' >&2
+printf 'fleet-hook-ok v1 %s allow\n' "$2" >&2
 case "$BROKEN_MODE" in
   crash) kill -SEGV $$; exit 99 ;;
   hang) sleep 30; exit 99 ;;
@@ -208,6 +256,7 @@ name=bash-test-timeout-guard
 printf '%s' "$block" >"$TEST_TMP/payload"
 cat >"$TEST_TMP/silent-bin" <<'EOF'
 #!/bin/sh
+printf 'fleet-hook-ok v1 %s allow\n' "$2" >&2
 exit 0
 EOF
 chmod +x "$TEST_TMP/silent-bin"

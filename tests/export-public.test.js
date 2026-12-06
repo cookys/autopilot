@@ -35,6 +35,7 @@ function fixture() {
     // ruled not exported
     '.hippo/r.md': 'h', '.qc/v.json': '{}', 'tools/t.js': 't', 'skill-creator-workspace/s.json': '{}', 'website/index.md': 'w',
     'AGENTS.md': 'am', '.mailmap': 'mm', '.github/workflows/w.yml': 'w', 'docs/mission-x.json': '{}',
+    '.autopilot/mech-receipts/r.json': '{}', '.gitleaksignore': 'g',
     // ruled exported
     '.githooks/pre-commit': 'p', 'config/c.json': '{}', 'docs/README.md': 'dr', 'docs/assets/a.svg': 'a',
     'docs/metrics/m.json': '{}', 'docs/scripts-inventory.md': 'si', 'tsconfig.json': '{}', '.gitignore': 'nothing-here',

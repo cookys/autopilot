@@ -183,7 +183,7 @@ HOOKS_TESTS="$REPO_ROOT/hooks/tests"
 # scripts/lib/test-git-env.sh snippet instead; drop the snippet and the exemption stops applying.
 # Code lines only: a commented-out `# . lib.sh` must not count as a source (BL-0419).
 sources_lib() {
-  grep -Eq '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(\.|source)[[:space:]]+[^#]*lib\.sh' "$1"
+  grep -Eq '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(\.|source)[[:space:]]+[^#]*(lib|lib\/[a-z-]+-prelude)\.sh' "$1"
 }
 lib_exempt() {
   [ "$(basename "$1")" = "test-git-env-bash.test.sh" ] \

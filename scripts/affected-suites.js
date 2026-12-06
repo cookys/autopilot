@@ -114,7 +114,7 @@
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
 // Drops a selected suite whose recorded duration is
 // above --fast-max-suite-seconds (default 10: every suite recorded above 10 s runs only in post-merge-suite), or that has no recorded duration and is listed in
-// serial-suites.txt or carries a `# fast-gate: full-only` line in its first 40 lines, and then the slowest remaining suites until the estimate
+// serial-suites.txt or carries a `# fast-gate: full-only` (or `// ...`) line in its first 40 lines, and then the slowest remaining suites until the estimate
 // (sum of pool durations / jobs, plus the serial tail) fits --fast-budget-seconds (default 300).
 // Each drop prints `deferred-to-post-merge: <path> <secs>s` and is not run (post-merge-suite.sh runs
 // the full affected set). Deferral never exits 3. Prints `fast-gate: selected N of M (full mode would
@@ -946,7 +946,7 @@ function fastPick(changed, headTree) {
 // --fast defers it when no duration is recorded yet (a recorded duration above the cap defers it anyway).
 function fullOnlyHeader(root, rel) {
   try {
-    return /^# fast-gate: full-only\b/m.test(fs.readFileSync(path.join(root, rel), 'utf8').split('\n', 40).join('\n'));
+    return /^(?:#|\/\/) fast-gate: full-only\b/m.test(fs.readFileSync(path.join(root, rel), 'utf8').split('\n', 40).join('\n'));
   } catch { return false; }
 }
 

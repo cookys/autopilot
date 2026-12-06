@@ -247,6 +247,10 @@ ledger_of() { CLAUDE_CONFIG_DIR="$1" node -e "process.stdout.write(require('$REP
 # no rail started from a suite can mkdir/migrate the operator's ~/.gemini.
 export AUTOPILOT_TEST_REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
 export HOME="$HOOK_HOME"
+# go under the sandbox HOME must never download a GOTOOLCHAIN (~240 MB, read-only module cache, rm -rf then fails
+# and the temp dir leaks). Use the local go; -modcacherw keeps any module cache it does write removable.
+export GOTOOLCHAIN=local
+case " ${GOFLAGS:-} " in *" -modcacherw "*) ;; *) export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw" ;; esac
 
 # Some hooks also write to os.tmpdir() (accumulator.js, batch-format.js,
 # suggest-compact.js, intent-capture.js SESSION_TOOL_COUNTER). Redirect TMPDIR
@@ -514,8 +518,9 @@ cleanup_test_tmp() {
   if [ -n "$__TEST_SHORT_LOCK_FD" ]; then
     { exec {__TEST_SHORT_LOCK_FD}>&-; } 2>/dev/null || true
   fi
-  [ -n "$TEST_SHORT_TMP" ] && rm -rf "$TEST_SHORT_TMP"
+  [ -n "$TEST_SHORT_TMP" ] && { chmod -R u+w "$TEST_SHORT_TMP" 2>/dev/null; rm -rf "$TEST_SHORT_TMP"; }
   [ -n "$__TEST_OWN_LIVE_DIR" ] && rm -rf "$__TEST_OWN_LIVE_DIR"
+  chmod -R u+w "$TEST_TMP" 2>/dev/null || true
   rm -rf "$TEST_TMP"
 }
 trap cleanup_test_tmp EXIT

@@ -191,7 +191,8 @@ CODEX_DIRTY_TREE_DEST="hooks/dirty-protected-paths.js"
 # scripts/pm-ask.js needs askpm-log.js).
 # Same-name mirrors only: this does not register additional Codex hooks.
 # scripts/lane-rule-landing-scan.js needs lane-rule-landing-guard.js.
-CODEX_HOOK_LIBS=(live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js)
+# owner-question-guard.js and askpm-log.js need transcript-reader-lib.js, which needs state-checkpoint-lib.js.
+CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js stop-aggregator-lib.js lane-rule-landing-guard.js)
 PLUGIN_MANIFEST="$PLUGIN/.codex-plugin/plugin.json"
 
 if [ ! -d "$SRC" ]; then

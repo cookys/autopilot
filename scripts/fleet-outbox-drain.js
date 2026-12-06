@@ -71,7 +71,8 @@ function main(env = process.env) {
         if (g.open) { hubDown = true; break; }
         const res = spawnSync(r.bin, r.argv, {
           input: r.stdin == null ? undefined : r.stdin, encoding: 'utf8', killSignal: 'SIGKILL',
-          timeout: sendMs, // a probe send gets the full send timeout: a slow but alive hub must be able to close the breaker stdio: ['pipe', 'ignore', 'ignore'], env: { ...env, ...(r.env || {}) },
+          // A probe send gets the full send timeout: a slow but alive hub must be able to close the breaker.
+          timeout: sendMs, stdio: ['pipe', 'ignore', 'ignore'], env: { ...env, ...(r.env || {}) },
         });
         const failed = breaker.isHubFailure({ timedOut: Boolean(res.error && res.error.code === 'ETIMEDOUT'), signal: res.signal, status: res.status });
         breaker.report(env, r.bin, g, failed);

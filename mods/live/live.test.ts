@@ -107,7 +107,7 @@ const ROOT = 'root-1'
 const SID_A = 'sid-aaaa'
 const SID_B = 'sid-bbbb'
 const BAND_FACTS = LIVE + '/autopilot/band-facts/' + SID_A + '.json'
-const isBandFactsWrite = (p: string) => p === BAND_FACTS || p === BAND_FACTS + '.tmp'
+const isBandFactsWrite = (p: string) => p === BAND_FACTS || p === BAND_FACTS + '.tmp' || p.includes('/seat-tps/') // seat-tps/<sid>.json (the 15 s seat.tps hand-off) is the one other file the tick writes
 const CWD = '/work/repo/sub'
 const PUBLISHED = '2026-10-04T10:00:00.000Z'
 const NOW_FRESH = Date.parse('2026-10-04T10:00:30.000Z')
@@ -2360,6 +2360,22 @@ test('band facts: the refresh loop writes band-facts/<sid>.json and nothing else
   expect(Object.keys(docKeys.spend)).toEqual(['usd', 'cap_usd'])
 })
 
+test('seat.tps: every 15 s the tick writes seat-tps/<sid>.json {at_ms, main, sub} and starts scripts/seat-tps.js on it, once per 15 s', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  const w = world(on, base())
+  await start($, 'terminal')
+  await w.clock.advance(20000)
+  const file = w.writes.find(p => p.includes('/seat-tps/'))
+  expect(file).toBeDefined()
+  const doc = JSON.parse(w.bodies[file as string]) as { at_ms: number; main: number; sub: number }
+  expect([doc.main, doc.sub]).toEqual([0, 0])
+  const kicks = ran.filter(a => a.includes('scripts/seat-tps.js'))
+  expect(kicks.length).toBeGreaterThan(0)
+  expect(kicks.length).toBeLessThanOrEqual(2)
+  expect(kicks[0]).toContain('--file ' + file)
+})
+
 test('band facts: two ticks 5s apart both rewrite written_at_ms; cleanup retires a dead session and an old tmp', async ($, on) => {
   const files = base()
   const dir = LIVE + '/autopilot/band-facts'
@@ -3532,7 +3548,7 @@ const g33Str = async ($: any, maxRows = BAND_PROPS.maxRows, bodyColumns = BAND_P
 }
 const g33Ran = (on: On) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js')) ran.push(line) } return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js') && !line.includes('scripts/seat-tps.js')) ran.push(line) } return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
   return ran
 }
 // PM G33 (TUI guideline 1.1 rule 3): an alive forge-stats whose heartbeat says `summary_row: true` is handed ONE row under the band's own two; anything else is never asked.
@@ -3729,7 +3745,7 @@ test('review fix: consolefeed-session-reset: a second session.start on the same 
 // C1 U6: the console pane's pages. The snapshot source answers null until C2, so team / quota / hosts say 無來源 (no table); 本席 folds this session's 現況, 派工 and 審查 under their names.
 test('C1 U6: console pane: 團隊 · 額度 · 主機 say 無來源 while there is no snapshot, and 本席 carries 現況 · 派工 · 審查 (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { ran.push(unnice(e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/seat-tps.js')) ran.push(line) } return { value: { exitCode: 0, stdout: '[]', stderr: '' } } })
   const w = world(on, consoleFiles())
   await start($, 'terminal')
   await w.clock.advance(5_000) // the tick turns the mode on
@@ -3911,7 +3927,7 @@ test('G33a review g1: the heartbeat file is not the gate: a link, a non-file, an
 })
 test('G23 Fleet tab: a failing `fleet` says so; a tick while another tab shows still runs the CLI and the tab stays never-fetched (terminal)', async ($, on) => {
   const ran: string[] = []
-  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js')) ran.push(line) } return { value: { exitCode: 1, stdout: '', stderr: 'fleet: hub unreachable' } } })
+  on('process.run', ($$: any, e: any) => { { const line = unnice(e.argv as string[]).join(' '); if (!line.includes('scripts/pm-ask.js') && !line.includes('scripts/seat-tps.js')) ran.push(line) } return { value: { exitCode: 1, stdout: '', stderr: 'fleet: hub unreachable' } } })
   const w = worldEn(on, base())
   await start($, 'terminal')
   await paneParts($, 'terminal', 'now')

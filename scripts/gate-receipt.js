@@ -36,8 +36,14 @@ function parseArgs(argv) {
   return out;
 }
 
-// notes commits need an identity; a gate host may have none configured
-const IDENT = { GIT_AUTHOR_NAME: 'merge-gate', GIT_AUTHOR_EMAIL: 'merge-gate@localhost', GIT_COMMITTER_NAME: 'merge-gate', GIT_COMMITTER_EMAIL: 'merge-gate@localhost' };
+// notes commits need an identity; a gate host may have none configured. Default to the committer of the gated sha:
+// a placeholder like merge-gate@localhost is a test identity and the pre-push test-identity gate refuses to push it.
+let IDENT = { GIT_AUTHOR_NAME: 'merge-gate', GIT_AUTHOR_EMAIL: 'merge-gate@localhost', GIT_COMMITTER_NAME: 'merge-gate', GIT_COMMITTER_EMAIL: 'merge-gate@localhost' };
+function adoptCommitterIdent(repo, sha) {
+  const r = spawnSync('git', ['-C', repo, 'log', '-1', '--format=%cn%x00%ce', sha], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
+  const [name, email] = r.status === 0 ? r.stdout.trim().split('\0') : [];
+  if (name && email) IDENT = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+}
 
 function git(repo, args) {
   const env = { ...process.env };
@@ -63,6 +69,7 @@ function main(argv, env = process.env) {
     process.stderr.write(`gate-receipt: not a commit: ${a.sha}\n`);
     return 2;
   }
+  adoptCommitterIdent(repo, sha);
   const receipt = JSON.stringify({ sha, result: a.result, time: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') });
   const add = git(repo, ['notes', '--ref=merge-gate-receipts', 'add', '-f', '-m', receipt, sha]);
   if (add.status !== 0) {

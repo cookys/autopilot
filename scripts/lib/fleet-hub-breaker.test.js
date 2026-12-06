@@ -149,11 +149,14 @@ test('identity cache: hit per session, never crosses sessions, invalidated by FL
   assert.strictEqual(sb.whoamis(), n + 1);
 });
 
-test('identity cache does not store failures', () => {
+test('identity cache never stores a failure as an identity; a failure is only held briefly (C3: once per process group)', () => {
   const sb = sandbox();
   fs.writeFileSync(sb.bin, '#!/bin/sh\nexit 3\n', { mode: 0o755 });
   assert.strictEqual(who(sb, 'sess-F').ok, false);
-  assert.strictEqual(who(sb, 'sess-F').cached, undefined);
+  const again = who(sb, 'sess-F');
+  assert.strictEqual(again.ok, false);
+  assert.strictEqual(again.address, null);
+  assert.strictEqual(require('./fleet-identity-cache.js').get(sb.env, 'sess-F', sb.bin), null);
 });
 
 test('negative control: a breaker that answers ok with empty stdout while open turns the suite red', () => {

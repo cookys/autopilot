@@ -433,6 +433,8 @@ async function run(stdinText, opts = {}) {
       const key = `AUTOPILOT_${m.stem.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
       if (/^(off|0|false|no)$/i.test(String(env[key] || '').trim())) auditOverride(env, m.stem, `env ${key}=${String(env[key]).trim()}`, payload.session_id, deriveTaskId(env, payload));
     }
+    // Members are separate parallel processes; resolve the seat once here so they all hit the identity cache (success or failure) instead of each asking the courier.
+    try { require('../scripts/lib/fleet-task.js').whoamiSession(payload.session_id, { env, timeoutMs: 1500 }); } catch { /* members resolve for themselves */ }
     const results = await Promise.all(table.map((m) => runMember(m, stdinText, dir, env)));
     // Stop-class timeout is the same as a member reporting stop_unknown. Record-class stays an error
     // and is audited as unknown below.

@@ -427,7 +427,8 @@ test('hooks.json registers one parallel chain for every PARALLEL_MEMBERS hook', 
   const hooksJson = JSON.parse(fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8'));
   const members = require(LIB).PARALLEL_MEMBERS;
   assert.ok(wiringOk(members, hooksJson));
-  for (const m of MEMBERS) assert.ok(members.includes(m) || m === 'intent-capture', `${m} is still wired`);
+  // reload-watch registers on its own via fleet-hook-run.sh (fleet-hookq), so it is no longer a chain member
+  for (const m of MEMBERS.filter((x) => x !== 'reload-watch')) assert.ok(members.includes(m) || m === 'intent-capture', `${m} is still wired`);
   // negative controls: dropping a member, or registering one directly as well, is detected
   assert.ok(!wiringOk(members.slice(1), hooksJson));
   const dup = JSON.parse(JSON.stringify(hooksJson));
@@ -457,10 +458,11 @@ const OBSERVERS = ['intent-capture', 'audit-log', 'log-error'];
 function runOld(dir, members, input, env, killMs = 20000) {
   const tool = JSON.parse(input).tool_name;
   const units = [];
-  const obs = members.filter((s) => OBSERVERS.includes(s));
+  // the real observers share one chain process in the old shape; stand-in scripts in a fake dir run one process each
+  const obs = dir === HOOKS ? members.filter((s) => OBSERVERS.includes(s)) : [];
   if (obs.length) units.push({ stem: obs[0], argv: [path.join(HOOKS, 'post-tool-chain.js'), ...obs] });
   for (const s of members) {
-    if (OBSERVERS.includes(s) || !hit(s, tool)) continue;
+    if ((dir === HOOKS && OBSERVERS.includes(s)) || !hit(s, tool)) continue;
     units.push({ stem: s, argv: [path.join(dir, `${s}.js`), ...PARALLEL_SPEC[s].args] });
   }
   return units.map(({ stem, argv }) => {
@@ -518,10 +520,10 @@ function fakeDir(scripts) {
   return d;
 }
 const FAKES = {
-  'reload-watch': `const p=JSON.parse(fs.readFileSync(0,'utf8'));${ctxScript('first').replace('"first"', '"first "+p.tool_name')}process.exit(0);`,
+  'intent-capture': `const p=JSON.parse(fs.readFileSync(0,'utf8'));${ctxScript('first').replace('"first"', '"first "+p.tool_name')}process.exit(0);`,
   'failure-escalation': 'process.stdout.write("half");throw new Error("kaput");',
   'secret-output-redact': 'process.stdout.write("never");for(;;);',
-  'no-op-rerun-guard': 'fs.writeSync(2,"BLOCKED: no\\n");process.exit(2);',
+  'audit-log': 'fs.writeSync(2,"BLOCKED: no\\n");process.exit(2);',
   'pm-output-cap': `process.on('exit',()=>{});if(require.main===module){${ctxScript('last')}}`,
 };
 const BASH = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: {}, session_id: 's' });
@@ -538,7 +540,7 @@ function assertSame({ old, neu }) {
 }
 
 test('parallel: a throwing member and a hung member (busy loop) do not affect the others', () => {
-  const { 'no-op-rerun-guard': _drop, ...rest } = FAKES;
+  const { 'audit-log': _drop, ...rest } = FAKES;
   const r = fakeRun(rest);
   assertSame(r);
   assert.strictEqual(r.neu.status, 0);
@@ -549,7 +551,7 @@ test('parallel: a throwing member and a hung member (busy loop) do not affect th
 });
 
 test('parallel: exit 2 alone stays exit 2 with that stderr; beside JSON output it becomes decision:block and nothing is lost', () => {
-  const alone = fakeRun({ 'no-op-rerun-guard': FAKES['no-op-rerun-guard'], 'failure-escalation': 'process.stderr.write("noise\\n");' });
+  const alone = fakeRun({ 'audit-log': FAKES['audit-log'], 'failure-escalation': 'process.stderr.write("noise\\n");' });
   assert.strictEqual(alone.neu.status, 2);
   assert.strictEqual(alone.neu.stderr, 'BLOCKED: no\n');
   assert.strictEqual(alone.neu.stdout, '');
@@ -571,12 +573,12 @@ test('parallel: negative controls, a chain without the time cap or without conte
     return path.join(d, 'post-tool-chain.js');
   };
   const noCap = mutant('timer = setTimeout(() => {\n            if (retired) return;', 'timer = setTimeout(() => {\n            return;');
-  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'secret-output-redact': FAKES['secret-output-redact'] }, noCap)));
+  assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'secret-output-redact': FAKES['secret-output-redact'] }, noCap)));
   // the executor must continue after a stuck member: without the relaunch the later member is lost
   const noResume = mutant('worker.unref();\n            launch(first + current + 1);', 'worker.unref();\n            resolve();');
   assert.throws(() => assertSame(fakeRun({ 'secret-output-redact': FAKES['secret-output-redact'], 'pm-output-cap': FAKES['pm-output-cap'] }, noResume)));
   const noMerge = mutant("join(merged[key], hookKey, hookValue)", 'void 0');
-  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'pm-output-cap': FAKES['pm-output-cap'] }, noMerge)));
+  assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'pm-output-cap': FAKES['pm-output-cap'] }, noMerge)));
 });
 
 test('parallel: when both rewrite the Bash output, truncation and redaction both survive', () => {
@@ -663,7 +665,7 @@ test('parallel: exit listeners and try/catch around process.exit keep the standa
     'uncaught error, listener blocks': 'process.on("exit",()=>{process.exitCode=2});throw new Error("x");',
   };
   for (const [name, body] of Object.entries(cases)) {
-    const r = fakeRun({ 'no-op-rerun-guard': body });
+    const r = fakeRun({ 'failure-escalation': body });
     assert.strictEqual(r.neu.status, r.old[0].code, `${name}: ${r.neu.stderr}`);
     if (!/throw/.test(body)) assert.strictEqual(r.neu.stderr, r.old[0].err, name);
   }
@@ -672,7 +674,7 @@ test('parallel: exit listeners and try/catch around process.exit keep the standa
 // --- review class 3: the multiplexer's time cap when its process group is already gone ---
 test('parallel: a timeout whose process group already exited does not take the chain down', () => {
   const r = fakeRun({
-    'reload-watch': FAKES['reload-watch'],
+    'intent-capture': FAKES['intent-capture'],
     'opt-in-multiplexer': `module.exports={hasEnabled:()=>true};if(require.main===module){require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},5000)'],{detached:true,stdio:'inherit'}).unref();}`,
   });
   assert.strictEqual(r.neu.status, 0, r.neu.stderr);

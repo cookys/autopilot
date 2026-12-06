@@ -83,7 +83,7 @@ function mutant(name, from, to) {
 const calls = () => (fs.existsSync(path.join(STUBDIR, 'calls.log')) ? fs.readFileSync(path.join(STUBDIR, 'calls.log'), 'utf8').split('\n').filter(Boolean) : []);
 const clearCalls = () => fs.rmSync(path.join(STUBDIR, 'calls.log'), { force: true });
 const REAL = path.join(HOOKS, 'pm-backlog-stop-gate.js');
-const fresh = () => { fs.rmSync(path.join(LIVE, 'pm-backlog-gate'), { recursive: true, force: true }); fs.rmSync(PATROL, { force: true }); fs.rmSync(AUDIT, { force: true }); };
+const fresh = () => { fs.rmSync(path.join(LIVE, 'pm-backlog-gate'), { recursive: true, force: true }); fs.rmSync(path.join(LIVE, 'fleet-hub-breaker'), { recursive: true, force: true }); fs.rmSync(PATROL, { force: true }); fs.rmSync(AUDIT, { force: true }); };
 
 // ---- scenarios ----
 

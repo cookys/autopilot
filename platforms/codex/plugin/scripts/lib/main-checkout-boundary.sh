@@ -125,6 +125,9 @@ function counted(abs) {
   if (branch) {
     const ref = `.git/refs/heads/${branch}`;
     if (rel === ref || rel === `${ref}.lock` || rel.startsWith(`${ref}/`)) return false;
+    // git 2.4x+ takes packed-refs.lock for any own-branch ref update; only the lock is exempt,
+    // a rename onto .git/packed-refs still counts (it lands on the catch-all below).
+    if (rel === '.git/packed-refs.lock') return false;
   }
   // GIT_CATCHALL_COUNT: hooks, tags, remotes, replace, notes, other branch refs,
   // HEAD/index/config/packed-refs, and any other .git path. Uncertain counts.

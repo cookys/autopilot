@@ -1,0 +1,7 @@
+{
+  "receipt_type": "plan_depth0_freeze",
+  "pm_message_id": "01M95WQAKT6PB0B1RY6J91MWKD",
+  "frozen_plan_sha256": "6fea9bebf7c48e62848c0e561ebd79484173b322a46eb6755a1815184915d42c",
+  "logical_plan_id": "autopilot-loop-convergence",
+  "generation": 2
+}

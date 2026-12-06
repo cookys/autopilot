@@ -27,6 +27,7 @@ const FAKE_FLEET = [
   "if (a[0] === 'tasks' && a.includes('--all') && process.env.FAKE_ALL_EXIT) { process.stderr.write('fleet: the hub list was cut at its limit\\n'); process.exit(Number(process.env.FAKE_ALL_EXIT)); }",
   "if (a[0] === 'tasks' && process.env.FAKE_HIDDEN_NOTE) process.stderr.write('fleet: 822 unlabeled observed runs hidden (--runs shows them)\\n');",
   "if (a[0] === 'tasks' && process.env.FAKE_ROOT_GARBAGE) { process.stdout.write('not a tree\\n'); process.exit(0); }",
+  "if (a[0] === 'tasks' && has('tasks.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(path.join(d, 'tasks.slow'), 'utf8')) * 1000);",
   "if (a[0] === 'tasks') { if (has('tasks.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); } const raw = has('tasks.json') ? fs.readFileSync(path.join(d, 'tasks.json'), 'utf8') : '[]'; if (a.includes('--root')) { const rows = JSON.parse(raw); const root = a[a.indexOf('--root') + 1]; process.stdout.write(require(" + JSON.stringify(path.resolve(__dirname, '../scripts/lib/g6-fleet-fields.js')) + ").rootTreeText(rows, root)); process.exit(0); } process.stdout.write(raw); process.exit(0); }",
   "const id = a[2];",
   "if (has(id + '.trunc')) { process.stderr.write('truncated\\n'); process.exit(3); }",
@@ -41,6 +42,7 @@ function fakeDir(spec = {}) {
   const dir = fs.mkdtempSync(path.join(TMP, 'ff-'));
   for (const [id, v] of Object.entries(spec)) {
     if (id === 'tasks' && v === 'trunc') fs.writeFileSync(path.join(dir, 'tasks.trunc'), '');
+    else if (id === 'tasks' && v && v.slow) fs.writeFileSync(path.join(dir, 'tasks.slow'), String(v.slow));
     else if (id === 'tasks') fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(v));
     else if (v === 'trunc') fs.writeFileSync(path.join(dir, id + '.trunc'), '');
     else if (v === 'notfound') fs.writeFileSync(path.join(dir, id + '.notfound'), '');
@@ -965,4 +967,13 @@ test('W5 follow-up: accept passes when the 後續 task is a live ancestor; unrel
   assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: t, [P]: show({ task_id: P, state: 'cancelled' }), tasks: [] }) })), 'a cancelled ancestor is refused');
   const noParent = show({ task_id: A, result: `做完了，建議下一步另開單\n後續: task:${P}` });
   assert.ok(denied(bash(`fleet task accept ${A}`, { env: env({ [A]: noParent, [P]: show({ task_id: P, state: 'running' }), tasks: [] }) })), 'a task with no parent chain has no ancestor to name');
+});
+
+// 01M94P0FM2: a slow `fleet tasks --root` (the subtree aid) must not eat the budget the follow-up show needs.
+// Old code gave the list the whole budget: it slept, then the follow-up show hit "budget exhausted" and the accept was blocked.
+test('accept with a 後續 line: a slow subtree list leaves budget for the follow-up show', () => {
+  const env = { AUTOPILOT_PM_TERMINAL_GUARD: '1', ...fakeDir({ tasks: { slow: 4 }, [C]: { task_id: C, state: 'running', parent_task_id: A, done_when: { total: 0, checked: 0 }, done_when_items: [], result: null } }) };
+  const r = mcp('accept', { task_id: A, note: `後續: task:${C}` }, { env, timeout: 8000 });
+  assert.ok(passed(r), r.stderr);
+  assert.doesNotMatch(r.stderr, /budget exhausted/);
 });

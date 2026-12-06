@@ -19,7 +19,16 @@ const LOCK_STALE_MS = 12000; // the probe runs with the caller's timeout (hooks 
 
 function stateBase(env) {
   const live = env.AUTOPILOT_LIVE_DIR;
-  return live || (env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, 'autopilot') : path.join(os.tmpdir(), `autopilot-${process.getuid ? process.getuid() : 'u'}`));
+  if (live) return live;
+  if (env.XDG_RUNTIME_DIR) return path.join(env.XDG_RUNTIME_DIR, 'autopilot');
+  // Shared tmpdir fallback: another uid could pre-create this name and plant entries (review 01M95135PP). Use it only
+  // when it is a real directory owned by us with no group/other access; otherwise throw, and every caller falls back
+  // to a plain uncached read.
+  const dir = path.join(os.tmpdir(), `autopilot-${process.getuid ? process.getuid() : 'u'}`);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid()) || (st.mode & 0o077)) throw new Error(`unsafe state dir ${dir}`);
+  return dir;
 }
 
 function files(env, bin) {

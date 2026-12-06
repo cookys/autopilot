@@ -187,3 +187,43 @@ process.stdout.write(JSON.stringify(cachedFleetRead(['tasks','--all','--json'], 
   assert.strictEqual(fs.readdirSync(path.join(sb.live, 'fleet-hub-breaker')).filter((f) => f.endsWith('.json')).length, 0, 'breaker must be closed');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+// Review 01M95135PP 🟡: the shared-tmpdir fallback must refuse a directory another uid could have planted.
+test('tmpdir fallback refuses a group/other-writable state dir', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-breaker-base-'));
+  const env = { PATH: process.env.PATH, TMPDIR: root };
+  const code = `const os=require('os');process.env.TMPDIR=${JSON.stringify(root)};const {stateBase}=require(${JSON.stringify(LIB)});try{process.stdout.write(stateBase({}))}catch(e){process.stdout.write('THROW')}`;
+  const ok = spawnSync(process.execPath, ['-e', code], { env, encoding: 'utf8' }).stdout;
+  assert.ok(ok.startsWith(root), `own 0700 dir is used, got ${ok}`);
+  fs.chmodSync(ok, 0o777);
+  const bad = spawnSync(process.execPath, ['-e', code], { env, encoding: 'utf8' }).stdout;
+  assert.strictEqual(bad, 'THROW');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+// Review 01M95135PP 🟡: SessionStart invalidates with the default bin; an entry cached under another bin path must go too.
+test('identity invalidate(sid) clears an entry cached under a different bin path', () => {
+  const sb = sandbox();
+  const ic = require('./fleet-identity-cache.js');
+  ic.put(sb.env, 'sid-x', '/some/other/fleet', 'ns/cour/seat-a');
+  assert.strictEqual(ic.get(sb.env, 'sid-x', '/some/other/fleet'), 'ns/cour/seat-a');
+  ic.invalidate(sb.env, 'sid-x', 'fleet');
+  assert.strictEqual(ic.get(sb.env, 'sid-x', '/some/other/fleet'), null);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// Review 01M95135PP 🟡: with the default bare `fleet`, the probe cache must key on the resolved binary so a fleet
+// upgrade (new mtime/size) is re-probed instead of serving the old verdict for 10 min.
+test('fleet-decision probe cache re-probes after the bare-name fleet binary changes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-breaker-dec-'));
+  const binDir = path.join(root, 'bin'); fs.mkdirSync(binDir);
+  const fleet = path.join(binDir, 'fleet');
+  fs.writeFileSync(fleet, '#!/bin/sh\nprintf "usage:\\n  fleet send\\n"\n', { mode: 0o755 });
+  const env = { PATH: `${binDir}:${process.env.PATH}`, HOME: root, AUTOPILOT_LIVE_DIR: path.join(root, 'live') };
+  const code = `process.stdout.write(require(${JSON.stringify(path.join(__dirname, 'fleet-decision.js'))}).probe())`;
+  const p = () => spawnSync(process.execPath, ['-e', code], { env, encoding: 'utf8' }).stdout;
+  assert.strictEqual(p(), 'unsupported');
+  fs.writeFileSync(fleet, '#!/bin/sh\nprintf "usage:\\n  fleet send\\n  fleet decision ask\\n"\n', { mode: 0o755 });
+  assert.strictEqual(p(), 'supported', 'upgraded fleet must be re-probed, not served the cached verdict');
+  fs.rmSync(root, { recursive: true, force: true });
+});

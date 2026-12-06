@@ -23,9 +23,7 @@ function clampTtl(ttlMs) {
 }
 
 function cacheDir(env) {
-  const live = env.AUTOPILOT_LIVE_DIR;
-  const base = live || (env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, 'autopilot') : path.join(os.tmpdir(), `autopilot-${process.getuid ? process.getuid() : 'u'}`));
-  return path.join(base, 'fleet-read-cache');
+  return path.join(breaker.stateBase(env), 'fleet-read-cache');
 }
 
 // Caller-dependent reads: `--mine` is the seat this shell runs under and `pm ...` answers for the calling seat.

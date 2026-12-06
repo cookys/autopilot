@@ -341,7 +341,9 @@ function runFloor(binPath, args, timeoutMs, maxBuffer) {
   const g = breaker.begin(process.env, binPath);
   if (g.open) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
   // A probe gets the rest of the budget (runFleet applies it), up to 1.5 s, so a slow but alive hub closes the breaker.
-  const r = runFleet(binPath, args, g.probe ? Math.min(timeoutMs, 1500) : (hookDeadline === null ? timeoutMs : HUB_READ_CAP_MS), maxBuffer);
+  // Under a Stop / prompt budget the probe is bounded like any other read (R8: a probe that used the rest of the 1 s budget
+  // made every Stop after a >=10 s turn cost ~1 s). Outside those events it may use up to 1.5 s.
+  const r = runFleet(binPath, args, hookDeadline !== null ? HUB_READ_CAP_MS : (g.probe ? Math.min(timeoutMs, 1500) : timeoutMs), maxBuffer);
   breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal), hookDeadline !== null ? 'soft' : 'hard');
   return r;
 }
@@ -366,8 +368,9 @@ function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
   timeoutMs = hubReadMs(timeoutMs);
   if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
   const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env, cut: hookDeadline !== null,
-    // The breaker probe may use the rest of the budget (up to 1.5 s) so a slow but alive hub can close it.
-    probeCapMs: callMs(1500) });
+    // Outside Stop / prompt the probe may use up to 1.5 s so a slow but alive hub can close the breaker; under the hook
+    // budget it is bounded by the same per-read cap (R8 per-event bar).
+    probeCapMs: hookDeadline !== null ? HUB_READ_CAP_MS : callMs(1500) });
   if (r.ok) return { status: r.status, stdout: r.stdout, stderr: r.stderr || '' };
   const res = { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
   if (r.why === 'timeout') res.error = { code: 'ETIMEDOUT' };

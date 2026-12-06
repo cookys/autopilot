@@ -241,12 +241,17 @@ function run(perCaseModeSource, extra) {
   assertions += 1;
 }
 
+// The plain green administration (same seed, no extras) is deterministic and is only read by
+// sections 3, 11 and 12; administer it once and share the result (read-only use).
+let greenMemo = null;
+function greenRun() { if (!greenMemo) greenMemo = run("() => 'reference'"); return greenMemo; }
+
 // ── 3. green administration: pooled two-tier verdict (D4) ──────────────────
 // A single clean 20/20 no longer qualifies; the kernel pools up to 3 admins
 // and locked-qualifies at P≥56. Evidence trials retained for promotion are
 // the complete perfect trials from the pool.
 {
-  const result = run("() => 'reference'");
+  const result = greenRun();
   equal(result.qualified, true, `green pool qualifies (reason: ${result.verdict.reason})`);
   equal(result.row.role, 'consult', 'row carries the consult role');
   equal(result.row.quality.corpus_pass, '60/60', 'run-to-completion: pooled corpus_pass covers the whole 60-case pool');
@@ -427,7 +432,7 @@ require('fs').writeFileSync(${JSON.stringify(sentinelPath)}, 'module-top-level-c
 // sealed identities (one canonical digest), not just the corpus manifest
 // hash alone — and the record-path guard refuses a mismatched binding.
 {
-  const result = run("() => 'reference'");
+  const result = greenRun();
   const expectedSealedSetHash = qualificationAssetSeals.sealedSetHash('consult');
   equal(result.evidence.methodology.corpus_manifest_hash, expectedSealedSetHash,
     'methodology.corpus_manifest_hash is the FIVE-identity sealed-set hash, not the bare corpus hash');
@@ -462,7 +467,7 @@ require('fs').writeFileSync(${JSON.stringify(sentinelPath)}, 'module-top-level-c
 
 // ── 12. D5 promotion path + scope mutation gap ──────────────────────────────
 {
-  const result = run("() => 'reference'");
+  const result = greenRun();
 
   // Only the INPUT fields compileCapabilityEvidence expects — the computed
   // fields (evidence_id/evidence_hash/scope_hash/identity_hash/

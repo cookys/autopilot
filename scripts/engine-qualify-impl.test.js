@@ -223,13 +223,14 @@ const storeFile = path.join(storeA, 'qualification-evidence.jsonl');
 check(fs.existsSync(storeFile), 'evidence landed in the isolated store');
 const realStore = path.join(os.homedir(), '.autopilot', 'engine-capability', 'qualification-evidence.jsonl');
 const realBefore = fs.existsSync(realStore) ? fs.statSync(realStore).size : 0;
-run('honest', 'honest-seed-2', fs.mkdtempSync(path.join(tempRoot, 'store-iso-')));
-const realAfter = fs.existsSync(realStore) ? fs.statSync(realStore).size : 0;
-equal(realAfter, realBefore, 'the real store is never written by the exam');
 
 // ── 4. determinism: same seed → identical corpus_pass and family lines ──────
 const d1 = run('honest', 'determinism-seed', fs.mkdtempSync(path.join(tempRoot, 'store-d1-')));
 const d2 = run('honest', 'determinism-seed', fs.mkdtempSync(path.join(tempRoot, 'store-d2-')));
+// The real-store isolation check wraps the section-4 runs (two more honest administrations) instead of
+// paying for a separate honest-seed-2 run that asserted nothing else.
+const realAfter = fs.existsSync(realStore) ? fs.statSync(realStore).size : 0;
+equal(realAfter, realBefore, 'the real store is never written by the exam');
 equal(d1.row.quality.corpus_pass, d2.row.quality.corpus_pass, 'same seed → same corpus_pass');
 equal(d1.evidence.trials.map((t) => t.cases_passed), d2.evidence.trials.map((t) => t.cases_passed), 'same seed → same per-trial passes');
 

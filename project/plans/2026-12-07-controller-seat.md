@@ -27,15 +27,15 @@ Fleet task 01M963A61F6VDNRXEP83H65XXV。依 PM 裁定 8 點（msg 01M963KFRMJ7QN
 
 | 列 | 內容 | 擁有席 | 完成條件（真席讀回加反向探針） | 刪除 |
 |---|---|---|---|---|
-| C1 | ops-2 基準（第 7 點，見下節），改版前先量並貼數字 | autopilot 設計，hangar 在 ops-2 取資料 | 三項各有樣本數與數值，貼在單上；探針：任一項樣本數 0 時回報「未量到」，不得填 0 | 無 |
-| C2 | 派工腳本（第 1 點）：CLI 與 MCP 都可呼叫，/work 為薄殼。從單號生成 brief，依 class 選 Engine；只補缺漏欄位、不覆寫已有值，並印出補了哪些；背景啟動後立刻回 worker id；同單重送回原 worker | autopilot（courier 共用同一支，由 fleet 接） | 在 ops-2 真席：對一張缺 3 個欄位的真單執行，印出補的 3 欄、worker id 在 5 秒內回；同單再送一次回同一個 worker id，process 數仍為 1。反向探針：已有 Engine 的單送出後 Engine 不被改寫；單號不存在時退非 0 並寫明原因 | 無（先立腳本，刪除在 C3） |
+| C1 | 試點席 基準（第 7 點，見下節），改版前先量並貼數字 | autopilot 設計，hangar 在 試點席 取資料 | 三項各有樣本數與數值，貼在單上；探針：任一項樣本數 0 時回報「未量到」，不得填 0 | 無 |
+| C2 | 派工腳本（第 1 點）：CLI 與 MCP 都可呼叫，/work 為薄殼。從單號生成 brief，依 class 選 Engine；只補缺漏欄位、不覆寫已有值，並印出補了哪些；背景啟動後立刻回 worker id；同單重送回原 worker | autopilot（courier 共用同一支，由 fleet 接） | 在 試點席 真席：對一張缺 3 個欄位的真單執行，印出補的 3 欄、worker id 在 5 秒內回；同單再送一次回同一個 worker id，process 數仍為 1。反向探針：已有 Engine 的單送出後 Engine 不被改寫；單號不存在時退非 0 並寫明原因 | 無（先立腳本，刪除在 C3） |
 
 ### 第 2 步：表頭檢查收成一支（含 W2），舊檢查同步下架
 
 | 列 | 內容 | 擁有席 | 完成條件 | 刪除 |
 |---|---|---|---|---|
-| C3 | 單一表頭檢查器（第 2 點）：一次列出全部缺項。W2：檢查器自己讀取失敗（設定檔壞、單讀不到）只警告、放行；壞單（缺必填欄位、非法 Fleet-Task）仍擋。同一推送下架 I1 的表頭逐項拒絕與 I2 的重複段 | autopilot | ops-2 真席：送缺 Engine 加缺 Size 的 dispatch，一次回兩項缺項（不是兩次來回）；弄壞設定檔後送合法單，只警告並放行；送壞單仍被擋。探針：還原舊 hook 時同一輸入需兩次才列全（證明新舊差異）；grep 不到 I1 的 denyIfMissingCostLine、I2 的 pm-check 段 | I1 表頭類各 deny 與其 config 旗標（require_engine_header、require_cost_line、brief_size_used_by），I2 :1173–1190 |
-| C4 | courier 路由（第 3 點）：已有 worker 的單，後續訊息直送 worker；一般新單附派工參數；只有 P0、需要裁決、派工失敗、worker 失聯四種叫醒主線 | fleet | ops-2 真席：5 則一般訊息不喚醒主線（主線 turn 數不增加）；P0、裁決、派工失敗、worker 殺掉後失聯各 1 次都喚醒。探針：把派工參數拿掉，一般新單退回舊路（喚醒主線），並寫 log | courier 現行「全部叫醒主線」預設分支 |
+| C3 | 單一表頭檢查器（第 2 點）：一次列出全部缺項。W2：檢查器自己讀取失敗（設定檔壞、單讀不到）只警告、放行；壞單（缺必填欄位、非法 Fleet-Task）仍擋。同一推送下架 I1 的表頭逐項拒絕與 I2 的重複段 | autopilot | 試點席 真席：送缺 Engine 加缺 Size 的 dispatch，一次回兩項缺項（不是兩次來回）；弄壞設定檔後送合法單，只警告並放行；送壞單仍被擋。探針：還原舊 hook 時同一輸入需兩次才列全（證明新舊差異）；grep 不到 I1 的 denyIfMissingCostLine、I2 的 pm-check 段 | I1 表頭類各 deny 與其 config 旗標（require_engine_header、require_cost_line、brief_size_used_by），I2 :1173–1190 |
+| C4 | courier 路由（第 3 點）：已有 worker 的單，後續訊息直送 worker；一般新單附派工參數；只有 P0、需要裁決、派工失敗、worker 失聯四種叫醒主線 | fleet | 試點席 真席：5 則一般訊息不喚醒主線（主線 turn 數不增加）；P0、裁決、派工失敗、worker 殺掉後失聯各 1 次都喚醒。探針：把派工參數拿掉，一般新單退回舊路（喚醒主線），並寫 log | courier 現行「全部叫醒主線」預設分支 |
 
 ### 第 3 步：controller 閘（warn 到 enforce）、等待合一、規則收斂
 
@@ -45,9 +45,9 @@ Fleet task 01M963A61F6VDNRXEP83H65XXV。依 PM 裁定 8 點（msg 01M963KFRMJ7QN
 | C6 | 轉 enforce 的條件：誤擋清單清空，且主線自做比例仍高；只針對 build/test 這類窄範圍。不判斷 Bash 內容，改用執行期短逾時；卡主線的同步 PostToolUse hook 改 async（I7，依 C1 實測名單） | autopilot | 反向探針：在真席主線故意跑一條超時 build，逾時被截斷且 P0 能插入；一般 Edit 控制面寫檔仍放行。未達條件則維持 warn，不強轉 | I7 中被改 async 者的同步註冊 |
 | C7 | controller 規則只放 hangar 範本 3 行以內；同一次推送刪各 repo 重複文字（第 8 點） | hangar 範本，autopilot 與各 repo 各刪自己的 | 新開一席讀回範本 3 行；各 repo grep 重複句為 0（含 AGENTS.md:95、references/CLAUDE.md:5、:21 中屬 controller 的重複句） | 各 repo 重複文字 |
 
-## 基準量測（第 7 點，改版前在 ops-2 量，三項各報樣本數）
+## 基準量測（第 7 點，改版前在 試點席 量，三項各報樣本數）
 
-1. P0 到首次確認延遲：取近 7 天 ops-2 收到的 P0 訊息，從 courier 送達時間到該席第一次 reply 或 task_progress 的時間差；報 p50、p90 與最大值。
+1. P0 到首次確認延遲：取近 7 天 試點席 收到的 P0 訊息，從 courier 送達時間到該席第一次 reply 或 task_progress 的時間差；報 p50、p90 與最大值。
 2. 派工重試數：同一 Fleet-Task 在 24 小時內被 hook 擋後重送的次數，從 hook 的 deny log（只存 rule，不存指令）按單號計；報每單平均與最多一單。
 3. 最長前景等待：從 session transcript 的 tool_use 與 tool_result 時間戳量主線單次工具呼叫最長耗時（只讀時間欄位，不讀內容），並列出前 5 名屬於哪個 hook 或工具，供 I7 判定哪支要改 async。
 

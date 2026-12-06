@@ -2255,3 +2255,83 @@ test('floor is read live on every prompt even with the read cache on', () => {
   assert.equal(floors.length, 2, `floor must be read twice, argv log:\n${floors.join('\n')}`);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+// Fill order for the tasks the refill line names: priority, then fan_in, then created_at (hub row fields).
+const PRIO = (n) => `01M8PRIORDER${String(n).padStart(13, '0')}`;
+function orderedNudge(rows) {
+  const sb = sandbox();
+  const floor = seatFloor(sb, {
+    startable: rows.length,
+    startable_tasks: rows.map((r) => ({ task_id: r.id, title: `t-${r.id.slice(-2)}`, budget_capped: false })),
+  });
+  const tasks = tasksFile(sb, rows.map((r) => ({
+    task_id: r.id, title: 't', state: 'queued', waiting_on: null, priority: r.p, fan_in: r.f, created_at: r.c,
+  })));
+  const out = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-prio' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  const stop = run(sb, { hook_event_name: 'Stop', session_id: 'sess-prio-stop' }, { FLOOR_JSON: floor, TASKS_JSON: tasks });
+  fs.rmSync(sb.root, { recursive: true, force: true });
+  const text = JSON.parse(out.stdout).hookSpecificOutput.additionalContext;
+  const reason = JSON.parse(stop.stdout).reason;
+  const ids = (s) => [...s.matchAll(/01M8PRIORDER\d{13}/g)].map((m) => m[0]);
+  return { text, reason, nudgeIds: ids(text), stopIds: ids(reason) };
+}
+
+test('fill order: P0 > P1 > P2 > P3 > unset, with the priority label on each id', () => {
+  const r = orderedNudge([
+    { id: PRIO(1), c: '2026-01-01T00:00:00Z' },
+    { id: PRIO(2), p: 'P3', c: '2026-01-01T00:00:00Z' },
+    { id: PRIO(3), p: 'P2', c: '2026-01-01T00:00:00Z' },
+    { id: PRIO(4), p: 'P1', c: '2026-01-01T00:00:00Z' },
+    { id: PRIO(5), p: 'P0', c: '2026-01-01T00:00:00Z' },
+  ]);
+  const want = [PRIO(5), PRIO(4), PRIO(3), PRIO(2), PRIO(1)];
+  assert.deepEqual(r.nudgeIds, want);
+  assert.deepEqual(r.stopIds, want);
+  assert.match(r.text, new RegExp(`${PRIO(5)}\\(P0\\)（`));
+  assert.match(r.text, new RegExp(`${PRIO(4)}\\(P1\\)（`));
+  assert.match(r.text, new RegExp(`${PRIO(1)}\\(未設\\)（`));
+  assert.match(r.reason, new RegExp(`- ${PRIO(4)}\\(P1\\): `));
+});
+
+test('fill order: same priority, higher fan_in first', () => {
+  const r = orderedNudge([
+    { id: PRIO(1), p: 'P1', f: 1, c: '2026-01-01T00:00:00Z' },
+    { id: PRIO(2), p: 'P1', f: 5, c: '2026-02-01T00:00:00Z' },
+    { id: PRIO(3), p: 'P1', c: '2026-01-01T00:00:00Z' },
+  ]);
+  assert.deepEqual(r.nudgeIds, [PRIO(2), PRIO(1), PRIO(3)]);
+  assert.deepEqual(r.stopIds, [PRIO(2), PRIO(1), PRIO(3)]);
+});
+
+test('fill order: same priority and fan_in, older created_at first; no created_at last', () => {
+  const r = orderedNudge([
+    { id: PRIO(1), p: 'P2', f: 2, c: '2026-03-01T00:00:00Z' },
+    { id: PRIO(2), p: 'P2', f: 2 },
+    { id: PRIO(3), p: 'P2', f: 2, c: '2026-01-01T00:00:00Z' },
+  ]);
+  assert.deepEqual(r.nudgeIds, [PRIO(3), PRIO(1), PRIO(2)]);
+  assert.deepEqual(r.stopIds, [PRIO(3), PRIO(1), PRIO(2)]);
+});
+
+test('shrink order: lowest priority first (unset before P3 before P1), then latest-started; P0 never', () => {
+  const sb = sandbox();
+  const sid = 'sess-shrink-prio';
+  const running = [
+    { agent_id: 'child-1', state: 'running' },
+    { agent_id: 'p1late', state: 'running', priority: 'P1', started_ms: 9 },
+    { agent_id: 'unsetearly', state: 'running', started_ms: 1 },
+    { agent_id: 'p3mid', state: 'running', priority: 'P3', started_ms: 5 },
+    { agent_id: 'p3late', state: 'running', priority: 'P3', started_ms: 8 },
+    { agent_id: 'p0', state: 'running', priority: 'P0', started_ms: 99 },
+  ];
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'x', state: 'open' }], running));
+  const dir = path.join(sb.live, 'subagent-refill', sid);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pressure-high.json'), JSON.stringify({ since: Date.now() - 4 * 60000, appliedMinutes: 0, stopped: [] }));
+  const env = { AUTOPILOT_SEAT_DISPATCH: 'on', AUTOPILOT_SEAT_DISPATCH_PRESSURE_DIR: highPressure(sb) };
+  run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, env);
+  const queued = JSON.parse(fs.readFileSync(path.join(dir, 'pressure-stop-queue.json'), 'utf8'));
+  assert.deepEqual(queued.ids.slice(0, 4), ['unsetearly', 'p3late', 'p3mid', 'p1late']);
+  assert.equal(queued.ids.includes('p0'), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

@@ -11,9 +11,12 @@
 // NEW turns each time — summing all rows in costs.jsonl then equals the true
 // session cost with no double-count.
 //
-// Everything here is pure (no IO) and fail-soft: malformed lines are skipped.
+// Malformed lines are skipped.
 
 'use strict';
+
+const fs = require('fs');
+const crypto = require('crypto');
 
 // Cache WRITE is billed at 125% of a model's input rate (5-minute ephemeral cache create).
 // Cache READ is NOT a uniform fraction of input any more (0.25/10 for fable-5-1 but 1.00/10 for
@@ -101,18 +104,17 @@ function hasPriceRow(model) {
 // subagent transcripts in separate files (<session>/subagents/agent-<id>.jsonl), not in the main
 // transcript, so cost-tracker.js reads those files itself; the flag keeps the parser correct for
 // those files (every line carries it) and if a transcript ever inlines sidechain lines.
-function parseAssistantTurns(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return [];
-  const lines = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+function turnAccumulator(previousKeys = new Set(), hashKeys = false) {
   const turns = [];
-  const seen = new Map(); // dedup key -> turn
-  for (const line of lines) {
-    if (!line.trim()) continue;
+  const seen = new Map();
+  const keys = new Set(previousKeys);
+  function add(line) {
+    if (!line.trim()) return;
     let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
-    if (!rec || rec.type !== 'assistant' || !rec.message) continue;
+    try { rec = JSON.parse(line); } catch { return; }
+    if (!rec || rec.type !== 'assistant' || !rec.message) return;
     const u = rec.message.usage;
-    if (!u || typeof u !== 'object') continue;
+    if (!u || typeof u !== 'object') return;
     const t = {
       model: rec.message.model || 'sonnet',
       input: Number(u.input_tokens || 0),
@@ -127,20 +129,92 @@ function parseAssistantTurns(raw) {
     if (Number.isFinite(ts)) t.ts = ts;
     const mid = rec.message.id;
     if (typeof mid === 'string' && mid) {
-      const key = `${mid}|${typeof rec.requestId === 'string' ? rec.requestId : ''}`;
+      const rawKey = `${mid}|${typeof rec.requestId === 'string' ? rec.requestId : ''}`;
+      const key = hashKeys ? crypto.createHash('sha1').update(rawKey).digest('hex').slice(0, 12) : rawKey;
+      if (previousKeys.has(key)) return;
       const prev = seen.get(key);
       if (prev) {
         prev.input = Math.max(prev.input, t.input);
         prev.output = Math.max(prev.output, t.output);
         prev.cacheRead = Math.max(prev.cacheRead, t.cacheRead);
         prev.cacheWrite = Math.max(prev.cacheWrite, t.cacheWrite);
-        continue;
+        return;
       }
       seen.set(key, t);
+      keys.add(key);
     }
     turns.push(t);
   }
-  return turns;
+  return { add, turns, keys };
+}
+
+function parseAssistantTurns(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const acc = turnAccumulator();
+  for (const line of raw.split(/[\r\n]/)) acc.add(line);
+  return acc.turns;
+}
+
+// Reads a fixed snapshot and leaves an incomplete final line for the next scan.
+function scanLines(fd, start, end, visit, retainIncomplete) {
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let parts = [];
+  let lineStart = start;
+  let pos = start;
+  while (pos < end) {
+    const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, end - pos), pos);
+    if (n === 0) throw new Error('file shortened during scan');
+    let begin = 0;
+    for (let i = 0; i < n; i++) {
+      if (buffer[i] !== 10 && buffer[i] !== 13) continue;
+      if (i > begin) parts.push(Buffer.from(buffer.subarray(begin, i)));
+      if (parts.length) visit(Buffer.concat(parts).toString('utf8'));
+      parts = [];
+      lineStart = pos + i + 1;
+      begin = i + 1;
+    }
+    if (begin < n) parts.push(Buffer.from(buffer.subarray(begin, n)));
+    pos += n;
+  }
+  if (parts.length) {
+    const line = Buffer.concat(parts).toString('utf8');
+    if (retainIncomplete) {
+      try { JSON.parse(line); } catch { return lineStart; }
+    }
+    visit(line);
+  }
+  return end;
+}
+
+function prefixAnchor(fd, offset) {
+  const length = Math.min(4096, offset);
+  const first = Buffer.alloc(length);
+  const last = Buffer.alloc(length);
+  if (fs.readSync(fd, first, 0, length, 0) !== length ||
+      fs.readSync(fd, last, 0, length, offset - length) !== length) {
+    throw new Error('file shortened during anchor read');
+  }
+  return crypto.createHash('sha1').update(first).update(last).digest('hex');
+}
+
+// One open fd for both the resume decision and the read, so a file swapped in between cannot receive the old
+// offset/keys. resume(fd, stat) returns {offset, keys} to continue, or null for a full scan.
+function scanTranscript(path, resume) {
+  const fd = fs.openSync(path, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    const from = resume(fd, stat) || { offset: 0, keys: new Set() };
+    const acc = turnAccumulator(from.keys, true);
+    const offset = scanLines(fd, from.offset, stat.size, acc.add, true);
+    return { turns: acc.turns, offset, keys: acc.keys, ino: stat.ino, anchor: prefixAnchor(fd, offset) };
+  } finally { fs.closeSync(fd); }
+}
+
+function readLines(path, visit) {
+  const fd = fs.openSync(path, 'r');
+  try {
+    scanLines(fd, 0, fs.fstatSync(fd).size, visit, false);
+  } finally { fs.closeSync(fd); }
 }
 
 // USD cost of an aggregated {model, input, output, cacheRead, cacheWrite} group.
@@ -201,4 +275,5 @@ module.exports = {
   readAgentTree,
   PRICING, CACHE_READ_MULT, CACHE_WRITE_MULT, normalizeModel,
   getRate, hasPriceRow, parseAssistantTurns, costOf, aggregateSince,
+  scanTranscript, prefixAnchor, readLines,
 };

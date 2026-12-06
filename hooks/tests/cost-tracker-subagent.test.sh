@@ -140,4 +140,101 @@ newrow() { node -e 'const r=require("fs").readFileSync(process.argv[1],"utf8").s
 assert_eq "zzz" "$(newrow parent_agent_id)" "grown agent file: new row gets the rewritten sidecar's parent"
 assert_eq "x" "$(newrow agent_type)" "grown agent file: new row gets the rewritten sidecar's type"
 
+# ── 8. incremental main transcript: byte offset, no ledger rescan, recovery paths ──
+INC_TR="$TEST_TMP/inc-transcript.jsonl"
+INC_CUR="$METRICS/.cursors/ct-inc.json"
+IP="$(printf '{"session_id":"ct-inc","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$INC_TR" "$TEST_TMP")"
+inc_sum() { node -e 'const r=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>x.session==="ct-inc");process.stdout.write(String(r.reduce((a,x)=>a+x[process.argv[2]],0)))' "$LEDGER" "$1"; }
+cur() { node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(eval("c."+process.argv[2])))' "$INC_CUR" "$1"; }
+size() { wc -c < "$INC_TR" | tr -d ' '; }
+rm -f "$LEDGER"
+{ line m1 r1 10 100 1; line m2 r2 10 200 1; } > "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq "$(size)" "$(cur main.offset)" "cursor records the consumed byte offset"
+assert_eq 300 "$(cur totals.cacheRead)" "cursor carries the session totals"
+# half-written last line: not consumed, counted once when completed
+FULL="$(line m3 r3 10 400 1)"
+printf '%s' "${FULL:0:40}" >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 300 "$(inc_sum cache_read_tokens)" "partial line adds nothing"
+printf '%s\n' "${FULL:40}" >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 700 "$(inc_sum cache_read_tokens)" "completed line counted once"
+# a repeat of an already-logged response in a later segment is not a new turn
+line m1 r1 10 100 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 3 "$(inc_sum turns)" "cross-segment duplicate ignored"
+# totals come from the cursor, not from a ledger rescan
+: > "$LEDGER"
+line m4 r4 10 800 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 1500 "$(cur totals.cacheRead)" "totals accumulate without re-reading the ledger"
+# legacy cursor: full scan, no double count, totals rebuilt from the ledger
+rm -f "$LEDGER" "$INC_CUR"
+run_hook cost-tracker.js "$IP"
+node -e 'const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f,"utf8"));fs.writeFileSync(f,JSON.stringify({turns:c.turns,ts:c.ts}))' "$INC_CUR"
+line m5 r5 10 1000 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 5 "$(inc_sum turns)" "legacy cursor: only the new turn appended"
+assert_eq 2500 "$(cur totals.cacheRead)" "legacy cursor: totals rebuilt from the ledger"
+# corrupt cursor: logged amount recovered from the ledger, nothing re-logged
+printf '{broken' > "$INC_CUR"
+line m6 r6 10 2000 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 6 "$(inc_sum turns)" "corrupt cursor: no double count"
+assert_eq 4500 "$(inc_sum cache_read_tokens)" "corrupt cursor: usage logged once"
+# an older hook version advanced the cursor (turns/ts moved, main stale): full scan, no double count
+line m7 r7 10 3000 1 >> "$INC_TR"
+node -e 'const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f,"utf8"));c.turns=7;c.ts="2000-01-01T00:00:00.000Z";fs.writeFileSync(f,JSON.stringify(c))' "$INC_CUR"
+run_hook cost-tracker.js "$IP"
+assert_eq 6 "$(inc_sum turns)" "stale main block: already-logged turn not re-logged"
+# truncation re-baselines, then appends count once
+{ line n1 s1 10 5 1; } > "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 6 "$(inc_sum turns)" "truncated transcript: nothing re-logged"
+assert_eq "$(size)" "$(cur main.offset)" "truncated transcript: offset follows the new file"
+line n2 s2 10 7 1 >> "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 7 "$(inc_sum turns)" "after truncation the next turn is logged once"
+# rewritten in place and longer (anchor mismatch): full scan under the old count rule
+{ line p1 t1 10 1 1; line p2 t2 10 1 1; line p3 t3 10 9 1; } > "$INC_TR"
+run_hook cost-tracker.js "$IP"
+assert_eq 8 "$(inc_sum turns)" "rewritten transcript: only turns past the cursor count"
+
+# ── 9. the file is swapped right after the hook closes its first handle on it: the resume check and the read
+#      must share one open fd, or the old offset/keys get applied to the new file ──
+SW_TR="$TEST_TMP/swap.jsonl"; SW_NEW="$TEST_TMP/swap.next"; SW_PRE="$TEST_TMP/swap-preload.js"
+SP="$(printf '{"session_id":"ct-swap","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$SW_TR" "$TEST_TMP")"
+sw_ids() { node -e 'const r=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>x.session==="ct-swap");process.stdout.write(r.reduce((a,x)=>a+x.turns,0)+" "+r.reduce((a,x)=>a+x.cache_read_tokens,0))' "$LEDGER"; }
+{ line w1 x1 10 1 1; line w2 x2 10 2 1; } > "$SW_TR"
+run_hook cost-tracker.js "$SP"
+line w3 x3 10 4 1 >> "$SW_TR"
+{ line v1 y1 10 100 1; line v2 y2 10 200 1; line v3 y3 10 400 1; line v4 y4 10 800 1; } > "$SW_NEW"
+cat > "$SW_PRE" <<'JS'
+const fs = require('fs');
+const { openSync, closeSync, renameSync } = fs;
+let target = null;
+fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); if (p === process.env.SW_TR && target === null) target = fd; return fd; };
+fs.closeSync = (fd) => { closeSync(fd); if (fd === target) { target = -1; renameSync(process.env.SW_NEW, process.env.SW_TR); } };
+JS
+SW_TR="$SW_TR" SW_NEW="$SW_NEW" NODE_OPTIONS="--require $SW_PRE" run_hook cost-tracker.js "$SP"
+assert_eq "3 7" "$(sw_ids)" "swap mid-Stop: the validated file is the file that is read"
+assert_file_absent "$SW_NEW" "control: the swap really happened"
+run_hook cost-tracker.js "$SP"
+assert_eq "4 807" "$(sw_ids)" "next Stop sees the new file: full scan under the count rule"
+
+# ── 10. one bad ledger row during recovery is skipped, not fatal ──
+for kind in legacy corrupt; do
+  BR_TR="$TEST_TMP/badrow-$kind.jsonl"; BR_CUR="$METRICS/.cursors/ct-bad-$kind.json"
+  BP="$(printf '{"session_id":"ct-bad-%s","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$kind" "$BR_TR" "$TEST_TMP")"
+  { line b1 c1 10 100 1; } > "$BR_TR"
+  run_hook cost-tracker.js "$BP"
+  printf '{"session":"ct-bad-%s","turns":1,"cache_read_tokens":{"toString":null}}\n{"session":"ct-bad-%s","turns":1,"model":{"toString":null}}\n{"session":"ct-bad-%s","turns":1,"agent_id":{"toString":null}}\n' "$kind" "$kind" "$kind" >> "$LEDGER"
+  if [ "$kind" = legacy ]; then printf '{"turns":1}' > "$BR_CUR"; else printf '{broken' > "$BR_CUR"; fi
+  line b2 c2 10 200 1 >> "$BR_TR"
+  run_hook cost-tracker.js "$BP"
+  assert_not_contains "$__RUN_STDERR" "cost-tracker error" "$kind cursor + bad ledger row: no abort"
+  assert_eq 300 "$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).totals?.cacheRead))' "$BR_CUR" 2>/dev/null)" "$kind cursor: bad rows skipped whole, new turn logged"
+done
+
 finalize_test

@@ -49,11 +49,17 @@ function resolveSeat(env, whoamiBudgetMs) {
   if (!sid) return { address: '', unresolved: false };
   const budget = typeof whoamiBudgetMs === 'function' ? whoamiBudgetMs() : 3000;
   if (!(budget > 0)) return { address: '', unresolved: true };
+  const bin = fleetBin(env);
+  const breaker = require('../../scripts/lib/fleet-hub-breaker.js');
+  const g = breaker.begin(env, bin, { verdict: true });
+  if (g.open) return { address: '', unresolved: true };
   const r = whoamiSession(sid, {
-    binPath: fleetBin(env),
-    timeoutMs: Math.min(3000, budget),
+    binPath: bin,
+    timeoutMs: Math.min(3000, budget, g.probe ? g.probeTimeoutMs || budget : budget),
     env,
   });
+  if (!r.ok && !r.cached) breaker.report(env, bin, g, r.reason === 'error' || (r.reason === 'unresolved' && r.status == null), budget < 3000 ? 'soft' : 'hard');
+  else if (r.ok) breaker.report(env, bin, g, false);
   if (r.ok) return { address: r.address, unresolved: false };
   const unresolved = r.reason !== 'session_unknown' && r.reason !== 'no_session';
   return { address: '', unresolved };

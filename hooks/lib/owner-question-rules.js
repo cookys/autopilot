@@ -496,15 +496,22 @@ function fleetLeftMs() {
 function defaultFleetTaskLookup(id) {
   // 即時，因為 task show 沒有 --max-age；lookupTask 同一次評估對同一個 task id 只讀一次。
   // R8: one 1 s budget for all lookups of this hook run, so a hung hub costs 1 s in total, not 2 s per id.
-  const left = fleetLeftMs();
-  const r = left > 0
+  // Same breaker as the other Stop hooks (scripts/lib/fleet-hub-breaker.js): an open breaker costs no spawn; a read cut
+  // at this hook's own cap records a SOFT open, a verdict reader still reads live, bounded by VERDICT_SOFT_MS.
+  const breaker = require('../../scripts/lib/fleet-hub-breaker.js');
+  const left = Math.min(fleetLeftMs(), breaker.VERDICT_SOFT_MS);
+  const g = left > 0 ? breaker.begin(process.env, 'fleet', { verdict: true }) : { open: false };
+  const r = left > 0 && !g.open
     ? spawnSync('fleet', ['task', 'show', id, '--json'], {
       encoding: 'utf8',
-      timeout: left,
+      timeout: g.probe ? Math.min(left, g.probeTimeoutMs || left) : left,
       killSignal: 'SIGKILL',
       maxBuffer: 8 * 1024 * 1024,
     })
-    : { status: null, error: { code: 'ETIMEDOUT' }, stdout: '', stderr: '' };
+    : { status: null, error: { code: g.open ? 'hub_down' : 'ETIMEDOUT' }, stdout: '', stderr: '' };
+  if (left > 0 && !g.open) {
+    breaker.report(process.env, 'fleet', g, breaker.isHubFailure({ error: r.error && (r.error.code || r.error.message), signal: r.signal, status: r.status }), 'soft');
+  }
   // Exit 3/4, a signal, a null status, a timeout, or any other non-zero that does not prove
   // the task is absent: do not parse stdout. A truncated JSON body must not count as a due.
   // Null stays the conservative result. Those unread cases also say 狀態未知.
@@ -860,7 +867,10 @@ function collectProblemsNow(text, input) {
   }
   // ask-guard seat decision (never team.json): a gated seat gets the lane treatment (LANE_FIX),
   // an allowed seat keeps the solo/pm treatment.
-  const seat = askGuard.decide({ env: envBag(), cwd, whoamiBudgetMs: fleetLeftMs });
+  // A turn with no operator question, bare card id or unbound card has nothing for the seat to gate: no whoami, no fleet.
+  const seat = hits.length || bare.length || namedUnbound.length
+    ? askGuard.decide({ env: envBag(), cwd, whoamiBudgetMs: fleetLeftMs })
+    : { verdict: 'allow', why: 'no-question' };
   const lane = !namedUnbound.length && seat.verdict !== 'allow';
   const silenced = lane && (REQUEST_ID.test(text) || /\bd-[0-9a-f]{8}\b/i.test(text));
   if (!silenced) {

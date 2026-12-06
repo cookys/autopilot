@@ -31,6 +31,17 @@ if [ -r "$__TIG_LIB" ]; then
   fi
 fi
 
+# --- gate receipts: a push of only refs/notes/merge-gate-receipts carries {sha,result,time} notes, not code ---
+# The checks below diff a commit range against the protected paths; a notes commit is not a code range
+# (it was diffed against develop and asked for a QC-Verdict). The identity check above still applies.
+__notes_only=1 __notes_any=0
+while read -r __n_lref __n_lsha __n_rref __n_rsha; do
+  [ -n "${__n_rref:-}" ] || continue
+  __notes_any=1
+  [ "$__n_rref" = refs/notes/merge-gate-receipts ] || __notes_only=0
+done <<< "$__PUSH_STDIN"
+[ "$__notes_any" = 1 ] && [ "$__notes_only" = 1 ] && exit 0
+
 # --- leak-guard: no personal data in commits the remote does not already have ---
 # pre-commit already runs leak-guard --staged, but cherry-picks, merges, rebases and commits made in
 # another clone never pass through it. Peel each pushed object to a commit (<new>^{commit}). A

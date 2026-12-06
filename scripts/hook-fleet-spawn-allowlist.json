@@ -1,0 +1,172 @@
+[
+  {
+    "file": "_shared/fleet-seat.js",
+    "sites": 2,
+    "reason": "Seat resolver for many hooks: whoamiSession (whoami --session, identity file cache, once per session cold)"
+  },
+  {
+    "file": "_shared/pm-console.js",
+    "sites": 1,
+    "reason": "Console check helper: calls a fleet helper (cached read), PM console only"
+  },
+  {
+    "file": "advisory-relay.js",
+    "sites": 2,
+    "reason": "UserPromptSubmit: fleet-decision probe (--help, file-cached) + claim/verify per operator-decision line"
+  },
+  {
+    "file": "bg-quiet-sweep.js",
+    "sites": 1,
+    "reason": "UserPromptSubmit+Stop: `watch --cancel` per finished bg receipt, bounded by cancelEnd budget (write, uncached)"
+  },
+  {
+    "file": "claude-home-read-guard.js",
+    "sites": 2,
+    "reason": "PreToolUse chain, only for paths under the real claude home with a card grant: `decision verify` + `decision show` (3s each, reads)"
+  },
+  {
+    "file": "close-dangling-guard.js",
+    "sites": 3,
+    "reason": "PreToolUse chain, only for task_result done / Bash fleet result|close: `tasks --root` then single `task show` fallback (reads)"
+  },
+  {
+    "file": "context-budget-lib.js",
+    "sites": 1,
+    "reason": "Post .*: ownerAddress (whoami, identity-cached) for the seat budget"
+  },
+  {
+    "file": "context-budget.js",
+    "sites": 1,
+    "reason": "Post .*: resolves the seat via the context-budget-lib helper (identity-cached whoami)"
+  },
+  {
+    "file": "context-land-gate.js",
+    "sites": 3,
+    "reason": "Stop chain: resolveFleetSeat/ownerAddress (identity-cached whoami)"
+  },
+  {
+    "file": "cost-tracker.js",
+    "sites": 2,
+    "reason": "Stop: `tasks --mine` through cachedFleetRead (30s TTL single-flight, breakered)"
+  },
+  {
+    "file": "decision-recall-guard.js",
+    "sites": 1,
+    "reason": "Pre chain, send/reply/Bash with operator-decision body: decision list --all through decision-recall (breaker)"
+  },
+  {
+    "file": "dispatch-model-guard.js",
+    "sites": 2,
+    "reason": "Pre Task|Agent: resolveFleetSeat (cached whoami) + resolvePmGate -> checkTaskOpen task show (breaker)"
+  },
+  {
+    "file": "fleet-stop.js",
+    "sites": 1,
+    "reason": "Stop aggregator member: `fleet hook stop` pass-through, 1s cap (the hook's own job)"
+  },
+  {
+    "file": "inbox-drain-gate.js",
+    "sites": 1,
+    "reason": "Stop chain: seat resolution through a fleet helper (identity-cached whoami)"
+  },
+  {
+    "file": "lane-rule-landing-guard.js",
+    "sites": 1,
+    "reason": "PreToolUse Write|Edit on memory files only, needs lane map env: one `task show` per id (read, uncached)"
+  },
+  {
+    "file": "lease-progress-emit.js",
+    "sites": 4,
+    "reason": "Post Bash/SubagentStart: `event emit` sync fallback only when the write outbox cannot be written (normally queued)"
+  },
+  {
+    "file": "lease-reclaim-guard.js",
+    "sites": 1,
+    "reason": "PreToolUse chain, subagent reclaim path only: `task show` active-P0 check (read, uncached)"
+  },
+  {
+    "file": "lib/ask-guard.js",
+    "sites": 2,
+    "reason": "Pre AskUserQuestion (ask-decision): whoamiSession for the asking seat (identity cache)"
+  },
+  {
+    "file": "lib/owner-question-rules.js",
+    "sites": 1,
+    "reason": "Stop owner-question-guard: `task show` per referenced id under one shared 1s budget (read)"
+  },
+  {
+    "file": "lib/pm-resume.js",
+    "sites": 2,
+    "reason": "SessionStart/PreCompact resume read: `fleet pm resume` via injectable runner (read, once per session event)"
+  },
+  {
+    "file": "past-reference-recall.js",
+    "sites": 2,
+    "reason": "UserPromptSubmit: `tasks --all` cached via cachedFleetRead, `task show` live (reads)"
+  },
+  {
+    "file": "plan-receipt.js",
+    "sites": 4,
+    "reason": "PostToolUse task_accept: `task show` read + `task comment` write (sync fallback after outbox enqueue)"
+  },
+  {
+    "file": "pm-backlog-stop-gate.js",
+    "sites": 2,
+    "reason": "Stop aggregator member: cachedFleetRead plus execFile for the uncached branch, one leftMs budget (reads)"
+  },
+  {
+    "file": "pm-intake-a.js",
+    "sites": 2,
+    "reason": "UserPromptSubmit PM seat: resolveFleetSeat (cached whoami); the spawnSync(bin) line runs the PM intake binary, not fleet"
+  },
+  {
+    "file": "pm-intake-b.js",
+    "sites": 1,
+    "reason": "Stop chain PM seat: resolveFleetSeat (identity-cached whoami)"
+  },
+  {
+    "file": "pm-intake-c.js",
+    "sites": 3,
+    "reason": "PreToolUse chain, PM seat only: `recent --json` once per process to resolve a message sender (read)"
+  },
+  {
+    "file": "pm-p0-stop-gate.js",
+    "sites": 1,
+    "reason": "Stop aggregator member: `tasks --all --json` through cachedFleetRead (shared TTL cache)"
+  },
+  {
+    "file": "pm-resume-stop.js",
+    "sites": 1,
+    "reason": "Stop: resume seat resolution via pm-resume whoami (identity cache)"
+  },
+  {
+    "file": "pm-terminal-call-guard.js",
+    "sites": 1,
+    "reason": "PreToolUse chain, only for task_cancel/accept/reject or Bash fleet cancel|accept|reject: `tasks --root` (read, 3.5s budget; task show goes through pm-readback)"
+  },
+  {
+    "file": "session-start.js",
+    "sites": 1,
+    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); not a tool call"
+  },
+  {
+    "file": "subagent-budget.js",
+    "sites": 2,
+    "reason": "PreToolUse Task|Agent advisory: `patrol floor --all --json` through cachedFleetRead (800ms, breakered)"
+  },
+  {
+    "file": "subagent-fleet-task.js",
+    "sites": 2,
+    "reason": "SubagentStop/TaskStop: outbox enqueue of task update (async drainer) + fleetBin resolve"
+  },
+  {
+    "file": "subagent-refill.js",
+    "sites": 18,
+    "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on UserPromptSubmit, Stop, SubagentStart/Stop; reads are breakered or cached"
+  },
+  {
+    "file": "unmerged-ship-advisory.js",
+    "sites": 1,
+    "reason": "Stop: notify path marks the fleet task through a fleet helper, only when a SHIP-AS-IS head is unmerged > 1h"
+  }
+]

@@ -1,0 +1,21 @@
+You have **Autopilot** lifecycle skills. Before starting any task, check if one applies; if uncertain, invoke the skill — it will guide you. Autopilot sets the rules and runs them standalone.
+
+Anything that needs the owner's decision or answer: send it to the PM with node <R>/scripts/request-decision.js send --question <q> --option <label>::<desc> --option <label>::<desc> --recommendation <label> --boundary <boundary> (an irreversible request also needs --snapshot and --blast-radius) and write the request id (r- + 8 hex) in the reply.
+When the owner answers in the live panel, a message whose first line is [待決回覆] arrives: act on the answers; the cards close automatically.
+To show the owner a file or a diff, use the show tool; do not paste the content.
+Cross-harness token discipline (advisory only): read <R>/docs/guide/token-discipline.md.
+Agent brief first lines:
+Engine: <model> (intentional: <why>)
+Role: <role>
+Lane: <slug>
+Size: XS|S|M|L|XL
+Used-by: user|e2e|n/a <reason>
+Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理一律派 haiku/sonnet subagent
+Model-Reason: <why>
+
+[Autopilot Resume Hint]
+上 session 最後動作 (2026-12-06T01:00:00Z): edit x
+Branch: feat/aaa
+
+[fleet pm resume] 狀態未知（結束碼 1）。即時讀取失敗，快取只供對照、不當在途。補救：重跑 `fleet pm resume --seat <你的席位> --role <pm|lead|member>`，或查 fleet tasks。
+[交接] 無交接（worker--claude 的交接目錄沒有檔，也沒有舊格式的交接檔）

@@ -20,7 +20,9 @@ const { clearHandoffKey } = require('../scripts/resolve-repo-placement.js');
 const {
   composeSessionStartContext,
   buildSessionStartOutput,
+  volatileBaseLines,
 } = require('../src/hooks/handlers/session-start');
+const { slimPrefixActive, parkVolatile } = require('./_shared/slim-prefix.js');
 
 const HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
 const EXTRA_CONTEXT_LIMIT = 10000;
@@ -827,6 +829,22 @@ function run() {
     const skipHandoff = !!(compactionRecovery && String(compactionRecovery.body).includes(`<${require('../scripts/lib/handoff-read.js').BLOCK_TAG} `));
     try { resumeBlock = require('./lib/pm-resume.js').buildResumeBlock(payload, { skipHandoff }); } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
     const contextLimit = source === 'compact' ? Math.max(4000, 8000 - resumeBlock.length) : EXTRA_CONTEXT_LIMIT;
+        // Slim prefix (member seats, switch on): the SessionStart text is a fixed template; every per-session block is parked
+    // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
+    const slim = slimPrefixActive(payload, homeDir);
+    const moveVolatile = slim && source !== 'compact';
+    let parked = '';
+    if (moveVolatile) {
+      const parts = [volatileBaseLines(cwd), intentHint, handoffInjected, disableWarning, budgetWarning ? `\n\n${budgetWarning}` : '', updateNotice ? `\n\n${updateNotice}` : '', resumeBlock];
+      parked = parts.filter(Boolean).join('');
+      parkVolatile(payload.session_id, parked);
+      resumeBlock = '';
+      budgetWarning = '';
+      handoffInjected = '';
+      intentHint = '';
+      disableWarning = '';
+      updateNotice = '';
+    }
     const context = composeSessionStartContext({
       compactionRecovery,
       budgetWarning,
@@ -837,6 +855,7 @@ function run() {
       injectHandoffSection,
       limit: contextLimit,
       keep: contextLimit - 1,
+      slim,
     });
     // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was actually injected (the
     // restored-state body after any cut to the limit), not the full file. Best-effort.

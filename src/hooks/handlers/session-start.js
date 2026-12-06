@@ -10,16 +10,18 @@ function shellQuotePath(p) {
   return `'${String(p).replace(/'/g, `'\\''`)}'`;
 }
 const OPEN_DECISION_CMD = shellQuotePath(OPEN_DECISION_JS);
-const OPEN_CARD_LINE = `For an owner decision, open a card: node ${OPEN_DECISION_CMD} open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <address> --question <q> --option <label>::<desc> --option <label>::<desc> --recommendation <label> --why <reason> --not-authorized <boundary>[:<why>] (or --free-text instead of options). Write the card id (d- + 8 hex) in the reply.`;
+const openCardLine = (cmd) => `For an owner decision, open a card: node ${cmd} open --category <money|identity|presence|goal|public-release|unbackable-loss|authority> --executor <address> --question <q> --option <label>::<desc> --option <label>::<desc> --recommendation <label> --why <reason> --not-authorized <boundary>[:<why>] (or --free-text instead of options). Write the card id (d- + 8 hex) in the reply.`;
+const OPEN_CARD_LINE = openCardLine(OPEN_DECISION_CMD);
 
 function teamRole() {
   try { return require('../../../scripts/lib/team.js').resolve().role; } catch { return 'lane'; }
 }
 
-function ownerQuestionLine() {
+function ownerQuestionLine(slim) {
   const role = teamRole();
-  if (role === 'solo' || role === 'pm') return OPEN_CARD_LINE;
-  const req = shellQuotePath(path.join(__dirname, '..', '..', '..', 'scripts', 'request-decision.js'));
+  if (role === 'solo' || role === 'pm') return slim ? openCardLine('${CLAUDE_PLUGIN_ROOT}/scripts/open-decision.js') : OPEN_CARD_LINE;
+  // slim: a literal, worktree- and pin-independent path, so two sessions of one seat get the same bytes.
+  const req = slim ? '${CLAUDE_PLUGIN_ROOT}/scripts/request-decision.js' : shellQuotePath(path.join(__dirname, '..', '..', '..', 'scripts', 'request-decision.js'));
   return `Anything that needs the owner's decision or answer: send it to the PM with node ${req} send --question <q> --option <label>::<desc> --option <label>::<desc> --recommendation <label> --boundary <boundary> (an irreversible request also needs --snapshot and --blast-radius) and write the request id (r- + 8 hex) in the reply.`;
 }
 // A user-reader doc: it sits in the layout registry's guide dir (docs/ at bootstrap, docs/guide/ from P1).
@@ -129,7 +131,23 @@ function landedAnswerLines(cwd) {
   }
 }
 
-function buildBaseContext(cwd = process.cwd()) {
+const SLIM_TOKEN_DISCIPLINE_DOC = '${CLAUDE_PLUGIN_ROOT}/' + require('../../../scripts/lib/repo-layout.js').path('guide_dir') + '/token-discipline.md';
+
+// The per-session lines of the base context (open cards, console answers, PM stuck list): moved to the first prompt in slim mode.
+function volatileBaseLines(cwd = process.cwd()) {
+  return `${openDecisionCardLine(cwd)}${landedAnswerLines(cwd)}${stuckNoCardLines()}`;
+}
+
+function buildBaseContext(cwd = process.cwd(), { slim = false } = {}) {
+  if (slim) {
+    return `${BASE_AUTOPILOT_CONTEXT}
+
+${ownerQuestionLine(true)}
+When the owner answers in the live panel, a message whose first line is [待決回覆] arrives: act on the answers; the cards close automatically.
+To show the owner a file or a diff, use the show tool; do not paste the content.
+Cross-harness token discipline (advisory only): read ${SLIM_TOKEN_DISCIPLINE_DOC}.
+${sessionStartBriefHeaderLine()}`;
+  }
   return `${BASE_AUTOPILOT_CONTEXT}
 
 ${ownerQuestionLine()}
@@ -257,11 +275,12 @@ function composeWithRecoveryObject({
   limit = 10000,
   keep = 9999,
   cwd,
+  slim = false,
 }) {
   const head = compactionRecovery.head;
   const body = compactionRecovery.body;
   const tail = compactionRecovery.tail;
-  const base = buildBaseContext(cwd);
+  const base = buildBaseContext(cwd, { slim });
 
   const applySections = (recoveryText) => {
     let context = base;
@@ -354,6 +373,7 @@ function composeSessionStartContext({
   limit = 10000,
   keep = 9999,
   cwd,
+  slim = false,
 }) {
   if (isRecoveryParts(compactionRecovery)) {
     return composeWithRecoveryObject({
@@ -367,10 +387,11 @@ function composeSessionStartContext({
       limit,
       keep,
       cwd,
+      slim,
     });
   }
 
-  let context = buildBaseContext(cwd);
+  let context = buildBaseContext(cwd, { slim });
 
   if (compactionRecovery) {
     context += compactionRecovery;
@@ -419,6 +440,7 @@ function buildSessionStartOutput({ context, claudePluginRoot }) {
 module.exports = {
   BASE_AUTOPILOT_CONTEXT,
   buildBaseContext,
+  volatileBaseLines,
   composeSessionStartContext,
   buildSessionStartOutput,
   openDecisionEntries,

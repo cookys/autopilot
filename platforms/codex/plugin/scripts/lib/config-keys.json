@@ -11260,6 +11260,37 @@
       ],
       "doc": null,
       "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SLIM_PREFIX",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "hooks/_shared/slim-prefix.js"
+      ],
+      "doc": null,
+      "relates": [
+        "slim_prefix"
+      ],
+      "note": "Canary for a byte-stable SessionStart prefix on member seats (not pm/lead): fixed template text, per-session blocks delivered once with the first prompt. Default off."
+    },
+    {
+      "name": "slim_prefix",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": false,
+      "readers": [
+        "hooks/_shared/slim-prefix.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_SLIM_PREFIX"
+      ],
+      "note": "Canary for a byte-stable SessionStart prefix on member seats (not pm/lead): fixed template text, per-session blocks delivered once with the first prompt. Default off.",
+      "type": "boolean"
     }
   ]
 }

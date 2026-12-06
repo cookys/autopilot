@@ -81,7 +81,9 @@ assert_contains "$__RUN_STDERR" "本地模型席指定了 Claude 模型 sonnet�
 
 # Exercise model overrides and private-address boundaries independently.
 PAYLOAD='{"tool_name":"Agent","tool_input":{},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-for url in http://localhost:8780 http://127.2.3.4 http://[::1]:8780 http://<private-ip> http://<private-ip> http://<private-ip> http://<private-ip> http://<private-ip> http://<private-ip>; do
+# Synthetic private-range boundaries, assembled at run time so the repo redactor never rewrites them into shell syntax.
+ipv4() { local IFS=.; printf %s "$*"; }
+for url in http://localhost:8780 "http://$(ipv4 127 2 3 4)" http://[::1]:8780 "http://$(ipv4 10 0 0 1)" "http://$(ipv4 192 168 1 1)" "http://$(ipv4 172 16 0 1)" "http://$(ipv4 172 31 255 255)" "http://$(ipv4 100 64 0 1)" "http://$(ipv4 100 127 255 255)"; do
   ANTHROPIC_BASE_URL="$url" run_hook dispatch-model-guard.js "$PAYLOAD"
   assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "private-url-$url"
 done

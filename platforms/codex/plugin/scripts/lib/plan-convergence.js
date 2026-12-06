@@ -6,19 +6,66 @@
 // Built-ins only. Spec: project/plans/2026-12-06-loop-convergence.md rules 1-7, D1-D8.
 
 const lc = require('./loop-convergence');
+const rr = require('./repair-recheck');
 
-function resolveAnchor(surface, sections) {
-  const text = String(surface || '');
+// Returns {anchor, status}: status ok | ambiguous | unresolved. An explicit section_anchor wins when it names a real
+// anchor; otherwise the surface must match exactly one heading. No key is manufactured for an unresolved surface.
+function locate(surface, sections, sectionAnchor) {
   const anchors = new Set(sections.map((s) => s.anchor));
+  if (typeof sectionAnchor === 'string' && sectionAnchor) {
+    return anchors.has(sectionAnchor) ? { anchor: sectionAnchor, status: 'ok' } : { anchor: null, status: 'unresolved' };
+  }
+  const text = String(surface || '');
   const hash = /#([^\s),]+)/g;
   let match;
-  while ((match = hash.exec(text))) if (anchors.has(match[1])) return match[1];
+  while ((match = hash.exec(text))) if (anchors.has(match[1])) return { anchor: match[1], status: 'ok' };
   const lowered = text.toLowerCase();
-  for (const section of sections) {
-    if (section.heading && lowered.includes(section.heading.trim().toLowerCase())) return section.anchor;
+  const hits = sections.filter((section) => section.heading && lowered.includes(section.heading.trim().toLowerCase()));
+  if (hits.length === 1) return { anchor: hits[0].anchor, status: 'ok' };
+  if (hits.length > 1) {
+    // duplicate heading text, or one heading nested in another's text: the longest match wins only when unique
+    const longest = Math.max(...hits.map((h) => h.heading.trim().length));
+    const best = hits.filter((h) => h.heading.trim().length === longest);
+    return best.length === 1 ? { anchor: best[0].anchor, status: 'ok' } : { anchor: null, status: 'ambiguous' };
   }
   const slug = lc.slugAnchor(text, new Set(), 0);
-  return anchors.has(slug) ? slug : `unresolved-${slug}`;
+  return anchors.has(slug) ? { anchor: slug, status: 'ok' } : { anchor: null, status: 'unresolved' };
+}
+
+function resolveAnchor(surface, sections, sectionAnchor) {
+  const found = locate(surface, sections, sectionAnchor);
+  return found.anchor || `unresolved-${lc.slugAnchor(String(surface || ''), new Set(), 0)}`;
+}
+
+// The prior-check input is an evidence envelope, never a bare array: who answered (a seat of a family other than
+// depth-0's), on which snapshot (plan_sha256), the roster / exclusions, and the raw answer text the per-kind results are
+// parsed from. A missing, same-family, stale-snapshot or incomplete answer yields {results: null} (unanswered).
+function validatePriorChecks(envelope, { planSha256, priorBlockers, depth0Family }) {
+  const bad = (error) => ({ results: null, evidence: null, error });
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return bad('prior checks must be an evidence object');
+  if (envelope.plan_sha256 !== planSha256) return bad('prior checks are bound to a different plan snapshot');
+  const seat = envelope.seat;
+  if (!seat || typeof seat.seat_id !== 'string' || typeof seat.family !== 'string' || !seat.family
+      || seat.family === 'unknown' || seat.family === depth0Family) {
+    return bad('prior checks need an answering seat of a known family other than the implementer family');
+  }
+  if (!Array.isArray(envelope.roster) || !Array.isArray(envelope.excluded_seats)) return bad('prior checks must record roster and excluded_seats');
+  if (typeof envelope.raw !== 'string' || !envelope.raw.trim()) return bad('prior checks must carry the raw seat answer');
+  const kindById = {};
+  for (const blocker of priorBlockers || []) kindById[blocker.id] = blocker.kind;
+  const checked = rr.validateAnswer(rr.parseAnswerText(envelope.raw), (priorBlockers || []).map((b) => b.id), kindById);
+  if (!checked.ok) return bad(checked.error);
+  return {
+    results: checked.results,
+    evidence: {
+      plan_sha256: envelope.plan_sha256,
+      seat: { seat_id: seat.seat_id, family: seat.family },
+      roster: envelope.roster,
+      excluded_seats: envelope.excluded_seats,
+      raw: envelope.raw,
+    },
+    error: null,
+  };
 }
 
 function snapshot(planText) {
@@ -27,7 +74,7 @@ function snapshot(planText) {
 
 // findings: the normalized plan-review findings AFTER dispositions and demotion.
 // state: the carried `convergence` state (null at generation 1).
-function derivePlanConvergence({ generation, findings, planText, planSha256, rubricIds, state, priorCheckResults, handoffReason }) {
+function derivePlanConvergence({ generation, findings, planText, planSha256, rubricIds, state, priorCheckResults, priorCheckEvidence, handoffReason }) {
   const prev = state || { open_history: [], prior_blockers: [], sections: null, plan_sha256: null };
   const sections = lc.planSections(planText);
   const curSnap = sections.map((s) => ({ anchor: s.anchor, sha256: s.sha256 }));
@@ -38,10 +85,18 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
 
   const rows = [];
   const newRejectedIds = [];
+  const pendingIds = [];
+  const unresolvedLoci = [];
   for (const f of findings) {
-    const anchor = resolveAnchor(f.affected_surface, sections);
-    const blocking = f.candidate_blocker === true && f.disposition !== 'rejected';
+    const located = locate(f.affected_surface, sections, f.section_anchor);
+    // The locus of an unresolved surface is keyed by the finding itself, so it can never join another blocker.
+    const anchor = located.anchor || `unresolved:${f.fingerprint}`;
+    if (!located.anchor) unresolvedLoci.push(f.fingerprint);
+    // Only an explicit depth-0 ruling admits a blocker; a candidate without one stays pending, a rejected one is tracked
+    // as a refuted blocker until a cross-family seat verifies the refutation.
+    const blocking = f.candidate_blocker === true && f.disposition === 'accepted_blocker';
     if (f.candidate_blocker === true && f.disposition === 'rejected') newRejectedIds.push(f.fingerprint);
+    if (f.candidate_blocker === true && !f.disposition) pendingIds.push(f.fingerprint);
     rows.push({
       id: f.fingerprint,
       locus_key: lc.planLocusKey(f.rubric_id, anchor),
@@ -53,12 +108,23 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     });
   }
 
+  // A `fixed` answer cannot close a blocker whose section no longer exists (or is ambiguous): it stays open for depth-0.
+  const liveAnchors = new Set(sections.map((s) => s.anchor));
+  let effectiveChecks = priorCheckResults == null ? null : priorCheckResults;
+  if (effectiveChecks) {
+    const lost = new Set(prev.prior_blockers.filter((b) => b.anchor && !liveAnchors.has(b.anchor)).map((b) => b.id));
+    effectiveChecks = effectiveChecks.map((r) => (lost.has(r.id) && r.status === 'fixed'
+      ? { ...r, status: 'not_fixed', reason: `${r.reason || ''} [locus_missing: section anchor no longer exists]`.trim() }
+      : r));
+  }
+
   const input = {
     generation,
     findings: rows,
+    pendingIds,
     priorBlockers: prev.prior_blockers,
     changedLocusKeys: changedKeys,
-    priorCheckResults: priorCheckResults == null ? null : priorCheckResults,
+    priorCheckResults: effectiveChecks,
     digestUnchanged: prev.plan_sha256 != null && prev.plan_sha256 === planSha256,
     newRejectedIds,
     openHistoryPrev: prev.open_history,
@@ -74,22 +140,28 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     prior_blockers: prev.prior_blockers,
     changed_loci: changedKeys,
     prior_checks: input.priorCheckResults,
+    ...(priorCheckEvidence ? { prior_check_evidence: priorCheckEvidence } : {}),
+    pending_ids: pendingIds,
+    unresolved_loci: unresolvedLoci,
     digest_unchanged: input.digestUnchanged,
     new_rejected_ids: newRejectedIds,
     open_history: derived.open_history,
     open: derived.open,
     outcome: derived.outcome,
-    handoff_reason: input.handoffReason,
+    handoff_reason: derived.handoff_reason,
   };
 
   // Blockers carried into the next generation: every still-open item, with its locus.
   const locusOf = new Map(rows.map((r) => [r.id, r.locus_key]));
+  const anchorOf = new Map(prev.prior_blockers.map((b) => [b.id, b.anchor]));
+  for (const f of findings) anchorOf.set(f.fingerprint, locate(f.affected_surface, sections, f.section_anchor).anchor);
   for (const b of prev.prior_blockers) locusOf.set(b.id, b.locus_key);
   const next = {
     open_history: derived.open_history,
     prior_blockers: derived.open.items.map((item) => ({
       id: item.id,
       locus_key: locusOf.get(item.id),
+      anchor: anchorOf.get(item.id) || null,
       kind: item.kind === 'rejected' || item.kind === 'refuted' ? 'refuted' : 'accepted',
       status: 'open',
     })),
@@ -99,23 +171,33 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
   return { block, next };
 }
 
-// base: the legacy decision {verdict, terminal, reason, repairAuthorized}. Version 2 lets the open-blocker
-// outcome stop (diverging, cap) or hold (unverified prior blockers) the loop; `converged` leaves it as is.
-function stopDecision({ generation, maxGenerations, base, outcome }) {
-  if (outcome === 'converged') return base;
+const CAP_REASONS = new Set(['generation_cap_with_accepted_blockers', 'generation_cap_requires_depth_0_adjudication']);
+
+// base: the legacy decision {verdict, terminal, reason, repairAuthorized}. Version 2 drives repair authorization,
+// terminal status and verdict from the derived outcome: converged ends the loop (READY only when every seat said READY),
+// diverging / cap hand the open items to the PM under the handoff reason, continue holds a terminal legacy decision
+// open while a prior blocker or rejection is unverified.
+function stopDecision({ generation, maxGenerations, base, outcome, allReady = false, openCount = 0, handoffReason = null }) {
   const out = { ...base };
+  if (outcome === 'converged') {
+    if (base.terminal) return base;
+    return { ...out, verdict: allReady ? 'READY' : 'CONDITIONAL', terminal: true, reason: 'converged_no_open_blockers', repairAuthorized: false };
+  }
   if (outcome === 'diverging') {
     return { ...out, verdict: 'CONDITIONAL', terminal: true, reason: 'diverging', repairAuthorized: false };
   }
   if (outcome === 'cap' || generation >= maxGenerations) {
-    if (base.terminal && base.verdict !== 'READY') return out;
+    if (handoffReason) {
+      return { ...out, verdict: 'CONDITIONAL', terminal: true, reason: handoffReason, repairAuthorized: false };
+    }
+    if (base.terminal && base.verdict !== 'READY' && CAP_REASONS.has(base.reason)) return out;
     return { ...out, verdict: 'CONDITIONAL', terminal: true, reason: 'generation_cap_requires_depth_0_adjudication', repairAuthorized: false };
   }
-  // continue: a READY freeze is refused while a prior blocker is unverified
-  if (base.terminal && base.verdict === 'READY') {
-    return { ...out, verdict: 'CONDITIONAL', terminal: false, reason: 'prior_blockers_unverified', repairAuthorized: true };
+  // continue: the legacy READY / zero-accepts terminal is refused while a prior blocker or rejection is unverified
+  if (base.terminal && (base.verdict === 'READY' || base.reason === 'nonblocking_conditional')) {
+    return { ...out, verdict: 'CONDITIONAL', terminal: false, reason: openCount > 0 ? 'prior_blockers_unverified' : 'depth_0_adjudication_required', repairAuthorized: true };
   }
   return out;
 }
 
-module.exports = { derivePlanConvergence, stopDecision, snapshot, resolveAnchor };
+module.exports = { validatePriorChecks, derivePlanConvergence, stopDecision, snapshot, resolveAnchor };

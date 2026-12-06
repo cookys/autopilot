@@ -42,7 +42,7 @@ OUT="$(probe "(() => { $PRE
   const c=lc.deriveGeneration({...base,priorCheckResults:[{id:'b1',status:'fixed'}]});
   return [a.outcome,b.outcome,c.outcome,a.open.count,b.open.count,c.open.count];
 })()")"
-assert_eq "$OUT" '["continue","continue","converged",1,1,0]' "NC2 not_fixed and missing prior_checks stay open; only fixed closes"
+assert_eq "$OUT" '["continue","cap","converged",1,1,0]' "NC2 not_fixed stays open; missing prior_checks at g2 is a handoff cap, not continue; only fixed closes"
 
 # --- NC3 ---------------------------------------------------------------------------------------------------------
 OUT="$(probe "(() => { $PRE
@@ -68,9 +68,11 @@ const input = { generation: 3, findings: [], priorBlockers: [{ id: 'b1', locus_k
 const d = lc.deriveGeneration(input);
 const block = { policy_version: 2, generation: 3, prior_blockers: input.priorBlockers, findings: [], changed_loci: [L1],
   prior_checks: input.priorCheckResults, digest_unchanged: false, new_rejected_ids: [], open_history: d.open_history,
-  open: d.open, handoff_reason: null, outcome: d.outcome };
+  open: d.open, handoff_reason: null, outcome: d.outcome,
+  prior_check_evidence: { plan_sha256: sha(base + '.plan.md'), seat: { seat_id: 'seat-x', family: 'openai' }, roster: ['seat-x'], excluded_seats: [],
+    raw: JSON.stringify({ results: [{ id: 'b1', status: 'not_fixed', reason: 'still broken at the scope heading' }] }) } };
 new Function('block', mutate)(block);
-fs.writeFileSync(base + '.artifact.json', JSON.stringify({ artifact_type: 'plan_review_artifact', logical_plan_id: 'plan-conv', generation: 3,
+fs.writeFileSync(base + '.artifact.json', JSON.stringify({ artifact_type: 'plan_review_artifact', policy_version: 2, logical_plan_id: 'plan-conv', generation: 3,
   plan_sha256: sha(base + '.plan.md'), rubric_sha256: sha(base + '.rubric.md'), findings: [],
   reviewer_verdicts: [{ runner: 'claude-native', model: 'claude-fixture-1' }, { runner: 'codex', model: 'gpt-fixture' }],
   policy_reason: reason, convergence: block }));
@@ -108,6 +110,29 @@ assert_exit_code "$RC" "1" "NC6 hand-edited class fails the checker"
 build_case nc6d '' generation_cap_with_accepted_blockers
 OUT="$(check_case nc6d)"; RC=$?
 assert_exit_code "$RC" "0" "NC6 control: the unedited block passes ($OUT)"
+
+# finding 3/9: the prior checks must come from recorded evidence, and a freeze must match the frozen policy version
+build_case nc9a 'delete block.prior_check_evidence;' diverging
+SHA="$(sha256sum "$TEST_TMP/nc9a.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case nc9a --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "1" "NC3 block without prior_check_evidence is refused"
+assert_contains "$OUT" "rederive_input_missing" "NC3 names rederive_input_missing"
+build_case nc9b 'block.prior_checks=[{id:"b1",status:"fixed"}];' diverging
+OUT="$(check_case nc9b)"; RC=$?
+assert_exit_code "$RC" "1" "NC3 a forged fixed row against a not_fixed raw answer fails the checker"
+build_case nc9c 'block.prior_check_evidence.seat.family="anthropic";' diverging
+OUT="$(check_case nc9c)"; RC=$?
+assert_exit_code "$RC" "1" "NC3 evidence from the implementer family fails the checker"
+# version-2 freeze at g2 with a derived outcome of continue is refused (9)
+build_case nc9d '' continue
+SHA="$(sha256sum "$TEST_TMP/nc9d.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case nc9d --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "1" "NC9 v2 freeze whose reason does not match the derived outcome is refused"
+assert_contains "$OUT" "only allowed at the frozen policy version" "NC9 names the policy refusal"
+build_case nc9e '' generation_cap_with_accepted_blockers
+SHA="$(sha256sum "$TEST_TMP/nc9e.plan.md" | cut -d' ' -f1)"
+OUT="$(check_case nc9e --pm-freeze "$PM_ID:$SHA")"; RC=$?
+assert_exit_code "$RC" "1" "NC9 a cap reason at g3 (derived diverging) is refused for v2"
 
 # --- NC4 ---------------------------------------------------------------------------------------------------------
 OUT="$(probe "[rr.GENERATION_CAP, rr.generationCapFor(1), rr.generationCapFor(undefined), rr.generationCapFor(2), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,0]}), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,1]})]")"

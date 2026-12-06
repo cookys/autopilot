@@ -17,7 +17,7 @@
 #                    SHIP / SHIP-AS-IS / pass). generation_cap is stamped from the hetero-loops cap
 #                    (scripts/lib/repair-recheck.js GENERATION_CAP), never from the caller.
 #   --generation     review generation (non-negative integer). Required with --pm-adjudicated.
-#   --policy-version 1 (default, cap 2) or 2 (cap 5; early handoff outcomes accepted by the gate, D8/D9); stamped on impl_review
+#   --policy-version 2 (default, cap 5; early handoff outcomes accepted by the gate, D8/D9) or 1 (historical, cap 2; refused for a new receipt); stamped on every impl_review. A review JSON that carries `convergence` has it copied to impl_review.convergence for the gate.
 #   --follows        task id (26-char ULID) this adjudication follows. Required with --pm-adjudicated.
 #   --base           the branch it merges into (default: develop); files[] = base vs the merged tree, as the gate sees it;
 #                    regenerate if base later moves a listed file
@@ -31,7 +31,7 @@
 
 set -u
 PLAN= ID= BRANCH= REVIEW= PM= BASE=develop PLAN_BASE= PLAN_REPO= PLAN_NAME= REPO= OUT= NOTE=
-PM_ADJ=0 GEN= FOLLOWS= POLICY=1
+PM_ADJ=0 GEN= FOLLOWS= POLICY=2
 die() { echo "m6-receipt: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   if [ "$1" = "--pm-adjudicated" ]; then PM_ADJ=1; shift; continue; fi
@@ -53,7 +53,7 @@ if [ "$PM_ADJ" = 1 ]; then
   [[ "$GEN" =~ ^[0-9]+$ ]] || die "--generation must be a non-negative integer"
   [[ "$FOLLOWS" =~ ^[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]] || die "--follows must be a 26-char ULID"
 fi
-[[ "$POLICY" =~ ^[12]$ ]] || die "--policy-version must be 1 or 2"
+[[ "$POLICY" == 2 ]] || die "--policy-version must be 2 (a new version-1 freeze is refused; historical receipts stay valid)"
 [ -z "$PLAN_NAME" ] || [[ "$PLAN_NAME" =~ ^[A-Za-z0-9_-]+$ ]] || die "--plan-repo-name must match [A-Za-z0-9_-]+"
 [ -f "$REVIEW" ] || die "--review-json file not found: $REVIEW"
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -99,7 +99,8 @@ const cap = typeof rr.generationCapFor === "function" ? rr.generationCapFor(poli
 const note = E.M6_NOTE || (adjudicated
   ? `PM ruling ${E.M6_PM}: generation ${E.M6_GEN} of cap ${cap} adjudicated (follows ${E.M6_FOLLOWS}); review verdict ${rv.verdict} kept as given.`
   : `PM ruling ${E.M6_PM}: one single-seat ${rv.verdict} review (of ${head}) counts as implements.`);
-const impl = { reviewer: `${rv.runner}/${rv.model}`, verdict: adjudicated ? rv.verdict : "implements", mechanism_id: E.M6_ID, source_verdict: rv.verdict, source_head_sha: head, review_verbatim: rv };
+const impl = { reviewer: `${rv.runner}/${rv.model}`, verdict: adjudicated ? rv.verdict : "implements", mechanism_id: E.M6_ID, source_verdict: rv.verdict, source_head_sha: head, review_verbatim: rv, policy_version: policy };
+if (rv.convergence !== undefined) impl.convergence = rv.convergence;
 if (adjudicated) Object.assign(impl, { basis: "pm_adjudicated", generation: Number(E.M6_GEN), generation_cap: cap, policy_version: policy, pm_msg: E.M6_PM, follows_task: E.M6_FOLLOWS });
 const receipt = {
   plan: planRaw, plan_base_sha: A, trio_artifact: `trio-${E.M6_ID}.json`, pm_ruling: E.M6_PM, note,

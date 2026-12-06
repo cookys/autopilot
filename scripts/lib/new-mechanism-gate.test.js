@@ -494,6 +494,7 @@ const GATE_COPY = [
   'scripts/lib/live-state-dir.js',
   'scripts/lib/repair-recheck.js',
   'scripts/lib/loop-convergence.js',
+  'scripts/lib/plan-convergence.js',
   'scripts/lib/config-path.js',
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',

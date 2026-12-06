@@ -40,7 +40,7 @@ OUT="$(probe "(() => { $PRE
   const d=pc.stopDecision({generation:2,maxGenerations:5,base:{verdict:'READY',terminal:true,reason:'no_accepted_blockers',repairAuthorized:false},outcome:g2.block.outcome});
   return [g2.block.open.count,g2.block.outcome,d.verdict,d.terminal,d.reason];
 })()")"
-assert_eq "$OUT" '[1,"continue","CONDITIONAL",false,"prior_blockers_unverified"]' "NC: unverified prior blocker never freezes READY (legacy logic would)"
+assert_eq "$OUT" '[1,"cap","CONDITIONAL",true,"generation_cap_requires_depth_0_adjudication"]' "NC: unanswered prior checks at g2 hand off (cap), never freeze READY and never loop on"
 
 # --- diverging at g3 -----------------------------------------------------------------------------------------------
 OUT="$(probe "(() => { $PRE
@@ -68,10 +68,57 @@ OUT="$(probe "(() => {
 })()")"
 assert_eq "$OUT" '[1,"cap",true,"generation_cap_requires_depth_0_adjudication"]' "plan loop hits cap 5 with open>0 and stops"
 
+# --- finding 8: a candidate with no disposition is pending, never counted open --------------------------------------------
+OUT="$(probe "(() => { $PRE
+  const p=pc.derivePlanConvergence({generation:1,findings:[blk('c1',{disposition:null})],planText:'$PLAN1'.replace(/\\\\n/g,'\\n'),planSha256:'a',rubricIds:R,state:null});
+  return [p.block.open.count,p.block.outcome,p.block.pending_ids];
+})()")"
+assert_eq "$OUT" '[0,"continue",["c1"]]' "NC8 a pending candidate is not open and does not converge the loop"
+
+# --- finding 5: a failed refutation / unanswered checks derive a handoff, not another repair round -----------------------
+OUT="$(probe "(() => { $PRE
+  const st={...g1.next,prior_blockers:[{id:'r1',locus_key:g1.next.prior_blockers[0].locus_key,anchor:'design',kind:'refuted',status:'open'}]};
+  const g2=pc.derivePlanConvergence({generation:2,findings:[],planText:t2,planSha256:'b',rubricIds:R,state:st,priorCheckResults:[{id:'r1',status:'refutation_fails'}]});
+  return [g2.block.outcome,g2.block.handoff_reason,g2.block.open.count];
+})()")"
+assert_eq "$OUT" '["cap","refutation_fails",1]' "NC5 refutation_fails at g2 hands off with the open item retained"
+
+# --- finding 6: a derived outcome decides the stop; a legacy terminal verdict cannot override an open blocker ------------
+OUT="$(probe "(() => {
+  const d=pc.stopDecision({generation:2,maxGenerations:5,base:{verdict:'READY',terminal:true,reason:'no_accepted_blockers',repairAuthorized:false},outcome:'continue',allReady:true,openCount:1});
+  return [d.verdict,d.terminal,d.repairAuthorized];
+})()")"
+assert_eq "$OUT" '["CONDITIONAL",false,true]' "NC6 an open blocker keeps repair authorized even when the legacy decision said READY"
+
+# --- finding 4: prior checks need a different-family seat, the same snapshot and a full per-kind answer ------------------
+OUT="$(probe "(() => {
+  const pb=[{id:'b1',kind:'accepted'}];
+  const raw=JSON.stringify({results:[{id:'b1',status:'fixed',reason:'section rewritten'}]});
+  const env=(o)=>({plan_sha256:'S',seat:{seat_id:'x',family:'openai'},roster:['x'],excluded_seats:[],raw,...o});
+  const v=(e)=>!!pc.validatePriorChecks(e,{planSha256:'S',priorBlockers:pb,depth0Family:'anthropic'}).results;
+  return [v(env({})),v(env({seat:{seat_id:'x',family:'anthropic'}})),v(env({plan_sha256:'OLD'})),v(env({raw:'[{\"id\":\"b1\",\"status\":\"fixed\"}]'})),v([{id:'b1',status:'fixed'}])];
+})()")"
+assert_eq "$OUT" '[true,false,false,false,false]' "NC4 prior-check evidence: bare array, same family, stale snapshot and unparsed answer are all refused"
+
+# --- finding 7: duplicate headings are ambiguous; a fixed check on a vanished heading stays open --------------------------
+OUT="$(probe "(() => { $PRE
+  const dup='# P\n\n## Design\na\n\n## Design\nb\n';
+  const a=pc.resolveAnchor('Design',lc.planSections(dup),null);
+  const gone=pc.derivePlanConvergence({generation:2,findings:[],planText:'# P\n\n## Scope\none\n',planSha256:'b',rubricIds:R,state:g1.next,priorCheckResults:[{id:'f1',status:'fixed'}]});
+  return [a.startsWith('unresolved-')?'ambiguous':a,gone.block.open.count,gone.block.outcome];
+})()")"
+assert_eq "$OUT" '["ambiguous",1,"continue"]' "NC7 ambiguous heading is not guessed; a fixed row cannot close a blocker whose anchor vanished"
+
 # --- policy gating of the CLI caps -----------------------------------------------------------------------------------
 ARGS=(--repo-root "$TEST_TMP" --plan-file p.md --rubric-file r.md --ticket t --session-id s)
+OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 3 --policy-version 1 2>&1)"
+assert_contains "$OUT" "hard cap 2" "an explicit version 1 keeps its historical cap 2"
+mkdir -p "$TEST_TMP/fresh" && printf '# P\n\n## Design\nx\n' >"$TEST_TMP/fresh/p.md" && printf '# R\n- R1: scope\n' >"$TEST_TMP/fresh/r.md"
+(cd "$TEST_TMP/fresh" && git init -q . && git add . && git -c user.email=a@b -c user.name=t commit -qm i)
+OUT="$(HOME="$TEST_TMP" timeout 60 node "$SCRIPT" --repo-root "$TEST_TMP/fresh" --plan-file p.md --rubric-file r.md --ticket t --session-id s1 --generation 1 --policy-version 1 --runner codex --model gpt-x --fleet-task 01M95TNX1M88HH8M3H73C9XEFB 2>&1)"
+assert_contains "$OUT" "policy_version_1_freeze_refused" "a fresh loop freezing version 1 is refused (default is version 2)"
 OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 3 2>&1)"
-assert_contains "$OUT" "hard cap 2" "version 1 (default) keeps hard cap 2"
+case "$OUT" in *"hard cap"*|*policy_version_1*) fail "default invocation must run on version 2 and pass generation 3: $OUT" ;; *) : ;; esac
 OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 6 --policy-version 2 2>&1)"
 assert_contains "$OUT" "hard cap 5" "version 2 hard cap is 5 (generation 6 refused)"
 OUT="$(timeout 60 node "$SCRIPT" "${ARGS[@]}" --generation 3 --policy-version 2 2>&1)"

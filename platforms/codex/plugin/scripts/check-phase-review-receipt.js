@@ -55,6 +55,7 @@ const { EXCLUDE_ALLOWLIST, isPathspecAllowed, loadConsumerExcludeAllowlist } = r
 const reviewPackets = require('./lib/review-packets');
 const familyGate = require('./lib/review-family-gate');
 const loopConvergence = require('./lib/loop-convergence');
+const planConvergence = require('./lib/plan-convergence');
 const LAYOUT = require('./lib/repo-layout.js');
 // Plans sit where the layout registry puts them (docs/plans at bootstrap, project/plans from P1) when the repo is this one,
 // and under the docs/plans convention in any other repo (LAYOUT.pathFor decides per repo root).
@@ -657,6 +658,11 @@ function validateModeB(flags) {
 
   // loop-convergence rule 7 / D6: a recorded convergence block is recomputed from its own inputs with the same
   // library the loops use; a hand-edited class, open[] or outcome fails here (NC6).
+  if (planArtifact.policy_version === 2 && planArtifact.convergence === undefined
+      && !['policy_stop', 'transport_exhausted'].includes(planArtifact.transport_status)) {
+    console.error('rederive_input_missing: a policy_version 2 plan artifact must carry its convergence block');
+    process.exit(1);
+  }
   if (planArtifact.convergence !== undefined) {
     const block = planArtifact.convergence;
     if (!block || typeof block !== 'object' || Array.isArray(block)) {
@@ -672,6 +678,31 @@ function validateModeB(flags) {
       console.error(`convergence block does not re-derive (rederive_mismatch): ${checkedConvergence.mismatches.join('; ')}`);
       process.exit(1);
     }
+    // The prior checks the block recomputes from must come from recorded evidence (answering seat, snapshot, raw answer),
+    // not from the block's own say-so.
+    if (block.generation >= 2 && Array.isArray(block.prior_blockers) && block.prior_blockers.length > 0 && block.prior_checks != null) {
+      if (!block.prior_check_evidence) {
+        console.error('rederive_input_missing: convergence block has prior_checks but no prior_check_evidence (seat, snapshot, raw answer)');
+        process.exit(1);
+      }
+      const evidence = planConvergence.validatePriorChecks(block.prior_check_evidence, {
+        planSha256: planArtifact.plan_sha256,
+        priorBlockers: block.prior_blockers,
+        depth0Family: familyGate.DEPTH0_FAMILY,
+      });
+      if (!evidence.results) {
+        console.error(`rederive_mismatch: prior_check_evidence is invalid: ${evidence.error}`);
+        process.exit(1);
+      }
+      const answered = new Map(evidence.results.map((row) => [row.id, row.status]));
+      for (const row of block.prior_checks) {
+        const raw = answered.get(row.id);
+        if (raw !== row.status && !(raw === 'fixed' && row.status === 'not_fixed')) {
+          console.error(`rederive_mismatch: prior check ${row.id} recorded ${row.status}, the recorded raw answer says ${raw}`);
+          process.exit(1);
+        }
+      }
+    }
   }
 
   if (flags['pm-freeze'] !== undefined || flags['receipt-out'] !== undefined) {
@@ -685,9 +716,6 @@ const CAP_POLICY_REASONS = new Set([
   'generation_cap_with_accepted_blockers',
   'generation_cap_requires_depth_0_adjudication',
 ]);
-// D2/D8: early handoff reasons. Accepted by --pm-freeze only when the artifact's convergence block re-derives
-// to `diverging` or a handoff `cap` (never on the recorded reason alone).
-const EARLY_HANDOFF_REASONS = new Set(['diverging', 'refutation_fails', 'prior_checks_unanswered', 'plan_growth_hard_stop']);
 
 // --min-families is trusted configuration only (the CLI flag). The artifact cannot name its own bar.
 function resolveMinFamilies(flags) {
@@ -807,18 +835,29 @@ function writePmFreezeReceipt(flags, planArtifact, computedPlanSha) {
     console.error(`--pm-freeze plan_sha256 '${frozenSha}' does not match the artifact plan_sha256 '${planArtifact.plan_sha256}'`);
     process.exit(1);
   }
-  let earlyHandoff = false;
-  if (EARLY_HANDOFF_REASONS.has(planArtifact.policy_reason) && Number.isInteger(planArtifact.generation) && planArtifact.generation >= 2 && planArtifact.convergence) {
-    const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence);
-    earlyHandoff = rederived.ok && (rederived.derived.outcome === 'diverging'
-      || (rederived.derived.outcome === 'cap' && Boolean(planArtifact.convergence.handoff_reason)));
-  }
-  if (!CAP_POLICY_REASONS.has(planArtifact.policy_reason)
-      && !earlyHandoff
-      && !(planArtifact.policy_reason === 'generation_cap_repair_recheck_passed'
+  // Branch on the frozen policy version. Version 1 (historical, no policy_version): cap reasons or a passed repair
+  // recheck at generation >= 2. Version 2: the re-derived outcome, generation and reason must agree exactly.
+  const version = planArtifact.policy_version === undefined ? 1 : planArtifact.policy_version;
+  let allowed = false;
+  if (version === 1) {
+    allowed = CAP_POLICY_REASONS.has(planArtifact.policy_reason)
+      || (planArtifact.policy_reason === 'generation_cap_repair_recheck_passed'
         && Number.isInteger(planArtifact.generation) && planArtifact.generation >= 2
-        && planArtifact.recheck && planArtifact.recheck.status === 'passed')) {
-    console.error(`--pm-freeze is only allowed at the generation cap or an early handoff (policy_reason generation_cap_with_accepted_blockers or generation_cap_requires_depth_0_adjudication, a passed repair recheck at generation >= 2, or diverging / a handoff reason whose convergence block re-derives to it; got '${planArtifact.policy_reason}')`);
+        && planArtifact.recheck && planArtifact.recheck.status === 'passed');
+  } else if (version === 2 && Number.isInteger(planArtifact.generation) && planArtifact.convergence) {
+    const rederived = loopConvergence.verifyConvergenceBlock(planArtifact.convergence);
+    if (rederived.ok && planArtifact.convergence.generation === planArtifact.generation) {
+      const outcome = rederived.derived.outcome;
+      const handoff = rederived.derived.handoff_reason;
+      if (outcome === 'diverging') allowed = planArtifact.policy_reason === 'diverging' && planArtifact.generation >= 3;
+      else if (outcome === 'cap' && handoff) allowed = planArtifact.policy_reason === handoff;
+      else if (outcome === 'cap') {
+        allowed = planArtifact.generation === loopConvergence.CAP && CAP_POLICY_REASONS.has(planArtifact.policy_reason);
+      }
+    }
+  }
+  if (!allowed) {
+    console.error(`--pm-freeze is only allowed at the frozen policy version's own handoff (version ${version}; version 1: generation_cap_with_accepted_blockers / generation_cap_requires_depth_0_adjudication or a passed repair recheck at generation >= 2; version 2: generation ${loopConvergence.CAP} with re-derived outcome cap and a cap reason, outcome diverging at generation >= 3 with reason diverging, or a handoff_reason that the convergence block re-derives and the policy_reason repeats; got '${planArtifact.policy_reason}' at generation ${planArtifact.generation})`);
     process.exit(1);
   }
   if (flags['receipt-out'] !== undefined) {

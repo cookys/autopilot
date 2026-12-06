@@ -78,6 +78,7 @@ function normalizeAndDedupeFindings(seatReviews, rubricIds) {
         class: typeof raw.class === 'string' ? raw.class : null,
         severity: raw.severity,
         affected_surface: raw.affected_surface,
+        ...(typeof raw.section_anchor === 'string' && raw.section_anchor ? { section_anchor: raw.section_anchor } : {}),
         claim: raw.claim,
         evidence: raw.evidence,
         evidence_reference: raw.evidence_reference,

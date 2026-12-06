@@ -257,11 +257,15 @@ function parseArgs(argv) {
     if (!opts[key]) throw new CliError(`missing required option: ${key}`);
   }
   opts.generation = positiveInteger(opts.generation, '--generation');
-  // Policy version 1 (default) keeps the legacy hard cap 2; version 2 uses loop-convergence (cap 5, open-blocker stop rule).
-  opts.policyVersion = opts.policyVersion === undefined ? 1 : positiveInteger(opts.policyVersion, '--policy-version');
+  // A new session starts on policy version 2 (loop-convergence: cap 5, open-blocker stop rule). An omitted
+  // --policy-version inherits the frozen version when the session already exists (see the resume check below);
+  // an explicit 1 is accepted only to resume a frozen version-1 session, never to freeze a new one.
+  opts.policyVersionExplicit = opts.policyVersion !== undefined;
+  opts.maxGenerationsExplicit = argv.includes('--max-generations');
+  opts.policyVersion = opts.policyVersion === undefined ? 2 : positiveInteger(opts.policyVersion, '--policy-version');
   if (opts.policyVersion !== 1 && opts.policyVersion !== 2) throw new CliError('--policy-version must be 1 or 2');
   const hardCap = repairRecheck.generationCapFor(opts.policyVersion);
-  if (opts.policyVersion === 2 && !argv.includes('--max-generations')) opts.maxGenerations = hardCap;
+  if (opts.policyVersion === 2 && !opts.maxGenerationsExplicit) opts.maxGenerations = hardCap;
   opts.maxGenerations = positiveInteger(opts.maxGenerations, '--max-generations');
   opts.maxWallSeconds = positiveInteger(opts.maxWallSeconds, '--max-wall-seconds');
   opts.growthWarnRatio = positiveNumber(opts.growthWarnRatio, '--growth-warn-ratio');
@@ -2373,6 +2377,9 @@ function main() {
     withLock(sessionDir, '.claim.lock', () => {
       if (!fs.existsSync(statePath)) {
         if (opts.generation !== 1) throw new CliError('new session must acquire generation 1', 3);
+        if (opts.policyVersion !== 2) {
+          throw new CliError('policy_version_1_freeze_refused: new plan-review sessions freeze policy version 2; --policy-version 1 only resumes a frozen version-1 session', 3);
+        }
         fs.writeFileSync(manifestCopy, effective.bytes, { mode: 0o600 });
         if (contextBundle) {
           fs.writeFileSync(contextCopy, contextBundle.manifestBytes, { mode: 0o600 });
@@ -2496,6 +2503,13 @@ function main() {
           || state.max_generations > repairRecheck.generationCapFor(state.policy_version || 1)) {
         throw new CliError('durable generation ceiling is invalid', 3);
       }
+      if (!opts.policyVersionExplicit && (state.policy_version || 1) !== opts.policyVersion) {
+        // inherit the frozen version (and its ceiling) when resuming
+        opts.policyVersion = state.policy_version || 1;
+        const frozenCap = repairRecheck.generationCapFor(opts.policyVersion);
+        if (opts.generation > frozenCap) throw new CliError(`generation exceeds hard cap ${frozenCap}`, 3);
+      }
+      if (!opts.maxGenerationsExplicit) opts.maxGenerations = state.max_generations;
       if ((state.policy_version || 1) !== opts.policyVersion) {
         throw new CliError(`--policy-version ${opts.policyVersion} differs from the session's frozen policy version ${state.policy_version || 1}`, 3);
       }
@@ -2598,6 +2612,22 @@ function main() {
       }
       if (!early && growthRatio > state.growth_stop_ratio) {
         early = policyArtifact(context, 'plan_growth_hard_stop');
+        if (opts.policyVersion === 2 && state.convergence) {
+          // the growth stop is a handoff: account the open items through the same convergence path, so the terminal
+          // receipt lists them and the checker can re-derive it
+          const derivedGrowth = planConvergence.derivePlanConvergence({
+            generation: opts.generation,
+            findings: [],
+            planText: planBytes.toString('utf8'),
+            planSha256: planSha,
+            rubricIds,
+            state: state.convergence,
+            priorCheckResults: null,
+            handoffReason: 'plan_growth_hard_stop',
+          });
+          early = { ...early, policy_version: 2, convergence: derivedGrowth.block };
+          state.convergence = derivedGrowth.next;
+        }
       }
 
       if (!early && (opts.policyVersion === 2 ? opts.generation >= 2 : opts.generation === 2) && !state.repair_authorized) {
@@ -2622,11 +2652,29 @@ function main() {
           // depth-0 has now ruled on the previous generation's candidates: a rejected one becomes a refuted blocker,
           // one ruled not blocking leaves the open set.
           const ruled = new Map(previous.findings.map((finding) => [finding.fingerprint, finding.disposition]));
-          state.convergence.prior_blockers = state.convergence.prior_blockers
+          const known = new Set(state.convergence.prior_blockers.map((blocker) => blocker.id));
+          const prevRows = new Map((((previous.convergence || {}).findings) || []).map((row) => [row.id, row]));
+          const folded = state.convergence.prior_blockers
             .filter((blocker) => !ruled.has(blocker.id) || ['accepted_blocker', 'rejected'].includes(ruled.get(blocker.id)))
             .map((blocker) => (ruled.get(blocker.id) === 'rejected' ? { ...blocker, kind: 'refuted' } : blocker));
+          // a candidate that stayed pending last generation enters the open set only now that depth-0 ruled on it
+          for (const finding of previous.findings) {
+            if (!finding.candidate_blocker || known.has(finding.fingerprint)) continue;
+            const row = prevRows.get(finding.fingerprint);
+            if (!row || !['accepted_blocker', 'rejected'].includes(finding.disposition)) continue;
+            folded.push({
+              id: finding.fingerprint,
+              locus_key: row.locus_key,
+              anchor: null,
+              kind: finding.disposition === 'rejected' ? 'refuted' : 'accepted',
+              status: 'open',
+            });
+          }
+          state.convergence.prior_blockers = folded;
         }
-        if (accepted.length === 0) {
+        // Version 2: an unverified refutation (or any carried open blocker) keeps the loop going even with zero new accepts.
+        const carriesOpen = opts.policyVersion === 2 && state.convergence && state.convergence.prior_blockers.length > 0;
+        if (accepted.length === 0 && !carriesOpen) {
           early = {
             ...policyArtifact(context, 'no_accepted_blocker_authorizes_generation_2'),
             verdict: 'CONDITIONAL',
@@ -2900,8 +2948,19 @@ function main() {
       let convergenceBlock = null;
       if (opts.policyVersion === 2) {
         let priorCheckResults = null;
+        let priorCheckEvidence = null;
         if (opts.priorChecksFile && opts.generation >= 2) {
-          priorCheckResults = JSON.parse(fs.readFileSync(opts.priorChecksFile, 'utf8'));
+          const checked = planConvergence.validatePriorChecks(JSON.parse(fs.readFileSync(opts.priorChecksFile, 'utf8')), {
+            planSha256: planSha,
+            priorBlockers: (state.convergence || {}).prior_blockers || [],
+            depth0Family: familyGate.DEPTH0_FAMILY,
+          });
+          if (checked.results) {
+            priorCheckResults = checked.results;
+            priorCheckEvidence = checked.evidence;
+          } else {
+            process.stderr.write(`dispatch-plan-review: prior checks unanswered: ${checked.error}\n`);
+          }
         }
         const derived = planConvergence.derivePlanConvergence({
           generation: opts.generation,
@@ -2911,6 +2970,7 @@ function main() {
           rubricIds,
           state: state.convergence || null,
           priorCheckResults,
+          priorCheckEvidence,
           handoffReason: null,
         });
         convergenceBlock = derived.block;
@@ -2920,6 +2980,9 @@ function main() {
           maxGenerations: state.max_generations,
           base: { verdict, terminal, reason, repairAuthorized },
           outcome: derived.block.outcome,
+          allReady,
+          openCount: derived.block.open.count,
+          handoffReason: derived.block.handoff_reason,
         });
         ({ verdict, terminal, reason, repairAuthorized } = decided);
       }

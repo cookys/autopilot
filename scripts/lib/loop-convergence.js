@@ -245,7 +245,7 @@ function computeOpen({ updated, priorBlockers, classified, newRejectedIds }) {
   return { items, count: items.length };
 }
 
-function computeOutcome({ generation, openHistory, handoffReason = null }) {
+function computeOutcome({ generation, openHistory, handoffReason = null, pendingCount = 0 }) {
   if (!Number.isInteger(generation) || generation < 1 || generation > CAP) {
     throw new RangeError(`generation ${generation} is outside 1..${CAP}`);
   }
@@ -256,9 +256,10 @@ function computeOutcome({ generation, openHistory, handoffReason = null }) {
     throw new RangeError(`openHistory must cover generations 1..${generation}`);
   }
   const openG = openHistory[generation - 1];
-  if (openG === 0 && !handoffReason) return 'converged';
-  if (handoffReason || (generation >= CAP && openG > 0)) return 'cap';
-  if (generation >= 3 && openG >= openHistory[generation - 2]) return 'diverging';
+  // pendingCount: candidates depth-0 has not ruled on yet; they are not open blockers but never converge the loop.
+  if (openG === 0 && pendingCount === 0 && !handoffReason) return 'converged';
+  if (handoffReason || generation >= CAP) return 'cap';
+  if (generation >= 3 && openG > 0 && openG >= openHistory[generation - 2]) return 'diverging';
   return 'continue';
 }
 
@@ -267,7 +268,7 @@ function computeOutcome({ generation, openHistory, handoffReason = null }) {
 function deriveGeneration(input) {
   const {
     generation, findings, priorBlockers, changedLocusKeys, priorCheckResults,
-    digestUnchanged, newRejectedIds, openHistoryPrev, handoffReason,
+    digestUnchanged, newRejectedIds, openHistoryPrev, handoffReason, pendingIds,
   } = input;
   const changed = new Set(changedLocusKeys || []);
   const classified = classifyFindings({
@@ -281,8 +282,21 @@ function deriveGeneration(input) {
   });
   const open = computeOpen({ updated: checks.updated, priorBlockers, classified, newRejectedIds });
   const openHistory = [...(openHistoryPrev || []), open.count];
-  const outcome = computeOutcome({ generation, openHistory, handoffReason: handoffReason || null });
-  return { classified, updated: checks.updated, unanswered: checks.unanswered, open, open_history: openHistory, outcome };
+  // D1/D2: unanswered checks after the retry, or a refutation that does not hold, hand the loop to the PM (cap).
+  // plan_growth_hard_stop is an external fact passed in; the other two are derived here so the checker re-derives them.
+  let effectiveReason = handoffReason || null;
+  if (!effectiveReason && generation >= 2 && (priorBlockers || []).length > 0) {
+    if (checks.unanswered) effectiveReason = 'prior_checks_unanswered';
+    else if (checks.updated.some((row) => row.status === 'refutation_fails')) effectiveReason = 'refutation_fails';
+  }
+  const pending = [...(pendingIds || [])];
+  const outcome = computeOutcome({
+    generation, openHistory, handoffReason: effectiveReason, pendingCount: pending.length,
+  });
+  return {
+    classified, updated: checks.updated, unanswered: checks.unanswered, open, open_history: openHistory, outcome,
+    handoff_reason: effectiveReason, pending_ids: pending,
+  };
 }
 
 // Checker side: recompute a recorded convergence block and list every field that disagrees.
@@ -299,7 +313,8 @@ function verifyConvergenceBlock(block) {
       digestUnchanged: block.digest_unchanged,
       newRejectedIds: block.new_rejected_ids,
       openHistoryPrev: (block.open_history || []).slice(0, Math.max(0, (block.generation || 1) - 1)),
-      handoffReason: block.handoff_reason,
+      handoffReason: block.handoff_reason === 'plan_growth_hard_stop' ? block.handoff_reason : null,
+      pendingIds: block.pending_ids,
     });
   } catch (error) {
     return { ok: false, mismatches: [`recompute_failed: ${error.message}`], derived: null };
@@ -312,6 +327,7 @@ function verifyConvergenceBlock(block) {
   if (!block.open || key(block.open.items) !== key(derived.open.items)) mismatches.push('open items differ from the recomputed set');
   if (!block.open || block.open.count !== derived.open.count) mismatches.push(`open count: recorded ${block.open && block.open.count}, derived ${derived.open.count}`);
   if (JSON.stringify(block.open_history) !== JSON.stringify(derived.open_history)) mismatches.push('open_history differs from the recomputed history');
+  if ((block.handoff_reason || null) !== derived.handoff_reason) mismatches.push(`handoff_reason: recorded ${block.handoff_reason || null}, derived ${derived.handoff_reason}`);
   if (block.outcome !== derived.outcome) mismatches.push(`outcome: recorded ${block.outcome}, derived ${derived.outcome}`);
   return { ok: mismatches.length === 0, mismatches, derived };
 }

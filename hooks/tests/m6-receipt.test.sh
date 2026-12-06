@@ -94,13 +94,13 @@ neg "illegal --plan-repo-name with colon" "${OKARGS[@]}" --plan-repo-name 'a:b'
 FOLLOWS="01M90P27MG6F5FSGVVGADXYGSM"
 mkrevv "FIX" fix
 rm -rf "$OUT"
-o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 2 --follows "$FOLLOWS")
+o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 5 --follows "$FOLLOWS")
 assert_eq "$?" "0" "pm_adjudicated at cap: exit 0"
 node -e '
   const r = require(process.argv[1]);
   const ir = r.impl_review;
   const ok = ir.basis === "pm_adjudicated" && ir.verdict === "FIX" && ir.source_verdict === "FIX"
-    && ir.generation === 2 && ir.generation_cap === 2 && ir.pm_msg === process.argv[2] && ir.follows_task === process.argv[3];
+    && ir.generation === 5 && ir.generation_cap === 5 && ir.policy_version === 2 && ir.pm_msg === process.argv[2] && ir.follows_task === process.argv[3];
   process.exit(ok ? 0 : 1);' "$OUT/mech-receipt-demo.json" "$PM" "$FOLLOWS"
 assert_eq "$?" "0" "pm_adjudicated receipt keeps FIX and stamps cap fields"
 printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg-adj.txt"
@@ -110,6 +110,21 @@ printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg-adj
   "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-adj.txt" "$TEST_TMP" >"$TEST_TMP/gate-adj.out" 2>&1)
 assert_eq "$?" "0" "pm_adjudicated receipt passes the real M6 gate"
 assert_contains "$(cat "$TEST_TMP/gate-adj.out")" "plan_receipt_ok" "adjudicated gate verdict is plan_receipt_ok"
+
+# finding 10: a plain receipt is stamped with the default version 2; a review that carries convergence hands it to the gate field
+rm -rf "$OUT"
+o=$(run "${OKARGS[@]}")
+assert_eq "$?" "0" "plain receipt: exit 0"
+node -e 'const ir=require(process.argv[1]).impl_review; process.exit(ir.policy_version===2 && ir.convergence===undefined ? 0 : 1);' "$OUT/mech-receipt-demo.json"
+assert_eq "$?" "0" "plain receipt is stamped policy_version 2 (default)"
+node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));j.convergence={policy_version:2,generation:3,marker:"carried"};fs.writeFileSync(process.argv[2],JSON.stringify(j));' "$TEST_TMP/review-v-fix.json" "$TEST_TMP/review-conv.json"
+rm -rf "$OUT"
+o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-conv.json" --pm-adjudicated --generation 3 --follows "$FOLLOWS")
+node -e 'const ir=require(process.argv[1]).impl_review; process.exit(ir.convergence && ir.convergence.marker==="carried" ? 0 : 1);' "$OUT/mech-receipt-demo.json"
+assert_eq "$?" "0" "the writer carries review convergence into impl_review.convergence"
+neg "a new version-1 receipt is refused" "${OKARGS[@]}" --policy-version 1
+rm -rf "$OUT"
+o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudicated --generation 5 --follows "$FOLLOWS")
 
 # below the cap: the writer still records the generation; the gate refuses with its own reason
 rm -rf "$OUT"

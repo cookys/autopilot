@@ -151,27 +151,32 @@ try {
     ['cacheRead', 'calls', 'readUsd', 'totalUsd'].every((k) => Number.isFinite(cursor.totals[k])) &&
     typeof cursor.totals.priced === 'boolean';
   const totals = validTotals ? { ...cursor.totals } : emptyTotals();
+  // Everything that can throw on a malformed row runs before the first mutation: a row counts whole or not at all.
   const addRowToTotals = (r) => {
     const cr = Number(r.cache_read_tokens) || 0;
+    const calls = Number(r.turns) || 0;
+    const usd = Number(r.cost_usd) || 0;
+    const rate = hasPriceRow(r.model) ? getRate(r.model).cacheRead : null;
     totals.cacheRead += cr;
-    totals.calls += Number(r.turns) || 0;
-    totals.totalUsd += Number(r.cost_usd) || 0;
-    if (!hasPriceRow(r.model)) totals.priced = false;
-    else totals.readUsd += cr * getRate(r.model).cacheRead / 1_000_000;
+    totals.calls += calls;
+    totals.totalUsd += usd;
+    if (rate === null) totals.priced = false;
+    else totals.readUsd += cr * rate / 1_000_000;
+    return calls;
   };
   if (cursorExists && !validTotals) {
     if (corrupt) cursor = { turns: 0, agents: {} };
     try {
       readLines(costsFile, (line) => {
-        let r;
-        try { r = JSON.parse(line); } catch { return; }
-        if (!r || r.session !== session) return;
-        addRowToTotals(r);
-        if (corrupt) {
-          const count = Number(r.turns) || 0;
-          if (r.agent_id) cursor.agents[r.agent_id] = (cursor.agents[r.agent_id] || 0) + count;
+        try {
+          const r = JSON.parse(line);
+          if (!r || r.session !== session) return;
+          const agent = r.agent_id ? String(r.agent_id) : null;
+          const count = addRowToTotals(r);
+          if (!corrupt) return;
+          if (agent) cursor.agents[agent] = (cursor.agents[agent] || 0) + count;
           else cursor.turns += count;
-        }
+        } catch { /* a bad ledger row is skipped; it must not stop this or any later Stop from logging */ }
       });
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
@@ -184,18 +189,15 @@ try {
   let incremental = false;
   let scan;
   try {
-    const main = cursor.main;
-    const fd = fs.openSync(tpath, 'r');
-    try {
-      const stat = fs.fstatSync(fd);
+    scan = scanTranscript(tpath, (fd, stat) => {
+      const main = cursor.main;
       incremental = !!main && main.path === tpath && main.ino === stat.ino &&
         Number.isInteger(main.offset) && main.offset >= 0 && stat.size >= main.offset &&
         typeof main.keys === 'string' && main.keys.length % 12 === 0 &&
         main.turns === cursor.turns && main.stamp === cursor.ts &&
         prefixAnchor(fd, main.offset) === main.anchor;
-    } finally { fs.closeSync(fd); }
-    const keys = incremental ? new Set(cursor.main.keys.match(/.{12}/g) || []) : new Set();
-    scan = scanTranscript(tpath, { offset: incremental ? cursor.main.offset : 0, keys });
+      return incremental ? { offset: main.offset, keys: new Set(main.keys.match(/.{12}/g) || []) } : null;
+    });
   } catch { process.exit(0); }
 
   const agg = incremental

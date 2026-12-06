@@ -197,10 +197,13 @@ function prefixAnchor(fd, offset) {
   return crypto.createHash('sha1').update(first).update(last).digest('hex');
 }
 
-function scanTranscript(path, from) {
+// One open fd for both the resume decision and the read, so a file swapped in between cannot receive the old
+// offset/keys. resume(fd, stat) returns {offset, keys} to continue, or null for a full scan.
+function scanTranscript(path, resume) {
   const fd = fs.openSync(path, 'r');
   try {
     const stat = fs.fstatSync(fd);
+    const from = resume(fd, stat) || { offset: 0, keys: new Set() };
     const acc = turnAccumulator(from.keys, true);
     const offset = scanLines(fd, from.offset, stat.size, acc.add, true);
     return { turns: acc.turns, offset, keys: acc.keys, ino: stat.ino, anchor: prefixAnchor(fd, offset) };

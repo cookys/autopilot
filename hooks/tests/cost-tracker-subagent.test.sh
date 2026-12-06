@@ -201,4 +201,40 @@ assert_eq 7 "$(inc_sum turns)" "after truncation the next turn is logged once"
 run_hook cost-tracker.js "$IP"
 assert_eq 8 "$(inc_sum turns)" "rewritten transcript: only turns past the cursor count"
 
+# ── 9. the file is swapped right after the hook closes its first handle on it: the resume check and the read
+#      must share one open fd, or the old offset/keys get applied to the new file ──
+SW_TR="$TEST_TMP/swap.jsonl"; SW_NEW="$TEST_TMP/swap.next"; SW_PRE="$TEST_TMP/swap-preload.js"
+SP="$(printf '{"session_id":"ct-swap","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$SW_TR" "$TEST_TMP")"
+sw_ids() { node -e 'const r=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>x.session==="ct-swap");process.stdout.write(r.reduce((a,x)=>a+x.turns,0)+" "+r.reduce((a,x)=>a+x.cache_read_tokens,0))' "$LEDGER"; }
+{ line w1 x1 10 1 1; line w2 x2 10 2 1; } > "$SW_TR"
+run_hook cost-tracker.js "$SP"
+line w3 x3 10 4 1 >> "$SW_TR"
+{ line v1 y1 10 100 1; line v2 y2 10 200 1; line v3 y3 10 400 1; line v4 y4 10 800 1; } > "$SW_NEW"
+cat > "$SW_PRE" <<'JS'
+const fs = require('fs');
+const { openSync, closeSync, renameSync } = fs;
+let target = null;
+fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); if (p === process.env.SW_TR && target === null) target = fd; return fd; };
+fs.closeSync = (fd) => { closeSync(fd); if (fd === target) { target = -1; renameSync(process.env.SW_NEW, process.env.SW_TR); } };
+JS
+SW_TR="$SW_TR" SW_NEW="$SW_NEW" NODE_OPTIONS="--require $SW_PRE" run_hook cost-tracker.js "$SP"
+assert_eq "3 7" "$(sw_ids)" "swap mid-Stop: the validated file is the file that is read"
+assert_file_absent "$SW_NEW" "control: the swap really happened"
+run_hook cost-tracker.js "$SP"
+assert_eq "4 807" "$(sw_ids)" "next Stop sees the new file: full scan under the count rule"
+
+# ── 10. one bad ledger row during recovery is skipped, not fatal ──
+for kind in legacy corrupt; do
+  BR_TR="$TEST_TMP/badrow-$kind.jsonl"; BR_CUR="$METRICS/.cursors/ct-bad-$kind.json"
+  BP="$(printf '{"session_id":"ct-bad-%s","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$kind" "$BR_TR" "$TEST_TMP")"
+  { line b1 c1 10 100 1; } > "$BR_TR"
+  run_hook cost-tracker.js "$BP"
+  printf '{"session":"ct-bad-%s","turns":1,"cache_read_tokens":{"toString":null}}\n{"session":"ct-bad-%s","turns":1,"model":{"toString":null}}\n{"session":"ct-bad-%s","turns":1,"agent_id":{"toString":null}}\n' "$kind" "$kind" "$kind" >> "$LEDGER"
+  if [ "$kind" = legacy ]; then printf '{"turns":1}' > "$BR_CUR"; else printf '{broken' > "$BR_CUR"; fi
+  line b2 c2 10 200 1 >> "$BR_TR"
+  run_hook cost-tracker.js "$BP"
+  assert_not_contains "$__RUN_STDERR" "cost-tracker error" "$kind cursor + bad ledger row: no abort"
+  assert_eq 300 "$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).totals?.cacheRead))' "$BR_CUR" 2>/dev/null)" "$kind cursor: bad rows skipped whole, new turn logged"
+done
+
 finalize_test

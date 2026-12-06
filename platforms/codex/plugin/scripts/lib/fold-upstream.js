@@ -18,6 +18,19 @@ function revParse(repoRoot, rev) {
   return r.status === 0 ? r.stdout.trim() : '';
 }
 
+// The merge target is trusted only when it is on the fetched mainline: reachable from (or equal to)
+// the local refs/remotes/origin/develop. Without this anchor a branch could name its own head (or a
+// side branch it merged) as the target and fold its own unreviewed changes out of the diff.
+const MAINLINE_REF = 'refs/remotes/origin/develop';
+function anchorProblem(repoRoot, target) {
+  const mainline = revParse(repoRoot, MAINLINE_REF);
+  if (!mainline) return `${MAINLINE_REF} does not resolve to a commit: run git fetch origin first (the fold anchors its merge target there)`;
+  if (git(repoRoot, ['merge-base', '--is-ancestor', target, mainline]).status !== 0) {
+    return `merge target ${target} is not reachable from ${MAINLINE_REF} (${mainline}): only the mainline can be folded out of the review diff`;
+  }
+  return '';
+}
+
 // Returns null when nothing folds, else { merges: [M], upstream: [M^2], base_tree, merge_target }.
 // Throws on a conflicting merge-tree (no silent fallback) or an unresolvable explicit merge target.
 // mergeTarget '' / undefined = default origin/develop, skipped quietly when that ref does not exist.
@@ -26,6 +39,8 @@ function computeFold(repoRoot, base, head, mergeTarget) {
   if (mergeTarget) {
     target = revParse(repoRoot, mergeTarget);
     if (!target) throw new Error(`--merge-target '${mergeTarget}' does not resolve to a commit`);
+    const ap = anchorProblem(repoRoot, target);
+    if (ap) throw new Error(`--merge-target '${mergeTarget}': ${ap}`);
   } else {
     target = revParse(repoRoot, 'origin/develop');
     if (!target) return null;
@@ -62,6 +77,9 @@ function verifyFold(repoRoot, base, head, rec) {
     return 'folded_upstream record is malformed';
   }
   const [m] = rec.merges; const [u] = rec.upstream;
+  if (!revParse(repoRoot, rec.merge_target)) return `recorded merge target ${rec.merge_target} does not resolve to a commit (gone after a rewrite of the target branch?); collect the generation again`;
+  const ap = anchorProblem(repoRoot, rec.merge_target);
+  if (ap) return ap;
   const lst = git(repoRoot, ['rev-list', '--first-parent', '--merges', `${base}..${head}`]).stdout.split('\n').filter(Boolean);
   if (!lst.includes(m)) return `folded merge ${m} is not a first-parent merge in ${base}..${head}`;
   const p = git(repoRoot, ['rev-parse', `${m}^2`]);

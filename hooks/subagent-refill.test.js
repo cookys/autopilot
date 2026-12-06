@@ -2601,3 +2601,49 @@ test('background task of someone else (id absent from this agent transcript): be
   assert.equal(JSON.parse(fs.readFileSync(pendingFile(sb, 'sess-bg2'), 'utf8')).task_id, TASK);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+test('own background id launched >8 MB before the transcript end is still found (01M96N3SFM)', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [], 0));
+  const tasks = [
+    { id: 'child-long', type: 'subagent', status: 'running', description: 'self' },
+    { id: 'bgate9mb', type: 'shell', status: 'running', description: 'gate', command: 'gate' },
+  ];
+  const text = '{"tool_result":"Command running in background with ID: bgate9mb"}\n' + 'x'.repeat(9 * 1024 * 1024) + '\n';
+  const r = run(sb, bgPayload(sb, 'sess-bg3', 'child-long', tasks, text));
+  assert.equal(r.status, 0);
+  const argv = fs.existsSync(sb.argvLog) ? fs.readFileSync(sb.argvLog, 'utf8') : '';
+  assert.doesNotMatch(argv, /child end/);
+  const audit = fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-bg3')), 'audit.jsonl'), 'utf8');
+  assert.match(audit, /"reason":"background_alive"/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('own background task with a non-running, unfinished status (pending) counts as alive', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [], 0));
+  const tasks = [
+    { id: 'child-pend', type: 'subagent', status: 'running', description: 'self' },
+    { id: 'mon7pend', type: 'monitor', status: 'pending', description: 'watch' },
+  ];
+  const r = run(sb, bgPayload(sb, 'sess-bg4', 'child-pend', tasks, '{"tool_result":"Monitor started: mon7pend"}\n'));
+  assert.equal(r.status, 0);
+  const argv = fs.existsSync(sb.argvLog) ? fs.readFileSync(sb.argvLog, 'utf8') : '';
+  assert.doesNotMatch(argv, /child end/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('own background task already completed: child end is sent and recorded in child-end.jsonl', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-done', state: 'running' }], 1));
+  const tasks = [
+    { id: 'child-done', type: 'subagent', status: 'running', description: 'self' },
+    { id: 'bdone1', type: 'shell', status: 'completed', description: 'gate' },
+  ];
+  const r = run(sb, bgPayload(sb, 'sess-bg5', 'child-done', tasks, '{"tool_result":"Command running in background with ID: bdone1"}\n'));
+  assert.equal(r.status, 0);
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-done/);
+  const row = JSON.parse(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-bg5')), 'child-end.jsonl'), 'utf8').trim());
+  assert.deepEqual([row.agent_id, row.bg, row.transcript], ['child-done', [['bdone1', 'shell', 'completed']], true]);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});

@@ -517,23 +517,39 @@ function treeDirty(cwd) {
 }
 
 // SubagentStop `background_tasks` is parent-scoped (evidence/2026-10-21-subagent-concurrency-advisory/07): it lists
-// siblings and the stopping agent itself. An entry is this agent's own background work only when it is still running,
+// siblings and the stopping agent itself. An entry is this agent's own background work only when it is not finished,
 // is not the agent, and its id appears in the agent's own transcript (the tool result that started it names the id).
-function ownBackgroundAlive(payload, agentId) {
+// The id is searched across the whole transcript (up to 64 MB, read from the end in chunks): a long agent's launch line
+// can sit far before its last 8 MB (01M96N3SFM: two gate-waiting agents were ended at 22:52Z 2026-12-06).
+const BG_DONE = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
+const BG_SCAN_MAX = 64 * 1024 * 1024;
+const BG_CHUNK = 4 * 1024 * 1024;
+function ownBackgroundCandidates(payload, agentId) {
   const tasks = Array.isArray(payload.background_tasks) ? payload.background_tasks : [];
-  const ids = tasks
-    .filter((row) => row && row.status === 'running' && typeof row.id === 'string' && row.id && row.id !== agentId)
+  return tasks
+    .filter((row) => row && typeof row.id === 'string' && row.id && row.id !== agentId && !BG_DONE.has(String(row.status || '')))
     .map((row) => row.id);
+}
+function ownBackgroundAlive(payload, agentId) {
+  const ids = ownBackgroundCandidates(payload, agentId);
   if (!ids.length || typeof payload.agent_transcript_path !== 'string' || !payload.agent_transcript_path) return false;
+  const overlap = Math.max(...ids.map((id) => Buffer.byteLength(id))) - 1;
   try {
     const fd = fs.openSync(payload.agent_transcript_path, 'r');
     try {
       const size = fs.fstatSync(fd).size;
-      const len = Math.min(size, 8 * 1024 * 1024);
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, size - len);
-      const text = buf.toString('utf8');
-      return ids.some((id) => text.includes(id));
+      const floor = Math.max(0, size - BG_SCAN_MAX);
+      let end = size;
+      while (end > floor) {
+        const start = Math.max(floor, end - BG_CHUNK);
+        const stop = Math.min(size, end + overlap);
+        const buf = Buffer.alloc(stop - start);
+        fs.readSync(fd, buf, 0, buf.length, start);
+        const text = buf.toString('latin1');
+        if (ids.some((id) => text.includes(id))) return true;
+        end = start;
+      }
+      return false;
     } finally {
       fs.closeSync(fd);
     }
@@ -556,6 +572,13 @@ function onSubagentStop(payload) {
     auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'background_alive' });
     return;
   }
+  // One line per child end sent, beside audit.jsonl (which keeps one line per stop): which background entries the
+  // payload carried, so a wrong end can be traced to this hook or ruled out (01M96N3SFM).
+  try {
+    const bg = (Array.isArray(payload.background_tasks) ? payload.background_tasks : []).filter((r) => r && r.id !== agentId).map((r) => [r.id, r.type, r.status]);
+    fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(refillDir(sessionId), 'child-end.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), agent_id: agentId, bg, transcript: typeof payload.agent_transcript_path === 'string' && payload.agent_transcript_path !== '' })}\n`);
+  } catch { /* diagnostics only */ }
   const floor = runFleet(fleetBin(), require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now }), 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
 

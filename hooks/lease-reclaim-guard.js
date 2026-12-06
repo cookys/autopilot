@@ -15,9 +15,8 @@
  * Everything else allows: not a subagent, no file, unreadable dir or file, bad JSON, wrong shape, another task_id,
  * a subagent bound to no task. A reclaim file for another runner never matches (the file name is this agent's own id).
  *
- * Mode: AUTOPILOT_LEASE_RECLAIM_GUARD=warn (default, PM 01M9155QT8 stop-bleed: a fresh subagent was reclaimed on a stale
- * last_progress_ms) | deny | off. warn adds the message as context and never blocks; flip the default back to deny
- * once fleet 11faf42ad and the autopilot-side fix are live.
+ * Mode: AUTOPILOT_LEASE_RECLAIM_GUARD=deny (default; restored after fleet 11faf42ad and autopilot pin 19dceaf3b2 went
+ * live, ending the PM 01M9155QT8 warn stop-bleed) | warn | off. warn adds the message as context and never blocks.
  */
 
 const fs = require('fs');
@@ -29,7 +28,7 @@ const MESSAGE = '回收：無進度，立刻結束並回報';
 
 function mode(env) {
   const v = String(env.AUTOPILOT_LEASE_RECLAIM_GUARD || '').toLowerCase();
-  return v === 'off' || v === 'deny' ? v : 'warn';
+  return v === 'off' || v === 'warn' ? v : 'deny';
 }
 
 // True only when fleet task show succeeds and the ticket is an active P0. Any failure denies as before.

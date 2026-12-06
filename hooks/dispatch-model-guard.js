@@ -917,8 +917,22 @@ try {
   }
 
   const toolName = String(input.tool_name || '');
-  if (toolName === 'Agent' || toolName === 'Task') {
-    const opusReason = opusImplBlock(toolName, input.tool_input || {});
+  // Single call site for the opus/fable implement block, all three tools (hooks.json may register a hook once).
+  // fleet-dispatch-class.js no longer calls it, so a dispatch never gets two denies.
+  const isFleetDispatch = toolName === 'mcp__fleet__dispatch';
+  if (toolName === 'Agent' || toolName === 'Task' || isFleetDispatch) {
+    let blockInput = input.tool_input || {};
+    if (isFleetDispatch) {
+      const { extractRoleHeader, resolveClassFromRole } = require('./fleet-dispatch-class.js');
+      const briefInput = blockInput;
+      const brief = briefInput.task || briefInput.content;
+      blockInput = {
+        ...briefInput,
+        task: brief,
+        class: typeof briefInput.class === 'string' ? briefInput.class : resolveClassFromRole(extractRoleHeader(brief)),
+      };
+    }
+    const opusReason = opusImplBlock(toolName, blockInput);
     if (opusReason) {
       process.stdout.write(`${JSON.stringify({
         hookSpecificOutput: {
@@ -930,7 +944,7 @@ try {
       process.exit(0);
     }
   }
-  if (toolName !== 'Agent' && toolName !== 'Task') {
+  if (toolName !== 'Agent' && toolName !== 'Task') { // fleet dispatch: only the block above applies
     process.exit(0);
   }
 

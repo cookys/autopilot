@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# accept-dev-channel-prompt.sh --seat <ns/courier/member> --pane <%ID|tmux target> [--timeout <s>] [--interval <s>]
+# accept-dev-channel-prompt.sh --seat <ns/courier/member> [--timeout <s>] [--interval <s>] [--dry-run]
 #
 # Accepts Claude Code's startup dialog "WARNING: Loading development channels" for an
 # unattended lane (claude started with --dangerously-load-development-channels).

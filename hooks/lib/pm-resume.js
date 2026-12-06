@@ -29,7 +29,7 @@ function seatFromAddress(addr) {
 
 // One seat source for the resume block and the compaction Model Handoff Note.
 // ok: { ok: true, seat }. Otherwise { ok: false, reason } — never a second resolver.
-function resolveSeatResult(payload, env) {
+function resolveSeatResult(payload, env, { whoamiTimeoutMs = 3000 } = {}) {
   const fromEnv = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '').trim();
   if (fromEnv) {
     const seat = seatFromAddress(fromEnv);
@@ -37,14 +37,14 @@ function resolveSeatResult(payload, env) {
   }
   const sid = String((payload && payload.session_id) || env.CLAUDE_CODE_SESSION_ID || '').trim();
   if (!sid) return { ok: false, reason: 'no FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS and no session id' };
-  const r = whoamiSession(sid, { timeoutMs: 3000, env });
+  const r = whoamiSession(sid, { timeoutMs: whoamiTimeoutMs, env });
   if (!r.ok) return { ok: false, reason: `fleet whoami --session failed (${r.reason}${r.status != null ? ` exit ${r.status}` : ''})` };
   const seat = seatFromAddress(r.address);
   return seat ? { ok: true, seat } : { ok: false, reason: 'fleet whoami --session returned no seat member' };
 }
 
-function resolveSeat(payload, env) {
-  const r = resolveSeatResult(payload, env);
+function resolveSeat(payload, env, opts) {
+  const r = resolveSeatResult(payload, env, opts);
   return r.ok ? r.seat : null;
 }
 

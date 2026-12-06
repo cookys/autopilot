@@ -40,15 +40,18 @@ const WARN_WINDOW_MS = 60 * 60 * 1000; // rule 3: the first hour after enforce-f
 // (the operator's own session). An @<session> suffix is stripped, same as
 // scripts/lib/fleet-task.js ownerAddress(). When neither env var is set and
 // CLAUDE_CODE_SESSION_ID is set, falls back to `fleet whoami --session <id>`.
-function resolveSeat(env) {
+// whoamiBudgetMs (optional, a function): ms the caller still has for this call (R8 hook budget); <= 0 reads as a failed whoami.
+function resolveSeat(env, whoamiBudgetMs) {
   const raw = String(env.FLEET_ADDRESS || env.AUTOPILOT_FLEET_ADDRESS || '');
   const fromEnv = raw.replace(/@.*$/, '').trim();
   if (fromEnv) return { address: fromEnv, unresolved: false };
   const sid = String(env.CLAUDE_CODE_SESSION_ID || '').trim();
   if (!sid) return { address: '', unresolved: false };
+  const budget = typeof whoamiBudgetMs === 'function' ? whoamiBudgetMs() : 3000;
+  if (!(budget > 0)) return { address: '', unresolved: true };
   const r = whoamiSession(sid, {
     binPath: fleetBin(env),
-    timeoutMs: 3000,
+    timeoutMs: Math.min(3000, budget),
     env,
   });
   if (r.ok) return { address: r.address, unresolved: false };
@@ -107,7 +110,7 @@ function loadGuardConfig(env) {
 function decide(opts = {}) {
   const env = opts.env || process.env;
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
-  const { address, unresolved } = resolveSeat(env);
+  const { address, unresolved } = resolveSeat(env, opts.whoamiBudgetMs);
   const member = memberOf(address);
   if (!address) {
     if (unresolved) {

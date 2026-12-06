@@ -35,7 +35,9 @@ const EXCLUDE_BASENAME = [/^\.env(\..*)?$/, /\.jsonl$/];
 const KNOWN_EXCLUDED_TOP = new Set(['tests', 'evals', 'evidence', 'project', '.claude']);
 // Ruled not exported (when in doubt, do not export): whole top-level entries, then narrower path prefixes/files.
 // A new path elsewhere stays 'unregistered' until someone rules on it.
-const IGNORE_TOP = new Set(['.hippo', '.qc', 'tools', 'skill-creator-workspace', 'website', 'AGENTS.md', 'CLAUDE.md', '.mailmap']);
+const IGNORE_TOP = new Set(['.hippo', '.qc', 'tools', 'skill-creator-workspace', 'website', 'AGENTS.md', 'CLAUDE.md', '.mailmap',
+  '.autopilot', '.gitleaksignore', // private mech receipts; scanner config for the dev repo
+]);
 const IGNORE_PATH = [
   /^docs\/plans\//, /^docs\/mission-[^/]*\.json$/, /^\.github\/workflows\//,
   // mods/tux/index.js only requires the tux test files.

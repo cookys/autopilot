@@ -24,6 +24,9 @@ m=$(cat "${mode}")
 in=""; [ "$1" = event ] && in=$(cat)
 if [ "$m" = hang ]; then echo $$ >> "${root}/hang.pids"; exec sleep 3600; fi
 if [ "$m" = die-once ] && [ "$*" = "task update T2 two" ] && [ ! -e "${root}/died" ]; then touch "${root}/died"; kill -9 $PPID; exit 0; fi
+if [ "$m" = fail ]; then echo x >> "${root}/calls"; exit 1; fi
+if [ "$m" = slow ]; then echo $PPID >> "${root}/ppids"; sleep 0.15; fi
+echo "\${FLEET_FYI:-}" >> "${root}/env.log"
 echo "$*|$in" >> "${log}"
 `, { mode: 0o755 });
   const env = {
@@ -151,4 +154,104 @@ test('AUTOPILOT_WRITE_OUTBOX=0 refuses so callers send synchronously', () => {
   const b = box();
   const r = require(LIB).enqueue({ bin: 'x', argv: ['a'] }, { env: { ...b.env, AUTOPILOT_WRITE_OUTBOX: '0' } });
   assert.equal(r.ok, false);
+});
+
+// Fake fleet bash above writes FLEET_FYI of the replayed spawn to env.log (escaped so bash, not JS, expands it).
+test('row env reaches the replayed spawn (FLEET_FYI=1), negative control: a drainer without it loses it', () => {
+  const run = (script) => {
+    const b = box();
+    const code = `require(${JSON.stringify(LIB)}).enqueue({bin:${JSON.stringify(b.fleet)},argv:['task','update','T1','one'],env:{FLEET_FYI:'1'}});`;
+    spawnSync(process.execPath, ['-e', code], { env: b.env });
+    drain(b, script);
+    return fs.readFileSync(path.join(b.root, 'env.log'), 'utf8').trim();
+  };
+  assert.equal(run(DRAIN), '1');
+  const src = fs.readFileSync(DRAIN, 'utf8').split("require('./lib/").join(`require('${path.join(__dirname)}/`);
+  const needle = 'env: { ...env, ...(r.env || {}) }';
+  assert.ok(src.includes(needle));
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'wo-mut-')), 'drain-mutant.js');
+  fs.writeFileSync(f, src.replace(needle, 'env: { ...env }'));
+  assert.equal(run(f), '');
+});
+
+function waitFor(cond, ms) { const stop = Date.now() + ms; while (!cond() && Date.now() < stop) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30); return cond(); }
+
+test('outage with fast rc 1: nothing dead-lettered, all delivered after recovery; old rows still dead-letter', () => {
+  const b = box();
+  b.setMode('fail');
+  enqueueIn(b, [['task', 'update', 'T1', 'one'], ['task', 'update', 'T2', 'two'], ['task', 'comment', 'T1', 'three']]);
+  const d = spawn(process.execPath, [DRAIN], { env: b.env, stdio: 'ignore' });
+  const calls = () => (fs.existsSync(path.join(b.root, 'calls')) ? fs.readFileSync(path.join(b.root, 'calls'), 'utf8').split('\n').filter(Boolean).length : 0);
+  assert.ok(waitFor(() => calls() >= 40, 15000), 'many fast failures (>> 8 per row)');
+  const dead = path.join(b.live, 'fleet-write-outbox', 'dead.jsonl');
+  assert.ok(!fs.existsSync(dead) || fs.readFileSync(dead, 'utf8') === '');
+  b.setMode('ok');
+  assert.ok(waitFor(() => b.sent().length === 3, 10000));
+  d.kill('SIGKILL');
+  const sent = b.sent().map((l) => l.split('|')[0]);
+  assert.ok(sent.indexOf('task update T1 one') < sent.indexOf('task comment T1 three'), 'per-task order kept');
+  assert.deepEqual([...sent].sort(), ['task comment T1 three', 'task update T1 one', 'task update T2 two']);
+  assert.ok(!fs.existsSync(dead) || fs.readFileSync(dead, 'utf8') === '');
+
+  // a row older than 24 h that failed >= 8 times is dead-lettered
+  const c = box();
+  c.setMode('fail');
+  c.env.AUTOPILOT_OUTBOX_DEAD_AGE_MS = '1000';
+  enqueueIn(c, [['task', 'update', 'T9', 'old']]);
+  const f = path.join(c.live, 'fleet-write-outbox', 'outbox.jsonl');
+  const row = JSON.parse(fs.readFileSync(f, 'utf8')); row.ts -= 5000;
+  fs.writeFileSync(f, `${JSON.stringify(row)}\n`);
+  drain(c);
+  assert.equal(require(LIB).readJsonl(path.join(c.live, 'fleet-write-outbox', 'dead.jsonl')).length, 1);
+});
+
+test('a row parked after 8 failures lets other tasks pass but not its own task', () => {
+  const b = box();
+  // T1 always fails; T2 and a later T1 row exist. Fake fleet fails only for "task update T1 one".
+  fs.writeFileSync(b.fleet, `#!/usr/bin/env bash
+if [ "$*" = "task update T1 one" ]; then exit 1; fi
+echo "$*|" >> "${path.join(b.root, 'sent.log')}"
+`, { mode: 0o755 });
+  enqueueIn(b, [['task', 'update', 'T1', 'one'], ['task', 'update', 'T2', 'two'], ['task', 'comment', 'T1', 'three']]);
+  const d = spawn(process.execPath, [DRAIN], { env: b.env, stdio: 'ignore' });
+  assert.ok(waitFor(() => b.sent().length >= 1, 10000));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+  d.kill('SIGKILL');
+  assert.deepEqual(b.sent().map((l) => l.split('|')[0]), ['task update T2 two']);
+});
+
+test('lock: a fresh empty lock is held, a reused pid with another start time is stale, two drainers run once', async () => {
+  const o = require(LIB);
+  const dirp = fs.mkdtempSync(path.join(os.tmpdir(), 'wo-lk-'));
+  const lock = path.join(dirp, 'drain.lock');
+  fs.writeFileSync(lock, '');
+  assert.equal(o.lockHeld(lock), true);
+  fs.utimesSync(lock, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  assert.equal(o.lockHeld(lock), false);
+  if (o.procStart(process.pid)) {
+    fs.writeFileSync(lock, `${process.pid}:1`);
+    assert.equal(o.lockHeld(lock), false, 'live pid, different start time = reused pid');
+    fs.writeFileSync(lock, `${process.pid}:${o.procStart(process.pid)}`);
+    assert.equal(o.lockHeld(lock), true);
+  }
+  const b = box();
+  b.setMode('slow');
+  enqueueIn(b, [['task', 'update', 'A', '1'], ['task', 'update', 'B', '2'], ['task', 'update', 'C', '3'], ['task', 'update', 'D', '4']]);
+  const [x, y] = [DRAIN, DRAIN].map((s) => spawn(process.execPath, [s], { env: b.env, stdio: 'ignore' }));
+  await Promise.all([x, y].map((c) => new Promise((res) => c.on('exit', res))));
+  assert.equal(b.sent().length, 4);
+  const ppids = new Set(fs.readFileSync(path.join(b.root, 'ppids'), 'utf8').split('\n').filter(Boolean));
+  assert.equal(ppids.size, 1, 'exactly one drainer sent');
+});
+
+test('compaction races: 4 producers x 300 rows while compact loops: none lost, per-producer order kept', async () => {
+  const b = box();
+  const prod = (k) => `const o=require(${JSON.stringify(LIB)});for(let i=0;i<300;i++){const r=o.enqueue({bin:'x',argv:['task','update','P${k}',String(i)]});if(!r.ok)process.exit(3);}`;
+  const comp = `const d=require(${JSON.stringify(DRAIN)});const t=Date.now();while(Date.now()-t<3000)d.compact(process.env);`;
+  const run = (code) => new Promise((res) => { const c = spawn(process.execPath, ['-e', code], { env: b.env, stdio: 'ignore' }); c.on('exit', (rc) => res(rc)); });
+  const rcs = await Promise.all([0, 1, 2, 3].map((k) => run(prod(k))).concat([run(comp)]));
+  assert.deepEqual(rcs, [0, 0, 0, 0, 0]);
+  const rows = require(LIB).readJsonl(path.join(b.live, 'fleet-write-outbox', 'outbox.jsonl'));
+  assert.equal(rows.length, 1200);
+  for (let k = 0; k < 4; k++) assert.deepEqual(rows.filter((r) => r.argv[2] === `P${k}`).map((r) => Number(r.argv[3])), Array.from({ length: 300 }, (_, i) => i));
 });

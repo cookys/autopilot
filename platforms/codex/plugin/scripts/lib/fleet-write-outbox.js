@@ -55,13 +55,68 @@ function readJsonl(file) {
   return rows;
 }
 
+const EMPTY_LOCK_GRACE_MS = 5000;
+const APPEND_LOCK_STALE_MS = 5000;
+
+/** Start time of a process (/proc/<pid>/stat field 22), '' where /proc is absent. Tells a reused pid apart. */
+function procStart(pid) {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return raw.slice(raw.lastIndexOf(')') + 2).split(' ')[19] || '';
+  } catch { return ''; }
+}
+
+/** A lock file holds `<pid>:<starttime>`. Empty and younger than 5 s = a writer mid-flight = held. */
 function lockHeld(lock) {
   try {
-    const pid = parseInt(fs.readFileSync(lock, 'utf8'), 10);
+    const raw = fs.readFileSync(lock, 'utf8').trim();
+    if (!raw) return Date.now() - fs.statSync(lock).mtimeMs < EMPTY_LOCK_GRACE_MS;
+    const [pidS, start] = raw.split(':');
+    const pid = parseInt(pidS, 10);
     if (!(pid > 0)) return false;
     process.kill(pid, 0);
-    return true;
+    return !start || !procStart(pid) || procStart(pid) === start;
   } catch (e) { return Boolean(e && e.code === 'EPERM'); }
+}
+
+/** Take the drainer lock atomically: the full content is written to a tmp file, then link()ed to the lock name. */
+function takeLock(lock) {
+  const tmp = `${lock}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${process.pid}:${procStart(process.pid)}`, { mode: 0o600 });
+  try {
+    for (let i = 0; i < 3; i++) {
+      try { fs.linkSync(tmp, lock); return true; } catch (e) {
+        if (!e || e.code !== 'EEXIST') return false;
+        if (lockHeld(lock)) return false;
+        const moved = `${lock}.${process.pid}.stale`;
+        try { fs.renameSync(lock, moved); } catch { continue; } // someone else cleaned it
+        if (lockHeld(moved)) { try { fs.linkSync(moved, lock); } catch { /* ignore */ } try { fs.unlinkSync(moved); } catch { /* ignore */ } return false; }
+        try { fs.unlinkSync(moved); } catch { /* ignore */ }
+      }
+    }
+    return false;
+  } finally { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+}
+
+function releaseLock(lock) {
+  try { if (parseInt(fs.readFileSync(lock, 'utf8'), 10) === process.pid) fs.unlinkSync(lock); } catch { /* ignore */ }
+}
+
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Short O_EXCL lock shared by enqueue (append) and compact (rewrite): fn() runs alone. Throws if not taken in 500 ms. */
+function withAppendLock(p, fn) {
+  const lk = `${p.outbox}.lock`;
+  const until = Date.now() + 500;
+  for (;;) {
+    try { fs.closeSync(fs.openSync(lk, 'wx', 0o600)); break; } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - fs.statSync(lk).mtimeMs > APPEND_LOCK_STALE_MS) fs.unlinkSync(lk); } catch { /* raced */ }
+      if (Date.now() > until) throw new Error('append lock busy');
+      sleepMs(1);
+    }
+  }
+  try { return fn(); } finally { try { fs.unlinkSync(lk); } catch { /* ignore */ } }
 }
 
 /** Start the detached drainer unless one runs or one was started < 5 s ago. Never throws. */
@@ -99,10 +154,12 @@ function enqueue(row, { env = process.env } = {}) {
     if (row.stdin != null) rec.stdin = row.stdin;
     if (row.env) rec.env = row.env;
     const buf = Buffer.from(`${JSON.stringify(rec)}\n`);
-    fd = fs.openSync(p.outbox, 'a', 0o600);
-    fs.writeSync(fd, buf, 0, buf.length);
-    fs.closeSync(fd);
-    fd = undefined;
+    withAppendLock(p, () => {
+      fd = fs.openSync(p.outbox, 'a', 0o600);
+      fs.writeSync(fd, buf, 0, buf.length);
+      fs.closeSync(fd);
+      fd = undefined;
+    });
     kick(env);
     return { ok: true, id };
   } catch (e) {
@@ -131,4 +188,4 @@ function pending(env = process.env) {
   return out;
 }
 
-module.exports = { enqueue, kick, pending, paths, readJsonl, lockHeld, hashOf, MAX_BYTES, DEDUPE_MS };
+module.exports = { enqueue, kick, pending, paths, readJsonl, lockHeld, takeLock, releaseLock, withAppendLock, procStart, hashOf, MAX_BYTES, DEDUPE_MS };

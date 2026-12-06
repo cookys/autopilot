@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+process.env.AUTOPILOT_FLEET_READ_CACHE = '0'; // these fixtures rewrite their fake fleet between reads of one task
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');

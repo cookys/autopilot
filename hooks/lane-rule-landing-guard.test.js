@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+process.env.AUTOPILOT_FLEET_READ_CACHE = '0'; // these fixtures rewrite their fake fleet between reads of one task
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -139,7 +140,7 @@ fs.writeFileSync(p, String(Number(fs.readFileSync(p, 'utf8')) + 1));
 process.stdout.write(fs.readFileSync(${JSON.stringify(fixture)}, 'utf8'));
 `, { mode: 0o755 });
   const content = memo(L(`task:${liveTask}`));
-  const env = { PATH: process.env.PATH, FLEET_BIN: fleet, AUTOPILOT_LANE_REPO_MAP: MAP };
+  const env = { PATH: process.env.PATH, FLEET_BIN: fleet, AUTOPILOT_LANE_REPO_MAP: MAP, AUTOPILOT_FLEET_READ_CACHE: '0' };
   guard.evaluate(content, env);
   const afterFirst = Number(fs.readFileSync(countFile, 'utf8'));
   guard.evaluate(content, env);

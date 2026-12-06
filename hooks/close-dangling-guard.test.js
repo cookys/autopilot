@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+process.env.AUTOPILOT_FLEET_READ_CACHE = '0'; // these fixtures rewrite their fake fleet between reads of one task
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -48,7 +49,7 @@ const SUCC_DEAD = DEAD_ONLY;
 function run(input, { env = {}, hook = SRC } = {}) {
   return spawnSync(process.execPath, [hook], {
     input: JSON.stringify(input), encoding: 'utf8', timeout: 8000,
-    env: { PATH: process.env.PATH, HOME: TMP, XDG_STATE_HOME: path.join(TMP, 'state'), FLEET_BIN: FAKE, FAKE_TASKS: NO_CHILD, AUTOPILOT_GUARD_STATS: 'off', ...env },
+    env: { PATH: process.env.PATH, HOME: TMP, XDG_STATE_HOME: path.join(TMP, 'state'), FLEET_BIN: FAKE, FAKE_TASKS: NO_CHILD, AUTOPILOT_GUARD_STATS: 'off', AUTOPILOT_FLEET_READ_CACHE: '0', ...env },
   });
 }
 const bash = (command, env, hook) => run({ tool_name: 'Bash', tool_input: { command } }, { env, hook });

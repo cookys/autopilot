@@ -6,7 +6,6 @@ hooks/tests/check-config-docs.test.sh
 hooks/tests/check-plan-graduation.test.sh
 hooks/tests/check-tmp-residue-registry.test.sh
 hooks/tests/codex-mirror-require-closure.test.sh
-hooks/tests/codex-plugin-package.test.sh
 hooks/tests/config-path-honored.test.sh
 hooks/tests/dispatch-author-runner-stderr.test.sh
 hooks/tests/dispatch-gitconfig-containment.test.sh

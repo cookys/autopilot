@@ -524,14 +524,7 @@ function onSubagentStop(payload) {
   if (!address) return;
 
   const now = Date.now();
-  const floor = runFleet(fleetBin(), [
-    'patrol', 'floor-event', 'child-stop',
-    '--seat', address,
-    '--session', sessionId,
-    '--child', agentId,
-    '--status', 'ok',
-    '--at', String(now),
-  ], 1500, 1024 * 1024);
+  const floor = runFleet(fleetBin(), require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now }), 1500, 1024 * 1024);
   noteFloor(sessionId, floor);
 
   // Dropped up front, under the generation claim: a failed or older query must not
@@ -890,14 +883,7 @@ function reportChildStart(sessionId, agentId, taskId, now) {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
-  const args = [
-    'patrol', 'floor-event', 'child-start',
-    '--seat', address,
-    '--session', sessionId,
-    '--child', agentId,
-    '--task', taskId,
-    '--at-ms', String(now),
-  ];
+  const args = require('./lib/child-close.js').startArgs({ address, sessionId, agentId, taskId, now });
   noteFloor(sessionId, runFleet(fleetBin(), args, 1500, 1024 * 1024));
 }
 

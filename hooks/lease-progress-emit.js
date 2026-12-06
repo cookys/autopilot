@@ -106,7 +106,7 @@ function seatOf(payload, env) {
 
 function buildEvent(payload, detail, taskId, env = process.env) {
   const agentId = L.subagentId(payload);
-  const rid = agentId ? L.runnerId(agentId) : `claude-${String(payload.session_id || 'nosession')}`;
+  const rid = agentId ? L.eventSessionId(agentId) : `claude:${String(payload.session_id || 'nosession')}`;
   const ts = Date.now();
   return {
     schema: 'autopilot.agent-event/1',

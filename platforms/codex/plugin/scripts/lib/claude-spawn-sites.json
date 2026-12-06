@@ -82,6 +82,11 @@
       "reason": "false positive: the only hits are prose lines inside strings passed to lines.append (the generated README text mentions `claude -p`); the runner starts no claude process"
     },
     {
+      "file": "hooks/lib/child-close.js",
+      "status": "out_of_scope",
+      "reason": "never starts claude: spawnSync runs only the fleet binary (`fleet child end/start` registry writes) with fixed argv"
+    },
+    {
       "file": "scripts/lib/dispatch-usage.js",
       "status": "out_of_scope",
       "reason": "writes dispatch_usage/1 ledger rows and never spawns a process; its only claude shape is the CLAUDE_FAMILY runner-name list (line 38) used as the transcript dedupe key"

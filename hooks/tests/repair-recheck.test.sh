@@ -372,6 +372,70 @@ assert_not_contains "$(cat "$WORK/mixed-prompt.md")" "missing-hunk" "(g)(i) seat
 assert_eq "$(json_field "$OUT" recheck.attempts.length)" "1" "(g)(i) exactly one seat is asked"
 unset AUTOPILOT_DISPATCH_REVIEW_SCRIPT AUTOPILOT_STATE_DIR STUB_SEAT_RESPONSE
 
+# Submitted generation-2 dispositions select blockers for repair recheck.
+printf '%s\n' '# Recheck rubric' >"$WORK/recheck-rubric.md"
+node - "$G2" "$WORK/g2-accepted.json" "$WORK/g2-dispositions.json" "$WORK/recheck-rubric.md" <<'NODE'
+const fs = require('fs');
+const crypto = require('crypto');
+const [source, artifact, dispositions, rubric] = process.argv.slice(2);
+const a = JSON.parse(fs.readFileSync(source));
+a.policy_reason = 'generation_cap_with_accepted_blockers';
+a.rubric_sha256 = crypto.createHash('sha256').update(fs.readFileSync(rubric)).digest('hex');
+a.reviewer_verdicts = [{ seat_id: 's', runner: 'agy', model: 'gemini-fixture' }];
+const findings = a.findings.filter((f) => f.candidate_blocker).map((f) => {
+  f.disposition = 'accepted_blocker';
+  return { fingerprint: f.fingerprint, disposition: 'accepted_blocker', rationale: 'requires repair' };
+});
+fs.writeFileSync(artifact, JSON.stringify(a));
+fs.writeFileSync(dispositions, JSON.stringify({ schema_version: 1, logical_plan_id: a.logical_plan_id, generation: 2, findings }));
+NODE
+run_submitted_recheck() {
+  local descriptor="$1" outname="$2"; shift 2
+  local seq
+  seq="$(node -e 'const o = {}; for (const i of [0, 1, 2]) o[`recheck_seat${i}`] = [process.argv[1], process.argv[1]]; process.stdout.write(JSON.stringify(o));' "$descriptor")"
+  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$seq" \
+    env -u AUTOPILOT_TOKEN_SEAT -u AUTOPILOT_SESSION_ID \
+    node "$SCRIPT" --repair-recheck "$WORK/g2-accepted.json" --plan-file "$WORK/repo/plan.md" --repo-root "$WORK/repo" \
+      --manifest-file "$MAN_MIXED" --implementer-family anthropic --out "$WORK/$outname.json" "$@" </dev/null 2>"$WORK/$outname.err"
+}
+make_answer all-fixed "$WORK/submitted-answer.json"
+OUT="$(run_submitted_recheck "$WORK/submitted-answer.json" submitted-no-decisions)"; RC=$?
+assert_exit_code "$RC" "3" "auto-accepted blockers without submitted dispositions are refused"
+OUT="$(run_submitted_recheck "$WORK/submitted-answer.json" submitted-all --dispositions "$WORK/g2-dispositions.json")"; RC=$?
+assert_exit_code "$RC" "0" "submitted accepted blockers recheck successfully"
+assert_eq "$(json_field "$OUT" verdict)" "READY" "submitted recheck is READY"
+assert_eq "$(json_field "$OUT" policy_reason)" "generation_cap_repair_recheck_passed" "submitted recheck policy"
+assert_eq "$(json_field "$OUT" recheck.blocker_count)" "18" "submitted recheck covers 18 blockers"
+node - "$WORK/g2-accepted.json" "$WORK/empty-mode-b.json" <<'NODE'
+const fs = require('fs');
+const a = JSON.parse(fs.readFileSync(process.argv[2]));
+fs.writeFileSync(process.argv[3], JSON.stringify({ logical_plan_id: a.logical_plan_id, generation: 2, findings: [] }));
+NODE
+node "$REPO_ROOT/scripts/check-phase-review-receipt.js" --plan-artifact "$WORK/submitted-all.json" \
+  --dispositions "$WORK/empty-mode-b.json" --plan-file "$WORK/repo/plan.md" --rubric-file "$WORK/recheck-rubric.md" >"$WORK/submitted-check.log" 2>&1
+assert_exit_code "$?" "0" "passed recheck artifact passes Mode B: $(cat "$WORK/submitted-check.log")"
+node - "$WORK/g2-dispositions.json" "$WORK/missing-decision.json" "$WORK/wrong-generation.json" "$WORK/rejected-decision.json" "$WORK/submitted-answer.json" "$WORK/answer-17.json" <<'NODE'
+const fs = require('fs');
+const [input, missing, wrong, rejected, answer, answer17] = process.argv.slice(2);
+const d = JSON.parse(fs.readFileSync(input));
+fs.writeFileSync(missing, JSON.stringify({ ...d, findings: d.findings.slice(1) }));
+fs.writeFileSync(wrong, JSON.stringify({ ...d, generation: 1 }));
+const first = d.findings[0];
+first.disposition = 'rejected';
+first.rationale = 'not a blocker';
+fs.writeFileSync(rejected, JSON.stringify(d));
+const a = JSON.parse(fs.readFileSync(answer));
+a.results = a.results.filter((r) => r.id !== first.fingerprint);
+fs.writeFileSync(answer17, JSON.stringify(a));
+NODE
+OUT="$(run_submitted_recheck "$WORK/submitted-answer.json" submitted-missing --dispositions "$WORK/missing-decision.json")"; RC=$?
+assert_exit_code "$RC" "3" "missing submitted decision is refused"
+OUT="$(run_submitted_recheck "$WORK/submitted-answer.json" submitted-wrong-generation --dispositions "$WORK/wrong-generation.json")"; RC=$?
+assert_exit_code "$RC" "3" "wrong disposition generation is refused"
+OUT="$(run_submitted_recheck "$WORK/answer-17.json" submitted-rejected --dispositions "$WORK/rejected-decision.json")"; RC=$?
+assert_exit_code "$RC" "0" "rejected blocker is excluded from recheck"
+assert_eq "$(json_field "$OUT" recheck.blocker_count)" "17" "17 accepted blockers rechecked"
+
 # The real dispatcher returns pure JSON in raw-answer mode instead of applying its
 # ordinary verdict/findings-format parser. The strict recheck validator owns schema checks.
 RAW_FIXTURE_TMP="$TEST_TMP/raw-review"; mkdir -p "$RAW_FIXTURE_TMP"

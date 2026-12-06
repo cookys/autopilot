@@ -123,7 +123,7 @@ function usage() {
     [--panel-change "<reason>"] \\
     [--same-family-exception "<d-xxxxxxxx|fleet message id>: <reason>"]
   node scripts/dispatch-plan-review.js --repair-recheck <g2-artifact.json> --plan-file <repaired plan> \\
-    --manifest-file <manifest.json> --implementer-family <family[,family]> [--timeout <Ns|Nm>] [--out <file>]
+    --manifest-file <manifest.json> --implementer-family <family[,family]> [--dispositions <g2-dispositions.json>] [--timeout <Ns|Nm>] [--out <file>]
 
 --plan-file: a relative path resolves against --repo-root (never the cwd) and must stay inside
   it (an absolute path may point elsewhere but then carries no git provenance); a warning is printed if the cwd has a same-named file with different content. Artifacts
@@ -165,7 +165,8 @@ Cross-family rule: READY needs at least one reviewed seat whose model family is 
   Writes <plan stem>.g2-recheck.json; the generation-2 artifact stays immutable. All fixed -> READY /
   generation_cap_repair_recheck_passed. Any not_fixed -> CONDITIONAL / generation_cap_requires_depth_0_adjudication
   listing only those blockers. Invalid answer, no cross-family seat or transport failure: CONDITIONAL, exit 5,
-  nothing frozen.
+  nothing frozen. --dispositions supplies generation-2 decisions for every candidate blocker;
+  only accepted blockers are rechecked.
 
 Legacy compatibility:
   replace --manifest-file with --runner/--model/--effort/--endpoint and optional
@@ -2094,6 +2095,7 @@ function recheckCandidates(manifest, opts = {}) {
 function parseRecheckArgs(argv) {
   const flags = new Map([
     ['--repair-recheck', 'artifact'],
+    ['--dispositions', 'dispositions'],
     ['--plan-file', 'planFile'],
     ['--manifest-file', 'manifestFile'],
     ['--implementer-family', 'implementerFamily'],
@@ -2130,7 +2132,9 @@ async function runRepairRecheck(argv) {
     throw new CliError(`generation-2 artifact is not valid JSON: ${error.message}`);
   }
   if (!source || source.artifact_type !== 'plan_review_artifact' || source.generation !== 2
-      || source.terminal !== true || source.policy_reason !== repairRecheck.POLICY_ADJUDICATION
+      || source.terminal !== true
+      || (source.policy_reason !== repairRecheck.POLICY_ADJUDICATION
+        && !(opts.dispositions && source.policy_reason === 'generation_cap_with_accepted_blockers'))
       || !Array.isArray(source.findings)) {
     throw new CliError(`--repair-recheck needs a terminal generation-2 artifact with policy_reason ${repairRecheck.POLICY_ADJUDICATION}`, 3);
   }
@@ -2139,7 +2143,30 @@ async function runRepairRecheck(argv) {
     throw new CliError('plan_unchanged: the plan file is byte-identical to the one generation 2 reviewed; nothing was repaired', 3);
   }
   const planText = planBytes.toString('utf8');
-  const blockers = source.findings.filter((finding) => finding.candidate_blocker && finding.disposition == null);
+  let submittedDispositions;
+  let findings = source.findings;
+  if (opts.dispositions) {
+    let decisions;
+    try {
+      decisions = loadDispositionFile(opts.dispositions, { logicalPlanId: source.logical_plan_id, generation: 2 });
+      findings = source.findings.map((finding) => ({ ...finding }));
+      for (const finding of findings.filter((item) => item.candidate_blocker)) {
+        const decision = decisions.get(finding.fingerprint);
+        if (!decision) throw new TypeError(`Finding '${finding.fingerprint}' has no disposition`);
+        if (!['accepted_blocker', 'rejected'].includes(decision.disposition)) {
+          throw new TypeError(`Finding '${finding.fingerprint}' has invalid disposition '${decision.disposition}'`);
+        }
+      }
+      applyDispositions(findings, decisions);
+    } catch (error) {
+      if (error instanceof TypeError) throw new CliError(error.message, 3);
+      throw error;
+    }
+    submittedDispositions = findings.filter((finding) => finding.candidate_blocker)
+      .map((finding) => ({ fingerprint: finding.fingerprint, ...decisions.get(finding.fingerprint) }));
+  }
+  const blockers = findings.filter((finding) => finding.candidate_blocker
+    && (opts.dispositions ? finding.disposition === 'accepted_blocker' : finding.disposition == null));
   if (blockers.length === 0) throw new CliError('generation-2 artifact lists no open blocker candidates; nothing to recheck', 3);
   const manifest = loadManifest({ manifestFile: opts.manifestFile }).manifest;
   const sections = planSections(planText);
@@ -2211,6 +2238,7 @@ async function runRepairRecheck(argv) {
     recheck: {
       ...repairRecheck.recheckBlock(run),
       source_artifact_sha256: sha256(fs.readFileSync(opts.artifact)),
+      ...(opts.dispositions ? { submitted_dispositions: submittedDispositions } : {}),
     },
     usage: run.usage,
     duration_ms: run.duration_ms,

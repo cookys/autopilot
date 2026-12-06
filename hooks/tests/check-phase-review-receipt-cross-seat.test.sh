@@ -207,4 +207,82 @@ assert_contains "$HELP" "--seat-verdicts" "help documents --seat-verdicts"
 assert_contains "$HELP" "--pm-freeze" "help documents --pm-freeze"
 assert_contains "$HELP" "--receipt-out" "help documents --receipt-out"
 
+# Delivered plan artifacts contribute both reviewers and findings.
+SPEC="$TEST_TMP/spec-delivered.json"
+printf '%s\n' "{\"findings\":$note_finding,\"dispositions\":$note_disp,\"reviewer_verdicts\":[{\"runner\":\"agy\",\"model\":\"gemini-fixture\"}]}" >"$SPEC"
+write_case delivered "$SPEC" >/dev/null
+node - "$TEST_TMP/delivered.artifact.json" "$TEST_TMP/delivered-seat.json" <<'JS'
+const fs = require('fs');
+const a = JSON.parse(fs.readFileSync(process.argv[2]));
+fs.writeFileSync(process.argv[3], JSON.stringify({
+  artifact_type: 'plan_review_artifact', logical_plan_id: a.logical_plan_id,
+  generation: a.generation, plan_sha256: a.plan_sha256, rubric_sha256: a.rubric_sha256,
+  transport_status: 'complete', findings: [],
+  reviewer_verdicts: [{ runner: 'claude-native', model: 'claude-fixture-1' }],
+}));
+JS
+OUT="$(check_case delivered --min-families 2 --seat-verdicts "$TEST_TMP/delivered-seat.json")"; RC=$?
+assert_exit_code "$RC" "0" "delivered Claude artifact merges with local agy ($OUT)"
+node - "$TEST_TMP/delivered-seat.json" <<'JS'
+const fs = require('fs');
+const p = process.argv[2], a = JSON.parse(fs.readFileSync(p));
+a.findings = [{ id: 'delivered-blocker', candidate_blocker: true, disposition: null }];
+fs.writeFileSync(p, JSON.stringify(a));
+JS
+OUT="$(check_case delivered --seat-verdicts "$TEST_TMP/delivered-seat.json")"; RC=$?
+assert_exit_code "$RC" "1" "delivered blocker needs a disposition"
+node - "$TEST_TMP/delivered.disp.json" <<'JS'
+const fs = require('fs');
+const p = process.argv[2], a = JSON.parse(fs.readFileSync(p));
+a.findings.push({ id: 'delivered-blocker', disposition: 'rejected', rationale: 'resolved' });
+fs.writeFileSync(p, JSON.stringify(a));
+JS
+OUT="$(check_case delivered --seat-verdicts "$TEST_TMP/delivered-seat.json")"; RC=$?
+assert_exit_code "$RC" "0" "delivered blocker with disposition passes ($OUT)"
+node - "$TEST_TMP/delivered.artifact.json" "$TEST_TMP/delivered-seat.json" <<'JS'
+const fs = require('fs');
+const p = process.argv[2], a = JSON.parse(fs.readFileSync(p));
+a.reviewer_verdicts = [{ runner: 'claude-native', model: 'claude-fixture-1' }];
+fs.writeFileSync(p, JSON.stringify(a));
+JS
+OUT="$(check_case delivered --seat-verdicts "$TEST_TMP/delivered-seat.json")"; RC=$?
+assert_exit_code "$RC" "1" "local and delivered Claude-only artifacts fail"
+node - "$TEST_TMP/delivered.artifact.json" <<'JS'
+const fs = require('fs');
+const p = process.argv[2], a = JSON.parse(fs.readFileSync(p));
+a.reviewer_verdicts = [{ runner: 'agy', model: 'gemini-fixture' }];
+fs.writeFileSync(p, JSON.stringify(a));
+JS
+for field in plan_sha256 rubric_sha256 logical_plan_id; do
+  node - "$TEST_TMP/delivered-seat.json" "$TEST_TMP/delivered-bad.json" "$field" <<'JS'
+const fs = require('fs');
+const a = JSON.parse(fs.readFileSync(process.argv[2]));
+a[process.argv[4]] = 'wrong';
+fs.writeFileSync(process.argv[3], JSON.stringify(a));
+JS
+  OUT="$(check_case delivered --seat-verdicts "$TEST_TMP/delivered-bad.json")"; RC=$?
+  assert_exit_code "$RC" "1" "delivered artifact with wrong $field fails"
+  assert_contains "$OUT" "$field" "delivered mismatch names $field"
+done
+
+SPEC="$TEST_TMP/spec-recheck-freeze.json"
+printf '%s\n' "{\"generation\":2,\"policy_reason\":\"generation_cap_repair_recheck_passed\",\"findings\":[],\"dispositions\":[],\"reviewer_verdicts\":[$codex_seat]}" >"$SPEC"
+RECHECK_SHA="$(write_case recheck-freeze "$SPEC")"
+node - "$TEST_TMP/recheck-freeze.artifact.json" passed <<'JS'
+const fs = require('fs');
+const p = process.argv[2], a = JSON.parse(fs.readFileSync(p));
+a.recheck = { status: process.argv[3] };
+fs.writeFileSync(p, JSON.stringify(a));
+JS
+OUT="$(check_case recheck-freeze --pm-freeze "$PM_ID:$RECHECK_SHA")"; RC=$?
+assert_exit_code "$RC" "0" "passed generation-2 recheck permits pm-freeze ($OUT)"
+node - "$TEST_TMP/recheck-freeze.artifact.json" <<'JS'
+const fs = require('fs');
+const p = process.argv[2], a = JSON.parse(fs.readFileSync(p));
+a.recheck.status = 'failed';
+fs.writeFileSync(p, JSON.stringify(a));
+JS
+OUT="$(check_case recheck-freeze --pm-freeze "$PM_ID:$RECHECK_SHA")"; RC=$?
+assert_exit_code "$RC" "1" "failed recheck refuses pm-freeze"
+
 finalize_test

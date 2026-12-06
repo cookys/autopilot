@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autopilot.local/schemas/plan-phases.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "plan", "source", "notes", "phases", "edges", "problems"],
+  "properties": {
+    "schema": { "const": "autopilot.plan-phases/1" },
+    "plan": { "$ref": "#/$defs/plan" },
+    "source": { "enum": ["phases_table", "legacy_table"] },
+    "notes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/note" }
+    },
+    "phases": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/phase" }
+    },
+    "edges": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/edge" }
+    },
+    "problems": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/problem" }
+    }
+  },
+  "$defs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "sha", "sha256"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "sha": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "note": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "step", "detail"],
+      "properties": {
+        "code": { "enum": ["legacy_table_parsed", "conditional_skipped"] },
+        "step": { "type": ["string", "null"] },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    },
+    "phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "size", "owner", "owner_text", "task", "task_opens", "cap_deadline", "target", "used_by", "conditional"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "size": { "enum": ["XS", "S", "M", "L", "XL", null] },
+        "owner": { "type": ["string", "null"], "minLength": 1 },
+        "owner_text": { "type": ["string", "null"] },
+        "task": { "type": ["string", "null"] },
+        "task_opens": { "type": ["string", "null"] },
+        "cap_deadline": { "type": ["string", "null"] },
+        "target": { "type": ["string", "null"] },
+        "used_by": { "type": ["string", "null"] },
+        "conditional": { "type": ["string", "null"] }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "type", "step", "output", "to_phase", "to_task"],
+      "properties": {
+        "from": { "type": "string", "minLength": 1 },
+        "type": { "const": "data" },
+        "step": { "const": "result" },
+        "output": { "type": "string", "minLength": 1 },
+        "to_phase": { "type": ["string", "null"] },
+        "to_task": { "type": ["string", "null"] }
+      }
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "step", "explanation"],
+      "properties": {
+        "code": {
+          "enum": [
+            "phase_block_invalid",
+            "owner_missing",
+            "owner_unresolved",
+            "phase_task_missing"
+          ]
+        },
+        "step": { "type": ["string", "null"] },
+        "explanation": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

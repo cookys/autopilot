@@ -491,8 +491,10 @@ test('tiersForKnownWindow: default gap 17000 -> cap = point - 50000 (200k 150000
   assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 150_000);
   assert.strictEqual(tiersForKnownWindow(cfg, 250_000, null, 0).t2, 200_000);
   assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 320_000).t2, 270_000);
-  // 350k at the default ratio 0.85: formula 297500 is already under the cap 300000, so it stays on the formula
-  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 350_000).t2, 297_500);
+  // 350k at the default ratio 0.85: an autoCompactWindow above 200k keeps the fixed margin, T2 = 300000 (not 297500)
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 350_000).t2, 300_000);
+  // 1M without autoCompactWindow stays on the formula
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 0).t2, 850_000);
   // 350k with ratio 0.86: formula 301000 exceeds the cap, T2 = 350000 - 33000 - 17000 = 300000
   const capped = tiersForKnownWindow({ ...cfg, t2Ratio: 0.86 }, 1_000_000, 'pm', 350_000);
   assert.strictEqual(capped.t2, 300_000);

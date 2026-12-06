@@ -126,6 +126,10 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
       // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
       t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * cfg.t2Ratio) : cap;
+    } else if (cap > 0 && point > BASE_WINDOW && point < window) {
+      // A seat whose autoCompactWindow is above the 200k base and below its model window keeps a fixed margin of
+      // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500).
+      t2 = cap;
     }
   }
   let t1 = cfg.explicitT1 ? cfg.t1 : Math.round(cfg.t1 * ratio);

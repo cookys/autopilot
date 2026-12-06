@@ -526,6 +526,20 @@ test('resume-after-append-cost: (i) rows appended to the live costs file arrive 
   assert.deepEqual(full.events.map((e) => e.id).sort(), [...first.events.map((e) => e.id), idOf(rowA, 1), idOf(rowB, 1), idOf(rowB, 2)].sort());
 });
 
+test('cost-multi-ledger: AUTOPILOT_COST_LEDGERS merges other accounts\' ledgers, a row in two ledgers counts once', () => {
+  const fx = fresh();
+  const base = collectEvents(baseOpts(fx)).events.filter((e) => e.kind === 'cost.turn');
+  const other = path.join(path.dirname(fx.paths.costsFile), 'acct-b', 'metrics', 'costs.jsonl');
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  const shared = fs.readFileSync(fx.paths.costsFile, 'utf8').split('\n').filter(Boolean)[0];
+  const only = JSON.stringify({ ...JSON.parse(shared), ts: '2026-11-02T00:00:00.000Z', session: 's-acct-b' });
+  fs.writeFileSync(other, `${shared}\n${only}\n`);
+  const env = { ...fx.env, AUTOPILOT_COST_LEDGERS: other };
+  const merged = collectEvents(baseOpts(fx, { env })).events.filter((e) => e.kind === 'cost.turn');
+  assert.equal(merged.length, base.length + 1, 'the other ledger adds exactly its own row; the shared row is not doubled');
+  assert.ok(merged.some((e) => e.data.session === 's-acct-b'));
+});
+
 test('resume-late-row-decision: (ii) a row inside the slack but before the watermark is delivered once, earlier rows are not repeated', () => {
   const fx = fresh();
   const first = collectEvents(baseOpts(fx));

@@ -26,7 +26,7 @@
 'use strict';
 
 const fs = require('fs');
-const { configPath, metricsDirOf, costsFileOf } = require('../scripts/lib/config-path.js');
+const { configPath, metricsDirOf, costsFileOf, registerLedger } = require('../scripts/lib/config-path.js');
 const { claudeAccount } = require('../scripts/lib/account-alias.js');
 const { fromEnv: attributionFromEnv, memberFor, seatTaskFor } = require('../scripts/lib/event-attribution.js');
 const path = require('path');
@@ -137,6 +137,7 @@ try {
   const cursorDir = path.join(metricsDir, '.cursors');
   const cursorFile = path.join(cursorDir, `${sanitizeSession(session)}.json`);
   const costsFile = costsFileOf();
+  registerLedger(path.resolve(costsFile));
 
   let cursor = {};
   let cursorExists = true;

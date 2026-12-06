@@ -545,6 +545,22 @@ assert_eq "$(json_field "$OUT" terminal)" "true" "generation 2 is terminal"
 # (READY after a fixed prior check is covered by plan-loop-convergence.test.sh).
 assert_eq "$(json_field "$OUT" verdict)" "CONDITIONAL" "clean generation 2 without a prior-check answer is a CONDITIONAL handoff"
 assert_artifact_schema "$OUT" "generation-2 artifact matches schema"
+# gen-2 review #2: with no --prior-checks-file, generation 2 runs the bounded recheck on a cross-family seat and records
+# the answering seat and its raw answer as evidence; an unusable file is a structured stderr line, never a stack trace.
+RC_MANIFEST="$TEST_TMP/panel-rc-manifest.json"
+copy_manifest prs-fixture-plan-rc "$RC_MANIFEST"
+OUT="$(run_manifest panelrc 1 "$RC_MANIFEST" "$PANEL_SEQUENCE")"; EXIT=$?
+RC_FP="$(json_field "$OUT" findings.0.fingerprint)"
+RC_DISP="$TEST_TMP/disposition-rc.json"
+sed -e "s/prs-fixture-plan/prs-fixture-plan-rc/" -e "s/$FINGERPRINT/$RC_FP/" "$DISPOSITION" >"$RC_DISP"
+RC_ANSWER="$TEST_TMP/recheck-answer.json"
+printf '{"results":[{"id":"%s","status":"not_fixed","reason":"the section is unchanged"}]}\n' "$RC_FP" >"$RC_ANSWER"
+RC_SEQ="$(sequence "recheck_architect=$RC_ANSWER" "recheck_operations=$RC_ANSWER" "recheck_skeptic=$RC_ANSWER" "recheck_product=$RC_ANSWER" \
+  "architect=$READY" "operations=$READY" "skeptic=$READY" "product=$READY")"
+OUT="$(run_manifest_options panelrc 2 "$RC_MANIFEST" "$RC_SEQ" --disposition-file "$RC_DISP" --prior-checks-file "$TEST_TMP/missing-prior-checks.json" 2>"$TEST_TMP/rc.err")"; EXIT=$?
+assert_eq "$(json_field "$OUT" convergence.prior_check_evidence.seat.seat_id | cut -c1-8)" "recheck_" "gen2#2 a bad prior-checks file falls back to the bounded recheck, which answers with evidence"
+assert_contains "$(cat "$TEST_TMP/rc.err")" "prior_checks" "gen2#2 the unusable file is a structured stderr line"
+case "$(cat "$TEST_TMP/rc.err")" in *"at "*".js:"*) fail "gen2#2 a bad file must not print a stack trace" ;; *) : ;; esac
 OUT="$(run_manifest panel 2 "$PANEL_MANIFEST" "$GEN2_SEQUENCE" "$DISPOSITION" 2>&1)"; EXIT=$?
 assert_exit_code "$EXIT" "3" "terminal logical plan cannot reacquire"
 assert_contains "$OUT" "already terminal" "terminal cap is durable"

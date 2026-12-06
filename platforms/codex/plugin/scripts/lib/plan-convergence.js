@@ -18,16 +18,16 @@ function locate(surface, sections, sectionAnchor) {
   const text = String(surface || '');
   const hash = /#([^\s),]+)/g;
   let match;
-  while ((match = hash.exec(text))) if (anchors.has(match[1])) return { anchor: match[1], status: 'ok' };
+  const hashed = new Set();
+  while ((match = hash.exec(text))) if (anchors.has(match[1])) hashed.add(match[1]);
+  // two distinct explicit anchors in one surface cannot be told apart: never take the first
+  if (hashed.size > 1) return { anchor: null, status: 'ambiguous' };
+  if (hashed.size === 1) return { anchor: [...hashed][0], status: 'ok' };
   const lowered = text.toLowerCase();
   const hits = sections.filter((section) => section.heading && lowered.includes(section.heading.trim().toLowerCase()));
   if (hits.length === 1) return { anchor: hits[0].anchor, status: 'ok' };
-  if (hits.length > 1) {
-    // duplicate heading text, or one heading nested in another's text: the longest match wins only when unique
-    const longest = Math.max(...hits.map((h) => h.heading.trim().length));
-    const best = hits.filter((h) => h.heading.trim().length === longest);
-    return best.length === 1 ? { anchor: best[0].anchor, status: 'ok' } : { anchor: null, status: 'ambiguous' };
-  }
+  // several distinct headings named in one surface: no guess, the finding is ambiguous (and counts as new)
+  if (hits.length > 1) return { anchor: null, status: 'ambiguous' };
   const slug = lc.slugAnchor(text, new Set(), 0);
   return anchors.has(slug) ? { anchor: slug, status: 'ok' } : { anchor: null, status: 'unresolved' };
 }
@@ -79,7 +79,7 @@ function snapshot(planText) {
 
 // findings: the normalized plan-review findings AFTER dispositions and demotion.
 // state: the carried `convergence` state (null at generation 1).
-function derivePlanConvergence({ generation, findings, planText, planSha256, rubricIds, state, priorCheckResults, priorCheckEvidence, handoffReason }) {
+function derivePlanConvergence({ generation, findings, planText, planSha256, rubricIds, state, priorCheckResults, priorCheckEvidence, handoffReason, handoffThreshold }) {
   const prev = state || { open_history: [], prior_blockers: [], sections: null, plan_sha256: null };
   const sections = lc.planSections(planText);
   const curSnap = sections.map((s) => ({ anchor: s.anchor, sha256: s.sha256 }));
@@ -97,6 +97,8 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     // The locus of an unresolved surface is keyed by the finding itself, so it can never join another blocker.
     const anchor = located.anchor || `unresolved:${f.fingerprint}`;
     if (!located.anchor) unresolvedLoci.push(f.fingerprint);
+    // An ambiguous surface cannot be shown unchanged, so it is a new finding rather than an out_of_scope one.
+    if (located.status === 'ambiguous') changedKeys.push(lc.planLocusKey(f.rubric_id, anchor));
     // Only an explicit depth-0 ruling admits a blocker; a candidate without one stays pending, a rejected one is tracked
     // as a refuted blocker until a cross-family seat verifies the refutation.
     const blocking = f.candidate_blocker === true && f.disposition === 'accepted_blocker';
@@ -155,6 +157,9 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
     open: derived.open,
     outcome: derived.outcome,
     handoff_reason: derived.handoff_reason,
+    // the facts a caller-attested handoff stands on, so the checker can test them against the hard limits
+    ...(['plan_growth_hard_stop', 'caller_generation_cap'].includes(derived.handoff_reason) && handoffThreshold
+      ? { handoff_threshold: handoffThreshold } : {}),
   };
 
   // Blockers carried into the next generation: every still-open item, with its locus.
@@ -177,6 +182,41 @@ function derivePlanConvergence({ generation, findings, planText, planSha256, rub
   return { block, next };
 }
 
+// Depth-0 has ruled on the previous generation's candidates (`findings`, dispositions applied; `rows` are that
+// generation's classified convergence rows). A rejected one becomes a refuted blocker, one ruled not blocking leaves the
+// open set, a candidate that stayed pending enters it only now, and a reworded finding that joined an earlier blocker
+// keeps that blocker's identity instead of opening a second item under its own fingerprint.
+function foldDeferredRulings({ priorBlockers, findings, rows }) {
+  const ruled = new Map(findings.map((finding) => [finding.fingerprint, finding.disposition]));
+  const known = new Set(priorBlockers.map((blocker) => blocker.id));
+  const prevRows = new Map((rows || []).map((row) => [row.id, row]));
+  const folded = priorBlockers
+    .filter((blocker) => !ruled.has(blocker.id) || ['accepted_blocker', 'rejected'].includes(ruled.get(blocker.id)))
+    .map((blocker) => (ruled.get(blocker.id) === 'rejected' ? { ...blocker, kind: 'refuted' } : blocker));
+  for (const finding of findings) {
+    if (!finding.candidate_blocker || known.has(finding.fingerprint)) continue;
+    const row = prevRows.get(finding.fingerprint);
+    if (row && row.class === 're_raised' && row.joins !== undefined) {
+      if (finding.disposition === 'accepted_blocker' && !known.has(row.joins)) {
+        folded.push({
+          id: row.joins, locus_key: row.locus_key, anchor: row.anchor || null, kind: 'accepted', status: 'open',
+        });
+        known.add(row.joins);
+      }
+      continue;
+    }
+    if (!row || row.class !== 'new' || !['accepted_blocker', 'rejected'].includes(finding.disposition)) continue;
+    folded.push({
+      id: finding.fingerprint,
+      locus_key: row.locus_key,
+      anchor: row.anchor || null,
+      kind: finding.disposition === 'rejected' ? 'refuted' : 'accepted',
+      status: 'open',
+    });
+  }
+  return folded;
+}
+
 const CAP_REASONS = new Set(['generation_cap_with_accepted_blockers', 'generation_cap_requires_depth_0_adjudication']);
 
 // base: the legacy decision {verdict, terminal, reason, repairAuthorized}. Version 2 drives repair authorization,
@@ -186,7 +226,8 @@ const CAP_REASONS = new Set(['generation_cap_with_accepted_blockers', 'generatio
 function stopDecision({ generation, maxGenerations, base, outcome, allReady = false, openCount = 0, handoffReason = null }) {
   const out = { ...base };
   if (outcome === 'converged') {
-    if (base.terminal) return base;
+    // a legacy cap STOP counted candidates that v2 classified as non-blocking: converged overrides it
+    if (base.terminal && !CAP_REASONS.has(base.reason)) return base;
     return { ...out, verdict: allReady ? 'READY' : 'CONDITIONAL', terminal: true, reason: 'converged_no_open_blockers', repairAuthorized: false };
   }
   if (outcome === 'diverging') {
@@ -208,4 +249,4 @@ function stopDecision({ generation, maxGenerations, base, outcome, allReady = fa
   return out;
 }
 
-module.exports = { validatePriorChecks, derivePlanConvergence, stopDecision, snapshot, resolveAnchor };
+module.exports = { foldDeferredRulings, validatePriorChecks, derivePlanConvergence, stopDecision, snapshot, resolveAnchor };

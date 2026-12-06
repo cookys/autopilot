@@ -308,6 +308,32 @@ function deriveGeneration(input) {
   };
 }
 
+// plan_growth_hard_stop and caller_generation_cap are caller-attested; the checker tests the recorded facts against the
+// hard limits instead of trusting the reason. growth: ratio strictly above its stop ratio, which can only be lowered below
+// the 1.5 hard ceiling; cap: a ceiling under the hard CAP that this generation has reached. Returns an error text or null.
+const GROWTH_CEILING = 1.5;
+function handoffThresholdError(block) {
+  const reason = block.handoff_reason;
+  if (reason !== 'plan_growth_hard_stop' && reason !== 'caller_generation_cap') return null;
+  const t = block.handoff_threshold;
+  if (!t || typeof t !== 'object') return `${reason} needs a recorded handoff_threshold`;
+  if (reason === 'caller_generation_cap') {
+    if (!Number.isInteger(t.max_generations) || t.max_generations < 1 || t.max_generations >= CAP) {
+      return `caller_generation_cap needs max_generations in 1..${CAP - 1}, recorded ${t.max_generations}`;
+    }
+    return block.generation >= t.max_generations ? null : `generation ${block.generation} has not reached max_generations ${t.max_generations}`;
+  }
+  const g = t.growth_ratio;
+  const stop = t.growth_stop_ratio;
+  if (!g || !Number.isSafeInteger(g.numerator) || !Number.isSafeInteger(g.denominator) || g.numerator <= 0 || g.denominator <= 0) {
+    return 'plan_growth_hard_stop needs an integer growth_ratio';
+  }
+  if (typeof stop !== 'number' || !(stop > 1) || stop > GROWTH_CEILING) {
+    return `plan_growth_hard_stop needs growth_stop_ratio in (1, ${GROWTH_CEILING}], recorded ${stop}`;
+  }
+  return g.numerator / g.denominator > stop ? null : `growth ${g.numerator}/${g.denominator} does not exceed the stop ratio ${stop}`;
+}
+
 // Checker side: recompute a recorded convergence block and list every field that disagrees.
 function verifyConvergenceBlock(block) {
   const mismatches = [];
@@ -328,6 +354,8 @@ function verifyConvergenceBlock(block) {
   } catch (error) {
     return { ok: false, mismatches: [`recompute_failed: ${error.message}`], derived: null };
   }
+  const thresholdError = handoffThresholdError(block);
+  if (thresholdError) mismatches.push(`handoff_threshold: ${thresholdError}`);
   const recorded = new Map((block.findings || []).map((f) => [f.id, f.class]));
   for (const row of derived.classified) {
     if (recorded.get(row.id) !== row.class) mismatches.push(`class of ${row.id}: recorded ${recorded.get(row.id)}, derived ${row.class}`);

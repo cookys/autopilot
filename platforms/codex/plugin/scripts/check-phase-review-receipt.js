@@ -680,6 +680,37 @@ function validateModeB(flags) {
       console.error(`convergence block does not re-derive (rederive_mismatch): ${checkedConvergence.mismatches.join('; ')}`);
       process.exit(1);
     }
+    // The block's inputs must reconcile with the artifact's findings and the dispositions file, or a recorded block
+    // could drop a rejected candidate and still re-derive cleanly from its own (self-attested) inputs.
+    {
+      const blockIds = new Set((block.findings || []).map((row) => row.id));
+      const artifactIds = new Set(artifactFindingMap.keys());
+      const fail = (why) => {
+        console.error(`rederive_mismatch: convergence block does not reconcile with the plan artifact and dispositions: ${why}`);
+        process.exit(1);
+      };
+      for (const id of artifactIds) if (!blockIds.has(id)) fail(`finding ${id} is missing from the block`);
+      for (const id of blockIds) if (!artifactIds.has(id)) fail(`block row ${id} is not a finding of the artifact`);
+      const rejected = new Set(block.new_rejected_ids || []);
+      const pending = new Set(block.pending_ids || []);
+      const openIds = new Set(((block.open || {}).items || []).map((item) => item.id));
+      for (const row of block.findings || []) {
+        const ruled = (dispMap.get(row.id) || {}).disposition;
+        if (row.disposition && row.disposition !== ruled) fail(`block row ${row.id} records disposition ${row.disposition}, dispositions say ${ruled}`);
+      }
+      for (const id of rejected) {
+        const finding = artifactFindingMap.get(id);
+        if (!finding || finding.candidate_blocker !== true || (dispMap.get(id) || {}).disposition !== 'rejected') {
+          fail(`new_rejected_id ${id} is not a candidate blocker rejected in the dispositions`);
+        }
+      }
+      for (const [id, finding] of artifactFindingMap) {
+        if (finding.candidate_blocker !== true) continue;
+        const ruled = (dispMap.get(id) || {}).disposition;
+        if (ruled === 'rejected' && !rejected.has(id) && !pending.has(id)) fail(`rejected candidate ${id} is in neither new_rejected_ids nor pending_ids`);
+        if (ruled === 'accepted_blocker' && !pending.has(id) && !openIds.has(id)) fail(`accepted candidate ${id} is neither open nor pending in the block`);
+      }
+    }
     // A v2 artifact that claims READY (or the converged reason) must carry a block that re-derives to converged.
     if (planArtifact.policy_version === 2
         && (planArtifact.verdict === 'READY' || planArtifact.policy_reason === 'converged_no_open_blockers')

@@ -171,10 +171,30 @@ OUT="$(probe "(() => { $PRE
   const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1]};
   const plain=lc.deriveGeneration({...input,handoffReason:null});
   const d=lc.deriveGeneration({...input,handoffReason:'caller_generation_cap'});
-  const block={generation:2,prior_blockers:prior,findings:[],changed_loci:[L1],prior_checks:input.priorCheckResults,digest_unchanged:false,new_rejected_ids:[],open_history:d.open_history,open:d.open,handoff_reason:d.handoff_reason,outcome:d.outcome};
+  const block={generation:2,prior_blockers:prior,findings:[],changed_loci:[L1],prior_checks:input.priorCheckResults,digest_unchanged:false,new_rejected_ids:[],open_history:d.open_history,open:d.open,handoff_reason:d.handoff_reason,outcome:d.outcome,handoff_threshold:{max_generations:2}};
   return [plain.outcome,d.outcome,d.handoff_reason,lc.verifyConvergenceBlock(block).ok];
 })()")"
 assert_eq "$OUT" '["continue","cap","caller_generation_cap",true]' "M3 caller_generation_cap turns continue into a re-derivable cap handoff"
+
+# #9: the verifier tests the recorded thresholds itself; a bare reason (or an unreached threshold) never verifies.
+OUT="$(probe "(() => { $PRE
+  const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
+  const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[L1],priorCheckResults:[{id:'b1',status:'not_fixed'}],digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1]};
+  const d=lc.deriveGeneration({...input,handoffReason:'caller_generation_cap'});
+  const mk=(t)=>({generation:2,prior_blockers:prior,findings:[],changed_loci:[L1],prior_checks:input.priorCheckResults,digest_unchanged:false,new_rejected_ids:[],open_history:d.open_history,open:d.open,handoff_reason:d.handoff_reason,outcome:d.outcome,...(t?{handoff_threshold:t}:{})});
+  const ok=(t)=>lc.verifyConvergenceBlock(mk(t)).ok;
+  return [ok(null),ok({max_generations:3}),ok({max_generations:5}),ok({max_generations:2})];
+})()")"
+assert_eq "$OUT" '[false,false,false,true]' "#9 caller_generation_cap verifies only with a recorded ceiling the generation has reached"
+OUT="$(probe "(() => { $PRE
+  const prior=[{id:'b1',locus_key:L1,kind:'accepted',status:'open'}];
+  const input={generation:2,findings:[],priorBlockers:prior,changedLocusKeys:[],priorCheckResults:null,digestUnchanged:false,newRejectedIds:[],openHistoryPrev:[1],handoffReason:'plan_growth_hard_stop'};
+  const d=lc.deriveGeneration(input);
+  const mk=(t)=>({generation:2,prior_blockers:prior,findings:[],changed_loci:[],prior_checks:null,digest_unchanged:false,new_rejected_ids:[],open_history:d.open_history,open:d.open,handoff_reason:d.handoff_reason,outcome:d.outcome,...(t?{handoff_threshold:t}:{})});
+  const ok=(t)=>lc.verifyConvergenceBlock(mk(t)).ok;
+  return [ok(null),ok({growth_ratio:{numerator:3,denominator:2},growth_stop_ratio:1.5}),ok({growth_ratio:{numerator:16,denominator:10},growth_stop_ratio:1.5}),ok({growth_ratio:{numerator:16,denominator:10},growth_stop_ratio:2})];
+})()")"
+assert_eq "$OUT" '[false,false,true,false]' "#9 plan_growth_hard_stop verifies only when the recorded ratio exceeds a stop ratio within the 1.5 ceiling"
 
 # --- NC4 ---------------------------------------------------------------------------------------------------------
 OUT="$(probe "[rr.GENERATION_CAP, rr.generationCapFor(1), rr.generationCapFor(undefined), rr.generationCapFor(2), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,0]}), lc.computeOutcome({generation:5,openHistory:[3,2,2,1,1]})]")"
@@ -231,5 +251,38 @@ patch_artifact r3d 'delete a.policy_version; a.generation=2;'
 SHA="$(sha256sum "$TEST_TMP/r3d.plan.md" | cut -d' ' -f1)"
 OUT="$(check_case r3d --pm-freeze "$PM_ID:$SHA")"; RC=$?
 assert_exit_code "$RC" "1" "R3#12 a g2 v2 block cannot take the v1 freeze branch ($OUT)"
+
+
+# --- gen-2 review #8: Mode B reconciles the block with the artifact's findings and the dispositions ---------------------------
+# rejected_case <name> <variant>: candidate r1 is rejected in the dispositions; the block either accounts for it or not.
+rejected_case() {
+  local name="$1" variant="$2"
+  build_case "$name" '' diverging
+  timeout 60 node - "$TEST_TMP/$name" "$variant" "$LC" <<'JS'
+const fs = require('fs'); const [base, variant, lcPath] = process.argv.slice(2); const lc = require(lcPath);
+const art = JSON.parse(fs.readFileSync(base + '.artifact.json')); const disp = JSON.parse(fs.readFileSync(base + '.disp.json'));
+const L1 = lc.planLocusKey('R1', 'scope');
+const finding = { fingerprint: 'r1', candidate_blocker: true, disposition: null, rubric_id: 'R1', affected_surface: 'Scope' };
+art.findings = [finding]; disp.findings = [{ fingerprint: 'r1', candidate_blocker: true, disposition: 'rejected', rationale: 'not a defect' }];
+const row = { id: 'r1', locus_key: L1, severity: 'note', failure_scenario: 'x', introduced_by_change: false, cites_changed: false, disposition: variant === 'accounted' ? 'rejected' : null };
+const input = { generation: 3, findings: variant === 'dropped' ? [] : [row], priorBlockers: art.convergence.prior_blockers, changedLocusKeys: [L1],
+  priorCheckResults: art.convergence.prior_checks, digestUnchanged: false, newRejectedIds: variant === 'accounted' ? ['r1'] : [], openHistoryPrev: [1, 1], handoffReason: null,
+  pendingIds: [] };
+const d = lc.deriveGeneration(input);
+Object.assign(art.convergence, { findings: d.classified, new_rejected_ids: input.newRejectedIds, pending_ids: [], open_history: d.open_history, open: d.open, outcome: d.outcome, handoff_reason: d.handoff_reason });
+fs.writeFileSync(base + '.artifact.json', JSON.stringify(art)); fs.writeFileSync(base + '.disp.json', JSON.stringify(disp));
+JS
+}
+rejected_case g8a accounted
+OUT="$(check_case g8a)"; RC=$?
+assert_exit_code "$RC" "0" "gen2#8 control: a rejected candidate the block accounts for reconciles ($OUT)"
+rejected_case g8b dropped
+OUT="$(check_case g8b)"; RC=$?
+assert_exit_code "$RC" "1" "gen2#8 a finding the block drops fails the reconciliation"
+assert_contains "$OUT" "does not reconcile" "gen2#8 names the reconciliation failure"
+rejected_case g8c unlisted
+OUT="$(check_case g8c)"; RC=$?
+assert_exit_code "$RC" "1" "gen2#8 a rejected candidate in neither new_rejected_ids nor pending_ids blocks"
+assert_contains "$OUT" "neither new_rejected_ids nor pending_ids" "gen2#8 names the missing rejected id"
 
 finalize_test

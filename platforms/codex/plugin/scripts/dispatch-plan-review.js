@@ -2265,6 +2265,73 @@ async function runRepairRecheck(argv) {
   process.exit(cnRefusedSeats.length > 0 ? 2 : (passed ? 0 : (run.status === 'failed' ? 0 : 5)));
 }
 
+// Version 2 prior checks without a usable --prior-checks-file: the documented bounded recheck. Every carried blocker goes
+// to a seat of a family other than depth-0's; an unusable answer is retried once on the next cross-family seat. The answer
+// is wrapped in the same evidence envelope a file would carry and validated by the same function, so the checker re-derives
+// it identically. Synchronous like the rest of main(); returns {results, evidence, error}.
+const PRIOR_CHECK_SEAT_TRIES = 2;
+
+function runPlanPriorChecks({ opts, manifest, sessionDir, priorBlockers, planText, planSha }) {
+  const details = new Map();
+  for (let g = opts.generation - 1; g >= 1; g -= 1) {
+    let earlier;
+    try { earlier = JSON.parse(fs.readFileSync(artifactPath(sessionDir, g), 'utf8')); } catch (error) { continue; }
+    for (const finding of earlier.findings || []) if (!details.has(finding.fingerprint)) details.set(finding.fingerprint, finding);
+  }
+  const sections = planSections(planText);
+  let needsFullPlan = false;
+  const items = priorBlockers.map((blocker) => {
+    const finding = details.get(blocker.id) || {};
+    const repaired = repairedSectionFor(sections, finding.affected_surface);
+    if (!repaired) needsFullPlan = true;
+    const refuted = blocker.kind === 'refuted';
+    return {
+      id: blocker.id,
+      kind: blocker.kind,
+      original: `${refuted
+        ? '(REJECTED candidate: answer refutation_holds when the rejection stands, refutation_fails when the claim is right) '
+        : ''}${finding.claim || '(claim text unavailable)'}\n(surface: ${finding.affected_surface || 'unknown'})`,
+      repair: finding.repair,
+      repaired: repaired || '(no section located by surface; see the FULL PLAN block)',
+    };
+  });
+  const candidates = recheckCandidates(manifest, opts);
+  const { eligible, excluded } = repairRecheck.eligibleSeats(candidates, [familyGate.DEPTH0_FAMILY], (seat) => seat.family);
+  const prompt = repairRecheck.buildPrompt({
+    kind: 'plan', items, nonce: crypto.randomBytes(12).toString('hex'), appendix: needsFullPlan ? planText : '',
+  });
+  const planSeam = testSequence();
+  const roster = candidates.map((seat) => ({ seat_id: seat.id, family: seat.family }));
+  const excludedSeats = excluded.map((entry) => ({ seat_id: entry.seat_id !== undefined ? entry.seat_id : entry.id, family: entry.family }));
+  let error = 'no recheck seat of a family other than the implementer\'s is available';
+  for (const seat of eligible.slice(0, PRIOR_CHECK_SEAT_TRIES)) {
+    // test seams are explicit: an unscripted seat is unavailable, never a real runner call
+    if (process.env.AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS === '1'
+      && !seamEntry(planSeam, seat.id, 1, 'AUTOPILOT_PLAN_REVIEW_RECHECK_RESPONSE_FILE')) {
+      error = `recheck seat ${seat.id} has no scripted response`;
+      continue;
+    }
+    const dispatched = dispatchSeat(
+      { ...seat, timeoutSeconds: effortSeatTimeoutSeconds(seat.effort, opts.timeoutSeconds, prompt.length) },
+      prompt, 1, planSeam, 'AUTOPILOT_PLAN_REVIEW_RECHECK_RESPONSE_FILE', 1, opts.repoRoot,
+    );
+    if (dispatched.envelope.outcome.classification !== 'success' || dispatched.raw.length === 0) {
+      error = dispatched.authorError || (dispatched.failure && dispatched.failure.error) || dispatched.envelope.outcome.classification;
+      continue;
+    }
+    const checked = planConvergence.validatePriorChecks({
+      plan_sha256: planSha,
+      seat: { seat_id: seat.id, family: seat.family },
+      roster,
+      excluded_seats: excludedSeats,
+      raw: dispatched.raw.toString('utf8'),
+    }, { planSha256: planSha, priorBlockers, depth0Family: familyGate.DEPTH0_FAMILY });
+    if (checked.results) return checked;
+    error = checked.error;
+  }
+  return { results: null, evidence: null, error };
+}
+
 function main() {
   let opts;
   try {
@@ -2625,6 +2692,10 @@ function main() {
             state: state.convergence,
             priorCheckResults: null,
             handoffReason: 'plan_growth_hard_stop',
+            handoffThreshold: {
+              growth_ratio: context.growthRatioValue,
+              growth_stop_ratio: state.growth_stop_ratio,
+            },
           });
           early = { ...early, policy_version: 2, convergence: derivedGrowth.block };
           state.convergence = derivedGrowth.next;
@@ -2652,25 +2723,12 @@ function main() {
         if (opts.policyVersion === 2 && state.convergence) {
           // depth-0 has now ruled on the previous generation's candidates: a rejected one becomes a refuted blocker,
           // one ruled not blocking leaves the open set.
-          const ruled = new Map(previous.findings.map((finding) => [finding.fingerprint, finding.disposition]));
-          const known = new Set(state.convergence.prior_blockers.map((blocker) => blocker.id));
-          const prevRows = new Map((((previous.convergence || {}).findings) || []).map((row) => [row.id, row]));
-          const folded = state.convergence.prior_blockers
-            .filter((blocker) => !ruled.has(blocker.id) || ['accepted_blocker', 'rejected'].includes(ruled.get(blocker.id)))
-            .map((blocker) => (ruled.get(blocker.id) === 'rejected' ? { ...blocker, kind: 'refuted' } : blocker));
-          // a candidate that stayed pending last generation enters the open set only now that depth-0 ruled on it
-          for (const finding of previous.findings) {
-            if (!finding.candidate_blocker || known.has(finding.fingerprint)) continue;
-            const row = prevRows.get(finding.fingerprint);
-            if (!row || row.class !== 'new' || !['accepted_blocker', 'rejected'].includes(finding.disposition)) continue;
-            folded.push({
-              id: finding.fingerprint,
-              locus_key: row.locus_key,
-              anchor: row.anchor || null,
-              kind: finding.disposition === 'rejected' ? 'refuted' : 'accepted',
-              status: 'open',
-            });
-          }
+          const prevRows = (((previous.convergence || {}).findings) || []);
+          const folded = planConvergence.foldDeferredRulings({
+            priorBlockers: state.convergence.prior_blockers,
+            findings: previous.findings,
+            rows: prevRows,
+          });
           state.convergence.prior_blockers = folded;
         }
         // Version 2: an unverified refutation (or any carried open blocker) keeps the loop going even with zero new accepts.
@@ -2950,17 +3008,32 @@ function main() {
       if (opts.policyVersion === 2) {
         let priorCheckResults = null;
         let priorCheckEvidence = null;
-        if (opts.priorChecksFile && opts.generation >= 2) {
-          const checked = planConvergence.validatePriorChecks(JSON.parse(fs.readFileSync(opts.priorChecksFile, 'utf8')), {
-            planSha256: planSha,
-            priorBlockers: (state.convergence || {}).prior_blockers || [],
-            depth0Family: familyGate.DEPTH0_FAMILY,
-          });
+        const carriedBlockers = (state.convergence || {}).prior_blockers || [];
+        if (opts.generation >= 2 && carriedBlockers.length > 0) {
+          const unanswered = (why) => process.stderr.write(`dispatch-plan-review: ${JSON.stringify({ prior_checks: 'unanswered', source: why.source, error: why.error })}\n`);
+          let checked = null;
+          if (opts.priorChecksFile) {
+            try {
+              checked = planConvergence.validatePriorChecks(JSON.parse(fs.readFileSync(opts.priorChecksFile, 'utf8')), {
+                planSha256: planSha,
+                priorBlockers: carriedBlockers,
+                depth0Family: familyGate.DEPTH0_FAMILY,
+              });
+            } catch (error) {
+              // an unreadable or malformed file is a structured refusal, never a stack trace
+              checked = { results: null, evidence: null, error: `prior checks file unusable: ${error.code || error.name}` };
+            }
+            if (!checked.results) unanswered({ source: 'file', error: checked.error });
+          }
+          if (!checked || !checked.results) {
+            checked = runPlanPriorChecks({
+              opts, manifest, sessionDir, priorBlockers: carriedBlockers, planText: planBytes.toString('utf8'), planSha,
+            });
+            if (!checked.results) unanswered({ source: 'recheck', error: checked.error });
+          }
           if (checked.results) {
             priorCheckResults = checked.results;
             priorCheckEvidence = checked.evidence;
-          } else {
-            process.stderr.write(`dispatch-plan-review: prior checks unanswered: ${checked.error}\n`);
           }
         }
         const derived = planConvergence.derivePlanConvergence({
@@ -2974,6 +3047,7 @@ function main() {
           priorCheckEvidence,
           // a caller ceiling below the hard cap is a handoff: the outcome becomes cap, never a continue that cannot freeze
           handoffReason: opts.generation >= state.max_generations && state.max_generations < loopConvergence.CAP ? 'caller_generation_cap' : null,
+          handoffThreshold: { max_generations: state.max_generations },
         });
         convergenceBlock = derived.block;
         convergenceNext = derived.next;

@@ -141,4 +141,28 @@ OUT="$(probe "(() => {
 })()")"
 assert_eq "$OUT" '[true,false,false,false]' "R3#3 excluded, unlisted and roster-family-mismatch seats are refused"
 
+# --- gen-2 review #6: a surface naming several headings is ambiguous and counts as a new finding ----------------------------
+OUT="$(probe "(() => { $PRE
+  const f=Object.assign(blk('n1'),{affected_surface:'Scope and Design',disposition:null,candidate_blocker:false,failure_scenario:'unrelated'});
+  const g2=pc.derivePlanConvergence({generation:2,findings:[f],planText:'$PLAN1'.replace(/\\\\n/g,'\\n'),planSha256:'a2',rubricIds:R,state:g1.next,priorCheckResults:[{id:'f1',status:'not_fixed'}]});
+  return [g2.block.findings[0].anchor,g2.block.findings[0].class];
+})()")"
+assert_eq "$OUT" '[null,"new"]' "gen2#6 a surface matching several headings is ambiguous and counted new, never narrowed to one"
+
+# --- gen-2 review #7: at the hard cap a v2 converged outcome overrides a legacy cap STOP -------------------------------------
+OUT="$(probe "(() => {
+  const d=pc.stopDecision({generation:5,maxGenerations:5,base:{verdict:'STOP',terminal:true,reason:'generation_cap_with_accepted_blockers',repairAuthorized:false},outcome:'converged',allReady:true,openCount:0});
+  return [d.verdict,d.terminal,d.reason];
+})()")"
+assert_eq "$OUT" '["READY",true,"converged_no_open_blockers"]' "gen2#7 at the cap, findings v2 judges non-blocking do not count toward STOP"
+
+# --- gen-2 review #5: a reworded finding after a deferred ruling keeps the original blocker's identity ------------------------
+OUT="$(probe "(() => {
+  const prior=[];
+  const rows=[{id:'w2',class:'re_raised',joins:'b1',locus_key:'R1#design',anchor:'design'}];
+  const folded=pc.foldDeferredRulings({priorBlockers:prior,findings:[{fingerprint:'w2',candidate_blocker:true,disposition:'accepted_blocker'}],rows});
+  return folded.map(b=>[b.id,b.kind,b.status]);
+})()")"
+assert_eq "$OUT" '[["b1","accepted","open"]]' "gen2#5 a reworded accepted ruling re-opens the original blocker id, not a second one under the new fingerprint"
+
 finalize_test

@@ -172,8 +172,13 @@ test('pass: version 2 early handoff accepted when the re-derived outcome is dive
 });
 
 test('block: version 2 self-declared caller_generation_cap at generation 2 is not an early handoff', () => {
-  const r = adjudicatedGate({ generation: 2, convergence: divergingBlock({ generation: 2, open_history: [1, 1], handoff_reason: 'caller_generation_cap', outcome: 'cap' }) });
+  const r = adjudicatedGate({ generation: 2, convergence: divergingBlock({ generation: 2, open_history: [1, 1], handoff_reason: 'caller_generation_cap', outcome: 'cap', handoff_threshold: { max_generations: 2 } }) });
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_generation_not_at_cap');
+});
+
+test('block: a caller_generation_cap claim without a reached recorded ceiling fails the re-derivation (#9)', () => {
+  const r = adjudicatedGate({ generation: 2, convergence: divergingBlock({ generation: 2, open_history: [1, 1], handoff_reason: 'caller_generation_cap', outcome: 'cap' }) });
+  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'pm_adjudication_convergence_mismatch');
 });
 
 test('block: version 2 at the cap with a hand-edited convergence block is still re-derived', () => {

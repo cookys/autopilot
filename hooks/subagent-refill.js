@@ -134,6 +134,43 @@ function fleetBin() {
   return require('../scripts/lib/fleet-task.js').bin();
 }
 
+// fleet 7af5e28e: `console --json --seat-view` returns only this seat's rows (~260 KB, not 3.27 MB).
+// An older fleet rejects the flag fast (non-zero exit, usage error in stderr); only that rejection falls back
+// to the plain form, once, and is remembered on disk so later hook processes go straight to it. A timeout, a
+// signal or any other failure never falls back: a second read would double the hang cost (R8 bar).
+const SEAT_VIEW_REJECT_TTL_MS = 60 * 60 * 1000;
+const FLAG_REJECTION = /unknown|unexpected|unrecognized|unrecognised|invalid (?:argument|option|flag)|usage:|not a valid|no such (?:option|flag)/i;
+
+function seatViewRejectFile() {
+  const { liveBase } = require('./live-session-lib.js');
+  return path.join(liveBase(), 'subagent-refill', 'console-seat-view-rejected.json');
+}
+
+function seatViewRejected(bin) {
+  try {
+    const m = JSON.parse(fs.readFileSync(seatViewRejectFile(), 'utf8'));
+    return m && m.bin === bin && Date.now() - m.at < SEAT_VIEW_REJECT_TTL_MS;
+  } catch { return false; }
+}
+
+function rememberSeatViewRejected(bin) {
+  try {
+    const file = seatViewRejectFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ bin, at: Date.now() }));
+  } catch { /* the next call just tries the flag again */ }
+}
+
+function runConsole(bin) {
+  // Fallback branch below: remove it, and the reject marker, once fleet ships 7af5e28e everywhere.
+  if (seatViewRejected(bin)) return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  const res = runFleet(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER);
+  const fastReject = !res.error && !res.signal && typeof res.status === 'number' && res.status !== 0 && FLAG_REJECTION.test(res.stderr || '');
+  if (!fastReject) return res;
+  rememberSeatViewRejected(bin);
+  return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+}
+
 function readPayload() {
   let raw = '';
   try {
@@ -504,7 +541,7 @@ function onSubagentStop(payload) {
     return;
   }
 
-  const consoleRun = runFleet(fleetBin(), ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  const consoleRun = runConsole(fleetBin());
   if (consoleRun.error || consoleRun.status !== 0) {
     const why = consoleRun.error && consoleRun.error.code === 'ETIMEDOUT' ? 'timeout' : `rc ${consoleRun.status}`;
     audit(sessionId, `console ${why}`);

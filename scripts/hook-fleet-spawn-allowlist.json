@@ -155,6 +155,11 @@
     "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); not a tool call"
   },
   {
+    "file": "stop-aggregator-lib.js",
+    "sites": 1,
+    "reason": "Stop/PreToolUse: whoamiSession behind the hub breaker (skipped when open/probing, capped at PRE_WHOAMI_CAP_MS, identity cache first); one bounded spawn on a cold cache"
+  },
+  {
     "file": "subagent-budget.js",
     "sites": 2,
     "reason": "PreToolUse Task|Agent advisory: `patrol floor --all --json` through cachedFleetRead (800ms, breakered)"
@@ -166,7 +171,7 @@
   },
   {
     "file": "subagent-refill.js",
-    "sites": 18,
+    "sites": 21,
     "reason": "runFleet/runFloor/runFleetCached helpers: floor + console reads and floor-event write on UserPromptSubmit, Stop, SubagentStart/Stop; reads are breakered or cached"
   },
   {

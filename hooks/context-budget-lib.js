@@ -119,16 +119,20 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
   if (formulaT2) {
     const { AUTOCOMPACT_BUFFER_TOKENS } = require('../scripts/lib/compaction-handoff.js');
     const over = point - AUTOCOMPACT_BUFFER_TOKENS;
-    const cap = over - 50_000;
-    if (cap > 0 && t2 > over) {
+    const gap = Number.isFinite(cfg.gap) ? cfg.gap : 50_000;
+    const cap = over - gap; // t2 + gap <= point - 33k (docs/guide/settings-reference.md)
+    if (cap > 0 && t2 > cap) {
       // A 1M model whose auto-compact point is 200k would otherwise land at the 200k absolute (117k),
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
-      t2 = Number.isFinite(window) && window > BASE_WINDOW ? Math.round(over * cfg.t2Ratio) : cap;
+      // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
+      t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * cfg.t2Ratio) : cap;
     }
   }
+  let t1 = cfg.explicitT1 ? cfg.t1 : Math.round(cfg.t1 * ratio);
+  if (formulaT2 && !cfg.explicitT1 && t1 >= t2) t1 = Math.round(t2 * 2 / 3); // keep T1 < T2 after the cap
   return {
     ...cfg,
-    t1: cfg.explicitT1 ? cfg.t1 : Math.round(cfg.t1 * ratio),
+    t1,
     t2,
     // T3 default: 70% of an exactly known window (budgetDecision ignores it unless it is above t2). On a window above
     // the 200K base the formula T2 can reach 85% of the compaction point, so T3 rides above it: at least 95% of that

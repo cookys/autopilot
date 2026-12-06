@@ -9,6 +9,7 @@ import { agentRows, AGENT_ACTIVE_MS } from './speed'
 import { agentsColumn, COL_GAP, RECENT_W, recentColumn, SPEED_COL_W, SPEED_ROWS, speedColumn, speedLabelParts, speedView, sparkline } from './speedview'
 import * as ui from './ui'
 
+const textOf = (line: { text: string }[]) => line.map(g => g.text).join('')
 const step = (over: Partial<Step> = {}): Step => ({ at: 1, model: 'claude-opus-5-5', isSubagent: false, ttftMs: 1000, decodeMs: 2000, outTokens: 200, tps: 100, ...over })
 
 // The window the label used before BL-0359 (forge-stats until 405b214): first chunk -> last chunk, whatever streamed. Kept here only as the negative control's yardstick.
@@ -194,6 +195,37 @@ test('speedLabelParts through forgeFit: the pet goes first, then the trend, the 
   expect(text(20)).toBe('ϟ 100 tok/s ▅█')
   expect(text(12)).toBe('ϟ 100 tok/s')
   expect(ui.forgeFit(parts, 9)).toBeNull()
+})
+
+test('speedLabelParts total: null = the label of today; a total shows main then total, the unit once at the end', () => {
+  const steps = [step({ tps: 50 }), step({ tps: 100 })]
+  const today = (speedLabelParts(steps, 'Ferris Lv.1') ?? []).map(g => g.text).join('')
+  expect((speedLabelParts(steps, 'Ferris Lv.1', null) ?? []).map(g => g.text).join('')).toBe(today)
+  expect((speedLabelParts(steps, 'Ferris Lv.1', undefined) ?? []).map(g => g.text).join('')).toBe(today)
+  const en = (speedLabelParts(steps, null, 250, makeT('en')) ?? []).map(g => g.text).join('')
+  expect(en).toBe('ϟ main 100 / total 250 tok/s ▅█')
+  const zh = (speedLabelParts(steps, null, 250, makeT('zh-TW')) ?? []).map(g => g.text).join('')
+  expect(zh).toBe('ϟ 主 100 / 總 250 tok/s ▅█')
+  expect(en.indexOf('100')).toBeLessThan(en.indexOf('250'))
+})
+
+test('speedLabelParts total through forgeFit: a narrow width drops the total before the unit', () => {
+  const parts = speedLabelParts([step({ tps: 50 }), step({ tps: 100 })], null, 250, makeT('en')) ?? []
+  const text = (cols: number) => (ui.forgeFit(parts, cols) ?? []).map(g => g.text).join('')
+  expect(text(40)).toBe('ϟ main 100 / total 250 tok/s ▅█')
+  expect(text(14)).toBe('ϟ 100 tok/s ▅█')
+  expect(text(11)).toBe('ϟ 100 tok/s')
+})
+
+test('speedColumn total row: the value when given, the dash when null', () => {
+  const t = makeT('en')
+  const steps = [step({ tps: 100 })]
+  const row = (total: number | null | undefined) => (total === undefined ? speedColumn(steps, t) : speedColumn(steps, t, SPEED_COL_W, total)).lines.map(textOf).find(l => l.startsWith(t('speed.total')))
+  expect(row(250)).toContain('250')
+  expect(row(null)).toContain('—')
+  expect(row(undefined)).toContain('—')
+  expect(speedColumn(steps, t, SPEED_COL_W, 250).lines.length).toBeLessThanOrEqual(SPEED_ROWS)
+  expect(speedView(steps, 8, 80, t, 250).columns[0].lines.map(textOf).some(l => l.includes('250'))).toBe(true)
 })
 
 test('sparkline: scaled to the largest, a missing value is the lowest step', () => {

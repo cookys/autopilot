@@ -87,7 +87,9 @@ function guardedSpawn(bin, argv, timeoutMs, maxBuffer, env, okStatuses, probeCap
   const g = breaker.begin(env, bin);
   if (g.open) return { ok: false, stdout: '', stderr: '', status: null, why: 'hub_down' };
   const capped = Boolean(cut) || Boolean(g.probe && probeCapMs > 0);
-  const r = spawnOnce(bin, argv, g.probe && probeCapMs > 0 ? Math.min(timeoutMs, probeCapMs) : timeoutMs, maxBuffer, env, okStatuses);
+  // The probe gets probeCapMs even when it is longer than the caller's per-read cap (review round 2: a probe cut at
+  // 200/500 ms can never close the breaker on a 600 ms hub). The caller bounds probeCapMs by its own budget.
+  const r = spawnOnce(bin, argv, g.probe && probeCapMs > 0 ? probeCapMs : timeoutMs, maxBuffer, env, okStatuses);
   breaker.report(env, bin, g, !r.ok && breaker.isHubFailure({ why: r.why, status: r.status }), capped ? 'soft' : 'hard');
   return r;
 }

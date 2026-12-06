@@ -128,3 +128,16 @@ test('hung hub: a verdict read under a soft open returns within the 2 s bar and 
   assert.equal(JSON.parse(fs.readFileSync(stateFiles(sb)[0], 'utf8')).level, undefined, 'a full verdict timeout is a hard open');
   assert.equal(node(sb, verdict).why !== undefined, true);
 });
+
+// Review round 2 of d3fa6b0b0f: a seat that only runs advisory readers (Stop gates, refill) must also recover on a slow
+// hub. Its probe after the window gets probeCapMs (bounded by its budget), not the 200 ms per-read cap.
+test('slow alive hub: an advisory-only probe with probeCapMs closes the breaker', () => {
+  const sb = slowSandbox();
+  node(sb, capped);
+  const f = stateFiles(sb)[0];
+  const s = JSON.parse(fs.readFileSync(f, 'utf8')); s.down_until = Date.now() - 1; fs.writeFileSync(f, JSON.stringify(s));
+  const probe = capped.replace('cut:true', 'cut:true,probeCapMs:1500');
+  const a = node(sb, probe);
+  assert.equal(a.ok, true, `advisory probe must succeed on a 0.6 s hub, got ${JSON.stringify(a)}`);
+  assert.equal(stateFiles(sb).length, 0, 'the advisory probe closes the soft open');
+});

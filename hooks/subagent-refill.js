@@ -340,7 +340,8 @@ function runFloor(binPath, args, timeoutMs, maxBuffer) {
   const breaker = require('../scripts/lib/fleet-hub-breaker.js');
   const g = breaker.begin(process.env, binPath);
   if (g.open) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-  const r = runFleet(binPath, args, Math.min(g.probe ? g.probeTimeoutMs : timeoutMs, hookDeadline === null ? timeoutMs : HUB_READ_CAP_MS), maxBuffer);
+  // A probe gets the rest of the budget (runFleet applies it), up to 1.5 s, so a slow but alive hub closes the breaker.
+  const r = runFleet(binPath, args, g.probe ? Math.min(timeoutMs, 1500) : (hookDeadline === null ? timeoutMs : HUB_READ_CAP_MS), maxBuffer);
   breaker.report(process.env, binPath, g, Boolean((r.error && r.error.code === 'ETIMEDOUT') || r.signal), hookDeadline !== null ? 'soft' : 'hard');
   return r;
 }
@@ -364,7 +365,9 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
 function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
   timeoutMs = hubReadMs(timeoutMs);
   if (!(timeoutMs > 0)) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
-  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env, cut: hookDeadline !== null });
+  const r = require('../scripts/lib/fleet-read-cache.js').cachedFleetRead(args, { bin: binPath, timeoutMs, maxBuffer, okStatuses, env: process.env, cut: hookDeadline !== null,
+    // The breaker probe may use the rest of the budget (up to 1.5 s) so a slow but alive hub can close it.
+    probeCapMs: callMs(1500) });
   if (r.ok) return { status: r.status, stdout: r.stdout, stderr: r.stderr || '' };
   const res = { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
   if (r.why === 'timeout') res.error = { code: 'ETIMEDOUT' };

@@ -227,3 +227,22 @@ test('fleet-decision probe cache re-probes after the bare-name fleet binary chan
   assert.strictEqual(p(), 'supported', 'upgraded fleet must be re-probed, not served the cached verdict');
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('release() unlinks the probe lock only for a probe guard', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-breaker-rel-'));
+  const env = { ...process.env, AUTOPILOT_LIVE_DIR: root };
+  delete env.AUTOPILOT_HUB_BREAKER;
+  const b = require(LIB);
+  b.recordFailure(env, 'fleet-x');
+  const dir = path.join(root, 'fleet-hub-breaker');
+  const stateFile = fs.readdirSync(dir).find((f) => f.endsWith('.json'));
+  const st = path.join(dir, stateFile);
+  fs.writeFileSync(st, JSON.stringify({ opened_at: 1, down_until: Date.now() - 1000 }));
+  const g = b.begin(env, 'fleet-x');
+  assert.equal(g.probe, true);
+  assert.ok(fs.existsSync(`${st}.probe`));
+  b.release(env, 'fleet-x', { open: true });
+  assert.ok(fs.existsSync(`${st}.probe`), 'non-probe guard leaves the lock');
+  b.release(env, 'fleet-x', g);
+  assert.ok(!fs.existsSync(`${st}.probe`));
+});

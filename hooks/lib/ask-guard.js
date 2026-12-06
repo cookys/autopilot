@@ -47,9 +47,12 @@ function resolveSeat(env, whoamiBudgetMs) {
   if (fromEnv) return { address: fromEnv, unresolved: false };
   const sid = String(env.CLAUDE_CODE_SESSION_ID || '').trim();
   if (!sid) return { address: '', unresolved: false };
+  const bin = fleetBin(env);
+  // A cached identity needs no hub: answer from it before the budget and the breaker are consulted (no probe lock is taken).
+  const known = require('../../scripts/lib/fleet-identity-cache.js').get(env, sid, bin);
+  if (known) return { address: known, unresolved: false };
   const budget = typeof whoamiBudgetMs === 'function' ? whoamiBudgetMs() : 3000;
   if (!(budget > 0)) return { address: '', unresolved: true };
-  const bin = fleetBin(env);
   const breaker = require('../../scripts/lib/fleet-hub-breaker.js');
   const g = breaker.begin(env, bin, { verdict: true });
   if (g.open) return { address: '', unresolved: true };
@@ -58,7 +61,7 @@ function resolveSeat(env, whoamiBudgetMs) {
     timeoutMs: Math.min(3000, budget, g.probe ? g.probeTimeoutMs || budget : budget),
     env,
   });
-  if (!r.ok && !r.cached) breaker.report(env, bin, g, r.reason === 'error' || (r.reason === 'unresolved' && r.status == null), budget < 3000 ? 'soft' : 'hard');
+  if (!r.ok && !r.cached) breaker.report(env, bin, g, r.reason === 'error' || (r.reason === 'unresolved' && r.status == null), g.probe || budget < 3000 ? 'soft' : 'hard');
   else if (r.ok && !r.cached) breaker.report(env, bin, g, false);
   else breaker.release(env, bin, g); // cached identity: no hub spawn happened, give back any probe lock
   if (r.ok) return { address: r.address, unresolved: false };

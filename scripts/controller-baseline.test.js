@@ -192,3 +192,40 @@ test('R2-3 channel after a newline or leading space still counts', () => {
   const { json } = run([user(0, `hi\n${chan('MSG-N', 'urgent', 'dispatch', 'P0 x')}`), user(1, `  ${chan('MSG-M', 'urgent', 'dispatch', 'P0 y')}`)]);
   assert.equal(json.p0_first_ack_seconds.seen, 2);
 });
+
+function runFiles(files, extra = []) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-'));
+  for (const [name, lines] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), lines.map((l) => JSON.stringify(l)).join('\n'));
+  return JSON.parse(execFileSync('node', [SCRIPT, '--transcripts', dir, '--seat', 'pilot', '--json', ...extra], { encoding: 'utf8' }));
+}
+
+test('R3-1 pre-window send pairs with an in-window error result', () => {
+  const task = `Fleet-Task: ${T1}`;
+  const json = runFiles({ 's.jsonl': [
+    asst(-86400, [use('d1', 'Agent', { prompt: task })]), user(-80000, [res('d1', true)]),
+    asst(-1000, [use('d2', 'Agent', { prompt: task })]), user(-990, [res('d2', false)]),
+  ] }, ['--days', '1']);
+  assert.deepEqual([retr(json).n, retr(json).max], [1, 1]);
+});
+
+test('R3-2 cross-file same timestamp is not an ack', () => {
+  const json = runFiles({
+    'a.jsonl': [user(0, chan('MSG-A', 'urgent', 'dispatch', 'P0 x'))],
+    'b.jsonl': [asst(0, [use('u1', 'mcp__fleet__reply', { message_id: 'MSG-A' })])],
+  });
+  assert.equal(json.p0_first_ack_seconds.status, '未量到');
+});
+
+test('R3-3 Parent-Fleet-Task and ULID followed by underscore do not bind', () => {
+  const { json } = run([
+    asst(0, [use('d1', 'Agent', { prompt: `Parent-Fleet-Task: ${T1}` })]), user(1, [res('d1', true)]),
+    asst(2, [use('d2', 'Agent', { prompt: `Fleet-Task: ${T1}_x` })]), user(3, [res('d2', true)]),
+  ]);
+  assert.equal(retr(json).unattributed, 2);
+});
+
+test('R3-4 attribute names are looked up whole, not inside another value', () => {
+  const tag = '<channel source="fleet" note="x priority=" priority="urgent" message_id="MSG-V">P0 go</channel>';
+  const { json } = run([user(0, tag)]);
+  assert.equal(json.p0_first_ack_seconds.seen, 1);
+});

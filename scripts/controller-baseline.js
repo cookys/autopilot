@@ -25,6 +25,8 @@ function parseArgs(argv) {
   return o;
 }
 
+const DAY = 86400000;
+
 function loadEvents(dir, sinceMs, nowMs = Date.now()) {
   const events = [];
   let idx = 0;
@@ -34,8 +36,8 @@ function loadEvents(dir, sinceMs, nowMs = Date.now()) {
       let j;
       try { j = JSON.parse(line); } catch { continue; }
       const t = Date.parse(j.timestamp);
-      if (!Number.isFinite(t) || t < sinceMs || t > nowMs) continue;
-      events.push({ t, idx: idx++, type: j.type, content: j.message && j.message.content });
+      if (!Number.isFinite(t) || t < sinceMs - DAY || t > nowMs) continue;
+      events.push({ t, idx: idx++, file: f, inWindow: t >= sinceMs, type: j.type, content: j.message && j.message.content });
     }
   }
   return events.sort((a, b) => a.t - b.t || a.idx - b.idx);
@@ -46,9 +48,15 @@ function blocks(content) {
   return Array.isArray(content) ? content : [];
 }
 
-function attr(tag, name) {
-  const m = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(tag);
-  return m ? m[1] : null;
+function attrs(tag) {
+  const map = new Map();
+  for (const m of tag.matchAll(/([\w-]+)="([^"]*)"/g)) if (!map.has(m[1])) map.set(m[1], m[2]);
+  return map;
+}
+
+// a precedes b: same file by event index, across files only on a strictly smaller timestamp
+function before(a, b) {
+  return a.file === b.file ? (a.t < b.t || (a.t === b.t && a.idx < b.idx)) : a.t < b.t;
 }
 
 function pctl(sorted, p) {
@@ -63,25 +71,27 @@ function measure(events) {
   for (const e of events) {
     for (const b of blocks(e.content)) {
       if (e.type === 'user' && b.type === 'text' && typeof b.text === 'string') {
+        if (!e.inWindow) continue;
         const re = /(?:^\s*|\n[ \t]*)<channel\b((?:\s+[\w-]+="[^"]*")*)\s*>([\s\S]*?)(?:<\/channel>|$)/g;
         let m;
         while ((m = re.exec(b.text))) {
-          if (attr(m[1], 'source') !== 'fleet') continue;
+          const at = attrs(m[1]);
+          if (at.get('source') !== 'fleet') continue;
           const body = m[2].trim();
           const first = body.split('\n')[0].trim();
-          const urgentP0 = attr(m[1], 'priority') === 'urgent' && /^P0/.test(first);
-          const dispatchP0 = attr(m[1], 'kind') === 'dispatch' && body.includes('P0');
-          const id = attr(m[1], 'message_id');
+          const urgentP0 = at.get('priority') === 'urgent' && /^P0/.test(first);
+          const dispatchP0 = at.get('kind') === 'dispatch' && body.includes('P0');
+          const id = at.get('message_id') ?? null;
           if (!(urgentP0 || dispatchP0)) continue;
           const tasks = new Set(body.match(new RegExp(`\\b${TASK_ID}\\b`, 'g')) || []);
-          const tid = attr(m[1], 'task_id');
+          const tid = at.get('task_id');
           if (tid) tasks.add(tid);
-          p0s.push({ id, t: e.t, idx: e.idx, tasks });
+          p0s.push({ id, t: e.t, idx: e.idx, file: e.file, tasks });
         }
       } else if (e.type === 'assistant' && b.type === 'tool_use') {
-        uses.push({ id: b.id, name: b.name, t: e.t, idx: e.idx, input: b.input || {} });
+        uses.push({ id: b.id, name: b.name, t: e.t, idx: e.idx, file: e.file, inWindow: e.inWindow, input: b.input || {} });
       } else if (e.type === 'user' && b.type === 'tool_result') {
-        results.set(b.tool_use_id, { t: e.t, idx: e.idx, isError: b.is_error === true });
+        results.set(b.tool_use_id, { t: e.t, idx: e.idx, file: e.file, inWindow: e.inWindow, isError: b.is_error === true });
       }
     }
   }
@@ -89,7 +99,7 @@ function measure(events) {
   // 1. P0 first-ack, bound to the same message id / ticket id
   const lat = [];
   for (const p of p0s) {
-    const ack = uses.find((u) => (u.t > p.t || (u.t === p.t && u.idx > p.idx)) && !(results.get(u.id) && results.get(u.id).isError) && (
+    const ack = uses.find((u) => before(p, u) && !(results.get(u.id) && results.get(u.id).isError) && (
       (u.name === 'mcp__fleet__reply' && p.id && u.input.message_id === p.id) ||
       (u.name === 'mcp__fleet__task_result' && p.id && u.input.message_id === p.id) ||
       ((u.name === 'mcp__fleet__task_progress' || u.name === 'mcp__fleet__task_result') && p.tasks.has(u.input.task_id))));
@@ -102,7 +112,7 @@ function measure(events) {
 
   // 2. dispatch retries after hook deny
   const ticketOf = (u) => {
-    const re = new RegExp(`Fleet-Task:[ \\t]*(${TASK_ID})(?![0-9A-Za-z])`);
+    const re = new RegExp(`(?:^|\\s)Fleet-Task:[ \\t]*(${TASK_ID})(?![0-9A-Za-z_-])`);
     for (const f of [u.input.prompt, u.input.task, u.input.description]) {
       const m = typeof f === 'string' ? re.exec(f) : null;
       if (m) return m[1];
@@ -114,15 +124,14 @@ function measure(events) {
   let unattributed = 0;
   const counts = new Map(); // ticket -> retry count (denied tickets start at 0)
   for (const s of sends) {
-    if (!(s.res && s.res.isError)) continue;
+    if (!(s.res && s.res.isError && s.res.inWindow)) continue;
     if (!s.ticket) { unattributed++; continue; }
     if (!counts.has(s.ticket)) counts.set(s.ticket, 0);
   }
-  const resultBefore = (r, s) => r.t < s.t || (r.t === s.t && r.idx < s.idx);
-  for (const s of sends) {
-    if (!s.ticket || !counts.has(s.ticket)) continue;
+    for (const s of sends) {
+    if (!s.inWindow || !s.ticket || !counts.has(s.ticket)) continue;
     const prior = sends.some((q) => q !== s && q.ticket === s.ticket && q.res && q.res.isError
-      && resultBefore(q.res, s) && s.t - q.res.t <= 86400000);
+      && before(q.res, s) && s.t - q.res.t <= 86400000);
     if (prior) counts.set(s.ticket, counts.get(s.ticket) + 1);
   }
   const ns = [...counts.values()];
@@ -134,7 +143,7 @@ function measure(events) {
   const waits = [];
   for (const u of uses) {
     const r = results.get(u.id);
-    if (!r) continue;
+    if (!r || !u.inWindow) continue;
     if (u.name === 'Bash' && u.input.run_in_background) continue;
     waits.push({ tool: u.name, seconds: (r.t - u.t) / 1000 });
   }

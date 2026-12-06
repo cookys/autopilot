@@ -273,6 +273,36 @@ const PARALLEL_SPEC = {
   'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
 };
 
+// PreToolUse chain (`post-tool-chain.js --pre`): the synchronous guards that fire on Bash, in hooks.json order. Each keeps
+// its own matcher and the timeout its former registration had (60 s where it had none). fleet-hook-run.sh guards
+// (own binary + node fallback) and the Task/Agent, Write|Edit and Read|Grep guards keep their own registrations.
+const bashPre = (matcher, timeoutMs = 60000) => ({ matcher, timeoutMs, args: [] });
+const PRE_SPEC = {
+  'opt-in-multiplexer': { matcher: '.*', timeoutMs: 5000, args: ['PreToolUse'] },
+  'lease-progress-emit': bashPre('.*', 10000),
+  'foreman-guard': bashPre('Bash|Monitor', 5000),
+  'pm-intake-c': bashPre('Bash|mcp__fleet__dispatch|mcp__fleet__send|mcp__fleet__reply|mcp__fleet__task_comment', 15000),
+  'no-op-rerun-guard': bashPre('Bash|mcp__fleet__send|mcp__fleet__reply', 5000),
+  'bash-workdir-prefix': bashPre('Bash', 5000),
+  'pm-terminal-call-guard': bashPre('Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject', 5000),
+  'close-dangling-guard': bashPre('Bash|mcp__fleet__task_result', 5000),
+  'patrol-retire-guard': bashPre('Bash|CronDelete', 5000),
+  'decision-gate-guard': bashPre('Bash|mcp__fleet__send', 5000),
+  'decision-recall-guard': bashPre('Bash|mcp__fleet__send|mcp__fleet__reply', 8000),
+  'cn-cli-outbound-guard': bashPre('Bash', 5000),
+  'depth0-delegate-gate': bashPre('WebFetch|WebSearch|Read|Grep|Glob|Bash|Agent|Task|Skill'),
+  'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
+  'lease-reclaim-guard': bashPre('.*', 5000)
+};
+// literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
+const PRE_MEMBERS = [
+  'opt-in-multiplexer', 'lease-progress-emit', 'foreman-guard', 'pm-intake-c', 'no-op-rerun-guard',
+  'bash-workdir-prefix', 'pm-terminal-call-guard', 'close-dangling-guard', 'patrol-retire-guard',
+  'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
+  'claude-home-read-guard', 'lease-reclaim-guard'
+];
+const DECISION_RANK = { deny: 3, ask: 2, allow: 1 };
+
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const { spawn } = require('child_process');
 const CHAIN_MEMBERS = ['intent-capture', 'audit-log', 'log-error'];
@@ -299,8 +329,12 @@ function parseObjects(out) {
   }
 }
 
-function mergeResults(results) {
+function mergeResults(results, event = 'PostToolUse') {
   const blockers = results.filter((r) => r.code === 2);
+  if (event === 'PreToolUse' && blockers.length) {
+    // exit 2 blocks the call and the host ignores stdout then: forward the blockers' stderr only
+    return { code: 2, out: Buffer.alloc(0), err: Buffer.concat(blockers.map((r) => r.err)) };
+  }
   const jsons = [];
   const plain = [];
   for (const result of results) {
@@ -344,6 +378,12 @@ function mergeResults(results) {
         if (!isPlainObject(merged[key])) merged[key] = {};
         for (const [hookKey, hookValue] of Object.entries(value)) {
           if (hookKey === 'additionalContext') join(merged[key], hookKey, hookValue);
+          else if (event === 'PreToolUse' && hookKey === 'permissionDecision' &&
+                   (DECISION_RANK[hookValue] || 0) > (DECISION_RANK[merged[key][hookKey]] || 0)) {
+            merged[key][hookKey] = hookValue; // deny > ask > allow, as the host resolves parallel hooks
+            if ('permissionDecisionReason' in value) merged[key].permissionDecisionReason = value.permissionDecisionReason;
+            else delete merged[key].permissionDecisionReason;
+          }
           else if (!(hookKey in merged[key])) merged[key][hookKey] = hookValue;
         }
       } else if (joined.has(key)) {
@@ -571,22 +611,26 @@ function runMultiplexer(unit, stdin, dir, timeoutMs) {
   });
 }
 
-async function runParallel({ stdin, members = PARALLEL_MEMBERS }) {
+// AUTOPILOT_HOOK_CHAIN=0 (exactly): rollback switch. Every selected member runs as its own node process again
+// (the pre-chain shape), outputs merged by the same rules.
+async function runParallel({ stdin, members, event = 'PostToolUse' }) {
+  const SPEC = event === 'PreToolUse' ? PRE_SPEC : PARALLEL_SPEC;
+  if (!members) members = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
   const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
   let toolName = '';
   try { toolName = JSON.parse(stdin).tool_name || ''; } catch { /* unreadable payload: only the '.*' members run */ }
   const capText = process.env.AUTOPILOT_PTC_TIMEOUT_MS || '';
   const cap = /^[1-9]\d*$/.test(capText) ? Number(capText) : Infinity;
   const selected = members.filter((stem) =>
-    new RegExp(`^(?:${PARALLEL_SPEC[stem].matcher})$`).test(toolName));
+    new RegExp(`^(?:${SPEC[stem].matcher})$`).test(toolName));
   const units = [];
 
   for (const stem of selected) {
     if (stem === 'opt-in-multiplexer' &&
-        !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled('PostToolUse', toolName)) {
+        !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName)) {
       continue;
     }
-    units.push({ stem, ...PARALLEL_SPEC[stem] });
+    units.push({ stem, ...SPEC[stem] });
   }
 
   const results = new Array(units.length);
@@ -595,7 +639,7 @@ async function runParallel({ stdin, members = PARALLEL_MEMBERS }) {
   for (let index = 0; index < units.length; index++) {
     const unit = units[index];
     const timeoutMs = Math.min(unit.timeoutMs, cap);
-    if (unit.stem === 'opt-in-multiplexer') {
+    if (unit.stem === 'opt-in-multiplexer' || process.env.AUTOPILOT_HOOK_CHAIN === '0') {
       pending.push(runMultiplexer(unit, stdin, dir, timeoutMs).then((result) => {
         results[index] = result;
       }));
@@ -605,10 +649,10 @@ async function runParallel({ stdin, members = PARALLEL_MEMBERS }) {
   }
   pending.push(runExecutor(executorUnits, stdin, dir, results));
   await Promise.all(pending);
-  return mergeResults(results);
+  return mergeResults(results, event);
 }
 
 module.exports = {
   MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
-  writeAll, PARALLEL_MEMBERS, PARALLEL_SPEC, mergeResults, runParallel
+  writeAll, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, mergeResults, runParallel
 };

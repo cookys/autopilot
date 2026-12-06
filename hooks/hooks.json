@@ -150,15 +150,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js PreToolUse",
-            "timeout": 5,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
-            "timeout": 10,
-            "onFailure": "continue"
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit foreman-guard pm-intake-c no-op-rerun-guard bash-workdir-prefix pm-terminal-call-guard close-dangling-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
           }
         ]
       },
@@ -172,77 +164,11 @@
         ]
       },
       {
-        "matcher": "Bash|Monitor",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/foreman-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|mcp__fleet__dispatch|mcp__fleet__send|mcp__fleet__reply|mcp__fleet__task_comment",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-intake-c.js",
-            "timeout": 15,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
         "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
             "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|mcp__fleet__send|mcp__fleet__reply",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/no-op-rerun-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bash-workdir-prefix.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pm-terminal-call-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|mcp__fleet__task_result",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/close-dangling-guard.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -266,50 +192,6 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lane-rule-landing-guard.js",
             "timeout": 12,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|CronDelete",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/patrol-retire-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|mcp__fleet__send",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/decision-gate-guard.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|mcp__fleet__send|mcp__fleet__reply",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/decision-recall-guard.js",
-            "timeout": 8,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/cn-cli-outbound-guard.js",
-            "timeout": 5,
             "onFailure": "continue"
           }
         ]
@@ -344,32 +226,12 @@
         ]
       },
       {
-        "matcher": "WebFetch|WebSearch|Read|Grep|Glob|Bash|Agent|Task|Skill",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/depth0-delegate-gate.js"
-          }
-        ]
-      },
-      {
         "matcher": "Read|Grep",
         "hooks": [
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pii-read-guard.js",
             "timeout": 10,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": "Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/claude-home-read-guard.js",
-            "timeout": 5,
             "onFailure": "continue"
           }
         ]
@@ -430,17 +292,6 @@
           {
             "type": "command",
             "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh promise-needs-id-guard",
-            "timeout": 5,
-            "onFailure": "continue"
-          }
-        ]
-      },
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-reclaim-guard.js",
             "timeout": 5,
             "onFailure": "continue"
           }

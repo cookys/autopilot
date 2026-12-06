@@ -348,7 +348,7 @@ assert_not_contains "$out8" "需要兩個帳號" "FAILOVER not skipped"
 mkmut() { # <name> <sed command> -> prints mutant script path
   local d="$TEST_TMP/mut-$1" f
   mkdir -p "$d/scripts"
-  for f in "$REPO_ROOT"/scripts/*; do [ "$(basename "$f")" = accounts-onboard.sh ] || ln -s "$f" "$d/scripts/$(basename "$f")"; done
+  ln -s "$REPO_ROOT"/scripts/* "$d/scripts/" && rm -f "$d/scripts/accounts-onboard.sh"
   sed_mutant "$SCRIPT" "$d/scripts/accounts-onboard.sh" "$2" || return 1
   echo "$d/scripts/accounts-onboard.sh"
 }

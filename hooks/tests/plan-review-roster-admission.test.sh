@@ -124,7 +124,6 @@ for PSH in $SHELLS; do
   run_printed "write the recommendation" "$Z"
   CFG_USE="$Z" run_resolver "$STALE_TOPO" --field plan_reviewer_engine
   assert_eq "$R_EXIT" "0" "[$PSH] printed seat command reaches exit 0"
-  CFG_USE="$Z" run_resolver "$STALE_TOPO" --field plan_reviewer_engine
   Z2="$TEST_TMP/shell2-$$-${PSH// /_}.md"; { printf -- '- PLAN_REVIEW_ALLOW_NATIVE_FALLBACK: off\n- plan_review_allow_native_fallback: off\n'; cat "$TEMPLATE"; } > "$Z2"
   CFG_USE="$Z2" run_resolver "$STALE_TOPO" --field plan_reviewer_engine
   run_printed "accept the single-family" "$Z2"
@@ -431,7 +430,7 @@ assert_contains "$PR_ERR" "family moonshot" "codex missing, implementer on grok:
 # precondition breaks the attempt loop, nothing is substituted, the panel fails).
 MUTDIR="$TEST_TMP/mut-pr"
 mkdir -p "$MUTDIR/scripts"
-for f in "$REPO_ROOT"/scripts/*; do [ "$(basename "$f")" = dispatch-plan-review.js ] || ln -s "$f" "$MUTDIR/scripts/$(basename "$f")"; done
+ln -s "$REPO_ROOT"/scripts/* "$MUTDIR/scripts/" && rm -f "$MUTDIR/scripts/dispatch-plan-review.js"
 sed_mutant "$PR" "$MUTDIR/scripts/dispatch-plan-review.js" 's/^        unavailable: runnerAbsent,$/        unavailable: false,/' || fail "mutant not built"
 M8="$TEST_TMP/pr-m8.json"; mk_manifest "$M8" prr-nocodex-nc
 run_pr_nocodex nocodex-nc "$M8" "$TOPO_MIX" "$IMPL_GROK_CFG" "$MUTDIR/scripts/dispatch-plan-review.js"

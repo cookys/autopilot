@@ -5,6 +5,11 @@
 . "$(dirname "$0")/lib.sh"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
 
+# Settle-wait knobs (scripts/lib/output-quiescence.sh): shrink the empty-output grace and the stable-poll
+# window so each dispatch does not pay 4-30 s of real waiting.  The late-flush cases below unset the grace
+# override so they still exercise the runner's real default grace.
+export AUTOPILOT_EMPTY_GRACE_MS=2500 AUTOPILOT_STABLE_POLLS=2
+
 # Isolate from ambient session markers and inherited fleet task env
 unset AUTOPILOT_FLEET_TASK AUTOPILOT_UPSTREAM_TASK_ID 2>/dev/null || true
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session_isolation"
@@ -650,7 +655,7 @@ cat > "$STUB_CC_LATE_FLUSH" <<'EOF'
 #!/usr/bin/env bash
 prompt=$(cat || true)
 (
-  sleep 5
+  sleep 2
   begin=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
   end=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
   if [ -n "$begin" ] && [ -n "$end" ]; then
@@ -663,11 +668,11 @@ exit 0
 EOF
 chmod +x "$STUB_CC_LATE_FLUSH"
 
-# With default 10s wait for cc-shim, a 5s late flush should be caught and status should be authored
-OUT="$(export ANTHROPIC_BASE_URL="http://127.0.0.1:9999/v1" ANTHROPIC_AUTH_TOKEN="fake"; DISPATCH_QUIET=1 "$SCRIPT" --runner cc-shim --model mini --prompt-file "$PROMPT" --bin "$STUB_CC_LATE_FLUSH" 2>&1)"
+# With the default cc-shim grace (grace override unset), a 2s late flush should be caught and status should be authored
+OUT="$(unset AUTOPILOT_EMPTY_GRACE_MS; export ANTHROPIC_BASE_URL="http://127.0.0.1:9999/v1" ANTHROPIC_AUTH_TOKEN="fake"; DISPATCH_QUIET=1 "$SCRIPT" --runner cc-shim --model mini --prompt-file "$PROMPT" --bin "$STUB_CC_LATE_FLUSH" 2>&1)"
 EXIT=$?
-assert_eq "0" "$EXIT" "cc-shim 5s late-flush exits 0 with 10s settle default"
-assert_contains "$OUT" '"status": "authored"' "cc-shim 5s late-flush is authored"
+assert_eq "0" "$EXIT" "cc-shim 2s late-flush exits 0 with 10s settle default"
+assert_contains "$OUT" '"status": "authored"' "cc-shim 2s late-flush is authored"
 RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
 assert_contains "$(cat "$RAW_LOG_PATH")" "late response" "cc-shim raw_log contains late response"
 
@@ -684,11 +689,11 @@ EXIT=$?
 assert_eq "1" "$EXIT" "cc-shim truly-empty exits 1"
 assert_contains "$OUT" '"status": "empty_output"' "cc-shim truly-empty is empty_output"
 
-# AUTOPILOT_SETTLE_MS=500 shortens the wait, so the 5s late flush is not caught -> empty_output, exit 1
+# AUTOPILOT_SETTLE_MS=500 shortens the wait, so the 2s late flush is not caught -> empty_output, exit 1
 OUT="$(export ANTHROPIC_BASE_URL="http://127.0.0.1:9999/v1" ANTHROPIC_AUTH_TOKEN="fake" AUTOPILOT_SETTLE_MS=500; DISPATCH_QUIET=1 "$SCRIPT" --runner cc-shim --model mini --prompt-file "$PROMPT" --bin "$STUB_CC_LATE_FLUSH" 2>&1)"
 EXIT=$?
-assert_eq "1" "$EXIT" "cc-shim 5s late-flush with 500ms settle exits 1 (fails to capture)"
-assert_contains "$OUT" '"status": "empty_output"' "cc-shim 5s late-flush with 500ms settle is empty_output"
+assert_eq "1" "$EXIT" "cc-shim 2s late-flush with 500ms settle exits 1 (fails to capture)"
+assert_contains "$OUT" '"status": "empty_output"' "cc-shim 2s late-flush with 500ms settle is empty_output"
 
 # Malformed AUTOPILOT_SETTLE_MS exits 2
 OUT="$(export ANTHROPIC_BASE_URL="http://127.0.0.1:9999/v1" ANTHROPIC_AUTH_TOKEN="fake" AUTOPILOT_SETTLE_MS=abc; DISPATCH_QUIET=1 "$SCRIPT" --runner cc-shim --model mini --prompt-file "$PROMPT" --bin "$STUB_CC_EMPTY" 2>&1)"

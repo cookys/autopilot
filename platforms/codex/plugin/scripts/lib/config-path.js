@@ -33,6 +33,29 @@ function costsFileOf(opts = {}) {
   return env.AUTOPILOT_COSTS_FILE || path.join(metricsDirOf(opts), 'costs.jsonl');
 }
 
+// Shared list of every account's ledger on this OS user (outside the Claude config dir): the writer registers, readers merge.
+function ledgerListFile(opts = {}) {
+  const env = opts.env || process.env;
+  const state = env.XDG_STATE_HOME || path.join(opts.home || env.HOME || os.homedir(), '.local', 'state');
+  return path.join(state, 'autopilot', 'cost-ledgers.list');
+}
+
+function readLedgerList(opts = {}) {
+  try {
+    return fs.readFileSync(ledgerListFile(opts), 'utf8').split('\n').filter((l) => path.isAbsolute(l));
+  } catch (_) { return []; }
+}
+
+// Idempotent, append-only (O_APPEND), never throws.
+function registerLedger(file, opts = {}) {
+  try {
+    if (readLedgerList(opts).includes(file)) return;
+    const list = ledgerListFile(opts);
+    fs.mkdirSync(path.dirname(list), { recursive: true });
+    fs.appendFileSync(list, `${file}\n`, { flag: 'a' });
+  } catch (_) { /* accounting must not depend on it */ }
+}
+
 function configPath(opts) {
   const o = opts || {};
   const env = o.env || process.env;
@@ -171,4 +194,4 @@ function readContextBudget(opts) {
   return o.model ? applyPerModel(cfg, o.model) : cfg;
 }
 
-module.exports = { configPath, metricsDirOf, costsFileOf, readContextBudget, applyPerModel, matchPerModel, globToRegExp };
+module.exports = { configPath, metricsDirOf, costsFileOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, globToRegExp };

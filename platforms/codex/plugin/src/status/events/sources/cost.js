@@ -30,6 +30,7 @@ const { execFileSync } = require('child_process');
 const { readLines, windowFloorMs } = require('../jsonl-tail');
 const { parseInstant, parseInstantMs } = require('../instant');
 const { costsFileOf } = require('../../../../scripts/lib/brain-spend');
+const { readLedgerList } = require('../../../../scripts/lib/config-path');
 const { tierOf } = require('../../../../scripts/cost-digest');
 const { runsDir } = require('../../../../scripts/lib/runtime-paths');
 const { cleanGitEnv } = require('../../git-env');
@@ -166,14 +167,25 @@ function read(ctx = {}, window = {}) {
   try {
     const project = ctx.project || {};
     const env = ctx.env || process.env;
-    const file = costsFileOf({ env, home: ctx.home });
-    const name = path.basename(file);
+    // Ledgers: the caller's own costs file first, then the shared cost-ledgers.list (registered by cost-tracker) and AUTOPILOT_COST_LEDGERS (colon-separated absolute paths of other accounts'
+    // costs.jsonl). A row present in an earlier ledger (same line, same ordinal) is not counted again.
+    const primary = costsFileOf({ env, home: ctx.home });
+    const ledgers = [primary];
+    const listed = readLedgerList({ env, home: ctx.home });
+    for (const extra of [...listed, ...String(env.AUTOPILOT_COST_LEDGERS || '').split(':')]) {
+      if (path.isAbsolute(extra) && !ledgers.includes(extra)) ledgers.push(extra);
+    }
+    const seenRows = new Set(); // `${digest}#${n}` of every row emitted from an earlier ledger
     const floor = windowFloorMs(window);
     let gitMissing = false;
     const allProjects = project.all === true;
     const nameOf = allProjects ? makeProjectNamer(env) : null;
     const matches = allProjects ? () => true : makeProjectMatcher(project, env, () => { gitMissing = true; });
-    const ordinals = new Map(); // byte-identical line -> how many seen so far IN THIS CALL (the `#n` rule)
+    for (const file of ledgers) {
+    const name = path.basename(file);
+    const isPrimary = file === primary;
+    const ordinals = new Map(); // byte-identical line -> how many seen so far IN THIS LEDGER (the `#n` rule)
+    const mine = new Set();
 
     const res = readLines(file, { parse: true, hints: window.hints, hintPrefix: SOURCE, onLine: (line, info) => {
       try {
@@ -196,6 +208,8 @@ function read(ctx = {}, window = {}) {
         const digest = sha(line.raw).slice(0, 24);
         const n = (ordinals.get(digest) || 0) + 1;
         ordinals.set(digest, n);
+        if (seenRows.has(`${digest}#${n}`)) { stats.rows_deduped = (stats.rows_deduped || 0) + 1; return; }
+        mine.add(`${digest}#${n}`);
         if (floor !== null && parseInstantMs(ts) < floor) return;
         const data = {
           session: row.session, model: row.model, tier: tierOf(row.model), ...tokens, cost_usd: row.cost_usd, sidechain: row.sidechain === true,
@@ -218,14 +232,18 @@ function read(ctx = {}, window = {}) {
     } });
 
     for (const w of res.warnings) warn(w.code, w.detail, w.count);
+    for (const key of mine) seenRows.add(key);
     if (res.state === 'absent') {
-      stats.state = 'absent';
-      warn('source_absent', name);
-      stats.state = 'absent';
+      if (isPrimary) {
+        stats.state = 'absent';
+        warn('source_absent', name);
+        stats.state = 'absent';
+      }
     } else if (res.state === 'unreadable') {
       stats.state = 'degraded';
     } else {
       files.push({ key: `${SOURCE}:${res.head}`, file, size: res.size, head: res.head, startOffset: res.startOffset, endOffset: res.endOffset });
+    }
     }
     if (gitMissing) warn('git_unavailable', 'git');
   } catch (error) {

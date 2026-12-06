@@ -4200,6 +4200,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_COST_LEDGERS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/events/sources/cost.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_CURSOR_MODEL_SH",
       "kind": "env",
       "audience": "internal",

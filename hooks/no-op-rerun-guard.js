@@ -10,12 +10,13 @@
  * Transcript reads are incremental: cursor-<sha256(path)>.json in the same state dir
  * keeps byte offset, user-turn count and first task id; any mismatch rescans from 0.
  * Not detected: an in-place edit that keeps inode, line boundary and both hashed 4 KiB
- * windows (transcripts are append-only). HEAD is read from files; doubt spawns git.
+ * windows (transcripts are append-only).
  */
 'use strict';
 
 require('./_shared/hook-log.js').armStats('no-op-rerun-guard', module);
 
+const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -31,176 +32,12 @@ const CURSOR_VERSION = 1;
 const TASK_ID = /\b(01[0-9A-Z]{24})\b/;
 const USER_BYTES = Buffer.from('"user"');
 const ESCAPE_BYTES = Buffer.from('\\u');
-// The file-based HEAD path accepts only the plain sha1 layout; anything else is git's call.
-const SHA = /^[0-9a-f]{40}$/;
-const NULL_SHA = '0'.repeat(40);
-const SAFE_EXTENSIONS = new Set(['worktreeconfig', 'partialclone', 'preciousobjects', 'noop']);
 
 function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
 }
 
-// Contents of a regular file, null when it does not exist. A symlink (git may read
-// it as a symbolic ref) or any other file type throws, which means "ask git".
-function readPlain(file) {
-  let st;
-  try { st = fs.lstatSync(file); } catch (err) {
-    if (err.code === 'ENOENT') return null;
-    throw err;
-  }
-  if (!st.isFile()) throw new Error('not a plain file');
-  return fs.readFileSync(file, 'utf8');
-}
-
-function isPlainDir(dir) {
-  return fs.lstatSync(dir).isDirectory();
-}
-
-// Repository format 0 (or 1 with ref-neutral extensions); reftable, sha256 and
-// anything unrecognised go to git.
-function plainRepoFormat(config) {
-  let section = '';
-  for (const raw of config.split('\n')) {
-    let line = raw.trim();
-    const header = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(?:[^"\\]|\\.)*")?\s*\](.*)$/.exec(line);
-    if (header) {
-      section = header[1].toLowerCase();
-      line = header[2].trim();
-    } else if (line.startsWith('[')) {
-      return false;
-    }
-    if (!line || line[0] === '#' || line[0] === ';') continue;
-    const key = line.split('=')[0].trim().toLowerCase();
-    if (section === 'extensions' && !SAFE_EXTENSIONS.has(key)) return false;
-    if (section === 'core' && key === 'repositoryformatversion' && !/=\s*[01]$/.test(line)) return false;
-  }
-  return true;
-}
-
-function safeRefName(ref) {
-  if (!/^refs\/[A-Za-z0-9._\/-]+$/.test(ref) || ref.includes('..') || ref.endsWith('.')) return false;
-  if (/^refs\/(?:bisect|worktree|rewritten)(?:\/|$)/.test(ref)) return false;
-  return ref.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'));
-}
-
-// sha of a loose or packed ref, or '' when git has to decide.
-function refSha(commonDir, ref) {
-  const parts = ref.split('/');
-  let dir = commonDir;
-  let missing = false;
-  for (const part of parts.slice(0, -1)) {
-    dir = path.join(dir, part);
-    try {
-      if (!isPlainDir(dir)) return '';
-    } catch (err) {
-      if (err.code !== 'ENOENT') return '';
-      missing = true;
-      break;
-    }
-  }
-  if (!missing) {
-    const loose = readPlain(path.join(commonDir, ref));
-    if (loose !== null) {
-      const sha = loose.replace(/\n$/, '');
-      return SHA.test(sha) ? sha : '';
-    }
-  }
-  const packed = readPlain(path.join(commonDir, 'packed-refs'));
-  if (packed === null || !packed.endsWith('\n')) return '';
-  let found = '';
-  let matches = 0;
-  // Validate every line: git rejects the whole file on a bad one.
-  for (const line of packed.slice(0, -1).split('\n')) {
-    if (/^#/.test(line) || /^\^[0-9a-f]{40}$/.test(line)) continue;
-    const item = /^([0-9a-f]{40}) (refs\/[^\s]+)$/.exec(line);
-    if (!item) return '';
-    if (item[2] === ref) {
-      found = item[1];
-      matches += 1;
-    }
-  }
-  return matches === 1 ? found : '';
-}
-
-// HEAD of the repository containing cwd, read from files; '' whenever in doubt.
-function headFromFiles(cwd) {
-  if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY']
-    .some((name) => Object.prototype.hasOwnProperty.call(process.env, name))) return '';
-
-  const uid = process.getuid();
-  let dir = fs.realpathSync(cwd);
-  // Inside a git dir, git's own discovery rules differ from the walk below.
-  if (dir.split(path.sep).includes('.git')) return '';
-  const startDev = fs.statSync(dir).dev;
-  let gitEntry;
-  for (;;) {
-    const st = fs.statSync(dir);
-    // git stops discovery at a filesystem boundary by default.
-    if (!st.isDirectory() || st.uid !== uid || st.dev !== startDev) return '';
-    const candidate = path.join(dir, '.git');
-    try {
-      fs.lstatSync(candidate);
-      gitEntry = candidate;
-      break;
-    } catch (err) {
-      if (err.code !== 'ENOENT') return '';
-    }
-    // A HEAD file without .git may be a bare repository that git would pick first.
-    if (fs.existsSync(path.join(dir, 'HEAD'))) return '';
-    const parent = path.dirname(dir);
-    if (parent === dir) return '';
-    dir = parent;
-  }
-
-  const entryStat = fs.lstatSync(gitEntry);
-  if (entryStat.uid !== uid) return '';
-  let gitDir;
-  if (entryStat.isDirectory()) {
-    gitDir = gitEntry;
-  } else if (entryStat.isFile()) {
-    const match = /^gitdir: ([^\r\n]+)\n?$/.exec(fs.readFileSync(gitEntry, 'utf8'));
-    if (!match) return '';
-    gitDir = path.resolve(dir, match[1]);
-  } else {
-    return '';
-  }
-
-  const gitStat = fs.lstatSync(gitDir);
-  if (!gitStat.isDirectory() || gitStat.uid !== uid) return '';
-  let commonDir = gitDir;
-  const common = readPlain(path.join(gitDir, 'commondir'));
-  if (common !== null) {
-    const match = /^([^\r\n]+)\n?$/.exec(common);
-    if (!match) return '';
-    commonDir = path.resolve(gitDir, match[1]);
-  }
-  // git's own repository test needs HEAD, objects/ and refs/; without them it
-  // walks further up, so an incomplete directory must not answer here.
-  const commonStat = fs.lstatSync(commonDir);
-  if (!commonStat.isDirectory() || commonStat.uid !== uid) return '';
-  if (!fs.statSync(path.join(commonDir, 'objects')).isDirectory() || !isPlainDir(path.join(commonDir, 'refs'))) return '';
-  const config = readPlain(path.join(commonDir, 'config'));
-  if (config === null || !plainRepoFormat(config)) return '';
-  if (fs.existsSync(path.join(commonDir, 'reftable'))) return '';
-
-  const raw = readPlain(path.join(gitDir, 'HEAD'));
-  if (raw === null) return '';
-  const head = raw.replace(/\n$/, '');
-  let sha = head;
-  if (!SHA.test(head)) {
-    const match = /^ref: (.+)$/.exec(head);
-    if (!match || !safeRefName(match[1])) return '';
-    sha = refSha(commonDir, match[1]);
-  }
-  return sha === NULL_SHA ? '' : sha;
-}
-
 function gitHead(cwd) {
-  try {
-    const sha = headFromFiles(cwd);
-    if (sha) return sha;
-  } catch { /* Anything we cannot read confidently goes to git. */ }
-  const { spawnSync } = require('child_process');
   const r = spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 });
   if (r.status !== 0) return '';
   return (r.stdout || '').trim();
@@ -572,15 +409,12 @@ function main() {
   const dir = stateDir(process.env);
   const command = String((input.tool_input && input.tool_input.command) || '');
   const toolUseId = String(input.tool_use_id || input.toolUseId || `cwd:${worktree}\0${command}`);
-  // Same rule as the library's own lookup (reuse the hook head for the start
-  // directory), without its `git rev-parse` spawn for other directories.
-  const headFor = (d) => (head && path.resolve(d) === path.resolve(worktree) ? head : gitHead(d));
 
   if (event === 'PostToolUse' && tool === 'Bash') {
     const code = exitCodeOf(input);
     if (code === null) process.exit(0);
     decideNoOpRerun({
-      phase: 'record', worktreeReal: worktree, head, headFor, command, exitCode: code, stateDir: dir, mode, toolUseId,
+      phase: 'record', worktreeReal: worktree, head, command, exitCode: code, stateDir: dir, mode, toolUseId,
     });
     process.exit(0);
   }
@@ -588,7 +422,7 @@ function main() {
   let decided = null;
   if (event === 'PreToolUse' && tool === 'Bash') {
     decided = decideNoOpRerun({
-      phase: 'check', worktreeReal: worktree, head, headFor, command, stateDir: dir, mode, toolUseId,
+      phase: 'check', worktreeReal: worktree, head, command, stateDir: dir, mode, toolUseId,
     });
   } else if (event === 'Stop' || tool === 'mcp__fleet__send' || tool === 'mcp__fleet__reply') {
     const body = event === 'Stop' ? stopBody(input) : messageBody(input);

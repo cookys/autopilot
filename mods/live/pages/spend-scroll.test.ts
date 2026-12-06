@@ -86,7 +86,7 @@ test('card pages keep their own j / k: 待決 and 待辦 get no scroll Button, a
 })
 
 // the real 209x49 host draws the v7.4 BOXED frame (borders, status row, strip on the bottom border): the page rows are drawn as inner rows, never through the last-row path
-function boxScreen(scroll: number | undefined, onScroll: (to: number) => void = () => {}, rows = 12) {
+function boxScreen(scroll: number | undefined, onScroll: (to: number) => void = () => {}, rows = 6) { // 6 rows: at 209 columns the page's columns hold it whole from about 12 rows up (spend.test.ts), so the scroll path is exercised with a body that is still cut
   const v74 = { pm: null, pmFetchedMs: null, decide: [], todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false }, ages: {} }
   const tree = Pane(el, null, 'spend', () => {}, t, 209, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, {
     pages: PAGES, pageId: 'spend', console: null, nowMs: Date.UTC(2026, 10, 27, 1, 0, 0), rows, meter: SAMPLE, onKey: () => {}, v74Box: true, v74,

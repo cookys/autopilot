@@ -6,7 +6,8 @@ import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { BAND_STALE_MS } from '../band-onerow'
 import { MIN_DECODE_MS, fmtTps, mainSteps, summarize } from '../speed'
-import { sparkline } from '../speedview'
+import { agentsColumn, joinColumns, planBlocks, sparkline } from '../speedview'
+import type { PlanBlock } from '../speedview'
 import { meterKey } from '../ui'
 import type { Page, PageCtx } from './frame'
 import { SEATS_RED_AFTER_MS, ageUnit, seatQuota } from './now'
@@ -14,7 +15,8 @@ import { ROLE_WARNING, isUnknownPool, normalizedPools, poolKey, poolLabel, rankP
 import type { QuotaPool } from './quota-pick'
 import { shortVerdict } from './quota'
 import { meteringRows } from './metering'
-import { brokenRow, staleBadge, tokLabel } from './rows'
+import { STRIP_SPLIT_COLS } from './layout'
+import { brokenRow, staleBadge, tokLabel, wrapRow } from './rows'
 import type { Row } from './rows'
 
 // the meter rows are not clickable in v7.4 (every clickable element outside the controls is 0), so the page keeps no focus row; the type stays for the pane's view table
@@ -37,9 +39,9 @@ export function resetIn(ms: number | null, nowMs: number, t: PageCtx['t']): stri
 
 const openRule = (title: string): Row => [{ text: GLYPHS.structure.open + ' ' + title + ' ', color: PALETTE.idle }, { text: GLYPHS.structure.rule.repeat(2), color: PALETTE.structure }]
 
-function meterRow(label: string, pct: number | null, reset: string, stale: boolean, t: PageCtx['t']): Row {
+function meterRow(label: string, pct: number | null, reset: string, stale: boolean, t: PageCtx['t'], labelW = 10): Row {
   const cells = 10
-  const lbl = padR(label, 10)
+  const lbl = padR(label, labelW)
   const tail: Seg[] = [...(stale ? [staleBadge(' ' + GLYPHS.state.failed)] : []), { text: '  ' + t('page.spend.reset', { t: reset }) }]
   if (pct === null) {
     // r10b #6: an unknown value draws no bar (an empty bar reads as 0%); it says the feed is not connected
@@ -179,7 +181,8 @@ function speedSection(ctx: PageCtx): Row[] {
   return out
 }
 
-export function renderSpend(ctx: PageCtx, _view: SpendViewOpts = DEFAULT_VIEW): { body: Row[]; actions: Row[] } {
+type SpendBlocks = { q: Row[]; meter: Row[]; td: Row[]; speed: Row[]; ag: (w: number) => Row[]; broken: boolean }
+function buildBlocks(ctx: PageCtx, compact: boolean): SpendBlocks {
   const { t, live, console: con, nowMs } = ctx
   const qFeed = seatQuota.view()
   const qWins = live?.account?.quota ?? []
@@ -188,7 +191,7 @@ export function renderSpend(ctx: PageCtx, _view: SpendViewOpts = DEFAULT_VIEW): 
   const row = qFeed.row
   const ageMs = qFeed.got_at_ms === null ? null : Math.max(0, nowMs - qFeed.got_at_ms)
   const stale = row !== null && (row.stale === true || (ageMs !== null && ageMs > SEATS_RED_AFTER_MS))
-  const body: Row[] = [openRule(t('v74.f.sec_quota'))]
+  const q: Row[] = [openRule(t('v74.f.sec_quota'))]
 
   if (row !== null || win5 !== undefined || win7 !== undefined) {
     const poolReset = (() => {
@@ -196,60 +199,87 @@ export function renderSpend(ctx: PageCtx, _view: SpendViewOpts = DEFAULT_VIEW): 
       const want = row?.pool == null ? null : poolKey(row.pool)
       return pools === null || want === null ? null : (pools.find(p => poolKey(p.pool) === want)?.resets_at_ms ?? null)
     })()
-    body.push(meterRow(t('label.quota_5h'), row?.five_hour_pct ?? win5?.pct ?? null, resetIn(win5?.resetsAtMs ?? null, nowMs, t), stale, t))
-    body.push(meterRow(t('label.quota_7d'), row?.seven_day_pct ?? win7?.pct ?? null, resetIn(win7?.resetsAtMs ?? poolReset, nowMs, t), stale, t))
+    q.push(meterRow(t('label.quota_5h'), row?.five_hour_pct ?? win5?.pct ?? null, resetIn(win5?.resetsAtMs ?? null, nowMs, t), stale, t, compact ? 7 : 10))
+    q.push(meterRow(t('label.quota_7d'), row?.seven_day_pct ?? win7?.pct ?? null, resetIn(win7?.resetsAtMs ?? poolReset, nowMs, t), stale, t, compact ? 7 : 10))
     if (stale) {
-      body.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t(ageMs !== null && ageMs >= 60_000 ? 'page.spend.q_stale' : 'page.spend.q_stale_plain', { min: Math.floor((ageMs ?? 0) / 60_000) })))
+      q.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t(ageMs !== null && ageMs >= 60_000 ? 'page.spend.q_stale' : 'page.spend.q_stale_plain', { min: Math.floor((ageMs ?? 0) / 60_000) })))
       if (qFeed.failed) {
-        body.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.q_failed_stale', { age: ageMs === null ? DASH : ageUnit(t, ageMs) })))
+        q.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.q_failed_stale', { age: ageMs === null ? DASH : ageUnit(t, ageMs) })))
       }
     } else if (row !== null && qFeed.failed) {
-      body.push([{ text: ' ' + GLYPHS.state.need_you + ' ' + t('page.spend.q_failed_cached', { age: ageMs === null ? DASH : ageUnit(t, ageMs) }), color: PALETTE.attention }])
+      q.push([{ text: ' ' + GLYPHS.state.need_you + ' ' + t('page.spend.q_failed_cached', { age: ageMs === null ? DASH : ageUnit(t, ageMs) }), color: PALETTE.attention }])
     } else if (row !== null && ageMs !== null) {
-      body.push([{ text: ' ' + t('page.spend.q_meta', { age: ageUnit(t, ageMs) }), dim: true }])
+      q.push([{ text: ' ' + t('page.spend.q_meta', { age: ageUnit(t, ageMs) }), dim: true }])
     } else if (row === null) {
-      if (qFeed.failed) body.push([{ text: ' ' + GLYPHS.state.need_you + ' ' + t('page.spend.q_failed_live'), color: PALETTE.attention }])
-      else body.push([{ text: ' ' + t('page.spend.q_meta_live'), dim: true }])
+      if (qFeed.failed) q.push([{ text: ' ' + GLYPHS.state.need_you + ' ' + t('page.spend.q_failed_live'), color: PALETTE.attention }])
+      else q.push([{ text: ' ' + t('page.spend.q_meta_live'), dim: true }])
     }
   } else {
-    body.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t(qFeed.failed ? 'page.now.q_failed_none' : 'page.now.q_none')))
+    q.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t(qFeed.failed ? 'page.now.q_failed_none' : 'page.now.q_none')))
   }
-  body.push([{ text: '' }], ...(ctx.poolEta === undefined ? poolRows(ctx) : poolEtaRows(ctx.poolEta, nowMs, t)), [{ text: '' }])
-  body.push(...meteringRows(ctx.meter ?? null, nowMs, t))
+  q.push([{ text: '' }], ...(ctx.poolEta === undefined ? poolRows(ctx) : poolEtaRows(ctx.poolEta, nowMs, t)), [{ text: '' }])
+  const meter: Row[] = meteringRows(ctx.meter ?? null, nowMs, t)
 
-  body.push(openRule(t('v74.f.sec_today')))
-  const sp = live?.detail.spend ?? null
+  const td: Row[] = [openRule(t('v74.f.sec_today'))]
+  const spend = live?.detail.spend ?? null
   const publishedMs = live?.published_at != null && Number.isFinite(Date.parse(live.published_at)) ? Date.parse(live.published_at) : null
   const liveAgeStale = live !== null && live.state === 'ok' && publishedMs !== null && Math.max(0, nowMs - publishedMs) > BAND_STALE_MS
-  if (live === null) body.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.now.no_live')))
-  else if (sp === null) body.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.no_spend')))
+  if (live === null) td.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.now.no_live')))
+  else if (spend === null) td.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.no_spend')))
   else {
-    const n = sp.tok?.host ?? sp.tok?.session ?? null // the real token fields; host_all_n / brain are money and never drawn
+    const n = spend.tok?.host ?? spend.tok?.session ?? null // the real token fields; host_all_n / brain are money and never drawn
     const val: Seg = n === null
       ? { text: t('v74.f.tok_unknown') + ' · ' + t('page.spend.tok_no_feed'), dim: true }
       : live.state !== 'ok' || liveAgeStale ? staleBadge(tokLabel(n, t) + ' ' + GLYPHS.state.failed) : { text: tokLabel(n, t) }
-    body.push([{ text: ' ' + padR(t('page.spend.today_label'), 8) }, val])
-    if (live.state !== 'ok') body.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.stale_live', { why: (live.header ?? '').trim() || live.state })))
-    else if (liveAgeStale && publishedMs !== null) body.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.live_age_stale', { age: ageUnit(t, Math.max(0, nowMs - publishedMs)) })))
+    td.push([{ text: ' ' + padR(t('page.spend.today_label'), 8) }, val])
+    if (live.state !== 'ok') td.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.stale_live', { why: (live.header ?? '').trim() || live.state })))
+    else if (liveAgeStale && publishedMs !== null) td.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.spend.live_age_stale', { age: ageUnit(t, Math.max(0, nowMs - publishedMs)) })))
   }
 
-  body.push(openRule(t('v74.f.sec_24h')))
-  const hourly = sp?.hourly ?? null
+  td.push(openRule(t('v74.f.sec_24h')))
+  const hourly = spend?.hourly ?? null
   if (hourly !== null && hourly.length > 0) {
     const last = hourly.slice(-24)
     // r11 #11: the chart says its unit and source, and when today's total is unknown above, that the two do not come from the same number
-    body.push([{ text: ' ' + t('v74.f.chart_note', { n: last.length }), dim: true }])
-    if ((sp?.tok?.host ?? sp?.tok?.session ?? null) === null) body.push([{ text: ' ' + t('v74.f.chart_note_notoday'), dim: true }])
-    body.push([{ text: ' ' + sparkText(last) }])
+    td.push([{ text: ' ' + t(compact ? 'v74.f.chart_note_s' : 'v74.f.chart_note', { n: last.length }), dim: true }])
+    if ((spend?.tok?.host ?? spend?.tok?.session ?? null) === null) td.push([{ text: ' ' + t(compact ? 'v74.f.chart_note_notoday_s' : 'v74.f.chart_note_notoday'), dim: true }])
+    td.push([{ text: ' ' + sparkText(last) }])
   } else {
-    const no24h = live === null ? t('page.spend.no_24h_nolive') : sp === null ? t('page.spend.no_24h_nospend') : t('page.spend.no_24h_reason')
-    body.push([{ text: ' ' + DASH + ' ' + no24h, dim: true }])
+    const no24h = live === null ? t('page.spend.no_24h_nolive') : spend === null ? t('page.spend.no_24h_nospend') : t('page.spend.no_24h_reason')
+    td.push([{ text: ' ' + DASH + ' ' + no24h, dim: true }])
   }
 
-  body.push([{ text: '' }], ...speedSection(ctx))
+  const steps = ctx.steps ?? []
+  const speed = speedSection(ctx)
+  if (steps.length > 0) speed.push([{ text: ' ' + padR(t('speed.total'), 8), dim: true }, { text: DASH, color: PALETTE.idle }, { text: ' tok/s', dim: true }]) // 總計: the seat metrics ticket 01M959FKQ3 feeds it; a dash until then
+  const ag = (w: number): Row[] => (steps.length === 0 ? [] : agentsColumn(steps, nowMs, t, w).lines)
+  const broken = row === null || stale || live === null || live.state !== 'ok' || spend === null || con === null
+  return { q, meter, td, speed, ag, broken }
+}
 
-  const broken = row === null || stale || live === null || live.state !== 'ok' || sp === null || con === null
-  return { body, actions: broken ? [[{ text: t('frame.unknown'), dim: true }]] : [] }
+// the blocks (額度, 計量覆蓋, 今日花費 + 近 24 小時, 本席速度 rows, the per-agent table) in 1-3 columns chosen from the width so that nothing needs scrolling. The wording is tried in full first, then in the compact form (short labels and notes);
+// only when no layout holds them in the rows the one column as before is returned (the body then scrolls)
+const BLOCK_MIN_W = 38
+const BLOCK_PREF_W = 52
+const isBlank = (r: Row): boolean => r.every(s => s.text.trim() === '')
+const asRows = (b: SpendBlocks): ((w: number) => Row[])[] => [() => b.q, () => b.meter, () => b.td, () => b.speed, b.ag]
+// the page as ONE column, every row whole (what the columns are cut from; the content tests read it)
+export function renderSpendRows(ctx: PageCtx): { body: Row[]; actions: Row[] } {
+  const full = buildBlocks(ctx, false)
+  return { body: [...full.q, ...full.meter, ...full.td, [{ text: '' }], ...full.speed, ...full.ag(ctx.size.cols)], actions: full.broken ? [[{ text: ctx.t('frame.unknown'), dim: true }]] : [] }
+}
+
+export function renderSpend(ctx: PageCtx, _view: SpendViewOpts = DEFAULT_VIEW): { body: Row[]; actions: Row[] } {
+  const full = buildBlocks(ctx, false)
+  const rows = Math.max(1, ctx.size.rows - 4 - (ctx.size.cols < STRIP_SPLIT_COLS ? 2 : 1)) // the frame keeps the head, the key-hint border, the strip and the action row
+  const plan = (b: SpendBlocks, compact: boolean) => planBlocks(asRows(b).map((rowsAt, i): PlanBlock => ({
+    id: String(i), minW: BLOCK_MIN_W, prefW: BLOCK_PREF_W,
+    build: w => rowsAt(w).filter(r => !isBlank(r)).flatMap(r => wrapRow(r, w, 2)),
+  })), rows, ctx.size.cols, compact ? { sep: false, reorder: true } : {})
+  const planned = plan(full, false) ?? plan(buildBlocks(ctx, true), true)
+  const actions = full.broken ? [[{ text: ctx.t('frame.unknown'), dim: true }]] : []
+  if (planned !== null) return { body: joinColumns(planned.columns), actions }
+  return { body: renderSpendRows(ctx).body, actions }
 }
 
 export const spendPage: Page = { id: 'spend', key: '5', title: '花費', framed: true, render: ctx => renderSpend(ctx) }

@@ -210,3 +210,58 @@ export function joinColumns(cols: readonly SpeedColumn[]): Seg[][] {
     return [...line, ...pad]
   }))
 }
+
+// ---- a block planner for any page: the same column idea as speedLayout (the most columns that fit, then the shortest tallest column), for blocks the page builds itself ----
+
+/** One block of a page: it never gets narrower than `minW`, widens to `prefW` when cells are left, and `build` returns its rows already wrapped to the width it is given. */
+export type PlanBlock = { id: string; minW: number; prefW: number; build: (width: number) => Seg[][] }
+
+/** Every way to cut `n` blocks (kept in order) into `k` columns: the sizes of the groups, each at least 1. */
+function groupSizes(n: number, k: number): number[][] {
+  if (k === 1) return [[n]]
+  const out: number[][] = []
+  for (let first = 1; first <= n - (k - 1); first++) for (const rest of groupSizes(n - first, k - 1)) out.push([first, ...rest])
+  return out
+}
+
+const permutations = <T,>(xs: readonly T[]): T[][] => (xs.length <= 1 ? [[...xs]] : xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map(rest => [x, ...rest])))
+
+/**
+ * The blocks in order laid out in 3, 2 or 1 columns of `columns` cells with every column at most `rows` tall; the most columns win, then the shortest tallest column.
+ * Each column is as wide as its widest minimum, the spare cells widen the columns left to right up to their preferred width. `sep: false` leaves out the blank row between two blocks of one column (blocks that open with their own rule).
+ * `reorder: true` tries another order of the blocks only when no layout holds them in order. null when no layout holds everything (the caller then scrolls as before).
+ */
+export function planBlocks(blocks: readonly PlanBlock[], rows: number, columns: number, opts: { sep?: boolean; reorder?: boolean } = {}): { columns: SpeedColumn[]; used: number } | null {
+  const plan = (order: readonly PlanBlock[]): { cols: SpeedColumn[]; tall: number } | null => {
+    let best: { cols: SpeedColumn[]; tall: number } | null = null
+    for (let k = Math.min(3, order.length); k >= 1 && best === null; k--) {
+      for (const sizes of groupSizes(order.length, k)) {
+        let at = 0
+        const groups = sizes.map(n => order.slice(at, (at += n)))
+        const need = groups.reduce((n, g) => n + Math.max(...g.map(b => b.minW)), 0) + COL_GAP * (k - 1)
+        if (need > columns) continue
+        let spare = columns - need
+        const cols = groups.map((g): SpeedColumn => {
+          const min = Math.max(...g.map(b => b.minW))
+          const add = Math.min(spare, Math.max(...g.map(b => b.prefW)) - min)
+          spare -= add
+          const width = min + add
+          return { lines: g.flatMap((b, i) => [...(i > 0 && opts.sep !== false ? [BLOCK_SEP] : []), ...b.build(width)]), width }
+        })
+        const tall = Math.max(...cols.map(c => c.lines.length))
+        if (tall <= rows && (best === null || tall < best.tall)) best = { cols, tall }
+      }
+    }
+    return best
+  }
+  // a lower bound first: the blocks at their widest are already more than three full columns, so no order of them can fit
+  if (blocks.reduce((n, b) => n + b.build(b.prefW).length, 0) > rows * Math.min(3, blocks.length)) return null
+  let found = plan(blocks)
+  if (found === null && opts.reorder === true) {
+    for (const order of permutations(blocks)) {
+      const p = plan(order)
+      if (p !== null && (found === null || p.tall < found.tall)) found = p
+    }
+  }
+  return found === null ? null : { columns: found.cols, used: found.cols.reduce((n, c) => n + c.width, 0) + COL_GAP * (found.cols.length - 1) }
+}

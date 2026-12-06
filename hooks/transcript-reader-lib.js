@@ -275,7 +275,24 @@ function getToolEvent({ stdin, env, homedir } = {}) {
   return { tool_name: '<unknown>', tool_input: {}, tool_response: undefined, is_error: false, source: 'none' };
 }
 
+// Stop hooks only judge the current turn (last user prompt, this turn's assistant text, a short history).
+// A long session's transcript grows past 400 MB; reading and JSON-parsing all of it on every Stop took
+// longer than the aggregator's 3 s member timeout, so the member timed out and the Stop was blocked as
+// "狀態未知". Read only the tail: 16 MB by default (AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES overrides).
+const STOP_TRANSCRIPT_TAIL_BYTES = 16 * 1024 * 1024;
+
+function readTranscriptTail(tpath, env) {
+  const e = env || process.env;
+  const n = parseInt(e.AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES, 10);
+  const windowBytes = Number.isFinite(n) && n > 0 ? n : STOP_TRANSCRIPT_TAIL_BYTES;
+  const size = fs.statSync(tpath).size;
+  if (size <= windowBytes) return fs.readFileSync(tpath, 'utf8');
+  return readTailWindow(tpath, windowBytes, size);
+}
+
 module.exports = {
+  readTranscriptTail,
+  STOP_TRANSCRIPT_TAIL_BYTES,
   findLatestToolEvent,
   resolveTranscriptPath,
   readLatestToolEvent,

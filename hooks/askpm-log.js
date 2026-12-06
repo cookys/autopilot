@@ -270,7 +270,7 @@ function transcriptMatchesAsk(input, askText) {
   const tp = input.transcript_path;
   if (typeof tp !== 'string' || tp === '') return true;
   let raw;
-  try { raw = fs.readFileSync(tp, 'utf8'); } catch { return true; }
+  try { raw = require('./transcript-reader-lib.js').readTranscriptTail(tp); } catch { return true; }
   const user = lastRealUserText(raw);
   if (user === null) return false;
   return normClip(typedText(user)) === normClip(askText);
@@ -385,7 +385,7 @@ function replyBody(input) {
   const tp = input.transcript_path;
   if (typeof tp === 'string' && tp !== '') {
     try {
-      const text = lastAssistantText(fs.readFileSync(tp, 'utf8'));
+      const text = lastAssistantText(require('./transcript-reader-lib.js').readTranscriptTail(tp));
       if (text) return text;
     } catch { /* fall through */ }
   }
@@ -467,7 +467,7 @@ function onStop(input, env) {
     const tp = input.transcript_path;
     if (typeof tp === 'string' && tp !== '') {
       let raw = null;
-      try { raw = fs.readFileSync(tp, 'utf8'); } catch { /* unreadable transcript */ }
+      try { raw = require('./transcript-reader-lib.js').readTranscriptTail(tp); } catch { /* unreadable transcript */ }
       if (raw !== null) {
         const entry = lastRealUserEntry(raw);
         if (entry && !isOperatorEntry(entry)) {

@@ -1476,10 +1476,10 @@ function onStopFill(payload) {
     if (!hubLegacy.ok) {
       const why = hubLegacy.degraded;
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${why}` }));
-      process.stdout.write(`${JSON.stringify({
-        decision: 'block',
-        reason: `狀態未知（hub ${why}）。不沿用上一輪可開工判斷。補救：重跑 fleet tasks --all，或查 counts。`,
-      })}\n`);
+      // Same as the startable_tasks branch (6b6a114030): an unreadable hub costs one advisory line, never a
+      // blocked Stop. The per-read cap is 200 ms and a cold hub read takes 0.5-0.9 s, so blocking here stopped
+      // nearly every turn with 狀態未知 while the hub was healthy.
+      advisory(`狀態未知（hub ${why}），不沿用上一輪可開工判斷`);
       return;
     }
     if (hubLegacy.incomplete) noteIncompleteHub(sessionId);

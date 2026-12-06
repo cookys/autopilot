@@ -444,7 +444,7 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/plan-receipt.js",
-            "timeout": 25,
+            "timeout": 20,
             "onFailure": "continue"
           }
         ]

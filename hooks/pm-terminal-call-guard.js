@@ -523,6 +523,7 @@ function readbackEnabled(env) {
 // The hook has a 5s cap: all show/list calls of one decision share this budget (each gets what is left, min 300ms).
 const CHECK_BUDGET_MS = 4200;
 let checkDeadline = 0;
+const LIST_RESERVE_MS = 1500;
 const slice = () => Math.max(300, checkDeadline - Date.now());
 const MERGE_INTO = /(?:併入|[Mm]erge into)[ \t:：]*([0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])/g;
 // Real fleet absence: "no task '<id>' in this courier's table or at the hub".
@@ -626,7 +627,9 @@ function showCheckProblems(c, env, deps, problems) {
     // The follow-up line is often only on the accept note, not in the stored result.
     const text = [resultText(r.task), c.note].filter(Boolean).join('\n');
     if (text && dangling.mentionsFollowup(text)) {
-      const listed = (deps.listTasks || listTasksDefault)({ timeout: slice(), root: c.id });
+      // The subtree list is only an aid (a failure degrades to single-task checks), and `fleet tasks` can be slow
+      // while `fleet task show` is fast: leave LIST_RESERVE_MS of the budget for the follow-up shows that decide.
+      const listed = (deps.listTasks || listTasksDefault)({ timeout: Math.max(300, slice() - LIST_RESERVE_MS), root: c.id });
       // 子樹讀失敗、截斷或解析不了：降級成單張判定（只用已讀到的 show；沒有子單資料，後續要靠 後續: task: 行與逐筆 show）。
       // 單張也讀不到的情況已在上面的 show 擋下（狀態未知）。
       let children = [];

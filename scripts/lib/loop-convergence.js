@@ -151,12 +151,12 @@ function classifyFindings({ generation, findings, priorBlockers, locusChanged })
   }
   return (findings || []).map((finding) => {
     const scenario = String(finding.failure_scenario || '');
-    if (generation >= 2 && finding.severity === 'blocking' && scenario.trim() === '') {
-      return { ...finding, class: 'demoted', reason: 'no_reachable_scenario' };
-    }
     const acceptedId = acceptedAt.get(finding.locus_key);
     if (acceptedId !== undefined) {
       return { ...finding, class: 're_raised', reason: 'accepted_blocker_re_raised', joins: acceptedId };
+    }
+    if (generation >= 2 && finding.severity === 'blocking' && scenario.trim() === '') {
+      return { ...finding, class: 'demoted', reason: 'no_reachable_scenario' };
     }
     if (refutedAt.has(finding.locus_key)) {
       if (!locusChanged(finding.locus_key)) {

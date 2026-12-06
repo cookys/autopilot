@@ -146,6 +146,9 @@ test('cross-kind status, digestUnchanged, demotion', () => {
   assert.equal(run(3).class, 'demoted');
   assert.equal(run(3).reason, 'no_reachable_scenario');
   assert.equal(run(1).class, 'new');
+  const reRaise = lc.classifyFindings({ generation: 3, findings: [finding({ id: 'x', locus_key: 'L', failure_scenario: '' })], priorBlockers: accepted, locusChanged: () => false })[0];
+  assert.equal(reRaise.class, 're_raised');
+  assert.equal(reRaise.joins, 'a');
   assert.equal(lc.POLICY_VERSION, 2);
   assert.equal(lc.CAP, 5);
 });

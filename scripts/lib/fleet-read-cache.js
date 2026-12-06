@@ -41,6 +41,12 @@ function sleep(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* busy fallthrough */ }
 }
 
+function holderGone(lock) {
+  const pid = Number(fs.readFileSync(lock, 'utf8'));
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+}
+
 function readEntry(file) {
   try {
     const e = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -116,7 +122,7 @@ function cachedFleetRead(argv, opts = {}) {
     const f = fresh();
     if (f) return hit(f);
     let held = false;
-    try { fs.closeSync(fs.openSync(lock, 'wx', 0o600)); held = true; } catch { /* someone holds it */ }
+    try { const fd = fs.openSync(lock, 'wx', 0o600); fs.writeSync(fd, String(process.pid)); fs.closeSync(fd); held = true; } catch { /* someone holds it */ }
     if (held) {
       try {
         const left = Math.max(1, deadline - Date.now());
@@ -128,7 +134,8 @@ function cachedFleetRead(argv, opts = {}) {
     // Break a lock whose holder must already have timed out.
     try {
       const st = fs.statSync(lock);
-      if (Date.now() - st.mtimeMs > timeoutMs + 2000) { fs.unlinkSync(lock); continue; }
+      // A holder killed by its hook timeout leaves the lock: break it at once when its pid is gone, else after timeout+2s.
+      if (Date.now() - st.mtimeMs > timeoutMs + 2000 || holderGone(lock)) { fs.unlinkSync(lock); continue; }
     } catch { continue; }
     if (Date.now() >= deadline) return fail('timeout');
     sleep(POLL_MS);

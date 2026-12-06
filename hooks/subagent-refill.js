@@ -308,7 +308,8 @@ function runFleet(binPath, args, timeoutMs, maxBuffer) {
   });
 }
 
-// Read-only list calls (floor, hub rows) go through the shared short-TTL single-flight cache so every
+// The floor read stays live (review 01M9509FMS: a seat that just claimed or started a task must not see the
+// pre-write floor for 20 s). Read-only hub list calls go through the shared short-TTL single-flight cache so every
 // Stop / UserPromptSubmit does not re-pull the hub. Returns a spawnSync-shaped result; a failed read
 // keeps its status/stdout/error so each caller's own 狀態未知 / fail-open path is unchanged.
 function runFleetCached(binPath, args, timeoutMs, maxBuffer, okStatuses) {
@@ -1167,7 +1168,7 @@ function pendingTaskIds(pending) {
 // Unreadable floor is fail-open: 'fail-open' (advisory already written), not a silent block.
 // A fill list is narrowed to ids that are not budget_capped. All of them capped is a veto.
 function stopFloorVeto(address, pending) {
-  const floor = runFleetCached(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
+  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   const parsed = parseFleet(floor);
   // rc 0 with an empty body is not a failed read: the pending text still delivers.
   // A non-zero rc, a timeout, or illegal JSON is fail-open (advisory, no block).
@@ -1247,7 +1248,7 @@ function onStopFill(payload) {
   };
   const floorWait = left();
   const floor = typeof floorWait === 'number'
-    ? runFleetCached(fleetBin(), FLOOR_ARGV, floorWait, 1024 * 1024)
+    ? runFleet(fleetBin(), FLOOR_ARGV, floorWait, 1024 * 1024)
     : floorWait;
   const floorDoc = parseFleet(floor);
   if (!floorDoc.ok) { advisory(floorDoc.why); return; }
@@ -1410,7 +1411,7 @@ function onUserPrompt(payload) {
   const { ownerAddress } = require('../scripts/lib/fleet-task.js');
   const address = ownerAddress();
   if (!address) return;
-  const floor = runFleetCached(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
+  const floor = runFleet(fleetBin(), FLOOR_ARGV, 1500, 1024 * 1024);
   if (floor.error || floor.status !== 0 || !floor.stdout) return;
   let doc;
   try {

@@ -1,11 +1,16 @@
 #!/bin/sh
 # sh hooks/fleet-hook-run.sh <hook-name> [args...]   (stdin = the hook's stdin)
-# Runs a blocking guard through `fleet-hook run` when it returns 0 or 2 and its last stderr line is
+# Preferred path: when fleet-hookq (FLEET_HOOKQ_BIN, default next to fleet-hook) is an executable file and AUTOPILOT_HOOKQ is
+# not exactly 0, runs it once (it asks the guard daemon, else falls back to `fleet-hook run`, else node itself). Its stdout and
+# exit code pass through; its stderr passes through minus a final `fleet-hook-ok v1 <name> ` marker line. Never re-runs node
+# afterwards (hookq already did its own fallback; a second run would duplicate side effects).
+# Otherwise runs a blocking guard through `fleet-hook run` when it returns 0 or 2 and its last stderr line is
 # `fleet-hook-ok v1 <hook-name> <allow|warn|block>`. The marker is stripped before forwarding output.
 # Otherwise, discards binary output and replays the same stdin into `node hooks/<name>.js <args>`.
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 name=$1
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
+hookq=${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}
 
 node_fallback() {
   shift
@@ -38,6 +43,17 @@ fi
 if ! cat >"$tmp/in"; then
   printf '%s\n' 'fleet-hook-run: failed to save hook input' >&2
   exit 2
+fi
+
+if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ]; then
+  "$hookq" "$@" <"$tmp/in" >"$tmp/qout" 2>"$tmp/qerr"
+  qstatus=$?
+  cat "$tmp/qout"
+  case $(tail -n 1 "$tmp/qerr") in
+    "fleet-hook-ok v1 $name "*) sed '$d' "$tmp/qerr" >&2 ;;
+    *) cat "$tmp/qerr" >&2 ;;
+  esac
+  exit "$qstatus"
 fi
 
 # The group redirect swallows the shell's own "Segmentation fault"/"Killed" report; binary stderr goes to $tmp/err.

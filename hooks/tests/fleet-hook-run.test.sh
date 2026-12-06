@@ -7,7 +7,8 @@ no() { printf 'not ok - %s\n' "$*" >&2; fail=$((fail + 1)); }
 
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME"
-unset FLEET_HOOK_OFF FLEET_HOOK_BIN FLEET_HOOK_NODE AUTOPILOT_BASH_TEST_TIMEOUT
+unset FLEET_HOOK_OFF FLEET_HOOK_BIN FLEET_HOOK_NODE AUTOPILOT_BASH_TEST_TIMEOUT AUTOPILOT_HOOKQ
+export FLEET_HOOKQ_BIN="$TEST_TMP/no-such-hookq"
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_GUARD_STATS=off TEST_TMP
 cd "$TEST_TMP" || exit 1
 
@@ -285,6 +286,7 @@ else
   no "mktemp failure falls back and blocks"
 fi
 
+guards+=(no-op-rerun-guard reload-watch)
 for hook in "${guards[@]}"; do
   if grep -qF "\"command\": \"sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh $hook\"" "$REPO_ROOT/hooks/hooks.json" &&
      [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
@@ -298,6 +300,75 @@ FLEET_HOOK_BIN="$TEST_TMP/no-such-bin" sh -c 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/fl
   <"$TEST_TMP/payload" >"$TEST_TMP/shell.out" 2>"$TEST_TMP/shell.err"
 status=$?
 if [ "$status" -eq 2 ]; then ok "hooks.json shell command blocks"; else no "hooks.json shell command blocks"; fi
+
+# --- hookq route: stub fleet-hookq present -> called once, marker stripped, exit passed through, node never run ---
+cat >"$TEST_TMP/hookq-stub" <<'EOF'
+#!/bin/sh
+printf 'x\n' >>"$TEST_TMP/hookq.calls"
+printf '%s\n' "$@" >"$TEST_TMP/hookq.args"
+cat >"$TEST_TMP/hookq.stdin"
+printf 'q-out\n'
+printf 'q-err\n' >&2
+[ "${HQ_MARKER:-1}" = 1 ] && printf 'fleet-hook-ok v1 %s %s\n' "$1" "${HQ_DECISION:-block}" >&2
+exit "${HQ_STATUS:-2}"
+EOF
+chmod +x "$TEST_TMP/hookq-stub"
+mkdir -p "$TEST_TMP/hq-plugin/hooks"
+cat >"$TEST_TMP/hq-plugin/hooks/hqhook.js" <<'EOF'
+require('fs').appendFileSync(process.env.TEST_TMP + '/hookq.node-ran', 'x\n');
+EOF
+export FLEET_HOOKQ_BIN="$TEST_TMP/hookq-stub" FLEET_HOOK_BIN="$TEST_TMP/fake-bin"
+printf 'hq input\n' >"$TEST_TMP/hq.stdin"
+rm -f "$TEST_TMP"/hookq.calls "$TEST_TMP"/hookq.node-ran "$TEST_TMP/fake.args"
+HQ_STATUS=2 CLAUDE_PLUGIN_ROOT="$TEST_TMP/hq-plugin" sh "$WRAP" hqhook extra <"$TEST_TMP/hq.stdin" \
+  >"$TEST_TMP/hq.out" 2>"$TEST_TMP/hq.err"
+status=$?
+if [ "$status" -eq 2 ] && [ "$(wc -l <"$TEST_TMP/hookq.calls")" -eq 1 ] &&
+   [ "$(cat "$TEST_TMP/hq.out")" = q-out ] && [ "$(cat "$TEST_TMP/hq.err")" = q-err ] &&
+   cmp -s "$TEST_TMP/hq.stdin" "$TEST_TMP/hookq.stdin" &&
+   [ "$(tr '\n' ' ' <"$TEST_TMP/hookq.args")" = 'hqhook extra ' ] &&
+   [ ! -e "$TEST_TMP/hookq.node-ran" ] && [ ! -e "$TEST_TMP/fake.args" ]; then
+  ok "hookq: called once, marker stripped, exit passed, node and fleet-hook not run"
+else
+  no "hookq: called once, marker stripped, exit passed, node and fleet-hook not run"
+fi
+
+rm -f "$TEST_TMP"/hookq.calls "$TEST_TMP"/hookq.node-ran
+HQ_MARKER=0 HQ_STATUS=0 CLAUDE_PLUGIN_ROOT="$TEST_TMP/hq-plugin" sh "$WRAP" hqhook <"$TEST_TMP/hq.stdin" \
+  >"$TEST_TMP/hq.out" 2>"$TEST_TMP/hq.err"
+status=$?
+printf 'q-out\n' >"$TEST_TMP/hq.exp.out"
+printf 'q-err\n' >"$TEST_TMP/hq.exp.err"
+if [ "$status" -eq 0 ] && [ "$(wc -l <"$TEST_TMP/hookq.calls")" -eq 1 ] &&
+   cmp -s "$TEST_TMP/hq.exp.out" "$TEST_TMP/hq.out" && cmp -s "$TEST_TMP/hq.exp.err" "$TEST_TMP/hq.err" &&
+   [ ! -e "$TEST_TMP/hookq.node-ran" ]; then
+  ok "hookq: no marker passes output as is, node not run"
+else
+  no "hookq: no marker passes output as is, node not run"
+fi
+
+rm -f "$TEST_TMP"/hookq.calls "$TEST_TMP"/hookq.node-ran "$TEST_TMP/fake.args"
+AUTOPILOT_HOOKQ=0 HQ_STATUS=0 FAKE_STATUS=0 CLAUDE_PLUGIN_ROOT="$TEST_TMP/hq-plugin" sh "$WRAP" hqhook <"$TEST_TMP/hq.stdin" \
+  >"$TEST_TMP/hq.out" 2>"$TEST_TMP/hq.err"
+status=$?
+if [ "$status" -eq 0 ] && [ ! -e "$TEST_TMP/hookq.calls" ] && [ -f "$TEST_TMP/fake.args" ] &&
+   [ "$(cat "$TEST_TMP/hq.out")" = from-fake-out ]; then
+  ok "hookq: AUTOPILOT_HOOKQ=0 uses the fleet-hook path"
+else
+  no "hookq: AUTOPILOT_HOOKQ=0 uses the fleet-hook path"
+fi
+
+rm -f "$TEST_TMP"/hookq.calls "$TEST_TMP"/hookq.node-ran "$TEST_TMP/fake.args"
+FLEET_HOOK_OFF=1 CLAUDE_PLUGIN_ROOT="$TEST_TMP/hq-plugin" sh "$WRAP" hqhook <"$TEST_TMP/hq.stdin" \
+  >"$TEST_TMP/hq.out" 2>"$TEST_TMP/hq.err"
+status=$?
+if [ "$status" -eq 0 ] && [ ! -e "$TEST_TMP/hookq.calls" ] && [ ! -e "$TEST_TMP/fake.args" ] &&
+   [ -f "$TEST_TMP/hookq.node-ran" ]; then
+  ok "hookq: FLEET_HOOK_OFF=1 runs node only"
+else
+  no "hookq: FLEET_HOOK_OFF=1 runs node only"
+fi
+export FLEET_HOOKQ_BIN="$TEST_TMP/no-such-hookq" FLEET_HOOK_BIN="$TEST_TMP/no-such-bin"
 
 sed 's|^  exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"$|  node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"; exit 0|' \
   "$WRAP" >"$TEST_TMP/mutant"

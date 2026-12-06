@@ -1,0 +1,10 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Edit",
+ "tool_input": {
+  "file_path": "/x"
+ },
+ "tool_response": {},
+ "_setup": "mkdir -p \"$HOME/.claude/plugins\" .claude; echo {} > .claude/settings.local.json; printf '{\"%s\": 1}' \"$PWD/.claude/settings.local.json\" > \"$HOME/.claude/plugins/.reload-watch-state.json\""
+}

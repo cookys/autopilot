@@ -1,0 +1,9 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PreToolUse",
+ "tool_name": "mcp__fleet__send",
+ "tool_input": {
+  "to": "pm/console",
+  "content": "操作員掛載步驟請 PM 轉交，等操作員"
+ }
+}

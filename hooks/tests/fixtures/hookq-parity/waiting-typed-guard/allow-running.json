@@ -1,0 +1,8 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PreToolUse",
+ "tool_name": "mcp__fleet__task_progress",
+ "tool_input": {
+  "state": "running"
+ }
+}

@@ -71,17 +71,22 @@ finalizes() {
 
 violators=""
 stale=""
-for f in "$REPO_ROOT"/hooks/tests/*.test.sh; do
-  name="$(basename "$f")"
+# Fast path (one grep each over all suites instead of ~6 forks per suite): files whose
+# non-comment lines call finalize_test / trap it on EXIT finalize by the same two regexes that
+# finalizes() tries first (both anchor at line start, so comment lines cannot match). Only the
+# rest go through the per-file recognizer.
+FIN_FAST="$(grep -alE "^[[:space:]]*finalize_test([[:space:]]|\$)|^[[:space:]]*trap[[:space:]]+(finalize_test|'finalize_test'|\"finalize_test\")[[:space:]]+EXIT([[:space:]]|\$)" "$REPO_ROOT"/hooks/tests/*.test.sh)"
+SRC_LIB="$(grep -alP '^(?![ \t]*#).*(^|[;&\s])(\.|source)\s+.*lib\.sh' "$REPO_ROOT"/hooks/tests/*.test.sh)"
+FIN_NL=$'\n'"$FIN_FAST"$'\n'; ALLOW_NL=$'\n'"${ALLOWLIST#$'\n'}"
+for f in $SRC_LIB; do
+  name="${f##*/}"
   [ "$name" = "test-suite-finalize-gate.test.sh" ] && continue
-  # sources lib.sh (non-comment line) ...
-  grep -avE '^[[:space:]]*#' "$f" | grep -qE '(^|[;&[:space:]])(\.|source)[[:space:]]+.*lib\.sh' || continue
-  # ... and calls finalize_test as a command (non-comment line)
-  if finalizes "$f"; then
-    grep -qx "$name" <<<"$ALLOWLIST" && stale="$stale $name"
+  # (SRC_LIB: sources lib.sh on a non-comment line) ... and calls finalize_test as a command
+  if [[ "$FIN_NL" == *$'\n'"$f"$'\n'* ]] || finalizes "$f"; then
+    [[ "$ALLOW_NL" == *$'\n'"$name"$'\n'* ]] && stale="$stale $name"
     continue
   fi
-  grep -qx "$name" <<<"$ALLOWLIST" || violators="$violators $name"
+  [[ "$ALLOW_NL" == *$'\n'"$name"$'\n'* ]] || violators="$violators $name"
 done
 
 assert_eq "" "${violators# }" "every lib.sh suite calls finalize_test (or is on the frozen allowlist)"

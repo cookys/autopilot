@@ -1781,14 +1781,15 @@ test('only a live other-seat task: wait releases; fleet-internal external, self,
   });
   const unreadBody = JSON.parse(unread.stdout);
   assert.equal(unreadBody.decision, 'block');
-  assert.match(unreadBody.reason, /狀態未知/);
-  assert.doesNotMatch(unreadBody.reason, new RegExp(mine));
+  // 01M914XN50: a slow hub still names the floor list (marked unverified), so the seat can fill.
+  assert.match(unreadBody.reason, /未經 hub 核對/);
+  assert.match(unreadBody.reason, new RegExp(mine));
   const unreadAudit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-hub-down', 'audit.jsonl'), 'utf8');
   assert.match(unreadAudit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('a 2MB hub table is read, and exit 3 records degraded without the old startable list', () => {
+test('a 2MB hub table is read, and exit 3 records degraded and names the floor list as unverified', () => {
   const sb = sandbox();
   const id = '01M8TWOMEG000000000000001';
   const floor = seatFloor(sb, {
@@ -1810,8 +1811,8 @@ test('a 2MB hub table is read, and exit 3 records degraded without the old start
   });
   const body = JSON.parse(trunc.stdout);
   assert.equal(body.decision, 'block');
-  assert.match(body.reason, /狀態未知/);
-  assert.doesNotMatch(body.reason, new RegExp(id));
+  assert.match(body.reason, /未經 hub 核對/);
+  assert.match(body.reason, new RegExp(id));
   const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-trunc', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1835,12 +1836,14 @@ test('hub rc 3 with readable counts judges by counts and says the list is incomp
   assert.equal(blk.decision, 'block');
   assert.doesNotMatch(blk.reason, /狀態未知/);
   assert.match(blk.reason, new RegExp(id));
-  // rc 3 + counts unreadable: still fail-closed
+  // rc 3 + counts unreadable: still blocks, naming the floor list as unverified (01M914XN50)
   const closed = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc3-nocount' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '3', COUNT_RC: '4' }).stdout);
-  assert.match(closed.reason, /狀態未知/);
-  // rc 4 on the list: fail-closed even though counts are readable
+  assert.equal(closed.decision, 'block');
+  assert.match(closed.reason, /未經 hub 核對/);
+  // rc 4 on the list: blocks the same way even though counts are readable
   const rc4 = JSON.parse(run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc4' }, { FLOOR_JSON: some, TASKS_JSON: bigFile, TASKS_RC: '4' }).stdout);
-  assert.match(rc4.reason, /狀態未知/);
+  assert.equal(rc4.decision, 'block');
+  assert.match(rc4.reason, /未經 hub 核對/);
   // rc 0: unchanged, no incomplete marker
   const ok = run(sb, { hook_event_name: 'Stop', session_id: 'sess-rc0' }, { FLOOR_JSON: none, TASKS_JSON: bigFile });
   assert.equal(ok.status, 0);
@@ -2215,5 +2218,23 @@ test('pressure-stop-delivery: two SubagentStop before delivery queue exactly one
   const delivered = run(sb, { hook_event_name: 'PostToolUse', session_id: sid, tool_name: 'Read' }, env);
   assert.match(delivered.stdout, /請停止 subagent late/);
   assert.doesNotMatch(delivered.stdout, /subagent early/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// 01M914XN50: hub slow (tasks --all fails) on UserPromptSubmit still names the floor list, marked unverified.
+test('UserPromptSubmit with the hub down names the floor list as unverified instead of a bare 狀態未知', () => {
+  const sb = sandbox();
+  const id = '01M914XN50HUBDOWNPROMPT0001';
+  const floor = seatFloor(sb, {
+    startable: 1,
+    startable_tasks: [{ task_id: id, title: '可開', budget_capped: false }],
+  });
+  const prompt = run(sb, { hook_event_name: 'UserPromptSubmit', session_id: 'sess-prompt-hub-down' }, { FLOOR_JSON: floor, TASKS_RC: '2' });
+  const text = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
+  assert.match(text, new RegExp(id));
+  assert.match(text, /未經 hub 核對/);
+  assert.doesNotMatch(text, /狀態未知/);
+  const audit = fs.readFileSync(path.join(sb.live, 'subagent-refill', 'sess-prompt-hub-down', 'audit.jsonl'), 'utf8');
+  assert.match(audit, /"decision":"degraded"/);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });

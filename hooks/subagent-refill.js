@@ -163,12 +163,12 @@ function rememberSeatViewRejected(bin) {
 
 function runConsole(bin) {
   // Fallback branch below: remove it, and the reject marker, once fleet ships 7af5e28e everywhere.
-  if (seatViewRejected(bin)) return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
-  const res = runFleet(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER);
+  if (seatViewRejected(bin)) return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  const res = runFleetCached(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER);
   const fastReject = !res.error && !res.signal && typeof res.status === 'number' && res.status !== 0 && FLAG_REJECTION.test(res.stderr || '');
   if (!fastReject) return res;
   rememberSeatViewRejected(bin);
-  return runFleet(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
 }
 
 function readPayload() {

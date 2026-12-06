@@ -2537,3 +2537,24 @@ test('seat-view (c): a hanging fleet gets no fallback read and stays within the 
   assert.ok(ms < 6000, `took ${ms} ms`);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
+
+// Seats of one account share the console read: two SubagentStop runs inside the TTL spawn `fleet console` once.
+// Negative control: with the cache bypassed (AUTOPILOT_FLEET_READ_CACHE=0) the same two runs spawn it twice.
+function consoleCacheRuns(cacheEnv) {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: 't', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
+  for (const sid of ['sess-cc-1', 'sess-cc-2']) {
+    run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, { FLOOR_RC: '3', AUTOPILOT_FLEET_READ_CACHE: cacheEnv });
+  }
+  const n = fs.readFileSync(sb.argvLog, 'utf8').split('\n').filter((l) => l.startsWith('console --json')).length;
+  fs.rmSync(sb.root, { recursive: true, force: true });
+  return n;
+}
+
+test('console read is cached: two runs within the TTL run the fleet binary once', () => {
+  assert.equal(consoleCacheRuns(''), 1);
+});
+
+test('negative control: cache bypassed -> console runs twice', () => {
+  assert.equal(consoleCacheRuns('0'), 2);
+});

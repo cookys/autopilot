@@ -1137,6 +1137,13 @@ function startableCount(seat, rows, me) {
   return null;
 }
 
+// Floor-sourced (hub unreadable) rows can still be terminal: drop what local records already show as finished.
+function dropLocalTerminal(rows) {
+  let terminal;
+  try { terminal = require('../scripts/lib/local-terminal-tasks.js').localTerminalTasks(process.env); } catch { return rows; }
+  return terminal.size ? rows.filter((row) => !terminal.has(row.task_id)) : rows;
+}
+
 function advisory(why) {
   try { process.stderr.write(`subagent-refill: stop-fill 放行（${why}）\n`); } catch { /* ignore */ }
 }
@@ -1407,7 +1414,7 @@ function onStopFill(payload) {
       audit(sessionId, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
       unverified = hub.degraded;
     } else if (hub.incomplete) noteIncompleteHub(sessionId);
-    let kept = hub.ok ? dropHubHeld(uncapped, hub.rows, address) : uncapped;
+    let kept = hub.ok ? dropHubHeld(uncapped, hub.rows, address) : dropLocalTerminal(uncapped);
     if (onCtlHost(address)) {
       const work = kept.filter((row) => !isBuildTestRow(row));
       if (kept.length > 0 && work.length === 0) { advisory('ctl-build'); return; }
@@ -1478,12 +1485,18 @@ function onStopFill(payload) {
     });
     return;
   }
-  blocks += 1;
   const shown = open.slice(0, Math.min(20, ft.target));
+  if (unverified) {
+    // Floor-only list (hub unreadable): only a hub-verified list may block Stop. One advisory line.
+    const names = shown.map((row) => `${row.task_id}${row.priority === undefined ? '' : priorityLabel(row)}（${row.title || '無標題'}）`).join('、');
+    advisory(`hub ${unverified}，清單未核對`);
+    process.stdout.write(`${JSON.stringify({ systemMessage: `本席可開工 ${n} 張、在跑 ${running} 條，缺 ${gap} 條（hub ${unverified}：清單取自 floor，未經 hub 核對，不擋停）。開單前先 task show 確認未結案：${names}` })}\n`);
+    return;
+  }
+  blocks += 1;
   const listed = shown.map((row) => `- ${row.task_id || row.id || '?'}${row.priority === undefined ? '' : priorityLabel(row)}: ${row.title || '（無標題）'}`).join('\n');
   const reason = [
     `本席可開工 ${n} 張${ft.by ? `（目標 ${ft.target} 條，${ft.by}）` : ''}、在跑 ${running} 條 subagent，缺 ${gap} 條。`,
-    unverified ? `（hub ${unverified}：清單取自 floor，未經 hub 核對；開單前若 task show 顯示在等別人，跳過該張。）` : '',
     '請每張缺的單開一個 subagent，brief 裡寫一行 Fleet-Task，或交件。',
     listed ? `缺的單（前 ${shown.length} 張）：\n${listed}` : '',
   ].filter(Boolean).join('\n');
@@ -1586,7 +1599,7 @@ function onUserPrompt(payload) {
     audit(payload.session_id, JSON.stringify({ ts: new Date().toISOString(), decision: 'degraded', reason: `hub ${hub.degraded}` }));
   } else if (hub.incomplete) noteIncompleteHub(payload.session_id);
   const startable = nameableStartable(seat, payload.session_id);
-  let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : startable;
+  let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : dropLocalTerminal(startable);
   if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   named = orderByPriority(named, hub.ok ? hub.rows : null);
   const ft = fillTarget(named.length, named.filter((row) => row.priority === 'P0').length, running);

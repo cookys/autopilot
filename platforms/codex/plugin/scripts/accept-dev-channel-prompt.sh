@@ -8,7 +8,7 @@
 # shell fallback). The only press is the courier allowlisted action `devchannels.confirm`,
 # and only after the screen fingerprint matches the dev-channel prompt:
 #   1. fleet seat screen <seat> -n 5   -> "# <seat> class=<c> ... fp=<16 hex> ..."
-#   2. class must be dev-channels (dev-channels / dev_channels), else NO press (poll again)
+#   2. class must be exactly devchannels (courierd seat_ops/action.rs), else NO press (poll again)
 #   3. fleet seat action <seat> devchannels.confirm [--dry-run]   (at most one press per run)
 # The courier recognises the box itself at press time and refuses forbidden options; a
 # refusal is a failure, not retried. The installed CLI on this host takes the rule as a
@@ -84,7 +84,7 @@ while :; do
   if caller_denied "$out"; then log_line caller_not_allowed $((SECONDS - start)) caller_not_allowed; exit 4; fi
   if unavailable "$rc" "$out"; then log_line action_unavailable $((SECONDS - start)) screen; exit 4; fi
   if [ "$rc" -eq 0 ]; then
-    fp=$(printf '%s\n' "$out" | grep -m1 '^# ' | sed -nE 's/^# [^ ]+ class=dev[-_]channels?( .*)? fp=([0-9a-f]{16})( .*)?$/\2/p')
+    fp=$(printf '%s\n' "$out" | grep -m1 '^# ' | sed -nE 's/^# [^ ]+ class=devchannels( .*)? fp=([0-9a-f]{16})( .*)?$/\2/p')
     if [ -n "$fp" ]; then
       out=$(courier_confirm); rc=$?
       if caller_denied "$out"; then log_line caller_not_allowed $((SECONDS - start)) caller_not_allowed; exit 4; fi

@@ -27,7 +27,7 @@ STUB
 chmod +x "$BIN/fleet" "$BIN/tmux" "$BIN/logger"
 export PATH="$BIN:$PATH" CALLS_LOG="$CALLS" TMUX_LOG="$TMUX_CALLS" JOURNAL_LOG="$JOURNAL"
 
-MATCH='# m--claude class=dev-channels activity=idle source=screen fp=0123456789abcdef masked=0 audit=X'
+MATCH='# m--claude class=devchannels activity=idle source=screen fp=0123456789abcdef masked=0 audit=X'
 OTHER='# m--claude class=busy activity=busy source=screen fp=fedcba9876543210 masked=0 audit=X'
 confirms() { grep -c 'devchannels.confirm' "$CALLS" | tr -d ' '; }
 tmuxn() { wc -c < "$TMUX_CALLS" | tr -d ' '; }
@@ -50,10 +50,14 @@ assert_contains "$OUT" "reason=fingerprint_mismatch" "mismatch: machine line nam
 assert_eq "$(printf '%s\n' "$ERR" | wc -l | tr -d ' ')" 1 "mismatch: exactly one stderr line"
 assert_contains "$ERR" "fingerprint_mismatch" "mismatch: stderr names the reason"
 
-CAP_OUT='# m--claude class=dev-channels-extra fp=0123456789abcdef' run
+CAP_OUT='# m--claude class=devchannels-extra fp=0123456789abcdef' run
 assert_eq "$(confirms)" 0 "near-miss type: no press"
-CAP_OUT='# m--claude class=dev-channels fp=0123' run
+CAP_OUT='# m--claude class=devchannels fp=0123' run
 assert_eq "$(confirms)" 0 "short fingerprint: no press"
+for c in dev-channels dev_channels; do
+  CAP_OUT="# m--claude class=$c fp=0123456789abcdef" run
+  assert_eq "$(confirms)" 0 "old guessed class $c: no press"
+done
 
 CAP_RC=1 run
 assert_exit_code "$RC" 1 "capture failed: exit 1"

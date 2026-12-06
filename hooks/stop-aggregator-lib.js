@@ -170,7 +170,7 @@ function bumpSuppressed(suppressed, gate, reason) {
   suppressed[key] = { n: (Number(slot.n) || 0) + 1, reasons };
 }
 
-function rollupReason(windowMs, suppressed, gate, reason) {
+function rollupReason(windowMs, suppressed, label, reason) {
   const counts = {};
   let total = 0;
   for (const [g, slot] of Object.entries(suppressed)) {
@@ -179,7 +179,7 @@ function rollupReason(windowMs, suppressed, gate, reason) {
     counts[g] = n;
     total += n;
   }
-  const self = String(gate);
+  const self = String(label);
   counts[self] = (counts[self] || 0) + 1;
   total += 1;
   const mins = Math.round(windowMs / 60000);
@@ -270,11 +270,14 @@ function withRollupLock(stateFile, fn) {
 // A damaged state file, a lock that is not acquired in time (the waiter does not take it), or a state
 // file that cannot be replaced falls back to appending this event's own line. A rollup is written only after the new window is stored,
 // so a failed store cannot emit the same rollup again. Never throws.
-function notifyPatrol(env, gate, reason, taskId) {
+function notifyPatrol(env, gate, reason, taskId, kind) {
+  const rowKind = kind || 'fail_open';
+  // Rollup counts key on gate, or gate/kind for non-default kinds (unknown_stop) so the summary keeps the kind.
+  const label = rowKind === 'fail_open' ? gate : `${gate}/${rowKind}`;
   try { process.stderr.write(`stop-aggregator: fail-open (${gate}): ${reason}\n`); } catch { /* ignore */ }
   try {
     const file = patrolPath(env);
-    const original = { ts: new Date().toISOString(), gate, seat: seatOf(env), task_id: taskId || null, reason: String(reason).slice(0, PATROL_REASON_MAX), kind: 'fail_open' };
+    const original = { ts: new Date().toISOString(), gate, seat: seatOf(env), task_id: taskId || null, reason: String(reason).slice(0, PATROL_REASON_MAX), kind: rowKind };
     const deliver = (row) => {
       try { if (fs.statSync(file).size > PATROL_MAX_BYTES) fs.renameSync(file, `${file}.1`); } catch { /* absent */ }
       appendRow(file, row);
@@ -292,7 +295,7 @@ function notifyPatrol(env, gate, reason, taskId) {
         const suppressed = loaded.missing ? {} : loaded.state.suppressed;
         const pending = Object.values(suppressed).reduce((s, slot) => s + (Number.isInteger(slot && slot.n) && slot.n > 0 ? slot.n : 0), 0);
         if (!loaded.missing && pending > 0) {
-          const rolled = { ...original, gate: 'rollup', reason: rollupReason(windowMs, suppressed, gate, reason) };
+          const rolled = { ...original, gate: 'rollup', reason: rollupReason(windowMs, suppressed, label, reason) };
           try { writeRollupState(stateFile, open); } catch { /* unwritable-state: per-line, never repeat the rollup */ deliver(original); return; }
           deliver(rolled);
           return;
@@ -302,7 +305,7 @@ function notifyPatrol(env, gate, reason, taskId) {
         return;
       }
       const suppressed = loaded.state.suppressed;
-      bumpSuppressed(suppressed, gate, reason);
+      bumpSuppressed(suppressed, label, reason);
       try {
         writeRollupState(stateFile, { window_start_ms: loaded.state.window_start_ms, suppressed });
       } catch { deliver(original); }
@@ -491,9 +494,7 @@ async function run(stdinText, opts = {}) {
     if (d.hits.length === 0) rows.push({ ...base, gate: 'stop-aggregator', verdict: 'allow', reason: 'clean' });
     if (d.verdict === 'release' && d.hits.some((h) => h.unknown)) {
       rows.push({ ...base, gate: 'stop-aggregator', verdict: 'unknown_stop', reason: 'unknown_stop: cap reached' });
-      try {
-        appendRow(patrolPath(env), { ts: at, gate: 'stop-aggregator', seat: seatOf(env), task_id: task, reason: 'unknown_stop', kind: 'unknown_stop' });
-      } catch (e) { notifyPatrol(env, 'stop-aggregator', `unknown_stop: ${e && e.message ? e.message : e}`, task); }
+      notifyPatrol(env, 'stop-aggregator', 'unknown_stop', task, 'unknown_stop');
     }
     audit(env, rows);
 

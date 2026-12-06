@@ -108,7 +108,7 @@
 // (same-name rule), (b) suites that reach a changed file by STRONG edges only, at most 2 hops
 // (require/source; a weak name mention never counts), and (c) ALWAYS_RUN. Implies --jobs =
 // 2 unless --jobs or AUTOPILOT_TEST_JOBS is given. Each child is `nice -n 19` (AUTOPILOT_SUITE_NICE)
-// and `ionice -c 3` when ionice is on PATH, and `taskset -c 0-(N-1)` when taskset is on PATH (AUTOPILOT_SUITE_CPUS, default 4).
+// and `ionice -c 3` when ionice is on PATH, and `taskset -c <first N of Cpus_allowed_list>` when taskset is on PATH and the list parses (AUTOPILOT_SUITE_CPUS, default 4).
 // A long (non --fast) --run exits 2 on a host listed in scripts/hot-hosts.txt (AUTOPILOT_HOT_HOSTS overrides; AUTOPILOT_ALLOW_LONG_SUITE=1 bypasses). A node --test child also gets --test-concurrency
 // (AUTOPILOT_SUITE_TEST_CONCURRENCY, default 1) so one suite does not fan out across every core,
 // and UV_THREADPOOL_SIZE is set to that same number when the caller left it unset.
@@ -865,10 +865,28 @@ function suiteTestConcurrency() {
   return n < 1 ? 1 : n;
 }
 
-// Cores a suite child may use (taskset -c 0..N-1). AUTOPILOT_SUITE_CPUS, default 4, capped at the host's cores.
-function suiteCpus() {
+// CPUs a suite child is pinned to: the first AUTOPILOT_SUITE_CPUS (default 4) entries of Cpus_allowed_list in
+// /proc/self/status (AUTOPILOT_CPUS_ALLOWED_FILE overrides the path). Unreadable or unparsable: null, so no taskset.
+function allowedCpuList(text) {
+  const m = /^Cpus_allowed_list:\s*(\S+)\s*$/m.exec(text);
+  if (!m) return null;
+  const cpus = [];
+  for (const part of m[1].split(',')) {
+    const r = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!r) return null;
+    const lo = Number(r[1]);
+    const hi = r[2] == null ? lo : Number(r[2]);
+    if (hi < lo || hi - lo > 100000) return null;
+    for (let c = lo; c <= hi && cpus.length < 4096; c++) cpus.push(c);
+  }
+  return cpus.length ? cpus : null;
+}
+function suiteCpuSet() {
+  let cpus;
+  try { cpus = allowedCpuList(fs.readFileSync(process.env.AUTOPILOT_CPUS_ALLOWED_FILE || '/proc/self/status', 'utf8')); } catch { return null; }
+  if (!cpus) return null;
   const n = boundedInt(process.env.AUTOPILOT_SUITE_CPUS, 4, 4096);
-  return Math.max(1, Math.min(n < 1 ? 4 : n, os.cpus().length || 1));
+  return cpus.slice(0, n < 1 ? 4 : n).join(',');
 }
 
 // Hosts that refuse a long (non --fast) --run: AUTOPILOT_HOT_HOSTS (comma list; empty = none) else scripts/hot-hosts.txt.
@@ -1213,7 +1231,8 @@ function entryCommand(rel) {
   const front = [];
   if (onPath('nice')) front.push('nice', '-n', String(suiteNice()));
   if (onPath('ionice')) front.push('ionice', '-c', '3');
-  if (onPath('taskset')) front.push('taskset', '-c', `0-${suiteCpus() - 1}`);
+  const cpuSet = onPath('taskset') ? suiteCpuSet() : null;
+  if (cpuSet) front.push('taskset', '-c', cpuSet);
   if (!front.length) return { cmd, argv };
   return { cmd: front[0], argv: front.slice(1).concat(cmd, argv) };
 }

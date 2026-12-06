@@ -3284,7 +3284,21 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Cores a suite child may use (taskset -c 0-(N-1)), capped at the host core count. Default 4. Also read by check-single-home.sh."
+      "note": "Number of allowed CPUs (first N of Cpus_allowed_list) a suite child is pinned to. Default 4. Also read by check-single-home.sh."
+    },
+    {
+      "name": "AUTOPILOT_CPUS_ALLOWED_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js",
+        "scripts/check-single-home.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path read for Cpus_allowed_list instead of /proc/self/status (tests)."
     },
     {
       "name": "AUTOPILOT_HOT_HOSTS",

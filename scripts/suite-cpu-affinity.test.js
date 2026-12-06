@@ -41,12 +41,11 @@ test('suite child is wrapped in taskset -c 0-3 by default and AUTOPILOT_SUITE_CP
     let r = run(dir, sb.env);
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     const first = fs.readFileSync(sb.log, 'utf8').trim().split('\n');
-    const want = `-c 0-${Math.min(4, os.cpus().length) - 1} `;
-    assert.ok(first.every((l) => l.startsWith(want)), first.join('|'));
+    assert.ok(first.every((l) => /^-c \d+(,\d+){0,3} /.test(l)), first.join('|'));
     fs.rmSync(sb.log);
     r = run(dir, { ...sb.env, AUTOPILOT_SUITE_CPUS: '2' });
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-    assert.ok(fs.readFileSync(sb.log, 'utf8').trim().split('\n').every((l) => l.startsWith('-c 0-1 ')));
+    assert.ok(fs.readFileSync(sb.log, 'utf8').trim().split('\n').every((l) => /^-c \d+,\d+ /.test(l)));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(sb.home, { recursive: true, force: true }); }
 });
 
@@ -70,13 +69,59 @@ test('hot host refuses a long run, lets --fast through; env list, bypass and non
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(sb.home, { recursive: true, force: true }); }
 });
 
-test('check-single-home.sh pins itself with taskset -cp 0-(N-1)', { skip: !REAL_TASKSET && 'no taskset' }, () => {
+function allowedFile(sb, list) {
+  const f = path.join(sb.home, 'status');
+  fs.writeFileSync(f, `Name:\tx\nCpus_allowed_list:\t${list}\nMems_allowed:\t1\n`);
+  return f;
+}
+
+test('taskset binds the first N CPUs of an injected Cpus_allowed_list (not 0-3); unparsable or missing list means no taskset', { skip: !REAL_TASKSET && 'no taskset' }, () => {
+  const dir = makeRepo(); const sb = sandbox();
+  try {
+    // 0-3 excluded; only the first 4 of 8,10-12,20,22 may be used. taskset itself is stubbed out by exit 0 so the
+    // fake CPUs need not exist.
+    fs.writeFileSync(path.join(sb.home, 'bin', 'taskset'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(sb.log)}\nshift 2\nexec "$@"\n`, { mode: 0o755 });
+    const env = { ...sb.env, AUTOPILOT_CPUS_ALLOWED_FILE: allowedFile(sb, '8,10-12,20,22') };
+    let r = run(dir, env);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(fs.readFileSync(sb.log, 'utf8').trim().split('\n').every((l) => l.startsWith('-c 8,10,11,12 ')), fs.readFileSync(sb.log, 'utf8'));
+    fs.rmSync(sb.log);
+    r = run(dir, { ...env, AUTOPILOT_SUITE_CPUS: '2' });
+    assert.ok(fs.readFileSync(sb.log, 'utf8').trim().split('\n').every((l) => l.startsWith('-c 8,10 ')));
+    fs.rmSync(sb.log);
+    for (const bad of ['garbage', '3-1', '1,,2']) {
+      r = run(dir, { ...sb.env, AUTOPILOT_CPUS_ALLOWED_FILE: allowedFile(sb, bad) });
+      assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+      assert.ok(!fs.existsSync(sb.log), `bad list ${bad} must not taskset`);
+    }
+    r = run(dir, { ...sb.env, AUTOPILOT_CPUS_ALLOWED_FILE: path.join(sb.home, 'nope') });
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(!fs.existsSync(sb.log), 'missing file must not taskset');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(sb.home, { recursive: true, force: true }); }
+});
+
+test('check-single-home.sh binds the first N allowed CPUs, and nothing on a bad list', { skip: !REAL_TASKSET && 'no taskset' }, () => {
+  const sb = sandbox();
+  try {
+    fs.writeFileSync(path.join(sb.home, 'bin', 'taskset'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(sb.log)}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(sb.home, 's.tsv'), '');
+    fs.writeFileSync(path.join(sb.home, 'ledger'), '');
+    const go = (list) => spawnSync('bash', [SINGLE, '--s-lines', path.join(sb.home, 's.tsv'), '--ledger', path.join(sb.home, 'ledger')], { encoding: 'utf8', env: { ...sb.env, AUTOPILOT_SUITE_CPUS: '3', AUTOPILOT_CPUS_ALLOWED_FILE: allowedFile(sb, list) } });
+    go('0-1,8,10-11');
+    assert.match(fs.readFileSync(sb.log, 'utf8'), /^-cp 0,1,8 \d+$/m);
+    fs.rmSync(sb.log);
+    go('x-y');
+    assert.ok(!fs.existsSync(sb.log));
+  } finally { fs.rmSync(sb.home, { recursive: true, force: true }); }
+});
+
+test('check-single-home.sh pins itself with taskset -cp (live affinity)', { skip: !REAL_TASKSET && 'no taskset' }, () => {
   const sb = sandbox();
   try {
     fs.writeFileSync(path.join(sb.home, 's.tsv'), '');
     fs.writeFileSync(path.join(sb.home, 'ledger'), '');
     spawnSync('bash', [SINGLE, '--s-lines', path.join(sb.home, 's.tsv'), '--ledger', path.join(sb.home, 'ledger')], { encoding: 'utf8', env: { ...sb.env, AUTOPILOT_SUITE_CPUS: '2' } });
     const got = fs.existsSync(sb.log) ? fs.readFileSync(sb.log, 'utf8') : '';
-    assert.match(got, /^-cp 0-1 \d+$/m);
+    assert.match(got, /^-cp \d+,\d+ \d+$/m);
   } finally { fs.rmSync(sb.home, { recursive: true, force: true }); }
 });

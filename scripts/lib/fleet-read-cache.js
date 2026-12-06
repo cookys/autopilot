@@ -169,7 +169,7 @@ function entryFile(argv, opts) {
 }
 function peekEntry(argv, opts) {
   try {
-    const e = readEntry(entryFile(argv, opts));
+    const e = readEntry(`${entryFile(argv, opts)}${opts.stale ? '.stale' : ''}`);
     const age = e ? Date.now() - e.at : null;
     return e && age >= 0 && age <= opts.ttlMs ? { stdout: e.stdout, status: e.status, ageMs: age } : null;
   } catch { return null; }
@@ -177,8 +177,10 @@ function peekEntry(argv, opts) {
 function storeEntry(argv, opts, r) {
   try { writeEntry(entryFile(argv, opts), { at: Date.now(), argv, status: r.status, stdout: r.stdout }); } catch { /* cache is optional */ }
 }
+// forgetEntry keeps the dropped entry as `.stale` (the pre-write snapshot): only a reader of fields a write cannot
+// change (opts.stale) may use it, within the same TTL.
 function forgetEntry(argv, opts) {
-  try { fs.unlinkSync(entryFile(argv, opts)); } catch { /* absent */ }
+  try { const f = entryFile(argv, opts); fs.renameSync(f, `${f}.stale`); } catch { /* absent */ }
 }
 
 module.exports = { peekEntry, storeEntry, forgetEntry, VERDICT_SOFT_MS: breaker.VERDICT_SOFT_MS, cachedFleetRead, callerDependent, clampTtl, cacheDir, TTL_DEFAULT_MS, TTL_MIN_MS, TTL_MAX_MS };

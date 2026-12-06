@@ -22,7 +22,9 @@ function wholeJson(r) {
 }
 
 // spawn(): () => spawnSync-shaped result, called on a miss.
-function readTaskShow(id, { env = process.env, spawn }) {
+// immutableOnly: the caller reads only fields an accept/cancel cannot change (title, body, parent, requester). It may use the
+// pre-write snapshot kept by forgetTask for 5 s; a reader of state, result, comments, journal, progress or waiting_on must not.
+function readTaskShow(id, { env = process.env, spawn, immutableOnly = false }) {
   if (!enabled(env)) return spawn();
   const k = `${env.FLEET_ADDRESS || ''}\u0000${id}`;
   const m = memo().get(k);
@@ -33,6 +35,9 @@ function readTaskShow(id, { env = process.env, spawn }) {
     memo().set(k, { at: Date.now() - hit.ageMs, r });
     return r;
   }
+  // The pre-write snapshot is returned but never memoised or promoted: a state reader must still spawn.
+  const old = immutableOnly ? cache.peekEntry(argvOf(id), { ...keyArgs(env), stale: true }) : null;
+  if (old) return { status: old.status, signal: null, stdout: old.stdout, stderr: '' };
   const r = spawn();
   if (wholeJson(r)) {
     memo().set(k, { at: Date.now(), r });

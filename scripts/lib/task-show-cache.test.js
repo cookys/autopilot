@@ -89,3 +89,24 @@ test('showTask with the real spawn: two guards in one event make one spawn; a ba
   assert.strictEqual(showTask(ID, { env: process.env }).ok, true);
   assert.strictEqual(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
 });
+
+test('accept cycle: Pre show, the accept write, Post plan-receipt on a plan-less task = 1 show spawn; a plan task re-reads fresh', async (t) => {
+  const env = sandbox(t);
+  const bin = path.join(env.HOME, 'bin'); fs.mkdirSync(bin);
+  const log = path.join(env.HOME, 'calls');
+  fs.writeFileSync(path.join(bin, 'fleet'), `#!/bin/bash\necho "$@" >> ${log}\nprintf '{"task_id":"%s","state":"running","title":"%s","comments":[]}' "$3" "$TITLE"\n`, { mode: 0o755 });
+  Object.assign(process.env, env, { PATH: `${bin}:${process.env.PATH}`, TITLE: 'plain' });
+  t.after(() => { for (const k of ['AUTOPILOT_LIVE_DIR', 'AUTOPILOT_STATE_DIR', 'XDG_STATE_HOME', 'FLEET_ADDRESS', 'HOME', 'TITLE']) delete process.env[k]; process.env.PATH = process.env.PATH.replace(`${bin}:`, ''); });
+  const calls = () => fs.readFileSync(log, 'utf8').trim().split('\n').length;
+  const { showTask } = require('./pm-readback.js');
+  const { runParallel } = require('../../hooks/post-tool-chain-lib.js');
+  const receipt = require('../../hooks/plan-receipt.js');
+  showTask(ID, { env: process.env }); // Pre guard
+  await runParallel({ stdin: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'mcp__fleet__task_accept', tool_input: { task_id: ID, accept: true } }), members: [], event: 'PostToolUse' });
+  delete globalThis[SYM]; // Post is another process
+  assert.strictEqual(receipt.writeReceipt(ID, env.HOME), '');
+  assert.strictEqual(calls(), 1);
+  // a state reader after the write must still spawn (the snapshot is for immutable fields only)
+  assert.strictEqual(showTask(ID, { env: process.env }).ok, true);
+  assert.strictEqual(calls(), 2);
+});

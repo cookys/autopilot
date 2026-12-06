@@ -150,7 +150,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit foreman-guard pm-intake-c no-op-rerun-guard bash-workdir-prefix pm-terminal-call-guard close-dangling-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit foreman-guard pm-intake-c bash-workdir-prefix pm-terminal-call-guard close-dangling-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|mcp__fleet__send|mcp__fleet__reply",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -304,7 +315,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --parallel intent-capture audit-log log-error reload-watch failure-escalation opt-in-multiplexer secret-output-redact no-op-rerun-guard suggest-compact pm-output-cap"
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
           },
           {
             "type": "command",
@@ -314,6 +325,28 @@
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 8,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh reload-watch",
+            "timeout": 10,
             "onFailure": "continue"
           }
         ]
@@ -455,7 +488,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/no-op-rerun-guard.js",
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
           }

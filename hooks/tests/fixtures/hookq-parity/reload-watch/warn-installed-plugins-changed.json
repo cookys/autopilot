@@ -1,0 +1,12 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "ls"
+ },
+ "tool_response": {
+  "stdout": ""
+ },
+ "_setup": "mkdir -p \"$HOME/.claude/plugins\"; echo {} > \"$HOME/.claude/plugins/installed_plugins.json\"; printf '{\"%s\": 1}' \"$HOME/.claude/plugins/installed_plugins.json\" > \"$HOME/.claude/plugins/.reload-watch-state.json\""
+}

@@ -1,0 +1,8 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PreToolUse",
+ "tool_name": "mcp__fleet__send",
+ "tool_input": {
+  "content": "等額度"
+ }
+}

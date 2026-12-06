@@ -3368,6 +3368,19 @@
       "note": "renice -n value for the check-single-home scan. Default 19. The scan is one find at a time."
     },
     {
+      "name": "AUTOPILOT_HOOKQ",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": null,
+      "readers": [
+        "hooks/fleet-hook-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Exactly 0 skips fleet-hookq and uses the fleet-hook run path; anything else routes through fleet-hookq when its binary exists."
+    },
+    {
       "name": "AUTOPILOT_GUARD_STATS",
       "kind": "env",
       "audience": "internal",

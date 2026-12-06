@@ -1,0 +1,11 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "ls"
+ },
+ "tool_response": {
+  "stdout": ""
+ }
+}

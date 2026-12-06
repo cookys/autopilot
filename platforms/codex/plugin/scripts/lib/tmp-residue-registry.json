@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "hookq-parity.*",
+   "kind": "scratch",
+   "owner": "scripts/hookq-parity.sh",
+   "retention_days": 1,
+   "reason": "per-run sandbox for the hookq parity check; the script removes it on exit"
+  },
+  {
    "pattern": "ls-observe.*",
    "kind": "scratch",
    "owner": "scripts/ls-observe.sh",

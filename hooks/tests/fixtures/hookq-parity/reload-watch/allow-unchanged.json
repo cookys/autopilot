@@ -1,0 +1,10 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Read",
+ "tool_input": {
+  "file_path": "/x"
+ },
+ "tool_response": {},
+ "_setup": "mkdir -p \"$HOME/.claude/plugins\"; node -e 'const fs=require(\"fs\"),p=process.env.HOME+\"/.claude/plugins/\";fs.writeFileSync(p+\"installed_plugins.json\",\"{}\");const m=fs.statSync(p+\"installed_plugins.json\").mtimeMs;fs.writeFileSync(p+\".reload-watch-state.json\",JSON.stringify({[p+\"installed_plugins.json\"]:m}))'"
+}

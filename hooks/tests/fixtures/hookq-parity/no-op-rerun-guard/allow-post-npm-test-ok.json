@@ -1,0 +1,12 @@
+{
+ "session_id": "parity",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "npm test"
+ },
+ "tool_response": {
+  "exit_code": 0,
+  "stdout": "ok"
+ }
+}

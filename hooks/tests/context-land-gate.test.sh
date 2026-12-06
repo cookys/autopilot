@@ -22,7 +22,7 @@ chmod 0700 "$LIVE" "$XDG"
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/claude" CLAUDE_PROJECT_DIR="$PROJ" AUTOPILOT_LIVE_DIR="$LIVE"
 export XDG_RUNTIME_DIR="$XDG" AUTOPILOT_CONTEXT_BUDGET_DIR="$TMP/state" CLAUDE_CODE_SESSION_ID="$SID"
 unset AUTOPILOT_CONTEXT_BUDGET_T1 AUTOPILOT_CONTEXT_BUDGET_T2 AUTOPILOT_CONTEXT_BUDGET_T3 AUTOPILOT_CONTEXT_BUDGET_STEP AUTOPILOT_CONTEXT_BUDGET_MODE
-# T2 is point x t2_ratio. The cap binds only when the formula exceeds point-33000: a model window of 200k or less becomes point-33000-50000 (200k -> 117k); a model window above 200k becomes round((point-33000) x t2_ratio) (1M + autoCompactWindow 200k -> 141950). autoCompactWindow 320k stays 272k, 1M with none set stays 850k. These land-flow cases pin T2 to 150k by env; the window formula has its own cases at the end.
+# T2 is point x t2_ratio. The cap binds only when the formula exceeds point-33000: T2 above point-33000-gap becomes point-33000-gap (200k -> 117k, 250k -> 167k, autoCompactWindow 320k -> 237k); a 1M model with point <= 200k uses round((point-33000) x t2_ratio) (autoCompactWindow 200k -> 141950). 1M with none set stays 850k. These land-flow cases pin T2 to 150k by env; the window formula has its own cases at the end.
 export AUTOPILOT_CONTEXT_BUDGET_T2=150000
 HANDOFF="$LIVE/handoff/$SID.md"
 # Seat store (P2): a sandboxed handoff root and a quiet fake fleet, so nothing real is read or written.

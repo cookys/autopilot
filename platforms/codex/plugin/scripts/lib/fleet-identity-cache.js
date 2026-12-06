@@ -13,10 +13,12 @@ const { stateBase } = require('./fleet-hub-breaker.js');
 
 const TTL_MS = 10 * 60 * 1000;
 
-function entryFile(env, sid, bin) {
+// Keyed by session + uid only: the identity belongs to the session, not to the fleet binary path, so SessionStart's
+// invalidate(sid) clears it whichever bin path a hook used (review 01M95135PP).
+function entryFile(env, sid, bin) { // eslint-disable-line no-unused-vars
   const dir = path.join(stateBase(env), 'fleet-identity-cache');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const key = crypto.createHash('sha256').update([sid, bin, process.getuid ? process.getuid() : ''].join('\u0001')).digest('hex').slice(0, 32);
+  const key = crypto.createHash('sha256').update([sid, process.getuid ? process.getuid() : ''].join('\u0001')).digest('hex').slice(0, 32);
   return path.join(dir, `${key}.json`);
 }
 

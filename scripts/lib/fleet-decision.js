@@ -42,7 +42,10 @@ function probeCacheFile() {
   try {
     const b = bin();
     let id = b;
-    try { const st = fs.statSync(b); id = `${b}:${st.mtimeMs}:${st.size}`; } catch { /* bare name on PATH */ }
+    // A bare name is resolved through PATH first, so a fleet upgrade changes the key (review 01M95135PP).
+    const full = path.isAbsolute(b) ? b : String(process.env.PATH || '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, b)).find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } });
+    if (!full) return null; // unresolvable: do not cache
+    const st = fs.statSync(full); id = `${full}:${st.mtimeMs}:${st.size}`;
     const dir = path.join(stateBase(process.env), 'fleet-decision-probe');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return path.join(dir, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`);

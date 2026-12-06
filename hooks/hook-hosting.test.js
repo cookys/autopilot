@@ -129,8 +129,8 @@ test('wiring: PostToolUse(Bash) spawns no awaiting-owner process; audit-log is t
   const cmds = entries('PostToolUse', 'Bash');
   assert.ok(!cmds.some((c) => c.includes('/hooks/awaiting-owner.js')), 'awaiting-owner must not be a PostToolUse process');
   assert.ok(cmds.some((c) => hostsStem(c, 'audit-log')), 'host hook stays wired on PostToolUse .* (directly or inside the post-tool-chain argv)');
-  // every default-on PostToolUse(Bash) hook runs inside the one parallel chain process
-  assert.strictEqual(cmds.length, 1, `1 default-on PostToolUse process: ${cmds.join(' | ')}`);
+  // the chain plus the four hooks that keep their own process (context-budget, subagent-refill, work-order-adopt, lease-progress-emit)
+  assert.strictEqual(cmds.length, 5, `5 default-on PostToolUse processes: ${cmds.join(' | ')}`);
 });
 
 test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), past-reference-recall and scheduled-wakeup-guard (timeout 5, fail-open); autostart + awaiting-owner stay hosted', () => {

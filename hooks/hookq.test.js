@@ -133,7 +133,7 @@ test('wiring: ONE new PreToolUse entry with the exact matcher AskUserQuestion; n
   assert.deepStrictEqual(groups.map((g) => g.matcher), ['AskUserQuestion|EnterPlanMode|ExitPlanMode']);
   const postCmds = HOOKS.PostToolUse.filter((g) => !g.matcher || g.matcher === '.*').flatMap((g) => g.hooks.map((h) => h.command));
   assert.ok(!postCmds.some((c) => c.includes('ask-decision') || c.includes('merge-task-status')), 'hosted in audit-log.js, no own process');
-  assert.strictEqual(postCmds.length, 1, 'one chain process on `.*`');
+  assert.strictEqual(postCmds.length, 3, 'the chain plus context-budget and subagent-refill on `.*`');
   const classes = JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles', 'hook-classes.json'), 'utf8'));
   assert.ok(JSON.stringify(classes).includes('"ask-decision"'));
   const readme = fs.readFileSync(path.join(ROOT, 'hooks', 'README.md'), 'utf8');

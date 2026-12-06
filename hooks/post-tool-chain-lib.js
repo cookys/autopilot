@@ -124,31 +124,18 @@ function capture(fn, options = {}) {
   const realOut = process.stdout.write;
   const realErr = process.stderr.write;
   const realExit = process.exit;
+  let code = 0;
+  let exiting = false;
+  let frozen = false;
+
   const sink = (list) => (chunk, encoding, cb) => {
-    list.push(toBuffer(chunk, encoding));
+    if (!frozen) list.push(toBuffer(chunk, encoding));
     const done = typeof encoding === 'function' ? encoding : cb;
     if (typeof done === 'function') done();
     return true;
   };
-  let code = 0;
-  process.stdout.write = sink(out);
-  process.stderr.write = sink(err);
-  process.exit = function exit(...args) {
-    if (args.length !== 0) process.exitCode = args[0];
-    throw new MemberExit(toStatus());
-  };
-  try {
-    code = exitStatus(fn());
-  } catch (e) {
-    if (e instanceof MemberExit) {
-      code = e.code;
-    } else if (options.script) {
-      code = 1;
-      err.push(Buffer.from(`${e && e.stack ? e.stack : e}\n`));
-    } else {
-      err.push(Buffer.from(`post-tool-chain: member fail-open: ${e && e.message ? e.message : e}\n`));
-    }
-  } finally {
+
+  const addedExitListeners = () => {
     const previous = new Map();
     for (const listener of snap.events.get('exit') || []) {
       previous.set(listener, (previous.get(listener) || 0) + 1);
@@ -159,9 +146,61 @@ function capture(fn, options = {}) {
       if (count) previous.set(listener, count - 1);
       else added.push(listener);
     }
-    for (const listener of added) {
-      try { listener.call(process, code); } catch {}
+    return added;
+  };
+
+  const runExitListeners = (status, explicit) => {
+    exiting = true;
+    process.exitCode = status;
+    try {
+      for (const listener of addedExitListeners()) {
+        listener.call(process, toStatus());
+      }
+      if (!frozen) code = toStatus();
+    } catch (e) {
+      if (!frozen) {
+        // as node does: inside process.exit the status stands; on a natural end it is 1 unless a listener set one
+        code = explicit || toStatus() !== status ? toStatus() : 1;
+        err.push(Buffer.from(`${e && e.stack ? e.stack : e}\n`));
+      }
+    } finally {
+      frozen = true;
     }
+  };
+
+  process.stdout.write = sink(out);
+  process.stderr.write = sink(err);
+  process.exit = function exit(...args) {
+    if (frozen) throw new MemberExit(code);
+    if (args.length !== 0) process.exitCode = args[0];
+    code = toStatus();
+    if (exiting) {
+      frozen = true;
+    } else {
+      runExitListeners(code, true);
+    }
+    throw new MemberExit(code);
+  };
+
+  try {
+    try {
+      const result = fn();
+      if (!frozen) code = exitStatus(result);
+    } catch (e) {
+      if (!frozen) {
+        if (e instanceof MemberExit) {
+          code = e.code;
+        } else if (options.script) {
+          code = 1;
+          err.push(Buffer.from(`${e && e.stack ? e.stack : e}\n`));
+        } else {
+          code = 0;
+          err.push(Buffer.from(`post-tool-chain: member fail-open: ${e && e.message ? e.message : e}\n`));
+        }
+      }
+    }
+    if (!frozen) runExitListeners(code, false);
+  } finally {
     process.stdout.write = realOut;
     process.stderr.write = realErr;
     process.exit = realExit;
@@ -211,13 +250,14 @@ function readStdin() {
   catch { try { return fs.readFileSync('/dev/stdin', 'utf8'); } catch { return ''; } }
 }
 
-// Formerly parallel PostToolUse registrations, in registration order (the `--parallel` set).
+// Formerly parallel PostToolUse registrations, in registration order (the `--parallel` set). Only hooks that finish all
+// their work synchronously belong here: the executor takes a returned load as completion, so a pending timer or I/O
+// would be lost. context-budget (own exit listener), subagent-refill, native-msg-flush, work-order-adopt and
+// lease-progress-emit (async/spawning code in their require closure) keep their own hooks.json registration.
 const PARALLEL_MEMBERS = [
   'intent-capture', 'audit-log', 'log-error', 'reload-watch',
-  'failure-escalation', 'opt-in-multiplexer', 'context-budget',
-  'subagent-refill', 'secret-output-redact', 'no-op-rerun-guard',
-  'suggest-compact', 'pm-output-cap', 'native-msg-flush',
-  'work-order-adopt', 'lease-progress-emit'
+  'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
+  'no-op-rerun-guard', 'suggest-compact', 'pm-output-cap'
 ];
 
 const PARALLEL_SPEC = {
@@ -227,15 +267,10 @@ const PARALLEL_SPEC = {
   'reload-watch': { matcher: '.*', timeoutMs: 60000, args: [] },
   'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
-  'context-budget': { matcher: '.*', timeoutMs: 60000, args: [] },
-  'subagent-refill': { matcher: '.*', timeoutMs: 8000, args: [] },
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
   'no-op-rerun-guard': { matcher: 'Bash', timeoutMs: 5000, args: [] },
   'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
-  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] },
-  'native-msg-flush': { matcher: 'mcp__fleet__.*', timeoutMs: 5000, args: [] },
-  'work-order-adopt': { matcher: 'Bash|mcp__fleet__task_progress', timeoutMs: 5000, args: [] },
-  'lease-progress-emit': { matcher: 'Bash', timeoutMs: 10000, args: [] }
+  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
 };
 
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
@@ -515,7 +550,13 @@ function runMultiplexer(unit, stdin, dir, timeoutMs) {
       resolve({ stem: unit.stem, code, out: Buffer.concat(output), err: Buffer.concat(errors) });
     };
     const timer = setTimeout(() => {
-      process.kill(-child.pid, 'SIGKILL');
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+      for (const stream of [child.stdout, child.stderr, child.stdin]) {
+        try { if (stream) stream.destroy(); } catch {}
+      }
+      try { child.unref(); } catch {}
       finish(0, [], [Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${timeoutMs}ms\n`)]);
     }, timeoutMs);
     child.stdout.on('data', (bytes) => out.push(bytes));

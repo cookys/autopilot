@@ -412,12 +412,13 @@ test('CLI: unknown member names fail open (exit 0, one stderr line) and run noth
 });
 
 // --- wiring tripwires ---
-// One `.*` PostToolUse registration runs every Bash/Edit-path hook; none of them is also registered directly.
+// One `.*` PostToolUse registration runs every chain member; none of them is also registered directly.
 function wiringOk(members, hooksJson) {
   const cmds = hooksJson.hooks.PostToolUse.flatMap((m) => m.hooks.map((h) => h.command));
   const star = hooksJson.hooks.PostToolUse.filter((m) => m.matcher === '.*').flatMap((m) => m.hooks.map((h) => h.command));
-  if (star.length !== 1) return false;
-  const argv = star[0].replace(/^.*post-tool-chain\.js/, '').trim().split(/\s+/).filter(Boolean);
+  const chain = star.filter((c) => c.includes('post-tool-chain.js'));
+  if (chain.length !== 1) return false;
+  const argv = chain[0].replace(/^.*post-tool-chain\.js/, '').trim().split(/\s+/).filter(Boolean);
   if (JSON.stringify(argv) !== JSON.stringify(['--parallel', ...members])) return false;
   return !cmds.some((c) => members.some((m) => new RegExp(`hooks/${m}\\.js`).test(c)));
 }
@@ -519,10 +520,9 @@ function fakeDir(scripts) {
 const FAKES = {
   'reload-watch': `const p=JSON.parse(fs.readFileSync(0,'utf8'));${ctxScript('first').replace('"first"', '"first "+p.tool_name')}process.exit(0);`,
   'failure-escalation': 'process.stdout.write("half");throw new Error("kaput");',
-  'context-budget': 'process.stdout.write("never");for(;;);',
-  'subagent-refill': 'setInterval(()=>{},1000);',
+  'secret-output-redact': 'process.stdout.write("never");for(;;);',
   'no-op-rerun-guard': 'fs.writeSync(2,"BLOCKED: no\\n");process.exit(2);',
-  'lease-progress-emit': `process.on('exit',()=>{});if(require.main===module){${ctxScript('last')}}`,
+  'pm-output-cap': `process.on('exit',()=>{});if(require.main===module){${ctxScript('last')}}`,
 };
 const BASH = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: {}, session_id: 's' });
 
@@ -537,14 +537,14 @@ function assertSame({ old, neu }) {
   assert.deepStrictEqual(chainEffects(neu), effects(old));
 }
 
-test('parallel: a throwing member and hung members (busy loop, pending timer) do not affect the others', () => {
+test('parallel: a throwing member and a hung member (busy loop) do not affect the others', () => {
   const { 'no-op-rerun-guard': _drop, ...rest } = FAKES;
   const r = fakeRun(rest);
   assertSame(r);
   assert.strictEqual(r.neu.status, 0);
   assert.strictEqual(chainEffects(r.neu).context, 'first Bash\nlast');
   assert.match(r.neu.stderr, /kaput/);
-  assert.match(r.neu.stderr, /context-budget timed out/);
+  assert.match(r.neu.stderr, /secret-output-redact timed out/);
   assert.doesNotMatch(r.neu.stdout, /never|half/);
 });
 
@@ -571,12 +571,12 @@ test('parallel: negative controls, a chain without the time cap or without conte
     return path.join(d, 'post-tool-chain.js');
   };
   const noCap = mutant('timer = setTimeout(() => {\n            if (retired) return;', 'timer = setTimeout(() => {\n            return;');
-  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'context-budget': FAKES['context-budget'] }, noCap)));
+  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'secret-output-redact': FAKES['secret-output-redact'] }, noCap)));
   // the executor must continue after a stuck member: without the relaunch the later member is lost
   const noResume = mutant('worker.unref();\n            launch(first + current + 1);', 'worker.unref();\n            resolve();');
-  assert.throws(() => assertSame(fakeRun({ 'context-budget': FAKES['context-budget'], 'lease-progress-emit': FAKES['lease-progress-emit'] }, noResume)));
+  assert.throws(() => assertSame(fakeRun({ 'secret-output-redact': FAKES['secret-output-redact'], 'pm-output-cap': FAKES['pm-output-cap'] }, noResume)));
   const noMerge = mutant("join(merged[key], hookKey, hookValue)", 'void 0');
-  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'lease-progress-emit': FAKES['lease-progress-emit'] }, noMerge)));
+  assert.throws(() => assertSame(fakeRun({ 'reload-watch': FAKES['reload-watch'], 'pm-output-cap': FAKES['pm-output-cap'] }, noMerge)));
 });
 
 test('parallel: when both rewrite the Bash output, truncation and redaction both survive', () => {
@@ -588,4 +588,94 @@ test('parallel: when both rewrite the Bash output, truncation and redaction both
     const got = JSON.parse(mergeResults(order.map((i) => both[i])).out).hookSpecificOutput.updatedToolOutput.stdout;
     assert.ok(got.startsWith('cut ') && !got.includes(mail), got);
   }
+});
+
+// --- review class 1: work that is still pending when a script returns ---
+const STANDALONE = ['context-budget', 'subagent-refill', 'native-msg-flush', 'work-order-adopt', 'lease-progress-emit'];
+// Runs every hooks.json PostToolUse registration for Bash, with the hook scripts replaced by the fakes in `dir`.
+function runWiring(scripts) {
+  const dir = fakeDir(scripts);
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500' });
+  const { parseChainCommand } = require('../scripts/lib/chain-command.js');
+  const results = [];
+  for (const g of require('./hooks.json').hooks.PostToolUse) {
+    if (!new RegExp(`^(?:${g.matcher})$`).test('Bash')) continue;
+    for (const h of g.hooks) {
+      const chain = parseChainCommand(h.command);
+      if (chain) {
+        const members = chain.members.filter((s) => s in scripts);
+        if (!members.length) continue;
+        const r = runNew(members, BASH, env);
+        results.push({ code: r.status, out: r.stdout, err: r.stderr });
+        continue;
+      }
+      const stem = /hooks\/([\w-]+)\.js/.exec(h.command)?.[1];
+      if (!(stem in scripts)) continue;
+      const r = spawnSync(process.execPath, [path.join(dir, `${stem}.js`)], { input: BASH, env, encoding: 'utf8', timeout: 20000 });
+      results.push({ code: r.status, out: r.stdout, err: r.stderr });
+    }
+  }
+  return effects(results);
+}
+
+test('parallel: delayed output (pending timer / async I/O after load) is not lost for the hooks that do async work', () => {
+  const later = (t) => `setTimeout(()=>{${ctxScript(t)}},50);`;
+  assert.strictEqual(runWiring({ 'subagent-refill': later('late-timer') }).context, 'late-timer');
+  assert.strictEqual(runWiring({ 'lease-progress-emit': `fs.readFile(__filename,()=>{${ctxScript('late-io')}});` }).context, 'late-io');
+});
+
+// A chain script member (the observers are the pre-existing runHook chain) must hold no async or exit-listener code.
+const ASYNC_RE = /\b(setTimeout|setInterval|setImmediate|nextTick|queueMicrotask)\s*\(|\basync\b|\bawait\b|\.then\(|new Promise|(?<![.\w])(spawn|exec|execFile|fork)\(|fs\.promises|process\.(on|once|prependListener)\(/;
+function asyncHits(stem) {
+  const seen = new Set(); const todo = [path.join(HOOKS, `${stem}.js`)]; const hits = [];
+  while (todo.length) {
+    const f = todo.pop();
+    if (seen.has(f) || f.endsWith(path.join('_shared', 'hook-log.js'))) continue; // its exit listener records stats
+    seen.add(f);
+    for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue;
+      if (ASYNC_RE.test(line)) hits.push(`${path.basename(f)}: ${line.trim()}`);
+      for (const m of line.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+        const t = require.resolve(path.resolve(path.dirname(f), m[1]));
+        if (t.endsWith('.js')) todo.push(t);
+      }
+    }
+  }
+  return hits;
+}
+
+test('parallel: every chain script member is synchronous; the others keep their own registration', () => {
+  const chained = PARALLEL_MEMBERS.filter((s) => !OBSERVERS.includes(s));
+  for (const stem of chained) assert.deepStrictEqual(asyncHits(stem), [], stem);
+  for (const stem of STANDALONE) assert.ok(!PARALLEL_MEMBERS.includes(stem), `${stem} is not chained`);
+  assert.ok(asyncHits('context-budget').length, 'negative control: the scan sees an exit listener');
+});
+
+// --- review class 2: what 'exit' listeners and a caught process.exit do to the result ---
+test('parallel: exit listeners and try/catch around process.exit keep the standalone status and output', () => {
+  const cases = {
+    'listener sets exitCode': 'process.on("exit",()=>{process.exitCode=2;process.stderr.write("L\\n")});',
+    'listener calls exit': 'process.on("exit",()=>{process.stderr.write("L\\n");process.exit(2)});',
+    'listener throws inside exit(0)': 'process.on("exit",()=>{throw new Error("boom")});process.exit(0);',
+    'listener throws inside exit(2)': 'process.on("exit",()=>{throw new Error("boom")});process.exit(2);',
+    'listener throws on a natural end': 'process.on("exit",()=>{throw new Error("boom")});',
+    'caught exit(2) then exit(0)': 'try{process.stderr.write("no\\n");process.exit(2)}catch(e){process.stderr.write("junk\\n");process.exit(0)}',
+    'uncaught error, listener blocks': 'process.on("exit",()=>{process.exitCode=2});throw new Error("x");',
+  };
+  for (const [name, body] of Object.entries(cases)) {
+    const r = fakeRun({ 'no-op-rerun-guard': body });
+    assert.strictEqual(r.neu.status, r.old[0].code, `${name}: ${r.neu.stderr}`);
+    if (!/throw/.test(body)) assert.strictEqual(r.neu.stderr, r.old[0].err, name);
+  }
+});
+
+// --- review class 3: the multiplexer's time cap when its process group is already gone ---
+test('parallel: a timeout whose process group already exited does not take the chain down', () => {
+  const r = fakeRun({
+    'reload-watch': FAKES['reload-watch'],
+    'opt-in-multiplexer': `module.exports={hasEnabled:()=>true};if(require.main===module){require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},5000)'],{detached:true,stdio:'inherit'}).unref();}`,
+  });
+  assert.strictEqual(r.neu.status, 0, r.neu.stderr);
+  assert.strictEqual(chainEffects(r.neu).context, 'first Bash');
+  assert.match(r.neu.stderr, /opt-in-multiplexer timed out/);
 });

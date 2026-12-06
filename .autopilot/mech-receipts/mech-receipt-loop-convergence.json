@@ -1,0 +1,49 @@
+{
+  "plan": "autopilot:project/plans/2026-12-06-loop-convergence.md@5d6c82960f78b81f9102afe04859d7d2acac0026#loop-convergence",
+  "plan_base_sha": "5d6c82960f78b81f9102afe04859d7d2acac0026",
+  "trio_artifact": "trio-loop-convergence.json",
+  "pm_ruling": "01M95WQAKT6PB0B1RY6J91MWKD",
+  "note": "PM ruling 01M95WQAKT6PB0B1RY6J91MWKD: one single-seat SHIP-AS-IS review (of 3f067b6df2632d3ee1c3b8399f61c28a701fcc1f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-hydrogen-low",
+    "verdict": "implements",
+    "mechanism_id": "loop-convergence",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "3f067b6df2632d3ee1c3b8399f61c28a701fcc1f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-hydrogen-low",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/loop-convergence.js, scripts/lib/loop-convergence.test.js, scripts/lib/repair-recheck.js, and scripts/lib/repair-recheck.test.js against rules 1-7 and D1-D10; evidence=slugAnchor/planSections implement NFKC normalization, fenced-block skipping, any-level heading splits, and duplicate suffixes; classifyFindings/evaluatePriorChecks/computeOpen/computeOutcome implement re_raised joining, no_reachable_scenario demotion at g>=2, unchanged-locus citation gating, per-kind status pairs, digestUnchanged fallback, and convergence/cap/diverging ordering; repair-recheck.js enforces per-kind STATUS_PAIRS and maxSeatTries retry with unit tests covering NC1-NC5; conclusion=all in-diff requirements are satisfied and no MUST-FIX defect remains",
+      "raw_log": "/tmp/dispatch-review-log-cx0jDA",
+      "error": null,
+      "usage": {
+        "total_tokens": 16111,
+        "input_tokens": 14299,
+        "output_tokens": 1812,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "diff_sha256": "7c5a3cdcd2a5b89470d4c2eb0df4ba1875e7cd7d37fc98e7a4fc98f610e726f5",
+      "head_sha": "3f067b6df2632d3ee1c3b8399f61c28a701fcc1f"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/lib/loop-convergence.js",
+      "mode": "100644",
+      "before": null,
+      "after": "750667b6607b444bb50977cc82488ba424a2793b"
+    },
+    {
+      "path": "scripts/lib/repair-recheck.js",
+      "mode": "100644",
+      "before": "0323ce7132936d1eb2e4ba686d285e1ca54823ae",
+      "after": "93417f7f26bc7f4b9dfb93694984364ff812ab87"
+    }
+  ]
+}

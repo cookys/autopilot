@@ -11226,6 +11226,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_OUTBOX_DEAD_AGE_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/fleet-outbox-drain.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_OUTBOX_IDLE_EXIT_MS",
       "kind": "env",
       "audience": "internal",

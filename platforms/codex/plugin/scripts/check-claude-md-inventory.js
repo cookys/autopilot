@@ -16,7 +16,7 @@
 // So this gate enforces:
 //   - root CLAUDE.md byte cap   (default 10240 — the entry-doc target)
 //   - root AGENTS.md byte cap   (default 10240)
-//   - scripts/CLAUDE.md byte cap (default 40000 — the harness warning threshold)
+//   - scripts/CLAUDE.md byte cap (default 6000; the name list lives in docs/dev/scripts-index.md, also checked for membership, 40000 cap)
 //   - per-line byte cap on root CLAUDE.md and scripts/CLAUDE.md (default 800 — a row is an
 //     index entry: what it does + when to call it + pointer; version history belongs in
 //     CHANGELOG.md, details in references/ or the script header)
@@ -35,7 +35,8 @@ const fs = require('fs');
 const path = require('path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const DEFAULT_MAX_TOTAL_BYTES = 40000;
+const DEFAULT_MAX_TOTAL_BYTES = 6000;
+const MAX_INDEX_BYTES = 40000;
 const DEFAULT_MAX_LINE_BYTES = 800;
 const DEFAULT_MAX_ROOT_BYTES = 10240;
 const DEFAULT_MAX_AGENTS_BYTES = 10240;
@@ -112,7 +113,11 @@ function main() {
   };
   const rootText = readOrDie('CLAUDE.md');
   const agentsText = readOrDie('AGENTS.md');
-  const text = readOrDie('scripts/CLAUDE.md'); // the grouped name list (membership source)
+  const dirText = readOrDie('scripts/CLAUDE.md'); // always-loaded rules (size-capped)
+  // Grouped name list: docs/dev/scripts-index.md (membership source, with scripts/CLAUDE.md).
+  let indexText = '';
+  try { indexText = fs.readFileSync(path.join(REPO_ROOT, 'docs/dev/scripts-index.md'), 'utf8'); } catch (e) { /* optional */ }
+  const text = dirText + '\n' + indexText;
 
   // The per-script DESCRIPTIONS live in docs/scripts-inventory.md; CLAUDE.md keeps
   // only the grouped name list. Both need the membership check, and the second one
@@ -139,11 +144,12 @@ function main() {
     if (inventoryText !== null && !inventoryText.includes(base)) missingFromInventory.push(rel);
   }
 
-  const totalBytes = Buffer.byteLength(text, 'utf8');
+  const totalBytes = Buffer.byteLength(dirText, 'utf8');
+  const indexBytes = Buffer.byteLength(indexText, 'utf8');
   const rootBytes = Buffer.byteLength(rootText, 'utf8');
   const agentsBytes = Buffer.byteLength(agentsText, 'utf8');
   const longLines = [];
-  for (const [file, body] of [['CLAUDE.md', rootText], ['scripts/CLAUDE.md', text]]) {
+  for (const [file, body] of [['CLAUDE.md', rootText], ['scripts/CLAUDE.md', dirText], ['docs/dev/scripts-index.md', indexText]]) {
     body.split('\n').forEach((line, idx) => {
       const bytes = Buffer.byteLength(line, 'utf8');
       if (bytes > maxLineBytes) longLines.push({ file, line: idx + 1, bytes });
@@ -154,7 +160,7 @@ function main() {
   // description-table check go dark the moment the file moved or was deleted.
   const inventoryMissing = inventoryText === null;
   const ok = missing.length === 0 && missingFromInventory.length === 0 && !inventoryMissing
-    && totalBytes <= maxTotalBytes && rootBytes <= maxRootBytes && agentsBytes <= maxAgentsBytes
+    && totalBytes <= maxTotalBytes && indexBytes <= MAX_INDEX_BYTES && rootBytes <= maxRootBytes && agentsBytes <= maxAgentsBytes
     && longLines.length === 0;
 
   if (json) {
@@ -181,7 +187,7 @@ function main() {
         `CLAUDE.md inventory drift: ${missing.length} script(s) not named in scripts/CLAUDE.md:\n`);
       for (const m of missing) process.stderr.write(`  - ${m}\n`);
       process.stderr.write(
-        'To fix: add each basename to the matching group in scripts/CLAUDE.md (the root CLAUDE.md is not searched).\n');
+        'To fix: add each basename to the matching group in docs/dev/scripts-index.md (the root CLAUDE.md is not searched).\n');
     }
     if (inventoryText === null) {
       process.stderr.write('docs/scripts-inventory.md is MISSING — the description table is the canonical index; the check cannot pass without it.\n');
@@ -197,7 +203,7 @@ function main() {
     if (totalBytes > maxTotalBytes) {
       process.stderr.write(
         `scripts/CLAUDE.md size: ${totalBytes} bytes exceeds the ${maxTotalBytes}-byte cap ` +
-        '(the harness warns past 40k).\n');
+        '(it loads in full whenever scripts/ is touched; move names to docs/dev/scripts-index.md).\n');
     } else {
       process.stdout.write(`scripts/CLAUDE.md size: ${totalBytes}/${maxTotalBytes} bytes\n`);
     }

@@ -682,3 +682,36 @@ test('schema accepts phases_table and legacy_table and rejects the dropped block
     assert.equal(validateJsonSchema(schema, bad).valid, false, code);
   }
 });
+
+test('a legacy owner table inside a tilde or indented fence is not a phase source', () => {
+  const table = ['| Phase | 內容 | 歸屬 |', '| --- | --- | --- |', '| P4 | alpha | fleet |'];
+  const docs = {
+    'tilde.md': ['~~~markdown', ...table, '~~~', ''].join('\n'),
+    'indented.md': ['  ```', ...table, '  ```', ''].join('\n'),
+    'longer-closer.md': ['~~~~', ...table, '~~~', '| x | y | z |', '~~~~', ''].join('\n')
+  };
+  for (const [rel, content] of Object.entries(docs)) {
+    withRepo(rel, content, (dir, sha) => {
+      const result = run(dir, sha, rel);
+      assert.equal(result.status, 2, rel);
+      assert.match(result.stderr, /no phase source/, rel);
+    });
+  }
+});
+
+test('a body cell that mentions owner is not read as the legacy table header', () => {
+  const rel = 'body-owner.md';
+  const content = [
+    '# Files',
+    '',
+    '| File | Note |',
+    '| --- | --- |',
+    '| hooks/lib/owner-question-rules.js | Owner rules |',
+    ''
+  ].join('\n');
+  withRepo(rel, content, (dir, sha) => {
+    const result = run(dir, sha, rel);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /no phase source/);
+  });
+});
